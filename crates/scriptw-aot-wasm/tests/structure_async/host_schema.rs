@@ -108,8 +108,7 @@ impl<'a> BindingCellLayout<'a> {
 
     pub(super) fn matches_stored_value(&self, stored: &StructType) -> bool {
         is_stored_value(stored)
-            && self.fields[GcHostField::BindingCellValue.definition().index() as usize]
-                .element_type
+            && self.fields[GcHostField::BindingCellValue.definition().index() as usize].element_type
                 == stored.fields[GcHostField::StoredReference.definition().index() as usize]
                     .element_type
     }

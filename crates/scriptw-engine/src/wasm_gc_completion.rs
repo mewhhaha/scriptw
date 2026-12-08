@@ -209,10 +209,12 @@ pub(super) fn string_units(
     let latin1_bytes = GcHostField::Latin1StringBytes.definition();
     let utf16_units = GcHostField::Utf16StringUnits.definition();
     let is_latin1 = GcHostLayout::Latin1String.field_count() == Some(ty.fields().len() as u32)
-        && ty.field(latin1_bytes.index() as usize).is_some_and(|field| {
-            (field.mutability() == wasmtime::Mutability::Var) == latin1_bytes.mutable()
-                && storage_matches(latin1_bytes.storage(), field.element_type())
-        });
+        && ty
+            .field(latin1_bytes.index() as usize)
+            .is_some_and(|field| {
+                (field.mutability() == wasmtime::Mutability::Var) == latin1_bytes.mutable()
+                    && storage_matches(latin1_bytes.storage(), field.element_type())
+            });
     if is_latin1 {
         let WasmtimeVal::I32(length) = field(store, reference, GcHostField::Latin1StringLength)?
         else {
@@ -519,7 +521,13 @@ mod tests {
         units: &[u16],
         storage: StorageType,
     ) -> Rooted<EqRef> {
-        string_slice(store, units, 0, i32::try_from(units.len()).unwrap(), storage)
+        string_slice(
+            store,
+            units,
+            0,
+            i32::try_from(units.len()).unwrap(),
+            storage,
+        )
     }
 
     #[test]
@@ -548,9 +556,11 @@ mod tests {
             &[0xd800, 0x0062, 0xdfff]
         );
         for (offset, length) in [(-1, 1), (0, -1), (4, 3), (i32::MAX, 1)] {
-            let bad_latin1 = string_slice(&mut roots, &latin1_backing, offset, length, StorageType::I8);
+            let bad_latin1 =
+                string_slice(&mut roots, &latin1_backing, offset, length, StorageType::I8);
             assert!(string_units(&mut roots, bad_latin1).is_err());
-            let bad_utf16 = string_slice(&mut roots, &utf16_backing, offset, length, StorageType::I16);
+            let bad_utf16 =
+                string_slice(&mut roots, &utf16_backing, offset, length, StorageType::I16);
             assert!(string_units(&mut roots, bad_utf16).is_err());
         }
     }

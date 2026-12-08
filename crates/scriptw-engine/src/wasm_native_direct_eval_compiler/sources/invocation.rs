@@ -94,7 +94,9 @@ fn require_same_packed_value(
         return Err(abi_error("caller snapshot has invalid value operands"));
     };
     let Val::AnyRef(Some(packed_any)) = packed else {
-        return Err(abi_error("derived binding cell value is null or non-anyref"));
+        return Err(abi_error(
+            "derived binding cell value is null or non-anyref",
+        ));
     };
     if let Some(expected_gc) = expected_ref {
         if !Rooted::ref_eq(&*store, packed_any, expected_gc)? {

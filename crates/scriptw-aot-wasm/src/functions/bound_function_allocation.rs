@@ -175,7 +175,8 @@ impl FunctionBuilder<'_> {
                     fast_call_kind.set_constant(BoundFastCallKind::CallForward.code(), function);
                     function.instruction(&Instruction::Else);
                     fast_call_kind.set_constant(BoundFastCallKind::Uncurry.code(), function);
-                    direct_target.replace(bound_this_fn.load(schema, function).nullable(), function);
+                    direct_target
+                        .replace(bound_this_fn.load(schema, function).nullable(), function);
                     function.instruction(&Instruction::End);
                     bound_this_fn.clear(function);
                 },

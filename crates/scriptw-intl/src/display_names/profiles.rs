@@ -498,7 +498,11 @@ impl DisplayNamesProfiles {
                 return Err(data_error("noncanonical or duplicate name pool"));
             }
             previous = Some(canonical);
-            pools.push(CheckedPool::from_raw(row, canonicalize, selected_currencies)?);
+            pools.push(CheckedPool::from_raw(
+                row,
+                canonicalize,
+                selected_currencies,
+            )?);
         }
         let mut used = vec![false; pools.len()];
         let mut profiles = Vec::new();

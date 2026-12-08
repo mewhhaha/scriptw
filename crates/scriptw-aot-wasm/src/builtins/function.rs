@@ -86,7 +86,8 @@ impl FunctionBuilder<'_> {
         }
         let schema = self.runtime_schema();
         let receiver = schema.reserve_value_local(function);
-        self.emit_entry_this_into_value(&receiver, function).expect("callable entry");
+        self.emit_entry_this_into_value(&receiver, function)
+            .expect("callable entry");
         let argument = schema.reserve_value_local(function);
         let result = schema.reserve_completion(function);
         argument.set_undefined(function);

@@ -364,11 +364,7 @@ impl FunctionBuilder<'_> {
         self.emit_branch_to_target(done, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        let boxed = value.cast_or_branch::<BoxedNumber>(
-            s,
-            self.local_branch_label(done),
-            f,
-        );
+        let boxed = value.cast_or_branch::<BoxedNumber>(s, self.local_branch_label(done), f);
         s.field(BoxedNumberSchema::BITS).read_top(boxed, f);
         f.instruction(&Instruction::F64ReinterpretI64);
         f.instruction(&Instruction::F64Abs);
@@ -403,11 +399,7 @@ impl FunctionBuilder<'_> {
         self.emit_branch_to_target(done, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        let boxed = value.cast_or_branch::<BoxedNumber>(
-            s,
-            self.local_branch_label(done),
-            f,
-        );
+        let boxed = value.cast_or_branch::<BoxedNumber>(s, self.local_branch_label(done), f);
         let num = s.reserve_f64_local(f);
         s.field(BoxedNumberSchema::BITS).read_top(boxed, f);
         f.instruction(&Instruction::F64ReinterpretI64);
@@ -467,9 +459,8 @@ impl FunctionBuilder<'_> {
             return Ok(());
         };
         let s = self.runtime_schema();
-        let callable = self.emit_realm_standard_builtin_callable_eq_or_branch(
-            callee, builtin, realm, miss, f,
-        );
+        let callable =
+            self.emit_realm_standard_builtin_callable_eq_or_branch(callee, builtin, realm, miss, f);
         match builtin {
             StandardBuiltinId::JsonStringify => {
                 // Fast path: flat plain compact objects (<= 6 primitive / short
@@ -489,9 +480,7 @@ impl FunctionBuilder<'_> {
                 first_val.set_reference(&obj, s, f);
                 obj.clear(f);
                 let fast_val = s.reserve_value_local(f);
-                self.emit_json_stringify_compact_fast_or_branch(
-                    &first_val, &fast_val, general, f,
-                )?;
+                self.emit_json_stringify_compact_fast_or_branch(&first_val, &fast_val, general, f)?;
                 output.copy_from(fast_val.reference(), f);
                 fast_val.clear(f);
                 first_val.clear(f);

@@ -349,10 +349,9 @@ impl FunctionBuilder<'_> {
                     single_sep.store(f);
                     single_sep.load(f);
                     builder.open_frame(ControlFrameKind::If, f);
-                    let sep_l = s.reserve_gc_local(f).initialize(
-                        separator.load(s, f).cast_subtype::<Latin1String>(s, f),
-                        f,
-                    );
+                    let sep_l = s
+                        .reserve_gc_local(f)
+                        .initialize(separator.load(s, f).cast_subtype::<Latin1String>(s, f), f);
                     let sep_b = s.reserve_gc_local(f).initialize(
                         s.field(Latin1StringSchema::BYTES)
                             .read(&sep_l, s, f)
@@ -445,10 +444,9 @@ impl FunctionBuilder<'_> {
                     sep_offset.set_constant(0, f);
                     separator_length.load(f);
                     builder.open_frame(ControlFrameKind::If, f);
-                    let sep_l = s.reserve_gc_local(f).initialize(
-                        separator.load(s, f).cast_subtype::<Latin1String>(s, f),
-                        f,
-                    );
+                    let sep_l = s
+                        .reserve_gc_local(f)
+                        .initialize(separator.load(s, f).cast_subtype::<Latin1String>(s, f), f);
                     sep_bytes.replace(
                         s.field(Latin1StringSchema::BYTES)
                             .read(&sep_l, s, f)
@@ -753,7 +751,14 @@ impl FunctionBuilder<'_> {
             f.instruction(&Instruction::I32Add);
             offset.store(f);
         }
-        self.emit_copy_packed_join_string_latin1(construction, values, slot, offset, part_length, f);
+        self.emit_copy_packed_join_string_latin1(
+            construction,
+            values,
+            slot,
+            offset,
+            part_length,
+            f,
+        );
         slot.load(f);
         f.instruction(&Instruction::I32Const(1));
         f.instruction(&Instruction::I32Add);
@@ -1141,8 +1146,7 @@ impl FunctionBuilder<'_> {
             part_length.load(f);
             f.instruction(&Instruction::I32Add);
             pattern_len.store(f);
-            let seed =
-                Latin1StringConstruction::allocate(s, s.reserve_gc_local(f), pattern_len, f);
+            let seed = Latin1StringConstruction::allocate(s, s.reserve_gc_local(f), pattern_len, f);
             seed.copy_bytes_range_from(zero, &sep_bytes, sep_offset, separator_length, s, f);
             seed.copy_bytes_range_from(
                 separator_length,

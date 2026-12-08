@@ -218,9 +218,7 @@ impl FunctionBuilder<'_> {
                 .reserve_gc_local(f)
                 .initialize(input.load(s, f).cast_subtype::<Utf16String>(s, f), f);
             let units = s.reserve_gc_local(f).initialize(
-                s.field(Utf16StringSchema::UNITS)
-                    .read(&u, s, f)
-                    .reference(),
+                s.field(Utf16StringSchema::UNITS).read(&u, s, f).reference(),
                 f,
             );
             s.field(Utf16StringSchema::OFFSET)
@@ -388,9 +386,7 @@ impl FunctionBuilder<'_> {
                 f,
             );
             let rep_units = s.reserve_gc_local(f).initialize(
-                s.field(Utf16StringSchema::UNITS)
-                    .read(&u, s, f)
-                    .reference(),
+                s.field(Utf16StringSchema::UNITS).read(&u, s, f).reference(),
                 f,
             );
             s.field(Utf16StringSchema::OFFSET)
@@ -1249,15 +1245,7 @@ impl FunctionBuilder<'_> {
         // The caller guard already proved callee's defining Realm equals the
         // current execution Realm, so its %Array.prototype% is callee's.
         let realm = self.load_current_realm(f);
-        self.emit_single_unit_string_split(
-            &realm,
-            input,
-            input_len32,
-            sep_unit,
-            None,
-            output,
-            f,
-        )?;
+        self.emit_single_unit_string_split(&realm, input, input_len32, sep_unit, None, output, f)?;
         realm.clear(f);
         s.release_i32_local(input_len32, f);
         s.release_i32_local(sep_unit, f);
@@ -1415,9 +1403,7 @@ impl FunctionBuilder<'_> {
                 .reserve_gc_local(f)
                 .initialize(input.load(s, f).cast_subtype::<Utf16String>(s, f), f);
             let input_units = s.reserve_gc_local(f).initialize(
-                s.field(Utf16StringSchema::UNITS)
-                    .read(&u, s, f)
-                    .reference(),
+                s.field(Utf16StringSchema::UNITS).read(&u, s, f).reference(),
                 f,
             );
             s.field(Utf16StringSchema::OFFSET)
@@ -1669,9 +1655,7 @@ impl FunctionBuilder<'_> {
                 .reserve_gc_local(f)
                 .initialize(input.load(s, f).cast_subtype::<Utf16String>(s, f), f);
             let units = s.reserve_gc_local(f).initialize(
-                s.field(Utf16StringSchema::UNITS)
-                    .read(&u, s, f)
-                    .reference(),
+                s.field(Utf16StringSchema::UNITS).read(&u, s, f).reference(),
                 f,
             );
             s.field(Utf16StringSchema::OFFSET)
@@ -1926,8 +1910,7 @@ impl FunctionBuilder<'_> {
         emit_output_length(f);
         f.instruction(&Instruction::I32WrapI64);
         count.store(f);
-        let construction =
-            Latin1StringConstruction::allocate(s, s.reserve_gc_local(f), count, f);
+        let construction = Latin1StringConstruction::allocate(s, s.reserve_gc_local(f), count, f);
         let dest = s.reserve_i32_local(f);
         input_off.load(f);
         pos.store(f);

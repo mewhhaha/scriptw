@@ -155,9 +155,7 @@ fn direct_reads_dispatch_the_live_getter_before_refill_and_entry_guards_stay_pur
     );
 
     let miss_import = program.imported_runtime_function(&runtime, miss_helper_index);
-    let calls_miss_helper = |op: &Operator<'_>| {
-        matches!(op, Operator::Call { function_index } if *function_index == miss_import)
-    };
+    let calls_miss_helper = |op: &Operator<'_>| matches!(op, Operator::Call { function_index } if *function_index == miss_import);
     for name in ["js::value#", "js::kind#", "js::dynamicValue#"] {
         let (_, body) = program.named(name);
         let miss = body.iter().position(calls_miss_helper).expect(name);

@@ -192,9 +192,7 @@ impl GcHostField {
             Self::StringRawKeyHash => {
                 const { field_definition(schema::StringValueSchema::RAW_KEY_HASH) }
             }
-            Self::StringLength => {
-                const { field_definition(schema::StringValueSchema::LENGTH) }
-            }
+            Self::StringLength => const { field_definition(schema::StringValueSchema::LENGTH) },
             Self::StringEntryHint => {
                 const { field_definition(schema::StringValueSchema::ENTRY_HINT) }
             }
@@ -222,9 +220,7 @@ impl GcHostField {
             Self::Utf16StringEntryHint => {
                 const { field_definition(schema::Utf16StringSchema::ENTRY_HINT) }
             }
-            Self::Utf16StringUnits => {
-                const { field_definition(schema::Utf16StringSchema::UNITS) }
-            }
+            Self::Utf16StringUnits => const { field_definition(schema::Utf16StringSchema::UNITS) },
             Self::Utf16StringOffset => {
                 const { field_definition(schema::Utf16StringSchema::OFFSET) }
             }
@@ -289,9 +285,7 @@ impl GcHostField {
             Self::DerivedActiveFunctionCell => {
                 const { field_definition(schema::DirectEvalDerivedBindingsSchema::ACTIVE_FUNCTION_CELL) }
             }
-            Self::BindingCellValue => {
-                const { field_definition(schema::BindingCellSchema::VALUE) }
-            }
+            Self::BindingCellValue => const { field_definition(schema::BindingCellSchema::VALUE) },
             Self::ContextActiveFunction => {
                 const { field_definition(schema::FunctionContextSchema::ACTIVE_FUNCTION) }
             }

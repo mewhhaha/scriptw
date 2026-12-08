@@ -93,7 +93,9 @@ fn required_subtype_structure(
         .as_struct(&*store)?
         .ok_or_else(|| abi_error("caller record is not a core struct"))?;
     if !value.matches_ty(&*store, ty)? {
-        return Err(abi_error("core reference is not a subtype of its declared type"));
+        return Err(abi_error(
+            "core reference is not a subtype of its declared type",
+        ));
     }
     Ok(value)
 }

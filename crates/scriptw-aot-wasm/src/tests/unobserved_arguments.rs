@@ -89,10 +89,8 @@ fn activation_traffic(source: &str) -> ActivationTraffic {
     // An unused R import can be absent from the final compacted P.
     let registered = runtime_module_globals_for_tests();
     let schema = registered.globals().schema();
-    let depth_global =
-        imported_runtime_global(&artifact, schema.source_activation_depth_global());
-    let limit_global =
-        imported_runtime_global(&artifact, schema.source_activation_limit_global());
+    let depth_global = imported_runtime_global(&artifact, schema.source_activation_depth_global());
+    let limit_global = imported_runtime_global(&artifact, schema.source_activation_limit_global());
     let wasm_encoder::HeapType::Concrete(arguments) = schema
         .reference_type::<ArgumentsObject>(GcNullability::NonNullable)
         .heap_type

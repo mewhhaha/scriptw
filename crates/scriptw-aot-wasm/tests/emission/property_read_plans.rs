@@ -170,7 +170,10 @@ impl<'a> Module<'a> {
                 .then_some(index)
             })
             .collect::<Vec<_>>();
-        assert!(matches.len() <= 1, "P imports the actual runtime definition at most once");
+        assert!(
+            matches.len() <= 1,
+            "P imports the actual runtime definition at most once"
+        );
         matches.into_iter().next()
     }
 
@@ -380,7 +383,11 @@ fn own_data_cache_type(module: &Module<'_>, object: u32) -> u32 {
         object_fields.fields.len() > inline_shape_index,
         "OrdinaryObject owns its inline compact shape"
     );
-    let shape = concrete_reference_type(object_fields.fields[inline_shape_index].element_type.unpack());
+    let shape = concrete_reference_type(
+        object_fields.fields[inline_shape_index]
+            .element_type
+            .unpack(),
+    );
     let CompositeInnerType::Struct(shape_fields) =
         &module.types[shape as usize].composite_type.inner
     else {

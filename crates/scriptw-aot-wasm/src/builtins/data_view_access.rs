@@ -1,5 +1,5 @@
-use super::binary_data::BufferAccess;
 use super::super::*;
+use super::binary_data::BufferAccess;
 use crate::gc_types::*;
 
 /// The element types admitted by GetViewValue and SetViewValue. Clamped bytes

@@ -5,7 +5,9 @@ use crate::image::DataImageEnvelope;
 use crate::locale_image::{embedded_locale_data_image, LocaleDataImage};
 #[cfg(feature = "projection")]
 use crate::CustomListProfile;
-use crate::{DataImageComponent, IntlDataDigest, IntlDataImageError, IntlDataProfile, ListProfiles};
+use crate::{
+    DataImageComponent, IntlDataDigest, IntlDataImageError, IntlDataProfile, ListProfiles,
+};
 use core::fmt;
 #[cfg(feature = "projection")]
 use icu_provider::prelude::*;

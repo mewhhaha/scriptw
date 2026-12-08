@@ -164,10 +164,9 @@ impl FunctionBuilder<'_> {
         self.emit_branch_if_to_target(done, f);
 
         let mismatch = self.open_frame(ControlFrameKind::Block, f);
-        let candidate = s.reserve_non_null_gc_local(f).initialize(
-            shape_keys.read(&keys, slot, s, f).reference(),
-            f,
-        );
+        let candidate = s
+            .reserve_non_null_gc_local(f)
+            .initialize(shape_keys.read(&keys, slot, s, f).reference(), f);
         // Fast identity hit for interned or literal keys.
         let _ = candidate.load(s, f);
         let _ = name.load(s, f);

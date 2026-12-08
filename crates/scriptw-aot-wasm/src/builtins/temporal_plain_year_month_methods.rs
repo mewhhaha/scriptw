@@ -284,13 +284,11 @@ impl<'a> FunctionBuilder<'a> {
         &mut self,
         real: bool,
     ) -> Result<Function, EmitError> {
-        use crate::runtime_helpers::{
-            HelperParameters, TemporalPlainYearMonthConvertParameters,
-        };
+        use crate::runtime_helpers::{HelperParameters, TemporalPlainYearMonthConvertParameters};
         if !real {
-            return Ok(self.temporal_calendar_helper_stub(
-                RuntimeHelperId::TemporalPlainYearMonthConvert,
-            ));
+            return Ok(
+                self.temporal_calendar_helper_stub(RuntimeHelperId::TemporalPlainYearMonthConvert)
+            );
         }
         let mut function = self.begin_helper_body(RuntimeHelperId::TemporalPlainYearMonthConvert);
         let parameters =
@@ -1295,7 +1293,12 @@ impl<'a> FunctionBuilder<'a> {
             &parameters.this_value,
             function,
         )?;
-        self.emit_temporal_plain_year_month_load_record(&record, &fields, &calendar_value, function);
+        self.emit_temporal_plain_year_month_load_record(
+            &record,
+            &fields,
+            &calendar_value,
+            function,
+        );
         record.clear(function);
         self.emit_to_temporal_duration(&parameters.first, &duration, function)?;
         parameters.mode.load(function);
@@ -1458,9 +1461,9 @@ impl<'a> FunctionBuilder<'a> {
     ) -> Result<Function, EmitError> {
         use crate::runtime_helpers::{HelperParameters, TemporalPlainYearMonthToStringParameters};
         if !real {
-            return Ok(self.temporal_calendar_helper_stub(
-                RuntimeHelperId::TemporalPlainYearMonthToString,
-            ));
+            return Ok(
+                self.temporal_calendar_helper_stub(RuntimeHelperId::TemporalPlainYearMonthToString)
+            );
         }
         let mut function_body =
             self.begin_helper_body(RuntimeHelperId::TemporalPlainYearMonthToString);
@@ -1476,7 +1479,12 @@ impl<'a> FunctionBuilder<'a> {
             &parameters.this_value,
             function,
         )?;
-        self.emit_temporal_plain_year_month_load_record(&record, &fields, &calendar_value, function);
+        self.emit_temporal_plain_year_month_load_record(
+            &record,
+            &fields,
+            &calendar_value,
+            function,
+        );
         record.clear(function);
         function.instruction(&Instruction::I64Const(ShowCalendarName::Auto.code()));
         show.store(function);

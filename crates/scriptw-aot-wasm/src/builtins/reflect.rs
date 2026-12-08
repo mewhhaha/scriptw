@@ -183,11 +183,7 @@ impl FunctionBuilder<'_> {
                             function,
                         )?;
                         builder.emit_object_define_partial_descriptor(
-                            target.0,
-                            &key,
-                            &converted,
-                            result,
-                            function,
+                            target.0, &key, &converted, result, function,
                         )?;
                         converted.clear(function);
                         attributes.clear(function);

@@ -361,7 +361,10 @@ fn escaped_switch_retains_captured_with_order_and_the_pre_rhs_reference() {
         selector_yield < selector_statements.len(),
         "selector suspension precedes the trailing selector value expression"
     );
-    let ExprIr::Comma { rhs: selector_rhs, .. } = &selector.value().expr else {
+    let ExprIr::Comma {
+        rhs: selector_rhs, ..
+    } = &selector.value().expr
+    else {
         panic!("expected comma selector value: {:?}", selector.value().expr);
     };
     assert_eq!(

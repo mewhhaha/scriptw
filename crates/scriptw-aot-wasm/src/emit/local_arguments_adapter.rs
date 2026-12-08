@@ -38,7 +38,8 @@ pub(super) fn compile(
             schema.signature(source.signature()).parameters()[prefix.clone()],
             schema.signature(entry.signature()).parameters()[prefix.clone()]
         );
-        let slots = pack_adapter_arguments(entry.slot_count(), count, &vector, schema, &mut function);
+        let slots =
+            pack_adapter_arguments(entry.slot_count(), count, &vector, schema, &mut function);
         for parameter in prefix {
             function.instruction(&Instruction::LocalGet(parameter as u32));
         }

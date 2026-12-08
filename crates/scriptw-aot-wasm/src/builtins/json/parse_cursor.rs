@@ -396,8 +396,7 @@ impl<'a> JsonCursor<'a> {
                 f,
             );
             f.instruction(&Instruction::Else);
-            let construction =
-                Latin1StringConstruction::allocate(s, s.reserve_gc_local(f), len, f);
+            let construction = Latin1StringConstruction::allocate(s, s.reserve_gc_local(f), len, f);
             let zero = s.reserve_i32_local(f);
             zero.set_constant(0, f);
             construction.copy_bytes_range_from(zero, &src_bytes, start, len, s, f);

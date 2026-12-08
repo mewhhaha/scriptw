@@ -22,7 +22,8 @@ impl FunctionBuilder<'_> {
         let pending = schema.reserve_completion(function);
         output.initialize(function);
         pending.initialize(function);
-        self.emit_entry_this_into_value(&receiver, function).expect("callable entry");
+        self.emit_entry_this_into_value(&receiver, function)
+            .expect("callable entry");
         let exit = self.open_frame(ControlFrameKind::Block, function);
         self.emit_value_to_current_function_realm_object_locals(&receiver, &pending, function)?;
         self.emit_native_object_abrupt_exit(&pending, &output, exit, function);

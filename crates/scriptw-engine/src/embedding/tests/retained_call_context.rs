@@ -349,7 +349,9 @@ fn capture_snapshot_clears_cached_js_throw_signal_and_rethrows_after_restore() {
         let run = export(&instance, &mut store, "run");
         let escape = export(&instance, &mut store, "escape");
         // Populate the cached singleton `exnref` global before snapshotting.
-        let five = instance.value(&mut store, ForeignValue::Number(5.0)).unwrap();
+        let five = instance
+            .value(&mut store, ForeignValue::Number(5.0))
+            .unwrap();
         assert_eq!(
             normal(instance.call(&mut store, &run, None, &[five]).unwrap()).as_number(),
             Some(24.0)

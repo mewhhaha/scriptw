@@ -60,7 +60,9 @@ impl ImmutableGlobalValue {
                 let _ = schema
                     .struct_type::<crate::gc_types::BoxedNumber>()
                     .construct(
-                        (crate::gc_types::GcOperand::i64(f64::INFINITY.to_bits() as i64),),
+                        (crate::gc_types::GcOperand::i64(
+                            f64::INFINITY.to_bits() as i64
+                        ),),
                         function,
                     );
                 destination.store(function);

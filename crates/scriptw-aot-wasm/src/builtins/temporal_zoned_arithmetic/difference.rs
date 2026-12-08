@@ -130,9 +130,9 @@ impl<'a> FunctionBuilder<'a> {
     ) -> Result<Function, EmitError> {
         use crate::runtime_helpers::{HelperParameters, TemporalZonedDateDifferenceParameters};
         if !real {
-            return Ok(self.temporal_calendar_helper_stub(
-                RuntimeHelperId::TemporalZonedDateDifference,
-            ));
+            return Ok(
+                self.temporal_calendar_helper_stub(RuntimeHelperId::TemporalZonedDateDifference)
+            );
         }
         let mut function = self.begin_helper_body(RuntimeHelperId::TemporalZonedDateDifference);
         let parameters =
@@ -168,8 +168,11 @@ impl<'a> FunctionBuilder<'a> {
             parameters.zone_fixed_seconds,
             &mut function,
         );
-        let calendar =
-            TemporalCalendarSlotLocals::from_helper_id(self, parameters.calendar_id, &mut function)?;
+        let calendar = TemporalCalendarSlotLocals::from_helper_id(
+            self,
+            parameters.calendar_id,
+            &mut function,
+        )?;
         let result = self.emit_temporal_zoned_date_difference_kernel(
             &origin,
             &dest,

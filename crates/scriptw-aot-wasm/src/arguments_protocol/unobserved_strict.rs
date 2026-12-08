@@ -668,19 +668,13 @@ impl BodyWalk {
                         .local_bindings
                         .iter()
                         .all(|local| unobserved_name(&local.name))
-                    && inline
-                        .fallback_args
-                        .iter()
-                        .all(|arg| self.expression(arg))
+                    && inline.fallback_args.iter().all(|arg| self.expression(arg))
                     && inline.body.iter().all(|stmt| self.statement(stmt))
             }
             ExprIr::JsonStringifyPlainObject(json) => {
                 self.expression(&json.callee)
                     && self.expression(&json.json_receiver)
-                    && json
-                        .entries
-                        .iter()
-                        .all(|(_, value)| self.expression(value))
+                    && json.entries.iter().all(|(_, value)| self.expression(value))
             }
             ExprIr::ConstantTableLookup(lookup) => {
                 unobserved_name(&lookup.table_binding)

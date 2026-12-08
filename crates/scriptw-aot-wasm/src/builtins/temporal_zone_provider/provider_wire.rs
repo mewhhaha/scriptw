@@ -311,9 +311,7 @@ impl FunctionBuilder<'_> {
             }
             NamedTimeZoneDataRequest::Offset { .. }
             | NamedTimeZoneDataRequest::OffsetRaw { .. }
-            | NamedTimeZoneDataRequest::Inverse { .. } => {
-                message.append_u64_constant(0, schema, f)
-            }
+            | NamedTimeZoneDataRequest::Inverse { .. } => message.append_u64_constant(0, schema, f),
         }
         message.append_utf8(request.identifier(), schema, f);
         self.emit_temporal_provider_message(operation, message.finish(schema, f), f)

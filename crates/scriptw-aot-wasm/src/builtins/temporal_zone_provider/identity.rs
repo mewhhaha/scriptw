@@ -131,9 +131,9 @@ impl FunctionBuilder<'_> {
     ) -> Result<Function, EmitError> {
         use crate::runtime_helpers::{HelperParameters, TemporalParseTimeZoneValueParameters};
         if !real {
-            return Ok(self.temporal_calendar_helper_stub(
-                RuntimeHelperId::TemporalParseTimeZoneValue,
-            ));
+            return Ok(
+                self.temporal_calendar_helper_stub(RuntimeHelperId::TemporalParseTimeZoneValue)
+            );
         }
         let mut function = self.begin_helper_body(RuntimeHelperId::TemporalParseTimeZoneValue);
         let parameters =
@@ -211,8 +211,7 @@ impl FunctionBuilder<'_> {
         let (nullable_id, nullable_primary) = schema
             .call_helper(
                 crate::runtime_helpers::TemporalResolveZoneIdentifierArguments::new(
-                    identifier,
-                    &realm,
+                    identifier, &realm,
                 ),
                 self.runtime_helper_base()?,
                 f,
@@ -242,9 +241,9 @@ impl FunctionBuilder<'_> {
     ) -> Result<Function, EmitError> {
         use crate::runtime_helpers::{HelperParameters, TemporalResolveZoneIdentifierParameters};
         if !real {
-            return Ok(self.temporal_calendar_helper_stub(
-                RuntimeHelperId::TemporalResolveZoneIdentifier,
-            ));
+            return Ok(
+                self.temporal_calendar_helper_stub(RuntimeHelperId::TemporalResolveZoneIdentifier)
+            );
         }
         let mut function = self.begin_helper_body(RuntimeHelperId::TemporalResolveZoneIdentifier);
         let parameters =

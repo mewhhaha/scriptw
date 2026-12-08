@@ -711,10 +711,7 @@ impl ScalarNumberLoop {
                         function.branch_if_to_label(miss);
                     }
                     builder.emit_read_local_binding_number_bits_or_branch(
-                        binding.id,
-                        bits,
-                        miss,
-                        function,
+                        binding.id, bits, miss, function,
                     );
                     if let Some((lower, upper)) = range {
                         for (bound, comparison) in
@@ -1980,9 +1977,7 @@ impl FunctionBuilder<'_> {
                         LocalBindingStorage::Packed(_) => {
                             let bits = schema.reserve_i64_local(function);
                             self.emit_read_local_binding_scalar_number_bits(
-                                binding.id,
-                                bits,
-                                function,
+                                binding.id, bits, function,
                             );
                             bits.load(function);
                             schema.release_i64_local(bits, function);

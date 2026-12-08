@@ -234,9 +234,13 @@ impl FunctionBuilder<'_> {
                     .reference(),
                 function,
             );
-            schema
-                .struct_type::<BindingCell>()
-                .read_value(&cell, output, schema, self.runtime_helper_base, function);
+            schema.struct_type::<BindingCell>().read_value(
+                &cell,
+                output,
+                schema,
+                self.runtime_helper_base,
+                function,
+            );
             cell.clear(function);
         }
         self.pop_control(ControlFrameKind::If);

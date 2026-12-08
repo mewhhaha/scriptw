@@ -2828,9 +2828,9 @@ impl<'a> FunctionBuilder<'a> {
     ) -> Result<Function, EmitError> {
         use crate::runtime_helpers::{HelperParameters, TemporalPlainDateIsoFieldParameters};
         if !real {
-            return Ok(self.temporal_calendar_helper_stub(
-                RuntimeHelperId::TemporalPlainDateIsoField,
-            ));
+            return Ok(
+                self.temporal_calendar_helper_stub(RuntimeHelperId::TemporalPlainDateIsoField)
+            );
         }
         let mut function = self.begin_helper_body(RuntimeHelperId::TemporalPlainDateIsoField);
         let parameters =
@@ -2904,22 +2904,16 @@ impl<'a> FunctionBuilder<'a> {
     ) -> Result<Function, EmitError> {
         use crate::runtime_helpers::{HelperParameters, TemporalDateFieldValueParameters};
         if !real {
-            return Ok(
-                self.temporal_calendar_helper_stub(RuntimeHelperId::TemporalDateFieldValue)
-            );
+            return Ok(self.temporal_calendar_helper_stub(RuntimeHelperId::TemporalDateFieldValue));
         }
         let mut function = self.begin_helper_body(RuntimeHelperId::TemporalDateFieldValue);
-        let parameters =
-            self.helper_parameters::<TemporalDateFieldValueParameters>(&mut function);
+        let parameters = self.helper_parameters::<TemporalDateFieldValueParameters>(&mut function);
         let schema = self.runtime_schema();
         let output = schema.reserve_value_local(&mut function);
         output.set_undefined(&mut function);
         let iso = [parameters.year, parameters.month, parameters.day];
-        let date = self.emit_temporal_project_calendar_date(
-            parameters.calendar_id,
-            iso,
-            &mut function,
-        );
+        let date =
+            self.emit_temporal_project_calendar_date(parameters.calendar_id, iso, &mut function);
         for field in TemporalPlainDateField::ALL {
             parameters.field.load(&mut function);
             function.instruction(&Instruction::I32Const(field.code()));

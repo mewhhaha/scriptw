@@ -646,9 +646,7 @@ impl FunctionBuilder<'_> {
             f,
         )?;
         self.completion().initialize(f);
-        self.completion()
-            .value()
-            .set_reference(&record, schema, f);
+        self.completion().value().set_reference(&record, schema, f);
         record.clear(f);
         self.completion().emit(f);
         self.clear_helper_function_context(f);

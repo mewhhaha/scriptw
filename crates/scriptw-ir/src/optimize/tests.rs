@@ -107,9 +107,10 @@ fn stmts_contain_object_literal_with_key(stmts: &[StatementIr], key: &str) -> bo
 
 fn expr_contains_object_literal_with_key(expr: &TypedExpr, key: &str) -> bool {
     if let ExprIr::ObjectLiteral(props) = &expr.expr {
-        if props.iter().any(|p| {
-            matches!(p, crate::ObjectPropertyIr::Data { key: k, .. } if k == key)
-        }) {
+        if props
+            .iter()
+            .any(|p| matches!(p, crate::ObjectPropertyIr::Data { key: k, .. } if k == key))
+        {
             return true;
         }
     }
@@ -239,7 +240,11 @@ fn optimizes_edge_middleware_full_inline_json_and_capture_chain() {
         .iter()
         .find(|j| j.const_json.is_none())
         .expect("expected dynamic { user, path, at } JsonStringifyPlainObject");
-    let dynamic_keys: Vec<&str> = dynamic_json.entries.iter().map(|(k, _)| k.as_str()).collect();
+    let dynamic_keys: Vec<&str> = dynamic_json
+        .entries
+        .iter()
+        .map(|(k, _)| k.as_str())
+        .collect();
     assert_eq!(dynamic_keys, vec!["user", "path", "at"]);
     assert!(matches!(
         dynamic_json.entries[2].1.expr,
@@ -573,12 +578,30 @@ fn capture_licm_marks_immutable_and_effectively_immutable_deep_captures() {
             .unwrap_or_else(|| panic!("missing capture `{name}` in `{}`", f.name))
             .immutable_before_use
     };
-    assert!(flag(leaf, "paramImm"), "unwritten param must be immutable_before_use");
-    assert!(flag(leaf, "v0"), "leading unwritten var must be immutable_before_use");
-    assert!(flag(leaf, "l0"), "unwritten BeforeAnyReference let must be immutable_before_use");
-    assert!(flag(leaf, "c0"), "const object BeforeAnyReference must be immutable_before_use");
-    assert!(flag(leaf, "v1"), "nested leading unwritten var must be immutable_before_use");
-    assert!(!flag(leaf, "mutated"), "mutated let must NOT be immutable_before_use");
+    assert!(
+        flag(leaf, "paramImm"),
+        "unwritten param must be immutable_before_use"
+    );
+    assert!(
+        flag(leaf, "v0"),
+        "leading unwritten var must be immutable_before_use"
+    );
+    assert!(
+        flag(leaf, "l0"),
+        "unwritten BeforeAnyReference let must be immutable_before_use"
+    );
+    assert!(
+        flag(leaf, "c0"),
+        "const object BeforeAnyReference must be immutable_before_use"
+    );
+    assert!(
+        flag(leaf, "v1"),
+        "nested leading unwritten var must be immutable_before_use"
+    );
+    assert!(
+        !flag(leaf, "mutated"),
+        "mutated let must NOT be immutable_before_use"
+    );
 
     let read_var = find_fn(&program, "readVar");
     assert!(
@@ -715,9 +738,7 @@ fn edge_html_keeps_multi_callsite_escape_html_out_of_line() {
         "run() should still inline single-callsite handle()"
     );
     assert!(
-        !inlined_in_run
-            .iter()
-            .any(|c| c.target_id == escape_html.id),
+        !inlined_in_run.iter().any(|c| c.target_id == escape_html.id),
         "multi-callsite escapeHtml must stay out-of-line in run()"
     );
 }

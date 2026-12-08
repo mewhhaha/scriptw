@@ -293,10 +293,14 @@ impl FunctionBuilder<'_> {
             parameters.zone_fixed_seconds,
             &mut function,
         );
-        let calendar =
-            TemporalCalendarSlotLocals::from_helper_id(self, parameters.calendar_id, &mut function)?;
+        let calendar = TemporalCalendarSlotLocals::from_helper_id(
+            self,
+            parameters.calendar_id,
+            &mut function,
+        )?;
         let prepared = self.reserve_temporal_iso_record_result(&mut function);
-        let overflow = self.emit_temporal_constant_overflow(TemporalOverflow::Constrain, &mut function);
+        let overflow =
+            self.emit_temporal_constant_overflow(TemporalOverflow::Constrain, &mut function);
         self.emit_temporal_add_calendar_date(
             &calendar,
             iso_fields[0],
@@ -335,8 +339,11 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         let completed = CompletedTemporalIsoArithmeticLocals { fields: iso_fields };
-        let selected_iso =
-            self.emit_temporal_iso_record_from_arithmetic_into(prepared, &completed, &mut function)?;
+        let selected_iso = self.emit_temporal_iso_record_from_arithmetic_into(
+            prepared,
+            &completed,
+            &mut function,
+        )?;
         completed.release(self, &mut function);
         let coordinate =
             self.emit_temporal_local_coordinate_from_iso_record(&selected_iso, &mut function)?;
@@ -656,9 +663,8 @@ impl FunctionBuilder<'_> {
             HelperParameters, TemporalZonedNudgeToCalendarUnitParameters,
         };
         if !real {
-            return Ok(self.temporal_calendar_helper_stub(
-                RuntimeHelperId::TemporalZonedNudgeToCalendarUnit,
-            ));
+            return Ok(self
+                .temporal_calendar_helper_stub(RuntimeHelperId::TemporalZonedNudgeToCalendarUnit));
         }
         let mut function =
             self.begin_helper_body(RuntimeHelperId::TemporalZonedNudgeToCalendarUnit);
@@ -713,8 +719,11 @@ impl FunctionBuilder<'_> {
             parameters.zone_fixed_seconds,
             &mut function,
         );
-        let calendar =
-            TemporalCalendarSlotLocals::from_helper_id(self, parameters.calendar_id, &mut function)?;
+        let calendar = TemporalCalendarSlotLocals::from_helper_id(
+            self,
+            parameters.calendar_id,
+            &mut function,
+        )?;
         self.emit_temporal_zoned_nudge_to_calendar_unit_kernel(
             parameters.sign,
             date,
@@ -1701,8 +1710,11 @@ impl FunctionBuilder<'_> {
             parameters.zone_fixed_seconds,
             &mut function,
         );
-        let calendar =
-            TemporalCalendarSlotLocals::from_helper_id(self, parameters.calendar_id, &mut function)?;
+        let calendar = TemporalCalendarSlotLocals::from_helper_id(
+            self,
+            parameters.calendar_id,
+            &mut function,
+        )?;
         let mut duration = TemporalZonedInternalDurationLocals {
             date: [
                 parameters.dur_years,

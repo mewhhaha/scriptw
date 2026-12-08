@@ -76,13 +76,7 @@ impl FunctionBuilder<'_> {
                 f.instruction(&Instruction::I64Const(MAX_STRING_LENGTH));
                 f.instruction(&Instruction::I64GtU);
                 b.emit_branch_if_to_target(exit, f);
-                b.emit_uri_decode_fast_latin1(
-                    DecodeMode::FormComponent,
-                    &input,
-                    &output,
-                    exit,
-                    f,
-                )?;
+                b.emit_uri_decode_fast_latin1(DecodeMode::FormComponent, &input, &output, exit, f)?;
                 let units = s
                     .reserve_gc_local(f)
                     .initialize(b.emit_string_code_units(&input, f), f);
@@ -134,11 +128,7 @@ impl FunctionBuilder<'_> {
         let s = self.runtime_schema();
         let fallback = self.open_frame(ControlFrameKind::Block, f);
         let latin1 = s.reserve_gc_local(f).initialize(
-            input.sealed_subtype_or_branch::<Latin1String>(
-                s,
-                self.local_branch_label(fallback),
-                f,
-            ),
+            input.sealed_subtype_or_branch::<Latin1String>(s, self.local_branch_label(fallback), f),
             f,
         );
         let bytes = s.reserve_gc_local(f).initialize(
@@ -346,7 +336,9 @@ impl FunctionBuilder<'_> {
 
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
-        for l in [tmp, lo, hi, zero, written, prefix_len, unit, pos, end, len, off] {
+        for l in [
+            tmp, lo, hi, zero, written, prefix_len, unit, pos, end, len, off,
+        ] {
             s.release_i32_local(l, f);
         }
         bytes.clear(f);

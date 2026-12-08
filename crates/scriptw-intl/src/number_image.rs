@@ -5,9 +5,7 @@ use crate::image::{DataImageComponent, DataImageEnvelope};
 use crate::number_format::{NumberProfiles, NUMBER_FORMAT_DATA_SHA256};
 #[cfg(feature = "projection")]
 use crate::{CustomProfileId, LocaleId};
-use crate::{
-    IntlDataDigest, IntlDataImageError, IntlDataProfile, ListDataImage, LocaleDataImage,
-};
+use crate::{IntlDataDigest, IntlDataImageError, IntlDataProfile, ListDataImage, LocaleDataImage};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, OnceLock};

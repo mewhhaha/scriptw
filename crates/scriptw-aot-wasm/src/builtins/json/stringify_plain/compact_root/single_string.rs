@@ -53,8 +53,7 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32And);
         self.open_frame(ControlFrameKind::If, f);
         {
-            let output =
-                Latin1StringConstruction::allocate(s, s.reserve_gc_local(f), offset, f);
+            let output = Latin1StringConstruction::allocate(s, s.reserve_gc_local(f), offset, f);
             offset.set_constant(0, f);
             let cursor = CompactJsonCursor {
                 target: CompactJsonTarget::Latin1(&output),

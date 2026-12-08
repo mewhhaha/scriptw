@@ -438,8 +438,11 @@ impl<'a> FunctionBuilder<'a> {
         let mut function = self.begin_helper_body(RuntimeHelperId::TemporalNowPlainIso);
         let parameters = self.helper_parameters::<TemporalNowPlainIsoParameters>(&mut function);
         let prepared = self.reserve_temporal_zone_identity(&mut function);
-        let zone =
-            self.emit_temporal_time_zone_or_system_into(prepared, &parameters.input, &mut function)?;
+        let zone = self.emit_temporal_time_zone_or_system_into(
+            prepared,
+            &parameters.input,
+            &mut function,
+        )?;
         let epoch = self.emit_temporal_now_epoch(&mut function)?;
         let instant = NormalizedTemporalInstantLocals::from_epoch(epoch);
         let snapshot = self.emit_temporal_zone_snapshot(&zone, &instant, &mut function)?;
@@ -1590,18 +1593,16 @@ impl<'a> FunctionBuilder<'a> {
     ) -> Result<Function, EmitError> {
         use crate::runtime_helpers::{HelperParameters, TemporalZonedDateTimeIsoFieldParameters};
         if !real {
-            return Ok(self.temporal_calendar_helper_stub(
-                RuntimeHelperId::TemporalZonedDateTimeIsoField,
-            ));
+            return Ok(
+                self.temporal_calendar_helper_stub(RuntimeHelperId::TemporalZonedDateTimeIsoField)
+            );
         }
         let mut function = self.begin_helper_body(RuntimeHelperId::TemporalZonedDateTimeIsoField);
         let parameters =
             self.helper_parameters::<TemporalZonedDateTimeIsoFieldParameters>(&mut function);
         let schema = self.runtime_schema();
-        let record = self.emit_temporal_branded_zoned_record_from_value(
-            &parameters.this_value,
-            &mut function,
-        )?;
+        let record = self
+            .emit_temporal_branded_zoned_record_from_value(&parameters.this_value, &mut function)?;
         let instant =
             self.emit_temporal_normalized_instant_from_zoned_record(&record, &mut function)?;
         let zone = self.emit_temporal_zone_from_zoned_record(&record, &mut function)?;
@@ -4898,9 +4899,7 @@ impl<'a> FunctionBuilder<'a> {
     ) -> Result<Function, EmitError> {
         use crate::runtime_helpers::{HelperParameters, TemporalInstantToStringParameters};
         if !real {
-            return Ok(
-                self.temporal_calendar_helper_stub(RuntimeHelperId::TemporalInstantToString)
-            );
+            return Ok(self.temporal_calendar_helper_stub(RuntimeHelperId::TemporalInstantToString));
         }
         let mut function_body = self.begin_helper_body(RuntimeHelperId::TemporalInstantToString);
         let f = &mut function_body;

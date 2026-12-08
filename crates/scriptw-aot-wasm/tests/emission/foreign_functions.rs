@@ -326,8 +326,7 @@ fn assert_foreign_wrappers() {
                     for operator in body.get_operators_reader().unwrap() {
                         match operator.unwrap() {
                             Operator::TryTable { try_table } => {
-                                if try_table.catches
-                                    == vec![wasmparser::Catch::AllRef { label: 0 }]
+                                if try_table.catches == vec![wasmparser::Catch::AllRef { label: 0 }]
                                 {
                                     unwind_all_ref += 1;
                                     continue;

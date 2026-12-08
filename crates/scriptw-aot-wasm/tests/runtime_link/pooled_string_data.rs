@@ -243,8 +243,7 @@ fn speed_literal_reads_follow_their_descriptor_slots() {
                 let at = (encoded & !LATIN1_FLAG) as usize;
                 let len = u32::from_le_bytes(row[4..].try_into().unwrap()) as usize;
                 if is_latin1 {
-                    text.is_ascii()
-                        && images[0].get(at..at + len) == Some(text.as_bytes())
+                    text.is_ascii() && images[0].get(at..at + len) == Some(text.as_bytes())
                 } else {
                     images[0].get(at..at + 2 * len) == Some(utf16_expected.as_slice())
                 }

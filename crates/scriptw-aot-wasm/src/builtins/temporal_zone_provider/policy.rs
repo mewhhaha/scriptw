@@ -57,11 +57,7 @@ impl FunctionBuilder<'_> {
                 offset_kind,
                 offset_has_seconds,
             } => {
-                for (local, maximum) in [
-                    (has_time, 1),
-                    (offset_kind, 2),
-                    (offset_has_seconds, 1),
-                ] {
+                for (local, maximum) in [(has_time, 1), (offset_kind, 2), (offset_has_seconds, 1)] {
                     local.load(function);
                     function.instruction(&Instruction::I64Const(maximum));
                     function.instruction(&Instruction::I64GtU);
@@ -245,7 +241,10 @@ impl FunctionBuilder<'_> {
             &mut function,
         )?;
         out_epoch.replace(
-            instant.epoch_nanoseconds().load(schema, &mut function).nullable(),
+            instant
+                .epoch_nanoseconds()
+                .load(schema, &mut function)
+                .nullable(),
             &mut function,
         );
         instant.floor_seconds().load(&mut function);
@@ -467,9 +466,9 @@ impl FunctionBuilder<'_> {
     ) -> Result<Function, EmitError> {
         use crate::runtime_helpers::{HelperParameters, TemporalGetEpochNanosecondsForParameters};
         if !real {
-            return Ok(self.temporal_calendar_helper_stub(
-                RuntimeHelperId::TemporalGetEpochNanosecondsFor,
-            ));
+            return Ok(
+                self.temporal_calendar_helper_stub(RuntimeHelperId::TemporalGetEpochNanosecondsFor)
+            );
         }
         let mut function = self.begin_helper_body(RuntimeHelperId::TemporalGetEpochNanosecondsFor);
         let parameters =
@@ -548,7 +547,10 @@ impl FunctionBuilder<'_> {
         possible.release(self, &mut function);
         let instant = self.emit_temporal_complete_selected_instant(output, &mut function)?;
         out_epoch.replace(
-            instant.epoch_nanoseconds().load(schema, &mut function).nullable(),
+            instant
+                .epoch_nanoseconds()
+                .load(schema, &mut function)
+                .nullable(),
             &mut function,
         );
         instant.floor_seconds().load(&mut function);

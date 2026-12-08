@@ -1230,8 +1230,11 @@ impl<'a> FunctionBuilder<'a> {
         }
         let exit = self.open_frame(ControlFrameKind::Block, &mut function);
         self.throw_handler_stack.push(exit);
-        let calendar =
-            TemporalCalendarSlotLocals::from_helper_id(self, parameters.calendar_id, &mut function)?;
+        let calendar = TemporalCalendarSlotLocals::from_helper_id(
+            self,
+            parameters.calendar_id,
+            &mut function,
+        )?;
         self.emit_temporal_relative_nudge_to_calendar_unit_kernel(
             &calendar,
             parameters.sign,
@@ -1240,7 +1243,11 @@ impl<'a> FunctionBuilder<'a> {
             parameters.origin_nanos,
             parameters.dest_days,
             parameters.dest_nanos,
-            [parameters.iso_year, parameters.iso_month, parameters.iso_day],
+            [
+                parameters.iso_year,
+                parameters.iso_month,
+                parameters.iso_day,
+            ],
             parameters.iso_seconds,
             parameters.iso_subsecond,
             parameters.increment,
@@ -3667,8 +3674,11 @@ impl<'a> FunctionBuilder<'a> {
         let zero = schema.reserve_i64_local(&mut function);
         function.instruction(&Instruction::I64Const(0));
         zero.store(&mut function);
-        let calendar =
-            TemporalCalendarSlotLocals::from_helper_id(self, parameters.calendar_id, &mut function)?;
+        let calendar = TemporalCalendarSlotLocals::from_helper_id(
+            self,
+            parameters.calendar_id,
+            &mut function,
+        )?;
         self.emit_temporal_duration_round_plain_math(
             &calendar,
             &fields,

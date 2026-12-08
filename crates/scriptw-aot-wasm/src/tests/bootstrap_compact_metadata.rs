@@ -351,7 +351,11 @@ fn native_bootstrap_defers_thrower_metadata_and_retains_source_publication() {
     }
     let import = program_allocator.expect("P imports the allocation helper");
     assert!(
-        source_calls.iter().filter(|&&callee| callee == import).count() >= 2,
+        source_calls
+            .iter()
+            .filter(|&&callee| callee == import)
+            .count()
+            >= 2,
         "P uses {exported_name} for both the source constructor and the arrow function"
     );
     expect_valid_module(&artifact, 0);

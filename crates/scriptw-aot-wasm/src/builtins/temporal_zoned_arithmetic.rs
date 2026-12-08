@@ -277,9 +277,8 @@ impl<'a> FunctionBuilder<'a> {
             HelperParameters, TemporalAddZonedInternalDurationParameters,
         };
         if !real {
-            return Ok(self.temporal_calendar_helper_stub(
-                RuntimeHelperId::TemporalAddZonedInternalDuration,
-            ));
+            return Ok(self
+                .temporal_calendar_helper_stub(RuntimeHelperId::TemporalAddZonedInternalDuration));
         }
         let mut function =
             self.begin_helper_body(RuntimeHelperId::TemporalAddZonedInternalDuration);
@@ -311,8 +310,11 @@ impl<'a> FunctionBuilder<'a> {
             parameters.zone_fixed_seconds,
             &mut function,
         );
-        let calendar =
-            TemporalCalendarSlotLocals::from_helper_id(self, parameters.calendar_id, &mut function)?;
+        let calendar = TemporalCalendarSlotLocals::from_helper_id(
+            self,
+            parameters.calendar_id,
+            &mut function,
+        )?;
         let date: [I64Local; 4] = std::array::from_fn(|_| schema.reserve_i64_local(&mut function));
         for (src, dst) in [
             parameters.dur_years,
@@ -350,7 +352,10 @@ impl<'a> FunctionBuilder<'a> {
             &mut function,
         )?;
         out_epoch.replace(
-            result.epoch_nanoseconds().load(schema, &mut function).nullable(),
+            result
+                .epoch_nanoseconds()
+                .load(schema, &mut function)
+                .nullable(),
             &mut function,
         );
         result.floor_seconds().load(&mut function);

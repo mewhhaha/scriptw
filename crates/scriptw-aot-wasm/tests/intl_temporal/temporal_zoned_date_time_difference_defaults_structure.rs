@@ -110,7 +110,7 @@ fn shared_reader_gets_each_setting_once_in_spec_order() {
     assert!(reader.contains("plan.fallback_largest_unit()"));
     assert!(reader.contains("plan.largest_allowed_unit()"));
     assert!(reader.contains("plan.invalid_unit_message()"));
-    assert!(
-        reader.contains("self.emit_temporal_negate_rounding_mode_if_since(mode_local, is_since, function);")
-    );
+    assert!(reader.contains(
+        "self.emit_temporal_negate_rounding_mode_if_since(mode_local, is_since, function);"
+    ));
 }

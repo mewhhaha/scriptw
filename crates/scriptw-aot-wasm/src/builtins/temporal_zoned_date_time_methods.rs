@@ -115,18 +115,15 @@ impl FunctionBuilder<'_> {
             HelperParameters, TemporalZonedDateTimeAddSubtractParameters,
         };
         if !real {
-            return Ok(self.temporal_calendar_helper_stub(
-                RuntimeHelperId::TemporalZonedDateTimeAddSubtract,
-            ));
+            return Ok(self
+                .temporal_calendar_helper_stub(RuntimeHelperId::TemporalZonedDateTimeAddSubtract));
         }
         let mut function =
             self.begin_helper_body(RuntimeHelperId::TemporalZonedDateTimeAddSubtract);
         let parameters =
             self.helper_parameters::<TemporalZonedDateTimeAddSubtractParameters>(&mut function);
-        let branded = self.emit_temporal_branded_zoned_record_from_value(
-            &parameters.this_value,
-            &mut function,
-        )?;
+        let branded = self
+            .emit_temporal_branded_zoned_record_from_value(&parameters.this_value, &mut function)?;
         self.emit_temporal_add_duration_to_zoned_date_time(
             &branded,
             parameters.mode,
@@ -209,22 +206,16 @@ impl FunctionBuilder<'_> {
         &mut self,
         real: bool,
     ) -> Result<Function, EmitError> {
-        use crate::runtime_helpers::{
-            HelperParameters, TemporalZonedDateTimeSinceUntilParameters,
-        };
+        use crate::runtime_helpers::{HelperParameters, TemporalZonedDateTimeSinceUntilParameters};
         if !real {
-            return Ok(self.temporal_calendar_helper_stub(
-                RuntimeHelperId::TemporalZonedDateTimeSinceUntil,
-            ));
+            return Ok(self
+                .temporal_calendar_helper_stub(RuntimeHelperId::TemporalZonedDateTimeSinceUntil));
         }
-        let mut function =
-            self.begin_helper_body(RuntimeHelperId::TemporalZonedDateTimeSinceUntil);
+        let mut function = self.begin_helper_body(RuntimeHelperId::TemporalZonedDateTimeSinceUntil);
         let parameters =
             self.helper_parameters::<TemporalZonedDateTimeSinceUntilParameters>(&mut function);
-        let branded = self.emit_temporal_branded_zoned_record_from_value(
-            &parameters.this_value,
-            &mut function,
-        )?;
+        let branded = self
+            .emit_temporal_branded_zoned_record_from_value(&parameters.this_value, &mut function)?;
         self.emit_temporal_difference_zoned_date_time(
             &branded,
             parameters.mode,

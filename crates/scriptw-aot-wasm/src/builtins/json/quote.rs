@@ -332,9 +332,7 @@ impl FunctionBuilder<'_> {
             .reserve_gc_local(f)
             .initialize(string.load(s, f).cast_subtype::<Utf16String>(s, f), f);
         let units = s.reserve_gc_local(f).initialize(
-            s.field(Utf16StringSchema::UNITS)
-                .read(&u, s, f)
-                .reference(),
+            s.field(Utf16StringSchema::UNITS).read(&u, s, f).reference(),
             f,
         );
         let index = s.reserve_i32_local(f);
@@ -817,7 +815,14 @@ impl FunctionBuilder<'_> {
         count.load(f);
         self.open_frame(ControlFrameKind::If, f);
         if dst_utf16 {
-            output.append_reserved_bytes_as_utf16(bytes, start, count, self.runtime_helper_base, s, f);
+            output.append_reserved_bytes_as_utf16(
+                bytes,
+                start,
+                count,
+                self.runtime_helper_base,
+                s,
+                f,
+            );
         } else {
             output.append_reserved_bytes(bytes, start, count, s, f);
         }

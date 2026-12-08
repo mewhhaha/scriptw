@@ -282,18 +282,12 @@ impl<'a> FunctionBuilder<'a> {
         }
         self.completion.value().set_undefined(&mut function);
         if let Some(frame) = frame {
-            let has_parameter_expressions = self
-                .params
-                .iter()
-                .any(|param| param.default_init.is_some())
-                || self
-                    .body
-                    .statements
-                    .iter()
-                    .any(|statement| matches!(statement, StatementIr::ParameterInitialization { .. }));
-            if !had_reusable_parameters
-                && !has_parameter_expressions
-                && self.environment_depth == 0
+            let has_parameter_expressions =
+                self.params.iter().any(|param| param.default_init.is_some())
+                    || self.body.statements.iter().any(|statement| {
+                        matches!(statement, StatementIr::ParameterInitialization { .. })
+                    });
+            if !had_reusable_parameters && !has_parameter_expressions && self.environment_depth == 0
             {
                 let mut fresh_own_env_names = std::collections::HashSet::new();
                 self.initialize_fresh_resumable_direct_lexical_bindings(

@@ -304,31 +304,22 @@ pub(super) fn kernel_for_artifact(
     } else {
         let locale =
             LocaleDataImage::from_bytes(cow_into_arc(locale)).map_err(|_| invalid_image())?;
-        let lists = ListDataImage::from_bytes(cow_into_arc(lists), &locale)
-            .map_err(|_| invalid_image())?;
+        let lists =
+            ListDataImage::from_bytes(cow_into_arc(lists), &locale).map_err(|_| invalid_image())?;
         let collators = CollatorDataImage::from_bytes(cow_into_arc(collators), &locale)
             .map_err(|_| invalid_image())?;
-        let numbers =
-            NumberProfilesDataImage::from_bytes(cow_into_arc(numbers), &locale, &lists)
-                .map_err(|_| invalid_image())?;
+        let numbers = NumberProfilesDataImage::from_bytes(cow_into_arc(numbers), &locale, &lists)
+            .map_err(|_| invalid_image())?;
         let segmenters = SegmenterDataImage::from_bytes(cow_into_arc(segmenters), &locale)
             .map_err(|_| invalid_image())?;
-        let display_names =
-            DisplayNamesDataImage::from_bytes(cow_into_arc(display_names), &locale)
+        let display_names = DisplayNamesDataImage::from_bytes(cow_into_arc(display_names), &locale)
+            .map_err(|_| invalid_image())?;
+        let relative_times =
+            RelativeTimeDataImage::from_bytes(cow_into_arc(relative_times), &locale, &numbers)
                 .map_err(|_| invalid_image())?;
-        let relative_times = RelativeTimeDataImage::from_bytes(
-            cow_into_arc(relative_times),
-            &locale,
-            &numbers,
-        )
-        .map_err(|_| invalid_image())?;
-        let durations = DurationDataImage::from_bytes(
-            cow_into_arc(durations),
-            &locale,
-            &numbers,
-            &lists,
-        )
-        .map_err(|_| invalid_image())?;
+        let durations =
+            DurationDataImage::from_bytes(cow_into_arc(durations), &locale, &numbers, &lists)
+                .map_err(|_| invalid_image())?;
         let named_zones = NamedTimeZoneDataImage::from_bytes(cow_into_arc(named_zones))
             .map_err(|_| invalid_image())?;
         let date_time =
@@ -795,9 +786,8 @@ mod tests {
 
     #[test]
     fn zstd_compressed_component_sections_admit_and_reject_corrupt_frames() {
-        let selection = scriptw_intl::IntlDataSelection::new(
-            scriptw_intl::IntlCompilationProfile::Minimal,
-        );
+        let selection =
+            scriptw_intl::IntlDataSelection::new(scriptw_intl::IntlCompilationProfile::Minimal);
         let compilation = selection.compilation_data().unwrap();
         let sections = compilation.component_sections();
         let identity = compilation.identity().artifact_identity();

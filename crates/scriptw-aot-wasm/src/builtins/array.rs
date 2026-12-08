@@ -3,8 +3,8 @@ use super::super::*;
 use crate::control_flow::SyncIteratorConsumer;
 use crate::gc_types::{
     ArrayObject, ArrayObjectSchema, BindingCell, BindingCellSchema, CompactDataShapeSchema,
-    CompletionLocals, GcLocal, GcOperand, I32Local, I64Local, OrdinaryObject,
-    OrdinaryObjectSchema, ProxyObject, ScalarValue, StoredValue, ValueLocals,
+    CompletionLocals, GcLocal, GcOperand, I32Local, I64Local, OrdinaryObject, OrdinaryObjectSchema,
+    ProxyObject, ScalarValue, StoredValue, ValueLocals,
 };
 use scriptw_ir::{ArrayAccumulationElementIr, ArrayAccumulationIr, ArrayAccumulationTargetIr};
 

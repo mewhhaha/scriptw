@@ -4,12 +4,12 @@ use crate::data_pack::Asset;
 use crate::datetime::*;
 use crate::image::{DataImageComponent, DataImageEnvelope};
 use crate::provider::{DateTimeProvider, LocaleCanonicalizationData, NamedTimeZones};
-#[cfg(feature = "projection")]
-use crate::{CustomProfileId, LocaleId};
 use crate::{
     embedded_locale_data_image, embedded_named_time_zone_data_image, IntlDataDigest,
     IntlDataImageError, IntlDataProfile, LocaleDataImage, NamedTimeZoneDataImage,
 };
+#[cfg(feature = "projection")]
+use crate::{CustomProfileId, LocaleId};
 use icu_provider_blob::BlobDataProvider;
 use std::sync::{Arc, OnceLock};
 

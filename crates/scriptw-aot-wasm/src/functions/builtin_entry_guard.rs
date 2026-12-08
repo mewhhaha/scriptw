@@ -44,13 +44,14 @@ use crate::environments::GlobalDeclarativeNames;
 use crate::function_entry::PlannedBodyEntry;
 use crate::gc_types::{
     BuiltinEntryProof, BuiltinEntryProofSchema, Environment, EnvironmentSchema, ExecutableCodeKind,
-    ExecutableCodeSchema, FunctionContextSchema, FunctionObject, FunctionObjectSchema, GcFieldNullability, GcI32Constant, GcLocal, GcOperand,
-    GlobalReadSiteRecord, GlobalReadSiteRecordSchema, I32Local, IntrinsicPropertyStorage,
-    IntrinsicPropertyStorageSchema, NamedBinding, NamedBindingTable, NonNullable, Nullable,
-    ObjectPropertyStorage, OrdinaryObject, OrdinaryObjectSchema, OrdinaryPropertyStorage,
-    OrdinaryPropertyStorageSchema, PropertyDescriptorSchema, PropertyEntry, PropertyEntrySchema,
-    PropertyTable, RealmRecord, RealmRecordSchema, RuntimeSchema, SiteRecordGlobal,
-    StoredValueSchema, StringValue, ValueLocals,
+    ExecutableCodeSchema, FunctionContextSchema, FunctionObject, FunctionObjectSchema,
+    GcFieldNullability, GcI32Constant, GcLocal, GcOperand, GlobalReadSiteRecord,
+    GlobalReadSiteRecordSchema, I32Local, IntrinsicPropertyStorage, IntrinsicPropertyStorageSchema,
+    NamedBinding, NamedBindingTable, NonNullable, Nullable, ObjectPropertyStorage, OrdinaryObject,
+    OrdinaryObjectSchema, OrdinaryPropertyStorage, OrdinaryPropertyStorageSchema,
+    PropertyDescriptorSchema, PropertyEntry, PropertyEntrySchema, PropertyTable, RealmRecord,
+    RealmRecordSchema, RuntimeSchema, SiteRecordGlobal, StoredValueSchema, StringValue,
+    ValueLocals,
 };
 use crate::heap::{DemandConstructor, DescriptorMask, ErrorIntrinsicConstructor};
 use crate::intrinsics::IntrinsicPropertyLayoutId;

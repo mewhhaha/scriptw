@@ -253,7 +253,8 @@ impl FunctionBuilder<'_> {
         let length_arg = s.reserve_value_local(f);
         let options = s.reserve_value_local(f);
         let new_target = s.reserve_value_local(f);
-        self.emit_entry_new_target_into_value(&new_target, f).expect("callable entry");
+        self.emit_entry_new_target_into_value(&new_target, f)
+            .expect("callable entry");
         let length = s.reserve_i64_local(f);
         let maximum = s.reserve_i64_local(f);
         let resizable = s.reserve_i32_local(f);
@@ -406,7 +407,8 @@ impl FunctionBuilder<'_> {
         let output = s.reserve_completion(f);
         output.initialize(f);
         let receiver = s.reserve_value_local(f);
-        self.emit_entry_this_into_value(&receiver, f).expect("callable entry");
+        self.emit_entry_this_into_value(&receiver, f)
+            .expect("callable entry");
         let number = s.reserve_i64_local(f);
         let flag = s.reserve_i32_local(f);
         let exit = self.open_frame(ControlFrameKind::Block, f);
@@ -520,7 +522,8 @@ impl FunctionBuilder<'_> {
         let output = s.reserve_completion(f);
         output.initialize(f);
         let receiver = s.reserve_value_local(f);
-        self.emit_entry_this_into_value(&receiver, f).expect("callable entry");
+        self.emit_entry_this_into_value(&receiver, f)
+            .expect("callable entry");
         let number = s.reserve_i64_local(f);
         let flag = s.reserve_i32_local(f);
         let exit = self.open_frame(ControlFrameKind::Block, f);
@@ -612,7 +615,8 @@ impl FunctionBuilder<'_> {
         output.initialize(f);
         let pending = s.reserve_completion(f);
         let receiver = s.reserve_value_local(f);
-        self.emit_entry_this_into_value(&receiver, f).expect("callable entry");
+        self.emit_entry_this_into_value(&receiver, f)
+            .expect("callable entry");
         let argument = s.reserve_value_local(f);
         self.emit_builtin_arg_to_value(0, &argument, f);
         let size = s.reserve_i64_local(f);
@@ -1255,7 +1259,8 @@ impl FunctionBuilder<'_> {
         output.initialize(f);
         let pending = s.reserve_completion(f);
         let receiver = s.reserve_value_local(f);
-        self.emit_entry_this_into_value(&receiver, f).expect("callable entry");
+        self.emit_entry_this_into_value(&receiver, f)
+            .expect("callable entry");
         let argument = s.reserve_value_local(f);
         self.emit_builtin_arg_to_value(0, &argument, f);
         let length = s.reserve_i64_local(f);

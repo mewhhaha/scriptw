@@ -1860,8 +1860,12 @@ impl FunctionBuilder<'_> {
             .field(ArrayCompactDataStorageSchema::VALUES)
             .read(&array, s, f)
             .reference();
-        s.array_type::<PackedValueTable>()
-            .write_top(values, slot, GcOperand::eq_reference(&p.value), f);
+        s.array_type::<PackedValueTable>().write_top(
+            values,
+            slot,
+            GcOperand::eq_reference(&p.value),
+            f,
+        );
         array.clear(f);
         f.instruction(&Instruction::I32Const(1));
         f.instruction(&Instruction::Return);

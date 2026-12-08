@@ -600,7 +600,8 @@ impl FunctionBuilder<'_> {
         let value_val = s.reserve_value_local(f);
         self.emit_unpack_eqref_into_value(value, &value_val, f);
         let recv_ref = receiver_val.as_ref().unwrap_or(&target_val);
-        let result = self.emit_static_write_call(site, &target_val, recv_ref, &value_val, succeeded, f);
+        let result =
+            self.emit_static_write_call(site, &target_val, recv_ref, &value_val, succeeded, f);
         value_val.clear(f);
         if let Some(local) = receiver_val {
             local.clear(f);
@@ -628,11 +629,7 @@ impl FunctionBuilder<'_> {
     ) {
         let s = self.runtime_schema();
         let object = s.reserve_non_null_gc_local(f).initialize(
-            base.sealed_reference_or_branch::<OrdinaryObject>(
-                s,
-                self.local_branch_label(miss),
-                f,
-            ),
+            base.sealed_reference_or_branch::<OrdinaryObject>(s, self.local_branch_label(miss), f),
             f,
         );
         // Proves both inline-compact layout and non-null shape so `ref.eq`
@@ -965,11 +962,7 @@ impl FunctionBuilder<'_> {
     ) {
         let s = self.runtime_schema();
         let object = s.reserve_non_null_gc_local(f).initialize(
-            base.sealed_reference_or_branch::<OrdinaryObject>(
-                s,
-                self.local_branch_label(miss),
-                f,
-            ),
+            base.sealed_reference_or_branch::<OrdinaryObject>(s, self.local_branch_label(miss), f),
             f,
         );
         let live_shape = s

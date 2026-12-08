@@ -2207,16 +2207,18 @@ impl FunctionBuilder<'_> {
             }
             local.store(function);
         }
-        let store_value = |presence: &Presence<&ValueLocals, I32Local>, function: &mut Function| {
-            match presence.value() {
-                Some(v) => schema
-                    .reserve_gc_local(function)
-                    .initialize(schema.struct_type::<StoredValue>().from_value(v, function), function),
+        let store_value =
+            |presence: &Presence<&ValueLocals, I32Local>, function: &mut Function| match presence
+                .value()
+            {
+                Some(v) => schema.reserve_gc_local(function).initialize(
+                    schema.struct_type::<StoredValue>().from_value(v, function),
+                    function,
+                ),
                 None => schema
                     .reserve_gc_local(function)
                     .initialize(schema.stored_undefined(function), function),
-            }
-        };
+            };
         let value = store_value(&desc.value, function);
         let getter = store_value(&desc.get, function);
         let setter = store_value(&desc.set, function);
@@ -2271,10 +2273,16 @@ impl FunctionBuilder<'_> {
             core::array::from_fn(|_| schema.reserve_i32_local(&mut function));
         for (field, local) in [
             (PartialPropertyDescriptorSchema::VALUE_PRESENT, present[0]),
-            (PartialPropertyDescriptorSchema::WRITABLE_PRESENT, present[1]),
+            (
+                PartialPropertyDescriptorSchema::WRITABLE_PRESENT,
+                present[1],
+            ),
             (PartialPropertyDescriptorSchema::GETTER_PRESENT, present[2]),
             (PartialPropertyDescriptorSchema::SETTER_PRESENT, present[3]),
-            (PartialPropertyDescriptorSchema::ENUMERABLE_PRESENT, present[4]),
+            (
+                PartialPropertyDescriptorSchema::ENUMERABLE_PRESENT,
+                present[4],
+            ),
             (
                 PartialPropertyDescriptorSchema::CONFIGURABLE_PRESENT,
                 present[5],

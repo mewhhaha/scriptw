@@ -313,7 +313,12 @@ fn computed_getv_hits_leave_before_boxing_conversion_and_full_lookup() {
             assert!(
                 operators[compact_read..to_key_call]
                     .iter()
-                    .any(|op| matches!(op, Operator::Br { relative_depth: 1 | 2 })),
+                    .any(|op| matches!(
+                        op,
+                        Operator::Br {
+                            relative_depth: 1 | 2
+                        }
+                    )),
                 "compact raw-string own-data hit exits before key conversion"
             );
             verified_runtime = true;

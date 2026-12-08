@@ -307,8 +307,13 @@ impl CapturedCalls {
                     }
                     function.instruction(&Instruction::I32Eqz);
                     builder.emit_branch_if_to_target(decline, function);
-                    s.struct_type::<BindingCell>()
-                        .read_value(&cell, &value, s, builder.runtime_helper_base, function);
+                    s.struct_type::<BindingCell>().read_value(
+                        &cell,
+                        &value,
+                        s,
+                        builder.runtime_helper_base,
+                        function,
+                    );
                     value.tag().load(function);
                     function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Number.tag()));
                     function.instruction(&Instruction::I32Ne);
@@ -461,8 +466,13 @@ impl CapturedCallRoots {
             function.instruction(&Instruction::I64ReinterpretF64);
             bits.store(function);
             value.set_number(bits, function);
-            s.struct_type::<BindingCell>()
-                .write_value(cell, &value, s, builder.runtime_helper_base, function);
+            s.struct_type::<BindingCell>().write_value(
+                cell,
+                &value,
+                s,
+                builder.runtime_helper_base,
+                function,
+            );
             builder.pop_control(ControlFrameKind::If);
             function.instruction(&Instruction::End);
         }

@@ -307,11 +307,13 @@ impl<'a> FunctionBuilder<'a> {
             }
             let value = schema.reserve_value_local(function);
             if let Some(slot) = self.owned_env_slot(LEXICAL_THIS_NAME) {
-                self.emit_entry_this_into_value(&value, function).expect("callable entry");
+                self.emit_entry_this_into_value(&value, function)
+                    .expect("callable entry");
                 self.write_env_slot_from_locals(slot, 0, &value, function);
             }
             if let Some(slot) = self.owned_env_slot(LEXICAL_NEW_TARGET_NAME) {
-                self.emit_entry_new_target_into_value(&value, function).expect("callable entry");
+                self.emit_entry_new_target_into_value(&value, function)
+                    .expect("callable entry");
                 self.write_env_slot_from_locals(slot, 0, &value, function);
             }
             if let Some(slot) = self.owned_env_slot(LEXICAL_HOME_OBJECT_NAME) {

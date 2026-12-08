@@ -66,7 +66,9 @@ pub(super) fn precompiled_minimal_runtime(
                 let owner = Arc::clone(
                     embedded_runtime::CargoExecutionRuntime::native_host()
                         .transpose()?
-                        .ok_or_else(|| EngineError::new("Cargo NativeHost runtime is unavailable"))?,
+                        .ok_or_else(|| {
+                            EngineError::new("Cargo NativeHost runtime is unavailable")
+                        })?,
                 );
                 owner.check_precompiled(key, mode)?;
                 let (module, cache) = memory_cached_wasm_module(

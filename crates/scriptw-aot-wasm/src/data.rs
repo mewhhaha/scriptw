@@ -4694,8 +4694,7 @@ impl StringPool {
             .expect("pooled literal slice fits the Wasm data segment byte domain");
         if is_latin1 {
             for unit in units {
-                self.pooled_code_unit_bytes
-                    .extend_from_slice(&[unit as u8]);
+                self.pooled_code_unit_bytes.extend_from_slice(&[unit as u8]);
             }
         } else {
             for unit in units {

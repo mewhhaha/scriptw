@@ -796,7 +796,11 @@ impl<'a> ArrayReadBorrow<'a> {
                 LocalBindingStorage::Unboxed(value) => value.scalar().load(function),
                 LocalBindingStorage::Packed(_) => {
                     let bits = s.reserve_i64_local(function);
-                    builder.emit_read_local_binding_scalar_number_bits(plan.counter, bits, function);
+                    builder.emit_read_local_binding_scalar_number_bits(
+                        plan.counter,
+                        bits,
+                        function,
+                    );
                     bits.load(function);
                     s.release_i64_local(bits, function);
                 }
@@ -826,9 +830,7 @@ impl<'a> ArrayReadBorrow<'a> {
                 borrow.array.replace(array_ref.nullable(), function);
             }
             RegionInputSource::Cell(_) => {
-                let source = source
-                    .as_ref()
-                    .expect("cell input reserves a value local");
+                let source = source.as_ref().expect("cell input reserves a value local");
                 source.set_undefined(function);
                 plan.array.load(source, builder, decline, function);
                 borrow.array.replace(

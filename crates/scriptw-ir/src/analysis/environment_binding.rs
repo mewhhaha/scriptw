@@ -442,7 +442,10 @@ fn proven_lexical_bindings_in_statement_list(
                 Declaration::Lexical(_) | Declaration::ClassDeclaration(_) => None,
             };
             if let Some(sym) = sym {
-                hoisted_fns.entry(sym).or_default().push(declaration.as_ref());
+                hoisted_fns
+                    .entry(sym)
+                    .or_default()
+                    .push(declaration.as_ref());
             }
         }
     }
@@ -489,7 +492,8 @@ fn proven_lexical_bindings_in_statement_list(
                             collect_binding_identifiers(variable.binding(), &mut bound_ids);
                             for ident in &bound_ids {
                                 let name = interner.resolve_expect(ident.sym()).to_string();
-                                if name != "arguments" && !collector.seen_syms.contains(&ident.sym())
+                                if name != "arguments"
+                                    && !collector.seen_syms.contains(&ident.sym())
                                 {
                                     let storage_name = match scope_kind {
                                         LexicalScopeKind::Activation => name,
@@ -808,8 +812,22 @@ mod tests {
             ParseOptions::script(),
         );
         for proven in [
-            "priorVar", "priorLet", "bareLet", "now", "label", "flag", "empty", "neg", "sum",
-            "big", "tpl", "alias", "derived", "table", "buckets", "afterCall",
+            "priorVar",
+            "priorLet",
+            "bareLet",
+            "now",
+            "label",
+            "flag",
+            "empty",
+            "neg",
+            "sum",
+            "big",
+            "tpl",
+            "alias",
+            "derived",
+            "table",
+            "buckets",
+            "afterCall",
         ] {
             assert_eq!(
                 capture_init(&program, "handle", proven),
@@ -827,7 +845,14 @@ mod tests {
                 "hoisted -> {proven}"
             );
         }
-        for proven in ["now", "table", "buckets", "afterCall", "priorLet", "bareLet"] {
+        for proven in [
+            "now",
+            "table",
+            "buckets",
+            "afterCall",
+            "priorLet",
+            "bareLet",
+        ] {
             assert_eq!(
                 single_arrow_capture_init(&program, proven),
                 CapturedBindingInitializationIr::BeforeAnyReference,

@@ -402,8 +402,12 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         let row = s.struct_type::<ArrayFromAsyncState>();
-        row.field(ArrayFromAsyncStateSchema::STAGE)
-            .write(&parameters.state, stage.operand(), s, &mut f);
+        row.field(ArrayFromAsyncStateSchema::STAGE).write(
+            &parameters.state,
+            stage.operand(),
+            s,
+            &mut f,
+        );
         stage.clear(s, &mut f);
         let capability = s.reserve_gc_local(&mut f).initialize(
             row.field(ArrayFromAsyncStateSchema::THROWAWAY_CAPABILITY)

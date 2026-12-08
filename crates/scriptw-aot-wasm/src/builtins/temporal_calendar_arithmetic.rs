@@ -858,13 +858,10 @@ impl FunctionBuilder<'_> {
     ) -> Result<Function, EmitError> {
         use crate::runtime_helpers::{HelperParameters, TemporalCalendarAddDateParameters};
         if !real {
-            return Ok(
-                self.temporal_calendar_helper_stub(RuntimeHelperId::TemporalCalendarAddDate)
-            );
+            return Ok(self.temporal_calendar_helper_stub(RuntimeHelperId::TemporalCalendarAddDate));
         }
         let mut function = self.begin_helper_body(RuntimeHelperId::TemporalCalendarAddDate);
-        let parameters =
-            self.helper_parameters::<TemporalCalendarAddDateParameters>(&mut function);
+        let parameters = self.helper_parameters::<TemporalCalendarAddDateParameters>(&mut function);
         self.completion().initialize(&mut function);
         let exit = self.open_frame(ControlFrameKind::Block, &mut function);
         self.throw_handler_stack.push(exit);

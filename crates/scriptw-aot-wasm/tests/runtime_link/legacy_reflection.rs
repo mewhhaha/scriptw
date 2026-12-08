@@ -251,12 +251,18 @@ fn legacy_depth_and_parameter_pool_allocate_only_on_their_first_use() {
 
     let mapped_ops = source_body("mappedAtDepth").operators();
     assert_eq!(
-        mapped_ops.iter().filter(|op| call_enters_mapped(op)).count(),
+        mapped_ops
+            .iter()
+            .filter(|op| call_enters_mapped(op))
+            .count(),
         1,
         "mappedAtDepth enters mapped legacy activation via helper::legacy_activation_enter_mapped"
     );
     assert_eq!(
-        mapped_ops.iter().filter(|op| call_allocates_pool(op)).count(),
+        mapped_ops
+            .iter()
+            .filter(|op| call_allocates_pool(op))
+            .count(),
         0,
         "mappedAtDepth delegates mapped pool allocation to helper::legacy_activation_enter_mapped"
     );
@@ -276,9 +282,7 @@ fn legacy_depth_and_parameter_pool_allocate_only_on_their_first_use() {
         )),
         "legacy_activation_enter_mapped publishes the frame into the same depth array"
     );
-    let runtime_allocates_pool = |op: &Operator<'_>| {
-        matches!(op, Operator::Call { function_index } if *function_index == allocate_pool.index)
-    };
+    let runtime_allocates_pool = |op: &Operator<'_>| matches!(op, Operator::Call { function_index } if *function_index == allocate_pool.index);
     assert_eq!(
         enter_mapped_ops
             .iter()

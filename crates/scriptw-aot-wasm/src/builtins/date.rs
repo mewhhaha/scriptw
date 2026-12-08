@@ -355,7 +355,8 @@ impl FunctionBuilder<'_> {
             DateMakeDateFromComponentsParameters, HelperParameters, RuntimeHelperId,
         };
         let mut function = self.begin_helper_body(RuntimeHelperId::DateMakeDateFromComponents);
-        let parameters = self.helper_parameters::<DateMakeDateFromComponentsParameters>(&mut function);
+        let parameters =
+            self.helper_parameters::<DateMakeDateFromComponentsParameters>(&mut function);
         let day = self.runtime_schema().reserve_i64_local(&mut function);
         let time = self.runtime_schema().reserve_i64_local(&mut function);
         self.emit_date_make_day(

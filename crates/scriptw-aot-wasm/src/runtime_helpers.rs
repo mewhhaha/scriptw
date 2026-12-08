@@ -2898,9 +2898,7 @@ impl RuntimeHelperId {
             Self::JsonStringifyValue
             | Self::JsonStringifyPlainValue
             | Self::JsonStringifyDynamic1
-            | Self::JsonStringifyDynamic2 => {
-                emission.holds(RuntimeHelperFact::UsesJsonStringify)
-            }
+            | Self::JsonStringifyDynamic2 => emission.holds(RuntimeHelperFact::UsesJsonStringify),
             Self::CompactArrayLiteral => true,
             Self::InitializeInstanceElements => true,
         }

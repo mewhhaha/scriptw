@@ -1083,8 +1083,7 @@ impl<'a> FunctionBuilder<'a> {
     }
 
     pub(crate) fn definite_init_recording_enabled(&self) -> bool {
-        self.root_cell_tables.definite_init.untracked_if_depth == 0
-            && !self.is_resumable_function()
+        self.root_cell_tables.definite_init.untracked_if_depth == 0 && !self.is_resumable_function()
     }
 
     pub(crate) fn is_unchecked_lexical_storage(&self, storage: BindingStorage) -> bool {
@@ -1134,10 +1133,7 @@ impl<'a> FunctionBuilder<'a> {
 
     pub(crate) fn mark_local_definitely_initialized(&mut self, id: crate::emit::LocalBindingId) {
         if self.definite_init_recording_enabled() {
-            self.root_cell_tables
-                .definite_init
-                .current
-                .insert_local(id);
+            self.root_cell_tables.definite_init.current.insert_local(id);
         }
     }
 
@@ -1317,9 +1313,13 @@ impl<'a> FunctionBuilder<'a> {
         function: &mut Function,
     ) {
         let schema = self.runtime_schema();
-        schema
-            .struct_type::<BindingCell>()
-            .write_value(cell, value, schema, self.runtime_helper_base, function);
+        schema.struct_type::<BindingCell>().write_value(
+            cell,
+            value,
+            schema,
+            self.runtime_helper_base,
+            function,
+        );
     }
 
     pub(crate) fn emit_write_environment_cell_packed_eq(

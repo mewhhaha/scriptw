@@ -1041,9 +1041,7 @@ impl FunctionBuilder<'_> {
 
         // DirectBind: `fn.bind(thisArg)` with empty bound arguments.
         kind.load(function);
-        function.instruction(&Instruction::I32Const(
-            BoundFastCallKind::DirectBind.code(),
-        ));
+        function.instruction(&Instruction::I32Const(BoundFastCallKind::DirectBind.code()));
         function.instruction(&Instruction::I32Eq);
         self.open_frame(ControlFrameKind::If, function);
         let target = schema.reserve_gc_local(function).initialize(
@@ -1386,9 +1384,8 @@ impl FunctionBuilder<'_> {
                             inputs.call_planned_eq(planned, schema, out_eq, function);
                         }
                         LocalCallEntry::Published { entry, code } => {
-                            inputs.call_published_with_code_eq(
-                                code, entry, schema, out_eq, function,
-                            );
+                            inputs
+                                .call_published_with_code_eq(code, entry, schema, out_eq, function);
                         }
                     },
                     LocalCallDestination::Completion(result) if throwing => match entry {

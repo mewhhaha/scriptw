@@ -81,9 +81,9 @@ impl FunctionBuilder<'_> {
     ) -> Result<Function, EmitError> {
         use crate::runtime_helpers::{HelperParameters, TemporalZoneSnapshotIsoRecordParameters};
         if !real {
-            return Ok(self.temporal_calendar_helper_stub(
-                RuntimeHelperId::TemporalZoneSnapshotIsoRecord,
-            ));
+            return Ok(
+                self.temporal_calendar_helper_stub(RuntimeHelperId::TemporalZoneSnapshotIsoRecord)
+            );
         }
         let mut function = self.begin_helper_body(RuntimeHelperId::TemporalZoneSnapshotIsoRecord);
         let parameters =
@@ -1394,9 +1394,9 @@ impl FunctionBuilder<'_> {
     ) -> Result<Function, EmitError> {
         use crate::runtime_helpers::{HelperParameters, TemporalCalendarCanonicalizeParameters};
         if !real {
-            return Ok(self.temporal_calendar_helper_stub(
-                RuntimeHelperId::TemporalCalendarCanonicalize,
-            ));
+            return Ok(
+                self.temporal_calendar_helper_stub(RuntimeHelperId::TemporalCalendarCanonicalize)
+            );
         }
         let mut function = self.begin_helper_body(RuntimeHelperId::TemporalCalendarCanonicalize);
         let parameters =

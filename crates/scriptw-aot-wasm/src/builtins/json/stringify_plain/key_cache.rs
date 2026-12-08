@@ -263,15 +263,8 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Eqz);
         f.instruction(&Instruction::I32Add);
         end.store(f);
-        let words = self.emit_json_pack_key_words(
-            &body,
-            &offsets,
-            count,
-            words_needed,
-            end,
-            all_latin1,
-            f,
-        );
+        let words =
+            self.emit_json_pack_key_words(&body, &offsets, count, words_needed, end, all_latin1, f);
         s.release_i32_local(all_latin1, f);
         body.clear(f);
         offsets.clear(f);

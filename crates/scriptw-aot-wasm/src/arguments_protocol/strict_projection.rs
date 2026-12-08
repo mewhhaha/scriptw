@@ -617,7 +617,10 @@ impl ReadOnlyUses<'_> {
                         scriptw_ir::ConstantTableLookupKindIr::HasOwn {
                             callee,
                             object_receiver,
-                        } => self.expression(callee, false) && self.expression(object_receiver, false),
+                        } => {
+                            self.expression(callee, false)
+                                && self.expression(object_receiver, false)
+                        }
                         scriptw_ir::ConstantTableLookupKindIr::Get => true,
                     }
             }

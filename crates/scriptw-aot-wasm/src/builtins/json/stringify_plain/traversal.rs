@@ -549,10 +549,12 @@ impl FunctionBuilder<'_> {
             s.emit_ordinary_inline_slot_read_const(&object, index, &slot_eq, f);
             let ok = self.open_frame(ControlFrameKind::Block, f);
             slot_eq.load(f);
-            f.instruction(&Instruction::RefTestNonNull(wasm_encoder::HeapType::Abstract {
-                shared: false,
-                ty: wasm_encoder::AbstractHeapType::I31,
-            }));
+            f.instruction(&Instruction::RefTestNonNull(
+                wasm_encoder::HeapType::Abstract {
+                    shared: false,
+                    ty: wasm_encoder::AbstractHeapType::I31,
+                },
+            ));
             self.emit_branch_if_to_target(ok, f);
             slot_eq.test_reference::<StringValue>(s, f);
             self.emit_branch_if_to_target(ok, f);
@@ -957,7 +959,10 @@ impl FunctionBuilder<'_> {
         header: &GcLocal<OrdinaryObject>,
         decline: ControlTarget,
         f: &mut Function,
-    ) -> (GcLocal<CompactDataShape>, GcLocal<PackedValueTable, Nullable>) {
+    ) -> (
+        GcLocal<CompactDataShape>,
+        GcLocal<PackedValueTable, Nullable>,
+    ) {
         let s = self.runtime_schema();
         let shape_opt = s
             .reserve_gc_local::<CompactDataShape, Nullable>(f)

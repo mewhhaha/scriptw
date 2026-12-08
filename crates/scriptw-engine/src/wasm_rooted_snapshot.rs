@@ -1019,118 +1019,115 @@ impl<S: AsContextMut<Data = WasmHostState>> SnapshotBackend for NativeSnapshot<'
             ));
         }
         let storage_opt = self.reference(header, F::ObjectProperties)?;
-        let (compact_entry, ordinary_storage, ordinary_ordinal_offset) =
-            if let Some(mut storage) = storage_opt {
-                let promote_count = if self.has_layout(storage, L::IntrinsicStorage)? {
-                    match self.field(storage, F::IntrinsicCount)? {
-                        WasmtimeVal::I32(count) => Some(count as u32 as usize),
-                        _ => return Err(invariant("invalid intrinsic property extent")),
-                    }
-                } else if self.has_layout(storage, L::InlineSymbolStorage)? {
-                    Some(
-                        1 + usize::from(
-                            self.reference(storage, F::InlineSymbolSecondKey)?.is_some(),
-                        ),
+        let (compact_entry, ordinary_storage, ordinary_ordinal_offset) = if let Some(mut storage) =
+            storage_opt
+        {
+            let promote_count = if self.has_layout(storage, L::IntrinsicStorage)? {
+                match self.field(storage, F::IntrinsicCount)? {
+                    WasmtimeVal::I32(count) => Some(count as u32 as usize),
+                    _ => return Err(invariant("invalid intrinsic property extent")),
+                }
+            } else if self.has_layout(storage, L::InlineSymbolStorage)? {
+                Some(1 + usize::from(self.reference(storage, F::InlineSymbolSecondKey)?.is_some()))
+            } else {
+                None
+            };
+            if let Some(count) = promote_count {
+                if count > remaining.saturating_sub(ordered.len()) {
+                    return Err(cap(SnapshotBudgetDimension::Properties));
+                }
+                budget.work(count)?;
+                let mut results = [WasmtimeVal::AnyRef(None)];
+                self.ensure_property_storage
+                    .call(
+                        &mut *self.store,
+                        &[WasmtimeVal::AnyRef(Some(header.to_anyref()))],
+                        &mut results,
                     )
-                } else {
-                    None
-                };
-                if let Some(count) = promote_count {
-                    if count > remaining.saturating_sub(ordered.len()) {
-                        return Err(cap(SnapshotBudgetDimension::Properties));
+                    .map_err(invariant)?;
+                storage = eq_reference(self.store, results[0].clone())?
+                    .ok_or_else(|| invariant("property storage resolver returned null"))?;
+            }
+            let mut ordinary_storage = Some(storage);
+            let mut ordinary_ordinal_offset = usize::from(array.is_some());
+            if self.has_layout(storage, L::GlobalBuiltinBacking)? {
+                if array.is_some() {
+                    return Err(invariant("global builtin backing on Array header"));
+                }
+                let rows = self.required_reference(storage, F::GlobalBuiltinRows)?;
+                let count = u32::try_from(self.integer(rows, F::IntrinsicCount)?)
+                    .map_err(|_| invariant("invalid global builtin row extent"))?;
+                if count > L::GLOBAL_BUILTIN_ROW_LIMIT {
+                    return Err(invariant("global builtin row extent exceeds deletion mask"));
+                }
+                let low = self.integer(storage, F::GlobalBuiltinDeletedLow)? as u64;
+                let high = self.integer(storage, F::GlobalBuiltinDeletedHigh)? as u64;
+                let deleted = u128::from(low) | (u128::from(high) << 64);
+                if deleted.checked_shr(count).is_some_and(|bits| bits != 0) {
+                    return Err(invariant("global builtin deletion outside row extent"));
+                }
+                if (count - deleted.count_ones()) as usize > remaining {
+                    return Err(cap(SnapshotBudgetDimension::Properties));
+                }
+                budget.work(count as usize)?;
+                for ordinal in 0..count {
+                    if deleted & (1_u128 << ordinal) != 0 {
+                        continue;
                     }
-                    budget.work(count)?;
-                    let mut results = [WasmtimeVal::AnyRef(None)];
-                    self.ensure_property_storage
+                    let mut results = [WasmtimeVal::AnyRef(None), WasmtimeVal::AnyRef(None)];
+                    self.global_builtin_row
                         .call(
                             &mut *self.store,
-                            &[WasmtimeVal::AnyRef(Some(header.to_anyref()))],
+                            &[
+                                WasmtimeVal::AnyRef(Some(storage.to_anyref())),
+                                WasmtimeVal::I32(ordinal as i32),
+                            ],
                             &mut results,
                         )
                         .map_err(invariant)?;
-                    storage = eq_reference(self.store, results[0].clone())?
-                        .ok_or_else(|| invariant("property storage resolver returned null"))?;
+                    let [key, descriptor] = results;
+                    let key = eq_reference(self.store, key)?
+                        .ok_or_else(|| invariant("missing global builtin key"))?;
+                    let key = self.string(key, budget)?;
+                    let index = array_index(key.units());
+                    let descriptor = eq_reference(self.store, descriptor)?
+                        .ok_or_else(|| invariant("missing global builtin descriptor"))?;
+                    ordered.push((
+                        if index.is_some() { 0 } else { 1 },
+                        index.unwrap_or(0),
+                        ordinal as usize,
+                        SnapshotRawProperty {
+                            key: SnapshotRawKey::String(key),
+                            descriptor: self.descriptor(descriptor, budget)?,
+                        },
+                    ));
                 }
-                let mut ordinary_storage = Some(storage);
-                let mut ordinary_ordinal_offset = usize::from(array.is_some());
-                if self.has_layout(storage, L::GlobalBuiltinBacking)? {
-                    if array.is_some() {
-                        return Err(invariant("global builtin backing on Array header"));
-                    }
-                    let rows = self.required_reference(storage, F::GlobalBuiltinRows)?;
-                    let count = u32::try_from(self.integer(rows, F::IntrinsicCount)?)
-                        .map_err(|_| invariant("invalid global builtin row extent"))?;
-                    if count > L::GLOBAL_BUILTIN_ROW_LIMIT {
-                        return Err(invariant("global builtin row extent exceeds deletion mask"));
-                    }
-                    let low = self.integer(storage, F::GlobalBuiltinDeletedLow)? as u64;
-                    let high = self.integer(storage, F::GlobalBuiltinDeletedHigh)? as u64;
-                    let deleted = u128::from(low) | (u128::from(high) << 64);
-                    if deleted.checked_shr(count).is_some_and(|bits| bits != 0) {
-                        return Err(invariant("global builtin deletion outside row extent"));
-                    }
-                    if (count - deleted.count_ones()) as usize > remaining {
-                        return Err(cap(SnapshotBudgetDimension::Properties));
-                    }
-                    budget.work(count as usize)?;
-                    for ordinal in 0..count {
-                        if deleted & (1_u128 << ordinal) != 0 {
-                            continue;
-                        }
-                        let mut results = [WasmtimeVal::AnyRef(None), WasmtimeVal::AnyRef(None)];
-                        self.global_builtin_row
-                            .call(
-                                &mut *self.store,
-                                &[
-                                    WasmtimeVal::AnyRef(Some(storage.to_anyref())),
-                                    WasmtimeVal::I32(ordinal as i32),
-                                ],
-                                &mut results,
-                            )
-                            .map_err(invariant)?;
-                        let [key, descriptor] = results;
-                        let key = eq_reference(self.store, key)?
-                            .ok_or_else(|| invariant("missing global builtin key"))?;
-                        let key = self.string(key, budget)?;
-                        let index = array_index(key.units());
-                        let descriptor = eq_reference(self.store, descriptor)?
-                            .ok_or_else(|| invariant("missing global builtin descriptor"))?;
-                        ordered.push((
-                            if index.is_some() { 0 } else { 1 },
-                            index.unwrap_or(0),
-                            ordinal as usize,
-                            SnapshotRawProperty {
-                                key: SnapshotRawKey::String(key),
-                                descriptor: self.descriptor(descriptor, budget)?,
-                            },
-                        ));
-                    }
-                    ordinary_storage = self.reference(storage, F::GlobalBuiltinAppend)?;
-                    ordinary_ordinal_offset = count as usize;
-                }
-                let compact = if self.has_layout(storage, L::ArrayCompactStorage)? {
-                    let shape = self.required_reference(storage, F::ArrayCompactShape)?;
-                    let values = self.required_reference(storage, F::ArrayCompactValues)?;
-                    let values = self.array(values, L::ArrayValues)?;
-                    Some((shape, NativeCompactPayloads::Array(values)))
-                } else {
-                    None
-                };
-                (compact, ordinary_storage, ordinary_ordinal_offset)
+                ordinary_storage = self.reference(storage, F::GlobalBuiltinAppend)?;
+                ordinary_ordinal_offset = count as usize;
+            }
+            let compact = if self.has_layout(storage, L::ArrayCompactStorage)? {
+                let shape = self.required_reference(storage, F::ArrayCompactShape)?;
+                let values = self.required_reference(storage, F::ArrayCompactValues)?;
+                let values = self.array(values, L::ArrayValues)?;
+                Some((shape, NativeCompactPayloads::Array(values)))
             } else {
-                let shape = self.required_reference(header, F::ObjectInlineShape)?;
-                let slots = [
-                    self.reference(header, F::ObjectSlot0)?,
-                    self.reference(header, F::ObjectSlot1)?,
-                    self.reference(header, F::ObjectSlot2)?,
-                    self.reference(header, F::ObjectSlot3)?,
-                ];
-                (
-                    Some((shape, NativeCompactPayloads::Inline(slots))),
-                    None,
-                    usize::from(array.is_some()),
-                )
+                None
             };
+            (compact, ordinary_storage, ordinary_ordinal_offset)
+        } else {
+            let shape = self.required_reference(header, F::ObjectInlineShape)?;
+            let slots = [
+                self.reference(header, F::ObjectSlot0)?,
+                self.reference(header, F::ObjectSlot1)?,
+                self.reference(header, F::ObjectSlot2)?,
+                self.reference(header, F::ObjectSlot3)?,
+            ];
+            (
+                Some((shape, NativeCompactPayloads::Inline(slots))),
+                None,
+                usize::from(array.is_some()),
+            )
+        };
         if let Some((shape, payloads)) = compact_entry {
             if array.is_some() {
                 return Err(invariant("compact literal storage on Array header"));

@@ -1153,7 +1153,8 @@ impl<'a> FunctionBuilder<'a> {
         let schema = self.runtime_schema();
         let executor = schema.reserve_value_local(function);
         let new_target = schema.reserve_value_local(function);
-        self.emit_entry_new_target_into_value(&new_target, function).expect("callable entry");
+        self.emit_entry_new_target_into_value(&new_target, function)
+            .expect("callable entry");
         let pending = schema.reserve_completion(function);
         pending.initialize(function);
         new_target.tag().load(function);
@@ -2092,7 +2093,8 @@ impl<'a> FunctionBuilder<'a> {
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
         let receiver = schema.reserve_value_local(function);
-        self.emit_entry_this_into_value(&receiver, function).expect("callable entry");
+        self.emit_entry_this_into_value(&receiver, function)
+            .expect("callable entry");
         let pending = schema.reserve_completion(function);
         receiver.reference().load(function);
         function.instruction(&Instruction::RefTestNonNull(
@@ -2144,7 +2146,8 @@ impl<'a> FunctionBuilder<'a> {
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
         let receiver = schema.reserve_value_local(function);
-        self.emit_entry_this_into_value(&receiver, function).expect("callable entry");
+        self.emit_entry_this_into_value(&receiver, function)
+            .expect("callable entry");
         let on_rejected = schema.reserve_value_local(function);
         self.emit_builtin_arg_to_value(0, &on_rejected, function);
         let pending = schema.reserve_completion(function);
@@ -2200,7 +2203,8 @@ impl<'a> FunctionBuilder<'a> {
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
         let receiver = schema.reserve_value_local(function);
-        self.emit_entry_this_into_value(&receiver, function).expect("callable entry");
+        self.emit_entry_this_into_value(&receiver, function)
+            .expect("callable entry");
         let pending = schema.reserve_completion(function);
         self.emit_is_heap_object_like_tag_i32(receiver.tag(), function);
         function.instruction(&Instruction::I32Eqz);
@@ -3591,7 +3595,8 @@ impl<'a> FunctionBuilder<'a> {
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
         let constructor = schema.reserve_value_local(function);
-        self.emit_entry_this_into_value(&constructor, function).expect("callable entry");
+        self.emit_entry_this_into_value(&constructor, function)
+            .expect("callable entry");
         let value = schema.reserve_value_local(function);
         self.emit_builtin_arg_to_value(0, &value, function);
         let done = self.open_frame(ControlFrameKind::Block, function);
@@ -3723,7 +3728,8 @@ impl<'a> FunctionBuilder<'a> {
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
         let constructor = schema.reserve_value_local(function);
-        self.emit_entry_this_into_value(&constructor, function).expect("callable entry");
+        self.emit_entry_this_into_value(&constructor, function)
+            .expect("callable entry");
         let context =
             self.emit_current_function_promise_internal_function_materialization_context(function);
         let capability = self.emit_new_promise_capability(&context, &constructor, function)?;
@@ -3745,7 +3751,8 @@ impl<'a> FunctionBuilder<'a> {
     pub(crate) fn emit_promise_try(&mut self, function: &mut Function) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
         let constructor = schema.reserve_value_local(function);
-        self.emit_entry_this_into_value(&constructor, function).expect("callable entry");
+        self.emit_entry_this_into_value(&constructor, function)
+            .expect("callable entry");
         let callback = schema.reserve_value_local(function);
         self.emit_builtin_arg_to_value(0, &callback, function);
         let undefined = schema.reserve_value_local(function);
@@ -4346,7 +4353,8 @@ impl<'a> FunctionBuilder<'a> {
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
         let constructor = schema.reserve_value_local(function);
-        self.emit_entry_this_into_value(&constructor, function).expect("callable entry");
+        self.emit_entry_this_into_value(&constructor, function)
+            .expect("callable entry");
         let executor =
             self.emit_current_function_promise_internal_function_materialization_context(function);
         let capability = self.emit_new_promise_capability(&executor, &constructor, function)?;

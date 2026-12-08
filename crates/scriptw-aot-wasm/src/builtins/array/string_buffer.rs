@@ -60,12 +60,7 @@ impl ArrayStringBuffer {
         f.instruction(&Instruction::I64GtU);
     }
 
-    fn compute_grown_capacity(
-        &self,
-        required: I32Local,
-        grown: I32Local,
-        f: &mut Function,
-    ) {
+    fn compute_grown_capacity(&self, required: I32Local, grown: I32Local, f: &mut Function) {
         self.capacity.load(f);
         f.instruction(&Instruction::I32Const(2));
         f.instruction(&Instruction::I32Mul);
@@ -304,8 +299,7 @@ impl ArrayStringBuffer {
                 schema.release_i32_local(zero, f);
                 old_bytes.clear(f);
                 self.bytes.set_null(schema, f);
-                self.units
-                    .replace(new_units.load(schema, f).nullable(), f);
+                self.units.replace(new_units.load(schema, f).nullable(), f);
                 new_units.clear(f);
                 new_cap.load(f);
                 self.capacity.store(f);
@@ -367,12 +361,8 @@ impl ArrayStringBuffer {
                 f,
             );
             f.instruction(&Instruction::Else);
-            let exact = StringConstruction::allocate(
-                schema,
-                schema.reserve_gc_local(f),
-                self.length,
-                f,
-            );
+            let exact =
+                StringConstruction::allocate(schema, schema.reserve_gc_local(f), self.length, f);
             exact.copy_units_from(zero, &src_units, self.length, schema, f);
             out.replace(exact.publish(schema, f).nullable(), f);
             f.instruction(&Instruction::End);

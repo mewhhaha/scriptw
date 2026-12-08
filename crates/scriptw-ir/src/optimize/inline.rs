@@ -87,11 +87,8 @@ pub(super) fn inline_small_functions(script: &mut ScriptIr, is_module: bool) {
     // Snapshot candidate callee templates BEFORE mutating any caller bodies so
     // inner helpers expanded inside a function never inflate its template size
     // before it is inlined into an enclosing wrapper's caller.
-    let all_functions_by_id: BTreeMap<FunctionId, &FunctionIr> = script
-        .functions
-        .iter()
-        .map(|f| (f.id.clone(), f))
-        .collect();
+    let all_functions_by_id: BTreeMap<FunctionId, &FunctionIr> =
+        script.functions.iter().map(|f| (f.id.clone(), f)).collect();
 
     let mut candidates = BTreeMap::<FunctionId, InlineCandidate>::new();
     for function in &script.functions {
@@ -149,11 +146,8 @@ pub(super) fn inline_small_functions(script: &mut ScriptIr, is_module: bool) {
     // mutation, because inlining never adds writes to caller locals).
     let mut caller_local_fns = BTreeMap::<FunctionId, BTreeMap<String, KnownFnBinding>>::new();
     for function in &script.functions {
-        let bindings = collect_unwritten_local_fn_bindings(
-            function,
-            &written_env_names,
-            &all_functions_by_id,
-        );
+        let bindings =
+            collect_unwritten_local_fn_bindings(function, &written_env_names, &all_functions_by_id);
         if !bindings.is_empty() {
             caller_local_fns.insert(function.id.clone(), bindings);
         }
@@ -172,9 +166,7 @@ pub(super) fn inline_small_functions(script: &mut ScriptIr, is_module: bool) {
                 continue;
             }
             let caller_id = script.functions[idx].id.clone();
-            let caller_proof_owner = script.functions[idx]
-                .binding_cell_proof_owner()
-                .to_string();
+            let caller_proof_owner = script.functions[idx].binding_cell_proof_owner().to_string();
             let caller_builtin_facts = match &script.functions[idx].builtin_entry {
                 Some(BuiltinEntryRoleIr::Guarded { facts, .. }) => Some(facts.clone()),
                 Some(BuiltinEntryRoleIr::Fallback { .. }) | None => None,
@@ -262,9 +254,11 @@ fn candidate_node_count(
     // binding is a simple formal parameter of a sloppy function (below,
     // `CandidateBodyCheck` proves zero `arguments` reads and zero capturing
     // nested closures exist inside `function`).
-    if function.owned_env_bindings.iter().any(|b| {
-        function.strict || !function.params.iter().any(|p| p.name == b.name)
-    }) {
+    if function
+        .owned_env_bindings
+        .iter()
+        .any(|b| function.strict || !function.params.iter().any(|p| p.name == b.name))
+    {
         return None;
     }
     // Reject named function expressions that reference their own self-binding.
@@ -900,7 +894,9 @@ fn count_stmt_nodes(stmt: &StatementIr) -> usize {
         StatementIr::ModuleUnitOnce { block, .. } => nodes += count_block_nodes(block),
         StatementIr::SyncDisposableScope { body, .. } => nodes += count_block_nodes(body),
         StatementIr::LexicalBlock(stmts)
-        | StatementIr::ParameterInitialization { statements: stmts, .. } => {
+        | StatementIr::ParameterInitialization {
+            statements: stmts, ..
+        } => {
             nodes += stmts.iter().map(count_stmt_nodes).sum::<usize>();
         }
         StatementIr::If {
@@ -1494,7 +1490,8 @@ impl<'a> CallerInlineContext<'a> {
             return;
         }
 
-        let Some((target_id, direct, from_known_param)) = self.resolve_call_target(callee, known_fns)
+        let Some((target_id, direct, from_known_param)) =
+            self.resolve_call_target(callee, known_fns)
         else {
             return;
         };
@@ -1528,22 +1525,15 @@ impl<'a> CallerInlineContext<'a> {
         // knowledge so downstream passes & tests see `ClosedLocalCall`.
         let mut inlined_callee = (**callee).clone();
         if direct && from_known_param {
-            inlined_callee.function_targets =
-                FunctionTargetKnowledge::ClosedLocalCall(ClosedLocalCallTargetIr::new(
-                    target_id.clone(),
-                ));
+            inlined_callee.function_targets = FunctionTargetKnowledge::ClosedLocalCall(
+                ClosedLocalCallTargetIr::new(target_id.clone()),
+            );
         }
 
         let site_id = *self.next_site_id;
         *self.next_site_id += 1;
 
-        let inlined = build_guarded_inline_call(
-            site_id,
-            inlined_callee,
-            callee_fn,
-            args,
-            direct,
-        );
+        let inlined = build_guarded_inline_call(site_id, inlined_callee, callee_fn, args, direct);
         // Never inline a non-Closed callee into a strict-mode proper tail call:
         // wrapping a body that itself calls functions inside a GuardedInlineCall
         // cleanup frame would defeat PTC (e.g. mutual recursion via Math.imul).
@@ -1765,7 +1755,9 @@ impl<'a> CallerInlineContext<'a> {
 }
 
 fn refine_direct_return_info(call_info: ValueInfo, body_info: &ValueInfo) -> ValueInfo {
-    let possible_kinds = call_info.possible_kinds.intersection(body_info.possible_kinds);
+    let possible_kinds = call_info
+        .possible_kinds
+        .intersection(body_info.possible_kinds);
     let possible_kinds = if possible_kinds == KindSet::EMPTY {
         call_info.possible_kinds
     } else {
@@ -1808,11 +1800,7 @@ fn build_guarded_inline_call(
         }
     };
 
-    push_local(
-        result_binding.clone(),
-        BindingMode::Let,
-        ValueKind::Dynamic,
-    );
+    push_local(result_binding.clone(), BindingMode::Let, ValueKind::Dynamic);
 
     // Track which parameter names are written inside the callee body so
     // mutated params get `ValueKind::Dynamic`.
@@ -1823,10 +1811,7 @@ fn build_guarded_inline_call(
     for (idx, param) in callee_fn.params.iter().enumerate() {
         let fresh = format!("$inl.{site_id}.{}", param.name);
         rename_map.insert(param.name.clone(), fresh.clone());
-        let arg = args
-            .get(idx)
-            .cloned()
-            .unwrap_or_else(TypedExpr::undefined);
+        let arg = args.get(idx).cloned().unwrap_or_else(TypedExpr::undefined);
         let kind = if callee_writes.contains(&param.name) {
             ValueKind::Dynamic
         } else {
@@ -1910,13 +1895,12 @@ fn build_guarded_inline_call(
     } else {
         InlineCallEffects::SloppyActivation
     };
-    let fallback_args = if !direct
-        || (!callee_fn.strict && effects == InlineCallEffects::SloppyActivation)
-    {
-        args.to_vec()
-    } else {
-        Vec::new()
-    };
+    let fallback_args =
+        if !direct || (!callee_fn.strict && effects == InlineCallEffects::SloppyActivation) {
+            args.to_vec()
+        } else {
+            Vec::new()
+        };
 
     GuardedInlineCallIr {
         callee,
@@ -2042,7 +2026,9 @@ impl InlineBodyRewriter<'_> {
                 name: self.rename_name(name),
                 init: self.rewrite_expr(init),
             },
-            StatementIr::LexicalBlock(stmts) => StatementIr::LexicalBlock(self.rewrite_stmts(stmts)),
+            StatementIr::LexicalBlock(stmts) => {
+                StatementIr::LexicalBlock(self.rewrite_stmts(stmts))
+            }
             StatementIr::Var(decls) => StatementIr::Var(
                 decls
                     .iter()
@@ -2068,7 +2054,9 @@ impl InlineBodyRewriter<'_> {
             } => StatementIr::If {
                 condition: self.rewrite_expr(condition),
                 then_branch: Box::new(self.rewrite_stmt(then_branch)),
-                else_branch: else_branch.as_ref().map(|eb| Box::new(self.rewrite_stmt(eb))),
+                else_branch: else_branch
+                    .as_ref()
+                    .map(|eb| Box::new(self.rewrite_stmt(eb))),
             },
             StatementIr::While { condition, body } => {
                 self.has_observable_effect = true;
@@ -2289,8 +2277,12 @@ impl InlineBodyRewriter<'_> {
         match key {
             PropertyKeyIr::StaticString(s) => PropertyKeyIr::StaticString(s.clone()),
             PropertyKeyIr::ArrayLength => PropertyKeyIr::ArrayLength,
-            PropertyKeyIr::StringExpr(e) => PropertyKeyIr::StringExpr(Box::new(self.rewrite_expr(e))),
-            PropertyKeyIr::ArrayIndex(e) => PropertyKeyIr::ArrayIndex(Box::new(self.rewrite_expr(e))),
+            PropertyKeyIr::StringExpr(e) => {
+                PropertyKeyIr::StringExpr(Box::new(self.rewrite_expr(e)))
+            }
+            PropertyKeyIr::ArrayIndex(e) => {
+                PropertyKeyIr::ArrayIndex(Box::new(self.rewrite_expr(e)))
+            }
         }
     }
 
@@ -2862,7 +2854,9 @@ fn collect_defs_in_stmt(
         StatementIr::ModuleUnitOnce { block: b, .. } => {
             collect_defs_in_block(b, owner, env_depth, locations);
         }
-        StatementIr::Lexical { init, .. } => collect_defs_in_expr(init, owner, env_depth, locations),
+        StatementIr::Lexical { init, .. } => {
+            collect_defs_in_expr(init, owner, env_depth, locations)
+        }
         StatementIr::LexicalBlock(stmts)
         | StatementIr::ParameterInitialization {
             statements: stmts, ..
@@ -3122,8 +3116,7 @@ fn count_refs_in_expr(
         if let Some(fid) = e.function_targets.exact_single_target() {
             return Some(fid.clone());
         }
-        if let ExprIr::GlobalPropertyRead { name } | ExprIr::GlobalIdentifierRead { name } =
-            &e.expr
+        if let ExprIr::GlobalPropertyRead { name } | ExprIr::GlobalIdentifierRead { name } = &e.expr
         {
             return global_source_fns.get(name).cloned();
         }
@@ -3245,10 +3238,7 @@ fn collect_destructuring_assign_targets_object(
     }
 }
 
-fn collect_destructuring_assign_target(
-    target: &DestructuringTargetIr,
-    out: &mut BTreeSet<String>,
-) {
+fn collect_destructuring_assign_target(target: &DestructuringTargetIr, out: &mut BTreeSet<String>) {
     match target {
         DestructuringTargetIr::AssignmentIdentifier(r) => {
             out.insert(r.name().to_string());
@@ -3792,11 +3782,15 @@ fn demote_dead_direct_only_closures(script: &mut ScriptIr) {
                 crate::FunctionProtocolIr::OrdinaryCallOnly
                     | crate::FunctionProtocolIr::OrdinaryCallAndConstruct
                     | crate::FunctionProtocolIr::Arrow
-                    | crate::FunctionProtocolIr::ObjectMethod(crate::FunctionExecutionKind::Ordinary)
+                    | crate::FunctionProtocolIr::ObjectMethod(
+                        crate::FunctionExecutionKind::Ordinary
+                    )
                     | crate::FunctionProtocolIr::ObjectGetter
                     | crate::FunctionProtocolIr::ObjectSetter
                     | crate::FunctionProtocolIr::ClassConstructor
-                    | crate::FunctionProtocolIr::ClassMethod(crate::FunctionExecutionKind::Ordinary)
+                    | crate::FunctionProtocolIr::ClassMethod(
+                        crate::FunctionExecutionKind::Ordinary
+                    )
                     | crate::FunctionProtocolIr::ClassGetter
                     | crate::FunctionProtocolIr::ClassSetter
             )
@@ -3850,9 +3844,7 @@ fn demote_dead_direct_only_closures(script: &mut ScriptIr) {
             // shifting outer hop counts by -1. Only clear when `f` retains no
             // nested closures and every capture on `f` itself can shift safely.
             if !has_function_body_env {
-                if !nested_fns.is_empty()
-                    || !f.captured_bindings.iter().all(|c| c.hops >= 1)
-                {
+                if !nested_fns.is_empty() || !f.captured_bindings.iter().all(|c| c.hops >= 1) {
                     continue;
                 }
                 for capture in &mut f.captured_bindings {
@@ -3861,8 +3853,7 @@ fn demote_dead_direct_only_closures(script: &mut ScriptIr) {
             }
             f.owned_env_bindings.clear();
         } else {
-            f.owned_env_bindings
-                .retain(|b| (b.slot as usize) < new_len);
+            f.owned_env_bindings.retain(|b| (b.slot as usize) < new_len);
         }
     }
 }
@@ -4079,7 +4070,10 @@ fn stmt_has_function_value(stmt: &StatementIr, fid: &str) -> bool {
 
 fn expr_has_function_value(expr: &TypedExpr, fid: &str) -> bool {
     match &expr.expr {
-        ExprIr::FunctionValue(id) | ExprIr::ClassFieldNamedFunctionValue { function_id: id, .. } => {
+        ExprIr::FunctionValue(id)
+        | ExprIr::ClassFieldNamedFunctionValue {
+            function_id: id, ..
+        } => {
             return id == fid;
         }
         ExprIr::ClassDefinition(class) => {
@@ -4159,7 +4153,10 @@ fn collect_all_function_value_refs_in_block(block: &BlockIr, out: &mut BTreeSet<
 
 fn collect_all_function_value_refs_in_expr(expr: &TypedExpr, out: &mut BTreeSet<FunctionId>) {
     match &expr.expr {
-        ExprIr::FunctionValue(id) | ExprIr::ClassFieldNamedFunctionValue { function_id: id, .. } => {
+        ExprIr::FunctionValue(id)
+        | ExprIr::ClassFieldNamedFunctionValue {
+            function_id: id, ..
+        } => {
             out.insert(id.clone());
         }
         ExprIr::ClassDefinition(class) => {

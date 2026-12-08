@@ -59,9 +59,9 @@ impl FunctionBuilder<'_> {
     ) -> Result<Function, EmitError> {
         use crate::runtime_helpers::{HelperParameters, TemporalInstantAddSubtractParameters};
         if !real {
-            return Ok(self.temporal_calendar_helper_stub(
-                RuntimeHelperId::TemporalInstantAddSubtract,
-            ));
+            return Ok(
+                self.temporal_calendar_helper_stub(RuntimeHelperId::TemporalInstantAddSubtract)
+            );
         }
         let mut f = self.begin_helper_body(RuntimeHelperId::TemporalInstantAddSubtract);
         let parameters = self.helper_parameters::<TemporalInstantAddSubtractParameters>(&mut f);
@@ -199,9 +199,9 @@ impl FunctionBuilder<'_> {
     ) -> Result<Function, EmitError> {
         use crate::runtime_helpers::{HelperParameters, TemporalInstantSinceUntilParameters};
         if !real {
-            return Ok(self.temporal_calendar_helper_stub(
-                RuntimeHelperId::TemporalInstantSinceUntil,
-            ));
+            return Ok(
+                self.temporal_calendar_helper_stub(RuntimeHelperId::TemporalInstantSinceUntil)
+            );
         }
         let mut f = self.begin_helper_body(RuntimeHelperId::TemporalInstantSinceUntil);
         let parameters = self.helper_parameters::<TemporalInstantSinceUntilParameters>(&mut f);

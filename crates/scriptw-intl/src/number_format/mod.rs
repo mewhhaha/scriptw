@@ -25,6 +25,9 @@ pub use parts::{
     NumberPart, NumberPartKind, NumberRangePart, RangeNumberPartition, RangePartSource,
     ScalarNumberPartition,
 };
+#[cfg(feature = "projection")]
+pub(crate) use profiles::NumberLocaleDomains;
+pub(crate) use profiles::NumberLocaleView;
 pub(crate) use profiles::NUMBERING_SUPPLEMENT_PROVENANCE;
 pub use profiles::{
     embedded_number_profiles, embedded_number_profiles_arc, CurrencyFractionRecord,
@@ -35,9 +38,6 @@ pub use profiles::{
 pub(crate) use profiles::{
     encode_full, encode_selected, encode_selected_currencies, encode_selected_numbering,
 };
-#[cfg(feature = "projection")]
-pub(crate) use profiles::NumberLocaleDomains;
-pub(crate) use profiles::NumberLocaleView;
 
 #[cfg(test)]
 mod tests;

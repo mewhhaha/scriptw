@@ -1527,7 +1527,9 @@ impl<'a> FunctionBuilder<'a> {
         function: &mut Function,
     ) -> Result<GcLocal<crate::gc_types::PartialPropertyDescriptor>, EmitError> {
         let schema = self.runtime_schema();
-        let ordinal = self.strings.runtime_error_string_index(type_error_message)?;
+        let ordinal = self
+            .strings
+            .runtime_error_string_index(type_error_message)?;
         let crate::data::PooledLiteralDomain::Runtime(index) =
             self.strings.pooled_string_domain(ordinal)?
         else {
@@ -1579,7 +1581,8 @@ impl<'a> FunctionBuilder<'a> {
         use crate::gc_types::{
             PartialPropertyDescriptor, PartialPropertyDescriptorSchema, StoredValue,
         };
-        let partial = self.emit_to_partial_property_descriptor(source, type_error_message, function)?;
+        let partial =
+            self.emit_to_partial_property_descriptor(source, type_error_message, function)?;
         let schema = self.runtime_schema();
         let fields = core::array::from_fn(|_| {
             let present = schema.reserve_i32_local(function);
@@ -1699,7 +1702,8 @@ impl<'a> FunctionBuilder<'a> {
             HelperParameters, ObjectToPropertyDescriptorParameters, RuntimeHelperId,
         };
         let mut function = self.begin_helper_body(RuntimeHelperId::ObjectToPropertyDescriptor);
-        let parameters = self.helper_parameters::<ObjectToPropertyDescriptorParameters>(&mut function);
+        let parameters =
+            self.helper_parameters::<ObjectToPropertyDescriptorParameters>(&mut function);
         let schema = self.runtime_schema();
         self.completion().initialize(&mut function);
         let descriptor = schema
@@ -1713,21 +1717,24 @@ impl<'a> FunctionBuilder<'a> {
             &mut function,
         )?;
         let value = schema.reserve_gc_local(&mut function).initialize(
-            schema
-                .struct_type::<StoredValue>()
-                .from_value(converted.field_locals(DescriptorField::Value).1, &mut function),
+            schema.struct_type::<StoredValue>().from_value(
+                converted.field_locals(DescriptorField::Value).1,
+                &mut function,
+            ),
             &mut function,
         );
         let getter = schema.reserve_gc_local(&mut function).initialize(
-            schema
-                .struct_type::<StoredValue>()
-                .from_value(converted.field_locals(DescriptorField::Get).1, &mut function),
+            schema.struct_type::<StoredValue>().from_value(
+                converted.field_locals(DescriptorField::Get).1,
+                &mut function,
+            ),
             &mut function,
         );
         let setter = schema.reserve_gc_local(&mut function).initialize(
-            schema
-                .struct_type::<StoredValue>()
-                .from_value(converted.field_locals(DescriptorField::Set).1, &mut function),
+            schema.struct_type::<StoredValue>().from_value(
+                converted.field_locals(DescriptorField::Set).1,
+                &mut function,
+            ),
             &mut function,
         );
         let record = schema.reserve_gc_local(&mut function).initialize(

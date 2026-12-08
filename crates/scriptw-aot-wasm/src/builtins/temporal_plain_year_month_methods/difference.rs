@@ -87,9 +87,8 @@ impl FunctionBuilder<'_> {
             HelperParameters, TemporalPlainYearMonthSinceUntilParameters,
         };
         if !real {
-            return Ok(self.temporal_calendar_helper_stub(
-                RuntimeHelperId::TemporalPlainYearMonthSinceUntil,
-            ));
+            return Ok(self
+                .temporal_calendar_helper_stub(RuntimeHelperId::TemporalPlainYearMonthSinceUntil));
         }
         let mut function_body =
             self.begin_helper_body(RuntimeHelperId::TemporalPlainYearMonthSinceUntil);

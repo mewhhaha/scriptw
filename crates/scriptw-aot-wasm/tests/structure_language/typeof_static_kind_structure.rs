@@ -86,7 +86,9 @@ fn runtime_typeof_preserves_exact_primitive_spellings_and_the_object_default() {
         ("String", "string"),
     ] {
         assert_eq!(
-            table.matches(&format!("WasmRuntimeValueTag::{tag}")).count(),
+            table
+                .matches(&format!("WasmRuntimeValueTag::{tag}"))
+                .count(),
             1
         );
         assert!(compact_table.contains(&format!("(WasmRuntimeValueTag::{tag},\"{spelling}\")")));

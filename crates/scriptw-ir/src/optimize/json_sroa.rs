@@ -225,7 +225,10 @@ fn rewrite_inlined_json_stringify_params(
                     binding: fresh.clone(),
                     arg: value,
                 });
-                sroa_entries.push((key, TypedExpr::from_info(val_info, ExprIr::Identifier(fresh))));
+                sroa_entries.push((
+                    key,
+                    TypedExpr::from_info(val_info, ExprIr::Identifier(fresh)),
+                ));
             }
         }
         param_expansions.insert(idx, expanded_params);
@@ -488,12 +491,14 @@ fn replace_param_json_stringify(
                         let body_info = body.value_info();
                         **body = TypedExpr::from_info(
                             body_info,
-                            ExprIr::JsonStringifyPlainObject(Box::new(JsonStringifyPlainObjectIr {
-                                callee: callee.clone(),
-                                json_receiver: receiver.clone(),
-                                entries: entries.clone(),
-                                const_json,
-                            })),
+                            ExprIr::JsonStringifyPlainObject(Box::new(
+                                JsonStringifyPlainObjectIr {
+                                    callee: callee.clone(),
+                                    json_receiver: receiver.clone(),
+                                    entries: entries.clone(),
+                                    const_json,
+                                },
+                            )),
                         );
                         return;
                     }
@@ -1393,8 +1398,7 @@ impl<'a> TableUsageAudit<'a> {
                 return;
             }
             // Valid use 2a: `table[key]` / `table.staticKey` via `PropertyRead`
-            ExprIr::PropertyRead { target, key }
-                if matches!(&target.expr, ExprIr::Identifier(name) if name == self.target) =>
+            ExprIr::PropertyRead { target, key } if matches!(&target.expr, ExprIr::Identifier(name) if name == self.target) =>
             {
                 if !self.saw_decl {
                     self.escaped = true;

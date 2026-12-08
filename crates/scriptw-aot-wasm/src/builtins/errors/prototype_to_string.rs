@@ -13,7 +13,8 @@ impl FunctionBuilder<'_> {
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
         let receiver = schema.reserve_value_local(function);
-        self.emit_entry_this_into_value(&receiver, function).expect("callable entry");
+        self.emit_entry_this_into_value(&receiver, function)
+            .expect("callable entry");
         self.emit_is_heap_object_like_tag_i32(receiver.tag(), function);
         self.open_frame(ControlFrameKind::If, function);
         let name = self.emit_error_to_string_prepare_name(&receiver, function)?;

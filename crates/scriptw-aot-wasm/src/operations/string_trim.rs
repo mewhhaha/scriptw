@@ -66,7 +66,9 @@ impl FunctionBuilder<'_> {
             function,
             |l_ref, _builder, function| {
                 // Latin-1 arm: compact 1-byte whitespace scan over BYTES[OFFSET..OFFSET+LENGTH].
-                let l = schema.reserve_gc_local(function).initialize(l_ref, function);
+                let l = schema
+                    .reserve_gc_local(function)
+                    .initialize(l_ref, function);
                 let bytes = schema.reserve_gc_local(function).initialize(
                     schema
                         .field(Latin1StringSchema::BYTES)

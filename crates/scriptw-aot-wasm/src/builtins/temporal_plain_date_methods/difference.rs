@@ -329,9 +329,9 @@ impl FunctionBuilder<'_> {
     ) -> Result<Function, EmitError> {
         use crate::runtime_helpers::{HelperParameters, TemporalPlainDateSinceUntilParameters};
         if !real {
-            return Ok(self.temporal_calendar_helper_stub(
-                RuntimeHelperId::TemporalPlainDateSinceUntil,
-            ));
+            return Ok(
+                self.temporal_calendar_helper_stub(RuntimeHelperId::TemporalPlainDateSinceUntil)
+            );
         }
         let mut function_body =
             self.begin_helper_body(RuntimeHelperId::TemporalPlainDateSinceUntil);

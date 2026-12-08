@@ -610,9 +610,8 @@ fn collect_for_init_var_inits(
                 collect_nested_var_or_let_inits(stmt, owned_names, unsafe_init_names);
             }
         }
-        ForInitIr::Expression(_)
-        | ForInitIr::SyncDisposable(_)
-        | ForInitIr::AsyncDisposable(_) => {}
+        ForInitIr::Expression(_) | ForInitIr::SyncDisposable(_) | ForInitIr::AsyncDisposable(_) => {
+        }
     }
 }
 
@@ -905,15 +904,27 @@ fn collect_stmt_env_names(
             collect_block_env_names(plan.body(), env_names, eval_visible_names);
         }
         StatementIr::OrdinaryGeneratorWith(plan) => {
-            record_lexical_env(Some(plan.lexical_environment()), env_names, eval_visible_names);
+            record_lexical_env(
+                Some(plan.lexical_environment()),
+                env_names,
+                eval_visible_names,
+            );
             collect_block_env_names(plan.body().block(), env_names, eval_visible_names);
         }
         StatementIr::AsyncGeneratorWith(plan) => {
-            record_lexical_env(Some(plan.lexical_environment()), env_names, eval_visible_names);
+            record_lexical_env(
+                Some(plan.lexical_environment()),
+                env_names,
+                eval_visible_names,
+            );
             collect_block_env_names(plan.body().block(), env_names, eval_visible_names);
         }
         StatementIr::AsyncFunctionWith(plan) => {
-            record_lexical_env(Some(plan.lexical_environment()), env_names, eval_visible_names);
+            record_lexical_env(
+                Some(plan.lexical_environment()),
+                env_names,
+                eval_visible_names,
+            );
             collect_block_env_names(plan.body(), env_names, eval_visible_names);
         }
         StatementIr::AsyncGeneratorForIn(plan) => {

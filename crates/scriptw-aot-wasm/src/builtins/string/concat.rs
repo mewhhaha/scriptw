@@ -114,7 +114,14 @@ impl FunctionBuilder<'_> {
                 .read(&l, s, f)
                 .store(length, f);
             l.clear(f);
-            construction.copy_concatenated_bytes_from(destination, &bytes, src_offset, length, s, f);
+            construction.copy_concatenated_bytes_from(
+                destination,
+                &bytes,
+                src_offset,
+                length,
+                s,
+                f,
+            );
             bytes.clear(f);
             length.load(f);
             destination.store(f);
@@ -146,7 +153,14 @@ impl FunctionBuilder<'_> {
                 .read(&l, s, f)
                 .store(length, f);
             l.clear(f);
-            construction.copy_concatenated_bytes_from(destination, &bytes, src_offset, length, s, f);
+            construction.copy_concatenated_bytes_from(
+                destination,
+                &bytes,
+                src_offset,
+                length,
+                s,
+                f,
+            );
             bytes.clear(f);
             destination.load(f);
             length.load(f);

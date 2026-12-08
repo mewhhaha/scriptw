@@ -193,11 +193,8 @@ impl FunctionBuilder<'_> {
         let local = CompletedDateMakeDateLocals {
             payload: parameters.local_payload,
         };
-        let output = self.emit_date_utc_time_clip_from_make_date_kernel(
-            prepared,
-            &local,
-            &mut function,
-        )?;
+        let output =
+            self.emit_date_utc_time_clip_from_make_date_kernel(prepared, &local, &mut function)?;
         output.payload().load(&mut function);
         output.release(self, &mut function);
         parameters.release(&mut function);

@@ -430,9 +430,9 @@ impl<'a> FunctionBuilder<'a> {
     ) -> Result<Function, EmitError> {
         use crate::runtime_helpers::{HelperParameters, TemporalPlainYearMonthIsoFieldParameters};
         if !real {
-            return Ok(self.temporal_calendar_helper_stub(
-                RuntimeHelperId::TemporalPlainYearMonthIsoField,
-            ));
+            return Ok(
+                self.temporal_calendar_helper_stub(RuntimeHelperId::TemporalPlainYearMonthIsoField)
+            );
         }
         let mut function = self.begin_helper_body(RuntimeHelperId::TemporalPlainYearMonthIsoField);
         let parameters =

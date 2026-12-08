@@ -199,9 +199,7 @@ impl FunctionBuilder<'_> {
     fn is_program_source_body(&self) -> bool {
         self.is_main()
             || self.is_body_chunk()
-            || self
-                .planned_entry()
-                .and_then(|e| e.source_body_owner())
+            || self.planned_entry().and_then(|e| e.source_body_owner())
                 == Some(crate::function_layout::SourceBodyOwner::Program)
     }
 
@@ -268,11 +266,11 @@ impl FunctionBuilder<'_> {
             );
         }
         let schema = self.runtime_schema();
-        let elided_by_stable_global =
-            !inline.direct && self.can_elide_stable_global_inline_guard(&inline.callee, &inline.target_id);
+        let elided_by_stable_global = !inline.direct
+            && self.can_elide_stable_global_inline_guard(&inline.callee, &inline.target_id);
         let elided = inline.direct || elided_by_stable_global;
-        let skip_callee_eval =
-            elided_by_stable_global || (inline.direct && matches!(inline.callee.expr, ExprIr::Undefined));
+        let skip_callee_eval = elided_by_stable_global
+            || (inline.direct && matches!(inline.callee.expr, ExprIr::Undefined));
 
         let callee_local = if skip_callee_eval {
             None
@@ -457,7 +455,11 @@ impl FunctionBuilder<'_> {
         let body_js_catch = self.open_js_throw_catch_region(body_cleanup, function);
 
         let return_frame = self.open_frame(ControlFrameKind::Block, function);
-        self.push_labels(std::slice::from_ref(&inline.return_label), return_frame, None);
+        self.push_labels(
+            std::slice::from_ref(&inline.return_label),
+            return_frame,
+            None,
+        );
         let saved_strict = std::mem::replace(&mut self.strict, inline.strict);
         let body_result = (|| -> Result<(), EmitError> {
             for stmt in &inline.body {
@@ -1007,9 +1009,12 @@ impl FunctionBuilder<'_> {
             let src_off = schema.reserve_i32_local(function);
 
             for (&p_len, &(prefix, val)) in prefix_lens.iter().zip(pairs.iter()) {
-                let p_l = schema
-                    .reserve_gc_local(function)
-                    .initialize(prefix.load(schema, function).cast_subtype::<Latin1String>(schema, function), function);
+                let p_l = schema.reserve_gc_local(function).initialize(
+                    prefix
+                        .load(schema, function)
+                        .cast_subtype::<Latin1String>(schema, function),
+                    function,
+                );
                 let p_bytes = schema.reserve_gc_local(function).initialize(
                     schema
                         .field(Latin1StringSchema::BYTES)
@@ -1022,7 +1027,8 @@ impl FunctionBuilder<'_> {
                     .read(&p_l, schema, function)
                     .store(src_off, function);
                 p_l.clear(function);
-                construction.copy_bytes_range_from(offset, &p_bytes, src_off, p_len, schema, function);
+                construction
+                    .copy_bytes_range_from(offset, &p_bytes, src_off, p_len, schema, function);
                 p_bytes.clear(function);
                 offset.load(function);
                 p_len.load(function);
@@ -1036,9 +1042,12 @@ impl FunctionBuilder<'_> {
                     function,
                 );
             }
-            let s_l = schema
-                .reserve_gc_local(function)
-                .initialize(suffix.load(schema, function).cast_subtype::<Latin1String>(schema, function), function);
+            let s_l = schema.reserve_gc_local(function).initialize(
+                suffix
+                    .load(schema, function)
+                    .cast_subtype::<Latin1String>(schema, function),
+                function,
+            );
             let s_bytes = schema.reserve_gc_local(function).initialize(
                 schema
                     .field(Latin1StringSchema::BYTES)
@@ -1051,14 +1060,8 @@ impl FunctionBuilder<'_> {
                 .read(&s_l, schema, function)
                 .store(src_off, function);
             s_l.clear(function);
-            construction.copy_bytes_range_from(
-                offset,
-                &s_bytes,
-                src_off,
-                suffix_len,
-                schema,
-                function,
-            );
+            construction
+                .copy_bytes_range_from(offset, &s_bytes, src_off, suffix_len, schema, function);
             s_bytes.clear(function);
             schema.release_i32_local(src_off, function);
             result.replace(construction.publish(schema, function).nullable(), function);
@@ -1147,9 +1150,13 @@ impl FunctionBuilder<'_> {
                 output,
                 function,
             ),
-            ConstantTableLookupKindIr::Get => {
-                self.emit_constant_table_get(storage, &lookup.key, &lookup.entries, output, function)
-            }
+            ConstantTableLookupKindIr::Get => self.emit_constant_table_get(
+                storage,
+                &lookup.key,
+                &lookup.entries,
+                output,
+                function,
+            ),
         }
     }
 
@@ -1221,9 +1228,10 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::I32Ne);
         self.emit_branch_if_to_target(miss, function);
 
-        let key_str = schema
-            .reserve_non_null_gc_local(function)
-            .initialize(key.cast_reference::<StringValue>(schema, function), function);
+        let key_str = schema.reserve_non_null_gc_local(function).initialize(
+            key.cast_reference::<StringValue>(schema, function),
+            function,
+        );
         let key_len = schema.reserve_i32_local(function);
         self.emit_string_length_i32(&key_str, function);
         key_len.store(function);
@@ -1304,9 +1312,10 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::I32Ne);
         self.emit_branch_if_to_target(miss, function);
 
-        let key_str = schema
-            .reserve_non_null_gc_local(function)
-            .initialize(key.cast_reference::<StringValue>(schema, function), function);
+        let key_str = schema.reserve_non_null_gc_local(function).initialize(
+            key.cast_reference::<StringValue>(schema, function),
+            function,
+        );
         let key_len = schema.reserve_i32_local(function);
         self.emit_string_length_i32(&key_str, function);
         key_len.store(function);
@@ -1439,9 +1448,10 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::String.tag()));
         function.instruction(&Instruction::I32Eq);
         self.open_frame(ControlFrameKind::If, function);
-        let string = schema
-            .reserve_non_null_gc_local(function)
-            .initialize(value.cast_reference::<StringValue>(schema, function), function);
+        let string = schema.reserve_non_null_gc_local(function).initialize(
+            value.cast_reference::<StringValue>(schema, function),
+            function,
+        );
         let length = schema.reserve_i32_local(function);
         self.emit_string_length_i32(&string, function);
         length.store(function);
@@ -1535,9 +1545,10 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::I32Eq);
         self.open_frame(ControlFrameKind::If, function);
         self.emit_write_ascii_bytes_latin1(construction, offset, b"\"", function);
-        let string = schema
-            .reserve_gc_local(function)
-            .initialize(value.cast_reference::<Latin1String>(schema, function), function);
+        let string = schema.reserve_gc_local(function).initialize(
+            value.cast_reference::<Latin1String>(schema, function),
+            function,
+        );
         let bytes = schema.reserve_gc_local(function).initialize(
             schema
                 .field(Latin1StringSchema::BYTES)
@@ -1564,13 +1575,7 @@ impl FunctionBuilder<'_> {
             function.instruction(&Instruction::I32GeU);
             self.open_frame(ControlFrameKind::If, function);
             let stopped = construction.copy_json_plain_run_range(
-                offset,
-                &bytes,
-                src_offset,
-                length,
-                base,
-                schema,
-                function,
+                offset, &bytes, src_offset, length, base, schema, function,
             );
             stopped.load(function);
             src_offset.load(function);
@@ -1699,9 +1704,10 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::I32Eq);
         self.open_frame(ControlFrameKind::If, function);
         self.emit_write_ascii_bytes(construction, offset, b"\"", function);
-        let string = schema
-            .reserve_non_null_gc_local(function)
-            .initialize(value.cast_reference::<StringValue>(schema, function), function);
+        let string = schema.reserve_non_null_gc_local(function).initialize(
+            value.cast_reference::<StringValue>(schema, function),
+            function,
+        );
         let length = schema.reserve_i32_local(function);
         let src_offset = schema.reserve_i32_local(function);
         let end = schema.reserve_i32_local(function);
@@ -1712,9 +1718,12 @@ impl FunctionBuilder<'_> {
         self.emit_string_is_latin1_i32(&string, function);
         self.open_frame(ControlFrameKind::If, function);
         {
-            let l = schema
-                .reserve_gc_local(function)
-                .initialize(string.load(schema, function).cast_subtype::<Latin1String>(schema, function), function);
+            let l = schema.reserve_gc_local(function).initialize(
+                string
+                    .load(schema, function)
+                    .cast_subtype::<Latin1String>(schema, function),
+                function,
+            );
             let bytes = schema.reserve_gc_local(function).initialize(
                 schema
                     .field(Latin1StringSchema::BYTES)
@@ -1767,9 +1776,12 @@ impl FunctionBuilder<'_> {
         }
         function.instruction(&Instruction::Else);
         {
-            let u = schema
-                .reserve_gc_local(function)
-                .initialize(string.load(schema, function).cast_subtype::<Utf16String>(schema, function), function);
+            let u = schema.reserve_gc_local(function).initialize(
+                string
+                    .load(schema, function)
+                    .cast_subtype::<Utf16String>(schema, function),
+                function,
+            );
             let units = schema.reserve_gc_local(function).initialize(
                 schema
                     .field(Utf16StringSchema::UNITS)
@@ -1794,13 +1806,7 @@ impl FunctionBuilder<'_> {
                 function.instruction(&Instruction::I32GeU);
                 self.open_frame(ControlFrameKind::If, function);
                 let stopped = construction.copy_json_plain_run_range(
-                    offset,
-                    &units,
-                    src_offset,
-                    length,
-                    base,
-                    schema,
-                    function,
+                    offset, &units, src_offset, length, base, schema, function,
                 );
                 stopped.load(function);
                 end.load(function);
@@ -2141,8 +2147,9 @@ impl FunctionBuilder<'_> {
             );
             let prop_key = PropertyKeyLocals::from_string(schema, &name, function);
             name.clear(function);
-            let val_ref = if let Some((_, existing)) =
-                pre_evaluated.iter().find(|(entry_idx, _)| *entry_idx == idx)
+            let val_ref = if let Some((_, existing)) = pre_evaluated
+                .iter()
+                .find(|(entry_idx, _)| *entry_idx == idx)
             {
                 existing
             } else {

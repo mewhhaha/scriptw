@@ -545,7 +545,9 @@ impl FunctionBuilder<'_> {
     }
 
     pub(crate) fn compile_main_function_allocate_helper(&mut self) -> Result<Function, EmitError> {
-        use crate::gc_types::{ExecutableCodeSchema, FunctionProtocolCode, GcIndex, OrdinaryObject};
+        use crate::gc_types::{
+            ExecutableCodeSchema, FunctionProtocolCode, GcIndex, OrdinaryObject,
+        };
         use crate::runtime_helpers::{
             FunctionMetadataPublishArguments, HelperParameters, MainFunctionAllocateParameters,
             NativeFunctionAllocateArguments, RuntimeHelperId,

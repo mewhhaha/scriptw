@@ -486,8 +486,10 @@ impl<'a> ScriptLowerer<'a> {
                         .merge_optional_value_info(info, self.infer_expr_throw_info(&param.arg));
                 }
                 for statement in &inline.body {
-                    info = self
-                        .merge_optional_value_info(info, self.infer_statement_throw_info(statement));
+                    info = self.merge_optional_value_info(
+                        info,
+                        self.infer_statement_throw_info(statement),
+                    );
                 }
                 for arg in &inline.fallback_args {
                     info = self.merge_optional_value_info(info, self.infer_expr_throw_info(arg));
@@ -496,8 +498,10 @@ impl<'a> ScriptLowerer<'a> {
             }
             ExprIr::JsonStringifyPlainObject(json) => {
                 let mut info = self.infer_expr_throw_info(&json.callee);
-                info = self
-                    .merge_optional_value_info(info, self.infer_expr_throw_info(&json.json_receiver));
+                info = self.merge_optional_value_info(
+                    info,
+                    self.infer_expr_throw_info(&json.json_receiver),
+                );
                 for (_, value) in &json.entries {
                     info = self.merge_optional_value_info(info, self.infer_expr_throw_info(value));
                 }
@@ -511,10 +515,13 @@ impl<'a> ScriptLowerer<'a> {
                 } = &lookup.kind
                 {
                     info = self.merge_optional_value_info(info, self.infer_expr_throw_info(callee));
-                    info = self
-                        .merge_optional_value_info(info, self.infer_expr_throw_info(object_receiver));
+                    info = self.merge_optional_value_info(
+                        info,
+                        self.infer_expr_throw_info(object_receiver),
+                    );
                 }
-                info = self.merge_optional_value_info(info, self.infer_expr_throw_info(&lookup.key));
+                info =
+                    self.merge_optional_value_info(info, self.infer_expr_throw_info(&lookup.key));
                 for (_, value) in &lookup.entries {
                     info = self.merge_optional_value_info(info, self.infer_expr_throw_info(value));
                 }

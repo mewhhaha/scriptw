@@ -290,7 +290,8 @@ impl FunctionBuilder<'_> {
         let out = s.reserve_completion(f);
         out.initialize(f);
         let receiver = s.reserve_value_local(f);
-        self.emit_entry_this_into_value(&receiver, f).expect("callable entry");
+        self.emit_entry_this_into_value(&receiver, f)
+            .expect("callable entry");
         let length = s.reserve_i64_local(f);
         let valid = s.reserve_i32_local(f);
         let number = s.reserve_i64_local(f);
@@ -371,7 +372,8 @@ impl FunctionBuilder<'_> {
         let out = s.reserve_completion(f);
         out.initialize(f);
         let receiver = s.reserve_value_local(f);
-        self.emit_entry_this_into_value(&receiver, f).expect("callable entry");
+        self.emit_entry_this_into_value(&receiver, f)
+            .expect("callable entry");
         let exit = self.open_frame(ControlFrameKind::Block, f);
         let array = self.emit_binary_require_ref::<TypedArrayObject>(
             &receiver,
@@ -538,7 +540,8 @@ impl FunctionBuilder<'_> {
         out.initialize(f);
         let pending = s.reserve_completion(f);
         let ctor = s.reserve_value_local(f);
-        self.emit_entry_this_into_value(&ctor, f).expect("callable entry");
+        self.emit_entry_this_into_value(&ctor, f)
+            .expect("callable entry");
         let source = s.reserve_value_local(f);
         let mapper = s.reserve_value_local(f);
         let this_arg = s.reserve_value_local(f);
@@ -726,7 +729,8 @@ impl FunctionBuilder<'_> {
                 .load(s, f),
             f,
         );
-        self.emit_entry_this_into_value(&ctor, f).expect("callable entry");
+        self.emit_entry_this_into_value(&ctor, f)
+            .expect("callable entry");
         s.array_type::<ValueArray>().length(&args, s, f);
         count.store(f);
         count.load(f);
@@ -1127,7 +1131,8 @@ impl FunctionBuilder<'_> {
         let method = s.reserve_value_local(f);
         let value = s.reserve_value_local(f);
         let new_target = s.reserve_value_local(f);
-        self.emit_entry_new_target_into_value(&new_target, f).expect("callable entry");
+        self.emit_entry_new_target_into_value(&new_target, f)
+            .expect("callable entry");
         let length = s.reserve_i64_local(f);
         let index = s.reserve_i64_local(f);
         let offset = s.reserve_i64_local(f);

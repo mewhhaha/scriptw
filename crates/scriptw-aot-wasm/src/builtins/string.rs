@@ -163,9 +163,7 @@ impl FunctionBuilder<'_> {
                     .reserve_gc_local(f)
                     .initialize(receiver.load(s, f).cast_subtype::<Utf16String>(s, f), f);
                 let units = s.reserve_gc_local(f).initialize(
-                    s.field(Utf16StringSchema::UNITS)
-                        .read(&u, s, f)
-                        .reference(),
+                    s.field(Utf16StringSchema::UNITS).read(&u, s, f).reference(),
                     f,
                 );
                 s.field(Utf16StringSchema::OFFSET)
@@ -482,8 +480,7 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
 
         // Copy the unchanged prefix once, then lowercase remaining bytes into Latin1String.
-        let construction =
-            Latin1StringConstruction::allocate(s, s.reserve_gc_local(f), length, f);
+        let construction = Latin1StringConstruction::allocate(s, s.reserve_gc_local(f), length, f);
         index.set_constant(0, f);
         construction.copy_bytes_range_from(index, &bytes, offset, first_uppercase, s, f);
         first_uppercase.load(f);

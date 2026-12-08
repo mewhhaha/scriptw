@@ -615,7 +615,13 @@ impl FunctionBuilder<'_> {
         grown.clear(f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        values_type.write(&target_values, count, GcOperand::eq_reference(&packed), s, f);
+        values_type.write(
+            &target_values,
+            count,
+            GcOperand::eq_reference(&packed),
+            s,
+            f,
+        );
         let next = s.reserve_gc_local(f).initialize(
             s.struct_type::<ArrayCompactDataStorage>().construct(
                 (

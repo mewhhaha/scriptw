@@ -643,9 +643,9 @@ impl<'a> FunctionBuilder<'a> {
     ) -> Result<Function, EmitError> {
         use crate::runtime_helpers::{HelperParameters, TemporalPlainTimeAddSubtractParameters};
         if !real {
-            return Ok(self.temporal_calendar_helper_stub(
-                RuntimeHelperId::TemporalPlainTimeAddSubtract,
-            ));
+            return Ok(
+                self.temporal_calendar_helper_stub(RuntimeHelperId::TemporalPlainTimeAddSubtract)
+            );
         }
         let mut function_body =
             self.begin_helper_body(RuntimeHelperId::TemporalPlainTimeAddSubtract);
@@ -1008,9 +1008,9 @@ impl<'a> FunctionBuilder<'a> {
     ) -> Result<Function, EmitError> {
         use crate::runtime_helpers::{HelperParameters, TemporalPlainTimeSinceUntilParameters};
         if !real {
-            return Ok(self.temporal_calendar_helper_stub(
-                RuntimeHelperId::TemporalPlainTimeSinceUntil,
-            ));
+            return Ok(
+                self.temporal_calendar_helper_stub(RuntimeHelperId::TemporalPlainTimeSinceUntil)
+            );
         }
         let mut function_body =
             self.begin_helper_body(RuntimeHelperId::TemporalPlainTimeSinceUntil);
@@ -1600,9 +1600,9 @@ impl<'a> FunctionBuilder<'a> {
     ) -> Result<Function, EmitError> {
         use crate::runtime_helpers::{HelperParameters, TemporalPlainTimeToStringParameters};
         if !real {
-            return Ok(self.temporal_calendar_helper_stub(
-                RuntimeHelperId::TemporalPlainTimeToString,
-            ));
+            return Ok(
+                self.temporal_calendar_helper_stub(RuntimeHelperId::TemporalPlainTimeToString)
+            );
         }
         let mut function_body = self.begin_helper_body(RuntimeHelperId::TemporalPlainTimeToString);
         let function = &mut function_body;

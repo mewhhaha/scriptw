@@ -411,8 +411,12 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(declined, f);
         let candidate = self.emit_for_in_compact_shape_or_branch(&object, declined, f);
-        s.field(ForInEnumerationRecordSchema::COMPACT_SHAPE)
-            .write(record, GcOperand::nullable_reference(&candidate, s), s, f);
+        s.field(ForInEnumerationRecordSchema::COMPACT_SHAPE).write(
+            record,
+            GcOperand::nullable_reference(&candidate, s),
+            s,
+            f,
+        );
         captured.replace(candidate.load(s, f).nullable(), f);
         candidate.clear(f);
         self.pop_control(ControlFrameKind::If);
@@ -501,8 +505,12 @@ impl FunctionBuilder<'_> {
             s,
             f,
         );
-        s.field(ForInEnumerationRecordSchema::COMPACT_SHAPE)
-            .write(record, GcOperand::null(s), s, f);
+        s.field(ForInEnumerationRecordSchema::COMPACT_SHAPE).write(
+            record,
+            GcOperand::null(s),
+            s,
+            f,
+        );
         table.clear(f);
         s.release_i32_local(cursor, f);
         visited.clear(f);

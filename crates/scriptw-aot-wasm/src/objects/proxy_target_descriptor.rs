@@ -2,9 +2,7 @@
 //! descriptors; ForIn reads its two scalar predicates before further work.
 
 use super::*;
-use crate::gc_types::{
-    GlobalBuiltinBacking, I32Local, ObjectPropertyStorage, RuntimeSchema,
-};
+use crate::gc_types::{GlobalBuiltinBacking, I32Local, ObjectPropertyStorage, RuntimeSchema};
 
 #[must_use = "a completed descriptor root must be consumed and cleared"]
 pub(crate) struct CompletedProxyTargetDescriptor {

@@ -484,13 +484,11 @@ impl<'a> FunctionBuilder<'a> {
         &mut self,
         real: bool,
     ) -> Result<Function, EmitError> {
-        use crate::runtime_helpers::{
-            HelperParameters, TemporalPlainMonthDayConvertParameters,
-        };
+        use crate::runtime_helpers::{HelperParameters, TemporalPlainMonthDayConvertParameters};
         if !real {
-            return Ok(self.temporal_calendar_helper_stub(
-                RuntimeHelperId::TemporalPlainMonthDayConvert,
-            ));
+            return Ok(
+                self.temporal_calendar_helper_stub(RuntimeHelperId::TemporalPlainMonthDayConvert)
+            );
         }
         let mut function = self.begin_helper_body(RuntimeHelperId::TemporalPlainMonthDayConvert);
         let parameters =
@@ -1165,14 +1163,15 @@ impl<'a> FunctionBuilder<'a> {
     ) -> Result<Function, EmitError> {
         use crate::runtime_helpers::{HelperParameters, TemporalPlainMonthDayToStringParameters};
         if !real {
-            return Ok(self.temporal_calendar_helper_stub(
-                RuntimeHelperId::TemporalPlainMonthDayToString,
-            ));
+            return Ok(
+                self.temporal_calendar_helper_stub(RuntimeHelperId::TemporalPlainMonthDayToString)
+            );
         }
         let mut function_body =
             self.begin_helper_body(RuntimeHelperId::TemporalPlainMonthDayToString);
         let function = &mut function_body;
-        let parameters = self.helper_parameters::<TemporalPlainMonthDayToStringParameters>(function);
+        let parameters =
+            self.helper_parameters::<TemporalPlainMonthDayToStringParameters>(function);
         let schema = self.runtime_schema();
         let record = self.emit_temporal_record_from_value::<TemporalPlainMonthDayObject>(
             &parameters.this_value,

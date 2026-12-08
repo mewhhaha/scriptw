@@ -287,7 +287,10 @@ pub(super) fn map_stmt_expressions_mut(
             }
         }
         StatementIr::Lexical { init, .. } => on_expr(init),
-        StatementIr::LexicalBlock(stmts) | StatementIr::ParameterInitialization { statements: stmts, .. } => {
+        StatementIr::LexicalBlock(stmts)
+        | StatementIr::ParameterInitialization {
+            statements: stmts, ..
+        } => {
             for stmt in stmts {
                 map_stmt_expressions_mut(stmt, on_expr);
             }
@@ -481,10 +484,7 @@ pub(super) fn map_stmt_expressions_mut(
     }
 }
 
-fn map_for_init_expressions_mut(
-    init: &mut ForInitIr,
-    on_expr: &mut impl FnMut(&mut TypedExpr),
-) {
+fn map_for_init_expressions_mut(init: &mut ForInitIr, on_expr: &mut impl FnMut(&mut TypedExpr)) {
     match init {
         ForInitIr::Lexical { init, .. } => on_expr(init),
         ForInitIr::LexicalBlock(bindings) => {
@@ -587,10 +587,7 @@ pub(super) fn map_object_pattern_mut(
 
 /// Visits direct child `TypedExpr`s of an `ExprIr` (and nested statements inside
 /// `GuardedInlineCall`).
-pub(super) fn map_expr_children_mut(
-    expr: &mut ExprIr,
-    on_expr: &mut impl FnMut(&mut TypedExpr),
-) {
+pub(super) fn map_expr_children_mut(expr: &mut ExprIr, on_expr: &mut impl FnMut(&mut TypedExpr)) {
     match expr {
         ExprIr::Undefined
         | ExprIr::ArrayHole

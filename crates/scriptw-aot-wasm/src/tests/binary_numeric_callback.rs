@@ -85,12 +85,10 @@ fn ordinary_and_arrow_number_callbacks_publish_real_scalar_thunks() {
     );
     let registered = runtime_module_globals_for_tests();
     let schema = registered.globals().schema();
-    let depth_global =
-        imported_runtime_global(&artifact, schema.source_activation_depth_global())
-            .expect("P imports source activation depth global");
-    let limit_global =
-        imported_runtime_global(&artifact, schema.source_activation_limit_global())
-            .expect("P imports source activation limit global");
+    let depth_global = imported_runtime_global(&artifact, schema.source_activation_depth_global())
+        .expect("P imports source activation depth global");
+    let limit_global = imported_runtime_global(&artifact, schema.source_activation_limit_global())
+        .expect("P imports source activation limit global");
     let mut referenced = BTreeSet::new();
     let mut index = imported_function_count(&artifact);
     for payload in (|mut p: wasmparser::Parser| {

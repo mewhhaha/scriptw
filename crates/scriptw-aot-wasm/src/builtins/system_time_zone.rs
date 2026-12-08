@@ -1,8 +1,6 @@
 //! One checked projection of the immutable defining-Realm system-zone snapshot.
 use crate::builtins::intl_provider_wire::IntlByteArrayReader;
-use crate::gc_types::{
-    CodeUnitArray, GcHostImport, GcLocal, I32Local, I64Local, StringValue,
-};
+use crate::gc_types::{CodeUnitArray, GcHostImport, GcLocal, I32Local, I64Local, StringValue};
 use crate::{emit::FunctionBuilder, *};
 use scriptw_intl::{
     SystemTimeZoneKind, MAX_TIME_ZONE_IDENTIFIER_BYTES, SYSTEM_TIME_ZONE_WIRE_VERSION,

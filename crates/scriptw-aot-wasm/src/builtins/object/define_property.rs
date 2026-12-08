@@ -22,13 +22,7 @@ impl FunctionBuilder<'_> {
             RuntimeErrorMessage::OBJECT_DEFINEPROPERTY_ATTRIBUTES_MUST_BE_OBJECT,
             function,
         )?;
-        self.emit_object_define_partial_descriptor(
-            &target,
-            &key,
-            &descriptor,
-            &output,
-            function,
-        )?;
+        self.emit_object_define_partial_descriptor(&target, &key, &descriptor, &output, function)?;
         descriptor.clear(function);
         key.clear(function);
         output.kind().load(function);

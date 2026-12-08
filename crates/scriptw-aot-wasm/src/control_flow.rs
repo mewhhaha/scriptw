@@ -692,9 +692,9 @@ impl<'a> FunctionBuilder<'a> {
                     crate::runtime_helpers::FramePushPendingCompletionArguments::new(
                         frame,
                         self.completion(),
-                        GcIndex::Constant(
-                            GcI32Constant::encode(AsyncGeneratorReturnStage::Unawaited) as u32,
-                        ),
+                        GcIndex::Constant(GcI32Constant::encode(
+                            AsyncGeneratorReturnStage::Unawaited,
+                        ) as u32),
                     ),
                     base,
                     function,
@@ -1004,7 +1004,10 @@ impl<'a> FunctionBuilder<'a> {
             self.emit_retire_abandoned_identifier_references(function);
             self.emit_branch_to_target(target, function);
         } else if self.is_throwing_return_abi()
-            && self.completion_exit.source_activation_epilogue_target().is_none()
+            && self
+                .completion_exit
+                .source_activation_epilogue_target()
+                .is_none()
         {
             self.emit_retire_abandoned_identifier_references(function);
             self.emit_unwind_environment_depth(self.environment_depth, function);
@@ -2327,7 +2330,8 @@ impl<'a> FunctionBuilder<'a> {
                     } else if unchecked_names.contains(name.as_str())
                         && !self.is_resumable_function()
                         && self.owned_env_slot(name).is_none()
-                        && !(self.has_global_script_bindings() && self.is_script_global_binding(name))
+                        && !(self.has_global_script_bindings()
+                            && self.is_script_global_binding(name))
                     {
                         self.allocate_unchecked_binding(name.clone(), *mode, init.kind, function);
                     } else {
@@ -9431,29 +9435,30 @@ impl<'a> FunctionBuilder<'a> {
             self.emit_leave_for_in_of_tdz_scope(environment, function);
         }
         self.push_scope();
-        let storage_without_environment =
-            if mode == BindingMode::Var {
-                Some(self.lookup_binding(name).ok_or_else(|| {
+        let storage_without_environment = if mode == BindingMode::Var {
+            Some(
+                self.lookup_binding(name).ok_or_else(|| {
                     EmitError::unsupported(format!("unbound for-of var `{name}`"))
-                })?)
-            } else if !iteration_environment_owns_binding(lexical_environment, name) {
-                if matches!(&lifecycle, SyncForOfIterationLifecycleLocals::Assignment(_))
-                    && !self.is_resumable_function()
-                    && self.owned_env_slot(name).is_none()
-                    && !(self.has_global_script_bindings() && self.is_script_global_binding(name))
-                {
-                    Some(self.allocate_unchecked_binding(
-                        name.to_string(),
-                        mode,
-                        ValueKind::Dynamic,
-                        function,
-                    ))
-                } else {
-                    Some(self.allocate_binding(name.to_string(), mode, ValueKind::Dynamic, function))
-                }
+                })?,
+            )
+        } else if !iteration_environment_owns_binding(lexical_environment, name) {
+            if matches!(&lifecycle, SyncForOfIterationLifecycleLocals::Assignment(_))
+                && !self.is_resumable_function()
+                && self.owned_env_slot(name).is_none()
+                && !(self.has_global_script_bindings() && self.is_script_global_binding(name))
+            {
+                Some(self.allocate_unchecked_binding(
+                    name.to_string(),
+                    mode,
+                    ValueKind::Dynamic,
+                    function,
+                ))
             } else {
-                None
-            };
+                Some(self.allocate_binding(name.to_string(), mode, ValueKind::Dynamic, function))
+            }
+        } else {
+            None
+        };
         if mode == BindingMode::Var {
             self.binding_scopes
                 .last_mut()
@@ -10803,9 +10808,9 @@ impl<'a> LocalPreDeclarationCheck<'a> {
                     }
                     StatementIr::Lexical { name, init, .. } => {
                         if !matches!(init.expr, ExprIr::CaptureArgumentList(_))
-                            && prefix
-                                .iter()
-                                .all(|prev| LocalPreDeclarationCheck::statement_avoids_name(prev, name))
+                            && prefix.iter().all(|prev| {
+                                LocalPreDeclarationCheck::statement_avoids_name(prev, name)
+                            })
                             && LocalPreDeclarationCheck::expr_avoids_name(init, name)
                         {
                             out.insert(name.as_str());
@@ -10860,9 +10865,9 @@ impl<'a> LocalPreDeclarationCheck<'a> {
             ForInitIr::Lexical { name, init, .. } => {
                 name != self.target && self.expression(init, depth)
             }
-            ForInitIr::LexicalBlock(bindings) => bindings
-                .iter()
-                .all(|binding| binding.name != self.target && self.expression(&binding.init, depth)),
+            ForInitIr::LexicalBlock(bindings) => bindings.iter().all(|binding| {
+                binding.name != self.target && self.expression(&binding.init, depth)
+            }),
             ForInitIr::Var(declarations) => declarations.iter().all(|declaration| {
                 declaration.name != self.target
                     && declaration
@@ -10953,23 +10958,16 @@ impl<'a> LocalPreDeclarationCheck<'a> {
                     && self.statement(body, depth)
             }
             StatementIr::ForInArray {
-                name,
-                target,
-                body,
-                ..
+                name, target, body, ..
             }
             | StatementIr::ForInString {
-                name,
-                target,
-                body,
-                ..
+                name, target, body, ..
             }
             | StatementIr::ForInObject {
-                name,
-                target,
-                body,
-                ..
-            } => name != self.target && self.expression(target, depth) && self.statement(body, depth),
+                name, target, body, ..
+            } => {
+                name != self.target && self.expression(target, depth) && self.statement(body, depth)
+            }
             StatementIr::Labelled {
                 statement,
                 async_plan: None,

@@ -100,7 +100,14 @@ impl FunctionBuilder<'_> {
         self.open_frame(ControlFrameKind::If, f);
         self.emit_object_boolean_result(handled, &result, f);
         f.instruction(&Instruction::Else);
-        self.emit_cached_write_general_set(&target_val, &receiver_val, &value_val, &key, &result, f)?;
+        self.emit_cached_write_general_set(
+            &target_val,
+            &receiver_val,
+            &value_val,
+            &key,
+            &result,
+            f,
+        )?;
         // Only a normal, successful Set on a receiver that was compact
         // refreshes the record.
         previous.load(s, f).is_null(f);

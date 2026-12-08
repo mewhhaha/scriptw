@@ -56,8 +56,12 @@ impl FunctionBuilder<'_> {
         self.emit_inline_symbol_identity(key, f);
         let packed = s.reserve_eqref_local(f);
         self.emit_pack_value_to_eqref(value, &packed, f);
-        s.field(InlineSymbolPropertyStorageSchema::VALUE1)
-            .write(storage, GcOperand::eq_reference(&packed), s, f);
+        s.field(InlineSymbolPropertyStorageSchema::VALUE1).write(
+            storage,
+            GcOperand::eq_reference(&packed),
+            s,
+            f,
+        );
         packed.release(f);
         s.field(InlineSymbolPropertyStorageSchema::KEY1).write(
             storage,

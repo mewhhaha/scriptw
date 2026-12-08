@@ -406,14 +406,18 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::I64Const(TemporalRelativeToKind::Zoned.code()));
         function.instruction(&Instruction::I64Eq);
         self.open_frame(ControlFrameKind::If, function);
-        let epoch_nn = schema
-            .reserve_gc_local(function)
-            .initialize(epoch.load(schema, function).require_non_null(function), function);
-        let zone_id_nn = schema
-            .reserve_gc_local(function)
-            .initialize(zone_id.load(schema, function).require_non_null(function), function);
+        let epoch_nn = schema.reserve_gc_local(function).initialize(
+            epoch.load(schema, function).require_non_null(function),
+            function,
+        );
+        let zone_id_nn = schema.reserve_gc_local(function).initialize(
+            zone_id.load(schema, function).require_non_null(function),
+            function,
+        );
         let zone_primary_nn = schema.reserve_gc_local(function).initialize(
-            zone_primary.load(schema, function).require_non_null(function),
+            zone_primary
+                .load(schema, function)
+                .require_non_null(function),
             function,
         );
         let cal_nn = schema.reserve_gc_local(function).initialize(
@@ -465,11 +469,12 @@ impl FunctionBuilder<'_> {
         &mut self,
         real: bool,
     ) -> Result<Function, EmitError> {
-        use crate::runtime_helpers::{HelperParameters, TemporalDurationRelativeToOptionParameters};
+        use crate::runtime_helpers::{
+            HelperParameters, TemporalDurationRelativeToOptionParameters,
+        };
         if !real {
-            return Ok(self.temporal_calendar_helper_stub(
-                RuntimeHelperId::TemporalDurationRelativeToOption,
-            ));
+            return Ok(self
+                .temporal_calendar_helper_stub(RuntimeHelperId::TemporalDurationRelativeToOption));
         }
         let mut function =
             self.begin_helper_body(RuntimeHelperId::TemporalDurationRelativeToOption);

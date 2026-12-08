@@ -46,14 +46,13 @@ impl Audit<'_> {
                 if !self.value(condition) {
                     return false;
                 }
-                let guarded_table_key =
-                    super::expressions::constant_table_has_own_guard(condition)
-                        .map(|(table, key)| (table.to_owned(), key.to_owned()));
+                let guarded_table_key = super::expressions::constant_table_has_own_guard(condition)
+                    .map(|(table, key)| (table.to_owned(), key.to_owned()));
                 if let Some(pair) = guarded_table_key.clone() {
                     self.guarded_table_keys.push(pair);
                 }
-                let then_ok = self.guarded_return(condition, then_branch)
-                    || self.statement(then_branch);
+                let then_ok =
+                    self.guarded_return(condition, then_branch) || self.statement(then_branch);
                 if guarded_table_key.is_some() {
                     self.guarded_table_keys.pop();
                 }

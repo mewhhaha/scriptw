@@ -49,10 +49,7 @@ pub(super) struct RetainedGeneratorIdentifierReference {
 }
 
 impl RetainedGeneratorIdentifierTarget {
-    fn direct_mutable_declarative(
-        lowerer: &ScriptLowerer<'_>,
-        name: &str,
-    ) -> Option<BindingInfo> {
+    fn direct_mutable_declarative(lowerer: &ScriptLowerer<'_>, name: &str) -> Option<BindingInfo> {
         if lowerer.uses_runtime_identifier_environment()
             || lowerer.is_unshadowed_script_global_binding(name)
         {
@@ -73,7 +70,8 @@ impl RetainedGeneratorIdentifierTarget {
         {
             return None;
         }
-        if binding.mode == BindingMode::Const || binding.initialization != Initialization::Initialized
+        if binding.mode == BindingMode::Const
+            || binding.initialization != Initialization::Initialized
         {
             return None;
         }

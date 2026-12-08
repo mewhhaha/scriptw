@@ -491,9 +491,9 @@ impl<'a> FunctionBuilder<'a> {
     ) -> Result<Function, EmitError> {
         use crate::runtime_helpers::{HelperParameters, TemporalPlainDateTimeIsoFieldParameters};
         if !real {
-            return Ok(self.temporal_calendar_helper_stub(
-                RuntimeHelperId::TemporalPlainDateTimeIsoField,
-            ));
+            return Ok(
+                self.temporal_calendar_helper_stub(RuntimeHelperId::TemporalPlainDateTimeIsoField)
+            );
         }
         let mut function = self.begin_helper_body(RuntimeHelperId::TemporalPlainDateTimeIsoField);
         let parameters =
@@ -503,7 +503,8 @@ impl<'a> FunctionBuilder<'a> {
             &parameters.this_value,
             &mut function,
         )?;
-        let fields: [I64Local; 9] = std::array::from_fn(|_| schema.reserve_i64_local(&mut function));
+        let fields: [I64Local; 9] =
+            std::array::from_fn(|_| schema.reserve_i64_local(&mut function));
         let calendar_value = schema.reserve_value_local(&mut function);
         let output = schema.reserve_value_local(&mut function);
         output.set_undefined(&mut function);

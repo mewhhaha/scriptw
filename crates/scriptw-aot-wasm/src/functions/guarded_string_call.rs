@@ -106,16 +106,44 @@ impl GuardedStringCall {
             let realm = builder.load_current_realm(f);
             match (self, saved.as_slice()) {
                 (Self::IndexOf1, [first]) => {
-                    call_eq!(crate::gc_types::ExpectedEqKind::I31, StringGuardedIndexOf1Arguments, &callee_eq, &receiver_eq, &realm, first)
+                    call_eq!(
+                        crate::gc_types::ExpectedEqKind::I31,
+                        StringGuardedIndexOf1Arguments,
+                        &callee_eq,
+                        &receiver_eq,
+                        &realm,
+                        first
+                    )
                 }
                 (Self::EndsWith1, [first]) => {
-                    call_eq!(crate::gc_types::ExpectedEqKind::Boolean, StringGuardedEndsWith1Arguments, &callee_eq, &receiver_eq, &realm, first)
+                    call_eq!(
+                        crate::gc_types::ExpectedEqKind::Boolean,
+                        StringGuardedEndsWith1Arguments,
+                        &callee_eq,
+                        &receiver_eq,
+                        &realm,
+                        first
+                    )
                 }
                 (Self::Split1, [first]) => {
-                    call_eq!(crate::gc_types::ExpectedEqKind::Array, StringGuardedSplit1Arguments, &callee_eq, &receiver_eq, &realm, first)
+                    call_eq!(
+                        crate::gc_types::ExpectedEqKind::Array,
+                        StringGuardedSplit1Arguments,
+                        &callee_eq,
+                        &receiver_eq,
+                        &realm,
+                        first
+                    )
                 }
                 (Self::Slice1, [first]) => {
-                    call_eq!(crate::gc_types::ExpectedEqKind::String, StringGuardedSlice1Arguments, &callee_eq, &receiver_eq, &realm, first)
+                    call_eq!(
+                        crate::gc_types::ExpectedEqKind::String,
+                        StringGuardedSlice1Arguments,
+                        &callee_eq,
+                        &receiver_eq,
+                        &realm,
+                        first
+                    )
                 }
                 (Self::Slice2, [first, second]) => call_eq!(
                     crate::gc_types::ExpectedEqKind::String,
@@ -127,10 +155,22 @@ impl GuardedStringCall {
                     second
                 ),
                 (Self::Trim0, []) => {
-                    call_eq!(crate::gc_types::ExpectedEqKind::String, StringGuardedTrim0Arguments, &callee_eq, &receiver_eq, &realm)
+                    call_eq!(
+                        crate::gc_types::ExpectedEqKind::String,
+                        StringGuardedTrim0Arguments,
+                        &callee_eq,
+                        &receiver_eq,
+                        &realm
+                    )
                 }
                 (Self::ToLowerCase0, []) => {
-                    call_eq!(crate::gc_types::ExpectedEqKind::String, StringGuardedToLowerCase0Arguments, &callee_eq, &receiver_eq, &realm)
+                    call_eq!(
+                        crate::gc_types::ExpectedEqKind::String,
+                        StringGuardedToLowerCase0Arguments,
+                        &callee_eq,
+                        &receiver_eq,
+                        &realm
+                    )
                 }
                 _ => unreachable!("guarded String call has its nominated arity"),
             }
@@ -170,10 +210,24 @@ impl GuardedStringCall {
         let realm = builder.load_current_realm(f);
         match (self, arg_eqs.as_slice()) {
             (Self::IndexOf1, [first]) => {
-                call_eq!(crate::gc_types::ExpectedEqKind::I31, StringGuardedIndexOf1Arguments, &callee_eq, &receiver_eq, &realm, first)
+                call_eq!(
+                    crate::gc_types::ExpectedEqKind::I31,
+                    StringGuardedIndexOf1Arguments,
+                    &callee_eq,
+                    &receiver_eq,
+                    &realm,
+                    first
+                )
             }
             (Self::Slice1, [first]) => {
-                call_eq!(crate::gc_types::ExpectedEqKind::String, StringGuardedSlice1Arguments, &callee_eq, &receiver_eq, &realm, first)
+                call_eq!(
+                    crate::gc_types::ExpectedEqKind::String,
+                    StringGuardedSlice1Arguments,
+                    &callee_eq,
+                    &receiver_eq,
+                    &realm,
+                    first
+                )
             }
             (Self::Slice2, [first, second]) => call_eq!(
                 crate::gc_types::ExpectedEqKind::String,

@@ -500,13 +500,10 @@ impl<'a> FunctionBuilder<'a> {
     ) -> Result<Function, EmitError> {
         use crate::runtime_helpers::{HelperParameters, TemporalDurationConvertParameters};
         if !real {
-            return Ok(
-                self.temporal_calendar_helper_stub(RuntimeHelperId::TemporalDurationConvert)
-            );
+            return Ok(self.temporal_calendar_helper_stub(RuntimeHelperId::TemporalDurationConvert));
         }
         let mut function = self.begin_helper_body(RuntimeHelperId::TemporalDurationConvert);
-        let parameters =
-            self.helper_parameters::<TemporalDurationConvertParameters>(&mut function);
+        let parameters = self.helper_parameters::<TemporalDurationConvertParameters>(&mut function);
         let fields = self.reserve_temporal_duration_field_locals(&mut function);
         self.emit_to_temporal_duration_kernel(&parameters.input, &fields, &mut function)?;
         self.emit_create_temporal_duration(&fields, &mut function)?;
@@ -957,9 +954,9 @@ impl<'a> FunctionBuilder<'a> {
     ) -> Result<Function, EmitError> {
         use crate::runtime_helpers::{HelperParameters, TemporalDurationAddSubtractParameters};
         if !real {
-            return Ok(self.temporal_calendar_helper_stub(
-                RuntimeHelperId::TemporalDurationAddSubtract,
-            ));
+            return Ok(
+                self.temporal_calendar_helper_stub(RuntimeHelperId::TemporalDurationAddSubtract)
+            );
         }
         let mut function_body =
             self.begin_helper_body(RuntimeHelperId::TemporalDurationAddSubtract);
@@ -2565,9 +2562,9 @@ impl<'a> FunctionBuilder<'a> {
     ) -> Result<Function, EmitError> {
         use crate::runtime_helpers::{HelperParameters, TemporalDurationToStringParameters};
         if !real {
-            return Ok(self.temporal_calendar_helper_stub(
-                RuntimeHelperId::TemporalDurationToString,
-            ));
+            return Ok(
+                self.temporal_calendar_helper_stub(RuntimeHelperId::TemporalDurationToString)
+            );
         }
         let mut function_body = self.begin_helper_body(RuntimeHelperId::TemporalDurationToString);
         let function = &mut function_body;

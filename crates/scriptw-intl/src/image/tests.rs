@@ -143,7 +143,9 @@ fn custom_section_zstd_codec_roundtrips_borrows_raw_and_rejects_zip_bombs() {
     // Truncated header, zero declared length, over-limit declared length (zip-bomb),
     // length mismatch, corrupt payload, and trailing garbage are all rejected.
     for len in [8, 9, 11, 12] {
-        assert!(decode_intl_custom_section(&encoded[..len], MAX_INTL_COMPONENT_IMAGE_BYTES).is_err());
+        assert!(
+            decode_intl_custom_section(&encoded[..len], MAX_INTL_COMPONENT_IMAGE_BYTES).is_err()
+        );
     }
     let mut zero_len = encoded.clone();
     zero_len[8..12].copy_from_slice(&0u32.to_le_bytes());

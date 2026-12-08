@@ -266,14 +266,7 @@ impl FunctionBuilder<'_> {
                 function,
             )
             .bind(
-                schema,
-                &pending,
-                kind,
-                count,
-                transition,
-                before,
-                after,
-                function,
+                schema, &pending, kind, count, transition, before, after, function,
             );
         self.emit_propagate_pending_throw(&pending, &[], function);
         let bytes = schema.reserve_gc_local(function).initialize(
@@ -304,9 +297,9 @@ impl FunctionBuilder<'_> {
     ) -> Result<Function, EmitError> {
         use crate::runtime_helpers::{HelperParameters, TemporalCheckedPossibleEpochsParameters};
         if !real {
-            return Ok(self.temporal_calendar_helper_stub(
-                RuntimeHelperId::TemporalCheckedPossibleEpochs,
-            ));
+            return Ok(
+                self.temporal_calendar_helper_stub(RuntimeHelperId::TemporalCheckedPossibleEpochs)
+            );
         }
         let mut function = self.begin_helper_body(RuntimeHelperId::TemporalCheckedPossibleEpochs);
         let parameters =

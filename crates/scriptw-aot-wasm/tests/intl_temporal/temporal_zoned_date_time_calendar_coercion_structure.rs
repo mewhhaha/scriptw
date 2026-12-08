@@ -148,9 +148,7 @@ fn calendar_factories_perform_only_their_prescribed_operation() {
     let call = parsed
         .find("TemporalCalendarIdentifierArguments::new(")
         .unwrap();
-    let throw = parsed
-        .find("self.emit_propagate_current_throw(f)")
-        .unwrap();
+    let throw = parsed.find("self.emit_propagate_current_throw(f)").unwrap();
     let normal = parsed
         .find("pending.value().cast_reference::<StringValue>")
         .unwrap();

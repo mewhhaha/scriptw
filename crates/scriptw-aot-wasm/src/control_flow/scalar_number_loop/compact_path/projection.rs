@@ -269,11 +269,14 @@ impl RowProjection {
             function.instruction(&Instruction::I32Ne);
             builder.emit_branch_if_to_target(declined, function);
             if matches!(path, CompactReadPath::StringLength(_)) {
-                let text = result.value().reference().sealed_reference_or_branch::<StringValue>(
-                    s,
-                    builder.local_branch_label(declined),
-                    function,
-                );
+                let text = result
+                    .value()
+                    .reference()
+                    .sealed_reference_or_branch::<StringValue>(
+                        s,
+                        builder.local_branch_label(declined),
+                        function,
+                    );
                 builder.emit_string_length_top_i32(text, function);
                 function.instruction(&Instruction::F64ConvertI32U);
             } else {

@@ -700,7 +700,8 @@ impl BodyEntryLocals {
         helper_base: Option<RuntimeHelperFunctionBase>,
         f: &mut Function,
     ) {
-        self.this_value.copy_into_value(dest, schema, helper_base, f);
+        self.this_value
+            .copy_into_value(dest, schema, helper_base, f);
     }
     pub(crate) fn copy_this_value_into_packed_eq(
         &self,
@@ -719,7 +720,8 @@ impl BodyEntryLocals {
         helper_base: Option<RuntimeHelperFunctionBase>,
         f: &mut Function,
     ) {
-        self.new_target.copy_into_value(dest, schema, helper_base, f);
+        self.new_target
+            .copy_into_value(dest, schema, helper_base, f);
     }
     pub(crate) fn copy_new_target_into_packed_eq(
         &self,

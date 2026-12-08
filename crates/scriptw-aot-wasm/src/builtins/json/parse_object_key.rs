@@ -244,9 +244,7 @@ impl FunctionBuilder<'_> {
                     .reserve_gc_local(f)
                     .initialize(key.load(s, f).cast_subtype::<Utf16String>(s, f), f);
                 let key_units = s.reserve_gc_local(f).initialize(
-                    s.field(Utf16StringSchema::UNITS)
-                        .read(&u, s, f)
-                        .reference(),
+                    s.field(Utf16StringSchema::UNITS).read(&u, s, f).reference(),
                     f,
                 );
                 s.field(Utf16StringSchema::OFFSET)
@@ -297,7 +295,9 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Const(1));
         f.instruction(&Instruction::I32Add);
         cursor.at.store(f);
-        for local in [key_index, key_offset, input, offset, actual, end, length, start] {
+        for local in [
+            key_index, key_offset, input, offset, actual, end, length, start,
+        ] {
             s.release_i32_local(local, f);
         }
     }

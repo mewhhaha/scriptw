@@ -167,7 +167,9 @@ impl FunctionBuilder<'_> {
             .ok()
             .filter(|&v| v <= 0xffff)
             .ok_or_else(|| {
-                EmitError::unsupported("deferred intrinsic source_id exceeds compact metadata range")
+                EmitError::unsupported(
+                    "deferred intrinsic source_id exceeds compact metadata range",
+                )
             })?;
         let name_ord = u64::from(name_index.ordinal());
         let source_ord = u64::from(source_index.ordinal());
@@ -183,10 +185,8 @@ impl FunctionBuilder<'_> {
         if let Some(local_entry) = plan.meta.entry.local_arguments() {
             match local_entry.arity() {
                 LocalArgumentsArity::Narrow => {
-                    let _ = s.reference_local_arguments_entry::<LocalArgumentsCallable>(
-                        local_entry,
-                        f,
-                    );
+                    let _ =
+                        s.reference_local_arguments_entry::<LocalArgumentsCallable>(local_entry, f);
                     f.instruction(&Instruction::LocalSet(selected.local_arguments));
                 }
                 LocalArgumentsArity::Wide => {
@@ -300,9 +300,10 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Const(0x000f_ffff));
         f.instruction(&Instruction::I32And);
         source_ordinal.store(f);
-        let source = s
-            .reserve_gc_local(f)
-            .initialize(s.resolve_pooled_string_reference(source_ordinal, base, f), f);
+        let source = s.reserve_gc_local(f).initialize(
+            s.resolve_pooled_string_reference(source_ordinal, base, f),
+            f,
+        );
         s.release_i32_local(source_ordinal, f);
 
         let length_bits = s.reserve_i64_local(f);

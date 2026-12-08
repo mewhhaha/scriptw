@@ -48,8 +48,7 @@ fn emit_json_escaped_success(
     s: &RuntimeSchema,
     f: &mut Function,
 ) {
-    out.tag()
-        .set_constant(WasmRuntimeValueTag::String.tag(), f);
+    out.tag().set_constant(WasmRuntimeValueTag::String.tag(), f);
     closing_quote.load(f);
     f.instruction(&Instruction::I32Const(1));
     f.instruction(&Instruction::I32Add);
@@ -625,8 +624,7 @@ impl FunctionBuilder<'_> {
             f.instruction(&Instruction::I32Add);
             exact_len.store(f);
 
-            let construction =
-                StringConstruction::allocate(s, s.reserve_gc_local(f), exact_len, f);
+            let construction = StringConstruction::allocate(s, s.reserve_gc_local(f), exact_len, f);
             prefix_len.load(f);
             f.instruction(&Instruction::If(BlockType::Empty));
             let zero = s.reserve_i32_local(f);
@@ -1083,10 +1081,7 @@ impl FunctionBuilder<'_> {
                 let parsed = s.reserve_value_local(f);
                 s.call_helper(
                     crate::runtime_helpers::JsonParseEscapedStringArguments::new(
-                        &src_units,
-                        start,
-                        cursor.at,
-                        cursor.end,
+                        &src_units, start, cursor.at, cursor.end,
                     ),
                     base,
                     f,
@@ -1102,10 +1097,7 @@ impl FunctionBuilder<'_> {
                 parsed.scalar().load(f);
                 f.instruction(&Instruction::I32WrapI64);
                 cursor.at.store(f);
-                result.replace(
-                    parsed.cast_reference::<StringValue>(s, f).nullable(),
-                    f,
-                );
+                result.replace(parsed.cast_reference::<StringValue>(s, f).nullable(), f);
                 parsed.clear(f);
             } else {
                 let scan = s.reserve_i32_local(f);
@@ -1452,13 +1444,8 @@ impl FunctionBuilder<'_> {
 
             utf16_buf.load(s, f).is_null(f);
             self.open_frame(ControlFrameKind::If, f);
-            s.array_type::<ByteArray>().write(
-                &latin1_buf,
-                used,
-                GcOperand::i32_local(unit),
-                s,
-                f,
-            );
+            s.array_type::<ByteArray>()
+                .write(&latin1_buf, used, GcOperand::i32_local(unit), s, f);
             f.instruction(&Instruction::Else);
             let dst_u = s
                 .reserve_gc_local(f)

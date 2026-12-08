@@ -56,11 +56,12 @@ pub fn decode_intl_custom_section(
         }
         return Ok(Cow::Borrowed(bytes));
     }
-    let header = bytes
-        .get(..INTL_CUSTOM_SECTION_ZSTD_HEADER_BYTES)
-        .ok_or(IntlDataImageError::Framing(
-            "truncated SCRWIZ01 Intl custom section header",
-        ))?;
+    let header =
+        bytes
+            .get(..INTL_CUSTOM_SECTION_ZSTD_HEADER_BYTES)
+            .ok_or(IntlDataImageError::Framing(
+                "truncated SCRWIZ01 Intl custom section header",
+            ))?;
     let expected_len =
         u32::from_le_bytes(header[8..12].try_into().expect("four-byte length")) as usize;
     if expected_len == 0 || expected_len > limit {

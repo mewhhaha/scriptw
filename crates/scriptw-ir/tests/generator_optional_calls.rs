@@ -756,9 +756,7 @@ fn grouped_terminal_call_tag_retains_the_actual_template_owner_before_outer_subs
         .unwrap();
     let second = identifier(&outer.2[2]);
     assert_eq!(second, received);
-    assert!(
-        pin < template_index && template_index < first_index && first_index < outer_yield
-    );
+    assert!(pin < template_index && template_index < first_index && first_index < outer_yield);
     assert!(unconditional(&function.body.statements).iter().any(|statement| matches!(statement,
         StatementIr::Lexical { name, init: TypedExpr { expr: ExprIr::TemplateObject(_), .. }, .. } if name == template_name)),
         "GetTemplateObject is unconditional after the completed inner group");

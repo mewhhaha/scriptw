@@ -3260,7 +3260,12 @@ impl<'a> FunctionBuilder<'a> {
                 self.schema
                     .call_helper(arguments, base, function)
                     .store(&packed, function);
-                self.emit_unpack_eqref_expected_into_value(expected, &packed, destination, function);
+                self.emit_unpack_eqref_expected_into_value(
+                    expected,
+                    &packed,
+                    destination,
+                    function,
+                );
                 packed.release(function);
             }
         } else {

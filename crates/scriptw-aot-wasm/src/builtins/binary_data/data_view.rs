@@ -13,7 +13,8 @@ impl FunctionBuilder<'_> {
         let offset_arg = s.reserve_value_local(f);
         let length_arg = s.reserve_value_local(f);
         let new_target = s.reserve_value_local(f);
-        self.emit_entry_new_target_into_value(&new_target, f).expect("callable entry");
+        self.emit_entry_new_target_into_value(&new_target, f)
+            .expect("callable entry");
         let offset = s.reserve_i64_local(f);
         let length = s.reserve_i64_local(f);
         let tracking = s.reserve_i32_local(f);
@@ -204,7 +205,8 @@ impl FunctionBuilder<'_> {
         let out = s.reserve_completion(f);
         out.initialize(f);
         let receiver = s.reserve_value_local(f);
-        self.emit_entry_this_into_value(&receiver, f).expect("callable entry");
+        self.emit_entry_this_into_value(&receiver, f)
+            .expect("callable entry");
         let length = s.reserve_i64_local(f);
         let valid = s.reserve_i32_local(f);
         let exit = self.open_frame(ControlFrameKind::Block, f);

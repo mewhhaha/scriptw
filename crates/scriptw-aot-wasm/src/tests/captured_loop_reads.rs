@@ -184,7 +184,10 @@ fn root_relative_cell_tables_are_walked_once_per_invocation() {
             .into_iter()
             .filter(|(_, function)| function.starts_with("js::readCaptured#"))
             .collect::<BTreeMap<_, _>>();
-        assert!(!names.is_empty(), "named source body `readCaptured` is emitted");
+        assert!(
+            !names.is_empty(),
+            "named source body `readCaptured` is emitted"
+        );
         let mut param_counts = Vec::new();
         let mut defined_types = Vec::new();
         let mut imported = 0u32;
@@ -331,8 +334,9 @@ fn root_relative_cell_tables_are_walked_once_per_invocation() {
         )
     };
     let imm_once = environment_reads(&immutable_program("return a;"));
-    let imm_thrice =
-        environment_reads(&immutable_program("var x = a; var y = a; var z = a; return z;"));
+    let imm_thrice = environment_reads(&immutable_program(
+        "var x = a; var y = a; var z = a; return z;",
+    ));
     for (once, thrice) in imm_once.iter().zip(&imm_thrice) {
         assert_eq!(once.unguarded, thrice.unguarded, "{once:?} / {thrice:?}");
         let once_counts: Vec<_> = once.fills.values().copied().collect();

@@ -148,14 +148,15 @@ impl FunctionBuilder<'_> {
     ) -> Result<Function, EmitError> {
         use crate::runtime_helpers::{HelperParameters, TemporalZonedDateTimeToStringParameters};
         if !real {
-            return Ok(self.temporal_calendar_helper_stub(
-                RuntimeHelperId::TemporalZonedDateTimeToString,
-            ));
+            return Ok(
+                self.temporal_calendar_helper_stub(RuntimeHelperId::TemporalZonedDateTimeToString)
+            );
         }
         let mut function_body =
             self.begin_helper_body(RuntimeHelperId::TemporalZonedDateTimeToString);
         let function = &mut function_body;
-        let parameters = self.helper_parameters::<TemporalZonedDateTimeToStringParameters>(function);
+        let parameters =
+            self.helper_parameters::<TemporalZonedDateTimeToStringParameters>(function);
         let schema = self.runtime_schema();
         let output = schema.reserve_value_local(function);
         let piece = schema.reserve_value_local(function);

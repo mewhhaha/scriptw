@@ -166,7 +166,9 @@ fn transition_kernel_guards_precede_every_mutation() {
         ],
     );
     assert_eq!(
-        extend.matches("self.emit_store_ordinary_properties(").count(),
+        extend
+            .matches("self.emit_store_ordinary_properties(")
+            .count(),
         2
     );
 }

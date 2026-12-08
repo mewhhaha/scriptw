@@ -444,8 +444,8 @@ impl<'a> FunctionBuilder<'a> {
     pub(super) fn compile_js_throw_value_helper(&mut self) -> Result<Function, EmitError> {
         let mut function = self.begin_helper_body(RuntimeHelperId::JsThrowValue);
         let schema = self.runtime_schema();
-        let parameters = self
-            .helper_parameters::<crate::runtime_helpers::JsThrowValueParameters>(&mut function);
+        let parameters =
+            self.helper_parameters::<crate::runtime_helpers::JsThrowValueParameters>(&mut function);
         let packed = schema.reserve_eqref_local(&mut function);
         self.emit_pack_value_to_eqref(&parameters.value, &packed, &mut function);
         packed.load(&mut function);
@@ -462,8 +462,8 @@ impl<'a> FunctionBuilder<'a> {
     pub(super) fn compile_js_throw_eqref_helper(&mut self) -> Result<Function, EmitError> {
         let mut function = self.begin_helper_body(RuntimeHelperId::JsThrowEqRef);
         let schema = self.runtime_schema();
-        let parameters = self
-            .helper_parameters::<crate::runtime_helpers::JsThrowEqRefParameters>(&mut function);
+        let parameters =
+            self.helper_parameters::<crate::runtime_helpers::JsThrowEqRefParameters>(&mut function);
         parameters.value.load(&mut function);
         schema.store_js_active_thrown_value(&mut function);
         parameters.release(&mut function);
@@ -823,7 +823,9 @@ impl<'a> FunctionBuilder<'a> {
             {
                 let base = schema.reserve_eqref_local(function);
                 self.emit_compile_expr_to_packed_eq(target, &base, function)?;
-                let may_be_ordinary = target.possible_kinds.contains(scriptw_ir::ValueKind::Object);
+                let may_be_ordinary = target
+                    .possible_kinds
+                    .contains(scriptw_ir::ValueKind::Object);
                 self.emit_static_read_site_packed(
                     name,
                     may_be_ordinary,

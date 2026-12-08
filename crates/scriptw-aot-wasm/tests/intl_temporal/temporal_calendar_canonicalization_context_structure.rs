@@ -67,9 +67,8 @@ fn canonicalization_helper_has_exactly_two_typed_producers() {
     );
     assert!(spelling_facade.contains("context: TemporalCalendarCanonicalizationContext,"));
     assert!(spelling_facade.contains("match context {"));
-    assert!(
-        spelling_facade.contains("TemporalCalendarCanonicalizationContext::PlainDateFamily => 0i32,")
-    );
+    assert!(spelling_facade
+        .contains("TemporalCalendarCanonicalizationContext::PlainDateFamily => 0i32,"));
     assert!(
         spelling_facade.contains("TemporalCalendarCanonicalizationContext::ZonedDateTime => 1i32,")
     );

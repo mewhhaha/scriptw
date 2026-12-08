@@ -42,10 +42,7 @@ impl FunctionBuilder<'_> {
         realm.clear(function);
         function.instruction(&Instruction::Else);
         self.emit_unpack_eqref_into_value(
-            self.body_entry_locals()
-                .unwrap()
-                .this_value_eq()
-                .unwrap(),
+            self.body_entry_locals().unwrap().this_value_eq().unwrap(),
             &normalized,
             function,
         );
@@ -69,10 +66,7 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::End);
         self.emit_pack_value_to_eqref(
             &normalized,
-            self.body_entry_locals()
-                .unwrap()
-                .this_value_eq()
-                .unwrap(),
+            self.body_entry_locals().unwrap().this_value_eq().unwrap(),
             function,
         );
         // Environment setup may already have copied the incoming receiver.
