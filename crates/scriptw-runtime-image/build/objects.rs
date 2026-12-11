@@ -15,6 +15,7 @@ pub(super) fn embed(out: &Path, target: &str) {
     println!("cargo:rustc-check-cfg=cfg(scriptw_shared_intl_pages)");
     let embedded_package = std::env::var_os("CARGO_FEATURE_EMBEDDED_PACKAGE").is_some();
     let external_native_image = std::env::var_os("CARGO_FEATURE_EXTERNAL_NATIVE_IMAGE").is_some();
+    let compressed_images = cfg!(feature = "compressed-images");
     let active_parts: Vec<_> = PARTS
         .into_iter()
         .filter(|(_, _, _, enabled)| *enabled)
@@ -54,13 +55,41 @@ pub(super) fn embed(out: &Path, target: &str) {
     };
     let wrapper =
         |v: &str| format!("{align}\n{v}struct PageAligned<const N: usize>({v}[u8; N]);\n");
-    let shared = embedded_package
+    let shared = (embedded_package && !compressed_images)
         .then(|| super::shared_package::prepare(out))
         .flatten();
+    let mut compressed_meta: Vec<(&'static str, u64, [u8; 32])> = Vec::new();
+    let mut prepared_parts: Vec<(&'static str, String, Alignment, u64)> =
+        Vec::with_capacity(active_parts.len());
+    for ((symbol, name, alignment, _), length) in active_parts.into_iter().zip(lengths) {
+        let (name, alignment, length) = match &shared {
+            Some(layout) => layout.object_input(symbol, name, alignment, length),
+            None => (name, alignment, length),
+        };
+        #[cfg(feature = "compressed-images")]
+        if matches!(symbol, "SCRIPTW_RUNTIME_NATIVE" | "SCRIPTW_RUNTIME_PACKAGE") {
+            use sha2::{Digest, Sha256};
+
+            let raw = std::fs::read(out.join(name))
+                .expect("checked runtime image exists for compression");
+            let digest: [u8; 32] = Sha256::digest(&raw).into();
+            let compressed = zstd::bulk::compress(&raw, 19)
+                .expect("zstd-19 compression of runtime image succeeds");
+            let zst_name = format!("{name}.zst");
+            let zst_len =
+                u64::try_from(compressed.len()).expect("compressed image length fits u64");
+            output::write(&out.join(&zst_name), &compressed)
+                .expect("compressed runtime image writes completely");
+            compressed_meta.push((symbol, length, digest));
+            prepared_parts.push((symbol, zst_name, Alignment::Byte, zst_len));
+            continue;
+        }
+        prepared_parts.push((symbol, name.to_string(), alignment, length));
+    }
     let mut definitions = String::from("#![no_std]\n");
     let mut declarations = String::new();
     if shared.is_some()
-        || active_parts
+        || prepared_parts
             .iter()
             .any(|(_, _, alignment, _)| matches!(alignment, Alignment::Page))
     {
@@ -68,11 +97,7 @@ pub(super) fn embed(out: &Path, target: &str) {
         declarations.push_str(&wrapper(""));
     }
     declarations.push_str("unsafe extern \"C\" {\n");
-    for ((symbol, name, alignment, _), length) in active_parts.into_iter().zip(lengths) {
-        let (name, alignment, length) = match &shared {
-            Some(layout) => layout.object_input(symbol, name, alignment, length),
-            None => (name, alignment, length),
-        };
+    for (symbol, name, alignment, length) in prepared_parts {
         let path = out.join(name);
         match alignment {
             Alignment::Byte => {
@@ -94,6 +119,18 @@ pub(super) fn embed(out: &Path, target: &str) {
         }
     }
     declarations.push_str("}\n");
+    for (symbol, raw_len, digest) in compressed_meta {
+        writeln!(
+            declarations,
+            "const {symbol}_UNCOMPRESSED_LEN: usize = {raw_len};"
+        )
+        .unwrap();
+        writeln!(
+            declarations,
+            "#[allow(dead_code)]\nconst {symbol}_UNCOMPRESSED_DIGEST: [u8; 32] = {digest:?};"
+        )
+        .unwrap();
+    }
     if let Some(layout) = shared {
         layout.append_bindings(&mut declarations);
     }

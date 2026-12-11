@@ -41,7 +41,7 @@ class SegmenterIdentityTests(unittest.TestCase):
         path.chmod(0o600); path.write_bytes(path.read_bytes() + b"\n# changed\n")
         with self.assertRaises(ValueError): MODULE.verified_manifest(self.root)
     def test_reject_unbound_lock_or_omitted_auto_feature_proposal(self):
-        path = self.root / "Cargo.lock"; path.chmod(0o600); path.write_text(path.read_text().replace(MODULE.PINS["icu_segmenter"][1], "0" * 64))
+        path = self.root / "Cargo.lock"; path.chmod(0o600); path.write_text(path.read_text().replace(MODULE.LOCK_PINS["icu_segmenter"][1], "0" * 64))
         with self.assertRaises(ValueError): MODULE.verified_manifest(self.root)
         shutil.copyfile(ROOT / "Cargo.lock", path)
         changed = self.original.copy(); changed["feature_proposal"] = {"required": ["compiled_data"], "actual_manifest_edit": False}; self.reject(changed)

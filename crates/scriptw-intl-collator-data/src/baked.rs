@@ -3,6 +3,39 @@ use icu_collator::provider::*;
 use icu_normalizer::provider::{NormalizerNfdDataV1, NormalizerNfdTablesV1};
 use icu_provider::prelude::*;
 
+pub(super) mod icu {
+    pub use icu_collator as collator;
+}
+
+/// Bridges the ICU4X 2.0 `CodePointTrie::from_parts` databake call emitted in
+/// the pinned 144-profile collation export to ICU4X 2.3's renamed identical
+/// constructor `CodePointTrie::from_parts_unstable_unchecked_v1`.
+mod icu_collections {
+    pub mod codepointtrie {
+        pub use ::icu_collections::codepointtrie::{CodePointTrieHeader, TrieType, TrieValue};
+        pub struct CodePointTrie;
+        impl CodePointTrie {
+            #[inline]
+            pub const fn from_parts<'trie, T: TrieValue>(
+                header: CodePointTrieHeader,
+                index: zerovec::ZeroVec<'trie, u16>,
+                data: zerovec::ZeroVec<'trie, T>,
+                error_value: T,
+            ) -> ::icu_collections::codepointtrie::CodePointTrie<'trie, T> {
+                // SAFETY: called exclusively by the verified ICU4X databake macro output.
+                unsafe {
+                    ::icu_collections::codepointtrie::CodePointTrie::from_parts_unstable_unchecked_v1(
+                        header,
+                        index,
+                        data,
+                        error_value,
+                    )
+                }
+            }
+        }
+    }
+}
+
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/generated/mod.rs"));
 
 /// Immutable provider for the exact pinned exported collation and NFD data.
@@ -14,7 +47,8 @@ impl_collation_metadata_v1!(PinnedCollatorProvider, ITER);
 impl_collation_diacritics_v1!(PinnedCollatorProvider, ITER);
 impl_collation_jamo_v1!(PinnedCollatorProvider);
 impl_collation_reordering_v1!(PinnedCollatorProvider, ITER);
-impl_collation_special_primaries_v1!(PinnedCollatorProvider);
+// ICU4X 2.3 added `compressible_bytes` to `CollationSpecialPrimaries`.
+icu_collator_data::impl_collation_special_primaries_v1!(PinnedCollatorProvider);
 impl_normalizer_nfd_data_v1!(PinnedCollatorProvider);
 impl_normalizer_nfd_tables_v1!(PinnedCollatorProvider);
 

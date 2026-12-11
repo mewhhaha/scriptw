@@ -5,8 +5,8 @@ function indexes(locale, granularity, text) {
 segmenterAssert(Intl.Segmenter.supportedLocalesOf(['sv', 'el', 'fr', 'sv-FI']).join(',') === 'sv,el,sv-FI', 'public catalogue');
 segmenterAssert(new Intl.Segmenter('fr').resolvedOptions().locale === 'en-US', 'excluded locale fallback');
 segmenterAssert(new Intl.Segmenter('el-GR').resolvedOptions().locale === 'el', 'lookup parent');
-segmenterAssert(indexes('sv', 'word', 'hello:world') === '0', 'selected Swedish override');
-segmenterAssert(indexes('en-US', 'word', 'hello:world') === '0,5,6', 'fallback word rules');
+segmenterAssert(indexes('sv', 'word', 'hello:world') === '0', 'selected Swedish word rules');
+segmenterAssert(indexes('en-US', 'word', 'hello:world') === '0', 'fallback word rules');
 segmenterAssert(indexes('el', 'sentence', 'hello; world') === '0,7', 'selected Greek override');
 segmenterAssert(indexes('en-US', 'sentence', 'hello; world') === '0', 'fallback sentence rules');
 segmenterAssert(indexes('en-US', 'word', 'ภาษาไทยภาษาไทย') === '0,4,7,11', 'Thai model outside locale domain');

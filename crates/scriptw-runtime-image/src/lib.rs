@@ -50,7 +50,17 @@ pub fn intl_metadata() -> &'static [u8] {
 /// the `embedded-package` feature or on an unsupported target.
 #[inline(never)]
 pub fn package() -> &'static [u8] {
-    #[cfg(all(scriptw_host_image, feature = "embedded-package"))]
+    #[cfg(all(
+        scriptw_host_image,
+        feature = "embedded-package",
+        feature = "compressed-images"
+    ))]
+    return linked_native::compressed_package();
+    #[cfg(all(
+        scriptw_host_image,
+        feature = "embedded-package",
+        not(feature = "compressed-images")
+    ))]
     // SAFETY: the archive owns this immutable array for the process lifetime.
     return unsafe { SCRIPTW_RUNTIME_PACKAGE.as_slice() };
     #[cfg(not(all(scriptw_host_image, feature = "embedded-package")))]

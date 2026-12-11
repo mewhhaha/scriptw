@@ -32,29 +32,29 @@
     "profile_sha256": "0f3b05c2da0fc33d4b89869a9b8e294e0250909a8119e470824865ce923372a6",
     "sources": [
       {
-        "bytes": 91247,
+        "bytes": 92395,
         "path": "Cargo.lock",
-        "sha256": "8359cb21f31322bf4b885d4a13b2025633c7eba45a2148aab125080be0c007f0"
+        "sha256": "e9ca3c4b69879c2e002b04a6a2777399f76a1fd77bfe0561426f3139658be3a3"
       },
       {
-        "bytes": 6753,
+        "bytes": 6699,
         "path": "Cargo.toml",
-        "sha256": "da62f18e32157aab48210fe72e755d945bf68616efeb13bd8e21a9fe7928a113"
+        "sha256": "8a6e8e0f201da7f1ef56f27460731a017f7d1480433fdbe9c1568e0719e2c5fa"
       },
       {
-        "bytes": 103034,
+        "bytes": 121763,
         "path": "crates/scriptw-aot-wasm/src/emit/module_assembly.rs",
-        "sha256": "c0e64a9acfe8a2f3e2fb9c178ee30a481d2a829876190515dda4bda6483025ac"
+        "sha256": "bd96584f5eadfcd37e2fba7c5609d46f2522898b35fcde74b5adf2b1bed5fb88"
       },
       {
-        "bytes": 106910,
+        "bytes": 109698,
         "path": "crates/scriptw-aot-wasm/src/emit.rs",
-        "sha256": "ee88a7f93160b64b5d98f44cd78fc5ce898fd93d57bb6d657f4c6652226b85fa"
+        "sha256": "ccc7f79cd17bc3118428c10c66b8dc5f5c61a44a1204698c7ca4d069b5d3260c"
       },
       {
-        "bytes": 34381,
+        "bytes": 37167,
         "path": "crates/scriptw-engine/src/intl_data_images.rs",
-        "sha256": "92924be8d55e0f5600f4c5e5e3dc3dfd2a7d4a06165c7725890c5f8c266cc9ac"
+        "sha256": "2f368ed3023706bd569811ce5d12468ae6b1e6b18352a7ca40dcd19bbea34f59"
       },
       {
         "bytes": 21617,
@@ -62,9 +62,9 @@
         "sha256": "2c989526c4e32927cf96e01204671ff80c9e9ef250ddd582a3770e5f09e858b6"
       },
       {
-        "bytes": 3655,
+        "bytes": 3790,
         "path": "crates/scriptw-intl/Cargo.toml",
-        "sha256": "d28fe6a9f590bb4c5fe31487df206fcd0820ae0bb5356c2911c8a69f2ab8a5c0"
+        "sha256": "d5d01b55f487b821d0596e933452c6de36565e58c57d69d3701b89076eb9f422"
       },
       {
         "bytes": 5585,
@@ -72,9 +72,9 @@
         "sha256": "6b98fbb49fb4a1df6567a5d0ce4a6194d329de6bc4c31b915db603afd96c8d0b"
       },
       {
-        "bytes": 32129,
+        "bytes": 25988,
         "path": "crates/scriptw-intl/data/datetime-cldr-47/kernel-identity.json",
-        "sha256": "2776ed4c22791cbf85d5de9373c188bf5522e5a34b6aa88e7e6e92dcd765c81d"
+        "sha256": "e16962defd8819cbee32d0fdc20500d90e9a0c3fae5ce50efd7fb38ec756667c"
       },
       {
         "bytes": 34690,
@@ -102,9 +102,9 @@
         "sha256": "5af6c557f72da03b49f24c449b93745e1d8fa9a1a30ba0dd24251380e8533163"
       },
       {
-        "bytes": 16609,
+        "bytes": 17585,
         "path": "crates/scriptw-intl/src/datetime_image.rs",
-        "sha256": "f71bbd4361391bf855b27dd467ee0c5f07f2e4fd64525875f759e65ee3b9ad52"
+        "sha256": "701d90c033aca6df65ee5efd16a90b06293d9ca9f44cd1f2787c5f1dd03263e4"
       },
       {
         "bytes": 8388,
@@ -112,14 +112,14 @@
         "sha256": "08bc33c06227bcddc779dc16212be0634361cb5dc77d0c4f83d3b5882a1e79b6"
       },
       {
-        "bytes": 10333,
+        "bytes": 14333,
         "path": "crates/scriptw-intl/src/image.rs",
-        "sha256": "8de93320ef8c48beae3e16c53cbe8d2748bd84249f27ccf310aafdce7c519f56"
+        "sha256": "bb4ab628070cfe725fbde47fa7dd6f8dd1f98e350cd01ea25270ea25d876814a"
       },
       {
-        "bytes": 1367,
+        "bytes": 1176,
         "path": "crates/scriptw-intl/src/image_build/calendar.rs",
-        "sha256": "608b356c15c168141156b16db1a5876265515420671c43d879f490be34b6afaa"
+        "sha256": "b229420af241daf54d2a026473d9480a86e6d3d2503d82a6f87288a49ad840b4"
       },
       {
         "bytes": 1366,
@@ -127,14 +127,14 @@
         "sha256": "dbc80fd6505d7deef7b16ebd2b2550ac9428a5f091471c23c1008dcb00f87056"
       },
       {
-        "bytes": 1473,
+        "bytes": 1645,
         "path": "crates/scriptw-intl/src/image_build/locale.rs",
-        "sha256": "ec0fcbc2d88ff06f33804439b74328f0628391920916c40d861226b6cec005e6"
+        "sha256": "ccf27867f4e5b9ef8f227516fc0b8aa8717ddc923480379c5cacb2644ff9f699"
       },
       {
-        "bytes": 39588,
+        "bytes": 39687,
         "path": "crates/scriptw-intl/src/lib.rs",
-        "sha256": "c14b434267b8627945347e4fe9397438155dd800f3726180ef137b2585c88bd3"
+        "sha256": "de1f02367c61615809118632a259a22a1b0fdbbaed2ffbc3ff229164d7ea5f16"
       },
       {
         "bytes": 8878,
@@ -154,7 +154,7 @@
       {
         "bytes": 328,
         "path": "crates/scriptw-intl/src/provider/datetime/identity.rs",
-        "sha256": "33d246a700a820d432bde39243a4045d9343e066e20b12f65f915239a213f4e5"
+        "sha256": "d844d57ee7bb0e0ee39830732f0062d058d762823a8cad3b8fb176a8230a7ba2"
       },
       {
         "bytes": 3906,
@@ -172,9 +172,9 @@
         "sha256": "4315071d20be039eae25138c6466ef64b1bca4fc724a6776f84cd8e3a208052e"
       },
       {
-        "bytes": 21618,
+        "bytes": 22492,
         "path": "crates/scriptw-intl/src/provider/language_domain.rs",
-        "sha256": "555340ca30dabd79560cd293768c0e34208df204af1fb82bec15705bc26dbdfd"
+        "sha256": "df679f00b2bb3be3cbdf72735c40ed05d88e4c502ab6beeafde7c372a95e8a43"
       },
       {
         "bytes": 6238,
@@ -257,9 +257,9 @@
         "sha256": "e9cebd0542dd58677b5d2e55ae60912d377df921d806fbfd6e5e2c6b1e432186"
       },
       {
-        "bytes": 60510,
+        "bytes": 62894,
         "path": "crates/scriptw-intl/src/selection.rs",
-        "sha256": "2bc13a57dad7046d03d0cad07cd69ac27204de6212b1b38417c301a38e31fcdd"
+        "sha256": "4e0b60e8d39bdbe05009a8ca271f2aad47488199077700def4a2b62de66f075d"
       },
       {
         "bytes": 9557,
@@ -273,7 +273,7 @@
       }
     ]
   },
-  "kernel_sha256": "340710e3922c05827c9ca253638bb8eae49a1e0aff3a60ba431d5dba9e82b301",
+  "kernel_sha256": "9cf3253444ef793b8d66a370295ff22557e9c88bc141fff63b88a3aa3a7caf8f",
   "language_region_selector_count": 23,
   "normative_source": "https://tc39.es/ecma402/#sec-hourcyclesoflocale",
   "ordering": "allowed preference order; stable uniqueness after projection; never prepend preferred",

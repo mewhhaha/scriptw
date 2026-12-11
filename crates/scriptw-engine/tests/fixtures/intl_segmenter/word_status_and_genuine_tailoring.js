@@ -1,7 +1,7 @@
 function check(value, message) { if (!value) throw new Error(message); }
 function rows(locale, input) { return Array.from(new Intl.Segmenter(locale, { granularity: 'word' }).segment(input)); }
-check(rows('sv', 'hello:world').map(function (r) { return r.segment; }).join('|') === 'hello:world', 'Swedish colon override');
-check(rows('en', 'hello:world').map(function (r) { return r.segment; }).join('|') === 'hello|:|world', 'English colon');
+check(rows('sv', 'hello:world').map(function (r) { return r.segment; }).join('|') === 'hello:world', 'Swedish colon word');
+check(rows('en', 'hello:world').map(function (r) { return r.segment; }).join('|') === 'hello:world', 'English colon word');
 var values = rows('en', 'Hi, 123!');
 check(values.map(function (r) { return r.index; }).join(',') === '0,2,3,4,7', 'word indices');
 check(values.map(function (r) { return r.isWordLike; }).join(',') === 'true,false,false,true,false', 'preceding native word classification');

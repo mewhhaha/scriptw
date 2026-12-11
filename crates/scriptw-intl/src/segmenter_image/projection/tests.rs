@@ -53,7 +53,7 @@ fn exact_prefix_buffers_global_models_and_unicode_rules_survive_locale_projectio
     let selected = project(&id, &locales(&["fr"]), &locale).unwrap();
     let complete = project(&id, &locales(&["fi", "sv", "el"]), &locale).unwrap();
     assert_eq!(selected.rows.iter().count(), 8);
-    assert_eq!(complete.rows.iter().count(), 11);
+    assert_eq!(complete.rows.iter().count(), 9);
     assert!(selected.rows.iter().all(|(key, _)| key.marker.is_global()));
     assert!(
         selected
@@ -138,7 +138,7 @@ fn exact_prefix_buffers_global_models_and_unicode_rules_survive_locale_projectio
 fn selected_overrides_are_required_and_each_global_omission_rejects_real_constructors() {
     let (id, locale) = foundation();
     let selected = project(&id, &locales(&["sv", "el"]), &locale).unwrap();
-    assert_eq!(selected.rows.iter().count(), 10);
+    assert_eq!(selected.rows.iter().count(), 9);
     assert!(!selected
         .rows
         .iter()
@@ -157,7 +157,7 @@ fn selected_overrides_are_required_and_each_global_omission_rejects_real_constru
             SegmenterGranularity::Word,
             "hello:world"
         ),
-        [0, 5, 6, 11]
+        [0, 11]
     );
     assert_eq!(
         ends(

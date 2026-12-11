@@ -18,7 +18,8 @@ for (var i = 0; i < second.length; i++) check(second[i] !== third[i], 'fresh par
 // These archived CLDR templates put literal text after the final element.
 // A complete partition therefore need not finish with an element token.
 for (var row of [
-  ['ml', 'conjunction', ['A', 'B', 'C'], 'A, B, C എന്നിവ', ['A', ', ', 'B', ', ', 'C', ' എന്നിവ']],
+  ['ti', 'conjunction', ['A', 'B', 'C'], 'A፣ Bን Cን', ['A', '፣ ', 'B', 'ን ', 'C', 'ን']],
+  ['mn', 'disjunction', ['A', 'B', 'C'], 'A, B, C зэргийн аль нэг', ['A', ', ', 'B', ', ', 'C', ' зэргийн аль нэг']],
   ['mi', 'disjunction', ['A', 'B'], 'A, B rānei', ['A', ', ', 'B', ' rānei']],
   ['mi', 'disjunction', ['A', 'B', 'C', 'D'], 'A, B, C, D rānei', ['A', ', ', 'B', ', ', 'C', ', ', 'D', ' rānei']],
   ['mi', 'disjunction', ['A', ''], 'A,  rānei', ['A', ', ', '', ' rānei']]

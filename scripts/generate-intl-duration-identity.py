@@ -49,8 +49,8 @@ def generate(root):
  # admission remain separate mandatory Root checkpoints.
  lock=tomllib.loads((root/'Cargo.lock').read_text());by_name={}
  for p in lock['package']:by_name.setdefault(p['name'],[]).append(p)
- required={'icu_list':'2.0.1','icu_list_data':'2.0.0','icu_locale':'2.0.0','icu_provider':'2.0.0',
-  'icu_provider_blob':'2.0.0','icu_provider_adapters':'2.0.0',
+ required={'icu_list':'2.3.0','icu_list_data':'2.3.0','icu_locale':'2.3.1','icu_provider':'2.3.1',
+  'icu_provider_blob':'2.3.0','icu_provider_adapters':'2.3.0',
   'serde':'1.0.228','serde_json':'1.0.149','sha2':'0.10.9'}
  queue=[]
  for name,version in required.items():

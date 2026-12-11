@@ -17,7 +17,7 @@ rayon = "1.11.0"
 blake3 = { version = "1.8.7", default-features = false, features = ["std"] }
 sha2 = "0.10.9"
 wasmparser = "0.245.1"
-wasmtime = { package = "wtime-aot-host", git = "https://github.com/mewhhaha/wtime.git", rev = "c994c4b28828c12557ef7d4b96dc9fd8da7b9fc6" }
+wasmtime = { package = "wtime-aot-host", git = "https://github.com/mewhhaha/wtime.git", rev = "dd42e745d32f1d63ec9139d58401c9d80f8826b3" }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1.4", features = ["fs", "mm", "param"] }
@@ -39,6 +39,7 @@ native-source-compiler = ["compiler", "scriptw-runtime-image/source-packages"]
 native-host-only = ["scriptw-runtime-image/native-host-only"]
 portable-native-only = ["scriptw-runtime-image/portable-native-only"]
 external-native-image = ["scriptw-runtime-image/external-native-image"]
+compressed-runtime-images = ["scriptw-runtime-image/compressed-images"]
 # Selects external on-disk Intl data pack loading independently of the native image.
 external-intl-data = ["scriptw-intl/external-intl-data"]
 # Off by default; address-only hooks for excluded precompiled phase diagnostics.
