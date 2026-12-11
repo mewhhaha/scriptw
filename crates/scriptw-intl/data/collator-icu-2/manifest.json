@@ -88,11 +88,11 @@
     },
     {
       "path": "crates/scriptw-intl/src/selection/manifest.rs",
-      "sha256": "9503a76fad43326406e97fa5cba13f2be96f327d6d318f09d1aa1fc0ed5f34a3"
+      "sha256": "3c8186da27b73d0ff41fa8238c5e7ba37fbed11f203e5d4c22f34aad388aa977"
     },
     {
       "path": "crates/scriptw-intl/src/selection/export.rs",
-      "sha256": "57d838314843fe36974ccb83e506980bc6e171d395fd344a86f8896cb5e3c5f5"
+      "sha256": "74912571ed2c7a638234b0fe5713778bb9ab68f57a3c8ea89a9ed1c62a45df48"
     },
     {
       "path": "crates/scriptw-intl/build.rs",
@@ -100,7 +100,7 @@
     },
     {
       "path": "crates/scriptw-intl/src/image.rs",
-      "sha256": "bb4ab628070cfe725fbde47fa7dd6f8dd1f98e350cd01ea25270ea25d876814a"
+      "sha256": "af4cfc7457b633fea89fc4015ca968376f01c716b92527c8f6e319c92fc2a7bb"
     },
     {
       "path": "crates/scriptw-intl/src/locale_image.rs",
@@ -112,7 +112,7 @@
     },
     {
       "path": "crates/scriptw-engine/src/intl_data_images.rs",
-      "sha256": "2f368ed3023706bd569811ce5d12468ae6b1e6b18352a7ca40dcd19bbea34f59"
+      "sha256": "6a3cb192e55d8e5455907d20946edd0a37a96151f4d765b09a2d20e93f2a514b"
     },
     {
       "path": "crates/scriptw-intl/src/collator_image.rs",
@@ -168,11 +168,11 @@
     },
     {
       "path": "crates/scriptw-aot-wasm/src/emit.rs",
-      "sha256": "ccc7f79cd17bc3118428c10c66b8dc5f5c61a44a1204698c7ca4d069b5d3260c"
+      "sha256": "c309ed5e985edbfea63b8ee36073f346d1b7aee151f31ee33aef2810fad15e4b"
     },
     {
       "path": "crates/scriptw-aot-wasm/src/emit/module_assembly.rs",
-      "sha256": "bd96584f5eadfcd37e2fba7c5609d46f2522898b35fcde74b5adf2b1bed5fb88"
+      "sha256": "838a6e848ee6265b0235ab52b6378bd7c06a9230d95aeee8b574ee8031cef108"
     },
     {
       "path": "crates/scriptw-intl/src/collator_image/projection/rows.rs",
@@ -257,5 +257,5 @@
   "utf16_policy": "direct pinned compare_utf16; isolated units have ICU replacement weights, valid pairs are scalar; raw units preserved; no lexical tie-breaker",
   "available_locales_count": null,
   "available_sort_collations_count": null,
-  "data_sha256": "43aa449cd5ed791c24d519cca88bc171247d51e0c68d2824ed2adafa5d15b34d"
+  "data_sha256": "b0cbe5a28b5345477ed55b4e15e7ff54d82e9cb1dfe9071ea7ae9771485073a5"
 }
