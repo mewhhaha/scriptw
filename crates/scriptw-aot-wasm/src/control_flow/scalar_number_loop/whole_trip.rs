@@ -129,9 +129,60 @@ pub(super) struct ExactSum {
     accumulator: usize,
     initial_bits: u64,
     limit: u32,
+    sum: SumBounds,
+}
+
+pub(super) struct SumBounds {
     delta: i64,
     seed_lower: i64,
     seed_upper: i64,
+}
+
+impl SumBounds {
+    pub(super) fn new(
+        term: &NumberExpression,
+        counter: usize,
+        initial: u32,
+        iterations: u32,
+    ) -> Option<Self> {
+        let limit = initial.checked_add(iterations)?;
+        if iterations == 0 {
+            return None;
+        }
+        let term = Affine::new(term, counter, initial, limit - 1)?;
+        let first = term.at(initial)?;
+        let last = term.at(limit - 1)?;
+        if !(first >= 0 && last >= 0 || first <= 0 && last <= 0) {
+            return None;
+        }
+        let doubled = first
+            .checked_add(last)?
+            .checked_mul(i128::from(iterations))?;
+        if doubled % 2 != 0 {
+            return None;
+        }
+        let delta = doubled / 2;
+        // Same-sign terms make sequential prefixes monotone, including zero.
+        let prefix_min = delta.min(0);
+        let prefix_max = delta.max(0);
+        let safe = i128::from(MAX_SAFE_INTEGER);
+        let lower = (-safe).checked_sub(prefix_min)?.max(-safe);
+        let upper = safe.checked_sub(prefix_max)?.min(safe);
+        if lower > upper {
+            return None;
+        }
+        Some(Self {
+            delta: i64::try_from(delta).ok()?,
+            seed_lower: i64::try_from(lower).ok()?,
+            seed_upper: i64::try_from(upper).ok()?,
+        })
+    }
+
+    pub(super) fn apply(&self, seed: i64) -> Option<i64> {
+        (self.seed_lower..=self.seed_upper)
+            .contains(&seed)
+            .then(|| seed + self.delta)
+    }
 }
 
 impl ExactSum {
@@ -215,36 +266,13 @@ impl ExactSum {
         if accumulator == counter || plan.bindings[accumulator].domain != NumberDomain::Number {
             return None;
         }
-        let term = Affine::new(term, counter, initial, limit - 1)?;
-        let first = term.at(initial)?;
-        let last = term.at(limit - 1)?;
-        if !(first >= 0 && last >= 0 || first <= 0 && last <= 0) {
-            return None;
-        }
-        let doubled = first
-            .checked_add(last)?
-            .checked_mul(i128::from(iterations))?;
-        if doubled % 2 != 0 {
-            return None;
-        }
-        let delta = doubled / 2;
-        // Same-sign terms make sequential prefixes monotone, including zero.
-        let prefix_min = delta.min(0);
-        let prefix_max = delta.max(0);
-        let safe = i128::from(MAX_SAFE_INTEGER);
-        let lower = (-safe).checked_sub(prefix_min)?.max(-safe);
-        let upper = safe.checked_sub(prefix_max)?.min(safe);
-        if lower > upper {
-            return None;
-        }
+        let sum = SumBounds::new(term, counter, initial, iterations)?;
         Some(Self {
             counter,
             accumulator,
             initial_bits: *initial_bits,
             limit,
-            delta: i64::try_from(delta).ok()?,
-            seed_lower: i64::try_from(lower).ok()?,
-            seed_upper: i64::try_from(upper).ok()?,
+            sum,
         })
     }
 
@@ -269,8 +297,8 @@ impl ExactSum {
         function.instruction(&Instruction::I64Const(self.initial_bits as i64));
         function.instruction(&Instruction::I64Eq);
         for (bound, comparison) in [
-            (self.seed_lower, Instruction::F64Ge),
-            (self.seed_upper, Instruction::F64Le),
+            (self.sum.seed_lower, Instruction::F64Ge),
+            (self.sum.seed_upper, Instruction::F64Le),
         ] {
             seed.load(function);
             function.instruction(&Instruction::F64Const(Ieee64::from(bound as f64)));
@@ -290,7 +318,7 @@ impl ExactSum {
         builder.open_frame(ControlFrameKind::If, function);
         seed.load(function);
         function.instruction(&Instruction::I64TruncSatF64S);
-        function.instruction(&Instruction::I64Const(self.delta));
+        function.instruction(&Instruction::I64Const(self.sum.delta));
         function.instruction(&Instruction::I64Add);
         function.instruction(&Instruction::F64ConvertI64S);
         seed.store(function);
@@ -308,7 +336,14 @@ impl ExactSum {
 /// Admit i or (i + 0) with a positive-zero literal exactly. Unary plus,
 /// subtraction, swapped operands and other normalization retain the old loops.
 fn source_counter(builder: &FunctionBuilder<'_>, value: &TypedExpr) -> Option<LocalBindingId> {
-    let value = match &value.expr {
+    let ExprIr::Identifier(name) = &counter_operand(value)?.expr else {
+        return None;
+    };
+    builder.private_local_binding(name)
+}
+
+pub(super) fn counter_operand(value: &TypedExpr) -> Option<&TypedExpr> {
+    Some(match &value.expr {
         ExprIr::BinaryNumber {
             op: ArithmeticBinaryOp::Add,
             lhs,
@@ -326,11 +361,7 @@ fn source_counter(builder: &FunctionBuilder<'_>, value: &TypedExpr) -> Option<Lo
         }
         ExprIr::Identifier(_) => value,
         _ => return None,
-    };
-    let ExprIr::Identifier(name) = &value.expr else {
-        return None;
-    };
-    builder.private_local_binding(name)
+    })
 }
 
 fn numeric_counter(value: &NumberExpression, counter: usize) -> bool {

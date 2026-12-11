@@ -12,7 +12,7 @@ struct CallShape {
 }
 
 fn call_shape(source: &str, name: &str) -> CallShape {
-    let artifact = emit_script(source).expect("constant leaf control emits");
+    let artifact = rooted_script(source);
     expect_valid_module(&artifact, 1);
     let registered = runtime_module_globals_for_tests();
     let schema = registered.globals().schema();
@@ -143,7 +143,7 @@ fn unchanged_folded_string_workload_has_guarded_literal_return_and_call_fallback
     let unchanged_source = include_str!(
         "../../../scriptw-cli/tests/fixtures/v8_execution_hotpaths/folded-string-4096.js"
     );
-    let unchanged_artifact = emit_script(unchanged_source).expect("folded-string emits");
+    let unchanged_artifact = rooted_script(unchanged_source);
     expect_valid_module(&unchanged_artifact, 1);
     assert!(
         !function_names(&unchanged_artifact)

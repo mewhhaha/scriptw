@@ -447,12 +447,12 @@ fn own_data_cache_reads_use_runtime_guards_and_numeric_reads_keep_get_fallbacks(
         .name("property-read-plan-emission".into())
         .stack_size(64 * 1024 * 1024)
         .spawn(|| {
-            // Unknown arguments prevent replacing the loaded value with a
-            // constant. Publishing the functions retains one unspecialized
-            // body each; controls isolate ordinary function/literal plumbing.
+            // A caller can retain ownCandidate's record, so the read still
+            // needs the property cache even with local scalar replacement.
+            // Publishing the functions retains one unspecialized body each.
             let source = r#"
 Object.prototype;
-function ownCandidate(value) { var record = {x: value}; return record.x; }
+function ownCandidate(value) { var record = {x: value}; if (value === null) return record; return record.x; }
 function absentCandidate(value) { var record = {x: value}; return record.then; }
 function ownControl(value) { var record = {x: value}; return record; }
 function indexRead(value) { var array = [value]; return array[0]; }

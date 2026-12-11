@@ -69,6 +69,25 @@ pub(crate) fn standalone_kind() -> crate::runtime_artifact::ModuleKind<'static> 
     crate::runtime_artifact::ModuleKind::Standalone(admission)
 }
 
+// A snapshot must retain the Realm and the guarded code even when a
+// one-shot invocation of the same source has a proven constant result.
+fn rooted_script(source: &str) -> WasmArtifact {
+    let source = parse(source, ParseOptions::script()).unwrap();
+    rooted_program(&lower_with_host_surface_policy(
+        &source,
+        HostSurfacePolicy::Test262,
+    ))
+}
+
+fn rooted_program(program: &scriptw_ir::ProgramIr) -> WasmArtifact {
+    emit_with_rooted_snapshot(
+        program,
+        PromiseRejectionPolicy::default(),
+        &scriptw_intl::IntlCompilationProfile::Minimal,
+    )
+    .unwrap()
+}
+
 fn emit_script(source: &str) -> Result<WasmArtifact, EmitError> {
     let source = parse(source, ParseOptions::script()).expect("script should parse");
     emit(&lower_with_host_surface_policy(

@@ -603,7 +603,7 @@ impl FunctionBuilder<'_> {
         Ok(result)
     }
 
-    /// Rest copies a private List; ArrayFromList alone publishes the JS Array.
+    /// Read directly from the incoming List. Only the fresh Array is observable.
     pub(crate) fn emit_rest_array_payload(
         &mut self,
         start_index: usize,
@@ -621,91 +621,10 @@ impl FunctionBuilder<'_> {
         let arguments = schema
             .reserve_gc_local(function)
             .initialize(entry.arguments().load(schema, function), function);
-        let length = schema.reserve_i32_local(function);
-        schema
-            .array_type::<ValueArray>()
-            .length(&arguments, schema, function);
-        length.store(function);
-        length.load(function);
-        function.instruction(&Instruction::I32Const(start as i32));
-        function.instruction(&Instruction::I32GtU);
-        function.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
-        length.load(function);
-        function.instruction(&Instruction::I32Const(start as i32));
-        function.instruction(&Instruction::I32Sub);
-        function.instruction(&Instruction::Else);
-        function.instruction(&Instruction::I32Const(0));
-        function.instruction(&Instruction::End);
-        length.store(function);
-        let undefined = schema.reserve_value_local(function);
-        undefined.set_undefined(function);
-        let absent = schema.reserve_gc_local(function).initialize(
-            schema
-                .struct_type::<StoredValue>()
-                .from_value(&undefined, function),
-            function,
-        );
-        let rest = schema
-            .reserve_gc_local::<ValueArray, NonNullable>(function)
-            .initialize(
-                schema.array_type::<ValueArray>().filled(
-                    GcOperand::reference(&absent, schema),
-                    length,
-                    function,
-                ),
-                function,
-            );
-        let index = schema.reserve_i32_local(function);
-        let source_index = schema.reserve_i32_local(function);
-        function.instruction(&Instruction::I32Const(0));
-        index.store(function);
-        let done = self.open_frame(ControlFrameKind::Block, function);
-        let next = self.open_frame(ControlFrameKind::Loop, function);
-        index.load(function);
-        length.load(function);
-        function.instruction(&Instruction::I32GeU);
-        self.open_frame(ControlFrameKind::If, function);
-        self.emit_branch_to_target(done, function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        index.load(function);
-        function.instruction(&Instruction::I32Const(start as i32));
-        function.instruction(&Instruction::I32Add);
-        source_index.store(function);
-        let stored = schema.reserve_gc_local(function).initialize(
-            schema
-                .array_type::<ValueArray>()
-                .read(&arguments, source_index, schema, function)
-                .reference(),
-            function,
-        );
-        schema.array_type::<ValueArray>().write(
-            &rest,
-            index,
-            GcOperand::reference(&stored, schema),
-            schema,
-            function,
-        );
-        stored.clear(function);
-        index.load(function);
-        function.instruction(&Instruction::I32Const(1));
-        function.instruction(&Instruction::I32Add);
-        index.store(function);
-        self.emit_branch_to_target(next, function);
-        self.pop_control(ControlFrameKind::Loop);
-        function.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::Block);
-        function.instruction(&Instruction::End);
-        let array = self.emit_array_from_argument_list(&rest, function)?;
+        let array = self.emit_array_from_argument_suffix(&arguments, start, function)?;
         let result = array.load(schema, function);
         array.clear(function);
-        rest.clear(function);
-        absent.clear(function);
-        undefined.clear(function);
         arguments.clear(function);
-        schema.release_i32_local(source_index, function);
-        schema.release_i32_local(index, function);
-        schema.release_i32_local(length, function);
         Ok(result)
     }
 }

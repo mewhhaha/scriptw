@@ -742,3 +742,64 @@ fn edge_html_keeps_multi_callsite_escape_html_out_of_line() {
         "multi-callsite escapeHtml must stay out-of-line in run()"
     );
 }
+
+#[test]
+fn local_record_snapshots_runtime_fields_once_before_repeated_reads() {
+    let program = lower_script(
+        r#"
+        function distance(x, y) {
+            const point = {x, y};
+            return point.x * point.x + point.y * point.y;
+        }
+        function project(input) {
+            var point = {x: input.first, unused: input.second, y: input.third};
+            return point.y + point.x + point.y;
+        }
+    "#,
+    );
+    for name in ["distance", "project"] {
+        let stmts = &find_fn(&program, name).body.statements;
+        assert!(!stmts_contain_object_literal_with_key(stmts, "x"));
+        assert!(!stmts_contain_identifier(stmts, "point"));
+    }
+    let [StatementIr::Var(fields), StatementIr::Return(result)] =
+        find_fn(&program, "project").body.statements.as_slice()
+    else {
+        panic!("one initializer per field followed by the return");
+    };
+    let keys = fields
+        .iter()
+        .map(|field| {
+            super::static_member(field.init.as_ref().unwrap())
+                .unwrap()
+                .1
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(keys, ["first", "second", "third"]);
+    assert!(expr_contains_identifier(result, &fields[0].name));
+    assert!(!expr_contains_identifier(result, &fields[1].name));
+    assert!(expr_contains_identifier(result, &fields[2].name));
+}
+
+#[test]
+fn local_record_rejects_nonlocal_or_observable_storage() {
+    let program = lower_script(
+        r#"
+        function escapes(x) { var p = {x}; return x ? p.x : p; }
+        function alias(x) { var p = {x}; return x(p); }
+        function mapped(p) { var p = {x: 1}; return p.x; }
+        function missing(x) { var p = {x}; return p.inherited; }
+        function dynamic(x) { var p = {x}; return p[x]; }
+        function changed(x) { var p = {x}; return p.x++; }
+        function proto(x) { var p = {x, __proto__: x}; return p.x; }
+        function tdz(x) { const p = {x, y: p.x}; return p.x; }
+        function captured(x) { var p = {x}; return () => p.x; }
+    "#,
+    );
+    for name in [
+        "escapes", "alias", "mapped", "missing", "dynamic", "changed", "proto", "tdz", "captured",
+    ] {
+        let stmts = &find_fn(&program, name).body.statements;
+        assert!(stmts_contain_object_literal_with_key(stmts, "x"), "{name}");
+    }
+}

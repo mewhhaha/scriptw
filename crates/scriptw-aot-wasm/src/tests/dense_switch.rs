@@ -52,6 +52,31 @@ fn dense_integer_switches_emit_real_tables_at_branch_workload_sizes() {
 }
 
 #[test]
+fn repeated_switch_destinations_require_matching_entire_halves() {
+    for (last, expected) in [(3, 4), (9, 64)] {
+        let cases = (-32..32_i32)
+            .map(|key| {
+                let result = if key == 31 { last } else { key & 3 };
+                format!("case {key}: return {result};")
+            })
+            .collect::<String>();
+        let source = format!(
+            "function dispatch(value) {{ switch(value) {{ {cases} default: return -1; }} }} dispatch(0);"
+        );
+        with_dispatch_bodies(&source, |ops| {
+            let tables = ops
+                .iter()
+                .filter_map(|op| match op {
+                    Operator::BrTable { targets } => Some(targets.len()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(tables, [expected]);
+        });
+    }
+}
+
+#[test]
 fn table_entries_keep_first_duplicate_and_middle_default_source_positions() {
     with_dispatch_bodies(
         "function dispatch(value) { switch(value) { case -0: return 0; case 0: return 99; default: return -1; case 1: return 1; case 2: return 2; case 3: return 3; } } dispatch(0);",

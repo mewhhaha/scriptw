@@ -2,7 +2,7 @@
 use super::*;
 
 fn with_bodies(source: &str, name: &str, mut check: impl FnMut(&WasmArtifact, &[Operator<'_>])) {
-    let artifact = emit_script(source).expect("private numeric control emits");
+    let artifact = rooted_script(source);
     expect_valid_module(&artifact, 1);
     let names = function_names(&artifact)
         .into_iter()

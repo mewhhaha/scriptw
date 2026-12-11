@@ -1,6 +1,25 @@
 # Benchmark details
 
-This page leads with the December 4 (`v0.1.0-preview.12`, commit `fa96592f3b41`, Runtime ABI 121) measurements with `wtime v0.4.0` (`713b38f2c756`) on Linux, followed by the retained `v0.1.0-preview.11`, December 3 (`v0.1.0-preview.10`), and November 29–30 panels (Porffor Wasm/native, React SSR/Flight, and DD worker embeddings). Each table compares engines measured together on the same workload. The compressed data includes source and executable identities, output checks and individual timings. [2026-12-04 preview 12 data](assets/local-20261204-p12/measurements.json.xz) · [2026-12-04 preview 11 data](assets/local-20261204/measurements.json.xz) · [2026-12-03 data](assets/local-20261203/measurements.json.xz) · [2026-11-29 data](assets/local-20261129/measurements.json.xz) · [Reproduction commands](../../CONTRIBUTING.md#benchmark-charts) · [Earlier benchmark campaigns](benchmark-archive.md)
+## Compiler performance (2026-12-11)
+
+This local comparison used the same precompiled Wasm host on Linux, with one CPU on a Ryzen 7 7800X3D. The baseline was [Scriptw at `b6e2685c1`](https://github.com/mewhhaha/scriptw/commit/b6e2685c1bbc1ad5645882793a4166d4bf72d517). The optimized build used scalar replacement and compile-time evaluation of proven loop results. Both builds used wtime `c994c4b2`, before preview 15 integrated DD’s wtime and ICU revisions.
+
+The compiler could determine the final output of all [17 fixed-input programs](../../crates/scriptw-cli/tests/fixtures/v8_execution_hotpaths/manifest.json) from their source. These include arithmetic, numeric sorts, string joins and sums over private records. The emitted programs print the result directly. All 17 validated without GC allocation instructions or a shared runtime dependency. Their combined Wasm size fell from **342,182 to 3,455 bytes**.
+
+| Geometric mean across 17 programs | Baseline | Optimized | Baseline ÷ optimized |
+| --- | ---: | ---: | ---: |
+| Execution alone | 35.66 µs | 0.362 µs | 98.5× |
+| Fresh Store setup and execution | 110.51 µs | 9.96 µs | 11.1× |
+| Program Wasm | 19,962 B | 203 B | 98.2× |
+| Precompiled image including portable Wasm | 140,668 B | 13,404 B | 10.5× |
+
+**Runtime inputs.** Three separate programs passed changing values into functions. One computed a squared distance, one read and reused fields from a mutable input, and one returned the object to its caller. The first two could keep private fields in locals. The third retained the allocation and produced identical Wasm. Across these three, geometric mean execution time fell from 2.180 to 2.052 ms and program Wasm from 20,867 to 19,646 bytes, a ratio of 1.06× for each.
+
+**Method.** The host loaded each image before timing. Execution measured `EmbeddedInstance::evaluate`. The longer interval also included creating a fresh Store, preparing host bindings and instantiating the program. Both exclude compilation, process launch, image loading and Store teardown. Sizes exclude the host and any separately shared runtime. Each round checked exact output and took the median of 81 measurements after 20 warmups. We used the median across six interleaved rounds per fixed-input program and 18 per runtime-input program, then calculated geometric means within each group. [Per-program medians and sizes (CSV)](assets/local-20261211/measurements.csv)
+
+## Earlier benchmark data
+
+The December 4 preview 12 comparison used `fa96592f3b41`, Runtime ABI 121 and `wtime v0.4.0` (`713b38f2c756`) on Linux. The compressed data for earlier comparisons includes source and executable identities, output checks and individual timings. [2026-12-04 preview 12 data](assets/local-20261204-p12/measurements.json.xz) · [2026-12-04 preview 11 data](assets/local-20261204/measurements.json.xz) · [2026-12-03 data](assets/local-20261203/measurements.json.xz) · [2026-11-29 data](assets/local-20261129/measurements.json.xz) · [Reproduction commands](../../CONTRIBUTING.md#benchmark-charts) · [Earlier benchmark campaigns](benchmark-archive.md)
 
 ## Native cold start and edge (2026-12-04, preview 12)
 

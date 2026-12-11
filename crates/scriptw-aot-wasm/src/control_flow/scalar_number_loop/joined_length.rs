@@ -24,13 +24,23 @@ impl JoinedStringArrayLength {
     }
 
     fn of_join(value: &TypedExpr, builder: &FunctionBuilder<'_>) -> Option<Self> {
+        let (receiver, separator) = Self::join_parts(value)?;
+        let separator_length =
+            u32::try_from(scriptw_ir::decode_js_string_utf16(separator).len()).ok()?;
+        Some(Self {
+            receiver: builder.private_local_binding(receiver)?,
+            separator_length,
+            key: CachedRuntimeName::new("join", builder.strings)?,
+        })
+    }
+
+    pub(super) fn join_parts(value: &TypedExpr) -> Option<(&str, &str)> {
         let ExprIr::MaterializeBinding { name, value, body } = &value.expr else {
             return None;
         };
         let ExprIr::Identifier(receiver) = &value.expr else {
             return None;
         };
-        let receiver = builder.private_local_binding(receiver)?;
         let ExprIr::CallIndirect {
             direct_eval: None,
             callee,
@@ -54,22 +64,16 @@ impl JoinedStringArrayLength {
         {
             return None;
         }
-        let separator_length = match args.as_slice() {
-            [] => 1,
+        let separator = match args.as_slice() {
+            [] => ",",
             [separator] => match &separator.expr {
-                ExprIr::Undefined => 1,
-                ExprIr::String(text) => {
-                    u32::try_from(scriptw_ir::decode_js_string_utf16(text).len()).ok()?
-                }
+                ExprIr::Undefined => ",",
+                ExprIr::String(text) => text.as_str(),
                 _ => return None,
             },
             _ => return None,
         };
-        Some(Self {
-            receiver,
-            separator_length,
-            key: CachedRuntimeName::new("join", builder.strings)?,
-        })
+        Some((receiver, separator))
     }
 
     pub(super) fn receiver(&self) -> LocalBindingId {

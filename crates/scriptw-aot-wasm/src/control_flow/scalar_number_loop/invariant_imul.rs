@@ -75,10 +75,9 @@ pub(super) struct InvariantImul {
 }
 
 impl InvariantImul {
-    pub(super) fn of_call<'a>(
-        expression: &'a TypedExpr,
-        builder: &FunctionBuilder<'_>,
-    ) -> Option<(Self, &'a TypedExpr, &'a TypedExpr)> {
+    pub(super) fn operands(
+        expression: &TypedExpr,
+    ) -> Option<(&TypedExpr, &str, &TypedExpr, &TypedExpr)> {
         let ExprIr::MaterializeBinding { name, value, body } = &expression.expr else {
             return None;
         };
@@ -118,6 +117,14 @@ impl InvariantImul {
         {
             return None;
         }
+        Some((value, key, left, right))
+    }
+
+    pub(super) fn of_call<'a>(
+        expression: &'a TypedExpr,
+        builder: &FunctionBuilder<'_>,
+    ) -> Option<(Self, &'a TypedExpr, &'a TypedExpr)> {
+        let (value, key, left, right) = Self::operands(expression)?;
         let receiver = match &value.expr {
             // These are the lowerer's located global references. Eval-visible
             // activations instead emit EnvironmentIdentifier; with selection

@@ -2,7 +2,8 @@
 //!
 //! Pipeline invoked right after lowering finishes:
 //! 1. `capture_licm`: mark immutable & effectively-immutable `CapturedBindingIr`s.
-//! 2. `inline`: generalized small-function & known-callback inlining
+//! 2. `local_record`: split private records before `inline` snapshots callees.
+//!    `inline`: generalized small-function & known-callback inlining
 //!    (`ExprIr::GuardedInlineCall`) with multi-round fixpoint and safe
 //!    dead-closure / env-demotion when `direct == true`.
 //! 3. `const_fold` (early): propagate read-only primitive `GuardedInlineCall`
@@ -18,6 +19,7 @@ mod capture_licm;
 mod const_fold;
 mod inline;
 mod json_sroa;
+mod local_record;
 
 #[cfg(test)]
 mod tests;
@@ -48,6 +50,9 @@ pub(crate) fn optimize_program(program: &mut ProgramIr) {
 
 pub(crate) fn optimize_script(script: &mut ScriptIr, is_module: bool) {
     capture_licm::mark_immutable_captures(script);
+    for function in &mut script.functions {
+        local_record::replace(function);
+    }
     inline::inline_small_functions(script, is_module);
     const_fold::fold_constants(script);
     json_sroa::optimize_json_and_constant_tables(script);

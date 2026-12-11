@@ -286,9 +286,7 @@ impl CapturedSwitch {
             .map(|_| builder.open_frame(ControlFrameKind::Block, function))
             .collect();
         let entry = |arm: usize| entries[entries.len() - arm - 1].label;
-        // The omitted default can only be reached for a missed mask proof.
-        // The exhaustive mask range makes this table edge unreachable.
-        let fallback = entry(self.default.unwrap_or(0));
+        let fallback = self.default.map(entry);
         if matches!(
             self.discriminant.domain(locals),
             NumberDomain::Signed32 | NumberDomain::Unsigned32
@@ -308,12 +306,19 @@ impl CapturedSwitch {
             function.instruction(&Instruction::F64ConvertI32S);
             number.load(function);
             function.instruction(&Instruction::F64Ne);
-            function.branch_if_to_label(fallback);
+            function
+                .branch_if_to_label(fallback.expect("only exhaustive int32 masks omit default"));
             index.load(function);
             schema.release_i32_local(index, function);
             schema.release_f64_local(number, function);
         }
-        function.branch_table_to_labels(self.destinations.iter().copied().map(entry), fallback);
+        crate::control_flow::dense_switch::branch_on_index(
+            &self.destinations,
+            entry,
+            fallback,
+            schema,
+            function,
+        );
         for (index, arm) in self.arms.iter().enumerate() {
             builder.pop_control(ControlFrameKind::Block);
             function.instruction(&Instruction::End);

@@ -171,7 +171,7 @@ fn with_bodies(
     name: &str,
     mut check: impl FnMut(&str, &[Operator<'_>], &Types, &BTreeMap<String, u32>),
 ) {
-    let artifact = emit_script(source).expect("Array read control emits");
+    let artifact = rooted_script(source);
     expect_valid_module(&artifact, 1);
     let registered = RuntimeModuleTypes::register(crate::runtime_artifact::ModuleKind::Program(
         artifact.runtime().unwrap(),

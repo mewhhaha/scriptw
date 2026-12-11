@@ -337,7 +337,8 @@ fn source_packed_join_resolves_the_default_comma_only_in_the_undefined_separator
             let resolver = program.imported_runtime(&runtime, resolver);
             let (kernel, _) = runtime.named("helper::array_packed_join");
             let kernel = program.imported_runtime(&runtime, kernel);
-            let string = runtime.witness_type(GcSnapshotLayout::String);
+            let latin1 = runtime.witness_type(GcSnapshotLayout::Latin1String);
+            let utf16 = runtime.witness_type(GcSnapshotLayout::Utf16String);
             let (_, body) = program.named("js::joinChoice#");
             let direct = body.iter().position(|op| matches!(op,
                 Operator::Call { function_index } if *function_index == kernel))
@@ -366,9 +367,14 @@ fn source_packed_join_resolves_the_default_comma_only_in_the_undefined_separator
                 let (Some(otherwise), Some(end)) = (otherwise, end) else { continue; };
                 let undefined_arm = &body[start + 4..otherwise];
                 let string_arm = &body[otherwise + 1..end];
-                if !calls(undefined_arm, resolver) || !string_arm.iter().any(|op| matches!(op,
-                    Operator::RefCastNonNull { hty: HeapType::Concrete(UnpackedIndex::Module(index)) }
-                        if *index == string)) { continue; }
+                // The explicit separator branches on Latin-1 and otherwise
+                // casts to UTF-16. Both paths reuse the saved String root.
+                if !calls(undefined_arm, resolver) || !string_arm.windows(2).any(|ops| matches!(ops,
+                    [Operator::BrOnCast { relative_depth: 0, to_ref_type, .. },
+                     Operator::RefCastNonNull { hty: HeapType::Concrete(UnpackedIndex::Module(index)) }]
+                        if !to_ref_type.is_nullable()
+                            && to_ref_type.heap_type() == HeapType::Concrete(UnpackedIndex::Module(latin1))
+                            && *index == utf16)) { continue; }
                 selected.push((*tag, start, otherwise, end));
             }
             assert_eq!(selected.len(), 1, "the actual Undefined guard owns one comma/string selection");

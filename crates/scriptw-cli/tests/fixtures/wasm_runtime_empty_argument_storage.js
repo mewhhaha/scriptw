@@ -78,4 +78,20 @@ for (let i = 0; i < captures.length; ++i) {
   check(args.length === (i % 2 ? 0 : 2), 'captured length');
   if (!(i % 2)) check(args[0] === i && args[1] === marker, 'captured nonempty values');
 }
+// A bound List can be forwarded unchanged, but never exposed for mutation.
+function mapped(x) { return arguments; }
+const fixed = mapped.bind(null, marker, 23);
+const previous = fixed();
+previous[0] = 17;
+delete previous[1];
+const fresh = fixed();
+check(fresh[0] === marker && fresh[1] === 23, 'mapped arguments remain private');
+function afterTwo(a, b, ...tail) { return tail; }
+const leading = afterTwo.bind(null, 1, 2, marker);
+const changed = leading();
+changed[0] = null;
+const combined = leading(4, 5);
+check(combined.length === 3 && combined[0] === marker && combined[1] === 4 &&
+      combined[2] === 5, 'bound suffix and supplied arguments stay ordered');
+check(afterTwo(1).length === 0 && afterTwo(1, 2).length === 0, 'short rest suffix');
 print('runtime-empty-argument-storage-ok');

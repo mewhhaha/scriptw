@@ -1,10 +1,65 @@
 use super::*;
+use crate::code_sink::LabelDepth;
 use crate::function_layout::SourceBodyOwner;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum CaseEntry {
     Clause(usize),
     Exit,
+}
+
+/// Consume the normalized i32 selector. Only a proven in-range selector
+/// (an exhaustive masked switch) can omit the fallback. Compare destinations
+/// after coalescing so holes, duplicate keys and fallthrough retain their
+/// chosen targets.
+pub(super) fn branch_on_index<T: Copy + Eq>(
+    entries: &[T],
+    label: impl Fn(T) -> LabelDepth,
+    fallback: Option<LabelDepth>,
+    schema: &RuntimeSchema,
+    function: &mut Function,
+) {
+    let mut period = entries;
+    // At least 16 table bytes must disappear to pay for a bounds check,
+    // mask and local. Equal halves of a power-of-two table allow masking
+    // off the high bit; repeat until every remaining bit is needed.
+    if entries.len() >= 32 && entries.len().is_power_of_two() {
+        while period.len() > 1 {
+            let (low, high) = period.split_at(period.len() / 2);
+            if low != high {
+                break;
+            }
+            period = low;
+        }
+    }
+    if period.len() < entries.len() {
+        if let Some(miss) = fallback {
+            // Guard before masking. Unsigned comparison also catches
+            // values below the minimum, which wrapped during subtraction.
+            let index = schema.reserve_i32_local(function);
+            index.store(function);
+            index.load(function);
+            function.instruction(&Instruction::I32Const(entries.len() as i32));
+            function.instruction(&Instruction::I32GeU);
+            function.branch_if_to_label(miss);
+            index.load(function);
+            schema.release_i32_local(index, function);
+        }
+        if let [only] = period {
+            function.instruction(&Instruction::Drop);
+            function.branch_to_label(label(*only));
+            return;
+        }
+        function.instruction(&Instruction::I32Const(period.len() as i32 - 1));
+        function.instruction(&Instruction::I32And);
+        if let [zero, one] = period {
+            function.branch_if_to_label(label(*one));
+            function.branch_to_label(label(*zero));
+            return;
+        }
+    }
+    let default = fallback.unwrap_or_else(|| label(period[0]));
+    function.branch_table_to_labels(period.iter().copied().map(label), default);
 }
 
 /// Only effect-free integer literals may skip ordered CaseClause evaluation.
@@ -336,25 +391,23 @@ mod tests {
                 found = true;
                 assert!(summary.body_bytes.bytes() < 16 * 1024);
                 let ops = crate::tests::emitted_operators(&body);
-                let tables = ops
-                    .iter()
-                    .filter_map(|op| match op {
-                        Operator::BrTable { targets } => Some((
-                            targets.targets().collect::<Result<Vec<_>, _>>().unwrap(),
-                            targets.default(),
-                        )),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>();
-                let [(targets, default)] = tables.as_slice() else {
-                    panic!("expected the dense case table");
-                };
-                assert_eq!(targets.len(), count);
-                assert_ne!(targets[0], targets[1], "the two methods stay distinct");
-                assert!(targets
-                    .iter()
-                    .enumerate()
-                    .all(|(index, target)| { *target == targets[index & 1] && target != default }));
+                assert!(!ops.iter().any(|op| matches!(op, Operator::BrTable { .. })));
+                assert!(
+                    ops.windows(8).any(|window| matches!(
+                        window,
+                        [
+                            Operator::I32Const { value },
+                            Operator::I32GeU,
+                            Operator::BrIf { relative_depth: miss },
+                            Operator::LocalGet { .. },
+                            Operator::I32Const { value: 1 },
+                            Operator::I32And,
+                            Operator::BrIf { relative_depth: odd },
+                            Operator::Br { relative_depth: even },
+                        ] if *value == count && odd != even && miss != even && miss != odd
+                    )),
+                    "guard the full range before selecting the two distinct methods"
+                );
             }
             assert!(found, "the frame source body was inspected");
         }
@@ -432,9 +485,12 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::I32Const(dispatch.minimum));
         function.instruction(&Instruction::I32Sub);
         let fallback = target(dispatch.fallback);
-        function.branch_table_to_labels(
-            dispatch.entries.iter().map(|entry| target(*entry).label),
-            fallback.label,
+        branch_on_index(
+            &dispatch.entries,
+            |entry| target(entry).label,
+            Some(fallback.label),
+            schema,
+            function,
         );
         function.instruction(&Instruction::End);
         // No conversion, getter, or user code is allowed on a failed guard.

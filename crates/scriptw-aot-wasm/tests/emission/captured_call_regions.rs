@@ -100,22 +100,26 @@ fn dense_forwarding_switches_share_two_captured_call_bodies() {
                     .unwrap();
                 let program = Module::read(&artifact.bytes, true);
                 let (_, body) = program.named("js::run#");
-                let targets = loops(body)
-                    .into_iter()
-                    .filter(|region| read_only(region))
-                    .flat_map(|region| region.iter())
-                    .find_map(|op| match op {
-                        Operator::BrTable { targets } if targets.len() as usize == count => {
-                            Some(targets.targets().collect::<Result<Vec<_>, _>>().unwrap())
-                        }
-                        _ => None,
-                    })
-                    .expect("the caller's scalar loop contains the coalesced switch");
-                assert_ne!(targets[0], targets[1]);
-                assert!(targets
-                    .iter()
-                    .enumerate()
-                    .all(|(index, target)| *target == targets[index & 1]));
+                assert!(
+                    loops(body).into_iter().any(|region| {
+                        read_only(region)
+                            && !region
+                                .iter()
+                                .any(|op| matches!(op, Operator::BrTable { .. }))
+                            && region.windows(4).any(|window| {
+                                matches!(
+                                    window,
+                                    [
+                                        Operator::I32Const { value: 1 },
+                                        Operator::I32And,
+                                        Operator::BrIf { relative_depth: 1 },
+                                        Operator::Br { relative_depth: 0 },
+                                    ]
+                                )
+                            })
+                    }),
+                    "the scalar loop dispatches directly to the two distinct method bodies"
+                );
                 assert!(body.iter().any(|op| matches!(op, Operator::CallRef { .. })));
             }
         })

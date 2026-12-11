@@ -98,12 +98,20 @@ impl FunctionBuilder<'_> {
         let lhs_length = schema.reserve_i32_local(function);
         let rhs_length = schema.reserve_i32_local(function);
         let total_length = schema.reserve_i32_local(function);
-        let source_index = schema.reserve_i32_local(function);
-        let destination_index = schema.reserve_i32_local(function);
+        // Published argument Lists are immutable. If either side is empty,
+        // the other already contains the complete argument sequence. Rest
+        // arrays and arguments objects still own fresh, writable storage.
+        let destination = schema
+            .reserve_gc_local(function)
+            .initialize(rhs.load(schema, function), function);
         array.length(lhs, schema, function);
         lhs_length.store(function);
+        lhs_length.load(function);
+        function.instruction(&Instruction::If(BlockType::Empty));
         array.length(rhs, schema, function);
         rhs_length.store(function);
+        rhs_length.load(function);
+        function.instruction(&Instruction::If(BlockType::Empty));
         lhs_length.load(function);
         rhs_length.load(function);
         function.instruction(&Instruction::I32Add);
@@ -115,16 +123,10 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::Unreachable);
         function.instruction(&Instruction::End);
 
-        let empty_value = schema.reserve_value_local(function);
-        empty_value.set_undefined(function);
-        let empty_element = schema.reserve_gc_local(function).initialize(
-            schema
-                .struct_type::<StoredValue>()
-                .from_value(&empty_value, function),
-            function,
-        );
-        empty_value.clear(function);
-        let destination = schema.reserve_gc_local(function).initialize(
+        let empty_element = schema
+            .reserve_gc_local(function)
+            .initialize(schema.stored_undefined(function), function);
+        destination.replace(
             array.filled(
                 GcOperand::reference(&empty_element, schema),
                 total_length,
@@ -133,45 +135,23 @@ impl FunctionBuilder<'_> {
             function,
         );
         empty_element.clear(function);
-        function.instruction(&Instruction::I32Const(0));
-        destination_index.store(function);
-        for (source, length) in [(lhs, lhs_length), (rhs, rhs_length)] {
-            function.instruction(&Instruction::I32Const(0));
-            source_index.store(function);
-            function.instruction(&Instruction::Block(BlockType::Empty));
-            function.instruction(&Instruction::Loop(BlockType::Empty));
-            source_index.load(function);
-            length.load(function);
-            function.instruction(&Instruction::I32GeU);
-            function.instruction(&Instruction::BrIf(1));
-            let element = schema.reserve_gc_local(function).initialize(
-                array
-                    .read(source, source_index, schema, function)
-                    .reference(),
-                function,
-            );
-            array.write(
-                &destination,
-                destination_index,
-                GcOperand::reference(&element, schema),
-                schema,
-                function,
-            );
-            element.clear(function);
-            source_index.load(function);
-            function.instruction(&Instruction::I32Const(1));
-            function.instruction(&Instruction::I32Add);
-            source_index.store(function);
-            destination_index.load(function);
-            function.instruction(&Instruction::I32Const(1));
-            function.instruction(&Instruction::I32Add);
-            destination_index.store(function);
-            function.instruction(&Instruction::Br(0));
-            function.instruction(&Instruction::End);
-            function.instruction(&Instruction::End);
-        }
-        schema.release_i32_local(destination_index, function);
-        schema.release_i32_local(source_index, function);
+        array.copy_prefix_from(&destination, lhs, lhs_length, schema, function);
+        let zero = schema.reserve_i32_local(function);
+        zero.set_constant(0, function);
+        array.copy_range_from(
+            &destination,
+            lhs_length,
+            rhs,
+            zero,
+            rhs_length,
+            schema,
+            function,
+        );
+        schema.release_i32_local(zero, function);
+        function.instruction(&Instruction::Else);
+        destination.replace(lhs.load(schema, function), function);
+        function.instruction(&Instruction::End);
+        function.instruction(&Instruction::End);
         schema.release_i32_local(total_length, function);
         schema.release_i32_local(rhs_length, function);
         schema.release_i32_local(lhs_length, function);

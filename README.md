@@ -63,6 +63,12 @@ Going further:
 - **Inspect the Wasm.** `SCRIPTW_WASM_DUMP=hello.wasm ./target/release/scriptw build wasm hello.js`.
 - **Build an optimized compiler binary.** `scripts/build-dist.sh pgo` ([recipe and limits](CONTRIBUTING.md#dist-compiler-binary), [notices](THIRD-PARTY-NOTICES.md)).
 
+## Compiler performance
+
+On 2026-12-11, Scriptw could compute the final output of all 17 fixed-input benchmarks at compile time. The resulting Wasm programs needed no shared runtime or GC allocations. Compared with Scriptw at `b6e2685c1`, **execution was 98.5× faster** and **program Wasm was 98.2× smaller** by geometric mean. Including fresh Store setup, the speedup was **11.1×**.
+
+With runtime inputs, Scriptw can keep private object fields in locals when the object’s identity is unobservable. Across three separate object benchmarks, including one that returns the object, execution time and Wasm size each fell by **about 6%**. [Measurements and scope](docs/rust-rewrite/benchmarks.md#compiler-performance-2026-12-11)
+
 ## Compared with Node
 
 Measured 2026-12-04 (`v0.1.0-preview.12`, Runtime ABI 121, `wtime v0.4.0`) on a Ryzen 7 7800X3D with a warm file cache against Node 26.13.1 (V8 14.6.202.34-node.40). Scriptw ran `--standalone --native-only` precompiled images with `scriptw-run`; Node ran the same JavaScript with its disk compile cache disabled. React SSR and Flight rows retain the 2026-11-29 panel.

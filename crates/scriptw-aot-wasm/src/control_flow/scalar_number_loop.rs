@@ -25,6 +25,8 @@ use joined_length::{JoinedLengthFact, JoinedStringArrayLength};
 
 mod invariant_imul;
 use invariant_imul::InvariantImul;
+mod closed;
+pub(crate) use closed::ClosedNumbers;
 mod chunked;
 use chunked::ChunkedLoop;
 mod whole_trip;

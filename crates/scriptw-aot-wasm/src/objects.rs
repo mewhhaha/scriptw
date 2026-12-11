@@ -798,6 +798,25 @@ impl<'a> FunctionBuilder<'a> {
         self.emit_alloc_array_payload_with_valid_length_and_prototype(length, prototype, function)
     }
 
+    /// All unsigned Wasm i32 counts fit an ECMAScript Array length.
+    pub(crate) fn emit_alloc_array_payload_with_u32_length_and_prototype(
+        &mut self,
+        count: I32Local,
+        prototype: &ValueLocals,
+        function: &mut Function,
+    ) -> Result<GcStackReference<crate::gc_types::ArrayObject>, EmitError> {
+        let schema = self.runtime_schema();
+        let length = schema.reserve_i64_local(function);
+        count.load(function);
+        function.instruction(&Instruction::I64ExtendI32U);
+        length.store(function);
+        let array = self.emit_alloc_array_payload_with_valid_length_and_prototype(
+            length, prototype, function,
+        )?;
+        schema.release_i64_local(length, function);
+        Ok(array)
+    }
+
     fn emit_alloc_array_payload_with_valid_length_and_prototype(
         &mut self,
         length: I64Local,

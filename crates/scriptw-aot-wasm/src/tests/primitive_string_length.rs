@@ -625,7 +625,7 @@ fn original_string_and_join_shapes_reach_real_primitive_consumers() {
     let dynamic = include_str!(
         "../../../scriptw-cli/tests/fixtures/v8_execution_hotpaths/dynamic-string-4096.js"
     );
-    let artifact = emit_script(dynamic).unwrap();
+    let artifact = rooted_script(dynamic);
     validate_program(&artifact);
     let dynamic_body = source_body(&artifact, "workload");
     let string_concat = imported_helper(&artifact, "helper::string_concat");
@@ -654,7 +654,7 @@ fn original_string_and_join_shapes_reach_real_primitive_consumers() {
             "../../../scriptw-cli/tests/fixtures/v8_execution_hotpaths/join-small-1024.js"
         ),
     ] {
-        let artifact = emit_script(source).unwrap();
+        let artifact = rooted_script(source);
         validate_program(&artifact);
         assert!(
             !primitive_length_branches(&artifact, &source_body(&artifact, "workload")).is_empty(),
@@ -771,10 +771,9 @@ fn object_read_length_key_rejects_symbols_and_other_extents_before_pool_resoluti
 
 #[test]
 fn original_retained_rows_read_current_array_length_inside_the_source_loop() {
-    let artifact = emit_script(include_str!(
+    let artifact = rooted_script(include_str!(
         "../../../scriptw-cli/tests/fixtures/v8_execution_hotpaths/retained-objects.js"
-    ))
-    .unwrap();
+    ));
     validate_program(&artifact);
     let operators = source_body(&artifact, "workload");
     let branches = array_length_branches(&artifact, &operators);

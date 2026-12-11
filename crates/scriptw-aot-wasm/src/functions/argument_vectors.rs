@@ -615,14 +615,17 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::End);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
-        element.set_undefined(function);
-        let empty = schema.reserve_gc_local(function).initialize(
-            schema
-                .struct_type::<StoredValue>()
-                .from_value(&element, function),
-            function,
-        );
-        let list = schema.reserve_gc_local(function).initialize(
+        // LengthOfArrayLike has completed, including all observable coercions.
+        // Only a nonempty List needs its own backing and indexed Gets.
+        let list = schema
+            .reserve_gc_local(function)
+            .initialize(schema.empty_value_array(function), function);
+        count.load(function);
+        self.open_frame(ControlFrameKind::If, function);
+        let empty = schema
+            .reserve_gc_local(function)
+            .initialize(schema.stored_undefined(function), function);
+        list.replace(
             schema.array_type::<ValueArray>().filled(
                 GcOperand::reference(&empty, schema),
                 count,
@@ -631,17 +634,8 @@ impl FunctionBuilder<'_> {
             function,
         );
         empty.clear(function);
-        function.instruction(&Instruction::I32Const(0));
-        index.store(function);
-        let done = self.open_frame(ControlFrameKind::Block, function);
+        index.set_constant(0, function);
         let next = self.open_frame(ControlFrameKind::Loop, function);
-        index.load(function);
-        count.load(function);
-        function.instruction(&Instruction::I32GeU);
-        self.open_frame(ControlFrameKind::If, function);
-        self.emit_branch_to_target(done, function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
         // A packed Number can be copied as a whole Value without manufacturing
         // a descriptor or a temporary StoredValue. Snapshot boxing happens once
         // below, after this index's complete Get (including any fallback).
@@ -707,10 +701,13 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::I32Const(1));
         function.instruction(&Instruction::I32Add);
         index.store(function);
-        self.emit_branch_to_target(next, function);
+        index.load(function);
+        count.load(function);
+        function.instruction(&Instruction::I32LtU);
+        self.emit_branch_if_to_target(next, function);
         self.pop_control(ControlFrameKind::Loop);
         function.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::Block);
+        self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         consume(self, &list, result, function)?;
         list.clear(function);
@@ -988,8 +985,7 @@ impl FunctionBuilder<'_> {
             .initialize(vector, function)
     }
 
-    /// Internal argument-list slicing allocates a ValueArray, independently of
-    /// the Array exotic that implements an observable source rest parameter.
+    /// Builtins forward the suffix after the leading receiver or options.
     pub(crate) fn emit_builtin_argument_vector_tail(
         &self,
         start: u32,
@@ -999,71 +995,11 @@ impl FunctionBuilder<'_> {
         let entry = self
             .body_entry_locals()
             .expect("builtin owns its declared callable entry");
-        let source = entry.arguments();
-        let array = schema.array_type::<ValueArray>();
-        let length = schema.reserve_i32_local(function);
-        let count = schema.reserve_i32_local(function);
-        let destination_index = schema.reserve_i32_local(function);
-        let source_index = schema.reserve_i32_local(function);
-        array.length(source, schema, function);
-        length.store(function);
-        length.load(function);
-        function.instruction(&Instruction::I32Const(start as i32));
-        function.instruction(&Instruction::I32GtU);
-        function.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
-        length.load(function);
-        function.instruction(&Instruction::I32Const(start as i32));
-        function.instruction(&Instruction::I32Sub);
-        function.instruction(&Instruction::Else);
-        function.instruction(&Instruction::I32Const(0));
-        function.instruction(&Instruction::End);
-        count.store(function);
-        let initial = schema
-            .reserve_gc_local(function)
-            .initialize(schema.stored_undefined(function), function);
-        let destination = schema.reserve_gc_local(function).initialize(
-            array.filled(GcOperand::reference(&initial, schema), count, function),
-            function,
-        );
-        initial.clear(function);
-        function.instruction(&Instruction::I32Const(0));
-        destination_index.store(function);
-        function.instruction(&Instruction::Block(BlockType::Empty));
-        function.instruction(&Instruction::Loop(BlockType::Empty));
-        destination_index.load(function);
-        count.load(function);
-        function.instruction(&Instruction::I32GeU);
-        function.instruction(&Instruction::BrIf(1));
-        destination_index.load(function);
-        function.instruction(&Instruction::I32Const(start as i32));
-        function.instruction(&Instruction::I32Add);
-        source_index.store(function);
-        let element = schema.reserve_gc_local(function).initialize(
-            array
-                .read(source, source_index, schema, function)
-                .reference(),
-            function,
-        );
-        array.write(
-            &destination,
-            destination_index,
-            GcOperand::reference(&element, schema),
-            schema,
-            function,
-        );
-        element.clear(function);
-        destination_index.load(function);
-        function.instruction(&Instruction::I32Const(1));
-        function.instruction(&Instruction::I32Add);
-        destination_index.store(function);
-        function.instruction(&Instruction::Br(0));
-        function.instruction(&Instruction::End);
-        function.instruction(&Instruction::End);
-        schema.release_i32_local(source_index, function);
-        schema.release_i32_local(destination_index, function);
-        schema.release_i32_local(count, function);
-        schema.release_i32_local(length, function);
-        destination
+        let offset = schema.reserve_i32_local(function);
+        offset.set_constant(start as i32, function);
+        let tail = self.emit_argument_vector_suffix(entry.arguments(), offset, function);
+        schema.release_i32_local(offset, function);
+        tail
     }
 
     /// Internal lists are never exposed as JS objects. A nonempty suffix

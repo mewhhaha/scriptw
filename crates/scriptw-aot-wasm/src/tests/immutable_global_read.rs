@@ -164,7 +164,7 @@ pub(super) fn replace_initializer(
 fn canonical_and_writable(source: &str, name: &str) -> (WasmArtifact, WasmArtifact) {
     let source = parse(source, ParseOptions::script()).unwrap();
     let mut program = lower_with_host_surface_policy(&source, HostSurfacePolicy::Test262);
-    let canonical = emit(&program).unwrap();
+    let canonical = rooted_program(&program);
     // Only initializer authority changes. Source References and the names in
     // the shared R pool stay identical; the control must retain the resolver.
     replace_initializer(
@@ -172,7 +172,7 @@ fn canonical_and_writable(source: &str, name: &str) -> (WasmArtifact, WasmArtifa
         name,
         Some(GlobalPropertyInitializerIr::FreshUndefined),
     );
-    let writable = emit(&program).unwrap();
+    let writable = rooted_program(&program);
     assert_eq!(
         canonical.runtime().unwrap().key(),
         writable.runtime().unwrap().key()

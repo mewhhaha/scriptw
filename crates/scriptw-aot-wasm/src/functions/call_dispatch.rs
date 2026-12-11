@@ -703,6 +703,17 @@ impl FunctionBuilder<'_> {
         arguments: &GcLocal<ValueArray>,
         function: &mut Function,
     ) -> Result<GcLocal<ArrayObject>, EmitError> {
+        self.emit_array_from_argument_suffix(arguments, 0, function)
+    }
+
+    /// Rest uses the same Array publication, skipping the initial formals.
+    /// No intermediate List is needed, even when arguments outlive the call.
+    pub(super) fn emit_array_from_argument_suffix(
+        &mut self,
+        arguments: &GcLocal<ValueArray>,
+        start: u32,
+        function: &mut Function,
+    ) -> Result<GcLocal<ArrayObject>, EmitError> {
         let schema = self.runtime_schema();
         let realm = self.load_current_realm(function);
         let prototype = schema.reserve_gc_local(function).initialize(
@@ -711,19 +722,26 @@ impl FunctionBuilder<'_> {
         );
         let prototype_value = schema.reserve_value_local(function);
         prototype_value.set_reference(&prototype, schema, function);
-        let length = schema.reserve_i64_local(function);
         let count = schema.reserve_i32_local(function);
         let index = schema.reserve_i32_local(function);
         schema
             .array_type::<ValueArray>()
             .length(arguments, schema, function);
         count.store(function);
-        count.load(function);
-        function.instruction(&Instruction::I64ExtendI32U);
-        length.store(function);
+        if start != 0 {
+            count.load(function);
+            function.instruction(&Instruction::I32Const(start as i32));
+            function.instruction(&Instruction::I32Sub);
+            function.instruction(&Instruction::I32Const(0));
+            count.load(function);
+            function.instruction(&Instruction::I32Const(start as i32));
+            function.instruction(&Instruction::I32GtU);
+            function.instruction(&Instruction::Select);
+            count.store(function);
+        }
         let array = schema.reserve_gc_local(function).initialize(
-            self.emit_alloc_array_payload_with_length_and_prototype(
-                length,
+            self.emit_alloc_array_payload_with_u32_length_and_prototype(
+                count,
                 &prototype_value,
                 function,
             )?,
@@ -731,24 +749,33 @@ impl FunctionBuilder<'_> {
         );
         let sparse_index = schema.reserve_i64_local(function);
         let value = schema.reserve_value_local(function);
-        function.instruction(&Instruction::I32Const(0));
-        index.store(function);
+        index.set_constant(0, function);
         let done = self.open_frame(ControlFrameKind::Block, function);
         let next = self.open_frame(ControlFrameKind::Loop, function);
         index.load(function);
         count.load(function);
         function.instruction(&Instruction::I32GeU);
-        self.open_frame(ControlFrameKind::If, function);
-        self.emit_branch_to_target(done, function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
+        self.emit_branch_if_to_target(done, function);
+        let source = if start == 0 {
+            index
+        } else {
+            let source = schema.reserve_i32_local(function);
+            index.load(function);
+            function.instruction(&Instruction::I32Const(start as i32));
+            function.instruction(&Instruction::I32Add);
+            source.store(function);
+            source
+        };
         let stored = schema.reserve_gc_local(function).initialize(
             schema
                 .array_type::<ValueArray>()
-                .read(arguments, index, schema, function)
+                .read(arguments, source, schema, function)
                 .reference(),
             function,
         );
+        if start != 0 {
+            schema.release_i32_local(source, function);
+        }
         schema
             .struct_type::<StoredValue>()
             .read_into(&stored, &value, schema, function);
@@ -770,7 +797,6 @@ impl FunctionBuilder<'_> {
         schema.release_i64_local(sparse_index, function);
         schema.release_i32_local(index, function);
         schema.release_i32_local(count, function);
-        schema.release_i64_local(length, function);
         prototype_value.clear(function);
         prototype.clear(function);
         realm.clear(function);

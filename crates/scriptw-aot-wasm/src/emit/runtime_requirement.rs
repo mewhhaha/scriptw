@@ -3,6 +3,7 @@ use super::{
     FunctionBodyBudget, Instruction, LocalDeclarations, ModuleCode, RuntimeModuleTypes,
     StaticSignature, WasmArtifact, WasmRuntimeValueTag,
 };
+use crate::control_flow::ClosedNumbers;
 use crate::data::StringPool;
 use scriptw_ir::{
     ArithmeticBinaryOp, BlockIr, ExprIr, GlobalBindingPlan, GlobalDeclarationSetIr,
@@ -45,6 +46,10 @@ impl<'script> StandaloneAdmission<'script> {
 }
 
 fn script_has_standalone_environment(script: &ScriptIr) -> bool {
+    script.functions.is_empty() && isolated_script(script)
+}
+
+fn isolated_script(script: &ScriptIr) -> bool {
     script.eval_environment.is_none()
         && script.foreign_modules.is_empty()
         && script.module_prelude.is_none()
@@ -52,13 +57,62 @@ fn script_has_standalone_environment(script: &ScriptIr) -> bool {
         && script.runtime_declarations == Default::default()
         && script.script_entry_after_prelude.is_none()
         && script.prepared_dynamic_functions.is_empty()
-        && script.functions.is_empty()
         && script.owned_env_bindings.is_empty()
         && script.global_bindings.lexical_bindings().is_empty()
         && script.top_level_this_uses == 0
 }
 
-/// A straight-line, declaration-free script with a proven scalar completion.
+/// A fresh script containing just an immediately invoked function. Only
+/// global reads of known initial bindings are permitted inside the call.
+fn closed_call(script: &ScriptIr) -> Option<(ClosedNumbers<'_>, &StatementIr)> {
+    if !isolated_script(script)
+        || script.body.lexical_environment.is_some()
+        || script
+            .global_bindings
+            .iter()
+            .any(|b| b.declarations != GlobalDeclarationSetIr::None)
+    {
+        return None;
+    }
+    let [StatementIr::Expression(call)] = script.body.statements.as_slice() else {
+        return None;
+    };
+    let ExprIr::CallIndirect {
+        direct_eval: None,
+        this_arg: None,
+        static_regexp_compilation: None,
+        callee,
+        args,
+    } = &call.expr
+    else {
+        return None;
+    };
+    if !args.is_empty() {
+        return None;
+    }
+    let ExprIr::FunctionValue(id) = &callee.expr else {
+        return None;
+    };
+    let function = script.functions.iter().find(|f| f.id == *id)?;
+    ClosedNumbers::prefix(function, &script.global_bindings, &script.functions)
+}
+
+fn unary_call(value: &TypedExpr) -> Option<(&str, &TypedExpr)> {
+    let ExprIr::CallIndirect {
+        direct_eval: None,
+        this_arg: None,
+        static_regexp_compilation: None,
+        callee,
+        args,
+    } = &value.expr
+    else {
+        return None;
+    };
+    let [arg] = args.as_slice() else { return None };
+    Some((global_read_name(callee)?, arg))
+}
+
+/// An isolated script with a proven scalar completion.
 pub(crate) enum StandalonePrimitive {
     Undefined,
     Null,
@@ -68,6 +122,12 @@ pub(crate) enum StandalonePrimitive {
 
 impl StandalonePrimitive {
     pub(crate) fn admit(script: &ScriptIr) -> Option<Self> {
+        if !script.functions.is_empty() && script.host_builtins.is_empty() {
+            let (facts, StatementIr::Return(value)) = closed_call(script)? else {
+                return None;
+            };
+            return Some(Self::Number(facts.number(value)? as f64));
+        }
         if !script_has_standalone_environment(script)
             || !script.host_builtins.is_empty()
             || script.body.lexical_environment.is_some()
@@ -194,7 +254,7 @@ pub(super) fn finish_standalone(
     })
 }
 
-/// A complete straight-line script whose only observable operations are calls
+/// A complete script whose only observable operations are calls
 /// to the initial host print binding. Each span has already passed the host's
 /// signed i32 bounds check and uses the linked print encoder's UTF-8 policy.
 #[derive(Debug)]
@@ -205,9 +265,7 @@ pub(crate) struct StandalonePrint {
 
 impl StandalonePrint {
     pub(crate) fn admit(script: &ScriptIr) -> Option<Self> {
-        if script.host_builtins.as_slice() != [HostBuiltinId::Print]
-            || !script_has_standalone_environment(script)
-        {
+        if script.host_builtins.as_slice() != [HostBuiltinId::Print] || !isolated_script(script) {
             return None;
         }
         let print = HostBuiltinId::Print.as_str();
@@ -220,6 +278,31 @@ impl StandalonePrint {
                 .any(|binding| binding.declarations != GlobalDeclarationSetIr::None)
         {
             return None;
+        }
+
+        if !script.functions.is_empty() {
+            let (facts, StatementIr::Expression(call)) = closed_call(script)? else {
+                return None;
+            };
+            let (name, mut argument) = unary_call(call)?;
+            if name != print {
+                return None;
+            }
+            if let Some((name, value)) = unary_call(argument) {
+                if script.global_bindings.get(name)?.initializer
+                    != GlobalPropertyInitializerIr::BuiltinFunction(
+                        scriptw_ir::StandardBuiltinId::StringConstructor,
+                    )
+                {
+                    return None;
+                }
+                argument = value;
+            }
+            let bytes = facts.number(argument)?.to_string().into_bytes();
+            return Some(Self {
+                lines: vec![(0, i32::try_from(bytes.len()).ok()?)],
+                bytes,
+            });
         }
 
         let mut bytes = Vec::new();
@@ -414,6 +497,106 @@ mod tests {
     use super::*;
     use scriptw_front::{parse, ParseOptions};
     use wasmparser::{DataKind, Parser, Payload, TypeRef, Validator, WasmFeatures};
+
+    #[test]
+    fn private_sequence_projections_need_no_runtime() {
+        for (source, expected) in [
+            (include_str!("../../../scriptw-cli/tests/fixtures/v8_execution_hotpaths/join-1024.js"), "60415"),
+            (include_str!("../../../scriptw-cli/tests/fixtures/v8_execution_hotpaths/join-4096.js"), "75775"),
+            (include_str!("../../../scriptw-cli/tests/fixtures/v8_execution_hotpaths/join-mixed-1024.js"), "1791"),
+            (include_str!("../../../scriptw-cli/tests/fixtures/v8_execution_hotpaths/dynamic-string-4096.js"), "32768"),
+            (include_str!("../../../scriptw-cli/tests/fixtures/v8_execution_hotpaths/folded-string-4096.js"), "24576"),
+            ("(function(){var a=[];for(var k=8;k>1;k--)a.push(k%3===0?null:'X');var t=a.join('-');print(t.length+t.charCodeAt(1))})();","56"),
+            (include_str!("../../../scriptw-cli/tests/fixtures/v8_execution_hotpaths/objects.js"), "149600"),
+            (include_str!("../../../scriptw-cli/tests/fixtures/v8_execution_hotpaths/retained-objects.js"), "134250496"),
+            (include_str!("../../../scriptw-cli/tests/fixtures/v8_execution_hotpaths/sort-reverse-128.js"), "707264"),
+            (include_str!("../../../scriptw-cli/tests/fixtures/v8_execution_hotpaths/sort-sorted-512.js"), "44870400"),
+            (include_str!("../../../scriptw-cli/tests/fixtures/v8_execution_hotpaths/to-sorted-512.js"), "44870912"),
+            ("(function(){var a=[];for(var k=3;k<8;k++)a.push({value:k*2});var s=7;for(var j=0;j<a.length;j++)s+=a[j].value;print(s)})();","57"),
+            ("(function(){var a=[];for(var k=0;k<1000000000;k++)a.push({v:k%7});var s=0;for(var j=0;j<a.length;j++)s+=a[j].v;print(s)})();","2999999997"),
+        ] {
+            let program = scriptw_ir::lower(&parse(source, ParseOptions::script()).unwrap());
+            let print = StandalonePrint::admit(program.script.as_ref().unwrap()).expect(source);
+            assert_eq!(print.bytes, expected.as_bytes(),"{source}");
+            assert!(crate::emit(&program).unwrap().runtime().is_none());
+        }
+    }
+
+    #[test]
+    fn private_sequence_declines_escapes_effects_and_unproven_bounds() {
+        for body in [
+            "for(var i=0;i<3;i++)a.push('x');var t=a.join('');var s=t.charCodeAt(3);",
+            "for(var i=0;i<3;i++)a.push('x');var s=a.join({toString(){return 'y'}}).length;",
+            "for(var i=0;i<3;i++)a.push(i%2===1?print(2):'x');var s=a.join('').length;",
+            "for(var i=0;i<1000000000;i++)a.push('long');var s=a.join('').length;",
+            "var t='x';for(var i=0;i<3;i++){t=i%2?'x':'xx';s+=t.length;}",
+            "var t='x';for(var i=0;i<3;i++){t=print(i)?'y':'x';s+=t.length;}",
+            "var b=a; for(var i=0;i<3;i++)a.push(i);",
+            "for(var i=0;i<3;i++)a.push({x:i,unused:print(i)});",
+            "for(var i=0;i<3;i++)a.push({get x(){return i;}});",
+            "for(var i=0;i<3;i++)a.push({x:a.length});",
+            "for(var i=0;i<3;i++)a.push(i); a[1]=0;",
+            "for(var i=0;i<3;i++)a.push(i); a.sort((x,y)=>y-x);",
+            "for(var i=0;i<3;i++)a.push(i); a.sort((x,y)=>{print(x);return x-y});",
+            "for(var i=0;i<3;i++)a.push(i); for(var i=0;i<=a.length;i++)s+=a[i];",
+            "for(var i=0;i<3;i++)a.push({x:i}); for(var i=0;i<3;i++)s+=a[i].missing;",
+            "for(var i=0;i<3;i++)a.push(i); for(var i=0;i<3;i++)s+=a[i]+s;",
+            "for(var i=0;i<3;i++)a.push([i]); for(var c=0;c<2;c++)for(var i=0;i<3;i++)s+=a[i][c];",
+            "for(var i=0;i<3;i++)a.push(i+9007199254740991);",
+            "var b=[];for(var j=0;j<2;j++)b.push(j);for(var i=0;i<3;i++)a.push([i,i]);for(var c=0;c<b.length;c++)for(var b=0;b<3;b++)s+=a[b][c];",
+        ] {
+            let source = format!("(function(){{var a=[],s=0;{body}print(s)}})()");
+            let program = scriptw_ir::lower(&parse(&source, ParseOptions::script()).unwrap());
+            assert!(
+                StandalonePrint::admit(program.script.as_ref().unwrap()).is_none(),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn closed_number_results_use_only_the_scalar_or_print_abi() {
+        for (source, expected) in [
+            ("(function(){var a=['😀','a',''],s=0; for(var i=1;i<4;i++)s+=a.join('::').length;print(s)})();", "21"),
+            ("(function(){var f=Math.imul,s=2147483647;for(var i=0;i<2;i++)s=f(s,3);print(s)})();", "2147483639"),
+            ("(function(){var s=1;for(var i=0;i<=2147483647;i++)s=Math.imul(s,3);print(s)})();", "1"),
+            ("(function(){var s=7; for(var i=2;i<7;i++)s+=i*3+1;print(s)})();", "72"),
+            ("(function(){var s=9; for(var i=0;i<3;i++){s=(Math.imul(s,3)-2)>>>0;} print(String(s))})();", "217"),
+            ("(function(){var s=0; for(var i=0;i<5;i++)s+=i; for(var j=1;j<3;j++)s+=j; print(s)})();", "13"),
+        ] {
+            let program = scriptw_ir::lower(&parse(source, ParseOptions::script()).unwrap());
+            let print = StandalonePrint::admit(program.script.as_ref().unwrap()).expect(source);
+            assert_eq!(print.bytes, expected.as_bytes());
+            assert!(crate::emit(&program).unwrap().runtime().is_none());
+        }
+        let source = "(function(){var s=0; for(var i=0;i<20;i++)s+=i;return s;})();";
+        let program = scriptw_ir::lower(&parse(source, ParseOptions::script()).unwrap());
+        assert!(matches!(
+            StandalonePrimitive::admit(program.script.as_ref().unwrap()),
+            Some(StandalonePrimitive::Number(190.0))
+        ));
+    }
+
+    #[test]
+    fn closed_number_proof_rejects_effects_unsafe_prefixes_and_aliases() {
+        for source in [
+            "(function(){var a=['a']; a.join=()=>''; print(a.join().length)})();",
+            "(function(){var a=[{toString(){return 'x'}}]; print(a.join().length)})();",
+            "(function(){var s=1;for(var i=0;i<3;i++)s+=s;print(s)})();",
+            "(function(){var s=0;for(var i=0;i<3;i++)s+=i+9007199254740991;print(s)})();",
+            "(function(){var s=9007199254740991;for(var i=0;i<2;i++)s+=1;print(s)})();",
+            "(function(){var s=0;for(var i=0;i<3;i++)s=(Math.imul(s,3)+i)>>>0;print(s)})();",
+            "(function(){var s=0;for(var i=0;i<3;i++)s+=i++;print(s)})();",
+            "(function(){var s=0;for(var i=0;i<3;i++)i+=2;print(s)})();",
+            "(function(x=print(1)){var s=0;print(s)})();",
+            "(function*(){var s=0;print(s)})();",
+            "(function(){var print=1;print(2)})();",
+            "Math.imul=()=>7;(function(){var s=0;for(var i=0;i<3;i++)s=Math.imul(s,2);print(s)})();",
+        ] {
+            let program = scriptw_ir::lower(&parse(source, ParseOptions::script()).unwrap());
+            assert!(StandalonePrint::admit(program.script.as_ref().unwrap()).is_none(), "{source}");
+        }
+    }
 
     #[test]
     fn standalone_print_module_has_the_host_abi_and_exact_utf8_image() {

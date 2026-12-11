@@ -455,7 +455,7 @@ impl Affine32 {
         {
             return None;
         }
-        let (multiplier, addend) = affine(value, *binding, &plan.bindings)?;
+        let (multiplier, addend) = affine(value, *binding, &|v| v.binding_domain(&plan.bindings))?;
         Some(Self {
             binding: *binding,
             multiplier,
@@ -464,11 +464,10 @@ impl Affine32 {
     }
 
     fn repeated(self, iterations: NonZeroU32) -> Self {
-        debug_assert!(iterations.get() <= i32::MAX as u32);
         let mut remaining = iterations.get();
         let mut result = (1_u32, 0_u32);
         let mut power = (self.multiplier, self.addend);
-        // The constructor's literal bounds give at most 31 compiler steps.
+        // An inclusive i32::MAX bound can take 2^31 trips. Each step consumes one bit.
         // Both coefficients are computed from the old pairs before assignment.
         while remaining != 0 {
             if remaining & 1 != 0 {
@@ -505,13 +504,39 @@ fn compose_affine((a, b): (u32, u32), (c, d): (u32, u32)) -> (u32, u32) {
     (a.wrapping_mul(c), a.wrapping_mul(d).wrapping_add(b))
 }
 
+/// A closed recurrence has no entry guard. Use only ranges established
+/// by the operations themselves, even for the first iteration.
+pub(super) fn closed_recurrence(
+    value: &NumberExpression,
+    binding: usize,
+    seed: i64,
+    trips: NonZeroU32,
+) -> Option<i64> {
+    let (multiplier, addend) = affine(value, binding, &NumberExpression::intrinsic_domain)?;
+    let composed = Affine32 {
+        binding,
+        multiplier,
+        addend,
+    }
+    .repeated(trips);
+    let bits = composed
+        .multiplier
+        .wrapping_mul(seed as u32)
+        .wrapping_add(composed.addend);
+    match value.intrinsic_domain() {
+        NumberDomain::Signed32 => Some(i64::from(bits as i32)),
+        NumberDomain::Unsigned32 => Some(i64::from(bits)),
+        _ => None,
+    }
+}
+
 /// Return coefficients only where the existing residue emitter proves the
 /// source Number operation exact. In particular ordinary floating multiply,
 /// nested assignments and nonzero bit shifts cannot enter this algebra.
 fn affine(
     value: &NumberExpression,
     binding: usize,
-    bindings: &[NumberBinding],
+    domain: &impl Fn(&NumberExpression) -> NumberDomain,
 ) -> Option<(u32, u32)> {
     match value {
         NumberExpression::Binding(index) if *index == binding => Some((1, 0)),
@@ -519,8 +544,8 @@ fn affine(
             Some((0, f64::from_bits(*bits) as i64 as u32))
         }
         NumberExpression::Imul(left, right) => {
-            let (a, b) = affine(left, binding, bindings)?;
-            let (c, d) = affine(right, binding, bindings)?;
+            let (a, b) = affine(left, binding, domain)?;
+            let (c, d) = affine(right, binding, domain)?;
             if a == 0 {
                 Some((c.wrapping_mul(b), d.wrapping_mul(b)))
             } else if c == 0 {
@@ -530,10 +555,10 @@ fn affine(
             }
         }
         NumberExpression::Arithmetic(op, left, right)
-            if value.binding_domain(bindings) == NumberDomain::SafeInteger =>
+            if domain(value) == NumberDomain::SafeInteger =>
         {
-            let (a, b) = affine(left, binding, bindings)?;
-            let (c, d) = affine(right, binding, bindings)?;
+            let (a, b) = affine(left, binding, domain)?;
+            let (c, d) = affine(right, binding, domain)?;
             match op {
                 NumberArithmetic::Add => Some((a.wrapping_add(c), b.wrapping_add(d))),
                 NumberArithmetic::Sub => Some((a.wrapping_sub(c), b.wrapping_sub(d))),
@@ -551,10 +576,10 @@ fn affine(
                         | BitwiseBinaryOp::UShr
                 ) =>
         {
-            affine(left, binding, bindings)
+            affine(left, binding, domain)
         }
         NumberExpression::Complement(inner) => {
-            let (a, b) = affine(inner, binding, bindings)?;
+            let (a, b) = affine(inner, binding, domain)?;
             Some((0_u32.wrapping_sub(a), !b))
         }
         _ => None,

@@ -53,54 +53,50 @@ fn original_sort_checksums_borrow_dense_numbers_outside_the_scalar_loop() {
         ),
         include_str!("../../../scriptw-cli/tests/fixtures/v8_execution_hotpaths/to-sorted-512.js"),
     ] {
-        with_source_artifact_variants(
-            emit_script(source).expect("sort workload emits"),
-            "workload",
-            |_, operators| {
-                let loops = loop_regions(operators);
-                let dense = loops
-                    .iter()
-                    .filter(|region| dense_number_loop(region, number_array))
-                    .collect::<Vec<_>>();
-                assert_eq!(dense.len(), 2, "dense chunk and tail: {source}");
-                let mut reads = dense.iter().map(|region| region.iter().filter(|op| matches!(op, Operator::ArrayGet { array_type_index } if *array_type_index == number_array)).count()).collect::<Vec<_>>();
-                reads.sort_unstable();
-                assert_eq!(
-                    reads,
-                    [1, 4],
-                    "four ordered steps and a scalar tail: {source}"
-                );
-                for region in &dense {
-                    assert!(
-                        region.iter().all(|op| !matches!(
-                            op,
-                            Operator::I32TruncSatF64U
-                                | Operator::I32TruncSatF64S
-                                | Operator::I32TruncF64U
-                                | Operator::I32TruncF64S
-                        )),
-                        "index conversion belongs outside both loops: {source}"
-                    );
-                }
-                for expected in [
-                    |op: &Operator<'_>| matches!(op, Operator::F64ReinterpretI64),
-                    |op: &Operator<'_>| matches!(op, Operator::F64Mul),
-                    |op: &Operator<'_>| matches!(op, Operator::F64Add),
-                    |op: &Operator<'_>| matches!(op, Operator::I32LtU),
-                ] {
-                    assert!(
-                        dense[0].iter().any(expected),
-                        "direct Number loop: {source}"
-                    );
-                }
+        with_source_artifact_variants(rooted_script(source), "workload", |_, operators| {
+            let loops = loop_regions(operators);
+            let dense = loops
+                .iter()
+                .filter(|region| dense_number_loop(region, number_array))
+                .collect::<Vec<_>>();
+            assert_eq!(dense.len(), 2, "dense chunk and tail: {source}");
+            let mut reads = dense.iter().map(|region| region.iter().filter(|op| matches!(op, Operator::ArrayGet { array_type_index } if *array_type_index == number_array)).count()).collect::<Vec<_>>();
+            reads.sort_unstable();
+            assert_eq!(
+                reads,
+                [1, 4],
+                "four ordered steps and a scalar tail: {source}"
+            );
+            for region in &dense {
                 assert!(
-                    loops
-                        .iter()
-                        .any(|region| region.iter().any(|op| matches!(op, Operator::Call { .. }))),
-                    "the ordered generic fallback remains: {source}"
+                    region.iter().all(|op| !matches!(
+                        op,
+                        Operator::I32TruncSatF64U
+                            | Operator::I32TruncSatF64S
+                            | Operator::I32TruncF64U
+                            | Operator::I32TruncF64S
+                    )),
+                    "index conversion belongs outside both loops: {source}"
                 );
-            },
-        );
+            }
+            for expected in [
+                |op: &Operator<'_>| matches!(op, Operator::F64ReinterpretI64),
+                |op: &Operator<'_>| matches!(op, Operator::F64Mul),
+                |op: &Operator<'_>| matches!(op, Operator::F64Add),
+                |op: &Operator<'_>| matches!(op, Operator::I32LtU),
+            ] {
+                assert!(
+                    dense[0].iter().any(expected),
+                    "direct Number loop: {source}"
+                );
+            }
+            assert!(
+                loops
+                    .iter()
+                    .any(|region| region.iter().any(|op| matches!(op, Operator::Call { .. }))),
+                "the ordered generic fallback remains: {source}"
+            );
+        });
     }
 }
 
@@ -411,7 +407,7 @@ fn original_object_checksums_have_one_guarded_compact_read_loop() {
             true,
         ),
     ] {
-        let artifact = emit_script(source).expect("original object workload emits");
+        let artifact = rooted_script(source);
         with_source_artifact_variants(artifact, "workload", |name, operators| {
             let compact = compact_loop_ranges(operators, &types);
             assert_eq!(
@@ -897,19 +893,15 @@ fn original_numeric_sums_have_a_guarded_whole_trip_route() {
             50000.0_f64,
         ),
     ] {
-        with_source_artifact_variants(
-            emit_script(source).expect("numeric workload emits"),
-            "workload",
-            |_, operators| {
-                assert_eq!(exact_sum_routes(operators), [(delta, limit.to_bits())]);
-                assert!(
-                    loop_regions(operators)
-                        .iter()
-                        .any(|region| scalar_arithmetic_loop(region)),
-                    "guard miss retains ordered floating arithmetic"
-                );
-            },
-        );
+        with_source_artifact_variants(rooted_script(source), "workload", |_, operators| {
+            assert_eq!(exact_sum_routes(operators), [(delta, limit.to_bits())]);
+            assert!(
+                loop_regions(operators)
+                    .iter()
+                    .any(|region| scalar_arithmetic_loop(region)),
+                "guard miss retains ordered floating arithmetic"
+            );
+        });
     }
     for term in [
         "(i+9007199254740991)-9007199254740991",
@@ -964,27 +956,23 @@ fn original_small_joins_use_one_guarded_length_in_the_numeric_loop() {
             "../../../scriptw-cli/tests/fixtures/v8_execution_hotpaths/join-small-1024.js"
         ),
     ] {
-        with_source_artifact_variants(
-            emit_script(source).expect("join workload emits"),
-            "workload",
-            |_, operators| {
-                let regions = loop_regions(operators);
-                assert_eq!(
-                    regions
-                        .iter()
-                        .filter(|region| joined_length_loop(region))
-                        .count(),
-                    1,
-                    "one pure arithmetic loop: {source}"
-                );
-                assert!(
-                    regions
-                        .iter()
-                        .any(|region| region.iter().any(|op| matches!(op, Operator::Call { .. }))),
-                    "ordered join fallback remains"
-                );
-            },
-        );
+        with_source_artifact_variants(rooted_script(source), "workload", |_, operators| {
+            let regions = loop_regions(operators);
+            assert_eq!(
+                regions
+                    .iter()
+                    .filter(|region| joined_length_loop(region))
+                    .count(),
+                1,
+                "one pure arithmetic loop: {source}"
+            );
+            assert!(
+                regions
+                    .iter()
+                    .any(|region| region.iter().any(|op| matches!(op, Operator::Call { .. }))),
+                "ordered join fallback remains"
+            );
+        });
     }
     for (body, expected) in [
         ("total+=a.join(',').length;", true),
@@ -1216,7 +1204,7 @@ fn whole_trip_affine_routes_keep_guards_fallbacks_and_common_completion() {
             (3, 1, 2147483646.0_f64.to_bits(), 2147483647.0_f64.to_bits()),
         ),
     ] {
-        with_source_operators(source, name, |operators| {
+        with_source_artifact_operators(rooted_script(source), name, |operators| {
             assert_eq!(whole_trip_lanes(operators), vec![expected], "{source}")
         });
     }
@@ -1466,7 +1454,7 @@ fn original_numeric_workloads_contain_a_primitive_loop_and_the_generic_fallback(
             "../../../scriptw-cli/tests/fixtures/v8_execution_hotpaths/numeric-loop-50000.js"
         ),
     ] {
-        with_source_operators(source, "workload", |operators| {
+        with_source_artifact_operators(rooted_script(source), "workload", |operators| {
             let loops = loop_regions(operators);
             let mut multiplications = loops
                 .iter()
@@ -1566,8 +1554,10 @@ fn scalar_integer_loop(operators: &[Operator<'_>]) -> bool {
 
 #[test]
 fn original_integer_workload_contains_a_scalar_loop_with_invariant_native_guard() {
-    with_source_operators(
-        include_str!("../../../scriptw-cli/tests/fixtures/v8_baseline/integer.js"),
+    with_source_artifact_operators(
+        rooted_script(include_str!(
+            "../../../scriptw-cli/tests/fixtures/v8_baseline/integer.js"
+        )),
         "workload",
         |operators| {
             let loops = loop_regions(operators);
