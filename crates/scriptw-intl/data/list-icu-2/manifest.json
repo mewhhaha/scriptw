@@ -2,14 +2,14 @@
   "conditional_projection": "valid UTF16 pairs decode normally; isolated surrogates become U+FFFD only for ICU template selection; output uses indexed original strings",
   "files": [
     {
-      "bytes": 126035,
+      "bytes": 126507,
       "path": "crates/scriptw-aot-wasm/src/emit/module_assembly.rs",
-      "sha256": "838a6e848ee6265b0235ab52b6378bd7c06a9230d95aeee8b574ee8031cef108"
+      "sha256": "af2c21817a41721485428a13818f40741a8c7ee95320dfaae11a24b3a7934892"
     },
     {
-      "bytes": 141680,
+      "bytes": 143016,
       "path": "crates/scriptw-aot-wasm/src/emit.rs",
-      "sha256": "c309ed5e985edbfea63b8ee36073f346d1b7aee151f31ee33aef2810fad15e4b"
+      "sha256": "9b7e33e608e8efd9b29fc13dd562e583b81950b772e373d5469ea289b3ec4f88"
     },
     {
       "bytes": 37057,
@@ -62,9 +62,9 @@
       "sha256": "e0f3eb0796a34a44a70f19e32a543ac98de1afc165833ecbba93122a5351da7d"
     },
     {
-      "bytes": 14357,
+      "bytes": 16343,
       "path": "crates/scriptw-intl/src/image.rs",
-      "sha256": "af4cfc7457b633fea89fc4015ca968376f01c716b92527c8f6e319c92fc2a7bb"
+      "sha256": "c0b2bc617c028445c591dfcea7a4bce7262d13bddbad809286968c09f69a7b50"
     },
     {
       "bytes": 1366,
@@ -82,9 +82,9 @@
       "sha256": "ccf27867f4e5b9ef8f227516fc0b8aa8717ddc923480379c5cacb2644ff9f699"
     },
     {
-      "bytes": 39687,
+      "bytes": 39749,
       "path": "crates/scriptw-intl/src/lib.rs",
-      "sha256": "de1f02367c61615809118632a259a22a1b0fdbbaed2ffbc3ff229164d7ea5f16"
+      "sha256": "a08be4156bb87073194c70e03be94bbc3ec888fb7f4a8012bf51aa041052af0b"
     },
     {
       "bytes": 5033,
@@ -343,7 +343,7 @@
       }
     ]
   },
-  "provider_data_sha256": "4c1d10e01f50309b32b8ca6083548cea7cccd7d8668ca4b76451ed354d041145",
+  "provider_data_sha256": "e0b132da709166340a46a50cd2a96393cac552d4dd5787ed87c30547c88b797d",
   "purpose": "pinned ICU list templates, conditional DFA and exact UTF16/indexed parts kernel",
   "schema_version": 1,
   "source_archive_sha256": "00f9713233ad24e17e1a61674f7721a8925c4cb0542a2cacde70dad5208fd43b"

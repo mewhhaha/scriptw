@@ -45,6 +45,11 @@ fn owned_utf16_and_uint8array_transfer_are_lossless_strict_and_source_free() {
 import {text,bytes,both} from 'dd:transfer';
 const original='\0\ud800\udfff\ud83d\ude00';
 if(text(original)!==original || text('')!=='') throw 'UTF16';
+const latin='[0123456789\x80\xff\0ABCDE]'.slice(1,-1);
+if(text(latin)!=='0123456789\x80\xff\0ABCDE') throw 'Latin1 slice';
+// Cut both surrogate pairs so the host sees the exact unpaired code units.
+const wide='x\ud83d\ude00\u03a9\0\ud83d\ude00y'.slice(2,-2);
+if(text(wide)!=='\ude00!\0\ud83d' || wide.charCodeAt(1)!==0x03a9) throw 'UTF16 slice isolation';
 for(const value of [undefined,null,42,true,{},new String('boxed')]) {
   try { text(value); throw 'accepted text'; } catch(error) { if(!(error instanceof TypeError)) throw error; }
 }
@@ -85,7 +90,13 @@ print('transfer-ok');
     runtime
         .register_foreign(&mut linker, "transfer", "text", |caller, args| {
             caller.data_mut().user_data_mut::<UserData>().unwrap().calls += 1;
-            Ok(args.into_iter().next().unwrap())
+            let ForeignValue::StringUtf16(mut units) = args.into_iter().next().unwrap() else {
+                panic!("expected owned UTF-16")
+            };
+            if let Some(unit) = units.iter_mut().find(|unit| **unit == 0x03a9) {
+                *unit = u16::from(b'!');
+            }
+            Ok(ForeignValue::StringUtf16(units))
         })
         .unwrap();
     runtime
@@ -102,7 +113,7 @@ print('transfer-ok');
     runtime.register(&mut store, &mut linker).unwrap();
     let instance = runtime.instantiate(&mut store, &mut linker).unwrap();
     assert_output(instance.evaluate(&mut store).unwrap(), "transfer-ok");
-    assert_eq!(store.data().user_data::<UserData>().unwrap().calls, 6);
+    assert_eq!(store.data().user_data::<UserData>().unwrap().calls, 8);
 }
 
 #[test]
@@ -474,4 +485,46 @@ export function afterGrow() {
     let after_grow = normal(instance.get_export(&mut store, "afterGrow").unwrap());
     let result = normal(instance.call(&mut store, &after_grow, None, &[]).unwrap());
     assert_eq!(result.as_boolean(), Some(true));
+}
+
+#[test]
+fn async_context_distinguishes_missing_arguments_and_preserves_projection_guards() {
+    let program = artifact(
+        r#"
+export function check(access) {
+  const marker = {};
+  access(marker);
+  if (access() !== marker || Reflect.apply(access, null, []) !== marker) throw 'get';
+  access(undefined);
+  if (access() !== undefined) throw 'clear';
+  Reflect.apply(access, null, [marker]);
+  if (access(2, {}) !== -1 || access(6, {}, {}, {}, {}, {}) !== undefined) throw 'inspect';
+  const fetch = function() {};
+  const worker = {fetch};
+  const get = function() { throw 'projection must not invoke the getter'; };
+  const request = Object.defineProperty({}, 'url', {get});
+  const parent = Object.prototype, brand = Symbol(), slot = Symbol(), context = {};
+  if (access(5, worker, request, parent, get, brand, slot, context) !== undefined) throw 'short';
+  if (access(5, worker, request, parent, get, brand, slot, context, parent) !== fetch) throw 'projection';
+  if (access(5, worker, request, parent, get, brand, slot, context, marker) !== undefined) throw 'parent';
+  if (access() !== marker) throw 'context changed';
+  access(undefined);
+  return 42;
+}
+"#,
+        ForeignModuleRegistry::default(),
+    );
+    let runtime = EmbeddedRuntime::compile(&shared_wasm_engine().unwrap(), &program).unwrap();
+    let mut store = store(&runtime, 0.0);
+    let mut linker = WasmtimeLinker::new(&runtime.engine);
+    runtime.register(&mut store, &mut linker).unwrap();
+    let mut instance = runtime.instantiate(&mut store, &mut linker).unwrap();
+    assert!(matches!(
+        instance.initialize(&mut store).unwrap(),
+        EmbeddedEvaluation::Settled(JsCompletion::Normal(_))
+    ));
+    let check = normal(instance.get_export(&mut store, "check").unwrap());
+    let access = instance.async_context_accessor(&mut store).unwrap();
+    let result = instance.call(&mut store, &check, None, &[access]).unwrap();
+    assert_eq!(normal(result).as_number(), Some(42.0));
 }

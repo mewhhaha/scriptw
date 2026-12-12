@@ -50,7 +50,7 @@ mod resumed_identifier_assignment;
 mod return_position;
 mod scalar_number_loop;
 pub(crate) use bounded_induction::{BoundedInduction, BoundedInductionRead};
-pub(crate) use scalar_number_loop::{CapturedCallSource, ClosedNumbers};
+pub(crate) use scalar_number_loop::{CapturedCallSource, ClosedNumbers, PrefixSum};
 mod statement_completion;
 use for_await_iterator_plan::ForAwaitIteratorPlan;
 use for_await_iterator_symbol::ForAwaitIteratorSymbol;
@@ -3477,6 +3477,17 @@ impl<'a> FunctionBuilder<'a> {
                 self.compile_expr_to_value(expression, &value, function)?;
                 value.clear(function);
                 self.restore_statement_list_value(saved, function)?;
+            }
+            StatementIr::Expression(expr)
+                if !self.observes_statement_completion_value()
+                    && self.has_packed_call_result(expr) =>
+            {
+                // A discarded call still performs every operand and may throw.
+                // Its normal result never needs scalar lanes.
+                let value = self.runtime_schema().reserve_eqref_local(function);
+                self.emit_compile_expr_to_packed_eq(expr, &value, function)?;
+                self.emit_propagate_current_throw_if_needed(function);
+                value.release(function);
             }
             StatementIr::Expression(expr) => {
                 let value = self.runtime_schema().reserve_value_local(function);

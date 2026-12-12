@@ -204,17 +204,12 @@ impl PrecompiledEmbeddedProgram {
 
         #[cfg(all(unix, not(miri)))]
         let (backing, frame) = {
-            let file = Arc::new(file);
-            // SAFETY: caller keeps the inode immutable. This temporary view
-            // faults only file-cache pages and is released after verification.
-            let checked = unsafe { file_bytes::FileBytes::map(Arc::clone(&file), len) }?;
+            // SAFETY: caller keeps the checked, bounded inode immutable.
+            let checked = unsafe { file_bytes::FileBytes::map(Arc::new(file), len) }?;
             checked.advise_sequential();
             let frame = envelope::decode(checked.as_slice())?;
-            drop(checked);
+            let view = checked.into_unfaulted()?;
             Self::check_file_runtime(&frame)?;
-            // SAFETY: same immutable inode and exact admitted length. This
-            // fresh, unfaulted view serves borrowed byte accessors on demand.
-            let view = unsafe { file_bytes::FileBytes::map(file, len) }?;
             (ImageBacking::File(Arc::new(view)), frame)
         };
         #[cfg(not(all(unix, not(miri))))]

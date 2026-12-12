@@ -31,9 +31,11 @@ mod array_own_indexed_data;
 mod builtin_fact_epoch;
 mod compact_data;
 mod constructor_record;
+mod record_layout;
 #[cfg(test)]
 pub(crate) use compact_data::dump_slot_for_test;
 pub(crate) use compact_data::emit_profile_dump;
+pub(crate) use record_layout::RecordLayouts;
 mod define_property;
 mod dense_array_index;
 mod global_builtin_storage;

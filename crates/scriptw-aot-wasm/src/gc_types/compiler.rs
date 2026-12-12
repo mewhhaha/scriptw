@@ -1271,12 +1271,8 @@ impl RuntimeSchema {
         let thrown = self.reserve_eqref_local(function);
         self.take_js_active_thrown_value(&thrown, function);
         if let Some(base) = base {
-            self.call_helper(
-                crate::runtime_helpers::PackedEqUnpackArguments::new(&thrown),
-                base,
-                function,
-            )
-            .store(destination.value(), function);
+            self.call_unpack_helper(&thrown, base, function)
+                .store(destination.value(), function);
         } else {
             unpack_eqref_into_value(&thrown, destination.value(), self, function);
         }
@@ -1293,8 +1289,12 @@ impl RuntimeSchema {
         object: &GcLocal<OrdinaryObject>,
         function: &mut Function,
     ) {
-        self.field(OrdinaryObjectSchema::INLINE_SHAPE)
-            .write(object, GcOperand::null(self), self, function);
+        self.field(OrdinaryObjectSchema::INLINE_SHAPE).write(
+            object,
+            GcOperand::null(self),
+            self,
+            function,
+        );
         self.field(OrdinaryObjectSchema::SLOT0)
             .write(object, GcOperand::null_eq(), self, function);
         self.field(OrdinaryObjectSchema::SLOT1)
@@ -1423,12 +1423,14 @@ impl RuntimeSchema {
         );
         dest.load(self, function).is_null(function);
         function.instruction(&Instruction::If(BlockType::Empty));
-        let props = self.reserve_gc_local::<ObjectPropertyStorage, Nullable>(function).initialize(
-            self.field(OrdinaryObjectSchema::PROPERTIES)
-                .read(object, self, function)
-                .reference(),
-            function,
-        );
+        let props = self
+            .reserve_gc_local::<ObjectPropertyStorage, Nullable>(function)
+            .initialize(
+                self.field(OrdinaryObjectSchema::PROPERTIES)
+                    .read(object, self, function)
+                    .reference(),
+                function,
+            );
         props.if_subtype::<ArrayCompactDataStorage>(self, function, |arr_ref, function| {
             let arr = self
                 .reserve_gc_local::<ArrayCompactDataStorage, NonNullable>(function)

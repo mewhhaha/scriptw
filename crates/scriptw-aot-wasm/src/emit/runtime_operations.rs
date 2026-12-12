@@ -3,6 +3,45 @@
 use super::*;
 use crate::runtime_helpers::{HelperParameters, StringEqualityParameters};
 
+// P and R use the same conversion code with their own typed parameters.
+macro_rules! value_conversion_helpers {
+    ($pack:ident, $pack_id:ident, $pack_params:ident,
+     $unpack:ident, $unpack_id:ident, $unpack_params:ident) => {
+        pub(super) fn $pack(&mut self) -> Result<Function, EmitError> {
+            let mut function = self.begin_helper_body(RuntimeHelperId::$pack_id);
+            let schema = self.runtime_schema();
+            let parameters =
+                self.helper_parameters::<crate::runtime_helpers::$pack_params>(&mut function);
+            let out = schema.reserve_eqref_local(&mut function);
+            crate::gc_types::pack_value_to_eqref(&parameters.value, &out, schema, &mut function);
+            out.load(&mut function);
+            out.release(&mut function);
+            parameters.release(&mut function);
+            function.instruction(&Instruction::End);
+            Ok(self.finish_function(function))
+        }
+
+        pub(super) fn $unpack(&mut self) -> Result<Function, EmitError> {
+            let mut function = self.begin_helper_body(RuntimeHelperId::$unpack_id);
+            let schema = self.runtime_schema();
+            let parameters =
+                self.helper_parameters::<crate::runtime_helpers::$unpack_params>(&mut function);
+            let out = schema.reserve_value_local(&mut function);
+            crate::gc_types::unpack_eqref_into_value(
+                &parameters.packed,
+                &out,
+                schema,
+                &mut function,
+            );
+            out.emit(&mut function);
+            out.clear(&mut function);
+            parameters.release(&mut function);
+            function.instruction(&Instruction::End);
+            Ok(self.finish_function(function))
+        }
+    };
+}
+
 impl<'a> FunctionBuilder<'a> {
     /// Compiles the registered typed Call kernel with whole values, a non-null argument list and the trusted caller Environment.
     pub(super) fn compile_function_call_helper(&mut self) -> Result<Function, EmitError> {
@@ -374,15 +413,33 @@ impl<'a> FunctionBuilder<'a> {
         Ok(self.finish_function(function))
     }
 
-    pub(super) fn compile_packed_eq_pack_helper(&mut self) -> Result<Function, EmitError> {
-        let mut function = self.begin_helper_body(RuntimeHelperId::PackedEqPack);
-        let schema = self.runtime_schema();
-        let parameters =
-            self.helper_parameters::<crate::runtime_helpers::PackedEqPackParameters>(&mut function);
-        let out = schema.reserve_eqref_local(&mut function);
-        crate::gc_types::pack_value_to_eqref(&parameters.value, &out, schema, &mut function);
-        out.load(&mut function);
-        out.release(&mut function);
+    value_conversion_helpers!(
+        compile_packed_eq_pack_helper,
+        PackedEqPack,
+        PackedEqPackParameters,
+        compile_packed_eq_unpack_helper,
+        PackedEqUnpack,
+        PackedEqUnpackParameters
+    );
+    value_conversion_helpers!(
+        compile_program_eq_pack_helper,
+        ProgramEqPack,
+        ProgramEqPackParameters,
+        compile_program_eq_unpack_helper,
+        ProgramEqUnpack,
+        ProgramEqUnpackParameters
+    );
+
+    pub(super) fn compile_program_eq_truthy_helper(&mut self) -> Result<Function, EmitError> {
+        let mut function = self.begin_helper_body(RuntimeHelperId::ProgramEqTruthy);
+        let parameters = self
+            .helper_parameters::<crate::runtime_helpers::ProgramEqTruthyParameters>(&mut function);
+        crate::gc_types::emit_packed_eq_truthy_i32(
+            &parameters.packed,
+            self.has_bigint(),
+            self.runtime_schema(),
+            &mut function,
+        );
         parameters.release(&mut function);
         function.instruction(&Instruction::End);
         Ok(self.finish_function(function))
@@ -396,20 +453,6 @@ impl<'a> FunctionBuilder<'a> {
                 &mut function,
             );
         crate::gc_types::emit_pack_number_bits_to_stack(parameters.bits, schema, &mut function);
-        parameters.release(&mut function);
-        function.instruction(&Instruction::End);
-        Ok(self.finish_function(function))
-    }
-
-    pub(super) fn compile_packed_eq_unpack_helper(&mut self) -> Result<Function, EmitError> {
-        let mut function = self.begin_helper_body(RuntimeHelperId::PackedEqUnpack);
-        let schema = self.runtime_schema();
-        let parameters = self
-            .helper_parameters::<crate::runtime_helpers::PackedEqUnpackParameters>(&mut function);
-        let out = schema.reserve_value_local(&mut function);
-        crate::gc_types::unpack_eqref_into_value(&parameters.packed, &out, schema, &mut function);
-        out.emit(&mut function);
-        out.clear(&mut function);
         parameters.release(&mut function);
         function.instruction(&Instruction::End);
         Ok(self.finish_function(function))
@@ -484,34 +527,27 @@ impl<'a> FunctionBuilder<'a> {
         Ok(self.finish_function(function))
     }
 
+    /// Repeated source operations amortize the full inline conversion.
+    /// Elsewhere share the dispatch and keep only the reference fast path.
+    pub(crate) fn inline_packed_conversion(&self) -> bool {
+        self.is_source_body && !self.is_builtin_guard_miss() && self.in_static_property_loop()
+    }
+
     pub(crate) fn emit_pack_value_to_eqref(
         &self,
         value: &ValueLocals,
         destination: &EqRefLocal,
         function: &mut Function,
     ) {
-        if self.compares_string_lengths_inline && !self.is_builtin_guard_miss() {
+        if self.inline_packed_conversion() {
             crate::gc_types::pack_value_to_eqref(
                 value,
                 destination,
                 self.runtime_schema(),
-                function,
-            );
-        } else if let Some(base) = self.runtime_helper_base {
-            crate::gc_types::pack_value_ref_fast_or_call(
-                value,
-                destination,
-                self.runtime_schema(),
-                base,
                 function,
             );
         } else {
-            crate::gc_types::pack_value_to_eqref(
-                value,
-                destination,
-                self.runtime_schema(),
-                function,
-            );
+            self.emit_pack_ref_value_to_eqref(value, destination, function);
         }
     }
 
@@ -549,15 +585,12 @@ impl<'a> FunctionBuilder<'a> {
         destination: &EqRefLocal,
         function: &mut Function,
     ) {
-        if self.compares_string_lengths_inline && !self.is_builtin_guard_miss() {
-            crate::gc_types::pack_number_bits_to_eqref(
-                bits,
-                destination,
-                self.runtime_schema(),
-                function,
-            );
-        } else if let Some(base) = self.runtime_helper_base {
-            self.runtime_schema()
+        let schema = self.runtime_schema();
+        if let Some(base) = self
+            .runtime_helper_base
+            .filter(|_| !self.inline_packed_conversion())
+        {
+            schema
                 .call_helper(
                     crate::runtime_helpers::PackedEqPackNumberArguments::new(bits),
                     base,
@@ -565,12 +598,7 @@ impl<'a> FunctionBuilder<'a> {
                 )
                 .store(destination, function);
         } else {
-            crate::gc_types::pack_number_bits_to_eqref(
-                bits,
-                destination,
-                self.runtime_schema(),
-                function,
-            );
+            crate::gc_types::pack_number_bits_to_eqref(bits, destination, schema, function);
         }
     }
 
@@ -598,11 +626,7 @@ impl<'a> FunctionBuilder<'a> {
         if self.outline_packed_eq_unpack {
             if let Some(base) = self.runtime_helper_base {
                 self.runtime_schema()
-                    .call_helper(
-                        crate::runtime_helpers::PackedEqUnpackArguments::new(source),
-                        base,
-                        function,
-                    )
+                    .call_unpack_helper(source, base, function)
                     .store(destination, function);
                 return;
             }
@@ -634,7 +658,7 @@ impl<'a> FunctionBuilder<'a> {
             );
             return;
         }
-        if self.is_builtin_guard_miss() {
+        if !self.inline_packed_conversion() {
             self.emit_unpack_eqref_into_value(source, destination, function);
             return;
         }
@@ -708,6 +732,30 @@ impl<'a> FunctionBuilder<'a> {
         stored
     }
 
+    /// Both property syntax and lowered GetV can reach the same static
+    /// read site. Preserve specialized length, split and Array method paths.
+    pub(crate) fn packed_static_read<'ir>(
+        &self,
+        expr: &'ir scriptw_ir::TypedExpr,
+    ) -> Option<(&'ir scriptw_ir::TypedExpr, &'ir str)> {
+        let (target, name) = crate::planning::static_member(expr)?;
+        if matches!(name, "length" | "0")
+            || (target.possible_kinds.contains(scriptw_ir::ValueKind::Array)
+                && self
+                    .strings
+                    .intrinsic_named_data_property(
+                        crate::intrinsics::IntrinsicPropertyLayoutId::ArrayPrototype,
+                        name,
+                    )
+                    .is_some())
+        {
+            return None;
+        }
+        let key = scriptw_ir::PropertyKeyIr::StaticString(name.to_owned());
+        self.plans_static_read(target, &key)
+            .then_some((target, name))
+    }
+
     /// Evaluates `expr` directly into a non-null `PackedEqValue` (`eqref`)
     /// local, bypassing 3-lane `Value` packing for literals and expressions
     /// statically proven to produce a direct GC reference or Number.
@@ -718,6 +766,14 @@ impl<'a> FunctionBuilder<'a> {
         function: &mut Function,
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
+        if self.try_compile_packed_choice(expr, destination, function)?
+            || self.try_compile_packed_call(expr, destination, function)?
+        {
+            return Ok(());
+        }
+        if let Some((target, name)) = self.packed_static_read(expr) {
+            return self.compile_packed_static_read(target, name, destination, function);
+        }
         match &expr.expr {
             scriptw_ir::ExprIr::Undefined => {
                 let _ = schema.packed_undefined(function);
@@ -805,36 +861,6 @@ impl<'a> FunctionBuilder<'a> {
                         return Ok(());
                     }
                 }
-            }
-            scriptw_ir::ExprIr::PropertyRead {
-                target,
-                key: key @ scriptw_ir::PropertyKeyIr::StaticString(name),
-            } if self.plans_static_read(target, key)
-                && name != "length"
-                && name != "0"
-                && !(target.possible_kinds.contains(scriptw_ir::ValueKind::Array)
-                    && self
-                        .strings
-                        .intrinsic_named_data_property(
-                            crate::intrinsics::IntrinsicPropertyLayoutId::ArrayPrototype,
-                            name,
-                        )
-                        .is_some()) =>
-            {
-                let base = schema.reserve_eqref_local(function);
-                self.emit_compile_expr_to_packed_eq(target, &base, function)?;
-                let may_be_ordinary = target
-                    .possible_kinds
-                    .contains(scriptw_ir::ValueKind::Object);
-                self.emit_static_read_site_packed(
-                    name,
-                    may_be_ordinary,
-                    &base,
-                    destination,
-                    function,
-                )?;
-                base.release(function);
-                return Ok(());
             }
             scriptw_ir::ExprIr::OrdinaryPropertyAssignment(assignment)
                 if matches!(

@@ -22,6 +22,32 @@ struct RecordInitializer<'ir> {
     numbers: BTreeMap<&'ir str, &'ir TypedExpr>,
 }
 
+/// Ordered names are shared with read planning. Only construction needs
+/// the additional checks on evaluation and the fresh receiver.
+pub(super) fn record_assignment(statement: &StatementIr) -> Option<(&str, &TypedExpr)> {
+    let StatementIr::Expression(expression) = statement else {
+        return None;
+    };
+    let (base, key, value) = match &expression.expr {
+        ExprIr::OrdinaryPropertyAssignment(assignment) => (
+            assignment.base_and_receiver(),
+            assignment.referenced_name(),
+            assignment.rhs(),
+        ),
+        ExprIr::PropertyWrite {
+            target, key, value, ..
+        } => (target.as_ref(), key, value.as_ref()),
+        _ => return None,
+    };
+    if !matches!(base.expr, ExprIr::This) {
+        return None;
+    }
+    let PropertyKeyIr::StaticString(name) = key else {
+        return None;
+    };
+    Some((name, value))
+}
+
 impl<'ir> RecordInitializer<'ir> {
     fn new(block: &'ir BlockIr, builder: &FunctionBuilder<'_>) -> Option<Self> {
         let count = block.statements.len();
@@ -29,11 +55,7 @@ impl<'ir> RecordInitializer<'ir> {
         // writing array-backed storage. Use the same key bound as a grown shape.
         if !(6..=super::MAX_COMPACT_SHAPE_KEYS as usize).contains(&count)
             || block.lexical_environment.is_some()
-            || builder.params.iter().any(|param| {
-                param.is_rest
-                    || param.default_init.is_some()
-                    || param.bound_names() != [param.name.as_str()]
-            })
+            || !crate::function_entry::plain_parameters_with_literal_defaults(builder.params)
         {
             return None;
         }
@@ -41,26 +63,7 @@ impl<'ir> RecordInitializer<'ir> {
         let mut numbers = BTreeMap::new();
         let mut fields = Vec::with_capacity(count);
         for statement in &block.statements {
-            let StatementIr::Expression(expression) = statement else {
-                return None;
-            };
-            let (base, key, value) = match &expression.expr {
-                ExprIr::OrdinaryPropertyAssignment(assignment) => (
-                    assignment.base_and_receiver(),
-                    assignment.referenced_name(),
-                    assignment.rhs(),
-                ),
-                ExprIr::PropertyWrite {
-                    target, key, value, ..
-                } => (target.as_ref(), key, value.as_ref()),
-                _ => return None,
-            };
-            if !matches!(base.expr, ExprIr::This) {
-                return None;
-            }
-            let PropertyKeyIr::StaticString(name) = key else {
-                return None;
-            };
+            let (name, value) = record_assignment(statement)?;
             if !names.insert(name) {
                 return None;
             }
@@ -162,17 +165,15 @@ impl FunctionBuilder<'_> {
             .expect("ordinary constructor uses EqRef entry")
             .is_undefined(schema, f);
         self.emit_branch_if_to_target(fallback, f);
-        inputs
+        let this = inputs
             .this_value_eq()
-            .expect("ordinary constructor uses EqRef entry")
-            .test_reference::<OrdinaryObject>(schema, f);
-        f.instruction(&Instruction::I32Eqz);
-        self.emit_branch_if_to_target(fallback, f);
-        let receiver = schema.reserve_gc_local(f).initialize(
-            inputs
-                .this_value_eq()
-                .expect("ordinary constructor uses EqRef entry")
-                .cast_reference::<OrdinaryObject>(schema, f),
+            .expect("ordinary constructor uses EqRef entry");
+        let receiver = schema.reserve_non_null_gc_local(f).initialize(
+            this.sealed_reference_or_branch::<OrdinaryObject>(
+                schema,
+                self.local_branch_label(fallback),
+                f,
+            ),
             f,
         );
         self.emit_constructor_record_receiver_guard(&receiver, fallback, f);
@@ -193,22 +194,19 @@ impl FunctionBuilder<'_> {
             .map(|field| field.name)
             .collect::<Vec<_>>();
         let shape = self.emit_compact_literal_shape(&names, f)?;
-        let mut values = Vec::with_capacity(plan.fields.len());
+        // Keep parameters and constants in the table's packed representation.
+        let mut packed = Vec::with_capacity(plan.fields.len());
         for field in plan.fields {
-            let value = schema.reserve_value_local(f);
+            let slot = schema.reserve_eqref_local(f);
             match field.value {
                 RecordValue::Source(source) => {
-                    self.compile_expr_to_value(source, &value, f)?;
+                    self.emit_compile_expr_to_packed_eq(source, &slot, f)?;
                     self.emit_propagate_current_throw_if_needed(f);
                 }
-                RecordValue::ImmutableGlobal(immutable) => immutable.emit(&value, f),
+                RecordValue::ImmutableGlobal(immutable) => {
+                    immutable.emit_packed_eq(&slot, schema, f)
+                }
             }
-            values.push(value);
-        }
-        let mut packed = Vec::with_capacity(values.len());
-        for value in &values {
-            let slot = schema.reserve_eqref_local(f);
-            self.emit_pack_value_to_eqref(value, &slot, f);
             packed.push(slot);
         }
         let table = schema.reserve_non_null_gc_local(f).initialize(
@@ -234,7 +232,14 @@ impl FunctionBuilder<'_> {
             f,
         );
         table.clear(f);
-        schema.emit_clear_ordinary_inline_slots(&receiver, f);
+        // The empty inline shape proves that none of the four slots
+        // has ever been populated on this fresh construction receiver.
+        schema.field(OrdinaryObjectSchema::INLINE_SHAPE).write(
+            &receiver,
+            GcOperand::null(schema),
+            schema,
+            f,
+        );
         schema.field(OrdinaryObjectSchema::PROPERTIES).write(
             &receiver,
             GcOperand::nullable_reference(&storage, schema),
@@ -244,16 +249,108 @@ impl FunctionBuilder<'_> {
         storage.clear(f);
         shape.clear(f);
         receiver.clear(f);
-        for value in values.into_iter().rev() {
-            value.clear(f);
-        }
         self.emit_branch_to_target(done, f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
-        self.compile_block_contents(body, f)?;
+        if !self.observes_statement_completion_value() {
+            self.compile_constructor_record_fallback(body, done, f)?;
+        } else {
+            self.compile_block_contents(body, f)?;
+        }
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         Ok(true)
+    }
+
+    /// Keep the slow path ordered. A setter can observe every earlier write,
+    /// replace the prototype, mutate an argument, or interrupt this sequence.
+    /// Only the ordinary function's stable `this` and the error exit are shared.
+    fn compile_constructor_record_fallback(
+        &mut self,
+        body: &BlockIr,
+        done: ControlTarget,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        let schema = self.runtime_schema();
+        let receiver = schema.reserve_eqref_local(f);
+        self.compile_this_to_packed_eq(&receiver, f)?;
+        let mut target = None;
+        let mut failed = None;
+        for statement in &body.statements {
+            let StatementIr::Expression(TypedExpr {
+                expr: ExprIr::OrdinaryPropertyAssignment(assignment),
+                ..
+            }) = statement
+            else {
+                self.compile_statement(statement, f)?;
+                continue;
+            };
+            let (PropertyKeyIr::StaticString(name), Some(site)) = (
+                assignment.referenced_name(),
+                self.planned_property_write_site(
+                    assignment.base_and_receiver(),
+                    assignment.referenced_name(),
+                )?,
+            ) else {
+                self.compile_statement(statement, f)?;
+                continue;
+            };
+            let rhs = schema.reserve_eqref_local(f);
+            self.emit_compile_expr_to_packed_eq(assignment.rhs(), &rhs, f)?;
+            let record =
+                self.emit_static_assignment_record_packed(site, name, &receiver, &rhs, None, f)?;
+            // ToObject follows evaluation of the first RHS, including any
+            // numeric coercion. An object is its own target. A primitive's
+            // temporary wrapper cannot escape because [[Set]] receives the
+            // original primitive as Receiver, including at Proxy traps.
+            if target.is_none() {
+                let value = schema.reserve_value_local(f);
+                self.emit_unpack_eqref_into_value(&receiver, &value, f);
+                let boxed = schema.reserve_completion(f);
+                boxed.initialize(f);
+                self.emit_value_to_object_locals(&value, &boxed, f)?;
+                self.emit_propagate_pending_throw(&boxed, &[&value], f);
+                value.clear(f);
+                let object = schema.reserve_eqref_local(f);
+                object.copy_from(boxed.value().reference(), f);
+                boxed.clear(f);
+                target = Some(object);
+            }
+            let target = target
+                .as_ref()
+                .expect("checked receiver for the first write");
+            let succeeded = schema.reserve_value_local(f);
+            self.emit_static_write_call_packed(&record, target, &receiver, &rhs, &succeeded, f)?;
+            if assignment.strictness().throws_on_failed_set() {
+                let exit =
+                    failed.get_or_insert_with(|| self.open_frame(ControlFrameKind::Block, f));
+                succeeded.scalar().load(f);
+                f.instruction(&Instruction::I64Eqz);
+                self.emit_branch_if_to_target(*exit, f);
+            }
+            succeeded.clear(f);
+            record.clear(f);
+            rhs.release(f);
+        }
+        if let Some(target) = target {
+            target.release(f);
+        }
+        receiver.release(f);
+        if failed.is_some() {
+            self.emit_branch_to_target(done, f);
+            self.pop_control(ControlFrameKind::Block);
+            f.instruction(&Instruction::End);
+            let error = schema.reserve_completion(f);
+            error.initialize(f);
+            self.emit_throw_runtime_error_to_active_handler(
+                NativeErrorKind::TypeError,
+                RuntimeErrorMessage::CANNOT_ASSIGN_TO_PROPERTY,
+                &error,
+                f,
+            )?;
+            error.clear(f);
+        }
+        Ok(())
     }
 
     fn emit_constructor_record_receiver_guard(
@@ -286,16 +383,10 @@ impl FunctionBuilder<'_> {
         let safe_proto = self.open_frame(ControlFrameKind::Block, f);
         parent.load(s, f).is_null(f);
         self.emit_branch_if_to_target(safe_proto, f);
-        parent.load(s, f);
-        f.instruction(&Instruction::RefTestNonNull(
-            s.reference_type::<OrdinaryObject>(GcNullability::NonNullable)
-                .heap_type,
-        ));
-        f.instruction(&Instruction::I32Eqz);
-        self.emit_branch_if_to_target(fallback, f);
-        let prototype = s
-            .reserve_gc_local(f)
-            .initialize(parent.load(s, f).cast_subtype::<OrdinaryObject>(s, f), f);
+        let prototype = s.reserve_non_null_gc_local(f).initialize(
+            parent.subtype_or_branch::<OrdinaryObject>(s, self.local_branch_label(fallback), f),
+            f,
+        );
         s.field(OrdinaryObjectSchema::EXTENSIBLE)
             .read(&prototype, s, f);
         self.emit_branch_if_to_target(fallback, f);
@@ -320,17 +411,12 @@ impl FunctionBuilder<'_> {
                     .reference(),
                 f,
             );
-        properties.load(s, f);
-        f.instruction(&Instruction::RefTestNonNull(
-            s.reference_type::<OrdinaryPropertyStorage>(GcNullability::NonNullable)
-                .heap_type,
-        ));
-        f.instruction(&Instruction::I32Eqz);
-        self.emit_branch_if_to_target(fallback, f);
-        let dictionary = s.reserve_gc_local(f).initialize(
-            properties
-                .load(s, f)
-                .cast_subtype::<OrdinaryPropertyStorage>(s, f),
+        let dictionary = s.reserve_non_null_gc_local(f).initialize(
+            properties.subtype_or_branch::<OrdinaryPropertyStorage>(
+                s,
+                self.local_branch_label(fallback),
+                f,
+            ),
             f,
         );
         s.field(OrdinaryPropertyStorageSchema::LENGTH)

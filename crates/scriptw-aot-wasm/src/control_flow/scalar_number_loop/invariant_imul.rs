@@ -94,10 +94,10 @@ impl InvariantImul {
         let ExprIr::Identifier(this_name) = &this_arg.expr else {
             return None;
         };
-        let ExprIr::PropertyRead {
+        let PropertyReadView {
             target,
-            key: PropertyKeyIr::StaticString(key),
-        } = &callee.expr
+            key: dense_array::ReadKey::StaticString(key),
+        } = PropertyReadView::of(callee)?
         else {
             return None;
         };
@@ -107,13 +107,15 @@ impl InvariantImul {
         let [left, right] = args.as_slice() else {
             return None;
         };
-        // Candidate knowledge bounds generated guards. Only the actual live
-        // descriptor/code/Realm checks below can select native arithmetic.
+        // A live global can lower to GetV with no target knowledge. The
+        // literal key selects a candidate just as in an ordinary call. The
+        // caller still proves the actual method before using arithmetic.
         if name != this_name
             || name != target_name
-            || !callee.function_targets.known_targets().iter().any(|id| {
-                StandardBuiltinId::from_function_id(id) == Some(StandardBuiltinId::MathImul)
-            })
+            || (key != "imul"
+                && !callee.function_targets.known_targets().iter().any(|id| {
+                    StandardBuiltinId::from_function_id(id) == Some(StandardBuiltinId::MathImul)
+                }))
         {
             return None;
         }
@@ -177,14 +179,8 @@ impl InvariantImul {
                 function.instruction(&Instruction::End);
             }
             Receiver::Global(name) => {
-                let cached = name.cached(builder, function);
-                cached.load(schema, function).is_null(function);
-                function.instruction(&Instruction::I32Eqz);
-                builder.open_frame(ControlFrameKind::If, function);
-                let key = schema.reserve_gc_local(function).initialize(
-                    cached.load(schema, function).require_non_null(function),
-                    function,
-                );
+                // This may be the first reference to the global in this Realm.
+                let key = name.resolve(builder, function)?;
                 let environment = builder.emit_source_global_environment_to_local(function);
                 let entry = schema
                     .reserve_gc_local::<NamedBinding, Nullable>(function)
@@ -203,9 +199,6 @@ impl InvariantImul {
                 entry.clear(function);
                 environment.clear(function);
                 key.clear(function);
-                builder.pop_control(ControlFrameKind::If);
-                function.instruction(&Instruction::End);
-                cached.clear(function);
             }
         }
         accepted.load(function);

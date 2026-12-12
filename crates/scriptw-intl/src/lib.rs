@@ -66,6 +66,8 @@ pub mod segmenter;
 mod segmenter_image;
 mod segmenter_protocol;
 pub use compilation_data::{IntlCompilationBytes, IntlCompilationData};
+#[doc(hidden)]
+pub use data_pack::runtime_package_dictionary;
 pub use data_pack::{configure_data_pack_path, intl_data_pack_sha256, INTL_DATA_PACK_SHA256};
 pub use scriptw_intl_build_data::ImmutableIntlBuildData;
 mod selection;

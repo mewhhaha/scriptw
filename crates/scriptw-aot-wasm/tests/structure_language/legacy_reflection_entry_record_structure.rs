@@ -398,18 +398,31 @@ fn only_insertion_compaction_and_deletion_write_a_property_table() {
             "Instruction::ArrayInitElem",
             "Instruction::ArrayInitData",
         ] {
-            if source.text.contains(instruction) {
-                assert!(
-                    matches!(
-                        source.path.as_str(),
-                        "gc_types/layouts.rs"
-                            | "gc_types/value.rs"
-                            | "gc_types/compact_shapes.rs"
-                            | "gc_types/source_activation_depth.rs"
+            for (offset, _) in source.text.match_indices(instruction) {
+                let allowed = match source.path.as_str() {
+                    "gc_types/layouts.rs"
+                    | "gc_types/value.rs"
+                    | "gc_types/compact_shapes.rs"
+                    | "gc_types/source_activation_depth.rs" => true,
+                    // Raw copies and fills here operate on byte and code-unit
+                    // arrays. Keep the exception specific to those writers.
+                    "gc_types/value/latin1_construction.rs" => matches!(
+                        (instruction, enclosing_function(&source.text, offset)),
+                        (
+                            "Instruction::ArrayCopy",
+                            "emit_byte_copy" | "copy_repeated_bytes_from" | "grow"
+                        ) | (
+                            "Instruction::ArrayFill",
+                            "fill_bytes" | "copy_repeated_bytes_from"
+                        )
                     ),
-                    "raw {instruction} in {}",
-                    source.path
-                );
+                    "gc_types/value/string_accumulator.rs" => {
+                        instruction == "Instruction::ArrayFill"
+                            && enclosing_function(&source.text, offset) == "append_repeated_string"
+                    }
+                    _ => false,
+                };
+                assert!(allowed, "raw {instruction} in {}", source.path);
             }
         }
     }
@@ -543,6 +556,45 @@ fn entry_records_are_constructed_only_by_insertion_or_first_use_of_a_builtin_row
             );
         }
         if source.text.contains("Instruction::StructNew") {
+            // These single-type constructors work directly on the Wasm
+            // operand stack. They cannot create a dictionary entry.
+            let operand = match source.path.as_str() {
+                "gc_types/packed_primitives.rs" => {
+                    "layouts.struct_type::<PackedPrimitive>().type_index().raw()"
+                }
+                "gc_types/value.rs" => "schema.struct_type::<Utf16String>().type_index().raw()",
+                "gc_types/value/latin1_construction.rs" => {
+                    "schema.struct_type::<Latin1String>().type_index().raw()"
+                }
+                "gc_types/value/packed_eq_value.rs" => {
+                    "schema.struct_type::<BoxedNumber>().type_index().raw()"
+                }
+                "intrinsics/deferred_methods/materialization.rs" => {
+                    let text = source.text.split_whitespace().collect::<String>();
+                    assert!(text.contains("Concrete(exec_code_type_index)=s.reference_type::<ExecutableCode>(GcNullability::NonNullable).heap_type"));
+                    "exec_code_type_index"
+                }
+                _ => "",
+            };
+            if !operand.is_empty() {
+                let text = source
+                    .text
+                    .split_whitespace()
+                    .collect::<String>()
+                    .replace(",)", ")");
+                assert_eq!(
+                    text.matches("Instruction::StructNew").count(),
+                    1,
+                    "{}",
+                    source.path
+                );
+                assert!(
+                    text.contains(&format!("Instruction::StructNew({operand})")),
+                    "{}",
+                    source.path
+                );
+                continue;
+            }
             assert!(
                 matches!(
                     source.path.as_str(),

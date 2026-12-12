@@ -2560,11 +2560,7 @@ impl ValueLocals {
             function.instruction(&Instruction::End);
             function.rarely_reached();
             schema
-                .call_helper(
-                    crate::runtime_helpers::PackedEqUnpackArguments::new(&packed),
-                    base,
-                    function,
-                )
+                .call_unpack_helper(&packed, base, function)
                 .store(self, function);
             function.instruction(&Instruction::End);
         } else {
@@ -2680,7 +2676,8 @@ impl CompletionLocals {
         helper_base: Option<crate::runtime_helpers::RuntimeHelperFunctionBase>,
         function: &mut Function,
     ) {
-        self.value.store_eq_call(result, schema, helper_base, function);
+        self.value
+            .store_eq_call(result, schema, helper_base, function);
         self.set_kind(crate::emit::CompletionKind::Normal, function);
         self.target.set_constant(0, function);
     }
@@ -3057,9 +3054,7 @@ impl RuntimeSchema {
     }
 
     pub(crate) fn packed_null(&self, function: &mut Function) -> GcStackReference<PackedPrimitive> {
-        function.instruction(&Instruction::GlobalGet(
-            self.packed_primitives.null_index(),
-        ));
+        function.instruction(&Instruction::GlobalGet(self.packed_primitives.null_index()));
         GcStackReference::new()
     }
 
@@ -3074,9 +3069,7 @@ impl RuntimeSchema {
     }
 
     pub(crate) fn packed_true(&self, function: &mut Function) -> GcStackReference<PackedPrimitive> {
-        function.instruction(&Instruction::GlobalGet(
-            self.packed_primitives.true_index(),
-        ));
+        function.instruction(&Instruction::GlobalGet(self.packed_primitives.true_index()));
         GcStackReference::new()
     }
 
@@ -3198,7 +3191,9 @@ impl RuntimeSchema {
         let name = if units.iter().all(|&u| u <= 0xFF) {
             let bytes = self.reserve_gc_local(function).initialize(
                 self.array_type::<ByteArray>().fixed(
-                    units.into_iter().map(|unit| GcOperand::i32(i32::from(unit))),
+                    units
+                        .into_iter()
+                        .map(|unit| GcOperand::i32(i32::from(unit))),
                     function,
                 ),
                 function,
@@ -3220,7 +3215,9 @@ impl RuntimeSchema {
         } else {
             let code_units = self.reserve_gc_local(function).initialize(
                 self.array_type::<CodeUnitArray>().fixed(
-                    units.into_iter().map(|unit| GcOperand::i32(i32::from(unit))),
+                    units
+                        .into_iter()
+                        .map(|unit| GcOperand::i32(i32::from(unit))),
                     function,
                 ),
                 function,
@@ -5502,7 +5499,9 @@ impl StringConstruction {
             .store(src_len, function);
 
         function.instruction(&Instruction::Block(BlockType::Empty));
-        function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(latin1_ty))));
+        function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
+            latin1_ty,
+        ))));
         let _ = source.load(schema, function);
         function.likely(&Instruction::BrOnCast {
             relative_depth: 0,
@@ -5526,7 +5525,14 @@ impl StringConstruction {
             .read(&u, schema, function)
             .store(src_offset, function);
         u.clear(function);
-        self.copy_units_range_from(destination_index, &units, src_offset, src_len, schema, function);
+        self.copy_units_range_from(
+            destination_index,
+            &units,
+            src_offset,
+            src_len,
+            schema,
+            function,
+        );
         units.clear(function);
         function.instruction(&Instruction::Br(1));
         function.instruction(&Instruction::End);
@@ -5740,24 +5746,45 @@ impl GcStructType<ArrayObject> {
         schema: &RuntimeSchema,
         function: &mut Function,
     ) -> GcStackReference<ArrayObject> {
+        self.with_packed_index_storage(header, length, length_writable, None, schema, function)
+    }
+
+    /// The initial store contains either every index up to length or none.
+    /// Install both backing references during construction to avoid replacing
+    /// the shared empty arrays and running two reference write barriers.
+    pub(crate) fn with_packed_index_storage(
+        self,
+        header: &GcLocal<OrdinaryObject>,
+        length: I64Local,
+        length_writable: bool,
+        packed: Option<(GcLocal<NumberBitsI64Array>, GcLocal<NumberPresenceU64Array>)>,
+        schema: &RuntimeSchema,
+        function: &mut Function,
+    ) -> GcStackReference<ArrayObject> {
         let buckets = schema
             .reserve_gc_local(function)
             .initialize(schema.empty_arrays.array_buckets.load(function), function);
         let dense = schema
             .reserve_gc_local(function)
             .initialize(schema.empty_array_elements(function), function);
-        let numbers = schema
-            .reserve_gc_local(function)
-            .initialize(schema.empty_number_bits(function), function);
-        let presence = schema
-            .reserve_gc_local(function)
-            .initialize(schema.empty_number_presence(function), function);
+        let (numbers, presence, count) = match packed {
+            Some((numbers, presence)) => (numbers, presence, GcOperand::i64_local(length)),
+            None => {
+                let numbers = schema
+                    .reserve_gc_local(function)
+                    .initialize(schema.empty_number_bits(function), function);
+                let presence = schema
+                    .reserve_gc_local(function)
+                    .initialize(schema.empty_number_presence(function), function);
+                (numbers, presence, GcOperand::i64(0))
+            }
+        };
         let result = self.construct(
             (
                 GcOperand::reference(header, schema),
                 GcOperand::boolean(length_writable),
                 GcOperand::i64_local(length),
-                GcOperand::i64(0),
+                count,
                 GcOperand::reference(&buckets, schema),
                 GcOperand::reference(&dense, schema),
                 GcOperand::constant(ArrayIndexedStorageMode::PackedNumbers),

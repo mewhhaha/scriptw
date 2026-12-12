@@ -53,7 +53,249 @@ impl CalleeOperand<'_> {
     }
 }
 
-impl FunctionBuilder<'_> {
+fn fixed_local_arguments(arguments: &[TypedExpr]) -> bool {
+    LocalArgumentsArity::for_actuals(arguments.len()).is_some()
+        && !arguments.iter().any(|arg| {
+            matches!(
+                arg.expr,
+                ExprIr::SpreadArgument(_) | ExprIr::CapturedArgumentList(_)
+            )
+        })
+}
+
+/// A source call can feed the next packed operand without reconstructing
+/// the tag, scalar and reference lanes in between.
+pub(super) enum FixedCallOutput<'a> {
+    Value(&'a ValueLocals, &'a CallContinuation),
+    Packed(&'a EqRefLocal),
+}
+
+enum FixedReceiver<'a> {
+    Implicit,
+    Value(&'a ValueLocals),
+    Packed(&'a EqRefLocal),
+}
+
+/// A single lowered Reference owns both the lookup base and the receiver.
+/// A repeated source identifier is insufficient since the getter can rebind it.
+struct PackedMethod<'ir> {
+    binding: &'ir str,
+    base: &'ir TypedExpr,
+    property: &'ir str,
+    target: &'ir TypedExpr,
+    arguments: &'ir [TypedExpr],
+}
+
+fn accepts_actuals(entry: &PlannedLocalArgumentsEntry, count: usize) -> bool {
+    if let Some(formals) = entry.counted_narrow_formals() {
+        count <= formals
+    } else {
+        entry.arity() != LocalArgumentsArity::Wide || count <= entry.slot_count()
+    }
+}
+
+type PlannedSourceCall<'a> = (&'a WasmFunctionMeta, &'a PlannedLocalArgumentsEntry);
+
+impl<'a> FunctionBuilder<'a> {
+    /// Leave specialized leaf calls and builtin guards with the ordinary
+    /// planner. A predicted source target still needs its live code guard.
+    fn packed_binding_call(
+        &self,
+        callee: &TypedExpr,
+        arguments: &[TypedExpr],
+    ) -> Option<(BindingStorage, Option<PlannedSourceCall<'a>>)> {
+        let ExprIr::Identifier(name) = &callee.expr else {
+            return None;
+        };
+        if name == LEXICAL_THIS_NAME || !fixed_local_arguments(arguments) {
+            return None;
+        }
+        let storage = self
+            .lookup_binding(name)
+            .filter(|s| self.binding_storage_prefers_packed(*s))?;
+        let targets = callee.function_targets.known_targets();
+        if targets.is_empty() {
+            return Some((storage, None));
+        }
+        if targets.len() != 1 {
+            return None;
+        }
+        let meta = self.functions.get(targets.first()?)?;
+        let entry = meta.entry.local_arguments()?;
+        (entry.is_source()
+            && meta.constant_leaf.is_none()
+            && meta.numeric_leaf.is_none()
+            && accepts_actuals(entry, arguments.len()))
+        .then_some((storage, Some((meta, entry))))
+    }
+
+    fn packed_method<'ir>(&self, expression: &'ir TypedExpr) -> Option<PackedMethod<'ir>> {
+        let ExprIr::MaterializeBinding { name, value, body } = &expression.expr else {
+            return None;
+        };
+        let ExprIr::CallIndirect {
+            callee,
+            this_arg: Some(this),
+            args,
+            direct_eval: None,
+            static_regexp_compilation: None,
+        } = &body.expr
+        else {
+            return None;
+        };
+        let (target, property) = self.packed_static_read(callee)?;
+        if !matches!((&target.expr, &this.expr),
+            (ExprIr::Identifier(a), ExprIr::Identifier(b)) if a == name && b == name)
+            || !fixed_local_arguments(args)
+            || !callee.function_targets.known_targets().is_empty()
+            || self.has_specialized_method_call(property, args)
+        {
+            return None;
+        }
+        Some(PackedMethod {
+            binding: name,
+            base: value,
+            property,
+            target,
+            arguments: args,
+        })
+    }
+
+    fn emit_packed_method(
+        &mut self,
+        method: PackedMethod<'_>,
+        output: FixedCallOutput<'_>,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let schema = self.runtime_schema();
+        let receiver = schema.reserve_eqref_local(function);
+        // A loop's general pack inlines the entire Number conversion. Keep
+        // the reference check inline for local receivers and share its miss.
+        if self.inline_packed_conversion()
+            && matches!(method.base.expr, ExprIr::Identifier(_))
+            && !self.has_packed_operand(method.base)
+        {
+            let value = schema.reserve_value_local(function);
+            self.compile_expr_to_value(method.base, &value, function)?;
+            self.emit_propagate_current_throw_if_needed(function);
+            self.emit_pack_ref_value_to_eqref(&value, &receiver, function);
+            value.clear(function);
+        } else {
+            self.emit_compile_expr_to_packed_eq(method.base, &receiver, function)?;
+        }
+        let callee = schema.reserve_eqref_local(function);
+        // Keep the lowered binding in scope for the operands. The getter and
+        // later argument effects cannot change either rooted snapshot.
+        self.push_scope();
+        let storage = self.allocate_packed_compiler_temporary_binding(&receiver, function);
+        let BindingStorage::Local(id) = storage else {
+            unreachable!()
+        };
+        self.binding_scopes
+            .last_mut()
+            .expect("operand scope")
+            .insert(method.binding.to_owned(), storage);
+        self.compile_packed_static_read(method.target, method.property, &callee, function)?;
+        let result = self.emit_fixed_local_call(
+            CalleeOperand::Packed(&callee),
+            FixedReceiver::Packed(&receiver),
+            method.arguments,
+            None,
+            output,
+            function,
+        );
+        self.pop_scope();
+        self.release_local_binding(id, function);
+        callee.release(function);
+        receiver.release(function);
+        result
+    }
+
+    pub(crate) fn try_emit_method_to_value(
+        &mut self,
+        expression: &TypedExpr,
+        output: &ValueLocals,
+        function: &mut Function,
+    ) -> Result<bool, EmitError> {
+        let Some(method) = self.packed_method(expression) else {
+            return Ok(false);
+        };
+        self.emit_packed_method(
+            method,
+            FixedCallOutput::Value(output, &CallContinuation::Continue),
+            function,
+        )?;
+        Ok(true)
+    }
+
+    fn packed_call_operands<'ir>(
+        &self,
+        expression: &'ir TypedExpr,
+    ) -> Option<(&'ir TypedExpr, &'ir [TypedExpr])> {
+        let ExprIr::CallIndirect {
+            callee,
+            args,
+            this_arg: None,
+            direct_eval: None,
+            static_regexp_compilation: None,
+        } = &expression.expr
+        else {
+            return None;
+        };
+        self.can_emit_throwing_js_call().then_some((callee, args))
+    }
+
+    pub(crate) fn has_packed_call_result(&self, expression: &TypedExpr) -> bool {
+        (self.can_emit_throwing_js_call() && self.packed_method(expression).is_some())
+            || self
+                .packed_call_operands(expression)
+                .is_some_and(|(callee, args)| self.packed_binding_call(callee, args).is_some())
+    }
+
+    pub(crate) fn try_compile_packed_call(
+        &mut self,
+        expression: &TypedExpr,
+        output: &EqRefLocal,
+        function: &mut Function,
+    ) -> Result<bool, EmitError> {
+        if self.can_emit_throwing_js_call() {
+            if let Some(method) = self.packed_method(expression) {
+                self.emit_packed_method(method, FixedCallOutput::Packed(output), function)?;
+                return Ok(true);
+            }
+        }
+        let Some((callee, args)) = self.packed_call_operands(expression) else {
+            return Ok(false);
+        };
+        self.try_emit_packed_binding_call(callee, args, FixedCallOutput::Packed(output), function)
+    }
+
+    pub(super) fn try_emit_packed_binding_call(
+        &mut self,
+        expression: &TypedExpr,
+        arguments: &[TypedExpr],
+        output: FixedCallOutput<'_>,
+        function: &mut Function,
+    ) -> Result<bool, EmitError> {
+        let Some((storage, known)) = self.packed_binding_call(expression, arguments) else {
+            return Ok(false);
+        };
+        // Snapshot before argument effects can replace the binding or run GC.
+        let callee = self.runtime_schema().reserve_eqref_local(function);
+        self.read_binding_to_packed_eq(storage, &callee, function)?;
+        self.emit_propagate_current_throw_if_needed(function);
+        self.emit_fixed_local_call(
+            CalleeOperand::Packed(&callee),
+            FixedReceiver::Implicit,
+            arguments,
+            known,
+            output,
+            function,
+        )?;
+        callee.release(function);
+        Ok(true)
+    }
+
     pub(super) fn try_emit_local_argument_call(
         &mut self,
         callee: &ValueLocals,
@@ -70,28 +312,33 @@ impl FunctionBuilder<'_> {
         if known_target.is_some() && known_entry.is_none() {
             return Ok(false);
         }
-        if known_entry.is_some_and(|entry| {
-            if let Some(formals) = entry.counted_narrow_formals() {
-                arguments.len() > formals
-            } else {
-                entry.arity() == LocalArgumentsArity::Wide && arguments.len() > entry.slot_count()
-            }
-        }) {
+        if known_entry.is_some_and(|entry| !accepts_actuals(entry, arguments.len())) {
             // Its projected reads may observe surplus indexed arguments.
             return Ok(false);
         }
-        if arguments.iter().any(|argument| {
-            matches!(
-                argument.expr,
-                ExprIr::SpreadArgument(_) | ExprIr::CapturedArgumentList(_)
-            )
-        }) {
+        if !fixed_local_arguments(arguments) {
             return Ok(false);
         }
-        if LocalArgumentsArity::for_actuals(arguments.len()).is_none() {
-            return Ok(false);
-        }
+        self.emit_fixed_local_call(
+            CalleeOperand::Value(callee),
+            receiver.map_or(FixedReceiver::Implicit, FixedReceiver::Value),
+            arguments,
+            known_target.zip(known_entry),
+            FixedCallOutput::Value(output, continuation),
+            function,
+        )?;
+        Ok(true)
+    }
 
+    fn emit_fixed_local_call(
+        &mut self,
+        callee: CalleeOperand<'_>,
+        receiver: FixedReceiver<'_>,
+        arguments: &[TypedExpr],
+        known: Option<(&WasmFunctionMeta, &PlannedLocalArgumentsEntry)>,
+        output: FixedCallOutput<'_>,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
         let mut values = Vec::with_capacity(arguments.len());
         for argument in arguments {
@@ -103,19 +350,22 @@ impl FunctionBuilder<'_> {
         }
         let receiver_eq = schema.reserve_eqref_local(function);
         match receiver {
-            Some(value) => self.emit_pack_ref_value_to_eqref(value, &receiver_eq, function),
-            None => receiver_eq.set_undefined(schema, function),
+            FixedReceiver::Value(value) => {
+                self.emit_pack_ref_value_to_eqref(value, &receiver_eq, function)
+            }
+            FixedReceiver::Implicit => receiver_eq.set_undefined(schema, function),
+            FixedReceiver::Packed(value) => receiver_eq.copy_from(value, function),
         }
         let references: Vec<_> = values.iter().collect();
+        let continuation = match output {
+            FixedCallOutput::Value(_, continuation) => continuation,
+            FixedCallOutput::Packed(_) => &CallContinuation::Continue,
+        };
         let packed_throwing =
             matches!(continuation, CallContinuation::Continue) && self.can_emit_throwing_js_call();
-        if packed_throwing {
-            let out_eq = schema.reserve_eqref_local(function);
-            let destination = LocalCallDestination::PackedThrowing(&out_eq);
-            if let Some((meta, planned)) =
-                known_target.zip(known_entry.filter(|entry| entry.is_source()))
-            {
-                self.emit_planned_local_argument_call(
+        let mut dispatch = |destination: LocalCallDestination<'_>, function: &mut Function| {
+            if let Some((meta, planned)) = known.filter(|(_, entry)| entry.is_source()) {
+                return self.emit_planned_local_argument_call(
                     callee,
                     &receiver_eq,
                     &references,
@@ -124,82 +374,63 @@ impl FunctionBuilder<'_> {
                     continuation,
                     destination,
                     function,
-                )?;
-            } else if known_target.is_some()
-                || !self.compact_source_operations()
-                || !self.try_emit_shared_local_call(
-                    CalleeOperand::Value(callee),
-                    &receiver_eq,
-                    &references,
-                    LocalCallThrowMode::PropagateIfAllowed,
-                    continuation,
-                    destination,
-                    function,
-                )?
-            {
-                self.emit_unplanned_local_call(
-                    CalleeOperand::Value(callee),
-                    &receiver_eq,
-                    &references,
-                    continuation,
-                    destination,
-                    function,
-                )?;
+                );
             }
-            self.emit_unpack_eqref_fast_into_value(&out_eq, output, function);
-            out_eq.release(function);
-        } else {
-            let result = schema.reserve_completion(function);
-            let destination = LocalCallDestination::Completion(&result);
-            if let Some((meta, planned)) =
-                known_target.zip(known_entry.filter(|entry| entry.is_source()))
-            {
-                self.emit_planned_local_argument_call(
+            if known.is_none()
+                && (self.compact_source_operations()
+                    || (self.is_source_body
+                        && self.functions.share_non_loop_dispatch
+                        && !self.in_static_property_loop()))
+                && self.try_emit_shared_local_call(
                     callee,
                     &receiver_eq,
                     &references,
-                    meta,
-                    planned,
-                    continuation,
-                    destination,
-                    function,
-                )?;
-            } else if known_target.is_some()
-                || !self.compact_source_operations()
-                || !self.try_emit_shared_local_call(
-                    CalleeOperand::Value(callee),
-                    &receiver_eq,
-                    &references,
                     LocalCallThrowMode::PropagateIfAllowed,
                     continuation,
                     destination,
                     function,
                 )?
             {
-                self.emit_unplanned_local_call(
-                    CalleeOperand::Value(callee),
-                    &receiver_eq,
-                    &references,
-                    continuation,
-                    destination,
-                    function,
-                )?;
+                return Ok(());
             }
-
-            if matches!(continuation, CallContinuation::Continue) {
-                self.emit_propagate_pending_throw(&result, &[], function);
-                output.copy_from(result.value(), function);
-            } else {
-                // Both the typed entry and the argv fallback tail-call.
-                function.instruction(&Instruction::Unreachable);
+            self.emit_unplanned_local_call(
+                callee,
+                &receiver_eq,
+                &references,
+                continuation,
+                destination,
+                function,
+            )
+        };
+        match output {
+            FixedCallOutput::Packed(out_eq) => {
+                debug_assert!(packed_throwing);
+                dispatch(LocalCallDestination::PackedThrowing(out_eq), function)?;
             }
-            result.clear(function);
+            FixedCallOutput::Value(output, _) if packed_throwing => {
+                let out_eq = schema.reserve_eqref_local(function);
+                dispatch(LocalCallDestination::PackedThrowing(&out_eq), function)?;
+                self.emit_unpack_eqref_fast_into_value(&out_eq, output, function);
+                out_eq.release(function);
+            }
+            FixedCallOutput::Value(output, _) => {
+                let result = schema.reserve_completion(function);
+                dispatch(LocalCallDestination::Completion(&result), function)?;
+                if matches!(continuation, CallContinuation::Continue) {
+                    self.emit_propagate_pending_throw(&result, &[], function);
+                    output.copy_from(result.value(), function);
+                } else {
+                    // Both the typed entry and the argv fallback tail-call.
+                    function.instruction(&Instruction::Unreachable);
+                }
+                result.clear(function);
+            }
         }
         receiver_eq.release(function);
         for value in values.into_iter().rev() {
             value.release(function);
         }
-        Ok(true)
+        Ok(())
     }
 
     /// Extended body entries are ordinary source functions whose arguments
@@ -450,7 +681,7 @@ impl FunctionBuilder<'_> {
     #[allow(clippy::too_many_arguments)]
     fn emit_planned_local_argument_call(
         &mut self,
-        callee: &ValueLocals,
+        callee: CalleeOperand<'_>,
         receiver: &EqRefLocal,
         arguments: &[&EqRefLocal],
         meta: &WasmFunctionMeta,
@@ -463,7 +694,14 @@ impl FunctionBuilder<'_> {
         let done = self.open_frame(ControlFrameKind::Block, function);
         let fallback = self.open_frame(ControlFrameKind::Block, function);
         self.rarely_taken(fallback, function);
-        let callable = self.emit_local_argument_callable_or_branch(callee, fallback, function);
+        let callable = schema.reserve_non_null_gc_local(function).initialize(
+            callee.sealed_reference_or_branch::<FunctionObject>(
+                schema,
+                self.local_branch_label(fallback),
+                function,
+            ),
+            function,
+        );
         let code = schema.reserve_gc_local(function).initialize(
             schema
                 .field(FunctionObjectSchema::CODE)
@@ -544,7 +782,7 @@ impl FunctionBuilder<'_> {
         // and operands. Fixed-arity continuing calls can reuse shared dispatch.
         function.rarely_reached();
         if !self.try_emit_shared_local_call(
-            CalleeOperand::Value(callee),
+            callee,
             receiver,
             arguments,
             LocalCallThrowMode::PropagateIfAllowed,
@@ -553,7 +791,7 @@ impl FunctionBuilder<'_> {
             function,
         )? {
             self.emit_local_argument_call_fallback(
-                CalleeOperand::Value(callee),
+                callee,
                 receiver,
                 arguments,
                 continuation,

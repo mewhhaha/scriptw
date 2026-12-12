@@ -122,7 +122,6 @@ impl FunctionBuilder<'_> {
             &mut function,
         );
         optional_entry.clear(&mut function);
-        code.clear(&mut function);
         context.clear(&mut function);
 
         let arguments: [EqRefLocal; 12] =
@@ -183,7 +182,8 @@ impl FunctionBuilder<'_> {
             BlockType::Empty,
             std::borrow::Cow::Borrowed(&[wasm_encoder::Catch::AllRef { label: 0 }]),
         ));
-        inputs.call_published_catching(
+        inputs.call_published_with_code_catching(
+            &code,
             &entry,
             schema,
             Some(helper_base),
@@ -209,6 +209,7 @@ impl FunctionBuilder<'_> {
             argument.release(&mut function);
         }
         entry.clear(&mut function);
+        code.clear(&mut function);
         realm.clear(&mut function);
         parameters.release(&mut function);
         function.instruction(&Instruction::End);

@@ -438,7 +438,17 @@ fn emit_script_module_with_factory(
         profile,
         crate::profile::collect::ProfileMemory::after(program_memories),
         property_access,
-    );
+        compile_program
+            && matches!(
+                kind.source_compilation_profile(),
+                crate::RuntimeSourceCompilationProfile::NativeHost
+            ),
+    )
+    .with_record_layouts(if compile_program {
+        &source.program
+    } else {
+        &[]
+    });
     let is_unobservable = audit.is_unobservable();
     let entry_exports = ProgramExports::new(kind, &layout, factory, &function_metas)?;
     let entry_exports = entry_exports.with_embedding_exports(!is_unobservable);
@@ -539,6 +549,7 @@ fn emit_script_module_with_factory(
         // Keep their literal loads and their single-call bootstrap uniformly lazy.
         if matches!(kind, ModuleKind::Program(_)) && factory.is_none() {
             base.for_program_literals(string_pool)
+                .with_local_value_conversions()
         } else {
             base
         }
@@ -1959,6 +1970,9 @@ fn emit_script_module_with_factory(
             Latin1Find, compile_latin1_find_helper;
             StringSplitJoin, compile_string_split_join_helper
         );
+        if uses_json_stringify {
+            register_runtime_helper!(JsonAppendPrimitive, compile_json_append_primitive_helper);
+        }
         register_runtime_helper_if!(
             uses_json_stringify,
             JsonPlainRun, compile_json_plain_run_helper;

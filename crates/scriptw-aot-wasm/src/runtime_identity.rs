@@ -245,7 +245,11 @@ pub const RUNTIME_IMPORT_NAMESPACE: &str = "scriptw_runtime";
 // retention-safe string slicing, dual-width Latin-1-first StringAccumulator, SIMD Latin-1 leaf
 // kernels (EnsureStringCodeUnits, Latin1Widen, Latin1Equal, Latin1Find, StringRawHash,
 // JsonPlainRunLatin1, JsonParsePlainRunLatin1), and offset-aware CodeUnitEqual.
-pub(crate) const LAYOUT_VERSION: u32 = 133;
+// ABI 134 appends the counted Wide EmbedAsyncContext body to R's native local
+// arguments suffix. Its ordinary entry forwards the original argument vector.
+// ABI 135 shares JSON string quoting through a runtime helper. This shifts
+// the native local argument adapters that follow the helper table.
+pub(crate) const LAYOUT_VERSION: u32 = 135;
 
 /// Required Wasm proposal features for R and P parsing and validation.
 pub(crate) fn required_wasm_features() -> wasmparser::WasmFeatures {

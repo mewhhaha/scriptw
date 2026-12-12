@@ -5,7 +5,10 @@ use super::*;
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
+mod joined;
 mod methods;
+mod prefix_sum;
+pub(crate) use prefix_sum::PrefixSum;
 mod scalar;
 mod sequence;
 mod text;
@@ -40,25 +43,11 @@ impl<'a> ClosedNumbers<'a> {
         globals: &'a GlobalBindingPlan,
         functions: &'a [FunctionIr],
     ) -> Option<(Self, &'a StatementIr)> {
-        if !matches!(
-            function.protocol,
-            FunctionProtocolIr::OrdinaryCallAndConstruct
-                | FunctionProtocolIr::OrdinaryCallOnly
-                | FunctionProtocolIr::Arrow
-        ) || !function.params.is_empty()
-            || function.eval_environment.is_some()
-            || !function.owned_env_bindings.is_empty()
-            || !function.captured_bindings.is_empty()
-            || function.body.lexical_environment.is_some()
-        {
+        if !function.params.is_empty() {
             return None;
         }
+        let mut facts = Self::for_function(function, globals, functions)?;
         let (last, prefix) = function.body.statements.split_last()?;
-        let mut facts = Self {
-            globals,
-            functions,
-            values: BTreeMap::new(),
-        };
         for statement in prefix {
             match statement {
                 StatementIr::Empty
@@ -66,30 +55,7 @@ impl<'a> ClosedNumbers<'a> {
                     expr: ExprIr::String(_),
                     ..
                 }) => {}
-                StatementIr::Var(vars) => {
-                    for var in vars {
-                        let init = var.init.as_ref()?;
-                        let value = if let ExprIr::ArrayLiteral(elements) = &init.expr {
-                            let mut units = 0i64;
-                            for element in elements {
-                                let ExprIr::String(text) = &element.expr else {
-                                    return None;
-                                };
-                                units = units.checked_add(
-                                    i64::try_from(scriptw_ir::decode_js_string_utf16(text).len())
-                                        .ok()?,
-                                )?;
-                            }
-                            KnownLocal::Strings {
-                                count: i64::try_from(elements.len()).ok()?,
-                                units,
-                            }
-                        } else {
-                            facts.initializer(init)?
-                        };
-                        facts.values.insert(&var.name, value);
-                    }
-                }
+                StatementIr::Var(_) => facts.declare(statement)?,
                 StatementIr::For { .. } => facts.fold_loop(statement)?,
                 StatementIr::Expression(expr) => {
                     let name = methods::sort(expr, functions, false)?;
@@ -102,6 +68,63 @@ impl<'a> ClosedNumbers<'a> {
             }
         }
         Some((facts, last))
+    }
+
+    fn for_function(
+        function: &'a FunctionIr,
+        globals: &'a GlobalBindingPlan,
+        functions: &'a [FunctionIr],
+    ) -> Option<Self> {
+        if !matches!(
+            function.protocol,
+            FunctionProtocolIr::OrdinaryCallAndConstruct
+                | FunctionProtocolIr::OrdinaryCallOnly
+                | FunctionProtocolIr::Arrow
+        ) || function.eval_environment.is_some()
+            // A sloppy formal can have a slot for its mapped arguments
+            // object. The prefix proof excludes arguments reads, aliases
+            // and parameter writes. Other captured cells remain ineligible.
+            || function.owned_env_bindings.iter().any(|slot| {
+                !matches!(function.params.as_slice(), [param] if param.name == slot.name)
+            })
+            || !function.captured_bindings.is_empty()
+            || function.body.lexical_environment.is_some()
+        {
+            return None;
+        }
+        Some(Self {
+            globals,
+            functions,
+            values: BTreeMap::new(),
+        })
+    }
+
+    fn declare(&mut self, statement: &'a StatementIr) -> Option<()> {
+        let StatementIr::Var(vars) = statement else {
+            return None;
+        };
+        for var in vars {
+            let init = var.init.as_ref()?;
+            let value = if let ExprIr::ArrayLiteral(elements) = &init.expr {
+                let mut units = 0i64;
+                for element in elements {
+                    let ExprIr::String(text) = &element.expr else {
+                        return None;
+                    };
+                    units = units.checked_add(
+                        i64::try_from(scriptw_ir::decode_js_string_utf16(text).len()).ok()?,
+                    )?;
+                }
+                KnownLocal::Strings {
+                    count: i64::try_from(elements.len()).ok()?,
+                    units,
+                }
+            } else {
+                self.initializer(init)?
+            };
+            self.values.insert(&var.name, value);
+        }
+        Some(())
     }
 
     fn is_initial_imul(&self, receiver: &TypedExpr, key: &str) -> bool {
@@ -385,6 +408,25 @@ fn assignment(expr: &TypedExpr) -> Option<(&str, &TypedExpr, bool)> {
     Some((target, term, sum))
 }
 
+#[derive(Clone, Copy)]
+enum Bound<'a> {
+    Global(&'a str),
+    Parameter(&'a str),
+}
+
+impl Bound<'_> {
+    fn matches(self, expr: &TypedExpr) -> bool {
+        match (self, &expr.expr) {
+            (
+                Self::Global(id),
+                ExprIr::GlobalPropertyRead { name } | ExprIr::GlobalIdentifierRead { name },
+            )
+            | (Self::Parameter(id), ExprIr::Identifier(name)) => name == id,
+            _ => false,
+        }
+    }
+}
+
 /// A nonempty range with a known final counter. Bounds are literals or
 /// the length of an already sealed sequence, never the growing receiver.
 struct Range<'a> {
@@ -396,6 +438,14 @@ struct Range<'a> {
 
 impl<'a> Range<'a> {
     fn new(statement: &'a StatementIr, facts: &ClosedNumbers<'_>) -> Option<Self> {
+        Self::parse(statement, facts, None)
+    }
+
+    fn parse(
+        statement: &'a StatementIr,
+        facts: &ClosedNumbers<'_>,
+        dynamic: Option<(Bound<'_>, u32)>,
+    ) -> Option<Self> {
         let StatementIr::For {
             init: Some(ForInitIr::Var(vars)),
             test: Some(test),
@@ -410,9 +460,17 @@ impl<'a> Range<'a> {
             return None;
         };
         let index = counter.name.as_str();
-        let first = chunked::bounded_counter_literal(
-            (facts.number(counter.init.as_ref()?)? as f64).to_bits(),
-        )?;
+        let initial = counter.init.as_ref()?;
+        if let Some((Bound::Parameter(id), _)) = dynamic {
+            if index == id || facts.values.contains_key(id) {
+                return None;
+            }
+        }
+        let first = match dynamic {
+            Some((bound, max)) if bound.matches(initial) => max,
+            Some(_) => sequence::literal_index(initial)?,
+            None => chunked::bounded_counter_literal((facts.number(initial)? as f64).to_bits())?,
+        };
         let (op, lhs, rhs) = match &test.expr {
             ExprIr::CompareNumber { op, lhs, rhs } | ExprIr::CompareValue { op, lhs, rhs } => {
                 (op, lhs, rhs)
@@ -437,28 +495,34 @@ impl<'a> Range<'a> {
             StatementIr::Block(_) => return None,
             other => other,
         };
-        let limit = match &rhs.expr {
-            ExprIr::Number(bits) => chunked::bounded_counter_literal(*bits)?,
-            _ => {
-                // A nested loop can rebind the array through its own
-                // counter declaration. Only literal outer bounds are stable.
-                if matches!(body, StatementIr::For { .. }) {
-                    return None;
+        let limit = match dynamic {
+            Some((bound, max)) if bound.matches(rhs) => max,
+            Some((bound, _)) if bound.matches(initial) => sequence::literal_index(rhs)?,
+            Some(_) => return None,
+            None => match &rhs.expr {
+                ExprIr::Number(bits) => chunked::bounded_counter_literal(*bits)?,
+                _ => {
+                    // A nested loop can rebind the array through its own
+                    // counter declaration. Only literal outer bounds are stable.
+                    if matches!(body, StatementIr::For { .. }) {
+                        return None;
+                    }
+                    let read = PropertyReadView::of(rhs)?;
+                    let ExprIr::Identifier(receiver) = &read.target.expr else {
+                        return None;
+                    };
+                    if receiver == index
+                        || !matches!(
+                            read.key,
+                            dense_array::ReadKey::Length
+                                | dense_array::ReadKey::StaticString("length")
+                        )
+                    {
+                        return None;
+                    }
+                    facts.sequence(receiver)?.count
                 }
-                let read = PropertyReadView::of(rhs)?;
-                let ExprIr::Identifier(receiver) = &read.target.expr else {
-                    return None;
-                };
-                if receiver == index
-                    || !matches!(
-                        read.key,
-                        dense_array::ReadKey::Length | dense_array::ReadKey::StaticString("length")
-                    )
-                {
-                    return None;
-                }
-                facts.sequence(receiver)?.count
-            }
+            },
         };
         let end = match (op, step) {
             (RelationalBinaryOp::LessThan, NumericUpdateOp::Increment) if first < limit => limit,
@@ -468,6 +532,11 @@ impl<'a> Range<'a> {
             (RelationalBinaryOp::GreaterThan, NumericUpdateOp::Decrement) if first > limit => limit,
             _ => return None,
         };
+        if let Some((bound, _)) = dynamic {
+            if bound.matches(initial) != (first > end) || bound.matches(rhs) != (first < end) {
+                return None;
+            }
+        }
         Some(Self {
             index,
             first,

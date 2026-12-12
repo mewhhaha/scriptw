@@ -16,18 +16,24 @@ struct FreshArrayLiteral {
 }
 
 impl FreshArrayLiteral {
-    fn new(
+    fn empty(
+        header: &GcLocal<OrdinaryObject>,
         length: u32,
         builder: &mut FunctionBuilder<'_>,
         f: &mut Function,
-    ) -> Result<Self, EmitError> {
+    ) -> Self {
         let schema = builder.runtime_schema();
         let length_local = schema.reserve_i64_local(f);
         length_local.set_constant(i64::from(length), f);
-        let array = builder.emit_array_literal_object(length_local, f)?;
+        let array = schema.reserve_gc_local(f).initialize(
+            schema
+                .struct_type::<ArrayObject>()
+                .with_empty_index_storage(header, length_local, true, schema, f),
+            f,
+        );
         schema.release_i64_local(length_local, f);
         let index = schema.reserve_i64_local(f);
-        Ok(Self { array, index })
+        Self { array, index }
     }
 
     /// The sole caller derives ordinals from a length-checked fixed literal.
@@ -53,6 +59,22 @@ impl FreshArrayLiteral {
 }
 
 impl FunctionBuilder<'_> {
+    // Capture the source Realm before any element effects. The fixed length
+    // fits u32, and the private Array needs no exotic storage until we know
+    // whether its initial elements can be packed.
+    fn emit_fixed_array_literal_header(
+        &mut self,
+        f: &mut Function,
+    ) -> Result<GcLocal<OrdinaryObject>, EmitError> {
+        let prototype = self.emit_array_literal_prototype(f);
+        let header = self.runtime_schema().reserve_gc_local(f).initialize(
+            self.emit_alloc_plain_object_with_prototype(Some(&prototype), f)?,
+            f,
+        );
+        prototype.clear(f);
+        Ok(header)
+    }
+
     pub(crate) fn compile_array_literal_payload(
         &mut self,
         elements: &[TypedExpr],
@@ -73,7 +95,9 @@ impl FunctionBuilder<'_> {
         }
         let schema = self.runtime_schema();
         let value = schema.reserve_value_local(f);
-        let mut literal = FreshArrayLiteral::new(length, self, f)?;
+        let header = self.emit_fixed_array_literal_header(f)?;
+        let mut literal = FreshArrayLiteral::empty(&header, length, self, f);
+        header.clear(f);
         for (ordinal, element) in elements.iter().enumerate() {
             if matches!(element.expr, ExprIr::ArrayHole) {
                 continue;

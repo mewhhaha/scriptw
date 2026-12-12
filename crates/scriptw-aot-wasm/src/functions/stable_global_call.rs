@@ -83,7 +83,6 @@ impl FunctionBuilder<'_> {
         &mut self,
         expression: &TypedExpr,
         callee: &ValueLocals,
-        receiver: &ValueLocals,
         arguments: &[TypedExpr],
         output: &ValueLocals,
         f: &mut Function,
@@ -115,7 +114,7 @@ impl FunctionBuilder<'_> {
             .reserve_non_null_gc_local(f)
             .initialize(callee.cast_reference::<FunctionObject>(schema, f), f);
         let receiver_eq = schema.reserve_eqref_local(f);
-        self.emit_pack_ref_value_to_eqref(receiver, &receiver_eq, f);
+        receiver_eq.set_undefined(schema, f);
         let emitted = self.emit_stable_global_narrow_call(
             &callable,
             &entry,

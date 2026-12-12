@@ -154,11 +154,24 @@ fn every_raw_producer_constructs_the_fixed_identity_token() {
     ));
     let rows = normalized(HELPER_SOURCE);
     for hint in ["Default", "Number", "String"] {
-        assert!(facade.contains(&format!("ToPrimitiveHint::{hint}=>schema.call_helper(crate::runtime_helpers::ValueToPrimitive{hint}Arguments::new(input,self.current_environment(),self.current_program(),)")));
+        assert!(facade.contains(&format!("ToPrimitiveHint::{hint}=>schema.call_value_helper_catching(crate::runtime_helpers::ValueToPrimitive{hint}Arguments::new(input,self.current_environment(),self.current_program(),),result,base,function,)")));
         assert!(compilers.contains(&format!("ToPrimitiveHint::{hint}=>{{letparameters=self.helper_parameters::<crate::runtime_helpers::ValueToPrimitive{hint}Parameters>")));
-        assert!(rows.contains(&format!("ValueToPrimitive{hint}/ValueToPrimitive{hint}Arguments/ValueToPrimitive{hint}Parameters/\"value_to_primitive_{}\"{{input:Value,caller_environment:(RefEnvironmentNullable),caller_program:Program}}=>Completion;", hint.to_ascii_lowercase())));
+        assert!(rows.contains(&format!("ValueToPrimitive{hint}/ValueToPrimitive{hint}Arguments/ValueToPrimitive{hint}Parameters/\"value_to_primitive_{}\"{{input:Value,caller_environment:(RefEnvironmentNullable),caller_program:Program}}=>Value;", hint.to_ascii_lowercase())));
     }
-    assert_eq!(facade.matches(".store(result,function)").count(), 3);
+    // Primitive inputs bypass conversion. For objects the helper returns a
+    // Value on success and the catch boundary restores the full completion.
+    assert!(facade.contains("self.emit_is_primitive_tag_i32(input.tag(),function);self.open_frame(ControlFrameKind::If,function);result.set_normal(input,function);function.instruction(&Instruction::Else);matchhint{"));
+    assert_eq!(facade.matches(".call_value_helper_catching(").count(), 3);
+    let catching = normalized(bounded(
+        HELPER_SOURCE,
+        "pub(crate) fn call_value_helper_catching<",
+        "pub(crate) fn call_i32_bool_helper_catching<",
+    ));
+    assert!(catching.contains("tag:self.js_exception_tag_index()"));
+    assert!(catching.contains("self.call_helper(arguments,base,function).store(destination.value(),function);destination.set_kind(crate::emit::CompletionKind::Normal,function);destination.target().set_constant(0,function);"));
+    assert!(catching.contains(
+        "self.emit_take_caught_js_exception_into_completion(Some(base),destination,function);"
+    ));
     assert!(!facade.contains("_=>"));
     assert!(!facade.contains("emit_object_read_with_throw_routing"));
     assert!(!facade.contains("emit_object_read_kernel"));
@@ -169,7 +182,12 @@ fn every_raw_producer_constructs_the_fixed_identity_token() {
             .count(),
         3
     );
-    assert_eq!(compilers.matches("result.emit(&mutfunction)").count(), 3);
+    assert_eq!(
+        compilers
+            .matches("self.emit_completion_return_values(&result,&mutfunction)")
+            .count(),
+        3
+    );
     assert_eq!(
         compilers
             .matches("parameters.release(&mutfunction)")

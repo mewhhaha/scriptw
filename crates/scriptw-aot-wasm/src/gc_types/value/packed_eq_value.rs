@@ -56,12 +56,10 @@ pub(crate) fn emit_pack_number_bits_to_stack(
     function.instruction(&Instruction::I64Ne);
     function.instruction(&Instruction::I32And);
 
-    function.instruction(&Instruction::If(BlockType::Result(ValType::Ref(
-        RefType {
-            nullable: false,
-            heap_type: RefType::EQREF.heap_type,
-        },
-    ))));
+    function.instruction(&Instruction::If(BlockType::Result(ValType::Ref(RefType {
+        nullable: false,
+        heap_type: RefType::EQREF.heap_type,
+    }))));
     int_val.load(function);
     function.instruction(&Instruction::RefI31);
     function.instruction(&Instruction::Else);
@@ -161,11 +159,7 @@ pub(crate) fn pack_value_ref_fast_or_call(
     ))));
     value.reference().load(function);
     function.instruction(&Instruction::Else);
-    let _ = schema.call_helper(
-        crate::runtime_helpers::PackedEqPackArguments::new(value),
-        helper_base,
-        function,
-    );
+    let _ = schema.call_pack_helper(value, helper_base, function);
     function.instruction(&Instruction::End);
     destination.store(function);
 }
@@ -211,37 +205,38 @@ pub(crate) fn unpack_eqref_into_value(
     let done = function.label_depth();
 
     // Open target blocks outermost-to-innermost; close innermost-to-outermost.
-    // Ordered hottest-first for JS edge/micro workloads.
-    // Sealed Latin1String tests first and Utf16String tests after hot non-strings,
-    // both targeting the StringValue arm without triggering Wasmtime's open-type
-    // host subtype query.
-    let targets = [
+    // Both sealed string layouts target the same arm. Check host UTF-16
+    // strings and primitive singletons before the less common object types.
+    let mut targets = [
         string_ty,
         I31_NON_NULL,
         ordinary_ty,
+        prim_ty,
         array_ty,
         func_ty,
-        prim_ty,
         boxed_num_ty,
         bound_ty,
         args_ty,
         symbol_ty,
         bigint_ty,
     ];
-    let mut labels = Vec::with_capacity(targets.len());
-    for &ty in targets.iter().rev() {
+    targets.reverse();
+    let mut labels = targets.map(|ty| {
         function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(ty))));
-        labels.push((ty, function.label_depth()));
-    }
+        (ty, function.label_depth())
+    });
     labels.reverse();
 
     source.load(function);
     let string_label = labels[0].1;
     function.branch_on_cast_to_label(string_label, from, latin1_ty);
-    for &(ty, label) in &labels[1..] {
+    for &(ty, label) in &labels[1..4] {
         function.branch_on_cast_to_label(label, from, ty);
     }
     function.branch_on_cast_to_label(string_label, from, utf16_ty);
+    for &(ty, label) in &labels[4..] {
+        function.branch_on_cast_to_label(label, from, ty);
+    }
 
     // Fallback: any other JavaScriptObject subtype (Map, Set, Proxy, Date, etc.).
     destination.reference().store(function);
@@ -281,25 +276,7 @@ pub(crate) fn unpack_eqref_into_value(
     destination.scalar().set_constant(0, function);
     function.branch_to_label(done);
 
-    // 3: ArrayObject
-    function.instruction(&Instruction::End);
-    destination.reference().store(function);
-    destination
-        .tag()
-        .set_constant(WasmRuntimeValueTag::Array.tag(), function);
-    destination.scalar().set_constant(0, function);
-    function.branch_to_label(done);
-
-    // 4: FunctionObject
-    function.instruction(&Instruction::End);
-    destination.reference().store(function);
-    destination
-        .tag()
-        .set_constant(WasmRuntimeValueTag::Function.tag(), function);
-    destination.scalar().set_constant(0, function);
-    function.branch_to_label(done);
-
-    // 5: PackedPrimitive (undefined / null / false / true)
+    // 3: PackedPrimitive (undefined / null / false / true)
     function.instruction(&Instruction::End);
     let prim = schema
         .reserve_gc_local::<PackedPrimitive, NonNullable>(function)
@@ -316,6 +293,24 @@ pub(crate) fn unpack_eqref_into_value(
     destination.scalar().store(function);
     destination.reference().clear(function);
     prim.clear(function);
+    function.branch_to_label(done);
+
+    // 4: ArrayObject
+    function.instruction(&Instruction::End);
+    destination.reference().store(function);
+    destination
+        .tag()
+        .set_constant(WasmRuntimeValueTag::Array.tag(), function);
+    destination.scalar().set_constant(0, function);
+    function.branch_to_label(done);
+
+    // 5: FunctionObject
+    function.instruction(&Instruction::End);
+    destination.reference().store(function);
+    destination
+        .tag()
+        .set_constant(WasmRuntimeValueTag::Function.tag(), function);
+    destination.scalar().set_constant(0, function);
     function.branch_to_label(done);
 
     // 6: BoxedNumber
@@ -505,7 +500,7 @@ pub(crate) fn unpack_eqref_inline_fast_or_branch(
     function.instruction(&Instruction::Block(BlockType::Empty));
     let done = function.label_depth();
 
-    let targets = [
+    let mut targets = [
         string_ty,
         I31_NON_NULL,
         boxed_num_ty,
@@ -514,11 +509,11 @@ pub(crate) fn unpack_eqref_inline_fast_or_branch(
         func_ty,
         prim_ty,
     ];
-    let mut labels = Vec::with_capacity(targets.len());
-    for &ty in targets.iter().rev() {
+    targets.reverse();
+    let mut labels = targets.map(|ty| {
         function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(ty))));
-        labels.push((ty, function.label_depth()));
-    }
+        (ty, function.label_depth())
+    });
     labels.reverse();
 
     source.load(function);

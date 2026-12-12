@@ -1,0 +1,163 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
+  "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="900pt" height="313.2pt" viewBox="0 0 900 313.2" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <title>Standalone executable size and launch time for five edge apps</title>
+ <metadata>
+  <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+   <cc:Work>
+    <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
+    <dc:title>Standalone executable size and launch time for five edge apps</dc:title>
+    <dc:format>image/svg+xml</dc:format>
+    <dc:creator>
+     <cc:Agent>
+      <dc:title>Matplotlib v3.11.2, https://matplotlib.org/</dc:title>
+     </cc:Agent>
+    </dc:creator>
+   </cc:Work>
+  </rdf:RDF>
+ </metadata>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 313.2
+L 900 313.2
+L 900 0
+L 0 0
+z
+" style="fill: #ffffff"/>
+  </g>
+  <g id="axes_1">
+   <g id="patch_2">
+    <path d="M 208.8 120.011747
+L 465.009677 120.011747
+L 465.009677 139.707443
+L 208.8 139.707443
+z
+" clip-path="url(#p402373d539)" style="fill: #91adb8"/>
+   </g>
+   <g id="patch_3">
+    <path d="M 208.8 153.394283
+L 387.655163 153.394283
+L 387.655163 173.08998
+L 208.8 173.08998
+z
+" clip-path="url(#p402373d539)" style="fill: #459896"/>
+   </g>
+   <g id="patch_4">
+    <path d="M 208.8 186.77682
+L 357.812125 186.77682
+L 357.812125 206.472517
+L 208.8 206.472517
+z
+" clip-path="url(#p402373d539)" style="fill: #006b70"/>
+   </g>
+   <g id="patch_5">
+    <path d="M 208.8 220.159357
+L 265.266926 220.159357
+L 265.266926 239.855053
+L 208.8 239.855053
+z
+" clip-path="url(#p402373d539)" style="fill: #824f78"/>
+   </g>
+   <g id="text_1">
+    <text style="font-weight: 700; font-size: 12px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #172c3c" x="208.8" y="99.181044" transform="rotate(-0 208.8 99.181044)">Total size (MB)</text>
+   </g>
+   <g id="text_2">
+    <text style="font-size: 11px; font-family: 'DejaVu Sans'; text-anchor: end; fill: #172c3c" x="193.427419" y="132.717447" transform="rotate(-0 193.427419 132.717447)">Scriptw ABI 134</text>
+   </g>
+   <g id="text_3">
+    <text style="font-weight: 700; font-size: 10.7px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #172c3c" x="472.183548" y="132.639087" transform="rotate(-0 472.183548 132.639087)">7.752</text>
+   </g>
+   <g id="text_4">
+    <text style="font-size: 11px; font-family: 'DejaVu Sans'; text-anchor: end; fill: #172c3c" x="193.427419" y="166.099983" transform="rotate(-0 193.427419 166.099983)">Scriptw ABI 135</text>
+   </g>
+   <g id="text_5">
+    <text style="font-weight: 700; font-size: 10.7px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #172c3c" x="394.829034" y="166.021624" transform="rotate(-0 394.829034 166.021624)">5.412</text>
+   </g>
+   <g id="text_6">
+    <text style="font-size: 11px; font-family: 'DejaVu Sans'; text-anchor: end; fill: #172c3c" x="193.427419" y="199.48252" transform="rotate(-0 193.427419 199.48252)">ABI 135 + Binaryen</text>
+   </g>
+   <g id="text_7">
+    <text style="font-weight: 700; font-size: 10.7px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #172c3c" x="364.985996" y="199.40416" transform="rotate(-0 364.985996 199.40416)">4.509</text>
+   </g>
+   <g id="text_8">
+    <text style="font-size: 11px; font-family: 'DejaVu Sans'; text-anchor: end; fill: #172c3c" x="193.427419" y="232.865056" transform="rotate(-0 193.427419 232.865056)">Porffor Alpha 27</text>
+   </g>
+   <g id="text_9">
+    <text style="font-weight: 700; font-size: 10.7px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #172c3c" x="272.440797" y="232.786697" transform="rotate(-0 272.440797 232.786697)">1.708</text>
+   </g>
+  </g>
+  <g id="axes_2">
+   <g id="patch_6">
+    <path d="M 555.3 120.011747
+L 737.341434 120.011747
+L 737.341434 139.707443
+L 555.3 139.707443
+z
+" clip-path="url(#p4bb21165e9)" style="fill: #91adb8"/>
+   </g>
+   <g id="patch_7">
+    <path d="M 555.3 153.394283
+L 740.004334 153.394283
+L 740.004334 173.08998
+L 555.3 173.08998
+z
+" clip-path="url(#p4bb21165e9)" style="fill: #459896"/>
+   </g>
+   <g id="patch_8">
+    <path d="M 555.3 186.77682
+L 738.997651 186.77682
+L 738.997651 206.472517
+L 555.3 206.472517
+z
+" clip-path="url(#p4bb21165e9)" style="fill: #006b70"/>
+   </g>
+   <g id="patch_9">
+    <path d="M 555.3 220.159357
+L 811.509677 220.159357
+L 811.509677 239.855053
+L 555.3 239.855053
+z
+" clip-path="url(#p4bb21165e9)" style="fill: #824f78"/>
+   </g>
+   <g id="text_10">
+    <text style="font-weight: 700; font-size: 12px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #172c3c" x="555.3" y="99.181044" transform="rotate(-0 555.3 99.181044)">Launch through exit (ms)</text>
+   </g>
+   <g id="text_11">
+    <text style="font-weight: 700; font-size: 10.7px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #172c3c" x="744.515305" y="132.639087" transform="rotate(-0 744.515305 132.639087)">1.818</text>
+   </g>
+   <g id="text_12">
+    <text style="font-weight: 700; font-size: 10.7px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #172c3c" x="747.178205" y="166.021624" transform="rotate(-0 747.178205 166.021624)">1.845</text>
+   </g>
+   <g id="text_13">
+    <text style="font-weight: 700; font-size: 10.7px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #172c3c" x="746.171522" y="199.40416" transform="rotate(-0 746.171522 199.40416)">1.835</text>
+   </g>
+   <g id="text_14">
+    <text style="font-weight: 700; font-size: 10.7px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #172c3c" x="818.683548" y="232.786697" transform="rotate(-0 818.683548 232.786697)">2.559</text>
+   </g>
+  </g>
+  <g id="text_15">
+   <text style="font-weight: 700; font-size: 18px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #172c3c" x="28.8" y="37.2708" transform="rotate(-0 28.8 37.2708)">Five edge applications, each with its own executable</text>
+  </g>
+  <g id="text_16">
+   <text style="font-size: 10.6px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #465d6e" x="28.8" y="60.7608" transform="rotate(-0 28.8 60.7608)">Linux x86-64  /  12 Dec 2026     •     Same JavaScript and checked output. Lower values win in both columns.</text>
+  </g>
+  <g id="text_17">
+   <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #465d6e" x="28.8" y="277.182" transform="rotate(-0 28.8 277.182)">Scriptw uses wtime x64 with --opt-size. Porffor uses Clang -O3 and dynamic linking. Sizes exclude system libraries.</text>
+  </g>
+  <g id="text_18">
+   <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #465d6e" x="28.8" y="295.974" transform="rotate(-0 28.8 295.974)">Times are geometric means of per-app medians. Query is excluded because Porffor returned the wrong output.</text>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="p402373d539">
+   <rect x="208.8" y="111.4992" width="317.7" height="136.8684"/>
+  </clipPath>
+  <clipPath id="p4bb21165e9">
+   <rect x="555.3" y="111.4992" width="317.7" height="136.8684"/>
+  </clipPath>
+ </defs>
+</svg>

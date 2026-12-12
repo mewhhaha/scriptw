@@ -1,39 +1,56 @@
 # Local arguments and one canonical callable body
 
-Eligible strict ordinary source functions with at most five simple formals use
-one canonical body whose incoming arguments are rooted Wasm value triples.
-Zero-to-two-formal bodies retain their original two-slot signature; three-to-five
-formals use a separate five-slot signature. Short calls gain no padding or
-signature growth. The existing complete arguments-observer proof admits the entry; captures, calls,
-property operations, source depth and strict caller barriers retain their normal
-semantics. Arguments observers, eval, defaults/rest, class protocols and
-resumables retain the vector body ABI.
+An eligible function has one compiled body. It receives arguments in rooted
+Wasm `eqref` slots. The ordinary vector entry remains the function's original
+callable index and source ID. Its adapter checks vector/count agreement
+and tail-enters the body with the actual callable, receiver, `new.target`,
+caller Realm and calling program. Missing arguments
+receive packed `undefined`. Every supplied operand runs, including extras.
 
-The original callable index remains its ordinary vector entry and source ID.
-Its adapter validates vector/count agreement, pads omitted formals with Undefined,
-and tail-enters the canonical body with the actual callable, receiver,
-`new.target`, caller Realm and calling program. It allocates no argument objects,
-vectors or activation records. Extra incoming values were already evaluated;
-the absence proof permits the adapter to discard their transport.
+| Entry | Argument slots | Admission |
+| --- | ---: | --- |
+| Narrow | 2 | Eligible short calls, including a counted variant for deferred reflection |
+| Wide | 6 | Includes the actual count and space for the original vector when required |
+| Extended | 12 | Seven to twelve formals with no observable argument list |
 
-The existing ExecutableCode owns separate nullable narrow and wide typed
-local-arguments entries. Its source-bound plan publishes exactly one matching
-entry. The sole admitted native owner is the call-only
-`FunctionPrototypeSymbolHasInstance` builtin: it reads only argument zero and
-ignores extra values. Its original vector index is an adapter to one canonical
-native narrow body. Other builtin and resumable code publishes neither. A call
-evaluates the actual callable,
-receiver and arguments once, retaining roots across later operand effects. For
-zero to two nonspread actuals, a nonnull narrow entry accepts those values
-directly; three to five actuals can enter a published wide entry. Missing wide
-slots receive Undefined. A mismatched extent, spread, or more than five actuals
-retains ordinary compiled dispatch and its exact original argument vector;
-the vector adapter unpacks the canonical body's matching extent. Arguments
-observers never publish either local entry. The fast path uses the actual
-FunctionObject's context and defining Realm/program, including foreign programs
-and replaced closures. Source depth, captures, exception completion and strict
-reflection remain in the canonical body. A proper tail call retires the caller
-at the existing boundary before its typed Wasm tail transfer.
+For strict functions with an unobserved argument list, the planner selects
+narrow for up to two formals and wide for three through five. Six unobserved
+formals currently retain vector dispatch. Some observers can use a counted
+entry under a separate proof. Rest parameters, unsupported observers and
+resumable bodies retain their ordinary argument handling.
+
+Strict functions with plain parameters and literal defaults for numbers,
+strings, Booleans, `null` or `undefined` can use fixed slots when the
+arguments proof succeeds. An omitted argument and
+an explicit `undefined` trigger the same initializer. An initializer that
+can inspect `arguments` or run user code keeps the vector path.
+
+The compiler checks uses of each parameter before choosing its local storage.
+It can forward the incoming reference through calls, property reads, tests,
+record fields and returns. Scalar uses and writes keep ordinary locals.
+Captured bindings keep their environment cells. Unsupported control flow
+disables this choice for the function.
+
+A lexical call snapshots the callee before its arguments. The actual
+`FunctionObject` supplies the context and defining Realm and program. A
+predicted source entry must pass its code identity guard. A miss dispatches
+the saved callee with the already evaluated values. Spread, incompatible
+entries and oversized calls can still use the full argument vector.
+
+For an eligible fixed-arity method call, the compiler requires the property
+base and `this` to refer to the same saved receiver. It evaluates that
+receiver once, performs the live property read and keeps both references
+rooted while evaluating the arguments. The ordinary callable check still
+runs after the arguments. A getter can throw before any argument runs.
+Discarding a call's result permits dropping its packed value directly
+only when the statement completion value is unobserved.
+
+A nested call can write its result straight into the next packed operand
+when the active throw target allows propagation. Short-circuit expressions
+keep their left operand rooted and evaluate the right side only when selected.
+Only the right operand inherits tail position. A proper tail call retires
+the caller before the typed Wasm transfer. Pending cleanup and exception
+handlers retain their normal completion routing.
 
 Unknown local entries preserve the ordinary native-caller boundary. A native
 call can invoke getters or Proxy callbacks; their caller reflection must see
@@ -60,12 +77,11 @@ This is one body with an adapter, not a second heap or execution backend. It
 removes argument transport and dispatch work. A direct call to the body is not
 by itself evidence that a native compiler inlined it.
 
-Runtime layout ABI 53 adds the wide typed entry and its shared function type.
-Older portable pairs and native images must be rebuilt together; they cannot
-share this layout. The narrow parameter layout and its calling work stay intact.
-Layout 55 reserves the native narrow body in R's function suffix. Its GC fields
-and callable signatures are unchanged; portable pairs and native images must
-still agree on the new function layout.
+[Runtime ABI 134](../runtime-requirements.md#runtime-abi) adds the native
+wide entry for the private async-context accessor. Its argument count
+distinguishes reads from writes. The nine-argument request projection
+also needs the original vector to inspect values beyond the six slots.
+Portable pairs and native images must agree on this layout.
 
 Native argument-list slicing retains a fresh ValueArray whose entries refer to
 the original immutable StoredValue snapshots. Its fill seed is the existing

@@ -43,11 +43,10 @@ impl FunctionBuilder<'_> {
         ordinal.store(f);
         s.release_i64_local(index, f);
         // Prefer the previous complete shape for siblings in a homogeneous array.
+        let transitions = self.open_frame(ControlFrameKind::Block, f);
         scratch.previous_shape.load(s, f).is_null(f);
-        self.open_frame(ControlFrameKind::If, f);
-        self.emit_json_match_transition_key(cursor, scratch, ordinal, &result, ready, fallback, f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
+        self.emit_branch_if_to_target(transitions, f);
+        let changed = self.open_frame(ControlFrameKind::Block, f);
         let prior = s
             .reserve_gc_local(f)
             .initialize(scratch.previous_shape.load(s, f).require_non_null(f), f);
@@ -61,7 +60,7 @@ impl FunctionBuilder<'_> {
         ordinal.load(f);
         s.array_type::<CompactShapeKeys>().length(&keys, s, f);
         f.instruction(&Instruction::I32GeU);
-        self.emit_branch_if_to_target(fallback, f);
+        self.emit_branch_if_to_target(changed, f);
         let key = s.reserve_gc_local(f).initialize(
             s.array_type::<CompactShapeKeys>()
                 .read(&keys, ordinal, s, f)
@@ -69,11 +68,21 @@ impl FunctionBuilder<'_> {
             f,
         );
         keys.clear(f);
-        s.release_i32_local(ordinal, f);
-        self.emit_json_match_plain_key(cursor, &key, fallback, f);
+        self.emit_json_match_plain_key(cursor, &key, changed, f);
         result.replace(key.load(s, f).nullable(), f);
         key.clear(f);
         self.emit_branch_to_target(ready, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        // If the very first key changed, we can still follow transitions
+        // from the empty shape. Later mismatches have no proven prefix.
+        ordinal.load(f);
+        self.emit_branch_if_to_target(fallback, f);
+        scratch.previous_shape.set_null(s, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        self.emit_json_match_transition_key(cursor, scratch, ordinal, &result, ready, fallback, f);
+        s.release_i32_local(ordinal, f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         scratch.prefix_shape.set_null(s, f);
@@ -93,7 +102,7 @@ impl FunctionBuilder<'_> {
 
     /// The caller has checked the opening quote. A miss leaves the cursor
     /// there so the full string parser validates escapes and error cases.
-    fn emit_json_match_plain_key(
+    pub(super) fn emit_json_match_plain_key(
         &mut self,
         cursor: &JsonCursor<'_>,
         key: &GcLocal<StringValue>,

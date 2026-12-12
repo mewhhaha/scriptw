@@ -66,10 +66,13 @@ fn ryu_power_domain_is_closed_and_traps_if_its_proof_is_violated() {
         "fn emit_ryu_power_lookup(",
         "\n    pub(crate) fn emit_unsigned_multiply_128(",
     );
-    assert!(lookup.contains("for index in 0..=table.last_index()"));
-    assert!(lookup.contains("high_local.load(function)"));
-    assert!(lookup.contains("Instruction::I64Eqz"));
-    assert!(lookup.contains("Instruction::Unreachable"));
+    let bounds = lookup
+        .find("I64Const(i64::from(table.last_index()))")
+        .unwrap();
+    let check = lookup.find("instruction(&I64GtU)").unwrap();
+    let trap = lookup.find("instruction(&Unreachable)").unwrap();
+    let first_word = lookup.find("Self::emit_ryu_word(").unwrap();
+    assert!(bounds < check && check < trap && trap < first_word);
 }
 
 #[test]
@@ -129,7 +132,9 @@ fn dynamic_formatter_uses_shortest_decimal_and_ecmascript_spelling_projections()
 
 #[test]
 fn static_number_spelling_uses_the_pinned_ecmascript_authority() {
-    assert!(SCRIPTW_IR_MANIFEST.contains("ryu-js = \"=1.0.2\""));
+    let features = bounded(SCRIPTW_IR_MANIFEST, "compiler = [", "]");
+    assert!(features.contains(r#""dep:ryu-js""#));
+    assert!(SCRIPTW_IR_MANIFEST.contains(r#"ryu-js = { version = "=1.0.2", optional = true }"#));
     let formatter = bounded(
         LOWERING_SOURCE,
         "fn js_number_to_string(value: f64) -> String {",

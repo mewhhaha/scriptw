@@ -7,6 +7,18 @@ pub(super) fn compile_compact_program_helpers<'a>(
     helper_bodies: &mut BTreeMap<RuntimeHelperId, Function>,
     builder_for: impl Fn(RuntimeHelperId) -> FunctionBuilder<'a>,
 ) -> Result<(), EmitError> {
+    helper_bodies.insert(
+        RuntimeHelperId::ProgramEqPack,
+        builder_for(RuntimeHelperId::ProgramEqPack).compile_program_eq_pack_helper()?,
+    );
+    helper_bodies.insert(
+        RuntimeHelperId::ProgramEqUnpack,
+        builder_for(RuntimeHelperId::ProgramEqUnpack).compile_program_eq_unpack_helper()?,
+    );
+    helper_bodies.insert(
+        RuntimeHelperId::ProgramEqTruthy,
+        builder_for(RuntimeHelperId::ProgramEqTruthy).compile_program_eq_truthy_helper()?,
+    );
     let compact_array_body = if string_pool.has_compact_array_recipes() {
         let mut builder = builder_for(RuntimeHelperId::CompactArrayLiteral);
         builder.compile_compact_array_literal_helper()?

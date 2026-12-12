@@ -421,11 +421,13 @@ same keep-resident reset.
 ## Lossless string and byte transfer
 
 `ForeignValueType::StringUtf16` accepts primitive JavaScript strings and transfers
-all UTF-16 units, including NUL, astral pairs and lone surrogates. Its canonical
-Wasm import representation is a non-null packed-u16 GC array. Both directions
-copy: a retained or mutable transfer array cannot change a JavaScript string.
-Rust uses `ForeignValue::StringUtf16(Vec<u16>)`; conversion to a Rust UTF-8
-`String` is an explicit embedder decision.
+all UTF-16 units, including NUL, astral pairs and lone surrogates. Wasm imports
+receive a non-null packed-u16 GC array. The compiler widens
+Latin-1 strings and copies UTF-16 slices directly into that array, avoiding
+an intermediate array. Each direction takes a private copy so a retained or
+mutable transfer array cannot change a JavaScript string. Owned Rust callbacks
+receive a separate `ForeignValue::StringUtf16(Vec<u16>)`. The embedder decides
+whether to convert it to a UTF-8 `String`.
 
 `ForeignValueType::Bytes` accepts attached, in-bounds Uint8Array values. It
 respects subarray offsets and current fixed/tracking lengths, including

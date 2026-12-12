@@ -101,13 +101,7 @@ fn unpack_eqref_with_helper(
     f: &mut Function,
 ) {
     if let Some(base) = helper_base {
-        schema
-            .call_helper(
-                crate::runtime_helpers::PackedEqUnpackArguments::new(source),
-                base,
-                f,
-            )
-            .store(dest, f);
+        schema.call_unpack_helper(source, base, f).store(dest, f);
     } else {
         crate::gc_types::unpack_eqref_into_value(source, dest, schema, f);
     }

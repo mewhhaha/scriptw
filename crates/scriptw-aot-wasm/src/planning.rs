@@ -3979,6 +3979,8 @@ pub(crate) struct FunctionMetaRegistry {
     closed_script: Option<Arc<crate::arguments_protocol::ClosedScript>>,
     packed_hof_arrows: BTreeMap<FunctionId, Arc<PackedHofArrowPlan>>,
     pub(crate) property_access: ProgramPropertyAccess,
+    pub(crate) share_non_loop_dispatch: bool,
+    pub(crate) record_layouts: crate::objects::RecordLayouts,
     /// Immutable birth layouts share a slot across source bodies in this P.
     /// Values and prototypes never enter this compile-time identity.
     compact_shape_sites: std::cell::RefCell<BTreeMap<(Vec<String>, u32), u32>>,
@@ -4072,6 +4074,16 @@ impl FunctionMetaRegistry {
         self.packed_hof_arrows.get(id)
     }
 
+    pub(crate) fn with_record_layouts(mut self, program: &[&FunctionIr]) -> Self {
+        if self.allows_cached_executable_code_globals()
+            && !self.property_access.is_compact()
+            && matches!(self.profile, crate::profile::ProfileUse::None)
+        {
+            self.record_layouts = crate::objects::RecordLayouts::infer(program);
+        }
+        self
+    }
+
     pub(crate) fn with_cached_executable_code_globals(mut self, allow: bool) -> Self {
         self.allow_cached_executable_code_globals = allow;
         self
@@ -4153,8 +4165,13 @@ impl FunctionMetaRegistry {
         profile: crate::profile::ProfileUse,
         memory: crate::profile::collect::ProfileMemory,
         property_access: ProgramPropertyAccess,
+        native_program: bool,
     ) -> Self {
         self.property_access = property_access;
+        // Keep site globals in native programs. The shared cache helper
+        // handles non-loop probes unless a profile owns probe selection.
+        self.share_non_loop_dispatch =
+            native_program && matches!(profile, crate::profile::ProfileUse::None);
         self.profile_collector = match &profile {
             crate::profile::ProfileUse::Collect(identity) => Some(std::cell::RefCell::new(
                 crate::profile::collect::Collector::new(identity.clone(), memory),
@@ -4351,6 +4368,8 @@ impl FunctionMetaRegistry {
             closed_script: None,
             packed_hof_arrows: BTreeMap::new(),
             property_access: ProgramPropertyAccess::Inline,
+            share_non_loop_dispatch: false,
+            record_layouts: Default::default(),
             compact_shape_sites: std::cell::RefCell::new(BTreeMap::new()),
             next_own_data_read_site: std::cell::Cell::new(0),
             site_records: std::cell::RefCell::new(Vec::new()),

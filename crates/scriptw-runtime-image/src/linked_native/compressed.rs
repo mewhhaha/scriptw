@@ -35,9 +35,13 @@ fn materialize_native() -> Result<LinkedNativeImage, String> {
     let build_digest = unsafe { &super::super::SCRIPTW_RUNTIME_NATIVE_DIGEST };
     let expected_len = super::super::SCRIPTW_RUNTIME_NATIVE_UNCOMPRESSED_LEN;
 
-    if let Some(file) =
-        materialize_file("scriptw-runtime.so", compressed, expected_len, build_digest)?
-    {
+    if let Some(file) = materialize_file(
+        "scriptw-runtime.so",
+        compressed,
+        &[],
+        expected_len,
+        build_digest,
+    )? {
         return Ok(LinkedNativeImage {
             backing: Backing::External(ExecutableImageRange {
                 file: Arc::new(file),
@@ -49,7 +53,7 @@ fn materialize_native() -> Result<LinkedNativeImage, String> {
     }
 
     // Read-only filesystem fallback: decompress in memory and verify.
-    let raw = decompress_verified(compressed, expected_len, build_digest, "native image")?;
+    let raw = decompress_verified(compressed, &[], expected_len, build_digest, "native image")?;
     Ok(LinkedNativeImage {
         backing: Backing::Linked(Box::leak(raw.into_boxed_slice())),
         build_digest,
@@ -63,11 +67,17 @@ pub(crate) fn package() -> &'static [u8] {
         let compressed = unsafe { super::super::SCRIPTW_RUNTIME_PACKAGE.as_slice() };
         let expected_len = super::super::SCRIPTW_RUNTIME_PACKAGE_UNCOMPRESSED_LEN;
         let expected_digest = &super::super::SCRIPTW_RUNTIME_PACKAGE_UNCOMPRESSED_DIGEST;
+        #[cfg(scriptw_package_dictionary)]
+        let dictionary =
+            scriptw_intl::runtime_package_dictionary().expect("embedded Intl data pack");
+        #[cfg(not(scriptw_package_dictionary))]
+        let dictionary = &[];
 
         #[cfg(target_os = "linux")]
         if let Ok(Some(file)) = materialize_file(
             "scriptw-runtime-package.bin",
             compressed,
+            dictionary,
             expected_len,
             expected_digest,
         ) {
@@ -76,8 +86,14 @@ pub(crate) fn package() -> &'static [u8] {
             }
         }
 
-        let raw = decompress_verified(compressed, expected_len, expected_digest, "runtime package")
-            .expect("compressed Scriptw runtime package decompresses cleanly");
+        let raw = decompress_verified(
+            compressed,
+            dictionary,
+            expected_len,
+            expected_digest,
+            "runtime package",
+        )
+        .expect("compressed Scriptw runtime package decompresses cleanly");
         Box::leak(raw.into_boxed_slice())
     })
 }
@@ -113,6 +129,7 @@ fn mmap_readonly_static(file: &File, expected_len: usize) -> Option<&'static [u8
 fn materialize_file(
     filename: &str,
     compressed: &[u8],
+    dictionary: &[u8],
     expected_len: usize,
     expected_digest: &[u8; 32],
 ) -> Result<Option<File>, String> {
@@ -126,7 +143,14 @@ fn materialize_file(
     }
 
     for dir in candidate_cache_dirs(&hex) {
-        match stream_write_and_open(&dir, filename, compressed, expected_len, expected_digest) {
+        match stream_write_and_open(
+            &dir,
+            filename,
+            compressed,
+            dictionary,
+            expected_len,
+            expected_digest,
+        ) {
             StreamWrite::Ready(file) => return Ok(Some(file)),
             StreamWrite::Corrupt(err) => return Err(err),
             StreamWrite::IoUnavailable => continue,
@@ -146,6 +170,7 @@ fn stream_write_and_open(
     dir: &Path,
     filename: &str,
     compressed: &[u8],
+    dictionary: &[u8],
     expected_len: usize,
     expected_digest: &[u8; 32],
 ) -> StreamWrite {
@@ -165,7 +190,7 @@ fn stream_write_and_open(
         Err(_) => return StreamWrite::IoUnavailable,
     };
 
-    let mut decoder = match zstd::stream::read::Decoder::new(compressed) {
+    let mut decoder = match zstd::stream::read::Decoder::with_dictionary(compressed, dictionary) {
         Ok(decoder) => decoder,
         Err(error) => {
             let _ = fs::remove_file(&temp);
@@ -233,11 +258,13 @@ fn stream_write_and_open(
 
 fn decompress_verified(
     compressed: &[u8],
+    dictionary: &[u8],
     expected_len: usize,
     expected_digest: &[u8; 32],
     label: &str,
 ) -> Result<Vec<u8>, String> {
-    let raw = zstd::bulk::decompress(compressed, expected_len)
+    let raw = zstd::bulk::Decompressor::with_dictionary(dictionary)
+        .and_then(|mut decoder| decoder.decompress(compressed, expected_len))
         .map_err(|error| format!("failed to decompress embedded Scriptw {label}: {error}"))?;
     if raw.len() != expected_len {
         return Err(format!(
@@ -251,6 +278,27 @@ fn decompress_verified(
         ));
     }
     Ok(raw)
+}
+
+#[cfg(all(test, scriptw_package_dictionary))]
+#[test]
+fn embedded_package_reuses_intl_frames_and_verifies_without_a_file_cache() {
+    // SAFETY: the checked producer owns this immutable linked array.
+    let compressed = unsafe { crate::SCRIPTW_RUNTIME_PACKAGE.as_slice() };
+    let dictionary = scriptw_intl::runtime_package_dictionary().unwrap();
+    let decode = |bytes: &[u8]| {
+        decompress_verified(
+            compressed,
+            bytes,
+            crate::SCRIPTW_RUNTIME_PACKAGE_UNCOMPRESSED_LEN,
+            &crate::SCRIPTW_RUNTIME_PACKAGE_UNCOMPRESSED_DIGEST,
+            "runtime package",
+        )
+    };
+    // An independent second copy of the pack would exceed this bound.
+    assert!(compressed.len() < dictionary.len());
+    assert!(decode(&[]).is_err());
+    assert_eq!(decode(dictionary).unwrap().as_slice(), package());
 }
 
 fn hex_digest(digest: &[u8; 32]) -> String {

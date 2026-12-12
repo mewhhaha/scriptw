@@ -50,3 +50,4 @@ mod aot_gc_eager_accessors;
 mod aot_gc_pooled_stores;
 mod aot_gc_pretenure_window;
 mod aot_gc_virtual_reservation;
+mod aot_wasi_command;

@@ -35,11 +35,17 @@ impl FunctionBuilder<'_> {
         let text = s
             .reserve_gc_local(f)
             .initialize(input.cast_reference::<StringValue>(s, f), f);
-        let units = s
-            .reserve_gc_local(f)
-            .initialize(self.emit_string_code_units(&text, f), f);
-        let copy = self.emit_foreign_copy_string_units(&units, f)?;
-        units.clear(f);
+        // Widen Latin-1 or copy a UTF-16 slice directly into the host's
+        // private snapshot. Even a flat UTF-16 string must not alias it.
+        let length = s.reserve_i32_local(f);
+        self.emit_string_length_i32(&text, f);
+        length.store(f);
+        let copy = self.emit_foreign_string_buffer(length, f)?;
+        s.release_i32_local(length, f);
+        let zero = s.reserve_i32_local(f);
+        zero.set_constant(0, f);
+        copy.copy_string_from(zero, &text, self.runtime_helper_base, s, f);
+        s.release_i32_local(zero, f);
         text.clear(f);
         Ok(s.reserve_gc_local(f)
             .initialize(copy.publish_units(s, f), f))
@@ -52,22 +58,27 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) -> Result<(), EmitError> {
         let s = self.runtime_schema();
-        let copy = self.emit_foreign_copy_string_units(units, f)?;
+        let length = s.reserve_i32_local(f);
+        s.array_type::<CodeUnitArray>().length(units, s, f);
+        length.store(f);
+        let copy = self.emit_foreign_string_buffer(length, f)?;
+        let zero = s.reserve_i32_local(f);
+        zero.set_constant(0, f);
+        copy.copy_units_from(zero, units, length, s, f);
+        s.release_i32_local(zero, f);
+        s.release_i32_local(length, f);
         let text = s.reserve_gc_local(f).initialize(copy.publish(s, f), f);
         output.set_reference(&text, s, f);
         text.clear(f);
         Ok(())
     }
 
-    fn emit_foreign_copy_string_units(
+    fn emit_foreign_string_buffer(
         &mut self,
-        units: &GcLocal<CodeUnitArray>,
+        length: I32Local,
         f: &mut Function,
     ) -> Result<StringConstruction, EmitError> {
         let s = self.runtime_schema();
-        let length = s.reserve_i32_local(f);
-        s.array_type::<CodeUnitArray>().length(units, s, f);
-        length.store(f);
         length.load(f);
         f.instruction(&Instruction::I32Const(i32::MAX));
         f.instruction(&Instruction::I32GtU);
@@ -79,13 +90,12 @@ impl FunctionBuilder<'_> {
         )?;
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        let copy = StringConstruction::allocate(s, s.reserve_gc_local(f), length, f);
-        let zero = s.reserve_i32_local(f);
-        zero.set_constant(0, f);
-        copy.copy_units_from(zero, units, length, s, f);
-        s.release_i32_local(zero, f);
-        s.release_i32_local(length, f);
-        Ok(copy)
+        Ok(StringConstruction::allocate(
+            s,
+            s.reserve_gc_local(f),
+            length,
+            f,
+        ))
     }
 
     /// Host observation rejects invalid views without invoking JavaScript or

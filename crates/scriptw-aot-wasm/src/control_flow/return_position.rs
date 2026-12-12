@@ -120,6 +120,15 @@ impl FunctionBuilder<'_> {
                 function.instruction(&Instruction::End);
             }
             ExprIr::LogicalShortCircuit { op, lhs, rhs } => {
+                if self.can_emit_direct_eq_return() && self.has_packed_operand(lhs) {
+                    return self.compile_packed_short_circuit(
+                        *op,
+                        lhs,
+                        function,
+                        |builder, f| builder.compile_return_position_expr(rhs, f),
+                        |builder, left, f| builder.emit_direct_eq_return(left, f),
+                    );
+                }
                 // The left result still decides whether the RHS executes.
                 let left = self.runtime_schema().reserve_value_local(function);
                 self.compile_expr_to_value(lhs, &left, function)?;

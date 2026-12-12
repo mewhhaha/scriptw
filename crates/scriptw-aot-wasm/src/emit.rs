@@ -561,12 +561,9 @@ pub(crate) struct FunctionBuilder<'a> {
     /// while compiling `PackedEqUnpack` and the call-free `CachedPropertyRead`
     /// hit entry.
     pub(crate) outline_packed_eq_unpack: bool,
-    /// When true, a String comparison answers Strings of different lengths at
-    /// its site, before the shared string-equality helper. True only for
-    /// bodies compiled from source: their comparisons are mostly of unequal
-    /// lengths (a key against a literal, a `switch` over names), while the
-    /// builtin bodies' thousands of sites stay the size they were.
-    pub(crate) compares_string_lengths_inline: bool,
+    /// Source bodies (including split chunks) can specialize comparisons
+    /// and repeated conversions independently of shared builtin bodies.
+    pub(crate) is_source_body: bool,
     /// When `Some(local)`, `emit_object_write` is being emitted as the shared
     /// outlined write helper and must decide sloppy/strict `[[Set]]` failure
     /// behavior from the runtime value of `local` (a helper parameter carrying
@@ -813,7 +810,10 @@ fn emit_script(
                 return emit_standalone_primitive(&primitive);
             }
             if let Some(print) = runtime_requirement::StandalonePrint::admit(script) {
-                return emit_standalone_print(&print);
+                return emit_standalone_print(PrintPlan::Constant(&print));
+            }
+            if let Some(print) = runtime_requirement::ClockPrint::admit(script) {
+                return emit_standalone_print(PrintPlan::Clock(&print));
             }
         }
         if let Some(standalone) = runtime_requirement::StandaloneAdmission::new(script) {
@@ -861,65 +861,99 @@ fn emit_script(
     .artifact)
 }
 
-fn emit_standalone_print(
-    print: &runtime_requirement::StandalonePrint,
-) -> Result<WasmArtifact, EmitError> {
+enum PrintPlan<'a> {
+    Constant(&'a runtime_requirement::StandalonePrint),
+    Clock(&'a runtime_requirement::ClockPrint),
+}
+
+fn emit_standalone_print(print: PrintPlan<'_>) -> Result<WasmArtifact, EmitError> {
     use wasm_encoder::{
         ConstExpr, DataSection, EntityType, ExportKind, ExportSection, ImportSection,
         MemorySection, MemoryType, Module, TypeSection,
     };
 
     const PRINT: u32 = 0;
-    const MAIN: u32 = 1;
     let mut types = TypeSection::new();
-    StaticSignature::append_through_host_print(&mut types);
+    runtime_requirement::declare_scalar_main(&mut types);
     let mut imports = ImportSection::new();
-    imports.import(
-        HOST_IMPORT_MODULE,
-        HOST_IMPORT_PRINT_LINE_UTF8,
-        EntityType::Function(StaticSignature::HostPrint.type_index()),
-    );
-
-    let mut main = Function::new(LocalDeclarations::from_types([]));
-    for &(start, len) in &print.lines {
-        main.instruction(&Instruction::I32Const(start));
-        main.instruction(&Instruction::I32Const(len));
-        main.instruction(&Instruction::Call(PRINT));
-    }
+    let (mut main, bytes, locals, description) = match print {
+        PrintPlan::Constant(print) => {
+            imports.import(
+                HOST_IMPORT_MODULE,
+                HOST_IMPORT_PRINT_LINE_UTF8,
+                EntityType::Function(types.len()),
+            );
+            types.ty().function([ValType::I32; 2], []);
+            let mut main = Function::new(LocalDeclarations::from_types([]));
+            for &(start, len) in &print.lines {
+                main.instruction(&Instruction::I32Const(start));
+                main.instruction(&Instruction::I32Const(len));
+                main.instruction(&Instruction::Call(PRINT));
+            }
+            (main, Some(print.bytes.as_slice()), 0, format!(
+                "import func: {HOST_IMPORT_MODULE}.{HOST_IMPORT_PRINT_LINE_UTF8}\nmemory: exported linear memory\ndata segments: {}",
+                u8::from(!print.bytes.is_empty())
+            ))
+        }
+        PrintPlan::Clock(print) => {
+            imports.import(
+                HOST_IMPORT_MODULE,
+                HOST_IMPORT_PRINT_I64,
+                EntityType::Function(types.len()),
+            );
+            types.ty().function([ValType::I64], []);
+            let clock = imports.len();
+            imports.import(
+                HOST_IMPORT_MODULE,
+                HOST_IMPORT_WALL_CLOCK_MILLIS,
+                EntityType::Function(types.len()),
+            );
+            types.ty().function([], [ValType::F64]);
+            let main = print.emit_body(clock, runtime_requirement::IntegerOutput::Host(PRINT));
+            let locals = main.allocated_local_count();
+            (
+                main,
+                None,
+                locals,
+                format!("import func: {HOST_IMPORT_MODULE}.{HOST_IMPORT_PRINT_I64}\nimport func: {HOST_IMPORT_MODULE}.{HOST_IMPORT_WALL_CLOCK_MILLIS}"),
+            )
+        }
+    };
+    let entry = imports.len();
     finish_scalar_main(&mut main, WasmRuntimeValueTag::Undefined, 0);
-    let mut code = ModuleCode::new(MAIN);
+    let mut code = ModuleCode::new(entry);
     code.push(EmittedFunction::main(main));
     let (functions, code, table) = code.finish();
 
-    let mut memory = MemorySection::new();
-    memory.memory(MemoryType {
-        minimum: (print.bytes.len() as u64).div_ceil(1 << 16).max(1),
-        maximum: None,
-        memory64: false,
-        shared: false,
-        page_size_log2: None,
-    });
     let mut exports = ExportSection::new();
-    exports.export("main", ExportKind::Func, MAIN);
-    exports.export("memory", ExportKind::Memory, 0);
-
+    exports.export("main", ExportKind::Func, entry);
     let mut module = Module::new();
-    module
-        .section(&types)
-        .section(&imports)
-        .section(&functions)
-        .section(&memory)
-        .section(&exports)
-        .section(&code);
-    if !print.bytes.is_empty() {
+    module.section(&types).section(&imports).section(&functions);
+    if let Some(bytes) = bytes {
+        let mut memory = MemorySection::new();
+        memory.memory(MemoryType {
+            minimum: (bytes.len() as u64).div_ceil(1 << 16).max(1),
+            maximum: None,
+            memory64: false,
+            shared: false,
+            page_size_log2: None,
+        });
+        module.section(&memory);
+        exports.export("memory", ExportKind::Memory, 0);
+    }
+    module.section(&exports).section(&code);
+    if let Some(bytes) = bytes.filter(|bytes| !bytes.is_empty()) {
         let mut data = DataSection::new();
-        data.active(0, &ConstExpr::i32_const(0), print.bytes.iter().copied());
+        data.active(0, &ConstExpr::i32_const(0), bytes.iter().copied());
         module.section(&data);
     }
-    finish_standalone(module, table, WasmRuntimeValueTag::Undefined, format!(
-        "import func: {HOST_IMPORT_MODULE}.{HOST_IMPORT_PRINT_LINE_UTF8}\nmemory: exported linear memory\ndata segments: {}",
-        u8::from(!print.bytes.is_empty())
-    ))
+    finish_standalone(
+        module,
+        table,
+        WasmRuntimeValueTag::Undefined,
+        locals,
+        description,
+    )
 }
 
 /// The runtime module, emitted from the empty script every program is a
@@ -2270,7 +2304,7 @@ impl<'a> FunctionBuilder<'a> {
             runtime_helper_base,
         );
         builder.body_chunk_plan = body_chunk_plan;
-        builder.compares_string_lengths_inline = true;
+        builder.is_source_body = true;
         builder.module_prelude_id = script.module_prelude.as_ref().map(|unit| unit.id);
         builder.script_entry_after_prelude_id = script
             .script_entry_after_prelude
@@ -2325,7 +2359,7 @@ impl<'a> FunctionBuilder<'a> {
             runtime_helper_base,
         );
         builder.body_chunk_plan = body_chunk_plan;
-        builder.compares_string_lengths_inline = true;
+        builder.is_source_body = true;
         builder
     }
 
@@ -2375,7 +2409,7 @@ impl<'a> FunctionBuilder<'a> {
             runtime_helper_base,
         );
         builder.body_chunk_plan = body_chunk_plan;
-        builder.compares_string_lengths_inline = true;
+        builder.is_source_body = true;
         builder.numeric_body = crate::functions::NumericBodyPlan::admit(function);
         builder.builtin_entry_guard =
             crate::functions::BuiltinEntryGuard::admit(function).map(BuiltinGuardRegion::Entry);
@@ -2736,7 +2770,7 @@ impl<'a> FunctionBuilder<'a> {
             outline_value_to_number: true,
             outline_value_to_numeric: true,
             outline_packed_eq_unpack: true,
-            compares_string_lengths_inline: false,
+            is_source_body: false,
             object_write_strict_flag_local: None,
         }
     }
@@ -3080,11 +3114,9 @@ impl<'a> FunctionBuilder<'a> {
                 self.emit_js_throw_value(completion.value(), function);
                 function.instruction(&Instruction::End);
                 if let Some(base) = self.runtime_helper_base {
-                    let _ = self.schema.call_helper(
-                        crate::runtime_helpers::PackedEqPackArguments::new(completion.value()),
-                        base,
-                        function,
-                    );
+                    let _ = self
+                        .schema
+                        .call_pack_helper(completion.value(), base, function);
                 } else {
                     crate::gc_types::pack_value_to_eqref_stack(
                         completion.value(),
@@ -3184,12 +3216,21 @@ impl<'a> FunctionBuilder<'a> {
                 .call_helper(arguments, base, function)
                 .store(destination, function);
         } else {
-            let pending = self.schema.reserve_completion(function);
-            self.schema
-                .call_eq_helper_catching(arguments, &pending, base, function);
-            self.emit_propagate_pending_throw(&pending, &[], function);
-            self.emit_pack_value_to_eqref(pending.value(), destination, function);
-            pending.clear(function);
+            self.schema.call_eq_helper_catching_packed(
+                arguments,
+                destination,
+                base,
+                function,
+                |_| {},
+                |function| {
+                    self.schema.emit_take_caught_js_exception_into_completion(
+                        Some(base),
+                        self.completion(),
+                        function,
+                    );
+                    self.emit_propagate_current_throw(function);
+                },
+            );
         }
         Ok(())
     }
@@ -3210,9 +3251,7 @@ impl<'a> FunctionBuilder<'a> {
     ) -> Result<(), EmitError> {
         let base = self.runtime_helper_base()?;
         if self.can_emit_throwing_js_call() {
-            if self.outline_packed_eq_unpack
-                && (!self.compares_string_lengths_inline || self.is_builtin_guard_miss())
-            {
+            if self.outline_packed_eq_unpack && !self.inline_packed_conversion() {
                 self.schema
                     .call_helper(arguments, base, function)
                     .unpack_into_value(destination, base, function);
@@ -3250,7 +3289,7 @@ impl<'a> FunctionBuilder<'a> {
         let base = self.runtime_helper_base()?;
         if self.can_emit_throwing_js_call() {
             if self.outline_packed_eq_unpack
-                && (!self.compares_string_lengths_inline || self.is_builtin_guard_miss())
+                && (!self.is_source_body || self.is_builtin_guard_miss())
             {
                 self.schema
                     .call_helper(arguments, base, function)

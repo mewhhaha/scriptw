@@ -315,3 +315,27 @@ fn gc_runtime_safe_integer_decimal_matches_rust_integer_oracle() {
         "var pairs=[{pairs}],ok=true;function convert(n){{return String(n);}}for(var i=0;i<pairs.length;i++){{ok=ok&&convert(pairs[i][0])===pairs[i][1];}}ok;"
     ));
 }
+
+#[test]
+fn gc_shortest_decimal_spans_every_finite_binary64_exponent() {
+    // Node 26.15.0's rolling checksum of the 6,141 newline-terminated
+    // decimal spellings. Exercise both ends and the interior of each binade.
+    run_boolean(
+        r#"
+let bits = new DataView(new ArrayBuffer(8));
+let hash = 0;
+for (let exponent = 0; exponent < 2047; ++exponent) {
+    for (let fraction of [0, 0x55555, 0xfffff]) {
+        bits.setUint32(0, (exponent << 20) | fraction);
+        bits.setUint32(4, fraction ? 0xffffffff : 0);
+        let text = String(bits.getFloat64(0));
+        for (let i = 0; i < text.length; ++i) {
+            hash = (hash * 31 + text.charCodeAt(i)) | 0;
+        }
+        hash = (hash * 31 + 10) | 0;
+    }
+}
+hash === -399636080;
+"#,
+    );
+}

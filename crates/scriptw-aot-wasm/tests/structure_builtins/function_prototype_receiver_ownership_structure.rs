@@ -2,6 +2,7 @@ use std::fs;
 use std::path::Path;
 
 const SOURCE: &str = include_str!("../../src/builtins/function.rs");
+const EMIT: &str = include_str!("../../src/emit.rs");
 const STANDARD: &str = include_str!("../../src/builtins/standard.rs");
 const GC_VALUES: &str = include_str!("../../src/gc_types/value.rs");
 const CALL_DISPATCH: &str = include_str!("../../src/functions/call_dispatch.rs");
@@ -292,14 +293,26 @@ fn five_prototype_operations_share_the_captured_whole_this_value() {
         "fnemit_function_builtin(",
         "self.completion().copy_from(&result,function);",
     );
-    let capture = "receiver.copy_from(self.body_entry_locals().expect(\"native Function entry is cached\").this_value(),function);";
+    let capture = "self.emit_entry_this_into_value(&receiver,function)";
     assert_eq!(call_count(owner, capture), 1);
     assert!(owner.contains("letreceiver=schema.reserve_value_local(function);"));
     assert!(
         owner
             .find("returnself.compile_function_constructor_builtin(function);")
             .unwrap()
-            < owner.find("receiver.copy_from(").unwrap()
+            < owner.find(capture).unwrap()
+    );
+    let entry = rust_code(bounded(
+        EMIT,
+        "pub(crate) fn emit_entry_this_into_value(",
+        "pub(crate) fn emit_entry_new_target_into_value(",
+    ));
+    assert!(entry
+        .normalized
+        .contains("letentry=self.body_entry_locals()"));
+    assert_eq!(
+        call_count(&entry.normalized, "entry.copy_this_value_into_value(destination,self.schema,self.runtime_helper_base,function);"),
+        1
     );
     for variant in [
         "PrototypeSymbolHasInstance",
@@ -440,9 +453,14 @@ fn operations_and_bound_dispatch_retain_complete_values_and_completions() {
     assert!(construct.contains("Instruction::RefEq"));
     assert!(construct.contains("actual_new_target.copy_from(record.target(),function);"));
     assert!(call.contains("this_value:&ValueLocals"));
-    assert!(call.contains("receiver.copy_from(record.this_value(),function);"));
+    assert!(call.contains("receiver.copy_from(this_value,function);"));
+    assert!(
+        call.contains("self.emit_unpack_eqref_into_value(record.this_value(),&receiver,function);")
+    );
     let record = rust_code(BOUND_RECORD).normalized;
-    assert!(record.contains("pub(crate)structBoundFunctionRecordLocals{target:ValueLocals,this_value:ValueLocals,arguments:GcLocal<ValueArray>,constructable:I32Local,}"));
+    assert!(record.contains("pub(crate)structBoundFunctionRecordLocals{target:ValueLocals,this_value:EqRefLocal,arguments:GcLocal<ValueArray>,constructable:I32Local,}"));
+    assert!(record.contains(".field(BoundFunctionSchema::THIS_VALUE).read(bound,schema,function).store_eq(&this_value,function);"));
+    assert!(record.contains("self.this_value.release(function);"));
     for field in ["TARGET", "THIS_VALUE", "ARGUMENTS", "CONSTRUCTABLE"] {
         assert!(record.contains(&format!("BoundFunctionSchema::{field}")));
     }

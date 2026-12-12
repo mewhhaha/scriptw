@@ -35,6 +35,8 @@ TARGETS = {
     "runtime_link": frozenset({
         "linked_bodies",
         "compact_array_body",
+        "guarded_calls",
+        "legacy_reflection",
         "pooled_string_data",
         "regexp_candidate_body",
         "rooted_snapshot_exports",

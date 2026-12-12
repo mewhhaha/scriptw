@@ -88,11 +88,7 @@ impl RuntimeOrdinaryBodyEntry {
         boundary.restore(schema, function);
         if let Some(base) = helper_base {
             schema
-                .call_helper(
-                    crate::runtime_helpers::PackedEqUnpackArguments::new(&packed),
-                    base,
-                    function,
-                )
+                .call_unpack_helper(&packed, base, function)
                 .store(output, function);
         } else {
             crate::gc_types::unpack_eqref_into_value(&packed, output, schema, function);
@@ -137,11 +133,7 @@ impl RuntimeOrdinaryBodyEntry {
         packed.store_eq_call(schema.call_eq_reference(&self.code, function), function);
         function.instruction(&Instruction::End); // try_table
         schema
-            .call_helper(
-                crate::runtime_helpers::PackedEqUnpackArguments::new(&packed),
-                runtime_helper_base,
-                function,
-            )
+            .call_unpack_helper(&packed, runtime_helper_base, function)
             .store(destination.value(), function);
         destination.set_kind(crate::emit::CompletionKind::Normal, function);
         destination.target().set_constant(0, function);

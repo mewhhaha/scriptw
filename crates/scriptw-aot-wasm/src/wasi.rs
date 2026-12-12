@@ -15,8 +15,7 @@ use std::sync::Arc;
 
 use scriptw_ir::{ProgramIr, ScriptIr};
 use wasm_encoder::{
-    CodeSection, ConstExpr, DataSection, EntityType, ExportKind, ExportSection, FunctionSection,
-    ImportSection, Instruction, MemorySection, MemoryType, Module, TypeSection, ValType,
+    CodeSection, ExportKind, ExportSection, FunctionSection, Instruction, Module, TypeSection,
 };
 
 use crate::arguments_protocol::{ProgramLegacyReflectionAudit, ProgramUse};
@@ -30,6 +29,7 @@ use crate::{EmitError, PromiseRejectionPolicy, RuntimeSourceCompilationProfile, 
 
 mod compact;
 mod link;
+mod output;
 
 /// Options controlling self-contained WASI `.wasm` emission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -64,12 +64,20 @@ pub fn emit_wasi(
         return Ok(wasi_artifact(bytes, "direct-js-to-wasi module (pure core)"));
     }
 
-    // Fast path 2: straight-line constant print(...) -> ~145 B zero-GC core Wasm.
+    // Print-only commands need no heap or linked runtime, including proven
+    // reductions with a live clock input.
     if let Some(print) = emit::admit_standalone_print(script) {
-        let bytes = emit_wasi_standalone_print(&print.bytes, &print.lines)?;
+        let bytes = output::constant(&print.bytes, &print.lines)?;
         return Ok(wasi_artifact(
             bytes,
             "direct-js-to-wasi module (core print)",
+        ));
+    }
+
+    if let Some(print) = emit::runtime_requirement::ClockPrint::admit(script) {
+        return Ok(wasi_artifact(
+            output::clock(&print)?,
+            "direct-js-to-wasi module (core clock and print)",
         ));
     }
 
@@ -194,129 +202,6 @@ fn emit_wasi_empty_start() -> Result<Vec<u8>, EmitError> {
         .section(&functions)
         .section(&exports)
         .section(&code);
-    let bytes = module.finish();
-    validate_wasi_bytes(&bytes)?;
-    Ok(bytes)
-}
-
-fn emit_wasi_standalone_print(
-    raw_bytes: &[u8],
-    lines: &[(i32, i32)],
-) -> Result<Vec<u8>, EmitError> {
-    // Flatten lines with trailing '\n' into one contiguous static output buffer.
-    let mut out_bytes = Vec::with_capacity(raw_bytes.len() + lines.len());
-    for &(offset, len) in lines {
-        let start = offset as usize;
-        let end = start + len as usize;
-        out_bytes.extend_from_slice(&raw_bytes[start..end]);
-        out_bytes.push(b'\n');
-    }
-    const DATA_OFFSET: i32 = 32;
-    let total_len = i32::try_from(out_bytes.len())
-        .map_err(|_| EmitError::unsupported("WASI print payload exceeds i32 length"))?;
-    let pages = ((DATA_OFFSET as usize + out_bytes.len()).div_ceil(65_536)).max(1) as u64;
-
-    let mut types = TypeSection::new();
-    // type 0: fd_write (i32, i32, i32, i32) -> i32
-    types.ty().function(
-        [ValType::I32, ValType::I32, ValType::I32, ValType::I32],
-        [ValType::I32],
-    );
-    // type 1: _start () -> ()
-    types.ty().function([], []);
-
-    let mut imports = ImportSection::new();
-    imports.import(
-        "wasi_snapshot_preview1",
-        "fd_write",
-        EntityType::Function(0),
-    );
-
-    let mut functions = FunctionSection::new();
-    functions.function(1);
-
-    let mut memories = MemorySection::new();
-    memories.memory(MemoryType {
-        minimum: pages,
-        maximum: None,
-        memory64: false,
-        shared: false,
-        page_size_log2: None,
-    });
-
-    let mut exports = ExportSection::new();
-    exports.export("memory", ExportKind::Memory, 0);
-    exports.export("_start", ExportKind::Func, 1);
-
-    let mut code = CodeSection::new();
-    let mut start = wasm_encoder::Function::new([(3, ValType::I32)]);
-    // local 0 = pos, local 1 = remaining, local 2 = written
-    if total_len > 0 {
-        let mem = wasm_encoder::MemArg {
-            offset: 0,
-            align: 2,
-            memory_index: 0,
-        };
-        start.instruction(&Instruction::I32Const(DATA_OFFSET));
-        start.instruction(&Instruction::LocalSet(0));
-        start.instruction(&Instruction::I32Const(total_len));
-        start.instruction(&Instruction::LocalSet(1));
-        start.instruction(&Instruction::Loop(wasm_encoder::BlockType::Empty));
-        // iovec.buf = pos at addr 0
-        start.instruction(&Instruction::I32Const(0));
-        start.instruction(&Instruction::LocalGet(0));
-        start.instruction(&Instruction::I32Store(mem));
-        // iovec.len = remaining at addr 4
-        start.instruction(&Instruction::I32Const(4));
-        start.instruction(&Instruction::LocalGet(1));
-        start.instruction(&Instruction::I32Store(mem));
-        // fd_write(1, 0, 1, 8)
-        start.instruction(&Instruction::I32Const(1));
-        start.instruction(&Instruction::I32Const(0));
-        start.instruction(&Instruction::I32Const(1));
-        start.instruction(&Instruction::I32Const(8));
-        start.instruction(&Instruction::Call(0));
-        start.instruction(&Instruction::If(wasm_encoder::BlockType::Empty));
-        start.instruction(&Instruction::Unreachable);
-        start.instruction(&Instruction::End);
-        start.instruction(&Instruction::I32Const(8));
-        start.instruction(&Instruction::I32Load(mem));
-        start.instruction(&Instruction::LocalTee(2));
-        start.instruction(&Instruction::I32Eqz);
-        start.instruction(&Instruction::If(wasm_encoder::BlockType::Empty));
-        start.instruction(&Instruction::Unreachable);
-        start.instruction(&Instruction::End);
-        start.instruction(&Instruction::LocalGet(0));
-        start.instruction(&Instruction::LocalGet(2));
-        start.instruction(&Instruction::I32Add);
-        start.instruction(&Instruction::LocalSet(0));
-        start.instruction(&Instruction::LocalGet(1));
-        start.instruction(&Instruction::LocalGet(2));
-        start.instruction(&Instruction::I32Sub);
-        start.instruction(&Instruction::LocalTee(1));
-        start.instruction(&Instruction::BrIf(0));
-        start.instruction(&Instruction::End);
-    }
-    start.instruction(&Instruction::End);
-    code.function(&start);
-
-    let mut module = Module::new();
-    module
-        .section(&types)
-        .section(&imports)
-        .section(&functions)
-        .section(&memories)
-        .section(&exports)
-        .section(&code);
-    if !out_bytes.is_empty() {
-        let mut data = DataSection::new();
-        data.active(
-            0,
-            &ConstExpr::i32_const(DATA_OFFSET),
-            out_bytes.iter().copied(),
-        );
-        module.section(&data);
-    }
     let bytes = module.finish();
     validate_wasi_bytes(&bytes)?;
     Ok(bytes)

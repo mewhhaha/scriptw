@@ -299,3 +299,84 @@ mod tests {
         assert!(Scalar::constant(i64::MIN).is_none());
     }
 }
+
+impl Scalar {
+    pub(super) fn prefix_magnitude(self, max: u32) -> Option<i128> {
+        if max > self.count || self.remainder.is_some_and(|r| r.modulus > 256) {
+            return None;
+        }
+        Some(i128::from(self.lower.abs().max(self.upper.abs())) * i128::from(max))
+    }
+
+    /// Add the first n values to the i64 accumulator on the stack. PrefixSum
+    /// proves every original Number result exact. Products after division
+    /// may wrap modulo 2^64 because only the final safe integer is observed.
+    pub(super) fn emit_sum(self, f: &mut super::Function, count: u32, scratch: u32) {
+        use wasm_encoder::Instruction::*;
+        for (degree, coefficient) in self.polynomial.into_iter().enumerate() {
+            if coefficient == 0 {
+                continue;
+            }
+            f.instruction(&LocalGet(count));
+            if degree >= 1 {
+                f.instruction(&LocalGet(count))
+                    .instruction(&I64Const(1))
+                    .instruction(&I64Sub)
+                    .instruction(&I64Mul);
+                if degree == 2 {
+                    f.instruction(&LocalGet(count))
+                        .instruction(&I64Const(2))
+                        .instruction(&I64Mul)
+                        .instruction(&I64Const(1))
+                        .instruction(&I64Sub)
+                        .instruction(&I64Mul);
+                }
+                f.instruction(&I64Const(if degree == 1 { 2 } else { 6 }))
+                    .instruction(&I64DivU);
+            }
+            if coefficient != 1 {
+                f.instruction(&I64Const(coefficient)).instruction(&I64Mul);
+            }
+            f.instruction(&I64Add);
+        }
+        if let Some(r) = self.remainder {
+            // Every modulus terms the residue repeats. Sum whole periods
+            // algebraically, then visit at most 255 remaining terms.
+            let op = if r.subtract { I64Sub } else { I64Add };
+            f.instruction(&LocalGet(count))
+                .instruction(&I64Const(r.modulus))
+                .instruction(&I64DivU)
+                .instruction(&I64Const(r.sum(i128::from(r.modulus)) as i64))
+                .instruction(&I64Mul)
+                .instruction(&op);
+            f.instruction(&LocalGet(count))
+                .instruction(&I64Const(r.modulus))
+                .instruction(&I64RemU)
+                .instruction(&LocalSet(scratch));
+            // Carry the accumulator in a local across the loop boundary.
+            f.instruction(&LocalSet(scratch + 1));
+            f.instruction(&Block(wasm_encoder::BlockType::Empty))
+                .instruction(&Loop(wasm_encoder::BlockType::Empty))
+                .instruction(&LocalGet(scratch))
+                .instruction(&I64Eqz)
+                .instruction(&BrIf(1))
+                .instruction(&LocalGet(scratch + 1))
+                .instruction(&LocalGet(scratch))
+                .instruction(&I64Const(1))
+                .instruction(&I64Sub)
+                .instruction(&LocalTee(scratch))
+                .instruction(&I64Const(r.step % r.modulus))
+                .instruction(&I64Mul)
+                .instruction(&I64Const(r.start % r.modulus))
+                .instruction(&I64Add)
+                .instruction(&I64Const(r.modulus))
+                .instruction(&I64RemU)
+                .instruction(&op)
+                .instruction(&LocalSet(scratch + 1))
+                .instruction(&Br(0))
+                .instruction(&End)
+                .instruction(&End)
+                .instruction(&LocalGet(scratch + 1));
+        }
+    }
+}

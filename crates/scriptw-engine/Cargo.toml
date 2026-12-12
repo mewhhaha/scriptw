@@ -38,10 +38,11 @@ compiler = ["dep:scriptw-front", "scriptw-aot-wasm/compiler", "scriptw-intl/proj
 native-source-compiler = ["compiler", "scriptw-runtime-image/source-packages"]
 native-host-only = ["scriptw-runtime-image/native-host-only"]
 portable-native-only = ["scriptw-runtime-image/portable-native-only"]
+standalone-only = ["scriptw-runtime-image/standalone-only"]
 external-native-image = ["scriptw-runtime-image/external-native-image"]
-compressed-runtime-images = ["scriptw-runtime-image/compressed-images"]
+compressed-runtime-images = ["scriptw-runtime-image/compressed-images", "scriptw-runtime-image/intl-package-dictionary"]
 # Selects external on-disk Intl data pack loading independently of the native image.
-external-intl-data = ["scriptw-intl/external-intl-data"]
+external-intl-data = ["scriptw-intl/external-intl-data", "scriptw-runtime-image/external-intl-data"]
 # Off by default; address-only hooks for excluded precompiled phase diagnostics.
 benchmark-module-images = []
 # Off by default: verification-only hooks of profile-guided compilation

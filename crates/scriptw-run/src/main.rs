@@ -6,7 +6,10 @@ use std::ffi::OsStr;
 use std::path::Path;
 use std::process::ExitCode;
 
+#[cfg(not(feature = "standalone-only"))]
 const USAGE: &str = "Usage: scriptw-run <image.swep>";
+#[cfg(feature = "standalone-only")]
+const USAGE: &str = "Usage: scriptw-run <image.swep> (standalone images only)";
 
 struct StdoutHostHooks;
 
@@ -67,8 +70,22 @@ fn run_image(path: &Path) -> Result<(), String> {
     // SAFETY: Invoking the runner supplies a trusted, same-build producer
     // image and promises to keep the opened inode unchanged until exit.
     // Every derived Wasmtime owner is scoped to this invocation.
-    let image = unsafe { PrecompiledEmbeddedProgram::from_file(path) }
-        .map_err(|error| error.to_string())?;
+    let image = unsafe { PrecompiledEmbeddedProgram::from_file(path) };
+    #[cfg(not(feature = "standalone-only"))]
+    let image = image.map_err(|error| error.to_string())?;
+    // A linked image can fail receipt validation before we get a typed
+    // image. Keep the loader's diagnostic even for unrelated file errors.
+    #[cfg(feature = "standalone-only")]
+    let image = image.map_err(|error| {
+        format!("{error}\nThis runner accepts standalone images only. For linked images, rebuild scriptw-run without standalone-only")
+    })?;
+    // A unified Cargo build can still include the compiler's runtime.
+    #[cfg(feature = "standalone-only")]
+    if image.runtime_key().is_some() {
+        return Err(
+            "image requires the shared runtime. Rebuild scriptw-run without standalone-only".into(),
+        );
+    }
     let mut config = wasmtime::Config::new();
     configure_precompiled_wasm_runtime(&mut config);
     let engine = wasmtime::Engine::new(&config)

@@ -217,6 +217,40 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) {
         let s = self.runtime_schema();
+        let mode = s.reserve_i32_local(f);
+        if let Some(emitted) = member {
+            // 1 for the first key, 2 when the preceding comma is needed.
+            f.instruction(&Instruction::I32Const(2));
+            emitted.load(f);
+            f.instruction(&Instruction::I32Eqz);
+            f.instruction(&Instruction::I32Sub);
+            mode.store(f);
+        } else {
+            mode.set_constant(0, f);
+        }
+        if let Some(base) = self.runtime_helper_base {
+            let value = s.reserve_value_local(f);
+            value.set_reference(string, s, f);
+            self.emit_json_append_primitive_call(&value, output, mode, base, overflow, f);
+            value.clear(f);
+        } else {
+            self.emit_json_quote_body(accumulator, output, string, mode, overflow, f);
+        }
+        s.release_i32_local(mode, f);
+    }
+
+    /// The member mode is also the number of punctuation units outside the
+    /// quotes: zero for a value, one for a first key, two for a later key.
+    pub(super) fn emit_json_quote_body(
+        &mut self,
+        accumulator: &GcLocal<StringAccumulator>,
+        output: &StringAccumulatorCursor,
+        string: &GcLocal<StringValue>,
+        member: I32Local,
+        overflow: crate::LabelDepth,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
         let length = s.reserve_i32_local(f);
         let unit = s.reserve_i32_local(f);
         let next_unit = s.reserve_i32_local(f);
@@ -228,27 +262,28 @@ impl FunctionBuilder<'_> {
         length.store(f);
         // Optional leading comma, both quotes, optional trailing colon, and one
         // output unit per remaining input unit.
-        let fixed_padding = 2 + i32::from(member.is_some());
-        let trailing_padding = 1 + i32::from(member.is_some());
         length.load(f);
-        f.instruction(&Instruction::I32Const(fixed_padding));
+        f.instruction(&Instruction::I32Const(2));
         f.instruction(&Instruction::I32Add);
-        if let Some(emitted) = member {
-            emitted.load(f);
-            f.instruction(&Instruction::I32Const(0));
-            f.instruction(&Instruction::I32Ne);
-            f.instruction(&Instruction::I32Add);
-        }
+        member.load(f);
+        f.instruction(&Instruction::I32Add);
         extra.store(f);
         output.reserve(accumulator, extra, overflow, s, f);
-        if let Some(emitted) = member {
-            emitted.load(f);
-            self.open_frame(ControlFrameKind::If, f);
-            json_i32(unit, 44, f);
-            output.push_ascii(unit, s, f);
-            self.pop_control(ControlFrameKind::If);
-            f.instruction(&Instruction::End);
-        }
+        member.load(f);
+        f.instruction(&Instruction::I32Const(2));
+        f.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, f);
+        json_i32(unit, 44, f);
+        output.push_ascii(unit, s, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        let trailing_padding = s.reserve_i32_local(f);
+        f.instruction(&Instruction::I32Const(1));
+        member.load(f);
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::I32Ne);
+        f.instruction(&Instruction::I32Add);
+        trailing_padding.store(f);
         json_i32(unit, 34, f);
         output.push_ascii(unit, s, f);
 
@@ -371,7 +406,9 @@ impl FunctionBuilder<'_> {
         end.load(f);
         index.load(f);
         f.instruction(&Instruction::I32Sub);
-        f.instruction(&Instruction::I32Const(trailing_padding + 17));
+        trailing_padding.load(f);
+        f.instruction(&Instruction::I32Const(17));
+        f.instruction(&Instruction::I32Add);
         f.instruction(&Instruction::I32Add);
         extra.store(f);
         json_i32(spare, 15, f);
@@ -475,7 +512,7 @@ impl FunctionBuilder<'_> {
         end.load(f);
         index.load(f);
         f.instruction(&Instruction::I32Sub);
-        f.instruction(&Instruction::I32Const(trailing_padding));
+        trailing_padding.load(f);
         f.instruction(&Instruction::I32Add);
         extra.load(f);
         f.instruction(&Instruction::I32Add);
@@ -530,10 +567,13 @@ impl FunctionBuilder<'_> {
 
         json_i32(unit, 34, f);
         output.push_ascii(unit, s, f);
-        if member.is_some() {
-            json_i32(unit, 58, f);
-            output.push_ascii(unit, s, f);
-        }
+        member.load(f);
+        self.open_frame(ControlFrameKind::If, f);
+        json_i32(unit, 58, f);
+        output.push_ascii(unit, s, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        s.release_i32_local(trailing_padding, f);
         for local in [spare, extra, hex, escape, next_unit, unit, length] {
             s.release_i32_local(local, f);
         }
@@ -553,7 +593,7 @@ impl FunctionBuilder<'_> {
         bytes: &GcLocal<ByteArray>,
         index: I32Local,
         end: I32Local,
-        trailing_padding: i32,
+        trailing_padding: I32Local,
         unit: I32Local,
         escape: I32Local,
         hex: I32Local,
@@ -595,7 +635,9 @@ impl FunctionBuilder<'_> {
         end.load(f);
         index.load(f);
         f.instruction(&Instruction::I32Sub);
-        f.instruction(&Instruction::I32Const(trailing_padding + 17));
+        trailing_padding.load(f);
+        f.instruction(&Instruction::I32Const(17));
+        f.instruction(&Instruction::I32Add);
         f.instruction(&Instruction::I32Add);
         extra.store(f);
         json_i32(spare, 15, f);
@@ -649,7 +691,7 @@ impl FunctionBuilder<'_> {
         end.load(f);
         index.load(f);
         f.instruction(&Instruction::I32Sub);
-        f.instruction(&Instruction::I32Const(trailing_padding));
+        trailing_padding.load(f);
         f.instruction(&Instruction::I32Add);
         extra.load(f);
         f.instruction(&Instruction::I32Add);

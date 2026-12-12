@@ -8,6 +8,14 @@ pub(crate) const PORTABLE_NATIVE_ONLY: bool = cfg!(all(
     not(feature = "source-packages")
 ));
 
+// Cargo may unify a runner with a compiler. The compiler must still receive
+// all of its checked packages, even if the runner needs none of them.
+pub(super) const STANDALONE_ONLY: bool = PORTABLE_NATIVE_ONLY
+    && cfg!(all(
+        feature = "standalone-only",
+        not(feature = "embedded-package")
+    ));
+
 pub(super) const NATIVE_HOST: bool = !PORTABLE_NATIVE_ONLY;
 pub(super) const PORTABLE: bool = !cfg!(feature = "native-host-only");
 pub(super) const PORTABLE_PACKAGE: bool = NATIVE_HOST && PORTABLE;

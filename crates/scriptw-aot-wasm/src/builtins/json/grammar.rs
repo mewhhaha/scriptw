@@ -14,7 +14,7 @@ impl FunctionBuilder<'_> {
     /// Verifies `cursor.units[at + 1 .. at + 1 + tail.len()] == tail` after
     /// `units[at]` already matched the literal's first byte, then advances past
     /// the entire literal.
-    fn emit_json_expect_literal_tail(
+    pub(super) fn emit_json_expect_literal_tail(
         &mut self,
         cursor: &JsonCursor<'_>,
         tail: &[u8],

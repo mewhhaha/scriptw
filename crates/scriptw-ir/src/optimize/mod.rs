@@ -118,6 +118,22 @@ pub(super) fn static_member(callee: &TypedExpr) -> Option<(&TypedExpr, &str)> {
     }
 }
 
+impl FunctionIr {
+    /// Offers static member reads to layout selection. The optimizer's
+    /// visitor may skip opaque regions, so absence is never an escape proof.
+    pub fn visit_static_member_reads(&self, mut visit: impl FnMut(&TypedExpr, &str)) {
+        fn scan(expr: &TypedExpr, visit: &mut impl FnMut(&TypedExpr, &str)) {
+            if let Some((base, name)) = static_member(expr) {
+                visit(base, name);
+            }
+            inline::visit_expr_children_ro(&expr.expr, &mut |child| scan(child, visit));
+        }
+        for stmt in &self.body.statements {
+            inline::visit_stmt_exprs_ro(stmt, &mut |expr| scan(expr, &mut visit));
+        }
+    }
+}
+
 /// ECMA-262 6.1.7: whether `key` is a canonical array index (`0..=2^32 - 2`).
 pub(super) fn is_canonical_array_index(key: &str) -> bool {
     if key.is_empty()

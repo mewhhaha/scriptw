@@ -725,13 +725,19 @@ impl FunctionBuilder<'_> {
     }
 
     pub(crate) fn emit_builtin_arg_is_present_i32(&self, index: usize, function: &mut Function) {
-        let index = i64::try_from(index).expect("builtin argument index fits its ABI");
         let entry = self
             .body_entry_locals()
             .expect("builtin owns its declared callable entry");
-        entry.argument_count().load(function);
-        function.instruction(&Instruction::I64Const(index));
-        function.instruction(&Instruction::I64GtU);
+        let index = u32::try_from(index).expect("builtin argument index fits a GC array");
+        if let Some(arguments) = entry.counted_local_arguments() {
+            arguments.count().load(function);
+            function.instruction(&Instruction::I32Const(index as i32));
+            function.instruction(&Instruction::I32GtU);
+        } else {
+            entry.argument_count().load(function);
+            function.instruction(&Instruction::I64Const(i64::from(index)));
+            function.instruction(&Instruction::I64GtU);
+        }
     }
 
     pub(crate) fn emit_builtin_arg_to_value(
@@ -743,7 +749,37 @@ impl FunctionBuilder<'_> {
         let entry = self
             .body_entry_locals()
             .expect("callable owns its declared entry");
-        if self.compares_string_lengths_inline && !self.is_builtin_guard_miss() {
+        if let Some(arguments) = entry
+            .counted_local_arguments()
+            .filter(|arguments| index >= arguments.lanes().len())
+        {
+            // Direct calls cannot exceed the lanes. Only the adapter can
+            // satisfy this check, and it validated argc against argv.length.
+            self.emit_builtin_arg_is_present_i32(index, function);
+            function.instruction(&Instruction::If(BlockType::Empty));
+            let schema = self.runtime_schema();
+            let stored = schema.reserve_gc_local(function).initialize(
+                schema
+                    .array_type::<ValueArray>()
+                    .read(
+                        arguments.vector(),
+                        GcIndex::Constant(index as u32),
+                        schema,
+                        function,
+                    )
+                    .reference(),
+                function,
+            );
+            schema
+                .struct_type::<StoredValue>()
+                .read_into(&stored, destination, schema, function);
+            stored.clear(function);
+            function.instruction(&Instruction::Else);
+            destination.set_undefined(function);
+            function.instruction(&Instruction::End);
+            return;
+        }
+        if self.inline_packed_conversion() {
             let packed = self.runtime_schema().reserve_eqref_local(function);
             let copied = entry.copy_local_argument_into_packed_eq(index, &packed, function);
             if copied {

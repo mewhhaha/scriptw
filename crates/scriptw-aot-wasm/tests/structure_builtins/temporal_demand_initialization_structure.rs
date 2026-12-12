@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 const BOOTSTRAP: &str = include_str!("../../src/builtins/bootstrap.rs");
 const TEMPORAL: &str = include_str!("../../src/builtins/bootstrap/temporal_initialization.rs");
+const SLOTS: &str = include_str!("../../src/realm_intrinsic_slot.rs");
 const FUNCTIONS: &str = include_str!("../../src/functions.rs");
 const LOADER: &str = include_str!("../../src/functions/realm_intrinsic.rs");
 const FAMILIES: &str = include_str!("../../src/intrinsics/temporal/members.rs");
@@ -68,11 +69,7 @@ fn initial_realm_bootstrap_excludes_the_complete_temporal_allocation_graph() {
 
 #[test]
 fn every_temporal_family_identity_crosses_the_external_ensure_boundary() {
-    let slots = bounded(
-        FUNCTIONS,
-        "pub(crate) enum NonArrayRealmIntrinsicSlot {",
-        "\n}",
-    );
+    let slots = bounded(SLOTS, "pub(crate) enum NonArrayRealmIntrinsicSlot {", "\n}");
     let all_temporal_slots: BTreeSet<_> = slots
         .lines()
         .map(str::trim)

@@ -2,9 +2,9 @@
 
 **JavaScript compiled ahead of time to WebAssembly.** No interpreter, no JIT warmup: a precompiled program starts in a few milliseconds.
 
-![Scriptw and Node 26 latency across six edge workloads: process launch, fresh tenant and warm execution](docs/rust-rewrite/assets/local-20261204-p12/edge-latency.svg)
+![Scriptw and Node 26 latency across six edge workloads: process launch, fresh tenant and warm execution](docs/rust-rewrite/assets/local-20261212/edge-latency.svg)
 
-From process launch, precompiled Scriptw (`scriptw-run`) finished six edge workloads **6.13× faster than Node 26** (geometric mean, 2026-12-04), won **all 6 of 6** loaded fresh-tenant runs (**1.75×** geomean), and beat Node 26 on **5 of 6** classic and **5 of 6** CommonJS workloads in 1-CPU warm execution (**0.832×** / **0.788×** geomean, **48.2 µs** vs 57.9 / 61.2 µs).
+On 2026-12-12, six edge programs launched and finished in **3.47 ms** with precompiled Scriptw and **21.40 ms** with Node 26.15.0 (geometric means). [Against Porffor Alpha 27](#compared-with-other-compilers), standalone Scriptw WASI commands won all 17 single-call launches and all 17 batches in two runs.
 
 ## What it is
 
@@ -26,7 +26,15 @@ printf 'print("Hello Wasm");\n' > hello.js
 ./target/release/scriptw run hello.js
 ```
 
-For fast starts, compile ahead of time and run the image:
+For a standalone command on Linux x86-64, use this checkout and the [pinned wtime AOT tool](CONTRIBUTING.md#standalone-wasi-launch-comparison). With `wtime-aot` on your path, compile the WASI module once and launch the resulting executable.
+
+```sh
+./target/release/scriptw build wasi hello.js -o hello.wasm
+app=$(wtime-aot build hello.wasm --backend x64 --jobs 1 --cache target/wtime-cache)
+"$app"
+```
+
+The standard Scriptw host can run precompiled images directly.
 
 ```sh
 ./target/release/scriptw precompile hello.js -o hello.swep
@@ -39,6 +47,8 @@ For a smaller precompiled-only runner binary without the JS compiler or Test262 
 cargo build --locked --release -p scriptw-run --bin scriptw-run
 ./target/release/scriptw-run hello.swep
 ```
+
+On Linux x86-64 with glibc, use [`cargo build-runner-static`](CONTRIBUTING.md#static-runner-for-linux-x86-64) for the fastest measured full runner. It supports linked images. If every image runs without the shared runtime, you can instead add `--features standalone-only` to the regular build to omit it. This smaller runner rejects linked images. [How to check an image](docs/rust-rewrite/runtime-requirements.md#standalone-images)
 
 A precompiled image runs on the same Scriptw build and CPU features that produced it.
 One-shot script execution can omit legacy `caller` and `arguments` bookkeeping when the compiler proves the whole script cannot observe them. Use `--standalone` with `build wasm` or `precompile` to enable this proof for an artifact used solely through its entry point.
@@ -59,7 +69,7 @@ Going further:
 - **Reuse compiled worker functions.** Keep a deployment's compiled functions through fresh NativeHost Stores. [Deployment guide](docs/rust-rewrite/contracts/foreign-modules.md#reuse-compiled-functions-in-fresh-stores)
 - **Prefetch profiled worker pages on Linux.** Attach measured startup and first-request file ranges to a sealed native image. [Prefetch guide](docs/rust-rewrite/contracts/foreign-modules.md#prefetch-a-sealed-native-image)
 - **Snapshot an initialized app.** Restore it into a fresh tenant Store with `EmbeddedRuntime::instantiate_from_snapshot`.
-- **Emit a compact portable `P.wasm` or self-contained WASI module.** `scriptw build wasm --standalone --compact hello.js -o hello.wasm` omits optional metadata/debug sections and compacts program tables; `scriptw build wasi hello.js -o hello.wasi.wasm` links a single WASI Preview 1 module (`_start` + `memory`) with dead-builtin and GC-type compaction (`--pruning auto|families|full`, `--module` with `"stdin"` `readByte` import, requiring a Wasm GC + exception-handling + tail-call WASI runtime such as Wasmtime 47).
+- **Emit portable Wasm.** `scriptw build wasm --standalone --compact hello.js -o hello.wasm` omits optional metadata and compacts program tables. [WASI commands](docs/rust-rewrite/runtime-requirements.md#wasi-commands-for-print-only-scripts) use Preview 1. Simple output and bounded clock-dependent calculations can run without GC. General programs can require GC, exceptions and tail calls.
 - **Inspect the Wasm.** `SCRIPTW_WASM_DUMP=hello.wasm ./target/release/scriptw build wasm hello.js`.
 - **Build an optimized compiler binary.** `scripts/build-dist.sh pgo` ([recipe and limits](CONTRIBUTING.md#dist-compiler-binary), [notices](THIRD-PARTY-NOTICES.md)).
 
@@ -67,28 +77,21 @@ Going further:
 
 On 2026-12-11, Scriptw could compute the final output of all 17 fixed-input benchmarks at compile time. The resulting Wasm programs needed no shared runtime or GC allocations. Compared with Scriptw at `b6e2685c1`, **execution was 98.5× faster** and **program Wasm was 98.2× smaller** by geometric mean. Including fresh Store setup, the speedup was **11.1×**.
 
-With runtime inputs, Scriptw can keep private object fields in locals when the object’s identity is unobservable. Across three separate object benchmarks, including one that returns the object, execution time and Wasm size each fell by **about 6%**. [Measurements and scope](docs/rust-rewrite/benchmarks.md#compiler-performance-2026-12-11)
+With runtime inputs, Scriptw can keep private object fields in locals across branches and loops. On 2026-12-12, a [focused benchmark](docs/rust-rewrite/benchmarks.md#compile-time-layout-inference) used **27.9% fewer instructions** in a private loop and **18.0% fewer** when reading a large object in a loop. Early returns used 1.3% more instructions. The program grew by 889 bytes of Wasm.
+
+In the [DD HTTP benchmark](docs/rust-rewrite/benchmarks.md#dd-worker-http-2026-12-12) on 2026-12-12, the local ABI 134 build used **17.4% less server CPU per text request** and **23.9% less per JSON request** than preview 15. With DD’s updated x86-64 bootstrap compression, the server shrank from 67.33 MB to **60.81 MB**. Compared with DD’s earlier ABI 128 build, the JavaScript thread executed 10.0% more instructions for text and 27.2% fewer for JSON.
 
 ## Compared with Node
 
-Measured 2026-12-04 (`v0.1.0-preview.12`, Runtime ABI 121, `wtime v0.4.0`) on a Ryzen 7 7800X3D with a warm file cache against Node 26.13.1 (V8 14.6.202.34-node.40). Scriptw ran `--standalone --native-only` precompiled images with `scriptw-run`; Node ran the same JavaScript with its disk compile cache disabled. React SSR and Flight rows retain the 2026-11-29 panel.
+On 2026-12-12 we compared the local ABI 134 build with [Node 26.15.0](https://nodejs.org/en/blog/release/v26.15.0) on one Ryzen 7 7800X3D CPU with a warm file cache. `scriptw-run` loaded precompiled images. Node ran source with its disk compile cache disabled.
 
-| | Scriptw | Node |
-| --- | ---: | ---: |
-| Empty program, launch to exit | **1.29 ms** (4.6 MiB RSS) | 15.98 ms (48.5 MiB RSS) |
-| Six edge workloads, launch to exit | **2.83–3.45 ms** (9.2–11.5 MiB RSS) | 17.31–20.97 ms (48.6–50.6 MiB RSS) |
-| Six edge workloads, fresh tenant (geomean) | **383 µs** (6/6 wins) | 670 µs |
-| Six edge workloads, warm `run()`, 1 CPU (geomean) | **48.2 µs** (5/6 classic, 5/6 CJS wins) | 57.9 µs classic / 61.2 µs CJS |
-| Six edge workloads, warm `run()`, unpinned (geomean)* | **103.4 µs** (4/6 classic, 3/6 CJS wins) | 106.6 µs classic / **103.2 µs** CJS |
-| React SSR, launch to first HTML (2026-11-29) | **35.4 ms** | 70.8 ms |
-| React SSR, code loaded, fresh tenant to HTML (2026-11-29) | 4.4 ms | **2.6 ms** |
-| React Flight request, warmed up median (2026-11-29) | 405 µs | **283 µs** |
+| Six edge workloads, geometric mean | Scriptw | Node | Scriptw wins |
+| --- | ---: | ---: | ---: |
+| Launch to exit | 3.47 ms | 21.40 ms | 6/6 |
+| Fresh tenant with code loaded | 281.66 µs | 591.03 µs | 6/6 |
+| Warm call | 56.73 µs | 67.81 µs classic / 70.33 µs CommonJS | 5/6 in both |
 
-Scriptw leads across fresh-process launches (**6.13×** geomean on the six edge apps; **5.30×** with the full `scriptw` CLI), loaded fresh-tenant creation (**1.75×** geomean, **6 of 6** wins), memory footprint (**~4.4–10.5×** lower Peak RSS, down to **4.6 MiB** on empty and **9.2–9.6 MiB** on four of six edge apps), and 1-CPU warm steady-state execution (**0.832×** Node 26 classic, **0.788×** CJS, **5 of 6** wins on both). *An external CPU burst (`loadavg 5.2 → 39.8`) inflated both engines during the unpinned multi-core panel; on an idle multi-core host V8's parallel TurboFan warmup retains a small unpinned lead. [Full results and methods](docs/rust-rewrite/benchmarks.md)
-
-On the November 30 JSON benchmark, Scriptw materialized 128 repeated-key records in **77.5 ns per record**, compared with **88.5 ns** in Node 24.12.0. Node still led on escape-heavy strings and the larger CLDR document. [JSON parsing results](docs/rust-rewrite/benchmarks.md#json-parsing-and-materialization-2026-11-30)
-
-In November 30–December 3 worker embeddings with DD, finite-source lowering deduplication and deployment-owned function reuse brought bundled React 19.3.1 Flight clean deployment from **14.38 s to 2.71 s** and fresh-Store first response from **13.99 s to 7.78 ms** ([React Flight results](docs/rust-rewrite/benchmarks.md#dd-react-flight-deployment-and-first-request)). On the warm `/text` worker with packed HTTP entry, typed method dispatch, and the fast `wtime` host path, DD reached **16.32 µs** p50 (**2.04×** paired p50 against Cloudflare `workerd` at **33.23 µs**), confirmed in an independent 24-pair repeat at **17.16 µs** vs **34.51 µs** (**2.01×**, 95% CI **1.98×–2.03×**; [DD warm-text results](docs/rust-rewrite/benchmarks.md#dd-warm-text-worker-2026-11-30)).
+Peak RSS ranged from 10.54 to 11.06 MiB for Scriptw and 60.75 to 61.56 MiB for Node. Middleware was the warm loss at 17.10 µs versus 11.36 / 12.16 µs. [Measurements and methods](docs/rust-rewrite/benchmarks.md#native-cold-start-and-edge-2026-12-12)
 
 ## Conformance
 
@@ -125,22 +128,22 @@ The full run covers compiler `bac35c4b8`. Later changes ran the affected Rust su
 
 ## Compared with other compilers
 
-**Porffor** (0.61.13) and Scriptw both compiled to Wasm for this comparison. On the same wtime AOT engine, Porffor had lower fresh-process latency on **10 of 13** kernels with matching output. Scriptw led on **9 of 13** with code loaded and a fresh tenant, and **10 of 13** on execution alone. Scriptw matched Node on all 17 kernels and six edge workloads. None of Porffor's six edge outputs qualified for timing.
+On 2026-12-12 the [full static runner](CONTRIBUTING.md#static-runner-for-linux-x86-64) launched one call with a live input in **1.915 ms** versus **2.000 ms** for [Porffor Alpha 27](https://github.com/CanadaHonk/porffor/releases/tag/alpha-27). It won **10/17** cases and **11/17** on repeat. One large win accounted for most of the first pass’s lead. The default dynamic runner won **1/17** and **2/17**.
 
-![Scriptw and Porffor Wasm on wtime AOT across process launch, fresh tenant and execution](docs/rust-rewrite/assets/local-20261129/wasm-kernels.svg)
+Standalone WASI commands won **17/17** single calls and **17/17** batches on both passes. They also launched faster on all five comparable edge apps. Sharing JSON formatting cut their combined size from **7.75 MB to 5.41 MB** with wtime’s size setting. [Binaryen](CONTRIBUTING.md#smaller-standalone-wasi-commands) reduced that to **4.51 MB**, still **2.64×** Porffor’s **1.71 MB**. Times include process startup, output and exit.
 
-**Scriptc** (compiled to Wasm, same Wasmtime host) was last measured on 2026-11-17 against an older Scriptw. Scriptw was faster on 15 of 17 kernels, taking about 0.47× Scriptc's time. On the five edge workloads Scriptc completed, Scriptw took 0.9–2.6× its time.
+![Single-call launches against Porffor Alpha 27 with the dynamic runner, static runner and standalone WASI commands](docs/rust-rewrite/assets/local-20261212/porffor-abi135.svg)
 
-[Porffor Wasm results](docs/rust-rewrite/benchmarks.md#wasm-comparison) · [Scriptc results](docs/rust-rewrite/benchmark-archive.md#runtime-comparison) · [Past benchmark runs](docs/rust-rewrite/benchmark-archive.md)
+In the earlier comparison with runtime inputs on the same Wasm engine, Scriptw won 12 of 17 execution comparisons with Scriptc 0.5.2 and 9 of 13 with the earlier Porffor 0.61.13. Both peers won more fresh launches. [Native results and sizes](docs/rust-rewrite/benchmarks.md#porffor-alpha-27-2026-12-12) · [Wasm comparisons](docs/rust-rewrite/benchmarks.md#wasm-compilers-2026-12-12) · [Past runs](docs/rust-rewrite/benchmark-archive.md)
 
 ## Limits
 
-- **One backend.** Scriptw builds use a pinned Git revision of `wtime-aot-host`. Browsers, bare WASI and other Wasm engines are unverified.
+- **One backend.** Scriptw builds use a pinned Git revision of `wtime-aot-host`. The WASI checks cover specific commands on wtime and Wasmtime 47. Browser support is unverified.
 - **No runtime `eval`.** `eval` and `new Function` are unsupported in standalone Wasm ([runtime requirements](docs/rust-rewrite/runtime-requirements.md)).
 - **Few Web APIs.** UTF-8 codecs, byte streams, events, abort signals and tasks work as far as the tested React Server Components fixtures need. Fetch, Request, URL and the DOM are unsupported.
 - **Size limits.** Very large strings and BigInts, nesting beyond 1,000 levels and recursion beyond 4,096 frames throw `RangeError` or `SyntaxError` ([exact limits](docs/rust-rewrite/runtime-requirements.md#implementation-limits)).
 - **Untrusted input.** Compilation has no internal memory limit or deadline, so compile untrusted code under an OS memory cap and timeout. Execution deadlines are exercised on Linux x86-64 only ([contract](docs/rust-rewrite/contracts/execution-deadlines.md)).
-- **Runtime ABI 133.** Rebuild bundles and images made under an earlier ABI ([details](docs/rust-rewrite/runtime-requirements.md#runtime-abi)).
+- **Runtime ABI 135.** Rebuild bundles and images made under an earlier ABI ([details](docs/rust-rewrite/runtime-requirements.md#runtime-abi)).
 - **Opt-in extras.** Pooled GC heaps ([measurements](docs/rust-rewrite/benchmark-archive.md#pooled-gc-heaps-2026-11-19)) and profile-guided compilation ([contract](docs/rust-rewrite/contracts/profile-guided-compilation.md)) are experimental.
 
 [Development and verification](CONTRIBUTING.md) · [Current work](docs/rust-rewrite/current-inventory.md) · [Compiler and runtime contracts](docs/rust-rewrite/contracts/README.md) · [Benchmark details](docs/rust-rewrite/benchmarks.md)

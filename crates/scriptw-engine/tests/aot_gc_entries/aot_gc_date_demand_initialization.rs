@@ -18,13 +18,13 @@ struct HostReads {
     order: Mutex<Vec<&'static str>>,
 }
 
-struct FixedClock(Arc<HostReads>);
+struct FixedClock(Arc<HostReads>, i64);
 
 impl HostClock for FixedClock {
     fn utc_epoch_milliseconds(&self) -> UtcEpochMilliseconds {
         self.0.wall.fetch_add(1, Ordering::Relaxed);
         self.0.order.lock().unwrap().push("clock");
-        UtcEpochMilliseconds::new(1234).expect("fixed valid Date clock")
+        UtcEpochMilliseconds::new(self.1).expect("fixed valid Date clock")
     }
 
     fn monotonic_instant(&self) -> MonotonicClockInstant {
@@ -34,7 +34,7 @@ impl HostClock for FixedClock {
 
 fn realm(reads: &Arc<HostReads>) -> Realm {
     RealmBuilder::new()
-        .with_host_clock(Box::new(FixedClock(Arc::clone(reads))))
+        .with_host_clock(Box::new(FixedClock(Arc::clone(reads), 1234)))
         .with_system_time_zone(ConfiguredSystemTimeZone::resolve("+01:00").unwrap())
         .build()
 }
@@ -651,4 +651,119 @@ fn rooted_snapshot_resolves_unread_date_and_preserves_cycle_flags_and_utc_gmt_id
         "snapshot resolution is metadata-only"
     );
     assert!(outcome.output_events.is_empty());
+}
+
+#[test]
+fn bounded_reductions_read_each_realms_clock_once_and_keep_signed_remainders() {
+    scriptw_engine::configure_compilation_jobs(1).unwrap();
+    let source = r#"
+        var offset = Date.now() % 17, n = offset + 17;
+        print(offset);
+        print(offset - 9007199254740975);
+        (function() {
+            var a = [];
+            for (var i = 0; i < n; i++) a.push({x:i*i, y:(7*i+3)%11});
+            var total = 2;
+            for (var j = 0; j < a.length; j++) total += a[j].x - a[j].y;
+            print(String(total));
+        })();
+    "#;
+    check_clock_reduction(source, |offset| {
+        let sum = (0..offset + 17).fold(2, |sum, i| sum + (i * i - (7 * i + 3) % 11));
+        [offset, offset - 9_007_199_254_740_975, sum]
+    });
+}
+
+#[test]
+fn bounded_reductions_preserve_original_order_and_utf16_across_prefixes() {
+    scriptw_engine::configure_compilation_jobs(1).unwrap();
+    check_clock_reduction(
+        r#"
+        var n = 17 + Date.now()%17;
+        (function() {
+            var a = [];
+            for (var i=n; i>0; i--) a.push(3*i+5);
+            var b = a.toSorted(function(x,y){return x-y;});
+            var total = a[0];
+            for (var j=0; j<b.length; j++) total += (j+1)*b[j];
+            print(total);
+        })();
+    "#,
+        |offset| {
+            let n = 17 + offset;
+            [(1..=n).fold(3 * n + 5, |sum, i| sum + i * (3 * i + 5))]
+        },
+    );
+    check_clock_reduction(
+        r#"
+        var n = 17 + Date.now()%17;
+        (function() {
+            var a = [];
+            for (var i=0; i<n; i++) a.push("\ud800z");
+            var s = a.join("\u0000");
+            print(s.length + s.charCodeAt(1) + s.charCodeAt(s.length-2));
+        })();
+    "#,
+        |offset| [3 * (17 + offset) - 1 + 122 + 0xd800],
+    );
+    check_clock_reduction(
+        r#"
+        var n = 17 + Date.now()%17;
+        (function() {
+            var a = [];
+            for (var i=0; i<n; i++) a.push(i%3===0 ? "ab" : i%3===1 ? null : "z");
+            print(a.join("..").length);
+        })();
+    "#,
+        |offset| {
+            let n = 17 + offset;
+            [(0..n).fold(2 * (n - 1), |sum, i| sum + [2, 0, 1][(i % 3) as usize])]
+        },
+    );
+}
+
+fn check_clock_reduction<const N: usize>(source: &str, expected: impl Fn(i64) -> [i64; N]) {
+    let compiler = Engine::new(RealmBuilder::new().build());
+    let unit = compiler.compile_script(source, compile_options()).unwrap();
+    let artifact = compiler.emit_wasm(&unit).unwrap();
+    assert!(artifact.runtime.is_none());
+    let mut config = wasmtime::Config::new();
+    scriptw_engine::configure_wasm_runtime(
+        &mut config,
+        scriptw_engine::NativeCompilationPolicy::Fast,
+        scriptw_engine::CompilationJobs::current(),
+    );
+    let engine = wasmtime::Engine::new(&config).unwrap();
+    let runtime = scriptw_engine::EmbeddedRuntime::compile(&engine, &artifact).unwrap();
+    for millis in [
+        UtcEpochMilliseconds::MIN,
+        -17,
+        -16,
+        -1,
+        0,
+        16,
+        UtcEpochMilliseconds::MAX,
+    ] {
+        let reads = Arc::new(HostReads::default());
+        let realm = RealmBuilder::new()
+            .with_host_clock(Box::new(FixedClock(Arc::clone(&reads), millis)))
+            .build();
+        let mut store = wasmtime::Store::new(&engine, runtime.new_state(realm, ()).unwrap());
+        store.limiter(|state| state.limits_mut());
+        let instance = runtime
+            .prepare_standard()
+            .unwrap()
+            .instantiate(&mut store)
+            .unwrap();
+        let observed = instance.evaluate(&mut store).unwrap();
+        assert_eq!(
+            observed.output_events,
+            expected(millis % 17).map(|n| HostOutputEvent::PrintLine(n.to_string()))
+        );
+        assert_eq!(
+            observed.completion,
+            ObservedCompletion::Normal(ObservedJsValue::Undefined)
+        );
+        assert_eq!(reads.wall.load(Ordering::Relaxed), 1);
+    }
 }

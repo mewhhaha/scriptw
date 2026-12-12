@@ -4,6 +4,8 @@ use super::parse_frame_state::{
 };
 use super::*;
 
+mod repeated;
+
 impl FunctionBuilder<'_> {
     /// A fresh extensible ordinary object inheriting %Object.prototype%,
     /// born on the shared empty compact shape like `{}`.
@@ -84,19 +86,39 @@ impl FunctionBuilder<'_> {
             .reserve_gc_local::<CompactDataShape, Nullable>(f)
             .initialize_null(s, f);
         let resolved = self.open_frame(ControlFrameKind::Block, f);
+        // A raw match at every ordinal has already checked the keys. A
+        // shorter object can still match a prefix, so also check the count.
+        let alternate = self.open_frame(ControlFrameKind::Block, f);
         scratch.prefix_shape.load(s, f).is_null(f);
-        f.instruction(&Instruction::I32Eqz);
-        self.open_frame(ControlFrameKind::If, f);
-        result.replace(scratch.prefix_shape.load(s, f), f);
+        self.emit_branch_if_to_target(alternate, f);
+        let candidate = s
+            .reserve_gc_local(f)
+            .initialize(scratch.prefix_shape.load(s, f).require_non_null(f), f);
+        let candidate_keys = s.reserve_gc_local(f).initialize(
+            s.field(CompactDataShapeSchema::KEYS)
+                .read(&candidate, s, f)
+                .reference(),
+            f,
+        );
+        s.array_type::<CompactShapeKeys>()
+            .length(&candidate_keys, s, f);
+        candidate_keys.clear(f);
+        window.count.load(f);
+        f.instruction(&Instruction::I32Ne);
+        self.emit_branch_if_to_target(alternate, f);
+        result.replace(candidate.load(s, f).nullable(), f);
+        candidate.clear(f);
         self.emit_branch_to_target(resolved, f);
-        self.pop_control(ControlFrameKind::If);
+        self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
+        // A nested object or a key miss invalidates the incremental proof.
+        // Check the other recent shape against the complete buffered keys.
         let transition_lookup = self.open_frame(ControlFrameKind::Block, f);
-        scratch.previous_shape.load(s, f).is_null(f);
+        scratch.alternate_shape.load(s, f).is_null(f);
         self.emit_branch_if_to_target(transition_lookup, f);
         let prior = s
             .reserve_gc_local(f)
-            .initialize(scratch.previous_shape.load(s, f).require_non_null(f), f);
+            .initialize(scratch.alternate_shape.load(s, f).require_non_null(f), f);
         let keys = s.reserve_gc_local(f).initialize(
             s.field(CompactDataShapeSchema::KEYS)
                 .read(&prior, s, f)
@@ -116,10 +138,14 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32GeU);
         self.emit_branch_if_to_target(matched, f);
         let actual = window.key(ordinal, s, f);
-        let _ = actual.load(s, f);
-        s.array_type::<CompactShapeKeys>()
-            .read(&keys, ordinal, s, f);
-        f.instruction(&Instruction::RefEq);
+        let expected = s.reserve_gc_local(f).initialize(
+            s.array_type::<CompactShapeKeys>()
+                .read(&keys, ordinal, s, f)
+                .reference(),
+            f,
+        );
+        self.emit_string_payload_equality_i32(&actual, &expected, f);
+        expected.clear(f);
         f.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(transition_lookup, f);
         actual.clear(f);
@@ -378,6 +404,9 @@ impl FunctionBuilder<'_> {
             .reserve_gc_local(f)
             .initialize(shape.load(s, f).require_non_null(f), f);
         self.emit_json_publish_private_object(container, &known, &window, f);
+        scratch
+            .alternate_shape
+            .replace(scratch.previous_shape.load(s, f), f);
         scratch
             .previous_shape
             .replace(known.load(s, f).nullable(), f);

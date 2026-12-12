@@ -82,6 +82,24 @@ enum LocalArgumentsObservation {
     DeferredLegacy { binds_this: bool },
 }
 
+/// These initializers cannot call user code or inspect the argument list.
+pub(crate) fn plain_parameters_with_literal_defaults(params: &[FunctionParamIr]) -> bool {
+    params.iter().all(|param| {
+        !param.is_rest
+            && param.bound_names() == [param.name.as_str()]
+            && param.default_init.as_ref().is_none_or(|init| {
+                matches!(
+                    init.expr,
+                    ExprIr::Null
+                        | ExprIr::Undefined
+                        | ExprIr::Boolean(_)
+                        | ExprIr::Number(_)
+                        | ExprIr::String(_)
+                )
+            })
+    })
+}
+
 impl LocalArgumentsObservation {
     fn admit(source: &FunctionIr, transport: ClosedSloppyTransport) -> Option<Self> {
         let single_parameter_method = matches!(
@@ -93,12 +111,18 @@ impl LocalArgumentsObservation {
                 source.protocol,
                 FunctionProtocolIr::OrdinaryCallAndConstruct | FunctionProtocolIr::Arrow
             ))
-            || source
-                .params
-                .iter()
-                .any(|p| p.default_init.is_some() || p.is_rest)
+            || source.params.iter().any(|p| p.is_rest)
         {
             return None;
+        }
+        // Missing and explicitly undefined lanes both run the normal
+        // parameter initializer. Only an unobserved strict argument list
+        // can discard the distinction between those calls here.
+        if source.params.iter().any(|p| p.default_init.is_some()) {
+            if !source.strict || !plain_parameters_with_literal_defaults(&source.params) {
+                return None;
+            }
+            return UnobservedStrictArguments::admit(source).map(|_| Self::Unobserved);
         }
         match transport {
             ClosedSloppyTransport::Local { binds_this } => {
@@ -284,7 +308,7 @@ mod tests {
                 "export function make(a,b,c,d,e) { return () => arguments[4]; }",
                 false,
             ),
-            ("export function make(a,b,c,d,e=1) { return e; }", false),
+            ("export function make(a,b,c,d,e=1) { return e; }", true),
             ("export function make(a) { return arguments.length; }", true),
             (
                 "export function make(a) { return () => arguments[0]; }",
@@ -295,7 +319,19 @@ mod tests {
                 false,
             ),
             ("export function make(...a) { return a[0]; }", false),
-            ("export function make(a=1) { return a; }", false),
+            ("export function make(a=1) { return a; }", true),
+            (
+                "export function make(a=1) { return arguments.length; }",
+                false,
+            ),
+            (
+                "export function make(a=arguments.length) { return a; }",
+                false,
+            ),
+            (
+                "export function make(a,b,c,d,e,f,g,h=false) { this.h=h; }",
+                true,
+            ),
             ("export function make(a,b,c,d,e,f,g) { return g; }", true),
             (
                 "export function make(a,b,c,d,e,f,g,h,i,j,k,l) { return l; }",
@@ -521,12 +557,10 @@ enum LocalArgumentsOwner {
     Native(NativeLocalArgumentsBuiltin),
 }
 
-/// Native algorithms that read at most their typed local argument slots
-/// (2 for Narrow, 6 for Wide) and never observe the argument count or any
-/// later argument. An absent argument is undefined in both ABIs, so the vector
-/// adapter and a direct local call reach the same algorithm. A body that reads
-/// the count or the vector cannot be compiled for this ABI (`BodyEntryLocals`
-/// rejects it at emission).
+/// Native algorithms use padded argument lanes (2 for Narrow, 6 for Wide).
+/// EmbedAsyncContext needs the Wide count and original adapter vector. A
+/// zero-argument call reads the context, a one-argument call writes it, and
+/// the nine-argument request projection inspects values beyond the lanes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NativeLocalArgumentsBuiltin {
     FunctionPrototypeSymbolHasInstance,
@@ -588,11 +622,12 @@ pub(crate) enum NativeLocalArgumentsBuiltin {
     DataViewPrototypeGetUint32,
     DataViewPrototypeGetFloat64,
     TypedArrayPrototypeBufferGetter,
+    EmbedAsyncContext,
 }
 
 impl NativeLocalArgumentsBuiltin {
     /// Declaration order is the order of the common R suffix of local bodies.
-    pub(crate) const ALL: [Self; 59] = [
+    pub(crate) const ALL: [Self; 60] = [
         Self::FunctionPrototypeSymbolHasInstance,
         Self::ObjectGetPrototypeOf,
         Self::ObjectHasOwn,
@@ -652,11 +687,12 @@ impl NativeLocalArgumentsBuiltin {
         Self::DataViewPrototypeGetUint32,
         Self::DataViewPrototypeGetFloat64,
         Self::TypedArrayPrototypeBufferGetter,
+        Self::EmbedAsyncContext,
     ];
 
     pub(crate) const fn arity(self) -> LocalArgumentsArity {
         match self {
-            Self::JsonStringify => LocalArgumentsArity::Wide,
+            Self::JsonStringify | Self::EmbedAsyncContext => LocalArgumentsArity::Wide,
             _ => LocalArgumentsArity::Narrow,
         }
     }
@@ -728,6 +764,7 @@ impl NativeLocalArgumentsBuiltin {
             Self::TypedArrayPrototypeBufferGetter => {
                 StandardBuiltinId::TypedArrayPrototypeBufferGetter
             }
+            Self::EmbedAsyncContext => StandardBuiltinId::EmbedAsyncContext,
         }
     }
 
@@ -819,7 +856,9 @@ impl PlannedLocalArgumentsEntry {
     pub(super) fn needs_argument_snapshot(&self) -> bool {
         match &self.owner {
             LocalArgumentsOwner::Source { proof, .. } => proof.needs_argument_snapshot,
-            LocalArgumentsOwner::Native(_) => false,
+            LocalArgumentsOwner::Native(native) => {
+                *native == NativeLocalArgumentsBuiltin::EmbedAsyncContext
+            }
         }
     }
 

@@ -18,10 +18,16 @@ use std::{
     },
 };
 
+const MIN_CACHED_EXECUTION_STACKS: usize = 16;
+
 fn max_cached_execution_stacks() -> usize {
     static CAP: OnceLock<usize> = OnceLock::new();
     *CAP.get_or_init(|| {
-        std::thread::available_parallelism().map_or(16, |n| n.get().saturating_mul(2).clamp(16, 64))
+        std::thread::available_parallelism().map_or(MIN_CACHED_EXECUTION_STACKS, |n| {
+            n.get()
+                .saturating_mul(2)
+                .clamp(MIN_CACHED_EXECUTION_STACKS, 64)
+        })
     })
 }
 
@@ -217,10 +223,12 @@ fn take_execution_stack() -> GuardedStack {
 
 #[cfg(all(unix, any(target_arch = "x86_64", target_arch = "aarch64")))]
 fn try_reserve_cached_slot() -> bool {
-    let cap = max_cached_execution_stacks();
     CACHED_EXECUTION_STACK_COUNT
         .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-            (count < cap).then_some(count + 1)
+            // Every cap admits the first slots. Defer CPU affinity and cgroup
+            // discovery until a reservation could actually depend on them.
+            (count < MIN_CACHED_EXECUTION_STACKS || count < max_cached_execution_stacks())
+                .then_some(count + 1)
         })
         .is_ok()
 }

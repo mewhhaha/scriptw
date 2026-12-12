@@ -24,6 +24,13 @@ const INTL_CUSTOM_SECTION_ZSTD_LEVEL: i32 = 9;
 /// Compresses canonical Intl component bytes into the bounded `SCRWIZ01`
 /// Wasm custom-section framing. Identity digests remain over canonical raw bytes.
 pub fn encode_intl_custom_section(raw: &[u8]) -> Result<Vec<u8>, IntlDataImageError> {
+    encode_section(raw, &[])
+}
+
+fn encode_section(
+    raw: &[u8],
+    assets: &[crate::data_pack::Asset],
+) -> Result<Vec<u8>, IntlDataImageError> {
     if raw.is_empty() || raw.len() > MAX_INTL_COMPONENT_IMAGE_BYTES {
         return Err(IntlDataImageError::Framing(
             "Intl custom section exceeds the admitted resource extent",
@@ -31,13 +38,36 @@ pub fn encode_intl_custom_section(raw: &[u8]) -> Result<Vec<u8>, IntlDataImageEr
     }
     let raw_len = u32::try_from(raw.len())
         .map_err(|_| IntlDataImageError::Framing("Intl custom section length overflow"))?;
-    let compressed = zstd::bulk::compress(raw, INTL_CUSTOM_SECTION_ZSTD_LEVEL)
-        .map_err(IntlDataImageError::consumer)?;
-    let mut output = Vec::with_capacity(INTL_CUSTOM_SECTION_ZSTD_HEADER_BYTES + compressed.len());
+    let mut output = Vec::new();
     output.extend_from_slice(INTL_CUSTOM_SECTION_ZSTD_MAGIC);
     output.extend_from_slice(&raw_len.to_le_bytes());
-    output.extend_from_slice(&compressed);
+    // Zstd decodes consecutive frames as one stream. Keep each matching asset
+    // byte-identical to the pack so the package dictionary can reference it.
+    // Neither the standalone section nor its decoder needs that dictionary.
+    let mut remaining = raw;
+    for &asset in assets {
+        let bytes = asset.bytes()?;
+        let Some(at) = remaining
+            .windows(bytes.len())
+            .position(|part| part == bytes)
+        else {
+            break;
+        };
+        append_frame(&mut output, &remaining[..at])?;
+        output.extend_from_slice(asset.compressed()?);
+        remaining = &remaining[at + bytes.len()..];
+    }
+    append_frame(&mut output, remaining)?;
     Ok(output)
+}
+
+fn append_frame(output: &mut Vec<u8>, raw: &[u8]) -> Result<(), IntlDataImageError> {
+    if !raw.is_empty() {
+        let compressed = zstd::bulk::compress(raw, INTL_CUSTOM_SECTION_ZSTD_LEVEL)
+            .map_err(IntlDataImageError::consumer)?;
+        output.extend_from_slice(&compressed);
+    }
+    Ok(())
 }
 
 /// Decodes a `SCRWIZ01` zstd-compressed Wasm `scriptw.intl-*` custom section,
@@ -100,7 +130,27 @@ pub(crate) fn encode_minimal_custom_section(
     if let Some(cached) = CACHE[index].get() {
         return Ok(Arc::clone(cached));
     }
-    let encoded: Arc<[u8]> = encode_intl_custom_section(raw)?.into();
+    use crate::data_pack::Asset;
+    let assets: &[Asset] = match component {
+        IntlDataComponent::Locale => &[Asset::LocaleBlob, Asset::Keywords],
+        IntlDataComponent::List => &[Asset::ListBlob],
+        IntlDataComponent::Collator => &[Asset::CollatorLocales, Asset::CollatorBlob],
+        IntlDataComponent::Number => &[Asset::NumberManifest, Asset::NumberProfiles],
+        IntlDataComponent::Segmenter => &[Asset::SegmenterBlob],
+        IntlDataComponent::DisplayNames => &[Asset::DisplayNames],
+        IntlDataComponent::RelativeTime => &[Asset::RelativeTime],
+        IntlDataComponent::Duration => &[Asset::Duration],
+        IntlDataComponent::NamedTimeZones => &[Asset::NamedTimeZones],
+        IntlDataComponent::DateTime => &[Asset::DateTimeProfile, Asset::CalendarBlob],
+        IntlDataComponent::TimeZoneNames => &[Asset::TimeZoneNames],
+        IntlDataComponent::LocaleInformation => &[
+            Asset::LocaleCalendars,
+            Asset::LocaleHourCycles,
+            Asset::LocaleText,
+            Asset::LocaleWeek,
+        ],
+    };
+    let encoded: Arc<[u8]> = encode_section(raw, assets)?.into();
     Ok(Arc::clone(CACHE[index].get_or_init(|| encoded)))
 }
 

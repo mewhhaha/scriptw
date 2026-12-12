@@ -307,6 +307,12 @@ fn only_projected_strict_arguments_reads_get_counted_local_bodies() {
     let wide = WideLocalArgumentsCallable::SIGNATURE.type_index();
     canonical_index_for(&artifact, "projectedLength", wide);
     canonical_index_for(&artifact, "projectedIndex", wide);
+    // A literal default can use padded undefined without observing argc.
+    canonical_index_for(
+        &artifact,
+        "defaults",
+        LocalArgumentsCallable::SIGNATURE.type_index(),
+    );
     let signatures = declarations(&artifact);
     let names = function_names(&artifact);
     for source in [
@@ -318,7 +324,6 @@ fn only_projected_strict_arguments_reads_get_counted_local_bodies() {
         "iterator",
         "sloppy",
         "directEval",
-        "defaults",
         "rest",
     ] {
         let (index, name) = names

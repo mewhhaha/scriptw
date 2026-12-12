@@ -34,14 +34,13 @@ Catch and loop binding names are checked too. Getters, setters, coercions,
 calls, enumeration and Throws still execute normally; strict activation
 reflection cannot reveal the omitted object during reentry.
 
-Any arguments reference, direct eval, child callable creation, uninspected
-plan, non-simple parameter list or resumable protocol refuses this proof.
-Absence of an owned arguments cell alone grants no authority. The same proof
-feeds the local-arguments entry planner. It retains the two-slot entry for up
-to two simple formals and a distinct five-slot entry for three to five formals.
-Every local body retains its ordinary vector entry as an adapter. The distinct
-wide typed entry is part of shared runtime layout ABI 53; arguments-object
-omission itself adds no runtime helper ABI.
+A direct read or capture of the implicit arguments binding, direct eval,
+an uninspected plan or a resumable protocol prevents this proof. The walk
+also checks parameter initializers. Absence of an owned arguments cell
+alone grants no authority. The [local entry planner](local-arguments-call-entry.md)
+uses this proof to admit fixed arguments, including plain parameters with
+primitive literal defaults. Every local body retains its ordinary vector
+entry as an adapter.
 
 Local-count planning and root-variable reuse need only know whether the
 function has its own arguments object. Their reusable `present()` projection

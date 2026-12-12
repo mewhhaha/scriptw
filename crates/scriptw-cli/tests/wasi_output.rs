@@ -157,6 +157,20 @@ fn wasi_builds_and_executes_minimal_and_heap_scripts() {
 }
 
 #[test]
+fn wasi_catches_malformed_uri_without_an_explicit_error_constructor() {
+    let wasm = build_wasi_cli(
+        r#"try { decodeURIComponent("%E0%A4%A"); } catch (e) { print(e.name); }
+           try { encodeURI("\uD800"); } catch (e) { print(e.name); }"#,
+        "malformed-uri.js",
+        &[],
+    );
+    let result = run_wasi_module(&wasm, b"");
+    assert_eq!(result.exit_code, 0);
+    assert_eq!(result.stdout, "URIError\nURIError\n");
+    assert!(result.stderr.is_empty());
+}
+
+#[test]
 fn wasi_top_three_product_module_executes_with_stdin_and_beats_scriptc_size() {
     let source = r#"import { readByte } from "stdin";
 

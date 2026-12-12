@@ -663,6 +663,17 @@ impl PrunedBuiltins {
             push_host(HostBuiltinId::AsyncGeneratorFunctionConstructor);
         }
 
+        // URI codecs construct URIError on malformed input even when the
+        // script only catches the exception and never names its constructor.
+        let uses_uri_codec = [
+            StandardBuiltinId::EncodeUri,
+            StandardBuiltinId::EncodeUriComponent,
+            StandardBuiltinId::DecodeUri,
+            StandardBuiltinId::DecodeUriComponent,
+        ]
+        .into_iter()
+        .any(|id| guard_builtins.contains(&id) || id.global_name().is_some_and(has_name));
+
         let mut standard_builtins = Vec::new();
         for &builtin in StandardBuiltinId::all_functions() {
             if is_mandatory_core_builtin(builtin)
@@ -772,7 +783,9 @@ impl PrunedBuiltins {
                 | BuiltinFamily::Object
                 | BuiltinFamily::Function => true,
                 BuiltinFamily::Error => {
-                    dynamic_globals || builtin.global_name().is_some_and(has_name)
+                    dynamic_globals
+                        || builtin.global_name().is_some_and(has_name)
+                        || (uses_uri_codec && builtin == StandardBuiltinId::URIErrorConstructor)
                 }
                 BuiltinFamily::GlobalHelper => {
                     dynamic_globals

@@ -16,11 +16,7 @@ impl GcStructType<BindingCell> {
             .store_eq(&packed, function);
         if let Some(base) = helper_base {
             schema
-                .call_helper(
-                    crate::runtime_helpers::PackedEqUnpackArguments::new(&packed),
-                    base,
-                    function,
-                )
+                .call_unpack_helper(&packed, base, function)
                 .store(value, function);
         } else {
             unpack_eqref_into_value(&packed, value, schema, function);
@@ -50,11 +46,7 @@ impl GcStructType<BindingCell> {
             function.instruction(&Instruction::End);
             function.rarely_reached();
             schema
-                .call_helper(
-                    crate::runtime_helpers::PackedEqUnpackArguments::new(&packed),
-                    base,
-                    function,
-                )
+                .call_unpack_helper(&packed, base, function)
                 .store(value, function);
             function.instruction(&Instruction::End);
         } else {

@@ -1,0 +1,103 @@
+workload,variant,program_wasm_bytes,runtime_wasm_bytes,program_sha256_prefix,runtime_sha256_prefix,instructions_per_call,cycles_per_call
+json,Prior build,121503,11722707,cf12da455f,1301e513ca,356523,146430
+mixed,Prior build,121503,11722707,cf12da455f,1301e513ca,480563,184298
+read,Prior build,121503,11722707,cf12da455f,1301e513ca,95360,48950
+dual,Prior build,121503,11722707,cf12da455f,1301e513ca,96458,49508
+large,Prior build,121503,11722707,cf12da455f,1301e513ca,136206,66699
+ctor,Prior build,121503,11722707,cf12da455f,1301e513ca,198397,83434
+json,Share constructor fallback,104590,11722707,4b28c7f761,1301e513ca,356523,85689
+mixed,Share constructor fallback,104590,11722707,4b28c7f761,1301e513ca,480563,146199
+read,Share constructor fallback,104590,11722707,4b28c7f761,1301e513ca,95360,50299
+dual,Share constructor fallback,104590,11722707,4b28c7f761,1301e513ca,96458,47722
+large,Share constructor fallback,104590,11722707,4b28c7f761,1301e513ca,136206,62864
+ctor,Share constructor fallback,104590,11722707,4b28c7f761,1301e513ca,196413,87538
+json,Inline one shape per site,121076,11722707,04ace99f67,1301e513ca,356032,137868
+mixed,Inline one shape per site,121076,11722707,04ace99f67,1301e513ca,490415,187234
+read,Inline one shape per site,121076,11722707,04ace99f67,1301e513ca,94858,45083
+dual,Inline one shape per site,121076,11722707,04ace99f67,1301e513ca,106309,50056
+large,Inline one shape per site,121076,11722707,04ace99f67,1301e513ca,136217,59066
+ctor,Inline one shape per site,121076,11722707,04ace99f67,1301e513ca,198412,79411
+json,Share all property reads,118044,11722707,86b3ecf49c,1301e513ca,365462,157316
+mixed,Share all property reads,118044,11722707,86b3ecf49c,1301e513ca,491797,183085
+read,Share all property reads,118044,11722707,86b3ecf49c,1301e513ca,104421,52779
+dual,Share all property reads,118044,11722707,86b3ecf49c,1301e513ca,107813,52717
+large,Share all property reads,118044,11722707,86b3ecf49c,1301e513ca,126477,41562
+ctor,Share all property reads,118044,11722707,86b3ecf49c,1301e513ca,195837,81865
+json,Parse matching records directly,121503,11725586,cf12da455f,296d7decfb,234445,87873
+mixed,Parse matching records directly,121503,11725586,cf12da455f,296d7decfb,491839,173718
+read,Parse matching records directly,121503,11725586,cf12da455f,296d7decfb,95627,45704
+dual,Parse matching records directly,121503,11725586,cf12da455f,296d7decfb,96724,44811
+large,Parse matching records directly,121503,11725586,cf12da455f,296d7decfb,136460,62073
+ctor,Parse matching records directly,121503,11725586,cf12da455f,296d7decfb,198654,82137
+json,Read array-backed fields directly,121503,11722756,cf12da455f,78161dc6fa,356527,142700
+mixed,Read array-backed fields directly,121503,11722756,cf12da455f,78161dc6fa,480567,191725
+read,Read array-backed fields directly,121503,11722756,cf12da455f,78161dc6fa,95364,50848
+dual,Read array-backed fields directly,121503,11722756,cf12da455f,78161dc6fa,96471,45335
+large,Read array-backed fields directly,121503,11722756,cf12da455f,78161dc6fa,133397,65540
+ctor,Read array-backed fields directly,121503,11722756,cf12da455f,78161dc6fa,197706,88017
+json,Use a slot jump table,121587,11722964,dcd529b996,1c92f8bb19,356675,150603
+mixed,Use a slot jump table,121587,11722964,dcd529b996,1c92f8bb19,480825,191878
+read,Use a slot jump table,121587,11722964,dcd529b996,1c92f8bb19,95947,48354
+dual,Use a slot jump table,121587,11722964,dcd529b996,1c92f8bb19,97130,50826
+large,Use a slot jump table,121587,11722964,dcd529b996,1c92f8bb19,136449,62403
+ctor,Use a slot jump table,121587,11722964,dcd529b996,1c92f8bb19,198645,88426
+json,Use a balanced slot decision tree,121545,11722836,703f67f221,4c80bf989f,356728,150376
+mixed,Use a balanced slot decision tree,121545,11722836,703f67f221,4c80bf989f,480985,192972
+read,Use a balanced slot decision tree,121545,11722836,703f67f221,4c80bf989f,95577,51543
+dual,Use a balanced slot decision tree,121545,11722836,703f67f221,4c80bf989f,96888,50763
+large,Use a balanced slot decision tree,121545,11722836,703f67f221,4c80bf989f,136467,66630
+ctor,Use a balanced slot decision tree,121545,11722836,703f67f221,4c80bf989f,198645,92805
+json,First combined prototype,104590,11725635,4b28c7f761,738d06d7ac,234456,111111
+mixed,First combined prototype,104590,11725635,4b28c7f761,738d06d7ac,491839,218147
+read,First combined prototype,104590,11725635,4b28c7f761,738d06d7ac,95627,49428
+dual,First combined prototype,104590,11725635,4b28c7f761,738d06d7ac,96724,49958
+large,First combined prototype,104590,11725635,4b28c7f761,738d06d7ac,133639,68378
+ctor,First combined prototype,104590,11725635,4b28c7f761,738d06d7ac,195964,93054
+json,Shared reads with direct array access,118044,11722756,86b3ecf49c,78161dc6fa,367184,138369
+mixed,Shared reads with direct array access,118044,11722756,86b3ecf49c,78161dc6fa,493604,187105
+read,Shared reads with direct array access,118044,11722756,86b3ecf49c,78161dc6fa,106142,50486
+dual,Shared reads with direct array access,118044,11722756,86b3ecf49c,78161dc6fa,109619,53140
+large,Shared reads with direct array access,118044,11722756,86b3ecf49c,78161dc6fa,123672,61408
+ctor,Shared reads with direct array access,118044,11722756,86b3ecf49c,78161dc6fa,195144,91201
+json,Prior build repeated,121503,11722707,cf12da455f,1301e513ca,356527,155254
+mixed,Prior build repeated,121503,11722707,cf12da455f,1301e513ca,480567,201682
+read,Prior build repeated,121503,11722707,cf12da455f,1301e513ca,95364,50471
+dual,Prior build repeated,121503,11722707,cf12da455f,1301e513ca,96461,51204
+large,Prior build repeated,121503,11722707,cf12da455f,1301e513ca,136213,65500
+ctor,Prior build repeated,121503,11722707,cf12da455f,1301e513ca,198404,94474
+json,Limit retries and follow shape transitions,104590,11725625,4b28c7f761,fe625299bb,242196,66253
+mixed,Limit retries and follow shape transitions,104590,11725625,4b28c7f761,fe625299bb,372687,99112
+read,Limit retries and follow shape transitions,104590,11725625,4b28c7f761,fe625299bb,95347,34245
+dual,Limit retries and follow shape transitions,104590,11725625,4b28c7f761,fe625299bb,96443,38534
+large,Limit retries and follow shape transitions,104590,11725625,4b28c7f761,fe625299bb,133360,42550
+ctor,Limit retries and follow shape transitions,104590,11725625,4b28c7f761,fe625299bb,196063,68230
+json,Selected changes with two recent layouts,104590,11725666,4b28c7f761,02bf8c461a,243262,113616
+mixed,Selected changes with two recent layouts,104590,11725666,4b28c7f761,02bf8c461a,378092,164733
+read,Selected changes with two recent layouts,104590,11725666,4b28c7f761,02bf8c461a,95348,55718
+dual,Selected changes with two recent layouts,104590,11725666,4b28c7f761,02bf8c461a,96443,53022
+large,Selected changes with two recent layouts,104590,11725666,4b28c7f761,02bf8c461a,133357,72210
+ctor,Selected changes with two recent layouts,104590,11725666,4b28c7f761,02bf8c461a,196059,102339
+four,Prior build,121551,11722707,9c9d4b932e,1301e513ca,463584,180384
+wide,Prior build,121551,11722707,9c9d4b932e,1301e513ca,275497,121192
+strings,Prior build,121551,11722707,9c9d4b932e,1301e513ca,482689,186922
+fractions,Prior build,121551,11722707,9c9d4b932e,1301e513ca,490202,195681
+children,Prior build,121551,11722707,9c9d4b932e,1301e513ca,636751,258713
+changes,Prior build,121551,11722707,9c9d4b932e,1301e513ca,566338,225182
+four,First combined prototype,121551,11725635,9c9d4b932e,738d06d7ac,239931,89839
+wide,First combined prototype,121551,11725635,9c9d4b932e,738d06d7ac,275084,115865
+strings,First combined prototype,121551,11725635,9c9d4b932e,738d06d7ac,626064,226121
+fractions,First combined prototype,121551,11725635,9c9d4b932e,738d06d7ac,646069,229581
+children,First combined prototype,121551,11725635,9c9d4b932e,738d06d7ac,813519,297878
+changes,First combined prototype,121551,11725635,9c9d4b932e,738d06d7ac,683544,235224
+four,Limit retries and follow shape transitions,121551,11725625,9c9d4b932e,fe625299bb,255080,70828
+wide,Limit retries and follow shape transitions,121551,11725625,9c9d4b932e,fe625299bb,154443,55452
+strings,Limit retries and follow shape transitions,121551,11725625,9c9d4b932e,fe625299bb,486927,141505
+fractions,Limit retries and follow shape transitions,121551,11725625,9c9d4b932e,fe625299bb,495042,136169
+children,Limit retries and follow shape transitions,121551,11725625,9c9d4b932e,fe625299bb,649892,199959
+changes,Limit retries and follow shape transitions,121551,11725625,9c9d4b932e,fe625299bb,570897,176569
+four,Selected changes with two recent layouts,121551,11725666,9c9d4b932e,02bf8c461a,258204,110271
+wide,Selected changes with two recent layouts,121551,11725666,9c9d4b932e,02bf8c461a,155384,78870
+strings,Selected changes with two recent layouts,121551,11725666,9c9d4b932e,02bf8c461a,480999,189870
+fractions,Selected changes with two recent layouts,121551,11725666,9c9d4b932e,02bf8c461a,489877,186332
+children,Selected changes with two recent layouts,121551,11725666,9c9d4b932e,02bf8c461a,631082,249050
+changes,Selected changes with two recent layouts,121551,11725666,9c9d4b932e,02bf8c461a,527372,205705

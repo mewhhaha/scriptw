@@ -21,6 +21,9 @@
 //! storage while that storage is still the object's, primitive members are
 //! appended in place, and only the remaining values enter the helper.
 use super::*;
+use crate::runtime_helpers::{
+    JsonAppendPrimitiveArguments, JsonAppendPrimitiveParameters, RuntimeHelperFunctionBase,
+};
 
 pub(super) const JSON_INITIAL_PATH_CAPACITY: i32 = 8;
 
@@ -1163,6 +1166,82 @@ impl FunctionBuilder<'_> {
         overflow: crate::LabelDepth,
         f: &mut Function,
     ) -> Result<(), EmitError> {
+        if let Some(base) = self.runtime_helper_base {
+            self.emit_json_append_primitive_call(
+                value,
+                output,
+                GcIndex::Constant(0),
+                base,
+                overflow,
+                f,
+            );
+            return Ok(());
+        }
+        let s = self.runtime_schema();
+        let member = s.reserve_i32_local(f);
+        member.set_constant(0, f);
+        self.emit_json_append_primitive_body(value, accumulator, output, member, overflow, f)?;
+        s.release_i32_local(member, f);
+        Ok(())
+    }
+
+    pub(super) fn emit_json_append_primitive_call(
+        &self,
+        value: &ValueLocals,
+        output: &StringAccumulatorCursor,
+        member: impl Into<GcIndex>,
+        base: RuntimeHelperFunctionBase,
+        overflow: crate::LabelDepth,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        let failed = s.reserve_i32_local(f);
+        output.with_external_append(s, f, |owner, f| {
+            let args = JsonAppendPrimitiveArguments::new(value, owner, member);
+            s.call_helper(args, base, f).store(failed, f);
+        });
+        failed.load(f);
+        f.branch_if_to_label(overflow);
+        s.release_i32_local(failed, f);
+    }
+
+    /// Share scalar formatting and QuoteJSONString between all traversal
+    /// paths. Only commit the length on success. Overflow belongs to the
+    /// caller, which may retry an optimistic traversal or throw a RangeError.
+    pub(crate) fn compile_json_append_primitive_helper(&mut self) -> Result<Function, EmitError> {
+        let mut f = self.begin_helper_body(RuntimeHelperId::JsonAppendPrimitive);
+        let p = self.helper_parameters::<JsonAppendPrimitiveParameters>(&mut f);
+        let s = self.runtime_schema();
+        let overflow = self.open_frame(ControlFrameKind::Block, &mut f);
+        let output = StringAccumulatorCursor::open(&p.accumulator, s, &mut f);
+        self.emit_json_append_primitive_body(
+            &p.value,
+            &p.accumulator,
+            &output,
+            p.member,
+            self.local_branch_label(overflow),
+            &mut f,
+        )?;
+        output.close(&p.accumulator, s, &mut f);
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::Return);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        f.instruction(&Instruction::I32Const(1));
+        p.release(&mut f);
+        f.instruction(&Instruction::End);
+        Ok(self.finish_function(f))
+    }
+
+    fn emit_json_append_primitive_body(
+        &mut self,
+        value: &ValueLocals,
+        accumulator: &GcLocal<StringAccumulator>,
+        output: &StringAccumulatorCursor,
+        member: I32Local,
+        overflow: crate::LabelDepth,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
         let s = self.runtime_schema();
         let serialized = self.open_frame(ControlFrameKind::Block, f);
         self.emit_json_tag_test(value, WasmRuntimeValueTag::String, f);
@@ -1170,7 +1249,7 @@ impl FunctionBuilder<'_> {
         let text = s
             .reserve_gc_local(f)
             .initialize(value.cast_reference::<StringValue>(s, f), f);
-        self.emit_json_quote_into_cursor(accumulator, output, &text, None, overflow, f);
+        self.emit_json_quote_body(accumulator, output, &text, member, overflow, f);
         text.clear(f);
         self.emit_branch_to_target(serialized, f);
         self.pop_control(ControlFrameKind::If);

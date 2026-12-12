@@ -68,4 +68,32 @@ for (var invalid of [1n, Symbol("invalid")]) {
 }
 var dynamicKey = "im" + "ul";
 assert(Math[dynamicKey](3, 7) === 21, "computed key fallback");
+
+// Compare the runtime-bound recurrence with ordered calls, including the
+// final counter and the zero-trip case where -0 must survive unchanged.
+var loopLimit;
+function advance(seed) {
+  for (var k = 3; k < loopLimit; ++k)
+    seed = (Math.imul(seed, 17) - 13) >>> 0;
+  return [seed, k];
+}
+for (var end of [NaN, 0, 3, 4, 9.5, 257, 1026]) {
+  loopLimit = end;
+  var input = end === 3 ? -0 : 4294967295;
+  var ref = input, index = 3;
+  while (index < end) {
+    ref = (original(ref, 17) - 13) >>> 0;
+    ++index;
+  }
+  var result = advance(input);
+  assert(same(result[0], ref) && result[1] === index, "runtime trip count " + end);
+}
+trace = [];
+loopLimit = { valueOf() { trace.push("test"); return 5; } };
+advance(1);
+assert(trace.join() === "test,test,test", "loop test coercions stay observable");
+loopLimit = 12;
+Math.imul = function () { loopLimit = 4; return 3; };
+assert(advance(1).join() === "4294967286,4", "replacement can change the next bound");
+Math.imul = original;
 true;

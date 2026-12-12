@@ -803,3 +803,50 @@ fn local_record_rejects_nonlocal_or_observable_storage() {
         assert!(stmts_contain_object_literal_with_key(stmts, "x"), "{name}");
     }
 }
+
+#[test]
+fn local_record_projects_fields_through_branches_and_loops_only_while_private() {
+    let program = lower_script(
+        r#"
+        function project(input, n) {
+            var total = 0;
+            const p = {x: input.first, unused: input.second, y: input.third};
+            if (n < 0) return p.y;
+            for (var i = 0; i < n; i++) total += p.x;
+            return total + p.y;
+        }
+        function both(x, y) {
+            const a = {x};
+            const b = {y, z: a.x};
+            if (x === 0) return b.y;
+            return a.x + b.z;
+        }
+        function late(x, c) {
+            const p = {x};
+            var y = p.x;
+            if (c) return p;
+            return y;
+        }
+        function earlier(x) {
+            var y = p.x;
+            var p = {x};
+            return y + p.x;
+        }
+        function reassigned(x, q) {
+            var p = {x};
+            if (x) p = q;
+            return p.x;
+        }
+        "#,
+    );
+    let project = &find_fn(&program, "project").body.statements;
+    assert!(!stmts_contain_object_literal_with_key(project, "x"));
+    let both = &find_fn(&program, "both").body.statements;
+    for key in ["x", "z"] {
+        assert!(!stmts_contain_object_literal_with_key(both, key), "{key}");
+    }
+    for name in ["late", "earlier", "reassigned"] {
+        let stmts = &find_fn(&program, name).body.statements;
+        assert!(stmts_contain_object_literal_with_key(stmts, "x"), "{name}");
+    }
+}

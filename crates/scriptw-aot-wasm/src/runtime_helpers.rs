@@ -402,6 +402,7 @@ pub(crate) struct RuntimeHelperFunctionBase {
     runtime_first: u32,
     program_first: u32,
     eager_program_literals: ProgramLiteralCount,
+    local_value_conversions: bool,
 }
 impl RuntimeHelperFunctionBase {
     pub(crate) const fn at(runtime_first: u32, program_first: u32) -> Self {
@@ -409,6 +410,7 @@ impl RuntimeHelperFunctionBase {
             runtime_first,
             program_first,
             eager_program_literals: ProgramLiteralCount::ZERO,
+            local_value_conversions: false,
         }
     }
 
@@ -417,6 +419,15 @@ impl RuntimeHelperFunctionBase {
     pub(crate) fn for_program_literals(mut self, pool: &crate::data::StringPool) -> Self {
         self.eager_program_literals = ProgramLiteralCount::eager_prefix(pool);
         self
+    }
+
+    pub(crate) fn with_local_value_conversions(mut self) -> Self {
+        self.local_value_conversions = true;
+        self
+    }
+
+    pub(crate) fn has_local_value_conversions(self) -> bool {
+        self.local_value_conversions
     }
 
     pub(crate) fn literal_is_eager(self, index: ProgramLiteralIndex) -> bool {
@@ -566,7 +577,12 @@ impl EqRefHelperResult {
         base: RuntimeHelperFunctionBase,
         function: &mut Function,
     ) {
-        RuntimeHelperId::PackedEqUnpack.emit_invocation(base, function);
+        let unpack = if base.local_value_conversions {
+            RuntimeHelperId::ProgramEqUnpack
+        } else {
+            RuntimeHelperId::PackedEqUnpack
+        };
+        unpack.emit_invocation(base, function);
         ValueHelperResult { private: () }.store(destination, function);
     }
 }
@@ -1601,7 +1617,8 @@ macro_rules! runtime_helper_domain {
             pub(crate) const fn type_declaration(self) -> Self {
                 match self {
                     Self::ProxyConstruct => Self::EmbeddingCall,
-                    Self::JsThrowValue => Self::PackedEqPack,
+                    Self::JsThrowValue | Self::ProgramEqPack => Self::PackedEqPack,
+                    Self::ProgramEqUnpack => Self::PackedEqUnpack,
                     Self::ClearJsThrowSignal => Self::PooledStringsInitialize,
                     Self::WithEnvironmentGetBindingValueSloppy
                     | Self::WithEnvironmentGetBindingValueStrict => Self::EmbeddingRead,
@@ -2115,6 +2132,9 @@ runtime_helper_domain! {
     JsonParseEscapedString / JsonParseEscapedStringArguments / JsonParseEscapedStringParameters / "json_parse_escaped_string" { source:(Ref CodeUnitArray NonNullable),start:I32,first_backslash:I32,end:I32 } => Value;
     CodeUnitEqual / CodeUnitEqualArguments / CodeUnitEqualParameters / "code_unit_equal" { left:(Ref CodeUnitArray NonNullable),left_start:I32,right:(Ref CodeUnitArray NonNullable),right_start:I32,length:I32 } => I32;
     Latin1Equal / Latin1EqualArguments / Latin1EqualParameters / "latin1_equal" { left:(Ref ByteArray NonNullable),left_start:I32,right:(Ref ByteArray NonNullable),right_start:I32,length:I32 } => I32;
+    ProgramEqPack / ProgramEqPackArguments / ProgramEqPackParameters / "program_eq_pack" { value:Value } => EqRef;
+    ProgramEqTruthy / ProgramEqTruthyArguments / ProgramEqTruthyParameters / "program_eq_truthy" { packed:EqRef } => I32;
+    ProgramEqUnpack / ProgramEqUnpackArguments / ProgramEqUnpackParameters / "program_eq_unpack" { packed:EqRef } => Value;
     PackedEqPack / PackedEqPackArguments / PackedEqPackParameters / "packed_eq_pack" { value:Value } => EqRef;
     PackedEqPackNumber / PackedEqPackNumberArguments / PackedEqPackNumberParameters / "packed_eq_pack_number" { bits:I64 } => EqRef;
     PackedEqUnpack / PackedEqUnpackArguments / PackedEqUnpackParameters / "packed_eq_unpack" { packed:EqRef } => Value;
@@ -2191,6 +2211,7 @@ runtime_helper_domain! {
     JsonStringifyPlainValue / JsonStringifyPlainValueArguments / JsonStringifyPlainValueParameters / "json_stringify_plain_value" { value:Value,key:Value,member:I32,context:(Ref JsonStringifyContext NonNullable),indent:I64,caller_program:Program } => Completion;
     JsonStringifyDynamic1 / JsonStringifyDynamic1Arguments / JsonStringifyDynamic1Parameters / "json_stringify_dynamic1" { prefix0:(Ref StringValue NonNullable),value0:Value,suffix:(Ref StringValue NonNullable) } => (Ref StringValue Nullable);
     JsonStringifyDynamic2 / JsonStringifyDynamic2Arguments / JsonStringifyDynamic2Parameters / "json_stringify_dynamic2" { prefix0:(Ref StringValue NonNullable),value0:Value,prefix1:(Ref StringValue NonNullable),value1:Value,suffix:(Ref StringValue NonNullable) } => (Ref StringValue Nullable);
+    JsonAppendPrimitive / JsonAppendPrimitiveArguments / JsonAppendPrimitiveParameters / "json_append_primitive" { value:Value,accumulator:(Ref StringAccumulator NonNullable),member:I32 } => I32;
 }
 
 impl RuntimeHelperId {
@@ -2269,7 +2290,10 @@ impl RuntimeHelperId {
             Self::IntrinsicConstructorAllocate => HelperOwner::Runtime,
             Self::DeferredIntrinsicInstall => HelperOwner::Runtime,
             Self::DeferredIntrinsicInstallRun => HelperOwner::Runtime,
-            Self::ValueArray1
+            Self::ProgramEqPack
+            | Self::ProgramEqUnpack
+            | Self::ProgramEqTruthy
+            | Self::ValueArray1
             | Self::ValueArray2
             | Self::ValueArray3
             | Self::ValueArray4
@@ -2555,7 +2579,8 @@ impl RuntimeHelperId {
             Self::JsonStringifyValue
             | Self::JsonStringifyPlainValue
             | Self::JsonStringifyDynamic1
-            | Self::JsonStringifyDynamic2 => HelperOwner::Runtime,
+            | Self::JsonStringifyDynamic2
+            | Self::JsonAppendPrimitive => HelperOwner::Runtime,
             Self::CompactArrayLiteral => HelperOwner::Program,
             Self::InitializeInstanceElements => HelperOwner::ContextHook,
         }
@@ -2617,7 +2642,10 @@ impl RuntimeHelperId {
             Self::IntrinsicConstructorAllocate => true,
             Self::DeferredIntrinsicInstall => true,
             Self::DeferredIntrinsicInstallRun => true,
-            Self::ValueArray1
+            Self::ProgramEqPack
+            | Self::ProgramEqUnpack
+            | Self::ProgramEqTruthy
+            | Self::ValueArray1
             | Self::ValueArray2
             | Self::ValueArray3
             | Self::ValueArray4
@@ -2898,7 +2926,8 @@ impl RuntimeHelperId {
             Self::JsonStringifyValue
             | Self::JsonStringifyPlainValue
             | Self::JsonStringifyDynamic1
-            | Self::JsonStringifyDynamic2 => emission.holds(RuntimeHelperFact::UsesJsonStringify),
+            | Self::JsonStringifyDynamic2
+            | Self::JsonAppendPrimitive => emission.holds(RuntimeHelperFact::UsesJsonStringify),
             Self::CompactArrayLiteral => true,
             Self::InitializeInstanceElements => true,
         }
@@ -2994,6 +3023,34 @@ impl RuntimeHelperId {
 const _: () = assert!(RuntimeHelperId::conditional_helpers_are_last());
 
 impl RuntimeSchema {
+    // Split programs can use the same GC types and roots locally. Keep
+    // conversions within the instance, including multi-value returns.
+    pub(crate) fn call_pack_helper(
+        &self,
+        value: &ValueLocals,
+        base: RuntimeHelperFunctionBase,
+        function: &mut Function,
+    ) -> EqRefHelperResult {
+        if base.local_value_conversions {
+            self.call_helper(ProgramEqPackArguments::new(value), base, function)
+        } else {
+            self.call_helper(PackedEqPackArguments::new(value), base, function)
+        }
+    }
+
+    pub(crate) fn call_unpack_helper(
+        &self,
+        packed: &EqRefLocal,
+        base: RuntimeHelperFunctionBase,
+        function: &mut Function,
+    ) -> ValueHelperResult {
+        if base.local_value_conversions {
+            self.call_helper(ProgramEqUnpackArguments::new(packed), base, function)
+        } else {
+            self.call_helper(PackedEqUnpackArguments::new(packed), base, function)
+        }
+    }
+
     pub(crate) fn call_helper<A: HelperArguments>(
         &self,
         arguments: A,
@@ -3069,6 +3126,40 @@ impl RuntimeSchema {
         base: RuntimeHelperFunctionBase,
         function: &mut Function,
     ) {
+        let packed = self.reserve_eqref_local(function);
+        self.call_eq_helper_catching_packed(
+            arguments,
+            &packed,
+            base,
+            function,
+            |function| {
+                self.call_unpack_helper(&packed, base, function)
+                    .store(destination.value(), function);
+                destination.set_kind(crate::emit::CompletionKind::Normal, function);
+                destination.target().set_constant(0, function);
+            },
+            |function| {
+                self.emit_take_caught_js_exception_into_completion(
+                    Some(base),
+                    destination,
+                    function,
+                )
+            },
+        );
+        packed.release(function);
+    }
+
+    /// Only the normal edge writes the packed result. Restore the caller's
+    /// execution state before the throw edge takes the active JS exception.
+    pub(crate) fn call_eq_helper_catching_packed<A: HelperArguments<Result = EqRefHelperResult>>(
+        &self,
+        arguments: A,
+        packed: &EqRefLocal,
+        base: RuntimeHelperFunctionBase,
+        function: &mut Function,
+        on_normal: impl FnOnce(&mut Function),
+        on_throw: impl FnOnce(&mut Function),
+    ) {
         let saved_realm = self.save_current_realm_nullable(function);
         let saved_active_fn = self.save_active_source_function_nullable(function);
         let saved_counted_depth = function.active_counted_call_depth().map(|depth_global| {
@@ -3077,7 +3168,6 @@ impl RuntimeSchema {
             saved.store(function);
             (depth_global, saved)
         });
-        let packed = self.reserve_eqref_local(function);
         function.instruction(&Instruction::Block(wasm_encoder::BlockType::Empty));
         let done = function.label_depth();
         function.instruction(&Instruction::Block(wasm_encoder::BlockType::Empty));
@@ -3089,12 +3179,9 @@ impl RuntimeSchema {
             }]),
         ));
         self.call_helper(arguments, base, function)
-            .store(&packed, function);
+            .store(packed, function);
         function.instruction(&Instruction::End);
-        self.call_helper(PackedEqUnpackArguments::new(&packed), base, function)
-            .store(destination.value(), function);
-        destination.set_kind(crate::emit::CompletionKind::Normal, function);
-        destination.target().set_constant(0, function);
+        on_normal(function);
         function.branch_to_label(done);
         function.instruction(&Instruction::End);
         self.restore_current_realm_nullable(&saved_realm, function);
@@ -3103,9 +3190,8 @@ impl RuntimeSchema {
             saved.load(function);
             function.instruction(&Instruction::GlobalSet(depth_global));
         }
-        self.emit_take_caught_js_exception_into_completion(Some(base), destination, function);
+        on_throw(function);
         function.instruction(&Instruction::End);
-        packed.release(function);
         if let Some((_, saved)) = saved_counted_depth {
             self.release_i32_local(saved, function);
         }
@@ -3431,6 +3517,7 @@ mod tests {
                 RuntimeHelperId::JsonStringifyPlainValue,
                 RuntimeHelperId::JsonStringifyDynamic1,
                 RuntimeHelperId::JsonStringifyDynamic2,
+                RuntimeHelperId::JsonAppendPrimitive,
             ]
         );
     }

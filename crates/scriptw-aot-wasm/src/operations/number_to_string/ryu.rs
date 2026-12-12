@@ -29,6 +29,7 @@
 // formatting to a host.
 
 use super::*;
+use crate::gc_types::I64Local;
 
 const DOUBLE_MANTISSA_BITS: i64 = 52;
 const DOUBLE_BIAS: i64 = 1023;
@@ -125,6 +126,7 @@ impl RyuPowerTable {
         }
     }
 
+    #[cfg(test)]
     fn power(self, index: u32) -> (u64, u64) {
         match self {
             Self::InversePow5 => inverse_pow5(index),
@@ -214,35 +216,146 @@ impl<'a> FunctionBuilder<'a> {
         function.instruction(&Instruction::End);
     }
 
+    /// Select a word with a single bounded jump. This keeps the constants in
+    /// code without reserving linear memory or constructing a GC array.
+    fn emit_ryu_word(index: I64Local, words: impl ExactSizeIterator<Item = u64>, f: &mut Function) {
+        let n = words.len() as u32;
+        f.instruction(&Instruction::Block(BlockType::Result(ValType::I64)));
+        for _ in 0..n {
+            f.instruction(&Instruction::Block(BlockType::Empty));
+        }
+        index.load(f);
+        f.instruction(&Instruction::I32WrapI64);
+        f.instruction(&Instruction::BrTable((0..n).collect::<Vec<_>>().into(), 0));
+        for (i, word) in words.enumerate() {
+            f.instruction(&Instruction::End);
+            f.instruction(&Instruction::I64Const(word as i64));
+            let exit = n - 1 - i as u32;
+            if exit != 0 {
+                f.instruction(&Instruction::Br(exit));
+            }
+        }
+        f.instruction(&Instruction::End);
+    }
+
+    /// Reconstruct Ryū's normalized multiplier from the nearest 26th power,
+    /// exactly as in pow5/inverse_pow5. For nonzero offsets the shift is in
+    /// 1..64, so each output word spans two adjacent limbs of the product.
     fn emit_ryu_power_lookup(
         &mut self,
         table: RyuPowerTable,
-        index_local: crate::gc_types::I64Local,
-        low_local: crate::gc_types::I64Local,
-        high_local: crate::gc_types::I64Local,
-        function: &mut Function,
+        index: I64Local,
+        low: I64Local,
+        high: I64Local,
+        f: &mut Function,
     ) {
-        function.instruction(&Instruction::I64Const(0));
-        low_local.store(function);
-        function.instruction(&Instruction::I64Const(0));
-        high_local.store(function);
-        for index in 0..=table.last_index() {
-            let (low, high) = table.power(index);
-            index_local.load(function);
-            function.instruction(&Instruction::I64Const(index as i64));
-            function.instruction(&Instruction::I64Eq);
-            function.instruction(&Instruction::If(BlockType::Empty));
-            function.instruction(&Instruction::I64Const(low as i64));
-            low_local.store(function);
-            function.instruction(&Instruction::I64Const(high as i64));
-            high_local.store(function);
-            function.instruction(&Instruction::End);
+        use Instruction::*;
+        let (split, corrections): (&[(u64, u64)], &[u32]) = match table {
+            RyuPowerTable::Pow5 => (&POW5_SPLIT, &POW5_OFFSETS),
+            RyuPowerTable::InversePow5 => (&POW5_INV_SPLIT, &POW5_INV_OFFSETS),
+        };
+        let inverse = table == RyuPowerTable::InversePow5;
+        let stride = POW5.len() as i64;
+        let schema = self.runtime_schema();
+        let base = schema.reserve_i64_local(f);
+        let offset = schema.reserve_i64_local(f);
+        let shift = schema.reserve_i64_local(f);
+        let power = schema.reserve_i64_local(f);
+        let correction = schema.reserve_i64_local(f);
+        let limbs = std::array::from_fn(|_| schema.reserve_i64_local(f));
+
+        index.load(f);
+        f.instruction(&I64Const(i64::from(table.last_index())));
+        f.instruction(&I64GtU);
+        f.instruction(&If(BlockType::Empty));
+        f.instruction(&Unreachable);
+        f.instruction(&End);
+
+        index.load(f);
+        if inverse {
+            f.instruction(&I64Const(stride - 1));
+            f.instruction(&I64Add);
         }
-        high_local.load(function);
-        function.instruction(&Instruction::I64Eqz);
-        function.instruction(&Instruction::If(BlockType::Empty));
-        function.instruction(&Instruction::Unreachable);
-        function.instruction(&Instruction::End);
+        f.instruction(&I64Const(stride));
+        f.instruction(&I64DivU);
+        base.store(f);
+        Self::emit_ryu_word(base, split.iter().map(|pair| pair.0), f);
+        low.store(f);
+        Self::emit_ryu_word(base, split.iter().map(|pair| pair.1), f);
+        high.store(f);
+        base.load(f);
+        f.instruction(&I64Const(stride));
+        f.instruction(&I64Mul);
+        base.store(f);
+        let (larger, smaller) = if inverse {
+            (base, index)
+        } else {
+            (index, base)
+        };
+        larger.load(f);
+        smaller.load(f);
+        f.instruction(&I64Sub);
+        offset.store(f);
+        offset.load(f);
+        f.instruction(&I32WrapI64);
+        f.instruction(&If(BlockType::Empty));
+        Self::emit_ryu_word(offset, POW5.into_iter(), f);
+        power.store(f);
+        for exponent in [larger, smaller] {
+            exponent.load(f);
+            f.instruction(&I64Const(1_217_359));
+            f.instruction(&I64Mul);
+            f.instruction(&I64Const(19));
+            f.instruction(&I64ShrU);
+        }
+        f.instruction(&I64Sub);
+        shift.store(f);
+        if inverse {
+            low.load(f);
+            f.instruction(&I64Const(1));
+            f.instruction(&I64Sub);
+            low.store(f);
+        }
+        self.emit_ryu_product(power, low, high, limbs, f);
+
+        // Sixteen two-bit rounding adjustments per word.
+        index.load(f);
+        f.instruction(&I64Const(4));
+        f.instruction(&I64ShrU);
+        base.store(f);
+        Self::emit_ryu_word(base, corrections.iter().copied().map(u64::from), f);
+        index.load(f);
+        f.instruction(&I64Const(15));
+        f.instruction(&I64And);
+        f.instruction(&I64Const(1));
+        f.instruction(&I64Shl);
+        f.instruction(&I64ShrU);
+        f.instruction(&I64Const(3));
+        f.instruction(&I64And);
+        if inverse {
+            f.instruction(&I64Const(1));
+            f.instruction(&I64Add);
+        }
+        correction.store(f);
+        Self::emit_ryu_shift(limbs[0], limbs[1], shift, f);
+        correction.load(f);
+        f.instruction(&I64Add);
+        low.store(f);
+        Self::emit_ryu_shift(limbs[1], limbs[2], shift, f);
+        low.load(f);
+        correction.load(f);
+        f.instruction(&I64LtU);
+        f.instruction(&I64ExtendI32U);
+        f.instruction(&I64Add);
+        high.store(f);
+        f.instruction(&End);
+
+        for local in limbs
+            .into_iter()
+            .chain([correction, power, shift, offset, base])
+        {
+            schema.release_i64_local(local, f);
+        }
     }
 
     pub(crate) fn emit_unsigned_multiply_128(
@@ -324,75 +437,67 @@ impl<'a> FunctionBuilder<'a> {
         schema.release_i64_local(lhs_high_local, function);
     }
 
-    fn emit_ryu_mul_shift(
+    /// Multiply a 64-bit value by a 128-bit multiplier, least significant
+    /// limb first. Carry from the middle word feeds the highest word.
+    fn emit_ryu_product(
         &mut self,
-        value_local: crate::gc_types::I64Local,
-        multiplier_low_local: crate::gc_types::I64Local,
-        multiplier_high_local: crate::gc_types::I64Local,
-        shift_local: crate::gc_types::I64Local,
-        output_local: crate::gc_types::I64Local,
-        function: &mut Function,
+        value: I64Local,
+        low: I64Local,
+        high: I64Local,
+        [first, middle, last]: [I64Local; 3],
+        f: &mut Function,
     ) {
         let schema = self.runtime_schema();
-        let low_product_low_local = schema.reserve_i64_local(function);
-        let low_product_high_local = schema.reserve_i64_local(function);
-        let high_product_low_local = schema.reserve_i64_local(function);
-        let high_product_high_local = schema.reserve_i64_local(function);
-        let sum_low_local = schema.reserve_i64_local(function);
-        let sum_high_local = schema.reserve_i64_local(function);
-        let carry_local = schema.reserve_i64_local(function);
-        let right_shift_local = schema.reserve_i64_local(function);
+        let cross = schema.reserve_i64_local(f);
+        self.emit_unsigned_multiply_128(value, low, first, middle, f);
+        self.emit_unsigned_multiply_128(value, high, cross, last, f);
+        middle.load(f);
+        cross.load(f);
+        f.instruction(&Instruction::I64Add);
+        middle.store(f);
+        last.load(f);
+        middle.load(f);
+        cross.load(f);
+        f.instruction(&Instruction::I64LtU);
+        f.instruction(&Instruction::I64ExtendI32U);
+        f.instruction(&Instruction::I64Add);
+        last.store(f);
+        schema.release_i64_local(cross, f);
+    }
 
-        self.emit_unsigned_multiply_128(
-            value_local,
-            multiplier_low_local,
-            low_product_low_local,
-            low_product_high_local,
-            function,
-        );
-        self.emit_unsigned_multiply_128(
-            value_local,
-            multiplier_high_local,
-            high_product_low_local,
-            high_product_high_local,
-            function,
-        );
-        low_product_high_local.load(function);
-        high_product_low_local.load(function);
-        function.instruction(&Instruction::I64Add);
-        sum_low_local.store(function);
-        sum_low_local.load(function);
-        high_product_low_local.load(function);
-        function.instruction(&Instruction::I64LtU);
-        function.instruction(&Instruction::I64ExtendI32U);
-        carry_local.store(function);
-        high_product_high_local.load(function);
-        carry_local.load(function);
-        function.instruction(&Instruction::I64Add);
-        sum_high_local.store(function);
-        shift_local.load(function);
-        function.instruction(&Instruction::I64Const(64));
-        function.instruction(&Instruction::I64Sub);
-        right_shift_local.store(function);
-        sum_low_local.load(function);
-        right_shift_local.load(function);
-        function.instruction(&Instruction::I64ShrU);
-        sum_high_local.load(function);
-        function.instruction(&Instruction::I64Const(64));
-        right_shift_local.load(function);
-        function.instruction(&Instruction::I64Sub);
-        function.instruction(&Instruction::I64Shl);
-        function.instruction(&Instruction::I64Or);
-        output_local.store(function);
+    fn emit_ryu_shift(low: I64Local, high: I64Local, shift: I64Local, f: &mut Function) {
+        low.load(f);
+        shift.load(f);
+        f.instruction(&Instruction::I64ShrU);
+        high.load(f);
+        f.instruction(&Instruction::I64Const(64));
+        shift.load(f);
+        f.instruction(&Instruction::I64Sub);
+        f.instruction(&Instruction::I64Shl);
+        f.instruction(&Instruction::I64Or);
+    }
 
-        schema.release_i64_local(right_shift_local, function);
-        schema.release_i64_local(carry_local, function);
-        schema.release_i64_local(sum_high_local, function);
-        schema.release_i64_local(sum_low_local, function);
-        schema.release_i64_local(high_product_high_local, function);
-        schema.release_i64_local(high_product_low_local, function);
-        schema.release_i64_local(low_product_high_local, function);
-        schema.release_i64_local(low_product_low_local, function);
+    fn emit_ryu_mul_shift(
+        &mut self,
+        value: I64Local,
+        multiplier_low: I64Local,
+        multiplier_high: I64Local,
+        shift: I64Local,
+        output: I64Local,
+        f: &mut Function,
+    ) {
+        let schema = self.runtime_schema();
+        let limbs = std::array::from_fn(|_| schema.reserve_i64_local(f));
+        self.emit_ryu_product(value, multiplier_low, multiplier_high, limbs, f);
+        shift.load(f);
+        f.instruction(&Instruction::I64Const(64));
+        f.instruction(&Instruction::I64Sub);
+        limbs[0].store(f);
+        Self::emit_ryu_shift(limbs[1], limbs[2], limbs[0], f);
+        output.store(f);
+        for local in limbs {
+            schema.release_i64_local(local, f);
+        }
     }
 
     fn emit_multiple_of_power_of_five(

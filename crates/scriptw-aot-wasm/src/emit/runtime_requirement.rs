@@ -1,7 +1,6 @@
 use super::{
-    write_size_report_file_if_requested, CompletionKind, EmitError, EmittedFunction, Function,
-    FunctionBodyBudget, Instruction, LocalDeclarations, ModuleCode, RuntimeModuleTypes,
-    StaticSignature, WasmArtifact, WasmRuntimeValueTag,
+    write_size_report_file_if_requested, EmitError, EmittedFunction, Function, FunctionBodyBudget,
+    Instruction, LocalDeclarations, ModuleCode, StaticSignature, WasmArtifact, WasmRuntimeValueTag,
 };
 use crate::control_flow::ClosedNumbers;
 use crate::data::StringPool;
@@ -10,6 +9,11 @@ use scriptw_ir::{
     GlobalPropertyInitializerIr, HostBuiltinId, ScriptIr, StatementIr, TypedExpr, ValueKind,
 };
 use std::collections::BTreeSet;
+
+mod clock;
+mod decimal;
+pub(crate) use clock::ClockPrint;
+pub(crate) use decimal::IntegerOutput;
 
 /// Elide Realm bootstrap only when the lowered script cannot observe it.
 /// This is a conservative IR proof: every unrecognized operation retains the
@@ -50,14 +54,18 @@ fn script_has_standalone_environment(script: &ScriptIr) -> bool {
 }
 
 fn isolated_script(script: &ScriptIr) -> bool {
+    fresh_script(script)
+        && script.runtime_declarations == Default::default()
+        && script.owned_env_bindings.is_empty()
+}
+
+fn fresh_script(script: &ScriptIr) -> bool {
     script.eval_environment.is_none()
         && script.foreign_modules.is_empty()
         && script.module_prelude.is_none()
         && script.prepared_scripts.is_empty()
-        && script.runtime_declarations == Default::default()
         && script.script_entry_after_prelude.is_none()
         && script.prepared_dynamic_functions.is_empty()
-        && script.owned_env_bindings.is_empty()
         && script.global_bindings.lexical_bindings().is_empty()
         && script.top_level_this_uses == 0
 }
@@ -189,11 +197,7 @@ pub(super) fn emit_standalone_primitive(
     use wasm_encoder::{ExportKind, ExportSection, Module, TypeSection};
 
     let mut types = TypeSection::new();
-    let signature = StaticSignature::Main.definition(&RuntimeModuleTypes::canonical_layouts());
-    types.ty().function(
-        signature.parameters().iter().copied(),
-        signature.results().iter().copied(),
-    );
+    declare_scalar_main(&mut types);
     let mut main = Function::new(LocalDeclarations::from_types([]));
     let (tag, scalar) = primitive.wire();
     finish_scalar_main(&mut main, tag, scalar);
@@ -208,17 +212,20 @@ pub(super) fn emit_standalone_primitive(
         .section(&functions)
         .section(&exports)
         .section(&code);
-    finish_standalone(module, table, tag, "data segments: 0".into())
+    finish_standalone(module, table, tag, 0, "data segments: 0".into())
+}
+
+/// A null eqref in the signature alone would activate the collector.
+/// These proofs admit only normal, non-reference completions.
+pub(super) fn declare_scalar_main(types: &mut wasm_encoder::TypeSection) {
+    use wasm_encoder::ValType::{I32, I64};
+    assert_eq!(types.len(), StaticSignature::Main.type_index());
+    types.ty().function([], [I32, I64]);
 }
 
 pub(super) fn finish_scalar_main(main: &mut Function, tag: WasmRuntimeValueTag, scalar: i64) {
     main.instruction(&Instruction::I32Const(tag.tag()));
     main.instruction(&Instruction::I64Const(scalar));
-    main.instruction(&Instruction::RefNull(
-        wasm_encoder::RefType::EQREF.heap_type,
-    ));
-    main.instruction(&Instruction::I32Const(CompletionKind::Normal.code() as i32));
-    main.instruction(&Instruction::I32Const(0));
     main.instruction(&Instruction::End);
 }
 
@@ -226,6 +233,7 @@ pub(super) fn finish_standalone(
     mut module: wasm_encoder::Module,
     table: crate::emitted_function::ModuleFunctionTable,
     tag: WasmRuntimeValueTag,
+    locals: u32,
     sections: String,
 ) -> Result<WasmArtifact, EmitError> {
     if let Some(budget) = FunctionBodyBudget::from_env() {
@@ -243,7 +251,7 @@ pub(super) fn finish_standalone(
         bytes: module.finish(),
         invariant_note: "direct-js-to-wasm module",
         debug_dump: format!(
-            "module: js-aot\nexport func: main -> tag/scalar/reference/kind/target\nmain completion ABI: tag/scalar/reference/kind/target\nstatic result kind: {}\nlocals: 0\n{sections}\nruntime helper functions: 0\nemitted code bytes: {}",
+            "module: js-aot\nexport func: main -> tag/scalar\nmain completion ABI: tag/scalar\nstatic result kind: {}\nlocals: {locals}\n{sections}\nruntime helper functions: 0\nemitted code bytes: {}",
             tag.value_kind().as_str(),
             table.total_body_bytes(),
         ),
@@ -616,7 +624,7 @@ mod tests {
         let program = scriptw_ir::lower(&parse(source, ParseOptions::script()).unwrap());
         let artifact = crate::emit(&program).unwrap();
         assert!(artifact.runtime().is_none());
-        Validator::new_with_features(WasmFeatures::default() | WasmFeatures::GC)
+        Validator::new_with_features(WasmFeatures::default() - WasmFeatures::GC)
             .validate_all(&artifact.bytes)
             .unwrap();
         let mut imports = 0;
@@ -634,8 +642,7 @@ mod tests {
                         let entry = entry.unwrap();
                         assert_eq!(entry.module, crate::HOST_IMPORT_MODULE);
                         assert_eq!(entry.name, crate::HOST_IMPORT_PRINT_LINE_UTF8);
-                        assert!(matches!(entry.ty, TypeRef::Func(index)
-                            if index == crate::StaticSignature::HostPrint.type_index()));
+                        assert!(matches!(entry.ty, TypeRef::Func(_)));
                         imports += 1;
                     }
                 }

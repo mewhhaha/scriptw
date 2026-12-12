@@ -105,6 +105,20 @@ impl Sequence {
         })
     }
 
+    /// Sorting every nonempty prefix agrees with taking a prefix of the
+    /// full sort only when the affine sequence starts at its minimum.
+    /// Return the first value and stride for observations in producer order.
+    pub(super) fn sorted_prefix(&self) -> Option<(Self, i64, i64)> {
+        let sorted = self.sorted()?;
+        let values = self.row.number()?;
+        let first = values.at(0)?;
+        if sorted.row.number()?.at(0)? != first {
+            return None;
+        }
+        let step = values.at(1.min(self.count - 1))? - first;
+        Some((sorted, first, step))
+    }
+
     pub(super) fn read_constant(&self, key: ReadKey<'_>) -> Option<i64> {
         match key {
             ReadKey::Length | ReadKey::StaticString("length") => Some(self.count.into()),
@@ -120,7 +134,7 @@ impl Sequence {
     }
 }
 
-fn literal_index(value: &TypedExpr) -> Option<u32> {
+pub(super) fn literal_index(value: &TypedExpr) -> Option<u32> {
     let ExprIr::Number(bits) = value.expr else {
         return None;
     };
@@ -217,18 +231,54 @@ impl<'a> ClosedNumbers<'a> {
         {
             return None;
         }
+        self.project(range, target, term)?.sum(range.end, seed)
+    }
+
+    pub(super) fn project(
+        &self,
+        range: &Range<'_>,
+        target: &str,
+        term: &TypedExpr,
+    ) -> Option<Scalar> {
         let env = Projection {
             facts: self,
             range,
             index: Scalar::index(range.end)?,
             accumulator: Some(target),
         };
-        env.scalar(term, 0)?.sum(range.end, seed)
+        env.scalar(term, 0)
     }
 
     /// A column-major reduction visits the fields of a literal tuple in
     /// order. Prove each complete column before applying the next seed.
     pub(super) fn sum_columns(&mut self, columns: &Range<'a>) -> Option<()> {
+        let (rows, target, mut seed, fields) = self.columns(columns)?;
+        for field in fields {
+            seed = field.number()?.sum(rows.end, seed)?;
+        }
+        *self.values.get_mut(target)? = KnownLocal::Integer(seed);
+        self.values
+            .insert(rows.index, KnownLocal::Integer(i64::from(rows.end)));
+        Some(())
+    }
+
+    pub(super) fn column_terms(
+        &mut self,
+        columns: &Range<'a>,
+        output: &str,
+        count: u32,
+    ) -> Option<(i64, Vec<Scalar>)> {
+        let (rows, target, seed, fields) = self.columns(columns)?;
+        if rows.end != count || target != output || fields.len() > MAX_DEPTH {
+            return None;
+        }
+        Some((
+            seed,
+            fields.iter().map(Field::number).collect::<Option<_>>()?,
+        ))
+    }
+
+    fn columns(&mut self, columns: &Range<'a>) -> Option<(Range<'a>, &'a str, i64, &[Field])> {
         let StatementIr::For {
             init: Some(ForInitIr::Var(vars)),
             ..
@@ -254,7 +304,7 @@ impl<'a> ClosedNumbers<'a> {
         let (target, term, true) = assignment(expr)? else {
             return None;
         };
-        let KnownLocal::Integer(mut seed) = *self.values.get(target)? else {
+        let KnownLocal::Integer(seed) = *self.values.get(target)? else {
             return None;
         };
         let read = PropertyReadView::of(term)?;
@@ -267,12 +317,11 @@ impl<'a> ClosedNumbers<'a> {
         let Field::Array(elements) = self.field(&rows, read.target, 0)? else {
             return None;
         };
-        for field in elements.get(columns.first as usize..columns.end as usize)? {
-            seed = field.number()?.sum(rows.end, seed)?;
-        }
-        *self.values.get_mut(target)? = KnownLocal::Integer(seed);
-        self.values
-            .insert(rows.index, KnownLocal::Integer(i64::from(rows.end)));
-        Some(())
+        Some((
+            rows,
+            target,
+            seed,
+            elements.get(columns.first as usize..columns.end as usize)?,
+        ))
     }
 }

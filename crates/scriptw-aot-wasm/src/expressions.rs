@@ -1566,6 +1566,17 @@ impl<'a> FunctionBuilder<'a> {
             return Ok(());
         }
         let schema = self.runtime_schema();
+        // A cached read already accepts an eqref. Keep captured receivers
+        // and intermediate results packed all the way through a.b.c.
+        if let Some((target, name)) = self.packed_static_read(expr) {
+            if self.has_packed_operand(target) {
+                let result = schema.reserve_eqref_local(function);
+                self.compile_packed_static_read(target, name, &result, function)?;
+                self.emit_unpack_eqref_fast_into_value(&result, output, function);
+                result.release(function);
+                return Ok(());
+            }
+        }
         match &expr.expr {
             ExprIr::ForeignCall(call) => self.emit_foreign_call(call, output, function)?,
             ExprIr::DynamicImport {
@@ -2123,7 +2134,11 @@ impl<'a> FunctionBuilder<'a> {
                 self.compile_expr_to_value(rhs, output, function)?;
             }
             ExprIr::MaterializeBinding { name, value, body } => {
-                self.compile_materialized_binding_to_value(name, value, body, output, function)?
+                if !self.try_emit_method_to_value(expr, output, function)? {
+                    self.compile_materialized_binding_to_value(
+                        name, value, body, output, function,
+                    )?;
+                }
             }
             ExprIr::ArrayDestructure {
                 value,

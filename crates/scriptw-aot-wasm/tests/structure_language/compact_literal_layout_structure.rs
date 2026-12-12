@@ -70,16 +70,14 @@ fn shared_layouts_keep_physical_instance_roots_and_live_object_reads() {
     assert!(EMIT.contains("let position = self.functions.next_site_record(T::KIND)?;"));
     assert!(EMIT.contains("self.runtime_schema().site_record_global(position)"));
     assert!(READ.contains(".next_profiled_site_record(crate::profile::SiteKind::PropertyWrite)"));
-    assert!(
-        READ.contains("let may_be_ordinary = target.possible_kinds.contains(ValueKind::Object);")
-    );
-    assert!(READ.contains("self.emit_static_read_site(name, may_be_ordinary, base, value, f)"));
+    assert!(READ.contains("self.emit_static_read_site(name, target, base, value, f)"));
     let profile_site =
         "let site = self.next_profiled_site(crate::profile::SiteKind::PropertyRead)?;";
     let global_site = "let global = self.profiled_site_global(&site)?;";
     assert!(PROFILE_SITES.contains("self.functions.next_profile_site(self.profile_body(), kind)"));
     assert!(PROFILE_SITES.contains("let global = self.next_site_record()?;"));
     let placement = between(SITE, profile_site, global_site);
+    assert!(placement.contains("target.possible_kinds.contains(ValueKind::Object)"));
     assert!(placement.contains("self.functions.suppress_static_read_probe(&site)"));
     assert!(placement.contains("if cold && specialisation.is_none()"));
     assert!(placement.contains(".next_program_site(ProgramSiteKind::OwnDataRecord)?"));

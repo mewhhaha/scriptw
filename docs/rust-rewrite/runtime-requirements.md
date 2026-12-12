@@ -56,18 +56,18 @@ that reason, and epoch interruption is off. Engine rejects a requested timeout
 on a host without this support. See
 [execution deadlines](contracts/execution-deadlines.md).
 
-An emitted program is linked to Scriptw's runtime module and host imports,
-including the `scriptw_host` namespace. Matching runtime bytes, Intl data and
-host adapters are part of the execution environment.
+Programs that need the shared ECMAScript runtime link to its matching module
+and Intl data. Even a [standalone image](#standalone-images) can require host
+imports from the `scriptw_host` namespace.
 
 - **Scriptw CLI / Rust API:** the supported integration with vendored Wasmtime
   47.0.0, including the copying collector and project host bindings.
 - **Browsers, Node's Wasm API and other engines:** no compatible Scriptw adapter
   or end-to-end portability result is established. An engine implementing the
   same Wasm proposals still needs the host ABI, data and collector capabilities.
-- **Bare WASI / a standalone Wasmtime CLI:** WASI does not provide Scriptw's
-  JavaScript runtime or its custom host imports. The tested path is Scriptw's
-  embedding, not loading the emitted file as an arbitrary WASI command.
+- **WASI Preview 1.** Use `scriptw build wasi` to produce a command with an
+  exported `_start`. The output of `scriptw build wasm` uses Scriptw's host ABI.
+  WASI alone cannot supply its custom imports.
 
 These are requirements of the current backend, not a promise of support for
 every engine or a fallback implementation for engines missing Wasm GC.
@@ -81,9 +81,73 @@ with identical behavior. The
 [byte-ownership contract](contracts/runtime-byte-ownership.md#native-backing-storage)
 states what admits that image.
 
+With `native-host-only` and `compressed-runtime-images`, a compiler that
+embeds the Intl data pack also uses it as the zstd dictionary for the
+embedded runtime package. Scriptw verifies the restored package against
+its build digest before use. External Intl data builds and the native
+executable image remain independent of this dictionary. Minimal Intl
+custom sections contain consecutive zstd frames and decode on their own.
+
+## Standalone images
+
+For a trusted precompiled image, `PrecompiledEmbeddedProgram::runtime_key()`
+returns `None` when no shared runtime is required. Build the runner separately
+with `cargo build --locked --release -p scriptw-run --features standalone-only`
+to omit that runtime. Running a linked image then reports that the standard
+runner is required. Both builds use the same Wasmtime engine, host imports
+and image validation. The compiler's `--standalone` option permits additional
+optimizations but does not guarantee that the image qualifies.
+
+A standalone `main` proven to return a normal primitive can return just
+`(i32 tag, i64 scalar)`. This removes the nullable reference that would
+otherwise initialize a GC heap. The engine restores the implicit normal
+completion, null reference and zero target before checking the value.
+Linked code and all reference-bearing results retain the five-field ABI.
+
+Some one-shot scripts need only the wall clock and print imports. The compiler
+can reduce private numeric loops, sorted sequences and UTF-16 joins when the
+trip count has a proven positive range and every observable result is exact.
+The emitted Wasm still reads the clock once per execution and computes the
+result with the actual count. For proven safe integers, the Scriptw host
+accepts `scriptw_host.print_i64(i64)` directly and records the usual decimal
+output and print hook without allocating a Wasm linear memory. WASI commands
+format the same values in Wasm before calling `fd_write`.
+The proof excludes mutable callees, escaping
+arrays and reads that might be out of bounds. When the proof fails, ordinary
+code generation retains JavaScript behavior. Snapshot requests bypass it.
+
+### WASI commands for print-only scripts
+
+`scriptw build wasi` reuses the same proofs and arithmetic. Proven print-only
+scripts can run as core Wasm commands without a GC heap. A constant command
+imports `fd_write`. A bounded clock-dependent command also imports
+`clock_time_get` and samples `CLOCK_REALTIME` once. The conversion divides
+unsigned nanoseconds by one million before converting to a JavaScript Number.
+The host must allow the clock. These commands retry partial writes and trap
+on clock errors, write errors or impossible byte counts.
+
+The [Linux x86-64 launch comparison](benchmarks.md#porffor-alpha-27-2026-12-12)
+uses the pinned wtime tool to precompile these Wasm files outside Scriptw.
+During final WASI linking, the compiler removes local writes whose values
+cannot reach a read. It tracks branches, loop backedges and exception
+handlers. A discarded result still executes its producer if the operation
+could trap or have side effects. Non-defaultable local initialization is
+preserved. The pass falls back to unchanged instructions when its analysis
+limits are exceeded.
+
+General WASI modules can still require GC, exceptions and tail calls. When a
+URI encoder or decoder is reachable, builtin pruning retains the `URIError`
+constructor so malformed input reaches the JavaScript exception handler.
+The benchmark covers six edge applications as well as print-only commands.
+Support for other programs depends on the features of the WASI host.
+
 ## Runtime ABI
 
-The runtime ABI is **133**. Portable bundles and native images built under an
+The runtime ABI is **135**. JSON serialization now shares a string quoting
+helper. This changes the function indices after the runtime helper table.
+ABI 134 added the private async-context accessor's counted
+entry with six local argument slots. Longer calls retain the original vector
+for request projection checks. Portable bundles and native images built under an
 earlier ABI must be rebuilt. ABIs 58 to 77 added per-site read, write,
 `instanceof` and global read records, a dictionary position hint on Strings,
 further native call entries, one JSON output accumulator, compact shape

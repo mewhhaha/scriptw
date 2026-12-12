@@ -196,12 +196,18 @@ fn exponentiation_retains_its_planned_host_dependency() {
 }
 
 #[test]
-fn runtime_elision_keeps_the_experimental_wasm_gc_contract() {
-    let (bytes, _) = artifact("262;");
-    let mut features = WasmFeatures::all();
-    features.set(WasmFeatures::GC, false);
+fn runtime_elision_requires_gc_only_for_reference_results() {
+    let features = WasmFeatures::all() - WasmFeatures::GC;
+    let scalar = emit_source("262;");
+    assert!(scalar.runtime().is_none());
+    Validator::new_with_features(features)
+        .validate_all(&scalar.bytes)
+        .expect("a proven number has no reference result");
+
+    let string = emit_source("'text';");
+    assert!(string.runtime().is_none());
     assert!(Validator::new_with_features(features)
-        .validate_all(&bytes)
+        .validate_all(&string.bytes)
         .is_err());
 }
 

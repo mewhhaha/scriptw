@@ -2223,7 +2223,7 @@ impl<'a> FunctionBuilder<'a> {
             outline_value_to_number: true,
             outline_value_to_numeric: true,
             outline_packed_eq_unpack: true,
-            compares_string_lengths_inline: true,
+            is_source_body: true,
             object_write_strict_flag_local: None,
         }
     }

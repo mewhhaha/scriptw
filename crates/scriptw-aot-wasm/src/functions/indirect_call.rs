@@ -22,6 +22,32 @@ pub(super) const INLINE_SMALL_SOURCE_SITES: u32 = 8;
 const INLINE_SMALL_SOURCE_MAX_ARGUMENTS: usize = 6;
 
 impl FunctionBuilder<'_> {
+    /// Give the intrinsic guards and virtual callback planner first refusal.
+    /// This only selects an emitter. Every method still performs its live Get.
+    pub(super) fn has_specialized_method_call(&self, name: &str, args: &[TypedExpr]) -> bool {
+        use crate::intrinsics::IntrinsicPropertyLayoutId as Layout;
+        // Array iteration and virtual captures both require a literal
+        // callback. A method name alone says nothing about the receiver.
+        matches!(
+            args.first().map(|arg| &arg.expr),
+            Some(ExprIr::FunctionValue(_))
+        ) || matches!(name, "call" | "get" | "set" | "push" | "join")
+            || [
+                Layout::Math,
+                Layout::Json,
+                Layout::ArrayConstructor,
+                Layout::StringPrototype,
+                Layout::NumberConstructor,
+                Layout::ObjectConstructor,
+            ]
+            .iter()
+            .any(|id| {
+                self.strings
+                    .intrinsic_named_data_property(*id, name)
+                    .is_some()
+            })
+    }
+
     pub(crate) fn emit_indirect_call(
         &mut self,
         callee_expression: &TypedExpr,
@@ -121,6 +147,17 @@ impl FunctionBuilder<'_> {
                     return Ok(());
                 }
             }
+        }
+        if this_expression.is_none()
+            && static_regexp_compilation.is_none()
+            && self.try_emit_packed_binding_call(
+                callee_expression,
+                arguments,
+                super::local_argument_call::FixedCallOutput::Value(output, continuation),
+                function,
+            )?
+        {
+            return Ok(());
         }
         if self.try_emit_pre_evaluated_stable_global_call(
             callee_expression,
@@ -414,7 +451,7 @@ impl FunctionBuilder<'_> {
             self.open_frame(ControlFrameKind::If, function);
             self.emit_indirect_call_from_locals_with_known_target(
                 &callee,
-                Some(&receiver),
+                this_expression.map(|_| &receiver),
                 arguments,
                 known_target.as_ref(),
                 continuation,
@@ -497,7 +534,6 @@ impl FunctionBuilder<'_> {
             && self.try_emit_stable_global_call(
                 callee_expression,
                 &callee,
-                &receiver,
                 arguments,
                 output,
                 function,
@@ -773,7 +809,7 @@ impl FunctionBuilder<'_> {
             });
             self.emit_indirect_call_from_locals_with_known_target(
                 &callee,
-                Some(&receiver),
+                this_expression.map(|_| &receiver),
                 arguments,
                 guarded_target.as_ref(),
                 continuation,

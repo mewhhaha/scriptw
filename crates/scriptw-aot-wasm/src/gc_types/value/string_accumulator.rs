@@ -1149,6 +1149,42 @@ impl StringAccumulatorCursor {
         function.instruction(&Instruction::End);
     }
 
+    /// Hand off the live prefix to another writer and recover its cursor.
+    /// Even a failed append may have grown or widened the backing before
+    /// overflow. Refresh both arrays before the caller can retry.
+    pub(crate) fn with_external_append(
+        &self,
+        schema: &RuntimeSchema,
+        function: &mut Function,
+        append: impl FnOnce(&GcLocal<StringAccumulator>, &mut Function),
+    ) {
+        schema.field(StringAccumulatorSchema::LENGTH).write(
+            &self.owner,
+            GcOperand::i32_local(self.length),
+            schema,
+            function,
+        );
+        append(&self.owner, function);
+        self.bytes.replace(
+            schema
+                .field(StringAccumulatorSchema::BYTES)
+                .read(&self.owner, schema, function)
+                .reference(),
+            function,
+        );
+        self.units.replace(
+            schema
+                .field(StringAccumulatorSchema::UNITS)
+                .read(&self.owner, schema, function)
+                .reference(),
+            function,
+        );
+        schema
+            .field(StringAccumulatorSchema::LENGTH)
+            .read(&self.owner, schema, function)
+            .store(self.length, function);
+    }
+
     /// Write the used length back; the cursor's locals are released.
     pub(crate) fn close(
         self,

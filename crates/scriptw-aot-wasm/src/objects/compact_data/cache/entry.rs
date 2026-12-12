@@ -360,11 +360,16 @@ impl FunctionBuilder<'_> {
             .initialize(record.load(s, f), f);
         let miss = self.open_frame(ControlFrameKind::Block, f);
         // The miss kernel registers a site's first record on its first use.
-        s.field(OwnDataReadCacheSchema::SLOT).read(&head, s, f);
+        let slot = s.reserve_i32_local(f);
+        s.field(OwnDataReadCacheSchema::SLOT)
+            .read(&head, s, f)
+            .store(slot, f);
+        slot.load(f);
         f.instruction(&Instruction::I32Const(super::UNVISITED_SLOT));
         f.instruction(&Instruction::I32Eq);
         self.emit_branch_if_to_target(miss, f);
-        self.emit_ordinary_compact_read_entry(target, &head, f)?;
+        self.emit_ordinary_compact_read_entry(target, &head, slot, f)?;
+        s.release_i32_local(slot, f);
         let name = s.reserve_non_null_gc_local(f).initialize(
             s.field(OwnDataReadCacheSchema::KEY)
                 .read(&head, s, f)
@@ -469,6 +474,7 @@ impl FunctionBuilder<'_> {
         &mut self,
         target: &EqRefLocal,
         head: &GcLocal<OwnDataReadCache>,
+        slot: I32Local,
         f: &mut Function,
     ) -> Result<(), EmitError> {
         let s = self.runtime_schema();
@@ -481,13 +487,12 @@ impl FunctionBuilder<'_> {
             ),
             f,
         );
-        let shape = s
-            .reserve_non_null_gc_local(f)
-            .initialize(self.emit_read_entry_compact_shape(&object, decline, f), f);
+        let matched = s.reserve_i32_local(f);
+        let (shape, result_array) =
+            self.emit_receiver_compact_shape(&object, head, slot, matched, decline, f);
         let result_owner = s
             .reserve_non_null_gc_local(f)
             .initialize(object.load(s, f), f);
-        let slot = s.reserve_i32_local(f);
         let packed = s.reserve_eqref_local(f);
         let scratch = s.reserve_value_local(f);
         let output = ReadOutput::Packed {
@@ -500,14 +505,10 @@ impl FunctionBuilder<'_> {
         // rule) before advancing into the `head.NEXT` scan loop.
         let head_done = self.open_frame(ControlFrameKind::Block, f);
         let head_holder = self.open_frame(ControlFrameKind::Block, f);
-        let _ = shape.load(s, f);
-        s.field(OwnDataReadCacheSchema::SHAPE).read(head, s, f);
-        f.instruction(&Instruction::RefEq);
+        matched.load(f);
+        s.release_i32_local(matched, f);
         f.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(head_holder, f);
-        s.field(OwnDataReadCacheSchema::SLOT)
-            .read(head, s, f)
-            .store(slot, f);
         slot.load(f);
         f.instruction(&Instruction::I32Const(0));
         f.instruction(&Instruction::I32GeS);
@@ -546,6 +547,7 @@ impl FunctionBuilder<'_> {
             &shape,
             head,
             &result_owner,
+            &result_array,
             slot,
             &packed,
             &scratch,
@@ -600,6 +602,7 @@ impl FunctionBuilder<'_> {
             &shape,
             &record,
             &result_owner,
+            &result_array,
             slot,
             &packed,
             &scratch,
@@ -631,23 +634,16 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
 
-        // An own or direct-prototype shape match proves the slot's bounds.
-        let loaded = self.open_frame(ControlFrameKind::Block, f);
-        let array_path = self.open_frame(ControlFrameKind::Block, f);
-        s.field(OrdinaryObjectSchema::INLINE_SHAPE)
-            .read(&result_owner, s, f)
-            .reference()
-            .is_null(f);
-        self.emit_branch_if_to_target(array_path, f);
+        // The shape check already selected the backing. No user code runs
+        // between that check and the slot load.
+        let array_path = self.open_reference_block::<ArrayCompactDataStorage>(s, f);
+        let _ = result_array.load(s, f);
+        f.instruction(&Instruction::BrOnNonNull(0));
         s.emit_ordinary_inline_slot_read_dynamic(&result_owner, slot, &packed, f);
-        self.emit_branch_to_target(loaded, f);
+        packed.load(f);
+        f.instruction(&Instruction::Return);
+        let array = array_path.close(f);
         self.pop_control(ControlFrameKind::Block);
-        f.instruction(&Instruction::End);
-        let array = s
-            .field(OrdinaryObjectSchema::PROPERTIES)
-            .read(&result_owner, s, f)
-            .reference()
-            .cast_subtype::<ArrayCompactDataStorage>(s, f);
         let values = s
             .field(ArrayCompactDataStorageSchema::VALUES)
             .read_top(array, f)
@@ -655,8 +651,6 @@ impl FunctionBuilder<'_> {
         s.array_type::<PackedValueTable>()
             .read_top(values, slot, f)
             .store_eq(&packed, f);
-        self.pop_control(ControlFrameKind::Block);
-        f.instruction(&Instruction::End);
         packed.load(f);
         f.instruction(&Instruction::Return);
         self.pop_control(ControlFrameKind::Block);
@@ -665,7 +659,7 @@ impl FunctionBuilder<'_> {
         record.clear(f);
         scratch.clear(f);
         packed.release(f);
-        s.release_i32_local(slot, f);
+        result_array.clear(f);
         result_owner.clear(f);
         shape.clear(f);
         object.clear(f);
@@ -674,7 +668,7 @@ impl FunctionBuilder<'_> {
 
     /// Direct-prototype intrinsic or compact holder proof for `record` inside
     /// `emit_ordinary_compact_read_entry`. Returns on an intrinsic hit,
-    /// replaces `result_owner` and branches to `compact_hit` on a compact
+    /// replaces the owner and backing and branches to `compact_hit` on a compact
     /// holder hit, or branches to `next` otherwise.
     #[allow(clippy::too_many_arguments)]
     fn emit_ordinary_compact_holder_hit(
@@ -683,6 +677,7 @@ impl FunctionBuilder<'_> {
         shape: &GcLocal<CompactDataShape>,
         record: &GcLocal<OwnDataReadCache>,
         result_owner: &GcLocal<OrdinaryObject>,
+        result_array: &GcLocal<ArrayCompactDataStorage, Nullable>,
         slot: I32Local,
         packed: &EqRefLocal,
         scratch: &ValueLocals,
@@ -742,28 +737,129 @@ impl FunctionBuilder<'_> {
             ),
             f,
         );
-        let _ = self.emit_read_entry_compact_shape(&holder, next, f);
+        let (holder_shape, holder_array) = self.emit_read_entry_compact_shape(&holder, next, f);
+        let _ = holder_shape.load(s, f);
         s.field(OwnDataReadCacheSchema::HOLDER_SHAPE)
             .read(record, s, f);
         f.instruction(&Instruction::RefEq);
         f.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(next, f);
+        // A failed holder probe must leave both receiver locals intact for
+        // a possible own hit on a later record.
         result_owner.replace(holder.load(s, f), f);
+        result_array.replace(holder_array.load(s, f), f);
+        holder_array.clear(f);
+        holder_shape.clear(f);
         holder.clear(f);
         prototype.clear(f);
         self.emit_branch_to_target(compact_hit, f);
     }
 
-    /// Reads the non-null `CompactDataShape` of `header` (from `INLINE_SHAPE`
-    /// with zero `PROPERTIES` load, or from `ArrayCompactDataStorage.SHAPE`),
-    /// branching to `decline` for any non-compact storage.
+    /// Try array storage first for an ordinary receiver. Like the hinted
+    /// storage probe, the sealed backing proves this is an out-of-line
+    /// object. When the head names its own slot, load it while the backing
+    /// is still non-null. No holder or inline-slot dispatch is needed.
+    /// On other compact receivers keep the head comparison and backing
+    /// for the ordinary closed-tail, holder and polymorphic proofs.
+    fn emit_receiver_compact_shape(
+        &mut self,
+        object: &GcLocal<OrdinaryObject>,
+        head: &GcLocal<OwnDataReadCache>,
+        slot: I32Local,
+        matched: I32Local,
+        decline: ControlTarget,
+        f: &mut Function,
+    ) -> (
+        GcLocal<CompactDataShape>,
+        GcLocal<ArrayCompactDataStorage, Nullable>,
+    ) {
+        let s = self.runtime_schema();
+        let array = s
+            .reserve_gc_local::<ArrayCompactDataStorage, Nullable>(f)
+            .initialize_null(s, f);
+        let found = self.open_reference_block::<CompactDataShape>(s, f);
+        let inline = self.open_frame(ControlFrameKind::Block, f);
+        let properties = s
+            .reserve_gc_local::<ObjectPropertyStorage, Nullable>(f)
+            .initialize(
+                s.field(OrdinaryObjectSchema::PROPERTIES)
+                    .read(object, s, f)
+                    .reference(),
+                f,
+            );
+        let storage = s.reserve_non_null_gc_local(f).initialize(
+            properties.sealed_subtype_or_branch::<ArrayCompactDataStorage>(
+                s,
+                self.local_branch_label(inline),
+                f,
+            ),
+            f,
+        );
+        properties.clear(f);
+        let shape = s.reserve_non_null_gc_local(f).initialize(
+            s.field(ArrayCompactDataStorageSchema::SHAPE)
+                .read(&storage, s, f)
+                .reference(),
+            f,
+        );
+        let _ = shape.load(s, f);
+        s.field(OwnDataReadCacheSchema::SHAPE).read(head, s, f);
+        f.instruction(&Instruction::RefEq);
+        matched.store(f);
+        matched.load(f);
+        slot.load(f);
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::I32GeS);
+        f.instruction(&Instruction::I32And);
+        self.open_frame(ControlFrameKind::If, f);
+        let values = s
+            .field(ArrayCompactDataStorageSchema::VALUES)
+            .read(&storage, s, f)
+            .reference();
+        let _ = s.array_type::<PackedValueTable>().read_top(values, slot, f);
+        f.instruction(&Instruction::Return);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        array.replace(storage.load(s, f).nullable(), f);
+        storage.clear(f);
+        found.branch_with(shape.load(s, f), f);
+        shape.clear(f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+
+        let shape = s.reserve_non_null_gc_local(f).initialize(
+            s.field(OrdinaryObjectSchema::INLINE_SHAPE)
+                .read(object, s, f)
+                .reference()
+                .non_null_or_branch(self.local_branch_label(decline), f),
+            f,
+        );
+        let _ = shape.load(s, f);
+        s.field(OwnDataReadCacheSchema::SHAPE).read(head, s, f);
+        f.instruction(&Instruction::RefEq);
+        matched.store(f);
+        found.branch_with(shape.load(s, f), f);
+        shape.clear(f);
+        let shape = found.close(f);
+        self.pop_control(ControlFrameKind::Block);
+        (s.reserve_non_null_gc_local(f).initialize(shape, f), array)
+    }
+
+    /// Return the live compact shape and its checked backing. A null array
+    /// identifies inline slots. Any other storage branches to `decline`.
     fn emit_read_entry_compact_shape(
         &mut self,
         header: &GcLocal<OrdinaryObject>,
         decline: ControlTarget,
         f: &mut Function,
-    ) -> GcStackReference<CompactDataShape> {
+    ) -> (
+        GcLocal<CompactDataShape>,
+        GcLocal<ArrayCompactDataStorage, Nullable>,
+    ) {
         let s = self.runtime_schema();
+        let array = s
+            .reserve_gc_local::<ArrayCompactDataStorage, Nullable>(f)
+            .initialize_null(s, f);
         let found = self.open_reference_block::<CompactDataShape>(s, f);
         let _ = s
             .field(OrdinaryObjectSchema::INLINE_SHAPE)
@@ -778,21 +874,25 @@ impl FunctionBuilder<'_> {
                     .reference(),
                 f,
             );
-        let array = base.sealed_subtype_or_branch::<ArrayCompactDataStorage>(
-            s,
-            self.local_branch_label(decline),
+        array.replace(
+            base.sealed_subtype_or_branch::<ArrayCompactDataStorage>(
+                s,
+                self.local_branch_label(decline),
+                f,
+            )
+            .nullable(),
             f,
         );
         base.clear(f);
         found.branch_with(
             s.field(ArrayCompactDataStorageSchema::SHAPE)
-                .read_top(array, f)
+                .read(&array, s, f)
                 .reference(),
             f,
         );
         let shape = found.close(f);
         self.pop_control(ControlFrameKind::Block);
-        shape
+        (s.reserve_non_null_gc_local(f).initialize(shape, f), array)
     }
 
     /// The read from a receiver with one of the sealed header layouts: its
@@ -1814,9 +1914,7 @@ impl FunctionBuilder<'_> {
             ),
             f,
         );
-        let parent = s
-            .reserve_non_null_gc_local(f)
-            .initialize(self.emit_read_entry_compact_shape(&object, miss, f), f);
+        let (parent, backing) = self.emit_read_entry_compact_shape(&object, miss, f);
         let add = self.open_frame(ControlFrameKind::Block, f);
         let _ = parent.load(s, f);
         s.field(OwnDataReadCacheSchema::SHAPE).read(record, s, f);
@@ -1838,27 +1936,17 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Const(0));
         f.instruction(&Instruction::I32LtS);
         self.emit_branch_if_to_target(miss, f);
-        let array_path = self.open_frame(ControlFrameKind::Block, f);
-        s.field(OrdinaryObjectSchema::INLINE_SHAPE)
-            .read(&object, s, f)
-            .reference()
-            .is_null(f);
-        self.emit_branch_if_to_target(array_path, f);
+        let array_path = self.open_reference_block::<ArrayCompactDataStorage>(s, f);
+        let _ = backing.load(s, f);
+        f.instruction(&Instruction::BrOnNonNull(0));
         s.emit_ordinary_inline_slot_write_dynamic(&object, slot, &p.value, f);
         f.instruction(&Instruction::I32Const(1));
         f.instruction(&Instruction::Return);
+        let array = array_path.close(f);
         self.pop_control(ControlFrameKind::Block);
-        f.instruction(&Instruction::End);
-        let array = s.reserve_non_null_gc_local(f).initialize(
-            s.field(OrdinaryObjectSchema::PROPERTIES)
-                .read(&object, s, f)
-                .reference()
-                .cast_subtype::<ArrayCompactDataStorage>(s, f),
-            f,
-        );
         let values = s
             .field(ArrayCompactDataStorageSchema::VALUES)
-            .read(&array, s, f)
+            .read_top(array, f)
             .reference();
         s.array_type::<PackedValueTable>().write_top(
             values,
@@ -1866,7 +1954,7 @@ impl FunctionBuilder<'_> {
             GcOperand::eq_reference(&p.value),
             f,
         );
-        array.clear(f);
+        backing.clear(f);
         f.instruction(&Instruction::I32Const(1));
         f.instruction(&Instruction::Return);
         s.release_i32_local(slot, f);

@@ -10,9 +10,13 @@ use std::fmt::Write;
 use std::path::Path;
 use std::process::Command;
 
-pub(super) fn embed(out: &Path, target: &str) {
+pub(super) fn declare_cfgs() {
     println!("cargo:rustc-check-cfg=cfg(scriptw_runtime_image)");
     println!("cargo:rustc-check-cfg=cfg(scriptw_shared_intl_pages)");
+    println!("cargo:rustc-check-cfg=cfg(scriptw_package_dictionary)");
+}
+
+pub(super) fn embed(out: &Path, target: &str) {
     let embedded_package = std::env::var_os("CARGO_FEATURE_EMBEDDED_PACKAGE").is_some();
     let external_native_image = std::env::var_os("CARGO_FEATURE_EXTERNAL_NATIVE_IMAGE").is_some();
     let compressed_images = cfg!(feature = "compressed-images");
@@ -73,7 +77,21 @@ pub(super) fn embed(out: &Path, target: &str) {
             let raw = std::fs::read(out.join(name))
                 .expect("checked runtime image exists for compression");
             let digest: [u8; 32] = Sha256::digest(&raw).into();
-            let compressed = zstd::bulk::compress(&raw, 19)
+            // Only a NativeHost compiler that already embeds the pinned Intl
+            // pack can share its frames. Native images stay self-contained.
+            let dictionary = if symbol == "SCRIPTW_RUNTIME_PACKAGE"
+                && cfg!(all(
+                    feature = "native-host-only",
+                    feature = "intl-package-dictionary",
+                    not(feature = "external-intl-data")
+                )) {
+                println!("cargo:rustc-cfg=scriptw_package_dictionary");
+                scriptw_intl::runtime_package_dictionary().expect("checked Intl data pack")
+            } else {
+                &[]
+            };
+            let compressed = zstd::bulk::Compressor::with_dictionary(19, dictionary)
+                .and_then(|mut compressor| compressor.compress(&raw))
                 .expect("zstd-19 compression of runtime image succeeds");
             let zst_name = format!("{name}.zst");
             let zst_len =

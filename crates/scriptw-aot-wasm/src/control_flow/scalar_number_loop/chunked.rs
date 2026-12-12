@@ -17,6 +17,7 @@ enum Direction {
 enum Limit {
     Constant(u64),
     Binding(usize),
+    Snapshot(NumberSnapshot),
 }
 
 impl Limit {
@@ -26,6 +27,7 @@ impl Limit {
             NumberExpression::Binding(index) if !bindings[*index].written => {
                 Some(Self::Binding(*index))
             }
+            NumberExpression::Captured(snapshot) => Some(Self::Snapshot(*snapshot)),
             _ => None,
         }
     }
@@ -36,6 +38,7 @@ impl Limit {
                 function.instruction(&Instruction::F64Const(Ieee64::from(f64::from_bits(*bits))));
             }
             Self::Binding(index) => locals.values[*index].load_number(function),
+            Self::Snapshot(snapshot) => locals.captured().load_number(*snapshot, function),
         }
     }
 }
@@ -291,14 +294,17 @@ fn node_count(value: &NumberExpression) -> usize {
     }
 }
 
-/// Only a literal private initializer and exact positive trip count may bypass
-/// the existing iterations. All Number/native entry guards remain outside it.
+/// Only an exact positive trip count may bypass the existing iterations.
+/// All Number/native entry guards remain outside it.
 pub(super) struct WholeTripAffine32 {
     counter: usize,
-    initial_bits: u64,
-    limit: u32,
-    iterations: NonZeroU32,
-    affine: Affine32,
+    initial: u32,
+    end: AffineEnd,
+}
+
+enum AffineEnd {
+    Literal { limit: u32, composed: Affine32 },
+    Runtime { limit: Limit, step: Affine32 },
 }
 
 impl WholeTripAffine32 {
@@ -347,32 +353,41 @@ impl WholeTripAffine32 {
         let ExprIr::Identifier(name) = &left.expr else {
             return None;
         };
-        let test_binding = builder.private_local_binding(name)?;
-        let ExprIr::Number(limit_bits) = &right.expr else {
+        let NumberPredicate::Compare(
+            RelationalBinaryOp::LessThan,
+            NumberExpression::Binding(index),
+            bound,
+        ) = &plan.test
+        else {
             return None;
         };
-        if test_binding != counter_binding
-            || !matches!(&plan.test,
-                NumberPredicate::Compare(RelationalBinaryOp::LessThan,
-                    NumberExpression::Binding(index), NumberExpression::Constant(bits))
-                    if *index == counter && *bits == *limit_bits)
-        {
+        if builder.private_local_binding(name)? != counter_binding || *index != counter {
             return None;
         }
-        let limit = bounded_counter_literal(*limit_bits)?;
-        let iterations = NonZeroU32::new(limit.checked_sub(initial)?)?;
         // This is the existing one-assignment/exact32 affine admission. It
         // rejects counter reads, nested observers and every additional write.
         let step = Affine32::one_step(plan, counter)?;
         if plan.bindings[step.binding].id == counter_binding {
             return None;
         }
+        let end = match Limit::new(bound, &plan.bindings)? {
+            Limit::Constant(bits) => {
+                if !matches!(right.expr, ExprIr::Number(raw) if raw == bits) {
+                    return None;
+                }
+                let limit = bounded_counter_literal(bits)?;
+                let count = NonZeroU32::new(limit.checked_sub(initial)?)?;
+                AffineEnd::Literal {
+                    limit,
+                    composed: step.repeated(count),
+                }
+            }
+            limit => AffineEnd::Runtime { limit, step },
+        };
         Some(Self {
             counter,
-            initial_bits: *initial_bits,
-            limit,
-            iterations,
-            affine: step.repeated(iterations),
+            initial,
+            end,
         })
     }
 
@@ -385,18 +400,49 @@ impl WholeTripAffine32 {
         done: ControlTarget,
         function: &mut Function,
     ) {
-        debug_assert!(self.iterations.get() <= i32::MAX as u32);
         let LoopLocal::Number(counter) = locals.values[self.counter] else {
             unreachable!("unit counter updates establish Number storage")
         };
         counter.load(function);
         function.instruction(&Instruction::I64ReinterpretF64);
-        function.instruction(&Instruction::I64Const(self.initial_bits as i64));
+        function.instruction(&Instruction::I64Const(
+            f64::from(self.initial).to_bits() as i64
+        ));
         function.instruction(&Instruction::I64Eq);
-        builder.open_frame(ControlFrameKind::If, function);
-        self.affine.emit(locals, value, function);
-        function.instruction(&Instruction::F64Const(Ieee64::from(self.limit as f64)));
-        counter.store(function);
+        let miss = builder.open_frame(ControlFrameKind::If, function);
+        match &self.end {
+            AffineEnd::Literal { limit, composed } => {
+                composed.emit(locals, value, function);
+                function.instruction(&Instruction::F64Const(Ieee64::from(f64::from(*limit))));
+                counter.store(function);
+            }
+            AffineEnd::Runtime { limit, step } => {
+                // Require a strictly larger uint32 endpoint. Every counter
+                // increment up to it is exact, and subtraction cannot wrap.
+                let schema = builder.runtime_schema();
+                let remaining = schema.reserve_i32_local(function);
+                limit.emit(locals, function);
+                function.instruction(&Instruction::I32TruncSatF64U);
+                remaining.store(function);
+                remaining.load(function);
+                function.instruction(&Instruction::F64ConvertI32U);
+                limit.emit(locals, function);
+                function.instruction(&Instruction::F64Ne);
+                builder.emit_branch_if_to_target(miss, function);
+                remaining.load(function);
+                function.instruction(&Instruction::I32Const(self.initial as i32));
+                function.instruction(&Instruction::I32LeU);
+                builder.emit_branch_if_to_target(miss, function);
+                limit.emit(locals, function);
+                counter.store(function);
+                remaining.load(function);
+                function.instruction(&Instruction::I32Const(self.initial as i32));
+                function.instruction(&Instruction::I32Sub);
+                remaining.store(function);
+                step.emit_repeated(remaining, builder, locals, value, function);
+                schema.release_i32_local(remaining, function);
+            }
+        }
         iterated.set_constant(1, function);
         builder.emit_branch_to_target(done, function);
         builder.pop_control(ControlFrameKind::If);
@@ -483,18 +529,77 @@ impl Affine32 {
         }
     }
 
-    fn emit(&self, locals: &LoopLocals<'_>, value: LoopLocal, function: &mut Function) {
+    fn state(&self, locals: &LoopLocals<'_>) -> I32Local {
         let (LoopLocal::Signed32(state) | LoopLocal::Unsigned32(state)) =
             locals.values[self.binding]
         else {
             unreachable!("affine recurrence requires an exact32 local")
         };
+        state
+    }
+
+    fn emit(&self, locals: &LoopLocals<'_>, value: LoopLocal, function: &mut Function) {
+        let state = self.state(locals);
         state.load(function);
         function.instruction(&Instruction::I32Const(self.multiplier as i32));
         function.instruction(&Instruction::I32Mul);
         function.instruction(&Instruction::I32Const(self.addend as i32));
         function.instruction(&Instruction::I32Add);
         state.store(function);
+        state.load(function);
+        value.store(function);
+    }
+
+    /// Apply powers of the same affine map to the live state, modulo 2^32.
+    /// Squaring x ↦ ax + b gives x ↦ a²x + (a + 1)b. Each iteration
+    /// consumes one bit of the trip count, with no intermediate observers.
+    fn emit_repeated(
+        &self,
+        remaining: I32Local,
+        builder: &mut FunctionBuilder<'_>,
+        locals: &LoopLocals<'_>,
+        value: LoopLocal,
+        function: &mut Function,
+    ) {
+        let schema = builder.runtime_schema();
+        let state = self.state(locals);
+        let a = schema.reserve_i32_local(function);
+        let b = schema.reserve_i32_local(function);
+        a.set_constant(self.multiplier as i32, function);
+        b.set_constant(self.addend as i32, function);
+        let next = builder.open_frame(ControlFrameKind::Loop, function);
+        remaining.load(function);
+        function.instruction(&Instruction::I32Const(1));
+        function.instruction(&Instruction::I32And);
+        builder.open_frame(ControlFrameKind::If, function);
+        state.load(function);
+        a.load(function);
+        function.instruction(&Instruction::I32Mul);
+        b.load(function);
+        function.instruction(&Instruction::I32Add);
+        state.store(function);
+        builder.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        a.load(function);
+        function.instruction(&Instruction::I32Const(1));
+        function.instruction(&Instruction::I32Add);
+        b.load(function);
+        function.instruction(&Instruction::I32Mul);
+        b.store(function);
+        a.load(function);
+        a.load(function);
+        function.instruction(&Instruction::I32Mul);
+        a.store(function);
+        remaining.load(function);
+        function.instruction(&Instruction::I32Const(1));
+        function.instruction(&Instruction::I32ShrU);
+        remaining.store(function);
+        remaining.load(function);
+        builder.emit_branch_if_to_target(next, function);
+        builder.pop_control(ControlFrameKind::Loop);
+        function.instruction(&Instruction::End);
+        schema.release_i32_local(b, function);
+        schema.release_i32_local(a, function);
         state.load(function);
         value.store(function);
     }
@@ -512,21 +617,73 @@ pub(super) fn closed_recurrence(
     seed: i64,
     trips: NonZeroU32,
 ) -> Option<i64> {
-    let (multiplier, addend) = affine(value, binding, &NumberExpression::intrinsic_domain)?;
+    let step = Recurrence::new(value, binding)?;
     let composed = Affine32 {
         binding,
-        multiplier,
-        addend,
+        multiplier: step.multiplier,
+        addend: step.addend,
     }
     .repeated(trips);
     let bits = composed
         .multiplier
         .wrapping_mul(seed as u32)
         .wrapping_add(composed.addend);
-    match value.intrinsic_domain() {
-        NumberDomain::Signed32 => Some(i64::from(bits as i32)),
-        NumberDomain::Unsigned32 => Some(i64::from(bits)),
-        _ => None,
+    Some(if step.signed {
+        i64::from(bits as i32)
+    } else {
+        i64::from(bits)
+    })
+}
+
+pub(super) struct Recurrence {
+    multiplier: u32,
+    addend: u32,
+    signed: bool,
+}
+
+impl Recurrence {
+    pub(super) fn new(value: &NumberExpression, binding: usize) -> Option<Self> {
+        let (multiplier, addend) = affine(value, binding, &NumberExpression::intrinsic_domain)?;
+        let signed = match value.intrinsic_domain() {
+            NumberDomain::Signed32 => true,
+            NumberDomain::Unsigned32 => false,
+            _ => return None,
+        };
+        Some(Self {
+            multiplier,
+            addend,
+            signed,
+        })
+    }
+
+    // One branch per significant count bit. Here the seed and coefficients
+    // are constant, so squaring needs no runtime temporaries or backedge.
+    pub(super) fn emit(&self, f: &mut Function, seed: i64, max: u32, count: u32, state: u32) {
+        use wasm_encoder::Instruction::*;
+        let mut power = (self.multiplier, self.addend);
+        f.instruction(&I64Const(seed)).instruction(&LocalSet(state));
+        for bit in 0..max.ilog2() + 1 {
+            f.instruction(&LocalGet(count))
+                .instruction(&I32WrapI64)
+                .instruction(&I32Const(1 << bit))
+                .instruction(&I32And)
+                .instruction(&If(wasm_encoder::BlockType::Empty))
+                .instruction(&LocalGet(state))
+                .instruction(&I32WrapI64)
+                .instruction(&I32Const(power.0 as i32))
+                .instruction(&I32Mul)
+                .instruction(&I32Const(power.1 as i32))
+                .instruction(&I32Add)
+                .instruction(if self.signed {
+                    &I64ExtendI32S
+                } else {
+                    &I64ExtendI32U
+                })
+                .instruction(&LocalSet(state))
+                .instruction(&End);
+            power = compose_affine(power, power);
+        }
+        f.instruction(&LocalGet(state));
     }
 }
 

@@ -329,6 +329,20 @@ fn register_selected(
             },
         )
         .map_err(|err| EngineError::new(format!("wasmtime linker setup failed: {err}")))?;
+    // A proven safe integer has the same decimal spelling in JS and Rust.
+    // Send it through exactly the same observation and host hooks as text.
+    linker
+        .func_wrap(
+            WASM_HOST_IMPORT_NAMESPACE,
+            WASM_HOST_IMPORT_PRINT_I64,
+            |caller: WasmtimeCaller<'_, WasmHostState>, value: i64| {
+                let text = value.to_string();
+                let state = caller.data();
+                state.output_events.record(&text);
+                state.realm.host_hooks().print_line(&text);
+            },
+        )
+        .map_err(|err| EngineError::new(format!("wasmtime linker setup failed: {err}")))?;
     // The host module's instances are print's callers: resolve their memory
     // export's index once instead of looking it up by name per line. Any
     // other module's caller (the index names another module) keeps the name

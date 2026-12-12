@@ -30,6 +30,11 @@ mod wasmtime_policy;
 mod selection;
 use std::path::PathBuf;
 fn main() {
+    objects::declare_cfgs();
+    if selection::STANDALONE_ONLY {
+        selection::configure_bindings(false);
+        return;
+    }
     for variable in [
         "SCRIPTW_CACHE_DIR",
         "SCRIPTW_CACHE_LIMIT_BYTES",

@@ -941,23 +941,8 @@ impl EmbeddedRuntime {
         roots: Instance,
         base_instance_count: usize,
     ) -> Result<EmbeddedInstance, EngineError> {
-        let main = match self
-            .modules
-            .program_main_export()
-            .and_then(|export| program.get_module_export(&mut *store, export))
-            .and_then(WasmtimeExtern::into_func)
-        {
-            Some(func) => func
-                .typed::<(), GcMainCompletion>(&*store)
-                .map_err(|error| {
-                    EngineError::new(format!("embedding main signature: {error:#}"))
-                })?,
-            None => program
-                .get_typed_func::<(), GcMainCompletion>(&mut *store, "main")
-                .map_err(|error| {
-                    EngineError::new(format!("embedding main signature: {error:#}"))
-                })?,
-        };
+        let main = wasm_gc_completion::Main::bind(&self.modules, &program, store)
+            .map_err(|error| EngineError::new(format!("embedding main signature: {error:#}")))?;
         let bridges = operations::Bridges::new(&mut *store, &program, &self.modules);
         let state = store.data_mut().embedding.as_mut().unwrap();
         state.phase = StorePhase::Instantiated;
@@ -1068,7 +1053,7 @@ impl EmbeddedRuntime {
 /// One P/R pair in its owning Store. Initialize once, then retain values and
 /// invoke exports repeatedly without replaying module entry.
 pub struct EmbeddedInstance {
-    main: wasmtime::TypedFunc<(), GcMainCompletion>,
+    main: wasm_gc_completion::Main,
     program: Instance,
     roots: Instance,
     base_instance_count: usize,
@@ -1628,7 +1613,7 @@ impl EmbeddedInstance {
         }
         state.phase = StorePhase::Evaluated;
         let mut roots = wasmtime::RootScope::new(store);
-        let completion = match self.main.call(&mut roots, ()) {
+        let completion = match self.main.call(&mut roots) {
             Ok(completion) => completion,
             Err(error) => {
                 roots

@@ -32,3 +32,6 @@ jobs = 1
 
 [alias]
 xc = "check --workspace --all-targets"
+# Linux x86-64 glibc deployment. Only the runner's final link is static PIE.
+# Keep dependencies and the shared ECMAScript runtime on the normal build.
+build-runner-static = "rustc --locked --release -p scriptw-run --bin scriptw-run -- -C target-feature=+crt-static -C link-arg=-Wl,-z,pack-relative-relocs"

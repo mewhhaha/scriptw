@@ -435,10 +435,125 @@ artifacts. Compilation success does not verify runtime output or conformance.
 
 ### Comparison with Porffor
 
-`scripts/benchmark-porffor.py` compares Scriptw with [Porffor](https://porffor.dev), another
-JavaScript-to-Wasm AOT compiler, on the original17 kernels: runtime and compilation. Install
-the pinned tools into one directory under `target/`, never globally, and keep its
-`package-lock.json`:
+The [December native comparison](docs/rust-rewrite/benchmarks.md#porffor-alpha-27-2026-12-12) uses [Porffor Alpha 27](https://github.com/CanadaHonk/porffor/releases/tag/alpha-27). Check `npm view porffor dist-tags.latest` and the [GitHub releases](https://github.com/CanadaHonk/porffor/releases) before reporting a new comparison. Record the exact version, platform binary, Node and Clang versions. The commands below reproduce the December protocol using the source files in the measurement archive. Run them from the repository root on Linux with Node 26.15.0 and Clang 23.1.5. Choose an available CPU for both actors.
+
+```sh
+(
+set -e
+python3 scripts/limited_verification.py -- cargo build --locked --release -p scriptw-cli --bin scriptw -p scriptw-run --bin scriptw-run
+python3 scripts/limited_verification.py -- cargo build --locked --release -p scriptw-run --bin scriptw-run
+d=$(mktemp -d target/porffor-native.XXXXXX)
+cp target/release/scriptw "$d/scriptw"
+strip --strip-all -o "$d/native-runner" target/release/scriptw-run
+npm install --prefix "$d/tools" --no-audit --no-fund --save-exact porffor@0.0.0-alpha.27
+python3 - "$d" <<'PY'
+import json, lzma, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+with lzma.open("docs/rust-rewrite/assets/local-20261212/porffor.json.xz") as f:
+    data = json.load(f)
+(root / "edge").mkdir()
+for case in ("html", "json-api", "middleware", "nested-result", "query", "router"):
+    name = f"edge-{case}.stdout"
+    (root / "edge" / name).write_text(data["edge_reference"][name])
+for panel in ("porffor", "batch"):
+    (root / panel).mkdir()
+    for name in ("fixtures", "peers", "prepare", "launch", "repeat"):
+        script = f"{panel}/{name}.py"
+        (root / script).write_text(data["scripts"][script])
+for script in ("scores.py", "compile.py"):
+    (root / script).write_text(data["scripts"][script])
+PY
+run_peer_benchmark() {
+    taskset -c 3 python3 -B scripts/limited_verification.py -- python3 -B "$@"
+}
+for panel in porffor batch
+do
+    run_peer_benchmark "$d/$panel/fixtures.py"
+    run_peer_benchmark "$d/$panel/peers.py" native
+    run_peer_benchmark "$d/$panel/prepare.py"
+    run_peer_benchmark "$d/$panel/launch.py" native
+    run_peer_benchmark "$d/$panel/repeat.py" native
+done
+run_peer_benchmark "$d/compile.py"
+python3 -B "$d/scores.py" porffor/native.json batch/native.json porffor/repeat-native.json batch/repeat-native.json
+)
+```
+
+Use a new directory for every build. The preparation scripts reuse existing artifacts. In the score output, `batch/` rows use the original kernel names and represent 64 calls with varying inputs. Inspect all exclusions and keep the original and repeat runs separate.
+
+For the [three-way comparison](docs/rust-rewrite/benchmarks.md#bounded-loops-with-runtime-inputs), prepare the reference build as above. Keep its runner, input sources, executables, expected outputs and artifact receipts together. Put the candidate's compiler and stripped standard runner in `$d/fast/compiler` and `$d/fast/runner`. The [measurement archive](docs/rust-rewrite/assets/local-20261212/porffor-optimized.json.xz) records build flags in `scripts.candidate.sh`. With `d` pointing to the reference directory, run the following from the candidate checkout.
+
+```sh
+python3 - "$d/fast" <<'PY'
+import json, lzma, pathlib, sys
+with lzma.open("docs/rust-rewrite/assets/local-20261212/porffor-optimized.json.xz") as f:
+    scripts = json.load(f)["scripts"]
+for name in ("prepare.py", "check.py"):
+    (pathlib.Path(sys.argv[1]) / name).write_text(scripts[name])
+PY
+python3 -B scripts/limited_verification.py -- python3 -B "$d/fast/prepare.py"
+for tag in check repeat
+do
+    taskset -c 3 python3 -B scripts/limited_verification.py -- python3 -B "$d/fast/check.py" --tag "$tag"
+done
+```
+
+The harness checks all three outputs and rotates launch order. Compare only programs with matching output. The optional `standalone-only` runner is a separate size and compatibility check. Build it after saving the timed runner, then check both self-contained images and the expected rejection of linked images.
+
+#### Static runner for Linux x86-64
+
+On Linux x86-64 with glibc, lld and the static C libraries installed, build the full runner with `python3 -B scripts/limited_verification.py -- cargo build-runner-static`. This Cargo alias applies static PIE linking and packed relative relocations to the final executable only. It retains support for linked and standalone images. The executable includes the C runtime, which increases its size and requires a rebuild to pick up C runtime updates.
+
+Copy the result out of `target/release/scriptw-run` before rebuilding the dynamically linked runner. Use the same images from the same compiler for both links. Rebuild the compiler if the source fingerprint changed.
+
+#### Standalone WASI launch comparison
+
+Use the same JavaScript, Node references and Porffor executables as above. Scriptw emits Wasm. In a separate build step the pinned [wtime AOT tool](https://github.com/mewhhaha/wtime/tree/dd42e745d32f1d63ec9139d58401c9d80f8826b3/tools/wtime-aot) can precompile eligible WASI modules to standalone Linux x86-64 commands. Run the following in a checkout with the release Scriptw CLI built. For example, set `source_file` to `$d/porffor/scriptw/vary-objects/input.js`.
+
+```sh
+(
+set -eu
+out=$(mktemp -d target/wasi-launch.XXXXXX)
+git clone --quiet https://github.com/mewhhaha/wtime.git "$out/wtime"
+git -C "$out/wtime" checkout --quiet dd42e745d32f1d63ec9139d58401c9d80f8826b3
+tool="$out/wtime/tools/wtime-aot"
+python3 -B scripts/limited_verification.py -- cargo build --locked --release --manifest-path "$tool/Cargo.toml" --target-dir "$tool/target"
+python3 -B scripts/limited_verification.py -- ./target/release/scriptw --jobs 1 build wasi "$source_file" -o "$out/command.wasm"
+command_path=$(python3 -B scripts/limited_verification.py -- "$tool/target/release/wtime-aot" build "$out/command.wasm" --backend x64 --jobs 1 --cache "$out/cache")
+taskset -c 3 python3 -B scripts/limited_verification.py -- "$command_path"
+)
+```
+
+The [launch archive](docs/rust-rewrite/assets/local-20261212/porffor-wasi.json.xz) includes the exact compiler and tool build scripts, artifact hashes, measurements and harness. The measured tool linked the official CLI entry point to Cargo's existing release `wtime-aot` library. Its `x64` backend uses static executables. Count the whole executable for each program. Exclude both builds from launch timing. Capture stdout from launch through exit and check every byte, including the final newline. Only `scriptw-run` adds a completion diagnostic. Check that line separately. Keep every failure visible and compare timings only where both programs match.
+
+The archive preserves two compiler identities. `manifest` records the build used for timing, including its query trap. `confirmed` records the corrected build. The archived `bench/run.py` asserts the original qualification results. When repeating the comparison with the corrected build, determine eligibility from both programs’ outputs. The query now qualifies on Scriptw alone. Keep it outside paired statistics until both outputs match.
+
+The [six-way comparison](docs/rust-rewrite/assets/local-20261212/porffor-deployment.json.xz) records both full runner builds and the default and size-optimized wtime commands. For the latter, use the direct compiler invocation `wtime-aot command.wasm --backend x64 --opt-size -o command`. The archive contains the exact invocations in `scripts.prepare.py` and `scripts.runner.sh`. The CSV counts each image separately. Add the corresponding runner from `manifest.binaries` once for deployment totals.
+
+#### Smaller standalone WASI commands
+
+For the [ABI 135 comparison](docs/rust-rewrite/assets/local-20261212/porffor-abi135.json.xz), we also tested Binaryen 133 before wtime's size build. Use a self-contained WASI command whose only external interface is the WASI host. Closed-world optimization assumes that no other code can use internal types or functions. Keep the unoptimized command for output checks. This step adds compile time and a separate tool dependency.
+
+With the pinned `wtime-aot` and `wasm-opt` on your path, set `source_file` to a JavaScript input as above.
+
+```sh
+(
+set -eu
+out=$(mktemp -d target/wasi-size.XXXXXX)
+python3 -B scripts/limited_verification.py -- ./target/release/scriptw --jobs 1 build wasi "$source_file" -o "$out/command.wasm"
+BINARYEN_CORES=1 python3 -B scripts/limited_verification.py -- wasm-opt "$out/command.wasm" --all-features --closed-world -Oz --gufa-optimizing --merge-similar-functions -Oz -o "$out/min.wasm"
+python3 -B scripts/limited_verification.py -- wtime-aot "$out/min.wasm" --backend x64 --opt-size -o "$out/command"
+chmod +x "$out/command"
+wc -c "$out/command.wasm" "$out/min.wasm" "$out/command"
+python3 -B scripts/limited_verification.py -- "$out/command"
+)
+```
+
+The archive contains `prepare.py`, `optimize.py`, `time.py` and `results.py` in `scripts`. The timing harness needs the previous static runner with its own images and the previous wtime size build. It checks hashes before rotating all eight deployments. Keep the query failure in the results. Only paired successes contribute to the comparison.
+
+#### Earlier Wasm compiler
+
+`scripts/benchmark-porffor.py` compares Scriptw with the earlier Porffor 0.61.13 Wasm compiler on the original 17 kernels, measuring runtime and compilation. Install the pinned tools into one directory under `target/`, never globally, and keep its `package-lock.json`:
 
 ```sh
 npm install --prefix target/wasm-peer-tools --no-audit --no-fund --ignore-scripts --save-exact porffor@0.61.13

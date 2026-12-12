@@ -135,6 +135,12 @@ show("getterOrder", function () {
   return JSON.stringify([o, o]) + order.join("");
 });
 show("holeyNested", function () { var a = [, [, {}], ,]; return JSON.stringify(a); });
+show("cursorGrowth", function () {
+  var wide = "\u03a9".repeat(511);
+  var data = { 'x"': [1, wide, { tail: String.fromCharCode(0xd800) }, 2], after: true };
+  var text = JSON.stringify(data);
+  return text.length + ":" + text.replace(wide, "wide");
+});
 show("deepMixed", function () { var v = "leaf"; for (var i = 0; i < 200; i++) v = i % 3 ? [v] : { n: v }; var t = JSON.stringify(v); return t.length + ":" + t.slice(0, 20) + ":" + t.slice(-20); });
 show("gapAndListStillGeneral", function () { var o = { a: [1, { b: 2 }], c: { toJSON: function () { return { d: 4 }; } } }; return JSON.stringify(o, null, 1) + "|" + JSON.stringify(o, ["a", "b", "c", "d"]) + "|" + JSON.stringify(o, function (k, v) { return v; }); });
 show("rootArrayToJSON", function () { var a = [1]; a.toJSON = function (k) { return "own" + typeof k + k; }; return JSON.stringify(a) + JSON.stringify([a]); });
@@ -161,6 +167,7 @@ stringProtoToJSON={"s":"x","a":["y"],"w":"never"}
 getterThrows=RangeError
 getterOrder=[{"x":{"p":1,"q":[2]},"y":3},{"x":{"p":1,"q":[2]},"y":3}]xpqyxpqy
 holeyNested=[null,[null,{}],null]
+cursorGrowth=558:{"x\"":[1,"wide",{"tail":"\ud800"},2],"after":true}
 deepMixed=674:[{"n":[[{"n":[[{"n"::}]]}]]}]]}]]}]]}]]}]
 gapAndListStillGeneral={
  "a": [

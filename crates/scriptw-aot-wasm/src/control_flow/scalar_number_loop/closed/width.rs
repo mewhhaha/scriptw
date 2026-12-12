@@ -67,6 +67,15 @@ impl<'a> ClosedNumbers<'a> {
     }
 
     pub(super) fn width_loop(&mut self, range: &Range<'a>, block: &'a BlockIr) -> Option<()> {
+        let reduction = self.width_reduction(range, block)?;
+        self.reduce(range, reduction)
+    }
+
+    pub(super) fn width_reduction(
+        &self,
+        range: &Range<'a>,
+        block: &'a BlockIr,
+    ) -> Option<&'a TypedExpr> {
         if block.lexical_environment.is_some() {
             return None;
         }
@@ -125,6 +134,6 @@ impl<'a> ClosedNumbers<'a> {
             return None;
         }
         self.fixed_width(read.target)?;
-        self.reduce(range, reduction)
+        Some(reduction)
     }
 }

@@ -5,17 +5,21 @@ use scriptw_front::{parse, ParseOptions};
 use scriptw_ir::{lower, EqualityBinaryOp, ExprIr, SpecOperationIr, StatementIr};
 use wasmparser::{Operator, Validator, WasmFeatures};
 
-const SOURCE_FUNCTIONS: [&str; 10] = [
+const SOURCE_FUNCTIONS: [&str; 14] = [
     "specNull",
     "specVoidRight",
     "specVoidLeft",
     "exprNull",
     "exprUndefined",
+    "fieldNull",
+    "fieldUndefined",
+    "fieldVoid",
     "dynamic",
     "shadowed",
     "looseNull",
     "looseDynamic",
     "number",
+    "fieldNumber",
 ];
 
 fn calls(body: &[Operator<'_>], callee: u32) -> usize {
@@ -45,11 +49,15 @@ fn strict_singletons_omit_all_kind_dispatch_and_keep_dynamic_and_loose_controls(
                 export function specVoidLeft(value, effect, extra) { return void effect() === value; }
                 export function exprNull(value, unused, extra) { return null !== value; }
                 export function exprUndefined(value, unused, extra) { return value !== void 0; }
+                export function fieldNull(value) { return value.field === null; }
+                export function fieldUndefined(value) { return undefined === value.field; }
+                export function fieldVoid(value, effect) { return value.field === void effect(); }
                 export function dynamic(value, other, extra) { return value === other; }
                 export function shadowed(value, undefined, extra) { return value === undefined; }
                 export function looseNull(value, unused, extra) { return value == null; }
                 export function looseDynamic(value, other, extra) { return value == other; }
                 export function number(value, unused, extra) { return value === 0; }
+                export function fieldNumber(value) { return 0 === value.field; }
             "#, ParseOptions::module()).unwrap();
             let mut program = lower(&parsed);
             assert!(program.is_wasm_supported(), "{:?}", program.diagnostics);
@@ -106,8 +114,9 @@ fn strict_singletons_omit_all_kind_dispatch_and_keep_dynamic_and_loose_controls(
                     assert_eq!(*operation, expected);
                     let [left, right] = operands.as_slice() else { panic!("two comparison operands"); };
                     match function.name.as_str() {
-                        "specNull" | "looseNull" => assert!(matches!(right.expr, ExprIr::Null)),
-                        "specVoidRight" => assert!(matches!(right.expr, ExprIr::Void { .. })),
+                        "specNull" | "looseNull" | "fieldNull" => assert!(matches!(right.expr, ExprIr::Null)),
+                        "specVoidRight" | "fieldVoid" => assert!(matches!(right.expr, ExprIr::Void { .. })),
+                        "fieldUndefined" | "fieldNumber" => assert!(matches!(right.expr, ExprIr::SpecOperation { operation: SpecOperationIr::GetV, .. })),
                         "specVoidLeft" => assert!(matches!(left.expr, ExprIr::Void { .. })),
                         "shadowed" => assert!(!matches!(right.expr,
                             ExprIr::Null | ExprIr::Undefined | ExprIr::Void { .. }
@@ -141,28 +150,44 @@ fn strict_singletons_omit_all_kind_dispatch_and_keep_dynamic_and_loose_controls(
         program.imported_runtime_function(&runtime, definition)
     });
     let [string_equality, bigint_equality, loose_equality] = helpers;
+    let mut packed_globals = std::collections::BTreeMap::new();
     for (name, identity) in functions {
         let (_, body) = program.named(&identity);
         match name.as_str() {
-            "specNull" | "specVoidRight" | "specVoidLeft" | "exprNull" | "exprUndefined" => {
+            "specNull" | "specVoidRight" | "specVoidLeft" | "exprNull" | "exprUndefined"
+            | "fieldNull" | "fieldUndefined" | "fieldVoid" => {
                 for helper in [string_equality, bigint_equality, loose_equality] {
-                    assert_eq!(
-                        calls(body, helper),
-                        0,
-                        "{name} needs no general equality kernel"
+                    assert_eq!(calls(body, helper), 0, "{name} uses packed identity");
+                }
+                let singleton = body
+                    .windows(2)
+                    .rev()
+                    .find_map(|ops| match ops {
+                        [Operator::GlobalGet { global_index }, Operator::RefEq] => {
+                            Some(*global_index)
+                        }
+                        _ => None,
+                    })
+                    .expect("packed parameter or property compared to a singleton");
+                packed_globals.insert(name, singleton);
+            }
+            "number" | "fieldNumber" => {
+                for helper in [string_equality, bigint_equality, loose_equality] {
+                    assert_eq!(calls(body, helper), 0, "{name} compares only Numbers");
+                }
+                assert!(
+                    body.iter().any(|op| matches!(op, Operator::F64Eq)),
+                    "{name} preserves signed-zero and NaN equality"
+                );
+                if name == "fieldNumber" {
+                    assert!(
+                        body.windows(2)
+                            .any(|ops| matches!(ops, [Operator::RefI31, Operator::RefEq])),
+                        "a packed field can match zero directly"
                     );
                 }
-                let tag = if matches!(name.as_str(), "specNull" | "exprNull") {
-                    WasmRuntimeValueTag::Null
-                } else {
-                    WasmRuntimeValueTag::Undefined
-                };
-                assert!(
-                    compares_tag(body, tag),
-                    "{name} compares the exact singleton tag"
-                );
             }
-            "dynamic" | "shadowed" | "number" => {
+            "dynamic" | "shadowed" => {
                 assert!(
                     calls(body, string_equality) > 0,
                     "{name} retains String equality"
@@ -206,4 +231,16 @@ fn strict_singletons_omit_all_kind_dispatch_and_keep_dynamic_and_loose_controls(
             _ => unreachable!(),
         }
     }
+    for name in ["specNull", "exprNull"] {
+        assert_eq!(packed_globals[name], packed_globals["fieldNull"], "{name}");
+    }
+    for name in [
+        "specVoidRight",
+        "specVoidLeft",
+        "exprUndefined",
+        "fieldUndefined",
+    ] {
+        assert_eq!(packed_globals[name], packed_globals["fieldVoid"], "{name}");
+    }
+    assert_ne!(packed_globals["fieldNull"], packed_globals["fieldVoid"]);
 }

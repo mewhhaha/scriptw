@@ -207,7 +207,11 @@ use window::RootFields;
 pub(super) struct JsonParseObjectScratch {
     pub(super) top: I32Local,
     pub(super) previous_shape: GcLocal<CompactDataShape, Nullable>,
-    /// Exact sequence of transitions matched while reading the innermost object.
+    /// One more completed shape covers alternating layouts and a parent
+    /// that resumes immediately after its child finished.
+    pub(super) alternate_shape: GcLocal<CompactDataShape, Nullable>,
+    /// All keys so far matched the corresponding slots of this candidate.
+    /// Its length still needs checking when the object closes.
     pub(super) prefix_shape: GcLocal<CompactDataShape, Nullable>,
     root: RootFields,
     tags: GcLocal<CompactTagArray, Nullable>,
@@ -242,6 +246,8 @@ impl JsonParseObjectScratch {
         shape.load(s, f).is_null(f);
         f.instruction(&Instruction::I32Eqz);
         f.instruction(&Instruction::If(BlockType::Empty));
+        self.alternate_shape
+            .replace(self.previous_shape.load(s, f), f);
         self.previous_shape.replace(shape.load(s, f), f);
         f.instruction(&Instruction::End);
         shape.clear(f);
@@ -254,6 +260,7 @@ impl JsonParseObjectScratch {
             top,
             root: RootFields::open(s, f),
             previous_shape: s.reserve_gc_local(f).initialize_null(s, f),
+            alternate_shape: s.reserve_gc_local(f).initialize_null(s, f),
             prefix_shape: s.reserve_gc_local(f).initialize_null(s, f),
             tags: s.reserve_gc_local(f).initialize_null(s, f),
             scalars: s.reserve_gc_local(f).initialize_null(s, f),
@@ -269,7 +276,7 @@ impl JsonParseObjectScratch {
     ) {
         // Nested objects supersede the parent prefix. On return its buffered
         // keys still suffice to resolve the full shape.
-        self.prefix_shape.set_null(s, f);
+        self.prefix_shape.replace(self.previous_shape.load(s, f), f);
         let index = s.reserve_i64_local(f);
         self.top.load(f);
         f.instruction(&Instruction::I32Const(JSON_OBJECT_SCRATCH_CAPACITY));
@@ -384,6 +391,7 @@ impl JsonParseObjectScratch {
         self.root.close(f);
         self.prefix_shape.clear(f);
         self.previous_shape.clear(f);
+        self.alternate_shape.clear(f);
         self.references.clear(f);
         self.scalars.clear(f);
         self.tags.clear(f);

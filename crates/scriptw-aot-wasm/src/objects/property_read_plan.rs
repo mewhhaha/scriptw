@@ -96,7 +96,6 @@ impl FunctionBuilder<'_> {
         value: &ValueLocals,
         f: &mut Function,
     ) -> Result<(), EmitError> {
-        let may_be_ordinary = target.possible_kinds.contains(ValueKind::Object);
-        self.emit_static_read_site(name, may_be_ordinary, base, value, f)
+        self.emit_static_read_site(name, target, base, value, f)
     }
 }

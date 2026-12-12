@@ -108,12 +108,27 @@ impl Pack {
 
 static PACK: OnceLock<Result<Pack, IntlDataImageError>> = OnceLock::new();
 
+fn pack() -> Result<&'static Pack, IntlDataImageError> {
+    PACK.get_or_init(storage::load)
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+/// Shared dictionary for Cargo's compressed NativeHost compiler package.
+/// Borrowing the original table and frames does not inflate any asset.
+#[doc(hidden)]
+pub fn runtime_package_dictionary() -> Result<&'static [u8], IntlDataImageError> {
+    Ok(&pack()?.bytes)
+}
+
 impl Asset {
     pub(crate) fn bytes(self) -> Result<&'static [u8], IntlDataImageError> {
-        PACK.get_or_init(storage::load)
-            .as_ref()
-            .map_err(Clone::clone)?
-            .asset(self)
+        pack()?.asset(self)
+    }
+
+    pub(crate) fn compressed(self) -> Result<&'static [u8], IntlDataImageError> {
+        let pack = pack()?;
+        Ok(&pack.bytes[pack.entries[self as usize].compressed.clone()])
     }
 }
 

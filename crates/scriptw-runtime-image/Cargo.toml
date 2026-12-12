@@ -11,12 +11,16 @@ default = ["embedded-package"]
 embedded-package = []
 external-native-image = []
 compressed-images = ["dep:zstd"]
+intl-package-dictionary = ["dep:scriptw-intl"]
+external-intl-data = []
 native-host-only = []
 portable-native-only = []
+standalone-only = ["portable-native-only"]
 # The source compiler requires raw packages even when workspace features unify.
 source-packages = []
 
 [dependencies]
+scriptw-intl = { path = "../scriptw-intl", optional = true }
 sha2 = "0.10.9"
 zstd = { version = "0.13", default-features = false, optional = true }
 

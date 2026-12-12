@@ -21,6 +21,7 @@ pub(crate) use intrinsic_installation_key::IntrinsicInstallationKey;
 mod loose_equality;
 mod number_remainder;
 mod number_to_string;
+mod packed_choice;
 mod property_key_hash;
 pub(crate) use property_key_hash::string_property_key_hash;
 mod relational_comparison;
@@ -477,6 +478,37 @@ impl<'a> FunctionBuilder<'a> {
         function.instruction(&Instruction::End);
     }
 
+    // Only consume an existing packed result. Packing arbitrary scalar
+    // expressions just to test them could allocate a BoxedNumber.
+    pub(crate) fn has_packed_operand(&self, operand: &TypedExpr) -> bool {
+        let packed_binding = |name: &str| {
+            self.lookup_binding(name)
+                .is_some_and(|storage| self.binding_storage_prefers_packed(storage))
+        };
+        match &operand.expr {
+            ExprIr::CallIndirect { .. } | ExprIr::MaterializeBinding { .. } => {
+                self.has_packed_call_result(operand)
+            }
+            ExprIr::PropertyRead { .. }
+            | ExprIr::SpecOperation {
+                operation: SpecOperationIr::GetV,
+                ..
+            } => self.packed_static_read(operand).is_some(),
+            ExprIr::Identifier(name) if name != LEXICAL_THIS_NAME => packed_binding(name),
+            ExprIr::This | ExprIr::Identifier(_) => {
+                self.lexical_derived_activation.is_none()
+                    && self.direct_eval_execution_context_local().is_none()
+                    && match self.function_flavor {
+                        FunctionFlavor::Ordinary => self
+                            .body_entry_locals()
+                            .is_some_and(|entry| entry.this_value_eq().is_some()),
+                        FunctionFlavor::Arrow => packed_binding(LEXICAL_THIS_NAME),
+                    }
+            }
+            _ => false,
+        }
+    }
+
     pub(crate) fn compile_truthy_i32(
         &mut self,
         expr: &TypedExpr,
@@ -494,24 +526,13 @@ impl<'a> FunctionBuilder<'a> {
         if self.try_compile_int32_truthy_i32(expr, function)? {
             return Ok(());
         }
-        if let ExprIr::Identifier(name) = &expr.expr {
-            if name != LEXICAL_THIS_NAME {
-                if let Some(storage) = self.lookup_binding(name) {
-                    if self.binding_storage_prefers_packed(storage) {
-                        let schema = self.runtime_schema();
-                        let packed = schema.reserve_eqref_local(function);
-                        self.read_binding_to_packed_eq(storage, &packed, function)?;
-                        crate::gc_types::emit_packed_eq_truthy_i32(
-                            &packed,
-                            self.has_bigint(),
-                            schema,
-                            function,
-                        );
-                        packed.release(function);
-                        return Ok(());
-                    }
-                }
-            }
+        if self.has_packed_operand(expr) {
+            let schema = self.runtime_schema();
+            let packed = schema.reserve_eqref_local(function);
+            self.emit_compile_expr_to_packed_eq(expr, &packed, function)?;
+            self.emit_packed_truthy_i32(&packed, function);
+            packed.release(function);
+            return Ok(());
         }
         let input = self.runtime_schema().reserve_value_local(function);
         self.compile_expr_to_value(expr, &input, function)?;
@@ -7149,7 +7170,7 @@ impl<'a> FunctionBuilder<'a> {
                 result.load(function);
                 function.instruction(&Instruction::I32Eqz);
                 function.instruction(&Instruction::If(BlockType::Empty));
-                if self.compares_string_lengths_inline {
+                if self.is_source_body {
                     for string in [left, right] {
                         self.emit_string_length_i32(string, function);
                     }
@@ -7163,7 +7184,7 @@ impl<'a> FunctionBuilder<'a> {
                         function,
                     )
                     .store(result, function);
-                if self.compares_string_lengths_inline {
+                if self.is_source_body {
                     function.instruction(&Instruction::End);
                 }
                 function.instruction(&Instruction::End);
@@ -7648,7 +7669,7 @@ impl<'a> FunctionBuilder<'a> {
         if let Some(base) = self.runtime_helper_base.filter(|_| {
             self.uses_heap
                 && self.outline_string_equality
-                && self.compares_string_lengths_inline
+                && self.is_source_body
                 && !self.compact_source_operations()
         }) {
             self.emit_literal_extent_equality_i32(&string, text, base, function)?;

@@ -24,10 +24,17 @@ fn between<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
 }
 
 fn ordered(source: &str, needles: &[&str]) {
-    let mut rest = source;
+    // A long call may wrap and gain a trailing comma under rustfmt.
+    let compact = |text: &str| {
+        text.split_whitespace()
+            .collect::<String>()
+            .replace(",)", ")")
+    };
+    let source = compact(source);
+    let mut rest = source.as_str();
     for needle in needles {
         let (_, after) = rest
-            .split_once(needle)
+            .split_once(&compact(needle))
             .unwrap_or_else(|| panic!("missing or out of order: {needle}"));
         rest = after;
     }

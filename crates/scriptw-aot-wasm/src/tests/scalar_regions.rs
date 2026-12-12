@@ -1602,6 +1602,46 @@ fn original_integer_workload_contains_a_scalar_loop_with_invariant_native_guard(
 }
 
 #[test]
+fn runtime_bound_affine_loops_keep_guarded_integer_and_source_routes() {
+    for (params, limit) in [("limit", "limit"), ("", "stop")] {
+        let source = format!(
+            "var stop = Date.now() % 100;
+             function advance({params}) {{
+                 var state = 17;
+                 for (var i = 3; i < {limit}; i++)
+                     state = (Math.imul(state, 11) - 7) >>> 0;
+                 return state + i;
+             }}
+             advance(stop);"
+        );
+        with_source_operators(&source, "advance", |operators| {
+            let loops = loop_regions(operators);
+            assert!(
+                loops.iter().any(|region| {
+                    region.iter().any(|op| matches!(op, Operator::I32ShrU))
+                        && region.iter().any(|op| matches!(op, Operator::I32Mul))
+                        && !region
+                            .iter()
+                            .any(|op| matches!(op, Operator::Call { .. } | Operator::F64Lt))
+                }),
+                "runtime trip count has a primitive integer loop: {source}"
+            );
+            assert!(
+                loops.iter().any(|region| scalar_integer_loop(region)),
+                "fractional bounds retain the ordered scalar loop"
+            );
+            assert!(
+                loops.iter().any(|region| region
+                    .iter()
+                    .any(|op| matches!(op, Operator::Call { .. }))
+                    && region.iter().any(|op| matches!(op, Operator::I32Mul))),
+                "failed method and Number checks retain source calls"
+            );
+        });
+    }
+}
+
+#[test]
 fn scalar_chunks_keep_floating_operations_ordered_and_compose_other_affine_coefficients() {
     // Strict parameters use private locals; sloppy mapped arguments correctly
     // retain environment storage and cannot enter this scalar region.

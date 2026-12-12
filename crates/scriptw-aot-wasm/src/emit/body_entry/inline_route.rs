@@ -9,9 +9,9 @@ impl FunctionBuilder<'_> {
             RuntimeHelperId::ValueToString => self.outline_value_to_string = false,
             RuntimeHelperId::ValueToNumber => self.outline_value_to_number = false,
             RuntimeHelperId::ValueToNumeric => self.outline_value_to_numeric = false,
-            RuntimeHelperId::CachedPropertyRead | RuntimeHelperId::PackedEqUnpack => {
-                self.outline_packed_eq_unpack = false
-            }
+            RuntimeHelperId::CachedPropertyRead
+            | RuntimeHelperId::PackedEqUnpack
+            | RuntimeHelperId::ProgramEqUnpack => self.outline_packed_eq_unpack = false,
             // Embedding and P-local helpers take explicit Realm/program operands.
             RuntimeHelperId::EmbeddingExport
             | RuntimeHelperId::EmbeddingCall
@@ -315,6 +315,7 @@ impl FunctionBuilder<'_> {
             | RuntimeHelperId::JsonStringifyPlainValue
             | RuntimeHelperId::JsonStringifyDynamic1
             | RuntimeHelperId::JsonStringifyDynamic2
+            | RuntimeHelperId::JsonAppendPrimitive
             | RuntimeHelperId::AsciiNarrow
             | RuntimeHelperId::AsciiWiden
             | RuntimeHelperId::Latin1Widen
@@ -331,6 +332,8 @@ impl FunctionBuilder<'_> {
             | RuntimeHelperId::JsonParsePlainRunLatin1
             | RuntimeHelperId::JsonParseEscapedString
             | RuntimeHelperId::PackedEqPack
+            | RuntimeHelperId::ProgramEqPack
+            | RuntimeHelperId::ProgramEqTruthy
             | RuntimeHelperId::PackedEqPackNumber
             | RuntimeHelperId::DateComponentsFromTime
             | RuntimeHelperId::DateMakeDateFromComponents

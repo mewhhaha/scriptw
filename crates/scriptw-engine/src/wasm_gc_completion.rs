@@ -8,6 +8,50 @@ use wasmtime::{AsContextMut, EqRef, Rooted, StorageType, ValType};
 
 pub(super) type GcMainCompletion = (i32, i64, Option<Rooted<EqRef>>, i32, i32);
 
+/// Only a standalone program can prove that its completion is always
+/// normal and has no reference. Validate the full signature at binding,
+/// then restore the omitted fields before the usual value checks.
+pub(super) enum Main {
+    Scalar(wasmtime::TypedFunc<(), (i32, i64)>),
+    Full(wasmtime::TypedFunc<(), GcMainCompletion>),
+}
+
+impl Main {
+    pub(super) fn bind(
+        modules: &wasm_runtime_link::WasmModules,
+        program: &wasmtime::Instance,
+        store: &mut WasmtimeStore<WasmHostState>,
+    ) -> wasmtime::Result<Self> {
+        let func = modules
+            .program_main_export()
+            .and_then(|export| program.get_module_export(&mut *store, export))
+            .and_then(WasmtimeExtern::into_func)
+            .or_else(|| program.get_func(&mut *store, "main"))
+            .ok_or_else(|| wasmtime::Error::msg("missing main function"))?;
+        if modules.runtime.is_none() && func.ty(&*store).results().len() == 2 {
+            func.typed(&*store).map(Self::Scalar)
+        } else {
+            func.typed(&*store).map(Self::Full)
+        }
+    }
+
+    pub(super) fn call(&self, store: impl AsContextMut) -> wasmtime::Result<GcMainCompletion> {
+        match self {
+            Self::Full(main) => main.call(store, ()),
+            Self::Scalar(main) => {
+                let (tag, scalar) = main.call(store, ())?;
+                Ok((
+                    tag,
+                    scalar,
+                    None,
+                    CompletionKindIr::Normal.abi_code() as i32,
+                    0,
+                ))
+            }
+        }
+    }
+}
+
 pub(super) struct GcObservedCompletion {
     tag: WasmRuntimeValueTag,
     kind: WasmTopLevelCompletionKind,

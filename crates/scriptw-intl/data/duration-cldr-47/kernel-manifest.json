@@ -11,14 +11,14 @@
       "sha256": "8a6e8e0f201da7f1ef56f27460731a017f7d1480433fdbe9c1568e0719e2c5fa"
     },
     {
-      "bytes": 141680,
+      "bytes": 143016,
       "path": "crates/scriptw-aot-wasm/src/emit.rs",
-      "sha256": "c309ed5e985edbfea63b8ee36073f346d1b7aee151f31ee33aef2810fad15e4b"
+      "sha256": "9b7e33e608e8efd9b29fc13dd562e583b81950b772e373d5469ea289b3ec4f88"
     },
     {
-      "bytes": 126035,
+      "bytes": 126507,
       "path": "crates/scriptw-aot-wasm/src/emit/module_assembly.rs",
-      "sha256": "838a6e848ee6265b0235ab52b6378bd7c06a9230d95aeee8b574ee8031cef108"
+      "sha256": "af2c21817a41721485428a13818f40741a8c7ee95320dfaae11a24b3a7934892"
     },
     {
       "bytes": 37057,
@@ -193,7 +193,7 @@
     {
       "bytes": 13222,
       "path": "crates/scriptw-intl/data/list-icu-2/manifest.json",
-      "sha256": "3accb59ca322a4c4af58bf626a131fb7cd33e91efbe4c26550fc0bf19ec9959f"
+      "sha256": "2f9b86c4f009f891fc7f4b9aae3442fa57807fd54c7679e92f3ebef6854f6c81"
     },
     {
       "bytes": 3352,
@@ -341,9 +341,9 @@
       "sha256": "08bc33c06227bcddc779dc16212be0634361cb5dc77d0c4f83d3b5882a1e79b6"
     },
     {
-      "bytes": 14357,
+      "bytes": 16343,
       "path": "crates/scriptw-intl/src/image.rs",
-      "sha256": "af4cfc7457b633fea89fc4015ca968376f01c716b92527c8f6e319c92fc2a7bb"
+      "sha256": "c0b2bc617c028445c591dfcea7a4bce7262d13bddbad809286968c09f69a7b50"
     },
     {
       "bytes": 1907,
@@ -366,9 +366,9 @@
       "sha256": "ccf27867f4e5b9ef8f227516fc0b8aa8717ddc923480379c5cacb2644ff9f699"
     },
     {
-      "bytes": 39687,
+      "bytes": 39749,
       "path": "crates/scriptw-intl/src/lib.rs",
-      "sha256": "de1f02367c61615809118632a259a22a1b0fdbbaed2ffbc3ff229164d7ea5f16"
+      "sha256": "a08be4156bb87073194c70e03be94bbc3ec888fb7f4a8012bf51aa041052af0b"
     },
     {
       "bytes": 7480,
@@ -378,7 +378,7 @@
     {
       "bytes": 327,
       "path": "crates/scriptw-intl/src/list_format/identity.rs",
-      "sha256": "75756721b148e86a464e044d13c31385f7fba99d6e023baf17f7e6485700ab48"
+      "sha256": "9263cf4d46f8951b1ad8ed6daacbec1e8b9cc700f51163227002d4f735947cdc"
     },
     {
       "bytes": 5033,
@@ -1094,7 +1094,7 @@
       "version": "1.0.23"
     }
   ],
-  "provider_data_sha256": "1b5f829ab3871599548a591cf85c09a96f1cf725fcfce8e192c90db6e3734bc8",
+  "provider_data_sha256": "8a7aca2db291d7366edf87d3c3a4abf9792ef720e15546f218842846f06a31c4",
   "schema_version": 1,
   "scope": "actual immutable native Duration image, retained selected Number/List owners, global/native/host source, complete primitive codecs and primary CLDR47 authority; native and AOT execution pending",
   "service": "DurationFormat"

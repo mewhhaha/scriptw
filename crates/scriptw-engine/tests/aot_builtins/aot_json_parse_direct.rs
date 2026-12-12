@@ -213,6 +213,44 @@ print(JSON.parse(prefix + escaped + ']')[3]['a' + String.fromCharCode(0) + 'b'])
     );
 }
 
+#[test]
+fn repeated_records_commit_only_complete_values_and_keep_distinct_storage() {
+    assert_json_parse_output(
+        r#"
+const first = '{"a":1,"b":true,"c":null,"d":0}';
+const second = '{"a":999999999,"b":false,"c":null,"d":7}';
+const prefix = '[' + first + ',' + second + ',';
+const rows = JSON.parse(prefix + second + ',{"a":1000000000,"b":1e2,"c":-0,"d":[5]}]');
+rows[1].a = 3;
+delete rows[1].b;
+print(rows[0].a, rows[2].a, rows[2].b, rows[2].c, rows[2].d, rows[1] !== rows[2]);
+print(rows[3].a, rows[3].b, Object.is(rows[3].c, -0), rows[3].d[0]);
+const tail = '{"a":2,"b":true,"c":null,"d":';
+const bad = ['01}', 'truex}', 'fal}', 'null,}', '1e}', '2', '0.}'];
+let errors = 0;
+for (const token of bad) {
+  try { JSON.parse(prefix + tail + token + ']'); }
+  catch (e) { if (e instanceof SyntaxError) errors++; }
+}
+print(errors);
+const nested = JSON.parse(prefix + '{"a":2,"b":true,"c":null,"d":' + second + '}]');
+print(nested[2].d.a, nested[2].a);
+const varied = JSON.parse('[{"a":1,"b":2},{"a":3},{"a":4,"b":5},{"a":6,"c":{}},{"a":7,"b":8},{"a":9,"c":10},{"a":1,"a":2}]');
+print(varied.map(row => Object.keys(row).join("")).join(","), varied[6].a);
+const unicode = JSON.parse('[{"Ā":1,"q":0},{"Ā":2,"q":3},{"Ā":4,"Q":5},{"Ā":6,"q":7}]');
+print(unicode[1]["Ā"], unicode[2].Q, unicode[2].q, unicode[3].q);
+"#,
+        &[
+            "1 999999999 false null 7 true",
+            "1000000000 100 true 5",
+            "7",
+            "999999999 2",
+            "ab,a,ab,ac,ab,ac,a 2",
+            "2 5 undefined 7",
+        ],
+    );
+}
+
 /// A reviver sees the same objects, the CreateDataProperty order and each primitive's source text.
 #[test]
 fn reviver_walks_compact_objects_and_sees_exact_sources() {

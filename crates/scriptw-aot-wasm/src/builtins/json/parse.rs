@@ -30,6 +30,8 @@ impl FunctionBuilder<'_> {
         let s = self.runtime_schema();
         let cursor = JsonCursor::open(text, s, f);
         let object_scratch = JsonParseObjectScratch::open(s, f);
+        let retry = s.reserve_i32_local(f);
+        retry.set_constant(0, f);
         let start = s.reserve_i32_local(f);
         let ordinal = s.reserve_i64_local(f);
         let state = s.reserve_i32_local(f);
@@ -86,6 +88,43 @@ impl FunctionBuilder<'_> {
                 array_proto.clear(f);
                 prototype.clear(f);
             } else {
+                let ordinary = self.open_frame(ControlFrameKind::Block, f);
+                capture_source.load(f);
+                self.emit_branch_if_to_target(ordinary, f);
+                object_scratch.previous_shape.load(s, f).is_null(f);
+                self.emit_branch_if_to_target(ordinary, f);
+                retry.load(f);
+                self.open_frame(ControlFrameKind::If, f);
+                retry.load(f);
+                f.instruction(&Instruction::I32Const(1));
+                f.instruction(&Instruction::I32Sub);
+                retry.store(f);
+                self.emit_branch_to_target(ordinary, f);
+                self.pop_control(ControlFrameKind::If);
+                f.instruction(&Instruction::End);
+                let miss = self.open_frame(ControlFrameKind::Block, f);
+                self.emit_json_repeated_object_or_branch(
+                    &cursor,
+                    &object_scratch,
+                    realm,
+                    value,
+                    miss,
+                    f,
+                )?;
+                json_i32(delivered, 1, f);
+                json_i32(expect_value, 0, f);
+                self.emit_branch_to_target(next, f);
+                self.pop_control(ControlFrameKind::Block);
+                f.instruction(&Instruction::End);
+                // No member escaped. Resume after the opening brace and sample
+                // only one in sixteen objects while the input keeps changing.
+                start.load(f);
+                f.instruction(&Instruction::I32Const(1));
+                f.instruction(&Instruction::I32Add);
+                cursor.at.store(f);
+                retry.set_constant(15, f);
+                self.pop_control(ControlFrameKind::Block);
+                f.instruction(&Instruction::End);
                 let object = self.emit_json_fresh_object(realm, f)?;
                 value.set_reference(&object, s, f);
                 object.clear(f);
@@ -354,6 +393,7 @@ impl FunctionBuilder<'_> {
         s.release_i32_local(state, f);
         s.release_i64_local(ordinal, f);
         s.release_i32_local(start, f);
+        s.release_i32_local(retry, f);
         object_scratch.close(s, f);
         cursor.close(s, f);
         Ok(record)

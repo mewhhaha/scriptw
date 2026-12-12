@@ -18,8 +18,8 @@ mod local_argument_inputs;
 mod local_arguments;
 pub(crate) use local_argument_inputs::{LocalArgumentCallInputs, LocalArgumentsCallableRole};
 pub(crate) use local_arguments::{
-    LocalArgumentsArity, LocalArgumentsPlan, NativeLocalArgumentsBuiltin,
-    PlannedLocalArgumentsEntry,
+    plain_parameters_with_literal_defaults, LocalArgumentsArity, LocalArgumentsPlan,
+    NativeLocalArgumentsBuiltin, PlannedLocalArgumentsEntry,
 };
 mod runtime_dispatch;
 mod saved_activation_call;

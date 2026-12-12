@@ -1,6 +1,6 @@
 //! Bounded fresh literals can install one complete packed Number backing.
 use super::*;
-use crate::gc_types::{ArrayObjectSchema, I64Local, NumberBitsI64Array, NumberPresenceU64Array};
+use crate::gc_types::{NumberBitsI64Array, NumberPresenceU64Array};
 
 /// Bounds both retained element roots and the additional source-body code.
 /// Elisions keep their existing path and explicit absent-slot semantics.
@@ -54,8 +54,7 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) -> Result<(), EmitError> {
         let s = self.runtime_schema();
-        // ArrayCreate and its source-Realm prototype precede element effects.
-        let mut literal = FreshArrayLiteral::new(source.length(), self, f)?;
+        let header = self.emit_fixed_array_literal_header(f)?;
         if source
             .elements
             .iter()
@@ -69,16 +68,17 @@ impl FunctionBuilder<'_> {
                 bits.push(payload);
             }
             self.emit_dense_number_literal_backing(
-                &literal,
+                &header,
                 source.length(),
                 source.capacity(),
                 bits.iter().copied(),
+                output,
                 f,
             );
             for payload in bits {
                 s.release_i64_local(payload, f);
             }
-            literal.finish(output, self, f);
+            header.clear(f);
             return Ok(());
         }
 
@@ -87,6 +87,8 @@ impl FunctionBuilder<'_> {
             .iter()
             .any(|element| is_statically_non_number(&element.expr))
         {
+            let mut literal = FreshArrayLiteral::empty(&header, source.length(), self, f);
+            header.clear(f);
             let value = s.reserve_value_local(f);
             for (ordinal, element) in source.elements.iter().enumerate() {
                 self.compile_expr_to_value(element, &value, f)?;
@@ -119,21 +121,24 @@ impl FunctionBuilder<'_> {
         }
         self.open_frame(ControlFrameKind::If, f);
         self.emit_dense_number_literal_backing(
-            &literal,
+            &header,
             source.length(),
             source.capacity(),
             values.iter().map(ValueLocals::scalar),
+            output,
             f,
         );
         f.instruction(&Instruction::Else);
+        let mut literal = FreshArrayLiteral::empty(&header, source.length(), self, f);
         for (ordinal, value) in values.iter().enumerate() {
             let ordinal =
                 u32::try_from(ordinal).expect("small literal ordinal validated at admission");
             literal.publish_element(ordinal, value, self, f)?;
         }
+        literal.finish(output, self, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        literal.finish(output, self, f);
+        header.clear(f);
         for value in values {
             value.clear(f);
         }
@@ -146,18 +151,19 @@ impl FunctionBuilder<'_> {
         output: &ValueLocals,
         f: &mut Function,
     ) -> Result<(), EmitError> {
-        let literal = FreshArrayLiteral::new(2, self, f)?;
-        self.emit_dense_number_literal_backing(&literal, 2, 4, bits, f);
-        literal.finish(output, self, f);
+        let header = self.emit_fixed_array_literal_header(f)?;
+        self.emit_dense_number_literal_backing(&header, 2, 4, bits, output, f);
+        header.clear(f);
         Ok(())
     }
 
     fn emit_dense_number_literal_backing(
         &self,
-        literal: &FreshArrayLiteral,
+        header: &GcLocal<OrdinaryObject>,
         length: u32,
         capacity: u32,
         bits: impl IntoIterator<Item = I64Local>,
+        output: &ValueLocals,
         f: &mut Function,
     ) {
         let s = self.runtime_schema();
@@ -175,28 +181,21 @@ impl FunctionBuilder<'_> {
                 .fixed([GcOperand::i64((1_i64 << length) - 1)], f),
             f,
         );
-        // FreshArrayLiteral alone owns this initially empty PackedNumbers
-        // store. Both complete backings are rooted before any field changes;
-        // these writes allocate nothing and cannot expose partial state.
-        s.field(ArrayObjectSchema::NUMBERS).write(
-            &literal.array,
-            GcOperand::reference(&numbers, s),
-            s,
+        let length_local = s.reserve_i64_local(f);
+        length_local.set_constant(i64::from(length), f);
+        let array = s.reserve_gc_local(f).initialize(
+            s.struct_type::<ArrayObject>().with_packed_index_storage(
+                header,
+                length_local,
+                true,
+                Some((numbers, presence)),
+                s,
+                f,
+            ),
             f,
         );
-        s.field(ArrayObjectSchema::NUMBER_PRESENT).write(
-            &literal.array,
-            GcOperand::reference(&presence, s),
-            s,
-            f,
-        );
-        s.field(ArrayObjectSchema::COUNT).write(
-            &literal.array,
-            GcOperand::i64(i64::from(length)),
-            s,
-            f,
-        );
-        presence.clear(f);
-        numbers.clear(f);
+        s.release_i64_local(length_local, f);
+        output.set_reference(&array, s, f);
+        array.clear(f);
     }
 }

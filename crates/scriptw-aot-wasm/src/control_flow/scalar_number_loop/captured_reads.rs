@@ -148,6 +148,24 @@ impl CapturedReads {
             .any(|read| matches!(read.source, ReadSource::Global(_)))
     }
 
+    /// The initial test itself reads the sole global even on a zero-trip
+    /// loop. Its other operand has already passed the private Number guard.
+    pub(super) fn sole_global_bound(&self, test: &NumberPredicate) -> bool {
+        use NumberExpression::{Binding, Captured};
+        use NumberSnapshot::Read;
+        matches!(
+            self.reads.as_slice(),
+            [CapturedRead {
+                source: ReadSource::Global(_),
+                number: true
+            }]
+        ) && matches!(
+            test,
+            NumberPredicate::Compare(_, Binding(_), Captured(Read(0)))
+                | NumberPredicate::Compare(_, Captured(Read(0)), Binding(_))
+        )
+    }
+
     fn atom(builder: &FunctionBuilder<'_>, value: &TypedExpr) -> Option<Atom> {
         Some(match &value.expr {
             ExprIr::Identifier(name) => {
@@ -295,7 +313,8 @@ impl CapturedReads {
     }
 
     /// Reads each source once, only while the region's preceding checks
-    /// succeed. The caller admits the first trip before reaching any global.
+    /// succeed. A global is either in the initial comparison itself or
+    /// reached only after the caller has admitted the first trip.
     pub(super) fn guard(
         &self,
         builder: &mut FunctionBuilder<'_>,

@@ -21,7 +21,7 @@ fn stored_property_attributes_is_the_exact_capability_free_domain() {
     let domain = bounded(
         HEAP_SOURCE,
         "/// Static 6.2.6.6 attributes for a complete GC descriptor.",
-        "/// A **test** against a descriptor word.",
+        "\n}\n",
     );
     let declaration = bounded(
         HEAP_SOURCE,
@@ -37,18 +37,14 @@ fn stored_property_attributes_is_the_exact_capability_free_domain() {
         )
     );
     assert!(!domain.contains("#[derive"));
-    assert!(!domain.lines().any(|line| {
+    assert!(!HEAP_SOURCE.lines().any(|line| {
         line.trim_start().starts_with("impl ") && line.contains(" for StoredPropertyAttributes")
     }));
 }
 
 #[test]
 fn one_exhaustive_projection_owns_both_descriptor_kinds() {
-    let implementation = bounded(
-        HEAP_SOURCE,
-        "impl StoredPropertyAttributes {",
-        "/// A **test** against a descriptor word.",
-    );
+    let implementation = bounded(HEAP_SOURCE, "impl StoredPropertyAttributes {", "\n}\n");
     let compact = normalized(implementation);
     assert_eq!(implementation.matches("match self {").count(), 1);
     assert!(!implementation.contains("_ =>"));

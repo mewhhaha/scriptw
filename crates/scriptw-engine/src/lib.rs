@@ -264,6 +264,7 @@ const WASM_THROW_ERROR_MESSAGE_EXPORT: &str = "throw_error_message";
 const WASM_THROW_ERROR_CONSTRUCTOR_NAME_EXPORT: &str = "throw_error_constructor_name";
 const WASM_HOST_IMPORT_NAMESPACE: &str = "scriptw_host";
 const WASM_HOST_IMPORT_AGENT_CAN_SUSPEND: &str = "agent_can_suspend";
+const WASM_HOST_IMPORT_PRINT_I64: &str = "print_i64";
 const WASM_HOST_IMPORT_PRINT_LINE_UTF8: &str = "print_line_utf8";
 const WASM_HOST_IMPORT_NUMBER_POW: &str = "number_pow";
 const WASM_HOST_IMPORT_PRIVATE_MEMORY: &str = "private_memory";
@@ -4834,18 +4835,8 @@ impl Engine {
             Default::default()
         };
         let lookup_started = std::time::Instant::now();
-        let main = match modules
-            .program_main_export()
-            .and_then(|export| instance.get_module_export(&mut store, export))
-            .and_then(WasmtimeExtern::into_func)
-        {
-            Some(func) => func
-                .typed::<(), GcMainCompletion>(&store)
-                .map_err(|err| EngineError::new(format!("wasmtime export lookup failed: {err}")))?,
-            None => instance
-                .get_typed_func::<(), GcMainCompletion>(&mut store, "main")
-                .map_err(|err| EngineError::new(format!("wasmtime export lookup failed: {err}")))?,
-        };
+        let main = wasm_gc_completion::Main::bind(&modules, &instance, &mut store)
+            .map_err(|err| EngineError::new(format!("wasmtime export lookup failed: {err}")))?;
         trace_phase("lookup main", lookup_started);
         let lookup_elapsed = if profile.is_some() {
             lookup_started.elapsed()
@@ -4904,7 +4895,7 @@ impl Engine {
         }
         let gc_heap_before = profile.as_ref().map(|_| store.gc_heap_capacity());
         let mut roots = wasmtime::RootScope::new(&mut store);
-        let execution_result = main.call(&mut roots, ()).map_err(|err| {
+        let execution_result = main.call(&mut roots).map_err(|err| {
             if let Some(rejection) = err.downcast_ref::<RuntimeSemanticRejection>() {
                 EngineError::from_runtime_semantic_rejection(*rejection)
             } else if let Some(cause) = err.downcast_ref::<EngineError>() {

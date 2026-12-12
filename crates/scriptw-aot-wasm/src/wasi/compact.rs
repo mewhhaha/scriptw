@@ -11,7 +11,8 @@
 //! 3. Computes the transitive closure of live Wasm GC & function types and
 //!    rebuilds the `TypeSection` with dense remapped indices, dropping unused
 //!    struct/array/func types from the `rec` group.
-//! 4. Drops optional custom sections (`name`, `metadata.code.branch_hint`,
+//! 4. Removes dead local writes in surviving function bodies.
+//! 5. Drops optional custom sections (`name`, `metadata.code.branch_hint`,
 //!    `squid:cold`, `scriptw.*`) and validates the resulting module.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -26,6 +27,8 @@ use wasmparser::{ExternalKind, Operator, Parser, Payload, TypeRef};
 
 use super::link::UNSUPPORTED_HOST_MODULE;
 use crate::EmitError;
+
+mod locals;
 
 fn parser() -> Parser {
     let mut p = Parser::new(0);
@@ -581,8 +584,11 @@ pub(super) fn compact_wasi_module(bytes: &[u8]) -> Result<Vec<u8>, EmitError> {
     let mut code = CodeSection::new();
     for (i, body) in bodies.iter().enumerate() {
         if live_funcs.contains(&(num_imports + i as u32)) {
-            reencode::utils::parse_function_body(&mut remapper, &mut code, body.clone())
-                .map_err(err)?;
+            let params = flat_subtypes[def_func_types[i] as usize]
+                .2
+                .unwrap_func()
+                .params();
+            locals::compact_body(&mut remapper, &mut code, body, params.len() as u32)?;
         }
     }
 
@@ -848,6 +854,82 @@ mod tests {
     use wasm_encoder::{
         BlockType, Catch, ExportKind, Function, GlobalType, Instruction, TagKind, ValType,
     };
+
+    #[test]
+    fn compact_wasi_keeps_loop_carried_values_handler_inputs_and_traps() {
+        use Instruction::*;
+        let mut types = TypeSection::new();
+        types.ty().function([], []);
+        let mut functions = FunctionSection::new();
+        functions.function(0).function(0);
+        let mut tags = TagSection::new();
+        tags.tag(TagType {
+            kind: TagKind::Exception,
+            func_type_idx: 0,
+        });
+        let mut exports = ExportSection::new();
+        exports.export("_start", ExportKind::Func, 0);
+        let mut start = Function::new([(1, ValType::I32)]);
+        for op in [
+            I32Const(1),
+            LocalSet(0),
+            Loop(BlockType::Empty),
+            LocalGet(0),
+            I32Const(0),
+            LocalSet(0), // Used only on the backedge.
+            BrIf(0),
+            End,
+            Block(BlockType::Empty),
+            TryTable(
+                BlockType::Empty,
+                Cow::Borrowed(&[wasm_encoder::Catch::All { label: 0 }]),
+            ),
+            I32Const(2),
+            LocalSet(0), // Used only if the call throws.
+            Call(1),
+            End,
+            Return,
+            End,
+            LocalGet(0),
+            Drop,
+            I32Const(3),
+            LocalSet(0), // Dead.
+            I32Const(4),
+            I32Const(0),
+            I32DivS,
+            LocalSet(0), // Dead result, observable trap.
+            End,
+        ] {
+            start.instruction(&op);
+        }
+        let mut thrower = Function::new([]);
+        thrower.instruction(&Throw(0)).instruction(&End);
+        let mut code = CodeSection::new();
+        code.function(&start).function(&thrower);
+        let mut module = Module::new();
+        module
+            .section(&types)
+            .section(&functions)
+            .section(&tags)
+            .section(&exports)
+            .section(&code);
+        let bytes = compact_wasi_module(&module.finish()).unwrap();
+        let mut constants = Vec::new();
+        let mut division = false;
+        for payload in parser().parse_all(&bytes) {
+            if let Payload::CodeSectionEntry(body) = payload.unwrap() {
+                for op in body.get_operators_reader().unwrap() {
+                    match op.unwrap() {
+                        Operator::I32Const { value } => constants.push(value),
+                        Operator::I32DivS => division = true,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert_eq!(constants, [1, 0, 2, 4, 0]);
+        assert!(division);
+    }
 
     #[test]
     fn compact_wasi_preserves_live_tags_drops_dead_tags_and_keeps_section_order() {

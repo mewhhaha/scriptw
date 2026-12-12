@@ -221,6 +221,44 @@ let proxyError = Reflect.construct(Error, ["m"], new Proxy(otherConstructor, {})
 }
 
 #[test]
+fn dynamic_lexical_calls_capture_before_arguments_and_preserve_packed_values() {
+    let source = r#"
+"use strict";
+let calls = 0;
+function invoke(fn, value) {
+  function replace() { ++calls; fn = null; return value; }
+  return fn(replace());
+}
+function identity(value) {
+  if (this !== undefined) throw "receiver";
+  return value;
+}
+const proxy = new Proxy(identity, {});
+const bound = identity.bind(undefined);
+for (const value of [-0, NaN, -1073741824, 1073741823, 1073741824, 1.5,
+                     "x", null, undefined, true, {}, [], Symbol(), 1n]) {
+  for (const fn of [identity, proxy, bound]) {
+    if (!Object.is(invoke(fn, value), value)) throw "value";
+  }
+}
+let rejected = false;
+try { invoke(42, false); } catch (e) { rejected = e instanceof TypeError; }
+rejected && calls === 43;
+"#;
+    let outcome = engine()
+        .run_script(
+            source,
+            CompileOptions::default(),
+            RunOptions {
+                backend: ExecutionBackend::WasmAot,
+                ..RunOptions::default()
+            },
+        )
+        .expect("capture the lexical callee before its argument mutates the binding");
+    assert!(outcome.note.contains("boolean(true)"), "{}", outcome.note);
+}
+
+#[test]
 fn wasm_backend_call_argument_lists_are_snapshotted_observably() {
     let outcome = engine()
         .run_script(

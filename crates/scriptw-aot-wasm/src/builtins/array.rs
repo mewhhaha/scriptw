@@ -1615,18 +1615,23 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) -> Result<GcLocal<ArrayObject>, EmitError> {
         let s = self.runtime_schema();
-        let prototype = s.reserve_value_local(f);
-        self.emit_source_literal_prototype_to_value(
-            crate::environments::global_environment::SourceLiteralPrototype::Array,
-            &prototype,
-            f,
-        );
+        let prototype = self.emit_array_literal_prototype(f);
         let array = s.reserve_gc_local(f).initialize(
             self.emit_alloc_array_payload_with_length_and_prototype(length, &prototype, f)?,
             f,
         );
         prototype.clear(f);
         Ok(array)
+    }
+
+    fn emit_array_literal_prototype(&mut self, f: &mut Function) -> ValueLocals {
+        let prototype = self.runtime_schema().reserve_value_local(f);
+        self.emit_source_literal_prototype_to_value(
+            crate::environments::global_environment::SourceLiteralPrototype::Array,
+            &prototype,
+            f,
+        );
+        prototype
     }
 
     fn emit_array_literal_create(

@@ -5,6 +5,11 @@ use std::fs::File;
 use std::ptr::{self, NonNull};
 use std::sync::Arc;
 
+// A short scan needs no extra readahead and can leave the mapping's
+// access policy unchanged for subsequent borrowed byte access.
+#[cfg(target_os = "linux")]
+const SMALL_IMAGE_BYTES: usize = 64 * 1024;
+
 pub(super) struct FileBytes {
     file: Arc<File>,
     address: NonNull<u8>,
@@ -43,6 +48,10 @@ impl FileBytes {
     }
 
     pub(super) fn advise_sequential(&self) {
+        #[cfg(target_os = "linux")]
+        if self.len <= SMALL_IMAGE_BYTES {
+            return;
+        }
         // Advisory prefetch/reclaim hint for one-pass envelope verification.
         // SAFETY: the mapping is live for `self.len` bytes and owned by `self`.
         let _ = unsafe {
@@ -52,6 +61,31 @@ impl FileBytes {
                 rustix::mm::Advice::Sequential,
             )
         };
+    }
+
+    /// Release verification pages before retaining the transport view.
+    pub(super) fn into_unfaulted(self) -> Result<Self, EngineError> {
+        #[cfg(target_os = "linux")]
+        if self.len <= SMALL_IMAGE_BYTES {
+            // SAFETY: this consumes the only owner, so no borrows remain.
+            // Linux MADV_DONTNEED drops page table entries for the private
+            // read-only map. Later faults read the same immutable inode.
+            let discarded = unsafe {
+                rustix::mm::madvise(
+                    self.address.as_ptr().cast(),
+                    self.len,
+                    rustix::mm::Advice::LinuxDontNeed,
+                )
+            };
+            if discarded.is_ok() {
+                return Ok(self);
+            }
+        }
+        let file = Arc::clone(&self.file);
+        let len = self.len;
+        drop(self);
+        // SAFETY: same immutable inode and exact admitted length.
+        unsafe { Self::map(file, len) }
     }
 
     pub(super) fn as_slice(&self) -> &[u8] {

@@ -14,7 +14,7 @@ pub(super) struct JoinedText {
     cycle: Cycle,
     separator: Vec<u16>,
     cycle_units: i64,
-    length: i64,
+    count: u32,
 }
 
 fn literal(facts: &ClosedNumbers<'_>, value: &TypedExpr) -> Option<Rc<[u16]>> {
@@ -132,36 +132,49 @@ impl TextRows {
         if width > MAX_STRING_LENGTH {
             return None;
         }
-        // Every slot includes one separator except the very last. Full
-        // periods and the remaining prefix use the same code-unit offsets.
-        let period = self.cycle.len() as u32;
-        let mut cycle_units = 0;
-        let mut prefix = 0;
-        for (i, text) in self.cycle.iter().enumerate() {
-            let units = text.len() as i64 + width;
-            cycle_units += units;
-            if (i as u32) < self.count % period {
-                prefix += units;
-            }
-        }
-        let length = cycle_units * i64::from(self.count / period) + prefix - width;
-        (length <= MAX_STRING_LENGTH).then(|| JoinedText {
+        let cycle_units = self
+            .cycle
+            .iter()
+            .map(|text| text.len() as i64 + width)
+            .sum();
+        let joined = JoinedText {
             cycle: self.cycle.clone(),
             separator,
             cycle_units,
-            length,
-        })
+            count: self.count,
+        };
+        (joined.len() <= MAX_STRING_LENGTH).then_some(joined)
     }
 }
 
 impl JoinedText {
+    pub(super) fn separator_width(&self) -> i64 {
+        self.separator.len() as i64
+    }
+
+    pub(super) fn widths(&self) -> impl ExactSizeIterator<Item = i64> + '_ {
+        let separator = self.separator_width();
+        self.cycle
+            .iter()
+            .map(move |text| text.len() as i64 + separator)
+    }
+
+    /// Each row contributes its separator except the last. The producer
+    /// and its admitted prefixes always have at least one row.
+    pub(super) fn prefix_len(&self, count: u32) -> i64 {
+        debug_assert!((1..=self.count).contains(&count));
+        let period = self.cycle.len() as u32;
+        let prefix: i64 = self.widths().take((count % period) as usize).sum();
+        self.cycle_units * i64::from(count / period) + prefix - self.separator_width()
+    }
+
     pub(super) fn len(&self) -> i64 {
-        self.length
+        self.prefix_len(self.count)
     }
 
     pub(super) fn code_at(&self, index: i64) -> Option<i64> {
         // An out-of-range charCodeAt returns NaN, outside the integer proof.
-        if !(0..self.length).contains(&index) {
+        if !(0..self.len()).contains(&index) {
             return None;
         }
         let mut offset = (index % self.cycle_units) as usize;

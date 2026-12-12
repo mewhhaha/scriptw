@@ -463,30 +463,34 @@ impl FunctionBuilder<'_> {
             self.emit_realm_standard_builtin_callable_eq_or_branch(callee, builtin, realm, miss, f);
         match builtin {
             StandardBuiltinId::JsonStringify => {
-                // Fast path: flat plain compact objects (<= 6 primitive / short
-                // primitive-array fields) serialize inline with zero JS calls,
-                // zero `active_source_function` traffic, and no second call.
                 let done = self.open_frame(ControlFrameKind::Block, f);
-                let general = self.open_frame(ControlFrameKind::Block, f);
-                let obj = s.reserve_non_null_gc_local(f).initialize(
-                    first.sealed_reference_or_branch::<OrdinaryObject>(
-                        s,
-                        self.local_branch_label(general),
+                // The pruned command already carries the same compact fast path
+                // in the builtin entry. Keep the inline copy only when the
+                // full runtime can amortize it across programs.
+                if self.runtime_bootstrap_plan.full_standard_globals {
+                    let general = self.open_frame(ControlFrameKind::Block, f);
+                    let obj = s.reserve_non_null_gc_local(f).initialize(
+                        first.sealed_reference_or_branch::<OrdinaryObject>(
+                            s,
+                            self.local_branch_label(general),
+                            f,
+                        ),
                         f,
-                    ),
-                    f,
-                );
-                let first_val = s.reserve_value_local(f);
-                first_val.set_reference(&obj, s, f);
-                obj.clear(f);
-                let fast_val = s.reserve_value_local(f);
-                self.emit_json_stringify_compact_fast_or_branch(&first_val, &fast_val, general, f)?;
-                output.copy_from(fast_val.reference(), f);
-                fast_val.clear(f);
-                first_val.clear(f);
-                self.emit_branch_to_target(done, f);
-                self.pop_control(ControlFrameKind::Block);
-                f.instruction(&Instruction::End);
+                    );
+                    let first_val = s.reserve_value_local(f);
+                    first_val.set_reference(&obj, s, f);
+                    obj.clear(f);
+                    let fast_val = s.reserve_value_local(f);
+                    self.emit_json_stringify_compact_fast_or_branch(
+                        &first_val, &fast_val, general, f,
+                    )?;
+                    output.copy_from(fast_val.reference(), f);
+                    fast_val.clear(f);
+                    first_val.clear(f);
+                    self.emit_branch_to_target(done, f);
+                    self.pop_control(ControlFrameKind::Block);
+                    f.instruction(&Instruction::End);
+                }
                 // JS invoked by ToString, Get, or toJSON observes an opaque native caller.
                 let previous = s
                     .reserve_gc_local(f)

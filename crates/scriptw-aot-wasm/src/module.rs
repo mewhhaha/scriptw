@@ -48,6 +48,7 @@ pub(crate) const THROW_ERROR_CONSTRUCTOR_NAME_EXPORT: &str = "throw_error_constr
 pub(crate) const THROW_ERROR_MESSAGE_EXPORT: &str = "throw_error_message";
 
 pub(crate) const HOST_IMPORT_AGENT_CAN_SUSPEND: &str = "agent_can_suspend";
+pub(crate) const HOST_IMPORT_PRINT_I64: &str = "print_i64";
 pub(crate) const HOST_IMPORT_PRINT_LINE_UTF8: &str = "print_line_utf8";
 pub(crate) const HOST_IMPORT_NUMBER_POW: &str = "number_pow";
 pub(crate) const HOST_IMPORT_PRIVATE_MEMORY: &str = "private_memory";

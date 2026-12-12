@@ -26,7 +26,7 @@ use joined_length::{JoinedLengthFact, JoinedStringArrayLength};
 mod invariant_imul;
 use invariant_imul::InvariantImul;
 mod closed;
-pub(crate) use closed::ClosedNumbers;
+pub(crate) use closed::{ClosedNumbers, PrefixSum};
 mod chunked;
 use chunked::ChunkedLoop;
 mod whole_trip;
@@ -530,12 +530,13 @@ impl ScalarNumberLoop {
         if !captured.is_empty() && !proof.calls.is_empty() {
             return None;
         }
-        // A global site can be populated only once the source would enter
-        // the body. The region also excludes properties and builtin calls.
+        // Only a global used by the initial comparison can be snapshotted
+        // before proving a first trip. An own-data native imul guard cannot
+        // run source code or invalidate that snapshot.
         if captured.reads_globals()
-            && (EntryComparison::new(&test).is_none()
-                || proof.invariant.is_some()
-                || !proof.imul.is_empty())
+            && (proof.invariant.is_some()
+                || (!captured.sole_global_bound(&test)
+                    && (EntryComparison::new(&test).is_none() || !proof.imul.is_empty())))
         {
             return None;
         }

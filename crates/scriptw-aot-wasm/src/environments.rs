@@ -24,6 +24,7 @@ pub(crate) use immutable_global_read::ImmutableGlobalValue;
 mod lexical_binding_uninitialized;
 mod named_binding_mutation;
 pub(crate) mod named_environment;
+mod packed_parameters;
 mod resumable_block;
 mod retained_array_iterator;
 mod retained_for_in_enumerator;
@@ -2112,8 +2113,14 @@ impl<'a> FunctionBuilder<'a> {
             }
         }
 
-        for param in self.params {
-            let storage = self.allocate_dynamic_binding_storage(&param.name, function);
+        let packed = self.packed_parameters();
+        for (index, param) in self.params.iter().enumerate() {
+            let storage =
+                if packed.get(index) == Some(&true) && self.owned_env_slot(&param.name).is_none() {
+                    self.allocate_packed_local_binding(BindingMode::Let, function)
+                } else {
+                    self.allocate_dynamic_binding_storage(&param.name, function)
+                };
             self.binding_scopes
                 .last_mut()
                 .expect("binding scope stack must exist")
