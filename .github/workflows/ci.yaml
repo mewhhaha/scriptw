@@ -74,3 +74,9 @@ jobs:
           python3 scripts/run_test262.py \
             --paths built-ins/Date/parse/time-value-maximum-range.js,built-ins/Date/parse/year-zero.js,built-ins/Date/prototype/setUTCMinutes/date-value-read-before-tonumber-when-date-is-valid.js,built-ins/Date/prototype/setUTCMinutes/date-value-read-before-tonumber-when-date-is-invalid.js \
             --both-modes --jobs 3
+
+      - name: Check exact Instant conversion, rounding and formatting
+        run: |
+          python3 scripts/run_test262.py \
+            --paths built-ins/Date/prototype/toTemporalInstant/this-value-valid-date.js,built-ins/Temporal/Instant/from/argument-string.js,built-ins/Temporal/Instant/prototype/round/negative-instant.js,built-ins/Temporal/Instant/prototype/toString/year-format.js \
+            --both-modes --jobs 3

@@ -13,6 +13,7 @@ import rt_array;
 import rt_sort;
 import rt_collection;
 import rt_iterator;
+import rt_instant;
 
 // Inline helper: define a non-constructible builtin method on target_ptr (stored in i32 local `obj_loc`),
 // using local 3 as scratch fn ptr so `.name` and `OF_NO_CTOR` are always set!
@@ -42,7 +43,7 @@ fn w_named_intrinsic(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, name:
     w_local_get(b, 3); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
 }
 
-fn w_buffer_getter(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, key: const u8[:], bi: i64) {
+fn w_intrinsic_getter(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, key: const u8[:], bi: i64) {
     var name: u8[>..] = [];
     name.append("get "); name.append(key);
     w_local_get(b, 1); w_push_static_str(b, wm, rt, m, key);
@@ -414,6 +415,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_builtin(b, wm, rt, m, 1, "finally", BI_PROMISE_FINALLY, 1);
 
     w_global_get(b, rt.g_date_proto); w_local_set(b, 1);
+    w_def_builtin(b, wm, rt, m, 1, "toTemporalInstant", BI_INSTANT_DATE, 0);
     w_def_builtin(b, wm, rt, m, 1, "getTime", BI_DATE_GET_TIME, 0);
     w_def_builtin(b, wm, rt, m, 1, "valueOf", BI_DATE_GET_TIME, 0);
     w_def_builtin(b, wm, rt, m, 1, "getFullYear", BI_DATE_GET_YEAR, 0);
@@ -471,10 +473,10 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_ITERATOR);
     w_local_get(b, 3); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
     w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
-    w_buffer_getter(b, wm, rt, m, "length", BI_TARR_LENGTH);
-    w_buffer_getter(b, wm, rt, m, "byteLength", BI_TARR_BYTES);
-    w_buffer_getter(b, wm, rt, m, "byteOffset", BI_TARR_OFFSET);
-    w_buffer_getter(b, wm, rt, m, "buffer", BI_TARR_BUFFER);
+    w_intrinsic_getter(b, wm, rt, m, "length", BI_TARR_LENGTH);
+    w_intrinsic_getter(b, wm, rt, m, "byteLength", BI_TARR_BYTES);
+    w_intrinsic_getter(b, wm, rt, m, "byteOffset", BI_TARR_OFFSET);
+    w_intrinsic_getter(b, wm, rt, m, "buffer", BI_TARR_BUFFER);
     w_local_get(b, 1); w_push_static_str_atom(b, wm, rt, m, ATOM_TO_STRING);
     w_global_get(b, rt.g_arr_proto); w_i64_extend_i32_u(b); w_i64_const(b, TAG_ARR); w_i64_or(b);
     w_push_static_str_atom(b, wm, rt, m, ATOM_TO_STRING); w_call(b, rt.fn_prop_get);
@@ -595,6 +597,29 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_builtin(b, wm, rt, m, 2, "parse", BI_DATE_PARSE, 1);
     w_def_builtin(b, wm, rt, m, 2, "now", BI_DATE_NOW, 0);
 
+    w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_set(b, 1);
+    w_local_get(b, 0); w_push_static_str(b, wm, rt, m, "Temporal"); w_local_get(b, 1); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
+    w_i32_const(b, PDF_CONFIG | PDF_WRITABLE); w_call(b, rt.fn_prop_def_raw);
+    w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
+    w_push_static_str(b, wm, rt, m, "Temporal"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+    w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_instant_proto);
+    w_def_ctor(b, wm, rt, m, 1, 2, "Instant", BI_INSTANT_CTOR, 1, rt.g_instant_proto);
+    w_def_builtin(b, wm, rt, m, 2, "from", BI_INSTANT_FROM, 1);
+    w_def_builtin(b, wm, rt, m, 2, "compare", BI_INSTANT_COMPARE, 2);
+    w_def_builtin(b, wm, rt, m, 2, "fromEpochMilliseconds", BI_INSTANT_FROM_MS, 1);
+    w_def_builtin(b, wm, rt, m, 2, "fromEpochNanoseconds", BI_INSTANT_FROM_NS, 1);
+    w_global_get(b, rt.g_instant_proto); w_local_set(b, 1);
+    w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
+    w_push_static_str(b, wm, rt, m, "Temporal.Instant"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+    w_intrinsic_getter(b, wm, rt, m, "epochMilliseconds", BI_INSTANT_MS);
+    w_intrinsic_getter(b, wm, rt, m, "epochNanoseconds", BI_INSTANT_NS);
+    w_def_builtin(b, wm, rt, m, 1, "equals", BI_INSTANT_EQUALS, 1);
+    w_def_builtin(b, wm, rt, m, 1, "toString", BI_INSTANT_STRING, 0);
+    w_def_builtin(b, wm, rt, m, 1, "toJSON", BI_INSTANT_JSON, 0);
+    w_def_builtin(b, wm, rt, m, 1, "toLocaleString", BI_INSTANT_LOCALE, 0);
+    w_def_builtin(b, wm, rt, m, 1, "round", BI_INSTANT_ROUND, 1);
+    w_def_builtin(b, wm, rt, m, 1, "valueOf", BI_INSTANT_VALUE, 0);
+
     w_def_ctor(b, wm, rt, m, 0, 2, "Promise", BI_PROMISE_CTOR, 1, rt.g_promise_proto);
     w_local_get(b, 2); w_global_set(b, rt.g_promise_ctor);
     w_def_builtin(b, wm, rt, m, 2, "resolve", BI_PROMISE_RESOLVE, 1);
@@ -657,9 +682,9 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_global_get(b, rt.g_sab_proto); w_local_set(b, 1);
     w_def_builtin(b, wm, rt, m, 1, "slice", BI_SAB_SLICE, 2);
     w_def_builtin(b, wm, rt, m, 1, "grow", BI_SAB_GROW, 1);
-    w_buffer_getter(b, wm, rt, m, "byteLength", BI_SAB_LENGTH);
-    w_buffer_getter(b, wm, rt, m, "maxByteLength", BI_SAB_MAX);
-    w_buffer_getter(b, wm, rt, m, "growable", BI_SAB_GROWABLE);
+    w_intrinsic_getter(b, wm, rt, m, "byteLength", BI_SAB_LENGTH);
+    w_intrinsic_getter(b, wm, rt, m, "maxByteLength", BI_SAB_MAX);
+    w_intrinsic_getter(b, wm, rt, m, "growable", BI_SAB_GROWABLE);
     w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
     w_push_static_str(b, wm, rt, m, "SharedArrayBuffer"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
 
@@ -673,19 +698,19 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_builtin(b, wm, rt, m, 1, "transfer", BI_ABUF_TRANSFER, 0);
     w_def_builtin(b, wm, rt, m, 1, "transferToFixedLength", BI_ABUF_FIXED, 0);
     w_def_builtin(b, wm, rt, m, 1, "transferToImmutable", BI_ABUF_TO_IMMUTABLE, 0);
-    w_buffer_getter(b, wm, rt, m, "immutable", BI_ABUF_IMMUTABLE);
-    w_buffer_getter(b, wm, rt, m, "byteLength", BI_ABUF_LENGTH);
-    w_buffer_getter(b, wm, rt, m, "maxByteLength", BI_ABUF_MAX);
-    w_buffer_getter(b, wm, rt, m, "detached", BI_ABUF_DETACHED);
-    w_buffer_getter(b, wm, rt, m, "resizable", BI_ABUF_RESIZABLE);
+    w_intrinsic_getter(b, wm, rt, m, "immutable", BI_ABUF_IMMUTABLE);
+    w_intrinsic_getter(b, wm, rt, m, "byteLength", BI_ABUF_LENGTH);
+    w_intrinsic_getter(b, wm, rt, m, "maxByteLength", BI_ABUF_MAX);
+    w_intrinsic_getter(b, wm, rt, m, "detached", BI_ABUF_DETACHED);
+    w_intrinsic_getter(b, wm, rt, m, "resizable", BI_ABUF_RESIZABLE);
     w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
     w_push_static_str(b, wm, rt, m, "ArrayBuffer"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
     w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_dv_proto);
     w_def_ctor(b, wm, rt, m, 0, 2, "DataView", BI_DV_CTOR, 1, rt.g_dv_proto);
     w_global_get(b, rt.g_dv_proto); w_local_set(b, 1);
-    w_buffer_getter(b, wm, rt, m, "buffer", BI_DV_BUFFER);
-    w_buffer_getter(b, wm, rt, m, "byteOffset", BI_DV_OFFSET);
-    w_buffer_getter(b, wm, rt, m, "byteLength", BI_DV_LENGTH);
+    w_intrinsic_getter(b, wm, rt, m, "buffer", BI_DV_BUFFER);
+    w_intrinsic_getter(b, wm, rt, m, "byteOffset", BI_DV_OFFSET);
+    w_intrinsic_getter(b, wm, rt, m, "byteLength", BI_DV_LENGTH);
     w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
     w_push_static_str(b, wm, rt, m, "DataView"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
     w_def_builtin(b, wm, rt, m, 1, "getInt8", BI_DV_GET + 0, 1);
@@ -3981,6 +4006,8 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_end(b); w_end(b);
         w_local_get(b, 19); w_call(b, rt.fn_promise_resolve_val); w_return(b);
     w_end(b);
+
+    emit_instant_methods(b, wm, rt, m);
 
     // ---- Date & performance.now ----
     w_bi_case(b, BI_DATE_NOW);

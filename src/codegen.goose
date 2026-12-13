@@ -16,6 +16,7 @@ import rt_bigint;
 import rt_extra;
 import rt_builtins;
 import rt_date;
+import rt_instant;
 
 // Detect whether the module can use the zero-runtime minimal WASI fast path.
 fn cg_is_minimal_wasi(ir: const IrModule&) -> bool {
@@ -1322,6 +1323,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.g_regex_proto = wm_add_global_i32(wm, true, 0);
     rt.g_promise_proto = wm_add_global_i32(wm, true, 0);
     rt.g_promise_ctor = wm_add_global_i32(wm, true, 0);
+    rt.g_instant_proto = wm_add_global_i32(wm, true, 0);
     rt.g_date_proto = wm_add_global_i32(wm, true, 0);
     rt.g_dv_proto = wm_add_global_i32(wm, true, 0);
     rt.g_sab_proto = wm_add_global_i32(wm, true, 0);
@@ -1483,6 +1485,10 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_promise_drain = wm_reserve_func(wm, rt.ty_void_void);
     rt.fn_await = wm_reserve_func(wm, rt.ty_i64_i64);
     rt.fn_init_realm = wm_reserve_func(wm, rt.ty_void_void);
+    let ty_instant_parse = wm_add_type(wm, p_i64_i32[..], p_f64[..]);
+    rt.fn_zone_offset = wm_reserve_func(wm, rt.ty_i64_f64);
+    rt.fn_instant_format = wm_reserve_func(wm, rt.ty_builtin);
+    rt.fn_instant_parse = wm_reserve_func(wm, ty_instant_parse);
     rt.fn_date_parse = wm_reserve_func(wm, rt.ty_i64_f64);
     rt.fn_date = wm_reserve_func(wm, rt.ty_builtin);
     rt.fn_call_builtin = wm_reserve_func(wm, rt.ty_builtin);
@@ -1619,6 +1625,8 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     if test_host { emit_rt_enter_realm(wm, rt); }
     emit_rt_init_realm(wm, rt, m);
     emit_rt_date(wm, rt, m);
+    emit_instant_parse(wm, rt);
+    emit_instant_format(wm, rt, m);
     emit_rt_call_builtin(wm, rt, m);
 
     // 8. Emit all compiled JavaScript functions (fast-entry + generic wrapper when eligible).
