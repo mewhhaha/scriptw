@@ -1254,6 +1254,25 @@ print(ev_fun(),delete ev_global,delete ev_fun);
         False,
     ),
     (
+        "finite_source_candidates",
+        r"""
+function derived(type) {
+  return new Function("return class My" + type + " extends " + type + " {}")();
+}
+const A = derived("Uint8Array");
+const B = derived("Float32Array");
+print(A.name, B.name, new A(3) instanceof Uint8Array, new B(3).length);
+function make(a,b){ return new Function(a,b) }
+print(make("i", "return 2*i")(9),make("x","return x+1")(3));
+function read(src) { let x = 20; return eval(src); }
+print(read("++x"),read("x+12"));
+try { read("return"); } catch(e) { print(e.name); }
+const source = "2+3";
+print(eval(source));
+""",
+        False,
+    ),
+    (
         "eval_without_dynamic_source",
         """
 const x = {toString() { throw Error("coerced"); }};
@@ -2598,6 +2617,11 @@ EARLY_ERROR_TESTS: list[tuple[str, str, bool]] = [
 # ---------------------------------------------------------------------------
 
 UNSUPPORTED_EVAL_TESTS: list[tuple[str, str]] = [
+    ("caught_runtime_source", """
+function read(src) { return eval(src); }
+read("1+2");
+try { read(String(Date.now())); } catch (e) { print(e.name, e.message.includes("unsupported")); }
+"""),
     ("direct_eval", 'eval("1 + " + Date.now());\n'),
     ("new_function", 'new Function("return " + Date.now());\n'),
     ("caught_eval_reports_unsupported", 'try { eval(String(Date.now())); } catch (e) { print(e.name, e.message.includes("unsupported")); }\n'),

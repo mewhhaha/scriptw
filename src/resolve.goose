@@ -695,7 +695,7 @@ recursive fn res_expr(r: Res&, a: const Ast&, eid: i64, func_id: i64) {
         res_expr(r, a, e.a, func_id);
         if (e.flags & EF_COMPUTED) != 0 { res_expr(r, a, e.b, func_id); }
     } else if e.kind == EXPR_CALL || e.kind == EXPR_NEW {
-        if e.source_func >= 0 {
+        if e.source_count > 0 {
             // Keep the real closure creation path so references to global
             // lexical declarations can travel through intermediate scopes.
             // Only direct eval sees the caller's lexical environment.
@@ -710,7 +710,10 @@ recursive fn res_expr(r: Res&, a: const Ast&, eid: i64, func_id: i64) {
                     r.env_stack.pop();
                 }
             }
-            res_func(r, a, e.source_func, func_id);
+            for i in e.source_count {
+                let fid = a.prepared[e.source_first + i].fid;
+                if fid >= 0 { res_func(r, a, fid, func_id); }
+            }
             while r.hidden.len > mark { r.env_stack.push(r.hidden[r.hidden.len - 1]); r.hidden.pop(); }
             r.with_depth = with_depth;
         }

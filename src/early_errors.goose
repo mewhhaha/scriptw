@@ -38,6 +38,8 @@ struct EeCtx {
 }
 
 struct SourceSite {
+    caller: i64 = -1,
+    literals_only: bool = false,
     eid: i64 = -1,
     kind: i64 = 0,
     context: EeCtx = EeCtx {},
@@ -46,6 +48,7 @@ struct SourceSite {
 }
 
 root struct EeChecker {
+    literals_only: bool = false,
     sites: SourceSite[>..] = [],
     site_private: i64[>..] = [],
     lexical_functions: i64[>..] = [],
@@ -1284,7 +1287,7 @@ fn check_early_errors(m: Model&, a: Ast&) -> bool {
         var index: i64 = 0;
         while index < ec.sites.len {
             let site = ec.sites[index];
-            ee_prepare_source(ec, m, a, site);
+            ee_compile_site(ec, m, a, site);
             index += 1;
         }
     }
@@ -1306,9 +1309,31 @@ fn ee_finish(ec: const EeChecker&, a: Ast&) {
 
 // A literal expression has no reads, coercions or user callbacks. Keep
 // evaluating the real argument list even when we can compile its text.
-recursive fn ee_literal_text(m: const Model&, a: const Ast&, eid: i64, out: u8[>..]&) -> bool {
+struct SourceInput {
+    name: i64 = -1,
+    value: i64 = -1,
+    caller: i64 = -1,
+    call: i64 = -1,
+}
+
+recursive fn ee_literal_text(m: const Model&, a: const Ast&, eid: i64, input: SourceInput, out: u8[>..]&) -> bool {
     if eid < 0 { return false; }
     let text = a.exprs[eid];
+    if text.kind == EXPR_IDENT {
+        var value: i64 = -1;
+        if input.name == text.a { value = input.value; }
+        if input.caller >= 0 {
+            let f = a.funcs[input.caller];
+            let call = a.exprs[input.call];
+            for i in f.params_len {
+                if i >= call.c { break; }
+                let param = a.pats[a.ids[f.params_start + i]];
+                if param.kind == PAT_IDENT && param.a == text.a { value = a.ids[call.b + i]; }
+            }
+        }
+        if value < 0 { return false; }
+        return ee_literal_text(m, a, value, SourceInput {}, out);
+    }
     if text.kind == EXPR_STR {
         out.append(model_atom_bytes(m, text.a));
         return true;
@@ -1316,12 +1341,12 @@ recursive fn ee_literal_text(m: const Model&, a: const Ast&, eid: i64, out: u8[>
     if text.kind == EXPR_TEMPLATE && text.c < 0 {
         for i in text.b {
             if (i & 1) == 0 { out.append(model_atom_bytes(m, a.ids[text.a + i])); }
-            else if !ee_literal_text(m, a, a.ids[text.a + i], out) { return false; }
+            else if !ee_literal_text(m, a, a.ids[text.a + i], input, out) { return false; }
         }
         return true;
     }
     if text.kind == EXPR_BINARY && text.op == BOP_ADD {
-        return ee_literal_text(m, a, text.a, out) && ee_literal_text(m, a, text.b, out);
+        return ee_literal_text(m, a, text.a, input, out) && ee_literal_text(m, a, text.b, input, out);
     }
     return false;
 }
@@ -1340,13 +1365,11 @@ fn ee_source_site(ec: EeChecker&, m: const Model&, a: const Ast&, eid: i64, ctx:
     } else if name == ATOM_FUNCTION || name == ATOM_CONSTRUCTOR {
         kind = SOURCE_FUNCTION;
     } else { return; }
-    var text: u8[>..] = [];
     for i in call.c {
         let arg = a.ids[call.b + i];
         if arg < 0 || a.exprs[arg].kind == EXPR_SPREAD { return; }
-        if (i == 0 || kind == SOURCE_FUNCTION) && !ee_literal_text(m, a, arg, text) { return; }
     }
-    var site = SourceSite { eid: eid, kind: kind };
+    var site = SourceSite { caller: ctx.owner, literals_only: ec.literals_only, eid: eid, kind: kind };
     if kind == SOURCE_DIRECT {
         site.context.owner = ctx.owner;
         site.context.strict = ctx.strict;
@@ -1363,24 +1386,22 @@ fn ee_source_site(ec: EeChecker&, m: const Model&, a: const Ast&, eid: i64, ctx:
 
 // Parse the two grammars with hard boundaries. A closing delimiter or
 // comment in a parameter cannot consume part of the function body.
-fn ee_constructor_source(m: Model&, a: Ast&, call: ExprNode) -> i64 {
+fn ee_constructor_source(m: Model&, a: Ast&, args: const i64[:]) -> i64 {
     let start = m.src.len;
     m.src.append("function anonymous");
     let offset = m.src.len;
     m.src.push('(');
     var text: u8[>..] = [];
-    for i in call.c {
-        if i + 1 == call.c { break; }
+    for i in args.len {
+        if i + 1 == args.len { break; }
         if i > 0 { text.push(','); }
-        ee_literal_text(m, a, a.ids[call.b + i], text);
+        text.append(model_atom_bytes(m, args[i]));
     }
     m.src.append(text[..]);
     m.src.append("\n)");
     let boundary = m.src.len;
     m.src.append(" {\n");
-    text.resize(0, 0);
-    if call.c > 0 { ee_literal_text(m, a, a.ids[call.b + call.c - 1], text); }
-    m.src.append(text[..]);
+    if args.len > 0 { m.src.append(model_atom_bytes(m, args[args.len - 1])); }
     m.src.append("\n}");
     var l = Lexer {};
     l.source_start = offset;
@@ -1401,9 +1422,7 @@ fn ee_constructor_source(m: Model&, a: Ast&, call: ExprNode) -> i64 {
         flags: FN_GLOBAL_SOURCE | (if strict { FN_STRICT } else { 0 }), pos: start, source_start: start, source_end: m.src.len });
 }
 
-fn ee_prepare_source(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite) {
-    let call = a.exprs[site.eid];
-    if call.source_kind != 0 { return; }
+fn ee_prepare_source(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite, args: const i64[:], needs_check: bool) {
     let root_start = a.root_start;
     let root_len = a.root_len;
     let module_code = a.is_module;
@@ -1426,16 +1445,14 @@ fn ee_prepare_source(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite) {
     a.is_strict = false;
     m.src.push(10);
     let offset = m.src.len;
-    var check = EeChecker {};
+    var check = EeChecker { literals_only: true };
     var fid: i64 = -1;
     if site.kind == SOURCE_FUNCTION {
-        fid = ee_constructor_source(m, a, call);
+        fid = ee_constructor_source(m, a, args);
         if !m.has_error { ee_check_func(check, m, a, fid, EeCtx {}); }
     } else {
         for i in site.count { check.private_props.push(parent.site_private[site.first + i]); }
-        var text: u8[>..] = [];
-        ee_literal_text(m, a, a.ids[call.b], text);
-        m.src.append(text[..]);
+        m.src.append(model_atom_bytes(m, args[0]));
         var ctx = site.context;
         parse_program(m, a, CompileOptions { strict_script: ctx.strict }, offset);
         if !m.has_error {
@@ -1486,5 +1503,84 @@ fn ee_prepare_source(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite) {
         for idx in check.site_private { parent.site_private.push(idx); }
     }
     a.exprs[site.eid].source_kind = site.kind;
-    a.exprs[site.eid].source_func = fid;
+    a.exprs[site.eid].source_count += 1;
+    let first = a.source_args.len;
+    if needs_check { for arg in args { a.source_args.push(arg); } }
+    a.prepared.push(PreparedSource { fid: fid, first: first, count: a.source_args.len - first });
+}
+
+// Discover finite strings from declaration initializers or the literal
+// arguments of calls to the enclosing function. These are candidates,
+// never facts about runtime bindings. Only exact argument matches can
+// enter their compiled bodies. Keep speculative expansion out of nested
+// source so a string that evaluates itself cannot expand recursively.
+recursive fn ee_source_name(a: const Ast&, eid: i64) -> i64 {
+    let e = a.exprs[eid];
+    if e.kind == EXPR_IDENT { return e.a; }
+    if e.kind == EXPR_BINARY && e.op == BOP_ADD {
+        let left = ee_source_name(a, e.a);
+        if left >= 0 { return left; }
+        return ee_source_name(a, e.b);
+    }
+    if e.kind == EXPR_TEMPLATE && e.b > 1 { return ee_source_name(a, a.ids[e.a + 1]); }
+    return -1;
+}
+
+fn ee_source_candidate(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite, input: SourceInput, needs_check: bool) -> bool {
+    let call = a.exprs[site.eid];
+    let count = if site.kind == SOURCE_FUNCTION { call.c } else { 1 };
+    var args: i64[>..] = [];
+    var buffer: u8[>..] = [];
+    for i in count {
+        buffer.resize(0, 0);
+        if !ee_literal_text(m, a, a.ids[call.b + i], input, buffer) { return false; }
+        let atom = model_intern(m, buffer[..]);
+        args.push(atom);
+    }
+    for i in call.source_count {
+        let entry = a.prepared[call.source_first + i];
+        var same = entry.count == count;
+        for j in entry.count {
+            if a.source_args[entry.first + j] != args[j] { same = false; break; }
+        }
+        if same { return true; }
+    }
+    ee_prepare_source(parent, m, a, site, args[..], needs_check);
+    return true;
+}
+
+fn ee_compile_site(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite) {
+    let call = a.exprs[site.eid];
+    if call.source_kind != 0 { return; }
+    a.exprs[site.eid].source_first = a.prepared.len;
+    if ee_source_candidate(ec, m, a, site, SourceInput {}, false) || site.literals_only { return; }
+    let count = if site.kind == SOURCE_FUNCTION { call.c } else { 1 };
+    var name: i64 = -1;
+    for i in count {
+        name = ee_source_name(a, a.ids[call.b + i]);
+        if name >= 0 { break; }
+    }
+    if name < 0 { return; }
+    let end = a.exprs.len;
+    let decls = a.var_decls.len;
+    if site.caller >= 0 && a.funcs[site.caller].name_atom >= 0 {
+        let fn_name = a.funcs[site.caller].name_atom;
+        for i in end {
+            let outer = a.exprs[i];
+            if (outer.kind == EXPR_CALL || outer.kind == EXPR_NEW) && outer.a >= 0 {
+                let target = a.exprs[outer.a];
+                if target.kind == EXPR_IDENT && target.a == fn_name {
+                    ee_source_candidate(ec, m, a, site, SourceInput { caller: site.caller, call: i }, true);
+                }
+            }
+        }
+    }
+    for i in decls {
+        let decl = a.var_decls[i];
+        if decl.init < 0 || decl.pat < 0 { continue; }
+        let pat = a.pats[decl.pat];
+        if pat.kind == PAT_IDENT && pat.a == name {
+            ee_source_candidate(ec, m, a, site, SourceInput { name: name, value: decl.init }, true);
+        }
+    }
 }

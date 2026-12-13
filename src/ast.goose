@@ -188,9 +188,16 @@ const FN_EVAL_SCOPE: i64 = 8192; // can gain bindings through a direct eval
 const FN_EVAL: i64 = 2048;
 const FN_GLOBAL_SOURCE: i64 = 4096;
 
+struct PreparedSource {
+    fid: i64 = -1,
+    first: i64 = 0,
+    count: i64 = 0,
+}
+
 struct ExprNode {
     source_kind: i64 = 0,
-    source_func: i64 = -1,
+    source_first: i64 = 0,
+    source_count: i64 = 0,
     kind: i64 = 0,
     op: i64 = 0,
     a: i64 = -1,
@@ -322,6 +329,8 @@ struct ModuleExport {
 }
 
 root struct Ast {
+    prepared: PreparedSource[>..] = [],
+    source_args: i64[>..] = [],
     agent_entries: i64[>..] = [], // independent host scripts referenced by EXPR_CALL.d
     entry_await: bool = false,
     entry_unit: i64 = 0, // A script prelude can precede the entry module.

@@ -1345,26 +1345,44 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
         low_expr(lc, m, a, r, ir, ctx, a.ids[e.b + i]);
         ir_emit(ir, IR_LOCAL_SET, args + i, 0, 0);
     }
+    let out = low_alloc_temp(ctx);
+    ir_emit(ir, IR_BLOCK, 0, 0, 0);
     ir_emit(ir, IR_LOCAL_GET, callee, 0, 0);
     ir_emit(ir, IR_SOURCE_MATCH, e.source_kind, 0, 0);
-    ir_emit(ir, IR_IF_VAL, 0, 0, 0);
-    if e.source_func < 0 || r.funcs[e.source_func + 1].eval_conflict {
-        ir_emit(ir, IR_THROW_ERR, model_intern(m, "Invalid source text"), 4, 0);
-        ir_emit(ir, IR_UNDEF, 0, 0, 0);
-    } else {
-        lc.pending_funcs.push(e.source_func + 1);
-        ir_emit(ir, IR_CLOSURE, e.source_func + 1, 0, 0);
-        if e.source_kind != SOURCE_FUNCTION {
-            ir_emit(ir, if e.source_kind == SOURCE_DIRECT { IR_UNDEF } else { IR_REALM_GLOBAL }, 0, 0, 0);
-            ir_emit(ir, IR_CALL, 0, 0, 0);
+    ir_emit(ir, IR_IF, 0, 0, 0);
+    for i in e.source_count {
+        let variant = a.prepared[e.source_first + i];
+        ir_emit(ir, IR_BLOCK, 0, 0, 0);
+        for j in variant.count {
+            ir_emit(ir, IR_LOCAL_GET, args + j, 0, 0);
+            ir_emit(ir, IR_STR, a.source_args[variant.first + j], 0, 0);
+            ir_emit(ir, IR_SNE, 0, 0, 0);
+            ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
+            ir_emit(ir, IR_BR_IF, 0, 0, 0);
         }
+        let fid = variant.fid + 1;
+        if fid == 0 || r.funcs[fid].eval_conflict {
+            ir_emit(ir, IR_THROW_ERR, model_intern(m, "Invalid source text"), 4, 0);
+        } else {
+            lc.pending_funcs.push(fid);
+            ir_emit(ir, IR_CLOSURE, fid, 0, 0);
+            if e.source_kind != SOURCE_FUNCTION {
+                ir_emit(ir, if e.source_kind == SOURCE_DIRECT { IR_UNDEF } else { IR_REALM_GLOBAL }, 0, 0, 0);
+                ir_emit(ir, IR_CALL, 0, 0, 0);
+            }
+            ir_emit(ir, IR_LOCAL_SET, out, 0, 0);
+            ir_emit(ir, IR_BR, 2, 0, 0);
+        }
+        ir_emit(ir, IR_END, 0, 0, 0);
     }
-    ir_emit(ir, IR_ELSE, 0, 0, 0);
+    ir_emit(ir, IR_END, 0, 0, 0);
     ir_emit(ir, IR_LOCAL_GET, callee, 0, 0);
     if e.kind == EXPR_CALL { ir_emit(ir, IR_LOCAL_GET, receiver, 0, 0); }
     for i in e.c { ir_emit(ir, IR_LOCAL_GET, args + i, 0, 0); }
     ir_emit(ir, if e.kind == EXPR_NEW { IR_NEW } else { IR_CALL }, e.c, 0, 0);
+    ir_emit(ir, IR_LOCAL_SET, out, 0, 0);
     ir_emit(ir, IR_END, 0, 0, 0);
+    ir_emit(ir, IR_LOCAL_GET, out, 0, 0);
 }
 
 // Lower expression leaving exactly one JSVal (i64) on the stack.
