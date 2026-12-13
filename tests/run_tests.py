@@ -689,6 +689,18 @@ print(Bound.name, Bound.length, pair.sum, pair.original, pair instanceof Bound);
         False,
     ),
     (
+        "split_captures_and_matchall_cursor",
+        r"""
+print("x,x,y".split(",",2).join(":"));
+print("abc".split("").join(":"));
+print("a1bc22d".split(/(\d+)/).join(":"));
+print("a😃b".split(/(?:)/u).join(":"));
+let r=/([ac])/g; r.lastIndex=1;for (let m of "abacad".matchAll(r)) print(m.index,m[1]); print(r.lastIndex);
+print("x".split(/\k<x>/).join(","));
+""",
+        False,
+    ),
+    (
         "regexp_basic",
         """
 const r1 = /^hello\\s+\\w+$/i;
