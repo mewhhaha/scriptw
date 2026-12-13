@@ -586,6 +586,15 @@ class C extends B { get n() {return this.x + 1} method() { return this.n; } }
 class D extends C { method() { return super.method() + super.n; } }
 class E extends D {}
 print(new E(20).method());
+print(Object.keys(C.prototype).length, Object.getOwnPropertyDescriptor(C.prototype, "n").enumerable);
+class Private {
+    read() { return this.#x; }
+    #x = 21;
+}
+const priv = new Private();
+print(priv.read(), Reflect.ownKeys(priv).length, Object.keys({...priv}).length);
+priv.__priv_0_x = 123;
+print(priv.read(), Object.getOwnPropertyNames(priv).join());
 """,
         False,
     ),
@@ -831,6 +840,12 @@ EARLY_ERROR_TESTS: list[tuple[str, str, bool]] = [
     ("switch_block_duplicate", "switch (0) { case 0: var f; default: function f() {} }", False),
     ("catch_lexical_duplicate", "try {} catch (e) { let e; }", False),
     ("escaped_reserved_word", r"n\u{75}ll;", False),
+    ("private_delete", "class C { #x; m() { delete (this.#x); } }", False),
+    ("private_heritage_scope", "class C extends (class { m() { return this.#x; } }) { #x; }", False),
+    ("private_duplicate", "class C { static #x; #x; }", False),
+    ("super_from_method", "class C extends Object { m() { super(); } }", False),
+    ("arguments_in_field_arrow", "class C { x = () => arguments; }", False),
+    ("escaped_private_marker", r"class C { \u0023x; }", False),
     ("dup_switch_default", "switch (1) { default: break; default: break; }\n", False),
     ("strict_with", '"use strict"; with ({}) {}\n', False),
     ("strict_dup_param", '"use strict"; function f(a, a) {}\n', False),

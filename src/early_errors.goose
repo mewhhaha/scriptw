@@ -22,11 +22,15 @@ struct EeCtx {
     in_func: bool = false,
     loop_depth: i64 = 0,
     switch_depth: i64 = 0,
+    allow_super_call: bool = false,
+    allow_super_property: bool = false,
+    forbid_arguments: bool = false,
 }
 
 root struct EeChecker {
     decls: EeDecl[>..<] = [],
     labels: EeLabel[>..<] = [],
+    private_props: i64[>..] = [],
 }
 
 fn ee_is_restricted_strict_ident(atom: i64) -> bool {
@@ -113,10 +117,33 @@ recursive fn ee_check_func(ec: EeChecker&, m: Model&, a: const Ast&, fid: i64, c
         loop_depth: 0,
         switch_depth: 0,
     };
+    // Arrows inherit the surrounding super and arguments bindings.
+    if (f.flags & FN_ARROW) != 0 {
+        fctx.allow_super_call = ctx.allow_super_call;
+        fctx.allow_super_property = ctx.allow_super_property;
+        fctx.forbid_arguments = ctx.forbid_arguments;
+    } else {
+        fctx.allow_super_call = (f.flags & FN_CONSTRUCTOR) != 0 && ctx.allow_super_call;
+        fctx.allow_super_property = (f.flags & FN_METHOD) != 0;
+    }
     var has_non_simple = false;
     for i in f.params_len {
         let pid = a.ids[f.params_start + i];
         if pid >= 0 && a.pats[pid].kind != PAT_IDENT { has_non_simple = true; }
+    }
+    if has_non_simple && f.body_stmt >= 0 {
+        let body = a.stmts[f.body_stmt];
+        if body.kind == STMT_BLOCK {
+            for i in body.b {
+                let stmt = a.stmts[a.ids[body.a + i]];
+                if stmt.kind != STMT_EXPR || stmt.a < 0 { break; }
+                let directive = a.exprs[stmt.a];
+                if directive.kind != EXPR_STR || (directive.flags & EF_PAREN) != 0 { break; }
+                if directive.a == ATOM_USE_STRICT && directive.pos + 11 < m.src.len && m.src[directive.pos + 11] == m.src[directive.pos] {
+                    model_error(m, DIAG_EARLY, directive.pos, "use strict directive with non-simple parameters");
+                }
+            }
+        }
     }
     let param_strict = fctx.strict || ((f.flags & FN_ARROW) != 0) || ((f.flags & FN_METHOD) != 0) || has_non_simple;
     let decl_mark = ec.decls.len;
@@ -140,42 +167,106 @@ recursive fn ee_check_func(ec: EeChecker&, m: Model&, a: const Ast&, fid: i64, c
     ec.labels.resize(lbl_mark, EeLabel {});
 }
 
+fn ee_check_private(ec: const EeChecker&, m: Model&, a: const Ast&, atom: i64, pos: i64) {
+    for idx in ec.private_props {
+        if a.props[idx].key_atom == atom { return; }
+    }
+    model_error(m, DIAG_EARLY, pos, "private name is not declared in an enclosing class");
+}
+
+fn ee_check_accessor(m: Model&, a: const Ast&, p: PropNode) {
+    if p.kind != PROP_GET && p.kind != PROP_SET { return; }
+    let f = a.funcs[p.val_expr];
+    if p.kind == PROP_GET && f.params_len != 0 {
+        model_error(m, DIAG_EARLY, p.pos, "getter must have no parameters");
+    }
+    if p.kind == PROP_SET {
+        if f.params_len != 1 || a.pats[a.ids[f.params_start]].kind == PAT_REST {
+            model_error(m, DIAG_EARLY, p.pos, "setter must have one non-rest parameter");
+        }
+    }
+}
+
 recursive fn ee_check_class(ec: EeChecker&, m: Model&, a: const Ast&, cid: i64, ctx: EeCtx) {
     let c = a.classes[cid];
     var cctx = ctx;
     cctx.strict = true;
     if c.super_expr >= 0 { ee_check_expr(ec, m, a, c.super_expr, cctx); }
+    // Class heritage sees only the outer private environment. Collect all
+    // names before visiting keys and initializers to allow forward references.
+    let mark = ec.private_props.len;
+    for i in c.elems_len {
+        let p = a.props[c.elems_start + i];
+        if (p.flags & PF_COMPUTED) == 0 {
+            if p.key_atom == ATOM_CONSTRUCTOR && ((p.flags & PF_PRIVATE) != 0 || p.kind == PROP_FIELD || ((p.flags & PF_STATIC) == 0 && p.kind != PROP_METHOD)) {
+                model_error(m, DIAG_EARLY, p.pos, "invalid constructor definition");
+            }
+            if p.key_atom == ATOM_PROTOTYPE && (p.flags & (PF_STATIC | PF_PRIVATE)) == PF_STATIC {
+                model_error(m, DIAG_EARLY, p.pos, "static class element cannot be named prototype");
+            }
+        }
+        if (p.flags & PF_PRIVATE) != 0 {
+            var j = mark;
+            while j < ec.private_props.len {
+                let prev = a.props[ec.private_props[j]];
+                if prev.key_atom == p.key_atom {
+                    let pair = (p.kind == PROP_GET && prev.kind == PROP_SET) || (p.kind == PROP_SET && prev.kind == PROP_GET);
+                    if !pair || (p.flags & PF_STATIC) != (prev.flags & PF_STATIC) {
+                        model_error(m, DIAG_EARLY, p.pos, "duplicate private name");
+                    }
+                }
+                j += 1;
+            }
+            ec.private_props.push(c.elems_start + i);
+        }
+    }
     var ctor_count: i64 = 0;
     for i in c.elems_len {
         let p = a.props[c.elems_start + i];
         if (p.flags & PF_COMPUTED) != 0 { ee_check_expr(ec, m, a, p.key_expr, cctx); }
         if p.kind == PROP_METHOD || p.kind == PROP_GET || p.kind == PROP_SET {
             if (a.funcs[p.val_expr].flags & FN_CONSTRUCTOR) != 0 {
+                if (a.funcs[p.val_expr].flags & (FN_ASYNC | FN_GEN)) != 0 {
+                    model_error(m, DIAG_EARLY, p.pos, "constructor cannot be async or a generator");
+                }
                 ctor_count += 1;
                 if ctor_count > 1 {
                     model_error(m, DIAG_EARLY, p.pos, "class may only have one constructor");
                 }
             }
-            ee_check_func(ec, m, a, p.val_expr, cctx);
+            ee_check_accessor(m, a, p);
+            var method = cctx;
+            method.allow_super_call = c.super_expr >= 0;
+            ee_check_func(ec, m, a, p.val_expr, method);
         } else if p.kind == PROP_FIELD {
-            if p.val_expr >= 0 { ee_check_expr(ec, m, a, p.val_expr, cctx); }
+            var field = cctx;
+            field.allow_super_call = false;
+            field.allow_super_property = true;
+            field.forbid_arguments = true;
+            if p.val_expr >= 0 { ee_check_expr(ec, m, a, p.val_expr, field); }
         } else if p.kind == PROP_STATIC_BLOCK {
-            let sctx = EeCtx { strict: true, in_func: false, loop_depth: 0, switch_depth: 0 };
+            let sctx = EeCtx { strict: true, allow_super_property: true, forbid_arguments: true };
             ee_check_stmt(ec, m, a, p.val_expr, sctx, ec.decls.len);
         }
     }
+    ec.private_props.resize(mark, 0);
 }
 
 recursive fn ee_check_expr(ec: EeChecker&, m: Model&, a: const Ast&, eid: i64, ctx: EeCtx) {
     if eid < 0 { return; }
     let e = a.exprs[eid];
-    if e.kind == EXPR_ARRAY || e.kind == EXPR_SEQ {
+    if e.kind == EXPR_IDENT && e.a == ATOM_ARGUMENTS && ctx.forbid_arguments {
+        model_error(m, DIAG_EARLY, e.pos, "arguments is not allowed in a class initializer");
+    } else if e.kind == EXPR_SUPER {
+        model_error(m, DIAG_EARLY, e.pos, "expected super call or property access");
+    } else if e.kind == EXPR_ARRAY || e.kind == EXPR_SEQ {
         for i in e.b { ee_check_expr(ec, m, a, a.ids[e.a + i], ctx); }
     } else if e.kind == EXPR_OBJECT {
         for i in e.b {
             let p = a.props[e.a + i];
             if (p.flags & PF_COMPUTED) != 0 { ee_check_expr(ec, m, a, p.key_expr, ctx); }
             if p.kind == PROP_METHOD || p.kind == PROP_GET || p.kind == PROP_SET {
+                ee_check_accessor(m, a, p);
                 ee_check_func(ec, m, a, p.val_expr, ctx);
             } else {
                 ee_check_expr(ec, m, a, p.val_expr, ctx);
@@ -193,14 +284,30 @@ recursive fn ee_check_expr(ec: EeChecker&, m: Model&, a: const Ast&, eid: i64, c
             i += 2;
         }
     } else if e.kind == EXPR_MEMBER {
-        ee_check_expr(ec, m, a, e.a, ctx);
+        if (e.flags & EF_PRIVATE) != 0 { ee_check_private(ec, m, a, e.b, e.pos); }
+        if e.a >= 0 && a.exprs[e.a].kind == EXPR_SUPER {
+            if !ctx.allow_super_property || (e.flags & (EF_PRIVATE | EF_OPTIONAL)) != 0 {
+                model_error(m, DIAG_EARLY, e.pos, "invalid super property access");
+            }
+        } else { ee_check_expr(ec, m, a, e.a, ctx); }
         if (e.flags & EF_COMPUTED) != 0 { ee_check_expr(ec, m, a, e.b, ctx); }
     } else if e.kind == EXPR_CALL || e.kind == EXPR_NEW {
-        ee_check_expr(ec, m, a, e.a, ctx);
+        if e.a >= 0 && a.exprs[e.a].kind == EXPR_SUPER {
+            if !ctx.allow_super_call || e.kind == EXPR_NEW || (e.flags & EF_OPTIONAL) != 0 {
+                model_error(m, DIAG_EARLY, e.pos, "super call outside a derived constructor");
+            }
+        } else { ee_check_expr(ec, m, a, e.a, ctx); }
         for i in e.c { ee_check_expr(ec, m, a, a.ids[e.b + i], ctx); }
     } else if e.kind == EXPR_SPREAD || e.kind == EXPR_AWAIT || e.kind == EXPR_YIELD || e.kind == EXPR_CHAIN {
         ee_check_expr(ec, m, a, e.a, ctx);
     } else if e.kind == EXPR_UNARY {
+        if e.op == UOP_DELETE && e.a >= 0 {
+            var target = e.a;
+            if a.exprs[target].kind == EXPR_CHAIN { target = a.exprs[target].a; }
+            if target >= 0 && a.exprs[target].kind == EXPR_MEMBER && (a.exprs[target].flags & EF_PRIVATE) != 0 {
+                model_error(m, DIAG_EARLY, e.pos, "cannot delete a private member");
+            }
+        }
         if e.op == UOP_DELETE && ctx.strict && e.a >= 0 && a.exprs[e.a].kind == EXPR_IDENT {
             model_error(m, DIAG_EARLY, e.pos, "delete of an unqualified identifier in strict mode");
         }
@@ -216,6 +323,7 @@ recursive fn ee_check_expr(ec: EeChecker&, m: Model&, a: const Ast&, eid: i64, c
         ee_check_expr(ec, m, a, e.a, ctx);
         ee_check_expr(ec, m, a, e.b, ctx);
     } else if e.kind == EXPR_PRIVATE_IN {
+        ee_check_private(ec, m, a, e.a, e.pos);
         ee_check_expr(ec, m, a, e.b, ctx);
     } else if e.kind == EXPR_COND {
         ee_check_expr(ec, m, a, e.a, ctx);

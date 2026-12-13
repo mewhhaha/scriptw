@@ -50,3 +50,9 @@ jobs:
         run: |
           cases=$(cd test262/vendor/test262/test && find language/expressions -name 'bigint*.js' | sort | paste -sd,)
           python3 scripts/run_test262.py --paths "built-ins/JSON,built-ins/BigInt,$cases" --both-modes --jobs 4
+
+      - name: Require class element syntax in both modes
+        run: |
+          python3 scripts/run_test262.py \
+            --paths language/expressions/class/elements/syntax,language/statements/class/elements/syntax \
+            --both-modes --jobs 4

@@ -636,7 +636,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_i32_wrap_i64(b);
             w_push_static_str_atom(b, wm, rt, m, op.a);
             w_local_get(b, T1);
-            w_i32_const(b, if op.b == 1 { PDF_WRITABLE | PDF_CONFIG } else { PDF_DEFAULT });
+            w_i32_const(b, if op.a >= PRIVATE_KEY { PDF_WRITABLE } else if op.b == 1 { PDF_WRITABLE | PDF_CONFIG } else { PDF_DEFAULT });
             w_call(b, rt.fn_prop_def_raw);
             w_local_get(b, T0);
         } else if c == IR_DEF_ELEM {

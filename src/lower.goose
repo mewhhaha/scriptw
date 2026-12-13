@@ -105,7 +105,7 @@ fn low_private_atom(m: Model&, class_id: i64, name_atom: i64) -> i64 {
     format(buf, class_id);
     buf.push('_');
     buf.append(model_atom_bytes(m, name_atom));
-    return model_intern(m, buf[..]);
+    return PRIVATE_KEY | model_intern(m, buf[..]);
 }
 
 // Emit jump (break or continue) respecting any enclosing `finally` blocks!

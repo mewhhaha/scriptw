@@ -317,6 +317,7 @@ recursive fn parse_pattern(l: Lexer&, m: Model&, a: Ast&, st: ParserState, allow
                 key_expr = parse_assign_expr(l, m, a, nst, false);
                 parse_expect(l, m, TK_RBRACK, "expected ']' after computed property name");
             } else {
+                if l.cur.kind == TK_PRIVATE { model_error(m, DIAG_SYNTAX, l.cur.start, "private names are not object property names"); }
                 key_atom = parse_prop_name_atom(l, m);
             }
             var val_pat: i64 = -1;
@@ -499,6 +500,37 @@ recursive fn parse_arrow(l: Lexer&, m: Model&, a: Ast&, st: ParserState, is_asyn
     return ast_add_expr(a, ExprNode { kind: EXPR_FUNC, a: fid, pos: pos });
 }
 
+// A named auto-accessor is a private backing field plus a getter and
+// setter. Synthesize ordinary AST nodes so resolution and field ordering
+// are shared with handwritten accessors.
+fn parse_auto_accessor(m: Model&, a: Ast&, key: i64, init: i64, flags: i64, pos: i64) {
+    var name: u8[>..] = [];
+    name.append("accessor:");
+    format(name, pos);
+    let slot = model_intern(m, name[..]);
+    a.prop_stack.push(PropNode { kind: PROP_FIELD, key_atom: slot, val_expr: init, flags: PF_PRIVATE | (flags & PF_STATIC), pos: pos });
+    let param = model_intern(m, "value");
+    for i in 2 {
+        let receiver = ast_add_expr(a, ExprNode { kind: EXPR_THIS, pos: pos });
+        let member = ast_add_expr(a, ExprNode { kind: EXPR_MEMBER, a: receiver, b: slot, flags: EF_PRIVATE, pos: pos });
+        let start = a.ids.len;
+        var body = member;
+        if i == 1 {
+            let pat = ast_add_pat(a, PatNode { kind: PAT_IDENT, a: param, pos: pos });
+            a.ids.push(pat);
+            let value = ast_add_expr(a, ExprNode { kind: EXPR_IDENT, a: param, pos: pos });
+            body = ast_add_expr(a, ExprNode { kind: EXPR_ASSIGN, a: member, b: value, op: AOP_EQ, pos: pos });
+        }
+        let stmt = ast_add_stmt(a, StmtNode { kind: if i == 0 { STMT_RETURN } else { STMT_EXPR }, a: body, pos: pos });
+        let fid = ast_add_func(a, FuncNode {
+            name_atom: key, params_start: start, params_len: i, body_stmt: stmt, flags: FN_STRICT | FN_METHOD, pos: pos,
+        });
+        a.prop_stack.push(PropNode {
+            kind: if i == 0 { PROP_GET } else { PROP_SET }, key_atom: key, val_expr: fid, flags: flags, pos: pos,
+        });
+    }
+}
+
 recursive fn parse_class(l: Lexer&, m: Model&, a: Ast&, st: ParserState, is_expr: bool) -> i64 {
     let pos = l.cur.start;
     parse_expect(l, m, TK_KW_CLASS, "expected 'class'");
@@ -515,6 +547,12 @@ recursive fn parse_class(l: Lexer&, m: Model&, a: Ast&, st: ParserState, is_expr
     if l.cur.kind == TK_KW_EXTENDS {
         lex_next(l, m);
         super_expr = parse_lhs_expr(l, m, a, cst);
+        if super_expr >= 0 {
+            let base = a.exprs[super_expr];
+            if base.kind == EXPR_FUNC && (base.flags & EF_PAREN) == 0 && (a.funcs[base.a].flags & FN_ARROW) != 0 {
+                model_error(m, DIAG_SYNTAX, base.pos, "arrow expression in class heritage requires parentheses");
+            }
+        }
     }
     var ctor: i64 = -1;
     parse_expect(l, m, TK_LBRACE, "expected '{' in class body");
@@ -539,10 +577,18 @@ recursive fn parse_class(l: Lexer&, m: Model&, a: Ast&, st: ParserState, is_expr
                 lex_next(l, m);
             }
         }
+        var auto_accessor = false;
+        if l.cur.kind == TK_IDENT && model_atom_bytes(m, l.cur.atom) == "accessor" && (l.cur.flags & TF_ESCAPED) == 0 {
+            let pk = lex_peek(l, m);
+            if !pk.nl_before && (pk.kind == TK_IDENT || pk.kind == TK_PRIVATE || pk.kind == TK_STR || pk.kind == TK_NUM || parse_is_prop_name_kw(pk.kind)) {
+                auto_accessor = true;
+                lex_next(l, m);
+            }
+        }
         var is_async = false;
         var is_gen = false;
         var prop_kind = PROP_METHOD;
-        if l.cur.kind == TK_IDENT && l.cur.atom == ATOM_ASYNC {
+        if !auto_accessor && l.cur.kind == TK_IDENT && l.cur.atom == ATOM_ASYNC {
             let pk = lex_peek(l, m);
             if !pk.nl_before && pk.kind != TK_LPAREN && pk.kind != TK_ASSIGN && pk.kind != TK_SEMI && pk.kind != TK_RBRACE {
                 is_async = true;
@@ -553,9 +599,9 @@ recursive fn parse_class(l: Lexer&, m: Model&, a: Ast&, st: ParserState, is_expr
             is_gen = true;
             lex_next(l, m);
         }
-        if !is_async && !is_gen && l.cur.kind == TK_IDENT && (l.cur.atom == ATOM_GET || l.cur.atom == ATOM_SET_KW) {
+        if !auto_accessor && !is_async && !is_gen && l.cur.kind == TK_IDENT && (l.cur.atom == ATOM_GET || l.cur.atom == ATOM_SET_KW) {
             let pk = lex_peek(l, m);
-            if pk.kind != TK_LPAREN && pk.kind != TK_ASSIGN && pk.kind != TK_SEMI && pk.kind != TK_RBRACE {
+            if pk.kind != TK_STAR && pk.kind != TK_LPAREN && pk.kind != TK_ASSIGN && pk.kind != TK_SEMI && pk.kind != TK_RBRACE {
                 prop_kind = if l.cur.atom == ATOM_GET { PROP_GET } else { PROP_SET };
                 lex_next(l, m);
             }
@@ -571,7 +617,7 @@ recursive fn parse_class(l: Lexer&, m: Model&, a: Ast&, st: ParserState, is_expr
             if l.cur.kind == TK_PRIVATE { flags |= PF_PRIVATE; }
             key_atom = parse_prop_name_atom(l, m);
         }
-        if l.cur.kind == TK_LPAREN {
+        if !auto_accessor && l.cur.kind == TK_LPAREN {
             var mst = cst;
             mst.in_async = is_async;
             mst.in_gen = is_gen;
@@ -610,6 +656,10 @@ recursive fn parse_class(l: Lexer&, m: Model&, a: Ast&, st: ParserState, is_expr
                 init_e = parse_assign_expr(l, m, a, cst, false);
             }
             parse_semi(l, m);
+            if auto_accessor {
+                parse_auto_accessor(m, a, key_atom, init_e, flags, epos);
+                continue;
+            }
             a.prop_stack.push(PropNode {
                 kind: PROP_FIELD,
                 key_atom: key_atom,
@@ -718,6 +768,7 @@ recursive fn parse_object_lit(l: Lexer&, m: Model&, a: Ast&, st: ParserState) ->
             key_expr = parse_assign_expr(l, m, a, st, false);
             parse_expect(l, m, TK_RBRACK, "expected ']' after computed property name");
         } else {
+            if l.cur.kind == TK_PRIVATE { model_error(m, DIAG_SYNTAX, l.cur.start, "private names are not object property names"); }
             key_atom = parse_prop_name_atom(l, m);
         }
         if l.cur.kind == TK_LPAREN {

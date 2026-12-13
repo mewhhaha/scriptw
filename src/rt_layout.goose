@@ -631,6 +631,12 @@ fn w_push_static_str(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, s: co
 }
 
 fn w_push_static_str_atom(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: const Model&, atom: i64) {
+    // Normal symbols carry a wasm32 address or well-known ID. Keep private
+    // names in a disjoint range, even if a script spells the same string.
+    if atom >= PRIVATE_KEY {
+        w_i64_const(b, TAG_SYM | atom);
+        return;
+    }
     let ptr = rt_static_str_atom(wm, rt, m, atom);
     w_i64_const(b, TAG_STR | ptr);
 }

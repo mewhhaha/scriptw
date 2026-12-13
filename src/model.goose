@@ -107,6 +107,10 @@ const ATOM_DECODE_URI_COMP: i64 = 72;
 const ATOM_PERFORMANCE: i64 = 73;
 const ATOM_AGGREGATE_ERROR: i64 = 74;
 
+// Source atoms fit in 32 bits. Bit 32 marks a private property operand
+// which is never materialized as a JavaScript string.
+const PRIVATE_KEY: i64 = 4294967296;
+
 root struct Model {
     src: u8[>..] = [],
     str_bytes: u8[>..] = [],

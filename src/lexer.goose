@@ -651,9 +651,23 @@ fn lex_scan_ident(l: Lexer&, m: Model&, is_private: bool, start: i64, nl: bool) 
             escaped = true;
             l.pos += 2;
             let cp, ok = lex_read_unicode_escape(l, m);
-            if !ok { break; }
+            if !ok {
+                model_error(m, DIAG_SYNTAX, start, "invalid identifier escape");
+                break;
+            }
+            // Escapes must decode to identifier characters. Join controls
+            // are allowed only after the first character.
+            let initial = l.buf.len == 0;
+            if (cp < 128 && !(if initial { lex_is_id_start(cp as! u8) } else { lex_is_id_part(cp as! u8) })) ||
+                (initial && (cp == 0x200C || cp == 0x200D)) || (cp >= 0xD800 && cp <= 0xDFFF) || cp > 0x10FFFF {
+                model_error(m, DIAG_SYNTAX, start, "invalid escaped identifier character");
+                break;
+            }
             lex_push_utf8(l.buf, cp);
         } else if lex_is_id_part(c) {
+            if l.buf.len == 0 && (!lex_is_id_start(c) || (c == 0xE2 && l.pos + 2 < n && m.src[l.pos + 1] == 0x80 && (m.src[l.pos + 2] == 0x8C || m.src[l.pos + 2] == 0x8D))) {
+                model_error(m, DIAG_SYNTAX, start, "invalid identifier start");
+            }
             l.buf.push(c);
             l.pos += 1;
         } else {
@@ -662,6 +676,7 @@ fn lex_scan_ident(l: Lexer&, m: Model&, is_private: bool, start: i64, nl: bool) 
     }
     let atom = model_intern(m, l.buf[..]);
     if is_private {
+        if l.buf.len == 0 { model_error(m, DIAG_SYNTAX, start, "expected private identifier"); }
         return Token { kind: TK_PRIVATE, start: start, end: l.pos, nl_before: nl, atom: atom };
     }
     var kind = TK_IDENT;

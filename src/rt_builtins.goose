@@ -1711,6 +1711,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 w_if(b, WT_VOID);
                     w_local_get(b, 10); w_i64_load(b, 0); w_local_set(b, 18);
                     w_has_tag_local(b, 18, TAG_STR); w_local_get(b, 12); w_i32_eq(b);
+                    w_local_get(b, 18); w_i64_const(b, PRIVATE_KEY); w_i64_and(b); w_i64_eqz(b); w_i32_and(b);
                     w_if(b, WT_VOID); w_local_get(b, 19); w_local_get(b, 18); w_call(b, rt.fn_arr_push); w_drop(b); w_end(b);
                 w_end(b);
                 w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5); w_br(b, 0);
