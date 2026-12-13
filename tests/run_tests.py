@@ -39,6 +39,19 @@ DIFF_TESTS: list[tuple[str, str, bool]] = [
         False,
     ),
     (
+        "intl_duration_fractional_and_plural_units",
+        """
+        const fmt = new Intl.DurationFormat("en", {style:"digital"});
+        print(fmt.format({hours:1,minutes:20,seconds:3,nanoseconds:1}));
+        print(JSON.stringify(fmt.formatToParts({seconds:-1,milliseconds:-23})));
+        print(new Intl.DurationFormat("de",{style:"narrow"}).format({hours:3}));
+        const hours = new Intl.NumberFormat("pl",{style:"unit",unit:"hour",unitDisplay:"long"});
+        for (const n of [1,2,5,21,22,25,0.5]) print(hours.format(n));
+        try { fmt.format({seconds:1,nanoseconds:-5}); } catch(e) { print(e.name); }
+        """,
+        False,
+    ),
+    (
         "intl_list_plural_and_relative_time",
         """
         for (const locale of ["en", "pl", "fr"]) {

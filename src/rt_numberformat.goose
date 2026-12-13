@@ -712,8 +712,15 @@ fn nf_patterns(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_call(b, rt.fn_str_concat); loc_alias(b, rt, 17); w_i32_wrap_i64(b);
             w_local_get(b, 8); w_i32_const(b, 1); w_i32_shl(b); w_i32_add(b); w_i32_load16_u(b, 8);
             w_local_tee(b, 8); w_i32_eqz(b); w_br_if(b, 0);
+            // Select the unit affix from the rounded decimal, including
+            // the locale's zero, two, few and many forms.
+            w_local_get(b, 3); nf_profile(b, rt, 17); loc_alias(b, rt, 26); w_i32_wrap_i64(b);
+            w_i32_const(b, 8); w_i32_add(b); w_call(b, rt.fn_plural_category); w_local_set(b, 7);
             w_push_static_str(b, wm, rt, m, "p"); w_local_get(b, 8); w_f64_convert_i32_u(b); w_call(b, rt.fn_num_to_str);
-            w_call(b, rt.fn_str_concat); loc_alias(b, rt, 18); w_local_get(b, 7); w_call(b, rt.fn_loc_field); w_local_set(b, 29);
+            w_call(b, rt.fn_str_concat); loc_alias(b, rt, 18); w_i32_wrap_i64(b); w_local_set(b, 8);
+            rx_add(b, 8, 6); w_i64_extend_i32_u(b);
+            w_local_get(b, 8); w_local_get(b, 7); w_i32_add(b); w_i32_load8_u(b, 8);
+            w_call(b, rt.fn_loc_field); w_local_set(b, 29);
         w_end(b);
     w_end(b);
 }
