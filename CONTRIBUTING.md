@@ -322,6 +322,10 @@ These results cover later commits. The eight validation failures all came from `
 | `07fe61a11` | Collator and locale-aware string methods | 151 | 302 | 294 | 2 | 6 |
 | `167ae3687` | Locale, Collator, String, NumberFormat, Number and BigInt | 581 | 1,162 | 1,152 | 4 | 6 |
 | `5dbf00885` | Same Intl selection with compressed locale data | 581 | 1,162 | 1,152 | 4 | 6 |
+| `eddb9c1b7` | DateTimeFormat, Date and seven Temporal locale methods | 352 | 704 | 700 | 2 | 2 |
+| `6ce6cf8df` | Date and Temporal locale selection above with ListFormat | 433 | 866 | 862 | 0 | 4 |
+| `0e2c2a2cb` | Intl constructors, number, date, time, duration and locale methods | 1,259 | 2,518 | 2,504 | 0 | 14 |
+| `069fb555e` | DisplayNames | 57 | 114 | 108 | 0 | 6 |
 
 Commands in table order, run from the corresponding checkout with a writable temporary directory and a release compiler. Each report path is relative to that checkout.
 
@@ -523,6 +527,10 @@ python3 scripts/run_test262.py --paths intl402/Intl/getCanonicalLocales,intl402/
 python3 scripts/run_test262.py --paths intl402/Collator,intl402/String,built-ins/String/prototype/localeCompare,built-ins/String/prototype/toLocaleLowerCase,built-ins/String/prototype/toLocaleUpperCase --both-modes --jobs 5 --timeout 12 --json ../collstr157.json
 python3 scripts/run_test262.py --paths intl402/Intl/getCanonicalLocales,intl402/Locale,intl402/Collator,intl402/String,intl402/NumberFormat,intl402/Number,intl402/BigInt --both-modes --jobs 6 --timeout 12 --json ../intl161.json
 python3 scripts/run_test262.py --paths intl402/Intl/getCanonicalLocales,intl402/Locale,intl402/Collator,intl402/String,intl402/NumberFormat,intl402/Number,intl402/BigInt --both-modes --jobs 6 --timeout 12 --json ../intl162.json
+python3 scripts/run_test262.py --paths intl402/DateTimeFormat,intl402/Date,intl402/Temporal/Instant/prototype/toLocaleString,intl402/Temporal/ZonedDateTime/prototype/toLocaleString,intl402/Temporal/PlainDateTime/prototype/toLocaleString,intl402/Temporal/PlainDate/prototype/toLocaleString,intl402/Temporal/PlainMonthDay/prototype/toLocaleString,intl402/Temporal/PlainYearMonth/prototype/toLocaleString,intl402/Temporal/PlainTime/prototype/toLocaleString --both-modes --jobs 5 --timeout 12 --json ../dt164.json
+python3 scripts/run_test262.py --paths intl402/DateTimeFormat,intl402/Date,intl402/Temporal/Instant/prototype/toLocaleString,intl402/Temporal/ZonedDateTime/prototype/toLocaleString,intl402/Temporal/PlainDateTime/prototype/toLocaleString,intl402/Temporal/PlainDate/prototype/toLocaleString,intl402/Temporal/PlainMonthDay/prototype/toLocaleString,intl402/Temporal/PlainYearMonth/prototype/toLocaleString,intl402/Temporal/PlainTime/prototype/toLocaleString,intl402/ListFormat --both-modes --jobs 5 --timeout 12 --json ../dt166.json
+python3 scripts/run_test262.py --paths intl402/Intl/getCanonicalLocales,intl402/Locale,intl402/Collator,intl402/String,intl402/NumberFormat,intl402/Number,intl402/BigInt,intl402/DateTimeFormat,intl402/Date,intl402/Temporal/Instant/prototype/toLocaleString,intl402/Temporal/ZonedDateTime/prototype/toLocaleString,intl402/Temporal/PlainDateTime/prototype/toLocaleString,intl402/Temporal/PlainDate/prototype/toLocaleString,intl402/Temporal/PlainMonthDay/prototype/toLocaleString,intl402/Temporal/PlainYearMonth/prototype/toLocaleString,intl402/Temporal/PlainTime/prototype/toLocaleString,intl402/ListFormat,intl402/PluralRules,intl402/RelativeTimeFormat,intl402/DurationFormat,intl402/Temporal/Duration/prototype/toLocaleString --both-modes --jobs 5 --timeout 12 --json ../intl171.json
+python3 scripts/run_test262.py --paths intl402/DisplayNames --both-modes --jobs 4 --timeout 12 --json build/dn173.json
 ```
 
 ### Full baseline at `5948b5da9`
@@ -638,6 +646,12 @@ python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 3 --json rep
 | `src/rt_intl.goose` | Intl dispatch and supported identifiers |
 | `src/rt_numberformat.goose` | Intl.NumberFormat options, decimal rounding, localized parts and ranges |
 | `src/rt_collator.goose` | Intl.Collator comparison keys and bound comparison functions |
+| `src/rt_plural.goose` | Cardinal, ordinal and range categories over rounded decimal operands |
+| `src/rt_listformat.goose` | List patterns and iterable validation |
+| `src/rt_relative.goose` | Relative time phrases and numeric parts |
+| `src/rt_durationformat.goose` | Unit widths, digital times and exact subsecond values |
+| `src/rt_displaynames.goose` | Language, region, script, calendar, field and currency names |
+| `src/rt_datetimeformat.goose` | Calendar and time zone projection, component styles and interval parts |
 | `src/rt_extra.goose` | `JSON.stringify`/`parse` and microtask queue |
 | `src/rt_builtins.goose` | Realm initialization (`rt_init_realm`) and builtin method dispatch |
 | `src/codegen.goose` | IR → Wasm function emission, minimal WASI fast path, `_start` entry point |
