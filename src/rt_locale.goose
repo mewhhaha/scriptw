@@ -17,7 +17,33 @@ fn loc_step(b: u8[>..]&, k: i64, n: i64) {
     w_local_get(b, k); w_i32_const(b, n); w_i32_add(b); w_local_set(b, k);
 }
 
-// Records in each alias group are length-prefixed ASCII key/value pairs.
+// Expand each group once, on its first lookup. The generated header
+// reserves a cache pointer followed by the uncompressed length. The
+// generator guarantees non-overlapping copies, including repeated runs.
+fn loc_expand(b: u8[>..]&, rt: const RtPlan&) {
+    w_local_get(b, 2); w_i32_load(b, 0); w_local_tee(b, 8); w_i32_eqz(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 2); w_i32_load(b, 4); w_local_tee(b, 3); w_call(b, rt.fn_alloc);
+        w_local_tee(b, 8); w_local_tee(b, 4); w_local_get(b, 3); w_i32_add(b); w_local_set(b, 3);
+        w_local_get(b, 2); w_local_get(b, 8); w_i32_store(b, 0); loc_step(b, 2, 8);
+        w_loop(b, WT_VOID);
+            w_local_get(b, 2); w_i32_load8_u(b, 0); w_local_set(b, 5); loc_step(b, 2, 1);
+            w_local_get(b, 5); w_i32_const(b, 128); w_i32_and(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 4); w_local_get(b, 4); w_local_get(b, 2); w_i32_load16_u(b, 0); w_i32_sub(b);
+                loc_step(b, 5, -124); w_local_get(b, 5); w_memory_copy(b); loc_step(b, 2, 2);
+            w_else(b);
+                loc_step(b, 5, 1);
+                w_local_get(b, 4); w_local_get(b, 2); w_local_get(b, 5); w_memory_copy(b);
+                w_local_get(b, 2); w_local_get(b, 5); w_i32_add(b); w_local_set(b, 2);
+            w_end(b);
+            w_local_get(b, 4); w_local_get(b, 5); w_i32_add(b); w_local_tee(b, 4); w_local_get(b, 3); w_i32_lt_u(b); w_br_if(b, 0);
+        w_end(b);
+    w_end(b);
+    w_local_get(b, 8); w_local_set(b, 2);
+}
+
+// Each bucket contains length-prefixed ASCII keys and binary or UTF-8 values.
 fn emit_loc_alias(wm: WasmModule&, rt: RtPlan&) {
     var b: u8[>..] = [];
     var bytes: u8[>..] = [];
@@ -31,12 +57,13 @@ fn emit_loc_alias(wm: WasmModule&, rt: RtPlan&) {
         w_local_get(b, 1); w_i32_const(b, k); w_i32_eq(b);
         w_if(b, WT_VOID); w_i32_const(b, start + index[k]); w_local_set(b, 2); w_end(b);
     }
+    loc_expand(b, rt);
     w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 4); w_i32_load(b, 0); w_local_set(b, 5);
     w_local_get(b, 2); w_local_get(b, 4); w_i32_load8_u(b, 8); w_i32_const(b, 31); w_i32_mul(b);
     w_local_get(b, 4); w_i32_load8_u(b, 9); w_i32_add(b); w_i32_const(b, 255); w_i32_and(b);
     w_i32_const(b, 2); w_i32_shl(b); w_i32_add(b); w_local_set(b, 2);
-    w_local_get(b, 2); w_i32_load(b, 4); w_i32_const(b, start); w_i32_add(b); w_local_set(b, 3);
-    w_local_get(b, 2); w_i32_load(b, 0); w_i32_const(b, start); w_i32_add(b); w_local_set(b, 2);
+    w_local_get(b, 2); w_i32_load(b, 4); w_local_get(b, 8); w_i32_add(b); w_local_set(b, 3);
+    w_local_get(b, 2); w_i32_load(b, 0); w_local_get(b, 8); w_i32_add(b); w_local_set(b, 2);
     w_block(b, WT_VOID); w_loop(b, WT_VOID);
         w_local_get(b, 2); w_local_get(b, 3); w_i32_ge_u(b); w_br_if(b, 1);
         w_local_get(b, 2); w_i32_load8_u(b, 0); w_local_tee(b, 6); w_local_get(b, 5); w_i32_eq(b);
@@ -55,7 +82,7 @@ fn emit_loc_alias(wm: WasmModule&, rt: RtPlan&) {
         w_i32_const(b, 3); w_i32_add(b); w_local_set(b, 2); w_br(b, 0);
     w_end(b); w_end(b);
     w_local_get(b, 0); w_i64_const(b, 0); w_local_get(b, 1); w_i32_const(b, 3); w_i32_lt_u(b); w_select(b);
-    wm_set_func_body(wm, rt.fn_loc_alias, 6, 0, 0, b[..]);
+    wm_set_func_body(wm, rt.fn_loc_alias, 7, 0, 0, b[..]);
 }
 
 fn emit_loc_lists(wm: WasmModule&, rt: RtPlan&, m: Model&) {

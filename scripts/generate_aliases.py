@@ -63,6 +63,51 @@ def extensions():
                         yield prefix + alias.lower(), prefix + canonical
 
 
+def compress(data):
+    """Literal runs and non-overlapping copies within the last 64 KiB."""
+    from collections import deque
+    recent = defaultdict(lambda: deque(maxlen=12))
+    out = bytearray()
+    literals = bytearray()
+
+    def flush():
+        if literals:
+            out.append(len(literals) - 1)
+            out.extend(literals)
+            literals.clear()
+
+    i = 0
+    while i < len(data):
+        best = distance = 0
+        for match in reversed(recent[data[i:i+4]]):
+            gap = i - match
+            if gap > 65535:
+                break
+            limit = min(131, len(data) - i, gap)
+            if limit <= max(3, best):
+                continue
+            n = 4
+            while n < limit and data[match + n] == data[i + n]:
+                n += 1
+            if n > best:
+                best, distance = n, gap
+                if best == 131:
+                    break
+        if best:
+            flush()
+            out.extend(struct.pack("<BH", 128 + best - 4, distance))
+        else:
+            literals.append(data[i])
+            if len(literals) == 128:
+                flush()
+        end = i + max(1, best)
+        while i < end:
+            recent[data[i:i+4]].append(i)
+            i += 1
+    flush()
+    return out
+
+
 def main():
     data = metadata()
     base, region, attrs = {}, {}, dict(extensions())
@@ -99,11 +144,13 @@ def main():
                 if group >= 3 or key != value:
                     buckets[(ord(key[0]) * 31 + ord(key[1])) % 256].append((key, value))
             for bucket in range(257):
-                struct.pack_into("<I", blob, index + bucket * 4, len(blob))
+                struct.pack_into("<I", blob, index + bucket * 4, len(blob) - index)
                 for key, value in buckets[bucket]:
                     encoded = value if isinstance(value, bytes) else value.encode("utf-8")
                     blob.extend(struct.pack("<BH", len(key), len(encoded)))
                     blob.extend(key.encode("ascii") + encoded)
+            raw = bytes(blob[index:])
+            blob[index:] = struct.pack("<II", 0, len(raw)) + compress(raw)
             out.write(f"const LOCALE_GROUP_{group}: i64 = {index};\n")
         out.write("fn locale_data_bytes(out: u8[>..]&) {\n")
         for i in range(0, len(blob), 384):
