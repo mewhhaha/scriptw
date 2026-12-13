@@ -642,6 +642,37 @@ print(list.length, list.join(":"));
         False,
     ),
     (
+        "iterator_close_and_lazy_patterns",
+        """
+const log = [];
+function seq(bad) {
+    return {
+        [Symbol.iterator]() {
+            let n = 0;
+            return {
+                next() { log.push("next" + n); return {done: n === 5, value: n++}; },
+                return() { log.push("close"); if (bad) throw "closing"; return {}; }
+            };
+        }
+    };
+}
+let [a,,c] = seq(false);
+print(a, c, log.join());
+let [first, ...rest] = seq(false);
+print(first, rest.join(), log.join());
+for (let x of seq(false)) { if (x === 0) continue; break; }
+try { for (const x of seq(true)) throw "body"; } catch(e) { print(e); }
+try { for (const x of seq(true)) break; } catch(e) { print(e); }
+function ret() {
+    for (const x of seq(false)) {
+        try { return x; } finally { log.push("finally"); }
+    }
+}
+print(ret(), log.join());
+""",
+        False,
+    ),
+    (
         "block_functions_and_switch_scope",
         """
 "use strict";

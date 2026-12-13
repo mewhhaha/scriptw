@@ -17,7 +17,7 @@ struct FinallyFrame {
     val_local: i64 = -1,
     exit_depth: i64 = 0,     // ctrl_depth of block exiting into finally
     ctrl_base: i64 = 0,      // ctrls.len when entering try
-    jump_targets_start: i64 = 0,
+    continue_depth: i64 = -1, // continue in this for-of stays inside its iterator
 }
 
 struct LowerCtx {
@@ -129,12 +129,16 @@ fn low_emit_jump(lc: Lowerer&, ir: IrModule&, ctx: LowerCtx&, is_break: bool, la
         i -= 1;
     }
     if target_idx < 0 { return; }
+    low_branch_to(lc, ir, ctx, target_idx, is_break);
+}
+
+fn low_branch_to(lc: Lowerer&, ir: IrModule&, ctx: LowerCtx&, target_idx: i64, is_break: bool) {
     let tgt = lc.ctrls[target_idx];
     let target_depth = if is_break { tgt.break_depth } else { tgt.cont_depth };
     // Check if an active finally block sits between us and target_idx.
     if lc.fins.len > 0 {
         let f = lc.fins[lc.fins.len - 1];
-        if target_idx < f.ctrl_base {
+        if target_idx < f.ctrl_base && (is_break || target_depth != f.continue_depth) {
             // Encode jump target index: 10 + target_idx*2 + (is_break ? 0 : 1).
             let code = 10 + target_idx * 2 + (if is_break { 0 } else { 1 });
             ir_emit_num(ir, code as! f64);
@@ -144,6 +148,61 @@ fn low_emit_jump(lc: Lowerer&, ir: IrModule&, ctx: LowerCtx&, is_break: bool, la
         }
     }
     ir_emit(ir, IR_BR, ctx.ctrl_depth - target_depth, 0, 0);
+}
+
+// Re-dispatch through any enclosing finally or iterator cleanup.
+fn low_resume_completion(lc: Lowerer&, ir: IrModule&, ctx: LowerCtx&, fin_kind: i64, fin_val: i64) {
+    // Resume any pending abrupt completion!
+    // kind == 1 -> return fin_val
+    ir_emit(ir, IR_LOCAL_GET, fin_kind, 0, 0);
+    ir_emit_num(ir, 1.0);
+    ir_emit(ir, IR_SEQ, 0, 0, 0);
+    ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
+    ir_emit(ir, IR_IF, 0, 0, 0);
+    ctx.ctrl_depth += 1;
+    ir_emit(ir, IR_LOCAL_GET, fin_val, 0, 0);
+    low_emit_return(lc, ir, ctx);
+    ir_emit(ir, IR_END, 0, 0, 0);
+    ctx.ctrl_depth -= 1;
+
+    // kind == 2 -> rethrow fin_val
+    ir_emit(ir, IR_LOCAL_GET, fin_kind, 0, 0);
+    ir_emit_num(ir, 2.0);
+    ir_emit(ir, IR_SEQ, 0, 0, 0);
+    ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
+    ir_emit(ir, IR_IF, 0, 0, 0);
+    ctx.ctrl_depth += 1;
+    ir_emit(ir, IR_LOCAL_GET, fin_val, 0, 0);
+    ir_emit(ir, IR_THROW, 0, 0, 0);
+    ir_emit(ir, IR_END, 0, 0, 0);
+    ctx.ctrl_depth -= 1;
+
+    // kind >= 10 -> re-dispatch break/continue to enclosing loop/switch!
+    for ti in lc.ctrls.len {
+        let brk_code = 10 + ti * 2;
+        ir_emit(ir, IR_LOCAL_GET, fin_kind, 0, 0);
+        ir_emit_num(ir, brk_code as! f64);
+        ir_emit(ir, IR_SEQ, 0, 0, 0);
+        ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
+        ir_emit(ir, IR_IF, 0, 0, 0);
+        ctx.ctrl_depth += 1;
+        low_branch_to(lc, ir, ctx, ti, true);
+        ir_emit(ir, IR_END, 0, 0, 0);
+        ctx.ctrl_depth -= 1;
+
+        if lc.ctrls[ti].cont_depth >= 0 {
+            let cnt_code = 10 + ti * 2 + 1;
+            ir_emit(ir, IR_LOCAL_GET, fin_kind, 0, 0);
+            ir_emit_num(ir, cnt_code as! f64);
+            ir_emit(ir, IR_SEQ, 0, 0, 0);
+            ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
+            ir_emit(ir, IR_IF, 0, 0, 0);
+            ctx.ctrl_depth += 1;
+            low_branch_to(lc, ir, ctx, ti, false);
+            ir_emit(ir, IR_END, 0, 0, 0);
+            ctx.ctrl_depth -= 1;
+        }
+    }
 }
 
 fn low_emit_return(lc: Lowerer&, ir: IrModule&, ctx: LowerCtx&) {
@@ -160,6 +219,131 @@ fn low_emit_return(lc: Lowerer&, ir: IrModule&, ctx: LowerCtx&) {
         ir_emit(ir, IR_PROMISE_RESOLVE, 0, 0, 0);
     }
     ir_emit(ir, IR_RETURN, 0, 0, 0);
+}
+
+// IteratorClose suppresses failures from return() when the original
+// completion was a throw. On other exits it validates the return value.
+fn low_iterator_close(m: Model&, ir: IrModule&, ctx: LowerCtx&, source: i64, throwing: bool) {
+    let method = low_alloc_temp(ctx);
+    if throwing {
+        ir_emit(ir, IR_TRY_BEGIN, method, 0, 0);
+        ctx.ctrl_depth += 3;
+    }
+    ir_emit(ir, IR_LOCAL_GET, source, 0, 0);
+    ir_emit(ir, IR_PROP_GET, model_intern(m, "return"), 0, 0);
+    ir_emit(ir, IR_LOCAL_TEE, method, 0, 0);
+    ir_emit(ir, IR_IS_NULLISH, 0, 0, 0);
+    ir_emit(ir, IR_IF, 0, 0, 0);
+    ir_emit(ir, IR_ELSE, 0, 0, 0);
+    ir_emit(ir, IR_LOCAL_GET, method, 0, 0);
+    ir_emit(ir, IR_LOCAL_GET, source, 0, 0);
+    ir_emit(ir, IR_CALL, 0, 0, 0);
+    if !throwing { ir_emit(ir, IR_REQUIRE_OBJECT, 0, 0, 0); }
+    ir_emit(ir, IR_POP, 0, 0, 0);
+    ir_emit(ir, IR_END, 0, 0, 0);
+    if throwing {
+        ir_emit(ir, IR_TRY_CATCH, 0, 0, 0);
+        ir_emit(ir, IR_TRY_END, 0, 0, 0);
+        ctx.ctrl_depth -= 3;
+    }
+}
+
+// Mark the iterator done before next(), done or value can throw. Only
+// exceptions from binding/assignment after a successful step require close.
+fn low_pattern_step(ir: IrModule&, source: i64, next: i64, done: i64, step: i64, value: i64, elision: bool) {
+    ir_emit(ir, IR_BOOL, 1, 0, 0);
+    ir_emit(ir, IR_LOCAL_SET, done, 0, 0);
+    ir_emit(ir, IR_LOCAL_GET, next, 0, 0);
+    ir_emit(ir, IR_LOCAL_GET, source, 0, 0);
+    ir_emit(ir, IR_CALL, 0, 0, 0);
+    ir_emit(ir, IR_REQUIRE_OBJECT, 0, 0, 0);
+    ir_emit(ir, IR_LOCAL_TEE, step, 0, 0);
+    ir_emit(ir, IR_PROP_GET, ATOM_DONE, 0, 0);
+    ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
+    ir_emit(ir, IR_IF, 0, 0, 0);
+    ir_emit(ir, IR_ELSE, 0, 0, 0);
+    if !elision {
+        ir_emit(ir, IR_LOCAL_GET, step, 0, 0);
+        ir_emit(ir, IR_PROP_GET, ATOM_VALUE, 0, 0);
+        ir_emit(ir, IR_LOCAL_SET, value, 0, 0);
+    }
+    ir_emit(ir, IR_BOOL, 0, 0, 0);
+    ir_emit(ir, IR_LOCAL_SET, done, 0, 0);
+    ir_emit(ir, IR_END, 0, 0, 0);
+}
+
+recursive fn low_array_pattern(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, p: PatNode, is_init: bool) {
+    let source = low_alloc_temp(ctx);
+    let next = low_alloc_temp(ctx);
+    let done = low_alloc_temp(ctx);
+    let step = low_alloc_temp(ctx);
+    let value = low_alloc_temp(ctx);
+    let caught = low_alloc_temp(ctx);
+    ir_emit(ir, IR_GET_ITERATOR, 0, 0, 0);
+    ir_emit(ir, IR_LOCAL_TEE, source, 0, 0);
+    ir_emit(ir, IR_PROP_GET, ATOM_NEXT, 0, 0);
+    ir_emit(ir, IR_LOCAL_SET, next, 0, 0);
+    ir_emit(ir, IR_BOOL, 0, 0, 0);
+    ir_emit(ir, IR_LOCAL_SET, done, 0, 0);
+    ir_emit(ir, IR_TRY_BEGIN, caught, 0, 0);
+    ctx.ctrl_depth += 3;
+    for i in p.b {
+        let sub = a.ids[p.a + i];
+        if sub >= 0 && a.pats[sub].kind == PAT_REST {
+            let rest = low_alloc_temp(ctx);
+            ir_emit(ir, IR_NEW_ARR, 0, 0, 0);
+            ir_emit(ir, IR_LOCAL_SET, rest, 0, 0);
+            ir_emit(ir, IR_BLOCK, 0, 0, 0);
+            ir_emit(ir, IR_LOOP, 0, 0, 0);
+            ir_emit(ir, IR_LOCAL_GET, done, 0, 0);
+            ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
+            ir_emit(ir, IR_BR_IF, 1, 0, 0);
+            low_pattern_step(ir, source, next, done, step, value, false);
+            ir_emit(ir, IR_LOCAL_GET, done, 0, 0);
+            ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
+            ir_emit(ir, IR_BR_IF, 1, 0, 0);
+            ir_emit(ir, IR_LOCAL_GET, rest, 0, 0);
+            ir_emit(ir, IR_LOCAL_GET, value, 0, 0);
+            ir_emit(ir, IR_ARR_PUSH, 0, 0, 0);
+            ir_emit(ir, IR_POP, 0, 0, 0);
+            ir_emit(ir, IR_BR, 0, 0, 0);
+            ir_emit(ir, IR_END, 0, 0, 0);
+            ir_emit(ir, IR_END, 0, 0, 0);
+            ir_emit(ir, IR_LOCAL_GET, rest, 0, 0);
+            low_pat_assign(lc, m, a, r, ir, ctx, a.pats[sub].a, is_init);
+            break;
+        }
+        ir_emit(ir, IR_UNDEF, 0, 0, 0);
+        ir_emit(ir, IR_LOCAL_SET, value, 0, 0);
+        ir_emit(ir, IR_LOCAL_GET, done, 0, 0);
+        ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
+        ir_emit(ir, IR_IF, 0, 0, 0);
+        ir_emit(ir, IR_ELSE, 0, 0, 0);
+        low_pattern_step(ir, source, next, done, step, value, sub < 0);
+        ir_emit(ir, IR_END, 0, 0, 0);
+        if sub >= 0 {
+            ir_emit(ir, IR_LOCAL_GET, value, 0, 0);
+            low_pat_assign(lc, m, a, r, ir, ctx, sub, is_init);
+        }
+    }
+    ir_emit(ir, IR_TRY_CATCH, 0, 0, 0);
+    ctx.ctrl_depth -= 2;
+    ir_emit(ir, IR_LOCAL_GET, done, 0, 0);
+    ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
+    ir_emit(ir, IR_IF, 0, 0, 0);
+    ir_emit(ir, IR_ELSE, 0, 0, 0);
+    low_iterator_close(m, ir, ctx, source, true);
+    ir_emit(ir, IR_END, 0, 0, 0);
+    ir_emit(ir, IR_LOCAL_GET, caught, 0, 0);
+    ir_emit(ir, IR_THROW, 0, 0, 0);
+    ir_emit(ir, IR_TRY_END, 0, 0, 0);
+    ctx.ctrl_depth -= 1;
+    ir_emit(ir, IR_LOCAL_GET, done, 0, 0);
+    ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
+    ir_emit(ir, IR_IF, 0, 0, 0);
+    ir_emit(ir, IR_ELSE, 0, 0, 0);
+    low_iterator_close(m, ir, ctx, source, false);
+    ir_emit(ir, IR_END, 0, 0, 0);
 }
 
 // Lower pattern binding/assignment: consumes value on top of stack!
@@ -213,23 +397,7 @@ recursive fn low_pat_assign(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
         return;
     }
     if p.kind == PAT_ARRAY {
-        let arr_tmp = low_alloc_temp(ctx);
-        ir_emit(ir, IR_ITER_TO_ARR, 0, 0, 0);
-        ir_emit(ir, IR_LOCAL_SET, arr_tmp, 0, 0);
-        for i in p.b {
-            let sub = a.ids[p.a + i];
-            if sub < 0 { continue; }
-            if a.pats[sub].kind == PAT_REST {
-                ir_emit(ir, IR_LOCAL_GET, arr_tmp, 0, 0);
-                ir_emit(ir, IR_ARR_SLICE, i, 0, 0);
-                low_pat_assign(lc, m, a, r, ir, ctx, a.pats[sub].a, is_init);
-                break;
-            }
-            ir_emit(ir, IR_LOCAL_GET, arr_tmp, 0, 0);
-            ir_emit_num(ir, i as! f64);
-            ir_emit(ir, IR_ELEM_GET, 0, 0, 0);
-            low_pat_assign(lc, m, a, r, ir, ctx, sub, is_init);
-        }
+        low_array_pattern(lc, m, a, r, ir, ctx, p, is_init);
         return;
     }
     if p.kind == PAT_OBJECT {
@@ -1510,7 +1678,8 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
             ir_emit(ir, IR_LOCAL_GET, state, 0, 0);
             ir_emit(ir, IR_PROP_GET, ATOM_VALUE, 0, 0);
         }
-        low_pat_assign(lc, m, a, r, ir, ctx, s.a, vk != VK_NONE);
+        let item = low_alloc_temp(ctx);
+        ir_emit(ir, IR_LOCAL_SET, item, 0, 0);
 
         ir_emit(ir, IR_BLOCK, 0, 0, 0);
         ctx.ctrl_depth += 1;
@@ -1520,7 +1689,43 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         if my_label >= 0 {
             lc.ctrls.push(CtrlTarget { label_atom: my_label, break_depth: brk_d, cont_depth: cont_d, is_loop: true });
         }
+        // An abrupt completion after IteratorValue must close the iterator.
+        // A continue targeting this loop bypasses the cleanup entirely.
+        var kind: i64 = -1;
+        var val: i64 = -1;
+        if s.kind == STMT_FOR_OF {
+            kind = low_alloc_temp(ctx);
+            val = low_alloc_temp(ctx);
+            ir_emit_num(ir, 0.0);
+            ir_emit(ir, IR_LOCAL_SET, kind, 0, 0);
+            ir_emit(ir, IR_BLOCK, 0, 0, 0);
+            ctx.ctrl_depth += 1;
+            lc.fins.push(FinallyFrame { kind_local: kind, val_local: val, exit_depth: ctx.ctrl_depth, ctrl_base: lc.ctrls.len, continue_depth: cont_d });
+            ir_emit(ir, IR_TRY_BEGIN, val, 0, 0);
+            ctx.ctrl_depth += 3;
+        }
+        ir_emit(ir, IR_LOCAL_GET, item, 0, 0);
+        low_pat_assign(lc, m, a, r, ir, ctx, s.a, vk != VK_NONE);
         low_stmt(lc, m, a, r, ir, ctx, s.c);
+        if s.kind == STMT_FOR_OF {
+            ir_emit(ir, IR_TRY_CATCH, 0, 0, 0);
+            ctx.ctrl_depth -= 2;
+            low_iterator_close(m, ir, ctx, source, true);
+            ir_emit(ir, IR_LOCAL_GET, val, 0, 0);
+            ir_emit(ir, IR_THROW, 0, 0, 0);
+            ir_emit(ir, IR_TRY_END, 0, 0, 0);
+            ir_emit(ir, IR_END, 0, 0, 0);
+            ctx.ctrl_depth -= 2;
+            lc.fins.pop();
+            ir_emit(ir, IR_LOCAL_GET, kind, 0, 0);
+            ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
+            ir_emit(ir, IR_IF, 0, 0, 0);
+            ctx.ctrl_depth += 1;
+            low_iterator_close(m, ir, ctx, source, false);
+            low_resume_completion(lc, ir, ctx, kind, val);
+            ir_emit(ir, IR_END, 0, 0, 0);
+            ctx.ctrl_depth -= 1;
+        }
         lc.ctrls.resize(cmark, CtrlTarget {});
         ir_emit(ir, IR_END, 0, 0, 0);
         ctx.ctrl_depth -= 1;
@@ -1699,57 +1904,7 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         // Run finally body (now outside this finally frame, so return/throw/break inside finally takes precedence!).
         low_stmt(lc, m, a, r, ir, ctx, s.d);
 
-        // Resume any pending abrupt completion!
-        // kind == 1 -> return fin_val
-        ir_emit(ir, IR_LOCAL_GET, fin_kind, 0, 0);
-        ir_emit_num(ir, 1.0);
-        ir_emit(ir, IR_SEQ, 0, 0, 0);
-        ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
-        ir_emit(ir, IR_IF, 0, 0, 0);
-        ctx.ctrl_depth += 1;
-        ir_emit(ir, IR_LOCAL_GET, fin_val, 0, 0);
-        low_emit_return(lc, ir, ctx);
-        ir_emit(ir, IR_END, 0, 0, 0);
-        ctx.ctrl_depth -= 1;
-
-        // kind == 2 -> rethrow fin_val
-        ir_emit(ir, IR_LOCAL_GET, fin_kind, 0, 0);
-        ir_emit_num(ir, 2.0);
-        ir_emit(ir, IR_SEQ, 0, 0, 0);
-        ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
-        ir_emit(ir, IR_IF, 0, 0, 0);
-        ctx.ctrl_depth += 1;
-        ir_emit(ir, IR_LOCAL_GET, fin_val, 0, 0);
-        ir_emit(ir, IR_THROW, 0, 0, 0);
-        ir_emit(ir, IR_END, 0, 0, 0);
-        ctx.ctrl_depth -= 1;
-
-        // kind >= 10 -> re-dispatch break/continue to enclosing loop/switch!
-        for ti in lc.ctrls.len {
-            let brk_code = 10 + ti * 2;
-            ir_emit(ir, IR_LOCAL_GET, fin_kind, 0, 0);
-            ir_emit_num(ir, brk_code as! f64);
-            ir_emit(ir, IR_SEQ, 0, 0, 0);
-            ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
-            ir_emit(ir, IR_IF, 0, 0, 0);
-            ctx.ctrl_depth += 1;
-            ir_emit(ir, IR_BR, ctx.ctrl_depth - lc.ctrls[ti].break_depth, 0, 0);
-            ir_emit(ir, IR_END, 0, 0, 0);
-            ctx.ctrl_depth -= 1;
-
-            if lc.ctrls[ti].cont_depth >= 0 {
-                let cnt_code = 10 + ti * 2 + 1;
-                ir_emit(ir, IR_LOCAL_GET, fin_kind, 0, 0);
-                ir_emit_num(ir, cnt_code as! f64);
-                ir_emit(ir, IR_SEQ, 0, 0, 0);
-                ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
-                ir_emit(ir, IR_IF, 0, 0, 0);
-                ctx.ctrl_depth += 1;
-                ir_emit(ir, IR_BR, ctx.ctrl_depth - lc.ctrls[ti].cont_depth, 0, 0);
-                ir_emit(ir, IR_END, 0, 0, 0);
-                ctx.ctrl_depth -= 1;
-            }
-        }
+        low_resume_completion(lc, ir, ctx, fin_kind, fin_val);
         return;
     }
     if s.kind == STMT_EXPORT_DEFAULT {
