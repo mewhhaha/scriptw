@@ -1367,10 +1367,21 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
     if e.kind == EXPR_CALL { ir_emit(ir, IR_LOCAL_SET, receiver, 0, 0); }
     ir_emit(ir, IR_LOCAL_SET, callee, 0, 0);
     let args = ctx.next_local;
-    ctx.next_local += e.c;
-    for i in e.c {
-        low_expr(lc, m, a, r, ir, ctx, a.ids[e.b + i]);
-        ir_emit(ir, IR_LOCAL_SET, args + i, 0, 0);
+    let spread = low_has_spread_arg(a, e.b, e.c);
+    var list: i64 = -1;
+    if spread {
+        ctx.next_local += 1;
+        list = low_alloc_temp(ctx);
+        low_push_args_array(lc, m, a, r, ir, ctx, e.b, e.c);
+        ir_emit(ir, IR_LOCAL_TEE, list, 0, 0);
+        ir_emit(ir, IR_FIRST_ARG, 0, 0, 0);
+        ir_emit(ir, IR_LOCAL_SET, args, 0, 0);
+    } else {
+        ctx.next_local += e.c;
+        for i in e.c {
+            low_expr(lc, m, a, r, ir, ctx, a.ids[e.b + i]);
+            ir_emit(ir, IR_LOCAL_SET, args + i, 0, 0);
+        }
     }
     let out = low_alloc_temp(ctx);
     ir_emit(ir, IR_BLOCK, 0, 0, 0);
@@ -1456,8 +1467,13 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
     if adapter != 0 { ir_emit(ir, IR_END, 0, 0, 0); }
     ir_emit(ir, IR_LOCAL_GET, callee, 0, 0);
     if e.kind == EXPR_CALL { ir_emit(ir, IR_LOCAL_GET, receiver, 0, 0); }
-    for i in e.c { ir_emit(ir, IR_LOCAL_GET, args + i, 0, 0); }
-    ir_emit(ir, if e.kind == EXPR_NEW { IR_NEW } else { IR_CALL }, e.c, 0, 0);
+    if spread {
+        ir_emit(ir, IR_LOCAL_GET, list, 0, 0);
+        ir_emit(ir, IR_CALL_SPREAD, 0, 0, 0);
+    } else {
+        for i in e.c { ir_emit(ir, IR_LOCAL_GET, args + i, 0, 0); }
+        ir_emit(ir, if e.kind == EXPR_NEW { IR_NEW } else { IR_CALL }, e.c, 0, 0);
+    }
     ir_emit(ir, IR_LOCAL_SET, out, 0, 0);
     ir_emit(ir, IR_END, 0, 0, 0);
     ir_emit(ir, IR_LOCAL_GET, out, 0, 0);

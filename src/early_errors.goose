@@ -1582,7 +1582,8 @@ fn ee_source_site(ec: EeChecker&, m: const Model&, a: const Ast&, eid: i64, ctx:
     }
     for i in call.c {
         let arg = a.ids[call.b + i];
-        if arg < 0 || a.exprs[arg].kind == EXPR_SPREAD { return; }
+        if arg < 0 { return; }
+        if a.exprs[arg].kind == EXPR_SPREAD && (adapter != 0 || source_constructor(kind)) { return; }
     }
     var site = SourceSite { adapter: adapter, caller: ctx.owner, literals_only: ec.literals_only, eid: eid, kind: kind };
     if kind == SOURCE_DIRECT {
@@ -2012,6 +2013,78 @@ fn ee_function_sources(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, nam
     }
 }
 
+fn ee_spread_candidate(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, eid: i64) {
+    var text: u8[>..] = [];
+    if !ee_literal_text(m, a, eid, SourceInput {}, text) { return; }
+    let atom = model_intern(m, text[..]);
+    let call = a.exprs[site.eid];
+    for j in call.source_count {
+        if a.source_args[a.prepared[call.source_first + j].first] == atom { return; }
+    }
+    let args: i64[1] = [atom];
+    ee_prepare_source(ec, m, a, site, args[..], true);
+}
+
+// A custom iterator may yield literal text directly or read it from
+// an array. This only discovers candidates from the iterator's source.
+// Always run the real iterator, including its final next() and errors.
+fn ee_iterator_values(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, fid: i64) {
+    let f = a.funcs[fid];
+    let end = a.exprs.len;
+    for i in end {
+        let e = a.exprs[i];
+        if e.pos < f.source_start || e.pos >= f.source_end { continue; }
+        if e.kind == EXPR_YIELD { ee_spread_candidate(ec, m, a, site, e.a); }
+        if e.kind != EXPR_OBJECT { continue; }
+        for j in e.b {
+            let item = a.props[e.a+j];
+            if item.kind != PROP_DATA || item.key_atom != ATOM_VALUE || item.val_expr < 0 { continue; }
+            let value = a.exprs[item.val_expr];
+            if value.kind != EXPR_MEMBER || (value.flags & EF_COMPUTED) == 0 || a.exprs[value.a].kind != EXPR_IDENT {
+                ee_spread_candidate(ec, m, a, site, item.val_expr);
+                continue;
+            }
+            let name = a.exprs[value.a].a;
+            let decls = a.var_decls.len;
+            for k in decls {
+                let decl = a.var_decls[k];
+                if decl.pat < 0 || decl.init < 0 { continue; }
+                let pat = a.pats[decl.pat];
+                let array = a.exprs[decl.init];
+                if pat.kind != PAT_IDENT || pat.a != name || array.kind != EXPR_ARRAY { continue; }
+                for n in array.b { ee_spread_candidate(ec, m, a, site, a.ids[array.a + n]); }
+            }
+        }
+    }
+}
+
+fn ee_spread_iterable(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, value: ExprNode) {
+    if value.kind == EXPR_ARRAY && value.b > 0 { ee_spread_candidate(ec, m, a, site, a.ids[value.a]); }
+    if site.literals_only { return; }
+    if value.kind == EXPR_CALL && value.a >= 0 && a.exprs[value.a].kind == EXPR_IDENT {
+        let name = a.exprs[value.a].a;
+        let funcs = a.funcs.len;
+        for fid in funcs {
+            if a.funcs[fid].name_atom == name && (a.funcs[fid].flags & FN_GEN) != 0 { ee_iterator_values(ec, m, a, site, fid); }
+        }
+    }
+    if value.kind != EXPR_IDENT { return; }
+    let end = a.exprs.len;
+    for i in end {
+        let expr = a.exprs[i];
+        if expr.kind != EXPR_ASSIGN || expr.a < 0 || expr.b < 0 || (expr.flags & EF_PAT_TARGET) != 0 { continue; }
+        let lhs = a.exprs[expr.a];
+        let rhs = a.exprs[expr.b];
+        if lhs.kind != EXPR_MEMBER || (lhs.flags & EF_COMPUTED) == 0 || rhs.kind != EXPR_FUNC { continue; }
+        let obj = a.exprs[lhs.a];
+        let key = a.exprs[lhs.b];
+        if obj.kind == EXPR_IDENT && obj.a == value.a && key.kind == EXPR_MEMBER &&
+           (key.flags & EF_COMPUTED) == 0 && key.b == ATOM_ITERATOR {
+            ee_iterator_values(ec, m, a, site, rhs.a);
+        }
+    }
+}
+
 fn ee_compile_site(ec: EeChecker&, m: Model&, a: Ast&, original: SourceSite) {
     var site = original;
     if site.kind == SOURCE_FUNCTION {
@@ -2035,6 +2108,29 @@ fn ee_compile_site(ec: EeChecker&, m: Model&, a: Ast&, original: SourceSite) {
     let call = ee_source_args(a, site);
     if call.source_kind != 0 { return; }
     a.exprs[site.eid].source_first = a.prepared.len;
+    // A spread may be empty or use an overridden iterator. Prepare
+    // literal possibilities up to the first non-spread argument and
+    // compare against the real list after all iteration has finished.
+    if site.adapter == 0 && !source_constructor(site.kind) && a.exprs[a.ids[call.b]].kind == EXPR_SPREAD {
+        for j in call.c {
+            let item = a.exprs[a.ids[call.b+j]];
+            if item.kind != EXPR_SPREAD {
+                ee_spread_candidate(ec, m, a, site, a.ids[call.b+j]);
+                break;
+            }
+            if item.a < 0 { continue; }
+            var list = a.exprs[item.a];
+            if list.kind == EXPR_IDENT && !site.literals_only {
+                for decl in a.var_decls {
+                    if decl.init < 0 || decl.pat < 0 || a.exprs[decl.init].kind != EXPR_ARRAY { continue; }
+                    let pat = a.pats[decl.pat];
+                    if pat.kind == PAT_IDENT && pat.a == list.a { list = a.exprs[decl.init]; break; }
+                }
+            }
+            ee_spread_iterable(ec, m, a, site, list);
+        }
+        return;
+    }
     if ee_source_candidate(ec, m, a, site, SourceInput {}, false) { return; }
     if site.adapter >= SOURCE_APPLY || (site.literals_only && site.returned_by < 0) { return; }
     let count = if source_constructor(site.kind) { call.c } else { 1 };

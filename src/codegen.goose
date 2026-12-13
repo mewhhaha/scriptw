@@ -1229,6 +1229,10 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_else(b); w_i32_const(b, 0); w_end(b);
                 w_i32_and(b);
             }
+        } else if c == IR_FIRST_ARG {
+            w_i32_wrap_i64(b); w_local_tee(b, S0); w_i32_load(b, 24);
+            w_if(b, WT_I64); w_local_get(b, S0); w_i32_load(b, 32); w_i64_load(b, 0);
+            w_else(b); w_i64_const(b, JS_UNDEF); w_end(b);
         } else if c == IR_SOURCE_PROTO {
             // CreateDynamicFunction parses before reading the prototype.
             // The new closure is still private until this Get succeeds.

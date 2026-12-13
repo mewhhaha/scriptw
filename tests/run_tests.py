@@ -1406,6 +1406,28 @@ print(n()()===n()(),n()()===nested()());
         False,
     ),
     (
+        "prepared_spread_arguments",
+        r"""
+let count = 0;
+const empty = {[Symbol.iterator](){return {next(){ count++; return {done:true} }}}};
+function run(){
+ let x=2;
+ print(eval(...empty, "x *= 3"), eval("x+3", ...empty),count);
+ const inputs=["x+=2", "x++"];
+ // Node 24 treats a sole final spread as indirect eval. Use a
+ // trailing argument here and verify the sole spread with Test262.
+ print(eval(...inputs,0),x);
+ print(eval(...["x+=3"],0),x);
+ function* more() { yield "x+5"; count++; }
+ print(eval(...more(),0),count);
+}
+run();
+function shadow(eval){print(eval(...empty, "return 3", ...["more"]),count)}
+shadow((...args)=>args.join());
+""",
+        False,
+    ),
+    (
         "prepared_reflection",
         r"""
 let log = "";
