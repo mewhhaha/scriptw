@@ -26,6 +26,7 @@ import rt_zoned;
 import rt_duration;
 import rt_promise;
 import rt_dispose;
+import rt_from;
 import rt_module;
 import rt_plain;
 
@@ -1675,6 +1676,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_regex_methods = wm_reserve_func(wm, rt.ty_builtin);
     rt.fn_regex_new = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_regex_exec = wm_reserve_func(wm, rt.ty_i64_i64_i64);
+    rt.fn_from = wm_reserve_func(wm, rt.ty_builtin);
     rt.fn_stack = wm_reserve_func(wm, rt.ty_builtin);
     rt.fn_promise_static = wm_reserve_func(wm, rt.ty_builtin);
     rt.fn_promise_new = wm_reserve_func(wm, ty_void_i64);
@@ -1846,6 +1848,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_regex_exec(wm, rt, m);
     emit_rt_promises(wm, rt, m);
     emit_promise_static(wm, rt, m);
+    emit_from(wm, rt, m);
     emit_stack(wm, rt, m);
     if ir.unit_count > 0 { emit_modules(wm, rt, m, ir); }
     if test_host { emit_rt_enter_realm(wm, rt); }

@@ -632,6 +632,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_ctor(b, wm, rt, m, 0, 2, "Array", BI_ARR_CTOR, 1, rt.g_arr_proto);
     w_def_builtin(b, wm, rt, m, 2, "isArray", BI_ARR_IS_ARRAY, 1);
     w_def_builtin(b, wm, rt, m, 2, "from", BI_ARR_FROM, 1);
+    w_def_builtin(b, wm, rt, m, 2, "fromAsync", BI_ARR_FROM_ASYNC, 1);
     w_def_builtin(b, wm, rt, m, 2, "of", BI_ARR_OF, 0);
 
     w_def_ctor(b, wm, rt, m, 0, 2, "String", BI_STR_CTOR, 1, rt.g_str_proto);
@@ -3289,64 +3290,12 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_end(b);
         w_i64_const(b, JS_FALSE); w_return(b);
     w_end(b);
-    w_bi_case(b, BI_ARR_OF);
-        w_local_get(b, 3); w_call(b, rt.fn_new_arr); w_local_set(b, 19);
-        w_i32_const(b, 0); w_local_set(b, 5);
-        w_block(b, WT_VOID); w_loop(b, WT_VOID);
-            w_local_get(b, 5); w_local_get(b, 3); w_i32_ge_u(b); w_br_if(b, 1);
-            w_local_get(b, 19); w_local_get(b, 2); w_local_get(b, 5); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_i64_load(b, 0);
-            w_call(b, rt.fn_arr_push); w_drop(b);
-            w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5); w_br(b, 0);
-        w_end(b); w_end(b);
-        w_local_get(b, 19); w_return(b);
-    w_end(b);
-    w_bi_case(b, BI_ARR_FROM);
-        w_bi_arg(b, 0); w_local_set(b, 15);
-        w_bi_arg(b, 1); w_local_set(b, 16); // optional mapFn
-        // Handle array-like `{ length: N }` or iterable!
-        w_is_objlike_local(b, 15); w_has_tag_local(b, 15, TAG_ARR); w_i32_eqz(b); w_i32_and(b);
-        w_if(b, WT_I64);
-            w_local_get(b, 15); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, OK_ORD); w_i32_eq(b);
-            w_if(b, WT_I64);
-                w_local_get(b, 15); w_push_static_str_atom(b, wm, rt, m, ATOM_LENGTH); w_call(b, rt.fn_prop_get);
-                w_call(b, rt.fn_to_num); w_i32_trunc_sat_f64_u(b); w_local_tee(b, 8);
-                w_call(b, rt.fn_new_arr); w_local_set(b, 18);
-                w_i32_const(b, 0); w_local_set(b, 5);
-                w_block(b, WT_VOID); w_loop(b, WT_VOID);
-                    w_local_get(b, 5); w_local_get(b, 8); w_i32_ge_u(b); w_br_if(b, 1);
-                    w_local_get(b, 18);
-                    w_local_get(b, 15); w_local_get(b, 5); w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64); w_call(b, rt.fn_prop_get);
-                    w_call(b, rt.fn_arr_push); w_drop(b);
-                    w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5); w_br(b, 0);
-                w_end(b); w_end(b);
-                w_local_get(b, 18);
-            w_else(b); w_local_get(b, 15); w_call(b, rt.fn_iter_to_arr);
-            w_end(b);
-        w_else(b); w_local_get(b, 15); w_call(b, rt.fn_iter_to_arr);
-        w_end(b);
-        w_local_set(b, 18);
-        // Copy into fresh array (and apply mapFn if provided!).
-        w_local_get(b, 18); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 24); w_local_set(b, 8);
-        w_local_get(b, 8); w_call(b, rt.fn_new_arr); w_local_set(b, 19);
-        w_i32_const(b, 0); w_local_set(b, 5);
-        w_block(b, WT_VOID); w_loop(b, WT_VOID);
-            w_local_get(b, 5); w_local_get(b, 8); w_i32_ge_u(b); w_br_if(b, 1);
-            w_local_get(b, 9); w_i32_load(b, 32); w_local_get(b, 5); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_i64_load(b, 0);
-            w_local_tee(b, 20); w_i64_const(b, JS_HOLE); w_i64_eq(b); w_if(b, WT_VOID); w_i64_const(b, JS_UNDEF); w_local_set(b, 20); w_end(b);
-            w_has_tag_local(b, 16, TAG_FN);
-            w_if(b, WT_VOID);
-                w_global_get(b, rt.g_arg_sp); w_local_tee(b, 11);
-                w_local_get(b, 20); w_i64_store(b, 0);
-                w_local_get(b, 11); w_local_get(b, 5); w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64); w_i64_store(b, 8);
-                w_local_get(b, 11); w_i32_const(b, 16); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
-                w_local_get(b, 16); w_i64_const(b, JS_UNDEF); w_local_get(b, 11); w_i32_const(b, 2); w_i64_const(b, JS_UNDEF);
-                w_call(b, rt.fn_call); w_local_set(b, 20);
-                w_local_get(b, 11); w_global_set(b, rt.g_arg_sp);
-            w_end(b);
-            w_local_get(b, 19); w_local_get(b, 20); w_call(b, rt.fn_arr_push); w_drop(b);
-            w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5); w_br(b, 0);
-        w_end(b); w_end(b);
-        w_local_get(b, 19); w_return(b);
+    w_is_op(b, BI_ARR_OF); w_is_op(b, BI_ARR_FROM); w_i32_or(b);
+    w_local_get(b, 0); w_i32_const(b, BI_ARR_FROM_ASYNC); w_i32_sub(b);
+    w_i32_const(b, BI_FROM_CLOSED - BI_ARR_FROM_ASYNC); w_i32_le_u(b); w_i32_or(b);
+    w_if(b, WT_VOID);
+        for k in 5 { w_local_get(b, k); }
+        w_call(b, rt.fn_from); w_return(b);
     w_end(b);
     emit_array_mutations(b, wm, rt, m);
     emit_array_copy(b, wm, rt, m);
