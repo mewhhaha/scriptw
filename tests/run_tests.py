@@ -39,6 +39,25 @@ DIFF_TESTS: list[tuple[str, str, bool]] = [
         False,
     ),
     (
+        "regexp_legacy_captures_and_compile",
+        r"""
+const re = /(a)(b)?/;
+const m = re.exec("xaby");
+m[1] = "changed";
+print(RegExp.input, RegExp.$1, RegExp.$2, RegExp.lastMatch, RegExp.lastParen);
+print(RegExp.leftContext, RegExp.rightContext);
+RegExp.input = 72;
+print(RegExp.$_, RegExp.$1, RegExp.leftContext);
+re.lastIndex = 42;
+print(re.compile("ok", "ig") === re, re.lastIndex, re.test("OK"));
+try { re.compile("(", "g"); } catch (e) { print(e.name, re.source); }
+Object.defineProperty(re, "lastIndex", {writable: false});
+try { re.compile(/next/m); } catch (e) { print(e.name, re.source, re.lastIndex); }
+print(/\141\8/.test("a8"), /[\c0]/.test("\x10"), /[\d-a]+/.exec("9-a")[0]);
+        """,
+        False,
+    ),
+    (
         "optional_chain_receivers_and_catch_assignments",
         """
 const o = { id: 8, getId() { return this.id; } };

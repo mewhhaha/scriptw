@@ -515,6 +515,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     }
     w_def_builtin(b, wm, rt, m, 1, "test", BI_REGEX_TEST, 1);
     w_def_builtin(b, wm, rt, m, 1, "exec", BI_REGEX_EXEC, 1);
+    w_def_builtin(b, wm, rt, m, 1, "compile", BI_REGEX_COMPILE, 2);
     w_def_builtin(b, wm, rt, m, 1, "toString", BI_REGEX_TO_STR, 0);
 
     w_global_get(b, rt.g_promise_proto); w_local_set(b, 1);
@@ -734,6 +735,19 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_ctor(b, wm, rt, m, 0, 2, "WeakSet", BI_WEAK_SET_CTOR, 0, rt.g_weak_set_proto);
     w_def_ctor(b, wm, rt, m, 0, 2, "RegExp", BI_REGEX_CTOR, 2, rt.g_regex_proto);
     w_local_get(b, 2); w_global_set(b, rt.g_regex_ctor);
+    w_i32_const(b, 112); w_call(b, rt.fn_alloc); w_global_set(b, rt.g_regex_state);
+    w_local_get(b, 2); w_local_set(b, 1);
+    let legacy: const u8[:][19] = ["input", "lastMatch", "$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8", "$9", "lastParen", "leftContext", "rightContext", "$_", "$&", "$+", "$`", "$'"];
+    let aliases: i64[5] = [0,1,11,12,13];
+    for i in 19 {
+        let slot = if i < 14 { i } else { aliases[i-14] };
+        w_intrinsic_getter(b, wm, rt, m, legacy[i], BI_REGEX_STAT + slot);
+        if slot == 0 {
+            w_local_get(b, 1); w_push_static_str(b, wm, rt, m, legacy[i]);
+            w_named_intrinsic(b, wm, rt, m, if i == 0 { "set input" } else { "set $_" }, BI_REGEX_STAT + 14, 1);
+            w_i32_const(b, PDF_ACCESSOR | PDF_CONFIG | (1 << 31)); w_call(b, rt.fn_prop_def_raw);
+        }
+    }
     w_def_builtin(b, wm, rt, m, 2, "escape", BI_REGEX_ESCAPE, 1);
     w_def_ctor(b, wm, rt, m, 0, 2, "Date", BI_DATE_CTOR, 7, rt.g_date_proto);
     w_def_builtin(b, wm, rt, m, 2, "UTC", BI_DATE_UTC, 7);
@@ -4253,6 +4267,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 1); w_push_static_str(b, wm, rt, m, "flags"); w_call(b, rt.fn_prop_get); w_call(b, rt.fn_to_str); w_call(b, rt.fn_str_concat);
         w_return(b);
     w_end(b);
+    rx_legacy(b, wm, rt, m);
     w_bi_case(b, BI_REGEX_EXEC);
         w_local_get(b, 1); w_bi_arg(b, 0); w_call(b, rt.fn_regex_exec); w_return(b);
     w_end(b);

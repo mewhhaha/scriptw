@@ -1591,6 +1591,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.g_weak_map_proto = wm_add_global_i32(wm, true, 0);
     rt.g_set_proto = wm_add_global_i32(wm, true, 0);
     rt.g_weak_set_proto = wm_add_global_i32(wm, true, 0);
+    rt.g_regex_state = wm_add_global_i32(wm, true, 0);
     rt.g_regex_ctor = wm_add_global_i32(wm, true, 0);
     rt.g_regex_iter_proto = wm_add_global_i32(wm, true, 0);
     rt.g_regex_proto = wm_add_global_i32(wm, true, 0);

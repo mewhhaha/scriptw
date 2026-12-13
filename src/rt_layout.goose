@@ -506,6 +506,8 @@ const BI_DN_SUPPORTED: i64 = 1064;
 const BI_DN_RESOLVED: i64 = 1065;
 const BI_DN_OF: i64 = 1066;
 const BI_HAS_INSTANCE: i64 = 1090;
+const BI_REGEX_COMPILE: i64 = 1091;
+const BI_REGEX_STAT: i64 = 1092; // input, match, captures 1..9, lastParen, contexts, input setter
 const BI_PROTO_GET: i64 = 1084;
 const BI_PROTO_SET: i64 = 1085;
 const BI_LEGACY_ACCESSOR: i64 = 1086; // define getter/setter, lookup getter/setter
@@ -964,6 +966,7 @@ root struct RtPlan {
     g_weak_map_proto: i64 = -1,
     g_set_proto: i64 = -1,
     g_weak_set_proto: i64 = -1,
+    g_regex_state: i64 = -1,
     g_regex_ctor: i64 = -1,
     g_regex_iter_proto: i64 = -1,
     g_regex_proto: i64 = -1,
