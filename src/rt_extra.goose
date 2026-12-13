@@ -1085,42 +1085,31 @@ fn emit_rt_promises(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 2);
         wm_set_func_body(wm, rt.fn_promise_reject_val, 1, 1, 0, b[..]);
     }
-    // rt_promise_then(prom: i64, on_ful: i64, on_rej: i64) -> i64 (chained Promise)
+    // PerformPromiseThen. A zero capability selects the intrinsic Promise
+    // path. For a subclass, the job retains the constructor's resolving
+    // functions even if its result has no internal Promise slots.
     {
         var b: u8[>..] = [];
-        // params: 0=prom, 1=on_ful, 2=on_rej
-        // locals i32: 3=pp, 4=st, 5=sp, 6=harr_ptr
-        // locals i64: 7=next_p, 8=val, 9=cb, 10=res, 11=rec
-        w_call(b, rt.fn_promise_new); w_local_set(b, 7);
-        w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 3); w_i32_load(b, 24); w_local_set(b, 4);
-        w_local_get(b, 4); w_i32_const(b, 0); w_i32_ne(b);
-        w_if(b, WT_VOID);
-            // Already settled: enqueue microtask record [prom, on_ful, on_rej, next_p] onto g_microtasks!
-            w_i32_const(b, 4); w_call(b, rt.fn_new_arr); w_local_tee(b, 11);
-            w_local_get(b, 0); w_call(b, rt.fn_arr_push);
-            w_local_get(b, 1); w_call(b, rt.fn_arr_push);
-            w_local_get(b, 2); w_call(b, rt.fn_arr_push);
-            w_local_get(b, 7); w_call(b, rt.fn_arr_push); w_drop(b);
-            w_global_get(b, rt.g_microtasks); w_i64_extend_i32_u(b); w_i64_const(b, TAG_ARR); w_i64_or(b);
-            w_local_get(b, 11); w_call(b, rt.fn_arr_push); w_drop(b);
-        w_else(b);
-            // Pending: push handler record onto prom's handlers array.
-            w_i32_const(b, 4); w_call(b, rt.fn_new_arr); w_local_tee(b, 11);
-            w_local_get(b, 0); w_call(b, rt.fn_arr_push);
-            w_local_get(b, 1); w_call(b, rt.fn_arr_push);
-            w_local_get(b, 2); w_call(b, rt.fn_arr_push);
-            w_local_get(b, 7); w_call(b, rt.fn_arr_push); w_drop(b);
-            w_local_get(b, 3); w_i32_load(b, 28); w_i64_extend_i32_u(b); w_i64_const(b, TAG_ARR); w_i64_or(b);
-            w_local_get(b, 11); w_call(b, rt.fn_arr_push); w_drop(b);
-        w_end(b);
-        w_local_get(b, 7);
-        wm_set_func_body(wm, rt.fn_promise_then, 4, 5, 0, b[..]);
+        // 0=promise, 1=fulfill handler, 2=reject handler, 3=capability
+        w_local_get(b, 3); w_if(b, WT_I64); w_local_get(b, 3); w_i64_load(b, 16);
+        w_else(b); w_call(b, rt.fn_promise_new); w_end(b); w_local_set(b, 5);
+        w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 4); w_i32_load(b, 24);
+        w_if(b, WT_I32); w_global_get(b, rt.g_microtasks);
+        w_else(b); w_local_get(b, 4); w_i32_load(b, 28); w_end(b);
+        w_i64_extend_i32_u(b); w_i64_const(b, TAG_ARR); w_i64_or(b);
+        w_i32_const(b, 5); w_call(b, rt.fn_new_arr);
+        for k in 3 { w_local_get(b, k); w_call(b, rt.fn_arr_push); }
+        w_local_get(b, 5); w_call(b, rt.fn_arr_push);
+        w_local_get(b, 3); w_i64_extend_i32_u(b); w_call(b, rt.fn_arr_push);
+        w_call(b, rt.fn_arr_push); w_drop(b);
+        w_local_get(b, 5);
+        wm_set_func_body(wm, rt.fn_promise_then, 1, 1, 0, b[..]);
     }
     // rt_promise_drain() -> void: drains all queued promise microtasks until empty!
     {
         var b: u8[>..] = [];
         // locals i32: 0=qptr, 1=idx, 2=rptr, 3=pp, 4=st, 5=np, 6=sp, 7=hp, 8=hlen, 9=hi
-        // locals i64: 10=rec, 11=prom, 12=on_f, 13=on_r, 14=next_p, 15=val, 16=cb, 17=res, 18=caught
+        // locals i64: 10=rec, 11=prom, 12=on_f, 13=on_r, 14=next_p, 15=val, 16=cb
         w_global_get(b, rt.g_microtasks); w_local_tee(b, 0); w_i32_eqz(b);
         w_if(b, WT_VOID); w_return(b); w_end(b);
         w_block(b, WT_VOID);
@@ -1163,37 +1152,44 @@ fn emit_rt_promises(wm: WasmModule&, rt: RtPlan&, m: Model&) {
 
             w_has_tag_local(b, 16, TAG_FN);
             w_if(b, WT_VOID);
-                // Invoke callback inside try_table to settle next_p!
+                // Only a throw from the handler becomes a rejection.
                 w_block(b, WT_VOID);
-                w_block(b, WT_I64);
-                w_try_table_catch(b, WT_VOID, rt.tag_js_exn, 0);
-                    w_global_get(b, rt.g_arg_sp); w_local_tee(b, 6);
-                    w_local_get(b, 15); w_i64_store(b, 0);
-                    w_local_get(b, 6); w_i32_const(b, 8); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
-                    w_local_get(b, 16); w_i64_const(b, JS_UNDEF); w_local_get(b, 6); w_i32_const(b, 1); w_i64_const(b, JS_UNDEF);
-                    w_call(b, rt.fn_call); w_local_set(b, 17);
-                    w_local_get(b, 6); w_global_set(b, rt.g_arg_sp);
-                    w_local_get(b, 14); w_local_get(b, 17); w_call(b, rt.fn_promise_fulfill); w_drop(b);
-                    w_br(b, 4); // next task (fulfillment scheduled any reactions)
-                w_end(b); // end try_table
-                w_br(b, 1);
-                w_end(b); // end catch block (caught on stack)
-                w_local_set(b, 18); w_local_get(b, 6); w_global_set(b, rt.g_arg_sp);
-                w_local_get(b, 5); w_i32_const(b, 2); w_i32_store(b, 24);
-                w_local_get(b, 5); w_local_get(b, 18); w_i64_store(b, 32);
-                w_end(b); // end outer block
-            w_else(b);
-                // Pass through settlement to next_p!
-                w_local_get(b, 5); w_local_get(b, 4); w_i32_store(b, 24);
-                w_local_get(b, 5); w_local_get(b, 15); w_i64_store(b, 32);
+                    w_block(b, WT_I64);
+                    w_try_table_catch(b, WT_VOID, rt.tag_js_exn, 0);
+                        w_global_get(b, rt.g_arg_sp); w_local_tee(b, 6);
+                        w_local_get(b, 15); w_i64_store(b, 0);
+                        w_local_get(b, 6); w_i32_const(b, 8); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
+                        w_local_get(b, 16); w_i64_const(b, JS_UNDEF); w_local_get(b, 6); w_i32_const(b, 1); w_i64_const(b, JS_UNDEF);
+                        w_call(b, rt.fn_call); w_local_set(b, 15);
+                        w_i32_const(b, 1); w_local_set(b, 4); w_br(b, 2);
+                    w_end(b); w_unreachable(b); w_end(b);
+                    w_local_set(b, 15); w_i32_const(b, 2); w_local_set(b, 4);
+                w_end(b);
+                w_local_get(b, 6); w_global_set(b, rt.g_arg_sp);
             w_end(b);
-
-            w_schedule_reactions(b, rt, 5, 7, 8, 9);
+            w_local_get(b, 2); w_i32_load(b, 32); w_i64_load(b, 32); w_i32_wrap_i64(b); w_local_tee(b, 7);
+            w_if(b, WT_VOID);
+                w_global_get(b, rt.g_arg_sp); w_local_tee(b, 6); w_local_get(b, 15); w_i64_store(b, 0);
+                w_local_get(b, 6); w_i32_const(b, 8); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
+                w_local_get(b, 7); w_local_get(b, 4); w_i32_const(b, 1); w_i32_sub(b);
+                w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_i64_load(b, 0);
+                w_i64_const(b, JS_UNDEF); w_local_get(b, 6); w_i32_const(b, 1); w_i64_const(b, JS_UNDEF);
+                w_call(b, rt.fn_call); w_drop(b); w_local_get(b, 6); w_global_set(b, rt.g_arg_sp);
+            w_else(b);
+                w_local_get(b, 4); w_i32_const(b, 1); w_i32_eq(b);
+                w_if(b, WT_VOID);
+                    w_local_get(b, 14); w_local_get(b, 15); w_call(b, rt.fn_promise_fulfill); w_drop(b);
+                w_else(b);
+                    w_local_get(b, 5); w_i32_const(b, 2); w_i32_store(b, 24);
+                    w_local_get(b, 5); w_local_get(b, 15); w_i64_store(b, 32);
+                    w_schedule_reactions(b, rt, 5, 7, 8, 9);
+                w_end(b);
+            w_end(b);
             w_br(b, 0);
         w_end(b); w_end(b);
         w_local_get(b, 0); w_i32_const(b, 0); w_i32_store(b, 20);
         w_local_get(b, 0); w_i32_const(b, 0); w_i32_store(b, 24);
-        wm_set_func_body(wm, rt.fn_promise_drain, 10, 9, 0, b[..]);
+        wm_set_func_body(wm, rt.fn_promise_drain, 10, 7, 0, b[..]);
     }
     // rt_await(v: i64) -> i64: drains microtasks; if Promise, returns fulfilled value or throws rejection!
     {

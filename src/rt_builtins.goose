@@ -111,6 +111,12 @@ fn w_def_ctor(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, g_loc: i64, 
     w_i32_const(b, 0); w_i32_const(b, 0); w_i32_const(b, arity); w_i32_const(b, bi);
     w_call(b, rt.fn_new_fn);
     w_i32_wrap_i64(b); w_local_tee(b, c_loc);
+    // ctor.name = name
+    w_local_get(b, c_loc);
+    w_push_static_str_atom(b, wm, rt, m, ATOM_NAME);
+    w_push_static_str(b, wm, rt, m, name);
+    w_i32_const(b, PDF_CONFIG);
+    w_call(b, rt.fn_prop_def_raw);
     // ctor.prototype = proto_g
     w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE);
     w_global_get(b, proto_g); w_i64_extend_i32_u(b); w_i64_const(b, if bi == BI_ARR_CTOR { TAG_ARR } else { TAG_OBJ }); w_i64_or(b);
@@ -124,12 +130,6 @@ fn w_def_ctor(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, g_loc: i64, 
         w_i32_const(b, PDF_WRITABLE | PDF_CONFIG);
         w_call(b, rt.fn_prop_def_raw);
     }
-    // ctor.name = name
-    w_local_get(b, c_loc);
-    w_push_static_str_atom(b, wm, rt, m, ATOM_NAME);
-    w_push_static_str(b, wm, rt, m, name);
-    w_i32_const(b, PDF_CONFIG);
-    w_call(b, rt.fn_prop_def_raw);
     if g_loc >= 0 {
         // global[name] = ctor
         w_local_get(b, g_loc);
@@ -636,8 +636,10 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 2); w_i32_store(b, 4);
     }
     w_def_ctor(b, wm, rt, m, 0, 2, "Error", BI_ERR_CTOR, 1, rt.g_err_proto);
+    w_local_get(b, 2); w_local_set(b, 1);
     w_global_get(b, rt.g_err_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_aggregate_proto);
     w_def_ctor(b, wm, rt, m, 0, 2, "AggregateError", BI_AGGREGATE_ERROR, 2, rt.g_aggregate_proto);
+    w_local_get(b, 2); w_local_get(b, 1); w_i32_store(b, 4);
     w_global_get(b, rt.g_aggregate_proto); w_push_static_str_atom(b, wm, rt, m, ATOM_NAME);
     w_push_static_str(b, wm, rt, m, "AggregateError"); w_i32_const(b, PDF_CONFIG | PDF_WRITABLE); w_call(b, rt.fn_prop_def_raw);
     w_global_get(b, rt.g_aggregate_proto); w_push_static_str(b, wm, rt, m, "message");
@@ -1583,7 +1585,7 @@ fn emit_async_from_sync(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 w_local_get(b, 11); w_i32_const(b, 1); w_i64_const(b, JS_UNDEF); w_call(b, rt.fn_call_builtin); w_local_set(b, 16);
                 w_local_get(b, 11); w_global_set(b, rt.g_arg_sp);
             w_end(b);
-            w_local_get(b, 17); w_local_get(b, 18); w_local_get(b, 16); w_call(b, rt.fn_promise_then); w_return(b);
+            w_local_get(b, 17); w_local_get(b, 18); w_local_get(b, 16); w_i32_const(b, 0); w_call(b, rt.fn_promise_then); w_return(b);
         w_end(b); w_unreachable(b); w_end(b);
         w_local_get(b, 11); w_global_set(b, rt.g_arg_sp);
         w_call(b, rt.fn_promise_reject_val); w_return(b);
@@ -4043,23 +4045,13 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_end(b);
 
     // ---- Promise ----
-    w_is_op(b, BI_PROMISE_RESOLVE); w_is_op(b, BI_PROMISE_REJECT); w_i32_or(b);
-    w_local_get(b, 0); w_i32_const(b, BI_PROMISE_ALL); w_i32_sub(b); w_i32_const(b, 2); w_i32_le_u(b); w_i32_or(b);
+    w_local_get(b, 0); w_i32_const(b, BI_PROMISE_RESOLVE); w_i32_sub(b);
+    w_i32_const(b, BI_PROMISE_ALL_SETTLED - BI_PROMISE_RESOLVE); w_i32_le_u(b);
     w_local_get(b, 0); w_i32_const(b, BI_PROMISE_ANY); w_i32_sub(b);
-    w_i32_const(b, BI_ELEMENT_REJECTED - BI_PROMISE_ANY); w_i32_le_u(b); w_i32_or(b);
+    w_i32_const(b, BI_FINALLY_THROW - BI_PROMISE_ANY); w_i32_le_u(b); w_i32_or(b);
     w_if(b, WT_VOID);
         for k in 5 { w_local_get(b, k); }
         w_call(b, rt.fn_promise_static); w_return(b);
-    w_end(b);
-    w_bi_case(b, BI_PROMISE_THEN);
-        w_local_get(b, 1); w_bi_arg(b, 0); w_bi_arg(b, 1); w_call(b, rt.fn_promise_then); w_return(b);
-    w_end(b);
-    w_bi_case(b, BI_PROMISE_CATCH);
-        w_local_get(b, 1); w_i64_const(b, JS_UNDEF); w_bi_arg(b, 0); w_call(b, rt.fn_promise_then); w_return(b);
-    w_end(b);
-    w_bi_case(b, BI_PROMISE_FINALLY);
-        w_bi_arg(b, 0); w_local_set(b, 15);
-        w_local_get(b, 1); w_local_get(b, 15); w_local_get(b, 15); w_call(b, rt.fn_promise_then); w_return(b);
     w_end(b);
     w_is_op(b, BI_PROMISE_RESOLVE_CB); w_is_op(b, BI_PROMISE_REJECT_CB); w_i32_or(b);
     w_if(b, WT_VOID);

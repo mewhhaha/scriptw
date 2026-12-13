@@ -1493,6 +1493,24 @@ Promise.resolve(10)
         False,
     ),
     (
+        "promise_subclass_cleanup_and_delayed_combinators",
+        """
+class Task extends Promise {}
+const {promise, resolve} = Task.withResolvers();
+const values = Task.all([promise, Task.resolve(2)]);
+let cleaned = false;
+const result = values.finally(() => Promise.resolve().then(() => { cleaned = true; return 42; }));
+print(result instanceof Task, cleaned);
+result.then(a => print("ordered", a.join(","), cleaned));
+Promise.any([promise.then(() => { throw "first"; }), Promise.reject("second")])
+    .catch(e => print(e instanceof AggregateError, e.errors.join(",")));
+Promise.reject("reason").finally(() => 123).catch(e => print("reason", e));
+Promise.resolve("original").finally(() => Promise.reject("override")).catch(e => print("error", e));
+resolve(1);
+""",
+        False,
+    ),
+    (
         "strict_mode_and_tdz",
         """
 "use strict";

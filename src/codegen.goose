@@ -1499,7 +1499,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_promise_new = wm_reserve_func(wm, ty_void_i64);
     rt.fn_promise_resolve_val = wm_reserve_func(wm, rt.ty_i64_i64);
     rt.fn_promise_reject_val = wm_reserve_func(wm, rt.ty_i64_i64);
-    rt.fn_promise_then = wm_reserve_func(wm, ty_i64_i64_i64_i64);
+    rt.fn_promise_then = wm_reserve_func(wm, rt.ty_i64_i64_i64_i32_i64);
     rt.fn_promise_fulfill = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_promise_drain = wm_reserve_func(wm, rt.ty_void_void);
     rt.fn_await = wm_reserve_func(wm, rt.ty_i64_i64);
