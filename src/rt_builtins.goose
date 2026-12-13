@@ -4671,11 +4671,19 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_bi_arg(b, 0); w_local_set(b, 15);
         w_is_objlike_local(b, 15); w_i32_eqz(b);
         w_if(b, WT_VOID); w_local_get(b, 15); buffer_index(b, wm, rt, m); w_local_set(b, 8); w_end(b);
-        w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get); w_local_set(b, 20);
+        // Change-by-copy and default species call this helper with a
+        // null newTarget to request the current realm's intrinsic.
+        w_local_get(b, 4); w_i64_const(b, JS_NULL); w_i64_eq(b);
+        w_if(b, WT_I64); w_i64_const(b, JS_UNDEF);
+        w_else(b);
+            w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get);
+        w_end(b); w_local_set(b, 20);
         w_is_objlike_local(b, 20); w_i32_eqz(b);
         w_if(b, WT_VOID);
             // The typed array prototypes occupy consecutive realm slots.
-            w_local_get(b, 4); w_i32_wrap_i64(b); w_call(b, rt.fn_function_realm);
+            w_local_get(b, 4); w_i64_const(b, JS_NULL); w_i64_eq(b);
+            w_if(b, WT_I32); w_global_get(b, rt.g_realm);
+            w_else(b); w_local_get(b, 4); w_i32_wrap_i64(b); w_call(b, rt.fn_function_realm); w_end(b);
             w_local_get(b, 12); w_i32_const(b, 2); w_i32_shl(b); w_i32_add(b);
             w_i32_load(b, (rt.g_tarr_first - 1 - rt.g_global_obj) * 4); w_i64_extend_i32_u(b); w_local_set(b, 20);
         w_end(b);
