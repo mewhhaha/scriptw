@@ -2944,6 +2944,15 @@ fn low_compile_func(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: I
         low_pat_assign(lc, m, a, r, ir, ctx, pid, true);
     }
 
+    if fr.param_environment {
+        for bid in r.bindings.len {
+            let binding = r.bindings[bid];
+            if binding.func_id != fid || binding.initial_from < 0 { continue; }
+            low_emit_binding_get(ir, r, binding.initial_from, -1);
+            low_emit_binding_set(ir, m, r, bid, -1, true, ctx.is_strict);
+        }
+    }
+
     // Only the last occurrence of a repeated parameter name is mapped.
     if fr.mapped_args {
         for i in f.params_len {

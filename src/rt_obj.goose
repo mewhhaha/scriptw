@@ -1190,23 +1190,6 @@ fn emit_rt_prop_get(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                         w_array_lookup(b, wm, rt, m, 1);
                     w_end(b);
 
-                    // Function `.length` fallback when not overridden as own prop.
-                    w_has_tag_local(b, 0, TAG_FN);
-                    w_if(b, WT_VOID);
-                        w_has_tag_local(b, 1, TAG_STR);
-                        w_if(b, WT_VOID);
-                            w_local_get(b, 1); w_i32_wrap_i64(b);
-                            w_i32_const(b, rt_static_str_atom(wm, rt, m, ATOM_LENGTH));
-                            w_call(b, rt.fn_str_eq);
-                            w_if(b, WT_VOID);
-                                w_local_get(b, 3); w_local_get(b, 1); w_call(b, rt.fn_prop_find_own); w_i32_eqz(b);
-                                w_if(b, WT_VOID);
-                                    w_local_get(b, 3); w_i32_load(b, 32);
-                                    w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64); w_return(b);
-                                w_end(b);
-                            w_end(b);
-                        w_end(b);
-                    w_end(b);
                 w_else(b);
                     w_has_tag_local(b, 0, TAG_BIG);
                     w_if(b, WT_VOID); w_global_get(b, rt.g_big_proto); w_local_set(b, 3);
@@ -2087,7 +2070,10 @@ fn emit_rt_instanceof(wm: WasmModule&, rt: RtPlan&, m: Model&) {
 fn emit_rt_new_fn(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
     // params: 0=table_idx, 1=env_ptr, 2=arity, 3=builtin_id; local i32: 4=ptr; local i64: 5=fn_val, 6=proto_obj
-    w_i32_const(b, 56); w_call(b, rt.fn_alloc); w_local_set(b, 4);
+    // Builtins keep an immutable display name at +56. Ordinary JS
+    // functions use the source table and retain the compact layout.
+    w_i32_const(b, 64); w_i32_const(b, 56); w_local_get(b, 3); w_i32_const(b, 0); w_i32_gt_s(b); w_select(b);
+    w_call(b, rt.fn_alloc); w_local_set(b, 4);
     w_local_get(b, 4); w_i32_const(b, OK_FN); w_i32_store(b, 0);
     w_local_get(b, 4); w_global_get(b, rt.g_fn_proto); w_i32_store(b, 4);
     w_local_get(b, 4); w_local_get(b, 0); w_i32_store(b, 24);

@@ -50,6 +50,7 @@ fn w_named_intrinsic(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, name:
     w_i32_const(b, 0); w_i32_const(b, 0); w_i32_const(b, arity); w_i32_const(b, bi);
     w_call(b, rt.fn_new_fn); w_i32_wrap_i64(b); w_local_tee(b, 3);
     w_i32_const(b, OF_NO_CTOR); w_i32_store(b, 20);
+    w_local_get(b, 3); w_push_static_str(b, wm, rt, m, name); w_i64_store(b, 56);
     w_local_get(b, 3); w_push_static_str_atom(b, wm, rt, m, ATOM_NAME);
     w_push_static_str(b, wm, rt, m, name); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
     w_local_get(b, 3); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
@@ -123,6 +124,7 @@ fn w_def_ctor(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, g_loc: i64, 
     w_i32_const(b, 0); w_i32_const(b, 0); w_i32_const(b, arity); w_i32_const(b, bi);
     w_call(b, rt.fn_new_fn);
     w_i32_wrap_i64(b); w_local_tee(b, c_loc);
+    w_local_get(b, c_loc); w_push_static_str(b, wm, rt, m, name); w_i64_store(b, 56);
     // ctor.name = name
     w_local_get(b, c_loc);
     w_push_static_str_atom(b, wm, rt, m, ATOM_NAME);
@@ -4169,6 +4171,17 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_bi_case(b, BI_FN_TO_STRING);
         w_has_tag_local(b, 1, TAG_FN); w_i32_eqz(b);
         w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected callable receiver"); w_end(b);
+        w_local_get(b, 1); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 0); w_i32_const(b, OK_FN); w_i32_eq(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 9); w_i32_load(b, 36); w_i32_const(b, 0); w_i32_gt_s(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 9); w_i64_load(b, 56); w_local_set(b, 17);
+                w_has_tag_local(b, 17, TAG_STR); w_if(b, WT_VOID);
+                    w_push_static_str(b, wm, rt, m, "function "); w_local_get(b, 17); w_call(b, rt.fn_str_concat);
+                    w_push_static_str(b, wm, rt, m, "() { [native code] }"); w_call(b, rt.fn_str_concat); w_return(b);
+                w_end(b);
+            w_end(b);
+        w_end(b);
         if rt.function_sources != 0 {
             // Proxies, bound functions and intrinsics have no source text.
             w_local_get(b, 1); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 0); w_i32_const(b, OK_FN); w_i32_eq(b);

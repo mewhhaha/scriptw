@@ -1854,6 +1854,22 @@ try { single.next(); } catch(e) { print(e.name, single.next().done); }
         """
 let value = 5;
 function f(x = value, value = 6) { return x; }
+function separate(x = 1, capture = () => [x, arguments]) {
+    var x = 2, arguments;
+    print(x, capture()[0], capture()[1] === arguments);
+    arguments = null;
+    print(capture()[1] === arguments);
+}
+separate();
+const intrinsic = Array.prototype.map;
+Object.defineProperty(intrinsic, "name", {get() { throw 1; }});
+delete intrinsic.length;
+print(intrinsic.length, intrinsic.hasOwnProperty("length"), intrinsic.toString());
+class Fields {
+    ["first"] = () => {}
+    ["second"] = async () => {}
+}
+print(new Fields().first.name, new Fields().second.name);
 try { print(f()); } catch(e) { print(e.name); }
 const factorial = function recur(n) { return n < 2 ? 1 : n * recur(n-1); };
 print(factorial(5));

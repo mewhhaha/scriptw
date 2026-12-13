@@ -21,6 +21,7 @@ const BK_WITH: i64 = 11;
 const BK_SELF: i64 = 10;
 
 struct Binding {
+    initial_from: i64 = -1,
     private_base: i64 = -1, // first binding of a contiguous group of private names
     module_slot: i64 = -1,
     import_unit: i64 = -1,
@@ -42,6 +43,7 @@ struct UpvalueSpec {
 }
 
 struct FuncResolve {
+    param_environment: bool = false,
     initializer: i64 = -1,
     initializer_uv: i64 = -1,
     home: i64 = -1,
@@ -207,10 +209,24 @@ recursive fn res_bind_pat(r: Res&, a: const Ast&, pid: i64, kind: i64, func_id: 
                 return;
             }
         }
+        var initial_from: i64 = -1;
+        if is_var_hoist && func_id > 0 {
+            let separate = r.funcs[func_id].param_environment;
+            if separate { initial_from = res_lookup_in_scope(r, p.a, depth - 1, func_id); }
+            if initial_from < 0 && p.a == ATOM_ARGUMENTS && (a.funcs[func_id-1].flags & FN_ARROW) == 0 {
+                initial_from = res_identifier(r, a, p.a, func_id);
+                if !separate {
+                    res_push_scope_binding(r, p.a, initial_from, depth, func_id);
+                    r.pat_binding[pid] = initial_from;
+                    return;
+                }
+            }
+        }
         let is_global = func_id == 0 && kind == BK_VAR && !a.is_module;
         let is_const = kind == BK_CONST;
         let is_tdz = kind == BK_LET || kind == BK_CONST || kind == BK_CLASS;
         let bid = res_add_binding(r, p.a, kind, func_id, is_const, is_tdz, is_global);
+        r.bindings[bid].initial_from = initial_from;
         res_push_scope_binding(r, p.a, bid, depth, func_id);
         r.pat_binding[pid] = bid;
     } else if p.kind == PAT_ASSIGN {
@@ -346,6 +362,22 @@ recursive fn res_pat_defaults_and_assign(r: Res&, a: const Ast&, pid: i64, func_
     }
 }
 
+recursive fn res_param_expressions(a: const Ast&, pid: i64) -> bool {
+    if pid < 0 { return false; }
+    let p = a.pats[pid];
+    if p.kind == PAT_ASSIGN { return true; }
+    if p.kind == PAT_REST { return res_param_expressions(a, p.a); }
+    if p.kind == PAT_ARRAY {
+        for i in p.b { if res_param_expressions(a, a.ids[p.a + i]) { return true; } }
+    } else if p.kind == PAT_OBJECT {
+        for i in p.b {
+            let item = a.pat_props[p.a + i];
+            if (item.flags & PF_COMPUTED) != 0 || res_param_expressions(a, item.pat) { return true; }
+        }
+    }
+    return false;
+}
+
 recursive fn res_func(r: Res&, a: const Ast&, ast_fid: i64, parent_func: i64) {
     let fid = ast_fid + 1;
     let f = a.funcs[ast_fid];
@@ -387,14 +419,22 @@ recursive fn res_func(r: Res&, a: const Ast&, ast_fid: i64, parent_func: i64) {
         res_pat_defaults_and_assign(r, a, a.ids[f.params_start + i], fid, false);
     }
 
+    // A closure in a parameter expression must retain the parameter
+    // environment even if the body redeclares a name with var.
+    if !simple {
+        for i in f.params_len {
+            if res_param_expressions(a, a.ids[f.params_start + i]) { r.funcs[fid].param_environment = true; break; }
+        }
+    }
+    let body_depth = if r.funcs[fid].param_environment { depth + 1 } else { depth };
     if f.body_stmt >= 0 {
         let blk = a.stmts[f.body_stmt];
         if blk.kind == STMT_BLOCK {
-            for i in blk.b { res_hoist_stmt(r, a, a.ids[blk.a + i], fid, depth); }
-            res_stmt_list(r, a, blk.a, blk.b, fid, depth);
+            for i in blk.b { res_hoist_stmt(r, a, a.ids[blk.a + i], fid, body_depth); }
+            res_stmt_list(r, a, blk.a, blk.b, fid, body_depth);
         } else {
-            res_hoist_stmt(r, a, f.body_stmt, fid, depth);
-            res_stmt(r, a, f.body_stmt, fid, depth);
+            res_hoist_stmt(r, a, f.body_stmt, fid, body_depth);
+            res_stmt(r, a, f.body_stmt, fid, body_depth);
         }
     } else if f.body_expr >= 0 {
         res_expr(r, a, f.body_expr, fid);

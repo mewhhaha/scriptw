@@ -1218,6 +1218,12 @@ recursive fn parse_lhs_expr(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i
         }
     } else {
         expr = parse_primary(l, m, a, st);
+        // An unparenthesized arrow is an AssignmentExpression. In
+        // particular a following [key] may start the next class field.
+        if expr >= 0 {
+            let item = a.exprs[expr];
+            if item.kind == EXPR_FUNC && (item.flags & EF_PAREN) == 0 && (a.funcs[item.a].flags & FN_ARROW) != 0 { return expr; }
+        }
     }
 
     var in_chain = false;
