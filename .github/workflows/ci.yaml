@@ -62,3 +62,9 @@ jobs:
           python3 scripts/run_test262.py \
             --paths built-ins/TypedArrayConstructors/internals/Set/key-is-canonical-invalid-index-reflect-set.js,built-ins/TypedArrayConstructors/internals/Set/key-is-out-of-bounds-receiver-is-not-object.js,built-ins/TypedArray/prototype/slice/speciesctor-return-same-buffer-with-offset.js \
             --both-modes --jobs 3
+
+      - name: Check lazy iteration, padding and iterator cleanup in both modes
+        run: |
+          python3 scripts/run_test262.py \
+            --paths built-ins/Iterator/prototype/flatMap/return-is-forwarded-to-mapper-result.js,built-ins/Iterator/prototype/windows/windows-allow-partial.js,built-ins/Iterator/zip/padding-iteration.js,built-ins/Iterator/zipKeyed/suspended-start-iterator-close-calls-next.js \
+            --both-modes --jobs 3

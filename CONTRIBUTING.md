@@ -109,6 +109,10 @@ These results cover later commits. The eight validation failures all came from `
 | `a960591a3` | Object and Array string tags, unbound array methods | 53 | 106 | 104 | 0 | 2 |
 | `a960591a3` | Array.prototype | 2,812 | 5,585 | 5,443 | 0 | 142 |
 | `a960591a3` | Iterator | 654 | 1,308 | 36 | 1,266 | 6 |
+| `4da76260a` | Iterator.from, constructor and prototype | 37 | 74 | 74 | 0 | 0 |
+| `4da76260a` | Iterator.from and eager consumers | 254 | 508 | 508 | 0 | 0 |
+| `db1a16928` | Lazy Iterator helpers and concat | 294 | 588 | 588 | 0 | 0 |
+| `6fabed4fd` | Iterator | 654 | 1,308 | 1,302 | 0 | 6 |
 
 Commands in table order, run from the corresponding checkout with a writable temporary directory and a release compiler. Each report path is relative to that checkout.
 
@@ -143,6 +147,10 @@ python3 scripts/run_test262.py --paths built-ins/Object/prototype/toString,built
 python3 scripts/run_test262.py --paths built-ins/Object/prototype/toString,built-ins/Array/prototype/toString,built-ins/Array/prototype/methods-called-as-functions.js --both-modes --jobs 4 --json ../tag34b.json
 python3 scripts/run_test262.py --paths built-ins/Array/prototype --both-modes --jobs 5 --json ../arr34.json
 python3 scripts/run_test262.py --paths built-ins/Iterator --both-modes --jobs 5 --json ../it34.json
+python3 scripts/run_test262.py --paths built-ins/Iterator/from,built-ins/Iterator/prototype/constructor,built-ins/Iterator/prototype/Symbol.toStringTag,built-ins/Iterator/prototype/Symbol.dispose,built-ins/Iterator/prototype/Symbol.iterator,built-ins/Iterator/subclassable.js,built-ins/Iterator/constructor.js,built-ins/Iterator/newtarget-or-active-function-object.js --both-modes --jobs 4 --json ../base35b.json
+python3 scripts/run_test262.py --paths built-ins/Iterator/prototype/includes,built-ins/Iterator/prototype/some,built-ins/Iterator/prototype/every,built-ins/Iterator/prototype/find,built-ins/Iterator/prototype/reduce,built-ins/Iterator/prototype/forEach,built-ins/Iterator/prototype/toArray,built-ins/Iterator/prototype/join,built-ins/Iterator/from --both-modes --jobs 4 --json ../eager35b.json
+python3 scripts/run_test262.py --paths built-ins/Iterator/prototype/map,built-ins/Iterator/prototype/flatMap,built-ins/Iterator/prototype/filter,built-ins/Iterator/prototype/take,built-ins/Iterator/prototype/drop,built-ins/Iterator/prototype/windows,built-ins/Iterator/prototype/chunks,built-ins/Iterator/concat --both-modes --jobs 4 --json ../lazy36c.json
+python3 scripts/run_test262.py --paths built-ins/Iterator --both-modes --jobs 5 --json ../it37.json
 ```
 
 ### Full baseline at `5948b5da9`
@@ -231,6 +239,7 @@ python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 3 --json rep
 | `src/rt_buffer.goose` | ArrayBuffer, single-instance SharedArrayBuffer and DataView operations |
 | `src/generator.goose` | Suspension points, resume blocks and operand stack preservation |
 | `src/rt_collection.goose` | Collection storage, iterators, grouping and Set operations |
+| `src/rt_iterator.goose` | Iterator records, consumption, lazy helpers and closing multiple sources |
 | `src/rt_array.goose` | Generic array operations, species construction, copying, mutation and flattening |
 | `src/rt_sort.goose` | Stable sorting for arrays and typed arrays |
 | `src/rt_typed.goose` | Typed array view creation, element algorithms and species checks |

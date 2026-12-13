@@ -34,9 +34,9 @@ A separate lookup benchmark wrote 10,000 numeric keys on an ordinary object, rea
 
 ## Correctness
 
-On 2026-12-13, `python3 tests/run_tests.py` passed **101 of 101 checks** at `a960591a3`, including 68 programs compared against Node.js v24.19.0 on native `wtime-aot` and portable `node:wasi`.
+On 2026-12-13, `python3 tests/run_tests.py` passed **103 of 103 checks** at `6fabed4fd`, including 70 programs compared against Node.js v24.19.0 on native `wtime-aot` and portable `node:wasi`.
 
-The latest full pinned Test262 run at `f854dd815` passed **51,171 of 102,994 executions** (49.7%), with 48,182 failures and 3,641 explicitly unsupported executions. That run predates async iteration, collection and typed array changes. Later targeted runs passed 2,431 of 2,431 executions for `for await…of`. The `TypedArray` subset passed 2,692 of 2,890 with zero failures and 198 unsupported. All eight Wasm validation failures passed on replay. See [the dated results and commands](CONTRIBUTING.md#measured-conformance) for exact revisions and scopes. Test262 used revision `6a4268a93` and native x64 `wtime-aot --baseline`.
+The latest full pinned Test262 run at `f854dd815` passed **51,171 of 102,994 executions** (49.7%), with 48,182 failures and 3,641 explicitly unsupported executions. That run predates async iteration, collection and typed array changes. Later targeted runs passed 2,431 of 2,431 executions for `for await…of`. The `Array.prototype`, `TypedArray` and `Iterator` subsets had zero failures, with 142, 198 and 6 unsupported executions respectively. All eight Wasm validation failures passed on replay. See [the dated results and commands](CONTRIBUTING.md#measured-conformance) for exact revisions and scopes. Test262 used revision `6a4268a93` and native x64 `wtime-aot --baseline`.
 
 ## Limits
 
