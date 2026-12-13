@@ -190,6 +190,9 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_i32_const(b, (rt.g_tarr_proto - rt.g_global_obj + 1) * 4);
         w_call(b, rt.fn_alloc); w_global_set(b, rt.g_realm);
     }
+    if rt.g_script_scope >= 0 {
+        w_i32_const(b, 0); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_script_scope);
+    }
     // 1. Allocate core prototypes & global object.
     w_i32_const(b, 0); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_tee(b, 1); w_global_set(b, rt.g_obj_proto);
     w_named_intrinsic(b, wm, rt, m, "", BI_FN_PROTO, 0); w_i32_wrap_i64(b); w_global_set(b, rt.g_fn_proto);

@@ -195,6 +195,7 @@ fn source_constructor(kind: i64) -> bool {
     return kind >= SOURCE_FUNCTION && kind <= SOURCE_ASYNC_GENERATOR;
 }
 
+const FN_SCRIPT_SOURCE: i64 = 16384; // separate Script Record in a host realm
 const FN_EVAL_SCOPE: i64 = 8192; // can gain bindings through a direct eval
 const FN_EVAL: i64 = 2048;
 const FN_GLOBAL_SOURCE: i64 = 4096;

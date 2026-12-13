@@ -110,6 +110,7 @@ const IR_MODULE_LOAD: i64 = 158; // evaluate static dependency
 // static/private flags, extra initializer list and field transform list.
 const IR_DECORATE: i64 = 164;
 const IR_INITIALIZERS: i64 = 165; // [value, receiver, list] -> value (a=1 for transforms)
+const IR_SCRIPT_LEXICAL: i64 = 179; // a = atom, b = const, c = check only
 const IR_SOURCE_ENTER: i64 = 176; // a = kind, b = callee local, c = receiver local, pushes saved realm
 const IR_SOURCE_RESTORE: i64 = 177; // consumes saved realm
 const IR_SHADOW_VALUE: i64 = 178; // transfer a result into the restored caller realm
@@ -200,6 +201,7 @@ const NEED_EXN: i64 = 256;
 const NEED_REALM: i64 = 512;
 const NEED_BIGINT: i64 = 1024;
 const NEED_REGEX: i64 = 2048;
+const NEED_SCRIPT_SCOPE: i64 = 65536;
 const NEED_AGENTS: i64 = 32768;
 const NEED_PRIVATE_DEF: i64 = 16384;
 const NEED_DECORATORS: i64 = 8192;
@@ -301,6 +303,7 @@ fn ir_op_name(code: i64) -> const u8[:] {
     if code == IR_ENV_THIS { return "env.this"; }
     if code == IR_SOURCE_MATCH { return "source.match"; }
     if code == IR_REALM_GLOBAL { return "realm.global"; }
+    if code == IR_SCRIPT_LEXICAL { return "script.lexical"; }
     if code == IR_SOURCE_ENTER { return "source.enter"; }
     if code == IR_SOURCE_RESTORE { return "source.restore"; }
     if code == IR_SHADOW_VALUE { return "shadow.value"; }

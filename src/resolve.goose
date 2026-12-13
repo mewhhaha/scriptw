@@ -22,6 +22,7 @@ const BK_WITH: i64 = 11;
 const BK_SELF: i64 = 10;
 
 struct Binding {
+    script_lexical: bool = false,
     eval_decl: bool = false,
     eval_function: bool = false,
     eval_target: i64 = -1, // existing binding, dynamic scope object, or -1 for global
@@ -48,6 +49,7 @@ struct UpvalueSpec {
 }
 
 struct FuncResolve {
+    script_source: bool = false,
     eval_first: i64 = 0,
     eval_count: i64 = 0,
     eval_conflict: bool = false,
@@ -411,6 +413,7 @@ fn res_eval_declarations(r: Res&, a: const Ast&, fid: i64, mark: i64) {
         if (a.funcs[owner - 1].flags & FN_GLOBAL_SOURCE) != 0 { owner = 0; break; }
         owner = r.funcs[owner].parent_func;
     }
+    if r.funcs[fid].script_source { owner = 0; }
     let frame = r.funcs[owner];
     r.funcs[fid].eval_first = r.eval_bindings.len;
     for j in r.env_stack.len - mark {
@@ -454,6 +457,7 @@ recursive fn res_func(r: Res&, a: const Ast&, ast_fid: i64, parent_func: i64) {
     let fid = ast_fid + 1;
     let f = a.funcs[ast_fid];
     r.funcs[fid].parent_func = parent_func;
+    r.funcs[fid].script_source = (f.flags & FN_SCRIPT_SOURCE) != 0;
     r.funcs[fid].is_strict = ((f.flags & FN_GLOBAL_SOURCE) == 0 && r.funcs[parent_func].is_strict) || ((f.flags & FN_STRICT) != 0);
 
     let mark = r.env_stack.len;
@@ -513,7 +517,7 @@ recursive fn res_func(r: Res&, a: const Ast&, ast_fid: i64, parent_func: i64) {
         if blk.kind == STMT_BLOCK {
             let before = r.env_stack.len;
             for i in blk.b { res_hoist_stmt(r, a, a.ids[blk.a + i], fid, body_depth); }
-            if (f.flags & FN_EVAL) != 0 && !r.funcs[fid].is_strict {
+            if (f.flags & FN_EVAL) != 0 && (!r.funcs[fid].is_strict || r.funcs[fid].script_source) {
                 // A top-level function must be definable before any var
                 // is created. Annex B block copies start as plain vars.
                 for i in blk.b {
@@ -811,6 +815,21 @@ fn res_declare_list(r: Res&, a: const Ast&, start: i64, count: i64, func_id: i64
 recursive fn res_stmt_list(r: Res&, a: const Ast&, start: i64, count: i64, func_id: i64, depth: i64) {
     let first = r.bindings.len;
     res_declare_list(r, a, start, count, func_id, depth);
+    if r.funcs[func_id].script_source && r.funcs[func_id].body_depth == depth {
+        // Script lexical declarations persist across host script entries,
+        // separately from properties of the global object.
+        for j in r.bindings.len - first {
+            let bid = first + j;
+            let name = r.bindings[bid].atom;
+            r.bindings[bid].script_lexical = true;
+            r.bindings[bid].is_global = true;
+            for outer in r.env_stack {
+                if outer.func_id == 0 && outer.atom == name && outer.binding_id >= 0 && !r.bindings[outer.binding_id].is_global {
+                    r.funcs[func_id].eval_conflict = true;
+                }
+            }
+        }
+    }
     // GlobalDeclarationInstantiation checks top-level lexical names
     // against the immutable own properties of the initial script realm.
     if func_id == 0 && depth == 0 && !a.is_module && start == a.root_start {

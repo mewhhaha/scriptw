@@ -122,7 +122,7 @@ fn low_emit_binding_set(ir: IrModule&, m: Model&, r: const Res&, bid: i64, upval
         return;
     }
     if b.is_global {
-        ir_emit(ir, IR_GLOBAL_SET, b.atom, if is_strict { 1 } else { 0 }, 0);
+        ir_emit(ir, IR_GLOBAL_SET, b.atom, if b.script_lexical && is_init { 2 } else if is_strict { 1 } else { 0 }, 0);
         return;
     }
     if upval >= 0 {
@@ -3005,6 +3005,11 @@ fn low_init_func_bindings(ir: IrModule&, r: const Res&, func_id: i64) {
     // Preflight the complete set of global declarations before mutating
     // the object. A rejected function cannot leave earlier vars behind.
     let scope = r.funcs[func_id];
+    if scope.script_source {
+        for b in r.bindings {
+            if b.func_id == func_id && b.script_lexical { ir_emit(ir, IR_SCRIPT_LEXICAL, b.atom, 0, 1); }
+        }
+    }
     for i in scope.eval_count {
         let b = r.bindings[r.eval_bindings[scope.eval_first + i]];
         if b.eval_target >= 0 && !r.bindings[b.eval_target].is_global { continue; }
@@ -3014,10 +3019,14 @@ fn low_init_func_bindings(ir: IrModule&, r: const Res&, func_id: i64) {
     for bid in r.bindings.len {
         let b = r.bindings[bid];
         if b.func_id != func_id { continue; }
+        if b.script_lexical {
+            ir_emit(ir, IR_SCRIPT_LEXICAL, b.atom, if b.is_const { 1 } else { 0 }, 0);
+            continue;
+        }
         if b.eval_decl {
             if b.eval_target < 0 || r.bindings[b.eval_target].is_global {
                 ir_emit(ir, IR_REALM_GLOBAL, 0, 0, 0);
-                ir_emit(ir, IR_EVAL_DECLARE, b.atom, if b.eval_function { 1 } else { 0 }, 0);
+                ir_emit(ir, IR_EVAL_DECLARE, b.atom, if b.eval_function { 1 } else { 0 }, if scope.script_source { 1 } else { 0 });
             } else if r.bindings[b.eval_target].kind == BK_EVAL_ENV {
                 ir_emit(ir, IR_UPVAL_GET, b.eval_upval, 0, 0);
                 ir_emit(ir, IR_EVAL_DECLARE, b.atom, 0, 0);

@@ -144,6 +144,7 @@ fn opt_record_op_needs(m: const Model&, ir: IrModule&, op: IrOp) {
        (c == IR_GLOBAL_SET && op.a == ATOM_PROTO) {
         ir.needs |= NEED_ACTIVE_CALLS;
     }
+    if c == IR_SCRIPT_LEXICAL { ir.needs |= NEED_SCRIPT_SCOPE; }
     if c == IR_AGENT_START || c == IR_AGENT_YIELD { ir.needs |= NEED_AGENTS; }
     if c == IR_DEF_PROP && op.a >= PRIVATE_KEY { ir.needs |= NEED_PRIVATE_DEF; }
     if c == IR_DECORATE { ir.needs |= NEED_DECORATORS; }
@@ -156,7 +157,7 @@ fn opt_record_op_needs(m: const Model&, ir: IrModule&, op: IrOp) {
         let _ = ir_intern_str_atom(ir, m, op.a);
         let _ = ir_intern_str_atom(ir, m, op.b);
         ir.needs |= NEED_REGEX | NEED_OBJ | NEED_STR | NEED_HEAP | NEED_REALM;
-    } else if c == IR_EVAL_DECLARE || c == IR_GLOBAL_HAS || c == IR_GLOBAL_GET || c == IR_GLOBAL_SET || c == IR_GLOBAL_DECL || c == IR_GLOBAL_TYPEOF || c == IR_GLOBAL_DEL {
+    } else if c == IR_SCRIPT_LEXICAL || c == IR_EVAL_DECLARE || c == IR_GLOBAL_HAS || c == IR_GLOBAL_GET || c == IR_GLOBAL_SET || c == IR_GLOBAL_DECL || c == IR_GLOBAL_TYPEOF || c == IR_GLOBAL_DEL {
         let _ = ir_intern_str_atom(ir, m, op.a);
         ir.needs |= NEED_REALM | NEED_OBJ | NEED_STR | NEED_HEAP | NEED_EXN;
     } else if c == IR_PROP_GET || c == IR_PROP_SET || c == IR_PROP_DEL || c == IR_DEF_PROP {

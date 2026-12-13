@@ -532,9 +532,14 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_call(b, rt.fn_global_get);
             }
         } else if c == IR_GLOBAL_HAS {
+            if rt.g_script_scope >= 0 {
+                w_global_get(b, rt.g_script_scope); w_push_static_str_atom(b, wm, rt, m, op.a); w_call(b, rt.fn_prop_find_own);
+                w_if(b, WT_I64); w_i64_const(b, JS_TRUE); w_else(b);
+            }
             w_push_static_str_atom(b, wm, rt, m, op.a);
             w_global_get(b, rt.g_global_obj); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
             w_call(b, rt.fn_in);
+            if rt.g_script_scope >= 0 { w_end(b); }
         } else if c == IR_GLOBAL_SET {
             w_local_set(b, T0);
             w_push_static_str_atom(b, wm, rt, m, op.a);
@@ -550,12 +555,17 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_push_static_str_atom(b, wm, rt, m, op.a);
             w_call(b, rt.fn_global_typeof);
         } else if c == IR_GLOBAL_DEL {
+            if rt.g_script_scope >= 0 {
+                w_global_get(b, rt.g_script_scope); w_push_static_str_atom(b, wm, rt, m, op.a); w_call(b, rt.fn_prop_find_own);
+                w_if(b, WT_I64); w_i64_const(b, JS_FALSE); w_else(b);
+            }
             w_global_get(b, rt.g_global_obj);
             w_i64_extend_i32_u(b);
             w_i64_const(b, TAG_OBJ);
             w_i64_or(b);
             w_push_static_str_atom(b, wm, rt, m, op.a);
             w_call(b, rt.fn_prop_del);
+            if rt.g_script_scope >= 0 { w_end(b); }
         } else if c == IR_THIS {
             w_local_get(b, 1);
         } else if c == IR_NEW_TARGET {
@@ -1113,10 +1123,31 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_if(b, WT_VOID); w_i64_const(b, JS_UNDEF); w_local_set(b, T0); w_end(b);
             w_end(b);
             w_local_get(b, T0);
+        } else if c == IR_SCRIPT_LEXICAL {
+            if op.c != 0 {
+                w_global_get(b, rt.g_script_scope); w_push_static_str_atom(b, wm, rt, m, op.a); w_call(b, rt.fn_prop_find_own);
+                w_global_get(b, rt.g_global_obj); w_push_static_str_atom(b, wm, rt, m, op.a); w_call(b, rt.fn_prop_find_own);
+                w_local_tee(b, S0); w_if(b, WT_I32);
+                    w_local_get(b, S0); w_i32_load(b, 32); w_i32_const(b, PDF_CONFIG); w_i32_and(b); w_i32_eqz(b);
+                w_else(b); w_i32_const(b, 0); w_end(b);
+                w_i32_or(b);
+                w_if(b, WT_VOID);
+                    w_i32_const(b, 4); w_push_static_str(b, wm, rt, m, "Restricted global declaration"); w_call(b, rt.fn_throw_err);
+                w_end(b);
+            } else {
+                w_global_get(b, rt.g_script_scope); w_push_static_str_atom(b, wm, rt, m, op.a); w_i64_const(b, JS_TDZ);
+                w_i32_const(b, if op.b == 1 { 0 } else { PDF_WRITABLE }); w_call(b, rt.fn_prop_def_raw);
+            }
         } else if c == IR_EVAL_DECLARE {
             w_i32_wrap_i64(b); w_local_set(b, S0);
             w_local_get(b, S0); w_push_static_str_atom(b, wm, rt, m, op.a); w_call(b, rt.fn_prop_find_own); w_local_set(b, S1);
             if (op.b & 2) != 0 {
+                if rt.g_script_scope >= 0 {
+                    w_global_get(b, rt.g_script_scope); w_push_static_str_atom(b, wm, rt, m, op.a); w_call(b, rt.fn_prop_find_own);
+                    w_if(b, WT_VOID);
+                        w_i32_const(b, 4); w_push_static_str(b, wm, rt, m, "Duplicate global declaration"); w_call(b, rt.fn_throw_err);
+                    w_end(b);
+                }
                 w_local_get(b, S1); w_i32_eqz(b);
                 w_if(b, WT_VOID);
                     w_local_get(b, S0); w_i32_load(b, 20); w_i32_const(b, OF_NO_EXT); w_i32_and(b);
@@ -1141,7 +1172,8 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 }
                 w_if(b, WT_VOID);
                     w_local_get(b, S0); w_push_static_str_atom(b, wm, rt, m, op.a);
-                    w_i64_const(b, JS_UNDEF); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
+                    w_i64_const(b, JS_UNDEF); w_i32_const(b, if op.c == 0 { PDF_DEFAULT } else { PDF_WRITABLE | PDF_ENUM });
+                    w_call(b, rt.fn_prop_def_raw);
                 w_end(b);
             }
         } else if c == IR_SOURCE_MATCH {
@@ -1783,6 +1815,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.g_global_obj = wm_add_global_i32(wm, true, 0);
     rt.g_obj_proto = wm_add_global_i32(wm, true, 0);
     rt.g_arr_proto = wm_add_global_i32(wm, true, 0);
+    if (ir.needs & NEED_SCRIPT_SCOPE) != 0 { rt.g_script_scope = wm_add_global_i32(wm, true, 0); }
     rt.g_intrinsic_script = wm_add_global_i32(wm, true, 0);
     rt.g_intrinsic_evaluate = wm_add_global_i32(wm, true, 0);
     rt.g_intrinsic_call = wm_add_global_i32(wm, true, 0);
@@ -2145,7 +2178,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     // Reserve O(1) inline global property slot cache globals for all atoms read via IR_GLOBAL_GET!
     rt.atom_glob_cache.resize(m.atoms.len, -1);
     for op in ir.ops {
-        if op.code == IR_GLOBAL_GET && op.a >= 0 && op.a < rt.atom_glob_cache.len && rt.atom_glob_cache[op.a] < 0 {
+        if rt.g_script_scope < 0 && op.code == IR_GLOBAL_GET && op.a >= 0 && op.a < rt.atom_glob_cache.len && rt.atom_glob_cache[op.a] < 0 {
             rt.atom_glob_cache[op.a] = wm_add_global_i32(wm, true, -1);
         }
     }

@@ -1526,6 +1526,7 @@ fn ee_prepare_source(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite, a
             let block_id = ast_add_stmt(a, StmtNode { kind: STMT_BLOCK, a: a.root_start, b: a.root_len, pos: offset });
             var flags = FN_EVAL | FN_ARROW;
             if site.kind != SOURCE_DIRECT { flags = FN_EVAL | FN_GLOBAL_SOURCE; }
+            if site.kind == SOURCE_SCRIPT { flags |= FN_SCRIPT_SOURCE; }
             if ctx.strict { flags |= FN_STRICT; }
             fid = ast_add_func(a, FuncNode { body_stmt: block_id, flags: flags, pos: offset });
         }

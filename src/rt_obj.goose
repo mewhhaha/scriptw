@@ -2499,6 +2499,12 @@ fn emit_rt_globals(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     {
         var b: u8[>..] = [];
         // param 0: key
+        if rt.g_script_scope >= 0 {
+            w_global_get(b, rt.g_script_scope); w_local_get(b, 0); w_call(b, rt.fn_prop_find_own); w_local_tee(b, 1);
+            w_if(b, WT_VOID);
+                w_local_get(b, 1); w_i64_load(b, 8); w_call(b, rt.fn_check_tdz); w_return(b);
+            w_end(b);
+        }
         w_has_global_binding(b, rt);
         w_if(b, WT_VOID);
             w_global_get(b, rt.g_global_obj); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
@@ -2508,12 +2514,24 @@ fn emit_rt_globals(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_push_static_str(b, wm, rt, m, "ReferenceError: identifier is not defined");
         w_call(b, rt.fn_throw_err);
         w_i64_const(b, JS_UNDEF);
-        wm_set_func_body(wm, rt.fn_global_get, 0, 0, 0, b[..]);
+        wm_set_func_body(wm, rt.fn_global_get, 1, 0, 0, b[..]);
     }
     // rt_global_set(key_val: i64, val: i64, strict: i32) -> void
     {
         var b: u8[>..] = [];
-        // params: 0=key, 1=val, 2=strict
+        // params: 0=key, 1=val, 2=write mode (sloppy, strict, initialize)
+        if rt.g_script_scope >= 0 {
+            w_global_get(b, rt.g_script_scope); w_local_get(b, 0); w_call(b, rt.fn_prop_find_own); w_local_tee(b, 3);
+            w_if(b, WT_VOID);
+                w_local_get(b, 2); w_i32_const(b, 2); w_i32_ne(b);
+                w_if(b, WT_VOID);
+                    w_local_get(b, 3); w_i64_load(b, 8); w_call(b, rt.fn_check_tdz); w_drop(b);
+                    w_local_get(b, 3); w_i32_load(b, 32); w_i32_const(b, PDF_WRITABLE); w_i32_and(b); w_i32_eqz(b);
+                    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Assignment to constant variable"); w_end(b);
+                w_end(b);
+                w_local_get(b, 3); w_local_get(b, 1); w_i64_store(b, 8); w_return(b);
+            w_end(b);
+        }
         w_has_global_binding(b, rt);
         w_if(b, WT_VOID);
             w_global_get(b, rt.g_global_obj); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
@@ -2528,7 +2546,7 @@ fn emit_rt_globals(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_end(b);
         w_global_get(b, rt.g_global_obj); w_local_get(b, 0); w_local_get(b, 1); w_i32_const(b, PDF_DEFAULT);
         w_call(b, rt.fn_prop_def_raw);
-        wm_set_func_body(wm, rt.fn_global_set, 0, 0, 0, b[..]);
+        wm_set_func_body(wm, rt.fn_global_set, 1, 0, 0, b[..]);
     }
     // rt_global_decl(key_val: i64) -> void (declares undefined if absent)
     {
@@ -2545,6 +2563,9 @@ fn emit_rt_globals(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         var b: u8[>..] = [];
         // param 0: key
         w_has_global_binding(b, rt);
+        if rt.g_script_scope >= 0 {
+            w_global_get(b, rt.g_script_scope); w_local_get(b, 0); w_call(b, rt.fn_prop_find_own); w_i32_or(b);
+        }
         w_if(b, WT_I64);
             w_local_get(b, 0); w_call(b, rt.fn_global_get); w_call(b, rt.fn_typeof);
         w_else(b);
