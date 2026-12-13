@@ -332,45 +332,103 @@ fn ee_regex_sets(pattern: const u8[:]) -> bool {
 
 // ECMAScript property aliases are exact, unlike ICU's loose matching.
 // The compiler and dynamic RegExp constructor share the same directory.
-fn ee_unicode_property(ec: EeChecker&, key: const u8[:]) -> bool {
+fn ee_unicode_property(ec: EeChecker&, key: const u8[:]) -> i64 {
     if ec.unicode_keys.len == 0 { unicode_aliases(ec.unicode_keys); }
     var off: i64 = 0;
     while off < ec.unicode_keys.len {
         let n = ec.unicode_keys[off] as i64;
         if n == 0 { break; }
         off += 1;
-        if key.len == n && key == ec.unicode_keys[off..off + n] { return true; }
+        if key.len == n && key == ec.unicode_keys[off..off + n] { return ec.unicode_keys[off + n + 3] as i64; }
         off += n + 4;
     }
-    return false;
+    return -1;
 }
 
 fn ee_regex_properties(ec: EeChecker&, pattern: const u8[:], sets: bool) -> bool {
     var i: i64 = 0;
+    var negated: bool[>..] = [];
+    var operand = false;
+    var range_end = false;
+    var predicate = false;
     while i < pattern.len {
         let c = pattern[i];
         i += 1;
+        if c == '[' && (sets || negated.len == 0) {
+            let negative = i < pattern.len && pattern[i] == '^';
+            negated.push(negative);
+            if negative { i += 1; }
+            operand = false;
+            range_end = false;
+            continue;
+        }
+        if c == ']' {
+            if negated.len == 0 { return false; }
+            negated.resize(negated.len - 1, false);
+            operand = true;
+            predicate = true;
+            continue;
+        }
+        if negated.len > 0 && c == '-' && operand && i < pattern.len && pattern[i] != ']' {
+            if sets && pattern[i] == '-' { i += 1; operand = false; continue; }
+            if predicate { return false; }
+            range_end = true;
+            operand = false;
+            continue;
+        }
+        predicate = false;
+        operand = !range_end;
+        let endpoint = range_end;
+        range_end = false;
+        if negated.len == 0 {
+            if c == '}' { return false; }
+            if c == '{' {
+                let start = i;
+                while i < pattern.len && pattern[i] >= '0' && pattern[i] <= '9' { i += 1; }
+                if i == start { return false; }
+                if i < pattern.len && pattern[i] == ',' {
+                    i += 1;
+                    while i < pattern.len && pattern[i] >= '0' && pattern[i] <= '9' { i += 1; }
+                }
+                if i >= pattern.len || pattern[i] != '}' { return false; }
+                i += 1;
+                continue;
+            }
+        }
         if c != '\\' { continue; }
         if i >= pattern.len { return false; }
         let esc = pattern[i];
         i += 1;
+        if (esc == 'u' || (sets && esc == 'q')) && i < pattern.len && pattern[i] == '{' {
+            i += 1;
+            while i < pattern.len && pattern[i] != '}' {
+                if pattern[i] == '\\' { i += 1; }
+                i += 1;
+            }
+            if i >= pattern.len { return false; }
+            i += 1;
+            continue;
+        }
+        if esc == 'd' || esc == 'D' || esc == 's' || esc == 'S' || esc == 'w' || esc == 'W' {
+            if endpoint { return false; }
+            predicate = true;
+            continue;
+        }
         if esc != 'p' && esc != 'P' { continue; }
-        if i >= pattern.len || pattern[i] != '{' { return false; }
+        if endpoint || i >= pattern.len || pattern[i] != '{' { return false; }
+        predicate = true;
         i += 1;
         let begin = i;
         while i < pattern.len && pattern[i] != '}' { i += 1; }
         if i >= pattern.len { return false; }
-        let key = pattern[begin..i];
-        if !ee_unicode_property(ec, key) {
-            // Properties of strings are only valid for positive v escapes.
-            if !sets || esc == 'P' { return false; }
-            if key != "Basic_Emoji" && key != "Emoji_Keycap_Sequence" && key != "RGI_Emoji_Modifier_Sequence" &&
-               key != "RGI_Emoji_Flag_Sequence" && key != "RGI_Emoji_Tag_Sequence" &&
-               key != "RGI_Emoji_ZWJ_Sequence" && key != "RGI_Emoji" { return false; }
+        let mask = ee_unicode_property(ec, pattern[begin..i]);
+        if mask < 0 { return false; }
+        if mask > 0 {
+            if !sets || esc == 'P' || (negated.len > 0 && negated[negated.len - 1]) { return false; }
         }
         i += 1;
     }
-    return true;
+    return negated.len == 0;
 }
 
 fn ee_regex_literal(ec: EeChecker&, m: const Model&, pattern: i64, options: i64) -> bool {

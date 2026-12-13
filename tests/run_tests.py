@@ -675,6 +675,10 @@ print(RegExp.escape("abc#-ñ😃/."));
     (
         "unicode_properties_and_large_argument_vectors",
         r"""
+print(/^\p{Script=Han}+$/u.test("和平"), /^\p{Basic_Emoji}$/v.test("©️"));
+print(/^\p{RGI_Emoji}$/v.test("👨‍👨‍👧‍👦"),/^\p{RGI_Emoji}$/v.test("🏳️‍🌈"));
+print("👋🏻".match(/\p{RGI_Emoji}/v)[0],/^(\p{RGI_Emoji})🏻$/v.exec("👋🏻")[1]);
+print(/^\p{RGI_Emoji_Flag_Sequence}$/v.test("🇵🇱"),/^[Z\p{Emoji_Keycap_Sequence}]+$/v.test("Z2️⃣Z"));
 const points = [];
 for (let i = 0; i < 10000; i++) points.push(0x4e00 + i);
 Object.defineProperty(points, Symbol.iterator, { get() { throw new Error("apply should not iterate"); } });
