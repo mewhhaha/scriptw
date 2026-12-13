@@ -1400,8 +1400,11 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
     // realm whose lexical cells were resolved. An indirect eval without
     // captures can run in another realm with its own global object.
     var switch_realm = e.source_kind != SOURCE_DIRECT;
+    var has_foreign = false;
     for i in e.source_count {
-        let fid = a.prepared[e.source_first + i].fid + 1;
+        let candidate = a.prepared[e.source_first + i];
+        if candidate.foreign { has_foreign = true; continue; }
+        let fid = candidate.fid + 1;
         if fid <= 0 { continue; }
         let fn_info = r.funcs[fid];
         if fn_info.eval_conflict { switch_realm = false; }
@@ -1409,7 +1412,7 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
             if r.upvals[fn_info.upval_start + u].binding_id >= 0 { switch_realm = false; }
         }
     }
-    ir_emit(ir, IR_SOURCE_MATCH, e.source_kind, if switch_realm { 1 } else { 0 }, 0);
+    ir_emit(ir, IR_SOURCE_MATCH, e.source_kind, if switch_realm || has_foreign { 1 } else { 0 }, 0);
     ir_emit(ir, IR_IF, 0, 0, 0);
     if source_constructor(e.source_kind) && a.prepared[e.source_first].count > 0 {
         // Only the genuine constructor performs ToString. Keep converted
@@ -1423,6 +1426,11 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
     for i in e.source_count {
         let variant = a.prepared[e.source_first + i];
         ir_emit(ir, IR_BLOCK, 0, 0, 0);
+        if has_foreign {
+            ir_emit(ir, IR_LOCAL_GET, target, 0, 0);
+            ir_emit(ir, IR_SOURCE_MATCH, SOURCE_DIRECT, if variant.foreign { 0 } else { -1 }, 0);
+            ir_emit(ir, IR_BR_IF, 0, 0, 0);
+        }
         for j in variant.count {
             ir_emit(ir, IR_LOCAL_GET, args + skip + j, 0, 0);
             ir_emit(ir, IR_STR, a.source_args[variant.first + j], 0, 0);
@@ -1433,9 +1441,10 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
         let fid = variant.fid + 1;
         let invalid = fid == 0 || r.funcs[fid].eval_conflict;
         let shadow = e.source_kind == SOURCE_SHADOW;
+        let enter = switch_realm || variant.foreign;
         var saved: i64 = -1;
         var outer: i64 = -1;
-        if switch_realm {
+        if enter {
             if shadow { outer = low_enter_realm(ir, ctx, SOURCE_INDIRECT, target, receiver); }
             saved = low_enter_realm(ir, ctx, e.source_kind, target, this_arg);
         }
@@ -1445,13 +1454,13 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
             lc.pending_funcs.push(fid);
             ir_emit(ir, IR_CLOSURE, fid, 0, 0);
             if !source_constructor(e.source_kind) {
-                ir_emit(ir, if e.source_kind == SOURCE_DIRECT { IR_UNDEF } else { IR_REALM_GLOBAL }, 0, 0, 0);
+                ir_emit(ir, if e.source_kind == SOURCE_DIRECT && !variant.foreign { IR_UNDEF } else { IR_REALM_GLOBAL }, 0, 0, 0);
                 ir_emit(ir, IR_CALL, 0, 0, 0);
             }
             ir_emit(ir, IR_LOCAL_SET, out, 0, 0);
             if new_target >= 0 { ir_emit(ir, IR_SOURCE_PROTO, e.source_kind, new_target, out); }
         }
-        if switch_realm {
+        if enter {
             low_leave_realm(ir, m, saved, shadow, invalid);
             if shadow && !invalid {
                 ir_emit(ir, IR_LOCAL_GET, out, 0, 0);

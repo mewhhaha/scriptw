@@ -50,6 +50,7 @@ struct SourceSite {
 }
 
 root struct EeChecker {
+    eval_member: bool = false,
     aliases: i64[>..] = [],
     literals_only: bool = false,
     sites: SourceSite[>..] = [],
@@ -1278,6 +1279,15 @@ recursive fn ee_check_stmt(ec: EeChecker&, m: Model&, a: const Ast&, sid: i64, c
 fn check_early_errors(m: Model&, a: Ast&) -> bool {
     var ec = EeChecker {};
     ee_source_aliases(ec, m, a, 0);
+    for e in a.exprs {
+        if e.kind != EXPR_MEMBER || (e.flags & EF_PRIVATE) != 0 { continue; }
+        var atom = e.b;
+        if (e.flags & EF_COMPUTED) != 0 {
+            if atom < 0 || a.exprs[atom].kind != EXPR_STR { continue; }
+            atom = a.exprs[atom].a;
+        }
+        if atom == ATOM_EVAL { ec.eval_member = true; break; }
+    }
     if !a.is_module && a.prelude >= 0 {
         let f = a.funcs[a.prelude];
         let body = a.stmts[f.body_stmt];
@@ -1647,7 +1657,7 @@ fn ee_constructor_source(m: Model&, a: Ast&, args: const i64[:], kind: i64) -> i
         flags: flags, pos: start, source_start: start, source_end: m.src.len });
 }
 
-fn ee_prepare_source(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite, args: const i64[:], needs_check: bool) {
+fn ee_parse_source(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite, args: const i64[:]) -> i64 {
     let root_start = a.root_start;
     let root_len = a.root_len;
     let module_code = a.is_module;
@@ -1716,7 +1726,7 @@ fn ee_prepare_source(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite, a
         a.ids.resize(ids, 0);
         a.exports.resize(exports, ModuleExport {});
         a.requests.resize(requests, ModuleRequest {});
-        if !syntax { return; }
+        if !syntax { return -2; }
         fid = -1;
     } else {
         if site.kind == SOURCE_DIRECT && site.context.owner >= 0 && (a.funcs[fid].flags & FN_STRICT) == 0 {
@@ -1735,12 +1745,30 @@ fn ee_prepare_source(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite, a
         }
         for idx in check.site_private { parent.site_private.push(idx); }
     }
+    return fid;
+}
+
+fn ee_prepare_source(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite, args: const i64[:], needs_check: bool) {
+    let fid = ee_parse_source(parent, m, a, site, args);
+    if fid == -2 { return; }
     a.exprs[site.eid].source_adapter = site.adapter;
     a.exprs[site.eid].source_kind = site.kind;
     a.exprs[site.eid].source_count += 1;
     let first = a.source_args.len;
     if needs_check { for arg in args { a.source_args.push(arg); } }
-    a.prepared.push(PreparedSource { fid: fid, first: first, count: a.source_args.len - first });
+    let count = a.source_args.len - first;
+    a.prepared.push(PreparedSource { fid: fid, first: first, count: count });
+    // The Reference name alone does not establish a direct eval. A
+    // different realm's intrinsic has its own global grammar and cannot
+    // inherit strictness, private names or the caller's lexical cells.
+    if parent.eval_member && site.kind == SOURCE_DIRECT && !site.literals_only {
+        let other = SourceSite { literals_only: true, eid: site.eid, kind: SOURCE_INDIRECT };
+        let foreign = ee_parse_source(parent, m, a, other, args);
+        if foreign != -2 {
+            a.exprs[site.eid].source_count += 1;
+            a.prepared.push(PreparedSource { foreign: true, fid: foreign, first: first, count: count });
+        }
+    }
 }
 
 // Discover finite strings from declaration initializers or the literal

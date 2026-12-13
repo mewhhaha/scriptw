@@ -120,7 +120,7 @@ const IR_SWAP: i64 = 175; // [value, receiver] -> [receiver, value]
 const IR_EVAL_ENV: i64 = 172; // [] -> hidden variable environment
 const IR_EVAL_DECLARE: i64 = 173; // [environment] -> [], a = binding name, b bits 1 = function, 2 = check only
 const IR_ENV_THIS: i64 = 174; // [environment] -> with receiver or undefined
-const IR_SOURCE_MATCH: i64 = 170; // [callee] -> i32 intrinsic identity, c = optional newTarget local + 1
+const IR_SOURCE_MATCH: i64 = 170; // [callee] -> i32 intrinsic identity, b = 1 original realm, 0 current, -1 unequal, c = optional newTarget local + 1
 const IR_REALM_GLOBAL: i64 = 171; // [] -> global this value
 const IR_GLOBAL_HAS: i64 = 169; // a = atom, test binding before RHS evaluation
 const IR_AGENT_YIELD: i64 = 168; // [] -> promise resolved on the next worker turn

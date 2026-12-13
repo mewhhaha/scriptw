@@ -746,21 +746,24 @@ recursive fn res_expr(r: Res&, a: const Ast&, eid: i64, func_id: i64) {
             // Only direct eval sees the caller's lexical environment.
             let mark = r.hidden.len;
             let with_depth = r.with_depth;
-            if e.source_kind != SOURCE_DIRECT {
+            for i in e.source_count {
+                let variant = a.prepared[e.source_first + i];
+                if variant.fid < 0 { continue; }
+                if e.source_kind == SOURCE_DIRECT && !variant.foreign {
+                    res_func(r, a, variant.fid, func_id);
+                    continue;
+                }
                 r.with_depth = 0;
                 while r.env_stack.len > 0 {
                     let top = r.env_stack[r.env_stack.len - 1];
-                    if e.source_kind != SOURCE_SHADOW && !a.is_module && top.func_id == 0 && top.scope_depth == 0 { break; }
+                    if !variant.foreign && e.source_kind != SOURCE_SHADOW && !a.is_module && top.func_id == 0 && top.scope_depth == 0 { break; }
                     r.hidden.push(top);
                     r.env_stack.pop();
                 }
+                res_func(r, a, variant.fid, func_id);
+                while r.hidden.len > mark { r.env_stack.push(r.hidden[r.hidden.len - 1]); r.hidden.pop(); }
+                r.with_depth = with_depth;
             }
-            for i in e.source_count {
-                let fid = a.prepared[e.source_first + i].fid;
-                if fid >= 0 { res_func(r, a, fid, func_id); }
-            }
-            while r.hidden.len > mark { r.env_stack.push(r.hidden[r.hidden.len - 1]); r.hidden.pop(); }
-            r.with_depth = with_depth;
         }
         res_expr(r, a, e.a, func_id);
         for i in e.c { res_expr(r, a, a.ids[e.b + i], func_id); }

@@ -1201,9 +1201,10 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             if op.a == SOURCE_ASYNC_GENERATOR { intrinsic = rt.g_intrinsic_async_gen; }
             if op.a == SOURCE_SHADOW { intrinsic = rt.g_intrinsic_evaluate; }
             if op.a == SOURCE_SCRIPT { intrinsic = rt.g_intrinsic_script; }
-            if op.b == 0 {
+            if op.b <= 0 {
                 w_global_get(b, intrinsic);
-                w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b); w_i64_eq(b);
+                w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
+                if op.b < 0 { w_i64_ne(b); } else { w_i64_eq(b); }
             } else {
                 // Check the intrinsic in the target function's original
                 // realm. A Proxy or bound function is an ordinary call.
