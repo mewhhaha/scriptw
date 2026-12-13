@@ -12,6 +12,7 @@ const BK_CLASS: i64 = 6;
 const BK_CATCH: i64 = 7;
 const BK_THIS: i64 = 8;
 const BK_ARGUMENTS: i64 = 9;
+const BK_SELF: i64 = 10;
 
 struct Binding {
     atom: i64 = -1,
@@ -278,8 +279,8 @@ recursive fn res_func(r: Res&, a: const Ast&, ast_fid: i64, parent_func: i64) {
 
     // Named function expression binds its own name inside its body (unless already hoisted as a declaration).
     if (f.flags & FN_EXPR) != 0 && f.name_atom >= 0 && r.func_name_binding[ast_fid] < 0 {
-        let nbid = res_add_binding(r, f.name_atom, BK_FUNC, fid, true, false, false);
-        res_push_scope_binding(r, f.name_atom, nbid, depth, fid);
+        let nbid = res_add_binding(r, f.name_atom, BK_SELF, fid, true, false, false);
+        res_push_scope_binding(r, f.name_atom, nbid, depth - 1, fid);
         r.func_name_binding[ast_fid] = nbid;
     }
 
@@ -289,11 +290,20 @@ recursive fn res_func(r: Res&, a: const Ast&, ast_fid: i64, parent_func: i64) {
         r.funcs[fid].this_binding = tbid;
     }
 
-    // Bind parameters.
+    // All parameter names shadow outer bindings before the first
+    // initializer runs. Simple lists cannot observe an uninitialized slot.
+    let first_param = r.bindings.len;
+    var simple = true;
     for i in f.params_len {
         let pid = a.ids[f.params_start + i];
+        if a.pats[pid].kind != PAT_IDENT { simple = false; }
         res_bind_pat(r, a, pid, BK_PARAM, fid, depth, false);
-        res_pat_defaults_and_assign(r, a, pid, fid, false);
+    }
+    if !simple {
+        for j in r.bindings.len - first_param { r.bindings[first_param + j].is_tdz = true; }
+    }
+    for i in f.params_len {
+        res_pat_defaults_and_assign(r, a, a.ids[f.params_start + i], fid, false);
     }
 
     if f.body_stmt >= 0 {

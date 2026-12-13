@@ -91,6 +91,7 @@ fn low_emit_binding_set(ir: IrModule&, m: Model&, r: const Res&, bid: i64, upval
     let b = r.bindings[bid];
     if !is_init && b.is_const {
         ir_emit(ir, IR_POP, 0, 0, 0);
+        if b.kind == BK_SELF && !is_strict { return; }
         let msg = model_intern(m, "Assignment to constant variable");
         ir_emit(ir, IR_THROW_TYPE_ERR, msg, 0, 0);
         return;
@@ -257,6 +258,88 @@ fn low_iterator_close(m: Model&, ir: IrModule&, ctx: LowerCtx&, source: i64, thr
     }
 }
 
+// yield* caches next once, but reads throw and return on each abrupt
+// resumption. Non-final results are observable objects, forwarded intact.
+fn low_delegate(lc: Lowerer&, m: Model&, ir: IrModule&, ctx: LowerCtx&) {
+    let source = low_alloc_temp(ctx);
+    let next = low_alloc_temp(ctx);
+    let method = low_alloc_temp(ctx);
+    let arg = low_alloc_temp(ctx);
+    let step = low_alloc_temp(ctx);
+    let returning = low_alloc_temp(ctx);
+    ir_emit(ir, IR_GET_ITERATOR, 0, 0, 0);
+    ir_emit(ir, IR_LOCAL_TEE, source, 0, 0);
+    ir_emit(ir, IR_PROP_GET, ATOM_NEXT, 0, 0);
+    ir_emit(ir, IR_LOCAL_TEE, next, 0, 0);
+    ir_emit(ir, IR_LOCAL_SET, method, 0, 0);
+    ir_emit(ir, IR_UNDEF, 0, 0, 0);
+    ir_emit(ir, IR_LOCAL_SET, arg, 0, 0);
+    ir_emit(ir, IR_BOOL, 0, 0, 0);
+    ir_emit(ir, IR_LOCAL_SET, returning, 0, 0);
+    ir_emit(ir, IR_BLOCK, 0, 0, 0);
+    ir_emit(ir, IR_LOOP, 0, 0, 0);
+    ctx.ctrl_depth += 2;
+    ir_emit(ir, IR_LOCAL_GET, method, 0, 0);
+    ir_emit(ir, IR_LOCAL_GET, source, 0, 0);
+    ir_emit(ir, IR_LOCAL_GET, arg, 0, 0);
+    ir_emit(ir, IR_CALL, 1, 0, 0);
+    ir_emit(ir, IR_REQUIRE_OBJECT, 0, 0, 0);
+    ir_emit(ir, IR_LOCAL_TEE, step, 0, 0);
+    ir_emit(ir, IR_PROP_GET, ATOM_DONE, 0, 0);
+    ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
+    ir_emit(ir, IR_BR_IF, 1, 0, 0);
+    ir_emit(ir, IR_LOCAL_GET, step, 0, 0);
+    ir_emit(ir, IR_YIELD, 1, 0, 0);
+    ir_emit(ir, IR_RESUME_VALUE, 0, 0, 0);
+    ir_emit(ir, IR_LOCAL_SET, arg, 0, 0);
+    ir_emit(ir, IR_LOCAL_GET, next, 0, 0);
+    ir_emit(ir, IR_LOCAL_SET, method, 0, 0);
+    ir_emit(ir, IR_BOOL, 0, 0, 0);
+    ir_emit(ir, IR_LOCAL_SET, returning, 0, 0);
+    for k in 2 {
+        ir_emit(ir, IR_RESUME_KIND, k + 1, 0, 0);
+        ir_emit(ir, IR_IF, 0, 0, 0);
+        if k == 0 {
+            ir_emit(ir, IR_BOOL, 1, 0, 0);
+            ir_emit(ir, IR_LOCAL_SET, returning, 0, 0);
+        }
+        ir_emit(ir, IR_LOCAL_GET, source, 0, 0);
+        let key = if k == 0 { model_intern(m, "return") } else { model_intern(m, "throw") };
+        ir_emit(ir, IR_PROP_GET, key, 0, 0);
+        ir_emit(ir, IR_LOCAL_TEE, method, 0, 0);
+        ir_emit(ir, IR_IS_NULLISH, 0, 0, 0);
+        ir_emit(ir, IR_IF, 0, 0, 0);
+        ctx.ctrl_depth += 2;
+        if k == 0 {
+            ir_emit(ir, IR_LOCAL_GET, arg, 0, 0);
+            low_emit_return(lc, ir, ctx);
+        } else {
+            low_iterator_close(m, ir, ctx, source, false);
+            ir_emit(ir, IR_THROW_TYPE_ERR, model_intern(m, "Iterator has no throw method"), 0, 0);
+        }
+        ctx.ctrl_depth -= 2;
+        ir_emit(ir, IR_END, 0, 0, 0);
+        ir_emit(ir, IR_END, 0, 0, 0);
+    }
+    ir_emit(ir, IR_BR, 0, 0, 0);
+    ir_emit(ir, IR_END, 0, 0, 0);
+    ir_emit(ir, IR_END, 0, 0, 0);
+    ctx.ctrl_depth -= 2;
+
+    ir_emit(ir, IR_LOCAL_GET, step, 0, 0);
+    ir_emit(ir, IR_PROP_GET, ATOM_VALUE, 0, 0);
+    ir_emit(ir, IR_LOCAL_SET, arg, 0, 0);
+    ir_emit(ir, IR_LOCAL_GET, returning, 0, 0);
+    ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
+    ir_emit(ir, IR_IF, 0, 0, 0);
+    ctx.ctrl_depth += 1;
+    ir_emit(ir, IR_LOCAL_GET, arg, 0, 0);
+    low_emit_return(lc, ir, ctx);
+    ctx.ctrl_depth -= 1;
+    ir_emit(ir, IR_END, 0, 0, 0);
+    ir_emit(ir, IR_LOCAL_GET, arg, 0, 0);
+}
+
 // Mark the iterator done before next(), done or value can throw. Only
 // exceptions from binding/assignment after a successful step require close.
 fn low_pattern_step(ir: IrModule&, source: i64, next: i64, done: i64, step: i64, value: i64, elision: bool) {
@@ -307,6 +390,18 @@ recursive fn low_array_pattern(lc: Lowerer&, m: Model&, a: const Ast&, r: const 
     ir_emit(ir, IR_LOCAL_SET, next, 0, 0);
     ir_emit(ir, IR_BOOL, 0, 0, 0);
     ir_emit(ir, IR_LOCAL_SET, done, 0, 0);
+    // A return injected at yield in a default or computed target must
+    // close this iterator before unwinding enclosing loops and finally.
+    let can_suspend = ctx.func_id > 0 && (a.funcs[ctx.func_id - 1].flags & FN_GEN) != 0;
+    var completion: i64 = -1;
+    if can_suspend {
+        completion = low_alloc_temp(ctx);
+        ir_emit(ir, IR_BOOL, 0, 0, 0);
+        ir_emit(ir, IR_LOCAL_SET, completion, 0, 0);
+        ir_emit(ir, IR_BLOCK, 0, 0, 0);
+        ctx.ctrl_depth += 1;
+        lc.fins.push(FinallyFrame { kind_local: completion, val_local: caught, exit_depth: ctx.ctrl_depth, ctrl_base: lc.ctrls.len });
+    }
     ir_emit(ir, IR_TRY_BEGIN, caught, 0, 0);
     ctx.ctrl_depth += 3;
     for i in p.b {
@@ -361,12 +456,27 @@ recursive fn low_array_pattern(lc: Lowerer&, m: Model&, a: const Ast&, r: const 
     ir_emit(ir, IR_THROW, 0, 0, 0);
     ir_emit(ir, IR_TRY_END, 0, 0, 0);
     ctx.ctrl_depth -= 1;
+    if can_suspend {
+        lc.fins.pop();
+        ir_emit(ir, IR_END, 0, 0, 0);
+        ctx.ctrl_depth -= 1;
+    }
     ir_emit(ir, IR_LOCAL_GET, done, 0, 0);
     ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
     ir_emit(ir, IR_IF, 0, 0, 0);
     ir_emit(ir, IR_ELSE, 0, 0, 0);
     low_iterator_close(m, ir, ctx, source, false);
     ir_emit(ir, IR_END, 0, 0, 0);
+    if can_suspend {
+        ir_emit(ir, IR_LOCAL_GET, completion, 0, 0);
+        ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
+        ir_emit(ir, IR_IF, 0, 0, 0);
+        ctx.ctrl_depth += 1;
+        ir_emit(ir, IR_LOCAL_GET, caught, 0, 0);
+        low_emit_return(lc, ir, ctx);
+        ctx.ctrl_depth -= 1;
+        ir_emit(ir, IR_END, 0, 0, 0);
+    }
 }
 
 // Consume the value and, for member targets, the prepared reference.
@@ -1414,6 +1524,30 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
         return;
     }
 
+    if e.kind == EXPR_YIELD {
+        low_expr(lc, m, a, r, ir, ctx, e.a);
+        if (e.flags & EF_DELEGATE) != 0 {
+            low_delegate(lc, m, ir, ctx);
+            return;
+        }
+        ir_emit(ir, IR_YIELD, 0, 0, 0);
+        // Return and throw resume at the yield site, with its active
+        // exception handlers, finally clauses and iterator cleanups.
+        ir_emit(ir, IR_RESUME_KIND, 1, 0, 0);
+        ir_emit(ir, IR_IF, 0, 0, 0);
+        ctx.ctrl_depth += 1;
+        ir_emit(ir, IR_RESUME_VALUE, 0, 0, 0);
+        low_emit_return(lc, ir, ctx);
+        ctx.ctrl_depth -= 1;
+        ir_emit(ir, IR_END, 0, 0, 0);
+        ir_emit(ir, IR_RESUME_KIND, 2, 0, 0);
+        ir_emit(ir, IR_IF, 0, 0, 0);
+        ir_emit(ir, IR_RESUME_VALUE, 0, 0, 0);
+        ir_emit(ir, IR_THROW, 0, 0, 0);
+        ir_emit(ir, IR_END, 0, 0, 0);
+        ir_emit(ir, IR_RESUME_VALUE, 0, 0, 0);
+        return;
+    }
     if e.kind == EXPR_AWAIT {
         low_expr(lc, m, a, r, ir, ctx, e.a);
         ir_emit(ir, IR_AWAIT, 0, 0, 0);
@@ -2002,7 +2136,9 @@ fn low_init_func_bindings(ir: IrModule&, r: const Res&, func_id: i64) {
             }
             continue;
         }
-        if b.kind == BK_ARGUMENTS {
+        if b.kind == BK_SELF {
+            ir_emit(ir, IR_CALLEE, 0, 0, 0);
+        } else if b.kind == BK_ARGUMENTS {
             ir_emit(ir, IR_ARGUMENTS_OBJ, 0, 0, 0);
         } else if b.is_tdz {
             ir_emit(ir, IR_TDZ_VAL, 0, 0, 0);
@@ -2030,7 +2166,7 @@ fn low_compile_func(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: I
     var ctx = LowerCtx {
         func_id: fid,
         is_strict: fr.is_strict,
-        is_async: (f.flags & FN_ASYNC) != 0,
+        is_async: (f.flags & (FN_ASYNC | FN_GEN)) == FN_ASYNC,
         next_local: fr.local_count,
         ctrl_depth: 0,
         cur_class_id: owner_cls,
@@ -2043,8 +2179,6 @@ fn low_compile_func(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: I
 
     low_init_func_bindings(ir, r, fid);
 
-    // For named function expression, bind its own name inside itself?
-    // Handled via recursive closure or global; if named expr is self-referenced, store callee!
     // Unpack parameters.
     var arity: i64 = 0;
     for i in f.params_len {
@@ -2061,6 +2195,7 @@ fn low_compile_func(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: I
         low_pat_assign(lc, m, a, r, ir, ctx, pid, true);
     }
 
+    if (f.flags & FN_GEN) != 0 { ir_emit(ir, IR_GEN_START, 0, 0, 0); }
     let default_derived = is_derived_ctor && (f.flags & FN_DEFAULT_CTOR) != 0;
     if default_derived {
         ir_emit(ir, IR_HOME_OBJECT, 0, 0, 0);

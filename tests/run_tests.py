@@ -708,6 +708,75 @@ let z;
         False,
     ),
     (
+        "generator_suspension_and_abrupt_completion",
+        """
+let log = [];
+function* range(n, x = log.push("default")) {
+    try {
+        log.push("body");
+        for (let i = 0; i < n; i++) {
+            const sent = yield i;
+            log.push(sent);
+        }
+    } catch (e) { yield e; }
+    finally { yield "cleanup"; }
+    return 99;
+}
+let a = range(5), b = range(2);
+print(log.join(), a[Symbol.iterator]() === a);
+print(JSON.stringify(a.next()), JSON.stringify(a.next(42)), log.join());
+print(JSON.stringify(a.throw(43)), JSON.stringify(a.next()), JSON.stringify(a.next()));
+print(JSON.stringify(b.next()), JSON.stringify(b.return(44)), JSON.stringify(b.next()));
+function* calc() { return 2 + (yield 3) * (yield 4); }
+let k = calc();
+print(k.next().value, k.next(5).value, k.next(6).value);
+try { new range(); } catch(e) { print(e.name); }
+""",
+        False,
+    ),
+    (
+        "generator_delegation_and_closure",
+        """
+function* inner() { try { const reply = yield 1; return reply * 2; } finally { yield "clean"; } }
+function* outer() { return 10 + (yield* inner()); }
+let a = outer();
+print(JSON.stringify(a.next()), JSON.stringify(a.next(5)), JSON.stringify(a.next()));
+let b = outer();
+print(JSON.stringify(b.next()), JSON.stringify(b.return(42)), JSON.stringify(b.next()));
+function* infinite() { let x = 0; while (true) yield ++x; }
+let [first,, third] = infinite();
+print(first, third);
+function* interrupted(src) { let [v = yield "default"] = src; return v; }
+const src = { [Symbol.iterator]() { return {
+    next() { return {done: false}; },
+    return() { print("closed"); return {}; }
+}; } };
+const pending = interrupted(src);
+print(pending.next().value, pending.return(7).value);
+let named = function* self(x = () => self) { yield x(); };
+print(named().next().value === named);
+let single = (function*() { yield single.next(); })();
+try { single.next(); } catch(e) { print(e.name, single.next().done); }
+""",
+        False,
+    ),
+    (
+        "function_default_environment",
+        """
+let value = 5;
+function f(x = value, value = 6) { return x; }
+try { print(f()); } catch(e) { print(e.name); }
+const factorial = function recur(n) { return n < 2 ? 1 : n * recur(n-1); };
+print(factorial(5));
+function* changed(a = 7) { yield a; }
+const proto = Object.create(changed.prototype);
+changed.prototype = proto;
+const it = changed();
+print(Object.getPrototypeOf(it) === proto, it.next().value);
+""",
+        False,
+    ),
+    (
         "destructuring_reference_order",
         """
 let log = [];
@@ -984,6 +1053,7 @@ EARLY_ERROR_TESTS: list[tuple[str, str, bool]] = [
     ("array_rest_comma", "[...x,] = [];", False),
     ("object_rest_comma", "({...x,} = {});", False),
     ("strict_pattern_target", '"use strict"; [arguments] = [];', False),
+    ("yield_in_generator_parameters", "function* f(a = yield 1) {}", False),
     ("dup_let", "let a = 1; let a = 2;\n", False),
     ("let_and_var_clash", "let a = 1; var a = 2;\n", False),
     ("return_outside_fn", "return 1;\n", False),

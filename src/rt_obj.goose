@@ -1548,7 +1548,14 @@ fn emit_rt_new_fn(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 4); w_local_get(b, 0); w_i32_store(b, 24);
     w_local_get(b, 4); w_local_get(b, 1); w_i32_store(b, 28);
     w_local_get(b, 4); w_local_get(b, 2); w_i32_store(b, 32);
-    w_local_get(b, 4); w_local_get(b, 3); w_i32_store(b, 36);
+    // A negative creation kind denotes a compiled generator, never a builtin.
+    w_local_get(b, 3); w_i32_const(b, -1); w_i32_eq(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 4); w_global_get(b, rt.g_gen_fn_proto); w_i32_store(b, 4);
+        w_local_get(b, 4); w_i32_const(b, OF_GENERATOR | OF_NO_CTOR); w_i32_store(b, 20);
+    w_else(b);
+        w_local_get(b, 4); w_local_get(b, 3); w_i32_store(b, 36);
+    w_end(b);
     if rt.g_realm >= 0 {
         w_local_get(b, 4); w_global_get(b, rt.g_realm); w_i32_store(b, 52);
     }
@@ -1558,11 +1565,16 @@ fn emit_rt_new_fn(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 2); w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64);
     w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
     // Non-builtin JS functions get an automatic `.prototype` object with `.constructor = fn`.
-    w_local_get(b, 3); w_i32_eqz(b);
+    w_local_get(b, 3); w_i32_const(b, 0); w_i32_le_s(b);
     w_if(b, WT_VOID);
-        w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_local_set(b, 6);
-        w_local_get(b, 6); w_i32_wrap_i64(b); w_push_static_str_atom(b, wm, rt, m, ATOM_CONSTRUCTOR);
-        w_local_get(b, 5); w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+        w_local_get(b, 3);
+        w_if(b, WT_VOID);
+            w_global_get(b, rt.g_gen_proto); w_call(b, rt.fn_new_obj); w_local_set(b, 6);
+        w_else(b);
+            w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_local_set(b, 6);
+            w_local_get(b, 6); w_i32_wrap_i64(b); w_push_static_str_atom(b, wm, rt, m, ATOM_CONSTRUCTOR);
+            w_local_get(b, 5); w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+        w_end(b);
         w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE);
         w_local_get(b, 6); w_i32_const(b, PDF_WRITABLE); w_call(b, rt.fn_prop_def_raw);
     w_end(b);
@@ -1690,7 +1702,10 @@ fn emit_rt_call(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 1); // this_val
     w_local_get(b, 2); // argv
     w_local_get(b, 3); // argc
-    w_local_get(b, 4); // new_target
+    // Generator functions cannot be constructed, so their fifth parameter
+    // carries the function on creation and the iterator on resumption.
+    w_local_get(b, 0); w_local_get(b, 4);
+    w_local_get(b, 5); w_i32_load(b, 20); w_i32_const(b, OF_GENERATOR); w_i32_and(b); w_select(b);
     w_local_get(b, 5); w_i32_load(b, 24); // table_idx
     w_call_indirect(b, rt.ty_js_fn, 0);
     wm_set_func_body(wm, rt.fn_call, 7, 2, 0, b[..]);

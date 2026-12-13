@@ -140,10 +140,24 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_builtin(b, wm, rt, m, 1, "bind", BI_FN_BIND, 1);
     w_def_builtin(b, wm, rt, m, 1, "toString", BI_FN_TO_STRING, 0);
 
+    // Function.prototype has a single poison pill shared by both accessors.
+    w_named_intrinsic(b, wm, rt, m, "", BI_THROW_TYPE_ERROR, 0); w_drop(b);
+    w_local_get(b, 3); w_i32_const(b, OF_NO_CTOR | OF_NO_EXT); w_i32_store(b, 20);
+    for i in 2 {
+        for j in 2 {
+            w_local_get(b, 1);
+            if i == 0 { w_push_static_str(b, wm, rt, m, "caller"); }
+            else { w_push_static_str_atom(b, wm, rt, m, ATOM_ARGUMENTS); }
+            w_local_get(b, 3); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
+            w_i32_const(b, PDF_ACCESSOR | PDF_CONFIG | (j << 31)); w_call(b, rt.fn_prop_def_raw);
+        }
+    }
+
     // Array iterator instances share next and inherit an identity iterator.
     w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_tee(b, 1);
     w_i64_const(b, TAG_SYM | SYM_ITERATOR); w_named_intrinsic(b, wm, rt, m, "[Symbol.iterator]", BI_ITER_SELF, 0);
     w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+    emit_generator_prototypes(b, wm, rt, m);
     w_local_get(b, 1); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_tee(b, 1); w_global_set(b, rt.g_array_iter_proto);
     w_def_builtin(b, wm, rt, m, 1, "next", BI_ARR_ITER_NEXT, 0);
     w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
@@ -735,6 +749,93 @@ fn emit_array_iterator_methods(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Mod
     w_end(b);
 }
 
+// %GeneratorFunction.prototype% and %GeneratorPrototype% are ordinary
+// objects. The latter inherits the shared iterator identity method.
+fn emit_generator_prototypes(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_local_get(b, 1); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_tee(b, 2); w_global_set(b, rt.g_gen_proto);
+    w_def_builtin(b, wm, rt, m, 2, "next", BI_GEN_NEXT, 1);
+    w_def_builtin(b, wm, rt, m, 2, "return", BI_GEN_RETURN, 1);
+    w_def_builtin(b, wm, rt, m, 2, "throw", BI_GEN_THROW, 1);
+    w_local_get(b, 2); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
+    w_push_static_str(b, wm, rt, m, "Generator"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+
+    w_global_get(b, rt.g_fn_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_tee(b, 2); w_global_set(b, rt.g_gen_fn_proto);
+    w_local_get(b, 2); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
+    w_push_static_str(b, wm, rt, m, "GeneratorFunction"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+    w_local_get(b, 2); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE);
+    w_global_get(b, rt.g_gen_proto); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
+    w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+    w_global_get(b, rt.g_gen_proto); w_push_static_str_atom(b, wm, rt, m, ATOM_CONSTRUCTOR);
+    w_local_get(b, 2); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
+    w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+    w_local_get(b, 2); w_push_static_str_atom(b, wm, rt, m, ATOM_CONSTRUCTOR);
+    w_named_intrinsic(b, wm, rt, m, "GeneratorFunction", BI_UNSUPPORTED_EVAL, 1);
+    w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+    w_local_get(b, 3); w_i32_const(b, 0); w_i32_store(b, 20);
+    w_local_get(b, 3); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE);
+    w_local_get(b, 2); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
+    w_i32_const(b, 0); w_call(b, rt.fn_prop_def_raw);
+}
+
+// All three resume methods enter the compiled function via its usual Wasm
+// table slot. Errors close the iterator, including errors from its finally.
+fn emit_generator_methods(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_local_get(b, 0); w_i32_const(b, BI_GEN_NEXT); w_i32_sub(b); w_local_tee(b, 5);
+    w_i32_const(b, 2); w_i32_le_u(b);
+    w_if(b, WT_VOID);
+        w_has_tag_local(b, 1, TAG_OBJ);
+        w_if(b, WT_I32);
+            w_local_get(b, 1); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 0);
+            w_i32_const(b, OK_GENERATOR); w_i32_ne(b);
+        w_else(b); w_i32_const(b, 1); w_end(b);
+        w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected a generator"); w_end(b);
+        w_local_get(b, 9); w_i32_load(b, 24); w_local_tee(b, 6);
+        w_i32_const(b, GEN_EXECUTING); w_i32_eq(b);
+        w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Generator is already running"); w_end(b);
+        w_bi_arg(b, 0); w_local_set(b, 17);
+        w_i64_const(b, JS_TRUE); w_local_set(b, 18);
+        w_local_get(b, 6); w_i32_const(b, GEN_COMPLETED); w_i32_eq(b);
+        w_local_get(b, 6); w_i32_eqz(b); w_local_get(b, 5); w_i32_eqz(b); w_i32_eqz(b); w_i32_and(b); w_i32_or(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 9); w_i32_const(b, GEN_COMPLETED); w_i32_store(b, 24);
+            w_local_get(b, 5); w_i32_const(b, 2); w_i32_eq(b);
+            w_if(b, WT_VOID); w_local_get(b, 17); w_throw(b, rt.tag_js_exn); w_end(b);
+            w_local_get(b, 5); w_i32_eqz(b);
+            w_if(b, WT_VOID); w_i64_const(b, JS_UNDEF); w_local_set(b, 17); w_end(b);
+        w_else(b);
+            w_local_get(b, 9); w_i32_const(b, GEN_EXECUTING); w_i32_store(b, 24);
+            w_local_get(b, 9); w_local_get(b, 5); w_i32_store(b, 32);
+            w_local_get(b, 9); w_local_get(b, 17); w_i64_store(b, 40);
+            w_local_get(b, 9); w_i32_load(b, 28); w_local_tee(b, 10); w_i32_load(b, 4); w_local_set(b, 7);
+            w_global_get(b, rt.g_arg_sp); w_local_set(b, 11);
+            w_block(b, WT_VOID);
+            w_block(b, WT_I64);
+            w_try_table_catch(b, WT_VOID, rt.tag_js_exn, 0);
+                w_local_get(b, 7); w_i32_load(b, 28);
+                w_local_get(b, 10); w_i64_load(b, 8);
+                w_local_get(b, 10); w_i32_load(b, 20);
+                w_local_get(b, 10); w_i32_load(b, 16);
+                w_local_get(b, 1);
+                w_local_get(b, 7); w_i32_load(b, 24);
+                w_call_indirect(b, rt.ty_js_fn, 0); w_local_set(b, 17);
+            w_end(b); w_br(b, 1); w_end(b);
+                w_local_get(b, 11); w_global_set(b, rt.g_arg_sp);
+                w_local_get(b, 9); w_i32_const(b, GEN_COMPLETED); w_i32_store(b, 24);
+                w_throw(b, rt.tag_js_exn);
+            w_end(b);
+            w_local_get(b, 9); w_i32_load(b, 24); w_local_tee(b, 6); w_i32_const(b, GEN_FORWARD); w_i32_eq(b);
+            w_if(b, WT_VOID); w_local_get(b, 17); w_return(b); w_end(b);
+            w_local_get(b, 6); w_i32_const(b, GEN_SUSPENDED); w_i32_eq(b);
+            w_if(b, WT_VOID); w_i64_const(b, JS_FALSE); w_local_set(b, 18);
+            w_else(b); w_local_get(b, 9); w_i32_const(b, GEN_COMPLETED); w_i32_store(b, 24); w_end(b);
+        w_end(b);
+        w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_local_tee(b, 19); w_i32_wrap_i64(b); w_local_set(b, 10);
+        w_local_get(b, 10); w_push_static_str_atom(b, wm, rt, m, ATOM_VALUE); w_local_get(b, 17); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
+        w_local_get(b, 10); w_push_static_str_atom(b, wm, rt, m, ATOM_DONE); w_local_get(b, 18); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
+        w_local_get(b, 19); w_return(b);
+    w_end(b);
+}
+
 fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
     // params: 0=bi, 1=this_val, 2=argv, 3=argc, 4=new_target
@@ -772,6 +873,9 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_end(b);
     }
 
+    w_bi_case(b, BI_THROW_TYPE_ERROR);
+        w_type_error(b, wm, rt, m, "Restricted function property");
+    w_end(b);
     // ---- BI_UNSUPPORTED_EVAL ----
     w_bi_case(b, BI_UNSUPPORTED_EVAL);
         w_call(b, rt.fn_throw_unsupported_eval);
@@ -2081,6 +2185,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_end(b);
 
     // ---- Array constructors & prototype methods ----
+    emit_generator_methods(b, wm, rt, m);
     emit_array_iterator_methods(b, wm, rt, m);
     w_bi_case(b, BI_ARR_CTOR);
         w_local_get(b, 3); w_i32_const(b, 1); w_i32_eq(b);

@@ -423,7 +423,9 @@ recursive fn parse_function(l: Lexer&, m: Model&, a: Ast&, st: ParserState, is_e
     }
     var name_atom: i64 = -1;
     if parse_is_ident_like(l.cur) {
-        name_atom = parse_ident_atom(l, m, st);
+        var name_st = st;
+        if is_expr { name_st.in_gen = is_gen; name_st.in_async = is_async; }
+        name_atom = parse_ident_atom(l, m, name_st);
     } else if !is_expr {
         model_error(m, DIAG_SYNTAX, l.cur.start, "function declaration requires a name");
     }

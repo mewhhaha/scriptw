@@ -27,6 +27,7 @@ struct EeCtx {
     allow_super_property: bool = false,
     forbid_arguments: bool = false,
     in_generator: bool = false,
+    in_params: bool = false,
     var_scope: i64 = 0,
 }
 
@@ -169,11 +170,13 @@ recursive fn ee_check_func(ec: EeChecker&, m: Model&, a: const Ast&, fid: i64, c
     let param_strict = fctx.strict || ((f.flags & FN_ARROW) != 0) || ((f.flags & FN_METHOD) != 0) || has_non_simple;
     let decl_mark = ec.decls.len;
     let lbl_mark = ec.labels.len;
+    fctx.in_params = true;
     for i in f.params_len {
         let pid = a.ids[f.params_start + i];
         ee_collect_pat_decls(ec, m, a, pid, decl_mark, false, false, true, param_strict);
         ee_check_pat_exprs(ec, m, a, pid, fctx);
     }
+    fctx.in_params = false;
     if f.body_stmt >= 0 {
         let blk = a.stmts[f.body_stmt];
         if blk.kind == STMT_BLOCK {
@@ -320,6 +323,9 @@ recursive fn ee_check_expr(ec: EeChecker&, m: Model&, a: const Ast&, eid: i64, c
         } else { ee_check_expr(ec, m, a, e.a, ctx); }
         for i in e.c { ee_check_expr(ec, m, a, a.ids[e.b + i], ctx); }
     } else if e.kind == EXPR_SPREAD || e.kind == EXPR_AWAIT || e.kind == EXPR_YIELD || e.kind == EXPR_CHAIN {
+        if ctx.in_params && (e.kind == EXPR_YIELD || e.kind == EXPR_AWAIT) {
+            model_error(m, DIAG_EARLY, e.pos, "yield and await are forbidden in parameter initializers");
+        }
         ee_check_expr(ec, m, a, e.a, ctx);
     } else if e.kind == EXPR_UNARY {
         if e.op == UOP_DELETE && e.a >= 0 {

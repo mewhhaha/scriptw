@@ -36,6 +36,21 @@ const OK_TARR: i64 = 10;
 const OK_PRIM_WRAP: i64 = 11;
 const OK_ARGS: i64 = 12;
 const OK_PROXY: i64 = 13;
+// Generators use the ordinary object header. At +24 state, +28 frame,
+// +32 resume kind (next=0, return=1, throw=2), +40 incoming JS value.
+// Frame: +0 continuation, +4 function pointer, +8 this, +16 argc,
+// +20 copied argv, +24 saved locals followed by pending operand values.
+const OK_GENERATOR: i64 = 17;
+const OF_GENERATOR: i64 = 2048;
+const GEN_START: i64 = 0;
+const GEN_EXECUTING: i64 = 1;
+const GEN_SUSPENDED: i64 = 2;
+const GEN_COMPLETED: i64 = 3;
+const GEN_FORWARD: i64 = 4;
+const BI_GEN_NEXT: i64 = 328;
+const BI_GEN_RETURN: i64 = 329;
+const BI_GEN_THROW: i64 = 330;
+const BI_THROW_TYPE_ERROR: i64 = 331;
 const OK_ARRAY_ITER: i64 = 16;
 const OK_DVIEW: i64 = 15;
 const OK_RAW_JSON: i64 = 14;
@@ -425,6 +440,8 @@ root struct RtPlan {
     g_sab_proto: i64 = -1,
     g_abuf_proto: i64 = -1,
     g_array_values: i64 = -1,
+    g_gen_proto: i64 = -1,
+    g_gen_fn_proto: i64 = -1,
     g_array_iter_proto: i64 = -1,
     g_tarr_proto: i64 = -1,
     // Agent-wide identities and descriptions are shared by all realms.

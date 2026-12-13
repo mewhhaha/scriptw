@@ -137,6 +137,14 @@ const IR_REQUIRE_OBJECT: i64 = 141; // [value] -> [value] or throw TypeError
 const IR_HOME_OBJECT: i64 = 138; // class method's home object or active constructor
 const IR_GET_RECEIVER: i64 = 139; // [target, key, receiver] -> [value]
 
+// A generator runs parameter initialization before suspending at START.
+// YIELD consumes a value. Its continuation reads the incoming completion.
+const IR_CALLEE: i64 = 146; // self binding of a named function expression
+const IR_GEN_START: i64 = 142;
+const IR_YIELD: i64 = 143; // a = 1 to forward an iterator result from yield*
+const IR_RESUME_KIND: i64 = 144; // pushes i32 (resume kind == a)
+const IR_RESUME_VALUE: i64 = 145; // pushes the argument of next, return or throw
+
 // Async / Promise helpers.
 const IR_AWAIT: i64 = 135;      // [val] -> [unwrapped value]
 const IR_PROMISE_RESOLVE: i64 = 136; // [val] -> [promise]
@@ -325,6 +333,11 @@ fn ir_op_name(code: i64) -> const u8[:] {
     if code == IR_THROW { return "throw"; }
     if code == IR_THROW_TYPE_ERR { return "throw.type_error"; }
     if code == IR_RETURN { return "return"; }
+    if code == IR_CALLEE { return "callee"; }
+    if code == IR_GEN_START { return "generator.start"; }
+    if code == IR_YIELD { return "yield"; }
+    if code == IR_RESUME_KIND { return "resume.kind"; }
+    if code == IR_RESUME_VALUE { return "resume.value"; }
     if code == IR_AWAIT { return "await"; }
     if code == IR_PROMISE_RESOLVE { return "promise.resolve"; }
     if code == IR_PROMISE_REJECT { return "promise.reject"; }

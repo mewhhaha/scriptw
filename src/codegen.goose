@@ -2,6 +2,8 @@
 // Compiles optimized Spec/Lowering IR directly into standalone WebAssembly binaries
 // (no interpreter or VM embedded; minimal ~180B WASI fast path for pure constant programs).
 import std;
+import ast;
+import generator;
 import binary;
 import model;
 import resolve;
@@ -94,6 +96,7 @@ fn cg_normalize_prop_key(b: u8[>..]&, rt: const RtPlan&, loc_key: i64) {
 fn cg_analyze_fast_arity(ir: const IrModule&, fid: i64) -> i64 {
     if fid == 0 { return -1; }
     let f = ir.funcs[fid];
+    if (f.flags & FN_GEN) != 0 { return -1; }
     if f.arity > 4 { return -1; }
     var max_arg: i64 = f.arity - 1;
     for i in f.ops_len {
@@ -200,6 +203,9 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     let f = ir.funcs[fid];
     var b: u8[>..] = [];
 
+    let is_gen = (f.flags & FN_GEN) != 0;
+    var plan = GenPlan {};
+    if is_gen { gen_plan(plan, ir, f); }
     // Count IR_TRY_BEGIN ops so every nested try gets its own saved arg-stack pointer local!
     var try_count: i64 = 0;
     for i in f.ops_len {
@@ -214,7 +220,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     let S2: i64 = param_count + 2;
     let S3: i64 = param_count + 3;
     let try_sp_base: i64 = param_count + 6;
-    let num_i32_locals: i64 = 6 + try_count;
+    let num_i32_locals: i64 = if is_gen { 7 } else { 6 + try_count };
 
     // i64 locals start right after i32 locals:
     //   i64_base + 0..5 = scratch T0..T5
@@ -225,7 +231,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     let T2: i64 = i64_base + 2;
     let T3: i64 = i64_base + 3;
     let js_loc_base: i64 = i64_base + 6;
-    let num_i64_locals: i64 = 6 + f.local_count;
+    let num_i64_locals: i64 = 6 + f.local_count + plan.max_depth;
     let F0: i64 = i64_base + num_i64_locals;
 
     // Initialize JS local slots to `undefined` (skip for tiny fast functions whose slots are initialized in IR!).
@@ -234,6 +240,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         w_local_set(b, js_loc_base + s);
     }
 
+    if is_gen { gen_prologue(b, rt, plan, js_loc_base, f.local_count + plan.max_depth); }
     var try_alloc: i64 = 0;
     var try_sp_stack: i64[>..] = [];
     var try_catch_stack: i64[>..] = [];
@@ -245,7 +252,19 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         let next_is_to_bool = (i + 1 < f.ops_len) && (ir.ops[f.ops_start + i + 1].code == IR_TO_BOOL);
         i += 1;
 
-        if c == IR_NOP {
+        if is_gen {
+            let pt = plan.points[i - 1];
+            if pt.block_id >= 0 { gen_enter_block(b, rt, pt, js_loc_base + f.local_count); }
+            if gen_boundary(c) {
+                gen_terminate(b, wm, rt, m, plan, ir, f, i - 1, js_loc_base);
+                continue;
+            }
+        }
+        if c == IR_RESUME_KIND {
+            w_local_get(b, 4); w_i32_wrap_i64(b); w_i32_load(b, 32); w_i32_const(b, op.a); w_i32_eq(b);
+        } else if c == IR_RESUME_VALUE {
+            w_local_get(b, 4); w_i32_wrap_i64(b); w_i64_load(b, 40);
+        } else if c == IR_NOP {
             // nothing
         } else if c == IR_UNDEF {
             w_i64_const(b, JS_UNDEF);
@@ -386,7 +405,8 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         } else if c == IR_THIS {
             w_local_get(b, 1);
         } else if c == IR_NEW_TARGET {
-            w_local_get(b, 4);
+            if is_gen { w_i64_const(b, JS_UNDEF); }
+            else { w_local_get(b, 4); }
         } else if c == IR_ARG_GET {
             if is_fast {
                 w_local_get(b, 2 + op.a);
@@ -704,7 +724,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_end(b);
             w_end(b);
             w_local_get(b, T0);
-        } else if c == IR_HOME_OBJECT {
+        } else if c == IR_HOME_OBJECT || c == IR_CALLEE {
             w_local_get(b, 0); w_i64_load(b, f.upval_len * 4);
         } else if c == IR_GET_RECEIVER {
             w_call(b, rt.fn_get_receiver);
@@ -771,7 +791,10 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             let tf = ir.funcs[op.a];
             // The final environment slot records the class home object.
             // new.target may be a further subclass and cannot stand in for it.
-            let extra = if op.b == 0 { 0 } else { 8 };
+            // Named function expressions bind the function itself. They
+            // never also have a method home object.
+            let self_binding = (tf.flags & FN_EXPR) != 0 && tf.name_atom >= 0;
+            let extra = if op.b == 0 && !self_binding { 0 } else { 8 };
             if tf.upval_len == 0 && extra == 0 {
                 w_i32_const(b, 0);
                 w_local_set(b, S2);
@@ -795,12 +818,12 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_i32_const(b, rt.js_table_slots[op.a]);
             w_local_get(b, S2);
             w_i32_const(b, tf.arity);
-            w_i32_const(b, 0);
+            w_i32_const(b, if (tf.flags & FN_GEN) != 0 { -1 } else { 0 });
             w_call(b, rt.fn_new_fn);
-            if op.b != 0 {
+            if extra != 0 {
                 w_local_set(b, T0);
                 w_local_get(b, S2);
-                if op.b < 0 { w_local_get(b, T0); }
+                if op.b <= 0 { w_local_get(b, T0); }
                 else { w_local_get(b, js_loc_base + op.b - 1); }
                 w_i64_store(b, tf.upval_len * 4);
                 w_local_get(b, T0);
@@ -1021,6 +1044,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         }
     }
 
+    if is_gen { w_end(b); w_end(b); }
     // Fallback return value in case control reaches function end.
     w_i64_const(b, JS_UNDEF);
     let target_fidx = if is_fast { rt.js_fast_funcs[fid] } else { rt.js_wasm_funcs[fid] };
@@ -1200,6 +1224,8 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.g_sab_proto = wm_add_global_i32(wm, true, 0);
     rt.g_abuf_proto = wm_add_global_i32(wm, true, 0);
     rt.g_array_values = wm_add_global_i32(wm, true, 0);
+    rt.g_gen_proto = wm_add_global_i32(wm, true, 0);
+    rt.g_gen_fn_proto = wm_add_global_i32(wm, true, 0);
     rt.g_array_iter_proto = wm_add_global_i32(wm, true, 0);
     rt.g_tarr_proto = wm_add_global_i32(wm, true, 0);
     rt.g_sym_registry = wm_add_global_i32(wm, true, 0);
