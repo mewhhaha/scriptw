@@ -362,6 +362,23 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_buffer_getter(b, wm, rt, m, "byteLength", BI_TARR_BYTES);
     w_buffer_getter(b, wm, rt, m, "byteOffset", BI_TARR_OFFSET);
     w_buffer_getter(b, wm, rt, m, "buffer", BI_TARR_BUFFER);
+    w_def_builtin(b, wm, rt, m, 1, "map", BI_TARR_MAP, 1);
+    w_def_builtin(b, wm, rt, m, 1, "filter", BI_TARR_FILTER, 1);
+    w_def_builtin(b, wm, rt, m, 1, "forEach", BI_TARR_FOR_EACH, 1);
+    w_def_builtin(b, wm, rt, m, 1, "some", BI_TARR_SOME, 1);
+    w_def_builtin(b, wm, rt, m, 1, "every", BI_TARR_EVERY, 1);
+    w_def_builtin(b, wm, rt, m, 1, "find", BI_TARR_FIND, 1);
+    w_def_builtin(b, wm, rt, m, 1, "findIndex", BI_TARR_FIND_INDEX, 1);
+    w_def_builtin(b, wm, rt, m, 1, "findLast", BI_TARR_FIND_LAST, 1);
+    w_def_builtin(b, wm, rt, m, 1, "findLastIndex", BI_TARR_FIND_LAST_INDEX, 1);
+    w_def_builtin(b, wm, rt, m, 1, "reduce", BI_TARR_REDUCE, 1);
+    w_def_builtin(b, wm, rt, m, 1, "reduceRight", BI_TARR_REDUCE_RIGHT, 1);
+    w_def_builtin(b, wm, rt, m, 1, "at", BI_TARR_AT, 1);
+    w_def_builtin(b, wm, rt, m, 1, "includes", BI_TARR_INCLUDES, 1);
+    w_def_builtin(b, wm, rt, m, 1, "indexOf", BI_TARR_INDEX_OF, 1);
+    w_def_builtin(b, wm, rt, m, 1, "lastIndexOf", BI_TARR_LAST_INDEX_OF, 1);
+    w_def_builtin(b, wm, rt, m, 1, "copyWithin", BI_TARR_COPY_WITHIN, 2);
+    w_def_builtin(b, wm, rt, m, 1, "reverse", BI_TARR_REVERSE, 0);
     w_def_builtin(b, wm, rt, m, 1, "slice", BI_TARR_SLICE, 2);
     w_def_builtin(b, wm, rt, m, 1, "subarray", BI_TARR_SUBARRAY, 2);
     w_def_builtin(b, wm, rt, m, 1, "fill", BI_TARR_FILL, 1);
@@ -4485,6 +4502,9 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_i64_const(b, JS_UNDEF); w_return(b);
     w_end(b);
     emit_typed_slice(b, wm, rt, m);
+    emit_typed_callbacks(b, wm, rt, m);
+    emit_typed_search(b, wm, rt, m);
+    emit_typed_reorder(b, wm, rt, m);
 
     // ---- encodeURIComponent / decodeURIComponent ----
     w_bi_case(b, BI_ENCODE_URI_COMP);

@@ -1204,6 +1204,22 @@ try { new WeakRef(Symbol.for("x")); } catch (e) { print(e.name); }
         False,
     ),
     (
+        "typed_array_iteration_and_search",
+        """
+const a = new Int16Array([1, 2, 3, 4]);
+let selected = a.map((v, i, src) => v + src[i]).filter(v => v > 3);
+print(selected.constructor.name, selected.reduceRight((x,y) => x*10+y), a.findLastIndex(v => v%2));
+print(a.every(v => v < 5), a.some(v => v == 4), a.at(-2), a.indexOf(3, -2));
+const b = new Float32Array([NaN, 0, 0]);
+print(b.includes(NaN), b.indexOf(NaN), b.lastIndexOf(-0));
+print(Array.from(a.copyWithin(1,0,3).reverse()).join(","));
+const buf = new ArrayBuffer(4, {maxByteLength: 8}), log = [];
+new Uint8Array(buf).forEach((v, i) => { if (!i) buf.resize(1); log.push(String(v)); });
+print(log.join(","));
+""",
+        False,
+    ),
+    (
         "typed_array_species_and_shared_views",
         """
 const a = new Uint16Array([10,20,30,40,50,60]);

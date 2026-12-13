@@ -61,9 +61,13 @@ fn buffer_prototype(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, fallba
 // Interpret start and end relative to the original length (local 8).
 // Conversions may execute JavaScript, including resize and detach operations.
 fn buffer_relative_index(b: u8[>..]&, rt: const RtPlan&, arg: i64) {
+    buffer_index_default(b, rt, arg, arg != 0);
+}
+
+fn buffer_index_default(b: u8[>..]&, rt: const RtPlan&, arg: i64, use_length: bool) {
     w_bi_arg(b, arg); w_local_tee(b, 15); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
     w_if(b, WT_I32);
-        if arg == 0 { w_i32_const(b, 0); } else { w_local_get(b, 8); }
+        if use_length { w_local_get(b, 8); } else { w_i32_const(b, 0); }
     w_else(b);
         w_local_get(b, 15); w_call(b, rt.fn_to_num); w_f64_trunc(b); w_local_tee(b, 21);
         w_f64_const(b, 0.0); w_f64_lt(b);
