@@ -76,6 +76,7 @@ fn w_init_plain(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_def_builtin(b, wm, rt, m, 1, "until", BI_PLAIN_UNTIL + base, 1);
         w_def_builtin(b, wm, rt, m, 1, "toLocaleString", BI_PLAIN_LOCALE + base, 0);
         w_def_builtin(b, wm, rt, m, 1, "valueOf", BI_PLAIN_VALUE + base, 0);
+        if k != 0 { w_def_builtin(b, wm, rt, m, 1, "round", BI_PLAIN_ROUND + base, 1); }
         if k != 2 { w_def_builtin(b, wm, rt, m, 1, "toZonedDateTime", BI_PLAIN_ZONE + base, 1); }
         if k == 0 { w_def_builtin(b, wm, rt, m, 1, "toPlainDateTime", BI_PLAIN_DATETIME, 0); }
         if k == 1 {

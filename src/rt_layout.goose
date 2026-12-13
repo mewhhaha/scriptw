@@ -514,6 +514,7 @@ const BI_PLAIN_ZONE: i64 = 618;
 const BI_PLAIN_DATE: i64 = 619;
 const BI_PLAIN_TIME: i64 = 620;
 const BI_PLAIN_DATETIME: i64 = 621;
+const BI_PLAIN_ROUND: i64 = 622;
 const BI_PLAIN_YEAR: i64 = 623;
 const BI_PLAIN_ADD: i64 = 646;
 const BI_PLAIN_SUBTRACT: i64 = 647;

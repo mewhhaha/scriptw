@@ -137,6 +137,14 @@ fn w_plain_midnight(b: u8[>..]&) {
     w_f64_const(b, 86400000.0); w_f64_mul(b);
 }
 
+fn w_plain_range(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_local_get(b, 21); w_f64_const(b, -8640000086400000.0); w_f64_ge(b);
+    w_local_get(b, 21); w_f64_const(b, 8640000086400000.0); w_f64_lt(b); w_i32_and(b); w_i32_eqz(b);
+    w_plain_kind(b, OK_PLAIN_DATETIME); w_local_get(b, 21); w_f64_const(b, -8640000086400000.0); w_f64_eq(b);
+    w_i32_and(b); w_local_get(b, 34); w_f64_const(b, 0.0); w_f64_eq(b); w_i32_and(b); w_i32_or(b);
+    w_instant_check(b, wm, rt, m);
+}
+
 fn w_plain_new(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_plain_kind(b, OK_PLAIN_DATE);
     w_if(b, WT_VOID);
@@ -149,11 +157,7 @@ fn w_plain_new(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_global_get(b, rt.g_plain_time); w_local_set(b, 9);
         w_else(b); w_global_get(b, rt.g_plain_datetime); w_local_set(b, 9); w_end(b);
     w_end(b);
-    w_local_get(b, 21); w_f64_const(b, -8640000086400000.0); w_f64_ge(b);
-    w_local_get(b, 21); w_f64_const(b, 8640000086400000.0); w_f64_lt(b); w_i32_and(b); w_i32_eqz(b);
-    w_plain_kind(b, OK_PLAIN_DATETIME); w_local_get(b, 21); w_f64_const(b, -8640000086400000.0); w_f64_eq(b);
-    w_i32_and(b); w_local_get(b, 34); w_f64_const(b, 0.0); w_f64_eq(b); w_i32_and(b); w_i32_or(b);
-    w_instant_check(b, wm, rt, m);
+    w_plain_range(b, wm, rt, m);
     w_bi_case(b, BI_PLAIN_CTOR);
         w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get); w_local_set(b, 16);
         w_is_objlike_local(b, 16); w_if(b, WT_VOID); w_local_get(b, 16); w_i32_wrap_i64(b); w_local_set(b, 9); w_end(b);
@@ -356,7 +360,40 @@ fn w_plain_compare(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_i32_sub(b); w_f64_convert_i32_s(b); w_call(b, rt.fn_box_f64); w_return(b);
 }
 
-fn w_plain_text(b: u8[>..]&, rt: const RtPlan&) {
+fn w_plain_clock_options(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    // The shared rounding code uses 12 for the rounding mode.
+    w_local_get(b, 12); w_i64_extend_i32_u(b); w_local_set(b, 20);
+    w_i32_const(b, 0); w_local_set(b, 12);
+    instant_options(b, wm, rt, m, true);
+    instant_round(b, wm, rt, m, true);
+    w_local_get(b, 20); w_i32_wrap_i64(b); w_local_set(b, 12);
+    w_plain_range(b, wm, rt, m);
+}
+
+fn w_plain_text(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_i32_const(b, -1); w_local_set(b, 10);
+    w_bi_case(b, BI_PLAIN_STRING);
+        w_plain_kind(b, OK_PLAIN_TIME); w_i32_eqz(b);
+        w_if(b, WT_VOID);
+            w_bi_arg(b, 0); w_local_tee(b, 16); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
+            w_if(b, WT_VOID);
+                w_is_objlike_local(b, 16); w_i32_eqz(b);
+                w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected Temporal options"); w_end(b);
+                instant_option(b, wm, rt, m, "calendarName");
+                w_if(b, WT_VOID);
+                    instant_str(b, wm, rt, m);
+                    w_block(b, WT_VOID);
+                        instant_is(b, wm, rt, m, "auto"); instant_is(b, wm, rt, m, "never"); w_i32_or(b); w_br_if(b, 0);
+                        instant_is(b, wm, rt, m, "always"); w_if(b, WT_VOID); w_i32_const(b, 1); w_local_set(b, 13); w_br(b, 1); w_end(b);
+                        instant_is(b, wm, rt, m, "critical"); w_if(b, WT_VOID); w_i32_const(b, 2); w_local_set(b, 13); w_br(b, 1); w_end(b);
+                        big_error(b, wm, rt, m, 3, "Invalid calendarName");
+                    w_end(b);
+                w_end(b);
+            w_end(b);
+        w_end(b);
+        w_plain_kind(b, OK_PLAIN_DATE); w_i32_eqz(b);
+        w_if(b, WT_VOID); w_plain_clock_options(b, wm, rt, m); w_end(b);
+    w_end(b);
     w_date_split(b); w_i32_const(b, MEM_TMP_BUF); w_local_set(b, 5);
     w_plain_kind(b, OK_PLAIN_TIME); w_i32_eqz(b);
     w_if(b, WT_VOID);
@@ -364,9 +401,16 @@ fn w_plain_text(b: u8[>..]&, rt: const RtPlan&) {
     w_end(b);
     w_plain_kind(b, OK_PLAIN_DATETIME); w_if(b, WT_VOID); w_date_char(b, 84); w_end(b);
     w_plain_kind(b, OK_PLAIN_DATE); w_i32_eqz(b);
-    w_if(b, WT_VOID); w_i32_const(b, -1); w_local_set(b, 10); instant_clock_text(b); w_end(b);
+    w_if(b, WT_VOID); instant_clock_text(b); w_end(b);
     w_i32_const(b, MEM_TMP_BUF); w_local_get(b, 5); w_i32_const(b, MEM_TMP_BUF); w_i32_sub(b);
-    w_call(b, rt.fn_str_alloc); w_return(b);
+    w_call(b, rt.fn_str_alloc); w_local_set(b, 15);
+    w_local_get(b, 13); w_if(b, WT_VOID);
+        w_local_get(b, 15); w_local_get(b, 13); w_i32_const(b, 2); w_i32_eq(b);
+        w_if(b, WT_I64); w_push_static_str(b, wm, rt, m, "[!u-ca=iso8601]");
+        w_else(b); w_push_static_str(b, wm, rt, m, "[u-ca=iso8601]"); w_end(b);
+        w_call(b, rt.fn_str_concat); w_return(b);
+    w_end(b);
+    w_local_get(b, 15); w_return(b);
 }
 
 // Read overflow after converting the duration. PlainTime has no options.
@@ -461,7 +505,10 @@ fn emit_plain(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_is_op(b, BI_PLAIN_ADD); w_is_op(b, BI_PLAIN_SUBTRACT); w_i32_or(b);
     w_if(b, WT_VOID); w_plain_add(b, wm, rt, m); w_end(b);
     w_local_get(b, 0); w_i32_const(b, BI_PLAIN_LOCALE); w_i32_le_u(b);
-    w_if(b, WT_VOID); w_plain_text(b, rt); w_end(b);
+    w_if(b, WT_VOID); w_plain_text(b, wm, rt, m); w_end(b);
+    w_bi_case(b, BI_PLAIN_ROUND);
+        w_plain_clock_options(b, wm, rt, m); w_plain_new(b, wm, rt, m);
+    w_end(b);
     w_bi_case(b, BI_PLAIN_ZONE);
         w_bi_arg(b, 0); w_local_set(b, 16); w_zoned_local(b, wm, rt, m);
     w_end(b);

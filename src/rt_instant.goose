@@ -419,23 +419,25 @@ fn instant_fraction_option(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&,
 // Read options in observable order. 10 precision (-1 auto, -2 minute),
 // 12 rounding direction, 13 explicit zone, 14 offset minutes, 32 increment,
 // 33 nanoseconds per unit. Defer unit validation until after the zone lookup.
-fn instant_options(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+fn instant_options(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, plain: bool) {
+    let round_op = if plain { BI_PLAIN_ROUND } else { BI_INSTANT_ROUND };
+    let string_op = if plain { BI_PLAIN_STRING } else { BI_INSTANT_STRING };
     w_i32_const(b, -1); w_local_set(b, 10);
     w_f64_const(b, 1.0); w_local_set(b, 32);
     w_f64_const(b, 1.0); w_local_set(b, 33);
     w_block(b, WT_VOID);
         w_is_op(b, BI_INSTANT_JSON); w_is_op(b, BI_INSTANT_LOCALE); w_i32_or(b); w_br_if(b, 0);
         w_bi_arg(b, 0); w_local_set(b, 16);
-        w_is_op(b, BI_INSTANT_STRING); w_local_get(b, 16); w_i64_const(b, JS_UNDEF); w_i64_eq(b); w_i32_and(b); w_br_if(b, 0);
+        w_is_op(b, string_op); w_local_get(b, 16); w_i64_const(b, JS_UNDEF); w_i64_eq(b); w_i32_and(b); w_br_if(b, 0);
         w_block(b, WT_VOID);
-            w_bi_case(b, BI_INSTANT_ROUND);
+            w_bi_case(b, round_op);
                 w_i32_const(b, 2); w_local_set(b, 12);
                 w_has_tag_local(b, 16, TAG_STR);
                 w_if(b, WT_VOID); w_local_get(b, 16); w_local_set(b, 17); w_br(b, 2); w_end(b);
             w_end(b);
             w_is_objlike_local(b, 16); w_i32_eqz(b);
             w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected Temporal options object"); w_end(b);
-            w_bi_case(b, BI_INSTANT_ROUND);
+            w_bi_case(b, round_op);
                 instant_option(b, wm, rt, m, "roundingIncrement");
                 w_if(b, WT_VOID);
                     w_local_get(b, 15); w_call(b, rt.fn_to_num); w_f64_trunc(b); w_local_tee(b, 32);
@@ -459,21 +461,23 @@ fn instant_options(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_end(b);
             instant_option(b, wm, rt, m, "smallestUnit"); w_if(b, WT_VOID); instant_str(b, wm, rt, m); w_end(b);
             w_local_get(b, 15); w_local_set(b, 17);
-            w_bi_case(b, BI_INSTANT_STRING);
-                instant_option(b, wm, rt, m, "timeZone");
-                w_if(b, WT_VOID);
-                    w_has_tag_local(b, 15, TAG_STR); w_i32_eqz(b);
-                    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected time zone string"); w_end(b);
-                    w_local_get(b, 15); w_call(b, rt.fn_zone_offset); w_local_tee(b, 22); w_local_get(b, 22); w_f64_ne(b);
-                    w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Invalid or unavailable time zone"); w_end(b);
-                    w_i32_const(b, 1); w_local_set(b, 13);
-                    w_local_get(b, 22); w_i32_trunc_sat_f64_s(b); w_local_set(b, 14);
+            if !plain {
+                w_bi_case(b, BI_INSTANT_STRING);
+                    instant_option(b, wm, rt, m, "timeZone");
+                    w_if(b, WT_VOID);
+                        w_has_tag_local(b, 15, TAG_STR); w_i32_eqz(b);
+                        w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected time zone string"); w_end(b);
+                        w_local_get(b, 15); w_call(b, rt.fn_zone_offset); w_local_tee(b, 22); w_local_get(b, 22); w_f64_ne(b);
+                        w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Invalid or unavailable time zone"); w_end(b);
+                        w_i32_const(b, 1); w_local_set(b, 13);
+                        w_local_get(b, 22); w_i32_trunc_sat_f64_s(b); w_local_set(b, 14);
+                    w_end(b);
                 w_end(b);
-            w_end(b);
+            }
         w_end(b);
         w_local_get(b, 17); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
         w_if(b, WT_VOID);
-            w_bi_case(b, BI_INSTANT_ROUND); big_error(b, wm, rt, m, 3, "Missing smallestUnit"); w_end(b);
+            w_bi_case(b, round_op); big_error(b, wm, rt, m, 3, "Missing smallestUnit"); w_end(b);
             w_br(b, 1);
         w_end(b);
         w_local_get(b, 17); w_local_set(b, 15);
@@ -483,9 +487,16 @@ fn instant_options(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             instant_unit(b, wm, rt, m, "millisecond", 3, 1000000.0);
             instant_unit(b, wm, rt, m, "second", 0, 1000000000.0);
             instant_unit(b, wm, rt, m, "minute", -2, 60000000000.0);
-            w_is_op(b, BI_INSTANT_STRING);
+            w_is_op(b, string_op);
             w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Invalid time precision"); w_end(b);
             instant_unit(b, wm, rt, m, "hour", -3, 3600000000000.0);
+            if plain {
+                w_local_get(b, 20); w_i64_const(b, OK_PLAIN_DATETIME); w_i64_eq(b);
+                w_if(b, WT_VOID);
+                    instant_is(b, wm, rt, m, "day"); instant_is(b, wm, rt, m, "days"); w_i32_or(b);
+                    w_if(b, WT_VOID); w_i32_const(b, -4); w_local_set(b, 10); w_f64_const(b, 86400000000000.0); w_local_set(b, 33); w_br(b, 2); w_end(b);
+                w_end(b);
+            }
             big_error(b, wm, rt, m, 3, "Invalid time unit");
         w_end(b);
     w_end(b);
@@ -493,7 +504,23 @@ fn instant_options(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
 
 // Round a nonnegative offset within a UTC day. Each integer intermediate
 // is at most 2 * 86400e9, so no fractional nanosecond is lost to binary64.
-fn instant_round(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+fn instant_round(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, plain: bool) {
+    if plain {
+        // Plain time increments must divide the next larger unit and
+        // cannot equal it. Rounding to a day allows exactly one day.
+        w_local_get(b, 10); w_i32_const(b, -4); w_i32_eq(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 32); w_f64_const(b, 1.0); w_f64_ne(b); w_instant_check(b, wm, rt, m);
+        w_else(b);
+            w_local_get(b, 10); w_i32_const(b, -3); w_i32_eq(b);
+            w_if(b, WT_I32); w_i32_const(b, 24);
+            w_else(b);
+                w_i32_const(b, 60); w_i32_const(b, 1000); w_local_get(b, 10); w_i32_const(b, 0); w_i32_le_s(b); w_select(b);
+            w_end(b); w_local_set(b, 6);
+            w_local_get(b, 32); w_i32_trunc_sat_f64_u(b); w_local_tee(b, 5); w_local_get(b, 6); w_i32_ge_u(b);
+            w_local_get(b, 6); w_local_get(b, 5); w_i32_rem_u(b); w_i32_or(b); w_instant_check(b, wm, rt, m);
+        w_end(b);
+    }
     w_local_get(b, 32); w_local_get(b, 33); w_f64_mul(b); w_local_set(b, 33);
     w_f64_const(b, 86400000000000.0); w_local_get(b, 33); w_f64_div(b); w_local_tee(b, 32);
     w_f64_trunc(b); w_local_get(b, 32); w_f64_ne(b);
@@ -512,8 +539,11 @@ fn instant_round(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 12); w_i32_const(b, 2); w_i32_eq(b);
         w_local_get(b, 12); w_i32_const(b, 4); w_i32_eq(b);
         w_local_get(b, 35); w_i64_trunc_sat_f64_s(b); w_i32_wrap_i64(b);
-        w_local_get(b, 22); w_i32_trunc_sat_f64_s(b); w_local_get(b, 32); w_i64_trunc_sat_f64_s(b); w_i32_wrap_i64(b); w_i32_mul(b);
-        w_i32_add(b); w_i32_const(b, 1); w_i32_and(b);
+        if !plain {
+            w_local_get(b, 22); w_i32_trunc_sat_f64_s(b); w_local_get(b, 32); w_i64_trunc_sat_f64_s(b); w_i32_wrap_i64(b); w_i32_mul(b);
+            w_i32_add(b);
+        }
+        w_i32_const(b, 1); w_i32_and(b);
         w_i32_and(b); w_i32_or(b); w_i32_and(b); w_i32_or(b); w_i32_and(b);
     w_end(b);
     w_if(b, WT_VOID); w_local_get(b, 35); w_f64_const(b, 1.0); w_f64_add(b); w_local_set(b, 35); w_end(b);
@@ -574,8 +604,8 @@ fn emit_instant_format(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     emit_zone_offset(wm, rt, m);
     var b: u8[>..] = [];
     w_collection_brand(b, wm, rt, m, OK_INSTANT);
-    instant_options(b, wm, rt, m);
-    instant_round(b, wm, rt, m);
+    instant_options(b, wm, rt, m, false);
+    instant_round(b, wm, rt, m, false);
     w_bi_case(b, BI_INSTANT_ROUND);
         w_local_get(b, 21); w_ms_to_ns(b, rt); w_i32_wrap_i64(b);
         w_local_get(b, 34); w_i64_trunc_sat_f64_s(b); w_call(b, rt.fn_bigint_from_i64); w_i32_wrap_i64(b);
