@@ -69,6 +69,22 @@ At `167ae3687` the 19 locale data groups used 1,051,236 bytes. Group compression
 
 Two passes of 31 alternating launches per version on Linux x64 measured median child CPU time for `build/scriptw-compiler build wasi -` (user plus system, CPU 10). Compiling `function fib(n){return n<=1?n:fib(n-1)+fib(n-2)} print(fib(30));` took 9.89 and 12.08 ms before compression, then 8.92 and 10.36 ms after. For `print(new Intl.NumberFormat("de-DE",{style:"currency",currency:"EUR"}).format(12345.6));` the medians were 10.67 and 11.87 ms before, then 9.65 and 9.98 ms after. Native output matched Node.js v24.19.0 for both programs. Execution time showed no consistent improvement.
 
+### Heap and collection measurements
+
+A local Node.js v24.19.0 WASI run on Linux x64 compared `458754fce` with `c503b79e6`. Twelve successive jobs each allocated 6,000 objects, kept one object through a closure in a Map, and requested a host collection when available. The final exported memory size fell from 31,260,672 to 6,094,848 bytes. Both runs printed `72078 3000 3011`. This measures the size of Wasm memory at exit. Process RSS and peak live data were not measured.
+
+On a chain of 16,000 object keys, the median CPU time of three interleaved launches of precompiled x64 programs fell from 2,290.90 ms at `7c05fed33` to 10.22 ms at `88fa13416`. Node.js v24.19.0 took 48.83 ms including startup. Elapsed medians on the shared machine were 6,744.32, 73.30 and 206.76 ms respectively. The loop inserted a new object for each key in a WeakMap, retrieved the next key, then walked from the head to the first missing key. Each run counted 16,001 objects. This workload stresses identity lookup. Small collections still use linear search.
+
+### Full run at `5dbf00885`
+
+The frozen compiler ran 53,616 files in 6,207 seconds. Of 102,994 executions, **95,309 passed, 3,906 failed and 3,779 explicitly reported unsupported dynamic evaluation**. That is 4,616 more passes than at `75e76701c`. Failures included 41 runtime timeouts, 438 missing early errors and no Wasm validation failures. The largest groups were `intl402/DateTimeFormat` (482 failures), `language/expressions` (405) and `staging/sm` (273). This run predates subsequent locale, Math, syntax, reflection, collection and tail-call changes.
+
+```sh
+ulimit -c 0
+export TMPDIR="$PWD/tmp"
+python3 scripts/run_test262.py --paths . --both-modes --jobs 8 --timeout 3 --json results.json >report 2>progress
+```
+
 ### Full run at `75e76701c`
 
 The frozen compiler ran 53,616 files in 4,768 seconds. Of 102,994 executions, **90,693 passed, 8,534 failed and 3,767 explicitly reported unsupported dynamic evaluation**. That is 3,573 more passes than at `1f6fe7cfb`. Failures included 17 runtime timeouts, 438 missing early errors and no Wasm validation failures. The largest groups were `intl402/Temporal` (2,788 failures), `intl402/NumberFormat` (500) and `intl402/DateTimeFormat` (488). This run predates the later class, Uint8Array, calendar, named time zone and locale changes.
@@ -326,6 +342,21 @@ These results cover later commits. The eight validation failures all came from `
 | `6ce6cf8df` | Date and Temporal locale selection above with ListFormat | 433 | 866 | 862 | 0 | 4 |
 | `0e2c2a2cb` | Intl constructors, number, date, time, duration and locale methods | 1,259 | 2,518 | 2,504 | 0 | 14 |
 | `069fb555e` | DisplayNames | 57 | 114 | 108 | 0 | 6 |
+| `3da77db8b` | Complete intl402 subtree with Temporal and segmentation | 3,382 | 6,764 | 6,728 | 6 | 30 |
+| `23d764fe2` | Math including exact summation and Float16 rounding | 327 | 654 | 654 | 0 | 0 |
+| `23d764fe2` | Literals, assignments, arrows, objects, remainder and super references | 3,506 | 6,572 | 6,430 | 0 | 142 |
+| `3c411d4db` | Complete intl402 subtree after forwarding array locale arguments | 3,382 | 6,764 | 6,734 | 0 | 30 |
+| `fd973eae6` | Object, Proxy, Reflect, instanceof and legacy Object and Proxy cases | 4,019 | 7,992 | 7,899 | 6 | 87 |
+| `e38053bcd` | Annex B language, assignment targets, if, switch and comments | 1,401 | 1,944 | 1,351 | 22 | 571 |
+| `fc67ce55f` | Legacy RegExp, optional chains, operators, block scopes, whitespace, comments and Annex B statements | 462 | 893 | 839 | 2 | 52 |
+| `458754fce` | Function, ThrowTypeError, arguments objects and optional chaining | 824 | 1,457 | 1,138 | 2 | 317 |
+| `c503b79e6` | FinalizationRegistry, WeakRef, host GC, object sealing, revoked prototypes, optional chains and legacy RegExp | 201 | 400 | 382 | 3 | 15 |
+| `7c05fed33` | WeakMap, WeakSet, WeakRef and FinalizationRegistry | 302 | 603 | 593 | 0 | 10 |
+| `6ae09386c` | Tail-call optimization and catchable recursion limits | 36 | 36 | 33 | 0 | 3 |
+| `6ae09386c` | Map, Set, WeakMap, WeakSet and the deep weak chain | 814 | 1,622 | 1,610 | 0 | 12 |
+| `b3f616148` | Number, parseFloat, parseInt and legacy conversion cases | 470 | 940 | 934 | 0 | 6 |
+| `b3f616148` | Complete Atomics subtree with host clock and agent API | 389 | 778 | 560 | 218 | 0 |
+| `e0fc24513` | ShadowRealm, top-level await, namespaces, attributes and deferred, byte and source imports | 450 | 515 | 443 | 0 | 72 |
 
 Commands in table order, run from the corresponding checkout with a writable temporary directory and a release compiler. Each report path is relative to that checkout.
 
@@ -531,6 +562,21 @@ python3 scripts/run_test262.py --paths intl402/DateTimeFormat,intl402/Date,intl4
 python3 scripts/run_test262.py --paths intl402/DateTimeFormat,intl402/Date,intl402/Temporal/Instant/prototype/toLocaleString,intl402/Temporal/ZonedDateTime/prototype/toLocaleString,intl402/Temporal/PlainDateTime/prototype/toLocaleString,intl402/Temporal/PlainDate/prototype/toLocaleString,intl402/Temporal/PlainMonthDay/prototype/toLocaleString,intl402/Temporal/PlainYearMonth/prototype/toLocaleString,intl402/Temporal/PlainTime/prototype/toLocaleString,intl402/ListFormat --both-modes --jobs 5 --timeout 12 --json ../dt166.json
 python3 scripts/run_test262.py --paths intl402/Intl/getCanonicalLocales,intl402/Locale,intl402/Collator,intl402/String,intl402/NumberFormat,intl402/Number,intl402/BigInt,intl402/DateTimeFormat,intl402/Date,intl402/Temporal/Instant/prototype/toLocaleString,intl402/Temporal/ZonedDateTime/prototype/toLocaleString,intl402/Temporal/PlainDateTime/prototype/toLocaleString,intl402/Temporal/PlainDate/prototype/toLocaleString,intl402/Temporal/PlainMonthDay/prototype/toLocaleString,intl402/Temporal/PlainYearMonth/prototype/toLocaleString,intl402/Temporal/PlainTime/prototype/toLocaleString,intl402/ListFormat,intl402/PluralRules,intl402/RelativeTimeFormat,intl402/DurationFormat,intl402/Temporal/Duration/prototype/toLocaleString --both-modes --jobs 5 --timeout 12 --json ../intl171.json
 python3 scripts/run_test262.py --paths intl402/DisplayNames --both-modes --jobs 4 --timeout 12 --json build/dn173.json
+python3 scripts/run_test262.py --paths intl402 --both-modes --jobs 5 --timeout 12 --json ../allintl175.json
+python3 scripts/run_test262.py --paths built-ins/Math --both-modes --jobs 4 --timeout 12 --json ../math184.json
+python3 scripts/run_test262.py --paths language/literals,language/expressions/assignment,language/expressions/assignmenttargettype,language/expressions/arrow-function,language/expressions/object,language/expressions/async-arrow-function,language/expressions/compound-assignment,language/expressions/modulus,language/expressions/super --both-modes --jobs 5 --timeout 12 --json ../syntax184.json
+python3 scripts/run_test262.py --paths intl402 --both-modes --jobs 5 --timeout 12 --json ../allintl185.json
+python3 scripts/run_test262.py --paths built-ins/Object,built-ins/Proxy,built-ins/Reflect,built-ins/Function/prototype/Symbol.hasInstance,language/expressions/instanceof,annexB/built-ins/Object,staging/sm/object,staging/sm/Proxy --both-modes --jobs 5 --timeout 12 --json ../obj191.json
+python3 scripts/run_test262.py --paths annexB/language,language/expressions/assignmenttargettype,language/statements/if,language/statements/switch,language/comments --both-modes --jobs 3 --timeout 12 --json ../annex193.json
+python3 scripts/run_test262.py --paths annexB/built-ins/RegExp,annexB/language/literals/regexp,language/expressions/optional-chaining,language/expressions/coalesce,language/expressions/exponentiation,language/block-scope,language/white-space,language/comments,annexB/language/statements --both-modes --jobs 3 --timeout 12 --json ../rx199.json
+python3 scripts/run_test262.py --paths built-ins/Function,built-ins/ThrowTypeError,language/arguments-object,language/expressions/optional-chaining --both-modes --jobs 3 --timeout 12 --json ../func202.json
+python3 scripts/run_test262.py --paths built-ins/FinalizationRegistry,built-ins/WeakRef,built-ins/Object/seal/seal-finalizationregistry.js,language/expressions/optional-chaining,annexB/built-ins/RegExp,annexB/language/literals/regexp,staging/sm/Proxy/revoked-get-function-realm-typeerror.js,staging/sm/extensions/ArrayBuffer-slice-arguments-detaching.js,staging/sm/extensions/DataView-construct-arguments-detaching.js,staging/sm/extensions/DataView-set-arguments-detaching.js,staging/sm/extensions/dataview.js,staging/sm/extensions/recursion.js,staging/sm/extensions/regress-650753.js,staging/sm/extensions/typedarray-set-detach.js,staging/sm/extensions/weakmap.js,staging/sm/generators/gen-with-call-obj.js,staging/sm/generators/iteration.js,staging/sm/object/clear-dictionary-accessor-getset.js,staging/sm/regress/regress-1507322-deep-weakmap.js,staging/sm/regress/regress-592556-c35.js,staging/sm/regress/regress-596103.js,staging/sm/statements/for-in-with-gc-and-unvisited-deletion.js --both-modes --jobs 3 --timeout 15 --json ../combined204.json
+python3 scripts/run_test262.py --paths built-ins/WeakMap,built-ins/WeakSet,built-ins/WeakRef,built-ins/FinalizationRegistry --both-modes --jobs 3 --timeout 15 --json ../weak205.json
+python3 scripts/run_test262.py --paths built-ins/Proxy/revocable/tco-fn-realm.js,language/expressions/call/tco-call-args.js,language/expressions/call/tco-member-args.js,language/expressions/call/tco-non-eval-function-dynamic.js,language/expressions/call/tco-non-eval-function.js,language/expressions/call/tco-non-eval-global.js,language/expressions/call/tco-non-eval-with.js,language/expressions/coalesce/tco-pos-null.js,language/expressions/coalesce/tco-pos-undefined.js,language/expressions/comma/tco-final.js,language/expressions/conditional/tco-cond.js,language/expressions/conditional/tco-pos.js,language/expressions/logical-and/tco-right.js,language/expressions/logical-or/tco-right.js,language/expressions/tagged-template/tco-call.js,language/expressions/tagged-template/tco-member.js,language/expressions/tco-pos.js,language/statements/block/tco-stmt-list.js,language/statements/block/tco-stmt.js,language/statements/do-while/tco-body.js,language/statements/for/tco-const-body.js,language/statements/for/tco-let-body.js,language/statements/for/tco-lhs-body.js,language/statements/for/tco-var-body.js,language/statements/if/tco-else-body.js,language/statements/if/tco-if-body.js,language/statements/labeled/tco.js,language/statements/return/tco.js,language/statements/switch/tco-case-body-dflt.js,language/statements/switch/tco-case-body.js,language/statements/switch/tco-dftl-body.js,language/statements/try/tco-catch-finally.js,language/statements/try/tco-catch.js,language/statements/try/tco-finally.js,language/statements/while/tco-body.js,staging/sm/extensions/recursion.js --both-modes --jobs 3 --timeout 15 --json ../tco209.json
+python3 scripts/run_test262.py --paths built-ins/WeakMap,built-ins/WeakSet,built-ins/Map,built-ins/Set,staging/sm/regress/regress-1507322-deep-weakmap.js --both-modes --jobs 4 --timeout 15 --json ../col209.json
+python3 scripts/run_test262.py --paths built-ins/parseFloat,built-ins/parseInt,built-ins/Number,staging/sm/Number,staging/sm/global/parseInt-01.js --both-modes --jobs 3 --timeout 12 --json ../nums211.json
+python3 scripts/run_test262.py --paths built-ins/Atomics --both-modes --jobs 3 --timeout 12 --json ../atom211.json
+python3 scripts/run_test262.py --paths built-ins/ShadowRealm,language/module-code/top-level-await,language/module-code/namespace,language/import/import-attributes,language/import/import-bytes,language/import/import-defer/evaluation-triggers,language/module-code/source-phase-import,staging/source-phase-imports --both-modes --jobs 4 --timeout 12 --json ../realm213.json
 ```
 
 ### Full baseline at `5948b5da9`
@@ -613,7 +659,7 @@ python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 3 --json rep
 | `src/opt.goose` | Constant folding, direct WASI print fast path, capability analysis |
 | `src/wasm_enc.goose` | WebAssembly 3.0 binary encoder (`try_table`, `call_indirect`, bulk memory) |
 | `src/rt_layout.goose` | NaN-boxed `JSVal` tags, linear-memory object/array/TypedArray ABI, `RtPlan` |
-| `src/rt_core.goose` | Bump allocator, WASI I/O, `ToPrimitive`/`ToNumber`/`ToString`, IEEE-754 math, operators |
+| `src/rt_core.goose` | Raw allocation, WASI I/O, `ToPrimitive`/`ToNumber`/`ToString`, IEEE-754 math, operators |
 | `src/rt_obj.goose` | Strings, objects, prototypes, arrays, iterators, closures, calls, classes |
 | `src/rt_bigint.goose` | Variable-width BigInt arithmetic, binary64 conversion and decimal formatting |
 | `src/rt_buffer.goose` | ArrayBuffer, single-instance SharedArrayBuffer and DataView operations |
@@ -652,6 +698,11 @@ python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 3 --json rep
 | `src/rt_durationformat.goose` | Unit widths, digital times and exact subsecond values |
 | `src/rt_displaynames.goose` | Language, region, script, calendar, field and currency names |
 | `src/rt_datetimeformat.goose` | Calendar and time zone projection, component styles and interval parts |
+| `src/rt_shadow.goose` | ShadowRealm callable wrappers, primitive transfer and exception boundaries |
+| `src/rt_gc.goose` | Conservative marking between jobs, weak processing, finalization and free lists |
+| `src/rt_segmenter.goose` | Grapheme, word and sentence boundaries using Unicode root rules |
+| `src/rt_prototype.goose` | Prototype and extensibility operations with proxy invariants |
+| `src/rt_math.goose` | Binary summation, trig reduction and hyperbolic functions |
 | `src/rt_extra.goose` | `JSON.stringify`/`parse` and microtask queue |
 | `src/rt_builtins.goose` | Realm initialization (`rt_init_realm`) and builtin method dispatch |
 | `src/codegen.goose` | IR → Wasm function emission, minimal WASI fast path, `_start` entry point |
