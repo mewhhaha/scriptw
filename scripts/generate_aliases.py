@@ -224,6 +224,50 @@ def information():
     yield from list_patterns(languages)
     yield from plural_patterns(languages)
     yield from relative_patterns(languages)
+    yield from display_names(languages, likely_tags)
+
+
+def display_names(languages, likely_tags):
+    # Limit the language packs embedded in a standalone command. A missing
+    # locale falls through normal lookup, a missing code uses fallback.
+    locales = ["en","de","fr","es","it","pt","zh","ja","ko","ar","hi","ru"]
+    info = [tag.split("-") for tag in likely_tags.values()]
+    codes = {"region": sorted({row[2] for row in info if len(row) == 3}),
+             "script": sorted({row[1] for row in info if len(row)==3}),
+             "language": sorted(set(languages) | {k.split("-")[0] for k in languages}),
+             "dateTimeField": "era year quarter month weekOfYear weekday day dayPeriod hour minute second timeZoneName".split()}
+    rows = json.loads(subprocess.check_output(["node","-e","""
+      const [locales,codes]=JSON.parse(require("fs").readFileSync(0,"utf8"));
+      codes.calendar=Intl.supportedValuesOf("calendar");
+      codes.currency=Intl.supportedValuesOf("currency");
+      const result={};
+      for (const loc of locales) {
+        for (const [type,list] of Object.entries(codes)) {
+          const opts = {type, fallback:"none"};
+          const fmts = ["long","short","narrow"].map(style=>new Intl.DisplayNames(loc,{...opts,style}));
+          if (type==="language")
+            fmts.push(...["long","short","narrow"].map(style=>new Intl.DisplayNames(loc,{...opts,style,languageDisplay:"standard"})));
+          for(const k of list) {
+            let forms=fmts.map(f=>f.of(k)||"");
+            if(forms.every(x=>!x)) continue;
+            for(let i=forms.length-1;i>0;i--) if(forms[i]===forms[0]) forms[i]="";
+            result[k+"-"+type+"-"+loc]=forms;
+          }
+        }
+      }
+      process.stdout.write(JSON.stringify(result));
+    """],input=json.dumps([locales,codes]),text=True))
+    # Store a code once across all language packs. The first field of
+    # each six-field entry doubles as the fallback for identical styles.
+    yield {key: chr(1 + 6 * locales.index(key.split("-")[0]))
+           for key in languages if key.split("-")[0] in locales}
+    codes = defaultdict(lambda: [""] * (6 * len(locales)))
+    for key, fields in rows.items():
+        name, language = key.rsplit("-",1)
+        start = 6 * locales.index(language)
+        codes[name][start:start+len(fields)] = fields
+    yield {key: b"".join(struct.pack("B",len(s.encode())) + s.encode() for s in fields)
+           for key,fields in codes.items()}
 
 
 def relative_patterns(languages):

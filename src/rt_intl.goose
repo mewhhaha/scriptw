@@ -49,6 +49,8 @@ fn emit_intl_methods(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_end(b);
     w_local_get(b, 0); w_i32_const(b, BI_DF_CTOR); w_i32_sub(b); w_i32_const(b, BI_DF_PARTS - BI_DF_CTOR); w_i32_le_u(b);
     w_if(b, WT_VOID); for i in 5 { w_local_get(b, i); } w_call(b, rt.fn_df); w_return(b); w_end(b);
+    w_local_get(b, 0); w_i32_const(b, BI_DN_CTOR); w_i32_sub(b); w_i32_const(b, BI_DN_OF - BI_DN_CTOR); w_i32_le_u(b);
+    w_if(b, WT_VOID); for i in 5 { w_local_get(b, i); } w_call(b, rt.fn_dn); w_return(b); w_end(b);
     w_local_get(b, 0); w_i32_const(b, BI_DTF_CTOR); w_i32_sub(b); w_i32_const(b, BI_DTF_RANGE_PARTS - BI_DTF_CTOR); w_i32_le_u(b);
     w_if(b, WT_VOID); for i in 5 { w_local_get(b, i); } w_call(b, rt.fn_dtf); w_return(b); w_end(b);
     w_local_get(b, 0); w_i32_const(b, BI_NF_CTOR); w_i32_sub(b); w_i32_const(b, BI_NF_RANGE_PARTS - BI_NF_CTOR); w_i32_le_u(b);

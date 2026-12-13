@@ -771,6 +771,14 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_builtin(b, wm, rt, m, 1, "format", BI_DF_FORMAT, 1);
     w_def_builtin(b, wm, rt, m, 1, "formatToParts", BI_DF_PARTS, 1);
     w_local_get(b, 4); w_local_set(b, 1);
+    w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_dn_proto);
+    w_def_ctor(b, wm, rt, m, 1, 2, "DisplayNames", BI_DN_CTOR, 2, rt.g_dn_proto);
+    w_def_builtin(b, wm, rt, m, 2, "supportedLocalesOf", BI_DN_SUPPORTED, 1);
+    w_global_get(b, rt.g_dn_proto); w_local_tee(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
+    w_push_static_str(b, wm, rt, m, "Intl.DisplayNames"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+    w_def_builtin(b, wm, rt, m, 1, "resolvedOptions", BI_DN_RESOLVED, 0);
+    w_def_builtin(b, wm, rt, m, 1, "of", BI_DN_OF, 1);
+    w_local_get(b, 4); w_local_set(b, 1);
     w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_dtf_proto);
     w_def_ctor(b, wm, rt, m, 1, 2, "DateTimeFormat", BI_DTF_CTOR, 0, rt.g_dtf_proto);
     w_def_builtin(b, wm, rt, m, 2, "supportedLocalesOf", BI_DTF_SUPPORTED, 1);
