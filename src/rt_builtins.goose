@@ -190,6 +190,8 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 2); w_global_set(b, rt.g_iterator_ctor);
     w_def_builtin(b, wm, rt, m, 2, "from", BI_IT_FROM, 1);
     w_def_builtin(b, wm, rt, m, 2, "concat", BI_IT_CONCAT, 0);
+    w_def_builtin(b, wm, rt, m, 2, "zip", BI_IT_ZIP, 1);
+    w_def_builtin(b, wm, rt, m, 2, "zipKeyed", BI_IT_ZIP_KEYED, 1);
     w_def_builtin(b, wm, rt, m, 1, "map", BI_IT_MAP, 1);
     w_def_builtin(b, wm, rt, m, 1, "filter", BI_IT_FILTER, 1);
     w_def_builtin(b, wm, rt, m, 1, "flatMap", BI_IT_FLAT_MAP, 1);
