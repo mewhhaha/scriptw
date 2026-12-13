@@ -2631,14 +2631,12 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_i64_const(b, JS_FALSE); w_return(b);
     w_end(b);
     w_bi_case(b, BI_OBJ_PROTO_PROP_ENUM);
-        w_is_objlike_local(b, 1); w_i32_eqz(b); w_if(b, WT_VOID); w_i64_const(b, JS_FALSE); w_return(b); w_end(b);
-        w_bi_arg(b, 0); w_local_set(b, 16);
-        w_has_tag_local(b, 16, TAG_STR); w_has_tag_local(b, 16, TAG_SYM); w_i32_or(b); w_i32_eqz(b);
-        w_if(b, WT_VOID); w_local_get(b, 16); w_call(b, rt.fn_to_str); w_local_set(b, 16); w_end(b);
-        w_local_get(b, 1); w_i32_wrap_i64(b); w_local_get(b, 16); w_call(b, rt.fn_prop_find_own); w_local_tee(b, 9);
-        w_i32_eqz(b); w_if(b, WT_VOID); w_i64_const(b, JS_FALSE); w_return(b); w_end(b);
-        w_local_get(b, 9); w_i32_load(b, 32); w_i32_const(b, PDF_ENUM); w_i32_and(b);
-        w_if(b, WT_I64); w_i64_const(b, JS_TRUE); w_else(b); w_i64_const(b, JS_FALSE); w_end(b); w_return(b);
+        // Use [[GetOwnProperty]] for dense indices, strings and proxies.
+        w_bi_arg(b, 0); w_local_set(b, 16); w_property_key(b, rt, 16);
+        w_builtin_pair(b, rt, BI_OBJ_GET_OWN_DESC, 1, 16, 11); w_local_tee(b, 15);
+        w_i64_const(b, JS_UNDEF); w_i64_eq(b);
+        w_if(b, WT_VOID); w_i64_const(b, JS_FALSE); w_return(b); w_end(b);
+        w_local_get(b, 15); w_push_static_str(b, wm, rt, m, "enumerable"); w_call(b, rt.fn_prop_get); w_return(b);
     w_end(b);
     w_bi_case(b, BI_OBJ_HAS_OWN);
         w_bi_arg(b, 0); w_local_set(b, 15);
@@ -3005,8 +3003,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_if(b, WT_VOID);
                 w_local_get(b, 14); w_if(b, WT_VOID);
                     w_local_get(b, 20); w_push_static_str(b, wm, rt, m, "toLocaleString"); w_call(b, rt.fn_prop_get);
-                    w_local_get(b, 20); w_local_get(b, 2); w_local_get(b, 3); w_i64_const(b, JS_UNDEF);
-                    w_call(b, rt.fn_call); w_local_set(b, 20);
+                    w_call_no_args(b, rt, 20); w_local_set(b, 20);
                 w_end(b);
                 w_has_tag_local(b, 20, TAG_SYM); w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Cannot stringify symbol"); w_end(b);
                 w_local_get(b, 18); w_local_get(b, 20); w_call(b, rt.fn_to_str); w_call(b, rt.fn_str_concat); w_local_set(b, 18);

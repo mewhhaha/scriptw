@@ -1208,7 +1208,7 @@ try { new WeakRef(Symbol.for("x")); } catch (e) { print(e.name); }
         """
 let a = [, 1, 2, 3];
 let b = a.concat({[Symbol.isConcatSpreadable]: true, 0: 42, length: 2});
-print(b.join(","), 0 in b, 5 in b);
+print(b.join(","), 0 in b, 5 in b, b.propertyIsEnumerable("1"));
 print(a.with(-2, 8).join(","), 0 in a.with(1, 7), a.toReversed().join(","));
 print(a.toSpliced(1, 2, 7).join(","), a.slice(0, -1).join(","));
 a.copyWithin(1, 0, 3);
@@ -1240,6 +1240,9 @@ let result = custom.filter(x=>x>2);
 print(result.count, result[0], result.length);
 const big = {length: 4294967299, 4294967298: 8};
 print(Array.prototype.indexOf.call(big, 8, -1), Array.prototype.at.call(big, -1));
+print(Array.prototype.findLastIndex.call(big, x => x === 8));
+Array.prototype.copyWithin.call(big, 0, -1);
+print(big[0]);
 """,
         False,
     ),
