@@ -922,7 +922,7 @@ root struct RtPlan {
     fn_init_realm: i64 = -1,
     fn_zoned_parse: i64 = -1,
     fn_zone_offset: i64 = -1,
-    fn_offset_minutes: i64 = -1,
+    fn_offset_ns: i64 = -1,
     fn_instant_format: i64 = -1,
     fn_zoned: i64 = -1,
     fn_duration: i64 = -1,

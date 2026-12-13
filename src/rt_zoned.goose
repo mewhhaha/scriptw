@@ -16,7 +16,7 @@ const UTC_ZONE: i64 = 1440;
 fn w_zone_code(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_block(b, WT_VOID);
         w_is_objlike_local(b, 16); w_is_op(b, BI_INSTANT_ZONED); w_is_op(b, BI_ZONE_WITH_ZONE); w_i32_or(b);
-        w_is_op(b, BI_PLAIN_REFERENCE); w_i32_or(b); w_i32_and(b);
+        w_is_op(b, BI_PLAIN_REFERENCE); w_i32_or(b); w_is_op(b, BI_PLAIN_ZONED_BAG); w_i32_or(b); w_i32_and(b);
         w_if(b, WT_VOID);
             w_local_get(b, 16); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, OK_ZONED); w_i32_eq(b);
             w_if(b, WT_VOID); w_local_get(b, 16); w_i32_wrap_i64(b); w_i32_load(b, 28); w_local_set(b, 14); w_br(b, 2); w_end(b);
@@ -141,11 +141,11 @@ fn w_zoned_from_wall(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
 }
 
 // Read disambiguation, offset and overflow in order after the fields.
-// Local 10 selects reject (0), use (1) or recalculate (2). For UTC and
+// Local 10 selects reject (0), use (1), ignore (2), prefer (3). For UTC and
 // fixed offsets there is only one possible instant for each wall time,
 // so prefer and ignore resolve to the same offset.
 fn w_zoned_options(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
-    w_i32_const(b, 2); w_i32_const(b, 0); w_is_op(b, BI_PLAIN_ZONED_WITH); w_select(b); w_local_set(b, 10);
+    w_i32_const(b, 3); w_i32_const(b, 0); w_is_op(b, BI_PLAIN_ZONED_WITH); w_select(b); w_local_set(b, 10);
     w_bi_arg(b, 1); w_local_tee(b, 16); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
     w_if(b, WT_VOID);
         w_is_objlike_local(b, 16); w_i32_eqz(b);
@@ -164,7 +164,7 @@ fn w_zoned_options(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 let choices: const u8[:][4] = ["reject", "use", "ignore", "prefer"];
                 for k in 4 {
                     instant_is(b, wm, rt, m, choices[k]);
-                    w_if(b, WT_VOID); w_i32_const(b, if k == 3 { 2 } else { k }); w_local_set(b, 10); w_br(b, 1); w_end(b);
+                    w_if(b, WT_VOID); w_i32_const(b, k); w_local_set(b, 10); w_br(b, 1); w_end(b);
                 }
                 big_error(b, wm, rt, m, 3, "Invalid offset option");
             w_end(b);
@@ -223,6 +223,17 @@ fn w_zoned_transition(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_i64_const(b, JS_NULL); w_return(b);
 }
 
+// Both adjacent local midnights must be representable. 21 is the
+// wall time and 14 is the effective zone offset in minutes.
+fn w_zoned_day_bounds(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_local_get(b, 21); w_f64_const(b, 86400000.0); w_f64_div(b); w_f64_floor(b);
+    w_f64_const(b, 86400000.0); w_f64_mul(b); w_local_get(b, 14); w_f64_convert_i32_s(b);
+    w_f64_const(b, 60000.0); w_f64_mul(b); w_f64_sub(b); w_local_tee(b, 22);
+    w_f64_const(b, -8640000000000000.0); w_f64_lt(b);
+    w_local_get(b, 22); w_f64_const(b, 8639999913600000.0); w_f64_gt(b); w_i32_or(b);
+    w_instant_check(b, wm, rt, m);
+}
+
 // UTC and fixed offsets have uniform days. Project the instant to the
 // local timeline, call the intrinsic civil operation with the original
 // arguments, then translate back to epoch nanoseconds with the same zone.
@@ -239,6 +250,11 @@ fn w_zoned_derive(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_builtin_one(b, rt, BI_PLAIN_FROM + PLAIN_STRIDE, 1, 11); w_local_set(b, 18);
     w_bi_case(b, BI_ZONE_DATETIME); w_local_get(b, 18); w_return(b); w_end(b);
     w_local_get(b, 9); w_i32_load(b, 28); w_local_set(b, 14);
+    // The projected date-time is private to this operation. Retain the
+    // offset so the civil rounding helper can validate day boundaries.
+    w_bi_case(b, BI_ZONE_ROUND);
+        w_local_get(b, 18); w_i32_wrap_i64(b); w_local_get(b, 14); w_i32_const(b, 1440); w_i32_add(b); w_i32_store(b, 28);
+    w_end(b);
     let civil: i64[7] = [BI_PLAIN_ADD, BI_PLAIN_SUBTRACT, BI_PLAIN_ROUND, BI_PLAIN_WITH, BI_PLAIN_CAL, BI_PLAIN_CLOCK, BI_PLAIN_CLOCK];
     w_block(b, WT_VOID);
     for k in 7 {
@@ -273,6 +289,7 @@ fn emit_zoned(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_get(b, 9); w_i64_load(b, 32); w_local_set(b, 15);
         w_else(b);
             w_zone_code(b, wm, rt, m);
+            w_i32_const(b, MEM_TMP_BUF); w_i32_load(b, 4); w_i32_eqz(b); w_instant_check(b, wm, rt, m);
             w_local_get(b, 16); w_local_set(b, 18);
             w_zoned_options(b, wm, rt, m);
             w_i32_const(b, MEM_TMP_BUF); w_local_get(b, 22); w_f64_store(b, 8);
@@ -347,14 +364,7 @@ fn emit_zoned(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_call(b, rt.fn_str_concat); w_return(b);
     w_end(b);
     w_local_get(b, 21); w_local_get(b, 14); w_f64_convert_i32_s(b); w_f64_const(b, 60000.0); w_f64_mul(b); w_f64_add(b); w_local_set(b, 21);
-    w_bi_case(b, BI_ZONE_HOURSINDAY);
-        w_local_get(b, 21); w_f64_const(b, 86400000.0); w_f64_div(b); w_f64_floor(b);
-        w_f64_const(b, 86400000.0); w_f64_mul(b); w_local_get(b, 14); w_f64_convert_i32_s(b);
-        w_f64_const(b, 60000.0); w_f64_mul(b); w_f64_sub(b); w_local_tee(b, 22);
-        w_f64_const(b, -8640000000000000.0); w_f64_lt(b);
-        w_local_get(b, 22); w_f64_const(b, 8639999913600000.0); w_f64_gt(b); w_i32_or(b);
-        w_instant_check(b, wm, rt, m);
-    w_end(b);
+    w_bi_case(b, BI_ZONE_HOURSINDAY); w_zoned_day_bounds(b, wm, rt, m); w_end(b);
     w_civil_fields(b, wm, rt, m);
     w_i64_const(b, JS_UNDEF);
     wm_set_func_body(wm, rt.fn_zoned, 10, 6, 16, b[..]);

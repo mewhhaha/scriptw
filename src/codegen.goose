@@ -1506,7 +1506,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_duration = wm_reserve_func(wm, rt.ty_builtin);
     rt.fn_plain = wm_reserve_func(wm, rt.ty_builtin);
     rt.fn_zone_offset = wm_reserve_func(wm, rt.ty_i64_f64);
-    rt.fn_offset_minutes = wm_reserve_func(wm, rt.ty_i64_f64);
+    rt.fn_offset_ns = wm_reserve_func(wm, rt.ty_i64_f64);
     rt.fn_instant_format = wm_reserve_func(wm, rt.ty_builtin);
     rt.fn_zoned_parse = wm_reserve_func(wm, ty_instant_parse);
     rt.fn_plain_parse = wm_reserve_func(wm, ty_instant_parse);

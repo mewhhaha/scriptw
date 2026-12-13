@@ -207,7 +207,7 @@ fn w_plain_new(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_if(b, WT_VOID); w_i32_const(b, 0); w_local_set(b, 14); w_end(b);
             w_local_get(b, 17); w_i64_eqz(b); w_i32_eqz(b);
             w_if(b, WT_VOID);
-                w_local_get(b, 17); w_call(b, rt.fn_offset_minutes); w_local_get(b, 14); w_f64_convert_i32_s(b);
+                w_local_get(b, 36); w_local_get(b, 14); w_f64_convert_i32_s(b); w_f64_const(b, 60000000000.0); w_f64_mul(b);
                 w_f64_ne(b); w_instant_check(b, wm, rt, m);
             w_end(b);
             w_local_get(b, 21); w_local_get(b, 14); w_f64_convert_i32_s(b); w_f64_const(b, 60000.0); w_f64_mul(b);
@@ -397,6 +397,10 @@ fn w_reference_fields(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, offs
                 w_local_get(b, 15); w_i32_const(b, 2); w_call(b, rt.fn_to_prim); w_local_set(b, 17);
                 w_has_tag_local(b, 17, TAG_STR); w_i32_eqz(b);
                 w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected an offset string"); w_end(b);
+                // Reject malformed syntax immediately, defer matching the
+                // zone until all fields and options have been observed.
+                w_local_get(b, 17); w_call(b, rt.fn_offset_ns); w_local_tee(b, 36); w_local_get(b, 36);
+                w_f64_ne(b); w_instant_check(b, wm, rt, m);
             w_end(b);
         } else {
             instant_option(b, wm, rt, m, "timeZone");
@@ -607,6 +611,17 @@ fn w_plain_clock_options(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 12); w_i64_extend_i32_u(b); w_local_set(b, 20);
     w_i32_const(b, 0); w_local_set(b, 12);
     instant_options(b, wm, rt, m, BI_PLAIN_STRING);
+    w_local_get(b, 10); w_i32_const(b, -4); w_i32_eq(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 9); w_i32_load(b, 28); w_local_tee(b, 5);
+        w_if(b, WT_VOID);
+            w_local_get(b, 5); w_i32_const(b, 1440); w_i32_sub(b); w_local_set(b, 14);
+            w_local_get(b, 14); w_i32_const(b, UTC_ZONE); w_i32_eq(b);
+            w_if(b, WT_VOID); w_i32_const(b, 0); w_local_set(b, 14); w_end(b);
+            w_local_get(b, 9); w_f64_load(b, 40); w_local_set(b, 21);
+            w_zoned_day_bounds(b, wm, rt, m);
+        w_end(b);
+    w_end(b);
     instant_round(b, wm, rt, m, true);
     w_local_get(b, 20); w_i32_wrap_i64(b); w_local_set(b, 12);
     w_plain_range(b, wm, rt, m);
@@ -792,16 +807,18 @@ fn w_plain_zoned_bag(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 20); w_i32_wrap_i64(b); w_i32_const(b, 1440); w_i32_sub(b); w_local_set(b, 14);
     w_local_get(b, 17); w_i64_eqz(b); w_i32_eqz(b);
     w_if(b, WT_VOID);
-        w_local_get(b, 17); w_call(b, rt.fn_offset_minutes); w_local_tee(b, 22); w_local_get(b, 22); w_f64_ne(b);
-        w_instant_check(b, wm, rt, m);
-        w_f64_const(b, 0.0); w_local_get(b, 14); w_f64_convert_i32_s(b); w_local_get(b, 14);
-        w_i32_const(b, UTC_ZONE); w_i32_eq(b); w_select(b); w_local_set(b, 23);
-        w_local_get(b, 10); w_i32_eqz(b); w_local_get(b, 22); w_local_get(b, 23); w_f64_ne(b); w_i32_and(b);
-        w_instant_check(b, wm, rt, m);
+        w_local_get(b, 10); w_i32_eqz(b);
+        w_if(b, WT_VOID);
+            w_f64_const(b, 0.0); w_local_get(b, 14); w_f64_convert_i32_s(b); w_local_get(b, 14);
+            w_i32_const(b, UTC_ZONE); w_i32_eq(b); w_select(b);
+            w_f64_const(b, 60000000000.0); w_f64_mul(b); w_local_get(b, 36); w_f64_ne(b); w_instant_check(b, wm, rt, m);
+        w_end(b);
         w_local_get(b, 10); w_i32_const(b, 1); w_i32_eq(b);
         w_if(b, WT_VOID);
-            w_local_get(b, 21); w_local_get(b, 23); w_local_get(b, 22); w_f64_sub(b); w_f64_const(b, 60000.0); w_f64_mul(b);
-            w_f64_add(b); w_local_set(b, 21);
+            w_local_get(b, 21); w_ms_to_ns(b, rt); w_i32_wrap_i64(b);
+            w_local_get(b, 34); w_local_get(b, 36); w_f64_sub(b); w_i64_trunc_sat_f64_s(b);
+            w_call(b, rt.fn_bigint_from_i64); w_i32_wrap_i64(b); w_call(b, rt.fn_big_add); w_big_tag(b); w_local_set(b, 15);
+            w_timestamp_new(b, wm, rt, m, true);
         w_end(b);
     w_end(b);
     w_zoned_from_wall(b, wm, rt, m);

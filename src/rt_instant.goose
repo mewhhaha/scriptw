@@ -271,12 +271,6 @@ fn emit_instant_parse(wm: WasmModule&, rt: const RtPlan&, zoned: bool) {
     w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 5); w_i32_load(b, 0);
     date_advance(b, 8); w_local_get(b, 5); w_i32_add(b); w_local_set(b, 6);
     instant_date(b);
-    if zoned {
-        // The local date must support constructing its start of day.
-        w_local_get(b, 24); w_f64_const(b, -271821.0); w_f64_eq(b);
-        w_local_get(b, 25); w_f64_const(b, 3.0); w_f64_eq(b); w_i32_and(b);
-        w_local_get(b, 26); w_f64_const(b, 19.0); w_f64_eq(b); w_i32_and(b); date_reject(b);
-    }
     date_is(b, 84); date_is(b, 116); w_i32_or(b); date_is(b, 32); w_i32_or(b);
     w_if(b, WT_VOID); date_advance(b, 1); instant_time(b, false);
     w_else(b);
@@ -287,6 +281,15 @@ fn emit_instant_parse(wm: WasmModule&, rt: const RtPlan&, zoned: bool) {
     w_if(b, WT_VOID);
         date_advance(b, 1); instant_time(b, true);
         if zoned {
+            // Matching a candidate offset (reject or prefer) requires
+            // computing the epoch day of the unadjusted wall time first.
+            // Use and ignore can apply their chosen offset directly.
+            w_local_get(b, 1); w_i32_load(b, 16); w_i32_const(b, 1); w_i32_sub(b); w_i32_const(b, 1); w_i32_gt_u(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 24); w_f64_const(b, -271821.0); w_f64_eq(b);
+                w_local_get(b, 25); w_f64_const(b, 3.0); w_f64_eq(b); w_i32_and(b);
+                w_local_get(b, 26); w_f64_const(b, 19.0); w_f64_eq(b); w_i32_and(b); date_reject(b);
+            w_end(b);
             w_local_get(b, 1); w_i32_load(b, 16); w_i32_eqz(b);
             w_if(b, WT_VOID);
                 // Fixed zones reject a numeric offset inconsistent with the ID.
@@ -297,7 +300,7 @@ fn emit_instant_parse(wm: WasmModule&, rt: const RtPlan&, zoned: bool) {
             w_end(b);
             // With prefer or ignore, the fixed zone uniquely determines
             // the offset. With use, keep the supplied numeric offset.
-            w_local_get(b, 1); w_i32_load(b, 16); w_i32_const(b, 2); w_i32_eq(b);
+            w_local_get(b, 1); w_i32_load(b, 16); w_i32_const(b, 2); w_i32_ge_u(b);
             w_if(b, WT_VOID);
                 w_local_get(b, 1); w_f64_load(b, 8); w_local_set(b, 33);
                 w_i32_const(b, 0); w_local_set(b, 10);
@@ -358,6 +361,9 @@ fn emit_zone_offset(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_i32_const(b, 1); w_local_set(b, 13);
         w_else(b); w_local_get(b, 12); w_local_set(b, 5); w_end(b);
     w_end(b);
+    // ZonedDateTime requires an annotation. A bare zone identifier
+    // remains valid in a timeZone option.
+    w_i32_const(b, MEM_TMP_BUF); w_local_get(b, 13); w_i32_store(b, 4);
     // Preserve the difference between UTC and an explicit +00:00.
     w_i32_const(b, MEM_TMP_BUF); w_i32_const(b, 0); w_i32_store(b, 0);
     date_sign(b);
@@ -390,17 +396,18 @@ fn emit_zone_offset(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 21);
     wm_set_func_body(wm, rt.fn_zone_offset, 14, 6, 15, b[..]);
 
-    // An offset field can have seconds and a fraction. In a fixed,
-    // minute-aligned time zone these must both be zero for an exact match.
+    // Offset syntax allows seconds and fractions even when a zone
+    // identifier cannot contain them. The exact count fits in 47 bits.
     b.clear();
     w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 5); w_i32_load(b, 0);
     date_advance(b, 8); w_local_get(b, 5); w_i32_add(b); w_local_set(b, 6);
     date_sign(b); w_i32_eqz(b); date_reject(b); date_advance(b, 1); instant_time(b, true);
     w_local_get(b, 5); w_local_get(b, 6); w_i32_ne(b); date_reject(b);
-    w_local_get(b, 34); w_local_get(b, 35); w_f64_add(b); w_f64_const(b, 0.0); w_f64_ne(b); date_reject(b);
     w_local_get(b, 32); w_f64_const(b, 60.0); w_f64_mul(b); w_local_get(b, 33); w_f64_add(b);
+    w_f64_const(b, 60.0); w_f64_mul(b); w_local_get(b, 34); w_f64_add(b);
+    w_f64_const(b, 1000000000.0); w_f64_mul(b); w_local_get(b, 35); w_f64_add(b);
     w_f64_const(b, -1.0); w_f64_const(b, 1.0); w_local_get(b, 10); w_select(b); w_f64_mul(b);
-    wm_set_func_body(wm, rt.fn_offset_minutes, 14, 6, 15, b[..]);
+    wm_set_func_body(wm, rt.fn_offset_ns, 14, 6, 15, b[..]);
 }
 
 fn instant_option(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, key: const u8[:]) {
