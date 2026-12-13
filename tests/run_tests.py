@@ -1346,6 +1346,23 @@ calc();
         False,
     ),
     (
+        "empty_constructor_reflection",
+        r"""
+const constructors = [Function, (async()=>{}).constructor, (function*(){}).constructor, (async function*(){}).constructor];
+for (const ctor of constructors) {
+  const x = Reflect.construct(ctor, []);
+  const y = Reflect.apply(ctor, null, []);
+  print(x !== y, x.name, x.length, Object.getPrototypeOf(x)===ctor.prototype, x.toString());
+}
+function Custom(){}
+const custom = Reflect.construct(Function,[],Custom);
+print(Object.getPrototypeOf(custom) === Custom.prototype,custom());
+print([...Reflect.construct(constructors[2],[])()].length);
+Promise.all([Reflect.construct(constructors[1],[])(), Reflect.construct(constructors[3],[])().next()]).then(([a,b])=>print(a,b.done));
+""",
+        False,
+    ),
+    (
         "eval_without_dynamic_source",
         """
 const x = {toString() { throw Error("coerced"); }};

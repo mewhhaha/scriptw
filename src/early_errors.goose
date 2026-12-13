@@ -1788,3 +1788,30 @@ fn ee_compile_site(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite) {
         }
     }
 }
+
+// An indirect call with no arguments has statically known source even
+// when the constructor is only discovered by Reflect or a proxy. All
+// invocations share compiled code but instantiate a fresh function.
+fn ee_empty_constructors(m: Model&, a: Ast&) {
+    var needed = a.funcs.len > 0;
+    for e in a.exprs {
+        if e.kind == EXPR_NEW || e.kind == EXPR_MEMBER { needed = true; break; }
+        if e.kind == EXPR_CALL && e.a >= 0 {
+            let callee = a.exprs[e.a];
+            if callee.kind != EXPR_IDENT || callee.a != ATOM_PRINT { needed = true; break; }
+        }
+    }
+    if !needed { return; }
+    a.empty_constructors = a.funcs.len;
+    let module_code = a.is_module;
+    a.is_module = false;
+    var check = EeChecker {};
+    var empty: i64[0] = [];
+    for i in 4 {
+        m.src.push(10);
+        let fid = ee_constructor_source(m, a, empty[..], SOURCE_FUNCTION + i);
+        if m.has_error { break; }
+        ee_check_func(check, m, a, fid, EeCtx {});
+    }
+    a.is_module = module_code;
+}

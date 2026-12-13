@@ -688,14 +688,14 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_num_prop(b, wm, rt, m, 2, "NaN", 0.0 / 0.0);
 
     w_def_ctor(b, wm, rt, m, 0, 2, "Boolean", BI_BOOL_CTOR, 1, rt.g_bool_proto);
-    w_def_ctor(b, wm, rt, m, 0, 2, "Function", BI_UNSUPPORTED_EVAL, 1, rt.g_fn_proto);
+    w_def_ctor(b, wm, rt, m, 0, 2, "Function", BI_SOURCE_FUNCTION, 1, rt.g_fn_proto);
     w_local_get(b, 2); w_global_set(b, rt.g_intrinsic_function);
     // The dynamic function constructors inherit from Function.
     w_global_get(b, rt.g_fn_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_tee(b, 1); w_global_set(b, rt.g_async_fn_proto);
     w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
     w_push_static_str(b, wm, rt, m, "AsyncFunction"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
     w_local_get(b, 1); w_push_static_str_atom(b, wm, rt, m, ATOM_CONSTRUCTOR);
-    w_named_intrinsic(b, wm, rt, m, "AsyncFunction", BI_UNSUPPORTED_EVAL, 1);
+    w_named_intrinsic(b, wm, rt, m, "AsyncFunction", BI_SOURCE_ASYNC, 1);
     w_local_get(b, 3); w_global_set(b, rt.g_intrinsic_async);
     w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
     w_local_get(b, 3); w_i32_const(b, 0); w_i32_store(b, 20);
@@ -1877,7 +1877,7 @@ fn emit_generator_prototypes(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model
     w_local_get(b, 2); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
     w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
     w_local_get(b, 2); w_push_static_str_atom(b, wm, rt, m, ATOM_CONSTRUCTOR);
-    w_named_intrinsic(b, wm, rt, m, if is_async { "AsyncGeneratorFunction" } else { "GeneratorFunction" }, BI_UNSUPPORTED_EVAL, 1);
+    w_named_intrinsic(b, wm, rt, m, if is_async { "AsyncGeneratorFunction" } else { "GeneratorFunction" }, if is_async { BI_SOURCE_ASYNC_GENERATOR } else { BI_SOURCE_GENERATOR }, 1);
     w_local_get(b, 3); w_global_set(b, if is_async { rt.g_intrinsic_async_gen } else { rt.g_intrinsic_gen });
     w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
     w_local_get(b, 3); w_i32_const(b, 0); w_i32_store(b, 20);
@@ -2305,6 +2305,29 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 15); w_return(b);
     w_end(b);
     w_bi_case(b, BI_UNSUPPORTED_EVAL);
+        w_call(b, rt.fn_throw_unsupported_eval); w_unreachable(b);
+    w_end(b);
+    w_local_get(b, 0); w_i32_const(b, BI_SOURCE_FUNCTION); w_i32_sub(b); w_i32_const(b, 4); w_i32_lt_u(b);
+    w_if(b, WT_VOID);
+        if rt.empty_constructors >= 0 {
+            w_local_get(b, 3); w_i32_eqz(b);
+            w_if(b, WT_VOID);
+                let protos: i64[4] = [rt.g_fn_proto, rt.g_async_fn_proto, rt.g_gen_fn_proto, rt.g_async_gen_fn_proto];
+                let modes: i64[4] = [-5, -3, -1, -2];
+                for i in 4 {
+                    w_bi_case(b, BI_SOURCE_FUNCTION + i);
+                        w_builtin_proto(b, wm, rt, m, protos[i]); w_local_set(b, 9);
+                        w_i32_const(b, rt.js_table_slots[rt.empty_constructors + i]);
+                        w_i32_const(b, 0); w_i32_const(b, 0); w_i32_const(b, modes[i]);
+                        w_call(b, rt.fn_new_fn); w_local_tee(b, 15); w_i32_wrap_i64(b);
+                        w_local_get(b, 9); w_i32_store(b, 4);
+                        w_local_get(b, 15); w_i32_wrap_i64(b); w_push_static_str_atom(b, wm, rt, m, ATOM_NAME);
+                        w_push_static_str(b, wm, rt, m, "anonymous"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+                        w_local_get(b, 15); w_return(b);
+                    w_end(b);
+                }
+            w_end(b);
+        }
         // Even when the resulting source is unknown, CreateDynamicFunction
         // converts parameter strings and the body in order. A user error
         // during coercion takes precedence over unsupported compilation.

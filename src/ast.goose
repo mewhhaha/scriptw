@@ -342,6 +342,7 @@ struct ModuleExport {
 }
 
 root struct Ast {
+    empty_constructors: i64 = -1, // first of four shared empty source bodies
     prepared: PreparedSource[>..] = [],
     source_args: i64[>..] = [],
     agent_entries: i64[>..] = [], // independent host scripts referenced by EXPR_CALL.d

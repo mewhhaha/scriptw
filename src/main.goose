@@ -56,6 +56,7 @@ fn compile_driver(mode: i64, is_module: bool, module_entry: bool, test_host: boo
 
     var r = Res {};
     discover_modules(m, a, source_name);
+    if !m.has_error && mode != MODE_CHECK { ee_empty_constructors(m, a); }
     if !m.has_error { resolve_program(a, r); }
     if !m.has_error { link_modules(m, a, r); }
     if m.has_error {

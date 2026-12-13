@@ -49,7 +49,7 @@ import rt_plain;
 
 // Detect whether the module can use the zero-runtime minimal WASI fast path.
 fn cg_is_minimal_wasi(ir: const IrModule&) -> bool {
-    if ir.funcs.len != 1 { return false; }
+    if ir.funcs.len != 1 && ir.empty_constructors != 1 { return false; }
     if (ir.needs & (~NEED_WASI_WRITE)) != 0 { return false; }
     let f = ir.funcs[0];
     for i in f.ops_len {
@@ -1715,6 +1715,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
 
     var wm = WasmModule {};
     var rt = RtPlan {};
+    rt.empty_constructors = ir.empty_constructors;
 
     // 1. Register function types.
     var empty: u8[0] = [];

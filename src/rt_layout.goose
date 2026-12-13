@@ -231,6 +231,10 @@ const BI_ACCESS_HAS: i64 = 1126;
 const BI_ACCESS_GET: i64 = 1127;
 const BI_ACCESS_SET: i64 = 1128;
 const BI_UNSUPPORTED_EVAL: i64 = 8;
+const BI_SOURCE_FUNCTION: i64 = 1135;
+const BI_SOURCE_ASYNC: i64 = 1136;
+const BI_SOURCE_GENERATOR: i64 = 1137;
+const BI_SOURCE_ASYNC_GENERATOR: i64 = 1138;
 // Object
 const BI_OBJ_CTOR: i64 = 10;
 const BI_OBJ_KEYS: i64 = 11;
@@ -1344,6 +1348,7 @@ root struct RtPlan {
     // Compiled JS function Wasm indices & table slots (indexed by IrFunc ID).
     js_wasm_funcs: i64[>..] = [],
     function_sources: i64 = 0,
+    empty_constructors: i64 = -1,
     js_table_slots: i64[>..] = [],
     // Direct register-arg fast-entry Wasm function index (-1 if ineligible) & arity (0..4).
     js_fast_funcs: i64[>..] = [],

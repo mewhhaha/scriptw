@@ -1018,6 +1018,10 @@ fn resolve_program(a: const Ast&, r: Res&) {
         r.funcs[0].is_strict = a.is_strict;
     }
 
+    if a.empty_constructors >= 0 {
+        for i in 4 { res_func(r, a, a.empty_constructors + i, 0); }
+    }
+
     // Flatten per-function upvalue specs into contiguous slices in r.upvals.
     for fid in r.funcs.len {
         let start = r.upvals.len;

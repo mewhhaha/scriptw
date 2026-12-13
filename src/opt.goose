@@ -241,8 +241,9 @@ fn optimize_ir(m: Model&, ir: IrModule&) {
             opt_record_op_needs(m, ir, ir.ops[f.ops_start + i]);
         }
     }
-    // If multiple functions exist, enable function/closure support.
-    if ir.funcs.len > 1 {
+    // Shared empty bodies are reachable only through a constructor.
+    // They alone must not force a runtime into a print-only module.
+    if ir.funcs.len > 1 && ir.empty_constructors != 1 {
         ir.needs |= NEED_FUNC | NEED_HEAP;
     }
     // Transitive runtime dependencies.

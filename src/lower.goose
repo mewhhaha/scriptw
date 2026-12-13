@@ -3355,6 +3355,10 @@ fn lower_program(m: Model&, a: const Ast&, r: const Res&, ir: IrModule&) {
     };
     lc.func_lowered[0] = true;
 
+    if a.empty_constructors >= 0 {
+        ir.empty_constructors = a.empty_constructors + 1;
+        for i in 4 { lc.pending_funcs.push(ir.empty_constructors + i); }
+    }
     // Drain pending functions queue (closures discovered while lowering!).
     var q: i64 = 0;
     while q < lc.pending_funcs.len {

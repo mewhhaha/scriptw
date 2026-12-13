@@ -248,6 +248,7 @@ struct IrLiteral {
 }
 
 root struct IrModule {
+    empty_constructors: i64 = -1,
     literals: IrLiteral[>..] = [],
     deferred_deps: DeferredDependency[>..] = [],
     has_defer: bool = false,
