@@ -130,6 +130,7 @@ fn module_collect(m: Model&, a: Ast&, owner: i64, expr_start: i64) {
     }
     var computed = false;
     var computed_source = false;
+    var computed_js = false;
     for j in a.exprs.len - expr_start {
         let id = expr_start+j;
         let e = a.exprs[id];
@@ -144,12 +145,12 @@ fn module_collect(m: Model&, a: Ast&, owner: i64, expr_start: i64) {
             }
         } else if e.kind == EXPR_IMPORT {
             computed = true;
-            if e.op == 1 { computed_source = true; }
+            if e.op == 1 { computed_source = true; } else { computed_js = true; }
         }
     }
     if computed {
         // A computed specifier may originate in a getter, parameter or
-        // coercion. Include relative JS path literals from this source only.
+        // coercion. Include relative paths for the requested phases only.
         // Never walk a directory or consult the filesystem at runtime.
         for j in a.exprs.len - expr_start {
             let e = a.exprs[expr_start+j];
@@ -162,10 +163,11 @@ fn module_collect(m: Model&, a: Ast&, owner: i64, expr_start: i64) {
             }
             if spec < 0 { continue; }
             let path = model_atom_bytes(m, spec);
-            if computed_source && (spec == a.binary_source || (path.len >= 5 && path[0] == '.' && path[path.len-4..] == ".bin")) {
+            let js = path.len >= 5 && path[0] == '.' && (path[path.len-3..] == ".js" || path[path.len-4..] == ".mjs");
+            if computed_source && (js || spec == a.binary_source || (path.len >= 5 && path[0] == '.' && path[path.len-4..] == ".bin")) {
                 let _source = module_request(m, a, owner, spec, MODULE_SOURCE);
             }
-            if path.len >= 5 && path[0] == '.' && (path[path.len-3..] == ".js" || path[path.len-4..] == ".mjs") {
+            if computed_js && js {
                 let _target = module_request(m, a, owner, spec, MODULE_JS);
             }
         }
