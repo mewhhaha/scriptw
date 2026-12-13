@@ -1408,6 +1408,30 @@ try { eval("/" + /b/.source + "/"); } catch (e) { print(e); }
         False,
     ),
     (
+        "prepared_derived_function_constructors",
+        r"""
+let origin=40;
+class Computation extends Function { tag = 'ready'; }
+function run() {
+    let origin=100;
+    let a=new Computation("x", "return origin+x");
+    let b=new Computation("return 3");
+    print(a(2),a.name,a.length,a.tag,a instanceof Computation,b(),b.tag);
+    try { new Computation("x)", ""); } catch (e) { print(e.name); }
+}
+run();
+const Gen = Object.getPrototypeOf(function*(){}).constructor;
+class Iter extends Gen {}
+let make = new Iter("x","yield x+2;");
+print(make(4).next().value,make instanceof Iter);
+class Replacement { constructor(...args){ this.args=args; } }
+Object.setPrototypeOf(Computation, Replacement);
+const replaced = new Computation("return 3");
+print(replaced.args.join(),replaced.tag);
+""",
+        False,
+    ),
+    (
         "prepared_nested_loops",
         r"""
 function compute(code) {

@@ -513,6 +513,7 @@ recursive fn res_func(r: Res&, a: const Ast&, ast_fid: i64, parent_func: i64) {
     }
     let body_depth = if r.funcs[fid].param_environment { depth + 1 } else { depth };
     r.funcs[fid].body_depth = body_depth;
+    if f.forwarded_source >= 0 { res_source_variants(r, a, a.exprs[f.forwarded_source], fid); }
     if (f.flags & FN_EVAL_SCOPE) != 0 && r.funcs[fid].param_environment {
         res_eval_environment(r, fid, depth);
     }
@@ -662,6 +663,32 @@ recursive fn res_template_site(r: Res&, a: const Ast&, fid: i64) -> i64 {
     return index;
 }
 
+recursive fn res_source_variants(r: Res&, a: const Ast&, e: ExprNode, func_id: i64) {
+    // Keep the real closure creation path so references to global
+    // lexical declarations can travel through intermediate scopes.
+    // Only direct eval sees the caller's lexical environment.
+    let mark = r.hidden.len;
+    let with_depth = r.with_depth;
+    for i in e.source_count {
+        let variant = a.prepared[e.source_first + i];
+        if variant.fid < 0 { continue; }
+        if e.source_kind == SOURCE_DIRECT && !variant.foreign {
+            res_func(r, a, variant.fid, func_id);
+            continue;
+        }
+        r.with_depth = 0;
+        while r.env_stack.len > 0 {
+            let top = r.env_stack[r.env_stack.len - 1];
+            if !variant.foreign && e.source_kind != SOURCE_SHADOW && !a.is_module && top.func_id == 0 && top.scope_depth == 0 { break; }
+            r.hidden.push(top);
+            r.env_stack.pop();
+        }
+        res_func(r, a, variant.fid, func_id);
+        while r.hidden.len > mark { r.env_stack.push(r.hidden[r.hidden.len - 1]); r.hidden.pop(); }
+        r.with_depth = with_depth;
+    }
+}
+
 recursive fn res_expr(r: Res&, a: const Ast&, eid: i64, func_id: i64) {
     if eid < 0 { return; }
     let e = a.exprs[eid];
@@ -740,31 +767,7 @@ recursive fn res_expr(r: Res&, a: const Ast&, eid: i64, func_id: i64) {
         res_expr(r, a, e.a, func_id);
         if (e.flags & EF_COMPUTED) != 0 { res_expr(r, a, e.b, func_id); }
     } else if e.kind == EXPR_CALL || e.kind == EXPR_NEW {
-        if e.source_count > 0 {
-            // Keep the real closure creation path so references to global
-            // lexical declarations can travel through intermediate scopes.
-            // Only direct eval sees the caller's lexical environment.
-            let mark = r.hidden.len;
-            let with_depth = r.with_depth;
-            for i in e.source_count {
-                let variant = a.prepared[e.source_first + i];
-                if variant.fid < 0 { continue; }
-                if e.source_kind == SOURCE_DIRECT && !variant.foreign {
-                    res_func(r, a, variant.fid, func_id);
-                    continue;
-                }
-                r.with_depth = 0;
-                while r.env_stack.len > 0 {
-                    let top = r.env_stack[r.env_stack.len - 1];
-                    if !variant.foreign && e.source_kind != SOURCE_SHADOW && !a.is_module && top.func_id == 0 && top.scope_depth == 0 { break; }
-                    r.hidden.push(top);
-                    r.env_stack.pop();
-                }
-                res_func(r, a, variant.fid, func_id);
-                while r.hidden.len > mark { r.env_stack.push(r.hidden[r.hidden.len - 1]); r.hidden.pop(); }
-                r.with_depth = with_depth;
-            }
-        }
+        if e.source_count > 0 { res_source_variants(r, a, e, func_id); }
         res_expr(r, a, e.a, func_id);
         for i in e.c { res_expr(r, a, a.ids[e.b + i], func_id); }
     } else if e.kind == EXPR_IMPORT {

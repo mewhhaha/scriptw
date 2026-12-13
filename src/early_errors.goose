@@ -1309,6 +1309,7 @@ fn check_early_errors(m: Model&, a: Ast&) -> bool {
     }
     if !m.has_error {
         ee_finish(ec, a);
+        ee_forwarded_sources(ec, m, a);
         var index: i64 = 0;
         while index < ec.sites.len {
             let site = ec.sites[index];
@@ -1947,7 +1948,8 @@ fn ee_source_candidate(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite,
     }
     for i in call.source_count {
         let entry = a.prepared[call.source_first + i];
-        var same = entry.count == count;
+        if entry.count != count { continue; }
+        var same = true;
         for j in entry.count {
             if a.source_args[entry.first + j] != args[j] { same = false; break; }
         }
@@ -2347,6 +2349,38 @@ fn ee_compile_site(ec: EeChecker&, m: Model&, a: Ast&, original: SourceSite) {
                 }
             }
         }
+    }
+}
+
+// An implicit derived constructor passes its incoming arguments to
+// the current superclass. Compile literal arguments at that forwarding
+// site. The real new expression, class initializer and new.target still
+// run, even if a different superclass is installed after definition.
+fn ee_forwarded_sources(ec: EeChecker&, m: Model&, a: Ast&) {
+    let end = a.exprs.len;
+    let classes = a.classes.len;
+    for cid in classes {
+        let c = a.classes[cid];
+        if c.ctor < 0 || c.super_expr < 0 || c.name_atom < 0 || (a.funcs[c.ctor].flags & FN_DEFAULT_CTOR) == 0 { continue; }
+        let kind = ee_source_target(ec, m, a, a.exprs[c.super_expr]);
+        if !source_constructor(kind) { continue; }
+        let eid = ast_add_expr(a, ExprNode { kind: EXPR_SUPER, pos: c.pos });
+        a.exprs[eid].source_first = a.prepared.len;
+        let site = SourceSite { eid: eid, kind: kind };
+        for i in end {
+            let call = a.exprs[i];
+            if call.kind != EXPR_NEW || call.a < 0 || call.c == 0 { continue; }
+            let target = a.exprs[call.a];
+            if target.kind != EXPR_IDENT || target.a != c.name_atom { continue; }
+            a.exprs[eid].b = call.b;
+            a.exprs[eid].c = call.c;
+            ee_source_candidate(ec, m, a, site, SourceInput {}, true);
+        }
+        // The implicit call reads the constructor frame, never the AST
+        // of a particular caller. Each candidate guards its own arity.
+        a.exprs[eid].b = 0;
+        a.exprs[eid].c = 0;
+        if a.exprs[eid].source_count > 0 { a.funcs[c.ctor].forwarded_source = eid; }
     }
 }
 

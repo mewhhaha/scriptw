@@ -282,6 +282,7 @@ struct PropNode {
 }
 
 struct FuncNode {
+    forwarded_source: i64 = -1, // candidates for the implicit derived constructor's super call
     name_atom: i64 = -1,
     params_start: i64 = 0,
     params_len: i64 = 0, // slice of ast.ids holding PatNode indices

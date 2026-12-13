@@ -1388,7 +1388,13 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
     let adapter = e.source_adapter;
     let target = if adapter == 0 { callee } else if adapter >= SOURCE_REFLECT_APPLY { args } else { receiver };
     let this_arg = if adapter == 0 { receiver } else if adapter == SOURCE_REFLECT_APPLY { args + 1 } else { args };
-    let new_target = if adapter == SOURCE_CONSTRUCT && e.c >= 3 { args + 2 } else { -1 };
+    let forwarding = e.kind == EXPR_SUPER;
+    var new_target = if adapter == SOURCE_CONSTRUCT && e.c >= 3 { args + 2 } else { -1 };
+    if forwarding {
+        new_target = low_alloc_temp(ctx);
+        ir_emit(ir, IR_NEW_TARGET, 0, 0, 0);
+        ir_emit(ir, IR_LOCAL_SET, new_target, 0, 0);
+    }
     let skip = if adapter == SOURCE_CALL && e.c > 0 { 1 } else { 0 };
     if adapter != 0 {
         ir_emit(ir, IR_LOCAL_GET, callee, 0, 0);
@@ -1431,8 +1437,16 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
             ir_emit(ir, IR_SOURCE_MATCH, SOURCE_DIRECT, if variant.foreign { 0 } else { -1 }, 0);
             ir_emit(ir, IR_BR_IF, 0, 0, 0);
         }
+        if forwarding {
+            ir_emit(ir, IR_ARG_COUNT, 0, 0, 0);
+            ir_emit_num(ir, variant.count as! f64);
+            ir_emit(ir, IR_SNE, 0, 0, 0);
+            ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
+            ir_emit(ir, IR_BR_IF, 0, 0, 0);
+        }
         for j in variant.count {
-            ir_emit(ir, IR_LOCAL_GET, args + skip + j, 0, 0);
+            if forwarding { ir_emit(ir, IR_ARG_GET, j, 0, 0); }
+            else { ir_emit(ir, IR_LOCAL_GET, args + skip + j, 0, 0); }
             ir_emit(ir, IR_STR, a.source_args[variant.first + j], 0, 0);
             ir_emit(ir, IR_SNE, 0, 0, 0);
             ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
@@ -1476,7 +1490,11 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
     if adapter != 0 { ir_emit(ir, IR_END, 0, 0, 0); }
     ir_emit(ir, IR_LOCAL_GET, callee, 0, 0);
     if e.kind == EXPR_CALL { ir_emit(ir, IR_LOCAL_GET, receiver, 0, 0); }
-    if spread {
+    if forwarding {
+        ir_emit(ir, IR_LOCAL_GET, new_target, 0, 0);
+        ir_emit(ir, IR_REST_ARR, 0, 0, 0);
+        ir_emit(ir, IR_SUPER_CALL_SPREAD, 0, 0, 0);
+    } else if spread {
         ir_emit(ir, IR_LOCAL_GET, list, 0, 0);
         ir_emit(ir, IR_CALL_SPREAD, 0, 0, 0);
     } else {
@@ -3220,9 +3238,13 @@ fn low_compile_func(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: I
     if default_derived {
         ir_emit(ir, IR_HOME_OBJECT, 0, 0, 0);
         ir_emit(ir, IR_GET_PROTO, 0, 0, 0);
-        ir_emit(ir, IR_NEW_TARGET, 0, 0, 0);
-        ir_emit(ir, IR_REST_ARR, 0, 0, 0);
-        ir_emit(ir, IR_SUPER_CALL_SPREAD, 0, 0, 0);
+        if f.forwarded_source >= 0 {
+            low_source_call(lc, m, a, r, ir, ctx, a.exprs[f.forwarded_source]);
+        } else {
+            ir_emit(ir, IR_NEW_TARGET, 0, 0, 0);
+            ir_emit(ir, IR_REST_ARR, 0, 0, 0);
+            ir_emit(ir, IR_SUPER_CALL_SPREAD, 0, 0, 0);
+        }
         ir_emit(ir, IR_LOCAL_SET, ctx.this_local, 0, 0);
     }
     if default_derived { low_initialize_instance(ir, ctx, fr.initializer_uv); }
