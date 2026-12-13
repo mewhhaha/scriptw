@@ -72,6 +72,8 @@ fn w_init_plain(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_def_builtin(b, wm, rt, m, 1, "equals", BI_PLAIN_EQUALS + base, 1);
         w_def_builtin(b, wm, rt, m, 1, "toString", BI_PLAIN_STRING + base, 0);
         w_def_builtin(b, wm, rt, m, 1, "toJSON", BI_PLAIN_JSON + base, 0);
+        w_def_builtin(b, wm, rt, m, 1, "since", BI_PLAIN_SINCE + base, 1);
+        w_def_builtin(b, wm, rt, m, 1, "until", BI_PLAIN_UNTIL + base, 1);
         w_def_builtin(b, wm, rt, m, 1, "toLocaleString", BI_PLAIN_LOCALE + base, 0);
         w_def_builtin(b, wm, rt, m, 1, "valueOf", BI_PLAIN_VALUE + base, 0);
         if k != 2 { w_def_builtin(b, wm, rt, m, 1, "toZonedDateTime", BI_PLAIN_ZONE + base, 1); }
@@ -713,6 +715,8 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_builtin(b, wm, rt, m, 1, "toInstant", BI_ZONE_INSTANT, 0);
     w_def_builtin(b, wm, rt, m, 1, "toString", BI_ZONE_STRING, 0);
     w_def_builtin(b, wm, rt, m, 1, "toJSON", BI_ZONE_JSON, 0);
+    w_def_builtin(b, wm, rt, m, 1, "since", BI_ZONE_SINCE, 1);
+    w_def_builtin(b, wm, rt, m, 1, "until", BI_ZONE_UNTIL, 1);
     w_def_builtin(b, wm, rt, m, 1, "toLocaleString", BI_ZONE_LOCALE, 0);
     w_def_builtin(b, wm, rt, m, 1, "valueOf", BI_ZONE_VALUE, 0);
     w_global_get(b, rt.g_temporal); w_local_set(b, 1);
@@ -733,6 +737,8 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_builtin(b, wm, rt, m, 1, "subtract", BI_INSTANT_SUBTRACT, 1);
     w_def_builtin(b, wm, rt, m, 1, "toString", BI_INSTANT_STRING, 0);
     w_def_builtin(b, wm, rt, m, 1, "toJSON", BI_INSTANT_JSON, 0);
+    w_def_builtin(b, wm, rt, m, 1, "since", BI_INSTANT_SINCE, 1);
+    w_def_builtin(b, wm, rt, m, 1, "until", BI_INSTANT_UNTIL, 1);
     w_def_builtin(b, wm, rt, m, 1, "toLocaleString", BI_INSTANT_LOCALE, 0);
     w_def_builtin(b, wm, rt, m, 1, "round", BI_INSTANT_ROUND, 1);
     w_def_builtin(b, wm, rt, m, 1, "valueOf", BI_INSTANT_VALUE, 0);
@@ -4131,6 +4137,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_end(b);
     w_local_get(b, 0); w_i32_const(b, BI_DURATION_CTOR); w_i32_sub(b); w_i32_const(b, BI_DURATION_ROUND - BI_DURATION_CTOR); w_i32_le_u(b);
     w_is_op(b, BI_INSTANT_ADD); w_i32_or(b); w_is_op(b, BI_INSTANT_SUBTRACT); w_i32_or(b);
+    w_temporal_difference_op(b); w_i32_or(b);
     w_if(b, WT_VOID);
         for i in 5 { w_local_get(b, i); }
         w_call(b, rt.fn_duration); w_return(b);

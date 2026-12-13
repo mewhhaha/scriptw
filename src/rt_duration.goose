@@ -361,18 +361,23 @@ fn w_duration_round_mode(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_end(b);
 }
 
-fn w_duration_round(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
-    w_i32_const(b, 2); w_local_set(b, 12);
+fn w_duration_round_options(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, difference: bool) {
     w_f64_const(b, 1.0); w_local_set(b, 32);
     w_i64_const(b, JS_UNDEF); w_local_set(b, 17);
-    w_bi_arg(b, 0); w_local_set(b, 16);
-    w_has_tag_local(b, 16, TAG_STR);
-    w_if(b, WT_VOID); w_local_get(b, 16); w_local_set(b, 18);
+    if difference {
+        w_bi_arg(b, 1); w_local_tee(b, 16); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
+        w_if(b, WT_VOID); w_i64_const(b, JS_UNDEF); w_local_set(b, 18);
+    } else {
+        w_i32_const(b, 2); w_local_set(b, 12);
+        w_bi_arg(b, 0); w_local_set(b, 16);
+        w_has_tag_local(b, 16, TAG_STR);
+        w_if(b, WT_VOID); w_local_get(b, 16); w_local_set(b, 18);
+    }
     w_else(b);
         w_is_objlike_local(b, 16); w_i32_eqz(b);
         w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected rounding options"); w_end(b);
         instant_option(b, wm, rt, m, "largestUnit"); w_if(b, WT_VOID); instant_str(b, wm, rt, m); w_local_get(b, 15); w_local_set(b, 17); w_end(b);
-        w_duration_options(b, wm, rt, m);
+        if !difference { w_duration_options(b, wm, rt, m); }
         instant_option(b, wm, rt, m, "roundingIncrement");
         w_if(b, WT_VOID);
             w_local_get(b, 15); w_call(b, rt.fn_to_num); w_f64_trunc(b); w_local_tee(b, 32);
@@ -390,8 +395,14 @@ fn w_duration_round(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_end(b);
     w_local_get(b, 18); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
     w_if(b, WT_VOID);
-        w_local_get(b, 17); w_i64_const(b, JS_UNDEF); w_i64_eq(b); w_duration_range(b, wm, rt, m);
-        w_i32_const(b, 9); w_local_set(b, 10); w_f64_const(b, 1.0); w_local_set(b, 33);
+        if difference {
+            w_local_get(b, 11); w_i32_const(b, OK_PLAIN_DATE); w_i32_eq(b);
+            w_if(b, WT_VOID); w_i32_const(b, 3); w_local_set(b, 10); w_f64_const(b, 86400000000000.0); w_local_set(b, 33);
+            w_else(b); w_i32_const(b, 9); w_local_set(b, 10); w_f64_const(b, 1.0); w_local_set(b, 33); w_end(b);
+        } else {
+            w_local_get(b, 17); w_i64_const(b, JS_UNDEF); w_i64_eq(b); w_duration_range(b, wm, rt, m);
+            w_i32_const(b, 9); w_local_set(b, 10); w_f64_const(b, 1.0); w_local_set(b, 33);
+        }
     w_else(b);
         w_local_get(b, 18); w_local_set(b, 15); w_duration_unit(b, wm, rt, m);
     w_end(b);
@@ -405,6 +416,10 @@ fn w_duration_round(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 32); w_i32_trunc_sat_f64_u(b); w_local_tee(b, 5); w_local_get(b, 6); w_i32_ge_u(b);
         w_local_get(b, 6); w_local_get(b, 5); w_i32_rem_u(b); w_i32_or(b); w_duration_range(b, wm, rt, m);
     w_end(b);
+}
+
+fn w_duration_round(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_duration_round_options(b, wm, rt, m, false);
     for k in 9 {
         let field = 8 - k;
         w_local_get(b, 8); w_f64_load(b, field * 8); w_f64_const(b, 0.0); w_f64_ne(b);
@@ -508,8 +523,85 @@ fn w_duration_compare(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_i32_sub(b); w_f64_convert_i32_s(b); w_call(b, rt.fn_box_f64); w_return(b);
 }
 
+fn w_temporal_difference_op(b: u8[>..]&) {
+    let ops: i64[5] = [BI_INSTANT_SINCE, BI_ZONE_SINCE, BI_PLAIN_SINCE, BI_PLAIN_SINCE + PLAIN_STRIDE, BI_PLAIN_SINCE + 2 * PLAIN_STRIDE];
+    for k in 5 {
+        w_is_op(b, ops[k]); w_is_op(b, ops[k] + 1); w_i32_or(b);
+        if k != 0 { w_i32_or(b); }
+    }
+}
+
+// Difference and Duration.round use the same signed rounding and
+// balancing rules. Inputs are signed nanoseconds. A plain value uses
+// the ISO timeline without a zone, an instant uses the actual epoch.
+fn w_difference_input(b: u8[>..]&, rt: const RtPlan&, loc: i64, civil: bool) {
+    w_local_get(b, loc); w_i32_wrap_i64(b);
+    if civil {
+        w_f64_load(b, 40); w_ms_to_ns(b, rt); w_i32_wrap_i64(b);
+        w_local_get(b, loc); w_i32_wrap_i64(b); w_i32_load(b, 24);
+        w_i64_extend_i32_u(b); w_call(b, rt.fn_bigint_from_i64); w_i32_wrap_i64(b); w_call(b, rt.fn_big_add);
+    } else { w_i32_load(b, 32); }
+}
+
+fn w_duration_difference(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    // Normalize operation, receiver and other value before accessing options.
+    let ops: i64[5] = [BI_INSTANT_SINCE, BI_ZONE_SINCE, BI_PLAIN_SINCE, BI_PLAIN_SINCE + PLAIN_STRIDE, BI_PLAIN_SINCE + 2 * PLAIN_STRIDE];
+    let conversions: i64[5] = [BI_INSTANT_FROM, BI_ZONE_FROM, BI_PLAIN_FROM, BI_PLAIN_FROM + PLAIN_STRIDE, BI_PLAIN_FROM + 2 * PLAIN_STRIDE];
+    let kinds: i64[5] = [OK_INSTANT, OK_ZONED, OK_PLAIN_DATE, OK_PLAIN_DATETIME, OK_PLAIN_TIME];
+    w_block(b, WT_VOID);
+    for k in 5 {
+        w_is_op(b, ops[k]); w_is_op(b, ops[k] + 1); w_i32_or(b);
+        w_if(b, WT_VOID);
+            w_collection_brand(b, wm, rt, m, kinds[k]);
+            w_bi_arg(b, 0); w_local_set(b, 15);
+            w_builtin_one(b, rt, conversions[k], 15, 11); w_local_set(b, 16);
+            w_difference_input(b, rt, 1, k >= 2); w_difference_input(b, rt, 16, k >= 2);
+            w_call(b, rt.fn_big_sub); w_local_set(b, 7);
+            w_is_op(b, ops[k] + 1);
+            w_if(b, WT_VOID); w_local_get(b, 7); w_call(b, rt.fn_big_neg); w_local_set(b, 7); w_end(b);
+            w_i32_const(b, kinds[k]); w_local_set(b, 11);
+            w_local_get(b, 16); w_local_set(b, 19);
+            w_br(b, 1);
+        w_end(b);
+    }
+    w_end(b);
+    w_duration_round_options(b, wm, rt, m, true);
+    // Dates reject clock units. Instants and times reject calendar days.
+    w_local_get(b, 11); w_i32_const(b, OK_PLAIN_DATE); w_i32_eq(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 10); w_i32_const(b, 3); w_i32_ne(b); w_duration_range(b, wm, rt, m);
+    w_end(b);
+    w_local_get(b, 14); w_i32_eqz(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 11); w_i32_const(b, OK_INSTANT); w_i32_eq(b);
+        w_if(b, WT_VOID); w_i32_const(b, 6); w_local_set(b, 14);
+        w_else(b);
+            w_local_get(b, 11); w_i32_const(b, OK_PLAIN_TIME); w_i32_eq(b);
+            w_local_get(b, 11); w_i32_const(b, OK_ZONED); w_i32_eq(b); w_i32_or(b);
+            w_if(b, WT_VOID); w_i32_const(b, 4); w_local_set(b, 14);
+            w_else(b); w_i32_const(b, 3); w_local_set(b, 14); w_end(b);
+        w_end(b);
+        w_local_get(b, 14); w_local_get(b, 10); w_i32_gt_u(b);
+        w_if(b, WT_VOID); w_local_get(b, 10); w_local_set(b, 14); w_end(b);
+    w_end(b);
+    w_local_get(b, 14); w_i32_const(b, 3); w_i32_eq(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 11); w_i32_const(b, OK_INSTANT); w_i32_eq(b);
+        w_local_get(b, 11); w_i32_const(b, OK_PLAIN_TIME); w_i32_eq(b); w_i32_or(b); w_duration_range(b, wm, rt, m);
+        w_local_get(b, 11); w_i32_const(b, OK_ZONED); w_i32_eq(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 9); w_i32_load(b, 28); w_local_get(b, 19); w_i32_wrap_i64(b); w_i32_load(b, 28);
+            w_i32_ne(b); w_duration_range(b, wm, rt, m);
+        w_end(b);
+    w_end(b);
+    w_local_get(b, 14); w_local_set(b, 10);
+    w_duration_round_ns(b, wm, rt, m); w_duration_balance(b, rt);
+}
+
 fn emit_duration(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
+    w_temporal_difference_op(b);
+    w_if(b, WT_VOID); w_duration_difference(b, wm, rt, m); w_duration_new(b, wm, rt, m); w_end(b);
     w_bi_case(b, BI_DURATION_COMPARE); w_duration_compare(b, wm, rt, m); w_end(b);
     w_is_op(b, BI_INSTANT_ADD); w_is_op(b, BI_INSTANT_SUBTRACT); w_i32_or(b);
     w_if(b, WT_VOID);
