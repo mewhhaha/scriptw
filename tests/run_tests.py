@@ -1238,6 +1238,27 @@ print(Array.prototype.slice.call(src).join(","));
         False,
     ),
     (
+        "array_length_and_mutations",
+        """
+const a = [];
+a[4294967294] = 12;
+print(a.length, a.lastIndexOf(12), a[4294967294]);
+a.length = 3;
+print(a.length, 4294967294 in a, String(a));
+const x = {0: "a", 2: "c", length: 3};
+const d = Array.prototype.splice.call(x, 0, 2, "v");
+print(d.join(","), 1 in d, x[0], x[1], x.length);
+const y = [1, 2];
+Object.defineProperty(y, "length", {writable: false});
+try { y.push(3); } catch (e) { print(e.name); }
+print(y.length, 2 in y);
+const z = [1, 2, 3];
+Object.defineProperty(z, "1", {configurable: false});
+print(Reflect.defineProperty(z, "length", {value: 0}), z.length, z[1], z[2]);
+""",
+        False,
+    ),
+    (
         "generic_array_callbacks_and_holes",
         """
 const proto = {1: 9};

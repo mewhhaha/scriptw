@@ -765,35 +765,6 @@ fn emit_rt_to_str(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_end(b);
         w_push_static_str(b, wm, rt, m, "Symbol()"); w_return(b);
     w_end(b);
-    // Array: join elements with ','
-    w_has_tag_local(b, 0, TAG_ARR);
-    w_if(b, WT_VOID);
-        w_local_get(b, 0); w_i32_wrap_i64(b); w_local_set(b, 1);
-        w_local_get(b, 1); w_i32_load(b, 24); w_local_set(b, 2); // elem_len
-        w_push_static_str(b, wm, rt, m, ""); w_local_set(b, 4);
-        w_i32_const(b, 0); w_local_set(b, 3);
-        w_block(b, WT_VOID);
-        w_loop(b, WT_VOID);
-            w_local_get(b, 3); w_local_get(b, 2); w_i32_ge_u(b); w_br_if(b, 1);
-            w_local_get(b, 3); w_i32_const(b, 0); w_i32_gt_u(b);
-            w_if(b, WT_VOID);
-                w_local_get(b, 4); w_push_static_str(b, wm, rt, m, ",");
-                w_call(b, rt.fn_str_concat); w_local_set(b, 4);
-            w_end(b);
-            w_local_get(b, 1); w_i32_load(b, 32); w_local_get(b, 3); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b);
-            w_i64_load(b, 0); w_local_tee(b, 5);
-            w_i64_const(b, JS_UNDEF); w_i64_ne(b);
-            w_local_get(b, 5); w_i64_const(b, JS_NULL); w_i64_ne(b); w_i32_and(b);
-            w_local_get(b, 5); w_i64_const(b, JS_HOLE); w_i64_ne(b); w_i32_and(b);
-            w_if(b, WT_VOID);
-                w_local_get(b, 4); w_local_get(b, 5); w_call(b, rt.fn_to_str);
-                w_call(b, rt.fn_str_concat); w_local_set(b, 4);
-            w_end(b);
-            w_local_get(b, 3); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 3);
-            w_br(b, 0);
-        w_end(b); w_end(b);
-        w_local_get(b, 4); w_return(b);
-    w_end(b);
     w_has_tag_local(b, 0, TAG_FN);
     w_if(b, WT_VOID);
         w_push_static_str(b, wm, rt, m, "function () { [compiled wasm] }"); w_return(b);

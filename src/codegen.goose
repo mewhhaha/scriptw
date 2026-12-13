@@ -1418,6 +1418,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_prop_set = wm_reserve_func(wm, rt.ty_i64_i64_i64_i32_i64);
     rt.fn_prop_del = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_new_arr = wm_reserve_func(wm, ty_i32_i64);
+    rt.fn_arr_resize = wm_reserve_func(wm, rt.ty_i32_i32_i32);
     rt.fn_arr_set = wm_reserve_func(wm, ty_i32_i32_i64_void);
     rt.fn_arr_push = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_arr_slice = wm_reserve_func(wm, ty_i64_i32_i64);
@@ -1584,6 +1585,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_prop_set(wm, rt, m);
     emit_rt_prop_del(wm, rt, m);
     emit_rt_new_arr(wm, rt);
+    emit_rt_arr_resize(wm, rt);
     emit_rt_arr_set(wm, rt);
     emit_rt_arr_push(wm, rt);
     emit_rt_arr_slice(wm, rt);

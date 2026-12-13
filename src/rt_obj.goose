@@ -718,6 +718,69 @@ fn w_property_key(b: u8[>..]&, rt: const RtPlan&, loc: i64) {
 
 // Dense elements and length are outside the ordinary property table.
 // The initial lookup can use the numeric key directly. Prototypes see the normalized key.
+// +24 bounds the initialized dense prefix, +36 records a sparse tail.
+// The logical length is the larger of the two, including holes.
+fn w_array_length(b: u8[>..]&, ptr: i64) {
+    w_local_get(b, ptr); w_i32_load(b, 24); w_local_get(b, ptr); w_i32_load(b, 36);
+    w_local_get(b, ptr); w_i32_load(b, 24); w_local_get(b, ptr); w_i32_load(b, 36); w_i32_gt_u(b); w_select(b);
+}
+
+fn w_length_locked(b: u8[>..]&, ptr: i64) {
+    w_local_get(b, ptr); w_i32_load(b, 20); w_i32_const(b, OF_LENGTH_LOCKED | OF_FROZEN); w_i32_and(b);
+    w_i32_eqz(b); w_i32_eqz(b);
+}
+
+// ArraySetLength for a validated uint32 length. If a non-configurable
+// element blocks shrinking, only larger indices have been deleted.
+fn emit_rt_arr_resize(wm: WasmModule&, rt: const RtPlan&) {
+    var b: u8[>..] = [];
+    // 0 ptr, 1 requested, 2 final, 3 cursor, 4 entry, 5 index, 6 flags.
+    w_local_get(b, 1); w_local_set(b, 2);
+    w_local_get(b, 1); w_array_length(b, 0); w_i32_lt_u(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 0); w_i32_load(b, 20); w_i32_const(b, OF_SEALED); w_i32_and(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 0); w_i32_load(b, 24); w_local_set(b, 3);
+            w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                w_local_get(b, 3); w_local_get(b, 1); w_i32_le_u(b); w_br_if(b, 1);
+                w_local_get(b, 0); w_i32_load(b, 32); w_local_get(b, 3); w_i32_const(b, 1); w_i32_sub(b);
+                w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_i64_load(b, 0); w_i64_const(b, JS_HOLE); w_i64_ne(b);
+                w_if(b, WT_VOID); w_local_get(b, 3); w_local_set(b, 2); w_br(b, 2); w_end(b);
+                w_local_get(b, 3); w_i32_const(b, 1); w_i32_sub(b); w_local_set(b, 3); w_br(b, 0);
+            w_end(b); w_end(b);
+        w_end(b);
+        // Find the highest blocker first, then remove only entries above it.
+        for pass in 2 {
+            w_i32_const(b, 0); w_local_set(b, 3);
+            w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                w_local_get(b, 3); w_local_get(b, 0); w_i32_load(b, 12); w_i32_ge_u(b); w_br_if(b, 1);
+                w_local_get(b, 0); w_i32_load(b, 8); w_local_get(b, 3); w_i32_const(b, PROP_ENTRY_SIZE); w_i32_mul(b); w_i32_add(b);
+                w_local_tee(b, 4); w_i32_load(b, 32); w_local_tee(b, 6); w_i32_const(b, PDF_DELETED); w_i32_and(b); w_i32_eqz(b);
+                w_local_get(b, 4); w_i64_load(b, 0); w_i64_const(b, TAG_MASK); w_i64_and(b); w_i64_const(b, TAG_STR); w_i64_eq(b); w_i32_and(b);
+                w_if(b, WT_VOID);
+                    w_local_get(b, 4); w_i32_load(b, 0); w_call(b, rt.fn_index_key); w_local_tee(b, 5);
+                    w_i32_const(b, -1); w_i32_ne(b);
+                    w_local_get(b, 5); w_local_get(b, 2); w_i32_ge_u(b); w_i32_and(b);
+                    w_if(b, WT_VOID);
+                        if pass == 0 {
+                            w_local_get(b, 6); w_i32_const(b, PDF_CONFIG); w_i32_and(b); w_i32_eqz(b);
+                            w_if(b, WT_VOID); w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 2); w_end(b);
+                        } else {
+                            w_local_get(b, 4); w_local_get(b, 6); w_i32_const(b, PDF_DELETED); w_i32_or(b); w_i32_store(b, 32);
+                        }
+                    w_end(b);
+                w_end(b);
+                w_local_get(b, 3); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 3); w_br(b, 0);
+            w_end(b); w_end(b);
+        }
+        w_local_get(b, 2); w_local_get(b, 0); w_i32_load(b, 24); w_i32_lt_u(b);
+        w_if(b, WT_VOID); w_local_get(b, 0); w_local_get(b, 2); w_i32_store(b, 24); w_end(b);
+    w_end(b);
+    w_local_get(b, 0); w_local_get(b, 2); w_i32_store(b, 36);
+    w_local_get(b, 2); w_local_get(b, 1); w_i32_eq(b);
+    wm_set_func_body(wm, rt.fn_arr_resize, 5, 0, 0, b[..]);
+}
+
 fn w_array_lookup(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, key: i64) {
     emit_try_index(b, rt, key, 11);
     w_local_tee(b, 5); w_i32_const(b, 0); w_i32_ge_s(b);
@@ -738,7 +801,7 @@ fn w_array_lookup(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, key: i64
         w_i32_const(b, rt_static_str_atom(wm, rt, m, ATOM_LENGTH));
         w_call(b, rt.fn_str_eq);
         w_if(b, WT_VOID);
-            w_local_get(b, 3); w_i32_load(b, 24);
+            w_array_length(b, 3);
             w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64); w_return(b);
         w_end(b);
     w_end(b);
@@ -1016,17 +1079,20 @@ fn emit_rt_prop_set(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_i32_const(b, rt_static_str_atom(wm, rt, m, ATOM_LENGTH));
             w_call(b, rt.fn_str_eq);
             w_if(b, WT_VOID);
-                w_local_get(b, 2); w_call(b, rt.fn_to_num); w_local_tee(b, 13);
-                w_i32_trunc_sat_f64_u(b); w_local_tee(b, 5); w_f64_convert_i32_u(b); w_local_get(b, 13); w_f64_ne(b);
-                w_local_get(b, 5); w_i32_const(b, 0x0fffffff); w_i32_gt_u(b); w_i32_or(b);
-                w_if(b, WT_VOID); w_i32_const(b, 3); w_push_static_str(b, wm, rt, m, "Invalid array length"); w_call(b, rt.fn_throw_err); w_end(b);
-                w_local_get(b, 5); w_local_get(b, 4); w_i32_load(b, 24); w_i32_gt_u(b);
+                w_length_locked(b, 4);
                 w_if(b, WT_VOID);
-                    w_local_get(b, 4); w_local_get(b, 5); w_i32_const(b, 1); w_i32_sub(b);
-                    w_i64_const(b, JS_HOLE); w_call(b, rt.fn_arr_set);
-                w_else(b);
-                    w_local_get(b, 4); w_local_get(b, 5); w_i32_store(b, 24);
+                    w_local_get(b, 3); w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Read-only array length"); w_end(b);
+                    w_local_get(b, 2); w_return(b);
                 w_end(b);
+                w_local_get(b, 2); w_call(b, rt.fn_to_num); w_f64_to_i32_es(b, rt); w_local_tee(b, 5);
+                w_f64_convert_i32_u(b); w_local_get(b, 2); w_call(b, rt.fn_to_num); w_f64_ne(b);
+                w_if(b, WT_VOID); w_i32_const(b, 3); w_push_static_str(b, wm, rt, m, "Invalid array length"); w_call(b, rt.fn_throw_err); w_end(b);
+                // Coercing the RHS can make length non-writable.
+                w_length_locked(b, 4);
+                w_if(b, WT_I32); w_i32_const(b, 0);
+                w_else(b); w_local_get(b, 4); w_local_get(b, 5); w_call(b, rt.fn_arr_resize); w_end(b);
+                w_i32_eqz(b); w_local_get(b, 3); w_i32_and(b);
+                w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Cannot shrink array"); w_end(b);
                 w_local_get(b, 2); w_return(b);
             w_end(b);
         w_end(b);
@@ -1173,10 +1239,23 @@ fn emit_rt_prop_set(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_has_tag_local(b, 0, TAG_ARR);
     w_if(b, WT_VOID);
         emit_try_index(b, rt, 11, 13);
-        w_local_tee(b, 5); w_i32_const(b, 0); w_i32_ge_s(b);
+        w_local_tee(b, 5); w_i32_const(b, -1); w_i32_ne(b);
         w_if(b, WT_VOID);
-            w_local_get(b, 4); w_local_get(b, 5); w_local_get(b, 2);
-            w_call(b, rt.fn_arr_set); w_local_get(b, 2); w_return(b);
+            w_local_get(b, 5); w_array_length(b, 4); w_i32_ge_u(b);
+            w_if(b, WT_VOID);
+                w_length_locked(b, 4);
+                w_if(b, WT_VOID);
+                    w_local_get(b, 3); w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Read-only array length"); w_end(b);
+                    w_local_get(b, 2); w_return(b);
+                w_end(b);
+                w_local_get(b, 4); w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_i32_store(b, 36);
+            w_end(b);
+            // Large gaps stay in the ordered property table.
+            w_local_get(b, 5); w_local_get(b, 4); w_i32_load(b, 24); w_i32_const(b, 4096); w_i32_add(b); w_i32_lt_u(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 4); w_local_get(b, 5); w_local_get(b, 2);
+                w_call(b, rt.fn_arr_set); w_local_get(b, 2); w_return(b);
+            w_end(b);
         w_end(b);
     w_end(b);
     // Define new own data property.

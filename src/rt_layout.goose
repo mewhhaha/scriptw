@@ -111,6 +111,7 @@ const OF_SHARED: i64 = 512;
 const OF_IMMUTABLE: i64 = 1024;
 const OF_DETACHED: i64 = 128;
 const OF_RESIZABLE: i64 = 256;
+const OF_LENGTH_LOCKED: i64 = 2048;
 const OF_FROZEN: i64 = 1;
 const OF_SEALED: i64 = 2;
 const OF_NO_EXT: i64 = 4;
@@ -631,6 +632,7 @@ root struct RtPlan {
     fn_new_arr: i64 = -1,
     fn_arr_push: i64 = -1,
     fn_arr_get: i64 = -1,
+    fn_arr_resize: i64 = -1,
     fn_arr_set: i64 = -1,
     fn_arr_spread: i64 = -1,
     fn_arr_slice: i64 = -1,
