@@ -287,11 +287,22 @@ fn emit_instant_parse(wm: WasmModule&, rt: const RtPlan&, zoned: bool) {
     w_if(b, WT_VOID);
         date_advance(b, 1); instant_time(b, true);
         if zoned {
-            // Fixed zones reject a numeric offset inconsistent with the ID.
-            w_local_get(b, 32); w_f64_const(b, 60.0); w_f64_mul(b); w_local_get(b, 33); w_f64_add(b);
-            w_local_get(b, 10); w_if(b, WT_F64); w_f64_const(b, -1.0); w_else(b); w_f64_const(b, 1.0); w_end(b);
-            w_f64_mul(b); w_local_get(b, 1); w_f64_load(b, 8); w_f64_ne(b); date_reject(b);
-            w_local_get(b, 34); w_local_get(b, 35); w_f64_add(b); w_f64_const(b, 0.0); w_f64_ne(b); date_reject(b);
+            w_local_get(b, 1); w_i32_load(b, 16); w_i32_eqz(b);
+            w_if(b, WT_VOID);
+                // Fixed zones reject a numeric offset inconsistent with the ID.
+                w_local_get(b, 32); w_f64_const(b, 60.0); w_f64_mul(b); w_local_get(b, 33); w_f64_add(b);
+                w_local_get(b, 10); w_if(b, WT_F64); w_f64_const(b, -1.0); w_else(b); w_f64_const(b, 1.0); w_end(b);
+                w_f64_mul(b); w_local_get(b, 1); w_f64_load(b, 8); w_f64_ne(b); date_reject(b);
+                w_local_get(b, 34); w_local_get(b, 35); w_f64_add(b); w_f64_const(b, 0.0); w_f64_ne(b); date_reject(b);
+            w_end(b);
+            // With prefer or ignore, the fixed zone uniquely determines
+            // the offset. With use, keep the supplied numeric offset.
+            w_local_get(b, 1); w_i32_load(b, 16); w_i32_const(b, 2); w_i32_eq(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 1); w_f64_load(b, 8); w_local_set(b, 33);
+                w_i32_const(b, 0); w_local_set(b, 10);
+                for k in 3 { w_f64_const(b, 0.0); w_local_set(b, if k == 0 { 32 } else { 33 + k }); }
+            w_end(b);
         }
         for k in 4 {
             w_local_get(b, 27 + k); w_local_get(b, 32 + k); w_local_get(b, 10);

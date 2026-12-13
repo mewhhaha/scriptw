@@ -140,6 +140,50 @@ fn w_zoned_from_wall(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_timestamp_new(b, wm, rt, m, true);
 }
 
+// Read disambiguation, offset and overflow in order after the fields.
+// Local 10 selects reject (0), use (1) or recalculate (2). For UTC and
+// fixed offsets there is only one possible instant for each wall time,
+// so prefer and ignore resolve to the same offset.
+fn w_zoned_options(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_i32_const(b, 2); w_i32_const(b, 0); w_is_op(b, BI_PLAIN_ZONED_WITH); w_select(b); w_local_set(b, 10);
+    w_bi_arg(b, 1); w_local_tee(b, 16); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
+    w_if(b, WT_VOID);
+        w_is_objlike_local(b, 16); w_i32_eqz(b);
+        w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected Temporal options object"); w_end(b);
+        instant_option(b, wm, rt, m, "disambiguation");
+        w_if(b, WT_VOID);
+            instant_str(b, wm, rt, m);
+            instant_is(b, wm, rt, m, "compatible"); instant_is(b, wm, rt, m, "reject"); w_i32_or(b);
+            instant_is(b, wm, rt, m, "earlier"); w_i32_or(b); instant_is(b, wm, rt, m, "later"); w_i32_or(b);
+            w_i32_eqz(b); w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Invalid disambiguation"); w_end(b);
+        w_end(b);
+        instant_option(b, wm, rt, m, "offset");
+        w_if(b, WT_VOID);
+            instant_str(b, wm, rt, m);
+            w_block(b, WT_VOID);
+                let choices: const u8[:][4] = ["reject", "use", "ignore", "prefer"];
+                for k in 4 {
+                    instant_is(b, wm, rt, m, choices[k]);
+                    w_if(b, WT_VOID); w_i32_const(b, if k == 3 { 2 } else { k }); w_local_set(b, 10); w_br(b, 1); w_end(b);
+                }
+                big_error(b, wm, rt, m, 3, "Invalid offset option");
+            w_end(b);
+        w_end(b);
+        instant_option(b, wm, rt, m, "overflow");
+        w_if(b, WT_VOID);
+            instant_str(b, wm, rt, m); instant_is(b, wm, rt, m, "reject"); w_local_tee(b, 13);
+            instant_is(b, wm, rt, m, "constrain"); w_i32_or(b); w_i32_eqz(b);
+            w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Invalid overflow"); w_end(b);
+        w_end(b);
+    w_end(b);
+}
+
+fn w_zoned_bag_call(b: u8[>..]&, rt: const RtPlan&, op: i64) {
+    w_i32_const(b, op + PLAIN_STRIDE);
+    for k in 4 { w_local_get(b, k + 1); }
+    w_call(b, rt.fn_plain); w_return(b);
+}
+
 // Compare instants first. Equality additionally requires the same
 // time zone identifier (UTC and +00:00 identify distinct zones).
 fn w_zoned_compare(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
@@ -183,6 +227,7 @@ fn w_zoned_transition(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
 // local timeline, call the intrinsic civil operation with the original
 // arguments, then translate back to epoch nanoseconds with the same zone.
 fn w_zoned_derive(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_bi_case(b, BI_ZONE_WITH); w_zoned_bag_call(b, rt, BI_PLAIN_ZONED_WITH); w_end(b);
     w_bi_case(b, BI_ZONE_WITH_ZONE);
         w_bi_arg(b, 0); w_local_set(b, 16); w_zone_code(b, wm, rt, m);
         w_local_get(b, 9); w_i64_load(b, 32); w_local_set(b, 15);
@@ -197,6 +242,7 @@ fn w_zoned_derive(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     let civil: i64[7] = [BI_PLAIN_ADD, BI_PLAIN_SUBTRACT, BI_PLAIN_ROUND, BI_PLAIN_WITH, BI_PLAIN_CAL, BI_PLAIN_CLOCK, BI_PLAIN_CLOCK];
     w_block(b, WT_VOID);
     for k in 7 {
+        if civil[k] == BI_PLAIN_WITH { continue; }
         w_bi_case(b, BI_ZONE_ADD + k);
             w_i32_const(b, civil[k] + PLAIN_STRIDE); w_local_set(b, 5);
             if k == 6 { w_i32_const(b, 0); w_local_set(b, 3); }
@@ -220,16 +266,18 @@ fn emit_zoned(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_if(b, WT_VOID);
             w_local_get(b, 16); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 0); w_i32_const(b, OK_ZONED); w_i32_ne(b);
             w_if(b, WT_VOID);
-                w_builtin_one(b, rt, BI_PLAIN_REFERENCE + PLAIN_STRIDE, 16, 11); w_i32_wrap_i64(b); w_local_set(b, 9);
-                w_local_get(b, 9); w_i32_load(b, 28); w_local_tee(b, 14); w_i32_eqz(b);
-                w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Missing time zone"); w_end(b);
-                w_local_get(b, 14); w_i32_const(b, 1440); w_i32_sub(b); w_local_set(b, 14);
-            w_else(b); w_local_get(b, 9); w_i32_load(b, 28); w_local_set(b, 14); w_end(b);
+                w_zoned_bag_call(b, rt, BI_PLAIN_ZONED_BAG);
+            w_end(b);
+            w_zoned_options(b, wm, rt, m);
+            w_local_get(b, 9); w_i32_load(b, 28); w_local_set(b, 14);
             w_local_get(b, 9); w_i64_load(b, 32); w_local_set(b, 15);
         w_else(b);
             w_zone_code(b, wm, rt, m);
+            w_local_get(b, 16); w_local_set(b, 18);
+            w_zoned_options(b, wm, rt, m);
             w_i32_const(b, MEM_TMP_BUF); w_local_get(b, 22); w_f64_store(b, 8);
-            w_local_get(b, 16); w_i32_const(b, MEM_TMP_BUF); w_call(b, rt.fn_zoned_parse); w_local_tee(b, 21);
+            w_i32_const(b, MEM_TMP_BUF); w_local_get(b, 10); w_i32_store(b, 16);
+            w_local_get(b, 18); w_i32_const(b, MEM_TMP_BUF); w_call(b, rt.fn_zoned_parse); w_local_tee(b, 21);
             w_local_get(b, 21); w_f64_ne(b); w_instant_check(b, wm, rt, m);
             w_i32_const(b, MEM_TMP_BUF); w_i32_load(b, 0); w_local_set(b, 7);
             w_local_get(b, 21); w_ms_to_ns(b, rt); w_i32_wrap_i64(b);

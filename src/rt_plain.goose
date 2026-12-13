@@ -375,14 +375,25 @@ fn w_plain_calendar(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_end(b);
 }
 
+fn w_plain_updating(b: u8[>..]&) {
+    w_is_op(b, BI_PLAIN_WITH); w_is_op(b, BI_PLAIN_ZONED_WITH); w_i32_or(b);
+}
+
+fn w_is_zoned_bag(b: u8[>..]&) {
+    w_is_op(b, BI_PLAIN_ZONED_BAG); w_is_op(b, BI_PLAIN_ZONED_WITH); w_i32_or(b);
+}
+
 // A relativeTo bag uses the date-time field order, including offset
 // before second and timeZone before year. Keep the separately supplied
 // offset (17) and zone (20) across field access and numeric coercion.
 fn w_reference_fields(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, offset: bool) {
-    w_bi_case(b, BI_PLAIN_REFERENCE);
+    w_is_op(b, BI_PLAIN_REFERENCE); w_is_op(b, BI_PLAIN_ZONED_BAG); w_i32_or(b);
+    if offset { w_is_op(b, BI_PLAIN_ZONED_WITH); w_i32_or(b); }
+    w_if(b, WT_VOID);
         if offset {
             instant_option(b, wm, rt, m, "offset");
             w_if(b, WT_VOID);
+                w_i32_const(b, 1); w_local_set(b, 11);
                 w_local_get(b, 15); w_i32_const(b, 2); w_call(b, rt.fn_to_prim); w_local_set(b, 17);
                 w_has_tag_local(b, 17, TAG_STR); w_i32_eqz(b);
                 w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected an offset string"); w_end(b);
@@ -394,6 +405,8 @@ fn w_reference_fields(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, offs
                 w_local_get(b, 15); w_local_set(b, 16); w_zone_code(b, wm, rt, m);
                 w_local_get(b, 14); w_i32_const(b, 1440); w_i32_add(b); w_i64_extend_i32_u(b); w_local_set(b, 20);
                 w_local_set(b, 14); w_local_set(b, 16);
+            w_else(b);
+                w_bi_case(b, BI_PLAIN_ZONED_BAG); w_type_error(b, wm, rt, m, "Missing time zone"); w_end(b);
             w_end(b);
         }
     w_end(b);
@@ -402,7 +415,7 @@ fn w_reference_fields(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, offs
 fn w_plain_bag(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     let names: const u8[:][9] = ["year", "month", "day", "hour", "minute", "second", "millisecond", "microsecond", "nanosecond"];
     let order: i64[9] = [2, 3, 7, 6, 4, 1, 8, 5, 0];
-    w_bi_case(b, BI_PLAIN_WITH);
+    w_plain_updating(b); w_if(b, WT_VOID);
         // Reject Temporal instances before observing calendar and timeZone.
         w_is_objlike_local(b, 16); w_i32_eqz(b);
         w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected partial fields"); w_end(b);
@@ -451,7 +464,7 @@ fn w_plain_bag(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 }
                 w_i32_const(b, 1); w_local_set(b, 11);
             w_else(b);
-                w_is_op(b, BI_PLAIN_WITH); w_i32_eqz(b);
+                w_plain_updating(b); w_i32_eqz(b);
                 w_if(b, WT_VOID);
                     if k == 0 {
                         w_plain_kind(b, OK_MONTH_DAY);
@@ -467,7 +480,7 @@ fn w_plain_bag(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 w_local_tee(b, 15); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
                 w_if(b, WT_VOID);
                     w_i32_const(b, 1); w_local_set(b, 11);
-                    w_is_op(b, BI_PLAIN_WITH); w_local_get(b, 10); w_i32_eqz(b); w_i32_and(b);
+                    w_plain_updating(b); w_local_get(b, 10); w_i32_eqz(b); w_i32_and(b);
                     w_if(b, WT_VOID); w_f64_const(b, 0.0); w_local_set(b, 25); w_end(b);
                     w_local_get(b, 15); w_i32_const(b, 2); w_call(b, rt.fn_to_prim); w_local_set(b, 15);
                     w_has_tag_local(b, 15, TAG_STR); w_i32_eqz(b);
@@ -493,7 +506,9 @@ fn w_plain_bag(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_end(b);
     }
     w_local_get(b, 11); w_i32_eqz(b); w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Missing Temporal fields"); w_end(b);
-    w_plain_overflow(b, wm, rt, m);
+    w_is_zoned_bag(b);
+    w_if(b, WT_VOID); w_zoned_options(b, wm, rt, m);
+    w_else(b); w_plain_overflow(b, wm, rt, m); w_end(b);
     // Check calendar suitability only after converting all required fields.
     w_local_get(b, 14); w_if(b, WT_VOID);
         w_local_get(b, 14); w_i32_const(b, 4); w_i32_eq(b); w_instant_check(b, wm, rt, m);
@@ -760,6 +775,38 @@ fn w_now(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 0); w_i32_const(b, BI_NOW_DATE - OK_PLAIN_DATE); w_i32_sub(b); w_local_set(b, 12);
 }
 
+// Reuse PrepareTemporalFields for a new zoned date-time and a partial
+// update. Only the update begins with the receiver's local clock and zone.
+fn w_plain_zoned_bag(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_bi_case(b, BI_PLAIN_ZONED_WITH);
+        w_local_get(b, 1); w_i32_wrap_i64(b); w_local_set(b, 9); w_plain_read(b);
+        w_local_get(b, 9); w_i32_load(b, 28); w_local_tee(b, 5);
+        w_i32_const(b, 1440); w_i32_add(b); w_i64_extend_i32_u(b); w_local_set(b, 20);
+        w_local_get(b, 5); w_i32_const(b, UTC_ZONE); w_i32_ne(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 21); w_local_get(b, 5); w_f64_convert_i32_s(b); w_f64_const(b, 60000.0); w_f64_mul(b);
+            w_f64_add(b); w_local_set(b, 21);
+        w_end(b);
+    w_end(b);
+    w_bi_arg(b, 0); w_local_set(b, 16); w_plain_bag(b, wm, rt, m);
+    w_local_get(b, 20); w_i32_wrap_i64(b); w_i32_const(b, 1440); w_i32_sub(b); w_local_set(b, 14);
+    w_local_get(b, 17); w_i64_eqz(b); w_i32_eqz(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 17); w_call(b, rt.fn_offset_minutes); w_local_tee(b, 22); w_local_get(b, 22); w_f64_ne(b);
+        w_instant_check(b, wm, rt, m);
+        w_f64_const(b, 0.0); w_local_get(b, 14); w_f64_convert_i32_s(b); w_local_get(b, 14);
+        w_i32_const(b, UTC_ZONE); w_i32_eq(b); w_select(b); w_local_set(b, 23);
+        w_local_get(b, 10); w_i32_eqz(b); w_local_get(b, 22); w_local_get(b, 23); w_f64_ne(b); w_i32_and(b);
+        w_instant_check(b, wm, rt, m);
+        w_local_get(b, 10); w_i32_const(b, 1); w_i32_eq(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 21); w_local_get(b, 23); w_local_get(b, 22); w_f64_sub(b); w_f64_const(b, 60000.0); w_f64_mul(b);
+            w_f64_add(b); w_local_set(b, 21);
+        w_end(b);
+    w_end(b);
+    w_zoned_from_wall(b, wm, rt, m);
+}
+
 fn emit_plain(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     emit_plain_parse(wm, rt);
     var b: u8[>..] = [];
@@ -772,6 +819,8 @@ fn emit_plain(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 0); w_i32_const(b, BI_PLAIN_CTOR); w_i32_sub(b); w_local_tee(b, 5);
         w_i32_const(b, PLAIN_STRIDE); w_i32_div_u(b); w_i32_const(b, OK_PLAIN_DATE); w_i32_add(b); w_local_set(b, 12);
         w_local_get(b, 5); w_i32_const(b, PLAIN_STRIDE); w_i32_rem_u(b); w_i32_const(b, BI_PLAIN_CTOR); w_i32_add(b); w_local_set(b, 0);
+        w_is_zoned_bag(b);
+        w_if(b, WT_VOID); w_plain_zoned_bag(b, wm, rt, m); w_end(b);
         w_is_op(b, BI_PLAIN_CTOR); w_is_op(b, BI_PLAIN_FROM); w_i32_or(b); w_is_op(b, BI_PLAIN_REFERENCE); w_i32_or(b);
         w_if(b, WT_VOID);
             w_bi_case(b, BI_PLAIN_CTOR); w_plain_ctor(b, wm, rt, m);
