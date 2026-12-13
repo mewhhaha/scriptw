@@ -913,7 +913,7 @@ fn ee_check_enclosing_decls(ec: EeChecker&, m: Model&, ctx: EeCtx, start: i64, v
             }
         } else {
             if model_atom_bytes(m, d.atom) == "let" {
-                model_error(m, DIAG_EARLY, d.pos, "lexical loop binding cannot be named let");
+                model_error(m, DIAG_EARLY, d.pos, "lexical binding cannot be named let");
             }
         }
     }
@@ -982,7 +982,7 @@ fn ee_register_list(ec: EeChecker&, m: Model&, a: const Ast&, start: i64, count:
                 }
                 let start_decl = ec.decls.len;
                 ee_collect_pat_decls(ec, m, a, d.pat, scope_mark, is_lex, is_const, false, ctx.strict);
-                if vk == VK_VAR && scope_mark > ctx.var_scope { ee_check_enclosing_decls(ec, m, ctx, start_decl, vk); }
+                if is_lex || scope_mark > ctx.var_scope { ee_check_enclosing_decls(ec, m, ctx, start_decl, vk); }
             }
         } else if s.kind == STMT_CLASS {
             let c = a.classes[s.a];

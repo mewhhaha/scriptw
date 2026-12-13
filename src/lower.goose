@@ -2460,6 +2460,17 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
                 }
             }
         }
+        // Create the first iteration's cells before the first test.
+        // Subsequent copies occur before the update expression so its
+        // bindings are shared with the following test and body.
+        var ci = cap_mark;
+        while ci < lc.for_let_slots.len {
+            let slot = lc.for_let_slots[ci];
+            ir_emit(ir, IR_CELL_GET, slot, 0, 0);
+            ir_emit(ir, IR_CELL_NEW, 0, 0, 0);
+            ir_emit(ir, IR_LOCAL_SET, slot, 0, 0);
+            ci += 1;
+        }
         ir_emit(ir, IR_BLOCK, 0, 0, 0);
         ctx.ctrl_depth += 1;
         let brk_d = ctx.ctrl_depth;
@@ -2471,15 +2482,6 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
             ir_emit(ir, IR_NOT, 0, 0, 0);
             ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
             ir_emit(ir, IR_BR_IF, ctx.ctrl_depth - brk_d, 0, 0);
-        }
-        // Per-iteration fresh capture cells for `for (let ...)`.
-        var ci = cap_mark;
-        while ci < lc.for_let_slots.len {
-            let slot = lc.for_let_slots[ci];
-            ir_emit(ir, IR_CELL_GET, slot, 0, 0);
-            ir_emit(ir, IR_CELL_NEW, 0, 0, 0);
-            ir_emit(ir, IR_LOCAL_SET, slot, 0, 0);
-            ci += 1;
         }
         ir_emit(ir, IR_BLOCK, 0, 0, 0);
         ctx.ctrl_depth += 1;

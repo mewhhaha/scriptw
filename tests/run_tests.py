@@ -1863,6 +1863,12 @@ try { single.next(); } catch(e) { print(e.name, single.next().done); }
         """
 let value = 5;
 function f(x = value, value = 6) { return x; }
+let before, after, body, run = true;
+for (let x = 1, _ = before = () => x; run && (x = 2); after = () => ++x) {
+    body = () => x;
+    run = false;
+}
+print(before(), after(), body());
 function separate(x = 1, capture = () => [x, arguments]) {
     var x = 2, arguments;
     print(x, capture()[0], capture()[1] === arguments);

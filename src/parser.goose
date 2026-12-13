@@ -1671,7 +1671,7 @@ recursive fn parse_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState, single: 
         let pk = lex_peek(l, m);
         // In single-statement positions a sloppy "let" can end at a line break.
         let asi = single && !st.strict && pk.nl_before && pk.kind != TK_LBRACK;
-        if !asi && (pk.kind == TK_IDENT || pk.kind == TK_LBRACK || pk.kind == TK_LBRACE || pk.kind == TK_KW_YIELD || pk.kind == TK_KW_AWAIT) {
+        if !asi && (pk.kind == TK_IDENT || pk.kind == TK_KW_LET || pk.kind == TK_LBRACK || pk.kind == TK_LBRACE || pk.kind == TK_KW_YIELD || pk.kind == TK_KW_AWAIT) {
             return parse_var_decl_stmt(l, m, a, nst, VK_LET, false, true);
         }
     }
@@ -1831,7 +1831,7 @@ recursive fn parse_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState, single: 
         lex_next(l, m);
         if l.cur.kind == TK_KW_DEFAULT {
             lex_next(l, m);
-            let async_fn = l.cur.atom == ATOM_ASYNC && lex_peek(l, m).kind == TK_KW_FUNCTION && !lex_peek(l, m).nl_before;
+            let async_fn = l.cur.kind == TK_IDENT && (l.cur.flags & TF_ESCAPED) == 0 && l.cur.atom == ATOM_ASYNC && lex_peek(l, m).kind == TK_KW_FUNCTION && !lex_peek(l, m).nl_before;
             if async_fn { lex_next(l, m); }
             if l.cur.kind == TK_KW_FUNCTION {
                 let fid = parse_function(l, m, a, nst, true, async_fn);
