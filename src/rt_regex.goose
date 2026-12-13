@@ -11,23 +11,27 @@ import rt_collection;
 import rt_pattern;
 import rt_iterator;
 
+fn rx_snapshot(b: u8[>..]&, pattern: i64, flags: i64, ptr: i64) {
+    // Copy an existing pattern and its original flags without invoking
+    // RegExp.prototype.toString, which would add literal delimiters.
+    w_has_tag_local(b, pattern, TAG_OBJ);
+    w_if(b, WT_VOID);
+        w_local_get(b, pattern); w_i32_wrap_i64(b); w_local_tee(b, ptr); w_i32_load(b, 0); w_i32_const(b, OK_REGEXP); w_i32_eq(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, flags); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, ptr); w_i32_load(b, 36); w_i64_extend_i32_u(b); w_i64_const(b, TAG_STR); w_i64_or(b); w_local_set(b, flags);
+            w_end(b);
+            w_local_get(b, ptr); w_i32_load(b, 24); w_i64_extend_i32_u(b); w_i64_const(b, TAG_STR); w_i64_or(b); w_local_set(b, pattern);
+        w_end(b);
+    w_end(b);
+}
+
 // rt_regex_new(pat_val: i64, flags_val: i64) -> i64 (TAG_OBJ kind=OK_REGEXP)
 fn emit_rt_regex_new(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
     // params: 0=pat, 1=flags; locals i32: 2=ptr, 3=fp, 4=flen, 5=i, 6=c, 7=fmask; local i64: 8=obj, 9=ps, 10=fs
-    // Copy an existing pattern and its original flags without invoking
-    // RegExp.prototype.toString, which would add literal delimiters.
-    w_has_tag_local(b, 0, TAG_OBJ);
-    w_if(b, WT_VOID);
-        w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 2); w_i32_load(b, 0); w_i32_const(b, OK_REGEXP); w_i32_eq(b);
-        w_if(b, WT_VOID);
-            w_local_get(b, 1); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
-            w_if(b, WT_VOID);
-                w_local_get(b, 2); w_i32_load(b, 36); w_i64_extend_i32_u(b); w_i64_const(b, TAG_STR); w_i64_or(b); w_local_set(b, 1);
-            w_end(b);
-            w_local_get(b, 2); w_i32_load(b, 24); w_i64_extend_i32_u(b); w_i64_const(b, TAG_STR); w_i64_or(b); w_local_set(b, 0);
-        w_end(b);
-    w_end(b);
+    rx_snapshot(b, 0, 1, 2);
     w_local_get(b, 0); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
     w_if(b, WT_VOID); w_push_static_str(b, wm, rt, m, ""); w_local_set(b, 0); w_end(b);
     w_local_get(b, 0); rx_string(b, wm, rt, m, 9);
@@ -134,8 +138,9 @@ fn emit_rt_regex_exec(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 2); w_i32_load(b, 0); w_i32_const(b, OK_REGEXP); w_i32_ne(b);
     w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected RegExp receiver"); w_end(b);
     w_local_get(b, 1); rx_string(b, wm, rt, m, 14);
-    rx_load(b, 2, 40, 3); rx_load(b, 2, 28, 6);
+    // ToLength can recompile the receiver, changing both slots.
     rx_last_key(b, wm, rt, m, 0); w_call(b, rt.fn_prop_get); w_call(b, rt.fn_to_num); w_i32_trunc_sat_f64_u(b);
+    rx_load(b, 2, 40, 3); rx_load(b, 2, 28, 6);
     w_i32_const(b, 0); w_local_get(b, 6); w_i32_const(b, 129); w_i32_and(b); w_select(b); w_local_set(b, 7);
     // Reuse the UTF-16 view on consecutive global matches. Input strings
     // are immutable and the pattern owns a single cached view.
@@ -447,6 +452,9 @@ fn rx_constructor(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_end(b);
         w_end(b);
     w_end(b);
+    // Read a RegExp argument's internal slots before the newTarget
+    // prototype getter has an opportunity to mutate that argument.
+    rx_snapshot(b, 15, 16, 9);
     w_has_tag_local(b, 4, TAG_FN);
     w_if(b, WT_VOID);
         w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get); w_local_set(b, 18);
