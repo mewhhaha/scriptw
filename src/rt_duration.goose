@@ -453,6 +453,7 @@ fn w_relative_round(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 14); w_local_get(b, 10); w_i32_ne(b);
     w_local_get(b, 10); w_i32_const(b, 3); w_i32_le_u(b); w_i32_and(b);
     w_local_get(b, 32); w_f64_const(b, 1.0); w_f64_gt(b); w_i32_and(b);
+    w_is_op(b, BI_DURATION_ROUND); w_i32_and(b);
     w_duration_range(b, wm, rt, m);
     w_local_get(b, 33); w_local_set(b, 39);
     w_local_get(b, 14); w_i32_const(b, 2); w_i32_lt_u(b);
@@ -944,6 +945,22 @@ fn w_duration_difference(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_if(b, WT_VOID);
             w_local_get(b, 9); w_i32_load(b, 28); w_local_get(b, 19); w_i32_wrap_i64(b); w_i32_load(b, 28);
             w_i32_ne(b); w_duration_range(b, wm, rt, m);
+            // Check the far boundary before selecting the nearer result.
+            // A whole-day increment is exact on a constant-offset timeline.
+            w_local_get(b, 10); w_i32_const(b, 3); w_i32_eq(b); big_len(b, 7); w_i32_eqz(b); w_i32_eqz(b); w_i32_and(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 32); w_call(b, rt.fn_big_number); w_i32_wrap_i64(b);
+                w_ns_scale(b, rt, 86400000000000); w_call(b, rt.fn_big_mul); w_local_set(b, 6);
+                w_local_get(b, 7); w_local_set(b, 5);
+                w_bi_case(b, BI_ZONE_SINCE); w_local_get(b, 5); w_call(b, rt.fn_big_neg); w_local_set(b, 5); w_end(b);
+                w_local_get(b, 5); w_local_get(b, 6); w_i32_const(b, 0); w_call(b, rt.fn_big_divmod);
+                w_i64_const(b, -1); w_i64_const(b, 1); big_sign(b, 5); w_select(b);
+                w_call(b, rt.fn_bigint_from_i64); w_i32_wrap_i64(b); w_call(b, rt.fn_big_add);
+                w_local_get(b, 6); w_call(b, rt.fn_big_mul);
+                w_local_get(b, 9); w_i32_load(b, 32); w_call(b, rt.fn_big_add); w_local_set(b, 5); big_abs(b, rt, 5);
+                w_local_get(b, 5); w_ns_scale(b, rt, 8640000000000000); w_ns_scale(b, rt, 1000000); w_call(b, rt.fn_big_mul);
+                w_call(b, rt.fn_big_cmp); w_i32_const(b, 0); w_i32_gt_s(b); w_duration_range(b, wm, rt, m);
+            w_end(b);
         w_end(b);
     w_end(b);
     w_local_get(b, 14); w_i32_const(b, 3); w_i32_lt_u(b);

@@ -591,7 +591,7 @@ fn w_plain_clock_options(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     // The shared rounding code uses 12 for the rounding mode.
     w_local_get(b, 12); w_i64_extend_i32_u(b); w_local_set(b, 20);
     w_i32_const(b, 0); w_local_set(b, 12);
-    instant_options(b, wm, rt, m, true);
+    instant_options(b, wm, rt, m, BI_PLAIN_STRING);
     instant_round(b, wm, rt, m, true);
     w_local_get(b, 20); w_i32_wrap_i64(b); w_local_set(b, 12);
     w_plain_range(b, wm, rt, m);

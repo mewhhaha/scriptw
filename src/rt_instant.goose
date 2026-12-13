@@ -271,6 +271,12 @@ fn emit_instant_parse(wm: WasmModule&, rt: const RtPlan&, zoned: bool) {
     w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 5); w_i32_load(b, 0);
     date_advance(b, 8); w_local_get(b, 5); w_i32_add(b); w_local_set(b, 6);
     instant_date(b);
+    if zoned {
+        // The local date must support constructing its start of day.
+        w_local_get(b, 24); w_f64_const(b, -271821.0); w_f64_eq(b);
+        w_local_get(b, 25); w_f64_const(b, 3.0); w_f64_eq(b); w_i32_and(b);
+        w_local_get(b, 26); w_f64_const(b, 19.0); w_f64_eq(b); w_i32_and(b); date_reject(b);
+    }
     date_is(b, 84); date_is(b, 116); w_i32_or(b); date_is(b, 32); w_i32_or(b);
     w_if(b, WT_VOID); date_advance(b, 1); instant_time(b, false);
     w_else(b);
@@ -436,12 +442,41 @@ fn instant_fraction_option(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&,
     w_end(b);
 }
 
+// Calendar and zone annotations each have a normal, hidden and
+// critical representation. Read their options around the clock fields
+// in the order specified by ZonedDateTime.prototype.toString.
+fn w_zoned_display(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, option: const u8[:], loc: i64) {
+    instant_option(b, wm, rt, m, option);
+    w_if(b, WT_VOID);
+        instant_str(b, wm, rt, m);
+        w_block(b, WT_VOID);
+            instant_is(b, wm, rt, m, "auto"); w_br_if(b, 0);
+            instant_is(b, wm, rt, m, "never");
+            w_if(b, WT_VOID);
+                if loc == 13 { w_i32_const(b, 2); w_local_set(b, 13); }
+                if loc == 19 { w_i64_const(b, 1); w_local_set(b, 19); }
+                w_br(b, 1);
+            w_end(b);
+            if loc == 18 {
+                instant_is(b, wm, rt, m, "always");
+                w_if(b, WT_VOID); w_i64_const(b, 1); w_local_set(b, loc); w_br(b, 1); w_end(b);
+            }
+            if loc != 13 {
+                instant_is(b, wm, rt, m, "critical");
+                w_if(b, WT_VOID); w_i64_const(b, 2); w_local_set(b, loc); w_br(b, 1); w_end(b);
+            }
+            big_error(b, wm, rt, m, 3, "Invalid Temporal display option");
+        w_end(b);
+    w_end(b);
+}
+
 // Read options in observable order. 10 precision (-1 auto, -2 minute),
 // 12 rounding direction, 13 explicit zone, 14 offset minutes, 32 increment,
 // 33 nanoseconds per unit. Defer unit validation until after the zone lookup.
-fn instant_options(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, plain: bool) {
+fn instant_options(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, string_op: i64) {
+    let plain = string_op == BI_PLAIN_STRING;
+    let zoned = string_op == BI_ZONE_STRING;
     let round_op = if plain { BI_PLAIN_ROUND } else { BI_INSTANT_ROUND };
-    let string_op = if plain { BI_PLAIN_STRING } else { BI_INSTANT_STRING };
     w_i32_const(b, -1); w_local_set(b, 10);
     w_f64_const(b, 1.0); w_local_set(b, 32);
     w_f64_const(b, 1.0); w_local_set(b, 33);
@@ -465,7 +500,9 @@ fn instant_options(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, plain: 
                     w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Invalid rounding increment"); w_end(b);
                 w_end(b);
             w_else(b);
+                if zoned { w_zoned_display(b, wm, rt, m, "calendarName", 18); }
                 instant_fraction_option(b, wm, rt, m, 23);
+                if zoned { w_zoned_display(b, wm, rt, m, "offset", 13); }
             w_end(b);
             instant_option(b, wm, rt, m, "roundingMode");
             w_if(b, WT_VOID);
@@ -481,7 +518,8 @@ fn instant_options(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, plain: 
             w_end(b);
             instant_option(b, wm, rt, m, "smallestUnit"); w_if(b, WT_VOID); instant_str(b, wm, rt, m); w_end(b);
             w_local_get(b, 15); w_local_set(b, 17);
-            if !plain {
+            if zoned { w_zoned_display(b, wm, rt, m, "timeZoneName", 19); }
+            if !plain && !zoned {
                 w_bi_case(b, BI_INSTANT_STRING);
                     instant_option(b, wm, rt, m, "timeZone");
                     w_if(b, WT_VOID);
@@ -614,7 +652,8 @@ fn instant_text(b: u8[>..]&, rt: const RtPlan&) {
     instant_clock_text(b);
     w_local_get(b, 13);
     w_if(b, WT_VOID);
-        instant_offset_text(b);
+        w_local_get(b, 13); w_i32_const(b, 1); w_i32_eq(b);
+        w_if(b, WT_VOID); instant_offset_text(b); w_end(b);
     w_else(b); w_date_char(b, 90); w_end(b);
     w_i32_const(b, MEM_TMP_BUF); w_local_get(b, 5); w_i32_const(b, MEM_TMP_BUF); w_i32_sub(b);
     w_call(b, rt.fn_str_alloc);
@@ -624,7 +663,7 @@ fn emit_instant_format(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     emit_zone_offset(wm, rt, m);
     var b: u8[>..] = [];
     w_collection_brand(b, wm, rt, m, OK_INSTANT);
-    instant_options(b, wm, rt, m, false);
+    instant_options(b, wm, rt, m, BI_INSTANT_STRING);
     instant_round(b, wm, rt, m, false);
     w_bi_case(b, BI_INSTANT_ROUND);
         w_local_get(b, 21); w_ms_to_ns(b, rt); w_i32_wrap_i64(b);
