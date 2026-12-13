@@ -171,7 +171,7 @@ impl FunctionBuilder<'_> {
         let accumulator = s
             .reserve_gc_local(f)
             .initialize(StringAccumulatorCursor::allocate(s, 64, f), f);
-        let cursor = StringAccumulatorCursor::open(&accumulator, s, f);
+        let cursor = StringAccumulatorCursor::open(&accumulator, self.runtime_helper_base, s, f);
         let zero = s.reserve_i32_local(f);
         zero.set_constant(0, f);
         let i = s.reserve_i32_local(f);

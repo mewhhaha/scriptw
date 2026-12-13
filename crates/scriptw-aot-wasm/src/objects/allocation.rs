@@ -195,7 +195,7 @@ impl FunctionBuilder<'_> {
     }
 
     /// Both physical ordinary-storage states construct the same object header.
-    pub(super) fn emit_alloc_object_header_with_storage(
+    pub(crate) fn emit_alloc_object_header_with_storage(
         &self,
         prototype: &ValueLocals,
         immutable_prototype: I32Local,

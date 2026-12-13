@@ -249,7 +249,14 @@ pub const RUNTIME_IMPORT_NAMESPACE: &str = "scriptw_runtime";
 // arguments suffix. Its ordinary entry forwards the original argument vector.
 // ABI 135 shares JSON string quoting through a runtime helper. This shifts
 // the native local argument adapters that follow the helper table.
-pub(crate) const LAYOUT_VERSION: u32 = 135;
+// ABI 136 shares JSON indent/member-prefix formatting and native message-error
+// construction through runtime helpers.
+// ABI 137 outlines StringAccumulator growth into a conditional runtime helper.
+// ABI 138 merges ValueToPrimitive hints into one helper and shares native error
+// intrinsic init, iterator-result creation, and ArraySpeciesCreate helpers.
+// ABI 139 shares stored property-descriptor validation and merging helpers.
+// ABI 140 moves Ryū power tables into R's sealed static data image.
+pub(crate) const LAYOUT_VERSION: u32 = 140;
 
 /// Required Wasm proposal features for R and P parsing and validation.
 pub(crate) fn required_wasm_features() -> wasmparser::WasmFeatures {

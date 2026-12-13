@@ -577,14 +577,15 @@ impl FunctionBuilder<'_> {
         } else {
             None
         };
-        let use_dynamic_helper = plan.as_ref().is_some_and(|p| {
-            p.uses_dynamic_helper(&json.entries)
-                && self.runtime_helper_base.is_some()
-                && self
-                    .functions
-                    .get(&StandardBuiltinId::JsonStringify.function_id())
-                    .is_some()
-        });
+        let use_dynamic_helper = !self.is_pruned_runtime()
+            && plan.as_ref().is_some_and(|p| {
+                p.uses_dynamic_helper(&json.entries)
+                    && self.runtime_helper_base.is_some()
+                    && self
+                        .functions
+                        .get(&StandardBuiltinId::JsonStringify.function_id())
+                        .is_some()
+            });
 
         let callee = schema.reserve_value_local(function);
         let proven = if json.const_json.is_some() || use_dynamic_helper {
@@ -842,7 +843,7 @@ impl FunctionBuilder<'_> {
         let schema = self.runtime_schema();
         let arg_obj = schema.reserve_value_local(function);
         self.emit_plain_object_from_entries(entries, pre_evaluated, &arg_obj, function)?;
-        if matches!(continuation, CallContinuation::Continue) {
+        if !self.compact_source_operations() && matches!(continuation, CallContinuation::Continue) {
             if let Some(base) = self.runtime_helper_base {
                 let realm = self.load_current_realm(function);
                 let callee_eq = schema.reserve_eqref_local(function);

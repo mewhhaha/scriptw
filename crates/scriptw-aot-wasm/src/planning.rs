@@ -293,6 +293,7 @@ pub(crate) struct RuntimeBootstrapPlanData {
     pub(crate) atomics_object: bool,
     pub(crate) skip_module_namespace: bool,
     pub(crate) skip_arguments_object: bool,
+    pub(crate) skip_legacy_reflection: bool,
     /// Private because installing `Temporal` carries the obligation represented
     /// by [`RuntimeBootstrapPlan::temporal_namespace_members`].
     temporal: TemporalNamespacePlan,
@@ -362,6 +363,7 @@ impl RuntimeBootstrapPlan {
         plan.full_standard_globals = false;
         plan.skip_module_namespace = !pruned.uses_module_namespace;
         plan.skip_arguments_object = !pruned.uses_arguments_object;
+        plan.skip_legacy_reflection = !pruned.uses_legacy_reflection;
         for &builtin in compiled {
             plan.standard_roots.insert(builtin);
         }
@@ -395,6 +397,10 @@ impl RuntimeBootstrapPlan {
 
     pub(crate) fn uses_arguments_object(&self) -> bool {
         !self.skip_arguments_object
+    }
+
+    pub(crate) fn uses_legacy_reflection(&self) -> bool {
+        !self.skip_legacy_reflection
     }
 
     pub(crate) fn should_install_script_global_binding(
@@ -4616,6 +4622,9 @@ pub(crate) fn build_function_metas<'a>(
         }
     };
     use crate::function_layout::SourceBodyOwner;
+    let prune_function_source_text = !standard_builtins.is_empty()
+        && standard_builtins.len() < StandardBuiltinId::all_functions().len()
+        && !standard_builtins.contains(&StandardBuiltinId::FunctionPrototypeToString);
     let source_functions = source
         .runtime_owned
         .iter()
@@ -4647,7 +4656,11 @@ pub(crate) fn build_function_metas<'a>(
                     .map(|plan| plan.resume_environment_plan().clone()),
                 template_source: function.template_source,
                 name: function.name.clone(),
-                to_string_value: function.to_string_representation.materialize(),
+                to_string_value: if prune_function_source_text {
+                    String::new()
+                } else {
+                    function.to_string_representation.materialize()
+                },
                 standard_builtin: None,
                 host_builtin: None,
                 length: function_length(&function.params),
@@ -4725,10 +4738,16 @@ pub(crate) fn build_function_metas<'a>(
             .native_function_name()
             .unwrap_or_else(|| builtin.debug_name())
             .to_string(),
-        to_string_value: builtin
-            .native_function_name()
-            .map(|name| CallableToStringRepresentation::NativeNamed(name.to_string()).materialize())
-            .unwrap_or_else(|| CallableToStringRepresentation::NativeAnonymous.materialize()),
+        to_string_value: if prune_function_source_text {
+            String::new()
+        } else {
+            builtin
+                .native_function_name()
+                .map(|name| {
+                    CallableToStringRepresentation::NativeNamed(name.to_string()).materialize()
+                })
+                .unwrap_or_else(|| CallableToStringRepresentation::NativeAnonymous.materialize())
+        },
         standard_builtin: Some(builtin),
         host_builtin: None,
         length: standard_builtin_length(builtin),
@@ -4760,8 +4779,11 @@ pub(crate) fn build_function_metas<'a>(
         async_generator_resume_environment_plan: None,
         template_source: None,
         name: builtin.as_str().to_string(),
-        to_string_value: CallableToStringRepresentation::NativeNamed(builtin.as_str().to_string())
-            .materialize(),
+        to_string_value: if prune_function_source_text {
+            String::new()
+        } else {
+            CallableToStringRepresentation::NativeNamed(builtin.as_str().to_string()).materialize()
+        },
         standard_builtin: None,
         host_builtin: Some(builtin),
         length: host_builtin_length(builtin),

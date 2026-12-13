@@ -4,6 +4,7 @@ use super::*;
 pub(super) fn compile(
     source: &crate::function_entry::PlannedFunctionEntry,
     schema: &RuntimeSchema,
+    pack_helper_base: Option<crate::runtime_helpers::RuntimeHelperFunctionBase>,
 ) -> Result<EmittedFunction, EmitError> {
     let entry = source.local_arguments().ok_or_else(|| {
         EmitError::unsupported("local argument adapter requires its owner-bound entry")
@@ -38,8 +39,14 @@ pub(super) fn compile(
             schema.signature(source.signature()).parameters()[prefix.clone()],
             schema.signature(entry.signature()).parameters()[prefix.clone()]
         );
-        let slots =
-            pack_adapter_arguments(entry.slot_count(), count, &vector, schema, &mut function);
+        let slots = pack_adapter_arguments(
+            entry.slot_count(),
+            count,
+            &vector,
+            schema,
+            pack_helper_base,
+            &mut function,
+        );
         for parameter in prefix {
             function.instruction(&Instruction::LocalGet(parameter as u32));
         }
@@ -94,6 +101,7 @@ fn pack_adapter_arguments(
     count: I64Local,
     vector: &GcLocal<ValueArray, Nullable>,
     schema: &RuntimeSchema,
+    pack_helper_base: Option<crate::runtime_helpers::RuntimeHelperFunctionBase>,
     function: &mut Function,
 ) -> Vec<EqRefLocal> {
     let slots: Vec<EqRefLocal> = (0..slot_count)
@@ -135,7 +143,18 @@ fn pack_adapter_arguments(
             array.read(vector, index, schema, function).reference(),
             function,
         );
-    crate::gc_types::pack_stored_value_to_eqref(&stored, &packed, schema, function);
+    if let Some(base) = pack_helper_base {
+        let temp = schema.reserve_value_local(function);
+        schema
+            .struct_type::<StoredValue>()
+            .read_into(&stored, &temp, schema, function);
+        schema
+            .call_pack_helper(&temp, base, function)
+            .store(&packed, function);
+        temp.clear(function);
+    } else {
+        crate::gc_types::pack_stored_value_to_eqref(&stored, &packed, schema, function);
+    }
     stored.clear(function);
 
     function.instruction(&Instruction::Block(BlockType::Empty));

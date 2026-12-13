@@ -16,29 +16,53 @@ pub(super) struct ArrayStringBuffer {
     units: GcLocal<CodeUnitArray, Nullable>,
     length: I32Local,
     capacity: I32Local,
+    utf16_only: bool,
+    base: Option<crate::runtime_helpers::RuntimeHelperFunctionBase>,
 }
 
 impl ArrayStringBuffer {
-    pub(super) fn new(schema: &RuntimeSchema, f: &mut Function) -> Self {
+    pub(super) fn new_with_mode(
+        schema: &RuntimeSchema,
+        utf16_only: bool,
+        base: Option<crate::runtime_helpers::RuntimeHelperFunctionBase>,
+        f: &mut Function,
+    ) -> Self {
         let length = schema.reserve_i32_local(f);
         let capacity = schema.reserve_i32_local(f);
         length.set_constant(0, f);
         capacity.set_constant(0, f);
-        let bytes = schema.reserve_gc_local(f).initialize(
-            schema
-                .array_type::<ByteArray>()
-                .filled(GcOperand::i32(0), capacity, f)
-                .nullable(),
-            f,
-        );
-        let units = schema
-            .reserve_gc_local::<CodeUnitArray, Nullable>(f)
-            .initialize_null(schema, f);
+        let (bytes, units) = if utf16_only {
+            let bytes = schema
+                .reserve_gc_local::<ByteArray, Nullable>(f)
+                .initialize_null(schema, f);
+            let units = schema.reserve_gc_local(f).initialize(
+                schema
+                    .array_type::<CodeUnitArray>()
+                    .filled(GcOperand::i32(0), capacity, f)
+                    .nullable(),
+                f,
+            );
+            (bytes, units)
+        } else {
+            let bytes = schema.reserve_gc_local(f).initialize(
+                schema
+                    .array_type::<ByteArray>()
+                    .filled(GcOperand::i32(0), capacity, f)
+                    .nullable(),
+                f,
+            );
+            let units = schema
+                .reserve_gc_local::<CodeUnitArray, Nullable>(f)
+                .initialize_null(schema, f);
+            (bytes, units)
+        };
         Self {
             bytes,
             units,
             length,
             capacity,
+            utf16_only,
+            base,
         }
     }
 
@@ -189,6 +213,33 @@ impl ArrayStringBuffer {
 
         part_length.load(f);
         f.instruction(&Instruction::If(BlockType::Empty));
+        if self.utf16_only {
+            self.grow_units(required, schema, f);
+            let src_units = schema.reserve_gc_local(f).initialize(
+                crate::gc_types::emit_ensure_string_code_units(part, self.base, schema, f),
+                f,
+            );
+            let dst_units = schema
+                .reserve_gc_local(f)
+                .initialize(self.units.load(schema, f).require_non_null(f), f);
+            crate::gc_types::emit_code_unit_copy_unpublished(
+                &dst_units,
+                Some(self.length),
+                &src_units,
+                None,
+                part_length,
+                schema,
+                f,
+            );
+            dst_units.clear(f);
+            src_units.clear(f);
+            required.load(f);
+            self.length.store(f);
+            f.instruction(&Instruction::End);
+            schema.release_i32_local(required, f);
+            schema.release_i32_local(part_length, f);
+            return;
+        }
         let src_offset = schema.reserve_i32_local(f);
         part.if_subtype_else::<Latin1String, _>(
             schema,
@@ -336,8 +387,10 @@ impl ArrayStringBuffer {
             .initialize_null(schema, f);
         let zero = schema.reserve_i32_local(f);
         zero.set_constant(0, f);
-        self.bytes.load(schema, f).is_null(f);
-        f.unlikely(&Instruction::If(BlockType::Empty));
+        if !self.utf16_only {
+            self.bytes.load(schema, f).is_null(f);
+            f.unlikely(&Instruction::If(BlockType::Empty));
+        }
         {
             let src_units = schema
                 .reserve_gc_local(f)
@@ -368,42 +421,44 @@ impl ArrayStringBuffer {
             f.instruction(&Instruction::End);
             src_units.clear(f);
         }
-        f.instruction(&Instruction::Else);
-        {
-            let src_bytes = schema
-                .reserve_gc_local(f)
-                .initialize(self.bytes.load(schema, f).require_non_null(f), f);
-            self.capacity.load(f);
-            self.length.load(f);
-            f.instruction(&Instruction::I32Eq);
-            f.instruction(&Instruction::If(BlockType::Empty));
-            out.replace(
-                schema
-                    .struct_type::<Latin1String>()
-                    .publish_bytes(
-                        GcOperand::i64(0),
-                        GcOperand::i32_local(self.length),
-                        GcOperand::i32(-1),
-                        GcOperand::reference(&src_bytes, schema),
-                        GcOperand::i32(0),
-                        f,
-                    )
-                    .nullable(),
-                f,
-            );
+        if !self.utf16_only {
             f.instruction(&Instruction::Else);
-            let exact = Latin1StringConstruction::allocate(
-                schema,
-                schema.reserve_gc_local(f),
-                self.length,
-                f,
-            );
-            exact.copy_bytes_from(zero, &src_bytes, self.length, schema, f);
-            out.replace(exact.publish(schema, f).nullable(), f);
+            {
+                let src_bytes = schema
+                    .reserve_gc_local(f)
+                    .initialize(self.bytes.load(schema, f).require_non_null(f), f);
+                self.capacity.load(f);
+                self.length.load(f);
+                f.instruction(&Instruction::I32Eq);
+                f.instruction(&Instruction::If(BlockType::Empty));
+                out.replace(
+                    schema
+                        .struct_type::<Latin1String>()
+                        .publish_bytes(
+                            GcOperand::i64(0),
+                            GcOperand::i32_local(self.length),
+                            GcOperand::i32(-1),
+                            GcOperand::reference(&src_bytes, schema),
+                            GcOperand::i32(0),
+                            f,
+                        )
+                        .nullable(),
+                    f,
+                );
+                f.instruction(&Instruction::Else);
+                let exact = Latin1StringConstruction::allocate(
+                    schema,
+                    schema.reserve_gc_local(f),
+                    self.length,
+                    f,
+                );
+                exact.copy_bytes_from(zero, &src_bytes, self.length, schema, f);
+                out.replace(exact.publish(schema, f).nullable(), f);
+                f.instruction(&Instruction::End);
+                src_bytes.clear(f);
+            }
             f.instruction(&Instruction::End);
-            src_bytes.clear(f);
         }
-        f.instruction(&Instruction::End);
         let result = schema
             .reserve_gc_local::<StringValue, NonNullable>(f)
             .initialize(out.load(schema, f).require_non_null(f), f);

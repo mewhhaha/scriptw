@@ -14,14 +14,17 @@ pub(super) struct JsonCursor<'a> {
     pub(super) origin: I32Local,
     pub(super) at: I32Local,
     pub(super) end: I32Local,
+    pub(super) pruned_utf16_only: bool,
 }
 
 impl<'a> JsonCursor<'a> {
     pub(super) fn open(
         text: &'a GcLocal<StringValue>,
-        s: &RuntimeSchema,
+        builder: &FunctionBuilder<'_>,
         f: &mut Function,
     ) -> Self {
+        let s = builder.runtime_schema();
+        let pruned_utf16_only = builder.is_pruned_runtime();
         let bytes = s
             .reserve_gc_local::<ByteArray, Nullable>(f)
             .initialize_null(s, f);
@@ -32,43 +35,48 @@ impl<'a> JsonCursor<'a> {
         let at = s.reserve_i32_local(f);
         let end = s.reserve_i32_local(f);
 
-        text.if_subtype_else::<Latin1String, _>(
-            s,
-            &mut (),
-            f,
-            |latin1_ref, _, f| {
-                // Latin-1 source
-                let l = s.reserve_gc_local(f).initialize(latin1_ref, f);
-                bytes.replace(
-                    s.field(Latin1StringSchema::BYTES)
+        if pruned_utf16_only {
+            units.replace(builder.emit_string_code_units(text, f).nullable(), f);
+            origin.set_constant(0, f);
+        } else {
+            text.if_subtype_else::<Latin1String, _>(
+                s,
+                &mut (),
+                f,
+                |latin1_ref, _, f| {
+                    // Latin-1 source
+                    let l = s.reserve_gc_local(f).initialize(latin1_ref, f);
+                    bytes.replace(
+                        s.field(Latin1StringSchema::BYTES)
+                            .read(&l, s, f)
+                            .reference()
+                            .nullable(),
+                        f,
+                    );
+                    s.field(Latin1StringSchema::OFFSET)
                         .read(&l, s, f)
-                        .reference()
-                        .nullable(),
-                    f,
-                );
-                s.field(Latin1StringSchema::OFFSET)
-                    .read(&l, s, f)
-                    .store(origin, f);
-                l.clear(f);
-            },
-            |_, f| {
-                // UTF-16 source
-                let u = s
-                    .reserve_gc_local(f)
-                    .initialize(text.cast_subtype::<Utf16String>(s, f), f);
-                units.replace(
-                    s.field(Utf16StringSchema::UNITS)
+                        .store(origin, f);
+                    l.clear(f);
+                },
+                |_, f| {
+                    // UTF-16 source
+                    let u = s
+                        .reserve_gc_local(f)
+                        .initialize(text.cast_subtype::<Utf16String>(s, f), f);
+                    units.replace(
+                        s.field(Utf16StringSchema::UNITS)
+                            .read(&u, s, f)
+                            .reference()
+                            .nullable(),
+                        f,
+                    );
+                    s.field(Utf16StringSchema::OFFSET)
                         .read(&u, s, f)
-                        .reference()
-                        .nullable(),
-                    f,
-                );
-                s.field(Utf16StringSchema::OFFSET)
-                    .read(&u, s, f)
-                    .store(origin, f);
-                u.clear(f);
-            },
-        );
+                        .store(origin, f);
+                    u.clear(f);
+                },
+            );
+        }
 
         origin.load(f);
         at.store(f);
@@ -83,11 +91,16 @@ impl<'a> JsonCursor<'a> {
             origin,
             at,
             end,
+            pruned_utf16_only,
         }
     }
 
     /// Pushes the code unit at `pos` (`origin <= pos < end`) onto the stack.
     pub(super) fn read_at(&self, pos: I32Local, s: &RuntimeSchema, f: &mut Function) {
+        if self.pruned_utf16_only {
+            let _ = s.array_type::<CodeUnitArray>().read(&self.units, pos, s, f);
+            return;
+        }
         self.bytes.load(s, f).is_null(f);
         f.unlikely(&Instruction::If(BlockType::Result(ValType::I32)));
         let _ = s.array_type::<CodeUnitArray>().read(&self.units, pos, s, f);
@@ -168,6 +181,10 @@ impl<'a> JsonCursor<'a> {
             f.instruction(&Instruction::End);
             f.instruction(&Instruction::End);
         };
+        if self.pruned_utf16_only {
+            emit_loop(true, f);
+            return;
+        }
         self.bytes.load(s, f).is_null(f);
         f.unlikely(&Instruction::If(BlockType::Empty));
         emit_loop(true, f);
@@ -253,6 +270,30 @@ impl<'a> JsonCursor<'a> {
         f.instruction(&Instruction::If(BlockType::Empty));
         result.replace(builder.emit_interned_string_reference("", f)?.nullable(), f);
         f.instruction(&Instruction::Else);
+        if self.pruned_utf16_only {
+            let src_units = s
+                .reserve_gc_local(f)
+                .initialize(self.units.load(s, f).require_non_null(f), f);
+            result.replace(
+                s.struct_type::<Utf16String>()
+                    .publish_units(
+                        GcOperand::i64(0),
+                        GcOperand::i32_local(len),
+                        GcOperand::i32(-1),
+                        GcOperand::reference(&src_units, s),
+                        GcOperand::i32_local(start),
+                        f,
+                    )
+                    .nullable(),
+                f,
+            );
+            src_units.clear(f);
+            f.instruction(&Instruction::End);
+            let selected = result.load(s, f).require_non_null(f);
+            result.clear(f);
+            s.release_i32_local(len, f);
+            return Ok(selected);
+        }
         self.bytes.load(s, f).is_null(f);
         f.unlikely(&Instruction::If(BlockType::Empty));
         {

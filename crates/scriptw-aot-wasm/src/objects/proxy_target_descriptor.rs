@@ -448,6 +448,7 @@ impl FunctionBuilder<'_> {
             && matches!(
                 observation,
                 OwnDescriptorObservation::Snapshot(_, OwnDescriptorSnapshot::Complete)
+                    | OwnDescriptorObservation::Attribute { .. }
             )
         {
             return self.emit_shared_own_descriptor_observation(target, key, observation, function);

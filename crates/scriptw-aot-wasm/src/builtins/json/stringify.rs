@@ -86,24 +86,16 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) -> Result<(), EmitError> {
         let s = self.runtime_schema();
-        let prototype = s.reserve_value_local(f);
         let pending = s.reserve_completion(f);
-        self.emit_load_non_array_realm_intrinsic(
-            realm,
-            NonArrayRealmIntrinsicSlot::RangeErrorPrototype,
-            &prototype,
-            f,
-        );
-        self.emit_throw_runtime_error_with_prototype(
+        self.emit_throw_runtime_error_in_realm(
             NativeErrorKind::RangeError,
             RuntimeErrorMessage::STRING_LENGTH_EXCEEDS_IMPLEMENTATION_LIMIT,
-            &prototype,
+            realm,
             &pending,
             f,
         )?;
         self.completion().copy_from(&pending, f);
         pending.clear(f);
-        prototype.clear(f);
         self.emit_propagate_current_throw(f);
         Ok(())
     }
@@ -179,8 +171,10 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::Else);
         // Boolean and BigInt wrapper conversion uses their internal data.
         self.emit_json_tag_test(&primitive, WasmRuntimeValueTag::Boolean, f);
-        self.emit_json_tag_test(&primitive, WasmRuntimeValueTag::BigInt, f);
-        f.instruction(&Instruction::I32Or);
+        if self.has_bigint() {
+            self.emit_json_tag_test(&primitive, WasmRuntimeValueTag::BigInt, f);
+            f.instruction(&Instruction::I32Or);
+        }
         self.open_frame(ControlFrameKind::If, f);
         value.copy_from(&primitive, f);
         self.pop_control(ControlFrameKind::If);
@@ -672,9 +666,10 @@ impl FunctionBuilder<'_> {
             .reserve_gc_local(f)
             .initialize(replacement_opt.load(s, f).require_non_null(f), f);
         replacement_opt.clear(f);
-        let accumulator = s
-            .reserve_gc_local(f)
-            .initialize(StringAccumulatorCursor::allocate(s, 128, f), f);
+        let accumulator = s.reserve_gc_local(f).initialize(
+            StringAccumulatorCursor::allocate_with_mode(s, 128, self.is_pruned_runtime(), f),
+            f,
+        );
         accumulator_opt.replace(accumulator.load(s, f).nullable(), f);
         let stack_length = s.reserve_i32_local(f);
         json_i32(stack_length, JSON_INITIAL_PATH_CAPACITY, f);
@@ -770,9 +765,15 @@ impl FunctionBuilder<'_> {
         let accumulator = s
             .reserve_gc_local(f)
             .initialize(accumulator_opt.load(s, f).require_non_null(f), f);
-        let text = s
-            .reserve_gc_local(f)
-            .initialize(StringAccumulatorCursor::publish(&accumulator, s, f), f);
+        let text = s.reserve_gc_local(f).initialize(
+            StringAccumulatorCursor::publish_with_mode(
+                &accumulator,
+                self.is_pruned_runtime(),
+                s,
+                f,
+            ),
+            f,
+        );
         output.set_reference(&text, s, f);
         text.clear(f);
         accumulator.clear(f);
@@ -824,6 +825,24 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) -> Result<(), EmitError> {
         let s = self.runtime_schema();
+        if self.is_pruned_runtime() {
+            self.emit_json_tag_test(key, WasmRuntimeValueTag::Number, f);
+            self.open_frame(ControlFrameKind::If, f);
+            let text = s
+                .reserve_gc_local(f)
+                .initialize(self.emit_json_index_string(key.scalar(), f)?, f);
+            self.emit_json_get(holder, &text, out, f)?;
+            text.clear(f);
+            f.instruction(&Instruction::Else);
+            let text = s
+                .reserve_gc_local(f)
+                .initialize(key.cast_reference::<StringValue>(s, f), f);
+            self.emit_json_get(holder, &text, out, f)?;
+            text.clear(f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            return Ok(());
+        }
         let found = s.reserve_i32_local(f);
         json_i32(found, 0, f);
         self.emit_json_tag_test(key, WasmRuntimeValueTag::Number, f);
@@ -881,6 +900,9 @@ impl FunctionBuilder<'_> {
         bits: I64Local,
         f: &mut Function,
     ) -> Result<GcStackReference<StringValue>, EmitError> {
+        if self.is_pruned_runtime() {
+            return self.emit_number_to_string_payload(bits, f);
+        }
         let s = self.runtime_schema();
         let index = s.reserve_i32_local(f);
         let unit = s.reserve_i32_local(f);
@@ -960,27 +982,33 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         self.emit_is_heap_object_like_tag_i32(value.tag(), f);
-        self.emit_json_tag_test(&value, WasmRuntimeValueTag::BigInt, f);
-        f.instruction(&Instruction::I32Or);
+        if self.has_bigint() {
+            self.emit_json_tag_test(&value, WasmRuntimeValueTag::BigInt, f);
+            f.instruction(&Instruction::I32Or);
+        }
         self.open_frame(ControlFrameKind::If, f);
         let to_json = self.emit_json_string("toJSON", f)?;
         // Get(value, "toJSON"). The call-free walk answers from the live
         // chain exactly when OrdinaryGet finds a data property or none
         // without running anything; every other value uses Get.
-        key_value.set_reference(&to_json, s, f);
-        let walked = s.reserve_completion(f);
-        let read = self.open_frame(ControlFrameKind::Block, f);
-        let answered = self.open_frame(ControlFrameKind::Block, f);
-        self.emit_computed_read_walk(&value, &key_value, &walked, answered, f);
-        self.emit_json_get(&value, &to_json, &method, f)?;
-        self.emit_branch_to_target(read, f);
-        self.pop_control(ControlFrameKind::Block);
-        f.instruction(&Instruction::End);
-        method.copy_from(walked.value(), f);
-        self.pop_control(ControlFrameKind::Block);
-        f.instruction(&Instruction::End);
-        walked.clear(f);
-        key_value.set_undefined(f);
+        if self.is_pruned_runtime() {
+            self.emit_json_get(&value, &to_json, &method, f)?;
+        } else {
+            key_value.set_reference(&to_json, s, f);
+            let walked = s.reserve_completion(f);
+            let read = self.open_frame(ControlFrameKind::Block, f);
+            let answered = self.open_frame(ControlFrameKind::Block, f);
+            self.emit_computed_read_walk(&value, &key_value, &walked, answered, f);
+            self.emit_json_get(&value, &to_json, &method, f)?;
+            self.emit_branch_to_target(read, f);
+            self.pop_control(ControlFrameKind::Block);
+            f.instruction(&Instruction::End);
+            method.copy_from(walked.value(), f);
+            self.pop_control(ControlFrameKind::Block);
+            f.instruction(&Instruction::End);
+            walked.clear(f);
+            key_value.set_undefined(f);
+        }
         to_json.clear(f);
         self.emit_is_callable_i32(&method, f)?;
         self.open_frame(ControlFrameKind::If, f);
@@ -1044,51 +1072,67 @@ impl FunctionBuilder<'_> {
             overflow,
             f,
         );
-        let output = StringAccumulatorCursor::open(&accumulator, s, f);
+        let output = StringAccumulatorCursor::open_with_mode(
+            &accumulator,
+            self.runtime_helper_base,
+            self.is_pruned_runtime(),
+            s,
+            f,
+        );
         self.emit_json_serialize_primitive_into_cursor(&value, &accumulator, &output, overflow, f)?;
         output.close(&accumulator, s, f);
         self.emit_branch_to_target(serialized, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        self.emit_json_tag_test(&value, WasmRuntimeValueTag::BigInt, f);
-        self.open_frame(ControlFrameKind::If, f);
-        self.emit_json_error(
-            &realm,
-            NativeErrorKind::TypeError,
-            RuntimeErrorMessage::DO_NOT_KNOW_HOW_TO_SERIALIZE_A_BIGINT,
-            f,
-        )?;
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        self.emit_json_reference_test::<RawJsonObject>(&value, f);
-        self.open_frame(ControlFrameKind::If, f);
-        self.emit_json_append_object_member_prefix(
-            key,
-            member,
-            context,
-            &accumulator,
-            indent,
-            overflow,
-            f,
-        );
-        let raw = s
-            .reserve_gc_local(f)
-            .initialize(value.cast_reference::<RawJsonObject>(s, f), f);
-        let text = s.reserve_gc_local(f).initialize(
-            s.struct_type::<RawJsonObject>()
-                .field(RawJsonObjectSchema::RAW_JSON)
-                .read(&raw, s, f)
-                .reference(),
-            f,
-        );
-        let output = StringAccumulatorCursor::open(&accumulator, s, f);
-        output.append_string(&accumulator, &text, overflow, s, f);
-        output.close(&accumulator, s, f);
-        text.clear(f);
-        raw.clear(f);
-        self.emit_branch_to_target(serialized, f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
+        if self.has_bigint() {
+            self.emit_json_tag_test(&value, WasmRuntimeValueTag::BigInt, f);
+            self.open_frame(ControlFrameKind::If, f);
+            self.emit_json_error(
+                &realm,
+                NativeErrorKind::TypeError,
+                RuntimeErrorMessage::DO_NOT_KNOW_HOW_TO_SERIALIZE_A_BIGINT,
+                f,
+            )?;
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+        }
+        if self.has_standard_builtin(StandardBuiltinId::JsonRawJson) {
+            self.emit_json_reference_test::<RawJsonObject>(&value, f);
+            self.open_frame(ControlFrameKind::If, f);
+            self.emit_json_append_object_member_prefix(
+                key,
+                member,
+                context,
+                &accumulator,
+                indent,
+                overflow,
+                f,
+            );
+            let raw = s
+                .reserve_gc_local(f)
+                .initialize(value.cast_reference::<RawJsonObject>(s, f), f);
+            let text = s.reserve_gc_local(f).initialize(
+                s.struct_type::<RawJsonObject>()
+                    .field(RawJsonObjectSchema::RAW_JSON)
+                    .read(&raw, s, f)
+                    .reference(),
+                f,
+            );
+            let output = StringAccumulatorCursor::open_with_mode(
+                &accumulator,
+                self.runtime_helper_base,
+                self.is_pruned_runtime(),
+                s,
+                f,
+            );
+            output.append_string(&accumulator, &text, overflow, s, f);
+            output.close(&accumulator, s, f);
+            text.clear(f);
+            raw.clear(f);
+            self.emit_branch_to_target(serialized, f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+        }
         self.emit_is_heap_object_like_tag_i32(value.tag(), f);
         self.emit_is_callable_i32(&value, f)?;
         f.instruction(&Instruction::I32Eqz);
@@ -1139,7 +1183,13 @@ impl FunctionBuilder<'_> {
         let s = self.runtime_schema();
         self.emit_json_serializable_primitive_i32(value, f);
         self.open_frame(ControlFrameKind::If, f);
-        let output = StringAccumulatorCursor::open(accumulator, s, f);
+        let output = StringAccumulatorCursor::open_with_mode(
+            accumulator,
+            self.runtime_helper_base,
+            self.is_pruned_runtime(),
+            s,
+            f,
+        );
         self.emit_json_serialize_primitive_into_cursor(value, accumulator, &output, overflow, f)?;
         output.close(accumulator, s, f);
         self.emit_branch_to_target(serialized, f);
@@ -1224,7 +1274,13 @@ impl FunctionBuilder<'_> {
         let p = self.helper_parameters::<JsonAppendPrimitiveParameters>(&mut f);
         let s = self.runtime_schema();
         let overflow = self.open_frame(ControlFrameKind::Block, &mut f);
-        let output = StringAccumulatorCursor::open(&p.accumulator, s, &mut f);
+        let output = StringAccumulatorCursor::open_with_mode(
+            &p.accumulator,
+            self.runtime_helper_base,
+            self.is_pruned_runtime(),
+            s,
+            &mut f,
+        );
         self.emit_json_append_primitive_body(
             &p.value,
             &p.accumulator,
@@ -1274,28 +1330,36 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::F64Lt);
         self.open_frame(ControlFrameKind::If, f);
         // The signed truncation round trip admits exactly the I32 integers,
-        // including both spellings of zero. Append them without a String.
-        let integer = s.reserve_i32_local(f);
-        value.scalar().load(f);
-        f.instruction(&Instruction::F64ReinterpretI64);
-        f.instruction(&Instruction::I32TruncSatF64S);
-        integer.store(f);
-        integer.load(f);
-        f.instruction(&Instruction::F64ConvertI32S);
-        value.scalar().load(f);
-        f.instruction(&Instruction::F64ReinterpretI64);
-        f.instruction(&Instruction::F64Eq);
-        self.open_frame(ControlFrameKind::If, f);
-        self.emit_json_append_i32_decimal(accumulator, output, integer, overflow, f);
-        f.instruction(&Instruction::Else);
-        let text = s
-            .reserve_gc_local(f)
-            .initialize(self.emit_number_to_string_payload(value.scalar(), f)?, f);
-        output.append_string(accumulator, &text, overflow, s, f);
-        text.clear(f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        s.release_i32_local(integer, f);
+        // including both spellings of zero. Pruned builds reuse NumberToString.
+        if self.is_pruned_runtime() {
+            let text = s
+                .reserve_gc_local(f)
+                .initialize(self.emit_number_to_string_payload(value.scalar(), f)?, f);
+            output.append_string(accumulator, &text, overflow, s, f);
+            text.clear(f);
+        } else {
+            let integer = s.reserve_i32_local(f);
+            value.scalar().load(f);
+            f.instruction(&Instruction::F64ReinterpretI64);
+            f.instruction(&Instruction::I32TruncSatF64S);
+            integer.store(f);
+            integer.load(f);
+            f.instruction(&Instruction::F64ConvertI32S);
+            value.scalar().load(f);
+            f.instruction(&Instruction::F64ReinterpretI64);
+            f.instruction(&Instruction::F64Eq);
+            self.open_frame(ControlFrameKind::If, f);
+            self.emit_json_append_i32_decimal(accumulator, output, integer, overflow, f);
+            f.instruction(&Instruction::Else);
+            let text = s
+                .reserve_gc_local(f)
+                .initialize(self.emit_number_to_string_payload(value.scalar(), f)?, f);
+            output.append_string(accumulator, &text, overflow, s, f);
+            text.clear(f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            s.release_i32_local(integer, f);
+        }
         f.instruction(&Instruction::Else);
         output.push_literal(accumulator, "null", overflow, s, f);
         self.pop_control(ControlFrameKind::If);
@@ -1585,36 +1649,45 @@ impl FunctionBuilder<'_> {
         );
         property_list.load(s, f).is_null(f);
         self.open_frame(ControlFrameKind::If, f);
-        let captured = self.emit_json_plain_data_object_shape(value, f);
-        plain.replace(captured.load(s, f), f);
-        captured.clear(f);
-        plain.load(s, f).is_null(f);
-        self.open_frame(ControlFrameKind::If, f);
-        let snapshot = self.emit_json_enumerable_key_table(value, item, f)?;
-        keys.replace(snapshot.load(s, f).nullable(), f);
-        snapshot.clear(f);
-        item.load(f);
-        f.instruction(&Instruction::I64ExtendI32U);
-        length.store(f);
-        f.instruction(&Instruction::Else);
-        // The shape's keys, in order, are EnumerableOwnProperties(value, key).
-        let shape = s
-            .reserve_gc_local(f)
-            .initialize(plain.load(s, f).require_non_null(f), f);
-        let shape_keys = s.reserve_gc_local(f).initialize(
-            s.field(CompactDataShapeSchema::KEYS)
-                .read(&shape, s, f)
-                .reference(),
-            f,
-        );
-        s.array_type::<CompactShapeKeys>().length(&shape_keys, s, f);
-        f.instruction(&Instruction::I64ExtendI32U);
-        length.store(f);
-        plain_keys.replace(shape_keys.load(s, f).nullable(), f);
-        shape_keys.clear(f);
-        shape.clear(f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
+        if self.is_pruned_runtime() {
+            let snapshot = self.emit_json_enumerable_key_table(value, item, f)?;
+            keys.replace(snapshot.load(s, f).nullable(), f);
+            snapshot.clear(f);
+            item.load(f);
+            f.instruction(&Instruction::I64ExtendI32U);
+            length.store(f);
+        } else {
+            let captured = self.emit_json_plain_data_object_shape(value, f);
+            plain.replace(captured.load(s, f), f);
+            captured.clear(f);
+            plain.load(s, f).is_null(f);
+            self.open_frame(ControlFrameKind::If, f);
+            let snapshot = self.emit_json_enumerable_key_table(value, item, f)?;
+            keys.replace(snapshot.load(s, f).nullable(), f);
+            snapshot.clear(f);
+            item.load(f);
+            f.instruction(&Instruction::I64ExtendI32U);
+            length.store(f);
+            f.instruction(&Instruction::Else);
+            // The shape's keys, in order, are EnumerableOwnProperties(value, key).
+            let shape = s
+                .reserve_gc_local(f)
+                .initialize(plain.load(s, f).require_non_null(f), f);
+            let shape_keys = s.reserve_gc_local(f).initialize(
+                s.field(CompactDataShapeSchema::KEYS)
+                    .read(&shape, s, f)
+                    .reference(),
+                f,
+            );
+            s.array_type::<CompactShapeKeys>().length(&shape_keys, s, f);
+            f.instruction(&Instruction::I64ExtendI32U);
+            length.store(f);
+            plain_keys.replace(shape_keys.load(s, f).nullable(), f);
+            shape_keys.clear(f);
+            shape.clear(f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+        }
         f.instruction(&Instruction::Else);
         replacer_keys.replace(property_list.load(s, f), f);
         let list = s
@@ -1640,21 +1713,18 @@ impl FunctionBuilder<'_> {
         item.store(f);
         is_array.load(f);
         self.open_frame(ControlFrameKind::If, f);
-        let output = StringAccumulatorCursor::open(accumulator, s, f);
         emitted.load(f);
         self.open_frame(ControlFrameKind::If, f);
-        output.push_literal(accumulator, ",", overflow, s, f);
+        self.emit_json_append_literal(accumulator, ",", overflow, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         gap_length.load(f);
         f.instruction(&Instruction::I64Eqz);
         f.instruction(&Instruction::I32Eqz);
         self.open_frame(ControlFrameKind::If, f);
-        output.push_literal(accumulator, "\n", overflow, s, f);
-        output.append_repeated_string(accumulator, &gap, child_depth, overflow, s, f);
+        self.emit_json_append_indent(accumulator, &gap, child_depth, overflow, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        output.close(accumulator, s, f);
         index.load(f);
         f.instruction(&Instruction::F64ConvertI64U);
         f.instruction(&Instruction::I64ReinterpretF64);
@@ -1662,22 +1732,24 @@ impl FunctionBuilder<'_> {
         key_value.set_number(key_value.scalar(), f);
         json_i32(member_flag, 0, f);
         f.instruction(&Instruction::Else);
-        plain_keys.load(s, f).is_null(f);
-        f.instruction(&Instruction::I32Eqz);
-        self.open_frame(ControlFrameKind::If, f);
-        let shape_keys = s
-            .reserve_gc_local(f)
-            .initialize(plain_keys.load(s, f).require_non_null(f), f);
-        let name = s.reserve_gc_local(f).initialize(
-            s.array_type::<CompactShapeKeys>()
-                .read(&shape_keys, item, s, f)
-                .reference(),
-            f,
-        );
-        key_value.set_reference(&name, s, f);
-        name.clear(f);
-        shape_keys.clear(f);
-        f.instruction(&Instruction::Else);
+        if !self.is_pruned_runtime() {
+            plain_keys.load(s, f).is_null(f);
+            f.instruction(&Instruction::I32Eqz);
+            self.open_frame(ControlFrameKind::If, f);
+            let shape_keys = s
+                .reserve_gc_local(f)
+                .initialize(plain_keys.load(s, f).require_non_null(f), f);
+            let name = s.reserve_gc_local(f).initialize(
+                s.array_type::<CompactShapeKeys>()
+                    .read(&shape_keys, item, s, f)
+                    .reference(),
+                f,
+            );
+            key_value.set_reference(&name, s, f);
+            name.clear(f);
+            shape_keys.clear(f);
+            f.instruction(&Instruction::Else);
+        }
         keys.load(s, f).is_null(f);
         f.instruction(&Instruction::I32Eqz);
         self.open_frame(ControlFrameKind::If, f);
@@ -1703,8 +1775,10 @@ impl FunctionBuilder<'_> {
         list.clear(f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
+        if !self.is_pruned_runtime() {
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+        }
         emitted.load(f);
         f.instruction(&Instruction::I32Const(1));
         f.instruction(&Instruction::I32Add);
@@ -1714,55 +1788,71 @@ impl FunctionBuilder<'_> {
         let serialized = self.open_frame(ControlFrameKind::Block, f);
         member.copy_from(value, f);
         json_i32(fetched, 0, f);
-        direct.load(f);
-        self.open_frame(ControlFrameKind::If, f);
-        // Get(value, key): the captured storage's slot while it is still
-        // the object's storage, and otherwise the general own-data read or
-        // Get, which is what a member of any other holder uses.
-        let got = self.open_frame(ControlFrameKind::Block, f);
-        let changed = self.open_frame(ControlFrameKind::Block, f);
-        plain.load(s, f).is_null(f);
-        self.emit_branch_if_to_target(changed, f);
-        let shape = s
-            .reserve_gc_local(f)
-            .initialize(plain.load(s, f).require_non_null(f), f);
-        self.emit_json_plain_data_object_value_or_branch(value, &shape, item, &entry, changed, f);
-        shape.clear(f);
-        self.emit_branch_to_target(got, f);
-        self.pop_control(ControlFrameKind::Block);
-        f.instruction(&Instruction::End);
-        self.emit_json_property_get(value, &key_value, &entry, f)?;
-        self.pop_control(ControlFrameKind::Block);
-        f.instruction(&Instruction::End);
-        // A primitive has no toJSON lookup and, here, no replacer call:
-        // SerializeJSONProperty only appends it, or returns undefined.
-        json_i32(fetched, 1, f);
-        self.emit_json_serializable_primitive_i32(&entry, f);
-        self.open_frame(ControlFrameKind::If, f);
-        self.emit_json_append_object_member_prefix(
-            &key_value,
-            member_flag,
-            context,
-            accumulator,
-            child_depth,
-            overflow,
-            f,
-        );
-        let output = StringAccumulatorCursor::open(accumulator, s, f);
-        self.emit_json_serialize_primitive_into_cursor(&entry, accumulator, &output, overflow, f)?;
-        output.close(accumulator, s, f);
-        result.set_boolean(fetched, f);
-        self.emit_branch_to_target(serialized, f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        result.set_undefined(f);
-        self.emit_json_tag_test(&entry, WasmRuntimeValueTag::Undefined, f);
-        self.emit_json_tag_test(&entry, WasmRuntimeValueTag::Symbol, f);
-        f.instruction(&Instruction::I32Or);
-        self.emit_branch_if_to_target(serialized, f);
-        member.copy_from(&entry, f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
+        if !self.is_pruned_runtime() {
+            direct.load(f);
+            self.open_frame(ControlFrameKind::If, f);
+            // Get(value, key): the captured storage's slot while it is still
+            // the object's storage, and otherwise the general own-data read or
+            // Get, which is what a member of any other holder uses.
+            let got = self.open_frame(ControlFrameKind::Block, f);
+            let changed = self.open_frame(ControlFrameKind::Block, f);
+            plain.load(s, f).is_null(f);
+            self.emit_branch_if_to_target(changed, f);
+            let shape = s
+                .reserve_gc_local(f)
+                .initialize(plain.load(s, f).require_non_null(f), f);
+            self.emit_json_plain_data_object_value_or_branch(
+                value, &shape, item, &entry, changed, f,
+            );
+            shape.clear(f);
+            self.emit_branch_to_target(got, f);
+            self.pop_control(ControlFrameKind::Block);
+            f.instruction(&Instruction::End);
+            self.emit_json_property_get(value, &key_value, &entry, f)?;
+            self.pop_control(ControlFrameKind::Block);
+            f.instruction(&Instruction::End);
+            // A primitive has no toJSON lookup and, here, no replacer call:
+            // SerializeJSONProperty only appends it, or returns undefined.
+            json_i32(fetched, 1, f);
+            self.emit_json_serializable_primitive_i32(&entry, f);
+            self.open_frame(ControlFrameKind::If, f);
+            self.emit_json_append_object_member_prefix(
+                &key_value,
+                member_flag,
+                context,
+                accumulator,
+                child_depth,
+                overflow,
+                f,
+            );
+            let output = StringAccumulatorCursor::open_with_mode(
+                accumulator,
+                self.runtime_helper_base,
+                self.is_pruned_runtime(),
+                s,
+                f,
+            );
+            self.emit_json_serialize_primitive_into_cursor(
+                &entry,
+                accumulator,
+                &output,
+                overflow,
+                f,
+            )?;
+            output.close(accumulator, s, f);
+            result.set_boolean(fetched, f);
+            self.emit_branch_to_target(serialized, f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            result.set_undefined(f);
+            self.emit_json_tag_test(&entry, WasmRuntimeValueTag::Undefined, f);
+            self.emit_json_tag_test(&entry, WasmRuntimeValueTag::Symbol, f);
+            f.instruction(&Instruction::I32Or);
+            self.emit_branch_if_to_target(serialized, f);
+            member.copy_from(&entry, f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+        }
         if let Some(plain_children) = plain_children {
             // A plain context implies `direct`, so `member` is the fetched value.
             plain_children.load(f);

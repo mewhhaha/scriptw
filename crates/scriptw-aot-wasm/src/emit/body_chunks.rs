@@ -2199,6 +2199,7 @@ impl<'a> FunctionBuilder<'a> {
             root_cell_tables: Default::default(),
             inline_indexed_callee_sites: 0,
             deferred_ordinary_define_flag: None,
+            active_partial_descriptor: None,
             emitted_local_count: 0,
             environment_depth: 0,
             control_stack: Vec::new(),
@@ -2225,6 +2226,7 @@ impl<'a> FunctionBuilder<'a> {
             outline_packed_eq_unpack: true,
             is_source_body: true,
             object_write_strict_flag_local: None,
+            active_json_syntax_error_target: None,
         }
     }
 

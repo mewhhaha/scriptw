@@ -97,6 +97,9 @@ impl FunctionBuilder<'_> {
     ) -> Result<bool, EmitError> {
         // Method lowering retained the receiver before the Get. Only a
         // source-inaccessible local can be reread on the miss after a getter.
+        if self.is_pruned_runtime() {
+            return Ok(false);
+        }
         let (ExprIr::Identifier(base), ExprIr::Identifier(receiver_name)) =
             (&target.expr, &this.expr)
         else {

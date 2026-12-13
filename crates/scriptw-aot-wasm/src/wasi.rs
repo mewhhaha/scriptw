@@ -117,6 +117,7 @@ fn emit_command(
     let mut prepared_script = script.clone();
     if options.pruning == WasiBuiltinPruning::Auto {
         strip_builtin_entry_guards(&mut prepared_script);
+        scriptw_ir::strip_non_direct_guarded_inlines(&mut prepared_script);
     }
     let audit = ProgramLegacyReflectionAudit::for_program(program, ProgramUse::Standalone);
     let pruned = Arc::new(PrunedBuiltins::for_script(
@@ -135,14 +136,18 @@ fn emit_command(
     let compacted = compact::compact_wasi_module(&merged, map)?;
     // Share repeated typed constructors after linking, when the complete
     // set of live allocation sites is known. Original indices stay fixed.
-    let compacted = match crate::native_size::outline_allocations(&compacted)
+    // Replacing inline GC allocations with helper calls can add a few hundred
+    // bytes to `.wasm` while eliminating tens of kilobytes of native bump-alloc
+    // sequences and GC safepoint tables, so keep the outlined module even when
+    // `.wasm` grows slightly.
+    let compacted = match crate::native_size::outline_allocations_with_min_sites(&compacted, 2)
         .map_err(|error| EmitError::unsupported(format!("WASI allocation outlining: {error}")))?
     {
-        Some(outlined) if outlined.len() < compacted.len() => {
+        Some(outlined) => {
             validate_wasi_bytes(&outlined)?;
             outlined
         }
-        _ => compacted,
+        None => compacted,
     };
     Ok(wasi_artifact(compacted, "direct-js-to-wasi module"))
 }

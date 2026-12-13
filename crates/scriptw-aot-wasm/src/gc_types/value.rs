@@ -506,6 +506,10 @@ enum LocalDeclaration {
 }
 
 impl<T: GcHeapType, N: GcFieldNullability> GcLocal<T, N> {
+    pub(crate) fn parameter_index(&self) -> Option<u32> {
+        matches!(self.owner, LocalOwner::Parameter).then_some(self.index)
+    }
+
     pub(crate) fn load(
         &self,
         _schema: &RuntimeSchema,
@@ -5290,6 +5294,29 @@ impl StringConstruction {
         );
     }
 
+    /// Copy a selected interval with a single `array.copy` instruction (no
+    /// unrolled inline short-copy loop).
+    pub(crate) fn copy_units_range_compact(
+        &self,
+        destination_index: I32Local,
+        source: &GcLocal<CodeUnitArray>,
+        source_index: I32Local,
+        length: I32Local,
+        schema: &RuntimeSchema,
+        function: &mut Function,
+    ) {
+        self.units.load(schema, function);
+        destination_index.load(function);
+        source.load(schema, function);
+        source_index.load(function);
+        length.load(function);
+        let index = schema.array_type::<CodeUnitArray>().type_index().raw();
+        function.instruction(&Instruction::ArrayCopy {
+            array_type_index_dst: index,
+            array_type_index_src: index,
+        });
+    }
+
     /// Fill `length` code units starting at `destination_index` with a single
     /// UTF-16 `unit` in this unpublished backing array.
     pub(crate) fn fill_units(
@@ -5798,6 +5825,49 @@ impl GcStructType<ArrayObject> {
                 GcOperand::reference(&numbers, schema),
                 GcOperand::reference(&presence, schema),
                 GcOperand::null(schema),
+            ),
+            function,
+        );
+        dense.clear(function);
+        presence.clear(function);
+        numbers.clear(function);
+        buckets.clear(function);
+        result
+    }
+
+    pub(crate) fn with_packed_values_storage(
+        self,
+        header: &GcLocal<OrdinaryObject>,
+        length: I64Local,
+        length_writable: bool,
+        values: &GcLocal<PackedValueTable>,
+        schema: &RuntimeSchema,
+        function: &mut Function,
+    ) -> GcStackReference<ArrayObject> {
+        let buckets = schema
+            .reserve_gc_local(function)
+            .initialize(schema.empty_arrays.array_buckets.load(function), function);
+        let dense = schema
+            .reserve_gc_local(function)
+            .initialize(schema.empty_array_elements(function), function);
+        let numbers = schema
+            .reserve_gc_local(function)
+            .initialize(schema.empty_number_bits(function), function);
+        let presence = schema
+            .reserve_gc_local(function)
+            .initialize(schema.empty_number_presence(function), function);
+        let result = self.construct(
+            (
+                GcOperand::reference(header, schema),
+                GcOperand::boolean(length_writable),
+                GcOperand::i64_local(length),
+                GcOperand::i64_local(length),
+                GcOperand::reference(&buckets, schema),
+                GcOperand::reference(&dense, schema),
+                GcOperand::constant(ArrayIndexedStorageMode::PackedValues),
+                GcOperand::reference(&numbers, schema),
+                GcOperand::reference(&presence, schema),
+                GcOperand::nullable_reference(values, schema),
             ),
             function,
         );

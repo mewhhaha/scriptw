@@ -152,9 +152,7 @@ impl FunctionBuilder<'_> {
             | RuntimeHelperId::ObjectPreventExtensions
             | RuntimeHelperId::ObjectReadProxy
             | RuntimeHelperId::IndexedElementRead
-            | RuntimeHelperId::ValueToPrimitiveDefault
-            | RuntimeHelperId::ValueToPrimitiveNumber
-            | RuntimeHelperId::ValueToPrimitiveString
+            | RuntimeHelperId::ValueToPrimitive
             | RuntimeHelperId::ValueToPropertyKey
             | RuntimeHelperId::CoerciveAdd
             | RuntimeHelperId::LexicalBindingUninitialized
@@ -293,6 +291,12 @@ impl FunctionBuilder<'_> {
             | RuntimeHelperId::RuntimeErrorObject
             | RuntimeHelperId::RuntimeErrorForThrow
             | RuntimeHelperId::RuntimeErrorInRealm
+            | RuntimeHelperId::NativeErrorMessageConstruct
+            | RuntimeHelperId::InitNativeErrorIntrinsic
+            | RuntimeHelperId::CreateIterResultObject
+            | RuntimeHelperId::ArraySpeciesCreate
+            | RuntimeHelperId::ValidateStoredDescriptor
+            | RuntimeHelperId::MergePropertyDescriptor
             | RuntimeHelperId::PooledStringResolve
             | RuntimeHelperId::WellKnownSymbolResolve
             | RuntimeHelperId::IntegerDecimalString
@@ -316,6 +320,9 @@ impl FunctionBuilder<'_> {
             | RuntimeHelperId::JsonStringifyDynamic1
             | RuntimeHelperId::JsonStringifyDynamic2
             | RuntimeHelperId::JsonAppendPrimitive
+            | RuntimeHelperId::JsonAppendIndent
+            | RuntimeHelperId::JsonAppendMemberPrefix
+            | RuntimeHelperId::StringAccumulatorReserve
             | RuntimeHelperId::AsciiNarrow
             | RuntimeHelperId::AsciiWiden
             | RuntimeHelperId::Latin1Widen

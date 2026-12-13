@@ -313,13 +313,17 @@ impl FunctionBuilder<'_> {
         let mut f = self.begin_helper_body(RuntimeHelperId::ProgramCheckpointDiagnostics);
         let params = self.helper_parameters::<ProgramCheckpointDiagnosticsParameters>(&mut f);
         self.completion().copy_from(&params.pending, &mut f);
-        params.policy.load(&mut f);
-        self.open_frame(ControlFrameKind::If, &mut f);
-        self.emit_report_unhandled_rejection(PromiseRejectionPolicy::FailRun, &mut f)?;
-        f.instruction(&Instruction::Else);
-        self.emit_report_unhandled_rejection(PromiseRejectionPolicy::Ignore, &mut f)?;
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
+        if !self.is_pruned_runtime()
+            || self.has_standard_builtin(StandardBuiltinId::PromiseConstructor)
+        {
+            params.policy.load(&mut f);
+            self.open_frame(ControlFrameKind::If, &mut f);
+            self.emit_report_unhandled_rejection(PromiseRejectionPolicy::FailRun, &mut f)?;
+            f.instruction(&Instruction::Else);
+            self.emit_report_unhandled_rejection(PromiseRejectionPolicy::Ignore, &mut f)?;
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+        }
         self.emit_capture_final_throw_constructor_name(&mut f)?;
         self.completion().emit(&mut f);
         self.clear_helper_execution_realm(&mut f);

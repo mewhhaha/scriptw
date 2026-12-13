@@ -49,6 +49,9 @@ impl FunctionBuilder<'_> {
         out: &ValueLocals,
         f: &mut Function,
     ) -> Result<(), EmitError> {
+        if self.is_pruned_runtime() {
+            return self.emit_json_parse_number_compact(cursor, first, realm, message, out, f);
+        }
         let s = self.runtime_schema();
         let start = s.reserve_i32_local(f);
         let unit = s.reserve_i32_local(f);
@@ -416,5 +419,131 @@ impl FunctionBuilder<'_> {
         s.release_f64_local(value, f);
         s.release_i64_local(remaining, f);
         s.release_f64_local(power, f);
+    }
+
+    fn emit_json_parse_number_compact(
+        &mut self,
+        cursor: &JsonCursor<'_>,
+        first: I32Local,
+        realm: &GcLocal<RealmRecord>,
+        message: RuntimeErrorMessage,
+        out: &ValueLocals,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        let s = self.runtime_schema();
+        let start = s.reserve_i32_local(f);
+        let unit = s.reserve_i32_local(f);
+        let is_zero = s.reserve_i32_local(f);
+        cursor.at.load(f);
+        start.store(f);
+        first.load(f);
+        unit.store(f);
+        unit.load(f);
+        f.instruction(&Instruction::I32Const(45));
+        f.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, f);
+        cursor.advance(f);
+        cursor.peek(unit, s, f);
+        json_cursor_digit(unit, f);
+        f.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, f);
+        self.emit_json_bad_text(realm, message, f)?;
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        unit.load(f);
+        f.instruction(&Instruction::I32Const(48));
+        f.instruction(&Instruction::I32Eq);
+        is_zero.store(f);
+        cursor.advance(f);
+        cursor.peek(unit, s, f);
+        is_zero.load(f);
+        f.instruction(&Instruction::I32Eqz);
+        json_cursor_digit(unit, f);
+        f.instruction(&Instruction::I32And);
+        self.open_frame(ControlFrameKind::If, f);
+        let next = self.open_frame(ControlFrameKind::Loop, f);
+        cursor.advance(f);
+        cursor.peek(unit, s, f);
+        json_cursor_digit(unit, f);
+        self.emit_branch_if_to_target(next, f);
+        self.pop_control(ControlFrameKind::Loop);
+        f.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        unit.load(f);
+        f.instruction(&Instruction::I32Const(46));
+        f.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, f);
+        cursor.advance(f);
+        cursor.peek(unit, s, f);
+        json_cursor_digit(unit, f);
+        f.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, f);
+        self.emit_json_bad_text(realm, message, f)?;
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        let next = self.open_frame(ControlFrameKind::Loop, f);
+        cursor.advance(f);
+        cursor.peek(unit, s, f);
+        json_cursor_digit(unit, f);
+        self.emit_branch_if_to_target(next, f);
+        self.pop_control(ControlFrameKind::Loop);
+        f.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        unit.load(f);
+        f.instruction(&Instruction::I32Const(32));
+        f.instruction(&Instruction::I32Or);
+        f.instruction(&Instruction::I32Const(101));
+        f.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, f);
+        cursor.advance(f);
+        cursor.peek(unit, s, f);
+        unit.load(f);
+        f.instruction(&Instruction::I32Const(43));
+        f.instruction(&Instruction::I32Eq);
+        unit.load(f);
+        f.instruction(&Instruction::I32Const(45));
+        f.instruction(&Instruction::I32Eq);
+        f.instruction(&Instruction::I32Or);
+        self.open_frame(ControlFrameKind::If, f);
+        cursor.advance(f);
+        cursor.peek(unit, s, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        json_cursor_digit(unit, f);
+        f.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, f);
+        self.emit_json_bad_text(realm, message, f)?;
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        let next = self.open_frame(ControlFrameKind::Loop, f);
+        cursor.advance(f);
+        cursor.peek(unit, s, f);
+        json_cursor_digit(unit, f);
+        self.emit_branch_if_to_target(next, f);
+        self.pop_control(ControlFrameKind::Loop);
+        f.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        let bits = s.reserve_i64_local(f);
+        let token = s
+            .reserve_gc_local(f)
+            .initialize(cursor.slice_string(start, cursor.at, self, f)?, f);
+        s.call_helper(
+            crate::runtime_helpers::DecimalToBinary64Arguments::new(&token),
+            self.runtime_helper_base()?,
+            f,
+        )
+        .store(bits, f);
+        token.clear(f);
+        out.set_number(bits, f);
+        s.release_i64_local(bits, f);
+        s.release_i32_local(is_zero, f);
+        s.release_i32_local(unit, f);
+        s.release_i32_local(start, f);
+        Ok(())
     }
 }

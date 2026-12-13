@@ -16,17 +16,31 @@ fn err(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum AllocKind {
+    StructNew,
+    StructNewDefault,
+    ArrayNew,
+    ArrayNewDefault,
+    ArrayNewFixed(u32),
+}
+
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Shape<'a> {
     ty: u32,
-    default: bool,
+    kind: AllocKind,
     // None passes the original operand on the stack. Some repeats a pure
     // constant from the input instruction stream inside the allocating helper.
     fields: Vec<Option<&'a [u8]>>,
 }
 
+enum AllocType {
+    Struct(Vec<ValType>),
+    Array(ValType),
+}
+
 struct Plan<'a> {
-    types: Vec<Option<Vec<ValType>>>,
+    types: Vec<Option<AllocType>>,
     bodies: Vec<FunctionBody<'a>>,
     imports: u32,
 }
@@ -45,7 +59,7 @@ impl<'a> Plan<'a> {
                     for group in reader {
                         for ty in group.map_err(err)?.into_types() {
                             let ty = ty.composite_type;
-                            let fields = match ty.inner {
+                            let alloc_ty = match ty.inner {
                                 CompositeInnerType::Struct(st)
                                     if !ty.shared
                                         && ty.descriptor_idx.is_none()
@@ -55,7 +69,7 @@ impl<'a> Plan<'a> {
                                     // The binary reader returns module indices even inside
                                     // explicit rec groups. The reencoder rejects canonical
                                     // validator-only references which cannot be serialized.
-                                    Some(
+                                    Some(AllocType::Struct(
                                         st.fields
                                             .iter()
                                             .map(|field| {
@@ -64,11 +78,22 @@ impl<'a> Plan<'a> {
                                             })
                                             .collect::<Result<Vec<_>, _>>()
                                             .map_err(err)?,
-                                    )
+                                    ))
+                                }
+                                CompositeInnerType::Array(at)
+                                    if !ty.shared
+                                        && ty.descriptor_idx.is_none()
+                                        && ty.describes_idx.is_none() =>
+                                {
+                                    Some(AllocType::Array(
+                                        RoundtripReencoder
+                                            .val_type(at.0.element_type.unpack())
+                                            .map_err(err)?,
+                                    ))
                                 }
                                 _ => None,
                             };
-                            plan.types.push(fields);
+                            plan.types.push(alloc_ty);
                         }
                     }
                 }
@@ -107,9 +132,21 @@ fn visit<'a>(
         let start = ops.original_position();
         let op = ops.read().map_err(err)?;
         let range = start..ops.original_position();
-        let (ty, default) = match op {
-            Operator::StructNew { struct_type_index } => (struct_type_index, false),
-            Operator::StructNewDefault { struct_type_index } => (struct_type_index, true),
+        let (ty, kind) = match op {
+            Operator::StructNew { struct_type_index } => (struct_type_index, AllocKind::StructNew),
+            Operator::StructNewDefault { struct_type_index } => {
+                (struct_type_index, AllocKind::StructNewDefault)
+            }
+            Operator::ArrayNew { array_type_index } => (array_type_index, AllocKind::ArrayNew),
+            Operator::ArrayNewDefault { array_type_index } => {
+                (array_type_index, AllocKind::ArrayNewDefault)
+            }
+            Operator::ArrayNewFixed {
+                array_type_index,
+                array_size,
+            } if (array_size as usize) <= MAX_FIELDS => {
+                (array_type_index, AllocKind::ArrayNewFixed(array_size))
+            }
             _ => {
                 let constant = match op {
                     Operator::RefNull { .. }
@@ -135,8 +172,15 @@ fn visit<'a>(
                 continue;
             }
         };
-        if let Some(Some(fields)) = plan.types.get(ty as usize) {
-            let arity = if default { 0 } else { fields.len() };
+        let arity = match (plan.types.get(ty as usize), kind) {
+            (Some(Some(AllocType::Struct(fields))), AllocKind::StructNew) => Some(fields.len()),
+            (Some(Some(AllocType::Struct(_))), AllocKind::StructNewDefault) => Some(0),
+            (Some(Some(AllocType::Array(_))), AllocKind::ArrayNew) => Some(2),
+            (Some(Some(AllocType::Array(_))), AllocKind::ArrayNewDefault) => Some(1),
+            (Some(Some(AllocType::Array(_))), AllocKind::ArrayNewFixed(n)) => Some(n as usize),
+            _ => None,
+        };
+        if let Some(arity) = arity {
             while suffix.len() > arity {
                 suffix.pop_front();
             }
@@ -149,7 +193,7 @@ fn visit<'a>(
             site(
                 Shape {
                     ty,
-                    default,
+                    kind,
                     fields: pattern,
                 },
                 &suffix,
@@ -175,20 +219,45 @@ fn append_entries(input: &[u8], count: u32, extra: &[u8]) -> Result<Vec<u8>, Str
 }
 
 pub(crate) fn outline(bytes: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    outline_with_options(bytes, MIN_SITES, false)
+}
+
+pub(crate) fn outline_with_min_sites(
+    bytes: &[u8],
+    min_sites: usize,
+) -> Result<Option<Vec<u8>>, String> {
+    outline_with_options(bytes, min_sites, true)
+}
+
+fn outline_with_options(
+    bytes: &[u8],
+    min_sites: usize,
+    generic_only: bool,
+) -> Result<Option<Vec<u8>>, String> {
     let plan = Plan::read(bytes)?;
     let mut counts = BTreeMap::new();
     for body in &plan.bodies {
         visit(bytes, body, &plan, |shape, _, _| {
-            *counts.entry(shape).or_insert(0usize) += 1
+            let key = if generic_only {
+                Shape {
+                    ty: shape.ty,
+                    kind: shape.kind,
+                    fields: vec![None; shape.fields.len()],
+                }
+            } else {
+                shape
+            };
+            *counts.entry(key).or_insert(0usize) += 1
         })?;
     }
     let mut helpers = BTreeMap::new();
+    let mut generic_helpers = BTreeMap::new();
     let mut signatures = Vec::new();
     let mut functions = Vec::new();
     let mut factories = Vec::new();
     let mut selected: Vec<_> = counts
         .into_iter()
-        .filter(|(_, count)| *count >= MIN_SITES)
+        .filter(|(_, count)| *count >= min_sites)
         .collect();
     // Keep rare shapes from crowding out more heavily reused constructors.
     // BTreeMap order breaks frequency ties deterministically.
@@ -198,11 +267,19 @@ pub(crate) fn outline(bytes: &[u8]) -> Result<Option<Vec<u8>>, String> {
     }
     for (shape, _) in selected {
         let ordinal = helpers.len() as u32;
-        let fields = plan.types[shape.ty as usize].as_ref().unwrap();
+        let operand_types: Vec<ValType> =
+            match (plan.types[shape.ty as usize].as_ref().unwrap(), shape.kind) {
+                (AllocType::Struct(fields), AllocKind::StructNew) => fields.clone(),
+                (AllocType::Struct(_), AllocKind::StructNewDefault) => Vec::new(),
+                (AllocType::Array(elem), AllocKind::ArrayNew) => vec![*elem, ValType::I32],
+                (AllocType::Array(_), AllocKind::ArrayNewDefault) => vec![ValType::I32],
+                (AllocType::Array(elem), AllocKind::ArrayNewFixed(n)) => vec![*elem; n as usize],
+                _ => unreachable!("visited shape matches its allocation type"),
+            };
         let params: Vec<_> = shape
             .fields
             .iter()
-            .zip(fields)
+            .zip(&operand_types)
             .filter_map(|(c, ty)| c.is_none().then_some(*ty))
             .collect();
         let result = ValType::Ref(RefType {
@@ -224,14 +301,23 @@ pub(crate) fn outline(bytes: &[u8]) -> Result<Option<Vec<u8>>, String> {
                 parameter += 1;
             }
         }
-        factory.instruction(&if shape.default {
-            Instruction::StructNewDefault(shape.ty)
-        } else {
-            Instruction::StructNew(shape.ty)
+        factory.instruction(&match shape.kind {
+            AllocKind::StructNew => Instruction::StructNew(shape.ty),
+            AllocKind::StructNewDefault => Instruction::StructNewDefault(shape.ty),
+            AllocKind::ArrayNew => Instruction::ArrayNew(shape.ty),
+            AllocKind::ArrayNewDefault => Instruction::ArrayNewDefault(shape.ty),
+            AllocKind::ArrayNewFixed(n) => Instruction::ArrayNewFixed {
+                array_type_index: shape.ty,
+                array_size: n,
+            },
         });
         factory.instruction(&Instruction::End);
         factories.push(factory);
-        helpers.insert(shape, plan.imports + plan.bodies.len() as u32 + ordinal);
+        let func_index = plan.imports + plan.bodies.len() as u32 + ordinal;
+        if generic_only {
+            generic_helpers.insert((shape.ty, shape.kind), func_index);
+        }
+        helpers.insert(shape, func_index);
     }
     if helpers.is_empty() {
         return Ok(None);
@@ -241,15 +327,24 @@ pub(crate) fn outline(bytes: &[u8]) -> Result<Option<Vec<u8>>, String> {
         let mut rewritten = Vec::new();
         let mut cursor = body.range().start;
         visit(bytes, body, &plan, |shape, suffix, allocation| {
-            let Some(index) = helpers.get(&shape) else {
+            let (index, strip_constants) = if generic_only {
+                let Some(index) = generic_helpers.get(&(shape.ty, shape.kind)) else {
+                    return;
+                };
+                (*index, false)
+            } else if let Some(index) = helpers.get(&shape) {
+                (*index, true)
+            } else {
                 return;
             };
-            for leaf in suffix.iter().filter(|leaf| leaf.constant) {
-                rewritten.extend_from_slice(&bytes[cursor..leaf.range.start]);
-                cursor = leaf.range.end;
+            if strip_constants {
+                for leaf in suffix.iter().filter(|leaf| leaf.constant) {
+                    rewritten.extend_from_slice(&bytes[cursor..leaf.range.start]);
+                    cursor = leaf.range.end;
+                }
             }
             rewritten.extend_from_slice(&bytes[cursor..allocation.start]);
-            Instruction::Call(*index).encode(&mut rewritten);
+            Instruction::Call(index).encode(&mut rewritten);
             cursor = allocation.end;
         })?;
         rewritten.extend_from_slice(&bytes[cursor..body.range().end]);

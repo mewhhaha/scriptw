@@ -595,6 +595,7 @@ pub(crate) struct StringPool {
     saw_symbol: bool,
     saw_class: bool,
     saw_module_namespace: bool,
+    saw_instanceof: bool,
     pub(crate) uses_heap: bool,
     pub(crate) lowercase_mapping_table_ptr: u32,
     pub(crate) lowercase_mapping_count: u32,
@@ -614,6 +615,7 @@ pub(crate) struct StringPool {
     pub(crate) combining_class_count: u32,
     pub(crate) composition_table_ptr: u32,
     pub(crate) composition_count: u32,
+    pub(crate) ryu_tables_ptr: Option<u32>,
 }
 
 impl StringPool {
@@ -690,6 +692,7 @@ impl StringPool {
             has_symbol: pool.saw_symbol,
             has_class: pool.saw_class,
             has_module_namespace: pool.saw_module_namespace,
+            has_instanceof: pool.saw_instanceof,
         }
     }
 
@@ -4324,6 +4327,7 @@ impl StringPool {
             }
             ExprIr::InstanceOf { lhs, rhs } => {
                 self.uses_heap = true;
+                self.saw_instanceof = true;
                 self.intern_string("prototype");
                 self.collect_expr(lhs);
                 self.collect_expr(rhs);

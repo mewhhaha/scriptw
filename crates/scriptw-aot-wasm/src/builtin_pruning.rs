@@ -45,6 +45,7 @@ pub(crate) struct ScriptReachability {
     pub(crate) has_symbol: bool,
     pub(crate) has_class: bool,
     pub(crate) has_module_namespace: bool,
+    pub(crate) has_instanceof: bool,
 }
 
 /// Concrete pruned builtin selection shared by a WASI build's `R_pruned` and `P`.
@@ -54,6 +55,7 @@ pub(crate) struct PrunedBuiltins {
     pub(crate) host_builtins: Vec<HostBuiltinId>,
     pub(crate) uses_module_namespace: bool,
     pub(crate) uses_arguments_object: bool,
+    pub(crate) uses_legacy_reflection: bool,
 }
 
 /// Builtin selection policy passed to module assembly.
@@ -105,23 +107,16 @@ fn is_mandatory_core_builtin(builtin: StandardBuiltinId) -> bool {
         StandardBuiltinId::ObjectConstructor
             | StandardBuiltinId::ObjectPrototypeToString
             | StandardBuiltinId::ObjectPrototypeValueOf
-            | StandardBuiltinId::ObjectPrototypeHasOwnProperty
             | StandardBuiltinId::FunctionConstructor
             | StandardBuiltinId::FunctionPrototype
             | StandardBuiltinId::FunctionPrototypeToString
-            | StandardBuiltinId::FunctionPrototypeCall
-            | StandardBuiltinId::FunctionPrototypeApply
-            | StandardBuiltinId::FunctionPrototypeBind
-            | StandardBuiltinId::ReflectDefineProperty
             | StandardBuiltinId::ArrayConstructor
-            | StandardBuiltinId::StringConstructor
             | StandardBuiltinId::ErrorConstructor
             | StandardBuiltinId::ErrorPrototypeToString
             | StandardBuiltinId::TypeErrorConstructor
             | StandardBuiltinId::RangeErrorConstructor
             | StandardBuiltinId::ReferenceErrorConstructor
             | StandardBuiltinId::SyntaxErrorConstructor
-            | StandardBuiltinId::EvalFunction
             | StandardBuiltinId::ThrowTypeError
     )
 }
@@ -437,6 +432,7 @@ impl PrunedBuiltins {
                 host_builtins,
                 uses_module_namespace: true,
                 uses_arguments_object: true,
+                uses_legacy_reflection: true,
             });
         }
 
@@ -833,10 +829,13 @@ impl PrunedBuiltins {
                 // Keep family constructors and mandatory iterator/protocol
                 // entries; prune unreferenced prototype and static methods.
                 if let Some(member) = builtin_method_property_name(builtin) {
+                    let is_for_of_iterator_member = reach.has_for_of_or_spread
+                        && (matches!(member, "next")
+                            || (member == "values" && builtin != StandardBuiltinId::ObjectValues));
                     let keep_member = has_name(member)
                         || matches!(member, "toString" | "valueOf" | "constructor")
                         || builtin == StandardBuiltinId::ArrayPrototypeJoin
-                        || (reach.has_for_of_or_spread && matches!(member, "values" | "next"))
+                        || is_for_of_iterator_member
                         || (uses_json && member == "toJSON")
                         || (uses_promise
                             && matches!(
@@ -850,6 +849,20 @@ impl PrunedBuiltins {
                     // Internal helper/symbol builtins belonging to a live family:
                     // drop heavy internal helpers when their public method isn't referenced.
                     let debug = builtin.debug_name();
+                    if builtin == StandardBuiltinId::StringConstructor
+                        && !dynamic_globals
+                        && !has_name("String")
+                        && !has_name("constructor")
+                    {
+                        continue;
+                    }
+                    if builtin == StandardBuiltinId::FunctionPrototypeSymbolHasInstance
+                        && !reach.has_instanceof
+                        && !uses_symbol
+                        && !has_name("hasInstance")
+                    {
+                        continue;
+                    }
                     if debug.starts_with("Array.fromAsync") && !has_name("fromAsync") {
                         continue;
                     }
@@ -905,11 +918,17 @@ impl PrunedBuiltins {
         let uses_module_namespace = reach.has_module_namespace
             || reach.has_dynamic_import
             || standard_builtins.contains(&StandardBuiltinId::ShadowRealmConstructor);
+        let uses_legacy_reflection = matches!(audit, ProgramLegacyReflectionAudit::Observable)
+            || dynamic_globals
+            || reflection_inspection
+            || has_name("caller")
+            || has_name("arguments");
         Ok(Self {
             standard_builtins,
             host_builtins,
             uses_module_namespace,
             uses_arguments_object,
+            uses_legacy_reflection,
         })
     }
 }
@@ -1059,6 +1078,26 @@ impl crate::emit::FunctionBuilder<'_> {
     #[inline]
     pub(crate) fn has_regexp(&self) -> bool {
         self.has_standard_builtin(StandardBuiltinId::RegExpConstructor)
+    }
+
+    #[inline]
+    pub(crate) fn has_temporal(&self) -> bool {
+        !self.uses_heap
+            || self.runtime_bootstrap_plan.full_standard_globals
+            || self.functions.values().any(|meta| {
+                meta.standard_builtin
+                    .is_some_and(|b| classify_family(b) == BuiltinFamily::Temporal)
+            })
+    }
+
+    #[inline]
+    pub(crate) fn has_intl(&self) -> bool {
+        !self.uses_heap
+            || self.runtime_bootstrap_plan.full_standard_globals
+            || self.functions.values().any(|meta| {
+                meta.standard_builtin
+                    .is_some_and(|b| classify_family(b) == BuiltinFamily::Intl)
+            })
     }
 
     #[inline]

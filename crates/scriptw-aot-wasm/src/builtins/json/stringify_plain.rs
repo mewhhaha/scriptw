@@ -631,7 +631,7 @@ impl FunctionBuilder<'_> {
         // On any decline (including speculative overflow) the general path starts
         // at the original empty prefix and observes getters and errors in order.
         let overflow_label = self.local_branch_label(general);
-        let output = StringAccumulatorCursor::open(&accumulator, s, f);
+        let output = StringAccumulatorCursor::open(&accumulator, self.runtime_helper_base, s, f);
         output.push_literal(&accumulator, "{", overflow_label, s, f);
         let member = s.reserve_value_local(f);
         let index = s.reserve_i32_local(f);
@@ -1002,7 +1002,7 @@ impl FunctionBuilder<'_> {
         emitted.set_constant(0, f);
         let done = self.open_frame(ControlFrameKind::Block, f);
         let resume = self.open_frame(ControlFrameKind::Loop, f);
-        let output = StringAccumulatorCursor::open(&accumulator, s, f);
+        let output = StringAccumulatorCursor::open(&accumulator, self.runtime_helper_base, s, f);
         let interrupted = self.open_frame(ControlFrameKind::Block, f);
         let next = self.open_frame(ControlFrameKind::Loop, f);
         item.load(f);

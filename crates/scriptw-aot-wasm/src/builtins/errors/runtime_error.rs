@@ -344,7 +344,7 @@ impl FunctionBuilder<'_> {
         Ok(self.finish_function(function))
     }
 
-    fn emit_throw_runtime_error_in_realm(
+    pub(crate) fn emit_throw_runtime_error_in_realm(
         &mut self,
         kind: NativeErrorKind,
         message: RuntimeErrorMessage,

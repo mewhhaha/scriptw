@@ -68,6 +68,7 @@ impl FunctionBuilder<'_> {
         let result = schema
             .reserve_gc_local::<PropertyValue, Nullable>(function)
             .initialize_null(schema, function);
+        let pruned = self.is_pruned_runtime();
         let done = self.open_frame(ControlFrameKind::Block, function);
         for kind in [
             R::This,
@@ -78,6 +79,13 @@ impl FunctionBuilder<'_> {
             R::StandardFunction,
             R::HostFunction,
         ] {
+            if pruned {
+                match kind {
+                    R::Temporal if !self.has_temporal() => continue,
+                    R::Intl if !self.has_intl() => continue,
+                    _ => {}
+                }
+            }
             row.kind().load(function);
             function.instruction(&Instruction::I32Const(kind as i32));
             function.instruction(&Instruction::I32Eq);
@@ -99,6 +107,17 @@ impl FunctionBuilder<'_> {
                 ),
                 R::Namespace => {
                     for demand in DemandNamespace::ALL {
+                        if pruned
+                            && (!self
+                                .strings
+                                .has_intrinsic_property_layout(demand.layout())?
+                                || self
+                                    .strings
+                                    .intrinsic_property_layout_span(demand.layout())
+                                    .is_ok_and(|span| span.count() == 0))
+                        {
+                            continue;
+                        }
                         row.payload0().load(function);
                         function.instruction(&Instruction::I32Const(demand.word() as i32));
                         function.instruction(&Instruction::I32Eq);
@@ -142,6 +161,9 @@ impl FunctionBuilder<'_> {
                     recipe.clear(function);
                 }
                 R::StandardFunction => {
+                    let context = pruned.then(|| {
+                        self.emit_realm_function_materialization_context_from_realm(realm, function)
+                    });
                     for &builtin in StandardBuiltinId::all_globals() {
                         if self.functions.get(&builtin.function_id()).is_none() {
                             continue;
@@ -150,21 +172,36 @@ impl FunctionBuilder<'_> {
                         function.instruction(&Instruction::I32Const(builtin as i32));
                         function.instruction(&Instruction::I32Eq);
                         self.open_frame(ControlFrameKind::If, function);
-                        let context = self.emit_realm_function_materialization_context_from_realm(
-                            realm, function,
-                        );
-                        let property =
-                            self.emit_standard_global_value(builtin, &context, function)?;
+                        let property = if let Some(context) = context.as_ref() {
+                            self.emit_standard_global_value(builtin, context, function)?
+                        } else {
+                            let local_context = self
+                                .emit_realm_function_materialization_context_from_realm(
+                                    realm, function,
+                                );
+                            let property =
+                                self.emit_standard_global_value(builtin, &local_context, function)?;
+                            self.release_realm_function_materialization_context(
+                                local_context,
+                                function,
+                            );
+                            property
+                        };
                         result.replace(property.load(schema, function).nullable(), function);
                         property.clear(function);
-                        self.release_realm_function_materialization_context(context, function);
                         self.emit_branch_to_target(done, function);
                         self.pop_control(ControlFrameKind::If);
                         function.instruction(&Instruction::End);
                     }
+                    if let Some(context) = context {
+                        self.release_realm_function_materialization_context(context, function);
+                    }
                     function.instruction(&Instruction::Unreachable);
                 }
                 R::HostFunction => {
+                    let context = pruned.then(|| {
+                        self.emit_realm_function_materialization_context_from_realm(realm, function)
+                    });
                     for builtin in HostBuiltinId::global_builtins() {
                         if self.functions.get(&builtin.function_id()).is_none() {
                             continue;
@@ -173,16 +210,29 @@ impl FunctionBuilder<'_> {
                         function.instruction(&Instruction::I32Const(builtin as i32));
                         function.instruction(&Instruction::I32Eq);
                         self.open_frame(ControlFrameKind::If, function);
-                        let context = self.emit_realm_function_materialization_context_from_realm(
-                            realm, function,
-                        );
-                        let property = self.emit_host_global_value(builtin, &context, function)?;
+                        let property = if let Some(context) = context.as_ref() {
+                            self.emit_host_global_value(builtin, context, function)?
+                        } else {
+                            let local_context = self
+                                .emit_realm_function_materialization_context_from_realm(
+                                    realm, function,
+                                );
+                            let property =
+                                self.emit_host_global_value(builtin, &local_context, function)?;
+                            self.release_realm_function_materialization_context(
+                                local_context,
+                                function,
+                            );
+                            property
+                        };
                         result.replace(property.load(schema, function).nullable(), function);
                         property.clear(function);
-                        self.release_realm_function_materialization_context(context, function);
                         self.emit_branch_to_target(done, function);
                         self.pop_control(ControlFrameKind::If);
                         function.instruction(&Instruction::End);
+                    }
+                    if let Some(context) = context {
+                        self.release_realm_function_materialization_context(context, function);
                     }
                     function.instruction(&Instruction::Unreachable);
                 }
@@ -345,7 +395,7 @@ impl FunctionBuilder<'_> {
         function: &mut Function,
     ) -> Result<(), EmitError> {
         use GlobalPropertyInitializerIr as I;
-        let catalog = StringPool::global_builtin_catalog(true);
+        let catalog = self.strings.entry_global_builtin_catalog()?;
         let bindings = self
             .script_global_bindings
             .expect("main owns its global plan");

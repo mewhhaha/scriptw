@@ -1252,38 +1252,40 @@ impl<'a> FunctionBuilder<'a> {
         // never satisfy the concrete Array reference test.
         let found = schema.reserve_i32_local(&mut function);
         found.set_constant(0, &mut function);
-        parameters.index.load(&mut function);
-        function.instruction(&Instruction::I64Const(u32::MAX as i64));
-        function.instruction(&Instruction::I64LtU);
-        self.open_frame(ControlFrameKind::If, &mut function);
-        parameters
-            .target
-            .if_sealed_reference::<crate::gc_types::ArrayObject>(
-                schema,
-                &mut function,
-                |array_ref, function| {
-                    let array = schema
-                        .reserve_gc_local(function)
-                        .initialize(array_ref, function);
-                    let value = schema.reserve_value_local(function);
-                    self.emit_array_own_indexed_value(
-                        &array,
-                        parameters.index,
-                        &value,
-                        found,
-                        function,
-                    );
-                    found.load(function);
-                    self.open_frame(ControlFrameKind::If, function);
-                    result.set_normal(&value, function);
-                    self.pop_control(ControlFrameKind::If);
-                    function.instruction(&Instruction::End);
-                    value.clear(function);
-                    array.clear(function);
-                },
-            );
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
+        if !self.is_pruned_runtime() {
+            parameters.index.load(&mut function);
+            function.instruction(&Instruction::I64Const(u32::MAX as i64));
+            function.instruction(&Instruction::I64LtU);
+            self.open_frame(ControlFrameKind::If, &mut function);
+            parameters
+                .target
+                .if_sealed_reference::<crate::gc_types::ArrayObject>(
+                    schema,
+                    &mut function,
+                    |array_ref, function| {
+                        let array = schema
+                            .reserve_gc_local(function)
+                            .initialize(array_ref, function);
+                        let value = schema.reserve_value_local(function);
+                        self.emit_array_own_indexed_value(
+                            &array,
+                            parameters.index,
+                            &value,
+                            found,
+                            function,
+                        );
+                        found.load(function);
+                        self.open_frame(ControlFrameKind::If, function);
+                        result.set_normal(&value, function);
+                        self.pop_control(ControlFrameKind::If);
+                        function.instruction(&Instruction::End);
+                        value.clear(function);
+                        array.clear(function);
+                    },
+                );
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+        }
         found.load(&mut function);
         function.instruction(&Instruction::I32Eqz);
         self.open_frame(ControlFrameKind::If, &mut function);
@@ -2101,100 +2103,106 @@ impl<'a> FunctionBuilder<'a> {
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
         let exit = self.open_frame(ControlFrameKind::Block, function);
-        // The objects whose own lookup for the key is the ordinary one in
-        // their header (`emit_object_get_probe`) answer Get along their
-        // chain here, without a helper entry per hop: their own lookup and
-        // [[GetPrototypeOf]] observe nothing. A data property is the
-        // result, and a getter is called with the original receiver, as
-        // OrdinaryGet does wherever on the chain it finds one. The walk
-        // stops at the first other object kind: a later object then runs
-        // its complete [[Get]] with the original receiver, and the first
-        // object continues below.
-        let cursor = schema.reserve_value_local(function);
-        let advanced = schema.reserve_i32_local(function);
-        let header = schema
-            .reserve_gc_local::<OrdinaryObject, Nullable>(function)
-            .initialize_null(schema, function);
-        cursor.copy_from(target, function);
-        function.instruction(&Instruction::I32Const(0));
-        advanced.store(function);
-        let leave = self.open_frame(ControlFrameKind::Block, function);
-        let hop = self.open_frame(ControlFrameKind::Loop, function);
-        let step = self.emit_object_get_probe(&cursor, key, &header, function)?;
-        step.emit_found_i32(function);
-        self.open_frame(ControlFrameKind::If, function);
-        step.emit_getter_i32(function);
-        self.open_frame(ControlFrameKind::If, function);
-        self.emit_found_getter_call(step.value(), receiver, result, function)?;
-        function.instruction(&Instruction::Else);
-        result.set_normal(step.value(), function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        self.emit_branch_to_target(exit, function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        step.emit_supported_i32(function);
-        function.instruction(&Instruction::I32Eqz);
-        self.emit_branch_if_to_target(leave, function);
-        let parent = schema.reserve_value_local(function);
-        let object = schema.reserve_gc_local(function).initialize(
-            header.load(schema, function).require_non_null(function),
-            function,
-        );
-        let prototype = schema.reserve_gc_local(function).initialize(
-            schema
-                .struct_type::<OrdinaryObject>()
-                .field(OrdinaryObjectSchema::PROTOTYPE)
-                .read(&object, schema, function)
-                .reference(),
-            function,
-        );
-        schema.prototype_reference_into(&prototype, &parent, function);
-        prototype.clear(function);
-        object.clear(function);
-        parent.tag().load(function);
-        function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Null as i32));
-        function.instruction(&Instruction::I32Eq);
-        self.open_frame(ControlFrameKind::If, function);
-        result.initialize(function);
-        self.emit_branch_to_target(exit, function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        cursor.copy_from(&parent, function);
-        parent.clear(function);
-        function.instruction(&Instruction::I32Const(1));
-        advanced.store(function);
-        self.emit_branch_to_target(hop, function);
-        self.pop_control(ControlFrameKind::Loop);
-        function.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::Block);
-        function.instruction(&Instruction::End);
-        advanced.load(function);
-        self.open_frame(ControlFrameKind::If, function);
-        schema
-            .call_helper(
-                crate::runtime_helpers::ObjectReadArguments::new(
-                    &cursor,
-                    receiver,
-                    key,
-                    self.current_environment(),
-                    self.current_program(),
-                ),
-                self.runtime_helper_base()?,
+        let step = if !self.is_pruned_runtime() {
+            // The objects whose own lookup for the key is the ordinary one in
+            // their header (`emit_object_get_probe`) answer Get along their
+            // chain here, without a helper entry per hop: their own lookup and
+            // [[GetPrototypeOf]] observe nothing. A data property is the
+            // result, and a getter is called with the original receiver, as
+            // OrdinaryGet does wherever on the chain it finds one. The walk
+            // stops at the first other object kind: a later object then runs
+            // its complete [[Get]] with the original receiver, and the first
+            // object continues below.
+            let cursor = schema.reserve_value_local(function);
+            let advanced = schema.reserve_i32_local(function);
+            let header = schema
+                .reserve_gc_local::<OrdinaryObject, Nullable>(function)
+                .initialize_null(schema, function);
+            cursor.copy_from(target, function);
+            function.instruction(&Instruction::I32Const(0));
+            advanced.store(function);
+            let leave = self.open_frame(ControlFrameKind::Block, function);
+            let hop = self.open_frame(ControlFrameKind::Loop, function);
+            let step = self.emit_object_get_probe(&cursor, key, &header, function)?;
+            step.emit_found_i32(function);
+            self.open_frame(ControlFrameKind::If, function);
+            step.emit_getter_i32(function);
+            self.open_frame(ControlFrameKind::If, function);
+            self.emit_found_getter_call(step.value(), receiver, result, function)?;
+            function.instruction(&Instruction::Else);
+            result.set_normal(step.value(), function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+            self.emit_branch_to_target(exit, function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+            step.emit_supported_i32(function);
+            function.instruction(&Instruction::I32Eqz);
+            self.emit_branch_if_to_target(leave, function);
+            let parent = schema.reserve_value_local(function);
+            let object = schema.reserve_gc_local(function).initialize(
+                header.load(schema, function).require_non_null(function),
                 function,
-            )
-            .store(result, function);
-        self.emit_branch_to_target(exit, function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        schema.release_i32_local(advanced, function);
-        header.clear(function);
-        cursor.clear(function);
-        // We only reach this point when the first step was unsupported.
-        // Ordinary objects and functions were both handled by that step.
-        let handled = self.emit_array_own_data_read(target, key, result, function)?;
-        handled.load(function);
-        self.emit_branch_if_to_target(exit, function);
+            );
+            let prototype = schema.reserve_gc_local(function).initialize(
+                schema
+                    .struct_type::<OrdinaryObject>()
+                    .field(OrdinaryObjectSchema::PROTOTYPE)
+                    .read(&object, schema, function)
+                    .reference(),
+                function,
+            );
+            schema.prototype_reference_into(&prototype, &parent, function);
+            prototype.clear(function);
+            object.clear(function);
+            parent.tag().load(function);
+            function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Null as i32));
+            function.instruction(&Instruction::I32Eq);
+            self.open_frame(ControlFrameKind::If, function);
+            result.initialize(function);
+            self.emit_branch_to_target(exit, function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+            cursor.copy_from(&parent, function);
+            parent.clear(function);
+            function.instruction(&Instruction::I32Const(1));
+            advanced.store(function);
+            self.emit_branch_to_target(hop, function);
+            self.pop_control(ControlFrameKind::Loop);
+            function.instruction(&Instruction::End);
+            self.pop_control(ControlFrameKind::Block);
+            function.instruction(&Instruction::End);
+            advanced.load(function);
+            self.open_frame(ControlFrameKind::If, function);
+            schema
+                .call_helper(
+                    crate::runtime_helpers::ObjectReadArguments::new(
+                        &cursor,
+                        receiver,
+                        key,
+                        self.current_environment(),
+                        self.current_program(),
+                    ),
+                    self.runtime_helper_base()?,
+                    function,
+                )
+                .store(result, function);
+            self.emit_branch_to_target(exit, function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+            schema.release_i32_local(advanced, function);
+            header.clear(function);
+            cursor.clear(function);
+            // We only reach this point when the first step was unsupported.
+            // Ordinary objects and functions were both handled by that step.
+            let handled = self.emit_array_own_data_read(target, key, result, function)?;
+            handled.load(function);
+            schema.release_i32_local(handled, function);
+            self.emit_branch_if_to_target(exit, function);
+            step
+        } else {
+            ordinary_get_probe::OrdinaryGetProbe::new(schema, function)
+        };
         let descriptor = self.emit_proxy_target_own_descriptor(target, key, function)?;
         step.observe_completed_descriptor(&descriptor, self, function);
         descriptor.clear(function);
@@ -2267,7 +2275,6 @@ impl<'a> FunctionBuilder<'a> {
         function.instruction(&Instruction::End);
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
-        schema.release_i32_local(handled, function);
         step.clear(schema, function);
         Ok(())
     }
@@ -2875,39 +2882,41 @@ impl<'a> FunctionBuilder<'a> {
         let schema = self.runtime_schema();
         let boolean = schema.reserve_i32_local(function);
         let exit = self.open_frame(ControlFrameKind::Block, function);
-        // Both probes accept only an existing writable own data property on
-        // the actual receiver. New properties, inherited setters, descriptors
-        // and exotic receivers retain the general Set algorithm below.
-        let compact =
-            self.emit_compact_existing_data_write(target, receiver, key, value, function)?;
-        compact.load(function);
-        self.open_frame(ControlFrameKind::If, function);
-        boolean.set_constant(1, function);
-        self.emit_object_boolean_result(boolean, result, function);
-        self.emit_branch_to_target(exit, function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        schema.release_i32_local(compact, function);
-        let dictionary =
-            self.emit_dictionary_existing_data_write(target, receiver, key, value, function)?;
-        dictionary.load(function);
-        self.open_frame(ControlFrameKind::If, function);
-        boolean.set_constant(1, function);
-        self.emit_object_boolean_result(boolean, result, function);
-        self.emit_branch_to_target(exit, function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        schema.release_i32_local(dictionary, function);
-        let packed =
-            self.emit_packed_array_existing_data_write(target, receiver, key, value, function)?;
-        packed.load(function);
-        self.open_frame(ControlFrameKind::If, function);
-        boolean.set_constant(1, function);
-        self.emit_object_boolean_result(boolean, result, function);
-        self.emit_branch_to_target(exit, function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        schema.release_i32_local(packed, function);
+        if !self.is_pruned_runtime() {
+            // Both probes accept only an existing writable own data property on
+            // the actual receiver. New properties, inherited setters, descriptors
+            // and exotic receivers retain the general Set algorithm below.
+            let compact =
+                self.emit_compact_existing_data_write(target, receiver, key, value, function)?;
+            compact.load(function);
+            self.open_frame(ControlFrameKind::If, function);
+            boolean.set_constant(1, function);
+            self.emit_object_boolean_result(boolean, result, function);
+            self.emit_branch_to_target(exit, function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+            schema.release_i32_local(compact, function);
+            let dictionary =
+                self.emit_dictionary_existing_data_write(target, receiver, key, value, function)?;
+            dictionary.load(function);
+            self.open_frame(ControlFrameKind::If, function);
+            boolean.set_constant(1, function);
+            self.emit_object_boolean_result(boolean, result, function);
+            self.emit_branch_to_target(exit, function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+            schema.release_i32_local(dictionary, function);
+            let packed =
+                self.emit_packed_array_existing_data_write(target, receiver, key, value, function)?;
+            packed.load(function);
+            self.open_frame(ControlFrameKind::If, function);
+            boolean.set_constant(1, function);
+            self.emit_object_boolean_result(boolean, result, function);
+            self.emit_branch_to_target(exit, function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+            schema.release_i32_local(packed, function);
+        }
         function.instruction(&Instruction::I32Const(0));
         boolean.store(function);
         if self.runtime_bootstrap_plan.uses_module_namespace() {
@@ -2938,14 +2947,16 @@ impl<'a> FunctionBuilder<'a> {
         self.emit_ordinary_get_prototype_of(target, &prototype, function);
         // A chain that provably lacks the key ends like a null prototype:
         // the receiver gets the data property without asking each parent.
-        let closed = self.emit_set_chain_lacks_key_i32(target, key, function)?;
         prototype.tag().load(function);
         function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Null as i32));
         function.instruction(&Instruction::I32Ne);
-        closed.load(function);
-        function.instruction(&Instruction::I32Eqz);
-        function.instruction(&Instruction::I32And);
-        schema.release_i32_local(closed, function);
+        if !self.is_pruned_runtime() {
+            let closed = self.emit_set_chain_lacks_key_i32(target, key, function)?;
+            closed.load(function);
+            function.instruction(&Instruction::I32Eqz);
+            function.instruction(&Instruction::I32And);
+            schema.release_i32_local(closed, function);
+        }
         self.open_frame(ControlFrameKind::If, function);
         // OrdinarySetWithOwnDescriptor returns parent.[[Set]](P, V, Receiver):
         // a tail call, so a prototype chain of any length runs in one helper

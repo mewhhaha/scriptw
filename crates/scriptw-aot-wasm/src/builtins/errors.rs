@@ -262,17 +262,29 @@ impl FunctionBuilder<'_> {
         let schema = self.runtime_schema();
         let options = schema.reserve_value_local(function);
         self.emit_builtin_arg_to_value(options_argument.index(), &options, function);
+        self.emit_install_error_cause_from_value(header, &options, function)?;
+        options.clear(function);
+        Ok(())
+    }
+
+    pub(super) fn emit_install_error_cause_from_value(
+        &mut self,
+        header: &GcLocal<OrdinaryObject>,
+        options: &ValueLocals,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let schema = self.runtime_schema();
         self.emit_is_heap_object_like_tag_i32(options.tag(), function);
         self.open_frame(ControlFrameKind::If, function);
         let key = self.emit_error_property_key("cause", function)?;
         let has_cause = schema.reserve_i32_local(function);
-        self.emit_object_has_property_i32(&options, &key, has_cause, function)?;
+        self.emit_object_has_property_i32(options, &key, has_cause, function)?;
         has_cause.load(function);
         self.open_frame(ControlFrameKind::If, function);
         let pending = schema.reserve_completion(function);
         self.emit_object_read_with_throw_routing(
-            &options,
-            &options,
+            options,
+            options,
             &key,
             &pending,
             AccessorThrowRouting::LeaveInCompletion,
@@ -296,7 +308,6 @@ impl FunctionBuilder<'_> {
         key.clear(function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
-        options.clear(function);
         Ok(())
     }
 

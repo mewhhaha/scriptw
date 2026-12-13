@@ -20,6 +20,8 @@ fn is_cold_runtime_helper(helper: RuntimeHelperId) -> bool {
             | H::RuntimeErrorObject
             | H::RuntimeErrorForThrow
             | H::RuntimeErrorInRealm
+            | H::NativeErrorMessageConstruct
+            | H::InitNativeErrorIntrinsic
             | H::LexicalBindingUninitialized
             | H::LexicalBindingImmutable
             | H::FrameRetireIdentifierReferences

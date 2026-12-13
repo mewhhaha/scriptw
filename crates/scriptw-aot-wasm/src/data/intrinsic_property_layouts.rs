@@ -59,6 +59,7 @@ impl RPropertyLayoutRows {
 pub(super) struct RuntimeIntrinsicPropertyLayouts {
     rows: RPropertyLayoutRows,
     entry_globals: RPropertyLayoutSpan,
+    entry_global_catalog: Vec<scriptw_ir::ScriptGlobalBindingIr>,
     created_globals: RPropertyLayoutSpan,
     named_data_groups:
         BTreeMap<IntrinsicPropertyLayoutId, BTreeMap<&'static str, IntrinsicIdentityGroup>>,
@@ -552,7 +553,14 @@ impl StringPool {
                 .collect();
             named_data_groups.insert(id, groups);
         }
-        let entry_globals = self.encode_global_builtin_rows(address, &mut bytes, true)?;
+        let (entry_globals, entry_global_catalog) = self.encode_global_builtin_rows(
+            address,
+            &mut bytes,
+            true,
+            allow_partial,
+            functions,
+            &spans,
+        )?;
         let created_globals = if allow_partial
             && !functions.contains_key(&scriptw_ir::HostBuiltinId::CreateRealm.function_id())
         {
@@ -570,12 +578,21 @@ impl StringPool {
                 index_capacity: 2,
             }
         } else {
-            self.encode_global_builtin_rows(address, &mut bytes, false)?
+            self.encode_global_builtin_rows(
+                address,
+                &mut bytes,
+                false,
+                allow_partial,
+                functions,
+                &spans,
+            )?
+            .0
         };
         self.bytes.extend_from_slice(&bytes);
         self.runtime_intrinsic_property_layouts = Some(RuntimeIntrinsicPropertyLayouts {
             rows: RPropertyLayoutRows { spans },
             entry_globals,
+            entry_global_catalog,
             created_globals,
             named_data_groups,
         });
@@ -605,10 +622,39 @@ impl StringPool {
         base: u32,
         bytes: &mut Vec<u8>,
         entry: bool,
-    ) -> Result<RPropertyLayoutSpan, EmitError> {
+        allow_partial: bool,
+        functions: &BTreeMap<FunctionId, WasmFunctionMeta>,
+        spans: &[Option<RPropertyLayoutSpan>; IntrinsicPropertyLayoutId::ALL.len()],
+    ) -> Result<(RPropertyLayoutSpan, Vec<scriptw_ir::ScriptGlobalBindingIr>), EmitError> {
         use crate::heap::StoredPropertyAttributes;
+        use scriptw_ir::GlobalPropertyInitializerIr as I;
         let error = || EmitError::unsupported("global builtin layout exceeds R static bounds");
-        let bindings = Self::global_builtin_catalog(entry);
+        let mut bindings = Self::global_builtin_catalog(entry);
+        if allow_partial {
+            let has_temporal = functions.values().any(|meta| {
+                meta.standard_builtin
+                    .is_some_and(|b| b.debug_name().starts_with("Temporal."))
+            });
+            let has_intl = functions.values().any(|meta| {
+                meta.standard_builtin
+                    .is_some_and(|b| b.debug_name().starts_with("Intl."))
+            });
+            let span_non_empty = |id: IntrinsicPropertyLayoutId| {
+                spans[id as usize].is_some_and(|span| span.count() > 0)
+            };
+            bindings.retain(|binding| match &binding.initializer {
+                I::Intrinsic | I::Undefined | I::Infinity | I::NaN => true,
+                I::ReflectObject => span_non_empty(IntrinsicPropertyLayoutId::Reflect),
+                I::MathObject => span_non_empty(IntrinsicPropertyLayoutId::Math),
+                I::JsonObject => span_non_empty(IntrinsicPropertyLayoutId::Json),
+                I::AtomicsObject => span_non_empty(IntrinsicPropertyLayoutId::Atomics),
+                I::TemporalObject => has_temporal,
+                I::IntlObject => has_intl,
+                I::BuiltinFunction(builtin) => functions.contains_key(&builtin.function_id()),
+                I::HostFunction(builtin) => functions.contains_key(&builtin.function_id()),
+                I::FreshUndefined | I::SourceFunction(_) => false,
+            });
+        }
         if bindings.len() > crate::objects::MAX_GLOBAL_BUILTIN_ROWS {
             return Err(EmitError::unsupported(
                 "global builtin layout exceeds deletion mask",
@@ -663,13 +709,24 @@ impl StringPool {
         bytes.extend_from_slice(&0u32.to_le_bytes());
         base.checked_add(u32::try_from(bytes.len()).map_err(|_| error())?)
             .ok_or_else(error)?;
-        Ok(RPropertyLayoutSpan {
-            address,
-            count: bindings.len() as u32,
-            group_count: bindings.len() as u32,
-            index_address,
-            index_capacity,
-        })
+        Ok((
+            RPropertyLayoutSpan {
+                address,
+                count: bindings.len() as u32,
+                group_count: bindings.len() as u32,
+                index_address,
+                index_capacity,
+            },
+            bindings,
+        ))
+    }
+
+    pub(crate) fn entry_global_builtin_catalog(
+        &self,
+    ) -> Result<&[scriptw_ir::ScriptGlobalBindingIr], EmitError> {
+        Ok(&self
+            .runtime_intrinsic_property_layouts()?
+            .entry_global_catalog)
     }
 
     pub(crate) fn global_builtin_layout_span(

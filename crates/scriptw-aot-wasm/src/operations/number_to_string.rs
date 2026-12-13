@@ -4,7 +4,7 @@ use crate::gc_types::{GcNullability, GcOperand, GcStackReference, PooledStringTa
 
 mod decimal_format;
 mod integer_decimal;
-mod ryu;
+pub(crate) mod ryu;
 
 pub(super) use decimal_format::{NumberDecimalFormat, NumberExponentialFormat};
 
@@ -43,6 +43,23 @@ impl<'a> FunctionBuilder<'a> {
         function.instruction(&Instruction::If(BlockType::Result(ValType::Ref(reference))));
         let _ = self.emit_pooled_integer_string(integer, function)?;
         function.instruction(&Instruction::Else);
+        if self.is_pruned_runtime() {
+            let magnitude = schema.reserve_i64_local(function);
+            integer.load(function);
+            function.instruction(&Instruction::I64ExtendI32U);
+            magnitude.store(function);
+            let negative = schema.reserve_i32_local(function);
+            negative.set_constant(0, function);
+            let result = schema.helper_reference_on_stack(schema.call_helper(
+                crate::runtime_helpers::IntegerDecimalStringArguments::new(magnitude, negative),
+                self.runtime_helper_base()?,
+                function,
+            ));
+            schema.release_i32_local(negative, function);
+            schema.release_i64_local(magnitude, function);
+            function.instruction(&Instruction::End);
+            return Ok(result);
+        }
         let result = self.emit_extended_integer_string(integer, function)?;
         function.instruction(&Instruction::End);
         Ok(result)

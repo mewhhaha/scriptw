@@ -315,13 +315,16 @@ impl FunctionBuilder<'_> {
 
     pub(super) fn emit_json_deliver_object_member(
         &mut self,
-        scratch: &JsonParseObjectScratch,
+        scratch: Option<&JsonParseObjectScratch>,
         frame: &GcLocal<JsonParseFrame>,
         container: &ValueLocals,
         key: &GcLocal<StringValue>,
         value: &ValueLocals,
         f: &mut Function,
     ) -> Result<(), EmitError> {
+        let Some(scratch) = scratch else {
+            return self.emit_json_object_member(container, key, value, f);
+        };
         let s = self.runtime_schema();
         let index = s.reserve_i64_local(f);
         s.field(JsonParseFrameSchema::INDEX)
@@ -365,11 +368,14 @@ impl FunctionBuilder<'_> {
 
     pub(super) fn emit_json_complete_object_members(
         &mut self,
-        scratch: &JsonParseObjectScratch,
+        scratch: Option<&JsonParseObjectScratch>,
         frame: &GcLocal<JsonParseFrame>,
         container: &ValueLocals,
         f: &mut Function,
     ) -> Result<(), EmitError> {
+        let Some(scratch) = scratch else {
+            return Ok(());
+        };
         let s = self.runtime_schema();
         let index = s.reserve_i64_local(f);
         s.field(JsonParseFrameSchema::INDEX)

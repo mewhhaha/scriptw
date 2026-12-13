@@ -1085,6 +1085,12 @@ impl<'a> FunctionBuilder<'a> {
         let Some(base) = self.runtime_helper_base else {
             return;
         };
+        if self.is_pruned_runtime()
+            && !self.has_standard_builtin(StandardBuiltinId::FunctionPrototypeBind)
+        {
+            self.emit_branch_to_target(fallback, function);
+            return;
+        }
         let schema = self.runtime_schema();
         let bound = schema.reserve_non_null_gc_local(function).initialize(
             callee.sealed_reference_or_branch::<BoundFunction>(

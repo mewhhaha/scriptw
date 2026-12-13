@@ -38,6 +38,46 @@ use crate::{
     TypedExpr, ValueInfo, ValueKind,
 };
 
+/// Restore non-direct `ExprIr::GuardedInlineCall` sites back to their original
+/// `ExprIr::CallIndirect` expressions so size-sensitive self-contained builds
+/// avoid duplicating large callee bodies across multiple callers.
+pub fn strip_non_direct_guarded_inlines(script: &mut ScriptIr) {
+    fn rewrite_expr(expr: &mut TypedExpr) {
+        if let ExprIr::GuardedInlineCall(inline) = &mut expr.expr {
+            if !inline.direct && !matches!(inline.callee.expr, ExprIr::Undefined) {
+                let ExprIr::GuardedInlineCall(inline) =
+                    std::mem::replace(&mut expr.expr, ExprIr::Undefined)
+                else {
+                    unreachable!();
+                };
+                expr.expr = ExprIr::CallIndirect {
+                    direct_eval: None,
+                    callee: Box::new(inline.callee),
+                    this_arg: None,
+                    args: inline.fallback_args,
+                    static_regexp_compilation: None,
+                };
+            }
+        }
+        map_expr_children_mut(&mut expr.expr, &mut rewrite_expr);
+    }
+    for_each_script_body_mut(script, |block| {
+        for stmt in &mut block.statements {
+            map_stmt_expressions_mut(stmt, &mut rewrite_expr);
+        }
+    });
+    for function in &mut script.functions {
+        for param in &mut function.params {
+            if let Some(default_init) = &mut param.default_init {
+                rewrite_expr(default_init);
+            }
+        }
+        for stmt in &mut function.body.statements {
+            map_stmt_expressions_mut(stmt, &mut rewrite_expr);
+        }
+    }
+}
+
 pub(crate) fn optimize_program(program: &mut ProgramIr) {
     if !program.is_wasm_supported() {
         return;

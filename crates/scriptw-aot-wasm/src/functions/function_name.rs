@@ -32,6 +32,17 @@ impl FunctionBuilder<'_> {
         function: &mut Function,
     ) -> GcStackReference<StringValue> {
         let schema = self.runtime_schema();
+        if self.is_pruned_runtime()
+            && !self.is_compiling_runtime_helper(RuntimeHelperId::StringConcat)
+        {
+            if let Some(base) = self.runtime_helper_base {
+                return schema.helper_reference_on_stack(schema.call_helper(
+                    crate::runtime_helpers::StringConcatArguments::new(left, right),
+                    base,
+                    function,
+                ));
+            }
+        }
         let left_length = schema.reserve_i32_local(function);
         let right_length = schema.reserve_i32_local(function);
         let total = schema.reserve_i32_local(function);

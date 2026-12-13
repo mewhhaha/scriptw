@@ -146,23 +146,19 @@ impl FunctionBuilder<'_> {
         message: RuntimeErrorMessage,
         f: &mut Function,
     ) -> Result<(), EmitError> {
+        if !matches!(
+            kind,
+            NativeErrorKind::SyntaxError | NativeErrorKind::TypeError
+        ) {
+            return Err(EmitError::unsupported(
+                "JSON error must be SyntaxError or TypeError",
+            ));
+        }
         let s = self.runtime_schema();
-        let prototype = s.reserve_value_local(f);
         let pending = s.reserve_completion(f);
-        let slot = match kind {
-            NativeErrorKind::SyntaxError => NonArrayRealmIntrinsicSlot::SyntaxErrorPrototype,
-            NativeErrorKind::TypeError => NonArrayRealmIntrinsicSlot::TypeErrorPrototype,
-            _ => {
-                return Err(EmitError::unsupported(
-                    "JSON error must be SyntaxError or TypeError",
-                ));
-            }
-        };
-        self.emit_load_non_array_realm_intrinsic(realm, slot, &prototype, f);
-        self.emit_throw_runtime_error_with_prototype(kind, message, &prototype, &pending, f)?;
+        self.emit_throw_runtime_error_in_realm(kind, message, realm, &pending, f)?;
         self.completion().copy_from(&pending, f);
         pending.clear(f);
-        prototype.clear(f);
         self.emit_propagate_current_throw_if_needed(f);
         Ok(())
     }

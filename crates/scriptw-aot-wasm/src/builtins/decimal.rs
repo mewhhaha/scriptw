@@ -339,7 +339,15 @@ impl<'a> FunctionBuilder<'a> {
         function.instruction(&Instruction::Br(1));
         function.instruction(&Instruction::End);
 
-        self.emit_decimal_fast_path(digits_ptr, num_digits, decimal_point, result_bits, function);
+        if !self.is_pruned_runtime() {
+            self.emit_decimal_fast_path(
+                digits_ptr,
+                num_digits,
+                decimal_point,
+                result_bits,
+                function,
+            );
+        }
 
         function.instruction(&Instruction::I64Const(0));
         exp2.store(function);
@@ -474,46 +482,86 @@ impl<'a> FunctionBuilder<'a> {
             shift,
             function,
         );
-        self.emit_decimal_round(
-            digits_ptr,
-            num_digits,
-            decimal_point,
-            truncated,
-            mantissa,
-            function,
-        );
-        mantissa.load(function);
-        function.instruction(&Instruction::I64Const(1_i64 << 53));
-        function.instruction(&Instruction::I64GeU);
-        function.instruction(&Instruction::If(BlockType::Empty));
-        function.instruction(&Instruction::I64Const(1));
-        shift.store(function);
-        self.emit_decimal_right_shift(
-            digits_ptr,
-            num_digits,
-            decimal_point,
-            truncated,
-            shift,
-            function,
-        );
-        self.emit_increment_local(exp2, 1, function);
-        self.emit_decimal_round(
-            digits_ptr,
-            num_digits,
-            decimal_point,
-            truncated,
-            mantissa,
-            function,
-        );
-        exp2.load(function);
-        function.instruction(&Instruction::I64Const(1024));
-        function.instruction(&Instruction::I64GeS);
-        function.instruction(&Instruction::If(BlockType::Empty));
-        function.instruction(&Instruction::I64Const(f64::INFINITY.to_bits() as i64));
-        result_bits.store(function);
-        function.instruction(&Instruction::Br(2));
-        function.instruction(&Instruction::End);
-        function.instruction(&Instruction::End);
+        if self.is_pruned_runtime() {
+            function.instruction(&Instruction::Block(BlockType::Empty));
+            function.instruction(&Instruction::Loop(BlockType::Empty));
+            self.emit_decimal_round(
+                digits_ptr,
+                num_digits,
+                decimal_point,
+                truncated,
+                mantissa,
+                function,
+            );
+            mantissa.load(function);
+            function.instruction(&Instruction::I64Const(1_i64 << 53));
+            function.instruction(&Instruction::I64LtU);
+            function.instruction(&Instruction::BrIf(1));
+            function.instruction(&Instruction::I64Const(1));
+            shift.store(function);
+            self.emit_decimal_right_shift(
+                digits_ptr,
+                num_digits,
+                decimal_point,
+                truncated,
+                shift,
+                function,
+            );
+            self.emit_increment_local(exp2, 1, function);
+            exp2.load(function);
+            function.instruction(&Instruction::I64Const(1024));
+            function.instruction(&Instruction::I64GeS);
+            function.instruction(&Instruction::If(BlockType::Empty));
+            function.instruction(&Instruction::I64Const(f64::INFINITY.to_bits() as i64));
+            result_bits.store(function);
+            // Exits If (0) -> Loop (1) -> Block (2) -> outer result Block (3).
+            function.instruction(&Instruction::Br(3));
+            function.instruction(&Instruction::End);
+            function.instruction(&Instruction::Br(0));
+            function.instruction(&Instruction::End);
+            function.instruction(&Instruction::End);
+        } else {
+            self.emit_decimal_round(
+                digits_ptr,
+                num_digits,
+                decimal_point,
+                truncated,
+                mantissa,
+                function,
+            );
+            mantissa.load(function);
+            function.instruction(&Instruction::I64Const(1_i64 << 53));
+            function.instruction(&Instruction::I64GeU);
+            function.instruction(&Instruction::If(BlockType::Empty));
+            function.instruction(&Instruction::I64Const(1));
+            shift.store(function);
+            self.emit_decimal_right_shift(
+                digits_ptr,
+                num_digits,
+                decimal_point,
+                truncated,
+                shift,
+                function,
+            );
+            self.emit_increment_local(exp2, 1, function);
+            self.emit_decimal_round(
+                digits_ptr,
+                num_digits,
+                decimal_point,
+                truncated,
+                mantissa,
+                function,
+            );
+            exp2.load(function);
+            function.instruction(&Instruction::I64Const(1024));
+            function.instruction(&Instruction::I64GeS);
+            function.instruction(&Instruction::If(BlockType::Empty));
+            function.instruction(&Instruction::I64Const(f64::INFINITY.to_bits() as i64));
+            result_bits.store(function);
+            function.instruction(&Instruction::Br(2));
+            function.instruction(&Instruction::End);
+            function.instruction(&Instruction::End);
+        }
         exp2.load(function);
         function.instruction(&Instruction::I64Const(1023));
         function.instruction(&Instruction::I64Add);
