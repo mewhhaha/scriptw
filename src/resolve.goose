@@ -705,7 +705,7 @@ recursive fn res_expr(r: Res&, a: const Ast&, eid: i64, func_id: i64) {
                 r.with_depth = 0;
                 while r.env_stack.len > 0 {
                     let top = r.env_stack[r.env_stack.len - 1];
-                    if !a.is_module && top.func_id == 0 && top.scope_depth == 0 { break; }
+                    if e.source_kind != SOURCE_SHADOW && !a.is_module && top.func_id == 0 && top.scope_depth == 0 { break; }
                     r.hidden.push(top);
                     r.env_stack.pop();
                 }

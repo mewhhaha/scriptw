@@ -2682,6 +2682,19 @@ def run_scriptw(src: str, is_module: bool, runner: str) -> tuple[int, str, str]:
 
 # Real file paths exercise relative resolution, aliasing and graph identity.
 MODULE_TESTS = {
+    "prepared_shadow_source": {
+        "entry.mjs": """
+            const s = new ShadowRealm();
+            let x="caller";
+            print(s.evaluate("typeof x"),s.evaluate("globalThis.value = 12"),s.evaluate("value+3"));
+            const cb=s.evaluate("let count=2; x=>x(++count)");
+            print(cb(n=>n*2),cb(n=>n*2));
+            try { s.evaluate("throw 1") } catch (e) { print(e.name, e instanceof TypeError); }
+            try { s.evaluate("var = 2") } catch (e) { print(e.name, e instanceof SyntaxError); }
+            try { s.evaluate("({n:1})") } catch (e) { print(e.name, e instanceof TypeError); }
+            print(typeof globalThis.value, x, s.evaluate("typeof x"));
+        """,
+    },
     "isolated_shadow_imports": {
         "entry.mjs": """
             const a = new ShadowRealm(), b = new ShadowRealm();

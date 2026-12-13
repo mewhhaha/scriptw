@@ -187,6 +187,8 @@ const SOURCE_FUNCTION: i64 = 3;
 const SOURCE_ASYNC: i64 = 4;
 const SOURCE_GENERATOR: i64 = 5;
 const SOURCE_ASYNC_GENERATOR: i64 = 6;
+const SOURCE_SHADOW: i64 = 7;
+const SOURCE_SCRIPT: i64 = 8;
 
 fn source_constructor(kind: i64) -> bool {
     return kind >= SOURCE_FUNCTION && kind <= SOURCE_ASYNC_GENERATOR;

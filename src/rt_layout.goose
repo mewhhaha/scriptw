@@ -991,6 +991,8 @@ root struct RtPlan {
     g_global_obj: i64 = -1,
     g_obj_proto: i64 = -1,
     g_arr_proto: i64 = -1,
+    g_intrinsic_script: i64 = -1,
+    g_intrinsic_evaluate: i64 = -1,
     g_intrinsic_eval: i64 = -1,
     g_intrinsic_function: i64 = -1,
     g_intrinsic_async: i64 = -1,

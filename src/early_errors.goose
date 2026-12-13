@@ -1370,6 +1370,8 @@ fn ee_source_target(ec: const EeChecker&, m: const Model&, a: const Ast&, target
     }
     if name == ATOM_EVAL { return SOURCE_INDIRECT; }
     if name == ATOM_FUNCTION { return SOURCE_FUNCTION; }
+    if model_atom_bytes(m, name) == "evaluate" { return SOURCE_SHADOW; }
+    if model_atom_bytes(m, name) == "evalScript" { return SOURCE_SCRIPT; }
     if name != ATOM_CONSTRUCTOR || target.a < 0 { return 0; }
     var exemplar = a.exprs[target.a];
     if exemplar.kind == EXPR_CALL && exemplar.c == 1 && exemplar.a >= 0 {
@@ -1409,7 +1411,7 @@ fn ee_source_site(ec: EeChecker&, m: const Model&, a: const Ast&, eid: i64, ctx:
     if target.kind == EXPR_SEQ && target.b > 0 { target = a.exprs[a.ids[target.a + target.b - 1]]; }
     var kind = ee_source_target(ec, m, a, target);
     if kind == 0 { return; }
-    if kind == SOURCE_INDIRECT {
+    if !source_constructor(kind) {
         if call.c == 0 || call.kind != EXPR_CALL { return; }
         if direct { kind = SOURCE_DIRECT; }
     }
@@ -1519,7 +1521,7 @@ fn ee_prepare_source(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite, a
             ee_check_stmt_list(check, m, a, a.root_start, a.root_len, ctx, 0, false);
             let block_id = ast_add_stmt(a, StmtNode { kind: STMT_BLOCK, a: a.root_start, b: a.root_len, pos: offset });
             var flags = FN_EVAL | FN_ARROW;
-            if site.kind == SOURCE_INDIRECT { flags = FN_EVAL | FN_GLOBAL_SOURCE; }
+            if site.kind != SOURCE_DIRECT { flags = FN_EVAL | FN_GLOBAL_SOURCE; }
             if ctx.strict { flags |= FN_STRICT; }
             fid = ast_add_func(a, FuncNode { body_stmt: block_id, flags: flags, pos: offset });
         }

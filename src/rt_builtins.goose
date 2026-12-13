@@ -1295,6 +1295,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_tee(b, 1); w_global_set(b, rt.g_shadow_proto);
     w_def_ctor(b, wm, rt, m, 0, 2, "ShadowRealm", BI_SHADOW_CTOR, 0, rt.g_shadow_proto);
     w_def_builtin(b, wm, rt, m, 1, "evaluate", BI_SHADOW_EVAL, 1);
+    w_local_get(b, 3); w_global_set(b, rt.g_intrinsic_evaluate);
     w_def_builtin(b, wm, rt, m, 1, "importValue", BI_SHADOW_IMPORT, 2);
     w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
     w_push_static_str(b, wm, rt, m, "ShadowRealm"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
@@ -1340,6 +1341,9 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
         w_def_builtin(b, wm, rt, m, 1, "IsHTMLDDA", BI_HTML_DDA, 0);
         w_def_builtin(b, wm, rt, m, 1, "evalScript", BI_UNSUPPORTED_EVAL, 1);
+        w_local_get(b, 3); w_global_set(b, rt.g_intrinsic_script);
+        // Host functions are created after the realm snapshot.
+        w_global_get(b, rt.g_realm); w_local_get(b, 3); w_i32_store(b, (rt.g_intrinsic_script - rt.g_global_obj) * 4);
         w_local_get(b, 1); w_push_static_str(b, wm, rt, m, "global");
         w_local_get(b, 0); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
         w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);

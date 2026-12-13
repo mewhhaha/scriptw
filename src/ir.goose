@@ -110,6 +110,9 @@ const IR_MODULE_LOAD: i64 = 158; // evaluate static dependency
 // static/private flags, extra initializer list and field transform list.
 const IR_DECORATE: i64 = 164;
 const IR_INITIALIZERS: i64 = 165; // [value, receiver, list] -> value (a=1 for transforms)
+const IR_SOURCE_ENTER: i64 = 176; // a = kind, b = callee local, c = receiver local, pushes saved realm
+const IR_SOURCE_RESTORE: i64 = 177; // consumes saved realm
+const IR_SHADOW_VALUE: i64 = 178; // transfer a result into the restored caller realm
 const IR_SWAP: i64 = 175; // [value, receiver] -> [receiver, value]
 const IR_EVAL_ENV: i64 = 172; // [] -> hidden variable environment
 const IR_EVAL_DECLARE: i64 = 173; // [environment] -> [], a = binding name
@@ -298,6 +301,9 @@ fn ir_op_name(code: i64) -> const u8[:] {
     if code == IR_ENV_THIS { return "env.this"; }
     if code == IR_SOURCE_MATCH { return "source.match"; }
     if code == IR_REALM_GLOBAL { return "realm.global"; }
+    if code == IR_SOURCE_ENTER { return "source.enter"; }
+    if code == IR_SOURCE_RESTORE { return "source.restore"; }
+    if code == IR_SHADOW_VALUE { return "shadow.value"; }
     if code == IR_SWAP { return "swap"; }
     if code == IR_DUP { return "dup"; }
     if code == IR_LOCAL_GET { return "local.get"; }

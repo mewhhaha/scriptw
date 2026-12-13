@@ -1128,8 +1128,44 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             if op.a == SOURCE_GENERATOR { intrinsic = rt.g_intrinsic_gen; }
             if op.a == SOURCE_ASYNC { intrinsic = rt.g_intrinsic_async; }
             if op.a == SOURCE_ASYNC_GENERATOR { intrinsic = rt.g_intrinsic_async_gen; }
-            w_global_get(b, intrinsic);
-            w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b); w_i64_eq(b);
+            if op.a == SOURCE_SHADOW { intrinsic = rt.g_intrinsic_evaluate; }
+            if op.a == SOURCE_SCRIPT { intrinsic = rt.g_intrinsic_script; }
+            if op.b == 0 {
+                w_global_get(b, intrinsic);
+                w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b); w_i64_eq(b);
+            } else {
+                // Check the intrinsic in the target function's original
+                // realm. A Proxy or bound function is an ordinary call.
+                w_local_set(b, T0);
+                w_has_tag_local(b, T0, TAG_FN);
+                w_if(b, WT_I32);
+                    w_local_get(b, T0); w_i32_wrap_i64(b); w_local_tee(b, S0); w_i32_load(b, 0);
+                    w_i32_const(b, OK_FN); w_i32_eq(b);
+                    w_if(b, WT_I32);
+                        w_local_get(b, S0); w_local_get(b, S0); w_i32_load(b, 52);
+                        w_i32_load(b, (intrinsic - rt.g_global_obj) * 4); w_i32_eq(b);
+                    w_else(b); w_i32_const(b, 0); w_end(b);
+                w_else(b); w_i32_const(b, 0); w_end(b);
+            }
+        } else if c == IR_SOURCE_ENTER {
+            w_global_get(b, rt.g_realm); w_i64_extend_i32_u(b);
+            if op.a == SOURCE_SHADOW {
+                let recv = js_loc_base + op.c;
+                w_has_tag_local(b, recv, TAG_OBJ);
+                w_if(b, WT_I32);
+                    w_local_get(b, recv); w_i32_wrap_i64(b); w_i32_load(b, 0);
+                    w_i32_const(b, OK_SHADOW_REALM); w_i32_ne(b);
+                w_else(b); w_i32_const(b, 1); w_end(b);
+                w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Incompatible ShadowRealm receiver"); w_end(b);
+                w_local_get(b, recv); w_i32_wrap_i64(b); w_i32_load(b, 24);
+            } else {
+                w_local_get(b, js_loc_base + op.b); w_i32_wrap_i64(b); w_i32_load(b, 52);
+            }
+            w_call(b, rt.fn_enter_realm);
+        } else if c == IR_SOURCE_RESTORE {
+            w_i32_wrap_i64(b); w_call(b, rt.fn_enter_realm);
+        } else if c == IR_SHADOW_VALUE {
+            w_call(b, rt.fn_shadow_value);
         } else if c == IR_REALM_GLOBAL {
             w_global_get(b, rt.g_global_obj); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
         } else if c == IR_AGENT_START {
@@ -1724,6 +1760,8 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.g_global_obj = wm_add_global_i32(wm, true, 0);
     rt.g_obj_proto = wm_add_global_i32(wm, true, 0);
     rt.g_arr_proto = wm_add_global_i32(wm, true, 0);
+    rt.g_intrinsic_script = wm_add_global_i32(wm, true, 0);
+    rt.g_intrinsic_evaluate = wm_add_global_i32(wm, true, 0);
     rt.g_intrinsic_eval = wm_add_global_i32(wm, true, 0);
     rt.g_intrinsic_function = wm_add_global_i32(wm, true, 0);
     rt.g_intrinsic_async = wm_add_global_i32(wm, true, 0);

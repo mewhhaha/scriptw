@@ -1348,7 +1348,15 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
     let out = low_alloc_temp(ctx);
     ir_emit(ir, IR_BLOCK, 0, 0, 0);
     ir_emit(ir, IR_LOCAL_GET, callee, 0, 0);
-    ir_emit(ir, IR_SOURCE_MATCH, e.source_kind, 0, 0);
+    // A closure with global lexical captures can only be used in the
+    // realm whose lexical cells were resolved. An indirect eval without
+    // captures can run in another realm with its own global object.
+    var switch_realm = e.source_kind != SOURCE_DIRECT;
+    for i in e.source_count {
+        let fid = a.prepared[e.source_first + i].fid + 1;
+        if fid > 0 && (r.funcs[fid].upval_len > 0 || r.funcs[fid].eval_conflict) { switch_realm = false; }
+    }
+    ir_emit(ir, IR_SOURCE_MATCH, e.source_kind, if switch_realm && e.source_kind != SOURCE_SHADOW { 1 } else { 0 }, 0);
     ir_emit(ir, IR_IF, 0, 0, 0);
     for i in e.source_count {
         let variant = a.prepared[e.source_first + i];
@@ -1361,7 +1369,18 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
             ir_emit(ir, IR_BR_IF, 0, 0, 0);
         }
         let fid = variant.fid + 1;
-        if fid == 0 || r.funcs[fid].eval_conflict {
+        let invalid = fid == 0 || r.funcs[fid].eval_conflict;
+        let shadow = e.source_kind == SOURCE_SHADOW;
+        var saved: i64 = -1;
+        var caught: i64 = -1;
+        if switch_realm {
+            saved = low_alloc_temp(ctx);
+            caught = low_alloc_temp(ctx);
+            ir_emit(ir, IR_SOURCE_ENTER, e.source_kind, callee, receiver);
+            ir_emit(ir, IR_LOCAL_SET, saved, 0, 0);
+            ir_emit(ir, IR_TRY_BEGIN, caught, 0, 0);
+        }
+        if invalid {
             ir_emit(ir, IR_THROW_ERR, model_intern(m, "Invalid source text"), 4, 0);
         } else {
             lc.pending_funcs.push(fid);
@@ -1371,8 +1390,27 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
                 ir_emit(ir, IR_CALL, 0, 0, 0);
             }
             ir_emit(ir, IR_LOCAL_SET, out, 0, 0);
-            ir_emit(ir, IR_BR, 2, 0, 0);
         }
+        if switch_realm {
+            ir_emit(ir, IR_TRY_CATCH, 0, 0, 0);
+            ir_emit(ir, IR_LOCAL_GET, saved, 0, 0);
+            ir_emit(ir, IR_SOURCE_RESTORE, 0, 0, 0);
+            if shadow {
+                ir_emit(ir, IR_THROW_ERR, model_intern(m, "ShadowRealm evaluation failed"), if invalid { 4 } else { 1 }, 0);
+            } else {
+                ir_emit(ir, IR_LOCAL_GET, caught, 0, 0);
+                ir_emit(ir, IR_THROW, 0, 0, 0);
+            }
+            ir_emit(ir, IR_TRY_END, 0, 0, 0);
+            ir_emit(ir, IR_LOCAL_GET, saved, 0, 0);
+            ir_emit(ir, IR_SOURCE_RESTORE, 0, 0, 0);
+            if shadow && !invalid {
+                ir_emit(ir, IR_LOCAL_GET, out, 0, 0);
+                ir_emit(ir, IR_SHADOW_VALUE, 0, 0, 0);
+                ir_emit(ir, IR_LOCAL_SET, out, 0, 0);
+            }
+        }
+        ir_emit(ir, IR_BR, 2, 0, 0);
         ir_emit(ir, IR_END, 0, 0, 0);
     }
     ir_emit(ir, IR_END, 0, 0, 0);
