@@ -1210,6 +1210,9 @@ recursive fn parse_lhs_expr(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i
             }
         } else {
             let callee = parse_member_expr(l, m, a, st);
+            if l.cur.kind == TK_QDOT {
+                model_error(m, DIAG_SYNTAX, l.cur.start, "optional chain in new expression");
+            }
             var arg_s: i64 = 0;
             var arg_c: i64 = 0;
             if l.cur.kind == TK_LPAREN {
@@ -1303,6 +1306,9 @@ recursive fn parse_member_expr(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -
             }
         } else {
             let callee = parse_member_expr(l, m, a, st);
+            if l.cur.kind == TK_QDOT {
+                model_error(m, DIAG_SYNTAX, l.cur.start, "optional chain in new expression");
+            }
             var arg_s: i64 = 0;
             var arg_c: i64 = 0;
             if l.cur.kind == TK_LPAREN {
