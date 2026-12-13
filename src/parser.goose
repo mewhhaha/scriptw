@@ -750,6 +750,8 @@ recursive fn parse_class(l: Lexer&, m: Model&, a: Ast&, st: ParserState, is_expr
 recursive fn parse_template(l: Lexer&, m: Model&, a: Ast&, st: ParserState, tag_expr: i64) -> i64 {
     let pos = l.cur.start;
     let mark = a.id_stack.len;
+    let raw_mark = a.template_stack.len;
+    a.template_stack.push(l.cur.aux_atom);
     if l.cur.kind == TK_TPL_NO_SUB {
         a.id_stack.push(l.cur.atom);
         lex_next(l, m);
@@ -765,6 +767,7 @@ recursive fn parse_template(l: Lexer&, m: Model&, a: Ast&, st: ParserState, tag_
                 break;
             }
             lex_rescan_template_tail(l, m);
+            a.template_stack.push(l.cur.aux_atom);
             a.id_stack.push(l.cur.atom);
             if l.cur.kind == TK_TPL_TAIL {
                 lex_next(l, m);
@@ -777,7 +780,10 @@ recursive fn parse_template(l: Lexer&, m: Model&, a: Ast&, st: ParserState, tag_
         }
     }
     let s, c = ast_commit_ids(a, mark);
-    return ast_add_expr(a, ExprNode { kind: EXPR_TEMPLATE, a: s, b: c, c: tag_expr, pos: pos });
+    let raw_start = a.ids.len;
+    if tag_expr >= 0 { a.ids.append(a.template_stack[raw_mark..]); }
+    a.template_stack.resize(raw_mark, 0);
+    return ast_add_expr(a, ExprNode { kind: EXPR_TEMPLATE, a: s, b: c, c: tag_expr, d: raw_start, pos: pos });
 }
 
 recursive fn parse_object_lit(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i64 {

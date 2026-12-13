@@ -1169,14 +1169,13 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
                 low_expr(lc, m, a, r, ir, ctx, e.c);
                 ir_emit(ir, IR_UNDEF, 0, 0, 0);
             }
-            // Build cooked strings array (arg 0).
-            ir_emit(ir, IR_NEW_ARR, (e.b + 1) / 2, 0, 0);
-            var i: i64 = 0;
-            while i < e.b {
-                ir_emit(ir, IR_STR, a.ids[e.a + i], 0, 0);
-                ir_emit(ir, IR_ARR_PUSH, 0, 0, 0);
-                i += 2;
+            let offset = ir.template_atoms.len;
+            let count = (e.b + 1) / 2;
+            for k in count {
+                ir.template_atoms.push(a.ids[e.a + k * 2]);
+                ir.template_atoms.push(a.ids[e.d + k]);
             }
+            ir_emit(ir, IR_TEMPLATE, offset, count, 0);
             // Evaluate expression args.
             var argc: i64 = 1;
             var j: i64 = 1;

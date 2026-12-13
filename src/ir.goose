@@ -82,6 +82,7 @@ const IR_DEC_VAL: i64 = 73;     // JSVal -> ToNumber(v) - 1
 
 // Objects, arrays, properties, iteration.
 const IR_NEW_OBJ: i64 = 80;
+const IR_TEMPLATE: i64 = 150; // a = cooked/raw atom pairs, b = segment count
 const IR_NEW_ARR: i64 = 81;     // a = initial capacity hint
 const IR_ARR_PUSH: i64 = 82;    // [arr, val] -> [arr]
 const IR_ARR_HOLE: i64 = 83;    // [arr] -> [arr]
@@ -197,6 +198,7 @@ struct IrFunc {
 }
 
 root struct IrModule {
+    template_atoms: i64[>..] = [],
     is_module: bool = false,
     funcs: IrFunc[>..] = [],
     ops: IrOp[>..] = [],
@@ -298,6 +300,7 @@ fn ir_op_name(code: i64) -> const u8[:] {
     if code == IR_INC_VAL { return "inc"; }
     if code == IR_DEC_VAL { return "dec"; }
     if code == IR_NEW_OBJ { return "new_obj"; }
+    if code == IR_TEMPLATE { return "template"; }
     if code == IR_NEW_ARR { return "new_arr"; }
     if code == IR_ARR_PUSH { return "arr.push"; }
     if code == IR_ARR_HOLE { return "arr.hole"; }

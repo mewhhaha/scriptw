@@ -16,7 +16,7 @@ const EXPR_ARRAY: i64 = 11;     // a = list_start, b = list_len (child_ids: expr
 const EXPR_OBJECT: i64 = 12;    // a = props_start, b = props_len (index into ast.props)
 const EXPR_FUNC: i64 = 13;      // a = func_id
 const EXPR_CLASS: i64 = 14;     // a = class_id
-const EXPR_TEMPLATE: i64 = 15;  // a = list_start, b = list_len (alternating str-atom, expr, ..., str-atom), c = tag_expr (-1 if untagged)
+const EXPR_TEMPLATE: i64 = 15;  // a = list_start, b = list_len (alternating str-atom, expr, ..., str-atom), c = tag_expr (-1 if untagged), d = raw atoms for tagged templates
 const EXPR_MEMBER: i64 = 16;    // a = obj_expr, b = prop_atom (if !computed) or key_expr (if computed), flags: EF_COMPUTED | EF_OPTIONAL
 const EXPR_CALL: i64 = 17;      // a = callee_expr, b = list_start, c = list_len, flags: EF_OPTIONAL
 const EXPR_NEW: i64 = 18;       // a = callee_expr, b = list_start, c = list_len
@@ -263,6 +263,7 @@ root struct Ast {
     cases: SwitchCaseNode[>..] = [],
     ids: i64[>..] = [],
     // Reusable scratch stacks for recursive parser routines.
+    template_stack: i64[>..] = [],
     id_stack: i64[>..<] = [],
     decl_stack: VarDecl[>..<] = [],
     prop_stack: PropNode[>..<] = [],

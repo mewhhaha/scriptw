@@ -623,6 +623,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_builtin(b, wm, rt, m, 2, "of", BI_ARR_OF, 0);
 
     w_def_ctor(b, wm, rt, m, 0, 2, "String", BI_STR_CTOR, 1, rt.g_str_proto);
+    w_def_builtin(b, wm, rt, m, 2, "raw", BI_STR_RAW, 1);
     w_def_builtin(b, wm, rt, m, 2, "fromCharCode", BI_STR_FROM_CHAR_CODE, 1);
     w_def_builtin(b, wm, rt, m, 2, "fromCodePoint", BI_STR_FROM_CODE_POINT, 1);
 
@@ -3398,6 +3399,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_if(b, WT_VOID); w_unit_string(b, rt, 13); w_return(b); w_end(b);
         w_local_get(b, 13); w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64); w_return(b);
     w_end(b);
+    string_raw(b, wm, rt, m);
     string_slices(b, wm, rt, m);
     string_html(b, wm, rt, m);
     w_bi_case(b, BI_STR_INDEX_OF);

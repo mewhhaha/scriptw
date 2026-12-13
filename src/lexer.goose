@@ -506,19 +506,19 @@ fn lex_scan_template_chunk(l: Lexer&, m: Model&, is_head: bool, start: i64, nl: 
     let n = m.src.len;
     l.buf.clear();
     l.raw_buf.clear();
-    var dummy_octal = false;
+    var invalid = false;
     while l.pos < n {
         let c = m.src[l.pos];
         if c == '`' {
             l.pos += 1;
-            let cooked = model_intern(m, l.buf[..]);
+            let cooked = if invalid { -1 } else { model_intern(m, l.buf[..]) };
             let raw = model_intern(m, l.raw_buf[..]);
             let kind = if is_head { TK_TPL_NO_SUB } else { TK_TPL_TAIL };
             return Token { kind: kind, start: start, end: l.pos, nl_before: nl, atom: cooked, aux_atom: raw };
         }
         if c == '$' && l.pos + 1 < n && m.src[l.pos + 1] == '{' {
             l.pos += 2;
-            let cooked = model_intern(m, l.buf[..]);
+            let cooked = if invalid { -1 } else { model_intern(m, l.buf[..]) };
             let raw = model_intern(m, l.raw_buf[..]);
             let kind = if is_head { TK_TPL_HEAD } else { TK_TPL_MID };
             return Token { kind: kind, start: start, end: l.pos, nl_before: nl, atom: cooked, aux_atom: raw };
@@ -534,8 +534,24 @@ fn lex_scan_template_chunk(l: Lexer&, m: Model&, is_head: bool, start: i64, nl: 
             if l.pos < n {
                 let esc_pos = l.pos;
                 let ec = m.src[l.pos];
-                if !lex_scan_escape(l, m, l.buf, dummy_octal) {
-                    return Token { kind: TK_EOF, start: start, end: l.pos, nl_before: nl };
+                // Invalid escapes make a tagged segment's cooked value
+                // undefined. Preserve its raw spelling and leave the
+                // untagged early error to the syntax validation pass.
+                let count = m.diags.len;
+                let bytes = m.diag_bytes.len;
+                let had_error = m.has_error;
+                var octal = false;
+                if ec == 0xe2 && l.pos + 2 < n && m.src[l.pos + 1] == 0x80 && (m.src[l.pos + 2] == 0xa8 || m.src[l.pos + 2] == 0xa9) {
+                    l.pos += 3;
+                } else if !lex_scan_escape(l, m, l.buf, octal) || m.diags.len != count {
+                    m.diags.resize(count, Diagnostic {});
+                    m.diag_bytes.resize(bytes, 0);
+                    m.has_error = had_error;
+                    invalid = true;
+                    l.pos = esc_pos + 1;
+                }
+                if octal || ec == '8' || ec == '9' || (ec == '0' && l.pos < n && (m.src[l.pos] == '8' || m.src[l.pos] == '9')) {
+                    invalid = true;
                 }
                 // Record raw escape characters (normalizing \r\n -> \n).
                 var ri = esc_pos;
@@ -549,7 +565,6 @@ fn lex_scan_template_chunk(l: Lexer&, m: Model&, is_head: bool, start: i64, nl: 
                     }
                     ri += 1;
                 }
-                if ec == 0 { l.raw_buf.push(0); }
             }
         } else {
             l.buf.push(c);

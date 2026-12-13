@@ -704,7 +704,13 @@ recursive fn ee_check_expr(ec: EeChecker&, m: Model&, a: const Ast&, eid: i64, c
     } else if e.kind == EXPR_CLASS {
         ee_check_class(ec, m, a, e.a, ctx);
     } else if e.kind == EXPR_TEMPLATE {
-        if e.c >= 0 { ee_check_expr(ec, m, a, e.c, ctx); }
+        if e.c >= 0 { ee_check_expr(ec, m, a, e.c, ctx); } else {
+            var part: i64 = 0;
+            while part < e.b {
+                if a.ids[e.a + part] < 0 { model_error(m, DIAG_EARLY, e.pos, "invalid template escape"); break; }
+                part += 2;
+            }
+        }
         var i: i64 = 1;
         while i < e.b {
             ee_check_expr(ec, m, a, a.ids[e.a + i], ctx);

@@ -32,7 +32,7 @@ fn gen_boundary(c: i64) -> bool {
 fn gen_stack_delta(op: IrOp) -> i64 {
     let c = op.code;
     if (c >= IR_UNDEF && c <= IR_TDZ_VAL) || c == IR_DUP || c == IR_LOCAL_GET || c == IR_CELL_GET || c == IR_UPVAL_GET || c == IR_GLOBAL_GET || c == IR_GLOBAL_TYPEOF || c == IR_GLOBAL_DEL { return 1; }
-    if (c >= IR_THIS && c <= IR_ARGUMENTS_OBJ) || c == IR_NEW_OBJ || c == IR_NEW_ARR || c == IR_CLOSURE || c == IR_HOME_OBJECT || c == IR_CALLEE || c == IR_UNSUPPORTED_EVAL || c == IR_RESUME_KIND || c == IR_RESUME_VALUE { return 1; }
+    if (c >= IR_THIS && c <= IR_ARGUMENTS_OBJ) || c == IR_NEW_OBJ || c == IR_TEMPLATE || c == IR_NEW_ARR || c == IR_CLOSURE || c == IR_HOME_OBJECT || c == IR_CALLEE || c == IR_UNSUPPORTED_EVAL || c == IR_RESUME_KIND || c == IR_RESUME_VALUE { return 1; }
     if c == IR_FIELD_KEY { return 1; }
     if c == IR_SET_FIELD_KEY || c == IR_POP || c == IR_MAP_ARG || c == IR_LOCAL_SET || c == IR_CELL_SET || c == IR_UPVAL_SET || c == IR_GLOBAL_SET || (c >= IR_ADD && c <= IR_INSTANCEOF) { return -1; }
     if c == IR_ARR_PUSH || c == IR_ARR_SPREAD || c == IR_PROP_SET || c == IR_ELEM_GET || c == IR_ELEM_DEL || c == IR_DEF_PROP || c == IR_OBJ_SPREAD || c == IR_SET_PROTO || c == IR_OBJ_REST || c == IR_NEW_SPREAD || c == IR_CLASS_INIT { return -1; }

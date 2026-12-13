@@ -656,7 +656,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_i64_const(b, JS_UNDEF);
             w_i64_eq(b);
         } else if c == IR_TO_STR {
-            w_call(b, rt.fn_to_str);
+            rx_string(b, wm, rt, m, T0); w_local_get(b, T0);
         } else if c == IR_INC_VAL || c == IR_DEC_VAL {
             let delta: i64 = if c == IR_INC_VAL { 1 } else { -1 };
             let fdelta: f64 = if c == IR_INC_VAL { 1.0 } else { -1.0 };
@@ -682,6 +682,31 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         } else if c == IR_NEW_OBJ {
             w_global_get(b, rt.g_obj_proto);
             w_call(b, rt.fn_new_obj);
+        } else if c == IR_TEMPLATE {
+            // Template identity belongs to a syntactic site, including
+            // when several closures execute code for the same site.
+            let site = wm_add_global_i64(wm, true, 0);
+            w_global_get(b, site); w_i64_eqz(b);
+            w_if(b, WT_VOID);
+                for part in 2 {
+                    w_i32_const(b, op.b); w_call(b, rt.fn_new_arr);
+                    for k in op.b {
+                        let atom = ir.template_atoms[op.a + k * 2 + part];
+                        if atom < 0 { w_i64_const(b, JS_UNDEF); }
+                        else { w_push_static_str_atom(b, wm, rt, m, atom); }
+                        w_call(b, rt.fn_arr_push);
+                    }
+                    w_local_set(b, T0 + part);
+                }
+                w_local_get(b, T0); w_i32_wrap_i64(b); w_push_static_str(b, wm, rt, m, "raw");
+                w_local_get(b, T1); w_i32_const(b, 0); w_call(b, rt.fn_prop_def_raw);
+                for part in 2 {
+                    w_local_get(b, T0 + part); w_i32_wrap_i64(b);
+                    w_i32_const(b, OF_FROZEN | OF_SEALED | OF_NO_EXT | OF_LENGTH_LOCKED); w_i32_store(b, 20);
+                }
+                w_local_get(b, T0); w_global_set(b, site);
+            w_end(b);
+            w_global_get(b, site);
         } else if c == IR_NEW_ARR {
             w_i32_const(b, op.a);
             w_call(b, rt.fn_new_arr);

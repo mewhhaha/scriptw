@@ -110,3 +110,27 @@ fn string_html(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 18); w_call(b, rt.fn_str_concat); w_return(b);
     w_end(b);
 }
+
+// Do not gather substitutions eagerly. Element access and conversion
+// alternate, including when raw is an arbitrary array-like object.
+fn string_raw(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_bi_case(b, BI_STR_RAW);
+        w_bi_arg(b, 0); w_push_static_str(b, wm, rt, m, "raw"); w_call(b, rt.fn_prop_get); w_local_set(b, 16);
+        w_arraylike_length(b, wm, rt, m, 16); w_local_set(b, 8);
+        w_push_static_str(b, wm, rt, m, ""); w_local_set(b, 18);
+        w_i32_const(b, 0); w_local_set(b, 5);
+        big_loop(b, 5, 8);
+            w_local_get(b, 5); w_i32_const(b, 0); w_i32_gt_u(b);
+            w_local_get(b, 5); w_local_get(b, 3); w_i32_lt_u(b); w_i32_and(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 2); w_local_get(b, 5); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_i64_load(b, 0);
+                rx_string(b, wm, rt, m, 17);
+                w_local_get(b, 18); w_local_get(b, 17); w_call(b, rt.fn_str_concat); w_local_set(b, 18);
+            w_end(b);
+            w_local_get(b, 16); w_local_get(b, 5); w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64);
+            w_call(b, rt.fn_prop_get); rx_string(b, wm, rt, m, 17);
+            w_local_get(b, 18); w_local_get(b, 17); w_call(b, rt.fn_str_concat); w_local_set(b, 18);
+        big_next(b, 5);
+        w_local_get(b, 18); w_return(b);
+    w_end(b);
+}
