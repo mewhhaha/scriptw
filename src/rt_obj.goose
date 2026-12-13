@@ -226,6 +226,15 @@ fn emit_rt_str_concat(wm: WasmModule&, rt: const RtPlan&) {
     w_local_get(b, 6); w_i32_const(b, 8); w_i32_add(b);
     w_local_get(b, 2); w_i32_const(b, 8); w_i32_add(b);
     w_local_get(b, 4); w_memory_copy(b);
+    w_concat_tail(b, rt);
+    w_local_get(b, 6); w_i64_extend_i32_u(b); w_i64_const(b, TAG_STR); w_i64_or(b);
+    wm_set_func_body(wm, rt.fn_str_concat, 7, 0, 0, b[..]);
+}
+
+// Copy the second string (3, length 5) after the first (2, length 4)
+// into result 6. The first string may be the output buffer itself.
+// Locals 7 and 8 are scratch. The final length is 4 + 5.
+fn w_concat_tail(b: u8[>..]&, rt: const RtPlan&) {
     // Strings are canonical WTF-8. At a concatenation boundary two
     // previously lone surrogates can form one four-byte scalar.
     w_local_get(b, 4); w_i32_const(b, 3); w_i32_ge_u(b);
@@ -256,8 +265,6 @@ fn emit_rt_str_concat(wm: WasmModule&, rt: const RtPlan&) {
     w_local_get(b, 6); w_i32_const(b, 8); w_i32_add(b); w_local_get(b, 4); w_i32_add(b);
     w_local_get(b, 3); w_i32_const(b, 8); w_i32_add(b);
     w_local_get(b, 5); w_memory_copy(b);
-    w_local_get(b, 6); w_i64_extend_i32_u(b); w_i64_const(b, TAG_STR); w_i64_or(b);
-    wm_set_func_body(wm, rt.fn_str_concat, 7, 0, 0, b[..]);
 }
 
 // rt_str_eq(pa: i32, pb: i32) -> i32 (0/1)

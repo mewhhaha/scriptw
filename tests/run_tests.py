@@ -1352,6 +1352,8 @@ print("x😃a1b22".replace(/(?<key>[a-z])(\d+)/g,"[$<key>:$02:$10:$&:$$]"));
 print("x😃a1b22".replace(/(?<key>[a-z])(\d+)/g, (m,k,v,i,s,g) => g.key + (i + Number(v))));
 print("ab".replaceAll("", "x"), "ab".replaceAll("a", "$0,$1,$&,$`,$'"));
 print("a😃b".replace(/(?:)/gu, "|"), "a😃b".replaceAll("", ""));
+const joined = "\ud83d-x-\ude03".replace(/[-x]/g, "");
+print(joined, joined.length, joined.codePointAt(0), joined === "😃");
 const pattern = /a/g;
 print("aba".replace(pattern, function(m,i) { pattern.exec = () => null; return i; }));
 print("x".replace({ [Symbol.replace](s,t) { return s + t; } }, "z"));

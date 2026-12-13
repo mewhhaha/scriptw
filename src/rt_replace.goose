@@ -19,27 +19,40 @@ fn repl_slot(b: u8[>..]&, list: i64, index: i64) {
     w_local_get(b, index); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b);
 }
 
-// Reduce private dense pieces in pairs. This avoids quadratic copying
-// while preserving the surrogate-pair normalization in StringConcat.
-fn emit_repl_join(wm: WasmModule&, rt: const RtPlan&) {
+// Compute the upper bound in 64 bits before allocating. A short
+// replacement template can repeat a long capture billions of bytes.
+fn emit_repl_join(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
     w_local_get(b, 0); w_i32_wrap_i64(b); w_i32_load(b, 24); w_local_set(b, 1);
-    w_loop(b, WT_VOID);
-        rx_const(b, 2, 0); rx_const(b, 3, 0);
-        w_loop(b, WT_VOID);
-            repl_slot(b, 0, 3); repl_slot(b, 0, 2); w_i64_load(b, 0); w_local_set(b, 4);
-            rx_step(b, 2, 1); w_local_get(b, 2); w_local_get(b, 1); w_i32_lt_u(b);
-            w_if(b, WT_VOID);
-                w_local_get(b, 4); repl_slot(b, 0, 2); w_i64_load(b, 0); w_call(b, rt.fn_str_concat); w_local_set(b, 4);
-                rx_step(b, 2, 1);
-            w_end(b);
-            w_local_get(b, 4); w_i64_store(b, 0); rx_step(b, 3, 1);
-            w_local_get(b, 2); w_local_get(b, 1); w_i32_lt_u(b); w_br_if(b, 0);
-        w_end(b);
-        w_local_get(b, 3); w_local_tee(b, 1); w_i32_const(b, 1); w_i32_gt_u(b); w_br_if(b, 0);
+    w_local_get(b, 1); w_i32_const(b, 1); w_i32_eq(b);
+    w_if(b, WT_VOID); repl_slot(b, 0, 9); w_i64_load(b, 0); w_return(b); w_end(b);
+    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+        w_local_get(b, 9); w_local_get(b, 1); w_i32_ge_u(b); w_br_if(b, 1);
+        w_local_get(b, 10); repl_slot(b, 0, 9); w_i32_load(b, 0); w_i32_load(b, 0);
+        w_i64_extend_i32_u(b); w_i64_add(b); w_local_set(b, 10);
+        rx_step(b, 9, 1); w_br(b, 0);
+    w_end(b); w_end(b);
+    // String indexing uses signed 32-bit lengths. Reserve room for
+    // alignment, allocator metadata and the RangeError itself.
+    w_local_get(b, 10); w_i64_const(b, 2147483647); w_i64_gt_u(b);
+    w_local_get(b, 10); w_global_get(b, rt.g_heap_ptr); w_i64_extend_i32_u(b); w_i64_add(b);
+    w_i64_const(b, 4294901760); w_i64_gt_u(b); w_i32_or(b);
+    w_if(b, WT_VOID);
+        w_i32_const(b, 3); w_push_static_str(b, wm, rt, m, "Invalid replacement string length"); w_call(b, rt.fn_throw_err);
     w_end(b);
-    w_local_get(b, 4);
-    wm_set_func_body(wm, rt.fn_repl_join, 3, 1, 0, b[..]);
+    w_local_get(b, 10); w_i32_wrap_i64(b); w_i32_const(b, 8); w_i32_add(b); w_call(b, rt.fn_alloc);
+    w_local_tee(b, 6); w_local_set(b, 2);
+    rx_const(b, 9, 0);
+    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+        w_local_get(b, 9); w_local_get(b, 1); w_i32_ge_u(b); w_br_if(b, 1);
+        repl_slot(b, 0, 9); w_i32_load(b, 0); w_local_tee(b, 3); w_i32_load(b, 0); w_local_set(b, 5);
+        w_concat_tail(b, rt);
+        w_local_get(b, 4); w_local_get(b, 5); w_i32_add(b); w_local_set(b, 4);
+        rx_step(b, 9, 1); w_br(b, 0);
+    w_end(b); w_end(b);
+    w_local_get(b, 6); w_local_get(b, 4); w_i32_store(b, 0);
+    w_local_get(b, 6); w_i64_extend_i32_u(b); w_i64_const(b, TAG_STR); w_i64_or(b);
+    wm_set_func_body(wm, rt.fn_repl_join, 9, 1, 0, b[..]);
 }
 
 fn repl_byte(b: u8[>..]&, idx: i64, offset: i64) {
@@ -192,7 +205,7 @@ fn repl_gap(b: u8[>..]&, rt: const RtPlan&, end: i64) {
 }
 
 fn emit_rt_replace(wm: WasmModule&, rt: RtPlan&, m: Model&) {
-    emit_repl_join(wm, rt); emit_repl_template(wm, rt, m);
+    emit_repl_join(wm, rt, m); emit_repl_template(wm, rt, m);
     var b: u8[>..] = [];
     // 5 length, 6 position, 7 match length, 8 source cursor, 9 result index,
     // 10 UTF-16 input, 11 sp, 12..14 scratch, 15 input, 16 search,
