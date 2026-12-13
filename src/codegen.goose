@@ -30,6 +30,7 @@ import rt_locale;
 import rt_collator;
 import rt_numberformat;
 import rt_listformat;
+import rt_plural;
 import rt_datetimeformat;
 import rt_duration;
 import rt_promise;
@@ -1573,6 +1574,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.g_promise_proto = wm_add_global_i32(wm, true, 0);
     rt.g_promise_ctor = wm_add_global_i32(wm, true, 0);
     rt.g_lf_proto = wm_add_global_i32(wm, true, 0);
+    rt.g_pr_proto = wm_add_global_i32(wm, true, 0);
     rt.g_dtf_proto = wm_add_global_i32(wm, true, 0);
     rt.g_nf_proto = wm_add_global_i32(wm, true, 0);
     rt.g_collator_proto = wm_add_global_i32(wm, true, 0);
@@ -1796,6 +1798,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_loc_option = wm_reserve_func(wm, ty_i64_i32_i64);
     rt.fn_locale = wm_reserve_func(wm, rt.ty_builtin);
     rt.fn_lf = wm_reserve_func(wm, rt.ty_builtin);
+    rt.fn_pr = wm_reserve_func(wm, rt.ty_builtin);
     rt.fn_dtf = wm_reserve_func(wm, rt.ty_builtin);
     rt.fn_dtf_zone = wm_reserve_func(wm, ty_i32_i64);
     rt.fn_dtf_value = wm_reserve_func(wm, rt.ty_builtin);
@@ -1803,6 +1806,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_dtf_emit = wm_reserve_func(wm, rt.ty_builtin);
     rt.fn_nf = wm_reserve_func(wm, rt.ty_builtin);
     rt.fn_nf_decimal = wm_reserve_func(wm, rt.ty_i64_i32);
+    rt.fn_plural_category = wm_reserve_func(wm, rt.ty_i32_i32_i32);
     rt.fn_nf_round = wm_reserve_func(wm, rt.ty_i32_i32_i32);
     rt.fn_nf_emit = wm_reserve_func(wm, rt.ty_builtin);
     rt.fn_nf_render = wm_reserve_func(wm, rt.ty_builtin);
@@ -2005,6 +2009,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_instant_parse(wm, rt, false);
     emit_instant_parse(wm, rt, true);
     emit_timezone(wm, rt); emit_locales(wm, rt, m); emit_collator(wm, rt, m); emit_number_format(wm, rt, m); emit_date_format(wm, rt, m);
+    emit_plural(wm, rt, m);
     emit_listformat(wm, rt, m);
     emit_zoned(wm, rt, m);
     emit_duration(wm, rt, m);

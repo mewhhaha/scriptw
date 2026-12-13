@@ -8,7 +8,7 @@ from collections import Counter, defaultdict
 import xml.etree.ElementTree as ET
 
 
-def metadata():
+def resource(name):
     lib = c.CDLL("libicuuc.so.78")
     p, integer = c.c_void_p, c.c_int32
 
@@ -35,6 +35,8 @@ def metadata():
                 n = integer()
                 s = string(r, c.byref(n), status)
                 return c.string_at(s, n.value * 2).decode("utf-16-le")
+            if kind(r) == 8:
+                return [visit(child(r, i, None, status)) for i in range(size(r))]
             if kind(r) == 2:
                 entries = {}
                 for index in range(size(r)):
@@ -44,7 +46,7 @@ def metadata():
                 return entries
         finally:
             close(r)
-    return visit(direct(None, b"metadata", status))["alias"]
+    return visit(direct(None, name, status))
 
 
 def extensions():
@@ -109,7 +111,7 @@ def compress(data):
 
 
 def main():
-    data = metadata()
+    data = resource(b"metadata")["alias"]
     base, region, attrs = {}, {}, dict(extensions())
     for name, info in data["language"].items():
         if all(len(x) > 1 for x in name.split("_")):
@@ -218,6 +220,54 @@ def information():
     yield from number_patterns(profiles)
     yield from date_patterns(languages)
     yield from list_patterns(languages)
+    yield from plural_patterns(languages)
+
+
+def plural_patterns(languages):
+    import re
+    names = ["zero","one","two","few","many","other"]
+    data, ranges = resource(b"plurals"), resource(b"pluralRanges")
+    rules = {}
+    masks = {}
+    for key, group in data["rules"].items():
+        masks[key] = sum(1 << names.index(k) for k in group)
+        # Disjunctive normal form. Each alternative has a category and
+        # a list of required relations between operands and integer ranges.
+        blob = bytearray()
+        for cat in names[:-1]:
+            if cat not in group:
+                continue
+            for choice in group[cat].split("@")[0].strip().split(" or "):
+                terms = choice.split(" and ")
+                blob.extend([names.index(cat),len(terms)])
+                for term in terms:
+                    operand, modulus, op, rhs = re.fullmatch(
+                        r"([nivfte])(?: % ([0-9]+))? (!?=) ([0-9.,]+)",term).groups()
+                    parts = rhs.split(",")
+                    blob.extend(struct.pack("<BBBI","nivfte".index(operand)*4,op=="!=",len(parts),int(modulus or 0)))
+                    for part in parts:
+                        values = list(map(int,part.split("..")))
+                        blob.extend(struct.pack("<II",values[0],values[-1]))
+        blob.append(5)
+        rules[key] = bytes(blob)
+    locales = json.loads(subprocess.check_output(["node","-p",
+        """JSON.stringify(Intl.PluralRules.supportedLocalesOf(
+            JSON.parse(require("fs").readFileSync(0,"utf8")),{localeMatcher:"lookup"}))"""],
+        input=json.dumps(languages),text=True))
+    profiles = {}
+    for loc in locales:
+        lang = loc.split("-")[0]
+        def find(table, default):
+            return table.get(loc.replace("-","_"),table.get(lang,default))
+        cardinal = find(data["locales"],"set0")
+        ordinal = find(data["locales_ordinals"],"set0")
+        matrix = bytearray([5]*36)
+        for a,b,c in ranges["rules"].get(find(ranges["locales"],None),[]):
+            matrix[names.index(a)*6+names.index(b)] = names.index(c)
+        profiles[loc] = bytes([masks[cardinal],masks[ordinal]]) + matrix + b"".join(
+            bytes([len(k)]) + k.encode() for k in (cardinal,ordinal))
+    yield profiles
+    yield rules
 
 
 def list_patterns(languages):
