@@ -398,6 +398,7 @@ const BI_ATOMIC_PAUSE: i64 = 920;
 const BI_ATOMIC_NOTIFY: i64 = 921;
 const BI_ATOMIC_WAIT: i64 = 922;
 const BI_ATOMIC_WAIT_ASYNC: i64 = 923;
+const BI_ATOMIC_TICK: i64 = 924; // Internal delivery of expired waiters after Promise jobs
 
 const BI_REGEX_REPLACE: i64 = 907;
 const OK_REGEX_ITER: i64 = 37;
@@ -832,6 +833,9 @@ root struct RtPlan {
     g_sym_desc: i64 = -1,
     g_next_sym_id: i64 = -1,
     g_rng_state: i64 = -1,
+    can_block: bool = true,
+    g_wait_head: i64 = -1,
+    g_wait_tail: i64 = -1,
     g_microtasks: i64 = -1,   // pointer to Array of pending promise microtask closures
 
     // Core runtime function indices.

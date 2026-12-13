@@ -1191,7 +1191,17 @@ fn cg_emit_start(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&) {
         w_i64_const(b, JS_UNDEF);     // new_target
         w_call(b, rt.js_wasm_funcs[0]);
         w_drop(b);
-        w_call(b, rt.fn_promise_drain);
+        // Timer delivery belongs to the host checkpoint, never a nested
+        // await. An indefinite async wait alone does not keep a command alive.
+        w_loop(b, WT_VOID);
+            w_call(b, rt.fn_promise_drain);
+            w_global_get(b, rt.g_wait_head);
+            w_if(b, WT_VOID);
+                w_i32_const(b, BI_ATOMIC_TICK); w_i64_const(b, JS_UNDEF);
+                w_global_get(b, rt.g_arg_sp); w_i32_const(b, 0); w_i64_const(b, JS_UNDEF);
+                w_call(b, rt.fn_call_builtin); w_i64_const(b, JS_TRUE); w_i64_eq(b); w_br_if(b, 1);
+            w_end(b);
+        w_end(b);
     w_end(b);
     w_br(b, 1); // normal completion -> exit cleanly
     w_end(b);   // caught uncaught JS exception on stack!
@@ -1224,7 +1234,7 @@ fn cg_emit_start(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&) {
 }
 
 // Main WebAssembly module codegen entrypoint.
-fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool) {
+fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool, can_block: bool) {
     if cg_is_minimal_wasi(ir) {
         cg_emit_minimal_wasi(m, ir, out);
         return;
@@ -1372,6 +1382,9 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.g_sym_desc = wm_add_global_i32(wm, true, 0);
     rt.g_next_sym_id = wm_add_global_i32(wm, true, 16);
     rt.g_rng_state = wm_add_global_i64(wm, true, 88172645463325252);
+    rt.can_block = can_block;
+    rt.g_wait_head = wm_add_global_i32(wm, true, 0);
+    rt.g_wait_tail = wm_add_global_i32(wm, true, 0);
     rt.g_microtasks = wm_add_global_i32(wm, true, 0);
 
     // 5. Reserve all runtime & compiled JS functions.

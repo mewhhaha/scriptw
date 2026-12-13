@@ -161,6 +161,8 @@ def run_one_case(
     except OSError as exc:
         return ("fail", "harness_error", str(exc))
     c_args = [str(COMPILER_BIN), "build", "wasi", "--test262-host"]
+    if "CanBlockIsFalse" in flags:
+        c_args.append("--no-block")
     if is_module:
         c_args.append("--module")
     c_args.append("-")

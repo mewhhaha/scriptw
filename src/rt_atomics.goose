@@ -102,7 +102,19 @@ fn emit_atomic_access(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         }
         w_select(b); w_return(b);
     w_end(b);
+    w_bi_case(b, BI_ATOMIC_TICK); atomic_deliver(b, wm, rt, m, true); w_end(b);
     atomic_validate(b, wm, rt, m);
+    w_bi_case(b, BI_ATOMIC_NOTIFY);
+        w_bi_arg(b, 2); w_local_tee(b, 16); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
+        w_if(b, WT_I32); w_i32_const(b, -1);
+        w_else(b); w_local_get(b, 16); w_call(b, rt.fn_to_num); w_i32_trunc_sat_f64_u(b); w_end(b); w_local_set(b, 14);
+        w_local_get(b, 11); w_i32_const(b, OF_SHARED); w_i32_and(b); w_i32_eqz(b);
+        w_if(b, WT_VOID); w_i64_const(b, 0); w_return(b); w_end(b);
+        atomic_address(b, wm, rt, m);
+        atomic_deliver(b, wm, rt, m, false);
+    w_end(b);
+    w_is_op(b, BI_ATOMIC_WAIT); w_is_op(b, BI_ATOMIC_WAIT_ASYNC); w_i32_or(b);
+    w_if(b, WT_VOID); atomic_wait(b, wm, rt, m); w_end(b);
     w_is_op(b, BI_ATOMIC_LOAD); w_i32_eqz(b);
     w_if(b, WT_VOID);
         atomic_value(b, rt, 2, 17);
@@ -141,4 +153,104 @@ fn emit_atomic_access(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_end(b);
     }
     w_local_get(b, 16); w_local_get(b, 19); w_is_op(b, BI_ATOMIC_STORE); w_select(b); w_return(b);
+}
+
+// Wait records form a FIFO shared by views of the same memory. A record
+// contains next, absolute byte address, promise and monotonic deadline.
+// The raw address is stable because buffers reserve their maximum capacity.
+fn atomic_clock(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_i32_const(b, 1); w_i64_const(b, 1); w_i32_const(b, MEM_CLOCK_OUT); w_call(b, rt.imp_clock_time_get);
+    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Monotonic clock unavailable"); w_end(b);
+    w_i32_const(b, MEM_CLOCK_OUT); w_i64_load(b, 0); w_f64_convert_i64_u(b);
+}
+
+fn atomic_wait_result(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, pending: bool) {
+    w_local_set(b, 19);
+    w_bi_case(b, BI_ATOMIC_WAIT); w_local_get(b, 19); w_return(b); w_end(b);
+    w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_local_tee(b, 18); w_i32_wrap_i64(b); w_local_set(b, 13);
+    w_local_get(b, 13); w_push_static_str(b, wm, rt, m, "async");
+    w_i64_const(b, if pending { JS_TRUE } else { JS_FALSE }); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
+    w_local_get(b, 13); w_push_static_str(b, wm, rt, m, "value");
+    w_local_get(b, 19); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
+    w_local_get(b, 18); w_return(b);
+}
+
+fn atomic_wait(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    atomic_value(b, rt, 2, 17);
+    w_bi_arg(b, 3); w_call(b, rt.fn_to_num); w_local_set(b, 22);
+    if !rt.can_block {
+        w_bi_case(b, BI_ATOMIC_WAIT); w_type_error(b, wm, rt, m, "Agent cannot suspend"); w_end(b);
+    }
+    atomic_address(b, wm, rt, m); atomic_load_bits(b);
+    atomic_matches(b); w_i32_eqz(b);
+    w_if(b, WT_VOID);
+        w_push_static_str(b, wm, rt, m, "not-equal"); atomic_wait_result(b, wm, rt, m, false);
+    w_end(b);
+    w_local_get(b, 22); w_f64_const(b, 0.0); w_f64_le(b);
+    w_if(b, WT_VOID);
+        w_push_static_str(b, wm, rt, m, "timed-out"); atomic_wait_result(b, wm, rt, m, false);
+    w_end(b);
+    // Undefined and NaN mean infinity. Use NaN for an indefinite deadline.
+    w_local_get(b, 22); w_f64_const(b, 1000000.0); w_f64_mul(b);
+    atomic_clock(b, wm, rt, m); w_f64_add(b); w_local_tee(b, 22);
+    w_f64_const(b, 1.7976931348623157e308); w_f64_gt(b);
+    w_if(b, WT_VOID); w_f64_const(b, 0.0); w_f64_const(b, 0.0); w_f64_div(b); w_local_set(b, 22); w_end(b);
+    w_bi_case(b, BI_ATOMIC_WAIT);
+        // No other agent can notify a synchronous waiter in this host.
+        w_local_get(b, 22); w_local_get(b, 22); w_f64_ne(b);
+        w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Indefinite blocking requires a second agent"); w_end(b);
+        w_loop(b, WT_VOID);
+            atomic_clock(b, wm, rt, m); w_local_get(b, 22); w_f64_lt(b); w_br_if(b, 0);
+        w_end(b);
+        w_push_static_str(b, wm, rt, m, "timed-out"); w_return(b);
+    w_end(b);
+    w_i32_const(b, 24); w_call(b, rt.fn_alloc); w_local_tee(b, 13); w_i32_const(b, 0); w_i32_store(b, 0);
+    w_local_get(b, 13); w_local_get(b, 10); w_i32_store(b, 4);
+    w_local_get(b, 13); w_call(b, rt.fn_promise_new); w_local_tee(b, 19); w_i64_store(b, 8);
+    w_local_get(b, 13); w_local_get(b, 22); w_f64_store(b, 16);
+    w_global_get(b, rt.g_wait_tail); w_if(b, WT_VOID);
+        w_global_get(b, rt.g_wait_tail); w_local_get(b, 13); w_i32_store(b, 0);
+    w_else(b); w_local_get(b, 13); w_global_set(b, rt.g_wait_head); w_end(b);
+    w_local_get(b, 13); w_global_set(b, rt.g_wait_tail);
+    w_local_get(b, 19); atomic_wait_result(b, wm, rt, m, true);
+}
+
+fn atomic_deliver(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, tick: bool) {
+    w_global_get(b, rt.g_wait_head); w_local_set(b, 5);
+    w_i32_const(b, 0); w_local_set(b, 6); // previous
+    w_i32_const(b, 0); w_local_set(b, 7); // notified
+    w_i32_const(b, 0); w_local_set(b, 8); // pending timers or new jobs
+    atomic_clock(b, wm, rt, m); w_local_set(b, 21);
+    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+        w_local_get(b, 5); w_i32_eqz(b); w_br_if(b, 1);
+        w_local_get(b, 5); w_i32_load(b, 0); w_local_set(b, 9);
+        w_local_get(b, 5); w_f64_load(b, 16); w_local_tee(b, 22);
+        w_local_get(b, 21); w_f64_le(b); w_local_tee(b, 13);
+        if !tick {
+            w_local_get(b, 7); w_local_get(b, 14); w_i32_lt_u(b);
+            w_local_get(b, 5); w_i32_load(b, 4); w_local_get(b, 10); w_i32_eq(b); w_i32_and(b); w_i32_or(b);
+        }
+        w_if(b, WT_VOID);
+            w_local_get(b, 6); w_if(b, WT_VOID);
+                w_local_get(b, 6); w_local_get(b, 9); w_i32_store(b, 0);
+            w_else(b); w_local_get(b, 9); w_global_set(b, rt.g_wait_head); w_end(b);
+            w_local_get(b, 9); w_i32_eqz(b);
+            w_if(b, WT_VOID); w_local_get(b, 6); w_global_set(b, rt.g_wait_tail); w_end(b);
+            w_local_get(b, 5); w_i64_load(b, 8);
+            w_local_get(b, 13); w_if(b, WT_I64); w_push_static_str(b, wm, rt, m, "timed-out");
+            w_else(b); big_step(b, 7, 1); w_push_static_str(b, wm, rt, m, "ok"); w_end(b);
+            w_call(b, rt.fn_promise_fulfill); w_drop(b);
+            w_i32_const(b, 1); w_local_set(b, 8);
+        w_else(b);
+            w_local_get(b, 5); w_local_set(b, 6);
+            w_local_get(b, 22); w_local_get(b, 22); w_f64_eq(b);
+            w_if(b, WT_VOID); w_i32_const(b, 1); w_local_set(b, 8); w_end(b);
+        w_end(b);
+        w_local_get(b, 9); w_local_set(b, 5); w_br(b, 0);
+    w_end(b); w_end(b);
+    if tick {
+        w_i64_const(b, JS_TRUE); w_i64_const(b, JS_FALSE); w_local_get(b, 8); w_select(b); w_return(b);
+    } else {
+        w_local_get(b, 7); buffer_result(b, rt);
+    }
 }

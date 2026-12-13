@@ -19,7 +19,7 @@ fn print_usage() {
     write_stdout("scriptw-compiler 0.2.0-goose (Goose / goosew + wtime-aot)\nUsage:\n  scriptw-compiler build wasi|wasm [--module] [-o PATH] <file.js|->\n  scriptw-compiler check [--module] <file.js|->\n  scriptw-compiler dump-ir [--module] <file.js|->\n  scriptw-compiler version\n");
 }
 
-fn compile_driver(mode: i64, is_module: bool, test_host: bool, input_path: const u8[:], output_path: const u8[:]) -> i32 {
+fn compile_driver(mode: i64, is_module: bool, test_host: bool, can_block: bool, input_path: const u8[:], output_path: const u8[:]) -> i32 {
     var m = Model {};
     model_init(m);
 
@@ -73,7 +73,7 @@ fn compile_driver(mode: i64, is_module: bool, test_host: bool, input_path: const
     }
 
     var wasm: u8[>..] = [];
-    codegen_module(m, ir_mod, wasm, test_host);
+    codegen_module(m, ir_mod, wasm, test_host, can_block);
     if m.has_error {
         var diag_out: u8[>..] = [];
         model_format_diags(m, diag_out);
@@ -100,7 +100,7 @@ fn cli_main() -> i32 {
     let argv = args();
     if argv.len <= 1 {
         // Default: compile JS from stdin to Wasm on stdout.
-        return compile_driver(MODE_BUILD, false, false, "-", "-");
+        return compile_driver(MODE_BUILD, false, false, true, "-", "-");
     }
 
     let cmd = argv[1];
@@ -125,7 +125,7 @@ fn cli_main() -> i32 {
             i += 1;
         }
     } else if cmd == "-" {
-        return compile_driver(MODE_BUILD, false, false, "-", "-");
+        return compile_driver(MODE_BUILD, false, false, true, "-", "-");
     } else {
         var err: u8[>..] = [];
         err.append("scriptw-compiler: unknown command '");
@@ -137,6 +137,7 @@ fn cli_main() -> i32 {
 
     var is_module = false;
     var test_host = false;
+    var can_block = true;
     var in_idx: i64 = -1;
     var out_idx: i64 = -1;
 
@@ -144,6 +145,9 @@ fn cli_main() -> i32 {
         let a = argv[i];
         if a == "--test262-host" {
             test_host = true;
+            i += 1;
+        } else if a == "--no-block" {
+            can_block = false;
             i += 1;
         } else if a == "--module" {
             is_module = true;
@@ -172,7 +176,7 @@ fn cli_main() -> i32 {
 
     let input_path = if in_idx >= 0 { argv[in_idx] } else { "-" };
     let output_path = if out_idx >= 0 { argv[out_idx] } else { "" };
-    return compile_driver(mode, is_module, test_host, input_path, output_path);
+    return compile_driver(mode, is_module, test_host, can_block, input_path, output_path);
 }
 
 fn main() {

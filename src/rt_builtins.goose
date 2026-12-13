@@ -965,6 +965,9 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_builtin(b, wm, rt, m, 2, "store", BI_ATOMIC_STORE, 3);
     w_def_builtin(b, wm, rt, m, 2, "isLockFree", BI_ATOMIC_LOCK_FREE, 1);
     w_def_builtin(b, wm, rt, m, 2, "pause", BI_ATOMIC_PAUSE, 0);
+    w_def_builtin(b, wm, rt, m, 2, "notify", BI_ATOMIC_NOTIFY, 3);
+    w_def_builtin(b, wm, rt, m, 2, "wait", BI_ATOMIC_WAIT, 4);
+    w_def_builtin(b, wm, rt, m, 2, "waitAsync", BI_ATOMIC_WAIT_ASYNC, 4);
     w_local_get(b, 2); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG); w_push_static_str(b, wm, rt, m, "Atomics"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
     w_local_get(b, 0); w_push_static_str(b, wm, rt, m, "Atomics"); w_local_get(b, 2); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b); w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
 
@@ -1746,7 +1749,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     // locals i64: 15=v0, 16=v1, 17=v2, 18=acc, 19=out, 20=item
     // locals f64: 21=x, 22=y, 23=z
 
-    w_local_get(b, 0); w_i32_const(b, BI_ATOMIC_ADD); w_i32_sub(b); w_i32_const(b, BI_ATOMIC_PAUSE - BI_ATOMIC_ADD); w_i32_le_u(b);
+    w_local_get(b, 0); w_i32_const(b, BI_ATOMIC_ADD); w_i32_sub(b); w_i32_const(b, BI_ATOMIC_TICK - BI_ATOMIC_ADD); w_i32_le_u(b);
     w_if(b, WT_VOID); emit_atomic_access(b, wm, rt, m); w_end(b);
 
     // ---- BI_PRINT ----
