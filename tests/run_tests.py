@@ -1204,6 +1204,21 @@ try { new WeakRef(Symbol.for("x")); } catch (e) { print(e.name); }
         False,
     ),
     (
+        "typed_array_fill_and_overlap",
+        """
+const a = new Uint16Array([1, 2, 3, 4]);
+let calls = 0;
+a.fill({valueOf() { calls++; return 6; }}, -3, -1);
+print(a.join(":"), calls, a.toString === Array.prototype.toString);
+a.set(a.subarray(0, 3), 1);
+print(String(a));
+a.set({length: 2, 0: 8, 1: 9, [Symbol.iterator]() { throw 7; }});
+print(a.join("|"));
+try { a.set([1], -1); } catch (e) { print(e.name); }
+""",
+        False,
+    ),
+    (
         "typed_array_iteration_and_search",
         """
 const a = new Int16Array([1, 2, 3, 4]);
