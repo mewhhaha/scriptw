@@ -1002,33 +1002,33 @@ fn low_call_hint(lc: const Lowerer&, a: const Ast&, r: const Res&, callee: i64) 
 
 // A nullish optional step exits this chain only. Parentheses delimit
 // the short circuit but preserve a final member reference for a call.
-fn low_chain_guard(ir: IrModule&, ctx: LowerCtx&, out: i64, depth: i64) {
+fn low_chain_guard(ir: IrModule&, ctx: LowerCtx&, out: i64, depth: i64, deleting: bool) {
     let value = low_alloc_temp(ctx);
     ir_emit(ir, IR_LOCAL_TEE, value, 0, 0);
     ir_emit(ir, IR_IS_NULLISH, 0, 0, 0);
     ir_emit(ir, IR_IF, 0, 0, 0);
-    ir_emit(ir, IR_UNDEF, 0, 0, 0);
+    ir_emit(ir, if deleting { IR_BOOL } else { IR_UNDEF }, 1, 0, 0);
     ir_emit(ir, IR_LOCAL_SET, out, 0, 0);
     ir_emit(ir, IR_BR, ctx.ctrl_depth + 1 - depth, 0, 0);
     ir_emit(ir, IR_END, 0, 0, 0);
     ir_emit(ir, IR_LOCAL_GET, value, 0, 0);
 }
 
-recursive fn low_chain(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, eid: i64, receiver: i64) {
+recursive fn low_chain(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, eid: i64, receiver: i64, deleting: bool) {
     let out = low_alloc_temp(ctx);
     ir_emit(ir, IR_BLOCK, 0, 0, 0);
     ctx.ctrl_depth += 1;
-    low_chain_expr(lc, m, a, r, ir, ctx, eid, out, ctx.ctrl_depth, receiver);
+    low_chain_expr(lc, m, a, r, ir, ctx, eid, out, ctx.ctrl_depth, receiver, if deleting { eid } else { -1 });
     ir_emit(ir, IR_LOCAL_SET, out, 0, 0);
     ir_emit(ir, IR_END, 0, 0, 0);
     ctx.ctrl_depth -= 1;
     ir_emit(ir, IR_LOCAL_GET, out, 0, 0);
 }
 
-recursive fn low_chain_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, eid: i64, out: i64, depth: i64, receiver: i64) {
+recursive fn low_chain_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, eid: i64, out: i64, depth: i64, receiver: i64, delete_id: i64) {
     let e = a.exprs[eid];
     if e.kind == EXPR_CHAIN {
-        low_chain(lc, m, a, r, ir, ctx, e.a, receiver);
+        low_chain(lc, m, a, r, ir, ctx, e.a, receiver, false);
         return;
     }
     if e.kind == EXPR_MEMBER {
@@ -1040,15 +1040,15 @@ recursive fn low_chain_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
             }
             return;
         }
-        low_chain_expr(lc, m, a, r, ir, ctx, e.a, out, depth, -1);
-        if (e.flags & EF_OPTIONAL) != 0 { low_chain_guard(ir, ctx, out, depth); }
+        low_chain_expr(lc, m, a, r, ir, ctx, e.a, out, depth, -1, delete_id);
+        if (e.flags & EF_OPTIONAL) != 0 { low_chain_guard(ir, ctx, out, depth, delete_id >= 0); }
         if receiver >= 0 { ir_emit(ir, IR_LOCAL_TEE, receiver, 0, 0); }
         if (e.flags & EF_COMPUTED) != 0 {
             low_expr(lc, m, a, r, ir, ctx, e.b);
-            ir_emit(ir, IR_ELEM_GET, 0, 0, 0);
+            ir_emit(ir, if eid == delete_id { IR_ELEM_DEL } else { IR_ELEM_GET }, 0, 0, 0);
         } else {
             let prop = if (e.flags & EF_PRIVATE) != 0 { low_private_ref(r, eid) } else { e.b };
-            ir_emit(ir, IR_PROP_GET, prop, 0, 0);
+            ir_emit(ir, if eid == delete_id { IR_PROP_DEL } else { IR_PROP_GET }, prop, 0, 0);
         }
         return;
     }
@@ -1069,9 +1069,9 @@ recursive fn low_chain_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
             ir_emit(ir, IR_LOCAL_GET, env, 0, 0);
             ir_emit(ir, IR_LOCAL_SET, base, 0, 0);
         } else {
-            low_chain_expr(lc, m, a, r, ir, ctx, e.a, out, depth, base);
+            low_chain_expr(lc, m, a, r, ir, ctx, e.a, out, depth, base, delete_id);
         }
-        if (e.flags & EF_OPTIONAL) != 0 { low_chain_guard(ir, ctx, out, depth); }
+        if (e.flags & EF_OPTIONAL) != 0 { low_chain_guard(ir, ctx, out, depth, delete_id >= 0); }
         ir_emit(ir, IR_LOCAL_GET, base, 0, 0);
         if low_has_spread_arg(a, e.b, e.c) {
             low_push_args_array(lc, m, a, r, ir, ctx, e.b, e.c);
@@ -1238,7 +1238,7 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
     }
 
     if e.kind == EXPR_CHAIN {
-        low_chain(lc, m, a, r, ir, ctx, e.a, -1);
+        low_chain(lc, m, a, r, ir, ctx, e.a, -1, false);
         return;
     }
 
@@ -1467,7 +1467,7 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
             let receiver = low_alloc_temp(ctx);
             ir_emit(ir, IR_UNDEF, 0, 0, 0);
             ir_emit(ir, IR_LOCAL_SET, receiver, 0, 0);
-            low_chain(lc, m, a, r, ir, ctx, ce.a, receiver);
+            low_chain(lc, m, a, r, ir, ctx, ce.a, receiver, false);
             ir_emit(ir, IR_LOCAL_GET, receiver, 0, 0);
         } else if ce.kind == EXPR_MEMBER {
             let this_tmp = low_alloc_temp(ctx);
@@ -1541,7 +1541,24 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
         }
         if e.op == UOP_DELETE {
             let arg = a.exprs[e.a];
+            if arg.kind == EXPR_CHAIN && a.exprs[arg.a].kind == EXPR_MEMBER {
+                low_chain(lc, m, a, r, ir, ctx, arg.a, -1, true);
+                return;
+            }
             if arg.kind == EXPR_MEMBER {
+                if a.exprs[arg.a].kind == EXPR_SUPER {
+                    // GetThisBinding precedes evaluating the key. Deleting
+                    // a super reference throws before ToPropertyKey.
+                    low_super_receiver(ir, ctx);
+                    ir_emit(ir, IR_POP, 0, 0, 0);
+                    if (arg.flags & EF_COMPUTED) != 0 {
+                        low_expr(lc, m, a, r, ir, ctx, arg.b);
+                        ir_emit(ir, IR_POP, 0, 0, 0);
+                    }
+                    ir_emit(ir, IR_THROW_ERR, model_intern(m, "Cannot delete a super property"), 2, 0);
+                    ir_emit(ir, IR_UNDEF, 0, 0, 0);
+                    return;
+                }
                 low_expr(lc, m, a, r, ir, ctx, arg.a);
                 if (arg.flags & EF_COMPUTED) != 0 {
                     low_expr(lc, m, a, r, ir, ctx, arg.b);

@@ -277,7 +277,35 @@ fn emit_rt_str_cmp(wm: WasmModule&, rt: const RtPlan&) {
         w_local_get(b, 0); w_local_get(b, 5); w_i32_add(b); w_i32_load8_u(b, 8); w_local_set(b, 6);
         w_local_get(b, 1); w_local_get(b, 5); w_i32_add(b); w_i32_load8_u(b, 8); w_local_set(b, 7);
         w_local_get(b, 6); w_local_get(b, 7); w_i32_ne(b);
-        w_if(b, WT_VOID); w_local_get(b, 6); w_local_get(b, 7); w_i32_sub(b); w_return(b); w_end(b);
+        w_if(b, WT_VOID);
+            // Byte order can diverge from UTF-16 at a four-byte scalar
+            // versus a BMP character in or above the surrogate range.
+            // Count the equal prefix once on this rare path and compare
+            // the first mismatching UTF-16 units (including lone halves).
+            w_local_get(b, 6); w_i32_const(b, 237); w_i32_ge_u(b);
+            w_local_get(b, 7); w_i32_const(b, 237); w_i32_ge_u(b); w_i32_and(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 5); w_local_set(b, 4);
+                w_i32_const(b, 0); w_local_set(b, 5);
+                w_i32_const(b, 0); w_local_set(b, 3);
+                w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                    w_local_get(b, 3); w_local_get(b, 4); w_i32_ge_u(b); w_br_if(b, 1);
+                    w_local_get(b, 0); w_local_get(b, 3); w_i32_add(b); w_i32_load8_u(b, 8); w_local_set(b, 6);
+                    w_local_get(b, 5); w_local_get(b, 6); w_i32_const(b, 192); w_i32_and(b); w_i32_const(b, 128); w_i32_ne(b); w_i32_add(b);
+                    w_local_get(b, 6); w_i32_const(b, 240); w_i32_ge_u(b); w_i32_add(b); w_local_set(b, 5);
+                    w_local_get(b, 3); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 3); w_br(b, 0);
+                w_end(b); w_end(b);
+                w_loop(b, WT_VOID);
+                    for i in 2 { w_local_get(b, i); w_local_get(b, 5); w_call(b, rt.fn_utf16_at); w_local_set(b, i+6); }
+                    w_local_get(b, 6); w_local_get(b, 7); w_i32_sub(b); w_local_tee(b, 4);
+                    w_if(b, WT_VOID); w_local_get(b, 4); w_return(b); w_end(b);
+                    w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5);
+                    w_local_get(b, 6); w_i32_const(b, -1); w_i32_ne(b); w_br_if(b, 0);
+                w_end(b);
+                w_i32_const(b, 0); w_return(b);
+            w_end(b);
+            w_local_get(b, 6); w_local_get(b, 7); w_i32_sub(b); w_return(b);
+        w_end(b);
         w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5);
         w_br(b, 0);
     w_end(b); w_end(b);
@@ -1508,6 +1536,17 @@ fn emit_rt_prop_set(wm: WasmModule&, rt: RtPlan&, m: Model&) {
 fn emit_rt_prop_del(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
     // params: 0=obj_val, 1=key_val; locals i32: 2=ptr, 3=entry, 4=idx, 5=tmp; locals i64: 6=trap; local f64: 7=tmp_f
+    w_local_get(b, 0); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
+    w_local_get(b, 0); w_i64_const(b, JS_NULL); w_i64_eq(b); w_i32_or(b);
+    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Cannot delete property on null or undefined"); w_end(b);
+    w_property_key(b, rt, 1);
+    w_local_get(b, 0); w_local_set(b, 6);
+    w_has_tag_local(b, 0, TAG_STR); w_boxed_string(b, 0, 6); w_i32_or(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 1); w_push_static_str_atom(b, wm, rt, m, ATOM_LENGTH); w_call(b, rt.fn_seq);
+        emit_try_index(b, rt, 1, 7); w_string_length(b, rt, 6); w_i32_lt_u(b); w_i32_or(b);
+        w_if(b, WT_VOID); w_i64_const(b, JS_FALSE); w_return(b); w_end(b);
+    w_end(b);
     w_is_objlike_local(b, 0); w_i32_eqz(b);
     w_if(b, WT_VOID); w_i64_const(b, JS_TRUE); w_return(b); w_end(b);
     w_local_get(b, 0); w_i32_wrap_i64(b); w_local_set(b, 2);

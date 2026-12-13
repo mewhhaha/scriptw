@@ -1085,6 +1085,24 @@ try { [...m]; } catch (e) { print(e.name); }
         False,
     ),
     (
+        "delete_references_and_numeric_order",
+        r"""
+const hits = [], key = { toString() { hits.push("key"); return "x"; } };
+const value = { x: 42, get y() { throw Error("getter"); } };
+print(delete value?.[key], delete value?.y, Object.keys(value).length);
+const empty = null;
+print(delete empty?.[key], delete "abc"[1], delete "abc".length);
+const child = { remove() { return delete super[key]; } };
+try { child.remove(); } catch (e) { print(e.name); }
+try { delete empty.x; } catch (e) { print(e.name); }
+try { print(Symbol() | { valueOf() { hits.push("right"); return 0; } }); }
+catch (e) { print(e.name, hits.join()); }
+print("\u{10000}" < "\uFFFF", "😀a\u{10000}" > "😀a\uD800",
+      "\u{10000}" < "\uDC00", "\u{10000}" > "\uD7FF");
+""",
+        False,
+    ),
+    (
         "indexed_collections",
         """
 const m = new Map(), s = new Set(), objects = [], weak = new WeakMap();

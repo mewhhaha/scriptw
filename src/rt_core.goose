@@ -1216,6 +1216,11 @@ fn emit_rt_bit_binop(wm: WasmModule&, rt: const RtPlan&, fidx: i64, op_kind: i64
     for k in 2 {
         w_is_objlike_local(b, k);
         w_if(b, WT_VOID); w_local_get(b, k); w_i32_const(b, 1); w_call(b, rt.fn_to_prim); w_local_set(b, k); w_end(b);
+        if k == 0 {
+            // Complete ToNumeric(lhs) before coercing the right operand.
+            w_has_tag_local(b, 0, TAG_SYM);
+            w_if(b, WT_VOID); w_local_get(b, 0); w_call(b, rt.fn_to_num); w_drop(b); w_end(b);
+        }
     }
     if op_kind != 2 {
         w_has_tag_local(b, 0, TAG_BIG); w_has_tag_local(b, 1, TAG_BIG); w_i32_and(b);
