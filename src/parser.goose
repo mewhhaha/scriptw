@@ -456,7 +456,7 @@ recursive fn parse_function(l: Lexer&, m: Model&, a: Ast&, st: ParserState, is_e
         body_expr: -1,
         flags: flags,
         pos: pos,
-    source_start: start, source_end: l.previous_end,
+        source_start: start, source_end: l.previous_end,
     });
 }
 
@@ -497,7 +497,7 @@ recursive fn parse_arrow(l: Lexer&, m: Model&, a: Ast&, st: ParserState, is_asyn
             body_expr: -1,
             flags: flags,
             pos: pos,
-    source_start: pos, source_end: l.previous_end,
+            source_start: pos, source_end: l.previous_end,
         });
         return ast_add_expr(a, ExprNode { kind: EXPR_FUNC, a: fid, pos: pos });
     }
@@ -512,7 +512,7 @@ recursive fn parse_arrow(l: Lexer&, m: Model&, a: Ast&, st: ParserState, is_asyn
         body_expr: body_expr,
         flags: flags,
         pos: pos,
-    source_start: pos, source_end: l.previous_end,
+        source_start: pos, source_end: l.previous_end,
     });
     return ast_add_expr(a, ExprNode { kind: EXPR_FUNC, a: fid, pos: pos });
 }
@@ -656,7 +656,7 @@ recursive fn parse_class(l: Lexer&, m: Model&, a: Ast&, st: ParserState, is_expr
                 body_expr: -1,
                 flags: fflags,
                 pos: epos,
-    source_start: method_start, source_end: l.previous_end,
+                source_start: method_start, source_end: l.previous_end,
             });
             if (fflags & FN_CONSTRUCTOR) != 0 { ctor = fid; }
             a.prop_stack.push(PropNode {
@@ -814,7 +814,7 @@ recursive fn parse_object_lit(l: Lexer&, m: Model&, a: Ast&, st: ParserState) ->
                 body_expr: -1,
                 flags: fflags,
                 pos: ppos,
-    source_start: ppos, source_end: l.previous_end,
+                source_start: ppos, source_end: l.previous_end,
             });
             a.prop_stack.push(PropNode { kind: pkind, key_atom: key_atom, key_expr: key_expr, val_expr: fid, flags: flags, pos: ppos });
         } else if l.cur.kind == TK_COLON {

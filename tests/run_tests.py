@@ -1191,6 +1191,22 @@ try { single.next(); } catch(e) { print(e.name, single.next().done); }
         False,
     ),
     (
+        "function_source_ranges_and_overrides",
+        """
+        async /* n */ function f() { return x /* foo */ => x + 1; }
+        const make = n => (x => n + x);
+        class A { static /* this is skipped */ async g /* before */ () {} get x(){ return 1 } }
+        for(const x of [f, make, make(2), A, A.g, Object.getOwnPropertyDescriptor(A.prototype,"x").get]) {
+            print(x.toString());
+        }
+        const fun = ()=>1;
+        fun.toString=()=> "user";
+        print(String(fun), Function.prototype.toString.call(fun));
+        print(typeof Function.prototype, Function.prototype(), Object.getPrototypeOf(fun) === Function.prototype);
+        """,
+        False,
+    ),
+    (
         "function_default_environment",
         """
 let value = 5;

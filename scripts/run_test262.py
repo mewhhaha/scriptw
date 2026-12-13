@@ -110,7 +110,7 @@ _HARNESS_CACHE: dict[str, str] = {}
 def load_harness(name: str) -> str:
     if name not in _HARNESS_CACHE:
         p = HARNESS_DIR / name
-        _HARNESS_CACHE[name] = p.read_text(encoding="utf-8")
+        _HARNESS_CACHE[name] = p.read_bytes().decode("utf-8")
     return _HARNESS_CACHE[name]
 
 
@@ -307,7 +307,8 @@ def main() -> int:
     jobs: list[tuple[str, str, dict, bool]] = []
     for f in files:
         rel = str(f.relative_to(TEST_DIR))
-        src = f.read_text(encoding="utf-8", errors="replace")
+        # Universal newlines would change observable function source text.
+        src = f.read_bytes().decode("utf-8", errors="replace")
         meta = parse_frontmatter(src)
         flags = set(meta["flags"])
         if "onlyStrict" in flags:
