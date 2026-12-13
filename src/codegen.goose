@@ -1782,9 +1782,12 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_zoned = wm_reserve_func(wm, rt.ty_builtin);
     rt.fn_duration = wm_reserve_func(wm, rt.ty_builtin);
     rt.fn_plain = wm_reserve_func(wm, rt.ty_builtin);
+    rt.fn_loc_max = wm_reserve_func(wm, ty_i32_i64);
+    rt.fn_loc_info = wm_reserve_func(wm, rt.ty_builtin);
     rt.fn_loc_parts = wm_reserve_func(wm, rt.ty_i64_i32);
     rt.fn_loc_option = wm_reserve_func(wm, ty_i64_i32_i64);
     rt.fn_locale = wm_reserve_func(wm, rt.ty_builtin);
+    rt.fn_loc_lookup = wm_reserve_func(wm, ty_i64_i32_i64);
     rt.fn_loc_alias = wm_reserve_func(wm, ty_i64_i32_i64);
     rt.fn_loc_join = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     let insert_params: u8[3] = [WT_I32, WT_I64, WT_I64];

@@ -740,6 +740,9 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_push_static_str(b, wm, rt, m, "Intl.Locale"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
     w_def_builtin(b, wm, rt, m, 1, "toString", BI_LOCALE_STRING, 0);
     for k in 12 { w_intrinsic_getter(b, wm, rt, m, loc_field(k), BI_LOCALE_BASE + k); }
+    let loc_methods: const u8[:][9] = ["maximize", "minimize", "getCalendars", "getCollations", "getHourCycles",
+        "getNumberingSystems", "getTimeZones", "getTextInfo", "getWeekInfo"];
+    for k in 9 { w_def_builtin(b, wm, rt, m, 1, loc_methods[k], BI_LOCALE_MAX + k, 0); }
 
     w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_set(b, 1);
     w_local_get(b, 0); w_push_static_str(b, wm, rt, m, "Temporal"); w_local_get(b, 1); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);

@@ -21,34 +21,40 @@ fn loc_step(b: u8[>..]&, k: i64, n: i64) {
 fn emit_loc_alias(wm: WasmModule&, rt: RtPlan&) {
     var b: u8[>..] = [];
     var bytes: u8[>..] = [];
-    for k in 3 {
-        let start = rt.data_end + bytes.len;
-        if k == 0 { locale_base_data(bytes); } else if k == 1 { locale_region_data(bytes); } else { locale_extension_data(bytes); }
+    let index: i64[LOCALE_GROUPS] = [LOCALE_GROUP_0, LOCALE_GROUP_1, LOCALE_GROUP_2, LOCALE_GROUP_3, LOCALE_GROUP_4,
+        LOCALE_GROUP_5, LOCALE_GROUP_6, LOCALE_GROUP_7, LOCALE_GROUP_8, LOCALE_GROUP_9, LOCALE_GROUP_10];
+    let start = rt.data_end;
+    locale_data_bytes(bytes);
+    wm_add_data(wm, start, bytes[..]); rt.data_end = rt_align8(start + bytes.len);
+    for k in LOCALE_GROUPS {
         w_local_get(b, 1); w_i32_const(b, k); w_i32_eq(b);
-        w_if(b, WT_VOID);
-            w_i32_const(b, start); w_local_set(b, 2);
-            w_i32_const(b, rt.data_end + bytes.len); w_local_set(b, 3);
-        w_end(b);
+        w_if(b, WT_VOID); w_i32_const(b, start + index[k]); w_local_set(b, 2); w_end(b);
     }
-    wm_add_data(wm, rt.data_end, bytes[..]); rt.data_end = rt_align8(rt.data_end + bytes.len);
     w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 4); w_i32_load(b, 0); w_local_set(b, 5);
-    w_loop(b, WT_VOID);
+    w_local_get(b, 2); w_local_get(b, 4); w_i32_load8_u(b, 8); w_i32_const(b, 31); w_i32_mul(b);
+    w_local_get(b, 4); w_i32_load8_u(b, 9); w_i32_add(b); w_i32_const(b, 255); w_i32_and(b);
+    w_i32_const(b, 2); w_i32_shl(b); w_i32_add(b); w_local_set(b, 2);
+    w_local_get(b, 2); w_i32_load(b, 4); w_i32_const(b, start); w_i32_add(b); w_local_set(b, 3);
+    w_local_get(b, 2); w_i32_load(b, 0); w_i32_const(b, start); w_i32_add(b); w_local_set(b, 2);
+    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+        w_local_get(b, 2); w_local_get(b, 3); w_i32_ge_u(b); w_br_if(b, 1);
         w_local_get(b, 2); w_i32_load8_u(b, 0); w_local_tee(b, 6); w_local_get(b, 5); w_i32_eq(b);
         w_if(b, WT_VOID);
             w_i32_const(b, 0); w_local_set(b, 7);
             w_loop(b, WT_VOID);
                 w_local_get(b, 4); w_local_get(b, 7); w_i32_add(b); w_i32_load8_u(b, 8);
-                w_local_get(b, 2); w_local_get(b, 7); w_i32_add(b); w_i32_load8_u(b, 2);
+                w_local_get(b, 2); w_local_get(b, 7); w_i32_add(b); w_i32_load8_u(b, 3);
                 w_i32_ne(b); w_br_if(b, 1);
                 loc_step(b, 7, 1); w_local_get(b, 7); w_local_get(b, 5); w_i32_lt_u(b); w_br_if(b, 0);
             w_end(b);
-            w_local_get(b, 2); w_local_get(b, 6); w_i32_add(b); w_i32_const(b, 2); w_i32_add(b);
-            w_local_get(b, 2); w_i32_load8_u(b, 1); w_call(b, rt.fn_str_alloc); w_return(b);
+            w_local_get(b, 2); w_local_get(b, 6); w_i32_add(b); w_i32_const(b, 3); w_i32_add(b);
+            w_local_get(b, 2); w_i32_load16_u(b, 1); w_call(b, rt.fn_str_alloc); w_return(b);
         w_end(b);
-        w_local_get(b, 2); w_local_get(b, 6); w_i32_add(b); w_local_get(b, 2); w_i32_load8_u(b, 1); w_i32_add(b);
-        w_i32_const(b, 2); w_i32_add(b); w_local_tee(b, 2); w_local_get(b, 3); w_i32_lt_u(b); w_br_if(b, 0);
-    w_end(b);
-    w_local_get(b, 0); wm_set_func_body(wm, rt.fn_loc_alias, 6, 0, 0, b[..]);
+        w_local_get(b, 2); w_local_get(b, 6); w_i32_add(b); w_local_get(b, 2); w_i32_load16_u(b, 1); w_i32_add(b);
+        w_i32_const(b, 3); w_i32_add(b); w_local_set(b, 2); w_br(b, 0);
+    w_end(b); w_end(b);
+    w_local_get(b, 0); w_i64_const(b, 0); w_local_get(b, 1); w_i32_const(b, 3); w_i32_lt_u(b); w_select(b);
+    wm_set_func_body(wm, rt.fn_loc_alias, 6, 0, 0, b[..]);
 }
 
 fn emit_loc_lists(wm: WasmModule&, rt: RtPlan&, m: Model&) {
@@ -138,6 +144,22 @@ fn emit_loc_base(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 10); w_call(b, rt.fn_loc_join); w_local_get(b, 3); w_call(b, rt.fn_loc_finish);
     w_local_tee(b, 11); loc_alias(b, rt, 0); w_local_tee(b, 12); w_local_get(b, 11); w_i64_ne(b);
     w_if(b, WT_VOID); w_local_get(b, 12); w_return(b); w_end(b);
+    // A language alias can consume a single variant even when unrelated
+    // variants sort before it. Wait until duplicate validation is complete.
+    w_i32_const(b, 0); w_local_set(b, 6);
+    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+        w_local_get(b, 6); w_local_get(b, 3); w_i32_load(b, 0); w_i32_ge_u(b); w_br_if(b, 1);
+        w_local_get(b, 3); w_local_get(b, 6); w_i32_add(b); w_local_set(b, 4);
+        w_local_get(b, 8); w_local_get(b, 4); w_i64_load(b, 16); w_call(b, rt.fn_loc_join); w_local_tee(b, 11);
+        loc_alias(b, rt, 0); w_local_tee(b, 12); w_local_get(b, 11); w_i64_ne(b);
+        w_local_get(b, 12); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, 3); w_i32_le_u(b); w_i32_and(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 12); w_local_set(b, 8);
+            w_local_get(b, 4); w_i64_const(b, 0); w_i64_store(b, 16);
+        w_end(b);
+        loc_step(b, 6, 16); w_br(b, 0);
+    w_end(b); w_end(b);
+    w_i32_const(b, 0); w_local_set(b, 6);
     w_local_get(b, 8); loc_alias(b, rt, 0); w_local_set(b, 8);
     // Language aliases can supply a default script or region. Explicit
     // subtags win if a caller already supplied that part.
@@ -371,6 +393,7 @@ fn emit_loc_list(wm: WasmModule&, rt: RtPlan&, m: Model&) {
 fn emit_locales(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     emit_loc_alias(wm, rt); emit_loc_lists(wm, rt, m);
     emit_loc_base(wm, rt, m); emit_loc_canon(wm, rt, m); emit_loc_list(wm, rt, m);
+    emit_loc_lookup(wm, rt); emit_loc_max(wm, rt, m); emit_loc_info(wm, rt, m);
     emit_loc_parts(wm, rt, m); emit_loc_option(wm, rt, m); emit_locale(wm, rt, m);
 }
 
@@ -397,8 +420,8 @@ fn emit_loc_parts(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
     loc_scan(b, wm, rt, m, true);
     w_local_get(b, 1); w_i32_load(b, 0); w_local_set(b, 2);
-    w_i32_const(b, 128); w_call(b, rt.fn_alloc); w_local_tee(b, 11); w_local_get(b, 0); w_i64_store(b, 0);
-    for k in 15 { w_local_get(b, 11); w_i64_const(b, 0); w_i64_store(b, (k + 1) * 8); }
+    w_i32_const(b, 144); w_call(b, rt.fn_alloc); w_local_tee(b, 11); w_local_get(b, 0); w_i64_store(b, 0);
+    for k in 17 { w_local_get(b, 11); w_i64_const(b, 0); w_i64_store(b, (k + 1) * 8); }
     w_local_get(b, 11); loc_value(b, 2); w_i64_store(b, 16); loc_step(b, 2, 12);
     loc_len(b, 2); w_i32_const(b, 4); w_i32_eq(b); loc_class(b, 2, 1); w_i32_and(b);
     w_if(b, WT_VOID); w_local_get(b, 11); loc_value(b, 2); w_i64_store(b, 24); loc_step(b, 2, 12); w_end(b);
@@ -418,6 +441,10 @@ fn emit_loc_parts(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 loc_take(b, 2, 14); w_i64_const(b, 0); w_local_set(b, 15); loc_sequence(b, rt, 3, 15);
                 w_local_get(b, 16); w_local_get(b, 14); w_call(b, rt.fn_loc_join);
                 w_local_get(b, 15); w_call(b, rt.fn_loc_join); w_local_set(b, 16);
+                for k in 2 {
+                    loc_match(b, wm, rt, m, 14, if k == 0 { "rg" } else { "sd" });
+                    w_if(b, WT_VOID); w_local_get(b, 11); w_local_get(b, 15); w_i64_store(b, 128 + k * 8); w_end(b);
+                }
                 for k in 7 {
                     loc_match(b, wm, rt, m, 14, loc_key(k + 5));
                     w_if(b, WT_VOID);
@@ -513,6 +540,8 @@ fn emit_loc_option(wm: WasmModule&, rt: RtPlan&, m: Model&) {
 
 fn emit_locale(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
+    w_local_get(b, 0); w_i32_const(b, BI_LOCALE_MAX); w_i32_ge_u(b);
+    w_if(b, WT_VOID); for i in 5 { w_local_get(b, i); } w_call(b, rt.fn_loc_info); w_return(b); w_end(b);
     w_bi_case(b, BI_LOCALE_CTOR);
         w_local_get(b, 4); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
         w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Intl.Locale requires new"); w_end(b);
@@ -569,4 +598,233 @@ fn emit_locale(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_if(b, WT_I64); w_i64_const(b, JS_FALSE); w_i64_const(b, JS_UNDEF); w_is_op(b, BI_LOCALE_BASE + 10); w_select(b);
     w_else(b); w_local_get(b, 15); w_end(b);
     wm_set_func_body(wm, rt.fn_locale, 10, 6, 0, b[..]);
+}
+
+// Likely subtags operate on the language, script and region alone. An
+// explicit field wins over the corresponding default in the CLDR record.
+fn loc_triple(b: u8[>..]&, rt: const RtPlan&, parts: i64, mask: i64) {
+    w_local_get(b, parts); w_i64_load(b, 16);
+    for j in 2 {
+        if (mask & (1 << j)) != 0 {
+            w_local_get(b, parts); w_i64_load(b, 24 + j * 8); w_call(b, rt.fn_loc_join);
+        }
+    }
+}
+
+fn emit_loc_max(wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    var b: u8[>..] = [];
+    w_block(b, WT_VOID);
+    for j in 4 {
+        let mask = 3 - j;
+        if mask != 0 {
+            for k in 2 {
+                if (mask & (1 << k)) != 0 {
+                    w_local_get(b, 0); w_i64_load(b, 24 + k * 8); w_i64_eqz(b); w_i32_eqz(b);
+                }
+            }
+            if mask == 3 { w_i32_and(b); }
+            w_if(b, WT_VOID);
+        }
+        loc_triple(b, rt, 0, mask); loc_alias(b, rt, 3); w_local_tee(b, 2); w_i64_eqz(b); w_i32_eqz(b);
+        w_br_if(b, if mask == 0 { 0 } else { 1 });
+        if mask != 0 { w_end(b); }
+    }
+    loc_triple(b, rt, 0, 3); w_return(b);
+    w_end(b);
+    w_local_get(b, 2); w_call(b, rt.fn_loc_parts); w_local_set(b, 1);
+    let unknown: const u8[:][3] = ["und", "Zzzz", "ZZ"];
+    for j in 3 {
+        let off = 16 + 8 * j;
+        w_local_get(b, 0); w_i64_load(b, off); w_local_tee(b, 2); w_i64_eqz(b);
+        w_if(b, WT_I32); w_i32_const(b, 1); w_else(b); loc_match(b, wm, rt, m, 2, unknown[j]); w_end(b);
+        w_if(b, WT_I64); w_local_get(b, 1); w_i64_load(b, off); w_else(b); w_local_get(b, 2); w_end(b);
+        if j != 0 { w_call(b, rt.fn_loc_join); }
+    }
+    wm_set_func_body(wm, rt.fn_loc_max, 1, 1, 0, b[..]);
+}
+
+// Select the region used for regional preferences. The Unicode region
+// override precedes the base region, subdivision and inferred region.
+fn loc_preference_region(b: u8[>..]&, rt: const RtPlan&) {
+    w_block(b, WT_VOID);
+    for k in 2 {
+        w_local_get(b, 5); w_i64_load(b, 128 + k * 8); w_local_tee(b, 16); w_i64_eqz(b); w_i32_eqz(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 16); w_i32_wrap_i64(b); w_local_tee(b, 10); w_i32_load8_u(b, 8);
+            w_i32_const(b, 57); w_i32_le_u(b); w_i32_const(b, 2); w_i32_add(b); w_local_set(b, 11);
+            w_local_get(b, 10); w_i32_load(b, 0); w_local_get(b, 11); w_i32_gt_u(b);
+            if k == 0 {
+                w_local_get(b, 10); w_i32_load(b, 0); w_local_get(b, 11); w_i32_sub(b); w_i32_const(b, 4); w_i32_eq(b); w_i32_and(b);
+                w_local_get(b, 10); w_local_get(b, 11); w_i32_add(b); w_i32_load(b, 8); w_i32_const(b, 0x7a7a7a7a); w_i32_eq(b); w_i32_and(b);
+            }
+            w_if(b, WT_VOID);
+                w_i32_const(b, BI_STR_TO_UPPER); w_local_get(b, 10); w_i32_const(b, 8); w_i32_add(b);
+                w_local_get(b, 11); w_call(b, rt.fn_str_alloc);
+                w_local_get(b, 2); w_i32_const(b, 0); w_i64_const(b, JS_UNDEF); w_call(b, rt.fn_call_builtin);
+                w_local_set(b, 16); w_br(b, 2);
+            w_end(b);
+        w_end(b);
+        w_local_get(b, 5 + k); w_i64_load(b, 32); w_local_tee(b, 16); w_i64_eqz(b); w_i32_eqz(b); w_br_if(b, 0);
+    }
+    w_end(b);
+}
+
+fn loc_data_field(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, key: const u8[:], value: i64) {
+    w_local_get(b, 19); w_i32_wrap_i64(b); w_push_static_str(b, wm, rt, m, key);
+    w_local_get(b, value); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
+}
+
+fn loc_week(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    // Each region encodes the first weekday as an ASCII digit followed
+    // by a bit set for each day in its weekend, starting with Monday.
+    w_local_get(b, 17); w_i32_wrap_i64(b); w_local_tee(b, 10); w_i32_load8_u(b, 8);
+    w_i32_const(b, 48); w_i32_sub(b); w_local_set(b, 11);
+    w_local_get(b, 5); w_i64_load(b, 64); w_local_tee(b, 16); w_i64_eqz(b); w_i32_eqz(b);
+    w_if(b, WT_VOID);
+        let days: const u8[:][7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+        for i in 7 {
+            loc_match(b, wm, rt, m, 16, days[i]);
+            w_if(b, WT_VOID); w_i32_const(b, i + 1); w_local_set(b, 11); w_end(b);
+        }
+    w_end(b);
+    w_local_get(b, 11); w_f64_convert_i32_u(b); w_i64_reinterpret_f64(b); w_local_set(b, 16);
+    w_i32_const(b, 2); w_call(b, rt.fn_new_arr); w_local_set(b, 18);
+    for i in 7 {
+        w_local_get(b, 10); w_i32_load8_u(b, 9); w_i32_const(b, 1 << i); w_i32_and(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 18); w_i32_const(b, i + 1); w_f64_convert_i32_u(b); w_i64_reinterpret_f64(b);
+            w_call(b, rt.fn_arr_push); w_drop(b);
+        w_end(b);
+    }
+    w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_local_set(b, 19);
+    loc_data_field(b, wm, rt, m, "firstDay", 16); loc_data_field(b, wm, rt, m, "weekend", 18);
+    w_local_get(b, 19); w_return(b);
+}
+
+fn emit_loc_info(wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    var b: u8[>..] = [];
+    w_collection_brand(b, wm, rt, m, OK_LOCALE);
+    w_local_get(b, 9); w_i32_load(b, 24); w_local_tee(b, 5); w_call(b, rt.fn_loc_max);
+    w_local_tee(b, 15); w_call(b, rt.fn_loc_parts); w_local_set(b, 6);
+    w_is_op(b, BI_LOCALE_MAX); w_is_op(b, BI_LOCALE_MIN); w_i32_or(b);
+    w_if(b, WT_VOID);
+        w_bi_case(b, BI_LOCALE_MIN);
+            // Prefer a region over a script if either alone is sufficient.
+            let trials: i64[3] = [0, 2, 1];
+            w_block(b, WT_VOID);
+            for k in 3 {
+                loc_triple(b, rt, 6, trials[k]); w_local_tee(b, 16); w_call(b, rt.fn_loc_parts);
+                w_call(b, rt.fn_loc_max); w_local_get(b, 15); w_call(b, rt.fn_seq);
+                w_if(b, WT_VOID); w_local_get(b, 16); w_local_set(b, 15); w_br(b, 1); w_end(b);
+            }
+            w_end(b);
+        w_end(b);
+        w_local_get(b, 15); w_local_get(b, 5); w_i64_load(b, 40); w_call(b, rt.fn_loc_join); w_local_set(b, 15);
+        w_local_get(b, 5); w_i64_load(b, 112); w_local_get(b, 5); w_i64_load(b, 120);
+        w_call(b, rt.fn_loc_join); w_local_tee(b, 16); w_i64_eqz(b); w_i32_eqz(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 15); w_push_static_str(b, wm, rt, m, "u"); w_call(b, rt.fn_loc_join);
+            w_local_get(b, 16); w_call(b, rt.fn_loc_join); w_local_set(b, 15);
+        w_end(b);
+        w_local_get(b, 15); w_local_get(b, 5); w_i64_load(b, 104); w_call(b, rt.fn_loc_join);
+        w_call(b, rt.fn_loc_canon); w_call(b, rt.fn_loc_parts); w_local_set(b, 5);
+        w_global_get(b, rt.g_locale_proto); w_call(b, rt.fn_new_obj); w_local_tee(b, 19); w_i32_wrap_i64(b); w_local_tee(b, 9);
+        w_i32_const(b, OK_LOCALE); w_i32_store(b, 0);
+        w_local_get(b, 9); w_local_get(b, 5); w_i32_store(b, 24); w_local_get(b, 19); w_return(b);
+    w_end(b);
+    w_bi_case(b, BI_LOCALE_TEXT);
+        w_local_get(b, 5); w_i64_load(b, 24); w_local_tee(b, 16); w_i64_eqz(b);
+        w_if(b, WT_VOID); w_local_get(b, 6); w_i64_load(b, 24); w_local_set(b, 16); w_end(b);
+        w_local_get(b, 16); w_local_tee(b, 16); w_i64_eqz(b); w_i32_eqz(b);
+        w_if(b, WT_VOID); w_local_get(b, 16); loc_alias(b, rt, 7); w_local_set(b, 16); w_end(b);
+        w_local_get(b, 16); w_i64_eqz(b);
+        w_if(b, WT_VOID); w_i64_const(b, JS_UNDEF); w_local_set(b, 16); w_end(b);
+        w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_local_set(b, 19);
+        loc_data_field(b, wm, rt, m, "direction", 16); w_local_get(b, 19); w_return(b);
+    w_end(b);
+    w_i32_const(b, 4); w_call(b, rt.fn_new_arr); w_local_set(b, 19);
+    let overrides: i64[4] = [48, 56, 72, 96];
+    for k in 4 {
+        w_bi_case(b, BI_LOCALE_CALENDARS + k);
+            w_local_get(b, 5); w_i64_load(b, overrides[k]); w_local_tee(b, 17); w_i64_eqz(b); w_i32_eqz(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 19); w_local_get(b, 17); w_call(b, rt.fn_arr_push); w_return(b);
+            w_end(b);
+        w_end(b);
+    }
+    w_block(b, WT_VOID);
+        w_bi_case(b, BI_LOCALE_TIMEZONES);
+            w_local_get(b, 5); w_i64_load(b, 32); w_local_tee(b, 16); w_i64_eqz(b);
+            w_if(b, WT_VOID); w_i64_const(b, JS_UNDEF); w_return(b); w_end(b);
+            w_local_get(b, 16); loc_alias(b, rt, 8); w_local_set(b, 17); w_br(b, 1);
+        w_end(b);
+        for k in 2 {
+            w_bi_case(b, if k == 0 { BI_LOCALE_COLLATIONS } else { BI_LOCALE_NUMBERS });
+                w_local_get(b, 5); w_i64_load(b, 8); w_i32_const(b, 9 + k); w_call(b, rt.fn_loc_lookup);
+                w_local_tee(b, 17); w_i64_eqz(b); w_i32_eqz(b);
+                w_if(b, WT_VOID); w_local_get(b, 17); loc_alias(b, rt, 9 + k); w_local_set(b, 17); w_end(b);
+                w_local_get(b, 17); w_i64_eqz(b);
+                w_if(b, WT_VOID);
+                    w_push_static_str(b, wm, rt, m, if k == 0 { "emoji eor" } else { "latn" }); w_local_set(b, 17);
+                w_end(b);
+                w_br(b, 1);
+            w_end(b);
+        }
+        loc_preference_region(b, rt);
+        w_i32_const(b, 4); w_i32_const(b, 5); w_is_op(b, BI_LOCALE_CALENDARS); w_select(b); w_local_set(b, 8);
+        w_bi_case(b, BI_LOCALE_WEEK); w_i32_const(b, 6); w_local_set(b, 8); w_end(b);
+        w_local_get(b, 16); w_i64_eqz(b); w_i32_eqz(b);
+        w_if(b, WT_VOID);
+            w_bi_case(b, BI_LOCALE_CYCLES);
+                w_local_get(b, 5); w_i64_load(b, 16); w_local_get(b, 16); w_call(b, rt.fn_loc_join);
+                loc_alias(b, rt, 5); w_local_tee(b, 17); w_i64_eqz(b); w_i32_eqz(b); w_br_if(b, 2);
+            w_end(b);
+            w_local_get(b, 16); w_local_get(b, 8); w_call(b, rt.fn_loc_alias); w_local_set(b, 17);
+        w_end(b);
+        w_local_get(b, 17); w_i64_eqz(b);
+        w_if(b, WT_VOID);
+            w_push_static_str(b, wm, rt, m, "001"); w_local_get(b, 8); w_call(b, rt.fn_loc_alias); w_local_set(b, 17);
+        w_end(b);
+        w_bi_case(b, BI_LOCALE_WEEK); loc_week(b, wm, rt, m); w_end(b);
+    w_end(b);
+    // Materialize the selected preference list into a fresh array.
+    w_local_get(b, 17); w_i64_eqz(b); w_if(b, WT_VOID); w_local_get(b, 19); w_return(b); w_end(b);
+    w_local_get(b, 17); w_i32_wrap_i64(b); w_local_tee(b, 7); w_i32_load(b, 0);
+    loc_step(b, 7, 8); w_local_get(b, 7); w_i32_add(b); w_local_set(b, 8);
+    w_local_get(b, 7); w_local_set(b, 10);
+    w_loop(b, WT_VOID);
+        w_local_get(b, 7); w_local_get(b, 8); w_i32_eq(b);
+        w_local_get(b, 7); w_i32_load8_u(b, 0); w_i32_const(b, 32); w_i32_eq(b); w_i32_or(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 7); w_local_get(b, 10); w_i32_ne(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 19); w_local_get(b, 10); w_local_get(b, 7); w_local_get(b, 10); w_i32_sub(b);
+                w_call(b, rt.fn_str_alloc); w_call(b, rt.fn_arr_push); w_drop(b);
+            w_end(b);
+            w_local_get(b, 7); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 10);
+        w_end(b);
+        loc_step(b, 7, 1); w_local_get(b, 7); w_local_get(b, 8); w_i32_le_u(b); w_br_if(b, 0);
+    w_end(b);
+    w_local_get(b, 19);
+    wm_set_func_body(wm, rt.fn_loc_info, 10, 5, 0, b[..]);
+}
+
+// LookupMatchingLocaleByPrefix on a canonical base name. A missing
+// match is distinct from the service's default locale.
+fn emit_loc_lookup(wm: WasmModule&, rt: const RtPlan&) {
+    var b: u8[>..] = [];
+    w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 2); w_i32_load(b, 0); w_local_set(b, 3);
+    w_loop(b, WT_VOID);
+        w_local_get(b, 0); w_local_get(b, 1); w_call(b, rt.fn_loc_alias); w_i64_eqz(b); w_i32_eqz(b);
+        w_if(b, WT_VOID); w_local_get(b, 0); w_return(b); w_end(b);
+        w_loop(b, WT_VOID);
+            w_local_get(b, 3); w_i32_const(b, 1); w_i32_sub(b); w_local_tee(b, 3); w_i32_eqz(b);
+            w_if(b, WT_VOID); w_i64_const(b, 0); w_return(b); w_end(b);
+            w_local_get(b, 2); w_local_get(b, 3); w_i32_add(b); w_i32_load8_u(b, 8); w_i32_const(b, 45); w_i32_ne(b); w_br_if(b, 0);
+        w_end(b);
+        w_local_get(b, 2); w_i32_const(b, 8); w_i32_add(b); w_local_get(b, 3);
+        w_call(b, rt.fn_str_alloc); w_local_set(b, 0); w_br(b, 0);
+    w_end(b);
+    w_unreachable(b);
+    wm_set_func_body(wm, rt.fn_loc_lookup, 2, 0, 0, b[..]);
 }

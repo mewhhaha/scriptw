@@ -39,6 +39,23 @@ DIFF_TESTS: list[tuple[str, str, bool]] = [
         False,
     ),
     (
+        "intl_locale_tags_and_preferences",
+        """
+        print(Intl.getCanonicalLocales(["iw", "EN", "en", "en-latn-us", "zh-hant"]).join());
+        for (const tag of ["en-GB", "zh-TW", "ar-EG", "fr-CA", "und-Cyrl-RO"]) {
+          const loc = new Intl.Locale(tag);
+          print(loc.maximize().toString(), loc.minimize().toString(), loc.getTextInfo().direction,
+                loc.getWeekInfo().firstDay, loc.getHourCycles()[0], loc.getNumberingSystems()[0]);
+        }
+        const v = new Intl.Locale("de-AT-u-kn-x-local", { calendar: "gregory", numeric: false });
+        const a = v.getCalendars();
+        a.push("extra");
+        print(v.toString(), v.numeric, v.getCalendars(), v.getTimeZones());
+        try { new Intl.Locale("en-abcd-abcd") } catch (e) { print(e.name) }
+        """,
+        False,
+    ),
+    (
         "class_brands_construction_and_return",
         """
         const factory = () => class Named {
