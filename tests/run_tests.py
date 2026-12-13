@@ -1085,6 +1085,37 @@ try { [...m]; } catch (e) { print(e.name); }
         False,
     ),
     (
+        "indexed_collections",
+        """
+const m = new Map(), s = new Set(), objects = [], weak = new WeakMap();
+for (let i=0; i<200; i++) {
+    const key = {i};
+    objects.push(key);
+    m.set("key" + i, i);
+    s.add(BigInt(i));
+    weak.set(key, i);
+}
+for (let i=1; i<200; i+=2) {
+    m.delete("key" + i);
+    s.delete(BigInt(i));
+    weak.delete(objects[i]);
+}
+let total=0;
+for (let i=0; i<200; i++) {
+    if (s.has(BigInt(i))) total += m.get("key" + i) + weak.get(objects[i]);
+    else if (m.has("key" + i) || weak.has(objects[i])) throw Error(i);
+}
+m.set(NaN, "nan").set(-0, "zero").set("key1", "last");
+print(total, m.size, m.get(0/0), m.get(+0), [...m.values()].slice(-3).join(","));
+const it = m.keys();
+print(it.next().value);
+m.clear();
+m.set("new", 1);
+print(it.next().value, m.get("new"), m.has("key2"));
+""",
+        False,
+    ),
+    (
         "map_and_set",
         """
 const m = new Map([["a", 1], ["b", 2]]);

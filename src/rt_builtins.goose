@@ -4226,6 +4226,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     emit_group_by(b, wm, rt, m);
     emit_set_algebra(b, wm, rt, m);
     emit_collection_ctors(b, wm, rt, m);
+    emit_collection_hash(wm, rt);
     emit_collection_methods(b, wm, rt, m);
 
     // ---- Symbol & BigInt & RegExp ----

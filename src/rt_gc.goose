@@ -127,6 +127,7 @@ fn gc_ephemerons(b: u8[>..]&, rt: const RtPlan&, compact: bool) {
             w_local_get(b, 3); w_i32_const(b, 0); w_local_get(b, 2); w_local_get(b, 3); w_i32_sub(b); w_memory_fill(b);
             w_local_get(b, 3); w_local_get(b, 0); w_i32_load(b, 32); w_i32_sub(b);
             w_i32_const(b, 24); w_i32_div_u(b); w_local_set(b, 4);
+            w_local_get(b, 0); w_i32_const(b, 0); w_i32_store(b, 44);
             for i in 2 { w_local_get(b, 0); w_local_get(b, 4); w_i32_store(b, 24+i*12); }
             w_local_get(b, 0); w_i32_load(b, 40); w_local_set(b, 4);
             w_local_get(b, 0); w_i32_const(b, 0); w_i32_store(b, 40);

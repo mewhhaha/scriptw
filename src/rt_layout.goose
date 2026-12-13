@@ -1083,6 +1083,7 @@ root struct RtPlan {
     fn_bor: i64 = -1,
     fn_bxor: i64 = -1,
     fn_eq: i64 = -1,
+    fn_collection_hash: i64 = -1,
     fn_seq: i64 = -1,
     fn_lt: i64 = -1,
     fn_le: i64 = -1,

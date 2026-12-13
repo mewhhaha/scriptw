@@ -130,22 +130,104 @@ fn w_collection_key_equal(b: u8[>..]&, rt: const RtPlan&) {
     w_i32_or(b);
 }
 
+// SameValueZero keys need stable hashes across distinct allocations of
+// the same string or BigInt. Object and symbol identities are stable in
+// the non-moving heap. Normalize both zero signs and all NaN payloads.
+fn emit_collection_hash(wm: WasmModule&, rt: const RtPlan&) {
+    var b: u8[>..] = [];
+    w_has_tag_local(b, 0, TAG_STR); w_has_tag_local(b, 0, TAG_BIG); w_i32_or(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 1); w_i32_load(b, 0); w_local_set(b, 2);
+        w_i32_const(b, -2128831035); w_local_set(b, 3);
+        w_block(b, WT_VOID); w_loop(b, WT_VOID);
+            w_local_get(b, 2); w_i32_eqz(b); w_br_if(b, 1);
+            w_local_get(b, 3); w_local_get(b, 1); w_i32_load8_u(b, 8); w_i32_xor(b);
+            w_i32_const(b, 16777619); w_i32_mul(b); w_local_set(b, 3);
+            w_local_get(b, 1); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 1);
+            w_local_get(b, 2); w_i32_const(b, 1); w_i32_sub(b); w_local_set(b, 2); w_br(b, 0);
+        w_end(b); w_end(b);
+        w_local_get(b, 3); w_return(b);
+    w_end(b);
+    w_is_num_local(b, 0); w_if(b, WT_VOID);
+        w_local_get(b, 0); w_f64_reinterpret_i64(b); w_f64_const(b, 0.0); w_f64_eq(b);
+        w_if(b, WT_VOID); w_i32_const(b, 0); w_return(b); w_end(b);
+        for i in 2 { w_local_get(b, 0); w_f64_reinterpret_i64(b); }
+        w_f64_ne(b); w_if(b, WT_VOID); w_i32_const(b, -1); w_return(b); w_end(b);
+    w_end(b);
+    w_local_get(b, 0); w_i32_wrap_i64(b);
+    w_local_get(b, 0); w_i64_const(b, 32); w_i64_shr_u(b); w_i32_wrap_i64(b); w_i32_xor(b);
+    for i in 2 {
+        w_local_tee(b, 3); w_local_get(b, 3); w_i32_const(b, 16); w_i32_shr_u(b); w_i32_xor(b);
+        w_i32_const(b, 73244475); w_i32_mul(b);
+    }
+    w_local_tee(b, 3); w_local_get(b, 3); w_i32_const(b, 16); w_i32_shr_u(b); w_i32_xor(b);
+    wm_set_func_body(wm, rt.fn_collection_hash, 3, 0, 0, b[..]);
+}
+
+// Ordered entries use their spare word at +20 for one-based links.
+// Deleting an entry preserves its link for outstanding probe chains.
+// Buckets at +44 are disposable after growth, clear or GC compaction.
+fn collection_bucket(b: u8[>..]&, rt: const RtPlan&, entry: bool) {
+    w_local_get(b, 9); w_i32_load(b, 44);
+    if entry { w_local_get(b, 13); w_i64_load(b, 0); }
+    else { w_local_get(b, 15); }
+    w_call(b, rt.fn_collection_hash);
+    w_local_get(b, 9); w_i32_load(b, 28); w_i32_const(b, 1); w_i32_sub(b); w_i32_and(b);
+    w_i32_const(b, 2); w_i32_shl(b); w_i32_add(b); w_local_set(b, 14);
+}
+
+fn collection_link(b: u8[>..]&, rt: const RtPlan&, idx: i64) {
+    collection_bucket(b, rt, true);
+    w_local_get(b, 13); w_local_get(b, 14); w_i32_load(b, 0); w_i32_store(b, 20);
+    w_local_get(b, 14); w_local_get(b, idx); w_i32_const(b, 1); w_i32_add(b); w_i32_store(b, 0);
+}
+
+fn collection_indexed_find(b: u8[>..]&, rt: const RtPlan&) {
+    w_local_get(b, 9); w_i32_load(b, 44); w_i32_eqz(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 9); w_local_get(b, 9); w_i32_load(b, 28);
+        w_i32_const(b, 2); w_i32_shl(b); w_call(b, rt.fn_alloc); w_i32_store(b, 44);
+        w_block(b, WT_VOID); w_loop(b, WT_VOID);
+            w_local_get(b, 5); w_local_get(b, 8); w_i32_ge_u(b); w_br_if(b, 1);
+            w_local_get(b, 10); w_local_get(b, 5); w_i32_const(b, 24); w_i32_mul(b); w_i32_add(b); w_local_tee(b, 13);
+            w_i32_load(b, 16);
+            w_if(b, WT_VOID); collection_link(b, rt, 5); w_end(b);
+            w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5); w_br(b, 0);
+        w_end(b); w_end(b);
+    w_end(b);
+    collection_bucket(b, rt, false);
+    w_local_get(b, 14); w_i32_load(b, 0); w_local_set(b, 5);
+    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+        w_i32_const(b, 0); w_local_set(b, 13);
+        w_local_get(b, 5); w_i32_eqz(b); w_br_if(b, 1);
+        w_local_get(b, 10); w_local_get(b, 5); w_i32_const(b, 1); w_i32_sub(b);
+        w_i32_const(b, 24); w_i32_mul(b); w_i32_add(b); w_local_tee(b, 13);
+        w_i32_load(b, 16);
+        w_if(b, WT_VOID); w_collection_key_equal(b, rt); w_br_if(b, 2); w_end(b);
+        w_local_get(b, 13); w_i32_load(b, 20); w_local_set(b, 5); w_br(b, 0);
+    w_end(b); w_end(b);
+}
+
 // Search the current entry store. Local 13 is the matching entry or zero.
-// Receiver 9, key 15 and value 16 survive, scratch 5, 8, 10, 17.
+// Receiver 9, key 15 and value 16 survive, scratch 5, 8, 10, 14, 17.
 fn w_collection_find(b: u8[>..]&, rt: const RtPlan&) {
     w_local_get(b, 9); w_i32_load(b, 24); w_local_set(b, 8);
     w_local_get(b, 9); w_i32_load(b, 32); w_local_set(b, 10);
     w_i32_const(b, 0); w_local_set(b, 5);
-    w_block(b, WT_VOID); w_loop(b, WT_VOID);
-        w_i32_const(b, 0); w_local_set(b, 13);
-        w_local_get(b, 5); w_local_get(b, 8); w_i32_ge_u(b); w_br_if(b, 1);
-        w_local_get(b, 10); w_local_get(b, 5); w_i32_const(b, 24); w_i32_mul(b); w_i32_add(b); w_local_tee(b, 13);
-        w_i32_load(b, 16);
-        w_if(b, WT_VOID);
-            w_collection_key_equal(b, rt); w_br_if(b, 2);
-        w_end(b);
-        w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5); w_br(b, 0);
-    w_end(b); w_end(b);
+    w_local_get(b, 8); w_i32_const(b, 8); w_i32_ge_u(b);
+    w_if(b, WT_VOID); collection_indexed_find(b, rt);
+    w_else(b);
+        w_block(b, WT_VOID); w_loop(b, WT_VOID);
+            w_i32_const(b, 0); w_local_set(b, 13);
+            w_local_get(b, 5); w_local_get(b, 8); w_i32_ge_u(b); w_br_if(b, 1);
+            w_local_get(b, 10); w_local_get(b, 5); w_i32_const(b, 24); w_i32_mul(b); w_i32_add(b); w_local_tee(b, 13);
+            w_i32_load(b, 16);
+            w_if(b, WT_VOID);
+                w_collection_key_equal(b, rt); w_br_if(b, 2);
+            w_end(b);
+            w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5); w_br(b, 0);
+        w_end(b); w_end(b);
+    w_end(b);
 }
 
 // Check the receiver once and translate the method to the corresponding
@@ -180,6 +262,7 @@ fn emit_collection_methods(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&)
         w_local_get(b, 9); w_i32_load(b, 32); w_i32_const(b, 0);
         w_local_get(b, 9); w_i32_load(b, 24); w_i32_const(b, 24); w_i32_mul(b); w_memory_fill(b);
         w_local_get(b, 9); w_i32_const(b, 0); w_i32_store(b, 36);
+        w_local_get(b, 9); w_i32_const(b, 0); w_i32_store(b, 44);
         w_i64_const(b, JS_UNDEF); w_return(b);
     w_end(b);
     w_bi_case(b, BI_MAP_FOR_EACH);
@@ -239,7 +322,7 @@ fn emit_collection_methods(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&)
     w_bi_case(b, BI_MAP_DELETE);
         w_local_get(b, 13); w_i32_eqz(b);
         w_if(b, WT_VOID); w_i64_const(b, JS_FALSE); w_return(b); w_end(b);
-        w_local_get(b, 13); w_i32_const(b, 0); w_i32_const(b, 24); w_memory_fill(b);
+        w_local_get(b, 13); w_i32_const(b, 0); w_i32_const(b, 20); w_memory_fill(b);
         w_local_get(b, 9); w_local_get(b, 9); w_i32_load(b, 36); w_i32_const(b, 1); w_i32_sub(b); w_i32_store(b, 36);
         w_i64_const(b, JS_TRUE); w_return(b);
     w_end(b);
@@ -269,12 +352,15 @@ fn emit_collection_methods(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&)
             w_local_get(b, 6); w_i32_const(b, OK_WEAK_SET); w_i32_eq(b); w_i32_or(b);
             w_if(b, WT_VOID); w_gc_kind(b, 14, GC_WEAK_TABLE); w_end(b);
             w_local_get(b, 9); w_local_get(b, 12); w_i32_store(b, 28);
+            w_local_get(b, 9); w_i32_const(b, 0); w_i32_store(b, 44);
             w_local_get(b, 14); w_local_set(b, 10);
         w_end(b);
         w_local_get(b, 10); w_local_get(b, 8); w_i32_const(b, 24); w_i32_mul(b); w_i32_add(b); w_local_tee(b, 13);
         w_local_get(b, 15); w_i64_store(b, 0);
         w_local_get(b, 13); w_local_get(b, 16); w_i64_store(b, 8);
         w_local_get(b, 13); w_i32_const(b, 1); w_i32_store(b, 16);
+        w_local_get(b, 9); w_i32_load(b, 44);
+        w_if(b, WT_VOID); collection_link(b, rt, 8); w_end(b);
         w_local_get(b, 9); w_local_get(b, 8); w_i32_const(b, 1); w_i32_add(b); w_i32_store(b, 24);
         w_local_get(b, 9); w_local_get(b, 9); w_i32_load(b, 36); w_i32_const(b, 1); w_i32_add(b); w_i32_store(b, 36);
     w_else(b);

@@ -1707,6 +1707,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_band = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_bor = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_bxor = wm_reserve_func(wm, rt.ty_i64_i64_i64);
+    rt.fn_collection_hash = wm_reserve_func(wm, rt.ty_i64_i32);
     rt.fn_seq = wm_reserve_func(wm, rt.ty_i64_i64_i32);
     rt.fn_eq = wm_reserve_func(wm, rt.ty_i64_i64_i32);
     rt.fn_lt = wm_reserve_func(wm, rt.ty_i64_i64_i64);
