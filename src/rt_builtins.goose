@@ -371,6 +371,10 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_i32_const(b, PDF_CONFIG | PDF_WRITABLE); w_call(b, rt.fn_prop_def_raw);
     w_def_builtin(b, wm, rt, m, 1, "join", BI_TARR_JOIN, 1);
     w_def_builtin(b, wm, rt, m, 1, "toLocaleString", BI_TARR_LOCALE, 0);
+    w_def_builtin(b, wm, rt, m, 1, "sort", BI_TARR_SORT, 1);
+    w_def_builtin(b, wm, rt, m, 1, "toSorted", BI_TARR_TO_SORTED, 1);
+    w_def_builtin(b, wm, rt, m, 1, "toReversed", BI_TARR_TO_REVERSED, 0);
+    w_def_builtin(b, wm, rt, m, 1, "with", BI_TARR_WITH, 2);
     w_def_builtin(b, wm, rt, m, 1, "map", BI_TARR_MAP, 1);
     w_def_builtin(b, wm, rt, m, 1, "filter", BI_TARR_FILTER, 1);
     w_def_builtin(b, wm, rt, m, 1, "forEach", BI_TARR_FOR_EACH, 1);
@@ -603,6 +607,8 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     // Per-kind prototypes inherit the shared TypedArray accessors. The
     // abstract constructor is reachable only through the prototype chain.
     w_def_ctor(b, wm, rt, m, -1, 4, "TypedArray", BI_TARR_ABSTRACT, 0, rt.g_tarr_proto);
+    w_def_builtin(b, wm, rt, m, 4, "from", BI_TARR_FROM, 1);
+    w_def_builtin(b, wm, rt, m, 4, "of", BI_TARR_OF, 0);
     w_global_get(b, rt.g_tarr_proto); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
     w_named_intrinsic(b, wm, rt, m, "get [Symbol.toStringTag]", BI_TARR_TAG, 0);
     w_i32_const(b, PDF_ACCESSOR | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
@@ -4507,6 +4513,9 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_end(b);
     emit_typed_writes(b, wm, rt, m);
     emit_typed_slice(b, wm, rt, m);
+    emit_typed_factories(b, wm, rt, m);
+    emit_typed_copy(b, wm, rt, m);
+    emit_typed_sort(b, wm, rt, m);
     emit_typed_callbacks(b, wm, rt, m);
     emit_typed_search(b, wm, rt, m);
     emit_typed_reorder(b, wm, rt, m);

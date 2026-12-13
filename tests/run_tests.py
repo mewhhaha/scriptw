@@ -1204,6 +1204,18 @@ try { new WeakRef(Symbol.for("x")); } catch (e) { print(e.name); }
         False,
     ),
     (
+        "typed_array_factories_and_stable_sort",
+        """
+const u = Uint16Array.from(new Set([30, 12, 31, 11]), (x, i) => x + i);
+print(u.toSorted((a, b) => Math.floor(a/10)-Math.floor(b/10)).join(","));
+print(u.with(-1, 0).toReversed().join(","), u.join(","));
+const f = Float64Array.of(NaN, -0, 7, 0, -5, NaN).sort();
+print(f.join(","), 1/f[1], 1/f[2]);
+print(BigInt64Array.of(3n, -5n, 123456789012345n, 0n).sort().join(","));
+""",
+        False,
+    ),
+    (
         "typed_array_fill_and_overlap",
         """
 const a = new Uint16Array([1, 2, 3, 4]);
