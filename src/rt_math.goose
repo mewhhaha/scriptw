@@ -104,3 +104,215 @@ fn math_sum(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_f64_copysign(b); math_return(b, rt);
     w_end(b);
 }
+
+// Keep the low-order terms when exp(x) is close to one or 1+x rounds
+// to one. The inverse hyperbolic functions use the same corrections.
+fn emit_math_deltas(wm: WasmModule&, rt: const RtPlan&) {
+    {
+        var b: u8[>..] = [];
+        w_local_get(b, 0); w_f64_abs(b); w_f64_const(b, 0.5); w_f64_le(b);
+        w_if(b, WT_F64);
+            w_f64_const(b, 1.0);
+            for j in 15 {
+                w_local_get(b, 0); w_f64_mul(b); w_f64_const(b, (16 - j) as! f64); w_f64_div(b);
+                w_f64_const(b, 1.0); w_f64_add(b);
+            }
+            w_local_get(b, 0); w_f64_mul(b);
+        w_else(b);
+            w_local_get(b, 0); w_call(b, rt.fn_exp_f64); w_f64_const(b, 1.0); w_f64_sub(b);
+        w_end(b);
+        wm_set_func_body(wm, rt.fn_expm1, 0, 0, 0, b[..]);
+    }
+    {
+        var b: u8[>..] = [];
+        w_local_get(b, 0); w_f64_const(b, 1.0); w_f64_add(b); w_local_tee(b, 1);
+        w_f64_const(b, 1.0); w_f64_eq(b);
+        w_if(b, WT_VOID); w_local_get(b, 0); w_return(b); w_end(b);
+        w_local_get(b, 1); w_call(b, rt.fn_log_f64);
+        w_local_get(b, 1); w_f64_const(b, 0.0); w_f64_gt(b);
+        w_local_get(b, 1); w_f64_const(b, 1.0 / 0.0); w_f64_lt(b); w_i32_and(b);
+        w_if(b, WT_F64);
+            w_local_get(b, 0); w_local_get(b, 1); w_f64_const(b, 1.0); w_f64_sub(b); w_f64_sub(b);
+            w_local_get(b, 1); w_f64_div(b);
+        w_else(b); w_f64_const(b, 0.0); w_end(b);
+        w_f64_add(b);
+        wm_set_func_body(wm, rt.fn_log1p, 0, 0, 1, b[..]);
+    }
+}
+
+fn math_extended(b: u8[>..]&, rt: const RtPlan&) {
+    w_bi_case(b, BI_MATH_F16ROUND);
+        w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_local_set(b, 21);
+        w_pack_half(b, 21, 22); w_unpack_half_bits(b); math_return(b, rt);
+    w_end(b);
+    w_bi_case(b, BI_MATH_EXPM1);
+        w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_call(b, rt.fn_expm1); math_return(b, rt);
+    w_end(b);
+    w_bi_case(b, BI_MATH_LOG1P);
+        w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_call(b, rt.fn_log1p); math_return(b, rt);
+    w_end(b);
+    for j in 2 {
+        w_bi_case(b, if j == 0 { BI_MATH_SINH } else { BI_MATH_COSH });
+            w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_local_tee(b, 21); w_f64_abs(b); w_local_tee(b, 22);
+            w_f64_const(b, 700.0); w_f64_gt(b);
+            w_if(b, WT_F64);
+                w_local_get(b, 22); w_f64_const(b, 0.5); w_f64_mul(b); w_call(b, rt.fn_exp_f64); w_local_tee(b, 23);
+                w_f64_const(b, 0.5); w_f64_mul(b); w_local_get(b, 23); w_f64_mul(b);
+            w_else(b);
+                if j == 0 {
+                    w_local_get(b, 22); w_call(b, rt.fn_expm1); w_local_tee(b, 23);
+                    w_local_get(b, 23); w_local_get(b, 23); w_f64_const(b, 1.0); w_f64_add(b);
+                } else {
+                    w_local_get(b, 22); w_call(b, rt.fn_exp_f64); w_local_tee(b, 23);
+                    w_f64_const(b, 1.0); w_local_get(b, 23);
+                }
+                w_f64_div(b); w_f64_add(b); w_f64_const(b, 0.5); w_f64_mul(b);
+            w_end(b);
+            if j == 0 { w_local_get(b, 21); w_f64_copysign(b); }
+            math_return(b, rt);
+        w_end(b);
+        w_bi_case(b, if j == 0 { BI_MATH_ASINH } else { BI_MATH_ACOSH });
+            w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_local_tee(b, 21);
+            if j == 0 { w_f64_abs(b); }
+            w_local_tee(b, 22); w_f64_const(b, 1.0e16); w_f64_gt(b);
+            w_if(b, WT_F64);
+                w_local_get(b, 22); w_call(b, rt.fn_log_f64); w_f64_const(b, 0.6931471805599453); w_f64_add(b);
+            w_else(b);
+                if j == 0 {
+                    w_local_get(b, 22);
+                    w_local_get(b, 22); w_local_get(b, 22); w_f64_mul(b); w_local_tee(b, 23);
+                    w_local_get(b, 23); w_f64_const(b, 1.0); w_f64_add(b); w_f64_sqrt(b);
+                    w_f64_const(b, 1.0); w_f64_add(b); w_f64_div(b);
+                } else {
+                    w_local_get(b, 22); w_f64_const(b, 1.0); w_f64_lt(b);
+                    w_if(b, WT_VOID); w_f64_const(b, 0.0 / 0.0); math_return(b, rt); w_end(b);
+                    w_local_get(b, 22); w_f64_const(b, 1.0); w_f64_sub(b); w_local_tee(b, 23);
+                    w_local_get(b, 23); w_local_get(b, 22); w_f64_const(b, 1.0); w_f64_add(b); w_f64_mul(b); w_f64_sqrt(b);
+                }
+                w_f64_add(b); w_call(b, rt.fn_log1p);
+            w_end(b);
+            if j == 0 { w_local_get(b, 21); w_f64_copysign(b); }
+            math_return(b, rt);
+        w_end(b);
+    }
+    w_bi_case(b, BI_MATH_TANH);
+        w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_local_tee(b, 21); w_f64_abs(b);
+        w_f64_const(b, -2.0); w_f64_mul(b); w_call(b, rt.fn_expm1); w_local_tee(b, 22);
+        w_local_get(b, 22); w_f64_const(b, 2.0); w_f64_add(b); w_f64_div(b);
+        w_local_get(b, 21); w_f64_copysign(b); math_return(b, rt);
+    w_end(b);
+    w_bi_case(b, BI_MATH_ATANH);
+        w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_local_tee(b, 21); w_f64_abs(b); w_local_tee(b, 22);
+        w_f64_const(b, 2.0); w_f64_mul(b);
+        w_f64_const(b, 1.0); w_local_get(b, 22); w_f64_sub(b); w_f64_div(b);
+        w_call(b, rt.fn_log1p); w_f64_const(b, 0.5); w_f64_mul(b);
+        w_local_get(b, 21); w_f64_copysign(b); math_return(b, rt);
+    w_end(b);
+}
+
+// Large angles need the low bits of x * (2/pi), even when the integral
+// part is hundreds of bits long. These are the little-endian bytes of
+// floor(2^1281/pi), computed with Machin's formula at 430 decimal digits.
+fn angle_table(wm: WasmModule&, rt: RtPlan&) -> i64 {
+    let digits: const u8[160] = [
+        0x1d,0x36,0xf4,0x9a,0x20,0xbc,0xcf,0xf0,0xab,0x6b,0x7b,0xfc,0x46,0x30,0x03,0x56,
+        0x08,0x5d,0x8d,0x1f,0xb1,0x5f,0xfb,0x6b,0xea,0x92,0x52,0x8a,0xf7,0x39,0x07,0x3d,
+        0x7b,0xf1,0xe5,0xeb,0xc7,0xba,0x27,0x75,0x2d,0xea,0x5f,0x9e,0x66,0x3f,0x46,0x4f,
+        0xb7,0x09,0xcb,0x27,0xcf,0x7e,0x36,0x6d,0x1f,0x6d,0x0a,0x5a,0x8b,0x11,0x2f,0xef,
+        0x0f,0x98,0x05,0xde,0xff,0x97,0xf8,0x1f,0x3b,0x28,0xf9,0xbd,0x8b,0x5f,0x84,0x9c,
+        0xf4,0x39,0x53,0x83,0x39,0xd6,0x91,0x39,0x41,0x7e,0x5f,0xb4,0x26,0x70,0x9c,0xe9,
+        0x84,0x44,0xbb,0x2e,0xf5,0x35,0x82,0xe8,0x3e,0xa7,0x29,0xb1,0x1c,0xeb,0x1d,0xfe,
+        0x1c,0x92,0xd1,0x09,0xea,0x2e,0x49,0x06,0xe0,0xd2,0x4d,0x42,0x3a,0x6e,0x24,0xb7,
+        0x61,0xc5,0xbb,0xde,0xab,0x63,0x51,0xfe,0x41,0x90,0x43,0x3c,0x99,0x95,0x62,0xdb,
+        0xc0,0xdd,0x34,0xf5,0xd1,0x57,0x27,0xfc,0x29,0x15,0x44,0x4e,0x6e,0x83,0xf9,0xa2,
+    ];
+    let base = rt.data_end;
+    // For the smallest angle on this path the window ends six bytes
+    // above the top digit. Reserve zero-extension before other data.
+    wm_add_data(wm, base, digits[..]); rt.data_end += 168;
+    return base;
+}
+
+// Shared sin/cos. Parameters are the angle and a quadrant offset (0/1).
+fn emit_math_trig(wm: WasmModule&, rt: RtPlan&) {
+    let table = angle_table(wm, rt);
+    var b: u8[>..] = [];
+    w_local_get(b, 0); w_f64_abs(b); w_local_tee(b, 13); w_f64_const(b, 1.0 / 0.0); w_f64_lt(b); w_i32_eqz(b);
+    w_if(b, WT_VOID); w_f64_const(b, 0.0 / 0.0); w_return(b); w_end(b);
+    w_local_get(b, 13); w_f64_const(b, 0.7853981633974483); w_f64_le(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 13); w_local_set(b, 14);
+    w_else(b);
+        w_local_get(b, 13); w_f64_const(b, 131072.0); w_f64_lt(b);
+        w_if(b, WT_VOID);
+            // The product with the leading 33 bits of pi/2 is exact.
+            w_local_get(b, 13); w_f64_const(b, 0.6366197723675814); w_f64_mul(b); w_f64_nearest(b);
+            w_local_tee(b, 16); w_i32_trunc_sat_f64_u(b); w_local_set(b, 2);
+            w_local_get(b, 13);
+            let parts: const f64[3] = [1.5707963267341256, 6.077100506303966e-11, 2.0222662487959506e-21];
+            for v in parts { w_local_get(b, 16); w_f64_const(b, v); w_f64_mul(b); w_f64_sub(b); }
+            w_local_set(b, 14);
+        w_else(b);
+            // The binary point is 1280 + 1075 - biased exponent bits
+            // from the right in the product of the two integers.
+            w_local_get(b, 13); w_i64_reinterpret_f64(b); w_local_set(b, 6);
+            w_i32_const(b, 2355); w_local_get(b, 6); w_i64_const(b, 52); w_i64_shr_u(b);
+            w_i32_wrap_i64(b); w_i32_sub(b); w_local_tee(b, 5);
+            w_i32_const(b, 3); w_i32_shr_u(b); w_i32_const(b, table + 2); w_i32_add(b); w_local_tee(b, 4);
+            w_i32_const(b, 26); w_i32_sub(b); w_local_set(b, 3);
+            w_local_get(b, 6); w_i64_const(b, 4503599627370495); w_i64_and(b);
+            w_i64_const(b, 4503599627370496); w_i64_or(b); w_local_set(b, 6);
+            // Shift in one product byte per iteration. The low guard
+            // bytes absorb carry uncertainty from the omitted low digits.
+            big_loop(b, 3, 4);
+                w_local_get(b, 3); w_i32_load8_u(b, 0); w_i64_extend_i32_u(b); w_local_get(b, 6);
+                w_i64_mul(b); w_local_get(b, 7); w_i64_add(b); w_local_set(b, 7);
+                for j in 3 {
+                    w_local_get(b, 8 + j); w_i64_const(b, 8); w_i64_shr_u(b);
+                    w_local_get(b, if j == 2 { 7 } else { 9 + j }); w_i64_const(b, 56); w_i64_shl(b);
+                    w_i64_or(b); w_local_set(b, 8 + j);
+                }
+                w_local_get(b, 7); w_i64_const(b, 8); w_i64_shr_u(b); w_local_set(b, 7);
+            big_next(b, 3);
+            w_local_get(b, 5); w_i32_const(b, 7); w_i32_and(b); w_i32_const(b, 48); w_i32_add(b); w_local_set(b, 5);
+            w_local_get(b, 10); w_local_get(b, 5); w_i64_extend_i32_u(b); w_i64_shr_u(b); w_i32_wrap_i64(b); w_local_set(b, 2);
+            // Signed 128-bit fraction relative to the nearest quadrant.
+            for j in 2 {
+                w_local_get(b, 10 - j); w_i32_const(b, 64); w_local_get(b, 5); w_i32_sub(b); w_i64_extend_i32_u(b); w_i64_shl(b);
+                w_local_get(b, 9 - j); w_local_get(b, 5); w_i64_extend_i32_u(b); w_i64_shr_u(b); w_i64_or(b);
+                w_local_set(b, 11 + j);
+            }
+            w_local_get(b, 11); w_i64_const(b, 0); w_i64_lt_s(b);
+            w_if(b, WT_VOID);
+                big_step(b, 2, 1);
+                w_i64_const(b, 0); w_local_get(b, 11); w_i64_sub(b);
+                w_local_get(b, 12); w_i64_eqz(b); w_i32_eqz(b); w_i64_extend_i32_u(b); w_i64_sub(b); w_local_set(b, 11);
+                w_i64_const(b, 0); w_local_get(b, 12); w_i64_sub(b); w_local_set(b, 12);
+                w_f64_const(b, -1.5707963267948966); w_local_set(b, 16);
+            w_else(b); w_f64_const(b, 1.5707963267948966); w_local_set(b, 16); w_end(b);
+            w_local_get(b, 11); w_f64_convert_i64_u(b);
+            w_local_get(b, 12); w_f64_convert_i64_u(b); w_f64_const(b, 5.421010862427522e-20); w_f64_mul(b);
+            w_f64_add(b); w_f64_const(b, 5.421010862427522e-20); w_f64_mul(b);
+            w_local_get(b, 16); w_f64_mul(b); w_local_set(b, 14);
+        w_end(b);
+    w_end(b);
+    w_local_get(b, 2); w_local_get(b, 1); w_i32_add(b); w_local_set(b, 2);
+    w_local_get(b, 14); w_local_get(b, 14); w_f64_mul(b); w_f64_neg(b); w_local_set(b, 15);
+    w_local_get(b, 2); w_i32_const(b, 1); w_i32_and(b); w_if(b, WT_F64);
+    for j in 2 {
+        if j != 0 { w_else(b); }
+        w_f64_const(b, 1.0);
+        for i in 9 {
+            let n = 18 + j - i * 2;
+            w_local_get(b, 15); w_f64_mul(b); w_f64_const(b, (n * (n - 1)) as! f64); w_f64_div(b);
+            w_f64_const(b, 1.0); w_f64_add(b);
+        }
+        if j == 1 { w_local_get(b, 14); w_f64_mul(b); }
+    }
+    w_end(b); w_local_set(b, 14);
+    w_local_get(b, 2); w_i32_const(b, 2); w_i32_and(b); w_i32_eqz(b);
+    w_local_get(b, 1); w_i32_eqz(b); w_local_get(b, 0); w_i64_reinterpret_f64(b); w_i64_const(b, 0); w_i64_lt_s(b); w_i32_and(b);
+    w_i32_xor(b);
+    w_if(b, WT_F64); w_local_get(b, 14); w_else(b); w_local_get(b, 14); w_f64_neg(b); w_end(b);
+    wm_set_func_body(wm, rt.fn_trig, 4, 7, 4, b[..]);
+}

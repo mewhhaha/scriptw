@@ -1145,6 +1145,15 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_num_prop(b, wm, rt, m, 2, "LOG10E", 0.4342944819032518);
     w_def_num_prop(b, wm, rt, m, 2, "SQRT2", 1.4142135623730951);
     w_def_num_prop(b, wm, rt, m, 2, "SQRT1_2", 0.7071067811865476);
+    w_def_builtin(b, wm, rt, m, 2, "expm1", BI_MATH_EXPM1, 1);
+    w_def_builtin(b, wm, rt, m, 2, "log1p", BI_MATH_LOG1P, 1);
+    w_def_builtin(b, wm, rt, m, 2, "f16round", BI_MATH_F16ROUND, 1);
+    w_def_builtin(b, wm, rt, m, 2, "sinh", BI_MATH_SINH, 1);
+    w_def_builtin(b, wm, rt, m, 2, "cosh", BI_MATH_COSH, 1);
+    w_def_builtin(b, wm, rt, m, 2, "tanh", BI_MATH_TANH, 1);
+    w_def_builtin(b, wm, rt, m, 2, "asinh", BI_MATH_ASINH, 1);
+    w_def_builtin(b, wm, rt, m, 2, "acosh", BI_MATH_ACOSH, 1);
+    w_def_builtin(b, wm, rt, m, 2, "atanh", BI_MATH_ATANH, 1);
     w_def_builtin(b, wm, rt, m, 2, "sumPrecise", BI_MATH_SUM, 1);
     w_def_builtin(b, wm, rt, m, 2, "abs", BI_MATH_ABS, 1);
     w_def_builtin(b, wm, rt, m, 2, "floor", BI_MATH_FLOOR, 1);
@@ -2141,13 +2150,19 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
 
     // ---- Math methods ----
     math_sum(b, wm, rt, m);
+    math_extended(b, rt);
     w_bi_case(b, BI_MATH_ABS); w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_f64_abs(b); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
     w_bi_case(b, BI_MATH_FLOOR); w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_f64_floor(b); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
     w_bi_case(b, BI_MATH_CEIL); w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_f64_ceil(b); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
     w_bi_case(b, BI_MATH_TRUNC); w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_f64_trunc(b); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
     w_bi_case(b, BI_MATH_ROUND);
         w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_local_tee(b, 21);
-        w_f64_const(b, 0.5); w_f64_add(b); w_f64_floor(b); w_call(b, rt.fn_box_f64); w_return(b);
+        // Nearest-even differs from round-to-positive only at exact
+        // half steps that rounded down. Never add 0.5 to a large input.
+        w_f64_nearest(b); w_local_set(b, 22);
+        w_local_get(b, 21); w_local_get(b, 22); w_f64_sub(b); w_f64_const(b, 0.5); w_f64_eq(b);
+        w_if(b, WT_VOID); w_local_get(b, 22); w_f64_const(b, 1.0); w_f64_add(b); w_local_set(b, 22); w_end(b);
+        w_local_get(b, 22); w_local_get(b, 21); w_f64_copysign(b); math_return(b, rt);
     w_end(b);
     w_bi_case(b, BI_MATH_SQRT); w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_f64_sqrt(b); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
     w_bi_case(b, BI_MATH_POW);
@@ -2155,34 +2170,39 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_bi_arg(b, 1); w_call(b, rt.fn_to_num);
         w_call(b, rt.fn_pow_f64); w_call(b, rt.fn_box_f64); w_return(b);
     w_end(b);
-    w_bi_case(b, BI_MATH_SIN); w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_call(b, rt.fn_sin_f64); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
-    w_bi_case(b, BI_MATH_COS); w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_call(b, rt.fn_cos_f64); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
+    w_bi_case(b, BI_MATH_SIN); w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_i32_const(b, 0); w_call(b, rt.fn_trig); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
+    w_bi_case(b, BI_MATH_COS); w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_i32_const(b, 1); w_call(b, rt.fn_trig); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
     w_bi_case(b, BI_MATH_TAN);
         w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_local_tee(b, 21);
-        w_call(b, rt.fn_sin_f64); w_local_get(b, 21); w_call(b, rt.fn_cos_f64); w_f64_div(b); w_call(b, rt.fn_box_f64); w_return(b);
+        w_i32_const(b, 0); w_call(b, rt.fn_trig); w_local_get(b, 21); w_i32_const(b, 1); w_call(b, rt.fn_trig); w_f64_div(b); w_call(b, rt.fn_box_f64); w_return(b);
     w_end(b);
     w_bi_case(b, BI_MATH_EXP); w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_call(b, rt.fn_exp_f64); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
     w_bi_case(b, BI_MATH_LOG); w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_call(b, rt.fn_log_f64); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
-    w_bi_case(b, BI_MATH_LOG2); w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_call(b, rt.fn_log_f64); w_f64_const(b, 1.4426950408889634); w_f64_mul(b); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
-    w_bi_case(b, BI_MATH_LOG10); w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_call(b, rt.fn_log_f64); w_f64_const(b, 0.4342944819032518); w_f64_mul(b); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
+    w_bi_case(b, BI_MATH_LOG2); w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_call(b, rt.fn_log2); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
+    w_bi_case(b, BI_MATH_LOG10); w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_call(b, rt.fn_log10); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
     w_bi_case(b, BI_MATH_ATAN); w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_call(b, rt.fn_atan_f64); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
     w_bi_case(b, BI_MATH_ATAN2);
         w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_local_set(b, 21); // y
         w_bi_arg(b, 1); w_call(b, rt.fn_to_num); w_local_set(b, 22); // x
-        w_local_get(b, 22); w_f64_const(b, 0.0); w_f64_gt(b);
-        w_if(b, WT_VOID); w_local_get(b, 21); w_local_get(b, 22); w_f64_div(b); w_call(b, rt.fn_atan_f64); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
-        w_local_get(b, 22); w_f64_const(b, 0.0); w_f64_lt(b);
-        w_if(b, WT_VOID);
-            w_local_get(b, 21); w_local_get(b, 22); w_f64_div(b); w_call(b, rt.fn_atan_f64);
-            w_local_get(b, 21); w_f64_const(b, 0.0); w_f64_ge(b);
-            w_if(b, WT_F64); w_f64_const(b, 3.141592653589793); w_else(b); w_f64_const(b, -3.141592653589793); w_end(b);
-            w_f64_add(b); w_call(b, rt.fn_box_f64); w_return(b);
+        for j in 2 {
+            w_local_get(b, 21 + j); w_local_get(b, 21 + j); w_f64_ne(b);
+            w_if(b, WT_VOID); w_local_get(b, 21 + j); math_return(b, rt); w_end(b);
+        }
+        // Reduce both axes to the first quadrant, then restore their signs.
+        w_local_get(b, 21); w_f64_const(b, 0.0); w_f64_eq(b);
+        w_if(b, WT_F64); w_f64_const(b, 0.0);
+        w_else(b);
+            w_local_get(b, 21); w_f64_abs(b); w_local_get(b, 22); w_f64_abs(b); w_f64_eq(b);
+            w_if(b, WT_F64); w_f64_const(b, 0.7853981633974483);
+            w_else(b);
+                w_local_get(b, 21); w_local_get(b, 22); w_f64_div(b); w_f64_abs(b); w_call(b, rt.fn_atan_f64);
+            w_end(b);
         w_end(b);
-        w_local_get(b, 21); w_f64_const(b, 0.0); w_f64_gt(b);
-        w_if(b, WT_F64); w_f64_const(b, 1.5707963267948966);
-        w_else(b); w_local_get(b, 21); w_f64_const(b, 0.0); w_f64_lt(b); w_if(b, WT_F64); w_f64_const(b, -1.5707963267948966); w_else(b); w_f64_const(b, 0.0); w_end(b);
-        w_end(b);
-        w_call(b, rt.fn_box_f64); w_return(b);
+        w_local_set(b, 23);
+        w_local_get(b, 22); w_i64_reinterpret_f64(b); w_i64_const(b, 0); w_i64_lt_s(b);
+        w_if(b, WT_F64); w_f64_const(b, 3.141592653589793); w_local_get(b, 23); w_f64_sub(b);
+        w_else(b); w_local_get(b, 23); w_end(b);
+        w_local_get(b, 21); w_f64_copysign(b); math_return(b, rt);
     w_end(b);
     w_bi_case(b, BI_MATH_ASIN);
         w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_local_tee(b, 21);
@@ -2201,16 +2221,33 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 21); w_f64_copysign(b); w_call(b, rt.fn_box_f64); w_return(b);
     w_end(b);
     w_bi_case(b, BI_MATH_HYPOT);
+        // Accumulate squares relative to the largest absolute input. All
+        // conversions are observable, even after an infinity or NaN.
         w_f64_const(b, 0.0); w_local_set(b, 21);
+        w_f64_const(b, 0.0); w_local_set(b, 23);
         w_i32_const(b, 0); w_local_set(b, 5);
         w_block(b, WT_VOID); w_loop(b, WT_VOID);
             w_local_get(b, 5); w_local_get(b, 3); w_i32_ge_u(b); w_br_if(b, 1);
             w_local_get(b, 2); w_local_get(b, 5); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_i64_load(b, 0);
-            w_call(b, rt.fn_to_num); w_local_tee(b, 22); w_local_get(b, 22); w_f64_mul(b);
-            w_local_get(b, 21); w_f64_add(b); w_local_set(b, 21);
-            w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5); w_br(b, 0);
+            w_call(b, rt.fn_to_num); w_f64_abs(b); w_local_set(b, 22);
+            w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5);
+            w_local_get(b, 22); w_f64_const(b, 0.0); w_f64_eq(b); w_br_if(b, 0);
+            w_local_get(b, 22); w_local_get(b, 23); w_f64_gt(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 21); w_local_get(b, 23); w_local_get(b, 22); w_f64_div(b);
+                w_local_get(b, 22); w_local_set(b, 23);
+                w_local_tee(b, 22); w_local_get(b, 22); w_f64_mul(b); w_f64_mul(b);
+                w_f64_const(b, 1.0); w_f64_add(b); w_local_set(b, 21);
+            w_else(b);
+                w_local_get(b, 22); w_local_get(b, 23); w_f64_div(b); w_local_tee(b, 22); w_local_get(b, 22); w_f64_mul(b);
+                w_local_get(b, 21); w_f64_add(b); w_local_set(b, 21);
+            w_end(b);
+            w_br(b, 0);
         w_end(b); w_end(b);
-        w_local_get(b, 21); w_f64_sqrt(b); w_call(b, rt.fn_box_f64); w_return(b);
+        w_local_get(b, 23); w_f64_const(b, 1.0 / 0.0); w_f64_eq(b);
+        w_if(b, WT_F64); w_local_get(b, 23);
+        w_else(b); w_local_get(b, 21); w_f64_sqrt(b); w_local_get(b, 23); w_f64_mul(b); w_end(b);
+        math_return(b, rt);
     w_end(b);
     w_bi_case(b, BI_MATH_MIN);
         w_f64_const(b, 1.0 / 0.0); w_local_set(b, 21);

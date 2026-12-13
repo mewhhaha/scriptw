@@ -388,7 +388,12 @@ fn w_pack_half(b: u8[>..]&, value: i64, magnitude: i64) {
 }
 
 fn w_unpack_half(b: u8[>..]&) {
-    w_i32_load16_u(b, 0); w_local_tee(b, 7); w_i32_const(b, 10); w_i32_shr_u(b);
+    w_i32_load16_u(b, 0);
+    w_unpack_half_bits(b);
+}
+
+fn w_unpack_half_bits(b: u8[>..]&) {
+    w_local_tee(b, 7); w_i32_const(b, 10); w_i32_shr_u(b);
     w_i32_const(b, 31); w_i32_and(b); w_local_set(b, 8);
     w_local_get(b, 7); w_i32_const(b, 1023); w_i32_and(b); w_local_set(b, 6);
     w_local_get(b, 8); w_i32_eqz(b);

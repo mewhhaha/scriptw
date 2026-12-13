@@ -39,6 +39,22 @@ DIFF_TESTS: list[tuple[str, str, bool]] = [
         False,
     ),
     (
+        "math_reduction_and_signed_zero",
+        """
+for (const x of [0, -0, 0.49999999999999994, -0.5, 4503599627370497]) {
+  print(Object.is(Math.round(x), -0), Math.round(x), Object.is(Math.atan2(x, 1), -0));
+}
+for (const x of [131072, 1e30, Number.MAX_VALUE]) {
+  print(Math.round(Math.sin(x)*1e9), Math.round(Math.cos(x)*1e9));
+}
+print(Math.log2(Number.MIN_VALUE), Math.f16round(65519), Math.f16round(65520));
+print(Math.hypot(Infinity, NaN), Math.hypot(3e200, 4e200) / 1e200);
+print(Math.expm1(1e-20) === 1e-20, Math.log1p(1e-20) === 1e-20);
+print(Object.is(-4 % 2, -0), Number.MAX_VALUE % Number.MIN_VALUE, 2.5 % Infinity);
+        """,
+        False,
+    ),
+    (
         "computed_names_and_static_initialization",
         """
 const sym = Symbol("n"), events = [];

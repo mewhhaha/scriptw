@@ -909,17 +909,25 @@ fn emit_rt_exp_f64(wm: WasmModule&, rt: const RtPlan&) {
     w_local_get(b, 0); w_f64_const(b, -745.1332191019412); w_f64_lt(b);
     w_if(b, WT_VOID); w_f64_const(b, 0.0); w_return(b); w_end(b);
     w_local_get(b, 0); w_f64_const(b, 1.4426950408889634); w_f64_mul(b); w_f64_nearest(b); w_i32_trunc_sat_f64_s(b); w_local_set(b, 1);
-    w_local_get(b, 0); w_local_get(b, 1); w_f64_convert_i32_s(b); w_f64_const(b, 0.6931471805599453); w_f64_mul(b); w_f64_sub(b); w_local_set(b, 2);
-    // 11-term Horner polynomial for exp(r) on [-0.35, 0.35] -> < 1 ULP!
-    w_f64_const(b, 1.0); w_local_set(b, 4);
-    w_f64_const(b, 1.0); w_local_set(b, 3);
-    // Unrolled loop 1..12
-    var n: i64 = 1;
-    while n <= 12 {
-        w_local_get(b, 3); w_local_get(b, 2); w_f64_mul(b); w_f64_const(b, n as! f64); w_f64_div(b); w_local_tee(b, 3);
-        w_local_get(b, 4); w_f64_add(b); w_local_set(b, 4);
-        n += 1;
+    // Split ln(2) so the product with the high part is exact.
+    w_local_get(b, 0);
+    for j in 2 {
+        w_local_get(b, 1); w_f64_convert_i32_s(b);
+        w_f64_const(b, if j == 0 { 0.6931471803691238 } else { 1.9082149292705877e-10 });
+        w_f64_mul(b); w_f64_sub(b);
     }
+    w_local_set(b, 2);
+    w_f64_const(b, 1.0);
+    for j in 14 {
+        w_local_get(b, 2); w_f64_mul(b); w_f64_const(b, (14 - j) as! f64); w_f64_div(b);
+        w_f64_const(b, 1.0); w_f64_add(b);
+    }
+    w_local_set(b, 4);
+    w_local_get(b, 1); w_i32_const(b, 1024); w_i32_eq(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 4); w_f64_const(b, 2.0); w_f64_mul(b); w_local_set(b, 4);
+        w_i32_const(b, 1023); w_local_set(b, 1);
+    w_end(b);
     // Scale by 2^k (split if k < -1022).
     w_local_get(b, 1); w_i32_const(b, -1022); w_i32_lt_s(b);
     w_if(b, WT_VOID);
@@ -932,7 +940,7 @@ fn emit_rt_exp_f64(wm: WasmModule&, rt: const RtPlan&) {
     wm_set_func_body(wm, rt.fn_exp_f64, 1, 0, 4, b[..]);
 }
 
-fn emit_rt_log_f64(wm: WasmModule&, rt: const RtPlan&) {
+fn emit_rt_log_f64(wm: WasmModule&, rt: const RtPlan&, base: i64, fid: i64) {
     var b: u8[>..] = [];
     // param 0: x; locals i32: 1=e; locals i64: 2=bits; locals f64: 3=m, 4=y, 5=y2, 6=term, 7=sum
     w_local_get(b, 0); w_f64_const(b, 0.0); w_f64_lt(b);
@@ -944,9 +952,15 @@ fn emit_rt_log_f64(wm: WasmModule&, rt: const RtPlan&) {
     w_local_get(b, 0); w_local_get(b, 0); w_f64_ne(b);
     w_if(b, WT_VOID); w_f64_const(b, 0.0 / 0.0); w_return(b); w_end(b);
 
+    // Scale subnormals first, then compensate their exponent.
+    w_local_get(b, 0); w_f64_const(b, 2.2250738585072014e-308); w_f64_lt(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 0); w_f64_const(b, 4503599627370496.0); w_f64_mul(b); w_local_set(b, 0);
+        w_i32_const(b, -52); w_local_set(b, 1);
+    w_end(b);
     // Extract exponent & normalize mantissa to [sqrt(0.5), sqrt(2)].
     w_local_get(b, 0); w_i64_reinterpret_f64(b); w_local_tee(b, 2);
-    w_i64_const(b, 52); w_i64_shr_u(b); w_i32_wrap_i64(b); w_i32_const(b, 1023); w_i32_sub(b); w_local_set(b, 1);
+    w_i64_const(b, 52); w_i64_shr_u(b); w_i32_wrap_i64(b); w_i32_const(b, 1023); w_i32_sub(b); w_local_get(b, 1); w_i32_add(b); w_local_set(b, 1);
     w_local_get(b, 2); w_i64_const(b, 4503599627370495); w_i64_and(b);
     w_i64_const(b, 4607182418800017408); w_i64_or(b); // exponent = 1023 -> [1, 2)
     w_f64_reinterpret_i64(b); w_local_tee(b, 3);
@@ -970,9 +984,19 @@ fn emit_rt_log_f64(wm: WasmModule&, rt: const RtPlan&) {
         k += 2;
     }
     w_local_get(b, 7); w_f64_const(b, 2.0); w_f64_mul(b);
-    w_local_get(b, 1); w_f64_convert_i32_s(b); w_f64_const(b, 0.6931471805599453); w_f64_mul(b);
-    w_f64_add(b);
-    wm_set_func_body(wm, rt.fn_log_f64, 1, 1, 5, b[..]);
+    if base == 2 {
+        w_f64_const(b, 1.4426950408889634); w_f64_mul(b);
+        w_local_get(b, 1); w_f64_convert_i32_s(b); w_f64_add(b);
+    } else {
+        if base == 10 { w_f64_const(b, 0.4342944819032518); w_f64_mul(b); }
+        for j in 2 {
+            w_local_get(b, 1); w_f64_convert_i32_s(b);
+            if base == 10 { w_f64_const(b, if j == 0 { 3.6942390771589308e-13 } else { 0.30102999566361177 }); }
+            else { w_f64_const(b, if j == 0 { 1.9082149292705877e-10 } else { 0.6931471803691238 }); }
+            w_f64_mul(b); w_f64_add(b);
+        }
+    }
+    wm_set_func_body(wm, fid, 1, 1, 5, b[..]);
 }
 
 fn emit_rt_pow_f64(wm: WasmModule&, rt: const RtPlan&) {
@@ -1044,49 +1068,10 @@ fn emit_rt_pow_f64(wm: WasmModule&, rt: const RtPlan&) {
     wm_set_func_body(wm, rt.fn_pow_f64, 1, 0, 1, b[..]);
 }
 
-fn emit_rt_sin_f64(wm: WasmModule&, rt: const RtPlan&) {
-    var b: u8[>..] = [];
-    // param 0: x; locals i32: 1=q; locals f64: 2=r, 3=r2, 4=term, 5=sum
-    // Range reduction to [-pi, pi] then [-pi/2, pi/2].
-    w_local_get(b, 0); w_f64_const(b, 0.15915494309189535); w_f64_mul(b); w_f64_nearest(b);
-    w_f64_const(b, 6.283185307179586); w_f64_mul(b);
-    w_local_get(b, 0); w_local_set(b, 2);
-    w_local_get(b, 2); w_local_set(b, 3); // temp swap via subtraction below:
-    // Actually simpler: r = x - nearest(x / (2*pi)) * (2*pi)
-    w_drop(b);
-    w_local_get(b, 0);
-    w_local_get(b, 0); w_f64_const(b, 0.15915494309189535); w_f64_mul(b); w_f64_nearest(b);
-    w_f64_const(b, 6.283185307179586); w_f64_mul(b);
-    w_f64_sub(b); w_local_set(b, 2);
-    // Fold into [-pi/2, pi/2]: if r > pi/2 -> r = pi - r; if r < -pi/2 -> r = -pi - r
-    w_local_get(b, 2); w_f64_const(b, 1.5707963267948966); w_f64_gt(b);
-    w_if(b, WT_VOID); w_f64_const(b, 3.141592653589793); w_local_get(b, 2); w_f64_sub(b); w_local_set(b, 2); w_end(b);
-    w_local_get(b, 2); w_f64_const(b, -1.5707963267948966); w_f64_lt(b);
-    w_if(b, WT_VOID); w_f64_const(b, -3.141592653589793); w_local_get(b, 2); w_f64_sub(b); w_local_set(b, 2); w_end(b);
-    // Taylor series: r - r^3/3! + r^5/5! - ... up to r^17/17!
-    w_local_get(b, 2); w_local_get(b, 2); w_f64_mul(b); w_local_set(b, 3);
-    w_local_get(b, 2); w_local_set(b, 4);
-    w_local_get(b, 2); w_local_set(b, 5);
-    var k: i64 = 3;
-    while k <= 17 {
-        w_local_get(b, 4); w_local_get(b, 3); w_f64_mul(b); w_f64_neg(b);
-        w_f64_const(b, ((k - 1) * k) as! f64); w_f64_div(b); w_local_tee(b, 4);
-        w_local_get(b, 5); w_f64_add(b); w_local_set(b, 5);
-        k += 2;
-    }
-    w_local_get(b, 5);
-    wm_set_func_body(wm, rt.fn_sin_f64, 1, 0, 4, b[..]);
-}
-
-fn emit_rt_cos_f64(wm: WasmModule&, rt: const RtPlan&) {
-    var b: u8[>..] = [];
-    w_local_get(b, 0); w_f64_const(b, 1.5707963267948966); w_f64_add(b);
-    w_call(b, rt.fn_sin_f64);
-    wm_set_func_body(wm, rt.fn_cos_f64, 0, 0, 0, b[..]);
-}
-
 fn emit_rt_atan_f64(wm: WasmModule&, rt: const RtPlan&) {
     var b: u8[>..] = [];
+    w_local_get(b, 0); w_f64_abs(b); w_f64_const(b, 1.0e-9); w_f64_lt(b);
+    w_if(b, WT_VOID); w_local_get(b, 0); w_return(b); w_end(b);
     // param 0: x; locals i32: 1=neg, 2=inv; locals f64: 3=ax, 4=y, 5=y2, 6=term, 7=sum
     w_local_get(b, 0); w_f64_const(b, 0.0); w_f64_lt(b);
     w_if(b, WT_VOID);
@@ -1108,7 +1093,7 @@ fn emit_rt_atan_f64(wm: WasmModule&, rt: const RtPlan&) {
     w_local_get(b, 4); w_local_set(b, 6);
     w_local_get(b, 4); w_local_set(b, 7);
     var k: i64 = 3;
-    while k <= 21 {
+    while k <= 41 {
         w_local_get(b, 6); w_local_get(b, 5); w_f64_mul(b); w_f64_neg(b); w_local_tee(b, 6);
         w_f64_const(b, k as! f64); w_f64_div(b);
         w_local_get(b, 7); w_f64_add(b); w_local_set(b, 7);
