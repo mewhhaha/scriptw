@@ -145,7 +145,7 @@ fn every_raw_producer_constructs_the_fixed_identity_token() {
     let facade = normalized(bounded(
         OPERATIONS_SOURCE,
         "    pub(crate) fn emit_tagged_to_primitive_locals_pending(",
-        "    pub(crate) fn emit_tagged_to_primitive_locals_pending_inner(",
+        "    pub(crate) fn emit_tagged_to_primitive_locals_pending_dynamic(",
     ));
     let compilers = normalized(bounded(
         HELPER_COMPILERS,
@@ -153,15 +153,41 @@ fn every_raw_producer_constructs_the_fixed_identity_token() {
         "    pub(super) fn compile_value_to_property_key_helper(",
     ));
     let rows = normalized(HELPER_SOURCE);
-    for hint in ["Default", "Number", "String"] {
-        assert!(facade.contains(&format!("ToPrimitiveHint::{hint}=>schema.call_value_helper_catching(crate::runtime_helpers::ValueToPrimitive{hint}Arguments::new(input,self.current_environment(),self.current_program(),),result,base,function,)")));
-        assert!(compilers.contains(&format!("ToPrimitiveHint::{hint}=>{{letparameters=self.helper_parameters::<crate::runtime_helpers::ValueToPrimitive{hint}Parameters>")));
-        assert!(rows.contains(&format!("ValueToPrimitive{hint}/ValueToPrimitive{hint}Arguments/ValueToPrimitive{hint}Parameters/\"value_to_primitive_{}\"{{input:Value,caller_environment:(RefEnvironmentNullable),caller_program:Program}}=>Value;", hint.to_ascii_lowercase())));
-    }
+    assert!(rows.contains(concat!(
+        "ValueToPrimitive/ValueToPrimitiveArguments/ValueToPrimitiveParameters/",
+        r#""value_to_primitive"{input:Value,hint:I32,caller_environment:(RefEnvironmentNullable),"#,
+        "caller_program:Program}=>Value;",
+    )));
+    // No other caller may supply a raw integer instead of encoding a closed hint.
+    let source_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    assert_eq!(
+        recursive_rust_source_count(&source_root, "ValueToPrimitiveArguments::new("),
+        1
+    );
+    let encoding = normalized(bounded(
+        HELPER_SOURCE,
+        "pub(crate) const fn to_primitive_hint_code(",
+        "\n    }",
+    ));
+    assert_eq!(
+        encoding,
+        concat!(
+            "hint:ToPrimitiveHint)->i32{matchhint{",
+            "ToPrimitiveHint::Default=>0,ToPrimitiveHint::Number=>1,ToPrimitiveHint::String=>2,}",
+        )
+    );
     // Primitive inputs bypass conversion. For objects the helper returns a
     // Value on success and the catch boundary restores the full completion.
-    assert!(facade.contains("self.emit_is_primitive_tag_i32(input.tag(),function);self.open_frame(ControlFrameKind::If,function);result.set_normal(input,function);function.instruction(&Instruction::Else);matchhint{"));
-    assert_eq!(facade.matches(".call_value_helper_catching(").count(), 3);
+    assert!(facade.contains(concat!(
+        "self.emit_is_primitive_tag_i32(input.tag(),function);",
+        "self.open_frame(ControlFrameKind::If,function);result.set_normal(input,function);",
+        "function.instruction(&Instruction::Else);schema.call_value_helper_catching(",
+        "crate::runtime_helpers::ValueToPrimitiveArguments::new(input,",
+        "crate::gc_types::GcIndex::Constant(",
+        "crate::runtime_helpers::RuntimeHelperId::to_primitive_hint_code(hint)asu32,),",
+        "self.current_environment(),self.current_program(),),result,base,function,);",
+    )));
+    assert_eq!(facade.matches(".call_value_helper_catching(").count(), 1);
     let catching = normalized(bounded(
         HELPER_SOURCE,
         "pub(crate) fn call_value_helper_catching<",
@@ -175,24 +201,22 @@ fn every_raw_producer_constructs_the_fixed_identity_token() {
     assert!(!facade.contains("_=>"));
     assert!(!facade.contains("emit_object_read_with_throw_routing"));
     assert!(!facade.contains("emit_object_read_kernel"));
-    assert!(compilers.contains("self.begin_helper_body(RuntimeHelperId::helper_for(hint))"));
+    assert!(compilers.contains("self.begin_helper_body(RuntimeHelperId::ValueToPrimitive)"));
+    assert!(compilers.contains(concat!(
+        "self.helper_parameters::<crate::runtime_helpers::ValueToPrimitiveParameters>(&mutfunction);",
+        "letresult=schema.reserve_completion(&mutfunction);",
+        "self.emit_tagged_to_primitive_locals_pending_dynamic(",
+        "parameters.hint,&parameters.input,&result,&mutfunction,)?;",
+        "self.emit_completion_return_values(&result,&mutfunction);",
+        "parameters.release(&mutfunction);result.clear(&mutfunction);",
+    )));
     assert_eq!(
-        compilers
-            .matches("self.emit_tagged_to_primitive_locals_pending_inner(")
-            .count(),
-        3
-    );
-    assert_eq!(
-        compilers
-            .matches("self.emit_completion_return_values(&result,&mutfunction)")
-            .count(),
-        3
-    );
-    assert_eq!(
-        compilers
-            .matches("parameters.release(&mutfunction)")
-            .count(),
-        3
+        recursive_rust_source_count(
+            &source_root,
+            ".emit_tagged_to_primitive_locals_pending_dynamic("
+        ),
+        1,
+        "only the registered helper may emit the conversion body",
     );
     assert!(!compilers.contains("self.emit_tagged_to_primitive_locals_pending("));
     assert!(!facade.contains("payload_local"));

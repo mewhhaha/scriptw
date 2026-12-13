@@ -328,7 +328,10 @@ replace the [published full-suite result](docs/rust-rewrite/test262-current.md).
 
 ## Benchmark charts
 
-The edge latency chart reads published process samples. Rendering executes no
+The [README edge chart](docs/rust-rewrite/assets/local-20261213/edge-latency.svg)
+reads the [December 13 samples](docs/rust-rewrite/assets/local-20261213/edge-measurements.json.xz).
+To render a previous run, pass its archive path as the positional argument.
+The renderer writes `edge-latency.svg` next to that archive and executes no
 JavaScript, Wasm or native program images. Use Matplotlib 3.11.2 to reproduce
 the committed SVG. [Current benchmark details](docs/rust-rewrite/benchmarks.md)
 
@@ -502,20 +505,54 @@ The harness checks all three outputs and rotates launch order. Compare only prog
 
 #### Static runner for Linux x86-64
 
-On Linux x86-64 with glibc, lld and the static C libraries installed, build the full runner with `python3 -B scripts/limited_verification.py -- cargo build-runner-static`. This Cargo alias applies static PIE linking and packed relative relocations to the final executable only. It retains support for linked and standalone images. The executable includes the C runtime, which increases its size and requires a rebuild to pick up C runtime updates.
+A native Linux x86-64 GNU release build of `scriptw-run` selects static PIE with packed relative relocations when it detects the workspace’s default linker flags, glibc 2.36 or newer, lld with input remapping and the static system archives. This affects only the runner executable. It supports both linked and standalone images. The executable includes the C runtime, which increases its size and requires a rebuild to pick up C runtime updates.
 
-Copy the result out of `target/release/scriptw-run` before rebuilding the dynamically linked runner. Use the same images from the same compiler for both links. Rebuild the compiler if the source fingerprint changed.
+Other targets, custom linkers and builds missing prerequisites retain the toolchain’s normal link mode. Use `file target/release/scriptw-run` to check the result. To compare links, save each binary before the next build and use the same precompiled images for both.
+
+```sh
+SCRIPTW_RUN_DYNAMIC=1 python3 -B scripts/limited_verification.py -- cargo build --locked --release -p scriptw-run --bin scriptw-run
+cp target/release/scriptw-run target/release/scriptw-run-dynamic
+python3 -B scripts/limited_verification.py -- cargo build --locked --release -p scriptw-run --bin scriptw-run
+file target/release/scriptw-run target/release/scriptw-run-dynamic
+```
+
+The explicit `cargo build-runner-static` alias requests static CRT linking from rustc on Linux x86-64. It requires the static libraries and a glibc that supports packed relative relocations.
+
+#### Diagnosing launch costs and standalone size
+
+On Linux, build the diagnostic runner against the same source and feature set as the image producer. For a static comparison on the glibc and lld setup above, run these commands with `image` set to a trusted, matching `.swep` file.
+
+```sh
+python3 -B scripts/limited_verification.py -- cargo rustc --release --locked -p scriptw-run --example launch_profile -- -C target-feature=+crt-static -C link-arg=-Wl,-z,pack-relative-relocs
+python3 -B scripts/limited_verification.py -- target/release/examples/launch_profile "$image"
+```
+
+The program keeps stdout intact and prints a tab-separated report on stderr after dropping the runtime. CPU time, minor faults, allocation calls and requested bytes are phase deltas. Live bytes and the high-water mark are process totals. These counters include the profiler's own Rust allocations and exclude memory mappings and managed Wasm objects. The first interval starts at process creation. The last ends before the report and process exit. Use the ordinary runner for end-to-end comparisons.
+
+To trace standalone size, set `source_file` to the input and `aot` to the pinned wtime executable from the next section. Use a distinct output directory per invocation. The sidecar names surviving functions and records direct calls, function references, signatures and data uses. The Python tool uses GNU `readelf` to match wtime's DWARF line ranges to Wasm byte offsets.
+
+```sh
+out=$(mktemp -d target/size-map.XXXXXX)
+SCRIPTW_WASI_MAP_PATH="$out/map.tsv" python3 -B scripts/limited_verification.py -- target/release/scriptw --jobs 1 build wasi "$source_file" -o "$out/app.wasm"
+python3 -B scripts/limited_verification.py -- "$aot" "$out/app.wasm" --backend x64 --opt-size -o "$out/app"
+python3 -B scripts/limited_verification.py -- "$aot" "$out/app.wasm" --backend x64 --opt-size --debug-info -o "$out/debug"
+python3 -B scripts/limited_verification.py -- python3 -B scripts/wasi-size-map.py "$out/app.wasm" "$out/map.tsv" --native "$out/app" "$out/debug" > "$out/map.json"
+```
+
+Omit `--native` and its arguments for a Wasm-only report. Count only the ordinary executable for deployment. Unassigned text and bytes outside text remain visible. Direct references alone cannot prove that a function is dead. Keep the module and sidecar together, since subsequent transformations such as Binaryen can change every function index.
 
 #### Standalone WASI launch comparison
 
-Use the same JavaScript, Node references and Porffor executables as above. Scriptw emits Wasm. In a separate build step the pinned [wtime AOT tool](https://github.com/mewhhaha/wtime/tree/dd42e745d32f1d63ec9139d58401c9d80f8826b3/tools/wtime-aot) can precompile eligible WASI modules to standalone Linux x86-64 commands. Run the following in a checkout with the release Scriptw CLI built. For example, set `source_file` to `$d/porffor/scriptw/vary-objects/input.js`.
+Use the same JavaScript, Node references and Porffor executables as above. Scriptw emits Wasm. The [wtime v0.15.0 AOT tool](https://github.com/mewhhaha/wtime/tree/2fe6f4850de0eab6749ca071e729f93364f92e9d/tools/wtime-aot) can precompile eligible WASI modules to standalone Linux x86-64 commands. Run the following in a checkout with the release Scriptw CLI built. For example, set `source_file` to `$d/porffor/scriptw/vary-objects/input.js`.
+
+The [December 12 launch archive](docs/rust-rewrite/assets/local-20261212/porffor-wasi.json.xz) and [December 13 edge archive](docs/rust-rewrite/assets/local-20261213/porffor-size.json.xz) used the earlier wtime revision `dd42e745d32f1d63ec9139d58401c9d80f8826b3`. To reproduce those measurements, use that commit in the checkout command and the corresponding Scriptw build from the archive. Regenerate precompiled images whenever you change the host revision.
 
 ```sh
 (
 set -eu
 out=$(mktemp -d target/wasi-launch.XXXXXX)
 git clone --quiet https://github.com/mewhhaha/wtime.git "$out/wtime"
-git -C "$out/wtime" checkout --quiet dd42e745d32f1d63ec9139d58401c9d80f8826b3
+git -C "$out/wtime" checkout --quiet 2fe6f4850de0eab6749ca071e729f93364f92e9d
 tool="$out/wtime/tools/wtime-aot"
 python3 -B scripts/limited_verification.py -- cargo build --locked --release --manifest-path "$tool/Cargo.toml" --target-dir "$tool/target"
 python3 -B scripts/limited_verification.py -- ./target/release/scriptw --jobs 1 build wasi "$source_file" -o "$out/command.wasm"
@@ -530,11 +567,26 @@ The archive preserves two compiler identities. `manifest` records the build used
 
 The [six-way comparison](docs/rust-rewrite/assets/local-20261212/porffor-deployment.json.xz) records both full runner builds and the default and size-optimized wtime commands. For the latter, use the direct compiler invocation `wtime-aot command.wasm --backend x64 --opt-size -o command`. The archive contains the exact invocations in `scripts.prepare.py` and `scripts.runner.sh`. The CSV counts each image separately. Add the corresponding runner from `manifest.binaries` once for deployment totals.
 
+#### Standalone images with static builtin names
+
+For the December 13 comparison, all builtin methods in the inputs were named
+literally. See the [static pruning contract](docs/rust-rewrite/runtime-requirements.md#standalone-programs-with-static-builtin-names)
+before using this on another program. Compare both policies against ordinary
+`precompile --native-only` with the same full runner and check the complete
+output and completion of each.
+
+```sh
+for policy in speed size; do
+  python3 -B scripts/limited_verification.py -- ./target/release/scriptw --jobs 1 precompile --native-only --standalone --pruning static --policy "$policy" "$source_file" -o "target/$policy.swep"
+  python3 -B scripts/limited_verification.py -- ./target/release/scriptw-run "target/$policy.swep"
+done
+```
+
 #### Smaller standalone WASI commands
 
 For the [ABI 135 comparison](docs/rust-rewrite/assets/local-20261212/porffor-abi135.json.xz), we also tested Binaryen 133 before wtime's size build. Use a self-contained WASI command whose only external interface is the WASI host. Closed-world optimization assumes that no other code can use internal types or functions. Keep the unoptimized command for output checks. This step adds compile time and a separate tool dependency.
 
-With the pinned `wtime-aot` and `wasm-opt` on your path, set `source_file` to a JavaScript input as above.
+Put `wasm-opt` and the [wtime-aot build for your comparison](#standalone-wasi-launch-comparison) on your path and set `source_file` to a JavaScript input as above. For the December 13 audited inputs, add `--pruning static` immediately after `build wasi` to reproduce the measurements.
 
 ```sh
 (
@@ -549,7 +601,18 @@ python3 -B scripts/limited_verification.py -- "$out/command"
 )
 ```
 
-The archive contains `prepare.py`, `optimize.py`, `time.py` and `results.py` in `scripts`. The timing harness needs the previous static runner with its own images and the previous wtime size build. It checks hashes before rotating all eight deployments. Keep the query failure in the results. Only paired successes contribute to the comparison.
+For the [December 13 edge comparison](docs/rust-rewrite/benchmarks.md#edge-deployment-size), replace the Binaryen command in the subshell above with the following. The quotes prevent shell expansion of the wildcard. The full panel enabled inlining and omitted the first three passes before the first `-Oz`. The [edge archive](docs/rust-rewrite/assets/local-20261213/porffor-size.json.xz) includes the exact commands in `scripts.small.sh`. Compare with both the original Porffor executable and a separate copy made with `strip --strip-all -o stripped native`.
+
+```sh
+BINARYEN_CORES=1 python3 -B scripts/limited_verification.py -- wasm-opt "$out/command.wasm" \
+  --all-features --closed-world '--no-inline=*' \
+  --merge-similar-functions --type-merging --minimize-rec-groups -Oz \
+  --gufa-optimizing --merge-similar-functions -Oz \
+  --gufa-optimizing --type-merging --merge-similar-functions -Oz \
+  --minimize-rec-groups -o "$out/min.wasm"
+```
+
+The [default runner comparison](docs/rust-rewrite/assets/local-20261212/porffor-startup.json.xz) contains `prepare.py`, `optimize.py`, `time.py` and `results.py` in `scripts`. The timing harness uses the previous dynamic runner with its own images and the previous wtime size build. It checks hashes before rotating all eight deployments. Keep the query failure in the results. Only paired successes contribute to the comparison.
 
 #### Earlier Wasm compiler
 

@@ -172,7 +172,7 @@ impl FunctionBuilder<'_> {
         let schema = self.runtime_schema();
         let callee = schema.reserve_value_local(function);
         let receiver = schema.reserve_value_local(function);
-        let guarded_method = fixed_member
+        let guarded_method = (fixed_member && !self.compact_source_operations())
             .then(|| GuardedStaticMethod::of(callee_expression, arguments.len()))
             .flatten();
         let guarded_method = guarded_method.filter(|site| {
@@ -558,11 +558,15 @@ impl FunctionBuilder<'_> {
             arguments,
             continuation,
         ) {
-            site.emit(self, &callee, &receiver, argument, output, function)?;
-            release_proven(proven_callee, function);
-            receiver.clear(function);
-            callee.clear(function);
-            return Ok(());
+            if !self.compact_source_operations()
+                || matches!(site, GuardedBuiltinCall1::JsonStringify)
+            {
+                site.emit(self, &callee, &receiver, argument, output, function)?;
+                release_proven(proven_callee, function);
+                receiver.clear(function);
+                callee.clear(function);
+                return Ok(());
+            }
         }
         let known_packed_push = targets_builtin(StandardBuiltinId::ArrayPrototypePush);
         let packed_push_candidate = known_packed_push || has_member_name("push");
@@ -668,20 +672,20 @@ impl FunctionBuilder<'_> {
                 || callee_reads_static_property(callee_expression, name)
         })
         .map(|(builtin, _)| builtin);
-        let string_constructor_candidate =
-            targets.iter().any(|id| {
+        let string_constructor_candidate = !self.compact_source_operations()
+            && (targets.iter().any(|id| {
                 StandardBuiltinId::from_function_id(id)
                     == Some(StandardBuiltinId::StringConstructor)
-            }) || callee_nominates_identifier(callee_expression, "String");
-        let number_constructor_candidate =
-            targets.iter().any(|id| {
+            }) || callee_nominates_identifier(callee_expression, "String"));
+        let number_constructor_candidate = !self.compact_source_operations()
+            && (targets.iter().any(|id| {
                 StandardBuiltinId::from_function_id(id)
                     == Some(StandardBuiltinId::NumberConstructor)
-            }) || callee_nominates_identifier(callee_expression, "Number");
-        let array_is_array_candidate =
-            targets.iter().any(|id| {
+            }) || callee_nominates_identifier(callee_expression, "Number"));
+        let array_is_array_candidate = !self.compact_source_operations()
+            && (targets.iter().any(|id| {
                 StandardBuiltinId::from_function_id(id) == Some(StandardBuiltinId::ArrayIsArray)
-            }) || callee_reads_static_property(callee_expression, "isArray");
+            }) || callee_reads_static_property(callee_expression, "isArray"));
         let weak_map_get_candidate = this_expression.is_some()
             && (targets.iter().any(|id| {
                 StandardBuiltinId::from_function_id(id)
@@ -695,7 +699,8 @@ impl FunctionBuilder<'_> {
         // `x.call(...)` syntax or target knowledge only nominates the
         // forwarding guard; the actual callee's code identity decides, with
         // these once-evaluated operands.
-        let call_forwarding_candidate = this_expression.is_some()
+        let call_forwarding_candidate = !self.compact_source_operations()
+            && this_expression.is_some()
             && (targets.iter().any(|id| {
                 StandardBuiltinId::from_function_id(id)
                     == Some(StandardBuiltinId::FunctionPrototypeCall)

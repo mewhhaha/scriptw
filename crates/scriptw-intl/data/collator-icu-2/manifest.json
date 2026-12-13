@@ -36,7 +36,7 @@
   "owners": [
     {
       "path": "Cargo.toml",
-      "sha256": "8a6e8e0f201da7f1ef56f27460731a017f7d1480433fdbe9c1568e0719e2c5fa"
+      "sha256": "9f8db037fe810cb78a0a1b8876779ad961d56085803c8dfa7336c99c3d8ee9c7"
     },
     {
       "path": "crates/scriptw-intl/Cargo.toml",
@@ -168,11 +168,11 @@
     },
     {
       "path": "crates/scriptw-aot-wasm/src/emit.rs",
-      "sha256": "9b7e33e608e8efd9b29fc13dd562e583b81950b772e373d5469ea289b3ec4f88"
+      "sha256": "0d181e61748f209aa21309d1606fa0c3b6ea1f1c9a99346c8f1121fb23cb6f1e"
     },
     {
       "path": "crates/scriptw-aot-wasm/src/emit/module_assembly.rs",
-      "sha256": "af2c21817a41721485428a13818f40741a8c7ee95320dfaae11a24b3a7934892"
+      "sha256": "f31e3b89843e19dfeff29e6ff4013e156d8b9b0f13ef0e2d7d0611efbfe81b5c"
     },
     {
       "path": "crates/scriptw-intl/src/collator_image/projection/rows.rs",
@@ -257,5 +257,5 @@
   "utf16_policy": "direct pinned compare_utf16; isolated units have ICU replacement weights, valid pairs are scalar; raw units preserved; no lexical tie-breaker",
   "available_locales_count": null,
   "available_sort_collations_count": null,
-  "data_sha256": "f0c48453e14d5ce5c5ff9311bd755e22123cf672c33ce0064c0bd9cca73bc7f9"
+  "data_sha256": "34cce3a1385d0cfc4c2c4d383784f576ec57e5d33fee44def3c07943bebc1792"
 }

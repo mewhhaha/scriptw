@@ -35,6 +35,7 @@ fn wasi_engine() -> Engine {
     Engine::new(&config).expect("construct Wasmtime WASI engine")
 }
 
+#[derive(Debug)]
 struct WasiRunResult {
     exit_code: i32,
     stdout: String,
@@ -157,6 +158,85 @@ fn wasi_builds_and_executes_minimal_and_heap_scripts() {
 }
 
 #[test]
+fn wasi_retains_dynamically_named_prototype_methods() {
+    let wasm = build_wasi_cli(
+        r#"function name(s) { return s.slice(1); }
+           print("hey"[name("_toUpperCase")]());"#,
+        "computed-method.js",
+        &[],
+    );
+    let result = run_wasi_module(&wasm, b"");
+    assert_eq!(result.exit_code, 0, "{result:?}");
+    assert_eq!(result.stdout, "HEY\n");
+}
+
+#[test]
+fn wasi_installs_number_parsers_without_global_references() {
+    for mode in ["auto", "families"] {
+        let wasm = build_wasi_cli(
+            r#"const b = 2;
+               const a = { get x() { return b; } };
+               print(a.x);
+               print(Number.parseInt("11", a.x));
+               print(Number.parseFloat("1.5px"));"#,
+            "number-layouts.js",
+            &["--pruning", mode],
+        );
+        let result = run_wasi_module(&wasm, b"");
+        assert_eq!(result.exit_code, 0, "{mode}: {result:?}");
+        assert_eq!(result.stdout, "2\n3\n1.5\n");
+        assert!(result.stderr.is_empty());
+    }
+}
+
+#[test]
+fn wasi_object_create_retains_descriptor_validation() {
+    let wasm = build_wasi_cli(
+        r#"print(Object.create({x:7}).x);
+           try { Object.create(null, {x:1}); }
+           catch (error) { print(error instanceof TypeError); }"#,
+        "create.js",
+        &[],
+    );
+    let result = run_wasi_module(&wasm, b"");
+    assert_eq!(result.exit_code, 0, "{result:?}");
+    assert_eq!(result.stdout, "7\ntrue\n");
+    assert!(result.stderr.is_empty());
+}
+
+#[test]
+fn wasi_full_layout_reaches_host_capability_checks() {
+    // A full realm needs Number's parser aliases even without references to
+    // either global. Missing aliases used to abort intrinsic layout generation
+    // before the linker could diagnose the unsupported Math.pow dependency.
+    let dir = temp_dir("full-layout");
+    let source = dir.join("getter.js");
+    fs::write(
+        &source,
+        "const b=2; const a={get x(){return b;}}; print(a.x);",
+    )
+    .unwrap();
+    let out = dir.join("getter.wasm");
+    let capture = run_cli_capture(vec![
+        "build".into(),
+        "wasi".into(),
+        "--pruning".into(),
+        "full".into(),
+        source.to_string_lossy().into_owned(),
+        "-o".into(),
+        out.to_string_lossy().into_owned(),
+    ]);
+    let diagnostic = String::from_utf8_lossy(&capture.stderr);
+    assert_ne!(capture.exit_code, 0);
+    assert!(
+        diagnostic.contains("does not yet support reachable host import `scriptw_host.number_pow`"),
+        "{diagnostic}"
+    );
+    assert!(!out.exists());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn wasi_catches_malformed_uri_without_an_explicit_error_constructor() {
     let wasm = build_wasi_cli(
         r#"try { decodeURIComponent("%E0%A4%A"); } catch (e) { print(e.name); }
@@ -171,7 +251,7 @@ fn wasi_catches_malformed_uri_without_an_explicit_error_constructor() {
 }
 
 #[test]
-fn wasi_top_three_product_module_executes_with_stdin_and_beats_scriptc_size() {
+fn wasi_top_three_product_executes_in_both_modes_and_static_build_beats_scriptc_size() {
     let source = r#"import { readByte } from "stdin";
 
 function readInput() {
@@ -198,20 +278,33 @@ export function topThreeProduct(input) {
 
 print(topThreeProduct(readInput()));
 "#;
-    let wasm = build_wasi_cli(source, "top_three_product.mjs", &["--module"]);
-    eprintln!("top_three_product.mjs WASI size = {} bytes", wasm.len());
-    assert!(
-        wasm.len() < 451_157,
-        "expected top-three-product.mjs WASI output ({} B) to be smaller than scriptc (451,157 B)",
-        wasm.len()
-    );
+    // The accumulator is indexed by the result of map(Number). Its callback
+    // parameter loses that fact in the IR. Exercise the conservative default
+    // as well as the audited static-name build used for size comparisons.
+    for mode in ["auto", "static"] {
+        let wasm = build_wasi_cli(
+            source,
+            "top_three_product.mjs",
+            &["--module", "--pruning", mode],
+        );
+        eprintln!(
+            "top_three_product.mjs {mode} WASI size = {} bytes",
+            wasm.len()
+        );
+        if mode == "static" {
+            assert!(
+                wasm.len() < 451_157,
+                "expected static top-three-product.mjs WASI output ({} B) to be smaller than scriptc (451,157 B)",
+                wasm.len()
+            );
+        }
 
-    // Input frequencies: 3 appears 3x, 2 appears 3x, 1 appears 3x, 4 appears 1x -> 3 * 2 * 1 = 6.
-    // Use distinct counts so tie-breaking is unambiguous: 5 (4x), 3 (3x), 2 (2x), 9 (1x) -> 5*3*2 = 30.
-    let run = run_wasi_module(&wasm, b"5\n3\n5\n2\n3\n5\n9\n2\n3\n5");
-    assert_eq!(run.exit_code, 0, "stderr={}", run.stderr);
-    assert_eq!(run.stdout, "30\n");
-    assert!(run.stderr.is_empty());
+        // Distinct counts make tie breaking unambiguous. 5, 3 and 2 win.
+        let run = run_wasi_module(&wasm, b"5\n3\n5\n2\n3\n5\n9\n2\n3\n5");
+        assert_eq!(run.exit_code, 0, "{mode} stderr={}", run.stderr);
+        assert_eq!(run.stdout, "30\n", "{mode}");
+        assert!(run.stderr.is_empty());
+    }
 }
 
 #[test]
@@ -243,4 +336,55 @@ fn wasi_edge_router_matches_scriptw_run_stdout() {
         .strip_suffix("run outcome: ")
         .unwrap();
     assert_eq!(wasi_run.stdout, expected_js_stdout);
+}
+
+#[test]
+fn wasi_json_stringify_preserves_get_order_and_replacer_context() {
+    let source = r#"
+        const child = { toJSON(key) { print(key); return [undefined, "茶"]; } };
+        const root = {
+            get first() { print("get"); this.second = child; return true; },
+            second: 0,
+            skip: undefined
+        };
+        print(JSON.stringify(root));
+        print(JSON.stringify({ keep: [3], drop: 2 }, function(key, value) {
+            if (key === "") print(this[key] === value);
+            if (key === "drop") return undefined;
+            return value;
+        }, 1));
+    "#;
+    let wasm = build_wasi_cli(source, "stringify.js", &[]);
+    let result = run_wasi_module(&wasm, b"");
+    assert_eq!(result.exit_code, 0, "stderr={}", result.stderr);
+    assert_eq!(
+        result.stdout,
+        "get\nsecond\n{\"first\":true,\"second\":[null,\"茶\"]}\ntrue\n{\n \"keep\": [\n  3\n ]\n}\n"
+    );
+    assert!(result.stderr.is_empty());
+}
+
+#[test]
+fn wasi_receiver_definitions_distinguish_updates_from_new_properties() {
+    let source = r#"
+        const record = new Map();
+        Object.defineProperty(record, "old", { writable: true, value: 1 });
+        record.old = 2;
+        record.fresh = 3;
+        print(record.old);
+        print(Object.keys(record).join(","));
+        const list = [];
+        list[2] = record.fresh;
+        list.length = 1;
+        print(list.length);
+        print(list[2]);
+        const accessor = { get item() { return record.old; } };
+        accessor.item = 4;
+        print(accessor.item);
+    "#;
+    let wasm = build_wasi_cli(source, "receiver.js", &[]);
+    let result = run_wasi_module(&wasm, b"");
+    assert_eq!(result.exit_code, 0, "stderr={}", result.stderr);
+    assert_eq!(result.stdout, "2\nfresh\n1\nundefined\n2\n");
+    assert!(result.stderr.is_empty());
 }

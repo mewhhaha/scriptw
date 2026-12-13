@@ -77,6 +77,9 @@ impl FunctionBuilder<'_> {
         finished: crate::emit::ControlTarget,
         f: &mut Function,
     ) {
+        if self.is_pruned_for_size() {
+            return;
+        }
         let s = self.runtime_schema();
         let generic = self.open_frame(ControlFrameKind::Block, f);
         default_species.load(f);

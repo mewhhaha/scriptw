@@ -856,19 +856,28 @@ mod tests {
     }
 
     #[test]
-    fn two_parameter_methods_accessors_and_defaults_keep_their_vector_entry() {
-        for source in [
-            "export const record = { make(x, y) { return x?.value ?? y; } };",
-            "export const record = { get make() { return this.value; } };",
-            "export function make(x = 3) { return x + 1; }",
+    fn unobserved_arguments_allow_local_entry_only_for_supported_parameters_and_callables() {
+        for (source, local_entry) in [
+            (
+                "export const record = { make(x, y) { return x?.value ?? y; } };",
+                false,
+            ),
+            (
+                "export const record = { get make() { return this.value; } };",
+                false,
+            ),
+            ("export function make(x = {}) { return x; }", false),
+            ("export function make(x = 3) { return x + 1; }", true),
         ] {
             with_module(source, |function| {
                 assert!(
                     UnobservedStrictArguments::admit(function).is_some(),
                     "{source}"
                 );
-                assert!(
-                    crate::function_entry::LocalArgumentsPlan::for_function(function).is_none()
+                assert_eq!(
+                    crate::function_entry::LocalArgumentsPlan::for_function(function).is_some(),
+                    local_entry,
+                    "{source}"
                 );
             });
         }

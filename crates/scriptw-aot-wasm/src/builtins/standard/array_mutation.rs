@@ -323,7 +323,7 @@ impl FunctionBuilder<'_> {
         self.emit_branch_to_target(exit, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        if matches!(kind, GrowKind::Push) {
+        if !self.is_pruned_for_size() && matches!(kind, GrowKind::Push) {
             let handled = self.emit_try_packed_array_push(
                 &receiver.object,
                 receiver.length,

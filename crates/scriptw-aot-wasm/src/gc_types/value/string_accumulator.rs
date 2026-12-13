@@ -16,6 +16,8 @@ pub(crate) struct StringAccumulatorCursor {
     bytes: GcLocal<ByteArray, Nullable>,
     units: GcLocal<CodeUnitArray, Nullable>,
     length: I32Local,
+    base: Option<crate::runtime_helpers::RuntimeHelperFunctionBase>,
+    utf16_only: bool,
 }
 
 impl StringAccumulatorCursor {
@@ -26,20 +28,42 @@ impl StringAccumulatorCursor {
         capacity: i32,
         function: &mut Function,
     ) -> GcStackReference<StringAccumulator> {
+        Self::allocate_with_mode(schema, capacity, false, function)
+    }
+
+    pub(crate) fn allocate_with_mode(
+        schema: &RuntimeSchema,
+        capacity: i32,
+        utf16_only: bool,
+        function: &mut Function,
+    ) -> GcStackReference<StringAccumulator> {
         assert!(
             capacity >= 0 && i64::from(capacity) <= MAX_STRING_LENGTH,
             "accumulator capacity is nonnegative and within MAX_STRING_LENGTH"
         );
-        function.instruction(&Instruction::I32Const(0));
-        function.instruction(&Instruction::I32Const(capacity));
-        function.instruction(&Instruction::ArrayNew(
-            schema.array_type::<ByteArray>().type_index().raw(),
-        ));
-        function.instruction(&Instruction::RefNull(
-            schema
-                .reference_type::<CodeUnitArray>(GcNullability::Nullable)
-                .heap_type,
-        ));
+        if utf16_only {
+            function.instruction(&Instruction::RefNull(
+                schema
+                    .reference_type::<ByteArray>(GcNullability::Nullable)
+                    .heap_type,
+            ));
+            function.instruction(&Instruction::I32Const(0));
+            function.instruction(&Instruction::I32Const(capacity));
+            function.instruction(&Instruction::ArrayNew(
+                schema.array_type::<CodeUnitArray>().type_index().raw(),
+            ));
+        } else {
+            function.instruction(&Instruction::I32Const(0));
+            function.instruction(&Instruction::I32Const(capacity));
+            function.instruction(&Instruction::ArrayNew(
+                schema.array_type::<ByteArray>().type_index().raw(),
+            ));
+            function.instruction(&Instruction::RefNull(
+                schema
+                    .reference_type::<CodeUnitArray>(GcNullability::Nullable)
+                    .heap_type,
+            ));
+        }
         function.instruction(&Instruction::I32Const(0));
         schema.struct_type::<StringAccumulator>().emit_new(function);
         GcStackReference::new()
@@ -47,19 +71,36 @@ impl StringAccumulatorCursor {
 
     pub(crate) fn open(
         owner: &GcLocal<StringAccumulator>,
+        base: Option<crate::runtime_helpers::RuntimeHelperFunctionBase>,
+        schema: &RuntimeSchema,
+        function: &mut Function,
+    ) -> Self {
+        Self::open_with_mode(owner, base, false, schema, function)
+    }
+
+    pub(crate) fn open_with_mode(
+        owner: &GcLocal<StringAccumulator>,
+        base: Option<crate::runtime_helpers::RuntimeHelperFunctionBase>,
+        utf16_only: bool,
         schema: &RuntimeSchema,
         function: &mut Function,
     ) -> Self {
         let owner_local = schema
             .reserve_gc_local(function)
             .initialize(owner.load(schema, function), function);
-        let bytes = schema.reserve_gc_local(function).initialize(
+        let bytes = if utf16_only {
             schema
-                .field(StringAccumulatorSchema::BYTES)
-                .read(owner, schema, function)
-                .reference(),
-            function,
-        );
+                .reserve_gc_local::<ByteArray, Nullable>(function)
+                .initialize_null(schema, function)
+        } else {
+            schema.reserve_gc_local(function).initialize(
+                schema
+                    .field(StringAccumulatorSchema::BYTES)
+                    .read(owner, schema, function)
+                    .reference(),
+                function,
+            )
+        };
         let units = schema.reserve_gc_local(function).initialize(
             schema
                 .field(StringAccumulatorSchema::UNITS)
@@ -77,6 +118,8 @@ impl StringAccumulatorCursor {
             bytes,
             units,
             length,
+            base,
+            utf16_only,
         }
     }
 
@@ -121,12 +164,16 @@ impl StringAccumulatorCursor {
         schema: &RuntimeSchema,
         function: &mut Function,
     ) {
+        if self.utf16_only {
+            return;
+        }
         self.bytes.load(schema, function).is_null(function);
         function.instruction(&Instruction::I32Eqz);
         function.instruction(&Instruction::If(BlockType::Empty));
-        let src_bytes = schema
-            .reserve_gc_local(function)
-            .initialize(self.bytes.load(schema, function).require_non_null(function), function);
+        let src_bytes = schema.reserve_gc_local(function).initialize(
+            self.bytes.load(schema, function).require_non_null(function),
+            function,
+        );
         let cap = schema.reserve_i32_local(function);
         schema
             .array_type::<ByteArray>()
@@ -235,8 +282,69 @@ impl StringAccumulatorCursor {
         function.instruction(&Instruction::I32Add);
         needed.store(function);
 
-        self.bytes.load(schema, function).is_null(function);
-        function.unlikely(&Instruction::If(BlockType::Empty));
+        if let Some(base) = self.base {
+            if self.utf16_only {
+                schema
+                    .array_type::<CodeUnitArray>()
+                    .length(&self.units, schema, function);
+            } else {
+                self.bytes.load(schema, function).is_null(function);
+                function.unlikely(&Instruction::If(BlockType::Result(ValType::I32)));
+                schema
+                    .array_type::<CodeUnitArray>()
+                    .length(&self.units, schema, function);
+                function.instruction(&Instruction::Else);
+                schema
+                    .array_type::<ByteArray>()
+                    .length(&self.bytes, schema, function);
+                function.instruction(&Instruction::End);
+            }
+            capacity.store(function);
+            needed.load(function);
+            capacity.load(function);
+            function.instruction(&Instruction::I32GtU);
+            function.unlikely(&Instruction::If(BlockType::Empty));
+            let failed = schema.reserve_i32_local(function);
+            schema
+                .call_helper(
+                    crate::runtime_helpers::StringAccumulatorReserveArguments::new(
+                        owner,
+                        self.length,
+                        needed,
+                    ),
+                    base,
+                    function,
+                )
+                .store(failed, function);
+            failed.load(function);
+            function.branch_if_to_label(overflow);
+            schema.release_i32_local(failed, function);
+            if !self.utf16_only {
+                self.bytes.replace(
+                    schema
+                        .field(StringAccumulatorSchema::BYTES)
+                        .read(owner, schema, function)
+                        .reference(),
+                    function,
+                );
+            }
+            self.units.replace(
+                schema
+                    .field(StringAccumulatorSchema::UNITS)
+                    .read(owner, schema, function)
+                    .reference(),
+                function,
+            );
+            function.instruction(&Instruction::End);
+            schema.release_i32_local(capacity, function);
+            schema.release_i32_local(needed, function);
+            return;
+        }
+
+        if !self.utf16_only {
+            self.bytes.load(schema, function).is_null(function);
+            function.unlikely(&Instruction::If(BlockType::Empty));
+        }
         // UTF-16 backing
         let unit_array = schema.array_type::<CodeUnitArray>();
         unit_array.length(&self.units, schema, function);
@@ -250,9 +358,10 @@ impl StringAccumulatorCursor {
             unit_array.filled(GcOperand::i32(0), capacity, function),
             function,
         );
-        let src = schema
-            .reserve_gc_local(function)
-            .initialize(self.units.load(schema, function).require_non_null(function), function);
+        let src = schema.reserve_gc_local(function).initialize(
+            self.units.load(schema, function).require_non_null(function),
+            function,
+        );
         emit_code_unit_copy(
             &grown,
             None,
@@ -274,45 +383,48 @@ impl StringAccumulatorCursor {
             function,
         );
         function.instruction(&Instruction::End);
-        function.instruction(&Instruction::Else);
-        // Latin-1 backing
-        let byte_array = schema.array_type::<ByteArray>();
-        byte_array.length(&self.bytes, schema, function);
-        capacity.store(function);
-        needed.load(function);
-        capacity.load(function);
-        function.instruction(&Instruction::I32GtU);
-        function.unlikely(&Instruction::If(BlockType::Empty));
-        Self::emit_grow_capacity(needed, capacity, max_length, overflow, function);
-        let grown = schema.reserve_gc_local(function).initialize(
-            byte_array.filled(GcOperand::i32(0), capacity, function),
-            function,
-        );
-        let src = schema
-            .reserve_gc_local(function)
-            .initialize(self.bytes.load(schema, function).require_non_null(function), function);
-        emit_byte_copy(
-            &grown,
-            None,
-            &src,
-            None,
-            self.length,
-            INLINE_CONCATENATION_COPY_LIMIT,
-            schema,
-            function,
-        );
-        src.clear(function);
-        self.bytes
-            .replace(grown.load(schema, function).nullable(), function);
-        grown.clear(function);
-        schema.field(StringAccumulatorSchema::BYTES).write(
-            owner,
-            GcOperand::reference(&self.bytes, schema),
-            schema,
-            function,
-        );
-        function.instruction(&Instruction::End);
-        function.instruction(&Instruction::End);
+        if !self.utf16_only {
+            function.instruction(&Instruction::Else);
+            // Latin-1 backing
+            let byte_array = schema.array_type::<ByteArray>();
+            byte_array.length(&self.bytes, schema, function);
+            capacity.store(function);
+            needed.load(function);
+            capacity.load(function);
+            function.instruction(&Instruction::I32GtU);
+            function.unlikely(&Instruction::If(BlockType::Empty));
+            Self::emit_grow_capacity(needed, capacity, max_length, overflow, function);
+            let grown = schema.reserve_gc_local(function).initialize(
+                byte_array.filled(GcOperand::i32(0), capacity, function),
+                function,
+            );
+            let src = schema.reserve_gc_local(function).initialize(
+                self.bytes.load(schema, function).require_non_null(function),
+                function,
+            );
+            emit_byte_copy(
+                &grown,
+                None,
+                &src,
+                None,
+                self.length,
+                INLINE_CONCATENATION_COPY_LIMIT,
+                schema,
+                function,
+            );
+            src.clear(function);
+            self.bytes
+                .replace(grown.load(schema, function).nullable(), function);
+            grown.clear(function);
+            schema.field(StringAccumulatorSchema::BYTES).write(
+                owner,
+                GcOperand::reference(&self.bytes, schema),
+                schema,
+                function,
+            );
+            function.instruction(&Instruction::End);
+            function.instruction(&Instruction::End);
+        }
 
         schema.release_i32_local(capacity, function);
         schema.release_i32_local(needed, function);
@@ -321,6 +433,10 @@ impl StringAccumulatorCursor {
     /// Append one arbitrary UTF-16 unit (`0..=0xFFFF`) to room already secured
     /// by `reserve`, widening lazily from Latin-1 if `unit > 0xFF`.
     pub(crate) fn push(&self, unit: I32Local, schema: &RuntimeSchema, function: &mut Function) {
+        if self.utf16_only {
+            self.push_utf16_unchecked(unit, schema, function);
+            return;
+        }
         self.bytes.load(schema, function).is_null(function);
         function.unlikely(&Instruction::If(BlockType::Empty));
         self.units.access(function);
@@ -358,6 +474,10 @@ impl StringAccumulatorCursor {
         schema: &RuntimeSchema,
         function: &mut Function,
     ) {
+        if self.utf16_only {
+            self.push_utf16_unchecked(byte, schema, function);
+            return;
+        }
         self.bytes.load(schema, function).is_null(function);
         function.unlikely(&Instruction::If(BlockType::Empty));
         self.units.access(function);
@@ -420,9 +540,10 @@ impl StringAccumulatorCursor {
         schema: &RuntimeSchema,
         function: &mut Function,
     ) {
-        let dst = schema
-            .reserve_gc_local(function)
-            .initialize(self.units.load(schema, function).require_non_null(function), function);
+        let dst = schema.reserve_gc_local(function).initialize(
+            self.units.load(schema, function).require_non_null(function),
+            function,
+        );
         emit_code_unit_copy(
             &dst,
             Some(self.length),
@@ -450,9 +571,10 @@ impl StringAccumulatorCursor {
         schema: &RuntimeSchema,
         function: &mut Function,
     ) {
-        let dst = schema
-            .reserve_gc_local(function)
-            .initialize(self.bytes.load(schema, function).require_non_null(function), function);
+        let dst = schema.reserve_gc_local(function).initialize(
+            self.bytes.load(schema, function).require_non_null(function),
+            function,
+        );
         emit_byte_copy(
             &dst,
             Some(self.length),
@@ -484,12 +606,19 @@ impl StringAccumulatorCursor {
         function: &mut Function,
     ) {
         let dst = schema.reserve_gc_local(function).initialize(
-            self.units
-                .load(schema, function)
-                .require_non_null(function),
+            self.units.load(schema, function).require_non_null(function),
             function,
         );
-        emit_latin1_widen_range(&dst, self.length, source, start, count, base, schema, function);
+        emit_latin1_widen_range(
+            &dst,
+            self.length,
+            source,
+            start,
+            count,
+            base,
+            schema,
+            function,
+        );
         dst.clear(function);
         self.length.load(function);
         count.load(function);
@@ -513,14 +642,14 @@ impl StringAccumulatorCursor {
             i32::try_from(units.len()).expect("compiler literal fits the Wasm string domain"),
             function,
         );
-        if !all_latin1 {
+        if !self.utf16_only && !all_latin1 {
             Self::emit_check_overflow(self.length, extra, overflow, function);
             self.widen_to_utf16(None, schema, function);
         }
         self.reserve(owner, extra, overflow, schema, function);
         schema.release_i32_local(extra, function);
         let unit_array = schema.array_type::<CodeUnitArray>();
-        if all_latin1 {
+        if !self.utf16_only && all_latin1 {
             let byte_array = schema.array_type::<ByteArray>();
             self.bytes.load(schema, function).is_null(function);
             function.unlikely(&Instruction::If(BlockType::Empty));
@@ -654,12 +783,16 @@ impl StringAccumulatorCursor {
             function.instruction(&Instruction::End);
         };
 
-        self.bytes.load(schema, function).is_null(function);
-        function.unlikely(&Instruction::If(BlockType::Empty));
-        emit_loop(true, function);
-        function.instruction(&Instruction::Else);
-        emit_loop(false, function);
-        function.instruction(&Instruction::End);
+        if self.utf16_only {
+            emit_loop(true, function);
+        } else {
+            self.bytes.load(schema, function).is_null(function);
+            function.unlikely(&Instruction::If(BlockType::Empty));
+            emit_loop(true, function);
+            function.instruction(&Instruction::Else);
+            emit_loop(false, function);
+            function.instruction(&Instruction::End);
+        }
 
         schema.release_i32_local(at, function);
         schema.release_i32_local(quot, function);
@@ -701,6 +834,37 @@ impl StringAccumulatorCursor {
         count.load(function);
         function.instruction(&Instruction::If(BlockType::Empty));
 
+        if self.utf16_only {
+            self.reserve(owner, count, overflow, schema, function);
+            let src_units = schema.reserve_gc_local(function).initialize(
+                emit_ensure_string_code_units(string, self.base, schema, function),
+                function,
+            );
+            let dst_units = schema.reserve_gc_local(function).initialize(
+                self.units.load(schema, function).require_non_null(function),
+                function,
+            );
+            emit_code_unit_copy(
+                &dst_units,
+                Some(self.length),
+                &src_units,
+                None,
+                count,
+                INLINE_CONCATENATION_COPY_LIMIT,
+                schema,
+                function,
+            );
+            dst_units.clear(function);
+            src_units.clear(function);
+            self.length.load(function);
+            count.load(function);
+            function.instruction(&Instruction::I32Add);
+            self.length.store(function);
+            function.instruction(&Instruction::End);
+            schema.release_i32_local(count, function);
+            return;
+        }
+
         let string_ty = schema.reference_type::<StringValue>(GcNullability::NonNullable);
         let latin1_ty = schema.reference_type::<Latin1String>(GcNullability::NonNullable);
         let utf16_ty = schema.reference_type::<Utf16String>(GcNullability::NonNullable);
@@ -736,9 +900,10 @@ impl StringAccumulatorCursor {
         Self::emit_check_overflow(self.length, count, overflow, function);
         self.widen_to_utf16(None, schema, function);
         self.reserve(owner, count, overflow, schema, function);
-        let dst_units = schema
-            .reserve_gc_local(function)
-            .initialize(self.units.load(schema, function).require_non_null(function), function);
+        let dst_units = schema.reserve_gc_local(function).initialize(
+            self.units.load(schema, function).require_non_null(function),
+            function,
+        );
         emit_code_unit_copy(
             &dst_units,
             Some(self.length),
@@ -773,9 +938,10 @@ impl StringAccumulatorCursor {
         self.reserve(owner, count, overflow, schema, function);
         self.bytes.load(schema, function).is_null(function);
         function.unlikely(&Instruction::If(BlockType::Empty));
-        let dst_units = schema
-            .reserve_gc_local(function)
-            .initialize(self.units.load(schema, function).require_non_null(function), function);
+        let dst_units = schema.reserve_gc_local(function).initialize(
+            self.units.load(schema, function).require_non_null(function),
+            function,
+        );
         emit_latin1_widen_range(
             &dst_units,
             self.length,
@@ -788,9 +954,10 @@ impl StringAccumulatorCursor {
         );
         dst_units.clear(function);
         function.instruction(&Instruction::Else);
-        let dst_bytes = schema
-            .reserve_gc_local(function)
-            .initialize(self.bytes.load(schema, function).require_non_null(function), function);
+        let dst_bytes = schema.reserve_gc_local(function).initialize(
+            self.bytes.load(schema, function).require_non_null(function),
+            function,
+        );
         emit_byte_copy(
             &dst_bytes,
             Some(self.length),
@@ -993,6 +1160,55 @@ impl StringAccumulatorCursor {
         self.length.load(function);
         start.store(function);
 
+        if self.utf16_only {
+            self.reserve(owner, extra, overflow, schema, function);
+            let src_units = schema.reserve_gc_local(function).initialize(
+                emit_ensure_string_code_units(string, self.base, schema, function),
+                function,
+            );
+            unit_count.load(function);
+            function.instruction(&Instruction::I32Const(1));
+            function.instruction(&Instruction::I32Eq);
+            function.instruction(&Instruction::If(BlockType::Empty));
+            self.units.access(function);
+            start.load(function);
+            src_units.access(function);
+            function.instruction(&Instruction::I32Const(0));
+            unit_array.emit_get(function);
+            extra.load(function);
+            function.instruction(&Instruction::ArrayFill(unit_array.type_index().raw()));
+            function.instruction(&Instruction::Else);
+            let dst_units = schema.reserve_gc_local(function).initialize(
+                self.units.load(schema, function).require_non_null(function),
+                function,
+            );
+            emit_code_unit_copy(
+                &dst_units,
+                Some(start),
+                &src_units,
+                None,
+                unit_count,
+                INLINE_CONCATENATION_COPY_LIMIT,
+                schema,
+                function,
+            );
+            Self::emit_doubling_copy_units(&dst_units, start, unit_count, extra, schema, function);
+            dst_units.clear(function);
+            function.instruction(&Instruction::End);
+            src_units.clear(function);
+            start.load(function);
+            extra.load(function);
+            function.instruction(&Instruction::I32Add);
+            self.length.store(function);
+            schema.release_i32_local(start, function);
+            schema.release_i32_local(src_offset, function);
+            schema.release_i32_local(extra, function);
+            function.instruction(&Instruction::End);
+            schema.release_i32_local(unit_count, function);
+            function.instruction(&Instruction::End);
+            return;
+        }
+
         function.instruction(&Instruction::Block(BlockType::Empty));
         function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
             latin1_ty,
@@ -1034,9 +1250,10 @@ impl StringAccumulatorCursor {
         extra.load(function);
         function.instruction(&Instruction::ArrayFill(unit_array.type_index().raw()));
         function.instruction(&Instruction::Else);
-        let dst_units = schema
-            .reserve_gc_local(function)
-            .initialize(self.units.load(schema, function).require_non_null(function), function);
+        let dst_units = schema.reserve_gc_local(function).initialize(
+            self.units.load(schema, function).require_non_null(function),
+            function,
+        );
         emit_code_unit_copy(
             &dst_units,
             Some(start),
@@ -1086,18 +1303,12 @@ impl StringAccumulatorCursor {
         extra.load(function);
         function.instruction(&Instruction::ArrayFill(unit_array.type_index().raw()));
         function.instruction(&Instruction::Else);
-        let dst_units = schema
-            .reserve_gc_local(function)
-            .initialize(self.units.load(schema, function).require_non_null(function), function);
-        emit_latin1_widen_range(
-            &dst_units,
-            start,
-            &src_bytes,
-            src_offset,
-            unit_count,
-            None,
-            schema,
+        let dst_units = schema.reserve_gc_local(function).initialize(
+            self.units.load(schema, function).require_non_null(function),
             function,
+        );
+        emit_latin1_widen_range(
+            &dst_units, start, &src_bytes, src_offset, unit_count, None, schema, function,
         );
         Self::emit_doubling_copy_units(&dst_units, start, unit_count, extra, schema, function);
         dst_units.clear(function);
@@ -1116,9 +1327,10 @@ impl StringAccumulatorCursor {
         extra.load(function);
         function.instruction(&Instruction::ArrayFill(byte_array.type_index().raw()));
         function.instruction(&Instruction::Else);
-        let dst_bytes = schema
-            .reserve_gc_local(function)
-            .initialize(self.bytes.load(schema, function).require_non_null(function), function);
+        let dst_bytes = schema.reserve_gc_local(function).initialize(
+            self.bytes.load(schema, function).require_non_null(function),
+            function,
+        );
         emit_byte_copy(
             &dst_bytes,
             Some(start),
@@ -1165,13 +1377,15 @@ impl StringAccumulatorCursor {
             function,
         );
         append(&self.owner, function);
-        self.bytes.replace(
-            schema
-                .field(StringAccumulatorSchema::BYTES)
-                .read(&self.owner, schema, function)
-                .reference(),
-            function,
-        );
+        if !self.utf16_only {
+            self.bytes.replace(
+                schema
+                    .field(StringAccumulatorSchema::BYTES)
+                    .read(&self.owner, schema, function)
+                    .reference(),
+                function,
+            );
+        }
         self.units.replace(
             schema
                 .field(StringAccumulatorSchema::UNITS)
@@ -1212,13 +1426,62 @@ impl StringAccumulatorCursor {
         schema: &RuntimeSchema,
         function: &mut Function,
     ) -> GcStackReference<StringValue> {
-        let cursor = Self::open(owner, schema, function);
+        Self::publish_with_mode(owner, false, schema, function)
+    }
+
+    pub(crate) fn publish_with_mode(
+        owner: &GcLocal<StringAccumulator>,
+        utf16_only: bool,
+        schema: &RuntimeSchema,
+        function: &mut Function,
+    ) -> GcStackReference<StringValue> {
+        let cursor = Self::open_with_mode(owner, None, utf16_only, schema, function);
+        if utf16_only {
+            let src_units = schema.reserve_gc_local(function).initialize(
+                cursor
+                    .units
+                    .load(schema, function)
+                    .require_non_null(function),
+                function,
+            );
+            let exact = StringConstruction::allocate(
+                schema,
+                schema.reserve_gc_local(function),
+                cursor.length,
+                function,
+            );
+            emit_code_unit_copy(
+                &exact.units,
+                None,
+                &src_units,
+                None,
+                cursor.length,
+                INLINE_CONCATENATION_COPY_LIMIT,
+                schema,
+                function,
+            );
+            src_units.clear(function);
+            let result = schema
+                .reserve_gc_local::<StringValue, NonNullable>(function)
+                .initialize(exact.publish(schema, function), function);
+            schema.release_i32_local(cursor.length, function);
+            cursor.units.clear(function);
+            cursor.bytes.clear(function);
+            cursor.owner.clear(function);
+            let published = result.load(schema, function);
+            result.clear(function);
+            return published;
+        }
         let string_ty = schema.reference_type::<StringValue>(GcNullability::NonNullable);
         cursor.bytes.load(schema, function).is_null(function);
         function.unlikely(&Instruction::If(BlockType::Result(ValType::Ref(string_ty))));
-        let src_units = schema
-            .reserve_gc_local(function)
-            .initialize(cursor.units.load(schema, function).require_non_null(function), function);
+        let src_units = schema.reserve_gc_local(function).initialize(
+            cursor
+                .units
+                .load(schema, function)
+                .require_non_null(function),
+            function,
+        );
         let exact = StringConstruction::allocate(
             schema,
             schema.reserve_gc_local(function),
@@ -1238,9 +1501,13 @@ impl StringAccumulatorCursor {
         src_units.clear(function);
         let _ = exact.publish(schema, function);
         function.instruction(&Instruction::Else);
-        let src_bytes = schema
-            .reserve_gc_local(function)
-            .initialize(cursor.bytes.load(schema, function).require_non_null(function), function);
+        let src_bytes = schema.reserve_gc_local(function).initialize(
+            cursor
+                .bytes
+                .load(schema, function)
+                .require_non_null(function),
+            function,
+        );
         let exact = Latin1StringConstruction::allocate(
             schema,
             schema.reserve_gc_local(function),
@@ -1280,17 +1547,24 @@ impl StringAccumulatorCursor {
         schema: &RuntimeSchema,
         function: &mut Function,
     ) -> GcStackReference<CodeUnitArray> {
-        let cursor = Self::open(owner, schema, function);
+        let cursor = Self::open(owner, None, schema, function);
         let code_units_ty = schema.reference_type::<CodeUnitArray>(GcNullability::NonNullable);
         cursor.bytes.load(schema, function).is_null(function);
         function.unlikely(&Instruction::If(BlockType::Result(ValType::Ref(
             code_units_ty,
         ))));
-        let _ = cursor.units.load(schema, function).require_non_null(function);
+        let _ = cursor
+            .units
+            .load(schema, function)
+            .require_non_null(function);
         function.instruction(&Instruction::Else);
-        let src_bytes = schema
-            .reserve_gc_local(function)
-            .initialize(cursor.bytes.load(schema, function).require_non_null(function), function);
+        let src_bytes = schema.reserve_gc_local(function).initialize(
+            cursor
+                .bytes
+                .load(schema, function)
+                .require_non_null(function),
+            function,
+        );
         let exact = StringConstruction::allocate(
             schema,
             schema.reserve_gc_local(function),
@@ -1327,5 +1601,161 @@ impl StringAccumulatorCursor {
         let out = result.load(schema, function);
         result.clear(function);
         out
+    }
+}
+
+impl crate::emit::FunctionBuilder<'_> {
+    /// Outlined slow-path backing growth for `StringAccumulatorCursor::reserve`.
+    /// Returns `0` on success and `1` on overflow without mutating the accumulator.
+    pub(crate) fn compile_string_accumulator_reserve_helper(
+        &mut self,
+    ) -> Result<Function, crate::EmitError> {
+        use crate::runtime_helpers::{
+            HelperParameters, RuntimeHelperId, StringAccumulatorReserveParameters,
+        };
+        let mut f = self.begin_helper_body(RuntimeHelperId::StringAccumulatorReserve);
+        let p = self.helper_parameters::<StringAccumulatorReserveParameters>(&mut f);
+        let s = self.runtime_schema();
+        let max_length =
+            i32::try_from(MAX_STRING_LENGTH).expect("MAX_STRING_LENGTH fits the i32 domain");
+        let overflow = self.open_frame(crate::emit::ControlFrameKind::Block, &mut f);
+        let overflow_label = self.local_branch_label(overflow);
+        let capacity = s.reserve_i32_local(&mut f);
+        if self.is_pruned_for_size() {
+            let unit_array = s.array_type::<CodeUnitArray>();
+            let src_units = s.reserve_gc_local(&mut f).initialize(
+                s.field(StringAccumulatorSchema::UNITS)
+                    .read(&p.accumulator, s, &mut f)
+                    .reference()
+                    .require_non_null(&mut f),
+                &mut f,
+            );
+            unit_array.length(&src_units, s, &mut f);
+            capacity.store(&mut f);
+            StringAccumulatorCursor::emit_grow_capacity(
+                p.needed,
+                capacity,
+                max_length,
+                overflow_label,
+                &mut f,
+            );
+            let grown = s.reserve_gc_local(&mut f).initialize(
+                unit_array.filled(GcOperand::i32(0), capacity, &mut f),
+                &mut f,
+            );
+            emit_code_unit_copy(
+                &grown,
+                None,
+                &src_units,
+                None,
+                p.length,
+                INLINE_CODE_UNIT_COPY_LIMIT,
+                s,
+                &mut f,
+            );
+            s.field(StringAccumulatorSchema::UNITS).write(
+                &p.accumulator,
+                GcOperand::nullable_reference(&grown, s),
+                s,
+                &mut f,
+            );
+            grown.clear(&mut f);
+            src_units.clear(&mut f);
+        } else {
+            let bytes = s.reserve_gc_local(&mut f).initialize(
+                s.field(StringAccumulatorSchema::BYTES)
+                    .read(&p.accumulator, s, &mut f)
+                    .reference(),
+                &mut f,
+            );
+            bytes.load(s, &mut f).is_null(&mut f);
+            f.instruction(&Instruction::If(BlockType::Empty));
+            let unit_array = s.array_type::<CodeUnitArray>();
+            let src_units = s.reserve_gc_local(&mut f).initialize(
+                s.field(StringAccumulatorSchema::UNITS)
+                    .read(&p.accumulator, s, &mut f)
+                    .reference()
+                    .require_non_null(&mut f),
+                &mut f,
+            );
+            unit_array.length(&src_units, s, &mut f);
+            capacity.store(&mut f);
+            StringAccumulatorCursor::emit_grow_capacity(
+                p.needed,
+                capacity,
+                max_length,
+                overflow_label,
+                &mut f,
+            );
+            let grown = s.reserve_gc_local(&mut f).initialize(
+                unit_array.filled(GcOperand::i32(0), capacity, &mut f),
+                &mut f,
+            );
+            emit_code_unit_copy(
+                &grown,
+                None,
+                &src_units,
+                None,
+                p.length,
+                INLINE_CODE_UNIT_COPY_LIMIT,
+                s,
+                &mut f,
+            );
+            s.field(StringAccumulatorSchema::UNITS).write(
+                &p.accumulator,
+                GcOperand::nullable_reference(&grown, s),
+                s,
+                &mut f,
+            );
+            grown.clear(&mut f);
+            src_units.clear(&mut f);
+            f.instruction(&Instruction::Else);
+            let byte_array = s.array_type::<ByteArray>();
+            let src_bytes = s
+                .reserve_gc_local(&mut f)
+                .initialize(bytes.load(s, &mut f).require_non_null(&mut f), &mut f);
+            byte_array.length(&src_bytes, s, &mut f);
+            capacity.store(&mut f);
+            StringAccumulatorCursor::emit_grow_capacity(
+                p.needed,
+                capacity,
+                max_length,
+                overflow_label,
+                &mut f,
+            );
+            let grown = s.reserve_gc_local(&mut f).initialize(
+                byte_array.filled(GcOperand::i32(0), capacity, &mut f),
+                &mut f,
+            );
+            emit_byte_copy(
+                &grown,
+                None,
+                &src_bytes,
+                None,
+                p.length,
+                INLINE_CONCATENATION_COPY_LIMIT,
+                s,
+                &mut f,
+            );
+            s.field(StringAccumulatorSchema::BYTES).write(
+                &p.accumulator,
+                GcOperand::nullable_reference(&grown, s),
+                s,
+                &mut f,
+            );
+            grown.clear(&mut f);
+            src_bytes.clear(&mut f);
+            f.instruction(&Instruction::End);
+            bytes.clear(&mut f);
+        }
+        s.release_i32_local(capacity, &mut f);
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::Return);
+        self.pop_control(crate::emit::ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        f.instruction(&Instruction::I32Const(1));
+        p.release(&mut f);
+        f.instruction(&Instruction::End);
+        Ok(self.finish_function(f))
     }
 }

@@ -176,7 +176,7 @@ pub const STANDALONE_MAIN_EXPORT: &str = "scriptw.standalone.main";
 #[cfg(feature = "compiler")]
 mod wasi;
 #[cfg(feature = "compiler")]
-pub use wasi::{emit_wasi, WasiEmitOptions};
+pub use wasi::{emit_host_standalone_pruned, emit_wasi, WasiEmitOptions};
 
 /// Program-local execution phase; this never extends the shared runtime layout.
 pub const GLOBAL_SCRIPT_PRELUDE_PHASE_EXPORT: &str = "scriptw.global_prelude_phase";

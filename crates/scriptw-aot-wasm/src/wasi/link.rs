@@ -80,6 +80,7 @@ struct ParsedModule<'a> {
     tag_exports: BTreeMap<String, u32>,
     bodies: Vec<wasmparser::FunctionBody<'a>>,
     data_segments: Vec<ParsedData>,
+    has_memory_import: bool,
 }
 
 fn parse_module<'a>(bytes: &'a [u8]) -> Result<ParsedModule<'a>, EmitError> {
@@ -97,6 +98,7 @@ fn parse_module<'a>(bytes: &'a [u8]) -> Result<ParsedModule<'a>, EmitError> {
     let mut tag_exports = BTreeMap::new();
     let mut bodies = Vec::new();
     let mut data_segments = Vec::new();
+    let mut has_memory_import = false;
 
     for payload in parser().parse_all(bytes) {
         match payload.map_err(err)? {
@@ -121,7 +123,7 @@ fn parse_module<'a>(bytes: &'a [u8]) -> Result<ParsedModule<'a>, EmitError> {
                         TypeRef::Global(_) => {
                             global_imports.push((import.module.to_owned(), import.name.to_owned()));
                         }
-                        TypeRef::Memory(_) => {}
+                        TypeRef::Memory(_) => has_memory_import = true,
                         TypeRef::Tag(tag) => {
                             tag_imports.push((
                                 import.module.to_owned(),
@@ -231,6 +233,7 @@ fn parse_module<'a>(bytes: &'a [u8]) -> Result<ParsedModule<'a>, EmitError> {
         tag_exports,
         bodies,
         data_segments,
+        has_memory_import,
     })
 }
 
@@ -427,8 +430,65 @@ pub(super) fn wrap_standalone_to_wasi(standalone_bytes: &[u8]) -> Result<Vec<u8>
     Ok(module.finish())
 }
 
+/// The merged module cannot use the linked runtime's source compiler,
+/// Intl provider, or shared agent resources. Mark these imports before DCE
+/// so a dead builtin does not disqualify an otherwise standalone program.
+fn standalone_host_callback(module: &str, name: &str) -> bool {
+    use crate::GcHostImport::*;
+
+    if module != crate::HOST_IMPORT_MODULE || name == crate::module::HOST_IMPORT_AGENT_CALL {
+        return false;
+    }
+    let Some(&callback) = crate::GcHostImport::ALL
+        .iter()
+        .find(|row| row.name() == name)
+    else {
+        // Fixed scalar callbacks (print, clocks, math, etc.).
+        return true;
+    };
+    match callback {
+        CollectGc
+        | ByteArrayAllocate
+        | WeakEntryPut
+        | WeakMapRegisterTable
+        | WeakEntryHas
+        | WeakEntryDelete
+        | WeakRefAllocate
+        | WeakRefDeref
+        | WeakJobFinish
+        | FinalizationTrack
+        | FinalizationNextRegistry
+        | FinalizationCellAllocate
+        | FinalizationTargetAlive
+        | FinalizationTokenMatches
+        | FinalizationCellRemove
+        | ReportCleanupException => true,
+        CompileDynamicFunction
+        | CompileGlobalScript
+        | CompileDirectEval
+        | IntlProviderCall
+        | SystemTimeZoneSnapshot
+        | SharedBufferAllocate
+        | SharedBufferSameBacking
+        | SharedBufferBase
+        | SharedBufferLength
+        | SharedBufferMaximum
+        | SharedBufferGrowable
+        | SharedBufferGrow
+        | SharedBufferWait
+        | AgentBroadcastResource
+        | AgentReceiveResource
+        | RegisterAsyncWaiter
+        | NotifyAsyncWaiters => false,
+    }
+}
+
 /// Merge `R_pruned` and `P` into a single WASI Preview 1 module.
-pub(super) fn merge_to_wasi(r_bytes: &[u8], p_bytes: &[u8]) -> Result<Vec<u8>, EmitError> {
+pub(super) fn merge_to_wasi(
+    r_bytes: &[u8],
+    p_bytes: &[u8],
+    names: Option<&mut super::attribution::FunctionNames>,
+) -> Result<Vec<u8>, EmitError> {
     let r = parse_module(r_bytes)?;
     let p = parse_module(p_bytes)?;
 
@@ -663,6 +723,24 @@ pub(super) fn merge_to_wasi(r_bytes: &[u8], p_bytes: &[u8]) -> Result<Vec<u8>, E
     let start_func_idx = next_def_func;
     functions.function(ty_start);
 
+    if let Some(names) = names {
+        names.record(
+            r_bytes,
+            "runtime",
+            r.func_imports.len() as u32,
+            r_defs_start,
+        )?;
+        names.record(
+            p_bytes,
+            "program",
+            p.func_imports.len() as u32,
+            p_defs_start,
+        )?;
+        for ((module, name), index) in &adapter_indices {
+            names.insert(*index, format!("adapter::{module}.{name}"));
+        }
+    }
+
     // Build function index maps for R and P.
     let resolve_host = |module: &str, name: &str| -> Result<u32, EmitError> {
         let key = (module.to_owned(), name.to_owned());
@@ -879,6 +957,354 @@ pub(super) fn merge_to_wasi(r_bytes: &[u8], p_bytes: &[u8]) -> Result<Vec<u8>, E
         .section(&imports)
         .section(&functions)
         .section(&memories);
+    if tag_section.len() > 0 {
+        module.section(&tag_section);
+    }
+    module.section(&globals).section(&exports);
+    if !ref_funcs.is_empty() {
+        let mut elems = ElementSection::new();
+        let funcs: Vec<u32> = ref_funcs.into_iter().collect();
+        elems.declared(Elements::Functions(funcs.into()));
+        module.section(&elems);
+    }
+    if total_data > 0 {
+        module.section(&DataCountSection {
+            count: total_data as u32,
+        });
+    }
+    module.section(&code);
+    if total_data > 0 {
+        module.section(&data);
+    }
+    Ok(module.finish())
+}
+
+/// Merge `R_pruned` and `P` into a single self-contained host module that
+/// imports only live `scriptw_host.*` callbacks (no `scriptw_runtime` imports,
+/// no WASI adapters) and exports `memory`, `main`, and diagnostic globals for
+/// `EmbeddedRuntime` / `scriptw-run`.
+pub(super) fn merge_to_host_standalone(
+    r_bytes: &[u8],
+    p_bytes: &[u8],
+) -> Result<Vec<u8>, EmitError> {
+    let r = parse_module(r_bytes)?;
+    let p = parse_module(p_bytes)?;
+
+    if r.memories.is_empty() {
+        return Err(err("pruned runtime has no defined linear memory"));
+    }
+    // BodyRemapper preserves memory indices. Both halves must use the
+    // same private memory at index zero, with no imported/shared backing.
+    if r.has_memory_import
+        || p.has_memory_import
+        || r.memories.len() != 1
+        || p.memories.len() > 1
+        || r.memories.iter().chain(&p.memories).any(|m| m.shared)
+    {
+        return Err(err("standalone host requires a single private memory"));
+    }
+    if !r.tag_imports.is_empty() || !r.global_imports.is_empty() {
+        return Err(err("pruned runtime had unexpected tag or global imports"));
+    }
+    if p.type_count < r.type_count {
+        return Err(err(format!(
+            "P type count ({}) is smaller than R_pruned type count ({})",
+            p.type_count, r.type_count
+        )));
+    }
+
+    // --- 1. Types: R_pruned owns [0..r.type_count), P appends [r.type_count..p.type_count) ---
+    let mut types = TypeSection::new();
+    let mut id_re = IdentityReencoder;
+    for group in &r.types_raw {
+        reencode::utils::parse_recursive_type_group(&mut id_re, types.ty(), group.clone())
+            .map_err(err)?;
+    }
+    let mut p_cursor = 0u32;
+    for group in &p.types_raw {
+        let len = group.types().len() as u32;
+        if p_cursor >= r.type_count {
+            reencode::utils::parse_recursive_type_group(&mut id_re, types.ty(), group.clone())
+                .map_err(err)?;
+        } else if p_cursor + len > r.type_count {
+            return Err(err(format!(
+                "P rec group ({p_cursor}..{}) straddles R_pruned type boundary {}",
+                p_cursor + len,
+                r.type_count
+            )));
+        }
+        p_cursor += len;
+    }
+
+    // --- 2. Classify non-runtime imports ---
+    let mut imports = ImportSection::new();
+    let mut host_import_indices: BTreeMap<(String, String), u32> = BTreeMap::new();
+    let mut next_import_func = 0u32;
+    for imp in r.func_imports.iter().chain(p.func_imports.iter()) {
+        if imp.module == crate::RUNTIME_IMPORT_NAMESPACE {
+            continue;
+        }
+        let key = (imp.module.clone(), imp.name.clone());
+        if host_import_indices.contains_key(&key) {
+            continue;
+        }
+        let idx = next_import_func;
+        next_import_func += 1;
+        if standalone_host_callback(&imp.module, &imp.name) {
+            imports.import(&imp.module, &imp.name, EntityType::Function(imp.type_index));
+        } else {
+            let label = format!("{}.{}", imp.module, imp.name);
+            imports.import(
+                UNSUPPORTED_HOST_MODULE,
+                &label,
+                EntityType::Function(imp.type_index),
+            );
+        }
+        host_import_indices.insert(key, idx);
+    }
+
+    // --- 2b. Tags ---
+    let mut unsupported_tag_imports: BTreeMap<(String, String), u32> = BTreeMap::new();
+    let mut next_import_tag = 0u32;
+    for (module, name, tag_ty) in &p.tag_imports {
+        if module == crate::RUNTIME_IMPORT_NAMESPACE {
+            continue;
+        }
+        let key = (module.clone(), name.clone());
+        if !unsupported_tag_imports.contains_key(&key) {
+            let idx = next_import_tag;
+            next_import_tag += 1;
+            let label = format!("{module}.{name}");
+            imports.import(UNSUPPORTED_HOST_MODULE, &label, EntityType::Tag(*tag_ty));
+            unsupported_tag_imports.insert(key, idx);
+        }
+    }
+    let r_tags_start = next_import_tag;
+    let p_tags_start = r_tags_start + r.tags.len() as u32;
+    let r_tag_map: Vec<u32> = (0..r.tags.len() as u32).map(|i| r_tags_start + i).collect();
+    let mut r_export_tag_merged = BTreeMap::new();
+    for (name, &old_idx) in &r.tag_exports {
+        let mapped = *r_tag_map
+            .get(old_idx as usize)
+            .ok_or_else(|| err(format!("R tag export {name} index {old_idx} out of range")))?;
+        r_export_tag_merged.insert(name.as_str(), mapped);
+    }
+    let mut p_tag_map = Vec::with_capacity(p.tag_imports.len() + p.tags.len());
+    for (module, name, _) in &p.tag_imports {
+        if module == crate::RUNTIME_IMPORT_NAMESPACE {
+            let target = *r_export_tag_merged.get(name.as_str()).ok_or_else(|| {
+                err(format!(
+                    "P imports tag scriptw_runtime.{name} which R_pruned did not export"
+                ))
+            })?;
+            p_tag_map.push(target);
+        } else {
+            let key = (module.clone(), name.clone());
+            let idx = *unsupported_tag_imports
+                .get(&key)
+                .ok_or_else(|| err(format!("unresolved tag import {module}.{name}")))?;
+            p_tag_map.push(idx);
+        }
+    }
+    for i in 0..p.tags.len() as u32 {
+        p_tag_map.push(p_tags_start + i);
+    }
+    let mut tag_section = TagSection::new();
+    for &tag in r.tags.iter().chain(p.tags.iter()) {
+        tag_section.tag(tag);
+    }
+
+    // --- 3. Functions ---
+    let mut functions = FunctionSection::new();
+    let r_defs_start = next_import_func;
+    for &ty in &r.func_types {
+        functions.function(ty);
+    }
+    let p_defs_start = r_defs_start + r.func_types.len() as u32;
+    for &ty in &p.func_types {
+        functions.function(ty);
+    }
+
+    let resolve_host = |module: &str, name: &str| -> Result<u32, EmitError> {
+        let key = (module.to_owned(), name.to_owned());
+        host_import_indices
+            .get(&key)
+            .copied()
+            .ok_or_else(|| err(format!("unresolved host import {module}.{name}")))
+    };
+
+    let mut r_func_map = Vec::with_capacity(r.func_imports.len() + r.func_types.len());
+    for imp in &r.func_imports {
+        r_func_map.push(resolve_host(&imp.module, &imp.name)?);
+    }
+    for i in 0..r.func_types.len() as u32 {
+        r_func_map.push(r_defs_start + i);
+    }
+
+    let mut r_export_func_merged = BTreeMap::new();
+    for (name, &old_idx) in &r.func_exports {
+        let mapped = *r_func_map
+            .get(old_idx as usize)
+            .ok_or_else(|| err(format!("R export {name} index {old_idx} out of range")))?;
+        r_export_func_merged.insert(name.as_str(), mapped);
+    }
+
+    let mut p_func_map = Vec::with_capacity(p.func_imports.len() + p.func_types.len());
+    for imp in &p.func_imports {
+        if imp.module == crate::RUNTIME_IMPORT_NAMESPACE {
+            let target = *r_export_func_merged.get(imp.name.as_str()).ok_or_else(|| {
+                err(format!(
+                    "P imports scriptw_runtime.{} which R_pruned did not export",
+                    imp.name
+                ))
+            })?;
+            p_func_map.push(target);
+        } else {
+            p_func_map.push(resolve_host(&imp.module, &imp.name)?);
+        }
+    }
+    for i in 0..p.func_types.len() as u32 {
+        p_func_map.push(p_defs_start + i);
+    }
+
+    let p_main_old = *p
+        .func_exports
+        .get("main")
+        .ok_or_else(|| err("P missing `main` export"))?;
+    let p_main = p_func_map[p_main_old as usize];
+
+    // --- 4. Globals ---
+    let r_global_count = r.globals.len() as u32;
+    let p_globals_start = r_global_count;
+    let r_global_map: Vec<u32> = (0..r_global_count).collect();
+    let mut p_global_map = Vec::with_capacity(p.global_imports.len() + p.globals.len());
+    for (module, name) in &p.global_imports {
+        if module != crate::RUNTIME_IMPORT_NAMESPACE {
+            return Err(err(format!("unexpected P global import {module}.{name}")));
+        }
+        let target = *r.global_exports.get(name).ok_or_else(|| {
+            err(format!(
+                "P imports global scriptw_runtime.{name} not exported by R_pruned"
+            ))
+        })?;
+        p_global_map.push(target);
+    }
+    for i in 0..p.globals.len() as u32 {
+        p_global_map.push(p_globals_start + i);
+    }
+
+    let mut globals = GlobalSection::new();
+    let mut ref_funcs = BTreeSet::new();
+    for g in &r.globals {
+        let mut remapper = BodyRemapper {
+            func_map: &r_func_map,
+            global_map: &r_global_map,
+            tag_map: &r_tag_map,
+            data_offset: 0,
+            ref_funcs: &mut ref_funcs,
+        };
+        reencode::utils::parse_global(&mut remapper, &mut globals, g.clone()).map_err(err)?;
+    }
+    for g in &p.globals {
+        let mut remapper = BodyRemapper {
+            func_map: &p_func_map,
+            global_map: &p_global_map,
+            tag_map: &p_tag_map,
+            data_offset: r.data_segments.len() as u32,
+            ref_funcs: &mut ref_funcs,
+        };
+        reencode::utils::parse_global(&mut remapper, &mut globals, g.clone()).map_err(err)?;
+    }
+
+    // --- 5. Memory ---
+    let mut mem = r.memories[0];
+    if let Some(p_mem) = p.memories.first() {
+        mem.minimum = mem.minimum.max(p_mem.minimum);
+    }
+    let mut memories = MemorySection::new();
+    memories.memory(mem);
+
+    // --- 6. Exports ---
+    let mut exports = ExportSection::new();
+    exports.export("memory", ExportKind::Memory, 0);
+    exports.export("main", ExportKind::Func, p_main);
+    exports.export(crate::STANDALONE_MAIN_EXPORT, ExportKind::Func, p_main);
+    for name in [
+        crate::GLOBAL_SCRIPT_PRELUDE_PHASE_EXPORT,
+        crate::MODULE_EVALUATION_STATUS_EXPORT,
+    ] {
+        if let Some(&old_idx) = p.global_exports.get(name) {
+            if let Some(&mapped) = p_global_map.get(old_idx as usize) {
+                exports.export(name, ExportKind::Global, mapped);
+            }
+        }
+    }
+    for name in [
+        "throw_error_name",
+        "throw_error_message",
+        "throw_error_constructor_name",
+    ] {
+        if let Some(&old_idx) = r.global_exports.get(name) {
+            if let Some(&mapped) = r_global_map.get(old_idx as usize) {
+                exports.export(name, ExportKind::Global, mapped);
+            }
+        }
+    }
+
+    // --- 7. Code ---
+    let mut code = CodeSection::new();
+    for body in &r.bodies {
+        let mut remapper = BodyRemapper {
+            func_map: &r_func_map,
+            global_map: &r_global_map,
+            tag_map: &r_tag_map,
+            data_offset: 0,
+            ref_funcs: &mut ref_funcs,
+        };
+        reencode::utils::parse_function_body(&mut remapper, &mut code, body.clone())
+            .map_err(err)?;
+    }
+    let r_data_count = r.data_segments.len() as u32;
+    for body in &p.bodies {
+        let mut remapper = BodyRemapper {
+            func_map: &p_func_map,
+            global_map: &p_global_map,
+            tag_map: &p_tag_map,
+            data_offset: r_data_count,
+            ref_funcs: &mut ref_funcs,
+        };
+        reencode::utils::parse_function_body(&mut remapper, &mut code, body.clone())
+            .map_err(err)?;
+    }
+
+    // --- 8. Data ---
+    let total_data = r.data_segments.len() + p.data_segments.len();
+    let mut data = DataSection::new();
+    for seg in r.data_segments.iter().chain(p.data_segments.iter()) {
+        match seg.kind {
+            ParsedDataKind::Passive => {
+                data.passive(seg.bytes.iter().copied());
+            }
+            ParsedDataKind::Active {
+                memory_index,
+                offset,
+            } => {
+                data.active(
+                    memory_index,
+                    &ConstExpr::i32_const(offset),
+                    seg.bytes.iter().copied(),
+                );
+            }
+        }
+    }
+
+    // --- 9. Assemble ---
+    let mut module = Module::new();
+    module.section(&types);
+    if imports.len() > 0 {
+        module.section(&imports);
+    }
+    module.section(&functions).section(&memories);
     if tag_section.len() > 0 {
         module.section(&tag_section);
     }
@@ -1124,5 +1550,82 @@ fn build_wasi_adapter(
             Ok(f)
         }
         other => Err(err(format!("unexpected WASI adapter `{module}.{other}`"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{GcHostImport, RuntimeSourceCompilationProfile};
+
+    // Use the same trivial signature for all callbacks. Only the name and
+    // reachability matter when deciding whether to fall back to linked R.
+    fn standalone_with_callback(
+        callback: GcHostImport,
+        live: bool,
+    ) -> Result<(Vec<u8>, Vec<GcHostImport>), EmitError> {
+        let mut memory = MemorySection::new();
+        memory.memory(MemoryType {
+            minimum: 1,
+            maximum: None,
+            memory64: false,
+            shared: false,
+            page_size_log2: None,
+        });
+        let mut runtime = Module::new();
+        runtime.section(&memory);
+
+        let mut types = TypeSection::new();
+        types.ty().function([], []);
+        let mut imports = ImportSection::new();
+        imports.import(callback.module(), callback.name(), EntityType::Function(0));
+        let mut functions = FunctionSection::new();
+        functions.function(0);
+        let mut exports = ExportSection::new();
+        exports.export("main", ExportKind::Func, 1);
+        let mut main = Function::new([]);
+        if live {
+            main.instruction(&Instruction::Call(0));
+        }
+        main.instruction(&Instruction::End);
+        let mut code = CodeSection::new();
+        code.function(&main);
+        let mut program = Module::new();
+        program
+            .section(&types)
+            .section(&imports)
+            .section(&functions)
+            .section(&exports)
+            .section(&code);
+
+        let merged = merge_to_host_standalone(&runtime.finish(), &program.finish())?;
+        crate::wasi::compact::compact_host_module(&merged, None)
+    }
+
+    #[test]
+    fn standalone_admission_follows_live_host_imports() {
+        for callback in GcHostImport::SOURCE_COMPILERS.into_iter().chain([
+            GcHostImport::IntlProviderCall,
+            GcHostImport::SystemTimeZoneSnapshot,
+            GcHostImport::SharedBufferAllocate,
+        ]) {
+            let error = standalone_with_callback(callback, true).unwrap_err();
+            assert!(error.to_string().contains(callback.name()), "{error}");
+        }
+
+        let (bytes, imports) =
+            standalone_with_callback(GcHostImport::CompileDirectEval, false).unwrap();
+        assert!(imports.is_empty());
+        assert_eq!(
+            RuntimeSourceCompilationProfile::from_module(&bytes).unwrap(),
+            RuntimeSourceCompilationProfile::Portable
+        );
+
+        let (bytes, imports) = standalone_with_callback(GcHostImport::CollectGc, true).unwrap();
+        assert_eq!(imports, [GcHostImport::CollectGc]);
+        assert_eq!(
+            RuntimeSourceCompilationProfile::from_module(&bytes).unwrap(),
+            RuntimeSourceCompilationProfile::Portable
+        );
     }
 }

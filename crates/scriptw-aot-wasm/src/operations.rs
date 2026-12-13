@@ -20,7 +20,7 @@ mod intrinsic_installation_key;
 pub(crate) use intrinsic_installation_key::IntrinsicInstallationKey;
 mod loose_equality;
 mod number_remainder;
-mod number_to_string;
+pub(crate) mod number_to_string;
 mod packed_choice;
 mod property_key_hash;
 pub(crate) use property_key_hash::string_property_key_hash;
@@ -1374,48 +1374,29 @@ impl<'a> FunctionBuilder<'a> {
         self.open_frame(ControlFrameKind::If, function);
         result.set_normal(input, function);
         function.instruction(&Instruction::Else);
-        match hint {
-            ToPrimitiveHint::Default => schema.call_value_helper_catching(
-                crate::runtime_helpers::ValueToPrimitiveDefaultArguments::new(
-                    input,
-                    self.current_environment(),
-                    self.current_program(),
+        schema.call_value_helper_catching(
+            crate::runtime_helpers::ValueToPrimitiveArguments::new(
+                input,
+                crate::gc_types::GcIndex::Constant(
+                    crate::runtime_helpers::RuntimeHelperId::to_primitive_hint_code(hint) as u32,
                 ),
-                result,
-                base,
-                function,
+                self.current_environment(),
+                self.current_program(),
             ),
-            ToPrimitiveHint::Number => schema.call_value_helper_catching(
-                crate::runtime_helpers::ValueToPrimitiveNumberArguments::new(
-                    input,
-                    self.current_environment(),
-                    self.current_program(),
-                ),
-                result,
-                base,
-                function,
-            ),
-            ToPrimitiveHint::String => schema.call_value_helper_catching(
-                crate::runtime_helpers::ValueToPrimitiveStringArguments::new(
-                    input,
-                    self.current_environment(),
-                    self.current_program(),
-                ),
-                result,
-                base,
-                function,
-            ),
-        }
+            result,
+            base,
+            function,
+        );
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         Ok(())
     }
 
     /// Sole physical GetMethod/OrdinaryToPrimitive body, emitted only by the
-    /// registered hint-specific helper compilers.
-    pub(crate) fn emit_tagged_to_primitive_locals_pending_inner(
+    /// registered `ValueToPrimitive` helper compiler (`hint`: 0=default, 1=number, 2=string).
+    pub(crate) fn emit_tagged_to_primitive_locals_pending_dynamic(
         &mut self,
-        hint: ToPrimitiveHint,
+        hint: crate::gc_types::I32Local,
         input: &ValueLocals,
         result: &crate::gc_types::CompletionLocals,
         function: &mut Function,
@@ -1470,20 +1451,53 @@ impl<'a> FunctionBuilder<'a> {
         self.emit_branch_to_target(exit, function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
-        let hint_slot = schema.reserve_gc_local(function);
-        let hint_text = hint_slot.initialize(
-            self.emit_interned_string_reference(
-                match hint {
-                    ToPrimitiveHint::Default => "default",
-                    ToPrimitiveHint::Number => "number",
-                    ToPrimitiveHint::String => "string",
-                },
-                function,
-            )?,
+        let hint_text = schema
+            .reserve_gc_local::<StringValue, crate::gc_types::Nullable>(function)
+            .initialize_null(schema, function);
+        hint.load(function);
+        function.instruction(&Instruction::I32Const(
+            crate::runtime_helpers::RuntimeHelperId::to_primitive_hint_code(
+                ToPrimitiveHint::Default,
+            ),
+        ));
+        function.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, function);
+        hint_text.replace(
+            self.emit_interned_string_reference("default", function)?
+                .nullable(),
             function,
         );
+        function.instruction(&Instruction::Else);
+        hint.load(function);
+        function.instruction(&Instruction::I32Const(
+            crate::runtime_helpers::RuntimeHelperId::to_primitive_hint_code(
+                ToPrimitiveHint::Number,
+            ),
+        ));
+        function.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, function);
+        hint_text.replace(
+            self.emit_interned_string_reference("number", function)?
+                .nullable(),
+            function,
+        );
+        function.instruction(&Instruction::Else);
+        hint_text.replace(
+            self.emit_interned_string_reference("string", function)?
+                .nullable(),
+            function,
+        );
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        let resolved_hint = schema.reserve_gc_local(function).initialize(
+            hint_text.load(schema, function).require_non_null(function),
+            function,
+        );
+        hint_text.clear(function);
         let hint_value = schema.reserve_value_local(function);
-        hint_value.set_reference(&hint_text, schema, function);
+        hint_value.set_reference(&resolved_hint, schema, function);
         let arguments = self.emit_pre_evaluated_arg_vector(&[&hint_value], function);
         self.emit_function_handle_call_with_argv_inner(
             &method,
@@ -1495,7 +1509,7 @@ impl<'a> FunctionBuilder<'a> {
         )?;
         arguments.clear(function);
         hint_value.clear(function);
-        hint_text.clear(function);
+        resolved_hint.clear(function);
         self.emit_conversion_abrupt_exit(&pending, result, exit, function);
         self.emit_is_primitive_tag_i32(pending.value().tag(), function);
         self.open_frame(ControlFrameKind::If, function);
@@ -1513,7 +1527,94 @@ impl<'a> FunctionBuilder<'a> {
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
 
-        self.emit_ordinary_to_primitive_pending(hint, input, result, function)?;
+        // OrdinaryToPrimitive: string hint tries ("toString", "valueOf"),
+        // default/number hint tries ("valueOf", "toString").
+        let step = schema.reserve_i32_local(function);
+        step.set_constant(0, function);
+        let loop_target = self.open_frame(ControlFrameKind::Loop, function);
+        let name_opt = schema
+            .reserve_gc_local::<StringValue, crate::gc_types::Nullable>(function)
+            .initialize_null(schema, function);
+        hint.load(function);
+        function.instruction(&Instruction::I32Const(
+            crate::runtime_helpers::RuntimeHelperId::to_primitive_hint_code(
+                ToPrimitiveHint::String,
+            ),
+        ));
+        function.instruction(&Instruction::I32Eq);
+        step.load(function);
+        function.instruction(&Instruction::I32Eqz);
+        function.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, function);
+        name_opt.replace(
+            self.emit_interned_string_reference("toString", function)?
+                .nullable(),
+            function,
+        );
+        function.instruction(&Instruction::Else);
+        name_opt.replace(
+            self.emit_interned_string_reference("valueOf", function)?
+                .nullable(),
+            function,
+        );
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        let name = schema.reserve_gc_local(function).initialize(
+            name_opt.load(schema, function).require_non_null(function),
+            function,
+        );
+        name_opt.clear(function);
+        let key = PropertyKeyLocals::from_string(schema, &name, function);
+        name.clear(function);
+        self.emit_object_read_with_throw_routing(
+            input,
+            input,
+            &key,
+            &pending,
+            AccessorThrowRouting::LeaveInCompletion,
+            function,
+        )?;
+        key.clear(function);
+        self.emit_conversion_abrupt_exit(&pending, result, exit, function);
+        method.copy_from(pending.value(), function);
+        self.emit_is_callable_i32(&method, function)?;
+        self.open_frame(ControlFrameKind::If, function);
+        let arguments = self.emit_pre_evaluated_arg_vector(&[], function);
+        self.emit_function_handle_call_with_argv_inner(
+            &method,
+            Some(input),
+            &arguments,
+            &pending,
+            PropagateCallThrow::LeaveInCompletion,
+            function,
+        )?;
+        arguments.clear(function);
+        self.emit_conversion_abrupt_exit(&pending, result, exit, function);
+        self.emit_is_primitive_tag_i32(pending.value().tag(), function);
+        self.open_frame(ControlFrameKind::If, function);
+        result.copy_from(&pending, function);
+        self.emit_branch_to_target(exit, function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        step.load(function);
+        function.instruction(&Instruction::I32Const(1));
+        function.instruction(&Instruction::I32Add);
+        step.store(function);
+        step.load(function);
+        function.instruction(&Instruction::I32Const(2));
+        function.instruction(&Instruction::I32LtU);
+        self.emit_branch_if_to_target(loop_target, function);
+        self.pop_control(ControlFrameKind::Loop);
+        function.instruction(&Instruction::End);
+        schema.release_i32_local(step, function);
+        self.emit_throw_runtime_error(
+            NativeErrorKind::TypeError,
+            RuntimeErrorMessage::CANNOT_CONVERT_OBJECT_TO_PRIMITIVE_VALUE,
+            result,
+            function,
+        )?;
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
         pending.clear(function);
@@ -3376,15 +3477,39 @@ impl<'a> FunctionBuilder<'a> {
         let length = schema.reserve_i32_local(function);
         self.emit_string_length_i32(string, function);
         length.store(function);
+        let code_units = self.is_pruned_for_size().then(|| {
+            schema
+                .reserve_gc_local::<crate::gc_types::CodeUnitArray, crate::gc_types::NonNullable>(
+                    function,
+                )
+                .initialize(self.emit_string_code_units(string, function), function)
+        });
+        let read_code_unit_i32 =
+            |builder: &Self, idx: crate::gc_types::I64Local, function: &mut Function| {
+                if let Some(units) = code_units.as_ref() {
+                    let idx32 = schema.reserve_i32_local(function);
+                    idx.load(function);
+                    function.instruction(&Instruction::I32WrapI64);
+                    idx32.store(function);
+                    let _ = schema
+                        .array_type::<crate::gc_types::CodeUnitArray>()
+                        .read(units, idx32, schema, function);
+                    schema.release_i32_local(idx32, function);
+                } else {
+                    builder.emit_gc_string_code_unit_i32(string, idx, function);
+                }
+            };
         let converted = self.open_frame(ControlFrameKind::Block, function);
-        self.emit_short_decimal_integer_or_fall_through(
-            string,
-            length,
-            significand_local,
-            output_local,
-            converted,
-            function,
-        );
+        if !self.is_pruned_for_size() {
+            self.emit_short_decimal_integer_or_fall_through(
+                string,
+                length,
+                significand_local,
+                output_local,
+                converted,
+                function,
+            );
+        }
         length.load(function);
         function.instruction(&Instruction::I64ExtendI32U);
         end_local.store(function);
@@ -3397,7 +3522,7 @@ impl<'a> FunctionBuilder<'a> {
         end_local.load(function);
         function.instruction(&Instruction::I64GeU);
         function.instruction(&Instruction::BrIf(1));
-        self.emit_gc_string_code_unit_i32(string, start_local, function);
+        read_code_unit_i32(self, start_local, function);
         function.instruction(&Instruction::I64ExtendI32U);
         byte_local.store(function);
         self.emit_ecmascript_whitespace_i32(byte_local, function);
@@ -3420,7 +3545,7 @@ impl<'a> FunctionBuilder<'a> {
         function.instruction(&Instruction::I64Const(1));
         function.instruction(&Instruction::I64Sub);
         index_local.store(function);
-        self.emit_gc_string_code_unit_i32(string, index_local, function);
+        read_code_unit_i32(self, index_local, function);
         function.instruction(&Instruction::I64ExtendI32U);
         byte_local.store(function);
         self.emit_ecmascript_whitespace_i32(byte_local, function);
@@ -3449,14 +3574,14 @@ impl<'a> FunctionBuilder<'a> {
         function.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
         start_local.load(function);
         read_index.store(function);
-        self.emit_gc_string_code_unit_i32(string, read_index, function);
+        read_code_unit_i32(self, read_index, function);
         function.instruction(&Instruction::I32Const(b'0' as i32));
         function.instruction(&Instruction::I32Eq);
         start_local.load(function);
         function.instruction(&Instruction::I64Const(1));
         function.instruction(&Instruction::I64Add);
         read_index.store(function);
-        self.emit_gc_string_code_unit_i32(string, read_index, function);
+        read_code_unit_i32(self, read_index, function);
         function.instruction(&Instruction::I64ExtendI32U);
         byte_local.store(function);
         for (lower, upper, radix) in [(b'b', b'B', 2), (b'o', b'O', 8), (b'x', b'X', 16)] {
@@ -3506,7 +3631,7 @@ impl<'a> FunctionBuilder<'a> {
         function.instruction(&Instruction::BrIf(1));
         index_local.load(function);
         read_index.store(function);
-        self.emit_gc_string_code_unit_i32(string, read_index, function);
+        read_code_unit_i32(self, read_index, function);
         function.instruction(&Instruction::I64ExtendI32U);
         byte_local.store(function);
         self.emit_numeric_ascii_digit_i64(byte_local, digit_local, function);
@@ -3590,7 +3715,7 @@ impl<'a> FunctionBuilder<'a> {
         negative_local.store(function);
         start_local.load(function);
         read_index.store(function);
-        self.emit_gc_string_code_unit_i32(string, read_index, function);
+        read_code_unit_i32(self, read_index, function);
         function.instruction(&Instruction::I64ExtendI32U);
         byte_local.store(function);
         byte_local.load(function);
@@ -3627,7 +3752,7 @@ impl<'a> FunctionBuilder<'a> {
             function.instruction(&Instruction::I64Const(offset as i64));
             function.instruction(&Instruction::I64Add);
             read_index.store(function);
-            self.emit_gc_string_code_unit_i32(string, read_index, function);
+            read_code_unit_i32(self, read_index, function);
             function.instruction(&Instruction::I64ExtendI32U);
             byte_local.store(function);
             infinity_match_local.load(function);
@@ -3674,7 +3799,7 @@ impl<'a> FunctionBuilder<'a> {
 
         index_local.load(function);
         read_index.store(function);
-        self.emit_gc_string_code_unit_i32(string, read_index, function);
+        read_code_unit_i32(self, read_index, function);
         function.instruction(&Instruction::I64ExtendI32U);
         byte_local.store(function);
 
@@ -3721,7 +3846,7 @@ impl<'a> FunctionBuilder<'a> {
         function.instruction(&Instruction::If(BlockType::Empty));
         index_local.load(function);
         read_index.store(function);
-        self.emit_gc_string_code_unit_i32(string, read_index, function);
+        read_code_unit_i32(self, read_index, function);
         function.instruction(&Instruction::I64ExtendI32U);
         byte_local.store(function);
         byte_local.load(function);
@@ -3746,7 +3871,7 @@ impl<'a> FunctionBuilder<'a> {
         function.instruction(&Instruction::BrIf(1));
         index_local.load(function);
         read_index.store(function);
-        self.emit_gc_string_code_unit_i32(string, read_index, function);
+        read_code_unit_i32(self, read_index, function);
         function.instruction(&Instruction::I64ExtendI32U);
         byte_local.store(function);
         byte_local.load(function);
@@ -3826,6 +3951,9 @@ impl<'a> FunctionBuilder<'a> {
 
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
+        if let Some(units) = code_units {
+            units.clear(function);
+        }
         schema.release_i64_local(read_index, function);
         schema.release_i64_local(discarded_nonzero_local, function);
         schema.release_i64_local(radix_scale_local, function);
@@ -4069,12 +4197,32 @@ impl<'a> FunctionBuilder<'a> {
         function.instruction(&Instruction::I64Sub);
         function.instruction(&Instruction::I32WrapI64);
         span.store(function);
-        result.replace(
-            crate::gc_types::emit_non_empty_string_subslice(
-                string, start32, span, schema, function,
-            ),
-            function,
-        );
+        if self.is_pruned_for_size() {
+            let source_units = schema
+                .reserve_gc_local::<crate::gc_types::CodeUnitArray, crate::gc_types::NonNullable>(
+                    function,
+                )
+                .initialize(self.emit_string_code_units(string, function), function);
+            let zero = schema.reserve_i32_local(function);
+            zero.set_constant(0, function);
+            let copy = crate::gc_types::StringConstruction::allocate(
+                schema,
+                schema.reserve_gc_local(function),
+                span,
+                function,
+            );
+            copy.copy_units_range_compact(zero, &source_units, start32, span, schema, function);
+            result.replace(copy.publish(schema, function), function);
+            schema.release_i32_local(zero, function);
+            source_units.clear(function);
+        } else {
+            result.replace(
+                crate::gc_types::emit_non_empty_string_subslice(
+                    string, start32, span, schema, function,
+                ),
+                function,
+            );
+        }
         schema.release_i32_local(start32, function);
         function.instruction(&Instruction::End);
         schema.release_i32_local(span, function);
@@ -7158,36 +7306,46 @@ impl<'a> FunctionBuilder<'a> {
         let result = schema.reserve_i32_local(function);
         if self.outline_string_equality {
             if let Some(base) = self.runtime_helper_base {
-                // The same String object is equal, with or without ASCII case
-                // folding; everything else enters the outlined comparison,
-                // which rejects different lengths before reading code units.
-                // A body compiled from source rejects them here: Strings of
-                // different lengths are unequal with or without folding.
-                let _ = left.load(schema, function);
-                let _ = right.load(schema, function);
-                function.instruction(&Instruction::RefEq);
-                result.store(function);
-                result.load(function);
-                function.instruction(&Instruction::I32Eqz);
-                function.instruction(&Instruction::If(BlockType::Empty));
-                if self.is_source_body {
-                    for string in [left, right] {
-                        self.emit_string_length_i32(string, function);
-                    }
-                    function.instruction(&Instruction::I32Eq);
+                if self.is_pruned_for_size() || self.compact_source_operations() {
+                    schema
+                        .call_helper(
+                            crate::runtime_helpers::StringEqualityArguments::new(left, right, fold),
+                            base,
+                            function,
+                        )
+                        .store(result, function);
+                } else {
+                    // The same String object is equal, with or without ASCII case
+                    // folding; everything else enters the outlined comparison,
+                    // which rejects different lengths before reading code units.
+                    // A body compiled from source rejects them here: Strings of
+                    // different lengths are unequal with or without folding.
+                    let _ = left.load(schema, function);
+                    let _ = right.load(schema, function);
+                    function.instruction(&Instruction::RefEq);
+                    result.store(function);
+                    result.load(function);
+                    function.instruction(&Instruction::I32Eqz);
                     function.instruction(&Instruction::If(BlockType::Empty));
-                }
-                schema
-                    .call_helper(
-                        crate::runtime_helpers::StringEqualityArguments::new(left, right, fold),
-                        base,
-                        function,
-                    )
-                    .store(result, function);
-                if self.is_source_body {
+                    if self.is_source_body {
+                        for string in [left, right] {
+                            self.emit_string_length_i32(string, function);
+                        }
+                        function.instruction(&Instruction::I32Eq);
+                        function.instruction(&Instruction::If(BlockType::Empty));
+                    }
+                    schema
+                        .call_helper(
+                            crate::runtime_helpers::StringEqualityArguments::new(left, right, fold),
+                            base,
+                            function,
+                        )
+                        .store(result, function);
+                    if self.is_source_body {
+                        function.instruction(&Instruction::End);
+                    }
                     function.instruction(&Instruction::End);
                 }
-                function.instruction(&Instruction::End);
             } else {
                 self.emit_gc_string_equality(left, right, fold, result, function);
             }

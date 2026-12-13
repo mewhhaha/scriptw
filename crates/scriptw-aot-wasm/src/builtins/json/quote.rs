@@ -12,7 +12,13 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) -> Result<(), EmitError> {
         let s = self.runtime_schema();
-        let output = StringAccumulatorCursor::open(accumulator, s, f);
+        let output = StringAccumulatorCursor::open_with_mode(
+            accumulator,
+            self.runtime_helper_base,
+            self.is_pruned_for_size(),
+            s,
+            f,
+        );
         self.emit_json_quote_into_cursor(accumulator, &output, string, None, overflow, f);
         output.close(accumulator, s, f);
         Ok(())
@@ -33,8 +39,83 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) {
         let s = self.runtime_schema();
+        if let Some(base) = self.runtime_helper_base {
+            member.load(f);
+            self.open_frame(ControlFrameKind::If, f);
+            let failed = s.reserve_i32_local(f);
+            let args = crate::runtime_helpers::JsonAppendMemberPrefixArguments::new(
+                key, member, context, indent,
+            );
+            s.call_helper(args, base, f).store(failed, f);
+            failed.load(f);
+            f.branch_if_to_label(overflow);
+            s.release_i32_local(failed, f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            return;
+        }
         member.load(f);
         self.open_frame(ControlFrameKind::If, f);
+        self.emit_json_append_object_member_prefix_body(
+            key,
+            member,
+            context,
+            accumulator,
+            indent,
+            overflow,
+            f,
+        );
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+    }
+
+    pub(crate) fn compile_json_append_member_prefix_helper(
+        &mut self,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{HelperParameters, JsonAppendMemberPrefixParameters};
+        let mut f = self.begin_helper_body(RuntimeHelperId::JsonAppendMemberPrefix);
+        let p = self.helper_parameters::<JsonAppendMemberPrefixParameters>(&mut f);
+        let s = self.runtime_schema();
+        let accumulator = s.reserve_gc_local(&mut f).initialize(
+            s.struct_type::<JsonStringifyContext>()
+                .field(JsonStringifyContextSchema::OUTPUT)
+                .read(&p.context, s, &mut f)
+                .reference(),
+            &mut f,
+        );
+        let overflow = self.open_frame(ControlFrameKind::Block, &mut f);
+        self.emit_json_append_object_member_prefix_body(
+            &p.key,
+            p.member,
+            &p.context,
+            &accumulator,
+            p.indent,
+            self.local_branch_label(overflow),
+            &mut f,
+        );
+        accumulator.clear(&mut f);
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::Return);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        f.instruction(&Instruction::I32Const(1));
+        p.release(&mut f);
+        f.instruction(&Instruction::End);
+        Ok(self.finish_function(f))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_json_append_object_member_prefix_body(
+        &mut self,
+        key: &ValueLocals,
+        member: I32Local,
+        context: &GcLocal<JsonStringifyContext>,
+        accumulator: &GcLocal<StringAccumulator>,
+        indent: I64Local,
+        overflow: crate::LabelDepth,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
         let has_comma = s.reserve_i32_local(f);
         member.load(f);
         f.instruction(&Instruction::I32Const(1));
@@ -52,30 +133,41 @@ impl FunctionBuilder<'_> {
         let name = s
             .reserve_gc_local(f)
             .initialize(key.cast_reference::<StringValue>(s, f), f);
-        let output = StringAccumulatorCursor::open(accumulator, s, f);
         gap_length.load(f);
         f.instruction(&Instruction::I64Eqz);
         self.open_frame(ControlFrameKind::If, f);
+        let output = StringAccumulatorCursor::open_with_mode(
+            accumulator,
+            self.runtime_helper_base,
+            self.is_pruned_for_size(),
+            s,
+            f,
+        );
         self.emit_json_quote_into_cursor(accumulator, &output, &name, Some(has_comma), overflow, f);
+        output.close(accumulator, s, f);
         f.instruction(&Instruction::Else);
         has_comma.load(f);
         self.open_frame(ControlFrameKind::If, f);
-        output.push_literal(accumulator, ",", overflow, s, f);
+        self.emit_json_append_literal(accumulator, ",", overflow, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        output.push_literal(accumulator, "\n", overflow, s, f);
-        output.append_repeated_string(accumulator, &gap, indent, overflow, s, f);
+        self.emit_json_append_indent(accumulator, &gap, indent, overflow, f);
+        let output = StringAccumulatorCursor::open_with_mode(
+            accumulator,
+            self.runtime_helper_base,
+            self.is_pruned_for_size(),
+            s,
+            f,
+        );
         self.emit_json_quote_into_cursor(accumulator, &output, &name, None, overflow, f);
         output.push_literal(accumulator, ": ", overflow, s, f);
+        output.close(accumulator, s, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        output.close(accumulator, s, f);
         name.clear(f);
         s.release_i64_local(gap_length, f);
         gap.clear(f);
         s.release_i32_local(has_comma, f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
     }
 
     /// Plain-context (empty-gap) member prefix: optional `,`, quoted key, `:`.
@@ -98,7 +190,13 @@ impl FunctionBuilder<'_> {
         let name = s
             .reserve_gc_local(f)
             .initialize(key.cast_reference::<StringValue>(s, f), f);
-        let output = StringAccumulatorCursor::open(accumulator, s, f);
+        let output = StringAccumulatorCursor::open_with_mode(
+            accumulator,
+            self.runtime_helper_base,
+            self.is_pruned_for_size(),
+            s,
+            f,
+        );
         self.emit_json_quote_into_cursor(accumulator, &output, &name, Some(has_comma), overflow, f);
         output.close(accumulator, s, f);
         name.clear(f);
@@ -184,7 +282,13 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) {
         let s = self.runtime_schema();
-        let output = StringAccumulatorCursor::open(accumulator, s, f);
+        let output = StringAccumulatorCursor::open_with_mode(
+            accumulator,
+            self.runtime_helper_base,
+            self.is_pruned_for_size(),
+            s,
+            f,
+        );
         output.push_literal(accumulator, text, overflow, s, f);
         output.close(accumulator, s, f);
     }
@@ -198,8 +302,58 @@ impl FunctionBuilder<'_> {
         overflow: crate::LabelDepth,
         f: &mut Function,
     ) {
+        if let Some(base) = self.runtime_helper_base {
+            let s = self.runtime_schema();
+            let failed = s.reserve_i32_local(f);
+            let args =
+                crate::runtime_helpers::JsonAppendIndentArguments::new(accumulator, gap, depth);
+            s.call_helper(args, base, f).store(failed, f);
+            failed.load(f);
+            f.branch_if_to_label(overflow);
+            s.release_i32_local(failed, f);
+            return;
+        }
+        self.emit_json_append_indent_body(accumulator, gap, depth, overflow, f);
+    }
+
+    pub(crate) fn compile_json_append_indent_helper(&mut self) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{HelperParameters, JsonAppendIndentParameters};
+        let mut f = self.begin_helper_body(RuntimeHelperId::JsonAppendIndent);
+        let p = self.helper_parameters::<JsonAppendIndentParameters>(&mut f);
+        let overflow = self.open_frame(ControlFrameKind::Block, &mut f);
+        self.emit_json_append_indent_body(
+            &p.accumulator,
+            &p.gap,
+            p.depth,
+            self.local_branch_label(overflow),
+            &mut f,
+        );
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::Return);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        f.instruction(&Instruction::I32Const(1));
+        p.release(&mut f);
+        f.instruction(&Instruction::End);
+        Ok(self.finish_function(f))
+    }
+
+    fn emit_json_append_indent_body(
+        &mut self,
+        accumulator: &GcLocal<StringAccumulator>,
+        gap: &GcLocal<StringValue>,
+        depth: I64Local,
+        overflow: crate::LabelDepth,
+        f: &mut Function,
+    ) {
         let s = self.runtime_schema();
-        let output = StringAccumulatorCursor::open(accumulator, s, f);
+        let output = StringAccumulatorCursor::open_with_mode(
+            accumulator,
+            self.runtime_helper_base,
+            self.is_pruned_for_size(),
+            s,
+            f,
+        );
         output.push_literal(accumulator, "\n", overflow, s, f);
         output.append_repeated_string(accumulator, gap, depth, overflow, s, f);
         output.close(accumulator, s, f);
@@ -289,97 +443,115 @@ impl FunctionBuilder<'_> {
 
         let quoted = self.open_frame(ControlFrameKind::Block, f);
 
-        // Fast Latin-1 input path: handles both Latin-1 -> Latin-1 and
-        // Latin-1 -> already-widened UTF-16 accumulators directly from
-        // `Latin1String.BYTES` without allocating a temporary `CodeUnitArray`.
-        self.emit_string_is_latin1_i32(string, f);
-        self.open_frame(ControlFrameKind::If, f);
-        {
-            let l = s
-                .reserve_gc_local(f)
-                .initialize(string.load(s, f).cast_subtype::<Latin1String>(s, f), f);
-            let bytes = s.reserve_gc_local(f).initialize(
-                s.field(Latin1StringSchema::BYTES)
+        // Fast Latin-1 input path. Pruned builds omit the duplicate Latin-1
+        // escape loop and reuse the single UTF-16 loop via `EnsureStringCodeUnits`.
+        let pruned = self.is_pruned_for_size();
+        if !pruned {
+            self.emit_string_is_latin1_i32(string, f);
+            self.open_frame(ControlFrameKind::If, f);
+            {
+                let l = s
+                    .reserve_gc_local(f)
+                    .initialize(string.load(s, f).cast_subtype::<Latin1String>(s, f), f);
+                let bytes = s.reserve_gc_local(f).initialize(
+                    s.field(Latin1StringSchema::BYTES)
+                        .read(&l, s, f)
+                        .reference(),
+                    f,
+                );
+                let index = s.reserve_i32_local(f);
+                let end = s.reserve_i32_local(f);
+                s.field(Latin1StringSchema::OFFSET)
                     .read(&l, s, f)
-                    .reference(),
+                    .store(index, f);
+                l.clear(f);
+                index.load(f);
+                length.load(f);
+                f.instruction(&Instruction::I32Add);
+                end.store(f);
+
+                output.is_latin1_i32(s, f);
+                self.open_frame(ControlFrameKind::If, f);
+                self.emit_json_quote_latin1_loop(
+                    accumulator,
+                    output,
+                    &bytes,
+                    index,
+                    end,
+                    trailing_padding,
+                    unit,
+                    escape,
+                    hex,
+                    extra,
+                    spare,
+                    overflow,
+                    false,
+                    f,
+                );
+                f.instruction(&Instruction::Else);
+                self.emit_json_quote_latin1_loop(
+                    accumulator,
+                    output,
+                    &bytes,
+                    index,
+                    end,
+                    trailing_padding,
+                    unit,
+                    escape,
+                    hex,
+                    extra,
+                    spare,
+                    overflow,
+                    true,
+                    f,
+                );
+                self.pop_control(ControlFrameKind::If);
+                f.instruction(&Instruction::End);
+
+                s.release_i32_local(end, f);
+                s.release_i32_local(index, f);
+                bytes.clear(f);
+                self.emit_branch_to_target(quoted, f);
+            }
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+        }
+
+        // UTF-16 input path (plus widened Latin-1 input in pruned builds).
+        output.widen_to_utf16(self.runtime_helper_base, s, f);
+        let index = s.reserve_i32_local(f);
+        let end = s.reserve_i32_local(f);
+        let units = if pruned {
+            index.set_constant(0, f);
+            length.load(f);
+            end.store(f);
+            s.reserve_gc_local(f).initialize(
+                crate::gc_types::emit_ensure_string_code_units(
+                    string,
+                    self.runtime_helper_base,
+                    s,
+                    f,
+                ),
+                f,
+            )
+        } else {
+            let u = s
+                .reserve_gc_local(f)
+                .initialize(string.load(s, f).cast_subtype::<Utf16String>(s, f), f);
+            let units = s.reserve_gc_local(f).initialize(
+                s.field(Utf16StringSchema::UNITS).read(&u, s, f).reference(),
                 f,
             );
-            let index = s.reserve_i32_local(f);
-            let end = s.reserve_i32_local(f);
-            s.field(Latin1StringSchema::OFFSET)
-                .read(&l, s, f)
+            s.field(Utf16StringSchema::OFFSET)
+                .read(&u, s, f)
                 .store(index, f);
-            l.clear(f);
+            u.clear(f);
             index.load(f);
             length.load(f);
             f.instruction(&Instruction::I32Add);
             end.store(f);
-
-            output.is_latin1_i32(s, f);
-            self.open_frame(ControlFrameKind::If, f);
-            self.emit_json_quote_latin1_loop(
-                accumulator,
-                output,
-                &bytes,
-                index,
-                end,
-                trailing_padding,
-                unit,
-                escape,
-                hex,
-                extra,
-                spare,
-                overflow,
-                false,
-                f,
-            );
-            f.instruction(&Instruction::Else);
-            self.emit_json_quote_latin1_loop(
-                accumulator,
-                output,
-                &bytes,
-                index,
-                end,
-                trailing_padding,
-                unit,
-                escape,
-                hex,
-                extra,
-                spare,
-                overflow,
-                true,
-                f,
-            );
-            self.pop_control(ControlFrameKind::If);
-            f.instruction(&Instruction::End);
-
-            s.release_i32_local(end, f);
-            s.release_i32_local(index, f);
-            bytes.clear(f);
-            self.emit_branch_to_target(quoted, f);
-        }
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-
-        // UTF-16 input path: `string` is proven `Utf16String`.
-        output.widen_to_utf16(self.runtime_helper_base, s, f);
-        let u = s
-            .reserve_gc_local(f)
-            .initialize(string.load(s, f).cast_subtype::<Utf16String>(s, f), f);
-        let units = s.reserve_gc_local(f).initialize(
-            s.field(Utf16StringSchema::UNITS).read(&u, s, f).reference(),
-            f,
-        );
-        let index = s.reserve_i32_local(f);
-        let end = s.reserve_i32_local(f);
-        s.field(Utf16StringSchema::OFFSET)
-            .read(&u, s, f)
-            .store(index, f);
-        u.clear(f);
-        index.load(f);
-        length.load(f);
-        f.instruction(&Instruction::I32Add);
-        end.store(f);
+            units
+        };
 
         let done = self.open_frame(ControlFrameKind::Block, f);
         json_i32(spare, 0, f);
@@ -399,44 +571,56 @@ impl FunctionBuilder<'_> {
         self.open_frame(ControlFrameKind::If, f);
         // Fast batched escape for '"' and '\\': reserve 15 extra escape slots
         // once so strings with embedded JSON (many quotes) never re-check
-        // accumulator capacity on each quote.
-        spare.load(f);
-        f.instruction(&Instruction::I32Eqz);
-        self.open_frame(ControlFrameKind::If, f);
-        end.load(f);
-        index.load(f);
-        f.instruction(&Instruction::I32Sub);
-        trailing_padding.load(f);
-        f.instruction(&Instruction::I32Const(17));
-        f.instruction(&Instruction::I32Add);
-        f.instruction(&Instruction::I32Add);
-        extra.store(f);
-        json_i32(spare, 15, f);
-        // Speculative batching must not trip MAX_STRING_LENGTH when the exact
-        // remaining requirement still fits within the limit.
-        output.length().load(f);
-        extra.load(f);
-        f.instruction(&Instruction::I32Add);
-        f.instruction(&Instruction::I32Const(
-            i32::try_from(MAX_STRING_LENGTH).expect("MAX_STRING_LENGTH fits the i32 domain"),
-        ));
-        f.instruction(&Instruction::I32GtU);
-        self.open_frame(ControlFrameKind::If, f);
-        extra.load(f);
-        f.instruction(&Instruction::I32Const(15));
-        f.instruction(&Instruction::I32Sub);
-        extra.store(f);
-        json_i32(spare, 0, f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        output.reserve(accumulator, extra, overflow, s, f);
-        f.instruction(&Instruction::Else);
-        spare.load(f);
-        f.instruction(&Instruction::I32Const(1));
-        f.instruction(&Instruction::I32Sub);
-        spare.store(f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
+        // accumulator capacity on each quote. Pruned builds reserve directly.
+        if pruned {
+            end.load(f);
+            index.load(f);
+            f.instruction(&Instruction::I32Sub);
+            trailing_padding.load(f);
+            f.instruction(&Instruction::I32Const(2));
+            f.instruction(&Instruction::I32Add);
+            f.instruction(&Instruction::I32Add);
+            extra.store(f);
+            output.reserve(accumulator, extra, overflow, s, f);
+        } else {
+            spare.load(f);
+            f.instruction(&Instruction::I32Eqz);
+            self.open_frame(ControlFrameKind::If, f);
+            end.load(f);
+            index.load(f);
+            f.instruction(&Instruction::I32Sub);
+            trailing_padding.load(f);
+            f.instruction(&Instruction::I32Const(17));
+            f.instruction(&Instruction::I32Add);
+            f.instruction(&Instruction::I32Add);
+            extra.store(f);
+            json_i32(spare, 15, f);
+            // Speculative batching must not trip MAX_STRING_LENGTH when the exact
+            // remaining requirement still fits within the limit.
+            output.length().load(f);
+            extra.load(f);
+            f.instruction(&Instruction::I32Add);
+            f.instruction(&Instruction::I32Const(
+                i32::try_from(MAX_STRING_LENGTH).expect("MAX_STRING_LENGTH fits the i32 domain"),
+            ));
+            f.instruction(&Instruction::I32GtU);
+            self.open_frame(ControlFrameKind::If, f);
+            extra.load(f);
+            f.instruction(&Instruction::I32Const(15));
+            f.instruction(&Instruction::I32Sub);
+            extra.store(f);
+            json_i32(spare, 0, f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            output.reserve(accumulator, extra, overflow, s, f);
+            f.instruction(&Instruction::Else);
+            spare.load(f);
+            f.instruction(&Instruction::I32Const(1));
+            f.instruction(&Instruction::I32Sub);
+            spare.store(f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+        }
         json_i32(hex, 92, f);
         output.push_utf16_unchecked(hex, s, f);
         output.push_utf16_unchecked(unit, s, f);
@@ -527,9 +711,12 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::Else);
         json_i32(hex, 117, f);
         output.push_utf16_unchecked(hex, s, f);
-        for shift in [12, 8, 4, 0] {
+        if pruned {
+            let shift = s.reserve_i32_local(f);
+            json_i32(shift, 12, f);
+            let hex_loop = self.open_frame(ControlFrameKind::Loop, f);
             unit.load(f);
-            f.instruction(&Instruction::I32Const(shift));
+            shift.load(f);
             f.instruction(&Instruction::I32ShrU);
             f.instruction(&Instruction::I32Const(15));
             f.instruction(&Instruction::I32And);
@@ -550,6 +737,42 @@ impl FunctionBuilder<'_> {
             self.pop_control(ControlFrameKind::If);
             f.instruction(&Instruction::End);
             output.push_utf16_unchecked(hex, s, f);
+            shift.load(f);
+            f.instruction(&Instruction::I32Const(4));
+            f.instruction(&Instruction::I32Sub);
+            shift.store(f);
+            shift.load(f);
+            f.instruction(&Instruction::I32Const(0));
+            f.instruction(&Instruction::I32GeS);
+            self.emit_branch_if_to_target(hex_loop, f);
+            self.pop_control(ControlFrameKind::Loop);
+            f.instruction(&Instruction::End);
+            s.release_i32_local(shift, f);
+        } else {
+            for shift in [12, 8, 4, 0] {
+                unit.load(f);
+                f.instruction(&Instruction::I32Const(shift));
+                f.instruction(&Instruction::I32ShrU);
+                f.instruction(&Instruction::I32Const(15));
+                f.instruction(&Instruction::I32And);
+                hex.store(f);
+                hex.load(f);
+                f.instruction(&Instruction::I32Const(10));
+                f.instruction(&Instruction::I32LtU);
+                self.open_frame(ControlFrameKind::If, f);
+                hex.load(f);
+                f.instruction(&Instruction::I32Const(48));
+                f.instruction(&Instruction::I32Add);
+                hex.store(f);
+                f.instruction(&Instruction::Else);
+                hex.load(f);
+                f.instruction(&Instruction::I32Const(87));
+                f.instruction(&Instruction::I32Add);
+                hex.store(f);
+                self.pop_control(ControlFrameKind::If);
+                f.instruction(&Instruction::End);
+                output.push_utf16_unchecked(hex, s, f);
+            }
         }
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
@@ -918,6 +1141,19 @@ impl FunctionBuilder<'_> {
         length.load(f);
         f.instruction(&Instruction::I32GeU);
         self.emit_branch_if_to_target(done, f);
+        if self.is_pruned_for_size() {
+            if let Some(base) = self.runtime_helper_base {
+                output.append_json_plain_run(units, index, length, base, s, f);
+                index.load(f);
+                length.load(f);
+                f.instruction(&Instruction::I32GeU);
+                self.emit_branch_if_to_target(done, f);
+                s.array_type::<CodeUnitArray>()
+                    .read(units, index, s, f)
+                    .store(unit, f);
+                return;
+            }
+        }
         let finished = self.open_frame(ControlFrameKind::Block, f);
         // Short runs between escapes are common in JSON embedded in strings.
         // Store their units as they are read, avoiding a second pass over them.

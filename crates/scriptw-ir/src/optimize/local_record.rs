@@ -4,7 +4,7 @@
 use super::{map_expr_children_mut, static_member};
 use crate::{
     names::PrivateBindingName, ExprIr, ForInitIr, FunctionIr, FunctionProtocolIr, ObjectPropertyIr,
-    SpecOperationIr, StatementIr, TypedExpr, VarDeclaratorIr,
+    PropertyKeyIr, SpecOperationIr, StatementIr, TypedExpr, VarDeclaratorIr,
 };
 use std::collections::BTreeMap;
 
@@ -211,6 +211,57 @@ impl Projection<'_> {
         }
     }
 
+    // Both branches must name own data fields. The condition still runs once
+    // at the read site, including any calls, exceptions or other projections.
+    fn conditional_read(&self, read: &mut TypedExpr, pass: Pass) -> bool {
+        let result = read.value_info();
+        let (target, key) = match &mut read.expr {
+            ExprIr::PropertyRead {
+                target,
+                key: PropertyKeyIr::StringExpr(key),
+            } => (&**target, key.as_mut()),
+            ExprIr::SpecOperation {
+                operation: SpecOperationIr::GetV,
+                operands,
+            } => {
+                let [target, key] = operands.as_mut_slice() else {
+                    return false;
+                };
+                (&*target, key)
+            }
+            _ => return false,
+        };
+        if !matches!(&target.expr, ExprIr::Identifier(name) if name == self.name) {
+            return false;
+        }
+        let ExprIr::Conditional {
+            condition,
+            then_expr,
+            else_expr,
+        } = &mut key.expr
+        else {
+            return false;
+        };
+        let (ExprIr::String(yes), ExprIr::String(no)) = (&then_expr.expr, &else_expr.expr) else {
+            return false;
+        };
+        let (Some(yes), Some(no)) = (self.fields.get(yes.as_str()), self.fields.get(no.as_str()))
+        else {
+            return false;
+        };
+        if !self.expression(condition, pass) {
+            return false;
+        }
+        if matches!(pass, Pass::Replace) {
+            // Use the read's result type for both branches. The original
+            // string key type says nothing about the values in those slots.
+            **then_expr = TypedExpr::from_info(result.clone(), ExprIr::Identifier(yes.clone()));
+            **else_expr = TypedExpr::from_info(result, ExprIr::Identifier(no.clone()));
+            read.expr = std::mem::replace(&mut key.expr, ExprIr::Undefined);
+        }
+        true
+    }
+
     fn expression(&self, value: &mut TypedExpr, pass: Pass) -> bool {
         if let Some((target, key)) = static_member(value) {
             if matches!(&target.expr, ExprIr::Identifier(name) if name == self.name) {
@@ -224,9 +275,15 @@ impl Projection<'_> {
             }
         } else {
             match &value.expr {
-                ExprIr::Identifier(name) | ExprIr::UpdateIdentifier { name, .. } => {
-                    return name != self.name
-                }
+                ExprIr::PropertyRead { .. }
+                | ExprIr::SpecOperation {
+                    operation: SpecOperationIr::GetV,
+                    ..
+                } => return self.conditional_read(value, pass),
+                ExprIr::Identifier(name)
+                | ExprIr::GlobalIdentifierRead { name }
+                | ExprIr::GlobalPropertyRead { name }
+                | ExprIr::UpdateIdentifier { name, .. } => return name != self.name,
                 ExprIr::Undefined
                 | ExprIr::Null
                 | ExprIr::Boolean(_)

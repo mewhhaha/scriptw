@@ -1,43 +1,42 @@
 # Pending ToPrimitive operation identity
 
-## Current typed boundary
+## Typed boundary
 
-The named operation boundaries now own identity. The public pending ToPrimitive
-emitter accepts the closed `ToPrimitiveHint` and exhaustively selects the
-registered Default, Number or String helper's typed argument owner. Those
-declarations accept the actual `ValueLocals` and caller Environment and return a
-`HelperCompletion`; they cannot be invoked with a pure helper's result ABI.
+The named operation boundaries now own identity. The pending ToPrimitive
+emitter accepts a `ToPrimitiveHint` and returns primitive inputs unchanged in
+a normal completion. For objects it constructs `ValueToPrimitiveArguments`
+from the input, the encoded hint, the caller's environment and the current
+program. The exhaustive `to_primitive_hint_code` conversion maps Default to 0,
+Number to 1 and String to 2. Arbitrary integer hints are unrepresentable
+through the pending emitter's interface.
 
-`CompletionLocals` owns the complete value's tag, scalar and GC reference, plus
-completion kind and target. Its whole-result copy and the consuming helper
-store preserve all five parts. The routed ToPrimitive wrapper then passes that
-same completion to its private exhaustive `ToPrimitiveAbruptRoute` finisher.
-It does not infer throws from a value tag or discard the original reference.
-The other abstract operations select their actual `SpecOperationIr` branches
-and preserve the same whole-result contract, including GetV's original receiver.
+One registered `ValueToPrimitive` helper handles all three hints. Its compiler
+obtains the input and hint from `ValueToPrimitiveParameters` and emits the
+conversion body directly. Calling the pending emitter here would make the
+helper call itself. The body passes the corresponding string to
+`@@toPrimitive`. When that method is absent, the string hint tries `toString`
+before `valueOf`. The default and number hints try `valueOf` first.
 
-The ignored `MayThrowOperation` marker remains absent. The retired
-`PendingToPrimitiveCompletion` payload/tag pair is absent too; restoring it
-would lose the current GC reference and full completion ownership. Operation
-identity resides in the typed declaration and consumed call boundary. Arbitrary
-raw scalar helper tuples are unrepresentable through that boundary.
+## Completion handling
 
-Each hint-specific compiler obtains its actual typed parameter owner and emits
-the original ToPrimitive inner algorithm. Public callers emit typed helper
-calls. The compiler does not call its own facade, so sharing the body cannot
-produce an emitter recursion or direct self-call. PropertyKey and the neighboring
-value conversions use these shared boundaries as described in
-[shared conversion bodies](shared-coercion-helpers.md).
+The helper returns a `Value` on success and raises a Wasm exception with the
+JavaScript exception tag on a throw. At the call site,
+`call_value_helper_catching` stores a successful value with kind `Normal` and
+target zero. On the catch path it restores the caller's realm, active function
+and any counted call depth, then records the thrown value in a `Throw`
+completion.
 
-## Controls and verification
+`CompletionLocals` preserves the value's tag, scalar and GC reference along
+with the completion kind and target. The routed wrapper passes that same
+completion to the exhaustive `ToPrimitiveAbruptRoute` finisher. Spec operation
+dispatch propagates a throw only on the abrupt edge. On the normal path it
+copies the value to the operation's output.
 
-The existing three structure-control names now check current abstract-operation
-dispatch, whole-completion copy/store/routing, exact hint-to-argument/parameter
-mapping and the sole original helper-body compilation route. The emitted
-scheduling control separately checks actual non-self direct-call consumers and
-retains its original size ceilings. Existing coercion, error-Realm and
-abrupt-identity runtime fixtures remain semantic acceptance obligations.
+## Verification
 
-This guard migration is source-authored and unrun. Earlier scalar-representation
-verification counts do not verify the current typed GC boundary. It does not add
-an operation, completion route, ABI slot or fallback representation.
+The [source guards](../../../crates/scriptw-aot-wasm/tests/structure_builtins/pending_to_primitive_operation_identity_structure.rs)
+check operation dispatch, completion copying and routing, hint encoding,
+the sole argument constructor and the single conversion body. They also
+exclude the ignored `MayThrowOperation` marker and the retired
+`PendingToPrimitiveCompletion` payload and tag pair. Runtime fixtures must
+separately check conversion order, error realms and thrown object identity.

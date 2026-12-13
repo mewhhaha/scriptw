@@ -94,6 +94,31 @@ impl FunctionBuilder<'_> {
         valid: I32Local,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        if self.is_pruned_runtime() {
+            if let Some((param_index, ptr)) = self.active_partial_descriptor {
+                if ptr == (incoming as *const WasmDescriptor<'_>) as usize {
+                    let schema = self.runtime_schema();
+                    let desc = schema.reserve_gc_local(function).initialize(
+                        schema.load_gc_parameter::<crate::gc_types::PartialPropertyDescriptor, crate::gc_types::NonNullable>(
+                            param_index,
+                            function,
+                        ),
+                        function,
+                    );
+                    schema
+                        .call_helper(
+                            crate::runtime_helpers::ValidateStoredDescriptorArguments::new(
+                                current, &desc,
+                            ),
+                            self.runtime_helper_base()?,
+                            function,
+                        )
+                        .store(valid, function);
+                    desc.clear(function);
+                    return Ok(());
+                }
+            }
+        }
         let schema = self.runtime_schema();
         let flags = schema.reserve_i32_local(function);
         let current_value = schema.reserve_value_local(function);
@@ -199,6 +224,31 @@ impl FunctionBuilder<'_> {
         incoming: &WasmDescriptor<'_>,
         function: &mut Function,
     ) -> Result<GcLocal<PropertyDescriptor>, EmitError> {
+        if self.is_pruned_runtime() {
+            if let Some((param_index, ptr)) = self.active_partial_descriptor {
+                if ptr == (incoming as *const WasmDescriptor<'_>) as usize {
+                    let schema = self.runtime_schema();
+                    let desc = schema.reserve_gc_local(function).initialize(
+                        schema.load_gc_parameter::<crate::gc_types::PartialPropertyDescriptor, crate::gc_types::NonNullable>(
+                            param_index,
+                            function,
+                        ),
+                        function,
+                    );
+                    let merged = schema.call_helper(
+                        crate::runtime_helpers::MergePropertyDescriptorArguments::new(
+                            current, &desc,
+                        ),
+                        self.runtime_helper_base()?,
+                        function,
+                    );
+                    desc.clear(function);
+                    return Ok(schema
+                        .reserve_gc_local(function)
+                        .initialize(schema.helper_reference_on_stack(merged), function));
+                }
+            }
+        }
         let schema = self.runtime_schema();
         let output_slot = schema.reserve_gc_local(function);
         let value = schema.reserve_gc_local(function).initialize(
@@ -618,6 +668,11 @@ impl FunctionBuilder<'_> {
         result: &CompletionLocals,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        if self.is_pruned_runtime() {
+            return self.emit_general_ordinary_define_own_property(
+                header, key, descriptor, result, function,
+            );
+        }
         let Some(handled) =
             self.emit_try_compact_data_definition(header, key, descriptor, function)?
         else {
@@ -1302,7 +1357,30 @@ impl FunctionBuilder<'_> {
             );
         current.replace(record.load(schema, function).nullable(), function);
         let normalized_descriptor = normalized_partial.from_runtime_checked();
-        self.emit_validate_stored_descriptor(&record, &normalized_descriptor, valid, function)?;
+        if self.is_pruned_runtime() {
+            if let Ok(base) = self.runtime_helper_base() {
+                let packed = self.emit_pack_partial_descriptor(&normalized_descriptor, function);
+                schema
+                    .call_helper(
+                        crate::runtime_helpers::ValidateStoredDescriptorArguments::new(
+                            &record, &packed,
+                        ),
+                        base,
+                        function,
+                    )
+                    .store(valid, function);
+                packed.clear(function);
+            } else {
+                self.emit_validate_stored_descriptor(
+                    &record,
+                    &normalized_descriptor,
+                    valid,
+                    function,
+                )?;
+            }
+        } else {
+            self.emit_validate_stored_descriptor(&record, &normalized_descriptor, valid, function)?;
+        }
         record.clear(function);
         valid.load(function);
         function.instruction(&Instruction::I32Eqz);
@@ -1697,6 +1775,7 @@ impl FunctionBuilder<'_> {
         mask: DescriptorMask,
         found: I32Local,
         attribute: I32Local,
+        shared_header: Option<&GcLocal<OrdinaryObject, Nullable>>,
         function: &mut Function,
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
@@ -1780,7 +1859,13 @@ impl FunctionBuilder<'_> {
                 .reference(),
             function,
         );
-        self.emit_ordinary_own_property_attribute(&header, key, mask, found, attribute, function)?;
+        if let Some(shared) = shared_header {
+            shared.replace(header.load(schema, function).nullable(), function);
+        } else {
+            self.emit_ordinary_own_property_attribute(
+                &header, key, mask, found, attribute, function,
+            )?;
+        }
         header.clear(function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
@@ -2167,14 +2252,11 @@ impl FunctionBuilder<'_> {
     /// The actual Object/Reflect definition consumer calls this dispatcher
     /// after ToPropertyDescriptor. It does not call the public builtin facade
     /// on its own target, so recursive Proxy target acquisition remains finite.
-    pub(crate) fn emit_object_define_entry_validated(
+    fn emit_pack_partial_descriptor(
         &mut self,
-        target: &ValueLocals,
-        key: &PropertyKeyLocals,
         incoming: &WasmDescriptor<'_>,
-        result: &CompletionLocals,
         function: &mut Function,
-    ) -> Result<(), EmitError> {
+    ) -> GcLocal<crate::gc_types::PartialPropertyDescriptor> {
         use crate::gc_types::{GcOperand, PartialPropertyDescriptor, StoredValue};
         let schema = self.runtime_schema();
         let desc = incoming.as_partial();
@@ -2251,26 +2333,34 @@ impl FunctionBuilder<'_> {
         for local in present.into_iter().rev() {
             schema.release_i32_local(local, function);
         }
+        partial
+    }
+
+    pub(crate) fn emit_object_define_entry_validated(
+        &mut self,
+        target: &ValueLocals,
+        key: &PropertyKeyLocals,
+        incoming: &WasmDescriptor<'_>,
+        result: &CompletionLocals,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let partial = self.emit_pack_partial_descriptor(incoming, function);
         self.emit_object_define_partial_descriptor(target, key, &partial, result, function)?;
         partial.clear(function);
         Ok(())
     }
 
-    pub(crate) fn compile_object_define_own_property_helper(
+    fn emit_with_unpacked_partial_descriptor<R>(
         &mut self,
-    ) -> Result<Function, EmitError> {
+        descriptor: &GcLocal<crate::gc_types::PartialPropertyDescriptor>,
+        function: &mut Function,
+        body: impl FnOnce(&mut Self, &WasmDescriptor<'_>, &mut Function) -> Result<R, EmitError>,
+    ) -> Result<R, EmitError> {
         use crate::gc_types::{
             PartialPropertyDescriptor, PartialPropertyDescriptorSchema, StoredValue,
         };
-        use crate::runtime_helpers::{
-            HelperParameters, ObjectDefineOwnPropertyParameters, RuntimeHelperId,
-        };
-        let mut function = self.begin_helper_body(RuntimeHelperId::ObjectDefineOwnProperty);
-        let parameters = self.helper_parameters::<ObjectDefineOwnPropertyParameters>(&mut function);
         let schema = self.runtime_schema();
-        self.completion().initialize(&mut function);
-        let present: [I32Local; 6] =
-            core::array::from_fn(|_| schema.reserve_i32_local(&mut function));
+        let present: [I32Local; 6] = core::array::from_fn(|_| schema.reserve_i32_local(function));
         for (field, local) in [
             (PartialPropertyDescriptorSchema::VALUE_PRESENT, present[0]),
             (
@@ -2291,12 +2381,12 @@ impl FunctionBuilder<'_> {
             schema
                 .struct_type::<PartialPropertyDescriptor>()
                 .field(field)
-                .read(&parameters.descriptor, schema, &mut function)
-                .store(local, &mut function);
+                .read(descriptor, schema, function)
+                .store(local, function);
         }
-        let writable = schema.reserve_i32_local(&mut function);
-        let enumerable = schema.reserve_i32_local(&mut function);
-        let configurable = schema.reserve_i32_local(&mut function);
+        let writable = schema.reserve_i32_local(function);
+        let enumerable = schema.reserve_i32_local(function);
+        let configurable = schema.reserve_i32_local(function);
         for (field, local) in [
             (PartialPropertyDescriptorSchema::WRITABLE, writable),
             (PartialPropertyDescriptorSchema::ENUMERABLE, enumerable),
@@ -2305,29 +2395,29 @@ impl FunctionBuilder<'_> {
             schema
                 .struct_type::<PartialPropertyDescriptor>()
                 .field(field)
-                .read(&parameters.descriptor, schema, &mut function)
-                .store(local, &mut function);
+                .read(descriptor, schema, function)
+                .store(local, function);
         }
-        let value = schema.reserve_value_local(&mut function);
-        let getter = schema.reserve_value_local(&mut function);
-        let setter = schema.reserve_value_local(&mut function);
+        let value = schema.reserve_value_local(function);
+        let getter = schema.reserve_value_local(function);
+        let setter = schema.reserve_value_local(function);
         for (field, local) in [
             (PartialPropertyDescriptorSchema::VALUE, &value),
             (PartialPropertyDescriptorSchema::GETTER, &getter),
             (PartialPropertyDescriptorSchema::SETTER, &setter),
         ] {
-            let stored = schema.reserve_gc_local(&mut function).initialize(
+            let stored = schema.reserve_gc_local(function).initialize(
                 schema
                     .struct_type::<PartialPropertyDescriptor>()
                     .field(field)
-                    .read(&parameters.descriptor, schema, &mut function)
+                    .read(descriptor, schema, function)
                     .reference(),
-                &mut function,
+                function,
             );
             schema
                 .struct_type::<StoredValue>()
-                .read_into(&stored, local, schema, &mut function);
-            stored.clear(&mut function);
+                .read_into(&stored, local, schema, function);
+            stored.clear(function);
         }
         let fields = DescriptorObjectFields {
             value: Presence::Runtime {
@@ -2355,31 +2445,122 @@ impl FunctionBuilder<'_> {
                 value: DescriptorFlag::BooleanPayload(configurable),
             },
         };
+        let incoming = fields.from_runtime_checked();
+        let outcome = body(self, &incoming, function);
+        setter.clear(function);
+        getter.clear(function);
+        value.clear(function);
+        for local in [configurable, enumerable, writable] {
+            schema.release_i32_local(local, function);
+        }
+        for local in present.into_iter().rev() {
+            schema.release_i32_local(local, function);
+        }
+        outcome
+    }
+
+    pub(crate) fn compile_validate_stored_descriptor_helper(
+        &mut self,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{
+            HelperParameters, RuntimeHelperId, ValidateStoredDescriptorParameters,
+        };
+        let mut function = self.begin_helper_body(RuntimeHelperId::ValidateStoredDescriptor);
+        let parameters =
+            self.helper_parameters::<ValidateStoredDescriptorParameters>(&mut function);
+        let schema = self.runtime_schema();
+        let valid = schema.reserve_i32_local(&mut function);
+        let prev_active = self.active_partial_descriptor.take();
+        let outcome = self.emit_with_unpacked_partial_descriptor(
+            &parameters.incoming,
+            &mut function,
+            |builder, incoming, function| {
+                builder.emit_validate_stored_descriptor(
+                    &parameters.record,
+                    incoming,
+                    valid,
+                    function,
+                )
+            },
+        );
+        self.active_partial_descriptor = prev_active;
+        outcome?;
+        valid.load(&mut function);
+        schema.release_i32_local(valid, &mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
+    pub(crate) fn compile_merge_property_descriptor_helper(
+        &mut self,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{
+            HelperParameters, MergePropertyDescriptorParameters, RuntimeHelperId,
+        };
+        let mut function = self.begin_helper_body(RuntimeHelperId::MergePropertyDescriptor);
+        let parameters = self.helper_parameters::<MergePropertyDescriptorParameters>(&mut function);
+        let schema = self.runtime_schema();
+        let prev_active = self.active_partial_descriptor.take();
+        let outcome = self.emit_with_unpacked_partial_descriptor(
+            &parameters.incoming,
+            &mut function,
+            |builder, incoming, function| {
+                builder.emit_merge_property_descriptor(&parameters.current, incoming, function)
+            },
+        );
+        self.active_partial_descriptor = prev_active;
+        let merged = outcome?;
+        let _ = merged.load(schema, &mut function);
+        merged.clear(&mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
+    pub(crate) fn compile_object_define_own_property_helper(
+        &mut self,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{
+            HelperParameters, ObjectDefineOwnPropertyParameters, RuntimeHelperId,
+        };
+        let mut function = self.begin_helper_body(RuntimeHelperId::ObjectDefineOwnProperty);
+        let parameters = self.helper_parameters::<ObjectDefineOwnPropertyParameters>(&mut function);
+        let schema = self.runtime_schema();
+        self.completion().initialize(&mut function);
+        let desc_param_index = parameters
+            .descriptor
+            .parameter_index()
+            .expect("ObjectDefineOwnProperty descriptor argument is a parameter");
         let output = schema.reserve_completion(&mut function);
         output.initialize(&mut function);
         let exit = self.open_frame(ControlFrameKind::Block, &mut function);
         self.throw_handler_stack.push(exit);
-        self.emit_object_define_entry_validated_kernel(
-            &parameters.target,
-            &parameters.key,
-            &fields.from_runtime_checked(),
-            &output,
+        let kernel_outcome = self.emit_with_unpacked_partial_descriptor(
+            &parameters.descriptor,
             &mut function,
-        )?;
-        self.completion().copy_from(&output, &mut function);
+            |builder, incoming, function| {
+                let prev_active = builder.active_partial_descriptor.replace((
+                    desc_param_index,
+                    (incoming as *const WasmDescriptor<'_>) as usize,
+                ));
+                let result = builder.emit_object_define_entry_validated_kernel(
+                    &parameters.target,
+                    &parameters.key,
+                    incoming,
+                    &output,
+                    function,
+                );
+                builder.active_partial_descriptor = prev_active;
+                result
+            },
+        );
         self.throw_handler_stack.pop();
+        kernel_outcome?;
+        self.completion().copy_from(&output, &mut function);
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
         output.clear(&mut function);
-        setter.clear(&mut function);
-        getter.clear(&mut function);
-        value.clear(&mut function);
-        for local in [configurable, enumerable, writable] {
-            schema.release_i32_local(local, &mut function);
-        }
-        for local in present.into_iter().rev() {
-            schema.release_i32_local(local, &mut function);
-        }
         self.completion().emit(&mut function);
         self.clear_helper_execution_realm(&mut function);
         parameters.release(&mut function);
@@ -2608,14 +2789,25 @@ impl FunctionBuilder<'_> {
         stored.clear(function);
         boxed.clear(function);
         function.instruction(&Instruction::Else);
-        self.emit_typed_array_define_own_property(
-            target,
-            key,
-            incoming,
-            result,
-            run_ordinary,
-            function,
-        )?;
+        if self.has_typed_array() {
+            self.emit_typed_array_define_own_property(
+                target,
+                key,
+                incoming,
+                result,
+                run_ordinary,
+                function,
+            )?;
+        } else if let Some(flag) = run_ordinary {
+            flag.set_constant(1, function);
+        } else {
+            let header = schema.reserve_gc_local(function).initialize(
+                self.emit_object_header_projection(target, function),
+                function,
+            );
+            self.emit_ordinary_define_own_property(&header, key, incoming, result, function)?;
+            header.clear(function);
+        }
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         if include_namespace {

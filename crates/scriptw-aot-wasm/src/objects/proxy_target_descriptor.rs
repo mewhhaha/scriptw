@@ -314,8 +314,8 @@ impl FunctionBuilder<'_> {
         source.clear(function);
     }
 
-    /// Actual OrdinaryObject and Array references snapshot their storage directly.
-    /// Other exotics use the same completed private descriptor runtime boundary.
+    /// The private [[GetOwnProperty]] helper owns the completed snapshot.
+    /// Full runtimes also inline its ordinary and array cases.
     pub(crate) fn emit_proxy_target_own_descriptor(
         &mut self,
         target: &ValueLocals,
@@ -439,7 +439,32 @@ impl FunctionBuilder<'_> {
         observation: OwnDescriptorObservation<'_>,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        // The helper already implements both storage layouts, including the
+        // fresh snapshot required across callbacks. Keep scalar queries inline
+        // to avoid allocating a descriptor, and preserve the proxy invariant
+        // shortcut that can skip resolving a lazy global property.
+        let pruned = self.is_pruned_runtime();
+        if pruned
+            && matches!(
+                observation,
+                OwnDescriptorObservation::Snapshot(_, OwnDescriptorSnapshot::Complete)
+                    | OwnDescriptorObservation::Attribute { .. }
+            )
+        {
+            return self.emit_shared_own_descriptor_observation(target, key, observation, function);
+        }
         let schema = self.runtime_schema();
+        // An ordinary object and an Array with a named property consult
+        // identical storage. In pruned modules select the header first and
+        // emit the scalar lookup only once. Indexed and length queries and
+        // other exotics leave the header null and supply their own answer.
+        let shared_header = (pruned
+            && matches!(observation, OwnDescriptorObservation::Attribute { .. }))
+        .then(|| {
+            schema
+                .reserve_gc_local::<OrdinaryObject, Nullable>(function)
+                .initialize_null(schema, function)
+        });
         target.reference().load(function);
         function.instruction(&Instruction::RefTestNonNull(
             schema
@@ -473,9 +498,13 @@ impl FunctionBuilder<'_> {
                 found,
                 attribute,
             } => {
-                self.emit_ordinary_own_property_attribute(
-                    &object, key, mask, found, attribute, function,
-                )?;
+                if let Some(header) = &shared_header {
+                    header.replace(object.load(schema, function).nullable(), function);
+                } else {
+                    self.emit_ordinary_own_property_attribute(
+                        &object, key, mask, found, attribute, function,
+                    )?;
+                }
             }
         }
         object.clear(function);
@@ -506,12 +535,58 @@ impl FunctionBuilder<'_> {
                 attribute,
             } => {
                 self.emit_array_own_property_attribute(
-                    &array, key, mask, found, attribute, function,
+                    &array,
+                    key,
+                    mask,
+                    found,
+                    attribute,
+                    shared_header.as_ref(),
+                    function,
                 )?;
             }
         }
         array.clear(function);
         function.instruction(&Instruction::Else);
+        self.emit_shared_own_descriptor_observation(target, key, observation, function)?;
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        if let (
+            Some(header),
+            OwnDescriptorObservation::Attribute {
+                mask,
+                found,
+                attribute,
+            },
+        ) = (shared_header, observation)
+        {
+            header.load(schema, function).is_null(function);
+            function.instruction(&Instruction::I32Eqz);
+            self.open_frame(ControlFrameKind::If, function);
+            let object = schema.reserve_gc_local(function).initialize(
+                header.load(schema, function).require_non_null(function),
+                function,
+            );
+            self.emit_ordinary_own_property_attribute(
+                &object, key, mask, found, attribute, function,
+            )?;
+            object.clear(function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+            header.clear(function);
+        }
+        Ok(())
+    }
+
+    fn emit_shared_own_descriptor_observation(
+        &mut self,
+        target: &ValueLocals,
+        key: &PropertyKeyLocals,
+        observation: OwnDescriptorObservation<'_>,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let schema = self.runtime_schema();
         let result = schema.reserve_completion(function);
         let returned = self.emit_object_get_own_property(target, key, &result, function)?;
         result.kind().load(function);
@@ -524,10 +599,6 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::End);
         observation.completed(returned, self, function);
         result.clear(function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
         Ok(())
     }
 

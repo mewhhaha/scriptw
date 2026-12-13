@@ -52,6 +52,9 @@ impl FunctionBuilder<'_> {
         &self,
         f: &mut Function,
     ) -> Result<(), EmitError> {
+        if !self.runtime_bootstrap_plan.uses_legacy_reflection() {
+            return Ok(());
+        }
         let s = self.runtime_schema();
         let value = s
             .reserve_gc_local(f)

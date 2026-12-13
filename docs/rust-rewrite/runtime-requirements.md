@@ -116,6 +116,31 @@ The proof excludes mutable callees, escaping
 arrays and reads that might be out of bounds. When the proof fails, ordinary
 code generation retains JavaScript behavior. Snapshot requests bypass it.
 
+### Standalone programs with static builtin names
+
+Use `precompile --standalone --pruning static` only after checking that every
+builtin name used at runtime occurs literally in the program. Numeric indexing
+and computed lookups on private data are fine if they cannot select an unnamed
+builtin, including through the prototype chain. A script that builds
+`"toUpper" + "Case"` and calls the resulting method needs the ordinary build.
+The compiler cannot verify this promise. Violating it can change program output.
+
+The compiler can merge the relevant runtime functions into the program, remove
+unreachable functions and types, and preserve the live host imports. This trades
+a larger image per program for less work attaching a shared runtime at launch.
+Speed builds keep specialized array and JSON paths. Size builds share more
+helpers. The option accepts scripts with the speed or size policy, without
+profiles, layout options or an external optimizer. Scalar programs use the
+existing runtime-free path. Programs that still need shared services can retain
+their runtime dependency. Check `runtime_key()` before using a standalone-only
+runner. `--native-only` by itself changes only which bytes the image retains.
+
+The single-use file loader keeps the verified mapping until exit and asks Linux
+to populate its pages up front. It checks the same envelope as the retained
+loader. Both require a trusted image and an immutable file for the lifetime of
+the mapping. On success the Linux runner flushes output and lets the OS reclaim
+the execution state. The profiling example returns normally to measure teardown.
+
 ### WASI commands for print-only scripts
 
 `scriptw build wasi` reuses the same proofs and arithmetic. Proven print-only
@@ -126,6 +151,11 @@ unsigned nanoseconds by one million before converting to a JavaScript Number.
 The host must allow the clock. These commands retry partial writes and trap
 on clock errors, write errors or impossible byte counts.
 
+When a computed key could name a method, automatic pruning conservatively
+retains methods in the selected families. `build wasi --pruning static` opts
+into the same literal-name assumption as standalone precompilation. Use
+`--pruning full` when builtin families themselves may be selected dynamically.
+
 The [Linux x86-64 launch comparison](benchmarks.md#porffor-alpha-27-2026-12-12)
 uses the pinned wtime tool to precompile these Wasm files outside Scriptw.
 During final WASI linking, the compiler removes local writes whose values
@@ -134,6 +164,13 @@ handlers. A discarded result still executes its producer if the operation
 could trap or have side effects. Non-defaultable local initialization is
 preserved. The pass falls back to unchanged instructions when its analysis
 limits are exceeded.
+
+Pruned WASI commands use a single general JSON serialization traversal.
+They retain `Array.prototype.values` when an activation creates an arguments
+object, even if the script never names `arguments`. They share property
+definition across receiver types once the key and descriptor have been
+normalized. The shared runtime keeps the specialized
+paths that can be reused across multiple programs.
 
 General WASI modules can still require GC, exceptions and tail calls. When a
 URI encoder or decoder is reachable, builtin pruning retains the `URIError`

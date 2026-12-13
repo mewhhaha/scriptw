@@ -11,12 +11,17 @@ impl FunctionBuilder<'_> {
         &mut self,
         cursor: &JsonCursor<'_>,
         first: I32Local,
-        scratch: &JsonParseObjectScratch,
+        scratch: Option<&JsonParseObjectScratch>,
         frame: &GcLocal<JsonParseFrame>,
         realm: &GcLocal<RealmRecord>,
         f: &mut Function,
     ) -> Result<GcLocal<StringValue>, EmitError> {
         let s = self.runtime_schema();
+        let Some(scratch) = scratch else {
+            let message = RuntimeErrorMessage::INVALID_JSON_PARSE_TEXT;
+            cursor.expect_unit(first, 34, realm, message, self, f)?;
+            return self.emit_json_parse_string_contents(cursor, realm, message, f);
+        };
         let result = s
             .reserve_gc_local::<StringValue, Nullable>(f)
             .initialize_null(s, f);

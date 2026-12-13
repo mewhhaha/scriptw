@@ -3734,6 +3734,41 @@ impl Engine {
         })
     }
 
+    /// Emit a self-contained pruned standalone host module (`runtime: None`,
+    /// importing only live `scriptw_host.*` callbacks) for one-shot execution.
+    /// The caller must ensure every builtin name used at runtime occurs as
+    /// a static property or literal in the source. This permits running
+    /// without attaching the shared runtime `R`. Returns `Ok(None)` when the
+    /// program already uses the zero-GC scalar fast path or requires linked
+    /// shared-runtime services (ES modules, Intl, shared memory, foreign ABI,
+    /// or dynamic source compilation).
+    pub fn emit_wasm_standalone_pruned(
+        &self,
+        unit: &CompilationUnit,
+        optimize_for_size: bool,
+    ) -> Result<Option<Artifact>, EngineError> {
+        run_on_sized_stack(|| {
+            let inputs = embedded_runtime::inputs(
+                None,
+                scriptw_aot_wasm::RuntimeSourceCompilationProfile::Portable,
+            );
+            let maybe = scriptw_aot_wasm::emit_host_standalone_pruned(
+                &unit.ir,
+                &unit.intl_profile,
+                inputs,
+                optimize_for_size,
+            )
+            .map_err(|error| EngineError::new(error.to_string()))?;
+            Ok(maybe.map(|wasm| Artifact {
+                runtime: None,
+                compilation_policy: Some(WasmCompilationPolicy::from_unit(unit)),
+                bytes: wasm.bytes,
+                description: wasm.invariant_note.to_string(),
+                debug_dump: wasm.debug_dump,
+            }))
+        })
+    }
+
     /// Emit Portable Wasm for a size-sensitive deployment. Static property sites
     /// delegate their generic cache paths to the program-independent runtime.
     pub fn emit_wasm_compact(&self, unit: &CompilationUnit) -> Result<Artifact, EngineError> {

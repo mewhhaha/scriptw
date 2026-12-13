@@ -1,0 +1,465 @@
+panel,case,actor,status,bytes_per_program,wall_ns,cpu_ns,repeat_wall_ns,repeat_cpu_ns
+porffor,dynamic-string-4096,"Scriptw WASI, wtime x64",ok,11408,1317322.0,118500.0,1317582.5,122500.0
+porffor,dynamic-string-4096,"Scriptw WASI, wtime x64 --opt-size",ok,10848,1325302.0,119500.0,1321402.0,122000.0
+porffor,dynamic-string-4096,"Scriptw runner, default static PIE",ok,13241,1860109.5,603000.0,1926468.5,581500.0
+porffor,dynamic-string-4096,"Scriptw runner, dynamic opt-out",ok,13241,2297091.5,1035500.0,2232817.0,988000.0
+porffor,dynamic-string-4096,Previous default runner,ok,13241,2284322.0,992000.0,2251502.0,1017000.0
+porffor,dynamic-string-4096,Previous WASI size,ok,10848,1317517.5,118500.0,1323848.0,123000.0
+porffor,dynamic-string-4096,Binaryen 133 and wtime --opt-size,ok,10848,1344567.0,116000.0,1334242.5,119000.0
+porffor,dynamic-string-4096,"Porffor Alpha 27, -O3",ok,210512,1812645.0,571000.0,1818039.5,584000.0
+porffor,edge-html,"Scriptw WASI, wtime x64",ok,940904,1918573.5,615500.0,1848569.0,581500.0
+porffor,edge-html,"Scriptw WASI, wtime x64 --opt-size",ok,903528,1918468.5,633000.0,1988729.0,680000.0
+porffor,edge-html,"Scriptw runner, default static PIE",ok,213945,4639532.5,3154500.0,4624993.0,3117500.0
+porffor,edge-html,"Scriptw runner, dynamic opt-out",ok,213945,5145550.0,3508000.0,4721942.0,3226500.0
+porffor,edge-html,Previous default runner,ok,213945,4782907.0,3370500.0,5161054.5,3273000.0
+porffor,edge-html,Previous WASI size,ok,1067040,1875349.0,638000.0,1885154.0,628000.0
+porffor,edge-html,Binaryen 133 and wtime --opt-size,ok,743984,1877609.0,636500.0,1893464.0,653000.0
+porffor,edge-html,"Porffor Alpha 27, -O3",ok,342120,2721024.0,1452500.0,2936182.5,1551000.0
+porffor,edge-json-api,"Scriptw WASI, wtime x64",ok,982984,1814979.5,565000.0,1871494.0,603500.0
+porffor,edge-json-api,"Scriptw WASI, wtime x64 --opt-size",ok,941552,1853754.0,582000.0,1894864.0,592000.0
+porffor,edge-json-api,"Scriptw runner, default static PIE",ok,263097,4457023.5,2904500.0,4328640.0,2800500.0
+porffor,edge-json-api,"Scriptw runner, dynamic opt-out",ok,263097,4788767.0,3143000.0,4952196.0,3397000.0
+porffor,edge-json-api,Previous default runner,ok,263097,4779337.0,3453500.0,5061240.5,3422500.0
+porffor,edge-json-api,Previous WASI size,ok,1105064,1827034.0,540500.0,1874074.0,588500.0
+porffor,edge-json-api,Binaryen 133 and wtime --opt-size,ok,781968,1842664.0,578000.0,1920613.5,606000.0
+porffor,edge-json-api,"Porffor Alpha 27, -O3",ok,347144,2265146.5,959500.0,2375296.0,1050000.0
+porffor,edge-middleware,"Scriptw WASI, wtime x64",ok,908392,1631635.5,398000.0,1624965.0,384500.0
+porffor,edge-middleware,"Scriptw WASI, wtime x64 --opt-size",ok,870072,1597665.5,364500.0,1552226.0,356500.0
+porffor,edge-middleware,"Scriptw runner, default static PIE",ok,218041,4082621.0,2620500.0,4212330.0,2691500.0
+porffor,edge-middleware,"Scriptw runner, dynamic opt-out",ok,218041,4625057.5,3188500.0,4698572.5,3220500.0
+porffor,edge-middleware,Previous default runner,ok,218041,4636323.0,3068500.0,4617643.0,3126500.0
+porffor,edge-middleware,Previous WASI size,ok,1025976,1624600.5,373000.0,1603460.5,391000.0
+porffor,edge-middleware,Binaryen 133 and wtime --opt-size,ok,711456,1566511.0,362500.0,1591936.0,341000.0
+porffor,edge-middleware,"Porffor Alpha 27, -O3",ok,338224,2141832.5,854500.0,2220852.5,841500.0
+porffor,edge-nested-result,"Scriptw WASI, wtime x64",ok,1012488,1924033.5,651500.0,1902278.5,650000.0
+porffor,edge-nested-result,"Scriptw WASI, wtime x64 --opt-size",ok,971320,1966614.0,646000.0,1898684.0,616000.0
+porffor,edge-nested-result,"Scriptw runner, default static PIE",ok,308153,4392054.5,2844000.0,4468673.5,2881500.0
+porffor,edge-nested-result,"Scriptw runner, dynamic opt-out",ok,308153,5014546.0,3320500.0,4604753.0,3333000.0
+porffor,edge-nested-result,Previous default runner,ok,308153,5047590.0,3298500.0,4942341.5,3483000.0
+porffor,edge-nested-result,Previous WASI size,ok,1134832,1912624.0,605500.0,1938039.0,536500.0
+porffor,edge-nested-result,Binaryen 133 and wtime --opt-size,ok,811616,1952559.0,615500.0,1876429.0,639000.0
+porffor,edge-nested-result,"Porffor Alpha 27, -O3",ok,351496,2546250.0,1201500.0,2654504.5,1269500.0
+porffor,edge-query,"Scriptw WASI, wtime x64",ok,996552,2022868.0,758000.0,2069793.0,683500.0
+porffor,edge-query,"Scriptw WASI, wtime x64 --opt-size",ok,954720,2048003.0,686000.0,2025128.0,768500.0
+porffor,edge-query,"Scriptw runner, default static PIE",ok,254905,4313075.0,2829500.0,4237945.0,2735500.0
+porffor,edge-query,"Scriptw runner, dynamic opt-out",ok,254905,4744602.0,3140000.0,4758472.0,3345500.0
+porffor,edge-query,Previous default runner,ok,254905,5002080.5,3204000.0,4898800.5,3419500.0
+porffor,edge-query,Previous WASI size,ok,1110616,1987273.0,753000.0,1969953.5,724500.0
+porffor,edge-query,Binaryen 133 and wtime --opt-size,ok,784544,2022153.0,715000.0,1904358.5,701000.0
+porffor,edge-query,"Porffor Alpha 27, -O3",wrong output,352392,,,,
+porffor,edge-router,"Scriptw WASI, wtime x64",ok,962888,1664260.5,403000.0,1723455.0,414000.0
+porffor,edge-router,"Scriptw WASI, wtime x64 --opt-size",ok,922704,1633375.0,388500.0,1664355.5,380500.0
+porffor,edge-router,"Scriptw runner, default static PIE",ok,222137,4213750.0,2598000.0,4166705.5,2677500.0
+porffor,edge-router,"Scriptw runner, dynamic opt-out",ok,222137,4574158.0,2919000.0,4698002.0,3166000.0
+porffor,edge-router,Previous default runner,ok,222137,4763092.0,3068000.0,4620218.5,3168500.0
+porffor,edge-router,Previous WASI size,ok,1078608,1662795.5,405000.0,1606830.5,387500.0
+porffor,edge-router,Binaryen 133 and wtime --opt-size,ok,767240,1623260.5,399000.0,1637925.5,395000.0
+porffor,edge-router,"Porffor Alpha 27, -O3",ok,329504,2189657.5,933000.0,2254971.5,924000.0
+porffor,folded-string-4096,"Scriptw WASI, wtime x64",ok,11408,1327197.5,117000.0,1306382.0,116500.0
+porffor,folded-string-4096,"Scriptw WASI, wtime x64 --opt-size",ok,10848,1336107.0,119500.0,1323862.0,116000.0
+porffor,folded-string-4096,"Scriptw runner, default static PIE",ok,13241,1983493.0,651000.0,1858244.0,640000.0
+porffor,folded-string-4096,"Scriptw runner, dynamic opt-out",ok,13241,2359101.0,1033500.0,2294146.0,1026000.0
+porffor,folded-string-4096,Previous default runner,ok,13241,2342771.0,1052000.0,2298652.0,1048000.0
+porffor,folded-string-4096,Previous WASI size,ok,10848,1313097.5,118000.0,1322167.0,116000.0
+porffor,folded-string-4096,Binaryen 133 and wtime --opt-size,ok,10848,1325082.0,120000.0,1311337.5,118000.0
+porffor,folded-string-4096,"Porffor Alpha 27, -O3",ok,202160,1835329.0,639000.0,1958709.0,597500.0
+porffor,integer,"Scriptw WASI, wtime x64",ok,11408,1344897.0,119500.0,1307077.5,118000.0
+porffor,integer,"Scriptw WASI, wtime x64 --opt-size",ok,10848,1385352.0,116500.0,1324887.0,116500.0
+porffor,integer,"Scriptw runner, default static PIE",ok,13241,1902844.0,644000.0,1922458.5,653000.0
+porffor,integer,"Scriptw runner, dynamic opt-out",ok,13241,2261531.5,1027000.0,2288887.0,1000000.0
+porffor,integer,Previous default runner,ok,13241,2336591.0,1026500.0,2301631.5,995500.0
+porffor,integer,Previous WASI size,ok,10848,1322137.0,114500.0,1310642.5,113500.0
+porffor,integer,Binaryen 133 and wtime --opt-size,ok,10848,1326427.5,118500.0,1335792.0,118500.0
+porffor,integer,"Porffor Alpha 27, -O3",ok,201888,1896899.0,598000.0,2085518.0,607000.0
+porffor,join-1024,"Scriptw WASI, wtime x64",ok,11408,1307363.0,119500.0,1351072.0,108500.0
+porffor,join-1024,"Scriptw WASI, wtime x64 --opt-size",ok,10848,1323527.5,116000.0,1343522.5,119500.0
+porffor,join-1024,"Scriptw runner, default static PIE",ok,13241,1921514.0,637000.0,1925568.5,620500.0
+porffor,join-1024,"Scriptw runner, dynamic opt-out",ok,13241,2372601.5,1012500.0,2228322.0,1026000.0
+porffor,join-1024,Previous default runner,ok,13241,2373366.5,1034000.0,2305486.0,1029000.0
+porffor,join-1024,Previous WASI size,ok,10848,1333367.0,119500.0,1349412.0,115500.0
+porffor,join-1024,Binaryen 133 and wtime --opt-size,ok,10848,1338272.0,119500.0,1326062.0,118500.0
+porffor,join-1024,"Porffor Alpha 27, -O3",ok,206296,1821054.5,608500.0,1775794.5,598500.0
+porffor,join-4096,"Scriptw WASI, wtime x64",ok,11408,1336357.0,119000.0,1300747.0,115000.0
+porffor,join-4096,"Scriptw WASI, wtime x64 --opt-size",ok,10848,1312582.5,113500.0,1332522.5,123000.0
+porffor,join-4096,"Scriptw runner, default static PIE",ok,13241,1945138.5,668500.0,1908478.5,622500.0
+porffor,join-4096,"Scriptw runner, dynamic opt-out",ok,13241,2332726.5,1022500.0,2416485.5,979500.0
+porffor,join-4096,Previous default runner,ok,13241,2244412.0,989500.0,2283022.0,971500.0
+porffor,join-4096,Previous WASI size,ok,10848,1339207.0,115500.0,1346497.5,121500.0
+porffor,join-4096,Binaryen 133 and wtime --opt-size,ok,10848,1339527.0,115000.0,1333647.0,117500.0
+porffor,join-4096,"Porffor Alpha 27, -O3",ok,206296,2082943.0,823500.0,2226927.0,797000.0
+porffor,join-empty-1024,"Scriptw WASI, wtime x64",ok,11408,1323957.0,115000.0,1308067.5,119500.0
+porffor,join-empty-1024,"Scriptw WASI, wtime x64 --opt-size",ok,10848,1313387.0,115500.0,1318052.5,121000.0
+porffor,join-empty-1024,"Scriptw runner, default static PIE",ok,13241,1931199.0,642000.0,1895259.0,648500.0
+porffor,join-empty-1024,"Scriptw runner, dynamic opt-out",ok,13241,2263011.5,1015500.0,2385880.5,1051000.0
+porffor,join-empty-1024,Previous default runner,ok,13241,2279297.0,1015000.0,2339081.0,1036500.0
+porffor,join-empty-1024,Previous WASI size,ok,10848,1340537.0,115500.0,1330672.5,119000.0
+porffor,join-empty-1024,Binaryen 133 and wtime --opt-size,ok,10848,1340577.5,117000.0,1330097.0,122500.0
+porffor,join-empty-1024,"Porffor Alpha 27, -O3",ok,202160,1662306.0,462500.0,1705180.0,463500.0
+porffor,join-mixed-1024,"Scriptw WASI, wtime x64",ok,11408,1336082.0,122000.0,1341452.0,122000.0
+porffor,join-mixed-1024,"Scriptw WASI, wtime x64 --opt-size",ok,10848,1329887.0,116000.0,1321997.0,120000.0
+porffor,join-mixed-1024,"Scriptw runner, default static PIE",ok,13241,1929828.5,645000.0,1897949.0,641000.0
+porffor,join-mixed-1024,"Scriptw runner, dynamic opt-out",ok,13241,2303426.5,1032500.0,2427146.0,1065000.0
+porffor,join-mixed-1024,Previous default runner,ok,13241,2277332.0,1001500.0,2429516.0,1078500.0
+porffor,join-mixed-1024,Previous WASI size,ok,10848,1306542.5,117500.0,1329552.5,114500.0
+porffor,join-mixed-1024,Binaryen 133 and wtime --opt-size,ok,10848,1311977.0,112000.0,1304088.0,118000.0
+porffor,join-mixed-1024,"Porffor Alpha 27, -O3",ok,206264,1887578.5,599500.0,1860239.0,591500.0
+porffor,join-singleton-1024,"Scriptw WASI, wtime x64",ok,11408,1330682.0,119500.0,1320812.0,114000.0
+porffor,join-singleton-1024,"Scriptw WASI, wtime x64 --opt-size",ok,10848,1331102.0,119000.0,1308327.0,117000.0
+porffor,join-singleton-1024,"Scriptw runner, default static PIE",ok,13241,1863664.5,620000.0,1929918.5,646000.0
+porffor,join-singleton-1024,"Scriptw runner, dynamic opt-out",ok,13241,2290681.5,1032000.0,2230766.5,991000.0
+porffor,join-singleton-1024,Previous default runner,ok,13241,2371666.5,991500.0,2390426.0,1027500.0
+porffor,join-singleton-1024,Previous WASI size,ok,10848,1328937.5,118500.0,1318422.0,119000.0
+porffor,join-singleton-1024,Binaryen 133 and wtime --opt-size,ok,10848,1345002.0,125000.0,1299747.5,115000.0
+porffor,join-singleton-1024,"Porffor Alpha 27, -O3",ok,202208,1780129.5,537000.0,1846539.0,561500.0
+porffor,join-small-1024,"Scriptw WASI, wtime x64",ok,11408,1311682.5,117000.0,1341557.0,116000.0
+porffor,join-small-1024,"Scriptw WASI, wtime x64 --opt-size",ok,10848,1314342.0,120000.0,1351967.0,120000.0
+porffor,join-small-1024,"Scriptw runner, default static PIE",ok,13241,1913663.5,633000.0,1902794.0,652500.0
+porffor,join-small-1024,"Scriptw runner, dynamic opt-out",ok,13241,2277641.5,967000.0,2331197.0,1000500.0
+porffor,join-small-1024,Previous default runner,ok,13241,2309436.5,1000500.0,2430521.0,1027500.0
+porffor,join-small-1024,Previous WASI size,ok,10848,1295962.5,114000.0,1317612.0,122500.0
+porffor,join-small-1024,Binaryen 133 and wtime --opt-size,ok,10848,1314222.5,112500.0,1335407.0,118000.0
+porffor,join-small-1024,"Porffor Alpha 27, -O3",ok,202208,1907339.0,600000.0,1856224.0,631000.0
+porffor,numeric-loop-10000,"Scriptw WASI, wtime x64",ok,11408,1336597.0,119000.0,1300597.5,112000.0
+porffor,numeric-loop-10000,"Scriptw WASI, wtime x64 --opt-size",ok,10848,1315382.5,114000.0,1316522.5,117500.0
+porffor,numeric-loop-10000,"Scriptw runner, default static PIE",ok,13241,1917274.0,641000.0,1923608.5,658000.0
+porffor,numeric-loop-10000,"Scriptw runner, dynamic opt-out",ok,13241,2305922.0,991000.0,2322271.5,1002000.0
+porffor,numeric-loop-10000,Previous default runner,ok,13241,2278986.5,1002500.0,2365816.0,993000.0
+porffor,numeric-loop-10000,Previous WASI size,ok,10848,1305268.0,121000.0,1337447.0,120500.0
+porffor,numeric-loop-10000,Binaryen 133 and wtime --opt-size,ok,10848,1306362.5,117000.0,1350677.0,117000.0
+porffor,numeric-loop-10000,"Porffor Alpha 27, -O3",ok,197824,1648725.5,455500.0,1758750.0,461500.0
+porffor,numeric-loop-50000,"Scriptw WASI, wtime x64",ok,11408,1319487.5,113000.0,1308492.0,108000.0
+porffor,numeric-loop-50000,"Scriptw WASI, wtime x64 --opt-size",ok,10848,1314017.0,120000.0,1310308.0,117500.0
+porffor,numeric-loop-50000,"Scriptw runner, default static PIE",ok,13241,1924944.0,665000.0,1862280.0,620000.0
+porffor,numeric-loop-50000,"Scriptw runner, dynamic opt-out",ok,13241,2394126.0,959500.0,2250287.0,1003000.0
+porffor,numeric-loop-50000,Previous default runner,ok,13241,2270712.0,974500.0,2377216.0,1043500.0
+porffor,numeric-loop-50000,Previous WASI size,ok,10848,1357312.0,115000.0,1302857.0,118000.0
+porffor,numeric-loop-50000,Binaryen 133 and wtime --opt-size,ok,10848,1302252.5,116000.0,1312002.5,114000.0
+porffor,numeric-loop-50000,"Porffor Alpha 27, -O3",ok,197824,1692070.0,494500.0,1757829.5,477500.0
+porffor,objects,"Scriptw WASI, wtime x64",ok,11408,1312607.0,119500.0,1313338.0,113500.0
+porffor,objects,"Scriptw WASI, wtime x64 --opt-size",ok,10848,1324122.5,118000.0,1321612.5,118500.0
+porffor,objects,"Scriptw runner, default static PIE",ok,13241,1912779.0,660000.0,1910534.0,661000.0
+porffor,objects,"Scriptw runner, dynamic opt-out",ok,13241,2312161.0,1018000.0,2330241.5,1062500.0
+porffor,objects,Previous default runner,ok,13241,2225917.0,963000.0,2419030.5,999500.0
+porffor,objects,Previous WASI size,ok,10848,1317852.0,114500.0,1296828.0,112500.0
+porffor,objects,Binaryen 133 and wtime --opt-size,ok,10848,1305622.0,113500.0,1315792.0,107000.0
+porffor,objects,"Porffor Alpha 27, -O3",ok,219264,1715375.0,551500.0,1812344.0,589000.0
+porffor,retained-objects,"Scriptw WASI, wtime x64",ok,11408,1306652.5,119500.0,1324707.0,112000.0
+porffor,retained-objects,"Scriptw WASI, wtime x64 --opt-size",ok,10848,1335552.0,120000.0,1332582.0,119000.0
+porffor,retained-objects,"Scriptw runner, default static PIE",ok,13241,1923919.0,659000.0,1903839.0,649000.0
+porffor,retained-objects,"Scriptw runner, dynamic opt-out",ok,13241,2270811.5,897500.0,2330641.5,994000.0
+porffor,retained-objects,Previous default runner,ok,13241,2099388.0,959500.0,2298932.0,992500.0
+porffor,retained-objects,Previous WASI size,ok,10848,1358377.0,120000.0,1340767.0,111000.0
+porffor,retained-objects,Binaryen 133 and wtime --opt-size,ok,10848,1340702.0,121500.0,1310062.0,117000.0
+porffor,retained-objects,"Porffor Alpha 27, -O3",ok,269744,3811097.5,2267000.0,3708338.0,2203000.0
+porffor,sort-reverse-128,"Scriptw WASI, wtime x64",ok,11408,1313732.0,108500.0,1319927.5,118000.0
+porffor,sort-reverse-128,"Scriptw WASI, wtime x64 --opt-size",ok,10848,1304147.5,115500.0,1301162.0,120000.0
+porffor,sort-reverse-128,"Scriptw runner, default static PIE",ok,13241,1870849.0,616000.0,1924623.5,662000.0
+porffor,sort-reverse-128,"Scriptw runner, dynamic opt-out",ok,13241,2297751.5,999000.0,2332321.0,998500.0
+porffor,sort-reverse-128,Previous default runner,ok,13241,2333302.0,1020500.0,2341022.0,1003000.0
+porffor,sort-reverse-128,Previous WASI size,ok,10848,1325682.0,116000.0,1313287.0,124500.0
+porffor,sort-reverse-128,Binaryen 133 and wtime --opt-size,ok,10848,1382032.0,109500.0,1323877.5,121000.0
+porffor,sort-reverse-128,"Porffor Alpha 27, -O3",ok,235512,1722645.0,477000.0,1767010.0,496000.0
+porffor,sort-reverse-512,"Scriptw WASI, wtime x64",ok,11408,1324522.0,117500.0,1335417.0,123000.0
+porffor,sort-reverse-512,"Scriptw WASI, wtime x64 --opt-size",ok,10848,1313712.5,114000.0,1305272.0,113500.0
+porffor,sort-reverse-512,"Scriptw runner, default static PIE",ok,13241,1879589.0,630000.0,1890134.0,606000.0
+porffor,sort-reverse-512,"Scriptw runner, dynamic opt-out",ok,13241,2332706.0,968000.0,2329766.0,989000.0
+porffor,sort-reverse-512,Previous default runner,ok,13241,2253196.5,961000.0,2334901.5,1020000.0
+porffor,sort-reverse-512,Previous WASI size,ok,10848,1330737.0,116000.0,1306817.0,116000.0
+porffor,sort-reverse-512,Binaryen 133 and wtime --opt-size,ok,10848,1320142.0,116500.0,1348187.0,118500.0
+porffor,sort-reverse-512,"Porffor Alpha 27, -O3",ok,235512,1855903.5,587500.0,1816744.5,595000.0
+porffor,sort-sorted-512,"Scriptw WASI, wtime x64",ok,11408,1326812.0,119500.0,1300322.0,116000.0
+porffor,sort-sorted-512,"Scriptw WASI, wtime x64 --opt-size",ok,10848,1336382.5,120000.0,1300058.0,119500.0
+porffor,sort-sorted-512,"Scriptw runner, default static PIE",ok,13241,1933293.5,645500.0,1885734.0,657500.0
+porffor,sort-sorted-512,"Scriptw runner, dynamic opt-out",ok,13241,2248162.0,1013000.0,2315381.5,1027500.0
+porffor,sort-sorted-512,Previous default runner,ok,13241,2504045.5,985500.0,2335996.5,992000.0
+porffor,sort-sorted-512,Previous WASI size,ok,10848,1301002.5,114000.0,1301427.0,114500.0
+porffor,sort-sorted-512,Binaryen 133 and wtime --opt-size,ok,10848,1312907.0,111500.0,1313352.0,116500.0
+porffor,sort-sorted-512,"Porffor Alpha 27, -O3",ok,235512,1818654.0,550500.0,1775630.0,564000.0
+porffor,startup,"Scriptw WASI, wtime x64",ok,11408,1318502.0,116000.0,1317712.5,116500.0
+porffor,startup,"Scriptw WASI, wtime x64 --opt-size",ok,10848,1307777.5,117000.0,1320707.0,115500.0
+porffor,startup,"Scriptw runner, default static PIE",ok,13241,1900469.0,644000.0,1908729.0,654500.0
+porffor,startup,"Scriptw runner, dynamic opt-out",ok,13241,2418261.0,1031500.0,2230372.0,989500.0
+porffor,startup,Previous default runner,ok,13241,2260322.0,1010500.0,2350636.5,1081500.0
+porffor,startup,Previous WASI size,ok,10848,1316457.0,119500.0,1361132.0,120000.0
+porffor,startup,Binaryen 133 and wtime --opt-size,ok,10848,1313007.5,121000.0,1340697.0,118500.0
+porffor,startup,"Porffor Alpha 27, -O3",ok,89936,1666855.5,448500.0,1855439.5,472500.0
+porffor,to-sorted-512,"Scriptw WASI, wtime x64",ok,11408,1305657.5,118000.0,1324307.0,120500.0
+porffor,to-sorted-512,"Scriptw WASI, wtime x64 --opt-size",ok,10848,1313642.0,115000.0,1302927.0,116000.0
+porffor,to-sorted-512,"Scriptw runner, default static PIE",ok,13241,1902923.5,636500.0,1908034.0,595000.0
+porffor,to-sorted-512,"Scriptw runner, dynamic opt-out",ok,13241,2281857.0,1003500.0,2371871.5,1055500.0
+porffor,to-sorted-512,Previous default runner,ok,13241,2284131.5,967500.0,2215087.0,981500.0
+porffor,to-sorted-512,Previous WASI size,ok,10848,1331052.0,121000.0,1303712.0,115500.0
+porffor,to-sorted-512,Binaryen 133 and wtime --opt-size,ok,10848,1308817.5,114500.0,1345067.5,109500.0
+porffor,to-sorted-512,"Porffor Alpha 27, -O3",ok,227304,1837349.5,586000.0,1799699.5,565500.0
+porffor,vary-dynamic-string-4096,"Scriptw WASI, wtime x64",ok,12472,1342502.5,121000.0,1326707.5,120500.0
+porffor,vary-dynamic-string-4096,"Scriptw WASI, wtime x64 --opt-size",ok,11576,1333722.0,120000.0,1312307.0,123000.0
+porffor,vary-dynamic-string-4096,"Scriptw runner, default static PIE",ok,13241,1874519.0,633000.0,1872009.0,646500.0
+porffor,vary-dynamic-string-4096,"Scriptw runner, dynamic opt-out",ok,13241,2261456.5,962500.0,2250896.5,976500.0
+porffor,vary-dynamic-string-4096,Previous default runner,ok,13241,2248672.0,976500.0,2272682.0,986000.0
+porffor,vary-dynamic-string-4096,Previous WASI size,ok,11576,1312592.5,121000.0,1311012.0,122500.0
+porffor,vary-dynamic-string-4096,Binaryen 133 and wtime --opt-size,ok,11528,1323297.5,119000.0,1305813.0,117500.0
+porffor,vary-dynamic-string-4096,"Porffor Alpha 27, -O3",ok,210832,1852234.0,542500.0,1801169.0,579000.0
+porffor,vary-folded-string-4096,"Scriptw WASI, wtime x64",ok,12472,1314172.0,118500.0,1322537.5,123500.0
+porffor,vary-folded-string-4096,"Scriptw WASI, wtime x64 --opt-size",ok,11576,1334947.0,121000.0,1314987.0,108500.0
+porffor,vary-folded-string-4096,"Scriptw runner, default static PIE",ok,13241,1860334.0,618000.0,1803909.0,606000.0
+porffor,vary-folded-string-4096,"Scriptw runner, dynamic opt-out",ok,13241,2297587.0,1014000.0,2303236.5,993000.0
+porffor,vary-folded-string-4096,Previous default runner,ok,13241,2281032.0,973000.0,2328391.5,1001000.0
+porffor,vary-folded-string-4096,Previous WASI size,ok,11576,1338417.0,121000.0,1316492.5,121000.0
+porffor,vary-folded-string-4096,Binaryen 133 and wtime --opt-size,ok,11528,1323312.0,119500.0,1321337.0,123500.0
+porffor,vary-folded-string-4096,"Porffor Alpha 27, -O3",ok,202480,1835405.0,620500.0,1869889.0,613500.0
+porffor,vary-integer,"Scriptw WASI, wtime x64",ok,12856,1320342.5,122500.0,1332347.0,118000.0
+porffor,vary-integer,"Scriptw WASI, wtime x64 --opt-size",ok,11952,1314602.5,112500.0,1310312.0,120000.0
+porffor,vary-integer,"Scriptw runner, default static PIE",ok,13241,1900778.5,615000.0,1885458.5,627000.0
+porffor,vary-integer,"Scriptw runner, dynamic opt-out",ok,13241,2286366.5,1011000.0,2284566.5,977000.0
+porffor,vary-integer,Previous default runner,ok,13241,2293472.0,966000.0,2320451.0,950500.0
+porffor,vary-integer,Previous WASI size,ok,11952,1332402.0,118500.0,1304202.5,120000.0
+porffor,vary-integer,Binaryen 133 and wtime --opt-size,ok,11920,1319467.0,123000.0,1329582.5,121000.0
+porffor,vary-integer,"Porffor Alpha 27, -O3",ok,202208,1829189.0,582000.0,1825009.0,576500.0
+porffor,vary-join-1024,"Scriptw WASI, wtime x64",ok,12472,1337132.0,116000.0,1336142.0,120500.0
+porffor,vary-join-1024,"Scriptw WASI, wtime x64 --opt-size",ok,11584,1347997.0,119000.0,1332117.0,122000.0
+porffor,vary-join-1024,"Scriptw runner, default static PIE",ok,13241,1880644.0,637000.0,1911328.5,636500.0
+porffor,vary-join-1024,"Scriptw runner, dynamic opt-out",ok,13241,2217221.5,1004500.0,2289792.0,1012000.0
+porffor,vary-join-1024,Previous default runner,ok,13241,2306581.5,983000.0,2347351.0,1012500.0
+porffor,vary-join-1024,Previous WASI size,ok,11584,1355617.5,126500.0,1311662.0,117000.0
+porffor,vary-join-1024,Binaryen 133 and wtime --opt-size,ok,11528,1313172.0,116000.0,1397257.0,108500.0
+porffor,vary-join-1024,"Porffor Alpha 27, -O3",ok,206616,1802594.0,549000.0,1755805.0,551000.0
+porffor,vary-join-4096,"Scriptw WASI, wtime x64",ok,12472,1330437.0,117000.0,1324997.5,120000.0
+porffor,vary-join-4096,"Scriptw WASI, wtime x64 --opt-size",ok,11584,1339882.0,122000.0,1348812.0,119000.0
+porffor,vary-join-4096,"Scriptw runner, default static PIE",ok,13241,1936163.5,634500.0,1890113.5,630000.0
+porffor,vary-join-4096,"Scriptw runner, dynamic opt-out",ok,13241,2334591.5,996500.0,2215302.0,987000.0
+porffor,vary-join-4096,Previous default runner,ok,13241,2327691.5,982000.0,2334282.0,963000.0
+porffor,vary-join-4096,Previous WASI size,ok,11584,1314187.0,122000.0,1356597.0,119000.0
+porffor,vary-join-4096,Binaryen 133 and wtime --opt-size,ok,11528,1336947.5,119500.0,1314937.5,110000.0
+porffor,vary-join-4096,"Porffor Alpha 27, -O3",ok,206616,2178722.5,875500.0,2124177.5,817500.0
+porffor,vary-join-empty-1024,"Scriptw WASI, wtime x64",ok,12448,1339232.0,119500.0,1317412.0,108500.0
+porffor,vary-join-empty-1024,"Scriptw WASI, wtime x64 --opt-size",ok,11536,1334817.0,114000.0,1317612.0,117500.0
+porffor,vary-join-empty-1024,"Scriptw runner, default static PIE",ok,13241,1842644.5,601000.0,1923004.0,609000.0
+porffor,vary-join-empty-1024,"Scriptw runner, dynamic opt-out",ok,13241,2221262.0,968000.0,2268086.0,966000.0
+porffor,vary-join-empty-1024,Previous default runner,ok,13241,2219807.0,970000.0,2205802.0,928500.0
+porffor,vary-join-empty-1024,Previous WASI size,ok,11536,1326482.0,118500.0,1312562.5,114000.0
+porffor,vary-join-empty-1024,Binaryen 133 and wtime --opt-size,ok,11496,1348117.0,122000.0,1319752.0,119000.0
+porffor,vary-join-empty-1024,"Porffor Alpha 27, -O3",ok,202480,1731415.0,483500.0,1737250.0,479000.0
+porffor,vary-join-mixed-1024,"Scriptw WASI, wtime x64",ok,12504,1320862.5,123500.0,1307697.5,114500.0
+porffor,vary-join-mixed-1024,"Scriptw WASI, wtime x64 --opt-size",ok,11616,1320822.5,117000.0,1351107.0,113000.0
+porffor,vary-join-mixed-1024,"Scriptw runner, default static PIE",ok,13241,1905174.0,618000.0,1868269.0,639500.0
+porffor,vary-join-mixed-1024,"Scriptw runner, dynamic opt-out",ok,13241,2280486.0,1012000.0,2240902.0,979000.0
+porffor,vary-join-mixed-1024,Previous default runner,ok,13241,2272347.0,987000.0,2282161.5,911500.0
+porffor,vary-join-mixed-1024,Previous WASI size,ok,11616,1322587.0,118500.0,1329607.0,113500.0
+porffor,vary-join-mixed-1024,Binaryen 133 and wtime --opt-size,ok,11568,1318292.0,121000.0,1301862.0,109500.0
+porffor,vary-join-mixed-1024,"Porffor Alpha 27, -O3",ok,206584,1817380.0,582500.0,1866749.0,565500.0
+porffor,vary-join-singleton-1024,"Scriptw WASI, wtime x64",ok,12472,1337887.5,119500.0,1302292.0,116500.0
+porffor,vary-join-singleton-1024,"Scriptw WASI, wtime x64 --opt-size",ok,11576,1321092.0,125500.0,1294417.0,119000.0
+porffor,vary-join-singleton-1024,"Scriptw runner, default static PIE",ok,13241,1858909.0,607500.0,1841599.5,594000.0
+porffor,vary-join-singleton-1024,"Scriptw runner, dynamic opt-out",ok,13241,2277721.0,973500.0,2302842.0,955500.0
+porffor,vary-join-singleton-1024,Previous default runner,ok,13241,2248267.0,938500.0,2290191.5,979500.0
+porffor,vary-join-singleton-1024,Previous WASI size,ok,11576,1338893.0,115000.0,1317627.0,120500.0
+porffor,vary-join-singleton-1024,Binaryen 133 and wtime --opt-size,ok,11528,1371047.0,120000.0,1313402.5,120000.0
+porffor,vary-join-singleton-1024,"Porffor Alpha 27, -O3",ok,202520,1821169.5,566000.0,1856044.5,571000.0
+porffor,vary-join-small-1024,"Scriptw WASI, wtime x64",ok,12472,1320392.0,121000.0,1322862.0,115000.0
+porffor,vary-join-small-1024,"Scriptw WASI, wtime x64 --opt-size",ok,11584,1327757.5,119000.0,1320922.5,111500.0
+porffor,vary-join-small-1024,"Scriptw runner, default static PIE",ok,13241,1876484.0,604000.0,1926849.0,624000.0
+porffor,vary-join-small-1024,"Scriptw runner, dynamic opt-out",ok,13241,2266066.5,1005000.0,2149427.0,939000.0
+porffor,vary-join-small-1024,Previous default runner,ok,13241,2265376.5,975000.0,2332942.0,937000.0
+porffor,vary-join-small-1024,Previous WASI size,ok,11584,1333282.0,120000.0,1354242.0,116000.0
+porffor,vary-join-small-1024,Binaryen 133 and wtime --opt-size,ok,11536,1332867.5,118500.0,1317947.0,123000.0
+porffor,vary-join-small-1024,"Porffor Alpha 27, -O3",ok,202520,1816809.5,612000.0,1904698.5,586000.0
+porffor,vary-numeric-loop-10000,"Scriptw WASI, wtime x64",ok,12488,1324957.0,120000.0,1305447.0,110500.0
+porffor,vary-numeric-loop-10000,"Scriptw WASI, wtime x64 --opt-size",ok,11592,1324312.0,116000.0,1314837.5,116000.0
+porffor,vary-numeric-loop-10000,"Scriptw runner, default static PIE",ok,13241,1872264.0,648000.0,1870394.0,615000.0
+porffor,vary-numeric-loop-10000,"Scriptw runner, dynamic opt-out",ok,13241,2340446.0,987500.0,2318271.5,1031500.0
+porffor,vary-numeric-loop-10000,Previous default runner,ok,13241,2255387.0,962000.0,2353216.0,1046000.0
+porffor,vary-numeric-loop-10000,Previous WASI size,ok,11592,1320737.5,122000.0,1330407.5,118000.0
+porffor,vary-numeric-loop-10000,Binaryen 133 and wtime --opt-size,ok,11544,1307057.5,113500.0,1310967.5,116000.0
+porffor,vary-numeric-loop-10000,"Porffor Alpha 27, -O3",ok,198112,1701295.0,433000.0,1745830.0,487500.0
+porffor,vary-numeric-loop-50000,"Scriptw WASI, wtime x64",ok,12488,1335642.0,114500.0,1317057.0,120500.0
+porffor,vary-numeric-loop-50000,"Scriptw WASI, wtime x64 --opt-size",ok,11592,1321877.5,118500.0,1325597.0,123000.0
+porffor,vary-numeric-loop-50000,"Scriptw runner, default static PIE",ok,13241,1858134.0,628000.0,2162862.0,644000.0
+porffor,vary-numeric-loop-50000,"Scriptw runner, dynamic opt-out",ok,13241,2319481.0,999000.0,2275042.0,986500.0
+porffor,vary-numeric-loop-50000,Previous default runner,ok,13241,2242982.0,988500.0,2254596.5,1010000.0
+porffor,vary-numeric-loop-50000,Previous WASI size,ok,11592,1340782.0,122000.0,1311212.5,119000.0
+porffor,vary-numeric-loop-50000,Binaryen 133 and wtime --opt-size,ok,11544,1307152.0,118000.0,1341797.0,120500.0
+porffor,vary-numeric-loop-50000,"Porffor Alpha 27, -O3",ok,198112,1740960.0,507000.0,1750279.0,499500.0
+porffor,vary-objects,"Scriptw WASI, wtime x64",ok,12632,1330382.5,116000.0,1359307.0,113500.0
+porffor,vary-objects,"Scriptw WASI, wtime x64 --opt-size",ok,11728,1311012.0,110500.0,1333852.5,118000.0
+porffor,vary-objects,"Scriptw runner, default static PIE",ok,13241,1920174.0,626000.0,1899994.0,653500.0
+porffor,vary-objects,"Scriptw runner, dynamic opt-out",ok,13241,2285921.5,936000.0,2480310.5,1013000.0
+porffor,vary-objects,Previous default runner,ok,13241,2228972.0,969000.0,2355431.5,999500.0
+porffor,vary-objects,Previous WASI size,ok,11728,1340782.0,121000.0,1321522.0,120000.0
+porffor,vary-objects,Binaryen 133 and wtime --opt-size,ok,11688,1333047.0,118500.0,1327207.0,121500.0
+porffor,vary-objects,"Porffor Alpha 27, -O3",ok,219584,1890999.0,607500.0,1783515.0,564500.0
+porffor,vary-retained-objects,"Scriptw WASI, wtime x64",ok,12504,1342557.0,118000.0,1322197.0,119500.0
+porffor,vary-retained-objects,"Scriptw WASI, wtime x64 --opt-size",ok,11608,1339917.0,119000.0,1307387.5,122500.0
+porffor,vary-retained-objects,"Scriptw runner, default static PIE",ok,13241,1898104.0,624500.0,1903843.5,640000.0
+porffor,vary-retained-objects,"Scriptw runner, dynamic opt-out",ok,13241,2212402.5,965500.0,2325991.5,1009500.0
+porffor,vary-retained-objects,Previous default runner,ok,13241,2273997.0,961500.0,2259106.5,951500.0
+porffor,vary-retained-objects,Previous WASI size,ok,11608,1307572.5,120000.0,1310002.5,119500.0
+porffor,vary-retained-objects,Binaryen 133 and wtime --opt-size,ok,11560,1330737.5,121000.0,1337477.0,119500.0
+porffor,vary-retained-objects,"Porffor Alpha 27, -O3",ok,270064,3614358.5,2247500.0,3779648.0,2477500.0
+porffor,vary-sort-reverse-128,"Scriptw WASI, wtime x64",ok,12520,1313848.0,120500.0,1325937.0,122000.0
+porffor,vary-sort-reverse-128,"Scriptw WASI, wtime x64 --opt-size",ok,11632,1335657.0,120500.0,1346102.5,119000.0
+porffor,vary-sort-reverse-128,"Scriptw runner, default static PIE",ok,13241,1900588.5,614000.0,1893649.0,615000.0
+porffor,vary-sort-reverse-128,"Scriptw runner, dynamic opt-out",ok,13241,2230761.5,960000.0,2355286.5,1007500.0
+porffor,vary-sort-reverse-128,Previous default runner,ok,13241,2301741.5,964000.0,2330966.0,1048500.0
+porffor,vary-sort-reverse-128,Previous WASI size,ok,11632,1366407.0,121500.0,1309617.0,121500.0
+porffor,vary-sort-reverse-128,Binaryen 133 and wtime --opt-size,ok,11584,1343912.0,119000.0,1315457.5,115000.0
+porffor,vary-sort-reverse-128,"Porffor Alpha 27, -O3",ok,235832,1762785.0,527000.0,1796620.0,531000.0
+porffor,vary-sort-reverse-512,"Scriptw WASI, wtime x64",ok,12520,1360362.0,121000.0,1350207.0,121500.0
+porffor,vary-sort-reverse-512,"Scriptw WASI, wtime x64 --opt-size",ok,11632,1386747.0,120000.0,1325132.0,122500.0
+porffor,vary-sort-reverse-512,"Scriptw runner, default static PIE",ok,13241,1991883.0,638000.0,1860584.0,626000.0
+porffor,vary-sort-reverse-512,"Scriptw runner, dynamic opt-out",ok,13241,2285351.5,952000.0,2444935.5,1017000.0
+porffor,vary-sort-reverse-512,Previous default runner,ok,13241,2330156.0,985500.0,2327981.5,977500.0
+porffor,vary-sort-reverse-512,Previous WASI size,ok,11632,1332562.0,117500.0,1330387.0,117500.0
+porffor,vary-sort-reverse-512,Binaryen 133 and wtime --opt-size,ok,11584,1316377.5,116000.0,1328817.5,123000.0
+porffor,vary-sort-reverse-512,"Porffor Alpha 27, -O3",ok,235832,1880309.0,613000.0,1916813.5,623000.0
+porffor,vary-sort-sorted-512,"Scriptw WASI, wtime x64",ok,12520,1340672.0,113500.0,1306392.0,107500.0
+porffor,vary-sort-sorted-512,"Scriptw WASI, wtime x64 --opt-size",ok,11632,1307472.0,115500.0,1315287.5,115000.0
+porffor,vary-sort-sorted-512,"Scriptw runner, default static PIE",ok,13241,1912208.5,665500.0,1881884.0,622500.0
+porffor,vary-sort-sorted-512,"Scriptw runner, dynamic opt-out",ok,13241,2403345.5,923000.0,2285391.5,1013000.0
+porffor,vary-sort-sorted-512,Previous default runner,ok,13241,2242891.5,966000.0,2295246.5,1004500.0
+porffor,vary-sort-sorted-512,Previous WASI size,ok,11632,1317117.0,116000.0,1312602.5,117000.0
+porffor,vary-sort-sorted-512,Binaryen 133 and wtime --opt-size,ok,11584,1349992.0,117500.0,1309392.5,113500.0
+porffor,vary-sort-sorted-512,"Porffor Alpha 27, -O3",ok,235832,1838254.5,539500.0,1718900.0,519000.0
+porffor,vary-to-sorted-512,"Scriptw WASI, wtime x64",ok,12520,1325367.5,120000.0,1374527.0,120000.0
+porffor,vary-to-sorted-512,"Scriptw WASI, wtime x64 --opt-size",ok,11632,1323743.0,117000.0,1325992.5,117500.0
+porffor,vary-to-sorted-512,"Scriptw runner, default static PIE",ok,13241,1873644.0,613000.0,1936933.5,639500.0
+porffor,vary-to-sorted-512,"Scriptw runner, dynamic opt-out",ok,13241,2359871.0,981000.0,2323522.0,999500.0
+porffor,vary-to-sorted-512,Previous default runner,ok,13241,2288877.0,994500.0,2324916.5,992500.0
+porffor,vary-to-sorted-512,Previous WASI size,ok,11632,1326022.5,119000.0,1315747.5,115500.0
+porffor,vary-to-sorted-512,Binaryen 133 and wtime --opt-size,ok,11584,1306042.0,118000.0,1335112.0,123000.0
+porffor,vary-to-sorted-512,"Porffor Alpha 27, -O3",ok,227624,1873119.0,575500.0,1858904.0,608500.0
+batch,dynamic-string-4096,"Scriptw WASI, wtime x64",ok,12536,1332682.0,127000.0,1412137.0,131000.0
+batch,dynamic-string-4096,"Scriptw WASI, wtime x64 --opt-size",ok,11632,1315512.5,125500.0,1373222.5,119500.0
+batch,dynamic-string-4096,"Scriptw runner, default static PIE",ok,13241,1907144.0,657500.0,2161927.5,656500.0
+batch,dynamic-string-4096,"Scriptw runner, dynamic opt-out",ok,13241,2228902.0,1008500.0,2482125.5,1172000.0
+batch,dynamic-string-4096,Previous default runner,ok,13241,2320856.5,998000.0,2688334.0,1189500.0
+batch,dynamic-string-4096,Previous WASI size,ok,11632,1337527.0,110500.0,1359542.0,129000.0
+batch,dynamic-string-4096,Binaryen 133 and wtime --opt-size,ok,11584,1431212.0,126000.0,1409256.0,138000.0
+batch,dynamic-string-4096,"Porffor Alpha 27, -O3",ok,214968,6833215.0,5493500.0,7355907.0,5170000.0
+batch,folded-string-4096,"Scriptw WASI, wtime x64",ok,12536,1373426.5,123000.0,1406036.5,126500.0
+batch,folded-string-4096,"Scriptw WASI, wtime x64 --opt-size",ok,11632,1349487.5,124000.0,1359426.5,130500.0
+batch,folded-string-4096,"Scriptw runner, default static PIE",ok,13241,1858379.0,635000.0,1941818.5,706500.0
+batch,folded-string-4096,"Scriptw runner, dynamic opt-out",ok,13241,2369321.0,1103000.0,2531855.5,1092000.0
+batch,folded-string-4096,Previous default runner,ok,13241,2329566.0,1026000.0,2536204.0,1114500.0
+batch,folded-string-4096,Previous WASI size,ok,11632,1342747.0,119000.0,1328367.5,120000.0
+batch,folded-string-4096,Binaryen 133 and wtime --opt-size,ok,11592,1352907.0,125500.0,1355737.0,117500.0
+batch,folded-string-4096,"Porffor Alpha 27, -O3",ok,206616,6785980.0,5170500.0,6768475.5,4706500.0
+batch,integer,"Scriptw WASI, wtime x64",ok,12840,1328902.5,123500.0,1428776.5,122500.0
+batch,integer,"Scriptw WASI, wtime x64 --opt-size",ok,11944,1326707.0,118500.0,1351687.0,114500.0
+batch,integer,"Scriptw runner, default static PIE",ok,13241,1870239.5,598500.0,2189527.5,676000.0
+batch,integer,"Scriptw runner, dynamic opt-out",ok,13241,2435521.0,978500.0,2348441.5,1026500.0
+batch,integer,Previous default runner,ok,13241,2375971.0,1057500.0,2766824.0,1129500.0
+batch,integer,Previous WASI size,ok,11944,1315807.0,124500.0,1384012.0,124500.0
+batch,integer,Binaryen 133 and wtime --opt-size,ok,11952,1316967.0,113500.0,1437271.5,126500.0
+batch,integer,"Porffor Alpha 27, -O3",ok,202280,8314791.5,6963500.0,9818017.0,7012500.0
+batch,join-1024,"Scriptw WASI, wtime x64",ok,12536,1398652.0,115000.0,1397456.5,124000.0
+batch,join-1024,"Scriptw WASI, wtime x64 --opt-size",ok,11640,1324022.0,124500.0,1345547.0,118000.0
+batch,join-1024,"Scriptw runner, default static PIE",ok,13241,1957118.5,694500.0,2169932.5,709000.0
+batch,join-1024,"Scriptw runner, dynamic opt-out",ok,13241,2314016.5,983500.0,2412306.0,1116500.0
+batch,join-1024,Previous default runner,ok,13241,2235127.0,1031000.0,2470156.0,1071500.0
+batch,join-1024,Previous WASI size,ok,11640,1342197.0,121000.0,1431236.5,129500.0
+batch,join-1024,Binaryen 133 and wtime --opt-size,ok,11584,1353872.0,124500.0,1371717.0,126000.0
+batch,join-1024,"Porffor Alpha 27, -O3",ok,206704,5424318.0,3913000.0,5259239.0,3588000.0
+batch,join-4096,"Scriptw WASI, wtime x64",ok,12536,1349397.0,120000.0,1373752.0,135000.0
+batch,join-4096,"Scriptw WASI, wtime x64 --opt-size",ok,11640,1326997.0,120500.0,1349932.5,126500.0
+batch,join-4096,"Scriptw runner, default static PIE",ok,13241,1918813.5,656500.0,2275496.0,685500.0
+batch,join-4096,"Scriptw runner, dynamic opt-out",ok,13241,2453015.5,1095000.0,2821158.5,1259000.0
+batch,join-4096,Previous default runner,ok,13241,2458270.5,1115500.0,2587664.5,1240500.0
+batch,join-4096,Previous WASI size,ok,11640,1329812.5,124500.0,1472681.0,123500.0
+batch,join-4096,Binaryen 133 and wtime --opt-size,ok,11584,1435817.0,125000.0,1521361.5,129500.0
+batch,join-4096,"Porffor Alpha 27, -O3",ok,206704,13286447.0,11315000.0,14508340.0,11952000.0
+batch,join-empty-1024,"Scriptw WASI, wtime x64",ok,12464,1349627.0,109500.0,1368982.0,116000.0
+batch,join-empty-1024,"Scriptw WASI, wtime x64 --opt-size",ok,11552,1341497.0,109000.0,1376147.0,123500.0
+batch,join-empty-1024,"Scriptw runner, default static PIE",ok,13241,1868234.0,624000.0,2158962.0,720500.0
+batch,join-empty-1024,"Scriptw runner, dynamic opt-out",ok,13241,2235782.0,984000.0,2373106.0,1106000.0
+batch,join-empty-1024,Previous default runner,ok,13241,2243417.0,1031500.0,2678784.5,1132000.0
+batch,join-empty-1024,Previous WASI size,ok,11552,1367387.5,123500.0,1314082.0,126500.0
+batch,join-empty-1024,Binaryen 133 and wtime --opt-size,ok,11504,1320937.5,117000.0,1467106.5,130500.0
+batch,join-empty-1024,"Porffor Alpha 27, -O3",ok,202520,2167082.5,861500.0,2396801.0,953500.0
+batch,join-mixed-1024,"Scriptw WASI, wtime x64",ok,12568,1334432.0,114000.0,1328527.0,119000.0
+batch,join-mixed-1024,"Scriptw WASI, wtime x64 --opt-size",ok,11672,1314397.0,113500.0,1345947.0,119000.0
+batch,join-mixed-1024,"Scriptw runner, default static PIE",ok,13241,1888539.0,610000.0,2084902.5,670000.0
+batch,join-mixed-1024,"Scriptw runner, dynamic opt-out",ok,13241,2296711.0,1046000.0,2873308.0,1196000.0
+batch,join-mixed-1024,Previous default runner,ok,13241,2274016.0,1025500.0,2639399.5,1143500.0
+batch,join-mixed-1024,Previous WASI size,ok,11672,1345392.5,125500.0,1334877.0,127000.0
+batch,join-mixed-1024,Binaryen 133 and wtime --opt-size,ok,11624,1338182.0,113000.0,1354602.0,130000.0
+batch,join-mixed-1024,"Porffor Alpha 27, -O3",ok,206656,4932121.5,3409500.0,5668411.5,3596500.0
+batch,join-singleton-1024,"Scriptw WASI, wtime x64",ok,12536,1307167.0,109000.0,1349372.0,128000.0
+batch,join-singleton-1024,"Scriptw WASI, wtime x64 --opt-size",ok,11632,1336592.5,120000.0,1325727.5,114000.0
+batch,join-singleton-1024,"Scriptw runner, default static PIE",ok,13241,1894349.0,643500.0,1954158.5,668000.0
+batch,join-singleton-1024,"Scriptw runner, dynamic opt-out",ok,13241,2237222.0,1001000.0,2451136.0,1104000.0
+batch,join-singleton-1024,Previous default runner,ok,13241,2451036.0,1027000.0,2559580.0,1096000.0
+batch,join-singleton-1024,Previous WASI size,ok,11632,1331152.5,117000.0,1329077.5,116000.0
+batch,join-singleton-1024,Binaryen 133 and wtime --opt-size,ok,11584,1333862.0,126000.0,1333437.0,112500.0
+batch,join-singleton-1024,"Porffor Alpha 27, -O3",ok,206664,4695963.0,3348000.0,5202324.5,3601500.0
+batch,join-small-1024,"Scriptw WASI, wtime x64",ok,12536,1295027.5,123500.0,1344877.5,124500.0
+batch,join-small-1024,"Scriptw WASI, wtime x64 --opt-size",ok,11640,1292658.0,120500.0,1380857.0,128500.0
+batch,join-small-1024,"Scriptw runner, default static PIE",ok,13241,1868994.0,612000.0,1984723.5,756000.0
+batch,join-small-1024,"Scriptw runner, dynamic opt-out",ok,13241,2306961.5,1024000.0,2505765.5,1045000.0
+batch,join-small-1024,Previous default runner,ok,13241,2236606.0,964500.0,2467236.0,1105000.0
+batch,join-small-1024,Previous WASI size,ok,11640,1343667.5,104500.0,1394297.0,130000.0
+batch,join-small-1024,Binaryen 133 and wtime --opt-size,ok,11592,1298582.5,111500.0,1403516.5,110500.0
+batch,join-small-1024,"Porffor Alpha 27, -O3",ok,206664,8235611.5,6154500.0,8144862.5,6454500.0
+batch,numeric-loop-10000,"Scriptw WASI, wtime x64",ok,12552,1369302.0,115000.0,1340637.5,123500.0
+batch,numeric-loop-10000,"Scriptw WASI, wtime x64 --opt-size",ok,11648,1332762.0,106000.0,1383757.0,127000.0
+batch,numeric-loop-10000,"Scriptw runner, default static PIE",ok,13241,1888669.0,632000.0,1908818.0,665500.0
+batch,numeric-loop-10000,"Scriptw runner, dynamic opt-out",ok,13241,2277961.5,999000.0,2591765.0,1165000.0
+batch,numeric-loop-10000,Previous default runner,ok,13241,2276292.0,1022500.0,2351176.0,1069000.0
+batch,numeric-loop-10000,Previous WASI size,ok,11648,1308082.0,116500.0,1432356.5,122500.0
+batch,numeric-loop-10000,Binaryen 133 and wtime --opt-size,ok,11600,1322697.0,109000.0,1504301.0,117000.0
+batch,numeric-loop-10000,"Porffor Alpha 27, -O3",ok,202280,2299421.5,954000.0,2460730.0,1027000.0
+batch,numeric-loop-50000,"Scriptw WASI, wtime x64",ok,12552,1359352.0,127000.0,1315993.0,127500.0
+batch,numeric-loop-50000,"Scriptw WASI, wtime x64 --opt-size",ok,11648,1345392.0,116000.0,1335072.0,114000.0
+batch,numeric-loop-50000,"Scriptw runner, default static PIE",ok,13241,1869579.0,653000.0,1962003.5,649500.0
+batch,numeric-loop-50000,"Scriptw runner, dynamic opt-out",ok,13241,2229907.0,945000.0,2509420.0,1075000.0
+batch,numeric-loop-50000,Previous default runner,ok,13241,2340776.5,993500.0,2367431.0,1033500.0
+batch,numeric-loop-50000,Previous WASI size,ok,11648,1314642.0,118000.0,1313882.5,119000.0
+batch,numeric-loop-50000,Binaryen 133 and wtime --opt-size,ok,11600,1327907.0,125000.0,1383342.5,122500.0
+batch,numeric-loop-50000,"Porffor Alpha 27, -O3",ok,202280,4342414.5,2855000.0,4443359.0,2868500.0
+batch,objects,"Scriptw WASI, wtime x64",ok,12712,1339652.0,126000.0,1347597.0,132500.0
+batch,objects,"Scriptw WASI, wtime x64 --opt-size",ok,11800,1317162.0,126000.0,1329917.0,126000.0
+batch,objects,"Scriptw runner, default static PIE",ok,13241,1887119.0,607000.0,1940763.5,719500.0
+batch,objects,"Scriptw runner, dynamic opt-out",ok,13241,2328531.5,1067000.0,2429665.5,1160000.0
+batch,objects,Previous default runner,ok,13241,2340726.5,1007000.0,2541180.0,1163500.0
+batch,objects,Previous WASI size,ok,11800,1359847.0,122500.0,1351547.0,129500.0
+batch,objects,Binaryen 133 and wtime --opt-size,ok,11752,1359312.0,121000.0,1389711.5,124000.0
+batch,objects,"Porffor Alpha 27, -O3",ok,219576,4073631.5,2557500.0,4244175.0,2624500.0
+batch,retained-objects,"Scriptw WASI, wtime x64",ok,12568,1324882.5,128500.0,1598020.5,139500.0
+batch,retained-objects,"Scriptw WASI, wtime x64 --opt-size",ok,11664,1378597.0,122000.0,1335092.0,129500.0
+batch,retained-objects,"Scriptw runner, default static PIE",ok,13241,2175642.0,677500.0,2073132.5,680000.0
+batch,retained-objects,"Scriptw runner, dynamic opt-out",ok,13241,2386236.0,1081000.0,2434155.5,1111500.0
+batch,retained-objects,Previous default runner,ok,13241,2586715.0,1129500.0,2288331.5,1140500.0
+batch,retained-objects,Previous WASI size,ok,11664,1355862.5,122000.0,1344207.0,126000.0
+batch,retained-objects,Binaryen 133 and wtime --opt-size,ok,11616,1357101.5,126000.0,1423786.5,139000.0
+batch,retained-objects,"Porffor Alpha 27, -O3",ok,270168,60185512.5,55200000.0,65177542.5,55312500.0
+batch,sort-reverse-128,"Scriptw WASI, wtime x64",ok,12584,1379577.0,121500.0,1353432.0,135500.0
+batch,sort-reverse-128,"Scriptw WASI, wtime x64 --opt-size",ok,11704,1345102.0,116500.0,1322817.0,127000.0
+batch,sort-reverse-128,"Scriptw runner, default static PIE",ok,13241,1920509.0,630000.0,1965093.0,675000.0
+batch,sort-reverse-128,"Scriptw runner, dynamic opt-out",ok,13241,2582915.0,1094500.0,2416740.5,1081000.0
+batch,sort-reverse-128,Previous default runner,ok,13241,2319956.5,1078000.0,2175082.0,1087500.0
+batch,sort-reverse-128,Previous WASI size,ok,11704,1362052.0,127500.0,1351472.0,115500.0
+batch,sort-reverse-128,Binaryen 133 and wtime --opt-size,ok,11656,1328217.5,119500.0,1358887.0,125000.0
+batch,sort-reverse-128,"Porffor Alpha 27, -O3",ok,231856,3414470.0,2083500.0,3525775.0,1758500.0
+batch,sort-reverse-512,"Scriptw WASI, wtime x64",ok,12584,1326247.0,120000.0,1365431.5,132000.0
+batch,sort-reverse-512,"Scriptw WASI, wtime x64 --opt-size",ok,11704,1308437.0,123000.0,1351202.0,122500.0
+batch,sort-reverse-512,"Scriptw runner, default static PIE",ok,13241,1885899.0,626000.0,2036423.0,746000.0
+batch,sort-reverse-512,"Scriptw runner, dynamic opt-out",ok,13241,2376756.0,1068500.0,2511465.5,1161000.0
+batch,sort-reverse-512,Previous default runner,ok,13241,2300526.5,1059000.0,2810398.5,1237000.0
+batch,sort-reverse-512,Previous WASI size,ok,11704,1312107.0,117500.0,1379967.0,125000.0
+batch,sort-reverse-512,Binaryen 133 and wtime --opt-size,ok,11656,1341477.5,121500.0,1415187.0,134500.0
+batch,sort-reverse-512,"Porffor Alpha 27, -O3",ok,231856,7456176.5,5881000.0,8080383.0,5959000.0
+batch,sort-sorted-512,"Scriptw WASI, wtime x64",ok,12584,1320612.0,120000.0,1324807.0,117000.0
+batch,sort-sorted-512,"Scriptw WASI, wtime x64 --opt-size",ok,11704,1344237.5,115500.0,1322948.0,124500.0
+batch,sort-sorted-512,"Scriptw runner, default static PIE",ok,13241,1892579.0,616000.0,2023413.5,650000.0
+batch,sort-sorted-512,"Scriptw runner, dynamic opt-out",ok,13241,2288191.5,973500.0,2732329.0,1101000.0
+batch,sort-sorted-512,Previous default runner,ok,13241,2239897.0,963000.0,2479990.5,1157500.0
+batch,sort-sorted-512,Previous WASI size,ok,11704,1323737.0,116000.0,1272937.5,125500.0
+batch,sort-sorted-512,Binaryen 133 and wtime --opt-size,ok,11656,1336907.0,114000.0,1364312.0,119000.0
+batch,sort-sorted-512,"Porffor Alpha 27, -O3",ok,231856,3951496.5,2433500.0,4238890.5,2544500.0
+batch,to-sorted-512,"Scriptw WASI, wtime x64",ok,12584,1327532.5,121000.0,1366062.0,126500.0
+batch,to-sorted-512,"Scriptw WASI, wtime x64 --opt-size",ok,11704,1316117.0,120500.0,1319772.5,122000.0
+batch,to-sorted-512,"Scriptw runner, default static PIE",ok,13241,1834539.0,632500.0,2070583.0,681000.0
+batch,to-sorted-512,"Scriptw runner, dynamic opt-out",ok,13241,2401230.5,1074000.0,2696999.5,1148500.0
+batch,to-sorted-512,Previous default runner,ok,13241,2368626.0,1106500.0,2496035.5,1201500.0
+batch,to-sorted-512,Previous WASI size,ok,11704,1320777.5,123000.0,1369757.0,127000.0
+batch,to-sorted-512,Binaryen 133 and wtime --opt-size,ok,11656,1340807.0,120000.0,1333257.5,130000.0
+batch,to-sorted-512,"Porffor Alpha 27, -O3",ok,227712,6932889.5,5194500.0,7719724.5,5777500.0

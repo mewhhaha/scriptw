@@ -2989,6 +2989,9 @@ impl<'a> FunctionBuilder<'a> {
         output: &ValueLocals,
         function: &mut Function,
     ) -> Result<bool, EmitError> {
+        if self.compact_source_operations() {
+            return Ok(false);
+        }
         let is_zero = match key {
             PropertyKeyIr::StaticString(key) => key == "0",
             PropertyKeyIr::ArrayIndex(key) | PropertyKeyIr::StringExpr(key) => {
@@ -3047,9 +3050,6 @@ impl<'a> FunctionBuilder<'a> {
             function.instruction(&Instruction::End);
             receiver.clear(function);
             return Ok(true);
-        }
-        if self.compact_source_operations() {
-            return Ok(false);
         }
         let Some(split) = DynamicSplit::of(target) else {
             return Ok(false);

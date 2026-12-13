@@ -8,6 +8,12 @@ impl FunctionBuilder<'_> {
         message: RuntimeErrorMessage,
         f: &mut Function,
     ) -> Result<(), EmitError> {
+        if let Some((target, expected)) = self.active_json_syntax_error_target {
+            if expected == message {
+                self.emit_branch_to_target(target, f);
+                return Ok(());
+            }
+        }
         self.emit_json_error(realm, NativeErrorKind::SyntaxError, message, f)
     }
 

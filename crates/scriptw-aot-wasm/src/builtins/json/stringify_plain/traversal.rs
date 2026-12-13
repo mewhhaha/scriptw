@@ -185,7 +185,7 @@ impl FunctionBuilder<'_> {
 
         let done = self.open_frame(ControlFrameKind::Block, f);
         let resume = self.open_frame(ControlFrameKind::Loop, f);
-        let output = StringAccumulatorCursor::open(&output_owner, s, f);
+        let output = StringAccumulatorCursor::open(&output_owner, self.runtime_helper_base, s, f);
         let suspended = self.open_frame(ControlFrameKind::Block, f);
         let next = self.open_frame(ControlFrameKind::Loop, f);
         opening.load(f);
@@ -420,7 +420,7 @@ impl FunctionBuilder<'_> {
         let member_flag = s.reserve_i32_local(f);
         current.shape.load(s, f).is_null(f);
         self.open_frame(ControlFrameKind::If, f);
-        let output = StringAccumulatorCursor::open(&output_owner, s, f);
+        let output = StringAccumulatorCursor::open(&output_owner, self.runtime_helper_base, s, f);
         self.emit_json_array_separator(emitted, &output_owner, &output, overflow, f);
         output.close(&output_owner, s, f);
         member_flag.set_constant(0, f);
@@ -450,7 +450,7 @@ impl FunctionBuilder<'_> {
         self.open_frame(ControlFrameKind::If, f);
         current.shape.load(s, f).is_null(f);
         self.open_frame(ControlFrameKind::If, f);
-        let output = StringAccumulatorCursor::open(&output_owner, s, f);
+        let output = StringAccumulatorCursor::open(&output_owner, self.runtime_helper_base, s, f);
         output.push_literal(&output_owner, "null", overflow, s, f);
         output.close(&output_owner, s, f);
         emitted.set_constant(1, f);

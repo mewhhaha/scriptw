@@ -260,6 +260,19 @@ impl FunctionBuilder<'_> {
         function: &mut Function,
     ) -> Result<GcLocal<OrdinaryObject>, EmitError> {
         let schema = self.runtime_schema();
+        if let Some(base) = self.runtime_helper_base {
+            let object = schema.reserve_gc_local(function).initialize(
+                schema.helper_reference_on_stack(schema.call_helper(
+                    crate::runtime_helpers::CreateIterResultObjectArguments::new(
+                        realm, value, done,
+                    ),
+                    base,
+                    function,
+                )),
+                function,
+            );
+            return Ok(object);
+        }
         let prototype = schema.reserve_value_local(function);
         self.emit_load_non_array_realm_intrinsic(
             realm,
@@ -270,6 +283,36 @@ impl FunctionBuilder<'_> {
         let object = self.emit_alloc_iterator_result_object(&prototype, value, done, function)?;
         prototype.clear(function);
         Ok(object)
+    }
+
+    pub(crate) fn compile_create_iter_result_object_helper(
+        &mut self,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{
+            CreateIterResultObjectParameters, HelperParameters, RuntimeHelperId,
+        };
+        let mut function = self.begin_helper_body(RuntimeHelperId::CreateIterResultObject);
+        let parameters = self.helper_parameters::<CreateIterResultObjectParameters>(&mut function);
+        let schema = self.runtime_schema();
+        let prototype = schema.reserve_value_local(&mut function);
+        self.emit_load_non_array_realm_intrinsic(
+            &parameters.realm,
+            NonArrayRealmIntrinsicSlot::ObjectPrototype,
+            &prototype,
+            &mut function,
+        );
+        let object = self.emit_alloc_iterator_result_object(
+            &prototype,
+            &parameters.value,
+            parameters.done,
+            &mut function,
+        )?;
+        let _ = object.load(schema, &mut function);
+        object.clear(&mut function);
+        prototype.clear(&mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
     }
 }
 
@@ -635,17 +678,19 @@ impl FunctionBuilder<'_> {
         let typed_array_input = schema.reserve_i32_local(function);
         value.set_undefined(function);
         let exit = self.open_frame(ControlFrameKind::Block, function);
-        receiver.reference().load(function);
-        function.instruction(&Instruction::RefTestNonNull(
-            schema
-                .reference_type::<TypedArrayIteratorObject>(GcNullability::NonNullable)
-                .heap_type,
-        ));
-        self.open_frame(ControlFrameKind::If, function);
-        self.emit_typed_array_iterator_next_from_locals(receiver, result, function)?;
-        self.emit_branch_to_target(exit, function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
+        if self.has_typed_array() {
+            receiver.reference().load(function);
+            function.instruction(&Instruction::RefTestNonNull(
+                schema
+                    .reference_type::<TypedArrayIteratorObject>(GcNullability::NonNullable)
+                    .heap_type,
+            ));
+            self.open_frame(ControlFrameKind::If, function);
+            self.emit_typed_array_iterator_next_from_locals(receiver, result, function)?;
+            self.emit_branch_to_target(exit, function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+        }
         receiver.reference().load(function);
         function.instruction(&Instruction::RefTestNonNull(
             schema
@@ -690,23 +735,25 @@ impl FunctionBuilder<'_> {
             .field(ArrayIteratorObjectSchema::KIND)
             .read(&iterator, schema, function)
             .store(kind_local, function);
-        array_value.reference().load(function);
-        function.instruction(&Instruction::RefTestNonNull(
-            schema
-                .reference_type::<TypedArrayObject>(GcNullability::NonNullable)
-                .heap_type,
-        ));
-        typed_array_input.store(function);
-        typed_array_input.load(function);
-        self.open_frame(ControlFrameKind::If, function);
-        let array = schema.reserve_gc_local(function).initialize(
-            array_value.cast_reference::<TypedArrayObject>(schema, function),
-            function,
-        );
-        self.emit_validate_typed_array_view(&array, length, &pending, function)?;
-        array.clear(function);
-        self.emit_native_iterator_abrupt_exit(&pending, result, exit, function);
-        function.instruction(&Instruction::Else);
+        if self.has_typed_array() {
+            array_value.reference().load(function);
+            function.instruction(&Instruction::RefTestNonNull(
+                schema
+                    .reference_type::<TypedArrayObject>(GcNullability::NonNullable)
+                    .heap_type,
+            ));
+            typed_array_input.store(function);
+            typed_array_input.load(function);
+            self.open_frame(ControlFrameKind::If, function);
+            let array = schema.reserve_gc_local(function).initialize(
+                array_value.cast_reference::<TypedArrayObject>(schema, function),
+                function,
+            );
+            self.emit_validate_typed_array_view(&array, length, &pending, function)?;
+            array.clear(function);
+            self.emit_native_iterator_abrupt_exit(&pending, result, exit, function);
+            function.instruction(&Instruction::Else);
+        }
         // LengthOfArrayLike: an actual Array's `length` Get is unobservable
         // and yields [[ArrayLength]] (see emit_actual_array_length_or_branch);
         // every other iterated object, Proxy included, keeps Get + ToLength.
@@ -725,8 +772,10 @@ impl FunctionBuilder<'_> {
         self.emit_native_iterator_abrupt_exit(&pending, result, exit, function);
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
+        if self.has_typed_array() {
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+        }
         index.load(function);
         length.load(function);
         function.instruction(&Instruction::I64GeU);
@@ -766,96 +815,101 @@ impl FunctionBuilder<'_> {
             schema,
             function,
         );
-        let selected = self.open_frame(ControlFrameKind::Block, function);
-        for kind in [
-            ArrayIterationKind::Key,
-            ArrayIterationKind::Value,
-            ArrayIterationKind::KeyAndValue,
-        ] {
-            kind_local.load(function);
-            function.instruction(&Instruction::I32Const(kind.encode()));
-            function.instruction(&Instruction::I32Eq);
+        kind_local.load(function);
+        function.instruction(&Instruction::I32Const(ArrayIterationKind::Key.encode()));
+        function.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, function);
+        index.load(function);
+        function.instruction(&Instruction::F64ConvertI64U);
+        function.instruction(&Instruction::I64ReinterpretF64);
+        value.scalar().store(function);
+        value.set_number(value.scalar(), function);
+        function.instruction(&Instruction::Else);
+        if self.has_typed_array() {
+            typed_array_input.load(function);
             self.open_frame(ControlFrameKind::If, function);
-            match kind {
-                ArrayIterationKind::Key => {
-                    index.load(function);
-                    function.instruction(&Instruction::F64ConvertI64U);
-                    function.instruction(&Instruction::I64ReinterpretF64);
-                    value.scalar().store(function);
-                    value.set_number(value.scalar(), function);
-                }
-                ArrayIterationKind::Value | ArrayIterationKind::KeyAndValue => {
-                    typed_array_input.load(function);
-                    self.open_frame(ControlFrameKind::If, function);
-                    let array = schema.reserve_gc_local(function).initialize(
-                        array_value.cast_reference::<TypedArrayObject>(schema, function),
-                        function,
-                    );
-                    self.emit_typed_array_element_read_from_locals(
-                        &array, index, &element, function,
-                    )?;
-                    array.clear(function);
-                    function.instruction(&Instruction::Else);
-                    // Get(O, ! ToString(index)) on an actual Array (never a
-                    // Proxy) whose own element at this index is a data
-                    // property is that value: OrdinaryGet finds it before
-                    // any prototype or accessor. index < length <= 2^32 - 1
-                    // is an array index. A hole or accessor, and every other
-                    // object, keeps the string-keyed Get.
-                    let found = schema.reserve_i32_local(function);
-                    found.set_constant(0, function);
-                    array_value.reference().load(function);
-                    function.instruction(&Instruction::RefTestNonNull(
-                        schema
-                            .reference_type::<ArrayObject>(GcNullability::NonNullable)
-                            .heap_type,
-                    ));
-                    self.open_frame(ControlFrameKind::If, function);
-                    let actual = schema.reserve_gc_local(function).initialize(
-                        array_value.cast_reference::<ArrayObject>(schema, function),
-                        function,
-                    );
-                    self.emit_array_own_indexed_value(&actual, index, &element, found, function);
-                    actual.clear(function);
-                    self.pop_control(ControlFrameKind::If);
-                    function.instruction(&Instruction::End);
-                    found.load(function);
-                    function.instruction(&Instruction::I32Eqz);
-                    self.open_frame(ControlFrameKind::If, function);
-                    index.load(function);
-                    function.instruction(&Instruction::F64ConvertI64U);
-                    function.instruction(&Instruction::I64ReinterpretF64);
-                    element.scalar().store(function);
-                    let text = schema.reserve_gc_local(function).initialize(
-                        self.emit_number_to_string_payload(element.scalar(), function)?,
-                        function,
-                    );
-                    let key = PropertyKeyLocals::from_string(schema, &text, function);
-                    text.clear(function);
-                    self.emit_object_read(&array_value, &array_value, &key, &pending, function)?;
-                    key.clear(function);
-                    self.emit_native_iterator_abrupt_exit(&pending, result, exit, function);
-                    element.copy_from(pending.value(), function);
-                    self.pop_control(ControlFrameKind::If);
-                    function.instruction(&Instruction::End);
-                    schema.release_i32_local(found, function);
-                    self.pop_control(ControlFrameKind::If);
-                    function.instruction(&Instruction::End);
-                    match kind {
-                        ArrayIterationKind::Value => value.copy_from(&element, function),
-                        ArrayIterationKind::KeyAndValue => {
-                            self.emit_native_iterator_entry(index, &element, &value, function)?
-                        }
-                        ArrayIterationKind::Key => unreachable!("Key performs no element read"),
-                    }
-                }
-            }
-            self.emit_branch_to_target(selected, function);
+            let array = schema.reserve_gc_local(function).initialize(
+                array_value.cast_reference::<TypedArrayObject>(schema, function),
+                function,
+            );
+            self.emit_typed_array_element_read_from_locals(&array, index, &element, function)?;
+            array.clear(function);
+            function.instruction(&Instruction::Else);
+        }
+        if !self.is_pruned_for_size() {
+            // Get(O, ! ToString(index)) on an actual Array (never a
+            // Proxy) whose own element at this index is a data
+            // property is that value: OrdinaryGet finds it before
+            // any prototype or accessor. index < length <= 2^32 - 1
+            // is an array index. A hole or accessor, and every other
+            // object, keeps the string-keyed Get.
+            let found = schema.reserve_i32_local(function);
+            found.set_constant(0, function);
+            array_value.reference().load(function);
+            function.instruction(&Instruction::RefTestNonNull(
+                schema
+                    .reference_type::<ArrayObject>(GcNullability::NonNullable)
+                    .heap_type,
+            ));
+            self.open_frame(ControlFrameKind::If, function);
+            let actual = schema.reserve_gc_local(function).initialize(
+                array_value.cast_reference::<ArrayObject>(schema, function),
+                function,
+            );
+            self.emit_array_own_indexed_value(&actual, index, &element, found, function);
+            actual.clear(function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+            found.load(function);
+            function.instruction(&Instruction::I32Eqz);
+            self.open_frame(ControlFrameKind::If, function);
+            index.load(function);
+            function.instruction(&Instruction::F64ConvertI64U);
+            function.instruction(&Instruction::I64ReinterpretF64);
+            element.scalar().store(function);
+            let text = schema.reserve_gc_local(function).initialize(
+                self.emit_number_to_string_payload(element.scalar(), function)?,
+                function,
+            );
+            let key = PropertyKeyLocals::from_string(schema, &text, function);
+            text.clear(function);
+            self.emit_object_read(&array_value, &array_value, &key, &pending, function)?;
+            key.clear(function);
+            self.emit_native_iterator_abrupt_exit(&pending, result, exit, function);
+            element.copy_from(pending.value(), function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+            schema.release_i32_local(found, function);
+        } else {
+            index.load(function);
+            function.instruction(&Instruction::F64ConvertI64U);
+            function.instruction(&Instruction::I64ReinterpretF64);
+            element.scalar().store(function);
+            let text = schema.reserve_gc_local(function).initialize(
+                self.emit_number_to_string_payload(element.scalar(), function)?,
+                function,
+            );
+            let key = PropertyKeyLocals::from_string(schema, &text, function);
+            text.clear(function);
+            self.emit_object_read(&array_value, &array_value, &key, &pending, function)?;
+            key.clear(function);
+            self.emit_native_iterator_abrupt_exit(&pending, result, exit, function);
+            element.copy_from(pending.value(), function);
+        }
+        if self.has_typed_array() {
             self.pop_control(ControlFrameKind::If);
             function.instruction(&Instruction::End);
         }
-        function.instruction(&Instruction::Unreachable);
-        self.pop_control(ControlFrameKind::Block);
+        kind_local.load(function);
+        function.instruction(&Instruction::I32Const(ArrayIterationKind::Value.encode()));
+        function.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, function);
+        value.copy_from(&element, function);
+        function.instruction(&Instruction::Else);
+        self.emit_native_iterator_entry(index, &element, &value, function)?;
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         self.emit_iterator_result_object_from_locals(&value, false, result, function)?;
         iterator.clear(function);

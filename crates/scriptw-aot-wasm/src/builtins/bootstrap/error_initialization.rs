@@ -66,6 +66,126 @@ impl FunctionBuilder<'_> {
         Ok(self.finish_function(function))
     }
 
+    pub(crate) fn compile_init_native_error_intrinsic_helper(
+        &mut self,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{
+            HelperParameters, InitNativeErrorIntrinsicParameters, RuntimeHelperId,
+        };
+        let mut function = self.begin_helper_body(RuntimeHelperId::InitNativeErrorIntrinsic);
+        let parameters =
+            self.helper_parameters::<InitNativeErrorIntrinsicParameters>(&mut function);
+        let schema = self.runtime_schema();
+        let prototype = self.emit_bootstrap_namespace(&parameters.parent_proto, &mut function)?;
+        let name_val = schema.reserve_value_local(&mut function);
+        name_val.set_reference(&parameters.name, schema, &mut function);
+        self.emit_install_intrinsic_data(
+            &prototype,
+            IntrinsicKey::Name("name"),
+            &name_val,
+            true,
+            false,
+            true,
+            &mut function,
+        )?;
+        name_val.clear(&mut function);
+        self.emit_install_intrinsic_string(
+            &prototype,
+            IntrinsicKey::Name("message"),
+            "",
+            true,
+            false,
+            true,
+            &mut function,
+        )?;
+        self.emit_store_realm_intrinsic_at_gc_index(
+            &parameters.realm,
+            parameters.proto_slot,
+            &prototype,
+            &mut function,
+        );
+        let constructor_value = schema.reserve_value_local(&mut function);
+        constructor_value.set_reference(&parameters.constructor, schema, &mut function);
+        let header = schema
+            .reserve_gc_local::<OrdinaryObject, NonNullable>(&mut function)
+            .initialize(
+                self.emit_object_header_projection(&constructor_value, &mut function),
+                &mut function,
+            );
+        parameters.ctor_parent.tag().load(&mut function);
+        function.instruction(&Instruction::I32Const(
+            WasmRuntimeValueTag::Undefined as i32,
+        ));
+        function.instruction(&Instruction::I32Ne);
+        self.open_frame(ControlFrameKind::If, &mut function);
+        let stored_parent = schema.reserve_gc_local(&mut function).initialize(
+            schema.prototype_reference(&parameters.ctor_parent, &mut function),
+            &mut function,
+        );
+        schema
+            .struct_type::<OrdinaryObject>()
+            .field(OrdinaryObjectSchema::PROTOTYPE)
+            .write(
+                &header,
+                GcOperand::reference(&stored_parent, schema),
+                schema,
+                &mut function,
+            );
+        stored_parent.clear(&mut function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        header.clear(&mut function);
+        self.emit_install_intrinsic_data(
+            &constructor_value,
+            IntrinsicKey::Name("prototype"),
+            &prototype,
+            false,
+            false,
+            false,
+            &mut function,
+        )?;
+        let stored_proto = schema
+            .reserve_gc_local::<StoredValue, NonNullable>(&mut function)
+            .initialize(
+                schema
+                    .struct_type::<StoredValue>()
+                    .from_value(&prototype, &mut function),
+                &mut function,
+            );
+        schema
+            .struct_type::<FunctionObject>()
+            .field(FunctionObjectSchema::PUBLIC_PROTOTYPE_CACHE)
+            .write(
+                &parameters.constructor,
+                GcOperand::reference(&stored_proto, schema),
+                schema,
+                &mut function,
+            );
+        stored_proto.clear(&mut function);
+        self.emit_install_intrinsic_data(
+            &prototype,
+            IntrinsicKey::Name("constructor"),
+            &constructor_value,
+            true,
+            false,
+            true,
+            &mut function,
+        )?;
+        self.emit_store_realm_intrinsic_at_gc_index(
+            &parameters.realm,
+            parameters.ctor_slot,
+            &constructor_value,
+            &mut function,
+        );
+        self.emit_mark_intrinsic_dictionary_watched(&prototype, &mut function);
+        self.emit_mark_intrinsic_dictionary_watched(&constructor_value, &mut function);
+        constructor_value.clear(&mut function);
+        prototype.clear(&mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
     fn emit_build_error_family(
         &mut self,
         building: &ErrorIntrinsicBuild<'_>,
@@ -75,130 +195,89 @@ impl FunctionBuilder<'_> {
         let realm = building.realm();
         let context = self.emit_realm_function_materialization_context_from_realm(realm, function);
         let parent = schema.reserve_value_local(function);
+        let constructor_parent = schema.reserve_value_local(function);
         self.emit_load_non_array_realm_intrinsic(
             realm,
             NonArrayRealmIntrinsicSlot::ObjectPrototype,
             &parent,
             function,
         );
-        // Ordinary prototypes carry no [[ErrorData]]. Preserve their original
-        // own-property order: name, message, constructor, then Error methods.
+        // Build Error first (inheriting Object.prototype / Function.prototype),
+        // then each derived NativeError (inheriting Error.prototype / Error).
+        // Each preserves own-property order: name, message, constructor, then Error methods.
         for identity in ErrorIntrinsicConstructor::NATIVE_ERRORS {
-            if self.is_pruned_runtime()
-                && self
-                    .functions
-                    .get(&identity.builtin().function_id())
-                    .is_none()
-            {
+            let Some(meta) = self
+                .functions
+                .get(&identity.builtin().function_id())
+                .cloned()
+            else {
                 continue;
-            }
-            if identity != ErrorIntrinsicConstructor::Error {
+            };
+            if identity == ErrorIntrinsicConstructor::Error {
+                constructor_parent.set_undefined(function);
+            } else {
                 self.emit_load_building_error_intrinsic(
                     building,
                     NonArrayRealmIntrinsicSlot::ErrorPrototype,
                     &parent,
                     function,
                 );
-            }
-            let prototype = self.emit_bootstrap_namespace(&parent, function)?;
-            self.emit_install_intrinsic_string(
-                &prototype,
-                IntrinsicKey::Name("name"),
-                identity.name(),
-                true,
-                false,
-                true,
-                function,
-            )?;
-            self.emit_install_intrinsic_string(
-                &prototype,
-                IntrinsicKey::Name("message"),
-                "",
-                true,
-                false,
-                true,
-                function,
-            )?;
-            self.emit_store_non_array_realm_intrinsic(
-                realm,
-                identity.prototype_slot(),
-                &prototype,
-                function,
-            );
-            prototype.clear(function);
-        }
-        // The first constructor inherits Function.prototype; all derived
-        // constructors inherit the completed private canonical Error constructor.
-        let constructor_parent = schema.reserve_value_local(function);
-        for identity in ErrorIntrinsicConstructor::NATIVE_ERRORS {
-            if self
-                .functions
-                .get(&identity.builtin().function_id())
-                .is_none()
-            {
-                continue;
-            }
-            let prototype = schema.reserve_value_local(function);
-            self.emit_load_building_error_intrinsic(
-                building,
-                identity.prototype_slot(),
-                &prototype,
-                function,
-            );
-            let parent = if identity == ErrorIntrinsicConstructor::Error {
-                None
-            } else {
                 self.emit_load_building_error_intrinsic(
                     building,
                     NonArrayRealmIntrinsicSlot::ErrorConstructor,
                     &constructor_parent,
                     function,
                 );
-                Some(&constructor_parent)
-            };
-            let constructor = self.init_builtin_constructor_object_with_parent(
-                identity.builtin(),
-                &context,
-                &prototype,
-                parent,
-                function,
-            )?;
-            constructor.clear(function);
-            prototype.clear(function);
-        }
-        constructor_parent.clear(function);
-        let watched = schema.reserve_value_local(function);
-        for identity in ErrorIntrinsicConstructor::NATIVE_ERRORS {
-            if self.is_pruned_runtime()
-                && self
-                    .functions
-                    .get(&identity.builtin().function_id())
-                    .is_none()
-            {
-                continue;
             }
-            self.emit_load_building_error_intrinsic(
-                building,
-                identity.prototype_slot(),
-                &watched,
-                function,
-            );
-            self.emit_mark_intrinsic_dictionary_watched(&watched, function);
-            if self
-                .functions
-                .get(&identity.builtin().function_id())
-                .is_some()
-            {
-                self.emit_load_building_error_intrinsic(
-                    building,
-                    identity.slot(),
-                    &watched,
+            let constructor = schema
+                .reserve_gc_local::<FunctionObject, NonNullable>(function)
+                .initialize(
+                    self.emit_realm_constructor_function_record(&meta, &context, function)?,
                     function,
                 );
-                self.emit_mark_intrinsic_dictionary_watched(&watched, function);
+            let name = schema.reserve_gc_local(function).initialize(
+                self.emit_interned_string_reference(identity.name(), function)?,
+                function,
+            );
+            schema.call_helper(
+                crate::runtime_helpers::InitNativeErrorIntrinsicArguments::new(
+                    realm,
+                    &parent,
+                    &constructor_parent,
+                    &constructor,
+                    &name,
+                    crate::gc_types::GcIndex::Constant(identity.prototype_slot().gc_index()),
+                    crate::gc_types::GcIndex::Constant(identity.slot().gc_index()),
+                ),
+                self.runtime_helper_base()?,
+                function,
+            );
+            name.clear(function);
+            if identity == ErrorIntrinsicConstructor::Error {
+                let prototype = schema.reserve_value_local(function);
+                let constructor_value = schema.reserve_value_local(function);
+                self.emit_load_building_error_intrinsic(
+                    building,
+                    NonArrayRealmIntrinsicSlot::ErrorPrototype,
+                    &prototype,
+                    function,
+                );
+                constructor_value.set_reference(&constructor, schema, function);
+                let intrinsic_context = crate::intrinsics::IntrinsicInstall {
+                    builtin: identity.builtin(),
+                    realm: &context,
+                    constructor: &constructor_value,
+                    prototype: &prototype,
+                };
+                self.install_error_constructor_intrinsics(&intrinsic_context, function)?;
+                self.emit_mark_intrinsic_dictionary_watched(&prototype, function);
+                self.emit_mark_intrinsic_dictionary_watched(&constructor_value, function);
+                constructor_value.clear(function);
+                prototype.clear(function);
             }
+            constructor.clear(function);
         }
-        watched.clear(function);
+        constructor_parent.clear(function);
         // DOMException.prototype is an ordinary layout object inheriting the
         // completed Error.prototype; its constructor inherits Function.prototype.
         if !self.is_pruned_runtime()

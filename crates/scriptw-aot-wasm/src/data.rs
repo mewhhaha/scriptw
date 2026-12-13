@@ -595,6 +595,8 @@ pub(crate) struct StringPool {
     saw_symbol: bool,
     saw_class: bool,
     saw_module_namespace: bool,
+    saw_instanceof: bool,
+    saw_computed_key: bool,
     pub(crate) uses_heap: bool,
     pub(crate) lowercase_mapping_table_ptr: u32,
     pub(crate) lowercase_mapping_count: u32,
@@ -614,6 +616,7 @@ pub(crate) struct StringPool {
     pub(crate) combining_class_count: u32,
     pub(crate) composition_table_ptr: u32,
     pub(crate) composition_count: u32,
+    pub(crate) ryu_tables_ptr: Option<u32>,
 }
 
 impl StringPool {
@@ -690,6 +693,8 @@ impl StringPool {
             has_symbol: pool.saw_symbol,
             has_class: pool.saw_class,
             has_module_namespace: pool.saw_module_namespace,
+            has_instanceof: pool.saw_instanceof,
+            has_computed_key: pool.saw_computed_key,
         }
     }
 
@@ -3872,6 +3877,11 @@ impl StringPool {
                 operation,
                 operands,
             } => {
+                if matches!(operation, SpecOperationIr::GetV) {
+                    if let Some(key) = operands.get(1) {
+                        self.observe_property_name(key);
+                    }
+                }
                 if matches!(operation, SpecOperationIr::IsLooselyEqual) {
                     self.uses_heap = true;
                 }
@@ -4324,6 +4334,7 @@ impl StringPool {
             }
             ExprIr::InstanceOf { lhs, rhs } => {
                 self.uses_heap = true;
+                self.saw_instanceof = true;
                 self.intern_string("prototype");
                 self.collect_expr(lhs);
                 self.collect_expr(rhs);
@@ -4513,11 +4524,21 @@ impl StringPool {
         }
     }
 
+    // A computed name can select a prototype method even when no literal
+    // names it. Numeric indices cannot spell a builtin method.
+    fn observe_property_name(&mut self, key: &TypedExpr) {
+        self.saw_computed_key |= !matches!(key.expr, ExprIr::String(_))
+            && !key
+                .possible_kinds
+                .is_subset_of(KindSet::from_kind(ValueKind::Number));
+    }
+
     fn collect_property_key(&mut self, key: &PropertyKeyIr) {
         match key {
             PropertyKeyIr::StaticString(value) => self.intern_string(value),
             PropertyKeyIr::ArrayLength => {}
             PropertyKeyIr::StringExpr(expr) | PropertyKeyIr::ArrayIndex(expr) => {
+                self.observe_property_name(expr);
                 self.collect_expr(expr)
             }
         }
@@ -4600,7 +4621,7 @@ impl StringPool {
             DestructuringPropertyKeyIr::Static(key) => self.intern_string(key),
             // Computed keys are stringified at runtime; `visit_expressions`
             // already walked the key expression.
-            DestructuringPropertyKeyIr::Computed(_) => {}
+            DestructuringPropertyKeyIr::Computed(key) => self.observe_property_name(key),
         }
     }
 

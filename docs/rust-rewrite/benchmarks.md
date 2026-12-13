@@ -1,12 +1,14 @@
 # Benchmark details
 
-## Native cold start and edge (2026-12-12)
+[Node](#native-cold-start-and-edge-2026-12-13) · [Object layout](#object-layout-on-wtime-v0150-2026-12-13) · [Native launches and size](#wtime-v0150-2026-12-13) · [Wasm compilers](#wasm-compilers-2026-12-13) · [Compiler performance](#compiler-performance-2026-12-13) · [DD HTTP](#dd-worker-http-2026-12-13) · [Earlier runs](#earlier-benchmark-data)
 
-On six [edge fixtures](../../crates/scriptw-cli/tests/fixtures/edge_rendering), the local ABI 134 build took **3.47 ms** from launch to exit with `scriptw-run` against **21.40 ms** for Node 26.15.0 (V8 14.6.202.34-node.58). These are geometric means of workload medians. Node took **6.17×** as long as `scriptw-run` and **5.36×** as long as `scriptw run`. With code loaded, Scriptw took less time to create a tenant and run the program in **6 of 6** workloads. Warm `run()` calls favored Scriptw in **5 of 6** against Node classic and **5 of 6** against CommonJS.
+## Native cold start and edge (2026-12-13)
 
-![Median edge latency from launch, with a fresh tenant and after warmup](assets/local-20261212/edge-latency.svg)
+On six [edge fixtures](../../crates/scriptw-cli/tests/fixtures/edge_rendering), the local ABI 135 build on wtime v0.15.0 took **3.15 ms** from launch to exit with `scriptw-run` against **26.23 ms** for Node 26.15.0 (V8 14.6.202.34-node.58). These are geometric means of workload medians. Node took **8.31×** as long as `scriptw-run` and **6.41×** as long as `scriptw run`. With code loaded, Scriptw took less time to create a tenant and run the program in **6 of 6** workloads. Warm `run()` calls favored Scriptw in **5 of 6** against Node classic and **5 of 6** against CommonJS.
 
-All three panels used CPU 7 of a Ryzen 7 7800X3D on Linux, with a warm file cache and Node’s disk compile cache disabled. One-minute host load at panel boundaries ranged from 15.7 to 19.3. Other work on this host can affect elapsed time, so compare engines within this run. [Raw samples, build fingerprints and measurement details](assets/local-20261212/edge-measurements.json.xz)
+![Median edge latency from launch, with a fresh tenant and after warmup](assets/local-20261213/edge-latency.svg)
+
+All three panels used CPU 7 of a Ryzen 7 7800X3D on Linux, with a warm file cache and Node’s disk compile cache disabled. One-minute host load at panel boundaries ranged from 28.1 to 46.2. Other work on this host can affect elapsed time, so compare engines within this run. The two Scriptw binaries were built separately with the Rust emitter override `profile.release.package.scriptw-aot-wasm.opt-level=0`. We reused the verified v0.15.0 build from the [wtime comparison](#wtime-v0150-2026-12-13). The host and compiler fingerprints are in the archive. [Raw samples, build fingerprints and measurement details](assets/local-20261213/edge-measurements.json.xz)
 
 ### Launch and peak memory
 
@@ -14,18 +16,18 @@ Scriptw ran `--standalone --native-only` speed images compiled ahead of time. No
 
 | Workload | `scriptw-run` · ms | `scriptw run` · ms | Node · ms | Runner RSS · MiB | Node RSS · MiB | Speed / size image · B |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| empty | 1.199 | 1.268 | 19.658 | 6.54 | 55.34 | 13,241 / — |
-| startup | 1.235 | 1.299 | 21.199 | 6.53 | 60.91 | 13,241 / 13,241 |
-| numeric-loop-50000 | 1.250 | 1.163 | 22.033 | 6.53 | 66.47 | 13,241 / 13,241 |
-| dynamic-string-4096 | 1.139 | 1.254 | 21.344 | 6.51 | 61.58 | 13,241 / 13,241 |
-| html | 3.803 | 4.290 | 22.681 | 10.91 | 61.52 | 242,617 / 209,849 |
-| json-api | 3.479 | 3.849 | 21.355 | 11.06 | 61.12 | 283,577 / 242,617 |
-| middleware | 2.948 | 3.532 | 20.713 | 10.80 | 60.75 | 320,441 / 263,097 |
-| nested-result | 3.668 | 4.332 | 22.440 | 10.95 | 61.56 | 324,537 / 271,289 |
-| query | 3.654 | 3.793 | 20.781 | 10.93 | 61.05 | 279,481 / 213,945 |
-| router | 3.333 | 4.206 | 20.536 | 10.54 | 60.89 | 373,689 / 299,961 |
+| empty | 0.761 | 1.194 | 24.607 | 4.93 | 48.18 | 13,241 / — |
+| startup | 0.748 | 1.330 | 24.722 | 4.93 | 51.61 | 13,241 / 13,241 |
+| numeric-loop-50000 | 0.815 | 1.340 | 28.428 | 4.93 | 58.07 | 13,241 / 13,241 |
+| dynamic-string-4096 | 0.741 | 1.277 | 26.585 | 4.93 | 52.17 | 13,241 / 13,241 |
+| html | 3.433 | 4.708 | 27.388 | 10.24 | 52.20 | 238,521 / 201,657 |
+| json-api | 3.161 | 3.910 | 25.352 | 10.20 | 52.18 | 283,577 / 230,329 |
+| middleware | 3.058 | 4.017 | 25.566 | 9.89 | 52.07 | 320,441 / 267,193 |
+| nested-result | 3.135 | 3.996 | 25.832 | 10.15 | 52.48 | 328,633 / 259,001 |
+| query | 3.135 | 4.064 | 26.058 | 10.07 | 52.05 | 275,385 / 201,657 |
+| router | 3.023 | 3.925 | 27.237 | 9.71 | 51.88 | 373,689 / 291,769 |
 
-The stripped Linux x86-64 binaries were 23,648,272 B for `scriptw-run` (separate release build) and 105,741,960 B for `scriptw` (built jointly with the runner). The six edge programs totaled 1,824,342 B as speed images and 1,500,758 B as size images. The portable program modules totaled 378,287 B by default and 514,681 B with `--standalone`. Both figures exclude the shared 11,725,666 B runtime sidecar.
+The stripped Linux x86-64 binaries were 23,840,680 B for `scriptw-run` and 115,333,368 B for `scriptw`. The six edge programs totaled 1,820,246 B as speed images and 1,451,606 B as size images. The portable program modules totaled 369,242 B by default and 504,119 B with `--standalone`. Both figures exclude the shared 11,356,267 B runtime sidecar.
 
 ### Fresh tenants with loaded code
 
@@ -33,13 +35,13 @@ Each engine ran 7 fresh processes. Each process measured 21 fresh tenants after 
 
 | Workload · µs | Scriptw fresh Store | Node fresh context | Scriptw execution | Node execution |
 | --- | ---: | ---: | ---: | ---: |
-| html | 483.27 | 1076.86 | 402.94 | 717.47 |
-| json-api | 281.14 | 530.70 | 196.03 | 226.53 |
-| middleware | 203.64 | 492.48 | 117.44 | 113.62 |
-| nested-result | 292.64 | 462.52 | 211.10 | 226.31 |
-| query | 306.70 | 736.96 | 230.83 | 466.01 |
-| router | 201.06 | 444.31 | 118.14 | 137.84 |
-| Geomean | 281.66 | 591.03 | 194.05 | 253.98 |
+| html | 528.45 | 1170.94 | 436.27 | 831.37 |
+| json-api | 304.45 | 681.31 | 210.79 | 276.99 |
+| middleware | 205.46 | 500.81 | 115.41 | 141.74 |
+| nested-result | 413.82 | 541.47 | 311.89 | 259.14 |
+| query | 414.66 | 782.83 | 318.98 | 481.35 |
+| router | 240.00 | 628.61 | 138.65 | 186.11 |
+| Geomean | 332.91 | 688.43 | 229.57 | 301.94 |
 
 ### Warm execution on one CPU
 
@@ -47,19 +49,333 @@ Each of 24 interleaved rounds per engine and workload used a fresh process. The 
 
 | Workload · µs per call | Scriptw | Node classic | Node CommonJS |
 | --- | ---: | ---: | ---: |
-| html | 176.33 | 345.04 | 345.63 |
-| json-api | 58.33 | 77.33 | 80.35 |
-| middleware | 17.10 | 11.36 | 12.16 |
-| nested-result | 77.17 | 85.51 | 88.01 |
-| query | 101.72 | 125.05 | 127.07 |
-| router | 24.14 | 29.99 | 32.03 |
-| Geomean | 56.73 | 67.81 | 70.33 |
+| html | 197.06 | 398.62 | 382.53 |
+| json-api | 69.43 | 92.04 | 87.14 |
+| middleware | 18.20 | 15.69 | 16.13 |
+| nested-result | 95.27 | 101.26 | 97.61 |
+| query | 116.99 | 143.86 | 140.04 |
+| router | 27.50 | 34.86 | 35.17 |
+| Geomean | 65.13 | 81.47 | 79.82 |
+
+## Object layout on wtime v0.15.0 (2026-12-13)
+
+The current build used **28.1% fewer instructions** per private loop and **18.1% fewer** per direct loop over a large object, relative to the ABI 134 compiler before layout inference. The early-return instruction count changed by **+1.2%**. Program Wasm changed from 95,855 to 96,766 bytes. The current shared runtime is 11,356,267 bytes.
+
+![Change in user instructions and cycles for six object access patterns](assets/local-20261213/layout-inference.svg)
+
+We reran the [original experiment](#compile-time-layout-inference) using its three archived test executables and checked the emitted module sizes and hashes against the earlier receipts. The first three columns use ABI 134 with wtime `dd42e74`. “Selected” is the implementation chosen on December 12. “Current” uses ABI 135 with wtime v0.15.0. All four test hosts use Rust engine optimization level 0. “Release” shows the current engine at level 3 on identical Wasm. Changes since the prior build include engine, runtime and compiler work beyond layout inference.
+
+| Instructions per exported call | Prior | Two keys | Selected | Current | Release | Paired instructions | Paired cycles |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Private loop | 45,767 | 33,269 | 32,987 | 32,890 | 7,096 | −28.1% | −11.3% |
+| Early returns | 111,186 | 130,580 | 112,652 | 112,540 | 86,747 | +1.2% | −0.9% |
+| Predicted layout | 137,459 | 116,726 | 119,286 | 119,199 | 93,447 | −13.3% | −13.0% |
+| Alternating layouts | 154,114 | 143,746 | 127,051 | 126,960 | 101,210 | −17.6% | −12.9% |
+| Small object | 151,597 | 151,606 | 115,629 | 115,545 | 89,797 | −23.8% | −19.9% |
+| Direct large | 133,347 | 106,465 | 109,282 | 109,201 | 83,451 | −18.1% | −18.7% |
+| Direct small | 106,530 | 141,291 | 106,530 | 106,449 | 80,699 | — | — |
+
+The first five numeric columns use one retained instance per build and fixture on CPU 7 of the Ryzen 7 7800X3D. Each export ran 20 warmups and five batches of 64 calls. We checked every result and divided the median user-space counter total by 64. Counts include the host call and checks. The final two columns use a separate 12-pair comparison of Prior and Current, reversing order after each pair. The direct small-object control changes the receiver in a separate module and has no paired result.
+
+[Workload totals](assets/local-20261213/layout-inference.csv) · [Paired counts](assets/local-20261213/layout-pairs.csv) · [Raw samples, source, harnesses and identities](assets/local-20261213/layout-measurements.json.xz)
+
+## wtime v0.15.0 (2026-12-13)
+
+We rebuilt the CLI, runtime, runner and standalone commands with [wtime v0.15.0](https://github.com/mewhhaha/wtime/releases/tag/v0.15.0) (`2fe6f48`). All 58 inputs produced the same WASI bytes as the [previous build](#porffor-alpha-27-2026-12-13) (`dd42e74`). Scriptw matched the Node output for all 58. Porffor Alpha 27 returned a different Unicode string on query, so we kept it in compilation measurements and excluded it from paired launches and size totals.
+
+![Compilation and launch time for Scriptw with two wtime versions](assets/local-20261213/wtime-015.svg)
+
+### Compiling six edge apps
+
+**The speedup was in Wasm compilation and loading.** Across six edge modules, `Module::new` fell from 158.05 to 123.78 ms. A second run with process CPU accounting confirmed a 17.8% CPU reduction. The full CLI precompile used almost the same CPU and took more wall time under load. It works from JavaScript and emits a different kind of image, so subtracting these measurements would not isolate frontend cost.
+
+| Operation | Wall before | Wall v0.15 | CPU before | CPU v0.15 |
+| --- | ---: | ---: | ---: | ---: |
+| Edge Store modules, repeat | 117.79 ms | 98.11 ms | 98.07 ms | 80.57 ms |
+| Live Store modules, repeat | 0.787 ms | 0.656 ms | 0.684 ms | 0.542 ms |
+| CLI default | 153.41 ms | 165.18 ms | 83.78 ms | 84.09 ms |
+| CLI pruned | 1,506.62 ms | 1,526.36 ms | 934.03 ms | 937.08 ms |
+
+On the 17 live-input modules the first Store run took 0.689 ms before and 0.563 ms after, with 20 timed samples per module following one warmup. We repeated both Store measurements with the same sample counts. wtime’s x64 admission data shows that 52 of 58 WASI modules avoid GC, including all 17 live inputs. All six edge modules use GC, exceptions and typed reference calls. These exclude them from [per-function optimization](https://github.com/mewhhaha/wtime/blob/2fe6f4850de0eab6749ca071e729f93364f92e9d/tools/wtime-aot/src/x64/compile/baseline/mod.rs#L21-L41). The comparison spans multiple wtime releases, so it cannot isolate that optimization.
+
+Each process ran on CPU 3 of a shared Linux x86-64 Ryzen 7 7800X3D host. For the Store measurement we timed `Module::new` with the same unoptimized WASI bytes and Scriptw’s speed configuration, excluding file reads, engine creation and serialization. Each app had one warmup and ten samples per version. The CLI comparison timed a fresh `scriptw --jobs 1 precompile --policy speed --native-only` process through exit, including writing the file. The pruned variant added `--standalone --pruning static` for audited inputs. We alternated versions, ran one warmup and six timed samples per app and version, and checked each resulting image on the matching runner. Results use the geometric mean of app medians.
+
+### Launching precompiled programs
+
+![Launch time for each of the 17 fixed, variable and batch programs against Porffor Alpha 27](assets/local-20261213/wtime-015-launch.svg)
+
+| Wall time (ms) | Default before | Default v0.15 | Pruned before | Pruned v0.15 | WASI before | WASI v0.15 | Porffor | Stripped |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fixed input | 1.349 | 1.408 | 1.331 | 1.365 | 0.352 | 0.347 | 1.690 | 1.743 |
+| Live input | 1.386 | 1.404 | 1.393 | 1.350 | 0.350 | 0.362 | 1.820 | 1.834 |
+| 64 calls | 1.922 | 1.879 | 1.872 | 1.908 | 0.526 | 0.618 | 10.872 | 10.909 |
+| Five matched edge apps | 7.043 | 6.973 | 4.137 | 3.855 | 2.176 | 2.150 | 3.045 | 3.144 |
+| Print control | 1.419 | 1.502 | 1.494 | 1.608 | 0.338 | 0.380 | 1.365 | 1.638 |
+
+The default static PIE runner won 15/17 live calls, 17/17 batches and 0/5 edge launches against Porffor as built. Standalone WASI won 17/17, 17/17 and 5/5 against both Porffor builds by combined medians. Edge wins against unstripped Porffor varied from 5 to 3 to 5 across passes. A separate repeat with only standalone executables used eight warmups and 120 samples per build and app in each of three passes. Both Scriptw versions beat both Porffor builds 5/5 in every pass. Wall times were 1.287 ms before and 1.257 ms on v0.15, against 1.630 ms for Porffor and 1.631 ms stripped. Scriptw CPU time was nearly unchanged at 0.941 and 0.944 ms.
+
+**Timing uncertainty.** The one-minute load average ranged from about 56 to 70 at pass boundaries. All 52 non-edge WASI executables had identical hashes across versions, yet the batch timings differed by 17%. Treat small wall-time changes cautiously. For the five matched apps, child CPU time fell from 3.458 to 3.409 ms for the default runner, 1.876 to 1.837 ms for pruned images and 0.978 to 0.956 ms for WASI. Porffor used 1.330 ms as built and 1.358 ms stripped.
+
+### Five matched edge executables
+
+![Size and launch time of standalone WASI commands against Porffor Alpha 27 as built and stripped](assets/local-20261213/wtime-015-edge.svg)
+
+| Complete file (bytes) | WASI before | WASI v0.15 | Porffor | Stripped |
+| --- | ---: | ---: | ---: | ---: |
+| HTML | 319,384 | 318,840 | 342,120 | 322,056 |
+| JSON API | 326,760 | 326,512 | 347,144 | 326,152 |
+| Middleware | 305,208 | 308,816 | 338,224 | 317,960 |
+| Nested result | 332,720 | 332,536 | 351,496 | 330,256 |
+| Router | 295,208 | 294,736 | 329,504 | 309,768 |
+| **Total** | **1,579,280** | **1,581,440** | **1,708,488** | **1,606,192** |
+
+Four files shrank. Middleware’s read-only data grew by 1,160 bytes, moving the page-aligned code start from `0x11000` to `0x12000` even though the code shrank by 484 bytes. That added 3,608 bytes to the file, leaving a **2,160-byte increase** overall. Scriptw still wins 5/5 as built and 3/5 stripped. JSON API and nested result exceed stripped Porffor by 360 and 2,280 bytes.
+
+For `scriptw-run`, the five default images stayed at 1,221,277 bytes. Pruned speed images shrank from 4,620,957 to 4,604,573 bytes. These counts exclude the shared runner, which changed from 23,841,000 to 23,840,680 bytes stripped. Comparing those images directly with complete executables would omit the shared cost.
+
+**Method.** We reused the [earlier inputs and Porffor binaries](#porffor-alpha-27-2026-12-13). Both Scriptw builds used the Rust emitter override `profile.release.package.scriptw-aot-wasm.opt-level=0` and separate release builds of the runner. We checked hashes before reusing the same Binaryen outputs with each x64 `wtime-aot --opt-size` build. Edge commands used the [no-inlining recipe](../../CONTRIBUTING.md#smaller-standalone-wasi-commands). Other commands used the earlier type optimization recipe. Scriptw commands are statically linked. Porffor uses Clang -O3 with dynamic linking. System libraries are excluded.
+
+The harness rotated all eight builds with a warm file cache, captured output through process exit and checked every result. Each of three passes used four warmups and 40 measured launches per program and build, or 24 for batches. Each comparison combines the per-program, per-pass medians by geometric mean. The CSV names default images `before` and `runner`, pruned images `oldpruned` and `pruned`, and WASI executables `old` and `new`.
+
+[Per-case results](assets/local-20261213/wtime-015.csv) · [Raw samples, identities, inputs and scripts](assets/local-20261213/wtime-015.json.xz)
+
+## Wasm compilers (2026-12-13)
+
+On runtime inputs, Scriptw won execution and fresh-tenant comparisons for all **13** matching programs against Porffor 0.61.13 and all **17** against Scriptc 0.5.2. Launching the whole process was closer. Scriptc had the lower median launch time on all five matched edge apps. Scriptw won all five once code was loaded.
+
+| Peer and input | Matched | Scriptw launch wins · ratio | Fresh tenant | Execution |
+| --- | ---: | ---: | ---: | ---: |
+| Porffor 0.61.13, runtime | 13/17 | 10 · 1.28× | 13 · 177.5× | 13 · 664.3× |
+| Scriptc 0.5.2, runtime | 17/17 | 16 · 1.25× | 17 · 132.8× | 17 · 474.2× |
+| Porffor 0.61.13, fixed | 13/17 | 11 · 1.30× | 13 · 40.7× | 13 · 641.2× |
+| Scriptc 0.5.2, fixed | 17/17 | 16 · 1.22× | 17 · 27.4× | 17 · 419.9× |
+| Scriptc 0.5.2, edge | 5/6 | 0 · 0.69× | 5 · 1.73× | 5 · 2.50× |
+
+**What the ratios measure.** Each ratio divides the peer’s time by Scriptw’s time and takes the geometric mean across matching programs. Runtime inputs vary a loop bound by `Date.now() % 16`. Scriptw reads the clock at execution and [reduces these bounded computations to arithmetic](../../crates/scriptw-aot-wasm/src/control_flow/scalar_number_loop/closed/prefix_sum.rs). For fixed inputs it can print the answer directly. These optimizations explain why the execution ratios are so large. They do not predict performance on arbitrary input sizes or general JavaScript.
+
+The 17 runtime-input programs now total **4,445 bytes of Scriptw Wasm** with no shared runtime or Wasm GC. The [earlier run](#wasm-compilers-2026-12-12) needed 382,177 bytes plus one 11,725,666-byte runtime. Scriptc’s separate WASI modules totaled 7,989,381 bytes. These counts exclude the host and native images.
+
+![Runtime and fixed inputs on wtime v0.15.0 against Porffor 0.61.13](assets/local-20261213/porffor-wasm.svg)
+
+**Porffor.** This repeats the older Wasm comparison with 0.61.13. The [native comparison](#wtime-v0150-2026-12-13) uses Alpha 27. Runtime-input launches took 3.255 ms for Scriptw and 4.159 ms for Porffor. Porffor still launched faster on both numeric loops and sorted input. For both fixed and runtime inputs Porffor returned the wrong output on `integer`, `join-1024` and `join-4096` and threw on `retained-objects`. No edge pair qualified. HTML and router returned incorrect output, middleware threw, and wtime could not compile JSON API, nested result or query.
+
+![Runtime and fixed inputs on wtime v0.15.0 against Scriptc 0.5.2](assets/local-20261213/scriptc-wasm.svg)
+
+**Scriptc.** Runtime-input launches took 3.249 ms for Scriptw and 4.067 ms for Scriptc. Scriptc won the 10,000-iteration numeric loop. Nested result failed at runtime. Across the remaining five edge apps, Scriptw and Scriptc took 5.969 and 4.109 ms to launch, 333 and 575 µs for a fresh tenant and 210 and 526 µs for execution.
+
+**Method.** All 41 Scriptw cases passed against Node’s reference bytes. We checked the hashes of the earlier peer Wasm files and compiled them to new native images on wtime v0.15.0 (`2fe6f48`, speed policy). A single Rust host ran both sides of each pair on CPU 3 of a shared Linux x86-64 Ryzen 7 7800X3D machine. The launch panel times that host through exit and output capture. The loaded panel uses a fresh Store and instance per observation, with execution timed separately from setup. We rotated case and actor order and checked each result against the expected output for the reported seed. Paired actors can sample different seeds.
+
+Launch figures are medians of 30 processes after four warmups. Each loaded result takes the median of eight process medians, with 21 fresh observations after ten warmups per process. The archive includes the host sources, sample counts, build identities, raw measurements and hashes linking back to the [Porffor](assets/local-20261212/porffor.json.xz), [Scriptc](assets/local-20261212/scriptc-kernels.json.xz) and [Scriptw](assets/local-20261213/wtime-015.json.xz) inputs.
+
+[Per-case results and exclusions](assets/local-20261213/wasm-compilers.csv) · [Raw samples and scripts](assets/local-20261213/wasm-compilers.json.xz)
+
+## Compiler performance (2026-12-13)
+
+The compiler can compute the final output of all [17 fixed-input programs](../../crates/scriptw-cli/tests/fixtures/v8_execution_hotpaths/manifest.json) at compile time. Their Wasm totals **3,217 bytes**, down from **342,182 bytes** in the [December 11 baseline](#compiler-performance-2026-12-11). Each module prints a constant result without a shared runtime or Wasm GC.
+
+![Fixed-program execution and size measurements with matching benchmark instrumentation](assets/local-20261213/compiler-fixed.svg)
+
+| Geometric mean across 17 programs | Baseline | Current | Baseline ÷ current |
+| --- | ---: | ---: | ---: |
+| Execution alone | 56.10 µs | 0.486 µs | 115.4× |
+| Fresh Store setup and execution | 173.35 µs | 6.56 µs | 26.4× |
+| Program Wasm | 19,962 B | 189 B | 105.5× |
+| Image including portable Wasm | 140,668 B | 13,430 B | 10.5× |
+
+**Changing inputs.** Three programs passed changing values through a squared-distance calculation, field reads on a mutable input and a function that returned an object. Across these three, mean execution time rose **0.9%** from 5.265 to 5.310 ms while mean program Wasm fell **5.6%** from 20,867 to 19,700 bytes. These are geometric means. The one-minute load average exceeded 50 at both ends of this run, so small time differences are uncertain.
+
+**Method.** This compares two complete builds. The [original control](https://github.com/mewhhaha/scriptw/commit/b6e2685c1bbc1ad5645882793a4166d4bf72d517) used wtime `c994c4b2` and the current build used v0.15.0. We verified the archived baseline images and reran them with their matching host. Both sides used the same host source, with process-residency sampling and thread CPU clocks disabled. We excluded a preliminary run that left those probes enabled on one side.
+
+Each round compared exact output and took the median of 81 measured executions after 20 warmups. We alternated build order on CPU 3, then used the median of six rounds per fixed case and 18 per changing-input case. The execution interval covers `EmbeddedInstance::evaluate`. The longer interval begins with Store setup and includes host bindings, instantiation and evaluation. Both omit launch, image loading, compilation and Store teardown. Sizes exclude the shared runtime and host. The benchmark host uses size optimization with backtracking register allocation.
+
+[Per-program medians and sizes](assets/local-20261213/compiler.csv) · [Raw samples, identities, inputs and scripts](assets/local-20261213/compiler.json.xz)
+
+## DD worker HTTP (2026-12-13)
+
+On the [DD HTTP worker](https://github.com/mewhhaha/dd/blob/e3f6e0c21e0f67838b77882ce97f8fa2d7caf9cc/benchmarks/worker-http/worker.js), Scriptw `640ab23d6` with wtime v0.15.0 used **11.6% less server CPU per text request** and **18.8% less per JSON request** than preview 15. The previous ABI 134 build is the closer comparison because it uses the same DD bootstrap compression.
+
+![Server CPU per verified text and JSON request and server size across four builds of DD](assets/local-20261213/dd-worker.svg)
+
+| Per request | Current median | vs. ABI 134 | vs. preview 15 | vs. ABI 128 |
+| --- | ---: | ---: | ---: | ---: |
+| Text server CPU, µs | 63.41 | −1.05% | −11.58% | +3.35% |
+| Text JS instructions | 62,226 | −0.05% | −18.17% | +9.91% |
+| Text p50, µs | 151.62 | −0.83% | −7.48% | +1.66% |
+| Text p95, µs | 361.78 | −11.40% | −25.46% | −0.49% |
+| JSON server CPU, µs | 85.09 | −0.78% | −18.76% | −7.62% |
+| JSON JS instructions | 253,060 | −0.16% | −35.93% | −27.30% |
+| JSON p50, µs | 176.82 | −0.71% | −11.21% | −4.21% |
+| JSON p95, µs | 587.71 | −9.36% | −17.33% | −6.90% |
+| Health p50, µs | 63.82 | −2.94% | −5.23% | −0.56% |
+
+The chart shows medians across 64 rounds. The table computes the percentage change within each round, then takes the median of those changes. The current server used less CPU than preview 15 in every round on both routes. Against ABI 134, it used less CPU in 37 of 64 rounds on each route. CPU sums the server’s threads. Instructions count user-space work on the JavaScript thread. Latency includes the client and network stack. Small changes in timing are sensitive to contention. The text route returns a constant string. The JSON route parses 128 rows, sums IDs and serializes the result. The Rust health route bypasses JavaScript.
+
+| Bytes | Earlier DD pin | Preview 15 | ABI 134 | ABI 135 |
+| --- | ---: | ---: | ---: | ---: |
+| Server | 63,242,168 | 67,331,400 | 60,811,336 | 60,755,848 |
+| Deploy CLI | 43,632,744 | 44,404,968 | 40,954,600 | 41,043,688 |
+| Native bootstrap | 39,457,586 | 55,894,834 | 35,955,506 | 34,751,282 |
+| Compressed bootstrap | 5,141,465 | 8,100,287 | 5,034,005 | 4,846,684 |
+| Packaged worker | 26,794 | 30,569 | 27,469 | 27,473 |
+
+Compared with ABI 134, the compressed bootstrap shrank by 187,321 bytes. The entire server shrank by 55,488 bytes, while the CLI grew by 89,088 bytes. Both Wasm modules in the worker grew by 22 bytes each. The compressed package grew by four bytes.
+
+**Method.** This run reused the three archived server and CLI pairs from the [prior DD comparison](#dd-worker-http-2026-12-12) after verifying their hashes. Server code comes from DD v0.1.18. We checked the current build against local DD revision `36fc2e6`, which adds the preview pins and a benchmark CLI option to the public `e3f6e0c` tree. Only three Cargo files and the three files implementing the earlier local bootstrap compression changes differed. The archive includes file hashes and the measurement scripts. Reproducing the exact local builds also requires the DD compression patch and the ABI 134 source snapshot. All builds used DD’s `dist` profile, embedded assets and matching deployment CLIs. We checked the bootstrap source digest on every build. The controls used wtime `dd42e74`. These comparisons include both Scriptw and wtime changes.
+
+On a shared Linux x86-64 Ryzen 7 7800X3D, the client and all servers shared logical CPU 6. Only one server received requests at a time. This differs from the previous split-CPU comparison, so compare timings within this run. Each group started four fresh servers, then rotated and reversed their order across eight rounds. Every route used 80 warmups followed by 900 requests per round for the first 32 rounds and 1,600 for the last 32. The client verified HTTP status and body over persistent HTTP/1.1 connections for all 80,000 measured requests per route and build, including the health control.
+
+[Per-round results](assets/local-20261213/dd-worker.csv) · [Raw measurements, artifact identities and scripts](assets/local-20261213/dd-worker.json.xz)
+
+## Earlier benchmark data
+
+The December 4 preview 12 comparison used `fa96592f3b41`, Runtime ABI 121 and `wtime v0.4.0` (`713b38f2c756`) on Linux. The compressed data for earlier comparisons includes source and executable identities, output checks and individual timings. [2026-12-04 preview 12 data](assets/local-20261204-p12/measurements.json.xz) · [2026-12-04 preview 11 data](assets/local-20261204/measurements.json.xz) · [2026-12-03 data](assets/local-20261203/measurements.json.xz) · [2026-11-29 data](assets/local-20261129/measurements.json.xz) · [Reproduction commands](../../CONTRIBUTING.md#benchmark-charts) · [Earlier benchmark campaigns](benchmark-archive.md)
+
+## Porffor Alpha 27 (2026-12-13)
+
+This earlier run used wtime `dd42e74`. The [v0.15.0 comparison](#wtime-v0150-2026-12-13) includes the updated launch and size charts.
+
+The standalone WASI build launched faster than [Porffor Alpha 27](https://github.com/CanadaHonk/porffor/releases/tag/alpha-27) on every matching program in three passes, with and without stripping Porffor. The standard runner still lost the five edge launches. This comparison uses the same Alpha 27 binaries as December 12. GitHub’s latest release and npm’s `latest` tag still pointed to Alpha 27 (`0.0.0-alpha.27`, `09fd45a`).
+
+![Single-call launches by program, previous and current Scriptw runner and standalone WASI](assets/local-20261213/porffor-live.svg)
+
+| Launch through exit, ms | Previous runner | Default runner | Pruned speed image | Pruned size image | Previous WASI | New WASI | Porffor | Porffor stripped |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fixed input | 0.799 | 0.743 | 0.739 | 0.767 | 0.219 | 0.221 | 0.868 | 0.854 |
+| Live input | 0.766 | 0.732 | 0.684 | 0.740 | 0.218 | 0.219 | 0.864 | 0.841 |
+| 64 calls | 0.713 | 0.651 | 0.629 | 0.654 | 0.246 | 0.254 | 4.552 | 4.526 |
+| Five matched edge apps | 3.187 | 3.001 | 1.727 | 2.323 | 0.684 | 0.976 | 1.286 | 1.290 |
+| Print control | 0.688 | 0.619 | 0.690 | 0.731 | 0.214 | 0.214 | 0.612 | 0.647 |
+
+New WASI in this table uses extra type optimization. Each number combines the per-program, per-pass medians by geometric mean. The full runner won 13/17 live comparisons in each pass and 14/17 when combining each program’s three medians. It lost the 10,000-iteration loop, empty join and singleton join. The last gap was only 5 µs. Individual wins depend on scheduling. The three image modes use the same scalar fast path on the live inputs, so differences between them show noise.
+
+**Host load matters.** All passes are included. The first ran under heavier contention. Across the three passes the full runner took 1.724 / 0.479 / 0.475 ms for a live call and Porffor took 2.190 / 0.544 / 0.541 ms. Standalone WASI took 0.308 / 0.186 / 0.185 ms. Edge launches were 2.442 / 0.624 / 0.611 ms for WASI and 3.040 / 0.838 / 0.834 ms for Porffor. Child CPU time also rose for the new size-focused WASI edge build, from 0.407 to 0.610 ms overall. Smaller code here shares more helpers and does less work inline.
+
+### Edge deployment size
+
+![Complete files and fresh-process time for five matching edge apps](assets/local-20261213/porffor-edge.svg)
+
+| Executable bytes | Previous + Binaryen | wtime only | Original flags | Extra type optimization | No inlining | Porffor | Porffor stripped |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| HTML | 701,216 | 365,912 | 337,528 | 336,536 | 319,384 | 342,120 | 322,056 |
+| JSON API | 737,072 | 373,840 | 344,064 | 338,976 | 326,760 | 347,144 | 326,152 |
+| Middleware | 674,416 | 351,216 | 325,384 | 319,992 | 305,208 | 338,224 | 317,960 |
+| Nested result | 765,208 | 381,328 | 350,656 | 345,240 | 332,720 | 351,496 | 330,256 |
+| Router | 727,728 | 342,696 | 313,008 | 311,800 | 295,208 | 329,504 | 309,768 |
+| **Total** | **3,605,640** | **1,814,992** | **1,670,640** | **1,652,544** | **1,579,280** | **1,708,488** | **1,606,192** |
+
+The compiler removes unreachable runtime functions and GC types, packs literals, shares conversion code and uses smaller JSON and array implementations. Keeping the original Binaryen flags isolates the compiler improvement. Extra type optimization saved another 18,096 bytes. Disabling Binaryen inlining and merging similar functions before the first optimization pass saved another 73,264. All five commands beat Porffor as built. After stripping Porffor, Scriptw is **26,912 bytes smaller overall**, with two losses of 608 bytes on JSON API and 2,464 on nested result. Scriptw files are statically linked and already stripped. Porffor uses Clang `-O3` and dynamic linking. Both totals exclude system libraries.
+
+The graph shows a **separate edge-only comparison** that added the no-inlining variant. We remeasured the same binaries alongside it, using three passes with six warmups and 60 samples per app and build. The new smallest files won all five matching launches against both Porffor builds on every pass. The geometric means were 1.318 ms for Scriptw and 1.693 ms for stripped Porffor. The larger previous Scriptw commands took 0.879 ms. This tradeoff matters if launch time is more important than disk space. Compare times within one panel because host load varied.
+
+[Edge-only timings and sizes](assets/local-20261213/porffor-size.csv) · [Raw samples, flags and experiments](assets/local-20261213/porffor-size.json.xz). The edge-only CSV uses `old` for the previous Binaryen commands, `strong` for extra type optimization and `new` for the no-inlining variant.
+
+The standard runner uses a verified mapping for one launch and exits after flushing output on Linux. It retains static PIE, guarded execution stacks and the full runtime. Its stripped file is 23,841,000 bytes, down from 24,166,184. Add it once to the five image totals of 1,221,277 bytes for the default build, 4,620,957 for pruned speed and 2,359,965 for pruned size. The larger pruned images avoid attaching a shared runtime on these inputs. Speed mode cut 42% off default edge launch time, leaving a 0.442 ms gap to Porffor.
+
+A separate 50-sample linking experiment preserved the full runner’s stack checks and output handling. Safe identical code folding produced the exact same file as the static PIE control. Fixed-address linking increased live launch time from 0.505 to 0.524 ms. The release build kept PIE.
+
+### Method and reproduction
+
+- Linux x86-64, Ryzen 7 7800X3D, CPU 3, warm filesystem cache, one worker. Each pass rotated case and deployment order, checked output, warmed up four times, then collected 40 fresh launches per case or 20 for batches. A signal deadline allowed blocking waits for all programs. The previous day's main harness used timeout polling, so the table remeasures the archived binaries alongside the candidates. No launch overhead was subtracted.
+- All 58 Scriptw inputs matched the Node reference. Both Porffor versions of query produced `cafÉ` instead of `café`. The archive retains that failure and Scriptw’s six edge results. Live runs check the seed and output. A separate deterministic check exercised all 544 clock cases on the emitted WASI modules. Fixed inputs allow compile-time evaluation. The live programs read the clock and can use arithmetic reductions.
+- Both runners used `--native-only` images and emitted the full completion line. The pruned alternatives add [`--standalone --pruning static`](runtime-requirements.md#standalone-programs-with-static-builtin-names). WASI used `--pruning static`, Binaryen 133 and the pinned wtime x64 size setting. The inputs use literal builtin names. Automatic pruning protects computed method access but can retain extra code. On the separate stdin sorting fixture, automatic mode emitted 1,726,525 bytes and static mode emitted 245,849. Both returned 30. Only the audited static build beat the 451,157-byte Scriptc reference.
+- The release build used `profile.release.package.scriptw-aot-wasm.opt-level=0` for the Rust emitter and regular release settings for the runner. The archive records the working-tree compiler fingerprint and executable hashes. The previous build is the December 12 measurement checkpoint. This is a focused comparison, separate from the published Test262 run.
+
+[Per-case timing and sizes](assets/local-20261213/porffor-launch.csv) · [Raw samples, code, inputs, outputs and identities](assets/local-20261213/porffor-launch.json.xz) · [Build commands](../../CONTRIBUTING.md#smaller-standalone-wasi-commands)
+
+In the CSV, `old` and `runner` are the previous and current full runner. `pruned` and `compact` are speed and size images. `prior` is the previous Binaryen WASI build. `raw`, `original` and `new` use wtime alone, the original Binaryen flags and the additional type optimization, respectively. `porffor` and `stripped` differ only by symbol stripping.
 
 ## Porffor Alpha 27 (2026-12-12)
 
 [Alpha 27](https://github.com/CanadaHonk/porffor/releases/tag/alpha-27) was the latest GitHub release and npm `latest` (`0.0.0-alpha.27`, commit `09fd45a`). It compiles JavaScript through C to native code. We compared it with two ways of deploying Scriptw Wasm. The [separate Wasm comparison](#wasm-compilers-2026-12-12) uses the older Porffor compiler.
 
+### Three launch passes and edge size
+
+The default runner won **14, 13 and 11** of 17 live single-call comparisons with Porffor. The preceding static runner won **14, 13 and 12** in those same passes. Both won all batches and lost every comparable edge app. The earlier 2/17 and 5/17 results came from a different run. The new measurements show how sensitive these counts are to conditions on this shared host.
+
+![Single live call against Porffor, geometric mean of three pass medians](assets/local-20261212/porffor-roadmap.svg)
+
+| Launch through exit, ms | Prior runner | Current runner | Standalone WASI | Porffor |
+| --- | ---: | ---: | ---: | ---: |
+| Fixed input | 1.620 / 1.624 / 1.633 | 1.622 / 1.640 / 1.634 | 1.264 / 1.268 / 1.275 | 1.699 / 1.706 / 1.724 |
+| Live input | 1.609 / 1.622 / 1.620 | 1.604 / 1.621 / 1.637 | 1.264 / 1.269 / 1.275 | 1.710 / 1.721 / 1.734 |
+| 64 calls | 1.628 / 1.667 / 1.662 | 1.632 / 1.677 / 1.669 | 1.266 / 1.285 / 1.283 | 4.910 / 5.108 / 4.976 |
+| Matched edge apps | 3.263 / 3.373 / 3.384 | 3.260 / 3.313 / 3.363 | 1.518 / 1.527 / 1.535 | 1.952 / 1.986 / 1.982 |
+| Print control | 1.585 / 1.622 / 1.651 | 1.632 / 1.616 / 1.642 | 1.272 / 1.274 / 1.276 | 1.551 / 1.569 / 1.558 |
+
+Each entry gives three geometric means of per-program medians. The figure combines the three medians for each case. The four remaining live losses on that measure are both numeric loops, empty join and reverse sort at 128 items. A lower median can be within measurement noise. The 95% paired bootstrap intervals favor the runner over Porffor on 9, 9 and 8 live cases, favor Porffor on 0, 1 and 1, and overlap zero on the rest. Against the previous runner only 2, 1 and 0 favor the new runner. Standalone WASI leads Porffor on all 17 live cases in all three passes even with that interval check. Intervals use 1,000 resamples of aligned rounds per case, without correction for multiple comparisons or host drift. They describe this machine only.
+
+**Timing boundary.** The main comparison keeps Python's original 20-second subprocess timeout. An empty child took 1.403 ms with that timeout and 0.309 ms with a blocking wait. A separate diagnostic used a signal deadline with the blocking wait, still capturing output and waiting for process exit. Live input times were 0.481 ms for the runner, 0.182 ms for WASI and 0.541 ms for Porffor. First-pass child CPU times in the original harness were 0.427, 0.101 and 0.509 ms. No baseline time was subtracted.
+
+#### Complete edge executables
+
+The compiler now shares repeated typed allocation sequences after linking and reuses property descriptor handling in pruned commands. The five matched executables shrank **8.5%** with wtime's size flag and **5.5%** with Binaryen plus that flag. Even the smaller set still exceeds Porffor by **1,897,152 bytes**. The earlier set was 2,107,776 bytes over, so these changes closed **10.0%** of that gap.
+
+![Complete standalone size and time by deployment](assets/local-20261212/porffor-roadmap-edge.svg)
+
+| Bytes | Prior size build | Size build | Prior with Binaryen | With Binaryen | Porffor |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| HTML | 903,528 | 820,688 | 743,984 | 701,216 | 342,120 |
+| JSON API | 941,552 | 863,024 | 781,968 | 737,072 | 347,144 |
+| Middleware | 870,072 | 797,472 | 711,456 | 674,416 | 338,224 |
+| Nested result | 971,320 | 892,368 | 811,616 | 765,208 | 351,496 |
+| Router | 922,704 | 842,384 | 767,240 | 727,728 | 329,504 |
+| Matched total | 4,609,176 | 4,215,936 | 3,816,264 | 3,605,640 | 1,708,488 |
+| Query, excluded | 954,720 | 875,344 | 784,544 | 739,376 | 352,392 |
+
+All six Scriptw outputs matched Node. Porffor produced `cafÉ` instead of `café` on query. The totals count whole files and exclude shared system libraries. The separate runner deployment uses 1,225,373 image bytes for the five apps plus one 24,166,184-byte stripped runner, down from 24,171,432. The dynamic runner is 23,199,064 bytes. The 17 live single-call WASI size builds remain 197,632 bytes combined versus 3,663,848 bytes for Porffor.
+
+#### What the profiles show
+
+- **Startup.** On the 10,000-iteration loop, startup through argument handling took 189 µs of CPU, attachment 59 µs and linking 4.8 µs. Keeping print and clock imports inline removed one Rust allocation from linking. On router and JSON API, attachment took 1.12 and 1.13 ms with 11,535 and 11,574 Rust allocations. These are medians of 20 instrumented launches after four warmups. The [profiler](../../CONTRIBUTING.md#diagnosing-launch-costs-and-standalone-size) tracks Rust heap activity separately from managed GC.
+- **Host experiment.** A separate wtime patch shares registry snapshots until mutation and stores consecutive canonical IDs compactly. Across five matched apps, attachment allocations fell from 11,566 to 8,434 and attachment CPU time from 1.18 to 1.00 ms. End-to-end wall time fell from 2.240 to 2.020 ms in a two-way comparison with a blocking wait. Each build used 64 timed launches after four warmups, alternating order. Live stores can still force a copy when the registry grows. The patch and test are inside the raw archive. The default runner and eight-way comparison use unmodified wtime.
+- **Code size.** Instrumented wtime emitted byte-identical executables. The five Binaryen builds contain 2,807,968 bytes of generated function bodies, 69,780 of GC descriptors, 389,368 of safepoint tables, 8,412 of function-local data and 330,112 other bytes. Before Binaryen, the router's JSON value formatter alone used 64,472 native bytes, with a further 19,749 for primitive formatting. The archive includes first-level callers and function references, including self-references. These costs overlap across callers.
+- **Objects and GC.** For a private record with two proven own keys the compiler can select a local at the read site. On `property-dynamic`, the size build fell from 489,824 to 434,032 bytes and launch CPU from 158.5 to 143 µs across 40 trials. This compares the whole change set. Escaping records still use the ordinary object model. All 58 runner cases reported zero automatic collections in a separate diagnostic launch. Requests to collect after instantiation and evaluation preserved output on all 58. The six linked edge apps reported two collections each. The 52 scalar cases reported none.
+- **Costs.** In five compile trials after one warmup, router WASI compilation went from 275 to 292 ms of CPU and peak RSS from 56,336 to 59,624 KiB. JSON API went from 287 to 283 ms and 55,900 to 59,056 KiB. With an already linked runtime and a fresh store and realm each time, the current router and JSON API medians were 158 and 223 µs over 384 executions each, including output and store drop.
+
+**Reproduction.** The [comparison procedure](../../CONTRIBUTING.md#comparison-with-porffor) uses a shared Linux x86-64 host, CPU 3, warm files and fresh processes. Rotate eight deployments over four warmups and 32 timed rounds per case, or two warmups and 16 rounds for batches. Check every output, including runner completion, against the same Node references. The 544 single-call and batch clock combinations also passed a deterministic WASI check. Scriptw used source fingerprint `bff66b21022c` on `999ae6f23`, with Rust emitter opt-level 0 to fit local memory. Previous images use `f5f07988a0e7`. Wtime x64 at `dd42e74` links statically. Binaryen 133 uses the [closed-world size settings](../../CONTRIBUTING.md#smaller-standalone-wasi-commands). Porffor uses Clang `-O3` and dynamic linking. Build time is outside launch timing.
+
+**Build identity.** A subsequent fix for strict inlined callers changed the source fingerprint to `9f029ef3b26d`. Rebuilding all 58 inputs produced identical WASI bytes and identical native image payloads before the 126-byte admission footer. The new runner passed all 58 output checks. Timings above remain attached to the original measured binaries.
+
+[All cases and sizes](assets/local-20261212/porffor-roadmap.csv) · [Medians, p95 and paired intervals](assets/local-20261212/porffor-roadmap-intervals.csv) · [Raw samples, identities, maps, experiments and scripts](assets/local-20261212/porffor-roadmap.json.xz) · [Remaining work](performance-roadmap.md)
+
 ### Runner and WASI deployment options
+
+On this Linux x86-64 machine the [default release build](../../CONTRIBUTING.md#static-runner-for-linux-x86-64) now links the full runner as a static PIE. Across the 17 live inputs, single-call launch time fell **16.7%** on the first pass. The previous default won **1/17** against Porffor on both passes. The new default won **2/17** and **5/17**. Without the largest win (`retained-objects`), Porffor leads 1.833 to 1.891 ms and 1.830 to 1.900 ms on repeat. The stripped executable grew from 23,204,344 to 24,171,432 bytes. Both current builds load identical images and support programs that need the shared runtime.
+
+![Previous and current default runners and standalone WASI launches compared with Porffor](assets/local-20261212/porffor-startup.svg)
+
+| Launch through exit, ms | Prior default | Dynamic opt-out | Default | WASI | Porffor | Default repeat | WASI repeat | Porffor repeat |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fixed input | 2.297 | 2.306 | 1.913 (2/17) | 1.322 (17/17) | 1.889 | 1.904 (4/17) | 1.319 (17/17) | 1.924 |
+| Runtime input | 2.272 | 2.287 | 1.892 (2/17) | 1.332 (17/17) | 1.908 | 1.901 (5/17) | 1.327 (17/17) | 1.909 |
+| 64 calls | 2.333 | 2.336 | 1.904 (17/17) | 1.342 (17/17) | 6.052 | 2.050 (17/17) | 1.376 (17/17) | 6.467 |
+| Edge apps | 4.800 | 4.825 | 4.353 (0/5) | 1.786 (5/5) | 2.363 | 4.357 (0/5) | 1.791 (5/5) | 2.474 |
+| Print control | 2.260 | 2.418 | 1.900 (0/1) | 1.319 (1/1) | 1.667 | 1.909 (0/1) | 1.318 (1/1) | 1.855 |
+
+Parentheses count lower medians against Porffor within that pass. The print control runs a single program. Fixed inputs allow constant folding. The live inputs use the clock, with a separate check covering all 544 possible case and seed combinations for single calls and batches. Single-call child CPU time on the first pass was 0.973 ms for the previous runner, 0.625 ms for the new default, 0.119 ms for WASI and 0.618 ms for Porffor.
+
+**Launch variability.** A separate four-way trial on the same host compared the default runner, two experimental links and Porffor. The unchanged default won 12 and 11 cases in that trial. Ordering functions by a startup trace saved 23–28 µs of child CPU time versus its matching control, but wall time improved in only 8 and 9 cases. The default build omits the profile. The archive keeps this trial separate from the eight-way comparison above.
+
+#### Standalone edge size
+
+Pruned commands share one JSON traversal and reuse the property definition helper for updates and new properties. The shared runtime retains the extra fast paths. Pruning keeps the array iterator when an activation creates an arguments object, even for getters and methods that never name it.
+
+![Complete executable size and launch time for five edge apps](assets/local-20261212/porffor-startup-edge.svg)
+
+| Bytes | WASI Wasm | Default executable | Prior size build | Size build | Prior Binaryen + size | Binaryen + size | Porffor |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fixed input | 3,149 | 193,936 | 184,416 | 184,416 | 184,416 | 184,416 | 3,658,488 |
+| Runtime input | 8,710 | 212,832 | 197,632 | 197,632 | 196,832 | 196,832 | 3,663,848 |
+| 64 calls | 9,424 | 213,808 | 198,560 | 198,560 | 197,792 | 197,792 | 3,677,360 |
+| Edge apps | 2,086,885 | 4,807,656 | 5,411,520 | 4,609,176 | 4,508,576 | 3,816,264 | 1,708,488 |
+
+The five edge executables shrank **14.8%** using the same wtime size flag. With [Binaryen 133](../../CONTRIBUTING.md#smaller-standalone-wasi-commands) before wtime, they shrank **15.4%** and remain **2.23×** Porffor’s size. The size builds took 1.777 ms before and 1.788 ms after, then 1.775 and 1.792 ms on repeat. The Binaryen builds took 1.766 and 1.778 ms. The five runner images occupy 1,225,373 bytes in addition to the shared runner. Neither executable totals nor image sizes include system libraries.
+
+**Method.** We rotated eight deployments on CPU 3 of a shared Linux x86-64 machine with a warm file cache. Each pass used four warmups and 32 samples per program, or two warmups and 16 samples for batches. Times are geometric means of per-program medians and include process creation, stdout capture and exit. Every output must match Node, with the expected completion line for runners. Porffor emitted `cafÉ` instead of `café` on query, so the five matched apps exclude it. The chart uses the first pass. The compiler build used opt-level 0 for the Rust emitter crate to fit local memory. This does not change the wtime code generation flags. Compilation time is excluded. Scriptw used the working tree based on `999ae6f23` with source fingerprint `f5f07988a0e7`. Wtime x64 produced static commands. Porffor used Clang `-O3` and dynamic linking.
+
+[Per-case results](assets/local-20261212/porffor-startup.csv) · [Raw samples, identities and scripts](assets/local-20261212/porffor-startup.json.xz) · [Reproduction](../../CONTRIBUTING.md#standalone-wasi-launch-comparison)
+
+### Earlier ABI 135 link and JSON comparison
 
 The full static PIE runner took **1.915 ms** for a single call with a runtime input, down from **1.992 ms** for the previous static runner. Porffor took **2.000 ms**. Scriptw won 10 of 17 cases, then 11 of 17 on repeat. Removing the largest win (`retained-objects`) leaves 1.915 versus 1.920 ms on the first pass, effectively a tie. On repeat, the same 16 cases took 2.399 versus 2.608 ms. The dynamic runner won only one and then two of the 17 cases.
 
@@ -77,7 +393,7 @@ Both runner builds execute the same `.swep` images. The [static PIE link](../../
 
 Standalone WASI commands won all 57 paired launches twice. With runtime inputs, Porffor took 1.47× as long for a single call and 4.91× as long for 64 calls on the first pass. The repeat ratios were 1.74× and 3.99×. These commands use the pinned wtime x64 AOT tool. The full runner loads a separate precompiled image on every launch.
 
-#### Standalone edge size
+#### Earlier standalone edge size
 
 ABI 135 shares one primitive formatter and string quoting routine across JSON traversal paths. Pruned commands also reuse the compact-object fast path inside the builtin. With the same wtime `--opt-size` flag, the five paired executables shrank **30.2%**. The optional [Binaryen 133 pass](../../CONTRIBUTING.md#smaller-standalone-wasi-commands) reduced them by **41.8%** overall. The resulting 4,508,576 bytes are still 2.64× Porffor’s total. Each file includes its own runtime. Scriptw links statically and Porffor dynamically. All executable sizes count complete files and exclude system libraries.
 
@@ -257,50 +573,6 @@ Each compiler built the startup control once, then ran in a new process per prog
 
 The argument probe covered all 17 runtime kernels with eight paired processes per version and 21 fresh executions after ten warmups. The four batch probes used six processes per version and five fresh evaluations after two warmups. Both report median execution times with code loaded, checked against the original outputs. These timings isolate opportunities and cannot be subtracted from the separate launch measurements.
 
-## Wasm compilers (2026-12-12)
-
-Both comparisons used precompiled modules on wtime `dd42e745` with speed optimization. Ratios below show **peer time divided by Scriptw time**. Above 1× favors Scriptw. Win counts include only programs producing matching output. Launch includes process startup. A fresh tenant includes setup, instantiation and execution with code already loaded. Execution alone starts at entry.
-
-| Compiler and inputs | Matched | Scriptw launch wins · ratio | Fresh tenant | Execution |
-| --- | ---: | ---: | ---: | ---: |
-| Porffor 0.61.13, runtime | 13/17 | 3 · 0.70× | 9 · 2.24× | 9 · 4.50× |
-| Scriptc 0.5.2, runtime | 17/17 | 1 · 0.68× | 11 · 1.16× | 12 · 2.03× |
-| Porffor 0.61.13, fixed | 13/17 | 10 · 1.26× | 13 · 16.87× | 13 · 711× |
-| Scriptc 0.5.2, fixed | 17/17 | 14 · 1.19× | 17 · 11.49× | 17 · 449× |
-
-The large fixed-input execution ratios reflect Scriptw printing precomputed answers. Use the runtime rows for actual loop work.
-
-### Porffor 0.61.13 on wtime
-
-![Earlier Wasm compiler comparison with runtime inputs](assets/local-20261212/porffor-wasm-runtime.svg)
-
-On runtime inputs, Scriptw took 5.087 ms per launch against 3.583 ms, 167.54 µs per fresh tenant against 374.84 µs and 69.69 µs in execution against 313.69 µs. The four execution losses were the 10k and 50k numeric loops (about 7× slower), mixed join and sorted input (about 1.5× slower). The shared host measured 30 launches after four warmups, then eight processes with 21 fresh tenants after ten warmups each. We used the median of process medians for each loaded case.
-
-With both fixed and runtime inputs, Porffor produced incorrect output on `integer`, `join-1024` and `join-4096` and threw on `retained-objects`. HTML and router produced incorrect output, middleware threw, and the host could not compile JSON API, nested result or query. No edge pair qualified. [Fixed-input chart](assets/local-20261212/porffor-wasm-fixed.svg) · [Per-case timings and exclusions](assets/local-20261212/porffor.csv)
-
-### Scriptc 0.5.2 on wtime
-
-[Scriptc 0.5.2](https://www.npmjs.com/package/scriptc/v/0.5.2) with the matching WASI runtime passed 40 of 41 cases. The nested-result fixture failed on a dynamic end index for `slice`. Scriptw lost all five matched edge launches and won all five fresh-tenant and execution comparisons. Its 17 variable-input Wasm files totaled 382,177 bytes, or **12,107,843 bytes** including one shared runtime, against **7,989,381 bytes** for Scriptc’s separate WASI modules. [All timings, sizes and raw data](assets/local-20261212/scriptc-kernels.md)
-
-![Scriptc and Scriptw on fixed and runtime inputs](assets/local-20261212/scriptc-kernels.svg)
-
-## Compiler performance (2026-12-11)
-
-This local comparison used the same precompiled Wasm host on Linux, with one CPU on a Ryzen 7 7800X3D. The baseline was [Scriptw at `b6e2685c1`](https://github.com/mewhhaha/scriptw/commit/b6e2685c1bbc1ad5645882793a4166d4bf72d517). The optimized build used scalar replacement and compile-time evaluation of proven loop results. Both builds used wtime `c994c4b2`, before preview 15 integrated DD’s wtime and ICU revisions.
-
-The compiler could determine the final output of all [17 fixed-input programs](../../crates/scriptw-cli/tests/fixtures/v8_execution_hotpaths/manifest.json) from their source. These include arithmetic, numeric sorts, string joins and sums over private records. The emitted programs print the result directly. All 17 validated without GC allocation instructions or a shared runtime dependency. Their combined Wasm size fell from **342,182 to 3,455 bytes**.
-
-| Geometric mean across 17 programs | Baseline | Optimized | Baseline ÷ optimized |
-| --- | ---: | ---: | ---: |
-| Execution alone | 35.66 µs | 0.362 µs | 98.5× |
-| Fresh Store setup and execution | 110.51 µs | 9.96 µs | 11.1× |
-| Program Wasm | 19,962 B | 203 B | 98.2× |
-| Precompiled image including portable Wasm | 140,668 B | 13,404 B | 10.5× |
-
-**Runtime inputs.** Three separate programs passed changing values into functions. One computed a squared distance, one read and reused fields from a mutable input, and one returned the object to its caller. The first two could keep private fields in locals. The third retained the allocation and produced identical Wasm. Across these three, geometric mean execution time fell from 2.180 to 2.052 ms and program Wasm from 20,867 to 19,646 bytes, a ratio of 1.06× for each.
-
-**Method.** The host loaded each image before timing. Execution measured `EmbeddedInstance::evaluate`. The longer interval also included creating a fresh Store, preparing host bindings and instantiating the program. Both exclude compilation, process launch, image loading and Store teardown. Sizes exclude the host and any separately shared runtime. Each round checked exact output and took the median of 81 measurements after 20 warmups. We used the median across six interleaved rounds per fixed-input program and 18 per runtime-input program, then calculated geometric means within each group. [Per-program medians and sizes (CSV)](assets/local-20261211/measurements.csv)
-
 ## DD worker HTTP (2026-12-12)
 
 This local comparison used [DD v0.1.18’s HTTP worker](https://github.com/mewhhaha/dd/blob/e3f6e0c/benchmarks/worker-http/worker.js) on Linux x86-64, a Ryzen 7 7800X3D and logical CPUs 4–7. All builds used the same bootstrap JavaScript, `dist` profile, embedded asset configuration and wtime at `dd42e745`. Each server deployed the worker with its own matching CLI. DD previously used Scriptw [`c58fba550`](https://github.com/mewhhaha/scriptw/commit/c58fba550ef93f7ae4874c423baeab5158ff754c) (ABI 128). [Preview 15](https://github.com/mewhhaha/scriptw/releases/tag/v0.1.0-preview.15) uses ABI 133. The local development build uses ABI 134.
@@ -431,9 +703,104 @@ Sharing every read saved space but sent common two-field reads through the gener
 
 The direct path accepts one to four unescaped keys without intervening whitespace. Values can be booleans, null or nonnegative integers of up to nine digits. It validates the closing brace before publishing the object. On the DD input, 127 matching rows bypass a parser frame and a stored container box each. That removes 254 temporary allocations by construction. The returned array and objects remain independently mutable and garbage collected. These counts do not measure GC pauses.
 
-## Earlier benchmark data
+## Wasm compilers (2026-12-12)
 
-The December 4 preview 12 comparison used `fa96592f3b41`, Runtime ABI 121 and `wtime v0.4.0` (`713b38f2c756`) on Linux. The compressed data for earlier comparisons includes source and executable identities, output checks and individual timings. [2026-12-04 preview 12 data](assets/local-20261204-p12/measurements.json.xz) · [2026-12-04 preview 11 data](assets/local-20261204/measurements.json.xz) · [2026-12-03 data](assets/local-20261203/measurements.json.xz) · [2026-11-29 data](assets/local-20261129/measurements.json.xz) · [Reproduction commands](../../CONTRIBUTING.md#benchmark-charts) · [Earlier benchmark campaigns](benchmark-archive.md)
+Both comparisons used precompiled modules on wtime `dd42e745` with speed optimization. Ratios below show **peer time divided by Scriptw time**. Above 1× favors Scriptw. Win counts include only programs producing matching output. Launch includes process startup. A fresh tenant includes setup, instantiation and execution with code already loaded. Execution alone starts at entry.
+
+| Compiler and inputs | Matched | Scriptw launch wins · ratio | Fresh tenant | Execution |
+| --- | ---: | ---: | ---: | ---: |
+| Porffor 0.61.13, runtime | 13/17 | 3 · 0.70× | 9 · 2.24× | 9 · 4.50× |
+| Scriptc 0.5.2, runtime | 17/17 | 1 · 0.68× | 11 · 1.16× | 12 · 2.03× |
+| Porffor 0.61.13, fixed | 13/17 | 10 · 1.26× | 13 · 16.87× | 13 · 711× |
+| Scriptc 0.5.2, fixed | 17/17 | 14 · 1.19× | 17 · 11.49× | 17 · 449× |
+
+The large fixed-input execution ratios reflect Scriptw printing precomputed answers. Use the runtime rows for actual loop work.
+
+### Porffor 0.61.13 on wtime
+
+![Earlier Wasm compiler comparison with runtime inputs](assets/local-20261212/porffor-wasm-runtime.svg)
+
+On runtime inputs, Scriptw took 5.087 ms per launch against 3.583 ms, 167.54 µs per fresh tenant against 374.84 µs and 69.69 µs in execution against 313.69 µs. The four execution losses were the 10k and 50k numeric loops (about 7× slower), mixed join and sorted input (about 1.5× slower). The shared host measured 30 launches after four warmups, then eight processes with 21 fresh tenants after ten warmups each. We used the median of process medians for each loaded case.
+
+With both fixed and runtime inputs, Porffor produced incorrect output on `integer`, `join-1024` and `join-4096` and threw on `retained-objects`. HTML and router produced incorrect output, middleware threw, and the host could not compile JSON API, nested result or query. No edge pair qualified. [Fixed-input chart](assets/local-20261212/porffor-wasm-fixed.svg) · [Per-case timings and exclusions](assets/local-20261212/porffor.csv)
+
+### Scriptc 0.5.2 on wtime
+
+[Scriptc 0.5.2](https://www.npmjs.com/package/scriptc/v/0.5.2) with the matching WASI runtime passed 40 of 41 cases. The nested-result fixture failed on a dynamic end index for `slice`. Scriptw lost all five matched edge launches and won all five fresh-tenant and execution comparisons. Its 17 variable-input Wasm files totaled 382,177 bytes, or **12,107,843 bytes** including one shared runtime, against **7,989,381 bytes** for Scriptc’s separate WASI modules. [All timings, sizes and raw data](assets/local-20261212/scriptc-kernels.md)
+
+![Scriptc and Scriptw on fixed and runtime inputs](assets/local-20261212/scriptc-kernels.svg)
+
+## Compiler performance (2026-12-11)
+
+This local comparison used the same precompiled Wasm host on Linux, with one CPU on a Ryzen 7 7800X3D. The baseline was [Scriptw at `b6e2685c1`](https://github.com/mewhhaha/scriptw/commit/b6e2685c1bbc1ad5645882793a4166d4bf72d517). The optimized build used scalar replacement and compile-time evaluation of proven loop results. Both builds used wtime `c994c4b2`, before preview 15 integrated DD’s wtime and ICU revisions.
+
+The compiler could determine the final output of all [17 fixed-input programs](../../crates/scriptw-cli/tests/fixtures/v8_execution_hotpaths/manifest.json) from their source. These include arithmetic, numeric sorts, string joins and sums over private records. The emitted programs print the result directly. All 17 validated without GC allocation instructions or a shared runtime dependency. Their combined Wasm size fell from **342,182 to 3,455 bytes**.
+
+| Geometric mean across 17 programs | Baseline | Optimized | Baseline ÷ optimized |
+| --- | ---: | ---: | ---: |
+| Execution alone | 35.66 µs | 0.362 µs | 98.5× |
+| Fresh Store setup and execution | 110.51 µs | 9.96 µs | 11.1× |
+| Program Wasm | 19,962 B | 203 B | 98.2× |
+| Precompiled image including portable Wasm | 140,668 B | 13,404 B | 10.5× |
+
+**Runtime inputs.** Three separate programs passed changing values into functions. One computed a squared distance, one read and reused fields from a mutable input, and one returned the object to its caller. The first two could keep private fields in locals. The third retained the allocation and produced identical Wasm. Across these three, geometric mean execution time fell from 2.180 to 2.052 ms and program Wasm from 20,867 to 19,646 bytes, a ratio of 1.06× for each.
+
+**Method.** The host loaded each image before timing. Execution measured `EmbeddedInstance::evaluate`. The longer interval also included creating a fresh Store, preparing host bindings and instantiating the program. Both exclude compilation, process launch, image loading and Store teardown. Sizes exclude the host and any separately shared runtime. Each round checked exact output and took the median of 81 measurements after 20 warmups. We used the median across six interleaved rounds per fixed-input program and 18 per runtime-input program, then calculated geometric means within each group. [Per-program medians and sizes (CSV)](assets/local-20261211/measurements.csv)
+
+## Native cold start and edge (2026-12-12)
+
+On six [edge fixtures](../../crates/scriptw-cli/tests/fixtures/edge_rendering), the local ABI 134 build took **3.47 ms** from launch to exit with `scriptw-run` against **21.40 ms** for Node 26.15.0 (V8 14.6.202.34-node.58). These are geometric means of workload medians. Node took **6.17×** as long as `scriptw-run` and **5.36×** as long as `scriptw run`. With code loaded, Scriptw took less time to create a tenant and run the program in **6 of 6** workloads. Warm `run()` calls favored Scriptw in **5 of 6** against Node classic and **5 of 6** against CommonJS.
+
+![Median edge latency from launch, with a fresh tenant and after warmup](assets/local-20261212/edge-latency.svg)
+
+All three panels used CPU 7 of a Ryzen 7 7800X3D on Linux, with a warm file cache and Node’s disk compile cache disabled. One-minute host load at panel boundaries ranged from 15.7 to 19.3. Other work on this host can affect elapsed time, so compare engines within this run. [Raw samples, build fingerprints and measurement details](assets/local-20261212/edge-measurements.json.xz)
+
+### Launch and peak memory
+
+Scriptw ran `--standalone --native-only` speed images compiled ahead of time. Node ran CommonJS source with a `print` shim. The compiler folded the fixed numeric and string controls to constant results. Those rows measure startup and output. Each row gives the median of 27 launch-to-exit timings after 4 warmups, rotating and reversing the engine order. The harness captured stdout and checked every result byte for byte, including Scriptw’s completion line. Peak RSS uses `wait4` on the first 15 measured launches.
+
+| Workload | `scriptw-run` · ms | `scriptw run` · ms | Node · ms | Runner RSS · MiB | Node RSS · MiB | Speed / size image · B |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| empty | 1.199 | 1.268 | 19.658 | 6.54 | 55.34 | 13,241 / — |
+| startup | 1.235 | 1.299 | 21.199 | 6.53 | 60.91 | 13,241 / 13,241 |
+| numeric-loop-50000 | 1.250 | 1.163 | 22.033 | 6.53 | 66.47 | 13,241 / 13,241 |
+| dynamic-string-4096 | 1.139 | 1.254 | 21.344 | 6.51 | 61.58 | 13,241 / 13,241 |
+| html | 3.803 | 4.290 | 22.681 | 10.91 | 61.52 | 242,617 / 209,849 |
+| json-api | 3.479 | 3.849 | 21.355 | 11.06 | 61.12 | 283,577 / 242,617 |
+| middleware | 2.948 | 3.532 | 20.713 | 10.80 | 60.75 | 320,441 / 263,097 |
+| nested-result | 3.668 | 4.332 | 22.440 | 10.95 | 61.56 | 324,537 / 271,289 |
+| query | 3.654 | 3.793 | 20.781 | 10.93 | 61.05 | 279,481 / 213,945 |
+| router | 3.333 | 4.206 | 20.536 | 10.54 | 60.89 | 373,689 / 299,961 |
+
+The stripped Linux x86-64 binaries were 23,648,272 B for `scriptw-run` (separate release build) and 105,741,960 B for `scriptw` (built jointly with the runner). The six edge programs totaled 1,824,342 B as speed images and 1,500,758 B as size images. The portable program modules totaled 378,287 B by default and 514,681 B with `--standalone`. Both figures exclude the shared 11,725,666 B runtime sidecar.
+
+### Fresh tenants with loaded code
+
+Each engine ran 7 fresh processes. Each process measured 21 fresh tenants after 5 Scriptw or 80 V8 warmups, with output checks outside the timer. The Scriptw host used `runtime_precompiled` with prepared linkage and `on-demand` allocation. For each process, we summed the median times for Store and linker setup, registration, instantiation and execution, excluding diagnostic memory snapshots. For Node, we summed context creation and execution of a compiled `vm.Script` for each tenant before taking the process median. The table shows medians across the seven processes. Execution columns isolate the first run in each tenant.
+
+| Workload · µs | Scriptw fresh Store | Node fresh context | Scriptw execution | Node execution |
+| --- | ---: | ---: | ---: | ---: |
+| html | 483.27 | 1076.86 | 402.94 | 717.47 |
+| json-api | 281.14 | 530.70 | 196.03 | 226.53 |
+| middleware | 203.64 | 492.48 | 117.44 | 113.62 |
+| nested-result | 292.64 | 462.52 | 211.10 | 226.31 |
+| query | 306.70 | 736.96 | 230.83 | 466.01 |
+| router | 201.06 | 444.31 | 118.14 | 137.84 |
+| Geomean | 281.66 | 591.03 | 194.05 | 253.98 |
+
+### Warm execution on one CPU
+
+Each of 24 interleaved rounds per engine and workload used a fresh process. The harness warmed `run()` 50 times and measured 500 calls between two print markers using Linux socket timestamps. It serialized the final result outside that interval and verified every output byte against Node. Classic mode used `vm.runInThisContext`. CommonJS ran the same loop in a `.cjs` file.
+
+| Workload · µs per call | Scriptw | Node classic | Node CommonJS |
+| --- | ---: | ---: | ---: |
+| html | 176.33 | 345.04 | 345.63 |
+| json-api | 58.33 | 77.33 | 80.35 |
+| middleware | 17.10 | 11.36 | 12.16 |
+| nested-result | 77.17 | 85.51 | 88.01 |
+| query | 101.72 | 125.05 | 127.07 |
+| router | 24.14 | 29.99 | 32.03 |
+| Geomean | 56.73 | 67.81 | 70.33 |
 
 ## Native cold start and edge (2026-12-04, preview 12)
 

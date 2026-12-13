@@ -54,7 +54,8 @@ impl GuardedStringCall {
     ) -> Result<bool, EmitError> {
         // The shared fallback is a continuing call. Proper tail calls keep
         // their ordinary transfer so custom methods can reuse the activation.
-        if !matches!(continuation, CallContinuation::Continue)
+        if builder.is_pruned_for_size()
+            || !matches!(continuation, CallContinuation::Continue)
             || arguments.iter().any(|arg| {
                 matches!(
                     arg.expr,

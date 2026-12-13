@@ -1652,9 +1652,6 @@ macro_rules! runtime_helper_domain {
                     Self::ObjectDefineProperties => Self::TemporalZonedDateTimeConvert,
                     Self::ValueToNumber
                     | Self::ValueToNumeric
-                    | Self::ValueToPrimitiveDefault
-                    | Self::ValueToPrimitiveNumber
-                    | Self::ValueToPrimitiveString
                     | Self::ValueToPropertyKey => Self::ValueToString,
                     Self::ObjectIsExtensible
                     | Self::ObjectPreventExtensions => Self::ObjectGetPrototypeOf,
@@ -2038,9 +2035,7 @@ runtime_helper_domain! {
     TemporalPlainMonthDayToString / TemporalPlainMonthDayToStringArguments / TemporalPlainMonthDayToStringParameters / "temporal_plain_month_day_to_string" { this_value:Value,first:Value,mode:I32,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     IntlCreateDateTimeFormat / IntlCreateDateTimeFormatArguments / IntlCreateDateTimeFormatParameters / "intl_create_date_time_format" { header:(Ref OrdinaryObject NonNullable),purpose:I32,locales:Value,options:Value,forced_zone_identifier:(Ref StringValue Nullable),forced_zone_kind:I32,forced_zone_fixed_seconds:I64,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     IndexedElementRead / IndexedElementReadArguments / IndexedElementReadParameters / "indexed_element_read" { target:Value,index:I64,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
-    ValueToPrimitiveDefault / ValueToPrimitiveDefaultArguments / ValueToPrimitiveDefaultParameters / "value_to_primitive_default" { input:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Value;
-    ValueToPrimitiveNumber / ValueToPrimitiveNumberArguments / ValueToPrimitiveNumberParameters / "value_to_primitive_number" { input:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Value;
-    ValueToPrimitiveString / ValueToPrimitiveStringArguments / ValueToPrimitiveStringParameters / "value_to_primitive_string" { input:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Value;
+    ValueToPrimitive / ValueToPrimitiveArguments / ValueToPrimitiveParameters / "value_to_primitive" { input:Value,hint:I32,caller_environment:(Ref Environment Nullable),caller_program:Program } => Value;
     ValueToPropertyKey / ValueToPropertyKeyArguments / ValueToPropertyKeyParameters / "value_to_property_key" { input:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Value;
     ObjectHasProperty / ObjectHasPropertyArguments / ObjectHasPropertyParameters / "object_has_property" { target:Value,key:Key,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     WithEnvironmentHasBinding / WithEnvironmentHasBindingArguments / WithEnvironmentHasBindingParameters / "with_environment_has_binding" { target:Value,name:(Ref StringValue NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
@@ -2207,11 +2202,20 @@ runtime_helper_domain! {
     JsThrowValue / JsThrowValueArguments / JsThrowValueParameters / "js_throw_value" { value:Value } => EqRef;
     JsThrowEqRef / JsThrowEqRefArguments / JsThrowEqRefParameters / "js_throw_eqref" { value:EqRef } => EqRef;
     ClearJsThrowSignal / ClearJsThrowSignalArguments / ClearJsThrowSignalParameters / "clear_js_throw_signal" {} => Void;
+    NativeErrorMessageConstruct / NativeErrorMessageConstructArguments / NativeErrorMessageConstructParameters / "native_error_message_construct" { constructor:Value,message:Value,options:Value,prototype_slot:I32,stack_name:(Ref StringValue NonNullable),caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    InitNativeErrorIntrinsic / InitNativeErrorIntrinsicArguments / InitNativeErrorIntrinsicParameters / "init_native_error_intrinsic" { realm:(Ref RealmRecord NonNullable),parent_proto:Value,ctor_parent:Value,constructor:(Ref FunctionObject NonNullable),name:(Ref StringValue NonNullable),proto_slot:I32,ctor_slot:I32 } => Void;
+    CreateIterResultObject / CreateIterResultObjectArguments / CreateIterResultObjectParameters / "create_iter_result_object" { realm:(Ref RealmRecord NonNullable),value:Value,done:I32 } => (Ref OrdinaryObject NonNullable);
+    ArraySpeciesCreate / ArraySpeciesCreateArguments / ArraySpeciesCreateParameters / "array_species_create" { source:Value,length:I64,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    ValidateStoredDescriptor / ValidateStoredDescriptorArguments / ValidateStoredDescriptorParameters / "validate_stored_descriptor" { record:(Ref PropertyDescriptor NonNullable),incoming:(Ref PartialPropertyDescriptor NonNullable) } => I32;
+    MergePropertyDescriptor / MergePropertyDescriptorArguments / MergePropertyDescriptorParameters / "merge_property_descriptor" { current:(Ref PropertyDescriptor Nullable),incoming:(Ref PartialPropertyDescriptor NonNullable) } => (Ref PropertyDescriptor NonNullable);
     JsonStringifyValue / JsonStringifyValueArguments / JsonStringifyValueParameters / "json_stringify_value" { holder:Value,key:Value,fetched:I32,member:I32,context:(Ref JsonStringifyContext NonNullable),indent:I64,caller_program:Program } => Completion;
     JsonStringifyPlainValue / JsonStringifyPlainValueArguments / JsonStringifyPlainValueParameters / "json_stringify_plain_value" { value:Value,key:Value,member:I32,context:(Ref JsonStringifyContext NonNullable),indent:I64,caller_program:Program } => Completion;
     JsonStringifyDynamic1 / JsonStringifyDynamic1Arguments / JsonStringifyDynamic1Parameters / "json_stringify_dynamic1" { prefix0:(Ref StringValue NonNullable),value0:Value,suffix:(Ref StringValue NonNullable) } => (Ref StringValue Nullable);
     JsonStringifyDynamic2 / JsonStringifyDynamic2Arguments / JsonStringifyDynamic2Parameters / "json_stringify_dynamic2" { prefix0:(Ref StringValue NonNullable),value0:Value,prefix1:(Ref StringValue NonNullable),value1:Value,suffix:(Ref StringValue NonNullable) } => (Ref StringValue Nullable);
     JsonAppendPrimitive / JsonAppendPrimitiveArguments / JsonAppendPrimitiveParameters / "json_append_primitive" { value:Value,accumulator:(Ref StringAccumulator NonNullable),member:I32 } => I32;
+    JsonAppendIndent / JsonAppendIndentArguments / JsonAppendIndentParameters / "json_append_indent" { accumulator:(Ref StringAccumulator NonNullable),gap:(Ref StringValue NonNullable),depth:I64 } => I32;
+    JsonAppendMemberPrefix / JsonAppendMemberPrefixArguments / JsonAppendMemberPrefixParameters / "json_append_member_prefix" { key:Value,member:I32,context:(Ref JsonStringifyContext NonNullable),indent:I64 } => I32;
+    StringAccumulatorReserve / StringAccumulatorReserveArguments / StringAccumulatorReserveParameters / "string_accumulator_reserve" { accumulator:(Ref StringAccumulator NonNullable),length:I32,needed:I32 } => I32;
 }
 
 impl RuntimeHelperId {
@@ -2223,11 +2227,11 @@ impl RuntimeHelperId {
             crate::data::TemporalEastAsianCalendar::Dangi => Self::TemporalDangiYear,
         }
     }
-    pub(crate) const fn helper_for(hint: ToPrimitiveHint) -> Self {
+    pub(crate) const fn to_primitive_hint_code(hint: ToPrimitiveHint) -> i32 {
         match hint {
-            ToPrimitiveHint::Default => Self::ValueToPrimitiveDefault,
-            ToPrimitiveHint::Number => Self::ValueToPrimitiveNumber,
-            ToPrimitiveHint::String => Self::ValueToPrimitiveString,
+            ToPrimitiveHint::Default => 0,
+            ToPrimitiveHint::Number => 1,
+            ToPrimitiveHint::String => 2,
         }
     }
     pub(crate) const fn owner(self) -> HelperOwner {
@@ -2457,9 +2461,7 @@ impl RuntimeHelperId {
             | Self::TemporalPlainMonthDayToString
             | Self::IntlCreateDateTimeFormat => HelperOwner::Runtime,
             Self::IndexedElementRead => HelperOwner::Runtime,
-            Self::ValueToPrimitiveDefault => HelperOwner::Runtime,
-            Self::ValueToPrimitiveNumber => HelperOwner::Runtime,
-            Self::ValueToPrimitiveString => HelperOwner::Runtime,
+            Self::ValueToPrimitive => HelperOwner::Runtime,
             Self::ValueToPropertyKey => HelperOwner::Runtime,
             Self::ObjectHasProperty => HelperOwner::Runtime,
             Self::WithEnvironmentHasBinding => HelperOwner::Runtime,
@@ -2575,12 +2577,21 @@ impl RuntimeHelperId {
             | Self::AsyncGeneratorYieldStarStep
             | Self::JsThrowValue
             | Self::JsThrowEqRef
-            | Self::ClearJsThrowSignal => HelperOwner::Runtime,
+            | Self::ClearJsThrowSignal
+            | Self::NativeErrorMessageConstruct
+            | Self::InitNativeErrorIntrinsic
+            | Self::CreateIterResultObject
+            | Self::ArraySpeciesCreate
+            | Self::ValidateStoredDescriptor
+            | Self::MergePropertyDescriptor => HelperOwner::Runtime,
             Self::JsonStringifyValue
             | Self::JsonStringifyPlainValue
             | Self::JsonStringifyDynamic1
             | Self::JsonStringifyDynamic2
-            | Self::JsonAppendPrimitive => HelperOwner::Runtime,
+            | Self::JsonAppendPrimitive
+            | Self::JsonAppendIndent
+            | Self::JsonAppendMemberPrefix
+            | Self::StringAccumulatorReserve => HelperOwner::Runtime,
             Self::CompactArrayLiteral => HelperOwner::Program,
             Self::InitializeInstanceElements => HelperOwner::ContextHook,
         }
@@ -2805,9 +2816,7 @@ impl RuntimeHelperId {
             | Self::TemporalPlainMonthDayToString
             | Self::IntlCreateDateTimeFormat => true,
             Self::IndexedElementRead => true,
-            Self::ValueToPrimitiveDefault => true,
-            Self::ValueToPrimitiveNumber => true,
-            Self::ValueToPrimitiveString => true,
+            Self::ValueToPrimitive => true,
             Self::ValueToPropertyKey => true,
             Self::ObjectHasProperty => true,
             Self::WithEnvironmentHasBinding => true,
@@ -2922,12 +2931,23 @@ impl RuntimeHelperId {
             | Self::AsyncGeneratorYieldStarStep
             | Self::JsThrowValue
             | Self::JsThrowEqRef
-            | Self::ClearJsThrowSignal => true,
+            | Self::ClearJsThrowSignal
+            | Self::NativeErrorMessageConstruct
+            | Self::InitNativeErrorIntrinsic
+            | Self::CreateIterResultObject
+            | Self::ArraySpeciesCreate
+            | Self::ValidateStoredDescriptor
+            | Self::MergePropertyDescriptor => true,
             Self::JsonStringifyValue
             | Self::JsonStringifyPlainValue
             | Self::JsonStringifyDynamic1
             | Self::JsonStringifyDynamic2
-            | Self::JsonAppendPrimitive => emission.holds(RuntimeHelperFact::UsesJsonStringify),
+            | Self::JsonAppendPrimitive
+            | Self::JsonAppendIndent
+            | Self::JsonAppendMemberPrefix
+            | Self::StringAccumulatorReserve => {
+                emission.holds(RuntimeHelperFact::UsesJsonStringify)
+            }
             Self::CompactArrayLiteral => true,
             Self::InitializeInstanceElements => true,
         }
@@ -2983,9 +3003,7 @@ impl RuntimeHelperId {
             | Self::ValueToNumber
             | Self::ValueToNumeric
             | Self::ValueToPropertyKey
-            | Self::ValueToPrimitiveDefault
-            | Self::ValueToPrimitiveNumber
-            | Self::ValueToPrimitiveString => Some(FunctionReturnAbi::Value),
+            | Self::ValueToPrimitive => Some(FunctionReturnAbi::Value),
             _ => None,
         }
     }
@@ -3518,41 +3536,33 @@ mod tests {
                 RuntimeHelperId::JsonStringifyDynamic1,
                 RuntimeHelperId::JsonStringifyDynamic2,
                 RuntimeHelperId::JsonAppendPrimitive,
+                RuntimeHelperId::JsonAppendIndent,
+                RuntimeHelperId::JsonAppendMemberPrefix,
+                RuntimeHelperId::StringAccumulatorReserve,
             ]
         );
     }
 
-    /// Every hint names a distinct body, and every body is a real helper in
-    /// `ALL`. Without the second half a hint could name a variant that the
-    /// function/code sections never write, which would hand every ToPrimitive
-    /// call site an index one past the end of the helper block.
+    /// Every ToPrimitive hint maps to a distinct code and uses the sole
+    /// unconditional `ValueToPrimitive` helper in `ALL`.
     #[test]
-    fn every_to_primitive_hint_names_its_own_helper() {
-        let helpers = [
+    fn every_to_primitive_hint_uses_unconditional_helper() {
+        let codes = [
             ToPrimitiveHint::Default,
             ToPrimitiveHint::Number,
             ToPrimitiveHint::String,
         ]
-        .map(RuntimeHelperId::helper_for);
-        assert_eq!(
-            helpers,
-            [
-                RuntimeHelperId::ValueToPrimitiveDefault,
-                RuntimeHelperId::ValueToPrimitiveNumber,
-                RuntimeHelperId::ValueToPrimitiveString,
-            ]
+        .map(RuntimeHelperId::to_primitive_hint_code);
+        assert_eq!(codes, [0, 1, 2]);
+        assert!(
+            RuntimeHelperId::ALL.contains(&RuntimeHelperId::ValueToPrimitive),
+            "ValueToPrimitive is not in ALL, so its body is never emitted"
         );
-        for helper in helpers {
-            assert!(
-                RuntimeHelperId::ALL.contains(&helper),
-                "{helper:?} is not in ALL, so its body is never emitted"
-            );
-            assert!(
-                helper.is_emitted(RuntimeHelperEmission::NONE),
-                "{helper:?} must be unconditional: the ToPrimitive seam has no \
-                 emission fact to gate on"
-            );
-        }
+        assert!(
+            RuntimeHelperId::ValueToPrimitive.is_emitted(RuntimeHelperEmission::NONE),
+            "ValueToPrimitive must be unconditional: the ToPrimitive seam has no \
+             emission fact to gate on"
+        );
     }
 
     /// `NONE` is the input `is_conditional` is defined against, so "no fact

@@ -224,7 +224,7 @@ impl<'ir> PlainDataLiteral<'ir> {
     ) -> Result<(), EmitError> {
         let schema = builder.runtime_schema();
         let names: Vec<&str> = self.fields.iter().map(|field| field.key).collect();
-        let cold = builder.in_builtin_fallback_region() || builder.compact_source_operations();
+        let cold = builder.in_builtin_fallback_region();
         if !cold && self.fields.len() <= DIRECT_ARRAY_COMPACT_FIELDS {
             // Evaluate every field value in source order before publishing
             // the complete record. The fresh header cannot escape during evaluation.

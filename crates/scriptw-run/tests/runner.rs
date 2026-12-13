@@ -143,6 +143,25 @@ fn reports_help_and_version() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn fails_when_stdout_cannot_accept_output() {
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_scriptw-run"))
+        .arg("--version")
+        .stdout(full)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(
+        output.stderr.starts_with(b"cannot write to stdout:"),
+        "{output:?}"
+    );
+}
+
+#[test]
 fn rejects_missing_and_invalid_inputs() {
     let missing = run(&[]);
     let wrong_suffix = run(&[OsStr::new("program.js")]);

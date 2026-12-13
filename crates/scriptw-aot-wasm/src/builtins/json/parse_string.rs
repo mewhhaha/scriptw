@@ -370,6 +370,14 @@ impl FunctionBuilder<'_> {
     /// other one (`"`, `\`, a control unit, or -1 at the end) in `unit`.
     fn emit_json_string_run(&mut self, cursor: &JsonCursor<'_>, unit: I32Local, f: &mut Function) {
         let s = self.runtime_schema();
+        if cursor.pruned_utf16_only {
+            let units = s
+                .reserve_gc_local(f)
+                .initialize(cursor.units.load(s, f).require_non_null(f), f);
+            self.emit_json_plain_run_from(&units, cursor.at, cursor.end, unit, f);
+            units.clear(f);
+            return;
+        }
         cursor.bytes.load(s, f).is_null(f);
         self.open_frame(ControlFrameKind::If, f);
         let units = s
@@ -475,8 +483,35 @@ impl FunctionBuilder<'_> {
         unit: I32Local,
         f: &mut Function,
     ) {
-        const INLINE_PREFIX: i32 = 8;
         let s = self.runtime_schema();
+        if self.is_pruned_for_size() {
+            if let Some(base) = self.runtime_helper_base {
+                unit.set_constant(-1, f);
+                pos.load(f);
+                end.load(f);
+                f.instruction(&Instruction::I32LtU);
+                self.open_frame(ControlFrameKind::If, f);
+                s.call_helper(
+                    crate::runtime_helpers::JsonParsePlainRunArguments::new(units, pos, end),
+                    base,
+                    f,
+                )
+                .store(pos, f);
+                pos.load(f);
+                end.load(f);
+                f.instruction(&Instruction::I32LtU);
+                self.open_frame(ControlFrameKind::If, f);
+                s.array_type::<CodeUnitArray>()
+                    .read(units, pos, s, f)
+                    .store(unit, f);
+                self.pop_control(ControlFrameKind::If);
+                f.instruction(&Instruction::End);
+                self.pop_control(ControlFrameKind::If);
+                f.instruction(&Instruction::End);
+                return;
+            }
+        }
+        const INLINE_PREFIX: i32 = 8;
         let limit = s.reserve_i32_local(f);
         end.load(f);
         if self.runtime_helper_base.is_some() {
@@ -905,98 +940,100 @@ impl FunctionBuilder<'_> {
         // Sparse (`(raw_len >> 4) > escape_count`): locate each subsequent `\`
         // with `CodeUnitFind` and bulk-copy plain spans.
         // Dense: tight register-resident loop with one branch per plain unit.
-        raw_len.load(f);
-        f.instruction(&Instruction::I32Const(4));
-        f.instruction(&Instruction::I32ShrU);
-        escape_count.load(f);
-        f.instruction(&Instruction::I32GtU);
-        f.instruction(&Instruction::If(BlockType::Empty));
-        {
-            let remaining_escapes = escape_count;
-            remaining_escapes.load(f);
-            f.instruction(&Instruction::I32Const(1));
-            f.instruction(&Instruction::I32Sub);
-            remaining_escapes.store(f);
-
-            let next_bs = s.reserve_i32_local(f);
-            let span = s.reserve_i32_local(f);
-            f.instruction(&Instruction::Block(BlockType::Empty));
-            let sparse_done = f.label_depth();
-            f.instruction(&Instruction::Loop(BlockType::Empty));
-            let sparse_loop = f.label_depth();
-
-            // Precondition: `pos < closing_quote && source[pos] == '\\'` and
-            // `remaining_escapes >= 1`.
-            pos.load(f);
-            f.instruction(&Instruction::I32Const(1));
-            f.instruction(&Instruction::I32Add);
-            pos.store(f);
-            emit_decode_valid_escape_after_backslash(source, pos, unit, s, f);
-            construction.write(out_pos, unit, s, f);
-            out_pos.load(f);
-            f.instruction(&Instruction::I32Const(1));
-            f.instruction(&Instruction::I32Add);
-            out_pos.store(f);
-
-            remaining_escapes.load(f);
-            f.instruction(&Instruction::I32Const(1));
-            f.instruction(&Instruction::I32Sub);
-            remaining_escapes.store(f);
-            remaining_escapes.load(f);
-            f.instruction(&Instruction::I32Eqz);
+        if !self.is_pruned_for_size() {
+            raw_len.load(f);
+            f.instruction(&Instruction::I32Const(4));
+            f.instruction(&Instruction::I32ShrU);
+            escape_count.load(f);
+            f.instruction(&Instruction::I32GtU);
             f.instruction(&Instruction::If(BlockType::Empty));
-            // Final escape decoded: remaining `pos..closing_quote` is plain.
-            closing_quote.load(f);
-            pos.load(f);
-            f.instruction(&Instruction::I32Sub);
-            span.store(f);
-            span.load(f);
-            f.instruction(&Instruction::If(BlockType::Empty));
-            construction.copy_units_range_from(out_pos, source, pos, span, s, f);
-            f.instruction(&Instruction::End);
-            f.branch_to_label(sparse_done);
-            f.instruction(&Instruction::End);
+            {
+                let remaining_escapes = escape_count;
+                remaining_escapes.load(f);
+                f.instruction(&Instruction::I32Const(1));
+                f.instruction(&Instruction::I32Sub);
+                remaining_escapes.store(f);
 
-            // Another escape exists in `pos..closing_quote`. Skip `CodeUnitFind`
-            // on adjacent escapes (e.g. `\r\n`, `\uD83D\uDCA7`).
-            s.array_type::<CodeUnitArray>()
-                .read(source, pos, s, f)
-                .store(unit, f);
-            unit.load(f);
-            f.instruction(&Instruction::I32Const(0x5C));
-            f.instruction(&Instruction::I32Ne);
-            f.instruction(&Instruction::If(BlockType::Empty));
-            s.call_helper(
-                crate::runtime_helpers::CodeUnitFindArguments::new(
-                    source,
-                    pos,
-                    closing_quote,
-                    GcIndex::Constant(0x5C),
-                ),
-                base,
-                f,
-            )
-            .store(next_bs, f);
-            next_bs.load(f);
-            pos.load(f);
-            f.instruction(&Instruction::I32Sub);
-            span.store(f);
-            construction.copy_units_range_from(out_pos, source, pos, span, s, f);
-            out_pos.load(f);
-            span.load(f);
-            f.instruction(&Instruction::I32Add);
-            out_pos.store(f);
-            next_bs.load(f);
-            pos.store(f);
-            f.instruction(&Instruction::End);
-            f.branch_to_label(sparse_loop);
+                let next_bs = s.reserve_i32_local(f);
+                let span = s.reserve_i32_local(f);
+                f.instruction(&Instruction::Block(BlockType::Empty));
+                let sparse_done = f.label_depth();
+                f.instruction(&Instruction::Loop(BlockType::Empty));
+                let sparse_loop = f.label_depth();
 
-            f.instruction(&Instruction::End); // end sparse_loop
-            f.instruction(&Instruction::End); // end sparse_done
-            s.release_i32_local(span, f);
-            s.release_i32_local(next_bs, f);
+                // Precondition: `pos < closing_quote && source[pos] == '\\'` and
+                // `remaining_escapes >= 1`.
+                pos.load(f);
+                f.instruction(&Instruction::I32Const(1));
+                f.instruction(&Instruction::I32Add);
+                pos.store(f);
+                emit_decode_valid_escape_after_backslash(source, pos, unit, s, f);
+                construction.write(out_pos, unit, s, f);
+                out_pos.load(f);
+                f.instruction(&Instruction::I32Const(1));
+                f.instruction(&Instruction::I32Add);
+                out_pos.store(f);
+
+                remaining_escapes.load(f);
+                f.instruction(&Instruction::I32Const(1));
+                f.instruction(&Instruction::I32Sub);
+                remaining_escapes.store(f);
+                remaining_escapes.load(f);
+                f.instruction(&Instruction::I32Eqz);
+                f.instruction(&Instruction::If(BlockType::Empty));
+                // Final escape decoded: remaining `pos..closing_quote` is plain.
+                closing_quote.load(f);
+                pos.load(f);
+                f.instruction(&Instruction::I32Sub);
+                span.store(f);
+                span.load(f);
+                f.instruction(&Instruction::If(BlockType::Empty));
+                construction.copy_units_range_from(out_pos, source, pos, span, s, f);
+                f.instruction(&Instruction::End);
+                f.branch_to_label(sparse_done);
+                f.instruction(&Instruction::End);
+
+                // Another escape exists in `pos..closing_quote`. Skip `CodeUnitFind`
+                // on adjacent escapes (e.g. `\r\n`, `\uD83D\uDCA7`).
+                s.array_type::<CodeUnitArray>()
+                    .read(source, pos, s, f)
+                    .store(unit, f);
+                unit.load(f);
+                f.instruction(&Instruction::I32Const(0x5C));
+                f.instruction(&Instruction::I32Ne);
+                f.instruction(&Instruction::If(BlockType::Empty));
+                s.call_helper(
+                    crate::runtime_helpers::CodeUnitFindArguments::new(
+                        source,
+                        pos,
+                        closing_quote,
+                        GcIndex::Constant(0x5C),
+                    ),
+                    base,
+                    f,
+                )
+                .store(next_bs, f);
+                next_bs.load(f);
+                pos.load(f);
+                f.instruction(&Instruction::I32Sub);
+                span.store(f);
+                construction.copy_units_range_from(out_pos, source, pos, span, s, f);
+                out_pos.load(f);
+                span.load(f);
+                f.instruction(&Instruction::I32Add);
+                out_pos.store(f);
+                next_bs.load(f);
+                pos.store(f);
+                f.instruction(&Instruction::End);
+                f.branch_to_label(sparse_loop);
+
+                f.instruction(&Instruction::End); // end sparse_loop
+                f.instruction(&Instruction::End); // end sparse_done
+                s.release_i32_local(span, f);
+                s.release_i32_local(next_bs, f);
+            }
+            f.instruction(&Instruction::Else);
         }
-        f.instruction(&Instruction::Else);
         {
             // Dense Pass 2: tight register-resident loop with one branch per
             // plain unit (`pos < closing_quote` holds at entry).
@@ -1026,7 +1063,9 @@ impl FunctionBuilder<'_> {
             f.branch_if_to_label(dense_loop);
             f.instruction(&Instruction::End); // end dense_loop
         }
-        f.instruction(&Instruction::End);
+        if !self.is_pruned_for_size() {
+            f.instruction(&Instruction::End);
+        }
 
         emit_json_escaped_success(&out, closing_quote, construction, s, f);
         for local in [out_pos, raw_len, closing_quote, escape_count] {
@@ -1069,6 +1108,41 @@ impl FunctionBuilder<'_> {
         let result = s
             .reserve_gc_local::<StringValue, Nullable>(f)
             .initialize_null(s, f);
+
+        if cursor.pruned_utf16_only {
+            if let Some(base) = self.runtime_helper_base {
+                let src_units = s
+                    .reserve_gc_local(f)
+                    .initialize(cursor.units.load(s, f).require_non_null(f), f);
+                let parsed = s.reserve_value_local(f);
+                s.call_helper(
+                    crate::runtime_helpers::JsonParseEscapedStringArguments::new(
+                        &src_units, start, cursor.at, cursor.end,
+                    ),
+                    base,
+                    f,
+                )
+                .store(&parsed, f);
+                parsed.tag().load(f);
+                f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::String.tag()));
+                f.instruction(&Instruction::I32Ne);
+                self.open_frame(ControlFrameKind::If, f);
+                self.emit_json_bad_text(realm, message, f)?;
+                self.pop_control(ControlFrameKind::If);
+                f.instruction(&Instruction::End);
+                parsed.scalar().load(f);
+                f.instruction(&Instruction::I32WrapI64);
+                cursor.at.store(f);
+                result.replace(parsed.cast_reference::<StringValue>(s, f).nullable(), f);
+                parsed.clear(f);
+                src_units.clear(f);
+                let string = s
+                    .reserve_gc_local(f)
+                    .initialize(result.load(s, f).require_non_null(f), f);
+                result.clear(f);
+                return Ok(string);
+            }
+        }
 
         cursor.bytes.load(s, f).is_null(f);
         self.open_frame(ControlFrameKind::If, f);

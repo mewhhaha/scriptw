@@ -83,33 +83,35 @@ impl<'a> FunctionBuilder<'a> {
         self.emit_branch_to_target(exit, &mut function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
-        let found = self.emit_raw_numeric_array_own_data_read(
-            &parameters.target,
-            &parameters.key,
-            &result,
-            &mut function,
-        );
-        found.load(&mut function);
-        self.runtime_schema()
-            .release_i32_local(found, &mut function);
-        self.emit_branch_if_to_target(exit, &mut function);
-        let character = self.emit_raw_numeric_string_index_read(
-            &parameters.target,
-            &parameters.key,
-            &result,
-            &mut function,
-        );
-        character.load(&mut function);
-        self.runtime_schema()
-            .release_i32_local(character, &mut function);
-        self.emit_branch_if_to_target(exit, &mut function);
-        self.emit_compact_raw_string_read(
-            &parameters.target,
-            &parameters.key,
-            &result,
-            exit,
-            &mut function,
-        );
+        if !self.is_pruned_for_size() {
+            let found = self.emit_raw_numeric_array_own_data_read(
+                &parameters.target,
+                &parameters.key,
+                &result,
+                &mut function,
+            );
+            found.load(&mut function);
+            self.runtime_schema()
+                .release_i32_local(found, &mut function);
+            self.emit_branch_if_to_target(exit, &mut function);
+            let character = self.emit_raw_numeric_string_index_read(
+                &parameters.target,
+                &parameters.key,
+                &result,
+                &mut function,
+            );
+            character.load(&mut function);
+            self.runtime_schema()
+                .release_i32_local(character, &mut function);
+            self.emit_branch_if_to_target(exit, &mut function);
+            self.emit_compact_raw_string_read(
+                &parameters.target,
+                &parameters.key,
+                &result,
+                exit,
+                &mut function,
+            );
+        }
         let key = self.emit_value_to_property_key_locals_or_branch(
             &parameters.key,
             &result,
@@ -562,13 +564,19 @@ impl<'a> FunctionBuilder<'a> {
         function: &mut Function,
     ) {
         if let Some(base) = self.runtime_helper_base {
-            crate::gc_types::pack_value_ref_fast_or_call(
-                value,
-                destination,
-                self.runtime_schema(),
-                base,
-                function,
-            );
+            if self.compact_source_operations() {
+                self.runtime_schema()
+                    .call_pack_helper(value, base, function)
+                    .store(destination, function);
+            } else {
+                crate::gc_types::pack_value_ref_fast_or_call(
+                    value,
+                    destination,
+                    self.runtime_schema(),
+                    base,
+                    function,
+                );
+            }
         } else {
             crate::gc_types::pack_value_to_eqref(
                 value,
@@ -693,7 +701,7 @@ impl<'a> FunctionBuilder<'a> {
             );
             return;
         }
-        if self.is_builtin_guard_miss() {
+        if self.is_builtin_guard_miss() || self.compact_source_operations() {
             self.emit_unpack_eqref_into_value(source, destination, function);
             return;
         }
@@ -996,59 +1004,22 @@ impl<'a> FunctionBuilder<'a> {
         Ok(self.finish_function(function))
     }
 
-    /// Three registered hint-specific entries consume their actual typed
-    /// parameter owners and return Value or throw via `$t0`.
-    pub(super) fn compile_value_to_primitive_helper(
-        &mut self,
-        hint: ToPrimitiveHint,
-    ) -> Result<Function, EmitError> {
-        let mut function = self.begin_helper_body(RuntimeHelperId::helper_for(hint));
+    /// Sole registered ToPrimitive helper consuming a hint code
+    /// (0 = default, 1 = number, 2 = string) and returning Value or throwing via `$t0`.
+    pub(super) fn compile_value_to_primitive_helper(&mut self) -> Result<Function, EmitError> {
+        let mut function = self.begin_helper_body(RuntimeHelperId::ValueToPrimitive);
         let schema = self.runtime_schema();
+        let parameters = self
+            .helper_parameters::<crate::runtime_helpers::ValueToPrimitiveParameters>(&mut function);
         let result = schema.reserve_completion(&mut function);
-        match hint {
-            ToPrimitiveHint::Default => {
-                let parameters = self
-                    .helper_parameters::<crate::runtime_helpers::ValueToPrimitiveDefaultParameters>(
-                        &mut function,
-                    );
-                self.emit_tagged_to_primitive_locals_pending_inner(
-                    hint,
-                    &parameters.input,
-                    &result,
-                    &mut function,
-                )?;
-                self.emit_completion_return_values(&result, &mut function);
-                parameters.release(&mut function);
-            }
-            ToPrimitiveHint::Number => {
-                let parameters = self
-                    .helper_parameters::<crate::runtime_helpers::ValueToPrimitiveNumberParameters>(
-                        &mut function,
-                    );
-                self.emit_tagged_to_primitive_locals_pending_inner(
-                    hint,
-                    &parameters.input,
-                    &result,
-                    &mut function,
-                )?;
-                self.emit_completion_return_values(&result, &mut function);
-                parameters.release(&mut function);
-            }
-            ToPrimitiveHint::String => {
-                let parameters = self
-                    .helper_parameters::<crate::runtime_helpers::ValueToPrimitiveStringParameters>(
-                        &mut function,
-                    );
-                self.emit_tagged_to_primitive_locals_pending_inner(
-                    hint,
-                    &parameters.input,
-                    &result,
-                    &mut function,
-                )?;
-                self.emit_completion_return_values(&result, &mut function);
-                parameters.release(&mut function);
-            }
-        }
+        self.emit_tagged_to_primitive_locals_pending_dynamic(
+            parameters.hint,
+            &parameters.input,
+            &result,
+            &mut function,
+        )?;
+        self.emit_completion_return_values(&result, &mut function);
+        parameters.release(&mut function);
         result.clear(&mut function);
         function.instruction(&Instruction::End);
         Ok(self.finish_function(function))

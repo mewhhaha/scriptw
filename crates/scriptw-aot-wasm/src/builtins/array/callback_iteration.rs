@@ -293,6 +293,23 @@ impl FunctionBuilder<'_> {
         pending: &CompletionLocals,
         f: &mut Function,
     ) -> Result<(), EmitError> {
+        if self.is_pruned_for_size() {
+            if let Some(edge) = packed_edge {
+                edge.clear(f);
+            }
+            if let Some(present) = present {
+                self.emit_array_native_has_and_get_index(
+                    receiver, index, output, present, pending, f,
+                )?;
+            } else {
+                self.emit_typed_array_or_object_index_read_from_locals(
+                    receiver, index, pending, f,
+                )?;
+                self.emit_array_native_propagate(pending, f);
+                output.copy_from(pending.value(), f);
+            }
+            return Ok(());
+        }
         let done = self.open_frame(ControlFrameKind::Block, f);
         let generic = self.open_frame(ControlFrameKind::Block, f);
         self.rarely_taken(generic, f);
@@ -431,6 +448,18 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) -> Result<(), EmitError> {
         let s = self.runtime_schema();
+        if self.is_pruned_for_size() {
+            let pending = s.reserve_completion(f);
+            let key = self.emit_array_native_index_key(index, f)?;
+            self.emit_create_data_property_or_throw(target, &key, value, &pending, f)?;
+            key.clear(f);
+            self.emit_array_native_propagate(&pending, f);
+            pending.clear(f);
+            if append {
+                self.emit_increment_local(index, 1, f);
+            }
+            return Ok(());
+        }
         let written = self.open_frame(ControlFrameKind::Block, f);
         let generic = self.open_frame(ControlFrameKind::Block, f);
         let array = s.reserve_gc_local(f).initialize(

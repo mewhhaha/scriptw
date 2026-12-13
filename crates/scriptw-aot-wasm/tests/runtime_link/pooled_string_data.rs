@@ -54,7 +54,7 @@ fn named_function_body(bytes: &[u8], name: &str) -> Vec<u8> {
         }
     }
     let ordinal = function_index
-        .expect("shared coercion helper is emitted in the runtime")
+        .unwrap_or_else(|| panic!("missing runtime function {name}"))
         .checked_sub(imported_functions)
         .expect("shared coercion helper is defined, not imported");
     let range = bodies
@@ -123,7 +123,7 @@ fn emit_literal(length: usize, marker: &str) -> (WasmArtifact, u32, Vec<u8>) {
         .body_bytes
         .bytes();
     let runtime = artifact.runtime().expect("literal program links a runtime");
-    let helper = named_function_body(runtime.bytes(), "helper::value_to_primitive_number");
+    let helper = named_function_body(runtime.bytes(), "helper::value_to_primitive");
     (artifact, main_size, helper)
 }
 

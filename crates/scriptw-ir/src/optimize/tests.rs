@@ -850,3 +850,52 @@ fn local_record_projects_fields_through_branches_and_loops_only_while_private() 
         assert!(stmts_contain_object_literal_with_key(stmts, "x"), "{name}");
     }
 }
+
+#[test]
+fn local_record_projects_conditional_keys_only_when_both_fields_are_private() {
+    let program = lower_script(
+        r#"
+        function select(x, y, choose) {
+            var record = { x, y };
+            return record[choose() ? "y" : "x"];
+        }
+        function loop() {
+            var record = { x: 7, y: 11 };
+            var sum = 0;
+            for (var i = 0; i < 1024; i++) sum += record[i % 2 ? "x" : "y"];
+            print(sum);
+        }
+        function inherited(x, flag) {
+            var record = { x };
+            return record[flag ? "x" : "toString"];
+        }
+        function escapes(x, y, choose) {
+            var record = { x, y };
+            return record[choose(record) ? "x" : "y"];
+        }
+        "#,
+    );
+    let [StatementIr::Var(fields), StatementIr::Return(result)] =
+        find_fn(&program, "select").body.statements.as_slice()
+    else {
+        panic!("expected field initializers followed by a return");
+    };
+    let ExprIr::Conditional {
+        condition,
+        then_expr,
+        else_expr,
+    } = &result.expr
+    else {
+        panic!("expected the original key selection to choose the field");
+    };
+    assert!(matches!(condition.expr, ExprIr::CallIndirect { .. }));
+    assert!(expr_contains_identifier(then_expr, &fields[1].name));
+    assert!(expr_contains_identifier(else_expr, &fields[0].name));
+    let stmts = &find_fn(&program, "loop").body.statements;
+    assert!(!stmts_contain_object_literal_with_key(stmts, "x"));
+    assert!(!stmts_contain_identifier(stmts, "record"));
+    for name in ["inherited", "escapes"] {
+        let stmts = &find_fn(&program, name).body.statements;
+        assert!(stmts_contain_object_literal_with_key(stmts, "x"), "{name}");
+    }
+}

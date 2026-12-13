@@ -279,10 +279,35 @@ fn stored_descriptor_read_and_compatibility_owners_have_a_closed_source_census()
         5,
         "one reader, two compatibility sites, Arguments value and Namespace value; merge retains its two immutable accessor edges directly"
     );
+    let array_length = rust_code(bounded(
+        DEFINE_PROPERTY_SOURCE,
+        "pub(crate) fn emit_array_set_length_descriptor(",
+        "fn emit_array_length_descriptor(",
+    ));
+    // Both inline paths must validate the normalized descriptor. The shared
+    // helper receives a packed copy of exactly that same descriptor.
+    let array_length = array_length.normalized.replace(",)", ")");
+    assert_eq!(
+        array_length.matches("self.emit_validate_stored_descriptor(&record,&normalized_descriptor,valid,function)").count(),
+        2
+    );
+    assert!(array_length
+        .contains("letpacked=self.emit_pack_partial_descriptor(&normalized_descriptor,function);"));
+    assert!(array_length.contains("ValidateStoredDescriptorArguments::new(&record,&packed)"));
+    let helper = rust_code(bounded(
+        DEFINE_PROPERTY_SOURCE,
+        "pub(crate) fn compile_validate_stored_descriptor_helper(",
+        "pub(crate) fn compile_merge_property_descriptor_helper(",
+    ));
+    assert!(helper.normalized.contains(concat!(
+        "self.emit_with_unpacked_partial_descriptor(&parameters.incoming,&mutfunction,",
+        "|builder,incoming,function|{",
+        "builder.emit_validate_stored_descriptor(&parameters.record,incoming,valid,function,)"
+    )));
     assert_eq!(
         count_identifier_in_rust_sources(&source_root, "emit_validate_stored_descriptor"),
-        10,
-        "one complete-record consumer and nine ordinary/exotic/Proxy callers"
+        12,
+        "one declaration, eight other ordinary/exotic/Proxy calls, two array-length paths and one shared helper"
     );
     let signature = bounded(
         DEFINE_PROPERTY_SOURCE,

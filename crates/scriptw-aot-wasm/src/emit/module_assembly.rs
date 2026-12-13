@@ -439,10 +439,13 @@ fn emit_script_module_with_factory(
         crate::profile::collect::ProfileMemory::after(program_memories),
         property_access,
         compile_program
-            && matches!(
+            && (matches!(
                 kind.source_compilation_profile(),
                 crate::RuntimeSourceCompilationProfile::NativeHost
-            ),
+            ) || matches!(
+                builtin_filter,
+                crate::builtin_pruning::BuiltinFilter::Pruned(_)
+            )),
     )
     .with_record_layouts(if compile_program {
         &source.program
@@ -638,6 +641,7 @@ fn emit_script_module_with_factory(
                 destination.push(local_arguments_adapter::compile(
                     entry,
                     module_package.schema(),
+                    runtime_helper_base.filter(|_| !runtime_bootstrap_plan.full_standard_globals),
                 )?);
                 local_argument_functions.push(builder.compile_callable()?);
             } else {
@@ -694,6 +698,7 @@ fn emit_script_module_with_factory(
             compiled_functions.push(local_arguments_adapter::compile(
                 entry,
                 module_package.schema(),
+                runtime_helper_base.filter(|_| !runtime_bootstrap_plan.full_standard_globals),
             )?);
             let native = crate::function_entry::NativeLocalArgumentsBuiltin::from_builtin(*builtin)
                 .expect("native local entry belongs to the closed admitted set");
@@ -1145,34 +1150,20 @@ fn emit_script_module_with_factory(
             builder.compile_indexed_element_read_helper()
         })
         .transpose()?;
-    // One ToPrimitive body per hint, built from the closed `ToPrimitiveHint`
-    // domain rather than from three copied blocks, so a fourth hint is a
-    // compile error in `RuntimeHelperId::helper_for` and not a missing body
-    // here. `BTreeMap` keys them by helper id, so the order of this loop does
-    // not decide the order they are written in — `RuntimeHelperId::ALL` does.
-    let mut value_to_primitive_helper_functions: BTreeMap<RuntimeHelperId, Function> =
-        BTreeMap::new();
-    if compile_runtime {
-        for hint in [
-            ToPrimitiveHint::Default,
-            ToPrimitiveHint::Number,
-            ToPrimitiveHint::String,
-        ] {
+    let value_to_primitive_helper_function = compile_runtime
+        .then(|| {
             let mut builder = FunctionBuilder::new_runtime_operation_helper(
                 module_package.schema(),
-                RuntimeHelperId::helper_for(hint),
+                RuntimeHelperId::ValueToPrimitive,
                 string_pool,
                 &function_metas,
                 uses_heap,
                 runtime_bootstrap_plan.clone(),
                 runtime_helper_base,
             );
-            value_to_primitive_helper_functions.insert(
-                RuntimeHelperId::helper_for(hint),
-                builder.compile_value_to_primitive_helper(hint)?,
-            );
-        }
-    }
+            builder.compile_value_to_primitive_helper()
+        })
+        .transpose()?;
     let value_to_property_key_helper_function = compile_runtime
         .then(|| {
             let mut builder = FunctionBuilder::new_runtime_operation_helper(
@@ -1764,19 +1755,11 @@ fn emit_script_module_with_factory(
             indexed_element_read_helper_function
                 .expect("indexed element-read helper must exist when heap is enabled"),
         );
-        for hint in [
-            ToPrimitiveHint::Default,
-            ToPrimitiveHint::Number,
-            ToPrimitiveHint::String,
-        ] {
-            let helper = RuntimeHelperId::helper_for(hint);
-            helper_bodies.insert(
-                helper,
-                value_to_primitive_helper_functions
-                    .remove(&helper)
-                    .expect("every ToPrimitive hint helper must exist when heap is enabled"),
-            );
-        }
+        helper_bodies.insert(
+            RuntimeHelperId::ValueToPrimitive,
+            value_to_primitive_helper_function
+                .expect("to-primitive helper must exist when heap is enabled"),
+        );
         helper_bodies.insert(
             RuntimeHelperId::ValueToPropertyKey,
             value_to_property_key_helper_function
@@ -1971,7 +1954,12 @@ fn emit_script_module_with_factory(
             StringSplitJoin, compile_string_split_join_helper
         );
         if uses_json_stringify {
-            register_runtime_helper!(JsonAppendPrimitive, compile_json_append_primitive_helper);
+            register_runtime_helper!(
+                JsonAppendPrimitive, compile_json_append_primitive_helper;
+                JsonAppendIndent, compile_json_append_indent_helper;
+                JsonAppendMemberPrefix, compile_json_append_member_prefix_helper;
+                StringAccumulatorReserve, compile_string_accumulator_reserve_helper;
+            );
         }
         register_runtime_helper_if!(
             uses_json_stringify,
@@ -2047,13 +2035,15 @@ fn emit_script_module_with_factory(
         register_runtime_helper!(
             ObjectToPropertyDescriptor, compile_object_to_property_descriptor_helper;
             ObjectDefineOwnProperty, compile_object_define_own_property_helper;
+            NativeErrorMessageConstruct, compile_native_error_message_construct_helper;
+            InitNativeErrorIntrinsic, compile_init_native_error_intrinsic_helper;
+            CreateIterResultObject, compile_create_iter_result_object_helper;
+            ArraySpeciesCreate, compile_array_species_create_helper;
+            ValidateStoredDescriptor, compile_validate_stored_descriptor_helper;
+            MergePropertyDescriptor, compile_merge_property_descriptor_helper;
         );
-        let uses_object_define_properties = compiled_standard_builtins.iter().any(|b| {
-            matches!(
-                b,
-                StandardBuiltinId::ObjectDefineProperties | StandardBuiltinId::ObjectCreate
-            )
-        });
+        let uses_object_define_properties =
+            crate::builtin_pruning::uses_object_define_properties(&compiled_standard_builtins);
         register_runtime_helper_if!(
             uses_object_define_properties,
             ObjectDefineProperties,

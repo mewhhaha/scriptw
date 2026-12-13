@@ -12,7 +12,10 @@ standalone-only = ["scriptw-engine/standalone-only"]
 [dependencies]
 # The runner loads Portable native code and its Cargo execution receipt.
 scriptw-engine = { path = "../scriptw-engine", default-features = false, features = ["portable-native-only"] }
-wasmtime = { package = "wtime-aot-host", git = "https://github.com/mewhhaha/wtime.git", rev = "dd42e745d32f1d63ec9139d58401c9d80f8826b3" }
+wasmtime.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = "0.2.189"
 
 # The file loader has a native-code and immutable-file trust boundary.
 [lints.rust]

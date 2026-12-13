@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1032" height="461" viewBox="0 0 1032 461" role="img" aria-labelledby="title description">
+<title id="title">Scriptw on 17 fixed-input programs</title>
+<desc id="description">Linux x86-64  /  13 Dec 2026     •     Geometric means by program. Each panel starts at zero and uses its own scale.</desc>
+<rect width="1032" height="461" fill="#ffffff"/>
+<g font-family="DejaVu Sans, sans-serif">
+<text x="24" y="38" text-anchor="start" font-size="24" fill="#172c3c" font-weight="700">Scriptw on 17 fixed-input programs</text>
+<text x="24" y="67" text-anchor="start" font-size="15" fill="#465d6e" font-weight="400">Linux x86-64  /  13 Dec 2026     •     Geometric means by program. Each panel starts at zero and uses its own scale.</text>
+<text x="24" y="110" text-anchor="start" font-size="17" fill="#172c3c" font-weight="700">Execution</text>
+<text x="484" y="110" text-anchor="end" font-size="16" fill="#006b70" font-weight="700">115.4×</text>
+<text x="24" y="146" text-anchor="start" font-size="14" fill="#172c3c" font-weight="400">Baseline</text>
+<rect x="107" y="129" width="268.0" height="23" rx="2" fill="#849cb0"/>
+<text x="484" y="146" text-anchor="end" font-size="14" fill="#172c3c" font-weight="400">56.10 µs</text>
+<text x="24" y="181" text-anchor="start" font-size="14" fill="#172c3c" font-weight="400">Current</text>
+<rect x="107" y="164" width="2.3230352754356955" height="23" rx="2" fill="#006b70"/>
+<text x="484" y="181" text-anchor="end" font-size="14" fill="#172c3c" font-weight="700">0.486 µs</text>
+<text x="534" y="110" text-anchor="start" font-size="17" fill="#172c3c" font-weight="700">Fresh Store and execution</text>
+<text x="994" y="110" text-anchor="end" font-size="16" fill="#006b70" font-weight="700">26.4×</text>
+<text x="534" y="146" text-anchor="start" font-size="14" fill="#172c3c" font-weight="400">Baseline</text>
+<rect x="617" y="129" width="268.0" height="23" rx="2" fill="#849cb0"/>
+<text x="994" y="146" text-anchor="end" font-size="14" fill="#172c3c" font-weight="400">173.35 µs</text>
+<text x="534" y="181" text-anchor="start" font-size="14" fill="#172c3c" font-weight="400">Current</text>
+<rect x="617" y="164" width="10.142139286864621" height="23" rx="2" fill="#006b70"/>
+<text x="994" y="181" text-anchor="end" font-size="14" fill="#172c3c" font-weight="700">6.56 µs</text>
+<text x="24" y="254" text-anchor="start" font-size="17" fill="#172c3c" font-weight="700">Program Wasm</text>
+<text x="484" y="254" text-anchor="end" font-size="16" fill="#006b70" font-weight="700">105.5×</text>
+<text x="24" y="290" text-anchor="start" font-size="14" fill="#172c3c" font-weight="400">Baseline</text>
+<rect x="107" y="273" width="268.0" height="23" rx="2" fill="#849cb0"/>
+<text x="484" y="290" text-anchor="end" font-size="14" fill="#172c3c" font-weight="400">19,962 B</text>
+<text x="24" y="325" text-anchor="start" font-size="14" fill="#172c3c" font-weight="400">Current</text>
+<rect x="107" y="308" width="2.540395743166835" height="23" rx="2" fill="#006b70"/>
+<text x="484" y="325" text-anchor="end" font-size="14" fill="#172c3c" font-weight="700">189 B</text>
+<text x="534" y="254" text-anchor="start" font-size="17" fill="#172c3c" font-weight="700">Image with portable Wasm</text>
+<text x="994" y="254" text-anchor="end" font-size="16" fill="#006b70" font-weight="700">10.5×</text>
+<text x="534" y="290" text-anchor="start" font-size="14" fill="#172c3c" font-weight="400">Baseline</text>
+<rect x="617" y="273" width="268.0" height="23" rx="2" fill="#849cb0"/>
+<text x="994" y="290" text-anchor="end" font-size="14" fill="#172c3c" font-weight="400">140,668 B</text>
+<text x="534" y="325" text-anchor="start" font-size="14" fill="#172c3c" font-weight="400">Current</text>
+<rect x="617" y="308" width="25.58728150636027" height="23" rx="2" fill="#006b70"/>
+<text x="994" y="325" text-anchor="end" font-size="14" fill="#172c3c" font-weight="700">13,430 B</text>
+<text x="24" y="400" text-anchor="start" font-size="14" fill="#465d6e" font-weight="400">Baseline uses the December 11 control with its matching host. Current uses wtime v0.15.0. Ratios divide baseline by current.</text>
+<text x="24" y="431" text-anchor="start" font-size="14" fill="#465d6e" font-weight="400">The current compiler computes fixed results ahead of time. Timings exclude compilation, process launch and code loading.</text>
+</g>
+</svg>

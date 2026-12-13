@@ -26,7 +26,8 @@ impl FunctionBuilder<'_> {
         // A tail continuation admits the same route: the guarded native push
         // runs no user code, so only the caller's earlier retirement (stack
         // depth) distinguishes it from the proper tail call its miss keeps.
-        if !(1..=8).contains(&arguments.len())
+        if self.is_pruned_for_size()
+            || !(1..=8).contains(&arguments.len())
             || arguments.iter().any(|argument| {
                 matches!(
                     argument.expr,

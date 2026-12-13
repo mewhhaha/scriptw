@@ -436,8 +436,29 @@ impl StringPool {
         let allow_partial = standard_count > 0
             && standard_count < scriptw_ir::StandardBuiltinId::all_functions().len();
         self.append_runtime_intrinsic_property_layouts_with_partial(functions, allow_partial)?;
+        self.append_ryu_tables()?;
         self.append_runtime_string_descriptors()?;
         self.compiler_owned = self.boundary();
+        Ok(())
+    }
+
+    fn append_ryu_tables(&mut self) -> Result<(), EmitError> {
+        while !self.bytes.len().is_multiple_of(8) {
+            self.bytes.extend_from_slice(&[0]);
+        }
+        let table = crate::operations::number_to_string::ryu::encode_ryu_tables();
+        let address = u32::try_from(self.bytes.len())
+            .ok()
+            .and_then(|offset| STATIC_DATA_OFFSET.checked_add(offset))
+            .ok_or_else(|| EmitError::unsupported("Ryu tables exceed static data address space"))?;
+        address
+            .checked_add(
+                u32::try_from(table.len())
+                    .map_err(|_| EmitError::unsupported("Ryu tables exceed Wasm32"))?,
+            )
+            .ok_or_else(|| EmitError::unsupported("Ryu tables exceed static data address space"))?;
+        self.bytes.extend_from_slice(&table);
+        self.ryu_tables_ptr = Some(address);
         Ok(())
     }
 
@@ -469,6 +490,7 @@ impl StringPool {
             combining_class_count: base.combining_class_count,
             composition_table_ptr: base.composition_table_ptr,
             composition_count: base.composition_count,
+            ryu_tables_ptr: base.ryu_tables_ptr,
             ..Self::default()
         }
     }

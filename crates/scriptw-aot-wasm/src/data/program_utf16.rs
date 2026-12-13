@@ -26,6 +26,9 @@ impl StringPool {
         let mut budget = original.len().saturating_mul(64).min(64 * 1024 * 1024);
         let mut packed = Vec::with_capacity(original.len());
         let mut offsets = vec![0; count as usize];
+        let mut latin1_flags = vec![false; count as usize];
+        let mut utf16_end = 0usize;
+        let mut seen_latin1 = false;
         for entry in strings {
             let start = entry.code_units.byte_offset as usize - boundary.code_unit_bytes;
             let byte_len = entry
@@ -33,17 +36,32 @@ impl StringPool {
                 .byte_len()
                 .expect("pooled string byte length fits u32") as usize;
             let bytes = &original[start..start + byte_len];
-            let offset = if entry.code_units.is_latin1 {
-                match unaligned_substring(&packed, bytes, &mut budget) {
-                    Some(offset) => offset,
-                    None => {
+            let slot = (entry.index.ordinal() - boundary.strings) as usize;
+            let (offset, is_latin1) = if entry.code_units.is_latin1 {
+                if !seen_latin1 {
+                    utf16_end = packed.len();
+                    seen_latin1 = true;
+                }
+                if let Some(rel) = unaligned_substring(&packed[utf16_end..], bytes, &mut budget) {
+                    (utf16_end + rel, true)
+                } else if utf16_end > 0 && !bytes.is_empty() {
+                    let utf16_needle: Vec<u8> = bytes.iter().flat_map(|&b| [b, 0u8]).collect();
+                    if let Some(found) =
+                        aligned_substring(&packed[..utf16_end], &utf16_needle, &mut budget)
+                    {
+                        (found, false)
+                    } else {
                         let offset = packed.len();
                         packed.extend_from_slice(bytes);
-                        offset
+                        (offset, true)
                     }
+                } else {
+                    let offset = packed.len();
+                    packed.extend_from_slice(bytes);
+                    (offset, true)
                 }
             } else {
-                match aligned_substring(&packed, bytes, &mut budget) {
+                let offset = match aligned_substring(&packed, bytes, &mut budget) {
                     Some(offset) => offset,
                     None => {
                         if packed.len() % 2 != 0 {
@@ -53,7 +71,8 @@ impl StringPool {
                         packed.extend_from_slice(bytes);
                         offset
                     }
-                }
+                };
+                (offset, false)
             };
             let full_offset = u32::try_from(boundary.code_unit_bytes + offset)
                 .expect("packed literal image retains the original Wasm byte domain");
@@ -61,7 +80,8 @@ impl StringPool {
                 full_offset < LATIN1_LITERAL_OFFSET_FLAG,
                 "packed literal byte offset exceeds tagged 31-bit offset domain"
             );
-            offsets[(entry.index.ordinal() - boundary.strings) as usize] = full_offset;
+            offsets[slot] = full_offset;
+            latin1_flags[slot] = is_latin1;
         }
         if packed.len() >= original.len() {
             return;
@@ -72,8 +92,9 @@ impl StringPool {
             .replace_suffix(boundary.code_unit_bytes, packed);
         for entry in self.refs.program_values_mut() {
             if entry.index.ordinal() >= boundary.strings {
-                entry.code_units.byte_offset =
-                    offsets[(entry.index.ordinal() - boundary.strings) as usize];
+                let slot = (entry.index.ordinal() - boundary.strings) as usize;
+                entry.code_units.byte_offset = offsets[slot];
+                entry.code_units.is_latin1 = latin1_flags[slot];
             }
         }
     }

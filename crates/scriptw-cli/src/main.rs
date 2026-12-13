@@ -7,9 +7,9 @@ use scriptw_engine::{
     cache_status, configure_compilation_jobs, configure_precompiled_wasm_runtime,
     foreign::{ForeignFunctionDeclaration, ForeignModuleDeclaration, ForeignResultType},
     prune_caches, CompileOptions, CustomIntlProfile, CustomProfileId, EmbeddedRuntime, Engine,
-    ExecutionBackend, ForeignModuleRegistry, HostHooks, HostSurfacePolicy,
-    IntlCompilationProfile, ObservedCompletion, ObservedJsValue, PrecompiledEmbeddedProgram,
-    RealmBuilder, RunOptions, RunOutcome, WasiBuiltinPruning, WasiEmitOptions,
+    ExecutionBackend, ForeignModuleRegistry, HostHooks, HostSurfacePolicy, IntlCompilationProfile,
+    ObservedCompletion, ObservedJsValue, PrecompiledEmbeddedProgram, RealmBuilder, RunOptions,
+    RunOutcome, WasiBuiltinPruning, WasiEmitOptions,
 };
 use scriptw_test262::{
     differential::{
@@ -202,13 +202,13 @@ Commands:
                                         outlines program property access for smaller code;
                                         `-o` writes the program `.wasm` and `.runtime.wasm`
                                         sidecar if needed)
-  build wasi [--module] [--pruning auto|families|full] [-o PATH] <file>
+  build wasi [--module] [--pruning auto|static|families|full] [-o PATH] <file>
                                         compile JavaScript to a single self-contained
                                         WASI Preview 1 `.wasm` module exporting `_start`
                                         and `memory` (`.mjs` or `--module` enables ES
                                         modules with built-in `stdin` `readByte`)
   precompile [--policy speed|fast|size] [--module] [--standalone] [--native-only]
-             [--size-optimizer PATH] [--native-layout PATH] [--native-layout-map PATH]
+             [--pruning static] [--size-optimizer PATH] [--native-layout PATH] [--native-layout-map PATH]
              [--native-outline PATH] [--native-startup PATH] [--native-startup-map PATH]
              <file> -o <image>
                                         compile JavaScript to the embedding API's
@@ -219,6 +219,9 @@ Commands:
                                         shares the runtime's generic property paths.
                                         --standalone (also available for build wasm) targets
                                         execution through the program entry point only.
+                                        --pruning static (also for build wasi) assumes
+                                        every builtin name occurs literally in the source.
+                                        For precompile this requires --standalone.
                                         --native-only omits the portable program Wasm
                                         from the image to reduce its size.
                                         --size-optimizer uses a trusted wasm-opt on the
@@ -608,7 +611,10 @@ fn command_main(mut args: Vec<String>, stdout: OutputBuffer) -> Result<(), Strin
                         write_wasm_artifact_to_path(Path::new(&dump_path), &artifact.bytes, None)?;
                     }
                     if std::env::var_os("SCRIPTW_WASM_TRACE").is_some() {
-                        eprintln!("scriptw wasi trace: artifact bytes: {}", artifact.bytes.len());
+                        eprintln!(
+                            "scriptw wasi trace: artifact bytes: {}",
+                            artifact.bytes.len()
+                        );
                     }
                     if let Some(output_path) = output {
                         println!(
@@ -626,7 +632,9 @@ fn command_main(mut args: Vec<String>, stdout: OutputBuffer) -> Result<(), Strin
                     }
                     Ok(())
                 }
-                other => Err(format!("unknown build target: {other} (expected wasm or wasi)")),
+                other => Err(format!(
+                    "unknown build target: {other} (expected wasm or wasi)"
+                )),
             }
         }
         "types" | "typegen" => handle_types_command(args.collect()),
@@ -3742,8 +3750,8 @@ fn wasi_stdin_foreign_registry() -> Result<ForeignModuleRegistry, String> {
         ForeignResultType::Number,
     )
     .map_err(|err| err.to_string())?;
-    let stdin = ForeignModuleDeclaration::new("stdin", vec![read_byte])
-        .map_err(|err| err.to_string())?;
+    let stdin =
+        ForeignModuleDeclaration::new("stdin", vec![read_byte]).map_err(|err| err.to_string())?;
     ForeignModuleRegistry::new(vec![stdin]).map_err(|err| err.to_string())
 }
 
@@ -3839,14 +3847,15 @@ fn parse_build_wasi_args(args: &[String]) -> Result<ParsedBuildWasiArgs, String>
                 }
                 let value = args
                     .get(index + 1)
-                    .ok_or_else(|| "--pruning needs auto, families, or full".to_string())?;
+                    .ok_or_else(|| "--pruning needs auto, static, families, or full".to_string())?;
                 pruning = Some(match value.as_str() {
                     "auto" => WasiBuiltinPruning::Auto,
+                    "static" => WasiBuiltinPruning::Static,
                     "families" => WasiBuiltinPruning::Families,
                     "full" => WasiBuiltinPruning::Full,
                     other => {
                         return Err(format!(
-                            "unknown --pruning mode: {other} (expected auto, families, or full)"
+                            "unknown --pruning mode: {other} (expected auto, static, families, or full)"
                         ));
                     }
                 });
@@ -4004,7 +4013,9 @@ fn run_precompiled_image(
         .map_err(|error| format!("cannot create the precompiled Wasmtime Engine: {error:#}"))?;
     let runtime = EmbeddedRuntime::from_precompiled(&wasm_engine, &image)
         .map_err(|error| error.to_string())?;
-    let prepared = runtime.prepare_standard().map_err(|error| error.to_string())?;
+    let prepared = runtime
+        .prepare_standard()
+        .map_err(|error| error.to_string())?;
     let realm = RealmBuilder::new()
         .with_host_hooks(Box::new(StdoutHostHooks { output: stdout }))
         .build();
@@ -5792,8 +5803,12 @@ mod tests {
     fn usage_omits_the_removed_javascript_oracle() {
         assert!(!usage().contains("compare-js-oracle"));
         assert!(usage().contains("<file.js|file.mjs|file.swep>"));
-        assert!(usage().contains("build wasm [--module] [--standalone] [--compact] [-o PATH] <file>"));
-        assert!(usage().contains("build wasi [--module] [--pruning auto|families|full] [-o PATH] <file>"));
+        assert!(
+            usage().contains("build wasm [--module] [--standalone] [--compact] [-o PATH] <file>")
+        );
+        assert!(usage().contains(
+            "build wasi [--module] [--pruning auto|static|families|full] [-o PATH] <file>"
+        ));
     }
 
     #[test]
@@ -5909,12 +5924,10 @@ mod tests {
             "--standalone".into()
         ])
         .is_err());
-        assert!(parse_build_wasm_args(&[
-            "app.js".into(),
-            "--compact".into(),
-            "--compact".into()
-        ])
-        .is_err());
+        assert!(
+            parse_build_wasm_args(&["app.js".into(), "--compact".into(), "--compact".into()])
+                .is_err()
+        );
         assert!(parse_build_wasm_args(&["--unknown".to_string(), "app.js".to_string()]).is_err());
         assert!(parse_build_wasm_args(&["a.js".to_string(), "b.js".to_string()]).is_err());
     }
@@ -5954,7 +5967,9 @@ mod tests {
             WasiBuiltinPruning::Full
         );
         assert!(parse_build_wasi_args(&[]).is_err());
-        assert!(parse_build_wasi_args(&["--pruning".into(), "bogus".into(), "a.js".into()]).is_err());
+        assert!(
+            parse_build_wasi_args(&["--pruning".into(), "bogus".into(), "a.js".into()]).is_err()
+        );
     }
 
     #[test]

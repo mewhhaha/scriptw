@@ -1,24 +1,24 @@
 {
   "files": [
     {
-      "bytes": 92395,
+      "bytes": 92409,
       "path": "Cargo.lock",
-      "sha256": "e9ca3c4b69879c2e002b04a6a2777399f76a1fd77bfe0561426f3139658be3a3"
+      "sha256": "ec5597bcde70f5b9a8e6d02cec6d3849a3c19f6eb94995d70617d352228aa7ef"
     },
     {
-      "bytes": 6699,
+      "bytes": 6938,
       "path": "Cargo.toml",
-      "sha256": "8a6e8e0f201da7f1ef56f27460731a017f7d1480433fdbe9c1568e0719e2c5fa"
+      "sha256": "9f8db037fe810cb78a0a1b8876779ad961d56085803c8dfa7336c99c3d8ee9c7"
     },
     {
-      "bytes": 143016,
+      "bytes": 143590,
       "path": "crates/scriptw-aot-wasm/src/emit.rs",
-      "sha256": "9b7e33e608e8efd9b29fc13dd562e583b81950b772e373d5469ea289b3ec4f88"
+      "sha256": "0d181e61748f209aa21309d1606fa0c3b6ea1f1c9a99346c8f1121fb23cb6f1e"
     },
     {
-      "bytes": 126507,
+      "bytes": 126501,
       "path": "crates/scriptw-aot-wasm/src/emit/module_assembly.rs",
-      "sha256": "af2c21817a41721485428a13818f40741a8c7ee95320dfaae11a24b3a7934892"
+      "sha256": "f31e3b89843e19dfeff29e6ff4013e156d8b9b0f13ef0e2d7d0611efbfe81b5c"
     },
     {
       "bytes": 37057,
@@ -193,7 +193,7 @@
     {
       "bytes": 13222,
       "path": "crates/scriptw-intl/data/list-icu-2/manifest.json",
-      "sha256": "2f9b86c4f009f891fc7f4b9aae3442fa57807fd54c7679e92f3ebef6854f6c81"
+      "sha256": "fa4d0944d058e8d42ddb859cb958b59c4a17e6ada2359af80d755684413102b3"
     },
     {
       "bytes": 3352,
@@ -378,7 +378,7 @@
     {
       "bytes": 327,
       "path": "crates/scriptw-intl/src/list_format/identity.rs",
-      "sha256": "9263cf4d46f8951b1ad8ed6daacbec1e8b9cc700f51163227002d4f735947cdc"
+      "sha256": "5dbf52e209d7aabdffb538319a9d2105b8ae06c911b74c6387f3aeac074c4cb3"
     },
     {
       "bytes": 5033,
@@ -1094,7 +1094,7 @@
       "version": "1.0.23"
     }
   ],
-  "provider_data_sha256": "8a7aca2db291d7366edf87d3c3a4abf9792ef720e15546f218842846f06a31c4",
+  "provider_data_sha256": "956373eaab2483454fef772f352bc9c5a561ea8d05392090094960564b595ce5",
   "schema_version": 1,
   "scope": "actual immutable native Duration image, retained selected Number/List owners, global/native/host source, complete primitive codecs and primary CLDR47 authority; native and AOT execution pending",
   "service": "DurationFormat"

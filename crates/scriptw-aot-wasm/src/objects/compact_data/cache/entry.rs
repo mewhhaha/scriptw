@@ -286,7 +286,7 @@ impl FunctionBuilder<'_> {
             .helper_parameters::<crate::runtime_helpers::CachedPropertyReadParameters>(&mut body);
         let f = &mut body;
         let s = self.runtime_schema();
-        if self.is_pruned_runtime() {
+        if self.is_pruned_for_size() {
             let target_val = s.reserve_value_local(f);
             self.emit_unpack_eqref_into_value(&p.target, &target_val, f);
             let name = s.reserve_gc_local(f).initialize(
@@ -1857,7 +1857,7 @@ impl FunctionBuilder<'_> {
             .helper_parameters::<crate::runtime_helpers::CachedPropertyWriteParameters>(&mut body);
         let f = &mut body;
         let s = self.runtime_schema();
-        if self.is_pruned_runtime() {
+        if self.is_pruned_for_size() {
             let target_val = s.reserve_value_local(f);
             self.emit_unpack_eqref_into_value(&p.target, &target_val, f);
             let receiver_val = s.reserve_value_local(f);

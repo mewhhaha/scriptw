@@ -45,6 +45,7 @@ struct PrecompileArgs {
     source: String,
     module: bool,
     standalone: bool,
+    static_builtins: bool,
     native_only: bool,
     size_optimizer: Option<PathBuf>,
     native_layout: Option<PathBuf>,
@@ -64,6 +65,7 @@ fn parse(args: &[String]) -> Result<PrecompileArgs, String> {
     let mut source = None;
     let mut force_module = false;
     let mut standalone = false;
+    let mut static_builtins = false;
     let mut native_only = false;
     let mut size_optimizer = None;
     let mut native_layout = None;
@@ -129,6 +131,12 @@ fn parse(args: &[String]) -> Result<PrecompileArgs, String> {
             }
             "--module" if !force_module => force_module = true,
             "--standalone" if !standalone => standalone = true,
+            "--pruning" if !static_builtins => {
+                if args.next().map(String::as_str) != Some("static") {
+                    return Err("precompile supports only --pruning static".into());
+                }
+                static_builtins = true;
+            }
             "--native-only" if !native_only => native_only = true,
             "--policy"
             | "-o"
@@ -157,6 +165,7 @@ fn parse(args: &[String]) -> Result<PrecompileArgs, String> {
         policy: policy.unwrap_or_default(),
         module: force_module || super::is_module_path(&source),
         standalone,
+        static_builtins,
         native_only,
         size_optimizer,
         native_layout,
@@ -319,6 +328,7 @@ pub(super) fn command(
         source: path,
         module,
         standalone,
+        static_builtins,
         native_only,
         size_optimizer,
         native_layout,
@@ -354,6 +364,7 @@ pub(super) fn command(
     let startup = native_startup.as_deref().map(load_startup).transpose()?;
     let source = super::read_source(&path)?;
     let compiler = Engine::new(RealmBuilder::new().build());
+    let has_execution_profile = !matches!(execution_profile, ExecutionProfileUse::None);
     let options = CompileOptions {
         filename: Some(path.clone()),
         host_surface_policy,
@@ -366,12 +377,36 @@ pub(super) fn command(
         compiler.compile_script(&source, options)
     }
     .map_err(|error| error.to_string())?;
-    let artifact = match policy {
-        _ if standalone => compiler.emit_wasm_standalone(&unit, policy == PrecompilePolicy::Size),
-        PrecompilePolicy::Size => compiler.emit_wasm_compact(&unit),
-        PrecompilePolicy::Speed | PrecompilePolicy::Fast => compiler.emit_wasm(&unit),
+    let can_prune_standalone = !module
+        && policy != PrecompilePolicy::Fast
+        && standalone
+        && !has_execution_profile
+        && size_optimizer.is_none()
+        && placement.is_none()
+        && native_layout_map.is_none()
+        && startup.is_none()
+        && native_startup_map.is_none();
+    if static_builtins && !can_prune_standalone {
+        return Err("--pruning static requires --standalone on a script with speed or size policy and no profile, optimizer or layout options".into());
     }
-    .map_err(|error| error.to_string())?;
+    let pruned_standalone = if static_builtins {
+        compiler
+            .emit_wasm_standalone_pruned(&unit, policy == PrecompilePolicy::Size)
+            .map_err(|error| error.to_string())?
+    } else {
+        None
+    };
+    let artifact = match pruned_standalone {
+        Some(artifact) => artifact,
+        None => match policy {
+            _ if standalone => {
+                compiler.emit_wasm_standalone(&unit, policy == PrecompilePolicy::Size)
+            }
+            PrecompilePolicy::Size => compiler.emit_wasm_compact(&unit),
+            PrecompilePolicy::Speed | PrecompilePolicy::Fast => compiler.emit_wasm(&unit),
+        }
+        .map_err(|error| error.to_string())?,
+    };
     drop(unit);
     drop(compiler);
     let jobs = CompilationJobs::current();
@@ -557,6 +592,7 @@ mod tests {
                 source: "app.js".into(),
                 module: false,
                 standalone: false,
+                static_builtins: false,
                 native_only: false,
                 size_optimizer: None,
                 native_layout: None,

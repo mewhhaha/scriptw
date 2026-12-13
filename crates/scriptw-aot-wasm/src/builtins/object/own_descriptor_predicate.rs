@@ -30,62 +30,64 @@ impl FunctionBuilder<'_> {
                 self.emit_builtin_arg_to_value(0, &key_value, function);
             }
         }
-        // When both operands are already an actual OrdinaryObject and a String,
-        // neither ToObject nor ToPropertyKey can observe or throw, regardless of
-        // the spec's coercion order between the static and prototype forms.
-        receiver.tag().load(function);
-        function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Object.tag()));
-        function.instruction(&Instruction::I32Eq);
-        key_value.tag().load(function);
-        function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::String.tag()));
-        function.instruction(&Instruction::I32Eq);
-        function.instruction(&Instruction::I32And);
-        receiver.reference().load(function);
-        function.instruction(&Instruction::RefTestNonNull(
-            schema
-                .reference_type::<OrdinaryObject>(crate::gc_types::GcNullability::NonNullable)
-                .heap_type,
-        ));
-        function.instruction(&Instruction::I32And);
-        self.open_frame(ControlFrameKind::If, function);
-        let ordinary = schema.reserve_gc_local(function).initialize(
-            receiver.cast_reference::<OrdinaryObject>(schema, function),
-            function,
-        );
-        let key_string = schema.reserve_gc_local(function).initialize(
-            key_value.cast_reference::<StringValue>(schema, function),
-            function,
-        );
-        let own_known = (!matches!(
-            builtin,
-            OwnDescriptorPredicateBuiltin::PrototypePropertyIsEnumerable
-        ))
-        .then(|| self.open_frame(ControlFrameKind::Block, function));
-        if let Some(own_known) = own_known {
-            let miss = self.open_frame(ControlFrameKind::Block, function);
-            schema.emit_hinted_compact_own_key_or_branch(
-                &ordinary,
-                &key_string,
-                self.local_branch_label(miss),
+        if !self.is_pruned_for_size() {
+            // When both operands are already an actual OrdinaryObject and a String,
+            // neither ToObject nor ToPropertyKey can observe or throw, regardless of
+            // the spec's coercion order between the static and prototype forms.
+            receiver.tag().load(function);
+            function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Object.tag()));
+            function.instruction(&Instruction::I32Eq);
+            key_value.tag().load(function);
+            function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::String.tag()));
+            function.instruction(&Instruction::I32Eq);
+            function.instruction(&Instruction::I32And);
+            receiver.reference().load(function);
+            function.instruction(&Instruction::RefTestNonNull(
+                schema
+                    .reference_type::<OrdinaryObject>(crate::gc_types::GcNullability::NonNullable)
+                    .heap_type,
+            ));
+            function.instruction(&Instruction::I32And);
+            self.open_frame(ControlFrameKind::If, function);
+            let ordinary = schema.reserve_gc_local(function).initialize(
+                receiver.cast_reference::<OrdinaryObject>(schema, function),
                 function,
             );
-            boolean.set_constant(1, function);
-            self.emit_branch_to_target(own_known, function);
-            self.pop_control(ControlFrameKind::Block);
-            function.instruction(&Instruction::End);
+            let key_string = schema.reserve_gc_local(function).initialize(
+                key_value.cast_reference::<StringValue>(schema, function),
+                function,
+            );
+            let own_known = (!matches!(
+                builtin,
+                OwnDescriptorPredicateBuiltin::PrototypePropertyIsEnumerable
+            ))
+            .then(|| self.open_frame(ControlFrameKind::Block, function));
+            if let Some(own_known) = own_known {
+                let miss = self.open_frame(ControlFrameKind::Block, function);
+                schema.emit_hinted_compact_own_key_or_branch(
+                    &ordinary,
+                    &key_string,
+                    self.local_branch_label(miss),
+                    function,
+                );
+                boolean.set_constant(1, function);
+                self.emit_branch_to_target(own_known, function);
+                self.pop_control(ControlFrameKind::Block);
+                function.instruction(&Instruction::End);
+            }
+            let key = PropertyKeyLocals::from_string(schema, &key_string, function);
+            self.emit_ordinary_own_property_enumerability(
+                &ordinary, &key, boolean, enumerable, function,
+            )?;
+            key.clear(function);
+            if own_known.is_some() {
+                self.pop_control(ControlFrameKind::Block);
+                function.instruction(&Instruction::End);
+            }
+            key_string.clear(function);
+            ordinary.clear(function);
+            function.instruction(&Instruction::Else);
         }
-        let key = PropertyKeyLocals::from_string(schema, &key_string, function);
-        self.emit_ordinary_own_property_enumerability(
-            &ordinary, &key, boolean, enumerable, function,
-        )?;
-        key.clear(function);
-        if own_known.is_some() {
-            self.pop_control(ControlFrameKind::Block);
-            function.instruction(&Instruction::End);
-        }
-        key_string.clear(function);
-        ordinary.clear(function);
-        function.instruction(&Instruction::Else);
         let key = match &builtin {
             OwnDescriptorPredicateBuiltin::ObjectHasOwn => {
                 self.emit_value_to_object_locals(&receiver, &output, function)?;
@@ -107,8 +109,10 @@ impl FunctionBuilder<'_> {
         };
         self.emit_own_property_enumerability(&object, &key, boolean, enumerable, function)?;
         key.clear(function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
+        if !self.is_pruned_for_size() {
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+        }
         match &builtin {
             OwnDescriptorPredicateBuiltin::ObjectHasOwn
             | OwnDescriptorPredicateBuiltin::PrototypeHasOwnProperty => {}

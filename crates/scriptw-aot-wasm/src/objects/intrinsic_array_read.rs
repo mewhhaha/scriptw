@@ -38,6 +38,9 @@ impl FunctionBuilder<'_> {
         output: &ValueLocals,
         f: &mut Function,
     ) -> Result<bool, EmitError> {
+        if self.compact_source_operations() {
+            return Ok(false);
+        }
         let Some(plan) = self.intrinsic_array_read_plan(target, key) else {
             return Ok(false);
         };
@@ -107,7 +110,7 @@ impl FunctionBuilder<'_> {
         output: &ValueLocals,
         f: &mut Function,
     ) -> Result<bool, EmitError> {
-        if operation != SpecOperationIr::GetV {
+        if self.compact_source_operations() || operation != SpecOperationIr::GetV {
             return Ok(false);
         }
         let [target, key] = operands else {

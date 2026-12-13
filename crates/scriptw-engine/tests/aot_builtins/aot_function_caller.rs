@@ -268,6 +268,30 @@ print('legacy-reflection-ok');
 }
 
 #[test]
+fn elided_strict_callees_hide_outer_callers_and_restore_them_after_return_and_throw() {
+    let body = r#"
+function probe() { return probe.caller; }
+function checked() {
+  if (checked.caller !== null) throw new Error("outer caller leaked");
+}
+var outer = function() {
+  function nested() { "use strict"; checked(); }
+  var throwing = function() { "use strict"; checked(); throw 17; };
+  nested();
+  assert.sameValue(probe(), outer);
+  try { throwing(); } catch (e) { assert.sameValue(e, 17); }
+  assert.sameValue(probe(), outer);
+};
+outer();
+print('legacy-reflection-ok');
+"#;
+    assert_reflection_script(
+        &format!("{REFLECTION_HARNESS}\n{body}"),
+        "strict inline caller visibility",
+    );
+}
+
+#[test]
 fn strict_nonordinary_and_native_callers_are_opaque_and_forwarders_are_transparent() {
     let body = r#"
 function inspect() { return inspect.caller; }

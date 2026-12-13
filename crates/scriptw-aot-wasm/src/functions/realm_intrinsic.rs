@@ -18,6 +18,21 @@ impl FunctionBuilder<'_> {
         value: &ValueLocals,
         function: &mut Function,
     ) {
+        self.emit_store_realm_intrinsic_at_gc_index(
+            realm,
+            crate::gc_types::GcIndex::Constant(index),
+            value,
+            function,
+        );
+    }
+
+    pub(crate) fn emit_store_realm_intrinsic_at_gc_index(
+        &mut self,
+        realm: &GcLocal<RealmRecord>,
+        index: impl Into<crate::gc_types::GcIndex>,
+        value: &ValueLocals,
+        function: &mut Function,
+    ) {
         let schema = self.runtime_schema();
         let intrinsics = schema.reserve_gc_local(function).initialize(
             schema
@@ -35,7 +50,7 @@ impl FunctionBuilder<'_> {
         );
         schema.array_type::<IntrinsicTable>().write(
             &intrinsics,
-            crate::gc_types::GcIndex::Constant(index),
+            index,
             crate::gc_types::GcOperand::reference(&stored, schema),
             schema,
             function,
@@ -69,6 +84,42 @@ impl FunctionBuilder<'_> {
         let stored = self.emit_load_non_array_realm_intrinsic_stored(realm, slot, function);
         self.emit_read_completed_intrinsic(&stored, result, function);
         stored.clear(function);
+    }
+
+    /// Loads a defining-Realm Error intrinsic slot selected at runtime by its
+    /// table index after ensuring the Realm's Error graph is materialized.
+    pub(crate) fn emit_load_error_realm_intrinsic_dynamic(
+        &mut self,
+        realm: &GcLocal<RealmRecord>,
+        slot: crate::gc_types::I32Local,
+        result: &ValueLocals,
+        function: &mut Function,
+    ) {
+        let schema = self.runtime_schema();
+        schema.call_helper(
+            crate::runtime_helpers::RealmEnsureErrorsArguments::new(realm),
+            self.runtime_helper_base()
+                .expect("Error intrinsic reads require registered runtime helpers"),
+            function,
+        );
+        let intrinsics = schema.reserve_gc_local(function).initialize(
+            schema
+                .struct_type::<RealmRecord>()
+                .field(RealmRecordSchema::INTRINSICS)
+                .read(realm, schema, function)
+                .reference(),
+            function,
+        );
+        let stored = schema.reserve_gc_local(function).initialize(
+            schema
+                .array_type::<IntrinsicTable>()
+                .read(&intrinsics, slot, schema, function)
+                .reference(),
+            function,
+        );
+        self.emit_read_completed_intrinsic(&stored, result, function);
+        stored.clear(function);
+        intrinsics.clear(function);
     }
 
     /// Property recipes return this existing immutable record directly. All
@@ -368,7 +419,7 @@ impl FunctionBuilder<'_> {
         stored
     }
 
-    fn emit_read_completed_intrinsic(
+    pub(crate) fn emit_read_completed_intrinsic(
         &self,
         stored: &GcLocal<StoredValue>,
         result: &ValueLocals,

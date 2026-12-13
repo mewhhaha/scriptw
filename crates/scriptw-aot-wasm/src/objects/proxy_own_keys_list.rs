@@ -394,6 +394,11 @@ impl FunctionBuilder<'_> {
         let compact_shape = schema
             .reserve_gc_local::<crate::gc_types::CompactDataShape, Nullable>(function)
             .initialize_null(schema, function);
+        let shared_candidates = schema
+            .reserve_gc_local::<crate::gc_types::ValueArray, Nullable>(function)
+            .initialize_null(schema, function);
+        let shared_count = schema.reserve_i32_local(function);
+        shared_count.set_constant(0, function);
         schema.emit_ordinary_compact_shape(&header, &compact_shape, function);
         compact_shape.load(schema, function).is_null(function);
         function.instruction(&Instruction::I32Eqz);
@@ -404,7 +409,7 @@ impl FunctionBuilder<'_> {
                 .require_non_null(function),
             function,
         );
-        self.emit_compact_own_keys(&shape, output, function)?;
+        self.emit_compact_own_keys_candidates(&shape, &shared_candidates, shared_count, function);
         shape.clear(function);
         function.instruction(&Instruction::Else);
         let base = schema
@@ -556,16 +561,18 @@ impl FunctionBuilder<'_> {
         }
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
-        indexed.load(schema, function);
-        function.instruction(&Instruction::RefIsNull);
-        function.instruction(&Instruction::I32Eqz);
-        self.open_frame(ControlFrameKind::If, function);
-        schema
-            .array_type::<IndexedTable>()
-            .length(&indexed, schema, function);
-        indexed_length.store(function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
+        if self.runtime_bootstrap_plan.uses_arguments_object() {
+            indexed.load(schema, function);
+            function.instruction(&Instruction::RefIsNull);
+            function.instruction(&Instruction::I32Eqz);
+            self.open_frame(ControlFrameKind::If, function);
+            schema
+                .array_type::<IndexedTable>()
+                .length(&indexed, schema, function);
+            indexed_length.store(function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+        }
         target.reference().load(function);
         function.instruction(&Instruction::RefTestNonNull(
             schema
@@ -676,36 +683,45 @@ impl FunctionBuilder<'_> {
         indexed_length.load(function);
         function.instruction(&Instruction::I32GeU);
         function.instruction(&Instruction::BrIf(1));
-        array_kind.load(function);
-        self.open_frame(ControlFrameKind::If, function);
-        schema
-            .array_type::<crate::gc_types::ArrayIndexKeyTable>()
-            .read(&array_keys, index, schema, function)
-            .store_i64(index64, function);
-        self.emit_own_keys_index_value(index64, &value, function)?;
-        self.emit_own_keys_candidate_push(&candidates, count, &value, function);
-        function.instruction(&Instruction::Else);
-        let descriptor = schema.reserve_gc_local(function).initialize(
+        if self.runtime_bootstrap_plan.uses_arguments_object() {
+            array_kind.load(function);
+            self.open_frame(ControlFrameKind::If, function);
             schema
-                .array_type::<IndexedTable>()
-                .read(&indexed, index, schema, function)
-                .reference(),
-            function,
-        );
-        descriptor.load(schema, function);
-        function.instruction(&Instruction::RefIsNull);
-        function.instruction(&Instruction::I32Eqz);
-        self.open_frame(ControlFrameKind::If, function);
-        index.load(function);
-        function.instruction(&Instruction::I64ExtendI32U);
-        index64.store(function);
-        self.emit_own_keys_index_value(index64, &value, function)?;
-        self.emit_own_keys_candidate_push(&candidates, count, &value, function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        descriptor.clear(function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
+                .array_type::<crate::gc_types::ArrayIndexKeyTable>()
+                .read(&array_keys, index, schema, function)
+                .store_i64(index64, function);
+            self.emit_own_keys_index_value(index64, &value, function)?;
+            self.emit_own_keys_candidate_push(&candidates, count, &value, function);
+            function.instruction(&Instruction::Else);
+            let descriptor = schema.reserve_gc_local(function).initialize(
+                schema
+                    .array_type::<IndexedTable>()
+                    .read(&indexed, index, schema, function)
+                    .reference(),
+                function,
+            );
+            descriptor.load(schema, function);
+            function.instruction(&Instruction::RefIsNull);
+            function.instruction(&Instruction::I32Eqz);
+            self.open_frame(ControlFrameKind::If, function);
+            index.load(function);
+            function.instruction(&Instruction::I64ExtendI32U);
+            index64.store(function);
+            self.emit_own_keys_index_value(index64, &value, function)?;
+            self.emit_own_keys_candidate_push(&candidates, count, &value, function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+            descriptor.clear(function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+        } else {
+            schema
+                .array_type::<crate::gc_types::ArrayIndexKeyTable>()
+                .read(&array_keys, index, schema, function)
+                .store_i64(index64, function);
+            self.emit_own_keys_index_value(index64, &value, function)?;
+            self.emit_own_keys_candidate_push(&candidates, count, &value, function);
+        }
         self.emit_own_keys_increment(index, function);
         function.instruction(&Instruction::Br(0));
         self.pop_control(ControlFrameKind::Loop);
@@ -828,7 +844,9 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::End);
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
-        self.emit_own_keys_order_candidates(&candidates, count, output, function)?;
+        shared_candidates.replace(candidates.load(schema, function).nullable(), function);
+        count.load(function);
+        shared_count.store(function);
         candidates.clear(function);
         value.clear(function);
         schema.release_i64_local(index64, function);
@@ -849,17 +867,28 @@ impl FunctionBuilder<'_> {
         base.clear(function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
+        let ordered_candidates = schema.reserve_gc_local(function).initialize(
+            shared_candidates
+                .load(schema, function)
+                .require_non_null(function),
+            function,
+        );
+        self.emit_own_keys_order_candidates(&ordered_candidates, shared_count, output, function)?;
+        ordered_candidates.clear(function);
+        schema.release_i32_local(shared_count, function);
+        shared_candidates.clear(function);
         compact_shape.clear(function);
         header.clear(function);
         Ok(())
     }
 
-    fn emit_compact_own_keys(
+    fn emit_compact_own_keys_candidates(
         &mut self,
         shape: &GcLocal<crate::gc_types::CompactDataShape>,
-        output: &GcLocal<PropertyKeyTable>,
+        output_candidates: &GcLocal<crate::gc_types::ValueArray, Nullable>,
+        output_count: I32Local,
         function: &mut Function,
-    ) -> Result<(), EmitError> {
+    ) {
         use crate::gc_types::*;
         let schema = self.runtime_schema();
         let keys = schema.reserve_gc_local(function).initialize(
@@ -925,14 +954,15 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::End);
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
-        self.emit_own_keys_order_candidates(&candidates, count, output, function)?;
+        output_candidates.replace(candidates.load(schema, function).nullable(), function);
+        count.load(function);
+        output_count.store(function);
         candidates.clear(function);
         undefined.clear(function);
         value.clear(function);
         keys.clear(function);
         schema.release_i32_local(index, function);
         schema.release_i32_local(count, function);
-        Ok(())
     }
 
     fn emit_own_keys_order_candidates(

@@ -50,7 +50,7 @@ pub(super) struct OrdinaryGetProbe {
 }
 
 impl OrdinaryGetProbe {
-    fn new(schema: &RuntimeSchema, f: &mut Function) -> Self {
+    pub(super) fn new(schema: &RuntimeSchema, f: &mut Function) -> Self {
         let probe = Self {
             state: schema.reserve_i32_local(f),
             value: schema.reserve_value_local(f),

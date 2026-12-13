@@ -52,6 +52,9 @@ impl FunctionBuilder<'_> {
             .set_constant(ArrayCallbackDispatch::General as i32, f);
         // The general Call path manages its own realm.
         prepared.preserves_realm.set_constant(1, f);
+        if self.is_pruned_for_size() {
+            return prepared;
+        }
         let done = self.open_frame(ControlFrameKind::Block, f);
         let callable = s.reserve_non_null_gc_local(f).initialize(
             callback.sealed_reference_or_branch(s, self.local_branch_label(done), f),
@@ -149,6 +152,15 @@ impl FunctionBuilder<'_> {
         pending: &CompletionLocals,
         f: &mut Function,
     ) -> Result<(), EmitError> {
+        if self.is_pruned_for_size() {
+            return self.emit_array_callback_vector_call(
+                prepared.callback,
+                this_arg,
+                arguments,
+                pending,
+                f,
+            );
+        }
         let s = self.runtime_schema();
         let done = self.open_frame(ControlFrameKind::Block, f);
         let general = self.open_frame(ControlFrameKind::Block, f);

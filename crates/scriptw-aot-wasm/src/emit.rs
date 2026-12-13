@@ -497,6 +497,8 @@ pub(crate) struct FunctionBuilder<'a> {
     /// with hundreds of `a[k](...)` sites does not grow by one probe each.
     pub(crate) inline_indexed_callee_sites: u32,
     pub(crate) deferred_ordinary_define_flag: Option<crate::gc_types::I32Local>,
+    pub(crate) active_partial_descriptor: Option<(u32, usize)>,
+    pub(crate) active_json_syntax_error_target: Option<(ControlTarget, RuntimeErrorMessage)>,
     pub(crate) hoisted_vars: Vec<String>,
     emitted_local_count: u32,
     pub(crate) environment_depth: u32,
@@ -2746,6 +2748,7 @@ impl<'a> FunctionBuilder<'a> {
             root_cell_tables: Default::default(),
             inline_indexed_callee_sites: 0,
             deferred_ordinary_define_flag: None,
+            active_partial_descriptor: None,
             emitted_local_count: 0,
             environment_depth: 0,
             control_stack: Vec::new(),
@@ -2772,7 +2775,12 @@ impl<'a> FunctionBuilder<'a> {
             outline_packed_eq_unpack: true,
             is_source_body: false,
             object_write_strict_flag_local: None,
+            active_json_syntax_error_target: None,
         }
+    }
+
+    pub(crate) const fn is_compiling_runtime_helper(&self, helper: RuntimeHelperId) -> bool {
+        matches!(self.module_state, FunctionModuleState::RuntimeOperation(actual) if actual as u32 == helper as u32)
     }
 
     pub(crate) fn compact_source_operations(&self) -> bool {
@@ -3289,7 +3297,9 @@ impl<'a> FunctionBuilder<'a> {
         let base = self.runtime_helper_base()?;
         if self.can_emit_throwing_js_call() {
             if self.outline_packed_eq_unpack
-                && (!self.is_source_body || self.is_builtin_guard_miss())
+                && (!self.is_source_body
+                    || self.is_builtin_guard_miss()
+                    || self.compact_source_operations())
             {
                 self.schema
                     .call_helper(arguments, base, function)

@@ -1166,6 +1166,20 @@ impl FunctionBuilder<'_> {
         pending: &CompletionLocals,
         f: &mut Function,
     ) -> Result<(), EmitError> {
+        if self.is_pruned_for_size() {
+            present.set_constant(0, f);
+            let key = self.emit_array_native_index_key(index, f)?;
+            self.emit_object_has_property_i32(source, &key, present, f)?;
+            present.load(f);
+            self.open_frame(ControlFrameKind::If, f);
+            self.emit_object_read(source, source, &key, pending, f)?;
+            self.emit_array_native_propagate(pending, f);
+            element.copy_from(pending.value(), f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            key.clear(f);
+            return Ok(());
+        }
         let schema = self.runtime_schema();
         present.set_constant(0, f);
         source.reference().load(f);
@@ -1211,6 +1225,9 @@ impl FunctionBuilder<'_> {
         pending: &CompletionLocals,
         f: &mut Function,
     ) -> Result<(), EmitError> {
+        if self.is_pruned_for_size() {
+            return self.emit_array_callback_vector_call(callback, this_arg, arguments, pending, f);
+        }
         let handled =
             self.emit_local_argument_call_from_values(callback, this_arg, arguments, pending, f)?;
         handled.load(f);
@@ -1244,6 +1261,13 @@ impl FunctionBuilder<'_> {
         present: I32Local,
         f: &mut Function,
     ) -> Result<(), EmitError> {
+        if self.is_pruned_for_size() {
+            present.set_constant(0, f);
+            let key = self.emit_array_native_index_key(index, f)?;
+            self.emit_object_has_property_i32(source, &key, present, f)?;
+            key.clear(f);
+            return Ok(());
+        }
         let schema = self.runtime_schema();
         present.set_constant(0, f);
         source.reference().load(f);
@@ -1479,6 +1503,74 @@ impl FunctionBuilder<'_> {
         default_species: Option<I32Local>,
         f: &mut Function,
     ) -> Result<(), EmitError> {
+        if (default_species.is_none() || self.is_pruned_for_size())
+            && self.runtime_helper_base.is_some()
+        {
+            if let Some(flag) = default_species {
+                flag.set_constant(0, f);
+            }
+            let s = self.runtime_schema();
+            let pending = s.reserve_completion(f);
+            let function_context = self
+                .current_function_context()
+                .expect("ArraySpeciesCreate requires a callable context");
+            s.call_helper(
+                crate::runtime_helpers::ArraySpeciesCreateArguments::new(
+                    source,
+                    length,
+                    function_context,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                self.runtime_helper_base()?,
+                f,
+            )
+            .store(&pending, f);
+            self.emit_array_native_propagate(&pending, f);
+            target.copy_from(pending.value(), f);
+            pending.clear(f);
+            return Ok(());
+        }
+        self.emit_array_species_create_inline(source, length, target, default_species, f)
+    }
+
+    pub(crate) fn compile_array_species_create_helper(&mut self) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{
+            ArraySpeciesCreateParameters, HelperParameters, RuntimeHelperId,
+        };
+        let mut f = self.begin_helper_body(RuntimeHelperId::ArraySpeciesCreate);
+        let parameters = self.helper_parameters::<ArraySpeciesCreateParameters>(&mut f);
+        let s = self.runtime_schema();
+        self.completion().initialize(&mut f);
+        let target = s.reserve_value_local(&mut f);
+        let exit = self.open_frame(ControlFrameKind::Block, &mut f);
+        self.throw_handler_stack.push(exit);
+        self.emit_array_species_create_inline(
+            &parameters.source,
+            parameters.length,
+            &target,
+            None,
+            &mut f,
+        )?;
+        self.completion().set_normal(&target, &mut f);
+        self.throw_handler_stack.pop();
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        target.clear(&mut f);
+        self.completion().emit(&mut f);
+        parameters.release(&mut f);
+        f.instruction(&Instruction::End);
+        Ok(self.finish_function(f))
+    }
+
+    fn emit_array_species_create_inline(
+        &mut self,
+        source: &ValueLocals,
+        length: I64Local,
+        target: &ValueLocals,
+        default_species: Option<I32Local>,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
         let s = self.runtime_schema();
         if let Some(flag) = default_species {
             flag.set_constant(0, f);
@@ -1493,7 +1585,15 @@ impl FunctionBuilder<'_> {
         // The intrinsic proof and the observable species lookup both use
         // the same ArrayCreate body when they select the default.
         let create_default = self.open_frame(ControlFrameKind::Block, f);
-        self.emit_array_default_species_proof(source, length, default_species, create_default, f)?;
+        if !self.is_pruned_for_size() || default_species.is_some() {
+            self.emit_array_default_species_proof(
+                source,
+                length,
+                default_species,
+                create_default,
+                f,
+            )?;
+        }
         self.emit_is_array_i32(source, is_array, &pending, f)?;
         self.emit_array_native_propagate(&pending, f);
         is_array.load(f);
@@ -2397,27 +2497,30 @@ impl FunctionBuilder<'_> {
         count.store(f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        let default_species = s.reserve_i32_local(f);
+        let pruned = self.is_pruned_for_size();
+        let default_species = (!pruned).then(|| s.reserve_i32_local(f));
         self.emit_array_species_create_with_default_flag(
             &receiver,
             count,
             &target,
-            Some(default_species),
+            default_species,
             f,
         )?;
         f.instruction(&Instruction::I64Const(0));
         output.store(f);
         let finished = self.open_frame(ControlFrameKind::Block, f);
-        self.emit_packed_array_slice(
-            &receiver,
-            &target,
-            index,
-            end,
-            count,
-            default_species,
-            finished,
-            f,
-        );
+        if let Some(default_species) = default_species {
+            self.emit_packed_array_slice(
+                &receiver,
+                &target,
+                index,
+                end,
+                count,
+                default_species,
+                finished,
+                f,
+            );
+        }
         let next = self.open_frame(ControlFrameKind::Loop, f);
         index.load(f);
         end.load(f);
@@ -2428,20 +2531,27 @@ impl FunctionBuilder<'_> {
         )?;
         present.load(f);
         self.open_frame(ControlFrameKind::If, f);
-        default_species.load(f);
-        self.open_frame(ControlFrameKind::If, f);
-        let fresh = s
-            .reserve_gc_local(f)
-            .initialize(target.cast_reference::<ArrayObject>(s, f), f);
-        self.emit_array_indexed_publish_default_data(&fresh, output, &argument, f)?;
-        fresh.clear(f);
-        f.instruction(&Instruction::Else);
-        let key = self.emit_array_native_index_key(output, f)?;
-        self.emit_create_data_property_or_throw(&target, &key, &argument, &pending, f)?;
-        key.clear(f);
-        self.emit_array_native_propagate(&pending, f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
+        if let Some(default_species) = default_species {
+            default_species.load(f);
+            self.open_frame(ControlFrameKind::If, f);
+            let fresh = s
+                .reserve_gc_local(f)
+                .initialize(target.cast_reference::<ArrayObject>(s, f), f);
+            self.emit_array_indexed_publish_default_data(&fresh, output, &argument, f)?;
+            fresh.clear(f);
+            f.instruction(&Instruction::Else);
+            let key = self.emit_array_native_index_key(output, f)?;
+            self.emit_create_data_property_or_throw(&target, &key, &argument, &pending, f)?;
+            key.clear(f);
+            self.emit_array_native_propagate(&pending, f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+        } else {
+            let key = self.emit_array_native_index_key(output, f)?;
+            self.emit_create_data_property_or_throw(&target, &key, &argument, &pending, f)?;
+            key.clear(f);
+            self.emit_array_native_propagate(&pending, f);
+        }
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         self.emit_increment_local(output, 1, f);
@@ -2451,21 +2561,32 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
-        default_species.load(f);
-        f.instruction(&Instruction::I32Eqz);
-        self.open_frame(ControlFrameKind::If, f);
-        self.emit_array_native_set_length(
-            &target,
-            output,
-            &pending,
-            RuntimeErrorMessage::CANNOT_ASSIGN_TO_READ_ONLY_PROPERTY,
-            f,
-        )?;
-        self.emit_array_native_propagate(&pending, f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
+        if let Some(default_species) = default_species {
+            default_species.load(f);
+            f.instruction(&Instruction::I32Eqz);
+            self.open_frame(ControlFrameKind::If, f);
+            self.emit_array_native_set_length(
+                &target,
+                output,
+                &pending,
+                RuntimeErrorMessage::CANNOT_ASSIGN_TO_READ_ONLY_PROPERTY,
+                f,
+            )?;
+            self.emit_array_native_propagate(&pending, f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            s.release_i32_local(default_species, f);
+        } else {
+            self.emit_array_native_set_length(
+                &target,
+                output,
+                &pending,
+                RuntimeErrorMessage::CANNOT_ASSIGN_TO_READ_ONLY_PROPERTY,
+                f,
+            )?;
+            self.emit_array_native_propagate(&pending, f);
+        }
         self.completion().set_normal(&target, f);
-        s.release_i32_local(default_species, f);
         s.release_i32_local(present, f);
         for local in [output, count, end, index, length] {
             s.release_i64_local(local, f);
@@ -4683,7 +4804,7 @@ impl FunctionBuilder<'_> {
             }
         }
         let joined = self.open_frame(ControlFrameKind::Block, f);
-        if matches!(operation, ArrayStringOperation::Join) {
+        if !self.is_pruned_for_size() && matches!(operation, ArrayStringOperation::Join) {
             match &receiver_kind {
                 ToLocaleStringReceiverKind::ArrayLike => {
                     let handled =
@@ -4695,7 +4816,12 @@ impl FunctionBuilder<'_> {
                 ToLocaleStringReceiverKind::TypedArray => {}
             }
         }
-        let text = string_buffer::ArrayStringBuffer::new(s, f);
+        let text = string_buffer::ArrayStringBuffer::new_with_mode(
+            s,
+            self.is_pruned_for_size(),
+            self.runtime_helper_base,
+            f,
+        );
         f.instruction(&Instruction::I64Const(0));
         index.store(f);
         let finished = self.open_frame(ControlFrameKind::Block, f);

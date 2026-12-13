@@ -218,10 +218,13 @@ impl FunctionBuilder<'_> {
     ) -> Result<(), EmitError> {
         let site = self.next_profiled_site(crate::profile::SiteKind::PropertyRead)?;
         let may_be_ordinary = target.possible_kinds.contains(ValueKind::Object);
-        let prediction =
+        let prediction = if self.compact_source_operations() {
+            None
+        } else {
             self.functions
                 .record_layouts
-                .field(self.function_id.as_ref(), target, name);
+                .field(self.function_id.as_ref(), target, name)
+        };
         let shared_compact = self.compact_source_operations()
             && !self.inline_static_property_probe()
             && !self.functions.collects_profile();

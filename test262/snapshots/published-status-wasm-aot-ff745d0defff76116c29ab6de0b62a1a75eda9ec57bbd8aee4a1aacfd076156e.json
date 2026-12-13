@@ -1,0 +1,168 @@
+{
+  "producer": "scriptw",
+  "fake_wasm_safe": {
+    "passed": 187,
+    "total": 187
+  },
+  "fake_full": {
+    "passed": 191,
+    "total": 191
+  },
+  "real_suite": {
+    "backend": "wasm-aot",
+    "refresh_date": "2026-12-13",
+    "manifest_hash": 13327628081868727304,
+    "compiler_identity": {
+      "source_fingerprint_scheme": "scriptw-program-cache-compiler-v3",
+      "source_fingerprint": "9f029ef3b26de6e73578b3f3020d20c281262d70e93179d0991afbe874a936b5",
+      "source_revision": {
+        "kind": "git-commit",
+        "commit": "999ae6f236d64098e0067de177fcad5cc433497e"
+      },
+      "executable_sha256": "839d55c338b55d76712e2e8becff49d3526c55cd13eff0365625ce6851a113cb"
+    },
+    "passed": 102983,
+    "total": 102994,
+    "failed": 11,
+    "pinned_revisions": {
+      "ecma262": "5345883164f463e87f8b40aca4956157ecba8783",
+      "test262": "6a4268a9354a545d41c3b62efebc478ed8c521f4"
+    },
+    "counts_per_outcome": [
+      {
+        "label": "Success",
+        "count": 102983
+      },
+      {
+        "label": "NotImplemented",
+        "count": 0
+      },
+      {
+        "label": "Crash",
+        "count": 6
+      },
+      {
+        "label": "Bug",
+        "count": 5
+      }
+    ],
+    "counts_per_kind": [
+      {
+        "label": "Runtime",
+        "count": 7
+      },
+      {
+        "label": "HostHarness",
+        "count": 4
+      },
+      {
+        "label": "EarlyError",
+        "count": 0
+      },
+      {
+        "label": "Lowering",
+        "count": 0
+      },
+      {
+        "label": "Parser",
+        "count": 0
+      },
+      {
+        "label": "Unsupported",
+        "count": 0
+      },
+      {
+        "label": "WasmBackend",
+        "count": 0
+      }
+    ],
+    "counts_per_origin": [
+      {
+        "label": "unknown",
+        "count": 7
+      },
+      {
+        "label": "local-harness",
+        "count": 4
+      },
+      {
+        "label": "boa-parser",
+        "count": 0
+      },
+      {
+        "label": "boa-runtime",
+        "count": 0
+      },
+      {
+        "label": "icu-intl",
+        "count": 0
+      },
+      {
+        "label": "spec-exec-host",
+        "count": 0
+      },
+      {
+        "label": "wasm-backend",
+        "count": 0
+      }
+    ],
+    "top_targets": [
+      {
+        "filter": "built-ins/ArrayBuffer",
+        "passed": 439,
+        "total": 442,
+        "failed": 3
+      },
+      {
+        "filter": "intl402/Temporal/ZonedDateTime",
+        "passed": 248,
+        "total": 250,
+        "failed": 2
+      },
+      {
+        "filter": "staging/sm/regress",
+        "passed": 180,
+        "total": 182,
+        "failed": 2
+      },
+      {
+        "filter": "annexB",
+        "passed": 1376,
+        "total": 1377,
+        "failed": 1
+      },
+      {
+        "filter": "built-ins/Array/prototype",
+        "passed": 249,
+        "total": 250,
+        "failed": 1
+      }
+    ],
+    "snapshot_paths": {
+      "json": "test262/snapshots/barrier-aggregate-13327628081868727304.json",
+      "txt": "test262/snapshots/barrier-aggregate-13327628081868727304.txt"
+    },
+    "goal": {
+      "name": "Full pinned Test262 green",
+      "denominator": "pinned-suite-total",
+      "target_total": 102994,
+      "current_success": 102983,
+      "remaining_to_green": 11,
+      "pass_rate": "100.0%",
+      "outcome_targets": [
+        {
+          "label": "NotImplemented",
+          "count": 0
+        },
+        {
+          "label": "Crash",
+          "count": 0
+        },
+        {
+          "label": "Bug",
+          "count": 0
+        }
+      ]
+    }
+  }
+}

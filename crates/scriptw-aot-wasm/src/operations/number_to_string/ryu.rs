@@ -112,6 +112,39 @@ const POW5_OFFSETS: [u32; 21] = [
     0x54454045, 0x40154151, 0x55559155, 0x51405555, 0x00000105,
 ];
 
+const RYU_POW5_INV_SPLIT_OFFSET: u32 = 0;
+const RYU_POW5_SPLIT_OFFSET: u32 = (POW5_INV_SPLIT.len() * 16) as u32;
+const RYU_POW5_OFFSET: u32 = RYU_POW5_SPLIT_OFFSET + (POW5_SPLIT.len() * 16) as u32;
+const RYU_POW5_INV_OFFSETS_OFFSET: u32 = RYU_POW5_OFFSET + (POW5.len() * 8) as u32;
+const RYU_POW5_OFFSETS_OFFSET: u32 =
+    RYU_POW5_INV_OFFSETS_OFFSET + (POW5_INV_OFFSETS.len() * 4) as u32;
+const RYU_TABLES_BYTES: usize = RYU_POW5_OFFSETS_OFFSET as usize + POW5_OFFSETS.len() * 4;
+
+/// Serialize all five Ryū lookup tables (816 bytes, 8-byte aligned) for linear
+/// memory loads from R's sealed static data image.
+pub(crate) fn encode_ryu_tables() -> Vec<u8> {
+    let mut out = Vec::with_capacity(RYU_TABLES_BYTES);
+    for (low, high) in POW5_INV_SPLIT {
+        out.extend_from_slice(&low.to_le_bytes());
+        out.extend_from_slice(&high.to_le_bytes());
+    }
+    for (low, high) in POW5_SPLIT {
+        out.extend_from_slice(&low.to_le_bytes());
+        out.extend_from_slice(&high.to_le_bytes());
+    }
+    for power in POW5 {
+        out.extend_from_slice(&power.to_le_bytes());
+    }
+    for word in POW5_INV_OFFSETS {
+        out.extend_from_slice(&word.to_le_bytes());
+    }
+    for word in POW5_OFFSETS {
+        out.extend_from_slice(&word.to_le_bytes());
+    }
+    debug_assert_eq!(out.len(), RYU_TABLES_BYTES);
+    out
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RyuPowerTable {
     InversePow5,
@@ -279,10 +312,43 @@ impl<'a> FunctionBuilder<'a> {
         f.instruction(&I64Const(stride));
         f.instruction(&I64DivU);
         base.store(f);
-        Self::emit_ryu_word(base, split.iter().map(|pair| pair.0), f);
-        low.store(f);
-        Self::emit_ryu_word(base, split.iter().map(|pair| pair.1), f);
-        high.store(f);
+        let ryu_tables_ptr = self.strings.ryu_tables_ptr;
+        if let Some(table_ptr) = ryu_tables_ptr {
+            let split_base = table_ptr
+                + if inverse {
+                    RYU_POW5_INV_SPLIT_OFFSET
+                } else {
+                    RYU_POW5_SPLIT_OFFSET
+                };
+            let addr = schema.reserve_i32_local(f);
+            base.load(f);
+            f.instruction(&I32WrapI64);
+            f.instruction(&I32Const(4));
+            f.instruction(&I32Shl);
+            f.instruction(&I32Const(split_base as i32));
+            f.instruction(&I32Add);
+            addr.store(f);
+            addr.load(f);
+            f.instruction(&I64Load(wasm_encoder::MemArg {
+                offset: 0,
+                align: 3,
+                memory_index: 0,
+            }));
+            low.store(f);
+            addr.load(f);
+            f.instruction(&I64Load(wasm_encoder::MemArg {
+                offset: 8,
+                align: 3,
+                memory_index: 0,
+            }));
+            high.store(f);
+            schema.release_i32_local(addr, f);
+        } else {
+            Self::emit_ryu_word(base, split.iter().map(|pair| pair.0), f);
+            low.store(f);
+            Self::emit_ryu_word(base, split.iter().map(|pair| pair.1), f);
+            high.store(f);
+        }
         base.load(f);
         f.instruction(&I64Const(stride));
         f.instruction(&I64Mul);
@@ -299,7 +365,21 @@ impl<'a> FunctionBuilder<'a> {
         offset.load(f);
         f.instruction(&I32WrapI64);
         f.instruction(&If(BlockType::Empty));
-        Self::emit_ryu_word(offset, POW5.into_iter(), f);
+        if let Some(table_ptr) = ryu_tables_ptr {
+            offset.load(f);
+            f.instruction(&I32WrapI64);
+            f.instruction(&I32Const(3));
+            f.instruction(&I32Shl);
+            f.instruction(&I32Const((table_ptr + RYU_POW5_OFFSET) as i32));
+            f.instruction(&I32Add);
+            f.instruction(&I64Load(wasm_encoder::MemArg {
+                offset: 0,
+                align: 3,
+                memory_index: 0,
+            }));
+        } else {
+            Self::emit_ryu_word(offset, POW5.into_iter(), f);
+        }
         power.store(f);
         for exponent in [larger, smaller] {
             exponent.load(f);
@@ -323,7 +403,27 @@ impl<'a> FunctionBuilder<'a> {
         f.instruction(&I64Const(4));
         f.instruction(&I64ShrU);
         base.store(f);
-        Self::emit_ryu_word(base, corrections.iter().copied().map(u64::from), f);
+        if let Some(table_ptr) = ryu_tables_ptr {
+            let corr_base = table_ptr
+                + if inverse {
+                    RYU_POW5_INV_OFFSETS_OFFSET
+                } else {
+                    RYU_POW5_OFFSETS_OFFSET
+                };
+            base.load(f);
+            f.instruction(&I32WrapI64);
+            f.instruction(&I32Const(2));
+            f.instruction(&I32Shl);
+            f.instruction(&I32Const(corr_base as i32));
+            f.instruction(&I32Add);
+            f.instruction(&I64Load32U(wasm_encoder::MemArg {
+                offset: 0,
+                align: 2,
+                memory_index: 0,
+            }));
+        } else {
+            Self::emit_ryu_word(base, corrections.iter().copied().map(u64::from), f);
+        }
         index.load(f);
         f.instruction(&I64Const(15));
         f.instruction(&I64And);
@@ -353,6 +453,178 @@ impl<'a> FunctionBuilder<'a> {
         for local in limbs
             .into_iter()
             .chain([correction, power, shift, offset, base])
+        {
+            schema.release_i64_local(local, f);
+        }
+    }
+
+    /// Reconstruct Ryū's normalized multiplier dynamically from the static
+    /// runtime table, sharing one lookup body across `Pow5` and `InversePow5`.
+    fn emit_ryu_power_lookup_dynamic(
+        &mut self,
+        inverse_flag: crate::gc_types::I32Local,
+        index: I64Local,
+        low: I64Local,
+        high: I64Local,
+        table_ptr: u32,
+        f: &mut Function,
+    ) {
+        use Instruction::*;
+        let stride = POW5.len() as i64;
+        let schema = self.runtime_schema();
+        let base = schema.reserve_i64_local(f);
+        let larger = schema.reserve_i64_local(f);
+        let smaller = schema.reserve_i64_local(f);
+        let offset = schema.reserve_i64_local(f);
+        let shift = schema.reserve_i64_local(f);
+        let power = schema.reserve_i64_local(f);
+        let correction = schema.reserve_i64_local(f);
+        let limbs = std::array::from_fn(|_| schema.reserve_i64_local(f));
+
+        index.load(f);
+        f.instruction(&I64Const(i64::from(
+            RyuPowerTable::InversePow5.last_index(),
+        )));
+        f.instruction(&I64Const(i64::from(RyuPowerTable::Pow5.last_index())));
+        inverse_flag.load(f);
+        f.instruction(&Select);
+        f.instruction(&I64GtU);
+        f.instruction(&If(BlockType::Empty));
+        f.instruction(&Unreachable);
+        f.instruction(&End);
+
+        index.load(f);
+        f.instruction(&I64Const(stride - 1));
+        f.instruction(&I64Const(0));
+        inverse_flag.load(f);
+        f.instruction(&Select);
+        f.instruction(&I64Add);
+        f.instruction(&I64Const(stride));
+        f.instruction(&I64DivU);
+        base.store(f);
+
+        let addr = schema.reserve_i32_local(f);
+        base.load(f);
+        f.instruction(&I32WrapI64);
+        f.instruction(&I32Const(4));
+        f.instruction(&I32Shl);
+        f.instruction(&I32Const((table_ptr + RYU_POW5_INV_SPLIT_OFFSET) as i32));
+        f.instruction(&I32Const((table_ptr + RYU_POW5_SPLIT_OFFSET) as i32));
+        inverse_flag.load(f);
+        f.instruction(&Select);
+        f.instruction(&I32Add);
+        addr.store(f);
+        addr.load(f);
+        f.instruction(&I64Load(wasm_encoder::MemArg {
+            offset: 0,
+            align: 3,
+            memory_index: 0,
+        }));
+        low.store(f);
+        addr.load(f);
+        f.instruction(&I64Load(wasm_encoder::MemArg {
+            offset: 8,
+            align: 3,
+            memory_index: 0,
+        }));
+        high.store(f);
+        schema.release_i32_local(addr, f);
+
+        base.load(f);
+        f.instruction(&I64Const(stride));
+        f.instruction(&I64Mul);
+        base.store(f);
+        base.load(f);
+        index.load(f);
+        inverse_flag.load(f);
+        f.instruction(&Select);
+        larger.store(f);
+        index.load(f);
+        base.load(f);
+        inverse_flag.load(f);
+        f.instruction(&Select);
+        smaller.store(f);
+        larger.load(f);
+        smaller.load(f);
+        f.instruction(&I64Sub);
+        offset.store(f);
+        offset.load(f);
+        f.instruction(&I32WrapI64);
+        f.instruction(&If(BlockType::Empty));
+        offset.load(f);
+        f.instruction(&I32WrapI64);
+        f.instruction(&I32Const(3));
+        f.instruction(&I32Shl);
+        f.instruction(&I32Const((table_ptr + RYU_POW5_OFFSET) as i32));
+        f.instruction(&I32Add);
+        f.instruction(&I64Load(wasm_encoder::MemArg {
+            offset: 0,
+            align: 3,
+            memory_index: 0,
+        }));
+        power.store(f);
+        for exponent in [larger, smaller] {
+            exponent.load(f);
+            f.instruction(&I64Const(1_217_359));
+            f.instruction(&I64Mul);
+            f.instruction(&I64Const(19));
+            f.instruction(&I64ShrU);
+        }
+        f.instruction(&I64Sub);
+        shift.store(f);
+        low.load(f);
+        inverse_flag.load(f);
+        f.instruction(&I64ExtendI32U);
+        f.instruction(&I64Sub);
+        low.store(f);
+        self.emit_ryu_product(power, low, high, limbs, f);
+
+        index.load(f);
+        f.instruction(&I64Const(4));
+        f.instruction(&I64ShrU);
+        base.store(f);
+        base.load(f);
+        f.instruction(&I32WrapI64);
+        f.instruction(&I32Const(2));
+        f.instruction(&I32Shl);
+        f.instruction(&I32Const((table_ptr + RYU_POW5_INV_OFFSETS_OFFSET) as i32));
+        f.instruction(&I32Const((table_ptr + RYU_POW5_OFFSETS_OFFSET) as i32));
+        inverse_flag.load(f);
+        f.instruction(&Select);
+        f.instruction(&I32Add);
+        f.instruction(&I64Load32U(wasm_encoder::MemArg {
+            offset: 0,
+            align: 2,
+            memory_index: 0,
+        }));
+        index.load(f);
+        f.instruction(&I64Const(15));
+        f.instruction(&I64And);
+        f.instruction(&I64Const(1));
+        f.instruction(&I64Shl);
+        f.instruction(&I64ShrU);
+        f.instruction(&I64Const(3));
+        f.instruction(&I64And);
+        inverse_flag.load(f);
+        f.instruction(&I64ExtendI32U);
+        f.instruction(&I64Add);
+        correction.store(f);
+        Self::emit_ryu_shift(limbs[0], limbs[1], shift, f);
+        correction.load(f);
+        f.instruction(&I64Add);
+        low.store(f);
+        Self::emit_ryu_shift(limbs[1], limbs[2], shift, f);
+        low.load(f);
+        correction.load(f);
+        f.instruction(&I64LtU);
+        f.instruction(&I64ExtendI32U);
+        f.instruction(&I64Add);
+        high.store(f);
+        f.instruction(&End);
+
+        for local in limbs
+            .into_iter()
+            .chain([correction, power, shift, offset, smaller, larger, base])
         {
             schema.release_i64_local(local, f);
         }
@@ -449,8 +721,48 @@ impl<'a> FunctionBuilder<'a> {
     ) {
         let schema = self.runtime_schema();
         let cross = schema.reserve_i64_local(f);
-        self.emit_unsigned_multiply_128(value, low, first, middle, f);
-        self.emit_unsigned_multiply_128(value, high, cross, last, f);
+        if self.is_pruned_runtime() {
+            let step = schema.reserve_i32_local(f);
+            let rhs = schema.reserve_i64_local(f);
+            let prod_lo = schema.reserve_i64_local(f);
+            let prod_hi = schema.reserve_i64_local(f);
+            step.set_constant(0, f);
+            f.instruction(&Instruction::Loop(BlockType::Empty));
+            high.load(f);
+            low.load(f);
+            step.load(f);
+            f.instruction(&Instruction::Select);
+            rhs.store(f);
+            self.emit_unsigned_multiply_128(value, rhs, prod_lo, prod_hi, f);
+            step.load(f);
+            f.instruction(&Instruction::If(BlockType::Empty));
+            prod_lo.load(f);
+            cross.store(f);
+            prod_hi.load(f);
+            last.store(f);
+            f.instruction(&Instruction::Else);
+            prod_lo.load(f);
+            first.store(f);
+            prod_hi.load(f);
+            middle.store(f);
+            f.instruction(&Instruction::End);
+            step.load(f);
+            f.instruction(&Instruction::I32Const(1));
+            f.instruction(&Instruction::I32Add);
+            step.store(f);
+            step.load(f);
+            f.instruction(&Instruction::I32Const(2));
+            f.instruction(&Instruction::I32LtU);
+            f.instruction(&Instruction::BrIf(0));
+            f.instruction(&Instruction::End);
+            schema.release_i64_local(prod_hi, f);
+            schema.release_i64_local(prod_lo, f);
+            schema.release_i64_local(rhs, f);
+            schema.release_i32_local(step, f);
+        } else {
+            self.emit_unsigned_multiply_128(value, low, first, middle, f);
+            self.emit_unsigned_multiply_128(value, high, cross, last, f);
+        }
         middle.load(f);
         cross.load(f);
         f.instruction(&Instruction::I64Add);
@@ -630,130 +942,338 @@ impl<'a> FunctionBuilder<'a> {
         function.instruction(&Instruction::I64Const(0));
         lower_trailing_zeros_local.store(function);
 
-        binary_exponent_local.load(function);
-        function.instruction(&Instruction::I64Const(0));
-        function.instruction(&Instruction::I64GeS);
-        function.instruction(&Instruction::If(BlockType::Empty));
-        binary_exponent_local.load(function);
-        function.instruction(&Instruction::I64Const(78_913));
-        function.instruction(&Instruction::I64Mul);
-        function.instruction(&Instruction::I64Const(18));
-        function.instruction(&Instruction::I64ShrU);
-        binary_exponent_local.load(function);
-        function.instruction(&Instruction::I64Const(3));
-        function.instruction(&Instruction::I64GtS);
-        function.instruction(&Instruction::I64ExtendI32U);
-        function.instruction(&Instruction::I64Sub);
-        decimal_power_local.store(function);
-        decimal_power_local.load(function);
-        decimal_exponent_local.store(function);
-        decimal_power_local.load(function);
-        function.instruction(&Instruction::I64Const(1_217_359));
-        function.instruction(&Instruction::I64Mul);
-        function.instruction(&Instruction::I64Const(19));
-        function.instruction(&Instruction::I64ShrU);
-        function.instruction(&Instruction::I64Const(DOUBLE_POW5_INV_BITCOUNT));
-        function.instruction(&Instruction::I64Add);
-        power_bits_local.store(function);
-        binary_exponent_local.load(function);
-        function.instruction(&Instruction::I64Const(-1));
-        function.instruction(&Instruction::I64Mul);
-        decimal_power_local.load(function);
-        function.instruction(&Instruction::I64Add);
-        power_bits_local.load(function);
-        function.instruction(&Instruction::I64Add);
-        product_shift_local.store(function);
-        decimal_power_local.load(function);
-        power_index_local.store(function);
-        self.emit_ryu_power_lookup(
-            RyuPowerTable::InversePow5,
-            power_index_local,
-            multiplier_low_local,
-            multiplier_high_local,
-            function,
-        );
-        self.emit_ryu_interval_products(
-            binary_mantissa_local,
-            lower_boundary_shift_local,
-            multiplier_low_local,
-            multiplier_high_local,
-            product_shift_local,
-            central_local,
-            upper_local,
-            lower_local,
-            function,
-        );
-        decimal_power_local.load(function);
-        function.instruction(&Instruction::I64Const(21));
-        function.instruction(&Instruction::I64LeU);
-        function.instruction(&Instruction::If(BlockType::Empty));
-        scaled_mantissa_local.load(function);
-        function.instruction(&Instruction::I64Const(5));
-        function.instruction(&Instruction::I64RemU);
-        function.instruction(&Instruction::I64Eqz);
-        function.instruction(&Instruction::If(BlockType::Empty));
-        self.emit_multiple_of_power_of_five(
-            scaled_mantissa_local,
-            decimal_power_local,
-            central_trailing_zeros_local,
-            function,
-        );
-        function.instruction(&Instruction::Else);
-        accept_bounds_local.load(function);
-        function.instruction(&Instruction::I32WrapI64);
-        function.instruction(&Instruction::If(BlockType::Empty));
-        scaled_mantissa_local.load(function);
-        function.instruction(&Instruction::I64Const(1));
-        function.instruction(&Instruction::I64Sub);
-        lower_boundary_shift_local.load(function);
-        function.instruction(&Instruction::I64Sub);
-        temporary_local.store(function);
-        self.emit_multiple_of_power_of_five(
-            temporary_local,
-            decimal_power_local,
-            lower_trailing_zeros_local,
-            function,
-        );
-        function.instruction(&Instruction::Else);
-        scaled_mantissa_local.load(function);
-        function.instruction(&Instruction::I64Const(2));
-        function.instruction(&Instruction::I64Add);
-        temporary_local.store(function);
-        self.emit_multiple_of_power_of_five(
-            temporary_local,
-            decimal_power_local,
-            temporary_local,
-            function,
-        );
-        upper_local.load(function);
-        temporary_local.load(function);
-        function.instruction(&Instruction::I64Sub);
-        upper_local.store(function);
-        function.instruction(&Instruction::End);
-        function.instruction(&Instruction::End);
-        function.instruction(&Instruction::End);
-        function.instruction(&Instruction::Else);
-        self.emit_ryu_negative_binary_exponent(
-            binary_exponent_local,
-            binary_mantissa_local,
-            accept_bounds_local,
-            scaled_mantissa_local,
-            lower_boundary_shift_local,
-            decimal_power_local,
-            decimal_exponent_local,
-            power_index_local,
-            power_bits_local,
-            product_shift_local,
-            multiplier_low_local,
-            multiplier_high_local,
-            central_local,
-            upper_local,
-            lower_local,
-            central_trailing_zeros_local,
-            lower_trailing_zeros_local,
-            function,
-        );
-        function.instruction(&Instruction::End);
+        if let Some(table_ptr) = self
+            .strings
+            .ryu_tables_ptr
+            .filter(|_| self.is_pruned_runtime())
+        {
+            let is_non_negative = schema.reserve_i32_local(function);
+            binary_exponent_local.load(function);
+            function.instruction(&Instruction::I64Const(0));
+            function.instruction(&Instruction::I64GeS);
+            is_non_negative.store(function);
+            is_non_negative.load(function);
+            function.instruction(&Instruction::If(BlockType::Empty));
+            binary_exponent_local.load(function);
+            function.instruction(&Instruction::I64Const(78_913));
+            function.instruction(&Instruction::I64Mul);
+            function.instruction(&Instruction::I64Const(18));
+            function.instruction(&Instruction::I64ShrU);
+            binary_exponent_local.load(function);
+            function.instruction(&Instruction::I64Const(3));
+            function.instruction(&Instruction::I64GtS);
+            function.instruction(&Instruction::I64ExtendI32U);
+            function.instruction(&Instruction::I64Sub);
+            decimal_power_local.store(function);
+            decimal_power_local.load(function);
+            decimal_exponent_local.store(function);
+            decimal_power_local.load(function);
+            function.instruction(&Instruction::I64Const(1_217_359));
+            function.instruction(&Instruction::I64Mul);
+            function.instruction(&Instruction::I64Const(19));
+            function.instruction(&Instruction::I64ShrU);
+            function.instruction(&Instruction::I64Const(DOUBLE_POW5_INV_BITCOUNT));
+            function.instruction(&Instruction::I64Add);
+            power_bits_local.store(function);
+            binary_exponent_local.load(function);
+            function.instruction(&Instruction::I64Const(-1));
+            function.instruction(&Instruction::I64Mul);
+            decimal_power_local.load(function);
+            function.instruction(&Instruction::I64Add);
+            power_bits_local.load(function);
+            function.instruction(&Instruction::I64Add);
+            product_shift_local.store(function);
+            decimal_power_local.load(function);
+            power_index_local.store(function);
+            function.instruction(&Instruction::Else);
+            let negative_exponent_local = schema.reserve_i64_local(function);
+            function.instruction(&Instruction::I64Const(0));
+            binary_exponent_local.load(function);
+            function.instruction(&Instruction::I64Sub);
+            negative_exponent_local.store(function);
+            negative_exponent_local.load(function);
+            function.instruction(&Instruction::I64Const(732_923));
+            function.instruction(&Instruction::I64Mul);
+            function.instruction(&Instruction::I64Const(20));
+            function.instruction(&Instruction::I64ShrU);
+            negative_exponent_local.load(function);
+            function.instruction(&Instruction::I64Const(1));
+            function.instruction(&Instruction::I64GtU);
+            function.instruction(&Instruction::I64ExtendI32U);
+            function.instruction(&Instruction::I64Sub);
+            decimal_power_local.store(function);
+            decimal_power_local.load(function);
+            binary_exponent_local.load(function);
+            function.instruction(&Instruction::I64Add);
+            decimal_exponent_local.store(function);
+            negative_exponent_local.load(function);
+            decimal_power_local.load(function);
+            function.instruction(&Instruction::I64Sub);
+            power_index_local.store(function);
+            power_index_local.load(function);
+            function.instruction(&Instruction::I64Const(1_217_359));
+            function.instruction(&Instruction::I64Mul);
+            function.instruction(&Instruction::I64Const(19));
+            function.instruction(&Instruction::I64ShrU);
+            function.instruction(&Instruction::I64Const(1));
+            function.instruction(&Instruction::I64Add);
+            function.instruction(&Instruction::I64Const(DOUBLE_POW5_BITCOUNT));
+            function.instruction(&Instruction::I64Sub);
+            power_bits_local.store(function);
+            decimal_power_local.load(function);
+            power_bits_local.load(function);
+            function.instruction(&Instruction::I64Sub);
+            product_shift_local.store(function);
+            schema.release_i64_local(negative_exponent_local, function);
+            function.instruction(&Instruction::End);
+
+            self.emit_ryu_power_lookup_dynamic(
+                is_non_negative,
+                power_index_local,
+                multiplier_low_local,
+                multiplier_high_local,
+                table_ptr,
+                function,
+            );
+            self.emit_ryu_interval_products(
+                binary_mantissa_local,
+                lower_boundary_shift_local,
+                multiplier_low_local,
+                multiplier_high_local,
+                product_shift_local,
+                central_local,
+                upper_local,
+                lower_local,
+                function,
+            );
+
+            is_non_negative.load(function);
+            function.instruction(&Instruction::If(BlockType::Empty));
+            decimal_power_local.load(function);
+            function.instruction(&Instruction::I64Const(21));
+            function.instruction(&Instruction::I64LeU);
+            function.instruction(&Instruction::If(BlockType::Empty));
+            let kind = schema.reserve_i32_local(function);
+            scaled_mantissa_local.load(function);
+            function.instruction(&Instruction::I64Const(5));
+            function.instruction(&Instruction::I64RemU);
+            function.instruction(&Instruction::I64Eqz);
+            function.instruction(&Instruction::If(BlockType::Empty));
+            scaled_mantissa_local.load(function);
+            temporary_local.store(function);
+            kind.set_constant(0, function);
+            function.instruction(&Instruction::Else);
+            accept_bounds_local.load(function);
+            function.instruction(&Instruction::I32WrapI64);
+            function.instruction(&Instruction::If(BlockType::Empty));
+            scaled_mantissa_local.load(function);
+            function.instruction(&Instruction::I64Const(1));
+            function.instruction(&Instruction::I64Sub);
+            lower_boundary_shift_local.load(function);
+            function.instruction(&Instruction::I64Sub);
+            temporary_local.store(function);
+            kind.set_constant(1, function);
+            function.instruction(&Instruction::Else);
+            scaled_mantissa_local.load(function);
+            function.instruction(&Instruction::I64Const(2));
+            function.instruction(&Instruction::I64Add);
+            temporary_local.store(function);
+            kind.set_constant(2, function);
+            function.instruction(&Instruction::End);
+            function.instruction(&Instruction::End);
+            self.emit_multiple_of_power_of_five(
+                temporary_local,
+                decimal_power_local,
+                temporary_local,
+                function,
+            );
+            kind.load(function);
+            function.instruction(&Instruction::I32Eqz);
+            function.instruction(&Instruction::If(BlockType::Empty));
+            temporary_local.load(function);
+            central_trailing_zeros_local.store(function);
+            function.instruction(&Instruction::Else);
+            kind.load(function);
+            function.instruction(&Instruction::I32Const(1));
+            function.instruction(&Instruction::I32Eq);
+            function.instruction(&Instruction::If(BlockType::Empty));
+            temporary_local.load(function);
+            lower_trailing_zeros_local.store(function);
+            function.instruction(&Instruction::Else);
+            upper_local.load(function);
+            temporary_local.load(function);
+            function.instruction(&Instruction::I64Sub);
+            upper_local.store(function);
+            function.instruction(&Instruction::End);
+            function.instruction(&Instruction::End);
+            schema.release_i32_local(kind, function);
+            function.instruction(&Instruction::End);
+            function.instruction(&Instruction::Else);
+            decimal_power_local.load(function);
+            function.instruction(&Instruction::I64Const(1));
+            function.instruction(&Instruction::I64LeU);
+            function.instruction(&Instruction::If(BlockType::Empty));
+            function.instruction(&Instruction::I64Const(1));
+            central_trailing_zeros_local.store(function);
+            accept_bounds_local.load(function);
+            function.instruction(&Instruction::I32WrapI64);
+            function.instruction(&Instruction::If(BlockType::Empty));
+            lower_boundary_shift_local.load(function);
+            function.instruction(&Instruction::I64Const(1));
+            function.instruction(&Instruction::I64Eq);
+            function.instruction(&Instruction::I64ExtendI32U);
+            lower_trailing_zeros_local.store(function);
+            function.instruction(&Instruction::Else);
+            upper_local.load(function);
+            function.instruction(&Instruction::I64Const(1));
+            function.instruction(&Instruction::I64Sub);
+            upper_local.store(function);
+            function.instruction(&Instruction::End);
+            function.instruction(&Instruction::Else);
+            decimal_power_local.load(function);
+            function.instruction(&Instruction::I64Const(63));
+            function.instruction(&Instruction::I64LtU);
+            function.instruction(&Instruction::If(BlockType::Empty));
+            scaled_mantissa_local.load(function);
+            function.instruction(&Instruction::I64Const(1));
+            decimal_power_local.load(function);
+            function.instruction(&Instruction::I64Shl);
+            function.instruction(&Instruction::I64Const(1));
+            function.instruction(&Instruction::I64Sub);
+            function.instruction(&Instruction::I64And);
+            function.instruction(&Instruction::I64Eqz);
+            function.instruction(&Instruction::I64ExtendI32U);
+            central_trailing_zeros_local.store(function);
+            function.instruction(&Instruction::End);
+            function.instruction(&Instruction::End);
+            function.instruction(&Instruction::End);
+            schema.release_i32_local(is_non_negative, function);
+        } else {
+            binary_exponent_local.load(function);
+            function.instruction(&Instruction::I64Const(0));
+            function.instruction(&Instruction::I64GeS);
+            function.instruction(&Instruction::If(BlockType::Empty));
+            binary_exponent_local.load(function);
+            function.instruction(&Instruction::I64Const(78_913));
+            function.instruction(&Instruction::I64Mul);
+            function.instruction(&Instruction::I64Const(18));
+            function.instruction(&Instruction::I64ShrU);
+            binary_exponent_local.load(function);
+            function.instruction(&Instruction::I64Const(3));
+            function.instruction(&Instruction::I64GtS);
+            function.instruction(&Instruction::I64ExtendI32U);
+            function.instruction(&Instruction::I64Sub);
+            decimal_power_local.store(function);
+            decimal_power_local.load(function);
+            decimal_exponent_local.store(function);
+            decimal_power_local.load(function);
+            function.instruction(&Instruction::I64Const(1_217_359));
+            function.instruction(&Instruction::I64Mul);
+            function.instruction(&Instruction::I64Const(19));
+            function.instruction(&Instruction::I64ShrU);
+            function.instruction(&Instruction::I64Const(DOUBLE_POW5_INV_BITCOUNT));
+            function.instruction(&Instruction::I64Add);
+            power_bits_local.store(function);
+            binary_exponent_local.load(function);
+            function.instruction(&Instruction::I64Const(-1));
+            function.instruction(&Instruction::I64Mul);
+            decimal_power_local.load(function);
+            function.instruction(&Instruction::I64Add);
+            power_bits_local.load(function);
+            function.instruction(&Instruction::I64Add);
+            product_shift_local.store(function);
+            decimal_power_local.load(function);
+            power_index_local.store(function);
+            self.emit_ryu_power_lookup(
+                RyuPowerTable::InversePow5,
+                power_index_local,
+                multiplier_low_local,
+                multiplier_high_local,
+                function,
+            );
+            self.emit_ryu_interval_products(
+                binary_mantissa_local,
+                lower_boundary_shift_local,
+                multiplier_low_local,
+                multiplier_high_local,
+                product_shift_local,
+                central_local,
+                upper_local,
+                lower_local,
+                function,
+            );
+            decimal_power_local.load(function);
+            function.instruction(&Instruction::I64Const(21));
+            function.instruction(&Instruction::I64LeU);
+            function.instruction(&Instruction::If(BlockType::Empty));
+            scaled_mantissa_local.load(function);
+            function.instruction(&Instruction::I64Const(5));
+            function.instruction(&Instruction::I64RemU);
+            function.instruction(&Instruction::I64Eqz);
+            function.instruction(&Instruction::If(BlockType::Empty));
+            self.emit_multiple_of_power_of_five(
+                scaled_mantissa_local,
+                decimal_power_local,
+                central_trailing_zeros_local,
+                function,
+            );
+            function.instruction(&Instruction::Else);
+            accept_bounds_local.load(function);
+            function.instruction(&Instruction::I32WrapI64);
+            function.instruction(&Instruction::If(BlockType::Empty));
+            scaled_mantissa_local.load(function);
+            function.instruction(&Instruction::I64Const(1));
+            function.instruction(&Instruction::I64Sub);
+            lower_boundary_shift_local.load(function);
+            function.instruction(&Instruction::I64Sub);
+            temporary_local.store(function);
+            self.emit_multiple_of_power_of_five(
+                temporary_local,
+                decimal_power_local,
+                lower_trailing_zeros_local,
+                function,
+            );
+            function.instruction(&Instruction::Else);
+            scaled_mantissa_local.load(function);
+            function.instruction(&Instruction::I64Const(2));
+            function.instruction(&Instruction::I64Add);
+            temporary_local.store(function);
+            self.emit_multiple_of_power_of_five(
+                temporary_local,
+                decimal_power_local,
+                temporary_local,
+                function,
+            );
+            upper_local.load(function);
+            temporary_local.load(function);
+            function.instruction(&Instruction::I64Sub);
+            upper_local.store(function);
+            function.instruction(&Instruction::End);
+            function.instruction(&Instruction::End);
+            function.instruction(&Instruction::End);
+            function.instruction(&Instruction::Else);
+            self.emit_ryu_negative_binary_exponent(
+                binary_exponent_local,
+                binary_mantissa_local,
+                accept_bounds_local,
+                scaled_mantissa_local,
+                lower_boundary_shift_local,
+                decimal_power_local,
+                decimal_exponent_local,
+                power_index_local,
+                power_bits_local,
+                product_shift_local,
+                multiplier_low_local,
+                multiplier_high_local,
+                central_local,
+                upper_local,
+                lower_local,
+                central_trailing_zeros_local,
+                lower_trailing_zeros_local,
+                function,
+            );
+            function.instruction(&Instruction::End);
+        }
 
         function.instruction(&Instruction::I64Const(0));
         removed_local.store(function);
@@ -838,6 +1358,79 @@ impl<'a> FunctionBuilder<'a> {
     ) {
         let schema = self.runtime_schema();
         let boundary_local = schema.reserve_i64_local(function);
+        if self.is_pruned_runtime() {
+            let base4 = schema.reserve_i64_local(function);
+            let product = schema.reserve_i64_local(function);
+            let step = schema.reserve_i32_local(function);
+            binary_mantissa_local.load(function);
+            function.instruction(&Instruction::I64Const(4));
+            function.instruction(&Instruction::I64Mul);
+            base4.store(function);
+            step.set_constant(0, function);
+            function.instruction(&Instruction::Loop(BlockType::Empty));
+            step.load(function);
+            function.instruction(&Instruction::I32Eqz);
+            function.instruction(&Instruction::If(BlockType::Empty));
+            base4.load(function);
+            boundary_local.store(function);
+            function.instruction(&Instruction::Else);
+            step.load(function);
+            function.instruction(&Instruction::I32Const(1));
+            function.instruction(&Instruction::I32Eq);
+            function.instruction(&Instruction::If(BlockType::Empty));
+            base4.load(function);
+            function.instruction(&Instruction::I64Const(2));
+            function.instruction(&Instruction::I64Add);
+            boundary_local.store(function);
+            function.instruction(&Instruction::Else);
+            base4.load(function);
+            function.instruction(&Instruction::I64Const(1));
+            function.instruction(&Instruction::I64Sub);
+            lower_boundary_shift_local.load(function);
+            function.instruction(&Instruction::I64Sub);
+            boundary_local.store(function);
+            function.instruction(&Instruction::End);
+            function.instruction(&Instruction::End);
+            self.emit_ryu_mul_shift(
+                boundary_local,
+                multiplier_low_local,
+                multiplier_high_local,
+                product_shift_local,
+                product,
+                function,
+            );
+            step.load(function);
+            function.instruction(&Instruction::I32Eqz);
+            function.instruction(&Instruction::If(BlockType::Empty));
+            product.load(function);
+            central_local.store(function);
+            function.instruction(&Instruction::Else);
+            step.load(function);
+            function.instruction(&Instruction::I32Const(1));
+            function.instruction(&Instruction::I32Eq);
+            function.instruction(&Instruction::If(BlockType::Empty));
+            product.load(function);
+            upper_local.store(function);
+            function.instruction(&Instruction::Else);
+            product.load(function);
+            lower_local.store(function);
+            function.instruction(&Instruction::End);
+            function.instruction(&Instruction::End);
+            step.load(function);
+            function.instruction(&Instruction::I32Const(1));
+            function.instruction(&Instruction::I32Add);
+            step.store(function);
+            step.load(function);
+            function.instruction(&Instruction::I32Const(3));
+            function.instruction(&Instruction::I32LtU);
+            function.instruction(&Instruction::BrIf(0));
+            function.instruction(&Instruction::End);
+            schema.release_i32_local(step, function);
+            schema.release_i64_local(product, function);
+            schema.release_i64_local(base4, function);
+            schema.release_i64_local(boundary_local, function);
+            return;
+        }
         binary_mantissa_local.load(function);
         function.instruction(&Instruction::I64Const(4));
         function.instruction(&Instruction::I64Mul);
@@ -1829,5 +2422,35 @@ mod tests {
             0xca4b_f530_9787_5660
         );
         assert_eq!(table_hash(RyuPowerTable::Pow5), 0x0a8f_348f_7cf6_1776);
+    }
+
+    #[test]
+    fn encoded_ryu_tables_match_constants_at_declared_offsets() {
+        let bytes = encode_ryu_tables();
+        assert_eq!(bytes.len(), 816);
+        let read_u64 =
+            |offset: usize| u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap());
+        let read_u32 =
+            |offset: usize| u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
+        for (i, (low, high)) in POW5_INV_SPLIT.iter().enumerate() {
+            let at = RYU_POW5_INV_SPLIT_OFFSET as usize + i * 16;
+            assert_eq!((read_u64(at), read_u64(at + 8)), (*low, *high));
+        }
+        for (i, (low, high)) in POW5_SPLIT.iter().enumerate() {
+            let at = RYU_POW5_SPLIT_OFFSET as usize + i * 16;
+            assert_eq!((read_u64(at), read_u64(at + 8)), (*low, *high));
+        }
+        for (i, power) in POW5.iter().enumerate() {
+            assert_eq!(read_u64(RYU_POW5_OFFSET as usize + i * 8), *power);
+        }
+        for (i, word) in POW5_INV_OFFSETS.iter().enumerate() {
+            assert_eq!(
+                read_u32(RYU_POW5_INV_OFFSETS_OFFSET as usize + i * 4),
+                *word
+            );
+        }
+        for (i, word) in POW5_OFFSETS.iter().enumerate() {
+            assert_eq!(read_u32(RYU_POW5_OFFSETS_OFFSET as usize + i * 4), *word);
+        }
     }
 }

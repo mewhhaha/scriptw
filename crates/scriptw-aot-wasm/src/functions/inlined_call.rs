@@ -412,24 +412,28 @@ impl FunctionBuilder<'_> {
             None
         };
 
-        let previous_active_fn = if needs_activation
-            && !self.function_arguments_protocol.omits_legacy_reflection()
-            && callee_local.is_some()
-        {
-            let callee = callee_local.as_ref().expect("checked is_some");
-            let callable = schema.reserve_gc_local(function).initialize(
-                callee.cast_reference::<FunctionObject>(schema, function),
-                function,
-            );
-            let previous = schema
-                .reserve_gc_local(function)
-                .initialize(schema.load_active_source_function(function), function);
-            schema.replace_active_source_function(&callable, function);
-            callable.clear(function);
-            Some(previous)
-        } else {
-            None
-        };
+        let previous_active_fn =
+            if !needs_activation || self.function_arguments_protocol.omits_legacy_reflection() {
+                None
+            } else if let Some(callee) = &callee_local {
+                let callable = schema.reserve_gc_local(function).initialize(
+                    callee.cast_reference::<FunctionObject>(schema, function),
+                    function,
+                );
+                let previous = schema.save_active_source_function_nullable(function);
+                schema.replace_active_source_function(&callable, function);
+                callable.clear(function);
+                Some(previous)
+            } else if inline.strict && !self.functions.program_omits_legacy_reflection() {
+                // A direct-only strict closure may have been eliminated. Its
+                // callees must still see null for .caller. Use the same unwind
+                // and return cleanup without materializing a function object.
+                let previous = schema.save_active_source_function_nullable(function);
+                schema.clear_active_source_function(function);
+                Some(previous)
+            } else {
+                None
+            };
 
         let saved_stmt_value = self.save_statement_list_value(function);
 
@@ -573,14 +577,15 @@ impl FunctionBuilder<'_> {
         } else {
             None
         };
-        let use_dynamic_helper = plan.as_ref().is_some_and(|p| {
-            p.uses_dynamic_helper(&json.entries)
-                && self.runtime_helper_base.is_some()
-                && self
-                    .functions
-                    .get(&StandardBuiltinId::JsonStringify.function_id())
-                    .is_some()
-        });
+        let use_dynamic_helper = !self.is_pruned_for_size()
+            && plan.as_ref().is_some_and(|p| {
+                p.uses_dynamic_helper(&json.entries)
+                    && self.runtime_helper_base.is_some()
+                    && self
+                        .functions
+                        .get(&StandardBuiltinId::JsonStringify.function_id())
+                        .is_some()
+            });
 
         let callee = schema.reserve_value_local(function);
         let proven = if json.const_json.is_some() || use_dynamic_helper {
@@ -838,7 +843,7 @@ impl FunctionBuilder<'_> {
         let schema = self.runtime_schema();
         let arg_obj = schema.reserve_value_local(function);
         self.emit_plain_object_from_entries(entries, pre_evaluated, &arg_obj, function)?;
-        if matches!(continuation, CallContinuation::Continue) {
+        if !self.compact_source_operations() && matches!(continuation, CallContinuation::Continue) {
             if let Some(base) = self.runtime_helper_base {
                 let realm = self.load_current_realm(function);
                 let callee_eq = schema.reserve_eqref_local(function);

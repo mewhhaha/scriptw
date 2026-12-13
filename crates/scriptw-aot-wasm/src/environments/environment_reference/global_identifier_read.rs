@@ -201,38 +201,41 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::End);
         entry.clear(function);
 
-        let miss = self.open_frame(ControlFrameKind::Block, function);
-        let realm = schema
-            .field(EnvironmentSchema::DEFINING_REALM)
-            .read(global, schema, function)
-            .reference();
-        let object = schema
-            .field(RealmRecordSchema::GLOBAL_OBJECT)
-            .read_top(realm, function)
-            .reference();
-        // Every completion path writes the result, so borrow its reference slot here.
-        schema
-            .field(StoredValueSchema::REFERENCE)
-            .read_top(object, function)
-            .store_eq(value.reference(), function);
-        let label = self.local_branch_label(miss);
-        let header = value.sealed_reference_or_branch::<OrdinaryObject>(schema, label, function);
-        let header = schema
-            .reserve_gc_local(function)
-            .initialize(header, function);
-        let key = PropertyKeyLocals::from_string(schema, name, function);
-        let found = schema.reserve_i32_local(function);
-        found.set_constant(0, function);
-        self.emit_global_object_identifier_read(
-            &header, name, &key, read, &value, found, function,
-        )?;
-        key.clear(function);
-        header.clear(function);
-        found.load(function);
-        schema.release_i32_local(found, function);
-        self.emit_branch_if_to_target(done, function);
-        self.pop_control(ControlFrameKind::Block);
-        function.instruction(&Instruction::End);
+        if !self.is_pruned_for_size() {
+            let miss = self.open_frame(ControlFrameKind::Block, function);
+            let realm = schema
+                .field(EnvironmentSchema::DEFINING_REALM)
+                .read(global, schema, function)
+                .reference();
+            let object = schema
+                .field(RealmRecordSchema::GLOBAL_OBJECT)
+                .read_top(realm, function)
+                .reference();
+            // Every completion path writes the result, so borrow its reference slot here.
+            schema
+                .field(StoredValueSchema::REFERENCE)
+                .read_top(object, function)
+                .store_eq(value.reference(), function);
+            let label = self.local_branch_label(miss);
+            let header =
+                value.sealed_reference_or_branch::<OrdinaryObject>(schema, label, function);
+            let header = schema
+                .reserve_gc_local(function)
+                .initialize(header, function);
+            let key = PropertyKeyLocals::from_string(schema, name, function);
+            let found = schema.reserve_i32_local(function);
+            found.set_constant(0, function);
+            self.emit_global_object_identifier_read(
+                &header, name, &key, read, &value, found, function,
+            )?;
+            key.clear(function);
+            header.clear(function);
+            found.load(function);
+            schema.release_i32_local(found, function);
+            self.emit_branch_if_to_target(done, function);
+            self.pop_control(ControlFrameKind::Block);
+            function.instruction(&Instruction::End);
+        }
 
         // Accessors, inherited properties and unresolvable value reads need a Reference.
         function.rarely_reached();

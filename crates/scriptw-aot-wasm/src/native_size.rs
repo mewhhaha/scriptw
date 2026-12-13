@@ -8,6 +8,7 @@ use wasm_encoder::{Module, NameMap, NameSection, RawSection};
 use wasmparser::{CustomSectionReader, Encoding, KnownCustom, Name, Parser, Payload, Validator};
 
 mod allocation;
+pub(crate) use allocation::outline_with_min_sites as outline_allocations_with_min_sites;
 mod process;
 
 const VALUE_ARRAY_HELPER_PREFIX: &str = "helper::value_array_";

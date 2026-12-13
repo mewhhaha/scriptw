@@ -833,7 +833,12 @@ impl<'a> FunctionBuilder<'a> {
             let plan = self
                 .script_global_bindings
                 .expect("main owns its global plan");
-            for (index, row) in StringPool::global_builtin_catalog(true).iter().enumerate() {
+            for (index, row) in self
+                .strings
+                .entry_global_builtin_catalog()?
+                .iter()
+                .enumerate()
+            {
                 let live = plan.get(&row.name).is_some_and(|binding| {
                     self.runtime_bootstrap_plan
                         .should_install_script_global_binding(&binding.initializer)
@@ -884,21 +889,28 @@ impl<'a> FunctionBuilder<'a> {
             );
         // A Realm's global object and `globalThis` are written here alone.
         schema.emit_advance_builtin_fact_epoch(function);
-        let eval_meta = self
+        if let Some(eval_meta) = self
             .functions
             .get(&StandardBuiltinId::EvalFunction.function_id())
             .cloned()
-            .ok_or_else(|| {
-                EmitError::unsupported("every Realm requires its original eval entry")
-            })?;
-        let eval = schema
-            .reserve_gc_local::<FunctionObject, NonNullable>(function)
-            .initialize(
-                self.emit_function_value_payload_in_realm(&eval_meta, &bootstrap.realm, function)?,
-                function,
-            );
-        self.emit_initialize_realm_eval_intrinsic(bootstrap.realm.realm(), &eval, function);
-        eval.clear(function);
+        {
+            let eval = schema
+                .reserve_gc_local::<FunctionObject, NonNullable>(function)
+                .initialize(
+                    self.emit_function_value_payload_in_realm(
+                        &eval_meta,
+                        &bootstrap.realm,
+                        function,
+                    )?,
+                    function,
+                );
+            self.emit_initialize_realm_eval_intrinsic(bootstrap.realm.realm(), &eval, function);
+            eval.clear(function);
+        } else if !self.is_pruned_runtime() {
+            return Err(EmitError::unsupported(
+                "every Realm requires its original eval entry",
+            ));
+        }
         if entry {
             self.emit_entry_global_initializer_overrides(
                 &object,

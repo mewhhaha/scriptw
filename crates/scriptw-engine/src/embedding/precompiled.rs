@@ -63,6 +63,12 @@ enum ImageBacking {
     File(Arc<file_bytes::FileBytes>),
 }
 
+#[derive(Clone, Copy)]
+enum ImageUse {
+    Retained,
+    SingleRun,
+}
+
 /// Execution facts are minted after real compilation, or recovered structurally
 /// inside the unsafe unchanged-producer-envelope boundary. They are never a
 /// native-code authority independently of PrecompiledEmbeddedProgram.
@@ -187,6 +193,24 @@ impl PrecompiledEmbeddedProgram {
     /// derived runtime, module, Store, and instance. A read-only descriptor
     /// alone does not prevent another descriptor from writing or truncating it.
     pub unsafe fn from_file(path: &Path) -> Result<Self, EngineError> {
+        // SAFETY: the caller guarantees provenance and an immutable inode.
+        unsafe { Self::from_file_inner(path, ImageUse::Retained) }
+    }
+
+    /// Load a trusted image for a process that exits after one run.
+    /// On Unix, keep the verification mapping warm until exit. Long-lived
+    /// hosts should use [`Self::from_file`] to release verification pages.
+    ///
+    /// # Safety
+    ///
+    /// The same native-code provenance and immutable-inode contract as
+    /// [`Self::from_file`] applies.
+    pub unsafe fn from_file_for_single_run(path: &Path) -> Result<Self, EngineError> {
+        // SAFETY: the caller guarantees provenance and an immutable inode.
+        unsafe { Self::from_file_inner(path, ImageUse::SingleRun) }
+    }
+
+    unsafe fn from_file_inner(path: &Path, usage: ImageUse) -> Result<Self, EngineError> {
         let io_error =
             |error| EngineError::new(format!("precompiled image {}: {error}", path.display()));
         #[cfg(unix)]
@@ -205,10 +229,16 @@ impl PrecompiledEmbeddedProgram {
         #[cfg(all(unix, not(miri)))]
         let (backing, frame) = {
             // SAFETY: caller keeps the checked, bounded inode immutable.
-            let checked = unsafe { file_bytes::FileBytes::map(Arc::new(file), len) }?;
-            checked.advise_sequential();
+            let checked =
+                unsafe { file_bytes::FileBytes::map_for_use(Arc::new(file), len, usage) }?;
+            if matches!(usage, ImageUse::Retained) {
+                checked.advise_sequential();
+            }
             let frame = envelope::decode(checked.as_slice())?;
-            let view = checked.into_unfaulted()?;
+            let view = match usage {
+                ImageUse::Retained => checked.into_unfaulted()?,
+                ImageUse::SingleRun => checked,
+            };
             Self::check_file_runtime(&frame)?;
             (ImageBacking::File(Arc::new(view)), frame)
         };
@@ -216,6 +246,7 @@ impl PrecompiledEmbeddedProgram {
         let (backing, frame) = {
             use std::io::Read;
 
+            let _ = usage;
             let mut bytes = Vec::with_capacity(len);
             file.take(len as u64 + 1)
                 .read_to_end(&mut bytes)

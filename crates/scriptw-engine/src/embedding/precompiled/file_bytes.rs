@@ -1,4 +1,5 @@
 //! Read-only byte view of one immutable, bounded precompiled envelope.
+use super::ImageUse;
 use crate::EngineError;
 use rustix::mm::{mmap, munmap, MapFlags, ProtFlags};
 use std::fs::File;
@@ -26,19 +27,35 @@ impl FileBytes {
     /// `len` must be a bounded, nonzero length within this file, and the
     /// opened inode must remain immutable for the lifetime of all its views.
     pub(super) unsafe fn map(file: Arc<File>, len: usize) -> Result<Self, EngineError> {
+        // SAFETY: the same length and immutability guarantees apply.
+        unsafe { Self::map_for_use(file, len, ImageUse::Retained) }
+    }
+
+    /// # Safety
+    /// `len` must be a bounded, nonzero length within this file, and the
+    /// opened inode must remain immutable for the lifetime of all its views.
+    pub(super) unsafe fn map_for_use(
+        file: Arc<File>,
+        len: usize,
+        usage: ImageUse,
+    ) -> Result<Self, EngineError> {
+        #[cfg(target_os = "linux")]
+        let flags = match usage {
+            ImageUse::Retained => MapFlags::PRIVATE,
+            // The one-shot loader scans the entire envelope and keeps this view.
+            ImageUse::SingleRun => MapFlags::PRIVATE | MapFlags::POPULATE,
+        };
+        #[cfg(not(target_os = "linux"))]
+        let flags = {
+            let _ = usage;
+            MapFlags::PRIVATE
+        };
         // SAFETY: no fixed address is requested and the caller guarantees
         // the entire mapped range is within the immutable file.
-        let raw = unsafe {
-            mmap(
-                ptr::null_mut(),
-                len,
-                ProtFlags::READ,
-                MapFlags::PRIVATE,
-                &*file,
-                0,
-            )
-        }
-        .map_err(|error| EngineError::new(format!("precompiled image mapping failed: {error}")))?;
+        let raw = unsafe { mmap(ptr::null_mut(), len, ProtFlags::READ, flags, &*file, 0) }
+            .map_err(|error| {
+                EngineError::new(format!("precompiled image mapping failed: {error}"))
+            })?;
         let Some(address) = NonNull::new(raw.cast()) else {
             // SAFETY: mmap succeeded and no references to the map exist.
             let _ = unsafe { munmap(raw, len) };

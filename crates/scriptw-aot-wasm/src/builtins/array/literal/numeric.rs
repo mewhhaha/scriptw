@@ -82,11 +82,47 @@ impl FunctionBuilder<'_> {
             return Ok(());
         }
 
-        if source
-            .elements
-            .iter()
-            .any(|element| is_statically_non_number(&element.expr))
+        if self.compact_source_operations()
+            || source
+                .elements
+                .iter()
+                .any(|element| is_statically_non_number(&element.expr))
         {
+            if self.compact_source_operations() {
+                let mut packed = Vec::with_capacity(source.elements.len());
+                for element in source.elements {
+                    let slot = s.reserve_eqref_local(f);
+                    self.emit_compile_expr_to_packed_eq(element, &slot, f)?;
+                    packed.push(slot);
+                }
+                let values = s.reserve_gc_local(f).initialize(
+                    s.array_type::<crate::gc_types::PackedValueTable>()
+                        .fixed(packed.iter().map(GcOperand::eq_reference), f),
+                    f,
+                );
+                for slot in packed.into_iter().rev() {
+                    slot.release(f);
+                }
+                let length_local = s.reserve_i64_local(f);
+                length_local.set_constant(i64::from(source.length()), f);
+                let array = s.reserve_gc_local(f).initialize(
+                    s.struct_type::<ArrayObject>().with_packed_values_storage(
+                        &header,
+                        length_local,
+                        true,
+                        &values,
+                        s,
+                        f,
+                    ),
+                    f,
+                );
+                s.release_i64_local(length_local, f);
+                values.clear(f);
+                header.clear(f);
+                output.set_reference(&array, s, f);
+                array.clear(f);
+                return Ok(());
+            }
             let mut literal = FreshArrayLiteral::empty(&header, source.length(), self, f);
             header.clear(f);
             let value = s.reserve_value_local(f);
