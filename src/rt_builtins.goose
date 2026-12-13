@@ -3441,7 +3441,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_bi_arg(b, 0); w_local_set(b, 15);
         w_is_objlike_local(b, 15);
         w_if(b, WT_VOID);
-            proxy_integrity(b, wm, rt, m, false, false);
+            exotic_integrity(b, wm, rt, m, false, false);
             w_local_get(b, 15); w_i32_wrap_i64(b); w_local_tee(b, 9);
             w_local_get(b, 9); w_i32_load(b, 20); w_i32_const(b, OF_SEALED | OF_NO_EXT); w_i32_or(b); w_i32_store(b, 20);
             // Clear PDF_CONFIG on all existing own properties!
@@ -3459,7 +3459,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_bi_case(b, BI_OBJ_IS_SEALED);
         w_bi_arg(b, 0); w_local_set(b, 15);
         w_is_objlike_local(b, 15); w_i32_eqz(b); w_if(b, WT_VOID); w_i64_const(b, JS_TRUE); w_return(b); w_end(b);
-        proxy_integrity(b, wm, rt, m, false, true);
+        exotic_integrity(b, wm, rt, m, false, true);
         w_local_get(b, 15); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 20); w_i32_const(b, OF_NO_EXT); w_i32_and(b); w_i32_eqz(b);
         w_if(b, WT_VOID); w_i64_const(b, JS_FALSE); w_return(b); w_end(b);
         w_local_get(b, 9); w_i32_load(b, 12); w_local_set(b, 8);
@@ -3477,7 +3477,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_bi_case(b, BI_OBJ_IS_FROZEN);
         w_bi_arg(b, 0); w_local_set(b, 15);
         w_is_objlike_local(b, 15); w_i32_eqz(b); w_if(b, WT_VOID); w_i64_const(b, JS_TRUE); w_return(b); w_end(b);
-        proxy_integrity(b, wm, rt, m, true, true);
+        exotic_integrity(b, wm, rt, m, true, true);
         w_local_get(b, 15); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 20); w_i32_const(b, OF_NO_EXT); w_i32_and(b); w_i32_eqz(b);
         w_if(b, WT_VOID); w_i64_const(b, JS_FALSE); w_return(b); w_end(b);
         w_local_get(b, 9); w_i32_load(b, 12); w_local_set(b, 8);
@@ -3534,6 +3534,18 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 w_local_get(b, 11); w_global_set(b, rt.g_arg_sp);
                 w_local_get(b, 14); w_if(b, WT_VOID); w_local_get(b, 19); w_return(b); w_end(b);
                 w_i64_const(b, JS_TRUE); w_local_get(b, 15); w_local_get(b, 14); w_select(b); w_return(b);
+            w_end(b);
+            // Integer-indexed views can only prevent extensions when
+            // their key set cannot grow again after a resize.
+            w_local_get(b, 9); w_i32_load(b, 0); w_i32_const(b, OK_TARR); w_i32_eq(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 9); w_i32_load(b, 24); w_i32_const(b, -1); w_i32_eq(b);
+                w_local_get(b, 9); w_i32_load(b, 40); w_i32_load(b, 20);
+                w_i32_const(b, OF_RESIZABLE | OF_SHARED); w_i32_and(b); w_i32_const(b, OF_RESIZABLE); w_i32_eq(b); w_i32_or(b);
+                w_if(b, WT_VOID);
+                    w_local_get(b, 14); w_if(b, WT_VOID); w_i64_const(b, JS_FALSE); w_return(b); w_end(b);
+                    w_type_error(b, wm, rt, m, "Cannot prevent extensions on a variable length view");
+                w_end(b);
             w_end(b);
             w_local_get(b, 9); w_local_get(b, 9); w_i32_load(b, 20); w_i32_const(b, OF_NO_EXT); w_i32_or(b); w_i32_store(b, 20);
         w_end(b);
@@ -3600,7 +3612,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_bi_arg(b, 0); w_local_set(b, 15);
         w_is_objlike_local(b, 15);
         w_if(b, WT_VOID);
-            proxy_integrity(b, wm, rt, m, true, false);
+            exotic_integrity(b, wm, rt, m, true, false);
             w_local_get(b, 15); w_i32_wrap_i64(b); w_local_set(b, 9);
             if rt.fn_module_load >= 0 {
                 w_touch_module(b, wm, rt, m, 9, -1);
@@ -4593,6 +4605,11 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 4); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
         w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Typed array constructor requires new"); w_end(b);
         w_local_get(b, 0); w_i32_const(b, BI_TARR_CTOR_BASE - 1); w_i32_sub(b); w_local_set(b, 12);
+        // Only a primitive length undergoes ToIndex before the
+        // newTarget.prototype lookup. Objects are handled afterwards.
+        w_bi_arg(b, 0); w_local_set(b, 15);
+        w_is_objlike_local(b, 15); w_i32_eqz(b);
+        w_if(b, WT_VOID); w_local_get(b, 15); buffer_index(b, wm, rt, m); w_local_set(b, 8); w_end(b);
         w_i64_const(b, JS_UNDEF); w_local_set(b, 20);
         w_is_objlike_local(b, 4);
         w_if(b, WT_VOID);
@@ -4600,7 +4617,6 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_call(b, rt.fn_prop_get); w_local_set(b, 20);
         w_end(b);
         w_typed_size(b, 12); w_local_set(b, 7);
-        w_bi_arg(b, 0); w_local_set(b, 15);
         w_is_objlike_local(b, 15);
         w_if(b, WT_I32);
             w_local_get(b, 15); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 0); w_i32_const(b, OK_ABUF); w_i32_eq(b);
@@ -4638,8 +4654,6 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 w_else(b); w_local_get(b, 15); w_local_set(b, 16); w_end(b);
                 w_arraylike_length(b, wm, rt, m, 16); w_local_set(b, 8);
                 w_i32_const(b, 1); w_local_set(b, 13);
-            w_else(b);
-                w_local_get(b, 15); buffer_index(b, wm, rt, m); w_local_set(b, 8);
             w_end(b);
             w_local_get(b, 8); w_i32_const(b, 268435456); w_local_get(b, 7); w_i32_div_u(b); w_i32_gt_u(b);
             w_if(b, WT_VOID); buffer_range_error(b, wm, rt, m); w_end(b);

@@ -106,7 +106,18 @@ fn emit_object_prototype(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
 
 // SetIntegrityLevel and TestIntegrityLevel on proxies cannot inspect
 // backing slots. Each step may run user code and mutate later keys.
-fn proxy_integrity(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, freeze: bool, test: bool) {
+fn exotic_integrity(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, freeze: bool, test: bool) {
+    // PreventExtensions runs first. A nonempty integer-indexed view
+    // then rejects the first request to make an element nonconfigurable.
+    w_local_get(b, 15); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, OK_TARR); w_i32_eq(b);
+    w_if(b, WT_VOID);
+        if !test { w_builtin_one(b, rt, BI_OBJ_PREVENT_EXT, 15, 11); w_drop(b); }
+        w_local_get(b, 15); w_i32_wrap_i64(b); w_call(b, rt.fn_typed_length); w_i32_const(b, 0); w_i32_gt_s(b);
+        w_if(b, WT_VOID);
+            if test { w_i64_const(b, JS_FALSE); w_return(b); }
+            else { w_type_error(b, wm, rt, m, "Cannot change typed array element attributes"); }
+        w_end(b);
+    w_end(b);
     w_local_get(b, 15); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, OK_PROXY); w_i32_eq(b);
     w_if(b, WT_VOID);
         if test {
