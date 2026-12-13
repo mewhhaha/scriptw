@@ -410,6 +410,8 @@ recursive fn res_func(r: Res&, a: const Ast&, ast_fid: i64, parent_func: i64) {
 
 recursive fn res_class(r: Res&, a: const Ast&, cid: i64, func_id: i64, depth: i64) {
     let c = a.classes[cid];
+    let outer_strict = r.funcs[func_id].is_strict;
+    r.funcs[func_id].is_strict = true;
     let mark = r.env_stack.len;
     if c.name_atom >= 0 {
         let inner = res_add_binding(r, c.name_atom, BK_CLASS, func_id, true, true, false);
@@ -436,6 +438,7 @@ recursive fn res_class(r: Res&, a: const Ast&, cid: i64, func_id: i64, depth: i6
         r.funcs[c.ctor + 1].initializer = bid;
         res_func(r, a, c.initializer, func_id);
     }
+    if c.static_initializer >= 0 { res_func(r, a, c.static_initializer, func_id); }
     res_func(r, a, c.ctor, func_id);
     if c.initializer >= 0 {
         let uv = res_ensure_upval(r, c.ctor + 1, r.funcs[c.ctor + 1].initializer);
@@ -443,19 +446,20 @@ recursive fn res_class(r: Res&, a: const Ast&, cid: i64, func_id: i64, depth: i6
     }
     for i in c.elems_len {
         let p = a.props[c.elems_start + i];
-        if (p.flags & (PF_PRIVATE | PF_STATIC)) == PF_PRIVATE {
-            let _ = res_ensure_upval(r, c.initializer + 1, r.private_binding[c.elems_start + i]);
+        let field_owner = if (p.flags & PF_STATIC) == 0 { c.initializer + 1 } else { c.static_initializer + 1 };
+        if (p.flags & PF_PRIVATE) != 0 && (p.kind == PROP_FIELD || (p.flags & PF_STATIC) == 0) {
+            let _ = res_ensure_upval(r, field_owner, r.private_binding[c.elems_start + i]);
         }
-        let field_owner = if p.kind == PROP_FIELD && (p.flags & PF_STATIC) == 0 { c.initializer + 1 } else { func_id };
         if (p.flags & PF_COMPUTED) != 0 { res_expr(r, a, p.key_expr, func_id); }
         if p.kind == PROP_METHOD || p.kind == PROP_GET || p.kind == PROP_SET {
             if p.val_expr != c.ctor { res_func(r, a, p.val_expr, func_id); }
         } else if p.kind == PROP_FIELD && p.val_expr >= 0 {
             res_expr(r, a, p.val_expr, field_owner);
         } else if p.kind == PROP_STATIC_BLOCK {
-            res_stmt(r, a, p.val_expr, func_id, depth + 1);
+            res_func(r, a, p.val_expr, field_owner);
         }
     }
+    r.funcs[func_id].is_strict = outer_strict;
     r.env_stack.resize(mark, ScopeEntry {});
 }
 

@@ -7,6 +7,27 @@ import rt_layout;
 import rt_core;
 import rt_bigint;
 
+// Prototype links only retain a raw pointer. A callable proxy gets its
+// function tag from the target, including after revocation.
+fn w_prototype_value(b: u8[>..]&, ptr: i64) {
+    w_local_get(b, ptr); w_i32_eqz(b);
+    w_if(b, WT_I64); w_i64_const(b, JS_NULL);
+    w_else(b);
+        w_local_get(b, ptr); w_i64_extend_i32_u(b);
+        w_local_get(b, ptr); w_i32_load(b, 0); w_i32_const(b, OK_PROXY); w_i32_eq(b);
+        w_if(b, WT_I64);
+            w_i64_const(b, TAG_FN); w_i64_const(b, TAG_OBJ);
+            w_local_get(b, ptr); w_i64_load(b, 32); w_i64_const(b, TAG_MASK); w_i64_and(b);
+            w_i64_const(b, TAG_FN); w_i64_eq(b); w_select(b);
+        w_else(b);
+            w_i64_const(b, TAG_FN); w_i64_const(b, TAG_ARR); w_i64_const(b, TAG_OBJ);
+            w_local_get(b, ptr); w_i32_load(b, 0); w_i32_const(b, OK_ARR); w_i32_eq(b); w_select(b);
+            w_local_get(b, ptr); w_i32_load(b, 0); w_i32_const(b, OK_FN); w_i32_eq(b); w_select(b);
+        w_end(b);
+        w_i64_or(b);
+    w_end(b);
+}
+
 fn w_builtin_one(b: u8[>..]&, rt: const RtPlan&, bi: i64, arg: i64, sp: i64) {
     w_global_get(b, rt.g_arg_sp); w_local_tee(b, sp); w_local_get(b, arg); w_i64_store(b, 0);
     w_local_get(b, sp); w_i32_const(b, 8); w_i32_add(b); w_global_set(b, rt.g_arg_sp);

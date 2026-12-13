@@ -2792,16 +2792,8 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_get(b, 11); w_global_set(b, rt.g_arg_sp);
             w_local_get(b, 19); w_return(b);
         w_end(b);
-        w_local_get(b, 10); w_i32_load(b, 4); w_local_tee(b, 9);
-        w_i32_eqz(b); w_if(b, WT_VOID); w_i64_const(b, JS_NULL); w_return(b); w_end(b);
-        w_local_get(b, 9); w_i32_load(b, 0); w_i32_const(b, OK_FN); w_i32_eq(b);
-        w_if(b, WT_I64); w_local_get(b, 9); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
-        w_else(b);
-            w_local_get(b, 9); w_i32_load(b, 0); w_i32_const(b, OK_ARR); w_i32_eq(b);
-            w_if(b, WT_I64); w_local_get(b, 9); w_i64_extend_i32_u(b); w_i64_const(b, TAG_ARR); w_i64_or(b);
-            w_else(b); w_local_get(b, 9); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
-            w_end(b);
-        w_end(b);
+        w_local_get(b, 10); w_i32_load(b, 4); w_local_set(b, 9);
+        w_prototype_value(b, 9);
         w_return(b);
     w_end(b);
     w_local_get(b, 0); w_i32_const(b, BI_OBJ_SET_PROTO); w_i32_eq(b);

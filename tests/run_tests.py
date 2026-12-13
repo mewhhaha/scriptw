@@ -190,6 +190,38 @@ print(Object.is(-4 % 2, -0), Number.MAX_VALUE % Number.MIN_VALUE, 2.5 % Infinity
         False,
     ),
     (
+        "super_proxy_and_pattern_receivers",
+        """
+const target = new Proxy(class { constructor(x) { this.x = x; } }, {});
+class Sub extends target {
+    collect() {
+        for (super.y of [1, 2]) {}
+        [super["z"]] = [3];
+    }
+}
+const sub = new Sub(1);
+sub.collect();
+print(Object.getPrototypeOf(Sub) === target, sub.x, sub.y, sub.z, target.prototype.y);
+try { class Bad { [Object.preventExtensions({}).x = 0](){} } } catch (e) { print(e.name); }
+        """,
+        False,
+    ),
+    (
+        "static_block_scope_and_home_object",
+        """
+var local = "outer";
+class Base { static get who() { return this.name } }
+class C extends Base {
+    static #secret = 40;
+    static { var local = 2; this.read = () => [local + this.#secret, super.who]; }
+    static ["self"] = () => this;
+    static { this.outer = local; var hidden = 3; }
+}
+print(local, typeof hidden, C.outer, C.self() === C, C.read().join(","));
+        """,
+        False,
+    ),
+    (
         "computed_names_and_static_initialization",
         """
 const sym = Symbol("n"), events = [];

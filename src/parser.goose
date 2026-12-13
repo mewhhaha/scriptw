@@ -638,12 +638,16 @@ recursive fn parse_class(l: Lexer&, m: Model&, a: Ast&, st: ParserState, is_expr
         }
         let epos = l.cur.start;
         var flags: i64 = 0;
-        if l.cur.kind == TK_IDENT && l.cur.atom == ATOM_STATIC {
+        if l.cur.kind == TK_IDENT && l.cur.atom == ATOM_STATIC && (l.cur.flags & TF_ESCAPED) == 0 {
             let pk = lex_peek(l, m);
             if pk.kind == TK_LBRACE {
                 lex_next(l, m);
-                let blk = parse_block(l, m, a, cst);
-                a.prop_stack.push(PropNode { kind: PROP_STATIC_BLOCK, val_expr: blk, flags: PF_STATIC, pos: epos });
+                var block_state = cst;
+                block_state.in_async = false;
+                block_state.in_gen = false;
+                let blk = parse_block(l, m, a, block_state);
+                let fid = ast_add_func(a, FuncNode { body_stmt: blk, flags: FN_STRICT | FN_METHOD, pos: epos });
+                a.prop_stack.push(PropNode { kind: PROP_STATIC_BLOCK, val_expr: fid, flags: PF_STATIC, pos: epos });
                 continue;
             }
             if pk.kind != TK_LPAREN && pk.kind != TK_ASSIGN && pk.kind != TK_SEMI && pk.kind != TK_RBRACE {
@@ -780,8 +784,20 @@ recursive fn parse_class(l: Lexer&, m: Model&, a: Ast&, st: ParserState, is_expr
             break;
         }
     }
+    // Static fields share the constructor as their home object. Each
+    // static block within this sequence has its own var environment.
+    var static_initializer: i64 = -1;
+    for i in ec {
+        let p = a.props[es + i];
+        if (p.flags & PF_STATIC) != 0 && (p.kind == PROP_FIELD || p.kind == PROP_STATIC_BLOCK) {
+            let body = ast_add_stmt(a, StmtNode { kind: STMT_BLOCK, a: 0, b: 0, pos: pos });
+            static_initializer = ast_add_func(a, FuncNode { body_stmt: body, flags: FN_STRICT | FN_METHOD, pos: pos });
+            break;
+        }
+    }
     return ast_add_class(a, ClassNode {
         initializer: initializer,
+        static_initializer: static_initializer,
         ctor: ctor,
         name_atom: name_atom,
         super_expr: super_expr,

@@ -492,6 +492,19 @@ recursive fn low_pattern_reference(lc: Lowerer&, m: Model&, a: const Ast&, r: co
     if target.kind != PAT_EXPR { return; }
     let member = a.exprs[target.a];
     if member.kind == EXPR_CALL { return; }
+    if a.exprs[member.a].kind == EXPR_SUPER {
+        // Evaluate this before the key and capture the base before
+        // destructuring reads the next value or evaluates a default.
+        low_super_receiver(ir, ctx);
+        ir_emit(ir, IR_POP, 0, 0, 0);
+        let key = low_alloc_temp(ctx);
+        if (member.flags & EF_COMPUTED) != 0 { low_expr(lc, m, a, r, ir, ctx, member.b); }
+        else { ir_emit(ir, IR_STR, member.b, 0, 0); }
+        ir_emit(ir, IR_LOCAL_SET, key, 0, 0);
+        low_super_base(a, ir, ctx);
+        ir_emit(ir, IR_LOCAL_GET, key, 0, 0);
+        return;
+    }
     low_expr(lc, m, a, r, ir, ctx, member.a);
     if (member.flags & EF_COMPUTED) != 0 { low_expr(lc, m, a, r, ir, ctx, member.b); }
 }
@@ -619,7 +632,10 @@ recursive fn low_pat_assign(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
             ir_emit(ir, IR_THROW_ERR, model_intern(m, "Invalid assignment target"), 2, 0);
             return;
         }
-        if (me.flags & EF_COMPUTED) != 0 {
+        if a.exprs[me.a].kind == EXPR_SUPER {
+            low_super_receiver(ir, ctx);
+            ir_emit(ir, IR_SET_RECEIVER, if ctx.is_strict { 1 } else { 0 }, 0, 0);
+        } else if (me.flags & EF_COMPUTED) != 0 {
             ir_emit(ir, IR_ELEM_SET, 0, if ctx.is_strict { 1 } else { 0 }, 0);
         } else {
             let prop = if (me.flags & EF_PRIVATE) != 0 { low_private_ref(r, p.a) } else { me.b };
@@ -795,12 +811,13 @@ recursive fn low_computed_value(lc: Lowerer&, m: Model&, a: const Ast&, r: const
     low_named_expr(lc, m, a, r, ir, ctx, eid, inferred);
 }
 
-recursive fn low_instance_fields(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, cid: i64) {
+recursive fn low_class_fields(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, cid: i64, is_static: bool) {
     let cls = a.classes[cid];
     var slot: i64 = 0;
     // Install every private method and accessor before the first field.
     // The constructor environment holds one shared closure per method.
     for i in cls.elems_len {
+        if is_static { break; }
         let p = a.props[cls.elems_start + i];
         if (p.flags & (PF_PRIVATE | PF_STATIC)) != PF_PRIVATE || p.kind == PROP_FIELD { continue; }
         ir_emit(ir, IR_THIS, 0, 0, 0);
@@ -812,9 +829,26 @@ recursive fn low_instance_fields(lc: Lowerer&, m: Model&, a: const Ast&, r: cons
         else { ir_emit(ir, IR_DEF_ACCESSOR, if p.kind == PROP_GET { 0 } else { 1 }, 2, 0); }
         ir_emit(ir, IR_POP, 0, 0, 0);
     }
+    var home: i64 = -1;
     for i in cls.elems_len {
         let p = a.props[cls.elems_start + i];
-        if p.kind != PROP_FIELD || (p.flags & PF_STATIC) != 0 { continue; }
+        if ((p.flags & PF_STATIC) != 0) != is_static { continue; }
+        if p.kind == PROP_STATIC_BLOCK {
+            if home < 0 {
+                home = low_alloc_temp(ctx);
+                ir_emit(ir, IR_THIS, 0, 0, 0);
+                ir_emit(ir, IR_LOCAL_SET, home, 0, 0);
+            }
+            let fid = p.val_expr + 1;
+            lc.func_owner_class[fid] = cid;
+            lc.pending_funcs.push(fid);
+            ir_emit(ir, IR_CLOSURE, fid, home + 1, 0);
+            ir_emit(ir, IR_THIS, 0, 0, 0);
+            ir_emit(ir, IR_CALL, 0, 0, 0);
+            ir_emit(ir, IR_POP, 0, 0, 0);
+            continue;
+        }
+        if p.kind != PROP_FIELD { continue; }
         ir_emit(ir, IR_THIS, 0, 0, 0);
         if (p.flags & PF_COMPUTED) != 0 {
             ir_emit(ir, IR_FIELD_KEY, slot, 0, 0);
@@ -838,6 +872,8 @@ recursive fn low_instance_fields(lc: Lowerer&, m: Model&, a: const Ast&, r: cons
 // Lower a class expression or declaration, leaving the class constructor JSVal on the stack.
 recursive fn low_class_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, cid: i64, inferred_name: i64) {
     let c = a.classes[cid];
+    let outer_strict = ctx.is_strict;
+    ctx.is_strict = true;
     let cbid = r.class_inner[cid];
     if cbid >= 0 { low_class_cell(ir, r, cbid); }
     for i in c.elems_len {
@@ -890,14 +926,16 @@ recursive fn low_class_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
     lc.class_parent[cid] = ctx.cur_class_id;
     ctx.cur_class_id = cid;
     // Compute keys in the enclosing execution context before static initialization.
-    let static_base = ctx.next_local;
-    for i in c.elems_len {
-        let p = a.props[c.elems_start + i];
-        if p.kind == PROP_FIELD && (p.flags & PF_STATIC) != 0 && (p.flags & PF_COMPUTED) != 0 {
-            ctx.next_local += 1;
-        }
+    let static_fid = c.static_initializer + 1;
+    var static_local: i64 = -1;
+    if static_fid > 0 {
+        static_local = low_alloc_temp(ctx);
+        lc.func_owner_class[static_fid] = cid;
+        lc.pending_funcs.push(static_fid);
+        ir_emit(ir, IR_CLOSURE, static_fid, ctor_local + 1, 0);
+        ir_emit(ir, IR_LOCAL_SET, static_local, 0, 0);
     }
-    var key_local = static_base;
+    var static_slot: i64 = 0;
     var method_slot: i64 = 0;
     var slot: i64 = 0;
     for i in c.elems_len {
@@ -947,8 +985,8 @@ recursive fn low_class_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
             low_expr(lc, m, a, r, ir, ctx, p.key_expr);
             ir_emit(ir, IR_PROPERTY_KEY, 0, 0, 0);
             if is_static {
-                ir_emit(ir, IR_LOCAL_SET, key_local, 0, 0);
-                key_local += 1;
+                ir_emit(ir, IR_SET_FIELD_KEY, static_slot, static_local, static_fid);
+                static_slot += 1;
             } else {
                 ir_emit(ir, IR_SET_FIELD_KEY, slot, init_local, init_fid);
                 slot += 1;
@@ -961,35 +999,15 @@ recursive fn low_class_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
         ir_emit(ir, IR_LOCAL_GET, ctor_local, 0, 0);
         low_emit_binding_set(ir, m, r, cbid, -1, true, true);
     }
-    let previous_this = ctx.this_local;
-    ctx.this_local = ctor_local;
-    var static_slot: i64 = 0;
-    for i in c.elems_len {
-        let p = a.props[c.elems_start + i];
-        if p.kind == PROP_FIELD && (p.flags & PF_STATIC) != 0 {
-            ir_emit(ir, IR_LOCAL_GET, ctor_local, 0, 0);
-            if (p.flags & PF_COMPUTED) != 0 {
-                ir_emit(ir, IR_LOCAL_GET, static_base + static_slot, 0, 0);
-                static_slot += 1;
-                low_computed_value(lc, m, a, r, ir, ctx, p.val_expr);
-                ir_emit(ir, IR_DEF_ELEM, 0, 2, 0);
-                ir_emit(ir, IR_POP, 0, 0, 0);
-            } else {
-                let k = if (p.flags & PF_PRIVATE) != 0 { low_private_decl(r, c.elems_start + i, ctx.func_id) } else { p.key_atom };
-                if p.val_expr >= 0 {
-                    let field_name = low_member_name(m, p.key_atom, p.kind, (p.flags & PF_PRIVATE) != 0);
-                    low_named_expr(lc, m, a, r, ir, ctx, p.val_expr, field_name);
-                }
-                else { ir_emit(ir, IR_UNDEF, 0, 0, 0); }
-                ir_emit(ir, IR_DEF_PROP, k, if k >= PRIVATE_KEY { 0 } else { 2 }, 0);
-                ir_emit(ir, IR_POP, 0, 0, 0);
-            }
-        } else if p.kind == PROP_STATIC_BLOCK {
-            low_stmt(lc, m, a, r, ir, ctx, p.val_expr);
-        }
+    if static_fid > 0 {
+        ir.funcs[static_fid].field_key_count = static_slot;
+        ir_emit(ir, IR_LOCAL_GET, static_local, 0, 0);
+        ir_emit(ir, IR_LOCAL_GET, ctor_local, 0, 0);
+        ir_emit(ir, IR_CALL, 0, 0, 0);
+        ir_emit(ir, IR_POP, 0, 0, 0);
     }
-    ctx.this_local = previous_this;
     ctx.cur_class_id = lc.class_parent[cid];
+    ctx.is_strict = outer_strict;
     ir_emit(ir, IR_LOCAL_GET, ctor_local, 0, 0);
 }
 
@@ -2631,7 +2649,9 @@ fn low_compile_func(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: I
     low_init_func_bindings(ir, r, fid);
 
     if owner_cls >= 0 && a.classes[owner_cls].initializer == ast_fid {
-        low_instance_fields(lc, m, a, r, ir, ctx, owner_cls);
+        low_class_fields(lc, m, a, r, ir, ctx, owner_cls, false);
+    } else if owner_cls >= 0 && a.classes[owner_cls].static_initializer == ast_fid {
+        low_class_fields(lc, m, a, r, ir, ctx, owner_cls, true);
     }
     // Base classes initialize before evaluating parameter defaults.
     if (f.flags & FN_CONSTRUCTOR) != 0 && !is_derived_ctor {

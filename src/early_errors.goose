@@ -331,7 +331,7 @@ recursive fn ee_check_class(ec: EeChecker&, m: Model&, a: const Ast&, cid: i64, 
             let sctx = EeCtx { strict: true, allow_super_property: true, forbid_arguments: true, label_base: ec.labels.len, var_scope: ec.decls.len };
             let enclosing_static = ec.in_static_block;
             ec.in_static_block = true;
-            ee_check_stmt(ec, m, a, p.val_expr, sctx, ec.decls.len);
+            ee_check_stmt(ec, m, a, a.funcs[p.val_expr].body_stmt, sctx, ec.decls.len);
             ec.in_static_block = enclosing_static;
         }
     }
