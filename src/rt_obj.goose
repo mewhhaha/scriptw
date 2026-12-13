@@ -2094,12 +2094,19 @@ fn emit_rt_class_init(wm: WasmModule&, rt: RtPlan&, m: Model&) {
 }
 
 // Globals: rt_global_get / rt_global_set / rt_global_decl / rt_global_typeof
+// Object environment records resolve inherited bindings as well as own
+// properties. A declaration still checks only the global object's own keys.
+fn w_has_global_binding(b: u8[>..]&, rt: const RtPlan&) {
+    w_local_get(b, 0); w_global_get(b, rt.g_global_obj); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
+    w_call(b, rt.fn_in); w_i64_const(b, JS_TRUE); w_i64_eq(b);
+}
+
 fn emit_rt_globals(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     // rt_global_get(key_val: i64) -> i64
     {
         var b: u8[>..] = [];
-        // param 0: key; local i32: 1=entry
-        w_global_get(b, rt.g_global_obj); w_local_get(b, 0); w_call(b, rt.fn_prop_find_own); w_local_tee(b, 1);
+        // param 0: key
+        w_has_global_binding(b, rt);
         w_if(b, WT_VOID);
             w_global_get(b, rt.g_global_obj); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
             w_local_get(b, 0); w_call(b, rt.fn_prop_get); w_return(b);
@@ -2108,13 +2115,13 @@ fn emit_rt_globals(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_push_static_str(b, wm, rt, m, "ReferenceError: identifier is not defined");
         w_call(b, rt.fn_throw_err);
         w_i64_const(b, JS_UNDEF);
-        wm_set_func_body(wm, rt.fn_global_get, 1, 0, 0, b[..]);
+        wm_set_func_body(wm, rt.fn_global_get, 0, 0, 0, b[..]);
     }
     // rt_global_set(key_val: i64, val: i64, strict: i32) -> void
     {
         var b: u8[>..] = [];
-        // params: 0=key, 1=val, 2=strict; local i32: 3=entry
-        w_global_get(b, rt.g_global_obj); w_local_get(b, 0); w_call(b, rt.fn_prop_find_own); w_local_tee(b, 3);
+        // params: 0=key, 1=val, 2=strict
+        w_has_global_binding(b, rt);
         w_if(b, WT_VOID);
             w_global_get(b, rt.g_global_obj); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
             w_local_get(b, 0); w_local_get(b, 1); w_local_get(b, 2); w_call(b, rt.fn_prop_set); w_drop(b);
@@ -2128,7 +2135,7 @@ fn emit_rt_globals(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_end(b);
         w_global_get(b, rt.g_global_obj); w_local_get(b, 0); w_local_get(b, 1); w_i32_const(b, PDF_DEFAULT);
         w_call(b, rt.fn_prop_def_raw);
-        wm_set_func_body(wm, rt.fn_global_set, 1, 0, 0, b[..]);
+        wm_set_func_body(wm, rt.fn_global_set, 0, 0, 0, b[..]);
     }
     // rt_global_decl(key_val: i64) -> void (declares undefined if absent)
     {
@@ -2143,14 +2150,14 @@ fn emit_rt_globals(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     // rt_global_typeof(key_val: i64) -> i64
     {
         var b: u8[>..] = [];
-        // param 0: key; local i32: 1=entry
-        w_global_get(b, rt.g_global_obj); w_local_get(b, 0); w_call(b, rt.fn_prop_find_own); w_local_tee(b, 1);
+        // param 0: key
+        w_has_global_binding(b, rt);
         w_if(b, WT_I64);
             w_local_get(b, 0); w_call(b, rt.fn_global_get); w_call(b, rt.fn_typeof);
         w_else(b);
             w_push_static_str(b, wm, rt, m, "undefined");
         w_end(b);
-        wm_set_func_body(wm, rt.fn_global_typeof, 1, 0, 0, b[..]);
+        wm_set_func_body(wm, rt.fn_global_typeof, 0, 0, 0, b[..]);
     }
 }
 

@@ -230,6 +230,8 @@ fn rx_escape_atom(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, dst: i64
                     rx_const(b, dst, RX_REF); w_br(b, 1);
                 w_end(b);
                 rx_eq(b, dst, 107); rx_peek(b, 3, 0, 60); w_i32_and(b);
+                w_local_get(b, 1); w_i32_const(b, 96); w_i32_and(b); w_local_get(b, 4); w_i32_load(b, 28);
+                w_i32_or(b); w_i32_eqz(b); w_i32_eqz(b); w_i32_and(b);
                 w_if(b, WT_VOID); rx_name(b, wm, rt, m); rx_const(b, dst, RX_REF); w_br(b, 1); w_end(b);
             }
             rx_eq(b, dst, 120); rx_eq(b, dst, 117); w_i32_or(b);
@@ -350,6 +352,24 @@ fn emit_rx_compile(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "RegExp pattern too large"); w_end(b);
     w_local_get(b, 2); w_i32_load(b, 0); w_i32_const(b, 4); w_i32_add(b);
     w_i32_const(b, RX_NODE); w_i32_mul(b); w_call(b, rt.fn_alloc); w_local_set(b, 4);
+    // In a legacy pattern without named groups, backslash-k is an
+    // identity escape. Look ahead for declarations, including forward
+    // references, while excluding escaped parentheses and classes.
+    w_local_get(b, 3); w_local_set(b, 11);
+    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+        rx_peek(b, 11, 0, -1); w_br_if(b, 1);
+        rx_peek(b, 11, 0, 92); rx_peek(b, 11, 4, -1); w_i32_eqz(b); w_i32_and(b);
+        w_if(b, WT_VOID); rx_step(b, 11, 8); w_br(b, 1); w_end(b);
+        rx_peek(b, 11, 0, 91); w_if(b, WT_VOID); rx_const(b, 12, 1); w_end(b);
+        rx_peek(b, 11, 0, 93); w_if(b, WT_VOID); rx_const(b, 12, 0); w_end(b);
+        rx_peek(b, 11, 0, 40); w_local_get(b, 12); w_i32_eqz(b); w_i32_and(b);
+        w_if(b, WT_VOID);
+            rx_peek(b, 11, 4, 63); rx_peek(b, 11, 8, 60); w_i32_and(b);
+            rx_peek(b, 11, 12, 61); rx_peek(b, 11, 12, 33); w_i32_or(b); w_i32_eqz(b); w_i32_and(b);
+            w_if(b, WT_VOID); rx_init(b, 4, 28, 1); w_br(b, 3); w_end(b);
+        w_end(b);
+        rx_step(b, 11, 4); w_br(b, 0);
+    w_end(b); w_end(b);
     rx_add(b, 4, RX_NODE); w_local_set(b, 6); rx_store(b, 4, 8, 6); rx_store(b, 4, 16, 1);
     rx_init(b, 6, 0, RX_OPEN); rx_store(b, 6, 4, 6); rx_init(b, 6, 20, 16);
     rx_init(b, 6, 8, 1); rx_init(b, 6, 12, 1); rx_const(b, 7, 32);
