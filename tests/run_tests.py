@@ -1329,6 +1329,23 @@ print(f());
         False,
     ),
     (
+        "prepared_array_strings_and_captured_arguments",
+        r"""
+const items = [{s:"123"}, {s:"90+5"}, {s:"'ok'"}];
+print(items.map(t=>Function("return " + t.s)()).join());
+function outer() {
+    const x=42;
+    const run = text => (()=>eval(text))();
+    print(run("x+3"),run("x*2"));
+}
+outer();
+const list=["x+5", "x*2"];
+function calc(){let x=2; for (const code of list) print(eval(code))}
+calc();
+""",
+        False,
+    ),
+    (
         "eval_without_dynamic_source",
         """
 const x = {toString() { throw Error("coerced"); }};

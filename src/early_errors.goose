@@ -1322,6 +1322,18 @@ struct SourceInput {
 recursive fn ee_literal_text(m: const Model&, a: const Ast&, eid: i64, input: SourceInput, out: u8[>..]&) -> bool {
     if eid < 0 { return false; }
     let text = a.exprs[eid];
+    if text.kind == EXPR_MEMBER && (text.flags & (EF_COMPUTED | EF_PRIVATE)) == 0 &&
+       input.value >= 0 && a.exprs[text.a].kind == EXPR_IDENT && a.exprs[text.a].a == input.name {
+        let obj = a.exprs[input.value];
+        if obj.kind != EXPR_OBJECT { return false; }
+        for i in obj.b {
+            let item = a.props[obj.a + i];
+            if item.kind == PROP_DATA && item.key_atom == text.b && (item.flags & PF_COMPUTED) == 0 {
+                return ee_literal_text(m, a, item.val_expr, SourceInput {}, out);
+            }
+        }
+        return false;
+    }
     if text.kind == EXPR_IDENT {
         var value: i64 = -1;
         if input.name == text.a { value = input.value; }
@@ -1584,6 +1596,9 @@ fn ee_prepare_source(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite, a
 recursive fn ee_source_name(a: const Ast&, eid: i64) -> i64 {
     let e = a.exprs[eid];
     if e.kind == EXPR_IDENT { return e.a; }
+    if e.kind == EXPR_MEMBER && (e.flags & (EF_COMPUTED | EF_PRIVATE)) == 0 && a.exprs[e.a].kind == EXPR_IDENT {
+        return a.exprs[e.a].a;
+    }
     if e.kind == EXPR_BINARY && e.op == BOP_ADD {
         let left = ee_source_name(a, e.a);
         if left >= 0 { return left; }
@@ -1674,6 +1689,66 @@ fn ee_source_candidate(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite,
     return true;
 }
 
+// Recognize literal alternatives passed through an array iteration.
+// The array can be mutated, so every path still checks the final text.
+fn ee_array_sources(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, name: i64, list: i64) {
+    if list < 0 { return; }
+    var array = a.exprs[list];
+    if array.kind == EXPR_IDENT {
+        for decl in a.var_decls {
+            if decl.init < 0 || decl.pat < 0 { continue; }
+            let pat = a.pats[decl.pat];
+            if pat.kind == PAT_IDENT && pat.a == array.a && a.exprs[decl.init].kind == EXPR_ARRAY {
+                array = a.exprs[decl.init];
+                break;
+            }
+        }
+    }
+    if array.kind != EXPR_ARRAY { return; }
+    for i in array.b {
+        let value = a.ids[array.a + i];
+        if value >= 0 { ee_source_candidate(ec, m, a, site, SourceInput { name: name, value: value }, true); }
+    }
+}
+
+fn ee_function_sources(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, name: i64, fid: i64, end: i64) {
+    let f = a.funcs[fid];
+    var param: i64 = -1;
+    for i in f.params_len {
+        let pat = a.pats[a.ids[f.params_start + i]];
+        if pat.kind == PAT_IDENT && pat.a == name { param = i; break; }
+    }
+    if param < 0 { return; }
+    var fn_name = f.name_atom;
+    if fn_name < 0 {
+        for decl in a.var_decls {
+            if decl.init < 0 || decl.pat < 0 { continue; }
+            let value = a.exprs[decl.init];
+            if value.kind == EXPR_FUNC && value.a == fid && a.pats[decl.pat].kind == PAT_IDENT {
+                fn_name = a.pats[decl.pat].a;
+                break;
+            }
+        }
+    }
+    for i in end {
+        let outer = a.exprs[i];
+        if (outer.kind != EXPR_CALL && outer.kind != EXPR_NEW) || outer.a < 0 { continue; }
+        let target = a.exprs[outer.a];
+        if (target.kind == EXPR_IDENT && target.a == fn_name) || (target.kind == EXPR_FUNC && target.a == fid) {
+            ee_source_candidate(ec, m, a, site, SourceInput { caller: fid, call: i }, true);
+        }
+        if param != 0 || target.kind != EXPR_MEMBER || outer.c == 0 || (target.flags & EF_COMPUTED) != 0 { continue; }
+        let arg = a.ids[outer.b];
+        if arg < 0 { continue; }
+        let callback = a.exprs[arg];
+        if !((callback.kind == EXPR_FUNC && callback.a == fid) || (callback.kind == EXPR_IDENT && callback.a == fn_name)) { continue; }
+        let method = model_atom_bytes(m, target.b);
+        if method == "forEach" || method == "map" || method == "filter" || method == "some" || method == "every" {
+            ee_array_sources(ec, m, a, site, name, target.a);
+        }
+    }
+}
+
 fn ee_compile_site(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite) {
     let call = ee_source_args(a, site);
     if call.source_kind != 0 { return; }
@@ -1689,16 +1764,19 @@ fn ee_compile_site(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite) {
     if name < 0 { return; }
     let end = a.exprs.len;
     let decls = a.var_decls.len;
-    if site.caller >= 0 && a.funcs[site.caller].name_atom >= 0 {
-        let fn_name = a.funcs[site.caller].name_atom;
-        for i in end {
-            let outer = a.exprs[i];
-            if (outer.kind == EXPR_CALL || outer.kind == EXPR_NEW) && outer.a >= 0 {
-                let target = a.exprs[outer.a];
-                if target.kind == EXPR_IDENT && target.a == fn_name {
-                    ee_source_candidate(ec, m, a, site, SourceInput { caller: site.caller, call: i }, true);
-                }
-            }
+    let nfuncs = a.funcs.len;
+    let nstmts = a.stmts.len;
+    for fid in nfuncs {
+        let f = a.funcs[fid];
+        if fid == site.caller || (f.source_start <= call.pos && call.pos < f.source_end) {
+            ee_function_sources(ec, m, a, site, name, fid, end);
+        }
+    }
+    for i in nstmts {
+        let stmt = a.stmts[i];
+        if stmt.kind == STMT_FOR_OF && (stmt.flags & 3) != 0 && stmt.a >= 0 {
+            let pat = a.pats[stmt.a];
+            if pat.kind == PAT_IDENT && pat.a == name { ee_array_sources(ec, m, a, site, name, stmt.b); }
         }
     }
     for i in decls {
