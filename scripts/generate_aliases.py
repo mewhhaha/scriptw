@@ -277,7 +277,8 @@ def date_patterns(languages):
             for(let i=0;i<7;i++) names.push(get(w,"weekday",Date.UTC(2020,0,5+i)));
             names.push(get(e,"era",Date.UTC(-1,0,1)),get(e,"era",Date.UTC(2020,0,1)));
           }
-          results.push([id,row,names]);
+          const regional = new Intl.Locale(id).maximize().region;
+          results.push([id,row,names,regional]);
         }
         process.stdout.write(JSON.stringify(results));
     """],input=json.dumps(languages),text=True))
@@ -286,7 +287,14 @@ def date_patterns(languages):
         return "".join(chr(len(v.encode())) + v for v in fields)
     labels = {}
     records = {}
-    for key, fields, names in rows:
+    # Preserve CLDR's order when more than one twelve-hour convention
+    # is available. ICU's boolean hour12 override can skip the first one.
+    selectors = json.loads(pinned("locale-hour-cycles-cldr-47/profile.json"))["selectors"]
+    cycles = {row["selector"]: row["cycles"] for row in selectors}
+    for key, fields, names, region in rows:
+        preferred = cycles.get(key, cycles.get(region, ()))
+        for j, choices in enumerate((("h11","h12"), ("h23","h24"))):
+            fields[7+j] = next((v for v in preferred if v in choices), fields[7+j])
         index = labels.setdefault(pack(names), "d" + str(len(labels)))
         records[key] = pack([*fields, index])
     yield records
