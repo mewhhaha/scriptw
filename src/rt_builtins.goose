@@ -603,6 +603,29 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
     w_push_static_str(b, wm, rt, m, "Temporal"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
     w_local_get(b, 1); w_global_set(b, rt.g_temporal);
+    w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_duration_proto);
+    w_def_ctor(b, wm, rt, m, 1, 2, "Duration", BI_DURATION_CTOR, 0, rt.g_duration_proto);
+    w_def_builtin(b, wm, rt, m, 2, "from", BI_DURATION_FROM, 1);
+    w_global_get(b, rt.g_duration_proto); w_local_set(b, 1);
+    w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
+    w_push_static_str(b, wm, rt, m, "Temporal.Duration"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+    w_intrinsic_getter(b, wm, rt, m, "years", BI_DURATION_YEARS);
+    w_intrinsic_getter(b, wm, rt, m, "months", BI_DURATION_MONTHS);
+    w_intrinsic_getter(b, wm, rt, m, "weeks", BI_DURATION_WEEKS);
+    w_intrinsic_getter(b, wm, rt, m, "days", BI_DURATION_DAYS);
+    w_intrinsic_getter(b, wm, rt, m, "hours", BI_DURATION_HOURS);
+    w_intrinsic_getter(b, wm, rt, m, "minutes", BI_DURATION_MINUTES);
+    w_intrinsic_getter(b, wm, rt, m, "seconds", BI_DURATION_SECONDS);
+    w_intrinsic_getter(b, wm, rt, m, "milliseconds", BI_DURATION_MILLISECONDS);
+    w_intrinsic_getter(b, wm, rt, m, "microseconds", BI_DURATION_MICROSECONDS);
+    w_intrinsic_getter(b, wm, rt, m, "nanoseconds", BI_DURATION_NANOSECONDS);
+    w_intrinsic_getter(b, wm, rt, m, "sign", BI_DURATION_SIGN);
+    w_intrinsic_getter(b, wm, rt, m, "blank", BI_DURATION_BLANK);
+    w_def_builtin(b, wm, rt, m, 1, "valueOf", BI_DURATION_VALUE, 0);
+    w_def_builtin(b, wm, rt, m, 1, "abs", BI_DURATION_ABS, 0);
+    w_def_builtin(b, wm, rt, m, 1, "negated", BI_DURATION_NEGATED, 0);
+    w_def_builtin(b, wm, rt, m, 1, "with", BI_DURATION_WITH, 1);
+    w_global_get(b, rt.g_temporal); w_local_set(b, 1);
     w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_zoned_proto);
     w_def_ctor(b, wm, rt, m, 1, 2, "ZonedDateTime", BI_ZONE_CTOR, 2, rt.g_zoned_proto);
     w_def_builtin(b, wm, rt, m, 2, "from", BI_ZONE_FROM, 1);
@@ -656,6 +679,8 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_intrinsic_getter(b, wm, rt, m, "epochNanoseconds", BI_INSTANT_NS);
     w_def_builtin(b, wm, rt, m, 1, "equals", BI_INSTANT_EQUALS, 1);
     w_def_builtin(b, wm, rt, m, 1, "toZonedDateTimeISO", BI_INSTANT_ZONED, 1);
+    w_def_builtin(b, wm, rt, m, 1, "add", BI_INSTANT_ADD, 1);
+    w_def_builtin(b, wm, rt, m, 1, "subtract", BI_INSTANT_SUBTRACT, 1);
     w_def_builtin(b, wm, rt, m, 1, "toString", BI_INSTANT_STRING, 0);
     w_def_builtin(b, wm, rt, m, 1, "toJSON", BI_INSTANT_JSON, 0);
     w_def_builtin(b, wm, rt, m, 1, "toLocaleString", BI_INSTANT_LOCALE, 0);
@@ -4053,6 +4078,12 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_if(b, WT_VOID);
         for i in 5 { w_local_get(b, i); }
         w_call(b, rt.fn_zoned); w_return(b);
+    w_end(b);
+    w_local_get(b, 0); w_i32_const(b, BI_DURATION_CTOR); w_i32_sub(b); w_i32_const(b, BI_DURATION_BLANK - BI_DURATION_CTOR); w_i32_le_u(b);
+    w_is_op(b, BI_INSTANT_ADD); w_i32_or(b); w_is_op(b, BI_INSTANT_SUBTRACT); w_i32_or(b);
+    w_if(b, WT_VOID);
+        for i in 5 { w_local_get(b, i); }
+        w_call(b, rt.fn_duration); w_return(b);
     w_end(b);
     emit_instant_methods(b, wm, rt, m);
 
