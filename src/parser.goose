@@ -752,7 +752,19 @@ recursive fn parse_class(l: Lexer&, m: Model&, a: Ast&, st: ParserState, is_expr
     // A class constructor reflects the whole class, even if synthesized.
     a.funcs[ctor].source_start = pos;
     a.funcs[ctor].source_end = l.previous_end;
+    // Instance initialization has its own function environment and home
+    // object, independent of constructor parameters and nested arrows.
+    var initializer: i64 = -1;
+    for i in ec {
+        let p = a.props[es + i];
+        if (p.flags & PF_STATIC) == 0 && (p.kind == PROP_FIELD || (p.flags & PF_PRIVATE) != 0) {
+            let body = ast_add_stmt(a, StmtNode { kind: STMT_BLOCK, a: 0, b: 0, pos: pos });
+            initializer = ast_add_func(a, FuncNode { body_stmt: body, flags: FN_STRICT | FN_METHOD, pos: pos });
+            break;
+        }
+    }
     return ast_add_class(a, ClassNode {
+        initializer: initializer,
         ctor: ctor,
         name_atom: name_atom,
         super_expr: super_expr,

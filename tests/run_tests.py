@@ -39,6 +39,57 @@ DIFF_TESTS: list[tuple[str, str, bool]] = [
         False,
     ),
     (
+        "class_brands_construction_and_return",
+        """
+        const factory = () => class Named {
+          #read() { return this.#x; }
+          get #value() { return this.#read(); }
+          set #value(n) { this.#x = n; }
+          #x = 4;
+          static has(o) { return #read in o; }
+          static read(o) { return o.#value; }
+          inc() { this.#value++; return this.#read; }
+          self() { return Named; }
+        };
+        const A = factory(), B = factory(), a = new A(), b = new B();
+        print(A.has(a), A.has(b), A.has(Object.create(a)), A.has(new Proxy(a, {})));
+        print(a.inc() === new A().inc(), A.read(a), a.self() === A, Reflect.ownKeys(a).length);
+        try { A.read(b); } catch (e) { print(e.name); }
+        for (const Base of [Array, Boolean, Number, Object, String]) {
+          class Child extends Base {}
+          const c = new Child(3);
+          print(c instanceof Child, c instanceof Base);
+        }
+        let count = 0;
+        class Base { constructor() { count++; } }
+        class Derived extends Base {
+          constructor() {
+            const read = () => this;
+            try { read(); } catch (e) { print(e.name); }
+            super();
+            print(read() === this);
+            try { super(); } catch (e) { print(e.name, count); }
+            try { return 7; } catch (e) { print("caught inside"); }
+          }
+        }
+        try { new Derived(); } catch (e) { print(e.name); }
+        class Late extends Base {
+          #value = 7;
+          ['computed'] = this.#value;
+          constructor() {
+            const invoke = () => () => super();
+            try { return; } finally { invoke()(); }
+          }
+        }
+        print(new Late().computed);
+        class Return { constructor(x) { return x; } }
+        class Field extends Return { x = 1; }
+        try { new Field(Object.freeze({})); } catch (e) { print(e.name); }
+        new Field(new Proxy({}, { defineProperty(t,k,d) { print(k, d.value); return true; } }));
+        """,
+        False,
+    ),
+    (
         "super_set_receiver_and_nested_private_scope",
         """
         class Base {

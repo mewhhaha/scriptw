@@ -3,6 +3,9 @@ import std;
 import model;
 import ast;
 
+const BK_HOME: i64 = 14;
+const BK_TARGET: i64 = 15;
+const BK_INITIALIZER: i64 = 16;
 const BK_PRIVATE: i64 = 13;
 const BK_IMPORT: i64 = 12;
 const BK_VAR: i64 = 1;
@@ -38,6 +41,14 @@ struct UpvalueSpec {
 }
 
 struct FuncResolve {
+    initializer: i64 = -1,
+    initializer_uv: i64 = -1,
+    home: i64 = -1,
+    target: i64 = -1,
+    home_uv: i64 = -1,
+    target_uv: i64 = -1,
+    super_this_uv: i64 = -1,
+    super_ctor: bool = false,
     local_count: i64 = 0,
     upval_start: i64 = 0,
     upval_len: i64 = 0,
@@ -420,13 +431,22 @@ recursive fn res_class(r: Res&, a: const Ast&, cid: i64, func_id: i64, depth: i6
         }
         r.private_binding[index] = bid;
     }
+    if c.initializer >= 0 {
+        let bid = res_add_binding(r, -1, BK_INITIALIZER, func_id, true, false, false);
+        r.funcs[c.ctor + 1].initializer = bid;
+        res_func(r, a, c.initializer, func_id);
+    }
     res_func(r, a, c.ctor, func_id);
+    if c.initializer >= 0 {
+        let uv = res_ensure_upval(r, c.ctor + 1, r.funcs[c.ctor + 1].initializer);
+        r.funcs[c.ctor + 1].initializer_uv = uv;
+    }
     for i in c.elems_len {
         let p = a.props[c.elems_start + i];
         if (p.flags & (PF_PRIVATE | PF_STATIC)) == PF_PRIVATE {
-            let _ = res_ensure_upval(r, c.ctor + 1, r.private_binding[c.elems_start + i]);
+            let _ = res_ensure_upval(r, c.initializer + 1, r.private_binding[c.elems_start + i]);
         }
-        let field_owner = if p.kind == PROP_FIELD && (p.flags & PF_STATIC) == 0 { c.ctor + 1 } else { func_id };
+        let field_owner = if p.kind == PROP_FIELD && (p.flags & PF_STATIC) == 0 { c.initializer + 1 } else { func_id };
         if (p.flags & PF_COMPUTED) != 0 { res_expr(r, a, p.key_expr, func_id); }
         if p.kind == PROP_METHOD || p.kind == PROP_GET || p.kind == PROP_SET {
             if p.val_expr != c.ctor { res_func(r, a, p.val_expr, func_id); }
@@ -478,11 +498,36 @@ recursive fn res_expr(r: Res&, a: const Ast&, eid: i64, func_id: i64) {
         if bid >= 0 && !r.bindings[bid].is_global && r.bindings[bid].func_id != func_id {
             r.expr_upval[eid] = res_ensure_upval(r, func_id, bid);
         }
-    } else if e.kind == EXPR_THIS || e.kind == EXPR_SUPER {
+    } else if e.kind == EXPR_THIS || e.kind == EXPR_SUPER || e.kind == EXPR_NEW_TARGET {
         if func_id > 0 && (a.funcs[func_id - 1].flags & FN_ARROW) != 0 {
             let bid, uv = res_capture_lexical_this(r, a, func_id);
             r.expr_binding[eid] = bid;
             r.expr_upval[eid] = uv;
+            let owner = r.bindings[bid].func_id;
+            if e.kind == EXPR_SUPER {
+                r.funcs[func_id].super_this_uv = uv;
+                if r.funcs[owner].home < 0 {
+                    let home = res_add_binding(r, -1, BK_HOME, owner, true, false, false);
+                    r.funcs[owner].home = home;
+                }
+                let home_uv = res_ensure_upval(r, func_id, r.funcs[owner].home);
+                r.funcs[func_id].home_uv = home_uv;
+                if owner > 0 && (a.funcs[owner-1].flags & FN_CONSTRUCTOR) != 0 {
+                    r.funcs[func_id].super_ctor = true;
+                    if r.funcs[owner].initializer >= 0 {
+                        let init_uv = res_ensure_upval(r, func_id, r.funcs[owner].initializer);
+                        r.funcs[func_id].initializer_uv = init_uv;
+                    }
+                }
+            }
+            if e.kind == EXPR_NEW_TARGET || (e.kind == EXPR_SUPER && r.funcs[func_id].super_ctor) {
+                if r.funcs[owner].target < 0 {
+                    let target = res_add_binding(r, -1, BK_TARGET, owner, true, false, false);
+                    r.funcs[owner].target = target;
+                }
+                let target_uv = res_ensure_upval(r, func_id, r.funcs[owner].target);
+                r.funcs[func_id].target_uv = target_uv;
+            }
         }
     } else if e.kind == EXPR_ARRAY || e.kind == EXPR_SEQ {
         for i in e.b { res_expr(r, a, a.ids[e.a + i], func_id); }

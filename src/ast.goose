@@ -244,6 +244,7 @@ struct FuncNode {
 }
 
 struct ClassNode {
+    initializer: i64 = -1,
     ctor: i64 = -1,
     name_atom: i64 = -1,
     super_expr: i64 = -1,

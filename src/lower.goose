@@ -28,7 +28,11 @@ struct LowerCtx {
     is_async_gen: bool = false,
     next_local: i64 = 0,
     ctrl_depth: i64 = 0,
-    super_local: i64 = -1,      // holds super constructor for derived class methods/ctors
+    super_this_uv: i64 = -1,
+    home_uv: i64 = -1,
+    target_uv: i64 = -1,
+    super_ctor: bool = false,
+    this_cell: i64 = -1,
     this_local: i64 = -1,       // local holding `this` if mutated by super()
     cur_class_id: i64 = -1,
 }
@@ -769,7 +773,7 @@ fn low_member_name(m: Model&, atom: i64, kind: i64, private_name: bool) -> i64 {
     return model_intern(m, name[..]);
 }
 
-recursive fn low_instance_fields(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, cid: i64, derived: bool) {
+recursive fn low_instance_fields(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, cid: i64) {
     let cls = a.classes[cid];
     var slot: i64 = 0;
     // Install every private method and accessor before the first field.
@@ -777,8 +781,7 @@ recursive fn low_instance_fields(lc: Lowerer&, m: Model&, a: const Ast&, r: cons
     for i in cls.elems_len {
         let p = a.props[cls.elems_start + i];
         if (p.flags & (PF_PRIVATE | PF_STATIC)) != PF_PRIVATE || p.kind == PROP_FIELD { continue; }
-        if derived { ir_emit(ir, IR_LOCAL_GET, ctx.this_local, 0, 0); }
-        else { ir_emit(ir, IR_THIS, 0, 0, 0); }
+        ir_emit(ir, IR_THIS, 0, 0, 0);
         let k = low_private_decl(r, cls.elems_start + i, ctx.func_id);
         if p.kind != PROP_METHOD { ir_emit(ir, IR_STR, k, 0, 0); }
         ir_emit(ir, IR_FIELD_KEY, slot, 0, 0);
@@ -790,8 +793,7 @@ recursive fn low_instance_fields(lc: Lowerer&, m: Model&, a: const Ast&, r: cons
     for i in cls.elems_len {
         let p = a.props[cls.elems_start + i];
         if p.kind != PROP_FIELD || (p.flags & PF_STATIC) != 0 { continue; }
-        if derived { ir_emit(ir, IR_LOCAL_GET, ctx.this_local, 0, 0); }
-        else { ir_emit(ir, IR_THIS, 0, 0, 0); }
+        ir_emit(ir, IR_THIS, 0, 0, 0);
         if (p.flags & PF_COMPUTED) != 0 {
             ir_emit(ir, IR_FIELD_KEY, slot, 0, 0);
             slot += 1;
@@ -833,6 +835,9 @@ recursive fn low_class_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
     }
 
     let ctor_fid = c.ctor + 1;
+    let init_fid = c.initializer + 1;
+    let init_bid = r.funcs[ctor_fid].initializer;
+    if init_bid >= 0 { low_class_cell(ir, r, init_bid); }
     lc.func_owner_class[ctor_fid] = cid;
     lc.pending_funcs.push(ctor_fid);
 
@@ -851,6 +856,15 @@ recursive fn low_class_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
     ir_emit(ir, IR_PROP_GET, ATOM_PROTOTYPE, 0, 0);
     ir_emit(ir, IR_LOCAL_SET, proto_local, 0, 0);
 
+    var init_local: i64 = -1;
+    if init_fid > 0 {
+        init_local = low_alloc_temp(ctx);
+        lc.func_owner_class[init_fid] = cid;
+        lc.pending_funcs.push(init_fid);
+        ir_emit(ir, IR_CLOSURE, init_fid, proto_local + 1, 0);
+        ir_emit(ir, IR_LOCAL_TEE, init_local, 0, 0);
+        low_emit_binding_set(ir, m, r, init_bid, -1, true, true);
+    }
     lc.class_parent[cid] = ctx.cur_class_id;
     ctx.cur_class_id = cid;
     // Compute keys in the enclosing execution context before static initialization.
@@ -881,7 +895,7 @@ recursive fn low_class_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
             let name_override = if p.key_atom >= 0 { low_member_name(m, p.key_atom, p.kind, private_name) + 1 } else { 0 };
             if private_name && !is_static {
                 ir_emit(ir, IR_CLOSURE, mfid, target_local + 1, name_override);
-                ir_emit(ir, IR_SET_FIELD_KEY, method_slot, ctor_local, ctor_fid);
+                ir_emit(ir, IR_SET_FIELD_KEY, method_slot, init_local, init_fid);
                 method_slot += 1;
                 continue;
             }
@@ -914,12 +928,12 @@ recursive fn low_class_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
                 ir_emit(ir, IR_LOCAL_SET, key_local, 0, 0);
                 key_local += 1;
             } else {
-                ir_emit(ir, IR_SET_FIELD_KEY, slot, ctor_local, ctor_fid);
+                ir_emit(ir, IR_SET_FIELD_KEY, slot, init_local, init_fid);
                 slot += 1;
             }
         }
     }
-    ir.funcs[ctor_fid].field_key_count = slot;
+    if init_fid > 0 { ir.funcs[init_fid].field_key_count = slot; }
     // Computed keys see the class name in its temporal dead zone.
     if cbid >= 0 {
         ir_emit(ir, IR_LOCAL_GET, ctor_local, 0, 0);
@@ -1095,19 +1109,32 @@ recursive fn low_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
     low_named_expr(lc, m, a, r, ir, ctx, eid, -1);
 }
 
-// NamedEvaluation only applies to the immediate anonymous definition.
-// The inferred name is metadata and does not introduce a lexical binding.
+fn low_super_home(ir: IrModule&, ctx: const LowerCtx&) {
+    if ctx.home_uv >= 0 { ir_emit(ir, IR_UPVAL_GET, ctx.home_uv, 0, 0); }
+    else { ir_emit(ir, IR_HOME_OBJECT, 0, 0, 0); }
+}
+
 fn low_super_base(a: const Ast&, ir: IrModule&, ctx: const LowerCtx&) {
-    ir_emit(ir, IR_HOME_OBJECT, 0, 0, 0);
-    if ctx.func_id > 0 && (a.funcs[ctx.func_id - 1].flags & FN_CONSTRUCTOR) != 0 {
+    low_super_home(ir, ctx);
+    if ctx.super_ctor || (ctx.func_id > 0 && (a.funcs[ctx.func_id - 1].flags & FN_CONSTRUCTOR) != 0) {
         ir_emit(ir, IR_PROP_GET, ATOM_PROTOTYPE, 0, 0);
     }
     ir_emit(ir, IR_GET_PROTO, 0, 0, 0);
 }
 
 fn low_super_receiver(ir: IrModule&, ctx: const LowerCtx&) {
-    if ctx.this_local >= 0 { ir_emit(ir, IR_LOCAL_GET, ctx.this_local, 0, 0); ir_emit(ir, IR_CHECK_TDZ, 0, 0, 0); }
+    if ctx.super_this_uv >= 0 { ir_emit(ir, IR_UPVAL_GET, ctx.super_this_uv, 0, 0); ir_emit(ir, IR_CHECK_TDZ, 0, 0, 0); }
+    else if ctx.this_cell >= 0 { ir_emit(ir, IR_CELL_GET, ctx.this_cell, 0, 0); ir_emit(ir, IR_CHECK_TDZ, 0, 0, 0); }
+    else if ctx.this_local >= 0 { ir_emit(ir, IR_LOCAL_GET, ctx.this_local, 0, 0); ir_emit(ir, IR_CHECK_TDZ, 0, 0, 0); }
     else { ir_emit(ir, IR_THIS, 0, 0, 0); }
+}
+
+fn low_initialize_instance(ir: IrModule&, ctx: const LowerCtx&, uv: i64) {
+    if uv < 0 { return; }
+    ir_emit(ir, IR_UPVAL_GET, uv, 0, 0);
+    low_super_receiver(ir, ctx);
+    ir_emit(ir, IR_CALL, 0, 0, 0);
+    ir_emit(ir, IR_POP, 0, 0, 0);
 }
 
 // A super reference has a lookup base distinct from the actual receiver.
@@ -1162,6 +1189,8 @@ recursive fn low_super_store(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
     }
 }
 
+// NamedEvaluation only applies to the immediate anonymous definition.
+// The inferred name is metadata and does not introduce a lexical binding.
 recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, eid: i64, inferred_name: i64) {
     if eid < 0 {
         ir_emit(ir, IR_UNDEF, 0, 0, 0);
@@ -1186,8 +1215,7 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
     if e.kind == EXPR_META { ir_emit(ir, IR_MODULE_GET, e.c, 1, 0); return; }
     if e.kind == EXPR_THIS {
         if ctx.this_local >= 0 {
-            ir_emit(ir, IR_LOCAL_GET, ctx.this_local, 0, 0);
-            ir_emit(ir, IR_CHECK_TDZ, 0, 0, 0);
+            low_super_receiver(ir, ctx);
             return;
         }
         let uv = r.expr_upval[eid];
@@ -1200,7 +1228,8 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
         return;
     }
     if e.kind == EXPR_NEW_TARGET {
-        ir_emit(ir, IR_NEW_TARGET, 0, 0, 0);
+        if ctx.target_uv >= 0 { ir_emit(ir, IR_UPVAL_GET, ctx.target_uv, 0, 0); }
+        else { ir_emit(ir, IR_NEW_TARGET, 0, 0, 0); }
         return;
     }
     if e.kind == EXPR_SUPER {
@@ -1378,8 +1407,7 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
             low_super_base(a, ir, ctx);
             if (e.flags & EF_COMPUTED) != 0 { low_expr(lc, m, a, r, ir, ctx, e.b); }
             else { ir_emit(ir, IR_STR, e.b, 0, 0); }
-            if ctx.this_local >= 0 { ir_emit(ir, IR_LOCAL_GET, ctx.this_local, 0, 0); ir_emit(ir, IR_CHECK_TDZ, 0, 0, 0); }
-            else { ir_emit(ir, IR_THIS, 0, 0, 0); }
+            low_super_receiver(ir, ctx);
             ir_emit(ir, IR_GET_RECEIVER, 0, 0, 0);
             return;
         } else {
@@ -1423,9 +1451,10 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
         }
         // `super(...)` constructor call.
         if ce.kind == EXPR_SUPER {
-            ir_emit(ir, IR_HOME_OBJECT, 0, 0, 0);
+            low_super_home(ir, ctx);
             ir_emit(ir, IR_GET_PROTO, 0, 0, 0);
-            ir_emit(ir, IR_NEW_TARGET, 0, 0, 0);
+            if ctx.target_uv >= 0 { ir_emit(ir, IR_UPVAL_GET, ctx.target_uv, 0, 0); }
+            else { ir_emit(ir, IR_NEW_TARGET, 0, 0, 0); }
             if low_has_spread_arg(a, e.b, e.c) {
                 low_push_args_array(lc, m, a, r, ir, ctx, e.b, e.c);
                 ir_emit(ir, IR_SUPER_CALL_SPREAD, 0, 0, 0);
@@ -1435,11 +1464,8 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
             }
             if ctx.this_local >= 0 {
                 ir_emit(ir, IR_LOCAL_TEE, ctx.this_local, 0, 0);
-                // Initialize instance fields of current derived class on `this`.
-                if ctx.cur_class_id >= 0 {
-                    low_instance_fields(lc, m, a, r, ir, ctx, ctx.cur_class_id, true);
-                }
             }
+            low_initialize_instance(ir, ctx, r.funcs[ctx.func_id].initializer_uv);
             return;
         }
         // Method call `obj.m(...)` or `super.m(...)`.
@@ -1447,8 +1473,7 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
             let this_tmp = low_alloc_temp(ctx);
             if a.exprs[ce.a].kind == EXPR_SUPER {
                 low_expr(lc, m, a, r, ir, ctx, e.a);
-                if ctx.this_local >= 0 { ir_emit(ir, IR_LOCAL_GET, ctx.this_local, 0, 0); ir_emit(ir, IR_CHECK_TDZ, 0, 0, 0); }
-                else { ir_emit(ir, IR_THIS, 0, 0, 0); }
+                low_super_receiver(ir, ctx);
                 ir_emit(ir, IR_LOCAL_SET, this_tmp, 0, 0);
             } else {
                 low_expr(lc, m, a, r, ir, ctx, ce.a);
@@ -2522,7 +2547,7 @@ fn low_init_func_bindings(ir: IrModule&, r: const Res&, func_id: i64) {
             ir_emit(ir, IR_GLOBAL_DECL, b.atom, 0, 0);
             continue;
         }
-        if b.kind == BK_PRIVATE { continue; }
+        if b.kind == BK_PRIVATE || b.kind == BK_INITIALIZER { continue; }
         if b.kind == BK_THIS {
             if b.captured {
                 ir_emit(ir, IR_THIS, 0, 0, 0);
@@ -2531,7 +2556,11 @@ fn low_init_func_bindings(ir: IrModule&, r: const Res&, func_id: i64) {
             }
             continue;
         }
-        if b.kind == BK_SELF {
+        if b.kind == BK_HOME {
+            ir_emit(ir, IR_HOME_OBJECT, 0, 0, 0);
+        } else if b.kind == BK_TARGET {
+            ir_emit(ir, IR_NEW_TARGET, 0, 0, 0);
+        } else if b.kind == BK_SELF {
             ir_emit(ir, IR_CALLEE, 0, 0, 0);
         } else if b.kind == BK_ARGUMENTS {
             ir_emit(ir, IR_ARGUMENTS_OBJ, 0, 0, 0);
@@ -2567,7 +2596,12 @@ fn low_compile_func(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: I
         ctrl_depth: 0,
         cur_class_id: owner_cls,
     };
+    ctx.super_this_uv = fr.super_this_uv;
+    ctx.super_ctor = fr.super_ctor;
+    ctx.home_uv = fr.home_uv;
+    ctx.target_uv = fr.target_uv;
     if is_derived_ctor {
+        if r.bindings[fr.this_binding].captured { ctx.this_cell = r.bindings[fr.this_binding].slot; }
         ctx.this_local = low_alloc_temp(ctx);
         ir_emit(ir, IR_TDZ_VAL, 0, 0, 0);
         ir_emit(ir, IR_LOCAL_SET, ctx.this_local, 0, 0);
@@ -2578,6 +2612,13 @@ fn low_compile_func(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: I
     if ctx.is_async { ir_emit(ir, IR_GEN_START, 0, 0, 0); }
     low_init_func_bindings(ir, r, fid);
 
+    if owner_cls >= 0 && a.classes[owner_cls].initializer == ast_fid {
+        low_instance_fields(lc, m, a, r, ir, ctx, owner_cls);
+    }
+    // Base classes initialize before evaluating parameter defaults.
+    if (f.flags & FN_CONSTRUCTOR) != 0 && !is_derived_ctor {
+        low_initialize_instance(ir, ctx, fr.initializer_uv);
+    }
     // Unpack parameters.
     var arity: i64 = 0;
     for i in f.params_len {
@@ -2620,10 +2661,7 @@ fn low_compile_func(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: I
         ir_emit(ir, IR_SUPER_CALL_SPREAD, 0, 0, 0);
         ir_emit(ir, IR_LOCAL_SET, ctx.this_local, 0, 0);
     }
-    // Explicit derived constructors initialize fields at the super call.
-    if owner_cls >= 0 && (f.flags & FN_CONSTRUCTOR) != 0 && (!is_derived_ctor || default_derived) {
-        low_instance_fields(lc, m, a, r, ir, ctx, owner_cls, is_derived_ctor);
-    }
+    if default_derived { low_initialize_instance(ir, ctx, fr.initializer_uv); }
 
     if (f.flags & FN_EXPR_BODY) != 0 {
         low_expr(lc, m, a, r, ir, ctx, f.body_expr);
@@ -2642,7 +2680,8 @@ fn low_compile_func(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: I
 
     ir.funcs[fid] = IrFunc {
         derived_this: ctx.this_local,
-        this_cell: if is_derived_ctor && r.bindings[fr.this_binding].captured { r.bindings[fr.this_binding].slot } else { -1 },
+        this_cell: ctx.this_cell,
+        super_this_uv: fr.super_this_uv,
         mapped_args: fr.mapped_args,
         field_key_count: ir.funcs[fid].field_key_count,
         id: fid,

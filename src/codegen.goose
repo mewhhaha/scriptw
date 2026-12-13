@@ -94,7 +94,6 @@ fn cg_spill_args(b: u8[>..]&, rt: const RtPlan&, argc: i64, loc_sp: i64, loc_tmp
     }
 }
 
-// Convert a key in `loc_key` to a string if it is neither TAG_STR nor TAG_SYM.
 // Analyze whether IrFunc `fid` is eligible for direct register-arg fast entry (returns fast_arity 0..4, or -1 if ineligible).
 fn cg_analyze_fast_arity(ir: const IrModule&, fid: i64) -> i64 {
     if fid == 0 { return -1; }
@@ -204,14 +203,21 @@ fn cg_emit_fast_stub(wm: WasmModule&, rt: const RtPlan&, fid: i64, fast_k: i64) 
 // Bind this after Construct returns, before running instance fields.
 // A second super still invokes the base constructor before failing.
 fn cg_bind_super(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, f: const IrFunc&, base: i64, tmp: i64) {
-    if f.derived_this < 0 { return; }
-    w_local_get(b, base + f.derived_this); w_i64_const(b, JS_TDZ); w_i64_ne(b);
+    if f.super_this_uv >= 0 {
+        w_local_get(b, 0); w_i32_load(b, f.super_this_uv * 4); w_i64_load(b, 0);
+    } else if f.this_cell >= 0 {
+        w_local_get(b, base + f.this_cell); w_i32_wrap_i64(b); w_i64_load(b, 0);
+    } else if f.derived_this >= 0 { w_local_get(b, base + f.derived_this); }
+    else { return; }
+    w_i64_const(b, JS_TDZ); w_i64_ne(b);
     w_if(b, WT_VOID);
         w_i32_const(b, 2); w_push_static_str(b, wm, rt, m, "Super constructor already called"); w_call(b, rt.fn_throw_err);
     w_end(b);
-    if f.this_cell >= 0 {
+    if f.super_this_uv >= 0 || f.this_cell >= 0 {
         w_local_tee(b, tmp);
-        w_local_get(b, base + f.this_cell); w_i32_wrap_i64(b); w_local_get(b, tmp); w_i64_store(b, 0);
+        if f.super_this_uv >= 0 { w_local_get(b, 0); w_i32_load(b, f.super_this_uv * 4); }
+        else { w_local_get(b, base + f.this_cell); w_i32_wrap_i64(b); }
+        w_local_get(b, tmp); w_i64_store(b, 0);
     }
 }
 
@@ -1293,7 +1299,9 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             if f.derived_this >= 0 {
                 // Forward the uninitialized marker as well as primitive
                 // results. Construct validates them outside the JS body.
-                w_local_tee(b, T0); w_local_get(b, js_loc_base + f.derived_this);
+                w_local_tee(b, T0);
+                if f.this_cell >= 0 { w_local_get(b, js_loc_base + f.this_cell); w_i32_wrap_i64(b); w_i64_load(b, 0); }
+                else { w_local_get(b, js_loc_base + f.derived_this); }
                 w_local_get(b, T0); w_i64_const(b, JS_UNDEF); w_i64_ne(b); w_select(b);
             }
             w_trace_leave(b, rt); w_return(b);
