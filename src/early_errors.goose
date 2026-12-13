@@ -318,7 +318,7 @@ recursive fn ee_check_class(ec: EeChecker&, m: Model&, a: const Ast&, cid: i64, 
         let p = a.props[c.elems_start + i];
         for j in p.decorators_len { ee_check_expr(ec, m, a, a.ids[p.decorators + j], cctx); }
         if cctx.strict && (p.flags & PF_LEGACY_KEY) != 0 { model_error(m, DIAG_EARLY, p.pos, "legacy property key escape in strict mode"); }
-        if (p.flags & PF_COMPUTED) != 0 { ee_check_expr(ec, m, a, p.key_expr, cctx); }
+        if p.key_expr >= 0 { ee_check_expr(ec, m, a, p.key_expr, cctx); }
         if p.kind == PROP_METHOD || p.kind == PROP_GET || p.kind == PROP_SET {
             if (a.funcs[p.val_expr].flags & FN_CONSTRUCTOR) != 0 {
                 if (a.funcs[p.val_expr].flags & (FN_ASYNC | FN_GEN)) != 0 {

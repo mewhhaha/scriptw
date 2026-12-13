@@ -2808,6 +2808,17 @@ def main() -> int:
         print(obj.get(), C.y, obj.replacement(), access.has(obj), access.has({}), access.get(obj));
         access.set(obj,3); print(obj.get());
         try { late(()=>{}); } catch (e) { print(e.name); }
+        let calls = 0;
+        const sym = Symbol("field"), key = { toString() { ++calls; return sym; } };
+        class Holder {
+            accessor [key] = 1;
+            static accessor [key] = 2;
+            accessor 3 = 4;
+        }
+        const h = new Holder();
+        h[sym] += 10;
+        Holder[sym] += 20;
+        print(calls, h[sym], new Holder()[sym], Holder[sym], h[3]);
         const dec = { d(v, c) { print(this === dec, c.name); } };
         @dec.d class Example {}
         try { @(function(v,c) { late=c.addInitializer; throw 1; }) class Bad {} } catch (e) {print(e);}
@@ -2817,6 +2828,7 @@ def main() -> int:
 13 23 100 true false 12
 4
 TypeError
+2 11 1 22 4
 true Example
 1
 TypeError"""

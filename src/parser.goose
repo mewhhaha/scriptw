@@ -574,10 +574,10 @@ recursive fn parse_arrow(l: Lexer&, m: Model&, a: Ast&, st: ParserState, is_asyn
     return ast_add_expr(a, ExprNode { kind: EXPR_FUNC, a: fid, pos: pos });
 }
 
-// A named auto-accessor is a private backing field plus a getter and
+// An auto-accessor is a private backing field plus a getter and
 // setter. Synthesize ordinary AST nodes so resolution and field ordering
 // are shared with handwritten accessors.
-fn parse_auto_accessor(m: Model&, a: Ast&, key: i64, init: i64, flags: i64, pos: i64) {
+fn parse_auto_accessor(m: Model&, a: Ast&, key: i64, key_expr: i64, init: i64, flags: i64, pos: i64) {
     var name: u8[>..] = [];
     name.append("accessor:");
     format(name, pos);
@@ -600,7 +600,9 @@ fn parse_auto_accessor(m: Model&, a: Ast&, key: i64, init: i64, flags: i64, pos:
             name_atom: key, params_start: start, params_len: i, body_stmt: stmt, flags: FN_STRICT | FN_METHOD, pos: pos,
         });
         a.prop_stack.push(PropNode {
-            kind: if i == 0 { PROP_GET } else { PROP_SET }, key_atom: key, val_expr: fid, flags: flags, pos: pos,
+            kind: if i == 0 { PROP_GET } else { PROP_SET }, key_atom: key,
+            key_expr: if i == 0 { key_expr } else { -1 },
+            val_expr: fid, flags: flags | PF_AUTO_ACCESSOR, pos: pos,
         });
     }
 }
@@ -693,7 +695,7 @@ recursive fn parse_class(l: Lexer&, m: Model&, a: Ast&, st: ParserState, is_expr
         var auto_accessor = false;
         if l.cur.kind == TK_IDENT && model_atom_bytes(m, l.cur.atom) == "accessor" && (l.cur.flags & TF_ESCAPED) == 0 {
             let pk = lex_peek(l, m);
-            if !pk.nl_before && (pk.kind == TK_IDENT || pk.kind == TK_PRIVATE || pk.kind == TK_STR || pk.kind == TK_NUM || parse_is_prop_name_kw(pk.kind)) {
+            if !pk.nl_before && (pk.kind == TK_IDENT || pk.kind == TK_PRIVATE || pk.kind == TK_STR || pk.kind == TK_NUM || pk.kind == TK_BIGINT || pk.kind == TK_LBRACK || parse_is_prop_name_kw(pk.kind)) {
                 auto_accessor = true;
                 lex_next(l, m);
             }
@@ -782,7 +784,7 @@ recursive fn parse_class(l: Lexer&, m: Model&, a: Ast&, st: ParserState, is_expr
             parse_semi(l, m);
             if auto_accessor {
                 if count > 0 { model_error(m, DIAG_SYNTAX, epos, "decorated auto-accessors are not supported"); }
-                parse_auto_accessor(m, a, key_atom, init_e, flags, epos);
+                parse_auto_accessor(m, a, key_atom, key_expr, init_e, flags, epos);
                 continue;
             }
             a.prop_stack.push(PropNode {

@@ -1095,7 +1095,9 @@ recursive fn low_class_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
             let first = low_decorators(lc, m, a, r, ir, ctx, p.decorators, p.decorators_len);
             lc.decorator_slots.push(first);
             var computed: i64 = -1;
-            if (p.flags & PF_COMPUTED) != 0 {
+            if (p.flags & (PF_COMPUTED | PF_AUTO_ACCESSOR)) == (PF_COMPUTED | PF_AUTO_ACCESSOR) && p.kind == PROP_SET {
+                computed = lc.decorator_slots[mark + 2*i - 1];
+            } else if (p.flags & PF_COMPUTED) != 0 {
                 computed = low_alloc_temp(ctx);
                 low_expr(lc, m, a, r, ir, ctx, p.key_expr);
                 ir_emit(ir, IR_PROPERTY_KEY, 0, 0, 0);
@@ -1111,6 +1113,7 @@ recursive fn low_class_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
             }
         }
     }
+    var auto_key: i64 = -1;
     for j in c.elems_len {
         let i = if decorated { lc.decorator_slots[mark + 2*c.elems_len + j] } else { j };
         let p = a.props[c.elems_start + i];
@@ -1130,6 +1133,15 @@ recursive fn low_class_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
             if !capture {
                 ir_emit(ir, IR_LOCAL_GET, target, 0, 0);
                 if computed >= 0 { ir_emit(ir, IR_LOCAL_GET, computed, 0, 0); }
+                else if (p.flags & (PF_COMPUTED | PF_AUTO_ACCESSOR)) == (PF_COMPUTED | PF_AUTO_ACCESSOR) {
+                    // Both methods share one evaluated and coerced property key.
+                    if p.kind == PROP_GET {
+                        if auto_key < 0 { auto_key = low_alloc_temp(ctx); }
+                        low_expr(lc, m, a, r, ir, ctx, p.key_expr);
+                        ir_emit(ir, IR_PROPERTY_KEY, 0, 0, 0);
+                        ir_emit(ir, IR_LOCAL_TEE, auto_key, 0, 0);
+                    } else { ir_emit(ir, IR_LOCAL_GET, auto_key, 0, 0); }
+                }
                 else if (p.flags & PF_COMPUTED) != 0 { low_expr(lc, m, a, r, ir, ctx, p.key_expr); }
                 else if p.kind != PROP_METHOD { ir_emit(ir, IR_STR, key, 0, 0); }
             }

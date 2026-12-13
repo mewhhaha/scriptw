@@ -163,6 +163,7 @@ const PF_STATIC: i64 = 2;
 const PF_PRIVATE: i64 = 4;
 const PF_SHORTHAND: i64 = 8;
 const PF_LEGACY_KEY: i64 = 32;
+const PF_AUTO_ACCESSOR: i64 = 64;
 const PF_SPREAD_COMMA: i64 = 16;
 
 // Function flags.
