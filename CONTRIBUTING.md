@@ -67,7 +67,7 @@ Never branch on Test262 file paths, source comments, or assertion strings to man
 
 ## Measured conformance
 
-All runs below used the release Goose compiler on Linux x86-64 on 2026-12-13 with the pinned Test262 revision `6a4268a9354a545d41c3b62efebc478ed8c521f4`. The native runner used `wtime-aot --backend x64 --baseline`. A dual-mode file contributes two executions with `--both-modes`. The selections overlap and their totals cannot be added.
+Dates are local to Europe/Warsaw. Unless a later date is indicated, runs completed on 2026-12-13. All runs below used the release Goose compiler on Linux x86-64 with the pinned Test262 revision `6a4268a9354a545d41c3b62efebc478ed8c521f4`. The native runner used `wtime-aot --backend x64 --baseline`. A dual-mode file contributes two executions with `--both-modes`. The selections overlap and their totals cannot be added.
 
 The Rust implementation on [main at f5d970a78](https://github.com/mewhhaha/scriptw/blob/f5d970a78308067d6fc65f0e919be162d8bf5026/docs/rust-rewrite/test262-current.md) recorded 102,983 passes, five bugs and six crashes on this pin. Its 60-second deadline and [native compilation of dynamic source](https://github.com/mewhhaha/scriptw/blob/f5d970a78308067d6fc65f0e919be162d8bf5026/docs/rust-rewrite/runtime-requirements.md#dynamic-source-eval-and-function-constructors) differ from the standalone runs here. That revision also preserves the Rust size maps and edge benchmarks. Its measurement scripts depend on archived build outputs and compiler metadata.
 
@@ -149,244 +149,247 @@ python3 scripts/run_test262.py --paths . --both-modes --jobs 8 --timeout 3 --jso
 
 These results cover later commits. The eight validation failures all came from `yield` in computed class field names. The replay used the full report saved as `build/test262-f854dd815.json`. The `Reflect.set` tests follow the pinned receiver rules, including a case where Node.js v24.19.0 coerces a value that the pinned tests require leaving untouched. For Date setters whose arguments mutate the receiver, the compiler follows the pinned order of coercion and field access, which also differs from that Node.js version.
 
-| Revision | Selection | Files | Executions | Passed | Failed | Unsupported |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| `aedf1ade2` | Synchronous generators and yield | 703 | 1,347 | 1,301 | 0 | 46 |
-| `19d77bd12` | Async generators | 995 | 1,944 | 1,909 | 0 | 35 |
-| `19d77bd12` | Async functions and await | 207 | 374 | 359 | 0 | 15 |
-| `85c3b467d` | for…of | 751 | 1,442 | 1,412 | 7 | 23 |
-| `2ac082fb5` | for await…of | 1,234 | 2,431 | 2,431 | 0 | 0 |
-| `cc353f62f` | Arguments and with | 444 | 642 | 618 | 2 | 22 |
-| `2bfff781c` | Map, Set, WeakMap and WeakSet | 813 | 1,620 | 1,608 | 0 | 12 |
-| `8a684e619` | Object and Reflect defineProperty | 1,143 | 2,274 | 2,214 | 54 | 6 |
-| `ad06dc645` | Class element syntax | 502 | 1,004 | 1,004 | 0 | 0 |
-| `ad06dc645` | All AOT errors at f854dd815 | 4 | 8 | 8 | 0 | 0 |
-| `a2bfc025f` | WeakRef, BigInt views and typed array internals | 406 | 786 | 770 | 2 | 14 |
-| `a2bfc025f` | Typed array slice and subarray | 159 | 318 | 304 | 0 | 14 |
-| `cc353f62f` | TypedArray | 1,453 | 2,890 | 886 | 1,806 | 198 |
-| `e616987bb` | TypedArray | 1,453 | 2,890 | 2,282 | 410 | 198 |
-| `93e937cce` | TypedArray | 1,453 | 2,890 | 2,686 | 6 | 198 |
-| `e42baeeb7` | TypedArray | 1,453 | 2,890 | 2,692 | 0 | 198 |
-| `e42baeeb7` | Array.prototype | 2,812 | 5,585 | 2,365 | 3,078 | 142 |
-| `ee89643f0` | Array.prototype | 2,812 | 5,585 | 4,706 | 737 | 142 |
-| `503c3ab8c` | Array copying and unscopables | 274 | 547 | 521 | 14 | 12 |
-| `229ee18a6` | Array copies, callbacks and propertyIsEnumerable | 1,056 | 2,097 | 2,055 | 0 | 42 |
-| `dc8df8818` | Array and TypedArray sorting | 123 | 245 | 229 | 0 | 16 |
-| `dc8df8818` | Array length, indexOf and lastIndexOf | 430 | 858 | 814 | 30 | 14 |
-| `a1869ef1a` | Array.prototype | 2,812 | 5,585 | 5,411 | 32 | 142 |
-| `a1869ef1a` | Array length, indexOf and lastIndexOf | 430 | 858 | 844 | 0 | 14 |
-| `a1869ef1a` | TypedArray | 1,453 | 2,890 | 2,692 | 0 | 198 |
-| `76b9a5fc8` | Array.prototype.flat and flatMap | 43 | 85 | 85 | 0 | 0 |
-| `76b9a5fc8` | Object and Array string tags, unbound array methods | 53 | 106 | 76 | 28 | 2 |
-| `a960591a3` | Object and Array string tags, unbound array methods | 53 | 106 | 104 | 0 | 2 |
-| `a960591a3` | Array.prototype | 2,812 | 5,585 | 5,443 | 0 | 142 |
-| `a960591a3` | Iterator | 654 | 1,308 | 36 | 1,266 | 6 |
-| `4da76260a` | Iterator.from, constructor and prototype | 37 | 74 | 74 | 0 | 0 |
-| `4da76260a` | Iterator.from and eager consumers | 254 | 508 | 508 | 0 | 0 |
-| `db1a16928` | Lazy Iterator helpers and concat | 294 | 588 | 588 | 0 | 0 |
-| `6fabed4fd` | Iterator | 654 | 1,308 | 1,302 | 0 | 6 |
-| `6fabed4fd` | Date, including Annex B | 618 | 1,236 | 154 | 1,076 | 6 |
-| `7dddafd54` | Date, including Annex B | 618 | 1,236 | 1,206 | 24 | 6 |
-| `b24c2d78a` | Instant construction and conversion | 47 | 94 | 94 | 0 | 0 |
-| `b24c2d78a` | Instant rounding, comparison, parsing and formatting | 198 | 396 | 384 | 12 | 0 |
-| `beae8011a` | ISO zoned getters and Instant conversions | 127 | 254 | 240 | 14 | 0 |
-| `beae8011a` | Instant rounding, comparison, parsing and formatting | 198 | 396 | 390 | 6 | 0 |
-| `beae8011a` | Duration and Instant addition and subtraction | 595 | 1,190 | 16 | 1,174 | 0 |
-| `ef13e80e3` | Duration and Instant addition and subtraction | 595 | 1,190 | 422 | 768 | 0 |
-| `ef13e80e3` | Instant rounding, comparison, parsing and formatting | 198 | 396 | 394 | 2 | 0 |
-| `7ba013da0` | Duration and Instant addition and subtraction | 595 | 1,190 | 632 | 558 | 0 |
-| `9762c8745` | Duration and Instant addition and subtraction | 595 | 1,190 | 762 | 428 | 0 |
-| `53dfb45ab` | Duration and Instant addition and subtraction | 595 | 1,190 | 922 | 268 | 0 |
-| `53dfb45ab` | PlainDate, PlainDateTime and PlainTime | 1,918 | 3,836 | 36 | 3,800 | 0 |
-| `4824886b7` | PlainDate, PlainDateTime and PlainTime | 1,918 | 3,836 | 1,544 | 2,292 | 0 |
-| `4824886b7` | ISO zoned getters and Instant conversions | 127 | 254 | 252 | 2 | 0 |
-| `4824886b7` | Instant rounding, comparison, parsing and formatting | 198 | 396 | 396 | 0 | 0 |
-| `4824886b7` | Duration and Instant addition and subtraction | 595 | 1,190 | 948 | 242 | 0 |
-| `4824886b7` | Date, including Annex B | 618 | 1,236 | 1,222 | 8 | 6 |
-| `4824886b7` | PlainDate, PlainDateTime and PlainTime addition and subtraction | 225 | 450 | 36 | 414 | 0 |
-| `c6dd9738a` | PlainDate, PlainDateTime and PlainTime addition and subtraction | 225 | 450 | 450 | 0 | 0 |
-| `c6dd9738a` | ISO zoned getters and Instant conversions | 127 | 254 | 254 | 0 | 0 |
-| `a436da51d` | Plain conversions and comparisons | 420 | 840 | 772 | 68 | 0 |
-| `a436da51d` | Temporal since and until across five types | 857 | 1,714 | 52 | 1,662 | 0 |
-| `45563d122` | Temporal since and until across five types | 857 | 1,714 | 1,324 | 390 | 0 |
-| `45563d122` | Duration and Instant addition and subtraction | 595 | 1,190 | 948 | 242 | 0 |
-| `1f2748208` | Plain conversions and comparisons | 420 | 840 | 828 | 12 | 0 |
-| `1f2748208` | Instant rounding, comparison, parsing and formatting | 198 | 396 | 396 | 0 | 0 |
-| `fe5fd3064` | Plain rounding and formatting | 194 | 388 | 388 | 0 | 0 |
-| `05b977066` | Plain conversions and comparisons | 420 | 840 | 840 | 0 | 0 |
-| `05b977066` | PlainMonthDay and PlainYearMonth | 708 | 1,416 | 902 | 514 | 0 |
-| `05b977066` | Plain rounding and formatting | 194 | 388 | 388 | 0 | 0 |
-| `05b977066` | PlainDate, PlainDateTime and PlainTime addition and subtraction | 225 | 450 | 450 | 0 | 0 |
-| `05b977066` | ISO zoned getters and Instant conversions | 127 | 254 | 254 | 0 | 0 |
-| `7174e43f2` | PlainMonthDay and PlainYearMonth | 708 | 1,416 | 1,312 | 104 | 0 |
-| `8c67ae0e6` | Plain field, calendar and clock updates | 226 | 452 | 448 | 4 | 0 |
-| `8c67ae0e6` | Plain conversions and comparisons | 420 | 840 | 840 | 0 | 0 |
-| `32c2e9ab1` | Temporal.Now | 66 | 132 | 132 | 0 | 0 |
-| `32c2e9ab1` | Plain field, calendar and clock updates | 226 | 452 | 452 | 0 | 0 |
-| `03c1b5eed` | PlainMonthDay and PlainYearMonth | 708 | 1,416 | 1,412 | 4 | 0 |
-| `e07361cb4` | PlainMonthDay and PlainYearMonth | 708 | 1,416 | 1,416 | 0 | 0 |
-| `e07361cb4` | Duration and Instant addition and subtraction | 595 | 1,190 | 1,008 | 182 | 0 |
-| `3ba522680` | Duration rounding | 126 | 252 | 224 | 28 | 0 |
-| `bb7e779e4` | Number decimal formatting | 48 | 96 | 30 | 66 | 0 |
-| `b391e9aac` | Number decimal formatting | 48 | 96 | 96 | 0 | 0 |
-| `b391e9aac` | Duration and Instant addition and subtraction | 595 | 1,190 | 1,190 | 0 | 0 |
-| `b256cf602` | Temporal differences across five types | 857 | 1,714 | 1,672 | 42 | 0 |
-| `b256cf602` | ZonedDateTime | 901 | 1,802 | 872 | 930 | 0 |
-| `f778ac1ff` | ZonedDateTime | 901 | 1,802 | 1,618 | 184 | 0 |
-| `69660847c` | ZonedDateTime | 901 | 1,802 | 1,744 | 58 | 0 |
-| `69660847c` | Temporal differences across five types | 857 | 1,714 | 1,714 | 0 | 0 |
-| `a86e0c14f` | All built-ins/Temporal | 4,605 | 9,210 | 9,144 | 66 | 0 |
-| `d45318381` | Promise and AggregateError | 757 | 1,508 | 1,414 | 88 | 6 |
-| `0d17edf67` | PlainDate and PlainDateTime toZonedDateTime | 75 | 150 | 150 | 0 | 0 |
-| `0d17edf67` | All built-ins/Temporal | 4,605 | 9,210 | 9,210 | 0 | 0 |
-| `b98e7057e` | Promise and AggregateError | 757 | 1,508 | 1,502 | 0 | 6 |
-| `e11707259` | RegExp metadata, test and escaping | 202 | 404 | 304 | 90 | 10 |
-| `8f30eb105` | RegExp and String matching and search | 451 | 902 | 752 | 138 | 12 |
-| `6d13ac8fa` | RegExp and String matching and search | 451 | 902 | 882 | 8 | 12 |
-| `6d13ac8fa` | Date, including Annex B | 618 | 1,236 | 1,230 | 0 | 6 |
-| `963abb7d4` | Seven Unicode property files | 7 | 14 | 0 | 14 | 0 |
-| `012e99542` | Seven Unicode property files | 7 | 14 | 14 | 0 | 0 |
-| `012e99542` | Function apply, bind and Reflect calls | 167 | 326 | 217 | 46 | 63 |
-| `86fa76b13` | RegExp Unicode property escapes | 613 | 1,226 | 1,178 | 48 | 0 |
-| `098d70192` | Function apply, bind and Reflect calls | 167 | 326 | 263 | 0 | 63 |
-| `098d70192` | RegExp and String matching and search | 451 | 902 | 890 | 0 | 12 |
-| `ec2a57049` | String and RegExp split and matchAll | 232 | 464 | 456 | 3 | 5 |
-| `524615852` | String and RegExp split and matchAll | 232 | 464 | 458 | 0 | 6 |
-| `b9059151f` | String and RegExp replacements | 170 | 336 | 81 | 251 | 4 |
-| `f16e9385a` | RegExp Unicode property escapes | 613 | 1,226 | 1,226 | 0 | 0 |
-| `0c4ba6f56` | String and RegExp replacements | 170 | 336 | 332 | 0 | 4 |
-| `0c4ba6f56` | JavaScript identifiers | 268 | 535 | 521 | 14 | 0 |
-| `0c4ba6f56` | RegExp literals, names, modifiers and Unicode sets | 460 | 920 | 442 | 432 | 46 |
-| `5af0d5c15` | JavaScript identifiers | 268 | 535 | 535 | 0 | 0 |
-| `351741290` | RegExp literals, names, modifiers and Unicode sets | 460 | 920 | 774 | 100 | 46 |
-| `8a6514faa` | RegExp literals, names, modifiers and Unicode sets | 460 | 920 | 802 | 72 | 46 |
-| `ba0cdd158` | RegExp literals, names, modifiers and Unicode sets | 460 | 920 | 806 | 68 | 46 |
-| `985166757` | RegExp literals, names, modifiers and Unicode sets | 460 | 920 | 872 | 2 | 46 |
-| `985166757` | Lookbehind and named captures | 18 | 36 | 0 | 36 | 0 |
-| `a763fa324` | RegExp literals, names, modifiers and Unicode sets | 460 | 920 | 874 | 0 | 46 |
-| `a763fa324` | Lookbehind and named captures | 18 | 36 | 36 | 0 | 0 |
-| `a763fa324` | RegExp built-ins and literals | 2,119 | 4,236 | 4,106 | 66 | 64 |
-| `a763fa324` | Top-level RegExp files | 488 | 976 | 904 | 66 | 6 |
-| `7c86c697d` | Top-level RegExp files | 488 | 976 | 970 | 0 | 6 |
-| `6b37e4626` | RegExp built-ins and literals | 2,119 | 4,236 | 4,172 | 0 | 64 |
-| `6b37e4626` | Temporal Gregorian, Buddhist, Japanese and ROC filenames | 448 | 896 | 0 | 896 | 0 |
-| `3e6180f3c` | Temporal Gregorian, Buddhist, Japanese and ROC filenames | 448 | 896 | 670 | 226 | 0 |
-| `056f6a84d` | Temporal Gregorian, Buddhist, Japanese and ROC filenames | 448 | 896 | 846 | 50 | 0 |
-| `cadcd0ac1` | Temporal Gregorian, Buddhist, Japanese and ROC filenames | 448 | 896 | 894 | 2 | 0 |
-| `264a2e831` | Temporal Gregorian, Buddhist, Japanese and ROC filenames | 448 | 896 | 894 | 2 | 0 |
-| `264a2e831` | All built-ins/Temporal | 4,605 | 9,210 | 9,200 | 10 | 0 |
-| `264a2e831` | All Atomics | 389 | 778 | 0 | 778 | 0 |
-| `c415d457d` | All Atomics | 389 | 778 | 370 | 408 | 0 |
-| `cc75b5125` | All Atomics | 389 | 778 | 554 | 224 | 0 |
-| `cc75b5125` | Function.prototype.toString | 80 | 160 | 14 | 136 | 10 |
-| `74ddf3693` | All built-ins/Temporal | 4,605 | 9,210 | 9,210 | 0 | 0 |
-| `74ddf3693` | Temporal Gregorian, Buddhist, Japanese and ROC filenames | 448 | 896 | 894 | 2 | 0 |
-| `bf43aee7e` | Function.prototype.toString | 80 | 160 | 146 | 4 | 10 |
-| `2b01c6b66` | Function.prototype.toString | 80 | 160 | 148 | 2 | 10 |
-| `2b01c6b66` | Annex B String, escapes and URI codecs | 319 | 638 | 170 | 468 | 0 |
-| `406d16f69` | Function.prototype.toString | 80 | 160 | 150 | 0 | 10 |
-| `9b757c76d` | Annex B String, escapes and URI codecs | 319 | 638 | 416 | 222 | 0 |
-| `9b757c76d` | String and Annex B String | 1,334 | 2,665 | 2,055 | 576 | 34 |
-| `3359da21e` | Annex B String, escapes and URI codecs | 319 | 638 | 626 | 12 | 0 |
-| `3359da21e` | IsHTMLDDA files | 42 | 84 | 28 | 56 | 0 |
-| `7cef0fe9d` | IsHTMLDDA files | 42 | 84 | 76 | 6 | 2 |
-| `7cef0fe9d` | Annex B String, escapes and URI codecs | 319 | 638 | 638 | 0 | 0 |
-| `1f6fe7cfb` | Replay template lexer failures | 90 | 167 | 0 | 167 | 0 |
-| `d422385ad` | Replay template lexer failures | 90 | 167 | 99 | 49 | 19 |
-| `d422385ad` | Template literals, tagged templates and String.raw | 114 | 222 | 110 | 98 | 14 |
-| `a24e87bfb` | Template literals, tagged templates and String.raw | 114 | 222 | 206 | 2 | 14 |
-| `2092ce81a` | String and Annex B String | 1,334 | 2,665 | 2,465 | 166 | 34 |
-| `7c607a4e4` | Default and localized string casing | 119 | 238 | 230 | 0 | 8 |
-| `bb1142ef5` | For-in, Object.create, defineProperties and boxed strings | 1,073 | 2,114 | 2,041 | 44 | 29 |
-| `2fe061818` | For-in, Object.create, defineProperties and boxed strings | 1,073 | 2,114 | 2,085 | 0 | 29 |
-| `624e14500` | String and Annex B String | 1,334 | 2,665 | 2,631 | 0 | 34 |
-| `60d2f578d` | Error, NativeErrors, SuppressedError and AggregateError | 234 | 468 | 438 | 6 | 24 |
-| `b20c37e36` | Resource stacks, AsyncIteratorPrototype, SuppressedError and using declarations | 410 | 806 | 564 | 228 | 14 |
-| `a863afcac` | Error, NativeErrors, SuppressedError and AggregateError | 234 | 468 | 444 | 0 | 24 |
-| `a863afcac` | Resource stacks, AsyncIteratorPrototype, SuppressedError and using declarations | 410 | 806 | 787 | 5 | 14 |
-| `862fb43c4` | Dynamic import, module code and imports | 1,733 | 2,637 | 1,033 | 1,586 | 18 |
-| `93a154540` | Resource stacks, AsyncIteratorPrototype, SuppressedError and using declarations | 410 | 806 | 792 | 0 | 14 |
-| `16fbf1b49` | Dynamic import, module code and imports | 1,733 | 2,637 | 2,496 | 75 | 66 |
-| `16fbf1b49` | Deferred imports and module namespaces | 146 | 152 | 134 | 18 | 0 |
-| `025e577fc` | Import attributes, bytes and deferred namespace objects | 50 | 71 | 71 | 0 | 0 |
-| `a13c56dc8` | Deferred imports and module namespaces | 146 | 152 | 145 | 7 | 0 |
-| `ce83c7332` | Top-level await, deferred imports and module namespaces | 397 | 405 | 399 | 6 | 0 |
-| `ede9de387` | Dynamic import, module code and imports | 1,733 | 2,637 | 2,554 | 17 | 66 |
-| `0c855cb18` | Top-level await, deferred imports and module namespaces | 397 | 405 | 405 | 0 | 0 |
-| `0c855cb18` | Dynamic import, module code and imports | 1,733 | 2,637 | 2,559 | 12 | 66 |
-| `522de7a4e` | Source-phase imports, source objects and ambiguous exports | 23 | 26 | 26 | 0 | 0 |
-| `522de7a4e` | Dynamic import, module code and imports | 1,733 | 2,637 | 2,539 | 32 | 66 |
-| `00cb54a0a` | Dynamic import, module code and imports | 1,733 | 2,637 | 2,571 | 0 | 66 |
-| `522de7a4e` | Array.from, Array.of and Array.fromAsync | 158 | 308 | 53 | 251 | 4 |
-| `aefed37d1` | Array.from, Array.of and Array.fromAsync | 158 | 308 | 304 | 0 | 4 |
-| `75e76701c` | Array.from, Array.of and Array.fromAsync | 158 | 308 | 304 | 0 | 4 |
-| `75e76701c` | Array.fromAsync | 95 | 186 | 186 | 0 | 0 |
-| `75e76701c` | Seven non-ISO calendars | 605 | 1,210 | 0 | 1,210 | 0 |
-| `fd6ced6c3` | Seven non-ISO calendars | 605 | 1,210 | 1,210 | 0 | 0 |
-| `25962e5da` | Previous seven calendars and Umm al-Qura | 686 | 1,372 | 1,372 | 0 | 0 |
-| `656209fb5` | Hebrew, Chinese and Dangi | 279 | 558 | 404 | 154 | 0 |
-| `c3b9d6baa` | Hebrew, Chinese and Dangi | 279 | 558 | 536 | 22 | 0 |
-| `cd64a63ab` | Intl Temporal month-day | 90 | 180 | 86 | 94 | 0 |
-| `f2d7ebfdd` | Intl Temporal month-day | 90 | 180 | 140 | 40 | 0 |
-| `f2d7ebfdd` | Hebrew, Chinese and Dangi | 279 | 558 | 558 | 0 | 0 |
-| `d4622abcb` | Intl Temporal | 2,029 | 4,058 | 3,566 | 492 | 0 |
-| `d83378a7b` | Hebrew, Chinese and Dangi | 279 | 558 | 558 | 0 | 0 |
-| `d83378a7b` | Intl Temporal month-day | 90 | 180 | 152 | 28 | 0 |
-| `78c0171d9` | Class definitions and subclasses | 246 | 491 | 463 | 6 | 22 |
-| `7a295139c` | Class definitions and subclasses | 246 | 491 | 469 | 0 | 22 |
-| `18ed33113` | Class declarations and expressions before derived constructor work | 8,426 | 16,689 | 16,007 | 257 | 425 |
-| `6357cdfdf` | Uint8Array | 70 | 140 | 140 | 0 | 0 |
-| `f5dd24a94` | Replay of international Temporal failures at d4622abcb | 246 | 492 | 222 | 270 | 0 |
-| `8fe96c3c9` | Intl namespace and international ZonedDateTime | 649 | 1,298 | 1,138 | 160 | 0 |
-| `f23db3b90` | Non-formatting failures from the f5dd24a94 replay | 49 | 98 | 98 | 0 | 0 |
-| `f23db3b90` | Named time zone and era CI selection | 8 | 16 | 16 | 0 | 0 |
-| `f5dd24a94` | Built-in Temporal | 4,605 | 9,210 | 9,210 | 0 | 0 |
-| `f23db3b90` | International Temporal | 2,029 | 4,058 | 3,882 | 176 | 0 |
-| `a432e7588` | Locale construction and canonical tag lists | 228 | 456 | 292 | 162 | 2 |
-| `e975eeec4` | Built-in and international Temporal | 6,634 | 13,268 | 13,096 | 172 | 0 |
-| `0e7afba99` | Locale data and canonical tag lists | 228 | 456 | 448 | 6 | 2 |
-| `07fe61a11` | Collator and locale-aware string methods | 151 | 302 | 294 | 2 | 6 |
-| `167ae3687` | Locale, Collator, String, NumberFormat, Number and BigInt | 581 | 1,162 | 1,152 | 4 | 6 |
-| `5dbf00885` | Same Intl selection with compressed locale data | 581 | 1,162 | 1,152 | 4 | 6 |
-| `eddb9c1b7` | DateTimeFormat, Date and seven Temporal locale methods | 352 | 704 | 700 | 2 | 2 |
-| `6ce6cf8df` | Date and Temporal locale selection above with ListFormat | 433 | 866 | 862 | 0 | 4 |
-| `0e2c2a2cb` | Intl constructors, number, date, time, duration and locale methods | 1,259 | 2,518 | 2,504 | 0 | 14 |
-| `069fb555e` | DisplayNames | 57 | 114 | 108 | 0 | 6 |
-| `3da77db8b` | Complete intl402 subtree with Temporal and segmentation | 3,382 | 6,764 | 6,728 | 6 | 30 |
-| `23d764fe2` | Math including exact summation and Float16 rounding | 327 | 654 | 654 | 0 | 0 |
-| `23d764fe2` | Literals, assignments, arrows, objects, remainder and super references | 3,506 | 6,572 | 6,430 | 0 | 142 |
-| `3c411d4db` | Complete intl402 subtree after forwarding array locale arguments | 3,382 | 6,764 | 6,734 | 0 | 30 |
-| `fd973eae6` | Object, Proxy, Reflect, instanceof and legacy Object and Proxy cases | 4,019 | 7,992 | 7,899 | 6 | 87 |
-| `e38053bcd` | Annex B language, assignment targets, if, switch and comments | 1,401 | 1,944 | 1,351 | 22 | 571 |
-| `fc67ce55f` | Legacy RegExp, optional chains, operators, block scopes, whitespace, comments and Annex B statements | 462 | 893 | 839 | 2 | 52 |
-| `458754fce` | Function, ThrowTypeError, arguments objects and optional chaining | 824 | 1,457 | 1,138 | 2 | 317 |
-| `c503b79e6` | FinalizationRegistry, WeakRef, host GC, object sealing, revoked prototypes, optional chains and legacy RegExp | 201 | 400 | 382 | 3 | 15 |
-| `7c05fed33` | WeakMap, WeakSet, WeakRef and FinalizationRegistry | 302 | 603 | 593 | 0 | 10 |
-| `6ae09386c` | Tail-call optimization and catchable recursion limits | 36 | 36 | 33 | 0 | 3 |
-| `6ae09386c` | Map, Set, WeakMap, WeakSet and the deep weak chain | 814 | 1,622 | 1,610 | 0 | 12 |
-| `b3f616148` | Number, parseFloat, parseInt and legacy conversion cases | 470 | 940 | 934 | 0 | 6 |
-| `b3f616148` | Complete Atomics subtree with host clock and agent API | 389 | 778 | 560 | 218 | 0 |
-| `e0fc24513` | ShadowRealm, top-level await, namespaces, attributes and deferred, byte and source imports | 450 | 515 | 443 | 0 | 72 |
-| `227b07a54` | Direct and indirect non-string eval arguments | 4 | 8 | 8 | 0 | 0 |
-| `227b07a54` | Delete, property access, labels, shifts and relational comparisons | 647 | 1,235 | 1,198 | 0 | 37 |
-| `83485cc93` | Identifiers, function source text, array expressions and staging strings | 447 | 893 | 873 | 2 | 18 |
-| `beb277273` | Complete Atomics subtree with cooperative agents | 389 | 778 | 778 | 0 | 0 |
-| `cafa41640` | Global declarations, identifier resolution and new.target | 70 | 125 | 100 | 0 | 25 |
-| `cafa41640` | Async-from-sync iterator protocol and cleanup | 38 | 76 | 76 | 0 | 0 |
-| `42c355cef` | Class declarations and expressions, staging decorators and prototype retrieval | 8,572 | 16,980 | 16,489 | 2 | 489 |
-| `beb277273` | Replacement templates, callbacks and staging strings | 217 | 430 | 418 | 0 | 12 |
-| `cafa41640` | Weak collections, weak references and finalization | 302 | 603 | 593 | 0 | 10 |
-| `6505c1759` | Function reflection, arrows, RegExp execution and staging RegExp | 1,075 | 1,963 | 1,583 | 0 | 380 |
-| `83dc9ef2b` | Math builtins and staging precision checks | 357 | 714 | 714 | 0 | 0 |
-| `774ab5799` | Literal source in direct and indirect eval, including Annex B | 816 | 924 | 610 | 301 | 13 |
-| `cd82ae20f` | Selected staging, lexical declaration and loop suites | 822 | 1,606 | 1,510 | 2 | 94 |
-| `cd82ae20f` | Typed array construction and integrity checks | 405 | 804 | 774 | 0 | 30 |
-| `774ab5799` | Function and Annex B Function with literal source | 515 | 905 | 759 | 0 | 146 |
-| `774ab5799` | Annex B block declarations, statements and staging lexical environments | 215 | 239 | 232 | 4 | 3 |
-| `f751403a5` | Direct and indirect eval with caller-scope declaration instantiation | 816 | 924 | 896 | 15 | 13 |
-| `306377625` | Selected TypedArray iterators, Array searches and out-of-bounds views | 291 | 581 | 581 | 0 | 0 |
-| `bcf83e478` | ShadowRealm evaluation and async and generator constructors | 101 | 202 | 168 | 2 | 32 |
-| `bcf83e478` | Direct and indirect eval after global declaration preflight | 816 | 924 | 922 | 2 | 0 |
+| Revision | Completed | Selection | Files | Executions | Passed | Failed | Unsupported |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `aedf1ade2` | 2026-12-13 | Synchronous generators and yield | 703 | 1,347 | 1,301 | 0 | 46 |
+| `19d77bd12` | 2026-12-13 | Async generators | 995 | 1,944 | 1,909 | 0 | 35 |
+| `19d77bd12` | 2026-12-13 | Async functions and await | 207 | 374 | 359 | 0 | 15 |
+| `85c3b467d` | 2026-12-13 | for…of | 751 | 1,442 | 1,412 | 7 | 23 |
+| `2ac082fb5` | 2026-12-13 | for await…of | 1,234 | 2,431 | 2,431 | 0 | 0 |
+| `cc353f62f` | 2026-12-13 | Arguments and with | 444 | 642 | 618 | 2 | 22 |
+| `2bfff781c` | 2026-12-13 | Map, Set, WeakMap and WeakSet | 813 | 1,620 | 1,608 | 0 | 12 |
+| `8a684e619` | 2026-12-13 | Object and Reflect defineProperty | 1,143 | 2,274 | 2,214 | 54 | 6 |
+| `ad06dc645` | 2026-12-13 | Class element syntax | 502 | 1,004 | 1,004 | 0 | 0 |
+| `ad06dc645` | 2026-12-13 | All AOT errors at f854dd815 | 4 | 8 | 8 | 0 | 0 |
+| `a2bfc025f` | 2026-12-13 | WeakRef, BigInt views and typed array internals | 406 | 786 | 770 | 2 | 14 |
+| `a2bfc025f` | 2026-12-13 | Typed array slice and subarray | 159 | 318 | 304 | 0 | 14 |
+| `cc353f62f` | 2026-12-13 | TypedArray | 1,453 | 2,890 | 886 | 1,806 | 198 |
+| `e616987bb` | 2026-12-13 | TypedArray | 1,453 | 2,890 | 2,282 | 410 | 198 |
+| `93e937cce` | 2026-12-13 | TypedArray | 1,453 | 2,890 | 2,686 | 6 | 198 |
+| `e42baeeb7` | 2026-12-13 | TypedArray | 1,453 | 2,890 | 2,692 | 0 | 198 |
+| `e42baeeb7` | 2026-12-13 | Array.prototype | 2,812 | 5,585 | 2,365 | 3,078 | 142 |
+| `ee89643f0` | 2026-12-13 | Array.prototype | 2,812 | 5,585 | 4,706 | 737 | 142 |
+| `503c3ab8c` | 2026-12-13 | Array copying and unscopables | 274 | 547 | 521 | 14 | 12 |
+| `229ee18a6` | 2026-12-13 | Array copies, callbacks and propertyIsEnumerable | 1,056 | 2,097 | 2,055 | 0 | 42 |
+| `dc8df8818` | 2026-12-13 | Array and TypedArray sorting | 123 | 245 | 229 | 0 | 16 |
+| `dc8df8818` | 2026-12-13 | Array length, indexOf and lastIndexOf | 430 | 858 | 814 | 30 | 14 |
+| `a1869ef1a` | 2026-12-13 | Array.prototype | 2,812 | 5,585 | 5,411 | 32 | 142 |
+| `a1869ef1a` | 2026-12-13 | Array length, indexOf and lastIndexOf | 430 | 858 | 844 | 0 | 14 |
+| `a1869ef1a` | 2026-12-13 | TypedArray | 1,453 | 2,890 | 2,692 | 0 | 198 |
+| `76b9a5fc8` | 2026-12-13 | Array.prototype.flat and flatMap | 43 | 85 | 85 | 0 | 0 |
+| `76b9a5fc8` | 2026-12-13 | Object and Array string tags, unbound array methods | 53 | 106 | 76 | 28 | 2 |
+| `a960591a3` | 2026-12-13 | Object and Array string tags, unbound array methods | 53 | 106 | 104 | 0 | 2 |
+| `a960591a3` | 2026-12-13 | Array.prototype | 2,812 | 5,585 | 5,443 | 0 | 142 |
+| `a960591a3` | 2026-12-13 | Iterator | 654 | 1,308 | 36 | 1,266 | 6 |
+| `4da76260a` | 2026-12-13 | Iterator.from, constructor and prototype | 37 | 74 | 74 | 0 | 0 |
+| `4da76260a` | 2026-12-13 | Iterator.from and eager consumers | 254 | 508 | 508 | 0 | 0 |
+| `db1a16928` | 2026-12-13 | Lazy Iterator helpers and concat | 294 | 588 | 588 | 0 | 0 |
+| `6fabed4fd` | 2026-12-13 | Iterator | 654 | 1,308 | 1,302 | 0 | 6 |
+| `6fabed4fd` | 2026-12-13 | Date, including Annex B | 618 | 1,236 | 154 | 1,076 | 6 |
+| `7dddafd54` | 2026-12-13 | Date, including Annex B | 618 | 1,236 | 1,206 | 24 | 6 |
+| `b24c2d78a` | 2026-12-13 | Instant construction and conversion | 47 | 94 | 94 | 0 | 0 |
+| `b24c2d78a` | 2026-12-13 | Instant rounding, comparison, parsing and formatting | 198 | 396 | 384 | 12 | 0 |
+| `beae8011a` | 2026-12-13 | ISO zoned getters and Instant conversions | 127 | 254 | 240 | 14 | 0 |
+| `beae8011a` | 2026-12-13 | Instant rounding, comparison, parsing and formatting | 198 | 396 | 390 | 6 | 0 |
+| `beae8011a` | 2026-12-13 | Duration and Instant addition and subtraction | 595 | 1,190 | 16 | 1,174 | 0 |
+| `ef13e80e3` | 2026-12-13 | Duration and Instant addition and subtraction | 595 | 1,190 | 422 | 768 | 0 |
+| `ef13e80e3` | 2026-12-13 | Instant rounding, comparison, parsing and formatting | 198 | 396 | 394 | 2 | 0 |
+| `7ba013da0` | 2026-12-13 | Duration and Instant addition and subtraction | 595 | 1,190 | 632 | 558 | 0 |
+| `9762c8745` | 2026-12-13 | Duration and Instant addition and subtraction | 595 | 1,190 | 762 | 428 | 0 |
+| `53dfb45ab` | 2026-12-13 | Duration and Instant addition and subtraction | 595 | 1,190 | 922 | 268 | 0 |
+| `53dfb45ab` | 2026-12-13 | PlainDate, PlainDateTime and PlainTime | 1,918 | 3,836 | 36 | 3,800 | 0 |
+| `4824886b7` | 2026-12-13 | PlainDate, PlainDateTime and PlainTime | 1,918 | 3,836 | 1,544 | 2,292 | 0 |
+| `4824886b7` | 2026-12-13 | ISO zoned getters and Instant conversions | 127 | 254 | 252 | 2 | 0 |
+| `4824886b7` | 2026-12-13 | Instant rounding, comparison, parsing and formatting | 198 | 396 | 396 | 0 | 0 |
+| `4824886b7` | 2026-12-13 | Duration and Instant addition and subtraction | 595 | 1,190 | 948 | 242 | 0 |
+| `4824886b7` | 2026-12-13 | Date, including Annex B | 618 | 1,236 | 1,222 | 8 | 6 |
+| `4824886b7` | 2026-12-13 | PlainDate, PlainDateTime and PlainTime addition and subtraction | 225 | 450 | 36 | 414 | 0 |
+| `c6dd9738a` | 2026-12-13 | PlainDate, PlainDateTime and PlainTime addition and subtraction | 225 | 450 | 450 | 0 | 0 |
+| `c6dd9738a` | 2026-12-13 | ISO zoned getters and Instant conversions | 127 | 254 | 254 | 0 | 0 |
+| `a436da51d` | 2026-12-13 | Plain conversions and comparisons | 420 | 840 | 772 | 68 | 0 |
+| `a436da51d` | 2026-12-13 | Temporal since and until across five types | 857 | 1,714 | 52 | 1,662 | 0 |
+| `45563d122` | 2026-12-13 | Temporal since and until across five types | 857 | 1,714 | 1,324 | 390 | 0 |
+| `45563d122` | 2026-12-13 | Duration and Instant addition and subtraction | 595 | 1,190 | 948 | 242 | 0 |
+| `1f2748208` | 2026-12-13 | Plain conversions and comparisons | 420 | 840 | 828 | 12 | 0 |
+| `1f2748208` | 2026-12-13 | Instant rounding, comparison, parsing and formatting | 198 | 396 | 396 | 0 | 0 |
+| `fe5fd3064` | 2026-12-13 | Plain rounding and formatting | 194 | 388 | 388 | 0 | 0 |
+| `05b977066` | 2026-12-13 | Plain conversions and comparisons | 420 | 840 | 840 | 0 | 0 |
+| `05b977066` | 2026-12-13 | PlainMonthDay and PlainYearMonth | 708 | 1,416 | 902 | 514 | 0 |
+| `05b977066` | 2026-12-13 | Plain rounding and formatting | 194 | 388 | 388 | 0 | 0 |
+| `05b977066` | 2026-12-13 | PlainDate, PlainDateTime and PlainTime addition and subtraction | 225 | 450 | 450 | 0 | 0 |
+| `05b977066` | 2026-12-13 | ISO zoned getters and Instant conversions | 127 | 254 | 254 | 0 | 0 |
+| `7174e43f2` | 2026-12-13 | PlainMonthDay and PlainYearMonth | 708 | 1,416 | 1,312 | 104 | 0 |
+| `8c67ae0e6` | 2026-12-13 | Plain field, calendar and clock updates | 226 | 452 | 448 | 4 | 0 |
+| `8c67ae0e6` | 2026-12-13 | Plain conversions and comparisons | 420 | 840 | 840 | 0 | 0 |
+| `32c2e9ab1` | 2026-12-13 | Temporal.Now | 66 | 132 | 132 | 0 | 0 |
+| `32c2e9ab1` | 2026-12-13 | Plain field, calendar and clock updates | 226 | 452 | 452 | 0 | 0 |
+| `03c1b5eed` | 2026-12-13 | PlainMonthDay and PlainYearMonth | 708 | 1,416 | 1,412 | 4 | 0 |
+| `e07361cb4` | 2026-12-13 | PlainMonthDay and PlainYearMonth | 708 | 1,416 | 1,416 | 0 | 0 |
+| `e07361cb4` | 2026-12-13 | Duration and Instant addition and subtraction | 595 | 1,190 | 1,008 | 182 | 0 |
+| `3ba522680` | 2026-12-13 | Duration rounding | 126 | 252 | 224 | 28 | 0 |
+| `bb7e779e4` | 2026-12-13 | Number decimal formatting | 48 | 96 | 30 | 66 | 0 |
+| `b391e9aac` | 2026-12-13 | Number decimal formatting | 48 | 96 | 96 | 0 | 0 |
+| `b391e9aac` | 2026-12-13 | Duration and Instant addition and subtraction | 595 | 1,190 | 1,190 | 0 | 0 |
+| `b256cf602` | 2026-12-13 | Temporal differences across five types | 857 | 1,714 | 1,672 | 42 | 0 |
+| `b256cf602` | 2026-12-13 | ZonedDateTime | 901 | 1,802 | 872 | 930 | 0 |
+| `f778ac1ff` | 2026-12-13 | ZonedDateTime | 901 | 1,802 | 1,618 | 184 | 0 |
+| `69660847c` | 2026-12-13 | ZonedDateTime | 901 | 1,802 | 1,744 | 58 | 0 |
+| `69660847c` | 2026-12-13 | Temporal differences across five types | 857 | 1,714 | 1,714 | 0 | 0 |
+| `a86e0c14f` | 2026-12-13 | All built-ins/Temporal | 4,605 | 9,210 | 9,144 | 66 | 0 |
+| `d45318381` | 2026-12-13 | Promise and AggregateError | 757 | 1,508 | 1,414 | 88 | 6 |
+| `0d17edf67` | 2026-12-13 | PlainDate and PlainDateTime toZonedDateTime | 75 | 150 | 150 | 0 | 0 |
+| `0d17edf67` | 2026-12-13 | All built-ins/Temporal | 4,605 | 9,210 | 9,210 | 0 | 0 |
+| `b98e7057e` | 2026-12-13 | Promise and AggregateError | 757 | 1,508 | 1,502 | 0 | 6 |
+| `e11707259` | 2026-12-13 | RegExp metadata, test and escaping | 202 | 404 | 304 | 90 | 10 |
+| `8f30eb105` | 2026-12-13 | RegExp and String matching and search | 451 | 902 | 752 | 138 | 12 |
+| `6d13ac8fa` | 2026-12-13 | RegExp and String matching and search | 451 | 902 | 882 | 8 | 12 |
+| `6d13ac8fa` | 2026-12-13 | Date, including Annex B | 618 | 1,236 | 1,230 | 0 | 6 |
+| `963abb7d4` | 2026-12-13 | Seven Unicode property files | 7 | 14 | 0 | 14 | 0 |
+| `012e99542` | 2026-12-13 | Seven Unicode property files | 7 | 14 | 14 | 0 | 0 |
+| `012e99542` | 2026-12-13 | Function apply, bind and Reflect calls | 167 | 326 | 217 | 46 | 63 |
+| `86fa76b13` | 2026-12-13 | RegExp Unicode property escapes | 613 | 1,226 | 1,178 | 48 | 0 |
+| `098d70192` | 2026-12-13 | Function apply, bind and Reflect calls | 167 | 326 | 263 | 0 | 63 |
+| `098d70192` | 2026-12-13 | RegExp and String matching and search | 451 | 902 | 890 | 0 | 12 |
+| `ec2a57049` | 2026-12-13 | String and RegExp split and matchAll | 232 | 464 | 456 | 3 | 5 |
+| `524615852` | 2026-12-13 | String and RegExp split and matchAll | 232 | 464 | 458 | 0 | 6 |
+| `b9059151f` | 2026-12-13 | String and RegExp replacements | 170 | 336 | 81 | 251 | 4 |
+| `f16e9385a` | 2026-12-13 | RegExp Unicode property escapes | 613 | 1,226 | 1,226 | 0 | 0 |
+| `0c4ba6f56` | 2026-12-13 | String and RegExp replacements | 170 | 336 | 332 | 0 | 4 |
+| `0c4ba6f56` | 2026-12-13 | JavaScript identifiers | 268 | 535 | 521 | 14 | 0 |
+| `0c4ba6f56` | 2026-12-13 | RegExp literals, names, modifiers and Unicode sets | 460 | 920 | 442 | 432 | 46 |
+| `5af0d5c15` | 2026-12-13 | JavaScript identifiers | 268 | 535 | 535 | 0 | 0 |
+| `351741290` | 2026-12-13 | RegExp literals, names, modifiers and Unicode sets | 460 | 920 | 774 | 100 | 46 |
+| `8a6514faa` | 2026-12-13 | RegExp literals, names, modifiers and Unicode sets | 460 | 920 | 802 | 72 | 46 |
+| `ba0cdd158` | 2026-12-13 | RegExp literals, names, modifiers and Unicode sets | 460 | 920 | 806 | 68 | 46 |
+| `985166757` | 2026-12-13 | RegExp literals, names, modifiers and Unicode sets | 460 | 920 | 872 | 2 | 46 |
+| `985166757` | 2026-12-13 | Lookbehind and named captures | 18 | 36 | 0 | 36 | 0 |
+| `a763fa324` | 2026-12-13 | RegExp literals, names, modifiers and Unicode sets | 460 | 920 | 874 | 0 | 46 |
+| `a763fa324` | 2026-12-13 | Lookbehind and named captures | 18 | 36 | 36 | 0 | 0 |
+| `a763fa324` | 2026-12-13 | RegExp built-ins and literals | 2,119 | 4,236 | 4,106 | 66 | 64 |
+| `a763fa324` | 2026-12-13 | Top-level RegExp files | 488 | 976 | 904 | 66 | 6 |
+| `7c86c697d` | 2026-12-13 | Top-level RegExp files | 488 | 976 | 970 | 0 | 6 |
+| `6b37e4626` | 2026-12-13 | RegExp built-ins and literals | 2,119 | 4,236 | 4,172 | 0 | 64 |
+| `6b37e4626` | 2026-12-13 | Temporal Gregorian, Buddhist, Japanese and ROC filenames | 448 | 896 | 0 | 896 | 0 |
+| `3e6180f3c` | 2026-12-13 | Temporal Gregorian, Buddhist, Japanese and ROC filenames | 448 | 896 | 670 | 226 | 0 |
+| `056f6a84d` | 2026-12-13 | Temporal Gregorian, Buddhist, Japanese and ROC filenames | 448 | 896 | 846 | 50 | 0 |
+| `cadcd0ac1` | 2026-12-13 | Temporal Gregorian, Buddhist, Japanese and ROC filenames | 448 | 896 | 894 | 2 | 0 |
+| `264a2e831` | 2026-12-13 | Temporal Gregorian, Buddhist, Japanese and ROC filenames | 448 | 896 | 894 | 2 | 0 |
+| `264a2e831` | 2026-12-13 | All built-ins/Temporal | 4,605 | 9,210 | 9,200 | 10 | 0 |
+| `264a2e831` | 2026-12-13 | All Atomics | 389 | 778 | 0 | 778 | 0 |
+| `c415d457d` | 2026-12-13 | All Atomics | 389 | 778 | 370 | 408 | 0 |
+| `cc75b5125` | 2026-12-13 | All Atomics | 389 | 778 | 554 | 224 | 0 |
+| `cc75b5125` | 2026-12-13 | Function.prototype.toString | 80 | 160 | 14 | 136 | 10 |
+| `74ddf3693` | 2026-12-13 | All built-ins/Temporal | 4,605 | 9,210 | 9,210 | 0 | 0 |
+| `74ddf3693` | 2026-12-13 | Temporal Gregorian, Buddhist, Japanese and ROC filenames | 448 | 896 | 894 | 2 | 0 |
+| `bf43aee7e` | 2026-12-13 | Function.prototype.toString | 80 | 160 | 146 | 4 | 10 |
+| `2b01c6b66` | 2026-12-13 | Function.prototype.toString | 80 | 160 | 148 | 2 | 10 |
+| `2b01c6b66` | 2026-12-13 | Annex B String, escapes and URI codecs | 319 | 638 | 170 | 468 | 0 |
+| `406d16f69` | 2026-12-13 | Function.prototype.toString | 80 | 160 | 150 | 0 | 10 |
+| `9b757c76d` | 2026-12-13 | Annex B String, escapes and URI codecs | 319 | 638 | 416 | 222 | 0 |
+| `9b757c76d` | 2026-12-13 | String and Annex B String | 1,334 | 2,665 | 2,055 | 576 | 34 |
+| `3359da21e` | 2026-12-13 | Annex B String, escapes and URI codecs | 319 | 638 | 626 | 12 | 0 |
+| `3359da21e` | 2026-12-13 | IsHTMLDDA files | 42 | 84 | 28 | 56 | 0 |
+| `7cef0fe9d` | 2026-12-13 | IsHTMLDDA files | 42 | 84 | 76 | 6 | 2 |
+| `7cef0fe9d` | 2026-12-13 | Annex B String, escapes and URI codecs | 319 | 638 | 638 | 0 | 0 |
+| `1f6fe7cfb` | 2026-12-13 | Replay template lexer failures | 90 | 167 | 0 | 167 | 0 |
+| `d422385ad` | 2026-12-13 | Replay template lexer failures | 90 | 167 | 99 | 49 | 19 |
+| `d422385ad` | 2026-12-13 | Template literals, tagged templates and String.raw | 114 | 222 | 110 | 98 | 14 |
+| `a24e87bfb` | 2026-12-13 | Template literals, tagged templates and String.raw | 114 | 222 | 206 | 2 | 14 |
+| `2092ce81a` | 2026-12-13 | String and Annex B String | 1,334 | 2,665 | 2,465 | 166 | 34 |
+| `7c607a4e4` | 2026-12-13 | Default and localized string casing | 119 | 238 | 230 | 0 | 8 |
+| `bb1142ef5` | 2026-12-13 | For-in, Object.create, defineProperties and boxed strings | 1,073 | 2,114 | 2,041 | 44 | 29 |
+| `2fe061818` | 2026-12-13 | For-in, Object.create, defineProperties and boxed strings | 1,073 | 2,114 | 2,085 | 0 | 29 |
+| `624e14500` | 2026-12-13 | String and Annex B String | 1,334 | 2,665 | 2,631 | 0 | 34 |
+| `60d2f578d` | 2026-12-13 | Error, NativeErrors, SuppressedError and AggregateError | 234 | 468 | 438 | 6 | 24 |
+| `b20c37e36` | 2026-12-13 | Resource stacks, AsyncIteratorPrototype, SuppressedError and using declarations | 410 | 806 | 564 | 228 | 14 |
+| `a863afcac` | 2026-12-13 | Error, NativeErrors, SuppressedError and AggregateError | 234 | 468 | 444 | 0 | 24 |
+| `a863afcac` | 2026-12-13 | Resource stacks, AsyncIteratorPrototype, SuppressedError and using declarations | 410 | 806 | 787 | 5 | 14 |
+| `862fb43c4` | 2026-12-13 | Dynamic import, module code and imports | 1,733 | 2,637 | 1,033 | 1,586 | 18 |
+| `93a154540` | 2026-12-13 | Resource stacks, AsyncIteratorPrototype, SuppressedError and using declarations | 410 | 806 | 792 | 0 | 14 |
+| `16fbf1b49` | 2026-12-13 | Dynamic import, module code and imports | 1,733 | 2,637 | 2,496 | 75 | 66 |
+| `16fbf1b49` | 2026-12-13 | Deferred imports and module namespaces | 146 | 152 | 134 | 18 | 0 |
+| `025e577fc` | 2026-12-13 | Import attributes, bytes and deferred namespace objects | 50 | 71 | 71 | 0 | 0 |
+| `a13c56dc8` | 2026-12-13 | Deferred imports and module namespaces | 146 | 152 | 145 | 7 | 0 |
+| `ce83c7332` | 2026-12-13 | Top-level await, deferred imports and module namespaces | 397 | 405 | 399 | 6 | 0 |
+| `ede9de387` | 2026-12-13 | Dynamic import, module code and imports | 1,733 | 2,637 | 2,554 | 17 | 66 |
+| `0c855cb18` | 2026-12-13 | Top-level await, deferred imports and module namespaces | 397 | 405 | 405 | 0 | 0 |
+| `0c855cb18` | 2026-12-13 | Dynamic import, module code and imports | 1,733 | 2,637 | 2,559 | 12 | 66 |
+| `522de7a4e` | 2026-12-13 | Source-phase imports, source objects and ambiguous exports | 23 | 26 | 26 | 0 | 0 |
+| `522de7a4e` | 2026-12-13 | Dynamic import, module code and imports | 1,733 | 2,637 | 2,539 | 32 | 66 |
+| `00cb54a0a` | 2026-12-13 | Dynamic import, module code and imports | 1,733 | 2,637 | 2,571 | 0 | 66 |
+| `522de7a4e` | 2026-12-13 | Array.from, Array.of and Array.fromAsync | 158 | 308 | 53 | 251 | 4 |
+| `aefed37d1` | 2026-12-13 | Array.from, Array.of and Array.fromAsync | 158 | 308 | 304 | 0 | 4 |
+| `75e76701c` | 2026-12-13 | Array.from, Array.of and Array.fromAsync | 158 | 308 | 304 | 0 | 4 |
+| `75e76701c` | 2026-12-13 | Array.fromAsync | 95 | 186 | 186 | 0 | 0 |
+| `75e76701c` | 2026-12-13 | Seven non-ISO calendars | 605 | 1,210 | 0 | 1,210 | 0 |
+| `fd6ced6c3` | 2026-12-13 | Seven non-ISO calendars | 605 | 1,210 | 1,210 | 0 | 0 |
+| `25962e5da` | 2026-12-13 | Previous seven calendars and Umm al-Qura | 686 | 1,372 | 1,372 | 0 | 0 |
+| `656209fb5` | 2026-12-13 | Hebrew, Chinese and Dangi | 279 | 558 | 404 | 154 | 0 |
+| `c3b9d6baa` | 2026-12-13 | Hebrew, Chinese and Dangi | 279 | 558 | 536 | 22 | 0 |
+| `cd64a63ab` | 2026-12-13 | Intl Temporal month-day | 90 | 180 | 86 | 94 | 0 |
+| `f2d7ebfdd` | 2026-12-13 | Intl Temporal month-day | 90 | 180 | 140 | 40 | 0 |
+| `f2d7ebfdd` | 2026-12-13 | Hebrew, Chinese and Dangi | 279 | 558 | 558 | 0 | 0 |
+| `d4622abcb` | 2026-12-13 | Intl Temporal | 2,029 | 4,058 | 3,566 | 492 | 0 |
+| `d83378a7b` | 2026-12-13 | Hebrew, Chinese and Dangi | 279 | 558 | 558 | 0 | 0 |
+| `d83378a7b` | 2026-12-13 | Intl Temporal month-day | 90 | 180 | 152 | 28 | 0 |
+| `78c0171d9` | 2026-12-13 | Class definitions and subclasses | 246 | 491 | 463 | 6 | 22 |
+| `7a295139c` | 2026-12-13 | Class definitions and subclasses | 246 | 491 | 469 | 0 | 22 |
+| `18ed33113` | 2026-12-13 | Class declarations and expressions before derived constructor work | 8,426 | 16,689 | 16,007 | 257 | 425 |
+| `6357cdfdf` | 2026-12-13 | Uint8Array | 70 | 140 | 140 | 0 | 0 |
+| `f5dd24a94` | 2026-12-13 | Replay of international Temporal failures at d4622abcb | 246 | 492 | 222 | 270 | 0 |
+| `8fe96c3c9` | 2026-12-13 | Intl namespace and international ZonedDateTime | 649 | 1,298 | 1,138 | 160 | 0 |
+| `f23db3b90` | 2026-12-13 | Non-formatting failures from the f5dd24a94 replay | 49 | 98 | 98 | 0 | 0 |
+| `f23db3b90` | 2026-12-13 | Named time zone and era CI selection | 8 | 16 | 16 | 0 | 0 |
+| `f5dd24a94` | 2026-12-13 | Built-in Temporal | 4,605 | 9,210 | 9,210 | 0 | 0 |
+| `f23db3b90` | 2026-12-13 | International Temporal | 2,029 | 4,058 | 3,882 | 176 | 0 |
+| `a432e7588` | 2026-12-13 | Locale construction and canonical tag lists | 228 | 456 | 292 | 162 | 2 |
+| `e975eeec4` | 2026-12-13 | Built-in and international Temporal | 6,634 | 13,268 | 13,096 | 172 | 0 |
+| `0e7afba99` | 2026-12-13 | Locale data and canonical tag lists | 228 | 456 | 448 | 6 | 2 |
+| `07fe61a11` | 2026-12-13 | Collator and locale-aware string methods | 151 | 302 | 294 | 2 | 6 |
+| `167ae3687` | 2026-12-13 | Locale, Collator, String, NumberFormat, Number and BigInt | 581 | 1,162 | 1,152 | 4 | 6 |
+| `5dbf00885` | 2026-12-13 | Same Intl selection with compressed locale data | 581 | 1,162 | 1,152 | 4 | 6 |
+| `eddb9c1b7` | 2026-12-13 | DateTimeFormat, Date and seven Temporal locale methods | 352 | 704 | 700 | 2 | 2 |
+| `6ce6cf8df` | 2026-12-13 | Date and Temporal locale selection above with ListFormat | 433 | 866 | 862 | 0 | 4 |
+| `0e2c2a2cb` | 2026-12-13 | Intl constructors, number, date, time, duration and locale methods | 1,259 | 2,518 | 2,504 | 0 | 14 |
+| `069fb555e` | 2026-12-13 | DisplayNames | 57 | 114 | 108 | 0 | 6 |
+| `3da77db8b` | 2026-12-13 | Complete intl402 subtree with Temporal and segmentation | 3,382 | 6,764 | 6,728 | 6 | 30 |
+| `23d764fe2` | 2026-12-13 | Math including exact summation and Float16 rounding | 327 | 654 | 654 | 0 | 0 |
+| `23d764fe2` | 2026-12-13 | Literals, assignments, arrows, objects, remainder and super references | 3,506 | 6,572 | 6,430 | 0 | 142 |
+| `3c411d4db` | 2026-12-13 | Complete intl402 subtree after forwarding array locale arguments | 3,382 | 6,764 | 6,734 | 0 | 30 |
+| `fd973eae6` | 2026-12-13 | Object, Proxy, Reflect, instanceof and legacy Object and Proxy cases | 4,019 | 7,992 | 7,899 | 6 | 87 |
+| `e38053bcd` | 2026-12-13 | Annex B language, assignment targets, if, switch and comments | 1,401 | 1,944 | 1,351 | 22 | 571 |
+| `fc67ce55f` | 2026-12-13 | Legacy RegExp, optional chains, operators, block scopes, whitespace, comments and Annex B statements | 462 | 893 | 839 | 2 | 52 |
+| `458754fce` | 2026-12-13 | Function, ThrowTypeError, arguments objects and optional chaining | 824 | 1,457 | 1,138 | 2 | 317 |
+| `c503b79e6` | 2026-12-13 | FinalizationRegistry, WeakRef, host GC, object sealing, revoked prototypes, optional chains and legacy RegExp | 201 | 400 | 382 | 3 | 15 |
+| `7c05fed33` | 2026-12-13 | WeakMap, WeakSet, WeakRef and FinalizationRegistry | 302 | 603 | 593 | 0 | 10 |
+| `6ae09386c` | 2026-12-13 | Tail-call optimization and catchable recursion limits | 36 | 36 | 33 | 0 | 3 |
+| `6ae09386c` | 2026-12-13 | Map, Set, WeakMap, WeakSet and the deep weak chain | 814 | 1,622 | 1,610 | 0 | 12 |
+| `b3f616148` | 2026-12-13 | Number, parseFloat, parseInt and legacy conversion cases | 470 | 940 | 934 | 0 | 6 |
+| `b3f616148` | 2026-12-13 | Complete Atomics subtree with host clock and agent API | 389 | 778 | 560 | 218 | 0 |
+| `e0fc24513` | 2026-12-13 | ShadowRealm, top-level await, namespaces, attributes and deferred, byte and source imports | 450 | 515 | 443 | 0 | 72 |
+| `227b07a54` | 2026-12-13 | Direct and indirect non-string eval arguments | 4 | 8 | 8 | 0 | 0 |
+| `227b07a54` | 2026-12-13 | Delete, property access, labels, shifts and relational comparisons | 647 | 1,235 | 1,198 | 0 | 37 |
+| `83485cc93` | 2026-12-13 | Identifiers, function source text, array expressions and staging strings | 447 | 893 | 873 | 2 | 18 |
+| `beb277273` | 2026-12-13 | Complete Atomics subtree with cooperative agents | 389 | 778 | 778 | 0 | 0 |
+| `cafa41640` | 2026-12-13 | Global declarations, identifier resolution and new.target | 70 | 125 | 100 | 0 | 25 |
+| `cafa41640` | 2026-12-13 | Async-from-sync iterator protocol and cleanup | 38 | 76 | 76 | 0 | 0 |
+| `42c355cef` | 2026-12-13 | Class declarations and expressions, staging decorators and prototype retrieval | 8,572 | 16,980 | 16,489 | 2 | 489 |
+| `beb277273` | 2026-12-13 | Replacement templates, callbacks and staging strings | 217 | 430 | 418 | 0 | 12 |
+| `cafa41640` | 2026-12-13 | Weak collections, weak references and finalization | 302 | 603 | 593 | 0 | 10 |
+| `6505c1759` | 2026-12-13 | Function reflection, arrows, RegExp execution and staging RegExp | 1,075 | 1,963 | 1,583 | 0 | 380 |
+| `83dc9ef2b` | 2026-12-13 | Math builtins and staging precision checks | 357 | 714 | 714 | 0 | 0 |
+| `774ab5799` | 2026-12-13 | Literal source in direct and indirect eval, including Annex B | 816 | 924 | 610 | 301 | 13 |
+| `cd82ae20f` | 2026-12-13 | Selected staging, lexical declaration and loop suites | 822 | 1,606 | 1,510 | 2 | 94 |
+| `cd82ae20f` | 2026-12-13 | Typed array construction and integrity checks | 405 | 804 | 774 | 0 | 30 |
+| `774ab5799` | 2026-12-13 | Function and Annex B Function with literal source | 515 | 905 | 759 | 0 | 146 |
+| `774ab5799` | 2026-12-13 | Annex B block declarations, statements and staging lexical environments | 215 | 239 | 232 | 4 | 3 |
+| `f751403a5` | 2026-12-13 | Direct and indirect eval with caller-scope declaration instantiation | 816 | 924 | 896 | 15 | 13 |
+| `306377625` | 2026-12-13 | Selected TypedArray iterators, Array searches and out-of-bounds views | 291 | 581 | 581 | 0 | 0 |
+| `bcf83e478` | 2026-12-13 | ShadowRealm evaluation and async and generator constructors | 101 | 202 | 168 | 2 | 32 |
+| `bcf83e478` | 2026-12-13 | Direct and indirect eval after global declaration preflight | 816 | 924 | 922 | 2 | 0 |
+| `bcf83e478` | 2026-12-14 | Function and Annex B Function with cross-realm constructors | 515 | 905 | 783 | 2 | 120 |
+| `57507be4c` | 2026-12-14 | Complete language and Annex B eval-code directories | 816 | 924 | 924 | 0 | 0 |
+| `57507be4c` | 2026-12-14 | ShadowRealm evaluation and async and generator constructors | 101 | 202 | 170 | 0 | 32 |
 
 Commands in table order, run from the corresponding checkout with a writable temporary directory and a release compiler. Each report path is relative to that checkout.
 
@@ -627,6 +630,9 @@ python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-c
 python3 scripts/run_test262.py --paths built-ins/TypedArray/prototype/keys,built-ins/TypedArray/prototype/values,built-ins/TypedArray/prototype/entries,built-ins/Array/prototype/indexOf,built-ins/Array/prototype/includes,built-ins/TypedArray/out-of-bounds-behaves-like-detached.js --both-modes --jobs 3 --timeout 15 --json ../array228.json
 python3 scripts/run_test262.py --paths built-ins/ShadowRealm/prototype/evaluate,built-ins/AsyncGeneratorFunction,built-ins/AsyncFunction,built-ins/GeneratorFunction --both-modes --jobs 3 --timeout 15 --json ../realms230.json
 python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code --both-modes --jobs 3 --timeout 15 --json ../eval230.json
+python3 scripts/run_test262.py --paths built-ins/Function,annexB/built-ins/Function --both-modes --jobs 3 --timeout 15 --json ../ct230.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code --both-modes --jobs 3 --timeout 15 --json ../eval232.json
+python3 scripts/run_test262.py --paths built-ins/ShadowRealm/prototype/evaluate,built-ins/AsyncGeneratorFunction,built-ins/AsyncFunction,built-ins/GeneratorFunction --both-modes --jobs 3 --timeout 15 --json ../realms232.json
 ```
 
 ### Full baseline at `5948b5da9`
