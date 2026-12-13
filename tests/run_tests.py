@@ -94,6 +94,52 @@ print("ABC".charCodeAt(0), String.fromCharCode(65, 66, 67), "abc".charAt(1), "ab
         False,
     ),
     (
+        "template_site_identity_raw_escapes_and_substitutions",
+        r"""
+function tag(parts, value) {
+    print(Object.isFrozen(parts), Object.isFrozen(parts.raw), parts[0], parts.raw[0], value);
+    return parts;
+}
+function site(x) { return tag`\xGG${x}`; }
+print(site(1) === site(2), site(3) === tag`\xGG${3}`);
+print(String.raw`a\n${[1, 2].map(n => `b${n}`).join(":")}\t`);
+""",
+        False,
+    ),
+    (
+        "string_unicode_context_normalization_and_code_units",
+        r"""
+print("Straße ΏΣ ΆΣΤΡΟ İ".toLowerCase(), "ßﬂΐ".toUpperCase());
+print("i".toLocaleUpperCase(["tr"]), "I İ I\u0307".toLocaleLowerCase("az"), "I\u0301".toLocaleLowerCase("lt"));
+for (const form of ["NFC", "NFKC", "NFD", "NFKD"]) {
+    print("A\u030aﬂ푸힣\u1E9B\u0323".normalize(form));
+}
+print("ä\u0323".localeCompare("a\u0323\u0308"));
+const s = "💡ab💡";
+print(s.indexOf("a"), s.lastIndexOf("\udca1"), s.endsWith("\ud83d", 5));
+print("a".padStart(100, ""), "x".padEnd(2, "💡").isWellFormed(), "\ud800!".toWellFormed());
+try { new String(Symbol("x")); } catch (e) { print(e.name); }
+""",
+        False,
+    ),
+    (
+        "enumeration_deletion_shadowing_and_descriptor_collection",
+        """
+const proto = {x: 1, y: 2}, o = Object.create(proto);
+o.b = 1; o.a = 2; o[3] = 3;
+Object.defineProperty(o, "x", {enumerable:false});
+for (const key in o) { print(key); delete o.a; }
+for (const key in new String("ab")) print(key);
+const target = {}, sym = Symbol();
+try {
+    Object.defineProperties(target, {x: {value:1}, y: {get:42}});
+} catch (e) { print(e.name, Object.hasOwn(target,"x")); }
+Object.defineProperties(target, {[sym]: {value:42}});
+print(target[sym]);
+""",
+        False,
+    ),
+    (
         "control_flow_and_labels",
         """
 let out = [];

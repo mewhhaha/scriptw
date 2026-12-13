@@ -134,3 +134,9 @@ jobs:
           python3 scripts/run_test262.py \
             --paths built-ins/Function/prototype/toString/line-terminator-normalisation-CR.js,built-ins/Function/prototype/toString/class-declaration-explicit-ctor.js,annexB/built-ins/String/prototype/replace/custom-replacer-emulates-undefined.js,annexB/built-ins/String/prototype/anchor/B.2.3.2.js \
             --both-modes --jobs 2
+
+      - name: Check tagged templates, Unicode strings and property enumeration
+        run: |
+          python3 scripts/run_test262.py \
+            --paths language/expressions/tagged-template/cache-same-site.js,language/expressions/tagged-template/invalid-escape-sequences.js,built-ins/String/raw/raw.js,built-ins/String/prototype/padStart/fill-string-empty.js,intl402/String/prototype/toLocaleLowerCase/special_casing_Lithuanian.js,built-ins/String/prototype/normalize/return-normalized-string.js,language/statements/for-in/order-enumerable-shadowed.js,built-ins/String/numeric-properties.js \
+            --both-modes --jobs 2
