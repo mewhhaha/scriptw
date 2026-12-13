@@ -606,6 +606,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_duration_proto);
     w_def_ctor(b, wm, rt, m, 1, 2, "Duration", BI_DURATION_CTOR, 0, rt.g_duration_proto);
     w_def_builtin(b, wm, rt, m, 2, "from", BI_DURATION_FROM, 1);
+    w_def_builtin(b, wm, rt, m, 2, "compare", BI_DURATION_COMPARE, 2);
     w_global_get(b, rt.g_duration_proto); w_local_set(b, 1);
     w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
     w_push_static_str(b, wm, rt, m, "Temporal.Duration"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
@@ -630,6 +631,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_builtin(b, wm, rt, m, 1, "toJSON", BI_DURATION_JSON, 0);
     w_def_builtin(b, wm, rt, m, 1, "toLocaleString", BI_DURATION_LOCALE, 0);
     w_def_builtin(b, wm, rt, m, 1, "toString", BI_DURATION_STRING, 0);
+    w_def_builtin(b, wm, rt, m, 1, "total", BI_DURATION_TOTAL, 1);
     w_global_get(b, rt.g_temporal); w_local_set(b, 1);
     w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_zoned_proto);
     w_def_ctor(b, wm, rt, m, 1, 2, "ZonedDateTime", BI_ZONE_CTOR, 2, rt.g_zoned_proto);
@@ -4084,7 +4086,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         for i in 5 { w_local_get(b, i); }
         w_call(b, rt.fn_zoned); w_return(b);
     w_end(b);
-    w_local_get(b, 0); w_i32_const(b, BI_DURATION_CTOR); w_i32_sub(b); w_i32_const(b, BI_DURATION_STRING - BI_DURATION_CTOR); w_i32_le_u(b);
+    w_local_get(b, 0); w_i32_const(b, BI_DURATION_CTOR); w_i32_sub(b); w_i32_const(b, BI_DURATION_TOTAL - BI_DURATION_CTOR); w_i32_le_u(b);
     w_is_op(b, BI_INSTANT_ADD); w_i32_or(b); w_is_op(b, BI_INSTANT_SUBTRACT); w_i32_or(b);
     w_if(b, WT_VOID);
         for i in 5 { w_local_get(b, i); }

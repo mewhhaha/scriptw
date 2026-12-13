@@ -271,8 +271,89 @@ fn w_duration_new(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 19); w_return(b);
 }
 
+fn w_duration_options(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_is_objlike_local(b, 16); w_i32_eqz(b);
+    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected duration options"); w_end(b);
+    instant_option(b, wm, rt, m, "relativeTo");
+    w_if(b, WT_VOID);
+        w_is_objlike_local(b, 15); w_has_tag_local(b, 15, TAG_STR); w_i32_or(b); w_i32_eqz(b);
+        w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected a reference date"); w_end(b);
+        big_error(b, wm, rt, m, 3, "Calendar-relative durations are unavailable");
+    w_end(b);
+}
+
+fn w_duration_unit(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_block(b, WT_VOID);
+        instant_unit(b, wm, rt, m, "day", 3, 86400000000000.0);
+        instant_unit(b, wm, rt, m, "hour", 4, 3600000000000.0);
+        instant_unit(b, wm, rt, m, "minute", 5, 60000000000.0);
+        instant_unit(b, wm, rt, m, "second", 6, 1000000000.0);
+        instant_unit(b, wm, rt, m, "millisecond", 7, 1000000.0);
+        instant_unit(b, wm, rt, m, "microsecond", 8, 1000.0);
+        instant_unit(b, wm, rt, m, "nanosecond", 9, 1.0);
+        big_error(b, wm, rt, m, 3, "Expected a fixed-length duration unit");
+    w_end(b);
+}
+
+fn w_duration_total(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_bi_arg(b, 0); w_local_set(b, 16);
+    w_has_tag_local(b, 16, TAG_STR);
+    w_if(b, WT_VOID); w_local_get(b, 16); w_local_set(b, 15);
+    w_else(b);
+        w_duration_options(b, wm, rt, m);
+        instant_option(b, wm, rt, m, "unit"); w_i32_eqz(b);
+        w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Missing duration unit"); w_end(b);
+        instant_str(b, wm, rt, m);
+    w_end(b);
+    w_duration_unit(b, wm, rt, m);
+    for k in 3 {
+        w_local_get(b, 8); w_f64_load(b, k * 8); w_f64_const(b, 0.0); w_f64_ne(b); w_duration_range(b, wm, rt, m);
+    }
+    // Compute the ratio with a single rounding. Even 1 ns / 1 day
+    // has at least 55 significant quotient bits when scaled by 2^102.
+    // Append a sticky bit for the remainder before rounding to binary64.
+    w_local_get(b, 9); w_i32_load(b, 32); w_local_set(b, 7);
+    big_sign(b, 7); w_local_set(b, 11); big_abs(b, rt, 7);
+    w_local_get(b, 33); w_call(b, rt.fn_big_number); w_i32_wrap_i64(b); w_local_set(b, 6);
+    w_ns_scale(b, rt, 2251799813685248); w_local_set(b, 5);
+    w_local_get(b, 7); w_local_get(b, 5); w_local_get(b, 5); w_call(b, rt.fn_big_mul);
+    w_call(b, rt.fn_big_mul); w_local_set(b, 7);
+    w_local_get(b, 7); w_local_get(b, 6); w_i32_const(b, 0); w_call(b, rt.fn_big_divmod);
+    w_ns_scale(b, rt, 2); w_call(b, rt.fn_big_mul); w_local_set(b, 5);
+    w_local_get(b, 7); w_local_get(b, 6); w_i32_const(b, 1); w_call(b, rt.fn_big_divmod); w_i32_load(b, 0);
+    w_if(b, WT_VOID); w_local_get(b, 5); w_ns_scale(b, rt, 1); w_call(b, rt.fn_big_add); w_local_set(b, 5); w_end(b);
+    big_signed(b, rt, 5, 11); w_call(b, rt.fn_big_double);
+    w_f64_const(b, 2251799813685248.0); w_f64_div(b); w_f64_const(b, 4503599627370496.0); w_f64_div(b);
+    w_call(b, rt.fn_box_f64); w_return(b);
+}
+
+fn w_duration_compare(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    for k in 2 {
+        w_bi_arg(b, k); w_local_set(b, 15); w_builtin_one(b, rt, BI_DURATION_FROM, 15, 11);
+        w_i32_wrap_i64(b); w_local_tee(b, 5 + k); w_i32_load(b, 24); w_local_set(b, 7 + k);
+    }
+    w_bi_arg(b, 2); w_local_tee(b, 16); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
+    w_if(b, WT_VOID); w_duration_options(b, wm, rt, m); w_end(b);
+    // Identical field lists compare equal even if there is no reference
+    // date to resolve their calendar units.
+    w_block(b, WT_VOID);
+        for k in 10 {
+            w_local_get(b, 7); w_f64_load(b, k * 8); w_local_get(b, 8); w_f64_load(b, k * 8); w_f64_ne(b); w_br_if(b, 0);
+        }
+        w_f64_const(b, 0.0); w_call(b, rt.fn_box_f64); w_return(b);
+    w_end(b);
+    for k in 3 {
+        for j in 2 {
+            w_local_get(b, 7 + j); w_f64_load(b, k * 8); w_f64_const(b, 0.0); w_f64_ne(b); w_duration_range(b, wm, rt, m);
+        }
+    }
+    w_local_get(b, 5); w_i32_load(b, 32); w_local_get(b, 6); w_i32_load(b, 32); w_call(b, rt.fn_big_cmp);
+    w_f64_convert_i32_s(b); w_call(b, rt.fn_box_f64); w_return(b);
+}
+
 fn emit_duration(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
+    w_bi_case(b, BI_DURATION_COMPARE); w_duration_compare(b, wm, rt, m); w_end(b);
     w_is_op(b, BI_INSTANT_ADD); w_is_op(b, BI_INSTANT_SUBTRACT); w_i32_or(b);
     w_if(b, WT_VOID);
         w_collection_brand(b, wm, rt, m, OK_INSTANT);
@@ -299,6 +380,7 @@ fn emit_duration(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_if(b, WT_VOID);
             w_collection_brand(b, wm, rt, m, OK_DURATION);
             w_local_get(b, 9); w_i32_load(b, 24); w_local_set(b, 8);
+            w_bi_case(b, BI_DURATION_TOTAL); w_duration_total(b, wm, rt, m); w_end(b);
             w_bi_case(b, BI_DURATION_SIGN); w_local_get(b, 9); w_i32_load(b, 28); w_f64_convert_i32_s(b); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
             w_bi_case(b, BI_DURATION_BLANK);
                 w_i64_const(b, JS_FALSE); w_i64_const(b, JS_TRUE); w_local_get(b, 9); w_i32_load(b, 28); w_select(b); w_return(b);
@@ -324,5 +406,5 @@ fn emit_duration(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_if(b, WT_VOID); w_duration_bag(b, wm, rt, m); w_end(b);
     w_end(b);
     w_duration_new(b, wm, rt, m);
-    wm_set_func_body(wm, rt.fn_duration, 10, 6, 11, b[..]);
+    wm_set_func_body(wm, rt.fn_duration, 10, 6, 13, b[..]);
 }
