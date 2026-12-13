@@ -504,6 +504,7 @@ const BI_DN_CTOR: i64 = 1063;
 const BI_DN_SUPPORTED: i64 = 1064;
 const BI_DN_RESOLVED: i64 = 1065;
 const BI_DN_OF: i64 = 1066;
+const BI_MATH_SUM: i64 = 1074;
 const BI_SEG_CONTAIN: i64 = 1071;
 const BI_SEG_ITER: i64 = 1072;
 const BI_SEG_NEXT: i64 = 1073;

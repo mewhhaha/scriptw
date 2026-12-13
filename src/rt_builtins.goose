@@ -5,6 +5,7 @@ import ir;
 import wasm_enc;
 import rt_layout;
 import rt_core;
+import rt_math;
 import rt_obj;
 import rt_bytes;
 import rt_extra;
@@ -1144,6 +1145,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_num_prop(b, wm, rt, m, 2, "LOG10E", 0.4342944819032518);
     w_def_num_prop(b, wm, rt, m, 2, "SQRT2", 1.4142135623730951);
     w_def_num_prop(b, wm, rt, m, 2, "SQRT1_2", 0.7071067811865476);
+    w_def_builtin(b, wm, rt, m, 2, "sumPrecise", BI_MATH_SUM, 1);
     w_def_builtin(b, wm, rt, m, 2, "abs", BI_MATH_ABS, 1);
     w_def_builtin(b, wm, rt, m, 2, "floor", BI_MATH_FLOOR, 1);
     w_def_builtin(b, wm, rt, m, 2, "ceil", BI_MATH_CEIL, 1);
@@ -2138,6 +2140,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_end(b);
 
     // ---- Math methods ----
+    math_sum(b, wm, rt, m);
     w_bi_case(b, BI_MATH_ABS); w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_f64_abs(b); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
     w_bi_case(b, BI_MATH_FLOOR); w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_f64_floor(b); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
     w_bi_case(b, BI_MATH_CEIL); w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_f64_ceil(b); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
