@@ -68,6 +68,9 @@ const OF_NO_CTOR: i64 = 32;
 const OF_PROXY_REVOKED: i64 = 64;
 
 // Property descriptor flags at entry offset 32 (40-byte entries).
+// +36 is zero except for mapped argument properties, which share a
+// parameter cell until deletion, accessor conversion or loss of writability.
+const PROP_ARG_CELL: i64 = 36;
 const PROP_ENTRY_SIZE: i64 = 40;
 const PDF_WRITABLE: i64 = 1;
 const PDF_ENUM: i64 = 2;
@@ -97,6 +100,7 @@ const MEM_TMP_BUF: i64 = 256;       // 256-byte general scratch
 const MEM_DATA_START: i64 = 1024;   // start of static string data
 
 // Well-known symbol IDs.
+const SYM_UNSCOPABLES: i64 = 13;
 const SYM_SPECIES: i64 = 11;
 const SYM_ITERATOR: i64 = 1;
 const SYM_TO_PRIMITIVE: i64 = 2;
@@ -440,6 +444,7 @@ root struct RtPlan {
     g_sab_proto: i64 = -1,
     g_abuf_proto: i64 = -1,
     g_array_values: i64 = -1,
+    g_throw_type_error: i64 = -1,
     g_gen_proto: i64 = -1,
     g_gen_fn_proto: i64 = -1,
     g_array_iter_proto: i64 = -1,

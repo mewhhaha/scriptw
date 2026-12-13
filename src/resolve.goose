@@ -12,6 +12,7 @@ const BK_CLASS: i64 = 6;
 const BK_CATCH: i64 = 7;
 const BK_THIS: i64 = 8;
 const BK_ARGUMENTS: i64 = 9;
+const BK_WITH: i64 = 11;
 const BK_SELF: i64 = 10;
 
 struct Binding {
@@ -37,6 +38,7 @@ struct FuncResolve {
     upval_len: i64 = 0,
     this_binding: i64 = -1,
     arguments_binding: i64 = -1,
+    mapped_args: bool = false,
     is_strict: bool = false,
     parent_func: i64 = -1,
 }
@@ -48,7 +50,22 @@ struct ScopeEntry {
     func_id: i64 = 0,
 }
 
+struct WithPath {
+    start: i64 = 0,
+    len: i64 = 0,
+}
+
+struct WithRef {
+    binding: i64 = -1,
+    upval: i64 = -1,
+}
+
 root struct Res {
+    with_refs: WithRef[>..] = [],
+    expr_with: WithPath[>..] = [],
+    pat_with: WithPath[>..] = [],
+    stmt_with: i64[>..] = [],
+    with_depth: i64 = 0,
     bindings: Binding[>..] = [],
     funcs: FuncResolve[>..] = [],
     upvals: UpvalueSpec[>..] = [],
@@ -137,6 +154,24 @@ recursive fn res_ensure_upval(r: Res&, func_id: i64, bid: i64) -> i64 {
     r.uv_func.push(func_id);
     r.uv_spec.push(UpvalueSpec { binding_id: bid, from_local: from_local, parent_idx: parent_idx });
     return existing_idx;
+}
+
+// Only object environments inside the nearest lexical declaration can
+// intercept a reference. Capture their receivers just like lexical cells.
+fn res_with_path(r: Res&, atom: i64, func_id: i64) -> WithPath {
+    if r.with_depth == 0 { return WithPath {}; }
+    let start = r.with_refs.len;
+    var i = r.env_stack.len;
+    while i > 0 {
+        i -= 1;
+        let item = r.env_stack[i];
+        if item.atom == atom { break; }
+        if item.atom == -3 {
+            let up = if item.func_id == func_id { -1 } else { res_ensure_upval(r, func_id, item.binding_id) };
+            r.with_refs.push(WithRef { binding: item.binding_id, upval: up });
+        }
+    }
+    return WithPath { start: start, len: r.with_refs.len - start };
 }
 
 recursive fn res_bind_pat(r: Res&, a: const Ast&, pid: i64, kind: i64, func_id: i64, depth: i64, is_var_hoist: bool) {
@@ -232,7 +267,7 @@ recursive fn res_hoist_stmt(r: Res&, a: const Ast&, sid: i64, func_id: i64, dept
         res_hoist_stmt(r, a, s.a, func_id, depth);
         if s.c >= 0 { res_hoist_stmt(r, a, s.c, func_id, depth); }
         if s.d >= 0 { res_hoist_stmt(r, a, s.d, func_id, depth); }
-    } else if s.kind == STMT_LABEL {
+    } else if s.kind == STMT_LABEL || s.kind == STMT_WITH {
         res_hoist_stmt(r, a, s.b, func_id, depth);
     } else if s.kind == STMT_EXPORT_DECL {
         res_hoist_stmt(r, a, s.a, func_id, depth);
@@ -244,6 +279,10 @@ recursive fn res_hoist_stmt(r: Res&, a: const Ast&, sid: i64, func_id: i64, dept
 recursive fn res_pat_defaults_and_assign(r: Res&, a: const Ast&, pid: i64, func_id: i64, is_assign: bool) {
     if pid < 0 { return; }
     let p = a.pats[pid];
+    if p.kind == PAT_IDENT && (is_assign || (r.pat_binding[pid] >= 0 && r.bindings[r.pat_binding[pid]].kind == BK_VAR)) {
+        let path = res_with_path(r, p.a, func_id);
+        r.pat_with[pid] = path;
+    }
     if p.kind == PAT_IDENT && is_assign {
         let bid = res_lookup_any(r, p.a);
         r.pat_binding[pid] = bid;
@@ -288,6 +327,9 @@ recursive fn res_func(r: Res&, a: const Ast&, ast_fid: i64, parent_func: i64) {
     if (f.flags & FN_ARROW) == 0 {
         let tbid = res_add_binding(r, -2, BK_THIS, fid, true, false, false);
         r.funcs[fid].this_binding = tbid;
+        // A non-arrow function's implicit arguments shadows outer names.
+        // Leave the actual object lazy until a reference requires it.
+        res_push_scope_binding(r, ATOM_ARGUMENTS, -1, depth - 1, fid);
     }
 
     // All parameter names shadow outer bindings before the first
@@ -319,6 +361,13 @@ recursive fn res_func(r: Res&, a: const Ast&, ast_fid: i64, parent_func: i64) {
         res_expr(r, a, f.body_expr, fid);
     }
 
+    if simple && !r.funcs[fid].is_strict && r.funcs[fid].arguments_binding >= 0 {
+        r.funcs[fid].mapped_args = true;
+        for i in f.params_len {
+            let bid = r.pat_binding[a.ids[f.params_start + i]];
+            r.bindings[bid].captured = true;
+        }
+    }
     r.env_stack.resize(mark, ScopeEntry {});
 }
 
@@ -373,6 +422,8 @@ recursive fn res_expr(r: Res&, a: const Ast&, eid: i64, func_id: i64) {
     if eid < 0 { return; }
     let e = a.exprs[eid];
     if e.kind == EXPR_IDENT {
+        let path = res_with_path(r, e.a, func_id);
+        r.expr_with[eid] = path;
         let bid = res_lookup_any(r, e.a);
         if bid >= 0 {
             r.expr_binding[eid] = bid;
@@ -591,7 +642,14 @@ recursive fn res_stmt(r: Res&, a: const Ast&, sid: i64, func_id: i64, depth: i64
         res_class(r, a, s.a, func_id, depth, false);
     } else if s.kind == STMT_WITH {
         res_expr(r, a, s.a, func_id);
-        res_stmt(r, a, s.b, func_id, depth);
+        let mark = r.env_stack.len;
+        let bid = res_add_binding(r, -3, BK_WITH, func_id, false, false, false);
+        r.stmt_with[sid] = bid;
+        res_push_scope_binding(r, -3, bid, mark + 1, func_id);
+        r.with_depth += 1;
+        res_stmt(r, a, s.b, func_id, mark + 1);
+        r.with_depth -= 1;
+        r.env_stack.resize(mark, ScopeEntry {});
     } else if s.kind == STMT_EXPORT_DEFAULT {
         if (s.flags & SF_EXPORT_STMT) != 0 {
             res_stmt(r, a, s.a, func_id, depth);
@@ -604,6 +662,9 @@ recursive fn res_stmt(r: Res&, a: const Ast&, sid: i64, func_id: i64, depth: i64
 }
 
 fn resolve_program(a: const Ast&, r: Res&) {
+    r.expr_with.resize(a.exprs.len, WithPath {});
+    r.pat_with.resize(a.pats.len, WithPath {});
+    r.stmt_with.resize(a.stmts.len, -1);
     r.expr_binding.resize(a.exprs.len, -1);
     r.expr_upval.resize(a.exprs.len, -1);
     r.pat_binding.resize(a.pats.len, -1);

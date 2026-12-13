@@ -333,6 +333,20 @@ fn emit_rt_typed_length(wm: WasmModule&, rt: const RtPlan&) {
 }
 
 // rt_prop_find_own(obj_ptr: i32, key_val: i64) -> i32 (entry ptr, or 0 if not found)
+fn w_refresh_argument(b: u8[>..]&, entry: i64) {
+    w_local_get(b, entry); w_i32_load(b, PROP_ARG_CELL);
+    w_if(b, WT_VOID);
+        w_local_get(b, entry); w_local_get(b, entry); w_i32_load(b, PROP_ARG_CELL); w_i64_load(b, 0); w_i64_store(b, 8);
+    w_end(b);
+}
+
+fn w_write_argument(b: u8[>..]&, entry: i64, value: i64) {
+    w_local_get(b, entry); w_i32_load(b, PROP_ARG_CELL);
+    w_if(b, WT_VOID);
+        w_local_get(b, entry); w_i32_load(b, PROP_ARG_CELL); w_local_get(b, value); w_i64_store(b, 0);
+    w_end(b);
+}
+
 fn emit_rt_prop_find_own(wm: WasmModule&, rt: const RtPlan&) {
     var b: u8[>..] = [];
     // params: 0=obj_ptr, 1=key_val; locals i32: 2=props, 3=len, 4=i, 5=entry
@@ -348,7 +362,10 @@ fn emit_rt_prop_find_own(wm: WasmModule&, rt: const RtPlan&) {
         w_i32_load(b, 32); w_i32_const(b, PDF_DELETED); w_i32_and(b); w_i32_eqz(b);
         w_if(b, WT_VOID);
             w_local_get(b, 5); w_i64_load(b, 0); w_local_get(b, 1); w_call(b, rt.fn_seq);
-            w_if(b, WT_VOID); w_local_get(b, 5); w_return(b); w_end(b);
+            w_if(b, WT_VOID);
+                w_refresh_argument(b, 5);
+                w_local_get(b, 5); w_return(b);
+            w_end(b);
         w_end(b);
         w_local_get(b, 4); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 4);
         w_br(b, 0);
@@ -369,6 +386,16 @@ fn emit_rt_prop_def_raw(wm: WasmModule&, rt: const RtPlan&) {
 
     w_local_get(b, 0); w_local_get(b, 1); w_call(b, rt.fn_prop_find_own); w_local_tee(b, 4);
     w_if(b, WT_VOID);
+        // An accessor definition detaches the mapping. A data definition
+        // updates the shared value before possibly making it read-only.
+        w_local_get(b, 4); w_i32_load(b, PROP_ARG_CELL);
+        w_if(b, WT_VOID);
+            w_local_get(b, 3); w_i32_const(b, PDF_ACCESSOR); w_i32_and(b); w_i32_eqz(b);
+            w_if(b, WT_VOID); w_write_argument(b, 4, 2); w_end(b);
+            w_local_get(b, 3); w_i32_const(b, PDF_ACCESSOR | PDF_WRITABLE); w_i32_and(b);
+            w_i32_const(b, PDF_WRITABLE); w_i32_ne(b);
+            w_if(b, WT_VOID); w_local_get(b, 4); w_i32_const(b, 0); w_i32_store(b, PROP_ARG_CELL); w_end(b);
+        w_end(b);
         // Update existing entry.
         w_local_get(b, 3); w_i32_const(b, PDF_ACCESSOR); w_i32_and(b);
         w_if(b, WT_VOID);
@@ -929,6 +956,7 @@ fn emit_rt_prop_set(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_get(b, 7); w_local_get(b, 4); w_i32_eq(b);
             w_if(b, WT_VOID);
                 w_local_get(b, 6); w_local_get(b, 2); w_i64_store(b, 8);
+                w_write_argument(b, 6, 2);
                 w_local_get(b, 2); w_return(b);
             w_end(b);
             w_br(b, 2);

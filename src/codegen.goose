@@ -208,7 +208,9 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     if is_gen { gen_plan(plan, ir, f); }
     // Count IR_TRY_BEGIN ops so every nested try gets its own saved arg-stack pointer local!
     var try_count: i64 = 0;
+    var uses_this = false;
     for i in f.ops_len {
+        if ir.ops[f.ops_start + i].code == IR_THIS { uses_this = true; }
         if ir.ops[f.ops_start + i].code == IR_TRY_BEGIN {
             try_count += 1;
         }
@@ -240,6 +242,18 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         w_local_set(b, js_loc_base + s);
     }
 
+    // OrdinaryCallBindThis boxes a primitive only once per sloppy call.
+    // Functions that never observe this pay no cost.
+    if fid > 0 && uses_this && !f.is_strict && (f.flags & FN_ARROW) == 0 {
+        w_local_get(b, 1); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
+        w_local_get(b, 1); w_i64_const(b, JS_NULL); w_i64_eq(b); w_i32_or(b);
+        w_if(b, WT_VOID);
+            w_global_get(b, rt.g_global_obj); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b); w_local_set(b, 1);
+        w_else(b);
+            w_is_objlike_local(b, 1); w_i32_eqz(b);
+            w_if(b, WT_VOID); w_builtin_one(b, rt, BI_OBJ_CTOR, 1, S0); w_local_set(b, 1); w_end(b);
+        w_end(b);
+    }
     if is_gen { gen_prologue(b, rt, plan, js_loc_base, f.local_count + plan.max_depth); }
     var try_alloc: i64 = 0;
     var try_sp_stack: i64[>..] = [];
@@ -455,6 +469,34 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_end(b);
             w_end(b);
             w_local_get(b, T0);
+        } else if c == IR_WITH_OBJECT {
+            w_local_tee(b, T0); w_i64_const(b, JS_NULL); w_i64_eq(b);
+            w_local_get(b, T0); w_i64_const(b, JS_UNDEF); w_i64_eq(b); w_i32_or(b);
+            w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Invalid with receiver"); w_end(b);
+            w_builtin_one(b, rt, BI_OBJ_CTOR, T0, S0);
+        } else if c == IR_WITH_HAS {
+            // ObjectEnvironmentRecord.HasBinding checks membership before
+            // consulting Symbol.unscopables. Both may invoke user code.
+            w_local_set(b, T0);
+            w_push_static_str_atom(b, wm, rt, m, op.a); w_local_get(b, T0); w_call(b, rt.fn_in);
+            w_i64_const(b, JS_TRUE); w_i64_eq(b);
+            w_if(b, WT_I32);
+                w_local_get(b, T0); w_i64_const(b, TAG_SYM | SYM_UNSCOPABLES); w_call(b, rt.fn_prop_get);
+                w_local_set(b, T1); w_is_objlike_local(b, T1);
+                w_if(b, WT_I32);
+                    w_local_get(b, T1); w_push_static_str_atom(b, wm, rt, m, op.a);
+                    w_call(b, rt.fn_prop_get); w_call(b, rt.fn_to_bool); w_i32_eqz(b);
+                w_else(b); w_i32_const(b, 1); w_end(b);
+            w_else(b); w_i32_const(b, 0); w_end(b);
+        } else if c == IR_MAP_ARG {
+            w_local_set(b, T0);
+            w_local_get(b, 3); w_i32_const(b, op.a); w_i32_gt_u(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, T0); w_i32_wrap_i64(b);
+                w_f64_const(b, op.a as! f64); w_call(b, rt.fn_num_to_str);
+                w_call(b, rt.fn_prop_find_own);
+                w_local_get(b, js_loc_base + op.b); w_i32_wrap_i64(b); w_i32_store(b, PROP_ARG_CELL);
+            w_end(b);
         } else if c == IR_ARGUMENTS_OBJ {
             // Arguments exotic object: TAG_OBJ with kind=OK_ARGS (not an Array!) + indexed props + length.
             w_global_get(b, rt.g_obj_proto);
@@ -463,6 +505,17 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_i32_wrap_i64(b);
             w_local_tee(b, S1);
             w_i32_const(b, OK_ARGS); w_i32_store(b, 0);
+            if f.mapped_args {
+                w_local_get(b, S1); w_push_static_str(b, wm, rt, m, "callee");
+                w_local_get(b, 0); w_i64_load(b, f.upval_len * 4 + 8);
+                w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+            } else {
+                for j in 2 {
+                    w_local_get(b, S1); w_push_static_str(b, wm, rt, m, "callee");
+                    w_global_get(b, rt.g_throw_type_error); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
+                    w_i32_const(b, PDF_ACCESSOR | (j << 31)); w_call(b, rt.fn_prop_def_raw);
+                }
+            }
             w_local_get(b, S1); w_i64_const(b, TAG_SYM | SYM_ITERATOR);
             w_global_get(b, rt.g_array_values); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
             w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
@@ -794,7 +847,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             // Named function expressions bind the function itself. They
             // never also have a method home object.
             let self_binding = (tf.flags & FN_EXPR) != 0 && tf.name_atom >= 0;
-            let extra = if op.b == 0 && !self_binding { 0 } else { 8 };
+            let extra = if tf.mapped_args { 16 } else if op.b == 0 && !self_binding { 0 } else { 8 };
             if tf.upval_len == 0 && extra == 0 {
                 w_i32_const(b, 0);
                 w_local_set(b, S2);
@@ -826,6 +879,9 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 if op.b <= 0 { w_local_get(b, T0); }
                 else { w_local_get(b, js_loc_base + op.b - 1); }
                 w_i64_store(b, tf.upval_len * 4);
+                if tf.mapped_args {
+                    w_local_get(b, S2); w_local_get(b, T0); w_i64_store(b, tf.upval_len * 4 + 8);
+                }
                 w_local_get(b, T0);
             }
             w_local_tee(b, T0);
@@ -1224,6 +1280,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.g_sab_proto = wm_add_global_i32(wm, true, 0);
     rt.g_abuf_proto = wm_add_global_i32(wm, true, 0);
     rt.g_array_values = wm_add_global_i32(wm, true, 0);
+    rt.g_throw_type_error = wm_add_global_i32(wm, true, 0);
     rt.g_gen_proto = wm_add_global_i32(wm, true, 0);
     rt.g_gen_fn_proto = wm_add_global_i32(wm, true, 0);
     rt.g_array_iter_proto = wm_add_global_i32(wm, true, 0);

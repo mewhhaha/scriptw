@@ -142,6 +142,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
 
     // Function.prototype has a single poison pill shared by both accessors.
     w_named_intrinsic(b, wm, rt, m, "", BI_THROW_TYPE_ERROR, 0); w_drop(b);
+    w_local_get(b, 3); w_global_set(b, rt.g_throw_type_error);
     w_local_get(b, 3); w_i32_const(b, OF_NO_CTOR | OF_NO_EXT); w_i32_store(b, 20);
     for i in 2 {
         for j in 2 {
@@ -395,7 +396,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_well_known_symbol(b, wm, rt, m, 10, "search");
     w_well_known_symbol(b, wm, rt, m, SYM_SPECIES, "species");
     w_well_known_symbol(b, wm, rt, m, 12, "split");
-    w_well_known_symbol(b, wm, rt, m, 13, "unscopables");
+    w_well_known_symbol(b, wm, rt, m, SYM_UNSCOPABLES, "unscopables");
     w_well_known_symbol(b, wm, rt, m, 14, "dispose");
     w_well_known_symbol(b, wm, rt, m, 15, "asyncDispose");
     w_global_get(b, rt.g_sym_proto); w_local_set(b, 1);
@@ -2104,6 +2105,8 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_block(b, WT_VOID); w_loop(b, WT_VOID);
                 w_local_get(b, 5); w_local_get(b, 8); w_i32_ge_u(b); w_br_if(b, 1);
                 w_local_get(b, 9); w_i32_load(b, 8); w_local_get(b, 5); w_i32_const(b, PROP_ENTRY_SIZE); w_i32_mul(b); w_i32_add(b); w_local_tee(b, 10);
+                w_refresh_argument(b, 10);
+                w_local_get(b, 10); w_i32_const(b, 0); w_i32_store(b, PROP_ARG_CELL);
                 w_local_get(b, 10); w_i32_load(b, 32); w_i32_const(b, ~(PDF_CONFIG | PDF_WRITABLE)); w_i32_and(b); w_i32_store(b, 32);
                 w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5); w_br(b, 0);
             w_end(b); w_end(b);

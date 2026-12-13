@@ -708,6 +708,54 @@ let z;
         False,
     ),
     (
+        "mapped_arguments_and_detachment",
+        """
+function mapped(x, y) {
+    const args = arguments;
+    const setX = z => x = z;
+    setX(4); args[1] = 7;
+    print(args.callee === mapped, args[0], y, Object.getOwnPropertyDescriptor(args, "0").value);
+    Object.defineProperty(args, "0", {value: 9, writable: false});
+    print(x, args[0]); setX(8); print(x, args[0]);
+    delete args[1]; y = 10; print(args[1], y);
+}
+mapped(1, 2);
+function unmapped(x = 1) {
+    x = 7;
+    try { print(arguments.callee); } catch (e) { print(e.name, arguments[0]); }
+}
+unmapped(3);
+function* suspended(x) { yield arguments; yield x; }
+const it = suspended(5);
+it.next().value[0] = 10;
+print(it.next().value);
+""",
+        False,
+    ),
+    (
+        "with_environment_and_closures",
+        """
+let refs = [], n = 1;
+const first = {n: 2, read(){ return this.n; }};
+const second = {n: 4, read(){ return this.n; }};
+for (const obj of [first, second]) {
+    with (obj) {
+        refs.push(() => n);
+        n++;
+        print(n, read(), typeof missing, typeof n);
+        { let n = 9; print(n); }
+    }
+}
+print(n, refs[0](), refs[1]());
+first[Symbol.unscopables] = {n:true};
+print(refs[0](), refs[1]());
+with (second) { with (first) { n += 3; } }
+print(n, first.n, second.n);
+try { with (null) {} } catch (e) { print(e.name); }
+""",
+        False,
+    ),
+    (
         "generator_suspension_and_abrupt_completion",
         """
 let log = [];

@@ -39,6 +39,9 @@ const IR_NEW_TARGET: i64 = 31;
 const IR_ARG_GET: i64 = 32;     // a = arg index -> pushes JSVal (undefined if oob)
 const IR_ARG_COUNT: i64 = 33;   // pushes num(argc)
 const IR_REST_ARR: i64 = 34;    // a = start index -> pushes Array of remaining args
+const IR_WITH_OBJECT: i64 = 37; // ToObject for with
+const IR_WITH_HAS: i64 = 38; // a = atom, [receiver] -> i32
+const IR_MAP_ARG: i64 = 36; // consume arguments object, a = index, b = parameter cell slot
 const IR_ARGUMENTS_OBJ: i64 = 35; // pushes arguments array-like object
 
 // Operators.
@@ -173,6 +176,7 @@ struct IrOp {
 }
 
 struct IrFunc {
+    mapped_args: bool = false,
     id: i64 = 0,
     name_atom: i64 = -1,
     arity: i64 = 0,
@@ -248,6 +252,9 @@ fn ir_op_name(code: i64) -> const u8[:] {
     if code == IR_ARG_GET { return "arg.get"; }
     if code == IR_ARG_COUNT { return "arg.count"; }
     if code == IR_REST_ARR { return "rest.arr"; }
+    if code == IR_WITH_HAS { return "with.has"; }
+    if code == IR_WITH_OBJECT { return "with.object"; }
+    if code == IR_MAP_ARG { return "map_arg"; }
     if code == IR_ARGUMENTS_OBJ { return "arguments.obj"; }
     if code == IR_ADD { return "add"; }
     if code == IR_SUB { return "sub"; }
