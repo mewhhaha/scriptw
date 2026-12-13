@@ -42,6 +42,6 @@
 - Compiler source: `src/*.goose`; build script: `build.sh`; CLI driver: `scripts/scriptw`; differential test suite: `tests/run_tests.py`; Test262 runner: `scripts/run_test262.py`; pinned Test262 corpus: `test262/vendor/test262/`.
 - Keep packages, commands, configuration, caches, and host interfaces under the canonical Scriptw identity.
 - Retired implementations live only in Git history and must not be restored in the working tree:
-  - Retired Rust implementation: commit `999ae6f23` (`v0.1.0-preview.15` at `a52c0865a`).
+  - Retired Rust implementation: commit `f5d970a78`, original rewrite base `999ae6f23` (`v0.1.0-preview.15` at `a52c0865a`).
   - Retired JavaScript implementation: commit `2107dfe9ad58c730e3d19b0cc1c73ed4390602f8`.
 - Do not restore Cargo crates, a Rust build dependency, or a JavaScript compiler/runtime in the working tree. JavaScript may remain only as pinned Test262 content, embedded harness data, or test fixtures.

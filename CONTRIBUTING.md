@@ -55,13 +55,15 @@ Options:
 - `--limit N` — bound the number of files for quick checks
 - `--json <path>` — write a structured report with per-category counts, failures and unsupported cases
 
-The runner supplies a test-only host for realm creation and buffer detachment. Normal builds omit it. Any failure or unsupported case results in a nonzero exit.
+The runner supplies a test-only host for realm creation, buffer detachment and cooperative agents. The compiler links literal worker scripts and templates with numeric expression parameters. Direct broadcast callbacks suspend on loop iterations and direct Atomics.wait calls. Agents have separate globals and job queues, with shared storage for broadcast buffers. Normal builds omit it. Any failure or unsupported case results in a nonzero exit.
 
 Never branch on Test262 file paths, source comments, or assertion strings to manufacture conformance, and never count unsupported dynamic `eval` tests as passing.
 
 ## Measured conformance
 
 All runs below used the release Goose compiler on Linux x86-64 on 2026-12-13 with the pinned Test262 revision `6a4268a9354a545d41c3b62efebc478ed8c521f4`. The native runner used `wtime-aot --backend x64 --baseline`. A dual-mode file contributes two executions with `--both-modes`. The selections overlap and their totals cannot be added.
+
+The Rust implementation on [main at f5d970a78](https://github.com/mewhhaha/scriptw/blob/f5d970a78308067d6fc65f0e919be162d8bf5026/docs/rust-rewrite/test262-current.md) recorded 102,983 passes, five bugs and six crashes on this pin. Its 60-second deadline and [native compilation of dynamic source](https://github.com/mewhhaha/scriptw/blob/f5d970a78308067d6fc65f0e919be162d8bf5026/docs/rust-rewrite/runtime-requirements.md#dynamic-source-eval-and-function-constructors) differ from the standalone runs here. That revision also preserves the Rust size maps and edge benchmarks. Its measurement scripts depend on archived build outputs and compiler metadata.
 
 ### Locale table size and compilation cost
 

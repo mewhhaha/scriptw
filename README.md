@@ -2,7 +2,7 @@
 
 Scriptw compiles JavaScript ahead of time to standalone WASI Preview 1 WebAssembly. The compiler is written in [Goose](https://github.com/mewhhaha/goose-to-wasm). It resolves lexical bindings and closures, lowers the program to structured IR and emits Wasm functions with exception handling. [wtime-aot](https://github.com/mewhhaha/wtime) can turn the module into a native executable.
 
-**Experimental rewrite.** The Goose compiler still has substantial language and host gaps compared with the Rust implementation preserved at `999ae6f23`.
+**Experimental rewrite.** The Goose compiler still has substantial language and host gaps compared with the [Rust baseline on main](https://github.com/mewhhaha/scriptw/tree/f5d970a78308067d6fc65f0e919be162d8bf5026).
 
 ## Get started
 
@@ -47,7 +47,7 @@ The full pinned Test262 run at `5dbf00885` passed **95,309 of 102,994 executions
 - The CLI links relative imports from files under the entry directory. Computed specifiers must match a request discovered at compile time. Deferred evaluation and asynchronous cycles have limited coverage. Source-phase imports of `.bin` files expose opaque binary sources. JavaScript files have no source object. ShadowRealm.importValue uses separate instances of linked modules and transfers primitives and callable wrappers. Resolution uses the entry directory.
 - Error.stack and legacy function introspection cover the first 64 synchronous frames. Stack traces omit line numbers and async parents. Ordinary recursion raises RangeError at 1,024 active JS frames. Strict tail transfers use Wasm tail calls and allocate argument snapshots.
 - Standalone programs contain no interpreter or parser. Dynamic source evaluation through `eval`, `Function` or `ShadowRealm.evaluate` is explicitly unsupported.
-- A non-moving collector runs between jobs after 8 MiB of heap growth. Conservative scanning can retain dead objects and weak symbol targets. Long synchronous jobs accumulate allocations. Freed small blocks can be reused, but the Wasm memory size cannot shrink. BigInt caps a single magnitude allocation at 16 MiB. Buffers reserve their maximum capacity up front, capped at 256 MiB. SharedArrayBuffer and Atomics operate within one instance. Finite waits poll the monotonic clock and can use a full CPU core. Indefinite blocking waits and cross-agent sharing are unavailable.
+- A non-moving collector runs between jobs after 8 MiB of heap growth. Conservative scanning can retain dead objects and weak symbol targets. Long synchronous jobs accumulate allocations. Freed small blocks can be reused, but the Wasm memory size cannot shrink. BigInt caps a single magnitude allocation at 16 MiB. Buffers reserve their maximum capacity up front, capped at 256 MiB. SharedArrayBuffer and Atomics operate within one instance. Finite waits poll the monotonic clock and can use a full CPU core. The Test262 host schedules linked worker callbacks cooperatively. It shares bytes within one Wasm instance. It cannot run workers in parallel, propagate buffer growth across agents or suspend an arbitrary call stack.
 - The target is a WASI command. The earlier embedding and snapshot APIs remain unavailable.
 
 [Development and testing](CONTRIBUTING.md) · [Compiler contract](AGENTS.md) · [Third-party notices](THIRD-PARTY-NOTICES.md)
