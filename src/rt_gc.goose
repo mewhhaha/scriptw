@@ -147,16 +147,6 @@ fn gc_trace(b: u8[>..]&, wm: const WasmModule&, rt: const RtPlan&) {
             w_call(b, rt.fn_gc_mark);
         }
     }
-    // The only mutable JS roots in the static data are module
-    // records and cells. Treating binary tables as roots pins dead buffers.
-    if rt.module_base > 0 {
-        w_i32_const(b, rt.module_base); w_local_set(b, 0);
-        w_block(b, WT_VOID); w_loop(b, WT_VOID);
-            w_local_get(b, 0); w_i32_const(b, rt.gc_bins); w_i32_ge_u(b); w_br_if(b, 1);
-            w_local_get(b, 0); w_i32_load(b, 0); w_call(b, rt.fn_gc_mark);
-            gc_add(b, 0, 4); w_local_set(b, 0); w_br(b, 0);
-        w_end(b); w_end(b);
-    }
     w_loop(b, WT_VOID);
     w_block(b, WT_VOID); w_loop(b, WT_VOID);
         w_global_get(b, rt.g_gc_work); w_local_tee(b, 0); w_i32_const(b, 1); w_i32_eq(b); w_br_if(b, 1);

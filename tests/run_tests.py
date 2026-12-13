@@ -2428,6 +2428,33 @@ def run_scriptw(src: str, is_module: bool, runner: str) -> tuple[int, str, str]:
 
 # Real file paths exercise relative resolution, aliasing and graph identity.
 MODULE_TESTS = {
+    "isolated_shadow_imports": {
+        "entry.mjs": """
+            const a = new ShadowRealm(), b = new ShadowRealm();
+            print(typeof $262, Object.prototype.toString.call(a));
+            const path = "./inner.mjs";
+            globalThis.count = 90;
+            Promise.all([
+                a.importValue(path, "next"),
+                b.importValue(path, "next"),
+                a.importValue(path, "next")
+            ]).then(([first, other, again]) => {
+                print(first.name, first.length, first === again,
+                      first(3), other(4), again(1), globalThis.count);
+                try { other({}); } catch (e) { print(e instanceof TypeError); }
+                try { again(-1); } catch (e) { print(e instanceof TypeError); }
+                print(other(x => x + 5));
+            });
+        """,
+        "inner.mjs": """
+            globalThis.count = 0;
+            export function next(n) {
+                if (typeof n === "function") return n(globalThis.count);
+                if (n < 0) throw new Error("test");
+                return globalThis.count += n;
+            }
+        """,
+    },
     "computed_import_side_effects_and_identity": {
         "entry.mjs": '''
             let path = './counter';
@@ -2506,7 +2533,8 @@ def run_module_case(files: dict[str, str]) -> bool:
         for name, src in files.items():
             (entry.parent / name).write_text(src)
         entry.write_text(NODE_PRINT_SHIM + files[entry.name])
-        oracle = subprocess.run(["node", str(entry)], capture_output=True, timeout=15)
+        flags = ["--harmony-shadow-realm"] if "new ShadowRealm(" in files[entry.name] else []
+        oracle = subprocess.run(["node", *flags, str(entry)], cwd=entry.parent, capture_output=True, timeout=15)
         entry.write_text(files[entry.name])
         for runner in ("wtime-aot", "node"):
             result = subprocess.run([str(SCRIPTW), "run", "--runner", runner, str(entry)],

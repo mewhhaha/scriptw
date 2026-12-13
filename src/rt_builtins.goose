@@ -1285,13 +1285,22 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_num_prop(b, wm, rt, m, 0, "NaN", 0.0 / 0.0);
     w_def_num_prop(b, wm, rt, m, 0, "Infinity", 1.0 / 0.0);
 
-    if rt.g_realm >= 0 || rt.fn_module_load >= 0 {
+    w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_tee(b, 1); w_global_set(b, rt.g_shadow_proto);
+    w_def_ctor(b, wm, rt, m, 0, 2, "ShadowRealm", BI_SHADOW_CTOR, 0, rt.g_shadow_proto);
+    w_def_builtin(b, wm, rt, m, 1, "evaluate", BI_SHADOW_EVAL, 1);
+    w_def_builtin(b, wm, rt, m, 1, "importValue", BI_SHADOW_IMPORT, 2);
+    w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
+    w_push_static_str(b, wm, rt, m, "ShadowRealm"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+    if rt.g_modules >= 0 {
+        w_i32_const(b, rt.module_bytes); w_call(b, rt.fn_alloc); w_global_set(b, rt.g_modules);
+    }
+    if rt.test_host || rt.fn_module_load >= 0 {
         w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_module_source_proto);
         w_global_get(b, rt.g_module_source_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_binary_proto);
         w_global_get(b, rt.g_module_source_proto); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
         w_named_intrinsic(b, wm, rt, m, "get [Symbol.toStringTag]", BI_MODULE_TAG, 0);
         w_i32_const(b, PDF_ACCESSOR | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
-        if rt.g_realm < 0 {
+        if !rt.test_host {
             w_def_ctor(b, wm, rt, m, -1, 2, "AbstractModuleSource", BI_MODULE_ABSTRACT, 0, rt.g_module_source_proto);
         }
     }
@@ -1300,6 +1309,8 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         for i in (rt.g_tarr_proto - rt.g_global_obj + 1) {
             w_global_get(b, rt.g_realm); w_global_get(b, rt.g_global_obj + i); w_i32_store(b, i * 4);
         }
+    }
+    if rt.test_host {
         w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_set(b, 1);
         w_def_ctor(b, wm, rt, m, 1, 2, "AbstractModuleSource", BI_MODULE_ABSTRACT, 0, rt.g_module_source_proto);
         w_def_builtin(b, wm, rt, m, 1, "detachArrayBuffer", BI_DETACH_BUFFER, 1);
@@ -2209,7 +2220,8 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_i64_const(b, JS_UNDEF); w_return(b);
     w_end(b);
 
-    if rt.g_realm >= 0 {
+    w_shadow_builtins(b, wm, rt, m);
+    if rt.test_host {
         w_bi_case(b, BI_HTML_DDA); w_i64_const(b, JS_NULL); w_return(b); w_end(b);
         w_bi_case(b, BI_AGENT_NOW);
             atomic_clock(b, wm, rt, m); w_f64_const(b, 1000000.0); w_f64_div(b); w_call(b, rt.fn_box_f64); w_return(b);
@@ -4960,4 +4972,70 @@ fn emit_rt_enter_realm(wm: WasmModule&, rt: const RtPlan&) {
         w_local_get(b, 0); w_i32_load(b, i * 4); w_global_set(b, rt.g_global_obj + i);
     }
     wm_set_func_body(wm, rt.fn_enter_realm, 0, 0, 0, b[..]);
+}
+
+// Link the graph independently in a fresh realm. The script entry's
+// private bootstrap mode returns before evaluating any original code.
+fn w_shadow_builtins(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_bi_case(b, BI_SHADOW_CTOR);
+        w_local_get(b, 4); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
+        w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "ShadowRealm requires new"); w_end(b);
+        w_builtin_proto(b, wm, rt, m, rt.g_shadow_proto); w_call(b, rt.fn_new_obj);
+        w_local_tee(b, 19); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_const(b, OK_SHADOW_REALM); w_i32_store(b, 0);
+        w_global_get(b, rt.g_realm); w_local_set(b, 10);
+        w_call(b, rt.fn_init_realm);
+        w_local_get(b, 9); w_global_get(b, rt.g_realm); w_i32_store(b, 24);
+        if rt.g_modules >= 0 {
+            w_block(b, WT_I64); w_try_table_catch(b, WT_VOID, rt.tag_js_exn, 0);
+                w_i32_const(b, 0); w_i64_const(b, JS_UNDEF); w_global_get(b, rt.g_arg_sp);
+                w_i32_const(b, 1); w_i64_const(b, JS_UNDEF); w_call(b, rt.js_wasm_funcs[0]); w_drop(b);
+                w_local_get(b, 10); w_call(b, rt.fn_enter_realm); w_local_get(b, 19); w_return(b);
+            w_end(b); w_unreachable(b); w_end(b); w_drop(b);
+            w_local_get(b, 10); w_call(b, rt.fn_enter_realm);
+            w_type_error(b, wm, rt, m, "Unable to initialize realm");
+        } else {
+            w_local_get(b, 10); w_call(b, rt.fn_enter_realm); w_local_get(b, 19); w_return(b);
+        }
+    w_end(b);
+    w_bi_case(b, BI_SHADOW_EVAL);
+        w_collection_brand(b, wm, rt, m, OK_SHADOW_REALM);
+        w_bi_arg(b, 0); w_local_set(b, 15);
+        w_has_tag_local(b, 15, TAG_STR); w_i32_eqz(b);
+        w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected source text"); w_end(b);
+        w_call(b, rt.fn_throw_unsupported_eval); w_unreachable(b);
+    w_end(b);
+    w_bi_case(b, BI_SHADOW_IMPORT);
+        w_collection_brand(b, wm, rt, m, OK_SHADOW_REALM);
+        w_bi_arg(b, 0); w_call(b, rt.fn_to_str); w_local_set(b, 15);
+        w_bi_arg(b, 1); w_local_set(b, 16);
+        w_has_tag_local(b, 16, TAG_STR); w_i32_eqz(b);
+        w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected export name"); w_end(b);
+        if rt.g_modules >= 0 {
+            w_global_get(b, rt.g_realm); w_local_set(b, 10);
+            w_local_get(b, 9); w_i32_load(b, 24); w_call(b, rt.fn_enter_realm);
+            w_local_get(b, 15); w_i64_const(b, JS_UNDEF); w_i32_const(b, rt.entry_unit * 4); w_call(b, rt.fn_dynamic_import);
+            w_local_get(b, 10); w_call(b, rt.fn_enter_realm);
+            for k in 2 {
+                w_i32_const(b, 0); w_i32_const(b, 0); w_i32_const(b, 1);
+                w_i32_const(b, if k == 0 { BI_SHADOW_EXPORT } else { BI_SHADOW_REJECT });
+                w_call(b, rt.fn_new_fn); w_local_tee(b, 17); w_i32_wrap_i64(b); w_local_tee(b, 10);
+                w_i32_const(b, OF_NO_CTOR); w_i32_store(b, 20);
+                w_local_get(b, 10); w_local_get(b, 16); w_i64_store(b, 40);
+                w_local_get(b, 17);
+            }
+            w_i32_const(b, 0); w_call(b, rt.fn_promise_then); w_return(b);
+        } else {
+            w_block(b, WT_I64); w_try_table_catch(b, WT_VOID, rt.tag_js_exn, 0);
+                w_type_error(b, wm, rt, m, "Module was not linked");
+            w_end(b); w_unreachable(b); w_end(b);
+            w_call(b, rt.fn_promise_reject_val); w_return(b);
+        }
+    w_end(b);
+    w_bi_case(b, BI_SHADOW_EXPORT);
+        w_bi_arg(b, 0); w_local_set(b, 15);
+        w_local_get(b, 15); w_i32_wrap_i64(b); w_local_get(b, 1); w_call(b, rt.fn_prop_find_own); w_i32_eqz(b);
+        w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Missing module export"); w_end(b);
+        w_local_get(b, 15); w_local_get(b, 1); w_call(b, rt.fn_prop_get); w_call(b, rt.fn_shadow_value); w_return(b);
+    w_end(b);
+    w_bi_case(b, BI_SHADOW_REJECT); w_type_error(b, wm, rt, m, "ShadowRealm import failed"); w_end(b);
 }

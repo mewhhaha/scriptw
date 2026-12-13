@@ -106,6 +106,7 @@ const IR_MODULE_REGISTER: i64 = 155; // closure -> () with unit id, initial stat
 const IR_MODULE_EXPORT: i64 = 156; // unit, public name, cell slot or encoded namespace
 const IR_MODULE_GET: i64 = 157; // push namespace or import.meta
 const IR_MODULE_LOAD: i64 = 158; // evaluate static dependency
+const IR_MODULE_READY: i64 = 163; // end of graph setup, before running entry code
 const IR_SET_RECEIVER: i64 = 162; // base, key, value, receiver -> value
 const IR_MODULE_DATA: i64 = 161; // push default value from a data module
 const IR_MODULE_ARM: i64 = 160; // activate deferred namespace after linking
@@ -356,6 +357,7 @@ fn ir_op_name(code: i64) -> const u8[:] {
     if code == IR_MODULE_LOAD { return "module.load"; }
     if code == IR_SET_RECEIVER { return "set.receiver"; }
     if code == IR_MODULE_DATA { return "module.data"; }
+    if code == IR_MODULE_READY { return "module.ready"; }
     if code == IR_MODULE_ARM { return "module.arm"; }
     if code == IR_DYNAMIC_IMPORT { return "import"; }
     if code == IR_RESOURCE_BEGIN { return "resource_begin"; }

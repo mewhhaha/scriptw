@@ -67,6 +67,7 @@ const GC_CACHED: i64 = 5;
 const GC_WEAK_TABLE: i64 = 6;
 const GC_WEAK_COLLECTION: i64 = 7;
 const GC_BIN_MAX: i64 = 512;
+const OK_SHADOW_REALM: i64 = 55;
 const OK_REGISTRY: i64 = 54;
 const OK_WEAK_REF: i64 = 26;
 const OF_DERIVED: i64 = 8192;
@@ -851,6 +852,12 @@ const BI_AGENT_NOW: i64 = 1111;
 const BI_AGENT_SLEEP: i64 = 1112;
 const BI_AGENT_REPORT: i64 = 1113;
 const BI_AGENT_START: i64 = 1114;
+const BI_SHADOW_CTOR: i64 = 1115;
+const BI_SHADOW_EVAL: i64 = 1116;
+const BI_SHADOW_IMPORT: i64 = 1117;
+const BI_SHADOW_EXPORT: i64 = 1118;
+const BI_SHADOW_REJECT: i64 = 1119;
+const BI_SHADOW_WRAP: i64 = 1120;
 const BI_WEAK_REF: i64 = 394;
 const BI_DEREF: i64 = 395;
 const BI_TARR_SUBARRAY: i64 = 396;
@@ -954,8 +961,11 @@ root struct RtPlan {
     g_gc_requested: i64 = -1,
     g_heap_ptr: i64 = -1,
     g_arg_sp: i64 = -1,
-    // Only the conformance host exposes multiple realms. The realm-local
-    // globals are contiguous, from g_global_obj through g_tarr_proto.
+    test_host: bool = false,
+    g_shadow_proto: i64 = -1,
+    fn_shadow_value: i64 = -1,
+    fn_shadow_call: i64 = -1,
+    // The realm-local globals are contiguous from g_global_obj through g_tarr_proto.
     g_realm: i64 = -1,
     fn_enter_realm: i64 = -1,
     g_global_obj: i64 = -1,
@@ -972,7 +982,9 @@ root struct RtPlan {
     g_async_stack_proto: i64 = -1,
     has_defer: bool = false,
     g_module_active: i64 = -1,
-    module_base: i64 = 0,
+    g_modules: i64 = -1,
+    module_bytes: i64 = 0,
+    entry_unit: i64 = 0,
     module_cells: i64 = 0,
     fn_module_job: i64 = -1,
     fn_module_load: i64 = -1,

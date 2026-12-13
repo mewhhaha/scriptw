@@ -95,6 +95,14 @@ recursive fn module_path_parts(m: const Model&, a: const Ast&, unit: ModuleUnit,
     return false;
 }
 
+// As with import(), only statically discoverable files can be linked.
+fn module_import_value(m: const Model&, a: const Ast&, e: ExprNode) -> bool {
+    if e.kind != EXPR_CALL || e.c == 0 { return false; }
+    let callee = a.exprs[e.a];
+    return callee.kind == EXPR_MEMBER && (callee.flags & EF_COMPUTED) == 0 &&
+        model_atom_bytes(m, callee.b) == "importValue";
+}
+
 fn module_collect(m: Model&, a: Ast&, owner: i64, expr_start: i64) {
     let unit = a.units[owner];
     for i in unit.count {
@@ -134,6 +142,12 @@ fn module_collect(m: Model&, a: Ast&, owner: i64, expr_start: i64) {
     for j in a.exprs.len - expr_start {
         let id = expr_start+j;
         let e = a.exprs[id];
+        if module_import_value(m, a, e) {
+            let arg = a.exprs[a.ids[e.b]];
+            if arg.kind == EXPR_STR {
+                let _target = module_request(m, a, owner, arg.a, MODULE_JS);
+            } else { computed = true; computed_js = true; }
+        }
         if e.kind == EXPR_IMPORT && e.op == 2 { a.has_defer = true; }
         if e.kind == EXPR_META || e.kind == EXPR_IMPORT { a.exprs[id].c = owner; }
         if e.kind == EXPR_IMPORT && e.a >= 0 && a.exprs[e.a].kind == EXPR_STR {
@@ -200,7 +214,7 @@ fn module_data(m: Model&, a: Ast&, source: u8[:], fmt: i64) {
 fn discover_modules(m: Model&, a: Ast&, source_name: const u8[:]) {
     var needed = a.is_module || a.entry_unit > 0;
     if !needed {
-        for e in a.exprs { if e.kind == EXPR_IMPORT { needed = true; break; } }
+        for e in a.exprs { if e.kind == EXPR_IMPORT || module_import_value(m, a, e) { needed = true; break; } }
     }
     if !needed { return; }
     let entry = model_intern(m, source_name);

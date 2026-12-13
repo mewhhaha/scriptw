@@ -1420,7 +1420,7 @@ fn emit_rt_throw_err(wm: WasmModule&, rt: RtPlan&, m: Model&) {
 // rt_throw_unsupported_eval(): explicitly reports dynamic source evaluation as unsupported in standalone Wasm.
 fn emit_rt_throw_unsupported_eval(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
-    if rt.g_realm >= 0 {
+    if rt.test_host {
         // A caught EvalError must still be reported by the conformance host.
         let msg = "UnsupportedError: dynamic source evaluation is unsupported in standalone Wasm\n";
         w_i32_const(b, rt_static_str(wm, rt, m, msg) + 8); w_i32_const(b, msg.len); w_call(b, rt.fn_write_stderr);

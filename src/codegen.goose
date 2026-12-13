@@ -14,6 +14,7 @@ import rt_core;
 import rt_gc;
 import rt_math;
 import rt_obj;
+import rt_shadow;
 import rt_bytes;
 import rt_bigint;
 import rt_extra;
@@ -411,12 +412,18 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_local_set(b, js_loc_base + op.a);
         } else if c == IR_LOCAL_TEE {
             w_local_tee(b, js_loc_base + op.a);
+        } else if c == IR_MODULE_READY {
+            // The host passes a nonzero argc only when linking a new
+            // realm. Create its fresh module cells without executing main.
+            w_local_get(b, 3); w_if(b, WT_VOID);
+                w_trace_leave(b, rt); w_i64_const(b, JS_UNDEF); w_return(b);
+            w_end(b);
         } else if c >= IR_MODULE_REGISTER && c <= IR_MODULE_DATA {
             emit_module_op(b, wm, rt, m, op, S1, T0);
         } else if c == IR_CELL_NEW {
             w_local_set(b, T0);
             if op.a > 0 {
-                w_i32_const(b, rt.module_cells + (op.a-1)*8);
+                w_module_ptr(b, rt, rt.module_cells + (op.a-1)*8);
             } else {
                 w_i32_const(b, 8);
                 w_call(b, rt.fn_alloc);
@@ -505,8 +512,10 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_i32_const(b, op.b);
             w_call(b, rt.fn_global_set);
         } else if c == IR_GLOBAL_DECL {
+            if fid == 0 && ir.unit_count > 0 { w_local_get(b, 3); w_i32_eqz(b); w_if(b, WT_VOID); }
             w_push_static_str_atom(b, wm, rt, m, op.a);
             w_call(b, rt.fn_global_decl);
+            if fid == 0 && ir.unit_count > 0 { w_end(b); }
         } else if c == IR_GLOBAL_TYPEOF {
             w_push_static_str_atom(b, wm, rt, m, op.a);
             w_call(b, rt.fn_global_typeof);
@@ -1419,8 +1428,7 @@ fn cg_emit_start(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&) {
             w_end(b);
         w_end(b);
         if ir.entry_unit > 0 {
-            let entry = module_addr(rt, ir.entry_unit);
-            w_i32_const(b, entry); w_i32_load(b, 48); w_local_tee(b, 0);
+            w_module_ptr(b, rt, ir.entry_unit * MODULE_SIZE); w_i32_load(b, 48); w_local_tee(b, 0);
             w_if(b, WT_VOID);
                 w_local_get(b, 0); w_i32_load(b, 24); w_i32_const(b, 2); w_i32_eq(b);
                 w_if(b, WT_VOID); w_local_get(b, 0); w_i64_load(b, 32); w_throw(b, rt.tag_js_exn); w_end(b);
@@ -1572,10 +1580,9 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     if ir.unit_count > 0 {
         rt.has_defer = ir.has_defer;
         rt.g_module_active = wm_add_global_i32(wm, true, 0);
-        rt.module_base = rt.data_end;
-        rt.data_end += ir.unit_count * MODULE_SIZE;
-        rt.module_cells = rt.data_end;
-        rt.data_end += ir.module_slots * 8;
+        rt.entry_unit = ir.entry_unit;
+        rt.module_cells = ir.unit_count * MODULE_SIZE;
+        rt.module_bytes = rt.module_cells + ir.module_slots * 8;
         rt.fn_module_load = wm_reserve_func(wm, ty_i32_i64);
         rt.fn_module_job = wm_reserve_func(wm, ty_i32_i64);
         let ty_import = wm_add_type(wm, p_i64_i64_i32[..], p_i64[..]);
@@ -1593,10 +1600,9 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.g_gc_work = wm_add_global_i32(wm, true, 0);
     rt.g_heap_ptr = wm_add_global_i32(wm, true, 0);
     rt.g_arg_sp = wm_add_global_i32(wm, true, 0);
-    if test_host {
-        rt.g_realm = wm_add_global_i32(wm, true, 0);
-        rt.fn_enter_realm = wm_reserve_func(wm, ty_i32_void);
-    }
+    rt.test_host = test_host;
+    rt.g_realm = wm_add_global_i32(wm, true, 0);
+    rt.fn_enter_realm = wm_reserve_func(wm, ty_i32_void);
     rt.g_global_obj = wm_add_global_i32(wm, true, 0);
     rt.g_obj_proto = wm_add_global_i32(wm, true, 0);
     rt.g_arr_proto = wm_add_global_i32(wm, true, 0);
@@ -1670,6 +1676,8 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.g_wrap_iter_proto = wm_add_global_i32(wm, true, 0);
     rt.g_helper_proto = wm_add_global_i32(wm, true, 0);
     rt.g_array_iter_proto = wm_add_global_i32(wm, true, 0);
+    rt.g_shadow_proto = wm_add_global_i32(wm, true, 0);
+    if ir.unit_count > 0 { rt.g_modules = wm_add_global_i32(wm, true, 0); }
     rt.g_registry_proto = wm_add_global_i32(wm, true, 0);
     rt.g_weak_ref_proto = wm_add_global_i32(wm, true, 0);
     for i in TAK_COUNT {
@@ -1791,7 +1799,9 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_ordinary_instanceof = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_instanceof = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_new_fn = wm_reserve_func(wm, rt.ty_new_fn);
+    rt.fn_shadow_value = wm_reserve_func(wm, rt.ty_i64_i64);
     rt.fn_call = wm_reserve_func(wm, rt.ty_call);
+    rt.fn_shadow_call = wm_reserve_func(wm, rt.ty_call);
     rt.fn_call_spread = wm_reserve_func(wm, ty_call_spread);
     rt.fn_function_realm = wm_reserve_func(wm, rt.ty_i32_i32);
     rt.fn_new = wm_reserve_func(wm, rt.ty_call);
@@ -2053,6 +2063,8 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_in(wm, rt, m);
     emit_rt_instanceof(wm, rt, m);
     emit_rt_new_fn(wm, rt, m);
+    emit_shadow_call(wm, rt, m);
+    emit_shadow_value(wm, rt, m);
     emit_rt_call(wm, rt, m);
     emit_rt_call_spread(wm, rt);
     emit_rt_function_realm(wm, rt, m);
@@ -2084,7 +2096,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_from(wm, rt, m);
     emit_stack(wm, rt, m);
     if ir.unit_count > 0 { emit_modules(wm, rt, m, ir); }
-    if test_host { emit_rt_enter_realm(wm, rt); }
+    emit_rt_enter_realm(wm, rt);
     emit_rt_init_realm(wm, rt, m);
     emit_calendar(wm, rt, m);
     emit_rt_date(wm, rt, m);
