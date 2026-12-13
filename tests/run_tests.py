@@ -262,6 +262,31 @@ print([1, 2, 3, 4].fill(0, 1, 3).join(","));
         False,
     ),
     (
+        "computed_field_names_at_class_definition",
+        """
+let log = [];
+function key(name) { log.push(name); return name; }
+function make(name) {
+    return class extends Object {
+        static [key("static")] = key("init");
+        [key(name)] = 3;
+        constructor() { super(); }
+    };
+}
+let A = make("x"), B = make("y");
+print(new A().x, new B().y, new A().x, A.static, log.join(","));
+function* g() {
+    class C { [yield "field"] = 9; static [yield "static"] = 10; }
+    return C;
+}
+const it = g(), sym = Symbol();
+print(it.next().value, it.next(sym).value);
+const C = it.next("z").value;
+print(new C()[sym], C.z);
+""",
+        False,
+    ),
+    (
         "classes_inheritance_super_private",
         """
 class Animal {

@@ -401,7 +401,7 @@ recursive fn res_class(r: Res&, a: const Ast&, cid: i64, func_id: i64, depth: i6
     for i in c.elems_len {
         let p = a.props[c.elems_start + i];
         let field_owner = if p.kind == PROP_FIELD && (p.flags & PF_STATIC) == 0 { c.ctor + 1 } else { func_id };
-        if (p.flags & PF_COMPUTED) != 0 { res_expr(r, a, p.key_expr, field_owner); }
+        if (p.flags & PF_COMPUTED) != 0 { res_expr(r, a, p.key_expr, func_id); }
         if p.kind == PROP_METHOD || p.kind == PROP_GET || p.kind == PROP_SET {
             if p.val_expr != c.ctor { res_func(r, a, p.val_expr, func_id); }
         } else if p.kind == PROP_FIELD && p.val_expr >= 0 {

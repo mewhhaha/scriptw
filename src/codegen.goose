@@ -874,9 +874,16 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_local_get(b, T0); w_local_get(b, T1); w_i32_const(b, 0); w_call(b, rt.fn_copy_properties);
         } else if c == IR_PROPERTY_KEY {
             w_local_set(b, T0); w_property_key(b, rt, T0); w_local_get(b, T0);
+        } else if c == IR_SET_FIELD_KEY {
+            let ctor = ir.funcs[op.c];
+            w_local_set(b, T0);
+            w_local_get(b, js_loc_base + op.b); w_i32_wrap_i64(b); w_i32_load(b, 28);
+            w_local_get(b, T0); w_i64_store(b, field_key_offset(ctor, op.a));
+        } else if c == IR_FIELD_KEY {
+            w_local_get(b, 0); w_i64_load(b, field_key_offset(f, op.a));
         } else if c == IR_CLOSURE {
             let tf = ir.funcs[op.a];
-            // The final environment slot records the class home object.
+            // The slot after the upvalues records the class home object.
             // new.target may be a further subclass and cannot stand in for it.
             // Named function expressions bind the function itself. They
             // never also have a method home object.
@@ -886,7 +893,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_i32_const(b, 0);
                 w_local_set(b, S2);
             } else {
-                w_i32_const(b, tf.upval_len * 4 + extra);
+                w_i32_const(b, tf.upval_len * 4 + extra + tf.field_key_count * 8);
                 w_call(b, rt.fn_alloc);
                 w_local_set(b, S2);
                 for u in tf.upval_len {
@@ -1618,4 +1625,9 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
 
     // 10. Serialize final WebAssembly binary!
     wm_emit(wm, out);
+}
+
+// Constructors keep computed field keys after the home object and optional callee.
+fn field_key_offset(ctor: IrFunc, slot: i64) -> i64 {
+    return ctor.upval_len * 4 + (if ctor.mapped_args { 16 } else { 8 }) + slot * 8;
 }
