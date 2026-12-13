@@ -1204,6 +1204,22 @@ try { new WeakRef(Symbol.for("x")); } catch (e) { print(e.name); }
         False,
     ),
     (
+        "generic_array_copies_and_spreadability",
+        """
+let a = [, 1, 2, 3];
+let b = a.concat({[Symbol.isConcatSpreadable]: true, 0: 42, length: 2});
+print(b.join(","), 0 in b, 5 in b);
+print(a.with(-2, 8).join(","), 0 in a.with(1, 7), a.toReversed().join(","));
+print(a.toSpliced(1, 2, 7).join(","), a.slice(0, -1).join(","));
+a.copyWithin(1, 0, 3);
+print(a.join(","), 1 in a);
+let src = {length: 4, 0: 1, 3: 7};
+Array.prototype.fill.call(src, 4, 1, -1);
+print(Array.prototype.slice.call(src).join(","));
+""",
+        False,
+    ),
+    (
         "generic_array_callbacks_and_holes",
         """
 const proto = {1: 9};

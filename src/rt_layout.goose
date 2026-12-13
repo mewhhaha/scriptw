@@ -158,6 +158,7 @@ const MEM_TMP_BUF: i64 = 256;       // 256-byte general scratch
 const MEM_DATA_START: i64 = 1024;   // start of static string data
 
 // Well-known symbol IDs.
+const SYM_CONCAT_SPREAD: i64 = 6;
 const SYM_UNSCOPABLES: i64 = 13;
 const SYM_SPECIES: i64 = 11;
 const SYM_ITERATOR: i64 = 1;
@@ -236,6 +237,10 @@ const BI_ARR_FLAT_MAP: i64 = 58;
 const BI_ARR_AT: i64 = 59;
 const BI_ARR_FIND_LAST: i64 = 428;
 const BI_ARR_FIND_LAST_INDEX: i64 = 429;
+const BI_ARR_COPY_WITHIN: i64 = 430;
+const BI_ARR_WITH: i64 = 431;
+const BI_ARR_TO_REVERSED: i64 = 432;
+const BI_ARR_TO_SPLICED: i64 = 433;
 const BI_ARR_TO_STRING: i64 = 60;
 // String
 const BI_STR_CTOR: i64 = 70;
