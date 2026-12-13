@@ -21,6 +21,7 @@ import rt_collection;
 import rt_iterator;
 import rt_instant;
 import rt_intl;
+import rt_locale;
 
 // Inline helper: define a non-constructible builtin method on target_ptr (stored in i32 local `obj_loc`),
 // using local 3 as scratch fn ptr so `.name` and `OF_NO_CTOR` are always set!
@@ -731,7 +732,14 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_i32_const(b, PDF_CONFIG | PDF_WRITABLE); w_call(b, rt.fn_prop_def_raw);
     w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
     w_push_static_str(b, wm, rt, m, "Intl"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+    w_def_builtin(b, wm, rt, m, 1, "getCanonicalLocales", BI_INTL_CANON, 1);
     w_def_builtin(b, wm, rt, m, 1, "supportedValuesOf", BI_INTL_VALUES, 1);
+    w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_locale_proto);
+    w_def_ctor(b, wm, rt, m, 1, 2, "Locale", BI_LOCALE_CTOR, 1, rt.g_locale_proto);
+    w_global_get(b, rt.g_locale_proto); w_local_tee(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
+    w_push_static_str(b, wm, rt, m, "Intl.Locale"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+    w_def_builtin(b, wm, rt, m, 1, "toString", BI_LOCALE_STRING, 0);
+    for k in 12 { w_intrinsic_getter(b, wm, rt, m, loc_field(k), BI_LOCALE_BASE + k); }
 
     w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_set(b, 1);
     w_local_get(b, 0); w_push_static_str(b, wm, rt, m, "Temporal"); w_local_get(b, 1); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);

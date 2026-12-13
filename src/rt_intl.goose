@@ -31,6 +31,9 @@ fn intl_values(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, key: const 
 }
 
 fn emit_intl_methods(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_local_get(b, 0); w_i32_const(b, BI_LOCALE_CTOR); w_i32_sub(b); w_i32_const(b, BI_LOCALE_LAST - BI_LOCALE_CTOR); w_i32_le_u(b);
+    w_if(b, WT_VOID); for i in 5 { w_local_get(b, i); } w_call(b, rt.fn_locale); w_return(b); w_end(b);
+    w_bi_case(b, BI_INTL_CANON); w_bi_arg(b, 0); w_call(b, rt.fn_loc_list); w_return(b); w_end(b);
     w_bi_case(b, BI_INTL_VALUES);
         w_bi_arg(b, 0); w_i32_const(b, 2); w_call(b, rt.fn_to_prim); w_local_set(b, 15);
         w_has_tag_local(b, 15, TAG_SYM); w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Unexpected symbol"); w_end(b);
