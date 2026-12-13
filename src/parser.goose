@@ -134,14 +134,48 @@ fn parse_prop_name_atom(l: Lexer&, m: Model&) -> i64 {
 // Check if current `(` starts an arrow function parameter list `( ... ) =>`.
 fn parse_is_paren_arrow(l: Lexer&, m: Model&) -> bool {
     let saved = lex_save(l);
-    lex_next(l, m); // skip '('
+    let diagnostics = m.diags.len;
+    let message_bytes = m.diag_bytes.len;
+    let had_error = m.has_error;
+    lex_next(l, m);
+    // Avoid scanning entire parenthesized expressions such as IIFEs.
+    let first = l.cur.kind;
+    if !parse_is_ident_like(l.cur) && first != TK_RPAREN && first != TK_LBRACE && first != TK_LBRACK && first != TK_ELLIPSIS {
+        lex_restore(l, saved);
+        return false;
+    }
     var depth: i64 = 1;
-    while l.cur.kind != TK_EOF && depth > 0 {
-        if l.cur.kind == TK_LPAREN { depth += 1; }
-        else if l.cur.kind == TK_RPAREN { depth -= 1; }
+    var braces: i64 = 0;
+    var templates: i64[>..] = [];
+    var operand = true;
+    while l.cur.kind != TK_EOF && depth > 0 && !m.has_error {
+        // A substitution closes at its original brace depth. Re-lex the
+        // tail before counting any parentheses in its literal text.
+        if l.cur.kind == TK_RBRACE && templates.len > 0 && braces == templates[templates.len - 1] {
+            lex_rescan_template_tail(l, m);
+            if l.cur.kind == TK_TPL_TAIL { templates.resize(templates.len - 1, 0); }
+        } else if operand && (l.cur.kind == TK_SLASH || l.cur.kind == TK_DIV_ASSIGN) {
+            lex_rescan_regex(l, m);
+        }
+        let k = l.cur.kind;
+        if k == TK_LPAREN { depth += 1; }
+        else if k == TK_RPAREN { depth -= 1; }
+        else if k == TK_LBRACE { braces += 1; }
+        else if k == TK_RBRACE { braces -= 1; }
+        else if k == TK_TPL_HEAD { templates.push(braces); }
+        if k != TK_INC && k != TK_DEC {
+            operand = k == TK_LPAREN || k == TK_LBRACK || k == TK_LBRACE ||
+                k == TK_TPL_HEAD || k == TK_TPL_MID || k == TK_KW_RETURN || k == TK_KW_THROW ||
+                (k >= TK_ELLIPSIS && k != TK_QDOT);
+        }
         lex_next(l, m);
     }
     let ok = depth == 0 && l.cur.kind == TK_ARROW && !l.cur.nl_before;
+    // Lexical goals for slash and braces depend on the expression grammar.
+    // Only the real parse can diagnose errors encountered by this probe.
+    m.diags.resize(diagnostics, Diagnostic {});
+    m.diag_bytes.resize(message_bytes, 0);
+    m.has_error = had_error;
     lex_restore(l, saved);
     return ok;
 }
