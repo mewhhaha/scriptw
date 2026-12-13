@@ -226,6 +226,9 @@ fn w_plain_join(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     }
     w_local_get(b, 25); w_f64_const(b, 1.0); w_f64_sub(b); w_local_set(b, 25);
     w_plain_regulate_day(b, wm, rt, m);
+    // A year in a month-day field bag affects February's length only.
+    w_plain_kind(b, OK_MONTH_DAY); w_is_op(b, BI_PLAIN_CTOR); w_i32_eqz(b); w_i32_and(b);
+    w_if(b, WT_VOID); w_f64_const(b, 1972.0); w_local_set(b, 24); w_end(b);
     w_local_get(b, 31); w_f64_const(b, 1000.0); w_f64_mul(b); w_local_get(b, 32); w_f64_add(b); w_local_set(b, 34);
     w_civil_join(b);
 }
@@ -605,7 +608,7 @@ fn w_plain_add(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_f64_const(b, -1.0); w_f64_const(b, 1.0); w_is_op(b, BI_PLAIN_SUBTRACT); w_select(b);
             w_f64_mul(b); w_f64_add(b); w_local_set(b, 24 + k);
         }
-        w_f64_const(b, 1.0); w_local_set(b, 26); w_civil_join(b); w_plain_new(b, wm, rt, m);
+        w_f64_const(b, 1.0); w_local_set(b, 26); w_civil_join(b); w_br(b, 2);
     w_end(b);
     w_local_get(b, 9); w_i32_load(b, 32); w_local_set(b, 7);
     w_bi_case(b, BI_PLAIN_SUBTRACT); w_local_get(b, 7); w_call(b, rt.fn_big_neg); w_local_set(b, 7); w_end(b);
@@ -646,62 +649,99 @@ fn w_plain_add(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 34); w_f64_const(b, 1000000.0); w_f64_div(b); w_f64_floor(b); w_local_set(b, 23);
     w_local_get(b, 21); w_local_get(b, 23); w_f64_add(b); w_local_set(b, 21);
     w_local_get(b, 34); w_local_get(b, 23); w_f64_const(b, 1000000.0); w_f64_mul(b); w_f64_sub(b); w_local_set(b, 34);
-    w_plain_new(b, wm, rt, m);
+}
+
+// WASI realtime reports nanoseconds since the Unix epoch. Convert only
+// the millisecond quotient to binary64 so the remainder stays exact.
+fn w_now(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_bi_case(b, BI_NOW_ZONE_ID); w_push_static_str(b, wm, rt, m, "UTC"); w_return(b); w_end(b);
+    w_i32_const(b, UTC_ZONE); w_local_set(b, 14);
+    w_is_op(b, BI_NOW_INSTANT); w_i32_eqz(b);
+    w_if(b, WT_VOID);
+        w_bi_arg(b, 0); w_local_tee(b, 16); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
+        w_if(b, WT_VOID); w_zone_code(b, wm, rt, m); w_end(b);
+    w_end(b);
+    w_i32_const(b, 0); w_i64_const(b, 1); w_i32_const(b, MEM_CLOCK_OUT); w_call(b, rt.imp_clock_time_get);
+    w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Realtime clock unavailable"); w_end(b);
+    w_i32_const(b, MEM_CLOCK_OUT); w_i64_load(b, 0); w_local_set(b, 17);
+    w_is_op(b, BI_NOW_INSTANT); w_is_op(b, BI_NOW_ZONED); w_i32_or(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 17); w_call(b, rt.fn_bigint_from_i64); w_local_set(b, 15);
+        w_bi_case(b, BI_NOW_INSTANT); w_timestamp_new(b, wm, rt, m, false);
+        w_else(b); w_timestamp_new(b, wm, rt, m, true); w_end(b);
+    w_end(b);
+    w_local_get(b, 17); w_i64_const(b, 1000000); w_i64_div_u(b); w_f64_convert_i64_u(b); w_local_set(b, 21);
+    w_local_get(b, 17); w_i64_const(b, 1000000); w_i64_rem_u(b); w_f64_convert_i64_u(b); w_local_set(b, 34);
+    w_local_get(b, 14); w_i32_const(b, UTC_ZONE); w_i32_ne(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 21); w_local_get(b, 14); w_f64_convert_i32_s(b); w_f64_const(b, 60000.0); w_f64_mul(b);
+        w_f64_add(b); w_local_set(b, 21);
+    w_end(b);
+    w_local_get(b, 0); w_i32_const(b, BI_NOW_DATE - OK_PLAIN_DATE); w_i32_sub(b); w_local_set(b, 12);
 }
 
 fn emit_plain(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     emit_plain_parse(wm, rt);
     var b: u8[>..] = [];
-    w_local_get(b, 0); w_i32_const(b, BI_PLAIN_CTOR); w_i32_sub(b); w_local_tee(b, 5);
-    w_i32_const(b, PLAIN_STRIDE); w_i32_div_u(b); w_i32_const(b, OK_PLAIN_DATE); w_i32_add(b); w_local_set(b, 12);
-    w_local_get(b, 5); w_i32_const(b, PLAIN_STRIDE); w_i32_rem_u(b); w_i32_const(b, BI_PLAIN_CTOR); w_i32_add(b); w_local_set(b, 0);
-    w_is_op(b, BI_PLAIN_CTOR); w_is_op(b, BI_PLAIN_FROM); w_i32_or(b);
-    w_if(b, WT_VOID);
-        w_bi_case(b, BI_PLAIN_CTOR); w_plain_ctor(b, wm, rt, m);
-        w_else(b); w_plain_from(b, wm, rt, m); w_end(b);
-        w_plain_new(b, wm, rt, m);
-    w_end(b);
-    w_is_op(b, BI_PLAIN_COMPARE); w_is_op(b, BI_PLAIN_EQUALS); w_i32_or(b);
-    w_if(b, WT_VOID); w_plain_compare(b, wm, rt, m); w_end(b);
-    w_bi_case(b, BI_PLAIN_VALUE); w_type_error(b, wm, rt, m, "Cannot coerce a plain Temporal value"); w_end(b);
-    w_plain_brand(b, wm, rt, m); w_plain_read(b);
-    w_bi_case(b, BI_PLAIN_WITH);
-        w_bi_arg(b, 0); w_local_set(b, 16); w_plain_bag(b, wm, rt, m); w_plain_new(b, wm, rt, m);
-    w_end(b);
-    w_bi_case(b, BI_PLAIN_CAL);
-        w_bi_arg(b, 0); w_local_set(b, 15); w_plain_calendar(b, wm, rt, m); w_plain_new(b, wm, rt, m);
-    w_end(b);
-    w_is_op(b, BI_PLAIN_ADD); w_is_op(b, BI_PLAIN_SUBTRACT); w_i32_or(b);
-    w_if(b, WT_VOID); w_plain_add(b, wm, rt, m); w_end(b);
-    w_local_get(b, 0); w_i32_const(b, BI_PLAIN_LOCALE); w_i32_le_u(b);
-    w_if(b, WT_VOID); w_plain_text(b, wm, rt, m); w_end(b);
-    w_bi_case(b, BI_PLAIN_ROUND);
-        w_plain_clock_options(b, wm, rt, m); w_plain_new(b, wm, rt, m);
-    w_end(b);
-    w_bi_case(b, BI_PLAIN_ZONE);
-        w_bi_arg(b, 0); w_local_set(b, 16); w_zoned_local(b, wm, rt, m);
-    w_end(b);
-    w_bi_case(b, BI_PLAIN_TO_MD); w_i32_const(b, OK_MONTH_DAY); w_local_set(b, 12); w_plain_new(b, wm, rt, m); w_end(b);
-    w_bi_case(b, BI_PLAIN_TO_YM); w_i32_const(b, OK_YEAR_MONTH); w_local_set(b, 12); w_plain_new(b, wm, rt, m); w_end(b);
-    w_bi_case(b, BI_PLAIN_DATE);
-        w_plain_partial(b); w_if(b, WT_VOID); w_partial_date(b, wm, rt, m); w_end(b);
-        w_i32_const(b, OK_PLAIN_DATE); w_local_set(b, 12);
-    w_end(b);
-    w_bi_case(b, BI_PLAIN_TIME); w_i32_const(b, OK_PLAIN_TIME); w_local_set(b, 12); w_end(b);
-    w_is_op(b, BI_PLAIN_DATETIME); w_is_op(b, BI_PLAIN_CLOCK); w_i32_or(b);
-    w_if(b, WT_VOID);
-        w_plain_midnight(b); w_local_set(b, 21); w_f64_const(b, 0.0); w_local_set(b, 34);
-        w_bi_arg(b, 0); w_local_tee(b, 15); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
+    // Each operation producing a plain value leaves its local milliseconds,
+    // nanosecond remainder and destination kind in 21, 34 and 12. Branch
+    // out to share one copy of the range checks and allocation sequence.
+    w_block(b, WT_VOID);
+        w_local_get(b, 0); w_i32_const(b, BI_NOW_DATE); w_i32_ge_u(b);
+        w_if(b, WT_VOID); w_now(b, wm, rt, m); w_br(b, 1); w_end(b);
+        w_local_get(b, 0); w_i32_const(b, BI_PLAIN_CTOR); w_i32_sub(b); w_local_tee(b, 5);
+        w_i32_const(b, PLAIN_STRIDE); w_i32_div_u(b); w_i32_const(b, OK_PLAIN_DATE); w_i32_add(b); w_local_set(b, 12);
+        w_local_get(b, 5); w_i32_const(b, PLAIN_STRIDE); w_i32_rem_u(b); w_i32_const(b, BI_PLAIN_CTOR); w_i32_add(b); w_local_set(b, 0);
+        w_is_op(b, BI_PLAIN_CTOR); w_is_op(b, BI_PLAIN_FROM); w_i32_or(b);
         w_if(b, WT_VOID);
-            w_builtin_one(b, rt, BI_PLAIN_FROM + 2 * PLAIN_STRIDE, 15, 11); w_i32_wrap_i64(b); w_local_set(b, 9);
-            w_local_get(b, 21); w_local_get(b, 9); w_f64_load(b, 40); w_f64_add(b); w_local_set(b, 21);
-            w_local_get(b, 9); w_i32_load(b, 24); w_f64_convert_i32_u(b); w_local_set(b, 34);
+            w_bi_case(b, BI_PLAIN_CTOR); w_plain_ctor(b, wm, rt, m);
+            w_else(b); w_plain_from(b, wm, rt, m); w_end(b);
+            w_br(b, 1);
         w_end(b);
-        w_i32_const(b, OK_PLAIN_DATETIME); w_local_set(b, 12); w_plain_new(b, wm, rt, m);
+        w_is_op(b, BI_PLAIN_COMPARE); w_is_op(b, BI_PLAIN_EQUALS); w_i32_or(b);
+        w_if(b, WT_VOID); w_plain_compare(b, wm, rt, m); w_end(b);
+        w_bi_case(b, BI_PLAIN_VALUE); w_type_error(b, wm, rt, m, "Cannot coerce a plain Temporal value"); w_end(b);
+        w_plain_brand(b, wm, rt, m); w_plain_read(b);
+        w_bi_case(b, BI_PLAIN_WITH);
+            w_bi_arg(b, 0); w_local_set(b, 16); w_plain_bag(b, wm, rt, m); w_br(b, 1);
+        w_end(b);
+        w_bi_case(b, BI_PLAIN_CAL);
+            w_bi_arg(b, 0); w_local_set(b, 15); w_plain_calendar(b, wm, rt, m); w_br(b, 1);
+        w_end(b);
+        w_is_op(b, BI_PLAIN_ADD); w_is_op(b, BI_PLAIN_SUBTRACT); w_i32_or(b);
+        w_if(b, WT_VOID); w_plain_add(b, wm, rt, m); w_br(b, 1); w_end(b);
+        w_local_get(b, 0); w_i32_const(b, BI_PLAIN_LOCALE); w_i32_le_u(b);
+        w_if(b, WT_VOID); w_plain_text(b, wm, rt, m); w_end(b);
+        w_bi_case(b, BI_PLAIN_ROUND);
+            w_plain_clock_options(b, wm, rt, m); w_br(b, 1);
+        w_end(b);
+        w_bi_case(b, BI_PLAIN_ZONE);
+            w_bi_arg(b, 0); w_local_set(b, 16); w_zoned_local(b, wm, rt, m);
+        w_end(b);
+        w_bi_case(b, BI_PLAIN_TO_MD); w_i32_const(b, OK_MONTH_DAY); w_local_set(b, 12); w_br(b, 1); w_end(b);
+        w_bi_case(b, BI_PLAIN_TO_YM); w_i32_const(b, OK_YEAR_MONTH); w_local_set(b, 12); w_br(b, 1); w_end(b);
+        w_bi_case(b, BI_PLAIN_DATE);
+            w_plain_partial(b); w_if(b, WT_VOID); w_partial_date(b, wm, rt, m); w_end(b);
+            w_i32_const(b, OK_PLAIN_DATE); w_local_set(b, 12);
+        w_end(b);
+        w_bi_case(b, BI_PLAIN_TIME); w_i32_const(b, OK_PLAIN_TIME); w_local_set(b, 12); w_end(b);
+        w_is_op(b, BI_PLAIN_DATETIME); w_is_op(b, BI_PLAIN_CLOCK); w_i32_or(b);
+        w_if(b, WT_VOID);
+            w_plain_midnight(b); w_local_set(b, 21); w_f64_const(b, 0.0); w_local_set(b, 34);
+            w_bi_arg(b, 0); w_local_tee(b, 15); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
+            w_if(b, WT_VOID);
+                w_builtin_one(b, rt, BI_PLAIN_FROM + 2 * PLAIN_STRIDE, 15, 11); w_i32_wrap_i64(b); w_local_set(b, 9);
+                w_local_get(b, 21); w_local_get(b, 9); w_f64_load(b, 40); w_f64_add(b); w_local_set(b, 21);
+                w_local_get(b, 9); w_i32_load(b, 24); w_f64_convert_i32_u(b); w_local_set(b, 34);
+            w_end(b);
+            w_i32_const(b, OK_PLAIN_DATETIME); w_local_set(b, 12); w_br(b, 1);
+        w_end(b);
+        w_local_get(b, 0); w_i32_const(b, BI_PLAIN_YEAR); w_i32_lt_u(b);
+        w_br_if(b, 0);
+        w_local_get(b, 0); w_i32_const(b, BI_PLAIN_YEAR - BI_ZONE_YEAR); w_i32_sub(b); w_local_set(b, 0);
+        w_civil_fields(b, wm, rt, m); w_i64_const(b, JS_UNDEF);
+        w_return(b);
     w_end(b);
-    w_local_get(b, 0); w_i32_const(b, BI_PLAIN_YEAR); w_i32_lt_u(b);
-    w_if(b, WT_VOID); w_plain_new(b, wm, rt, m); w_end(b);
-    w_local_get(b, 0); w_i32_const(b, BI_PLAIN_YEAR - BI_ZONE_YEAR); w_i32_sub(b); w_local_set(b, 0);
-    w_civil_fields(b, wm, rt, m); w_i64_const(b, JS_UNDEF);
+    w_plain_new(b, wm, rt, m);
     wm_set_func_body(wm, rt.fn_plain, 10, 6, 16, b[..]);
 }

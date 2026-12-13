@@ -658,6 +658,17 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_push_static_str(b, wm, rt, m, "Temporal"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
     w_local_get(b, 1); w_global_set(b, rt.g_temporal);
     w_init_plain(b, wm, rt, m);
+    w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_set(b, 2);
+    w_local_get(b, 1); w_push_static_str(b, wm, rt, m, "Now"); w_local_get(b, 2); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
+    w_i32_const(b, PDF_CONFIG | PDF_WRITABLE); w_call(b, rt.fn_prop_def_raw);
+    w_local_get(b, 2); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG); w_push_static_str(b, wm, rt, m, "Temporal.Now");
+    w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+    w_def_builtin(b, wm, rt, m, 2, "plainDateISO", BI_NOW_DATE, 0);
+    w_def_builtin(b, wm, rt, m, 2, "plainDateTimeISO", BI_NOW_DATETIME, 0);
+    w_def_builtin(b, wm, rt, m, 2, "plainTimeISO", BI_NOW_TIME, 0);
+    w_def_builtin(b, wm, rt, m, 2, "instant", BI_NOW_INSTANT, 0);
+    w_def_builtin(b, wm, rt, m, 2, "zonedDateTimeISO", BI_NOW_ZONED, 0);
+    w_def_builtin(b, wm, rt, m, 2, "timeZoneId", BI_NOW_ZONE_ID, 0);
     w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_duration_proto);
     w_def_ctor(b, wm, rt, m, 1, 2, "Duration", BI_DURATION_CTOR, 0, rt.g_duration_proto);
     w_def_builtin(b, wm, rt, m, 2, "from", BI_DURATION_FROM, 1);
@@ -4154,7 +4165,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_call(b, rt.fn_duration); w_return(b);
     w_end(b);
     emit_instant_methods(b, wm, rt, m);
-    w_local_get(b, 0); w_i32_const(b, BI_PLAIN_CTOR); w_i32_sub(b); w_i32_const(b, 5 * PLAIN_STRIDE); w_i32_lt_u(b);
+    w_local_get(b, 0); w_i32_const(b, BI_PLAIN_CTOR); w_i32_sub(b); w_i32_const(b, BI_NOW_ZONE_ID - BI_PLAIN_CTOR); w_i32_le_u(b);
     w_if(b, WT_VOID);
         for i in 5 { w_local_get(b, i); }
         w_call(b, rt.fn_plain); w_return(b);
