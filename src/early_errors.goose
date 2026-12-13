@@ -43,6 +43,7 @@ root struct EeChecker {
     decls: EeDecl[>..<] = [],
     labels: EeLabel[>..<] = [],
     private_props: i64[>..] = [],
+    private_seen: i64[>..] = [],
 }
 
 fn ee_is_restricted_strict_ident(atom: i64) -> bool {
@@ -287,19 +288,27 @@ recursive fn ee_check_class(ec: EeChecker&, m: Model&, a: const Ast&, cid: i64, 
             }
         }
         if (p.flags & PF_PRIVATE) != 0 {
-            var j = mark;
-            while j < ec.private_props.len {
-                let prev = a.props[ec.private_props[j]];
-                if prev.key_atom == p.key_atom {
-                    let pair = (p.kind == PROP_GET && prev.kind == PROP_SET) || (p.kind == PROP_SET && prev.kind == PROP_GET);
-                    if !pair || (p.flags & PF_STATIC) != (prev.flags & PF_STATIC) {
-                        model_error(m, DIAG_EARLY, p.pos, "duplicate private name");
-                    }
+            // The declaration scan finishes and releases its lookup
+            // table before recursively checking nested classes.
+            if ec.private_seen.len <= p.key_atom { ec.private_seen.resize(m.atoms.len, -1); }
+            let seen = ec.private_seen[p.key_atom];
+            if seen >= 0 {
+                let prev = a.props[seen];
+                let pair = (p.kind == PROP_GET && prev.kind == PROP_SET) || (p.kind == PROP_SET && prev.kind == PROP_GET);
+                if !pair || (p.flags & PF_STATIC) != (prev.flags & PF_STATIC) {
+                    model_error(m, DIAG_EARLY, p.pos, "duplicate private name");
                 }
-                j += 1;
+                // A third member is never valid, even a second pair.
+                ec.private_seen[p.key_atom] = -2;
+            } else {
+                if seen == -2 { model_error(m, DIAG_EARLY, p.pos, "duplicate private name"); }
+                ec.private_seen[p.key_atom] = c.elems_start + i;
             }
             ec.private_props.push(c.elems_start + i);
         }
+    }
+    for i in ec.private_props.len - mark {
+        ec.private_seen[a.props[ec.private_props[mark + i]].key_atom] = -1;
     }
     var ctor_count: i64 = 0;
     for i in c.elems_len {

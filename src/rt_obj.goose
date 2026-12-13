@@ -1035,6 +1035,22 @@ fn w_array_lookup(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, key: i64
     w_end(b);
 }
 
+// A large class can define thousands of fields. Emit these checks
+// once and pass the already resolved key to the shared definition path.
+fn emit_rt_define_private(wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    var b: u8[>..] = [];
+    w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 4);
+    w_i32_load(b, 0); w_i32_const(b, OK_MODULE); w_i32_eq(b);
+    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Cannot add private field to module namespace"); w_end(b);
+    w_local_get(b, 4); w_i32_load(b, 20); w_i32_const(b, OF_NO_EXT); w_i32_and(b);
+    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Cannot add private member to non-extensible object"); w_end(b);
+    w_local_get(b, 4); w_local_get(b, 1); w_call(b, rt.fn_prop_find_own);
+    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Duplicate private member"); w_end(b);
+    w_local_get(b, 4); w_local_get(b, 1); w_local_get(b, 2); w_local_get(b, 3); w_call(b, rt.fn_prop_def_raw);
+    w_local_get(b, 0);
+    wm_set_func_body(wm, rt.fn_define_private, 1, 0, 0, b[..]);
+}
+
 fn w_private_key(b: u8[>..]&, key: i64) {
     w_local_get(b, key); w_i64_const(b, TAG_MASK | PRIVATE_KEY); w_i64_and(b);
     w_i64_const(b, TAG_SYM | PRIVATE_KEY); w_i64_eq(b);

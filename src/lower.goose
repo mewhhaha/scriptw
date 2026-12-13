@@ -197,8 +197,10 @@ fn low_ident_write(ir: IrModule&, m: Model&, r: const Res&, ctx: LowerCtx&, atom
 // A private key denotes a lexical cell address, never a JS property name.
 // Bit zero selects a captured cell instead of a local cell.
 fn low_private_key(r: const Res&, bid: i64, upval: i64) -> i64 {
-    if upval >= 0 { return PRIVATE_KEY | (upval << 1) | 1; }
-    return PRIVATE_KEY | (r.bindings[bid].slot << 1);
+    let offset = bid - r.bindings[bid].private_base;
+    let key = PRIVATE_KEY | (offset << 33);
+    if upval >= 0 { return key | (upval << 1) | 1; }
+    return key | (r.bindings[bid].slot << 1);
 }
 
 fn low_private_ref(r: const Res&, eid: i64) -> i64 {
@@ -209,14 +211,14 @@ fn low_private_decl(r: const Res&, index: i64, fid: i64) -> i64 {
     let bid = r.private_binding[index];
     let f = r.funcs[fid];
     for i in f.upval_len {
-        if r.upvals[f.upval_start + i].binding_id == bid { return low_private_key(r, bid, i); }
+        if r.upvals[f.upval_start + i].binding_id == r.bindings[bid].private_base { return low_private_key(r, bid, i); }
     }
     return low_private_key(r, bid, -1);
 }
 
 fn low_class_cell(ir: IrModule&, r: const Res&, bid: i64) {
     ir_emit(ir, IR_TDZ_VAL, 0, 0, 0);
-    if r.bindings[bid].captured || r.bindings[bid].kind == BK_PRIVATE { ir_emit(ir, IR_CELL_NEW, 0, 0, 0); }
+    if r.bindings[bid].captured { ir_emit(ir, IR_CELL_NEW, 0, 0, 0); }
     ir_emit(ir, IR_LOCAL_SET, r.bindings[bid].slot, 0, 0);
 }
 
@@ -993,13 +995,18 @@ recursive fn low_class_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
     ctx.is_strict = true;
     let cbid = r.class_inner[cid];
     if cbid >= 0 { low_class_cell(ir, r, cbid); }
+    var private_base: i64 = -1;
+    var private_count: i64 = 0;
     for i in c.elems_len {
-        let index = c.elems_start + i;
-        let bid = r.private_binding[index];
+        let bid = r.private_binding[c.elems_start + i];
         if bid < 0 { continue; }
-        var seen = false;
-        for j in i { if r.private_binding[c.elems_start + j] == bid { seen = true; break; } }
-        if !seen { low_class_cell(ir, r, bid); }
+        private_base = r.bindings[bid].private_base;
+        if bid - private_base >= private_count { private_count = bid - private_base + 1; }
+    }
+    if private_base >= 0 {
+        ir_emit(ir, IR_TDZ_VAL, 0, 0, 0);
+        ir_emit(ir, IR_CELL_NEW, 0, private_count, 0);
+        ir_emit(ir, IR_LOCAL_SET, r.bindings[private_base].slot, 0, 0);
     }
     var super_local: i64 = -1;
     if c.super_expr >= 0 {
@@ -1391,6 +1398,47 @@ recursive fn low_super_store(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
 
 // NamedEvaluation only applies to the immediate anonymous definition.
 // The inferred name is metadata and does not introduce a lexical binding.
+// Dense primitive literals have no observable evaluation steps. Retain
+// the dimensions so every evaluation creates new arrays and new rows.
+fn low_literal_array(a: const Ast&, ir: IrModule&, array: ExprNode) -> bool {
+    if array.b < 32 { return false; }
+    var width: i64 = 0;
+    let first = a.ids[array.a];
+    if first >= 0 && a.exprs[first].kind == EXPR_ARRAY { width = a.exprs[first].b; }
+    let start = ir.literals.len;
+    for i in array.b {
+        var index = array.a + i;
+        if width > 0 {
+            let row = a.ids[index];
+            if row < 0 || a.exprs[row].kind != EXPR_ARRAY || a.exprs[row].b != width { break; }
+            index = a.exprs[row].a;
+        }
+        let count = if width > 0 { width } else { 1 };
+        for j in count {
+            let eid = a.ids[index + j];
+            if eid < 0 {
+                ir.literals.push(IrLiteral { code: IR_ARR_HOLE });
+                continue;
+            }
+            let e = a.exprs[eid];
+            if e.kind == EXPR_STR { ir.literals.push(IrLiteral { code: IR_STR, atom: e.a }); }
+            else if e.kind == EXPR_NUM { ir.literals.push(IrLiteral { code: IR_NUM, num: e.num }); }
+            else if e.kind == EXPR_BOOL { ir.literals.push(IrLiteral { code: IR_BOOL, atom: e.a }); }
+            else if e.kind == EXPR_NULL { ir.literals.push(IrLiteral { code: IR_NULL }); }
+            else {
+                ir.literals.resize(start, IrLiteral {});
+                return false;
+            }
+        }
+        if i + 1 == array.b {
+            ir_emit(ir, IR_LITERAL_ARRAY, start, array.b, width);
+            return true;
+        }
+    }
+    ir.literals.resize(start, IrLiteral {});
+    return false;
+}
+
 recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, eid: i64, inferred_name: i64) {
     if eid < 0 {
         ir_emit(ir, IR_UNDEF, 0, 0, 0);
@@ -1454,6 +1502,7 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
     }
 
     if e.kind == EXPR_ARRAY {
+        if low_literal_array(a, ir, e) { return; }
         ir_emit(ir, IR_NEW_ARR, e.b, 0, 0);
         for i in e.b {
             let elem = a.ids[e.a + i];

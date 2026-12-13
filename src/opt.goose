@@ -144,6 +144,7 @@ fn opt_record_op_needs(m: const Model&, ir: IrModule&, op: IrOp) {
        (c == IR_GLOBAL_SET && op.a == ATOM_PROTO) {
         ir.needs |= NEED_ACTIVE_CALLS;
     }
+    if c == IR_DEF_PROP && op.a >= PRIVATE_KEY { ir.needs |= NEED_PRIVATE_DEF; }
     if c == IR_DECORATE { ir.needs |= NEED_DECORATORS; }
     if c == IR_STR || c == IR_PRINT_STR_LIT {
         let _ = ir_intern_str_atom(ir, m, op.a);
@@ -175,7 +176,7 @@ fn opt_record_op_needs(m: const Model&, ir: IrModule&, op: IrOp) {
         ir.needs |= NEED_HEAP;
     } else if c == IR_NEW_OBJ || c == IR_ELEM_GET || c == IR_ELEM_SET || c == IR_ELEM_DEL || c == IR_DEF_ELEM || c == IR_DEF_ACCESSOR || c == IR_OBJ_SPREAD || c == IR_SET_PROTO || c == IR_GET_PROTO || c == IR_ENUM_BEGIN || c == IR_ENUM_NEXT || c == IR_PROPERTY_KEY || c == IR_OBJ_REST || c == IR_IN || c == IR_INSTANCEOF {
         ir.needs |= NEED_OBJ | NEED_ARR | NEED_STR | NEED_HEAP | NEED_REALM | NEED_EXN;
-    } else if c == IR_TEMPLATE || c == IR_NEW_ARR || c == IR_ARR_PUSH || c == IR_ARR_HOLE || c == IR_ARR_SPREAD || c == IR_ITER_TO_ARR || c == IR_GET_ITERATOR || c == IR_REQUIRE_OBJECT || c == IR_ARR_SLICE || c == IR_REST_ARR || c == IR_ARGUMENTS_OBJ {
+    } else if c == IR_TEMPLATE || c == IR_NEW_ARR || c == IR_LITERAL_ARRAY || c == IR_ARR_PUSH || c == IR_ARR_HOLE || c == IR_ARR_SPREAD || c == IR_ITER_TO_ARR || c == IR_GET_ITERATOR || c == IR_REQUIRE_OBJECT || c == IR_ARR_SLICE || c == IR_REST_ARR || c == IR_ARGUMENTS_OBJ {
         ir.needs |= NEED_ARR | NEED_OBJ | NEED_STR | NEED_HEAP | NEED_REALM | NEED_EXN;
     } else if c >= IR_MODULE_REGISTER && c <= IR_DYNAMIC_IMPORT {
         ir.needs |= NEED_FUNC | NEED_OBJ | NEED_ARR | NEED_STR | NEED_HEAP | NEED_REALM | NEED_EXN;

@@ -1161,6 +1161,7 @@ root struct RtPlan {
     fn_byte_decode: i64 = -1,
     fn_create_data: i64 = -1,
     fn_prop_def_raw: i64 = -1,
+    fn_define_private: i64 = -1,
     fn_index_key: i64 = -1,
     fn_order_keys: i64 = -1,
     fn_get_receiver: i64 = -1,

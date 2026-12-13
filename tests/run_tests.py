@@ -419,6 +419,43 @@ print(new Float64Array([0,2]).toLocaleString("th-u-nu-thai", options));
         False,
     ),
     (
+        "literal_storage_identity_and_fallback",
+        """
+        function make() { return [""" + ",".join(f'[{i},,"a",null,true]' for i in range(40)) + """]; }
+        const a = make(), b = make();
+        a[0][0] = 100;
+        delete a[1][2];
+        print(a[0][0], a[39][0], b[0][0], b[1][2], a[1].length, 1 in b[2], 2 in a[1], b[1][3], a[2][4]);
+        let k = 0;
+        function flat() { return [""" + ",".join(str(i) for i in range(40)) + """]; }
+        const values = flat();
+        values[39] = 100;
+        const dynamic = [""" + ",".join(str(i) for i in range(40)) + """, ++k];
+        print(flat()[39], values[39], dynamic[40], k);
+        """,
+        False,
+    ),
+    (
+        "private_name_group_identity",
+        """
+        function factory() {
+            return class {
+                #a = 1;
+                #b = 2;
+                get #c() { return this.#a + this.#b; }
+                set #c(v) { this.#b = v; }
+                #d() { return this.#c; }
+                static owns(o) { return #d in o; }
+                read(o) { o.#c = 5; return () => o.#d(); }
+            };
+        }
+        const A = factory(), B = factory(), a = new A(), b = new B();
+        print(A.owns(a), A.owns(b), B.owns(a), a.read(a)());
+        try { a.read(b); } catch (e) { print(e.name); }
+        """,
+        False,
+    ),
+    (
         "super_set_receiver_and_nested_private_scope",
         """
         class Base {

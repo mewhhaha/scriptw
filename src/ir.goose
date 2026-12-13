@@ -22,7 +22,7 @@ const IR_DUP: i64 = 11;
 const IR_LOCAL_GET: i64 = 15;   // a = local slot
 const IR_LOCAL_SET: i64 = 16;   // a = local slot (consumes value)
 const IR_LOCAL_TEE: i64 = 17;   // a = local slot (leaves value)
-const IR_CELL_NEW: i64 = 18;    // consumes init val -> pushes i64(cell_ptr)
+const IR_CELL_NEW: i64 = 18;    // b = private group size or 0 for one cell, consumes init val -> pushes i64(cell_ptr)
 const IR_CELL_GET: i64 = 19;    // a = local slot holding cell ptr -> pushes JSVal
 const IR_CELL_SET: i64 = 20;    // a = local slot holding cell ptr, consumes val
 const IR_UPVAL_GET: i64 = 21;   // a = upval idx -> pushes JSVal
@@ -110,6 +110,7 @@ const IR_MODULE_LOAD: i64 = 158; // evaluate static dependency
 // static/private flags, extra initializer list and field transform list.
 const IR_DECORATE: i64 = 164;
 const IR_INITIALIZERS: i64 = 165; // [value, receiver, list] -> value (a=1 for transforms)
+const IR_LITERAL_ARRAY: i64 = 166; // a = literal start, b = length, c = row width (0 for flat)
 const IR_MODULE_READY: i64 = 163; // end of graph setup, before running entry code
 const IR_SET_RECEIVER: i64 = 162; // base, key, value, receiver -> value
 const IR_MODULE_DATA: i64 = 161; // push default value from a data module
@@ -187,6 +188,7 @@ const NEED_EXN: i64 = 256;
 const NEED_REALM: i64 = 512;
 const NEED_BIGINT: i64 = 1024;
 const NEED_REGEX: i64 = 2048;
+const NEED_PRIVATE_DEF: i64 = 16384;
 const NEED_DECORATORS: i64 = 8192;
 const NEED_ACTIVE_CALLS: i64 = 4096;
 
@@ -224,7 +226,14 @@ struct DeferredDependency {
     async_module: bool = false,
 }
 
+struct IrLiteral {
+    code: i64 = 0,
+    atom: i64 = -1,
+    num: f64 = 0.0,
+}
+
 root struct IrModule {
+    literals: IrLiteral[>..] = [],
     deferred_deps: DeferredDependency[>..] = [],
     has_defer: bool = false,
     entry_unit: i64 = 0,
@@ -361,6 +370,7 @@ fn ir_op_name(code: i64) -> const u8[:] {
     if code == IR_MODULE_LOAD { return "module.load"; }
     if code == IR_SET_RECEIVER { return "set.receiver"; }
     if code == IR_MODULE_DATA { return "module.data"; }
+    if code == IR_LITERAL_ARRAY { return "literal.array"; }
     if code == IR_DECORATE { return "decorate"; }
     if code == IR_INITIALIZERS { return "initializers"; }
     if code == IR_MODULE_READY { return "module.ready"; }
@@ -430,7 +440,7 @@ fn ir_dump(m: const Model&, ir: const IrModule&, out: u8[>..]&) {
             if op.code == IR_NUM {
                 format(out, " ", op.num);
             } else if op.a >= PRIVATE_KEY && (op.code == IR_STR || op.code == IR_PROP_GET || op.code == IR_PROP_SET || op.code == IR_DEF_PROP) {
-                format(out, if (op.a & 1) != 0 { " private.upval " } else { " private.local " }, (op.a - PRIVATE_KEY) >> 1);
+                format(out, if (op.a & 1) != 0 { " private.upval " } else { " private.local " }, (op.a & (PRIVATE_KEY - 1)) >> 1, " index ", op.a >> 33);
             } else if op.code == IR_STR || op.code == IR_GLOBAL_GET || op.code == IR_GLOBAL_SET || op.code == IR_GLOBAL_DECL || op.code == IR_GLOBAL_TYPEOF || op.code == IR_PROP_GET || op.code == IR_PROP_SET || op.code == IR_DEF_PROP || op.code == IR_PRINT_STR_LIT || op.code == IR_BIGINT {
                 out.append(" \"");
                 out.append(model_atom_bytes(m, op.a));

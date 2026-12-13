@@ -257,11 +257,33 @@ fn cg_method_name(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, key: i64
 
 fn cg_key(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: const Model&, key: i64, base: i64) {
     if key < PRIVATE_KEY { w_push_static_str_atom(b, wm, rt, m, key); return; }
-    let index = (key - PRIVATE_KEY) >> 1;
+    let index = (key & (PRIVATE_KEY - 1)) >> 1;
     if (key & 1) != 0 {
         w_local_get(b, 0); w_i32_load(b, index * 4); w_i64_extend_i32_u(b);
     } else { w_local_get(b, base + index); }
+    let offset = (key >> 33) * 8;
+    if offset > 0 { w_i64_const(b, offset); w_i64_add(b); }
     w_i64_const(b, TAG_SYM | PRIVATE_KEY); w_i64_or(b);
+}
+
+// Only immutable primitives live in the data segment. Nested row
+// objects and their writable element storage are allocated on each run.
+fn cg_literal_data(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&, op: IrOp) -> i64 {
+    var bytes: u8[>..] = [];
+    let count = if op.c == 0 { op.b } else { op.b * op.c };
+    for i in count {
+        let v = ir.literals[op.a + i];
+        var bits = JS_HOLE;
+        if v.code == IR_NUM { bits = if v.num != v.num { CANON_NAN } else { binary::bits_of_f64(v.num) as! i64 }; }
+        else if v.code == IR_STR { bits = TAG_STR | rt_static_str_atom(wm, rt, m, v.atom); }
+        else if v.code == IR_BOOL { bits = if v.atom == 0 { JS_FALSE } else { JS_TRUE }; }
+        else if v.code == IR_NULL { bits = JS_NULL; }
+        for j in 8 { bytes.push(((bits >> (j * 8)) & 255) as! u8); }
+    }
+    let addr = rt_align8(rt.data_end);
+    wm_add_data(wm, addr, bytes[..]);
+    rt.data_end = addr + bytes.len;
+    return addr;
 }
 
 // Compile one IrFunc into a Wasm function body (either generic `ty_js_fn` or direct fast-entry).
@@ -425,7 +447,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             if op.a > 0 {
                 w_module_ptr(b, rt, rt.module_cells + (op.a-1)*8);
             } else {
-                w_i32_const(b, 8);
+                w_i32_const(b, if op.b > 0 { 8 * op.b } else { 8 });
                 w_call(b, rt.fn_alloc);
             }
             w_local_tee(b, S1);
@@ -789,6 +811,27 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_local_get(b, T0); w_global_set(b, site);
             w_end(b);
             w_global_get(b, site);
+        } else if c == IR_LITERAL_ARRAY {
+            let data = cg_literal_data(wm, rt, m, ir, op);
+            w_i32_const(b, op.b); w_call(b, rt.fn_new_arr); w_local_tee(b, T0);
+            w_i32_wrap_i64(b); w_local_tee(b, S0); w_i32_const(b, op.b); w_i32_store(b, 24);
+            w_local_get(b, S0); w_i32_load(b, 32);
+            if op.c == 0 {
+                w_i32_const(b, data); w_i32_const(b, op.b * 8); w_memory_copy(b);
+            } else {
+                w_local_set(b, S0);
+                w_i32_const(b, data); w_local_set(b, S1);
+                w_loop(b, WT_VOID);
+                    w_local_get(b, S0); w_i32_const(b, op.c); w_call(b, rt.fn_new_arr);
+                    w_local_tee(b, T1); w_i64_store(b, 0);
+                    w_local_get(b, T1); w_i32_wrap_i64(b); w_local_tee(b, S2); w_i32_const(b, op.c); w_i32_store(b, 24);
+                    w_local_get(b, S2); w_i32_load(b, 32); w_local_get(b, S1); w_i32_const(b, op.c * 8); w_memory_copy(b);
+                    w_local_get(b, S0); w_i32_const(b, 8); w_i32_add(b); w_local_set(b, S0);
+                    w_local_get(b, S1); w_i32_const(b, op.c * 8); w_i32_add(b); w_local_tee(b, S1);
+                    w_i32_const(b, data + op.b * op.c * 8); w_i32_lt_u(b); w_br_if(b, 0);
+                w_end(b);
+            }
+            w_local_get(b, T0);
         } else if c == IR_NEW_ARR {
             w_i32_const(b, op.a);
             w_call(b, rt.fn_new_arr);
@@ -849,22 +892,19 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_local_set(b, T1); w_push_static_str_atom(b, wm, rt, m, op.a); w_local_get(b, T1);
             }
             w_call(b, rt.fn_create_data);
+        } else if c == IR_DEF_PROP && op.a >= PRIVATE_KEY {
+            w_local_set(b, T1);
+            cg_key(b, wm, rt, m, op.a, js_loc_base);
+            w_local_get(b, T1);
+            w_i32_const(b, if op.b == 1 { PDF_PRIVATE_METHOD } else { 0 });
+            w_call(b, rt.fn_define_private);
         } else if c == IR_DEF_PROP {
             w_local_set(b, T1);
             w_local_tee(b, T0);
             w_i32_wrap_i64(b);
-            if op.a >= PRIVATE_KEY {
-                w_local_tee(b, S0); w_i32_load(b, 0); w_i32_const(b, OK_MODULE); w_i32_eq(b);
-                w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Cannot add private field to module namespace"); w_end(b);
-                w_local_get(b, S0); w_i32_load(b, 20); w_i32_const(b, OF_NO_EXT); w_i32_and(b);
-                w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Cannot add private member to non-extensible object"); w_end(b);
-                w_local_get(b, S0); cg_key(b, wm, rt, m, op.a, js_loc_base); w_call(b, rt.fn_prop_find_own);
-                w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Duplicate private member"); w_end(b);
-                w_local_get(b, S0);
-            }
             cg_key(b, wm, rt, m, op.a, js_loc_base);
             w_local_get(b, T1);
-            w_i32_const(b, if op.a >= PRIVATE_KEY { if op.b == 1 { PDF_PRIVATE_METHOD } else { 0 } } else if op.b == 1 { PDF_WRITABLE | PDF_CONFIG } else { PDF_DEFAULT });
+            w_i32_const(b, if op.b == 1 { PDF_WRITABLE | PDF_CONFIG } else { PDF_DEFAULT });
             w_call(b, rt.fn_prop_def_raw);
             w_local_get(b, T0);
         } else if c == IR_DEF_ELEM {
@@ -1461,26 +1501,50 @@ fn cg_emit_start(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&) {
 // top-level code, and allocate a JS string lazily on reflection.
 fn cg_function_sources(wm: WasmModule&, rt: RtPlan&, m: const Model&, ir: const IrModule&) {
     if ir.funcs.len <= 1 { return; }
-    var offsets: i64[>..] = [];
-    offsets.resize(m.src.len + 1, 0);
-    for f in ir.funcs {
-        if f.source_end > offsets[f.source_start] { offsets[f.source_start] = f.source_end; }
+    // Sort only reflected ranges. A per-source-byte offset table costs
+    // eight times the input, even for files with just one function.
+    var ids: i64[>..] = [];
+    for i in ir.funcs.len {
+        let f = ir.funcs[i];
+        if f.source_end > f.source_start { ids.push(i); }
+    }
+    var tmp: i64[>..] = [];
+    tmp.resize(ids.len, 0);
+    var counts: i64[>..] = [];
+    counts.resize(256, 0);
+    for pass in 4 {
+        let shift = pass * 8;
+        if (m.src.len >> shift) == 0 { break; }
+        for i in 256 { counts[i] = 0; }
+        for id in ids { counts[(ir.funcs[id].source_start >> shift) & 255] += 1; }
+        var cursor: i64 = 0;
+        for i in 256 {
+            let count = counts[i];
+            counts[i] = cursor;
+            cursor += count;
+        }
+        for id in ids {
+            let digit = (ir.funcs[id].source_start >> shift) & 255;
+            tmp[counts[digit]] = id;
+            counts[digit] += 1;
+        }
+        for i in ids.len { ids[i] = tmp[i]; }
     }
     var bytes: u8[>..] = [];
     rt.function_sources = rt_align8(rt.data_end);
     bytes.resize(wm.table_funcs.len * 8, 0);
     var end: i64 = 0;
-    for i in m.src.len {
-        if offsets[i] > end { end = offsets[i]; }
-        offsets[i] = rt.function_sources + bytes.len;
-        if i < end { bytes.push(m.src[i]); }
-    }
-    for fid in ir.funcs.len {
+    for fid in ids {
         let f = ir.funcs[fid];
-        if f.source_end <= f.source_start { continue; }
+        if end < f.source_start { end = f.source_start; }
+        let addr = rt.function_sources + bytes.len - (end - f.source_start);
+        if end < f.source_end {
+            bytes.append(m.src[end..f.source_end]);
+            end = f.source_end;
+        }
         let base = rt.js_table_slots[fid] * 8;
         for i in 4 {
-            bytes[base + i] = ((offsets[f.source_start] >> (8 * i)) & 255) as! u8;
+            bytes[base + i] = ((addr >> (8 * i)) & 255) as! u8;
             bytes[base + 4 + i] = (((f.source_end - f.source_start) >> (8 * i)) & 255) as! u8;
         }
     }
@@ -1762,6 +1826,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_typed_length = wm_reserve_func(wm, rt.ty_i32_i32);
     rt.fn_prop_bucket = wm_reserve_func(wm, rt.ty_i32_i64_i32);
     rt.fn_prop_find_own = wm_reserve_func(wm, rt.ty_i32_i64_i32);
+    if (ir.needs & NEED_PRIVATE_DEF) != 0 { rt.fn_define_private = wm_reserve_func(wm, rt.ty_i64_i64_i64_i32_i64); }
     rt.fn_prop_def_raw = wm_reserve_func(wm, rt.ty_i32_i64_i64_i32_i64);
     rt.fn_index_key = wm_reserve_func(wm, rt.ty_i32_i32);
     rt.fn_order_keys = wm_reserve_func(wm, rt.ty_i64_i64);
@@ -2030,6 +2095,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     if rt.fn_active_function >= 0 { emit_rt_active_function(wm, rt, m); }
     emit_rt_prop_find_own(wm, rt, m);
     emit_rt_prop_def_raw(wm, rt);
+    if rt.fn_define_private >= 0 { emit_rt_define_private(wm, rt, m); }
     emit_create_data(wm, rt, m);
     emit_byte_decode(wm, rt, m);
     emit_byte_encode(wm, rt, m);

@@ -109,7 +109,8 @@ const ATOM_PERFORMANCE: i64 = 73;
 const ATOM_AGGREGATE_ERROR: i64 = 74;
 
 // Source atoms fit in 32 bits. Bit 32 marks a private property operand
-// which is never materialized as a JavaScript string.
+// which is never materialized as a JavaScript string. Higher bits
+// identify a private name within the class allocation.
 const PRIVATE_KEY: i64 = 4294967296;
 
 root struct Model {

@@ -256,7 +256,9 @@ GOOSE_ARGS=(
   --stdlib "$STDLIB"
   --target wasm-direct
   --wasm-bundled-host
-  --wasm-max-pages 4096
+  # Goose divides this virtual address space among compiler data regions.
+  # Memory grows on demand, independently of generated JS modules.
+  --wasm-max-pages 32768
   --cache-dir "$CACHE_DIR"
   "$OPT_FLAG"
   -o "$BUILD_DIR/scriptw-compiler.wasm"

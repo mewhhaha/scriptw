@@ -21,6 +21,7 @@ const BK_WITH: i64 = 11;
 const BK_SELF: i64 = 10;
 
 struct Binding {
+    private_base: i64 = -1, // first binding of a contiguous group of private names
     module_slot: i64 = -1,
     import_unit: i64 = -1,
     import_name: i64 = -1,
@@ -420,16 +421,30 @@ recursive fn res_class(r: Res&, a: const Ast&, cid: i64, func_id: i64, depth: i6
         r.class_inner[cid] = inner;
     }
     if c.super_expr >= 0 { res_expr(r, a, c.super_expr, func_id); }
-    // Private names occupy their own lexical namespace. An accessor
-    // pair shares a single cell, fresh on every evaluation of the class.
+    // Allocate one local and capture one base per class evaluation.
+    // Bindings are contiguous here, so their distance from the base is
+    // also their private name index. A get/set pair shares one index.
+    let first = r.bindings.len;
     for i in c.elems_len {
         let index = c.elems_start + i;
         let p = a.props[index];
         if (p.flags & PF_PRIVATE) == 0 { continue; }
         let atom = -4 - p.key_atom;
-        var bid = res_lookup_in_scope(r, atom, depth + 1, func_id);
+        var bid: i64 = -1;
+        if p.kind == PROP_GET || p.kind == PROP_SET {
+            bid = res_lookup_in_scope(r, atom, depth + 1, func_id);
+            if bid < first { bid = -1; }
+        }
         if bid < 0 {
-            bid = res_add_binding(r, atom, BK_PRIVATE, func_id, true, false, false);
+            if r.bindings.len == first {
+                bid = res_add_binding(r, atom, BK_PRIVATE, func_id, true, false, false);
+                r.bindings[bid].private_base = first;
+            } else {
+                bid = r.bindings.len;
+                var entry = r.bindings[first];
+                entry.atom = atom;
+                r.bindings.push(entry);
+            }
             res_push_scope_binding(r, atom, bid, depth + 1, func_id);
         }
         r.private_binding[index] = bid;
@@ -450,7 +465,7 @@ recursive fn res_class(r: Res&, a: const Ast&, cid: i64, func_id: i64, depth: i6
         for j in p.decorators_len { res_expr(r, a, a.ids[p.decorators + j], func_id); }
         let field_owner = if (p.flags & PF_STATIC) == 0 { c.initializer + 1 } else { c.static_initializer + 1 };
         if (p.flags & PF_PRIVATE) != 0 && (p.kind == PROP_FIELD || (p.flags & PF_STATIC) == 0) {
-            let _ = res_ensure_upval(r, field_owner, r.private_binding[c.elems_start + i]);
+            let _ = res_ensure_upval(r, field_owner, first);
         }
         if (p.flags & PF_COMPUTED) != 0 { res_expr(r, a, p.key_expr, func_id); }
         if p.kind == PROP_METHOD || p.kind == PROP_GET || p.kind == PROP_SET {
@@ -494,7 +509,7 @@ recursive fn res_expr(r: Res&, a: const Ast&, eid: i64, func_id: i64) {
         let name = if e.kind == EXPR_PRIVATE_IN { e.a } else { e.b };
         let bid = res_lookup_any(r, -4 - name);
         r.expr_binding[eid] = bid;
-        if bid >= 0 { r.expr_upval[eid] = res_ensure_upval(r, func_id, bid); }
+        if bid >= 0 { r.expr_upval[eid] = res_ensure_upval(r, func_id, r.bindings[bid].private_base); }
     }
     if e.kind == EXPR_IDENT {
         let path = res_with_path(r, e.a, func_id);
