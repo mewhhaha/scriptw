@@ -266,3 +266,122 @@ fn emit_collection_methods(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&)
     w_local_get(b, 16); w_return(b);
     w_end(b);
 }
+
+// Call an intrinsic Set operation, bypassing overridden instance methods.
+// The element is in local 20 and the original arguments remain untouched.
+fn w_set_op(b: u8[>..]&, rt: const RtPlan&, bi: i64, target: i64) {
+    w_global_get(b, rt.g_arg_sp); w_local_tee(b, 11); w_local_get(b, 20); w_i64_store(b, 0);
+    w_local_get(b, 11); w_i32_const(b, 8); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
+    w_i32_const(b, bi); w_local_get(b, target); w_local_get(b, 11); w_i32_const(b, 1); w_i64_const(b, JS_UNDEF);
+    w_call(b, rt.fn_call_builtin); w_local_get(b, 11); w_global_set(b, rt.g_arg_sp);
+}
+
+fn w_is_op(b: u8[>..]&, bi: i64) {
+    w_local_get(b, 0); w_i32_const(b, bi); w_i32_eq(b);
+}
+
+// A fresh Set has no observers. Copy the ordered backing store directly.
+// Never consult the receiver's iterator, constructor, species or add method.
+fn w_copy_set(b: u8[>..]&, rt: const RtPlan&) {
+    w_global_get(b, rt.g_set_proto); w_call(b, rt.fn_new_obj); w_local_tee(b, 19); w_i32_wrap_i64(b); w_local_set(b, 10);
+    w_local_get(b, 10); w_i32_const(b, OK_SET); w_i32_store(b, 0);
+    w_local_get(b, 10); w_local_get(b, 9); w_i32_load(b, 24); w_i32_store(b, 24);
+    w_local_get(b, 10); w_local_get(b, 9); w_i32_load(b, 36); w_i32_store(b, 36);
+    w_local_get(b, 10); w_local_get(b, 9); w_i32_load(b, 28); w_i32_store(b, 28);
+    w_local_get(b, 10); w_local_get(b, 9); w_i32_load(b, 28); w_i32_const(b, 24); w_i32_mul(b); w_call(b, rt.fn_alloc); w_i32_store(b, 32);
+    w_local_get(b, 10); w_i32_load(b, 32); w_local_get(b, 9); w_i32_load(b, 32);
+    w_local_get(b, 9); w_i32_load(b, 24); w_i32_const(b, 24); w_i32_mul(b); w_memory_copy(b);
+}
+
+fn emit_set_algebra(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_local_get(b, 0); w_i32_const(b, BI_SET_UNION); w_i32_sub(b);
+    w_i32_const(b, BI_SET_DISJOINT - BI_SET_UNION); w_i32_le_u(b);
+    w_if(b, WT_VOID);
+    w_collection_brand(b, wm, rt, m, OK_SET);
+    // GetSetRecord observes size, has, then keys even when size lets a
+    // predicate exit immediately. 15=other, 16=has, 17=keys, 21=size.
+    w_bi_arg(b, 0); w_local_set(b, 15);
+    w_is_objlike_local(b, 15); w_i32_eqz(b);
+    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected set-like object"); w_end(b);
+    w_local_get(b, 15); w_push_static_str(b, wm, rt, m, "size"); w_call(b, rt.fn_prop_get);
+    w_call(b, rt.fn_to_num); w_f64_trunc(b); w_local_tee(b, 21); w_local_get(b, 21); w_f64_ne(b);
+    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Set size must be numeric"); w_end(b);
+    w_local_get(b, 21); w_f64_const(b, 0.0); w_f64_lt(b);
+    w_if(b, WT_VOID); w_i32_const(b, 3); w_push_static_str(b, wm, rt, m, "Negative set size"); w_call(b, rt.fn_throw_err); w_end(b);
+    for i in 2 {
+        w_local_get(b, 15);
+        if i == 0 { w_push_static_str(b, wm, rt, m, "has"); } else { w_push_static_str(b, wm, rt, m, "keys"); }
+        w_call(b, rt.fn_prop_get); w_local_set(b, 16 + i);
+        w_has_tag_local(b, 16 + i, TAG_FN); w_i32_eqz(b);
+        w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected callable set method"); w_end(b);
+    }
+    w_local_get(b, 9); w_i32_load(b, 36); w_f64_convert_i32_u(b); w_local_tee(b, 22); w_local_get(b, 21); w_f64_le(b); w_local_set(b, 6);
+    w_is_op(b, BI_SET_SUBSET); w_local_get(b, 6); w_i32_eqz(b); w_i32_and(b);
+    w_is_op(b, BI_SET_SUPERSET); w_local_get(b, 22); w_local_get(b, 21); w_f64_lt(b); w_i32_and(b); w_i32_or(b);
+    w_if(b, WT_VOID); w_i64_const(b, JS_FALSE); w_return(b); w_end(b);
+    w_i64_const(b, JS_TRUE); w_local_set(b, 19);
+    w_bi_case(b, BI_SET_INTERSECTION);
+        w_global_get(b, rt.g_set_proto); w_collection_new(b, rt, OK_SET);
+        w_local_get(b, 1); w_i32_wrap_i64(b); w_local_set(b, 9);
+    w_end(b);
+    w_bi_case(b, BI_SET_DIFFERENCE); w_copy_set(b, rt); w_end(b);
+    w_local_get(b, 6);
+    w_is_op(b, BI_SET_UNION); w_is_op(b, BI_SET_SYMMETRIC); w_i32_or(b); w_is_op(b, BI_SET_SUPERSET); w_i32_or(b); w_i32_eqz(b); w_i32_and(b);
+    w_if(b, WT_VOID);
+        // Iterate the live receiver, except that difference walks its copy.
+        w_bi_case(b, BI_SET_DIFFERENCE); w_local_get(b, 19); w_i32_wrap_i64(b); w_local_set(b, 9); w_end(b);
+        w_i32_const(b, 0); w_local_set(b, 5);
+        w_block(b, WT_VOID); w_loop(b, WT_VOID);
+            w_local_get(b, 5); w_local_get(b, 9); w_i32_load(b, 24); w_i32_ge_u(b); w_br_if(b, 1);
+            w_local_get(b, 9); w_i32_load(b, 32); w_local_get(b, 5); w_i32_const(b, 24); w_i32_mul(b); w_i32_add(b); w_local_set(b, 13);
+            w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5);
+            w_local_get(b, 13); w_i32_load(b, 16); w_i32_eqz(b); w_br_if(b, 0);
+            w_global_get(b, rt.g_arg_sp); w_local_tee(b, 11);
+            w_local_get(b, 13); w_i64_load(b, 0); w_local_tee(b, 20); w_i64_store(b, 0);
+            w_local_get(b, 11); w_i32_const(b, 8); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
+            w_local_get(b, 16); w_local_get(b, 15); w_local_get(b, 11); w_i32_const(b, 1); w_i64_const(b, JS_UNDEF);
+            w_call(b, rt.fn_call); w_call(b, rt.fn_to_bool); w_local_set(b, 7);
+            w_local_get(b, 11); w_global_set(b, rt.g_arg_sp);
+            w_local_get(b, 7); w_is_op(b, BI_SET_SUBSET); w_i32_xor(b); w_i32_eqz(b); w_br_if(b, 0);
+            w_bi_case(b, BI_SET_INTERSECTION); w_set_op(b, rt, BI_SET_ADD, 19); w_drop(b); w_br(b, 1); w_end(b);
+            w_bi_case(b, BI_SET_DIFFERENCE); w_set_op(b, rt, BI_SET_DELETE, 19); w_drop(b); w_br(b, 1); w_end(b);
+            w_i64_const(b, JS_FALSE); w_return(b);
+        w_end(b); w_end(b);
+        w_local_get(b, 19); w_return(b);
+    w_end(b);
+    // Iterate other.keys(). Its result need not itself be iterable.
+    w_local_get(b, 17); w_call_no_args(b, rt, 15); w_local_set(b, 17);
+    w_is_objlike_local(b, 17); w_i32_eqz(b);
+    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected keys iterator"); w_end(b);
+    w_local_get(b, 17); w_push_static_str_atom(b, wm, rt, m, ATOM_NEXT); w_call(b, rt.fn_prop_get); w_local_set(b, 18);
+    w_is_op(b, BI_SET_UNION); w_is_op(b, BI_SET_SYMMETRIC); w_i32_or(b);
+    w_if(b, WT_VOID); w_copy_set(b, rt); w_end(b);
+    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+        w_local_get(b, 18); w_call_no_args(b, rt, 17); w_local_set(b, 20);
+        w_is_objlike_local(b, 20); w_i32_eqz(b);
+        w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected iterator result"); w_end(b);
+        w_local_get(b, 20); w_push_static_str_atom(b, wm, rt, m, ATOM_DONE); w_call(b, rt.fn_prop_get); w_call(b, rt.fn_to_bool); w_br_if(b, 1);
+        w_local_get(b, 20); w_push_static_str_atom(b, wm, rt, m, ATOM_VALUE); w_call(b, rt.fn_prop_get); w_local_set(b, 20);
+        w_bi_case(b, BI_SET_UNION); w_set_op(b, rt, BI_SET_ADD, 19); w_drop(b); w_br(b, 1); w_end(b);
+        w_bi_case(b, BI_SET_DIFFERENCE); w_set_op(b, rt, BI_SET_DELETE, 19); w_drop(b); w_br(b, 1); w_end(b);
+        w_set_op(b, rt, BI_SET_HAS, 1); w_i64_const(b, JS_TRUE); w_i64_eq(b); w_local_set(b, 7);
+        w_bi_case(b, BI_SET_SYMMETRIC);
+            w_local_get(b, 7);
+            w_if(b, WT_VOID); w_set_op(b, rt, BI_SET_DELETE, 19); w_drop(b);
+            w_else(b); w_set_op(b, rt, BI_SET_ADD, 19); w_drop(b); w_end(b);
+            w_br(b, 1);
+        w_end(b);
+        w_local_get(b, 7); w_is_op(b, BI_SET_SUPERSET); w_i32_xor(b); w_i32_eqz(b); w_br_if(b, 0);
+        w_bi_case(b, BI_SET_INTERSECTION); w_set_op(b, rt, BI_SET_ADD, 19); w_drop(b); w_br(b, 1); w_end(b);
+        w_local_get(b, 17); w_push_static_str(b, wm, rt, m, "return"); w_call(b, rt.fn_prop_get); w_local_set(b, 20);
+        w_has_method(b, wm, rt, m, 20);
+        w_if(b, WT_VOID);
+            w_local_get(b, 20); w_call_no_args(b, rt, 17); w_local_set(b, 20);
+            w_is_objlike_local(b, 20); w_i32_eqz(b);
+            w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Invalid iterator return result"); w_end(b);
+        w_end(b);
+        w_i64_const(b, JS_FALSE); w_return(b);
+    w_end(b); w_end(b);
+    w_local_get(b, 19); w_return(b);
+    w_end(b);
+}

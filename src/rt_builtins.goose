@@ -310,6 +310,13 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 1); w_push_static_str(b, wm, rt, m, "keys"); w_iterator_alias(b, rt);
     w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_ITERATOR); w_iterator_alias(b, rt);
     w_def_builtin(b, wm, rt, m, 1, "entries", BI_SET_ENTRIES, 0);
+    w_def_builtin(b, wm, rt, m, 1, "union", BI_SET_UNION, 1);
+    w_def_builtin(b, wm, rt, m, 1, "difference", BI_SET_DIFFERENCE, 1);
+    w_def_builtin(b, wm, rt, m, 1, "symmetricDifference", BI_SET_SYMMETRIC, 1);
+    w_def_builtin(b, wm, rt, m, 1, "intersection", BI_SET_INTERSECTION, 1);
+    w_def_builtin(b, wm, rt, m, 1, "isSubsetOf", BI_SET_SUBSET, 1);
+    w_def_builtin(b, wm, rt, m, 1, "isSupersetOf", BI_SET_SUPERSET, 1);
+    w_def_builtin(b, wm, rt, m, 1, "isDisjointFrom", BI_SET_DISJOINT, 1);
 
     w_global_get(b, rt.g_regex_proto); w_local_set(b, 1);
     w_def_builtin(b, wm, rt, m, 1, "test", BI_REGEX_TEST, 1);
@@ -3638,6 +3645,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 18); w_return(b);
     w_end(b);
 
+    emit_set_algebra(b, wm, rt, m);
     emit_collection_ctors(b, wm, rt, m);
     emit_collection_methods(b, wm, rt, m);
 

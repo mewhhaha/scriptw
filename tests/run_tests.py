@@ -440,6 +440,26 @@ print(target.b, assigned, log.join("|"));
         False,
     ),
     (
+        "set_algebra",
+        """
+const a = new Set([1, 2, 3, 4]);
+const b = new Map([[4, "four"], [1, "one"], [5, "five"]]);
+print([...a.union(b)].join(","), [...a.intersection(b)].join(","));
+print([...a.difference(b)].join(","), [...a.symmetricDifference(b)].join(","));
+print(a.isSubsetOf(b), a.isSupersetOf(b), a.isDisjointFrom(b));
+const other = {
+  size: 2, has() { throw "unexpected has"; },
+  *keys() { try { yield 1; yield 2; } finally { print("closed"); } }
+};
+print(a.isDisjointFrom(other));
+const mutated = new Set([1, 2]);
+print([...mutated.intersection({
+  size: 10, keys() {}, has(v) { if (v === 1) { mutated.delete(2); mutated.add(3); } return true; }
+})].join(","));
+""",
+        False,
+    ),
+    (
         "weak_collections_and_iterator_close",
         """
 const k = {}, sym = Symbol("private"), registered = Symbol.for("private");
