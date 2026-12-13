@@ -9,6 +9,7 @@ import rt_obj;
 import rt_extra;
 import rt_regex;
 import rt_buffer;
+import rt_atomics;
 import rt_typed;
 import rt_array;
 import rt_sort;
@@ -951,6 +952,22 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_def_num_prop(b, wm, rt, m, 2, "BYTES_PER_ELEMENT", widths[i]);
     }
 
+    // Atomics
+    w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_set(b, 2);
+    w_def_builtin(b, wm, rt, m, 2, "add", BI_ATOMIC_ADD, 3);
+    w_def_builtin(b, wm, rt, m, 2, "sub", BI_ATOMIC_SUB, 3);
+    w_def_builtin(b, wm, rt, m, 2, "and", BI_ATOMIC_AND, 3);
+    w_def_builtin(b, wm, rt, m, 2, "or", BI_ATOMIC_OR, 3);
+    w_def_builtin(b, wm, rt, m, 2, "xor", BI_ATOMIC_XOR, 3);
+    w_def_builtin(b, wm, rt, m, 2, "exchange", BI_ATOMIC_EXCHANGE, 3);
+    w_def_builtin(b, wm, rt, m, 2, "compareExchange", BI_ATOMIC_CAS, 4);
+    w_def_builtin(b, wm, rt, m, 2, "load", BI_ATOMIC_LOAD, 2);
+    w_def_builtin(b, wm, rt, m, 2, "store", BI_ATOMIC_STORE, 3);
+    w_def_builtin(b, wm, rt, m, 2, "isLockFree", BI_ATOMIC_LOCK_FREE, 1);
+    w_def_builtin(b, wm, rt, m, 2, "pause", BI_ATOMIC_PAUSE, 0);
+    w_local_get(b, 2); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG); w_push_static_str(b, wm, rt, m, "Atomics"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+    w_local_get(b, 0); w_push_static_str(b, wm, rt, m, "Atomics"); w_local_get(b, 2); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b); w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+
     // Math object
     w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_set(b, 2);
     w_def_num_prop(b, wm, rt, m, 2, "PI", 3.141592653589793);
@@ -1728,6 +1745,9 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     // locals i32: 5=i, 6=j, 7=k, 8=len, 9=ptr, 10=ptr2, 11=sp, 12=n, 13=tmp, 14=tmp2
     // locals i64: 15=v0, 16=v1, 17=v2, 18=acc, 19=out, 20=item
     // locals f64: 21=x, 22=y, 23=z
+
+    w_local_get(b, 0); w_i32_const(b, BI_ATOMIC_ADD); w_i32_sub(b); w_i32_const(b, BI_ATOMIC_PAUSE - BI_ATOMIC_ADD); w_i32_le_u(b);
+    w_if(b, WT_VOID); emit_atomic_access(b, wm, rt, m); w_end(b);
 
     // ---- BI_PRINT ----
     w_bi_case(b, BI_PRINT);
