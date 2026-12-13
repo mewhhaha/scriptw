@@ -1515,6 +1515,22 @@ for (const C of ctors) {
         False,
     ),
     (
+        "prepared_factory_and_table_sources",
+        r"""
+function make(n) {
+  return function(text) { return eval(text); };
+}
+const a = make(2), b = make(3);
+print(a("n + 1"), b("n + 1"), b("n * 2"));
+const rows = [["1+1"], ["2+2"]];
+let visits = 0;
+Object.defineProperty(rows[0], "0", { get() { ++visits; return "1+1"; } });
+for(let i=0;i<rows.length;i++) print(eval(rows[i][0]));
+print(visits);
+""",
+        False,
+    ),
+    (
         "prepared_spread_constructors",
         r"""
 const args=["a","return a + 1"];

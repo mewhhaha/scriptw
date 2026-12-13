@@ -1440,7 +1440,12 @@ recursive fn ee_literal_text(m: const Model&, a: const Ast&, eid: i64, input: So
             if callee.kind == EXPR_FUNC && callee.a != i { continue; }
             let value = ee_result_expr(a, i);
             if value < 0 { continue; }
-            return ee_literal_text(m, a, value, SourceInput { caller: i, call: eid }, out);
+            var helper = input;
+            helper.caller = i;
+            helper.call = eid;
+            helper.offset = 0;
+            helper.helpers = false;
+            return ee_literal_text(m, a, value, helper, out);
         }
         return false;
     }
@@ -2063,6 +2068,9 @@ recursive fn ee_loop_reference(a: const Ast&, id: i64, name: i64) -> bool {
     if id < 0 { return false; }
     let e = a.exprs[id];
     if e.kind == EXPR_IDENT { return e.a == name; }
+    if e.kind == EXPR_CALL {
+        for i in e.c { if ee_loop_reference(a, a.ids[e.b + i], name) { return true; } }
+    }
     if e.kind == EXPR_BINARY && e.op == BOP_ADD {
         return ee_loop_reference(a, e.a, name) || ee_loop_reference(a, e.b, name);
     }
@@ -2158,6 +2166,9 @@ fn ee_call_candidates(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, inpu
             }
         } else if arg.kind == EXPR_MEMBER && (arg.flags & EF_COMPUTED) != 0 && a.exprs[arg.a].kind == EXPR_IDENT {
             name = a.exprs[arg.a].a;
+        } else {
+            name = ee_source_name(a, id);
+            trial.replace_expr = -1;
         }
         if name < 0 { continue; }
         let decls = a.var_decls.len;
@@ -2167,7 +2178,12 @@ fn ee_call_candidates(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, inpu
             let pat = a.pats[decl.pat];
             if pat.kind != PAT_IDENT || pat.a != name { continue; }
             let value = a.exprs[decl.init];
-            if arg.kind == EXPR_IDENT {
+            if trial.replace_expr < 0 {
+                var compound = input;
+                compound.loop_names[0] = name;
+                compound.loop_values[0] = decl.init;
+                ee_source_candidate(ec, m, a, site, compound, true);
+            } else if arg.kind == EXPR_IDENT {
                 trial.replacement = decl.init;
                 ee_source_candidate(ec, m, a, site, trial, true);
             } else if value.kind == EXPR_ARRAY {
@@ -2195,6 +2211,24 @@ fn ee_callback_sources(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, nam
         let outer = a.exprs[i];
         if outer.kind != EXPR_CALL || outer.a < 0 { continue; }
         let target = a.exprs[outer.a];
+        if factory >= 0 && target.kind == EXPR_IDENT {
+            // A returned closure is often saved to a local before it
+            // receives the string. Each invocation still captures its
+            // own activation, even for the same prepared text.
+            let decls = a.var_decls.len;
+            for k in decls {
+                let decl = a.var_decls[k];
+                if decl.pat < 0 || decl.init < 0 { continue; }
+                let pat = a.pats[decl.pat];
+                if pat.kind != PAT_IDENT || pat.a != target.a { continue; }
+                let init = a.exprs[decl.init];
+                if init.kind != EXPR_CALL || init.a < 0 { continue; }
+                let maker = a.exprs[init.a];
+                if maker.kind != EXPR_IDENT || maker.a != factory { continue; }
+                ee_call_candidates(ec, m, a, site, SourceInput { helpers: true, caller: fid, call: i }, end);
+                break;
+            }
+        }
         if factory >= 0 && target.kind == EXPR_CALL && target.a >= 0 {
             let maker = a.exprs[target.a];
             if maker.kind == EXPR_IDENT && maker.a == factory {
@@ -2367,6 +2401,41 @@ fn ee_constructor_list(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, nam
     if args.len > 0 { ee_add_source(ec, m, a, site, args[..], true); }
 }
 
+// Prepare strings read from a list or a column of a literal table.
+// The real indexed read is retained, including any accessor effects.
+fn ee_index_sources(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, id: i64) {
+    let arg = a.exprs[id];
+    if arg.kind != EXPR_MEMBER || (arg.flags & EF_COMPUTED) == 0 || arg.a < 0 || arg.b < 0 { return; }
+    let base = a.exprs[arg.a];
+    var list = ee_source_list(a, arg.a);
+    var column: i64 = -1;
+    if list < 0 {
+        let key = a.exprs[arg.b];
+        if key.kind != EXPR_NUM || key.num < 0.0 || key.num > 4294967294.0 { return; }
+        column = key.num as! i64;
+        if base.kind == EXPR_MEMBER && (base.flags & EF_COMPUTED) != 0 {
+            list = ee_source_list(a, base.a);
+        } else if base.kind == EXPR_IDENT {
+            for stmt in a.stmts {
+                if stmt.kind != STMT_FOR_OF || stmt.a < 0 || (stmt.flags & 3) == 0 { continue; }
+                let pat = a.pats[stmt.a];
+                if pat.kind == PAT_IDENT && pat.a == base.a { list = ee_source_list(a, stmt.b); }
+            }
+        }
+    }
+    if list < 0 { return; }
+    let array = a.exprs[list];
+    for i in array.b {
+        var item = a.ids[array.a + i];
+        if column >= 0 {
+            let row = ee_source_list(a, item);
+            if row < 0 || a.exprs[row].b <= column { continue; }
+            item = a.ids[a.exprs[row].a + column];
+        }
+        if item >= 0 { ee_source_candidate(ec, m, a, site, SourceInput { replace_expr: id, replacement: item }, true); }
+    }
+}
+
 fn ee_compile_site(ec: EeChecker&, m: Model&, a: Ast&, original: SourceSite) {
     var site = original;
     if site.kind == SOURCE_FUNCTION {
@@ -2446,6 +2515,9 @@ fn ee_compile_site(ec: EeChecker&, m: Model&, a: Ast&, original: SourceSite) {
         if name >= 0 { break; }
     }
     ee_source_candidate(ec, m, a, site, SourceInput { helpers: !site.literals_only }, true);
+    if !site.literals_only {
+        for i in count { ee_index_sources(ec, m, a, site, a.ids[call.b + i]); }
+    }
     if name < 0 { return; }
     if site.returned_by >= 0 {
         ee_function_sources(ec, m, a, site, name, site.caller, a.exprs.len, SourceInput {});
