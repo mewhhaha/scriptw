@@ -1926,10 +1926,11 @@ fn emit_rt_call(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 5); w_i32_load(b, 36); w_local_tee(b, 6);
     w_if(b, WT_VOID);
         if rt.fn_call_builtin >= 0 {
-            // Resolving functions capture their shared record, independent of this.
+            // Promise and disposal callbacks retain their record independently of this.
             w_local_get(b, 6); w_i32_const(b, BI_PROMISE_RESOLVE_CB); w_i32_sub(b); w_i32_const(b, 1); w_i32_le_u(b);
             w_local_get(b, 6); w_i32_const(b, BI_CAPABILITY_EXECUTOR); w_i32_sub(b);
             w_i32_const(b, BI_FINALLY_THROW - BI_CAPABILITY_EXECUTOR); w_i32_le_u(b); w_i32_or(b);
+            w_local_get(b, 6); w_i32_const(b, BI_DISPOSE_RESUME); w_i32_sub(b); w_i32_const(b, 1); w_i32_le_u(b); w_i32_or(b);
             w_if(b, WT_VOID); w_local_get(b, 5); w_i64_load(b, 40); w_local_set(b, 1); w_end(b);
             w_local_get(b, 6); w_local_get(b, 1); w_local_get(b, 2); w_local_get(b, 3); w_local_get(b, 4);
             w_call(b, rt.fn_call_builtin); w_return(b);

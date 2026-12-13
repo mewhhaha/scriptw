@@ -278,7 +278,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         else { w_named_intrinsic(b, wm, rt, m, "set [Symbol.toStringTag]", BI_IT_SET_TAG, 1); }
         w_i32_const(b, PDF_ACCESSOR | PDF_CONFIG | (j << 31)); w_call(b, rt.fn_prop_def_raw);
     }
-    w_local_get(b, 1); w_i64_const(b, TAG_SYM | 14);
+    w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_DISPOSE);
     w_named_intrinsic(b, wm, rt, m, "[Symbol.dispose]", BI_IT_DISPOSE, 0);
     w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
     w_local_get(b, 1); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_tee(b, 2); w_global_set(b, rt.g_wrap_iter_proto);
@@ -691,6 +691,25 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_global_get(b, proto); w_push_static_str_atom(b, wm, rt, m, ATOM_MESSAGE);
         w_push_static_str_atom(b, wm, rt, m, ATOM_EMPTY); w_i32_const(b, PDF_CONFIG | PDF_WRITABLE); w_call(b, rt.fn_prop_def_raw);
     }
+    for k in 2 {
+        let proto = if k == 0 { rt.g_stack_proto } else { rt.g_async_stack_proto };
+        let name: const u8[:] = if k == 0 { "DisposableStack" } else { "AsyncDisposableStack" };
+        let method: const u8[:] = if k == 0 { "dispose" } else { "disposeAsync" };
+        let base = k * STACK_ASYNC;
+        w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_tee(b, 1); w_global_set(b, proto);
+        w_def_ctor(b, wm, rt, m, 0, 2, name, BI_STACK_CTOR + base, 0, proto);
+        w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG); w_push_static_str(b, wm, rt, m, name);
+        w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+        w_intrinsic_getter(b, wm, rt, m, "disposed", BI_STACK_DISPOSED + base);
+        w_def_builtin(b, wm, rt, m, 1, "use", BI_STACK_USE + base, 1);
+        w_def_builtin(b, wm, rt, m, 1, "adopt", BI_STACK_ADOPT + base, 2);
+        w_def_builtin(b, wm, rt, m, 1, "defer", BI_STACK_DEFER + base, 1);
+        w_def_builtin(b, wm, rt, m, 1, "move", BI_STACK_MOVE + base, 0);
+        w_def_builtin(b, wm, rt, m, 1, method, BI_STACK_DISPOSE + base, 0);
+        w_local_get(b, 1); w_i64_const(b, TAG_SYM | (SYM_DISPOSE + k));
+        w_local_get(b, 3); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
+        w_i32_const(b, PDF_CONFIG | PDF_WRITABLE); w_call(b, rt.fn_prop_def_raw);
+    }
     w_def_ctor(b, wm, rt, m, 0, 2, "Map", BI_MAP_CTOR, 0, rt.g_map_proto);
     w_def_builtin(b, wm, rt, m, 2, "groupBy", BI_MAP_GROUP, 2);
     w_def_ctor(b, wm, rt, m, 0, 2, "WeakMap", BI_WEAK_MAP_CTOR, 0, rt.g_weak_map_proto);
@@ -868,8 +887,8 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_well_known_symbol(b, wm, rt, m, SYM_SPECIES, "species");
     w_well_known_symbol(b, wm, rt, m, SYM_SPLIT, "split");
     w_well_known_symbol(b, wm, rt, m, SYM_UNSCOPABLES, "unscopables");
-    w_well_known_symbol(b, wm, rt, m, 14, "dispose");
-    w_well_known_symbol(b, wm, rt, m, 15, "asyncDispose");
+    w_well_known_symbol(b, wm, rt, m, SYM_DISPOSE, "dispose");
+    w_well_known_symbol(b, wm, rt, m, SYM_ASYNC_DISPOSE, "asyncDispose");
     w_global_get(b, rt.g_sym_proto); w_local_set(b, 1);
     w_def_builtin(b, wm, rt, m, 1, "valueOf", BI_SYM_VALUE, 0);
     w_def_builtin(b, wm, rt, m, 1, "toString", BI_SYM_STRING, 0);
@@ -1489,6 +1508,9 @@ fn emit_generator_prototypes(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model
         w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_tee(b, 2);
         w_i64_const(b, TAG_SYM | SYM_ASYNC_ITERATOR);
         w_named_intrinsic(b, wm, rt, m, "[Symbol.asyncIterator]", BI_ITER_SELF, 0);
+        w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+        w_local_get(b, 2); w_i64_const(b, TAG_SYM | SYM_ASYNC_DISPOSE);
+        w_named_intrinsic(b, wm, rt, m, "[Symbol.asyncDispose]", BI_ASYNC_ITER_DISPOSE, 0);
         w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
         w_local_get(b, 2);
         w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_tee(b, 3); w_global_set(b, rt.g_async_from_sync_proto);
@@ -3700,6 +3722,12 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_push_static_str(b, wm, rt, m, "function () { [native code] }"); w_return(b);
     w_end(b);
 
+    w_local_get(b, 0); w_i32_const(b, BI_STACK_CTOR); w_i32_sub(b);
+    w_i32_const(b, BI_DISPOSE_IGNORE - BI_STACK_CTOR); w_i32_le_u(b);
+    w_if(b, WT_VOID);
+        for k in 5 { w_local_get(b, k); }
+        w_call(b, rt.fn_stack); w_return(b);
+    w_end(b);
     error_builtins(b, wm, rt, m);
 
     // ---- JSON ----

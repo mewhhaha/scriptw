@@ -420,6 +420,25 @@ const BI_ATOMIC_WAIT_ASYNC: i64 = 923;
 const BI_ATOMIC_TICK: i64 = 924; // Internal delivery of expired waiters after Promise jobs
 
 const BI_REGEX_REPLACE: i64 = 907;
+const OK_STACK: i64 = 38;
+const OK_ASYNC_STACK: i64 = 39;
+const SYM_DISPOSE: i64 = 14;
+const SYM_ASYNC_DISPOSE: i64 = 15;
+
+// Async stack methods have the same ordering at a fixed offset.
+const STACK_ASYNC: i64 = 7;
+const BI_STACK_CTOR: i64 = 956;
+const BI_STACK_DISPOSED: i64 = 957;
+const BI_STACK_USE: i64 = 958;
+const BI_STACK_ADOPT: i64 = 959;
+const BI_STACK_DEFER: i64 = 960;
+const BI_STACK_MOVE: i64 = 961;
+const BI_STACK_DISPOSE: i64 = 962;
+const BI_DISPOSE_RESUME: i64 = 970;
+const BI_DISPOSE_REJECT: i64 = 971;
+const BI_ASYNC_ITER_DISPOSE: i64 = 972;
+const BI_DISPOSE_IGNORE: i64 = 973;
+
 const OK_REGEX_ITER: i64 = 37;
 const SYM_MATCH_ALL: i64 = 8;
 const SYM_REPLACE: i64 = 9;
@@ -799,6 +818,9 @@ root struct RtPlan {
     g_num_proto: i64 = -1,
     g_bool_proto: i64 = -1,
     g_aggregate_proto: i64 = -1,
+    g_stack_proto: i64 = -1,
+    g_async_stack_proto: i64 = -1,
+    fn_stack: i64 = -1,
     g_suppressed_proto: i64 = -1,
     g_trace_depth: i64 = -1,
     trace_base: i64 = 0,
