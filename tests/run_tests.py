@@ -1362,6 +1362,26 @@ calc();
         False,
     ),
     (
+        "prepared_reflection",
+        r"""
+let log = "";
+const custom = {hello:42};
+const target = new Proxy(function(){}, {get(t,k){log+=k; return custom}});
+const f = Reflect.construct(Function, ["x","return x+1"], target);
+print(f(41),Object.getPrototypeOf(f)===custom,log);
+try { Reflect.construct(Function, ["return ("], target) } catch(e){print(e.name,log)}
+try { Reflect.construct(Function, ["return ("], ()=>{}) } catch(e){print(e.name,log)}
+print(Function.apply(null, ["x","return x*2"])(13));
+print(Reflect.apply(Function, null, ["return 35"])());
+let x = 10;
+function scoped(){ let x=2; return [eval.apply(null,["x"]),Reflect.apply(eval,null,["x"])]; }
+print(scoped().join());
+const customReflect = {construct(t,args){return args[0]},apply(t,x,args){return args[0]}};
+print(customReflect.construct(Function,["bad syntax"]),customReflect.apply(eval, null,["other text"]));
+""",
+        False,
+    ),
+    (
         "empty_constructor_reflection",
         r"""
 const constructors = [Function, (async()=>{}).constructor, (function*(){}).constructor, (async function*(){}).constructor];

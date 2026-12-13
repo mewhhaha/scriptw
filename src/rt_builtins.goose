@@ -245,6 +245,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_builtin(b, wm, rt, m, 1, "call", BI_FN_CALL, 1);
     w_local_get(b, 3); w_global_set(b, rt.g_intrinsic_call);
     w_def_builtin(b, wm, rt, m, 1, "apply", BI_FN_APPLY, 2);
+    w_local_get(b, 3); w_global_set(b, rt.g_intrinsic_apply);
     w_def_builtin(b, wm, rt, m, 1, "bind", BI_FN_BIND, 1);
     w_def_builtin(b, wm, rt, m, 1, "toString", BI_FN_TO_STRING, 0);
 
@@ -1263,7 +1264,9 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_builtin(b, wm, rt, m, 2, "isExtensible", BI_REFLECT_IS_EXT, 1);
     w_def_builtin(b, wm, rt, m, 2, "preventExtensions", BI_REFLECT_PREV_EXT, 1);
     w_def_builtin(b, wm, rt, m, 2, "apply", BI_REFLECT_APPLY, 3);
+    w_local_get(b, 3); w_global_set(b, rt.g_intrinsic_reflect_apply);
     w_def_builtin(b, wm, rt, m, 2, "construct", BI_REFLECT_CONSTRUCT, 2);
+    w_local_get(b, 3); w_global_set(b, rt.g_intrinsic_construct);
     w_local_get(b, 2); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG); w_push_static_str(b, wm, rt, m, "Reflect"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
     w_local_get(b, 0); w_push_static_str(b, wm, rt, m, "Reflect"); w_local_get(b, 2); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b); w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
 

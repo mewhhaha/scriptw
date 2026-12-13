@@ -1178,6 +1178,9 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             }
         } else if c == IR_SOURCE_MATCH {
             var intrinsic = rt.g_intrinsic_eval;
+            if op.a == SOURCE_APPLY { intrinsic = rt.g_intrinsic_apply; }
+            if op.a == SOURCE_REFLECT_APPLY { intrinsic = rt.g_intrinsic_reflect_apply; }
+            if op.a == SOURCE_CONSTRUCT { intrinsic = rt.g_intrinsic_construct; }
             if op.a == SOURCE_CALL { intrinsic = rt.g_intrinsic_call; }
             if op.a == SOURCE_FUNCTION { intrinsic = rt.g_intrinsic_function; }
             if op.a == SOURCE_GENERATOR { intrinsic = rt.g_intrinsic_gen; }
@@ -1202,6 +1205,28 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                     w_else(b); w_i32_const(b, 0); w_end(b);
                 w_else(b); w_i32_const(b, 0); w_end(b);
             }
+            if op.c > 0 {
+                // Invalid newTarget takes the ordinary Reflect.construct
+                // path, including the realm of the resulting TypeError.
+                let nt = js_loc_base + op.c - 1;
+                w_has_tag_local(b, nt, TAG_FN);
+                w_if(b, WT_I32);
+                    w_local_get(b, nt); w_i32_wrap_i64(b); w_i32_load(b, 20);
+                    w_i32_const(b, OF_NO_CTOR); w_i32_and(b); w_i32_eqz(b);
+                w_else(b); w_i32_const(b, 0); w_end(b);
+                w_i32_and(b);
+            }
+        } else if c == IR_SOURCE_PROTO {
+            // CreateDynamicFunction parses before reading the prototype.
+            // The new closure is still private until this Get succeeds.
+            let nt = js_loc_base + op.b;
+            let protos: i64[4] = [rt.g_fn_proto, rt.g_async_fn_proto, rt.g_gen_fn_proto, rt.g_async_gen_fn_proto];
+            w_local_get(b, js_loc_base + op.c); w_i32_wrap_i64(b);
+            w_local_get(b, nt); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get); w_local_set(b, T0);
+            w_is_objlike_local(b, T0); w_if(b, WT_I32);
+                w_local_get(b, T0); w_i32_wrap_i64(b);
+            w_else(b); w_default_prototype(b, rt, nt, protos[op.a - SOURCE_FUNCTION]); w_end(b);
+            w_i32_store(b, 4);
         } else if c == IR_SOURCE_ENTER {
             w_global_get(b, rt.g_realm); w_i64_extend_i32_u(b);
             if op.a == SOURCE_SHADOW {
@@ -1820,6 +1845,9 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.g_intrinsic_script = wm_add_global_i32(wm, true, 0);
     rt.g_intrinsic_evaluate = wm_add_global_i32(wm, true, 0);
     rt.g_intrinsic_call = wm_add_global_i32(wm, true, 0);
+    rt.g_intrinsic_construct = wm_add_global_i32(wm, true, 0);
+    rt.g_intrinsic_reflect_apply = wm_add_global_i32(wm, true, 0);
+    rt.g_intrinsic_apply = wm_add_global_i32(wm, true, 0);
     rt.g_intrinsic_eval = wm_add_global_i32(wm, true, 0);
     rt.g_intrinsic_function = wm_add_global_i32(wm, true, 0);
     rt.g_intrinsic_async = wm_add_global_i32(wm, true, 0);

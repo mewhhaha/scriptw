@@ -190,6 +190,9 @@ const SOURCE_ASYNC_GENERATOR: i64 = 6;
 const SOURCE_SHADOW: i64 = 7;
 const SOURCE_SCRIPT: i64 = 8;
 const SOURCE_CALL: i64 = 9; // Function.prototype.call identity guard
+const SOURCE_APPLY: i64 = 10;
+const SOURCE_REFLECT_APPLY: i64 = 11;
+const SOURCE_CONSTRUCT: i64 = 12;
 
 fn source_constructor(kind: i64) -> bool {
     return kind >= SOURCE_FUNCTION && kind <= SOURCE_ASYNC_GENERATOR;
@@ -207,7 +210,7 @@ struct PreparedSource {
 }
 
 struct ExprNode {
-    source_via_call: bool = false,
+    source_adapter: i64 = 0,
     source_kind: i64 = 0,
     source_first: i64 = 0,
     source_count: i64 = 0,

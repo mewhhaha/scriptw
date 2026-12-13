@@ -38,7 +38,7 @@ struct EeCtx {
 }
 
 struct SourceSite {
-    via_call: bool = false,
+    adapter: i64 = 0,
     caller: i64 = -1,
     returned_by: i64 = -1, // outer prepared call returning this function
     literals_only: bool = false,
@@ -1367,6 +1367,19 @@ recursive fn ee_literal_text(m: const Model&, a: const Ast&, eid: i64, input: So
     return false;
 }
 
+// A final function expression provides a hint about the constructor
+// reached through an evaluated value, including in a different realm.
+fn ee_result_function(a: const Ast&, fid: i64) -> i64 {
+    if fid < 0 || (a.funcs[fid].flags & FN_EVAL) == 0 { return -1; }
+    let body = a.stmts[a.funcs[fid].body_stmt];
+    if body.b <= 0 { return -1; }
+    let last = a.stmts[a.ids[body.a + body.b - 1]];
+    if last.kind != STMT_EXPR || last.a < 0 { return -1; }
+    var value = a.exprs[last.a];
+    if value.kind == EXPR_SEQ && value.b > 0 { value = a.exprs[a.ids[value.a + value.b - 1]]; }
+    return if value.kind == EXPR_FUNC { value.a } else { -1 };
+}
+
 // A syntactic alias is a hint only. The Wasm guard still requires
 // identity with the original intrinsic, even after reassignment.
 fn ee_source_target(ec: const EeChecker&, m: const Model&, a: const Ast&, target: ExprNode) -> i64 {
@@ -1396,6 +1409,9 @@ fn ee_source_target(ec: const EeChecker&, m: const Model&, a: const Ast&, target
         }
     }
     var fid = if exemplar.kind == EXPR_FUNC { exemplar.a } else { -1 };
+    if exemplar.kind == EXPR_CALL && exemplar.source_count == 1 {
+        fid = ee_result_function(a, a.prepared[exemplar.source_first].fid);
+    }
     if exemplar.kind == EXPR_IDENT {
         for i in a.funcs.len {
             let f = a.funcs[i];
@@ -1440,20 +1456,49 @@ fn ee_source_site(ec: EeChecker&, m: const Model&, a: const Ast&, eid: i64, ctx:
     var target = a.exprs[call.a];
     let direct = target.kind == EXPR_IDENT && target.a == ATOM_EVAL && (call.flags & EF_OPTIONAL) == 0;
     if target.kind == EXPR_SEQ && target.b > 0 { target = a.exprs[a.ids[target.a + target.b - 1]]; }
-    let via_call = target.kind == EXPR_MEMBER && (target.flags & (EF_COMPUTED | EF_PRIVATE)) == 0 &&
-        model_atom_bytes(m, target.b) == "call" && call.kind == EXPR_CALL;
-    if via_call { target = a.exprs[target.a]; }
+    var adapter: i64 = 0;
+    if call.kind == EXPR_CALL && target.kind == EXPR_MEMBER && (target.flags & (EF_COMPUTED | EF_PRIVATE)) == 0 {
+        let method = model_atom_bytes(m, target.b);
+        if method == "call" {
+            adapter = SOURCE_CALL;
+            target = a.exprs[target.a];
+        } else if method == "construct" && call.c >= 2 {
+            adapter = SOURCE_CONSTRUCT;
+            target = a.exprs[a.ids[call.b]];
+        } else if method == "apply" && call.c >= 2 {
+            target = a.exprs[target.a];
+            adapter = SOURCE_APPLY;
+            if call.c >= 3 && ee_source_target(ec, m, a, target) == 0 {
+                adapter = SOURCE_REFLECT_APPLY;
+                target = a.exprs[a.ids[call.b]];
+            }
+        }
+    }
     var kind = ee_source_target(ec, m, a, target);
-    if kind == 0 { return; }
+    if kind == 0 || (adapter == SOURCE_CONSTRUCT && !source_constructor(kind)) { return; }
+    var argc = call.c;
+    if adapter == SOURCE_CALL && argc > 0 { argc -= 1; }
+    if adapter >= SOURCE_APPLY {
+        // A fresh, dense literal list cannot escape before the call.
+        // Holes and spreads require observable indexed reads.
+        let index = if adapter == SOURCE_REFLECT_APPLY { 2 } else { 1 };
+        let list = a.exprs[a.ids[call.b + index]];
+        if list.kind != EXPR_ARRAY { return; }
+        argc = list.b;
+        for i in argc {
+            let item = a.ids[list.a + i];
+            if item < 0 || a.exprs[item].kind == EXPR_SPREAD { return; }
+        }
+    }
     if !source_constructor(kind) {
-        if call.c == 0 || (via_call && call.c == 1) || call.kind != EXPR_CALL { return; }
+        if argc == 0 || call.kind != EXPR_CALL { return; }
         if direct { kind = SOURCE_DIRECT; }
     }
     for i in call.c {
         let arg = a.ids[call.b + i];
         if arg < 0 || a.exprs[arg].kind == EXPR_SPREAD { return; }
     }
-    var site = SourceSite { via_call: via_call, caller: ctx.owner, literals_only: ec.literals_only, eid: eid, kind: kind };
+    var site = SourceSite { adapter: adapter, caller: ctx.owner, literals_only: ec.literals_only, eid: eid, kind: kind };
     if kind == SOURCE_DIRECT {
         site.context.owner = ctx.owner;
         site.context.strict = ctx.strict;
@@ -1594,16 +1639,7 @@ fn ee_prepare_source(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite, a
         // Link a script's final function expression to invocations of
         // its result in the original program. Never follow speculative
         // source recursively, even if a string contains a call to itself.
-        var returned: i64 = -1;
-        if !site.literals_only && !source_constructor(site.kind) {
-            let body = a.stmts[a.funcs[fid].body_stmt];
-            if body.b > 0 {
-                let last = a.stmts[a.ids[body.a + body.b - 1]];
-                if last.kind == STMT_EXPR && last.a >= 0 && a.exprs[last.a].kind == EXPR_FUNC {
-                    returned = a.exprs[last.a].a;
-                }
-            }
-        }
+        let returned = if site.literals_only { -1 } else { ee_result_function(a, fid) };
         for nested in check.sites {
             var next = nested;
             if returned >= 0 && nested.caller == returned { next.returned_by = site.eid; }
@@ -1612,7 +1648,7 @@ fn ee_prepare_source(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite, a
         }
         for idx in check.site_private { parent.site_private.push(idx); }
     }
-    a.exprs[site.eid].source_via_call = site.via_call;
+    a.exprs[site.eid].source_adapter = site.adapter;
     a.exprs[site.eid].source_kind = site.kind;
     a.exprs[site.eid].source_count += 1;
     let first = a.source_args.len;
@@ -1642,7 +1678,13 @@ recursive fn ee_source_name(a: const Ast&, eid: i64) -> i64 {
 
 fn ee_source_args(a: const Ast&, site: SourceSite) -> ExprNode {
     var call = a.exprs[site.eid];
-    if site.via_call && call.c > 0 { call.b += 1; call.c -= 1; }
+    if site.adapter == SOURCE_CALL && call.c > 0 { call.b += 1; call.c -= 1; }
+    if site.adapter >= SOURCE_APPLY {
+        let index = if site.adapter == SOURCE_REFLECT_APPLY { 2 } else { 1 };
+        let list = a.exprs[a.ids[call.b + index]];
+        call.b = list.a;
+        call.c = list.b;
+    }
     return call;
 }
 
@@ -1795,11 +1837,31 @@ fn ee_function_sources(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, nam
     }
 }
 
-fn ee_compile_site(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite) {
+fn ee_compile_site(ec: EeChecker&, m: Model&, a: Ast&, original: SourceSite) {
+    var site = original;
+    if site.kind == SOURCE_FUNCTION {
+        // Alias collection precedes preparation. A previous eval may
+        // now have a parsed result identifying a generator or async
+        // constructor. The identity guard still checks the exact kind.
+        let expr = a.exprs[site.eid];
+        var callee = a.exprs[expr.a];
+        if site.adapter >= SOURCE_REFLECT_APPLY { callee = a.exprs[a.ids[expr.b]]; }
+        else if site.adapter != 0 && callee.kind == EXPR_MEMBER { callee = a.exprs[callee.a]; }
+        if callee.kind == EXPR_IDENT && callee.a != ATOM_FUNCTION {
+            for decl in a.var_decls {
+                if decl.pat < 0 || decl.init < 0 { continue; }
+                let pat = a.pats[decl.pat];
+                if pat.kind == PAT_IDENT && pat.a == callee.a { callee = a.exprs[decl.init]; break; }
+            }
+        }
+        let hint = ee_source_target(ec, m, a, callee);
+        if source_constructor(hint) { site.kind = hint; }
+    }
     let call = ee_source_args(a, site);
     if call.source_kind != 0 { return; }
     a.exprs[site.eid].source_first = a.prepared.len;
-    if ee_source_candidate(ec, m, a, site, SourceInput {}, false) || (site.literals_only && site.returned_by < 0) { return; }
+    if ee_source_candidate(ec, m, a, site, SourceInput {}, false) { return; }
+    if site.adapter >= SOURCE_APPLY || (site.literals_only && site.returned_by < 0) { return; }
     let count = if source_constructor(site.kind) { call.c } else { 1 };
     var name: i64 = -1;
     for i in count {

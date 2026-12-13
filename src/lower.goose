@@ -1374,11 +1374,14 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
     }
     let out = low_alloc_temp(ctx);
     ir_emit(ir, IR_BLOCK, 0, 0, 0);
-    let target = if e.source_via_call { receiver } else { callee };
-    let skip = if e.source_via_call && e.c > 0 { 1 } else { 0 };
-    if e.source_via_call {
+    let adapter = e.source_adapter;
+    let target = if adapter == 0 { callee } else if adapter >= SOURCE_REFLECT_APPLY { args } else { receiver };
+    let this_arg = if adapter == 0 { receiver } else if adapter == SOURCE_REFLECT_APPLY { args + 1 } else { args };
+    let new_target = if adapter == SOURCE_CONSTRUCT && e.c >= 3 { args + 2 } else { -1 };
+    let skip = if adapter == SOURCE_CALL && e.c > 0 { 1 } else { 0 };
+    if adapter != 0 {
         ir_emit(ir, IR_LOCAL_GET, callee, 0, 0);
-        ir_emit(ir, IR_SOURCE_MATCH, SOURCE_CALL, 1, 0);
+        ir_emit(ir, IR_SOURCE_MATCH, adapter, 1, new_target + 1);
         ir_emit(ir, IR_IF, 0, 0, 0);
     }
     ir_emit(ir, IR_LOCAL_GET, target, 0, 0);
@@ -1418,7 +1421,7 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
         var outer: i64 = -1;
         if switch_realm {
             if shadow { outer = low_enter_realm(ir, ctx, SOURCE_INDIRECT, target, receiver); }
-            saved = low_enter_realm(ir, ctx, e.source_kind, target, if e.source_via_call { args } else { receiver });
+            saved = low_enter_realm(ir, ctx, e.source_kind, target, this_arg);
         }
         if invalid {
             ir_emit(ir, IR_THROW_ERR, model_intern(m, "Invalid source text"), 4, 0);
@@ -1430,6 +1433,7 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
                 ir_emit(ir, IR_CALL, 0, 0, 0);
             }
             ir_emit(ir, IR_LOCAL_SET, out, 0, 0);
+            if new_target >= 0 { ir_emit(ir, IR_SOURCE_PROTO, e.source_kind, new_target, out); }
         }
         if switch_realm {
             low_leave_realm(ir, m, saved, shadow, invalid);
@@ -1440,11 +1444,11 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
             }
             if shadow { low_leave_realm(ir, m, outer, false, false); }
         }
-        ir_emit(ir, IR_BR, if e.source_via_call { 3 } else { 2 }, 0, 0);
+        ir_emit(ir, IR_BR, if adapter != 0 { 3 } else { 2 }, 0, 0);
         ir_emit(ir, IR_END, 0, 0, 0);
     }
     ir_emit(ir, IR_END, 0, 0, 0);
-    if e.source_via_call { ir_emit(ir, IR_END, 0, 0, 0); }
+    if adapter != 0 { ir_emit(ir, IR_END, 0, 0, 0); }
     ir_emit(ir, IR_LOCAL_GET, callee, 0, 0);
     if e.kind == EXPR_CALL { ir_emit(ir, IR_LOCAL_GET, receiver, 0, 0); }
     for i in e.c { ir_emit(ir, IR_LOCAL_GET, args + i, 0, 0); }
