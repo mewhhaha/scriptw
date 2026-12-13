@@ -1401,104 +1401,118 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
         ir_emit(ir, IR_SOURCE_MATCH, adapter, 1, new_target + 1);
         ir_emit(ir, IR_IF, 0, 0, 0);
     }
-    ir_emit(ir, IR_LOCAL_GET, target, 0, 0);
-    // A closure with global lexical captures can only be used in the
-    // realm whose lexical cells were resolved. An indirect eval without
-    // captures can run in another realm with its own global object.
-    var switch_realm = e.source_kind != SOURCE_DIRECT;
-    var has_foreign = false;
+    var alternatives: i64 = 0;
     for i in e.source_count {
-        let candidate = a.prepared[e.source_first + i];
-        if candidate.foreign { has_foreign = true; continue; }
-        let fid = candidate.fid + 1;
-        if fid <= 0 { continue; }
-        let fn_info = r.funcs[fid];
-        if fn_info.eval_conflict { switch_realm = false; }
-        for u in fn_info.upval_len {
-            if r.upvals[fn_info.upval_start + u].binding_id >= 0 { switch_realm = false; }
-        }
+        let alternative = a.prepared[e.source_first + i].constructor_kind;
+        alternatives |= 1 << alternative;
     }
-    ir_emit(ir, IR_SOURCE_MATCH, e.source_kind, if switch_realm || has_foreign { 1 } else { 0 }, 0);
-    ir_emit(ir, IR_IF, 0, 0, 0);
-    if !spread && source_constructor(e.source_kind) && a.prepared[e.source_first].count > 0 {
-        // Only the genuine constructor performs ToString. Keep converted
-        // values for the unmatched-source path to avoid repeated effects.
-        for j in e.c - skip {
-            ir_emit(ir, IR_LOCAL_GET, args + skip + j, 0, 0);
-            ir_emit(ir, IR_TO_STR, 0, 0, 0);
-            ir_emit(ir, IR_LOCAL_SET, args + skip + j, 0, 0);
-        }
-    }
-    for i in e.source_count {
-        let variant = a.prepared[e.source_first + i];
-        ir_emit(ir, IR_BLOCK, 0, 0, 0);
-        if has_foreign {
-            ir_emit(ir, IR_LOCAL_GET, target, 0, 0);
-            ir_emit(ir, IR_SOURCE_MATCH, SOURCE_DIRECT, if variant.foreign { 0 } else { -1 }, 0);
-            ir_emit(ir, IR_BR_IF, 0, 0, 0);
-        }
-        let list_guard = spread && source_constructor(e.source_kind);
-        if forwarding || list_guard {
-            if forwarding { ir_emit(ir, IR_ARG_COUNT, 0, 0, 0); }
-            else {
-                ir_emit(ir, IR_LOCAL_GET, list, 0, 0);
-                ir_emit(ir, IR_LIST_ARG, -1, 0, 0);
+    // An unprepared direct call also needs the intrinsic identity check
+    // when the realm has compiled indirect callbacks.
+    alternatives |= 1;
+    for alternative in SOURCE_ASYNC_GENERATOR + 1 {
+        if (alternatives & (1 << alternative)) == 0 { continue; }
+        let kind = if alternative == 0 { e.source_kind } else { alternative };
+        ir_emit(ir, IR_LOCAL_GET, target, 0, 0);
+        // A closure with global lexical captures can only be used in the
+        // realm whose lexical cells were resolved. An indirect eval without
+        // captures can run in another realm with its own global object.
+        var switch_realm = kind != SOURCE_DIRECT;
+        var has_foreign = false;
+        for i in e.source_count {
+            let candidate = a.prepared[e.source_first + i];
+            if candidate.constructor_kind != alternative { continue; }
+            if candidate.foreign { has_foreign = true; continue; }
+            let fid = candidate.fid + 1;
+            if fid <= 0 { continue; }
+            let fn_info = r.funcs[fid];
+            if fn_info.eval_conflict { switch_realm = false; }
+            for u in fn_info.upval_len {
+                if r.upvals[fn_info.upval_start + u].binding_id >= 0 { switch_realm = false; }
             }
-            ir_emit_num(ir, variant.count as! f64);
-            ir_emit(ir, IR_SNE, 0, 0, 0);
-            ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
-            ir_emit(ir, IR_BR_IF, 0, 0, 0);
         }
-        for j in variant.count {
-            if forwarding { ir_emit(ir, IR_ARG_GET, j, 0, 0); }
-            else if list_guard {
-                ir_emit(ir, IR_LOCAL_GET, list, 0, 0);
-                ir_emit(ir, IR_LIST_ARG, j, 0, 0);
+        ir_emit(ir, IR_SOURCE_MATCH, kind, if switch_realm || has_foreign { 1 } else { 0 }, 0);
+        ir_emit(ir, IR_IF, 0, 0, 0);
+        if !spread && source_constructor(kind) && a.prepared[e.source_first].count > 0 {
+            // Only the genuine constructor performs ToString. Keep converted
+            // values for the unmatched-source path to avoid repeated effects.
+            for j in e.c - skip {
+                ir_emit(ir, IR_LOCAL_GET, args + skip + j, 0, 0);
+                ir_emit(ir, IR_TO_STR, 0, 0, 0);
+                ir_emit(ir, IR_LOCAL_SET, args + skip + j, 0, 0);
             }
-            else { ir_emit(ir, IR_LOCAL_GET, args + skip + j, 0, 0); }
-            ir_emit(ir, IR_STR, a.source_args[variant.first + j], 0, 0);
-            ir_emit(ir, IR_SNE, 0, 0, 0);
-            ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
-            ir_emit(ir, IR_BR_IF, 0, 0, 0);
         }
-        let fid = variant.fid + 1;
-        let invalid = fid == 0 || r.funcs[fid].eval_conflict;
-        let shadow = e.source_kind == SOURCE_SHADOW;
-        let enter = switch_realm || variant.foreign;
-        var saved: i64 = -1;
-        var outer: i64 = -1;
-        if enter {
-            if shadow { outer = low_enter_realm(ir, ctx, SOURCE_INDIRECT, target, receiver); }
-            saved = low_enter_realm(ir, ctx, e.source_kind, target, this_arg);
-        }
-        if invalid {
-            ir_emit(ir, IR_THROW_ERR, model_intern(m, "Invalid source text"), 4, 0);
-        } else {
-            lc.pending_funcs.push(fid);
-            ir_emit(ir, IR_CLOSURE, fid, 0, 0);
-            if !source_constructor(e.source_kind) {
-                ir_emit(ir, if e.source_kind == SOURCE_DIRECT && !variant.foreign { IR_UNDEF } else { IR_REALM_GLOBAL }, 0, 0, 0);
-                ir_emit(ir, IR_CALL, 0, 0, 0);
+        for i in e.source_count {
+            let variant = a.prepared[e.source_first + i];
+            if variant.constructor_kind != alternative { continue; }
+            ir_emit(ir, IR_BLOCK, 0, 0, 0);
+            if has_foreign {
+                ir_emit(ir, IR_LOCAL_GET, target, 0, 0);
+                ir_emit(ir, IR_SOURCE_MATCH, SOURCE_DIRECT, if variant.foreign { 0 } else { -1 }, 0);
+                ir_emit(ir, IR_BR_IF, 0, 0, 0);
             }
-            ir_emit(ir, IR_LOCAL_SET, out, 0, 0);
-            if new_target >= 0 { ir_emit(ir, IR_SOURCE_PROTO, e.source_kind, new_target, out); }
-        }
-        if enter {
-            low_leave_realm(ir, m, saved, shadow, invalid);
-            if shadow && !invalid {
-                ir_emit(ir, IR_LOCAL_GET, out, 0, 0);
-                ir_emit(ir, IR_SHADOW_VALUE, 0, 0, 0);
+            let list_guard = spread && source_constructor(kind);
+            if forwarding || list_guard {
+                if forwarding { ir_emit(ir, IR_ARG_COUNT, 0, 0, 0); }
+                else {
+                    ir_emit(ir, IR_LOCAL_GET, list, 0, 0);
+                    ir_emit(ir, IR_LIST_ARG, -1, 0, 0);
+                }
+                ir_emit_num(ir, variant.count as! f64);
+                ir_emit(ir, IR_SNE, 0, 0, 0);
+                ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
+                ir_emit(ir, IR_BR_IF, 0, 0, 0);
+            }
+            for j in variant.count {
+                if forwarding { ir_emit(ir, IR_ARG_GET, j, 0, 0); }
+                else if list_guard {
+                    ir_emit(ir, IR_LOCAL_GET, list, 0, 0);
+                    ir_emit(ir, IR_LIST_ARG, j, 0, 0);
+                }
+                else { ir_emit(ir, IR_LOCAL_GET, args + skip + j, 0, 0); }
+                ir_emit(ir, IR_STR, a.source_args[variant.first + j], 0, 0);
+                ir_emit(ir, IR_SNE, 0, 0, 0);
+                ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
+                ir_emit(ir, IR_BR_IF, 0, 0, 0);
+            }
+            let fid = variant.fid + 1;
+            let invalid = fid == 0 || r.funcs[fid].eval_conflict;
+            let shadow = kind == SOURCE_SHADOW;
+            let enter = switch_realm || variant.foreign;
+            var saved: i64 = -1;
+            var outer: i64 = -1;
+            if enter {
+                if shadow { outer = low_enter_realm(ir, ctx, SOURCE_INDIRECT, target, receiver); }
+                saved = low_enter_realm(ir, ctx, kind, target, this_arg);
+            }
+            if invalid {
+                ir_emit(ir, IR_THROW_ERR, model_intern(m, "Invalid source text"), 4, 0);
+            } else {
+                lc.pending_funcs.push(fid);
+                ir_emit(ir, IR_CLOSURE, fid, 0, 0);
+                if !source_constructor(kind) {
+                    ir_emit(ir, if kind == SOURCE_DIRECT && !variant.foreign { IR_UNDEF } else { IR_REALM_GLOBAL }, 0, 0, 0);
+                    ir_emit(ir, IR_CALL, 0, 0, 0);
+                }
                 ir_emit(ir, IR_LOCAL_SET, out, 0, 0);
+                if new_target >= 0 { ir_emit(ir, IR_SOURCE_PROTO, kind, new_target, out); }
             }
-            if shadow { low_leave_realm(ir, m, outer, false, false); }
+            if enter {
+                low_leave_realm(ir, m, saved, shadow, invalid);
+                if shadow && !invalid {
+                    ir_emit(ir, IR_LOCAL_GET, out, 0, 0);
+                    ir_emit(ir, IR_SHADOW_VALUE, 0, 0, 0);
+                    ir_emit(ir, IR_LOCAL_SET, out, 0, 0);
+                }
+                if shadow { low_leave_realm(ir, m, outer, false, false); }
+            }
+            ir_emit(ir, IR_BR, if adapter != 0 { 3 } else { 2 }, 0, 0);
+            ir_emit(ir, IR_END, 0, 0, 0);
         }
-        ir_emit(ir, IR_BR, if adapter != 0 { 3 } else { 2 }, 0, 0);
+        if a.eval_callbacks >= 0 && kind == SOURCE_DIRECT {
+            ir_emit(ir, IR_EVAL_UNMATCHED, args, 0, 0);
+        }
         ir_emit(ir, IR_END, 0, 0, 0);
     }
-    if a.eval_callbacks >= 0 && e.source_kind == SOURCE_DIRECT {
-        ir_emit(ir, IR_EVAL_UNMATCHED, args, 0, 0);
-    }
-    ir_emit(ir, IR_END, 0, 0, 0);
     if adapter != 0 { ir_emit(ir, IR_END, 0, 0, 0); }
     ir_emit(ir, IR_LOCAL_GET, callee, 0, 0);
     if e.kind == EXPR_CALL { ir_emit(ir, IR_LOCAL_GET, receiver, 0, 0); }

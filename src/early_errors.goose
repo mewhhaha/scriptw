@@ -38,6 +38,7 @@ struct EeCtx {
 }
 
 struct SourceSite {
+    constructors: i64 = 0,
     adapter: i64 = 0,
     caller: i64 = -1,
     returned_by: i64 = -1, // outer prepared call returning this function
@@ -52,6 +53,7 @@ struct SourceSite {
 root struct EeChecker {
     eval_member: bool = false,
     aliases: i64[>..] = [],
+    constructors: i64[>..] = [],
     literals_only: bool = false,
     sites: SourceSite[>..] = [],
     site_private: i64[>..] = [],
@@ -1283,6 +1285,24 @@ recursive fn ee_check_stmt(ec: EeChecker&, m: Model&, a: const Ast&, sid: i64, c
 fn check_early_errors(m: Model&, a: Ast&) -> bool {
     var ec = EeChecker {};
     ee_source_aliases(ec, m, a, 0);
+    // The same loop binding can receive constructors with different
+    // grammars. Check each body against each possible constructor.
+    for stmt in a.stmts {
+        if stmt.kind != STMT_FOR_OF || stmt.a < 0 || (stmt.flags & 3) == 0 { continue; }
+        let pat = a.pats[stmt.a];
+        if pat.kind != PAT_IDENT || pat.a < 0 { continue; }
+        let list = ee_source_list(a, stmt.b);
+        if list < 0 { continue; }
+        let array = a.exprs[list];
+        for i in array.b {
+            let item = a.ids[array.a + i];
+            if item < 0 { continue; }
+            let kind = ee_source_target(ec, m, a, a.exprs[item]);
+            if !source_constructor(kind) { continue; }
+            if ec.constructors.len <= pat.a { ec.constructors.resize(m.atoms.len, 0); }
+            ec.constructors[pat.a] |= 1 << kind;
+        }
+    }
     for e in a.exprs {
         if e.kind != EXPR_MEMBER || (e.flags & EF_PRIVATE) != 0 { continue; }
         var atom = e.b;
@@ -1657,6 +1677,15 @@ fn ee_source_site(ec: EeChecker&, m: const Model&, a: const Ast&, eid: i64, ctx:
     if kind == 0 && target.kind == EXPR_IDENT && ctx.owner >= 0 && !ec.literals_only && call.c > 0 {
         kind = ee_parameter_target(ec, m, a, ctx.owner, target.a);
     }
+    var constructors: i64 = 0;
+    if target.kind == EXPR_IDENT && target.a >= 0 && target.a < ec.constructors.len {
+        constructors = ec.constructors[target.a];
+        if kind == 0 {
+            for i in 4 {
+                if (constructors & (1 << (SOURCE_FUNCTION + i))) != 0 { kind = SOURCE_FUNCTION + i; break; }
+            }
+        }
+    }
     if kind == 0 || (adapter == SOURCE_CONSTRUCT && !source_constructor(kind)) { return; }
     var argc = call.c;
     if adapter == SOURCE_CALL && argc > 0 { argc -= 1; }
@@ -1681,7 +1710,7 @@ fn ee_source_site(ec: EeChecker&, m: const Model&, a: const Ast&, eid: i64, ctx:
         if arg < 0 { return; }
         if a.exprs[arg].kind == EXPR_SPREAD && adapter != 0 { return; }
     }
-    var site = SourceSite { adapter: adapter, caller: ctx.owner, literals_only: ec.literals_only, eid: eid, kind: kind };
+    var site = SourceSite { constructors: constructors, adapter: adapter, caller: ctx.owner, literals_only: ec.literals_only, eid: eid, kind: kind };
     if kind == SOURCE_DIRECT {
         site.context.owner = ctx.owner;
         site.context.strict = ctx.strict;
@@ -1848,6 +1877,18 @@ fn ee_prepare_source(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite, a
     if needs_check { for arg in args { a.source_args.push(arg); } }
     let count = a.source_args.len - first;
     a.prepared.push(PreparedSource { fid: fid, first: first, count: count });
+    if site.constructors != 0 && source_constructor(site.kind) {
+        for i in 4 {
+            let kind = SOURCE_FUNCTION + i;
+            if kind == site.kind || (site.constructors & (1 << kind)) == 0 { continue; }
+            var other = site;
+            other.kind = kind;
+            let alt = ee_parse_source(parent, m, a, other, args);
+            if alt == -2 { continue; }
+            a.exprs[site.eid].source_count += 1;
+            a.prepared.push(PreparedSource { constructor_kind: kind, fid: alt, first: first, count: count });
+        }
+    }
     // The Reference name alone does not establish a direct eval. A
     // different realm's intrinsic has its own global grammar and cannot
     // inherit strictness, private names or the caller's lexical cells.

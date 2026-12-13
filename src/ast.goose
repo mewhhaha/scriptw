@@ -204,6 +204,7 @@ const FN_EVAL: i64 = 2048;
 const FN_GLOBAL_SOURCE: i64 = 4096;
 
 struct PreparedSource {
+    constructor_kind: i64 = 0, // alternative grammar for a polymorphic constructor site
     foreign: bool = false, // bare eval bound to another realm’s intrinsic
     fid: i64 = -1,
     first: i64 = 0,

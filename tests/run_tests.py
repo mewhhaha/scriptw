@@ -1499,6 +1499,22 @@ print(n()()===n()(),n()()===nested()());
         False,
     ),
     (
+        "prepared_constructor_grammars",
+        r"""
+const Gen = (function*(){}).constructor;
+const Async = (async function(){}).constructor;
+const AsyncGen = (async function*(){}).constructor;
+const ctors = [Function,Gen,Async,AsyncGen];
+for (const C of ctors) {
+    const f = C("x", "return x + 1;");
+    print(f.constructor === C, typeof f);
+    try { new C("x = ;", ""); } catch (e) { print(e.name); }
+    try { print(typeof C("yield 1")); } catch (e) { print(e.name); }
+}
+""",
+        False,
+    ),
+    (
         "prepared_spread_constructors",
         r"""
 const args=["a","return a + 1"];
