@@ -2985,13 +2985,24 @@ recursive fn low_hoist_funcs(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
 }
 
 fn low_init_func_bindings(ir: IrModule&, r: const Res&, func_id: i64) {
+    // Preflight the complete set of global declarations before mutating
+    // the object. A rejected function cannot leave earlier vars behind.
+    let scope = r.funcs[func_id];
+    for i in scope.eval_count {
+        let b = r.bindings[r.eval_bindings[scope.eval_first + i]];
+        if b.eval_target >= 0 && !r.bindings[b.eval_target].is_global { continue; }
+        ir_emit(ir, IR_REALM_GLOBAL, 0, 0, 0);
+        ir_emit(ir, IR_EVAL_DECLARE, b.atom, if b.eval_function { 3 } else { 2 }, 0);
+    }
     for bid in r.bindings.len {
         let b = r.bindings[bid];
         if b.func_id != func_id { continue; }
         if b.eval_decl {
-            if b.eval_target < 0 || r.bindings[b.eval_target].kind == BK_EVAL_ENV {
-                if b.eval_target < 0 { ir_emit(ir, IR_REALM_GLOBAL, 0, 0, 0); }
-                else { ir_emit(ir, IR_UPVAL_GET, b.eval_upval, 0, 0); }
+            if b.eval_target < 0 || r.bindings[b.eval_target].is_global {
+                ir_emit(ir, IR_REALM_GLOBAL, 0, 0, 0);
+                ir_emit(ir, IR_EVAL_DECLARE, b.atom, if b.eval_function { 1 } else { 0 }, 0);
+            } else if r.bindings[b.eval_target].kind == BK_EVAL_ENV {
+                ir_emit(ir, IR_UPVAL_GET, b.eval_upval, 0, 0);
                 ir_emit(ir, IR_EVAL_DECLARE, b.atom, 0, 0);
             }
             continue;

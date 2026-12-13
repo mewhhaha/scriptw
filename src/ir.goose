@@ -115,7 +115,7 @@ const IR_SOURCE_RESTORE: i64 = 177; // consumes saved realm
 const IR_SHADOW_VALUE: i64 = 178; // transfer a result into the restored caller realm
 const IR_SWAP: i64 = 175; // [value, receiver] -> [receiver, value]
 const IR_EVAL_ENV: i64 = 172; // [] -> hidden variable environment
-const IR_EVAL_DECLARE: i64 = 173; // [environment] -> [], a = binding name
+const IR_EVAL_DECLARE: i64 = 173; // [environment] -> [], a = binding name, b bits 1 = function, 2 = check only
 const IR_ENV_THIS: i64 = 174; // [environment] -> with receiver or undefined
 const IR_SOURCE_MATCH: i64 = 170; // [callee] -> i32 identity with the current realm's intrinsic
 const IR_REALM_GLOBAL: i64 = 171; // [] -> global this value

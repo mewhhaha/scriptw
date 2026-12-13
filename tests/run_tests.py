@@ -1295,6 +1295,19 @@ Promise.all([a(5),ag().next()]).then(([x,y])=>print(x,y.value,y.done));
         False,
     ),
     (
+        "eval_global_function_descriptors",
+        r"""
+Object.defineProperty(globalThis, 'property', {get(){throw 22}, configurable:true});
+eval('function property(){ return 34; }');
+let d = Object.getOwnPropertyDescriptor(globalThis,'property');
+print(property(),d.writable,d.enumerable,d.configurable);
+Object.defineProperty(globalThis, 'locked', {value:3,writable:true,enumerable:true});
+(0,eval)("function locked(){ return 5; }");
+print(locked(),delete globalThis.locked);
+""",
+        False,
+    ),
+    (
         "eval_without_dynamic_source",
         """
 const x = {toString() { throw Error("coerced"); }};

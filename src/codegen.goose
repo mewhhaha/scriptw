@@ -1115,13 +1115,35 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_local_get(b, T0);
         } else if c == IR_EVAL_DECLARE {
             w_i32_wrap_i64(b); w_local_set(b, S0);
-            w_local_get(b, S0); w_push_static_str_atom(b, wm, rt, m, op.a); w_call(b, rt.fn_prop_find_own); w_i32_eqz(b);
-            w_if(b, WT_VOID);
-                w_local_get(b, S0); w_i32_load(b, 20); w_i32_const(b, OF_NO_EXT); w_i32_and(b);
-                w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Cannot declare binding on non-extensible global object"); w_end(b);
-                w_local_get(b, S0); w_push_static_str_atom(b, wm, rt, m, op.a);
-                w_i64_const(b, JS_UNDEF); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
-            w_end(b);
+            w_local_get(b, S0); w_push_static_str_atom(b, wm, rt, m, op.a); w_call(b, rt.fn_prop_find_own); w_local_set(b, S1);
+            if (op.b & 2) != 0 {
+                w_local_get(b, S1); w_i32_eqz(b);
+                w_if(b, WT_VOID);
+                    w_local_get(b, S0); w_i32_load(b, 20); w_i32_const(b, OF_NO_EXT); w_i32_and(b);
+                    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Cannot declare binding on non-extensible global object"); w_end(b);
+                if (op.b & 1) != 0 {
+                w_else(b);
+                    // Non-configurable functions require an enumerable,
+                    // writable data descriptor. Do not invoke accessors.
+                    w_local_get(b, S1); w_i32_load(b, 32); w_local_tee(b, S2); w_i32_const(b, PDF_CONFIG); w_i32_and(b); w_i32_eqz(b);
+                    w_local_get(b, S2); w_i32_const(b, PDF_WRITABLE | PDF_ENUM | PDF_ACCESSOR); w_i32_and(b);
+                    w_i32_const(b, PDF_WRITABLE | PDF_ENUM); w_i32_ne(b); w_i32_and(b);
+                    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Cannot declare global function"); w_end(b);
+                }
+                w_end(b);
+            } else {
+                w_local_get(b, S1); w_i32_eqz(b);
+                if (op.b & 1) != 0 {
+                    w_local_get(b, S1); w_if(b, WT_I32);
+                        w_local_get(b, S1); w_i32_load(b, 32); w_i32_const(b, PDF_CONFIG); w_i32_and(b);
+                    w_else(b); w_i32_const(b, 0); w_end(b);
+                    w_i32_or(b);
+                }
+                w_if(b, WT_VOID);
+                    w_local_get(b, S0); w_push_static_str_atom(b, wm, rt, m, op.a);
+                    w_i64_const(b, JS_UNDEF); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
+                w_end(b);
+            }
         } else if c == IR_SOURCE_MATCH {
             var intrinsic = rt.g_intrinsic_eval;
             if op.a == SOURCE_FUNCTION { intrinsic = rt.g_intrinsic_function; }

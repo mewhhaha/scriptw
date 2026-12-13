@@ -23,6 +23,7 @@ const BK_SELF: i64 = 10;
 
 struct Binding {
     eval_decl: bool = false,
+    eval_function: bool = false,
     eval_target: i64 = -1, // existing binding, dynamic scope object, or -1 for global
     eval_upval: i64 = -1,
     initial_from: i64 = -1,
@@ -47,6 +48,8 @@ struct UpvalueSpec {
 }
 
 struct FuncResolve {
+    eval_first: i64 = 0,
+    eval_count: i64 = 0,
     eval_conflict: bool = false,
     eval_env: i64 = -1,
     resolving_params: bool = false,
@@ -88,6 +91,7 @@ struct WithRef {
 }
 
 root struct Res {
+    eval_bindings: i64[>..] = [],
     hidden: ScopeEntry[>..<] = [],
     restricted_global: bool = false,
     module_slots: i64 = 0,
@@ -408,6 +412,7 @@ fn res_eval_declarations(r: Res&, a: const Ast&, fid: i64, mark: i64) {
         owner = r.funcs[owner].parent_func;
     }
     let frame = r.funcs[owner];
+    r.funcs[fid].eval_first = r.eval_bindings.len;
     for j in r.env_stack.len - mark {
         let item = r.env_stack[mark + j];
         let bid = item.binding_id;
@@ -433,6 +438,8 @@ fn res_eval_declarations(r: Res&, a: const Ast&, fid: i64, mark: i64) {
             } else { target = outer.binding_id; }
             break;
         }
+        r.eval_bindings.push(bid);
+        r.funcs[fid].eval_count += 1;
         r.bindings[bid].eval_decl = true;
         r.bindings[bid].eval_target = target;
         if target >= 0 && !r.bindings[target].is_global {
@@ -506,7 +513,17 @@ recursive fn res_func(r: Res&, a: const Ast&, ast_fid: i64, parent_func: i64) {
         if blk.kind == STMT_BLOCK {
             let before = r.env_stack.len;
             for i in blk.b { res_hoist_stmt(r, a, a.ids[blk.a + i], fid, body_depth); }
-            if (f.flags & FN_EVAL) != 0 && !r.funcs[fid].is_strict { res_eval_declarations(r, a, fid, before); }
+            if (f.flags & FN_EVAL) != 0 && !r.funcs[fid].is_strict {
+                // A top-level function must be definable before any var
+                // is created. Annex B block copies start as plain vars.
+                for i in blk.b {
+                    let sid = ast_declaration(a, a.ids[blk.a + i]);
+                    if sid < 0 || a.stmts[sid].kind != STMT_FUNC { continue; }
+                    let bid = r.func_name_binding[a.stmts[sid].a];
+                    if bid >= 0 { r.bindings[bid].eval_function = true; }
+                }
+                res_eval_declarations(r, a, fid, before);
+            }
             res_stmt_list(r, a, blk.a, blk.b, fid, body_depth);
         } else {
             res_hoist_stmt(r, a, f.body_stmt, fid, body_depth);
