@@ -1200,6 +1200,7 @@ recursive fn parse_lhs_expr(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i
             }
         } else if l.cur.kind == TK_TPL_NO_SUB || l.cur.kind == TK_TPL_HEAD {
             expr = parse_template(l, m, a, st, expr);
+            if in_chain && expr >= 0 { a.exprs[expr].flags |= EF_CHAIN_TAG; }
         } else {
             break;
         }
@@ -1901,6 +1902,7 @@ recursive fn parse_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState, single: 
 fn parse_program(m: Model&, a: Ast&, opts: CompileOptions, offset: i64) {
     var l = Lexer {};
     l.module_code = opts.is_module;
+    l.source_start = offset;
     l.pos = offset;
     l.cur = lex_scan_one(l, m);
     a.is_module = opts.is_module;

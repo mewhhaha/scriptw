@@ -129,6 +129,7 @@ struct Token {
 }
 
 root struct Lexer {
+    source_start: i64 = 0,
     module_code: bool = false,
     previous_start: i64 = 0,
     previous_end: i64 = 0,
@@ -289,12 +290,12 @@ fn lex_line_end(src: const u8[:], i: i64) -> bool {
 }
 
 fn lex_skip_ws(l: Lexer&, m: Model&) {
-    let first = l.pos == 0;
+    let first = l.pos == l.source_start;
     let n = m.src.len;
     l.nl_before = false;
     // Skip hashbang at start of file.
-    if l.pos == 0 && n >= 2 && m.src[0] == '#' && m.src[1] == '!' {
-        l.pos = 2;
+    if first && l.pos + 1 < n && m.src[l.pos] == '#' && m.src[l.pos+1] == '!' {
+        l.pos += 2;
         while l.pos < n && !lex_line_end(m.src[..], l.pos) {
             l.pos += 1;
         }
@@ -965,9 +966,11 @@ fn lex_rescan_regex(l: Lexer&, m: Model&) {
     }
     let pat_atom = model_intern(m, l.buf[..]);
     l.raw_buf.clear();
-    while l.pos < n && lex_is_id_part(m.src[l.pos]) {
-        l.raw_buf.push(m.src[l.pos]);
-        l.pos += 1;
+    while l.pos < n {
+        let cp, width = lex_scalar(m.src[..], l.pos);
+        if !lex_identifier_scalar(cp, false) { break; }
+        l.raw_buf.append(m.src[l.pos..l.pos+width]);
+        l.pos += width;
     }
     let flags_atom = model_intern(m, l.raw_buf[..]);
     l.cur = Token { kind: TK_REGEX, start: start, end: l.pos, nl_before: nl, atom: pat_atom, aux_atom: flags_atom };

@@ -1000,88 +1000,49 @@ fn low_call_hint(lc: const Lowerer&, a: const Ast&, r: const Res&, callee: i64) 
     return lc.binding_to_fid[bid];
 }
 
-// Lower an optional chain expression with short-circuiting to `out_local` via `chain_depth`.
-recursive fn low_chain_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, eid: i64, out_local: i64, chain_depth: i64) {
+// A nullish optional step exits this chain only. Parentheses delimit
+// the short circuit but preserve a final member reference for a call.
+fn low_chain_guard(ir: IrModule&, ctx: LowerCtx&, out: i64, depth: i64) {
+    let value = low_alloc_temp(ctx);
+    ir_emit(ir, IR_LOCAL_TEE, value, 0, 0);
+    ir_emit(ir, IR_IS_NULLISH, 0, 0, 0);
+    ir_emit(ir, IR_IF, 0, 0, 0);
+    ir_emit(ir, IR_UNDEF, 0, 0, 0);
+    ir_emit(ir, IR_LOCAL_SET, out, 0, 0);
+    ir_emit(ir, IR_BR, ctx.ctrl_depth + 1 - depth, 0, 0);
+    ir_emit(ir, IR_END, 0, 0, 0);
+    ir_emit(ir, IR_LOCAL_GET, value, 0, 0);
+}
+
+recursive fn low_chain(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, eid: i64, receiver: i64) {
+    let out = low_alloc_temp(ctx);
+    ir_emit(ir, IR_BLOCK, 0, 0, 0);
+    ctx.ctrl_depth += 1;
+    low_chain_expr(lc, m, a, r, ir, ctx, eid, out, ctx.ctrl_depth, receiver);
+    ir_emit(ir, IR_LOCAL_SET, out, 0, 0);
+    ir_emit(ir, IR_END, 0, 0, 0);
+    ctx.ctrl_depth -= 1;
+    ir_emit(ir, IR_LOCAL_GET, out, 0, 0);
+}
+
+recursive fn low_chain_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, eid: i64, out: i64, depth: i64, receiver: i64) {
     let e = a.exprs[eid];
-    if e.kind == EXPR_MEMBER && (e.flags & EF_OPTIONAL) != 0 {
-        low_chain_expr(lc, m, a, r, ir, ctx, e.a, out_local, chain_depth);
-        let base_tmp = low_alloc_temp(ctx);
-        ir_emit(ir, IR_LOCAL_TEE, base_tmp, 0, 0);
-        ir_emit(ir, IR_IS_NULLISH, 0, 0, 0);
-        ir_emit(ir, IR_IF, 0, 0, 0);
-        ctx.ctrl_depth += 1;
-        ir_emit(ir, IR_UNDEF, 0, 0, 0);
-        ir_emit(ir, IR_LOCAL_SET, out_local, 0, 0);
-        ir_emit(ir, IR_BR, ctx.ctrl_depth - chain_depth, 0, 0);
-        ir_emit(ir, IR_END, 0, 0, 0);
-        ctx.ctrl_depth -= 1;
-        ir_emit(ir, IR_LOCAL_GET, base_tmp, 0, 0);
-        if (e.flags & EF_COMPUTED) != 0 {
-            low_expr(lc, m, a, r, ir, ctx, e.b);
-            ir_emit(ir, IR_ELEM_GET, 0, 0, 0);
-        } else {
-            let prop = if (e.flags & EF_PRIVATE) != 0 { low_private_ref(r, eid) } else { e.b };
-            ir_emit(ir, IR_PROP_GET, prop, 0, 0);
-        }
-        return;
-    }
-    if e.kind == EXPR_CALL && (e.flags & EF_OPTIONAL) != 0 {
-        let ce = a.exprs[e.a];
-        let fn_tmp = low_alloc_temp(ctx);
-        let this_tmp = low_alloc_temp(ctx);
-        if ce.kind == EXPR_MEMBER {
-            low_chain_expr(lc, m, a, r, ir, ctx, ce.a, out_local, chain_depth);
-            ir_emit(ir, IR_LOCAL_TEE, this_tmp, 0, 0);
-            if (ce.flags & EF_OPTIONAL) != 0 {
-                ir_emit(ir, IR_IS_NULLISH, 0, 0, 0);
-                ir_emit(ir, IR_IF, 0, 0, 0);
-                ctx.ctrl_depth += 1;
-                ir_emit(ir, IR_UNDEF, 0, 0, 0);
-                ir_emit(ir, IR_LOCAL_SET, out_local, 0, 0);
-                ir_emit(ir, IR_BR, ctx.ctrl_depth - chain_depth, 0, 0);
-                ir_emit(ir, IR_END, 0, 0, 0);
-                ctx.ctrl_depth -= 1;
-                ir_emit(ir, IR_LOCAL_GET, this_tmp, 0, 0);
-            }
-            if (ce.flags & EF_COMPUTED) != 0 {
-                low_expr(lc, m, a, r, ir, ctx, ce.b);
-                ir_emit(ir, IR_ELEM_GET, 0, 0, 0);
-            } else {
-                ir_emit(ir, IR_PROP_GET, ce.b, 0, 0);
-            }
-        } else if ce.kind == EXPR_IDENT && r.expr_with[e.a].len > 0 {
-            let base = low_with_receiver(ir, r, ctx, r.expr_with[e.a], ce.a);
-            low_ident_read(ir, r, e.a, ce.a, base, 0);
-            ir_emit(ir, IR_LOCAL_GET, base, 0, 0);
-            ir_emit(ir, IR_LOCAL_SET, this_tmp, 0, 0);
-        } else {
-            ir_emit(ir, IR_UNDEF, 0, 0, 0);
-            ir_emit(ir, IR_LOCAL_SET, this_tmp, 0, 0);
-            low_chain_expr(lc, m, a, r, ir, ctx, e.a, out_local, chain_depth);
-        }
-        ir_emit(ir, IR_LOCAL_TEE, fn_tmp, 0, 0);
-        ir_emit(ir, IR_IS_NULLISH, 0, 0, 0);
-        ir_emit(ir, IR_IF, 0, 0, 0);
-        ctx.ctrl_depth += 1;
-        ir_emit(ir, IR_UNDEF, 0, 0, 0);
-        ir_emit(ir, IR_LOCAL_SET, out_local, 0, 0);
-        ir_emit(ir, IR_BR, ctx.ctrl_depth - chain_depth, 0, 0);
-        ir_emit(ir, IR_END, 0, 0, 0);
-        ctx.ctrl_depth -= 1;
-        ir_emit(ir, IR_LOCAL_GET, fn_tmp, 0, 0);
-        ir_emit(ir, IR_LOCAL_GET, this_tmp, 0, 0);
-        if low_has_spread_arg(a, e.b, e.c) {
-            low_push_args_array(lc, m, a, r, ir, ctx, e.b, e.c);
-            ir_emit(ir, IR_CALL_SPREAD, 0, 0, 0);
-        } else {
-            let hint_fid = low_call_hint(lc, a, r, e.a);
-            for i in e.c { low_expr(lc, m, a, r, ir, ctx, a.ids[e.b + i]); }
-            ir_emit(ir, IR_CALL, e.c, hint_fid, 0);
-        }
+    if e.kind == EXPR_CHAIN {
+        low_chain(lc, m, a, r, ir, ctx, e.a, receiver);
         return;
     }
     if e.kind == EXPR_MEMBER {
-        low_chain_expr(lc, m, a, r, ir, ctx, e.a, out_local, chain_depth);
+        if a.exprs[e.a].kind == EXPR_SUPER {
+            low_expr(lc, m, a, r, ir, ctx, eid);
+            if receiver >= 0 {
+                low_super_receiver(ir, ctx);
+                ir_emit(ir, IR_LOCAL_SET, receiver, 0, 0);
+            }
+            return;
+        }
+        low_chain_expr(lc, m, a, r, ir, ctx, e.a, out, depth, -1);
+        if (e.flags & EF_OPTIONAL) != 0 { low_chain_guard(ir, ctx, out, depth); }
+        if receiver >= 0 { ir_emit(ir, IR_LOCAL_TEE, receiver, 0, 0); }
         if (e.flags & EF_COMPUTED) != 0 {
             low_expr(lc, m, a, r, ir, ctx, e.b);
             ir_emit(ir, IR_ELEM_GET, 0, 0, 0);
@@ -1093,25 +1054,19 @@ recursive fn low_chain_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
     }
     if e.kind == EXPR_CALL {
         let ce = a.exprs[e.a];
-        if ce.kind == EXPR_MEMBER {
-            let this_tmp = low_alloc_temp(ctx);
-            low_chain_expr(lc, m, a, r, ir, ctx, ce.a, out_local, chain_depth);
-            ir_emit(ir, IR_LOCAL_TEE, this_tmp, 0, 0);
-            if (ce.flags & EF_COMPUTED) != 0 {
-                low_expr(lc, m, a, r, ir, ctx, ce.b);
-                ir_emit(ir, IR_ELEM_GET, 0, 0, 0);
-            } else {
-                ir_emit(ir, IR_PROP_GET, ce.b, 0, 0);
-            }
-            ir_emit(ir, IR_LOCAL_GET, this_tmp, 0, 0);
-        } else if ce.kind == EXPR_IDENT && r.expr_with[e.a].len > 0 {
-            let base = low_with_receiver(ir, r, ctx, r.expr_with[e.a], ce.a);
-            low_ident_read(ir, r, e.a, ce.a, base, 0);
-            ir_emit(ir, IR_LOCAL_GET, base, 0, 0);
+        let base = low_alloc_temp(ctx);
+        ir_emit(ir, IR_UNDEF, 0, 0, 0);
+        ir_emit(ir, IR_LOCAL_SET, base, 0, 0);
+        if ce.kind == EXPR_IDENT && r.expr_with[e.a].len > 0 {
+            let env = low_with_receiver(ir, r, ctx, r.expr_with[e.a], ce.a);
+            low_ident_read(ir, r, e.a, ce.a, env, 0);
+            ir_emit(ir, IR_LOCAL_GET, env, 0, 0);
+            ir_emit(ir, IR_LOCAL_SET, base, 0, 0);
         } else {
-            low_chain_expr(lc, m, a, r, ir, ctx, e.a, out_local, chain_depth);
-            ir_emit(ir, IR_UNDEF, 0, 0, 0);
+            low_chain_expr(lc, m, a, r, ir, ctx, e.a, out, depth, base);
         }
+        if (e.flags & EF_OPTIONAL) != 0 { low_chain_guard(ir, ctx, out, depth); }
+        ir_emit(ir, IR_LOCAL_GET, base, 0, 0);
         if low_has_spread_arg(a, e.b, e.c) {
             low_push_args_array(lc, m, a, r, ir, ctx, e.b, e.c);
             ir_emit(ir, IR_CALL_SPREAD, 0, 0, 0);
@@ -1277,15 +1232,7 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
     }
 
     if e.kind == EXPR_CHAIN {
-        let out_tmp = low_alloc_temp(ctx);
-        ir_emit(ir, IR_BLOCK, 0, 0, 0);
-        ctx.ctrl_depth += 1;
-        let chain_d = ctx.ctrl_depth;
-        low_chain_expr(lc, m, a, r, ir, ctx, e.a, out_tmp, chain_d);
-        ir_emit(ir, IR_LOCAL_SET, out_tmp, 0, 0);
-        ir_emit(ir, IR_END, 0, 0, 0);
-        ctx.ctrl_depth -= 1;
-        ir_emit(ir, IR_LOCAL_GET, out_tmp, 0, 0);
+        low_chain(lc, m, a, r, ir, ctx, e.a, -1);
         return;
     }
 
@@ -1510,7 +1457,13 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
             return;
         }
         // Method call `obj.m(...)` or `super.m(...)`.
-        if ce.kind == EXPR_MEMBER {
+        if ce.kind == EXPR_CHAIN {
+            let receiver = low_alloc_temp(ctx);
+            ir_emit(ir, IR_UNDEF, 0, 0, 0);
+            ir_emit(ir, IR_LOCAL_SET, receiver, 0, 0);
+            low_chain(lc, m, a, r, ir, ctx, ce.a, receiver);
+            ir_emit(ir, IR_LOCAL_GET, receiver, 0, 0);
+        } else if ce.kind == EXPR_MEMBER {
             let this_tmp = low_alloc_temp(ctx);
             if a.exprs[ce.a].kind == EXPR_SUPER {
                 low_expr(lc, m, a, r, ir, ctx, e.a);
@@ -2582,6 +2535,8 @@ recursive fn low_hoist_funcs(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
             ir_emit(ir, IR_CLOSURE, fid, 0, 0);
             low_emit_binding_set(ir, m, r, bid, -1, true, ctx.is_strict);
         }
+    } else if s.kind == STMT_LABEL {
+        low_hoist_funcs(lc, m, a, r, ir, ctx, s.b);
     } else if s.kind == STMT_EXPORT_DECL {
         low_hoist_funcs(lc, m, a, r, ir, ctx, s.a);
     } else if s.kind == STMT_EXPORT_DEFAULT && (s.flags & SF_EXPORT_STMT) != 0 {

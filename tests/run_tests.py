@@ -39,6 +39,27 @@ DIFF_TESTS: list[tuple[str, str, bool]] = [
         False,
     ),
     (
+        "optional_chain_receivers_and_catch_assignments",
+        """
+const o = { id: 8, getId() { return this.id; } };
+print((o?.getId)(), (o?.getId)?.(), o?.getId?.());
+let n = 0;
+const missing = null;
+print(missing?.getId(++n), (missing?.getId)?.(++n), n);
+try { (missing?.getId)(++n); } catch (e) { print(e.name, n); }
+class Parent { read() { return this.id; } }
+class Child extends Parent { id = 4; run() { return super.read?.(); } }
+print(new Child().run());
+var label = "outer";
+try { throw 1; } catch (label) {
+  const snapshot = () => label;
+  for (var label of [2,3]) print(snapshot());
+}
+print(label);
+        """,
+        False,
+    ),
+    (
         "sloppy_block_functions_and_call_targets",
         """
 function select(take, param) {

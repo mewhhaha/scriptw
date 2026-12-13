@@ -655,7 +655,9 @@ recursive fn res_stmt(r: Res&, a: const Ast&, sid: i64, func_id: i64, depth: i64
     } else if s.kind == STMT_VAR {
         for j in s.b {
             let d = a.var_decls[s.a + j];
-            res_pat_defaults_and_assign(r, a, d.pat, func_id, false);
+            // Hoisting declares the var, but its initializer assigns via
+            // the active environment, including a same-named catch binding.
+            res_pat_defaults_and_assign(r, a, d.pat, func_id, s.flags == VK_VAR);
             if d.init >= 0 { res_expr(r, a, d.init, func_id); }
         }
     } else if s.kind == STMT_IF {
@@ -699,7 +701,7 @@ recursive fn res_stmt(r: Res&, a: const Ast&, sid: i64, func_id: i64, depth: i64
             res_pat_defaults_and_assign(r, a, s.a, func_id, false);
         } else if vk == VK_VAR {
             if s.d >= 0 { res_expr(r, a, s.d, func_id); }
-            res_pat_defaults_and_assign(r, a, s.a, func_id, false);
+            res_pat_defaults_and_assign(r, a, s.a, func_id, true);
         } else {
             res_pat_defaults_and_assign(r, a, s.a, func_id, true);
         }

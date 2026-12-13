@@ -6,7 +6,6 @@ import unicode_data;
 import lexer;
 
 struct EeDecl {
-    loop_binding: bool = false,
     atom: i64 = -1,
     is_lex: bool = false,
     is_const: bool = false,
@@ -773,6 +772,9 @@ recursive fn ee_check_expr(ec: EeChecker&, m: Model&, a: const Ast&, eid: i64, c
     } else if e.kind == EXPR_CLASS {
         ee_check_class(ec, m, a, e.a, ctx);
     } else if e.kind == EXPR_TEMPLATE {
+        if (e.flags & EF_CHAIN_TAG) != 0 {
+            model_error(m, DIAG_EARLY, e.pos, "optional chain cannot directly tag a template");
+        }
         if e.c >= 0 { ee_check_expr(ec, m, a, e.c, ctx); } else {
             var part: i64 = 0;
             while part < e.b {
@@ -825,6 +827,22 @@ recursive fn ee_check_expr(ec: EeChecker&, m: Model&, a: const Ast&, eid: i64, c
         }
         ee_check_expr(ec, m, a, e.a, ctx);
     } else if e.kind == EXPR_BINARY || e.kind == EXPR_LOGICAL {
+        if e.kind == EXPR_BINARY && e.op == BOP_EXP && e.a >= 0 {
+            let lhs = a.exprs[e.a];
+            if (lhs.flags & EF_PAREN) == 0 && (lhs.kind == EXPR_UNARY || lhs.kind == EXPR_AWAIT) {
+                model_error(m, DIAG_EARLY, lhs.pos, "unary base of exponentiation requires parentheses");
+            }
+        }
+        if e.kind == EXPR_LOGICAL {
+            for i in 2 {
+                let child = if i == 0 { e.a } else { e.b };
+                if child < 0 { continue; }
+                let op = a.exprs[child];
+                if op.kind == EXPR_LOGICAL && (op.flags & EF_PAREN) == 0 && (e.op == LOP_NULLISH) != (op.op == LOP_NULLISH) {
+                    model_error(m, DIAG_EARLY, e.pos, "mixing ?? with && or || requires parentheses");
+                }
+            }
+        }
         ee_check_expr(ec, m, a, e.a, ctx);
         ee_check_expr(ec, m, a, e.b, ctx);
     } else if e.kind == EXPR_PRIVATE_IN {
@@ -851,21 +869,20 @@ recursive fn ee_check_expr(ec: EeChecker&, m: Model&, a: const Ast&, eid: i64, c
 
 // A var crosses block boundaries up to the nearest function or static block.
 // Lexical declarations in an inner block may shadow a loop binding.
-fn ee_check_loop_decls(ec: EeChecker&, m: Model&, ctx: EeCtx, start: i64, vk: i64) {
+fn ee_check_enclosing_decls(ec: EeChecker&, m: Model&, ctx: EeCtx, start: i64, vk: i64) {
     for i in ec.decls.len - start {
         let id = start + i;
         let d = ec.decls[id];
         if vk == VK_VAR {
             var j = ctx.var_scope;
             while j < start {
-                if ec.decls[j].loop_binding && ec.decls[j].atom == d.atom {
-                    model_error(m, DIAG_EARLY, d.pos, "var conflicts with a lexical loop binding");
+                if ec.decls[j].is_lex && ec.decls[j].atom == d.atom {
+                    model_error(m, DIAG_EARLY, d.pos, "var conflicts with an enclosing lexical binding");
                     break;
                 }
                 j += 1;
             }
         } else {
-            ec.decls[id].loop_binding = true;
             if model_atom_bytes(m, d.atom) == "let" {
                 model_error(m, DIAG_EARLY, d.pos, "lexical loop binding cannot be named let");
             }
@@ -936,7 +953,7 @@ fn ee_register_list(ec: EeChecker&, m: Model&, a: const Ast&, start: i64, count:
                 }
                 let start_decl = ec.decls.len;
                 ee_collect_pat_decls(ec, m, a, d.pat, scope_mark, is_lex, is_const, false, ctx.strict);
-                if vk == VK_VAR && ctx.loop_depth > 0 { ee_check_loop_decls(ec, m, ctx, start_decl, vk); }
+                if vk == VK_VAR && scope_mark > ctx.var_scope { ee_check_enclosing_decls(ec, m, ctx, start_decl, vk); }
             }
         } else if s.kind == STMT_CLASS {
             let c = a.classes[s.a];
@@ -1050,7 +1067,7 @@ recursive fn ee_check_stmt(ec: EeChecker&, m: Model&, a: const Ast&, sid: i64, c
                         }
                         ee_collect_pat_decls(ec, m, a, d.pat, mark, is_lex, init_s.flags == VK_CONST, false, ctx.strict);
                     }
-                    ee_check_loop_decls(ec, m, ctx, mark, init_s.flags);
+                    ee_check_enclosing_decls(ec, m, ctx, mark, init_s.flags);
                 }
                 ee_check_stmt(ec, m, a, s.a, ctx, mark);
             }
@@ -1075,7 +1092,7 @@ recursive fn ee_check_stmt(ec: EeChecker&, m: Model&, a: const Ast&, sid: i64, c
                 ee_check_expr(ec, m, a, s.d, ctx);
             }
             ee_collect_pat_decls(ec, m, a, s.a, mark, vk != VK_VAR, vk == VK_CONST, false, ctx.strict);
-            ee_check_loop_decls(ec, m, ctx, mark, vk);
+            ee_check_enclosing_decls(ec, m, ctx, mark, vk);
         } else if s.a >= 0 {
             if (a.pats[s.a].kind == PAT_EXPR && !ee_is_valid_assign_lhs(a, a.pats[s.a].a, !ctx.strict)) ||
                a.pats[s.a].kind == PAT_ASSIGN || (s.kind == STMT_FOR_OF && (s.flags & (SF_ASYNC_LHS | SF_AWAIT)) == SF_ASYNC_LHS) {
@@ -1178,7 +1195,9 @@ recursive fn ee_check_stmt(ec: EeChecker&, m: Model&, a: const Ast&, sid: i64, c
         }
         let lmark = ec.labels.len;
         ec.labels.push(EeLabel { atom: s.a, is_loop: ee_is_loop_stmt(a, s.b) });
-        ee_check_single_stmt(m, a, s.b, ctx.strict, true);
+        if s.b >= 0 && a.stmts[s.b].kind != STMT_LABEL {
+            ee_check_single_stmt(m, a, s.b, ctx.strict, true);
+        }
         ee_check_stmt(ec, m, a, s.b, ctx, scope_mark);
         ec.labels.resize(lmark, EeLabel {});
     } else if s.kind == STMT_FUNC {

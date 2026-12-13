@@ -45,6 +45,7 @@ const EF_PRIVATE: i64 = 16;
 const EF_DELEGATE: i64 = 32;
 const EF_LEGACY_LITERAL: i64 = 256;
 const EF_PAREN: i64 = 64;
+const EF_CHAIN_TAG: i64 = 512; // template directly following an optional chain
 const EF_SPREAD_COMMA: i64 = 128; // invalid if reinterpreted as a rest target
 
 // Unary operators.
