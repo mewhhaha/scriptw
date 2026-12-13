@@ -93,6 +93,22 @@ These results cover later commits. The eight validation failures all came from `
 | `a2bfc025f` | Typed array slice and subarray | 159 | 318 | 304 | 0 | 14 |
 | `cc353f62f` | TypedArray | 1,453 | 2,890 | 886 | 1,806 | 198 |
 | `e616987bb` | TypedArray | 1,453 | 2,890 | 2,282 | 410 | 198 |
+| `93e937cce` | TypedArray | 1,453 | 2,890 | 2,686 | 6 | 198 |
+| `e42baeeb7` | TypedArray | 1,453 | 2,890 | 2,692 | 0 | 198 |
+| `e42baeeb7` | Array.prototype | 2,812 | 5,585 | 2,365 | 3,078 | 142 |
+| `ee89643f0` | Array.prototype | 2,812 | 5,585 | 4,706 | 737 | 142 |
+| `503c3ab8c` | Array copying and unscopables | 274 | 547 | 521 | 14 | 12 |
+| `229ee18a6` | Array copies, callbacks and propertyIsEnumerable | 1,056 | 2,097 | 2,055 | 0 | 42 |
+| `dc8df8818` | Array and TypedArray sorting | 123 | 245 | 229 | 0 | 16 |
+| `dc8df8818` | Array length, indexOf and lastIndexOf | 430 | 858 | 814 | 30 | 14 |
+| `a1869ef1a` | Array.prototype | 2,812 | 5,585 | 5,411 | 32 | 142 |
+| `a1869ef1a` | Array length, indexOf and lastIndexOf | 430 | 858 | 844 | 0 | 14 |
+| `a1869ef1a` | TypedArray | 1,453 | 2,890 | 2,692 | 0 | 198 |
+| `76b9a5fc8` | Array.prototype.flat and flatMap | 43 | 85 | 85 | 0 | 0 |
+| `76b9a5fc8` | Object and Array string tags, unbound array methods | 53 | 106 | 76 | 28 | 2 |
+| `a960591a3` | Object and Array string tags, unbound array methods | 53 | 106 | 104 | 0 | 2 |
+| `a960591a3` | Array.prototype | 2,812 | 5,585 | 5,443 | 0 | 142 |
+| `a960591a3` | Iterator | 654 | 1,308 | 36 | 1,266 | 6 |
 
 Commands in table order, run from the corresponding checkout with a writable temporary directory and a release compiler. Each report path is relative to that checkout.
 
@@ -111,6 +127,22 @@ python3 scripts/run_test262.py --paths built-ins/WeakRef,built-ins/TypedArrayCon
 python3 scripts/run_test262.py --paths built-ins/TypedArray/prototype/subarray,built-ins/TypedArray/prototype/slice --both-modes --jobs 3 --json ../sub21.json
 python3 scripts/run_test262.py --paths built-ins/TypedArray --both-modes --jobs 5 --json ../tp18.json
 python3 scripts/run_test262.py --paths built-ins/TypedArray --both-modes --jobs 5 --json ../tp23.json
+python3 scripts/run_test262.py --paths built-ins/TypedArray --both-modes --jobs 5 --json ../tp25.json
+python3 scripts/run_test262.py --paths built-ins/TypedArray --both-modes --jobs 5 --json ../tp26.json
+python3 scripts/run_test262.py --paths built-ins/Array/prototype --both-modes --jobs 5 --json ../arr26.json
+python3 scripts/run_test262.py --paths built-ins/Array/prototype --both-modes --jobs 5 --json ../arr27.json
+python3 scripts/run_test262.py --paths built-ins/Array/prototype/Symbol.unscopables,built-ins/Array/prototype/copyWithin,built-ins/Array/prototype/fill,built-ins/Array/prototype/toSpliced,built-ins/Array/prototype/toReversed,built-ins/Array/prototype/with,built-ins/Array/prototype/concat,built-ins/Array/prototype/slice --both-modes --jobs 4 --json ../copy28.json
+python3 scripts/run_test262.py --paths built-ins/Array/prototype/Symbol.unscopables,built-ins/Array/prototype/copyWithin,built-ins/Array/prototype/fill,built-ins/Array/prototype/toSpliced,built-ins/Array/prototype/toReversed,built-ins/Array/prototype/with,built-ins/Array/prototype/concat,built-ins/Array/prototype/slice,built-ins/Object/prototype/propertyIsEnumerable,built-ins/Array/prototype/map,built-ins/Array/prototype/filter,built-ins/Array/prototype/reduceRight,built-ins/Array/prototype/findLast,built-ins/Array/prototype/findLastIndex --both-modes --jobs 4 --json ../wide29.json
+python3 scripts/run_test262.py --paths built-ins/Array/prototype/sort,built-ins/Array/prototype/toSorted,built-ins/TypedArray/prototype/sort,built-ins/TypedArray/prototype/toSorted --both-modes --jobs 3 --json ../sort30b.json
+python3 scripts/run_test262.py --paths built-ins/Array/length,built-ins/Array/length.js,built-ins/Array/prototype/indexOf,built-ins/Array/prototype/lastIndexOf --both-modes --jobs 4 --json ../len30.json
+python3 scripts/run_test262.py --paths built-ins/Array/prototype --both-modes --jobs 5 --json ../arr32.json
+python3 scripts/run_test262.py --paths built-ins/Array/length,built-ins/Array/length.js,built-ins/Array/prototype/indexOf,built-ins/Array/prototype/lastIndexOf --both-modes --jobs 4 --json ../len32b.json
+python3 scripts/run_test262.py --paths built-ins/TypedArray --both-modes --jobs 5 --json ../tp32.json
+python3 scripts/run_test262.py --paths built-ins/Array/prototype/flat,built-ins/Array/prototype/flatMap --both-modes --jobs 4 --json ../flat33b.json
+python3 scripts/run_test262.py --paths built-ins/Object/prototype/toString,built-ins/Array/prototype/toString,built-ins/Array/prototype/methods-called-as-functions.js --both-modes --jobs 4 --json ../tag33.json
+python3 scripts/run_test262.py --paths built-ins/Object/prototype/toString,built-ins/Array/prototype/toString,built-ins/Array/prototype/methods-called-as-functions.js --both-modes --jobs 4 --json ../tag34b.json
+python3 scripts/run_test262.py --paths built-ins/Array/prototype --both-modes --jobs 5 --json ../arr34.json
+python3 scripts/run_test262.py --paths built-ins/Iterator --both-modes --jobs 5 --json ../it34.json
 ```
 
 ### Full baseline at `5948b5da9`
@@ -199,6 +231,8 @@ python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 3 --json rep
 | `src/rt_buffer.goose` | ArrayBuffer, single-instance SharedArrayBuffer and DataView operations |
 | `src/generator.goose` | Suspension points, resume blocks and operand stack preservation |
 | `src/rt_collection.goose` | Collection storage, iterators, grouping and Set operations |
+| `src/rt_array.goose` | Generic array operations, species construction, copying, mutation and flattening |
+| `src/rt_sort.goose` | Stable sorting for arrays and typed arrays |
 | `src/rt_typed.goose` | Typed array view creation, element algorithms and species checks |
 | `src/rt_extra.goose` | `JSON.stringify`/`parse`, `RegExp`, `Promise` + microtask queue |
 | `src/rt_builtins.goose` | Realm initialization (`rt_init_realm`) and builtin method dispatch |

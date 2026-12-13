@@ -30,11 +30,13 @@ Linux x86-64, 2026-12-13. Each time below is the median of seven fresh processes
 
 At `5948b5da9`, a dev compiler build took 229 ms and a release build took 806 ms. The Fibonacci program took 1.98 ms to compile to Wasm. Its module grew from 67,222 to 96,412 bytes as the runtime expanded. The hello example remained 141 bytes. Build times vary with machine load.
 
+A separate lookup benchmark wrote 10,000 numeric keys on an ordinary object, read them back and summed the values. Adding a hash index for large property tables reduced the median from 1,217.88 ms at `93e937cce` to 6.44 ms at `e42baeeb7`. Node.js took 49.79 ms alongside the indexed build. Each median covers three fresh processes on the same host, including startup. All printed `49995000`. The index costs extra memory for large objects.
+
 ## Correctness
 
-On 2026-12-13, `python3 tests/run_tests.py` passed **93 of 93 checks** at `e616987bb`, including 60 programs compared against Node.js v24.19.0 on native `wtime-aot` and portable `node:wasi`.
+On 2026-12-13, `python3 tests/run_tests.py` passed **101 of 101 checks** at `a960591a3`, including 68 programs compared against Node.js v24.19.0 on native `wtime-aot` and portable `node:wasi`.
 
-The latest full pinned Test262 run at `f854dd815` passed **51,171 of 102,994 executions** (49.7%), with 48,182 failures and 3,641 explicitly unsupported executions. That run predates async iteration, collection and typed array changes. Later targeted runs include 2,431 passes out of 2,431 for `for await…of` and a successful replay of all eight Wasm validation failures. See [the dated results and commands](CONTRIBUTING.md#measured-conformance) for exact revisions and scopes. Test262 used revision `6a4268a93` and native x64 `wtime-aot --baseline`.
+The latest full pinned Test262 run at `f854dd815` passed **51,171 of 102,994 executions** (49.7%), with 48,182 failures and 3,641 explicitly unsupported executions. That run predates async iteration, collection and typed array changes. Later targeted runs passed 2,431 of 2,431 executions for `for await…of`. The `TypedArray` subset passed 2,692 of 2,890 with zero failures and 198 unsupported. All eight Wasm validation failures passed on replay. See [the dated results and commands](CONTRIBUTING.md#measured-conformance) for exact revisions and scopes. Test262 used revision `6a4268a93` and native x64 `wtime-aot --baseline`.
 
 ## Limits
 
