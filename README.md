@@ -34,13 +34,13 @@ A separate lookup benchmark wrote 10,000 numeric keys on an ordinary object, rea
 
 ## Correctness
 
-On 2026-12-13, `python3 tests/run_tests.py` passed **104 of 104 checks** at `beae8011a`, including 71 programs compared against Node.js v24.19.0 on native `wtime-aot` and portable `node:wasi`.
+On 2026-12-13, `python3 tests/run_tests.py` passed **104 of 104 checks** at `7ba013da0`, including 71 programs compared against Node.js v24.19.0 on native `wtime-aot` and portable `node:wasi`.
 
-The latest full pinned Test262 run at `f854dd815` passed **51,171 of 102,994 executions** (49.7%), with 48,182 failures and 3,641 explicitly unsupported executions. That run predates async iteration, collection and typed array changes. Later targeted runs passed 2,431 of 2,431 executions for `for await…of`. The `Array.prototype`, `TypedArray` and `Iterator` subsets had zero failures, with 142, 198 and 6 unsupported executions respectively. All eight Wasm validation failures passed on replay. See [the dated results and commands](CONTRIBUTING.md#measured-conformance) for exact revisions and scopes. Test262 used revision `6a4268a93` and native x64 `wtime-aot --baseline`.
+The full pinned Test262 run at `6fabed4fd` passed **68,696 of 102,994 executions** (66.7%), with 30,627 failures and 3,671 explicitly unsupported executions. That is 17,525 more passes than the preceding run. This measurement predates the Date and Temporal changes. See [the dated results and commands](CONTRIBUTING.md#measured-conformance) for exact revisions and scopes. Test262 used revision `6a4268a93` and native x64 `wtime-aot --baseline`.
 
 ## Limits
 
-- Generators, async iteration, explicit resource management, modules, Unicode, RegExp, Proxy, private field branding and typed arrays have gaps. Intl is missing. Date local time uses UTC. Temporal supports parts of Instant and ZonedDateTime. Named zones other than UTC, daylight-saving transitions, non-ISO calendars and locale-aware formatting remain open.
+- Generators, async iteration, explicit resource management, modules, Unicode, RegExp, Proxy, private field branding and typed arrays have gaps. Intl is missing. Date local time uses UTC. Temporal supports parts of Instant, Duration and ZonedDateTime. Named zones other than UTC, daylight-saving transitions, non-ISO calendars and locale-aware formatting remain open.
 - Standalone programs contain no interpreter or parser. Dynamic source evaluation through `eval` or `Function` is explicitly unsupported.
 - Linear memory uses a bump allocator without garbage collection. Weak references retain their targets for the lifetime of the instance. BigInt caps a single magnitude allocation at 16 MiB. Buffers reserve their maximum capacity up front, capped at 256 MiB. SharedArrayBuffer views share bytes within one instance. Cross-agent sharing and Atomics remain open.
 - The target is a WASI command. The earlier embedding and snapshot APIs remain unavailable.

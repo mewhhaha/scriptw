@@ -63,6 +63,16 @@ Never branch on Test262 file paths, source comments, or assertion strings to man
 
 All runs below used the release Goose compiler on Linux x86-64 on 2026-12-13 with the pinned Test262 revision `6a4268a9354a545d41c3b62efebc478ed8c521f4`. The native runner used `wtime-aot --backend x64 --baseline`. A dual-mode file contributes two executions with `--both-modes`. The selections overlap and their totals cannot be added.
 
+### Full run at `6fabed4fd`
+
+The frozen compiler ran 53,616 files in 1,681 seconds. Of 102,994 executions, **68,696 passed, 30,627 failed and 3,671 explicitly reported unsupported dynamic evaluation**. That is 17,525 more passes than at `f854dd815`. There were 42 runtime timeouts, 1,383 missing early errors and no Wasm validation failures. The largest failure groups were Temporal (13,268 across `built-ins` and `intl402`) and `built-ins/RegExp` (3,198). The run predates the Date and Temporal implementations below.
+
+```sh
+ulimit -c 0
+export TMPDIR="$PWD/tmp"
+python3 scripts/run_test262.py --paths . --both-modes --jobs 8 --timeout 3 --json results.json >report 2>progress
+```
+
 ### Full run at `f854dd815`
 
 The frozen compiler ran 53,616 files in 2,463 seconds. Of 102,994 executions, **51,171 passed, 48,182 failed and 3,641 explicitly reported unsupported dynamic evaluation**. That is 9,355 more passes than at `5948b5da9`. The failures include 81 runtime timeouts, eight Wasm validation failures and 1,412 missing early errors. Temporal accounts for 13,268 failures across `built-ins` and `intl402`.
@@ -75,7 +85,7 @@ python3 scripts/run_test262.py --paths . --both-modes --jobs 8 --timeout 3 --jso
 
 ### Targeted runs after `f854dd815`
 
-These results cover later commits. The eight validation failures all came from `yield` in computed class field names. The replay used the full report saved as `build/test262-f854dd815.json`. The `Reflect.set` tests follow the pinned receiver rules, including a case where Node.js v24.19.0 coerces a value that the pinned tests require leaving untouched.
+These results cover later commits. The eight validation failures all came from `yield` in computed class field names. The replay used the full report saved as `build/test262-f854dd815.json`. The `Reflect.set` tests follow the pinned receiver rules, including a case where Node.js v24.19.0 coerces a value that the pinned tests require leaving untouched. For Date setters whose arguments mutate the receiver, the compiler follows the pinned order of coercion and field access, which also differs from that Node.js version.
 
 | Revision | Selection | Files | Executions | Passed | Failed | Unsupported |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -119,6 +129,10 @@ These results cover later commits. The eight validation failures all came from `
 | `b24c2d78a` | Instant rounding, comparison, parsing and formatting | 198 | 396 | 384 | 12 | 0 |
 | `beae8011a` | ISO zoned getters and Instant conversions | 127 | 254 | 240 | 14 | 0 |
 | `beae8011a` | Instant rounding, comparison, parsing and formatting | 198 | 396 | 390 | 6 | 0 |
+| `beae8011a` | Duration and Instant addition and subtraction | 595 | 1,190 | 16 | 1,174 | 0 |
+| `ef13e80e3` | Duration and Instant addition and subtraction | 595 | 1,190 | 422 | 768 | 0 |
+| `ef13e80e3` | Instant rounding, comparison, parsing and formatting | 198 | 396 | 394 | 2 | 0 |
+| `7ba013da0` | Duration and Instant addition and subtraction | 595 | 1,190 | 632 | 558 | 0 |
 
 Commands in table order, run from the corresponding checkout with a writable temporary directory and a release compiler. Each report path is relative to that checkout.
 
@@ -163,6 +177,10 @@ python3 scripts/run_test262.py --paths built-ins/Date/prototype/toTemporalInstan
 python3 scripts/run_test262.py --paths built-ins/Temporal/Instant/prototype/toString,built-ins/Temporal/Instant/prototype/toJSON,built-ins/Temporal/Instant/prototype/round,built-ins/Temporal/Instant/from,built-ins/Temporal/Instant/compare,built-ins/Temporal/Instant/prototype/equals --both-modes --jobs 3 --json ../ifmt39b.json
 python3 scripts/run_test262.py --paths built-ins/Temporal/Instant/prototype/toZonedDateTimeISO,built-ins/Temporal/ZonedDateTime/prototype/year,built-ins/Temporal/ZonedDateTime/prototype/month,built-ins/Temporal/ZonedDateTime/prototype/day,built-ins/Temporal/ZonedDateTime/prototype/hour,built-ins/Temporal/ZonedDateTime/prototype/minute,built-ins/Temporal/ZonedDateTime/prototype/second,built-ins/Temporal/ZonedDateTime/prototype/millisecond,built-ins/Temporal/ZonedDateTime/prototype/microsecond,built-ins/Temporal/ZonedDateTime/prototype/nanosecond,built-ins/Temporal/ZonedDateTime/prototype/monthCode,built-ins/Temporal/ZonedDateTime/prototype/dayOfWeek,built-ins/Temporal/ZonedDateTime/prototype/dayOfYear,built-ins/Temporal/ZonedDateTime/prototype/weekOfYear,built-ins/Temporal/ZonedDateTime/prototype/yearOfWeek,built-ins/Temporal/ZonedDateTime/prototype/inLeapYear,built-ins/Temporal/ZonedDateTime/prototype/daysInMonth,built-ins/Temporal/ZonedDateTime/prototype/monthsInYear,built-ins/Temporal/ZonedDateTime/prototype/daysInWeek,built-ins/Temporal/ZonedDateTime/prototype/daysInYear,built-ins/Temporal/ZonedDateTime/prototype/hoursInDay,built-ins/Temporal/ZonedDateTime/prototype/era,built-ins/Temporal/ZonedDateTime/prototype/eraYear,built-ins/Temporal/ZonedDateTime/prototype/calendarId,built-ins/Temporal/ZonedDateTime/prototype/timeZoneId,built-ins/Temporal/ZonedDateTime/prototype/offset,built-ins/Temporal/ZonedDateTime/prototype/offsetNanoseconds,built-ins/Temporal/ZonedDateTime/prototype/epochNanoseconds,built-ins/Temporal/ZonedDateTime/prototype/epochMilliseconds,built-ins/Temporal/ZonedDateTime/prototype/toInstant,built-ins/Temporal/ZonedDateTime/construction-and-properties.js,built-ins/Temporal/ZonedDateTime/limits.js --both-modes --jobs 3 --json ../zdt40b.json
 python3 scripts/run_test262.py --paths built-ins/Temporal/Instant/prototype/toString,built-ins/Temporal/Instant/prototype/toJSON,built-ins/Temporal/Instant/prototype/round,built-ins/Temporal/Instant/from,built-ins/Temporal/Instant/compare,built-ins/Temporal/Instant/prototype/equals --both-modes --jobs 3 --json ../ifmt40b.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/Duration,built-ins/Temporal/Instant/prototype/add,built-ins/Temporal/Instant/prototype/subtract --both-modes --jobs 3 --json ../dur40.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/Duration,built-ins/Temporal/Instant/prototype/add,built-ins/Temporal/Instant/prototype/subtract --both-modes --jobs 3 --json ../dur41.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/Instant/prototype/toString,built-ins/Temporal/Instant/prototype/toJSON,built-ins/Temporal/Instant/prototype/round,built-ins/Temporal/Instant/from,built-ins/Temporal/Instant/compare,built-ins/Temporal/Instant/prototype/equals --both-modes --jobs 3 --json ../ifmt41.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/Duration,built-ins/Temporal/Instant/prototype/add,built-ins/Temporal/Instant/prototype/subtract --both-modes --jobs 3 --json ../dur42.json
 ```
 
 ### Full baseline at `5948b5da9`
@@ -258,6 +276,7 @@ python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 3 --json rep
 | `src/rt_date.goose` | Date construction, UTC formatting and Gregorian calendar arithmetic |
 | `src/rt_instant.goose` | Nanosecond timestamps, ISO parsing and rounding |
 | `src/rt_zoned.goose` | UTC and fixed offsets, calendar fields and ISO weeks |
+| `src/rt_duration.goose` | Duration fields, ISO format and exact time arithmetic |
 | `src/rt_extra.goose` | `JSON.stringify`/`parse`, `RegExp`, `Promise` + microtask queue |
 | `src/rt_builtins.goose` | Realm initialization (`rt_init_realm`) and builtin method dispatch |
 | `src/codegen.goose` | IR → Wasm function emission, minimal WASI fast path, `_start` entry point |
