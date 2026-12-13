@@ -1386,6 +1386,113 @@ fn w_descriptor_has(b: u8[>..]&, mask: i64) {
     w_local_get(b, 14); w_i32_const(b, mask); w_i32_and(b); w_i32_eqz(b); w_i32_eqz(b);
 }
 
+// Expose a fresh ordinary descriptor. A trap can mutate it without
+// changing the internal descriptor used for validation. Complete missing
+// fields only for [[GetOwnProperty]], never for [[DefineOwnProperty]].
+fn w_descriptor_object(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, complete: bool) {
+    w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_local_set(b, 20);
+    let fields: const u8[:][6] = ["value", "writable", "get", "set", "enumerable", "configurable"];
+    for j in 6 {
+        let mask: i64 = 1 << ((j + 2) % 6);
+        if !complete { w_descriptor_has(b, mask); }
+        else if j < 4 {
+            w_descriptor_has(b, 48);
+            if j < 2 { w_i32_eqz(b); }
+        } else { w_i32_const(b, 1); }
+        w_if(b, WT_VOID);
+            w_local_get(b, 20); w_i32_wrap_i64(b); w_push_static_str(b, wm, rt, m, fields[j]);
+            w_descriptor_has(b, mask);
+            w_if(b, WT_I64);
+                w_local_get(b, 17); w_push_static_str(b, wm, rt, m, fields[j]); w_call(b, rt.fn_prop_get);
+            w_else(b); w_i64_const(b, if j == 1 || j >= 4 { JS_FALSE } else { JS_UNDEF }); w_end(b);
+            w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
+        w_end(b);
+    }
+    if complete {
+        w_descriptor_has(b, 48);
+        w_if(b, WT_I32); w_i32_const(b, 51); w_else(b); w_i32_const(b, 15); w_end(b); w_local_set(b, 14);
+        w_local_get(b, 20); w_local_set(b, 17);
+    }
+}
+
+fn w_proxy_incompatible(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Proxy reported an incompatible property descriptor"); w_end(b);
+}
+
+fn w_target_field(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, name: const u8[:]) {
+    w_local_get(b, 10); w_push_static_str(b, wm, rt, m, name); w_call(b, rt.fn_prop_find_own); w_i64_load(b, 8);
+}
+
+fn w_proxy_same_field(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, name: const u8[:], mask: i64) {
+    w_descriptor_has(b, mask); w_if(b, WT_VOID);
+        w_target_field(b, wm, rt, m, name); w_local_set(b, 18);
+        w_local_get(b, 17); w_push_static_str(b, wm, rt, m, name); w_call(b, rt.fn_prop_get); w_local_set(b, 19);
+        w_builtin_pair(b, rt, BI_OBJ_IS, 18, 19, 11); w_i64_const(b, JS_FALSE); w_i64_eq(b);
+        w_proxy_incompatible(b, wm, rt, m);
+    w_end(b);
+}
+
+// The target may itself be a proxy. Query it after the trap returns and
+// before converting a trap's result to a descriptor. Local 10 holds the
+// target descriptor pointer, 12 records absence and 13 extensibility.
+fn w_proxy_descriptor(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, lookup: bool) {
+    if lookup {
+        w_is_objlike_local(b, 19); w_local_get(b, 19); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
+        w_i32_or(b); w_i32_eqz(b); w_proxy_incompatible(b, wm, rt, m);
+    }
+    w_local_get(b, 9); w_i64_load(b, 32); w_local_set(b, 18);
+    w_builtin_pair(b, rt, BI_OBJ_GET_OWN_DESC, 18, 16, 11); w_local_tee(b, 20);
+    w_i64_const(b, JS_UNDEF); w_i64_eq(b); w_local_set(b, 12);
+    w_local_get(b, 20); w_i32_wrap_i64(b); w_local_set(b, 10);
+    if lookup {
+        w_local_get(b, 19); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 12); w_i32_eqz(b); w_if(b, WT_VOID);
+                w_target_field(b, wm, rt, m, "configurable"); w_i64_const(b, JS_FALSE); w_i64_eq(b);
+                w_proxy_incompatible(b, wm, rt, m);
+                w_builtin_one(b, rt, BI_OBJ_IS_EXTENSIBLE, 18, 11); w_i64_const(b, JS_FALSE); w_i64_eq(b);
+                w_proxy_incompatible(b, wm, rt, m);
+            w_end(b);
+            w_i64_const(b, JS_UNDEF); w_return(b);
+        w_end(b);
+    }
+    w_builtin_one(b, rt, BI_OBJ_IS_EXTENSIBLE, 18, 11); w_call(b, rt.fn_to_bool); w_local_set(b, 13);
+    if lookup {
+        w_local_get(b, 19); w_local_set(b, 17);
+        w_read_descriptor(b, wm, rt, m);
+        w_descriptor_object(b, wm, rt, m, true);
+    }
+    w_local_get(b, 12); w_if(b, WT_I32);
+        w_local_get(b, 13); w_i32_eqz(b); w_proxy_incompatible(b, wm, rt, m);
+        w_i32_const(b, 1);
+    w_else(b);
+        w_target_field(b, wm, rt, m, "configurable"); w_call(b, rt.fn_to_bool);
+    w_end(b);
+    w_if(b, WT_VOID);
+        // Neither absent nor configurable properties may be reported
+        // as permanent unless the trap actually changed the target.
+        w_descriptor_has(b, 2); w_if(b, WT_VOID);
+            w_local_get(b, 17); w_push_static_str(b, wm, rt, m, "configurable"); w_call(b, rt.fn_prop_get);
+            w_i64_const(b, JS_FALSE); w_i64_eq(b); w_proxy_incompatible(b, wm, rt, m);
+        w_end(b);
+    w_else(b);
+        w_proxy_same_field(b, wm, rt, m, "enumerable", 1);
+        w_proxy_same_field(b, wm, rt, m, "configurable", 2);
+        w_local_get(b, 10); w_push_static_str(b, wm, rt, m, "get"); w_call(b, rt.fn_prop_find_own);
+        w_if(b, WT_VOID);
+            w_descriptor_has(b, 12); w_proxy_incompatible(b, wm, rt, m);
+            w_proxy_same_field(b, wm, rt, m, "get", 16);
+            w_proxy_same_field(b, wm, rt, m, "set", 32);
+        w_else(b);
+            w_descriptor_has(b, 48); w_proxy_incompatible(b, wm, rt, m);
+            w_proxy_same_field(b, wm, rt, m, "writable", 8);
+            w_target_field(b, wm, rt, m, "writable"); w_i64_const(b, JS_FALSE); w_i64_eq(b);
+            w_if(b, WT_VOID); w_proxy_same_field(b, wm, rt, m, "value", 4); w_end(b);
+        w_end(b);
+    w_end(b);
+    if lookup { w_local_get(b, 17); w_return(b); }
+}
+
 // Original entry 10, original attributes 13, new attributes 12.
 // Only supplied fields may change, including individual accessor halves.
 fn w_apply_descriptor(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
@@ -2374,6 +2481,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_is_objlike_local(b, 15);
         w_if(b, WT_VOID);
             w_local_get(b, 15); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, OK_PROXY); w_i32_eq(b);
+            w_local_get(b, 15); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, OK_TARR); w_i32_eq(b); w_i32_or(b);
             if rt.fn_module_load >= 0 {
                 w_local_get(b, 15); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, OK_MODULE); w_i32_eq(b); w_i32_or(b);
             }
@@ -2660,16 +2768,16 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_get(b, 9); w_i64_load(b, 40); w_push_static_str(b, wm, rt, m, "defineProperty"); w_call(b, rt.fn_prop_get); w_local_set(b, 18);
             w_has_method(b, wm, rt, m, 18);
             w_if(b, WT_VOID);
-                // FromPropertyDescriptor exposes an ordinary object to the trap.
-                w_local_get(b, 17); w_i32_wrap_i64(b); w_global_get(b, rt.g_obj_proto); w_i32_store(b, 4);
+                w_descriptor_object(b, wm, rt, m, false);
                 w_global_get(b, rt.g_arg_sp); w_local_tee(b, 11);
                 w_local_get(b, 9); w_i64_load(b, 32); w_i64_store(b, 0);
                 w_local_get(b, 11); w_local_get(b, 16); w_i64_store(b, 8);
-                w_local_get(b, 11); w_local_get(b, 17); w_i64_store(b, 16);
+                w_local_get(b, 11); w_local_get(b, 20); w_i64_store(b, 16);
                 w_local_get(b, 11); w_i32_const(b, 24); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
                 w_local_get(b, 18); w_local_get(b, 9); w_i64_load(b, 40); w_local_get(b, 11); w_i32_const(b, 3); w_i64_const(b, JS_UNDEF);
                 w_call(b, rt.fn_call); w_call(b, rt.fn_to_bool); w_local_set(b, 8);
                 w_local_get(b, 11); w_global_set(b, rt.g_arg_sp);
+                w_local_get(b, 8); w_if(b, WT_VOID); w_proxy_descriptor(b, wm, rt, m, false); w_end(b);
                 w_bi_case(b, BI_REFLECT_DEF_PROP);
                     w_local_get(b, 8); w_if(b, WT_I64); w_i64_const(b, JS_TRUE); w_else(b); w_i64_const(b, JS_FALSE); w_end(b); w_return(b);
                 w_end(b);
@@ -2687,6 +2795,31 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_get(b, 11); w_global_set(b, rt.g_arg_sp);
             w_bi_case(b, BI_REFLECT_DEF_PROP); w_local_get(b, 19); w_return(b); w_end(b);
             w_local_get(b, 15); w_return(b);
+        w_end(b);
+        // A String exotic exposes virtual, enumerable, read-only UTF-16
+        // indices. A compatible redefinition succeeds without a new slot.
+        w_boxed_string(b, 15, 20); w_if(b, WT_VOID);
+            emit_try_index(b, rt, 16, 21); w_string_length(b, rt, 20); w_i32_lt_u(b);
+            w_if(b, WT_VOID);
+                w_descriptor_has(b, 48); w_if(b, WT_VOID); w_reject_define(b, wm, rt, m); w_end(b);
+                let fields: const u8[:][3] = ["enumerable","configurable","writable"];
+                for i in 3 {
+                    w_descriptor_has(b, if i == 2 { 8 } else { 1 << i });
+                    w_if(b, WT_VOID);
+                        w_local_get(b, 17); w_push_static_str(b, wm, rt, m, fields[i]); w_call(b, rt.fn_prop_get);
+                        w_i64_const(b, if i == 0 { JS_TRUE } else { JS_FALSE }); w_i64_ne(b);
+                        w_if(b, WT_VOID); w_reject_define(b, wm, rt, m); w_end(b);
+                    w_end(b);
+                }
+                w_descriptor_has(b, 4); w_if(b, WT_VOID);
+                    w_local_get(b, 20); w_local_get(b, 16); w_call(b, rt.fn_prop_get);
+                    w_local_get(b, 17); w_push_static_str_atom(b, wm, rt, m, ATOM_VALUE); w_call(b, rt.fn_prop_get);
+                    w_call(b, rt.fn_seq); w_i32_eqz(b);
+                    w_if(b, WT_VOID); w_reject_define(b, wm, rt, m); w_end(b);
+                w_end(b);
+                w_bi_case(b, BI_REFLECT_DEF_PROP); w_i64_const(b, JS_TRUE); w_return(b); w_end(b);
+                w_local_get(b, 15); w_return(b);
+            w_end(b);
         w_end(b);
         w_local_get(b, 9); w_i32_load(b, 0); w_i32_const(b, OK_TARR); w_i32_eq(b);
         w_if(b, WT_VOID);
@@ -2928,7 +3061,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 w_local_get(b, 18); w_local_get(b, 9); w_i64_load(b, 40); w_local_get(b, 11); w_i32_const(b, 2); w_i64_const(b, JS_UNDEF);
                 w_call(b, rt.fn_call); w_local_set(b, 19);
                 w_local_get(b, 11); w_global_set(b, rt.g_arg_sp);
-                w_local_get(b, 19); w_return(b);
+                w_proxy_descriptor(b, wm, rt, m, true);
             w_end(b);
             w_global_get(b, rt.g_arg_sp); w_local_tee(b, 11);
             w_local_get(b, 9); w_i64_load(b, 32); w_i64_store(b, 0);
@@ -3143,6 +3276,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_bi_arg(b, 0); w_local_set(b, 15);
         w_is_objlike_local(b, 15);
         w_if(b, WT_VOID);
+            proxy_integrity(b, wm, rt, m, false, false);
             w_local_get(b, 15); w_i32_wrap_i64(b); w_local_tee(b, 9);
             w_local_get(b, 9); w_i32_load(b, 20); w_i32_const(b, OF_SEALED | OF_NO_EXT); w_i32_or(b); w_i32_store(b, 20);
             // Clear PDF_CONFIG on all existing own properties!
@@ -3160,6 +3294,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_bi_case(b, BI_OBJ_IS_SEALED);
         w_bi_arg(b, 0); w_local_set(b, 15);
         w_is_objlike_local(b, 15); w_i32_eqz(b); w_if(b, WT_VOID); w_i64_const(b, JS_TRUE); w_return(b); w_end(b);
+        proxy_integrity(b, wm, rt, m, false, true);
         w_local_get(b, 15); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 20); w_i32_const(b, OF_NO_EXT); w_i32_and(b); w_i32_eqz(b);
         w_if(b, WT_VOID); w_i64_const(b, JS_FALSE); w_return(b); w_end(b);
         w_local_get(b, 9); w_i32_load(b, 12); w_local_set(b, 8);
@@ -3177,6 +3312,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_bi_case(b, BI_OBJ_IS_FROZEN);
         w_bi_arg(b, 0); w_local_set(b, 15);
         w_is_objlike_local(b, 15); w_i32_eqz(b); w_if(b, WT_VOID); w_i64_const(b, JS_TRUE); w_return(b); w_end(b);
+        proxy_integrity(b, wm, rt, m, true, true);
         w_local_get(b, 15); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 20); w_i32_const(b, OF_NO_EXT); w_i32_and(b); w_i32_eqz(b);
         w_if(b, WT_VOID); w_i64_const(b, JS_FALSE); w_return(b); w_end(b);
         w_local_get(b, 9); w_i32_load(b, 12); w_local_set(b, 8);
@@ -3299,6 +3435,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_bi_arg(b, 0); w_local_set(b, 15);
         w_is_objlike_local(b, 15);
         w_if(b, WT_VOID);
+            proxy_integrity(b, wm, rt, m, true, false);
             w_local_get(b, 15); w_i32_wrap_i64(b); w_local_set(b, 9);
             if rt.fn_module_load >= 0 {
                 w_touch_module(b, wm, rt, m, 9, -1);

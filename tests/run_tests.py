@@ -39,6 +39,36 @@ DIFF_TESTS: list[tuple[str, str, bool]] = [
         False,
     ),
     (
+        "proxy_integrity_and_descriptors",
+        """
+const log = [];
+const target = { x: 42, get y() { return this.x; } };
+const handler = {};
+for (const op of ["preventExtensions", "ownKeys", "getOwnPropertyDescriptor", "defineProperty", "isExtensible"]) {
+  handler[op] = function(...args) {
+    log.push(op + (args.length > 1 ? ":" + String(args[1]) : ""));
+    return Reflect[op](...args);
+  };
+}
+const p = new Proxy(target, handler);
+print(Object.freeze(p) === p, Object.isSealed(p), Object.isFrozen(p), p.y);
+print(log.join(","));
+for (const action of [
+  () => Reflect.defineProperty(new Proxy(target, {defineProperty() { return true; }}), "x", {value: 1}),
+  () => Object.getOwnPropertyDescriptor(new Proxy(target, {getOwnPropertyDescriptor() { return {value: 7}; }}), "x")
+]) {
+  try { action(); } catch (e) { print(e.name); }
+}
+const read = () => 7;
+const proto = {};
+proto.__defineGetter__("answer", read);
+print(Object.create(proto).__lookupGetter__("answer") === read);
+const view = new Uint8Array([5, 6]);
+print(Object.keys(view), Object.entries(view));
+        """,
+        False,
+    ),
+    (
         "math_reduction_and_signed_zero",
         """
 for (const x of [0, -0, 0.49999999999999994, -0.5, 4503599627370497]) {

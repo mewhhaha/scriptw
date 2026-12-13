@@ -31,6 +31,11 @@ fn legacy_define(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, key: cons
         if i == 0 { w_local_get(b, 17); } else { w_i64_const(b, JS_TRUE); }
         w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
     }
+    define_from_descriptor(b, rt);
+}
+
+// Receiver 15, key 16 and descriptor 18.
+fn define_from_descriptor(b: u8[>..]&, rt: const RtPlan&) {
     w_global_get(b, rt.g_arg_sp); w_local_set(b, 11);
     w_local_get(b, 11); w_local_get(b, 15); w_i64_store(b, 0);
     w_local_get(b, 11); w_local_get(b, 16); w_i64_store(b, 8);
@@ -96,5 +101,57 @@ fn emit_object_prototype(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_get(b, 1); w_local_get(b, 15); w_i64_ne(b); w_br_if(b, 0);
         w_end(b);
         w_i64_const(b, JS_TRUE); w_return(b);
+    w_end(b);
+}
+
+// SetIntegrityLevel and TestIntegrityLevel on proxies cannot inspect
+// backing slots. Each step may run user code and mutate later keys.
+fn proxy_integrity(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, freeze: bool, test: bool) {
+    w_local_get(b, 15); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, OK_PROXY); w_i32_eq(b);
+    w_if(b, WT_VOID);
+        if test {
+            w_builtin_one(b, rt, BI_OBJ_IS_EXTENSIBLE, 15, 11); w_i64_const(b, JS_TRUE); w_i64_eq(b);
+            w_if(b, WT_VOID); w_i64_const(b, JS_FALSE); w_return(b); w_end(b);
+        } else {
+            w_builtin_one(b, rt, BI_OBJ_PREVENT_EXT, 15, 11); w_drop(b);
+        }
+        w_builtin_one(b, rt, BI_REFLECT_OWN_KEYS, 15, 11); w_local_tee(b, 19);
+        w_i32_wrap_i64(b); w_i32_load(b, 24); w_local_set(b, 8);
+        w_i32_const(b, 0); w_local_set(b, 5);
+        w_block(b, WT_VOID); w_loop(b, WT_VOID);
+            w_local_get(b, 5); w_local_get(b, 8); w_i32_ge_u(b); w_br_if(b, 1);
+            w_dense_item(b, 19, 5); w_local_set(b, 16);
+            w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5);
+            if freeze || test {
+                w_builtin_pair(b, rt, BI_OBJ_GET_OWN_DESC, 15, 16, 11); w_local_tee(b, 17);
+                w_i64_const(b, JS_UNDEF); w_i64_eq(b); w_br_if(b, 0);
+            }
+            if test {
+                for j in (if freeze { 2 } else { 1 }) {
+                    w_local_get(b, 17); w_i32_wrap_i64(b);
+                    w_push_static_str(b, wm, rt, m, if j == 0 { "configurable" } else { "writable" });
+                    w_call(b, rt.fn_prop_find_own); w_local_tee(b, 9);
+                    w_if(b, WT_VOID);
+                        w_local_get(b, 9); w_i64_load(b, 8); w_i64_const(b, JS_TRUE); w_i64_eq(b);
+                        w_if(b, WT_VOID); w_i64_const(b, JS_FALSE); w_return(b); w_end(b);
+                    w_end(b);
+                }
+            } else {
+                w_i32_const(b, 0); w_call(b, rt.fn_new_obj); w_local_set(b, 18);
+                w_local_get(b, 18); w_i32_wrap_i64(b); w_push_static_str(b, wm, rt, m, "configurable");
+                w_i64_const(b, JS_FALSE); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
+                if freeze {
+                    w_local_get(b, 17); w_i32_wrap_i64(b); w_push_static_str_atom(b, wm, rt, m, ATOM_VALUE);
+                    w_call(b, rt.fn_prop_find_own); w_if(b, WT_VOID);
+                        w_local_get(b, 18); w_i32_wrap_i64(b); w_push_static_str(b, wm, rt, m, "writable");
+                        w_i64_const(b, JS_FALSE); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
+                    w_end(b);
+                }
+                define_from_descriptor(b, rt);
+            }
+            w_br(b, 0);
+        w_end(b); w_end(b);
+        if test { w_i64_const(b, JS_TRUE); } else { w_local_get(b, 15); }
+        w_return(b);
     w_end(b);
 }
