@@ -416,6 +416,30 @@ print(vals.join(","), [...range].join(":"));
         False,
     ),
     (
+        "copy_properties_order_and_exclusions",
+        """
+const symbol = Symbol("omitted");
+let n = 0;
+const key = { [Symbol.toPrimitive]() { n++; return symbol; } };
+const source = { z: 1, 2: 2, 0: 0, [symbol]: 3, get a() { delete this.b; return 4; }, b: 5 };
+const { [key]: picked, ...rest } = source;
+print(n, picked, Reflect.ownKeys(rest).join(","), rest.a);
+const { 1: mid, ...text } = "abc";
+print(mid, text[0], text[2], Object.keys({...text}).join(","));
+const log = [];
+const proxy = new Proxy({ a: 2, b: 3 }, {
+  ownKeys() { return ["b", "a"]; },
+  getOwnPropertyDescriptor(t, k) { log.push("has " + k); return Object.getOwnPropertyDescriptor(t, k); },
+  get(t, k) { log.push("get " + k); return t[k]; }
+});
+let assigned;
+const target = { set a(v) { assigned = v; } };
+Object.assign(target, proxy);
+print(target.b, assigned, log.join("|"));
+""",
+        False,
+    ),
+    (
         "live_collection_and_unicode_iterators",
         r"""
 const m = new Map([["a", 1], ["b", 2], ["c", 3]]);

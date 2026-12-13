@@ -624,6 +624,7 @@ recursive fn low_pat_assign(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
             if (pp.flags & PF_COMPUTED) != 0 {
                 let ktmp = low_alloc_temp(ctx);
                 low_expr(lc, m, a, r, ir, ctx, pp.key_expr);
+                ir_emit(ir, IR_PROPERTY_KEY, 0, 0, 0);
                 ir_emit(ir, IR_LOCAL_SET, ktmp, 0, 0);
                 if has_rest {
                     ir_emit(ir, IR_LOCAL_GET, excl_tmp, 0, 0);

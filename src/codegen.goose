@@ -760,7 +760,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             }
             w_local_get(b, T0);
         } else if c == IR_OBJ_SPREAD {
-            w_call(b, rt.fn_obj_spread);
+            w_i64_const(b, JS_UNDEF); w_i32_const(b, 0); w_call(b, rt.fn_copy_properties);
         } else if c == IR_SET_PROTO {
             w_local_set(b, T1); // proto
             w_local_set(b, T0); // obj
@@ -830,7 +830,11 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_i32_const(b, op.a);
             w_call(b, rt.fn_arr_slice);
         } else if c == IR_OBJ_REST {
-            w_call(b, rt.fn_obj_rest);
+            w_local_set(b, T1); w_local_set(b, T0);
+            w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj);
+            w_local_get(b, T0); w_local_get(b, T1); w_i32_const(b, 0); w_call(b, rt.fn_copy_properties);
+        } else if c == IR_PROPERTY_KEY {
+            w_local_set(b, T0); w_property_key(b, rt, T0); w_local_get(b, T0);
         } else if c == IR_CLOSURE {
             let tf = ir.funcs[op.a];
             // The final environment slot records the class home object.
@@ -1359,8 +1363,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_iter_to_arr = wm_reserve_func(wm, rt.ty_i64_i64);
     rt.fn_arr_spread = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_keys_arr = wm_reserve_func(wm, rt.ty_i64_i64);
-    rt.fn_obj_spread = wm_reserve_func(wm, rt.ty_i64_i64_i64);
-    rt.fn_obj_rest = wm_reserve_func(wm, rt.ty_i64_i64_i64);
+    rt.fn_copy_properties = wm_reserve_func(wm, rt.ty_i64_i64_i64_i32_i64);
     rt.fn_in = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_instanceof = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_new_fn = wm_reserve_func(wm, rt.ty_new_fn);
@@ -1522,8 +1525,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_iter_to_arr(wm, rt, m);
     emit_rt_arr_spread(wm, rt);
     emit_rt_keys_arr(wm, rt);
-    emit_rt_obj_spread(wm, rt);
-    emit_rt_obj_rest(wm, rt);
+    emit_rt_copy_properties(wm, rt, m);
     emit_rt_in(wm, rt, m);
     emit_rt_instanceof(wm, rt, m);
     emit_rt_new_fn(wm, rt, m);

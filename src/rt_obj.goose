@@ -1299,84 +1299,48 @@ fn emit_rt_keys_arr(wm: WasmModule&, rt: const RtPlan&) {
     wm_set_func_body(wm, rt.fn_keys_arr, 5, 2, 0, b[..]);
 }
 
-// rt_obj_spread(dst: i64, src: i64) -> i64 (dst)
-fn emit_rt_obj_spread(wm: WasmModule&, rt: const RtPlan&) {
+// CopyDataProperties(dst, src, excluded, assign). Read the key list once,
+// then check each descriptor immediately before Get. Earlier getters can
+// delete later properties or change their enumerability.
+fn emit_rt_copy_properties(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
-    // params: 0=dst, 1=src; locals i32: 2=sp, 3=props, 4=len, 5=i, 6=entry, 7=dp
-    w_is_objlike_local(b, 1); w_i32_eqz(b);
+    // i32: 4=sp, 5=index, 6=key count, 7=exclusion index, 8=exclusion count
+    // i64: 9=keys, 10=key, 11=descriptor
+    w_local_get(b, 1); w_i64_const(b, JS_NULL); w_i64_eq(b);
+    w_local_get(b, 1); w_i64_const(b, JS_UNDEF); w_i64_eq(b); w_i32_or(b);
     w_if(b, WT_VOID); w_local_get(b, 0); w_return(b); w_end(b);
-    w_local_get(b, 0); w_i32_wrap_i64(b); w_local_set(b, 7);
-    w_local_get(b, 1); w_i32_wrap_i64(b); w_local_tee(b, 2);
-    w_i32_load(b, 8); w_local_set(b, 3);
-    w_local_get(b, 2); w_i32_load(b, 12); w_local_set(b, 4);
-    w_i32_const(b, 0); w_local_set(b, 5);
-    w_block(b, WT_VOID);
-    w_loop(b, WT_VOID);
-        w_local_get(b, 5); w_local_get(b, 4); w_i32_ge_u(b); w_br_if(b, 1);
-        w_local_get(b, 3); w_local_get(b, 5); w_i32_const(b, PROP_ENTRY_SIZE); w_i32_mul(b); w_i32_add(b);
-        w_local_tee(b, 6); w_i32_load(b, 32); w_i32_const(b, PDF_DELETED); w_i32_and(b); w_i32_eqz(b);
-        w_local_get(b, 6); w_i32_load(b, 32); w_i32_const(b, PDF_ENUM); w_i32_and(b); w_i32_const(b, 0); w_i32_ne(b);
-        w_i32_and(b);
-        w_if(b, WT_VOID);
-            w_local_get(b, 7); w_local_get(b, 6); w_i64_load(b, 0);
-            w_local_get(b, 1); w_local_get(b, 6); w_i64_load(b, 0); w_call(b, rt.fn_prop_get);
-            w_i32_const(b, PDF_DEFAULT);
-            w_call(b, rt.fn_prop_def_raw);
-        w_end(b);
+    w_builtin_one(b, rt, BI_OBJ_CTOR, 1, 4); w_local_set(b, 1);
+    w_builtin_one(b, rt, BI_REFLECT_OWN_KEYS, 1, 4); w_local_tee(b, 9);
+    w_i32_wrap_i64(b); w_i32_load(b, 24); w_local_set(b, 6);
+    w_has_tag_local(b, 2, TAG_ARR);
+    w_if(b, WT_VOID); w_local_get(b, 2); w_i32_wrap_i64(b); w_i32_load(b, 24); w_local_set(b, 8); w_end(b);
+    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+        w_local_get(b, 5); w_local_get(b, 6); w_i32_ge_u(b); w_br_if(b, 1);
+        w_dense_item(b, 9, 5); w_local_set(b, 10);
         w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5);
+        w_i32_const(b, 0); w_local_set(b, 7);
+        w_block(b, WT_VOID); w_loop(b, WT_VOID);
+            w_local_get(b, 7); w_local_get(b, 8); w_i32_ge_u(b); w_br_if(b, 1);
+            w_dense_item(b, 2, 7); w_local_get(b, 10); w_call(b, rt.fn_seq); w_br_if(b, 2);
+            w_local_get(b, 7); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 7); w_br(b, 0);
+        w_end(b); w_end(b);
+        w_builtin_pair(b, rt, BI_OBJ_GET_OWN_DESC, 1, 10, 4); w_local_tee(b, 11);
+        w_i64_const(b, JS_UNDEF); w_i64_eq(b); w_br_if(b, 0);
+        w_local_get(b, 11); w_push_static_str(b, wm, rt, m, "enumerable"); w_call(b, rt.fn_prop_get);
+        w_call(b, rt.fn_to_bool); w_i32_eqz(b); w_br_if(b, 0);
+        w_local_get(b, 1); w_local_get(b, 10); w_call(b, rt.fn_prop_get); w_local_set(b, 11);
+        w_local_get(b, 3);
+        w_if(b, WT_VOID);
+            w_local_get(b, 0); w_local_get(b, 10); w_local_get(b, 11);
+            w_i32_const(b, 1); w_call(b, rt.fn_prop_set); w_drop(b);
+        w_else(b);
+            w_local_get(b, 0); w_i32_wrap_i64(b); w_local_get(b, 10); w_local_get(b, 11);
+            w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
+        w_end(b);
         w_br(b, 0);
     w_end(b); w_end(b);
     w_local_get(b, 0);
-    wm_set_func_body(wm, rt.fn_obj_spread, 6, 0, 0, b[..]);
-}
-
-// rt_obj_rest(src: i64, excl_arr: i64) -> i64 (new object without excluded keys)
-fn emit_rt_obj_rest(wm: WasmModule&, rt: const RtPlan&) {
-    var b: u8[>..] = [];
-    // params: 0=src, 1=excl; locals i32: 2=sp, 3=props, 4=len, 5=i, 6=entry, 7=ep, 8=elen, 9=j, 10=skip; local i64: 11=out, 12=key
-    w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_local_set(b, 11);
-    w_is_objlike_local(b, 0); w_i32_eqz(b);
-    w_if(b, WT_VOID); w_local_get(b, 11); w_return(b); w_end(b);
-    w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 2);
-    w_i32_load(b, 8); w_local_set(b, 3);
-    w_local_get(b, 2); w_i32_load(b, 12); w_local_set(b, 4);
-    w_local_get(b, 1); w_i32_wrap_i64(b); w_local_tee(b, 7); w_i32_load(b, 24); w_local_set(b, 8);
-    w_i32_const(b, 0); w_local_set(b, 5);
-    w_block(b, WT_VOID);
-    w_loop(b, WT_VOID);
-        w_local_get(b, 5); w_local_get(b, 4); w_i32_ge_u(b); w_br_if(b, 1);
-        w_local_get(b, 3); w_local_get(b, 5); w_i32_const(b, PROP_ENTRY_SIZE); w_i32_mul(b); w_i32_add(b);
-        w_local_tee(b, 6); w_i32_load(b, 32); w_i32_const(b, PDF_DELETED); w_i32_and(b); w_i32_eqz(b);
-        w_local_get(b, 6); w_i32_load(b, 32); w_i32_const(b, PDF_ENUM); w_i32_and(b); w_i32_const(b, 0); w_i32_ne(b);
-        w_i32_and(b);
-        w_if(b, WT_VOID);
-            w_local_get(b, 6); w_i64_load(b, 0); w_local_set(b, 12);
-            w_i32_const(b, 0); w_local_set(b, 10);
-            w_i32_const(b, 0); w_local_set(b, 9);
-            w_block(b, WT_VOID);
-            w_loop(b, WT_VOID);
-                w_local_get(b, 9); w_local_get(b, 8); w_i32_ge_u(b); w_br_if(b, 1);
-                w_local_get(b, 12);
-                w_local_get(b, 7); w_i32_load(b, 32); w_local_get(b, 9); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_i64_load(b, 0);
-                w_call(b, rt.fn_to_str);
-                w_call(b, rt.fn_seq);
-                w_if(b, WT_VOID); w_i32_const(b, 1); w_local_set(b, 10); w_br(b, 2); w_end(b);
-                w_local_get(b, 9); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 9);
-                w_br(b, 0);
-            w_end(b); w_end(b);
-            w_local_get(b, 10); w_i32_eqz(b);
-            w_if(b, WT_VOID);
-                w_local_get(b, 11); w_i32_wrap_i64(b); w_local_get(b, 12);
-                w_local_get(b, 0); w_local_get(b, 12); w_call(b, rt.fn_prop_get);
-                w_i32_const(b, PDF_DEFAULT);
-                w_call(b, rt.fn_prop_def_raw);
-            w_end(b);
-        w_end(b);
-        w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5);
-        w_br(b, 0);
-    w_end(b); w_end(b);
-    w_local_get(b, 11);
-    wm_set_func_body(wm, rt.fn_obj_rest, 9, 2, 0, b[..]);
+    wm_set_func_body(wm, rt.fn_copy_properties, 5, 3, 0, b[..]);
 }
 
 // rt_in(key: i64, obj: i64) -> i64 (JS_TRUE / JS_FALSE)

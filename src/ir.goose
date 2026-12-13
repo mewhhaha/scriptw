@@ -142,6 +142,7 @@ const IR_GET_RECEIVER: i64 = 139; // [target, key, receiver] -> [value]
 
 // A generator runs parameter initialization before suspending at START.
 // YIELD consumes a value. Its continuation reads the incoming completion.
+const IR_PROPERTY_KEY: i64 = 147; // [value] -> [string or symbol]
 const IR_CALLEE: i64 = 146; // self binding of a named function expression
 const IR_GEN_START: i64 = 142;
 const IR_YIELD: i64 = 143; // a = 1 to forward an iterator result from yield*
@@ -314,6 +315,7 @@ fn ir_op_name(code: i64) -> const u8[:] {
     if code == IR_KEYS_ARR { return "keys_arr"; }
     if code == IR_ITER_TO_ARR { return "iter_to_arr"; }
     if code == IR_ARR_SLICE { return "arr.slice"; }
+    if code == IR_PROPERTY_KEY { return "property_key"; }
     if code == IR_OBJ_REST { return "obj.rest"; }
     if code == IR_CLOSURE { return "closure"; }
     if code == IR_CALL { return "call"; }

@@ -1435,12 +1435,16 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_end(b);
     w_bi_case(b, BI_OBJ_ASSIGN);
         w_bi_arg(b, 0); w_local_set(b, 15);
+        w_local_get(b, 15); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
+        w_local_get(b, 15); w_i64_const(b, JS_NULL); w_i64_eq(b); w_i32_or(b);
+        w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Invalid assignment target"); w_end(b);
+        w_builtin_one(b, rt, BI_OBJ_CTOR, 15, 11); w_local_set(b, 15);
         w_i32_const(b, 1); w_local_set(b, 5);
         w_block(b, WT_VOID); w_loop(b, WT_VOID);
             w_local_get(b, 5); w_local_get(b, 3); w_i32_ge_u(b); w_br_if(b, 1);
             w_local_get(b, 15);
             w_local_get(b, 2); w_local_get(b, 5); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_i64_load(b, 0);
-            w_call(b, rt.fn_obj_spread); w_drop(b);
+            w_i64_const(b, JS_UNDEF); w_i32_const(b, 1); w_call(b, rt.fn_copy_properties); w_drop(b);
             w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5); w_br(b, 0);
         w_end(b); w_end(b);
         w_local_get(b, 15); w_return(b);
