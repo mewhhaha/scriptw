@@ -218,6 +218,27 @@ These results cover later commits. The eight validation failures all came from `
 | `7c86c697d` | Top-level RegExp files | 488 | 976 | 970 | 0 | 6 |
 | `6b37e4626` | RegExp built-ins and literals | 2,119 | 4,236 | 4,172 | 0 | 64 |
 | `6b37e4626` | Temporal Gregorian, Buddhist, Japanese and ROC filenames | 448 | 896 | 0 | 896 | 0 |
+| `3e6180f3c` | Temporal Gregorian, Buddhist, Japanese and ROC filenames | 448 | 896 | 670 | 226 | 0 |
+| `056f6a84d` | Temporal Gregorian, Buddhist, Japanese and ROC filenames | 448 | 896 | 846 | 50 | 0 |
+| `cadcd0ac1` | Temporal Gregorian, Buddhist, Japanese and ROC filenames | 448 | 896 | 894 | 2 | 0 |
+| `264a2e831` | Temporal Gregorian, Buddhist, Japanese and ROC filenames | 448 | 896 | 894 | 2 | 0 |
+| `264a2e831` | All built-ins/Temporal | 4,605 | 9,210 | 9,200 | 10 | 0 |
+| `264a2e831` | All Atomics | 389 | 778 | 0 | 778 | 0 |
+| `c415d457d` | All Atomics | 389 | 778 | 370 | 408 | 0 |
+| `cc75b5125` | All Atomics | 389 | 778 | 554 | 224 | 0 |
+| `cc75b5125` | Function.prototype.toString | 80 | 160 | 14 | 136 | 10 |
+| `74ddf3693` | All built-ins/Temporal | 4,605 | 9,210 | 9,210 | 0 | 0 |
+| `74ddf3693` | Temporal Gregorian, Buddhist, Japanese and ROC filenames | 448 | 896 | 894 | 2 | 0 |
+| `bf43aee7e` | Function.prototype.toString | 80 | 160 | 146 | 4 | 10 |
+| `2b01c6b66` | Function.prototype.toString | 80 | 160 | 148 | 2 | 10 |
+| `2b01c6b66` | Annex B String, escapes and URI codecs | 319 | 638 | 170 | 468 | 0 |
+| `406d16f69` | Function.prototype.toString | 80 | 160 | 150 | 0 | 10 |
+| `9b757c76d` | Annex B String, escapes and URI codecs | 319 | 638 | 416 | 222 | 0 |
+| `9b757c76d` | String and Annex B String | 1,334 | 2,665 | 2,055 | 576 | 34 |
+| `3359da21e` | Annex B String, escapes and URI codecs | 319 | 638 | 626 | 12 | 0 |
+| `3359da21e` | IsHTMLDDA files | 42 | 84 | 28 | 56 | 0 |
+| `7cef0fe9d` | IsHTMLDDA files | 42 | 84 | 76 | 6 | 2 |
+| `7cef0fe9d` | Annex B String, escapes and URI codecs | 319 | 638 | 638 | 0 | 0 |
 
 Commands in table order, run from the corresponding checkout with a writable temporary directory and a release compiler. Each report path is relative to that checkout.
 
@@ -341,6 +362,27 @@ python3 scripts/run_test262.py --paths "$(cd test262/vendor/test262/test && prin
 python3 scripts/run_test262.py --paths "$(cd test262/vendor/test262/test && printf '%s,' built-ins/RegExp/*.js)" --both-modes --jobs 3 --json ../rroot90.json
 python3 scripts/run_test262.py --paths built-ins/RegExp,language/literals/regexp --both-modes --jobs 6 --timeout 15 --json ../rall91.json
 python3 scripts/run_test262.py --paths "$(cd test262/vendor/test262/test && find intl402/Temporal -type f -name '*.js' | grep -E '(gregory|japanese|buddhist|roc)\.js$' | LC_ALL=C sort | paste -sd,)" --both-modes --jobs 3 --json ../cal491.json
+python3 scripts/run_test262.py --paths "$(cd test262/vendor/test262/test && find intl402/Temporal -type f -name '*.js' | grep -E '(gregory|japanese|buddhist|roc)\.js$' | LC_ALL=C sort | paste -sd,)" --both-modes --jobs 3 --json ../cal492.json
+python3 scripts/run_test262.py --paths "$(cd test262/vendor/test262/test && find intl402/Temporal -type f -name '*.js' | grep -E '(gregory|japanese|buddhist|roc)\.js$' | LC_ALL=C sort | paste -sd,)" --both-modes --jobs 3 --json ../cal493.json
+python3 scripts/run_test262.py --paths "$(cd test262/vendor/test262/test && find intl402/Temporal -type f -name '*.js' | grep -E '(gregory|japanese|buddhist|roc)\.js$' | LC_ALL=C sort | paste -sd,)" --both-modes --jobs 3 --json ../cal494.json
+python3 scripts/run_test262.py --paths "$(cd test262/vendor/test262/test && find intl402/Temporal -type f -name '*.js' | grep -E '(gregory|japanese|buddhist|roc)\.js$' | LC_ALL=C sort | paste -sd,)" --both-modes --jobs 3 --json ../cal495.json
+python3 scripts/run_test262.py --paths built-ins/Temporal --both-modes --jobs 6 --json ../temp95.json
+python3 scripts/run_test262.py --paths built-ins/Atomics --both-modes --jobs 3 --timeout 5 --json ../atom95.json
+python3 scripts/run_test262.py --paths built-ins/Atomics --both-modes --jobs 3 --timeout 5 --json ../atom96.json
+python3 scripts/run_test262.py --paths built-ins/Atomics --both-modes --jobs 3 --timeout 5 --json ../atom97.json
+python3 scripts/run_test262.py --paths built-ins/Function/prototype/toString --both-modes --jobs 3 --json ../fstr97.json
+python3 scripts/run_test262.py --paths built-ins/Temporal --both-modes --jobs 6 --json ../temp98.json
+python3 scripts/run_test262.py --paths "$(cd test262/vendor/test262/test && find intl402/Temporal -type f -name '*.js' | grep -E '(gregory|japanese|buddhist|roc)\.js$' | LC_ALL=C sort | paste -sd,)" --both-modes --jobs 3 --json ../cal498.json
+python3 scripts/run_test262.py --paths built-ins/Function/prototype/toString --both-modes --jobs 3 --json ../fstr99.json
+python3 scripts/run_test262.py --paths built-ins/Function/prototype/toString --both-modes --jobs 3 --json ../fstr100.json
+python3 scripts/run_test262.py --paths annexB/built-ins/String,annexB/built-ins/escape,annexB/built-ins/unescape,built-ins/encodeURI,built-ins/encodeURIComponent,built-ins/decodeURI,built-ins/decodeURIComponent --both-modes --jobs 3 --json ../strann100.json
+python3 scripts/run_test262.py --paths built-ins/Function/prototype/toString --both-modes --jobs 3 --json ../fstr101.json
+python3 scripts/run_test262.py --paths annexB/built-ins/String,annexB/built-ins/escape,annexB/built-ins/unescape,built-ins/encodeURI,built-ins/encodeURIComponent,built-ins/decodeURI,built-ins/decodeURIComponent --both-modes --jobs 3 --json ../strann102.json
+python3 scripts/run_test262.py --paths built-ins/String,annexB/built-ins/String --both-modes --jobs 4 --timeout 8 --json ../strall102.json
+python3 scripts/run_test262.py --paths annexB/built-ins/String,annexB/built-ins/escape,annexB/built-ins/unescape,built-ins/encodeURI,built-ins/encodeURIComponent,built-ins/decodeURI,built-ins/decodeURIComponent --both-modes --jobs 3 --json ../strann103.json
+python3 scripts/run_test262.py --paths "$(cd test262/vendor/test262/test && git grep -l IsHTMLDDA -- '*.js' | LC_ALL=C sort | paste -sd,)" --both-modes --jobs 2 --json ../dda103.json
+python3 scripts/run_test262.py --paths "$(cd test262/vendor/test262/test && git grep -l IsHTMLDDA -- '*.js' | LC_ALL=C sort | paste -sd,)" --both-modes --jobs 2 --json ../dda104.json
+python3 scripts/run_test262.py --paths annexB/built-ins/String,annexB/built-ins/escape,annexB/built-ins/unescape,built-ins/encodeURI,built-ins/encodeURIComponent,built-ins/decodeURI,built-ins/decodeURIComponent --both-modes --jobs 3 --json ../strann104.json
 ```
 
 ### Full baseline at `5948b5da9`
@@ -442,6 +484,10 @@ python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 3 --json rep
 | `src/rt_pattern.goose` | RegExp groups, alternatives, quantifiers and Unicode property matching |
 | `src/rt_regex.goose` | RegExp objects, flags, match results and symbol methods |
 | `src/rt_replace.goose` | Replacement templates, symbol dispatch and callback ordering |
+| `src/rt_string.goose` | UTF-16 string operations and legacy HTML methods |
+| `src/rt_uri.goose` | URI codecs, UTF-8 validation and legacy escapes |
+| `src/rt_atomics.goose` | Single-agent integer operations, waiter queues and deadline handling |
+| `src/rt_calendar.goose` | Temporal calendar identifiers, year conversion and eras |
 | `src/rt_extra.goose` | `JSON.stringify`/`parse` and microtask queue |
 | `src/rt_builtins.goose` | Realm initialization (`rt_init_realm`) and builtin method dispatch |
 | `src/codegen.goose` | IR → Wasm function emission, minimal WASI fast path, `_start` entry point |
