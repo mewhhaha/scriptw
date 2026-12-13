@@ -86,3 +86,9 @@ jobs:
           python3 scripts/run_test262.py \
             --paths built-ins/Temporal/Duration/from/argument-string-fractional-precision.js,built-ins/Temporal/Duration/prototype/add/precision-exact-mathematical-values.js,built-ins/Temporal/Instant/prototype/subtract/argument-string.js,built-ins/Temporal/ZonedDateTime/prototype/yearOfWeek/basic.js \
             --both-modes --jobs 3
+
+      - name: Check ISO calendar arithmetic and nanosecond carries
+        run: |
+          python3 scripts/run_test262.py \
+            --paths built-ins/Temporal/PlainDate/prototype/add/basic.js,built-ins/Temporal/PlainDateTime/prototype/add/argument-duration-max-plus-min-date.js,built-ins/Temporal/PlainTime/prototype/add/precision-exact-mathematical-values-1.js,built-ins/Temporal/ZonedDateTime/prototype/monthCode/no-leap-months.js \
+            --both-modes --jobs 3
