@@ -169,11 +169,23 @@ fn discover_modules(m: Model&, a: Ast&, source_name: const u8[:]) {
     let entry = model_intern(m, source_name);
     let module = a.is_module;
     let strict = a.is_strict;
-    a.units.push(ModuleUnit { has_await: a.entry_await, path: if a.entry_unit == 0 { entry } else { -1 }, first: a.root_start, count: a.root_len });
-    if a.entry_unit > 0 { a.units.push(ModuleUnit { path: entry }); }
-    module_collect(m, a, 0, 0);
-    if m.has_error { return; }
     var owner: i64 = 1;
+    if module {
+        // Use the same initializer for entry and dependency modules. This
+        // lets the entry suspend at await and lets a cycle refer back to it.
+        a.entry_unit = 1;
+        a.units.push(ModuleUnit {});
+        let body = ast_add_stmt(a, StmtNode { kind: STMT_BLOCK, a: a.root_start, b: a.root_len });
+        a.funcs.push(FuncNode { body_stmt: body, flags: FN_STRICT, source_end: m.src.len });
+        a.units.push(ModuleUnit { has_await: a.entry_await, path: entry, first: a.root_start, count: a.root_len, fid: a.funcs.len });
+        module_collect(m, a, 1, 0);
+        owner = 2;
+    } else {
+        a.units.push(ModuleUnit { path: if a.entry_unit == 0 { entry } else { -1 }, first: a.root_start, count: a.root_len });
+        if a.entry_unit > 0 { a.units.push(ModuleUnit { path: entry }); }
+        module_collect(m, a, 0, 0);
+    }
+    if m.has_error { return; }
     while owner < a.units.len {
         let path = a.units[owner].path;
         var source: u8[>..] = [];
@@ -225,6 +237,28 @@ fn discover_modules(m: Model&, a: Ast&, source_name: const u8[:]) {
             a.units[owner].fid = a.funcs.len;
         }
         owner += 1;
+    }
+    // Mark all static importers of an asynchronous unit. A cycle can
+    // revisit a module before its initializer has returned a promise.
+    for i in a.units.len { a.units[i].async_graph = a.units[i].has_await; }
+    var changed = true;
+    while changed {
+        changed = false;
+        for i in a.units.len {
+            let unit = a.units[i];
+            if unit.async_graph { continue; }
+            for j in unit.count {
+                let s = a.stmts[a.ids[unit.first+j]];
+                if (s.kind == STMT_IMPORT || s.kind == STMT_EXPORT_NAMED) && s.d >= 0 && a.units[s.d].async_graph {
+                    a.units[i].async_graph = true;
+                    changed = true;
+                    break;
+                }
+            }
+        }
+    }
+    for unit in a.units {
+        if unit.fid > 0 && unit.async_graph { a.funcs[unit.fid-1].flags |= FN_ASYNC; }
     }
     a.is_module = module;
     a.is_strict = strict;

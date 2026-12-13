@@ -10,6 +10,7 @@ import rt_core;
 import rt_obj;
 import rt_promise;
 
+// +48 async completion, +56 pending deferred dependency.
 // +0 namespace, +8 initializer, +16 state, +24 cached exception, +32 meta, +40 deferred namespace.
 fn module_addr(rt: const RtPlan&, index: i64) -> i64 {
     return rt.module_base + MODULE_SIZE * index;
@@ -83,7 +84,18 @@ fn emit_module_op(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, op: IrOp
     } else if op.code == IR_MODULE_ARM {
         w_i32_const(b, addr); w_i32_load(b, 40); w_i32_const(b, addr); w_i32_store(b, 32);
     } else if op.code == IR_MODULE_GET {
-        w_i32_const(b, addr); w_i64_load(b, if op.b == 2 { 40 } else { 32*op.b });
+        if op.b == 3 {
+            // An already evaluated dependency does not suspend its importer.
+            // A back edge may have no completion promise yet.
+            w_i32_const(b, addr); w_i32_load(b, 48); w_local_tee(b, ptr);
+            w_if(b, WT_I64);
+                w_local_get(b, ptr); w_i32_load(b, 24); w_i32_const(b, 1); w_i32_eq(b);
+                w_if(b, WT_I64); w_i64_const(b, JS_UNDEF);
+                w_else(b); w_i32_const(b, addr); w_i64_load(b, 48); w_end(b);
+            w_else(b); w_i64_const(b, JS_UNDEF); w_end(b);
+        } else {
+            w_i32_const(b, addr); w_i64_load(b, if op.b == 2 { 40 } else { 32*op.b });
+        }
     } else if op.code == IR_MODULE_LOAD {
         w_i32_const(b, addr + op.b); w_call(b, rt.fn_module_load); w_drop(b);
     } else {
@@ -106,10 +118,21 @@ fn emit_modules(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&) {
                     for dep in ir.deferred_deps {
                         if !dep.async_module { continue; }
                         w_local_get(b, 0); w_i32_const(b, module_addr(rt, dep.root_id)); w_i32_eq(b);
-                        w_if(b, WT_VOID); w_i32_const(b, module_addr(rt, dep.target)); w_call(b, rt.fn_module_load); w_drop(b); w_end(b);
+                        w_if(b, WT_VOID);
+                            let dependency = module_addr(rt, dep.target);
+                            w_i32_const(b, dependency); w_call(b, rt.fn_module_load); w_drop(b);
+                            w_local_get(b, 0); w_i32_const(b, dependency); w_i64_load(b, 48); w_i64_store(b, 56);
+                        w_end(b);
                     }
                 w_end(b);
                 w_local_get(b, 0); w_i64_load(b, 40); w_return(b);
+            w_end(b);
+            w_local_get(b, 0); w_i32_load(b, 48); w_local_tee(b, 1);
+            w_if(b, WT_VOID);
+                w_local_get(b, 1); w_i32_load(b, 24); w_i32_eqz(b);
+                w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Deferred module is awaiting completion"); w_end(b);
+                w_local_get(b, 1); w_i32_load(b, 24); w_i32_const(b, 2); w_i32_eq(b);
+                w_if(b, WT_VOID); w_local_get(b, 1); w_i64_load(b, 32); w_throw(b, rt.tag_js_exn); w_end(b);
             w_end(b);
             w_local_get(b, 0); w_i32_load(b, 16); w_i32_const(b, 2); w_i32_lt_u(b);
             w_if(b, WT_VOID);
@@ -118,6 +141,12 @@ fn emit_modules(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&) {
                     w_i32_const(b, module_addr(rt, dep.target)); w_i32_load(b, 16);
                     if dep.async_module { w_i32_const(b, 2); w_i32_lt_u(b); }
                     else { w_i32_const(b, 1); w_i32_eq(b); }
+                    if dep.async_module {
+                        w_i32_const(b, module_addr(rt, dep.target)); w_i32_load(b, 48); w_local_tee(b, 1);
+                        w_if(b, WT_I32); w_local_get(b, 1); w_i32_load(b, 24); w_i32_eqz(b);
+                        w_else(b); w_i32_const(b, 0); w_end(b);
+                        w_i32_or(b);
+                    }
                     w_i32_and(b); w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Deferred module is not ready"); w_end(b);
                 }
             w_end(b);
@@ -139,7 +168,9 @@ fn emit_modules(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&) {
         w_global_get(b, rt.g_arg_sp); w_local_set(b, 2);
         w_block(b, WT_I64); w_try_table_catch(b, WT_VOID, rt.tag_js_exn, 0);
             w_local_get(b, 0); w_i64_load(b, 8); w_i64_const(b, JS_UNDEF);
-            w_local_get(b, 2); w_i32_const(b, 0); w_i64_const(b, JS_UNDEF); w_call(b, rt.fn_call); w_drop(b);
+            w_local_get(b, 2); w_i32_const(b, 0); w_i64_const(b, JS_UNDEF); w_call(b, rt.fn_call); w_local_set(b, 3);
+            w_has_tag_local(b, 3, TAG_OBJ);
+            w_if(b, WT_VOID); w_local_get(b, 0); w_local_get(b, 3); w_i64_store(b, 48); w_end(b);
             w_local_get(b, 0); w_i32_const(b, 2); w_i32_store(b, 16);
             w_local_get(b, 0); w_i64_load(b, 0); w_return(b);
         w_end(b); w_unreachable(b); w_end(b);
@@ -150,6 +181,22 @@ fn emit_modules(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&) {
     w_end(b);
     w_local_get(b, 0); w_i64_load(b, 0);
     wm_set_func_body(wm, rt.fn_module_load, 2, 1, 0, b[..]);
+
+    // Repeated imports subscribe to the same evaluation promise. Resolve
+    // with the requested namespace only after evaluation has succeeded.
+    b.clear();
+    w_local_get(b, 0); w_call(b, rt.fn_module_load); w_local_set(b, 11);
+    w_local_get(b, 0); w_i32_const(b, 1); w_i32_and(b); w_local_set(b, 1);
+    w_local_get(b, 0); w_local_get(b, 1); w_i32_sub(b); w_local_set(b, 0);
+    w_local_get(b, 0); w_local_get(b, 1); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_i64_load(b, 48); w_local_set(b, 12);
+    w_has_tag_local(b, 12, TAG_OBJ);
+    w_if(b, WT_VOID);
+        w_local_get(b, 0); w_local_get(b, 1); w_i32_const(b, 40); w_i32_mul(b); w_i32_add(b); w_local_set(b, 9);
+        w_local_get(b, 12); promise_callback(b, wm, rt, m, BI_MODULE_NS, 9);
+        w_i64_const(b, JS_UNDEF); w_i32_const(b, 0); w_call(b, rt.fn_promise_then); w_return(b);
+    w_end(b);
+    w_local_get(b, 11);
+    wm_set_func_body(wm, rt.fn_module_job, 10, 16, 0, b[..]);
 
     // Specifier and options expressions ran before this call. Coercion
     // errors reject a fresh promise. Evaluation runs as a promise job.

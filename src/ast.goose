@@ -265,6 +265,7 @@ const MODULE_TEXT: i64 = 2;
 const MODULE_BYTES: i64 = 3;
 
 struct ModuleUnit {
+    async_graph: bool = false,
     has_await: bool = false,
     format_id: i64 = 0,
     path: i64 = -1,

@@ -1264,6 +1264,16 @@ fn cg_emit_start(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&) {
                 w_call(b, rt.fn_call_builtin); w_i64_const(b, JS_TRUE); w_i64_eq(b); w_br_if(b, 1);
             w_end(b);
         w_end(b);
+        if ir.entry_unit > 0 {
+            let entry = module_addr(rt, ir.entry_unit);
+            w_i32_const(b, entry); w_i32_load(b, 48); w_local_tee(b, 0);
+            w_if(b, WT_VOID);
+                w_local_get(b, 0); w_i32_load(b, 24); w_i32_const(b, 2); w_i32_eq(b);
+                w_if(b, WT_VOID); w_local_get(b, 0); w_i64_load(b, 32); w_throw(b, rt.tag_js_exn); w_end(b);
+                w_local_get(b, 0); w_i32_load(b, 24); w_i32_eqz(b);
+                w_if(b, WT_VOID); w_i32_const(b, 13); w_call(b, rt.imp_proc_exit); w_end(b);
+            w_end(b);
+        }
     w_end(b);
     w_br(b, 1); // normal completion -> exit cleanly
     w_end(b);   // caught uncaught JS exception on stack!
@@ -1412,6 +1422,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
         rt.module_cells = rt.data_end;
         rt.data_end += ir.module_slots * 8;
         rt.fn_module_load = wm_reserve_func(wm, ty_i32_i64);
+        rt.fn_module_job = wm_reserve_func(wm, ty_i32_i64);
         let ty_import = wm_add_type(wm, p_i64_i64_i32[..], p_i64[..]);
         rt.fn_dynamic_import = wm_reserve_func(wm, ty_import);
     }

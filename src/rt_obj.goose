@@ -1961,7 +1961,7 @@ fn emit_rt_call(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_get(b, 6); w_i32_const(b, BI_CAPABILITY_EXECUTOR); w_i32_sub(b);
             w_i32_const(b, BI_FINALLY_THROW - BI_CAPABILITY_EXECUTOR); w_i32_le_u(b); w_i32_or(b);
             if rt.fn_module_load >= 0 {
-                w_local_get(b, 6); w_i32_const(b, BI_MODULE_JOB); w_i32_eq(b); w_i32_or(b);
+                w_local_get(b, 6); w_i32_const(b, BI_MODULE_JOB); w_i32_sub(b); w_i32_const(b, 1); w_i32_le_u(b); w_i32_or(b);
             }
             w_local_get(b, 6); w_i32_const(b, BI_DISPOSE_RESUME); w_i32_sub(b); w_i32_const(b, 1); w_i32_le_u(b); w_i32_or(b);
             w_if(b, WT_VOID); w_local_get(b, 5); w_i64_load(b, 40); w_local_set(b, 1); w_end(b);

@@ -217,6 +217,7 @@ struct DeferredDependency {
 root struct IrModule {
     deferred_deps: DeferredDependency[>..] = [],
     has_defer: bool = false,
+    entry_unit: i64 = 0,
     unit_count: i64 = 0,
     module_slots: i64 = 0,
     requests: ModuleRequest[>..] = [],

@@ -1765,6 +1765,16 @@ fn low_close_resources(lc: Lowerer&, ir: IrModule&, ctx: LowerCtx&, scope: Resou
     low_resume_completion(lc, ir, ctx, frame.kind_local, frame.val_local);
 }
 
+fn low_wait_module(ir: IrModule&, ctx: const LowerCtx&, target: i64) {
+    ir_emit(ir, IR_MODULE_GET, target, 3, 0);
+    ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
+    ir_emit(ir, IR_IF, 0, 0, 0);
+    ir_emit(ir, IR_MODULE_GET, target, 3, 0);
+    low_await(ir, ctx);
+    ir_emit(ir, IR_POP, 0, 0, 0);
+    ir_emit(ir, IR_END, 0, 0, 0);
+}
+
 recursive fn low_statement_list(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, first: i64, count: i64) {
     var hint: i64 = 0;
     for i in count {
@@ -1779,6 +1789,19 @@ recursive fn low_statement_list(lc: Lowerer&, m: Model&, a: const Ast&, r: const
         let s = a.stmts[a.ids[first+i]];
         if (s.kind == STMT_IMPORT || s.kind == STMT_EXPORT_NAMED) && s.d >= 0 {
             ir_emit(ir, IR_MODULE_LOAD, s.d, if s.kind == STMT_IMPORT { s.flags } else { 0 }, 0);
+        }
+    }
+    // Start all siblings before waiting for a dependency. Only an async
+    // initializer returns a completion promise, never a cyclic back edge.
+    if ctx.is_async {
+        for i in count {
+            let s = a.stmts[a.ids[first+i]];
+            if (s.kind != STMT_IMPORT && s.kind != STMT_EXPORT_NAMED) || s.d < 0 || !a.units[s.d].async_graph { continue; }
+            if s.kind == STMT_IMPORT && s.flags != 0 {
+                for dep in ir.deferred_deps {
+                    if dep.root_id == s.d && dep.async_module { low_wait_module(ir, ctx, dep.target); }
+                }
+            } else { low_wait_module(ir, ctx, s.d); }
         }
     }
     let scope = low_open_resources(lc, ir, ctx, hint);
@@ -2573,6 +2596,7 @@ fn lower_program(m: Model&, a: const Ast&, r: const Res&, ir: IrModule&) {
     let ops0_start = ir.ops.len;
     ir.has_defer = a.has_defer;
     if a.has_defer { low_deferred_dependencies(a, ir); }
+    ir.entry_unit = a.entry_unit;
     ir.unit_count = a.units.len;
     ir.module_slots = r.module_slots;
     for req in a.requests { ir.requests.push(req); }

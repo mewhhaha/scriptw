@@ -3760,7 +3760,10 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_end(b);
     if rt.fn_module_load >= 0 {
         w_bi_case(b, BI_MODULE_JOB);
-            w_local_get(b, 1); w_i32_wrap_i64(b); w_call(b, rt.fn_module_load); w_return(b);
+            w_local_get(b, 1); w_i32_wrap_i64(b); w_call(b, rt.fn_module_job); w_return(b);
+        w_end(b);
+        w_bi_case(b, BI_MODULE_NS);
+            w_local_get(b, 1); w_i32_wrap_i64(b); w_i64_load(b, 0); w_return(b);
         w_end(b);
     }
     error_builtins(b, wm, rt, m);

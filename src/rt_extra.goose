@@ -930,6 +930,28 @@ fn emit_rt_promises(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_else(b);
                 w_local_get(b, 4); w_i32_const(b, 1); w_i32_eq(b);
                 w_if(b, WT_VOID);
+                    if rt.fn_module_job >= 0 {
+                        // A module job may return an internal completion promise.
+                        // Forward its settlement without observing Promise.prototype.then.
+                        w_has_tag_local(b, 16, TAG_FN); w_has_tag_local(b, 15, TAG_OBJ); w_i32_and(b);
+                        w_if(b, WT_VOID);
+                            w_local_get(b, 16); w_i32_wrap_i64(b); w_i32_load(b, 36); w_i32_const(b, BI_MODULE_JOB); w_i32_eq(b);
+                            w_local_get(b, 15); w_i32_wrap_i64(b); w_local_tee(b, 7); w_i32_load(b, 0); w_i32_const(b, OK_PROMISE); w_i32_eq(b); w_i32_and(b);
+                            w_if(b, WT_VOID);
+                                w_local_get(b, 7); w_i32_load(b, 24);
+                                w_if(b, WT_I32); w_global_get(b, rt.g_microtasks);
+                                w_else(b); w_local_get(b, 7); w_i32_load(b, 28); w_end(b);
+                                w_i64_extend_i32_u(b); w_i64_const(b, TAG_ARR); w_i64_or(b);
+                                w_i32_const(b, 5); w_call(b, rt.fn_new_arr);
+                                w_local_get(b, 15); w_call(b, rt.fn_arr_push);
+                                for j in 2 { w_i64_const(b, JS_UNDEF); w_call(b, rt.fn_arr_push); }
+                                w_local_get(b, 14); w_call(b, rt.fn_arr_push);
+                                w_i64_const(b, 0); w_call(b, rt.fn_arr_push);
+                                w_call(b, rt.fn_arr_push); w_drop(b);
+                                w_br(b, 4);
+                            w_end(b);
+                        w_end(b);
+                    }
                     w_local_get(b, 14); w_local_get(b, 15); w_call(b, rt.fn_promise_fulfill); w_drop(b);
                 w_else(b);
                     w_local_get(b, 5); w_i32_const(b, 2); w_i32_store(b, 24);

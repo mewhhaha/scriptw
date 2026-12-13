@@ -2011,6 +2011,24 @@ MODULE_TESTS = {
             export function inc() { count++; }
         ''',
     },
+    "module_await_and_sibling_order": {
+        "entry.mjs": """
+            import { value } from "./async.mjs";
+            import { observed } from "./sibling.mjs";
+            print(value, observed, globalThis.trace.join(","));
+            const [a, b] = await Promise.all([import("./async.mjs"), import("./async.mjs")]);
+            print(a === b, a.value);
+        """,
+        "async.mjs": """
+            globalThis.trace = ["start"];
+            export const value = await { then(resolve) { resolve(42); } };
+            globalThis.trace.push("end");
+        """,
+        "sibling.mjs": """
+            export const observed = globalThis.trace.length;
+            globalThis.trace.push("sibling");
+        """,
+    },
     "module_cycle_and_cached_error": {
         "entry.mjs": '''
             import { other } from "./peer.mjs";
