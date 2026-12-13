@@ -1904,7 +1904,7 @@ def main() -> int:
 
     # The Node.js 24 oracle does not expose Temporal by default. Check
     # positive and negative ties against the exact expected values directly.
-    print("\n=== 5. Temporal rounding on both Wasm runtimes ===")
+    print("\n=== 5. Temporal rounding and calendar boundaries on both Wasm runtimes ===")
     rounding = """
         for (const n of [-2500, -1500, -1, 1, 1500, 2500]) {
             const d = Temporal.Duration.from({ milliseconds: n });
@@ -1931,6 +1931,29 @@ def main() -> int:
         else:
             failed += 1
             print(f"  [FAIL] duration_rounding ({runner}) rc={rc} out={output!r} error={error!r}")
+
+    calendars = """
+        const d = Temporal.PlainDate.from("2019-04-30[u-ca=japanese]");
+        print(d.era, d.eraYear, d.add({ days: 1 }).era, d.toString());
+        const z = Temporal.ZonedDateTime.from("2000-02-29T12:00[UTC][u-ca=buddhist]");
+        print(z.year, z.era, z.toString(), z.toString({ calendarName: "never" }));
+        const a = Temporal.PlainDate.from({ calendar: "roc", era: "broc", eraYear: 1, month: 1, day: 29 });
+        print(a.toString(), a.until(a.with({ month: 2 }), { largestUnit: "month" }).toString());
+        try { a.until(d); } catch (e) { print(e.name); }
+    """
+    expected = """heisei 31 reiwa 2019-04-30[u-ca=japanese]
+2543 be 2000-02-29T12:00:00+00:00[UTC][u-ca=buddhist] 2000-02-29T12:00:00+00:00[UTC]
+1911-01-29[u-ca=roc] P30D
+RangeError
+"""
+    for runner in ("wtime-aot", "node"):
+        rc, output, error = run_scriptw(calendars, False, runner)
+        if rc == 0 and output == expected:
+            passed += 1
+            print(f"  [PASS] temporal_calendars ({runner})")
+        else:
+            failed += 1
+            print(f"  [FAIL] temporal_calendars ({runner}) rc={rc} out={output!r} error={error!r}")
 
     elapsed = time.monotonic() - t0
     print(f"\nSummary: {passed} passed, {failed} failed ({elapsed:.2f}s)")
