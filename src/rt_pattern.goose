@@ -174,6 +174,14 @@ fn rx_quantifier(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_if(b, WT_VOID); big_error(b, wm, rt, m, 4, "Invalid repetition range"); w_end(b);
             rx_store(b, 5, 8, 12); rx_store(b, 5, 12, 13);
         w_end(b);
+        rx_load(b, 5, 0, 11);
+        rx_eq(b, 11, RX_BEGIN); rx_eq(b, 11, RX_END); w_i32_or(b);
+        rx_eq(b, 11, RX_BOUNDARY); w_i32_or(b); rx_eq(b, 11, RX_NONBOUNDARY); w_i32_or(b);
+        w_local_get(b, 5); w_i32_load(b, 40); w_i32_eqz(b); w_i32_eqz(b);
+        // Lookbehind is never quantifiable, even without u or v.
+        w_local_get(b, 1); w_i32_const(b, 96 | RX_BACKWARD); w_i32_and(b);
+        w_i32_eqz(b); w_i32_eqz(b); w_i32_and(b); w_i32_or(b);
+        w_if(b, WT_VOID); big_error(b, wm, rt, m, 4, "Invalid quantified assertion"); w_end(b);
         rx_step(b, 3, 4);
         rx_peek(b, 3, 0, 63); w_if(b, WT_VOID); rx_step(b, 3, 4); rx_init(b, 5, 16, 1); w_end(b);
     w_end(b);
@@ -325,6 +333,18 @@ fn rx_escape_atom(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, dst: i64
                 rx_eq(b, dst, 80); w_i32_or(b); w_i32_sub(b); w_local_set(b, dst);
                 rx_step(b, 3, 4); w_br(b, 1);
             w_end(b);
+            rx_eq(b, dst, 99); w_if(b, WT_VOID);
+                rx_load(b, 3, 0, 18); rx_between(b, 18, 65, 90); rx_between(b, 18, 97, 122); w_i32_or(b);
+                w_if(b, WT_VOID);
+                    w_local_get(b, 18); w_i32_const(b, 31); w_i32_and(b); w_local_set(b, dst);
+                    rx_step(b, 3, 4); w_br(b, 2);
+                w_end(b);
+            w_end(b);
+            w_local_get(b, 1); w_i32_const(b, 96); w_i32_and(b); w_if(b, WT_VOID);
+                rx_eq(b, dst, 48); rx_load(b, 3, 0, 18); rx_between(b, 18, 48, 57); w_i32_and(b);
+                if in_class { rx_eq(b, dst, 66); w_i32_or(b); }
+                w_if(b, WT_VOID); big_error(b, wm, rt, m, 4, "Invalid class or numeric escape"); w_end(b);
+            w_end(b);
             let esc: const u8[:] = "dDwWsSbBfnrtv0";
             let values: i64[14] = [RX_DIGIT,RX_DIGIT-1,RX_WORD,RX_WORD-1,RX_SPACE,RX_SPACE-1,RX_BOUNDARY,RX_NONBOUNDARY,12,10,13,9,11,0];
             for k in 14 {
@@ -335,6 +355,8 @@ fn rx_escape_atom(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, dst: i64
             if !in_class {
                 rx_between(b, dst, 49, 57); w_if(b, WT_VOID);
                     rx_step(b, 3, -4); rx_decimal(b, 12); rx_store(b, 5, 32, 12);
+                    w_local_get(b, 12); w_local_get(b, 4); w_i32_load(b, 40); w_i32_gt_u(b);
+                    w_if(b, WT_VOID); rx_store(b, 4, 40, 12); w_end(b);
                     rx_const(b, dst, RX_REF); w_br(b, 1);
                 w_end(b);
                 rx_eq(b, dst, 107); rx_peek(b, 3, 0, 60); w_i32_and(b);
@@ -344,7 +366,18 @@ fn rx_escape_atom(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, dst: i64
             }
             rx_eq(b, dst, 120); rx_eq(b, dst, 117); w_i32_or(b);
             w_if(b, WT_VOID);
-                rx_hex_escape(b, wm, rt, m, dst, false);
+                rx_hex_escape(b, wm, rt, m, dst, false); w_br(b, 1);
+            w_end(b);
+            w_local_get(b, 1); w_i32_const(b, 96); w_i32_and(b);
+            w_if(b, WT_VOID);
+                for c in "^$\\.*+?()[]{}|/" { rx_eq(b, dst, c as i64); w_br_if(b, 1); }
+                if in_class {
+                    rx_eq(b, dst, 45); w_br_if(b, 1);
+                    w_local_get(b, 1); w_i32_const(b, 64); w_i32_and(b); w_if(b, WT_VOID);
+                        for c in "&!#%,:;<=>@\x60~" { rx_eq(b, dst, c as i64); w_br_if(b, 2); }
+                    w_end(b);
+                }
+                big_error(b, wm, rt, m, 4, "Invalid Unicode identity escape");
             w_end(b);
         w_end(b);
     w_else(b);
@@ -435,6 +468,11 @@ fn rx_class(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             rx_peek(b, 3, 4, 45); w_i32_eqz(b); w_local_get(b, 31); w_i32_eqz(b); w_i32_or(b); w_i32_and(b);
             w_if(b, WT_VOID);
                 rx_step(b, 3, 4); rx_escape_atom(b, wm, rt, m, 12, true);
+                w_local_get(b, 1); w_i32_const(b, 96); w_i32_and(b);
+                w_if(b, WT_VOID);
+                    w_local_get(b, 11); w_local_get(b, 12); w_i32_or(b); w_i32_const(b, 0); w_i32_lt_s(b);
+                    w_if(b, WT_VOID); big_error(b, wm, rt, m, 4, "Invalid class range endpoint"); w_end(b);
+                w_end(b);
                 w_local_get(b, 11); w_local_get(b, 12); w_i32_gt_s(b);
                 w_if(b, WT_VOID); big_error(b, wm, rt, m, 4, "Reversed character range"); w_end(b);
             w_end(b);
@@ -449,9 +487,40 @@ fn rx_class(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_end(b); w_end(b);
 }
 
+// Named groups can share a name if a common ancestor separates them
+// into distinct alternatives. +60 records the parent's current branch
+// at the time the group is opened, before the next sibling is known.
+fn rx_unique_name(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    rx_load(b, 4, 12, 14);
+    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+        w_local_get(b, 14); w_i32_eqz(b); w_br_if(b, 1);
+        w_block(b, WT_VOID);
+            w_local_get(b, 14); w_i32_load(b, 48); w_i32_eqz(b); w_br_if(b, 0);
+            w_local_get(b, 14); w_i32_load(b, 48); w_local_get(b, 5); w_i32_load(b, 48);
+            w_call(b, rt.fn_str_eq); w_i32_eqz(b); w_br_if(b, 0);
+            w_local_get(b, 14); w_local_set(b, 18); w_local_get(b, 5); w_local_set(b, 19);
+            // Parents precede children in the node arena. Walk the later
+            // parent up until the groups share the same enclosing group.
+            w_loop(b, WT_VOID);
+                rx_load(b, 18, 44, 20); rx_load(b, 19, 44, 21);
+                w_local_get(b, 20); w_local_get(b, 21); w_i32_eq(b);
+                w_if(b, WT_VOID);
+                    w_local_get(b, 18); w_i32_load(b, 60); w_local_get(b, 19); w_i32_load(b, 60); w_i32_ne(b);
+                    w_br_if(b, 2); big_error(b, wm, rt, m, 4, "Duplicate capture group name");
+                w_end(b);
+                w_local_get(b, 20); w_local_get(b, 21); w_i32_gt_u(b);
+                w_if(b, WT_VOID); w_local_get(b, 20); w_local_set(b, 18);
+                w_else(b); w_local_get(b, 21); w_local_set(b, 19); w_end(b);
+                w_br(b, 0);
+            w_end(b);
+        w_end(b);
+        rx_load(b, 14, 52, 14); w_br(b, 0);
+    w_end(b); w_end(b);
+}
+
 fn rx_open_group(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     rx_init(b, 5, 0, RX_OPEN); rx_store(b, 5, 20, 7); rx_step(b, 7, 16);
-    rx_store(b, 5, 44, 6);
+    rx_store(b, 5, 44, 6); rx_load(b, 6, 4, 14); rx_store(b, 5, 60, 14);
     // The open group temporarily holds the tail of its alternatives in
     // +4. Closing the group replaces that with its next sibling.
     rx_store(b, 5, 4, 5); w_local_get(b, 5); w_local_set(b, 6);
@@ -461,7 +530,7 @@ fn rx_open_group(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         rx_step(b, 3, 4); rx_const(b, 12, 0);
         w_block(b, WT_VOID);
             rx_peek(b, 3, 0, 60); rx_peek(b, 3, 4, 33); rx_peek(b, 3, 4, 61); w_i32_or(b); w_i32_eqz(b); w_i32_and(b);
-            w_if(b, WT_VOID); rx_const(b, 12, 1); rx_name(b, wm, rt, m); w_br(b, 1); w_end(b);
+            w_if(b, WT_VOID); rx_const(b, 12, 1); rx_name(b, wm, rt, m); rx_unique_name(b, wm, rt, m); w_br(b, 1); w_end(b);
             rx_peek(b, 3, 0, 60); w_local_tee(b, 13);
             w_if(b, WT_VOID); rx_step(b, 3, 4); w_end(b);
             rx_peek(b, 3, 0, 61); rx_peek(b, 3, 0, 33); w_i32_or(b);
@@ -472,15 +541,21 @@ fn rx_open_group(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 rx_step(b, 3, 4); w_br(b, 1);
             w_end(b);
             // Inline modifiers apply until the matching closing parenthesis.
-            rx_const(b, 13, 0);
+            rx_const(b, 13, 0); rx_const(b, 14, 0);
             w_block(b, WT_VOID); w_loop(b, WT_VOID);
                 rx_peek(b, 3, 0, 58); w_br_if(b, 1);
-                rx_peek(b, 3, 0, 45); w_if(b, WT_VOID); rx_const(b, 13, 1); rx_step(b, 3, 4); w_br(b, 1); w_end(b);
+                rx_peek(b, 3, 0, 45); w_if(b, WT_VOID);
+                    w_local_get(b, 13); w_if(b, WT_VOID); big_error(b, wm, rt, m, 4, "Duplicate modifier separator"); w_end(b);
+                    rx_const(b, 13, 1); rx_step(b, 3, 4); w_br(b, 1);
+                w_end(b);
                 let modifiers: const u8[:] = "ims";
                 for k in 3 {
                     rx_peek(b, 3, 0, modifiers[k] as i64);
                     w_if(b, WT_VOID);
                         let mask = 2 << k;
+                        w_local_get(b, 14); w_i32_const(b, mask); w_i32_and(b);
+                        w_if(b, WT_VOID); big_error(b, wm, rt, m, 4, "Duplicate RegExp modifier"); w_end(b);
+                        w_local_get(b, 14); w_i32_const(b, mask); w_i32_or(b); w_local_set(b, 14);
                         w_local_get(b, 13); w_if(b, WT_VOID);
                             w_local_get(b, 1); w_i32_const(b, -1 - mask); w_i32_and(b); w_local_set(b, 1);
                         w_else(b);
@@ -491,6 +566,8 @@ fn rx_open_group(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 }
                 big_error(b, wm, rt, m, 4, "Invalid RegExp group");
             w_end(b); w_end(b); rx_step(b, 3, 4);
+            w_local_get(b, 13); w_local_get(b, 14); w_i32_eqz(b); w_i32_and(b);
+            w_if(b, WT_VOID); big_error(b, wm, rt, m, 4, "Missing RegExp modifier"); w_end(b);
         w_end(b);
     w_end(b);
     w_local_get(b, 12); w_if(b, WT_VOID);
@@ -573,13 +650,19 @@ fn emit_rx_compile(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_if(b, WT_VOID); big_error(b, wm, rt, m, 4, "Unmatched RegExp parenthesis"); w_end(b);
             rx_eq(b, 10, -1); w_br_if(b, 2);
             w_local_get(b, 5); w_local_set(b, 16); w_local_get(b, 6); w_local_set(b, 5);
-            rx_load(b, 5, 28, 1); rx_load(b, 5, 44, 6); rx_step(b, 3, 4);
-            rx_quantifier(b, wm, rt, m);
+            rx_load(b, 5, 44, 6); rx_step(b, 3, 4);
+            rx_quantifier(b, wm, rt, m); rx_load(b, 5, 28, 1);
             w_local_get(b, 16); w_local_set(b, 5);
         w_else(b);
             rx_eq(b, 10, 91);
             w_if(b, WT_VOID); rx_class(b, wm, rt, m);
             w_else(b);
+                rx_eq(b, 10, 123); w_if(b, WT_VOID);
+                    rx_init(b, 5, 0, RX_BEGIN); rx_quantifier(b, wm, rt, m);
+                w_end(b);
+                rx_eq(b, 10, 123); rx_eq(b, 10, 125); w_i32_or(b); rx_eq(b, 10, 93); w_i32_or(b);
+                w_local_get(b, 1); w_i32_const(b, 96); w_i32_and(b); w_i32_eqz(b); w_i32_eqz(b); w_i32_and(b);
+                w_if(b, WT_VOID); big_error(b, wm, rt, m, 4, "Unescaped RegExp delimiter"); w_end(b);
                 rx_eq(b, 10, 42); rx_eq(b, 10, 43); w_i32_or(b); rx_eq(b, 10, 63); w_i32_or(b);
                 w_if(b, WT_VOID); big_error(b, wm, rt, m, 4, "Nothing to repeat"); w_end(b);
                 rx_escape_atom(b, wm, rt, m, 10, false); rx_store(b, 5, 0, 10);
@@ -588,6 +671,11 @@ fn emit_rx_compile(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_end(b);
         rx_step(b, 5, RX_NODE); w_br(b, 0);
     w_end(b); w_end(b);
+    w_local_get(b, 1); w_i32_const(b, 96); w_i32_and(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 4); w_i32_load(b, 40); w_local_get(b, 8); w_i32_gt_u(b);
+        w_if(b, WT_VOID); big_error(b, wm, rt, m, 4, "Invalid decimal escape"); w_end(b);
+    w_end(b);
     rx_store(b, 4, 0, 7); rx_store(b, 4, 4, 8); w_local_get(b, 4);
     wm_set_func_body(wm, rt.fn_rx_compile, 30, 0, 0, b[..]);
 }
