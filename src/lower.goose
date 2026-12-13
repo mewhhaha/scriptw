@@ -1021,6 +1021,71 @@ recursive fn low_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
 
 // NamedEvaluation only applies to the immediate anonymous definition.
 // The inferred name is metadata and does not introduce a lexical binding.
+fn low_super_base(a: const Ast&, ir: IrModule&, ctx: const LowerCtx&) {
+    ir_emit(ir, IR_HOME_OBJECT, 0, 0, 0);
+    if ctx.func_id > 0 && (a.funcs[ctx.func_id - 1].flags & FN_CONSTRUCTOR) != 0 {
+        ir_emit(ir, IR_PROP_GET, ATOM_PROTOTYPE, 0, 0);
+    }
+    ir_emit(ir, IR_GET_PROTO, 0, 0, 0);
+}
+
+fn low_super_receiver(ir: IrModule&, ctx: const LowerCtx&) {
+    if ctx.this_local >= 0 { ir_emit(ir, IR_LOCAL_GET, ctx.this_local, 0, 0); }
+    else { ir_emit(ir, IR_THIS, 0, 0, 0); }
+}
+
+// A super reference has a lookup base distinct from the actual receiver.
+// Keep both across RHS evaluation, including calls and suspension points.
+recursive fn low_super_store(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, e: ExprNode, tgt: ExprNode) {
+    let base = low_alloc_temp(ctx);
+    let key = low_alloc_temp(ctx);
+    let value = low_alloc_temp(ctx);
+    let old = low_alloc_temp(ctx);
+    if (tgt.flags & EF_COMPUTED) != 0 { low_expr(lc, m, a, r, ir, ctx, tgt.b); }
+    else { ir_emit(ir, IR_STR, tgt.b, 0, 0); }
+    ir_emit(ir, IR_LOCAL_SET, key, 0, 0);
+    low_super_base(a, ir, ctx);
+    ir_emit(ir, IR_LOCAL_SET, base, 0, 0);
+    let update = e.kind == EXPR_UPDATE;
+    let logical = !update && (e.op == AOP_AND || e.op == AOP_OR || e.op == AOP_NULLISH);
+    if update || e.op != AOP_EQ {
+        ir_emit(ir, IR_LOCAL_GET, base, 0, 0);
+        ir_emit(ir, IR_LOCAL_GET, key, 0, 0);
+        low_super_receiver(ir, ctx);
+        ir_emit(ir, IR_GET_RECEIVER, 0, 0, 0);
+        if update {
+            ir_emit(ir, IR_TO_NUM, 0, 0, 0);
+            ir_emit(ir, IR_LOCAL_TEE, old, 0, 0);
+            ir_emit(ir, if e.op == 0 { IR_INC_VAL } else { IR_DEC_VAL }, 0, 0, 0);
+        } else if logical {
+            ir_emit(ir, IR_LOCAL_TEE, value, 0, 0);
+            if e.op == AOP_OR { ir_emit(ir, IR_NOT, 0, 0, 0); }
+            ir_emit(ir, if e.op == AOP_NULLISH { IR_IS_NULLISH } else { IR_TO_BOOL }, 0, 0, 0);
+            ir_emit(ir, IR_IF, 0, 0, 0);
+            ctx.ctrl_depth += 1;
+        }
+    }
+    if !update {
+        low_expr(lc, m, a, r, ir, ctx, e.b);
+        if e.op != AOP_EQ && !logical { ir_emit(ir, low_aop_to_ir(e.op), 0, 0, 0); }
+    }
+    ir_emit(ir, IR_LOCAL_SET, value, 0, 0);
+    ir_emit(ir, IR_LOCAL_GET, base, 0, 0);
+    ir_emit(ir, IR_LOCAL_GET, key, 0, 0);
+    ir_emit(ir, IR_LOCAL_GET, value, 0, 0);
+    low_super_receiver(ir, ctx);
+    ir_emit(ir, IR_SET_RECEIVER, if ctx.is_strict { 1 } else { 0 }, 0, 0);
+    if logical {
+        ir_emit(ir, IR_POP, 0, 0, 0);
+        ir_emit(ir, IR_END, 0, 0, 0);
+        ctx.ctrl_depth -= 1;
+        ir_emit(ir, IR_LOCAL_GET, value, 0, 0);
+    } else if update && (e.flags & EF_PREFIX) == 0 {
+        ir_emit(ir, IR_POP, 0, 0, 0);
+        ir_emit(ir, IR_LOCAL_GET, old, 0, 0);
+    }
+}
+
 recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, eid: i64, inferred_name: i64) {
     if eid < 0 {
         ir_emit(ir, IR_UNDEF, 0, 0, 0);
@@ -1229,11 +1294,7 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
 
     if e.kind == EXPR_MEMBER {
         if a.exprs[e.a].kind == EXPR_SUPER {
-            ir_emit(ir, IR_HOME_OBJECT, 0, 0, 0);
-            if ctx.func_id > 0 && (a.funcs[ctx.func_id - 1].flags & FN_CONSTRUCTOR) != 0 {
-                ir_emit(ir, IR_PROP_GET, ATOM_PROTOTYPE, 0, 0);
-            }
-            ir_emit(ir, IR_GET_PROTO, 0, 0, 0);
+            low_super_base(a, ir, ctx);
             if (e.flags & EF_COMPUTED) != 0 { low_expr(lc, m, a, r, ir, ctx, e.b); }
             else { ir_emit(ir, IR_STR, e.b, 0, 0); }
             if ctx.this_local >= 0 { ir_emit(ir, IR_LOCAL_GET, ctx.this_local, 0, 0); }
@@ -1411,6 +1472,10 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
         let is_prefix = (e.flags & EF_PREFIX) != 0;
         let inc_op = if e.op == 0 { IR_INC_VAL } else { IR_DEC_VAL };
         let tgt = a.exprs[e.a];
+        if tgt.kind == EXPR_MEMBER && a.exprs[tgt.a].kind == EXPR_SUPER {
+            low_super_store(lc, m, a, r, ir, ctx, e, tgt);
+            return;
+        }
         let old_tmp = low_alloc_temp(ctx);
         let new_tmp = low_alloc_temp(ctx);
         if tgt.kind == EXPR_IDENT {
@@ -1534,6 +1599,10 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
             return;
         }
         let tgt = a.exprs[e.a];
+        if tgt.kind == EXPR_MEMBER && a.exprs[tgt.a].kind == EXPR_SUPER {
+            low_super_store(lc, m, a, r, ir, ctx, e, tgt);
+            return;
+        }
         let is_log = e.op == AOP_AND || e.op == AOP_OR || e.op == AOP_NULLISH;
         if tgt.kind == EXPR_IDENT {
             let base = low_with_receiver(ir, r, ctx, r.expr_with[e.a], tgt.a);

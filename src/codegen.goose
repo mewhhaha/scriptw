@@ -789,6 +789,11 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_local_set(b, T1);
             w_local_tee(b, T0);
             w_i32_wrap_i64(b);
+            if op.a >= PRIVATE_KEY {
+                w_local_tee(b, S0); w_i32_load(b, 0); w_i32_const(b, OK_MODULE); w_i32_eq(b);
+                w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Cannot add private field to module namespace"); w_end(b);
+                w_local_get(b, S0);
+            }
             w_push_static_str_atom(b, wm, rt, m, op.a);
             w_local_get(b, T1);
             w_i32_const(b, if op.a >= PRIVATE_KEY { PDF_WRITABLE } else if op.b == 1 { PDF_WRITABLE | PDF_CONFIG } else { PDF_DEFAULT });
@@ -858,6 +863,17 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_local_get(b, T0);
         } else if c == IR_HOME_OBJECT || c == IR_CALLEE {
             w_local_get(b, 0); w_i64_load(b, f.upval_len * 4);
+        } else if c == IR_SET_RECEIVER {
+            cg_spill_args(b, rt, 4, S0, T0);
+            w_local_get(b, S0); w_i32_const(b, 32); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
+            w_i32_const(b, BI_REFLECT_SET); w_i64_const(b, JS_UNDEF);
+            w_local_get(b, S0); w_i32_const(b, 4); w_i64_const(b, JS_UNDEF); w_call(b, rt.fn_call_builtin);
+            w_local_get(b, S0); w_global_set(b, rt.g_arg_sp);
+            if op.a != 0 {
+                w_i64_const(b, JS_FALSE); w_i64_eq(b);
+                w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Super property assignment rejected"); w_end(b);
+            } else { w_drop(b); }
+            w_local_get(b, S0); w_i64_load(b, 16);
         } else if c == IR_GET_RECEIVER {
             w_call(b, rt.fn_get_receiver);
         } else if c == IR_GET_PROTO {
