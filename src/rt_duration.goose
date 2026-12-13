@@ -557,7 +557,60 @@ fn w_year_month_difference(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&)
     w_call(b, rt.fn_bigint_from_i64); w_i32_wrap_i64(b); w_local_set(b, 7);
     for k in 10 { w_f64_const(b, 0.0); w_local_set(b, 22 + k); }
     w_duration_round_options(b, wm, rt, m, true, true);
-    w_duration_round_ns(b, wm, rt, m);
+    // Differences use the first day of each month. The earliest valid
+    // year-month starts before the first representable PlainDate.
+    w_local_get(b, 19); w_local_get(b, 20); w_i64_ne(b);
+    w_if(b, WT_VOID);
+        for k in 2 {
+            w_local_get(b, 19 + k); w_i64_const(b, -271821 * 12 + 3); w_i64_eq(b);
+            w_duration_range(b, wm, rt, m);
+        }
+        // Keep whole years separate when rounding the remaining months.
+        w_local_get(b, 20); w_local_get(b, 19); w_i64_sub(b); w_local_set(b, 18);
+        w_i64_const(b, 0); w_local_set(b, 17);
+        w_local_get(b, 10); w_i32_const(b, 2); w_i32_eq(b);
+        w_local_get(b, 14); w_i32_const(b, 2); w_i32_ne(b); w_i32_and(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 18); w_i64_const(b, 12); w_i64_div_s(b); w_i64_const(b, 12); w_i64_mul(b); w_local_set(b, 17);
+            w_local_get(b, 18); w_i64_const(b, 12); w_i64_rem_s(b); w_local_set(b, 18);
+        w_end(b);
+        w_local_get(b, 32); w_local_get(b, 33); w_f64_mul(b); w_i64_trunc_sat_f64_s(b); w_local_set(b, 15);
+        w_local_get(b, 15); w_i64_const(b, 1); w_i64_ne(b);
+        w_if(b, WT_VOID);
+            // Measure the fraction between the two adjacent calendar
+            // boundaries in days. Six months can span 181 to 184 days.
+            w_i64_const(b, -1); w_i64_const(b, 1); w_local_get(b, 20); w_local_get(b, 19); w_i64_lt_s(b); w_select(b); w_local_set(b, 16);
+            w_local_get(b, 18); w_local_get(b, 15); w_i64_div_s(b); w_local_set(b, 18);
+            for k in 3 {
+                if k == 0 { w_local_get(b, 20); }
+                else {
+                    w_local_get(b, 19); w_local_get(b, 17); w_i64_add(b);
+                    w_local_get(b, 18); if k == 2 { w_local_get(b, 16); w_i64_add(b); }
+                    w_local_get(b, 15); w_i64_mul(b); w_i64_add(b);
+                }
+                w_local_tee(b, 20); w_i64_const(b, -271821 * 12 + 4); w_i64_lt_s(b);
+                w_local_get(b, 20); w_i64_const(b, 275760 * 12 + 9); w_i64_ge_s(b); w_i32_or(b);
+                w_duration_range(b, wm, rt, m);
+                w_f64_const(b, 0.0); w_local_set(b, 24);
+                w_local_get(b, 20); w_f64_convert_i64_s(b); w_local_set(b, 25);
+                w_f64_const(b, 1.0); w_local_set(b, 26); w_civil_join(b);
+                w_local_get(b, 21); w_f64_const(b, 86400000.0); w_f64_div(b); w_local_set(b, 35 + k);
+            }
+            w_local_get(b, 37); w_local_get(b, 36); w_f64_sub(b); w_f64_abs(b); w_local_set(b, 33);
+            w_f64_const(b, 1.0); w_local_set(b, 32);
+            w_local_get(b, 18); w_f64_convert_i64_s(b); w_local_get(b, 33); w_f64_mul(b);
+            w_local_get(b, 35); w_local_get(b, 36); w_f64_sub(b); w_f64_add(b); w_i64_trunc_sat_f64_s(b);
+            w_i64_const(b, -1); w_i64_const(b, 1); w_is_op(b, BI_PLAIN_SINCE + 4 * PLAIN_STRIDE); w_select(b); w_i64_mul(b);
+            w_call(b, rt.fn_bigint_from_i64); w_i32_wrap_i64(b); w_local_set(b, 7);
+            w_duration_round_ns(b, wm, rt, m);
+            w_local_get(b, 7); w_call(b, rt.fn_big_double); w_local_get(b, 33); w_f64_div(b);
+            w_local_get(b, 15); w_f64_convert_i64_s(b); w_f64_mul(b);
+            w_local_get(b, 17); w_f64_convert_i64_s(b);
+            w_f64_const(b, -1.0); w_f64_const(b, 1.0); w_is_op(b, BI_PLAIN_SINCE + 4 * PLAIN_STRIDE); w_select(b);
+            w_f64_mul(b); w_f64_add(b); w_call(b, rt.fn_big_number); w_i32_wrap_i64(b); w_local_set(b, 7);
+        w_end(b);
+    w_end(b);
+    for k in 10 { w_f64_const(b, 0.0); w_local_set(b, 22 + k); }
     w_local_get(b, 7); w_call(b, rt.fn_big_double); w_local_set(b, 23);
     w_local_get(b, 14); w_i32_const(b, 2); w_i32_ne(b);
     w_if(b, WT_VOID);
@@ -707,5 +760,5 @@ fn emit_duration(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_if(b, WT_VOID); w_duration_bag(b, wm, rt, m); w_end(b);
     w_end(b);
     w_duration_new(b, wm, rt, m);
-    wm_set_func_body(wm, rt.fn_duration, 10, 6, 13, b[..]);
+    wm_set_func_body(wm, rt.fn_duration, 10, 6, 17, b[..]);
 }

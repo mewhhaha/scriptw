@@ -603,6 +603,9 @@ fn w_plain_add(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Year-month arithmetic requires years and months"); w_end(b);
         }
         w_date_split(b);
+        w_local_get(b, 24); w_f64_const(b, -271821.0); w_f64_eq(b);
+        w_local_get(b, 25); w_f64_const(b, 3.0); w_f64_eq(b); w_i32_and(b);
+        w_instant_check(b, wm, rt, m);
         for k in 2 {
             w_local_get(b, 24 + k); w_local_get(b, 14); w_f64_load(b, k * 8);
             w_f64_const(b, -1.0); w_f64_const(b, 1.0); w_is_op(b, BI_PLAIN_SUBTRACT); w_select(b);
