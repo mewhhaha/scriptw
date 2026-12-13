@@ -183,6 +183,8 @@ const BI_PARSE_INT: i64 = 2;
 const BI_PARSE_FLOAT: i64 = 3;
 const BI_IS_NAN: i64 = 4;
 const BI_IS_FINITE: i64 = 5;
+const BI_STR_LOCALE_LOWER: i64 = 948;
+const BI_STR_LOCALE_UPPER: i64 = 949;
 const BI_STR_RAW: i64 = 945;
 const BI_STR_IS_WELL: i64 = 946;
 const BI_STR_TO_WELL: i64 = 947;
@@ -899,6 +901,12 @@ root struct RtPlan {
     fn_check_tdz: i64 = -1,
 
     // String helpers.
+    uc_context: i64 = 0,
+    uc_lower: i64 = 0,
+    uc_upper: i64 = 0,
+    uc_expansions: i64 = 0,
+    fn_unicode_lookup: i64 = -1,
+    fn_case_context: i64 = -1,
     fn_uri: i64 = -1,
     fn_utf16_at: i64 = -1,
     fn_encode_point: i64 = -1,

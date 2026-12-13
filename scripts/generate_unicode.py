@@ -1,4 +1,4 @@
-"""Regenerate the RegExp character property tables from ICU 78 (Unicode 17).
+"""Regenerate the Unicode character property and casing tables from ICU 78 (Unicode 17).
 
 Run from the checkout root with python3 scripts/generate_unicode.py.
 Only the generated Goose source is needed for normal builds.
@@ -247,3 +247,69 @@ with out.open("a") as f:
         for i in range(0, len(blob), 384):
             f.write('    out.append("' + literal(blob[i:i+384]) + '");\n')
         f.write("}\n")
+
+# String casing uses full mappings, including expansions. Pack a range
+# as (first << 10 | last-first, value) for a single binary search.
+def packed_ranges(entries):
+    data = bytearray()
+    last = -1
+    for cp, value in sorted(entries.items()):
+        if cp <= last:
+            continue
+        last = cp
+        while last - cp < 1023 and entries.get(last + 1) == value:
+            last += 1
+        data.extend(struct.pack("<Ii", cp << 10 | (last - cp), value))
+    return struct.pack("<I", len(data) // 8) + data
+
+
+def write_table(f, name, data):
+    print(f"{name}: {len(data)} bytes")
+    f.write(f'\nfn unicode_{name}(out: u8[>..]&) {{\n')
+    for i in range(0, len(data), 384):
+        f.write('    out.append("' + literal(data[i:i+384]) + '");\n')
+    f.write("}\n")
+
+
+def characters(prop):
+    for lo, hi in properties[prop]:
+        yield from range(lo, hi + 1)
+
+
+def full_mapping(convert, cp):
+    src = chr(cp).encode("utf-16-le")
+    buf = (c.c_uint16 * 8)()
+    error = integer()
+    n = convert(buf, len(buf), src, len(src) // 2, b"", c.byref(error))
+    assert error.value <= 0
+    return bytes(buf)[:2*n].decode("utf-16-le")
+
+
+lower = api("u_strToLower", integer, pointer, integer, pointer, integer, cstring, pointer)
+combining = api("u_getCombiningClass", c.c_uint8, integer)
+context = {}
+for bit, key in enumerate(("Cased", "Case_Ignorable", "Soft_Dotted")):
+    for cp in characters(key):
+        context[cp] = context.get(cp, 0) | 1 << bit
+for cp in range(0x110000):
+    ccc = combining(cp)
+    if ccc:
+        context[cp] = context.get(cp, 0) | (ccc << 8)
+
+with out.open("a") as f:
+    write_table(f, "context", packed_ranges(context))
+    expansions = bytearray()
+    for label, func in (("Lower", lower), ("Upper", upper)):
+        mappings = {}
+        for cp in characters("Changes_When_" + label + "cased"):
+            text = full_mapping(func, cp)
+            if len(text) == 1:
+                mappings[cp] = ord(text) - cp
+            else:
+                assert len(text) in (2, 3)
+                mappings[cp] = 0x110000 + len(expansions)
+                expansions += struct.pack("<I", len(text))
+                for char in text:
+                    expansions += struct.pack("<I", ord(char))
+        write_table(f, label.lower(), packed_ranges(mappings))
+    write_table(f, "expansions", expansions)
