@@ -1359,6 +1359,16 @@ try { evaluate("with({}){}",create(1)) } catch(e) {print(e.name)}
 function parse(code) { return Function(code)() }
 function invoke(expr, fn) { return fn("return " + expr) }
 print(invoke("6*7",parse));
+let seen=0;
+function wrapped(src){ seen++; return "(" + src + ")"; }
+print(evaluate(wrapped("x*3"),create(7)),seen);
+let code="2*3";
+print(invoke(code,parse));
+code="5*4";
+print(invoke(code,parse));
+let options=["return 1","return 2"];
+for(let i=0;i<options.length;i++) print(parse.call(null,options[i]));
+
 """,
         False,
     ),
@@ -2781,6 +2791,13 @@ UNSUPPORTED_EVAL_TESTS: list[tuple[str, str]] = [
 function read(src) { return eval(src); }
 read("1+2");
 try { read(String(Date.now())); } catch (e) { print(e.name, e.message.includes("unsupported")); }
+"""),
+    ("mutated_literal_list", """
+function run(code){ return eval(code); }
+let choices = ["1+1","2+2"];
+run(choices[0]);
+choices[0] = String(Date.now());
+run(choices[0]);
 """),
     ("direct_eval", 'eval("1 + " + Date.now());\n'),
     ("new_function", 'new Function("return " + Date.now());\n'),

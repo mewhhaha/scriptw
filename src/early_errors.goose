@@ -1321,6 +1321,10 @@ fn ee_finish(ec: const EeChecker&, a: Ast&) {
 // A literal expression has no reads, coercions or user callbacks. Keep
 // evaluating the real argument list even when we can compile its text.
 struct SourceInput {
+    helpers: bool = false,
+    offset: i64 = 0,
+    replace_expr: i64 = -1,
+    replacement: i64 = -1,
     name: i64 = -1,
     value: i64 = -1,
     caller: i64 = -1,
@@ -1329,7 +1333,24 @@ struct SourceInput {
 
 recursive fn ee_literal_text(m: const Model&, a: const Ast&, eid: i64, input: SourceInput, out: u8[>..]&) -> bool {
     if eid < 0 { return false; }
+    if eid == input.replace_expr {
+        return ee_literal_text(m, a, input.replacement, SourceInput {}, out);
+    }
     let text = a.exprs[eid];
+    // One return expression can supply a candidate. It is never a
+    // substitute for calling the helper, which may have side effects.
+    if input.helpers && text.kind == EXPR_CALL && text.a >= 0 {
+        let callee = a.exprs[text.a];
+        if callee.kind != EXPR_IDENT && callee.kind != EXPR_FUNC { return false; }
+        for i in a.funcs.len {
+            if callee.kind == EXPR_IDENT && callee.a != a.funcs[i].name_atom { continue; }
+            if callee.kind == EXPR_FUNC && callee.a != i { continue; }
+            let value = ee_result_expr(a, i);
+            if value < 0 { continue; }
+            return ee_literal_text(m, a, value, SourceInput { caller: i, call: eid }, out);
+        }
+        return false;
+    }
     if text.kind == EXPR_MEMBER && (text.flags & (EF_COMPUTED | EF_PRIVATE)) == 0 &&
        input.value >= 0 && a.exprs[text.a].kind == EXPR_IDENT && a.exprs[text.a].a == input.name {
         let obj = a.exprs[input.value];
@@ -1347,19 +1368,21 @@ recursive fn ee_literal_text(m: const Model&, a: const Ast&, eid: i64, input: So
         if input.name == text.a {
             // Resolve the callback argument in the forwarding call's
             // context, even when both functions use the same name.
-            return ee_literal_text(m, a, input.value, SourceInput { caller: input.caller, call: input.call }, out);
+            var next = input;
+            next.name = -1;
+            return ee_literal_text(m, a, input.value, next, out);
         }
         if input.caller >= 0 {
             let f = a.funcs[input.caller];
             let call = a.exprs[input.call];
             for i in f.params_len {
-                if i >= call.c { break; }
+                if input.offset + i >= call.c { break; }
                 let param = a.pats[a.ids[f.params_start + i]];
-                if param.kind == PAT_IDENT && param.a == text.a { value = a.ids[call.b + i]; }
+                if param.kind == PAT_IDENT && param.a == text.a { value = a.ids[call.b + input.offset + i]; }
             }
         }
         if value < 0 { return false; }
-        return ee_literal_text(m, a, value, SourceInput {}, out);
+        return ee_literal_text(m, a, value, SourceInput { helpers: input.helpers, replace_expr: input.replace_expr, replacement: input.replacement }, out);
     }
     if text.kind == EXPR_STR {
         out.append(model_atom_bytes(m, text.a));
@@ -1822,7 +1845,7 @@ fn ee_source_candidate(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite,
         let arg = a.ids[call.b + i];
         if !ee_literal_text(m, a, arg, input, buffer) {
             buffer.resize(0, 0);
-            if !needs_check || !source_constructor(site.kind) || !ee_constructor_text(m, a, arg, buffer) { return false; }
+            if !needs_check || input.caller >= 0 || !source_constructor(site.kind) || !ee_constructor_text(m, a, arg, buffer) { return false; }
         }
         let atom = model_intern(m, buffer[..]);
         args.push(atom);
@@ -1861,6 +1884,52 @@ fn ee_array_sources(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, name: 
     }
 }
 
+// Include alternatives from plain assignments and indexed reads of
+// literal arrays. Only one substitution is made at a time.
+fn ee_call_candidates(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, input: SourceInput, end: i64) {
+    if ee_source_candidate(ec, m, a, site, input, true) || site.literals_only { return; }
+    let call = a.exprs[input.call];
+    var trial = input;
+    for j in call.c {
+        let id = a.ids[call.b + j];
+        if id < 0 { continue; }
+        let arg = a.exprs[id];
+        trial.replace_expr = id;
+        var name: i64 = -1;
+        if arg.kind == EXPR_IDENT {
+            name = arg.a;
+            for k in end {
+                let assignment = a.exprs[k];
+                if assignment.kind != EXPR_ASSIGN || assignment.op != AOP_EQ || (assignment.flags & EF_PAT_TARGET) != 0 || assignment.a < 0 { continue; }
+                let lhs = a.exprs[assignment.a];
+                if lhs.kind != EXPR_IDENT || lhs.a != name { continue; }
+                trial.replacement = assignment.b;
+                ee_source_candidate(ec, m, a, site, trial, true);
+            }
+        } else if arg.kind == EXPR_MEMBER && (arg.flags & EF_COMPUTED) != 0 && a.exprs[arg.a].kind == EXPR_IDENT {
+            name = a.exprs[arg.a].a;
+        }
+        if name < 0 { continue; }
+        let decls = a.var_decls.len;
+        for k in decls {
+            let decl = a.var_decls[k];
+            if decl.pat < 0 || decl.init < 0 { continue; }
+            let pat = a.pats[decl.pat];
+            if pat.kind != PAT_IDENT || pat.a != name { continue; }
+            let value = a.exprs[decl.init];
+            if arg.kind == EXPR_IDENT {
+                trial.replacement = decl.init;
+                ee_source_candidate(ec, m, a, site, trial, true);
+            } else if value.kind == EXPR_ARRAY {
+                for n in value.b {
+                    trial.replacement = a.ids[value.a + n];
+                    ee_source_candidate(ec, m, a, site, trial, true);
+                }
+            }
+        }
+    }
+}
+
 // Follow one callback edge. For run(text, check) where run calls
 // check(prefix + text), evaluate that argument using the literals at
 // the call to run. The callback can itself be a returned function.
@@ -1874,8 +1943,15 @@ fn ee_callback_sources(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, nam
     let funcs = a.funcs.len;
     for i in end {
         let outer = a.exprs[i];
-        if outer.kind != EXPR_CALL || outer.a < 0 || outer.c < 2 { continue; }
+        if outer.kind != EXPR_CALL || outer.a < 0 { continue; }
         let target = a.exprs[outer.a];
+        if factory >= 0 && target.kind == EXPR_CALL && target.a >= 0 {
+            let maker = a.exprs[target.a];
+            if maker.kind == EXPR_IDENT && maker.a == factory {
+                ee_call_candidates(ec, m, a, site, SourceInput { helpers: true, caller: fid, call: i }, end);
+            }
+        }
+        if outer.c < 2 { continue; }
         if target.kind != EXPR_IDENT && target.kind != EXPR_FUNC { continue; }
         for j in outer.c {
             let item = a.ids[outer.b + j];
@@ -1902,7 +1978,7 @@ fn ee_callback_sources(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, nam
                     if callee.kind != EXPR_IDENT || callee.a != cb.a { continue; }
                     let value = a.ids[invoke.b + param];
                     if value < 0 { continue; }
-                    ee_source_candidate(ec, m, a, site, SourceInput { name: name, value: value, caller: k, call: i }, true);
+                    ee_call_candidates(ec, m, a, site, SourceInput { helpers: true, name: name, value: value, caller: k, call: i }, end);
                 }
             }
         }
@@ -1919,7 +1995,10 @@ fn ee_function_sources(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, nam
         if (outer.kind != EXPR_CALL && outer.kind != EXPR_NEW) || outer.a < 0 { continue; }
         let target = a.exprs[outer.a];
         if (target.kind == EXPR_IDENT && target.a == fn_name) || (target.kind == EXPR_FUNC && target.a == fid) || outer.a == site.returned_by {
-            ee_source_candidate(ec, m, a, site, SourceInput { caller: fid, call: i }, true);
+            ee_call_candidates(ec, m, a, site, SourceInput { helpers: !site.literals_only, caller: fid, call: i }, end);
+        } else if target.kind == EXPR_MEMBER && (target.flags & (EF_COMPUTED | EF_PRIVATE)) == 0 &&
+                  model_atom_bytes(m, target.b) == "call" && a.exprs[target.a].kind == EXPR_IDENT && a.exprs[target.a].a == fn_name {
+            ee_call_candidates(ec, m, a, site, SourceInput { helpers: !site.literals_only, offset: 1, caller: fid, call: i }, end);
         }
         if param != 0 || target.kind != EXPR_MEMBER || outer.c == 0 || (target.flags & EF_COMPUTED) != 0 { continue; }
         let arg = a.ids[outer.b];
