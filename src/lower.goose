@@ -802,10 +802,10 @@ recursive fn low_instance_fields(lc: Lowerer&, m: Model&, a: const Ast&, r: cons
         }
         else { ir_emit(ir, IR_UNDEF, 0, 0, 0); }
         if (p.flags & PF_COMPUTED) != 0 {
-            ir_emit(ir, IR_DEF_ELEM, 0, 0, 0);
+            ir_emit(ir, IR_DEF_ELEM, 0, 2, 0);
         } else {
             let k = if (p.flags & PF_PRIVATE) != 0 { low_private_decl(r, cls.elems_start + i, ctx.func_id) } else { p.key_atom };
-            ir_emit(ir, IR_DEF_PROP, k, 0, 0);
+            ir_emit(ir, IR_DEF_PROP, k, if k >= PRIVATE_KEY { 0 } else { 2 }, 0);
         }
         ir_emit(ir, IR_POP, 0, 0, 0);
     }
@@ -937,7 +937,7 @@ recursive fn low_class_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
                 static_slot += 1;
                 if p.val_expr >= 0 { low_expr(lc, m, a, r, ir, ctx, p.val_expr); }
                 else { ir_emit(ir, IR_UNDEF, 0, 0, 0); }
-                ir_emit(ir, IR_DEF_ELEM, 0, 0, 0);
+                ir_emit(ir, IR_DEF_ELEM, 0, 2, 0);
                 ir_emit(ir, IR_POP, 0, 0, 0);
             } else {
                 let k = if (p.flags & PF_PRIVATE) != 0 { low_private_decl(r, c.elems_start + i, ctx.func_id) } else { p.key_atom };
@@ -946,7 +946,7 @@ recursive fn low_class_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
                     low_named_expr(lc, m, a, r, ir, ctx, p.val_expr, field_name);
                 }
                 else { ir_emit(ir, IR_UNDEF, 0, 0, 0); }
-                ir_emit(ir, IR_DEF_PROP, k, 0, 0);
+                ir_emit(ir, IR_DEF_PROP, k, if k >= PRIVATE_KEY { 0 } else { 2 }, 0);
                 ir_emit(ir, IR_POP, 0, 0, 0);
             }
         } else if p.kind == PROP_STATIC_BLOCK {

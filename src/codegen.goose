@@ -814,6 +814,11 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         } else if c == IR_ELEM_SET {
             w_i32_const(b, op.b);
             w_call(b, rt.fn_prop_set);
+        } else if (c == IR_DEF_PROP || c == IR_DEF_ELEM) && op.b == 2 {
+            if c == IR_DEF_PROP {
+                w_local_set(b, T1); w_push_static_str_atom(b, wm, rt, m, op.a); w_local_get(b, T1);
+            }
+            w_call(b, rt.fn_create_data);
         } else if c == IR_DEF_PROP {
             w_local_set(b, T1);
             w_local_tee(b, T0);
@@ -1649,6 +1654,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_prop_def_raw = wm_reserve_func(wm, rt.ty_i32_i64_i64_i32_i64);
     rt.fn_index_key = wm_reserve_func(wm, rt.ty_i32_i32);
     rt.fn_order_keys = wm_reserve_func(wm, rt.ty_i64_i64);
+    rt.fn_create_data = wm_reserve_func(wm, ty_i64_i64_i64_i64);
     rt.fn_get_receiver = wm_reserve_func(wm, ty_i64_i64_i64_i64);
     rt.fn_proxy_check = wm_reserve_func(wm, rt.ty_i64_i64_i64_i32_i64);
     rt.fn_prop_get = wm_reserve_func(wm, rt.ty_i64_i64_i64);
@@ -1859,6 +1865,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_prop_bucket(wm, rt);
     emit_rt_prop_find_own(wm, rt, m);
     emit_rt_prop_def_raw(wm, rt);
+    emit_create_data(wm, rt, m);
     emit_rt_index_key(wm, rt);
     emit_rt_typed_index(wm, rt, m);
     emit_rt_order_keys(wm, rt);

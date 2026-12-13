@@ -997,6 +997,7 @@ root struct RtPlan {
     fn_typed_length: i64 = -1,
     fn_prop_bucket: i64 = -1,
     fn_prop_find_own: i64 = -1,
+    fn_create_data: i64 = -1,
     fn_prop_def_raw: i64 = -1,
     fn_index_key: i64 = -1,
     fn_order_keys: i64 = -1,

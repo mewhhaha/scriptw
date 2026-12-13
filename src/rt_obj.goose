@@ -545,6 +545,37 @@ fn emit_rt_prop_find_own(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     wm_set_func_body(wm, rt.fn_prop_find_own, 4, 0, 0, b[..]);
 }
 
+// CreateDataPropertyOrThrow for class fields and custom array species.
+// A new key on an extensible ordinary object cannot trigger JS. Reuse
+// DefineOwnProperty for existing keys, proxies and exotic receivers.
+fn emit_create_data(wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    var b: u8[>..] = [];
+    w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 3); w_i32_load(b, 0); w_i32_eqz(b);
+    w_local_get(b, 3); w_i32_load(b, 20); w_i32_const(b, OF_NO_EXT); w_i32_and(b); w_i32_eqz(b); w_i32_and(b);
+    w_if(b, WT_VOID);
+        w_property_key(b, rt, 1);
+        w_local_get(b, 3); w_local_get(b, 1); w_call(b, rt.fn_prop_find_own); w_i32_eqz(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 3); w_local_get(b, 1); w_local_get(b, 2); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
+            w_local_get(b, 0); w_return(b);
+        w_end(b);
+    w_end(b);
+    w_i32_const(b, 0); w_call(b, rt.fn_new_obj); w_local_tee(b, 5); w_i32_wrap_i64(b); w_local_set(b, 3);
+    let names: const u8[:][4] = ["value", "enumerable", "writable", "configurable"];
+    for i in 4 {
+        w_local_get(b, 3); w_push_static_str(b, wm, rt, m, names[i]);
+        if i == 0 { w_local_get(b, 2); } else { w_i64_const(b, JS_TRUE); }
+        w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
+    }
+    w_global_get(b, rt.g_arg_sp); w_local_tee(b, 4); w_local_get(b, 0); w_i64_store(b, 0);
+    w_local_get(b, 4); w_local_get(b, 1); w_i64_store(b, 8);
+    w_local_get(b, 4); w_local_get(b, 5); w_i64_store(b, 16);
+    w_local_get(b, 4); w_i32_const(b, 24); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
+    w_i32_const(b, BI_OBJ_DEFINE_PROP); w_i64_const(b, JS_UNDEF); w_local_get(b, 4); w_i32_const(b, 3); w_i64_const(b, JS_UNDEF);
+    w_call(b, rt.fn_call_builtin); w_local_get(b, 4); w_global_set(b, rt.g_arg_sp);
+    wm_set_func_body(wm, rt.fn_create_data, 2, 1, 0, b[..]);
+}
+
 // rt_prop_def_raw(obj_ptr: i32, key_val: i64, val: i64, pflags: i32) -> void
 // Sets or appends own property entry cleanly (growing table if needed).
 fn emit_rt_prop_def_raw(wm: WasmModule&, rt: const RtPlan&) {

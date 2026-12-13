@@ -165,7 +165,7 @@ fn from_step(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_end(b);
         w_end(b);
         w_local_get(b, 7); w_local_set(b, 13);
-        w_array_result_item(b, wm, rt, m, 5, 17);
+        w_array_result_item(b, rt, 5, 17);
         w_i32_const(b, 0); w_local_set(b, 13);
         w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5);
         // Keep callback entries distinct from the original invocation

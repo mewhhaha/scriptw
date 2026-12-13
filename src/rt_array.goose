@@ -134,22 +134,11 @@ fn w_array_species(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_end(b);
 }
 
-fn w_array_result_item(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, index: i64, val: i64) {
+fn w_array_result_item(b: u8[>..]&, rt: const RtPlan&, index: i64, val: i64) {
     w_local_get(b, 12);
     w_if(b, WT_VOID);
-        w_i32_const(b, 0); w_call(b, rt.fn_new_obj); w_local_tee(b, 18); w_i32_wrap_i64(b); w_local_set(b, 10);
-        let names: const u8[:][4] = ["value", "enumerable", "writable", "configurable"];
-        for i in 4 {
-            w_local_get(b, 10); w_push_static_str(b, wm, rt, m, names[i]);
-            if i == 0 { w_local_get(b, val); } else { w_i64_const(b, JS_TRUE); }
-            w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
-        }
-        w_global_get(b, rt.g_arg_sp); w_local_tee(b, 11); w_local_get(b, 19); w_i64_store(b, 0);
-        w_local_get(b, 11); w_local_get(b, index); w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64); w_i64_store(b, 8);
-        w_local_get(b, 11); w_local_get(b, 18); w_i64_store(b, 16);
-        w_local_get(b, 11); w_i32_const(b, 24); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
-        w_i32_const(b, BI_OBJ_DEFINE_PROP); w_i64_const(b, JS_UNDEF); w_local_get(b, 11); w_i32_const(b, 3); w_i64_const(b, JS_UNDEF);
-        w_call(b, rt.fn_call_builtin); w_drop(b); w_local_get(b, 11); w_global_set(b, rt.g_arg_sp);
+        w_local_get(b, 19); w_local_get(b, index); w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64);
+        w_local_get(b, val); w_call(b, rt.fn_create_data); w_drop(b);
     w_else(b);
         w_local_get(b, 19); w_i32_wrap_i64(b); w_local_get(b, index); w_local_get(b, val); w_call(b, rt.fn_arr_set);
     w_end(b);
@@ -202,11 +191,11 @@ fn emit_array_callbacks(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_indexed_callback(b, rt, false);
             w_local_get(b, 13);
             w_if(b, WT_VOID); w_local_get(b, 15); w_local_set(b, 18); w_br(b, 1); w_end(b);
-            w_bi_case(b, BI_ARR_MAP); w_array_result_item(b, wm, rt, m, 5, 15); w_br(b, 1); w_end(b);
+            w_bi_case(b, BI_ARR_MAP); w_array_result_item(b, rt, 5, 15); w_br(b, 1); w_end(b);
             w_local_get(b, 15); w_call(b, rt.fn_to_bool);
             w_if(b, WT_VOID);
                 w_bi_case(b, BI_ARR_FILTER);
-                    w_array_result_item(b, wm, rt, m, 7, 20);
+                    w_array_result_item(b, rt, 7, 20);
                     w_local_get(b, 7); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 7);
                 w_end(b);
                 w_bi_case(b, BI_ARR_SOME); w_i64_const(b, JS_TRUE); w_return(b); w_end(b);
@@ -327,7 +316,7 @@ fn emit_array_copy(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 w_end(b);
                 w_local_get(b, 1); w_local_get(b, 21); w_call(b, rt.fn_box_f64); w_call(b, rt.fn_prop_get); w_local_set(b, 20);
             w_end(b);
-            w_array_result_item(b, wm, rt, m, 5, 20);
+            w_array_result_item(b, rt, 5, 20);
         w_end(b);
         w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5); w_br(b, 0);
     w_end(b); w_end(b);
@@ -374,13 +363,13 @@ fn emit_array_concat(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 w_local_get(b, 16); w_call(b, rt.fn_in); w_i64_const(b, JS_TRUE); w_i64_eq(b);
                 w_if(b, WT_VOID);
                     w_local_get(b, 16); w_local_get(b, 15); w_call(b, rt.fn_prop_get); w_local_set(b, 20);
-                    w_array_result_item(b, wm, rt, m, 7, 20);
+                    w_array_result_item(b, rt, 7, 20);
                 w_end(b);
                 w_local_get(b, 7); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 7);
                 w_local_get(b, 6); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 6); w_br(b, 0);
             w_end(b); w_end(b);
         w_else(b);
-            w_array_result_item(b, wm, rt, m, 7, 16);
+            w_array_result_item(b, rt, 7, 16);
             w_local_get(b, 7); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 7);
         w_end(b);
         w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5); w_br(b, 0);
@@ -549,7 +538,7 @@ fn emit_array_mutations(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_get(b, 22); w_local_get(b, 5); w_f64_convert_i32_u(b); w_f64_add(b); w_call(b, rt.fn_box_f64); w_local_set(b, 15);
             w_array_read_present(b, rt, 15, 20);
             w_local_get(b, 20); w_i64_const(b, JS_HOLE); w_i64_ne(b);
-            w_if(b, WT_VOID); w_array_result_item(b, wm, rt, m, 5, 20); w_end(b);
+            w_if(b, WT_VOID); w_array_result_item(b, rt, 5, 20); w_end(b);
             w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5); w_br(b, 0);
         w_end(b); w_end(b);
         w_array_set_length(b, wm, rt, m, 19, 7);
@@ -665,7 +654,7 @@ fn emit_array_flatten(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
                     w_br(b, 3);
                 w_end(b);
             w_end(b);
-            w_array_result_item(b, wm, rt, m, 6, 20);
+            w_array_result_item(b, rt, 6, 20);
             w_local_get(b, 6); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 6);
         w_end(b);
         w_local_get(b, 23); w_f64_const(b, 1.0); w_f64_add(b); w_local_set(b, 23);
