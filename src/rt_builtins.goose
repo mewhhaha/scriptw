@@ -71,6 +71,9 @@ fn w_init_plain(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         }
         if k != 3 { w_def_builtin(b, wm, rt, m, 1, "add", BI_PLAIN_ADD + base, 1); }
         if k != 3 { w_def_builtin(b, wm, rt, m, 1, "subtract", BI_PLAIN_SUBTRACT + base, 1); }
+        w_def_builtin(b, wm, rt, m, 1, "with", BI_PLAIN_WITH + base, 1);
+        if k < 2 { w_def_builtin(b, wm, rt, m, 1, "withCalendar", BI_PLAIN_CAL + base, 1); }
+        if k == 1 { w_def_builtin(b, wm, rt, m, 1, "withPlainTime", BI_PLAIN_CLOCK + base, 0); }
         w_def_builtin(b, wm, rt, m, 1, "equals", BI_PLAIN_EQUALS + base, 1);
         w_def_builtin(b, wm, rt, m, 1, "toString", BI_PLAIN_STRING + base, 0);
         w_def_builtin(b, wm, rt, m, 1, "toJSON", BI_PLAIN_JSON + base, 0);
