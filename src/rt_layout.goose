@@ -234,6 +234,8 @@ const BI_ARR_EVERY: i64 = 56;
 const BI_ARR_FLAT: i64 = 57;
 const BI_ARR_FLAT_MAP: i64 = 58;
 const BI_ARR_AT: i64 = 59;
+const BI_ARR_FIND_LAST: i64 = 428;
+const BI_ARR_FIND_LAST_INDEX: i64 = 429;
 const BI_ARR_TO_STRING: i64 = 60;
 // String
 const BI_STR_CTOR: i64 = 70;

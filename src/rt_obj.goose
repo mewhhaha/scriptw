@@ -881,6 +881,8 @@ fn emit_rt_prop_get(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_get(b, 3); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
             w_local_get(b, 9); w_local_get(b, 2); w_call(b, rt.fn_get_receiver); w_return(b);
         w_end(b);
+        w_local_get(b, 3); w_i32_load(b, 0); w_i32_const(b, OK_ARR); w_i32_eq(b);
+        w_if(b, WT_VOID); w_array_lookup(b, wm, rt, m, 9); w_end(b);
         w_local_get(b, 3); w_i32_load(b, 0); w_i32_const(b, OK_TARR); w_i32_eq(b);
         w_if(b, WT_VOID);
             w_local_get(b, 9); w_call(b, rt.fn_typed_index);
@@ -1572,6 +1574,12 @@ fn emit_rt_in(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 5); w_local_get(b, 2); w_i64_load(b, 32);
         w_call(b, rt.fn_in); w_return(b);
     w_end(b);
+    w_boxed_string(b, 1, 6);
+    w_if(b, WT_VOID);
+        emit_try_index(b, rt, 0, 7); w_local_tee(b, 3);
+        w_string_length(b, rt, 6); w_i32_lt_u(b);
+        w_if(b, WT_VOID); w_i64_const(b, JS_TRUE); w_return(b); w_end(b);
+    w_end(b);
     w_has_tag_local(b, 1, TAG_ARR);
     w_if(b, WT_VOID);
         emit_try_index(b, rt, 0, 7);
@@ -1611,6 +1619,12 @@ fn emit_rt_in(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_end(b);
         w_local_get(b, 2); w_i32_load(b, 0); w_i32_const(b, OK_ARR); w_i32_eq(b);
         w_if(b, WT_VOID);
+            emit_try_index(b, rt, 5, 7); w_local_tee(b, 3); w_local_get(b, 2); w_i32_load(b, 24); w_i32_lt_u(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 2); w_i32_load(b, 32); w_local_get(b, 3); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b);
+                w_i64_load(b, 0); w_i64_const(b, JS_HOLE); w_i64_ne(b);
+                w_if(b, WT_VOID); w_i64_const(b, JS_TRUE); w_return(b); w_end(b);
+            w_end(b);
             w_local_get(b, 5); w_push_static_str_atom(b, wm, rt, m, ATOM_LENGTH); w_call(b, rt.fn_seq);
             w_if(b, WT_VOID); w_i64_const(b, JS_TRUE); w_return(b); w_end(b);
         w_end(b);
@@ -2098,4 +2112,21 @@ fn emit_rt_order_keys(wm: WasmModule&, rt: const RtPlan&) {
     w_end(b); w_end(b);
     w_local_get(b, 0);
     wm_set_func_body(wm, rt.fn_order_keys, 5, 1, 0, b[..]);
+}
+
+// Call fn 17 with receiver 16, item 20, index 5 and object 1.
+// Reductions (13) prepend accumulator 18. Return value in 15.
+fn w_indexed_callback(b: u8[>..]&, rt: const RtPlan&) {
+    w_global_get(b, rt.g_arg_sp); w_local_tee(b, 11); w_local_set(b, 14);
+    w_local_get(b, 13); w_if(b, WT_VOID);
+        w_local_get(b, 11); w_local_get(b, 18); w_i64_store(b, 0);
+        w_local_get(b, 11); w_i32_const(b, 8); w_i32_add(b); w_local_set(b, 14);
+    w_end(b);
+    w_local_get(b, 14); w_local_get(b, 20); w_i64_store(b, 0);
+    w_local_get(b, 14); w_local_get(b, 5); w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64); w_i64_store(b, 8);
+    w_local_get(b, 14); w_local_get(b, 1); w_i64_store(b, 16);
+    w_local_get(b, 14); w_i32_const(b, 24); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
+    w_local_get(b, 17); w_local_get(b, 16); w_local_get(b, 11); w_local_get(b, 13); w_i32_const(b, 3); w_i32_add(b);
+    w_i64_const(b, JS_UNDEF); w_call(b, rt.fn_call); w_local_set(b, 15);
+    w_local_get(b, 11); w_global_set(b, rt.g_arg_sp);
 }

@@ -1204,6 +1204,30 @@ try { new WeakRef(Symbol.for("x")); } catch (e) { print(e.name); }
         False,
     ),
     (
+        "generic_array_callbacks_and_holes",
+        """
+const proto = {1: 9};
+const src = Object.create(proto);
+src[0] = 4; src[3] = 5; src.length = 5;
+let seen = [];
+const mapped = Array.prototype.map.call(src, (v, i, o) => {
+    seen.push(i); if (!i) { delete o[3]; o[2] = 8; o[6] = 9; }
+    return v * 2;
+});
+print(seen.join(","), mapped.length, mapped.join(","), 3 in mapped);
+print(Array.prototype.reduceRight.call(src,(a,x) => a*10+x));
+print(Array.prototype.filter.call("abcd", (v,i) => i % 2).join(""));
+print(mapped.indexOf(undefined), mapped.includes(undefined), mapped.findLastIndex(v => v === undefined));
+let custom = [2,3];
+custom.constructor = {[Symbol.species]: function(n) { this.count = n; }};
+let result = custom.filter(x=>x>2);
+print(result.count, result[0], result.length);
+const big = {length: 4294967299, 4294967298: 8};
+print(Array.prototype.indexOf.call(big, 8, -1), Array.prototype.at.call(big, -1));
+""",
+        False,
+    ),
+    (
         "property_growth_and_reinsertion",
         """
 const o = {}, k = Symbol("k"), other = Symbol("k");
