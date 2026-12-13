@@ -2454,6 +2454,7 @@ print(revokedErr);
 # ---------------------------------------------------------------------------
 
 EARLY_ERROR_TESTS: list[tuple[str, str, bool]] = [
+    ("arrow_without_new_target", "const f = () => () => new.target;", False),
     ("duplicate_import", "import { x as y } from './lib.js'; const y = 2;", True),
     ("duplicate_export", "const n = 1; export { n }; export { n };", True),
     ("undeclared_export", "export { missing };", True),

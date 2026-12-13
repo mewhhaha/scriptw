@@ -110,6 +110,7 @@ const IR_MODULE_LOAD: i64 = 158; // evaluate static dependency
 // static/private flags, extra initializer list and field transform list.
 const IR_DECORATE: i64 = 164;
 const IR_INITIALIZERS: i64 = 165; // [value, receiver, list] -> value (a=1 for transforms)
+const IR_GLOBAL_HAS: i64 = 169; // a = atom, test binding before RHS evaluation
 const IR_AGENT_YIELD: i64 = 168; // [] -> promise resolved on the next worker turn
 const IR_AGENT_START: i64 = 167; // [callee, receiver, source, entry, ...parameters] -> result
 const IR_LITERAL_ARRAY: i64 = 166; // a = literal start, b = length, c = row width (0 for flat)
@@ -296,6 +297,7 @@ fn ir_op_name(code: i64) -> const u8[:] {
     if code == IR_UPVAL_GET { return "upval.get"; }
     if code == IR_UPVAL_SET { return "upval.set"; }
     if code == IR_CHECK_TDZ { return "check_tdz"; }
+    if code == IR_GLOBAL_HAS { return "global.has"; }
     if code == IR_GLOBAL_GET { return "global.get"; }
     if code == IR_GLOBAL_SET { return "global.set"; }
     if code == IR_GLOBAL_DECL { return "global.decl"; }
@@ -446,7 +448,7 @@ fn ir_dump(m: const Model&, ir: const IrModule&, out: u8[>..]&) {
                 format(out, " ", op.num);
             } else if op.a >= PRIVATE_KEY && (op.code == IR_STR || op.code == IR_PROP_GET || op.code == IR_PROP_SET || op.code == IR_DEF_PROP) {
                 format(out, if (op.a & 1) != 0 { " private.upval " } else { " private.local " }, (op.a & (PRIVATE_KEY - 1)) >> 1, " index ", op.a >> 33);
-            } else if op.code == IR_STR || op.code == IR_GLOBAL_GET || op.code == IR_GLOBAL_SET || op.code == IR_GLOBAL_DECL || op.code == IR_GLOBAL_TYPEOF || op.code == IR_PROP_GET || op.code == IR_PROP_SET || op.code == IR_DEF_PROP || op.code == IR_PRINT_STR_LIT || op.code == IR_BIGINT {
+            } else if op.code == IR_STR || op.code == IR_GLOBAL_HAS || op.code == IR_GLOBAL_GET || op.code == IR_GLOBAL_SET || op.code == IR_GLOBAL_DECL || op.code == IR_GLOBAL_TYPEOF || op.code == IR_PROP_GET || op.code == IR_PROP_SET || op.code == IR_DEF_PROP || op.code == IR_PRINT_STR_LIT || op.code == IR_BIGINT {
                 out.append(" \"");
                 out.append(model_atom_bytes(m, op.a));
                 out.push('"');

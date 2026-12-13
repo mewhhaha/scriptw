@@ -22,6 +22,7 @@ struct EeLabel {
 struct EeCtx {
     strict: bool = false,
     in_func: bool = false,
+    allow_new_target: bool = false,
     loop_depth: i64 = 0,
     switch_depth: i64 = 0,
     allow_super_call: bool = false,
@@ -186,10 +187,12 @@ recursive fn ee_check_func(ec: EeChecker&, m: Model&, a: const Ast&, fid: i64, c
     fctx.var_scope = ec.decls.len;
     // Arrows inherit the surrounding super and arguments bindings.
     if (f.flags & FN_ARROW) != 0 {
+        fctx.allow_new_target = ctx.allow_new_target || ctx.forbid_arguments;
         fctx.allow_super_call = ctx.allow_super_call;
         fctx.allow_super_property = ctx.allow_super_property;
         fctx.forbid_arguments = ctx.forbid_arguments;
     } else {
+        fctx.allow_new_target = true;
         fctx.allow_super_call = (f.flags & FN_CONSTRUCTOR) != 0 && ctx.allow_super_call;
         fctx.allow_super_property = (f.flags & FN_METHOD) != 0;
     }
@@ -751,7 +754,7 @@ recursive fn ee_check_expr(ec: EeChecker&, m: Model&, a: const Ast&, eid: i64, c
         model_error(m, DIAG_EARLY, e.pos, "legacy numeric literal or escape in strict mode");
     }
     if e.kind == EXPR_AWAIT && !ctx.in_func { ec.top_level_await = true; }
-    if e.kind == EXPR_NEW_TARGET && !ctx.in_func && !ctx.forbid_arguments {
+    if e.kind == EXPR_NEW_TARGET && !ctx.allow_new_target && !ctx.forbid_arguments {
         model_error(m, DIAG_EARLY, e.pos, "new.target outside function");
     } else if e.kind == EXPR_AWAIT && !ctx.allow_await {
         model_error(m, DIAG_EARLY, e.pos, "await outside async function or module");

@@ -1990,7 +1990,23 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
             let inferred = if (tgt.flags & EF_PAREN) == 0 { tgt.a } else { -1 };
             if e.op == AOP_EQ {
                 let tmp = low_alloc_temp(ctx);
+                // ResolveBinding precedes RHS evaluation, but PutValue
+                // throws only afterwards. The RHS may create this name.
+                var bound: i64 = -1;
+                if ctx.is_strict && bid < 0 && base < 0 {
+                    bound = low_alloc_temp(ctx);
+                    ir_emit(ir, IR_GLOBAL_HAS, tgt.a, 0, 0);
+                    ir_emit(ir, IR_LOCAL_SET, bound, 0, 0);
+                }
                 low_named_expr(lc, m, a, r, ir, ctx, e.b, inferred);
+                if bound >= 0 {
+                    ir_emit(ir, IR_LOCAL_GET, bound, 0, 0);
+                    ir_emit(ir, IR_NOT, 0, 0, 0);
+                    ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
+                    ir_emit(ir, IR_IF, 0, 0, 0);
+                    ir_emit(ir, IR_THROW_ERR, model_intern(m, "Assignment to undeclared variable in strict mode"), 2, 0);
+                    ir_emit(ir, IR_END, 0, 0, 0);
+                }
                 ir_emit(ir, IR_LOCAL_TEE, tmp, 0, 0);
                 low_ident_write(ir, m, r, ctx, tgt.a, bid, r.expr_upval[e.a], base, false, true);
                 ir_emit(ir, IR_LOCAL_GET, tmp, 0, 0);
@@ -3083,6 +3099,9 @@ fn lower_program(m: Model&, a: const Ast&, r: const Res&, ir: IrModule&) {
     ir.unit_count = a.units.len;
     ir.module_slots = r.module_slots;
     for req in a.requests { ir.requests.push(req); }
+    if r.restricted_global {
+        ir_emit(ir, IR_THROW_ERR, model_intern(m, "Cannot redeclare a restricted global binding"), 4, 0);
+    }
     low_init_func_bindings(ir, r, 0);
     for i in a.units.len {
         let unit = a.units[i];

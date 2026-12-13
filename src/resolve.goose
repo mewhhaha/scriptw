@@ -78,6 +78,7 @@ struct WithRef {
 }
 
 root struct Res {
+    restricted_global: bool = false,
     module_slots: i64 = 0,
     export_binding: i64[>..] = [],
     with_refs: WithRef[>..] = [],
@@ -645,7 +646,16 @@ fn res_declare_list(r: Res&, a: const Ast&, start: i64, count: i64, func_id: i64
 }
 
 recursive fn res_stmt_list(r: Res&, a: const Ast&, start: i64, count: i64, func_id: i64, depth: i64) {
+    let first = r.bindings.len;
     res_declare_list(r, a, start, count, func_id, depth);
+    // GlobalDeclarationInstantiation checks top-level lexical names
+    // against the immutable own properties of the initial script realm.
+    if func_id == 0 && depth == 0 && !a.is_module && start == a.root_start {
+        for i in r.bindings.len - first {
+            let atom = r.bindings[first + i].atom;
+            if atom == ATOM_UNDEFINED || atom == ATOM_NAN || atom == ATOM_INFINITY { r.restricted_global = true; }
+        }
+    }
     for j in a.exports.len {
         let ex = a.exports[j];
         let unit = a.units[ex.owner];

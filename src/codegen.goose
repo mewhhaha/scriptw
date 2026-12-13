@@ -528,6 +528,10 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_i64_const(b, ktag);
                 w_call(b, rt.fn_global_get);
             }
+        } else if c == IR_GLOBAL_HAS {
+            w_push_static_str_atom(b, wm, rt, m, op.a);
+            w_global_get(b, rt.g_global_obj); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
+            w_call(b, rt.fn_in);
         } else if c == IR_GLOBAL_SET {
             w_local_set(b, T0);
             w_push_static_str_atom(b, wm, rt, m, op.a);
