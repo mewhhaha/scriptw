@@ -34,6 +34,8 @@ fn intl_values(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, key: const 
 }
 
 fn emit_intl_methods(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_local_get(b, 0); w_i32_const(b, BI_NF_CTOR); w_i32_sub(b); w_i32_const(b, BI_NF_RANGE_PARTS - BI_NF_CTOR); w_i32_le_u(b);
+    w_if(b, WT_VOID); for i in 5 { w_local_get(b, i); } w_call(b, rt.fn_nf); w_return(b); w_end(b);
     w_local_get(b, 0); w_i32_const(b, BI_COLLATOR_CTOR); w_i32_sub(b); w_i32_const(b, BI_COLLATOR_BOUND - BI_COLLATOR_CTOR); w_i32_le_u(b);
     w_if(b, WT_VOID); for i in 5 { w_local_get(b, i); } w_call(b, rt.fn_collator); w_return(b); w_end(b);
     w_local_get(b, 0); w_i32_const(b, BI_LOCALE_CTOR); w_i32_sub(b); w_i32_const(b, BI_LOCALE_LAST - BI_LOCALE_CTOR); w_i32_le_u(b);
@@ -171,4 +173,13 @@ fn intl_bound(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, op: i64, ari
         w_local_get(b, 9); w_local_get(b, 19); w_i64_store(b, 32);
     w_end(b);
     w_local_get(b, 19); w_return(b);
+}
+
+fn w_locale_number(b: u8[>..]&, rt: const RtPlan&, value: i64) {
+    w_bi_arg(b, 0); w_local_set(b, 17); w_bi_arg(b, 1); w_local_set(b, 18);
+    w_builtin_pair(b, rt, BI_NF_CTOR, 17, 18, 5); w_local_set(b, 19);
+    w_global_get(b, rt.g_arg_sp); w_local_tee(b, 5); w_local_get(b, value); w_i64_store(b, 0);
+    w_local_get(b, 5); w_i32_const(b, 8); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
+    w_i32_const(b, BI_NF_BOUND); w_local_get(b, 19); w_local_get(b, 5); w_i32_const(b, 1); w_i64_const(b, JS_UNDEF);
+    w_call(b, rt.fn_nf_render); w_local_get(b, 5); w_global_set(b, rt.g_arg_sp); w_return(b);
 }

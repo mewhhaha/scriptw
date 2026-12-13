@@ -39,6 +39,26 @@ DIFF_TESTS: list[tuple[str, str, bool]] = [
         False,
     ),
     (
+        "intl_number_format_rounding_and_parts",
+        """
+        const nf = new Intl.NumberFormat("en-US", { roundingMode:"halfEven", roundingIncrement:25,
+          minimumFractionDigits:2, maximumFractionDigits:2 });
+        for (const x of ["-1.125", "1.375", "-0", "999.99", "123456789123456789.045"]) print(nf.format(x));
+        print((90071992547409910n).toLocaleString("de-DE"));
+        for (const locale of ["en-US", "de-DE", "zh-TW", "en-IN"]) {
+          const compact = new Intl.NumberFormat(locale, { notation:"compact" });
+          print(compact.format(987654321), compact.format(100000));
+        }
+        const usd = new Intl.NumberFormat("en-US", {style:"currency",currency:"usd",maximumFractionDigits:0});
+        print(usd.formatRange(2.9, 3.1));
+        print(usd.formatRangeToParts(3, 5).map(p=>p.type+"="+p.value+"/"+p.source).join("|"));
+        print(new Intl.NumberFormat("fr-FR", {style:"percent"}).formatToParts(-0.15).map(p=>p.type).join());
+        print(new Intl.NumberFormat("en-US", {style:"unit",unit:"kilometer-per-hour",unitDisplay:"long"}).format(5));
+        print((123456.78).toLocaleString("hi-IN-u-nu-deva"));
+        """,
+        False,
+    ),
+    (
         "intl_collator_options_and_bound_compare",
         """
         const col = new Intl.Collator("en-u-kf-upper-kn", { sensitivity: "variant" });

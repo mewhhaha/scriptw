@@ -735,6 +735,17 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_builtin(b, wm, rt, m, 1, "getCanonicalLocales", BI_INTL_CANON, 1);
     w_def_builtin(b, wm, rt, m, 1, "supportedValuesOf", BI_INTL_VALUES, 1);
     w_local_get(b, 1); w_local_set(b, 4);
+    w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_nf_proto);
+    w_def_ctor(b, wm, rt, m, 1, 2, "NumberFormat", BI_NF_CTOR, 0, rt.g_nf_proto);
+    w_def_builtin(b, wm, rt, m, 2, "supportedLocalesOf", BI_NF_SUPPORTED, 1);
+    w_global_get(b, rt.g_nf_proto); w_local_tee(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
+    w_push_static_str(b, wm, rt, m, "Intl.NumberFormat"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+    w_intrinsic_getter(b, wm, rt, m, "format", BI_NF_FORMAT);
+    w_def_builtin(b, wm, rt, m, 1, "resolvedOptions", BI_NF_RESOLVED, 0);
+    w_def_builtin(b, wm, rt, m, 1, "formatToParts", BI_NF_PARTS, 1);
+    w_def_builtin(b, wm, rt, m, 1, "formatRange", BI_NF_RANGE, 2);
+    w_def_builtin(b, wm, rt, m, 1, "formatRangeToParts", BI_NF_RANGE_PARTS, 2);
+    w_local_get(b, 4); w_local_set(b, 1);
     w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_collator_proto);
     w_def_ctor(b, wm, rt, m, 1, 2, "Collator", BI_COLLATOR_CTOR, 0, rt.g_collator_proto);
     w_def_builtin(b, wm, rt, m, 2, "supportedLocalesOf", BI_COLLATOR_SUPPORTED, 1);
@@ -899,6 +910,8 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_if(b, WT_VOID);
         w_i32_const(b, 0); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_sym_registry);
         w_i32_const(b, 0); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_sym_desc);
+        w_global_get(b, rt.g_sym_desc); w_i64_const(b, TAG_SYM | SYM_INTL_FALLBACK);
+        w_push_static_str(b, wm, rt, m, "IntlLegacyConstructedSymbol"); w_i32_const(b, 0); w_call(b, rt.fn_prop_def_raw);
     w_end(b);
     w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_sym_proto);
     w_def_ctor(b, wm, rt, m, 0, 2, "Symbol", BI_SYM_CTOR, 0, rt.g_sym_proto);
@@ -3641,7 +3654,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected a Number receiver"); w_end(b);
         w_bi_case(b, BI_NUM_VALUE); w_local_get(b, 1); w_return(b); w_end(b);
     w_end(b);
-    w_bi_case(b, BI_NUM_LOCALE); w_local_get(b, 1); w_call(b, rt.fn_to_str); w_return(b); w_end(b);
+    w_bi_case(b, BI_NUM_LOCALE); w_locale_number(b, rt, 1); w_end(b);
     w_bi_case(b, BI_NUM_TO_STRING);
         w_bi_arg(b, 0); w_local_tee(b, 15); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
         w_if(b, WT_VOID); w_local_get(b, 1); w_call(b, rt.fn_to_num); w_call(b, rt.fn_num_to_str); w_return(b); w_end(b);
@@ -3966,6 +3979,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_i32_const(b, 1); w_push_static_str(b, wm, rt, m, "Expected a BigInt receiver"); w_call(b, rt.fn_throw_err);
         w_end(b);
         w_bi_case(b, BI_BIGINT_VALUE); w_local_get(b, 15); w_return(b); w_end(b);
+        w_bi_case(b, BI_BIGINT_LOCALE); w_locale_number(b, rt, 15); w_end(b);
         w_i32_const(b, 10); w_local_set(b, 12);
         w_bi_case(b, BI_BIGINT_STR);
             w_bi_arg(b, 0); w_local_tee(b, 16); w_i64_const(b, JS_UNDEF); w_i64_ne(b);

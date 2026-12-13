@@ -4,7 +4,7 @@ from pathlib import Path
 import subprocess
 import json
 import struct
-from collections import defaultdict
+from collections import Counter, defaultdict
 import xml.etree.ElementTree as ET
 
 
@@ -101,8 +101,9 @@ def main():
             for bucket in range(257):
                 struct.pack_into("<I", blob, index + bucket * 4, len(blob))
                 for key, value in buckets[bucket]:
-                    blob.extend(struct.pack("<BH", len(key), len(value)))
-                    blob.extend((key + value).encode("ascii"))
+                    encoded = value if isinstance(value, bytes) else value.encode("utf-8")
+                    blob.extend(struct.pack("<BH", len(key), len(encoded)))
+                    blob.extend(key.encode("ascii") + encoded)
             out.write(f"const LOCALE_GROUP_{group}: i64 = {index};\n")
         out.write("fn locale_data_bytes(out: u8[>..]&) {\n")
         for i in range(0, len(blob), 384):
@@ -139,6 +140,14 @@ def information():
     # Query the same ICU release used for the Unicode and calendar tables.
     import gzip
     profiles = json.loads(gzip.decompress(pinned("number-cldr-47/profiles.json.gz")))
+    # CLDR stores some regional profiles under the likely script, such
+    # as zh-Hant-TW. Admit the shorter name when it resolves identically.
+    for name, info in list(profiles["locales"].items()):
+        parts = name.split("-")
+        if len(parts) == 3 and len(parts[1]) == 4:
+            short = parts[0] + "-" + parts[2]
+            if likely_tags.get(short, likely_tags.get(parts[0], "")).split("-")[1:2] == parts[1:2]:
+                profiles["locales"].setdefault(short, info)
     languages = sorted(set(profiles["locales"]) - {"root", "und"})
     result = subprocess.check_output(["node", "-p",
         """JSON.stringify(JSON.parse(require('fs').readFileSync(0,'utf8')).map(id=>{
@@ -151,6 +160,101 @@ def information():
     records = dict(zip(languages, json.loads(result), strict=True))
     for k in range(2):
         yield {key: row[k] for key, row in records.items() if row[k] is not None}
+
+    yield {x["name"]: x["digits"] for x in profiles["numbering_systems"]}
+    yield {k: str(v) for k, v in profiles["currency_fractions"]["overrides"] if v != 2}
+    units = profiles["sanctioned_units"]
+    pairs = sorted({(x["numerator"], x["denominator"]) for g in profiles["tables"]["unit_sets"] for x in g["pairs"]})
+    units = units + [units[i] + "-per-" + units[j] for i, j in pairs]
+    yield {k: chr(i + 1) for i, k in enumerate(units)}
+    profiles["pairs"] = pairs
+    yield from number_patterns(profiles)
+
+
+def number_patterns(data):
+    tables = data["tables"]
+    strings = tables["strings"]
+
+    def pack(*fields):
+        assert all(len(v.encode()) < 128 for v in fields)
+        return "".join(chr(len(v.encode())) + v for v in fields)
+
+    currencies = [{x["code"]: pack(strings[x["symbol"]], strings[x["narrow"]]) for x in group}
+                  for group in tables["currency_sets"]]
+    codes = sorted(set.union(*(set(c) for c in currencies)))
+    default = {c: Counter(g.get(c, pack(c, c)) for g in currencies).most_common(1)[0][0] for c in codes}
+    symbols = dict(default)
+    aliases = {}
+    groups = []
+    for group in currencies:
+        overrides = tuple((c, group.get(c, pack(c, c))) for c in codes if group.get(c, pack(c, c)) != default[c])
+        group_id = str(aliases.setdefault(overrides, len(aliases)))
+        groups.append(group_id)
+        for code, value in overrides:
+            symbols[group_id + "-" + code] = value
+
+    records = {}
+    latn = next(i for i, a in enumerate(data["numbering_systems"]) if a["name"] == "latn")
+    for locale, info in data["locales"].items():
+        profile = tables["profiles"][info["profile"]]
+        n = tables["numbering_profiles"][profile["numbering"][latn]]
+        sym = tables["symbols"][n["symbols"]]
+        patterns = {k: tables["signed_patterns"][v] for k, v in n["patterns"].items()}
+        skeleton = patterns["decimal"]["skeleton"]
+        layout = [str(x) for x in (skeleton["primary_group"] or 3, skeleton["secondary_group"] or 3,
+                                   n["minimum_grouping"])]
+        for kind in ["currency", "percent"]:
+            pieces = tables["patterns"][patterns[kind]["positive"]]
+            names = [name for name, _ in pieces]
+            layout.append(str(int(names.index("Number") < names.index("Currency" if kind == "currency" else "PercentSign"))))
+            layout.append(str(int(any(key == "Literal" and strings[val].isspace() for key, val in pieces))))
+        fields = ["decimal", "group", "minusSign", "plusSign", "percentSign", "infinity", "nan", "exponential", "approximatelySign"]
+        separator = "".join(strings[v] for k, v in tables["patterns"][n["range_pattern"]] if k == "Literal")
+        records[locale] = pack("".join(layout), groups[profile["currencies"]], *(strings[sym[k]] for k in fields),
+                               separator, str(n["compact_short"]), str(n["compact_long"]), *map(str, profile["units"]))
+    yield records
+    yield symbols
+
+    def affixes(pattern, token):
+        fields = ["", "", "", ""]
+        after = False
+        for kind, value in pattern:
+            if kind == "Number":
+                after = True
+            elif kind in ("Literal", token):
+                fields[(2 if after else 1) + (1 if after else -1) * int(kind == token)] += strings[value]
+        return pack(*fields)
+
+    compact = {}
+    for i, group in enumerate(tables["compact_sets"]):
+        for row in group:
+            if not row["exponent"]:
+                continue
+            choices = tables["choices"][row["choices"]]["values"]
+            kinds = []
+            for plural in (5, 1):
+                choice = choices[plural] or choices[5]
+                signed = tables["signed_patterns"][choice["pattern"]]
+                kinds.append(affixes(tables["patterns"][signed["positive"]], "Compact"))
+            compact[f"{i}-{row['magnitude']}"] = pack(str(row["exponent"]), *kinds)
+    yield compact
+    # Index the recurring unit patterns separately. Each locale's width
+    # profile is a dense list of 16-bit indices into a shared dictionary.
+    unit_patterns = {}
+    unit_rows = {}
+    for i, group in enumerate(tables["unit_sets"]):
+        pairs = {(x["numerator"], x["denominator"]): x for x in group["pairs"]}
+        indices = []
+        for record in group["simple"] + [pairs.get(k) for k in data["pairs"]]:
+            if record is None:
+                indices.append(0)
+                continue
+            choices = tables["choices"][record["choices"]]["values"]
+            pattern = pack(*(affixes(tables["patterns"][choices[p] or choices[5]], "Unit") for p in (5, 1)))
+            indices.append(unit_patterns.setdefault(pattern, len(unit_patterns) + 1))
+        unit_rows[f"u{i}"] = bytes().join(struct.pack("<H", n) for n in indices)
+    yield unit_rows
+    yield {f"p{i}": value for value, i in unit_patterns.items()}
 
 
 if __name__ == "__main__":
