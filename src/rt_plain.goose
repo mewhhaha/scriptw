@@ -420,6 +420,65 @@ fn w_reference_fields(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, offs
     w_end(b);
 }
 
+// For the Gregorian family, a corresponding ISO year is determined
+// before constraining the day. A named Japanese era can cross the
+// actual transition date, so derive the resulting era from the date.
+fn w_plain_era_fields(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    cal_is(b, CAL_ISO); w_i32_eqz(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 16); w_push_static_str(b, wm, rt, m, "era"); w_call(b, rt.fn_prop_get);
+        w_local_tee(b, 15); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 15); w_i32_const(b, 2); w_call(b, rt.fn_to_prim); w_local_set(b, 15);
+            w_has_tag_local(b, 15, TAG_STR); w_i32_eqz(b);
+            w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected string era"); w_end(b);
+            w_f64_const(b, -1.0); w_local_set(b, 38);
+            let labels: const u8[:][5] = ["ce","bce","be","roc","broc"];
+            for k in 10 {
+                let name = if k < 5 { labels[k] } else { cal_japanese_name(k - 5) };
+                if k < 2 { cal_is(b, CAL_GREGORY); cal_is(b, CAL_JAPANESE); w_i32_or(b); }
+                else if k == 2 { cal_is(b, CAL_BUDDHIST); }
+                else if k < 5 { cal_is(b, CAL_ROC); }
+                else { cal_is(b, CAL_JAPANESE); }
+                instant_is(b, wm, rt, m, name); w_i32_and(b);
+                w_if(b, WT_VOID); w_f64_const(b, (k + 1) as f64); w_local_set(b, 38); w_end(b);
+            }
+        w_end(b);
+        w_local_get(b, 16); w_push_static_str(b, wm, rt, m, "eraYear"); w_call(b, rt.fn_prop_get);
+        w_local_tee(b, 15); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
+        w_if(b, WT_VOID);
+            w_plain_number(b, wm, rt, m, 39); w_f64_const(b, 1.0); w_local_set(b, 40);
+        w_end(b);
+    w_end(b);
+}
+
+fn w_plain_resolve_era(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_local_get(b, 38); w_f64_const(b, 0.0); w_f64_ne(b);
+    w_local_get(b, 40); w_f64_const(b, 0.0); w_f64_ne(b); w_i32_ne(b);
+    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "era and eraYear must be supplied together"); w_end(b);
+    w_local_get(b, 40); w_f64_const(b, 0.0); w_f64_ne(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 38); w_f64_const(b, 0.0); w_f64_lt(b);
+        w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Unknown era for calendar"); w_end(b);
+        w_local_get(b, 24); w_local_set(b, 41);
+        w_local_get(b, 38); w_f64_const(b, 2.0); w_f64_eq(b);
+        w_local_get(b, 38); w_f64_const(b, 5.0); w_f64_eq(b); w_i32_or(b);
+        w_if(b, WT_F64); w_f64_const(b, 1.0); w_local_get(b, 39); w_f64_sub(b);
+        w_else(b); w_local_get(b, 39); w_end(b); w_local_set(b, 24);
+        for k in 5 {
+            w_local_get(b, 38); w_f64_const(b, (k + 6) as f64); w_f64_eq(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 24); w_f64_const(b, cal_japanese_base(k) as f64); w_f64_add(b); w_local_set(b, 24);
+            w_end(b);
+        }
+        cal_year(b, true); w_local_set(b, 24);
+        w_local_get(b, 15); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
+        w_local_get(b, 41); w_local_get(b, 24); w_f64_ne(b); w_i32_and(b);
+        w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Year conflicts with era"); w_end(b);
+        w_i32_const(b, 1); w_local_set(b, 11);
+    w_end(b);
+}
+
 fn w_plain_bag(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     let names: const u8[:][9] = ["year", "month", "day", "hour", "minute", "second", "millisecond", "microsecond", "nanosecond"];
     let order: i64[9] = [2, 3, 7, 6, 4, 1, 8, 5, 0];
@@ -476,9 +535,12 @@ fn w_plain_bag(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 w_plain_updating(b); w_i32_eqz(b);
                 w_if(b, WT_VOID);
                     if k == 0 {
+                        w_local_get(b, 40); w_f64_const(b, 0.0); w_f64_eq(b);
+                        w_if(b, WT_VOID);
                         w_plain_kind(b, OK_MONTH_DAY);
                         w_if(b, WT_VOID); w_f64_const(b, 1972.0); w_local_set(b, 24);
                         w_else(b); w_type_error(b, wm, rt, m, "Missing year"); w_end(b);
+                        w_end(b);
                     }
                     if k == 2 { w_type_error(b, wm, rt, m, "Missing day"); }
                 w_end(b);
@@ -513,6 +575,8 @@ fn w_plain_bag(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 w_end(b);
             }
         w_end(b);
+        if k == 2 { w_plain_era_fields(b, wm, rt, m); }
+        if k == 0 { w_plain_resolve_era(b, wm, rt, m); }
     }
     w_local_get(b, 11); w_i32_eqz(b); w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Missing Temporal fields"); w_end(b);
     w_is_zoned_bag(b);
