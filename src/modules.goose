@@ -100,12 +100,31 @@ fn module_collect(m: Model&, a: Ast&, owner: i64, expr_start: i64) {
             }
         }
     }
+    var computed = false;
     for j in a.exprs.len - expr_start {
         let id = expr_start+j;
         let e = a.exprs[id];
         if e.kind == EXPR_META || e.kind == EXPR_IMPORT { a.exprs[id].c = owner; }
         if e.kind == EXPR_IMPORT && e.a >= 0 && a.exprs[e.a].kind == EXPR_STR {
             let _target = module_request(m, a, owner, a.exprs[e.a].a);
+        } else if e.kind == EXPR_IMPORT {
+            computed = true;
+        }
+    }
+    if computed {
+        // A computed specifier may originate in a getter, parameter or
+        // coercion. Include relative JS path literals from this source only.
+        // Never walk a directory or consult the filesystem at runtime.
+        for j in a.exprs.len - expr_start {
+            let e = a.exprs[expr_start+j];
+            var spec: i64 = -1;
+            if e.kind == EXPR_STR { spec = e.a; }
+            if e.kind == EXPR_TEMPLATE && e.b == 1 && e.c < 0 { spec = a.ids[e.a]; }
+            if spec < 0 { continue; }
+            let path = model_atom_bytes(m, spec);
+            if path.len >= 5 && path[0] == '.' && (path[path.len-3..] == ".js" || path[path.len-4..] == ".mjs") {
+                let _target = module_request(m, a, owner, spec);
+            }
         }
     }
 }
@@ -244,6 +263,22 @@ fn link_modules(m: Model&, a: Ast&, r: Res&) {
             if item.owner != ex.target || item.star || item.name == ATOM_DEFAULT { continue; }
             let idx = module_lookup(a, ex.owner, item.name);
             if idx >= explicit && r.export_binding[idx] != r.export_binding[j] { r.export_binding[idx] = -1; }
+        }
+    }
+    // An ambiguous star name is omitted from the namespace. Explicitly
+    // re-exporting that name is a resolution error, including through aliases.
+    changed = true;
+    while changed {
+        changed = false;
+        for i in a.exports.len {
+            let ex = a.exports[i];
+            if ex.target < 0 || ex.local < 0 || r.export_binding[i] == -1 { continue; }
+            let idx = module_lookup(a, ex.target, ex.local);
+            if idx < 0 || r.export_binding[idx] == -1 {
+                r.export_binding[i] = -1;
+                if i < explicit { a.units[ex.owner].failure = 4; }
+                changed = true;
+            }
         }
     }
     changed = true;

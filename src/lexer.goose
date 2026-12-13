@@ -129,6 +129,7 @@ struct Token {
 }
 
 root struct Lexer {
+    module_code: bool = false,
     previous_start: i64 = 0,
     previous_end: i64 = 0,
     pos: i64 = 0,
@@ -327,12 +328,12 @@ fn lex_skip_ws(l: Lexer&, m: Model&) {
                 l.pos = n;
                 return;
             }
-        } else if c == '<' && l.pos + 3 < n && m.src[l.pos + 1] == '!' && m.src[l.pos + 2] == '-' && m.src[l.pos + 3] == '-' {
+        } else if !l.module_code && c == '<' && l.pos + 3 < n && m.src[l.pos + 1] == '!' && m.src[l.pos + 2] == '-' && m.src[l.pos + 3] == '-' {
             l.pos += 4;
             while l.pos < n && m.src[l.pos] != '\n' && m.src[l.pos] != '\r' {
                 l.pos += 1;
             }
-        } else if l.nl_before && c == '-' && l.pos + 2 < n && m.src[l.pos + 1] == '-' && m.src[l.pos + 2] == '>' {
+        } else if !l.module_code && l.nl_before && c == '-' && l.pos + 2 < n && m.src[l.pos + 1] == '-' && m.src[l.pos + 2] == '>' {
             l.pos += 3;
             while l.pos < n && m.src[l.pos] != '\n' && m.src[l.pos] != '\r' {
                 l.pos += 1;

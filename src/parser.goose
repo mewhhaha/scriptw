@@ -1169,6 +1169,19 @@ recursive fn parse_lhs_expr(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i
 
 // MemberExpression (used as callee of `new`, does NOT consume call `()`).
 recursive fn parse_member_expr(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i64 {
+    // ImportCall is a CallExpression, not a MemberExpression. Only
+    // import.meta may begin the direct operand of new.
+    if l.cur.kind == TK_KW_IMPORT {
+        let saved = lex_save(l);
+        lex_next(l, m);
+        let meta = l.cur.kind == TK_DOT && model_atom_bytes(m, lex_peek(l, m).atom) == "meta";
+        lex_restore(l, saved);
+        if !meta { model_error(m, DIAG_SYNTAX, l.cur.start, "import call cannot follow new"); return -1; }
+    }
+    if l.cur.kind == TK_KW_AWAIT && (st.in_async || a.is_module) {
+        model_error(m, DIAG_SYNTAX, l.cur.start, "await expression cannot follow new");
+        return -1;
+    }
     let pos = l.cur.start;
     var expr: i64 = -1;
     if l.cur.kind == TK_KW_NEW {
@@ -1467,7 +1480,7 @@ recursive fn parse_for_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i
 
 fn parse_module_source(l: Lexer&, m: Model&, a: Ast&, from: bool) -> i64 {
     if from {
-        if l.cur.atom != ATOM_FROM { model_error(m, DIAG_SYNTAX, l.cur.start, "expected from"); return -1; }
+        if l.cur.atom != ATOM_FROM || (l.cur.flags & TF_ESCAPED) != 0 { model_error(m, DIAG_SYNTAX, l.cur.start, "expected from"); return -1; }
         lex_next(l, m);
     }
     let spec = l.cur.atom;
@@ -1714,7 +1727,7 @@ recursive fn parse_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState, single: 
         if l.cur.kind == TK_STAR {
             lex_next(l, m);
             var name: i64 = -1;
-            if l.cur.atom == ATOM_AS {
+            if l.cur.atom == ATOM_AS && (l.cur.flags & TF_ESCAPED) == 0 {
                 lex_next(l, m);
                 name = parse_prop_name_atom(l, m);
             }
@@ -1724,10 +1737,12 @@ recursive fn parse_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState, single: 
         if l.cur.kind == TK_LBRACE {
             lex_next(l, m);
             let mark = a.id_stack.len;
+            var string_local = false;
             while l.cur.kind != TK_RBRACE && l.cur.kind != TK_EOF && !m.has_error {
+                if l.cur.kind == TK_STR { string_local = true; }
                 let local_atom = parse_prop_name_atom(l, m);
                 var exp_atom = local_atom;
-                if l.cur.kind == TK_IDENT && l.cur.atom == ATOM_AS {
+                if l.cur.kind == TK_IDENT && l.cur.atom == ATOM_AS && (l.cur.flags & TF_ESCAPED) == 0 {
                     lex_next(l, m);
                     exp_atom = parse_prop_name_atom(l, m);
                 }
@@ -1738,6 +1753,7 @@ recursive fn parse_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState, single: 
             parse_expect(l, m, TK_RBRACE, "expected '}' in export list");
             var spec: i64 = -1;
             if l.cur.atom == ATOM_FROM { spec = parse_module_source(l, m, a, true); } else { parse_semi(l, m); }
+            if spec < 0 && string_local { model_error(m, DIAG_SYNTAX, pos, "expected identifier in local export"); }
             let s, c = ast_commit_ids(a, mark);
             return ast_add_stmt(a, StmtNode { kind: STMT_EXPORT_NAMED, a: s, b: c, c: spec, pos: pos });
         }
@@ -1759,7 +1775,7 @@ recursive fn parse_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState, single: 
         }
         if list && l.cur.kind == TK_STAR {
             lex_next(l, m);
-            if l.cur.atom != ATOM_AS { model_error(m, DIAG_SYNTAX, pos, "expected as"); }
+            if l.cur.atom != ATOM_AS || (l.cur.flags & TF_ESCAPED) != 0 { model_error(m, DIAG_SYNTAX, pos, "expected as"); }
             lex_next(l, m);
             let local = parse_ident_atom(l, m, nst);
             a.id_stack.push(-1);
@@ -1770,7 +1786,7 @@ recursive fn parse_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState, single: 
                 let ident = l.cur.kind == TK_IDENT;
                 let name = parse_prop_name_atom(l, m);
                 var local = name;
-                if l.cur.atom == ATOM_AS {
+                if l.cur.atom == ATOM_AS && (l.cur.flags & TF_ESCAPED) == 0 {
                     lex_next(l, m);
                     local = parse_ident_atom(l, m, nst);
                 } else if !ident { model_error(m, DIAG_SYNTAX, pos, "expected local binding name"); }
@@ -1804,6 +1820,7 @@ recursive fn parse_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState, single: 
 
 fn parse_program(m: Model&, a: Ast&, opts: CompileOptions, offset: i64) {
     var l = Lexer {};
+    l.module_code = opts.is_module;
     l.pos = offset;
     l.cur = lex_scan_one(l, m);
     a.is_module = opts.is_module;

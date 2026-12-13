@@ -50,6 +50,14 @@ fn ee_check_scope_decl(ec: EeChecker&, m: Model&, scope_mark: i64, atom: i64, is
     if ec.in_static_block && atom >= 0 && model_atom_bytes(m, atom) == "await" {
         model_error(m, DIAG_EARLY, pos, "await binding in class static block");
     }
+    if strict && atom >= 0 {
+        let name = model_atom_bytes(m, atom);
+        if name == "implements" || name == "interface" || name == "package" || name == "private" ||
+           name == "protected" || name == "public" || name == "static" || name == "yield" || name == "let" {
+            model_error(m, DIAG_EARLY, pos, "reserved binding name in strict mode");
+            return;
+        }
+    }
     if strict && ee_is_restricted_strict_ident(atom) {
         model_error(m, DIAG_EARLY, pos, "cannot bind 'eval' or 'arguments' in strict mode");
         return;
@@ -690,7 +698,11 @@ fn ee_regex_literal(ec: EeChecker&, m: const Model&, pattern: i64, options: i64)
 recursive fn ee_check_expr(ec: EeChecker&, m: Model&, a: const Ast&, eid: i64, ctx: EeCtx) {
     if eid < 0 { return; }
     let e = a.exprs[eid];
-    if e.kind == EXPR_IMPORT {
+    if e.kind == EXPR_NEW_TARGET && !ctx.in_func && !ctx.forbid_arguments {
+        model_error(m, DIAG_EARLY, e.pos, "new.target outside function");
+    } else if e.kind == EXPR_AWAIT && !ctx.allow_await {
+        model_error(m, DIAG_EARLY, e.pos, "await outside async function or module");
+    } else if e.kind == EXPR_IMPORT {
         ee_check_expr(ec, m, a, e.a, ctx);
         ee_check_expr(ec, m, a, e.b, ctx);
     } else if e.kind == EXPR_REGEX && !ee_regex_literal(ec, m, e.a, e.b) {
@@ -817,6 +829,19 @@ fn ee_check_loop_decls(ec: EeChecker&, m: Model&, ctx: EeCtx, start: i64, vk: i6
     }
 }
 
+fn ee_module_name(m: Model&, atom: i64, pos: i64) {
+    let name = model_atom_bytes(m, atom);
+    var i: i64 = 0;
+    while i < name.len {
+        let cp, width = lex_scalar(name, i);
+        if cp >= 0xd800 && cp <= 0xdfff {
+            model_error(m, DIAG_EARLY, pos, "unpaired surrogate in module name");
+            return;
+        }
+        i += width;
+    }
+}
+
 recursive fn ee_check_stmt_list(ec: EeChecker&, m: Model&, a: const Ast&, start: i64, count: i64, ctx: EeCtx, scope_mark: i64, block_scope: bool) {
     // First register block-level declarations for duplicate checking.
     for i in count {
@@ -824,8 +849,12 @@ recursive fn ee_check_stmt_list(ec: EeChecker&, m: Model&, a: const Ast&, start:
         if sid < 0 { continue; }
         var s = a.stmts[sid];
         if s.kind == STMT_EXPORT_DECL || s.kind == STMT_EXPORT_DEFAULT { s = a.stmts[s.a]; }
-        if s.kind == STMT_IMPORT {
+        if s.kind == STMT_EXPORT_NAMED {
+            if s.flags != 0 { ee_module_name(m, s.a, s.pos); }
+            for j in s.b { ee_module_name(m, a.ids[s.a+j], s.pos); }
+        } else if s.kind == STMT_IMPORT {
             for j in s.c / 2 {
+                ee_module_name(m, a.ids[s.b+2*j], s.pos);
                 ee_check_scope_decl(ec, m, scope_mark, a.ids[s.b+2*j+1], true, true, false, true, s.pos, false);
             }
         } else if s.kind == STMT_VAR {
