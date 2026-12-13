@@ -724,6 +724,7 @@ print(/^\ud834\udf06$/u.test('\ud834\udf06'), /[\ud834\udf06]/u.test('\ud834\udf
 print(/(?<\u{1D49F}og>a)\k<𝒟og>/.exec('aa').groups.𝒟og);
 print(/(?<\u{1D49F}og>a)\k<𝒟og>/u.exec('aa').groups.𝒟og);
 try {new RegExp("(?<🐶>foo)")} catch(e){print(e.name)}
+print("brown".match(/(?<𝓑𝓻𝓸𝔀𝓷>brown)/).groups.𝓑𝓻𝓸𝔀𝓷);
 print(/(k)\1/iu.test("KK"),/[a-z]/iu.test("ſ"),/K/i.test("k"),/\P{Lu}/iu.test("A"),/\P{Lu}/iv.test("A"));
 print(/[Σ]/iu.test("ς"), /σ/i.test("Σ"), /[a-z]/i.test("ſ"));
 """,

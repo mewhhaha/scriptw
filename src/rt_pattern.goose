@@ -273,7 +273,12 @@ fn rx_name(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             rx_between(b, 23, 0x200c, 0x200d); w_local_get(b, 24); w_i32_and(b); w_i32_or(b);
         w_end(b);
         w_i32_eqz(b); w_if(b, WT_VOID); big_error(b, wm, rt, m, 4, "Invalid capture name"); w_end(b);
-        rx_store(b, 22, 0, 23); rx_step(b, 22, 4); w_br(b, 0);
+        // Preserve the two-unit width. The slice encoder reserves
+        // three bytes per UTF-16 unit, including continuation slots.
+        rx_store(b, 22, 0, 23); rx_step(b, 22, 4);
+        w_local_get(b, 23); w_i32_const(b, 65536); w_i32_ge_u(b);
+        w_if(b, WT_VOID); rx_init(b, 22, 0, -2); rx_step(b, 22, 4); w_end(b);
+        w_br(b, 0);
     w_end(b); w_end(b);
     w_local_get(b, 22); w_local_get(b, 15); w_i32_eq(b);
     w_if(b, WT_VOID); big_error(b, wm, rt, m, 4, "Empty capture name"); w_end(b);
