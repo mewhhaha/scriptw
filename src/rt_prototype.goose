@@ -107,6 +107,27 @@ fn emit_object_prototype(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
 // SetIntegrityLevel and TestIntegrityLevel on proxies cannot inspect
 // backing slots. Each step may run user code and mutate later keys.
 fn exotic_integrity(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, freeze: bool, test: bool) {
+    if test {
+        // Dense elements are not in the property table. Holes have no
+        // descriptors and an array's length is itself a data property.
+        w_has_tag_local(b, 15, TAG_ARR); w_if(b, WT_VOID);
+            w_local_get(b, 15); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 20); w_local_set(b, 10);
+            if freeze {
+                w_local_get(b, 10); w_i32_const(b, OF_LENGTH_LOCKED | OF_FROZEN); w_i32_and(b); w_i32_eqz(b);
+                w_if(b, WT_VOID); w_i64_const(b, JS_FALSE); w_return(b); w_end(b);
+            }
+            w_local_get(b, 10); w_i32_const(b, if freeze { OF_FROZEN } else { OF_SEALED }); w_i32_and(b); w_i32_eqz(b);
+            w_if(b, WT_VOID);
+                w_i32_const(b, 0); w_local_set(b, 5);
+                w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                    w_local_get(b, 5); w_local_get(b, 9); w_i32_load(b, 24); w_i32_ge_u(b); w_br_if(b, 1);
+                    w_dense_item(b, 15, 5); w_i64_const(b, JS_HOLE); w_i64_ne(b);
+                    w_if(b, WT_VOID); w_i64_const(b, JS_FALSE); w_return(b); w_end(b);
+                    w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5); w_br(b, 0);
+                w_end(b); w_end(b);
+            w_end(b);
+        w_end(b);
+    }
     // PreventExtensions runs first. A nonempty integer-indexed view
     // then rejects the first request to make an element nonconfigurable.
     w_local_get(b, 15); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, OK_TARR); w_i32_eq(b);

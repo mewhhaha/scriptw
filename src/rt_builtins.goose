@@ -96,7 +96,7 @@ fn w_init_plain(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_def_builtin(b, wm, rt, m, 1, "valueOf", BI_PLAIN_VALUE + base, 0);
         if k == 1 || k == 2 { w_def_builtin(b, wm, rt, m, 1, "round", BI_PLAIN_ROUND + base, 1); }
         if k < 2 { w_def_builtin(b, wm, rt, m, 1, "toZonedDateTime", BI_PLAIN_ZONE + base, 1); }
-        if k < 2 {
+        if k == 0 {
             w_def_builtin(b, wm, rt, m, 1, "toPlainMonthDay", BI_PLAIN_TO_MD + base, 0);
             w_def_builtin(b, wm, rt, m, 1, "toPlainYearMonth", BI_PLAIN_TO_YM + base, 0);
         }

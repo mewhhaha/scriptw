@@ -944,9 +944,15 @@ fn w_store_with_receiver(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, p
     w_local_get(b, 2); w_return(b);
 }
 
-fn w_property_key(b: u8[>..]&, rt: const RtPlan&, loc: i64) {
+// Normalize observable object keys before the array, proxy and ordinary
+// object paths diverge. Leave primitive numeric indices on the fast path.
+fn w_object_key(b: u8[>..]&, rt: const RtPlan&, loc: i64) {
     w_is_objlike_local(b, loc);
     w_if(b, WT_VOID); w_local_get(b, loc); w_i32_const(b, 2); w_call(b, rt.fn_to_prim); w_local_set(b, loc); w_end(b);
+}
+
+fn w_property_key(b: u8[>..]&, rt: const RtPlan&, loc: i64) {
+    w_object_key(b, rt, loc);
     w_has_tag_local(b, loc, TAG_STR); w_has_tag_local(b, loc, TAG_SYM); w_i32_or(b); w_i32_eqz(b);
     w_if(b, WT_VOID); w_local_get(b, loc); w_call(b, rt.fn_to_str); w_local_set(b, loc); w_end(b);
 }
@@ -1115,6 +1121,7 @@ fn emit_rt_prop_get(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_push_static_str(b, wm, rt, m, "Cannot read properties of null or undefined");
         w_call(b, rt.fn_throw_err);
     w_end(b);
+    w_object_key(b, rt, 1);
 
     // String indexing & .length & String.prototype!
     w_local_get(b, 0); w_local_set(b, 10);
@@ -1306,6 +1313,7 @@ fn emit_rt_prop_set(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_push_static_str(b, wm, rt, m, "Cannot set properties of null or undefined");
         w_call(b, rt.fn_throw_err);
     w_end(b);
+    w_object_key(b, rt, 1);
     w_is_objlike_local(b, 0); w_i32_eqz(b);
     w_if(b, WT_VOID);
         w_builtin_one(b, rt, BI_OBJ_CTOR, 0, 10); w_i32_wrap_i64(b); w_local_set(b, 4);
@@ -1640,13 +1648,18 @@ fn emit_rt_prop_del(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         emit_try_index(b, rt, 1, 7);
         w_local_tee(b, 4); w_i32_const(b, 0); w_i32_ge_s(b);
         w_if(b, WT_VOID);
-            w_local_get(b, 2); w_i32_load(b, 20); w_i32_const(b, OF_SEALED); w_i32_and(b);
-            w_if(b, WT_VOID); w_i64_const(b, JS_FALSE); w_return(b); w_end(b);
             w_local_get(b, 4); w_local_get(b, 2); w_i32_load(b, 24); w_i32_lt_u(b);
             w_if(b, WT_VOID);
                 w_local_get(b, 2); w_i32_load(b, 32);
-                w_local_get(b, 4); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b);
-                w_i64_const(b, JS_HOLE); w_i64_store(b, 0);
+                w_local_get(b, 4); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_local_set(b, 5);
+                // Sealing prevents deletion only of present elements.
+                w_local_get(b, 2); w_i32_load(b, 20); w_i32_const(b, OF_SEALED); w_i32_and(b);
+                w_if(b, WT_VOID);
+                    w_i64_const(b, JS_TRUE); w_i64_const(b, JS_FALSE);
+                    w_local_get(b, 5); w_i64_load(b, 0); w_i64_const(b, JS_HOLE); w_i64_eq(b);
+                    w_select(b); w_return(b);
+                w_end(b);
+                w_local_get(b, 5); w_i64_const(b, JS_HOLE); w_i64_store(b, 0);
             w_end(b);
             w_i64_const(b, JS_TRUE); w_return(b);
         w_end(b);
@@ -1917,6 +1930,7 @@ fn emit_rt_in(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_i32_const(b, 1); w_push_static_str(b, wm, rt, m, "Cannot use 'in' operator to search in non-object");
         w_call(b, rt.fn_throw_err);
     w_end(b);
+    w_object_key(b, rt, 0);
     w_private_key(b, 0);
     w_if(b, WT_VOID);
         w_i64_const(b, JS_TRUE); w_i64_const(b, JS_FALSE);
