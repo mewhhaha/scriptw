@@ -131,7 +131,7 @@ fn emit_plain_parse(wm: WasmModule&, rt: const RtPlan&) {
     w_end(b);
     date_sign(b);
     w_if(b, WT_VOID); date_advance(b, 1); instant_time(b, true); w_end(b);
-    instant_annotations(b, true);
+    instant_annotations(b, true, false);
     w_local_get(b, 5); w_local_get(b, 6); w_i32_ne(b); date_reject(b);
     w_local_get(b, 30); w_f64_const(b, 1000000.0); w_f64_div(b); w_f64_floor(b); w_local_set(b, 23);
     w_local_get(b, 1); w_local_get(b, 30); w_local_get(b, 23); w_f64_const(b, 1000000.0); w_f64_mul(b); w_f64_sub(b);
@@ -376,6 +376,7 @@ fn w_plain_calendar(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_tee(b, 35); w_local_get(b, 35); w_f64_ne(b);
             w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Unsupported calendar"); w_end(b);
         w_end(b);
+        w_i32_const(b, MEM_TMP_BUF); w_i32_load(b, 20); w_f64_convert_i32_u(b); w_local_set(b, 37);
     w_end(b);
 }
 
@@ -619,6 +620,7 @@ fn w_plain_from(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_if(b, WT_VOID);
         w_i32_const(b, MEM_TMP_BUF); w_local_get(b, 12); w_i32_store(b, 4);
         w_local_get(b, 16); w_i32_const(b, MEM_TMP_BUF); w_call(b, rt.fn_plain_parse); w_local_set(b, 21);
+        w_i32_const(b, MEM_TMP_BUF); w_i32_load(b, 20); w_f64_convert_i32_u(b); w_local_set(b, 37);
         w_local_get(b, 21); w_local_get(b, 21); w_f64_ne(b); w_instant_check(b, wm, rt, m);
         w_i32_const(b, MEM_TMP_BUF); w_i32_load(b, 0); w_f64_convert_i32_u(b); w_local_set(b, 34);
         w_plain_overflow(b, wm, rt, m);

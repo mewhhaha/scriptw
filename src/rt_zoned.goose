@@ -295,6 +295,7 @@ fn emit_zoned(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_i32_const(b, MEM_TMP_BUF); w_local_get(b, 10); w_i32_store(b, 16);
             w_local_get(b, 18); w_i32_const(b, MEM_TMP_BUF); w_call(b, rt.fn_zoned_parse); w_local_tee(b, 21);
             w_local_get(b, 21); w_f64_ne(b); w_instant_check(b, wm, rt, m);
+            w_i32_const(b, MEM_TMP_BUF); w_i32_load(b, 20); w_f64_convert_i32_u(b); w_local_set(b, 37);
             w_i32_const(b, MEM_TMP_BUF); w_i32_load(b, 0); w_local_set(b, 7);
             w_local_get(b, 21); w_ms_to_ns(b, rt); w_i32_wrap_i64(b);
             w_local_get(b, 7); w_i64_extend_i32_u(b); w_call(b, rt.fn_bigint_from_i64); w_i32_wrap_i64(b);

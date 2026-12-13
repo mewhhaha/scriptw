@@ -186,7 +186,8 @@ fn instant_letter(b: u8[>..]&, lower: bool) {
 
 // A time zone annotation must precede all key-value annotations.
 // Keep calendar presence and criticality in locals 13 and 14.
-fn instant_annotations(b: u8[>..]&, plain: bool) {
+fn instant_annotations(b: u8[>..]&, plain: bool, zoned: bool) {
+    if plain || zoned { w_local_get(b, 1); w_i32_const(b, CAL_ISO); w_i32_store(b, 20); }
     w_block(b, WT_VOID); w_loop(b, WT_VOID);
         date_is(b, 91); w_i32_eqz(b); w_br_if(b, 1); date_advance(b, 1);
         date_is(b, 33); w_local_tee(b, 10); w_if(b, WT_VOID); date_advance(b, 1); w_end(b);
@@ -218,17 +219,27 @@ fn instant_annotations(b: u8[>..]&, plain: bool) {
                 w_local_get(b, 13); w_local_get(b, 10); w_local_get(b, 14); w_i32_or(b); w_i32_and(b); date_reject(b);
                 // Only the first noncritical calendar determines the date.
                 // Instants and plain times ignore the calendar annotation.
-                if plain {
-                    w_local_get(b, 1); w_i32_load(b, 4); w_i32_const(b, OK_PLAIN_TIME); w_i32_ne(b);
-                    w_local_get(b, 13); w_i32_eqz(b); w_i32_and(b);
+                if plain || zoned {
+                    w_local_get(b, 13); w_i32_eqz(b);
+                    if plain {
+                        w_local_get(b, 1); w_i32_load(b, 4); w_i32_const(b, OK_PLAIN_TIME); w_i32_ne(b); w_i32_and(b);
+                    }
                     w_if(b, WT_VOID);
-                        w_local_get(b, 6); w_local_get(b, 5); w_i32_sub(b); w_i32_const(b, 9); w_i32_lt_u(b); date_reject(b);
-                        let iso: i64[8] = [105, 115, 111, 56, 54, 48, 49, 93];
-                        for j in 8 {
-                            w_local_get(b, 5); w_i32_load8_u(b, j + 1);
-                            if j < 3 { w_i32_const(b, 32); w_i32_or(b); }
-                            w_i32_const(b, iso[j]); w_i32_ne(b); date_reject(b);
+                        w_block(b, WT_VOID);
+                        for id in CAL_COUNT {
+                            let name = calendar_name(id);
+                            w_block(b, WT_VOID);
+                                w_local_get(b, 6); w_local_get(b, 5); w_i32_sub(b); w_i32_const(b, name.len + 2); w_i32_lt_u(b); w_br_if(b, 0);
+                                for j in name.len {
+                                    w_local_get(b, 5); w_i32_load8_u(b, j + 1);
+                                    if name[j] >= 'a' { w_i32_const(b, 32); w_i32_or(b); }
+                                    w_i32_const(b, name[j] as i64); w_i32_ne(b); w_br_if(b, 0);
+                                }
+                                w_local_get(b, 5); w_i32_load8_u(b, name.len + 1); w_i32_const(b, 93); w_i32_ne(b); w_br_if(b, 0);
+                                w_local_get(b, 1); w_i32_const(b, id); w_i32_store(b, 20); w_br(b, 1);
+                            w_end(b);
                         }
+                        w_i32_const(b, 1); date_reject(b); w_end(b);
                     w_end(b);
                 }
                 w_i32_const(b, 1); w_local_set(b, 13); w_local_get(b, 10); w_local_set(b, 14);
@@ -325,7 +336,7 @@ fn emit_instant_parse(wm: WasmModule&, rt: const RtPlan&, zoned: bool) {
         w_end(b);
     w_end(b);
     if zoned { date_is(b, 91); w_i32_eqz(b); date_reject(b); }
-    instant_annotations(b, false);
+    instant_annotations(b, false, zoned);
     w_local_get(b, 5); w_local_get(b, 6); w_i32_ne(b); date_reject(b);
     w_local_get(b, 30); w_f64_const(b, 1000000.0); w_f64_div(b); w_f64_floor(b); w_local_set(b, 23);
     w_local_get(b, 1); w_local_get(b, 30); w_local_get(b, 23); w_f64_const(b, 1000000.0); w_f64_mul(b); w_f64_sub(b);
@@ -393,7 +404,7 @@ fn emit_zone_offset(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 13); w_if(b, WT_VOID);
         date_expect(b, 93);
         w_i32_const(b, 0); w_local_set(b, 13);
-        instant_annotations(b, false);
+        instant_annotations(b, false, false);
     w_end(b);
     w_local_get(b, 5); w_local_get(b, 6); w_i32_ne(b); date_reject(b);
     w_local_get(b, 21);
