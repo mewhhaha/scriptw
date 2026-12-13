@@ -1,33 +1,9 @@
-*.wasm
-# Test262 runs write a `.txt` summary beside every snapshot JSON. Only the
-# publication pairs are tracked: the published status generation and the
-# aggregate it names. Text files elsewhere are ordinary sources.
-/test262/snapshots/**/*.txt
-!/test262/snapshots/published-status-wasm-aot*.txt
-!/test262/snapshots/*-aggregate-*.txt
-# Run droppings: per-case child snapshots and default-named (`latest`) runs.
-/test262/snapshots/**/*-case-*
-/test262/snapshots/**/latest-*
-# Pinned evidence consumed by the chart reconciliation tests.
-!/test262/snapshots/failed-case-replay-20261021.tar.gz
-# Cited as evidence by crates/scriptw-ir/src/lowering.rs.
-!/test262/snapshots/latest-5052292535410439978.json
-# Abandoned run families that nothing reads.
-/test262/snapshots/codex-debug-phase3j*
-/test262/snapshots/codex-published-wasm-aot-next*
+build/
+out/
+toolchain/
 __pycache__/
-*.py[cod]
-*.exe
-
-.claude
-node_modules/
-pnpm-lock.yaml
-target/
-# Local source-recovery snapshots and verification logs are not product inputs.
-/.scriptw-task-work/
-
-# Preserve the complete official Test262 tree, including text and binary fixtures.
-!/test262/vendor/test262/**
-
-# Adjacent staged generator outputs; recovery journals live under target/.
-.scriptw-generated-*
+*.pyc
+.DS_Store
+*.swp
+*.wasm
+!test262/**/*.wasm

@@ -1,0 +1,745 @@
+#!/usr/bin/env python3
+"""Differential and conformance test suite for the Goose-based Scriptw compiler.
+
+Verifies every test case against:
+  1. Node.js (reference ECMAScript oracle)
+  2. Scriptw -> WASI .wasm -> wtime-aot native execution
+  3. Scriptw -> WASI .wasm -> Node WASI execution (portable Wasm parity)
+Plus compile-time early error rejection, explicit unsupported dynamic eval reporting,
+and minimal Wasm output size checks.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPTW = ROOT / "build" / "bin" / "scriptw"
+COMPILER = ROOT / "build" / "scriptw-compiler"
+
+# Shim `print` in Node using ECMAScript String() conversion (matching Scriptw's print/console.log output).
+NODE_PRINT_SHIM = 'globalThis.print = (...a) => process.stdout.write(a.map(v => String(v)).join(" ") + "\\n");\n'
+
+
+# ---------------------------------------------------------------------------
+# Differential test cases (stdout must match Node.js byte-for-byte!)
+# ---------------------------------------------------------------------------
+
+DIFF_TESTS: list[tuple[str, str, bool]] = [
+    # (name, js_source, is_module)
+    (
+        "hello_minimal_wasi",
+        'print("Hello Wasm");\n',
+        False,
+    ),
+    (
+        "const_fold_print",
+        'console.log(1 + 2 * 3);\nconsole.log("a" + "b");\nconsole.log(true);\nconsole.log(null);\nconsole.log(undefined);\n',
+        False,
+    ),
+    (
+        "arithmetic_ieee754",
+        """
+let a = 10, b = 3;
+print(a + b, a - b, a * b, a % b, 2 ** 10);
+print(1 / 0, -1 / 0, 0 / 0, -0 === 0, Object.is(-0, 0), Object.is(NaN, NaN));
+print(0.1 + 0.2 > 0.3, 1.5 + 2.25, -42.5);
+print(0xff, 0b101010, 0o77, 1_000_000);
+""",
+        False,
+    ),
+    (
+        "bitwise_and_shifts",
+        """
+let x = 0x12345678;
+print(x & 0xff, x | 0xff, x ^ 0xff, ~0, ~42);
+print(1 << 10, -8 >> 1, -1 >>> 0, (-1 >>> 24));
+""",
+        False,
+    ),
+    (
+        "equality_and_coercion",
+        """
+print(1 == "1", 1 === "1", null == undefined, null === undefined);
+print(null == 0, undefined == 0, false == 0, true == 1, "" == 0);
+print(NaN == NaN, NaN === NaN, NaN != NaN, NaN !== NaN);
+print(typeof undefined, typeof null, typeof true, typeof 42, typeof "hi", typeof {}, typeof [], typeof (() => {}));
+print(typeof undeclared_global_xyz);
+""",
+        False,
+    ),
+    (
+        "strings_and_templates",
+        """
+let name = "Scriptw";
+let ver = 2;
+print(`Hello, ${name} v${ver}! ${1 + 2}`);
+let s = "  Hello, World!  ";
+print(s.trim(), s.trimStart().length, s.trimEnd().length);
+print("abcDEF".toLowerCase(), "abcDEF".toUpperCase());
+print("banana".indexOf("an"), "banana".lastIndexOf("an"), "banana".includes("nan"));
+print("hello".startsWith("he"), "hello".endsWith("lo"));
+print("abcdef".slice(1, 4), "abcdef".slice(-3), "abcdef".substring(4, 1));
+print("a,b,c,d".split(",").join("-"));
+print("ha".repeat(3), "7".padStart(3, "0"), "7".padEnd(3, "."));
+print("foo bar foo".replace("foo", "baz"), "foo bar foo".replaceAll("foo", "baz"));
+print("ABC".charCodeAt(0), String.fromCharCode(65, 66, 67), "abc".charAt(1), "abc".at(-1));
+""",
+        False,
+    ),
+    (
+        "control_flow_and_labels",
+        """
+let out = [];
+for (let i = 0; i < 6; i++) {
+    if (i === 2) continue;
+    if (i === 5) break;
+    out.push(i);
+}
+print(out.join(","));
+
+let sum = 0;
+let k = 1;
+while (k <= 10) { sum += k; k++; }
+print(sum);
+
+let d = 0;
+do { d += 3; } while (d < 10);
+print(d);
+
+let sw = [];
+for (let v of [0, 1, 2, 3, 99]) {
+    switch (v) {
+        case 0: sw.push("zero"); break;
+        case 1:
+        case 2: sw.push("one-or-two:" + v); break;
+        default: sw.push("other:" + v); break;
+        case 3: sw.push("three"); break;
+    }
+}
+print(sw.join("|"));
+
+let pairs = [];
+outer: for (let i = 0; i < 4; i++) {
+    for (let j = 0; j < 4; j++) {
+        if (j === 2) continue outer;
+        if (i === 2 && j === 1) break outer;
+        pairs.push(i + ":" + j);
+    }
+}
+print(pairs.join(","));
+""",
+        False,
+    ),
+    (
+        "closures_recursion_and_for_let",
+        """
+function fib(n) {
+    if (n <= 1) return n;
+    return fib(n - 1) + fib(n - 2);
+}
+print(fib(12));
+
+function makeCounter(start) {
+    let n = start;
+    return {
+        inc: () => ++n,
+        get: () => n,
+    };
+}
+const c1 = makeCounter(10);
+const c2 = makeCounter(100);
+print(c1.inc(), c1.inc(), c2.inc(), c1.get(), c2.get());
+
+const fns = [];
+for (let i = 0; i < 5; i++) {
+    fns.push(() => i * 10);
+}
+print(fns.map(f => f()).join(","));
+
+// Deeply nested closure (3 levels)
+function outer(a) {
+    return function mid(b) {
+        return function inner(c) {
+            return a + b + c;
+        };
+    };
+}
+print(outer(1)(20)(300));
+""",
+        False,
+    ),
+    (
+        "functions_this_call_apply_bind_arguments",
+        """
+function greet(prefix, suffix) {
+    return prefix + this.name + suffix;
+}
+const user = { name: "Goose" };
+print(greet.call(user, "Hi ", "!"));
+print(greet.apply(user, ["Yo ", "?"]));
+const bound = greet.bind(user, "Hey ");
+print(bound("..."));
+
+function sumAll() {
+    let s = 0;
+    for (let i = 0; i < arguments.length; i++) s += arguments[i];
+    return s;
+}
+print(sumAll(1, 2, 3, 4, 5));
+
+function withDefaults(a, b = 10, ...rest) {
+    return a + b + rest.reduce((x, y) => x + y, 0);
+}
+print(withDefaults(5), withDefaults(5, undefined, 1, 2), withDefaults(1, 2, 3, 4));
+""",
+        False,
+    ),
+    (
+        "objects_prototypes_accessors_static",
+        """
+const proto = { kind: "proto", describe() { return this.kind + ":" + this.id; } };
+const obj = Object.create(proto);
+obj.id = 7;
+print(obj.describe(), "kind" in obj, Object.hasOwn(obj, "kind"), Object.hasOwn(obj, "id"));
+print(Object.getPrototypeOf(obj) === proto);
+
+const acc = {
+    _x: 5,
+    get x() { return this._x * 2; },
+    set x(v) { this._x = v + 1; },
+};
+print(acc.x);
+acc.x = 10;
+print(acc.x, acc._x);
+
+const o1 = { a: 1, b: 2 };
+const o2 = { ...o1, b: 20, c: 30 };
+print(Object.keys(o2).join(","), Object.values(o2).join(","));
+print(JSON.stringify(Object.entries(o2)));
+print(JSON.stringify(Object.fromEntries([["k1", 10], ["k2", 20]])));
+const merged = Object.assign({ z: 0 }, o1, { b: 99 });
+print(merged.z, merged.a, merged.b);
+delete merged.a;
+print("a" in merged, merged.a);
+""",
+        False,
+    ),
+    (
+        "arrays_higher_order_and_mutators",
+        """
+const a = [3, 1, 4, 1, 5, 9, 2, 6];
+print(Array.isArray(a), Array.isArray({}), a.length);
+print(a.map(x => x * 2).join(","));
+print(a.filter(x => x >= 4).join(","));
+print(a.reduce((acc, x) => acc + x, 0));
+print(a.reduceRight((acc, x) => acc + String(x), ""));
+print(a.find(x => x > 4), a.findIndex(x => x > 4));
+print(a.some(x => x === 9), a.every(x => x > 0), a.every(x => x < 9));
+print(a.indexOf(1), a.lastIndexOf(1), a.includes(5), a.includes(99));
+print(a.at(0), a.at(-1));
+
+const b = [10, 20, 30];
+b.push(40, 50);
+print(b.pop(), b.shift(), b.unshift(5, 6), b.join(","));
+const spliced = b.splice(1, 2, 99, 100);
+print("spliced=" + spliced.join(","), "b=" + b.join(","));
+
+const sorted = [10, 2, 30, 4, 1].sort((x, y) => x - y);
+print(sorted.join(","));
+print([[1, 2], [3, 4], 5].flat().join(","));
+print([1, 2, 3].flatMap(x => [x, x * 10]).join(","));
+print([1, 2, 3].concat([4, 5], 6).reverse().join(","));
+print(Array.from("abc").join("-"), Array.of(7, 8, 9).join("-"));
+print([1, 2, 3, 4].fill(0, 1, 3).join(","));
+""",
+        False,
+    ),
+    (
+        "classes_inheritance_super_private",
+        """
+class Animal {
+    static kingdom = "Animalia";
+    #secret = 42;
+    constructor(name) {
+        this.name = name;
+    }
+    speak() {
+        return this.name + " makes a noise";
+    }
+    getSecret() {
+        return this.#secret;
+    }
+}
+
+class Dog extends Animal {
+    legs = 4;
+    constructor(name, breed) {
+        super(name);
+        this.breed = breed;
+    }
+    speak() {
+        return super.speak() + " (woof, " + this.breed + ")";
+    }
+    static tag() {
+        return "DOG:" + super.kingdom;
+    }
+}
+
+const d = new Dog("Rex", "Husky");
+print(d.name, d.breed, d.legs);
+print(d.speak());
+print(d.getSecret());
+print(d instanceof Dog, d instanceof Animal, d instanceof Object);
+print(Dog.kingdom, Dog.tag());
+""",
+        False,
+    ),
+    (
+        "destructuring_rest_spread_optional_nullish",
+        """
+const [first, , third = 30, ...restArr] = [1, 2, undefined, 4, 5];
+print(first, third, restArr.join(","));
+
+const { a, b: renamed, c = 99, ...restObj } = { a: 10, b: 20, d: 40, e: 50 };
+print(a, renamed, c, JSON.stringify(restObj));
+
+const nested = { user: { profile: { age: 25 } } };
+print(nested?.user?.profile?.age, nested?.missing?.profile?.age ?? "none");
+print(null ?? "fallback", undefined ?? "fallback", 0 ?? "fallback", "" ?? "fallback", false ?? "fallback");
+
+let x = null;
+x ??= 42;
+let y = 0;
+y ||= 7;
+let z = 3;
+z &&= 9;
+print(x, y, z);
+
+function sum3(p, q, r) { return p + q + r; }
+const nums = [10, 20, 30];
+print(sum3(...nums), [0, ...nums, 40].join(","));
+""",
+        False,
+    ),
+    (
+        "try_catch_finally_and_abrupt_completions",
+        """
+let log = [];
+try {
+    log.push("try1");
+    throw new TypeError("boom");
+    log.push("unreachable");
+} catch (e) {
+    log.push("catch1:" + e.name + ":" + e.message);
+} finally {
+    log.push("fin1");
+}
+
+function retThroughFinally() {
+    try {
+        log.push("ret-try");
+        return 123;
+    } finally {
+        log.push("ret-fin");
+    }
+}
+log.push("val=" + retThroughFinally());
+
+function overrideReturn() {
+    try {
+        return 1;
+    } finally {
+        return 2;
+    }
+}
+log.push("ovr=" + overrideReturn());
+
+for (let i = 0; i < 3; i++) {
+    try {
+        log.push("loop" + i);
+        if (i === 1) break;
+    } finally {
+        log.push("lfin" + i);
+    }
+}
+
+try {
+    try {
+        throw "inner-err";
+    } finally {
+        log.push("inner-fin");
+    }
+} catch (e) {
+    log.push("outer-catch:" + e);
+}
+print(log.join("|"));
+""",
+        False,
+    ),
+    (
+        "for_in_for_of_and_custom_iterator",
+        """
+const o = { x: 1, y: 2, z: 3 };
+const ks = [];
+for (const k in o) ks.push(k + "=" + o[k]);
+print(ks.join(","));
+
+const chars = [];
+for (const ch of "hi!") chars.push(ch);
+print(chars.join("-"));
+
+const range = {
+    from: 3,
+    to: 6,
+    [Symbol.iterator]() {
+        let cur = this.from;
+        const end = this.to;
+        return {
+            next() {
+                if (cur <= end) return { value: cur++, done: false };
+                return { value: undefined, done: true };
+            }
+        };
+    }
+};
+const vals = [];
+for (const v of range) vals.push(v);
+print(vals.join(","), [...range].join(":"));
+""",
+        False,
+    ),
+    (
+        "map_and_set",
+        """
+const m = new Map([["a", 1], ["b", 2]]);
+m.set("c", 3).set("a", 10);
+print(m.size, m.get("a"), m.get("b"), m.has("c"), m.has("z"));
+m.delete("b");
+print(m.size, [...m.keys()].join(","), [...m.values()].join(","));
+const pairs = [];
+for (const [k, v] of m) pairs.push(k + ":" + v);
+print(pairs.join(","));
+
+const s = new Set([1, 2, 2, 3, 1]);
+s.add(4);
+print(s.size, s.has(2), s.has(9));
+s.delete(2);
+print(s.size, [...s].join(","));
+s.clear();
+print(s.size);
+""",
+        False,
+    ),
+    (
+        "json_parse_and_stringify",
+        """
+const data = {
+    name: "scriptw",
+    ok: true,
+    nil: null,
+    nums: [1, -2, 3.5, 0],
+    nested: { esc: "a\\"b\\nc" }
+};
+const text = JSON.stringify(data);
+print(text);
+const back = JSON.parse(text);
+print(back.name, back.ok, back.nil, back.nums.join(":"), back.nested.esc.length);
+print(JSON.stringify([1, undefined, null, "x"]));
+print(JSON.parse("true"), JSON.parse("false"), JSON.parse("null"), JSON.parse("-123.5"));
+""",
+        False,
+    ),
+    (
+        "math_and_numbers",
+        """
+print(Math.abs(-7), Math.floor(3.9), Math.floor(-3.1), Math.ceil(3.1), Math.trunc(-3.9));
+print(Math.round(2.5), Math.round(2.4), Math.sqrt(81), Math.pow(3, 4));
+print(Math.min(5, 2, 9, -1), Math.max(5, 2, 9, -1));
+print(Math.sign(-5), Math.sign(0), Math.sign(5), Math.clz32(1), Math.imul(0xffffffff, 5));
+print(Math.round(Math.sin(Math.PI / 2) * 1000), Math.round(Math.cos(0) * 1000));
+print(Math.round(Math.log(Math.E) * 1000), Math.round(Math.exp(0) * 1000));
+print(Math.log2(1024), Math.log10(1000), Math.hypot(3, 4));
+print(Number.isNaN(NaN), Number.isNaN("NaN"), Number.isFinite(42), Number.isFinite(Infinity));
+print(Number.isInteger(5.0), Number.isInteger(5.5), Number.isSafeInteger(9007199254740991));
+print(parseInt("42px"), parseInt("ff", 16), parseInt("1010", 2), parseFloat("3.14abc"));
+print((255).toString(16), (10).toString(2), (3.14159).toFixed(2));
+""",
+        False,
+    ),
+    (
+        "regexp_basic",
+        """
+const r1 = /^hello\\s+\\w+$/i;
+print(r1.test("Hello   world"), r1.test("bye world"));
+const r2 = /[0-9]+/;
+const m = r2.exec("abc 12345 def");
+print(m[0], m.index);
+print("abc123def".search(/[0-9]+/), "a1b22c333".match(/[0-9]+/g).join(","));
+""",
+        False,
+    ),
+    (
+        "bigint_and_symbol",
+        """
+const a = 1000000000000n;
+const b = 234567890123n;
+print(a + b, a - b, a * 3n, a / 1000n, a % 7n);
+print(a > b, a === 1000000000000n, -a, typeof a);
+
+const s1 = Symbol("id");
+const s2 = Symbol("id");
+const obj = { [s1]: 100, [s2]: 200 };
+print(s1 === s2, typeof s1, obj[s1], obj[s2]);
+""",
+        False,
+    ),
+    (
+        "typed_arrays_and_arraybuffer",
+        """
+const buf = new ArrayBuffer(16);
+print(buf.byteLength);
+const u8 = new Uint8Array(buf);
+u8[0] = 1;
+u8[1] = 2;
+u8[2] = 257;
+print(u8.length, u8[0], u8[1], u8[2]);
+
+const i32 = new Int32Array([10, -20, 30, 40]);
+print(i32.length, i32.byteLength, i32[0], i32[1], i32.slice(1, 3)[0], i32.slice(1, 3)[1]);
+i32.set([77, 88], 1);
+print(i32[0], i32[1], i32[2], i32[3]);
+
+const f64 = new Float64Array(3);
+f64.fill(2.5);
+print(f64[0] + f64[1] + f64[2]);
+""",
+        False,
+    ),
+    (
+        "promises_and_async_await",
+        """
+const trace = [];
+async function compute(x) {
+    const a = await Promise.resolve(x + 1);
+    const b = await Promise.resolve(a * 3);
+    return b;
+}
+Promise.resolve(10)
+    .then(v => { trace.push("t1:" + v); return v * 2; })
+    .then(v => { trace.push("t2:" + v); throw "oops"; })
+    .catch(e => { trace.push("c:" + e); return 99; })
+    .then(v => { trace.push("t3:" + v); print("chain=" + trace.join(",")); })
+    .then(() => compute(6))
+    .then(r => print("async=" + r));
+""",
+        False,
+    ),
+    (
+        "strict_mode_and_tdz",
+        """
+"use strict";
+let caught = [];
+try {
+    undeclaredVar = 1;
+} catch (e) {
+    caught.push(e.name);
+}
+try {
+    const c = 1;
+    c = 2;
+} catch (e) {
+    caught.push(e.name);
+}
+try {
+    print(beforeInit);
+    let beforeInit = 5;
+} catch (e) {
+    caught.push(e.name);
+}
+print(caught.join(","));
+""",
+        False,
+    ),
+    (
+        "uri_encoding",
+        """
+const enc = encodeURIComponent("hello world/a=1&b=2");
+print(enc);
+print(decodeURIComponent(enc));
+""",
+        False,
+    ),
+    (
+        "es_module_mode",
+        """
+const x = 21;
+export const doubled = x * 2;
+export default function add(a, b) { return a + b; }
+print(doubled, add(3, 4));
+""",
+        True,
+    ),
+]
+
+
+# ---------------------------------------------------------------------------
+# Compile-time early error tests (must exit non-zero at compile/check time)
+# ---------------------------------------------------------------------------
+
+EARLY_ERROR_TESTS: list[tuple[str, str, bool]] = [
+    ("const_missing_init", "const x;\n", False),
+    ("dup_let", "let a = 1; let a = 2;\n", False),
+    ("let_and_var_clash", "let a = 1; var a = 2;\n", False),
+    ("return_outside_fn", "return 1;\n", False),
+    ("break_outside_loop", "break;\n", False),
+    ("continue_outside_loop", "continue;\n", False),
+    ("dup_switch_default", "switch (1) { default: break; default: break; }\n", False),
+    ("strict_with", '"use strict"; with ({}) {}\n', False),
+    ("strict_dup_param", '"use strict"; function f(a, a) {}\n', False),
+    ("strict_assign_eval", '"use strict"; eval = 1;\n', False),
+    ("strict_delete_ident", '"use strict"; var x = 1; delete x;\n', False),
+    ("syntax_unclosed", "function f( { }\n", False),
+]
+
+
+# ---------------------------------------------------------------------------
+# Explicit dynamic eval rejection tests (must throw EvalError / UnsupportedError)
+# ---------------------------------------------------------------------------
+
+UNSUPPORTED_EVAL_TESTS: list[tuple[str, str]] = [
+    ("direct_eval", 'eval("1 + 1");\n'),
+    ("new_function", 'new Function("return 1");\n'),
+    ("caught_eval_reports_unsupported", 'try { eval("1+1"); } catch (e) { print(e.name, e.message.includes("unsupported")); }\n'),
+]
+
+
+def run_node_oracle(src: str, is_module: bool) -> tuple[int, str, str]:
+    stripped = src.lstrip()
+    if stripped.startswith('"use strict";') or stripped.startswith("'use strict';"):
+        # Preserve top-level "use strict" directive before prepending print shim!
+        idx = src.index(";") + 1
+        node_src = src[:idx] + "\n" + NODE_PRINT_SHIM + src[idx:]
+    else:
+        node_src = NODE_PRINT_SHIM + src
+    if is_module:
+        with tempfile.NamedTemporaryFile(suffix=".mjs", mode="w", delete=False) as tf:
+            tf.write(node_src)
+            path = Path(tf.name)
+        try:
+            proc = subprocess.run(["node", "--no-warnings", str(path)], capture_output=True, text=True, timeout=10)
+            return proc.returncode, proc.stdout, proc.stderr
+        finally:
+            path.unlink(missing_ok=True)
+    proc = subprocess.run(["node", "--no-warnings", "-e", node_src], capture_output=True, text=True, timeout=10)
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def run_scriptw(src: str, is_module: bool, runner: str) -> tuple[int, str, str]:
+    cmd = [str(SCRIPTW), "run", "--runner", runner]
+    if is_module:
+        cmd.append("--module")
+    cmd.append("-")
+    proc = subprocess.run(cmd, input=src, capture_output=True, text=True, timeout=20)
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def main() -> int:
+    if not SCRIPTW.exists() or not COMPILER.exists():
+        print("ERROR: build/bin/scriptw or build/scriptw-compiler missing; run ./build.sh first", file=sys.stderr)
+        return 1
+
+    t0 = time.monotonic()
+    passed = 0
+    failed = 0
+
+    print("=== 1. Differential tests (Scriptw wtime-aot + Scriptw node:wasi vs Node 26) ===")
+    for name, src, is_mod in DIFF_TESTS:
+        n_rc, n_out, n_err = run_node_oracle(src, is_mod)
+        if n_rc != 0:
+            print(f"  [ORACLE ERROR] {name}: node rc={n_rc} stderr={n_err.strip()}")
+            failed += 1
+            continue
+
+        a_rc, a_out, a_err = run_scriptw(src, is_mod, "wtime-aot")
+        w_rc, w_out, w_err = run_scriptw(src, is_mod, "node")
+
+        ok_aot = (a_rc == 0 and a_out == n_out)
+        ok_wasi = (w_rc == 0 and w_out == n_out)
+        if ok_aot and ok_wasi:
+            passed += 1
+            print(f"  [PASS] {name}")
+        else:
+            failed += 1
+            print(f"  [FAIL] {name}")
+            if not ok_aot:
+                print(f"    wtime-aot rc={a_rc} err={a_err.strip()!r}")
+                print(f"    expected: {n_out!r}")
+                print(f"    got:      {a_out!r}")
+            if not ok_wasi:
+                print(f"    node:wasi rc={w_rc} err={w_err.strip()!r}")
+                print(f"    expected: {n_out!r}")
+                print(f"    got:      {w_out!r}")
+
+    print("\n=== 2. Compile-time early error rejection tests ===")
+    for name, src, is_mod in EARLY_ERROR_TESTS:
+        cmd = [str(SCRIPTW), "check"]
+        if is_mod:
+            cmd.append("--module")
+        cmd.append("-")
+        proc = subprocess.run(cmd, input=src, capture_output=True, text=True, timeout=10)
+        if proc.returncode != 0 and ("SyntaxError" in proc.stderr or "Error" in proc.stderr):
+            passed += 1
+            print(f"  [PASS] {name}")
+        else:
+            failed += 1
+            print(f"  [FAIL] {name}: expected non-zero check, got rc={proc.returncode} stderr={proc.stderr!r}")
+
+    print("\n=== 3. Explicit unsupported dynamic eval tests ===")
+    for name, src in UNSUPPORTED_EVAL_TESTS:
+        rc, out, err = run_scriptw(src, False, "wtime-aot")
+        if name.startswith("caught_"):
+            if rc == 0 and out.strip() == "EvalError true":
+                passed += 1
+                print(f"  [PASS] {name}")
+            else:
+                failed += 1
+                print(f"  [FAIL] {name}: rc={rc} out={out!r} err={err!r}")
+        else:
+            if rc != 0 and "unsupported" in err.lower():
+                passed += 1
+                print(f"  [PASS] {name}")
+            else:
+                failed += 1
+                print(f"  [FAIL] {name}: expected non-zero unsupported error, got rc={rc} out={out!r} err={err!r}")
+
+    print("\n=== 4. Minimal Wasm output & CLI checks ===")
+    proc = subprocess.run([str(SCRIPTW), "build", "wasi", "-"], input=b'print("Hello Wasm");\n', capture_output=True, timeout=10)
+    if proc.returncode == 0 and proc.stdout[:4] == b"\x00asm" and len(proc.stdout) < 512:
+        passed += 1
+        print(f"  [PASS] minimal_wasi_binary_size ({len(proc.stdout)} bytes)")
+    else:
+        failed += 1
+        print(f"  [FAIL] minimal_wasi_binary_size: rc={proc.returncode} len={len(proc.stdout)}")
+
+    proc_ir = subprocess.run([str(SCRIPTW), "dump-ir", "-"], input="let x = 1 + 2; print(x);\n", capture_output=True, text=True, timeout=10)
+    if proc_ir.returncode == 0 and "func $__script_main" in proc_ir.stdout:
+        passed += 1
+        print("  [PASS] dump_ir_cli")
+    else:
+        failed += 1
+        print(f"  [FAIL] dump_ir_cli: rc={proc_ir.returncode}")
+
+    elapsed = time.monotonic() - t0
+    print(f"\nSummary: {passed} passed, {failed} failed ({elapsed:.2f}s)")
+    return 0 if failed == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

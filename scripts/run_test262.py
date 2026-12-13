@@ -1,0 +1,392 @@
+#!/usr/bin/env python3
+"""Pinned Test262 conformance runner for the Goose Scriptw compiler.
+
+Compiles each Test262 case directly through `build/scriptw-compiler` into real
+WebAssembly (WASI Preview 1) and executes it via `wtime-aot` (native) or `node`
+(portable WASI). Never silently skips failures or counts unsupported dynamic-eval
+cases as passing.
+"""
+
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+
+ROOT = Path(__file__).resolve().parent.parent
+TEST262_ROOT = ROOT / "test262" / "vendor" / "test262"
+TEST_DIR = TEST262_ROOT / "test"
+HARNESS_DIR = TEST262_ROOT / "harness"
+COMPILER_BIN = ROOT / "build" / "scriptw-compiler"
+
+FRONTMATTER_RE = re.compile(r"/\*---\s*(.*?)\s*---\*/", re.DOTALL)
+
+
+def resolve_wtime_aot() -> str:
+    env_bin = os.environ.get("WTIME_AOT_BIN")
+    if env_bin and os.access(env_bin, os.X_OK):
+        return env_bin
+    env_file = ROOT / "build" / "toolchain.env"
+    if env_file.is_file():
+        for line in env_file.read_text(encoding="utf-8").splitlines():
+            if line.startswith("WTIME_AOT_BIN="):
+                val = line.split("=", 1)[1].strip()
+                if val and os.access(val, os.X_OK):
+                    return val
+    found = shutil.which("wtime-aot")
+    if found:
+        return found
+    for cand in (
+        ROOT.parent / "wtime/tools/wtime-aot/target/release/wtime-aot",
+        ROOT / "build/toolchain/wtime-aot-v0.14.0/wtime-aot",
+    ):
+        if cand.is_file() and os.access(cand, os.X_OK):
+            return str(cand)
+    raise SystemExit("run_test262: wtime-aot not found; run ./build.sh first")
+
+
+def default_backend() -> str:
+    m = platform.machine().lower()
+    return "aarch64" if m in ("aarch64", "arm64") else "x64"
+
+
+def parse_list_field(fm: str, key: str) -> list[str]:
+    m = re.search(rf"^{key}:\s*\[(.*?)\]", fm, re.MULTILINE | re.DOTALL)
+    if m:
+        raw = m.group(1)
+        return [x.strip().strip("'\"") for x in raw.split(",") if x.strip()]
+    m = re.search(rf"^{key}:\s*\n((?:\s*-\s+.*\n?)+)", fm, re.MULTILINE)
+    if m:
+        items: list[str] = []
+        for line in m.group(1).splitlines():
+            line = line.strip()
+            if line.startswith("-"):
+                items.append(line[1:].strip().strip("'\""))
+        return items
+    return []
+
+
+def parse_frontmatter(src: str) -> dict:
+    meta = {
+        "flags": [],
+        "includes": [],
+        "features": [],
+        "negative_phase": None,
+        "negative_type": None,
+    }
+    m = FRONTMATTER_RE.search(src)
+    if not m:
+        return meta
+    fm = m.group(1)
+    meta["flags"] = parse_list_field(fm, "flags")
+    meta["includes"] = parse_list_field(fm, "includes")
+    meta["features"] = parse_list_field(fm, "features")
+    neg = re.search(r"^negative:\s*\n((?:\s+.*\n?)+)", fm, re.MULTILINE)
+    if neg:
+        block = neg.group(1)
+        mp = re.search(r"phase:\s*([A-Za-z0-9_-]+)", block)
+        mt = re.search(r"type:\s*([A-Za-z0-9_$-]+)", block)
+        if mp:
+            meta["negative_phase"] = mp.group(1)
+        if mt:
+            meta["negative_type"] = mt.group(1)
+    return meta
+
+
+_HARNESS_CACHE: dict[str, str] = {}
+
+
+def load_harness(name: str) -> str:
+    if name not in _HARNESS_CACHE:
+        p = HARNESS_DIR / name
+        _HARNESS_CACHE[name] = p.read_text(encoding="utf-8") if p.is_file() else ""
+    return _HARNESS_CACHE[name]
+
+
+def assemble_source(src: str, meta: dict, strict: bool) -> str:
+    flags = set(meta["flags"])
+    if "raw" in flags:
+        return src
+    parts: list[str] = []
+    if strict and "module" not in flags:
+        parts.append('"use strict";\n')
+    parts.append(load_harness("sta.js"))
+    parts.append("\n")
+    parts.append(load_harness("assert.js"))
+    parts.append("\n")
+    if "async" in flags:
+        parts.append(load_harness("doneprintHandle.js"))
+        parts.append("\n")
+    for inc in meta["includes"]:
+        parts.append(load_harness(inc))
+        parts.append("\n")
+    parts.append(src)
+    return "".join(parts)
+
+
+def run_one_case(
+    rel_path: str,
+    src: str,
+    meta: dict,
+    strict: bool,
+    runner: str,
+    wtime_aot: str,
+    backend: str,
+    baseline: bool,
+    timeout_s: float,
+) -> tuple[str, str, str]:
+    """Returns (outcome, category, detail).
+
+    outcome in {"pass", "fail", "unsupported"}.
+    """
+    flags = set(meta["flags"])
+    is_module = "module" in flags
+    is_async = "async" in flags
+    neg_phase = meta["negative_phase"]
+    neg_type = meta["negative_type"]
+
+    full_src = assemble_source(src, meta, strict)
+    c_args = [str(COMPILER_BIN), "build", "wasi"]
+    if is_module:
+        c_args.append("--module")
+    c_args.append("-")
+
+    try:
+        comp = subprocess.run(
+            c_args,
+            input=full_src.encode("utf-8"),
+            capture_output=True,
+            timeout=timeout_s,
+        )
+    except subprocess.TimeoutExpired:
+        return ("fail", "compile_timeout", "compiler timeout")
+
+    if comp.returncode != 0:
+        err = comp.stderr.decode("utf-8", errors="replace").strip()
+        if neg_phase in ("parse", "early", "resolution"):
+            return ("pass", "expected_compile_error", err)
+        return ("fail", "compile_error", err[:240])
+
+    if neg_phase in ("parse", "early"):
+        return ("fail", "unexpected_compile_success", f"expected {neg_phase} {neg_type}")
+
+    wasm_bytes = comp.stdout
+    if not wasm_bytes.startswith(b"\x00asm"):
+        return ("fail", "invalid_wasm_output", "compiler output lacked Wasm magic")
+
+    with tempfile.TemporaryDirectory(prefix="scriptw-t262-") as td:
+        td_path = Path(td)
+        wasm_file = td_path / "case.wasm"
+        wasm_file.write_bytes(wasm_bytes)
+
+        try:
+            if runner == "node":
+                script = (
+                    'const fs=require("fs"),{WASI}=require("wasi");'
+                    'const w=new WASI({version:"preview1"});'
+                    'const m=new WebAssembly.Module(fs.readFileSync(process.argv[1]));'
+                    'const i=new WebAssembly.Instance(m,w.getImportObject());'
+                    'w.start(i);'
+                )
+                exec_proc = subprocess.run(
+                    ["node", "--no-warnings", "-e", script, str(wasm_file)],
+                    capture_output=True,
+                    timeout=timeout_s,
+                )
+            else:
+                exe_file = td_path / "case"
+                aot_cmd = [wtime_aot, str(wasm_file), "--backend", backend, "-o", str(exe_file)]
+                if baseline and backend == "x64":
+                    aot_cmd.append("--baseline")
+                aot_proc = subprocess.run(aot_cmd, capture_output=True, timeout=timeout_s)
+                if aot_proc.returncode != 0:
+                    err = aot_proc.stderr.decode("utf-8", errors="replace").strip()
+                    return ("fail", "aot_error", err[:240])
+                os.chmod(exe_file, 0o755)
+                exec_proc = subprocess.run([str(exe_file)], capture_output=True, timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            return ("fail", "runtime_timeout", "execution timeout")
+
+    out = exec_proc.stdout.decode("utf-8", errors="replace")
+    err = exec_proc.stderr.decode("utf-8", errors="replace").strip()
+
+    if "dynamic source evaluation" in err and "unsupported" in err.lower():
+        return ("unsupported", "unsupported_dynamic_eval", err[:200])
+
+    if neg_phase == "runtime":
+        if exec_proc.returncode != 0:
+            if not neg_type or neg_type in err:
+                return ("pass", "expected_runtime_error", err[:160])
+            return ("fail", "wrong_error_type", f"expected {neg_type}, got: {err[:180]}")
+        return ("fail", "unexpected_runtime_success", f"expected runtime {neg_type}")
+
+    if exec_proc.returncode != 0:
+        return ("fail", "runtime_error", err[:240] or f"exit {exec_proc.returncode}")
+
+    if is_async:
+        if "Test262:AsyncTestFailure" in out:
+            return ("fail", "async_failure", out.strip()[:200])
+        if "Test262:AsyncTestComplete" not in out:
+            return ("fail", "async_incomplete", out.strip()[:200])
+
+    return ("pass", "ok", "")
+
+
+def collect_tests(paths: list[str], limit: int) -> list[Path]:
+    files: list[Path] = []
+    for raw in paths:
+        p = TEST_DIR / raw
+        if p.is_file():
+            files.append(p)
+        elif p.is_dir():
+            for f in sorted(p.rglob("*.js")):
+                if "_FIXTURE" in f.name:
+                    continue
+                files.append(f)
+        else:
+            print(f"warning: Test262 path not found: {p}", file=sys.stderr)
+    if limit > 0:
+        files = files[:limit]
+    return files
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Run pinned Test262 cases through Goose Scriptw.")
+    ap.add_argument(
+        "--paths",
+        default="language/literals,language/types,language/comments,language/white-space,language/punctuators,language/statements/if,language/statements/while,language/statements/do-while,language/statements/for,language/statements/switch,language/statements/try,language/expressions/addition,language/expressions/subtraction,language/expressions/multiplication,language/expressions/division,language/expressions/modulus,language/expressions/exponentiation,language/expressions/logical-not,language/expressions/conditional,built-ins/Math,built-ins/JSON,built-ins/Boolean,built-ins/Array/isArray",
+        help="Comma-separated paths relative to test262/vendor/test262/test/",
+    )
+    ap.add_argument("--limit", type=int, default=0, help="Max test files to run (0 = all in paths)")
+    ap.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 4), help="Parallel worker count")
+    ap.add_argument("--runner", choices=("wtime-aot", "node"), default="wtime-aot")
+    ap.add_argument("--no-baseline", action="store_true", help="Disable wtime-aot --baseline")
+    ap.add_argument("--both-modes", action="store_true", help="Run both sloppy and strict modes for dual-mode tests")
+    ap.add_argument("--timeout", type=float, default=10.0, help="Per-case timeout seconds")
+    ap.add_argument("--show-failures", type=int, default=20, help="Number of sample failures to print")
+    ap.add_argument("--json", dest="json_out", default="", help="Optional JSON report path")
+    args = ap.parse_args()
+
+    if not COMPILER_BIN.is_file():
+        print("ERROR: build/scriptw-compiler missing; run ./build.sh first", file=sys.stderr)
+        return 1
+    if not TEST_DIR.is_dir():
+        print(f"ERROR: pinned Test262 corpus missing at {TEST_DIR}", file=sys.stderr)
+        return 1
+
+    wtime_aot = resolve_wtime_aot() if args.runner == "wtime-aot" else ""
+    backend = default_backend()
+    baseline = not args.no_baseline
+
+    path_list = [x.strip() for x in args.paths.split(",") if x.strip()]
+    files = collect_tests(path_list, args.limit)
+    if not files:
+        print("ERROR: no Test262 files matched", file=sys.stderr)
+        return 1
+
+    jobs: list[tuple[str, str, dict, bool]] = []
+    for f in files:
+        rel = str(f.relative_to(TEST_DIR))
+        src = f.read_text(encoding="utf-8", errors="replace")
+        meta = parse_frontmatter(src)
+        flags = set(meta["flags"])
+        if "onlyStrict" in flags:
+            jobs.append((rel, src, meta, True))
+        elif "noStrict" in flags or "raw" in flags or "module" in flags:
+            jobs.append((rel, src, meta, False))
+        elif args.both_modes:
+            jobs.append((rel + " [sloppy]", src, meta, False))
+            jobs.append((rel + " [strict]", src, meta, True))
+        else:
+            jobs.append((rel, src, meta, False))
+
+    t0 = time.monotonic()
+    counts = Counter()
+    cats = Counter()
+    failures: list[dict] = []
+
+    with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
+        futs = {
+            pool.submit(
+                run_one_case,
+                label,
+                src,
+                meta,
+                strict,
+                args.runner,
+                wtime_aot,
+                backend,
+                baseline,
+                args.timeout,
+            ): label
+            for label, src, meta, strict in jobs
+        }
+        for fut in as_completed(futs):
+            label = futs[fut]
+            outcome, cat, detail = fut.result()
+            counts[outcome] += 1
+            cats[cat] += 1
+            if outcome == "fail":
+                failures.append({"test": label, "category": cat, "detail": detail})
+
+    elapsed = time.monotonic() - t0
+    total = len(jobs)
+    passed = counts["pass"]
+    failed = counts["fail"]
+    unsupported = counts["unsupported"]
+    pct = (100.0 * passed / total) if total else 0.0
+
+    print(
+        f"Test262 ({args.runner}, files={len(files)}, executions={total}): "
+        f"{passed} passed ({pct:.1f}%), {failed} failed, {unsupported} unsupported ({elapsed:.2f}s)"
+    )
+    print("Categories:", dict(cats.most_common()))
+
+    failures.sort(key=lambda x: x["test"])
+    if args.show_failures > 0 and failures:
+        print(f"\nSample failures (first {min(args.show_failures, len(failures))} of {len(failures)}):")
+        for item in failures[: args.show_failures]:
+            print(f"  [{item['category']}] {item['test']}: {item['detail']}")
+
+    if args.json_out:
+        out_p = Path(args.json_out)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(
+            json.dumps(
+                {
+                    "runner": args.runner,
+                    "backend": backend,
+                    "baseline": baseline,
+                    "paths": path_list,
+                    "files": len(files),
+                    "executions": total,
+                    "passed": passed,
+                    "failed": failed,
+                    "unsupported": unsupported,
+                    "pass_rate_pct": round(pct, 2),
+                    "elapsed_s": round(elapsed, 2),
+                    "categories": dict(cats),
+                    "sample_failures": failures[:50],
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+    return 0 if failed == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,357 @@
+#!/usr/bin/env python3
+"""Scriptw CLI driver wrapping the Goose compiler binary and wtime-aot."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+from pathlib import Path
+import platform
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parent.parent
+BUILD_DIR = ROOT / "build"
+COMPILER_BIN = BUILD_DIR / "scriptw-compiler"
+RUN_CACHE = BUILD_DIR / "run-cache"
+
+
+def load_toolchain_env() -> dict[str, str]:
+    env_file = BUILD_DIR / "toolchain.env"
+    data: dict[str, str] = {}
+    if env_file.is_file():
+        for line in env_file.read_text(encoding="utf-8").splitlines():
+            if "=" in line and not line.startswith("#"):
+                k, v = line.split("=", 1)
+                data[k.strip()] = v.strip()
+    return data
+
+
+def resolve_wtime_aot() -> str:
+    env_bin = os.environ.get("WTIME_AOT_BIN")
+    if env_bin and os.access(env_bin, os.X_OK):
+        return env_bin
+    tc = load_toolchain_env()
+    if tc.get("WTIME_AOT_BIN") and os.access(tc["WTIME_AOT_BIN"], os.X_OK):
+        return tc["WTIME_AOT_BIN"]
+    found = shutil.which("wtime-aot")
+    if found:
+        return found
+    for cand in (
+        ROOT.parent / "wtime/tools/wtime-aot/target/release/wtime-aot",
+        BUILD_DIR / "toolchain/wtime-aot-v0.14.0/wtime-aot",
+    ):
+        if cand.is_file() and os.access(cand, os.X_OK):
+            return str(cand)
+    raise SystemExit("scriptw: wtime-aot not found; run ./build.sh or set WTIME_AOT_BIN")
+
+
+def default_backend() -> str:
+    tc = load_toolchain_env()
+    if tc.get("AOT_BACKEND"):
+        return tc["AOT_BACKEND"]
+    m = platform.machine().lower()
+    return "aarch64" if m in ("aarch64", "arm64") else "x64"
+
+
+def ensure_compiler() -> Path:
+    if not COMPILER_BIN.is_file():
+        raise SystemExit("scriptw: build/scriptw-compiler not found; run ./build.sh first")
+    return COMPILER_BIN
+
+
+def run_compiler(
+    args: list[str],
+    allow_dirs: list[Path] | None = None,
+    stdin_bytes: bytes | None = None,
+    capture_stdout: bool = False,
+) -> subprocess.CompletedProcess[bytes]:
+    compiler = ensure_compiler()
+    cmd: list[str] = [str(compiler)]
+    seen: set[str] = set()
+    for d in allow_dirs or []:
+        resolved = str(d.resolve())
+        if resolved not in seen:
+            seen.add(resolved)
+            cmd.extend(["--allow-files", resolved])
+    if seen:
+        cmd.append("--")
+    cmd.extend(args)
+    return subprocess.run(
+        cmd,
+        input=stdin_bytes,
+        stdout=subprocess.PIPE if capture_stdout else None,
+        stderr=None,
+    )
+
+
+def compile_js_to_wasm_bytes(source_path: str, is_module: bool) -> bytes:
+    if source_path == "-":
+        src_bytes = sys.stdin.buffer.read()
+    else:
+        src_bytes = Path(source_path).read_bytes()
+    c_args = ["build", "wasi"]
+    if is_module or source_path.endswith(".mjs"):
+        c_args.append("--module")
+    c_args.append("-")
+    proc = run_compiler(c_args, stdin_bytes=src_bytes, capture_stdout=True)
+    if proc.returncode != 0:
+        sys.exit(proc.returncode)
+    return proc.stdout
+
+
+def aot_compile_wasm(wasm_bytes: bytes, out_path: Path | None, baseline: bool) -> Path:
+    wtime_aot = resolve_wtime_aot()
+    backend = default_backend()
+    if out_path is not None:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(suffix=".wasm", delete=False) as tf:
+            tf.write(wasm_bytes)
+            wasm_tmp = Path(tf.name)
+        try:
+            cmd = [wtime_aot, str(wasm_tmp), "--backend", backend, "-o", str(out_path)]
+            if baseline and backend == "x64":
+                cmd.append("--baseline")
+            proc = subprocess.run(cmd)
+            if proc.returncode != 0:
+                sys.exit(proc.returncode)
+            os.chmod(out_path, 0o755)
+            return out_path
+        finally:
+            wasm_tmp.unlink(missing_ok=True)
+
+    RUN_CACHE.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256(wasm_bytes).hexdigest()[:24]
+    tag = f"{backend}-base" if baseline else backend
+    cached_bin = RUN_CACHE / f"prog-{tag}-{digest}"
+    if cached_bin.is_file() and os.access(cached_bin, os.X_OK):
+        return cached_bin
+    wasm_tmp = RUN_CACHE / f"prog-{tag}-{digest}.wasm"
+    out_tmp = RUN_CACHE / f"prog-{tag}-{digest}.tmp.{os.getpid()}"
+    wasm_tmp.write_bytes(wasm_bytes)
+    try:
+        cmd = [wtime_aot, str(wasm_tmp), "--backend", backend, "-o", str(out_tmp)]
+        if baseline and backend == "x64":
+            cmd.append("--baseline")
+        proc = subprocess.run(cmd)
+        if proc.returncode != 0:
+            out_tmp.unlink(missing_ok=True)
+            sys.exit(proc.returncode)
+        os.chmod(out_tmp, 0o755)
+        out_tmp.replace(cached_bin)
+        return cached_bin
+    finally:
+        wasm_tmp.unlink(missing_ok=True)
+
+
+def run_wasm_in_node(wasm_bytes: bytes) -> int:
+    with tempfile.NamedTemporaryFile(suffix=".wasm", delete=False) as tf:
+        tf.write(wasm_bytes)
+        wasm_tmp = Path(tf.name)
+    try:
+        script = (
+            'const fs=require("fs"),{WASI}=require("wasi");'
+            'const w=new WASI({version:"preview1"});'
+            'const m=new WebAssembly.Module(fs.readFileSync(process.argv[1]));'
+            'const i=new WebAssembly.Instance(m,w.getImportObject());'
+            'w.start(i);'
+        )
+        proc = subprocess.run(["node", "--no-warnings", "-e", script, str(wasm_tmp)])
+        return proc.returncode
+    finally:
+        wasm_tmp.unlink(missing_ok=True)
+
+
+def usage() -> str:
+    return """scriptw <command> [options] <file>
+
+JavaScript-to-WebAssembly AOT compiler written in Goose (compiled via goosew + wtime-aot).
+
+Commands:
+  run [--module] [--baseline] [--runner wtime-aot|node] <file.js|->
+      Compile JavaScript to WASI Preview 1 Wasm and execute it natively via wtime-aot.
+  build wasi [--module] [-o PATH] <file.js|->
+      Compile JavaScript to a standalone WASI Preview 1 .wasm module.
+  build wasm [--module] [-o PATH] <file.js|->
+      Alias for build wasi (standalone WebAssembly module).
+  precompile [--module] [--baseline] [-o PATH] <file.js>
+      Compile JavaScript to a standalone native executable via wtime-aot.
+  check [--module] <file.js|->
+      Parse, validate early errors, and resolve scopes without emitting Wasm.
+  dump-ir [--module] <file.js|->
+      Print the compiled Spec/Lowering IR for a JavaScript source file.
+  test262 [args...]
+      Run pinned Test262 cases through the Goose Scriptw compiler.
+  version
+      Print compiler version and build information.
+"""
+
+
+def main(argv: list[str]) -> int:
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        sys.stdout.write(usage())
+        return 0
+
+    cmd = argv[0]
+    rest = argv[1:]
+
+    if cmd == "version":
+        proc = run_compiler(["version"])
+        return proc.returncode
+
+    if cmd == "test262":
+        runner = ROOT / "scripts" / "run_test262.py"
+        if not runner.is_file():
+            sys.stderr.write("scriptw: scripts/run_test262.py not found\n")
+            return 1
+        return subprocess.run([sys.executable, str(runner), *rest]).returncode
+
+    if cmd in ("check", "dump-ir"):
+        is_module = False
+        file_arg: str | None = None
+        for a in rest:
+            if a == "--module":
+                is_module = True
+            elif a.startswith("-") and a != "-":
+                sys.stderr.write(f"scriptw {cmd}: unknown flag {a}\n")
+                return 2
+            else:
+                file_arg = a
+        if not file_arg:
+            sys.stderr.write(f"scriptw {cmd}: missing input file\n")
+            return 2
+        c_args = [cmd]
+        if is_module or file_arg.endswith(".mjs"):
+            c_args.append("--module")
+        if file_arg == "-":
+            c_args.append("-")
+            return run_compiler(c_args, stdin_bytes=sys.stdin.buffer.read()).returncode
+        p = Path(file_arg).resolve()
+        c_args.append(str(p))
+        return run_compiler(c_args, allow_dirs=[p.parent]).returncode
+
+    if cmd == "build":
+        if not rest or rest[0] not in ("wasm", "wasi"):
+            sys.stderr.write("scriptw build: expected 'wasi' or 'wasm'\n")
+            return 2
+        sub = rest[0]
+        is_module = False
+        out_path: str | None = None
+        file_arg = None
+        i = 1
+        while i < len(rest):
+            a = rest[i]
+            if a == "--module":
+                is_module = True
+                i += 1
+            elif a in ("-o", "--output"):
+                if i + 1 >= len(rest):
+                    sys.stderr.write("scriptw build: -o requires a path\n")
+                    return 2
+                out_path = rest[i + 1]
+                i += 2
+            elif a in ("--standalone", "--compact"):
+                i += 1
+            elif a.startswith("-") and a != "-":
+                sys.stderr.write(f"scriptw build: unknown flag {a}\n")
+                return 2
+            else:
+                file_arg = a
+                i += 1
+        if not file_arg:
+            sys.stderr.write("scriptw build: missing input file\n")
+            return 2
+        wasm_bytes = compile_js_to_wasm_bytes(file_arg, is_module)
+        if out_path is None:
+            if file_arg == "-":
+                sys.stdout.buffer.write(wasm_bytes)
+                return 0
+            out_path = str(Path(file_arg).with_suffix(".wasm"))
+        out = Path(out_path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(wasm_bytes)
+        if os.environ.get("SCRIPTW_QUIET") != "1":
+            sys.stderr.write(f"built {sub}: {out} ({len(wasm_bytes)} bytes)\n")
+        return 0
+
+    if cmd == "precompile":
+        is_module = False
+        baseline = False
+        out_path = None
+        file_arg = None
+        i = 0
+        while i < len(rest):
+            a = rest[i]
+            if a == "--module":
+                is_module = True
+                i += 1
+            elif a == "--baseline":
+                baseline = True
+                i += 1
+            elif a in ("-o", "--output"):
+                if i + 1 >= len(rest):
+                    sys.stderr.write("scriptw precompile: -o requires a path\n")
+                    return 2
+                out_path = rest[i + 1]
+                i += 2
+            elif a.startswith("-") and a != "-":
+                sys.stderr.write(f"scriptw precompile: unknown flag {a}\n")
+                return 2
+            else:
+                file_arg = a
+                i += 1
+        if not file_arg:
+            sys.stderr.write("scriptw precompile: missing input file\n")
+            return 2
+        wasm_bytes = compile_js_to_wasm_bytes(file_arg, is_module)
+        target = Path(out_path) if out_path else Path(file_arg).with_suffix("")
+        aot_compile_wasm(wasm_bytes, target, baseline)
+        return 0
+
+    if cmd == "run":
+        is_module = False
+        baseline = False
+        runner = "wtime-aot"
+        file_arg = None
+        i = 0
+        while i < len(rest):
+            a = rest[i]
+            if a == "--module":
+                is_module = True
+                i += 1
+            elif a == "--baseline":
+                baseline = True
+                i += 1
+            elif a == "--runner":
+                if i + 1 >= len(rest):
+                    sys.stderr.write("scriptw run: --runner requires wtime-aot or node\n")
+                    return 2
+                runner = rest[i + 1]
+                i += 2
+            elif a.startswith("-") and a != "-":
+                sys.stderr.write(f"scriptw run: unknown flag {a}\n")
+                return 2
+            else:
+                file_arg = a
+                i += 1
+        if not file_arg:
+            sys.stderr.write("scriptw run: missing input file\n")
+            return 2
+        wasm_bytes = compile_js_to_wasm_bytes(file_arg, is_module)
+        if runner == "node":
+            return run_wasm_in_node(wasm_bytes)
+        if runner != "wtime-aot":
+            sys.stderr.write(f"scriptw run: unsupported runner {runner}\n")
+            return 2
+        exe = aot_compile_wasm(wasm_bytes, None, baseline)
+        return subprocess.run([str(exe)]).returncode
+
+    sys.stderr.write(f"scriptw: unknown command '{cmd}'\n{usage()}")
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

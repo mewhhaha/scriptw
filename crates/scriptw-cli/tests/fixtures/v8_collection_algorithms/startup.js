@@ -1,1 +1,0 @@
-print("scriptw-startup-ok");

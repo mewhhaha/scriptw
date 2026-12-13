@@ -1,0 +1,176 @@
+// Scriptw compiler CLI entrypoint (written in Goose, compiled via goosew + wtime-aot).
+import std;
+import os;
+import model;
+import ast;
+import parser;
+import early_errors;
+import resolve;
+import ir;
+import lower;
+import opt;
+import codegen;
+
+const MODE_BUILD: i64 = 0;
+const MODE_CHECK: i64 = 1;
+const MODE_DUMP_IR: i64 = 2;
+
+fn print_usage() {
+    write_stdout("scriptw-compiler 0.2.0-goose (Goose / goosew + wtime-aot)\nUsage:\n  scriptw-compiler build wasi|wasm [--module] [-o PATH] <file.js|->\n  scriptw-compiler check [--module] <file.js|->\n  scriptw-compiler dump-ir [--module] <file.js|->\n  scriptw-compiler version\n");
+}
+
+fn compile_driver(mode: i64, is_module: bool, input_path: const u8[:], output_path: const u8[:]) -> i32 {
+    var m = Model {};
+    model_init(m);
+
+    if input_path == "-" {
+        read_stdin(m.src);
+    } else {
+        if !read_file(input_path, m.src) {
+            var err: u8[>..] = [];
+            err.append("scriptw: cannot read input file '");
+            err.append(input_path);
+            err.append("'\n");
+            write_stderr(err[..]);
+            return 1;
+        }
+    }
+
+    var opts = CompileOptions { is_module: is_module, compact: false };
+    var a = Ast {};
+    parse_program(m, a, opts);
+    if !m.has_error {
+        check_early_errors(m, a);
+    }
+    if m.has_error {
+        var diag_out: u8[>..] = [];
+        model_format_diags(m, diag_out);
+        write_stderr(diag_out[..]);
+        return 1;
+    }
+
+    var r = Res {};
+    resolve_program(a, r);
+    if mode == MODE_CHECK {
+        return 0;
+    }
+
+    var ir_mod = IrModule {};
+    lower_program(m, a, r, ir_mod);
+    if m.has_error {
+        var diag_out: u8[>..] = [];
+        model_format_diags(m, diag_out);
+        write_stderr(diag_out[..]);
+        return 1;
+    }
+    optimize_ir(m, ir_mod);
+
+    if mode == MODE_DUMP_IR {
+        var dump: u8[>..] = [];
+        ir_dump(m, ir_mod, dump);
+        write_stdout(dump[..]);
+        return 0;
+    }
+
+    var wasm: u8[>..] = [];
+    codegen_module(m, ir_mod, wasm);
+    if m.has_error {
+        var diag_out: u8[>..] = [];
+        model_format_diags(m, diag_out);
+        write_stderr(diag_out[..]);
+        return 1;
+    }
+
+    if output_path.len == 0 || output_path == "-" {
+        write_stdout(wasm[..]);
+        return 0;
+    }
+    if !write_file(output_path, wasm[..]) {
+        var err: u8[>..] = [];
+        err.append("scriptw: cannot write output file '");
+        err.append(output_path);
+        err.append("'\n");
+        write_stderr(err[..]);
+        return 1;
+    }
+    return 0;
+}
+
+fn cli_main() -> i32 {
+    let argv = args();
+    if argv.len <= 1 {
+        // Default: compile JS from stdin to Wasm on stdout.
+        return compile_driver(MODE_BUILD, false, "-", "-");
+    }
+
+    let cmd = argv[1];
+    if cmd == "version" || cmd == "--version" || cmd == "-V" {
+        write_stdout("scriptw 0.2.0-goose (Goose / goosew + wtime-aot)\n");
+        return 0;
+    }
+    if cmd == "help" || cmd == "--help" || cmd == "-h" {
+        print_usage();
+        return 0;
+    }
+
+    var mode: i64 = MODE_BUILD;
+    var i: i64 = 2;
+    if cmd == "check" {
+        mode = MODE_CHECK;
+    } else if cmd == "dump-ir" {
+        mode = MODE_DUMP_IR;
+    } else if cmd == "build" {
+        mode = MODE_BUILD;
+        if i < argv.len && (argv[i] == "wasi" || argv[i] == "wasm") {
+            i += 1;
+        }
+    } else if cmd == "-" {
+        return compile_driver(MODE_BUILD, false, "-", "-");
+    } else {
+        var err: u8[>..] = [];
+        err.append("scriptw-compiler: unknown command '");
+        err.append(cmd);
+        err.append("'\n");
+        write_stderr(err[..]);
+        return 2;
+    }
+
+    var is_module = false;
+    var in_idx: i64 = -1;
+    var out_idx: i64 = -1;
+
+    while i < argv.len {
+        let a = argv[i];
+        if a == "--module" {
+            is_module = true;
+            i += 1;
+        } else if a == "-o" || a == "--output" {
+            if i + 1 >= argv.len {
+                write_stderr("scriptw-compiler: -o requires an output path\n");
+                return 2;
+            }
+            out_idx = i + 1;
+            i += 2;
+        } else if a == "--standalone" || a == "--compact" {
+            i += 1;
+        } else if a.len > 1 && a[0] == '-' {
+            var err: u8[>..] = [];
+            err.append("scriptw-compiler: unknown option '");
+            err.append(a);
+            err.append("'\n");
+            write_stderr(err[..]);
+            return 2;
+        } else {
+            in_idx = i;
+            i += 1;
+        }
+    }
+
+    let input_path = if in_idx >= 0 { argv[in_idx] } else { "-" };
+    let output_path = if out_idx >= 0 { argv[out_idx] } else { "" };
+    return compile_driver(mode, is_module, input_path, output_path);
+}
+
+fn main() {
+    exit(cli_main());
+}
