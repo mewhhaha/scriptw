@@ -122,13 +122,33 @@ fn w_civil_fields(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_end(b);
 }
 
+fn w_zoned_local(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_zone_code(b, wm, rt, m);
+    w_local_get(b, 14); w_i32_const(b, UTC_ZONE); w_i32_ne(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 21); w_local_get(b, 14); w_f64_convert_i32_s(b); w_f64_const(b, 60000.0); w_f64_mul(b);
+        w_f64_sub(b); w_local_set(b, 21);
+    w_end(b);
+    w_local_get(b, 21); w_ms_to_ns(b, rt); w_i32_wrap_i64(b);
+    w_local_get(b, 34); w_i64_trunc_sat_f64_s(b); w_call(b, rt.fn_bigint_from_i64); w_i32_wrap_i64(b);
+    w_call(b, rt.fn_big_add); w_big_tag(b); w_local_set(b, 15);
+    w_timestamp_new(b, wm, rt, m, true);
+}
+
 fn emit_zoned(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
     w_bi_case(b, BI_ZONE_FROM);
         w_bi_arg(b, 0); w_local_set(b, 16);
         w_is_objlike_local(b, 16);
         w_if(b, WT_VOID);
-            w_local_get(b, 16); w_local_set(b, 1); w_collection_brand(b, wm, rt, m, OK_ZONED);
+            w_local_get(b, 16); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 0); w_i32_const(b, OK_ZONED); w_i32_ne(b);
+            w_if(b, WT_VOID);
+                w_builtin_one(b, rt, BI_PLAIN_FROM + PLAIN_STRIDE, 16, 11); w_i32_wrap_i64(b); w_local_set(b, 9);
+                w_local_get(b, 9); w_f64_load(b, 40); w_local_set(b, 21);
+                w_local_get(b, 9); w_i32_load(b, 24); w_f64_convert_i32_u(b); w_local_set(b, 34);
+                w_local_get(b, 16); w_push_static_str(b, wm, rt, m, "timeZone"); w_call(b, rt.fn_prop_get); w_local_set(b, 16);
+                w_zoned_local(b, wm, rt, m);
+            w_end(b);
             w_local_get(b, 9); w_i32_load(b, 28); w_local_set(b, 14);
             w_local_get(b, 9); w_i64_load(b, 32); w_local_set(b, 15);
         w_else(b);
