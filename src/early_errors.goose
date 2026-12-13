@@ -138,6 +138,9 @@ recursive fn ee_check_func(ec: EeChecker&, m: Model&, a: const Ast&, fid: i64, c
         loop_depth: 0,
         switch_depth: 0,
     };
+    if fctx.strict && (f.flags & (FN_ARROW | FN_METHOD)) == 0 && ee_is_restricted_strict_ident(f.name_atom) {
+        model_error(m, DIAG_EARLY, f.pos, "invalid function name in strict mode");
+    }
     fctx.allow_await = (f.flags & FN_ASYNC) != 0;
     fctx.in_generator = (f.flags & FN_GEN) != 0;
     fctx.var_scope = ec.decls.len;

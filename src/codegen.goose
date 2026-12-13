@@ -682,12 +682,33 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_call(b, rt.fn_arr_push);
         } else if c == IR_ARR_SPREAD {
             w_call(b, rt.fn_arr_spread);
+        } else if c == IR_PROP_GET && op.c != 0 {
+            // GetBindingValue checks HasProperty again after unscopables.
+            // A proxy or getter may have deleted the binding by now.
+            w_local_set(b, T0);
+            w_push_static_str_atom(b, wm, rt, m, op.a); w_local_get(b, T0); w_call(b, rt.fn_in);
+            w_i64_const(b, JS_TRUE); w_i64_eq(b);
+            w_if(b, WT_I64);
+                w_local_get(b, T0); w_push_static_str_atom(b, wm, rt, m, op.a); w_call(b, rt.fn_prop_get);
+            w_else(b);
+                if f.is_strict {
+                    w_i32_const(b, 2); w_push_static_str_atom(b, wm, rt, m, op.a); w_call(b, rt.fn_throw_err);
+                }
+                w_i64_const(b, JS_UNDEF);
+            w_end(b);
         } else if c == IR_PROP_GET {
             w_push_static_str_atom(b, wm, rt, m, op.a);
             w_call(b, rt.fn_prop_get);
         } else if c == IR_PROP_SET {
             w_local_set(b, T1);
             w_local_set(b, T0);
+            if op.c != 0 {
+                w_push_static_str_atom(b, wm, rt, m, op.a); w_local_get(b, T0); w_call(b, rt.fn_in);
+                if op.b != 0 {
+                    w_i64_const(b, JS_FALSE); w_i64_eq(b);
+                    w_if(b, WT_VOID); w_i32_const(b, 2); w_push_static_str_atom(b, wm, rt, m, op.a); w_call(b, rt.fn_throw_err); w_end(b);
+                } else { w_drop(b); }
+            }
             w_local_get(b, T0);
             w_push_static_str_atom(b, wm, rt, m, op.a);
             w_local_get(b, T1);
@@ -1292,6 +1313,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.g_weak_set_proto = wm_add_global_i32(wm, true, 0);
     rt.g_regex_proto = wm_add_global_i32(wm, true, 0);
     rt.g_promise_proto = wm_add_global_i32(wm, true, 0);
+    rt.g_promise_ctor = wm_add_global_i32(wm, true, 0);
     rt.g_date_proto = wm_add_global_i32(wm, true, 0);
     rt.g_dv_proto = wm_add_global_i32(wm, true, 0);
     rt.g_sab_proto = wm_add_global_i32(wm, true, 0);

@@ -152,7 +152,7 @@ fn low_ident_read(ir: IrModule&, r: const Res&, eid: i64, atom: i64, base: i64, 
     if base >= 0 {
         ir_emit(ir, IR_ELSE, 0, 0, 0);
         ir_emit(ir, IR_LOCAL_GET, base, 0, 0);
-        ir_emit(ir, if mode == UOP_DELETE { IR_PROP_DEL } else { IR_PROP_GET }, atom, 0, 0);
+        ir_emit(ir, if mode == UOP_DELETE { IR_PROP_DEL } else { IR_PROP_GET }, atom, 0, 1);
         if mode == UOP_TYPEOF { ir_emit(ir, IR_TYPEOF, 0, 0, 0); }
         ir_emit(ir, IR_END, 0, 0, 0);
     }
@@ -176,7 +176,7 @@ fn low_ident_write(ir: IrModule&, m: Model&, r: const Res&, ctx: LowerCtx&, atom
         ir_emit(ir, IR_ELSE, 0, 0, 0);
         ir_emit(ir, IR_LOCAL_GET, base, 0, 0);
         ir_emit(ir, IR_LOCAL_GET, value, 0, 0);
-        ir_emit(ir, IR_PROP_SET, atom, if ctx.is_strict { 1 } else { 0 }, 0);
+        ir_emit(ir, IR_PROP_SET, atom, if ctx.is_strict { 1 } else { 0 }, 1);
         ir_emit(ir, IR_POP, 0, 0, 0);
         ir_emit(ir, IR_END, 0, 0, 0);
     }
@@ -376,7 +376,7 @@ fn low_delegate(lc: Lowerer&, m: Model&, ir: IrModule&, ctx: LowerCtx&) {
     ir_emit(ir, IR_LOCAL_GET, step, 0, 0);
     if ctx.is_async_gen {
         ir_emit(ir, IR_PROP_GET, ATOM_VALUE, 0, 0);
-        low_await(ir, ctx);
+        // Await the delegate result, not a second time on its value.
         ir_emit(ir, IR_YIELD, 0, 0, 0);
     } else { ir_emit(ir, IR_YIELD, 1, 0, 0); }
     ir_emit(ir, IR_RESUME_VALUE, 0, 0, 0);
@@ -401,6 +401,7 @@ fn low_delegate(lc: Lowerer&, m: Model&, ir: IrModule&, ctx: LowerCtx&) {
         ctx.ctrl_depth += 2;
         if k == 0 {
             ir_emit(ir, IR_LOCAL_GET, arg, 0, 0);
+            if ctx.is_async_gen { low_await(ir, ctx); }
             low_emit_return(lc, ir, ctx);
         } else {
             low_iterator_close(m, ir, ctx, source, false, ctx.is_async_gen);

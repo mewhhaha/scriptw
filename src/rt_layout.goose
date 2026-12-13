@@ -492,6 +492,7 @@ root struct RtPlan {
     g_weak_set_proto: i64 = -1,
     g_regex_proto: i64 = -1,
     g_promise_proto: i64 = -1,
+    g_promise_ctor: i64 = -1,
     g_date_proto: i64 = -1,
     g_dv_proto: i64 = -1,
     g_sab_proto: i64 = -1,

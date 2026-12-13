@@ -86,6 +86,7 @@ const IR_NEW_ARR: i64 = 81;     // a = initial capacity hint
 const IR_ARR_PUSH: i64 = 82;    // [arr, val] -> [arr]
 const IR_ARR_HOLE: i64 = 83;    // [arr] -> [arr]
 const IR_ARR_SPREAD: i64 = 84;  // [arr, iter] -> [arr]
+// PROP_GET/SET c=1 accesses an already resolved object environment binding.
 const IR_PROP_GET: i64 = 85;    // a = atom; [obj] -> [val]
 const IR_PROP_SET: i64 = 86;    // a = atom, b = strict; [obj, val] -> [val]
 const IR_PROP_DEL: i64 = 87;    // a = atom; [obj] -> [bool]

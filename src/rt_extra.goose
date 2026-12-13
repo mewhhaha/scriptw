@@ -1065,7 +1065,11 @@ fn emit_rt_promises(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_is_objlike_local(b, 0);
         w_if(b, WT_VOID);
             w_local_get(b, 0); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, OK_PROMISE); w_i32_eq(b);
-            w_if(b, WT_VOID); w_local_get(b, 0); w_return(b); w_end(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 0); w_push_static_str_atom(b, wm, rt, m, ATOM_CONSTRUCTOR); w_call(b, rt.fn_prop_get);
+                w_global_get(b, rt.g_promise_ctor); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b); w_i64_eq(b);
+                w_if(b, WT_VOID); w_local_get(b, 0); w_return(b); w_end(b);
+            w_end(b);
         w_end(b);
         w_call(b, rt.fn_promise_new); w_local_get(b, 0); w_call(b, rt.fn_promise_fulfill);
         wm_set_func_body(wm, rt.fn_promise_resolve_val, 0, 0, 0, b[..]);

@@ -594,7 +594,7 @@ recursive fn parse_class(l: Lexer&, m: Model&, a: Ast&, st: ParserState, is_expr
         var is_async = false;
         var is_gen = false;
         var prop_kind = PROP_METHOD;
-        if !auto_accessor && l.cur.kind == TK_IDENT && l.cur.atom == ATOM_ASYNC {
+        if !auto_accessor && l.cur.kind == TK_IDENT && l.cur.atom == ATOM_ASYNC && (l.cur.flags & TF_ESCAPED) == 0 {
             let pk = lex_peek(l, m);
             if !pk.nl_before && pk.kind != TK_LPAREN && pk.kind != TK_ASSIGN && pk.kind != TK_SEMI && pk.kind != TK_RBRACE {
                 is_async = true;
@@ -747,7 +747,7 @@ recursive fn parse_object_lit(l: Lexer&, m: Model&, a: Ast&, st: ParserState) ->
         var is_async = false;
         var is_gen = false;
         var pkind = PROP_DATA;
-        if l.cur.kind == TK_IDENT && l.cur.atom == ATOM_ASYNC {
+        if l.cur.kind == TK_IDENT && l.cur.atom == ATOM_ASYNC && (l.cur.flags & TF_ESCAPED) == 0 {
             let pk = lex_peek(l, m);
             if !pk.nl_before && pk.kind != TK_COLON && pk.kind != TK_COMMA && pk.kind != TK_RBRACE && pk.kind != TK_LPAREN && pk.kind != TK_ASSIGN {
                 is_async = true;
@@ -949,7 +949,7 @@ recursive fn parse_primary(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i6
         if inner >= 0 { a.exprs[inner].flags |= EF_PAREN; }
         return inner;
     }
-    if tok.kind == TK_IDENT && tok.atom == ATOM_ASYNC {
+    if tok.kind == TK_IDENT && tok.atom == ATOM_ASYNC && (tok.flags & TF_ESCAPED) == 0 {
         let pk = lex_peek(l, m);
         if !pk.nl_before && pk.kind == TK_KW_FUNCTION {
             lex_next(l, m);
@@ -1379,7 +1379,7 @@ recursive fn parse_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState, single: 
         let fid = parse_function(l, m, a, nst, false, false);
         return ast_add_stmt(a, StmtNode { kind: STMT_FUNC, a: fid, pos: pos });
     }
-    if tok.kind == TK_IDENT && tok.atom == ATOM_ASYNC {
+    if tok.kind == TK_IDENT && tok.atom == ATOM_ASYNC && (tok.flags & TF_ESCAPED) == 0 {
         let pk = lex_peek(l, m);
         if !pk.nl_before && pk.kind == TK_KW_FUNCTION {
             lex_next(l, m);
