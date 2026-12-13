@@ -122,6 +122,9 @@ const OF_PROXY_REVOKED: i64 = 64;
 // +36 is zero except for mapped argument properties, which share a
 // parameter cell until deletion, accessor conversion or loss of writability.
 const PROP_ARG_CELL: i64 = 36;
+// At 32 slots, append an open-addressed index after the ordered entries.
+// Two four-byte buckets per slot keep the load factor at or below 1/2.
+const PROP_INDEX_MIN: i64 = 32;
 const PROP_ENTRY_SIZE: i64 = 40;
 const PDF_WRITABLE: i64 = 1;
 const PDF_ENUM: i64 = 2;
@@ -625,6 +628,7 @@ root struct RtPlan {
     fn_arr_slice: i64 = -1,
     fn_typed_index: i64 = -1,
     fn_typed_length: i64 = -1,
+    fn_prop_bucket: i64 = -1,
     fn_prop_find_own: i64 = -1,
     fn_prop_def_raw: i64 = -1,
     fn_index_key: i64 = -1,

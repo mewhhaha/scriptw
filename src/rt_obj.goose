@@ -419,10 +419,61 @@ fn w_write_argument(b: u8[>..]&, entry: i64, value: i64) {
     w_end(b);
 }
 
+// Return the address of the matching bucket or the first empty bucket.
+// Entries remain in insertion order. A deleted entry stays in its probe
+// chain until growth, with the flag checked by lookup.
+fn emit_rt_prop_bucket(wm: WasmModule&, rt: const RtPlan&) {
+    var b: u8[>..] = [];
+    // 0 object, 1 key, 2 capacity/mask, 3 buckets, 4 hash, 5 string,
+    // 6 index/bucket, 7 length/entry.
+    w_local_get(b, 0); w_i32_load(b, 16); w_local_set(b, 2);
+    w_local_get(b, 0); w_i32_load(b, 8); w_local_get(b, 2); w_i32_const(b, PROP_ENTRY_SIZE); w_i32_mul(b); w_i32_add(b); w_local_set(b, 3);
+    w_local_get(b, 2); w_i32_const(b, 2); w_i32_mul(b); w_i32_const(b, 1); w_i32_sub(b); w_local_set(b, 2);
+    w_has_tag_local(b, 1, TAG_STR);
+    w_if(b, WT_VOID);
+        // FNV-1a on the same bytes compared by String equality.
+        w_local_get(b, 1); w_i32_wrap_i64(b); w_local_tee(b, 5); w_i32_load(b, 0); w_local_set(b, 7);
+        w_i32_const(b, -2128831035); w_local_set(b, 4);
+        w_block(b, WT_VOID); w_loop(b, WT_VOID);
+            w_local_get(b, 6); w_local_get(b, 7); w_i32_ge_u(b); w_br_if(b, 1);
+            w_local_get(b, 4); w_local_get(b, 5); w_local_get(b, 6); w_i32_add(b); w_i32_load8_u(b, 8); w_i32_xor(b);
+            w_i32_const(b, 16777619); w_i32_mul(b); w_local_set(b, 4);
+            w_local_get(b, 6); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 6); w_br(b, 0);
+        w_end(b); w_end(b);
+    w_else(b);
+        w_local_get(b, 1); w_i32_wrap_i64(b); w_local_set(b, 4);
+    w_end(b);
+    w_loop(b, WT_VOID);
+        w_local_get(b, 3); w_local_get(b, 4); w_local_get(b, 2); w_i32_and(b);
+        w_i32_const(b, 2); w_i32_shl(b); w_i32_add(b); w_local_tee(b, 6);
+        w_i32_load(b, 0); w_local_tee(b, 7); w_i32_eqz(b);
+        w_if(b, WT_VOID); w_local_get(b, 6); w_return(b); w_end(b);
+        w_local_get(b, 7); w_i64_load(b, 0); w_local_get(b, 1); w_call(b, rt.fn_seq);
+        w_if(b, WT_VOID); w_local_get(b, 6); w_return(b); w_end(b);
+        w_local_get(b, 4); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 4); w_br(b, 0);
+    w_end(b); w_unreachable(b);
+    wm_set_func_body(wm, rt.fn_prop_bucket, 6, 0, 0, b[..]);
+}
+
+fn w_index_entry(b: u8[>..]&, rt: const RtPlan&) {
+    w_local_get(b, 0); w_local_get(b, 4); w_i64_load(b, 0); w_call(b, rt.fn_prop_bucket);
+    w_local_get(b, 4); w_i32_store(b, 0);
+}
+
 fn emit_rt_prop_find_own(wm: WasmModule&, rt: const RtPlan&) {
     var b: u8[>..] = [];
     // params: 0=obj_ptr, 1=key_val; locals i32: 2=props, 3=len, 4=i, 5=entry
     w_local_get(b, 0); w_i32_eqz(b); w_if(b, WT_VOID); w_i32_const(b, 0); w_return(b); w_end(b);
+    w_local_get(b, 0); w_i32_load(b, 16); w_i32_const(b, PROP_INDEX_MIN); w_i32_ge_u(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 0); w_local_get(b, 1); w_call(b, rt.fn_prop_bucket); w_i32_load(b, 0); w_local_tee(b, 5);
+        w_if(b, WT_VOID);
+            w_local_get(b, 5); w_i32_load(b, 32); w_i32_const(b, PDF_DELETED); w_i32_and(b);
+            w_if(b, WT_VOID); w_i32_const(b, 0); w_return(b); w_end(b);
+            w_refresh_argument(b, 5);
+        w_end(b);
+        w_local_get(b, 5); w_return(b);
+    w_end(b);
     w_local_get(b, 0); w_i32_load(b, 8); w_local_set(b, 2);
     w_local_get(b, 0); w_i32_load(b, 12); w_local_set(b, 3);
     w_i32_const(b, 0); w_local_set(b, 4);
@@ -494,7 +545,10 @@ fn emit_rt_prop_def_raw(wm: WasmModule&, rt: const RtPlan&) {
         w_local_get(b, 6); w_i32_eqz(b);
         w_if(b, WT_I32); w_i32_const(b, 8); w_else(b); w_local_get(b, 6); w_i32_const(b, 2); w_i32_mul(b); w_end(b);
         w_local_set(b, 7);
-        w_local_get(b, 7); w_i32_const(b, PROP_ENTRY_SIZE); w_i32_mul(b); w_call(b, rt.fn_alloc); w_local_set(b, 8);
+        w_local_get(b, 7);
+        w_i32_const(b, PROP_ENTRY_SIZE + 8); w_i32_const(b, PROP_ENTRY_SIZE);
+        w_local_get(b, 7); w_i32_const(b, PROP_INDEX_MIN); w_i32_ge_u(b); w_select(b);
+        w_i32_mul(b); w_call(b, rt.fn_alloc); w_local_set(b, 8);
         w_local_get(b, 0); w_i32_load(b, 8); w_local_tee(b, 9);
         w_if(b, WT_VOID);
             w_local_get(b, 8); w_local_get(b, 9);
@@ -503,11 +557,25 @@ fn emit_rt_prop_def_raw(wm: WasmModule&, rt: const RtPlan&) {
         w_end(b);
         w_local_get(b, 0); w_local_get(b, 8); w_i32_store(b, 8);
         w_local_get(b, 0); w_local_get(b, 7); w_i32_store(b, 16);
+        w_local_get(b, 7); w_local_tee(b, 6); w_i32_const(b, PROP_INDEX_MIN); w_i32_ge_u(b);
+        w_if(b, WT_VOID);
+            // The entries moved. Rebuild buckets using their new addresses.
+            w_i32_const(b, 0); w_local_set(b, 9);
+            w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                w_local_get(b, 9); w_local_get(b, 5); w_i32_ge_u(b); w_br_if(b, 1);
+                w_local_get(b, 8); w_local_get(b, 9); w_i32_const(b, PROP_ENTRY_SIZE); w_i32_mul(b); w_i32_add(b);
+                w_local_tee(b, 4); w_i32_load(b, 32); w_i32_const(b, PDF_DELETED); w_i32_and(b); w_i32_eqz(b);
+                w_if(b, WT_VOID); w_index_entry(b, rt); w_end(b);
+                w_local_get(b, 9); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 9); w_br(b, 0);
+            w_end(b); w_end(b);
+        w_end(b);
     w_end(b);
     w_local_get(b, 0); w_i32_load(b, 8);
     w_local_get(b, 5); w_i32_const(b, PROP_ENTRY_SIZE); w_i32_mul(b); w_i32_add(b);
     w_local_tee(b, 4);
     w_local_get(b, 1); w_i64_store(b, 0);
+    w_local_get(b, 6); w_i32_const(b, PROP_INDEX_MIN); w_i32_ge_u(b);
+    w_if(b, WT_VOID); w_index_entry(b, rt); w_end(b);
     w_local_get(b, 4); w_i64_const(b, JS_UNDEF); w_i64_store(b, 8);
     w_local_get(b, 4); w_i64_const(b, JS_UNDEF); w_i64_store(b, 16);
     w_local_get(b, 4); w_i64_const(b, JS_UNDEF); w_i64_store(b, 24);

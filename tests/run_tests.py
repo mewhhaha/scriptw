@@ -1204,6 +1204,22 @@ try { new WeakRef(Symbol.for("x")); } catch (e) { print(e.name); }
         False,
     ),
     (
+        "property_growth_and_reinsertion",
+        """
+const o = {}, k = Symbol("k"), other = Symbol("k");
+o[k] = 4;
+for(let i = 0; i < 100; ++i) o["p" + i] = i;
+Object.defineProperty(o, "hidden", {get() { return this.p15 + this[k]; }});
+delete o.p1; delete o[k];
+for(let i = 100; i < 1024; ++i) o["p" + i] = i;
+print(o.p1, o[k], o.p256, "hidden" in o, o.p1023);
+o.p1 = 77; o[other] = 15; o[k] = 8;
+const keys = Reflect.ownKeys(o);
+print(keys.length, keys[1], keys[keys.length-3], keys[keys.length-2] === other, o.hidden, o.p1);
+""",
+        False,
+    ),
+    (
         "typed_array_factories_and_stable_sort",
         """
 const u = Uint16Array.from(new Set([30, 12, 31, 11]), (x, i) => x + i);
