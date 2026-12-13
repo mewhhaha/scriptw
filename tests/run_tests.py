@@ -731,6 +731,16 @@ print(/[Σ]/iu.test("ς"), /σ/i.test("Σ"), /[a-z]/i.test("ſ"));
         False,
     ),
     (
+        "unicode_sets_intersection_difference_and_prefixes",
+        r"""
+print(/^[\q{0|2|4|9\uFE0F\u20E3}--_]+$/v.test("029️⃣"));
+print(/^[[0-9]&&[2-5]]+$/v.test("352"), /^[[0-9]&&[2-5]]+$/v.test("012"));
+print(/^[\p{Emoji_Keycap_Sequence}--\q{9\uFE0F\u20E3}]$/v.test("9️⃣"),/^[\p{Emoji_Keycap_Sequence}--\q{9\uFE0F\u20E3}]$/v.test("7️⃣"));
+print(/^[\q{abc|ab|a}]bc$/v.test("abc"),/^[\q{abc|ab|a}]$/iv.test("AbC"));
+""",
+        False,
+    ),
+    (
         "regexp_basic",
         """
 const r1 = /^hello\\s+\\w+$/i;

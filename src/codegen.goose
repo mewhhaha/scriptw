@@ -1504,6 +1504,9 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_rx_slice = wm_reserve_func(wm, rt.ty_str_slice);
     rt.fn_rx_compile = wm_reserve_func(wm, rt.ty_i32_i32_i32);
     rt.fn_rx_case = wm_reserve_func(wm, rt.ty_i32_i32_i32);
+    var p_set: u8[5] = [WT_I32, WT_I32, WT_I32, WT_I32, WT_I32];
+    let ty_set = wm_add_type(wm, p_set[..], p_i32[..]);
+    rt.fn_rx_set = wm_reserve_func(wm, ty_set);
     rt.fn_rx_atom = wm_reserve_func(wm, ty_i32_i32_i32_i32);
     rt.fn_rx_run = wm_reserve_func(wm, ty_i32_i32_i32_i32);
     rt.fn_rx_member = wm_reserve_func(wm, rt.ty_i32_i32_i32);
@@ -1672,6 +1675,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rx_member(wm, rt);
     emit_rx_case(wm, rt);
     emit_rx_atom(wm, rt);
+    emit_rx_set(wm, rt);
     emit_rx_run(wm, rt, m);
     emit_rt_replace(wm, rt, m);
     emit_rt_regex_methods(wm, rt, m);
