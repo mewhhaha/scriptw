@@ -958,7 +958,7 @@ fn ee_register_list(ec: EeChecker&, m: Model&, a: const Ast&, start: i64, count:
     for i in count {
         let sid = a.ids[start + i];
         if sid < 0 { continue; }
-        var s = a.stmts[sid];
+        var s = a.stmts[ast_declaration(a, sid)];
         if s.kind == STMT_EXPORT_DECL || s.kind == STMT_EXPORT_DEFAULT { s = a.stmts[s.a]; }
         if s.kind == STMT_EXPORT_NAMED {
             if s.flags != 0 { ee_module_name(m, s.a, s.pos); }

@@ -136,6 +136,13 @@ function select(take, param) {
 }
 select(true, 3);
 select(false, 4);
+{
+  print(labelled());
+  function labelled() { return 3; }
+  print(labelled());
+  marker: function labelled() { return 4; }
+}
+print(labelled());
 let calls = 0;
 function lhs() { calls++; return 0; }
 try { lhs() += ++calls; } catch (e) { print(e.name, calls); }

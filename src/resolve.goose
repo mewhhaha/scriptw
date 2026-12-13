@@ -245,7 +245,7 @@ recursive fn res_bind_pat(r: Res&, a: const Ast&, pid: i64, kind: i64, func_id: 
 // binding outside the block. The function itself is created at block entry.
 recursive fn res_hoist_block_item(r: Res&, a: const Ast&, sid: i64, func_id: i64, depth: i64) {
     if sid < 0 { return; }
-    let s = a.stmts[sid];
+    let s = a.stmts[ast_declaration(a, sid)];
     if s.kind != STMT_FUNC {
         res_hoist_stmt(r, a, sid, func_id, depth);
         return;
@@ -647,7 +647,7 @@ recursive fn res_expr(r: Res&, a: const Ast&, eid: i64, func_id: i64) {
 fn res_declare_list(r: Res&, a: const Ast&, start: i64, count: i64, func_id: i64, depth: i64) {
     // Register lexical declarations (`let`/`const`/`class`) in this block first for TDZ visibility.
     for i in count {
-        var sid = a.ids[start + i];
+        var sid = ast_declaration(a, a.ids[start + i]);
         if sid < 0 { continue; }
         if a.stmts[sid].kind == STMT_EXPORT_DECL || (a.stmts[sid].kind == STMT_EXPORT_DEFAULT && (a.stmts[sid].flags & SF_EXPORT_STMT) != 0) {
             sid = a.stmts[sid].a;
@@ -670,6 +670,13 @@ fn res_declare_list(r: Res&, a: const Ast&, start: i64, count: i64, func_id: i64
         } else if s.kind == STMT_FUNC && r.func_name_binding[s.a] < 0 {
             let name = a.funcs[s.a].name_atom;
             if name >= 0 {
+                // Duplicate sloppy block declarations share a single
+                // lexical binding, including the Annex B copy to var.
+                let previous = res_lookup_in_scope(r, name, depth, func_id);
+                if previous >= 0 && r.bindings[previous].kind == BK_FUNC {
+                    r.func_name_binding[s.a] = previous;
+                    continue;
+                }
                 let bid = res_add_binding(r, name, BK_FUNC, func_id, false, false, false);
                 r.func_name_binding[s.a] = bid;
                 res_push_scope_binding(r, name, bid, depth, func_id);

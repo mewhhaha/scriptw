@@ -343,6 +343,15 @@ root struct Ast {
     is_module: bool = false,
 }
 
+// Labelled function declarations contribute names to the enclosing
+// statement list. Preserve the label for control flow and diagnostics.
+fn ast_declaration(a: const Ast&, sid: i64) -> i64 {
+    var body = sid;
+    while body >= 0 && a.stmts[body].kind == STMT_LABEL { body = a.stmts[body].b; }
+    if body >= 0 && a.stmts[body].kind == STMT_FUNC { return body; }
+    return sid;
+}
+
 fn ast_add_expr(a: Ast&, e: ExprNode) -> i64 {
     let id = a.exprs.len;
     a.exprs.push(e);
