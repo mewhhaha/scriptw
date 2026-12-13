@@ -95,18 +95,6 @@ fn cg_spill_args(b: u8[>..]&, rt: const RtPlan&, argc: i64, loc_sp: i64, loc_tmp
 }
 
 // Convert a key in `loc_key` to a string if it is neither TAG_STR nor TAG_SYM.
-fn cg_normalize_prop_key(b: u8[>..]&, rt: const RtPlan&, loc_key: i64) {
-    w_has_tag_local(b, loc_key, TAG_STR);
-    w_has_tag_local(b, loc_key, TAG_SYM);
-    w_i32_or(b);
-    w_i32_eqz(b);
-    w_if(b, WT_VOID);
-        w_local_get(b, loc_key);
-        w_call(b, rt.fn_to_str);
-        w_local_set(b, loc_key);
-    w_end(b);
-}
-
 // Analyze whether IrFunc `fid` is eligible for direct register-arg fast entry (returns fast_arity 0..4, or -1 if ineligible).
 fn cg_analyze_fast_arity(ir: const IrModule&, fid: i64) -> i64 {
     if fid == 0 { return -1; }
@@ -225,6 +213,25 @@ fn cg_bind_super(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, f: const 
         w_local_tee(b, tmp);
         w_local_get(b, base + f.this_cell); w_i32_wrap_i64(b); w_local_get(b, tmp); w_i64_store(b, 0);
     }
+}
+
+// SetFunctionName for computed methods and public accessor pairs.
+// Keys have already undergone ToPropertyKey. Symbol descriptions are
+// internal data and must not invoke a user-supplied description getter.
+fn cg_method_name(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, key: i64, method: i64, tmp: i64, prefix: const u8[:]) {
+    w_local_get(b, method); w_i32_wrap_i64(b); w_push_static_str_atom(b, wm, rt, m, ATOM_NAME);
+    if prefix.len > 0 { w_push_static_str(b, wm, rt, m, prefix); }
+    w_has_tag_local(b, key, TAG_SYM);
+    w_if(b, WT_I64);
+        w_global_get(b, rt.g_sym_desc); w_local_get(b, key); w_call(b, rt.fn_prop_find_own); w_i64_load(b, 8); w_local_set(b, tmp);
+        w_has_tag_local(b, tmp, TAG_STR);
+        w_if(b, WT_I64);
+            w_push_static_str(b, wm, rt, m, "["); w_local_get(b, tmp); w_call(b, rt.fn_str_concat);
+            w_push_static_str(b, wm, rt, m, "]"); w_call(b, rt.fn_str_concat);
+        w_else(b); w_push_static_str(b, wm, rt, m, ""); w_end(b);
+    w_else(b); w_local_get(b, key); w_end(b);
+    if prefix.len > 0 { w_call(b, rt.fn_str_concat); }
+    w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
 }
 
 fn cg_key(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: const Model&, key: i64, base: i64) {
@@ -841,7 +848,15 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_local_set(b, T2); // val
             w_local_set(b, T1); // key
             w_local_set(b, T0); // obj
-            cg_normalize_prop_key(b, rt, T1);
+            w_property_key(b, rt, T1);
+            if op.b == 1 || op.c == 1 { cg_method_name(b, wm, rt, m, T1, T2, T3, ""); }
+            if op.b == 1 {
+                w_local_get(b, T0); w_i32_wrap_i64(b); w_local_get(b, T1); w_call(b, rt.fn_prop_find_own); w_local_tee(b, S2);
+                w_if(b, WT_VOID);
+                    w_local_get(b, S2); w_i32_load(b, 32); w_i32_const(b, PDF_CONFIG); w_i32_and(b); w_i32_eqz(b);
+                    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Cannot redefine method"); w_end(b);
+                w_end(b);
+            }
             w_local_get(b, T0); w_i32_wrap_i64(b);
             w_local_get(b, T1);
             w_local_get(b, T2);
@@ -853,7 +868,8 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_local_set(b, T2); // fn
             w_local_set(b, T1); // key
             w_local_set(b, T0); // obj
-            cg_normalize_prop_key(b, rt, T1);
+            w_property_key(b, rt, T1);
+            if op.b != 2 { cg_method_name(b, wm, rt, m, T1, T2, T3, if op.a == 0 { "get " } else { "set " }); }
             w_local_get(b, T0); w_i32_wrap_i64(b); w_local_tee(b, S1);
             if op.b == 2 {
                 w_local_get(b, S1); w_i32_load(b, 20); w_i32_const(b, OF_NO_EXT); w_i32_and(b);
@@ -876,11 +892,15 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_local_get(b, S2); w_i64_load(b, if op.a == 0 { 16 } else { 24 }); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
                 w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Duplicate private accessor"); w_end(b);
             }
-            // Ensure PDF_ACCESSOR bit is set on entry flags (offset 32).
-            w_local_get(b, S2);
-            w_local_get(b, S2); w_i32_load(b, 32);
-            w_i32_const(b, PDF_ACCESSOR); w_i32_or(b);
-            w_i32_store(b, 32);
+            if op.b != 2 {
+                w_local_get(b, S2); w_i32_load(b, 32); w_i32_const(b, PDF_CONFIG); w_i32_and(b); w_i32_eqz(b);
+                w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Cannot redefine accessor"); w_end(b);
+                w_local_get(b, S2); w_i32_load(b, 32); w_i32_const(b, PDF_ACCESSOR); w_i32_and(b); w_i32_eqz(b);
+                w_if(b, WT_VOID);
+                    for i in 3 { w_local_get(b, S2); w_i64_const(b, JS_UNDEF); w_i64_store(b, 8 + 8*i); }
+                w_end(b);
+                w_local_get(b, S2); w_i32_const(b, if op.b == 1 { PDF_ACCESSOR | PDF_CONFIG } else { PDF_ACCESSOR | PDF_ENUM | PDF_CONFIG }); w_i32_store(b, 32);
+            }
             // Store getter (offset 16) or setter (offset 24).
             w_local_get(b, S2);
             w_local_get(b, T2);

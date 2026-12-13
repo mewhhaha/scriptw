@@ -1283,7 +1283,7 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
                 if (p.flags & PF_COMPUTED) != 0 {
                     low_expr(lc, m, a, r, ir, ctx, p.key_expr);
                     ir_emit(ir, IR_CLOSURE, fid, home, 0);
-                    ir_emit(ir, IR_DEF_ELEM, 0, 0, 0);
+                    ir_emit(ir, IR_DEF_ELEM, 0, 0, 1);
                 } else {
                     ir_emit(ir, IR_CLOSURE, fid, home, 0);
                     ir_emit(ir, IR_DEF_PROP, p.key_atom, 0, 0);

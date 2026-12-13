@@ -1917,6 +1917,13 @@ fn emit_rt_new_fn(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_LENGTH);
     w_local_get(b, 2); w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64);
     w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+    // Reserve name before prototype so later name inference preserves
+    // the observable creation order of compiled functions.
+    w_local_get(b, 3); w_i32_const(b, 0); w_i32_le_s(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_NAME);
+        w_push_static_str(b, wm, rt, m, ""); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+    w_end(b);
     // Non-builtin JS functions get an automatic `.prototype` object with `.constructor = fn`.
     w_local_get(b, 3); w_i32_const(b, 2); w_i32_add(b); w_i32_const(b, 2); w_i32_le_u(b);
     w_if(b, WT_VOID);
