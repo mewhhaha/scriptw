@@ -3504,7 +3504,13 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_if(b, WT_VOID);
                 w_local_get(b, 14); w_if(b, WT_VOID);
                     w_local_get(b, 20); w_push_static_str(b, wm, rt, m, "toLocaleString"); w_call(b, rt.fn_prop_get);
-                    w_call_no_args(b, rt, 20); w_local_set(b, 20);
+                    // ECMA-402 always passes exactly locales and options.
+                    w_global_get(b, rt.g_arg_sp); w_local_set(b, 11);
+                    for i in 2 { w_local_get(b, 11); w_bi_arg(b, i); w_i64_store(b, 8 * i); }
+                    w_local_get(b, 11); w_i32_const(b, 16); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
+                    w_local_get(b, 20); w_local_get(b, 11); w_i32_const(b, 2); w_i64_const(b, JS_UNDEF);
+                    w_call(b, rt.fn_call); w_local_set(b, 20);
+                    w_local_get(b, 11); w_global_set(b, rt.g_arg_sp);
                 w_end(b);
                 w_has_tag_local(b, 20, TAG_SYM); w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Cannot stringify symbol"); w_end(b);
                 w_local_get(b, 18); w_local_get(b, 20); w_call(b, rt.fn_to_str); w_call(b, rt.fn_str_concat); w_local_set(b, 18);

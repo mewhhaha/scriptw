@@ -68,6 +68,17 @@ let f; (f) = function() {}; print(f.name.length);
         False,
     ),
     (
+        "array_locale_forwarding",
+        """
+const options = {minimumFractionDigits: 3};
+const spy = {toLocaleString(...args) {return args.length + "/" + (args[1] === options)}};
+print([spy].toLocaleString());
+print([spy, 0, null, 2].toLocaleString("th-u-nu-thai", options, true));
+print(new Float64Array([0,2]).toLocaleString("th-u-nu-thai", options));
+        """,
+        False,
+    ),
+    (
         "intl_segments_iterators_and_display_names",
         """
         for (const granularity of ["word","sentence","grapheme"]) {
