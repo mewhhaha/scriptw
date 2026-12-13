@@ -589,7 +589,7 @@ recursive fn parse_class(l: Lexer&, m: Model&, a: Ast&, st: ParserState, is_expr
     cst.strict = true; // Class bodies are always strict.
     cst.depth += 1;
     var name_atom: i64 = -1;
-    if l.cur.kind == TK_IDENT {
+    if l.cur.kind == TK_IDENT || (l.cur.kind == TK_KW_AWAIT && !a.is_module) {
         name_atom = parse_ident_atom(l, m, cst);
     } else if !is_expr {
         model_error(m, DIAG_SYNTAX, l.cur.start, "class declaration requires a name");

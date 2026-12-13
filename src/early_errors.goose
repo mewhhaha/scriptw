@@ -35,6 +35,7 @@ struct EeCtx {
 }
 
 root struct EeChecker {
+    in_static_block: bool = false,
     unicode_keys: u8[>..] = [],
     decls: EeDecl[>..<] = [],
     labels: EeLabel[>..<] = [],
@@ -46,6 +47,9 @@ fn ee_is_restricted_strict_ident(atom: i64) -> bool {
 }
 
 fn ee_check_scope_decl(ec: EeChecker&, m: Model&, scope_mark: i64, atom: i64, is_lex: bool, is_const: bool, is_param: bool, strict: bool, pos: i64, sloppy_block_fn: bool) {
+    if ec.in_static_block && atom >= 0 && model_atom_bytes(m, atom) == "await" {
+        model_error(m, DIAG_EARLY, pos, "await binding in class static block");
+    }
     if strict && ee_is_restricted_strict_ident(atom) {
         model_error(m, DIAG_EARLY, pos, "cannot bind 'eval' or 'arguments' in strict mode");
         return;
@@ -134,6 +138,8 @@ recursive fn ee_check_pat_exprs(ec: EeChecker&, m: Model&, a: const Ast&, pid: i
 }
 
 recursive fn ee_check_func(ec: EeChecker&, m: Model&, a: const Ast&, fid: i64, ctx: EeCtx) {
+    let enclosing_static = ec.in_static_block;
+    ec.in_static_block = false;
     let f = a.funcs[fid];
     var fctx = EeCtx {
         strict: ctx.strict || ((f.flags & FN_STRICT) != 0),
@@ -197,6 +203,7 @@ recursive fn ee_check_func(ec: EeChecker&, m: Model&, a: const Ast&, fid: i64, c
     }
     ec.decls.resize(decl_mark, EeDecl {});
     ec.labels.resize(lbl_mark, EeLabel {});
+    ec.in_static_block = enclosing_static;
 }
 
 fn ee_check_private(ec: const EeChecker&, m: Model&, a: const Ast&, atom: i64, pos: i64) {
@@ -278,7 +285,10 @@ recursive fn ee_check_class(ec: EeChecker&, m: Model&, a: const Ast&, cid: i64, 
             if p.val_expr >= 0 { ee_check_expr(ec, m, a, p.val_expr, field); }
         } else if p.kind == PROP_STATIC_BLOCK {
             let sctx = EeCtx { strict: true, allow_super_property: true, forbid_arguments: true, var_scope: ec.decls.len };
+            let enclosing_static = ec.in_static_block;
+            ec.in_static_block = true;
             ee_check_stmt(ec, m, a, p.val_expr, sctx, ec.decls.len);
+            ec.in_static_block = enclosing_static;
         }
     }
     ec.private_props.resize(mark, 0);
