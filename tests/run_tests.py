@@ -1226,6 +1226,34 @@ print(new Token().read());
         False,
     ),
     (
+        "sloppy_eval_declarations",
+        r"""
+let dynamic = "outer";
+function test(run) {
+  function read() { return dynamic; }
+  let x=2; var y=4;
+  print(read());
+  if (run) eval("var dynamic = 8; function get() { 'use strict'; return [dynamic,y,this===undefined] }; var y=42");
+  print(read(), y, typeof get);
+  if(run) { print(get().join(),get?.().join()); print(delete dynamic, read()); }
+  try { eval("var x=3"); } catch (e) { print(e.name); }
+}
+test(false); test(true);
+function p(x=eval("var value='p'"),get=()=>value) {
+  eval("var value='body'");
+  print(get(), value);
+}
+p();
+function* gen(){eval("var value=10"); yield value; yield eval("++value")}
+print([...gen()].join());
+function conflict(x=eval("var x=1")) {}
+try { conflict(); } catch(e) {print(e.name);}
+eval("var ev_global=12; function ev_fun(){return ev_global}");
+print(ev_fun(),delete ev_global,delete ev_fun);
+""",
+        False,
+    ),
+    (
         "eval_without_dynamic_source",
         """
 const x = {toString() { throw Error("coerced"); }};

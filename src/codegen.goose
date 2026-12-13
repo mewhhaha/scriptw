@@ -426,6 +426,9 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_i64_const(b, JS_TDZ);
         } else if c == IR_POP {
             w_drop(b);
+        } else if c == IR_SWAP {
+            w_local_set(b, T0); w_local_set(b, T1);
+            w_local_get(b, T0); w_local_get(b, T1);
         } else if c == IR_DUP {
             w_local_tee(b, T0);
             w_local_get(b, T0);
@@ -1098,6 +1101,27 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_global_get(b, rt.g_agent); w_call(b, rt.fn_promise_new); w_local_tee(b, T0); w_i64_store(b, 32);
                 w_local_get(b, T0);
             w_else(b); w_i64_const(b, JS_UNDEF); w_end(b);
+        } else if c == IR_EVAL_ENV {
+            w_i32_const(b, 0); w_call(b, rt.fn_new_obj);
+            w_local_tee(b, T0); w_i32_wrap_i64(b); w_i32_const(b, OF_EVAL_ENV); w_i32_store(b, 20);
+            w_local_get(b, T0);
+        } else if c == IR_ENV_THIS {
+            w_local_set(b, T0);
+            w_has_tag_local(b, T0, TAG_OBJ);
+            w_if(b, WT_VOID);
+                w_local_get(b, T0); w_i32_wrap_i64(b); w_i32_load(b, 20); w_i32_const(b, OF_EVAL_ENV); w_i32_and(b);
+                w_if(b, WT_VOID); w_i64_const(b, JS_UNDEF); w_local_set(b, T0); w_end(b);
+            w_end(b);
+            w_local_get(b, T0);
+        } else if c == IR_EVAL_DECLARE {
+            w_i32_wrap_i64(b); w_local_set(b, S0);
+            w_local_get(b, S0); w_push_static_str_atom(b, wm, rt, m, op.a); w_call(b, rt.fn_prop_find_own); w_i32_eqz(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, S0); w_i32_load(b, 20); w_i32_const(b, OF_NO_EXT); w_i32_and(b);
+                w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Cannot declare binding on non-extensible global object"); w_end(b);
+                w_local_get(b, S0); w_push_static_str_atom(b, wm, rt, m, op.a);
+                w_i64_const(b, JS_UNDEF); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
+            w_end(b);
         } else if c == IR_SOURCE_MATCH {
             w_global_get(b, if op.a == SOURCE_FUNCTION { rt.g_intrinsic_function } else { rt.g_intrinsic_eval });
             w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b); w_i64_eq(b);

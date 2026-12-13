@@ -3,6 +3,7 @@ import std;
 import model;
 import ast;
 
+const BK_EVAL_ENV: i64 = 17;
 const BK_HOME: i64 = 14;
 const BK_TARGET: i64 = 15;
 const BK_INITIALIZER: i64 = 16;
@@ -21,6 +22,9 @@ const BK_WITH: i64 = 11;
 const BK_SELF: i64 = 10;
 
 struct Binding {
+    eval_decl: bool = false,
+    eval_target: i64 = -1, // existing binding, dynamic scope object, or -1 for global
+    eval_upval: i64 = -1,
     initial_from: i64 = -1,
     private_base: i64 = -1, // first binding of a contiguous group of private names
     module_slot: i64 = -1,
@@ -43,6 +47,10 @@ struct UpvalueSpec {
 }
 
 struct FuncResolve {
+    eval_conflict: bool = false,
+    eval_env: i64 = -1,
+    resolving_params: bool = false,
+    body_depth: i64 = 0,
     param_environment: bool = false,
     initializer: i64 = -1,
     initializer_uv: i64 = -1,
@@ -214,7 +222,7 @@ recursive fn res_bind_pat(r: Res&, a: const Ast&, pid: i64, kind: i64, func_id: 
         if is_var_hoist && func_id > 0 {
             let separate = r.funcs[func_id].param_environment;
             if separate { initial_from = res_lookup_in_scope(r, p.a, depth - 1, func_id); }
-            if initial_from < 0 && p.a == ATOM_ARGUMENTS && (a.funcs[func_id-1].flags & FN_ARROW) == 0 {
+            if initial_from < 0 && p.a == ATOM_ARGUMENTS && (a.funcs[func_id-1].flags & (FN_ARROW | FN_EVAL)) == 0 {
                 initial_from = res_identifier(r, a, p.a, func_id);
                 if !separate {
                     res_push_scope_binding(r, p.a, initial_from, depth, func_id);
@@ -379,6 +387,62 @@ recursive fn res_param_expressions(a: const Ast&, pid: i64) -> bool {
     return false;
 }
 
+// A non-strict eval can create bindings after a closure has captured
+// its outer scope. Use a hidden, null-prototype object in that scope,
+// shared through the same cells as with environments. No entry exists
+// until the guarded call executes. Parameter and body scopes can differ.
+fn res_eval_environment(r: Res&, fid: i64, depth: i64) {
+    let bid = res_add_binding(r, -3, BK_EVAL_ENV, fid, false, false, false);
+    res_push_scope_binding(r, -3, bid, depth, fid);
+    r.funcs[fid].eval_env = bid;
+    r.with_depth += 1;
+}
+
+// EvalDeclarationInstantiation uses the surrounding variable environment.
+// Keep hoisted descriptors for initialization, but remove their synthetic
+// local bindings before resolving references and assignment patterns.
+fn res_eval_declarations(r: Res&, a: const Ast&, fid: i64, mark: i64) {
+    var owner = fid;
+    while owner > 0 && (a.funcs[owner - 1].flags & FN_EVAL) != 0 && !r.funcs[owner].is_strict {
+        if (a.funcs[owner - 1].flags & FN_GLOBAL_SOURCE) != 0 { owner = 0; break; }
+        owner = r.funcs[owner].parent_func;
+    }
+    let frame = r.funcs[owner];
+    for j in r.env_stack.len - mark {
+        let item = r.env_stack[mark + j];
+        let bid = item.binding_id;
+        var target = frame.eval_env;
+        var i = mark;
+        while i > 0 {
+            i -= 1;
+            let outer = r.env_stack[i];
+            if outer.func_id < owner { break; }
+            if outer.atom != item.atom { continue; }
+            if outer.binding_id < 0 {
+                if frame.resolving_params { r.funcs[fid].eval_conflict = true; }
+                else { target = res_identifier(r, a, item.atom, owner); }
+                break;
+            }
+            let kind = r.bindings[outer.binding_id].kind;
+            if kind == BK_CATCH { continue; }
+            if kind == BK_SELF { break; }
+            if kind == BK_LET || kind == BK_CONST || kind == BK_CLASS || kind == BK_IMPORT ||
+               (kind == BK_FUNC && outer.scope_depth > frame.body_depth) ||
+               (kind == BK_PARAM && frame.resolving_params) {
+                r.funcs[fid].eval_conflict = true;
+            } else { target = outer.binding_id; }
+            break;
+        }
+        r.bindings[bid].eval_decl = true;
+        r.bindings[bid].eval_target = target;
+        if target >= 0 && !r.bindings[target].is_global {
+            let up = res_ensure_upval(r, fid, target);
+            r.bindings[bid].eval_upval = up;
+        }
+    }
+    r.env_stack.resize(mark, ScopeEntry {});
+}
+
 recursive fn res_func(r: Res&, a: const Ast&, ast_fid: i64, parent_func: i64) {
     let fid = ast_fid + 1;
     let f = a.funcs[ast_fid];
@@ -394,6 +458,9 @@ recursive fn res_func(r: Res&, a: const Ast&, ast_fid: i64, parent_func: i64) {
         res_push_scope_binding(r, f.name_atom, nbid, depth - 1, fid);
         r.func_name_binding[ast_fid] = nbid;
     }
+
+    let saved_with_depth = r.with_depth;
+    if (f.flags & FN_EVAL_SCOPE) != 0 { res_eval_environment(r, fid, depth - 1); }
 
     // Non-arrow functions get a synthetic `this` binding so nested arrows can capture lexical `this`.
     if (f.flags & FN_ARROW) == 0 {
@@ -416,10 +483,12 @@ recursive fn res_func(r: Res&, a: const Ast&, ast_fid: i64, parent_func: i64) {
     if !simple {
         for j in r.bindings.len - first_param { r.bindings[first_param + j].is_tdz = true; }
     }
+    r.funcs[fid].resolving_params = true;
     for i in f.params_len {
         res_pat_defaults_and_assign(r, a, a.ids[f.params_start + i], fid, false);
     }
 
+    r.funcs[fid].resolving_params = false;
     // A closure in a parameter expression must retain the parameter
     // environment even if the body redeclares a name with var.
     if !simple {
@@ -428,10 +497,16 @@ recursive fn res_func(r: Res&, a: const Ast&, ast_fid: i64, parent_func: i64) {
         }
     }
     let body_depth = if r.funcs[fid].param_environment { depth + 1 } else { depth };
+    r.funcs[fid].body_depth = body_depth;
+    if (f.flags & FN_EVAL_SCOPE) != 0 && r.funcs[fid].param_environment {
+        res_eval_environment(r, fid, depth);
+    }
     if f.body_stmt >= 0 {
         let blk = a.stmts[f.body_stmt];
         if blk.kind == STMT_BLOCK {
+            let before = r.env_stack.len;
             for i in blk.b { res_hoist_stmt(r, a, a.ids[blk.a + i], fid, body_depth); }
+            if (f.flags & FN_EVAL) != 0 && !r.funcs[fid].is_strict { res_eval_declarations(r, a, fid, before); }
             res_stmt_list(r, a, blk.a, blk.b, fid, body_depth);
         } else {
             res_hoist_stmt(r, a, f.body_stmt, fid, body_depth);
@@ -441,6 +516,7 @@ recursive fn res_func(r: Res&, a: const Ast&, ast_fid: i64, parent_func: i64) {
         res_expr(r, a, f.body_expr, fid);
     }
 
+    r.with_depth = saved_with_depth;
     if simple && !r.funcs[fid].is_strict && r.funcs[fid].arguments_binding >= 0 {
         r.funcs[fid].mapped_args = true;
         for i in f.params_len {

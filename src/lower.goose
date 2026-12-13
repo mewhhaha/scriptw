@@ -103,6 +103,17 @@ fn low_check_write(ir: IrModule&, r: const Res&, bid: i64, upval: i64) {
 
 fn low_emit_binding_set(ir: IrModule&, m: Model&, r: const Res&, bid: i64, upval: i64, is_init: bool, is_strict: bool) {
     let b = r.bindings[bid];
+    if b.eval_decl {
+        if b.eval_target < 0 { ir_emit(ir, IR_GLOBAL_SET, b.atom, 0, 0); }
+        else if r.bindings[b.eval_target].kind == BK_EVAL_ENV {
+            ir_emit(ir, IR_UPVAL_GET, b.eval_upval, 0, 0);
+            ir_emit(ir, IR_SWAP, 0, 0, 0);
+            ir_emit(ir, IR_PROP_SET, b.atom, 0, 1);
+            ir_emit(ir, IR_POP, 0, 0, 0);
+        } else if r.bindings[b.eval_target].is_global { ir_emit(ir, IR_GLOBAL_SET, b.atom, 0, 0); }
+        else { ir_emit(ir, IR_UPVAL_SET, b.eval_upval, 0, 0); }
+        return;
+    }
     if !is_init && b.is_const {
         ir_emit(ir, IR_POP, 0, 0, 0);
         if b.kind == BK_SELF && !is_strict { return; }
@@ -846,6 +857,7 @@ recursive fn low_callee(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, i
         let base = low_with_receiver(ir, r, ctx, r.expr_with[callee], ce.a);
         low_ident_read(ir, r, callee, ce.a, base, 0);
         ir_emit(ir, IR_LOCAL_GET, base, 0, 0);
+        ir_emit(ir, IR_ENV_THIS, 0, 0, 0);
     } else {
         low_expr(lc, m, a, r, ir, ctx, callee);
         ir_emit(ir, IR_UNDEF, 0, 0, 0);
@@ -1298,6 +1310,7 @@ recursive fn low_chain_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
             let env = low_with_receiver(ir, r, ctx, r.expr_with[e.a], ce.a);
             low_ident_read(ir, r, e.a, ce.a, env, 0);
             ir_emit(ir, IR_LOCAL_GET, env, 0, 0);
+            ir_emit(ir, IR_ENV_THIS, 0, 0, 0);
             ir_emit(ir, IR_LOCAL_SET, base, 0, 0);
         } else {
             low_chain_expr(lc, m, a, r, ir, ctx, e.a, out, depth, base, delete_id);
@@ -1335,7 +1348,7 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
     ir_emit(ir, IR_LOCAL_GET, callee, 0, 0);
     ir_emit(ir, IR_SOURCE_MATCH, e.source_kind, 0, 0);
     ir_emit(ir, IR_IF_VAL, 0, 0, 0);
-    if e.source_func < 0 {
+    if e.source_func < 0 || r.funcs[e.source_func + 1].eval_conflict {
         ir_emit(ir, IR_THROW_ERR, model_intern(m, "Invalid source text"), 4, 0);
         ir_emit(ir, IR_UNDEF, 0, 0, 0);
     } else {
@@ -2919,6 +2932,14 @@ fn low_init_func_bindings(ir: IrModule&, r: const Res&, func_id: i64) {
     for bid in r.bindings.len {
         let b = r.bindings[bid];
         if b.func_id != func_id { continue; }
+        if b.eval_decl {
+            if b.eval_target < 0 || r.bindings[b.eval_target].kind == BK_EVAL_ENV {
+                if b.eval_target < 0 { ir_emit(ir, IR_REALM_GLOBAL, 0, 0, 0); }
+                else { ir_emit(ir, IR_UPVAL_GET, b.eval_upval, 0, 0); }
+                ir_emit(ir, IR_EVAL_DECLARE, b.atom, 0, 0);
+            }
+            continue;
+        }
         if b.is_global {
             ir_emit(ir, IR_GLOBAL_DECL, b.atom, 0, 0);
             continue;
@@ -2932,7 +2953,9 @@ fn low_init_func_bindings(ir: IrModule&, r: const Res&, func_id: i64) {
             }
             continue;
         }
-        if b.kind == BK_HOME {
+        if b.kind == BK_EVAL_ENV {
+            ir_emit(ir, IR_EVAL_ENV, 0, 0, 0);
+        } else if b.kind == BK_HOME {
             ir_emit(ir, IR_HOME_OBJECT, 0, 0, 0);
         } else if b.kind == BK_TARGET {
             ir_emit(ir, IR_NEW_TARGET, 0, 0, 0);

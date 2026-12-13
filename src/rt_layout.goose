@@ -73,6 +73,7 @@ const GC_BIN_BYTES: i64 = GC_LARGE_BASE + 23 * 4;
 const OK_SHADOW_REALM: i64 = 55;
 const OK_REGISTRY: i64 = 54;
 const OK_WEAK_REF: i64 = 26;
+const OF_EVAL_ENV: i64 = 16384;
 const OF_DERIVED: i64 = 8192;
 const OF_GENERATOR: i64 = 2048;
 const GEN_START: i64 = 0;

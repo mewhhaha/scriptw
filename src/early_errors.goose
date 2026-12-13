@@ -21,6 +21,7 @@ struct EeLabel {
 }
 
 struct EeCtx {
+    owner: i64 = -1,
     strict: bool = false,
     in_func: bool = false,
     allow_new_target: bool = false,
@@ -184,6 +185,7 @@ recursive fn ee_check_func(ec: EeChecker&, m: Model&, a: const Ast&, fid: i64, c
     ec.in_static_block = false;
     let f = a.funcs[fid];
     var fctx = EeCtx {
+        owner: fid,
         strict: ctx.strict || ((f.flags & FN_STRICT) != 0),
         in_func: true,
         loop_depth: 0,
@@ -1346,6 +1348,7 @@ fn ee_source_site(ec: EeChecker&, m: const Model&, a: const Ast&, eid: i64, ctx:
     }
     var site = SourceSite { eid: eid, kind: kind };
     if kind == SOURCE_DIRECT {
+        site.context.owner = ctx.owner;
         site.context.strict = ctx.strict;
         site.context.allow_super_call = ctx.allow_super_call;
         site.context.allow_super_property = ctx.allow_super_property;
@@ -1471,6 +1474,9 @@ fn ee_prepare_source(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite) {
         if !syntax { return; }
         fid = -1;
     } else {
+        if site.kind == SOURCE_DIRECT && site.context.owner >= 0 && (a.funcs[fid].flags & FN_STRICT) == 0 {
+            a.funcs[site.context.owner].flags |= FN_EVAL_SCOPE;
+        }
         ee_finish(check, a);
         for nested in check.sites {
             var next = nested;
