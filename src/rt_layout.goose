@@ -527,6 +527,7 @@ const BI_PLAIN_TO_YM: i64 = 651;
 const BI_PLAIN_WITH: i64 = 652;
 const BI_PLAIN_CAL: i64 = 653;
 const BI_PLAIN_CLOCK: i64 = 654;
+const BI_PLAIN_REFERENCE: i64 = 655; // internal conversion for Duration options
 const BI_NOW_DATE: i64 = 850;
 const BI_NOW_DATETIME: i64 = 851;
 const BI_NOW_TIME: i64 = 852;
@@ -902,6 +903,7 @@ root struct RtPlan {
     fn_init_realm: i64 = -1,
     fn_zoned_parse: i64 = -1,
     fn_zone_offset: i64 = -1,
+    fn_offset_minutes: i64 = -1,
     fn_instant_format: i64 = -1,
     fn_zoned: i64 = -1,
     fn_duration: i64 = -1,
