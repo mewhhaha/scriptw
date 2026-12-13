@@ -88,7 +88,7 @@ def parse_frontmatter(src: str) -> dict:
     m = FRONTMATTER_RE.search(src)
     if not m:
         return meta
-    fm = m.group(1)
+    fm = m.group(1).replace("\r\n", "\n").replace("\r", "\n")
     meta["flags"] = parse_list_field(fm, "flags")
     meta["includes"] = parse_list_field(fm, "includes")
     meta["features"] = parse_list_field(fm, "features")
