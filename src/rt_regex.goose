@@ -94,7 +94,10 @@ fn rx_captures(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, indices: bo
                     w_local_get(b, 10 + k); w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64); w_call(b, rt.fn_arr_push);
                 }
             } else {
-                w_local_get(b, 4); w_local_get(b, 10); w_local_get(b, 11); w_call(b, rt.fn_rx_slice);
+                w_local_get(b, 10); w_i32_eqz(b);
+                w_local_get(b, 11); w_local_get(b, 4); w_i32_load(b, 0); w_i32_eq(b); w_i32_and(b);
+                w_if(b, WT_I64); w_local_get(b, 14);
+                w_else(b); w_local_get(b, 4); w_local_get(b, 10); w_local_get(b, 11); w_call(b, rt.fn_rx_slice); w_end(b);
             }
         w_end(b); w_local_set(b, 18);
         w_local_get(b, dst); w_local_get(b, 18); w_call(b, rt.fn_arr_push); w_drop(b);

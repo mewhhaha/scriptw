@@ -583,7 +583,17 @@ fn emit_rx_run(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 w_if(b, WT_VOID);
                     w_local_get(b, 5); w_i32_load(b, 16);
                     w_if(b, WT_VOID); rx_save(b, wm, rt, m, 1); rx_next(b); w_br(b, 2); w_end(b);
-                    rx_save(b, wm, rt, m, 0);
+                    // A consuming scalar followed by an absolute end
+                    // assertion has exactly one viable stopping position.
+                    // Avoid copying every capture for every input point.
+                    rx_load(b, 5, 4, 12);
+                    rx_peek(b, 12, 0, RX_END);
+                    w_local_get(b, 12); w_i32_load(b, 28); w_i32_const(b, 4); w_i32_and(b); w_i32_eqz(b); w_i32_and(b);
+                    rx_eq(b, 9, RX_OPEN); rx_eq(b, 9, RX_REF); w_i32_or(b); w_i32_eqz(b); w_i32_and(b);
+                    w_if(b, WT_VOID);
+                        w_local_get(b, 6); w_local_get(b, 21); w_i32_eq(b);
+                        w_if(b, WT_VOID); rx_next(b); w_br(b, 3); w_end(b);
+                    w_else(b); rx_save(b, wm, rt, m, 0); w_end(b);
                 w_end(b);
                 rx_const(b, 8, 0);
                 rx_eq(b, 9, RX_OPEN);
