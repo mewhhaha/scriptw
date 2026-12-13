@@ -30,6 +30,7 @@ struct EeCtx {
     in_generator: bool = false,
     allow_await: bool = false,
     in_params: bool = false,
+    label_base: i64 = 0,
     var_scope: i64 = 0,
 }
 
@@ -180,6 +181,7 @@ recursive fn ee_check_func(ec: EeChecker&, m: Model&, a: const Ast&, fid: i64, c
     }
     fctx.allow_await = (f.flags & FN_ASYNC) != 0;
     fctx.in_generator = (f.flags & FN_GEN) != 0;
+    fctx.label_base = ec.labels.len;
     fctx.var_scope = ec.decls.len;
     // Arrows inherit the surrounding super and arguments bindings.
     if (f.flags & FN_ARROW) != 0 {
@@ -263,6 +265,12 @@ recursive fn ee_check_class(ec: EeChecker&, m: Model&, a: const Ast&, cid: i64, 
     let c = a.classes[cid];
     var cctx = ctx;
     cctx.strict = true;
+    if c.name_atom >= 0 && c.name_atom != ATOM_DEFAULT {
+        ee_identifier(m, c.name_atom, c.pos, cctx, a.is_module || ec.in_static_block);
+        if ee_is_restricted_strict_ident(c.name_atom) {
+            model_error(m, DIAG_EARLY, c.pos, "invalid class name in strict mode");
+        }
+    }
     if c.super_expr >= 0 { ee_check_expr(ec, m, a, c.super_expr, cctx); }
     // Class heritage sees only the outer private environment. Collect all
     // names before visiting keys and initializers to allow forward references.
@@ -313,12 +321,14 @@ recursive fn ee_check_class(ec: EeChecker&, m: Model&, a: const Ast&, cid: i64, 
             ee_check_func(ec, m, a, p.val_expr, method);
         } else if p.kind == PROP_FIELD {
             var field = cctx;
+            field.allow_await = false;
+            field.in_generator = false;
             field.allow_super_call = false;
             field.allow_super_property = true;
             field.forbid_arguments = true;
             if p.val_expr >= 0 { ee_check_expr(ec, m, a, p.val_expr, field); }
         } else if p.kind == PROP_STATIC_BLOCK {
-            let sctx = EeCtx { strict: true, allow_super_property: true, forbid_arguments: true, var_scope: ec.decls.len };
+            let sctx = EeCtx { strict: true, allow_super_property: true, forbid_arguments: true, label_base: ec.labels.len, var_scope: ec.decls.len };
             let enclosing_static = ec.in_static_block;
             ec.in_static_block = true;
             ee_check_stmt(ec, m, a, p.val_expr, sctx, ec.decls.len);
@@ -847,6 +857,10 @@ recursive fn ee_check_expr(ec: EeChecker&, m: Model&, a: const Ast&, eid: i64, c
         ee_check_expr(ec, m, a, e.b, ctx);
     } else if e.kind == EXPR_PRIVATE_IN {
         ee_check_private(ec, m, a, e.a, e.pos);
+        let rhs = a.exprs[e.b];
+        if rhs.kind == EXPR_FUNC && (rhs.flags & EF_PAREN) == 0 && (a.funcs[rhs.a].flags & FN_ARROW) != 0 {
+            model_error(m, DIAG_EARLY, rhs.pos, "arrow after private in requires parentheses");
+        }
         ee_check_expr(ec, m, a, e.b, ctx);
     } else if e.kind == EXPR_COND {
         ee_check_expr(ec, m, a, e.a, ctx);
@@ -1135,8 +1149,9 @@ recursive fn ee_check_stmt(ec: EeChecker&, m: Model&, a: const Ast&, sid: i64, c
     } else if s.kind == STMT_BREAK {
         if s.a >= 0 {
             var found = false;
+            ee_identifier(m, s.a, s.pos, ctx, a.is_module || ec.in_static_block);
             var i = ec.labels.len - 1;
-            while i >= 0 {
+            while i >= ctx.label_base {
                 if ec.labels[i].atom == s.a { found = true; break; }
                 i -= 1;
             }
@@ -1147,8 +1162,9 @@ recursive fn ee_check_stmt(ec: EeChecker&, m: Model&, a: const Ast&, sid: i64, c
     } else if s.kind == STMT_CONTINUE {
         if s.a >= 0 {
             var found = false;
+            ee_identifier(m, s.a, s.pos, ctx, a.is_module || ec.in_static_block);
             var i = ec.labels.len - 1;
-            while i >= 0 {
+            while i >= ctx.label_base {
                 if ec.labels[i].atom == s.a {
                     if !ec.labels[i].is_loop {
                         model_error(m, DIAG_EARLY, s.pos, "continue label does not denote an iteration statement");
@@ -1185,8 +1201,9 @@ recursive fn ee_check_stmt(ec: EeChecker&, m: Model&, a: const Ast&, sid: i64, c
         }
         if s.d >= 0 { ee_check_stmt(ec, m, a, s.d, ctx, scope_mark); }
     } else if s.kind == STMT_LABEL {
+        ee_identifier(m, s.a, s.pos, ctx, a.is_module || ec.in_static_block);
         var i = ec.labels.len - 1;
-        while i >= 0 {
+        while i >= ctx.label_base {
             if ec.labels[i].atom == s.a {
                 model_error(m, DIAG_EARLY, s.pos, "duplicate enclosing label");
                 break;

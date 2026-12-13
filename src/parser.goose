@@ -733,7 +733,12 @@ recursive fn parse_class(l: Lexer&, m: Model&, a: Ast&, st: ParserState, is_expr
             var init_e: i64 = -1;
             if l.cur.kind == TK_ASSIGN {
                 lex_next(l, m);
-                init_e = parse_assign_expr(l, m, a, cst, false);
+                // Field initializers do not inherit Await or Yield from
+                // the surrounding function. Computed keys still do.
+                var field = cst;
+                field.in_async = false;
+                field.in_gen = false;
+                init_e = parse_assign_expr(l, m, a, field, false);
             }
             parse_semi(l, m);
             if auto_accessor {
@@ -1119,20 +1124,17 @@ recursive fn parse_primary(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i6
         let atom = parse_ident_atom(l, m, nst);
         return ast_add_expr(a, ExprNode { kind: EXPR_IDENT, a: atom, pos: pos });
     }
-    if tok.kind == TK_PRIVATE {
-        lex_next(l, m);
-        if l.cur.kind == TK_KW_IN {
-            lex_next(l, m);
-            let rhs = parse_unary(l, m, a, nst);
-            return ast_add_expr(a, ExprNode { kind: EXPR_PRIVATE_IN, a: tok.atom, b: rhs, pos: pos });
-        }
-        model_error(m, DIAG_SYNTAX, pos, "unexpected private identifier");
-        return -1;
-    }
-
     model_error(m, DIAG_SYNTAX, pos, "unexpected token in expression");
     if tok.kind != TK_EOF { lex_next(l, m); }
     return -1;
+}
+
+fn parse_member_name(l: Lexer&, m: Model&) -> i64 {
+    if l.cur.kind != TK_IDENT && l.cur.kind != TK_PRIVATE && !parse_is_prop_name_kw(l.cur.kind) {
+        model_error(m, DIAG_SYNTAX, l.cur.start, "expected identifier after property access");
+        return ATOM_EMPTY;
+    }
+    return parse_prop_name_atom(l, m);
 }
 
 recursive fn parse_lhs_expr(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i64 {
@@ -1142,7 +1144,7 @@ recursive fn parse_lhs_expr(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i
         lex_next(l, m);
         if l.cur.kind == TK_DOT {
             lex_next(l, m);
-            if l.cur.kind == TK_IDENT && l.cur.atom == ATOM_TARGET {
+            if l.cur.kind == TK_IDENT && l.cur.atom == ATOM_TARGET && (l.cur.flags & TF_ESCAPED) == 0 {
                 lex_next(l, m);
                 expr = ast_add_expr(a, ExprNode { kind: EXPR_NEW_TARGET, pos: pos });
             } else {
@@ -1171,7 +1173,7 @@ recursive fn parse_lhs_expr(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i
             lex_next(l, m);
             var flags: i64 = 0;
             if l.cur.kind == TK_PRIVATE { flags |= EF_PRIVATE; }
-            let prop = parse_prop_name_atom(l, m);
+            let prop = parse_member_name(l, m);
             expr = ast_add_expr(a, ExprNode { kind: EXPR_MEMBER, a: expr, b: prop, flags: flags, pos: mpos });
         } else if l.cur.kind == TK_LBRACK {
             lex_next(l, m);
@@ -1195,7 +1197,7 @@ recursive fn parse_lhs_expr(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i
             } else {
                 var flags: i64 = EF_OPTIONAL;
                 if l.cur.kind == TK_PRIVATE { flags |= EF_PRIVATE; }
-                let prop = parse_prop_name_atom(l, m);
+                let prop = parse_member_name(l, m);
                 expr = ast_add_expr(a, ExprNode { kind: EXPR_MEMBER, a: expr, b: prop, flags: flags, pos: mpos });
             }
         } else if l.cur.kind == TK_TPL_NO_SUB || l.cur.kind == TK_TPL_HEAD {
@@ -1232,7 +1234,7 @@ recursive fn parse_member_expr(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -
         lex_next(l, m);
         if l.cur.kind == TK_DOT {
             lex_next(l, m);
-            if l.cur.kind == TK_IDENT && l.cur.atom == ATOM_TARGET {
+            if l.cur.kind == TK_IDENT && l.cur.atom == ATOM_TARGET && (l.cur.flags & TF_ESCAPED) == 0 {
                 lex_next(l, m);
                 expr = ast_add_expr(a, ExprNode { kind: EXPR_NEW_TARGET, pos: pos });
             }
@@ -1256,7 +1258,7 @@ recursive fn parse_member_expr(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -
             lex_next(l, m);
             var flags: i64 = 0;
             if l.cur.kind == TK_PRIVATE { flags |= EF_PRIVATE; }
-            let prop = parse_prop_name_atom(l, m);
+            let prop = parse_member_name(l, m);
             expr = ast_add_expr(a, ExprNode { kind: EXPR_MEMBER, a: expr, b: prop, flags: flags, pos: mpos });
         } else if l.cur.kind == TK_LBRACK {
             lex_next(l, m);
@@ -1303,7 +1305,18 @@ recursive fn parse_unary(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i64 
 }
 
 recursive fn parse_binary(l: Lexer&, m: Model&, a: Ast&, st: ParserState, min_prec: i64, no_in: bool) -> i64 {
-    var left = parse_unary(l, m, a, st);
+    var left: i64 = -1;
+    // PrivateIdentifier in ShiftExpression is a relational production,
+    // never a primary expression or a for-in binding.
+    if l.cur.kind == TK_PRIVATE && !no_in && min_prec <= parse_bin_prec(TK_KW_IN, false) {
+        let key = l.cur;
+        lex_next(l, m);
+        parse_expect(l, m, TK_KW_IN, "expected 'in' after private name");
+        let rhs = parse_binary(l, m, a, st, parse_bin_prec(TK_KW_IN, false) + 1, false);
+        left = ast_add_expr(a, ExprNode { kind: EXPR_PRIVATE_IN, a: key.atom, b: rhs, pos: key.start });
+    } else {
+        left = parse_unary(l, m, a, st);
+    }
     while !m.has_error {
         let op_tok = l.cur;
         let prec = parse_bin_prec(op_tok.kind, no_in);
