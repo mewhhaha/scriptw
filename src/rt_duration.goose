@@ -9,6 +9,7 @@ import rt_obj;
 import rt_collection;
 import rt_bigint;
 import rt_instant;
+import rt_date;
 
 fn w_duration_range(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Invalid duration"); w_end(b);
@@ -25,13 +26,91 @@ fn w_duration_field(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, k: i64
     w_end(b);
 }
 
+// Consume a signed ISO duration. A fractional time field must be last.
+// Extend the fraction to nine digits before scaling to avoid a binary64
+// fraction losing a nanosecond (e.g. PT0.999999999H).
+fn w_duration_parse(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_local_get(b, 16); w_i32_wrap_i64(b); w_local_tee(b, 5); w_i32_load(b, 0);
+    date_advance(b, 8); w_local_get(b, 5); w_i32_add(b); w_local_set(b, 6);
+    date_is(b, 45); w_local_tee(b, 13); date_is(b, 43); w_i32_or(b);
+    w_if(b, WT_VOID); date_advance(b, 1); w_end(b);
+    date_peek(b); w_i32_const(b, 32); w_i32_or(b); w_i32_const(b, 112); w_i32_ne(b); w_duration_range(b, wm, rt, m);
+    date_advance(b, 1);
+    // 7 = first allowed unit, 8 = time part, 9 = fraction length,
+    // 10 = field index. Require at least one field after P and after T.
+    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+        date_is(b, 84); date_is(b, 116); w_i32_or(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 8); w_duration_range(b, wm, rt, m);
+            w_i32_const(b, 1); w_local_set(b, 8); w_i32_const(b, 4); w_local_set(b, 7); date_advance(b, 1);
+        w_end(b);
+        instant_digit(b); w_i32_eqz(b); w_duration_range(b, wm, rt, m);
+        w_f64_const(b, 0.0); w_local_set(b, 21);
+        w_loop(b, WT_VOID);
+            w_local_get(b, 21); w_f64_const(b, 10.0); w_f64_mul(b);
+            date_peek(b); w_i32_const(b, 48); w_i32_sub(b); w_f64_convert_i32_u(b); w_f64_add(b); w_local_set(b, 21);
+            date_advance(b, 1); instant_digit(b); w_br_if(b, 0);
+        w_end(b);
+        w_local_get(b, 21); w_f64_const(b, 9007199254740992.0); w_f64_ge(b); w_duration_range(b, wm, rt, m);
+        date_is(b, 46); date_is(b, 44); w_i32_or(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 8); w_i32_eqz(b); w_duration_range(b, wm, rt, m);
+            date_advance(b, 1); instant_digit(b); w_i32_eqz(b); w_duration_range(b, wm, rt, m);
+            w_loop(b, WT_VOID);
+                w_local_get(b, 12); w_i32_const(b, 10); w_i32_mul(b); w_local_set(b, 12);
+                instant_digit(b); w_if(b, WT_VOID);
+                    w_local_get(b, 12); date_peek(b); w_i32_add(b); w_i32_const(b, 48); w_i32_sub(b); w_local_set(b, 12);
+                    date_advance(b, 1);
+                w_end(b);
+                w_local_get(b, 9); w_i32_const(b, 1); w_i32_add(b); w_local_tee(b, 9); w_i32_const(b, 9); w_i32_lt_u(b); w_br_if(b, 0);
+            w_end(b);
+        w_end(b);
+        date_peek(b); w_i32_const(b, 32); w_i32_or(b); w_local_set(b, 11);
+        w_i32_const(b, 7); w_local_set(b, 10);
+        let letters: i64[7] = [121, 109, 119, 100, 104, 109, 115];
+        for k in 7 {
+            w_local_get(b, 11); w_i32_const(b, letters[k]); w_i32_eq(b);
+            w_local_get(b, 8); if k < 4 { w_i32_eqz(b); } w_i32_and(b);
+            w_if(b, WT_VOID); w_i32_const(b, k); w_local_set(b, 10); w_local_get(b, 21); w_local_set(b, 22 + k); w_end(b);
+        }
+        w_local_get(b, 10); w_i32_const(b, 7); w_i32_eq(b);
+        w_local_get(b, 10); w_local_get(b, 7); w_i32_lt_u(b); w_i32_or(b); w_duration_range(b, wm, rt, m);
+        w_local_get(b, 10); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 7);
+        date_advance(b, 1);
+        w_local_get(b, 5); w_local_get(b, 6); w_i32_eq(b); w_br_if(b, 1);
+        w_local_get(b, 9); w_duration_range(b, wm, rt, m); w_br(b, 0);
+    w_end(b); w_end(b);
+    w_local_get(b, 9); w_if(b, WT_VOID);
+        w_local_get(b, 12); w_f64_convert_i32_u(b);
+        w_local_get(b, 10); w_i32_const(b, 4); w_i32_eq(b);
+        w_if(b, WT_F64); w_f64_const(b, 3600.0);
+        w_else(b);
+            w_f64_const(b, 60.0); w_f64_const(b, 1.0); w_local_get(b, 10); w_i32_const(b, 5); w_i32_eq(b); w_select(b);
+        w_end(b);
+        w_f64_mul(b); w_local_set(b, 21);
+        for k in 5 {
+            let divisor = if k == 0 { 60000000000.0 } else if k == 1 { 1000000000.0 } else if k == 2 { 1000000.0 } else if k == 3 { 1000.0 } else { 1.0 };
+            w_local_get(b, 10); w_i32_const(b, k + 5); w_i32_lt_u(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 21); w_f64_const(b, divisor); w_f64_div(b); w_f64_floor(b); w_local_set(b, 27 + k);
+                w_local_get(b, 21); w_local_get(b, 27 + k); w_f64_const(b, divisor); w_f64_mul(b); w_f64_sub(b); w_local_set(b, 21);
+            w_end(b);
+        }
+    w_end(b);
+    w_local_get(b, 13); w_if(b, WT_VOID);
+        for k in 10 { w_local_get(b, 22 + k); w_f64_neg(b); w_local_set(b, 22 + k); }
+    w_end(b);
+}
+
 fn w_duration_bag(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     let names: const u8[:][10] = ["years", "months", "weeks", "days", "hours", "minutes", "seconds", "milliseconds", "microseconds", "nanoseconds"];
     let order: i64[10] = [3, 4, 8, 7, 5, 1, 9, 6, 2, 0];
     w_bi_arg(b, 0); w_local_set(b, 16);
+    w_has_tag_local(b, 16, TAG_STR); w_is_op(b, BI_DURATION_FROM); w_i32_and(b);
+    w_if(b, WT_VOID); w_duration_parse(b, wm, rt, m);
+    w_else(b);
     w_is_objlike_local(b, 16); w_i32_eqz(b);
     w_if(b, WT_VOID);
-        w_has_tag_local(b, 16, TAG_STR); w_duration_range(b, wm, rt, m);
         w_type_error(b, wm, rt, m, "Expected a duration-like object");
     w_end(b);
     w_local_get(b, 16); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, OK_DURATION); w_i32_eq(b);
@@ -47,6 +126,111 @@ fn w_duration_bag(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 10); w_i32_eqz(b);
         w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "No duration fields"); w_end(b);
     w_end(b);
+    w_end(b);
+}
+
+fn w_duration_limit(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_local_get(b, 7); w_local_set(b, 5); big_abs(b, rt, 5);
+    w_local_get(b, 5); w_ns_scale(b, rt, 9007199254740992); w_ns_scale(b, rt, 1000000000);
+    w_call(b, rt.fn_big_mul); w_call(b, rt.fn_big_cmp); w_i32_const(b, 0); w_i32_ge_s(b); w_duration_range(b, wm, rt, m);
+}
+
+// Balance an exact signed nanosecond count (local 7), starting at the
+// largest requested unit (local 10). Division truncates towards zero.
+fn w_duration_balance(b: u8[>..]&, rt: const RtPlan&) {
+    let scale: i64[6] = [86400000000000, 3600000000000, 60000000000, 1000000000, 1000000, 1000];
+    for k in 6 {
+        w_local_get(b, 10); w_i32_const(b, 3 + k); w_i32_le_u(b);
+        w_if(b, WT_VOID);
+            w_ns_scale(b, rt, scale[k]); w_local_set(b, 5);
+            w_local_get(b, 7); w_local_get(b, 5); w_i32_const(b, 0); w_call(b, rt.fn_big_divmod);
+            w_call(b, rt.fn_big_double); w_local_set(b, 25 + k);
+            w_local_get(b, 7); w_local_get(b, 5); w_i32_const(b, 1); w_call(b, rt.fn_big_divmod); w_local_set(b, 7);
+        w_end(b);
+    }
+    w_local_get(b, 7); w_call(b, rt.fn_big_double); w_local_set(b, 31);
+}
+
+fn w_duration_arithmetic(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_bi_arg(b, 0); w_local_set(b, 15);
+    w_builtin_one(b, rt, BI_DURATION_FROM, 15, 11); w_i32_wrap_i64(b); w_local_tee(b, 13); w_i32_load(b, 24); w_local_set(b, 14);
+    w_i32_const(b, 9); w_local_set(b, 10);
+    for k in 9 {
+        let field = 8 - k;
+        w_local_get(b, 8); w_f64_load(b, field * 8); w_f64_const(b, 0.0); w_f64_ne(b);
+        w_local_get(b, 14); w_f64_load(b, field * 8); w_f64_const(b, 0.0); w_f64_ne(b); w_i32_or(b);
+        if field < 3 { w_duration_range(b, wm, rt, m); }
+        else { w_if(b, WT_VOID); w_i32_const(b, field); w_local_set(b, 10); w_end(b); }
+    }
+    w_is_op(b, BI_DURATION_ADD);
+    w_if(b, WT_I32);
+        w_local_get(b, 9); w_i32_load(b, 32); w_local_get(b, 13); w_i32_load(b, 32); w_call(b, rt.fn_big_add);
+    w_else(b);
+        w_local_get(b, 9); w_i32_load(b, 32); w_local_get(b, 13); w_i32_load(b, 32); w_call(b, rt.fn_big_sub);
+    w_end(b);
+    w_local_set(b, 7); w_duration_limit(b, wm, rt, m);
+    w_duration_balance(b, rt);
+}
+
+// Write an unsigned component. Non-fractional units fit in 53 bits.
+fn w_duration_digits(b: u8[>..]&, field: i64) {
+    w_local_get(b, field); w_f64_abs(b); w_i64_trunc_sat_f64_s(b); w_local_set(b, 15);
+    w_i64_const(b, 1); w_local_set(b, 16);
+    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+        w_local_get(b, 16); w_i64_const(b, 10); w_i64_mul(b); w_local_tee(b, 17); w_local_get(b, 15); w_i64_gt_u(b); w_br_if(b, 1);
+        w_local_get(b, 17); w_local_set(b, 16); w_br(b, 0);
+    w_end(b); w_end(b);
+    w_loop(b, WT_VOID);
+        w_local_get(b, 5); w_local_get(b, 15); w_local_get(b, 16); w_i64_div_u(b); w_i32_wrap_i64(b);
+        w_i32_const(b, 48); w_i32_add(b); w_i32_store8(b, 0); date_advance(b, 1);
+        w_local_get(b, 15); w_local_get(b, 16); w_i64_rem_u(b); w_local_set(b, 15);
+        w_local_get(b, 16); w_i64_const(b, 10); w_i64_div_u(b); w_local_tee(b, 16); w_i64_eqz(b); w_i32_eqz(b); w_br_if(b, 0);
+    w_end(b);
+}
+
+fn w_duration_text(b: u8[>..]&, rt: const RtPlan&) {
+    // ISO output preserves years through minutes as stored. Only the
+    // subsecond components carry into seconds.
+    w_ns_scale(b, rt, 0); w_local_set(b, 7);
+    let scale: i64[4] = [1000000000, 1000000, 1000, 1];
+    for k in 4 {
+        w_local_get(b, 7); w_local_get(b, 28 + k); w_f64_abs(b); w_call(b, rt.fn_big_number); w_i32_wrap_i64(b);
+        w_ns_scale(b, rt, scale[k]); w_call(b, rt.fn_big_mul); w_call(b, rt.fn_big_add); w_local_set(b, 7);
+    }
+    w_ns_scale(b, rt, 1000000000); w_local_set(b, 6);
+    w_local_get(b, 7); w_local_get(b, 6); w_i32_const(b, 0); w_call(b, rt.fn_big_divmod); w_call(b, rt.fn_big_double); w_local_set(b, 28);
+    w_local_get(b, 7); w_local_get(b, 6); w_i32_const(b, 1); w_call(b, rt.fn_big_divmod); w_call(b, rt.fn_big_double); w_local_set(b, 29);
+    w_i32_const(b, MEM_TMP_BUF); w_local_set(b, 5);
+    w_local_get(b, 9); w_i32_load(b, 28); w_i32_const(b, 0); w_i32_lt_s(b);
+    w_if(b, WT_VOID); w_date_char(b, 45); w_end(b);
+    w_date_char(b, 80);
+    let letters: i64[6] = [89, 77, 87, 68, 72, 77];
+    for k in 6 {
+        w_local_get(b, 22 + k); w_f64_const(b, 0.0); w_f64_ne(b);
+        w_if(b, WT_VOID);
+            if k >= 4 {
+                w_local_get(b, 10); w_i32_eqz(b); w_if(b, WT_VOID); w_date_char(b, 84); w_end(b);
+                w_i32_const(b, 1); w_local_set(b, 10);
+            }
+            w_duration_digits(b, 22 + k); w_date_char(b, letters[k]);
+        w_end(b);
+    }
+    w_local_get(b, 9); w_i32_load(b, 28); w_i32_eqz(b);
+    w_local_get(b, 28); w_local_get(b, 29); w_f64_add(b); w_f64_const(b, 0.0); w_f64_ne(b); w_i32_or(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 10); w_i32_eqz(b); w_if(b, WT_VOID); w_date_char(b, 84); w_end(b);
+        w_duration_digits(b, 28);
+        w_local_get(b, 29); w_f64_const(b, 0.0); w_f64_ne(b);
+        w_if(b, WT_VOID);
+            w_date_char(b, 46); w_date_digits(b, 29, 9);
+            w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                w_local_get(b, 5); w_i32_const(b, 1); w_i32_sub(b); w_i32_load8_u(b, 0); w_i32_const(b, 48); w_i32_ne(b); w_br_if(b, 1);
+                date_advance(b, -1); w_br(b, 0);
+            w_end(b); w_end(b);
+        w_end(b);
+        w_date_char(b, 83);
+    w_end(b);
+    w_i32_const(b, MEM_TMP_BUF); w_local_get(b, 5); w_i32_const(b, MEM_TMP_BUF); w_i32_sub(b); w_call(b, rt.fn_str_alloc); w_return(b);
 }
 
 fn w_duration_new(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
@@ -71,9 +255,7 @@ fn w_duration_new(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             }
         w_end(b);
     }
-    w_local_get(b, 7); w_local_set(b, 5); big_abs(b, rt, 5);
-    w_local_get(b, 5); w_ns_scale(b, rt, 9007199254740992); w_ns_scale(b, rt, 1000000000);
-    w_call(b, rt.fn_big_mul); w_call(b, rt.fn_big_cmp); w_i32_const(b, 0); w_i32_ge_s(b); w_duration_range(b, wm, rt, m);
+    w_duration_limit(b, wm, rt, m);
     w_global_get(b, rt.g_duration_proto); w_local_set(b, 9);
     w_bi_case(b, BI_DURATION_CTOR);
         w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get); w_local_set(b, 16);
@@ -126,11 +308,17 @@ fn emit_duration(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 w_local_get(b, 8); w_local_get(b, 5); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_f64_load(b, 0);
                 w_call(b, rt.fn_box_f64); w_return(b);
             w_end(b);
-            for k in 10 {
-                w_local_get(b, 8); w_f64_load(b, k * 8); w_local_set(b, 22 + k);
-                w_bi_case(b, BI_DURATION_ABS); w_local_get(b, 22 + k); w_f64_abs(b); w_local_set(b, 22 + k); w_end(b);
-                w_bi_case(b, BI_DURATION_NEGATED); w_local_get(b, 22 + k); w_f64_neg(b); w_local_set(b, 22 + k); w_end(b);
-            }
+            w_is_op(b, BI_DURATION_ADD); w_is_op(b, BI_DURATION_SUBTRACT); w_i32_or(b);
+            w_if(b, WT_VOID); w_duration_arithmetic(b, wm, rt, m);
+            w_else(b);
+                for k in 10 {
+                    w_local_get(b, 8); w_f64_load(b, k * 8); w_local_set(b, 22 + k);
+                    w_bi_case(b, BI_DURATION_ABS); w_local_get(b, 22 + k); w_f64_abs(b); w_local_set(b, 22 + k); w_end(b);
+                    w_bi_case(b, BI_DURATION_NEGATED); w_local_get(b, 22 + k); w_f64_neg(b); w_local_set(b, 22 + k); w_end(b);
+                }
+                w_local_get(b, 0); w_i32_const(b, BI_DURATION_JSON); w_i32_ge_u(b);
+                w_if(b, WT_VOID); w_duration_text(b, rt); w_end(b);
+            w_end(b);
         w_end(b);
         w_is_op(b, BI_DURATION_FROM); w_is_op(b, BI_DURATION_WITH); w_i32_or(b);
         w_if(b, WT_VOID); w_duration_bag(b, wm, rt, m); w_end(b);
