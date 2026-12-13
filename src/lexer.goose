@@ -1,5 +1,6 @@
 // Full ECMAScript lexer with template literal brace tracking and parser-driven RegExp rescanning.
 import std;
+import unicode_data;
 import model;
 
 const TK_EOF: i64 = 0;
@@ -156,6 +157,49 @@ fn lex_is_id_part(c: u8) -> bool {
     return lex_is_id_start(c) || (c >= '0' && c <= '9');
 }
 
+// Return the scalar and the number of source bytes consumed. Always
+// advance on malformed input so diagnostics cannot stall tokenization.
+fn lex_scalar(s: const u8[:], pos: i64) -> i64, i64 {
+    let c = s[pos] as i64;
+    if c < 128 { return c, 1; }
+    if c < 194 || c > 244 { return -1, 1; }
+    let n: i64 = if c < 224 { 2 } else if c < 240 { 3 } else { 4 };
+    if pos + n > s.len { return -1, 1; }
+    var cp = c & (127 >> n);
+    for j in n - 1 {
+        let v = s[pos + j + 1] as i64;
+        if (v & 192) != 128 { return -1, 1; }
+        cp = (cp << 6) | (v & 63);
+    }
+    if (n == 3 && cp < 2048) || (n == 4 && cp < 65536) || cp > 0x10ffff { return -1, n; }
+    return cp, n;
+}
+
+fn lex_scalar_bound(data: const u8[:], i: i64) -> i64 {
+    return (data[i] as i64) | ((data[i+1] as i64) << 8) | ((data[i+2] as i64) << 16);
+}
+
+fn lex_identifier_scalar(cp: i64, first: bool) -> bool {
+    if cp < 0 { return false; }
+    if cp < 128 { return if first { lex_is_id_start(cp as! u8) } else { lex_is_id_part(cp as! u8) }; }
+    if cp == 0x200c || cp == 0x200d { return !first; }
+    let ranges = if first { unicode_id_start() } else { unicode_id_continue() };
+    var lo: i64 = 0;
+    var hi = ranges.len / 8;
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if cp < lex_scalar_bound(ranges, mid * 8) { hi = mid; }
+        else if cp > lex_scalar_bound(ranges, mid * 8 + 4) { lo = mid + 1; }
+        else { return true; }
+    }
+    return false;
+}
+
+fn lex_space_separator(cp: i64) -> bool {
+    return cp == 160 || cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200a) ||
+           cp == 0x202f || cp == 0x205f || cp == 0x3000 || cp == 0xfeff;
+}
+
 fn lex_push_utf8(out: u8[>..]&, cp: i64) {
     if cp < 0x80 {
         out.push(cp as! u8);
@@ -252,16 +296,11 @@ fn lex_skip_ws(l: Lexer&, m: Model&) {
             l.nl_before = true;
             l.pos += 1;
             if c == '\r' && l.pos < n && m.src[l.pos] == '\n' { l.pos += 1; }
-        } else if c == 0xC2 && l.pos + 1 < n && m.src[l.pos + 1] == 0xA0 {
-            // NBSP
-            l.pos += 2;
-        } else if c == 0xEF && l.pos + 2 < n && m.src[l.pos + 1] == 0xBB && m.src[l.pos + 2] == 0xBF {
-            // UTF-8 BOM
-            l.pos += 3;
-        } else if c == 0xE2 && l.pos + 2 < n && m.src[l.pos + 1] == 0x80 && (m.src[l.pos + 2] == 0xA8 || m.src[l.pos + 2] == 0xA9) {
-            // LS / PS
-            l.nl_before = true;
-            l.pos += 3;
+        } else if c >= 128 {
+            let cp, width = lex_scalar(m.src[..], l.pos);
+            if cp == 0x2028 || cp == 0x2029 { l.nl_before = true; }
+            else if !lex_space_separator(cp) { break; }
+            l.pos += width;
         } else if c == '/' && l.pos + 1 < n && m.src[l.pos + 1] == '/' {
             l.pos += 2;
             while l.pos < n && m.src[l.pos] != '\n' && m.src[l.pos] != '\r' {
@@ -657,17 +696,20 @@ fn lex_scan_ident(l: Lexer&, m: Model&, is_private: bool, start: i64, nl: bool) 
             }
             // Escapes must decode to identifier characters. Join controls
             // are allowed only after the first character.
-            let initial = l.buf.len == 0;
-            if (cp < 128 && !(if initial { lex_is_id_start(cp as! u8) } else { lex_is_id_part(cp as! u8) })) ||
-                (initial && (cp == 0x200C || cp == 0x200D)) || (cp >= 0xD800 && cp <= 0xDFFF) || cp > 0x10FFFF {
+            if !lex_identifier_scalar(cp, l.buf.len == 0) {
                 model_error(m, DIAG_SYNTAX, start, "invalid escaped identifier character");
                 break;
             }
             lex_push_utf8(l.buf, cp);
-        } else if lex_is_id_part(c) {
-            if l.buf.len == 0 && (!lex_is_id_start(c) || (c == 0xE2 && l.pos + 2 < n && m.src[l.pos + 1] == 0x80 && (m.src[l.pos + 2] == 0x8C || m.src[l.pos + 2] == 0x8D))) {
-                model_error(m, DIAG_SYNTAX, start, "invalid identifier start");
+        } else if c >= 128 {
+            let cp, width = lex_scalar(m.src[..], l.pos);
+            if lex_space_separator(cp) || cp == 0x2028 || cp == 0x2029 { break; }
+            if !lex_identifier_scalar(cp, l.buf.len == 0) {
+                model_error(m, DIAG_SYNTAX, l.pos, "invalid identifier character");
             }
+            l.buf.append(m.src[l.pos..l.pos + width]);
+            l.pos += width;
+        } else if lex_is_id_part(c) {
             l.buf.push(c);
             l.pos += 1;
         } else {

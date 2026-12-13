@@ -69,6 +69,7 @@ fn parse_is_prop_name_kw(kind: i64) -> bool {
 fn parse_ident_atom(l: Lexer&, m: Model&, st: ParserState) -> i64 {
     let tok = l.cur;
     if tok.kind == TK_IDENT {
+        if model_atom_bytes(m, tok.atom) == "enum" { model_error(m, DIAG_SYNTAX, tok.start, "reserved word used as identifier"); }
         // An escape can spell a property name, but cannot disguise a reserved word.
         if (tok.flags & TF_ESCAPED) != 0 {
             let kw = lex_keyword_kind(model_atom_bytes(m, tok.atom));

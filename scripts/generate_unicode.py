@@ -184,3 +184,11 @@ with out.open("w") as f:
             f.write('    out.append("' + literal(blob[i:i+384]) + '");\n')
         f.write("}\n")
 print(f"{len(properties)} names, {len(offsets)} range lists, {len(directory) + len(data) + len(sequences)} bytes")
+
+# Compiler-only tables for validating literal and escaped identifiers.
+# Fixed-width scalar pairs allow binary search without arena allocation.
+with out.open("a") as f:
+    for key in ("ID_Start", "ID_Continue"):
+        blob = b"".join(struct.pack("<II", *pair) for pair in properties[key])
+        f.write(f'\nfn unicode_{key.lower()}() -> const u8[:] {{\n')
+        f.write('    return "' + literal(blob) + '";\n}\n')
