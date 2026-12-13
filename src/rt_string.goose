@@ -134,3 +134,141 @@ fn string_raw(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 18); w_return(b);
     w_end(b);
 }
+
+// Search on UTF-16 indices, including positions in the middle of pairs.
+// Convert the receiver, check @@match, then convert needle and position.
+fn string_search(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    rx_between(b, 0, BI_STR_INDEX_OF, BI_STR_ENDS_WITH);
+    w_if(b, WT_VOID);
+        string_receiver(b, wm, rt, m);
+        w_bi_arg(b, 0); w_local_set(b, 16);
+        rx_between(b, 0, BI_STR_INCLUDES, BI_STR_ENDS_WITH); w_local_tee(b, 14); w_is_objlike_local(b, 16); w_i32_and(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 16); w_i64_const(b, TAG_SYM | SYM_MATCH); w_call(b, rt.fn_prop_get);
+            w_local_tee(b, 17); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
+            w_if(b, WT_I32); w_local_get(b, 16); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, OK_REGEXP); w_i32_eq(b);
+            w_else(b); w_local_get(b, 17); w_call(b, rt.fn_to_bool); w_end(b);
+            w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "RegExp is not a valid search string"); w_end(b);
+        w_end(b);
+        w_local_get(b, 16); rx_string(b, wm, rt, m, 16);
+        for k in 2 {
+            w_local_get(b, 15 + k); w_i32_wrap_i64(b); w_i32_const(b, 0); w_call(b, rt.fn_rx_units);
+            w_local_tee(b, 9 + k); w_i32_load(b, 0); w_local_set(b, 8 - k);
+        }
+        w_bi_arg(b, 1); w_local_tee(b, 17); w_call(b, rt.fn_to_num); w_local_set(b, 21);
+        w_is_op(b, BI_STR_LAST_INDEX_OF); w_local_get(b, 21); w_local_get(b, 21); w_f64_ne(b); w_i32_and(b);
+        w_is_op(b, BI_STR_ENDS_WITH); w_local_get(b, 17); w_i64_const(b, JS_UNDEF); w_i64_eq(b); w_i32_and(b); w_i32_or(b);
+        w_if(b, WT_I32); w_local_get(b, 8);
+        w_else(b); w_local_get(b, 21); w_i32_trunc_sat_f64_u(b); w_end(b); w_local_tee(b, 5);
+        w_local_get(b, 8); w_i32_gt_u(b); w_if(b, WT_VOID); w_local_get(b, 8); w_local_set(b, 5); w_end(b);
+        w_local_get(b, 8); w_local_get(b, 7); w_i32_sub(b); w_local_set(b, 11);
+        w_i32_const(b, -1); w_local_set(b, 13);
+        w_block(b, WT_VOID);
+            w_local_get(b, 7); w_local_get(b, 8); w_i32_gt_u(b); w_br_if(b, 0);
+            w_bi_case(b, BI_STR_ENDS_WITH);
+                w_local_get(b, 5); w_local_get(b, 7); w_i32_sub(b); w_local_set(b, 5);
+            w_end(b);
+            w_is_op(b, BI_STR_LAST_INDEX_OF); w_local_get(b, 5); w_local_get(b, 11); w_i32_gt_u(b); w_i32_and(b);
+            w_if(b, WT_VOID); w_local_get(b, 11); w_local_set(b, 5); w_end(b);
+            w_loop(b, WT_VOID);
+                w_local_get(b, 5); w_local_get(b, 11); w_i32_gt_u(b); w_br_if(b, 1);
+                rx_at(b, 9, 5); w_local_set(b, 12);
+                w_i32_const(b, 0); w_local_set(b, 6);
+                w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                    w_local_get(b, 6); w_local_get(b, 7); w_i32_eq(b);
+                    w_if(b, WT_VOID); w_local_get(b, 5); w_local_set(b, 13); w_br(b, 4); w_end(b);
+                    rx_at(b, 12, 6); w_i32_load(b, 4); rx_at(b, 10, 6); w_i32_load(b, 4); w_i32_ne(b); w_br_if(b, 1);
+                    big_step(b, 6, 1); w_br(b, 0);
+                w_end(b); w_end(b);
+                rx_between(b, 0, BI_STR_STARTS_WITH, BI_STR_ENDS_WITH); w_br_if(b, 1);
+                w_local_get(b, 5); w_i32_const(b, -1); w_i32_const(b, 1); w_is_op(b, BI_STR_LAST_INDEX_OF);
+                w_select(b); w_i32_add(b); w_local_set(b, 5); w_br(b, 0);
+            w_end(b);
+        w_end(b);
+        w_local_get(b, 14); w_if(b, WT_VOID);
+            w_i64_const(b, JS_TRUE); w_i64_const(b, JS_FALSE); w_local_get(b, 13); w_i32_const(b, -1); w_i32_ne(b);
+            w_select(b); w_return(b);
+        w_end(b);
+        w_local_get(b, 13); w_f64_convert_i32_s(b); w_call(b, rt.fn_box_f64); w_return(b);
+    w_end(b);
+}
+
+// Repeatedly double a prefix using memory.copy. Work is linear in
+// output size and the final truncation can split a surrogate pair.
+fn string_fill(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    rx_between(b, 0, BI_STR_REPEAT, BI_STR_PAD_END);
+    w_if(b, WT_VOID);
+        string_receiver(b, wm, rt, m);
+        w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_f64_trunc(b); w_local_set(b, 21);
+        w_string_length(b, rt, 15); w_local_set(b, 8);
+        w_bi_case(b, BI_STR_REPEAT);
+            w_local_get(b, 21); w_f64_const(b, 0.0); w_f64_lt(b);
+            w_local_get(b, 21); w_f64_const(b, 1.7976931348623157e308); w_f64_gt(b); w_i32_or(b);
+            w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Invalid repeat count"); w_end(b);
+            w_local_get(b, 15); w_local_set(b, 16);
+            w_local_get(b, 21); w_local_get(b, 8); w_f64_convert_i32_u(b); w_f64_mul(b); w_i32_trunc_sat_f64_u(b); w_local_set(b, 7);
+        w_else(b);
+            w_local_get(b, 21); w_i32_trunc_sat_f64_u(b); w_local_tee(b, 7); w_local_get(b, 8); w_i32_le_u(b);
+            w_if(b, WT_VOID); w_local_get(b, 15); w_return(b); w_end(b);
+            w_local_get(b, 7); w_local_get(b, 8); w_i32_sub(b); w_local_set(b, 7);
+            w_bi_arg(b, 1); w_local_tee(b, 16); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
+            w_if(b, WT_VOID); w_push_static_str(b, wm, rt, m, " "); w_local_set(b, 16);
+            w_else(b); w_local_get(b, 16); rx_string(b, wm, rt, m, 16); w_end(b);
+        w_end(b);
+        w_local_get(b, 16); w_i32_wrap_i64(b); w_i32_const(b, 0); w_call(b, rt.fn_rx_units);
+        w_local_tee(b, 9); w_i32_load(b, 0); w_local_tee(b, 5); w_i32_eqz(b);
+        w_if(b, WT_VOID); w_local_get(b, 15); w_return(b); w_end(b);
+        w_local_get(b, 7); w_i32_const(b, 268435440); w_i32_gt_u(b);
+        w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "String too large"); w_end(b);
+        w_local_get(b, 5); w_local_get(b, 7); w_i32_lt_u(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 7); w_i32_const(b, 2); w_i32_shl(b); w_i32_const(b, 4); w_i32_add(b);
+            w_call(b, rt.fn_alloc); w_local_tee(b, 10); w_local_get(b, 7); w_i32_store(b, 0);
+            rx_add(b, 10, 4); rx_add(b, 9, 4); w_local_get(b, 5); w_i32_const(b, 2); w_i32_shl(b); w_memory_copy(b);
+            w_loop(b, WT_VOID);
+                w_local_get(b, 7); w_local_get(b, 5); w_i32_sub(b); w_local_tee(b, 6); w_local_get(b, 5); w_i32_gt_u(b);
+                w_if(b, WT_VOID); w_local_get(b, 5); w_local_set(b, 6); w_end(b);
+                rx_at(b, 10, 5); w_i32_const(b, 4); w_i32_add(b); rx_add(b, 10, 4);
+                w_local_get(b, 6); w_i32_const(b, 2); w_i32_shl(b); w_memory_copy(b);
+                w_local_get(b, 5); w_local_get(b, 6); w_i32_add(b); w_local_tee(b, 5); w_local_get(b, 7); w_i32_lt_u(b); w_br_if(b, 0);
+            w_end(b);
+            w_local_get(b, 10); w_local_set(b, 9);
+        w_end(b);
+        w_local_get(b, 9); w_i32_const(b, 0); w_local_get(b, 7); w_call(b, rt.fn_rx_slice); w_local_set(b, 18);
+        w_bi_case(b, BI_STR_REPEAT); w_local_get(b, 18); w_return(b); w_end(b);
+        w_is_op(b, BI_STR_PAD_START); w_if(b, WT_I64); w_local_get(b, 18);
+        w_else(b); w_local_get(b, 15); w_end(b);
+        w_is_op(b, BI_STR_PAD_START); w_if(b, WT_I64); w_local_get(b, 15); w_else(b); w_local_get(b, 18);
+        w_end(b);
+        w_call(b, rt.fn_str_concat); w_return(b);
+    w_end(b);
+}
+
+// Scan code units, consuming a valid pair together. The buffer belongs
+// to this operation, so toWellFormed can replace lone surrogates in place.
+fn string_well_formed(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_is_op(b, BI_STR_IS_WELL); w_is_op(b, BI_STR_TO_WELL); w_i32_or(b);
+    w_if(b, WT_VOID);
+        string_receiver(b, wm, rt, m);
+        w_local_get(b, 15); w_i32_wrap_i64(b); w_i32_const(b, 0); w_call(b, rt.fn_rx_units);
+        w_local_tee(b, 9); w_i32_load(b, 0); w_local_set(b, 8);
+        w_i32_const(b, 0); w_local_set(b, 5);
+        big_loop(b, 5, 8);
+            rx_at(b, 9, 5); w_local_tee(b, 10); w_i32_load(b, 4); w_local_set(b, 6);
+            rx_between(b, 6, 0xd800, 0xdfff);
+            w_if(b, WT_VOID);
+                w_local_get(b, 6); w_i32_const(b, 0xdc00); w_i32_lt_u(b);
+                rx_add(b, 5, 1); w_local_get(b, 8); w_i32_lt_u(b); w_i32_and(b);
+                w_if(b, WT_VOID);
+                    w_local_get(b, 10); w_i32_load(b, 8); w_local_set(b, 7);
+                    rx_between(b, 7, 0xdc00, 0xdfff);
+                    w_if(b, WT_VOID); big_step(b, 5, 2); w_br(b, 3); w_end(b);
+                w_end(b);
+                w_bi_case(b, BI_STR_IS_WELL); w_i64_const(b, JS_FALSE); w_return(b); w_end(b);
+                w_local_get(b, 10); w_i32_const(b, 0xfffd); w_i32_store(b, 4);
+            w_end(b);
+        big_next(b, 5);
+        w_bi_case(b, BI_STR_IS_WELL); w_i64_const(b, JS_TRUE); w_return(b); w_end(b);
+        w_local_get(b, 9); w_i32_const(b, 0); w_local_get(b, 8); w_call(b, rt.fn_rx_slice); w_return(b);
+    w_end(b);
+}
