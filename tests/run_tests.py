@@ -649,6 +649,30 @@ print((255).toString(16), (10).toString(2), (3.14159).toFixed(2));
         False,
     ),
     (
+        "regexp_backtracking_and_capture_ranges",
+        r"""
+for (const [pattern, input] of [
+    [/(a+?)ab/, "aaaab"],
+    [/^(a|b)+c$/, "abac"],
+    [/(?<x>a+)b\k<x>/d, "aabaa"],
+    [/(?=(a+))a*b\1/, "baaabac"],
+    [/a(?!b)/, "abac"],
+    [/(?:ab|cd)\d?/g, "aacd2233"],
+    [/([\d]{5})([- ]?[\d]{4})?$/g, "Boston, MA 02134"],
+    [/./gu, "😃"]
+]) {
+    const m = pattern.exec(input);
+    print(JSON.stringify(m), m.index, pattern.lastIndex, JSON.stringify(m.groups), JSON.stringify(m.indices));
+}
+const sticky = /a/y;
+sticky.lastIndex = 1;
+print(sticky.test("ba"), sticky.lastIndex, sticky.test("ba"), sticky.lastIndex);
+print("aba".match(/(?:)/g).length, "abc".search(/b/));
+print(RegExp.escape("abc#-ñ😃/."));
+""",
+        False,
+    ),
+    (
         "regexp_basic",
         """
 const r1 = /^hello\\s+\\w+$/i;

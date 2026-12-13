@@ -8,6 +8,7 @@ import rt_core;
 import rt_obj;
 import rt_bigint;
 import rt_collection;
+import rt_pattern;
 
 // rt_regex_new(pat_val: i64, flags_val: i64) -> i64 (TAG_OBJ kind=OK_REGEXP)
 fn emit_rt_regex_new(wm: WasmModule&, rt: RtPlan&, m: Model&) {
@@ -62,214 +63,96 @@ fn emit_rt_regex_new(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 2); w_local_get(b, 7); w_i32_store(b, 28);
     w_local_get(b, 2); w_i32_const(b, 0); w_i32_store(b, 32);
     w_local_get(b, 2); w_local_get(b, 10); w_i32_wrap_i64(b); w_i32_store(b, 36);
+    w_local_get(b, 2); w_local_get(b, 9); w_i32_wrap_i64(b); w_local_get(b, 7); w_call(b, rt.fn_rx_compile); w_i32_store(b, 40);
     w_local_get(b, 2); w_push_static_str(b, wm, rt, m, "lastIndex");
     w_i64_const(b, 0); w_i32_const(b, PDF_WRITABLE); w_call(b, rt.fn_prop_def_raw);
     w_local_get(b, 8);
     wm_set_func_body(wm, rt.fn_regex_new, 6, 3, 0, b[..]);
 }
 
-// rt_regex_exec(re_val: i64, str_val: i64) -> i64 (match array with .index or JS_NULL)
+fn rx_field(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, owner: i64, key: const u8[:], value: i64) {
+    w_local_get(b, owner); w_i32_wrap_i64(b); w_push_static_str(b, wm, rt, m, key);
+    w_local_get(b, value); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
+}
+
+// Populate captures and /d indices in source order. A nonparticipating
+// duplicate name must not overwrite an earlier matching alternative.
+fn rx_captures(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, indices: bool) {
+    let dst = if indices { 16 } else { 15 };
+    w_local_get(b, 3); w_i32_load(b, 4); w_i32_const(b, 1); w_i32_add(b); w_call(b, rt.fn_new_arr); w_local_set(b, dst);
+    w_i64_const(b, JS_UNDEF); w_local_set(b, 17);
+    rx_load(b, 3, 8, 8);
+    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+        w_local_get(b, 5); w_local_get(b, 8); w_i32_load(b, 20); w_i32_add(b); w_local_set(b, 9);
+        rx_load(b, 9, 0, 10); rx_load(b, 9, 4, 11);
+        rx_eq(b, 11, -1);
+        w_if(b, WT_I64); w_i64_const(b, JS_UNDEF);
+        w_else(b);
+            if indices {
+                w_i32_const(b, 2); w_call(b, rt.fn_new_arr);
+                for k in 2 {
+                    w_local_get(b, 10 + k); w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64); w_call(b, rt.fn_arr_push);
+                }
+            } else {
+                w_local_get(b, 4); w_local_get(b, 10); w_local_get(b, 11); w_call(b, rt.fn_rx_slice);
+            }
+        w_end(b); w_local_set(b, 18);
+        w_local_get(b, dst); w_local_get(b, 18); w_call(b, rt.fn_arr_push); w_drop(b);
+        w_local_get(b, 8); w_i32_load(b, 48); w_local_tee(b, 12);
+        w_if(b, WT_VOID);
+            w_local_get(b, 17); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
+            w_if(b, WT_VOID); w_i32_const(b, 0); w_call(b, rt.fn_new_obj); w_local_set(b, 17); w_end(b);
+            w_local_get(b, 12); w_i64_extend_i32_u(b); w_i64_const(b, TAG_STR); w_i64_or(b); w_local_set(b, 19);
+            w_local_get(b, 17); w_i32_wrap_i64(b); w_local_get(b, 19); w_call(b, rt.fn_prop_find_own); w_i32_eqz(b);
+            w_local_get(b, 18); w_i64_const(b, JS_UNDEF); w_i64_ne(b); w_i32_or(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 17); w_i32_wrap_i64(b); w_local_get(b, 19); w_local_get(b, 18);
+                w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
+            w_end(b);
+        w_end(b);
+        w_local_get(b, 8); w_local_get(b, 3); w_i32_load(b, 8); w_i32_eq(b);
+        w_if(b, WT_VOID); rx_load(b, 3, 12, 8); w_else(b); rx_load(b, 8, 52, 8); w_end(b);
+        w_local_get(b, 8); w_br_if(b, 0);
+    w_end(b); w_end(b);
+    if !indices {
+        w_local_get(b, 5); w_i32_load(b, 16); w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64); w_local_set(b, 18);
+        rx_field(b, wm, rt, m, dst, "index", 18); rx_field(b, wm, rt, m, dst, "input", 14);
+    }
+    rx_field(b, wm, rt, m, dst, "groups", 17);
+}
+
 fn emit_rt_regex_exec(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
-    // params: 0=re_val, 1=str_val
-    // locals i32: 2=rp, 3=pat, 4=plen, 5=sp, 6=slen, 7=fmask, 8=start, 9=pi, 10=si, 11=pc, 12=sc, 13=ok, 14=q, 15=neg, 16=ci, 17=matched, 18=c_lo, 19=c_hi, 20=atom_end
-    // locals i64: 21=sval, 22=arr
+    // 0 receiver, 1 argument, 2 object, 3 pattern, 4 input, 5 state,
+    // 6 flags, 7 index, 8..13 scratch, 14 string, 15 result, 16 indices
     w_has_tag_local(b, 0, TAG_OBJ); w_i32_eqz(b);
     w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected RegExp receiver"); w_end(b);
     w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 2); w_i32_load(b, 0); w_i32_const(b, OK_REGEXP); w_i32_ne(b);
     w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected RegExp receiver"); w_end(b);
-    w_local_get(b, 1); rx_string(b, wm, rt, m, 21);
-    w_local_get(b, 21); w_i32_wrap_i64(b); w_local_tee(b, 5); w_i32_load(b, 0); w_local_set(b, 6);
-    w_local_get(b, 2); w_i32_load(b, 24); w_local_tee(b, 3); w_i32_load(b, 0); w_local_set(b, 4);
-    w_local_get(b, 2); w_i32_load(b, 28); w_local_set(b, 7);
-    // Coerce even when lastIndex is ignored. Only global and sticky
-    // patterns update it, and those writes must throw on failure.
+    w_local_get(b, 1); rx_string(b, wm, rt, m, 14);
+    rx_load(b, 2, 40, 3); rx_load(b, 2, 28, 6);
     rx_last_key(b, wm, rt, m, 0); w_call(b, rt.fn_prop_get); w_call(b, rt.fn_to_num); w_i32_trunc_sat_f64_u(b);
-    w_i32_const(b, 0); w_local_get(b, 7); w_i32_const(b, 129); w_i32_and(b); w_select(b); w_local_set(b, 8);
-
-    // Try matching at each start position 0..slen!
-    w_block(b, WT_VOID);
-    w_loop(b, WT_VOID);
-        w_local_get(b, 8); w_local_get(b, 6); w_i32_gt_u(b); w_br_if(b, 1);
-        w_i32_const(b, 0); w_local_set(b, 9);
-        w_local_get(b, 8); w_local_set(b, 10);
-        w_i32_const(b, 1); w_local_set(b, 13); // ok = 1
-        // Match loop over pattern bytes.
-        w_block(b, WT_VOID);
-        w_loop(b, WT_VOID);
-            w_local_get(b, 9); w_local_get(b, 4); w_i32_ge_u(b); w_br_if(b, 1);
-            w_local_get(b, 3); w_local_get(b, 9); w_i32_add(b); w_i32_load8_u(b, 8); w_local_set(b, 11);
-            // '^' start anchor
-            w_local_get(b, 11); w_i32_const(b, 94); w_i32_eq(b);
-            w_if(b, WT_VOID);
-                w_local_get(b, 10); w_i32_const(b, 0); w_i32_ne(b);
-                w_if(b, WT_VOID); w_i32_const(b, 0); w_local_set(b, 13); w_br(b, 3); w_end(b);
-                w_local_get(b, 9); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 9);
-                w_br(b, 1);
-            w_end(b);
-            // '$' end anchor
-            w_local_get(b, 11); w_i32_const(b, 36); w_i32_eq(b);
-            w_if(b, WT_VOID);
-                w_local_get(b, 10); w_local_get(b, 6); w_i32_ne(b);
-                w_if(b, WT_VOID); w_i32_const(b, 0); w_local_set(b, 13); w_br(b, 3); w_end(b);
-                w_local_get(b, 9); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 9);
-                w_br(b, 1);
-            w_end(b);
-            // Determine atom end (handle '\x' and '[...]') & optional quantifier (*, +, ?).
-            w_local_get(b, 9); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 20);
-            w_local_get(b, 11); w_i32_const(b, 92); w_i32_eq(b);
-            w_if(b, WT_VOID); w_local_get(b, 9); w_i32_const(b, 2); w_i32_add(b); w_local_set(b, 20); w_end(b);
-            w_local_get(b, 11); w_i32_const(b, 91); w_i32_eq(b);
-            w_if(b, WT_VOID);
-                w_local_get(b, 9); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 20);
-                w_block(b, WT_VOID); w_loop(b, WT_VOID);
-                    w_local_get(b, 20); w_local_get(b, 4); w_i32_ge_u(b); w_br_if(b, 1);
-                    w_local_get(b, 3); w_local_get(b, 20); w_i32_add(b); w_i32_load8_u(b, 8); w_i32_const(b, 93); w_i32_eq(b);
-                    w_if(b, WT_VOID); w_local_get(b, 20); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 20); w_br(b, 2); w_end(b);
-                    w_local_get(b, 20); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 20); w_br(b, 0);
-                w_end(b); w_end(b);
-            w_end(b);
-            w_i32_const(b, 0); w_local_set(b, 14); // quantifier: 0=once, 1=*, 2=+, 3=?
-            w_local_get(b, 20); w_local_get(b, 4); w_i32_lt_u(b);
-            w_if(b, WT_VOID);
-                w_local_get(b, 3); w_local_get(b, 20); w_i32_add(b); w_i32_load8_u(b, 8); w_local_tee(b, 12);
-                w_i32_const(b, 42); w_i32_eq(b); w_if(b, WT_VOID); w_i32_const(b, 1); w_local_set(b, 14); w_end(b);
-                w_local_get(b, 12); w_i32_const(b, 43); w_i32_eq(b); w_if(b, WT_VOID); w_i32_const(b, 2); w_local_set(b, 14); w_end(b);
-                w_local_get(b, 12); w_i32_const(b, 63); w_i32_eq(b); w_if(b, WT_VOID); w_i32_const(b, 3); w_local_set(b, 14); w_end(b);
-            w_end(b);
-
-            // Greedy repeat match loop for current atom at [9..20).
-            w_i32_const(b, 0); w_local_set(b, 17); // match_count = 0
-            w_block(b, WT_VOID);
-            w_loop(b, WT_VOID);
-                w_local_get(b, 10); w_local_get(b, 6); w_i32_ge_u(b); w_br_if(b, 1);
-                w_local_get(b, 5); w_local_get(b, 10); w_i32_add(b); w_i32_load8_u(b, 8); w_local_set(b, 12);
-                // Check if byte `sc` (local 12) matches atom at `pi` (local 9). Result -> local 15.
-                w_i32_const(b, 0); w_local_set(b, 15);
-                w_local_get(b, 11); w_i32_const(b, 46); w_i32_eq(b); // '.'
-                w_if(b, WT_VOID);
-                    w_local_get(b, 12); w_i32_const(b, 10); w_i32_ne(b); w_local_set(b, 15);
-                w_else(b);
-                    w_local_get(b, 11); w_i32_const(b, 92); w_i32_eq(b); // '\d', '\w', '\s', or escaped char
-                    w_if(b, WT_VOID);
-                        w_local_get(b, 3); w_local_get(b, 9); w_i32_add(b); w_i32_load8_u(b, 9); w_local_tee(b, 16);
-                        w_i32_const(b, 100); w_i32_eq(b); // \d
-                        w_if(b, WT_VOID);
-                            w_local_get(b, 12); w_i32_const(b, 48); w_i32_ge_u(b);
-                            w_local_get(b, 12); w_i32_const(b, 57); w_i32_le_u(b); w_i32_and(b); w_local_set(b, 15);
-                        w_else(b);
-                            w_local_get(b, 16); w_i32_const(b, 119); w_i32_eq(b); // \w
-                            w_if(b, WT_VOID);
-                                w_local_get(b, 12); w_i32_const(b, 48); w_i32_ge_u(b); w_local_get(b, 12); w_i32_const(b, 57); w_i32_le_u(b); w_i32_and(b);
-                                w_local_get(b, 12); w_i32_const(b, 65); w_i32_ge_u(b); w_local_get(b, 12); w_i32_const(b, 90); w_i32_le_u(b); w_i32_and(b); w_i32_or(b);
-                                w_local_get(b, 12); w_i32_const(b, 97); w_i32_ge_u(b); w_local_get(b, 12); w_i32_const(b, 122); w_i32_le_u(b); w_i32_and(b); w_i32_or(b);
-                                w_local_get(b, 12); w_i32_const(b, 95); w_i32_eq(b); w_i32_or(b); w_local_set(b, 15);
-                            w_else(b);
-                                w_local_get(b, 16); w_i32_const(b, 115); w_i32_eq(b); // \s
-                                w_if(b, WT_VOID);
-                                    w_local_get(b, 12); w_i32_const(b, 32); w_i32_le_u(b); w_local_set(b, 15);
-                                w_else(b);
-                                    w_local_get(b, 12); w_local_get(b, 16); w_i32_eq(b); w_local_set(b, 15);
-                                w_end(b);
-                            w_end(b);
-                        w_end(b);
-                    w_else(b);
-                        w_local_get(b, 11); w_i32_const(b, 91); w_i32_eq(b); // [...]
-                        w_if(b, WT_VOID);
-                            w_local_get(b, 9); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 16);
-                            w_i32_const(b, 0); w_local_set(b, 19); // negated flag
-                            w_local_get(b, 3); w_local_get(b, 16); w_i32_add(b); w_i32_load8_u(b, 8); w_i32_const(b, 94); w_i32_eq(b);
-                            w_if(b, WT_VOID); w_i32_const(b, 1); w_local_set(b, 19); w_local_get(b, 16); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 16); w_end(b);
-                            w_block(b, WT_VOID); w_loop(b, WT_VOID);
-                                w_local_get(b, 16); w_local_get(b, 20); w_i32_const(b, 1); w_i32_sub(b); w_i32_ge_u(b); w_br_if(b, 1);
-                                w_local_get(b, 3); w_local_get(b, 16); w_i32_add(b); w_i32_load8_u(b, 8); w_local_set(b, 18);
-                                w_local_get(b, 16); w_i32_const(b, 2); w_i32_add(b); w_local_get(b, 20); w_i32_const(b, 1); w_i32_sub(b); w_i32_lt_u(b);
-                                w_if(b, WT_VOID);
-                                    w_local_get(b, 3); w_local_get(b, 16); w_i32_add(b); w_i32_load8_u(b, 9); w_i32_const(b, 45); w_i32_eq(b);
-                                    w_if(b, WT_VOID);
-                                        w_local_get(b, 12); w_local_get(b, 18); w_i32_ge_u(b);
-                                        w_local_get(b, 12); w_local_get(b, 3); w_local_get(b, 16); w_i32_add(b); w_i32_load8_u(b, 10); w_i32_le_u(b);
-                                        w_i32_and(b);
-                                        w_if(b, WT_VOID); w_i32_const(b, 1); w_local_set(b, 15); w_end(b);
-                                        w_local_get(b, 16); w_i32_const(b, 3); w_i32_add(b); w_local_set(b, 16);
-                                        w_br(b, 2);
-                                    w_end(b);
-                                w_end(b);
-                                w_local_get(b, 12); w_local_get(b, 18); w_i32_eq(b);
-                                w_if(b, WT_VOID); w_i32_const(b, 1); w_local_set(b, 15); w_end(b);
-                                w_local_get(b, 16); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 16);
-                                w_br(b, 0);
-                            w_end(b); w_end(b);
-                            w_local_get(b, 19);
-                            w_if(b, WT_VOID); w_local_get(b, 15); w_i32_eqz(b); w_local_set(b, 15); w_end(b);
-                        w_else(b);
-                            // Literal byte match (case-insensitive if flag `i` = bit 1).
-                            w_local_get(b, 12); w_local_get(b, 11); w_i32_eq(b); w_local_set(b, 15);
-                            w_local_get(b, 15); w_i32_eqz(b); w_local_get(b, 7); w_i32_const(b, 2); w_i32_and(b); w_i32_const(b, 0); w_i32_ne(b); w_i32_and(b);
-                            w_if(b, WT_VOID);
-                                w_local_get(b, 12); w_i32_const(b, 32); w_i32_or(b);
-                                w_local_get(b, 11); w_i32_const(b, 32); w_i32_or(b); w_i32_eq(b);
-                                w_local_get(b, 11); w_i32_const(b, 32); w_i32_or(b); w_i32_const(b, 97); w_i32_ge_u(b); w_i32_and(b);
-                                w_local_get(b, 11); w_i32_const(b, 32); w_i32_or(b); w_i32_const(b, 122); w_i32_le_u(b); w_i32_and(b);
-                                w_local_set(b, 15);
-                            w_end(b);
-                        w_end(b);
-                    w_end(b);
-                w_end(b);
-
-                w_local_get(b, 15); w_i32_eqz(b); w_br_if(b, 1);
-                w_local_get(b, 10); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 10);
-                w_local_get(b, 17); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 17);
-                // If quantifier is 0 (once) or 3 (?), stop after 1 match!
-                w_local_get(b, 14); w_i32_eqz(b); w_local_get(b, 14); w_i32_const(b, 3); w_i32_eq(b); w_i32_or(b);
-                w_br_if(b, 1);
-                w_br(b, 0);
-            w_end(b); w_end(b);
-
-            // Verify minimum matches required: 1 for once (0) and + (2), 0 for * (1) and ? (3).
-            w_local_get(b, 17); w_i32_eqz(b);
-            w_local_get(b, 14); w_i32_eqz(b); w_local_get(b, 14); w_i32_const(b, 2); w_i32_eq(b); w_i32_or(b);
-            w_i32_and(b);
-            w_if(b, WT_VOID); w_i32_const(b, 0); w_local_set(b, 13); w_br(b, 2); w_end(b);
-
-            w_local_get(b, 20); w_local_get(b, 14); w_i32_const(b, 0); w_i32_ne(b); w_i32_add(b); w_local_set(b, 9);
-            w_br(b, 0);
-        w_end(b); w_end(b);
-
-        w_local_get(b, 13);
-        w_if(b, WT_VOID);
-            w_local_get(b, 7); w_i32_const(b, 129); w_i32_and(b);
-            w_if(b, WT_VOID); rx_set_index(b, wm, rt, m, 0, 10); w_end(b);
-            w_i32_const(b, 2); w_call(b, rt.fn_new_arr); w_local_tee(b, 22);
-            w_local_get(b, 5); w_local_get(b, 8); w_local_get(b, 10); w_call(b, rt.fn_str_slice);
-            w_call(b, rt.fn_arr_push); w_drop(b);
-            w_local_get(b, 22); w_i32_wrap_i64(b); w_push_static_str(b, wm, rt, m, "index");
-            w_local_get(b, 8); w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64);
-            w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
-            w_local_get(b, 22); w_i32_wrap_i64(b); w_push_static_str(b, wm, rt, m, "input");
-            w_local_get(b, 21); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
-            w_local_get(b, 22); w_i32_wrap_i64(b); w_push_static_str(b, wm, rt, m, "groups");
-            w_i64_const(b, JS_UNDEF); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
-            w_local_get(b, 22); w_return(b);
-        w_end(b);
-
-        w_local_get(b, 7); w_i32_const(b, 128); w_i32_and(b); w_br_if(b, 1);
-        w_local_get(b, 8); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 8);
-        w_br(b, 0);
-    w_end(b); w_end(b);
-    w_local_get(b, 7); w_i32_const(b, 129); w_i32_and(b);
-    w_if(b, WT_VOID); rx_set_index(b, wm, rt, m, 0, -1); w_end(b);
-    w_i64_const(b, JS_NULL);
-    wm_set_func_body(wm, rt.fn_regex_exec, 19, 2, 0, b[..]);
-}
-
-fn rx_eq(b: u8[>..]&, loc: i64, v: i64) {
-    w_local_get(b, loc); w_i32_const(b, v); w_i32_eq(b);
-}
-
-fn rx_between(b: u8[>..]&, loc: i64, first: i64, last: i64) {
-    w_local_get(b, loc); w_i32_const(b, first); w_i32_sub(b);
-    w_i32_const(b, last - first); w_i32_le_u(b);
+    w_i32_const(b, 0); w_local_get(b, 6); w_i32_const(b, 129); w_i32_and(b); w_select(b); w_local_set(b, 7);
+    // Reuse the UTF-16 view on consecutive global matches. Input strings
+    // are immutable and the pattern owns a single cached view.
+    w_local_get(b, 14); w_i32_wrap_i64(b); w_local_get(b, 3); w_i32_load(b, 20); w_i32_ne(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 14); w_i32_wrap_i64(b); w_local_get(b, 6); w_i32_const(b, 96); w_i32_and(b);
+        w_call(b, rt.fn_rx_units); w_local_set(b, 4); rx_store(b, 3, 24, 4);
+        w_local_get(b, 3); w_local_get(b, 14); w_i32_wrap_i64(b); w_i32_store(b, 20);
+    w_else(b); rx_load(b, 3, 24, 4); w_end(b);
+    w_local_get(b, 3); w_local_get(b, 4); w_local_get(b, 7); w_call(b, rt.fn_rx_run); w_local_set(b, 5);
+    w_local_get(b, 6); w_i32_const(b, 129); w_i32_and(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 5); w_if(b, WT_I32); w_local_get(b, 5); w_i32_load(b, 20); w_else(b); w_i32_const(b, 0); w_end(b);
+        w_local_set(b, 7); rx_set_index(b, wm, rt, m, 0, 7);
+    w_end(b);
+    w_local_get(b, 5); w_i32_eqz(b); w_if(b, WT_VOID); w_i64_const(b, JS_NULL); w_return(b); w_end(b);
+    rx_captures(b, wm, rt, m, false);
+    w_local_get(b, 6); w_i32_const(b, 16); w_i32_and(b);
+    w_if(b, WT_VOID); rx_captures(b, wm, rt, m, true); rx_field(b, wm, rt, m, 15, "indices", 16); w_end(b);
+    w_local_get(b, 15);
+    wm_set_func_body(wm, rt.fn_regex_exec, 12, 6, 0, b[..]);
 }
 
 fn rx_out(b: u8[>..]&, c: i64) {
@@ -515,8 +398,7 @@ fn w_string_pattern(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, sym: i
     w_local_get(b, 1); w_i64_const(b, JS_NULL); w_i64_eq(b); w_i32_or(b);
     w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected string receiver"); w_end(b);
     w_bi_arg(b, 0); w_local_set(b, 15);
-    w_local_get(b, 15); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
-    w_local_get(b, 15); w_i64_const(b, JS_NULL); w_i64_ne(b); w_i32_and(b);
+    w_is_objlike_local(b, 15);
     w_if(b, WT_VOID);
         w_local_get(b, 15); w_i64_const(b, TAG_SYM | sym); w_call(b, rt.fn_prop_get); w_local_set(b, 16);
         w_has_method(b, wm, rt, m, 16);
