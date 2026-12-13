@@ -1984,8 +1984,18 @@ fn emit_async_from_sync(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_is_objlike_local(b, 19); w_i32_eqz(b);
             w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected iterator result object"); w_end(b);
             w_local_get(b, 19); w_push_static_str_atom(b, wm, rt, m, ATOM_DONE); w_call(b, rt.fn_prop_get); w_call(b, rt.fn_to_bool); w_local_set(b, 5);
-            w_local_get(b, 19); w_push_static_str_atom(b, wm, rt, m, ATOM_VALUE); w_call(b, rt.fn_prop_get);
-            w_call(b, rt.fn_promise_resolve_val); w_local_set(b, 17);
+            w_local_get(b, 19); w_push_static_str_atom(b, wm, rt, m, ATOM_VALUE); w_call(b, rt.fn_prop_get); w_local_set(b, 17);
+            // PromiseResolve can throw before a rejection handler exists
+            // (for example, on a poisoned constructor getter). Close only
+            // for next/throw when the iterator has not finished.
+            w_block(b, WT_VOID); w_block(b, WT_I64); w_try_table_catch(b, WT_VOID, rt.tag_js_exn, 0);
+                w_local_get(b, 17); w_call(b, rt.fn_promise_resolve_val); w_local_set(b, 17);
+            w_end(b); w_br(b, 1); w_end(b);
+                w_local_set(b, 17);
+                w_local_get(b, 5); w_is_op(b, BI_SYNC_RETURN); w_i32_or(b);
+                w_if(b, WT_VOID); w_local_get(b, 17); w_throw(b, rt.tag_js_exn); w_end(b);
+                w_local_get(b, 17); w_close_on_throw(b, wm, rt, m, 15);
+            w_end(b);
             w_i32_const(b, 0); w_i32_const(b, 0); w_i32_const(b, 1);
             w_i32_const(b, BI_ASYNC_DONE); w_i32_const(b, BI_ASYNC_VALUE); w_local_get(b, 5); w_select(b);
             w_call(b, rt.fn_new_fn); w_local_set(b, 18);
