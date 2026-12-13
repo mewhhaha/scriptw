@@ -602,6 +602,47 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_i32_const(b, PDF_CONFIG | PDF_WRITABLE); w_call(b, rt.fn_prop_def_raw);
     w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
     w_push_static_str(b, wm, rt, m, "Temporal"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+    w_local_get(b, 1); w_global_set(b, rt.g_temporal);
+    w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_zoned_proto);
+    w_def_ctor(b, wm, rt, m, 1, 2, "ZonedDateTime", BI_ZONE_CTOR, 2, rt.g_zoned_proto);
+    w_def_builtin(b, wm, rt, m, 2, "from", BI_ZONE_FROM, 1);
+    w_global_get(b, rt.g_zoned_proto); w_local_set(b, 1);
+    w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
+    w_push_static_str(b, wm, rt, m, "Temporal.ZonedDateTime"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+    w_intrinsic_getter(b, wm, rt, m, "year", BI_ZONE_YEAR);
+    w_intrinsic_getter(b, wm, rt, m, "month", BI_ZONE_MONTH);
+    w_intrinsic_getter(b, wm, rt, m, "day", BI_ZONE_DAY);
+    w_intrinsic_getter(b, wm, rt, m, "hour", BI_ZONE_HOUR);
+    w_intrinsic_getter(b, wm, rt, m, "minute", BI_ZONE_MINUTE);
+    w_intrinsic_getter(b, wm, rt, m, "second", BI_ZONE_SECOND);
+    w_intrinsic_getter(b, wm, rt, m, "millisecond", BI_ZONE_MILLISECOND);
+    w_intrinsic_getter(b, wm, rt, m, "microsecond", BI_ZONE_MICROSECOND);
+    w_intrinsic_getter(b, wm, rt, m, "nanosecond", BI_ZONE_NANOSECOND);
+    w_intrinsic_getter(b, wm, rt, m, "monthCode", BI_ZONE_MONTHCODE);
+    w_intrinsic_getter(b, wm, rt, m, "dayOfWeek", BI_ZONE_DAYOFWEEK);
+    w_intrinsic_getter(b, wm, rt, m, "dayOfYear", BI_ZONE_DAYOFYEAR);
+    w_intrinsic_getter(b, wm, rt, m, "weekOfYear", BI_ZONE_WEEKOFYEAR);
+    w_intrinsic_getter(b, wm, rt, m, "yearOfWeek", BI_ZONE_YEAROFWEEK);
+    w_intrinsic_getter(b, wm, rt, m, "inLeapYear", BI_ZONE_INLEAPYEAR);
+    w_intrinsic_getter(b, wm, rt, m, "daysInMonth", BI_ZONE_DAYSINMONTH);
+    w_intrinsic_getter(b, wm, rt, m, "monthsInYear", BI_ZONE_MONTHSINYEAR);
+    w_intrinsic_getter(b, wm, rt, m, "daysInWeek", BI_ZONE_DAYSINWEEK);
+    w_intrinsic_getter(b, wm, rt, m, "daysInYear", BI_ZONE_DAYSINYEAR);
+    w_intrinsic_getter(b, wm, rt, m, "hoursInDay", BI_ZONE_HOURSINDAY);
+    w_intrinsic_getter(b, wm, rt, m, "era", BI_ZONE_ERA);
+    w_intrinsic_getter(b, wm, rt, m, "eraYear", BI_ZONE_ERAYEAR);
+    w_intrinsic_getter(b, wm, rt, m, "calendarId", BI_ZONE_CALENDARID);
+    w_intrinsic_getter(b, wm, rt, m, "timeZoneId", BI_ZONE_TIMEZONEID);
+    w_intrinsic_getter(b, wm, rt, m, "offset", BI_ZONE_OFFSET);
+    w_intrinsic_getter(b, wm, rt, m, "offsetNanoseconds", BI_ZONE_OFFSETNANOSECONDS);
+    w_intrinsic_getter(b, wm, rt, m, "epochNanoseconds", BI_ZONE_EPOCHNANOSECONDS);
+    w_intrinsic_getter(b, wm, rt, m, "epochMilliseconds", BI_ZONE_EPOCHMILLISECONDS);
+    w_def_builtin(b, wm, rt, m, 1, "toInstant", BI_ZONE_INSTANT, 0);
+    w_def_builtin(b, wm, rt, m, 1, "toString", BI_ZONE_STRING, 0);
+    w_def_builtin(b, wm, rt, m, 1, "toJSON", BI_ZONE_JSON, 0);
+    w_def_builtin(b, wm, rt, m, 1, "toLocaleString", BI_ZONE_LOCALE, 0);
+    w_def_builtin(b, wm, rt, m, 1, "valueOf", BI_ZONE_VALUE, 0);
+    w_global_get(b, rt.g_temporal); w_local_set(b, 1);
     w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_instant_proto);
     w_def_ctor(b, wm, rt, m, 1, 2, "Instant", BI_INSTANT_CTOR, 1, rt.g_instant_proto);
     w_def_builtin(b, wm, rt, m, 2, "from", BI_INSTANT_FROM, 1);
@@ -614,6 +655,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_intrinsic_getter(b, wm, rt, m, "epochMilliseconds", BI_INSTANT_MS);
     w_intrinsic_getter(b, wm, rt, m, "epochNanoseconds", BI_INSTANT_NS);
     w_def_builtin(b, wm, rt, m, 1, "equals", BI_INSTANT_EQUALS, 1);
+    w_def_builtin(b, wm, rt, m, 1, "toZonedDateTimeISO", BI_INSTANT_ZONED, 1);
     w_def_builtin(b, wm, rt, m, 1, "toString", BI_INSTANT_STRING, 0);
     w_def_builtin(b, wm, rt, m, 1, "toJSON", BI_INSTANT_JSON, 0);
     w_def_builtin(b, wm, rt, m, 1, "toLocaleString", BI_INSTANT_LOCALE, 0);
@@ -4007,6 +4049,11 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 19); w_call(b, rt.fn_promise_resolve_val); w_return(b);
     w_end(b);
 
+    w_local_get(b, 0); w_i32_const(b, BI_INSTANT_ZONED); w_i32_sub(b); w_i32_const(b, BI_ZONE_FROM - BI_INSTANT_ZONED); w_i32_le_u(b);
+    w_if(b, WT_VOID);
+        for i in 5 { w_local_get(b, i); }
+        w_call(b, rt.fn_zoned); w_return(b);
+    w_end(b);
     emit_instant_methods(b, wm, rt, m);
 
     // ---- Date & performance.now ----

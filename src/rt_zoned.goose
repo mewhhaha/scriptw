@@ -1,0 +1,199 @@
+// Fixed-offset ISO zoned timestamps. A zone code is a signed minute
+// offset or UTC_ZONE for the named UTC zone. Other names require tzdb.
+import std;
+import model;
+import wasm_enc;
+import rt_layout;
+import rt_core;
+import rt_obj;
+import rt_collection;
+import rt_bigint;
+import rt_date;
+import rt_instant;
+
+const UTC_ZONE: i64 = 1440;
+
+fn w_zone_code(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_block(b, WT_VOID);
+        w_is_objlike_local(b, 16); w_is_op(b, BI_INSTANT_ZONED); w_i32_and(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 16); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, OK_ZONED); w_i32_eq(b);
+            w_if(b, WT_VOID); w_local_get(b, 16); w_i32_wrap_i64(b); w_i32_load(b, 28); w_local_set(b, 14); w_br(b, 2); w_end(b);
+        w_end(b);
+        w_has_tag_local(b, 16, TAG_STR); w_i32_eqz(b);
+        w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected time zone identifier"); w_end(b);
+        w_bi_case(b, BI_ZONE_CTOR);
+            w_local_get(b, 16); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, 6); w_i32_gt_u(b);
+            w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Unsupported time zone identifier"); w_end(b);
+        w_end(b);
+        w_local_get(b, 16); w_call(b, rt.fn_zone_offset); w_local_tee(b, 22); w_local_get(b, 22); w_f64_ne(b);
+        w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Invalid or unavailable time zone"); w_end(b);
+        w_i32_const(b, MEM_TMP_BUF); w_i32_load(b, 0); w_if(b, WT_I32); w_i32_const(b, UTC_ZONE);
+        w_else(b); w_local_get(b, 22); w_i32_trunc_sat_f64_s(b); w_end(b); w_local_set(b, 14);
+    w_end(b);
+}
+
+fn w_iso_calendar(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, arg: i64) {
+    w_bi_arg(b, arg); w_local_tee(b, 16); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
+    w_if(b, WT_VOID);
+        w_has_tag_local(b, 16, TAG_STR); w_i32_eqz(b);
+        w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected calendar identifier"); w_end(b);
+        w_i32_const(b, BI_STR_TO_LOWER); w_local_get(b, 16); w_local_get(b, 2); w_i32_const(b, 0);
+        w_i64_const(b, JS_UNDEF); w_call(b, rt.fn_call_builtin); w_push_static_str(b, wm, rt, m, "iso8601"); w_call(b, rt.fn_seq);
+        w_i32_eqz(b); w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Unsupported calendar"); w_end(b);
+    w_end(b);
+}
+
+fn w_zone_text(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_local_get(b, 11); w_i32_const(b, UTC_ZONE); w_i32_eq(b); w_is_op(b, BI_ZONE_OFFSET); w_i32_eqz(b); w_i32_and(b);
+    w_if(b, WT_I64); w_push_static_str(b, wm, rt, m, "UTC");
+    w_else(b);
+        w_i32_const(b, MEM_TMP_BUF); w_local_set(b, 5); instant_offset_text(b);
+        w_i32_const(b, MEM_TMP_BUF); w_i32_const(b, 6); w_call(b, rt.fn_str_alloc);
+    w_end(b);
+}
+
+// Return the one-based day of the year. Use the same calendar equation
+// even when January is outside Date's clip range.
+fn w_ordinal_date(b: u8[>..]&) {
+    w_local_get(b, 22); w_f64_const(b, 719163.0); w_f64_add(b);
+    w_local_get(b, 24); w_f64_const(b, 1.0); w_f64_sub(b); w_local_tee(b, 23);
+    w_f64_const(b, 365.0); w_f64_mul(b); w_f64_sub(b);
+    for k in 3 {
+        w_local_get(b, 23); w_f64_const(b, if k == 0 { 4.0 } else if k == 1 { 100.0 } else { 400.0 });
+        w_f64_div(b); w_f64_floor(b);
+        if k == 1 { w_f64_add(b); } else { w_f64_sub(b); }
+    }
+}
+
+fn w_civil_fields(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_date_split(b);
+    for k in 7 {
+        w_bi_case(b, BI_ZONE_YEAR + k);
+            w_local_get(b, 24 + k);
+            if k == 1 { w_f64_const(b, 1.0); w_f64_add(b); }
+            w_call(b, rt.fn_box_f64); w_return(b);
+        w_end(b);
+    }
+    for k in 2 {
+        w_bi_case(b, BI_ZONE_MICROSECOND + k);
+            w_local_get(b, 34); w_i32_trunc_sat_f64_u(b); w_i32_const(b, 1000);
+            if k == 0 { w_i32_div_u(b); } else { w_i32_rem_u(b); }
+            w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64); w_return(b);
+        w_end(b);
+    }
+    w_bi_case(b, BI_ZONE_MONTHCODE);
+        w_i32_const(b, MEM_TMP_BUF); w_local_set(b, 5); w_date_char(b, 77); w_date_digits(b, 25, 2);
+        w_i32_const(b, MEM_TMP_BUF); w_i32_const(b, 3); w_call(b, rt.fn_str_alloc); w_return(b);
+    w_end(b);
+    w_bi_case(b, BI_ZONE_CALENDARID); w_push_static_str(b, wm, rt, m, "iso8601"); w_return(b); w_end(b);
+    w_bi_case(b, BI_ZONE_MONTHSINYEAR); w_f64_const(b, 12.0); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
+    w_bi_case(b, BI_ZONE_DAYSINWEEK); w_f64_const(b, 7.0); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
+    w_bi_case(b, BI_ZONE_HOURSINDAY); w_f64_const(b, 24.0); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
+    w_local_get(b, 31); w_f64_const(b, 0.0); w_f64_eq(b);
+    w_if(b, WT_VOID); w_f64_const(b, 7.0); w_local_set(b, 31); w_end(b);
+    w_bi_case(b, BI_ZONE_DAYOFWEEK); w_local_get(b, 31); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
+    w_bi_case(b, BI_ZONE_DAYOFYEAR); w_ordinal_date(b); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
+    w_is_op(b, BI_ZONE_YEAROFWEEK); w_is_op(b, BI_ZONE_WEEKOFYEAR); w_i32_or(b);
+    w_if(b, WT_VOID);
+        // The Thursday in this ISO week determines the year and week.
+        w_local_get(b, 22); w_f64_const(b, 4.0); w_f64_add(b); w_local_get(b, 31); w_f64_sub(b);
+        w_f64_const(b, 86400000.0); w_f64_mul(b); w_local_set(b, 21); w_date_split(b);
+        w_bi_case(b, BI_ZONE_YEAROFWEEK); w_local_get(b, 24); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
+        w_ordinal_date(b); w_f64_const(b, 7.0); w_f64_div(b); w_f64_ceil(b); w_call(b, rt.fn_box_f64); w_return(b);
+    w_end(b);
+    w_local_get(b, 24); w_i32_trunc_sat_f64_s(b); w_local_set(b, 7);
+    w_local_get(b, 7); w_i32_const(b, 4); w_i32_rem_s(b); w_i32_eqz(b);
+    w_local_get(b, 7); w_i32_const(b, 100); w_i32_rem_s(b); w_i32_const(b, 0); w_i32_ne(b);
+    w_local_get(b, 7); w_i32_const(b, 400); w_i32_rem_s(b); w_i32_eqz(b); w_i32_or(b); w_i32_and(b); w_local_set(b, 6);
+    w_bi_case(b, BI_ZONE_INLEAPYEAR);
+        w_local_get(b, 6); w_if(b, WT_I64); w_i64_const(b, JS_TRUE); w_else(b); w_i64_const(b, JS_FALSE); w_end(b); w_return(b);
+    w_end(b);
+    w_bi_case(b, BI_ZONE_DAYSINYEAR);
+        w_local_get(b, 6); w_i32_const(b, 365); w_i32_add(b); w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64); w_return(b);
+    w_end(b);
+    w_bi_case(b, BI_ZONE_DAYSINMONTH);
+        w_local_get(b, 25); w_i32_trunc_sat_f64_u(b); w_local_tee(b, 8); w_i32_const(b, 1); w_i32_eq(b);
+        w_if(b, WT_I32); w_local_get(b, 6); w_i32_const(b, 28); w_i32_add(b);
+        w_else(b);
+            w_i32_const(b, 30); w_i32_const(b, 2773); w_local_get(b, 8); w_i32_shr_u(b); w_i32_const(b, 1); w_i32_and(b); w_i32_add(b);
+        w_end(b);
+        w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64); w_return(b);
+    w_end(b);
+}
+
+fn emit_zoned(wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    var b: u8[>..] = [];
+    w_bi_case(b, BI_ZONE_FROM);
+        w_bi_arg(b, 0); w_local_set(b, 16);
+        w_is_objlike_local(b, 16);
+        w_if(b, WT_VOID);
+            w_local_get(b, 16); w_local_set(b, 1); w_collection_brand(b, wm, rt, m, OK_ZONED);
+            w_local_get(b, 9); w_i32_load(b, 28); w_local_set(b, 14);
+            w_local_get(b, 9); w_i64_load(b, 32); w_local_set(b, 15);
+        w_else(b);
+            w_zone_code(b, wm, rt, m);
+            w_i32_const(b, MEM_TMP_BUF); w_local_get(b, 22); w_f64_store(b, 8);
+            w_local_get(b, 16); w_i32_const(b, MEM_TMP_BUF); w_call(b, rt.fn_zoned_parse); w_local_tee(b, 21);
+            w_local_get(b, 21); w_f64_ne(b); w_instant_check(b, wm, rt, m);
+            w_i32_const(b, MEM_TMP_BUF); w_i32_load(b, 0); w_local_set(b, 7);
+            w_local_get(b, 21); w_ms_to_ns(b, rt); w_i32_wrap_i64(b);
+            w_local_get(b, 7); w_i64_extend_i32_u(b); w_call(b, rt.fn_bigint_from_i64); w_i32_wrap_i64(b);
+            w_call(b, rt.fn_big_add); w_big_tag(b); w_local_set(b, 15);
+        w_end(b);
+        w_timestamp_new(b, wm, rt, m, true);
+    w_end(b);
+    w_is_op(b, BI_ZONE_CTOR); w_is_op(b, BI_INSTANT_ZONED); w_i32_or(b);
+    w_if(b, WT_VOID);
+        w_bi_case(b, BI_ZONE_CTOR);
+            w_local_get(b, 4); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
+            w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Temporal.ZonedDateTime requires new"); w_end(b);
+            w_bi_arg(b, 0); w_i32_const(b, 0); w_call(b, rt.fn_big_convert); w_local_set(b, 15);
+            w_bi_arg(b, 1); w_local_set(b, 16); w_zone_code(b, wm, rt, m);
+            w_iso_calendar(b, wm, rt, m, 2);
+        w_else(b);
+            w_collection_brand(b, wm, rt, m, OK_INSTANT);
+            w_local_get(b, 9); w_i64_load(b, 32); w_local_set(b, 15);
+            w_bi_arg(b, 0); w_local_set(b, 16); w_zone_code(b, wm, rt, m);
+        w_end(b);
+        w_timestamp_new(b, wm, rt, m, true);
+    w_end(b);
+    w_bi_case(b, BI_ZONE_VALUE); w_type_error(b, wm, rt, m, "Cannot coerce a Temporal.ZonedDateTime"); w_end(b);
+    w_collection_brand(b, wm, rt, m, OK_ZONED);
+    w_bi_case(b, BI_ZONE_INSTANT);
+        w_local_get(b, 9); w_i64_load(b, 32); w_local_set(b, 15);
+        w_timestamp_new(b, wm, rt, m, false);
+    w_end(b);
+    w_bi_case(b, BI_ZONE_EPOCHNANOSECONDS); w_local_get(b, 9); w_i64_load(b, 32); w_return(b); w_end(b);
+    w_local_get(b, 9); w_f64_load(b, 40); w_local_set(b, 21);
+    w_bi_case(b, BI_ZONE_EPOCHMILLISECONDS); w_local_get(b, 21); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
+    w_local_get(b, 9); w_i32_load(b, 24); w_f64_convert_i32_u(b); w_local_set(b, 34);
+    w_local_get(b, 9); w_i32_load(b, 28); w_local_tee(b, 11); w_i32_const(b, UTC_ZONE); w_i32_ne(b);
+    w_if(b, WT_VOID); w_local_get(b, 11); w_local_set(b, 14); w_end(b);
+    w_is_op(b, BI_ZONE_TIMEZONEID); w_is_op(b, BI_ZONE_OFFSET); w_i32_or(b);
+    w_if(b, WT_VOID); w_zone_text(b, wm, rt, m); w_return(b); w_end(b);
+    w_bi_case(b, BI_ZONE_OFFSETNANOSECONDS);
+        w_local_get(b, 14); w_f64_convert_i32_s(b); w_f64_const(b, 60000000000.0); w_f64_mul(b);
+        w_call(b, rt.fn_box_f64); w_return(b);
+    w_end(b);
+    w_local_get(b, 0); w_i32_const(b, BI_ZONE_LOCALE); w_i32_le_u(b);
+    w_if(b, WT_VOID);
+        w_i32_const(b, -1); w_local_set(b, 10); w_i32_const(b, 1); w_local_set(b, 13);
+        instant_text(b, rt);
+        w_push_static_str(b, wm, rt, m, "["); w_call(b, rt.fn_str_concat);
+        w_zone_text(b, wm, rt, m); w_call(b, rt.fn_str_concat);
+        w_push_static_str(b, wm, rt, m, "]"); w_call(b, rt.fn_str_concat); w_return(b);
+    w_end(b);
+    w_local_get(b, 21); w_local_get(b, 14); w_f64_convert_i32_s(b); w_f64_const(b, 60000.0); w_f64_mul(b); w_f64_add(b); w_local_set(b, 21);
+    w_bi_case(b, BI_ZONE_HOURSINDAY);
+        w_local_get(b, 21); w_f64_const(b, 86400000.0); w_f64_div(b); w_f64_floor(b);
+        w_f64_const(b, 86400000.0); w_f64_mul(b); w_local_get(b, 14); w_f64_convert_i32_s(b);
+        w_f64_const(b, 60000.0); w_f64_mul(b); w_f64_sub(b); w_local_tee(b, 22);
+        w_f64_const(b, -8640000000000000.0); w_f64_lt(b);
+        w_local_get(b, 22); w_f64_const(b, 8639999913600000.0); w_f64_gt(b); w_i32_or(b);
+        w_instant_check(b, wm, rt, m);
+    w_end(b);
+    w_civil_fields(b, wm, rt, m);
+    w_i64_const(b, JS_UNDEF);
+    wm_set_func_body(wm, rt.fn_zoned, 10, 6, 16, b[..]);
+}
