@@ -217,6 +217,36 @@ def information():
     profiles["pairs"] = pairs
     yield from number_patterns(profiles)
     yield from date_patterns(languages)
+    yield from list_patterns(languages)
+
+
+def list_patterns(languages):
+    # Extract the pair, start, middle and end literals independently,
+    # including empty separators used for some narrow lists.
+    rows = json.loads(subprocess.check_output(["node", "-e", """
+        const locales = JSON.parse(require("fs").readFileSync(0,"utf8"));
+        const results=[];
+        for(const loc of Intl.ListFormat.supportedLocalesOf(locales,{localeMatcher:"lookup"})) {
+          const values=[];
+          for(const type of ["conjunction","disjunction","unit"]) {
+            for(const style of ["long","short","narrow"]) {
+              const fmt=new Intl.ListFormat(loc,{type,style});
+              const split=a=>fmt.format(a).split(/[ABCD]/).slice(1,-1);
+              values.push(...split(["A","B"]),...split(["A","B","C","D"]));
+            }
+          }
+          results.push([loc,values]);
+        }
+        process.stdout.write(JSON.stringify(results));
+    """],input=json.dumps(languages),text=True))
+    groups={}
+    selectors={}
+    for loc, fields in rows:
+        assert len(fields)==36 and all(len(f.encode()) < 128 for f in fields)
+        packed = "".join(chr(len(f.encode()))+f for f in fields)
+        selectors[loc]=groups.setdefault(packed,"ls"+str(len(groups)))
+    yield selectors
+    yield {i: p for p,i in groups.items()}
 
 
 def date_patterns(languages):

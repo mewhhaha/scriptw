@@ -38,6 +38,8 @@ fn emit_intl_methods(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_is_op(b, BI_INSTANT_LOCALE); w_i32_or(b); w_is_op(b, BI_ZONE_LOCALE); w_i32_or(b);
     for k in 5 { w_is_op(b, BI_PLAIN_LOCALE + k * PLAIN_STRIDE); w_i32_or(b); }
     w_if(b, WT_VOID); for i in 5 { w_local_get(b, i); } w_call(b, rt.fn_dtf); w_return(b); w_end(b);
+    w_local_get(b, 0); w_i32_const(b, BI_LF_CTOR); w_i32_sub(b); w_i32_const(b, BI_LF_PARTS - BI_LF_CTOR); w_i32_le_u(b);
+    w_if(b, WT_VOID); for i in 5 { w_local_get(b, i); } w_call(b, rt.fn_lf); w_return(b); w_end(b);
     w_local_get(b, 0); w_i32_const(b, BI_DTF_CTOR); w_i32_sub(b); w_i32_const(b, BI_DTF_RANGE_PARTS - BI_DTF_CTOR); w_i32_le_u(b);
     w_if(b, WT_VOID); for i in 5 { w_local_get(b, i); } w_call(b, rt.fn_dtf); w_return(b); w_end(b);
     w_local_get(b, 0); w_i32_const(b, BI_NF_CTOR); w_i32_sub(b); w_i32_const(b, BI_NF_RANGE_PARTS - BI_NF_CTOR); w_i32_le_u(b);
@@ -213,5 +215,36 @@ fn intl_chain(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, create: bool
         } else {
             w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_INTL_FALLBACK); w_call(b, rt.fn_prop_get); w_local_set(b, 1);
         }
+    w_end(b);
+}
+
+// Services introduced after the legacy callable constructors take
+// options through GetOptionsObject, without boxing primitive values.
+fn intl_service(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, op: i64, proto: i64, kind: i64, size: i64, group: i64) {
+    w_bi_case(b, op + 1);
+        intl_arguments(b, wm, rt, m); intl_match(b, wm, rt, m, group, true);
+    w_end(b);
+    w_bi_case(b, op);
+        w_local_get(b, 4); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
+        w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Intl constructor requires new"); w_end(b);
+        intl_create(b, wm, rt, m, proto, kind, size);
+        intl_arguments(b, wm, rt, m);
+        w_is_objlike_local(b, 16); w_i32_eqz(b);
+        w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected options object"); w_end(b);
+        intl_match(b, wm, rt, m, group, false);
+        w_local_get(b, 8); w_local_get(b, 17); w_i64_store(b, 0);
+}
+
+fn intl_resolve(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, op: i64, kind: i64, fields: const u8[:][:]) {
+        w_local_get(b, 19); w_return(b);
+    w_end(b);
+    w_collection_brand(b, wm, rt, m, kind); rx_load(b, 9, 24, 8);
+    w_bi_case(b, op + 2);
+        w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_local_set(b, 19);
+        for k in fields.len {
+            w_local_get(b, 8); w_i64_load(b, k * 8); w_local_set(b, 18);
+            loc_data_field(b, wm, rt, m, fields[k], 18);
+        }
+        w_local_get(b, 19); w_return(b);
     w_end(b);
 }
