@@ -59,6 +59,8 @@ The runner supplies a test-only host for realm creation, buffer detachment and c
 
 Known source runs through the normal parser, early-error checks, resolver, IR and Wasm emitter. A prepared call checks the realm's intrinsic before using a compiled body. Empty completions and thrown syntax errors remain observable at the call site. Direct eval captures caller bindings. Indirect eval and Function use the global scope. Sloppy eval can add deletable declarations. An unsupported runtime string raises EvalError and the Test262 host reports it even when caught.
 
+Async and generator constructors parse formal parameters separately from function bodies. The compiler checks the identity of both the method and receiver for calls through Function.prototype.call. Prepared ShadowRealm evaluation restores the caller's realm before wrapping results and translating exceptions. Host script bindings persist within a realm. A later script can shadow a configurable global property with a lexical binding.
+
 For non-simple parameter lists the pinned direct eval cases require a SyntaxError if a var declaration conflicts with the implicit arguments binding in a default initializer. Node.js v24.19.0 and v26.13.1 allowed the declaration in a local probe. Scriptw follows the pinned cases.
 
 Never branch on Test262 file paths, source comments, or assertion strings to manufacture conformance, and never count unsupported dynamic `eval` tests as passing.
@@ -85,7 +87,7 @@ On a chain of 16,000 object keys, the median CPU time of three interleaved launc
 
 ### Full run at `5dbf00885`
 
-The frozen compiler ran 53,616 files in 6,207 seconds. Of 102,994 executions, **95,309 passed, 3,906 failed and 3,779 explicitly reported unsupported dynamic evaluation**. That is 4,616 more passes than at `75e76701c`. Failures included 41 runtime timeouts, 438 missing early errors and no Wasm validation failures. The largest groups were `intl402/DateTimeFormat` (482 failures), `language/expressions` (405) and `staging/sm` (273). This run predates subsequent locale, Math, syntax, reflection, collection and tail-call changes.
+The frozen compiler ran 53,616 files in 6,207 seconds. Of 102,994 executions, **95,309 passed, 3,906 failed and 3,779 explicitly reported unsupported dynamic evaluation**. That is 4,616 more passes than at `75e76701c`. Failures included 41 runtime timeouts, 438 missing early errors and no Wasm validation failures. The largest groups were `intl402/DateTimeFormat` (482 failures), `language/expressions` (405) and `staging/sm` (273). This run predates subsequent locale, Math, syntax, reflection, collection, tail-call and source compilation changes.
 
 ```sh
 ulimit -c 0
@@ -377,6 +379,14 @@ These results cover later commits. The eight validation failures all came from `
 | `6505c1759` | Function reflection, arrows, RegExp execution and staging RegExp | 1,075 | 1,963 | 1,583 | 0 | 380 |
 | `83dc9ef2b` | Math builtins and staging precision checks | 357 | 714 | 714 | 0 | 0 |
 | `774ab5799` | Literal source in direct and indirect eval, including Annex B | 816 | 924 | 610 | 301 | 13 |
+| `cd82ae20f` | Selected staging, lexical declaration and loop suites | 822 | 1,606 | 1,510 | 2 | 94 |
+| `cd82ae20f` | Typed array construction and integrity checks | 405 | 804 | 774 | 0 | 30 |
+| `774ab5799` | Function and Annex B Function with literal source | 515 | 905 | 759 | 0 | 146 |
+| `774ab5799` | Annex B block declarations, statements and staging lexical environments | 215 | 239 | 232 | 4 | 3 |
+| `f751403a5` | Direct and indirect eval with caller-scope declaration instantiation | 816 | 924 | 896 | 15 | 13 |
+| `306377625` | Selected TypedArray iterators, Array searches and out-of-bounds views | 291 | 581 | 581 | 0 | 0 |
+| `bcf83e478` | ShadowRealm evaluation and async and generator constructors | 101 | 202 | 168 | 2 | 32 |
+| `bcf83e478` | Direct and indirect eval after global declaration preflight | 816 | 924 | 922 | 2 | 0 |
 
 Commands in table order, run from the corresponding checkout with a writable temporary directory and a release compiler. Each report path is relative to that checkout.
 
@@ -609,6 +619,14 @@ python3 scripts/run_test262.py --paths built-ins/WeakRef,built-ins/WeakMap,built
 python3 scripts/run_test262.py --paths staging/sm/Function,built-ins/Function,language/expressions/arrow-function,staging/sm/RegExp,built-ins/RegExp/prototype/exec --both-modes --jobs 3 --timeout 15 --json ../fun223all.json
 python3 scripts/run_test262.py --paths built-ins/Math,staging/sm/Math --both-modes --jobs 3 --timeout 15 --json ../math224.json
 python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code --both-modes --jobs 3 --timeout 15 --json ../eval226.json
+python3 scripts/run_test262.py --paths staging/sm/Array,staging/sm/Date,staging/sm/TypedArray,staging/sm/Reflect,staging/sm/expressions,staging/decorators,staging/Temporal,language/statements/let,language/statements/for,staging/sm/async-functions --both-modes --jobs 3 --timeout 15 --json ../focus225.json
+python3 scripts/run_test262.py --paths built-ins/TypedArrayConstructors/ctors,built-ins/Object/seal,built-ins/Object/isSealed,built-ins/Object/preventExtensions,built-ins/Object/freeze,built-ins/Object/isFrozen,built-ins/Reflect/preventExtensions --both-modes --jobs 3 --timeout 15 --json ../tarr225.json
+python3 scripts/run_test262.py --paths built-ins/Function,annexB/built-ins/Function --both-modes --jobs 3 --timeout 15 --json ../func226.json
+python3 scripts/run_test262.py --paths annexB/language/function-code,annexB/language/statements,staging/sm/lexical-environment --both-modes --jobs 3 --timeout 15 --json ../ann226.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code --both-modes --jobs 3 --timeout 15 --json ../eval227.json
+python3 scripts/run_test262.py --paths built-ins/TypedArray/prototype/keys,built-ins/TypedArray/prototype/values,built-ins/TypedArray/prototype/entries,built-ins/Array/prototype/indexOf,built-ins/Array/prototype/includes,built-ins/TypedArray/out-of-bounds-behaves-like-detached.js --both-modes --jobs 3 --timeout 15 --json ../array228.json
+python3 scripts/run_test262.py --paths built-ins/ShadowRealm/prototype/evaluate,built-ins/AsyncGeneratorFunction,built-ins/AsyncFunction,built-ins/GeneratorFunction --both-modes --jobs 3 --timeout 15 --json ../realms230.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code --both-modes --jobs 3 --timeout 15 --json ../eval230.json
 ```
 
 ### Full baseline at `5948b5da9`
