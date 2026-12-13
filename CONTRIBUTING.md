@@ -287,6 +287,11 @@ These results cover later commits. The eight validation failures all came from `
 | `cd64a63ab` | Intl Temporal month-day | 90 | 180 | 86 | 94 | 0 |
 | `f2d7ebfdd` | Intl Temporal month-day | 90 | 180 | 140 | 40 | 0 |
 | `f2d7ebfdd` | Hebrew, Chinese and Dangi | 279 | 558 | 558 | 0 | 0 |
+| `d4622abcb` | Intl Temporal | 2,029 | 4,058 | 3,566 | 492 | 0 |
+| `d83378a7b` | Hebrew, Chinese and Dangi | 279 | 558 | 558 | 0 | 0 |
+| `d83378a7b` | Intl Temporal month-day | 90 | 180 | 152 | 28 | 0 |
+| `78c0171d9` | Class definitions and subclasses | 246 | 491 | 463 | 6 | 22 |
+| `7a295139c` | Class definitions and subclasses | 246 | 491 | 469 | 0 | 22 |
 
 Commands in table order, run from the corresponding checkout with a writable temporary directory and a release compiler. Each report path is relative to that checkout.
 
@@ -469,6 +474,11 @@ python3 scripts/run_test262.py --paths "$(cd test262/vendor/test262/test && find
 python3 scripts/run_test262.py --paths intl402/Temporal/PlainMonthDay --both-modes --jobs 3 --timeout 12 --json ../md135.json
 python3 scripts/run_test262.py --paths intl402/Temporal/PlainMonthDay --both-modes --jobs 3 --timeout 12 --json ../md136.json
 python3 scripts/run_test262.py --paths "$(cd test262/vendor/test262/test && find intl402/Temporal -type f -name '*.js' | grep -E '(chinese|dangi|hebrew)\.js$' | LC_ALL=C sort | paste -sd,)" --both-modes --jobs 3 --timeout 12 --json ../cal3136.json
+python3 scripts/run_test262.py --paths intl402/Temporal --both-modes --jobs 4 --timeout 12 --json ../itcal137.json
+python3 scripts/run_test262.py --paths "$(cd test262/vendor/test262/test && find intl402/Temporal -type f -name '*.js' | grep -E '(chinese|dangi|hebrew)\.js$' | LC_ALL=C sort | paste -sd,)" --both-modes --jobs 3 --timeout 12 --json ../cal3138.json
+python3 scripts/run_test262.py --paths intl402/Temporal/PlainMonthDay --both-modes --jobs 3 --timeout 12 --json ../md138.json
+python3 scripts/run_test262.py --paths language/statements/class/subclass,language/statements/class/subclass-builtins,language/expressions/class/subclass-builtins,language/statements/class/definition --both-modes --jobs 3 --timeout 12 --json ../subclass143.json
+python3 scripts/run_test262.py --paths language/statements/class/subclass,language/statements/class/subclass-builtins,language/expressions/class/subclass-builtins,language/statements/class/definition --both-modes --jobs 3 --timeout 12 --json ../subclass144.json
 ```
 
 ### Full baseline at `5948b5da9`
