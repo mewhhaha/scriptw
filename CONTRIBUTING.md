@@ -113,6 +113,12 @@ These results cover later commits. The eight validation failures all came from `
 | `4da76260a` | Iterator.from and eager consumers | 254 | 508 | 508 | 0 | 0 |
 | `db1a16928` | Lazy Iterator helpers and concat | 294 | 588 | 588 | 0 | 0 |
 | `6fabed4fd` | Iterator | 654 | 1,308 | 1,302 | 0 | 6 |
+| `6fabed4fd` | Date, including Annex B | 618 | 1,236 | 154 | 1,076 | 6 |
+| `7dddafd54` | Date, including Annex B | 618 | 1,236 | 1,206 | 24 | 6 |
+| `b24c2d78a` | Instant construction and conversion | 47 | 94 | 94 | 0 | 0 |
+| `b24c2d78a` | Instant rounding, comparison, parsing and formatting | 198 | 396 | 384 | 12 | 0 |
+| `beae8011a` | ISO zoned getters and Instant conversions | 127 | 254 | 240 | 14 | 0 |
+| `beae8011a` | Instant rounding, comparison, parsing and formatting | 198 | 396 | 390 | 6 | 0 |
 
 Commands in table order, run from the corresponding checkout with a writable temporary directory and a release compiler. Each report path is relative to that checkout.
 
@@ -151,6 +157,12 @@ python3 scripts/run_test262.py --paths built-ins/Iterator/from,built-ins/Iterato
 python3 scripts/run_test262.py --paths built-ins/Iterator/prototype/includes,built-ins/Iterator/prototype/some,built-ins/Iterator/prototype/every,built-ins/Iterator/prototype/find,built-ins/Iterator/prototype/reduce,built-ins/Iterator/prototype/forEach,built-ins/Iterator/prototype/toArray,built-ins/Iterator/prototype/join,built-ins/Iterator/from --both-modes --jobs 4 --json ../eager35b.json
 python3 scripts/run_test262.py --paths built-ins/Iterator/prototype/map,built-ins/Iterator/prototype/flatMap,built-ins/Iterator/prototype/filter,built-ins/Iterator/prototype/take,built-ins/Iterator/prototype/drop,built-ins/Iterator/prototype/windows,built-ins/Iterator/prototype/chunks,built-ins/Iterator/concat --both-modes --jobs 4 --json ../lazy36c.json
 python3 scripts/run_test262.py --paths built-ins/Iterator --both-modes --jobs 5 --json ../it37.json
+python3 scripts/run_test262.py --paths built-ins/Date,annexB/built-ins/Date --both-modes --jobs 3 --json ../dt37.json
+python3 scripts/run_test262.py --paths built-ins/Date,annexB/built-ins/Date --both-modes --jobs 3 --json ../dt38b.json
+python3 scripts/run_test262.py --paths built-ins/Date/prototype/toTemporalInstant,built-ins/Temporal/Instant/fromEpochMilliseconds,built-ins/Temporal/Instant/fromEpochNanoseconds,built-ins/Temporal/Instant/prototype/epochMilliseconds,built-ins/Temporal/Instant/prototype/epochNanoseconds,built-ins/Temporal/Instant/prototype/valueOf,built-ins/Temporal/Instant/argument.js,built-ins/Temporal/Instant/basic.js,built-ins/Temporal/Instant/constructor.js,built-ins/Temporal/Instant/large-bigint.js,built-ins/Temporal/Instant/limits.js,built-ins/Temporal/Instant/subclass.js,built-ins/Temporal/Instant/get-prototype-from-constructor-throws.js --both-modes --jobs 2 --json ../ie39b.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/Instant/prototype/toString,built-ins/Temporal/Instant/prototype/toJSON,built-ins/Temporal/Instant/prototype/round,built-ins/Temporal/Instant/from,built-ins/Temporal/Instant/compare,built-ins/Temporal/Instant/prototype/equals --both-modes --jobs 3 --json ../ifmt39b.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/Instant/prototype/toZonedDateTimeISO,built-ins/Temporal/ZonedDateTime/prototype/year,built-ins/Temporal/ZonedDateTime/prototype/month,built-ins/Temporal/ZonedDateTime/prototype/day,built-ins/Temporal/ZonedDateTime/prototype/hour,built-ins/Temporal/ZonedDateTime/prototype/minute,built-ins/Temporal/ZonedDateTime/prototype/second,built-ins/Temporal/ZonedDateTime/prototype/millisecond,built-ins/Temporal/ZonedDateTime/prototype/microsecond,built-ins/Temporal/ZonedDateTime/prototype/nanosecond,built-ins/Temporal/ZonedDateTime/prototype/monthCode,built-ins/Temporal/ZonedDateTime/prototype/dayOfWeek,built-ins/Temporal/ZonedDateTime/prototype/dayOfYear,built-ins/Temporal/ZonedDateTime/prototype/weekOfYear,built-ins/Temporal/ZonedDateTime/prototype/yearOfWeek,built-ins/Temporal/ZonedDateTime/prototype/inLeapYear,built-ins/Temporal/ZonedDateTime/prototype/daysInMonth,built-ins/Temporal/ZonedDateTime/prototype/monthsInYear,built-ins/Temporal/ZonedDateTime/prototype/daysInWeek,built-ins/Temporal/ZonedDateTime/prototype/daysInYear,built-ins/Temporal/ZonedDateTime/prototype/hoursInDay,built-ins/Temporal/ZonedDateTime/prototype/era,built-ins/Temporal/ZonedDateTime/prototype/eraYear,built-ins/Temporal/ZonedDateTime/prototype/calendarId,built-ins/Temporal/ZonedDateTime/prototype/timeZoneId,built-ins/Temporal/ZonedDateTime/prototype/offset,built-ins/Temporal/ZonedDateTime/prototype/offsetNanoseconds,built-ins/Temporal/ZonedDateTime/prototype/epochNanoseconds,built-ins/Temporal/ZonedDateTime/prototype/epochMilliseconds,built-ins/Temporal/ZonedDateTime/prototype/toInstant,built-ins/Temporal/ZonedDateTime/construction-and-properties.js,built-ins/Temporal/ZonedDateTime/limits.js --both-modes --jobs 3 --json ../zdt40b.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/Instant/prototype/toString,built-ins/Temporal/Instant/prototype/toJSON,built-ins/Temporal/Instant/prototype/round,built-ins/Temporal/Instant/from,built-ins/Temporal/Instant/compare,built-ins/Temporal/Instant/prototype/equals --both-modes --jobs 3 --json ../ifmt40b.json
 ```
 
 ### Full baseline at `5948b5da9`
@@ -243,6 +255,9 @@ python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 3 --json rep
 | `src/rt_array.goose` | Generic array operations, species construction, copying, mutation and flattening |
 | `src/rt_sort.goose` | Stable sorting for arrays and typed arrays |
 | `src/rt_typed.goose` | Typed array view creation, element algorithms and species checks |
+| `src/rt_date.goose` | Date construction, UTC formatting and Gregorian calendar arithmetic |
+| `src/rt_instant.goose` | Nanosecond timestamps, ISO parsing and rounding |
+| `src/rt_zoned.goose` | UTC and fixed offsets, calendar fields and ISO weeks |
 | `src/rt_extra.goose` | `JSON.stringify`/`parse`, `RegExp`, `Promise` + microtask queue |
 | `src/rt_builtins.goose` | Realm initialization (`rt_init_realm`) and builtin method dispatch |
 | `src/codegen.goose` | IR → Wasm function emission, minimal WASI fast path, `_start` entry point |
