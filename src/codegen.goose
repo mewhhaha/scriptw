@@ -1698,6 +1698,8 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_zoned_parse = wm_reserve_func(wm, ty_instant_parse);
     rt.fn_plain_parse = wm_reserve_func(wm, ty_instant_parse);
     rt.fn_instant_parse = wm_reserve_func(wm, ty_instant_parse);
+    rt.fn_cal_info = wm_reserve_func(wm, rt.ty_i32_i32_i32);
+    rt.fn_cal_map = wm_reserve_func(wm, ty_i32_i32_i32_i32);
     rt.fn_cal_start = wm_reserve_func(wm, ty_i32_i32_i32_i32);
     rt.fn_cal_decode = wm_reserve_func(wm, rt.ty_i32_i32_i32);
     rt.fn_date_parse = wm_reserve_func(wm, rt.ty_i64_f64);
@@ -1856,7 +1858,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     if ir.unit_count > 0 { emit_modules(wm, rt, m, ir); }
     if test_host { emit_rt_enter_realm(wm, rt); }
     emit_rt_init_realm(wm, rt, m);
-    emit_calendar(wm, rt);
+    emit_calendar(wm, rt, m);
     emit_rt_date(wm, rt, m);
     emit_instant_parse(wm, rt, false);
     emit_instant_parse(wm, rt, true);

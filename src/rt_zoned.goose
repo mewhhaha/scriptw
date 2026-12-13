@@ -86,6 +86,14 @@ fn w_civil_fields(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_end(b);
     }
     w_bi_case(b, BI_ZONE_MONTHCODE);
+        cal_lunar(b, 37);
+        w_if(b, WT_VOID);
+            cal_code(b, rt, 37); w_local_tee(b, 9); w_i32_const(b, 15); w_i32_and(b);
+            w_i32_const(b, 1); w_i32_sub(b); w_f64_convert_i32_u(b); w_local_set(b, 25);
+            w_i32_const(b, MEM_TMP_BUF); w_local_set(b, 5); w_date_char(b, 77); w_date_digits(b, 25, 2);
+            w_local_get(b, 9); w_i32_const(b, 16); w_i32_and(b); w_if(b, WT_VOID); w_date_char(b, 76); w_end(b);
+            w_i32_const(b, MEM_TMP_BUF); w_local_get(b, 5); w_i32_const(b, MEM_TMP_BUF); w_i32_sub(b); w_call(b, rt.fn_str_alloc); w_return(b);
+        w_end(b);
         w_i32_const(b, MEM_TMP_BUF); w_local_set(b, 5); w_date_char(b, 77); w_date_digits(b, 25, 2);
         w_i32_const(b, MEM_TMP_BUF); w_i32_const(b, 3); w_call(b, rt.fn_str_alloc); w_return(b);
     w_end(b);

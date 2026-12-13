@@ -262,10 +262,10 @@ fn w_plain_join(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 13); w_i32_eqz(b);
         w_if(b, WT_VOID);
             w_local_get(b, 25 + j); w_f64_const(b, if j < 2 { 1.0 } else { 0.0 }); w_f64_max(b);
-            if j == 0 { cal_months(b, 37); } else { w_f64_const(b, limits[j] as f64); } w_f64_min(b); w_local_set(b, 25 + j);
+            if j == 0 { cal_months(b, rt, 37); } else { w_f64_const(b, limits[j] as f64); } w_f64_min(b); w_local_set(b, 25 + j);
         w_end(b);
         w_local_get(b, 25 + j); w_f64_const(b, if j < 2 { 1.0 } else { 0.0 }); w_f64_lt(b);
-        w_local_get(b, 25 + j); if j == 0 { cal_months(b, 37); } else { w_f64_const(b, limits[j] as f64); } w_f64_gt(b); w_i32_or(b);
+        w_local_get(b, 25 + j); if j == 0 { cal_months(b, rt, 37); } else { w_f64_const(b, limits[j] as f64); } w_f64_gt(b); w_i32_or(b);
         w_instant_check(b, wm, rt, m);
     }
     w_local_get(b, 25); w_f64_const(b, 1.0); w_f64_sub(b); w_local_set(b, 25);
@@ -437,7 +437,7 @@ fn w_reference_fields(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, offs
 // before constraining the day. A named Japanese era can cross the
 // actual transition date, so derive the resulting era from the date.
 fn w_plain_era_fields(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
-    cal_is(b, CAL_ISO); w_i32_eqz(b);
+    cal_is(b, CAL_ISO); cal_is(b, CAL_CHINESE); w_i32_or(b); cal_is(b, CAL_DANGI); w_i32_or(b); w_i32_eqz(b);
     w_if(b, WT_VOID);
         w_local_get(b, 16); w_push_static_str(b, wm, rt, m, "era"); w_call(b, rt.fn_prop_get);
         w_local_tee(b, 15); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
@@ -458,7 +458,7 @@ fn w_plain_era_fields(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             }
             let extra: const u8[:][6] = ["am", "aa", "ah", "bh", "shaka", "ap"];
             for k in 6 {
-                if k == 0 { cal_is(b, CAL_COPTIC); cal_is(b, CAL_ETHIOPIC); w_i32_or(b); }
+                if k == 0 { cal_is(b, CAL_COPTIC); cal_is(b, CAL_ETHIOPIC); w_i32_or(b); cal_is(b, CAL_HEBREW); w_i32_or(b); }
                 else if k == 1 { cal_is(b, CAL_ETHIOPIC); cal_is(b, CAL_ETHIOAA); w_i32_or(b); }
                 else if k < 4 { cal_is(b, CAL_CIVIL); cal_is(b, CAL_TBLA); w_i32_or(b); cal_is(b, CAL_UMALQURA); w_i32_or(b); }
                 else { cal_is(b, if k == 4 { CAL_INDIAN } else { CAL_PERSIAN }); }
@@ -521,7 +521,7 @@ fn w_plain_bag(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_call(b, rt.fn_prop_get); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
             w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Unexpected calendar or time zone"); w_end(b);
         }
-        cal_split(b, rt, 37); w_local_get(b, 25); w_f64_const(b, 1.0); w_f64_add(b); w_local_set(b, 25);
+        cal_split(b, rt, 37); cal_save_code(b, rt); w_local_get(b, 25); w_f64_const(b, 1.0); w_f64_add(b); w_local_set(b, 25);
         w_local_get(b, 34); w_f64_const(b, 1000.0); w_f64_div(b); w_f64_floor(b); w_local_set(b, 31);
         w_local_get(b, 34); w_local_get(b, 31); w_f64_const(b, 1000.0); w_f64_mul(b); w_f64_sub(b); w_local_set(b, 32);
         w_plain_kind(b, OK_YEAR_MONTH); w_if(b, WT_VOID); w_f64_const(b, 1.0); w_local_set(b, 26); w_end(b);
@@ -609,11 +609,22 @@ fn w_plain_bag(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_else(b); w_plain_overflow(b, wm, rt, m); w_end(b);
     // Check calendar suitability only after converting all required fields.
     w_local_get(b, 14); w_if(b, WT_VOID);
-        w_local_get(b, 14); w_i32_const(b, 4); w_i32_eq(b); w_instant_check(b, wm, rt, m);
-        w_local_get(b, 23); cal_months(b, 37); w_f64_gt(b); w_local_get(b, 23); w_f64_const(b, 1.0); w_f64_lt(b);
+        cal_lunar(b, 37);
+        w_if(b, WT_VOID);
+            w_local_get(b, 23); w_f64_const(b, 12.0); w_f64_gt(b); w_instant_check(b, wm, rt, m);
+            w_local_get(b, 23); w_f64_const(b, 16.0); w_f64_const(b, 0.0);
+            w_local_get(b, 14); w_i32_const(b, 4); w_i32_eq(b); w_select(b); w_f64_add(b); w_local_set(b, 42);
+            cal_apply_code(b, rt); w_f64_const(b, 1.0); w_f64_add(b); w_local_set(b, 23);
+        w_else(b);
+            w_local_get(b, 14); w_i32_const(b, 4); w_i32_eq(b); w_instant_check(b, wm, rt, m);
+        w_end(b);
+        w_local_get(b, 23); cal_months(b, rt, 37); w_f64_gt(b); w_local_get(b, 23); w_f64_const(b, 1.0); w_f64_lt(b);
         w_i32_or(b); w_instant_check(b, wm, rt, m);
         w_local_get(b, 25); w_f64_const(b, 0.0); w_f64_ne(b); w_local_get(b, 25); w_local_get(b, 23); w_f64_ne(b); w_i32_and(b);
         w_instant_check(b, wm, rt, m); w_local_get(b, 23); w_local_set(b, 25);
+    w_else(b);
+        w_local_get(b, 42); w_f64_const(b, 0.0); w_f64_ne(b); w_local_get(b, 10); w_i32_eqz(b); w_i32_and(b);
+        w_if(b, WT_VOID); cal_apply_code(b, rt); w_f64_const(b, 1.0); w_f64_add(b); w_local_set(b, 25); w_end(b);
     w_end(b);
     w_plain_join(b, wm, rt, m);
 }
@@ -817,7 +828,7 @@ fn w_plain_add(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_get(b, 14); w_f64_load(b, (k + 2) * 8); w_f64_const(b, 0.0); w_f64_ne(b);
             w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Year-month arithmetic requires years and months"); w_end(b);
         }
-        cal_split(b, rt, 37);
+        cal_split(b, rt, 37); cal_save_code(b, rt);
         w_local_get(b, 24); w_f64_const(b, -271821.0); w_f64_eq(b);
         w_local_get(b, 25); w_f64_const(b, 3.0); w_f64_eq(b); w_i32_and(b);
         w_instant_check(b, wm, rt, m);
@@ -825,8 +836,11 @@ fn w_plain_add(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_get(b, 24 + k); w_local_get(b, 14); w_f64_load(b, k * 8);
             w_f64_const(b, -1.0); w_f64_const(b, 1.0); w_is_op(b, BI_PLAIN_SUBTRACT); w_select(b);
             w_f64_mul(b); w_f64_add(b); w_local_set(b, 24 + k);
+            if k == 0 {
+                cal_lunar(b, 37); w_if(b, WT_VOID); cal_apply_code(b, rt); w_local_set(b, 25); w_end(b);
+            }
         }
-        w_f64_const(b, 1.0); w_local_set(b, 26); cal_balance(b, 37); cal_join(b, rt, 37); w_br(b, 2);
+        w_f64_const(b, 1.0); w_local_set(b, 26); cal_balance(b, rt, 37); cal_join(b, rt, 37); w_br(b, 2);
     w_end(b);
     w_local_get(b, 9); w_i32_load(b, 32); w_local_set(b, 7);
     w_bi_case(b, BI_PLAIN_SUBTRACT); w_local_get(b, 7); w_call(b, rt.fn_big_neg); w_local_set(b, 7); w_end(b);
@@ -849,14 +863,17 @@ fn w_plain_add(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_plain_kind(b, OK_PLAIN_TIME);
     w_if(b, WT_VOID); w_f64_const(b, 0.0); w_local_set(b, 21);
     w_else(b);
-        cal_split(b, rt, 37);
+        cal_split(b, rt, 37); cal_save_code(b, rt);
         for k in 3 {
             w_local_get(b, if k == 2 { 35 } else { 24 + k }); w_local_get(b, 14); w_f64_load(b, k * 8);
             if k == 2 { w_f64_const(b, 7.0); w_f64_mul(b); }
             w_f64_const(b, -1.0); w_f64_const(b, 1.0); w_is_op(b, BI_PLAIN_SUBTRACT); w_select(b);
             w_f64_mul(b); w_f64_add(b); w_local_set(b, if k == 2 { 35 } else { 24 + k });
+            if k == 0 {
+                cal_lunar(b, 37); w_if(b, WT_VOID); cal_apply_code(b, rt); w_local_set(b, 25); w_end(b);
+            }
         }
-        cal_balance(b, 37);
+        cal_balance(b, rt, 37);
         w_plain_regulate_day(b, wm, rt, m, 37);
         w_local_get(b, 26); w_local_get(b, 35); w_f64_add(b); w_local_set(b, 26);
         for k in 4 { w_f64_const(b, 0.0); w_local_set(b, 27 + k); }
@@ -1030,5 +1047,5 @@ fn emit_plain(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_return(b);
     w_end(b);
     w_plain_new(b, wm, rt, m);
-    wm_set_func_body(wm, rt.fn_plain, 10, 6, 21, b[..]);
+    wm_set_func_body(wm, rt.fn_plain, 10, 6, 22, b[..]);
 }

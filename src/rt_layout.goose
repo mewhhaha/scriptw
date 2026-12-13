@@ -1083,6 +1083,8 @@ root struct RtPlan {
     fn_plain: i64 = -1,
     fn_plain_parse: i64 = -1,
     fn_instant_parse: i64 = -1,
+    fn_cal_info: i64 = -1,
+    fn_cal_map: i64 = -1,
     fn_cal_start: i64 = -1,
     fn_cal_decode: i64 = -1,
     fn_date_parse: i64 = -1,

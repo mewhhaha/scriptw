@@ -25,11 +25,14 @@ const CAL_TBLA: i64 = 9;
 const CAL_INDIAN: i64 = 10;
 const CAL_PERSIAN: i64 = 11;
 const CAL_UMALQURA: i64 = 12;
-const CAL_COUNT: i64 = 13;
+const CAL_HEBREW: i64 = 13;
+const CAL_CHINESE: i64 = 14;
+const CAL_DANGI: i64 = 15;
+const CAL_COUNT: i64 = 16;
 
 fn calendar_name(id: i64) -> const u8[:] {
     let names: const u8[:][CAL_COUNT] = ["iso8601", "gregory", "buddhist", "roc", "japanese",
-        "coptic", "ethiopic", "ethioaa", "islamic-civil", "islamic-tbla", "indian", "persian", "islamic-umalqura"];
+        "coptic", "ethiopic", "ethioaa", "islamic-civil", "islamic-tbla", "indian", "persian", "islamic-umalqura", "hebrew", "chinese", "dangi"];
     return names[id];
 }
 
@@ -107,7 +110,9 @@ fn cal_fields(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_is_op(b, BI_ZONE_ERA); w_is_op(b, BI_ZONE_ERAYEAR); w_i32_or(b);
     w_if(b, WT_VOID);
         cal_is(b, CAL_ISO); w_if(b, WT_VOID); w_i64_const(b, JS_UNDEF); w_return(b); w_end(b);
-        cal_is(b, CAL_COPTIC); w_if(b, WT_VOID); cal_era(b, wm, rt, m, "am", false, 0); w_end(b);
+        cal_is(b, CAL_CHINESE); cal_is(b, CAL_DANGI); w_i32_or(b);
+        w_if(b, WT_VOID); w_i64_const(b, JS_UNDEF); w_return(b); w_end(b);
+        cal_is(b, CAL_COPTIC); cal_is(b, CAL_HEBREW); w_i32_or(b); w_if(b, WT_VOID); cal_era(b, wm, rt, m, "am", false, 0); w_end(b);
         cal_is(b, CAL_ETHIOAA); w_if(b, WT_VOID); cal_era(b, wm, rt, m, "aa", false, 0); w_end(b);
         cal_is(b, CAL_ETHIOPIC); w_if(b, WT_VOID);
             w_local_get(b, 24); w_f64_const(b, 0.0); w_f64_le(b);
@@ -157,8 +162,27 @@ fn cal_thirteen(b: u8[>..]&, id: i64) {
     w_i32_const(b, 3); w_i32_lt_u(b);
 }
 
-fn cal_months(b: u8[>..]&, id: i64) {
+fn cal_lunar(b: u8[>..]&, id: i64) {
+    w_local_get(b, id); w_f64_const(b, CAL_HEBREW as f64); w_f64_ge(b);
+}
+
+fn cal_leap_ordinal(b: u8[>..]&) {
+    w_i32_const(b, 13); w_i32_shr_u(b); w_i32_const(b, 15); w_i32_and(b);
+}
+
+fn cal_info(b: u8[>..]&, rt: const RtPlan&, id: i64) {
+    w_local_get(b, id); w_i32_trunc_sat_f64_u(b); w_local_get(b, 24); w_i32_trunc_sat_f64_s(b); w_call(b, rt.fn_cal_info);
+}
+
+fn cal_fixed_months(b: u8[>..]&, id: i64) {
     w_f64_const(b, 13.0); w_f64_const(b, 12.0); cal_thirteen(b, id); w_select(b);
+}
+
+fn cal_months(b: u8[>..]&, rt: const RtPlan&, id: i64) {
+    w_f64_const(b, 13.0); w_f64_const(b, 12.0);
+    cal_lunar(b, id);
+    w_if(b, WT_I32); cal_info(b, rt, id); cal_leap_ordinal(b);
+    w_else(b); cal_thirteen(b, id); w_end(b); w_select(b);
 }
 
 fn cal_arithmetic(b: u8[>..]&, id: i64) {
@@ -180,13 +204,46 @@ fn cal_table_start(b: u8[>..]&, base: i64, first: i64) {
     w_i32_popcnt(b); w_i32_add(b); w_return(b);
 }
 
-fn emit_calendar(wm: WasmModule&, rt: RtPlan&) {
+fn emit_calendar(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var bytes: u8[>..] = [];
     let corrections = rt.data_end; calendar_persian(bytes);
     let uma = rt.data_end + bytes.len; calendar_umalqura(bytes);
+    let hebrew = rt.data_end + bytes.len; calendar_hebrew(bytes);
+    let chinese = rt.data_end + bytes.len; calendar_chinese(bytes);
+    let dangi = rt.data_end + bytes.len; calendar_dangi(bytes);
+    let bases: i64[3] = [hebrew, chinese, dangi];
     wm_add_data(wm, rt.data_end, bytes[..]); rt.data_end = rt_align8(rt.data_end + bytes.len);
     var b: u8[>..] = [];
-    // cal_start(calendar, year, month) -> epoch day
+    // cal_info returns the packed month lengths, leap ordinal and count
+    // of preceding inserted months. Years outside the tables must fail.
+    for i in 3 {
+        let first = if i == 0 { 3000 } else { 1600 };
+        let count = if i == 0 { 4000 } else { 1000 };
+        w_local_get(b, 0); w_i32_const(b, CAL_HEBREW + i); w_i32_eq(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 1); w_i32_const(b, first); w_i32_sub(b); w_local_tee(b, 1); w_i32_const(b, count); w_i32_ge_u(b);
+            w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Calendar year outside table"); w_end(b);
+            w_local_get(b, 1); w_i32_const(b, 3); w_i32_shl(b); w_i32_load(b, bases[i] + 4); w_return(b);
+        w_end(b);
+    }
+    w_i32_const(b, 0);
+    wm_set_func_body(wm, rt.fn_cal_info, 0, 0, 0, b[..]);
+    emit_cal_map(wm, rt, m);
+    b.clear();
+    // cal_start(calendar, year, month) -> epoch day. During inversion
+    // use ordered sentinels to bracket the finite calendar tables.
+    for i in 3 {
+        let first = if i == 0 { 3000 } else { 1600 };
+        let count = if i == 0 { 4000 } else { 1000 };
+        w_local_get(b, 0); w_i32_const(b, CAL_HEBREW + i); w_i32_eq(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 1); w_i32_const(b, first); w_i32_lt_s(b);
+            w_if(b, WT_VOID); w_i32_const(b, -150000000); w_return(b); w_end(b);
+            w_local_get(b, 1); w_i32_const(b, first + count); w_i32_ge_s(b);
+            w_if(b, WT_VOID); w_i32_const(b, 150000000); w_return(b); w_end(b);
+            cal_table_start(b, bases[i], first);
+        w_end(b);
+    }
     w_local_get(b, 1); w_i32_const(b, 400000); w_i32_add(b); w_i32_const(b, 800000); w_i32_gt_u(b);
     w_if(b, WT_VOID); w_i32_const(b, 150000000); w_return(b); w_end(b);
     w_local_get(b, 0); w_i32_const(b, CAL_ETHIOAA); w_i32_le_u(b);
@@ -275,6 +332,14 @@ fn emit_calendar(wm: WasmModule&, rt: RtPlan&) {
         w_end(b); w_end(b);
         if k == 0 { w_local_get(b, 2); w_local_set(b, 5); }
     }
+    w_local_get(b, 0); w_i32_const(b, CAL_HEBREW); w_i32_ge_u(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 0); w_local_get(b, 5);
+        w_local_get(b, 0); w_local_get(b, 5); w_call(b, rt.fn_cal_info); cal_leap_ordinal(b);
+        w_i32_eqz(b); w_i32_const(b, 13); w_local_set(b, 4);
+        w_local_set(b, 3); w_local_get(b, 4); w_local_get(b, 3); w_i32_sub(b); w_call(b, rt.fn_cal_start);
+        w_local_get(b, 1); w_i32_le_s(b); w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Date outside calendar table"); w_end(b);
+    w_end(b);
     w_local_get(b, 5); w_i32_const(b, 9); w_i32_shl(b);
     w_local_get(b, 2); w_i32_const(b, 5); w_i32_shl(b); w_i32_or(b);
     w_local_get(b, 1); w_local_get(b, 0); w_local_get(b, 5); w_local_get(b, 2); w_call(b, rt.fn_cal_start); w_i32_sub(b);
@@ -299,8 +364,8 @@ fn cal_split(b: u8[>..]&, rt: const RtPlan&, id: i64) {
 fn cal_boundary(b: u8[>..]&, rt: const RtPlan&, id: i64, year: bool, next: bool) {
     w_local_get(b, id); w_i32_trunc_sat_f64_u(b);
     w_local_get(b, 24); w_i32_trunc_sat_f64_s(b);
-    if year && next { w_i32_const(b, 1); w_i32_add(b); }
-    if year { w_i32_const(b, 0); }
+    if year && next { cal_months(b, rt, id); w_i32_trunc_sat_f64_u(b); }
+    else if year { w_i32_const(b, 0); }
     else {
         w_local_get(b, 25); w_i32_trunc_sat_f64_u(b);
         if next { w_i32_const(b, 1); w_i32_add(b); }
@@ -312,10 +377,27 @@ fn cal_length(b: u8[>..]&, rt: const RtPlan&, id: i64, year: bool) {
     cal_boundary(b, rt, id, year, true); cal_boundary(b, rt, id, year, false); w_f64_sub(b);
 }
 
-fn cal_balance(b: u8[>..]&, id: i64) {
-    w_local_get(b, 25); cal_months(b, id); w_f64_div(b); w_f64_floor(b); w_local_set(b, 22);
-    w_local_get(b, 25); w_local_get(b, 22); cal_months(b, id); w_f64_mul(b); w_f64_sub(b); w_local_set(b, 25);
+fn cal_balance(b: u8[>..]&, rt: const RtPlan&, id: i64) {
+    cal_lunar(b, id);
+    w_if(b, WT_VOID);
+        // Only cross years when the duration leaves the current one.
+        w_block(b, WT_VOID); w_loop(b, WT_VOID);
+            w_local_get(b, 25); w_f64_const(b, 0.0); w_f64_lt(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 24); w_f64_const(b, 1.0); w_f64_sub(b); w_local_set(b, 24);
+                w_local_get(b, 25); cal_months(b, rt, id); w_f64_add(b); w_local_set(b, 25);
+            w_else(b);
+                w_local_get(b, 25); cal_months(b, rt, id); w_f64_lt(b); w_br_if(b, 2);
+                w_local_get(b, 25); cal_months(b, rt, id); w_f64_sub(b); w_local_set(b, 25);
+                w_local_get(b, 24); w_f64_const(b, 1.0); w_f64_add(b); w_local_set(b, 24);
+            w_end(b);
+            w_br(b, 0);
+        w_end(b); w_end(b);
+    w_else(b);
+    w_local_get(b, 25); cal_months(b, rt, id); w_f64_div(b); w_f64_floor(b); w_local_set(b, 22);
+    w_local_get(b, 25); w_local_get(b, 22); cal_months(b, rt, id); w_f64_mul(b); w_f64_sub(b); w_local_set(b, 25);
     w_local_get(b, 24); w_local_get(b, 22); w_f64_add(b); w_local_set(b, 24);
+    w_end(b);
 }
 
 fn cal_join(b: u8[>..]&, rt: const RtPlan&, id: i64) {
@@ -336,7 +418,7 @@ fn cal_join(b: u8[>..]&, rt: const RtPlan&, id: i64) {
 fn cal_regular_fields(b: u8[>..]&, rt: const RtPlan&) {
     cal_arithmetic(b, 37);
     w_if(b, WT_VOID);
-        w_bi_case(b, BI_ZONE_MONTHSINYEAR); cal_months(b, 37); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
+        w_bi_case(b, BI_ZONE_MONTHSINYEAR); cal_months(b, rt, 37); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
         w_bi_case(b, BI_ZONE_DAYOFYEAR);
             w_local_get(b, 22); cal_boundary(b, rt, 37, true, false); w_f64_sub(b);
             w_f64_const(b, 1.0); w_f64_add(b); w_call(b, rt.fn_box_f64); w_return(b);
@@ -344,12 +426,70 @@ fn cal_regular_fields(b: u8[>..]&, rt: const RtPlan&) {
         w_bi_case(b, BI_ZONE_DAYSINMONTH); cal_length(b, rt, 37, false); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
         w_bi_case(b, BI_ZONE_DAYSINYEAR); cal_length(b, rt, 37, true); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
         w_bi_case(b, BI_ZONE_INLEAPYEAR);
+            cal_lunar(b, 37); w_if(b, WT_I32);
+                cal_info(b, rt, 37); cal_leap_ordinal(b);
+            w_else(b);
             cal_length(b, rt, 37, true);
             w_f64_const(b, 355.0); w_f64_const(b, 366.0);
-            cal_is(b, CAL_CIVIL); cal_is(b, CAL_TBLA); w_i32_or(b); cal_is(b, CAL_UMALQURA); w_i32_or(b); w_select(b); w_f64_eq(b);
+            cal_is(b, CAL_CIVIL); cal_is(b, CAL_TBLA); w_i32_or(b); cal_is(b, CAL_UMALQURA); w_i32_or(b); w_select(b); w_f64_eq(b); w_end(b);
             w_if(b, WT_I64); w_i64_const(b, JS_TRUE); w_else(b); w_i64_const(b, JS_FALSE); w_end(b); w_return(b);
         w_end(b);
         w_is_op(b, BI_ZONE_YEAROFWEEK); w_is_op(b, BI_ZONE_WEEKOFYEAR); w_i32_or(b);
         w_if(b, WT_VOID); w_i64_const(b, JS_UNDEF); w_return(b); w_end(b);
     w_end(b);
+}
+
+// The low four bits carry the number in Mnn. Bit 4 means a leap month,
+// bit 5 requests rejection instead of constraining a missing leap month,
+// and bit 6 requests the inverse conversion from a zero-based ordinal.
+fn emit_cal_map(wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    var b: u8[>..] = [];
+    w_local_get(b, 0); w_local_get(b, 1); w_call(b, rt.fn_cal_info); cal_leap_ordinal(b); w_local_set(b, 3);
+    w_local_get(b, 2); w_i32_const(b, 15); w_i32_and(b); w_local_set(b, 4);
+    w_local_get(b, 2); w_i32_const(b, 64); w_i32_and(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 3); w_if(b, WT_VOID);
+            w_local_get(b, 4); w_i32_const(b, 1); w_i32_add(b); w_local_get(b, 3); w_i32_eq(b);
+            w_if(b, WT_VOID); w_local_get(b, 4); w_i32_const(b, 16); w_i32_or(b); w_return(b); w_end(b);
+            w_local_get(b, 4); w_local_get(b, 3); w_i32_ge_u(b);
+            w_if(b, WT_VOID); w_local_get(b, 4); w_return(b); w_end(b);
+        w_end(b);
+        w_local_get(b, 4); w_i32_const(b, 1); w_i32_add(b); w_return(b);
+    w_end(b);
+    w_local_get(b, 4); w_i32_const(b, 1); w_i32_sub(b); w_i32_const(b, 12); w_i32_ge_u(b);
+    w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Invalid lunar month code"); w_end(b);
+    w_local_get(b, 2); w_i32_const(b, 16); w_i32_and(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 4); w_i32_const(b, 1); w_i32_add(b); w_local_get(b, 3); w_i32_eq(b);
+        w_if(b, WT_VOID); w_local_get(b, 4); w_return(b); w_end(b);
+        w_local_get(b, 2); w_i32_const(b, 32); w_i32_and(b);
+        w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Leap month absent"); w_end(b);
+        w_local_get(b, 0); w_i32_const(b, CAL_HEBREW); w_i32_eq(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 4); w_i32_const(b, 5); w_i32_ne(b);
+            w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Invalid Hebrew leap month"); w_end(b);
+            w_i32_const(b, 5); w_return(b);
+        w_end(b);
+    w_end(b);
+    w_local_get(b, 4); w_i32_const(b, 1); w_i32_sub(b);
+    w_local_get(b, 3); w_i32_eqz(b); w_i32_eqz(b);
+    w_local_get(b, 3); w_local_get(b, 4); w_i32_le_u(b); w_i32_and(b); w_i32_add(b);
+    wm_set_func_body(wm, rt.fn_cal_map, 2, 0, 0, b[..]);
+}
+
+fn cal_code(b: u8[>..]&, rt: const RtPlan&, id: i64) {
+    w_local_get(b, id); w_i32_trunc_sat_f64_u(b); w_local_get(b, 24); w_i32_trunc_sat_f64_s(b);
+    w_local_get(b, 25); w_i32_trunc_sat_f64_u(b); w_i32_const(b, 64); w_i32_or(b); w_call(b, rt.fn_cal_map);
+}
+
+// Local 42 retains a month code across a partial update or year shift.
+fn cal_save_code(b: u8[>..]&, rt: const RtPlan&) {
+    cal_lunar(b, 37);
+    w_if(b, WT_VOID); cal_code(b, rt, 37); w_f64_convert_i32_u(b); w_local_set(b, 42); w_end(b);
+}
+
+fn cal_apply_code(b: u8[>..]&, rt: const RtPlan&) {
+    w_local_get(b, 37); w_i32_trunc_sat_f64_u(b); w_local_get(b, 24); w_i32_trunc_sat_f64_s(b);
+    w_local_get(b, 42); w_i32_trunc_sat_f64_u(b); w_local_get(b, 13); w_i32_const(b, 5); w_i32_shl(b); w_i32_or(b);
+    w_call(b, rt.fn_cal_map); w_f64_convert_i32_u(b);
 }
