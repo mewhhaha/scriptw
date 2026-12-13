@@ -1857,36 +1857,19 @@ fn emit_rt_call(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 5); w_i32_load(b, 48); w_local_tee(b, 7);
         w_if(b, WT_I32); w_local_get(b, 7); w_i32_load(b, 24); w_else(b); w_i32_const(b, 0); w_end(b);
         w_local_set(b, 8);
-        w_global_get(b, rt.g_arg_sp); w_local_tee(b, 11); w_local_set(b, 9);
-        // Copy bound args then call args onto arg stack.
-        w_i32_const(b, 0); w_local_set(b, 10);
-        w_block(b, WT_VOID);
-        w_loop(b, WT_VOID);
-            w_local_get(b, 10); w_local_get(b, 8); w_i32_ge_u(b); w_br_if(b, 1);
-            w_local_get(b, 9); w_local_get(b, 10); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b);
-            w_local_get(b, 7); w_i32_load(b, 32); w_local_get(b, 10); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_i64_load(b, 0);
-            w_i64_store(b, 0);
-            w_local_get(b, 10); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 10);
-            w_br(b, 0);
-        w_end(b); w_end(b);
-        w_i32_const(b, 0); w_local_set(b, 10);
-        w_block(b, WT_VOID);
-        w_loop(b, WT_VOID);
-            w_local_get(b, 10); w_local_get(b, 3); w_i32_ge_u(b); w_br_if(b, 1);
-            w_local_get(b, 9); w_local_get(b, 8); w_local_get(b, 10); w_i32_add(b); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b);
-            w_local_get(b, 2); w_local_get(b, 10); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_i64_load(b, 0);
-            w_i64_store(b, 0);
-            w_local_get(b, 10); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 10);
-            w_br(b, 0);
-        w_end(b); w_end(b);
-        w_local_get(b, 9); w_local_get(b, 8); w_local_get(b, 3); w_i32_add(b); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b);
-        w_global_set(b, rt.g_arg_sp);
+        // A bound call needs a fresh vector for the two argument lists.
+        w_local_get(b, 8); w_local_get(b, 3); w_i32_add(b); w_i32_const(b, 3); w_i32_shl(b);
+        w_call(b, rt.fn_alloc); w_local_set(b, 9);
+        w_local_get(b, 8); w_if(b, WT_VOID);
+            w_local_get(b, 9); w_local_get(b, 7); w_i32_load(b, 32);
+            w_local_get(b, 8); w_i32_const(b, 3); w_i32_shl(b); w_memory_copy(b);
+        w_end(b);
+        w_local_get(b, 9); w_local_get(b, 8); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b);
+        w_local_get(b, 2); w_local_get(b, 3); w_i32_const(b, 3); w_i32_shl(b); w_memory_copy(b);
         w_local_get(b, 12);
         w_local_get(b, 5); w_i64_load(b, 40);
         w_local_get(b, 9); w_local_get(b, 8); w_local_get(b, 3); w_i32_add(b); w_local_get(b, 4);
-        w_call(b, rt.fn_call); w_local_set(b, 13);
-        w_local_get(b, 11); w_global_set(b, rt.g_arg_sp);
-        w_local_get(b, 13); w_return(b);
+        w_call(b, rt.fn_call); w_return(b);
     w_end(b);
 
     if rt.g_realm >= 0 {
@@ -1940,18 +1923,13 @@ fn emit_rt_call(wm: WasmModule&, rt: RtPlan&, m: Model&) {
 // rt_call_spread(callee: i64, this_val: i64, args_arr: i64, new_target: i64) -> i64
 fn emit_rt_call_spread(wm: WasmModule&, rt: const RtPlan&) {
     var b: u8[>..] = [];
-    // params: 0=callee, 1=this_val, 2=args_arr, 3=new_target
-    // locals i32: 4=arr_ptr, 5=argc, 6=sp, 7=bytes; local i64: 8=res
-    w_local_get(b, 2); w_i32_wrap_i64(b); w_local_tee(b, 4); w_i32_load(b, 24); w_local_set(b, 5);
-    w_global_get(b, rt.g_arg_sp); w_local_set(b, 6);
-    w_local_get(b, 5); w_i32_const(b, 3); w_i32_shl(b); w_local_set(b, 7);
-    w_local_get(b, 6); w_local_get(b, 4); w_i32_load(b, 32); w_local_get(b, 7); w_memory_copy(b);
-    w_local_get(b, 6); w_local_get(b, 7); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
-    w_local_get(b, 0); w_local_get(b, 1); w_local_get(b, 6); w_local_get(b, 5); w_local_get(b, 3);
-    w_call(b, rt.fn_call); w_local_set(b, 8);
-    w_local_get(b, 6); w_global_set(b, rt.g_arg_sp);
-    w_local_get(b, 8);
-    wm_set_func_body(wm, rt.fn_call_spread, 4, 1, 0, b[..]);
+    // The lowering and CreateListFromArrayLike both provide a private
+    // dense snapshot. Its storage is already a contiguous argv vector.
+    w_local_get(b, 0); w_local_get(b, 1);
+    w_local_get(b, 2); w_i32_wrap_i64(b); w_i32_load(b, 32);
+    w_local_get(b, 2); w_i32_wrap_i64(b); w_i32_load(b, 24);
+    w_local_get(b, 3); w_call(b, rt.fn_call);
+    wm_set_func_body(wm, rt.fn_call_spread, 0, 0, 0, b[..]);
 }
 
 // rt_new(ctor: i64, unused_this: i64, argv: i32, argc: i32, new_target: i64) -> i64
@@ -2049,18 +2027,13 @@ fn emit_rt_new(wm: WasmModule&, rt: RtPlan&, m: Model&) {
 // rt_new_spread(ctor: i64, unused: i64, args_arr: i64, new_target: i64) -> i64
 fn emit_rt_new_spread(wm: WasmModule&, rt: const RtPlan&) {
     var b: u8[>..] = [];
-    // params: 0=ctor, 1=unused, 2=args_arr, 3=new_target
-    // locals i32: 4=arr_ptr, 5=argc, 6=sp, 7=bytes; local i64: 8=res
-    w_local_get(b, 2); w_i32_wrap_i64(b); w_local_tee(b, 4); w_i32_load(b, 24); w_local_set(b, 5);
-    w_global_get(b, rt.g_arg_sp); w_local_set(b, 6);
-    w_local_get(b, 5); w_i32_const(b, 3); w_i32_shl(b); w_local_set(b, 7);
-    w_local_get(b, 6); w_local_get(b, 4); w_i32_load(b, 32); w_local_get(b, 7); w_memory_copy(b);
-    w_local_get(b, 6); w_local_get(b, 7); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
-    w_local_get(b, 0); w_local_get(b, 1); w_local_get(b, 6); w_local_get(b, 5); w_local_get(b, 3);
-    w_call(b, rt.fn_new); w_local_set(b, 8);
-    w_local_get(b, 6); w_global_set(b, rt.g_arg_sp);
-    w_local_get(b, 8);
-    wm_set_func_body(wm, rt.fn_new_spread, 4, 1, 0, b[..]);
+    // The lowering and CreateListFromArrayLike both provide a private
+    // dense snapshot. Its storage is already a contiguous argv vector.
+    w_local_get(b, 0); w_local_get(b, 1);
+    w_local_get(b, 2); w_i32_wrap_i64(b); w_i32_load(b, 32);
+    w_local_get(b, 2); w_i32_wrap_i64(b); w_i32_load(b, 24);
+    w_local_get(b, 3); w_call(b, rt.fn_new);
+    wm_set_func_body(wm, rt.fn_new_spread, 0, 0, 0, b[..]);
 }
 
 // rt_class_init(ctor_val: i64, super_val: i64) -> i64 (ctor_val)
