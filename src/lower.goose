@@ -105,7 +105,7 @@ fn low_emit_binding_set(ir: IrModule&, m: Model&, r: const Res&, bid: i64, upval
         ir_emit(ir, IR_POP, 0, 0, 0);
         if b.kind == BK_SELF && !is_strict { return; }
         let msg = model_intern(m, "Assignment to constant variable");
-        ir_emit(ir, IR_THROW_TYPE_ERR, msg, 0, 0);
+        ir_emit(ir, IR_THROW_ERR, msg, 1, 0);
         return;
     }
     if b.is_global {
@@ -433,7 +433,7 @@ fn low_delegate(lc: Lowerer&, m: Model&, ir: IrModule&, ctx: LowerCtx&) {
             low_emit_return(lc, ir, ctx);
         } else {
             low_iterator_close(m, ir, ctx, source, false, ctx.is_async_gen);
-            ir_emit(ir, IR_THROW_TYPE_ERR, model_intern(m, "Iterator has no throw method"), 0, 0);
+            ir_emit(ir, IR_THROW_ERR, model_intern(m, "Iterator has no throw method"), 1, 0);
         }
         ctx.ctrl_depth -= 2;
         ir_emit(ir, IR_END, 0, 0, 0);
@@ -491,6 +491,7 @@ recursive fn low_pattern_reference(lc: Lowerer&, m: Model&, a: const Ast&, r: co
     if target.kind == PAT_ASSIGN || target.kind == PAT_REST { target = a.pats[target.a]; }
     if target.kind != PAT_EXPR { return; }
     let member = a.exprs[target.a];
+    if member.kind == EXPR_CALL { return; }
     low_expr(lc, m, a, r, ir, ctx, member.a);
     if (member.flags & EF_COMPUTED) != 0 { low_expr(lc, m, a, r, ir, ctx, member.b); }
 }
@@ -611,6 +612,13 @@ recursive fn low_pat_assign(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
     }
     if p.kind == PAT_EXPR {
         let me = a.exprs[p.a];
+        if me.kind == EXPR_CALL {
+            ir_emit(ir, IR_POP, 0, 0, 0);
+            low_expr(lc, m, a, r, ir, ctx, p.a);
+            ir_emit(ir, IR_POP, 0, 0, 0);
+            ir_emit(ir, IR_THROW_ERR, model_intern(m, "Invalid assignment target"), 2, 0);
+            return;
+        }
         if (me.flags & EF_COMPUTED) != 0 {
             ir_emit(ir, IR_ELEM_SET, 0, if ctx.is_strict { 1 } else { 0 }, 0);
         } else {
@@ -645,7 +653,7 @@ recursive fn low_pat_assign(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
         ir_emit(ir, IR_LOCAL_TEE, obj_tmp, 0, 0);
         ir_emit(ir, IR_IS_NULLISH, 0, 0, 0);
         ir_emit(ir, IR_IF, 0, 0, 0);
-        ir_emit(ir, IR_THROW_TYPE_ERR, model_intern(m, "Cannot destructure null or undefined"), 0, 0);
+        ir_emit(ir, IR_THROW_ERR, model_intern(m, "Cannot destructure null or undefined"), 1, 0);
         ir_emit(ir, IR_END, 0, 0, 0);
         var has_rest = false;
         for i in p.b {
@@ -1607,6 +1615,13 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
         return;
     }
 
+    // Annex B throws after evaluating the call, before ToNumeric or RHS
+    // evaluation. The result occupies the usual expression stack slot.
+    if (e.kind == EXPR_UPDATE || (e.kind == EXPR_ASSIGN && (e.flags & EF_PAT_TARGET) == 0)) && a.exprs[e.a].kind == EXPR_CALL {
+        low_expr(lc, m, a, r, ir, ctx, e.a);
+        ir_emit(ir, IR_THROW_ERR, model_intern(m, "Invalid assignment target"), 2, 0);
+        return;
+    }
     if e.kind == EXPR_UPDATE {
         let is_prefix = (e.flags & EF_PREFIX) != 0;
         let inc_op = if e.op == 0 { IR_INC_VAL } else { IR_DEC_VAL };

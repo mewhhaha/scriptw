@@ -1503,7 +1503,11 @@ recursive fn parse_for_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i
         let rhs = if is_of { parse_assign_expr(l, m, a, st, false) } else { parse_expr(l, m, a, st, false) };
         parse_expect(l, m, TK_RPAREN, "expected ')' after for-in/of");
         let body = parse_stmt(l, m, a, st, true);
-        let pat = parse_expr_to_pat(a, m, init_e);
+        // A direct call may be a web-compatible assignment target here.
+        // Destructuring and binding patterns still reject calls.
+        let pat = if init_e >= 0 && a.exprs[init_e].kind == EXPR_CALL {
+            ast_add_pat(a, PatNode { kind: PAT_EXPR, a: init_e, pos: a.exprs[init_e].pos })
+        } else { parse_expr_to_pat(a, m, init_e) };
         let kind = if is_of { STMT_FOR_OF } else { STMT_FOR_IN };
         var flags: i64 = VK_NONE;
         if starts_async && init_e >= 0 && a.exprs[init_e].kind == EXPR_IDENT { flags |= SF_ASYNC_LHS; }

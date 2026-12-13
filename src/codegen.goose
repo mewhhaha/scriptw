@@ -1322,8 +1322,8 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_end(b); // end outer block
         } else if c == IR_THROW {
             w_throw(b, rt.tag_js_exn);
-        } else if c == IR_THROW_TYPE_ERR {
-            w_i32_const(b, 1);
+        } else if c == IR_THROW_ERR {
+            w_i32_const(b, op.b);
             w_push_static_str_atom(b, wm, rt, m, op.a);
             w_call(b, rt.fn_throw_err);
         } else if c == IR_RETURN {

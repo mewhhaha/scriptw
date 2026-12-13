@@ -281,13 +281,21 @@ fn lex_keyword_kind(s: const u8[:]) -> i64 {
     return TK_IDENT;
 }
 
+// All single-line comments end before the LineTerminator, including
+// UTF-8 line and paragraph separators. Let the whitespace loop consume it.
+fn lex_line_end(src: const u8[:], i: i64) -> bool {
+    return src[i] == 10 || src[i] == 13 || (src[i] == 0xe2 && i+2 < src.len && src[i+1] == 0x80 &&
+        (src[i+2] == 0xa8 || src[i+2] == 0xa9));
+}
+
 fn lex_skip_ws(l: Lexer&, m: Model&) {
+    let first = l.pos == 0;
     let n = m.src.len;
     l.nl_before = false;
     // Skip hashbang at start of file.
     if l.pos == 0 && n >= 2 && m.src[0] == '#' && m.src[1] == '!' {
         l.pos = 2;
-        while l.pos < n && m.src[l.pos] != '\n' && m.src[l.pos] != '\r' {
+        while l.pos < n && !lex_line_end(m.src[..], l.pos) {
             l.pos += 1;
         }
     }
@@ -306,7 +314,7 @@ fn lex_skip_ws(l: Lexer&, m: Model&) {
             l.pos += width;
         } else if c == '/' && l.pos + 1 < n && m.src[l.pos + 1] == '/' {
             l.pos += 2;
-            while l.pos < n && m.src[l.pos] != '\n' && m.src[l.pos] != '\r' {
+            while l.pos < n && !lex_line_end(m.src[..], l.pos) {
                 l.pos += 1;
             }
         } else if c == '/' && l.pos + 1 < n && m.src[l.pos + 1] == '*' {
@@ -315,7 +323,7 @@ fn lex_skip_ws(l: Lexer&, m: Model&) {
             var closed = false;
             while l.pos + 1 < n {
                 let ch = m.src[l.pos];
-                if ch == '\n' || ch == '\r' { l.nl_before = true; }
+                if lex_line_end(m.src[..], l.pos) { l.nl_before = true; }
                 if ch == '*' && m.src[l.pos + 1] == '/' {
                     l.pos += 2;
                     closed = true;
@@ -330,12 +338,12 @@ fn lex_skip_ws(l: Lexer&, m: Model&) {
             }
         } else if !l.module_code && c == '<' && l.pos + 3 < n && m.src[l.pos + 1] == '!' && m.src[l.pos + 2] == '-' && m.src[l.pos + 3] == '-' {
             l.pos += 4;
-            while l.pos < n && m.src[l.pos] != '\n' && m.src[l.pos] != '\r' {
+            while l.pos < n && !lex_line_end(m.src[..], l.pos) {
                 l.pos += 1;
             }
-        } else if !l.module_code && l.nl_before && c == '-' && l.pos + 2 < n && m.src[l.pos + 1] == '-' && m.src[l.pos + 2] == '>' {
+        } else if !l.module_code && (first || l.nl_before) && c == '-' && l.pos + 2 < n && m.src[l.pos + 1] == '-' && m.src[l.pos + 2] == '>' {
             l.pos += 3;
-            while l.pos < n && m.src[l.pos] != '\n' && m.src[l.pos] != '\r' {
+            while l.pos < n && !lex_line_end(m.src[..], l.pos) {
                 l.pos += 1;
             }
         } else {

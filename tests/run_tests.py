@@ -39,6 +39,25 @@ DIFF_TESTS: list[tuple[str, str, bool]] = [
         False,
     ),
     (
+        "sloppy_block_functions_and_call_targets",
+        """
+function select(take, param) {
+  print(typeof chosen, param);
+  if (take) function chosen() { return "yes"; }
+  else function other() { return "no"; }
+  { function param() { return "local"; } print(param()); }
+  print(typeof chosen, typeof other, param);
+}
+select(true, 3);
+select(false, 4);
+let calls = 0;
+function lhs() { calls++; return 0; }
+try { lhs() += ++calls; } catch (e) { print(e.name, calls); }
+try { for (lhs() of [1]) {} } catch (e) { print(e.name, calls); }
+        """,
+        False,
+    ),
+    (
         "proxy_integrity_and_descriptors",
         """
 const log = [];

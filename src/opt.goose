@@ -152,7 +152,7 @@ fn opt_record_op_needs(m: const Model&, ir: IrModule&, op: IrOp) {
     } else if c == IR_PROP_GET || c == IR_PROP_SET || c == IR_PROP_DEL || c == IR_DEF_PROP {
         let _ = ir_intern_str_atom(ir, m, op.a);
         ir.needs |= NEED_OBJ | NEED_STR | NEED_HEAP | NEED_REALM | NEED_EXN;
-    } else if c == IR_THROW_TYPE_ERR {
+    } else if c == IR_THROW_ERR {
         let _ = ir_intern_str_atom(ir, m, op.a);
         ir.needs |= NEED_EXN | NEED_OBJ | NEED_STR | NEED_HEAP | NEED_REALM;
     }

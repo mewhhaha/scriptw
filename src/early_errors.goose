@@ -121,9 +121,12 @@ recursive fn ee_collect_pat_decls(ec: EeChecker&, m: Model&, a: const Ast&, pid:
     }
 }
 
-fn ee_is_valid_assign_lhs(a: const Ast&, eid: i64) -> bool {
+fn ee_is_valid_assign_lhs(a: const Ast&, eid: i64, web_compat: bool) -> bool {
     if eid < 0 { return false; }
     let e = a.exprs[eid];
+    if e.kind == EXPR_CALL {
+        return web_compat && e.a >= 0 && a.exprs[e.a].kind != EXPR_SUPER && (e.flags & EF_OPTIONAL) == 0;
+    }
     return e.kind == EXPR_IDENT || e.kind == EXPR_MEMBER;
 }
 
@@ -815,7 +818,7 @@ recursive fn ee_check_expr(ec: EeChecker&, m: Model&, a: const Ast&, eid: i64, c
         }
         ee_check_expr(ec, m, a, e.a, ctx);
     } else if e.kind == EXPR_UPDATE {
-        if !ee_is_valid_assign_lhs(a, e.a) {
+        if !ee_is_valid_assign_lhs(a, e.a, !ctx.strict) {
             model_error(m, DIAG_EARLY, e.pos, "invalid left-hand side expression in update operation");
         } else if ctx.strict && a.exprs[e.a].kind == EXPR_IDENT && ee_is_restricted_strict_ident(a.exprs[e.a].a) {
             model_error(m, DIAG_EARLY, e.pos, "cannot assign to 'eval' or 'arguments' in strict mode");
@@ -835,7 +838,7 @@ recursive fn ee_check_expr(ec: EeChecker&, m: Model&, a: const Ast&, eid: i64, c
         if (e.flags & EF_PAT_TARGET) != 0 {
             ee_check_pat_exprs(ec, m, a, e.a, ctx);
         } else {
-            if !ee_is_valid_assign_lhs(a, e.a) {
+            if !ee_is_valid_assign_lhs(a, e.a, !ctx.strict && e.op < AOP_AND) {
                 model_error(m, DIAG_EARLY, e.pos, "invalid left-hand side in assignment");
             } else if ctx.strict && a.exprs[e.a].kind == EXPR_IDENT && ee_is_restricted_strict_ident(a.exprs[e.a].a) {
                 model_error(m, DIAG_EARLY, e.pos, "cannot assign to 'eval' or 'arguments' in strict mode");
@@ -1074,7 +1077,8 @@ recursive fn ee_check_stmt(ec: EeChecker&, m: Model&, a: const Ast&, sid: i64, c
             ee_collect_pat_decls(ec, m, a, s.a, mark, vk != VK_VAR, vk == VK_CONST, false, ctx.strict);
             ee_check_loop_decls(ec, m, ctx, mark, vk);
         } else if s.a >= 0 {
-            if a.pats[s.a].kind == PAT_ASSIGN || (s.kind == STMT_FOR_OF && (s.flags & (SF_ASYNC_LHS | SF_AWAIT)) == SF_ASYNC_LHS) {
+            if (a.pats[s.a].kind == PAT_EXPR && !ee_is_valid_assign_lhs(a, a.pats[s.a].a, !ctx.strict)) ||
+               a.pats[s.a].kind == PAT_ASSIGN || (s.kind == STMT_FOR_OF && (s.flags & (SF_ASYNC_LHS | SF_AWAIT)) == SF_ASYNC_LHS) {
                 model_error(m, DIAG_EARLY, s.pos, "invalid loop assignment target");
             }
         }

@@ -146,7 +146,7 @@ const IR_TRY_BEGIN: i64 = 128;  // a = local slot to store caught JSVal
 const IR_TRY_CATCH: i64 = 129;  // transitions from try body to catch body
 const IR_TRY_END: i64 = 130;
 const IR_THROW: i64 = 131;      // consumes JSVal, throws Wasm tag $js_exn
-const IR_THROW_TYPE_ERR: i64 = 132; // a = msg atom
+const IR_THROW_ERR: i64 = 132; // a = msg atom, b = runtime error kind
 const IR_RETURN: i64 = 133;     // consumes JSVal, returns from function
 
 const IR_GET_ITERATOR: i64 = 140; // [iterable] -> [iterator]
@@ -390,7 +390,7 @@ fn ir_op_name(code: i64) -> const u8[:] {
     if code == IR_TRY_CATCH { return "try.catch"; }
     if code == IR_TRY_END { return "try.end"; }
     if code == IR_THROW { return "throw"; }
-    if code == IR_THROW_TYPE_ERR { return "throw.type_error"; }
+    if code == IR_THROW_ERR { return "throw.error"; }
     if code == IR_RETURN { return "return"; }
     if code == IR_CALLEE { return "callee"; }
     if code == IR_GEN_START { return "generator.start"; }
