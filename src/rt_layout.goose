@@ -35,6 +35,8 @@ const OK_ABUF: i64 = 9;
 const OK_TARR: i64 = 10;
 const OK_PRIM_WRAP: i64 = 11;
 const OK_ARGS: i64 = 12;
+const OK_PROXY: i64 = 13;
+const OK_RAW_JSON: i64 = 14;
 
 // Object flags stored at header offset 20.
 const OF_FROZEN: i64 = 1;
@@ -42,6 +44,7 @@ const OF_SEALED: i64 = 2;
 const OF_NO_EXT: i64 = 4;
 const OF_BOUND: i64 = 16;
 const OF_NO_CTOR: i64 = 32;
+const OF_PROXY_REVOKED: i64 = 64;
 
 // Property descriptor flags at entry offset 32 (40-byte entries).
 const PROP_ENTRY_SIZE: i64 = 40;
@@ -105,6 +108,16 @@ const BI_OBJ_FROM_ENTRIES: i64 = 24;
 const BI_OBJ_PROTO_HAS_OWN: i64 = 25;
 const BI_OBJ_PROTO_TO_STRING: i64 = 26;
 const BI_OBJ_PROTO_VALUE_OF: i64 = 27;
+const BI_OBJ_DEFINE_PROPS: i64 = 28;
+const BI_OBJ_GET_OWN_DESCS: i64 = 29;
+const BI_OBJ_GET_OWN_SYMS: i64 = 61;
+const BI_OBJ_SEAL: i64 = 62;
+const BI_OBJ_IS_SEALED: i64 = 63;
+const BI_OBJ_IS_FROZEN: i64 = 64;
+const BI_OBJ_PREVENT_EXT: i64 = 65;
+const BI_OBJ_IS_EXTENSIBLE: i64 = 66;
+const BI_OBJ_PROTO_IS_PROTO_OF: i64 = 67;
+const BI_OBJ_PROTO_PROP_ENUM: i64 = 68;
 // Array
 const BI_ARR_CTOR: i64 = 30;
 const BI_ARR_IS_ARRAY: i64 = 31;
@@ -217,6 +230,8 @@ const BI_MATH_RANDOM: i64 = 156;
 // JSON, Map, Set, Symbol, BigInt, RegExp, Promise, Date, TypedArray
 const BI_JSON_STRINGIFY: i64 = 160;
 const BI_JSON_PARSE: i64 = 161;
+const BI_JSON_RAW: i64 = 162;
+const BI_JSON_IS_RAW: i64 = 163;
 const BI_MAP_CTOR: i64 = 165;
 const BI_MAP_GET: i64 = 166;
 const BI_MAP_SET: i64 = 167;
@@ -236,6 +251,13 @@ const BI_SET_FOR_EACH: i64 = 180;
 const BI_SET_VALUES: i64 = 181;
 const BI_SYM_CTOR: i64 = 185;
 const BI_SYM_FOR: i64 = 186;
+const BI_BIGINT_AS_INT: i64 = 250;
+const BI_BIGINT_AS_UINT: i64 = 251;
+const BI_BIGINT_VALUE: i64 = 252;
+const BI_BIGINT_STR: i64 = 253;
+const BI_BIGINT_LOCALE: i64 = 254;
+const BI_STR_TO_STRING: i64 = 255;
+const BI_CREATE_REALM: i64 = 256;
 const BI_BIGINT_CTOR: i64 = 188;
 const BI_REGEX_CTOR: i64 = 190;
 const BI_REGEX_TEST: i64 = 191;
@@ -260,6 +282,23 @@ const BI_TARR_FILL: i64 = 222;
 const BI_TARR_SET: i64 = 223;
 const BI_PROMISE_RESOLVE_CB: i64 = 225;
 const BI_PROMISE_REJECT_CB: i64 = 226;
+// Proxy & Reflect
+const BI_PROXY_CTOR: i64 = 230;
+const BI_PROXY_REVOCABLE: i64 = 231;
+const BI_PROXY_REVOKE_CB: i64 = 232;
+const BI_REFLECT_GET: i64 = 235;
+const BI_REFLECT_SET: i64 = 236;
+const BI_REFLECT_HAS: i64 = 237;
+const BI_REFLECT_DEL: i64 = 238;
+const BI_REFLECT_OWN_KEYS: i64 = 239;
+const BI_REFLECT_GET_DESC: i64 = 240;
+const BI_REFLECT_DEF_PROP: i64 = 241;
+const BI_REFLECT_GET_PROTO: i64 = 242;
+const BI_REFLECT_SET_PROTO: i64 = 243;
+const BI_REFLECT_IS_EXT: i64 = 244;
+const BI_REFLECT_PREV_EXT: i64 = 245;
+const BI_REFLECT_APPLY: i64 = 246;
+const BI_REFLECT_CONSTRUCT: i64 = 247;
 
 root struct RtPlan {
     // Imports.
@@ -299,11 +338,16 @@ root struct RtPlan {
     // Globals.
     g_heap_ptr: i64 = -1,
     g_arg_sp: i64 = -1,
+    // Only the conformance host exposes multiple realms. The realm-local
+    // globals are contiguous, from g_global_obj through g_tarr_proto.
+    g_realm: i64 = -1,
+    fn_enter_realm: i64 = -1,
     g_global_obj: i64 = -1,
     g_obj_proto: i64 = -1,
     g_arr_proto: i64 = -1,
     g_fn_proto: i64 = -1,
     g_str_proto: i64 = -1,
+    g_big_proto: i64 = -1,
     g_num_proto: i64 = -1,
     g_bool_proto: i64 = -1,
     g_err_proto: i64 = -1,
@@ -335,6 +379,8 @@ root struct RtPlan {
     fn_to_num: i64 = -1,
     fn_to_str: i64 = -1,
     fn_num_to_str: i64 = -1,
+    fn_shortest: i64 = -1,
+    fn_decimal_double: i64 = -1,
     fn_str_to_num: i64 = -1,
     fn_print_val: i64 = -1,
     fn_typeof: i64 = -1,
@@ -387,6 +433,8 @@ root struct RtPlan {
     fn_arr_slice: i64 = -1,
     fn_prop_find_own: i64 = -1,
     fn_prop_def_raw: i64 = -1,
+    fn_index_key: i64 = -1,
+    fn_order_keys: i64 = -1,
     fn_prop_get: i64 = -1,
     fn_prop_set: i64 = -1,
     fn_prop_del: i64 = -1,
@@ -407,10 +455,32 @@ root struct RtPlan {
     fn_global_typeof: i64 = -1,
 
     // BigInt, JSON, RegExp, Promise, Realm, Builtins.
+    fn_big_new: i64 = -1,
+    fn_big_neg: i64 = -1,
+    fn_big_cmp: i64 = -1,
+    fn_big_sub: i64 = -1,
+    fn_big_add: i64 = -1,
+    fn_big_and: i64 = -1,
+    fn_big_or: i64 = -1,
+    fn_big_xor: i64 = -1,
+    fn_big_mul: i64 = -1,
+    fn_big_pow: i64 = -1,
+    fn_big_norm: i64 = -1,
+    fn_big_divmod: i64 = -1,
+    fn_big_shift: i64 = -1,
+    fn_big_narrow: i64 = -1,
+    fn_big_number: i64 = -1,
+    fn_big_double: i64 = -1,
+    fn_big_convert: i64 = -1,
+    fn_big_compare: i64 = -1,
     fn_bigint_from_str: i64 = -1,
     fn_bigint_from_i64: i64 = -1,
     fn_bigint_to_str: i64 = -1,
+    fn_json_scalar: i64 = -1,
+    fn_json_options: i64 = -1,
+    fn_json_revive: i64 = -1,
     fn_json_stringify: i64 = -1,
+    fn_json_parse_inner: i64 = -1,
     fn_json_parse: i64 = -1,
     fn_regex_new: i64 = -1,
     fn_regex_exec: i64 = -1,
@@ -426,6 +496,11 @@ root struct RtPlan {
     // Compiled JS function Wasm indices & table slots (indexed by IrFunc ID).
     js_wasm_funcs: i64[>..] = [],
     js_table_slots: i64[>..] = [],
+    // Direct register-arg fast-entry Wasm function index (-1 if ineligible) & arity (0..4).
+    js_fast_funcs: i64[>..] = [],
+    js_fast_arity: i64[>..] = [],
+    // O(1) inline cache globals (mut i32 property index on g_global_obj) indexed by atom ID (-1 if uncached).
+    atom_glob_cache: i64[>..] = [],
 
     // Static string memory layout (pointer to string header in linear memory, by atom ID).
     atom_ptr: i64[>..] = [],
@@ -502,4 +577,11 @@ fn w_push_static_str(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, s: co
 fn w_push_static_str_atom(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: const Model&, atom: i64) {
     let ptr = rt_static_str_atom(wm, rt, m, atom);
     w_i64_const(b, TAG_STR | ptr);
+}
+
+fn w_big_tag(b: u8[>..]&) {
+    w_i64_extend_i32_u(b); w_i64_const(b, TAG_BIG); w_i64_or(b);
+}
+fn w_big_ptr(b: u8[>..]&, loc: i64) {
+    w_local_get(b, loc); w_i32_wrap_i64(b);
 }

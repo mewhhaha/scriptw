@@ -53,6 +53,8 @@ root struct Lowerer {
     class_has_super: bool[>..] = [],
     func_owner_class: i64[>..] = [],
     func_is_static: bool[>..] = [],
+    // Direct-call specialization hint: binding ID -> IrFunc ID (>0 if uniquely bound to one function decl).
+    binding_to_fid: i64[>..] = [],
 }
 
 fn low_alloc_temp(ctx: LowerCtx&) -> i64 {
@@ -588,8 +590,15 @@ recursive fn low_chain_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
             low_push_args_array(lc, m, a, r, ir, ctx, e.b, e.c);
             ir_emit(ir, IR_CALL_SPREAD, 0, 0, 0);
         } else {
+            var hint_fid: i64 = 0;
+            if ce.kind == EXPR_IDENT {
+                let bid = r.expr_binding[e.a];
+                if bid >= 0 && bid < lc.binding_to_fid.len && lc.binding_to_fid[bid] > 0 {
+                    hint_fid = lc.binding_to_fid[bid];
+                }
+            }
             for i in e.c { low_expr(lc, m, a, r, ir, ctx, a.ids[e.b + i]); }
-            ir_emit(ir, IR_CALL, e.c, 0, 0);
+            ir_emit(ir, IR_CALL, e.c, hint_fid, 0);
         }
         return;
     }
@@ -625,8 +634,15 @@ recursive fn low_chain_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
             low_push_args_array(lc, m, a, r, ir, ctx, e.b, e.c);
             ir_emit(ir, IR_CALL_SPREAD, 0, 0, 0);
         } else {
+            var hint_fid: i64 = 0;
+            if ce.kind == EXPR_IDENT {
+                let bid = r.expr_binding[e.a];
+                if bid >= 0 && bid < lc.binding_to_fid.len && lc.binding_to_fid[bid] > 0 {
+                    hint_fid = lc.binding_to_fid[bid];
+                }
+            }
             for i in e.c { low_expr(lc, m, a, r, ir, ctx, a.ids[e.b + i]); }
-            ir_emit(ir, IR_CALL, e.c, 0, 0);
+            ir_emit(ir, IR_CALL, e.c, hint_fid, 0);
         }
         return;
     }
@@ -958,8 +974,15 @@ recursive fn low_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
             low_push_args_array(lc, m, a, r, ir, ctx, e.b, e.c);
             ir_emit(ir, IR_CALL_SPREAD, 0, 0, 0);
         } else {
+            var hint_fid: i64 = 0;
+            if ce.kind == EXPR_IDENT {
+                let bid = r.expr_binding[e.a];
+                if bid >= 0 && bid < lc.binding_to_fid.len && lc.binding_to_fid[bid] > 0 {
+                    hint_fid = lc.binding_to_fid[bid];
+                }
+            }
             for i in e.c { low_expr(lc, m, a, r, ir, ctx, a.ids[e.b + i]); }
-            ir_emit(ir, IR_CALL, e.c, 0, 0);
+            ir_emit(ir, IR_CALL, e.c, hint_fid, 0);
         }
         return;
     }
@@ -1992,12 +2015,24 @@ fn low_compile_func(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: I
 }
 
 fn lower_program(m: Model&, a: const Ast&, r: const Res&, ir: IrModule&) {
+    ir.is_module = a.is_module;
     var lc = Lowerer {};
     lc.func_lowered.resize(a.funcs.len + 1, false);
     lc.func_owner_class.resize(a.funcs.len + 1, -1);
     lc.func_is_static.resize(a.funcs.len + 1, false);
     lc.class_super_local.resize(a.classes.len, -1);
     lc.class_has_super.resize(a.classes.len, false);
+    lc.binding_to_fid.resize(r.bindings.len, 0);
+    for ast_fid in a.funcs.len {
+        let bid = r.func_name_binding[ast_fid];
+        if bid >= 0 && bid < lc.binding_to_fid.len {
+            if lc.binding_to_fid[bid] == 0 {
+                lc.binding_to_fid[bid] = ast_fid + 1;
+            } else {
+                lc.binding_to_fid[bid] = -1;
+            }
+        }
+    }
 
     // Check if `print` or `console` is ever declared or assigned anywhere in the program.
     for b in r.bindings {

@@ -44,4 +44,9 @@ jobs:
         run: |
           python3 scripts/run_test262.py \
             --paths language/literals/boolean,language/literals/null,language/types/undefined,language/types/null,language/types/boolean,built-ins/Math/abs,built-ins/Math/floor,built-ins/Math/ceil,built-ins/Array/isArray \
-            --jobs 4 --show-failures 20 || true
+            --jobs 4 --show-failures 20
+
+      - name: Require JSON and BigInt Test262 cases in both modes
+        run: |
+          cases=$(cd test262/vendor/test262/test && find language/expressions -name 'bigint*.js' | sort | paste -sd,)
+          python3 scripts/run_test262.py --paths "built-ins/JSON,built-ins/BigInt,$cases" --both-modes --jobs 4

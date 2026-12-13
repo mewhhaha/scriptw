@@ -69,6 +69,14 @@ fn parse_is_prop_name_kw(kind: i64) -> bool {
 fn parse_ident_atom(l: Lexer&, m: Model&, st: ParserState) -> i64 {
     let tok = l.cur;
     if tok.kind == TK_IDENT {
+        // An escape can spell a property name, but cannot disguise a reserved word.
+        if (tok.flags & TF_ESCAPED) != 0 {
+            let kw = lex_keyword_kind(model_atom_bytes(m, tok.atom));
+            let allowed = (kw == TK_KW_LET && !st.strict) || (kw == TK_KW_YIELD && !st.in_gen && !st.strict) || (kw == TK_KW_AWAIT && !st.in_async);
+            if kw != TK_IDENT && !allowed {
+                model_error(m, DIAG_SYNTAX, tok.start, "reserved word used as identifier");
+            }
+        }
         lex_next(l, m);
         return tok.atom;
     }
@@ -379,7 +387,7 @@ recursive fn parse_func_body(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> 
     let mark = a.id_stack.len;
     var saw_directive = true;
     while l.cur.kind != TK_RBRACE && l.cur.kind != TK_EOF && !m.has_error {
-        let s = parse_stmt(l, m, a, body_st);
+        let s = parse_stmt(l, m, a, body_st, false);
         if saw_directive && s >= 0 && a.stmts[s].kind == STMT_EXPR {
             let e = a.stmts[s].a;
             if e >= 0 && a.exprs[e].kind == EXPR_STR && (a.exprs[e].flags & EF_PAREN) == 0 {
@@ -1155,7 +1163,7 @@ recursive fn parse_block(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i64 
     nst.depth += 1;
     let mark = a.id_stack.len;
     while l.cur.kind != TK_RBRACE && l.cur.kind != TK_EOF && !m.has_error {
-        a.id_stack.push(parse_stmt(l, m, a, nst));
+        a.id_stack.push(parse_stmt(l, m, a, nst, false));
     }
     parse_expect(l, m, TK_RBRACE, "expected '}'");
     let s, c = ast_commit_ids(a, mark);
@@ -1199,7 +1207,7 @@ recursive fn parse_for_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i
         var upd_e: i64 = -1;
         if l.cur.kind != TK_RPAREN { upd_e = parse_expr(l, m, a, st, false); }
         parse_expect(l, m, TK_RPAREN, "expected ')' after for clauses");
-        let body = parse_stmt(l, m, a, st);
+        let body = parse_stmt(l, m, a, st, true);
         return ast_add_stmt(a, StmtNode { kind: STMT_FOR, a: -1, b: test_e, c: upd_e, d: body, pos: pos });
     }
 
@@ -1221,7 +1229,7 @@ recursive fn parse_for_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i
             lex_next(l, m);
             let rhs = if is_of { parse_assign_expr(l, m, a, st, false) } else { parse_expr(l, m, a, st, false) };
             parse_expect(l, m, TK_RPAREN, "expected ')' after for-in/of");
-            let body = parse_stmt(l, m, a, st);
+            let body = parse_stmt(l, m, a, st, true);
             let pat = a.var_decls[decl_start].pat;
             let kind = if is_of { STMT_FOR_OF } else { STMT_FOR_IN };
             var flags = vk;
@@ -1235,7 +1243,7 @@ recursive fn parse_for_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i
         var upd_e: i64 = -1;
         if l.cur.kind != TK_RPAREN { upd_e = parse_expr(l, m, a, st, false); }
         parse_expect(l, m, TK_RPAREN, "expected ')' after for update");
-        let body = parse_stmt(l, m, a, st);
+        let body = parse_stmt(l, m, a, st, true);
         return ast_add_stmt(a, StmtNode { kind: STMT_FOR, a: init_stmt, b: test_e, c: upd_e, d: body, pos: pos });
     }
 
@@ -1245,7 +1253,7 @@ recursive fn parse_for_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i
         lex_next(l, m);
         let rhs = if is_of { parse_assign_expr(l, m, a, st, false) } else { parse_expr(l, m, a, st, false) };
         parse_expect(l, m, TK_RPAREN, "expected ')' after for-in/of");
-        let body = parse_stmt(l, m, a, st);
+        let body = parse_stmt(l, m, a, st, true);
         let pat = parse_expr_to_pat(a, m, init_e);
         let kind = if is_of { STMT_FOR_OF } else { STMT_FOR_IN };
         var flags: i64 = VK_NONE;
@@ -1259,11 +1267,11 @@ recursive fn parse_for_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i
     var upd_e: i64 = -1;
     if l.cur.kind != TK_RPAREN { upd_e = parse_expr(l, m, a, st, false); }
     parse_expect(l, m, TK_RPAREN, "expected ')' after for update");
-    let body = parse_stmt(l, m, a, st);
+    let body = parse_stmt(l, m, a, st, true);
     return ast_add_stmt(a, StmtNode { kind: STMT_FOR, a: init_e, b: test_e, c: upd_e, d: body, flags: SF_INIT_EXPR, pos: pos });
 }
 
-recursive fn parse_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i64 {
+recursive fn parse_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState, single: bool) -> i64 {
     if st.depth > 256 {
         model_error(m, DIAG_SYNTAX, l.cur.start, "maximum nesting depth exceeded");
         return -1;
@@ -1288,7 +1296,9 @@ recursive fn parse_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i64 {
     }
     if tok.kind == TK_KW_LET {
         let pk = lex_peek(l, m);
-        if pk.kind == TK_IDENT || pk.kind == TK_LBRACK || pk.kind == TK_LBRACE || pk.kind == TK_KW_YIELD || pk.kind == TK_KW_AWAIT {
+        // In single-statement positions a sloppy "let" can end at a line break.
+        let asi = single && !st.strict && pk.nl_before && pk.kind != TK_LBRACK;
+        if !asi && (pk.kind == TK_IDENT || pk.kind == TK_LBRACK || pk.kind == TK_LBRACE || pk.kind == TK_KW_YIELD || pk.kind == TK_KW_AWAIT) {
             return parse_var_decl_stmt(l, m, a, nst, VK_LET, false, true);
         }
     }
@@ -1313,11 +1323,11 @@ recursive fn parse_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i64 {
         parse_expect(l, m, TK_LPAREN, "expected '(' after 'if'");
         let test_e = parse_expr(l, m, a, nst, false);
         parse_expect(l, m, TK_RPAREN, "expected ')' after if condition");
-        let cons = parse_stmt(l, m, a, nst);
+        let cons = parse_stmt(l, m, a, nst, true);
         var alt: i64 = -1;
         if l.cur.kind == TK_KW_ELSE {
             lex_next(l, m);
-            alt = parse_stmt(l, m, a, nst);
+            alt = parse_stmt(l, m, a, nst, true);
         }
         return ast_add_stmt(a, StmtNode { kind: STMT_IF, a: test_e, b: cons, c: alt, pos: pos });
     }
@@ -1326,12 +1336,12 @@ recursive fn parse_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i64 {
         parse_expect(l, m, TK_LPAREN, "expected '(' after 'while'");
         let test_e = parse_expr(l, m, a, nst, false);
         parse_expect(l, m, TK_RPAREN, "expected ')' after while condition");
-        let body = parse_stmt(l, m, a, nst);
+        let body = parse_stmt(l, m, a, nst, true);
         return ast_add_stmt(a, StmtNode { kind: STMT_WHILE, a: test_e, b: body, pos: pos });
     }
     if tok.kind == TK_KW_DO {
         lex_next(l, m);
-        let body = parse_stmt(l, m, a, nst);
+        let body = parse_stmt(l, m, a, nst, true);
         parse_expect(l, m, TK_KW_WHILE, "expected 'while' after do body");
         parse_expect(l, m, TK_LPAREN, "expected '(' after 'while'");
         let test_e = parse_expr(l, m, a, nst, false);
@@ -1365,7 +1375,7 @@ recursive fn parse_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i64 {
             }
             let smark = a.id_stack.len;
             while l.cur.kind != TK_KW_CASE && l.cur.kind != TK_KW_DEFAULT && l.cur.kind != TK_RBRACE && l.cur.kind != TK_EOF && !m.has_error {
-                a.id_stack.push(parse_stmt(l, m, a, nst));
+                a.id_stack.push(parse_stmt(l, m, a, nst, false));
             }
             let ss, sc = ast_commit_ids(a, smark);
             a.case_stack.push(SwitchCaseNode { test_expr: test_e, stmts_start: ss, stmts_len: sc, pos: cpos });
@@ -1433,7 +1443,7 @@ recursive fn parse_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i64 {
         parse_expect(l, m, TK_LPAREN, "expected '(' after 'with'");
         let obj = parse_expr(l, m, a, nst, false);
         parse_expect(l, m, TK_RPAREN, "expected ')' after with expression");
-        let body = parse_stmt(l, m, a, nst);
+        let body = parse_stmt(l, m, a, nst, true);
         return ast_add_stmt(a, StmtNode { kind: STMT_WITH, a: obj, b: body, pos: pos });
     }
     if tok.kind == TK_KW_DEBUGGER {
@@ -1481,7 +1491,7 @@ recursive fn parse_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i64 {
             let s, c = ast_commit_ids(a, mark);
             return ast_add_stmt(a, StmtNode { kind: STMT_EXPORT_NAMED, a: s, b: c, pos: pos });
         }
-        let decl = parse_stmt(l, m, a, nst);
+        let decl = parse_stmt(l, m, a, nst, false);
         return ast_add_stmt(a, StmtNode { kind: STMT_EXPORT_DECL, a: decl, pos: pos });
     }
     if tok.kind == TK_KW_IMPORT {
@@ -1508,7 +1518,7 @@ recursive fn parse_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i64 {
         if pk.kind == TK_COLON {
             let label_atom = parse_ident_atom(l, m, nst);
             lex_next(l, m); // ':'
-            let body = parse_stmt(l, m, a, nst);
+            let body = parse_stmt(l, m, a, nst, true);
             return ast_add_stmt(a, StmtNode { kind: STMT_LABEL, a: label_atom, b: body, pos: pos });
         }
     }
@@ -1526,7 +1536,7 @@ fn parse_program(m: Model&, a: Ast&, opts: CompileOptions) {
     let mark = a.id_stack.len;
     var saw_directive = true;
     while l.cur.kind != TK_EOF && !m.has_error {
-        let s = parse_stmt(l, m, a, st);
+        let s = parse_stmt(l, m, a, st, false);
         if saw_directive && s >= 0 && a.stmts[s].kind == STMT_EXPR {
             let e = a.stmts[s].a;
             if e >= 0 && a.exprs[e].kind == EXPR_STR && (a.exprs[e].flags & EF_PAREN) == 0 {

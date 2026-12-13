@@ -172,6 +172,7 @@ struct IrFunc {
 }
 
 root struct IrModule {
+    is_module: bool = false,
     funcs: IrFunc[>..] = [],
     ops: IrOp[>..] = [],
     upvals: UpvalueSpec[>..] = [],

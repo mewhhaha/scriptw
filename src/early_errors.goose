@@ -8,6 +8,7 @@ struct EeDecl {
     is_lex: bool = false,
     is_const: bool = false,
     is_param: bool = false,
+    sloppy_block_fn: bool = false,
     pos: i64 = 0,
 }
 
@@ -32,7 +33,7 @@ fn ee_is_restricted_strict_ident(atom: i64) -> bool {
     return atom == ATOM_EVAL || atom == ATOM_ARGUMENTS;
 }
 
-fn ee_check_scope_decl(ec: EeChecker&, m: Model&, scope_mark: i64, atom: i64, is_lex: bool, is_const: bool, is_param: bool, strict: bool, pos: i64) {
+fn ee_check_scope_decl(ec: EeChecker&, m: Model&, scope_mark: i64, atom: i64, is_lex: bool, is_const: bool, is_param: bool, strict: bool, pos: i64, sloppy_block_fn: bool) {
     if strict && ee_is_restricted_strict_ident(atom) {
         model_error(m, DIAG_EARLY, pos, "cannot bind 'eval' or 'arguments' in strict mode");
         return;
@@ -41,6 +42,8 @@ fn ee_check_scope_decl(ec: EeChecker&, m: Model&, scope_mark: i64, atom: i64, is
     while i < ec.decls.len {
         let d = ec.decls[i];
         if d.atom == atom {
+            // Annex B permits duplicate ordinary functions in sloppy blocks.
+            if sloppy_block_fn && d.sloppy_block_fn { return; }
             if is_lex || d.is_lex {
                 model_error(m, DIAG_EARLY, pos, "duplicate lexical declaration in same scope");
                 return;
@@ -52,14 +55,14 @@ fn ee_check_scope_decl(ec: EeChecker&, m: Model&, scope_mark: i64, atom: i64, is
         }
         i += 1;
     }
-    ec.decls.push(EeDecl { atom: atom, is_lex: is_lex, is_const: is_const, is_param: is_param, pos: pos });
+    ec.decls.push(EeDecl { atom: atom, is_lex: is_lex, is_const: is_const, is_param: is_param, sloppy_block_fn: sloppy_block_fn, pos: pos });
 }
 
 recursive fn ee_collect_pat_decls(ec: EeChecker&, m: Model&, a: const Ast&, pid: i64, scope_mark: i64, is_lex: bool, is_const: bool, is_param: bool, strict: bool) {
     if pid < 0 { return; }
     let p = a.pats[pid];
     if p.kind == PAT_IDENT {
-        ee_check_scope_decl(ec, m, scope_mark, p.a, is_lex, is_const, is_param, strict, p.pos);
+        ee_check_scope_decl(ec, m, scope_mark, p.a, is_lex, is_const, is_param, strict, p.pos, false);
     } else if p.kind == PAT_ASSIGN {
         ee_collect_pat_decls(ec, m, a, p.a, scope_mark, is_lex, is_const, is_param, strict);
     } else if p.kind == PAT_REST {
@@ -126,7 +129,7 @@ recursive fn ee_check_func(ec: EeChecker&, m: Model&, a: const Ast&, fid: i64, c
     if f.body_stmt >= 0 {
         let blk = a.stmts[f.body_stmt];
         if blk.kind == STMT_BLOCK {
-            ee_check_stmt_list(ec, m, a, blk.a, blk.b, fctx, decl_mark);
+            ee_check_stmt_list(ec, m, a, blk.a, blk.b, fctx, decl_mark, false);
         } else {
             ee_check_stmt(ec, m, a, f.body_stmt, fctx, decl_mark);
         }
@@ -233,7 +236,7 @@ recursive fn ee_check_expr(ec: EeChecker&, m: Model&, a: const Ast&, eid: i64, c
     }
 }
 
-recursive fn ee_check_stmt_list(ec: EeChecker&, m: Model&, a: const Ast&, start: i64, count: i64, ctx: EeCtx, scope_mark: i64) {
+recursive fn ee_check_stmt_list(ec: EeChecker&, m: Model&, a: const Ast&, start: i64, count: i64, ctx: EeCtx, scope_mark: i64, block_scope: bool) {
     // First register block-level declarations for duplicate checking.
     for i in count {
         let sid = a.ids[start + i];
@@ -253,12 +256,13 @@ recursive fn ee_check_stmt_list(ec: EeChecker&, m: Model&, a: const Ast&, start:
         } else if s.kind == STMT_CLASS {
             let c = a.classes[s.a];
             if c.name_atom >= 0 {
-                ee_check_scope_decl(ec, m, scope_mark, c.name_atom, true, false, false, ctx.strict, c.pos);
+                ee_check_scope_decl(ec, m, scope_mark, c.name_atom, true, false, false, ctx.strict, c.pos, false);
             }
         } else if s.kind == STMT_FUNC {
             let f = a.funcs[s.a];
             if f.name_atom >= 0 {
-                ee_check_scope_decl(ec, m, scope_mark, f.name_atom, false, false, false, ctx.strict, f.pos);
+                let sloppy_fn = block_scope && !ctx.strict && (f.flags & (FN_ASYNC | FN_GEN)) == 0;
+                ee_check_scope_decl(ec, m, scope_mark, f.name_atom, block_scope, false, false, ctx.strict, f.pos, sloppy_fn);
             }
         }
     }
@@ -300,7 +304,7 @@ recursive fn ee_check_stmt(ec: EeChecker&, m: Model&, a: const Ast&, sid: i64, c
     }
     if s.kind == STMT_BLOCK {
         let mark = ec.decls.len;
-        ee_check_stmt_list(ec, m, a, s.a, s.b, ctx, mark);
+        ee_check_stmt_list(ec, m, a, s.a, s.b, ctx, mark, true);
         ec.decls.resize(mark, EeDecl {});
     } else if s.kind == STMT_EXPR {
         ee_check_expr(ec, m, a, s.a, ctx);
@@ -379,7 +383,7 @@ recursive fn ee_check_stmt(ec: EeChecker&, m: Model&, a: const Ast&, sid: i64, c
             } else {
                 ee_check_expr(ec, m, a, cs.test_expr, ctx);
             }
-            ee_check_stmt_list(ec, m, a, cs.stmts_start, cs.stmts_len, sctx, mark);
+            ee_check_stmt_list(ec, m, a, cs.stmts_start, cs.stmts_len, sctx, mark, true);
         }
         ec.decls.resize(mark, EeDecl {});
     } else if s.kind == STMT_BREAK {
@@ -424,10 +428,13 @@ recursive fn ee_check_stmt(ec: EeChecker&, m: Model&, a: const Ast&, sid: i64, c
         if s.c >= 0 {
             let mark = ec.decls.len;
             if s.b >= 0 {
-                ee_collect_pat_decls(ec, m, a, s.b, mark, true, false, false, ctx.strict);
+                // A simple catch parameter can be redeclared by var, but not by a lexical declaration.
+                let pattern = a.pats[s.b].kind != PAT_IDENT;
+                ee_collect_pat_decls(ec, m, a, s.b, mark, pattern, false, false, ctx.strict);
                 ee_check_pat_exprs(ec, m, a, s.b, ctx);
             }
-            ee_check_stmt(ec, m, a, s.c, ctx, mark);
+            let body = a.stmts[s.c];
+            ee_check_stmt_list(ec, m, a, body.a, body.b, ctx, mark, true);
             ec.decls.resize(mark, EeDecl {});
         }
         if s.d >= 0 { ee_check_stmt(ec, m, a, s.d, ctx, scope_mark); }
@@ -470,5 +477,5 @@ recursive fn ee_check_stmt(ec: EeChecker&, m: Model&, a: const Ast&, sid: i64, c
 fn check_early_errors(m: Model&, a: const Ast&) {
     var ec = EeChecker {};
     let ctx = EeCtx { strict: a.is_strict, in_func: false, loop_depth: 0, switch_depth: 0 };
-    ee_check_stmt_list(ec, m, a, a.root_start, a.root_len, ctx, 0);
+    ee_check_stmt_list(ec, m, a, a.root_start, a.root_len, ctx, 0, a.is_module);
 }

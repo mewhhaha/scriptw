@@ -110,7 +110,7 @@ _HARNESS_CACHE: dict[str, str] = {}
 def load_harness(name: str) -> str:
     if name not in _HARNESS_CACHE:
         p = HARNESS_DIR / name
-        _HARNESS_CACHE[name] = p.read_text(encoding="utf-8") if p.is_file() else ""
+        _HARNESS_CACHE[name] = p.read_text(encoding="utf-8")
     return _HARNESS_CACHE[name]
 
 
@@ -156,8 +156,11 @@ def run_one_case(
     neg_phase = meta["negative_phase"]
     neg_type = meta["negative_type"]
 
-    full_src = assemble_source(src, meta, strict)
-    c_args = [str(COMPILER_BIN), "build", "wasi"]
+    try:
+        full_src = assemble_source(src, meta, strict)
+    except OSError as exc:
+        return ("fail", "harness_error", str(exc))
+    c_args = [str(COMPILER_BIN), "build", "wasi", "--test262-host"]
     if is_module:
         c_args.append("--module")
     c_args.append("-")
@@ -174,12 +177,16 @@ def run_one_case(
 
     if comp.returncode != 0:
         err = comp.stderr.decode("utf-8", errors="replace").strip()
-        if neg_phase in ("parse", "early", "resolution"):
+        if (comp.returncode == 1 and neg_phase in ("parse", "early")
+                and neg_type and err.startswith(f"{neg_type} (")):
             return ("pass", "expected_compile_error", err)
         return ("fail", "compile_error", err[:240])
 
     if neg_phase in ("parse", "early"):
         return ("fail", "unexpected_compile_success", f"expected {neg_phase} {neg_type}")
+
+    if neg_phase == "resolution":
+        return ("fail", "missing_resolution_error", f"expected resolution {neg_type}")
 
     wasm_bytes = comp.stdout
     if not wasm_bytes.startswith(b"\x00asm"):
@@ -226,7 +233,7 @@ def run_one_case(
 
     if neg_phase == "runtime":
         if exec_proc.returncode != 0:
-            if not neg_type or neg_type in err:
+            if exec_proc.returncode == 1 and neg_type and re.match(rf"^Uncaught {re.escape(neg_type)}(:|$)", err):
                 return ("pass", "expected_runtime_error", err[:160])
             return ("fail", "wrong_error_type", f"expected {neg_type}, got: {err[:180]}")
         return ("fail", "unexpected_runtime_success", f"expected runtime {neg_type}")
@@ -255,7 +262,7 @@ def collect_tests(paths: list[str], limit: int) -> list[Path]:
                     continue
                 files.append(f)
         else:
-            print(f"warning: Test262 path not found: {p}", file=sys.stderr)
+            raise SystemExit(f"Test262 path not found: {p}")
     if limit > 0:
         files = files[:limit]
     return files
@@ -315,6 +322,7 @@ def main() -> int:
     counts = Counter()
     cats = Counter()
     failures: list[dict] = []
+    unsupported_cases: list[str] = []
 
     with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
         futs = {
@@ -332,13 +340,17 @@ def main() -> int:
             ): label
             for label, src, meta, strict in jobs
         }
-        for fut in as_completed(futs):
-            label = futs[fut]
+        for done, fut in enumerate(as_completed(futs), 1):
+            label = futs.pop(fut)
+            if done % 5000 == 0:
+                print(f"Completed {done}/{len(jobs)} executions", file=sys.stderr, flush=True)
             outcome, cat, detail = fut.result()
             counts[outcome] += 1
             cats[cat] += 1
             if outcome == "fail":
                 failures.append({"test": label, "category": cat, "detail": detail})
+            elif outcome == "unsupported":
+                unsupported_cases.append(label)
 
     elapsed = time.monotonic() - t0
     total = len(jobs)
@@ -378,6 +390,8 @@ def main() -> int:
                     "elapsed_s": round(elapsed, 2),
                     "categories": dict(cats),
                     "sample_failures": failures[:50],
+                    "failures": failures,
+                    "unsupported_cases": sorted(unsupported_cases),
                 },
                 indent=2,
             )
@@ -385,7 +399,7 @@ def main() -> int:
             encoding="utf-8",
         )
 
-    return 0 if failed == 0 else 1
+    return 0 if failed == 0 and unsupported == 0 else 1
 
 
 if __name__ == "__main__":

@@ -501,6 +501,74 @@ print(s1 === s2, typeof s1, obj[s1], obj[s2]);
         False,
     ),
     (
+        "bigint_multiword_and_coercion",
+        """
+const x = -(2n ** 200n + 123456789012345678901234567890n);
+const y = BigInt("0xfffffffffffffffffff");
+print(x * y, x / y, x % y, x / y * y + x % y === x);
+print(x & y, x | y, x ^ y, ~x, x >> 131n, x << -201n, y >> -70n);
+print(BigInt.asIntN(67, y), BigInt.asUintN(129, x), x.toString(36));
+print(BigInt(Number(x)), 9007199254740993n > 9007199254740992);
+print(Object(y) + 1n, { valueOf() { return y; } } * 7n);
+for (const op of [() => y + 1, () => x / 0n, () => 1n ** -1n, () => BigInt("12.0")]) {
+    try { op(); } catch (e) { print(e.name); }
+}
+""",
+        False,
+    ),
+    (
+        "decimal_rounding_and_exponents",
+        """
+for (const text of ["9007199254740993", "2.4703282292062327e-324", "2.4703282292062328e-324",
+                    "1.7976931348623157e308", "1.7976931348623159e308", "-1e-500",
+                    "1.00000000000000011102230246251565404236316680908203125"]) {
+    const n = Number(text);
+    print(n, Object.is(n, -0), Object.is(Number(String(n)), n));
+}
+print(Math.pow(-Infinity, 0.1), Math.pow(-0.5, -Infinity), Math.pow(-1, Infinity));
+print(Math.pow(-1, 2147483649), Math.pow(2, -1074));
+""",
+        False,
+    ),
+    (
+        "json_source_raw_replacer_and_cycles",
+        r"""
+const text = '{"b":1,"id":9007199254740993,"3":2,"1":1,"items":[true,null,"a\\nb"]}';
+const data = JSON.parse(text, function (key, value, context) {
+    if (key === "id") return BigInt(context.source);
+    if (key === "b") return undefined;
+    return value;
+});
+print(JSON.stringify(data, (key, value) => typeof value === "bigint" ? JSON.rawJSON(String(value)) : value, 2));
+print(JSON.stringify(data, ["items", "3", "3", "1"]));
+const shared = { flag: true };
+print(JSON.stringify([shared, shared]));
+shared.self = shared;
+try { JSON.stringify(shared); } catch (e) { print(e.name); }
+for (const bad of ["01", "1e", "[1,]", "[\v0]", '"\t"']) {
+    try { JSON.parse(bad); } catch (e) { print(e.name); }
+}
+""",
+        False,
+    ),
+    (
+        "strict_script_and_reassigned_calls",
+        """
+"use strict";
+print(this === globalThis, typeof $262);
+function inc(n) { return n + 1; }
+function call(n) { return inc(n); }
+print(call(4));
+inc = function (n) { return n * 2; };
+print(call(4));
+inc = inc.bind(null, 9);
+print(call(4));
+inc = null;
+try { call(4); } catch (e) { print(e.name); }
+""",
+        False,
+    ),
+    (
         "typed_arrays_and_arraybuffer",
         """
 const buf = new ArrayBuffer(16);
@@ -582,9 +650,75 @@ print(decodeURIComponent(enc));
 const x = 21;
 export const doubled = x * 2;
 export default function add(a, b) { return a + b; }
-print(doubled, add(3, 4));
+print(doubled, add(3, 4), this === undefined);
 """,
         True,
+    ),
+    (
+        "proxy_reflect_and_descriptors",
+        """
+"use strict";
+const base = Object.create({ inherited: 10 }, {
+    a: { value: 1, writable: true, enumerable: true, configurable: true },
+    hidden: { value: 2, writable: false, enumerable: false, configurable: false },
+});
+print(base.inherited, base.a, base.hidden);
+print(Object.keys(base).join(","), Object.getOwnPropertyNames(base).join(","));
+const d1 = Object.getOwnPropertyDescriptor(base, "hidden");
+print(d1.value, d1.writable, d1.enumerable, d1.configurable);
+print(base.propertyIsEnumerable("a"), base.propertyIsEnumerable("hidden"));
+print(Object.getPrototypeOf(base).isPrototypeOf(base));
+
+const sym = Symbol("k");
+base[sym] = 99;
+print(Object.getOwnPropertySymbols(base).length, Reflect.ownKeys(base).length);
+const descs = Object.getOwnPropertyDescriptors(base);
+print(descs.a.value, descs.hidden.writable);
+
+const obj = { x: 1, y: 2 };
+Object.seal(obj);
+print(Object.isExtensible(obj), Object.isSealed(obj), Object.isFrozen(obj));
+obj.x = 5;
+print(obj.x, Reflect.set(obj, "z", 9), Reflect.deleteProperty(obj, "x"));
+Object.freeze(obj);
+print(Object.isFrozen(obj), Reflect.set(obj, "x", 6), obj.x);
+print(Object.isFrozen(Object.preventExtensions({})));
+
+const tagged = { [Symbol.toStringTag]: "ScriptwCustom" };
+print(Object.prototype.toString.call(tagged), Object.prototype.toString.call(Reflect));
+print(Object.prototype.toString.call(null), Object.prototype.toString.call(undefined), Object.prototype.toString.call(42));
+
+const log = [];
+const target = { a: 1, b: 2 };
+const p = new Proxy(target, {
+    get(t, k, r) { log.push("get:" + String(k)); return Reflect.get(t, k); },
+    set(t, k, v, r) { log.push("set:" + String(k) + "=" + v); return Reflect.set(t, k, v); },
+    has(t, k) { log.push("has:" + String(k)); return Reflect.has(t, k); },
+    deleteProperty(t, k) { log.push("del:" + String(k)); return Reflect.deleteProperty(t, k); },
+    ownKeys(t) { log.push("ownKeys"); return ["a", "b"]; },
+});
+print(p.a, "b" in p, (p.c = 3), delete p.b, Reflect.ownKeys(p).join(","));
+print(log.join("|"));
+
+const fnProxy = new Proxy(function add(x, y) { return x + y; }, {
+    apply(t, thisArg, args) { return Reflect.apply(t, thisArg, args) * 10; },
+});
+print(fnProxy(3, 4));
+
+class Box { constructor(v) { this.v = v; } }
+const ctorProxy = new Proxy(Box, {
+    construct(t, args, nt) { return Reflect.construct(t, [args[0] + 1], nt); },
+});
+print(new ctorProxy(41).v, Array.isArray(new Proxy([], {})));
+
+const rev = Proxy.revocable({ k: 7 }, {});
+print(rev.proxy.k);
+rev.revoke();
+let revokedErr = "";
+try { print(rev.proxy.k); } catch (e) { revokedErr = e.name; }
+print(revokedErr);
+""",
+        False,
     ),
 ]
 
@@ -600,6 +734,9 @@ EARLY_ERROR_TESTS: list[tuple[str, str, bool]] = [
     ("return_outside_fn", "return 1;\n", False),
     ("break_outside_loop", "break;\n", False),
     ("continue_outside_loop", "continue;\n", False),
+    ("switch_block_duplicate", "switch (0) { case 0: var f; default: function f() {} }", False),
+    ("catch_lexical_duplicate", "try {} catch (e) { let e; }", False),
+    ("escaped_reserved_word", r"n\u{75}ll;", False),
     ("dup_switch_default", "switch (1) { default: break; default: break; }\n", False),
     ("strict_with", '"use strict"; with ({}) {}\n', False),
     ("strict_dup_param", '"use strict"; function f(a, a) {}\n', False),
@@ -659,7 +796,7 @@ def main() -> int:
     passed = 0
     failed = 0
 
-    print("=== 1. Differential tests (Scriptw wtime-aot + Scriptw node:wasi vs Node 26) ===")
+    print("=== 1. Differential tests (Scriptw wtime-aot + Scriptw node:wasi vs Node.js) ===")
     for name, src, is_mod in DIFF_TESTS:
         n_rc, n_out, n_err = run_node_oracle(src, is_mod)
         if n_rc != 0:
