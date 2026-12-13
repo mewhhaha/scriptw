@@ -91,6 +91,16 @@ fn emit_rt_box_f64(wm: WasmModule&, rt: const RtPlan&) {
 }
 
 // rt_to_bool(v: i64) -> i32 (0 or 1).
+// The host supplies one callable exotic per realm. Test the intrinsic
+// itself so that proxies and bound functions keep ordinary semantics.
+fn w_is_html_dda(b: u8[>..]&, value: i64) {
+    w_has_tag_local(b, value, TAG_FN);
+    w_if(b, WT_I32);
+        w_local_get(b, value); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, OK_FN); w_i32_eq(b);
+        w_local_get(b, value); w_i32_wrap_i64(b); w_i32_load(b, 36); w_i32_const(b, BI_HTML_DDA); w_i32_eq(b); w_i32_and(b);
+    w_else(b); w_i32_const(b, 0); w_end(b);
+}
+
 fn emit_rt_to_bool(wm: WasmModule&, rt: const RtPlan&) {
     var b: u8[>..] = [];
     // param 0: v; local 1 (f64): x
@@ -117,7 +127,9 @@ fn emit_rt_to_bool(wm: WasmModule&, rt: const RtPlan&) {
         w_local_get(b, 0); w_i32_wrap_i64(b); w_i64_load(b, 0); w_i64_const(b, 0); w_i64_ne(b);
         w_return(b);
     w_end(b);
-    // Objects, Arrays, Functions, Symbols are always truthy.
+    if rt.g_realm >= 0 {
+        w_is_html_dda(b, 0); w_if(b, WT_VOID); w_i32_const(b, 0); w_return(b); w_end(b);
+    }
     w_i32_const(b, 1);
     wm_set_func_body(wm, rt.fn_to_bool, 0, 0, 1, b[..]);
 }
@@ -851,6 +863,9 @@ fn emit_rt_typeof(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_if(b, WT_VOID); w_push_static_str(b, wm, rt, m, "boolean"); w_return(b); w_end(b);
     w_has_tag_local(b, 0, TAG_STR);
     w_if(b, WT_VOID); w_push_static_str(b, wm, rt, m, "string"); w_return(b); w_end(b);
+    if rt.g_realm >= 0 {
+        w_is_html_dda(b, 0); w_if(b, WT_VOID); w_push_static_str(b, wm, rt, m, "undefined"); w_return(b); w_end(b);
+    }
     w_has_tag_local(b, 0, TAG_FN);
     w_if(b, WT_VOID); w_push_static_str(b, wm, rt, m, "function"); w_return(b); w_end(b);
     w_has_tag_local(b, 0, TAG_SYM);
@@ -1267,6 +1282,13 @@ fn emit_rt_eq(wm: WasmModule&, rt: const RtPlan&) {
         w_if(b, WT_VOID); w_i32_const(b, 1); w_return(b); w_end(b);
         w_local_get(b, 0); w_local_get(b, 1); w_call(b, rt.fn_seq); w_return(b);
     w_end(b);
+    if rt.g_realm >= 0 {
+        for k in 2 {
+            w_local_get(b, k); w_i64_const(b, JS_NULL); w_i64_eq(b);
+            w_local_get(b, k); w_i64_const(b, JS_UNDEF); w_i64_eq(b); w_i32_or(b);
+            w_if(b, WT_VOID); w_is_html_dda(b, 1 - k); w_return(b); w_end(b);
+        }
+    }
     // null or undefined against anything else -> false
     w_local_get(b, 0); w_i64_const(b, JS_NULL); w_i64_le_s(b);
     w_local_get(b, 0); w_i64_const(b, JS_UNDEF); w_i64_ge_s(b); w_i32_and(b);

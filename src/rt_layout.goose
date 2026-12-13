@@ -379,6 +379,7 @@ const BI_BIGINT_VALUE: i64 = 252;
 const BI_BIGINT_STR: i64 = 253;
 const BI_BIGINT_LOCALE: i64 = 254;
 const BI_STR_TO_STRING: i64 = 255;
+const BI_HTML_DDA: i64 = 944;
 const BI_CREATE_REALM: i64 = 256;
 const BI_BIGINT_CTOR: i64 = 188;
 const BI_REGEX_FLAGS: i64 = 890;

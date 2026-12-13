@@ -1092,6 +1092,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_set(b, 1);
         w_def_builtin(b, wm, rt, m, 1, "detachArrayBuffer", BI_DETACH_BUFFER, 1);
         w_def_builtin(b, wm, rt, m, 1, "createRealm", BI_CREATE_REALM, 0);
+        w_def_builtin(b, wm, rt, m, 1, "IsHTMLDDA", BI_HTML_DDA, 0);
         w_def_builtin(b, wm, rt, m, 1, "evalScript", BI_UNSUPPORTED_EVAL, 1);
         w_local_get(b, 1); w_push_static_str(b, wm, rt, m, "global");
         w_local_get(b, 0); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
@@ -1785,6 +1786,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_end(b);
 
     if rt.g_realm >= 0 {
+        w_bi_case(b, BI_HTML_DDA); w_i64_const(b, JS_NULL); w_return(b); w_end(b);
         w_bi_case(b, BI_CREATE_REALM);
             w_global_get(b, rt.g_realm); w_local_set(b, 9);
             w_call(b, rt.fn_init_realm);
