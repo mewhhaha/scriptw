@@ -292,6 +292,12 @@ These results cover later commits. The eight validation failures all came from `
 | `d83378a7b` | Intl Temporal month-day | 90 | 180 | 152 | 28 | 0 |
 | `78c0171d9` | Class definitions and subclasses | 246 | 491 | 463 | 6 | 22 |
 | `7a295139c` | Class definitions and subclasses | 246 | 491 | 469 | 0 | 22 |
+| `18ed33113` | Class declarations and expressions before derived constructor work | 8,426 | 16,689 | 16,007 | 257 | 425 |
+| `6357cdfdf` | Uint8Array | 70 | 140 | 140 | 0 | 0 |
+| `f5dd24a94` | Replay of international Temporal failures at d4622abcb | 246 | 492 | 222 | 270 | 0 |
+| `8fe96c3c9` | Intl namespace and international ZonedDateTime | 649 | 1,298 | 1,138 | 160 | 0 |
+| `f23db3b90` | Non-formatting failures from the f5dd24a94 replay | 49 | 98 | 98 | 0 | 0 |
+| `f23db3b90` | Named time zone and era CI selection | 8 | 16 | 16 | 0 | 0 |
 
 Commands in table order, run from the corresponding checkout with a writable temporary directory and a release compiler. Each report path is relative to that checkout.
 
@@ -479,6 +485,12 @@ python3 scripts/run_test262.py --paths "$(cd test262/vendor/test262/test && find
 python3 scripts/run_test262.py --paths intl402/Temporal/PlainMonthDay --both-modes --jobs 3 --timeout 12 --json ../md138.json
 python3 scripts/run_test262.py --paths language/statements/class/subclass,language/statements/class/subclass-builtins,language/expressions/class/subclass-builtins,language/statements/class/definition --both-modes --jobs 3 --timeout 12 --json ../subclass143.json
 python3 scripts/run_test262.py --paths language/statements/class/subclass,language/statements/class/subclass-builtins,language/expressions/class/subclass-builtins,language/statements/class/definition --both-modes --jobs 3 --timeout 12 --json ../subclass144.json
+python3 scripts/run_test262.py --paths language/statements/class,language/expressions/class --both-modes --jobs 5 --timeout 12 --json ../clboth139.json
+python3 scripts/run_test262.py --paths built-ins/Uint8Array --both-modes --jobs 3 --timeout 12 --json ../u8145.json
+python3 scripts/run_test262.py --paths "$(python3 -c 'import json; print(",".join(sorted(set(x["test"].split(" ")[0] for x in json.load(open("../itcal137.json"))["failures"]))))')" --both-modes --jobs 4 --timeout 12 --json ../tzq147.json
+python3 scripts/run_test262.py --paths intl402/Intl,intl402/Temporal/ZonedDateTime --both-modes --jobs 3 --timeout 12 --json ../intl148.json
+python3 scripts/run_test262.py --paths "$(python3 -c 'import json; print(",".join(sorted(set(x["test"].split(" ")[0] for x in json.load(open("../tzq147.json"))["failures"] if "LocaleString" not in x["test"]))))')" --both-modes --jobs 4 --timeout 12 --json ../tzdr150.json
+python3 scripts/run_test262.py --paths intl402/Intl/supportedValuesOf/timeZones-include-non-continental.js,intl402/Temporal/ZonedDateTime/prototype/getTimeZoneTransition/transition-at-instant-boundaries.js,intl402/Temporal/ZonedDateTime/prototype/round/round-dst-boundaries.js,intl402/Temporal/ZonedDateTime/prototype/until/same-date-reverse-wallclock.js,intl402/Temporal/ZonedDateTime/from/zoneddatetime-sub-minute-offset.js,intl402/Temporal/Duration/prototype/total/dst-day-length.js,intl402/Temporal/Duration/prototype/round/dst-rounding-result.js,intl402/Temporal/PlainDate/from/canonicalize-era-codes.js --both-modes --jobs 2 --timeout 12 --json ../zci150.json
 ```
 
 ### Full baseline at `5948b5da9`
