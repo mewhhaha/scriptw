@@ -667,7 +667,9 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_builtin(b, wm, rt, m, 2, "isInteger", BI_NUM_IS_INTEGER, 1);
     w_def_builtin(b, wm, rt, m, 2, "isSafeInteger", BI_NUM_IS_SAFE_INT, 1);
     w_def_builtin(b, wm, rt, m, 2, "parseInt", BI_PARSE_INT, 2);
+    w_local_get(b, 0); w_push_static_str(b, wm, rt, m, "parseInt"); w_intrinsic_alias(b, rt);
     w_def_builtin(b, wm, rt, m, 2, "parseFloat", BI_PARSE_FLOAT, 1);
+    w_local_get(b, 0); w_push_static_str(b, wm, rt, m, "parseFloat"); w_intrinsic_alias(b, rt);
     w_def_num_prop(b, wm, rt, m, 2, "MAX_SAFE_INTEGER", 9007199254740991.0);
     w_def_num_prop(b, wm, rt, m, 2, "MIN_SAFE_INTEGER", -9007199254740991.0);
     w_def_num_prop(b, wm, rt, m, 2, "EPSILON", 2.220446049250313e-16);
@@ -1269,8 +1271,6 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
 
     // Global functions & values
     w_def_builtin(b, wm, rt, m, 0, "print", BI_PRINT, 1);
-    w_def_builtin(b, wm, rt, m, 0, "parseInt", BI_PARSE_INT, 2);
-    w_def_builtin(b, wm, rt, m, 0, "parseFloat", BI_PARSE_FLOAT, 1);
     w_def_builtin(b, wm, rt, m, 0, "isNaN", BI_IS_NAN, 1);
     w_def_builtin(b, wm, rt, m, 0, "isFinite", BI_IS_FINITE, 1);
     w_def_builtin(b, wm, rt, m, 0, "encodeURIComponent", BI_ENCODE_URI_COMP, 1);
@@ -2236,11 +2236,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         // Trim leading whitespace and scan longest valid float prefix (sign, digits, '.', digits, e/E[+-]digits, Infinity), then parse slice!
         w_bi_arg(b, 0); w_call(b, rt.fn_to_str); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 0); w_local_set(b, 8);
         w_i32_const(b, 0); w_local_set(b, 5); // start
-        w_block(b, WT_VOID); w_loop(b, WT_VOID);
-            w_local_get(b, 5); w_local_get(b, 8); w_i32_ge_u(b); w_br_if(b, 1);
-            w_local_get(b, 9); w_local_get(b, 5); w_i32_add(b); w_i32_load8_u(b, 8); w_i32_const(b, 32); w_i32_gt_u(b); w_br_if(b, 1);
-            w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5); w_br(b, 0);
-        w_end(b); w_end(b);
+        w_trim_bounds(b, rt, 9, 5, 8, 13, true, false);
         w_local_get(b, 5); w_local_set(b, 6); // end = start
         w_local_get(b, 6); w_local_get(b, 8); w_i32_lt_u(b);
         w_if(b, WT_VOID);
@@ -2251,8 +2247,11 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         // Check Infinity prefix
         w_local_get(b, 6); w_i32_const(b, 8); w_i32_add(b); w_local_get(b, 8); w_i32_le_u(b);
         w_if(b, WT_VOID);
-            w_local_get(b, 9); w_local_get(b, 6); w_i32_add(b); w_i32_load8_u(b, 8); w_i32_const(b, 73); w_i32_eq(b);
-            w_if(b, WT_VOID); w_local_get(b, 6); w_i32_const(b, 8); w_i32_add(b); w_local_set(b, 6); w_end(b);
+            w_infinity_prefix(b, 9, 6);
+            w_if(b, WT_VOID);
+                w_local_get(b, 9); w_local_get(b, 5); w_local_get(b, 6); w_i32_const(b, 8); w_i32_add(b);
+                w_call(b, rt.fn_str_slice); w_i32_wrap_i64(b); w_call(b, rt.fn_str_to_num); w_call(b, rt.fn_box_f64); w_return(b);
+            w_end(b);
         w_end(b);
         // Digits before '.'
         w_i32_const(b, 0); w_local_set(b, 7); // has_digit
@@ -2312,11 +2311,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_if(b, WT_I32); w_i32_const(b, 0); w_else(b); w_local_get(b, 16); w_call(b, rt.fn_to_num); w_f64_to_i32_es(b, rt); w_end(b);
         w_local_set(b, 12); // radix
         w_i32_const(b, 0); w_local_set(b, 5); // i
-        w_block(b, WT_VOID); w_loop(b, WT_VOID);
-            w_local_get(b, 5); w_local_get(b, 8); w_i32_ge_u(b); w_br_if(b, 1);
-            w_local_get(b, 9); w_local_get(b, 5); w_i32_add(b); w_i32_load8_u(b, 8); w_i32_const(b, 32); w_i32_gt_u(b); w_br_if(b, 1);
-            w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5); w_br(b, 0);
-        w_end(b); w_end(b);
+        w_trim_bounds(b, rt, 9, 5, 8, 13, true, false);
         w_i32_const(b, 0); w_local_set(b, 6); // neg
         w_local_get(b, 5); w_local_get(b, 8); w_i32_lt_u(b);
         w_if(b, WT_VOID);

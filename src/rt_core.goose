@@ -195,6 +195,13 @@ fn w_trim_bounds(b: u8[>..]&, rt: const RtPlan&, ptr: i64, first: i64, end: i64,
     }
 }
 
+// Match the exact eight UTF-8 bytes of Infinity. Callers check that
+// the input contains at least eight bytes after any optional sign.
+fn w_infinity_prefix(b: u8[>..]&, ptr: i64, pos: i64) {
+    w_local_get(b, ptr); w_local_get(b, pos); w_i32_add(b); w_i64_load(b, 8);
+    w_i64_const(b, 8751735898823355977); w_i64_eq(b);
+}
+
 // rt_str_to_num(str_ptr: i32) -> f64: ECMAScript ToNumber on strings.
 fn emit_rt_str_to_num(wm: WasmModule&, rt: const RtPlan&) {
     var b: u8[>..] = [];
@@ -223,12 +230,9 @@ fn emit_rt_str_to_num(wm: WasmModule&, rt: const RtPlan&) {
     w_local_get(b, 2); w_local_get(b, 1); w_i32_ge_u(b);
     w_if(b, WT_VOID); w_f64_const(b, 0.0 / 0.0); w_return(b); w_end(b);
 
-    // Check "Infinity" (len - i == 8, starts with 'I', 'n', 'f').
     w_local_get(b, 1); w_local_get(b, 2); w_i32_sub(b); w_i32_const(b, 8); w_i32_eq(b);
     w_if(b, WT_VOID);
-        w_local_get(b, 0); w_local_get(b, 2); w_i32_add(b); w_i32_load8_u(b, 8); w_i32_const(b, 73); w_i32_eq(b);
-        w_local_get(b, 0); w_local_get(b, 2); w_i32_add(b); w_i32_load8_u(b, 15); w_i32_const(b, 121); w_i32_eq(b);
-        w_i32_and(b);
+        w_infinity_prefix(b, 0, 2);
         w_if(b, WT_VOID);
             w_local_get(b, 4);
             w_if(b, WT_F64); w_f64_const(b, -1.0 / 0.0);
@@ -238,8 +242,9 @@ fn emit_rt_str_to_num(wm: WasmModule&, rt: const RtPlan&) {
         w_end(b);
     w_end(b);
 
-    // Check 0x / 0b / 0o (only when unsigned).
-    w_local_get(b, 4); w_i32_eqz(b);
+    // Both signs are forbidden before non-decimal prefixes.
+    w_local_get(b, 3); w_i32_const(b, 43); w_i32_ne(b);
+    w_local_get(b, 4); w_i32_eqz(b); w_i32_and(b);
     w_local_get(b, 2); w_i32_const(b, 2); w_i32_add(b); w_local_get(b, 1); w_i32_lt_u(b);
     w_i32_and(b);
     w_if(b, WT_VOID);
