@@ -1692,6 +1692,33 @@ print(caught.join(","));
         False,
     ),
     (
+        "uri_scalars_and_malformed_escapes",
+        r"""
+        const text = "🛟 +#?/=:,@&!~*'()";
+        print(encodeURI(text), encodeURIComponent(text));
+        print(decodeURI("%2f%3F%20"), decodeURIComponent(encodeURIComponent(text)));
+        print(escape(text), unescape(escape(text)) === text, unescape("%uwxyz%2h%u001x%3"));
+        for (const bad of ["%", "%C0%80", "%E0%A0", "%ED%A0%80", "%F4%90%80%80"]) {
+            try { print(decodeURIComponent(bad)); } catch (e) { print(e.name); }
+        }
+        try { print(encodeURI("\ud800")); } catch (e) { print(e.name); }
+        """,
+        False,
+    ),
+    (
+        "legacy_strings_and_utf16_slices",
+        r"""
+        const text = "🦀ab";
+        print(text.substr(-2, 1), text.substring(4, 2), text.slice(1, 2).charCodeAt(0));
+        print(text.anchor('a"b"'), text.bold(), text.link("&<>"));
+        print(String.prototype.trimLeft === String.prototype.trimStart);
+        const trace = [];
+        const string = s => ({ toString() { trace.push(s); return s; } });
+        print(String.prototype.fontcolor.call(string("body"), string("blue")), trace.join());
+        """,
+        False,
+    ),
+    (
         "uri_encoding",
         """
 const enc = encodeURIComponent("hello world/a=1&b=2");
