@@ -168,6 +168,16 @@ These results cover later commits. The eight validation failures all came from `
 | `bb7e779e4` | Number decimal formatting | 48 | 96 | 30 | 66 | 0 |
 | `b391e9aac` | Number decimal formatting | 48 | 96 | 96 | 0 | 0 |
 | `b391e9aac` | Duration and Instant addition and subtraction | 595 | 1,190 | 1,190 | 0 | 0 |
+| `b256cf602` | Temporal differences across five types | 857 | 1,714 | 1,672 | 42 | 0 |
+| `b256cf602` | ZonedDateTime | 901 | 1,802 | 872 | 930 | 0 |
+| `f778ac1ff` | ZonedDateTime | 901 | 1,802 | 1,618 | 184 | 0 |
+| `69660847c` | ZonedDateTime | 901 | 1,802 | 1,744 | 58 | 0 |
+| `69660847c` | Temporal differences across five types | 857 | 1,714 | 1,714 | 0 | 0 |
+| `a86e0c14f` | All built-ins/Temporal | 4,605 | 9,210 | 9,144 | 66 | 0 |
+| `d45318381` | Promise and AggregateError | 757 | 1,508 | 1,414 | 88 | 6 |
+| `0d17edf67` | PlainDate and PlainDateTime toZonedDateTime | 75 | 150 | 150 | 0 | 0 |
+| `0d17edf67` | All built-ins/Temporal | 4,605 | 9,210 | 9,210 | 0 | 0 |
+| `b98e7057e` | Promise and AggregateError | 757 | 1,508 | 1,502 | 0 | 6 |
 
 Commands in table order, run from the corresponding checkout with a writable temporary directory and a release compiler. Each report path is relative to that checkout.
 
@@ -251,6 +261,16 @@ python3 scripts/run_test262.py --paths built-ins/Temporal/Duration/prototype/rou
 python3 scripts/run_test262.py --paths built-ins/Number/prototype/toPrecision,built-ins/Number/prototype/toFixed,built-ins/Number/prototype/toExponential --both-modes --jobs 3 --json ../nums61.json
 python3 scripts/run_test262.py --paths built-ins/Number/prototype/toPrecision,built-ins/Number/prototype/toFixed,built-ins/Number/prototype/toExponential --both-modes --jobs 3 --json ../nums62.json
 python3 scripts/run_test262.py --paths built-ins/Temporal/Duration,built-ins/Temporal/Instant/prototype/add,built-ins/Temporal/Instant/prototype/subtract --both-modes --jobs 3 --json ../dur62.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/Instant/prototype/since,built-ins/Temporal/Instant/prototype/until,built-ins/Temporal/PlainDate/prototype/since,built-ins/Temporal/PlainDate/prototype/until,built-ins/Temporal/PlainDateTime/prototype/since,built-ins/Temporal/PlainDateTime/prototype/until,built-ins/Temporal/PlainTime/prototype/since,built-ins/Temporal/PlainTime/prototype/until,built-ins/Temporal/ZonedDateTime/prototype/since,built-ins/Temporal/ZonedDateTime/prototype/until --both-modes --jobs 4 --json ../tdiff63.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/ZonedDateTime --both-modes --jobs 4 --json ../zp63.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/ZonedDateTime --both-modes --jobs 4 --json ../zp64.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/ZonedDateTime --both-modes --jobs 4 --json ../zp65.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/Instant/prototype/since,built-ins/Temporal/Instant/prototype/until,built-ins/Temporal/PlainDate/prototype/since,built-ins/Temporal/PlainDate/prototype/until,built-ins/Temporal/PlainDateTime/prototype/since,built-ins/Temporal/PlainDateTime/prototype/until,built-ins/Temporal/PlainTime/prototype/since,built-ins/Temporal/PlainTime/prototype/until,built-ins/Temporal/ZonedDateTime/prototype/since,built-ins/Temporal/ZonedDateTime/prototype/until --both-modes --jobs 4 --json ../tdiff65.json
+python3 scripts/run_test262.py --paths built-ins/Temporal --both-modes --jobs 6 --json ../temp67.json
+python3 scripts/run_test262.py --paths built-ins/Promise,built-ins/AggregateError --both-modes --jobs 4 --json ../prom68.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/PlainDate/prototype/toZonedDateTime,built-ins/Temporal/PlainDateTime/prototype/toZonedDateTime --both-modes --jobs 4 --json ../tozone69.json
+python3 scripts/run_test262.py --paths built-ins/Temporal --both-modes --jobs 6 --json ../temp69.json
+python3 scripts/run_test262.py --paths built-ins/Promise,built-ins/AggregateError --both-modes --jobs 4 --json ../prom71.json
 ```
 
 ### Full baseline at `5948b5da9`
@@ -348,6 +368,7 @@ python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 3 --json rep
 | `src/rt_zoned.goose` | UTC and fixed offsets, calendar fields and ISO weeks |
 | `src/rt_duration.goose` | Duration fields, ISO format and exact time arithmetic |
 | `src/rt_plain.goose` | Civil dates and times, ISO field conversion and duration arithmetic |
+| `src/rt_promise.goose` | Promise capabilities, combinators, species and cleanup reactions |
 | `src/rt_extra.goose` | `JSON.stringify`/`parse`, `RegExp`, `Promise` + microtask queue |
 | `src/rt_builtins.goose` | Realm initialization (`rt_init_realm`) and builtin method dispatch |
 | `src/codegen.goose` | IR → Wasm function emission, minimal WASI fast path, `_start` entry point |

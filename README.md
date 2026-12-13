@@ -34,7 +34,7 @@ A separate lookup benchmark wrote 10,000 numeric keys on an ordinary object, rea
 
 ## Correctness
 
-On 2026-12-13, `python3 tests/run_tests.py` passed **107 of 107 checks** at `b391e9aac`, including 72 programs compared against Node.js v24.19.0 on native `wtime-aot` and portable `node:wasi`.
+On 2026-12-13, `python3 tests/run_tests.py` passed **108 of 108 checks** at `b98e7057e`, including 73 programs compared against Node.js v24.19.0 on native `wtime-aot` and portable `node:wasi`.
 
 The full pinned Test262 run at `6fabed4fd` passed **68,696 of 102,994 executions** (66.7%), with 30,627 failures and 3,671 explicitly unsupported executions. That is 17,525 more passes than the preceding run. This measurement predates the Date and Temporal changes. See [the dated results and commands](CONTRIBUTING.md#measured-conformance) for exact revisions and scopes. Test262 used revision `6a4268a93` and native x64 `wtime-aot --baseline`.
 
