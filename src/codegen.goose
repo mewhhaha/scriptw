@@ -12,6 +12,7 @@ import wasm_enc;
 import rt_layout;
 import rt_core;
 import rt_obj;
+import rt_bytes;
 import rt_bigint;
 import rt_extra;
 import rt_regex;
@@ -1684,6 +1685,8 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_prop_def_raw = wm_reserve_func(wm, rt.ty_i32_i64_i64_i32_i64);
     rt.fn_index_key = wm_reserve_func(wm, rt.ty_i32_i32);
     rt.fn_order_keys = wm_reserve_func(wm, rt.ty_i64_i64);
+    rt.fn_byte_decode = wm_reserve_func(wm, rt.ty_new_fn);
+    rt.fn_byte_encode = wm_reserve_func(wm, rt.ty_new_fn);
     rt.fn_create_data = wm_reserve_func(wm, ty_i64_i64_i64_i64);
     rt.fn_get_receiver = wm_reserve_func(wm, ty_i64_i64_i64_i64);
     rt.fn_proxy_check = wm_reserve_func(wm, rt.ty_i64_i64_i64_i32_i64);
@@ -1896,6 +1899,8 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_prop_find_own(wm, rt, m);
     emit_rt_prop_def_raw(wm, rt);
     emit_create_data(wm, rt, m);
+    emit_byte_decode(wm, rt, m);
+    emit_byte_encode(wm, rt, m);
     emit_rt_index_key(wm, rt);
     emit_rt_typed_index(wm, rt, m);
     emit_rt_order_keys(wm, rt);

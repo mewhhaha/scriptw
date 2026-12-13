@@ -6,6 +6,7 @@ import wasm_enc;
 import rt_layout;
 import rt_core;
 import rt_obj;
+import rt_bytes;
 import rt_extra;
 import rt_regex;
 import rt_string;
@@ -994,6 +995,14 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 2); w_local_get(b, 4); w_i32_store(b, 4);
         w_def_num_prop(b, wm, rt, m, 1, "BYTES_PER_ELEMENT", widths[i]);
         w_def_num_prop(b, wm, rt, m, 2, "BYTES_PER_ELEMENT", widths[i]);
+        if i + 1 == TAK_U8 {
+            w_def_builtin(b, wm, rt, m, 2, "fromHex", BI_FROM_HEX, 1);
+            w_def_builtin(b, wm, rt, m, 2, "fromBase64", BI_FROM_BASE64, 1);
+            w_def_builtin(b, wm, rt, m, 1, "setFromHex", BI_SET_HEX, 1);
+            w_def_builtin(b, wm, rt, m, 1, "setFromBase64", BI_SET_BASE64, 1);
+            w_def_builtin(b, wm, rt, m, 1, "toHex", BI_TO_HEX, 0);
+            w_def_builtin(b, wm, rt, m, 1, "toBase64", BI_TO_BASE64, 0);
+        }
     }
 
     // Atomics
@@ -1836,6 +1845,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 0); w_i32_const(b, BI_ATOMIC_ADD); w_i32_sub(b); w_i32_const(b, BI_ATOMIC_TICK - BI_ATOMIC_ADD); w_i32_le_u(b);
     w_if(b, WT_VOID); emit_atomic_access(b, wm, rt, m); w_end(b);
 
+    emit_byte_methods(b, wm, rt, m);
     // ---- BI_PRINT ----
     w_bi_case(b, BI_PRINT);
         w_i32_const(b, 0); w_local_set(b, 5);

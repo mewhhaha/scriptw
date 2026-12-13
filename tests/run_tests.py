@@ -2312,6 +2312,31 @@ def main() -> int:
             failed += 1
             print(f"  [FAIL] duration_rounding ({runner}) rc={rc} out={output!r} error={error!r}")
 
+    codecs = """
+        const bytes = Uint8Array.fromHex("00aBff7e");
+        print(bytes.toBase64(), bytes.toBase64({alphabet:"base64url", omitPadding:true}));
+        print(Uint8Array.fromBase64("AKv_fg", {alphabet:"base64url"}).toHex());
+        const out = bytes.subarray(1);
+        print(JSON.stringify(out.setFromBase64(" YWJj!")), bytes.toHex());
+        try { out.setFromHex("fe**"); } catch (e) { print(e.name, bytes.toHex()); }
+        try { Uint8Array.fromBase64("YR==", {lastChunkHandling:"strict"}); }
+        catch (e) { print(e.name); }
+    """
+    expected = """AKv/fg== AKv_fg
+00abff7e
+{"read":5,"written":3} 00616263
+SyntaxError 00fe6263
+SyntaxError
+"""
+    for runner in ("wtime-aot", "node"):
+        rc, output, error = run_scriptw(codecs, False, runner)
+        if rc == 0 and output == expected:
+            passed += 1
+            print(f"  [PASS] uint8array_codecs ({runner})")
+        else:
+            failed += 1
+            print(f"  [FAIL] uint8array_codecs ({runner}) rc={rc} out={output!r} error={error!r}")
+
     calendars = """
         const d = Temporal.PlainDate.from("2019-04-30[u-ca=japanese]");
         print(d.era, d.eraYear, d.add({ days: 1 }).era, d.toString());

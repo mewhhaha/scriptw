@@ -123,6 +123,10 @@ jobs:
             --paths intl402/Temporal/PlainDate/from/era-boundary-japanese.js,intl402/Temporal/PlainDate/prototype/add/basic-buddhist.js,intl402/Temporal/PlainDate/prototype/until/wrapping-at-end-of-month-gregory.js,intl402/Temporal/PlainDate/prototype/with/basic-roc.js,built-ins/RegExp/lookBehind/captures.js,built-ins/RegExp/property-escapes/generated/strings/RGI_Emoji.js,built-ins/RegExp/prototype/Symbol.replace/coerce-lastindex.js \
             --both-modes --jobs 3 --timeout 15
 
+      - name: Check Uint8Array byte codecs
+        run: |
+          python3 scripts/run_test262.py --paths built-ins/Uint8Array --both-modes --jobs 3 --timeout 15
+
       - name: Check class construction, private identity and accessor names
         run: |
           python3 scripts/run_test262.py \
