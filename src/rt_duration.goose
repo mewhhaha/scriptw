@@ -474,7 +474,13 @@ fn w_zoned_days(b: u8[>..]&, rt: const RtPlan&) {
         w_local_get(b, 18); w_i32_wrap_i64(b); w_i32_load(b, 32); w_local_get(b, 6); w_call(b, rt.fn_big_sub); w_local_set(b, 7);
         w_local_get(b, 51); w_f64_const(b, 0.0); w_f64_eq(b); w_br_if(b, 1);
         w_local_get(b, 7); w_call(b, rt.fn_big_double); w_local_get(b, 50); w_f64_mul(b);
-        w_f64_const(b, 0.0); w_f64_ge(b); w_br_if(b, 1);
+        w_f64_const(b, 0.0); w_f64_ge(b);
+        // Two calendar decompositions may land on the same instant at
+        // the end of a gap. Do not overshoot the requested local clock.
+        big_len(b, 7); w_i32_eqz(b);
+        w_local_get(b, 53); w_local_get(b, 18); w_i32_wrap_i64(b); w_f64_load(b, 40); w_f64_sub(b);
+        w_local_get(b, 50); w_f64_mul(b); w_f64_const(b, 0.0); w_f64_gt(b); w_i32_and(b);
+        w_i32_eqz(b); w_i32_and(b); w_br_if(b, 1);
         w_local_get(b, 51); w_local_get(b, 50); w_f64_sub(b); w_local_set(b, 51); w_br(b, 0);
     w_end(b); w_end(b);
     w_local_get(b, 53); w_local_get(b, 50); w_f64_const(b, 86400000.0); w_f64_mul(b); w_f64_add(b); w_local_set(b, 53);
@@ -528,15 +534,16 @@ fn w_relative_round(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_get(b, 52); w_local_set(b, 33); w_interval_numerator(b, rt); w_local_set(b, 36);
         w_end(b);
     w_else(b);
-    w_reference_zoned(b); w_local_get(b, 14); w_i32_const(b, 3); w_i32_le_u(b); w_i32_and(b);
-    w_local_get(b, 10); w_i32_const(b, 3); w_i32_gt_u(b); w_i32_and(b);
-    w_if(b, WT_VOID);
-        w_ns_scale(b, rt, 86400000000000); w_local_set(b, 5);
-        w_local_get(b, 7); w_local_get(b, 5); w_i32_const(b, 0); w_call(b, rt.fn_big_divmod);
-        w_local_get(b, 5); w_call(b, rt.fn_big_mul); w_local_set(b, 13);
-        w_local_get(b, 7); w_local_get(b, 13); w_call(b, rt.fn_big_sub); w_local_set(b, 7);
+        w_reference_zoned(b); w_local_get(b, 14); w_i32_const(b, 3); w_i32_le_u(b); w_i32_and(b);
+        w_local_get(b, 10); w_i32_const(b, 3); w_i32_gt_u(b); w_i32_and(b);
+        w_if(b, WT_VOID);
+            w_ns_scale(b, rt, 86400000000000); w_local_set(b, 5);
+            w_local_get(b, 7); w_local_get(b, 5); w_i32_const(b, 0); w_call(b, rt.fn_big_divmod);
+            w_local_get(b, 5); w_call(b, rt.fn_big_mul); w_local_set(b, 13);
+            w_local_get(b, 7); w_local_get(b, 13); w_call(b, rt.fn_big_sub); w_local_set(b, 7);
+        w_end(b);
     w_end(b);
-    w_end(b);
+    w_local_get(b, 7); w_f64_convert_i32_u(b); w_local_set(b, 55);
     w_local_get(b, 12); w_f64_convert_i32_u(b); w_local_set(b, 54);
     w_duration_round_ns(b, wm, rt, m);
     w_local_get(b, 52); w_f64_const(b, 0.0); w_f64_gt(b);
@@ -547,6 +554,8 @@ fn w_relative_round(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_ns_scale(b, rt, 0); w_local_set(b, 7);
         w_else(b);
             w_local_get(b, 7); w_call(b, rt.fn_big_double); w_f64_abs(b); w_local_get(b, 52); w_f64_ge(b);
+            w_local_get(b, 7); w_local_get(b, 55); w_i32_trunc_sat_f64_u(b); w_call(b, rt.fn_big_cmp); w_i32_eqz(b); w_i32_eqz(b);
+            w_i32_and(b);
             w_if(b, WT_VOID);
                 w_local_get(b, 51); w_local_get(b, 50); w_f64_add(b); w_local_set(b, 51);
                 w_local_get(b, 7); w_local_get(b, 52); w_local_get(b, 50); w_f64_mul(b);
@@ -1288,5 +1297,5 @@ fn emit_duration(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_if(b, WT_VOID); w_duration_bag(b, wm, rt, m); w_end(b);
     w_end(b);
     w_duration_new(b, wm, rt, m);
-    wm_set_func_body(wm, rt.fn_duration, 10, 6, 34, b[..]);
+    wm_set_func_body(wm, rt.fn_duration, 10, 6, 35, b[..]);
 }
