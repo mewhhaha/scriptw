@@ -2584,6 +2584,7 @@ fn lower_program(m: Model&, a: const Ast&, r: const Res&, ir: IrModule&) {
         for i in a.units.len { ir_emit(ir, IR_MODULE_ARM, i, 0, 0); }
     }
     low_statement_list(lc, m, a, r, ir, ctx0, a.root_start, a.root_len);
+    if a.entry_unit > 0 { ir_emit(ir, IR_MODULE_LOAD, a.entry_unit, 0, 0); }
     ir_emit(ir, IR_UNDEF, 0, 0, 0);
     ir_emit(ir, IR_RETURN, 0, 0, 0);
     ir.funcs[0] = IrFunc {

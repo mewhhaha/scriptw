@@ -132,7 +132,7 @@ fn module_collect(m: Model&, a: Ast&, owner: i64, expr_start: i64) {
 }
 
 fn discover_modules(m: Model&, a: Ast&, source_name: const u8[:]) {
-    var needed = a.is_module;
+    var needed = a.is_module || a.entry_unit > 0;
     if !needed {
         for e in a.exprs { if e.kind == EXPR_IMPORT { needed = true; break; } }
     }
@@ -140,7 +140,8 @@ fn discover_modules(m: Model&, a: Ast&, source_name: const u8[:]) {
     let entry = model_intern(m, source_name);
     let module = a.is_module;
     let strict = a.is_strict;
-    a.units.push(ModuleUnit { path: entry, first: a.root_start, count: a.root_len });
+    a.units.push(ModuleUnit { path: if a.entry_unit == 0 { entry } else { -1 }, first: a.root_start, count: a.root_len });
+    if a.entry_unit > 0 { a.units.push(ModuleUnit { path: entry }); }
     module_collect(m, a, 0, 0);
     if m.has_error { return; }
     var owner: i64 = 1;
@@ -168,6 +169,7 @@ fn discover_modules(m: Model&, a: Ast&, source_name: const u8[:]) {
             module_collect(m, a, owner, first);
         }
         if m.has_error {
+            if owner == a.entry_unit { return; }
             // Keep parse failures for dynamic requests until import() runs.
             m.has_error = false;
             m.diags.resize(0, Diagnostic {});
@@ -228,7 +230,7 @@ fn link_modules(m: Model&, a: Ast&, r: Res&) {
         let ex = a.exports[i];
         if ex.star { continue; }
         if module_lookup(a, ex.owner, ex.name) != i || (ex.target < 0 && r.export_binding[i] < 0) {
-            if ex.owner == 0 { model_error(m, DIAG_EARLY, 0, "duplicate or undeclared export"); return; }
+            if ex.owner == a.entry_unit { model_error(m, DIAG_EARLY, 0, "duplicate or undeclared export"); return; }
             a.units[ex.owner].failure = 4;
         }
     }
@@ -310,7 +312,7 @@ fn link_modules(m: Model&, a: Ast&, r: Res&) {
             }
         }
     }
-    if a.units[0].failure != 0 {
+    if a.units[a.entry_unit].failure != 0 {
         model_error(m, DIAG_RESOLUTION, 0, "cannot resolve module or exported binding");
     }
 }

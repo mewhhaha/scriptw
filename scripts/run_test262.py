@@ -157,7 +157,9 @@ def run_one_case(
     neg_type = meta["negative_type"]
 
     try:
-        full_src = assemble_source(src, meta, strict)
+        # Run the harness as a global script before evaluating the module.
+        # The module itself is read from its original file, including for self-imports.
+        full_src = assemble_source("" if is_module else src, meta, strict)
     except OSError as exc:
         return ("fail", "harness_error", str(exc))
     c_args = [str(COMPILER_BIN)]
@@ -172,7 +174,7 @@ def run_one_case(
     if "CanBlockIsFalse" in flags:
         c_args.append("--no-block")
     if is_module:
-        c_args.append("--module")
+        c_args.append("--module-entry")
     c_args.append("-")
 
     try:

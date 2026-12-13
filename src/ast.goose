@@ -280,6 +280,7 @@ struct ModuleExport {
 }
 
 root struct Ast {
+    entry_unit: i64 = 0, // A script prelude can precede the entry module.
     units: ModuleUnit[>..] = [],
     has_defer: bool = false,
     requests: ModuleRequest[>..] = [],
