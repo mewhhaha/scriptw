@@ -106,6 +106,7 @@ fn emit_plain_parse(wm: WasmModule&, rt: const RtPlan&) {
                 w_end(b);
                 w_local_get(b, 4); w_i32_const(b, 5); w_i32_le_u(b);
                 w_if(b, WT_VOID);
+                    w_f64_const(b, 1.0); w_local_set(b, 36);
                     w_f64_const(b, 1972.0); w_local_set(b, 24);
                     date_read(b, 25, 2, 2, 12);
                     date_is(b, 45); w_if(b, WT_VOID); date_advance(b, 1); w_end(b);
@@ -117,6 +118,7 @@ fn emit_plain_parse(wm: WasmModule&, rt: const RtPlan&) {
             w_if(b, WT_I32); w_i32_const(b, 9); w_else(b); w_i32_const(b, 6); w_end(b);
             w_i32_sub(b); w_i32_const(b, 1); w_i32_le_u(b); w_i32_and(b);
             w_if(b, WT_VOID);
+                w_f64_const(b, 1.0); w_local_set(b, 36);
                 date_read_year(b, true); date_is(b, 45); w_if(b, WT_VOID); date_advance(b, 1); w_end(b);
                 date_read(b, 25, 2, 2, 12); w_f64_const(b, 1.0); w_local_set(b, 26); w_br(b, 1);
             w_end(b);
@@ -126,19 +128,26 @@ fn emit_plain_parse(wm: WasmModule&, rt: const RtPlan&) {
                 date_advance(b, 1); instant_time(b, false);
             w_else(b); date_sign(b); date_reject(b); w_end(b);
         w_end(b);
-        w_local_get(b, 3); w_i32_const(b, OK_MONTH_DAY); w_i32_eq(b);
-        w_if(b, WT_VOID); w_f64_const(b, 1972.0); w_local_set(b, 24); w_end(b);
     w_end(b);
     date_sign(b);
     w_if(b, WT_VOID); date_advance(b, 1); instant_time(b, true); w_end(b);
     instant_annotations(b, true, false);
+    // A reduced date omits the ISO reference year or day required to
+    // interpret a different calendar. Full ISO reference dates are valid.
+    w_local_get(b, 36); w_f64_const(b, 0.0); w_f64_ne(b);
+    w_local_get(b, 1); w_i32_load(b, 20); w_i32_const(b, CAL_ISO); w_i32_ne(b); w_i32_and(b); date_reject(b);
+    // ISO month-day ignores even an out-of-range reference year. Other
+    // calendars must validate the supplied ISO date before conversion.
+    w_local_get(b, 1); w_i32_load(b, 4); w_i32_const(b, OK_MONTH_DAY); w_i32_eq(b);
+    w_local_get(b, 1); w_i32_load(b, 20); w_i32_const(b, CAL_ISO); w_i32_eq(b); w_i32_and(b);
+    w_if(b, WT_VOID); w_f64_const(b, 1972.0); w_local_set(b, 24); w_end(b);
     w_local_get(b, 5); w_local_get(b, 6); w_i32_ne(b); date_reject(b);
     w_local_get(b, 30); w_f64_const(b, 1000000.0); w_f64_div(b); w_f64_floor(b); w_local_set(b, 23);
     w_local_get(b, 1); w_local_get(b, 30); w_local_get(b, 23); w_f64_const(b, 1000000.0); w_f64_mul(b); w_f64_sub(b);
     w_i32_trunc_sat_f64_u(b); w_i32_store(b, 0);
     w_local_get(b, 23); w_local_set(b, 30); w_civil_join(b);
     w_local_get(b, 21);
-    wm_set_func_body(wm, rt.fn_plain_parse, 13, 6, 15, b[..]);
+    wm_set_func_body(wm, rt.fn_plain_parse, 13, 6, 16, b[..]);
 }
 
 fn w_plain_kind(b: u8[>..]&, kind: i64) {
