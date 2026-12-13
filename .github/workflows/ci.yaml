@@ -40,9 +40,9 @@ jobs:
       - name: Run differential, early-error, eval, and minimal-Wasm test suite
         run: python3 tests/run_tests.py
 
-      - name: Verify direct and indirect eval including Annex B
+      - name: Verify prepared source, eval scope, call expressions and strict mode
         run: |
-          python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code --both-modes --jobs 2 --timeout 15
+          python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code,language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 2 --timeout 15
 
       - name: Run bounded pinned Test262 conformance check
         run: |
