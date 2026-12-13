@@ -1374,7 +1374,7 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
         list = low_alloc_temp(ctx);
         low_push_args_array(lc, m, a, r, ir, ctx, e.b, e.c);
         ir_emit(ir, IR_LOCAL_TEE, list, 0, 0);
-        ir_emit(ir, IR_FIRST_ARG, 0, 0, 0);
+        ir_emit(ir, IR_LIST_ARG, 0, 0, 0);
         ir_emit(ir, IR_LOCAL_SET, args, 0, 0);
     } else {
         ctx.next_local += e.c;
@@ -1420,7 +1420,7 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
     }
     ir_emit(ir, IR_SOURCE_MATCH, e.source_kind, if switch_realm || has_foreign { 1 } else { 0 }, 0);
     ir_emit(ir, IR_IF, 0, 0, 0);
-    if source_constructor(e.source_kind) && a.prepared[e.source_first].count > 0 {
+    if !spread && source_constructor(e.source_kind) && a.prepared[e.source_first].count > 0 {
         // Only the genuine constructor performs ToString. Keep converted
         // values for the unmatched-source path to avoid repeated effects.
         for j in e.c - skip {
@@ -1437,8 +1437,13 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
             ir_emit(ir, IR_SOURCE_MATCH, SOURCE_DIRECT, if variant.foreign { 0 } else { -1 }, 0);
             ir_emit(ir, IR_BR_IF, 0, 0, 0);
         }
-        if forwarding {
-            ir_emit(ir, IR_ARG_COUNT, 0, 0, 0);
+        let list_guard = spread && source_constructor(e.source_kind);
+        if forwarding || list_guard {
+            if forwarding { ir_emit(ir, IR_ARG_COUNT, 0, 0, 0); }
+            else {
+                ir_emit(ir, IR_LOCAL_GET, list, 0, 0);
+                ir_emit(ir, IR_LIST_ARG, -1, 0, 0);
+            }
             ir_emit_num(ir, variant.count as! f64);
             ir_emit(ir, IR_SNE, 0, 0, 0);
             ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
@@ -1446,6 +1451,10 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
         }
         for j in variant.count {
             if forwarding { ir_emit(ir, IR_ARG_GET, j, 0, 0); }
+            else if list_guard {
+                ir_emit(ir, IR_LOCAL_GET, list, 0, 0);
+                ir_emit(ir, IR_LIST_ARG, j, 0, 0);
+            }
             else { ir_emit(ir, IR_LOCAL_GET, args + skip + j, 0, 0); }
             ir_emit(ir, IR_STR, a.source_args[variant.first + j], 0, 0);
             ir_emit(ir, IR_SNE, 0, 0, 0);
@@ -1499,7 +1508,7 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
         ir_emit(ir, IR_SUPER_CALL_SPREAD, 0, 0, 0);
     } else if spread {
         ir_emit(ir, IR_LOCAL_GET, list, 0, 0);
-        ir_emit(ir, IR_CALL_SPREAD, 0, 0, 0);
+        ir_emit(ir, if e.kind == EXPR_NEW { IR_NEW_SPREAD } else { IR_CALL_SPREAD }, 0, 0, 0);
     } else {
         for i in e.c { ir_emit(ir, IR_LOCAL_GET, args + i, 0, 0); }
         ir_emit(ir, if e.kind == EXPR_NEW { IR_NEW } else { IR_CALL }, e.c, 0, 0);

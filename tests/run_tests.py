@@ -1499,6 +1499,26 @@ print(n()()===n()(),n()()===nested()());
         False,
     ),
     (
+        "prepared_spread_constructors",
+        r"""
+const args=["a","return a + 1"];
+print(Function(...args)(2), new Function(...["x","y"], "return x*y")(4, 5));
+const Gen = (function*(){}).constructor;
+print((new Gen("x", ...["yield 2*x"]))(7).next().value);
+function use(Function) { return new Function(...["hello", "world"]); }
+class Box {constructor(first,second){this.value=first+second;}}
+print(use(Box).value);
+for (const pair of [["x","return x+1"], ["x","return x*2"]]) print(Function(...pair)(4));
+try { Function(...["a = )","return a"]); } catch(e) {print(e.name);}
+let visits = 0;
+args[Symbol.iterator] = function*() { visits++; yield "a"; yield "return a + 1"; };
+print(new Function(...args)(8), visits);
+args[Symbol.iterator] = function*() { visits++; throw "stop"; };
+try { Function(...args) } catch (e) { print(e, visits); }
+""",
+        False,
+    ),
+    (
         "prepared_spread_arguments",
         r"""
 let count = 0;
@@ -2906,6 +2926,11 @@ UNSUPPORTED_EVAL_TESTS: list[tuple[str, str]] = [
 function read(src) { return eval(src); }
 read("1+2");
 try { read(String(Date.now())); } catch (e) { print(e.name, e.message.includes("unsupported")); }
+"""),
+    ("changed_constructor_spread_length", """
+const args = ["return 1"];
+args[Symbol.iterator] = function*() { yield "return 1"; yield String(Date.now()); };
+new Function(...args);
 """),
     ("mutated_eval_callback_source", """
 const source = ["2+2"];

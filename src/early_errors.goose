@@ -1679,7 +1679,7 @@ fn ee_source_site(ec: EeChecker&, m: const Model&, a: const Ast&, eid: i64, ctx:
     for i in call.c {
         let arg = a.ids[call.b + i];
         if arg < 0 { return; }
-        if a.exprs[arg].kind == EXPR_SPREAD && (adapter != 0 || source_constructor(kind)) { return; }
+        if a.exprs[arg].kind == EXPR_SPREAD && adapter != 0 { return; }
     }
     var site = SourceSite { adapter: adapter, caller: ctx.owner, literals_only: ec.literals_only, eid: eid, kind: kind };
     if kind == SOURCE_DIRECT {
@@ -1969,6 +1969,13 @@ fn ee_source_candidate(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite,
         let atom = model_intern(m, buffer[..]);
         args.push(atom);
     }
+    ee_add_source(parent, m, a, site, args[..], needs_check);
+    return true;
+}
+
+fn ee_add_source(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite, args: const i64[:], needs_check: bool) {
+    let count = args.len;
+    let call = a.exprs[site.eid];
     for i in call.source_count {
         let entry = a.prepared[call.source_first + i];
         if entry.count != count { continue; }
@@ -1976,10 +1983,9 @@ fn ee_source_candidate(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite,
         for j in entry.count {
             if a.source_args[entry.first + j] != args[j] { same = false; break; }
         }
-        if same { return true; }
+        if same { return; }
     }
-    ee_prepare_source(parent, m, a, site, args[..], needs_check);
-    return true;
+    ee_prepare_source(parent, m, a, site, args, needs_check);
 }
 
 // Recognize literal alternatives passed through an array iteration.
@@ -2292,6 +2298,34 @@ fn ee_spread_iterable(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, valu
     }
 }
 
+// Flatten only strings from known argument lists. Iterator calls
+// still run in the output, followed by length and element guards.
+fn ee_constructor_list(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, name: i64, row: i64) {
+    let call = a.exprs[site.eid];
+    var args: i64[>..] = [];
+    var buffer: u8[>..] = [];
+    for i in call.c {
+        let id = a.ids[call.b + i];
+        let arg = a.exprs[id];
+        var start = call.b + i;
+        var count: i64 = 1;
+        if arg.kind == EXPR_SPREAD {
+            let item = a.exprs[arg.a];
+            let list = if item.kind == EXPR_IDENT && item.a == name { row } else { ee_source_list(a, arg.a) };
+            if list < 0 { return; }
+            start = a.exprs[list].a;
+            count = a.exprs[list].b;
+        }
+        for j in count {
+            buffer.resize(0, 0);
+            if !ee_literal_text(m, a, a.ids[start + j], SourceInput {}, buffer) { return; }
+            let atom = model_intern(m, buffer[..]);
+            args.push(atom);
+        }
+    }
+    if args.len > 0 { ee_add_source(ec, m, a, site, args[..], true); }
+}
+
 fn ee_compile_site(ec: EeChecker&, m: Model&, a: Ast&, original: SourceSite) {
     var site = original;
     if site.kind == SOURCE_FUNCTION {
@@ -2315,6 +2349,30 @@ fn ee_compile_site(ec: EeChecker&, m: Model&, a: Ast&, original: SourceSite) {
     let call = ee_source_args(a, site);
     if call.source_kind != 0 { return; }
     a.exprs[site.eid].source_first = a.prepared.len;
+    if site.adapter == 0 && source_constructor(site.kind) {
+        for i in call.c {
+            let arg = a.exprs[a.ids[call.b + i]];
+            if arg.kind != EXPR_SPREAD { continue; }
+            ee_constructor_list(ec, m, a, site, -1, -1);
+            let item = a.exprs[arg.a];
+            if item.kind != EXPR_IDENT || site.literals_only { return; }
+            let end = a.stmts.len;
+            for k in end {
+                let stmt = a.stmts[k];
+                if stmt.kind != STMT_FOR_OF || stmt.a < 0 || (stmt.flags & 3) == 0 { continue; }
+                let pat = a.pats[stmt.a];
+                if pat.kind != PAT_IDENT || pat.a != item.a { continue; }
+                let rows = ee_source_list(a, stmt.b);
+                if rows < 0 { continue; }
+                let array = a.exprs[rows];
+                for j in array.b {
+                    let row = ee_source_list(a, a.ids[array.a + j]);
+                    if row >= 0 { ee_constructor_list(ec, m, a, site, item.a, row); }
+                }
+            }
+            return;
+        }
+    }
     // A spread may be empty or use an overridden iterator. Prepare
     // literal possibilities up to the first non-spread argument and
     // compare against the real list after all iteration has finished.

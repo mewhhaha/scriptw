@@ -112,7 +112,7 @@ const IR_DECORATE: i64 = 164;
 const IR_INITIALIZERS: i64 = 165; // [value, receiver, list] -> value (a=1 for transforms)
 const IR_EVAL_REGISTER: i64 = 182; // a = text atom, stack: [closure or null for SyntaxError] -> []
 const IR_EVAL_UNMATCHED: i64 = 183; // reject unmatched direct eval strings, a = first argument local
-const IR_FIRST_ARG: i64 = 181; // internal dense arguments array -> first value or undefined
+const IR_LIST_ARG: i64 = 181; // internal dense arguments array -> item a, undefined if missing, length if a = -1
 const IR_SOURCE_PROTO: i64 = 180; // a = kind, b = newTarget local, c = closure local
 const IR_SCRIPT_LEXICAL: i64 = 179; // a = atom, b = const, c = check only
 const IR_SOURCE_ENTER: i64 = 176; // a = kind, b = callee local, c = receiver local, pushes saved realm
@@ -309,7 +309,7 @@ fn ir_op_name(code: i64) -> const u8[:] {
     if code == IR_ENV_THIS { return "env.this"; }
     if code == IR_EVAL_REGISTER { return "eval.register"; }
     if code == IR_EVAL_UNMATCHED { return "eval.unmatched"; }
-    if code == IR_FIRST_ARG { return "args.first"; }
+    if code == IR_LIST_ARG { return "args.item"; }
     if code == IR_SOURCE_PROTO { return "source.prototype"; }
     if code == IR_SOURCE_MATCH { return "source.match"; }
     if code == IR_REALM_GLOBAL { return "realm.global"; }

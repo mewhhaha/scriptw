@@ -1237,10 +1237,15 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         } else if c == IR_EVAL_UNMATCHED {
             w_has_tag_local(b, js_loc_base + op.a, TAG_STR);
             w_if(b, WT_VOID); w_call(b, rt.fn_throw_unsupported_eval); w_end(b);
-        } else if c == IR_FIRST_ARG {
+        } else if c == IR_LIST_ARG {
             w_i32_wrap_i64(b); w_local_tee(b, S0); w_i32_load(b, 24);
-            w_if(b, WT_I64); w_local_get(b, S0); w_i32_load(b, 32); w_i64_load(b, 0);
-            w_else(b); w_i64_const(b, JS_UNDEF); w_end(b);
+            if op.a < 0 {
+                w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64);
+            } else {
+                w_i32_const(b, op.a); w_i32_gt_u(b);
+                w_if(b, WT_I64); w_local_get(b, S0); w_i32_load(b, 32); w_i64_load(b, op.a * 8);
+                w_else(b); w_i64_const(b, JS_UNDEF); w_end(b);
+            }
         } else if c == IR_SOURCE_PROTO {
             // CreateDynamicFunction parses before reading the prototype.
             // The new closure is still private until this Get succeeds.
