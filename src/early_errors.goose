@@ -1347,12 +1347,62 @@ struct SourceInput {
     call: i64 = -1,
 }
 
+// Predict .source only for a literal pattern. RegExp can be rebound
+// and its prototype accessor replaced, so this always requires a guard.
+fn ee_pattern_text(m: const Model&, a: const Ast&, obj: ExprNode, out: u8[>..]&) -> bool {
+    if obj.kind == EXPR_REGEX {
+        out.append(model_atom_bytes(m, obj.a));
+        return true;
+    }
+    if (obj.kind != EXPR_NEW && obj.kind != EXPR_CALL) || obj.a < 0 { return false; }
+    let ctor = a.exprs[obj.a];
+    if ctor.kind != EXPR_IDENT || ctor.a != ATOM_REGEXP { return false; }
+    var atom = ATOM_EMPTY;
+    if obj.c > 0 {
+        let id = a.ids[obj.b];
+        if id < 0 || a.exprs[id].kind != EXPR_STR { return false; }
+        atom = a.exprs[id].a;
+    }
+    let pattern = model_atom_bytes(m, atom);
+    if pattern.len == 0 { out.append("(?:)"); return true; }
+    var escaped = false;
+    var in_class = false;
+    var i: i64 = 0;
+    while i < pattern.len {
+        let ch = pattern[i];
+        if lex_line_end(pattern, i) {
+            if !escaped { out.push(92); }
+            if ch == 10 { out.push(110); }
+            else if ch == 13 { out.push(114); }
+            else {
+                if pattern[i + 2] == 0xa8 { out.append("u2028"); } else { out.append("u2029"); }
+                i += 2;
+            }
+            escaped = false;
+        } else {
+            if !escaped {
+                if ch == 91 { in_class = true; }
+                if ch == 93 { in_class = false; }
+                if ch == 47 && !in_class { out.push(92); }
+            }
+            escaped = !escaped && ch == 92;
+            out.push(ch);
+        }
+        i += 1;
+    }
+    return true;
+}
+
 recursive fn ee_literal_text(m: const Model&, a: const Ast&, eid: i64, input: SourceInput, out: u8[>..]&) -> bool {
     if eid < 0 { return false; }
     if eid == input.replace_expr {
         return ee_literal_text(m, a, input.replacement, SourceInput {}, out);
     }
     let text = a.exprs[eid];
+    if input.helpers && text.kind == EXPR_MEMBER && (text.flags & (EF_COMPUTED | EF_PRIVATE)) == 0 &&
+       text.a >= 0 && model_atom_bytes(m, text.b) == "source" && ee_pattern_text(m, a, a.exprs[text.a], out) {
+        return true;
+    }
     // One return expression can supply a candidate. It is never a
     // substitute for calling the helper, which may have side effects.
     if input.helpers && text.kind == EXPR_CALL && text.a >= 0 {
@@ -2249,7 +2299,7 @@ fn ee_compile_site(ec: EeChecker&, m: Model&, a: Ast&, original: SourceSite) {
         name = ee_source_name(a, a.ids[call.b + i]);
         if name >= 0 { break; }
     }
-    if source_constructor(site.kind) { ee_source_candidate(ec, m, a, site, SourceInput {}, true); }
+    ee_source_candidate(ec, m, a, site, SourceInput { helpers: !site.literals_only }, true);
     if name < 0 { return; }
     if site.returned_by >= 0 {
         ee_function_sources(ec, m, a, site, name, site.caller, a.exprs.len, SourceInput {});
@@ -2259,6 +2309,14 @@ fn ee_compile_site(ec: EeChecker&, m: Model&, a: Ast&, original: SourceSite) {
     let decls = a.var_decls.len;
     let nfuncs = a.funcs.len;
     let nstmts = a.stmts.len;
+    for i in end {
+        let assignment = a.exprs[i];
+        if assignment.kind != EXPR_ASSIGN || assignment.op != AOP_EQ || (assignment.flags & EF_PAT_TARGET) != 0 || assignment.a < 0 { continue; }
+        let lhs = a.exprs[assignment.a];
+        if lhs.kind == EXPR_IDENT && lhs.a == name {
+            ee_source_candidate(ec, m, a, site, SourceInput { name: name, value: assignment.b }, true);
+        }
+    }
     for i in count { ee_loop_candidates(ec, m, a, site, SourceInput {}, a.ids[call.b + i]); }
     for fid in nfuncs {
         let f = a.funcs[fid];

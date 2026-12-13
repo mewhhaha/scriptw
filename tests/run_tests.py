@@ -1390,6 +1390,24 @@ calc();
         False,
     ),
     (
+        "prepared_regexp_and_assignments",
+        r"""
+let source;
+source="3";
+print(eval("1+" + source));
+source="7";
+print(eval(source));
+print(eval("/" + new RegExp("[/]/\\n").source + "/").test("//\n"));
+let reads = 0;
+const desc = Object.getOwnPropertyDescriptor(RegExp.prototype,"source");
+Object.defineProperty(RegExp.prototype,"source",{get(){reads++;return desc.get.call(this)}});
+print(eval("/" + /a+/.source + "/").test("aa"), reads);
+Object.defineProperty(RegExp.prototype,"source",{get(){throw "read again"}});
+try { eval("/" + /b/.source + "/"); } catch (e) { print(e); }
+""",
+        False,
+    ),
+    (
         "prepared_nested_loops",
         r"""
 function compute(code) {
