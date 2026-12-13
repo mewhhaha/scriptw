@@ -178,6 +178,18 @@ These results cover later commits. The eight validation failures all came from `
 | `0d17edf67` | PlainDate and PlainDateTime toZonedDateTime | 75 | 150 | 150 | 0 | 0 |
 | `0d17edf67` | All built-ins/Temporal | 4,605 | 9,210 | 9,210 | 0 | 0 |
 | `b98e7057e` | Promise and AggregateError | 757 | 1,508 | 1,502 | 0 | 6 |
+| `e11707259` | RegExp metadata, test and escaping | 202 | 404 | 304 | 90 | 10 |
+| `8f30eb105` | RegExp and String matching and search | 451 | 902 | 752 | 138 | 12 |
+| `6d13ac8fa` | RegExp and String matching and search | 451 | 902 | 882 | 8 | 12 |
+| `6d13ac8fa` | Date, including Annex B | 618 | 1,236 | 1,230 | 0 | 6 |
+| `963abb7d4` | Seven Unicode property files | 7 | 14 | 0 | 14 | 0 |
+| `012e99542` | Seven Unicode property files | 7 | 14 | 14 | 0 | 0 |
+| `012e99542` | Function apply, bind and Reflect calls | 167 | 326 | 217 | 46 | 63 |
+| `86fa76b13` | RegExp Unicode property escapes | 613 | 1,226 | 1,178 | 48 | 0 |
+| `098d70192` | Function apply, bind and Reflect calls | 167 | 326 | 263 | 0 | 63 |
+| `098d70192` | RegExp and String matching and search | 451 | 902 | 890 | 0 | 12 |
+| `ec2a57049` | String and RegExp split and matchAll | 232 | 464 | 456 | 3 | 5 |
+| `524615852` | String and RegExp split and matchAll | 232 | 464 | 458 | 0 | 6 |
 
 Commands in table order, run from the corresponding checkout with a writable temporary directory and a release compiler. Each report path is relative to that checkout.
 
@@ -271,6 +283,18 @@ python3 scripts/run_test262.py --paths built-ins/Promise,built-ins/AggregateErro
 python3 scripts/run_test262.py --paths built-ins/Temporal/PlainDate/prototype/toZonedDateTime,built-ins/Temporal/PlainDateTime/prototype/toZonedDateTime --both-modes --jobs 4 --json ../tozone69.json
 python3 scripts/run_test262.py --paths built-ins/Temporal --both-modes --jobs 6 --json ../temp69.json
 python3 scripts/run_test262.py --paths built-ins/Promise,built-ins/AggregateError --both-modes --jobs 4 --json ../prom71.json
+python3 scripts/run_test262.py --paths built-ins/RegExp/prototype/dotAll,built-ins/RegExp/prototype/flags,built-ins/RegExp/prototype/global,built-ins/RegExp/prototype/hasIndices,built-ins/RegExp/prototype/ignoreCase,built-ins/RegExp/prototype/multiline,built-ins/RegExp/prototype/source,built-ins/RegExp/prototype/sticky,built-ins/RegExp/prototype/unicode,built-ins/RegExp/prototype/unicodeSets,built-ins/RegExp/prototype/test,built-ins/RegExp/prototype/toString,built-ins/RegExp/escape --both-modes --jobs 3 --json ../rmeta72.json
+python3 scripts/run_test262.py --paths built-ins/RegExp/prototype/dotAll,built-ins/RegExp/prototype/flags,built-ins/RegExp/prototype/global,built-ins/RegExp/prototype/hasIndices,built-ins/RegExp/prototype/ignoreCase,built-ins/RegExp/prototype/multiline,built-ins/RegExp/prototype/source,built-ins/RegExp/prototype/sticky,built-ins/RegExp/prototype/unicode,built-ins/RegExp/prototype/unicodeSets,built-ins/RegExp/prototype/test,built-ins/RegExp/prototype/toString,built-ins/RegExp/escape,built-ins/RegExp/prototype/exec,built-ins/RegExp/prototype/Symbol.match,built-ins/RegExp/prototype/Symbol.search,built-ins/String/prototype/match,built-ins/String/prototype/search --both-modes --jobs 3 --json ../rmatch73.json
+python3 scripts/run_test262.py --paths built-ins/RegExp/prototype/dotAll,built-ins/RegExp/prototype/flags,built-ins/RegExp/prototype/global,built-ins/RegExp/prototype/hasIndices,built-ins/RegExp/prototype/ignoreCase,built-ins/RegExp/prototype/multiline,built-ins/RegExp/prototype/source,built-ins/RegExp/prototype/sticky,built-ins/RegExp/prototype/unicode,built-ins/RegExp/prototype/unicodeSets,built-ins/RegExp/prototype/test,built-ins/RegExp/prototype/toString,built-ins/RegExp/escape,built-ins/RegExp/prototype/exec,built-ins/RegExp/prototype/Symbol.match,built-ins/RegExp/prototype/Symbol.search,built-ins/String/prototype/match,built-ins/String/prototype/search --both-modes --jobs 3 --json ../rmatch74.json
+python3 scripts/run_test262.py --paths built-ins/Date,annexB/built-ins/Date --both-modes --jobs 3 --json ../date74.json
+python3 scripts/run_test262.py --paths built-ins/RegExp/property-escapes/generated/Script_-_Han.js,built-ins/RegExp/property-escapes/generated/General_Category_-_Letter.js,built-ins/RegExp/property-escapes/generated/ASCII.js,built-ins/RegExp/property-escapes/generated/Emoji.js,built-ins/RegExp/property-escapes/generated/Script_-_Latin.js,built-ins/RegExp/property-escapes/generated/Script_Extensions_-_Greek.js,built-ins/RegExp/property-escapes/generated/Script_-_Unknown.js --both-modes --jobs 2 --timeout 15 --json ../usmall75.json
+python3 scripts/run_test262.py --paths built-ins/RegExp/property-escapes/generated/Script_-_Han.js,built-ins/RegExp/property-escapes/generated/General_Category_-_Letter.js,built-ins/RegExp/property-escapes/generated/ASCII.js,built-ins/RegExp/property-escapes/generated/Emoji.js,built-ins/RegExp/property-escapes/generated/Script_-_Latin.js,built-ins/RegExp/property-escapes/generated/Script_Extensions_-_Greek.js,built-ins/RegExp/property-escapes/generated/Script_-_Unknown.js --both-modes --jobs 2 --timeout 15 --json ../usmall76.json
+python3 scripts/run_test262.py --paths built-ins/Function/prototype/apply,built-ins/Reflect/apply,built-ins/Reflect/construct,built-ins/Function/prototype/bind --both-modes --jobs 3 --json ../apply76.json
+python3 scripts/run_test262.py --paths built-ins/RegExp/property-escapes --both-modes --jobs 3 --timeout 15 --json ../unicode77.json
+python3 scripts/run_test262.py --paths built-ins/Function/prototype/apply,built-ins/Reflect/apply,built-ins/Reflect/construct,built-ins/Function/prototype/bind --both-modes --jobs 3 --json ../apply78.json
+python3 scripts/run_test262.py --paths built-ins/RegExp/prototype/dotAll,built-ins/RegExp/prototype/flags,built-ins/RegExp/prototype/global,built-ins/RegExp/prototype/hasIndices,built-ins/RegExp/prototype/ignoreCase,built-ins/RegExp/prototype/multiline,built-ins/RegExp/prototype/source,built-ins/RegExp/prototype/sticky,built-ins/RegExp/prototype/unicode,built-ins/RegExp/prototype/unicodeSets,built-ins/RegExp/prototype/test,built-ins/RegExp/prototype/toString,built-ins/RegExp/escape,built-ins/RegExp/prototype/exec,built-ins/RegExp/prototype/Symbol.match,built-ins/RegExp/prototype/Symbol.search,built-ins/String/prototype/match,built-ins/String/prototype/search --both-modes --jobs 3 --json ../rmatch78.json
+python3 scripts/run_test262.py --paths built-ins/String/prototype/split,built-ins/String/prototype/matchAll,built-ins/RegExp/prototype/Symbol.split,built-ins/RegExp/prototype/Symbol.matchAll,built-ins/RegExpStringIteratorPrototype --both-modes --jobs 3 --json ../rsplit79.json
+python3 scripts/run_test262.py --paths built-ins/String/prototype/split,built-ins/String/prototype/matchAll,built-ins/RegExp/prototype/Symbol.split,built-ins/RegExp/prototype/Symbol.matchAll,built-ins/RegExpStringIteratorPrototype --both-modes --jobs 3 --json ../rsplit80.json
 ```
 
 ### Full baseline at `5948b5da9`
@@ -369,7 +393,9 @@ python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 3 --json rep
 | `src/rt_duration.goose` | Duration fields, ISO format and exact time arithmetic |
 | `src/rt_plain.goose` | Civil dates and times, ISO field conversion and duration arithmetic |
 | `src/rt_promise.goose` | Promise capabilities, combinators, species and cleanup reactions |
-| `src/rt_extra.goose` | `JSON.stringify`/`parse`, `RegExp`, `Promise` + microtask queue |
+| `src/rt_pattern.goose` | RegExp groups, alternatives, quantifiers and Unicode property matching |
+| `src/rt_regex.goose` | RegExp objects, flags, match results and symbol methods |
+| `src/rt_extra.goose` | `JSON.stringify`/`parse` and microtask queue |
 | `src/rt_builtins.goose` | Realm initialization (`rt_init_realm`) and builtin method dispatch |
 | `src/codegen.goose` | IR → Wasm function emission, minimal WASI fast path, `_start` entry point |
 | `src/main.goose` | `scriptw-compiler` CLI entrypoint (`build`, `check`, `dump-ir`, `version`) |
