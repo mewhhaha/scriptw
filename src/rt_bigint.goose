@@ -457,7 +457,7 @@ fn emit_big_compare(wm: WasmModule&, rt: const RtPlan&) {
 
 fn emit_rt_bigint(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     emit_big_storage(wm, rt, m);
-    emit_shortest(wm, rt);
+    emit_decimal_digits(wm, rt);
     emit_decimal_double(wm, rt);
     emit_big_binary(wm, rt, rt.fn_big_add, IR_ADD);
     emit_big_binary(wm, rt, rt.fn_big_sub, IR_SUB);
@@ -521,12 +521,12 @@ fn decimal_small(b: u8[>..]&, rt: const RtPlan&, n: i64) {
     w_i64_const(b, n); w_call(b, rt.fn_bigint_from_i64); w_i32_wrap_i64(b);
 }
 
-fn emit_shortest(wm: WasmModule&, rt: const RtPlan&) {
+fn emit_decimal_digits(wm: WasmModule&, rt: const RtPlan&) {
     var b: u8[>..] = [];
-    // 0 bits, 1 decimal exponent. i32: 2 heap mark, 3 binary exponent,
+    // 0 bits, 1 decimal exponent, 2 requested precision. i32: 16 heap mark, 3 binary exponent,
     // 4 remainder, 5 lower margin, 6 upper margin, 7 denominator, 8 factor,
     // 9 ten, 10 digit, 11 length, 12 even, 13 low, 14 high, 15 comparison.
-    w_global_get(b, rt.g_heap_ptr); w_local_set(b, 2);
+    w_global_get(b, rt.g_heap_ptr); w_local_set(b, 16);
     w_local_get(b, 0); w_i64_const(b, 52); w_i64_shr_u(b); w_i32_wrap_i64(b); w_local_set(b, 3);
     w_local_get(b, 0); w_i64_const(b, 4503599627370495); w_i64_and(b); w_local_set(b, 0);
     w_local_get(b, 3);
@@ -572,6 +572,23 @@ fn emit_shortest(wm: WasmModule&, rt: const RtPlan&) {
         w_call(b, rt.fn_big_cmp); w_i32_const(b, 0); w_i32_lt_s(b); w_br_if(b, 1);
         w_local_get(b, 8); w_local_set(b, 7); big_step(b, 1, 1); w_br(b, 0);
     w_end(b); w_end(b);
+    // toFixed encodes f fractional digits as -(f+1). Only convert to
+    // significant digits once the exponent has been corrected. When all
+    // digits are fractional and discarded, compare directly to half a unit.
+    w_local_get(b, 2); w_i32_const(b, 0); w_i32_lt_s(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 1); w_local_get(b, 2); w_i32_sub(b); w_local_tee(b, 2);
+        w_i32_const(b, 0); w_i32_le_s(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 2); w_i32_eqz(b);
+            w_local_get(b, 4); w_local_get(b, 7); decimal_small(b, rt, 5); w_call(b, rt.fn_big_mul);
+            w_call(b, rt.fn_big_cmp); w_i32_const(b, 0); w_i32_ge_s(b); w_i32_and(b); w_local_set(b, 10);
+            w_i32_const(b, MEM_TMP_BUF); w_local_get(b, 10); w_i32_const(b, 48); w_i32_add(b); w_i32_store8(b, 0);
+            w_local_get(b, 16); w_global_set(b, rt.g_heap_ptr);
+            w_local_get(b, 1); w_i32_const(b, 1); w_i32_add(b); w_local_get(b, 10); w_i32_mul(b);
+            w_i64_extend_i32_s(b); w_i64_const(b, 32); w_i64_shl(b); w_i64_const(b, 1); w_i64_or(b); w_return(b);
+        w_end(b);
+    w_end(b);
     w_block(b, WT_VOID); w_loop(b, WT_VOID);
         w_i32_const(b, 0); w_local_set(b, 10);
         w_block(b, WT_VOID); w_loop(b, WT_VOID);
@@ -579,15 +596,28 @@ fn emit_shortest(wm: WasmModule&, rt: const RtPlan&) {
             w_local_get(b, 4); w_local_get(b, 7); w_call(b, rt.fn_big_sub); w_local_set(b, 4);
             big_step(b, 10, 1); w_br(b, 0);
         w_end(b); w_end(b);
-        // Even significands include both endpoints. A comparison < even
-        // is therefore inclusive for even mantissas and exclusive for odd.
-        w_local_get(b, 4); w_local_get(b, 5); w_call(b, rt.fn_big_cmp); w_local_get(b, 12); w_i32_lt_s(b); w_local_set(b, 13);
-        w_local_get(b, 7); w_local_get(b, 4); w_local_get(b, 6); w_call(b, rt.fn_big_add);
-        w_call(b, rt.fn_big_cmp); w_local_get(b, 12); w_i32_lt_s(b); w_local_set(b, 14);
-        w_local_get(b, 13); w_local_get(b, 14); w_i32_or(b); w_br_if(b, 1);
+        w_local_get(b, 2);
+        w_if(b, WT_VOID);
+            // Explicit precision rounds a tie away from zero. The same
+            // carry propagation as shortest notation handles runs of nines.
+            w_local_get(b, 11); w_i32_const(b, 1); w_i32_add(b); w_local_get(b, 2); w_i32_eq(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 4); w_local_get(b, 4); w_call(b, rt.fn_big_add); w_local_get(b, 7); w_call(b, rt.fn_big_cmp);
+                w_i32_const(b, 0); w_i32_ge_s(b); w_local_set(b, 14); w_br(b, 3);
+            w_end(b);
+        w_else(b);
+            // Even significands include both endpoints. A comparison < even
+            // is therefore inclusive for even mantissas and exclusive for odd.
+            w_local_get(b, 4); w_local_get(b, 5); w_call(b, rt.fn_big_cmp); w_local_get(b, 12); w_i32_lt_s(b); w_local_set(b, 13);
+            w_local_get(b, 7); w_local_get(b, 4); w_local_get(b, 6); w_call(b, rt.fn_big_add);
+            w_call(b, rt.fn_big_cmp); w_local_get(b, 12); w_i32_lt_s(b); w_local_set(b, 14);
+            w_local_get(b, 13); w_local_get(b, 14); w_i32_or(b); w_br_if(b, 2);
+        w_end(b);
         w_local_get(b, 11); w_local_get(b, 10); w_i32_const(b, 48); w_i32_add(b); w_i32_store8(b, MEM_TMP_BUF);
         big_step(b, 11, 1);
-        for k in 3 { decimal_scale(b, rt, 4 + k, 9, false); }
+        decimal_scale(b, rt, 4, 9, false);
+        w_local_get(b, 2); w_i32_eqz(b);
+        w_if(b, WT_VOID); for k in 2 { decimal_scale(b, rt, 5 + k, 9, false); } w_end(b);
         w_br(b, 0);
     w_end(b); w_end(b);
     // If both candidates round-trip, choose the nearest, breaking ties to even.
@@ -609,10 +639,10 @@ fn emit_shortest(wm: WasmModule&, rt: const RtPlan&) {
         w_end(b);
     w_end(b);
     w_local_get(b, 11); w_local_get(b, 10); w_i32_const(b, 48); w_i32_add(b); w_i32_store8(b, MEM_TMP_BUF);
-    w_local_get(b, 2); w_global_set(b, rt.g_heap_ptr);
+    w_local_get(b, 16); w_global_set(b, rt.g_heap_ptr);
     w_local_get(b, 1); w_i64_extend_i32_s(b); w_i64_const(b, 32); w_i64_shl(b);
     w_local_get(b, 11); w_i32_const(b, 1); w_i32_add(b); w_i64_extend_i32_u(b); w_i64_or(b);
-    wm_set_func_body(wm, rt.fn_shortest, 14, 0, 0, b[..]);
+    wm_set_func_body(wm, rt.fn_decimal_digits, 14, 0, 0, b[..]);
 }
 
 fn big_bits(b: u8[>..]&, ptr: i64) {

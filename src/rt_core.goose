@@ -503,18 +503,27 @@ fn emit_rt_to_num(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     wm_set_func_body(wm, rt.fn_to_num, 0, 0, 0, b[..]);
 }
 
-// rt_num_to_str(x: f64) -> i64 (TAG_STR): clean IEEE-754 decimal formatter!
+// Shared decimal formatting for String(number) and Number methods.
 fn emit_rt_num_to_str(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
-    // param 0: f64 x
-    // locals i32: 1=pos, 2=neg, 3=exp, 4=ndig, 5=d, 6=ptr, 7=i
+    w_local_get(b, 0); w_i32_const(b, 0); w_i32_const(b, 0); w_call(b, rt.fn_num_format);
+    wm_set_func_body(wm, rt.fn_num_to_str, 0, 0, 0, b[..]);
+    b.clear();
+    // 0 value, 1 precision (0 shortest, positive significant digits,
+    // negative -(fraction digits+1)), 2 force exponential notation.
+    // Save options before reusing 1 as the output cursor and 2 as sign.
+    w_local_get(b, 1); w_local_set(b, 5);
+    w_local_get(b, 2); w_local_set(b, 6);
+    w_i32_const(b, 0); w_local_set(b, 2);
+    // locals i32: 3=exp, 4=ndig, 7=i
     // locals i64: 8=iv, 9=tmp64
     // locals f64: 10=ax, 11=scaled
     // NaN
     w_local_get(b, 0); w_local_get(b, 0); w_f64_ne(b);
     w_if(b, WT_VOID); w_push_static_str(b, wm, rt, m, "NaN"); w_return(b); w_end(b);
-    // Zero (+/-0 -> "0")
+    // Zero (+/-0 -> "0" for ordinary conversion)
     w_local_get(b, 0); w_f64_const(b, 0.0); w_f64_eq(b);
+    w_local_get(b, 5); w_local_get(b, 6); w_i32_or(b); w_i32_eqz(b); w_i32_and(b);
     w_if(b, WT_VOID); w_push_static_str(b, wm, rt, m, "0"); w_return(b); w_end(b);
     // +/-Infinity
     w_local_get(b, 0); w_f64_const(b, 1.0 / 0.0); w_f64_eq(b);
@@ -534,7 +543,7 @@ fn emit_rt_num_to_str(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     // Exact integer fast path: ax <= 9007199254740991.0 && floor(ax) == ax
     w_local_get(b, 10); w_f64_const(b, 9007199254740991.0); w_f64_le(b);
     w_local_get(b, 10); w_f64_floor(b); w_local_get(b, 10); w_f64_eq(b);
-    w_i32_and(b);
+    w_i32_and(b); w_local_get(b, 5); w_local_get(b, 6); w_i32_or(b); w_i32_eqz(b); w_i32_and(b);
     w_if(b, WT_VOID);
         w_local_get(b, 10); w_i64_trunc_sat_f64_s(b); w_local_set(b, 8);
         w_i32_const(b, MEM_NUM_BUF + 64); w_local_set(b, 1);
@@ -560,42 +569,61 @@ fn emit_rt_num_to_str(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_return(b);
     w_end(b);
 
-    // General floating-point formatting: normalize ax into [1.0, 10.0), track base-10 exponent `exp`.
-    w_i32_const(b, 0); w_local_set(b, 3);
-    w_local_get(b, 10); w_local_set(b, 11);
-    w_block(b, WT_VOID);
-    w_loop(b, WT_VOID);
-        w_local_get(b, 11); w_f64_const(b, 1e16); w_f64_lt(b); w_br_if(b, 1);
-        w_local_get(b, 11); w_f64_const(b, 1e16); w_f64_div(b); w_local_set(b, 11);
-        w_local_get(b, 3); w_i32_const(b, 16); w_i32_add(b); w_local_set(b, 3);
-        w_br(b, 0);
-    w_end(b); w_end(b);
-    w_block(b, WT_VOID);
-    w_loop(b, WT_VOID);
-        w_local_get(b, 11); w_f64_const(b, 10.0); w_f64_lt(b); w_br_if(b, 1);
-        w_local_get(b, 11); w_f64_const(b, 10.0); w_f64_div(b); w_local_set(b, 11);
-        w_local_get(b, 3); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 3);
-        w_br(b, 0);
-    w_end(b); w_end(b);
-    w_block(b, WT_VOID);
-    w_loop(b, WT_VOID);
-        w_local_get(b, 11); w_f64_const(b, 1e-16); w_f64_ge(b); w_br_if(b, 1);
-        w_local_get(b, 11); w_f64_const(b, 1e16); w_f64_mul(b); w_local_set(b, 11);
-        w_local_get(b, 3); w_i32_const(b, 16); w_i32_sub(b); w_local_set(b, 3);
-        w_br(b, 0);
-    w_end(b); w_end(b);
-    w_block(b, WT_VOID);
-    w_loop(b, WT_VOID);
-        w_local_get(b, 11); w_f64_const(b, 1.0); w_f64_ge(b); w_br_if(b, 1);
-        w_local_get(b, 11); w_f64_const(b, 10.0); w_f64_mul(b); w_local_set(b, 11);
-        w_local_get(b, 3); w_i32_const(b, 1); w_i32_sub(b); w_local_set(b, 3);
-        w_br(b, 0);
-    w_end(b); w_end(b);
+    w_local_get(b, 10); w_f64_const(b, 0.0); w_f64_eq(b);
+    w_if(b, WT_VOID);
+        w_i32_const(b, MEM_TMP_BUF); w_i32_const(b, 48); w_i32_store8(b, 0);
+        w_i32_const(b, 1); w_local_set(b, 4);
+    w_else(b);
+        // General floating-point formatting: normalize ax into [1.0, 10.0), track base-10 exponent `exp`.
+        w_i32_const(b, 0); w_local_set(b, 3);
+        w_local_get(b, 10); w_local_set(b, 11);
+        w_block(b, WT_VOID);
+        w_loop(b, WT_VOID);
+            w_local_get(b, 11); w_f64_const(b, 1e16); w_f64_lt(b); w_br_if(b, 1);
+            w_local_get(b, 11); w_f64_const(b, 1e16); w_f64_div(b); w_local_set(b, 11);
+            w_local_get(b, 3); w_i32_const(b, 16); w_i32_add(b); w_local_set(b, 3);
+            w_br(b, 0);
+        w_end(b); w_end(b);
+        w_block(b, WT_VOID);
+        w_loop(b, WT_VOID);
+            w_local_get(b, 11); w_f64_const(b, 10.0); w_f64_lt(b); w_br_if(b, 1);
+            w_local_get(b, 11); w_f64_const(b, 10.0); w_f64_div(b); w_local_set(b, 11);
+            w_local_get(b, 3); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 3);
+            w_br(b, 0);
+        w_end(b); w_end(b);
+        w_block(b, WT_VOID);
+        w_loop(b, WT_VOID);
+            w_local_get(b, 11); w_f64_const(b, 1e-16); w_f64_ge(b); w_br_if(b, 1);
+            w_local_get(b, 11); w_f64_const(b, 1e16); w_f64_mul(b); w_local_set(b, 11);
+            w_local_get(b, 3); w_i32_const(b, 16); w_i32_sub(b); w_local_set(b, 3);
+            w_br(b, 0);
+        w_end(b); w_end(b);
+        w_block(b, WT_VOID);
+        w_loop(b, WT_VOID);
+            w_local_get(b, 11); w_f64_const(b, 1.0); w_f64_ge(b); w_br_if(b, 1);
+            w_local_get(b, 11); w_f64_const(b, 10.0); w_f64_mul(b); w_local_set(b, 11);
+            w_local_get(b, 3); w_i32_const(b, 1); w_i32_sub(b); w_local_set(b, 3);
+            w_br(b, 0);
+        w_end(b); w_end(b);
 
-    // Correct the estimate and produce the shortest round-tripping digits.
-    w_local_get(b, 10); w_i64_reinterpret_f64(b); w_local_get(b, 3); w_call(b, rt.fn_shortest);
-    w_local_tee(b, 8); w_i32_wrap_i64(b); w_local_set(b, 4);
-    w_local_get(b, 8); w_i64_const(b, 32); w_i64_shr_s(b); w_i32_wrap_i64(b); w_local_set(b, 3);
+        // Correct the estimate and generate the requested decimal digits.
+        w_local_get(b, 10); w_i64_reinterpret_f64(b); w_local_get(b, 3); w_local_get(b, 5); w_call(b, rt.fn_decimal_digits);
+        w_local_tee(b, 8); w_i32_wrap_i64(b); w_local_set(b, 4);
+        w_local_get(b, 8); w_i64_const(b, 32); w_i64_shr_s(b); w_i32_wrap_i64(b); w_local_set(b, 3);
+
+    w_end(b);
+    // Pad zeros after a decimal carry or when the value itself is zero.
+    w_local_get(b, 5);
+    w_if(b, WT_VOID);
+        w_local_get(b, 3); w_local_get(b, 5); w_i32_sub(b); w_local_get(b, 5);
+        w_local_get(b, 5); w_i32_const(b, 0); w_i32_lt_s(b); w_select(b); w_local_set(b, 7);
+        w_local_get(b, 7); w_local_get(b, 4); w_i32_gt_s(b);
+        w_if(b, WT_VOID);
+            w_i32_const(b, MEM_TMP_BUF); w_local_get(b, 4); w_i32_add(b); w_i32_const(b, 48);
+            w_local_get(b, 7); w_local_get(b, 4); w_i32_sub(b); w_memory_fill(b);
+            w_local_get(b, 7); w_local_set(b, 4);
+        w_end(b);
+    w_end(b);
 
     // Format into MEM_NUM_BUF starting at pos = MEM_NUM_BUF.
     w_i32_const(b, MEM_NUM_BUF); w_local_set(b, 1);
@@ -605,10 +633,12 @@ fn emit_rt_num_to_str(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 1); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 1);
     w_end(b);
 
-    // Fixed notation if -6 <= exp < 21, else exponential!
+    // toPrecision uses the requested precision as the upper exponent limit.
     w_local_get(b, 3); w_i32_const(b, -6); w_i32_ge_s(b);
-    w_local_get(b, 3); w_i32_const(b, 21); w_i32_lt_s(b);
-    w_i32_and(b);
+    w_local_get(b, 3); w_local_get(b, 5); w_i32_const(b, 21); w_local_get(b, 5); w_select(b);
+    w_i32_lt_s(b); w_i32_and(b);
+    w_local_get(b, 5); w_i32_const(b, 0); w_i32_lt_s(b); w_i32_or(b);
+    w_local_get(b, 6); w_i32_eqz(b); w_i32_and(b);
     w_if(b, WT_VOID);
         w_local_get(b, 3); w_i32_const(b, 0); w_i32_ge_s(b);
         w_if(b, WT_VOID);
@@ -724,7 +754,7 @@ fn emit_rt_num_to_str(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_i32_const(b, MEM_NUM_BUF);
     w_local_get(b, 1); w_i32_const(b, MEM_NUM_BUF); w_i32_sub(b);
     w_call(b, rt.fn_str_alloc);
-    wm_set_func_body(wm, rt.fn_num_to_str, 7, 2, 2, b[..]);
+    wm_set_func_body(wm, rt.fn_num_format, 5, 2, 2, b[..]);
 }
 
 // rt_to_str(v: i64) -> i64 (TAG_STR).

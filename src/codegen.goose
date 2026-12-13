@@ -1379,7 +1379,12 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_str_to_num = wm_reserve_func(wm, ty_i32_f64);
     rt.fn_to_num = wm_reserve_func(wm, rt.ty_i64_f64);
     rt.fn_num_to_str = wm_reserve_func(wm, rt.ty_f64_i64);
-    rt.fn_shortest = wm_reserve_func(wm, ty_i64_i32_i64);
+    var p_num_format: u8[3] = [WT_F64, WT_I32, WT_I32];
+    var p_decimal_digits: u8[3] = [WT_I64, WT_I32, WT_I32];
+    let ty_num_format = wm_add_type(wm, p_num_format[..], p_i64[..]);
+    let ty_decimal_digits = wm_add_type(wm, p_decimal_digits[..], p_i64[..]);
+    rt.fn_num_format = wm_reserve_func(wm, ty_num_format);
+    rt.fn_decimal_digits = wm_reserve_func(wm, ty_decimal_digits);
     rt.fn_decimal_double = wm_reserve_func(wm, wm_add_type(wm, p_i32_i32[..], p_f64[..]));
     rt.fn_to_str = wm_reserve_func(wm, rt.ty_i64_i64);
     rt.fn_print_val = wm_reserve_func(wm, ty_i64_void);

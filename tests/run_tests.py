@@ -617,6 +617,21 @@ print(JSON.parse("true"), JSON.parse("false"), JSON.parse("null"), JSON.parse("-
         False,
     ),
     (
+        "decimal_rounding_and_significant_digits",
+        """
+for (const n of [-0, -0.001, 1.25, 1.005, 9.9999, 1e-7, 1e-6, 1e21, 1000000000000000128, 5e-324, Number.MAX_VALUE]) {
+    print(n.toFixed(1), n.toPrecision(3), n.toExponential(), n.toExponential(2));
+    print(n.toPrecision(100), n.toFixed(100));
+}
+for (const method of ["toFixed", "toPrecision", "toExponential"]) {
+    for (const n of [1, Infinity, NaN]) {
+        try { print(n[method](101)); } catch (e) { print(e.name); }
+    }
+}
+""",
+        False,
+    ),
+    (
         "math_and_numbers",
         """
 print(Math.abs(-7), Math.floor(3.9), Math.floor(-3.1), Math.ceil(3.1), Math.trunc(-3.9));
@@ -1765,8 +1780,16 @@ def main() -> int:
             }
         }
         print(Temporal.Duration.from("PT4000H0.000000001S").total("hours"));
+        const d = Temporal.Duration.from("P1Y6M");
+        print(d.total({ unit: "years", relativeTo: "2018-06-01" }));
+        print(Temporal.Duration.compare("P1M", "P28D", { relativeTo: "2020-02-01" }));
+        for (const relativeTo of ["2024-02-01", "2024-02-01[UTC]"]) {
+            print(Temporal.Duration.from("P3DT12H").round({
+                smallestUnit: "hours", roundingMode: "halfEven", roundingIncrement: 8, relativeTo
+            }).toString());
+        }
     """
-    expected = "-3 -2 -3 -2 -2  -2 -1 -2 -1 -2  -1 0 0 0 0  0 1 0 0 0  1 2 1 2 2  2 3 2 3 2  4000.0000000000005"
+    expected = "-3 -2 -3 -2 -2  -2 -1 -2 -1 -2  -1 0 0 0 0  0 1 0 0 0  1 2 1 2 2  2 3 2 3 2  4000.0000000000005  1.5 1 P3DT8H P3DT16H"
     for runner in ("wtime-aot", "node"):
         rc, output, error = run_scriptw(rounding, False, runner)
         if rc == 0 and output.split() == expected.split():
