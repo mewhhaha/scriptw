@@ -10,6 +10,7 @@ import rt_extra;
 import rt_regex;
 import rt_string;
 import rt_unicode;
+import rt_error;
 import rt_buffer;
 import rt_atomics;
 import rt_typed;
@@ -417,6 +418,10 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_builtin(b, wm, rt, m, 1, "toExponential", BI_NUM_TO_EXPONENTIAL, 1);
 
     w_global_get(b, rt.g_err_proto); w_local_set(b, 1);
+    w_intrinsic_getter(b, wm, rt, m, "stack", BI_ERR_STACK_GET);
+    w_local_get(b, 1); w_push_static_str(b, wm, rt, m, "stack");
+    w_named_intrinsic(b, wm, rt, m, "set stack", BI_ERR_STACK_SET, 1);
+    w_i32_const(b, PDF_ACCESSOR | PDF_CONFIG | (1 << 31)); w_call(b, rt.fn_prop_def_raw);
     w_def_builtin(b, wm, rt, m, 1, "toString", BI_ERR_TO_STRING, 0);
 
     w_global_get(b, rt.g_weak_map_proto); w_local_set(b, 1);
@@ -669,21 +674,23 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_call(b, rt.fn_prop_find_own); w_i64_load(b, 8); w_i32_wrap_i64(b);
         w_local_get(b, 2); w_i32_store(b, 4);
     }
-    w_def_ctor(b, wm, rt, m, 0, 2, "Error", BI_ERR_CTOR, 1, rt.g_err_proto);
-    w_local_get(b, 2); w_local_set(b, 1);
-    w_global_get(b, rt.g_err_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_aggregate_proto);
-    w_def_ctor(b, wm, rt, m, 0, 2, "AggregateError", BI_AGGREGATE_ERROR, 2, rt.g_aggregate_proto);
-    w_local_get(b, 2); w_local_get(b, 1); w_i32_store(b, 4);
-    w_global_get(b, rt.g_aggregate_proto); w_push_static_str_atom(b, wm, rt, m, ATOM_NAME);
-    w_push_static_str(b, wm, rt, m, "AggregateError"); w_i32_const(b, PDF_CONFIG | PDF_WRITABLE); w_call(b, rt.fn_prop_def_raw);
-    w_global_get(b, rt.g_aggregate_proto); w_push_static_str(b, wm, rt, m, "message");
-    w_push_static_str_atom(b, wm, rt, m, ATOM_EMPTY); w_i32_const(b, PDF_CONFIG | PDF_WRITABLE); w_call(b, rt.fn_prop_def_raw);
-    w_def_ctor(b, wm, rt, m, 0, 2, "TypeError", BI_TYPE_ERR_CTOR, 1, rt.g_type_err_proto);
-    w_def_ctor(b, wm, rt, m, 0, 2, "ReferenceError", BI_REF_ERR_CTOR, 1, rt.g_ref_err_proto);
-    w_def_ctor(b, wm, rt, m, 0, 2, "RangeError", BI_RANGE_ERR_CTOR, 1, rt.g_range_err_proto);
-    w_def_ctor(b, wm, rt, m, 0, 2, "SyntaxError", BI_SYNTAX_ERR_CTOR, 1, rt.g_syntax_err_proto);
-    w_def_ctor(b, wm, rt, m, 0, 2, "URIError", BI_URI_ERR_CTOR, 1, rt.g_uri_err_proto);
-    w_def_ctor(b, wm, rt, m, 0, 2, "EvalError", BI_EVAL_ERR_CTOR, 1, rt.g_eval_err_proto);
+    // Native errors inherit the constructor and share the ErrorData brand.
+    let err_names: const u8[:][9] = ["Error", "TypeError", "ReferenceError", "RangeError", "SyntaxError", "URIError", "EvalError", "AggregateError", "SuppressedError"];
+    let err_protos: i64[9] = [rt.g_err_proto, rt.g_type_err_proto, rt.g_ref_err_proto, rt.g_range_err_proto, rt.g_syntax_err_proto, rt.g_uri_err_proto, rt.g_eval_err_proto, rt.g_aggregate_proto, rt.g_suppressed_proto];
+    for i in 9 {
+        let proto = err_protos[i];
+        if i >= 7 { w_global_get(b, rt.g_err_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, proto); }
+        let bi = if i == 7 { BI_AGGREGATE_ERROR } else if i == 8 { BI_SUPPRESSED_ERROR } else { BI_ERR_CTOR + i };
+        w_def_ctor(b, wm, rt, m, 0, 2, err_names[i], bi, if i < 7 { 1 } else { i - 5 }, proto);
+        if i == 0 {
+            w_local_get(b, 2); w_local_set(b, 1);
+            w_def_builtin(b, wm, rt, m, 2, "isError", BI_ERR_IS_ERROR, 1);
+        } else { w_local_get(b, 2); w_local_get(b, 1); w_i32_store(b, 4); }
+        w_global_get(b, proto); w_push_static_str_atom(b, wm, rt, m, ATOM_NAME);
+        w_push_static_str(b, wm, rt, m, err_names[i]); w_i32_const(b, PDF_CONFIG | PDF_WRITABLE); w_call(b, rt.fn_prop_def_raw);
+        w_global_get(b, proto); w_push_static_str_atom(b, wm, rt, m, ATOM_MESSAGE);
+        w_push_static_str_atom(b, wm, rt, m, ATOM_EMPTY); w_i32_const(b, PDF_CONFIG | PDF_WRITABLE); w_call(b, rt.fn_prop_def_raw);
+    }
     w_def_ctor(b, wm, rt, m, 0, 2, "Map", BI_MAP_CTOR, 0, rt.g_map_proto);
     w_def_builtin(b, wm, rt, m, 2, "groupBy", BI_MAP_GROUP, 2);
     w_def_ctor(b, wm, rt, m, 0, 2, "WeakMap", BI_WEAK_MAP_CTOR, 0, rt.g_weak_map_proto);
@@ -3693,35 +3700,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_push_static_str(b, wm, rt, m, "function () { [native code] }"); w_return(b);
     w_end(b);
 
-    // Error constructors (BI_ERR_CTOR..BI_EVAL_ERR_CTOR)
-    w_local_get(b, 0); w_i32_const(b, BI_ERR_CTOR); w_i32_ge_u(b);
-    w_local_get(b, 0); w_i32_const(b, BI_EVAL_ERR_CTOR); w_i32_le_u(b); w_i32_and(b);
-    w_if(b, WT_VOID);
-        w_global_get(b, rt.g_err_proto); w_local_set(b, 9);
-        w_push_static_str(b, wm, rt, m, "Error"); w_local_set(b, 16);
-        w_local_get(b, 0); w_i32_const(b, BI_TYPE_ERR_CTOR); w_i32_eq(b); w_if(b, WT_VOID); w_global_get(b, rt.g_type_err_proto); w_local_set(b, 9); w_push_static_str(b, wm, rt, m, "TypeError"); w_local_set(b, 16); w_end(b);
-        w_local_get(b, 0); w_i32_const(b, BI_REF_ERR_CTOR); w_i32_eq(b); w_if(b, WT_VOID); w_global_get(b, rt.g_ref_err_proto); w_local_set(b, 9); w_push_static_str(b, wm, rt, m, "ReferenceError"); w_local_set(b, 16); w_end(b);
-        w_local_get(b, 0); w_i32_const(b, BI_RANGE_ERR_CTOR); w_i32_eq(b); w_if(b, WT_VOID); w_global_get(b, rt.g_range_err_proto); w_local_set(b, 9); w_push_static_str(b, wm, rt, m, "RangeError"); w_local_set(b, 16); w_end(b);
-        w_local_get(b, 0); w_i32_const(b, BI_SYNTAX_ERR_CTOR); w_i32_eq(b); w_if(b, WT_VOID); w_global_get(b, rt.g_syntax_err_proto); w_local_set(b, 9); w_push_static_str(b, wm, rt, m, "SyntaxError"); w_local_set(b, 16); w_end(b);
-        w_local_get(b, 0); w_i32_const(b, BI_URI_ERR_CTOR); w_i32_eq(b); w_if(b, WT_VOID); w_global_get(b, rt.g_uri_err_proto); w_local_set(b, 9); w_push_static_str(b, wm, rt, m, "URIError"); w_local_set(b, 16); w_end(b);
-        w_local_get(b, 0); w_i32_const(b, BI_EVAL_ERR_CTOR); w_i32_eq(b); w_if(b, WT_VOID); w_global_get(b, rt.g_eval_err_proto); w_local_set(b, 9); w_push_static_str(b, wm, rt, m, "EvalError"); w_local_set(b, 16); w_end(b);
-        w_has_tag_local(b, 4, TAG_FN);
-        w_if(b, WT_VOID);
-            w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get); w_local_set(b, 15);
-            w_is_objlike_local(b, 15); w_if(b, WT_VOID); w_local_get(b, 15); w_i32_wrap_i64(b); w_local_set(b, 9); w_end(b);
-        w_end(b);
-        w_local_get(b, 9); w_call(b, rt.fn_new_obj); w_local_tee(b, 19); w_i32_wrap_i64(b); w_local_tee(b, 10);
-        w_i32_const(b, OK_ERR); w_i32_store(b, 0);
-        w_local_get(b, 10); w_push_static_str_atom(b, wm, rt, m, ATOM_NAME); w_local_get(b, 16); w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
-        w_bi_arg(b, 0); w_local_tee(b, 15); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
-        w_if(b, WT_I64); w_push_static_str(b, wm, rt, m, ""); w_else(b); w_local_get(b, 15); w_call(b, rt.fn_to_str); w_end(b);
-        w_local_set(b, 15);
-        w_local_get(b, 10); w_push_static_str_atom(b, wm, rt, m, ATOM_MESSAGE); w_local_get(b, 15); w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
-        w_local_get(b, 19); w_return(b);
-    w_end(b);
-    w_bi_case(b, BI_ERR_TO_STRING);
-        w_local_get(b, 1); w_call(b, rt.fn_to_str); w_return(b);
-    w_end(b);
+    error_builtins(b, wm, rt, m);
 
     // ---- JSON ----
     w_bi_case(b, BI_JSON_STRINGIFY);

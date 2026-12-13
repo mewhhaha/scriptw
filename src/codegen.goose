@@ -247,6 +247,20 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     let num_i64_locals: i64 = 6 + f.local_count + plan.max_depth;
     let F0: i64 = i64_base + num_i64_locals;
 
+    // A JS frame is active only while this compiled entry is running.
+    // The outer handler restores depth on abrupt exits, including calls
+    // caught by runtime helpers rather than a JS catch statement.
+    w_global_get(b, rt.g_trace_depth); w_i32_const(b, TRACE_FRAMES); w_i32_lt_u(b);
+    w_if(b, WT_VOID);
+        w_global_get(b, rt.g_trace_depth); w_i32_const(b, 2); w_i32_shl(b);
+        if fid == 0 { w_i32_const(b, rt_static_str(wm, rt, m, "<script>")); }
+        else if f.name_atom > 0 { w_i32_const(b, rt_static_str_atom(wm, rt, m, f.name_atom)); }
+        else { w_i32_const(b, rt_static_str(wm, rt, m, "<anonymous>")); }
+        w_i32_store(b, rt.trace_base);
+    w_end(b);
+    w_global_get(b, rt.g_trace_depth); w_i32_const(b, 1); w_i32_add(b); w_global_set(b, rt.g_trace_depth);
+    w_block(b, WT_I64); w_try_table_catch(b, WT_VOID, rt.tag_js_exn, 0);
+
     // Initialize JS local slots to `undefined` (skip for tiny fast functions whose slots are initialized in IR!).
     for s in f.local_count {
         w_i64_const(b, JS_UNDEF);
@@ -1171,7 +1185,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_push_static_str_atom(b, wm, rt, m, op.a);
             w_call(b, rt.fn_throw_err);
         } else if c == IR_RETURN {
-            w_return(b);
+            w_trace_leave(b, rt); w_return(b);
         } else if c == IR_AWAIT {
             w_call(b, rt.fn_await);
         } else if c == IR_PROMISE_RESOLVE {
@@ -1182,8 +1196,9 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     }
 
     if is_gen { w_end(b); w_end(b); }
-    // Fallback return value in case control reaches function end.
-    w_i64_const(b, JS_UNDEF);
+    w_trace_leave(b, rt); w_i64_const(b, JS_UNDEF); w_return(b);
+    w_end(b); w_unreachable(b); w_end(b);
+    w_trace_leave(b, rt); w_throw(b, rt.tag_js_exn);
     let target_fidx = if is_fast { rt.js_fast_funcs[fid] } else { rt.js_wasm_funcs[fid] };
     wm_set_func_body(wm, target_fidx, num_i32_locals, num_i64_locals, 1, b[..]);
 }
@@ -1372,6 +1387,8 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.tag_js_exn = wm_add_tag(wm, rt.ty_exn_tag);
 
     // 4. Register runtime globals.
+    rt.trace_base = rt.data_end; rt.data_end += TRACE_FRAMES * 4;
+    rt.g_trace_depth = wm_add_global_i32(wm, true, 0);
     rt.g_heap_ptr = wm_add_global_i32(wm, true, 0);
     rt.g_arg_sp = wm_add_global_i32(wm, true, 0);
     if test_host {
@@ -1387,6 +1404,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.g_big_proto = wm_add_global_i32(wm, true, 0);
     rt.g_num_proto = wm_add_global_i32(wm, true, 0);
     rt.g_bool_proto = wm_add_global_i32(wm, true, 0);
+    rt.g_suppressed_proto = wm_add_global_i32(wm, true, 0);
     rt.g_aggregate_proto = wm_add_global_i32(wm, true, 0);
     rt.g_err_proto = wm_add_global_i32(wm, true, 0);
     rt.g_type_err_proto = wm_add_global_i32(wm, true, 0);

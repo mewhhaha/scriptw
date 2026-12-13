@@ -185,6 +185,10 @@ const BI_IS_NAN: i64 = 4;
 const BI_IS_FINITE: i64 = 5;
 const BI_STR_LOCALE_LOWER: i64 = 948;
 const BI_STR_LOCALE_UPPER: i64 = 949;
+const BI_ERR_IS_ERROR: i64 = 952;
+const BI_ERR_STACK_GET: i64 = 953;
+const BI_ERR_STACK_SET: i64 = 954;
+const BI_SUPPRESSED_ERROR: i64 = 955;
 const BI_STR_NORMALIZE: i64 = 950;
 const BI_STR_LOCALE_COMPARE: i64 = 951;
 const BI_STR_RAW: i64 = 945;
@@ -795,6 +799,9 @@ root struct RtPlan {
     g_num_proto: i64 = -1,
     g_bool_proto: i64 = -1,
     g_aggregate_proto: i64 = -1,
+    g_suppressed_proto: i64 = -1,
+    g_trace_depth: i64 = -1,
+    trace_base: i64 = 0,
     g_err_proto: i64 = -1,
     g_type_err_proto: i64 = -1,
     g_ref_err_proto: i64 = -1,
@@ -1144,4 +1151,24 @@ fn w_bi_arg(b: u8[>..]&, idx: i64) {
 fn w_bi_case(b: u8[>..]&, id: i64) {
     w_local_get(b, 0); w_i32_const(b, id); w_i32_eq(b);
     w_if(b, WT_VOID);
+}
+
+// Keep names for a bounded prefix of the synchronous JS call stack.
+// Depth counts all frames so unwinding through the limit is balanced.
+const TRACE_FRAMES: i64 = 64;
+fn w_trace_leave(b: u8[>..]&, rt: const RtPlan&) {
+    w_global_get(b, rt.g_trace_depth); w_i32_const(b, 1); w_i32_sub(b); w_global_set(b, rt.g_trace_depth);
+}
+
+// ErrorData keeps a private copy of the active frame names. No JS getter
+// or string conversion runs while constructing or inspecting the trace.
+fn w_error_data(b: u8[>..]&, rt: const RtPlan&, obj: i64) {
+    w_local_get(b, obj); w_i32_const(b, OK_ERR); w_i32_store(b, 0);
+    w_local_get(b, obj);
+    w_global_get(b, rt.g_trace_depth); w_i32_const(b, TRACE_FRAMES);
+    w_global_get(b, rt.g_trace_depth); w_i32_const(b, TRACE_FRAMES); w_i32_lt_u(b); w_select(b);
+    w_i32_const(b, 2); w_i32_shl(b); w_i32_store(b, 24);
+    w_local_get(b, obj); w_local_get(b, obj); w_i32_load(b, 24); w_call(b, rt.fn_alloc); w_i32_store(b, 28);
+    w_local_get(b, obj); w_i32_load(b, 28); w_i32_const(b, rt.trace_base);
+    w_local_get(b, obj); w_i32_load(b, 24); w_memory_copy(b);
 }

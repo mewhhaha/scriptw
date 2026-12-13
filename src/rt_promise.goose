@@ -78,7 +78,8 @@ fn promise_release(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 8); w_i64_load(b, 24); w_local_set(b, 19);
         promise_kind(b, BI_PROMISE_ANY);
         w_if(b, WT_VOID);
-            w_global_get(b, rt.g_aggregate_proto); w_call(b, rt.fn_new_obj); w_local_set(b, 16);
+            w_global_get(b, rt.g_aggregate_proto); w_call(b, rt.fn_new_obj); w_local_tee(b, 16);
+            w_i32_wrap_i64(b); w_local_set(b, 10); w_error_data(b, rt, 10);
             promise_record_field(b, wm, rt, m, 16, "errors", 19, PDF_CONFIG | PDF_WRITABLE);
             promise_settle(b, rt, 8, 16);
         w_else(b); promise_settle(b, rt, 0, 19); w_end(b);
@@ -268,35 +269,6 @@ fn emit_promise_static(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_if(b, WT_VOID); promise_cleanup(b, wm, rt, m); w_end(b);
     w_local_get(b, 0); w_i32_const(b, BI_PROMISE_THEN); w_i32_sub(b); w_i32_const(b, 2); w_i32_le_u(b);
     w_if(b, WT_VOID); promise_prototype(b, wm, rt, m); w_end(b);
-    w_bi_case(b, BI_AGGREGATE_ERROR);
-        w_global_get(b, rt.g_aggregate_proto); w_local_set(b, 9);
-        w_has_tag_local(b, 4, TAG_FN);
-        w_if(b, WT_VOID);
-            w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get); w_local_set(b, 16);
-            w_is_objlike_local(b, 16); w_if(b, WT_VOID); w_local_get(b, 16); w_i32_wrap_i64(b); w_local_set(b, 9); w_end(b);
-        w_end(b);
-        w_local_get(b, 9); w_call(b, rt.fn_new_obj); w_local_set(b, 19);
-        w_bi_arg(b, 1); w_local_tee(b, 16); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
-        w_if(b, WT_VOID);
-            w_local_get(b, 16); w_i32_const(b, 2); w_call(b, rt.fn_to_prim); w_local_set(b, 16);
-            w_has_tag_local(b, 16, TAG_SYM);
-            w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Cannot convert symbol to string"); w_end(b);
-            w_local_get(b, 16); w_call(b, rt.fn_to_str); w_local_set(b, 16);
-            promise_record_field(b, wm, rt, m, 19, "message", 16, PDF_CONFIG | PDF_WRITABLE);
-        w_end(b);
-        w_bi_arg(b, 2); w_local_set(b, 17);
-        w_is_objlike_local(b, 17);
-        w_if(b, WT_VOID);
-            w_push_static_str(b, wm, rt, m, "cause"); w_local_get(b, 17); w_call(b, rt.fn_in); w_i64_const(b, JS_TRUE); w_i64_eq(b);
-            w_if(b, WT_VOID);
-                w_local_get(b, 17); w_push_static_str(b, wm, rt, m, "cause"); w_call(b, rt.fn_prop_get); w_local_set(b, 16);
-                promise_record_field(b, wm, rt, m, 19, "cause", 16, PDF_CONFIG | PDF_WRITABLE);
-            w_end(b);
-        w_end(b);
-        w_local_get(b, 15); w_call(b, rt.fn_iter_to_arr); w_local_set(b, 16);
-        promise_record_field(b, wm, rt, m, 19, "errors", 16, PDF_CONFIG | PDF_WRITABLE);
-        w_local_get(b, 19); w_return(b);
-    w_end(b);
     // Promise.try forwards a normal completion through PromiseResolve,
     // preserving the identity of promises with the same constructor.
     w_bi_case(b, BI_PROMISE_TRY);

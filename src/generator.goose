@@ -142,7 +142,7 @@ fn gen_terminate(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, g: const 
     let c = op.code;
     let loop_depth = g.count - g.points[i + 1].block_id;
     let extra = if pt.handler >= 0 { 2 } else { 0 };
-    if c == IR_RETURN { w_return(b); }
+    if c == IR_RETURN { w_trace_leave(b, rt); w_return(b); }
     else if c == IR_THROW { w_throw(b, rt.tag_js_exn); }
     else {
         let cond = c == IR_IF || c == IR_IF_VAL || c == IR_BR_IF;
@@ -193,7 +193,7 @@ fn gen_terminate(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, g: const 
                 w_i32_const(b, if op.a == 0 { GEN_SUSPENDED } else if op.a == 2 { GEN_AWAIT } else { GEN_FORWARD }); w_i32_store(b, 24);
                 w_local_get(b, base - 1);
             }
-            w_return(b);
+            w_trace_leave(b, rt); w_return(b);
         } else { w_br(b, loop_depth + extra); }
     }
     if pt.handler >= 0 {

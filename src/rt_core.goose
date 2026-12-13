@@ -807,27 +807,9 @@ fn emit_rt_to_str(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_end(b);
         w_push_static_str(b, wm, rt, m, "Symbol()"); w_return(b);
     w_end(b);
-    // Error object: "Name: message"
     if rt.fn_prop_get >= 0 {
         w_is_objlike_local(b, 0);
         w_if(b, WT_VOID);
-            w_local_get(b, 0); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, OK_ERR); w_i32_eq(b);
-            w_if(b, WT_VOID);
-                w_local_get(b, 0); w_push_static_str_atom(b, wm, rt, m, ATOM_NAME);
-                w_call(b, rt.fn_prop_get); w_call(b, rt.fn_to_str); w_local_set(b, 4);
-                w_local_get(b, 0); w_push_static_str_atom(b, wm, rt, m, ATOM_MESSAGE);
-                w_call(b, rt.fn_prop_get); w_local_tee(b, 5);
-                w_i64_const(b, JS_UNDEF); w_i64_ne(b);
-                w_if(b, WT_VOID);
-                    w_local_get(b, 5); w_call(b, rt.fn_to_str); w_local_tee(b, 5);
-                    w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, 0); w_i32_gt_u(b);
-                    w_if(b, WT_VOID);
-                        w_local_get(b, 4); w_push_static_str(b, wm, rt, m, ": "); w_call(b, rt.fn_str_concat);
-                        w_local_get(b, 5); w_call(b, rt.fn_str_concat); w_return(b);
-                    w_end(b);
-                w_end(b);
-                w_local_get(b, 4); w_return(b);
-            w_end(b);
             // OrdinaryToPrimitive must try valueOf if toString is absent or
             // returns an object. Preserve the string hint for @@toPrimitive.
             w_local_get(b, 0); w_i32_const(b, 2); w_call(b, rt.fn_to_prim);
@@ -1397,36 +1379,7 @@ fn emit_rt_throw_err(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 0); w_i32_const(b, 6); w_i32_eq(b); w_if(b, WT_VOID); w_global_get(b, rt.g_eval_err_proto); w_local_set(b, 2); w_end(b);
 
         w_local_get(b, 2); w_call(b, rt.fn_new_obj); w_local_set(b, 3);
-        w_local_get(b, 3); w_i32_wrap_i64(b); w_i32_const(b, OK_ERR); w_i32_store(b, 0);
-        // Set .name
-        w_local_get(b, 3); w_i32_wrap_i64(b);
-        w_push_static_str_atom(b, wm, rt, m, ATOM_NAME);
-        w_local_get(b, 0); w_i32_const(b, 1); w_i32_eq(b);
-        w_if(b, WT_I64); w_push_static_str(b, wm, rt, m, "TypeError");
-        w_else(b);
-            w_local_get(b, 0); w_i32_const(b, 2); w_i32_eq(b);
-            w_if(b, WT_I64); w_push_static_str(b, wm, rt, m, "ReferenceError");
-            w_else(b);
-                w_local_get(b, 0); w_i32_const(b, 3); w_i32_eq(b);
-                w_if(b, WT_I64); w_push_static_str(b, wm, rt, m, "RangeError");
-                w_else(b);
-                    w_local_get(b, 0); w_i32_const(b, 4); w_i32_eq(b);
-                    w_if(b, WT_I64); w_push_static_str(b, wm, rt, m, "SyntaxError");
-                    w_else(b);
-                        w_local_get(b, 0); w_i32_const(b, 5); w_i32_eq(b);
-                        w_if(b, WT_I64); w_push_static_str(b, wm, rt, m, "URIError");
-                        w_else(b);
-                            w_local_get(b, 0); w_i32_const(b, 6); w_i32_eq(b);
-                            w_if(b, WT_I64); w_push_static_str(b, wm, rt, m, "EvalError");
-                            w_else(b); w_push_static_str(b, wm, rt, m, "Error");
-                            w_end(b);
-                        w_end(b);
-                    w_end(b);
-                w_end(b);
-            w_end(b);
-        w_end(b);
-        w_i32_const(b, PDF_WRITABLE | PDF_CONFIG);
-        w_call(b, rt.fn_prop_def_raw);
+        w_local_get(b, 3); w_i32_wrap_i64(b); w_local_set(b, 2); w_error_data(b, rt, 2);
         // Set .message
         w_local_get(b, 3); w_i32_wrap_i64(b);
         w_push_static_str_atom(b, wm, rt, m, ATOM_MESSAGE);
