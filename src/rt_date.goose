@@ -169,7 +169,7 @@ fn w_date_construct(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_if(b, WT_VOID);
             w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get); w_local_set(b, 15);
             w_is_objlike_local(b, 15);
-            w_if(b, WT_I32); w_local_get(b, 15); w_i32_wrap_i64(b); w_else(b); w_global_get(b, rt.g_date_proto); w_end(b);
+            w_if(b, WT_I32); w_local_get(b, 15); w_i32_wrap_i64(b); w_else(b); w_default_prototype(b, rt, 4, rt.g_date_proto); w_end(b);
             w_call(b, rt.fn_new_obj); w_local_tee(b, 19); w_i32_wrap_i64(b); w_local_tee(b, 9);
             w_i32_const(b, OK_DATE); w_i32_store(b, 0);
             w_local_get(b, 9); w_local_get(b, 21); w_f64_store(b, 32);
