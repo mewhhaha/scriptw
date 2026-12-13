@@ -161,6 +161,13 @@ These results cover later commits. The eight validation failures all came from `
 | `8c67ae0e6` | Plain conversions and comparisons | 420 | 840 | 840 | 0 | 0 |
 | `32c2e9ab1` | Temporal.Now | 66 | 132 | 132 | 0 | 0 |
 | `32c2e9ab1` | Plain field, calendar and clock updates | 226 | 452 | 452 | 0 | 0 |
+| `03c1b5eed` | PlainMonthDay and PlainYearMonth | 708 | 1,416 | 1,412 | 4 | 0 |
+| `e07361cb4` | PlainMonthDay and PlainYearMonth | 708 | 1,416 | 1,416 | 0 | 0 |
+| `e07361cb4` | Duration and Instant addition and subtraction | 595 | 1,190 | 1,008 | 182 | 0 |
+| `3ba522680` | Duration rounding | 126 | 252 | 224 | 28 | 0 |
+| `bb7e779e4` | Number decimal formatting | 48 | 96 | 30 | 66 | 0 |
+| `b391e9aac` | Number decimal formatting | 48 | 96 | 96 | 0 | 0 |
+| `b391e9aac` | Duration and Instant addition and subtraction | 595 | 1,190 | 1,190 | 0 | 0 |
 
 Commands in table order, run from the corresponding checkout with a writable temporary directory and a release compiler. Each report path is relative to that checkout.
 
@@ -237,6 +244,13 @@ python3 scripts/run_test262.py --paths built-ins/Temporal/PlainDate/prototype/wi
 python3 scripts/run_test262.py --paths built-ins/Temporal/PlainDate/from,built-ins/Temporal/PlainDate/compare,built-ins/Temporal/PlainDateTime/from,built-ins/Temporal/PlainDateTime/compare,built-ins/Temporal/PlainTime/from,built-ins/Temporal/PlainTime/compare,built-ins/Temporal/PlainTime/prototype/equals,built-ins/Temporal/PlainDateTime/prototype/equals,built-ins/Temporal/PlainDate/prototype/equals --both-modes --jobs 4 --json ../pfrom54.json
 python3 scripts/run_test262.py --paths built-ins/Temporal/Now --both-modes --jobs 3 --json ../now55.json
 python3 scripts/run_test262.py --paths built-ins/Temporal/PlainDate/prototype/with,built-ins/Temporal/PlainDateTime/prototype/with,built-ins/Temporal/PlainTime/prototype/with,built-ins/Temporal/PlainMonthDay/prototype/with,built-ins/Temporal/PlainYearMonth/prototype/with,built-ins/Temporal/PlainDate/prototype/withCalendar,built-ins/Temporal/PlainDateTime/prototype/withCalendar,built-ins/Temporal/PlainDateTime/prototype/withPlainTime,built-ins/Temporal/PlainDate/prototype/toPlainDateTime --both-modes --jobs 3 --json ../pwith55.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/PlainMonthDay,built-ins/Temporal/PlainYearMonth --both-modes --jobs 4 --json ../pm56.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/PlainMonthDay,built-ins/Temporal/PlainYearMonth --both-modes --jobs 4 --json ../pm57.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/Duration,built-ins/Temporal/Instant/prototype/add,built-ins/Temporal/Instant/prototype/subtract --both-modes --jobs 3 --json ../dur57.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/Duration/prototype/round --both-modes --jobs 3 --json ../rr58.json
+python3 scripts/run_test262.py --paths built-ins/Number/prototype/toPrecision,built-ins/Number/prototype/toFixed,built-ins/Number/prototype/toExponential --both-modes --jobs 3 --json ../nums61.json
+python3 scripts/run_test262.py --paths built-ins/Number/prototype/toPrecision,built-ins/Number/prototype/toFixed,built-ins/Number/prototype/toExponential --both-modes --jobs 3 --json ../nums62.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/Duration,built-ins/Temporal/Instant/prototype/add,built-ins/Temporal/Instant/prototype/subtract --both-modes --jobs 3 --json ../dur62.json
 ```
 
 ### Full baseline at `5948b5da9`

@@ -98,3 +98,9 @@ jobs:
           python3 scripts/run_test262.py \
             --paths built-ins/Temporal/PlainDate/from/calendar-temporal-object.js,built-ins/Temporal/PlainDateTime/prototype/toString/rounding-edge-of-range.js,built-ins/Temporal/PlainMonthDay/prototype/with/iso-year-used-only-for-overflow.js,built-ins/Temporal/Now/instant/return-value-value.js \
             --both-modes --jobs 3
+
+      - name: Check calendar-relative durations and offset validation
+        run: |
+          python3 scripts/run_test262.py \
+            --paths built-ins/Temporal/Duration/prototype/round/relativeto-largestunit-smallestunit-combinations.js,built-ins/Temporal/Duration/prototype/total/relativeto-total-of-each-unit.js,built-ins/Temporal/Duration/compare/relativeto-string-wrong-offset.js,built-ins/Temporal/PlainYearMonth/prototype/until/roundingmode-half-boundary.js \
+            --both-modes --jobs 3
