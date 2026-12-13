@@ -276,6 +276,23 @@ recursive fn res_hoist_stmt(r: Res&, a: const Ast&, sid: i64, func_id: i64, dept
     }
 }
 
+// Assignment patterns and expressions must use the same implicit
+// arguments binding, even when the first use is a destructuring write.
+fn res_identifier(r: Res&, a: const Ast&, atom: i64, func_id: i64) -> i64 {
+    let bid = res_lookup_any(r, atom);
+    if bid >= 0 || atom != ATOM_ARGUMENTS { return bid; }
+    var owner = func_id;
+    while owner > 0 && (a.funcs[owner - 1].flags & FN_ARROW) != 0 {
+        owner = r.funcs[owner].parent_func;
+    }
+    if owner <= 0 { return -1; }
+    if r.funcs[owner].arguments_binding < 0 {
+        let args = res_add_binding(r, ATOM_ARGUMENTS, BK_ARGUMENTS, owner, false, false, false);
+        r.funcs[owner].arguments_binding = args;
+    }
+    return r.funcs[owner].arguments_binding;
+}
+
 recursive fn res_pat_defaults_and_assign(r: Res&, a: const Ast&, pid: i64, func_id: i64, is_assign: bool) {
     if pid < 0 { return; }
     let p = a.pats[pid];
@@ -284,7 +301,7 @@ recursive fn res_pat_defaults_and_assign(r: Res&, a: const Ast&, pid: i64, func_
         r.pat_with[pid] = path;
     }
     if p.kind == PAT_IDENT && is_assign {
-        let bid = res_lookup_any(r, p.a);
+        let bid = res_identifier(r, a, p.a, func_id);
         r.pat_binding[pid] = bid;
         if bid >= 0 && !r.bindings[bid].is_global && r.bindings[bid].func_id != func_id {
             r.pat_upval[pid] = res_ensure_upval(r, func_id, bid);
@@ -424,28 +441,10 @@ recursive fn res_expr(r: Res&, a: const Ast&, eid: i64, func_id: i64) {
     if e.kind == EXPR_IDENT {
         let path = res_with_path(r, e.a, func_id);
         r.expr_with[eid] = path;
-        let bid = res_lookup_any(r, e.a);
-        if bid >= 0 {
-            r.expr_binding[eid] = bid;
-            if !r.bindings[bid].is_global && r.bindings[bid].func_id != func_id {
-                r.expr_upval[eid] = res_ensure_upval(r, func_id, bid);
-            }
-        } else if e.a == ATOM_ARGUMENTS && func_id > 0 {
-            // Find enclosing non-arrow function.
-            var cur = func_id;
-            while cur > 0 && (a.funcs[cur - 1].flags & FN_ARROW) != 0 {
-                cur = r.funcs[cur].parent_func;
-            }
-            if cur > 0 {
-                // One object per activation, shared with arrows like lexical this.
-                if r.funcs[cur].arguments_binding < 0 {
-                    let args = res_add_binding(r, ATOM_ARGUMENTS, BK_ARGUMENTS, cur, false, false, false);
-                    r.funcs[cur].arguments_binding = args;
-                }
-                let args = r.funcs[cur].arguments_binding;
-                r.expr_binding[eid] = args;
-                if cur != func_id { r.expr_upval[eid] = res_ensure_upval(r, func_id, args); }
-            }
+        let bid = res_identifier(r, a, e.a, func_id);
+        r.expr_binding[eid] = bid;
+        if bid >= 0 && !r.bindings[bid].is_global && r.bindings[bid].func_id != func_id {
+            r.expr_upval[eid] = res_ensure_upval(r, func_id, bid);
         }
     } else if e.kind == EXPR_THIS || e.kind == EXPR_SUPER {
         if func_id > 0 && (a.funcs[func_id - 1].flags & FN_ARROW) != 0 {
