@@ -951,6 +951,12 @@ fn emit_generator_prototypes(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model
         w_named_intrinsic(b, wm, rt, m, "[Symbol.asyncIterator]", BI_ITER_SELF, 0);
         w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
         w_local_get(b, 2);
+        w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_tee(b, 3); w_global_set(b, rt.g_async_from_sync_proto);
+        w_local_get(b, 2);
+        w_global_get(b, rt.g_async_from_sync_proto); w_local_set(b, 2);
+        w_def_builtin(b, wm, rt, m, 2, "next", BI_SYNC_NEXT, 1);
+        w_def_builtin(b, wm, rt, m, 2, "return", BI_SYNC_RETURN, 1);
+        w_def_builtin(b, wm, rt, m, 2, "throw", BI_SYNC_THROW, 1);
     } else { w_local_get(b, 1); }
     w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_tee(b, 2); w_global_set(b, proto);
     w_def_builtin(b, wm, rt, m, 2, "next", if is_async { BI_ASYNC_GEN_NEXT } else { BI_GEN_NEXT }, 1);
@@ -1041,6 +1047,73 @@ fn w_resume_generator(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, is_a
         w_local_get(b, 6); w_i32_const(b, GEN_SUSPENDED); w_i32_eq(b);
         w_if(b, WT_VOID); w_i64_const(b, JS_FALSE); w_local_set(b, 18);
         w_else(b); w_local_get(b, 9); w_i32_const(b, GEN_COMPLETED); w_i32_store(b, 24); w_end(b);
+    w_end(b);
+}
+
+// %AsyncFromSyncIteratorPrototype% wraps only the synchronous fallback.
+// +32 stores the iterator, +40 the next method read during acquisition.
+fn emit_async_from_sync(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_is_op(b, BI_ASYNC_VALUE); w_is_op(b, BI_ASYNC_DONE); w_i32_or(b);
+    w_if(b, WT_VOID);
+        w_bi_arg(b, 0); w_local_set(b, 17);
+        w_is_op(b, BI_ASYNC_DONE); w_if(b, WT_I64); w_i64_const(b, JS_TRUE); w_else(b); w_i64_const(b, JS_FALSE); w_end(b);
+        w_local_set(b, 18); w_iterator_result(b, wm, rt, m);
+    w_end(b);
+    w_bi_case(b, BI_ASYNC_CLOSE);
+        w_global_get(b, rt.g_arg_sp); w_local_set(b, 11);
+        w_bi_arg(b, 0); w_close_on_throw(b, wm, rt, m, 1);
+    w_end(b);
+    w_local_get(b, 0); w_i32_const(b, BI_SYNC_NEXT); w_i32_sub(b); w_i32_const(b, 2); w_i32_le_u(b);
+    w_if(b, WT_VOID);
+        w_global_get(b, rt.g_arg_sp); w_local_set(b, 11);
+        w_block(b, WT_I64); w_try_table_catch(b, WT_VOID, rt.tag_js_exn, 0);
+            w_collection_brand(b, wm, rt, m, OK_ASYNC_FROM_SYNC);
+            w_local_get(b, 9); w_i64_load(b, 32); w_local_set(b, 15);
+            w_bi_case(b, BI_SYNC_NEXT);
+                w_local_get(b, 9); w_i64_load(b, 40); w_local_set(b, 16);
+            w_else(b);
+                w_local_get(b, 15); w_is_op(b, BI_SYNC_RETURN);
+                w_if(b, WT_I64); w_push_static_str(b, wm, rt, m, "return");
+                w_else(b); w_push_static_str(b, wm, rt, m, "throw"); w_end(b);
+                w_call(b, rt.fn_prop_get); w_local_set(b, 16);
+                w_has_method(b, wm, rt, m, 16); w_i32_eqz(b);
+                w_if(b, WT_VOID);
+                    w_bi_case(b, BI_SYNC_RETURN);
+                        w_bi_arg(b, 0); w_local_set(b, 17); w_i64_const(b, JS_TRUE); w_local_set(b, 18);
+                        w_make_iterator_result(b, wm, rt, m);
+                        w_local_get(b, 19); w_call(b, rt.fn_promise_resolve_val); w_return(b);
+                    w_end(b);
+                    w_local_get(b, 15); w_push_static_str(b, wm, rt, m, "return"); w_call(b, rt.fn_prop_get); w_local_set(b, 16);
+                    w_has_method(b, wm, rt, m, 16);
+                    w_if(b, WT_VOID); w_local_get(b, 16); w_call_no_args(b, rt, 15); w_drop(b); w_end(b);
+                    w_type_error(b, wm, rt, m, "Iterator has no throw method");
+                w_end(b);
+            w_end(b);
+            w_local_get(b, 16); w_local_get(b, 15); w_local_get(b, 2);
+            w_local_get(b, 3); w_i32_eqz(b); w_i32_eqz(b); w_i64_const(b, JS_UNDEF);
+            w_call(b, rt.fn_call); w_local_set(b, 19);
+            w_is_objlike_local(b, 19); w_i32_eqz(b);
+            w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected iterator result object"); w_end(b);
+            w_local_get(b, 19); w_push_static_str_atom(b, wm, rt, m, ATOM_DONE); w_call(b, rt.fn_prop_get); w_call(b, rt.fn_to_bool); w_local_set(b, 5);
+            w_local_get(b, 19); w_push_static_str_atom(b, wm, rt, m, ATOM_VALUE); w_call(b, rt.fn_prop_get);
+            w_call(b, rt.fn_promise_resolve_val); w_local_set(b, 17);
+            w_i32_const(b, 0); w_i32_const(b, 0); w_i32_const(b, 1);
+            w_i32_const(b, BI_ASYNC_DONE); w_i32_const(b, BI_ASYNC_VALUE); w_local_get(b, 5); w_select(b);
+            w_call(b, rt.fn_new_fn); w_local_set(b, 18);
+            w_i64_const(b, JS_UNDEF); w_local_set(b, 16);
+            w_local_get(b, 5); w_is_op(b, BI_SYNC_RETURN); w_i32_or(b); w_i32_eqz(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 11); w_local_get(b, 15); w_i64_store(b, 0);
+                w_local_get(b, 11); w_i32_const(b, 8); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
+                w_i32_const(b, BI_FN_BIND);
+                w_i32_const(b, 0); w_i32_const(b, 0); w_i32_const(b, 1); w_i32_const(b, BI_ASYNC_CLOSE); w_call(b, rt.fn_new_fn);
+                w_local_get(b, 11); w_i32_const(b, 1); w_i64_const(b, JS_UNDEF); w_call(b, rt.fn_call_builtin); w_local_set(b, 16);
+                w_local_get(b, 11); w_global_set(b, rt.g_arg_sp);
+            w_end(b);
+            w_local_get(b, 17); w_local_get(b, 18); w_local_get(b, 16); w_call(b, rt.fn_promise_then); w_return(b);
+        w_end(b); w_unreachable(b); w_end(b);
+        w_local_get(b, 11); w_global_set(b, rt.g_arg_sp);
+        w_call(b, rt.fn_promise_reject_val); w_return(b);
     w_end(b);
 }
 
@@ -2504,6 +2577,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     // ---- Array constructors & prototype methods ----
     emit_generator_methods(b, wm, rt, m);
     emit_async_generator_methods(b, wm, rt, m);
+    emit_async_from_sync(b, wm, rt, m);
     emit_array_iterator_methods(b, wm, rt, m);
     emit_collection_iterator(b, wm, rt, m, false);
     emit_collection_iterator(b, wm, rt, m, true);

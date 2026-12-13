@@ -27,6 +27,7 @@ struct EeCtx {
     allow_super_property: bool = false,
     forbid_arguments: bool = false,
     in_generator: bool = false,
+    allow_await: bool = false,
     in_params: bool = false,
     var_scope: i64 = 0,
 }
@@ -137,6 +138,7 @@ recursive fn ee_check_func(ec: EeChecker&, m: Model&, a: const Ast&, fid: i64, c
         loop_depth: 0,
         switch_depth: 0,
     };
+    fctx.allow_await = (f.flags & FN_ASYNC) != 0;
     fctx.in_generator = (f.flags & FN_GEN) != 0;
     fctx.var_scope = ec.decls.len;
     // Arrows inherit the surrounding super and arguments bindings.
@@ -521,6 +523,9 @@ recursive fn ee_check_stmt(ec: EeChecker&, m: Model&, a: const Ast&, sid: i64, c
         ee_check_stmt(ec, m, a, s.d, lctx, mark);
         ec.decls.resize(mark, EeDecl {});
     } else if s.kind == STMT_FOR_IN || s.kind == STMT_FOR_OF {
+        if (s.flags & SF_AWAIT) != 0 && (!ctx.allow_await || s.kind != STMT_FOR_OF) {
+            model_error(m, DIAG_EARLY, s.pos, "for await requires an async context and of");
+        }
         let mark = ec.decls.len;
         let vk = s.flags & 3;
         if vk != VK_NONE {
@@ -649,6 +654,6 @@ recursive fn ee_check_stmt(ec: EeChecker&, m: Model&, a: const Ast&, sid: i64, c
 
 fn check_early_errors(m: Model&, a: const Ast&) {
     var ec = EeChecker {};
-    let ctx = EeCtx { strict: a.is_strict, in_func: false, loop_depth: 0, switch_depth: 0 };
+    let ctx = EeCtx { strict: a.is_strict, in_func: false, loop_depth: 0, switch_depth: 0, allow_await: a.is_module };
     ee_check_stmt_list(ec, m, a, a.root_start, a.root_len, ctx, 0, a.is_module);
 }

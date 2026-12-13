@@ -869,6 +869,31 @@ try { with (null) {} } catch (e) { print(e.name); }
         False,
     ),
     (
+        "async_iteration_and_cleanup",
+        """
+async function* sequence() {
+  try {
+    for await (const x of [Promise.resolve(2), 3]) { yield x * 2; }
+  } finally { await 0; print("closed"); }
+}
+async function run() {
+  for await (const v of sequence()) { print("item", v); if (v === 6) break; }
+  const both = {
+    [Symbol.iterator]() { throw "unexpected sync"; },
+    [Symbol.asyncIterator]() {
+      return { next() { return Promise.resolve({value: 7, done: false}); },
+               async return() { await 0; print("return"); return {}; } };
+    }
+  };
+  for await (const v of both) { print(v); break; }
+  print("after");
+}
+run().catch(e => print(e));
+print("before");
+""",
+        False,
+    ),
+    (
         "async_pending_and_thenable_order",
         """
 const events = [];

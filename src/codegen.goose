@@ -811,7 +811,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         } else if c == IR_GET_ITERATOR {
             if op.a != 0 {
                 w_local_tee(b, T0); w_i64_const(b, TAG_SYM | SYM_ASYNC_ITERATOR); w_call(b, rt.fn_prop_get); w_local_set(b, T1);
-                w_has_method(b, wm, rt, m, T1); w_i32_eqz(b);
+                w_has_method(b, wm, rt, m, T1); w_i32_eqz(b); w_local_tee(b, S1);
                 w_if(b, WT_VOID);
                     w_local_get(b, T0); w_i64_const(b, TAG_SYM | SYM_ITERATOR); w_call(b, rt.fn_prop_get); w_local_set(b, T1);
                 w_end(b);
@@ -827,6 +827,16 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_end(b);
             w_local_set(b, T0); w_is_objlike_local(b, T0); w_i32_eqz(b);
             w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Iterator must be an object"); w_end(b);
+            if op.a != 0 {
+                w_local_get(b, S1);
+                w_if(b, WT_VOID);
+                    w_global_get(b, rt.g_async_from_sync_proto); w_call(b, rt.fn_new_obj);
+                    w_local_tee(b, T1); w_i32_wrap_i64(b); w_local_tee(b, S1); w_i32_const(b, OK_ASYNC_FROM_SYNC); w_i32_store(b, 0);
+                    w_local_get(b, S1); w_local_get(b, T0); w_i64_store(b, 32);
+                    w_local_get(b, S1); w_local_get(b, T0); w_push_static_str_atom(b, wm, rt, m, ATOM_NEXT); w_call(b, rt.fn_prop_get); w_i64_store(b, 40);
+                    w_local_get(b, T1); w_local_set(b, T0);
+                w_end(b);
+            }
             w_local_get(b, T0);
         } else if c == IR_REQUIRE_OBJECT {
             w_local_set(b, T0); w_is_objlike_local(b, T0); w_i32_eqz(b);
@@ -1290,6 +1300,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.g_throw_type_error = wm_add_global_i32(wm, true, 0);
     rt.g_gen_proto = wm_add_global_i32(wm, true, 0);
     rt.g_async_gen_proto = wm_add_global_i32(wm, true, 0);
+    rt.g_async_from_sync_proto = wm_add_global_i32(wm, true, 0);
     rt.g_gen_fn_proto = wm_add_global_i32(wm, true, 0);
     rt.g_async_gen_fn_proto = wm_add_global_i32(wm, true, 0);
     rt.g_async_fn_proto = wm_add_global_i32(wm, true, 0);

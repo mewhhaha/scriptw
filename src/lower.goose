@@ -303,7 +303,7 @@ fn low_emit_return(lc: Lowerer&, ir: IrModule&, ctx: LowerCtx&) {
 
 // IteratorClose suppresses failures from return() when the original
 // completion was a throw. On other exits it validates the return value.
-fn low_iterator_close(m: Model&, ir: IrModule&, ctx: LowerCtx&, source: i64, throwing: bool) {
+fn low_iterator_close(m: Model&, ir: IrModule&, ctx: LowerCtx&, source: i64, throwing: bool, is_async: bool) {
     let method = low_alloc_temp(ctx);
     if throwing {
         ir_emit(ir, IR_TRY_BEGIN, method, 0, 0);
@@ -318,6 +318,7 @@ fn low_iterator_close(m: Model&, ir: IrModule&, ctx: LowerCtx&, source: i64, thr
     ir_emit(ir, IR_LOCAL_GET, method, 0, 0);
     ir_emit(ir, IR_LOCAL_GET, source, 0, 0);
     ir_emit(ir, IR_CALL, 0, 0, 0);
+    if is_async { low_await(ir, ctx); }
     if !throwing { ir_emit(ir, IR_REQUIRE_OBJECT, 0, 0, 0); }
     ir_emit(ir, IR_POP, 0, 0, 0);
     ir_emit(ir, IR_END, 0, 0, 0);
@@ -402,7 +403,7 @@ fn low_delegate(lc: Lowerer&, m: Model&, ir: IrModule&, ctx: LowerCtx&) {
             ir_emit(ir, IR_LOCAL_GET, arg, 0, 0);
             low_emit_return(lc, ir, ctx);
         } else {
-            low_iterator_close(m, ir, ctx, source, false);
+            low_iterator_close(m, ir, ctx, source, false, ctx.is_async_gen);
             ir_emit(ir, IR_THROW_TYPE_ERR, model_intern(m, "Iterator has no throw method"), 0, 0);
         }
         ctx.ctrl_depth -= 2;
@@ -538,7 +539,7 @@ recursive fn low_array_pattern(lc: Lowerer&, m: Model&, a: const Ast&, r: const 
     ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
     ir_emit(ir, IR_IF, 0, 0, 0);
     ir_emit(ir, IR_ELSE, 0, 0, 0);
-    low_iterator_close(m, ir, ctx, source, true);
+    low_iterator_close(m, ir, ctx, source, true, false);
     ir_emit(ir, IR_END, 0, 0, 0);
     ir_emit(ir, IR_LOCAL_GET, caught, 0, 0);
     ir_emit(ir, IR_THROW, 0, 0, 0);
@@ -553,7 +554,7 @@ recursive fn low_array_pattern(lc: Lowerer&, m: Model&, a: const Ast&, r: const 
     ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
     ir_emit(ir, IR_IF, 0, 0, 0);
     ir_emit(ir, IR_ELSE, 0, 0, 0);
-    low_iterator_close(m, ir, ctx, source, false);
+    low_iterator_close(m, ir, ctx, source, false, false);
     ir_emit(ir, IR_END, 0, 0, 0);
     if can_suspend {
         ir_emit(ir, IR_LOCAL_GET, completion, 0, 0);
@@ -1878,6 +1879,7 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         return;
     }
     if s.kind == STMT_FOR_IN || s.kind == STMT_FOR_OF {
+        let is_async_loop = (s.flags & SF_AWAIT) != 0;
         let source = low_alloc_temp(ctx);
         let cursor = low_alloc_temp(ctx);
         let state = low_alloc_temp(ctx);
@@ -1895,7 +1897,7 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
             ir_emit_num(ir, 0.0);
         } else {
             // Cache the next method once, then interleave calls with the body.
-            ir_emit(ir, IR_GET_ITERATOR, 0, 0, 0);
+            ir_emit(ir, IR_GET_ITERATOR, if is_async_loop { 1 } else { 0 }, 0, 0);
             ir_emit(ir, IR_LOCAL_TEE, source, 0, 0);
             ir_emit(ir, IR_PROP_GET, ATOM_NEXT, 0, 0);
         }
@@ -1920,6 +1922,7 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         } else {
             ir_emit(ir, IR_LOCAL_GET, source, 0, 0);
             ir_emit(ir, IR_CALL, 0, 0, 0);
+            if is_async_loop { low_await(ir, ctx); }
             ir_emit(ir, IR_REQUIRE_OBJECT, 0, 0, 0);
             ir_emit(ir, IR_LOCAL_TEE, state, 0, 0);
             ir_emit(ir, IR_PROP_GET, ATOM_DONE, 0, 0);
@@ -1977,7 +1980,7 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         if s.kind == STMT_FOR_OF {
             ir_emit(ir, IR_TRY_CATCH, 0, 0, 0);
             ctx.ctrl_depth -= 2;
-            low_iterator_close(m, ir, ctx, source, true);
+            low_iterator_close(m, ir, ctx, source, true, is_async_loop);
             ir_emit(ir, IR_LOCAL_GET, val, 0, 0);
             ir_emit(ir, IR_THROW, 0, 0, 0);
             ir_emit(ir, IR_TRY_END, 0, 0, 0);
@@ -1988,7 +1991,7 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
             ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
             ir_emit(ir, IR_IF, 0, 0, 0);
             ctx.ctrl_depth += 1;
-            low_iterator_close(m, ir, ctx, source, false);
+            low_iterator_close(m, ir, ctx, source, false, is_async_loop);
             low_resume_completion(lc, ir, ctx, kind, val);
             ir_emit(ir, IR_END, 0, 0, 0);
             ctx.ctrl_depth -= 1;
