@@ -36,6 +36,20 @@ fn calendar_name(id: i64) -> const u8[:] {
     return names[id];
 }
 
+// Calendar aliases are accepted in both identifiers and annotations,
+// but are never emitted by calendarId or string conversion.
+fn calendar_input_name(index: i64) -> const u8[:] {
+    if index == CAL_COUNT { return "islamicc"; }
+    if index == CAL_COUNT + 1 { return "ethiopic-amete-alem"; }
+    return calendar_name(index);
+}
+
+fn calendar_input_id(index: i64) -> i64 {
+    if index == CAL_COUNT { return CAL_CIVIL; }
+    if index == CAL_COUNT + 1 { return CAL_ETHIOAA; }
+    return index;
+}
+
 fn cal_is(b: u8[>..]&, id: i64) {
     w_local_get(b, 37); w_f64_const(b, id as f64); w_f64_eq(b);
 }
@@ -55,8 +69,9 @@ fn cal_alloc(b: u8[>..]&, rt: const RtPlan&) {
 fn cal_lookup(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, value: i64) {
     w_f64_const(b, -1.0); w_local_set(b, 37);
     w_block(b, WT_VOID);
-    for id in CAL_COUNT {
-        w_local_get(b, value); w_push_static_str(b, wm, rt, m, calendar_name(id)); w_call(b, rt.fn_seq);
+    for index in CAL_COUNT + 2 {
+        let id = calendar_input_id(index);
+        w_local_get(b, value); w_push_static_str(b, wm, rt, m, calendar_input_name(index)); w_call(b, rt.fn_seq);
         w_if(b, WT_VOID); w_f64_const(b, id as f64); w_local_set(b, 37); w_br(b, 1); w_end(b);
     }
     w_end(b);

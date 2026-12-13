@@ -226,8 +226,9 @@ fn instant_annotations(b: u8[>..]&, plain: bool, zoned: bool) {
                     }
                     w_if(b, WT_VOID);
                         w_block(b, WT_VOID);
-                        for id in CAL_COUNT {
-                            let name = calendar_name(id);
+                        for index in CAL_COUNT + 2 {
+                            let id = calendar_input_id(index);
+                            let name = calendar_input_name(index);
                             w_block(b, WT_VOID);
                                 w_local_get(b, 6); w_local_get(b, 5); w_i32_sub(b); w_i32_const(b, name.len + 2); w_i32_lt_u(b); w_br_if(b, 0);
                                 for j in name.len {
