@@ -240,6 +240,10 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_builtin(b, wm, rt, m, 1, "bind", BI_FN_BIND, 1);
     w_def_builtin(b, wm, rt, m, 1, "toString", BI_FN_TO_STRING, 0);
 
+    w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_HAS_INSTANCE);
+    w_named_intrinsic(b, wm, rt, m, "[Symbol.hasInstance]", BI_HAS_INSTANCE, 1);
+    w_i32_const(b, 0); w_call(b, rt.fn_prop_def_raw);
+
     // Function.prototype has a single poison pill shared by both accessors.
     w_named_intrinsic(b, wm, rt, m, "", BI_THROW_TYPE_ERROR, 0); w_drop(b);
     w_local_get(b, 3); w_global_set(b, rt.g_throw_type_error);
@@ -999,7 +1003,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_well_known_symbol(b, wm, rt, m, SYM_TO_PRIMITIVE, "toPrimitive");
     w_well_known_symbol(b, wm, rt, m, SYM_TO_STRING_TAG, "toStringTag");
     w_well_known_symbol(b, wm, rt, m, SYM_ASYNC_ITERATOR, "asyncIterator");
-    w_well_known_symbol(b, wm, rt, m, 5, "hasInstance");
+    w_well_known_symbol(b, wm, rt, m, SYM_HAS_INSTANCE, "hasInstance");
     w_well_known_symbol(b, wm, rt, m, SYM_CONCAT_SPREAD, "isConcatSpreadable");
     w_well_known_symbol(b, wm, rt, m, SYM_MATCH, "match");
     w_well_known_symbol(b, wm, rt, m, SYM_MATCH_ALL, "matchAll");
@@ -3865,6 +3869,9 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_if(b, WT_I64); w_local_get(b, 17); w_else(b); w_push_static_str_atom(b, wm, rt, m, ATOM_EMPTY); w_end(b);
         w_call(b, rt.fn_str_concat); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
         w_local_get(b, 9); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b); w_return(b);
+    w_end(b);
+    w_bi_case(b, BI_HAS_INSTANCE);
+        w_bi_arg(b, 0); w_local_get(b, 1); w_call(b, rt.fn_ordinary_instanceof); w_return(b);
     w_end(b);
     w_bi_case(b, BI_FN_PROTO); w_i64_const(b, JS_UNDEF); w_return(b); w_end(b);
     w_bi_case(b, BI_FN_TO_STRING);

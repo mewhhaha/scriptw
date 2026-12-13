@@ -1859,12 +1859,27 @@ fn emit_rt_in(wm: WasmModule&, rt: RtPlan&, m: Model&) {
 // rt_instanceof(obj: i64, ctor: i64) -> i64 (JS_TRUE / JS_FALSE)
 fn emit_rt_instanceof(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
-    // params: 0=obj, 1=ctor; locals i32: 2=proto_ptr, 3=cur; local i64: 4=proto_val
-    w_has_tag_local(b, 1, TAG_FN); w_i32_eqz(b);
-    w_if(b, WT_VOID);
-        w_i32_const(b, 1); w_push_static_str(b, wm, rt, m, "Right-hand side of 'instanceof' is not callable");
-        w_call(b, rt.fn_throw_err);
+    // InstanceofOperator observes @@hasInstance even on a non-callable
+    // object and before the ordinary prototype lookup.
+    w_is_objlike_local(b, 1); w_i32_eqz(b);
+    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected an object after instanceof"); w_end(b);
+    w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_HAS_INSTANCE); w_call(b, rt.fn_prop_get); w_local_set(b, 3);
+    w_has_method(b, wm, rt, m, 3); w_if(b, WT_VOID);
+        w_global_get(b, rt.g_arg_sp); w_local_tee(b, 2); w_local_get(b, 0); w_i64_store(b, 0);
+        w_local_get(b, 2); w_i32_const(b, 8); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
+        w_local_get(b, 3); w_local_get(b, 1); w_local_get(b, 2); w_i32_const(b, 1); w_i64_const(b, JS_UNDEF);
+        w_call(b, rt.fn_call); w_local_get(b, 2); w_global_set(b, rt.g_arg_sp);
+        w_call(b, rt.fn_to_bool);
+        w_if(b, WT_I64); w_i64_const(b, JS_TRUE); w_else(b); w_i64_const(b, JS_FALSE); w_end(b); w_return(b);
     w_end(b);
+    w_has_tag_local(b, 1, TAG_FN); w_i32_eqz(b);
+    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Right-hand side of instanceof is not callable"); w_end(b);
+    w_local_get(b, 0); w_local_get(b, 1); w_call(b, rt.fn_ordinary_instanceof);
+    wm_set_func_body(wm, rt.fn_instanceof, 1, 1, 0, b[..]);
+
+    b.clear();
+    w_has_tag_local(b, 1, TAG_FN); w_i32_eqz(b);
+    w_if(b, WT_VOID); w_i64_const(b, JS_FALSE); w_return(b); w_end(b);
     w_local_get(b, 1); w_i32_wrap_i64(b); w_local_tee(b, 2); w_i32_load(b, 20); w_i32_const(b, OF_BOUND); w_i32_and(b);
     w_if(b, WT_VOID);
         w_local_get(b, 0); w_local_get(b, 2); w_i32_load(b, 28); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
@@ -1875,19 +1890,15 @@ fn emit_rt_instanceof(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 1); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE);
     w_call(b, rt.fn_prop_get); w_local_set(b, 4);
     w_is_objlike_local(b, 4); w_i32_eqz(b);
-    w_if(b, WT_VOID); w_i64_const(b, JS_FALSE); w_return(b); w_end(b);
-    w_local_get(b, 4); w_i32_wrap_i64(b); w_local_set(b, 2);
-    w_local_get(b, 0); w_i32_wrap_i64(b); w_i32_load(b, 4); w_local_set(b, 3);
-    w_block(b, WT_VOID);
+    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Constructor prototype is not an object"); w_end(b);
     w_loop(b, WT_VOID);
-        w_local_get(b, 3); w_i32_eqz(b); w_br_if(b, 1);
-        w_local_get(b, 3); w_local_get(b, 2); w_i32_eq(b);
-        w_if(b, WT_VOID); w_i64_const(b, JS_TRUE); w_return(b); w_end(b);
-        w_local_get(b, 3); w_i32_load(b, 4); w_local_set(b, 3);
-        w_br(b, 0);
-    w_end(b); w_end(b);
-    w_i64_const(b, JS_FALSE);
-    wm_set_func_body(wm, rt.fn_instanceof, 2, 1, 0, b[..]);
+        w_builtin_one(b, rt, BI_OBJ_GET_PROTO, 0, 3); w_local_tee(b, 0);
+        w_i64_const(b, JS_NULL); w_i64_eq(b);
+        w_if(b, WT_VOID); w_i64_const(b, JS_FALSE); w_return(b); w_end(b);
+        w_local_get(b, 0); w_local_get(b, 4); w_i64_ne(b); w_br_if(b, 0);
+    w_end(b);
+    w_i64_const(b, JS_TRUE);
+    wm_set_func_body(wm, rt.fn_ordinary_instanceof, 2, 1, 0, b[..]);
 }
 
 // ---------------------------------------------------------------------------

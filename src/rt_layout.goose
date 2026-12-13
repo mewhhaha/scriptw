@@ -171,6 +171,7 @@ const MEM_TMP_BUF: i64 = 256;       // 256-byte general scratch
 const MEM_DATA_START: i64 = 1024;   // start of static string data
 
 // Well-known symbol IDs.
+const SYM_HAS_INSTANCE: i64 = 5;
 const SYM_CONCAT_SPREAD: i64 = 6;
 const SYM_UNSCOPABLES: i64 = 13;
 const SYM_SPECIES: i64 = 11;
@@ -504,6 +505,7 @@ const BI_DN_CTOR: i64 = 1063;
 const BI_DN_SUPPORTED: i64 = 1064;
 const BI_DN_RESOLVED: i64 = 1065;
 const BI_DN_OF: i64 = 1066;
+const BI_HAS_INSTANCE: i64 = 1090;
 const BI_PROTO_GET: i64 = 1084;
 const BI_PROTO_SET: i64 = 1085;
 const BI_LEGACY_ACCESSOR: i64 = 1086; // define getter/setter, lookup getter/setter
@@ -1058,6 +1060,7 @@ root struct RtPlan {
     fn_gt: i64 = -1,
     fn_ge: i64 = -1,
     fn_in: i64 = -1,
+    fn_ordinary_instanceof: i64 = -1,
     fn_instanceof: i64 = -1,
     fn_throw_err: i64 = -1,
     fn_throw_unsupported_eval: i64 = -1,

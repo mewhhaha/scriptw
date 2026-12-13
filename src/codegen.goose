@@ -1752,6 +1752,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_enum_next = wm_reserve_func(wm, rt.ty_i64_i64);
     rt.fn_copy_properties = wm_reserve_func(wm, rt.ty_i64_i64_i64_i32_i64);
     rt.fn_in = wm_reserve_func(wm, rt.ty_i64_i64_i64);
+    rt.fn_ordinary_instanceof = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_instanceof = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_new_fn = wm_reserve_func(wm, rt.ty_new_fn);
     rt.fn_call = wm_reserve_func(wm, rt.ty_call);
