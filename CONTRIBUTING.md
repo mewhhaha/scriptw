@@ -276,6 +276,9 @@ These results cover later commits. The eight validation failures all came from `
 | `522de7a4e` | Dynamic import, module code and imports | 1,733 | 2,637 | 2,539 | 32 | 66 |
 | `00cb54a0a` | Dynamic import, module code and imports | 1,733 | 2,637 | 2,571 | 0 | 66 |
 | `522de7a4e` | Array.from, Array.of and Array.fromAsync | 158 | 308 | 53 | 251 | 4 |
+| `aefed37d1` | Array.from, Array.of and Array.fromAsync | 158 | 308 | 304 | 0 | 4 |
+| `75e76701c` | Array.from, Array.of and Array.fromAsync | 158 | 308 | 304 | 0 | 4 |
+| `75e76701c` | Array.fromAsync | 95 | 186 | 186 | 0 | 0 |
 
 Commands in table order, run from the corresponding checkout with a writable temporary directory and a release compiler. Each report path is relative to that checkout.
 
@@ -447,6 +450,9 @@ python3 scripts/run_test262.py --paths built-ins/AbstractModuleSource,language/m
 python3 scripts/run_test262.py --paths language/expressions/dynamic-import,language/module-code,language/import --both-modes --jobs 3 --timeout 12 --json ../modules127.json
 python3 scripts/run_test262.py --paths language/expressions/dynamic-import,language/module-code,language/import --both-modes --jobs 3 --timeout 12 --json ../modules128.json
 python3 scripts/run_test262.py --paths built-ins/Array/from,built-ins/Array/of,built-ins/Array/fromAsync --both-modes --jobs 3 --timeout 12 --json ../arrfrom127.json
+python3 scripts/run_test262.py --paths built-ins/Array/from,built-ins/Array/of,built-ins/Array/fromAsync --both-modes --jobs 3 --timeout 12 --json ../arrfrom129.json
+python3 scripts/run_test262.py --paths built-ins/Array/from,built-ins/Array/of,built-ins/Array/fromAsync --both-modes --jobs 3 --timeout 12 --json ../arrfrom130.json
+python3 scripts/run_test262.py --paths built-ins/Array/fromAsync --both-modes --jobs 3 --timeout 12 --json ../afa130.json
 ```
 
 ### Full baseline at `5948b5da9`
@@ -557,6 +563,7 @@ python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 3 --json rep
 | `src/rt_unicode.goose` | Unicode mappings, contextual casing and normalization |
 | `src/modules.goose` | Compile-time dependency discovery and live binding resolution |
 | `src/rt_module.goose` | Linked module registration, evaluation and import jobs |
+| `src/rt_from.goose` | Array construction from sync and async sources |
 | `src/rt_extra.goose` | `JSON.stringify`/`parse` and microtask queue |
 | `src/rt_builtins.goose` | Realm initialization (`rt_init_realm`) and builtin method dispatch |
 | `src/codegen.goose` | IR → Wasm function emission, minimal WASI fast path, `_start` entry point |

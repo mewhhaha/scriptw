@@ -32,9 +32,11 @@ At `5948b5da9`, a dev compiler build took 229 ms and a release build took 806 ms
 
 A separate lookup benchmark wrote 10,000 numeric keys on an ordinary object, read them back and summed the values. Adding a hash index for large property tables reduced the median from 1,217.88 ms at `93e937cce` to 6.44 ms at `e42baeeb7`. Node.js took 49.79 ms alongside the indexed build. Each median covers three fresh processes on the same host, including startup. All printed `49995000`. The index costs extra memory for large objects.
 
+For `Array.from({ length: 10000 }, (x, i) => i + 1)`, writing directly into fresh intrinsic arrays cut the median from 9.45 ms at `aefed37d1` to 1.38 ms at `75e76701c`. Node.js v24.19.0 took 19.55 ms. These are seven interleaved process launches per version, including startup, with the length and first and last values checked. Custom constructors still use property descriptors.
+
 ## Correctness
 
-On 2026-12-13, `python3 tests/run_tests.py` passed **136 of 136 checks** at `00cb54a0a`, including 96 programs compared against Node.js v24.19.0 on native `wtime-aot` and portable `node:wasi`.
+On 2026-12-13, `python3 tests/run_tests.py` passed **137 of 137 checks** at `75e76701c`, including 97 programs compared against Node.js v24.19.0 on native `wtime-aot` and portable `node:wasi`.
 
 The full pinned Test262 run at `1f6fe7cfb` passed **87,120 of 102,994 executions** (84.6%), with 12,182 failures and 3,692 explicitly unsupported executions. That is 6,703 more passes than the preceding run. This measurement predates the template, string, error, resource and module changes. See [the dated results and commands](CONTRIBUTING.md#measured-conformance) for exact revisions and scopes. Test262 used revision `6a4268a93` and native x64 `wtime-aot --baseline`.
 
