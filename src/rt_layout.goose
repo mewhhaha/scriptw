@@ -300,6 +300,7 @@ const BI_BOOL_CTOR: i64 = 108;
 const BI_FN_CALL: i64 = 110;
 const BI_FN_APPLY: i64 = 111;
 const BI_FN_BIND: i64 = 112;
+const BI_FN_PROTO: i64 = 925;
 const BI_FN_TO_STRING: i64 = 113;
 const BI_ERR_CTOR: i64 = 115;
 const BI_TYPE_ERR_CTOR: i64 = 116;
@@ -1003,6 +1004,7 @@ root struct RtPlan {
 
     // Compiled JS function Wasm indices & table slots (indexed by IrFunc ID).
     js_wasm_funcs: i64[>..] = [],
+    function_sources: i64 = 0,
     js_table_slots: i64[>..] = [],
     // Direct register-arg fast-entry Wasm function index (-1 if ineligible) & arity (0..4).
     js_fast_funcs: i64[>..] = [],

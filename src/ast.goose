@@ -231,6 +231,8 @@ struct FuncNode {
     body_expr: i64 = -1,
     flags: i64 = 0,
     pos: i64 = 0,
+    source_start: i64 = 0,
+    source_end: i64 = 0,
 }
 
 struct ClassNode {

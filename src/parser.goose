@@ -5,6 +5,8 @@ import ast;
 import lexer;
 
 struct LexMark {
+    previous_start: i64 = 0,
+    previous_end: i64 = 0,
     pos: i64 = 0,
     nl_before: bool = false,
     cur: Token = Token {},
@@ -22,6 +24,8 @@ struct ParserState {
 
 fn lex_save(l: const Lexer&) -> LexMark {
     return LexMark {
+        previous_start: l.previous_start,
+        previous_end: l.previous_end,
         pos: l.pos,
         nl_before: l.nl_before,
         cur: l.cur,
@@ -31,6 +35,8 @@ fn lex_save(l: const Lexer&) -> LexMark {
 }
 
 fn lex_restore(l: Lexer&, mk: LexMark) {
+    l.previous_start = mk.previous_start;
+    l.previous_end = mk.previous_end;
     l.pos = mk.pos;
     l.nl_before = mk.nl_before;
     l.cur = mk.cur;
@@ -415,6 +421,7 @@ recursive fn parse_func_body(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> 
 }
 
 recursive fn parse_function(l: Lexer&, m: Model&, a: Ast&, st: ParserState, is_expr: bool, is_async: bool) -> i64 {
+    let start = if is_async { l.previous_start } else { l.cur.start };
     let pos = l.cur.start;
     parse_expect(l, m, TK_KW_FUNCTION, "expected 'function'");
     var is_gen = false;
@@ -449,6 +456,7 @@ recursive fn parse_function(l: Lexer&, m: Model&, a: Ast&, st: ParserState, is_e
         body_expr: -1,
         flags: flags,
         pos: pos,
+    source_start: start, source_end: l.previous_end,
     });
 }
 
@@ -489,6 +497,7 @@ recursive fn parse_arrow(l: Lexer&, m: Model&, a: Ast&, st: ParserState, is_asyn
             body_expr: -1,
             flags: flags,
             pos: pos,
+    source_start: pos, source_end: l.previous_end,
         });
         return ast_add_expr(a, ExprNode { kind: EXPR_FUNC, a: fid, pos: pos });
     }
@@ -503,6 +512,7 @@ recursive fn parse_arrow(l: Lexer&, m: Model&, a: Ast&, st: ParserState, is_asyn
         body_expr: body_expr,
         flags: flags,
         pos: pos,
+    source_start: pos, source_end: l.previous_end,
     });
     return ast_add_expr(a, ExprNode { kind: EXPR_FUNC, a: fid, pos: pos });
 }
@@ -584,6 +594,7 @@ recursive fn parse_class(l: Lexer&, m: Model&, a: Ast&, st: ParserState, is_expr
                 lex_next(l, m);
             }
         }
+        let method_start = l.cur.start;
         var auto_accessor = false;
         if l.cur.kind == TK_IDENT && model_atom_bytes(m, l.cur.atom) == "accessor" && (l.cur.flags & TF_ESCAPED) == 0 {
             let pk = lex_peek(l, m);
@@ -645,6 +656,7 @@ recursive fn parse_class(l: Lexer&, m: Model&, a: Ast&, st: ParserState, is_expr
                 body_expr: -1,
                 flags: fflags,
                 pos: epos,
+    source_start: method_start, source_end: l.previous_end,
             });
             if (fflags & FN_CONSTRUCTOR) != 0 { ctor = fid; }
             a.prop_stack.push(PropNode {
@@ -688,6 +700,9 @@ recursive fn parse_class(l: Lexer&, m: Model&, a: Ast&, st: ParserState, is_expr
             flags: FN_STRICT | FN_CONSTRUCTOR | FN_METHOD | FN_DEFAULT_CTOR, pos: pos,
         });
     }
+    // A class constructor reflects the whole class, even if synthesized.
+    a.funcs[ctor].source_start = pos;
+    a.funcs[ctor].source_end = l.previous_end;
     return ast_add_class(a, ClassNode {
         ctor: ctor,
         name_atom: name_atom,
@@ -799,6 +814,7 @@ recursive fn parse_object_lit(l: Lexer&, m: Model&, a: Ast&, st: ParserState) ->
                 body_expr: -1,
                 flags: fflags,
                 pos: ppos,
+    source_start: ppos, source_end: l.previous_end,
             });
             a.prop_stack.push(PropNode { kind: pkind, key_atom: key_atom, key_expr: key_expr, val_expr: fid, flags: flags, pos: ppos });
         } else if l.cur.kind == TK_COLON {

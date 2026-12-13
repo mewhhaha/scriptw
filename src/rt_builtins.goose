@@ -121,7 +121,7 @@ fn w_def_ctor(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, g_loc: i64, 
     w_call(b, rt.fn_prop_def_raw);
     // ctor.prototype = proto_g
     w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE);
-    w_global_get(b, proto_g); w_i64_extend_i32_u(b); w_i64_const(b, if bi == BI_ARR_CTOR { TAG_ARR } else { TAG_OBJ }); w_i64_or(b);
+    w_global_get(b, proto_g); w_i64_extend_i32_u(b); w_i64_const(b, if bi == BI_ARR_CTOR { TAG_ARR } else if proto_g == rt.g_fn_proto { TAG_FN } else { TAG_OBJ }); w_i64_or(b);
     w_i32_const(b, 0);
     w_call(b, rt.fn_prop_def_raw);
     if bi != BI_IT_CTOR {
@@ -180,7 +180,8 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     }
     // 1. Allocate core prototypes & global object.
     w_i32_const(b, 0); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_tee(b, 1); w_global_set(b, rt.g_obj_proto);
-    w_local_get(b, 1); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_fn_proto);
+    w_named_intrinsic(b, wm, rt, m, "", BI_FN_PROTO, 0); w_i32_wrap_i64(b); w_global_set(b, rt.g_fn_proto);
+    w_global_get(b, rt.g_fn_proto); w_local_get(b, 1); w_i32_store(b, 4);
     w_local_get(b, 1); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_arr_proto);
     w_local_get(b, 1); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_str_proto);
     w_local_get(b, 1); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_num_proto);
@@ -3762,8 +3763,25 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_call(b, rt.fn_str_concat); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
         w_local_get(b, 9); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b); w_return(b);
     w_end(b);
+    w_bi_case(b, BI_FN_PROTO); w_i64_const(b, JS_UNDEF); w_return(b); w_end(b);
     w_bi_case(b, BI_FN_TO_STRING);
-        w_push_static_str(b, wm, rt, m, "function () { [compiled wasm] }"); w_return(b);
+        w_has_tag_local(b, 1, TAG_FN); w_i32_eqz(b);
+        w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected callable receiver"); w_end(b);
+        if rt.function_sources != 0 {
+            // Proxies, bound functions and intrinsics have no source text.
+            w_local_get(b, 1); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 0); w_i32_const(b, OK_FN); w_i32_eq(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 9); w_i32_load(b, 24); w_local_tee(b, 5); w_i32_const(b, wm.table_funcs.len); w_i32_lt_u(b);
+                w_if(b, WT_VOID);
+                    w_local_get(b, 5); w_i32_const(b, 3); w_i32_shl(b); w_local_tee(b, 5); w_i32_load(b, rt.function_sources);
+                    w_local_tee(b, 6); w_if(b, WT_VOID);
+                        w_local_get(b, 6); w_local_get(b, 5); w_i32_load(b, rt.function_sources + 4);
+                        w_call(b, rt.fn_str_alloc); w_return(b);
+                    w_end(b);
+                w_end(b);
+            w_end(b);
+        }
+        w_push_static_str(b, wm, rt, m, "function () { [native code] }"); w_return(b);
     w_end(b);
 
     // Error constructors (BI_ERR_CTOR..BI_EVAL_ERR_CTOR)

@@ -2390,6 +2390,7 @@ fn low_compile_func(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: I
         ops_start: ops_start,
         ops_len: ir.ops.len - ops_start,
         is_strict: fr.is_strict,
+        source_start: f.source_start, source_end: f.source_end,
     };
 }
 

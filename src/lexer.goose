@@ -129,6 +129,8 @@ struct Token {
 }
 
 root struct Lexer {
+    previous_start: i64 = 0,
+    previous_end: i64 = 0,
     pos: i64 = 0,
     nl_before: bool = false,
     cur: Token = Token {},
@@ -904,6 +906,8 @@ fn lex_init(l: Lexer&, m: Model&) {
 }
 
 fn lex_next(l: Lexer&, m: Model&) {
+    l.previous_start = l.cur.start;
+    l.previous_end = l.cur.end;
     if l.has_peek {
         l.cur = l.peek_tok;
         l.has_peek = false;

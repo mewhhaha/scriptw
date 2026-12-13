@@ -192,6 +192,8 @@ struct IrFunc {
     ops_start: i64 = 0,
     ops_len: i64 = 0,
     is_strict: bool = false,
+    source_start: i64 = 0,
+    source_end: i64 = 0,
 }
 
 root struct IrModule {

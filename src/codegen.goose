@@ -1234,6 +1234,38 @@ fn cg_emit_start(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&) {
 }
 
 // Main WebAssembly module codegen entrypoint.
+// A table slot identifies a source range even when many closures share
+// that slot. Keep nested function and class text only once, omit unrelated
+// top-level code, and allocate a JS string lazily on reflection.
+fn cg_function_sources(wm: WasmModule&, rt: RtPlan&, m: const Model&, ir: const IrModule&) {
+    if ir.funcs.len <= 1 { return; }
+    var offsets: i64[>..] = [];
+    offsets.resize(m.src.len + 1, 0);
+    for f in ir.funcs {
+        if f.source_end > offsets[f.source_start] { offsets[f.source_start] = f.source_end; }
+    }
+    var bytes: u8[>..] = [];
+    rt.function_sources = rt_align8(rt.data_end);
+    bytes.resize(wm.table_funcs.len * 8, 0);
+    var end: i64 = 0;
+    for i in m.src.len {
+        if offsets[i] > end { end = offsets[i]; }
+        offsets[i] = rt.function_sources + bytes.len;
+        if i < end { bytes.push(m.src[i]); }
+    }
+    for fid in ir.funcs.len {
+        let f = ir.funcs[fid];
+        if f.source_end <= f.source_start { continue; }
+        let base = rt.js_table_slots[fid] * 8;
+        for i in 4 {
+            bytes[base + i] = ((offsets[f.source_start] >> (8 * i)) & 255) as! u8;
+            bytes[base + 4 + i] = (((f.source_end - f.source_start) >> (8 * i)) & 255) as! u8;
+        }
+    }
+    wm_add_data(wm, rt.function_sources, bytes[..]);
+    rt.data_end = rt_align8(rt.function_sources + bytes.len);
+}
+
 fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool, can_block: bool) {
     if cg_is_minimal_wasi(ir) {
         cg_emit_minimal_wasi(m, ir, out);
@@ -1589,6 +1621,8 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
             rt.js_fast_arity.push(-1);
         }
     }
+
+    cg_function_sources(wm, rt, m, ir);
 
     // 6. Exports.
     wm_add_export(wm, "memory", DESC_MEM, 0);

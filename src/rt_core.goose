@@ -795,10 +795,6 @@ fn emit_rt_to_str(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_end(b);
         w_push_static_str(b, wm, rt, m, "Symbol()"); w_return(b);
     w_end(b);
-    w_has_tag_local(b, 0, TAG_FN);
-    w_if(b, WT_VOID);
-        w_push_static_str(b, wm, rt, m, "function () { [compiled wasm] }"); w_return(b);
-    w_end(b);
     // Error object: "Name: message"
     if rt.fn_prop_get >= 0 {
         w_is_objlike_local(b, 0);
