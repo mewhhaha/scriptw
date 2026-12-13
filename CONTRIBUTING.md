@@ -63,6 +63,16 @@ Never branch on Test262 file paths, source comments, or assertion strings to man
 
 All runs below used the release Goose compiler on Linux x86-64 on 2026-12-13 with the pinned Test262 revision `6a4268a9354a545d41c3b62efebc478ed8c521f4`. The native runner used `wtime-aot --backend x64 --baseline`. A dual-mode file contributes two executions with `--both-modes`. The selections overlap and their totals cannot be added.
 
+### Full run at `75e76701c`
+
+The frozen compiler ran 53,616 files in 4,768 seconds. Of 102,994 executions, **90,693 passed, 8,534 failed and 3,767 explicitly reported unsupported dynamic evaluation**. That is 3,573 more passes than at `1f6fe7cfb`. Failures included 17 runtime timeouts, 438 missing early errors and no Wasm validation failures. The largest groups were `intl402/Temporal` (2,788 failures), `intl402/NumberFormat` (500) and `intl402/DateTimeFormat` (488). This run predates the later class, Uint8Array, calendar, named time zone and locale changes.
+
+```sh
+ulimit -c 0
+export TMPDIR="$PWD/tmp"
+python3 scripts/run_test262.py --paths . --both-modes --jobs 8 --timeout 3 --json results.json >report 2>progress
+```
+
 ### Full run at `1f6fe7cfb`
 
 The frozen compiler ran 53,616 files in 3,734 seconds. Of 102,994 executions, **87,120 passed, 12,182 failed and 3,692 explicitly reported unsupported dynamic evaluation**. That is 6,703 more passes than at `b98e7057e`. Failures included 16 runtime timeouts, 615 missing early errors and no Wasm validation failures. The largest groups were `intl402/Temporal` (2,788 failures) and `language/expressions/dynamic-import` (1,181). This run predates the template, string, error, resource and module changes below.
@@ -298,6 +308,11 @@ These results cover later commits. The eight validation failures all came from `
 | `8fe96c3c9` | Intl namespace and international ZonedDateTime | 649 | 1,298 | 1,138 | 160 | 0 |
 | `f23db3b90` | Non-formatting failures from the f5dd24a94 replay | 49 | 98 | 98 | 0 | 0 |
 | `f23db3b90` | Named time zone and era CI selection | 8 | 16 | 16 | 0 | 0 |
+| `f5dd24a94` | Built-in Temporal | 4,605 | 9,210 | 9,210 | 0 | 0 |
+| `f23db3b90` | International Temporal | 2,029 | 4,058 | 3,882 | 176 | 0 |
+| `a432e7588` | Locale construction and canonical tag lists | 228 | 456 | 292 | 162 | 2 |
+| `e975eeec4` | Built-in and international Temporal | 6,634 | 13,268 | 13,096 | 172 | 0 |
+| `0e7afba99` | Locale data and canonical tag lists | 228 | 456 | 448 | 6 | 2 |
 
 Commands in table order, run from the corresponding checkout with a writable temporary directory and a release compiler. Each report path is relative to that checkout.
 
@@ -491,6 +506,11 @@ python3 scripts/run_test262.py --paths "$(python3 -c 'import json; print(",".joi
 python3 scripts/run_test262.py --paths intl402/Intl,intl402/Temporal/ZonedDateTime --both-modes --jobs 3 --timeout 12 --json ../intl148.json
 python3 scripts/run_test262.py --paths "$(python3 -c 'import json; print(",".join(sorted(set(x["test"].split(" ")[0] for x in json.load(open("../tzq147.json"))["failures"] if "LocaleString" not in x["test"]))))')" --both-modes --jobs 4 --timeout 12 --json ../tzdr150.json
 python3 scripts/run_test262.py --paths intl402/Intl/supportedValuesOf/timeZones-include-non-continental.js,intl402/Temporal/ZonedDateTime/prototype/getTimeZoneTransition/transition-at-instant-boundaries.js,intl402/Temporal/ZonedDateTime/prototype/round/round-dst-boundaries.js,intl402/Temporal/ZonedDateTime/prototype/until/same-date-reverse-wallclock.js,intl402/Temporal/ZonedDateTime/from/zoneddatetime-sub-minute-offset.js,intl402/Temporal/Duration/prototype/total/dst-day-length.js,intl402/Temporal/Duration/prototype/round/dst-rounding-result.js,intl402/Temporal/PlainDate/from/canonicalize-era-codes.js --both-modes --jobs 2 --timeout 12 --json ../zci150.json
+python3 scripts/run_test262.py --paths built-ins/Temporal --both-modes --jobs 5 --timeout 12 --json ../temp147.json
+python3 scripts/run_test262.py --paths intl402/Temporal --both-modes --jobs 4 --timeout 12 --json ../itcal150.json
+python3 scripts/run_test262.py --paths intl402/Intl/getCanonicalLocales,intl402/Locale --both-modes --jobs 4 --timeout 12 --json ../locale152.json
+python3 scripts/run_test262.py --paths built-ins/Temporal,intl402/Temporal --both-modes --jobs 7 --timeout 12 --json ../tall153.json
+python3 scripts/run_test262.py --paths intl402/Intl/getCanonicalLocales,intl402/Locale --both-modes --jobs 4 --timeout 12 --json ../locale155.json
 ```
 
 ### Full baseline at `5948b5da9`
@@ -602,6 +622,8 @@ python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 3 --json rep
 | `src/modules.goose` | Compile-time dependency discovery and live binding resolution |
 | `src/rt_module.goose` | Linked module registration, evaluation and import jobs |
 | `src/rt_from.goose` | Array construction from sync and async sources |
+| `src/rt_locale.goose` | Unicode locale identifiers, canonicalization, likely subtags and regional preferences |
+| `src/rt_intl.goose` | Intl dispatch and supported identifiers |
 | `src/rt_extra.goose` | `JSON.stringify`/`parse` and microtask queue |
 | `src/rt_builtins.goose` | Realm initialization (`rt_init_realm`) and builtin method dispatch |
 | `src/codegen.goose` | IR → Wasm function emission, minimal WASI fast path, `_start` entry point |
