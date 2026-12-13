@@ -374,7 +374,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_builtin(b, wm, rt, m, 1, "clear", BI_MAP_CLEAR, 0);
     w_def_builtin(b, wm, rt, m, 1, "forEach", BI_MAP_FOR_EACH, 1);
     w_def_builtin(b, wm, rt, m, 1, "entries", BI_MAP_ENTRIES, 0);
-    w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_ITERATOR); w_iterator_alias(b, rt);
+    w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_ITERATOR); w_intrinsic_alias(b, rt);
     w_def_builtin(b, wm, rt, m, 1, "keys", BI_MAP_KEYS, 0);
     w_def_builtin(b, wm, rt, m, 1, "values", BI_MAP_VALUES, 0);
 
@@ -390,8 +390,8 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_builtin(b, wm, rt, m, 1, "clear", BI_SET_CLEAR, 0);
     w_def_builtin(b, wm, rt, m, 1, "forEach", BI_SET_FOR_EACH, 1);
     w_def_builtin(b, wm, rt, m, 1, "values", BI_SET_VALUES, 0);
-    w_local_get(b, 1); w_push_static_str(b, wm, rt, m, "keys"); w_iterator_alias(b, rt);
-    w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_ITERATOR); w_iterator_alias(b, rt);
+    w_local_get(b, 1); w_push_static_str(b, wm, rt, m, "keys"); w_intrinsic_alias(b, rt);
+    w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_ITERATOR); w_intrinsic_alias(b, rt);
     w_def_builtin(b, wm, rt, m, 1, "entries", BI_SET_ENTRIES, 0);
     w_def_builtin(b, wm, rt, m, 1, "union", BI_SET_UNION, 1);
     w_def_builtin(b, wm, rt, m, 1, "difference", BI_SET_DIFFERENCE, 1);
@@ -416,6 +416,53 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_global_get(b, rt.g_date_proto); w_local_set(b, 1);
     w_def_builtin(b, wm, rt, m, 1, "getTime", BI_DATE_GET_TIME, 0);
     w_def_builtin(b, wm, rt, m, 1, "valueOf", BI_DATE_GET_TIME, 0);
+    w_def_builtin(b, wm, rt, m, 1, "getFullYear", BI_DATE_GET_YEAR, 0);
+    w_def_builtin(b, wm, rt, m, 1, "setFullYear", BI_DATE_SET_YEAR, 3);
+    w_def_builtin(b, wm, rt, m, 1, "getUTCFullYear", BI_DATE_GET_YEAR, 0);
+    w_def_builtin(b, wm, rt, m, 1, "setUTCFullYear", BI_DATE_SET_YEAR, 3);
+    w_def_builtin(b, wm, rt, m, 1, "getMonth", BI_DATE_GET_MONTH, 0);
+    w_def_builtin(b, wm, rt, m, 1, "setMonth", BI_DATE_SET_MONTH, 2);
+    w_def_builtin(b, wm, rt, m, 1, "getUTCMonth", BI_DATE_GET_MONTH, 0);
+    w_def_builtin(b, wm, rt, m, 1, "setUTCMonth", BI_DATE_SET_MONTH, 2);
+    w_def_builtin(b, wm, rt, m, 1, "getDate", BI_DATE_GET_DATE, 0);
+    w_def_builtin(b, wm, rt, m, 1, "setDate", BI_DATE_SET_DATE, 1);
+    w_def_builtin(b, wm, rt, m, 1, "getUTCDate", BI_DATE_GET_DATE, 0);
+    w_def_builtin(b, wm, rt, m, 1, "setUTCDate", BI_DATE_SET_DATE, 1);
+    w_def_builtin(b, wm, rt, m, 1, "getHours", BI_DATE_GET_HOUR, 0);
+    w_def_builtin(b, wm, rt, m, 1, "setHours", BI_DATE_SET_HOUR, 4);
+    w_def_builtin(b, wm, rt, m, 1, "getUTCHours", BI_DATE_GET_HOUR, 0);
+    w_def_builtin(b, wm, rt, m, 1, "setUTCHours", BI_DATE_SET_HOUR, 4);
+    w_def_builtin(b, wm, rt, m, 1, "getMinutes", BI_DATE_GET_MINUTE, 0);
+    w_def_builtin(b, wm, rt, m, 1, "setMinutes", BI_DATE_SET_MINUTE, 3);
+    w_def_builtin(b, wm, rt, m, 1, "getUTCMinutes", BI_DATE_GET_MINUTE, 0);
+    w_def_builtin(b, wm, rt, m, 1, "setUTCMinutes", BI_DATE_SET_MINUTE, 3);
+    w_def_builtin(b, wm, rt, m, 1, "getSeconds", BI_DATE_GET_SECOND, 0);
+    w_def_builtin(b, wm, rt, m, 1, "setSeconds", BI_DATE_SET_SECOND, 2);
+    w_def_builtin(b, wm, rt, m, 1, "getUTCSeconds", BI_DATE_GET_SECOND, 0);
+    w_def_builtin(b, wm, rt, m, 1, "setUTCSeconds", BI_DATE_SET_SECOND, 2);
+    w_def_builtin(b, wm, rt, m, 1, "getMilliseconds", BI_DATE_GET_MS, 0);
+    w_def_builtin(b, wm, rt, m, 1, "setMilliseconds", BI_DATE_SET_MS, 1);
+    w_def_builtin(b, wm, rt, m, 1, "getUTCMilliseconds", BI_DATE_GET_MS, 0);
+    w_def_builtin(b, wm, rt, m, 1, "setUTCMilliseconds", BI_DATE_SET_MS, 1);
+    w_def_builtin(b, wm, rt, m, 1, "getDay", BI_DATE_GET_DAY, 0);
+    w_def_builtin(b, wm, rt, m, 1, "getUTCDay", BI_DATE_GET_DAY, 0);
+    w_def_builtin(b, wm, rt, m, 1, "getTimezoneOffset", BI_DATE_OFFSET, 0);
+    w_def_builtin(b, wm, rt, m, 1, "setTime", BI_DATE_SET_TIME, 1);
+    w_def_builtin(b, wm, rt, m, 1, "getYear", BI_DATE_GET_LEGACY, 0);
+    w_def_builtin(b, wm, rt, m, 1, "setYear", BI_DATE_SET_LEGACY, 1);
+    w_def_builtin(b, wm, rt, m, 1, "toJSON", BI_DATE_JSON, 1);
+    w_def_builtin(b, wm, rt, m, 1, "toISOString", BI_DATE_ISO, 0);
+    w_def_builtin(b, wm, rt, m, 1, "toString", BI_DATE_STRING, 0);
+    w_def_builtin(b, wm, rt, m, 1, "toTimeString", BI_DATE_TIME_STR, 0);
+    w_def_builtin(b, wm, rt, m, 1, "toDateString", BI_DATE_DATE_STR, 0);
+    w_def_builtin(b, wm, rt, m, 1, "toLocaleString", BI_DATE_LOCALE, 0);
+    w_def_builtin(b, wm, rt, m, 1, "toLocaleDateString", BI_DATE_LOCALE_DATE, 0);
+    w_def_builtin(b, wm, rt, m, 1, "toLocaleTimeString", BI_DATE_LOCALE_TIME, 0);
+    w_def_builtin(b, wm, rt, m, 1, "toUTCString", BI_DATE_UTC_STR, 0);
+    w_local_get(b, 1); w_push_static_str(b, wm, rt, m, "toGMTString"); w_intrinsic_alias(b, rt);
+    w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_PRIMITIVE);
+    w_named_intrinsic(b, wm, rt, m, "[Symbol.toPrimitive]", BI_DATE_PRIMITIVE, 1);
+    w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
 
     w_global_get(b, rt.g_tarr_proto); w_local_set(b, 1);
     w_def_builtin(b, wm, rt, m, 1, "keys", BI_TARR_KEYS, 0);
@@ -543,7 +590,9 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_ctor(b, wm, rt, m, 0, 2, "Set", BI_SET_CTOR, 0, rt.g_set_proto);
     w_def_ctor(b, wm, rt, m, 0, 2, "WeakSet", BI_WEAK_SET_CTOR, 0, rt.g_weak_set_proto);
     w_def_ctor(b, wm, rt, m, 0, 2, "RegExp", BI_REGEX_CTOR, 2, rt.g_regex_proto);
-    w_def_ctor(b, wm, rt, m, 0, 2, "Date", BI_DATE_CTOR, 1, rt.g_date_proto);
+    w_def_ctor(b, wm, rt, m, 0, 2, "Date", BI_DATE_CTOR, 7, rt.g_date_proto);
+    w_def_builtin(b, wm, rt, m, 2, "UTC", BI_DATE_UTC, 7);
+    w_def_builtin(b, wm, rt, m, 2, "parse", BI_DATE_PARSE, 1);
     w_def_builtin(b, wm, rt, m, 2, "now", BI_DATE_NOW, 0);
 
     w_def_ctor(b, wm, rt, m, 0, 2, "Promise", BI_PROMISE_CTOR, 1, rt.g_promise_proto);
@@ -996,7 +1045,7 @@ fn w_iterator_proto(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, proto_
 }
 
 // Define an alias of the builtin just created (function pointer in local 3).
-fn w_iterator_alias(b: u8[>..]&, rt: const RtPlan&) {
+fn w_intrinsic_alias(b: u8[>..]&, rt: const RtPlan&) {
     w_local_get(b, 3); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
     w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
 }
@@ -3944,21 +3993,12 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_i32_const(b, MEM_CLOCK_OUT); w_i64_load(b, 0); w_f64_convert_i64_u(b); w_f64_const(b, 1e-6); w_f64_mul(b);
         w_call(b, rt.fn_box_f64); w_return(b);
     w_end(b);
-    w_bi_case(b, BI_DATE_CTOR);
-        w_global_get(b, rt.g_date_proto); w_call(b, rt.fn_new_obj); w_local_tee(b, 19); w_i32_wrap_i64(b); w_local_set(b, 9);
-        w_local_get(b, 9); w_i32_const(b, OK_DATE); w_i32_store(b, 0);
-        w_local_get(b, 3); w_i32_eqz(b);
-        w_if(b, WT_F64);
-            w_i32_const(b, 0); w_i64_const(b, 1000000); w_i32_const(b, MEM_CLOCK_OUT); w_call(b, rt.imp_clock_time_get); w_drop(b);
-            w_i32_const(b, MEM_CLOCK_OUT); w_i64_load(b, 0); w_i64_const(b, 1000000); w_i64_div_u(b); w_f64_convert_i64_u(b);
-        w_else(b); w_bi_arg(b, 0); w_call(b, rt.fn_to_num);
-        w_end(b);
-        w_local_set(b, 21);
-        w_local_get(b, 9); w_local_get(b, 21); w_f64_store(b, 32);
-        w_local_get(b, 19); w_return(b);
-    w_end(b);
-    w_bi_case(b, BI_DATE_GET_TIME);
-        w_local_get(b, 1); w_i32_wrap_i64(b); w_f64_load(b, 32); w_call(b, rt.fn_box_f64); w_return(b);
+    w_is_op(b, BI_DATE_CTOR); w_is_op(b, BI_DATE_GET_TIME); w_i32_or(b);
+    w_local_get(b, 0); w_i32_const(b, BI_DATE_GET_YEAR); w_i32_sub(b);
+    w_i32_const(b, BI_DATE_LOCALE_TIME - BI_DATE_GET_YEAR); w_i32_le_u(b); w_i32_or(b);
+    w_if(b, WT_VOID);
+        for i in 5 { w_local_get(b, i); }
+        w_call(b, rt.fn_date); w_return(b);
     w_end(b);
 
     // ---- ArrayBuffer & TypedArrays ----

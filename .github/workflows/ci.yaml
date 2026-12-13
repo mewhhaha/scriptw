@@ -68,3 +68,9 @@ jobs:
           python3 scripts/run_test262.py \
             --paths built-ins/Iterator/prototype/flatMap/return-is-forwarded-to-mapper-result.js,built-ins/Iterator/prototype/windows/windows-allow-partial.js,built-ins/Iterator/zip/padding-iteration.js,built-ins/Iterator/zipKeyed/suspended-start-iterator-close-calls-next.js \
             --both-modes --jobs 3
+
+      - name: Check Date limits and receiver mutation during conversion
+        run: |
+          python3 scripts/run_test262.py \
+            --paths built-ins/Date/parse/time-value-maximum-range.js,built-ins/Date/parse/year-zero.js,built-ins/Date/prototype/setUTCMinutes/date-value-read-before-tonumber-when-date-is-valid.js,built-ins/Date/prototype/setUTCMinutes/date-value-read-before-tonumber-when-date-is-invalid.js \
+            --both-modes --jobs 3

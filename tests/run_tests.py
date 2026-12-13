@@ -1238,6 +1238,23 @@ print(Array.prototype.slice.call(src).join(","));
         False,
     ),
     (
+        "date_calendar_and_coercion",
+        """
+for (const n of [-8640000000000000, -62167219200000, -1, 0, 951782400000, 8640000000000000]) {
+  const d = new Date(n);
+  print(d.toISOString(), d.toUTCString(), Date.parse(d.toISOString()), d.getUTCDay());
+}
+for (const s of ["2020-03-01T04:30:01.1+05:00", "2000-02-29T24:00Z", "-000000-03-31T00:45Z", "2024-13-40"]) {
+  print(new Date(s).toJSON());
+}
+let d = new Date(Date.UTC(4, -1, 32, 24));
+print(d.toISOString(), d.setUTCFullYear(2000, 1, 29));
+print(d.setUTCMinutes({valueOf() { return -1; }}), d.toISOString());
+print(new Date(NaN).setUTCFullYear(0), new Date(-0.2).valueOf());
+""",
+        False,
+    ),
+    (
         "iterator_lazy_order_and_close",
         """
 const trace = [];

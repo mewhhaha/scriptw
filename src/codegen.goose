@@ -15,6 +15,7 @@ import rt_obj;
 import rt_bigint;
 import rt_extra;
 import rt_builtins;
+import rt_date;
 
 // Detect whether the module can use the zero-runtime minimal WASI fast path.
 fn cg_is_minimal_wasi(ir: const IrModule&) -> bool {
@@ -1482,6 +1483,8 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_promise_drain = wm_reserve_func(wm, rt.ty_void_void);
     rt.fn_await = wm_reserve_func(wm, rt.ty_i64_i64);
     rt.fn_init_realm = wm_reserve_func(wm, rt.ty_void_void);
+    rt.fn_date_parse = wm_reserve_func(wm, rt.ty_i64_f64);
+    rt.fn_date = wm_reserve_func(wm, rt.ty_builtin);
     rt.fn_call_builtin = wm_reserve_func(wm, rt.ty_builtin);
 
     // Reserve compiled JS functions and register all in the funcref table (ensuring table 0 is non-empty!).
@@ -1615,6 +1618,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_promises(wm, rt, m);
     if test_host { emit_rt_enter_realm(wm, rt); }
     emit_rt_init_realm(wm, rt, m);
+    emit_rt_date(wm, rt, m);
     emit_rt_call_builtin(wm, rt, m);
 
     // 8. Emit all compiled JavaScript functions (fast-entry + generic wrapper when eligible).
