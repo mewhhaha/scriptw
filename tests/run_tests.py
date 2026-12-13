@@ -1350,6 +1350,19 @@ print(f());
         False,
     ),
     (
+        "prepared_callback_arguments",
+        r"""
+function create(x) { return function(code){return eval(code)} }
+function evaluate(code, run) { return run("'use strict'; " + code); }
+print(evaluate("x+2",create(40)));
+try { evaluate("with({}){}",create(1)) } catch(e) {print(e.name)}
+function parse(code) { return Function(code)() }
+function invoke(expr, fn) { return fn("return " + expr) }
+print(invoke("6*7",parse));
+""",
+        False,
+    ),
+    (
         "prepared_array_strings_and_captured_arguments",
         r"""
 const items = [{s:"123"}, {s:"90+5"}, {s:"'ok'"}];

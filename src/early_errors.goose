@@ -1337,7 +1337,11 @@ recursive fn ee_literal_text(m: const Model&, a: const Ast&, eid: i64, input: So
     }
     if text.kind == EXPR_IDENT {
         var value: i64 = -1;
-        if input.name == text.a { value = input.value; }
+        if input.name == text.a {
+            // Resolve the callback argument in the forwarding call's
+            // context, even when both functions use the same name.
+            return ee_literal_text(m, a, input.value, SourceInput { caller: input.caller, call: input.call }, out);
+        }
         if input.caller >= 0 {
             let f = a.funcs[input.caller];
             let call = a.exprs[input.call];
@@ -1369,13 +1373,22 @@ recursive fn ee_literal_text(m: const Model&, a: const Ast&, eid: i64, input: So
 
 // A final function expression provides a hint about the constructor
 // reached through an evaluated value, including in a different realm.
-fn ee_result_function(a: const Ast&, fid: i64) -> i64 {
-    if fid < 0 || (a.funcs[fid].flags & FN_EVAL) == 0 { return -1; }
-    let body = a.stmts[a.funcs[fid].body_stmt];
-    if body.b <= 0 { return -1; }
+fn ee_result_expr(a: const Ast&, fid: i64) -> i64 {
+    let f = a.funcs[fid];
+    if f.body_expr >= 0 { return f.body_expr; }
+    if f.body_stmt < 0 { return -1; }
+    let body = a.stmts[f.body_stmt];
+    if body.kind != STMT_BLOCK || body.b <= 0 { return -1; }
     let last = a.stmts[a.ids[body.a + body.b - 1]];
-    if last.kind != STMT_EXPR || last.a < 0 { return -1; }
-    var value = a.exprs[last.a];
+    let expected = if (f.flags & FN_EVAL) != 0 { STMT_EXPR } else { STMT_RETURN };
+    return if last.kind == expected { last.a } else { -1 };
+}
+
+fn ee_result_function(a: const Ast&, fid: i64) -> i64 {
+    if fid < 0 { return -1; }
+    let eid = ee_result_expr(a, fid);
+    if eid < 0 { return -1; }
+    var value = a.exprs[eid];
     if value.kind == EXPR_SEQ && value.b > 0 { value = a.exprs[a.ids[value.a + value.b - 1]]; }
     return if value.kind == EXPR_FUNC { value.a } else { -1 };
 }
@@ -1409,7 +1422,7 @@ fn ee_source_target(ec: const EeChecker&, m: const Model&, a: const Ast&, target
         }
     }
     var fid = if exemplar.kind == EXPR_FUNC { exemplar.a } else { -1 };
-    if exemplar.kind == EXPR_CALL && exemplar.source_count == 1 {
+    if exemplar.kind == EXPR_CALL && exemplar.source_count == 1 && !source_constructor(exemplar.source_kind) {
         fid = ee_result_function(a, a.prepared[exemplar.source_first].fid);
     }
     if exemplar.kind == EXPR_IDENT {
@@ -1682,7 +1695,7 @@ fn ee_prepare_source(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite, a
         // Link a script's final function expression to invocations of
         // its result in the original program. Never follow speculative
         // source recursively, even if a string contains a call to itself.
-        let returned = if site.literals_only { -1 } else { ee_result_function(a, fid) };
+        let returned = if site.literals_only || source_constructor(site.kind) { -1 } else { ee_result_function(a, fid) };
         for nested in check.sites {
             var next = nested;
             if returned >= 0 && nested.caller == returned { next.returned_by = site.eid; }
@@ -1841,10 +1854,59 @@ fn ee_array_sources(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, name: 
     }
 }
 
+// Follow one callback edge. For run(text, check) where run calls
+// check(prefix + text), evaluate that argument using the literals at
+// the call to run. The callback can itself be a returned function.
+// This traversal has a fixed depth and never executes the helper.
+fn ee_callback_sources(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, name: i64, fid: i64, fn_name: i64, param: i64, end: i64) {
+    var factory: i64 = -1;
+    for i in a.funcs.len {
+        if ee_result_function(a, i) == fid { factory = ee_function_name(a, i, -1); break; }
+    }
+    if factory < 0 && fn_name < 0 { return; }
+    let funcs = a.funcs.len;
+    for i in end {
+        let outer = a.exprs[i];
+        if outer.kind != EXPR_CALL || outer.a < 0 || outer.c < 2 { continue; }
+        let target = a.exprs[outer.a];
+        if target.kind != EXPR_IDENT && target.kind != EXPR_FUNC { continue; }
+        for j in outer.c {
+            let item = a.ids[outer.b + j];
+            if item < 0 { continue; }
+            let arg = a.exprs[item];
+            var matches = arg.kind == EXPR_IDENT && arg.a == fn_name;
+            if factory >= 0 && arg.kind == EXPR_CALL && arg.a >= 0 {
+                let maker = a.exprs[arg.a];
+                matches = maker.kind == EXPR_IDENT && maker.a == factory;
+            }
+            if !matches { continue; }
+            for k in funcs {
+                let helper = a.funcs[k];
+                if j >= helper.params_len { continue; }
+                if target.kind == EXPR_IDENT && target.a != helper.name_atom { continue; }
+                if target.kind == EXPR_FUNC && target.a != k { continue; }
+                let cb = a.pats[a.ids[helper.params_start + j]];
+                if cb.kind != PAT_IDENT { continue; }
+                for n in end {
+                    let invoke = a.exprs[n];
+                    if invoke.kind != EXPR_CALL || invoke.a < 0 || invoke.c <= param { continue; }
+                    if invoke.pos < helper.source_start || invoke.pos >= helper.source_end { continue; }
+                    let callee = a.exprs[invoke.a];
+                    if callee.kind != EXPR_IDENT || callee.a != cb.a { continue; }
+                    let value = a.ids[invoke.b + param];
+                    if value < 0 { continue; }
+                    ee_source_candidate(ec, m, a, site, SourceInput { name: name, value: value, caller: k, call: i }, true);
+                }
+            }
+        }
+    }
+}
+
 fn ee_function_sources(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, name: i64, fid: i64, end: i64) {
     let param = ee_parameter(a, fid, name);
     if param < 0 { return; }
     let fn_name = ee_function_name(a, fid, site.returned_by);
+    if !site.literals_only { ee_callback_sources(ec, m, a, site, name, fid, fn_name, param, end); }
     for i in end {
         let outer = a.exprs[i];
         if (outer.kind != EXPR_CALL && outer.kind != EXPR_NEW) || outer.a < 0 { continue; }
