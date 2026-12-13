@@ -863,8 +863,10 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_else(b);
                 w_i64_const(b, JS_NULL);
             w_end(b);
-        } else if c == IR_KEYS_ARR {
-            w_call(b, rt.fn_keys_arr);
+        } else if c == IR_ENUM_BEGIN {
+            w_call(b, rt.fn_enum_begin);
+        } else if c == IR_ENUM_NEXT {
+            w_call(b, rt.fn_enum_next);
         } else if c == IR_GET_ITERATOR {
             if op.a != 0 {
                 w_local_tee(b, T0); w_i64_const(b, TAG_SYM | SYM_ASYNC_ITERATOR); w_call(b, rt.fn_prop_get); w_local_set(b, T1);
@@ -1532,7 +1534,8 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_collect_iter = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_iter_to_arr = wm_reserve_func(wm, rt.ty_i64_i64);
     rt.fn_arr_spread = wm_reserve_func(wm, rt.ty_i64_i64_i64);
-    rt.fn_keys_arr = wm_reserve_func(wm, rt.ty_i64_i64);
+    rt.fn_enum_begin = wm_reserve_func(wm, rt.ty_i64_i64);
+    rt.fn_enum_next = wm_reserve_func(wm, rt.ty_i64_i64);
     rt.fn_copy_properties = wm_reserve_func(wm, rt.ty_i64_i64_i64_i32_i64);
     rt.fn_in = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_instanceof = wm_reserve_func(wm, rt.ty_i64_i64_i64);
@@ -1732,7 +1735,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_arr_slice(wm, rt);
     emit_rt_iter_to_arr(wm, rt, m);
     emit_rt_arr_spread(wm, rt);
-    emit_rt_keys_arr(wm, rt);
+    emit_rt_enumeration(wm, rt, m);
     emit_rt_copy_properties(wm, rt, m);
     emit_rt_in(wm, rt, m);
     emit_rt_instanceof(wm, rt, m);

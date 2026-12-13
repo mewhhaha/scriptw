@@ -101,7 +101,8 @@ const IR_DEF_ACCESSOR: i64 = 93;// a = kind (0=get, 1=set); [obj, key, fn] -> [o
 const IR_OBJ_SPREAD: i64 = 94;  // [dst, src] -> [dst]
 const IR_SET_PROTO: i64 = 95;   // [obj, proto] -> [obj]
 const IR_GET_PROTO: i64 = 96;   // [obj] -> [proto]
-const IR_KEYS_ARR: i64 = 97;    // [obj] -> [arr of enumerable keys]
+const IR_ENUM_BEGIN: i64 = 97; // [value] -> [for-in state]
+const IR_ENUM_NEXT: i64 = 151; // [for-in state] -> [key or undefined]
 const IR_ITER_TO_ARR: i64 = 98; // [iterable] -> [array of items]
 const IR_ARR_SLICE: i64 = 99;   // a = start_idx; [arr] -> [sub_arr]
 const IR_OBJ_REST: i64 = 100;   // [src, excluded_arr] -> [rest_obj]
@@ -321,7 +322,8 @@ fn ir_op_name(code: i64) -> const u8[:] {
     if code == IR_REQUIRE_OBJECT { return "require_object"; }
     if code == IR_GET_RECEIVER { return "get_receiver"; }
     if code == IR_GET_PROTO { return "get_proto"; }
-    if code == IR_KEYS_ARR { return "keys_arr"; }
+    if code == IR_ENUM_BEGIN { return "enum_begin"; }
+    if code == IR_ENUM_NEXT { return "enum_next"; }
     if code == IR_ITER_TO_ARR { return "iter_to_arr"; }
     if code == IR_ARR_SLICE { return "arr.slice"; }
     if code == IR_SET_FIELD_KEY { return "set_field_key"; }

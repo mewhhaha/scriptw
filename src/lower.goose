@@ -1921,11 +1921,7 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         }
         low_expr(lc, m, a, r, ir, ctx, s.b);
         if s.kind == STMT_FOR_IN {
-            ir_emit(ir, IR_KEYS_ARR, 0, 0, 0);
-            ir_emit(ir, IR_LOCAL_TEE, source, 0, 0);
-            ir_emit(ir, IR_PROP_GET, ATOM_LENGTH, 0, 0);
-            ir_emit(ir, IR_LOCAL_SET, state, 0, 0);
-            ir_emit_num(ir, 0.0);
+            ir_emit(ir, IR_ENUM_BEGIN, 0, 0, 0);
         } else {
             // Cache the next method once, then interleave calls with the body.
             ir_emit(ir, IR_GET_ITERATOR, if is_async_loop { 1 } else { 0 }, 0, 0);
@@ -1948,8 +1944,9 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         let top_d = ctx.ctrl_depth;
         ir_emit(ir, IR_LOCAL_GET, cursor, 0, 0);
         if s.kind == STMT_FOR_IN {
-            ir_emit(ir, IR_LOCAL_GET, state, 0, 0);
-            ir_emit(ir, IR_GE, 0, 0, 0);
+            ir_emit(ir, IR_ENUM_NEXT, 0, 0, 0);
+            ir_emit(ir, IR_LOCAL_TEE, state, 0, 0);
+            ir_emit(ir, IR_IS_UNDEF, 0, 0, 0);
         } else {
             ir_emit(ir, IR_LOCAL_GET, source, 0, 0);
             ir_emit(ir, IR_CALL, 0, 0, 0);
@@ -1957,8 +1954,8 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
             ir_emit(ir, IR_REQUIRE_OBJECT, 0, 0, 0);
             ir_emit(ir, IR_LOCAL_TEE, state, 0, 0);
             ir_emit(ir, IR_PROP_GET, ATOM_DONE, 0, 0);
+            ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
         }
-        ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
         ir_emit(ir, IR_BR_IF, ctx.ctrl_depth - brk_d, 0, 0);
 
         // Fresh capture cells for per-iteration lexical bindings.
@@ -1970,12 +1967,8 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
             ci += 1;
         }
 
-        if s.kind == STMT_FOR_IN {
-            ir_emit(ir, IR_LOCAL_GET, source, 0, 0);
-            ir_emit(ir, IR_LOCAL_GET, cursor, 0, 0);
-            ir_emit(ir, IR_ELEM_GET, 0, 0, 0);
-        } else {
-            ir_emit(ir, IR_LOCAL_GET, state, 0, 0);
+        ir_emit(ir, IR_LOCAL_GET, state, 0, 0);
+        if s.kind == STMT_FOR_OF {
             ir_emit(ir, IR_PROP_GET, ATOM_VALUE, 0, 0);
         }
         let item = low_alloc_temp(ctx);
@@ -2031,11 +2024,6 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         ir_emit(ir, IR_END, 0, 0, 0);
         ctx.ctrl_depth -= 1;
 
-        if s.kind == STMT_FOR_IN {
-            ir_emit(ir, IR_LOCAL_GET, cursor, 0, 0);
-            ir_emit(ir, IR_INC_VAL, 0, 0, 0);
-            ir_emit(ir, IR_LOCAL_SET, cursor, 0, 0);
-        }
         ir_emit(ir, IR_BR, ctx.ctrl_depth - top_d, 0, 0);
         ir_emit(ir, IR_END, 0, 0, 0);
         ctx.ctrl_depth -= 1;
