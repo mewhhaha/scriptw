@@ -20,14 +20,19 @@ fn emit_shadow_value(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_call(b, rt.fn_new_fn); w_local_tee(b, 3); w_i32_wrap_i64(b); w_local_set(b, 1);
         w_local_get(b, 1); w_i32_const(b, OF_NO_CTOR); w_i32_store(b, 20);
         w_local_get(b, 1); w_local_get(b, 0); w_i64_store(b, 40);
-        w_local_get(b, 0); w_push_static_str_atom(b, wm, rt, m, ATOM_LENGTH);
-        w_call(b, rt.fn_prop_get); w_local_set(b, 4);
-        w_is_num_local(b, 4); w_if(b, WT_VOID);
-            w_local_get(b, 4); w_f64_reinterpret_i64(b); w_f64_const(b, 0.0); w_f64_gt(b);
-            w_if(b, WT_VOID);
-                w_local_get(b, 1); w_push_static_str_atom(b, wm, rt, m, ATOM_LENGTH);
-                w_local_get(b, 4); w_f64_reinterpret_i64(b); w_f64_trunc(b); w_call(b, rt.fn_box_f64);
-                w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+        // CopyNameAndLength checks ownership before Get. With a callable
+        // proxy both steps are observable and can fail independently.
+        w_push_static_str_atom(b, wm, rt, m, ATOM_LENGTH); w_local_set(b, 4);
+        w_builtin_pair(b, rt, BI_OBJ_HAS_OWN, 0, 4, 2); w_i64_const(b, JS_TRUE); w_i64_eq(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 0); w_local_get(b, 4); w_call(b, rt.fn_prop_get); w_local_set(b, 4);
+            w_is_num_local(b, 4); w_if(b, WT_VOID);
+                w_local_get(b, 4); w_f64_reinterpret_i64(b); w_f64_const(b, 0.0); w_f64_gt(b);
+                w_if(b, WT_VOID);
+                    w_local_get(b, 1); w_push_static_str_atom(b, wm, rt, m, ATOM_LENGTH);
+                    w_local_get(b, 4); w_f64_reinterpret_i64(b); w_f64_trunc(b); w_call(b, rt.fn_box_f64);
+                    w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+                w_end(b);
             w_end(b);
         w_end(b);
         w_local_get(b, 0); w_push_static_str_atom(b, wm, rt, m, ATOM_NAME); w_call(b, rt.fn_prop_get); w_local_set(b, 4);
