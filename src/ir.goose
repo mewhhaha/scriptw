@@ -418,6 +418,8 @@ fn ir_dump(m: const Model&, ir: const IrModule&, out: u8[>..]&) {
             out.append(ir_op_name(op.code));
             if op.code == IR_NUM {
                 format(out, " ", op.num);
+            } else if op.a >= PRIVATE_KEY && (op.code == IR_STR || op.code == IR_PROP_GET || op.code == IR_PROP_SET || op.code == IR_DEF_PROP) {
+                format(out, if (op.a & 1) != 0 { " private.upval " } else { " private.local " }, (op.a - PRIVATE_KEY) >> 1);
             } else if op.code == IR_STR || op.code == IR_GLOBAL_GET || op.code == IR_GLOBAL_SET || op.code == IR_GLOBAL_DECL || op.code == IR_GLOBAL_TYPEOF || op.code == IR_PROP_GET || op.code == IR_PROP_SET || op.code == IR_DEF_PROP || op.code == IR_PRINT_STR_LIT || op.code == IR_BIGINT {
                 out.append(" \"");
                 out.append(model_atom_bytes(m, op.a));

@@ -104,6 +104,15 @@ fn parse_ident_atom(l: Lexer&, m: Model&, st: ParserState) -> i64 {
     return ATOM_EMPTY;
 }
 
+// Numeric names use the same ToPropertyKey conversion as bracketed
+// numeric expressions, including binary, hexadecimal and exponential forms.
+fn parse_numeric_key(l: Lexer&, m: Model&, a: Ast&) -> i64 {
+    let t = l.cur;
+    lex_next(l, m);
+    if t.kind == TK_BIGINT { return ast_add_expr(a, ExprNode { kind: EXPR_BIGINT, a: t.atom, pos: t.start }); }
+    return ast_add_expr(a, ExprNode { kind: EXPR_NUM, num: t.num, pos: t.start });
+}
+
 fn parse_prop_name_atom(l: Lexer&, m: Model&) -> i64 {
     let tok = l.cur;
     if tok.kind == TK_IDENT || tok.kind == TK_STR {
@@ -361,6 +370,9 @@ recursive fn parse_pattern(l: Lexer&, m: Model&, a: Ast&, st: ParserState, allow
                 lex_next(l, m);
                 key_expr = parse_assign_expr(l, m, a, nst, false);
                 parse_expect(l, m, TK_RBRACK, "expected ']' after computed property name");
+            } else if l.cur.kind == TK_NUM || l.cur.kind == TK_BIGINT {
+                flags |= PF_COMPUTED;
+                key_expr = parse_numeric_key(l, m, a);
             } else {
                 if l.cur.kind == TK_PRIVATE { model_error(m, DIAG_SYNTAX, l.cur.start, "private names are not object property names"); }
                 key_atom = parse_prop_name_atom(l, m);
@@ -665,6 +677,9 @@ recursive fn parse_class(l: Lexer&, m: Model&, a: Ast&, st: ParserState, is_expr
             lex_next(l, m);
             key_expr = parse_assign_expr(l, m, a, cst, false);
             parse_expect(l, m, TK_RBRACK, "expected ']' in computed class member");
+        } else if l.cur.kind == TK_NUM || l.cur.kind == TK_BIGINT {
+            flags |= PF_COMPUTED;
+            key_expr = parse_numeric_key(l, m, a);
         } else {
             if l.cur.kind == TK_PRIVATE { flags |= PF_PRIVATE; }
             key_atom = parse_prop_name_atom(l, m);
@@ -830,6 +845,9 @@ recursive fn parse_object_lit(l: Lexer&, m: Model&, a: Ast&, st: ParserState) ->
             lex_next(l, m);
             key_expr = parse_assign_expr(l, m, a, st, false);
             parse_expect(l, m, TK_RBRACK, "expected ']' after computed property name");
+        } else if l.cur.kind == TK_NUM || l.cur.kind == TK_BIGINT {
+            flags |= PF_COMPUTED;
+            key_expr = parse_numeric_key(l, m, a);
         } else {
             if l.cur.kind == TK_PRIVATE { model_error(m, DIAG_SYNTAX, l.cur.start, "private names are not object property names"); }
             key_atom = parse_prop_name_atom(l, m);

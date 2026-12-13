@@ -213,6 +213,15 @@ fn cg_emit_fast_stub(wm: WasmModule&, rt: const RtPlan&, fid: i64, fast_k: i64) 
     wm_set_func_body(wm, rt.js_wasm_funcs[fid], 0, 0, 0, b[..]);
 }
 
+fn cg_key(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: const Model&, key: i64, base: i64) {
+    if key < PRIVATE_KEY { w_push_static_str_atom(b, wm, rt, m, key); return; }
+    let index = (key - PRIVATE_KEY) >> 1;
+    if (key & 1) != 0 {
+        w_local_get(b, 0); w_i32_load(b, index * 4); w_i64_extend_i32_u(b);
+    } else { w_local_get(b, base + index); }
+    w_i64_const(b, TAG_SYM | PRIVATE_KEY); w_i64_or(b);
+}
+
 // Compile one IrFunc into a Wasm function body (either generic `ty_js_fn` or direct fast-entry).
 fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&, fid: i64, is_fast: bool, fast_k: i64) {
     let f = ir.funcs[fid];
@@ -323,7 +332,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_i64_const(b, bits as! i64);
             }
         } else if c == IR_STR {
-            w_push_static_str_atom(b, wm, rt, m, op.a);
+            cg_key(b, wm, rt, m, op.a, js_loc_base);
         } else if c == IR_BIGINT {
             let ptr = rt_static_str_atom(wm, rt, m, op.a);
             w_i32_const(b, ptr);
@@ -757,20 +766,20 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_i64_const(b, JS_UNDEF);
             w_end(b);
         } else if c == IR_PROP_GET {
-            w_push_static_str_atom(b, wm, rt, m, op.a);
+            cg_key(b, wm, rt, m, op.a, js_loc_base);
             w_call(b, rt.fn_prop_get);
         } else if c == IR_PROP_SET {
             w_local_set(b, T1);
             w_local_set(b, T0);
             if op.c != 0 {
-                w_push_static_str_atom(b, wm, rt, m, op.a); w_local_get(b, T0); w_call(b, rt.fn_in);
+                cg_key(b, wm, rt, m, op.a, js_loc_base); w_local_get(b, T0); w_call(b, rt.fn_in);
                 if op.b != 0 {
                     w_i64_const(b, JS_FALSE); w_i64_eq(b);
-                    w_if(b, WT_VOID); w_i32_const(b, 2); w_push_static_str_atom(b, wm, rt, m, op.a); w_call(b, rt.fn_throw_err); w_end(b);
+                    w_if(b, WT_VOID); w_i32_const(b, 2); cg_key(b, wm, rt, m, op.a, js_loc_base); w_call(b, rt.fn_throw_err); w_end(b);
                 } else { w_drop(b); }
             }
             w_local_get(b, T0);
-            w_push_static_str_atom(b, wm, rt, m, op.a);
+            cg_key(b, wm, rt, m, op.a, js_loc_base);
             w_local_get(b, T1);
             w_i32_const(b, op.b);
             w_call(b, rt.fn_prop_set);
@@ -794,11 +803,13 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             if op.a >= PRIVATE_KEY {
                 w_local_tee(b, S0); w_i32_load(b, 0); w_i32_const(b, OK_MODULE); w_i32_eq(b);
                 w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Cannot add private field to module namespace"); w_end(b);
+                w_local_get(b, S0); cg_key(b, wm, rt, m, op.a, js_loc_base); w_call(b, rt.fn_prop_find_own);
+                w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Duplicate private member"); w_end(b);
                 w_local_get(b, S0);
             }
-            w_push_static_str_atom(b, wm, rt, m, op.a);
+            cg_key(b, wm, rt, m, op.a, js_loc_base);
             w_local_get(b, T1);
-            w_i32_const(b, if op.a >= PRIVATE_KEY { PDF_WRITABLE } else if op.b == 1 { PDF_WRITABLE | PDF_CONFIG } else { PDF_DEFAULT });
+            w_i32_const(b, if op.a >= PRIVATE_KEY { if op.b == 1 { PDF_PRIVATE_METHOD } else { 0 } } else if op.b == 1 { PDF_WRITABLE | PDF_CONFIG } else { PDF_DEFAULT });
             w_call(b, rt.fn_prop_def_raw);
             w_local_get(b, T0);
         } else if c == IR_DEF_ELEM {
@@ -825,12 +836,16 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_i32_eqz(b);
             w_if(b, WT_VOID);
                 w_local_get(b, S1); w_local_get(b, T1); w_i64_const(b, JS_UNDEF);
-                w_i32_const(b, if op.b == 1 { PDF_ACCESSOR | PDF_CONFIG } else { PDF_ACCESSOR | PDF_ENUM | PDF_CONFIG });
+                w_i32_const(b, if op.b == 2 { PDF_ACCESSOR } else if op.b == 1 { PDF_ACCESSOR | PDF_CONFIG } else { PDF_ACCESSOR | PDF_ENUM | PDF_CONFIG });
                 w_call(b, rt.fn_prop_def_raw);
                 w_local_get(b, S1); w_local_get(b, T1);
                 w_call(b, rt.fn_prop_find_own);
                 w_local_set(b, S2);
             w_end(b);
+            if op.b == 2 {
+                w_local_get(b, S2); w_i64_load(b, if op.a == 0 { 16 } else { 24 }); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
+                w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Duplicate private accessor"); w_end(b);
+            }
             // Ensure PDF_ACCESSOR bit is set on entry flags (offset 32).
             w_local_get(b, S2);
             w_local_get(b, S2); w_i32_load(b, 32);

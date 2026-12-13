@@ -3,6 +3,7 @@ import std;
 import model;
 import ast;
 
+const BK_PRIVATE: i64 = 13;
 const BK_IMPORT: i64 = 12;
 const BK_VAR: i64 = 1;
 const BK_LET: i64 = 2;
@@ -83,6 +84,8 @@ root struct Res {
     pat_upval: i64[>..] = [],
     func_name_binding: i64[>..] = [], // binding for STMT_FUNC / named EXPR_FUNC
     legacy_func_binding: i64[>..] = [], // sloppy block function outer binding
+    private_binding: i64[>..] = [],
+    class_inner: i64[>..] = [],
     class_name_binding: i64[>..] = [],
     // Resolver stack state.
     env_stack: ScopeEntry[>..<] = [],
@@ -394,18 +397,35 @@ recursive fn res_func(r: Res&, a: const Ast&, ast_fid: i64, parent_func: i64) {
     r.env_stack.resize(mark, ScopeEntry {});
 }
 
-recursive fn res_class(r: Res&, a: const Ast&, cid: i64, func_id: i64, depth: i64, is_expr: bool) {
+recursive fn res_class(r: Res&, a: const Ast&, cid: i64, func_id: i64, depth: i64) {
     let c = a.classes[cid];
-    if c.super_expr >= 0 { res_expr(r, a, c.super_expr, func_id); }
     let mark = r.env_stack.len;
-    if is_expr && c.name_atom >= 0 {
-        let bid = res_add_binding(r, c.name_atom, BK_CLASS, func_id, true, false, false);
-        res_push_scope_binding(r, c.name_atom, bid, depth + 1, func_id);
-        r.class_name_binding[cid] = bid;
+    if c.name_atom >= 0 {
+        let inner = res_add_binding(r, c.name_atom, BK_CLASS, func_id, true, true, false);
+        res_push_scope_binding(r, c.name_atom, inner, depth + 1, func_id);
+        r.class_inner[cid] = inner;
+    }
+    if c.super_expr >= 0 { res_expr(r, a, c.super_expr, func_id); }
+    // Private names occupy their own lexical namespace. An accessor
+    // pair shares a single cell, fresh on every evaluation of the class.
+    for i in c.elems_len {
+        let index = c.elems_start + i;
+        let p = a.props[index];
+        if (p.flags & PF_PRIVATE) == 0 { continue; }
+        let atom = -4 - p.key_atom;
+        var bid = res_lookup_in_scope(r, atom, depth + 1, func_id);
+        if bid < 0 {
+            bid = res_add_binding(r, atom, BK_PRIVATE, func_id, true, false, false);
+            res_push_scope_binding(r, atom, bid, depth + 1, func_id);
+        }
+        r.private_binding[index] = bid;
     }
     res_func(r, a, c.ctor, func_id);
     for i in c.elems_len {
         let p = a.props[c.elems_start + i];
+        if (p.flags & (PF_PRIVATE | PF_STATIC)) == PF_PRIVATE {
+            let _ = res_ensure_upval(r, c.ctor + 1, r.private_binding[c.elems_start + i]);
+        }
         let field_owner = if p.kind == PROP_FIELD && (p.flags & PF_STATIC) == 0 { c.ctor + 1 } else { func_id };
         if (p.flags & PF_COMPUTED) != 0 { res_expr(r, a, p.key_expr, func_id); }
         if p.kind == PROP_METHOD || p.kind == PROP_GET || p.kind == PROP_SET {
@@ -444,6 +464,12 @@ fn res_capture_lexical_this(r: Res&, a: const Ast&, func_id: i64) -> i64, i64 {
 recursive fn res_expr(r: Res&, a: const Ast&, eid: i64, func_id: i64) {
     if eid < 0 { return; }
     let e = a.exprs[eid];
+    if e.kind == EXPR_PRIVATE_IN || (e.kind == EXPR_MEMBER && (e.flags & EF_PRIVATE) != 0) {
+        let name = if e.kind == EXPR_PRIVATE_IN { e.a } else { e.b };
+        let bid = res_lookup_any(r, -4 - name);
+        r.expr_binding[eid] = bid;
+        if bid >= 0 { r.expr_upval[eid] = res_ensure_upval(r, func_id, bid); }
+    }
     if e.kind == EXPR_IDENT {
         let path = res_with_path(r, e.a, func_id);
         r.expr_with[eid] = path;
@@ -473,7 +499,7 @@ recursive fn res_expr(r: Res&, a: const Ast&, eid: i64, func_id: i64) {
     } else if e.kind == EXPR_FUNC {
         res_func(r, a, e.a, func_id);
     } else if e.kind == EXPR_CLASS {
-        res_class(r, a, e.a, func_id, r.env_stack.len, true);
+        res_class(r, a, e.a, func_id, r.env_stack.len);
     } else if e.kind == EXPR_TEMPLATE {
         if e.c >= 0 { res_expr(r, a, e.c, func_id); }
         var i: i64 = 1;
@@ -668,7 +694,7 @@ recursive fn res_stmt(r: Res&, a: const Ast&, sid: i64, func_id: i64, depth: i64
     } else if s.kind == STMT_FUNC {
         res_func(r, a, s.a, func_id);
     } else if s.kind == STMT_CLASS {
-        res_class(r, a, s.a, func_id, depth, false);
+        res_class(r, a, s.a, func_id, depth);
     } else if s.kind == STMT_WITH {
         res_expr(r, a, s.a, func_id);
         let mark = r.env_stack.len;
@@ -701,6 +727,8 @@ fn resolve_program(a: const Ast&, r: Res&) {
     r.pat_upval.resize(a.pats.len, -1);
     r.func_name_binding.resize(a.funcs.len, -1);
     r.legacy_func_binding.resize(a.funcs.len, -1);
+    r.private_binding.resize(a.props.len, -1);
+    r.class_inner.resize(a.classes.len, -1);
     r.class_name_binding.resize(a.classes.len, -1);
 
     // Func 0 = top-level script/module, Func 1..N = AST functions.

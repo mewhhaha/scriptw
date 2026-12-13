@@ -189,27 +189,30 @@ fn low_ident_write(ir: IrModule&, m: Model&, r: const Res&, ctx: LowerCtx&, atom
     }
 }
 
-fn low_private_atom(m: Model&, class_id: i64, name_atom: i64) -> i64 {
-    var buf: u8[>..] = [];
-    buf.append("__priv_");
-    format(buf, class_id);
-    buf.push('_');
-    buf.append(model_atom_bytes(m, name_atom));
-    return PRIVATE_KEY | model_intern(m, buf[..]);
+// A private key denotes a lexical cell address, never a JS property name.
+// Bit zero selects a captured cell instead of a local cell.
+fn low_private_key(r: const Res&, bid: i64, upval: i64) -> i64 {
+    if upval >= 0 { return PRIVATE_KEY | (upval << 1) | 1; }
+    return PRIVATE_KEY | (r.bindings[bid].slot << 1);
 }
 
-// Private references resolve lexically and may cross nested classes.
-fn low_private_ref(lc: const Lowerer&, m: Model&, a: const Ast&, owner: i64, name: i64) -> i64 {
-    var cid = owner;
-    while cid >= 0 {
-        let c = a.classes[cid];
-        for i in c.elems_len {
-            let p = a.props[c.elems_start+i];
-            if (p.flags & PF_PRIVATE) != 0 && p.key_atom == name { return low_private_atom(m, cid, name); }
-        }
-        cid = lc.class_parent[cid];
+fn low_private_ref(r: const Res&, eid: i64) -> i64 {
+    return low_private_key(r, r.expr_binding[eid], r.expr_upval[eid]);
+}
+
+fn low_private_decl(r: const Res&, index: i64, fid: i64) -> i64 {
+    let bid = r.private_binding[index];
+    let f = r.funcs[fid];
+    for i in f.upval_len {
+        if r.upvals[f.upval_start + i].binding_id == bid { return low_private_key(r, bid, i); }
     }
-    return low_private_atom(m, owner, name);
+    return low_private_key(r, bid, -1);
+}
+
+fn low_class_cell(ir: IrModule&, r: const Res&, bid: i64) {
+    ir_emit(ir, IR_TDZ_VAL, 0, 0, 0);
+    if r.bindings[bid].captured || r.bindings[bid].kind == BK_PRIVATE { ir_emit(ir, IR_CELL_NEW, 0, 0, 0); }
+    ir_emit(ir, IR_LOCAL_SET, r.bindings[bid].slot, 0, 0);
 }
 
 // Emit jump (break or continue) respecting any enclosing `finally` blocks!
@@ -607,7 +610,7 @@ recursive fn low_pat_assign(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
         if (me.flags & EF_COMPUTED) != 0 {
             ir_emit(ir, IR_ELEM_SET, 0, if ctx.is_strict { 1 } else { 0 }, 0);
         } else {
-            let prop = if (me.flags & EF_PRIVATE) != 0 { low_private_ref(lc, m, a, ctx.cur_class_id, me.b) } else { me.b };
+            let prop = if (me.flags & EF_PRIVATE) != 0 { low_private_ref(r, p.a) } else { me.b };
             ir_emit(ir, IR_PROP_SET, prop, if ctx.is_strict { 1 } else { 0 }, 0);
         }
         ir_emit(ir, IR_POP, 0, 0, 0);
@@ -757,9 +760,33 @@ recursive fn low_push_args_array(lc: Lowerer&, m: Model&, a: const Ast&, r: cons
     }
 }
 
+fn low_member_name(m: Model&, atom: i64, kind: i64, private_name: bool) -> i64 {
+    var name: u8[>..] = [];
+    if kind == PROP_GET { name.append("get "); }
+    if kind == PROP_SET { name.append("set "); }
+    if private_name { name.push('#'); }
+    name.append(model_atom_bytes(m, atom));
+    return model_intern(m, name[..]);
+}
+
 recursive fn low_instance_fields(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, cid: i64, derived: bool) {
     let cls = a.classes[cid];
     var slot: i64 = 0;
+    // Install every private method and accessor before the first field.
+    // The constructor environment holds one shared closure per method.
+    for i in cls.elems_len {
+        let p = a.props[cls.elems_start + i];
+        if (p.flags & (PF_PRIVATE | PF_STATIC)) != PF_PRIVATE || p.kind == PROP_FIELD { continue; }
+        if derived { ir_emit(ir, IR_LOCAL_GET, ctx.this_local, 0, 0); }
+        else { ir_emit(ir, IR_THIS, 0, 0, 0); }
+        let k = low_private_decl(r, cls.elems_start + i, ctx.func_id);
+        if p.kind != PROP_METHOD { ir_emit(ir, IR_STR, k, 0, 0); }
+        ir_emit(ir, IR_FIELD_KEY, slot, 0, 0);
+        slot += 1;
+        if p.kind == PROP_METHOD { ir_emit(ir, IR_DEF_PROP, k, 1, 0); }
+        else { ir_emit(ir, IR_DEF_ACCESSOR, if p.kind == PROP_GET { 0 } else { 1 }, 2, 0); }
+        ir_emit(ir, IR_POP, 0, 0, 0);
+    }
     for i in cls.elems_len {
         let p = a.props[cls.elems_start + i];
         if p.kind != PROP_FIELD || (p.flags & PF_STATIC) != 0 { continue; }
@@ -769,12 +796,15 @@ recursive fn low_instance_fields(lc: Lowerer&, m: Model&, a: const Ast&, r: cons
             ir_emit(ir, IR_FIELD_KEY, slot, 0, 0);
             slot += 1;
         }
-        if p.val_expr >= 0 { low_expr(lc, m, a, r, ir, ctx, p.val_expr); }
+        if p.val_expr >= 0 {
+            let name = if p.key_atom >= 0 { low_member_name(m, p.key_atom, p.kind, (p.flags & PF_PRIVATE) != 0) } else { -1 };
+            low_named_expr(lc, m, a, r, ir, ctx, p.val_expr, name);
+        }
         else { ir_emit(ir, IR_UNDEF, 0, 0, 0); }
         if (p.flags & PF_COMPUTED) != 0 {
             ir_emit(ir, IR_DEF_ELEM, 0, 0, 0);
         } else {
-            let k = if (p.flags & PF_PRIVATE) != 0 { low_private_atom(m, cid, p.key_atom) } else { p.key_atom };
+            let k = if (p.flags & PF_PRIVATE) != 0 { low_private_decl(r, cls.elems_start + i, ctx.func_id) } else { p.key_atom };
             ir_emit(ir, IR_DEF_PROP, k, 0, 0);
         }
         ir_emit(ir, IR_POP, 0, 0, 0);
@@ -784,6 +814,16 @@ recursive fn low_instance_fields(lc: Lowerer&, m: Model&, a: const Ast&, r: cons
 // Lower a class expression or declaration, leaving the class constructor JSVal on the stack.
 recursive fn low_class_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, cid: i64, inferred_name: i64) {
     let c = a.classes[cid];
+    let cbid = r.class_inner[cid];
+    if cbid >= 0 { low_class_cell(ir, r, cbid); }
+    for i in c.elems_len {
+        let index = c.elems_start + i;
+        let bid = r.private_binding[index];
+        if bid < 0 { continue; }
+        var seen = false;
+        for j in i { if r.private_binding[c.elems_start + j] == bid { seen = true; break; } }
+        if !seen { low_class_cell(ir, r, bid); }
+    }
     var super_local: i64 = -1;
     if c.super_expr >= 0 {
         super_local = low_alloc_temp(ctx);
@@ -810,13 +850,6 @@ recursive fn low_class_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
     ir_emit(ir, IR_PROP_GET, ATOM_PROTOTYPE, 0, 0);
     ir_emit(ir, IR_LOCAL_SET, proto_local, 0, 0);
 
-    // Bind inner class expression name if present.
-    let cbid = r.class_name_binding[cid];
-    if cbid >= 0 && r.bindings[cbid].func_id == ctx.func_id {
-        ir_emit(ir, IR_LOCAL_GET, ctor_local, 0, 0);
-        low_emit_binding_set(ir, m, r, cbid, -1, true, true);
-    }
-
     lc.class_parent[cid] = ctx.cur_class_id;
     ctx.cur_class_id = cid;
     // Compute keys in the enclosing execution context before static initialization.
@@ -828,7 +861,12 @@ recursive fn low_class_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
         }
     }
     var key_local = static_base;
+    var method_slot: i64 = 0;
     var slot: i64 = 0;
+    for i in c.elems_len {
+        let p = a.props[c.elems_start + i];
+        if (p.flags & (PF_PRIVATE | PF_STATIC)) == PF_PRIVATE && p.kind != PROP_FIELD { slot += 1; }
+    }
     for i in c.elems_len {
         let p = a.props[c.elems_start + i];
         let is_static = (p.flags & PF_STATIC) != 0;
@@ -838,25 +876,33 @@ recursive fn low_class_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
             lc.func_owner_class[mfid] = cid;
             lc.pending_funcs.push(mfid);
             let target_local = if is_static { ctor_local } else { proto_local };
+            let private_name = (p.flags & PF_PRIVATE) != 0;
+            let name_override = if p.key_atom >= 0 { low_member_name(m, p.key_atom, p.kind, private_name) + 1 } else { 0 };
+            if private_name && !is_static {
+                ir_emit(ir, IR_CLOSURE, mfid, target_local + 1, name_override);
+                ir_emit(ir, IR_SET_FIELD_KEY, method_slot, ctor_local, ctor_fid);
+                method_slot += 1;
+                continue;
+            }
             ir_emit(ir, IR_LOCAL_GET, target_local, 0, 0);
             if p.kind == PROP_GET || p.kind == PROP_SET {
                 if (p.flags & PF_COMPUTED) != 0 {
                     low_expr(lc, m, a, r, ir, ctx, p.key_expr);
                 } else {
-                    let k = if (p.flags & PF_PRIVATE) != 0 { low_private_atom(m, cid, p.key_atom) } else { p.key_atom };
+                    let k = if (p.flags & PF_PRIVATE) != 0 { low_private_decl(r, c.elems_start + i, ctx.func_id) } else { p.key_atom };
                     ir_emit(ir, IR_STR, k, 0, 0);
                 }
-                ir_emit(ir, IR_CLOSURE, mfid, target_local + 1, 0);
-                ir_emit(ir, IR_DEF_ACCESSOR, if p.kind == PROP_GET { 0 } else { 1 }, 1, 0);
+                ir_emit(ir, IR_CLOSURE, mfid, target_local + 1, name_override);
+                ir_emit(ir, IR_DEF_ACCESSOR, if p.kind == PROP_GET { 0 } else { 1 }, if private_name { 2 } else { 1 }, 0);
                 ir_emit(ir, IR_POP, 0, 0, 0);
             } else if (p.flags & PF_COMPUTED) != 0 {
                 low_expr(lc, m, a, r, ir, ctx, p.key_expr);
-                ir_emit(ir, IR_CLOSURE, mfid, target_local + 1, 0);
+                ir_emit(ir, IR_CLOSURE, mfid, target_local + 1, name_override);
                 ir_emit(ir, IR_DEF_ELEM, 0, 1, 0);
                 ir_emit(ir, IR_POP, 0, 0, 0);
             } else {
-                let k = if (p.flags & PF_PRIVATE) != 0 { low_private_atom(m, cid, p.key_atom) } else { p.key_atom };
-                ir_emit(ir, IR_CLOSURE, mfid, target_local + 1, 0);
+                let k = if (p.flags & PF_PRIVATE) != 0 { low_private_decl(r, c.elems_start + i, ctx.func_id) } else { p.key_atom };
+                ir_emit(ir, IR_CLOSURE, mfid, target_local + 1, name_override);
                 ir_emit(ir, IR_DEF_PROP, k, 1, 0);
                 ir_emit(ir, IR_POP, 0, 0, 0);
             }
@@ -873,6 +919,13 @@ recursive fn low_class_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
         }
     }
     ir.funcs[ctor_fid].field_key_count = slot;
+    // Computed keys see the class name in its temporal dead zone.
+    if cbid >= 0 {
+        ir_emit(ir, IR_LOCAL_GET, ctor_local, 0, 0);
+        low_emit_binding_set(ir, m, r, cbid, -1, true, true);
+    }
+    let previous_this = ctx.this_local;
+    ctx.this_local = ctor_local;
     var static_slot: i64 = 0;
     for i in c.elems_len {
         let p = a.props[c.elems_start + i];
@@ -886,8 +939,11 @@ recursive fn low_class_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
                 ir_emit(ir, IR_DEF_ELEM, 0, 0, 0);
                 ir_emit(ir, IR_POP, 0, 0, 0);
             } else {
-                let k = if (p.flags & PF_PRIVATE) != 0 { low_private_atom(m, cid, p.key_atom) } else { p.key_atom };
-                if p.val_expr >= 0 { low_expr(lc, m, a, r, ir, ctx, p.val_expr); }
+                let k = if (p.flags & PF_PRIVATE) != 0 { low_private_decl(r, c.elems_start + i, ctx.func_id) } else { p.key_atom };
+                if p.val_expr >= 0 {
+                    let field_name = low_member_name(m, p.key_atom, p.kind, (p.flags & PF_PRIVATE) != 0);
+                    low_named_expr(lc, m, a, r, ir, ctx, p.val_expr, field_name);
+                }
                 else { ir_emit(ir, IR_UNDEF, 0, 0, 0); }
                 ir_emit(ir, IR_DEF_PROP, k, 0, 0);
                 ir_emit(ir, IR_POP, 0, 0, 0);
@@ -896,6 +952,7 @@ recursive fn low_class_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
             low_stmt(lc, m, a, r, ir, ctx, p.val_expr);
         }
     }
+    ctx.this_local = previous_this;
     ctx.cur_class_id = lc.class_parent[cid];
     ir_emit(ir, IR_LOCAL_GET, ctor_local, 0, 0);
 }
@@ -927,7 +984,7 @@ recursive fn low_chain_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
             low_expr(lc, m, a, r, ir, ctx, e.b);
             ir_emit(ir, IR_ELEM_GET, 0, 0, 0);
         } else {
-            let prop = if (e.flags & EF_PRIVATE) != 0 { low_private_ref(lc, m, a, ctx.cur_class_id, e.b) } else { e.b };
+            let prop = if (e.flags & EF_PRIVATE) != 0 { low_private_ref(r, eid) } else { e.b };
             ir_emit(ir, IR_PROP_GET, prop, 0, 0);
         }
         return;
@@ -993,7 +1050,7 @@ recursive fn low_chain_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
             low_expr(lc, m, a, r, ir, ctx, e.b);
             ir_emit(ir, IR_ELEM_GET, 0, 0, 0);
         } else {
-            let prop = if (e.flags & EF_PRIVATE) != 0 { low_private_ref(lc, m, a, ctx.cur_class_id, e.b) } else { e.b };
+            let prop = if (e.flags & EF_PRIVATE) != 0 { low_private_ref(r, eid) } else { e.b };
             ir_emit(ir, IR_PROP_GET, prop, 0, 0);
         }
         return;
@@ -1329,7 +1386,7 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
             low_expr(lc, m, a, r, ir, ctx, e.b);
             ir_emit(ir, IR_ELEM_GET, 0, 0, 0);
         } else {
-            let prop = if (e.flags & EF_PRIVATE) != 0 { low_private_ref(lc, m, a, ctx.cur_class_id, e.b) } else { e.b };
+            let prop = if (e.flags & EF_PRIVATE) != 0 { low_private_ref(r, eid) } else { e.b };
             ir_emit(ir, IR_PROP_GET, prop, 0, 0);
         }
         return;
@@ -1397,7 +1454,7 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
                     low_expr(lc, m, a, r, ir, ctx, ce.b);
                     ir_emit(ir, IR_ELEM_GET, 0, 0, 0);
                 } else {
-                    let prop = if (ce.flags & EF_PRIVATE) != 0 { low_private_ref(lc, m, a, ctx.cur_class_id, ce.b) } else { ce.b };
+                    let prop = if (ce.flags & EF_PRIVATE) != 0 { low_private_ref(r, e.a) } else { ce.b };
                     ir_emit(ir, IR_PROP_GET, prop, 0, 0);
                 }
             }
@@ -1529,7 +1586,7 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
                 ir_emit(ir, IR_ELEM_SET, 0, if ctx.is_strict { 1 } else { 0 }, 0);
                 ir_emit(ir, IR_POP, 0, 0, 0);
             } else {
-                let prop = if (tgt.flags & EF_PRIVATE) != 0 { low_private_ref(lc, m, a, ctx.cur_class_id, tgt.b) } else { tgt.b };
+                let prop = if (tgt.flags & EF_PRIVATE) != 0 { low_private_ref(r, e.a) } else { tgt.b };
                 ir_emit(ir, IR_LOCAL_GET, obj_tmp, 0, 0);
                 ir_emit(ir, IR_PROP_GET, prop, 0, 0);
                 ir_emit(ir, IR_TO_NUM, 0, 0, 0);
@@ -1554,7 +1611,7 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
     }
 
     if e.kind == EXPR_PRIVATE_IN {
-        let k = low_private_ref(lc, m, a, ctx.cur_class_id, e.a);
+        let k = low_private_ref(r, eid);
         ir_emit(ir, IR_STR, k, 0, 0);
         low_expr(lc, m, a, r, ir, ctx, e.b);
         ir_emit(ir, IR_IN, 0, 0, 0);
@@ -1705,7 +1762,7 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
                 ir_emit(ir, IR_ELEM_SET, 0, if ctx.is_strict { 1 } else { 0 }, 0);
                 return;
             }
-            let prop = if (tgt.flags & EF_PRIVATE) != 0 { low_private_ref(lc, m, a, ctx.cur_class_id, tgt.b) } else { tgt.b };
+            let prop = if (tgt.flags & EF_PRIVATE) != 0 { low_private_ref(r, e.a) } else { tgt.b };
             if e.op == AOP_EQ {
                 ir_emit(ir, IR_LOCAL_GET, obj_tmp, 0, 0);
                 low_expr(lc, m, a, r, ir, ctx, e.b);
@@ -2462,6 +2519,7 @@ fn low_init_func_bindings(ir: IrModule&, r: const Res&, func_id: i64) {
             ir_emit(ir, IR_GLOBAL_DECL, b.atom, 0, 0);
             continue;
         }
+        if b.kind == BK_PRIVATE { continue; }
         if b.kind == BK_THIS {
             if b.captured {
                 ir_emit(ir, IR_THIS, 0, 0, 0);

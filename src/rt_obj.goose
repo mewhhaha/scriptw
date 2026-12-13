@@ -855,6 +855,46 @@ fn w_array_lookup(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, key: i64
     w_end(b);
 }
 
+fn w_private_key(b: u8[>..]&, key: i64) {
+    w_local_get(b, key); w_i64_const(b, TAG_MASK | PRIVATE_KEY); w_i64_and(b);
+    w_i64_const(b, TAG_SYM | PRIVATE_KEY); w_i64_eq(b);
+}
+
+// Private elements bypass [[Get]], [[Set]], proxies and prototype walks.
+// Their mutability is independent of ordinary property integrity levels.
+fn w_private_access(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, write: bool) {
+    let entry: i64 = if write { 6 } else { 4 };
+    let method: i64 = if write { 12 } else { 10 };
+    w_private_key(b, 1);
+    w_if(b, WT_VOID);
+        w_is_objlike_local(b, 0); w_i32_eqz(b);
+        w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Invalid private receiver"); w_end(b);
+        w_local_get(b, 0); w_i32_wrap_i64(b); w_local_get(b, 1); w_call(b, rt.fn_prop_find_own);
+        w_local_tee(b, entry); w_i32_eqz(b);
+        w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Receiver lacks private member"); w_end(b);
+        w_local_get(b, entry); w_i32_load(b, 32); w_i32_const(b, PDF_ACCESSOR); w_i32_and(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, entry); w_i64_load(b, if write { 24 } else { 16 }); w_local_set(b, method);
+            w_has_tag_local(b, method, TAG_FN); w_i32_eqz(b);
+            w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Missing private accessor"); w_end(b);
+            w_local_get(b, method); w_local_get(b, 0);
+            if write {
+                w_i32_const(b, 8); w_call(b, rt.fn_alloc); w_local_tee(b, 10); w_local_get(b, 2); w_i64_store(b, 0);
+                w_local_get(b, 10); w_i32_const(b, 1);
+            } else { w_global_get(b, rt.g_arg_sp); w_i32_const(b, 0); }
+            w_i64_const(b, JS_UNDEF); w_call(b, rt.fn_call);
+            if write { w_drop(b); w_local_get(b, 2); }
+            w_return(b);
+        w_end(b);
+        if write {
+            w_local_get(b, entry); w_i32_load(b, 32); w_i32_const(b, PDF_PRIVATE_METHOD); w_i32_and(b);
+            w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Cannot write private method"); w_end(b);
+            w_local_get(b, entry); w_local_get(b, 2); w_i64_store(b, 8); w_local_get(b, 2);
+        } else { w_local_get(b, entry); w_i64_load(b, 8); }
+        w_return(b);
+    w_end(b);
+}
+
 fn emit_rt_prop_get(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
     w_local_get(b, 0); w_local_get(b, 1); w_local_get(b, 0); w_call(b, rt.fn_get_receiver);
@@ -863,6 +903,7 @@ fn emit_rt_prop_get(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     // params: 0=target, 1=key, 2=receiver
     // locals i32: 3=cur_ptr, 4=entry, 5=idx, 6=tmp, 7=kind, 8=elem_ptr
     // locals i64: 9=norm_key, 10=getter. Local f64: 11=tmp_f
+    w_private_access(b, wm, rt, m, false);
     // Throw TypeError on null / undefined property access!
     w_local_get(b, 0); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
     w_local_get(b, 0); w_i64_const(b, JS_NULL); w_i64_eq(b); w_i32_or(b);
@@ -1067,6 +1108,7 @@ fn emit_rt_prop_get(wm: WasmModule&, rt: RtPlan&, m: Model&) {
 // rt_prop_set(obj_val: i64, key_val: i64, val: i64, strict: i32) -> i64 (returns val)
 fn emit_rt_prop_set(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
+    w_private_access(b, wm, rt, m, true);
     // params: 0=obj_val, 1=key_val, 2=val, 3=strict
     // locals i32: 4=ptr, 5=idx, 6=entry, 7=cur, 8=tmp, 9=data_ptr, 10=sp
     // locals i64: 11=norm_key, 12=setter
@@ -1668,6 +1710,11 @@ fn emit_rt_in(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_if(b, WT_VOID);
         w_i32_const(b, 1); w_push_static_str(b, wm, rt, m, "Cannot use 'in' operator to search in non-object");
         w_call(b, rt.fn_throw_err);
+    w_end(b);
+    w_private_key(b, 0);
+    w_if(b, WT_VOID);
+        w_i64_const(b, JS_TRUE); w_i64_const(b, JS_FALSE);
+        w_local_get(b, 1); w_i32_wrap_i64(b); w_local_get(b, 0); w_call(b, rt.fn_prop_find_own); w_select(b); w_return(b);
     w_end(b);
     // Proxy `has` trap dispatch!
     w_local_get(b, 1); w_i32_wrap_i64(b); w_local_tee(b, 2); w_i32_load(b, 0); w_i32_const(b, OK_PROXY); w_i32_eq(b);
