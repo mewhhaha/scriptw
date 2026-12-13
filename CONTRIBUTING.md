@@ -63,6 +63,56 @@ Never branch on Test262 file paths, source comments, or assertion strings to man
 
 All runs below used the release Goose compiler on Linux x86-64 on 2026-12-13 with the pinned Test262 revision `6a4268a9354a545d41c3b62efebc478ed8c521f4`. The native runner used `wtime-aot --backend x64 --baseline`. A dual-mode file contributes two executions with `--both-modes`. The selections overlap and their totals cannot be added.
 
+### Full run at `f854dd815`
+
+The frozen compiler ran 53,616 files in 2,463 seconds. Of 102,994 executions, **51,171 passed, 48,182 failed and 3,641 explicitly reported unsupported dynamic evaluation**. That is 9,355 more passes than at `5948b5da9`. The failures include 81 runtime timeouts, eight Wasm validation failures and 1,412 missing early errors. Temporal accounts for 13,268 failures across `built-ins` and `intl402`.
+
+```sh
+ulimit -c 0
+export TMPDIR="$PWD/tmp"
+python3 scripts/run_test262.py --paths . --both-modes --jobs 8 --timeout 3 --json results.json >report 2>progress
+```
+
+### Targeted runs after `f854dd815`
+
+These results cover later commits. The eight validation failures all came from `yield` in computed class field names. The replay used the full report saved as `build/test262-f854dd815.json`. The `Reflect.set` tests follow the pinned receiver rules, including a case where Node.js v24.19.0 coerces a value that the pinned tests require leaving untouched.
+
+| Revision | Selection | Files | Executions | Passed | Failed | Unsupported |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `aedf1ade2` | Synchronous generators and yield | 703 | 1,347 | 1,301 | 0 | 46 |
+| `19d77bd12` | Async generators | 995 | 1,944 | 1,909 | 0 | 35 |
+| `19d77bd12` | Async functions and await | 207 | 374 | 359 | 0 | 15 |
+| `85c3b467d` | for…of | 751 | 1,442 | 1,412 | 7 | 23 |
+| `2ac082fb5` | for await…of | 1,234 | 2,431 | 2,431 | 0 | 0 |
+| `cc353f62f` | Arguments and with | 444 | 642 | 618 | 2 | 22 |
+| `2bfff781c` | Map, Set, WeakMap and WeakSet | 813 | 1,620 | 1,608 | 0 | 12 |
+| `8a684e619` | Object and Reflect defineProperty | 1,143 | 2,274 | 2,214 | 54 | 6 |
+| `ad06dc645` | Class element syntax | 502 | 1,004 | 1,004 | 0 | 0 |
+| `ad06dc645` | All AOT errors at f854dd815 | 4 | 8 | 8 | 0 | 0 |
+| `a2bfc025f` | WeakRef, BigInt views and typed array internals | 406 | 786 | 770 | 2 | 14 |
+| `a2bfc025f` | Typed array slice and subarray | 159 | 318 | 304 | 0 | 14 |
+| `cc353f62f` | TypedArray | 1,453 | 2,890 | 886 | 1,806 | 198 |
+| `e616987bb` | TypedArray | 1,453 | 2,890 | 2,282 | 410 | 198 |
+
+Commands in table order, run from the corresponding checkout with a writable temporary directory and a release compiler. Each report path is relative to that checkout.
+
+```sh
+python3 scripts/run_test262.py --paths built-ins/GeneratorPrototype,built-ins/GeneratorFunction,language/expressions/generators,language/expressions/yield,language/statements/generators --both-modes --jobs 6 --json ../gen13.json
+python3 scripts/run_test262.py --paths built-ins/AsyncGeneratorPrototype,built-ins/AsyncGeneratorFunction,language/statements/async-generator,language/expressions/async-generator --both-modes --jobs 4 --json ../ag14.json
+python3 scripts/run_test262.py --paths built-ins/AsyncFunction,language/statements/async-function,language/expressions/async-function,language/expressions/await --both-modes --jobs 3 --json ../af14.json
+python3 scripts/run_test262.py --paths language/statements/for-of --both-modes --jobs 3 --json ../fo7.json
+python3 scripts/run_test262.py --paths language/statements/for-await-of --both-modes --jobs 3 --json ../fa16.json
+python3 scripts/run_test262.py --paths language/arguments-object,language/statements/with --both-modes --jobs 3 --json ../arg18.json
+python3 scripts/run_test262.py --paths built-ins/WeakMap,built-ins/WeakSet,built-ins/Map,built-ins/Set --both-modes --jobs 4 --json ../weak17.json
+python3 scripts/run_test262.py --paths built-ins/Object/defineProperty,built-ins/Reflect/defineProperty --both-modes --jobs 3 --json ../defs15.json
+python3 scripts/run_test262.py --paths language/expressions/class/elements/syntax,language/statements/class/elements/syntax --both-modes --jobs 4 --json build/cl19.json
+cases=$(python3 -c 'import json;print(",".join(sorted(set(x["test"].split(" [")[0] for x in json.load(open("build/test262-f854dd815.json"))["failures"] if x["category"]=="aot_error"))))'); python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 3 --json build/bad19.json
+python3 scripts/run_test262.py --paths built-ins/WeakRef,built-ins/TypedArrayConstructors/BigInt64Array,built-ins/TypedArrayConstructors/BigUint64Array,built-ins/TypedArrayConstructors/ctors-bigint,built-ins/TypedArrayConstructors/internals --both-modes --jobs 3 --json ../ta21.json
+python3 scripts/run_test262.py --paths built-ins/TypedArray/prototype/subarray,built-ins/TypedArray/prototype/slice --both-modes --jobs 3 --json ../sub21.json
+python3 scripts/run_test262.py --paths built-ins/TypedArray --both-modes --jobs 5 --json ../tp18.json
+python3 scripts/run_test262.py --paths built-ins/TypedArray --both-modes --jobs 5 --json ../tp23.json
+```
+
 ### Full baseline at `5948b5da9`
 
 The frozen build ran all 53,616 files in 1,789 seconds. Of 102,994 executions, 41,816 passed, 57,874 failed and 3,304 reported unsupported dynamic evaluation. The failures include 226 timeouts, 152 AOT validation errors, 3,065 missing early errors and 4,159 incomplete async tests. Temporal accounts for 13,268 failures across `built-ins` and `intl402`. Module loading, test host coverage and runtime behavior all affect these results.
@@ -147,6 +197,9 @@ python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 3 --json rep
 | `src/rt_obj.goose` | Strings, objects, prototypes, arrays, iterators, closures, calls, classes |
 | `src/rt_bigint.goose` | Variable-width BigInt arithmetic, binary64 conversion and decimal formatting |
 | `src/rt_buffer.goose` | ArrayBuffer, single-instance SharedArrayBuffer and DataView operations |
+| `src/generator.goose` | Suspension points, resume blocks and operand stack preservation |
+| `src/rt_collection.goose` | Collection storage, iterators, grouping and Set operations |
+| `src/rt_typed.goose` | Typed array view creation, element algorithms and species checks |
 | `src/rt_extra.goose` | `JSON.stringify`/`parse`, `RegExp`, `Promise` + microtask queue |
 | `src/rt_builtins.goose` | Realm initialization (`rt_init_realm`) and builtin method dispatch |
 | `src/codegen.goose` | IR → Wasm function emission, minimal WASI fast path, `_start` entry point |
