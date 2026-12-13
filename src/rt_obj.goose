@@ -1173,7 +1173,16 @@ fn emit_rt_prop_set(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_get(b, 2); w_return(b);
         w_end(b);
     }
-    // Array fast path: numeric index & `.length` truncation!
+    w_boxed_string(b, 0, 12);
+    w_if(b, WT_VOID);
+        w_property_key(b, rt, 1);
+        emit_try_index(b, rt, 1, 13); w_string_length(b, rt, 12); w_i32_lt_u(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 3); w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Read-only string index"); w_end(b);
+            w_local_get(b, 2); w_return(b);
+        w_end(b);
+    w_end(b);
+    // Array fast path: numeric index and length truncation.
     w_has_tag_local(b, 0, TAG_ARR);
     w_if(b, WT_I32);
         w_local_get(b, 4); w_i32_load(b, 12);
