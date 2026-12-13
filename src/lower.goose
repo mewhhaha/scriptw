@@ -65,7 +65,7 @@ fn low_alloc_temp(ctx: LowerCtx&) -> i64 {
 fn low_emit_binding_get(ir: IrModule&, r: const Res&, bid: i64, upval: i64) {
     let b = r.bindings[bid];
     if b.kind == BK_IMPORT {
-        ir_emit(ir, IR_MODULE_GET, b.import_unit, 0, 0);
+        ir_emit(ir, IR_MODULE_GET, b.import_unit, if b.import_name == -2 { 2 } else { 0 }, 0);
         if b.import_name >= 0 { ir_emit(ir, IR_PROP_GET, b.import_name, 0, 0); }
         return;
     }
@@ -1107,6 +1107,15 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
 
     if e.kind == EXPR_OBJECT {
         ir_emit(ir, IR_NEW_OBJ, 0, 0, 0);
+        var home: i64 = 0;
+        for i in e.b {
+            let k = a.props[e.a+i].kind;
+            if k == PROP_METHOD || k == PROP_GET || k == PROP_SET {
+                home = low_alloc_temp(ctx) + 1;
+                ir_emit(ir, IR_LOCAL_TEE, home-1, 0, 0);
+                break;
+            }
+        }
         for i in e.b {
             let p = a.props[e.a + i];
             if p.kind == PROP_SPREAD {
@@ -1120,17 +1129,17 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
                 } else {
                     ir_emit(ir, IR_STR, p.key_atom, 0, 0);
                 }
-                ir_emit(ir, IR_CLOSURE, fid, 0, 0);
+                ir_emit(ir, IR_CLOSURE, fid, home, 0);
                 ir_emit(ir, IR_DEF_ACCESSOR, if p.kind == PROP_GET { 0 } else { 1 }, 0, 0);
             } else if p.kind == PROP_METHOD {
                 let fid = p.val_expr + 1;
                 lc.pending_funcs.push(fid);
                 if (p.flags & PF_COMPUTED) != 0 {
                     low_expr(lc, m, a, r, ir, ctx, p.key_expr);
-                    ir_emit(ir, IR_CLOSURE, fid, 0, 0);
+                    ir_emit(ir, IR_CLOSURE, fid, home, 0);
                     ir_emit(ir, IR_DEF_ELEM, 0, 0, 0);
                 } else {
-                    ir_emit(ir, IR_CLOSURE, fid, 0, 0);
+                    ir_emit(ir, IR_CLOSURE, fid, home, 0);
                     ir_emit(ir, IR_DEF_PROP, p.key_atom, 0, 0);
                 }
             } else {
@@ -1767,7 +1776,7 @@ recursive fn low_statement_list(lc: Lowerer&, m: Model&, a: const Ast&, r: const
     }
     for i in count {
         let s = a.stmts[a.ids[first+i]];
-        if (s.kind == STMT_IMPORT || s.kind == STMT_EXPORT_NAMED) && s.d >= 0 {
+        if ((s.kind == STMT_IMPORT && s.flags == 0) || s.kind == STMT_EXPORT_NAMED) && s.d >= 0 {
             ir_emit(ir, IR_MODULE_LOAD, s.d, 0, 0);
         }
     }
@@ -2537,6 +2546,7 @@ fn lower_program(m: Model&, a: const Ast&, r: const Res&, ir: IrModule&) {
         ctrl_depth: 0,
     };
     let ops0_start = ir.ops.len;
+    ir.has_defer = a.has_defer;
     ir.unit_count = a.units.len;
     ir.module_slots = r.module_slots;
     for req in a.requests { ir.requests.push(req); }
@@ -2569,6 +2579,9 @@ fn lower_program(m: Model&, a: const Ast&, r: const Res&, ir: IrModule&) {
         let bid = r.export_binding[i];
         let slot = if bid < 0 { bid } else { r.bindings[bid].module_slot };
         ir_emit(ir, IR_MODULE_EXPORT, ex.owner, ex.name, slot);
+    }
+    if a.has_defer {
+        for i in a.units.len { ir_emit(ir, IR_MODULE_ARM, i, 0, 0); }
     }
     low_statement_list(lc, m, a, r, ir, ctx0, a.root_start, a.root_len);
     ir_emit(ir, IR_UNDEF, 0, 0, 0);

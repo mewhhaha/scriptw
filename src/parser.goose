@@ -1766,6 +1766,11 @@ recursive fn parse_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState, single: 
         let mark = a.id_stack.len;
         let from = l.cur.kind != TK_STR;
         var list = from;
+        let deferred = l.cur.kind == TK_IDENT && model_atom_bytes(m, l.cur.atom) == "defer" && lex_peek(l, m).kind == TK_STAR;
+        if deferred {
+            if (l.cur.flags & TF_ESCAPED) != 0 { model_error(m, DIAG_SYNTAX, pos, "escaped defer"); }
+            lex_next(l, m);
+        }
         if from && parse_is_ident_like(l.cur) {
             let local = parse_ident_atom(l, m, nst);
             a.id_stack.push(ATOM_DEFAULT);
@@ -1778,7 +1783,7 @@ recursive fn parse_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState, single: 
             if l.cur.atom != ATOM_AS || (l.cur.flags & TF_ESCAPED) != 0 { model_error(m, DIAG_SYNTAX, pos, "expected as"); }
             lex_next(l, m);
             let local = parse_ident_atom(l, m, nst);
-            a.id_stack.push(-1);
+            a.id_stack.push(if deferred { -2 } else { -1 });
             a.id_stack.push(local);
         } else if list {
             parse_expect(l, m, TK_LBRACE, "expected named imports");
@@ -1799,7 +1804,7 @@ recursive fn parse_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState, single: 
         }
         let spec = parse_module_source(l, m, a, from);
         let first, count = ast_commit_ids(a, mark);
-        return ast_add_stmt(a, StmtNode { kind: STMT_IMPORT, a: spec, b: first, c: count, pos: pos });
+        return ast_add_stmt(a, StmtNode { kind: STMT_IMPORT, a: spec, b: first, c: count, flags: if deferred { 1 } else { 0 }, pos: pos });
     }
 
     // Labeled statement: `ident : stmt`

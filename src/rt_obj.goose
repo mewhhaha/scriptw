@@ -487,10 +487,32 @@ fn w_index_entry(b: u8[>..]&, rt: const RtPlan&) {
     w_local_get(b, 4); w_i32_store(b, 0);
 }
 
-fn emit_rt_prop_find_own(wm: WasmModule&, rt: const RtPlan&) {
+// Deferred namespaces ignore symbols and "then". All other property
+// queries evaluate the initializer first, even for an absent key.
+fn w_touch_module(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, ptr: i64, key: i64) {
+    if !rt.has_defer { return; }
+    w_local_get(b, ptr); w_i32_load(b, 0); w_i32_const(b, OK_MODULE); w_i32_eq(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, ptr); w_i32_load(b, 32);
+        w_if(b, WT_VOID);
+            if key >= 0 {
+                w_has_tag_local(b, key, TAG_SYM);
+                w_local_get(b, key); w_push_static_str(b, wm, rt, m, "then"); w_call(b, rt.fn_seq);
+                w_i32_or(b); w_i32_eqz(b); w_if(b, WT_VOID);
+            }
+            w_local_get(b, ptr); w_i32_load(b, 32); w_i32_load(b, 16); w_i32_const(b, 1); w_i32_eq(b);
+            w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Deferred module is already evaluating"); w_end(b);
+            w_local_get(b, ptr); w_i32_load(b, 32); w_call(b, rt.fn_module_load); w_drop(b);
+            if key >= 0 { w_end(b); }
+        w_end(b);
+    w_end(b);
+}
+
+fn emit_rt_prop_find_own(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
     // params: 0=obj_ptr, 1=key_val; locals i32: 2=props, 3=len, 4=i, 5=entry
     w_local_get(b, 0); w_i32_eqz(b); w_if(b, WT_VOID); w_i32_const(b, 0); w_return(b); w_end(b);
+    w_touch_module(b, wm, rt, m, 0, 1);
     w_local_get(b, 0); w_i32_load(b, 16); w_i32_const(b, PROP_INDEX_MIN); w_i32_ge_u(b);
     w_if(b, WT_VOID);
         w_local_get(b, 0); w_local_get(b, 1); w_call(b, rt.fn_prop_bucket); w_i32_load(b, 0); w_local_tee(b, 5);

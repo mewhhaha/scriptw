@@ -2174,6 +2174,9 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_is_objlike_local(b, 15);
         w_if(b, WT_VOID);
             w_local_get(b, 15); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, OK_PROXY); w_i32_eq(b);
+            if rt.fn_module_load >= 0 {
+                w_local_get(b, 15); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, OK_MODULE); w_i32_eq(b); w_i32_or(b);
+            }
             w_if(b, WT_VOID);
                 // Preserve trap order. Re-read each descriptor after ownKeys.
                 w_i32_const(b, BI_OBJ_GET_OWN_NAMES); w_i64_const(b, JS_UNDEF); w_local_get(b, 2); w_local_get(b, 3); w_i64_const(b, JS_UNDEF);
@@ -2867,6 +2870,10 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         // Filter proxy keys only after validation, preserving the trap order.
         w_is_objlike_local(b, 15);
         w_if(b, WT_VOID);
+            if rt.has_defer {
+                w_local_get(b, 15); w_i32_wrap_i64(b); w_local_set(b, 9);
+                w_touch_module(b, wm, rt, m, 9, -1);
+            }
             w_local_get(b, 15); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, OK_PROXY); w_i32_eq(b);
             w_if(b, WT_VOID);
                 w_i32_const(b, BI_REFLECT_OWN_KEYS); w_i64_const(b, JS_UNDEF); w_local_get(b, 2); w_local_get(b, 3); w_i64_const(b, JS_UNDEF);
@@ -3114,7 +3121,14 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_bi_arg(b, 0); w_local_set(b, 15);
         w_is_objlike_local(b, 15);
         w_if(b, WT_VOID);
-            w_local_get(b, 15); w_i32_wrap_i64(b); w_local_tee(b, 9);
+            w_local_get(b, 15); w_i32_wrap_i64(b); w_local_set(b, 9);
+            if rt.fn_module_load >= 0 {
+                w_touch_module(b, wm, rt, m, 9, -1);
+                w_local_get(b, 9); w_i32_load(b, 0); w_i32_const(b, OK_MODULE); w_i32_eq(b);
+                w_local_get(b, 9); w_i32_load(b, 12); w_i32_const(b, 1); w_i32_gt_u(b); w_i32_and(b);
+                w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Cannot freeze a namespace with exports"); w_end(b);
+            }
+            w_local_get(b, 9);
             w_local_get(b, 9); w_i32_load(b, 20); w_i32_const(b, OF_FROZEN | OF_SEALED | OF_NO_EXT); w_i32_or(b); w_i32_store(b, 20);
             w_local_get(b, 9); w_i32_load(b, 12); w_local_set(b, 8);
             w_i32_const(b, 0); w_local_set(b, 5);

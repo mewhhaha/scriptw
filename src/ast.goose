@@ -281,6 +281,7 @@ struct ModuleExport {
 
 root struct Ast {
     units: ModuleUnit[>..] = [],
+    has_defer: bool = false,
     requests: ModuleRequest[>..] = [],
     exports: ModuleExport[>..] = [],
     exprs: ExprNode[>..] = [],

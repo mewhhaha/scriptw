@@ -103,9 +103,10 @@ const IR_SET_PROTO: i64 = 95;   // [obj, proto] -> [obj]
 const IR_GET_PROTO: i64 = 96;   // [obj] -> [proto]
 const IR_ENUM_BEGIN: i64 = 97; // [value] -> [for-in state]
 const IR_MODULE_REGISTER: i64 = 155; // closure -> () with unit id, initial state
-const IR_MODULE_EXPORT: i64 = 156; // unit, public name, cell slot or -2-unit
+const IR_MODULE_EXPORT: i64 = 156; // unit, public name, cell slot or encoded namespace
 const IR_MODULE_GET: i64 = 157; // push namespace or import.meta
 const IR_MODULE_LOAD: i64 = 158; // evaluate static dependency
+const IR_MODULE_ARM: i64 = 160; // activate deferred namespace after linking
 const IR_DYNAMIC_IMPORT: i64 = 159; // [specifier, options] -> Promise
 const IR_RESOURCE_BEGIN: i64 = 152; // [] -> [capability]
 const IR_RESOURCE_ADD: i64 = 153;   // [capability, value] -> [value], a = hint
@@ -207,6 +208,7 @@ struct IrFunc {
 }
 
 root struct IrModule {
+    has_defer: bool = false,
     unit_count: i64 = 0,
     module_slots: i64 = 0,
     requests: ModuleRequest[>..] = [],
@@ -338,6 +340,7 @@ fn ir_op_name(code: i64) -> const u8[:] {
     if code == IR_MODULE_EXPORT { return "module.export"; }
     if code == IR_MODULE_GET { return "module.get"; }
     if code == IR_MODULE_LOAD { return "module.load"; }
+    if code == IR_MODULE_ARM { return "module.arm"; }
     if code == IR_DYNAMIC_IMPORT { return "import"; }
     if code == IR_RESOURCE_BEGIN { return "resource_begin"; }
     if code == IR_RESOURCE_ADD { return "resource_add"; }

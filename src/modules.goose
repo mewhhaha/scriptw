@@ -74,6 +74,7 @@ fn module_collect(m: Model&, a: Ast&, owner: i64, expr_start: i64) {
         let sid = a.ids[unit.first+i];
         let s = a.stmts[sid];
         if s.kind == STMT_IMPORT {
+            if s.flags != 0 { a.has_defer = true; }
             let target = module_request(m, a, owner, s.a);
             a.stmts[sid].d = target;
         } else if s.kind == STMT_EXPORT_NAMED {
@@ -104,6 +105,7 @@ fn module_collect(m: Model&, a: Ast&, owner: i64, expr_start: i64) {
     for j in a.exprs.len - expr_start {
         let id = expr_start+j;
         let e = a.exprs[id];
+        if e.kind == EXPR_IMPORT && e.op == 2 { a.has_defer = true; }
         if e.kind == EXPR_META || e.kind == EXPR_IMPORT { a.exprs[id].c = owner; }
         if e.kind == EXPR_IMPORT && e.a >= 0 && a.exprs[e.a].kind == EXPR_STR {
             let _target = module_request(m, a, owner, a.exprs[e.a].a);
@@ -189,7 +191,8 @@ fn discover_modules(m: Model&, a: Ast&, source_name: const u8[:]) {
     a.root_len = a.units[0].count;
 }
 
-// A resolved export is a binding id, or -2-unit for a namespace. A cycle
+// A resolved export is a binding id, or -2-2*unit for a namespace
+// with one additional bit for deferred imports. A cycle
 // without a defining binding and an ambiguous star export both fail lookup.
 fn module_lookup(a: const Ast&, owner: i64, name: i64) -> i64 {
     for i in a.exports.len {
@@ -212,7 +215,7 @@ fn module_binding(a: const Ast&, r: const Res&, index: i64) -> i64 {
             target = r.bindings[bid].import_unit;
             name = r.bindings[bid].import_name;
         }
-        if name < 0 { return -2-target; }
+        if name < 0 { return -2-2*target - (if name == -2 { 1 } else { 0 }); }
         current = module_lookup(a, target, name);
     }
     return -1;

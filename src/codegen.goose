@@ -343,7 +343,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_local_set(b, js_loc_base + op.a);
         } else if c == IR_LOCAL_TEE {
             w_local_tee(b, js_loc_base + op.a);
-        } else if c >= IR_MODULE_REGISTER && c <= IR_DYNAMIC_IMPORT {
+        } else if c >= IR_MODULE_REGISTER && c <= IR_MODULE_ARM {
             emit_module_op(b, wm, rt, m, op, S1, T0);
         } else if c == IR_CELL_NEW {
             w_local_set(b, T0);
@@ -1406,6 +1406,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
 
     // 4. Register runtime globals.
     if ir.unit_count > 0 {
+        rt.has_defer = ir.has_defer;
         rt.module_base = rt.data_end;
         rt.data_end += ir.unit_count * MODULE_SIZE;
         rt.module_cells = rt.data_end;
@@ -1767,7 +1768,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_new_obj(wm, rt);
     emit_rt_typed_length(wm, rt);
     emit_rt_prop_bucket(wm, rt);
-    emit_rt_prop_find_own(wm, rt);
+    emit_rt_prop_find_own(wm, rt, m);
     emit_rt_prop_def_raw(wm, rt);
     emit_rt_index_key(wm, rt);
     emit_rt_typed_index(wm, rt, m);

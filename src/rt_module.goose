@@ -9,7 +9,7 @@ import rt_core;
 import rt_obj;
 import rt_promise;
 
-// +0 namespace, +8 initializer, +16 state, +24 cached exception, +32 meta.
+// +0 namespace, +8 initializer, +16 state, +24 cached exception, +32 meta, +40 deferred namespace.
 fn module_addr(rt: const RtPlan&, index: i64) -> i64 {
     return rt.module_base + MODULE_SIZE * index;
 }
@@ -20,30 +20,41 @@ fn emit_module_op(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, op: IrOp
         w_local_set(b, tmp);
         w_i32_const(b, addr); w_local_get(b, tmp); w_i64_store(b, 8);
         w_i32_const(b, addr); w_i32_const(b, op.b); w_i32_store(b, 16);
-        w_i32_const(b, addr); w_i32_const(b, 0); w_call(b, rt.fn_new_obj); w_local_tee(b, tmp); w_i64_store(b, 0);
-        w_local_get(b, tmp); w_i32_wrap_i64(b); w_local_set(b, ptr);
-        w_local_get(b, ptr); w_i32_const(b, OK_MODULE); w_i32_store(b, 0);
-        w_local_get(b, ptr); w_i32_const(b, OF_NO_EXT); w_i32_store(b, 20);
-        w_local_get(b, ptr); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
-        w_push_static_str(b, wm, rt, m, "Module"); w_i32_const(b, 0); w_call(b, rt.fn_prop_def_raw);
+        let count = if rt.has_defer { 2 } else { 1 };
+        for i in count {
+            w_i32_const(b, addr); w_i32_const(b, 0); w_call(b, rt.fn_new_obj); w_local_tee(b, tmp); w_i64_store(b, 40*i);
+            w_local_get(b, tmp); w_i32_wrap_i64(b); w_local_set(b, ptr);
+            w_local_get(b, ptr); w_i32_const(b, OK_MODULE); w_i32_store(b, 0);
+            w_local_get(b, ptr); w_i32_const(b, OF_NO_EXT); w_i32_store(b, 20);
+            w_local_get(b, ptr); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
+            if i == 0 { w_push_static_str(b, wm, rt, m, "Module"); }
+            else { w_push_static_str(b, wm, rt, m, "Deferred Module"); }
+            w_i32_const(b, 0); w_call(b, rt.fn_prop_def_raw);
+        }
         w_i32_const(b, addr); w_i32_const(b, 0); w_call(b, rt.fn_new_obj); w_i64_store(b, 32);
     } else if op.code == IR_MODULE_EXPORT {
-        w_i32_const(b, addr); w_i32_load(b, 0); w_local_set(b, ptr);
-        w_local_get(b, ptr); w_push_static_str_atom(b, wm, rt, m, op.b);
-        if op.c < 0 {
-            w_i32_const(b, module_addr(rt, -2-op.c)); w_i64_load(b, 0);
-        } else { w_i64_const(b, JS_TDZ); }
-        w_i32_const(b, PDF_ENUM | PDF_WRITABLE); w_call(b, rt.fn_prop_def_raw);
-        if op.c >= 0 {
-            let cell = rt.module_cells + op.c * 8;
-            if op.a != 0 {
-                w_i32_const(b, cell); w_i64_const(b, JS_TDZ); w_i64_store(b, 0);
+        let count = if rt.has_defer && model_atom_bytes(m, op.b) != "then" { 2 } else { 1 };
+        for i in count {
+            w_i32_const(b, addr); w_i32_load(b, 40*i); w_local_set(b, ptr);
+            w_local_get(b, ptr); w_push_static_str_atom(b, wm, rt, m, op.b);
+            if op.c < 0 {
+                let ns = -2-op.c;
+                w_i32_const(b, module_addr(rt, ns/2)); w_i64_load(b, 40*(ns%2));
+            } else { w_i64_const(b, JS_TDZ); }
+            w_i32_const(b, PDF_ENUM | PDF_WRITABLE); w_call(b, rt.fn_prop_def_raw);
+            if op.c >= 0 {
+                let cell = rt.module_cells + op.c * 8;
+                if op.a != 0 {
+                    w_i32_const(b, cell); w_i64_const(b, JS_TDZ); w_i64_store(b, 0);
+                }
+                w_local_get(b, ptr); w_push_static_str_atom(b, wm, rt, m, op.b); w_call(b, rt.fn_prop_find_own);
+                w_i32_const(b, cell); w_i32_store(b, PROP_ARG_CELL);
             }
-            w_local_get(b, ptr); w_push_static_str_atom(b, wm, rt, m, op.b); w_call(b, rt.fn_prop_find_own);
-            w_i32_const(b, cell); w_i32_store(b, PROP_ARG_CELL);
         }
+    } else if op.code == IR_MODULE_ARM {
+        w_i32_const(b, addr); w_i32_load(b, 40); w_i32_const(b, addr); w_i32_store(b, 32);
     } else if op.code == IR_MODULE_GET {
-        w_i32_const(b, addr); w_i64_load(b, 32*op.b);
+        w_i32_const(b, addr); w_i64_load(b, if op.b == 2 { 40 } else { 32*op.b });
     } else if op.code == IR_MODULE_LOAD {
         w_i32_const(b, addr); w_call(b, rt.fn_module_load); w_drop(b);
     } else {
@@ -107,6 +118,13 @@ fn emit_modules(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&) {
                     w_i32_const(b, 4); w_push_static_str(b, wm, rt, m, "No module source object"); w_call(b, rt.fn_throw_err);
                 w_end(b);
                 w_i32_const(b, module_addr(rt, req.target)); w_local_set(b, 9);
+                if rt.has_defer {
+                    w_local_get(b, 2); w_i32_const(b, 3); w_i32_and(b); w_i32_const(b, 2); w_i32_eq(b);
+                    w_local_get(b, 9); w_i32_load(b, 16); w_i32_const(b, 4); w_i32_lt_u(b); w_i32_and(b);
+                    w_if(b, WT_VOID);
+                        w_local_get(b, 9); w_i64_load(b, 40); w_call(b, rt.fn_promise_resolve_val); w_return(b);
+                    w_end(b);
+                }
                 w_i64_const(b, JS_UNDEF); w_call(b, rt.fn_promise_resolve_val);
                 promise_callback(b, wm, rt, m, BI_MODULE_JOB, 9);
                 w_i64_const(b, JS_UNDEF); w_i32_const(b, 0); w_call(b, rt.fn_promise_then); w_return(b);
