@@ -14,6 +14,27 @@ fn w_builtin_one(b: u8[>..]&, rt: const RtPlan&, bi: i64, arg: i64, sp: i64) {
     w_call(b, rt.fn_call_builtin); w_local_get(b, sp); w_global_set(b, rt.g_arg_sp);
 }
 
+// SpeciesConstructor for builtins. Read receiver 1, use scratch 16 and return the constructor in 18.
+fn w_species_constructor(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, default_ctor: i64) {
+    w_global_get(b, default_ctor); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b); w_local_set(b, 18);
+    w_local_get(b, 1); w_push_static_str_atom(b, wm, rt, m, ATOM_CONSTRUCTOR); w_call(b, rt.fn_prop_get);
+    w_local_tee(b, 16); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
+    w_if(b, WT_VOID);
+        w_is_objlike_local(b, 16); w_i32_eqz(b);
+        w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Invalid constructor"); w_end(b);
+        w_local_get(b, 16); w_i64_const(b, TAG_SYM | SYM_SPECIES); w_call(b, rt.fn_prop_get);
+        w_local_tee(b, 16); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
+        w_local_get(b, 16); w_i64_const(b, JS_NULL); w_i64_ne(b); w_i32_and(b);
+        w_if(b, WT_VOID);
+            w_has_tag_local(b, 16, TAG_FN); w_i32_eqz(b);
+            w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Invalid species constructor"); w_end(b);
+            w_local_get(b, 16); w_i32_wrap_i64(b); w_i32_load(b, 20); w_i32_const(b, OF_NO_CTOR); w_i32_and(b);
+            w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Invalid species constructor"); w_end(b);
+            w_local_get(b, 16); w_local_set(b, 18);
+        w_end(b);
+    w_end(b);
+}
+
 fn w_dense_item(b: u8[>..]&, arr: i64, i: i64) {
     w_local_get(b, arr); w_i32_wrap_i64(b); w_i32_load(b, 32);
     w_local_get(b, i); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_i64_load(b, 0);

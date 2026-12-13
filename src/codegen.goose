@@ -1327,6 +1327,8 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.g_weak_map_proto = wm_add_global_i32(wm, true, 0);
     rt.g_set_proto = wm_add_global_i32(wm, true, 0);
     rt.g_weak_set_proto = wm_add_global_i32(wm, true, 0);
+    rt.g_regex_ctor = wm_add_global_i32(wm, true, 0);
+    rt.g_regex_iter_proto = wm_add_global_i32(wm, true, 0);
     rt.g_regex_proto = wm_add_global_i32(wm, true, 0);
     rt.g_promise_proto = wm_add_global_i32(wm, true, 0);
     rt.g_promise_ctor = wm_add_global_i32(wm, true, 0);
@@ -1504,6 +1506,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_rx_run = wm_reserve_func(wm, ty_i32_i32_i32_i32);
     rt.fn_rx_member = wm_reserve_func(wm, rt.ty_i32_i32_i32);
     rt.fn_rx_property = wm_reserve_func(wm, rt.ty_i32_i32_i32);
+    rt.fn_regex_methods = wm_reserve_func(wm, rt.ty_builtin);
     rt.fn_regex_new = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_regex_exec = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_promise_static = wm_reserve_func(wm, rt.ty_builtin);
@@ -1664,6 +1667,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rx_member(wm, rt);
     emit_rx_atom(wm, rt);
     emit_rx_run(wm, rt, m);
+    emit_rt_regex_methods(wm, rt, m);
     emit_rt_regex_new(wm, rt, m);
     emit_rt_regex_exec(wm, rt, m);
     emit_rt_promises(wm, rt, m);

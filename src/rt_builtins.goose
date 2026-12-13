@@ -283,6 +283,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_builtin(b, wm, rt, m, 2, "return", BI_IT_RETURN, 0);
     emit_generator_prototypes(b, wm, rt, m, false);
     emit_generator_prototypes(b, wm, rt, m, true);
+    w_iterator_proto(b, wm, rt, m, rt.g_regex_iter_proto, BI_REGEX_NEXT, "RegExp String Iterator");
     w_iterator_proto(b, wm, rt, m, rt.g_array_iter_proto, BI_ARR_ITER_NEXT, "Array Iterator");
     w_iterator_proto(b, wm, rt, m, rt.g_map_iter_proto, BI_MAP_ITER_NEXT, "Map Iterator");
     w_iterator_proto(b, wm, rt, m, rt.g_set_iter_proto, BI_SET_ITER_NEXT, "Set Iterator");
@@ -376,6 +377,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_builtin(b, wm, rt, m, 1, "padEnd", BI_STR_PAD_END, 1);
     w_def_builtin(b, wm, rt, m, 1, "replace", BI_STR_REPLACE, 2);
     w_def_builtin(b, wm, rt, m, 1, "replaceAll", BI_STR_REPLACE_ALL, 2);
+    w_def_builtin(b, wm, rt, m, 1, "matchAll", BI_STR_MATCH_ALL, 1);
     w_def_builtin(b, wm, rt, m, 1, "match", BI_STR_MATCH, 1);
     w_def_builtin(b, wm, rt, m, 1, "search", BI_STR_SEARCH, 1);
     w_def_builtin(b, wm, rt, m, 1, "at", BI_STR_AT, 1);
@@ -463,9 +465,11 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_intrinsic_getter(b, wm, rt, m, "source", BI_REGEX_SOURCE);
     w_intrinsic_getter(b, wm, rt, m, "flags", BI_REGEX_FLAGS);
     for k in 8 { w_intrinsic_getter(b, wm, rt, m, rx_flag_name(k), BI_REGEX_FLAG + k); }
-    for k in 2 {
-        w_local_get(b, 1); w_i64_const(b, TAG_SYM | (if k == 0 { SYM_MATCH } else { SYM_SEARCH }));
-        w_named_intrinsic(b, wm, rt, m, if k == 0 { "[Symbol.match]" } else { "[Symbol.search]" }, BI_REGEX_MATCH + k, 1);
+    let rx_symbols: i64[4] = [SYM_MATCH, SYM_SEARCH, SYM_SPLIT, SYM_MATCH_ALL];
+    let rx_names: const u8[:][4] = ["[Symbol.match]","[Symbol.search]","[Symbol.split]","[Symbol.matchAll]"];
+    for k in 4 {
+        w_local_get(b, 1); w_i64_const(b, TAG_SYM | rx_symbols[k]);
+        w_named_intrinsic(b, wm, rt, m, rx_names[k], BI_REGEX_MATCH + k, if k == 2 { 2 } else { 1 });
         w_i32_const(b, PDF_CONFIG | PDF_WRITABLE); w_call(b, rt.fn_prop_def_raw);
     }
     w_def_builtin(b, wm, rt, m, 1, "test", BI_REGEX_TEST, 1);
@@ -665,6 +669,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_ctor(b, wm, rt, m, 0, 2, "Set", BI_SET_CTOR, 0, rt.g_set_proto);
     w_def_ctor(b, wm, rt, m, 0, 2, "WeakSet", BI_WEAK_SET_CTOR, 0, rt.g_weak_set_proto);
     w_def_ctor(b, wm, rt, m, 0, 2, "RegExp", BI_REGEX_CTOR, 2, rt.g_regex_proto);
+    w_local_get(b, 2); w_global_set(b, rt.g_regex_ctor);
     w_def_builtin(b, wm, rt, m, 2, "escape", BI_REGEX_ESCAPE, 1);
     w_def_ctor(b, wm, rt, m, 0, 2, "Date", BI_DATE_CTOR, 7, rt.g_date_proto);
     w_def_builtin(b, wm, rt, m, 2, "UTC", BI_DATE_UTC, 7);
@@ -829,11 +834,11 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_well_known_symbol(b, wm, rt, m, 5, "hasInstance");
     w_well_known_symbol(b, wm, rt, m, SYM_CONCAT_SPREAD, "isConcatSpreadable");
     w_well_known_symbol(b, wm, rt, m, SYM_MATCH, "match");
-    w_well_known_symbol(b, wm, rt, m, 8, "matchAll");
-    w_well_known_symbol(b, wm, rt, m, 9, "replace");
+    w_well_known_symbol(b, wm, rt, m, SYM_MATCH_ALL, "matchAll");
+    w_well_known_symbol(b, wm, rt, m, SYM_REPLACE, "replace");
     w_well_known_symbol(b, wm, rt, m, SYM_SEARCH, "search");
     w_well_known_symbol(b, wm, rt, m, SYM_SPECIES, "species");
-    w_well_known_symbol(b, wm, rt, m, 12, "split");
+    w_well_known_symbol(b, wm, rt, m, SYM_SPLIT, "split");
     w_well_known_symbol(b, wm, rt, m, SYM_UNSCOPABLES, "unscopables");
     w_well_known_symbol(b, wm, rt, m, 14, "dispose");
     w_well_known_symbol(b, wm, rt, m, 15, "asyncDispose");
@@ -3425,30 +3430,11 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 5); w_i32_eq(b);
         w_if(b, WT_I64); w_i64_const(b, JS_TRUE); w_else(b); w_i64_const(b, JS_FALSE); w_end(b); w_return(b);
     w_end(b);
-    w_bi_case(b, BI_STR_SPLIT);
-        w_local_get(b, 1); w_call(b, rt.fn_to_str); w_local_tee(b, 15); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 0); w_local_set(b, 8);
-        w_i32_const(b, 4); w_call(b, rt.fn_new_arr); w_local_set(b, 19);
-        w_bi_arg(b, 0); w_local_tee(b, 16); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
-        w_if(b, WT_VOID); w_local_get(b, 19); w_local_get(b, 15); w_call(b, rt.fn_arr_push); w_return(b); w_end(b);
-        w_local_get(b, 16); w_call(b, rt.fn_to_str); w_i32_wrap_i64(b); w_local_tee(b, 10); w_i32_load(b, 0); w_local_set(b, 12);
-        w_local_get(b, 12); w_i32_eqz(b);
-        w_if(b, WT_VOID);
-            w_local_get(b, 15); w_call(b, rt.fn_iter_to_arr); w_return(b);
-        w_end(b);
-        w_i32_const(b, 0); w_local_set(b, 5);
-        w_block(b, WT_VOID); w_loop(b, WT_VOID);
-            w_local_get(b, 9); w_local_get(b, 10); w_local_get(b, 5); w_call(b, rt.fn_str_index_of); w_local_tee(b, 6);
-            w_i32_const(b, 0); w_i32_lt_s(b);
-            w_if(b, WT_VOID);
-                w_local_get(b, 19); w_local_get(b, 9); w_local_get(b, 5); w_local_get(b, 8); w_call(b, rt.fn_str_slice);
-                w_call(b, rt.fn_arr_push); w_drop(b); w_br(b, 2);
-            w_end(b);
-            w_local_get(b, 19); w_local_get(b, 9); w_local_get(b, 5); w_local_get(b, 6); w_call(b, rt.fn_str_slice);
-            w_call(b, rt.fn_arr_push); w_drop(b);
-            w_local_get(b, 6); w_local_get(b, 12); w_i32_add(b); w_local_set(b, 5);
-            w_br(b, 0);
-        w_end(b); w_end(b);
-        w_local_get(b, 19); w_return(b);
+    rx_between(b, 0, BI_REGEX_SPLIT, BI_STR_MATCH_ALL); w_is_op(b, BI_STR_SPLIT); w_i32_or(b);
+    w_is_op(b, BI_REGEX_CTOR); w_i32_or(b);
+    w_if(b, WT_VOID);
+        for k in 5 { w_local_get(b, k); }
+        w_call(b, rt.fn_regex_methods); w_return(b);
     w_end(b);
     for side in 3 {
         let bi = if side == 0 { BI_STR_TRIM } else if side == 1 { BI_STR_TRIM_START } else { BI_STR_TRIM_END };
@@ -4021,9 +4007,6 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_push_static_str(b, wm, rt, m, "/"); w_call(b, rt.fn_str_concat);
         w_local_get(b, 1); w_push_static_str(b, wm, rt, m, "flags"); w_call(b, rt.fn_prop_get); w_call(b, rt.fn_to_str); w_call(b, rt.fn_str_concat);
         w_return(b);
-    w_end(b);
-    w_bi_case(b, BI_REGEX_CTOR);
-        w_bi_arg(b, 0); w_bi_arg(b, 1); w_call(b, rt.fn_regex_new); w_return(b);
     w_end(b);
     w_bi_case(b, BI_REGEX_EXEC);
         w_local_get(b, 1); w_bi_arg(b, 0); w_call(b, rt.fn_regex_exec); w_return(b);

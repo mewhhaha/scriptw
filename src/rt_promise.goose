@@ -196,28 +196,6 @@ fn promise_collect(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_if(b, WT_VOID); promise_release(b, wm, rt, m); w_end(b);
 }
 
-// SpeciesConstructor. Only the intrinsic default can use the internal
-// allocation path. All user constructors receive a capability executor.
-fn promise_species(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
-    w_global_get(b, rt.g_promise_ctor); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b); w_local_set(b, 18);
-    w_local_get(b, 1); w_push_static_str_atom(b, wm, rt, m, ATOM_CONSTRUCTOR); w_call(b, rt.fn_prop_get);
-    w_local_tee(b, 16); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
-    w_if(b, WT_VOID);
-        w_is_objlike_local(b, 16); w_i32_eqz(b);
-        w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Invalid promise constructor"); w_end(b);
-        w_local_get(b, 16); w_i64_const(b, TAG_SYM | SYM_SPECIES); w_call(b, rt.fn_prop_get);
-        w_local_tee(b, 16); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
-        w_local_get(b, 16); w_i64_const(b, JS_NULL); w_i64_ne(b); w_i32_and(b);
-        w_if(b, WT_VOID);
-            w_has_tag_local(b, 16, TAG_FN); w_i32_eqz(b);
-            w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Invalid promise species"); w_end(b);
-            w_local_get(b, 16); w_i32_wrap_i64(b); w_i32_load(b, 20); w_i32_const(b, OF_NO_CTOR); w_i32_and(b);
-            w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Invalid promise species"); w_end(b);
-            w_local_get(b, 16); w_local_set(b, 18);
-        w_end(b);
-    w_end(b);
-}
-
 // The two finally handlers capture [onFinally, constructor]. Each
 // invocation makes a separate thunk for the original value or reason.
 fn promise_cleanup(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
@@ -247,7 +225,7 @@ fn promise_prototype(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, OK_PROMISE); w_i32_ne(b);
             w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Incompatible Promise receiver"); w_end(b);
         w_end(b);
-        promise_species(b, wm, rt, m);
+        w_species_constructor(b, wm, rt, m, rt.g_promise_ctor);
         w_bi_case(b, BI_PROMISE_THEN);
             w_local_get(b, 1); w_local_set(b, 19);
             w_local_get(b, 18); w_i32_wrap_i64(b); w_global_get(b, rt.g_promise_ctor); w_i32_ne(b);
