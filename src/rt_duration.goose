@@ -365,7 +365,7 @@ fn w_duration_round_mode(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
 }
 
 fn w_difference_unit(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, year_month: bool) {
-    if !year_month { w_duration_unit(b, wm, rt, m); return; }
+    if !year_month { w_relative_unit(b, wm, rt, m); return; }
     w_block(b, WT_VOID);
         instant_unit(b, wm, rt, m, "year", 1, 12.0);
         instant_unit(b, wm, rt, m, "month", 2, 1.0);
@@ -405,8 +405,7 @@ fn w_duration_round_options(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&
     w_if(b, WT_VOID);
         w_local_get(b, 17); w_local_set(b, 15); instant_is(b, wm, rt, m, "auto"); w_i32_eqz(b);
         w_if(b, WT_VOID);
-            if difference { w_difference_unit(b, wm, rt, m, year_month); }
-            else { w_relative_unit(b, wm, rt, m); }
+            w_difference_unit(b, wm, rt, m, year_month);
             w_local_get(b, 10); w_local_set(b, 14);
         w_end(b);
     w_end(b);
@@ -424,8 +423,7 @@ fn w_duration_round_options(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&
         }
     w_else(b);
         w_local_get(b, 18); w_local_set(b, 15);
-        if difference { w_difference_unit(b, wm, rt, m, year_month); }
-        else { w_relative_unit(b, wm, rt, m); }
+        w_difference_unit(b, wm, rt, m, year_month);
     w_end(b);
     w_local_get(b, 14); w_local_get(b, 10); w_i32_gt_s(b); w_duration_range(b, wm, rt, m);
     if year_month { return; }
@@ -547,7 +545,6 @@ fn w_duration_round(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_duration_round_ns(b, wm, rt, m); w_duration_balance(b, rt);
     w_else(b);
         w_reference_endpoint(b, wm, rt, m);
-        w_relative_round(b, wm, rt, m);
     w_end(b);
 }
 
@@ -651,8 +648,9 @@ fn w_month_index(b: u8[>..]&, date: i64) {
 fn w_calendar_interval(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_month_index(b, 18); w_month_index(b, 19); w_f64_sub(b);
     w_local_get(b, 33); w_f64_div(b); w_f64_trunc(b); w_local_set(b, 36);
-    w_f64_const(b, -1.0); w_f64_const(b, 1.0); w_local_get(b, 9); w_i32_load(b, 28);
-    w_i32_const(b, 0); w_i32_lt_s(b); w_select(b); w_local_set(b, 37);
+    w_f64_const(b, -1.0); w_f64_const(b, 1.0);
+    w_difference_input(b, rt, 18, true); w_difference_input(b, rt, 19, true);
+    w_call(b, rt.fn_big_cmp); w_i32_const(b, 0); w_i32_lt_s(b); w_select(b); w_local_set(b, 37);
     w_local_get(b, 18); w_i32_wrap_i64(b); w_f64_load(b, 40); w_local_set(b, 35);
     w_i32_const(b, 0); w_local_set(b, 13);
     w_i32_const(b, 0); w_local_set(b, 11);
@@ -661,14 +659,14 @@ fn w_calendar_interval(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 25); w_local_get(b, 36); w_local_get(b, 33); w_f64_mul(b); w_f64_add(b); w_local_set(b, 25);
         w_normalize_month(b); w_plain_regulate_day(b, wm, rt, m); w_civil_join(b);
         w_local_get(b, 11); w_br_if(b, 1);
-        // Correct an estimate that passes the endpoint, including a
-        // negative duration ending just after the boundary in the same ms.
-        w_local_get(b, 21); w_local_get(b, 35); w_f64_sub(b); w_local_get(b, 37); w_f64_mul(b);
-        w_f64_const(b, 0.0); w_f64_gt(b);
+        // A month boundary retains the receiver's submillisecond digits.
+        // Compare those separately when the millisecond timestamps coincide.
         w_local_get(b, 21); w_local_get(b, 35); w_f64_eq(b);
-        w_local_get(b, 37); w_f64_const(b, 0.0); w_f64_lt(b); w_i32_and(b);
-        w_local_get(b, 18); w_i32_wrap_i64(b); w_i32_load(b, 24); w_i32_eqz(b); w_i32_eqz(b);
-        w_i32_and(b); w_i32_or(b);
+        w_if(b, WT_F64);
+            w_local_get(b, 19); w_i32_wrap_i64(b); w_i32_load(b, 24);
+            w_local_get(b, 18); w_i32_wrap_i64(b); w_i32_load(b, 24); w_i32_sub(b); w_f64_convert_i32_s(b);
+        w_else(b); w_local_get(b, 21); w_local_get(b, 35); w_f64_sub(b); w_end(b);
+        w_local_get(b, 37); w_f64_mul(b); w_f64_const(b, 0.0); w_f64_gt(b);
         w_if(b, WT_VOID);
             w_local_get(b, 36); w_local_get(b, 37); w_f64_sub(b); w_local_set(b, 36);
         w_else(b);
@@ -687,6 +685,8 @@ fn w_calendar_interval(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 21); w_local_get(b, 38); w_f64_sub(b); w_f64_abs(b);
     w_f64_const(b, 1000000.0); w_f64_mul(b); w_local_set(b, 33);
     w_difference_input(b, rt, 18, true); w_local_get(b, 38); w_ms_to_ns(b, rt); w_i32_wrap_i64(b);
+    w_local_get(b, 19); w_i32_wrap_i64(b); w_i32_load(b, 24); w_i64_extend_i32_u(b);
+    w_call(b, rt.fn_bigint_from_i64); w_i32_wrap_i64(b); w_call(b, rt.fn_big_add);
     w_call(b, rt.fn_big_sub); w_local_set(b, 7);
 }
 
@@ -916,13 +916,14 @@ fn w_duration_difference(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_end(b);
     }
     w_end(b);
+    w_i32_const(b, -1); w_local_set(b, 14);
     w_duration_round_options(b, wm, rt, m, true, false);
     // Dates reject clock units. Instants and times reject calendar days.
     w_local_get(b, 11); w_i32_const(b, OK_PLAIN_DATE); w_i32_eq(b);
     w_if(b, WT_VOID);
-        w_local_get(b, 10); w_i32_const(b, 3); w_i32_ne(b); w_duration_range(b, wm, rt, m);
+        w_local_get(b, 10); w_i32_const(b, 3); w_i32_gt_u(b); w_duration_range(b, wm, rt, m);
     w_end(b);
-    w_local_get(b, 14); w_i32_eqz(b);
+    w_local_get(b, 14); w_i32_const(b, -1); w_i32_eq(b);
     w_if(b, WT_VOID);
         w_local_get(b, 11); w_i32_const(b, OK_INSTANT); w_i32_eq(b);
         w_if(b, WT_VOID); w_i32_const(b, 6); w_local_set(b, 14);
@@ -935,7 +936,7 @@ fn w_duration_difference(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 14); w_local_get(b, 10); w_i32_gt_u(b);
         w_if(b, WT_VOID); w_local_get(b, 10); w_local_set(b, 14); w_end(b);
     w_end(b);
-    w_local_get(b, 14); w_i32_const(b, 3); w_i32_eq(b);
+    w_local_get(b, 14); w_i32_const(b, 3); w_i32_le_u(b);
     w_if(b, WT_VOID);
         w_local_get(b, 11); w_i32_const(b, OK_INSTANT); w_i32_eq(b);
         w_local_get(b, 11); w_i32_const(b, OK_PLAIN_TIME); w_i32_eq(b); w_i32_or(b); w_duration_range(b, wm, rt, m);
@@ -945,17 +946,58 @@ fn w_duration_difference(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_i32_ne(b); w_duration_range(b, wm, rt, m);
         w_end(b);
     w_end(b);
-    w_local_get(b, 14); w_local_set(b, 10);
-    w_duration_round_ns(b, wm, rt, m); w_duration_balance(b, rt);
+    w_local_get(b, 14); w_i32_const(b, 3); w_i32_lt_u(b);
+    w_if(b, WT_VOID);
+        // Calendar differences always start at the receiver. For since,
+        // reverse directed rounding before negating the finished fields.
+        w_is_op(b, BI_PLAIN_SINCE); w_is_op(b, BI_PLAIN_SINCE + PLAIN_STRIDE); w_i32_or(b);
+        w_is_op(b, BI_ZONE_SINCE); w_i32_or(b); w_i64_extend_i32_u(b); w_local_set(b, 20);
+        w_local_get(b, 20); w_i64_eqz(b); w_i32_eqz(b);
+        w_local_get(b, 12); w_i32_const(b, 5); w_i32_ge_u(b); w_i32_and(b);
+        w_if(b, WT_VOID);
+            // floor/ceil and halfCeil/halfFloor are consecutive pairs.
+            w_local_get(b, 12); w_i32_const(b, 5); w_i32_sub(b); w_i32_const(b, 1); w_i32_xor(b);
+            w_i32_const(b, 5); w_i32_add(b); w_local_set(b, 12);
+        w_end(b);
+        w_local_get(b, 11); w_i32_const(b, OK_ZONED); w_i32_eq(b);
+        w_if(b, WT_VOID);
+            w_builtin_one(b, rt, BI_PLAIN_FROM + PLAIN_STRIDE, 19, 11); w_local_set(b, 18);
+            w_builtin_one(b, rt, BI_PLAIN_FROM + PLAIN_STRIDE, 1, 11); w_local_set(b, 19);
+        w_else(b);
+            w_local_get(b, 19); w_local_set(b, 18); w_local_get(b, 1); w_local_set(b, 19);
+        w_end(b);
+    w_else(b);
+        w_i64_const(b, 0); w_local_set(b, 19);
+        w_local_get(b, 14); w_local_set(b, 10);
+        w_duration_round_ns(b, wm, rt, m); w_duration_balance(b, rt);
+    w_end(b);
 }
 
 fn emit_duration(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
-    w_temporal_difference_op(b);
+    w_temporal_difference_op(b); w_is_op(b, BI_DURATION_ROUND); w_i32_or(b);
     w_if(b, WT_VOID);
-        w_year_month_op(b);
-        w_if(b, WT_VOID); w_year_month_difference(b, wm, rt, m);
-        w_else(b); w_duration_difference(b, wm, rt, m); w_end(b);
+        w_bi_case(b, BI_DURATION_ROUND);
+            w_collection_brand(b, wm, rt, m, OK_DURATION);
+            w_local_get(b, 9); w_i32_load(b, 24); w_local_set(b, 8);
+            w_duration_round(b, wm, rt, m);
+        w_else(b);
+            w_year_month_op(b);
+            w_if(b, WT_VOID);
+                w_year_month_difference(b, wm, rt, m);
+                w_i64_const(b, 0); w_local_set(b, 19);
+            w_else(b); w_duration_difference(b, wm, rt, m); w_end(b);
+        w_end(b);
+        // Fixed differences have already been balanced. A nonzero
+        // reference selects the shared calendar rounding path.
+        w_local_get(b, 19); w_i64_eqz(b); w_i32_eqz(b);
+        w_if(b, WT_VOID);
+            w_relative_round(b, wm, rt, m);
+            w_local_get(b, 20); w_i64_eqz(b); w_i32_eqz(b);
+            w_if(b, WT_VOID);
+                for k in 10 { w_local_get(b, 22 + k); w_f64_neg(b); w_local_set(b, 22 + k); }
+            w_end(b);
+        w_end(b);
         w_duration_new(b, wm, rt, m);
     w_end(b);
     w_bi_case(b, BI_DURATION_COMPARE); w_duration_compare(b, wm, rt, m); w_end(b);
@@ -998,16 +1040,13 @@ fn emit_duration(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_is_op(b, BI_DURATION_ADD); w_is_op(b, BI_DURATION_SUBTRACT); w_i32_or(b);
             w_if(b, WT_VOID); w_duration_arithmetic(b, wm, rt, m);
             w_else(b);
-                w_bi_case(b, BI_DURATION_ROUND); w_duration_round(b, wm, rt, m);
-                w_else(b);
-                    for k in 10 {
-                        w_local_get(b, 8); w_f64_load(b, k * 8); w_local_set(b, 22 + k);
-                        w_bi_case(b, BI_DURATION_ABS); w_local_get(b, 22 + k); w_f64_abs(b); w_local_set(b, 22 + k); w_end(b);
-                        w_bi_case(b, BI_DURATION_NEGATED); w_local_get(b, 22 + k); w_f64_neg(b); w_local_set(b, 22 + k); w_end(b);
-                    }
-                    w_local_get(b, 0); w_i32_const(b, BI_DURATION_JSON); w_i32_ge_u(b);
-                    w_if(b, WT_VOID); w_duration_precision(b, wm, rt, m); w_duration_text(b, rt); w_end(b);
-                w_end(b);
+                for k in 10 {
+                    w_local_get(b, 8); w_f64_load(b, k * 8); w_local_set(b, 22 + k);
+                    w_bi_case(b, BI_DURATION_ABS); w_local_get(b, 22 + k); w_f64_abs(b); w_local_set(b, 22 + k); w_end(b);
+                    w_bi_case(b, BI_DURATION_NEGATED); w_local_get(b, 22 + k); w_f64_neg(b); w_local_set(b, 22 + k); w_end(b);
+                }
+                w_local_get(b, 0); w_i32_const(b, BI_DURATION_JSON); w_i32_ge_u(b);
+                w_if(b, WT_VOID); w_duration_precision(b, wm, rt, m); w_duration_text(b, rt); w_end(b);
             w_end(b);
         w_end(b);
         w_is_op(b, BI_DURATION_FROM); w_is_op(b, BI_DURATION_WITH); w_i32_or(b);
