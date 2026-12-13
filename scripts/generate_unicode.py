@@ -1,4 +1,4 @@
-"""Regenerate the Unicode character property and casing tables from ICU 78 (Unicode 17).
+"""Regenerate the Unicode character property, casing and normalization tables from ICU 78 (Unicode 17).
 
 Run from the checkout root with python3 scripts/generate_unicode.py.
 Only the generated Goose source is needed for normal builds.
@@ -313,3 +313,56 @@ with out.open("a") as f:
                     expansions += struct.pack("<I", ord(char))
         write_table(f, label.lower(), packed_ranges(mappings))
     write_table(f, "expansions", expansions)
+
+# Fully decomposed mappings exclude Hangul syllables, which have a simple
+# arithmetic representation. Keep the compatibility table as a delta.
+error = integer()
+nfc = api('unorm2_getNFCInstance', pointer, pointer)(c.byref(error))
+nfkc = api('unorm2_getNFKCInstance', pointer, pointer)(c.byref(error))
+assert error.value <= 0
+decompose = api('unorm2_getDecomposition', integer, pointer, integer, pointer, integer, pointer)
+raw = api('unorm2_getRawDecomposition', integer, pointer, integer, pointer, integer, pointer)
+compose = api('unorm2_composePair', integer, pointer, integer, integer)
+
+
+def decomposition(normalizer, cp, func=decompose):
+    buf = (c.c_uint16 * 64)()
+    n = func(normalizer, cp, buf, len(buf), c.byref(error))
+    assert error.value <= 0
+    if n < 0:
+        return None
+    return tuple(map(ord, bytes(buf)[:2*n].decode("utf-16-le")))
+
+
+sequences = bytearray()
+offsets = {}
+
+
+def mapping(points):
+    if len(points) == 1:
+        return points[0] + 1
+    if points not in offsets:
+        offsets[points] = 0x110001 + len(sequences)
+        sequences.extend(struct.pack(f"<{1+len(points)}I", len(points), *points))
+    return offsets[points]
+
+
+canonical, compatibility, pairs = {}, {}, {}
+for cp in (x for lo, hi in intervals("NFKD_Quick_Check", "No") for x in range(lo, hi + 1)):
+    if 0xac00 <= cp <= 0xd7a3:
+        continue
+    base = decomposition(nfc, cp)
+    compat = decomposition(nfkc, cp)
+    if base:
+        canonical[cp] = mapping(base)
+        parts = decomposition(nfc, cp, raw)
+        if len(parts) == 2 and compose(nfc, *parts) == cp:
+            pairs[parts] = cp
+    if compat != base:
+        compatibility[cp] = mapping(compat)
+with out.open("a") as f:
+    write_table(f, "canonical", packed_ranges(canonical))
+    write_table(f, "compatibility", packed_ranges(compatibility))
+    write_table(f, "decompositions", sequences)
+    write_table(f, "pairs", struct.pack("<I", len(pairs)) + b"".join(
+        struct.pack("<III", a, b, cp) for (a, b), cp in sorted(pairs.items())))

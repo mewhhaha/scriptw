@@ -383,6 +383,8 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 1); w_push_static_str(b, wm, rt, m, "trimLeft"); w_intrinsic_alias(b, rt);
     w_def_builtin(b, wm, rt, m, 1, "trimEnd", BI_STR_TRIM_END, 0);
     w_local_get(b, 1); w_push_static_str(b, wm, rt, m, "trimRight"); w_intrinsic_alias(b, rt);
+    w_def_builtin(b, wm, rt, m, 1, "normalize", BI_STR_NORMALIZE, 0);
+    w_def_builtin(b, wm, rt, m, 1, "localeCompare", BI_STR_LOCALE_COMPARE, 1);
     w_def_builtin(b, wm, rt, m, 1, "toLocaleLowerCase", BI_STR_LOCALE_LOWER, 0);
     w_def_builtin(b, wm, rt, m, 1, "toLocaleUpperCase", BI_STR_LOCALE_UPPER, 0);
     w_def_builtin(b, wm, rt, m, 1, "toLowerCase", BI_STR_TO_LOWER, 0);
@@ -3431,6 +3433,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_end(b);
     }
     string_case(b, wm, rt, m);
+    string_normalize(b, wm, rt, m);
     string_fill(b, wm, rt, m);
     w_is_op(b, BI_STR_REPLACE); w_is_op(b, BI_STR_REPLACE_ALL); w_i32_or(b); w_is_op(b, BI_REGEX_REPLACE); w_i32_or(b);
     w_if(b, WT_VOID);

@@ -1498,6 +1498,8 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_check_tdz = wm_reserve_func(wm, rt.ty_i64_i64);
 
     rt.fn_unicode_lookup = wm_reserve_func(wm, rt.ty_i32_i32_i32);
+    rt.fn_uc_compose = wm_reserve_func(wm, rt.ty_i32_i32_i32);
+    rt.fn_normalize = wm_reserve_func(wm, rt.ty_i32_i32_i32);
     rt.fn_case_context = wm_reserve_func(wm, ty_i32_i32_i32_i32);
     rt.fn_uri = wm_reserve_func(wm, ty_i32_i32_i64);
     rt.fn_utf16_at = wm_reserve_func(wm, rt.ty_i32_i32_i32);
@@ -1702,7 +1704,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_check_tdz(wm, rt, m);
 
     emit_rt_str_alloc(wm, rt);
-    emit_unicode_tables(wm, rt);
+    emit_unicode_tables(wm, rt, m);
     emit_rt_uri(wm, rt, m);
     emit_rt_utf16_at(wm, rt);
     emit_rt_encode_point(wm, rt);
