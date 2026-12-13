@@ -1426,7 +1426,7 @@ fn ee_source_site(ec: EeChecker&, m: const Model&, a: const Ast&, eid: i64, ctx:
         model_atom_bytes(m, target.b) == "call" && call.kind == EXPR_CALL;
     if via_call { target = a.exprs[target.a]; }
     var kind = ee_source_target(ec, m, a, target);
-    if kind == 0 || (via_call && kind == SOURCE_SHADOW) { return; }
+    if kind == 0 { return; }
     if !source_constructor(kind) {
         if call.c == 0 || (via_call && call.c == 1) || call.kind != EXPR_CALL { return; }
         if direct { kind = SOURCE_DIRECT; }

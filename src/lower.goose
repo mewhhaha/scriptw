@@ -1331,6 +1331,33 @@ recursive fn low_chain_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
     low_expr(lc, m, a, r, ir, ctx, eid);
 }
 
+// A prepared call may cross two boundaries. The intrinsic's realm
+// supplies the wrapper and errors, while the receiver's inner realm
+// owns the script. Always unwind each boundary on both exit paths.
+fn low_enter_realm(ir: IrModule&, ctx: LowerCtx&, kind: i64, target: i64, receiver: i64) -> i64 {
+    let saved = low_alloc_temp(ctx);
+    let caught = low_alloc_temp(ctx);
+    ir_emit(ir, IR_SOURCE_ENTER, kind, target, receiver);
+    ir_emit(ir, IR_LOCAL_SET, saved, 0, 0);
+    ir_emit(ir, IR_TRY_BEGIN, caught, 0, 0);
+    return saved;
+}
+
+fn low_leave_realm(ir: IrModule&, m: Model&, saved: i64, shadow: bool, invalid: bool) {
+    ir_emit(ir, IR_TRY_CATCH, 0, 0, 0);
+    ir_emit(ir, IR_LOCAL_GET, saved, 0, 0);
+    ir_emit(ir, IR_SOURCE_RESTORE, 0, 0, 0);
+    if shadow {
+        ir_emit(ir, IR_THROW_ERR, model_intern(m, "ShadowRealm evaluation failed"), if invalid { 4 } else { 1 }, 0);
+    } else {
+        ir_emit(ir, IR_LOCAL_GET, saved + 1, 0, 0); // exception local
+        ir_emit(ir, IR_THROW, 0, 0, 0);
+    }
+    ir_emit(ir, IR_TRY_END, 0, 0, 0);
+    ir_emit(ir, IR_LOCAL_GET, saved, 0, 0);
+    ir_emit(ir, IR_SOURCE_RESTORE, 0, 0, 0);
+}
+
 // The callee and receiver are already on the stack. Preserve the JS
 // order of evaluation, including extra arguments and abrupt completions.
 // A replaced or shadowed builtin still receives the original arguments.
@@ -1351,7 +1378,7 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
     let skip = if e.source_via_call && e.c > 0 { 1 } else { 0 };
     if e.source_via_call {
         ir_emit(ir, IR_LOCAL_GET, callee, 0, 0);
-        ir_emit(ir, IR_SOURCE_MATCH, SOURCE_CALL, 0, 0);
+        ir_emit(ir, IR_SOURCE_MATCH, SOURCE_CALL, 1, 0);
         ir_emit(ir, IR_IF, 0, 0, 0);
     }
     ir_emit(ir, IR_LOCAL_GET, target, 0, 0);
@@ -1363,7 +1390,7 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
         let fid = a.prepared[e.source_first + i].fid + 1;
         if fid > 0 && (r.funcs[fid].upval_len > 0 || r.funcs[fid].eval_conflict) { switch_realm = false; }
     }
-    ir_emit(ir, IR_SOURCE_MATCH, e.source_kind, if switch_realm && e.source_kind != SOURCE_SHADOW { 1 } else { 0 }, 0);
+    ir_emit(ir, IR_SOURCE_MATCH, e.source_kind, if switch_realm { 1 } else { 0 }, 0);
     ir_emit(ir, IR_IF, 0, 0, 0);
     if source_constructor(e.source_kind) && a.prepared[e.source_first].count > 0 {
         // Only the genuine constructor performs ToString. Keep converted
@@ -1388,13 +1415,10 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
         let invalid = fid == 0 || r.funcs[fid].eval_conflict;
         let shadow = e.source_kind == SOURCE_SHADOW;
         var saved: i64 = -1;
-        var caught: i64 = -1;
+        var outer: i64 = -1;
         if switch_realm {
-            saved = low_alloc_temp(ctx);
-            caught = low_alloc_temp(ctx);
-            ir_emit(ir, IR_SOURCE_ENTER, e.source_kind, target, receiver);
-            ir_emit(ir, IR_LOCAL_SET, saved, 0, 0);
-            ir_emit(ir, IR_TRY_BEGIN, caught, 0, 0);
+            if shadow { outer = low_enter_realm(ir, ctx, SOURCE_INDIRECT, target, receiver); }
+            saved = low_enter_realm(ir, ctx, e.source_kind, target, if e.source_via_call { args } else { receiver });
         }
         if invalid {
             ir_emit(ir, IR_THROW_ERR, model_intern(m, "Invalid source text"), 4, 0);
@@ -1408,23 +1432,13 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
             ir_emit(ir, IR_LOCAL_SET, out, 0, 0);
         }
         if switch_realm {
-            ir_emit(ir, IR_TRY_CATCH, 0, 0, 0);
-            ir_emit(ir, IR_LOCAL_GET, saved, 0, 0);
-            ir_emit(ir, IR_SOURCE_RESTORE, 0, 0, 0);
-            if shadow {
-                ir_emit(ir, IR_THROW_ERR, model_intern(m, "ShadowRealm evaluation failed"), if invalid { 4 } else { 1 }, 0);
-            } else {
-                ir_emit(ir, IR_LOCAL_GET, caught, 0, 0);
-                ir_emit(ir, IR_THROW, 0, 0, 0);
-            }
-            ir_emit(ir, IR_TRY_END, 0, 0, 0);
-            ir_emit(ir, IR_LOCAL_GET, saved, 0, 0);
-            ir_emit(ir, IR_SOURCE_RESTORE, 0, 0, 0);
+            low_leave_realm(ir, m, saved, shadow, invalid);
             if shadow && !invalid {
                 ir_emit(ir, IR_LOCAL_GET, out, 0, 0);
                 ir_emit(ir, IR_SHADOW_VALUE, 0, 0, 0);
                 ir_emit(ir, IR_LOCAL_SET, out, 0, 0);
             }
+            if shadow { low_leave_realm(ir, m, outer, false, false); }
         }
         ir_emit(ir, IR_BR, if e.source_via_call { 3 } else { 2 }, 0, 0);
         ir_emit(ir, IR_END, 0, 0, 0);
