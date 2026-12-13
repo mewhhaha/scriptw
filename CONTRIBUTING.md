@@ -76,13 +76,22 @@ python3 scripts/run_test262.py --paths . --both-modes --jobs 8 --timeout 3 --jso
 
 | Revision | Selection | Files | Executions | Passed | Failed | Unsupported |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| `bac0b84b8` | Object, Proxy, Reflect and Array.isArray | 724 | 724 | 679 | 32 | 13 |
-| `bac0b84b8` | Symbol, Reflect and Proxy.ownKeys | 278 | 552 | 550 | 0 | 2 |
-| `bac0b84b8` | DataView | 561 | 1,122 | 1,118 | 0 | 4 |
+| `c81c2b133` | Object, Proxy, Reflect and Array.isArray | 724 | 724 | 679 | 32 | 13 |
+| `c81c2b133` | Symbol, Reflect and Proxy.ownKeys | 278 | 552 | 550 | 0 | 2 |
+| `c81c2b133` | DataView | 561 | 1,122 | 1,118 | 0 | 4 |
 | `bac0b84b8` | Class element syntax | 502 | 1,004 | 196 | 808 | 0 |
-| `600e65fe7` | Class element syntax | 502 | 1,004 | 1,004 | 0 | 0 |
-| `600e65fe7` | JSON, BigInt and BigInt expression files | 384 | 768 | 768 | 0 | 0 |
-| `600e65fe7` | Core language and builtins | 974 | 974 | 857 | 48 | 69 |
+| `c81c2b133` | Class element syntax | 502 | 1,004 | 1,004 | 0 | 0 |
+| `c81c2b133` | JSON, BigInt and BigInt expression files | 384 | 768 | 768 | 0 | 0 |
+| `c81c2b133` | Core language and builtins | 974 | 974 | 875 | 30 | 69 |
+| `036be4517` | ArrayBuffer and SharedArrayBuffer | 325 | 650 | 504 | 142 | 4 |
+| `c81c2b133` | ArrayBuffer and SharedArrayBuffer | 325 | 650 | 646 | 0 | 4 |
+| `c81c2b133` | Array iterators and String trim methods | 238 | 468 | 450 | 0 | 18 |
+| `98a43a290` | `for…of` statements | 751 | 1,442 | 949 | 470 | 23 |
+| `4b2e656bc` | `for…of` statements | 751 | 1,442 | 1,005 | 414 | 23 |
+| `c81c2b133` | `for…of` statements | 751 | 1,442 | 1,171 | 248 | 23 |
+| `9528b5f8c` | `for…of` statements | 751 | 1,442 | 1,189 | 230 | 23 |
+
+The `for…of` selection had 10 timeouts at `98a43a290`. Lazy destructuring and iterator cleanup eliminated all ten at `4b2e656bc`. Further changes checked loop syntax, inferred function names, enforced binding initialization and evaluated assignment references before stepping iterators.
 
 Run the following commands separately from the repository root at the indicated revision after `./build.sh`.
 
@@ -98,6 +107,12 @@ python3 scripts/run_test262.py --paths language/expressions/class/elements/synta
 python3 scripts/run_test262.py --paths "built-ins/JSON,built-ins/BigInt,$(cd test262/vendor/test262/test && find language/expressions -name 'bigint*.js' | sort | paste -sd,)" --both-modes --jobs 4
 
 python3 scripts/run_test262.py --paths language/literals/boolean,language/literals/null,language/types/undefined,language/types/null,language/types/boolean,language/expressions/addition,language/expressions/subtraction,language/expressions/multiplication,language/expressions/division,language/expressions/logical-not,language/expressions/conditional,language/statements/if,language/statements/while,language/statements/do-while,language/statements/switch,language/statements/try,built-ins/Math/abs,built-ins/Math/floor,built-ins/Math/ceil,built-ins/Math/max,built-ins/Math/min,built-ins/Math/sqrt,built-ins/Math/pow,built-ins/JSON,built-ins/Array/isArray --jobs 6
+
+python3 scripts/run_test262.py --paths built-ins/ArrayBuffer,built-ins/SharedArrayBuffer --both-modes --jobs 4
+
+python3 scripts/run_test262.py --paths built-ins/Array/prototype/entries,built-ins/Array/prototype/keys,built-ins/Array/prototype/values,built-ins/ArrayIteratorPrototype,built-ins/String/prototype/trim,built-ins/String/prototype/trimStart,built-ins/String/prototype/trimEnd --both-modes --jobs 4
+
+python3 scripts/run_test262.py --paths language/statements/for-of --both-modes --jobs 3 --json for-of.json
 ```
 
 The 79 files with AOT validation errors at `5948b5da9` were also replayed at `bac0b84b8`. All 152 executions compiled to valid Wasm. Of these, 116 passed, 36 failed at runtime and none reported unsupported evaluation. Reproduce this diagnostic selection with the full baseline's JSON file.

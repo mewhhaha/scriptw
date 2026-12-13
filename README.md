@@ -32,15 +32,15 @@ At `5948b5da9`, a dev compiler build took 229 ms and a release build took 806 ms
 
 ## Correctness
 
-On 2026-12-13, `python3 tests/run_tests.py` passed **60 of 60 checks**, including 34 programs compared against Node.js on both native `wtime-aot` and portable `node:wasi`.
+On 2026-12-13 at `9528b5f8c`, `python3 tests/run_tests.py` passed **72 of 72 checks**, including 40 programs compared against Node.js on both native `wtime-aot` and portable `node:wasi`.
 
-The full pinned Test262 baseline at **`5948b5da9`** passed **41,816 of 102,994 executions** (40.6%), with 57,874 failures and 3,304 explicitly unsupported executions. The full baseline predates the class and binary view changes.
+The full pinned Test262 baseline at **`5948b5da9`** passed **41,816 of 102,994 executions** (40.6%), with 57,874 failures and 3,304 explicitly unsupported executions. The full baseline predates the class, buffer and iterator changes.
 
-At `600e65fe7`, the class element syntax selection passed 1,004 of 1,004 executions and the BigInt and JSON selection passed 768 of 768. Both had zero failures and zero unsupported cases. See [the verification report](CONTRIBUTING.md#measured-conformance) for the exact commands, modes and other selections. All Test262 runs used pinned revision `6a4268a93` and native x64 `wtime-aot --baseline`.
+At `c81c2b133`, the class element syntax selection passed 1,004 of 1,004 executions and the BigInt and JSON selection passed 768 of 768. Both had zero failures and zero unsupported cases. See [the verification report](CONTRIBUTING.md#measured-conformance) for the exact commands, modes and other selections. All Test262 runs used pinned revision `6a4268a93` and native x64 `wtime-aot --baseline`.
 
 ## Limits
 
-- Generators, async iteration, modules, Unicode, RegExp, Proxy, private field branding and typed arrays have gaps. Intl and Temporal remain unimplemented.
+- Generators, async iteration, explicit resource management, modules, Unicode, RegExp, Proxy, private field branding and typed arrays have gaps. Intl and Temporal remain unimplemented.
 - Standalone programs contain no interpreter or parser. Dynamic source evaluation through `eval` or `Function` is explicitly unsupported.
 - Linear memory uses a bump allocator without garbage collection. BigInt caps a single magnitude allocation at 16 MiB. Buffers reserve their maximum capacity up front, capped at 256 MiB. SharedArrayBuffer views share bytes within one instance. Cross-agent sharing and Atomics remain open.
 - The target is a WASI command. The earlier embedding and snapshot APIs remain unavailable.
