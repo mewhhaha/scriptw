@@ -177,11 +177,38 @@ fn emit_rt_str_concat(wm: WasmModule&, rt: const RtPlan&) {
     w_local_get(b, 6); w_i32_const(b, 8); w_i32_add(b);
     w_local_get(b, 2); w_i32_const(b, 8); w_i32_add(b);
     w_local_get(b, 4); w_memory_copy(b);
+    // Strings are canonical WTF-8. At a concatenation boundary two
+    // previously lone surrogates can form one four-byte scalar.
+    w_local_get(b, 4); w_i32_const(b, 3); w_i32_ge_u(b);
+    w_local_get(b, 5); w_i32_const(b, 3); w_i32_ge_u(b); w_i32_and(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 2); w_local_get(b, 4); w_i32_add(b); w_i32_const(b, 5); w_i32_add(b); w_local_set(b, 7);
+        w_local_get(b, 3); w_i32_const(b, 8); w_i32_add(b); w_local_set(b, 8);
+        for i in 2 {
+            w_local_get(b, 7 + i); w_i32_load8_u(b, 0); w_i32_const(b, 237); w_i32_eq(b);
+            w_local_get(b, 7 + i); w_i32_load8_u(b, 1); w_i32_const(b, 240); w_i32_and(b);
+            w_i32_const(b, 160 + i * 16); w_i32_eq(b); w_i32_and(b);
+            if i == 1 { w_i32_and(b); }
+        }
+        w_if(b, WT_VOID);
+            w_local_get(b, 6); w_local_get(b, 4); w_i32_add(b); w_i32_const(b, 5); w_i32_add(b);
+            for i in 2 {
+                w_local_get(b, 7 + i); w_i32_load8_u(b, 1); w_i32_const(b, 15); w_i32_and(b); w_i32_const(b, 6); w_i32_shl(b);
+                w_local_get(b, 7 + i); w_i32_load8_u(b, 2); w_i32_const(b, 63); w_i32_and(b); w_i32_or(b);
+                if i == 0 { w_i32_const(b, 10); w_i32_shl(b); }
+            }
+            w_i32_or(b); w_i32_const(b, 65536); w_i32_add(b); w_call(b, rt.fn_encode_point); w_drop(b);
+            w_local_get(b, 4); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 4);
+            w_local_get(b, 3); w_i32_const(b, 3); w_i32_add(b); w_local_set(b, 3);
+            w_local_get(b, 5); w_i32_const(b, 3); w_i32_sub(b); w_local_set(b, 5);
+            w_local_get(b, 6); w_local_get(b, 4); w_local_get(b, 5); w_i32_add(b); w_i32_store(b, 0);
+        w_end(b);
+    w_end(b);
     w_local_get(b, 6); w_i32_const(b, 8); w_i32_add(b); w_local_get(b, 4); w_i32_add(b);
     w_local_get(b, 3); w_i32_const(b, 8); w_i32_add(b);
     w_local_get(b, 5); w_memory_copy(b);
     w_local_get(b, 6); w_i64_extend_i32_u(b); w_i64_const(b, TAG_STR); w_i64_or(b);
-    wm_set_func_body(wm, rt.fn_str_concat, 5, 0, 0, b[..]);
+    wm_set_func_body(wm, rt.fn_str_concat, 7, 0, 0, b[..]);
 }
 
 // rt_str_eq(pa: i32, pb: i32) -> i32 (0/1)
@@ -1164,106 +1191,9 @@ fn emit_rt_arr_slice(wm: WasmModule&, rt: const RtPlan&) {
 // rt_iter_to_arr(iterable: i64) -> i64 (TAG_ARR): handles Array, String, Set, Map, TypedArray, and custom [Symbol.iterator]!
 fn emit_rt_iter_to_arr(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
-    // param 0: iter; locals i32: 1=ptr, 2=len, 3=i, 4=kind, 5=entries
-    // locals i64: 6=out, 7=pair, 8=iter_fn
-    w_has_tag_local(b, 0, TAG_ARR);
-    w_if(b, WT_VOID); w_local_get(b, 0); w_return(b); w_end(b);
-    w_i32_const(b, 4); w_call(b, rt.fn_new_arr); w_local_set(b, 6);
-    // String -> array of 1-char strings
-    w_has_tag_local(b, 0, TAG_STR);
-    w_if(b, WT_VOID);
-        w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 1); w_i32_load(b, 0); w_local_set(b, 2);
-        w_i32_const(b, 0); w_local_set(b, 3);
-        w_block(b, WT_VOID);
-        w_loop(b, WT_VOID);
-            w_local_get(b, 3); w_local_get(b, 2); w_i32_ge_u(b); w_br_if(b, 1);
-            w_local_get(b, 6);
-            w_local_get(b, 1); w_i32_const(b, 8); w_i32_add(b); w_local_get(b, 3); w_i32_add(b);
-            w_i32_const(b, 1); w_call(b, rt.fn_str_alloc);
-            w_call(b, rt.fn_arr_push); w_drop(b);
-            w_local_get(b, 3); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 3);
-            w_br(b, 0);
-        w_end(b); w_end(b);
-        w_local_get(b, 6); w_return(b);
-    w_end(b);
-    // Object-like: Set, Map, TypedArray, or custom [Symbol.iterator]!
-    w_is_objlike_local(b, 0);
-    w_if(b, WT_VOID);
-        w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 1); w_i32_load(b, 0); w_local_set(b, 4);
-        w_local_get(b, 4); w_i32_const(b, OK_SET); w_i32_eq(b);
-        w_if(b, WT_VOID);
-            w_local_get(b, 1); w_i32_load(b, 24); w_local_set(b, 2);
-            w_local_get(b, 1); w_i32_load(b, 32); w_local_set(b, 5);
-            w_i32_const(b, 0); w_local_set(b, 3);
-            w_block(b, WT_VOID);
-            w_loop(b, WT_VOID);
-                w_local_get(b, 3); w_local_get(b, 2); w_i32_ge_u(b); w_br_if(b, 1);
-                w_local_get(b, 5); w_local_get(b, 3); w_i32_const(b, 24); w_i32_mul(b); w_i32_add(b); w_i32_load(b, 16);
-                w_if(b, WT_VOID);
-                    w_local_get(b, 6);
-                    w_local_get(b, 5); w_local_get(b, 3); w_i32_const(b, 24); w_i32_mul(b); w_i32_add(b); w_i64_load(b, 0);
-                    w_call(b, rt.fn_arr_push); w_drop(b);
-                w_end(b);
-                w_local_get(b, 3); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 3);
-                w_br(b, 0);
-            w_end(b); w_end(b);
-            w_local_get(b, 6); w_return(b);
-        w_end(b);
-        w_local_get(b, 4); w_i32_const(b, OK_MAP); w_i32_eq(b);
-        w_if(b, WT_VOID);
-            w_local_get(b, 1); w_i32_load(b, 24); w_local_set(b, 2);
-            w_local_get(b, 1); w_i32_load(b, 32); w_local_set(b, 5);
-            w_i32_const(b, 0); w_local_set(b, 3);
-            w_block(b, WT_VOID);
-            w_loop(b, WT_VOID);
-                w_local_get(b, 3); w_local_get(b, 2); w_i32_ge_u(b); w_br_if(b, 1);
-                w_local_get(b, 5); w_local_get(b, 3); w_i32_const(b, 24); w_i32_mul(b); w_i32_add(b); w_i32_load(b, 16);
-                w_if(b, WT_VOID);
-                    w_i32_const(b, 2); w_call(b, rt.fn_new_arr); w_local_tee(b, 7);
-                    w_local_get(b, 5); w_local_get(b, 3); w_i32_const(b, 24); w_i32_mul(b); w_i32_add(b); w_i64_load(b, 0);
-                    w_call(b, rt.fn_arr_push);
-                    w_local_get(b, 5); w_local_get(b, 3); w_i32_const(b, 24); w_i32_mul(b); w_i32_add(b); w_i64_load(b, 8);
-                    w_call(b, rt.fn_arr_push); w_drop(b);
-                    w_local_get(b, 6); w_local_get(b, 7); w_call(b, rt.fn_arr_push); w_drop(b);
-                w_end(b);
-                w_local_get(b, 3); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 3);
-                w_br(b, 0);
-            w_end(b); w_end(b);
-            w_local_get(b, 6); w_return(b);
-        w_end(b);
-        w_local_get(b, 4); w_i32_const(b, OK_TARR); w_i32_eq(b);
-        w_local_get(b, 4); w_i32_const(b, OK_ARGS); w_i32_eq(b); w_i32_or(b);
-        w_if(b, WT_VOID);
-            w_local_get(b, 4); w_i32_const(b, OK_TARR); w_i32_eq(b);
-            w_if(b, WT_I32); w_local_get(b, 1); w_call(b, rt.fn_typed_length);
-            w_else(b); w_local_get(b, 1); w_i32_load(b, 24); w_end(b); w_local_set(b, 2);
-            w_local_get(b, 2); w_i32_const(b, 0); w_i32_lt_s(b);
-            w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Invalid typed array"); w_end(b);
-            w_i32_const(b, 0); w_local_set(b, 3);
-            w_block(b, WT_VOID);
-            w_loop(b, WT_VOID);
-                w_local_get(b, 3); w_local_get(b, 2); w_i32_ge_u(b); w_br_if(b, 1);
-                w_local_get(b, 6);
-                w_local_get(b, 0); w_local_get(b, 3); w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64);
-                w_call(b, rt.fn_prop_get);
-                w_call(b, rt.fn_arr_push); w_drop(b);
-                w_local_get(b, 3); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 3);
-                w_br(b, 0);
-            w_end(b); w_end(b);
-            w_local_get(b, 6); w_return(b);
-        w_end(b);
-        // Custom [Symbol.iterator] protocol!
-        w_local_get(b, 0); w_i64_const(b, TAG_SYM | SYM_ITERATOR);
-        w_call(b, rt.fn_prop_get); w_local_set(b, 8);
-        w_has_method(b, wm, rt, m, 8);
-        w_if(b, WT_VOID);
-            w_local_get(b, 0); w_local_get(b, 8); w_call(b, rt.fn_collect_iter); w_return(b);
-        w_end(b);
-    w_end(b);
-    w_i32_const(b, 1); w_push_static_str(b, wm, rt, m, "Value is not iterable");
-    w_call(b, rt.fn_throw_err);
-    w_local_get(b, 6);
-    wm_set_func_body(wm, rt.fn_iter_to_arr, 5, 3, 0, b[..]);
+    w_local_get(b, 0); w_local_get(b, 0); w_i64_const(b, TAG_SYM | SYM_ITERATOR);
+    w_call(b, rt.fn_prop_get); w_call(b, rt.fn_collect_iter);
+    wm_set_func_body(wm, rt.fn_iter_to_arr, 0, 0, 0, b[..]);
 
     // The caller has already looked up Symbol.iterator. Reading it twice
     // would repeat any getter side effects on the iterable.

@@ -815,16 +815,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_local_get(b, T1); w_local_get(b, T0); w_global_get(b, rt.g_arg_sp); w_i32_const(b, 0); w_i64_const(b, JS_UNDEF);
                 w_call(b, rt.fn_call);
             w_else(b);
-                // Strings, Map and Set still use their intrinsic storage adapters.
-                w_has_tag_local(b, T0, TAG_OBJ);
-                w_if(b, WT_I32);
-                    w_local_get(b, T0); w_i32_wrap_i64(b); w_i32_load(b, 0); w_local_tee(b, S1);
-                    w_i32_const(b, OK_MAP); w_i32_eq(b);
-                    w_local_get(b, S1); w_i32_const(b, OK_SET); w_i32_eq(b); w_i32_or(b);
-                w_else(b); w_has_tag_local(b, T0, TAG_STR); w_end(b);
-                w_i32_eqz(b); w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Value is not iterable"); w_end(b);
-                w_i32_const(b, BI_ARR_VALUES); w_local_get(b, T0); w_call(b, rt.fn_iter_to_arr);
-                w_global_get(b, rt.g_arg_sp); w_i32_const(b, 0); w_i64_const(b, JS_UNDEF); w_call(b, rt.fn_call_builtin);
+                w_type_error(b, wm, rt, m, "Value is not iterable"); w_i64_const(b, JS_UNDEF);
             w_end(b);
             w_local_set(b, T0); w_is_objlike_local(b, T0); w_i32_eqz(b);
             w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Iterator must be an object"); w_end(b);
@@ -1283,6 +1274,9 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.g_throw_type_error = wm_add_global_i32(wm, true, 0);
     rt.g_gen_proto = wm_add_global_i32(wm, true, 0);
     rt.g_gen_fn_proto = wm_add_global_i32(wm, true, 0);
+    rt.g_map_iter_proto = wm_add_global_i32(wm, true, 0);
+    rt.g_set_iter_proto = wm_add_global_i32(wm, true, 0);
+    rt.g_string_iter_proto = wm_add_global_i32(wm, true, 0);
     rt.g_array_iter_proto = wm_add_global_i32(wm, true, 0);
     rt.g_tarr_proto = wm_add_global_i32(wm, true, 0);
     rt.g_sym_registry = wm_add_global_i32(wm, true, 0);

@@ -416,6 +416,35 @@ print(vals.join(","), [...range].join(":"));
         False,
     ),
     (
+        "live_collection_and_unicode_iterators",
+        r"""
+const m = new Map([["a", 1], ["b", 2], ["c", 3]]);
+const it = m.entries();
+print(it[Symbol.iterator]() === it, m[Symbol.iterator] === m.entries, it.next().value.join(":"));
+m.delete("b");
+m.set("c", 30);
+for (let i = 0; i < 12; i++) m.set(i, i);
+print(it.next().value.join(":"));
+m.clear();
+m.set("d", 4);
+print(it.next().value.join(":"), it.next().done);
+m.set("e", 5);
+print(it.next().done);
+const s = new Set([1, 2, NaN, NaN, -0]);
+const seen = [];
+s.forEach(function (v, k, obj) {
+  this.push(v === 0 ? 1/v : v);
+  if (v === 1) { obj.delete(2); obj.add(3); }
+}, seen);
+print(s.keys === s.values, s.has(NaN), seen.join(","), [...s.entries()].join("|"));
+const hi = "\uD83C", lo = "\uDF0D";
+print([..."aé🌍"].join(","), [...(hi + lo)].length, [...(hi + lo)][0] === "🌍");
+m[Symbol.iterator] = null;
+try { [...m]; } catch (e) { print(e.name); }
+""",
+        False,
+    ),
+    (
         "map_and_set",
         """
 const m = new Map([["a", 1], ["b", 2]]);

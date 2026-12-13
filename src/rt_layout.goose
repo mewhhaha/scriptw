@@ -41,6 +41,9 @@ const OK_PROXY: i64 = 13;
 // Frame: +0 continuation, +4 function pointer, +8 this, +16 argc,
 // +20 copied argv, +24 saved locals followed by pending operand values.
 const OK_GENERATOR: i64 = 17;
+const OK_MAP_ITER: i64 = 18;
+const OK_SET_ITER: i64 = 19;
+const OK_STRING_ITER: i64 = 20;
 const OF_GENERATOR: i64 = 2048;
 const GEN_START: i64 = 0;
 const GEN_EXECUTING: i64 = 1;
@@ -51,6 +54,11 @@ const BI_GEN_NEXT: i64 = 328;
 const BI_GEN_RETURN: i64 = 329;
 const BI_GEN_THROW: i64 = 330;
 const BI_THROW_TYPE_ERROR: i64 = 331;
+const BI_MAP_ITER_NEXT: i64 = 332;
+const BI_SET_ITER_NEXT: i64 = 333;
+const BI_STR_ITER: i64 = 334;
+const BI_STR_ITER_NEXT: i64 = 335;
+const BI_SET_ENTRIES: i64 = 336;
 const OK_ARRAY_ITER: i64 = 16;
 const OK_DVIEW: i64 = 15;
 const OK_RAW_JSON: i64 = 14;
@@ -447,6 +455,9 @@ root struct RtPlan {
     g_throw_type_error: i64 = -1,
     g_gen_proto: i64 = -1,
     g_gen_fn_proto: i64 = -1,
+    g_map_iter_proto: i64 = -1,
+    g_set_iter_proto: i64 = -1,
+    g_string_iter_proto: i64 = -1,
     g_array_iter_proto: i64 = -1,
     g_tarr_proto: i64 = -1,
     // Agent-wide identities and descriptions are shared by all realms.
