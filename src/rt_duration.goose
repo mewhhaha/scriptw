@@ -472,6 +472,9 @@ fn w_relative_round(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_difference_input(b, rt, 18, true); w_difference_input(b, rt, 19, true);
         w_call(b, rt.fn_big_sub); w_local_set(b, 7);
     w_end(b);
+    // Keep the exact, immutable pre-rounding remainder. An unrounded
+    // span equal to a constrained anniversary does not carry.
+    w_local_get(b, 7); w_f64_convert_i32_u(b); w_local_set(b, 41);
     w_local_get(b, 33); w_local_set(b, 35);
     w_local_get(b, 39); w_local_set(b, 33);
     // Zoned days are counted separately from the wall clock. In
@@ -501,6 +504,8 @@ fn w_relative_round(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             // Rounding days or sub-day units can carry into the next month.
             w_local_get(b, 10); w_i32_const(b, 2); w_i32_ne(b);
             w_local_get(b, 7); w_call(b, rt.fn_big_double); w_f64_abs(b); w_local_get(b, 35); w_f64_ge(b); w_i32_and(b);
+            w_local_get(b, 7); w_local_get(b, 41); w_i32_trunc_sat_f64_u(b); w_call(b, rt.fn_big_cmp); w_i32_eqz(b);
+            w_temporal_difference_op(b); w_i32_and(b); w_i32_eqz(b); w_i32_and(b);
             w_if(b, WT_VOID);
                 w_local_get(b, 36); w_local_get(b, 37); w_f64_add(b); w_local_set(b, 36);
                 w_ns_scale(b, rt, 0); w_local_set(b, 7);
@@ -647,8 +652,17 @@ fn w_month_index(b: u8[>..]&, date: i64) {
 // two months reaches Mar 31 even when the first boundary is Feb 28.
 // 33 = months per unit, 36 = whole units, 37 = direction, 38 = anchor ms.
 fn w_calendar_interval(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
-    w_month_index(b, 18); w_month_index(b, 19); w_f64_sub(b);
+    w_month_index(b, 18); w_local_get(b, 26); w_local_set(b, 41);
+    w_month_index(b, 19); w_f64_sub(b);
     w_local_get(b, 33); w_f64_div(b); w_f64_trunc(b); w_local_set(b, 36);
+    // When retaining days, compare the original day numbers before
+    // constraining the anniversary. A Jan 29 start has not reached
+    // a whole month on Feb 28. Only constrain the selected anchor.
+    w_temporal_difference_op(b);
+    w_local_get(b, 10); w_i32_const(b, 2); w_i32_ge_u(b); w_i32_and(b);
+    w_local_get(b, 36); w_f64_const(b, 0.0); w_f64_gt(b); w_i32_and(b);
+    w_local_get(b, 26); w_local_get(b, 41); w_f64_gt(b); w_i32_and(b);
+    w_if(b, WT_VOID); w_local_get(b, 36); w_f64_const(b, 1.0); w_f64_sub(b); w_local_set(b, 36); w_end(b);
     w_f64_const(b, -1.0); w_f64_const(b, 1.0);
     w_difference_input(b, rt, 18, true); w_difference_input(b, rt, 19, true);
     w_call(b, rt.fn_big_cmp); w_i32_const(b, 0); w_i32_lt_s(b); w_select(b); w_local_set(b, 37);
@@ -800,6 +814,8 @@ fn w_year_month_difference(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&)
     w_collection_brand(b, wm, rt, m, OK_YEAR_MONTH);
     w_bi_arg(b, 0); w_local_set(b, 15);
     w_builtin_one(b, rt, BI_PLAIN_FROM + 4 * PLAIN_STRIDE, 15, 11); w_local_set(b, 18);
+    w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_load(b, 48);
+    w_local_get(b, 18); w_i32_wrap_i64(b); w_i32_load(b, 48); w_i32_ne(b); w_duration_range(b, wm, rt, m);
     for k in 2 {
         w_local_get(b, if k == 0 { 1 } else { 18 }); w_i32_wrap_i64(b); w_f64_load(b, 40); w_local_set(b, 21);
         w_date_split(b);
@@ -907,6 +923,10 @@ fn w_duration_difference(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_collection_brand(b, wm, rt, m, kinds[k]);
             w_bi_arg(b, 0); w_local_set(b, 15);
             w_builtin_one(b, rt, conversions[k], 15, 11); w_local_set(b, 16);
+            if k >= 1 && k <= 3 {
+                w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_load(b, 48);
+                w_local_get(b, 16); w_i32_wrap_i64(b); w_i32_load(b, 48); w_i32_ne(b); w_duration_range(b, wm, rt, m);
+            }
             w_difference_input(b, rt, 1, k >= 2); w_difference_input(b, rt, 16, k >= 2);
             w_call(b, rt.fn_big_sub); w_local_set(b, 7);
             w_is_op(b, ops[k] + 1);
@@ -1070,5 +1090,5 @@ fn emit_duration(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_if(b, WT_VOID); w_duration_bag(b, wm, rt, m); w_end(b);
     w_end(b);
     w_duration_new(b, wm, rt, m);
-    wm_set_func_body(wm, rt.fn_duration, 10, 6, 20, b[..]);
+    wm_set_func_body(wm, rt.fn_duration, 10, 6, 21, b[..]);
 }
