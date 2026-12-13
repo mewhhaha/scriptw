@@ -3,6 +3,7 @@ import std;
 import model;
 import ast;
 import unicode_data;
+import lexer;
 
 struct EeDecl {
     loop_binding: bool = false,
@@ -383,15 +384,8 @@ fn ee_regex_properties(ec: EeChecker&, pattern: const u8[:], sets: bool) -> bool
         if negated.len == 0 {
             if c == '}' { return false; }
             if c == '{' {
-                let start = i;
-                while i < pattern.len && pattern[i] >= '0' && pattern[i] <= '9' { i += 1; }
-                if i == start { return false; }
-                if i < pattern.len && pattern[i] == ',' {
-                    i += 1;
-                    while i < pattern.len && pattern[i] >= '0' && pattern[i] <= '9' { i += 1; }
-                }
-                if i >= pattern.len || pattern[i] != '}' { return false; }
-                i += 1;
+                i = ee_regex_quantifier(pattern, i);
+                if i <= 0 { return false; }
                 continue;
             }
         }
@@ -431,6 +425,241 @@ fn ee_regex_properties(ec: EeChecker&, pattern: const u8[:], sets: bool) -> bool
     return negated.len == 0;
 }
 
+// Decode a RegExpUnicodeEscapeSequence after the u. In a group name
+// Unicode escapes apply even when the pattern has neither u nor v.
+fn ee_regex_scalar(s: const u8[:], start: i64) -> i64, i64 {
+    var i = start;
+    let braced = i < s.len && s[i] == '{';
+    if braced { i += 1; }
+    let digits = i;
+    var cp: i64 = 0;
+    while i < s.len {
+        if braced && s[i] == '}' && i != digits { return cp, i + 1; }
+        let d = lex_hex_val(s[i]);
+        if d < 0 { break; }
+        cp = cp * 16 + d;
+        if cp > 0x10ffff { break; }
+        i += 1;
+        if !braced && i == start + 4 { return cp, i; }
+    }
+    return -1, start;
+}
+
+fn ee_regex_name(s: const u8[:], start: i64, name: u8[>..]&) -> i64 {
+    if start >= s.len || s[start] != '<' { return -1; }
+    var i = start + 1;
+    name.clear();
+    while i < s.len && s[i] != '>' {
+        var cp: i64 = 0;
+        if s[i] == '\\' {
+            if i + 1 >= s.len || s[i + 1] != 'u' { return -1; }
+            let scalar, end = ee_regex_scalar(s, i + 2);
+            cp = scalar;
+            i = end;
+            if cp >= 0xd800 && cp <= 0xdbff && i + 2 < s.len && s[i] == '\\' && s[i+1] == 'u' && s[i+2] != '{' {
+                let lo, after = ee_regex_scalar(s, i + 2);
+                if lo < 0xdc00 || lo > 0xdfff { return -1; }
+                cp = 0x10000 + (cp - 0xd800) * 1024 + lo - 0xdc00;
+                i = after;
+            }
+        } else {
+            let scalar, width = lex_scalar(s, i);
+            cp = scalar;
+            i += width;
+        }
+        if !lex_identifier_scalar(cp, name.len == 0) { return -1; }
+        lex_push_utf8(name, cp);
+    }
+    if i == s.len || name.len == 0 { return -1; }
+    return i + 1;
+}
+
+fn ee_regex_modifiers(s: const u8[:], start: i64) -> i64 {
+    var i = start;
+    var mask: i64 = 0;
+    while i < s.len {
+        let c = s[i];
+        if c == ':' {
+            if mask == 8 { return -1; }
+            return i + 1;
+        }
+        let bit: i64 = if c == 'i' { 1 } else if c == 'm' { 2 } else if c == 's' { 4 } else if c == '-' { 8 } else { 0 };
+        if bit == 0 || (mask & bit) != 0 { return -1; }
+        mask |= bit;
+        i += 1;
+    }
+    return -1;
+}
+
+fn ee_regex_quantifier(s: const u8[:], start: i64) -> i64 {
+    var i = start;
+    while i < s.len && s[i] >= '0' && s[i] <= '9' { i += 1; }
+    if i == start || i >= s.len { return 0; }
+    if s[i] == '}' { return i + 1; }
+    if s[i] != ',' { return 0; }
+    let end = i;
+    i += 1;
+    let upper = i;
+    while i < s.len && s[i] >= '0' && s[i] <= '9' { i += 1; }
+    if i >= s.len || s[i] != '}' { return 0; }
+    if i > upper {
+        // Compare decimal bounds without overflowing on long quantifiers.
+        var lo = start;
+        var hi = upper;
+        while lo < end && s[lo] == '0' { lo += 1; }
+        while hi < i && s[hi] == '0' { hi += 1; }
+        if end - lo > i - hi { return -1; }
+        if end - lo == i - hi {
+            while lo < end {
+                if s[lo] > s[hi] { return -1; }
+                if s[lo] < s[hi] { break; }
+                lo += 1;
+                hi += 1;
+            }
+        }
+    }
+    return i + 1;
+}
+
+struct EeCapture {
+    start: i64 = 0,
+    end: i64 = 0,
+    visible: bool = true,
+}
+
+// A name can be repeated only on disjoint alternatives. Hide declarations
+// of earlier alternatives until their enclosing group closes. Check all
+// references after collecting declarations to allow forward references.
+fn ee_regex_groups(s: const u8[:], unicode: bool, sets: bool) -> bool {
+    var marks: i64[>..] = [];
+    var repeatable: bool[>..] = [];
+    var names: EeCapture[>..<] = [];
+    var references: i64[>..] = [];
+    var text: u8[>..] = [];
+    var name: u8[>..] = [];
+    var groups: i64 = 0;
+    var largest: i64 = 0;
+    var depth: i64 = 0;
+    var i: i64 = 0;
+    var atom = false;
+    while i < s.len {
+        let c = s[i];
+        i += 1;
+        if c == '\\' {
+            if i == s.len { return false; }
+            let esc = s[i];
+            i += 1;
+            atom = esc != 'b' && esc != 'B';
+            if esc == 'k' && depth == 0 { references.push(i); continue; }
+            if !unicode { continue; }
+            if esc == 'u' {
+                let cp, end = ee_regex_scalar(s, i);
+                if cp < 0 { return false; }
+                i = end;
+            } else if esc >= '1' && esc <= '9' {
+                if depth != 0 { return false; }
+                var index = (esc as i64) - 48;
+                while i < s.len && s[i] >= '0' && s[i] <= '9' {
+                    if index > s.len { return false; }
+                    index = index * 10 + (s[i] as i64) - 48;
+                    i += 1;
+                }
+                if index > largest { largest = index; }
+            } else if esc == '0' {
+                if i < s.len && s[i] >= '0' && s[i] <= '9' { return false; }
+            } else if esc == 'c' {
+                if i == s.len || !((s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= 'a' && s[i] <= 'z')) { return false; }
+                i += 1;
+            } else if esc == 'x' {
+                if i + 1 >= s.len || !lex_is_hex(s[i]) || !lex_is_hex(s[i+1]) { return false; }
+                i += 2;
+            } else if esc == 'p' || esc == 'P' || (sets && depth > 0 && esc == 'q') {
+                while i < s.len && s[i] != '}' {
+                    if s[i] == '\\' { i += 1; }
+                    i += 1;
+                }
+                if i >= s.len { return false; }
+                i += 1;
+            } else {
+                var valid = depth > 0 && esc == '-';
+                for v in "bfnrtvdDsSwW^$\\.*+?()[]{}|/" { if esc == v { valid = true; } }
+                if depth == 0 && esc == 'B' { valid = true; }
+                if sets && depth > 0 {
+                    for v in "&!#%,:;<=>@\x60~" { if esc == v { valid = true; } }
+                }
+                if !valid { return false; }
+            }
+            continue;
+        }
+        if c == '[' && (depth == 0 || sets) { depth += 1; continue; }
+        if depth > 0 {
+            if c == ']' { depth -= 1; atom = true; }
+            continue;
+        }
+        if c == '(' {
+            marks.push(names.len);
+            var can_repeat = true;
+            if i < s.len && s[i] == '?' {
+                i += 1;
+                if i == s.len { return false; }
+                if s[i] == '=' || s[i] == '!' {
+                    can_repeat = !unicode;
+                    i += 1;
+                } else if s[i] == '<' {
+                    if i + 1 < s.len && (s[i+1] == '=' || s[i+1] == '!') {
+                        can_repeat = false;
+                        i += 2;
+                    } else {
+                        i = ee_regex_name(s, i, name);
+                        if i < 0 { return false; }
+                        for n in names {
+                            if n.visible && text[n.start..n.end] == name[..] { return false; }
+                        }
+                        names.push(EeCapture { start: text.len, end: text.len + name.len });
+                        text.append(name[..]);
+                        groups += 1;
+                    }
+                } else {
+                    i = ee_regex_modifiers(s, i);
+                    if i < 0 { return false; }
+                }
+            } else { groups += 1; }
+            repeatable.push(can_repeat);
+            atom = false;
+        } else if c == ')' || c == '|' {
+            if c == ')' && marks.len == 0 { return false; }
+            let mark = if marks.len == 0 { 0 } else { marks[marks.len - 1] };
+            for j in names.len - mark { names[mark + j].visible = c == ')'; }
+            atom = false;
+            if c == ')' {
+                atom = repeatable[marks.len - 1];
+                marks.resize(marks.len - 1, 0);
+                repeatable.resize(marks.len, false);
+            }
+        } else if c == '*' || c == '+' || c == '?' || c == '{' {
+            if c == '{' {
+                let end = ee_regex_quantifier(s, i);
+                if end < 0 { return false; }
+                if end == 0 { if unicode { return false; } atom = true; continue; }
+                i = end;
+            }
+            if !atom { return false; }
+            if i < s.len && s[i] == '?' { i += 1; }
+            atom = false;
+        } else { atom = c != '^' && c != '$'; }
+    }
+    if marks.len != 0 || depth != 0 || largest > groups { return false; }
+    if unicode || names.len > 0 {
+        for pos in references {
+            if ee_regex_name(s, pos, name) < 0 { return false; }
+            var found = false;
+            for n in names { if text[n.start..n.end] == name[..] { found = true; break; } }
+            if !found { return false; }
+        }
+    }
+    return true;
+}
+
 fn ee_regex_literal(ec: EeChecker&, m: const Model&, pattern: i64, options: i64) -> bool {
     let flags = model_atom_bytes(m, options);
     var seen: i64 = 0;
@@ -442,6 +671,7 @@ fn ee_regex_literal(ec: EeChecker&, m: const Model&, pattern: i64, options: i64)
         seen |= bit;
     }
     if (seen & 96) == 96 { return false; }
+    if !ee_regex_groups(model_atom_bytes(m, pattern), (seen & 96) != 0, (seen & 64) != 0) { return false; }
     if (seen & 96) != 0 && !ee_regex_properties(ec, model_atom_bytes(m, pattern), (seen & 64) != 0) { return false; }
     if (seen & 64) != 0 { return ee_regex_sets(model_atom_bytes(m, pattern)); }
     return true;

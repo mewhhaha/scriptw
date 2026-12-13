@@ -931,6 +931,9 @@ fn lex_rescan_regex(l: Lexer&, m: Model&) {
     var in_class = false;
     var closed = false;
     while l.pos < n {
+        let line = if m.src[l.pos] == 92 { l.pos + 1 } else { l.pos };
+        if line + 2 < n && m.src[line] == 0xe2 && m.src[line+1] == 0x80 &&
+            (m.src[line+2] == 0xa8 || m.src[line+2] == 0xa9) { break; }
         let c = m.src[l.pos];
         if c == '\n' || c == '\r' { break; }
         if c == '\\' {
