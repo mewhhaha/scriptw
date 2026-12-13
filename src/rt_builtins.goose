@@ -636,6 +636,12 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 2); w_i32_store(b, 4);
     }
     w_def_ctor(b, wm, rt, m, 0, 2, "Error", BI_ERR_CTOR, 1, rt.g_err_proto);
+    w_global_get(b, rt.g_err_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_aggregate_proto);
+    w_def_ctor(b, wm, rt, m, 0, 2, "AggregateError", BI_AGGREGATE_ERROR, 2, rt.g_aggregate_proto);
+    w_global_get(b, rt.g_aggregate_proto); w_push_static_str_atom(b, wm, rt, m, ATOM_NAME);
+    w_push_static_str(b, wm, rt, m, "AggregateError"); w_i32_const(b, PDF_CONFIG | PDF_WRITABLE); w_call(b, rt.fn_prop_def_raw);
+    w_global_get(b, rt.g_aggregate_proto); w_push_static_str(b, wm, rt, m, "message");
+    w_push_static_str_atom(b, wm, rt, m, ATOM_EMPTY); w_i32_const(b, PDF_CONFIG | PDF_WRITABLE); w_call(b, rt.fn_prop_def_raw);
     w_def_ctor(b, wm, rt, m, 0, 2, "TypeError", BI_TYPE_ERR_CTOR, 1, rt.g_type_err_proto);
     w_def_ctor(b, wm, rt, m, 0, 2, "ReferenceError", BI_REF_ERR_CTOR, 1, rt.g_ref_err_proto);
     w_def_ctor(b, wm, rt, m, 0, 2, "RangeError", BI_RANGE_ERR_CTOR, 1, rt.g_range_err_proto);
@@ -788,6 +794,11 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_builtin(b, wm, rt, m, 2, "all", BI_PROMISE_ALL, 1);
     w_def_builtin(b, wm, rt, m, 2, "race", BI_PROMISE_RACE, 1);
     w_def_builtin(b, wm, rt, m, 2, "allSettled", BI_PROMISE_ALL_SETTLED, 1);
+    w_def_builtin(b, wm, rt, m, 2, "any", BI_PROMISE_ANY, 1);
+    w_def_builtin(b, wm, rt, m, 2, "allKeyed", BI_PROMISE_ALL_KEYED, 1);
+    w_def_builtin(b, wm, rt, m, 2, "allSettledKeyed", BI_PROMISE_SETTLED_KEYED, 1);
+    w_def_builtin(b, wm, rt, m, 2, "try", BI_PROMISE_TRY, 1);
+    w_def_builtin(b, wm, rt, m, 2, "withResolvers", BI_PROMISE_WITH_RESOLVERS, 0);
 
     // Per-realm prototypes, shared symbol registry and descriptions.
     w_global_get(b, rt.g_sym_registry); w_i32_eqz(b);
@@ -4032,8 +4043,14 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_end(b);
 
     // ---- Promise ----
-    w_bi_case(b, BI_PROMISE_RESOLVE); w_bi_arg(b, 0); w_call(b, rt.fn_promise_resolve_val); w_return(b); w_end(b);
-    w_bi_case(b, BI_PROMISE_REJECT); w_bi_arg(b, 0); w_call(b, rt.fn_promise_reject_val); w_return(b); w_end(b);
+    w_is_op(b, BI_PROMISE_RESOLVE); w_is_op(b, BI_PROMISE_REJECT); w_i32_or(b);
+    w_local_get(b, 0); w_i32_const(b, BI_PROMISE_ALL); w_i32_sub(b); w_i32_const(b, 2); w_i32_le_u(b); w_i32_or(b);
+    w_local_get(b, 0); w_i32_const(b, BI_PROMISE_ANY); w_i32_sub(b);
+    w_i32_const(b, BI_ELEMENT_REJECTED - BI_PROMISE_ANY); w_i32_le_u(b); w_i32_or(b);
+    w_if(b, WT_VOID);
+        for k in 5 { w_local_get(b, k); }
+        w_call(b, rt.fn_promise_static); w_return(b);
+    w_end(b);
     w_bi_case(b, BI_PROMISE_THEN);
         w_local_get(b, 1); w_bi_arg(b, 0); w_bi_arg(b, 1); w_call(b, rt.fn_promise_then); w_return(b);
     w_end(b);
@@ -4069,7 +4086,10 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_has_tag_local(b, 15, TAG_FN); w_i32_eqz(b);
             w_local_get(b, 4); w_i64_const(b, JS_UNDEF); w_i64_eq(b); w_i32_or(b);
             w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected new Promise with callable executor"); w_end(b);
+            w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get); w_local_set(b, 18);
             w_call(b, rt.fn_promise_new); w_local_set(b, 19);
+            w_is_objlike_local(b, 18);
+            w_if(b, WT_VOID); w_local_get(b, 19); w_i32_wrap_i64(b); w_local_get(b, 18); w_i32_wrap_i64(b); w_i32_store(b, 4); w_end(b);
             w_i64_const(b, JS_UNDEF); w_local_set(b, 18);
         w_else(b);
             w_local_get(b, 1); w_local_set(b, 19);
@@ -4109,67 +4129,6 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_end(b);
         w_local_get(b, 19); w_return(b);
     w_end(b);
-    w_bi_case(b, BI_PROMISE_ALL);
-        w_call(b, rt.fn_promise_drain);
-        w_bi_arg(b, 0); w_call(b, rt.fn_iter_to_arr); w_local_tee(b, 15); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 24); w_local_set(b, 8);
-        w_local_get(b, 8); w_call(b, rt.fn_new_arr); w_local_set(b, 19);
-        w_i32_const(b, 0); w_local_set(b, 5);
-        w_block(b, WT_VOID); w_loop(b, WT_VOID);
-            w_local_get(b, 5); w_local_get(b, 8); w_i32_ge_u(b); w_br_if(b, 1);
-            w_local_get(b, 9); w_i32_load(b, 32); w_local_get(b, 5); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_i64_load(b, 0); w_local_set(b, 20);
-            w_is_objlike_local(b, 20);
-            w_if(b, WT_VOID);
-                w_local_get(b, 20); w_i32_wrap_i64(b); w_local_tee(b, 10); w_i32_load(b, 0); w_i32_const(b, OK_PROMISE); w_i32_eq(b);
-                w_if(b, WT_VOID);
-                    w_local_get(b, 10); w_i32_load(b, 24); w_i32_const(b, 2); w_i32_eq(b);
-                    w_if(b, WT_VOID); w_local_get(b, 10); w_i64_load(b, 32); w_call(b, rt.fn_promise_reject_val); w_return(b); w_end(b);
-                    w_local_get(b, 10); w_i64_load(b, 32); w_local_set(b, 20);
-                w_end(b);
-            w_end(b);
-            w_local_get(b, 19); w_local_get(b, 20); w_call(b, rt.fn_arr_push); w_drop(b);
-            w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5); w_br(b, 0);
-        w_end(b); w_end(b);
-        w_local_get(b, 19); w_call(b, rt.fn_promise_resolve_val); w_return(b);
-    w_end(b);
-    w_bi_case(b, BI_PROMISE_RACE);
-        w_call(b, rt.fn_promise_drain);
-        w_bi_arg(b, 0); w_call(b, rt.fn_iter_to_arr); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 24);
-        w_if(b, WT_VOID);
-            w_local_get(b, 9); w_i32_load(b, 32); w_i64_load(b, 0); w_call(b, rt.fn_promise_resolve_val); w_return(b);
-        w_end(b);
-        w_call(b, rt.fn_promise_new); w_return(b);
-    w_end(b);
-    w_bi_case(b, BI_PROMISE_ALL_SETTLED);
-        w_call(b, rt.fn_promise_drain);
-        w_bi_arg(b, 0); w_call(b, rt.fn_iter_to_arr); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 24); w_local_set(b, 8);
-        w_local_get(b, 8); w_call(b, rt.fn_new_arr); w_local_set(b, 19);
-        w_i32_const(b, 0); w_local_set(b, 5);
-        w_block(b, WT_VOID); w_loop(b, WT_VOID);
-            w_local_get(b, 5); w_local_get(b, 8); w_i32_ge_u(b); w_br_if(b, 1);
-            w_local_get(b, 9); w_i32_load(b, 32); w_local_get(b, 5); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_i64_load(b, 0); w_local_set(b, 20);
-            w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_local_set(b, 18);
-            w_is_objlike_local(b, 20);
-            w_if(b, WT_VOID);
-                w_local_get(b, 20); w_i32_wrap_i64(b); w_local_tee(b, 10); w_i32_load(b, 0); w_i32_const(b, OK_PROMISE); w_i32_eq(b);
-                w_if(b, WT_VOID);
-                    w_local_get(b, 10); w_i32_load(b, 24); w_i32_const(b, 2); w_i32_eq(b);
-                    w_if(b, WT_VOID);
-                        w_local_get(b, 18); w_i32_wrap_i64(b); w_push_static_str(b, wm, rt, m, "status"); w_push_static_str(b, wm, rt, m, "rejected"); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
-                        w_local_get(b, 18); w_i32_wrap_i64(b); w_push_static_str(b, wm, rt, m, "reason"); w_local_get(b, 10); w_i64_load(b, 32); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
-                        w_local_get(b, 19); w_local_get(b, 18); w_call(b, rt.fn_arr_push); w_drop(b);
-                        w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5); w_br(b, 2);
-                    w_end(b);
-                    w_local_get(b, 10); w_i64_load(b, 32); w_local_set(b, 20);
-                w_end(b);
-            w_end(b);
-            w_local_get(b, 18); w_i32_wrap_i64(b); w_push_static_str(b, wm, rt, m, "status"); w_push_static_str(b, wm, rt, m, "fulfilled"); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
-            w_local_get(b, 18); w_i32_wrap_i64(b); w_push_static_str_atom(b, wm, rt, m, ATOM_VALUE); w_local_get(b, 20); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
-            w_local_get(b, 19); w_local_get(b, 18); w_call(b, rt.fn_arr_push); w_drop(b);
-            w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5); w_br(b, 0);
-        w_end(b); w_end(b);
-        w_local_get(b, 19); w_call(b, rt.fn_promise_resolve_val); w_return(b);
-    w_end(b);
-
     w_local_get(b, 0); w_i32_const(b, BI_INSTANT_ZONED); w_i32_sub(b); w_i32_const(b, BI_ZONE_FROM - BI_INSTANT_ZONED); w_i32_le_u(b);
     w_local_get(b, 0); w_i32_const(b, BI_ZONE_COMPARE); w_i32_sub(b); w_i32_const(b, BI_ZONE_START - BI_ZONE_COMPARE); w_i32_le_u(b); w_i32_or(b);
     w_if(b, WT_VOID);
