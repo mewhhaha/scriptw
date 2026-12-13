@@ -58,6 +58,10 @@ fn emit_loc_field(wm: WasmModule&, rt: const RtPlan&) {
 
 fn nf_locale(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     intl_match(b, wm, rt, m, 10, false);
+    nf_preferences(b, wm, rt, m);
+}
+
+fn nf_preferences(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 17); loc_alias(b, rt, 14); w_local_set(b, 41);
     w_local_get(b, 17); loc_alias(b, rt, 10); w_local_set(b, 20);
     w_local_get(b, 5); w_i64_load(b, 96); w_local_tee(b, 40); w_i64_eqz(b); w_i32_eqz(b);

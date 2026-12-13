@@ -221,6 +221,56 @@ def information():
     yield from date_patterns(languages)
     yield from list_patterns(languages)
     yield from plural_patterns(languages)
+    yield from relative_patterns(languages)
+
+
+def relative_patterns(languages):
+    # Recover the affixes for every available plural category and direction
+    # once. Only the decimal placeholder is replaced at run time.
+    rows = json.loads(subprocess.check_output(["node", "-e", """
+        const locales = JSON.parse(require("fs").readFileSync(0,"utf8"));
+        const results = [];
+        const categories = ["zero","one","two","few","many","other"];
+        for (const id of Intl.RelativeTimeFormat.supportedLocalesOf(locales, {localeMatcher:"lookup"})) {
+          const pr = new Intl.PluralRules(id);
+          const examples = {};
+          for (const n of [...Array(201).keys(), 0.1, 1.1, 1.2, 0.01, 1.01, 1000, 1000000])
+            examples[pr.select(n)] ??= n;
+          const fields=[];
+          for (const style of ["long","short","narrow"]) {
+            const fmt = new Intl.RelativeTimeFormat(id,{style});
+            const auto = new Intl.RelativeTimeFormat(id,{style,numeric:"auto"});
+            for (const unit of ["second","minute","hour","day","week","month","quarter","year"]) {
+              const row=[];
+              for (let n=-2;n<=2;n++) {
+                const f=auto.format(n,unit);
+                row.push(f===fmt.format(n,unit) ? "" : f);
+              }
+              for(const sign of [1,-1]) {
+                for(const cat of categories) {
+                  const n = examples[cat] ?? examples.other ?? 0;
+                  const parts=fmt.formatToParts(n*sign,unit);
+                  if(parts.every(p=>p.type==="literal")) row.push(parts.map(p=>p.value).join(""),"~");
+                  else row.push(parts[0].type==="literal"?parts[0].value:"",
+                                parts.at(-1).type==="literal"?parts.at(-1).value:"");
+                }
+              }
+              fields.push(row);
+            }
+          }
+          results.push([id,fields]);
+        }
+        process.stdout.write(JSON.stringify(results));
+    """],input=json.dumps(languages),text=True))
+    def pack(fields):
+        assert all(len(f.encode()) < 128 for f in fields)
+        return "".join(chr(len(f.encode()))+f for f in fields)
+    dictionary = {}
+    profiles = {}
+    for loc, fields in rows:
+        profiles[loc] = pack([dictionary.setdefault(pack(f),"r"+str(len(dictionary))) for f in fields])
+    yield profiles
+    yield {v:k for k,v in dictionary.items()}
 
 
 def plural_patterns(languages):

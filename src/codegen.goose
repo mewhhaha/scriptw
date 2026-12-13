@@ -31,6 +31,7 @@ import rt_collator;
 import rt_numberformat;
 import rt_listformat;
 import rt_plural;
+import rt_relative;
 import rt_datetimeformat;
 import rt_duration;
 import rt_promise;
@@ -1575,6 +1576,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.g_promise_ctor = wm_add_global_i32(wm, true, 0);
     rt.g_lf_proto = wm_add_global_i32(wm, true, 0);
     rt.g_pr_proto = wm_add_global_i32(wm, true, 0);
+    rt.g_rtf_proto = wm_add_global_i32(wm, true, 0);
     rt.g_dtf_proto = wm_add_global_i32(wm, true, 0);
     rt.g_nf_proto = wm_add_global_i32(wm, true, 0);
     rt.g_collator_proto = wm_add_global_i32(wm, true, 0);
@@ -1799,6 +1801,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_locale = wm_reserve_func(wm, rt.ty_builtin);
     rt.fn_lf = wm_reserve_func(wm, rt.ty_builtin);
     rt.fn_pr = wm_reserve_func(wm, rt.ty_builtin);
+    rt.fn_rtf = wm_reserve_func(wm, rt.ty_builtin);
     rt.fn_dtf = wm_reserve_func(wm, rt.ty_builtin);
     rt.fn_dtf_zone = wm_reserve_func(wm, ty_i32_i64);
     rt.fn_dtf_value = wm_reserve_func(wm, rt.ty_builtin);
@@ -2009,6 +2012,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_instant_parse(wm, rt, false);
     emit_instant_parse(wm, rt, true);
     emit_timezone(wm, rt); emit_locales(wm, rt, m); emit_collator(wm, rt, m); emit_number_format(wm, rt, m); emit_date_format(wm, rt, m);
+    emit_relative(wm, rt, m);
     emit_plural(wm, rt, m);
     emit_listformat(wm, rt, m);
     emit_zoned(wm, rt, m);

@@ -39,6 +39,26 @@ DIFF_TESTS: list[tuple[str, str, bool]] = [
         False,
     ),
     (
+        "intl_list_plural_and_relative_time",
+        """
+        for (const locale of ["en", "pl", "fr"]) {
+          const pr = new Intl.PluralRules(locale, {minimumFractionDigits:2});
+          const ord = new Intl.PluralRules(locale,{type:"ordinal"});
+          const rel = new Intl.RelativeTimeFormat(locale,{numeric:"auto"});
+          const list = new Intl.ListFormat(locale,{type:"disjunction"});
+          print(list.format(new Set(["x","y","z"])));
+          for (const n of [-0,1,2,3,11,12,21,0.5,12345.6]) {
+            print(pr.select(n),ord.select(n),rel.format(n,"days"));
+          }
+          print(JSON.stringify(rel.formatToParts(-12345.6789,"minutes")));
+        }
+        let closed = false;
+        function* items() { try { yield "a"; yield 2; } finally { closed = true; } }
+        try { new Intl.ListFormat().format(items()); } catch(e) { print(e.name,closed); }
+        """,
+        False,
+    ),
+    (
         "intl_date_time_zones_styles_and_parts",
         """
         const fmt = new Intl.DateTimeFormat("en-US", {year:"numeric",month:"long",day:"numeric",
