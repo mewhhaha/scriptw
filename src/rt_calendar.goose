@@ -10,6 +10,7 @@ import rt_obj;
 import rt_collection;
 import rt_bigint;
 import rt_date;
+import calendar_data;
 
 const CAL_ISO: i64 = 0;
 const CAL_GREGORY: i64 = 1;
@@ -23,11 +24,12 @@ const CAL_CIVIL: i64 = 8;
 const CAL_TBLA: i64 = 9;
 const CAL_INDIAN: i64 = 10;
 const CAL_PERSIAN: i64 = 11;
-const CAL_COUNT: i64 = 12;
+const CAL_UMALQURA: i64 = 12;
+const CAL_COUNT: i64 = 13;
 
 fn calendar_name(id: i64) -> const u8[:] {
     let names: const u8[:][CAL_COUNT] = ["iso8601", "gregory", "buddhist", "roc", "japanese",
-        "coptic", "ethiopic", "ethioaa", "islamic-civil", "islamic-tbla", "indian", "persian"];
+        "coptic", "ethiopic", "ethioaa", "islamic-civil", "islamic-tbla", "indian", "persian", "islamic-umalqura"];
     return names[id];
 }
 
@@ -112,7 +114,7 @@ fn cal_fields(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_if(b, WT_VOID); cal_era(b, wm, rt, m, "aa", false, -5500); w_end(b);
             cal_era(b, wm, rt, m, "am", false, 0);
         w_end(b);
-        cal_is(b, CAL_CIVIL); cal_is(b, CAL_TBLA); w_i32_or(b); w_if(b, WT_VOID);
+        cal_is(b, CAL_CIVIL); cal_is(b, CAL_TBLA); w_i32_or(b); cal_is(b, CAL_UMALQURA); w_i32_or(b); w_if(b, WT_VOID);
             w_local_get(b, 24); w_f64_const(b, 0.0); w_f64_le(b);
             w_if(b, WT_VOID); cal_era(b, wm, rt, m, "bh", true, 0); w_end(b);
             cal_era(b, wm, rt, m, "ah", false, 0);
@@ -169,7 +171,20 @@ fn cal_epoch(b: u8[>..]&, epoch: i64, year_length: i64) {
     w_local_get(b, 1); w_i32_const(b, year_length); w_i32_mul(b); w_i32_add(b);
 }
 
-fn emit_calendar(wm: WasmModule&, rt: const RtPlan&) {
+fn cal_table_start(b: u8[>..]&, base: i64, first: i64) {
+    // At +4 bit n records a 30-day month, with 29 days otherwise.
+    w_i32_const(b, base - first * 8); w_local_get(b, 1); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_local_tee(b, 3);
+    w_i32_load(b, 0); w_local_get(b, 2); w_i32_const(b, 29); w_i32_mul(b); w_i32_add(b);
+    w_local_get(b, 3); w_i32_load(b, 4);
+    w_i32_const(b, 1); w_local_get(b, 2); w_i32_shl(b); w_i32_const(b, 1); w_i32_sub(b); w_i32_and(b);
+    w_i32_popcnt(b); w_i32_add(b); w_return(b);
+}
+
+fn emit_calendar(wm: WasmModule&, rt: RtPlan&) {
+    var bytes: u8[>..] = [];
+    let corrections = rt.data_end; calendar_persian(bytes);
+    let uma = rt.data_end + bytes.len; calendar_umalqura(bytes);
+    wm_add_data(wm, rt.data_end, bytes[..]); rt.data_end = rt_align8(rt.data_end + bytes.len);
     var b: u8[>..] = [];
     // cal_start(calendar, year, month) -> epoch day
     w_local_get(b, 1); w_i32_const(b, 400000); w_i32_add(b); w_i32_const(b, 800000); w_i32_gt_u(b);
@@ -193,6 +208,13 @@ fn emit_calendar(wm: WasmModule&, rt: const RtPlan&) {
     w_if(b, WT_VOID);
         w_local_get(b, 1); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 1);
         w_i32_const(b, 0); w_local_set(b, 2);
+    w_end(b);
+    w_local_get(b, 0); w_i32_const(b, CAL_UMALQURA); w_i32_eq(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 1); w_i32_const(b, 1300); w_i32_sub(b); w_i32_const(b, 300); w_i32_le_u(b);
+        w_if(b, WT_VOID); cal_table_start(b, uma, 1300); w_end(b);
+        // ICU uses the tabular civil rule outside its published range.
+        w_i32_const(b, CAL_CIVIL); w_local_set(b, 0);
     w_end(b);
     w_local_get(b, 0); w_i32_const(b, CAL_TBLA); w_i32_le_u(b);
     w_if(b, WT_VOID);
@@ -225,6 +247,11 @@ fn emit_calendar(wm: WasmModule&, rt: const RtPlan&) {
     cal_epoch(b, -492268, 365);
     w_local_get(b, 1); w_i32_const(b, 8); w_i32_mul(b); w_i32_const(b, 21); w_i32_add(b);
     cal_floor_div(b, 33); w_i32_add(b);
+    w_local_get(b, 1); w_i32_const(b, 4096); w_i32_lt_u(b);
+    w_if(b, WT_I32);
+        w_local_get(b, 1); w_i32_const(b, 3); w_i32_shr_u(b); w_i32_load8_u(b, corrections);
+        w_local_get(b, 1); w_i32_const(b, 7); w_i32_and(b); w_i32_shr_u(b); w_i32_const(b, 1); w_i32_and(b);
+    w_else(b); w_i32_const(b, 0); w_end(b); w_i32_sub(b);
     w_local_get(b, 2); w_i32_const(b, 30); w_i32_mul(b); w_i32_add(b);
     w_local_get(b, 2); w_i32_const(b, 6); w_local_get(b, 2); w_i32_const(b, 6); w_i32_lt_u(b); w_select(b); w_i32_add(b);
     wm_set_func_body(wm, rt.fn_cal_start, 1, 0, 0, b[..]);
@@ -319,7 +346,7 @@ fn cal_regular_fields(b: u8[>..]&, rt: const RtPlan&) {
         w_bi_case(b, BI_ZONE_INLEAPYEAR);
             cal_length(b, rt, 37, true);
             w_f64_const(b, 355.0); w_f64_const(b, 366.0);
-            cal_is(b, CAL_CIVIL); cal_is(b, CAL_TBLA); w_i32_or(b); w_select(b); w_f64_eq(b);
+            cal_is(b, CAL_CIVIL); cal_is(b, CAL_TBLA); w_i32_or(b); cal_is(b, CAL_UMALQURA); w_i32_or(b); w_select(b); w_f64_eq(b);
             w_if(b, WT_I64); w_i64_const(b, JS_TRUE); w_else(b); w_i64_const(b, JS_FALSE); w_end(b); w_return(b);
         w_end(b);
         w_is_op(b, BI_ZONE_YEAROFWEEK); w_is_op(b, BI_ZONE_WEEKOFYEAR); w_i32_or(b);

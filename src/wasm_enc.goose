@@ -174,6 +174,7 @@ fn w_f64_le(b: u8[>..]&) { b.push(0x65); }
 fn w_f64_ge(b: u8[>..]&) { b.push(0x66); }
 
 fn w_i32_clz(b: u8[>..]&) { b.push(0x67); }
+fn w_i32_popcnt(b: u8[>..]&) { b.push(0x69); }
 fn w_i32_add(b: u8[>..]&) { b.push(0x6A); }
 fn w_i32_sub(b: u8[>..]&) { b.push(0x6B); }
 fn w_i32_mul(b: u8[>..]&) { b.push(0x6C); }

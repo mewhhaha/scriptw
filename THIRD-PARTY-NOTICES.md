@@ -33,7 +33,11 @@ OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH
 DAMAGE.
 ```
 
-## Unicode character properties
+## Unicode character properties and calendar data
+
+The Temporal month boundaries and Persian year corrections in
+`src/calendar_data.goose` are generated from ICU 78 by
+`scripts/generate_calendars.py`. They use the Unicode license below.
 
 The RegExp property tables in `src/unicode_data.goose` are generated from
 Unicode 17.0 data in ICU 78.3 by `scripts/generate_unicode.py`. Building

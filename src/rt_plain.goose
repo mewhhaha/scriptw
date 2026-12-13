@@ -460,7 +460,7 @@ fn w_plain_era_fields(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             for k in 6 {
                 if k == 0 { cal_is(b, CAL_COPTIC); cal_is(b, CAL_ETHIOPIC); w_i32_or(b); }
                 else if k == 1 { cal_is(b, CAL_ETHIOPIC); cal_is(b, CAL_ETHIOAA); w_i32_or(b); }
-                else if k < 4 { cal_is(b, CAL_CIVIL); cal_is(b, CAL_TBLA); w_i32_or(b); }
+                else if k < 4 { cal_is(b, CAL_CIVIL); cal_is(b, CAL_TBLA); w_i32_or(b); cal_is(b, CAL_UMALQURA); w_i32_or(b); }
                 else { cal_is(b, if k == 4 { CAL_INDIAN } else { CAL_PERSIAN }); }
                 instant_is(b, wm, rt, m, extra[k]); w_i32_and(b);
                 w_if(b, WT_VOID); w_f64_const(b, (k + 11) as f64); w_local_set(b, 38); w_end(b);
@@ -798,10 +798,10 @@ fn w_plain_regulate_day(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, id
         w_end(b);
     w_else(b);
         w_block(b, WT_VOID); w_loop(b, WT_VOID);
-        w_invalid_day(b); w_i32_eqz(b); w_br_if(b, 1);
-        w_local_get(b, 13); w_instant_check(b, wm, rt, m);
-        w_local_get(b, 26); w_f64_const(b, 1.0); w_f64_sub(b); w_local_set(b, 26);
-        w_br(b, 0);
+            w_invalid_day(b); w_i32_eqz(b); w_br_if(b, 1);
+            w_local_get(b, 13); w_instant_check(b, wm, rt, m);
+            w_local_get(b, 26); w_f64_const(b, 1.0); w_f64_sub(b); w_local_set(b, 26);
+            w_br(b, 0);
         w_end(b); w_end(b);
     w_end(b);
 }
