@@ -63,6 +63,16 @@ Never branch on Test262 file paths, source comments, or assertion strings to man
 
 All runs below used the release Goose compiler on Linux x86-64 on 2026-12-13 with the pinned Test262 revision `6a4268a9354a545d41c3b62efebc478ed8c521f4`. The native runner used `wtime-aot --backend x64 --baseline`. A dual-mode file contributes two executions with `--both-modes`. The selections overlap and their totals cannot be added.
 
+### Full run at `1f6fe7cfb`
+
+The frozen compiler ran 53,616 files in 3,734 seconds. Of 102,994 executions, **87,120 passed, 12,182 failed and 3,692 explicitly reported unsupported dynamic evaluation**. That is 6,703 more passes than at `b98e7057e`. Failures included 16 runtime timeouts, 615 missing early errors and no Wasm validation failures. The largest groups were `intl402/Temporal` (2,788 failures) and `language/expressions/dynamic-import` (1,181). This run predates the template, string, error, resource and module changes below.
+
+```sh
+ulimit -c 0
+export TMPDIR="$PWD/tmp"
+python3 scripts/run_test262.py --paths . --both-modes --jobs 8 --timeout 3 --json results.json >report 2>progress
+```
+
 ### Full run at `b98e7057e`
 
 The frozen compiler ran 53,616 files in 2,696 seconds. Of 102,994 executions, **80,417 passed, 18,904 failed and 3,673 explicitly reported unsupported dynamic evaluation**. That is 11,721 more passes than at `6fabed4fd`. The failures include 23 runtime timeouts, 1,383 missing early errors and 0 Wasm validation failures. The largest groups were `intl402/Temporal` (3,922 failures) and `built-ins/RegExp` (3,198). This run includes the ISO Temporal, Date and Promise changes and predates the RegExp and identifier work.
@@ -252,6 +262,20 @@ These results cover later commits. The eight validation failures all came from `
 | `b20c37e36` | Resource stacks, AsyncIteratorPrototype, SuppressedError and using declarations | 410 | 806 | 564 | 228 | 14 |
 | `a863afcac` | Error, NativeErrors, SuppressedError and AggregateError | 234 | 468 | 444 | 0 | 24 |
 | `a863afcac` | Resource stacks, AsyncIteratorPrototype, SuppressedError and using declarations | 410 | 806 | 787 | 5 | 14 |
+| `862fb43c4` | Dynamic import, module code and imports | 1,733 | 2,637 | 1,033 | 1,586 | 18 |
+| `93a154540` | Resource stacks, AsyncIteratorPrototype, SuppressedError and using declarations | 410 | 806 | 792 | 0 | 14 |
+| `16fbf1b49` | Dynamic import, module code and imports | 1,733 | 2,637 | 2,496 | 75 | 66 |
+| `16fbf1b49` | Deferred imports and module namespaces | 146 | 152 | 134 | 18 | 0 |
+| `025e577fc` | Import attributes, bytes and deferred namespace objects | 50 | 71 | 71 | 0 | 0 |
+| `a13c56dc8` | Deferred imports and module namespaces | 146 | 152 | 145 | 7 | 0 |
+| `ce83c7332` | Top-level await, deferred imports and module namespaces | 397 | 405 | 399 | 6 | 0 |
+| `ede9de387` | Dynamic import, module code and imports | 1,733 | 2,637 | 2,554 | 17 | 66 |
+| `0c855cb18` | Top-level await, deferred imports and module namespaces | 397 | 405 | 405 | 0 | 0 |
+| `0c855cb18` | Dynamic import, module code and imports | 1,733 | 2,637 | 2,559 | 12 | 66 |
+| `522de7a4e` | Source-phase imports, source objects and ambiguous exports | 23 | 26 | 26 | 0 | 0 |
+| `522de7a4e` | Dynamic import, module code and imports | 1,733 | 2,637 | 2,539 | 32 | 66 |
+| `00cb54a0a` | Dynamic import, module code and imports | 1,733 | 2,637 | 2,571 | 0 | 66 |
+| `522de7a4e` | Array.from, Array.of and Array.fromAsync | 158 | 308 | 53 | 251 | 4 |
 
 Commands in table order, run from the corresponding checkout with a writable temporary directory and a release compiler. Each report path is relative to that checkout.
 
@@ -409,6 +433,20 @@ python3 scripts/run_test262.py --paths built-ins/Error,built-ins/NativeErrors,bu
 python3 scripts/run_test262.py --paths built-ins/DisposableStack,built-ins/AsyncDisposableStack,built-ins/SuppressedError,built-ins/AsyncIteratorPrototype,language/statements/using,language/statements/await-using --both-modes --jobs 3 --timeout 12 --json ../resource112.json
 python3 scripts/run_test262.py --paths built-ins/Error,built-ins/NativeErrors,built-ins/SuppressedError,built-ins/AggregateError --both-modes --jobs 3 --timeout 12 --json ../err113.json
 python3 scripts/run_test262.py --paths built-ins/DisposableStack,built-ins/AsyncDisposableStack,built-ins/SuppressedError,built-ins/AsyncIteratorPrototype,language/statements/using,language/statements/await-using --both-modes --jobs 3 --timeout 12 --json ../resource113.json
+python3 scripts/run_test262.py --paths language/expressions/dynamic-import,language/module-code,language/import --both-modes --jobs 3 --timeout 12 --json ../modules114.json
+python3 scripts/run_test262.py --paths built-ins/DisposableStack,built-ins/AsyncDisposableStack,built-ins/SuppressedError,built-ins/AsyncIteratorPrototype,language/statements/using,language/statements/await-using --both-modes --jobs 3 --timeout 12 --json ../resource116.json
+python3 scripts/run_test262.py --paths language/expressions/dynamic-import,language/module-code,language/import --both-modes --jobs 3 --timeout 12 --json ../modules119.json
+python3 scripts/run_test262.py --paths language/import/import-defer,language/expressions/dynamic-import/import-defer,language/module-code/namespace --both-modes --jobs 3 --timeout 12 --json ../defer119.json
+python3 scripts/run_test262.py --paths language/import/import-attributes,language/import/import-bytes,language/expressions/dynamic-import/import-attributes,language/import/import-defer/deferred-namespace-object --both-modes --jobs 3 --timeout 12 --json ../dataimp120.json
+python3 scripts/run_test262.py --paths language/import/import-defer,language/expressions/dynamic-import/import-defer,language/module-code/namespace --both-modes --jobs 3 --timeout 12 --json ../defer121.json
+python3 scripts/run_test262.py --paths language/module-code/top-level-await,language/import/import-defer,language/expressions/dynamic-import/import-defer,language/module-code/namespace --both-modes --jobs 3 --timeout 12 --json ../tla124.json
+python3 scripts/run_test262.py --paths language/expressions/dynamic-import,language/module-code,language/import --both-modes --jobs 3 --timeout 12 --json ../modules125.json
+python3 scripts/run_test262.py --paths language/module-code/top-level-await,language/import/import-defer,language/expressions/dynamic-import/import-defer,language/module-code/namespace --both-modes --jobs 3 --timeout 12 --json ../tla126.json
+python3 scripts/run_test262.py --paths language/expressions/dynamic-import,language/module-code,language/import --both-modes --jobs 3 --timeout 12 --json ../modules126.json
+python3 scripts/run_test262.py --paths built-ins/AbstractModuleSource,language/module-code/source-phase-import,language/module-code/ambiguous-export-bindings,staging/source-phase-imports --both-modes --jobs 3 --timeout 12 --json ../sources127.json
+python3 scripts/run_test262.py --paths language/expressions/dynamic-import,language/module-code,language/import --both-modes --jobs 3 --timeout 12 --json ../modules127.json
+python3 scripts/run_test262.py --paths language/expressions/dynamic-import,language/module-code,language/import --both-modes --jobs 3 --timeout 12 --json ../modules128.json
+python3 scripts/run_test262.py --paths built-ins/Array/from,built-ins/Array/of,built-ins/Array/fromAsync --both-modes --jobs 3 --timeout 12 --json ../arrfrom127.json
 ```
 
 ### Full baseline at `5948b5da9`
@@ -517,6 +555,8 @@ python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 3 --json rep
 | `src/rt_dispose.goose` | Resource capabilities, stack operations and async cleanup |
 | `src/rt_error.goose` | Error objects, stack accessors and causes |
 | `src/rt_unicode.goose` | Unicode mappings, contextual casing and normalization |
+| `src/modules.goose` | Compile-time dependency discovery and live binding resolution |
+| `src/rt_module.goose` | Linked module registration, evaluation and import jobs |
 | `src/rt_extra.goose` | `JSON.stringify`/`parse` and microtask queue |
 | `src/rt_builtins.goose` | Realm initialization (`rt_init_realm`) and builtin method dispatch |
 | `src/codegen.goose` | IR → Wasm function emission, minimal WASI fast path, `_start` entry point |
