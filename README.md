@@ -34,14 +34,14 @@ A separate lookup benchmark wrote 10,000 numeric keys on an ordinary object, rea
 
 ## Correctness
 
-On 2026-12-13, `python3 tests/run_tests.py` passed **113 of 113 checks** at `ba0cdd158`, including 78 programs compared against Node.js v24.19.0 on native `wtime-aot` and portable `node:wasi`.
+On 2026-12-13, `python3 tests/run_tests.py` passed **116 of 116 checks** at `6b37e4626`, including 81 programs compared against Node.js v24.19.0 on native `wtime-aot` and portable `node:wasi`.
 
 The full pinned Test262 run at `b98e7057e` passed **80,417 of 102,994 executions** (78.1%), with 18,904 failures and 3,673 explicitly unsupported executions. That is 11,721 more passes than the preceding run. This measurement predates the RegExp and identifier changes. See [the dated results and commands](CONTRIBUTING.md#measured-conformance) for exact revisions and scopes. Test262 used revision `6a4268a93` and native x64 `wtime-aot --baseline`.
 
 ## Limits
 
 - Generators, async iteration, explicit resource management, modules, Unicode, RegExp, Proxy, private field branding and typed arrays have gaps. Intl is missing. Date local time uses UTC. Temporal implements parts of Instant, Duration, ZonedDateTime, Now and the ISO plain date and time types. Duration totals, comparisons and rounding use ISO calendar boundaries for UTC and fixed offsets. Named zones other than UTC, daylight-saving transitions, non-ISO calendars and locale-aware formatting remain open.
-- RegExp still lacks lookbehind and complete v-mode sets. Backtracking is capped at 64 MiB of choices and 20 million steps per match. The character tables add 99,321 data bytes to non-minimal Wasm modules.
+- RegExp has gaps in empty class strings and multi-code-point lookbehind. Nested classes are limited to 256 levels. Backtracking is capped at 64 MiB of choices and 20 million steps per match. The character tables add 99,321 data bytes to non-minimal Wasm modules.
 - Standalone programs contain no interpreter or parser. Dynamic source evaluation through `eval` or `Function` is explicitly unsupported.
 - Linear memory uses a bump allocator without garbage collection. Weak references retain their targets for the lifetime of the instance. BigInt caps a single magnitude allocation at 16 MiB. Buffers reserve their maximum capacity up front, capped at 256 MiB. SharedArrayBuffer views share bytes within one instance. Cross-agent sharing and Atomics remain open.
 - The target is a WASI command. The earlier embedding and snapshot APIs remain unavailable.

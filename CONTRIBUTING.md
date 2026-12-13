@@ -209,6 +209,15 @@ These results cover later commits. The eight validation failures all came from `
 | `351741290` | RegExp literals, names, modifiers and Unicode sets | 460 | 920 | 774 | 100 | 46 |
 | `8a6514faa` | RegExp literals, names, modifiers and Unicode sets | 460 | 920 | 802 | 72 | 46 |
 | `ba0cdd158` | RegExp literals, names, modifiers and Unicode sets | 460 | 920 | 806 | 68 | 46 |
+| `985166757` | RegExp literals, names, modifiers and Unicode sets | 460 | 920 | 872 | 2 | 46 |
+| `985166757` | Lookbehind and named captures | 18 | 36 | 0 | 36 | 0 |
+| `a763fa324` | RegExp literals, names, modifiers and Unicode sets | 460 | 920 | 874 | 0 | 46 |
+| `a763fa324` | Lookbehind and named captures | 18 | 36 | 36 | 0 | 0 |
+| `a763fa324` | RegExp built-ins and literals | 2,119 | 4,236 | 4,106 | 66 | 64 |
+| `a763fa324` | Top-level RegExp files | 488 | 976 | 904 | 66 | 6 |
+| `7c86c697d` | Top-level RegExp files | 488 | 976 | 970 | 0 | 6 |
+| `6b37e4626` | RegExp built-ins and literals | 2,119 | 4,236 | 4,172 | 0 | 64 |
+| `6b37e4626` | Temporal Gregorian, Buddhist, Japanese and ROC filenames | 448 | 896 | 0 | 896 | 0 |
 
 Commands in table order, run from the corresponding checkout with a writable temporary directory and a release compiler. Each report path is relative to that checkout.
 
@@ -323,6 +332,15 @@ python3 scripts/run_test262.py --paths language/identifiers --both-modes --jobs 
 python3 scripts/run_test262.py --paths language/literals/regexp,built-ins/RegExp/named-groups,built-ins/RegExp/regexp-modifiers,built-ins/RegExp/unicodeSets --both-modes --jobs 3 --json ../rparse84.json
 python3 scripts/run_test262.py --paths language/literals/regexp,built-ins/RegExp/named-groups,built-ins/RegExp/regexp-modifiers,built-ins/RegExp/unicodeSets --both-modes --jobs 3 --json ../rparse86.json
 python3 scripts/run_test262.py --paths language/literals/regexp,built-ins/RegExp/named-groups,built-ins/RegExp/regexp-modifiers,built-ins/RegExp/unicodeSets --both-modes --jobs 3 --json ../rparse87.json
+python3 scripts/run_test262.py --paths language/literals/regexp,built-ins/RegExp/named-groups,built-ins/RegExp/regexp-modifiers,built-ins/RegExp/unicodeSets --both-modes --jobs 3 --json ../rparse88.json
+python3 scripts/run_test262.py --paths built-ins/RegExp/lookBehind,built-ins/RegExp/named-groups/lookbehind.js --both-modes --jobs 3 --json ../rbehind88.json
+python3 scripts/run_test262.py --paths language/literals/regexp,built-ins/RegExp/named-groups,built-ins/RegExp/regexp-modifiers,built-ins/RegExp/unicodeSets --both-modes --jobs 3 --json ../rparse89.json
+python3 scripts/run_test262.py --paths built-ins/RegExp/lookBehind,built-ins/RegExp/named-groups/lookbehind.js --both-modes --jobs 3 --json ../rbehind89.json
+python3 scripts/run_test262.py --paths built-ins/RegExp,language/literals/regexp --both-modes --jobs 6 --timeout 15 --json ../rall89.json
+python3 scripts/run_test262.py --paths "$(cd test262/vendor/test262/test && printf '%s,' built-ins/RegExp/*.js)" --both-modes --jobs 3 --json ../rroot89.json
+python3 scripts/run_test262.py --paths "$(cd test262/vendor/test262/test && printf '%s,' built-ins/RegExp/*.js)" --both-modes --jobs 3 --json ../rroot90.json
+python3 scripts/run_test262.py --paths built-ins/RegExp,language/literals/regexp --both-modes --jobs 6 --timeout 15 --json ../rall91.json
+python3 scripts/run_test262.py --paths "$(cd test262/vendor/test262/test && find intl402/Temporal -type f -name '*.js' | grep -E '(gregory|japanese|buddhist|roc)\.js$' | LC_ALL=C sort | paste -sd,)" --both-modes --jobs 3 --json ../cal491.json
 ```
 
 ### Full baseline at `5948b5da9`
