@@ -751,6 +751,19 @@ print(/(?<=😃)x/u.test("😃x"),/(?<=\1(abc))x/.test("abcabcx"));
         False,
     ),
     (
+        "dynamic_pattern_early_errors_and_forward_references",
+        r"""
+for(const [s,f] of [
+  ["(?i-i:a)",""],["(?<x>a)(?<x>b)",""],["(?<x>a)|(?<x>b)",""],
+  ["(?<x>a)\\k<y>",""],["\\k<x>(?<x>a)","u"],["\\k<x>","u"],["\\k<x>",""],
+  ["\\k(?<x>a)",""],["x{1}{1,}",""],["(?=a)+","u"],["[\\d-a]","u"]
+]) {
+  try { print(new RegExp(s,f).source); } catch (e) { print(e.name); }
+}
+""",
+        False,
+    ),
+    (
         "regexp_basic",
         """
 const r1 = /^hello\\s+\\w+$/i;

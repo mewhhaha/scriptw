@@ -359,10 +359,15 @@ fn rx_escape_atom(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, dst: i64
                     w_if(b, WT_VOID); rx_store(b, 4, 40, 12); w_end(b);
                     rx_const(b, dst, RX_REF); w_br(b, 1);
                 w_end(b);
-                rx_eq(b, dst, 107); rx_peek(b, 3, 0, 60); w_i32_and(b);
+                rx_eq(b, dst, 107);
                 w_local_get(b, 1); w_i32_const(b, 96); w_i32_and(b); w_local_get(b, 4); w_i32_load(b, 28);
                 w_i32_or(b); w_i32_eqz(b); w_i32_eqz(b); w_i32_and(b);
-                w_if(b, WT_VOID); rx_name(b, wm, rt, m); rx_const(b, dst, RX_REF); w_br(b, 1); w_end(b);
+                w_if(b, WT_VOID);
+                    rx_peek(b, 3, 0, 60); w_i32_eqz(b);
+                    w_if(b, WT_VOID); big_error(b, wm, rt, m, 4, "Expected capture name"); w_end(b);
+                    rx_name(b, wm, rt, m); rx_const(b, dst, RX_REF);
+                    rx_load(b, 4, 44, 18); rx_store(b, 5, 52, 18); rx_store(b, 4, 44, 5); w_br(b, 1);
+                w_end(b);
             }
             rx_eq(b, dst, 120); rx_eq(b, dst, 117); w_i32_or(b);
             w_if(b, WT_VOID);
@@ -676,6 +681,23 @@ fn emit_rx_compile(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 4); w_i32_load(b, 40); w_local_get(b, 8); w_i32_gt_u(b);
         w_if(b, WT_VOID); big_error(b, wm, rt, m, 4, "Invalid decimal escape"); w_end(b);
     w_end(b);
+    // Resolve named references after all captures have been parsed.
+    // Validate even references on paths that will never be executed.
+    rx_load(b, 4, 44, 11);
+    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+        w_local_get(b, 11); w_i32_eqz(b); w_br_if(b, 1);
+        rx_load(b, 4, 12, 12);
+        w_block(b, WT_VOID); w_loop(b, WT_VOID);
+            w_local_get(b, 12); w_i32_eqz(b);
+            w_if(b, WT_VOID); big_error(b, wm, rt, m, 4, "Unknown capture name"); w_end(b);
+            rx_load(b, 12, 48, 13);
+            w_local_get(b, 13); w_if(b, WT_VOID);
+                w_local_get(b, 13); w_local_get(b, 11); w_i32_load(b, 48); w_call(b, rt.fn_str_eq); w_br_if(b, 2);
+            w_end(b);
+            rx_load(b, 12, 52, 12); w_br(b, 0);
+        w_end(b); w_end(b);
+        rx_load(b, 11, 52, 11); w_br(b, 0);
+    w_end(b); w_end(b);
     rx_store(b, 4, 0, 7); rx_store(b, 4, 4, 8); w_local_get(b, 4);
     wm_set_func_body(wm, rt.fn_rx_compile, 30, 0, 0, b[..]);
 }
