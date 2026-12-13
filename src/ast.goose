@@ -31,6 +31,7 @@ const EXPR_SEQ: i64 = 26;       // a = list_start, b = list_len
 const EXPR_AWAIT: i64 = 27;     // a = arg_expr
 const EXPR_YIELD: i64 = 28;     // a = arg_expr (-1 if none), flags: EF_DELEGATE
 const EXPR_PRIVATE_IN: i64 = 29; // a = private_atom, b = rhs_expr
+const EXPR_MODULE_DATA: i64 = 33; // a = source atom, b = module format
 const EXPR_IMPORT: i64 = 31; // a = specifier, b = options, c = referrer
 const EXPR_META: i64 = 32;
 const EXPR_CHAIN: i64 = 30;     // a = inner optional chain expr
@@ -188,6 +189,7 @@ const RESOURCE_SYNC: i64 = 1;
 const RESOURCE_ASYNC: i64 = 2;
 
 struct StmtNode {
+    module_format: i64 = 0,
     resource: i64 = 0, // A using binding otherwise has const semantics.
     kind: i64 = 0,
     a: i64 = -1,
@@ -257,7 +259,13 @@ struct SwitchCaseNode {
     pos: i64 = 0,
 }
 
+const MODULE_JS: i64 = 0;
+const MODULE_JSON: i64 = 1;
+const MODULE_TEXT: i64 = 2;
+const MODULE_BYTES: i64 = 3;
+
 struct ModuleUnit {
+    format_id: i64 = 0,
     path: i64 = -1,
     first: i64 = 0,
     count: i64 = 0,
@@ -266,6 +274,7 @@ struct ModuleUnit {
 }
 
 struct ModuleRequest {
+    format_id: i64 = 0,
     owner: i64 = 0,
     spec: i64 = -1,
     target: i64 = -1,

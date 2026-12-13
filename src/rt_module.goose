@@ -2,6 +2,7 @@
 // use the ordinary object heap. The initializer is a compiled JS closure.
 import std;
 import model;
+import ast;
 import ir;
 import wasm_enc;
 import rt_layout;
@@ -16,7 +17,35 @@ fn module_addr(rt: const RtPlan&, index: i64) -> i64 {
 
 fn emit_module_op(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, op: IrOp, ptr: i64, tmp: i64) {
     let addr = module_addr(rt, op.a);
-    if op.code == IR_MODULE_REGISTER {
+    if op.code == IR_MODULE_DATA {
+        if op.b == MODULE_BYTES {
+            let bytes = model_atom_bytes(m, op.a);
+            let start = rt.data_end;
+            wm_add_data(wm, start, bytes);
+            rt.data_end = rt_align8(start + bytes.len);
+            // The immutable buffer and its Uint8Array view share the
+            // module's static bytes, and use the realm's own prototypes.
+            w_global_get(b, rt.g_abuf_proto); w_call(b, rt.fn_new_obj); w_local_tee(b, tmp); w_i32_wrap_i64(b); w_local_set(b, ptr);
+            w_local_get(b, ptr); w_i32_const(b, OK_ABUF); w_i32_store(b, 0);
+            w_local_get(b, ptr); w_i32_const(b, OF_IMMUTABLE); w_i32_store(b, 20);
+            w_local_get(b, ptr); w_i32_const(b, bytes.len); w_i32_store(b, 24);
+            w_local_get(b, ptr); w_i32_const(b, start); w_i32_store(b, 28);
+            w_local_get(b, ptr); w_i32_const(b, bytes.len); w_i32_store(b, 32);
+            w_global_get(b, rt.g_tarr_first + TAK_U8 - 1); w_call(b, rt.fn_new_obj);
+            w_i32_wrap_i64(b); w_local_set(b, ptr);
+            w_local_get(b, ptr); w_i32_const(b, OK_TARR); w_i32_store(b, 0);
+            w_local_get(b, ptr); w_i32_const(b, bytes.len); w_i32_store(b, 24);
+            w_local_get(b, ptr); w_i32_const(b, TAK_U8); w_i32_store(b, 28);
+            w_local_get(b, ptr); w_i32_const(b, start); w_i32_store(b, 32);
+            w_local_get(b, ptr); w_local_get(b, tmp); w_i64_store(b, 40);
+            w_local_get(b, ptr); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
+        } else {
+            w_push_static_str_atom(b, wm, rt, m, op.a);
+            if op.b == MODULE_JSON {
+                w_local_set(b, tmp); w_builtin_one(b, rt, BI_JSON_PARSE, tmp, ptr);
+            }
+        }
+    } else if op.code == IR_MODULE_REGISTER {
         w_local_set(b, tmp);
         w_i32_const(b, addr); w_local_get(b, tmp); w_i64_store(b, 8);
         w_i32_const(b, addr); w_i32_const(b, op.b); w_i32_store(b, 16);
@@ -108,9 +137,33 @@ fn emit_modules(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&) {
             w_local_get(b, 1); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
             w_is_objlike_local(b, 1); w_i32_eqz(b); w_i32_and(b);
             w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Invalid import attributes"); w_end(b);
+            w_is_objlike_local(b, 1);
+            w_if(b, WT_VOID);
+                // Object.keys collects enumerable string keys before the
+                // first value read. Getters can change later attributes.
+                w_builtin_one(b, rt, BI_OBJ_KEYS, 1, 4); w_local_tee(b, 11); w_i32_wrap_i64(b); w_i32_load(b, 24); w_local_set(b, 5);
+                w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                    w_local_get(b, 6); w_local_get(b, 5); w_i32_ge_u(b); w_br_if(b, 1);
+                    w_local_get(b, 1); w_dense_item(b, 11, 6); w_local_tee(b, 12); w_call(b, rt.fn_prop_get); w_local_set(b, 13);
+                    w_has_tag_local(b, 13, TAG_STR); w_i32_eqz(b);
+                    w_if(b, WT_VOID); w_i32_const(b, 1); w_local_set(b, 8); w_end(b);
+                    w_local_get(b, 12); w_push_static_str(b, wm, rt, m, "type"); w_call(b, rt.fn_seq);
+                    w_if(b, WT_VOID);
+                        w_i32_const(b, -1); w_local_set(b, 7);
+                        let formats: const u8[:][3] = ["json", "text", "bytes"];
+                        for i in 3 {
+                            w_local_get(b, 13); w_push_static_str(b, wm, rt, m, formats[i]); w_call(b, rt.fn_seq);
+                            w_if(b, WT_VOID); w_i32_const(b, i+1); w_local_set(b, 7); w_end(b);
+                        }
+                    w_end(b);
+                    w_local_get(b, 6); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 6); w_br(b, 0);
+                w_end(b); w_end(b);
+                w_local_get(b, 8); w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Import attributes must be strings"); w_end(b);
+            w_end(b);
         w_end(b);
         for req in ir.requests {
             w_local_get(b, 2); w_i32_const(b, 2); w_i32_shr_u(b); w_i32_const(b, req.owner); w_i32_eq(b);
+            w_local_get(b, 7); w_i32_const(b, req.format_id); w_i32_eq(b); w_i32_and(b);
             w_local_get(b, 0); w_push_static_str_atom(b, wm, rt, m, req.spec); w_call(b, rt.fn_seq); w_i32_and(b);
             w_if(b, WT_VOID);
                 w_local_get(b, 2); w_i32_const(b, 3); w_i32_and(b); w_i32_const(b, 1); w_i32_eq(b);

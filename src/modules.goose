@@ -2,6 +2,7 @@
 // atom and syntax arenas, but has a separate strict lexical environment.
 import std;
 import os;
+import json;
 import model;
 import ast;
 import parser;
@@ -39,18 +40,18 @@ fn module_path(m: Model&, parent: i64, spec: i64) -> i64 {
     return model_intern(m, buf[..]);
 }
 
-fn module_request(m: Model&, a: Ast&, owner: i64, spec: i64) -> i64 {
-    for req in a.requests { if req.owner == owner && req.spec == spec { return req.target; } }
+fn module_request(m: Model&, a: Ast&, owner: i64, spec: i64, fmt: i64) -> i64 {
+    for req in a.requests { if req.owner == owner && req.spec == spec && req.format_id == fmt { return req.target; } }
     let path = module_path(m, a.units[owner].path, spec);
     var target: i64 = -1;
     for i in a.units.len {
-        if a.units[i].path == path && (i != 0 || a.is_module) { target = i; break; }
+        if a.units[i].path == path && a.units[i].format_id == fmt && (i != 0 || a.is_module) { target = i; break; }
     }
     if target < 0 {
         target = a.units.len;
-        a.units.push(ModuleUnit { path: path });
+        a.units.push(ModuleUnit { format_id: fmt, path: path });
     }
-    a.requests.push(ModuleRequest { owner: owner, spec: spec, target: target });
+    a.requests.push(ModuleRequest { format_id: fmt, owner: owner, spec: spec, target: target });
     return target;
 }
 
@@ -75,12 +76,12 @@ fn module_collect(m: Model&, a: Ast&, owner: i64, expr_start: i64) {
         let s = a.stmts[sid];
         if s.kind == STMT_IMPORT {
             if s.flags != 0 { a.has_defer = true; }
-            let target = module_request(m, a, owner, s.a);
+            let target = module_request(m, a, owner, s.a, s.module_format);
             a.stmts[sid].d = target;
         } else if s.kind == STMT_EXPORT_NAMED {
             var target: i64 = -1;
             if s.c >= 0 {
-                target = module_request(m, a, owner, s.c);
+                target = module_request(m, a, owner, s.c, s.module_format);
                 a.stmts[sid].d = target;
             }
             if s.flags != 0 {
@@ -108,7 +109,12 @@ fn module_collect(m: Model&, a: Ast&, owner: i64, expr_start: i64) {
         if e.kind == EXPR_IMPORT && e.op == 2 { a.has_defer = true; }
         if e.kind == EXPR_META || e.kind == EXPR_IMPORT { a.exprs[id].c = owner; }
         if e.kind == EXPR_IMPORT && e.a >= 0 && a.exprs[e.a].kind == EXPR_STR {
-            let _target = module_request(m, a, owner, a.exprs[e.a].a);
+            let spec = a.exprs[e.a].a;
+            let _target = module_request(m, a, owner, spec, MODULE_JS);
+            if e.b >= 0 {
+                // A getter or proxy can select the format at runtime.
+                for k in 3 { let _unit = module_request(m, a, owner, spec, k + 1); }
+            }
         } else if e.kind == EXPR_IMPORT {
             computed = true;
         }
@@ -125,10 +131,33 @@ fn module_collect(m: Model&, a: Ast&, owner: i64, expr_start: i64) {
             if spec < 0 { continue; }
             let path = model_atom_bytes(m, spec);
             if path.len >= 5 && path[0] == '.' && (path[path.len-3..] == ".js" || path[path.len-4..] == ".mjs") {
-                let _target = module_request(m, a, owner, spec);
+                let _target = module_request(m, a, owner, spec, MODULE_JS);
             }
         }
     }
+}
+
+// Data modules have a single immutable default binding. Materialize
+// exactly once, in the same execution order as other dependencies.
+fn module_data(m: Model&, a: Ast&, source: u8[:], fmt: i64) {
+    if fmt == MODULE_JSON {
+        var doc: json::Node[>..] = [];
+        var decoded: u8[>..] = [];
+        let _node, err = json::parse(source, doc, decoded);
+        if err.len != 0 { model_error(m, DIAG_SYNTAX, 0, "invalid JSON module"); return; }
+    }
+    let atom = model_intern(m, source);
+    let e = ast_add_expr(a, ExprNode { kind: EXPR_MODULE_DATA, a: atom, b: fmt });
+    let pat = ast_add_pat(a, PatNode { kind: PAT_IDENT, a: ATOM_DEFAULT });
+    let decl = a.var_decls.len;
+    a.var_decls.push(VarDecl { pat: pat, init: e });
+    let s = ast_add_stmt(a, StmtNode { kind: STMT_VAR, a: decl, b: 1, flags: VK_CONST });
+    let ex = ast_add_stmt(a, StmtNode { kind: STMT_EXPORT_DEFAULT, a: s, flags: SF_EXPORT_STMT });
+    a.is_module = true;
+    a.is_strict = true;
+    a.root_start = a.ids.len;
+    a.root_len = 1;
+    a.ids.push(ex);
 }
 
 fn discover_modules(m: Model&, a: Ast&, source_name: const u8[:]) {
@@ -159,8 +188,15 @@ fn discover_modules(m: Model&, a: Ast&, source_name: const u8[:]) {
         let exports = a.exports.len;
         m.src.push('\n');
         let offset = m.src.len;
-        m.src.append(source[..]);
-        parse_program(m, a, CompileOptions { is_module: true }, offset);
+        let fmt = a.units[owner].format_id;
+        if fmt == MODULE_JS {
+            m.src.append(source[..]);
+            parse_program(m, a, CompileOptions { is_module: true }, offset);
+        } else if fmt > 0 {
+            module_data(m, a, source[..], fmt);
+        } else {
+            model_error(m, DIAG_SYNTAX, offset, "unknown module format");
+        }
         if !m.has_error { check_early_errors(m, a); }
         if !m.has_error {
             a.units[owner].first = a.root_start;

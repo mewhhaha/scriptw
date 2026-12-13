@@ -343,7 +343,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_local_set(b, js_loc_base + op.a);
         } else if c == IR_LOCAL_TEE {
             w_local_tee(b, js_loc_base + op.a);
-        } else if c >= IR_MODULE_REGISTER && c <= IR_MODULE_ARM {
+        } else if c >= IR_MODULE_REGISTER && c <= IR_MODULE_DATA {
             emit_module_op(b, wm, rt, m, op, S1, T0);
         } else if c == IR_CELL_NEW {
             w_local_set(b, T0);

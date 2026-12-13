@@ -1035,6 +1035,7 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
     if e.kind == EXPR_BIGINT { ir_emit(ir, IR_BIGINT, e.a, 0, 0); return; }
     if e.kind == EXPR_REGEX { ir_emit(ir, IR_REGEX, e.a, e.b, 0); return; }
 
+    if e.kind == EXPR_MODULE_DATA { ir_emit(ir, IR_MODULE_DATA, e.a, e.b, 0); return; }
     if e.kind == EXPR_IMPORT {
         low_expr(lc, m, a, r, ir, ctx, e.a);
         if e.b >= 0 { low_expr(lc, m, a, r, ir, ctx, e.b); } else { ir_emit(ir, IR_UNDEF, 0, 0, 0); }

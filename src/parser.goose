@@ -1478,14 +1478,15 @@ recursive fn parse_for_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i
     return ast_add_stmt(a, StmtNode { kind: STMT_FOR, a: init_e, b: test_e, c: upd_e, d: body, flags: SF_INIT_EXPR, pos: pos });
 }
 
-fn parse_module_source(l: Lexer&, m: Model&, a: Ast&, from: bool) -> i64 {
+fn parse_module_source(l: Lexer&, m: Model&, a: Ast&, from: bool) -> i64, i64 {
+    var kind: i64 = MODULE_JS;
     if from {
-        if l.cur.atom != ATOM_FROM || (l.cur.flags & TF_ESCAPED) != 0 { model_error(m, DIAG_SYNTAX, l.cur.start, "expected from"); return -1; }
+        if l.cur.atom != ATOM_FROM || (l.cur.flags & TF_ESCAPED) != 0 { model_error(m, DIAG_SYNTAX, l.cur.start, "expected from"); return -1, 0; }
         lex_next(l, m);
     }
     let spec = l.cur.atom;
     parse_expect(l, m, TK_STR, "expected module specifier");
-    if l.cur.kind == TK_KW_WITH && !l.cur.nl_before {
+    if l.cur.kind == TK_KW_WITH {
         lex_next(l, m);
         parse_expect(l, m, TK_LBRACE, "expected import attributes");
         let start = a.id_stack.len;
@@ -1496,6 +1497,13 @@ fn parse_module_source(l: Lexer&, m: Model&, a: Ast&, from: bool) -> i64 {
             }
             a.id_stack.push(key);
             parse_expect(l, m, TK_COLON, "expected ':'");
+            if model_atom_bytes(m, key) == "type" {
+                let name = model_atom_bytes(m, l.cur.atom);
+                if name == "json" { kind = MODULE_JSON; }
+                else if name == "text" { kind = MODULE_TEXT; }
+                else if name == "bytes" { kind = MODULE_BYTES; }
+                else { kind = -1; }
+            }
             parse_expect(l, m, TK_STR, "expected attribute string");
             if l.cur.kind != TK_COMMA { break; }
             lex_next(l, m);
@@ -1504,7 +1512,7 @@ fn parse_module_source(l: Lexer&, m: Model&, a: Ast&, from: bool) -> i64 {
         parse_expect(l, m, TK_RBRACE, "expected '}'");
     }
     parse_semi(l, m);
-    return spec;
+    return spec, kind;
 }
 
 recursive fn parse_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState, single: bool) -> i64 {
@@ -1731,8 +1739,8 @@ recursive fn parse_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState, single: 
                 lex_next(l, m);
                 name = parse_prop_name_atom(l, m);
             }
-            let spec = parse_module_source(l, m, a, true);
-            return ast_add_stmt(a, StmtNode { kind: STMT_EXPORT_NAMED, a: name, b: 0, c: spec, flags: 1, pos: pos });
+            let spec, kind = parse_module_source(l, m, a, true);
+            return ast_add_stmt(a, StmtNode { module_format: kind, kind: STMT_EXPORT_NAMED, a: name, b: 0, c: spec, flags: 1, pos: pos });
         }
         if l.cur.kind == TK_LBRACE {
             lex_next(l, m);
@@ -1752,10 +1760,15 @@ recursive fn parse_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState, single: 
             }
             parse_expect(l, m, TK_RBRACE, "expected '}' in export list");
             var spec: i64 = -1;
-            if l.cur.atom == ATOM_FROM { spec = parse_module_source(l, m, a, true); } else { parse_semi(l, m); }
+            var kind: i64 = MODULE_JS;
+            if l.cur.atom == ATOM_FROM {
+                let path, fmt = parse_module_source(l, m, a, true);
+                spec = path;
+                kind = fmt;
+            } else { parse_semi(l, m); }
             if spec < 0 && string_local { model_error(m, DIAG_SYNTAX, pos, "expected identifier in local export"); }
             let s, c = ast_commit_ids(a, mark);
-            return ast_add_stmt(a, StmtNode { kind: STMT_EXPORT_NAMED, a: s, b: c, c: spec, pos: pos });
+            return ast_add_stmt(a, StmtNode { module_format: kind, kind: STMT_EXPORT_NAMED, a: s, b: c, c: spec, pos: pos });
         }
         let decl = parse_stmt(l, m, a, nst, false);
         return ast_add_stmt(a, StmtNode { kind: STMT_EXPORT_DECL, a: decl, pos: pos });
@@ -1802,9 +1815,9 @@ recursive fn parse_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState, single: 
             }
             parse_expect(l, m, TK_RBRACE, "expected '}'");
         }
-        let spec = parse_module_source(l, m, a, from);
+        let spec, kind = parse_module_source(l, m, a, from);
         let first, count = ast_commit_ids(a, mark);
-        return ast_add_stmt(a, StmtNode { kind: STMT_IMPORT, a: spec, b: first, c: count, flags: if deferred { 1 } else { 0 }, pos: pos });
+        return ast_add_stmt(a, StmtNode { module_format: kind, kind: STMT_IMPORT, a: spec, b: first, c: count, flags: if deferred { 1 } else { 0 }, pos: pos });
     }
 
     // Labeled statement: `ident : stmt`
