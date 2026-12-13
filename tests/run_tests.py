@@ -1325,6 +1325,11 @@ let seq = "";
 let p={toString(){seq+="p";return "arg"}};
 let b={toString(){seq+="b";return "return arg+2"}};
 print(new Function(p,b)(40),seq);
+print(new Function(Object("arg"),new String("return arg*2"))(21));
+print(new Function(void (seq+="v"))(),seq);
+async function* sample() {}
+const gen = sample.constructor;
+print(gen("yield 1").constructor===gen);
 let fail={toString(){throw "error"}};
 try { new Function(p,fail) } catch(e) {print(e,seq)}
 try { new Function(Symbol()) } catch(e) {print(e.name)}

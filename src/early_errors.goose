@@ -1395,8 +1395,25 @@ fn ee_source_target(ec: const EeChecker&, m: const Model&, a: const Ast&, target
             exemplar = a.exprs[a.ids[exemplar.b]];
         }
     }
-    if exemplar.kind == EXPR_FUNC {
-        let flags = a.funcs[exemplar.a].flags;
+    var fid = if exemplar.kind == EXPR_FUNC { exemplar.a } else { -1 };
+    if exemplar.kind == EXPR_IDENT {
+        for i in a.funcs.len {
+            let f = a.funcs[i];
+            if f.name_atom == exemplar.a && (f.flags & (FN_METHOD | FN_EXPR | FN_GLOBAL_SOURCE)) == 0 {
+                fid = i;
+                break;
+            }
+        }
+        if fid < 0 {
+            for decl in a.var_decls {
+                if decl.pat < 0 || decl.init < 0 || a.exprs[decl.init].kind != EXPR_FUNC { continue; }
+                let pat = a.pats[decl.pat];
+                if pat.kind == PAT_IDENT && pat.a == exemplar.a { fid = a.exprs[decl.init].a; break; }
+            }
+        }
+    }
+    if fid >= 0 {
+        let flags = a.funcs[fid].flags;
         if (flags & FN_GEN) != 0 {
             return if (flags & FN_ASYNC) != 0 { SOURCE_ASYNC_GENERATOR } else { SOURCE_GENERATOR };
         }
@@ -1638,11 +1655,24 @@ fn ee_constructor_text(m: const Model&, a: const Ast&, eid: i64, out: u8[>..]&) 
         let name = e.a;
         if name == ATOM_UNDEFINED { out.append("undefined"); return true; }
         for decl in a.var_decls {
-            if decl.init < 0 || decl.pat < 0 { continue; }
+            if decl.pat < 0 { continue; }
             let pat = a.pats[decl.pat];
-            if pat.kind == PAT_IDENT && pat.a == name { e = a.exprs[decl.init]; break; }
+            if pat.kind != PAT_IDENT || pat.a != name { continue; }
+            if decl.init < 0 { out.append("undefined"); return true; }
+            e = a.exprs[decl.init];
+            break;
         }
     }
+    // A boxed primitive can retain the literal value. The guard still
+    // observes shadowing, overridden conversion and argument effects.
+    if (e.kind == EXPR_CALL || e.kind == EXPR_NEW) && e.c == 1 && e.a >= 0 {
+        let ctor = a.exprs[e.a];
+        if ctor.kind == EXPR_IDENT && (ctor.a == ATOM_OBJECT || ctor.a == ATOM_STRING) {
+            let value = a.exprs[a.ids[e.b]];
+            if value.kind == EXPR_STR || value.kind == EXPR_BOOL || value.kind == EXPR_NUM { e = value; }
+        }
+    }
+    if e.kind == EXPR_UNARY && e.op == UOP_VOID { out.append("undefined"); return true; }
     if e.kind == EXPR_STR { out.append(model_atom_bytes(m, e.a)); return true; }
     if e.kind == EXPR_NULL { out.append("null"); return true; }
     if e.kind == EXPR_BOOL {
