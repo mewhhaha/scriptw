@@ -1204,6 +1204,24 @@ try { new WeakRef(Symbol.for("x")); } catch (e) { print(e.name); }
         False,
     ),
     (
+        "observable_array_sort_and_sparse_results",
+        """
+const a = [undefined, 13, , 2, 1];
+const asc = a.toSorted((x,y) => x-y);
+print(asc.join(","), 4 in asc, a.join(","));
+a.sort();
+print(a.join(","), 3 in a, 4 in a);
+let result;
+const proto = Object.create(Array.prototype, {
+    1: {get() { return 7; }, set(v) { result = v; }}
+});
+const b = Object.setPrototypeOf([9, , 1], proto);
+b.sort((x,y)=>x-y);
+print(result, b[0], b[2], Object.hasOwn(b, 1));
+""",
+        False,
+    ),
+    (
         "generic_array_copies_and_spreadability",
         """
 let a = [, 1, 2, 3];

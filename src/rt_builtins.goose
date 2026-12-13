@@ -10,6 +10,7 @@ import rt_extra;
 import rt_buffer;
 import rt_typed;
 import rt_array;
+import rt_sort;
 import rt_collection;
 
 // Inline helper: define a non-constructible builtin method on target_ptr (stored in i32 local `obj_loc`),
@@ -225,6 +226,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_builtin(b, wm, rt, m, 1, "includes", BI_ARR_INCLUDES, 1);
     w_def_builtin(b, wm, rt, m, 1, "reverse", BI_ARR_REVERSE, 0);
     w_def_builtin(b, wm, rt, m, 1, "sort", BI_ARR_SORT, 1);
+    w_def_builtin(b, wm, rt, m, 1, "toSorted", BI_ARR_TO_SORTED, 1);
     w_def_builtin(b, wm, rt, m, 1, "fill", BI_ARR_FILL, 1);
     w_def_builtin(b, wm, rt, m, 1, "map", BI_ARR_MAP, 1);
     w_def_builtin(b, wm, rt, m, 1, "filter", BI_ARR_FILTER, 1);
@@ -3041,44 +3043,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_end(b); w_end(b);
         w_local_get(b, 1); w_return(b);
     w_end(b);
-    w_bi_case(b, BI_ARR_SORT);
-        // Insertion sort (stable per ES2019!) with optional comparator fn!
-        w_local_get(b, 1); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 24); w_local_set(b, 8);
-        w_local_get(b, 9); w_i32_load(b, 32); w_local_set(b, 10);
-        w_bi_arg(b, 0); w_local_set(b, 15); // cmp fn or undef
-        w_i32_const(b, 1); w_local_set(b, 5);
-        w_block(b, WT_VOID); w_loop(b, WT_VOID);
-            w_local_get(b, 5); w_local_get(b, 8); w_i32_ge_u(b); w_br_if(b, 1);
-            w_local_get(b, 10); w_local_get(b, 5); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_i64_load(b, 0); w_local_set(b, 16);
-            w_local_get(b, 5); w_i32_const(b, 1); w_i32_sub(b); w_local_set(b, 6);
-            w_block(b, WT_VOID); w_loop(b, WT_VOID);
-                w_local_get(b, 6); w_i32_const(b, 0); w_i32_lt_s(b); w_br_if(b, 1);
-                w_local_get(b, 10); w_local_get(b, 6); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_i64_load(b, 0); w_local_set(b, 17);
-                w_has_tag_local(b, 15, TAG_FN);
-                w_if(b, WT_I32);
-                    w_global_get(b, rt.g_arg_sp); w_local_tee(b, 11);
-                    w_local_get(b, 17); w_i64_store(b, 0);
-                    w_local_get(b, 11); w_local_get(b, 16); w_i64_store(b, 8);
-                    w_local_get(b, 11); w_i32_const(b, 16); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
-                    w_local_get(b, 15); w_i64_const(b, JS_UNDEF); w_local_get(b, 11); w_i32_const(b, 2); w_i64_const(b, JS_UNDEF);
-                    w_call(b, rt.fn_call); w_call(b, rt.fn_to_num); w_f64_const(b, 0.0); w_f64_gt(b);
-                    w_local_get(b, 11); w_global_set(b, rt.g_arg_sp);
-                w_else(b);
-                    w_local_get(b, 17); w_call(b, rt.fn_to_str); w_i32_wrap_i64(b);
-                    w_local_get(b, 16); w_call(b, rt.fn_to_str); w_i32_wrap_i64(b);
-                    w_call(b, rt.fn_str_cmp); w_i32_const(b, 0); w_i32_gt_s(b);
-                w_end(b);
-                w_i32_eqz(b); w_br_if(b, 1);
-                w_local_get(b, 10); w_local_get(b, 6); w_i32_const(b, 1); w_i32_add(b); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b);
-                w_local_get(b, 17); w_i64_store(b, 0);
-                w_local_get(b, 6); w_i32_const(b, 1); w_i32_sub(b); w_local_set(b, 6); w_br(b, 0);
-            w_end(b); w_end(b);
-            w_local_get(b, 10); w_local_get(b, 6); w_i32_const(b, 1); w_i32_add(b); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b);
-            w_local_get(b, 16); w_i64_store(b, 0);
-            w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5); w_br(b, 0);
-        w_end(b); w_end(b);
-        w_local_get(b, 1); w_return(b);
-    w_end(b);
+    emit_indexed_sort(b, wm, rt, m);
     emit_array_move(b, wm, rt, m);
     emit_array_callbacks(b, wm, rt, m);
     w_bi_case(b, BI_ARR_FLAT);
@@ -4206,7 +4171,6 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     emit_typed_slice(b, wm, rt, m);
     emit_typed_factories(b, wm, rt, m);
     emit_typed_copy(b, wm, rt, m);
-    emit_typed_sort(b, wm, rt, m);
     emit_typed_callbacks(b, wm, rt, m);
     emit_typed_search(b, wm, rt, m);
     emit_typed_reorder(b, wm, rt, m);

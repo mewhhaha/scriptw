@@ -241,6 +241,7 @@ const BI_ARR_COPY_WITHIN: i64 = 430;
 const BI_ARR_WITH: i64 = 431;
 const BI_ARR_TO_REVERSED: i64 = 432;
 const BI_ARR_TO_SPLICED: i64 = 433;
+const BI_ARR_TO_SORTED: i64 = 434;
 const BI_ARR_TO_STRING: i64 = 60;
 // String
 const BI_STR_CTOR: i64 = 70;

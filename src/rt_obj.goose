@@ -999,29 +999,16 @@ fn emit_rt_prop_set(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         emit_try_index(b, rt, 1, 13);
         w_local_tee(b, 5); w_i32_const(b, 0); w_i32_ge_s(b);
         w_if(b, WT_VOID);
-            // Own dense elements take priority. A hole still consults an
-            // inherited proxy before deciding whether a new element is allowed.
+            // A hole must consult the full prototype chain, including
+            // indexed accessors, before creating a new dense element.
             w_local_get(b, 5); w_local_get(b, 4); w_i32_load(b, 24); w_i32_lt_u(b);
-            w_if(b, WT_I32);
-                w_dense_item(b, 0, 5); w_i64_const(b, JS_HOLE); w_i64_eq(b);
-            w_else(b); w_i32_const(b, 1); w_end(b);
             w_if(b, WT_VOID);
-                w_local_get(b, 4); w_i32_load(b, 4); w_local_tee(b, 7);
+                w_dense_item(b, 0, 5); w_i64_const(b, JS_HOLE); w_i64_ne(b);
                 w_if(b, WT_VOID);
-                    w_local_get(b, 7); w_i32_load(b, 0); w_i32_const(b, OK_PROXY); w_i32_eq(b);
-                    w_local_get(b, 7); w_i32_load(b, 0); w_i32_const(b, OK_TARR); w_i32_eq(b); w_i32_or(b);
-                    w_if(b, WT_VOID); w_store_with_receiver(b, wm, rt, m, 7, 1); w_end(b);
-                w_end(b);
-                w_local_get(b, 4); w_i32_load(b, 20); w_i32_const(b, OF_NO_EXT); w_i32_and(b); w_i32_const(b, 0); w_i32_ne(b);
-                w_if(b, WT_VOID);
-                    w_local_get(b, 3);
-                    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Cannot add property to non-extensible object"); w_end(b);
-                    w_local_get(b, 2); w_return(b);
+                    w_local_get(b, 4); w_local_get(b, 5); w_local_get(b, 2);
+                    w_call(b, rt.fn_arr_set); w_local_get(b, 2); w_return(b);
                 w_end(b);
             w_end(b);
-            w_local_get(b, 4); w_local_get(b, 5); w_local_get(b, 2);
-            w_call(b, rt.fn_arr_set);
-            w_local_get(b, 2); w_return(b);
         w_end(b);
         w_has_tag_local(b, 1, TAG_STR);
         w_if(b, WT_VOID);
@@ -1182,6 +1169,15 @@ fn emit_rt_prop_set(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_call(b, rt.fn_throw_err);
         w_end(b);
         w_local_get(b, 2); w_return(b);
+    w_end(b);
+    w_has_tag_local(b, 0, TAG_ARR);
+    w_if(b, WT_VOID);
+        emit_try_index(b, rt, 11, 13);
+        w_local_tee(b, 5); w_i32_const(b, 0); w_i32_ge_s(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 4); w_local_get(b, 5); w_local_get(b, 2);
+            w_call(b, rt.fn_arr_set); w_local_get(b, 2); w_return(b);
+        w_end(b);
     w_end(b);
     // Define new own data property.
     w_local_get(b, 4); w_local_get(b, 11); w_local_get(b, 2); w_i32_const(b, PDF_DEFAULT);
