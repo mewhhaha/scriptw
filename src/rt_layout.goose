@@ -36,6 +36,7 @@ const OK_TARR: i64 = 10;
 const OK_PRIM_WRAP: i64 = 11;
 const OK_ARGS: i64 = 12;
 const OK_PROXY: i64 = 13;
+const OK_ARRAY_ITER: i64 = 16;
 const OK_DVIEW: i64 = 15;
 const OK_RAW_JSON: i64 = 14;
 
@@ -316,6 +317,18 @@ const BI_TARR_LENGTH: i64 = 312;
 const BI_TARR_BYTES: i64 = 313;
 const BI_TARR_OFFSET: i64 = 314;
 const BI_TARR_BUFFER: i64 = 315;
+const BI_ABUF_SLICE: i64 = 316;
+const BI_SAB_SLICE: i64 = 317;
+const BI_ABUF_SLICE_IMMUTABLE: i64 = 318;
+const BI_ARR_VALUES: i64 = 319;
+const BI_ARR_KEYS: i64 = 320;
+const BI_ARR_ENTRIES: i64 = 321;
+const BI_ARR_ITER_NEXT: i64 = 322;
+const BI_REGEX_TO_STR: i64 = 327;
+const BI_ITER_SELF: i64 = 323;
+const BI_TARR_VALUES: i64 = 324;
+const BI_TARR_KEYS: i64 = 325;
+const BI_TARR_ENTRIES: i64 = 326;
 const BI_ABUF_CTOR: i64 = 210;
 const BI_TARR_CTOR_BASE: i64 = 211; // 211..219 = I8..F64
 const BI_TARR_SLICE: i64 = 221;
@@ -411,6 +424,8 @@ root struct RtPlan {
     g_dv_proto: i64 = -1,
     g_sab_proto: i64 = -1,
     g_abuf_proto: i64 = -1,
+    g_array_values: i64 = -1,
+    g_array_iter_proto: i64 = -1,
     g_tarr_proto: i64 = -1,
     // Agent-wide identities and descriptions are shared by all realms.
     g_sym_registry: i64 = -1,
@@ -432,6 +447,7 @@ root struct RtPlan {
     fn_num_to_str: i64 = -1,
     fn_shortest: i64 = -1,
     fn_decimal_double: i64 = -1,
+    fn_space_width: i64 = -1,
     fn_str_to_num: i64 = -1,
     fn_print_val: i64 = -1,
     fn_typeof: i64 = -1,
@@ -497,6 +513,7 @@ root struct RtPlan {
     fn_obj_spread: i64 = -1,
     fn_obj_rest: i64 = -1,
     fn_keys_arr: i64 = -1,
+    fn_collect_iter: i64 = -1,
     fn_iter_to_arr: i64 = -1,
     fn_new_fn: i64 = -1,
     fn_call: i64 = -1,

@@ -122,6 +122,62 @@ fn emit_rt_to_bool(wm: WasmModule&, rt: const RtPlan&) {
     wm_set_func_body(wm, rt.fn_to_bool, 0, 0, 1, b[..]);
 }
 
+// ECMAScript WhiteSpace and LineTerminator, encoded as UTF-8. Return the
+// number of bytes consumed, or zero. Internal strings use byte offsets.
+fn emit_rt_space_width(wm: WasmModule&, rt: const RtPlan&) {
+    var b: u8[>..] = [];
+    // 0 = address, 1 = remaining bytes, 2 = packed bytes
+    w_local_get(b, 0); w_i32_load8_u(b, 0); w_local_tee(b, 2);
+    w_i32_const(b, 128); w_i32_lt_u(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 2); w_i32_const(b, 9); w_i32_sub(b); w_i32_const(b, 4); w_i32_le_u(b);
+        w_local_get(b, 2); w_i32_const(b, 32); w_i32_eq(b); w_i32_or(b); w_return(b);
+    w_end(b);
+    w_local_get(b, 1); w_i32_const(b, 2); w_i32_lt_u(b);
+    w_if(b, WT_VOID); w_i32_const(b, 0); w_return(b); w_end(b);
+    w_local_get(b, 2); w_i32_const(b, 8); w_i32_shl(b); w_local_get(b, 0); w_i32_load8_u(b, 1); w_i32_or(b);
+    w_local_tee(b, 2); w_i32_const(b, 0xC2A0); w_i32_eq(b);
+    w_if(b, WT_VOID); w_i32_const(b, 2); w_return(b); w_end(b);
+    w_local_get(b, 1); w_i32_const(b, 3); w_i32_lt_u(b);
+    w_if(b, WT_VOID); w_i32_const(b, 0); w_return(b); w_end(b);
+    w_local_get(b, 2); w_i32_const(b, 8); w_i32_shl(b); w_local_get(b, 0); w_i32_load8_u(b, 2); w_i32_or(b);
+    w_local_tee(b, 2); w_i32_const(b, 0xE28080); w_i32_sub(b); w_i32_const(b, 10); w_i32_le_u(b);
+    let spaces: i64[7] = [0xE19A80, 0xE280A8, 0xE280A9, 0xE280AF, 0xE2819F, 0xE38080, 0xEFBBBF];
+    for space in spaces {
+        w_local_get(b, 2); w_i32_const(b, space); w_i32_eq(b); w_i32_or(b);
+    }
+    w_i32_const(b, 3); w_i32_mul(b);
+    wm_set_func_body(wm, rt.fn_space_width, 1, 0, 0, b[..]);
+}
+
+fn w_trim_bounds(b: u8[>..]&, rt: const RtPlan&, ptr: i64, first: i64, end: i64, tmp: i64, left: bool, right: bool) {
+    if left {
+        w_block(b, WT_VOID); w_loop(b, WT_VOID);
+            w_local_get(b, first); w_local_get(b, end); w_i32_ge_u(b); w_br_if(b, 1);
+            w_local_get(b, ptr); w_i32_const(b, 8); w_i32_add(b); w_local_get(b, first); w_i32_add(b);
+            w_local_get(b, end); w_local_get(b, first); w_i32_sub(b); w_call(b, rt.fn_space_width);
+            w_local_tee(b, tmp); w_i32_eqz(b); w_br_if(b, 1);
+            w_local_get(b, first); w_local_get(b, tmp); w_i32_add(b); w_local_set(b, first); w_br(b, 0);
+        w_end(b); w_end(b);
+    }
+    if right {
+        w_block(b, WT_VOID); w_loop(b, WT_VOID);
+            w_local_get(b, first); w_local_get(b, end); w_i32_ge_u(b); w_br_if(b, 1);
+            w_local_get(b, end); w_local_set(b, tmp);
+            w_loop(b, WT_VOID);
+                w_local_get(b, tmp); w_i32_const(b, 1); w_i32_sub(b); w_local_tee(b, tmp);
+                w_local_get(b, ptr); w_i32_add(b); w_i32_load8_u(b, 8);
+                w_i32_const(b, 192); w_i32_and(b); w_i32_const(b, 128); w_i32_eq(b);
+                w_local_get(b, tmp); w_local_get(b, first); w_i32_gt_u(b); w_i32_and(b); w_br_if(b, 0);
+            w_end(b);
+            w_local_get(b, ptr); w_i32_const(b, 8); w_i32_add(b); w_local_get(b, tmp); w_i32_add(b);
+            w_local_get(b, end); w_local_get(b, tmp); w_i32_sub(b); w_call(b, rt.fn_space_width);
+            w_i32_eqz(b); w_br_if(b, 1);
+            w_local_get(b, tmp); w_local_set(b, end); w_br(b, 0);
+        w_end(b); w_end(b);
+    }
+}
+
 // rt_str_to_num(str_ptr: i32) -> f64: ECMAScript ToNumber on strings.
 fn emit_rt_str_to_num(wm: WasmModule&, rt: const RtPlan&) {
     var b: u8[>..] = [];
@@ -129,30 +185,7 @@ fn emit_rt_str_to_num(wm: WasmModule&, rt: const RtPlan&) {
     // locals f64: 12=val, 13=scale
     w_local_get(b, 0); w_i32_load(b, 0); w_local_set(b, 1);
     w_i32_const(b, 0); w_local_set(b, 2);
-    // Skip leading ASCII whitespace.
-    w_block(b, WT_VOID);
-    w_loop(b, WT_VOID);
-        w_local_get(b, 2); w_local_get(b, 1); w_i32_ge_u(b); w_br_if(b, 1);
-        w_local_get(b, 0); w_local_get(b, 2); w_i32_add(b); w_i32_load8_u(b, 8); w_local_tee(b, 3);
-        w_i32_const(b, 32); w_i32_le_u(b);
-        w_if(b, WT_VOID);
-            w_local_get(b, 2); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 2);
-            w_br(b, 1);
-        w_end(b);
-        w_br(b, 1);
-    w_end(b); w_end(b);
-    // Trim trailing whitespace.
-    w_block(b, WT_VOID);
-    w_loop(b, WT_VOID);
-        w_local_get(b, 1); w_local_get(b, 2); w_i32_le_u(b); w_br_if(b, 1);
-        w_local_get(b, 0); w_local_get(b, 1); w_i32_add(b); w_i32_load8_u(b, 7);
-        w_i32_const(b, 32); w_i32_le_u(b);
-        w_if(b, WT_VOID);
-            w_local_get(b, 1); w_i32_const(b, 1); w_i32_sub(b); w_local_set(b, 1);
-            w_br(b, 1);
-        w_end(b);
-        w_br(b, 1);
-    w_end(b); w_end(b);
+    w_trim_bounds(b, rt, 0, 2, 1, 3, true, true);
     // Empty or whitespace-only string -> +0.0
     w_local_get(b, 2); w_local_get(b, 1); w_i32_ge_u(b);
     w_if(b, WT_VOID); w_f64_const(b, 0.0); w_return(b); w_end(b);

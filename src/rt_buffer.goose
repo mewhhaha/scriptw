@@ -58,6 +58,94 @@ fn buffer_prototype(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, fallba
     w_else(b); w_global_get(b, fallback); w_end(b); w_local_set(b, 11);
 }
 
+// Interpret start and end relative to the original length (local 8).
+// Conversions may execute JavaScript, including resize and detach operations.
+fn buffer_relative_index(b: u8[>..]&, rt: const RtPlan&, arg: i64) {
+    w_bi_arg(b, arg); w_local_tee(b, 15); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
+    w_if(b, WT_I32);
+        if arg == 0 { w_i32_const(b, 0); } else { w_local_get(b, 8); }
+    w_else(b);
+        w_local_get(b, 15); w_call(b, rt.fn_to_num); w_f64_trunc(b); w_local_tee(b, 21);
+        w_f64_const(b, 0.0); w_f64_lt(b);
+        w_if(b, WT_F64);
+            w_local_get(b, 21); w_local_get(b, 8); w_f64_convert_i32_u(b); w_f64_add(b);
+        w_else(b);
+            w_local_get(b, 21); w_local_get(b, 8); w_f64_convert_i32_u(b); w_f64_min(b);
+        w_end(b);
+        w_i32_trunc_sat_f64_u(b);
+    w_end(b);
+}
+
+fn emit_buffer_slice(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    // Locals 6/7 = first/final, 8 = initial length, 9/10 = source/destination,
+    // 12 = requested size, 13 = expected shared flag, 14 = immutable result.
+    buffer_brand(b, wm, rt, m, 1, 9, OK_ABUF);
+    w_local_get(b, 0); w_i32_const(b, BI_SAB_SLICE); w_i32_eq(b);
+    w_if(b, WT_VOID); w_i32_const(b, OF_SHARED); w_local_set(b, 13); w_end(b);
+    w_local_get(b, 9); w_i32_load(b, 20); w_i32_const(b, OF_SHARED); w_i32_and(b);
+    w_local_get(b, 13); w_i32_ne(b);
+    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Wrong buffer type"); w_end(b);
+    buffer_attached(b, wm, rt, m);
+    w_local_get(b, 9); w_i32_load(b, 24); w_local_set(b, 8);
+    buffer_relative_index(b, rt, 0); w_local_set(b, 6);
+    buffer_relative_index(b, rt, 1); w_local_set(b, 7);
+    w_local_get(b, 7); w_local_get(b, 6); w_i32_gt_u(b);
+    w_if(b, WT_VOID); w_local_get(b, 7); w_local_get(b, 6); w_i32_sub(b); w_local_set(b, 12); w_end(b);
+    w_local_get(b, 0); w_i32_const(b, BI_ABUF_SLICE_IMMUTABLE); w_i32_eq(b); w_local_set(b, 14);
+    w_i64_const(b, JS_UNDEF); w_local_set(b, 16);
+    w_local_get(b, 14);
+    w_if(b, WT_VOID);
+        buffer_attached(b, wm, rt, m);
+        w_local_get(b, 6); w_local_get(b, 12); w_i32_add(b); w_local_get(b, 9); w_i32_load(b, 24); w_i32_gt_u(b);
+        w_if(b, WT_VOID); buffer_range_error(b, wm, rt, m); w_end(b);
+        w_i32_const(b, OF_IMMUTABLE); w_local_set(b, 13);
+    w_else(b);
+        // SpeciesConstructor is observable even when the slice is empty.
+        w_local_get(b, 1); w_push_static_str_atom(b, wm, rt, m, ATOM_CONSTRUCTOR); w_call(b, rt.fn_prop_get);
+        w_local_tee(b, 15); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
+        w_if(b, WT_VOID);
+            w_is_objlike_local(b, 15); w_i32_eqz(b);
+            w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Invalid buffer constructor"); w_end(b);
+            w_local_get(b, 15); w_i64_const(b, TAG_SYM | SYM_SPECIES); w_call(b, rt.fn_prop_get); w_local_set(b, 16);
+        w_end(b);
+    w_end(b);
+    w_local_get(b, 16); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
+    w_local_get(b, 16); w_i64_const(b, JS_NULL); w_i64_eq(b); w_i32_or(b);
+    w_if(b, WT_VOID);
+        w_global_get(b, rt.g_sab_proto); w_global_get(b, rt.g_abuf_proto);
+        w_local_get(b, 13); w_i32_const(b, OF_SHARED); w_i32_and(b); w_select(b);
+        w_call(b, rt.fn_new_obj); w_local_tee(b, 19); w_i32_wrap_i64(b); w_local_set(b, 10);
+        w_local_get(b, 10); w_i32_const(b, OK_ABUF); w_i32_store(b, 0);
+        w_local_get(b, 10); w_local_get(b, 13); w_i32_store(b, 20);
+        w_local_get(b, 10); w_local_get(b, 12); w_i32_store(b, 24);
+        w_local_get(b, 10); w_local_get(b, 12); w_call(b, rt.fn_alloc); w_i32_store(b, 28);
+        w_local_get(b, 10); w_local_get(b, 12); w_i32_store(b, 32);
+    w_else(b);
+        w_global_get(b, rt.g_arg_sp); w_local_tee(b, 11);
+        w_local_get(b, 12); w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64); w_i64_store(b, 0);
+        w_local_get(b, 11); w_i32_const(b, 8); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
+        w_local_get(b, 16); w_i64_const(b, JS_UNDEF); w_local_get(b, 11); w_i32_const(b, 1); w_local_get(b, 16);
+        w_call(b, rt.fn_new); w_local_set(b, 19);
+        w_local_get(b, 11); w_global_set(b, rt.g_arg_sp);
+        buffer_brand(b, wm, rt, m, 19, 10, OK_ABUF);
+        w_local_get(b, 10); w_i32_load(b, 20); w_i32_const(b, OF_SHARED | OF_DETACHED | OF_IMMUTABLE); w_i32_and(b);
+        w_local_get(b, 13); w_i32_ne(b);
+        w_local_get(b, 9); w_local_get(b, 10); w_i32_eq(b); w_i32_or(b);
+        w_local_get(b, 10); w_i32_load(b, 24); w_local_get(b, 12); w_i32_lt_u(b); w_i32_or(b);
+        w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Invalid buffer species result"); w_end(b);
+    w_end(b);
+    // A species constructor can shrink the source. Never copy past its new end.
+    buffer_attached(b, wm, rt, m);
+    w_local_get(b, 9); w_i32_load(b, 24); w_local_tee(b, 8); w_local_get(b, 6); w_i32_gt_u(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 10); w_i32_load(b, 28);
+        w_local_get(b, 9); w_i32_load(b, 28); w_local_get(b, 6); w_i32_add(b);
+        w_local_get(b, 8); w_local_get(b, 6); w_i32_sub(b); w_local_tee(b, 7);
+        w_local_get(b, 12); w_local_get(b, 7); w_local_get(b, 12); w_i32_lt_u(b); w_select(b); w_memory_copy(b);
+    w_end(b);
+    w_local_get(b, 19); w_return(b);
+}
+
 fn emit_buffer_methods(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 0); w_i32_const(b, BI_ABUF_CTOR); w_i32_eq(b);
     w_local_get(b, 0); w_i32_const(b, BI_SAB_CTOR); w_i32_eq(b); w_i32_or(b);
@@ -77,13 +165,15 @@ fn emit_buffer_methods(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_end(b);
         // Keep the address stable for typed arrays sharing the same backing store.
         w_local_get(b, 12); w_local_get(b, 8); w_i32_lt_u(b);
-        w_local_get(b, 12); w_i32_const(b, 268435456); w_i32_gt_u(b); w_i32_or(b);
+
         w_if(b, WT_VOID); buffer_range_error(b, wm, rt, m); w_end(b);
         w_local_get(b, 0); w_i32_const(b, BI_SAB_CTOR); w_i32_eq(b);
         w_if(b, WT_VOID);
             w_local_get(b, 13); w_i32_const(b, OF_SHARED); w_i32_or(b); w_local_set(b, 13);
             buffer_prototype(b, wm, rt, m, rt.g_sab_proto);
         w_else(b); buffer_prototype(b, wm, rt, m, rt.g_abuf_proto); w_end(b);
+        w_local_get(b, 12); w_i32_const(b, 268435456); w_i32_gt_u(b);
+        w_if(b, WT_VOID); buffer_range_error(b, wm, rt, m); w_end(b);
         w_local_get(b, 11); w_call(b, rt.fn_new_obj); w_local_tee(b, 19); w_i32_wrap_i64(b); w_local_set(b, 9);
         w_local_get(b, 9); w_i32_const(b, OK_ABUF); w_i32_store(b, 0);
         w_local_get(b, 9); w_local_get(b, 13); w_i32_store(b, 20);
@@ -92,6 +182,8 @@ fn emit_buffer_methods(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 9); w_local_get(b, 12); w_i32_store(b, 32);
         w_local_get(b, 19); w_return(b);
     w_end(b);
+    w_local_get(b, 0); w_i32_const(b, BI_ABUF_SLICE); w_i32_sub(b); w_i32_const(b, 2); w_i32_le_u(b);
+    w_if(b, WT_VOID); emit_buffer_slice(b, wm, rt, m); w_end(b);
     w_bi_case(b, BI_ABUF_IS_VIEW);
         w_bi_arg(b, 0); w_local_set(b, 15);
         w_has_tag_local(b, 15, TAG_OBJ);

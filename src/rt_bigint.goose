@@ -307,18 +307,7 @@ fn emit_big_parse(wm: WasmModule&, rt: const RtPlan&) {
     var b: u8[>..] = [];
     // 0 string, 1 end, 2 pos, 3 char, 4 negative, 5 radix, 6 result, 7 used, 8 index, 9 carry
     big_len(b, 0); w_local_set(b, 1);
-    for side in 2 {
-        w_block(b, WT_VOID); w_loop(b, WT_VOID);
-            w_local_get(b, 2); w_local_get(b, 1); w_i32_ge_u(b); w_br_if(b, 1);
-            if side == 0 { big_at(b, 0, 2); w_i32_load8_u(b, 8); }
-            else { big_at(b, 0, 1); w_i32_load8_u(b, 7); }
-            w_local_tee(b, 3); w_i32_const(b, 32); w_i32_ne(b);
-            w_local_get(b, 3); w_i32_const(b, 9); w_i32_sub(b); w_i32_const(b, 4); w_i32_gt_u(b);
-            w_i32_and(b); w_br_if(b, 1);
-            if side == 0 { big_step(b, 2, 1); } else { big_step(b, 1, -1); }
-            w_br(b, 0);
-        w_end(b); w_end(b);
-    }
+    w_trim_bounds(b, rt, 0, 2, 1, 3, true, true);
     w_local_get(b, 1); w_local_get(b, 2); w_i32_eq(b);
     w_if(b, WT_VOID); w_i64_const(b, 0); w_call(b, rt.fn_bigint_from_i64); w_return(b); w_end(b);
     w_i32_const(b, 10); w_local_set(b, 5);

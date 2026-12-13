@@ -748,6 +748,21 @@ fn emit_rt_json_parse(wm: WasmModule&, rt: RtPlan&, m: Model&) {
 fn emit_rt_regex_new(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
     // params: 0=pat, 1=flags; locals i32: 2=ptr, 3=fp, 4=flen, 5=i, 6=c, 7=fmask; local i64: 8=obj, 9=ps, 10=fs
+    // Copy an existing pattern and its original flags without invoking
+    // RegExp.prototype.toString, which would add literal delimiters.
+    w_has_tag_local(b, 0, TAG_OBJ);
+    w_if(b, WT_VOID);
+        w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 2); w_i32_load(b, 0); w_i32_const(b, OK_REGEXP); w_i32_eq(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 1); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 2); w_i32_load(b, 36); w_i64_extend_i32_u(b); w_i64_const(b, TAG_STR); w_i64_or(b); w_local_set(b, 1);
+            w_end(b);
+            w_local_get(b, 2); w_i32_load(b, 24); w_i64_extend_i32_u(b); w_i64_const(b, TAG_STR); w_i64_or(b); w_local_set(b, 0);
+        w_end(b);
+    w_end(b);
+    w_local_get(b, 0); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
+    w_if(b, WT_VOID); w_push_static_str(b, wm, rt, m, ""); w_local_set(b, 0); w_end(b);
     w_local_get(b, 0); w_call(b, rt.fn_to_str); w_local_set(b, 9);
     w_local_get(b, 1); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
     w_if(b, WT_I64); w_push_static_str(b, wm, rt, m, "");
@@ -774,7 +789,10 @@ fn emit_rt_regex_new(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 2); w_local_get(b, 7); w_i32_store(b, 28);
     w_local_get(b, 2); w_i32_const(b, 0); w_i32_store(b, 32);
     w_local_get(b, 2); w_local_get(b, 10); w_i32_wrap_i64(b); w_i32_store(b, 36);
-    w_local_get(b, 2); w_push_static_str(b, wm, rt, m, "source"); w_local_get(b, 9); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+    w_local_get(b, 2); w_push_static_str(b, wm, rt, m, "source");
+    w_local_get(b, 9); w_i32_wrap_i64(b); w_i32_load(b, 0);
+    w_if(b, WT_I64); w_local_get(b, 9); w_else(b); w_push_static_str(b, wm, rt, m, "(?:)"); w_end(b);
+    w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
     w_local_get(b, 2); w_push_static_str(b, wm, rt, m, "flags"); w_local_get(b, 10); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
     w_local_get(b, 8);
     wm_set_func_body(wm, rt.fn_regex_new, 6, 3, 0, b[..]);

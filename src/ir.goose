@@ -132,6 +132,8 @@ const IR_THROW: i64 = 131;      // consumes JSVal, throws Wasm tag $js_exn
 const IR_THROW_TYPE_ERR: i64 = 132; // a = msg atom
 const IR_RETURN: i64 = 133;     // consumes JSVal, returns from function
 
+const IR_GET_ITERATOR: i64 = 140; // [iterable] -> [iterator]
+const IR_REQUIRE_OBJECT: i64 = 141; // [value] -> [value] or throw TypeError
 const IR_HOME_OBJECT: i64 = 138; // class method's home object or active constructor
 const IR_GET_RECEIVER: i64 = 139; // [target, key, receiver] -> [value]
 
@@ -290,6 +292,8 @@ fn ir_op_name(code: i64) -> const u8[:] {
     if code == IR_OBJ_SPREAD { return "obj.spread"; }
     if code == IR_SET_PROTO { return "set_proto"; }
     if code == IR_HOME_OBJECT { return "home_object"; }
+    if code == IR_GET_ITERATOR { return "get_iterator"; }
+    if code == IR_REQUIRE_OBJECT { return "require_object"; }
     if code == IR_GET_RECEIVER { return "get_receiver"; }
     if code == IR_GET_PROTO { return "get_proto"; }
     if code == IR_KEYS_ARR { return "keys_arr"; }

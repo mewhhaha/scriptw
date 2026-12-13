@@ -11,6 +11,7 @@ const BK_FUNC: i64 = 5;
 const BK_CLASS: i64 = 6;
 const BK_CATCH: i64 = 7;
 const BK_THIS: i64 = 8;
+const BK_ARGUMENTS: i64 = 9;
 
 struct Binding {
     atom: i64 = -1,
@@ -34,7 +35,7 @@ struct FuncResolve {
     upval_start: i64 = 0,
     upval_len: i64 = 0,
     this_binding: i64 = -1,
-    uses_arguments: bool = false,
+    arguments_binding: i64 = -1,
     is_strict: bool = false,
     parent_func: i64 = -1,
 }
@@ -57,6 +58,7 @@ root struct Res {
     pat_binding: i64[>..] = [],
     pat_upval: i64[>..] = [],
     func_name_binding: i64[>..] = [], // binding for STMT_FUNC / named EXPR_FUNC
+    legacy_func_binding: i64[>..] = [], // sloppy block function outer binding
     class_name_binding: i64[>..] = [],
     // Resolver stack state.
     env_stack: ScopeEntry[>..<] = [],
@@ -165,6 +167,22 @@ recursive fn res_bind_pat(r: Res&, a: const Ast&, pid: i64, kind: i64, func_id: 
 }
 
 // Hoist `var` and `function` declarations within a function/script body.
+// Only ordinary functions in sloppy blocks may also establish a var
+// binding outside the block. The function itself is created at block entry.
+recursive fn res_hoist_block_item(r: Res&, a: const Ast&, sid: i64, func_id: i64, depth: i64) {
+    if sid < 0 { return; }
+    let s = a.stmts[sid];
+    if s.kind != STMT_FUNC {
+        res_hoist_stmt(r, a, sid, func_id, depth);
+        return;
+    }
+    let f = a.funcs[s.a];
+    if r.funcs[func_id].is_strict || (f.flags & (FN_ASYNC | FN_GEN)) != 0 { return; }
+    res_hoist_stmt(r, a, sid, func_id, depth);
+    r.legacy_func_binding[s.a] = r.func_name_binding[s.a];
+    r.func_name_binding[s.a] = -1;
+}
+
 recursive fn res_hoist_stmt(r: Res&, a: const Ast&, sid: i64, func_id: i64, depth: i64) {
     if sid < 0 { return; }
     let s = a.stmts[sid];
@@ -186,7 +204,7 @@ recursive fn res_hoist_stmt(r: Res&, a: const Ast&, sid: i64, func_id: i64, dept
             }
         }
     } else if s.kind == STMT_BLOCK {
-        for i in s.b { res_hoist_stmt(r, a, a.ids[s.a + i], func_id, depth); }
+        for i in s.b { res_hoist_block_item(r, a, a.ids[s.a + i], func_id, depth); }
     } else if s.kind == STMT_IF {
         res_hoist_stmt(r, a, s.b, func_id, depth);
         if s.c >= 0 { res_hoist_stmt(r, a, s.c, func_id, depth); }
@@ -207,7 +225,7 @@ recursive fn res_hoist_stmt(r: Res&, a: const Ast&, sid: i64, func_id: i64, dept
     } else if s.kind == STMT_SWITCH {
         for i in s.c {
             let cs = a.cases[s.b + i];
-            for j in cs.stmts_len { res_hoist_stmt(r, a, a.ids[cs.stmts_start + j], func_id, depth); }
+            for j in cs.stmts_len { res_hoist_block_item(r, a, a.ids[cs.stmts_start + j], func_id, depth); }
         }
     } else if s.kind == STMT_TRY {
         res_hoist_stmt(r, a, s.a, func_id, depth);
@@ -357,7 +375,16 @@ recursive fn res_expr(r: Res&, a: const Ast&, eid: i64, func_id: i64) {
             while cur > 0 && (a.funcs[cur - 1].flags & FN_ARROW) != 0 {
                 cur = r.funcs[cur].parent_func;
             }
-            if cur > 0 { r.funcs[cur].uses_arguments = true; }
+            if cur > 0 {
+                // One object per activation, shared with arrows like lexical this.
+                if r.funcs[cur].arguments_binding < 0 {
+                    let args = res_add_binding(r, ATOM_ARGUMENTS, BK_ARGUMENTS, cur, false, false, false);
+                    r.funcs[cur].arguments_binding = args;
+                }
+                let args = r.funcs[cur].arguments_binding;
+                r.expr_binding[eid] = args;
+                if cur != func_id { r.expr_upval[eid] = res_ensure_upval(r, func_id, args); }
+            }
         }
     } else if e.kind == EXPR_THIS || e.kind == EXPR_SUPER {
         if func_id > 0 && (a.funcs[func_id - 1].flags & FN_ARROW) != 0 {
@@ -415,7 +442,7 @@ recursive fn res_expr(r: Res&, a: const Ast&, eid: i64, func_id: i64) {
     }
 }
 
-recursive fn res_stmt_list(r: Res&, a: const Ast&, start: i64, count: i64, func_id: i64, depth: i64) {
+fn res_declare_list(r: Res&, a: const Ast&, start: i64, count: i64, func_id: i64, depth: i64) {
     // Register lexical declarations (`let`/`const`/`class`) in this block first for TDZ visibility.
     for i in count {
         var sid = a.ids[start + i];
@@ -430,6 +457,13 @@ recursive fn res_stmt_list(r: Res&, a: const Ast&, start: i64, count: i64, func_
             for j in s.b {
                 res_bind_pat(r, a, a.var_decls[s.a + j].pat, bk, func_id, depth, false);
             }
+        } else if s.kind == STMT_FUNC && r.func_name_binding[s.a] < 0 {
+            let name = a.funcs[s.a].name_atom;
+            if name >= 0 {
+                let bid = res_add_binding(r, name, BK_FUNC, func_id, false, false, false);
+                r.func_name_binding[s.a] = bid;
+                res_push_scope_binding(r, name, bid, depth, func_id);
+            }
         } else if s.kind == STMT_CLASS {
             let c = a.classes[s.a];
             if c.name_atom >= 0 {
@@ -439,6 +473,10 @@ recursive fn res_stmt_list(r: Res&, a: const Ast&, start: i64, count: i64, func_
             }
         }
     }
+}
+
+recursive fn res_stmt_list(r: Res&, a: const Ast&, start: i64, count: i64, func_id: i64, depth: i64) {
+    res_declare_list(r, a, start, count, func_id, depth);
     for i in count {
         res_stmt(r, a, a.ids[start + i], func_id, depth);
     }
@@ -510,10 +548,15 @@ recursive fn res_stmt(r: Res&, a: const Ast&, sid: i64, func_id: i64, depth: i64
         res_expr(r, a, s.a, func_id);
         let mark = r.env_stack.len;
         let nd = mark + 1;
+        // All cases share a lexical scope, including the selectors.
+        for i in s.c {
+            let cs = a.cases[s.b + i];
+            res_declare_list(r, a, cs.stmts_start, cs.stmts_len, func_id, nd);
+        }
         for i in s.c {
             let cs = a.cases[s.b + i];
             if cs.test_expr >= 0 { res_expr(r, a, cs.test_expr, func_id); }
-            res_stmt_list(r, a, cs.stmts_start, cs.stmts_len, func_id, nd);
+            for j in cs.stmts_len { res_stmt(r, a, a.ids[cs.stmts_start + j], func_id, nd); }
         }
         r.env_stack.resize(mark, ScopeEntry {});
     } else if s.kind == STMT_TRY {
@@ -555,6 +598,7 @@ fn resolve_program(a: const Ast&, r: Res&) {
     r.pat_binding.resize(a.pats.len, -1);
     r.pat_upval.resize(a.pats.len, -1);
     r.func_name_binding.resize(a.funcs.len, -1);
+    r.legacy_func_binding.resize(a.funcs.len, -1);
     r.class_name_binding.resize(a.classes.len, -1);
 
     // Func 0 = top-level script/module, Func 1..N = AST functions.

@@ -443,6 +443,9 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_i32_wrap_i64(b);
             w_local_tee(b, S1);
             w_i32_const(b, OK_ARGS); w_i32_store(b, 0);
+            w_local_get(b, S1); w_i64_const(b, TAG_SYM | SYM_ITERATOR);
+            w_global_get(b, rt.g_array_values); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
+            w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
             w_local_get(b, S1); w_local_get(b, 3); w_i32_store(b, 24);
             w_local_get(b, S1); w_push_static_str_atom(b, wm, rt, m, ATOM_LENGTH);
             w_local_get(b, 3); w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64);
@@ -732,6 +735,31 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_end(b);
         } else if c == IR_KEYS_ARR {
             w_call(b, rt.fn_keys_arr);
+        } else if c == IR_GET_ITERATOR {
+            w_local_tee(b, T0); w_i64_const(b, TAG_SYM | SYM_ITERATOR); w_call(b, rt.fn_prop_get); w_local_set(b, T1);
+            w_has_method(b, wm, rt, m, T1);
+            w_if(b, WT_I64);
+                w_local_get(b, T1); w_local_get(b, T0); w_global_get(b, rt.g_arg_sp); w_i32_const(b, 0); w_i64_const(b, JS_UNDEF);
+                w_call(b, rt.fn_call);
+            w_else(b);
+                // Strings, Map and Set still use their intrinsic storage adapters.
+                w_has_tag_local(b, T0, TAG_OBJ);
+                w_if(b, WT_I32);
+                    w_local_get(b, T0); w_i32_wrap_i64(b); w_i32_load(b, 0); w_local_tee(b, S1);
+                    w_i32_const(b, OK_MAP); w_i32_eq(b);
+                    w_local_get(b, S1); w_i32_const(b, OK_SET); w_i32_eq(b); w_i32_or(b);
+                w_else(b); w_has_tag_local(b, T0, TAG_STR); w_end(b);
+                w_i32_eqz(b); w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Value is not iterable"); w_end(b);
+                w_i32_const(b, BI_ARR_VALUES); w_local_get(b, T0); w_call(b, rt.fn_iter_to_arr);
+                w_global_get(b, rt.g_arg_sp); w_i32_const(b, 0); w_i64_const(b, JS_UNDEF); w_call(b, rt.fn_call_builtin);
+            w_end(b);
+            w_local_set(b, T0); w_is_objlike_local(b, T0); w_i32_eqz(b);
+            w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Iterator must be an object"); w_end(b);
+            w_local_get(b, T0);
+        } else if c == IR_REQUIRE_OBJECT {
+            w_local_set(b, T0); w_is_objlike_local(b, T0); w_i32_eqz(b);
+            w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Iterator result must be an object"); w_end(b);
+            w_local_get(b, T0);
         } else if c == IR_ITER_TO_ARR {
             w_call(b, rt.fn_iter_to_arr);
         } else if c == IR_ARR_SLICE {
@@ -1170,6 +1198,8 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.g_dv_proto = wm_add_global_i32(wm, true, 0);
     rt.g_sab_proto = wm_add_global_i32(wm, true, 0);
     rt.g_abuf_proto = wm_add_global_i32(wm, true, 0);
+    rt.g_array_values = wm_add_global_i32(wm, true, 0);
+    rt.g_array_iter_proto = wm_add_global_i32(wm, true, 0);
     rt.g_tarr_proto = wm_add_global_i32(wm, true, 0);
     rt.g_sym_registry = wm_add_global_i32(wm, true, 0);
     rt.g_sym_desc = wm_add_global_i32(wm, true, 0);
@@ -1185,6 +1215,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_box_f64 = wm_reserve_func(wm, rt.ty_f64_i64);
     rt.fn_to_bool = wm_reserve_func(wm, rt.ty_i64_i32);
     rt.fn_to_prim = wm_reserve_func(wm, ty_i64_i32_i64);
+    rt.fn_space_width = wm_reserve_func(wm, rt.ty_i32_i32_i32);
     rt.fn_str_to_num = wm_reserve_func(wm, ty_i32_f64);
     rt.fn_to_num = wm_reserve_func(wm, rt.ty_i64_f64);
     rt.fn_num_to_str = wm_reserve_func(wm, rt.ty_f64_i64);
@@ -1246,6 +1277,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_arr_set = wm_reserve_func(wm, ty_i32_i32_i64_void);
     rt.fn_arr_push = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_arr_slice = wm_reserve_func(wm, ty_i64_i32_i64);
+    rt.fn_collect_iter = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_iter_to_arr = wm_reserve_func(wm, rt.ty_i64_i64);
     rt.fn_arr_spread = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_keys_arr = wm_reserve_func(wm, rt.ty_i64_i64);
@@ -1351,6 +1383,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_box_f64(wm, rt);
     emit_rt_to_bool(wm, rt);
     emit_rt_to_prim(wm, rt, m);
+    emit_rt_space_width(wm, rt);
     emit_rt_str_to_num(wm, rt);
     emit_rt_to_num(wm, rt, m);
     emit_rt_num_to_str(wm, rt, m);

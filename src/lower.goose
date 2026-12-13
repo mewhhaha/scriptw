@@ -620,10 +620,6 @@ recursive fn low_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
             ir_emit_num(ir, 1.0 / 0.0);
             return;
         }
-        if e.a == ATOM_ARGUMENTS && ctx.func_id > 0 {
-            ir_emit(ir, IR_ARGUMENTS_OBJ, 0, 0, 0);
-            return;
-        }
         ir_emit(ir, IR_GLOBAL_GET, e.a, 0, 0);
         return;
     }
@@ -1252,7 +1248,13 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         return;
     }
     if s.kind == STMT_FUNC {
-        // Function declarations were hoisted at top of function/script scope!
+        // Annex B copies a block function to its outer var binding only
+        // when execution reaches the declaration.
+        let legacy = r.legacy_func_binding[s.a];
+        if legacy >= 0 {
+            low_emit_binding_get(ir, r, r.func_name_binding[s.a], -1);
+            low_emit_binding_set(ir, m, r, legacy, -1, false, false);
+        }
         return;
     }
     if s.kind == STMT_LABEL {
@@ -1274,6 +1276,7 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         return;
     }
     if s.kind == STMT_BLOCK {
+        for i in s.b { low_hoist_funcs(lc, m, a, r, ir, ctx, a.ids[s.a + i]); }
         for i in s.b { low_stmt(lc, m, a, r, ir, ctx, a.ids[s.a + i]); }
         return;
     }
@@ -1446,20 +1449,23 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         return;
     }
     if s.kind == STMT_FOR_IN || s.kind == STMT_FOR_OF {
-        let arr_tmp = low_alloc_temp(ctx);
-        let idx_tmp = low_alloc_temp(ctx);
-        let len_tmp = low_alloc_temp(ctx);
+        let source = low_alloc_temp(ctx);
+        let cursor = low_alloc_temp(ctx);
+        let state = low_alloc_temp(ctx);
         low_expr(lc, m, a, r, ir, ctx, s.b);
         if s.kind == STMT_FOR_IN {
             ir_emit(ir, IR_KEYS_ARR, 0, 0, 0);
+            ir_emit(ir, IR_LOCAL_TEE, source, 0, 0);
+            ir_emit(ir, IR_PROP_GET, ATOM_LENGTH, 0, 0);
+            ir_emit(ir, IR_LOCAL_SET, state, 0, 0);
+            ir_emit_num(ir, 0.0);
         } else {
-            ir_emit(ir, IR_ITER_TO_ARR, 0, 0, 0);
+            // Cache the next method once, then interleave calls with the body.
+            ir_emit(ir, IR_GET_ITERATOR, 0, 0, 0);
+            ir_emit(ir, IR_LOCAL_TEE, source, 0, 0);
+            ir_emit(ir, IR_PROP_GET, ATOM_NEXT, 0, 0);
         }
-        ir_emit(ir, IR_LOCAL_TEE, arr_tmp, 0, 0);
-        ir_emit(ir, IR_PROP_GET, ATOM_LENGTH, 0, 0);
-        ir_emit(ir, IR_LOCAL_SET, len_tmp, 0, 0);
-        ir_emit_num(ir, 0.0);
-        ir_emit(ir, IR_LOCAL_SET, idx_tmp, 0, 0);
+        ir_emit(ir, IR_LOCAL_SET, cursor, 0, 0);
 
         let vk = s.flags & 3;
         let cap_mark = lc.for_let_slots.len;
@@ -1473,9 +1479,17 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         ir_emit(ir, IR_LOOP, 0, 0, 0);
         ctx.ctrl_depth += 1;
         let top_d = ctx.ctrl_depth;
-        ir_emit(ir, IR_LOCAL_GET, idx_tmp, 0, 0);
-        ir_emit(ir, IR_LOCAL_GET, len_tmp, 0, 0);
-        ir_emit(ir, IR_GE, 0, 0, 0);
+        ir_emit(ir, IR_LOCAL_GET, cursor, 0, 0);
+        if s.kind == STMT_FOR_IN {
+            ir_emit(ir, IR_LOCAL_GET, state, 0, 0);
+            ir_emit(ir, IR_GE, 0, 0, 0);
+        } else {
+            ir_emit(ir, IR_LOCAL_GET, source, 0, 0);
+            ir_emit(ir, IR_CALL, 0, 0, 0);
+            ir_emit(ir, IR_REQUIRE_OBJECT, 0, 0, 0);
+            ir_emit(ir, IR_LOCAL_TEE, state, 0, 0);
+            ir_emit(ir, IR_PROP_GET, ATOM_DONE, 0, 0);
+        }
         ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
         ir_emit(ir, IR_BR_IF, ctx.ctrl_depth - brk_d, 0, 0);
 
@@ -1488,9 +1502,14 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
             ci += 1;
         }
 
-        ir_emit(ir, IR_LOCAL_GET, arr_tmp, 0, 0);
-        ir_emit(ir, IR_LOCAL_GET, idx_tmp, 0, 0);
-        ir_emit(ir, IR_ELEM_GET, 0, 0, 0);
+        if s.kind == STMT_FOR_IN {
+            ir_emit(ir, IR_LOCAL_GET, source, 0, 0);
+            ir_emit(ir, IR_LOCAL_GET, cursor, 0, 0);
+            ir_emit(ir, IR_ELEM_GET, 0, 0, 0);
+        } else {
+            ir_emit(ir, IR_LOCAL_GET, state, 0, 0);
+            ir_emit(ir, IR_PROP_GET, ATOM_VALUE, 0, 0);
+        }
         low_pat_assign(lc, m, a, r, ir, ctx, s.a, vk != VK_NONE);
 
         ir_emit(ir, IR_BLOCK, 0, 0, 0);
@@ -1506,9 +1525,11 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         ir_emit(ir, IR_END, 0, 0, 0);
         ctx.ctrl_depth -= 1;
 
-        ir_emit(ir, IR_LOCAL_GET, idx_tmp, 0, 0);
-        ir_emit(ir, IR_INC_VAL, 0, 0, 0);
-        ir_emit(ir, IR_LOCAL_SET, idx_tmp, 0, 0);
+        if s.kind == STMT_FOR_IN {
+            ir_emit(ir, IR_LOCAL_GET, cursor, 0, 0);
+            ir_emit(ir, IR_INC_VAL, 0, 0, 0);
+            ir_emit(ir, IR_LOCAL_SET, cursor, 0, 0);
+        }
         ir_emit(ir, IR_BR, ctx.ctrl_depth - top_d, 0, 0);
         ir_emit(ir, IR_END, 0, 0, 0);
         ctx.ctrl_depth -= 1;
@@ -1525,7 +1546,9 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         ir_emit(ir, IR_LOCAL_SET, disc_tmp, 0, 0);
         var def_idx: i64 = s.c; // default = past end if no default clause
         for i in s.c {
-            if a.cases[s.b + i].test_expr < 0 { def_idx = i; }
+            let cs = a.cases[s.b + i];
+            if cs.test_expr < 0 { def_idx = i; }
+            for j in cs.stmts_len { low_hoist_funcs(lc, m, a, r, ir, ctx, a.ids[cs.stmts_start + j]); }
         }
         ir_emit_num(ir, def_idx as! f64);
         ir_emit(ir, IR_LOCAL_SET, match_tmp, 0, 0);
@@ -1756,8 +1779,6 @@ recursive fn low_hoist_funcs(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
             ir_emit(ir, IR_CLOSURE, fid, 0, 0);
             low_emit_binding_set(ir, m, r, bid, -1, true, ctx.is_strict);
         }
-    } else if s.kind == STMT_BLOCK {
-        for i in s.b { low_hoist_funcs(lc, m, a, r, ir, ctx, a.ids[s.a + i]); }
     } else if s.kind == STMT_IF {
         low_hoist_funcs(lc, m, a, r, ir, ctx, s.b);
         if s.c >= 0 { low_hoist_funcs(lc, m, a, r, ir, ctx, s.c); }
@@ -1784,7 +1805,9 @@ fn low_init_func_bindings(ir: IrModule&, r: const Res&, func_id: i64) {
             }
             continue;
         }
-        if b.is_tdz {
+        if b.kind == BK_ARGUMENTS {
+            ir_emit(ir, IR_ARGUMENTS_OBJ, 0, 0, 0);
+        } else if b.is_tdz {
             ir_emit(ir, IR_TDZ_VAL, 0, 0, 0);
         } else {
             ir_emit(ir, IR_UNDEF, 0, 0, 0);

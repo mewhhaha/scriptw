@@ -642,6 +642,65 @@ print(list.length, list.join(":"));
         False,
     ),
     (
+        "block_functions_and_switch_scope",
+        """
+"use strict";
+const funcs = [];
+for (let i = 0; i < 3; i++) {
+    funcs.push(f);
+    function f() { return i; }
+}
+print(funcs[0](), funcs[1](), funcs[2](), typeof f);
+let key = "outer";
+let read;
+switch (key) {
+    case (read = () => key, "outer"):
+        let key = "inner";
+        print(later());
+        break;
+    default:
+        function later() { return key; }
+}
+print(read(), key, typeof later);
+""",
+        False,
+    ),
+    (
+        "buffer_slice_array_iteration_and_conversion",
+        r"""
+function readArgs() {
+    const read = () => arguments;
+    const it = arguments[Symbol.iterator]();
+    arguments[1] = 4;
+    arguments.length = 2;
+    print(read() === arguments, it.next().value, it.next().value, it.next().done);
+}
+readArgs(3);
+const live = [1, 2];
+let seen = "";
+for (const x of live) { seen += x; if (x === 2) live.push(3); }
+print(seen, new RegExp(/hello/gi).toString(), new RegExp().toString());
+const a = [10, 20];
+const it = a.entries();
+print(it[Symbol.iterator]() === it, it.next().value.join());
+a.push(30);
+print(it.next().value.join(), it.next().value.join(), it.next().done);
+const source = { 0: 41, 1: 42, length: 2 };
+const words = new Uint16Array(source);
+const copy = words.buffer.slice(-2);
+const wi = words[Symbol.iterator]();
+print(wi.next().value, wi.next().value, wi.next().done);
+words[1] = 0;
+print(new Uint16Array(copy)[0], words[1], copy !== words.buffer);
+let calls = 0;
+const src = { get [Symbol.iterator]() { calls++; return () => a.values(); } };
+print(new Uint8Array(src)[2], calls);
+const padded = "\uFEFF\u3000\u2028\t42\u00A0\u2002\u2029";
+print(Number(padded), BigInt(padded), padded.trim(), Number.isNaN(Number("\u000042")));
+""",
+        False,
+    ),
+    (
         "dataview_shared_bytes_and_resize",
         """
 const ab = new ArrayBuffer(24, { maxByteLength: 48 });

@@ -1137,7 +1137,7 @@ fn emit_rt_arr_slice(wm: WasmModule&, rt: const RtPlan&) {
 fn emit_rt_iter_to_arr(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
     // param 0: iter; locals i32: 1=ptr, 2=len, 3=i, 4=kind, 5=entries
-    // locals i64: 6=out, 7=pair, 8=iter_fn, 9=iter_obj, 10=next_fn, 11=step
+    // locals i64: 6=out, 7=pair, 8=iter_fn
     w_has_tag_local(b, 0, TAG_ARR);
     w_if(b, WT_VOID); w_local_get(b, 0); w_return(b); w_end(b);
     w_i32_const(b, 4); w_call(b, rt.fn_new_arr); w_local_set(b, 6);
@@ -1229,28 +1229,40 @@ fn emit_rt_iter_to_arr(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_call(b, rt.fn_prop_get); w_local_set(b, 8);
         w_has_method(b, wm, rt, m, 8);
         w_if(b, WT_VOID);
-            w_local_get(b, 8); w_local_get(b, 0); w_global_get(b, rt.g_arg_sp); w_i32_const(b, 0); w_i64_const(b, JS_UNDEF);
-            w_call(b, rt.fn_call); w_local_set(b, 9);
-            w_local_get(b, 9); w_push_static_str_atom(b, wm, rt, m, ATOM_NEXT);
-            w_call(b, rt.fn_prop_get); w_local_set(b, 10);
-            w_block(b, WT_VOID);
-            w_loop(b, WT_VOID);
-                w_local_get(b, 10); w_local_get(b, 9); w_global_get(b, rt.g_arg_sp); w_i32_const(b, 0); w_i64_const(b, JS_UNDEF);
-                w_call(b, rt.fn_call); w_local_tee(b, 11);
-                w_push_static_str_atom(b, wm, rt, m, ATOM_DONE); w_call(b, rt.fn_prop_get);
-                w_call(b, rt.fn_to_bool); w_br_if(b, 1);
-                w_local_get(b, 6);
-                w_local_get(b, 11); w_push_static_str_atom(b, wm, rt, m, ATOM_VALUE); w_call(b, rt.fn_prop_get);
-                w_call(b, rt.fn_arr_push); w_drop(b);
-                w_br(b, 0);
-            w_end(b); w_end(b);
-            w_local_get(b, 6); w_return(b);
+            w_local_get(b, 0); w_local_get(b, 8); w_call(b, rt.fn_collect_iter); w_return(b);
         w_end(b);
     w_end(b);
     w_i32_const(b, 1); w_push_static_str(b, wm, rt, m, "Value is not iterable");
     w_call(b, rt.fn_throw_err);
     w_local_get(b, 6);
-    wm_set_func_body(wm, rt.fn_iter_to_arr, 5, 6, 0, b[..]);
+    wm_set_func_body(wm, rt.fn_iter_to_arr, 5, 3, 0, b[..]);
+
+    // The caller has already looked up Symbol.iterator. Reading it twice
+    // would repeat any getter side effects on the iterable.
+    b.clear();
+    w_i32_const(b, 4); w_call(b, rt.fn_new_arr); w_local_set(b, 2);
+    w_local_get(b, 1); w_local_get(b, 0); w_global_get(b, rt.g_arg_sp); w_i32_const(b, 0); w_i64_const(b, JS_UNDEF);
+    w_call(b, rt.fn_call); w_local_set(b, 3);
+    w_is_objlike_local(b, 3); w_i32_eqz(b);
+    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Iterator must be an object"); w_end(b);
+    w_local_get(b, 3); w_push_static_str_atom(b, wm, rt, m, ATOM_NEXT);
+    w_call(b, rt.fn_prop_get); w_local_set(b, 4);
+    w_block(b, WT_VOID);
+    w_loop(b, WT_VOID);
+        w_local_get(b, 4); w_local_get(b, 3); w_global_get(b, rt.g_arg_sp); w_i32_const(b, 0); w_i64_const(b, JS_UNDEF);
+        w_call(b, rt.fn_call); w_local_set(b, 5);
+        w_is_objlike_local(b, 5); w_i32_eqz(b);
+        w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Iterator result must be an object"); w_end(b);
+        w_local_get(b, 5);
+        w_push_static_str_atom(b, wm, rt, m, ATOM_DONE); w_call(b, rt.fn_prop_get);
+        w_call(b, rt.fn_to_bool); w_br_if(b, 1);
+        w_local_get(b, 2);
+        w_local_get(b, 5); w_push_static_str_atom(b, wm, rt, m, ATOM_VALUE); w_call(b, rt.fn_prop_get);
+        w_call(b, rt.fn_arr_push); w_drop(b);
+        w_br(b, 0);
+    w_end(b); w_end(b);
+    w_local_get(b, 2);
+    wm_set_func_body(wm, rt.fn_collect_iter, 0, 4, 0, b[..]);
 }
 
 // rt_arr_spread(dst_arr: i64, iterable: i64) -> i64 (dst_arr)
