@@ -809,7 +809,15 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         } else if c == IR_KEYS_ARR {
             w_call(b, rt.fn_keys_arr);
         } else if c == IR_GET_ITERATOR {
-            w_local_tee(b, T0); w_i64_const(b, TAG_SYM | SYM_ITERATOR); w_call(b, rt.fn_prop_get); w_local_set(b, T1);
+            if op.a != 0 {
+                w_local_tee(b, T0); w_i64_const(b, TAG_SYM | SYM_ASYNC_ITERATOR); w_call(b, rt.fn_prop_get); w_local_set(b, T1);
+                w_has_method(b, wm, rt, m, T1); w_i32_eqz(b);
+                w_if(b, WT_VOID);
+                    w_local_get(b, T0); w_i64_const(b, TAG_SYM | SYM_ITERATOR); w_call(b, rt.fn_prop_get); w_local_set(b, T1);
+                w_end(b);
+            } else {
+                w_local_tee(b, T0); w_i64_const(b, TAG_SYM | SYM_ITERATOR); w_call(b, rt.fn_prop_get); w_local_set(b, T1);
+            }
             w_has_method(b, wm, rt, m, T1);
             w_if(b, WT_I64);
                 w_local_get(b, T1); w_local_get(b, T0); w_global_get(b, rt.g_arg_sp); w_i32_const(b, 0); w_i64_const(b, JS_UNDEF);
@@ -866,7 +874,9 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_i32_const(b, rt.js_table_slots[op.a]);
             w_local_get(b, S2);
             w_i32_const(b, tf.arity);
-            w_i32_const(b, if (tf.flags & FN_GEN) != 0 { -1 } else { 0 });
+            if (tf.flags & FN_GEN) != 0 {
+                w_i32_const(b, if (tf.flags & FN_ASYNC) != 0 { -2 } else { -1 });
+            } else { w_i32_const(b, 0); }
             w_call(b, rt.fn_new_fn);
             if extra != 0 {
                 w_local_set(b, T0);
@@ -1279,7 +1289,9 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.g_array_values = wm_add_global_i32(wm, true, 0);
     rt.g_throw_type_error = wm_add_global_i32(wm, true, 0);
     rt.g_gen_proto = wm_add_global_i32(wm, true, 0);
+    rt.g_async_gen_proto = wm_add_global_i32(wm, true, 0);
     rt.g_gen_fn_proto = wm_add_global_i32(wm, true, 0);
+    rt.g_async_gen_fn_proto = wm_add_global_i32(wm, true, 0);
     rt.g_map_iter_proto = wm_add_global_i32(wm, true, 0);
     rt.g_set_iter_proto = wm_add_global_i32(wm, true, 0);
     rt.g_string_iter_proto = wm_add_global_i32(wm, true, 0);

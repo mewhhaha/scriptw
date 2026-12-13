@@ -869,6 +869,51 @@ try { with (null) {} } catch (e) { print(e.name); }
         False,
     ),
     (
+        "async_generator_queue",
+        """
+const events = [];
+async function* seq(a) {
+  events.push("start");
+  try {
+    let n = yield await Promise.resolve(a);
+    yield Promise.resolve(n * 2);
+    yield 100;
+  } finally { events.push("finally"); }
+}
+const it = seq(5);
+print(it[Symbol.asyncIterator]() === it, typeof it[Symbol.iterator]);
+function result(x) { events.push(x.value + ":" + x.done); }
+it.next().then(result);
+it.next(7).then(result);
+it.return(Promise.resolve(42)).then(result);
+it.next().then(result);
+events.push("queued");
+it.next().then(() => print(events.join(",")));
+""",
+        False,
+    ),
+    (
+        "async_generator_delegate_and_reject",
+        """
+async function* sub() {
+  try { yield Promise.reject("oops"); }
+  catch (e) { yield e; }
+  return 7;
+}
+async function* outer() {
+  const x = yield* sub();
+  yield x;
+  throw "end";
+}
+const it = outer();
+it.next().then(v => print("first", v.value, v.done));
+it.next().then(v => print("second", v.value, v.done));
+it.next().then(() => print("unreachable"), e => print("caught", e));
+it.next().then(v => print("done", v.done));
+""",
+        False,
+    ),
+    (
         "generator_suspension_and_abrupt_completion",
         """
 let log = [];

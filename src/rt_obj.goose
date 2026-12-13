@@ -1455,9 +1455,10 @@ fn emit_rt_new_fn(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 4); w_local_get(b, 1); w_i32_store(b, 28);
     w_local_get(b, 4); w_local_get(b, 2); w_i32_store(b, 32);
     // A negative creation kind denotes a compiled generator, never a builtin.
-    w_local_get(b, 3); w_i32_const(b, -1); w_i32_eq(b);
+    w_local_get(b, 3); w_i32_const(b, 0); w_i32_lt_s(b);
     w_if(b, WT_VOID);
-        w_local_get(b, 4); w_global_get(b, rt.g_gen_fn_proto); w_i32_store(b, 4);
+        w_local_get(b, 4); w_global_get(b, rt.g_async_gen_fn_proto); w_global_get(b, rt.g_gen_fn_proto);
+        w_local_get(b, 3); w_i32_const(b, -2); w_i32_eq(b); w_select(b); w_i32_store(b, 4);
         w_local_get(b, 4); w_i32_const(b, OF_GENERATOR | OF_NO_CTOR); w_i32_store(b, 20);
     w_else(b);
         w_local_get(b, 4); w_local_get(b, 3); w_i32_store(b, 36);
@@ -1475,7 +1476,9 @@ fn emit_rt_new_fn(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_if(b, WT_VOID);
         w_local_get(b, 3);
         w_if(b, WT_VOID);
-            w_global_get(b, rt.g_gen_proto); w_call(b, rt.fn_new_obj); w_local_set(b, 6);
+            w_global_get(b, rt.g_async_gen_proto); w_global_get(b, rt.g_gen_proto);
+            w_local_get(b, 3); w_i32_const(b, -2); w_i32_eq(b); w_select(b);
+            w_call(b, rt.fn_new_obj); w_local_set(b, 6);
         w_else(b);
             w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_local_set(b, 6);
             w_local_get(b, 6); w_i32_wrap_i64(b); w_push_static_str_atom(b, wm, rt, m, ATOM_CONSTRUCTOR);

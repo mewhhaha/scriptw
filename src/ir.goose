@@ -145,7 +145,7 @@ const IR_GET_RECEIVER: i64 = 139; // [target, key, receiver] -> [value]
 const IR_PROPERTY_KEY: i64 = 147; // [value] -> [string or symbol]
 const IR_CALLEE: i64 = 146; // self binding of a named function expression
 const IR_GEN_START: i64 = 142;
-const IR_YIELD: i64 = 143; // a = 1 to forward an iterator result from yield*
+const IR_YIELD: i64 = 143; // a = 0 yield, 1 forward yield*, 2 await a promise reaction
 const IR_RESUME_KIND: i64 = 144; // pushes i32 (resume kind == a)
 const IR_RESUME_VALUE: i64 = 145; // pushes the argument of next, return or throw
 

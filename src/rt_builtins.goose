@@ -161,7 +161,8 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_tee(b, 1);
     w_i64_const(b, TAG_SYM | SYM_ITERATOR); w_named_intrinsic(b, wm, rt, m, "[Symbol.iterator]", BI_ITER_SELF, 0);
     w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
-    emit_generator_prototypes(b, wm, rt, m);
+    emit_generator_prototypes(b, wm, rt, m, false);
+    emit_generator_prototypes(b, wm, rt, m, true);
     w_iterator_proto(b, wm, rt, m, rt.g_array_iter_proto, BI_ARR_ITER_NEXT, "Array Iterator");
     w_iterator_proto(b, wm, rt, m, rt.g_map_iter_proto, BI_MAP_ITER_NEXT, "Map Iterator");
     w_iterator_proto(b, wm, rt, m, rt.g_set_iter_proto, BI_SET_ITER_NEXT, "Set Iterator");
@@ -436,7 +437,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_well_known_symbol(b, wm, rt, m, SYM_ITERATOR, "iterator");
     w_well_known_symbol(b, wm, rt, m, SYM_TO_PRIMITIVE, "toPrimitive");
     w_well_known_symbol(b, wm, rt, m, SYM_TO_STRING_TAG, "toStringTag");
-    w_well_known_symbol(b, wm, rt, m, 4, "asyncIterator");
+    w_well_known_symbol(b, wm, rt, m, SYM_ASYNC_ITERATOR, "asyncIterator");
     w_well_known_symbol(b, wm, rt, m, 5, "hasInstance");
     w_well_known_symbol(b, wm, rt, m, 6, "isConcatSpreadable");
     w_well_known_symbol(b, wm, rt, m, 7, "match");
@@ -746,10 +747,14 @@ fn w_iterator_alias(b: u8[>..]&, rt: const RtPlan&) {
 }
 
 // The builtin dispatcher holds the iteration value in 17 and done in 18.
-fn w_iterator_result(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+fn w_make_iterator_result(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_local_tee(b, 19); w_i32_wrap_i64(b); w_local_set(b, 10);
     w_local_get(b, 10); w_push_static_str_atom(b, wm, rt, m, ATOM_VALUE); w_local_get(b, 17); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
     w_local_get(b, 10); w_push_static_str_atom(b, wm, rt, m, ATOM_DONE); w_local_get(b, 18); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
+}
+
+fn w_iterator_result(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_make_iterator_result(b, wm, rt, m);
     w_local_get(b, 19); w_return(b);
 }
 
@@ -920,25 +925,34 @@ fn emit_array_iterator_methods(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Mod
 
 // %GeneratorFunction.prototype% and %GeneratorPrototype% are ordinary
 // objects. The latter inherits the shared iterator identity method.
-fn emit_generator_prototypes(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
-    w_local_get(b, 1); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_tee(b, 2); w_global_set(b, rt.g_gen_proto);
-    w_def_builtin(b, wm, rt, m, 2, "next", BI_GEN_NEXT, 1);
-    w_def_builtin(b, wm, rt, m, 2, "return", BI_GEN_RETURN, 1);
-    w_def_builtin(b, wm, rt, m, 2, "throw", BI_GEN_THROW, 1);
+fn emit_generator_prototypes(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, is_async: bool) {
+    let proto = if is_async { rt.g_async_gen_proto } else { rt.g_gen_proto };
+    let function_proto = if is_async { rt.g_async_gen_fn_proto } else { rt.g_gen_fn_proto };
+    if is_async {
+        w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_tee(b, 2);
+        w_i64_const(b, TAG_SYM | SYM_ASYNC_ITERATOR);
+        w_named_intrinsic(b, wm, rt, m, "[Symbol.asyncIterator]", BI_ITER_SELF, 0);
+        w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+        w_local_get(b, 2);
+    } else { w_local_get(b, 1); }
+    w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_tee(b, 2); w_global_set(b, proto);
+    w_def_builtin(b, wm, rt, m, 2, "next", if is_async { BI_ASYNC_GEN_NEXT } else { BI_GEN_NEXT }, 1);
+    w_def_builtin(b, wm, rt, m, 2, "return", if is_async { BI_ASYNC_GEN_RETURN } else { BI_GEN_RETURN }, 1);
+    w_def_builtin(b, wm, rt, m, 2, "throw", if is_async { BI_ASYNC_GEN_THROW } else { BI_GEN_THROW }, 1);
     w_local_get(b, 2); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
-    w_push_static_str(b, wm, rt, m, "Generator"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+    w_push_static_str(b, wm, rt, m, if is_async { "AsyncGenerator" } else { "Generator" }); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
 
-    w_global_get(b, rt.g_fn_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_tee(b, 2); w_global_set(b, rt.g_gen_fn_proto);
+    w_global_get(b, rt.g_fn_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_tee(b, 2); w_global_set(b, function_proto);
     w_local_get(b, 2); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
-    w_push_static_str(b, wm, rt, m, "GeneratorFunction"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+    w_push_static_str(b, wm, rt, m, if is_async { "AsyncGeneratorFunction" } else { "GeneratorFunction" }); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
     w_local_get(b, 2); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE);
-    w_global_get(b, rt.g_gen_proto); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
+    w_global_get(b, proto); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
     w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
-    w_global_get(b, rt.g_gen_proto); w_push_static_str_atom(b, wm, rt, m, ATOM_CONSTRUCTOR);
+    w_global_get(b, proto); w_push_static_str_atom(b, wm, rt, m, ATOM_CONSTRUCTOR);
     w_local_get(b, 2); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
     w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
     w_local_get(b, 2); w_push_static_str_atom(b, wm, rt, m, ATOM_CONSTRUCTOR);
-    w_named_intrinsic(b, wm, rt, m, "GeneratorFunction", BI_UNSUPPORTED_EVAL, 1);
+    w_named_intrinsic(b, wm, rt, m, if is_async { "AsyncGeneratorFunction" } else { "GeneratorFunction" }, BI_UNSUPPORTED_EVAL, 1);
     w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
     w_local_get(b, 3); w_i32_const(b, 0); w_i32_store(b, 20);
     w_local_get(b, 3); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE);
@@ -962,43 +976,145 @@ fn emit_generator_methods(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) 
         w_i32_const(b, GEN_EXECUTING); w_i32_eq(b);
         w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Generator is already running"); w_end(b);
         w_bi_arg(b, 0); w_local_set(b, 17);
-        w_i64_const(b, JS_TRUE); w_local_set(b, 18);
-        w_local_get(b, 6); w_i32_const(b, GEN_COMPLETED); w_i32_eq(b);
-        w_local_get(b, 6); w_i32_eqz(b); w_local_get(b, 5); w_i32_eqz(b); w_i32_eqz(b); w_i32_and(b); w_i32_or(b);
-        w_if(b, WT_VOID);
-            w_local_get(b, 9); w_i32_const(b, GEN_COMPLETED); w_i32_store(b, 24);
-            w_local_get(b, 5); w_i32_const(b, 2); w_i32_eq(b);
-            w_if(b, WT_VOID); w_local_get(b, 17); w_throw(b, rt.tag_js_exn); w_end(b);
-            w_local_get(b, 5); w_i32_eqz(b);
-            w_if(b, WT_VOID); w_i64_const(b, JS_UNDEF); w_local_set(b, 17); w_end(b);
-        w_else(b);
-            w_local_get(b, 9); w_i32_const(b, GEN_EXECUTING); w_i32_store(b, 24);
-            w_local_get(b, 9); w_local_get(b, 5); w_i32_store(b, 32);
-            w_local_get(b, 9); w_local_get(b, 17); w_i64_store(b, 40);
-            w_local_get(b, 9); w_i32_load(b, 28); w_local_tee(b, 10); w_i32_load(b, 4); w_local_set(b, 7);
-            w_global_get(b, rt.g_arg_sp); w_local_set(b, 11);
-            w_block(b, WT_VOID);
-            w_block(b, WT_I64);
-            w_try_table_catch(b, WT_VOID, rt.tag_js_exn, 0);
-                w_local_get(b, 7); w_i32_load(b, 28);
-                w_local_get(b, 10); w_i64_load(b, 8);
-                w_local_get(b, 10); w_i32_load(b, 20);
-                w_local_get(b, 10); w_i32_load(b, 16);
-                w_local_get(b, 1);
-                w_local_get(b, 7); w_i32_load(b, 24);
-                w_call_indirect(b, rt.ty_js_fn, 0); w_local_set(b, 17);
-            w_end(b); w_br(b, 1); w_end(b);
-                w_local_get(b, 11); w_global_set(b, rt.g_arg_sp);
-                w_local_get(b, 9); w_i32_const(b, GEN_COMPLETED); w_i32_store(b, 24);
-                w_throw(b, rt.tag_js_exn);
-            w_end(b);
-            w_local_get(b, 9); w_i32_load(b, 24); w_local_tee(b, 6); w_i32_const(b, GEN_FORWARD); w_i32_eq(b);
-            w_if(b, WT_VOID); w_local_get(b, 17); w_return(b); w_end(b);
-            w_local_get(b, 6); w_i32_const(b, GEN_SUSPENDED); w_i32_eq(b);
-            w_if(b, WT_VOID); w_i64_const(b, JS_FALSE); w_local_set(b, 18);
-            w_else(b); w_local_get(b, 9); w_i32_const(b, GEN_COMPLETED); w_i32_store(b, 24); w_end(b);
-        w_end(b);
+        w_resume_generator(b, wm, rt, m, false);
         w_iterator_result(b, wm, rt, m);
+    w_end(b);
+}
+
+// 5=completion kind, 6=state, 9=generator, 17=input/output, 18=done.
+fn w_resume_generator(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, is_async: bool) {
+    w_i64_const(b, JS_TRUE); w_local_set(b, 18);
+    w_local_get(b, 6); w_i32_const(b, GEN_COMPLETED); w_i32_eq(b);
+    w_local_get(b, 6); w_i32_eqz(b); w_local_get(b, 5); w_i32_eqz(b); w_i32_eqz(b); w_i32_and(b); w_i32_or(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 9); w_i32_const(b, GEN_COMPLETED); w_i32_store(b, 24);
+        w_local_get(b, 5); w_i32_const(b, 2); w_i32_eq(b);
+        w_if(b, WT_VOID); w_local_get(b, 17); w_throw(b, rt.tag_js_exn); w_end(b);
+        w_local_get(b, 5); w_i32_eqz(b);
+        w_if(b, WT_VOID); w_i64_const(b, JS_UNDEF); w_local_set(b, 17); w_end(b);
+    w_else(b);
+        w_local_get(b, 9); w_i32_const(b, GEN_EXECUTING); w_i32_store(b, 24);
+        w_local_get(b, 9); w_local_get(b, 5); w_i32_store(b, 32);
+        w_local_get(b, 9); w_local_get(b, 17); w_i64_store(b, 40);
+        w_local_get(b, 9); w_i32_load(b, 28); w_local_tee(b, 10); w_i32_load(b, 4); w_local_set(b, 7);
+        w_global_get(b, rt.g_arg_sp); w_local_set(b, 11);
+        w_block(b, WT_VOID);
+        w_block(b, WT_I64);
+        w_try_table_catch(b, WT_VOID, rt.tag_js_exn, 0);
+            w_local_get(b, 7); w_i32_load(b, 28);
+            w_local_get(b, 10); w_i64_load(b, 8);
+            w_local_get(b, 10); w_i32_load(b, 20);
+            w_local_get(b, 10); w_i32_load(b, 16);
+            w_local_get(b, 1);
+            w_local_get(b, 7); w_i32_load(b, 24);
+            w_call_indirect(b, rt.ty_js_fn, 0); w_local_set(b, 17);
+        w_end(b); w_br(b, 1); w_end(b);
+            w_local_get(b, 11); w_global_set(b, rt.g_arg_sp);
+            w_local_get(b, 9); w_i32_const(b, GEN_COMPLETED); w_i32_store(b, 24);
+            w_throw(b, rt.tag_js_exn);
+        w_end(b);
+        w_local_get(b, 9); w_i32_load(b, 24); w_local_set(b, 6);
+        if is_async {
+            w_local_get(b, 6); w_i32_const(b, GEN_AWAIT); w_i32_eq(b);
+            w_if(b, WT_VOID); w_async_wait(b, rt); w_end(b);
+        } else {
+            w_local_get(b, 6); w_i32_const(b, GEN_FORWARD); w_i32_eq(b);
+            w_if(b, WT_VOID); w_local_get(b, 17); w_return(b); w_end(b);
+        }
+        w_local_get(b, 6); w_i32_const(b, GEN_SUSPENDED); w_i32_eq(b);
+        w_if(b, WT_VOID); w_i64_const(b, JS_FALSE); w_local_set(b, 18);
+        w_else(b); w_local_get(b, 9); w_i32_const(b, GEN_COMPLETED); w_i32_store(b, 24); w_end(b);
+    w_end(b);
+}
+
+// A two-element reaction record resumes a suspended Wasm generator.
+// It joins the same FIFO as ordinary four-element Promise reactions.
+fn w_async_wait(b: u8[>..]&, rt: const RtPlan&) {
+    w_local_get(b, 17); w_call(b, rt.fn_promise_resolve_val); w_local_tee(b, 17); w_i32_wrap_i64(b); w_local_set(b, 10);
+    w_local_get(b, 10); w_i32_load(b, 24);
+    w_if(b, WT_I32); w_global_get(b, rt.g_microtasks);
+    w_else(b); w_local_get(b, 10); w_i32_load(b, 28); w_end(b);
+    w_i64_extend_i32_u(b); w_i64_const(b, TAG_ARR); w_i64_or(b);
+    w_i32_const(b, 2); w_call(b, rt.fn_new_arr);
+    w_local_get(b, 17); w_call(b, rt.fn_arr_push);
+    w_local_get(b, 1); w_call(b, rt.fn_arr_push);
+    w_call(b, rt.fn_arr_push); w_drop(b);
+    w_local_get(b, 15); w_return(b);
+}
+
+// The frame retains the queue head at +36. Each request stores next,
+// completion kind, input, result promise and (on the head) the tail.
+// Reentrant calls append and return without touching an executing frame.
+fn emit_async_generator_methods(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_local_get(b, 0); w_i32_const(b, BI_ASYNC_GEN_NEXT); w_i32_sub(b); w_local_tee(b, 5);
+    w_i32_const(b, 3); w_i32_le_u(b);
+    w_if(b, WT_VOID);
+    w_block(b, WT_VOID); w_block(b, WT_I64); w_try_table_catch(b, WT_VOID, rt.tag_js_exn, 0);
+        w_collection_brand(b, wm, rt, m, OK_ASYNC_GENERATOR);
+    w_end(b); w_br(b, 1); w_end(b);
+        w_call(b, rt.fn_promise_reject_val); w_return(b);
+    w_end(b);
+    w_local_get(b, 9); w_i32_load(b, 36); w_local_set(b, 8);
+    w_bi_case(b, BI_ASYNC_GEN_RESUME);
+        w_i64_const(b, JS_UNDEF); w_local_set(b, 15);
+        w_bi_arg(b, 0); w_i32_wrap_i64(b); w_local_set(b, 10);
+        w_local_get(b, 8); w_local_get(b, 10); w_i64_load(b, 32); w_i64_store(b, 8);
+        w_local_get(b, 8);
+        w_local_get(b, 10); w_i32_load(b, 24); w_i32_const(b, 2); w_i32_eq(b);
+        w_if(b, WT_I32); w_i32_const(b, 2);
+        w_else(b);
+            // 3 denotes an awaited return, 0 an ordinary await.
+            w_local_get(b, 8); w_i32_load(b, 4); w_i32_const(b, 3); w_i32_eq(b);
+            w_if(b, WT_I32); w_i32_const(b, 3); w_else(b); w_i32_const(b, 0); w_end(b);
+        w_end(b);
+        w_i32_store(b, 4);
+    w_else(b);
+        w_call(b, rt.fn_promise_new); w_local_set(b, 15);
+        w_i32_const(b, 32); w_call(b, rt.fn_alloc); w_local_set(b, 10);
+        w_local_get(b, 10); w_local_get(b, 5); w_i32_store(b, 4);
+        w_local_get(b, 10); w_bi_arg(b, 0); w_i64_store(b, 8);
+        w_local_get(b, 10); w_local_get(b, 15); w_i64_store(b, 16);
+        w_local_get(b, 8);
+        w_if(b, WT_VOID);
+            w_local_get(b, 8); w_i32_load(b, 24); w_local_get(b, 10); w_i32_store(b, 0);
+            w_local_get(b, 8); w_local_get(b, 10); w_i32_store(b, 24);
+            w_local_get(b, 15); w_return(b);
+        w_end(b);
+        w_local_get(b, 10); w_local_get(b, 10); w_i32_store(b, 24);
+        w_local_get(b, 9); w_local_get(b, 10); w_local_tee(b, 8); w_i32_store(b, 36);
+    w_end(b);
+    w_loop(b, WT_VOID);
+        w_local_get(b, 8); w_i32_load(b, 4); w_local_set(b, 5);
+        w_local_get(b, 8); w_i64_load(b, 8); w_local_set(b, 17);
+        w_local_get(b, 9); w_i32_load(b, 24); w_local_set(b, 6);
+        w_local_get(b, 5); w_i32_const(b, 1); w_i32_eq(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 8); w_i32_const(b, 3); w_i32_store(b, 4);
+            w_async_wait(b, rt);
+        w_end(b);
+        w_local_get(b, 5); w_i32_const(b, 3); w_i32_eq(b);
+        w_if(b, WT_VOID); w_i32_const(b, 1); w_local_set(b, 5); w_end(b);
+        w_local_get(b, 8); w_i32_const(b, 0); w_i32_store(b, 4);
+        w_local_get(b, 8); w_i64_load(b, 16); w_i32_wrap_i64(b); w_local_set(b, 12);
+        w_block(b, WT_VOID); w_block(b, WT_I64); w_try_table_catch(b, WT_VOID, rt.tag_js_exn, 0);
+            w_resume_generator(b, wm, rt, m, true);
+            w_make_iterator_result(b, wm, rt, m);
+            w_local_get(b, 12); w_i32_const(b, 1); w_i32_store(b, 24);
+            w_local_get(b, 12); w_local_get(b, 19); w_i64_store(b, 32);
+        w_end(b); w_br(b, 1); w_end(b);
+            w_local_set(b, 17);
+            w_local_get(b, 12); w_i32_const(b, 2); w_i32_store(b, 24);
+            w_local_get(b, 12); w_local_get(b, 17); w_i64_store(b, 32);
+        w_end(b);
+        w_schedule_reactions(b, rt, 12, 10, 11, 13);
+        w_local_get(b, 9); w_local_get(b, 8); w_i32_load(b, 0); w_local_tee(b, 10); w_i32_store(b, 36);
+        w_local_get(b, 10);
+        w_if(b, WT_VOID);
+            w_local_get(b, 10); w_local_get(b, 8); w_i32_load(b, 24); w_i32_store(b, 24);
+            w_local_get(b, 10); w_local_set(b, 8); w_br(b, 1);
+        w_end(b);
+        w_local_get(b, 15); w_return(b);
+    w_end(b);
     w_end(b);
 }
 
@@ -2358,6 +2474,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
 
     // ---- Array constructors & prototype methods ----
     emit_generator_methods(b, wm, rt, m);
+    emit_async_generator_methods(b, wm, rt, m);
     emit_array_iterator_methods(b, wm, rt, m);
     emit_collection_iterator(b, wm, rt, m, false);
     emit_collection_iterator(b, wm, rt, m, true);

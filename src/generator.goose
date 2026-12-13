@@ -2,6 +2,7 @@
 // Wasm branch target. No IR or source code is shipped in the module.
 import std;
 import model;
+import ast;
 import ir;
 import wasm_enc;
 import rt_layout;
@@ -170,15 +171,15 @@ fn gen_terminate(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, g: const 
                 w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get); w_local_set(b, 4);
                 w_is_objlike_local(b, 4);
                 w_if(b, WT_I32); w_local_get(b, 4); w_i32_wrap_i64(b);
-                w_else(b); w_global_get(b, rt.g_gen_proto); w_end(b);
+                w_else(b); w_global_get(b, if (f.flags & FN_ASYNC) != 0 { rt.g_async_gen_proto } else { rt.g_gen_proto }); w_end(b);
                 w_call(b, rt.fn_new_obj); w_local_set(b, 4);
-                w_local_get(b, 4); w_i32_wrap_i64(b); w_i32_const(b, OK_GENERATOR); w_i32_store(b, 0);
+                w_local_get(b, 4); w_i32_wrap_i64(b); w_i32_const(b, if (f.flags & FN_ASYNC) != 0 { OK_ASYNC_GENERATOR } else { OK_GENERATOR }); w_i32_store(b, 0);
                 w_local_get(b, 4); w_i32_wrap_i64(b); w_local_get(b, GEN_FRAME); w_i32_store(b, 28);
                 w_local_get(b, 4);
             }
             else {
                 w_local_get(b, 4); w_i32_wrap_i64(b);
-                w_i32_const(b, if op.a == 0 { GEN_SUSPENDED } else { GEN_FORWARD }); w_i32_store(b, 24);
+                w_i32_const(b, if op.a == 0 { GEN_SUSPENDED } else if op.a == 2 { GEN_AWAIT } else { GEN_FORWARD }); w_i32_store(b, 24);
                 w_local_get(b, base - 1);
             }
             w_return(b);

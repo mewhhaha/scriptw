@@ -24,6 +24,7 @@ struct LowerCtx {
     func_id: i64 = 0,
     is_strict: bool = false,
     is_async: bool = false,
+    is_async_gen: bool = false,
     next_local: i64 = 0,
     ctrl_depth: i64 = 0,
     super_local: i64 = -1,      // holds super constructor for derived class methods/ctors
@@ -330,6 +331,19 @@ fn low_iterator_close(m: Model&, ir: IrModule&, ctx: LowerCtx&, source: i64, thr
     }
 }
 
+// Await suspends an async generator without completing its current
+// iterator request. Rejections throw at the original await site.
+fn low_await(ir: IrModule&, ctx: const LowerCtx&) {
+    if !ctx.is_async_gen { ir_emit(ir, IR_AWAIT, 0, 0, 0); return; }
+    ir_emit(ir, IR_YIELD, 2, 0, 0);
+    ir_emit(ir, IR_RESUME_KIND, 2, 0, 0);
+    ir_emit(ir, IR_IF, 0, 0, 0);
+    ir_emit(ir, IR_RESUME_VALUE, 0, 0, 0);
+    ir_emit(ir, IR_THROW, 0, 0, 0);
+    ir_emit(ir, IR_END, 0, 0, 0);
+    ir_emit(ir, IR_RESUME_VALUE, 0, 0, 0);
+}
+
 // yield* caches next once, but reads throw and return on each abrupt
 // resumption. Non-final results are observable objects, forwarded intact.
 fn low_delegate(lc: Lowerer&, m: Model&, ir: IrModule&, ctx: LowerCtx&) {
@@ -339,7 +353,7 @@ fn low_delegate(lc: Lowerer&, m: Model&, ir: IrModule&, ctx: LowerCtx&) {
     let arg = low_alloc_temp(ctx);
     let step = low_alloc_temp(ctx);
     let returning = low_alloc_temp(ctx);
-    ir_emit(ir, IR_GET_ITERATOR, 0, 0, 0);
+    ir_emit(ir, IR_GET_ITERATOR, if ctx.is_async_gen { 1 } else { 0 }, 0, 0);
     ir_emit(ir, IR_LOCAL_TEE, source, 0, 0);
     ir_emit(ir, IR_PROP_GET, ATOM_NEXT, 0, 0);
     ir_emit(ir, IR_LOCAL_TEE, next, 0, 0);
@@ -355,13 +369,18 @@ fn low_delegate(lc: Lowerer&, m: Model&, ir: IrModule&, ctx: LowerCtx&) {
     ir_emit(ir, IR_LOCAL_GET, source, 0, 0);
     ir_emit(ir, IR_LOCAL_GET, arg, 0, 0);
     ir_emit(ir, IR_CALL, 1, 0, 0);
+    if ctx.is_async_gen { low_await(ir, ctx); }
     ir_emit(ir, IR_REQUIRE_OBJECT, 0, 0, 0);
     ir_emit(ir, IR_LOCAL_TEE, step, 0, 0);
     ir_emit(ir, IR_PROP_GET, ATOM_DONE, 0, 0);
     ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
     ir_emit(ir, IR_BR_IF, 1, 0, 0);
     ir_emit(ir, IR_LOCAL_GET, step, 0, 0);
-    ir_emit(ir, IR_YIELD, 1, 0, 0);
+    if ctx.is_async_gen {
+        ir_emit(ir, IR_PROP_GET, ATOM_VALUE, 0, 0);
+        low_await(ir, ctx);
+        ir_emit(ir, IR_YIELD, 0, 0, 0);
+    } else { ir_emit(ir, IR_YIELD, 1, 0, 0); }
     ir_emit(ir, IR_RESUME_VALUE, 0, 0, 0);
     ir_emit(ir, IR_LOCAL_SET, arg, 0, 0);
     ir_emit(ir, IR_LOCAL_GET, next, 0, 0);
@@ -1594,6 +1613,7 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
             low_delegate(lc, m, ir, ctx);
             return;
         }
+        if ctx.is_async_gen { low_await(ir, ctx); }
         ir_emit(ir, IR_YIELD, 0, 0, 0);
         // Return and throw resume at the yield site, with its active
         // exception handlers, finally clauses and iterator cleanups.
@@ -1614,7 +1634,7 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
     }
     if e.kind == EXPR_AWAIT {
         low_expr(lc, m, a, r, ir, ctx, e.a);
-        ir_emit(ir, IR_AWAIT, 0, 0, 0);
+        low_await(ir, ctx);
         return;
     }
 
@@ -2069,6 +2089,7 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
     if s.kind == STMT_RETURN {
         if s.a >= 0 { low_expr(lc, m, a, r, ir, ctx, s.a); }
         else { ir_emit(ir, IR_UNDEF, 0, 0, 0); }
+        if ctx.is_async_gen && s.a >= 0 { low_await(ir, ctx); }
         low_emit_return(lc, ir, ctx);
         return;
     }
@@ -2241,6 +2262,7 @@ fn low_compile_func(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: I
         func_id: fid,
         is_strict: fr.is_strict,
         is_async: (f.flags & (FN_ASYNC | FN_GEN)) == FN_ASYNC,
+        is_async_gen: (f.flags & (FN_ASYNC | FN_GEN)) == (FN_ASYNC | FN_GEN),
         next_local: fr.local_count,
         ctrl_depth: 0,
         cur_class_id: owner_cls,

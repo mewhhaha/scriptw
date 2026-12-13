@@ -992,6 +992,22 @@ fn emit_rt_regex_exec(wm: WasmModule&, rt: RtPlan&, m: Model&) {
 // Promise & Microtask Queue
 // ---------------------------------------------------------------------------
 
+fn w_schedule_reactions(b: u8[>..]&, rt: const RtPlan&, ptr: i64, handlers: i64, count: i64, idx: i64) {
+    // Move all pending reactions onto the FIFO exactly once.
+    w_local_get(b, ptr); w_i32_load(b, 28); w_local_tee(b, handlers); w_i32_load(b, 24); w_local_set(b, count);
+    w_i32_const(b, 0); w_local_set(b, idx);
+    w_block(b, WT_VOID);
+    w_loop(b, WT_VOID);
+        w_local_get(b, idx); w_local_get(b, count); w_i32_ge_u(b); w_br_if(b, 1);
+        w_global_get(b, rt.g_microtasks); w_i64_extend_i32_u(b); w_i64_const(b, TAG_ARR); w_i64_or(b);
+        w_local_get(b, handlers); w_i32_load(b, 32); w_local_get(b, idx); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_i64_load(b, 0);
+        w_call(b, rt.fn_arr_push); w_drop(b);
+        w_local_get(b, idx); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, idx);
+        w_br(b, 0);
+    w_end(b); w_end(b);
+    w_local_get(b, handlers); w_i32_const(b, 0); w_i32_store(b, 24);
+}
+
 fn emit_rt_promises(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     // rt_promise_new() -> i64 (TAG_OBJ kind=OK_PROMISE, state=0 pending)
     {
@@ -1083,6 +1099,15 @@ fn emit_rt_promises(wm: WasmModule&, rt: RtPlan&, m: Model&) {
 
             w_local_get(b, 2); w_i32_load(b, 32); w_i64_load(b, 0); w_local_set(b, 11);
             w_local_get(b, 2); w_i32_load(b, 32); w_i64_load(b, 8); w_local_set(b, 12);
+            // Internal await reaction [promise, async generator].
+            w_local_get(b, 2); w_i32_load(b, 24); w_i32_const(b, 2); w_i32_eq(b);
+            w_if(b, WT_VOID);
+                w_global_get(b, rt.g_arg_sp); w_local_tee(b, 6); w_local_get(b, 11); w_i64_store(b, 0);
+                w_local_get(b, 6); w_i32_const(b, 8); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
+                w_i32_const(b, BI_ASYNC_GEN_RESUME); w_local_get(b, 12); w_local_get(b, 6); w_i32_const(b, 1); w_i64_const(b, JS_UNDEF);
+                w_call(b, rt.fn_call_builtin); w_drop(b);
+                w_local_get(b, 6); w_global_set(b, rt.g_arg_sp); w_br(b, 1);
+            w_end(b);
             w_local_get(b, 2); w_i32_load(b, 32); w_i64_load(b, 16); w_local_set(b, 13);
             w_local_get(b, 2); w_i32_load(b, 32); w_i64_load(b, 24); w_local_set(b, 14);
             w_local_get(b, 11); w_i32_wrap_i64(b); w_local_tee(b, 3); w_i32_load(b, 24); w_local_set(b, 4);
@@ -1133,19 +1158,7 @@ fn emit_rt_promises(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 w_local_get(b, 5); w_local_get(b, 15); w_i64_store(b, 32);
             w_end(b);
 
-            // Schedule any pending handlers attached to next_p!
-            w_local_get(b, 5); w_i32_load(b, 28); w_local_tee(b, 7); w_i32_load(b, 24); w_local_set(b, 8);
-            w_i32_const(b, 0); w_local_set(b, 9);
-            w_block(b, WT_VOID);
-            w_loop(b, WT_VOID);
-                w_local_get(b, 9); w_local_get(b, 8); w_i32_ge_u(b); w_br_if(b, 1);
-                w_local_get(b, 0); w_i64_extend_i32_u(b); w_i64_const(b, TAG_ARR); w_i64_or(b);
-                w_local_get(b, 7); w_i32_load(b, 32); w_local_get(b, 9); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_i64_load(b, 0);
-                w_call(b, rt.fn_arr_push); w_drop(b);
-                w_local_get(b, 9); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 9);
-                w_br(b, 0);
-            w_end(b); w_end(b);
-            w_local_get(b, 7); w_i32_const(b, 0); w_i32_store(b, 24);
+            w_schedule_reactions(b, rt, 5, 7, 8, 9);
             w_br(b, 0);
         w_end(b); w_end(b);
         w_local_get(b, 0); w_i32_const(b, 0); w_i32_store(b, 20);
