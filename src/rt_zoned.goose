@@ -16,7 +16,7 @@ const UTC_ZONE: i64 = 1440;
 fn w_zone_code(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_block(b, WT_VOID);
         w_is_objlike_local(b, 16); w_is_op(b, BI_INSTANT_ZONED); w_is_op(b, BI_ZONE_WITH_ZONE); w_i32_or(b);
-        w_is_op(b, BI_PLAIN_REFERENCE); w_i32_or(b); w_is_op(b, BI_PLAIN_ZONED_BAG); w_i32_or(b); w_i32_and(b);
+        w_is_op(b, BI_PLAIN_ZONE); w_i32_or(b); w_is_op(b, BI_PLAIN_REFERENCE); w_i32_or(b); w_is_op(b, BI_PLAIN_ZONED_BAG); w_i32_or(b); w_i32_and(b);
         w_if(b, WT_VOID);
             w_local_get(b, 16); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, OK_ZONED); w_i32_eq(b);
             w_if(b, WT_VOID); w_local_get(b, 16); w_i32_wrap_i64(b); w_i32_load(b, 28); w_local_set(b, 14); w_br(b, 2); w_end(b);
@@ -123,11 +123,6 @@ fn w_civil_fields(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_end(b);
 }
 
-fn w_zoned_local(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
-    w_zone_code(b, wm, rt, m);
-    w_zoned_from_wall(b, wm, rt, m);
-}
-
 fn w_zoned_from_wall(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 14); w_i32_const(b, UTC_ZONE); w_i32_ne(b);
     w_if(b, WT_VOID);
@@ -144,7 +139,7 @@ fn w_zoned_from_wall(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
 // Local 10 selects reject (0), use (1), ignore (2), prefer (3). For UTC and
 // fixed offsets there is only one possible instant for each wall time,
 // so prefer and ignore resolve to the same offset.
-fn w_zoned_options(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+fn w_zoned_options(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, disambiguation_only: bool) {
     w_i32_const(b, 3); w_i32_const(b, 0); w_is_op(b, BI_PLAIN_ZONED_WITH); w_select(b); w_local_set(b, 10);
     w_bi_arg(b, 1); w_local_tee(b, 16); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
     w_if(b, WT_VOID);
@@ -157,6 +152,7 @@ fn w_zoned_options(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             instant_is(b, wm, rt, m, "earlier"); w_i32_or(b); instant_is(b, wm, rt, m, "later"); w_i32_or(b);
             w_i32_eqz(b); w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Invalid disambiguation"); w_end(b);
         w_end(b);
+        if disambiguation_only { w_end(b); return; }
         instant_option(b, wm, rt, m, "offset");
         w_if(b, WT_VOID);
             instant_str(b, wm, rt, m);
@@ -284,14 +280,14 @@ fn emit_zoned(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_if(b, WT_VOID);
                 w_zoned_bag_call(b, rt, BI_PLAIN_ZONED_BAG);
             w_end(b);
-            w_zoned_options(b, wm, rt, m);
+            w_zoned_options(b, wm, rt, m, false);
             w_local_get(b, 9); w_i32_load(b, 28); w_local_set(b, 14);
             w_local_get(b, 9); w_i64_load(b, 32); w_local_set(b, 15);
         w_else(b);
             w_zone_code(b, wm, rt, m);
             w_i32_const(b, MEM_TMP_BUF); w_i32_load(b, 4); w_i32_eqz(b); w_instant_check(b, wm, rt, m);
             w_local_get(b, 16); w_local_set(b, 18);
-            w_zoned_options(b, wm, rt, m);
+            w_zoned_options(b, wm, rt, m, false);
             w_i32_const(b, MEM_TMP_BUF); w_local_get(b, 22); w_f64_store(b, 8);
             w_i32_const(b, MEM_TMP_BUF); w_local_get(b, 10); w_i32_store(b, 16);
             w_local_get(b, 18); w_i32_const(b, MEM_TMP_BUF); w_call(b, rt.fn_zoned_parse); w_local_tee(b, 21);

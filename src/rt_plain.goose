@@ -511,7 +511,7 @@ fn w_plain_bag(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     }
     w_local_get(b, 11); w_i32_eqz(b); w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Missing Temporal fields"); w_end(b);
     w_is_zoned_bag(b);
-    w_if(b, WT_VOID); w_zoned_options(b, wm, rt, m);
+    w_if(b, WT_VOID); w_zoned_options(b, wm, rt, m, false);
     w_else(b); w_plain_overflow(b, wm, rt, m); w_end(b);
     // Check calendar suitability only after converting all required fields.
     w_local_get(b, 14); w_if(b, WT_VOID);
@@ -824,6 +824,43 @@ fn w_plain_zoned_bag(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_zoned_from_wall(b, wm, rt, m);
 }
 
+// Add a ToTemporalTime result to the local midnight in 21.
+fn w_plain_apply_time(b: u8[>..]&, rt: const RtPlan&) {
+    w_builtin_one(b, rt, BI_PLAIN_FROM + 2 * PLAIN_STRIDE, 15, 11); w_i32_wrap_i64(b); w_local_set(b, 9);
+    w_local_get(b, 21); w_local_get(b, 9); w_f64_load(b, 40); w_f64_add(b); w_local_set(b, 21);
+    w_local_get(b, 9); w_i32_load(b, 24); w_f64_convert_i32_u(b); w_local_set(b, 34);
+}
+
+fn w_plain_to_zoned(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_bi_arg(b, 0); w_local_set(b, 16);
+    w_plain_kind(b, OK_PLAIN_DATE);
+    w_if(b, WT_VOID);
+        // A date accepts a zone directly or a {timeZone, plainTime} bag.
+        // Convert the zone before touching the optional clock getter.
+        w_is_objlike_local(b, 16);
+        w_if(b, WT_VOID);
+            instant_option(b, wm, rt, m, "timeZone");
+            w_if(b, WT_VOID);
+                w_local_get(b, 16); w_local_set(b, 17);
+                w_local_get(b, 15); w_local_set(b, 16); w_zone_code(b, wm, rt, m);
+                w_local_get(b, 17); w_local_set(b, 16);
+                instant_option(b, wm, rt, m, "plainTime");
+                w_if(b, WT_VOID);
+                    w_plain_apply_time(b, rt);
+                    w_i32_const(b, OK_PLAIN_DATETIME); w_local_set(b, 12);
+                    w_plain_range(b, wm, rt, m);
+                w_end(b);
+                w_br(b, 2);
+            w_end(b);
+        w_end(b);
+        w_zone_code(b, wm, rt, m);
+    w_else(b);
+        w_zone_code(b, wm, rt, m);
+        w_zoned_options(b, wm, rt, m, true);
+    w_end(b);
+    w_zoned_from_wall(b, wm, rt, m);
+}
+
 fn emit_plain(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     emit_plain_parse(wm, rt);
     var b: u8[>..] = [];
@@ -862,7 +899,7 @@ fn emit_plain(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_plain_clock_options(b, wm, rt, m); w_br(b, 1);
         w_end(b);
         w_bi_case(b, BI_PLAIN_ZONE);
-            w_bi_arg(b, 0); w_local_set(b, 16); w_zoned_local(b, wm, rt, m);
+            w_plain_to_zoned(b, wm, rt, m);
         w_end(b);
         w_bi_case(b, BI_PLAIN_TO_MD); w_i32_const(b, OK_MONTH_DAY); w_local_set(b, 12); w_br(b, 1); w_end(b);
         w_bi_case(b, BI_PLAIN_TO_YM); w_i32_const(b, OK_YEAR_MONTH); w_local_set(b, 12); w_br(b, 1); w_end(b);
@@ -876,9 +913,7 @@ fn emit_plain(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_plain_midnight(b); w_local_set(b, 21); w_f64_const(b, 0.0); w_local_set(b, 34);
             w_bi_arg(b, 0); w_local_tee(b, 15); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
             w_if(b, WT_VOID);
-                w_builtin_one(b, rt, BI_PLAIN_FROM + 2 * PLAIN_STRIDE, 15, 11); w_i32_wrap_i64(b); w_local_set(b, 9);
-                w_local_get(b, 21); w_local_get(b, 9); w_f64_load(b, 40); w_f64_add(b); w_local_set(b, 21);
-                w_local_get(b, 9); w_i32_load(b, 24); w_f64_convert_i32_u(b); w_local_set(b, 34);
+                w_plain_apply_time(b, rt);
             w_end(b);
             w_i32_const(b, OK_PLAIN_DATETIME); w_local_set(b, 12); w_br(b, 1);
         w_end(b);
