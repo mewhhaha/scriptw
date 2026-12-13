@@ -49,7 +49,8 @@ fn emit_loc_alias(wm: WasmModule&, rt: RtPlan&) {
     var bytes: u8[>..] = [];
     let index: i64[LOCALE_GROUPS] = [LOCALE_GROUP_0, LOCALE_GROUP_1, LOCALE_GROUP_2, LOCALE_GROUP_3, LOCALE_GROUP_4,
         LOCALE_GROUP_5, LOCALE_GROUP_6, LOCALE_GROUP_7, LOCALE_GROUP_8, LOCALE_GROUP_9, LOCALE_GROUP_10,
-        LOCALE_GROUP_11, LOCALE_GROUP_12, LOCALE_GROUP_13, LOCALE_GROUP_14, LOCALE_GROUP_15, LOCALE_GROUP_16, LOCALE_GROUP_17, LOCALE_GROUP_18];
+        LOCALE_GROUP_11, LOCALE_GROUP_12, LOCALE_GROUP_13, LOCALE_GROUP_14, LOCALE_GROUP_15, LOCALE_GROUP_16, LOCALE_GROUP_17, LOCALE_GROUP_18,
+        LOCALE_GROUP_19, LOCALE_GROUP_20, LOCALE_GROUP_21, LOCALE_GROUP_22];
     let start = rt.data_end;
     locale_data_bytes(bytes);
     wm_add_data(wm, start, bytes[..]); rt.data_end = rt_align8(start + bytes.len);
@@ -562,6 +563,10 @@ fn emit_loc_option(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_end(b);
             loc_step(b, 2, 12); loc_len(b, 2); w_br_if(b, 0);
         w_end(b);
+    w_end(b);
+    loc_option_is(b, 5); w_if(b, WT_VOID);
+        w_local_get(b, 1); w_i32_load(b, 0); w_local_set(b, 2);
+        w_i64_const(b, 0); w_local_set(b, 0); loc_sequence(b, rt, 3, 0);
     w_end(b);
     w_local_get(b, 0); wm_set_func_body(wm, rt.fn_loc_option, 11, 0, 0, b[..]);
 }

@@ -113,6 +113,17 @@ fn cal_japanese_name(index: i64) -> const u8[:] {
     return eras[index];
 }
 
+fn cal_japanese_start(k: i64) -> i64 {
+    let starts: i64[5] = [20190501, 19890108, 19261225, 19120730, 18730101];
+    return starts[k];
+}
+
+fn cal_japanese_date(b: u8[>..]&) {
+    w_local_get(b, 24); w_f64_const(b, 10000.0); w_f64_mul(b);
+    w_local_get(b, 25); w_f64_const(b, 1.0); w_f64_add(b); w_f64_const(b, 100.0); w_f64_mul(b);
+    w_f64_add(b); w_local_get(b, 26); w_f64_add(b); w_local_set(b, 22);
+}
+
 fn cal_japanese_base(index: i64) -> i64 {
     let bases: i64[5] = [2018, 1988, 1925, 1911, 1867];
     return bases[index];
@@ -150,12 +161,9 @@ fn cal_fields(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         cal_is(b, CAL_JAPANESE); w_if(b, WT_VOID);
             // Japan's Gregorian dates begin in Meiji 6. Earlier
             // proleptic dates use CE and BCE.
-            let starts: i64[5] = [20190501, 19890108, 19261225, 19120730, 18730101];
-            w_local_get(b, 24); w_f64_const(b, 10000.0); w_f64_mul(b);
-            w_local_get(b, 25); w_f64_const(b, 1.0); w_f64_add(b); w_f64_const(b, 100.0); w_f64_mul(b);
-            w_f64_add(b); w_local_get(b, 26); w_f64_add(b); w_local_set(b, 22);
+            cal_japanese_date(b);
             for k in 5 {
-                w_local_get(b, 22); w_f64_const(b, starts[k] as f64); w_f64_ge(b);
+                w_local_get(b, 22); w_f64_const(b, cal_japanese_start(k) as f64); w_f64_ge(b);
                 w_if(b, WT_VOID); cal_era(b, wm, rt, m, cal_japanese_name(k), false, cal_japanese_base(k)); w_end(b);
             }
         w_end(b);

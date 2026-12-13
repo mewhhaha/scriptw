@@ -735,6 +735,17 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_builtin(b, wm, rt, m, 1, "getCanonicalLocales", BI_INTL_CANON, 1);
     w_def_builtin(b, wm, rt, m, 1, "supportedValuesOf", BI_INTL_VALUES, 1);
     w_local_get(b, 1); w_local_set(b, 4);
+    w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_dtf_proto);
+    w_def_ctor(b, wm, rt, m, 1, 2, "DateTimeFormat", BI_DTF_CTOR, 0, rt.g_dtf_proto);
+    w_def_builtin(b, wm, rt, m, 2, "supportedLocalesOf", BI_DTF_SUPPORTED, 1);
+    w_global_get(b, rt.g_dtf_proto); w_local_tee(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
+    w_push_static_str(b, wm, rt, m, "Intl.DateTimeFormat"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+    w_intrinsic_getter(b, wm, rt, m, "format", BI_DTF_FORMAT);
+    w_def_builtin(b, wm, rt, m, 1, "resolvedOptions", BI_DTF_RESOLVED, 0);
+    w_def_builtin(b, wm, rt, m, 1, "formatToParts", BI_DTF_PARTS, 1);
+    w_def_builtin(b, wm, rt, m, 1, "formatRange", BI_DTF_RANGE, 2);
+    w_def_builtin(b, wm, rt, m, 1, "formatRangeToParts", BI_DTF_RANGE_PARTS, 2);
+    w_local_get(b, 4); w_local_set(b, 1);
     w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_nf_proto);
     w_def_ctor(b, wm, rt, m, 1, 2, "NumberFormat", BI_NF_CTOR, 0, rt.g_nf_proto);
     w_def_builtin(b, wm, rt, m, 2, "supportedLocalesOf", BI_NF_SUPPORTED, 1);

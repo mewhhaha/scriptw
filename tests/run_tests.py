@@ -39,6 +39,23 @@ DIFF_TESTS: list[tuple[str, str, bool]] = [
         False,
     ),
     (
+        "intl_date_time_zones_styles_and_parts",
+        """
+        const fmt = new Intl.DateTimeFormat("en-US", {year:"numeric",month:"long",day:"numeric",
+          hour:"2-digit",minute:"2-digit",second:"2-digit",fractionalSecondDigits:3,
+          timeZone:"America/New_York",hourCycle:"h23"});
+        const format = fmt.format;
+        for (const ms of [Date.UTC(2024,2,10,6,59,59,999), Date.UTC(2024,2,10,7)]) {
+          print(format(ms),fmt.formatToParts(new Date(ms)).map(p=>p.type+"="+p.value).join("|"));
+        }
+        const full = new Intl.DateTimeFormat("en-US",{dateStyle:"full",timeZone:"+05:45"});
+        print(full.resolvedOptions().timeZone, full.format(-1), full.format === full.format);
+        print(new Date(0).toLocaleDateString("en-US", {timeZone:"Pacific/Honolulu"}));
+        try { fmt.formatRange(0, NaN) } catch (e) { print(e.name) }
+        """,
+        False,
+    ),
+    (
         "intl_number_format_rounding_and_parts",
         """
         const nf = new Intl.NumberFormat("en-US", { roundingMode:"halfEven", roundingIncrement:25,

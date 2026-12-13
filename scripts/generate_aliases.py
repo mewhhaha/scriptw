@@ -216,6 +216,94 @@ def information():
     yield {k: chr(i + 1) for i, k in enumerate(units)}
     profiles["pairs"] = pairs
     yield from number_patterns(profiles)
+    yield from date_patterns(languages)
+
+
+def date_patterns(languages):
+    # Extract calendar names and preferences through the same ICU service
+    # as numbering systems. Weekdays are indexed from Sunday.
+    rows = json.loads(subprocess.check_output(["node", "-e", """
+        const locales = JSON.parse(require("fs").readFileSync(0,"utf8"));
+        const results = [];
+        for (const id of Intl.DateTimeFormat.supportedLocalesOf(locales, {localeMatcher:"lookup"})) {
+          const opts = {timeZone:"UTC", calendar:"gregory"};
+          const fmt = o => new Intl.DateTimeFormat(id,{...opts,...o});
+          const get = (f,t,d) => f.formatToParts(d).find(p=>p.type===t)?.value ?? "";
+          const monthDay = fmt({year:"numeric",month:"numeric",day:"numeric"}).formatToParts(Date.UTC(2020,0,2));
+          const time = fmt({hour:"numeric", minute:"numeric"});
+          const row = [new Intl.DateTimeFormat(id).resolvedOptions().calendar,
+            time.resolvedOptions().hourCycle,
+            monthDay.filter(p=>["day","month","year"].includes(p.type)).map(p=>p.type[0]).join(""),
+            monthDay.find(p=>p.type==="literal")?.value||"/",
+            String(get(time,"literal",0)||":"),
+            get(fmt({hour:"numeric",hour12:true}),"dayPeriod",0),
+            get(fmt({hour:"numeric",hour12:true}),"dayPeriod",43200000),
+            fmt({hour:"numeric",hour12:true}).resolvedOptions().hourCycle,
+            fmt({hour:"numeric",hour12:false}).resolvedOptions().hourCycle];
+          const names = [];
+          for (const width of ["narrow","short","long"]) {
+            const m=fmt({month:width,day:"numeric"}),w=fmt({weekday:width,day:"numeric",month:"long"}),e=fmt({era:width,year:"numeric"});
+            for(let i=0;i<12;i++) names.push(get(m,"month",Date.UTC(2020,i,1)));
+            for(let i=0;i<7;i++) names.push(get(w,"weekday",Date.UTC(2020,0,5+i)));
+            names.push(get(e,"era",Date.UTC(-1,0,1)),get(e,"era",Date.UTC(2020,0,1)));
+          }
+          results.push([id,row,names]);
+        }
+        process.stdout.write(JSON.stringify(results));
+    """],input=json.dumps(languages),text=True))
+    def pack(fields):
+        assert all(len(v.encode()) < 128 for v in fields)
+        return "".join(chr(len(v.encode())) + v for v in fields)
+    labels = {}
+    records = {}
+    for key, fields, names in rows:
+        index = labels.setdefault(pack(names), "d" + str(len(labels)))
+        records[key] = pack([*fields, index])
+    yield records
+    yield {index: names for names, index in labels.items()}
+
+    # Store seasonal labels by zone and offset. A historical offset with no
+    # corresponding record uses the numeric GMT fallback.
+    zones = json.loads(subprocess.check_output(["node", "-e", """
+        const names = {};
+        for (const zone of Intl.supportedValuesOf("timeZone")) {
+          const opts = { timeZone:zone, hourCycle:"h23", hour:"numeric",minute:"numeric" };
+          const formats = ["short","long","shortGeneric","longGeneric"].map(timeZoneName =>
+             new Intl.DateTimeFormat("en",{...opts,timeZoneName}));
+          for (const month of [0,6]) {
+            const ms = Date.UTC(2024,month,1);
+            const tz = new Intl.DateTimeFormat("en",{...opts,timeZoneName:"longOffset"})
+                .formatToParts(ms).find(p=>p.type==="timeZoneName").value;
+            const offset = tz === "GMT" ? 0 : (tz[3]==="-"?-1:1)*(Number(tz.slice(4,6))*60+Number(tz.slice(7)));
+            names[zone+"-"+offset] = formats.map(f=>f.formatToParts(ms).find(p=>p.type==="timeZoneName").value);
+          }
+        }
+        process.stdout.write(JSON.stringify(names));
+    """], text=True))
+    yield {key: pack(fields) for key, fields in zones.items()}
+
+    # For arithmetic calendars key month labels by the numeric month code,
+    # independent of its position in leap years.
+    names = json.loads(subprocess.check_output(["node", "-e", """
+        const names = {}, get = (f,ms,key) => f.formatToParts(ms).find(p=>p.type===key)?.value;
+        for (const calendar of ["chinese","coptic","ethiopic","indian","islamic-civil","persian"]) {
+          const fmt = month=>new Intl.DateTimeFormat("en",{calendar,month,day:"numeric",timeZone:"UTC"});
+          const n=fmt("numeric"), widths=["narrow","short","long"].map(fmt);
+          const table = Array(39).fill("");
+          for(let d=0;d<1200;d+=4) {
+            let ms=Date.UTC(2023,0,1+d), k=Number(get(n,ms,"month"))-1;
+            if (Number.isInteger(k)) widths.forEach((f,i)=>table[i*13+k]=get(f,ms,"month"));
+          }
+          if (table.filter(Boolean).length < 36) throw Error(calendar);
+          names[calendar] = table;
+        }
+        for(const loc of ["zh","en"]) {
+          const fmt = new Intl.DateTimeFormat(loc,{calendar:"chinese",year:"numeric",timeZone:"UTC"});
+          names[loc]=Array.from({length:60},(_,i)=>get(fmt,Date.UTC(1984+i,6,1),"yearName"));
+        }
+        process.stdout.write(JSON.stringify(names));
+    """], text=True))
+    yield {key: pack(fields) for key, fields in names.items()}
 
 
 def number_patterns(data):

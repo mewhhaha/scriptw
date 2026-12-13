@@ -241,32 +241,6 @@ fn nf_display(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     nf_choice(b, wm, rt, m, 35, signs[..], 0);
 }
 
-// Legacy callable constructors use OrdinaryHasInstance, independently of
-// Symbol.hasInstance. Only resolvedOptions and the format getter unwrap.
-fn nf_chain(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, create: bool) {
-    w_block(b, WT_VOID);
-        w_is_objlike_local(b, 1); w_i32_eqz(b); w_br_if(b, 0);
-        if create { nf_undefined(b, 4); w_i32_eqz(b); w_br_if(b, 0); }
-        else {
-            w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, OK_NUMBER_FORMAT); w_i32_eq(b); w_br_if(b, 0);
-        }
-        w_local_get(b, 1); w_local_set(b, 18);
-        w_loop(b, WT_VOID);
-            w_builtin_one(b, rt, BI_OBJ_GET_PROTO, 18, 12); w_local_tee(b, 18); w_i64_const(b, JS_NULL); w_i64_eq(b); w_br_if(b, 1);
-            w_local_get(b, 18); w_i32_wrap_i64(b); w_global_get(b, rt.g_nf_proto); w_i32_ne(b); w_br_if(b, 0);
-        w_end(b);
-        if create {
-            w_local_get(b, 1); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 20); w_i32_const(b, OF_NO_EXT); w_i32_and(b);
-            w_local_get(b, 9); w_i64_const(b, TAG_SYM | SYM_INTL_FALLBACK); w_call(b, rt.fn_prop_find_own); w_i32_or(b);
-            w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Cannot initialize legacy formatter"); w_end(b);
-            w_local_get(b, 9); w_i64_const(b, TAG_SYM | SYM_INTL_FALLBACK); w_local_get(b, 19);
-            w_i32_const(b, 0); w_call(b, rt.fn_prop_def_raw); w_local_get(b, 1); w_return(b);
-        } else {
-            w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_INTL_FALLBACK); w_call(b, rt.fn_prop_get); w_local_set(b, 1);
-        }
-    w_end(b);
-}
-
 fn emit_number_format(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     emit_loc_field(wm, rt); emit_nf_decimal(wm, rt, m); emit_nf_round(wm, rt, m); emit_nf_render(wm, rt, m);
     var b: u8[>..] = [];
@@ -280,10 +254,10 @@ fn emit_number_format(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         for k in 21 {
             w_local_get(b, 8); w_local_get(b, if k == 0 { 17 } else { k + 19 }); w_i64_store(b, k * 8);
         }
-        nf_chain(b, wm, rt, m, true); w_local_get(b, 19); w_return(b);
+        intl_chain(b, wm, rt, m, true, OK_NUMBER_FORMAT, rt.g_nf_proto); w_local_get(b, 19); w_return(b);
     w_end(b);
     w_is_op(b, BI_NF_FORMAT); w_is_op(b, BI_NF_RESOLVED); w_i32_or(b);
-    w_if(b, WT_VOID); nf_chain(b, wm, rt, m, false); w_end(b);
+    w_if(b, WT_VOID); intl_chain(b, wm, rt, m, false, OK_NUMBER_FORMAT, rt.g_nf_proto); w_end(b);
     w_collection_brand(b, wm, rt, m, OK_NUMBER_FORMAT); rx_load(b, 9, 24, 8);
     w_bi_case(b, BI_NF_RESOLVED);
         w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_local_set(b, 19);
