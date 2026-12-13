@@ -61,7 +61,7 @@ fn emit_gc_mark(wm: WasmModule&, rt: const RtPlan&) {
         w_local_get(b, 2); w_local_set(b, 1); w_br(b, 0);
     w_end(b); w_end(b);
     w_local_get(b, 1); w_i32_load(b, 4);
-    w_local_get(b, 1); w_i32_load(b, 0); w_i32_const(b, GC_FREE); w_i32_and(b); w_i32_or(b);
+    w_local_get(b, 1); w_i32_load(b, 0); w_i32_const(b, 7); w_i32_and(b); w_i32_const(b, GC_FREE); w_i32_eq(b); w_i32_or(b);
     w_if(b, WT_VOID); w_return(b); w_end(b);
     w_local_get(b, 1); w_global_get(b, rt.g_gc_work); w_i32_store(b, 4);
     w_local_get(b, 1); w_global_set(b, rt.g_gc_work);
@@ -92,6 +92,50 @@ fn gc_index(b: u8[>..]&, rt: const RtPlan&) {
     w_i32_const(b, 1); w_global_set(b, rt.g_gc_work);
 }
 
+// A weak collection keeps its backing storage alive. A value becomes
+// reachable only when its key has been marked independently. A value
+// may itself reach more keys or collections, so repeat to a fixed point.
+// Local 8 heads the list of reachable weak collections. Membership and
+// iteration order are unobservable, so compact their entries in place.
+fn gc_ephemerons(b: u8[>..]&, rt: const RtPlan&, compact: bool) {
+    w_local_get(b, 8); w_local_set(b, 0);
+    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+        w_local_get(b, 0); w_i32_eqz(b); w_br_if(b, 1);
+        w_local_get(b, 0); w_i32_load(b, 32); w_local_tee(b, 1); w_local_set(b, 3);
+        w_local_get(b, 0); w_i32_load(b, 24); w_i32_const(b, 24); w_i32_mul(b);
+        w_local_get(b, 1); w_i32_add(b); w_local_set(b, 2);
+        w_block(b, WT_VOID); w_loop(b, WT_VOID);
+            w_local_get(b, 1); w_local_get(b, 2); w_i32_ge_u(b); w_br_if(b, 1);
+            w_local_get(b, 1); w_i32_load(b, 16); w_if(b, WT_VOID);
+                w_local_get(b, 1); w_i64_load(b, 0); w_local_set(b, 9);
+                w_has_tag_local(b, 9, TAG_SYM); w_if(b, WT_I32); w_i32_const(b, 1);
+                w_else(b);
+                    w_local_get(b, 9); w_i32_wrap_i64(b); w_i32_const(b, 4); w_i32_sub(b); w_i32_load(b, 0);
+                w_end(b);
+                w_if(b, WT_VOID);
+                    if compact {
+                        w_local_get(b, 3); w_local_get(b, 1); w_i32_const(b, 24); w_memory_copy(b);
+                        gc_add(b, 3, 24); w_local_set(b, 3);
+                    } else {
+                        w_local_get(b, 1); w_i32_load(b, 8); w_call(b, rt.fn_gc_mark);
+                    }
+                w_end(b);
+            w_end(b);
+            gc_add(b, 1, 24); w_local_set(b, 1); w_br(b, 0);
+        w_end(b); w_end(b);
+        if compact {
+            w_local_get(b, 3); w_i32_const(b, 0); w_local_get(b, 2); w_local_get(b, 3); w_i32_sub(b); w_memory_fill(b);
+            w_local_get(b, 3); w_local_get(b, 0); w_i32_load(b, 32); w_i32_sub(b);
+            w_i32_const(b, 24); w_i32_div_u(b); w_local_set(b, 4);
+            for i in 2 { w_local_get(b, 0); w_local_get(b, 4); w_i32_store(b, 24+i*12); }
+            w_local_get(b, 0); w_i32_load(b, 40); w_local_set(b, 4);
+            w_local_get(b, 0); w_i32_const(b, 0); w_i32_store(b, 40);
+            w_local_get(b, 4);
+        } else { w_local_get(b, 0); w_i32_load(b, 40); }
+        w_local_set(b, 0); w_br(b, 0);
+    w_end(b); w_end(b);
+}
+
 fn gc_trace(b: u8[>..]&, wm: const WasmModule&, rt: const RtPlan&) {
     // All realm pointers, pending jobs and cached template objects are
     // Wasm globals. Do not retain obsolete stack frames or argument slots.
@@ -112,11 +156,18 @@ fn gc_trace(b: u8[>..]&, wm: const WasmModule&, rt: const RtPlan&) {
             gc_add(b, 0, 4); w_local_set(b, 0); w_br(b, 0);
         w_end(b); w_end(b);
     }
+    w_loop(b, WT_VOID);
     w_block(b, WT_VOID); w_loop(b, WT_VOID);
         w_global_get(b, rt.g_gc_work); w_local_tee(b, 0); w_i32_const(b, 1); w_i32_eq(b); w_br_if(b, 1);
         w_local_get(b, 0); w_i32_load(b, 4); w_global_set(b, rt.g_gc_work);
         w_local_get(b, 0); gc_size(b, 0); w_i32_add(b); w_local_set(b, 1);
         w_local_get(b, 0); w_i32_load(b, 0); w_i32_const(b, 7); w_i32_and(b); w_local_set(b, 3);
+        w_local_get(b, 3); w_i32_const(b, GC_WEAK_TABLE); w_i32_eq(b); w_br_if(b, 0);
+        w_local_get(b, 3); w_i32_const(b, GC_WEAK_COLLECTION); w_i32_eq(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 0); w_local_get(b, 8); w_i32_store(b, 48);
+            gc_add(b, 0, 8); w_local_set(b, 8);
+        w_end(b);
         gc_add(b, 0, 8); w_local_set(b, 2);
         w_block(b, WT_VOID); w_loop(b, WT_VOID);
             w_local_get(b, 2); w_local_get(b, 1); w_i32_ge_u(b); w_br_if(b, 1);
@@ -134,14 +185,18 @@ fn gc_trace(b: u8[>..]&, wm: const WasmModule&, rt: const RtPlan&) {
         w_end(b); w_end(b);
         w_br(b, 0);
     w_end(b); w_end(b);
+    gc_ephemerons(b, rt, false);
+    w_global_get(b, rt.g_gc_work); w_i32_const(b, 1); w_i32_ne(b); w_br_if(b, 0);
+    w_end(b);
+    gc_ephemerons(b, rt, true);
 }
 
 // Weak slots contain tagged JS values. Object and function pointers
 // point to allocation starts. Symbols remain live in the symbol tables.
 fn gc_clear_slot(b: u8[>..]&, offset: i64) {
-    w_local_get(b, 0); w_i64_load(b, offset); w_local_set(b, 8);
-    w_is_objlike_local(b, 8); w_if(b, WT_VOID);
-        w_local_get(b, 8); w_i32_wrap_i64(b); w_i32_const(b, 4); w_i32_sub(b); w_i32_load(b, 0); w_i32_eqz(b);
+    w_local_get(b, 0); w_i64_load(b, offset); w_local_set(b, 9);
+    w_is_objlike_local(b, 9); w_if(b, WT_VOID);
+        w_local_get(b, 9); w_i32_wrap_i64(b); w_i32_const(b, 4); w_i32_sub(b); w_i32_load(b, 0); w_i32_eqz(b);
         w_if(b, WT_VOID); w_local_get(b, 0); w_i64_const(b, JS_UNDEF); w_i64_store(b, offset); w_end(b);
     w_end(b);
 }
@@ -236,5 +291,5 @@ fn emit_gc(wm: WasmModule&, rt: const RtPlan&) {
     gc_process_weak(b, rt);
     gc_sweep(b, rt);
     gc_cleanup(b, rt);
-    wm_set_func_body(wm, rt.fn_gc_collect, 8, 1, 0, b[..]);
+    wm_set_func_body(wm, rt.fn_gc_collect, 9, 1, 0, b[..]);
 }

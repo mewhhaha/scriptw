@@ -39,6 +39,11 @@ fn w_collection_new(b: u8[>..]&, rt: const RtPlan&, kind: i64) {
     w_local_get(b, 9); w_i32_const(b, kind); w_i32_store(b, 0);
     w_local_get(b, 9); w_i32_const(b, 8); w_i32_store(b, 28);
     w_local_get(b, 9); w_i32_const(b, 8 * 24); w_call(b, rt.fn_alloc); w_i32_store(b, 32);
+    if kind == OK_WEAK_MAP || kind == OK_WEAK_SET {
+        w_gc_kind(b, 9, GC_WEAK_COLLECTION);
+        w_local_get(b, 9); w_i32_load(b, 32); w_local_set(b, 14);
+        w_gc_kind(b, 14, GC_WEAK_TABLE);
+    }
 }
 
 fn w_collection_ctor(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, bi: i64, kind: i64, proto: i64) {
@@ -260,6 +265,9 @@ fn emit_collection_methods(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&)
             w_local_get(b, 12); w_i32_const(b, 24); w_i32_mul(b); w_call(b, rt.fn_alloc); w_local_tee(b, 14);
             w_local_get(b, 10); w_local_get(b, 8); w_i32_const(b, 24); w_i32_mul(b); w_memory_copy(b);
             w_local_get(b, 9); w_local_get(b, 14); w_i32_store(b, 32);
+            w_local_get(b, 6); w_i32_const(b, OK_WEAK_MAP); w_i32_eq(b);
+            w_local_get(b, 6); w_i32_const(b, OK_WEAK_SET); w_i32_eq(b); w_i32_or(b);
+            w_if(b, WT_VOID); w_gc_kind(b, 14, GC_WEAK_TABLE); w_end(b);
             w_local_get(b, 9); w_local_get(b, 12); w_i32_store(b, 28);
             w_local_get(b, 14); w_local_set(b, 10);
         w_end(b);
