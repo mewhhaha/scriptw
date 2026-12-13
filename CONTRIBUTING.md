@@ -63,6 +63,12 @@ Never branch on Test262 file paths, source comments, or assertion strings to man
 
 All runs below used the release Goose compiler on Linux x86-64 on 2026-12-13 with the pinned Test262 revision `6a4268a9354a545d41c3b62efebc478ed8c521f4`. The native runner used `wtime-aot --backend x64 --baseline`. A dual-mode file contributes two executions with `--both-modes`. The selections overlap and their totals cannot be added.
 
+### Locale table size and compilation cost
+
+At `167ae3687` the 19 locale data groups used 1,051,236 bytes. Group compression at `5dbf00885` reduced them to 430,839 bytes. The recursive `fib(30)` Wasm module shrank from 1,845,583 to 1,224,784 bytes. The compiler expands no tables when emitting a program. Each running instance expands the groups it uses and retains those copies.
+
+Two passes of 31 alternating launches per version on Linux x64 measured median child CPU time for `build/scriptw-compiler build wasi -` (user plus system, CPU 10). Compiling `function fib(n){return n<=1?n:fib(n-1)+fib(n-2)} print(fib(30));` took 9.89 and 12.08 ms before compression, then 8.92 and 10.36 ms after. For `print(new Intl.NumberFormat("de-DE",{style:"currency",currency:"EUR"}).format(12345.6));` the medians were 10.67 and 11.87 ms before, then 9.65 and 9.98 ms after. Native output matched Node.js v24.19.0 for both programs. Execution time showed no consistent improvement.
+
 ### Full run at `75e76701c`
 
 The frozen compiler ran 53,616 files in 4,768 seconds. Of 102,994 executions, **90,693 passed, 8,534 failed and 3,767 explicitly reported unsupported dynamic evaluation**. That is 3,573 more passes than at `1f6fe7cfb`. Failures included 17 runtime timeouts, 438 missing early errors and no Wasm validation failures. The largest groups were `intl402/Temporal` (2,788 failures), `intl402/NumberFormat` (500) and `intl402/DateTimeFormat` (488). This run predates the later class, Uint8Array, calendar, named time zone and locale changes.
@@ -313,6 +319,9 @@ These results cover later commits. The eight validation failures all came from `
 | `a432e7588` | Locale construction and canonical tag lists | 228 | 456 | 292 | 162 | 2 |
 | `e975eeec4` | Built-in and international Temporal | 6,634 | 13,268 | 13,096 | 172 | 0 |
 | `0e7afba99` | Locale data and canonical tag lists | 228 | 456 | 448 | 6 | 2 |
+| `07fe61a11` | Collator and locale-aware string methods | 151 | 302 | 294 | 2 | 6 |
+| `167ae3687` | Locale, Collator, String, NumberFormat, Number and BigInt | 581 | 1,162 | 1,152 | 4 | 6 |
+| `5dbf00885` | Same Intl selection with compressed locale data | 581 | 1,162 | 1,152 | 4 | 6 |
 
 Commands in table order, run from the corresponding checkout with a writable temporary directory and a release compiler. Each report path is relative to that checkout.
 
@@ -511,6 +520,9 @@ python3 scripts/run_test262.py --paths intl402/Temporal --both-modes --jobs 4 --
 python3 scripts/run_test262.py --paths intl402/Intl/getCanonicalLocales,intl402/Locale --both-modes --jobs 4 --timeout 12 --json ../locale152.json
 python3 scripts/run_test262.py --paths built-ins/Temporal,intl402/Temporal --both-modes --jobs 7 --timeout 12 --json ../tall153.json
 python3 scripts/run_test262.py --paths intl402/Intl/getCanonicalLocales,intl402/Locale --both-modes --jobs 4 --timeout 12 --json ../locale155.json
+python3 scripts/run_test262.py --paths intl402/Collator,intl402/String,built-ins/String/prototype/localeCompare,built-ins/String/prototype/toLocaleLowerCase,built-ins/String/prototype/toLocaleUpperCase --both-modes --jobs 5 --timeout 12 --json ../collstr157.json
+python3 scripts/run_test262.py --paths intl402/Intl/getCanonicalLocales,intl402/Locale,intl402/Collator,intl402/String,intl402/NumberFormat,intl402/Number,intl402/BigInt --both-modes --jobs 6 --timeout 12 --json ../intl161.json
+python3 scripts/run_test262.py --paths intl402/Intl/getCanonicalLocales,intl402/Locale,intl402/Collator,intl402/String,intl402/NumberFormat,intl402/Number,intl402/BigInt --both-modes --jobs 6 --timeout 12 --json ../intl162.json
 ```
 
 ### Full baseline at `5948b5da9`
@@ -624,6 +636,8 @@ python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 3 --json rep
 | `src/rt_from.goose` | Array construction from sync and async sources |
 | `src/rt_locale.goose` | Unicode locale identifiers, canonicalization, likely subtags and regional preferences |
 | `src/rt_intl.goose` | Intl dispatch and supported identifiers |
+| `src/rt_numberformat.goose` | Intl.NumberFormat options, decimal rounding, localized parts and ranges |
+| `src/rt_collator.goose` | Intl.Collator comparison keys and bound comparison functions |
 | `src/rt_extra.goose` | `JSON.stringify`/`parse` and microtask queue |
 | `src/rt_builtins.goose` | Realm initialization (`rt_init_realm`) and builtin method dispatch |
 | `src/codegen.goose` | IR → Wasm function emission, minimal WASI fast path, `_start` entry point |
