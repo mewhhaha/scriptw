@@ -555,6 +555,20 @@ fn w_plain_add(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_builtin_one(b, rt, BI_DURATION_FROM, 15, 11); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 24); w_local_set(b, 14);
     w_plain_kind(b, OK_PLAIN_TIME); w_i32_eqz(b);
     w_if(b, WT_VOID); w_plain_overflow(b, wm, rt, m); w_end(b);
+    w_plain_kind(b, OK_YEAR_MONTH);
+    w_if(b, WT_VOID);
+        for k in 8 {
+            w_local_get(b, 14); w_f64_load(b, (k + 2) * 8); w_f64_const(b, 0.0); w_f64_ne(b);
+            w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Year-month arithmetic requires years and months"); w_end(b);
+        }
+        w_date_split(b);
+        for k in 2 {
+            w_local_get(b, 24 + k); w_local_get(b, 14); w_f64_load(b, k * 8);
+            w_f64_const(b, -1.0); w_f64_const(b, 1.0); w_is_op(b, BI_PLAIN_SUBTRACT); w_select(b);
+            w_f64_mul(b); w_f64_add(b); w_local_set(b, 24 + k);
+        }
+        w_f64_const(b, 1.0); w_local_set(b, 26); w_civil_join(b); w_plain_new(b, wm, rt, m);
+    w_end(b);
     w_local_get(b, 9); w_i32_load(b, 32); w_local_set(b, 7);
     w_bi_case(b, BI_PLAIN_SUBTRACT); w_local_get(b, 7); w_call(b, rt.fn_big_neg); w_local_set(b, 7); w_end(b);
     // Split only after adding the wall clock in integer nanoseconds.
