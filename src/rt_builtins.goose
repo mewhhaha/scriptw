@@ -1066,8 +1066,10 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_builtin(b, wm, rt, m, 0, "isFinite", BI_IS_FINITE, 1);
     w_def_builtin(b, wm, rt, m, 0, "encodeURIComponent", BI_ENCODE_URI_COMP, 1);
     w_def_builtin(b, wm, rt, m, 0, "decodeURIComponent", BI_DECODE_URI_COMP, 1);
-    w_def_builtin(b, wm, rt, m, 0, "encodeURI", BI_ENCODE_URI_COMP, 1);
-    w_def_builtin(b, wm, rt, m, 0, "decodeURI", BI_DECODE_URI_COMP, 1);
+    w_def_builtin(b, wm, rt, m, 0, "encodeURI", BI_ENCODE_URI, 1);
+    w_def_builtin(b, wm, rt, m, 0, "decodeURI", BI_DECODE_URI, 1);
+    w_def_builtin(b, wm, rt, m, 0, "escape", BI_ESCAPE, 1);
+    w_def_builtin(b, wm, rt, m, 0, "unescape", BI_UNESCAPE, 1);
     w_def_builtin(b, wm, rt, m, 0, "eval", BI_UNSUPPORTED_EVAL, 1);
     w_local_get(b, 0); w_push_static_str(b, wm, rt, m, "globalThis"); w_local_get(b, 0); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b); w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
     w_local_get(b, 0); w_push_static_str(b, wm, rt, m, "undefined"); w_i64_const(b, JS_UNDEF); w_i32_const(b, 0); w_call(b, rt.fn_prop_def_raw);
@@ -4281,66 +4283,11 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     emit_typed_search(b, wm, rt, m);
     emit_typed_reorder(b, wm, rt, m);
 
-    // ---- encodeURIComponent / decodeURIComponent ----
-    w_bi_case(b, BI_ENCODE_URI_COMP);
-        w_bi_arg(b, 0); w_call(b, rt.fn_to_str); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 0); w_local_set(b, 8);
-        w_push_static_str(b, wm, rt, m, ""); w_local_set(b, 18);
-        w_i32_const(b, 0); w_local_set(b, 5);
-        w_block(b, WT_VOID); w_loop(b, WT_VOID);
-            w_local_get(b, 5); w_local_get(b, 8); w_i32_ge_u(b); w_br_if(b, 1);
-            w_local_get(b, 9); w_local_get(b, 5); w_i32_add(b); w_i32_load8_u(b, 8); w_local_tee(b, 13);
-            // Unescaped: A-Z a-z 0-9 - _ . ! ~ * ' ( )
-            w_i32_const(b, 48); w_i32_ge_u(b); w_local_get(b, 13); w_i32_const(b, 57); w_i32_le_u(b); w_i32_and(b);
-            w_local_get(b, 13); w_i32_const(b, 65); w_i32_ge_u(b); w_local_get(b, 13); w_i32_const(b, 90); w_i32_le_u(b); w_i32_and(b); w_i32_or(b);
-            w_local_get(b, 13); w_i32_const(b, 97); w_i32_ge_u(b); w_local_get(b, 13); w_i32_const(b, 122); w_i32_le_u(b); w_i32_and(b); w_i32_or(b);
-            w_local_get(b, 13); w_i32_const(b, 45); w_i32_eq(b); w_i32_or(b);
-            w_local_get(b, 13); w_i32_const(b, 95); w_i32_eq(b); w_i32_or(b);
-            w_local_get(b, 13); w_i32_const(b, 46); w_i32_eq(b); w_i32_or(b);
-            w_if(b, WT_VOID);
-                w_local_get(b, 18); w_local_get(b, 9); w_i32_const(b, 8); w_i32_add(b); w_local_get(b, 5); w_i32_add(b); w_i32_const(b, 1); w_call(b, rt.fn_str_alloc);
-                w_call(b, rt.fn_str_concat); w_local_set(b, 18);
-            w_else(b);
-                w_i32_const(b, MEM_TMP_BUF); w_i32_const(b, 37); w_i32_store8(b, 0); // '%'
-                w_local_get(b, 13); w_i32_const(b, 4); w_i32_shr_u(b); w_local_tee(b, 14);
-                w_i32_const(b, 10); w_i32_lt_u(b); w_if(b, WT_I32); w_local_get(b, 14); w_i32_const(b, 48); w_i32_add(b); w_else(b); w_local_get(b, 14); w_i32_const(b, 55); w_i32_add(b); w_end(b);
-                w_local_set(b, 14); w_i32_const(b, MEM_TMP_BUF); w_local_get(b, 14); w_i32_store8(b, 1);
-                w_local_get(b, 13); w_i32_const(b, 15); w_i32_and(b); w_local_tee(b, 14);
-                w_i32_const(b, 10); w_i32_lt_u(b); w_if(b, WT_I32); w_local_get(b, 14); w_i32_const(b, 48); w_i32_add(b); w_else(b); w_local_get(b, 14); w_i32_const(b, 55); w_i32_add(b); w_end(b);
-                w_local_set(b, 14); w_i32_const(b, MEM_TMP_BUF); w_local_get(b, 14); w_i32_store8(b, 2);
-                w_local_get(b, 18); w_i32_const(b, MEM_TMP_BUF); w_i32_const(b, 3); w_call(b, rt.fn_str_alloc);
-                w_call(b, rt.fn_str_concat); w_local_set(b, 18);
-            w_end(b);
-            w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5); w_br(b, 0);
-        w_end(b); w_end(b);
-        w_local_get(b, 18); w_return(b);
-    w_end(b);
-    w_bi_case(b, BI_DECODE_URI_COMP);
-        w_bi_arg(b, 0); w_call(b, rt.fn_to_str); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 0); w_local_set(b, 8);
-        w_push_static_str(b, wm, rt, m, ""); w_local_set(b, 18);
-        w_i32_const(b, 0); w_local_set(b, 5);
-        w_block(b, WT_VOID); w_loop(b, WT_VOID);
-            w_local_get(b, 5); w_local_get(b, 8); w_i32_ge_u(b); w_br_if(b, 1);
-            w_local_get(b, 9); w_local_get(b, 5); w_i32_add(b); w_i32_load8_u(b, 8); w_local_tee(b, 13);
-            w_i32_const(b, 37); w_i32_eq(b); w_local_get(b, 5); w_i32_const(b, 2); w_i32_add(b); w_local_get(b, 8); w_i32_lt_u(b); w_i32_and(b);
-            w_if(b, WT_VOID);
-                w_local_get(b, 9); w_local_get(b, 5); w_i32_add(b); w_i32_load8_u(b, 9); w_local_tee(b, 6);
-                w_i32_const(b, 57); w_i32_le_u(b); w_if(b, WT_I32); w_local_get(b, 6); w_i32_const(b, 48); w_i32_sub(b); w_else(b); w_local_get(b, 6); w_i32_const(b, 32); w_i32_or(b); w_i32_const(b, 87); w_i32_sub(b); w_end(b);
-                w_i32_const(b, 4); w_i32_shl(b);
-                w_local_get(b, 9); w_local_get(b, 5); w_i32_add(b); w_i32_load8_u(b, 10); w_local_tee(b, 7);
-                w_i32_const(b, 57); w_i32_le_u(b); w_if(b, WT_I32); w_local_get(b, 7); w_i32_const(b, 48); w_i32_sub(b); w_else(b); w_local_get(b, 7); w_i32_const(b, 32); w_i32_or(b); w_i32_const(b, 87); w_i32_sub(b); w_end(b);
-                w_i32_or(b); w_local_set(b, 14);
-                w_i32_const(b, MEM_TMP_BUF); w_local_get(b, 14); w_i32_store8(b, 0);
-                w_local_get(b, 18); w_i32_const(b, MEM_TMP_BUF); w_i32_const(b, 1); w_call(b, rt.fn_str_alloc);
-                w_call(b, rt.fn_str_concat); w_local_set(b, 18);
-                w_local_get(b, 5); w_i32_const(b, 3); w_i32_add(b); w_local_set(b, 5);
-            w_else(b);
-                w_local_get(b, 18); w_local_get(b, 9); w_i32_const(b, 8); w_i32_add(b); w_local_get(b, 5); w_i32_add(b); w_i32_const(b, 1); w_call(b, rt.fn_str_alloc);
-                w_call(b, rt.fn_str_concat); w_local_set(b, 18);
-                w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5);
-            w_end(b);
-            w_br(b, 0);
-        w_end(b); w_end(b);
-        w_local_get(b, 18); w_return(b);
+    w_is_op(b, BI_ENCODE_URI_COMP); w_is_op(b, BI_DECODE_URI_COMP); w_i32_or(b);
+    w_local_get(b, 0); w_i32_const(b, BI_ENCODE_URI); w_i32_sub(b); w_i32_const(b, BI_UNESCAPE - BI_ENCODE_URI); w_i32_le_u(b); w_i32_or(b);
+    w_if(b, WT_VOID);
+        w_bi_arg(b, 0); rx_string(b, wm, rt, m, 15);
+        w_local_get(b, 15); w_i32_wrap_i64(b); w_local_get(b, 0); w_call(b, rt.fn_uri); w_return(b);
     w_end(b);
 
     // ---- Proxy & Reflect ----
