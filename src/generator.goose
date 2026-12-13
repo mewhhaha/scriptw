@@ -32,7 +32,7 @@ fn gen_boundary(c: i64) -> bool {
 fn gen_stack_delta(op: IrOp) -> i64 {
     let c = op.code;
     if (c >= IR_UNDEF && c <= IR_TDZ_VAL) || c == IR_DUP || c == IR_LOCAL_GET || c == IR_CELL_GET || c == IR_UPVAL_GET || c == IR_GLOBAL_GET || c == IR_GLOBAL_TYPEOF || c == IR_GLOBAL_DEL { return 1; }
-    if (c >= IR_THIS && c <= IR_ARGUMENTS_OBJ) || c == IR_NEW_OBJ || c == IR_TEMPLATE || c == IR_NEW_ARR || c == IR_CLOSURE || c == IR_HOME_OBJECT || c == IR_CALLEE || c == IR_UNSUPPORTED_EVAL || c == IR_RESUME_KIND || c == IR_RESUME_VALUE { return 1; }
+    if (c >= IR_THIS && c <= IR_ARGUMENTS_OBJ) || c == IR_NEW_OBJ || c == IR_TEMPLATE || c == IR_NEW_ARR || c == IR_CLOSURE || c == IR_HOME_OBJECT || c == IR_CALLEE || c == IR_RESUME_KIND || c == IR_RESUME_VALUE { return 1; }
     if c == IR_MODULE_REGISTER || c == IR_DYNAMIC_IMPORT { return -1; }
     if c == IR_SET_RECEIVER { return -3; }
     if c == IR_MODULE_DATA { return 1; }

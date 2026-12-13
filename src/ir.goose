@@ -132,7 +132,6 @@ const IR_SUPER_CALL_SPREAD: i64 = 112; // stack: [super_ctor, new_target, args_a
 // Direct print / WASI fast paths & explicit unsupported dynamic eval.
 const IR_PRINT_STR_LIT: i64 = 115; // a = atom (writes literal + '\n' directly via WASI fd_write!)
 const IR_PRINT_ARGS: i64 = 116;    // a = argc; prints space-separated args + '\n' -> pushes undef
-const IR_UNSUPPORTED_EVAL: i64 = 117; // throws explicit UnsupportedDynamicEval error
 
 // Structured control flow (maps cleanly to Wasm structured blocks & try_table).
 const IR_BLOCK: i64 = 120;      // void block
@@ -380,7 +379,6 @@ fn ir_op_name(code: i64) -> const u8[:] {
     if code == IR_SUPER_CALL_SPREAD { return "super.call.spread"; }
     if code == IR_PRINT_STR_LIT { return "print.str_lit"; }
     if code == IR_PRINT_ARGS { return "print.args"; }
-    if code == IR_UNSUPPORTED_EVAL { return "unsupported.eval"; }
     if code == IR_BLOCK { return "block"; }
     if code == IR_LOOP { return "loop"; }
     if code == IR_IF { return "if"; }

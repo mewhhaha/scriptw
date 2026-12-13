@@ -1103,6 +1103,20 @@ print("\u{10000}" < "\uFFFF", "😀a\u{10000}" > "😀a\uD800",
         False,
     ),
     (
+        "eval_without_dynamic_source",
+        """
+const x = {toString() { throw Error("coerced"); }};
+let side = 0;
+print(eval(x, ++side) === x, (0,eval)(42), eval(), side);
+const old = globalThis.eval;
+globalThis.eval = value => value + 1;
+print(eval(8));
+globalThis.eval = old;
+try { new Function((() => { throw 12; })()); } catch (e) { print(e); }
+""",
+        False,
+    ),
+    (
         "indexed_collections",
         """
 const m = new Map(), s = new Set(), objects = [], weak = new WeakMap();

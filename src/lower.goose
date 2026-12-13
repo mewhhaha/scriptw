@@ -1419,11 +1419,6 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
 
     if e.kind == EXPR_CALL {
         let ce = a.exprs[e.a];
-        // Direct `eval(...)`: explicitly unsupported in standalone Wasm!
-        if ce.kind == EXPR_IDENT && ce.a == ATOM_EVAL && r.expr_binding[e.a] < 0 && r.expr_with[e.a].len == 0 {
-            ir_emit(ir, IR_UNSUPPORTED_EVAL, 0, 0, 0);
-            return;
-        }
         // Fast path for unshadowed `print(...)` and `console.log(...)`!
         let is_fast_print = ce.kind == EXPR_IDENT && ce.a == ATOM_PRINT && r.expr_binding[e.a] < 0 && r.expr_with[e.a].len == 0 && !lc.print_shadowed && !low_has_spread_arg(a, e.b, e.c);
         var is_fast_console_log = false;
@@ -1507,11 +1502,6 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
     }
 
     if e.kind == EXPR_NEW {
-        let ce = a.exprs[e.a];
-        if ce.kind == EXPR_IDENT && ce.a == ATOM_FUNCTION && r.expr_binding[e.a] < 0 && r.expr_with[e.a].len == 0 {
-            ir_emit(ir, IR_UNSUPPORTED_EVAL, 0, 0, 0);
-            return;
-        }
         low_expr(lc, m, a, r, ir, ctx, e.a);
         if low_has_spread_arg(a, e.b, e.c) {
             low_push_args_array(lc, m, a, r, ir, ctx, e.b, e.c);

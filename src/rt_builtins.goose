@@ -1279,7 +1279,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_builtin(b, wm, rt, m, 0, "decodeURI", BI_DECODE_URI, 1);
     w_def_builtin(b, wm, rt, m, 0, "escape", BI_ESCAPE, 1);
     w_def_builtin(b, wm, rt, m, 0, "unescape", BI_UNESCAPE, 1);
-    w_def_builtin(b, wm, rt, m, 0, "eval", BI_UNSUPPORTED_EVAL, 1);
+    w_def_builtin(b, wm, rt, m, 0, "eval", BI_EVAL, 1);
     w_local_get(b, 0); w_push_static_str(b, wm, rt, m, "globalThis"); w_local_get(b, 0); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b); w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
     w_local_get(b, 0); w_push_static_str(b, wm, rt, m, "undefined"); w_i64_const(b, JS_UNDEF); w_i32_const(b, 0); w_call(b, rt.fn_prop_def_raw);
     w_def_num_prop(b, wm, rt, m, 0, "NaN", 0.0 / 0.0);
@@ -2256,7 +2256,14 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_bi_case(b, BI_THROW_TYPE_ERROR);
         w_type_error(b, wm, rt, m, "Restricted function property");
     w_end(b);
-    // ---- BI_UNSUPPORTED_EVAL ----
+    // Resolve eval as an ordinary binding and evaluate all arguments.
+    // Only string inputs request dynamic source execution.
+    w_bi_case(b, BI_EVAL);
+        w_bi_arg(b, 0); w_local_set(b, 15);
+        w_has_tag_local(b, 15, TAG_STR);
+        w_if(b, WT_VOID); w_call(b, rt.fn_throw_unsupported_eval); w_end(b);
+        w_local_get(b, 15); w_return(b);
+    w_end(b);
     w_bi_case(b, BI_UNSUPPORTED_EVAL);
         w_call(b, rt.fn_throw_unsupported_eval);
         w_i64_const(b, JS_UNDEF); w_return(b);

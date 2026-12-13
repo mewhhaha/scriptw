@@ -1308,9 +1308,6 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_local_get(b, S0); w_global_set(b, rt.g_arg_sp);
             }
             w_i64_const(b, JS_UNDEF);
-        } else if c == IR_UNSUPPORTED_EVAL {
-            w_call(b, rt.fn_throw_unsupported_eval);
-            w_i64_const(b, JS_UNDEF);
         } else if c == IR_BLOCK {
             w_block(b, WT_VOID);
         } else if c == IR_LOOP {

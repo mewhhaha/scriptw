@@ -218,6 +218,7 @@ const BI_ESCAPE: i64 = 928;
 const BI_UNESCAPE: i64 = 929;
 const BI_ENCODE_URI_COMP: i64 = 6;
 const BI_DECODE_URI_COMP: i64 = 7;
+const BI_EVAL: i64 = 1121;
 const BI_UNSUPPORTED_EVAL: i64 = 8;
 // Object
 const BI_OBJ_CTOR: i64 = 10;
