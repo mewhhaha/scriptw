@@ -239,6 +239,19 @@ These results cover later commits. The eight validation failures all came from `
 | `3359da21e` | IsHTMLDDA files | 42 | 84 | 28 | 56 | 0 |
 | `7cef0fe9d` | IsHTMLDDA files | 42 | 84 | 76 | 6 | 2 |
 | `7cef0fe9d` | Annex B String, escapes and URI codecs | 319 | 638 | 638 | 0 | 0 |
+| `1f6fe7cfb` | Replay template lexer failures | 90 | 167 | 0 | 167 | 0 |
+| `d422385ad` | Replay template lexer failures | 90 | 167 | 99 | 49 | 19 |
+| `d422385ad` | Template literals, tagged templates and String.raw | 114 | 222 | 110 | 98 | 14 |
+| `a24e87bfb` | Template literals, tagged templates and String.raw | 114 | 222 | 206 | 2 | 14 |
+| `2092ce81a` | String and Annex B String | 1,334 | 2,665 | 2,465 | 166 | 34 |
+| `7c607a4e4` | Default and localized string casing | 119 | 238 | 230 | 0 | 8 |
+| `bb1142ef5` | For-in, Object.create, defineProperties and boxed strings | 1,073 | 2,114 | 2,041 | 44 | 29 |
+| `2fe061818` | For-in, Object.create, defineProperties and boxed strings | 1,073 | 2,114 | 2,085 | 0 | 29 |
+| `624e14500` | String and Annex B String | 1,334 | 2,665 | 2,631 | 0 | 34 |
+| `60d2f578d` | Error, NativeErrors, SuppressedError and AggregateError | 234 | 468 | 438 | 6 | 24 |
+| `b20c37e36` | Resource stacks, AsyncIteratorPrototype, SuppressedError and using declarations | 410 | 806 | 564 | 228 | 14 |
+| `a863afcac` | Error, NativeErrors, SuppressedError and AggregateError | 234 | 468 | 444 | 0 | 24 |
+| `a863afcac` | Resource stacks, AsyncIteratorPrototype, SuppressedError and using declarations | 410 | 806 | 787 | 5 | 14 |
 
 Commands in table order, run from the corresponding checkout with a writable temporary directory and a release compiler. Each report path is relative to that checkout.
 
@@ -383,6 +396,19 @@ python3 scripts/run_test262.py --paths annexB/built-ins/String,annexB/built-ins/
 python3 scripts/run_test262.py --paths "$(cd test262/vendor/test262/test && git grep -l IsHTMLDDA -- '*.js' | LC_ALL=C sort | paste -sd,)" --both-modes --jobs 2 --json ../dda103.json
 python3 scripts/run_test262.py --paths "$(cd test262/vendor/test262/test && git grep -l IsHTMLDDA -- '*.js' | LC_ALL=C sort | paste -sd,)" --both-modes --jobs 2 --json ../dda104.json
 python3 scripts/run_test262.py --paths annexB/built-ins/String,annexB/built-ins/escape,annexB/built-ins/unescape,built-ins/encodeURI,built-ins/encodeURIComponent,built-ins/decodeURI,built-ins/decodeURIComponent --both-modes --jobs 3 --json ../strann104.json
+python3 scripts/run_test262.py --paths "$(python3 -c 'import json; print(",".join(sorted(set(x["test"].split(" ")[0] for x in json.load(open("../test262-b98e7057e.json"))["failures"] if "unterminated template" in x["detail"]))))')" --both-modes --jobs 2 --json ../tpl104.json
+python3 scripts/run_test262.py --paths "$(python3 -c 'import json; print(",".join(sorted(set(x["test"].split(" ")[0] for x in json.load(open("../test262-b98e7057e.json"))["failures"] if "unterminated template" in x["detail"]))))')" --both-modes --jobs 2 --json ../tpl105.json
+python3 scripts/run_test262.py --paths built-ins/String/raw,language/expressions/template-literal,language/expressions/tagged-template --both-modes --jobs 3 --json ../template105.json
+python3 scripts/run_test262.py --paths built-ins/String/raw,language/expressions/template-literal,language/expressions/tagged-template --both-modes --jobs 3 --json ../template106.json
+python3 scripts/run_test262.py --paths built-ins/String,annexB/built-ins/String --both-modes --jobs 4 --timeout 8 --json ../strall107.json
+python3 scripts/run_test262.py --paths built-ins/String/prototype/toLowerCase,built-ins/String/prototype/toUpperCase,built-ins/String/prototype/toLocaleLowerCase,built-ins/String/prototype/toLocaleUpperCase,intl402/String/prototype/toLocaleLowerCase,intl402/String/prototype/toLocaleUpperCase --both-modes --jobs 3 --timeout 12 --json ../casing108.json
+python3 scripts/run_test262.py --paths language/statements/for-in,built-ins/Object/defineProperties,built-ins/Object/create,built-ins/String/numeric-properties.js,built-ins/String/symbol-wrapping.js --both-modes --jobs 3 --timeout 12 --json ../enum109.json
+python3 scripts/run_test262.py --paths language/statements/for-in,built-ins/Object/defineProperties,built-ins/Object/create,built-ins/String/numeric-properties.js,built-ins/String/symbol-wrapping.js --both-modes --jobs 3 --timeout 12 --json ../enum110.json
+python3 scripts/run_test262.py --paths built-ins/String,annexB/built-ins/String --both-modes --jobs 4 --timeout 8 --json ../strall110.json
+python3 scripts/run_test262.py --paths built-ins/Error,built-ins/NativeErrors,built-ins/SuppressedError,built-ins/AggregateError --both-modes --jobs 3 --timeout 12 --json ../err111.json
+python3 scripts/run_test262.py --paths built-ins/DisposableStack,built-ins/AsyncDisposableStack,built-ins/SuppressedError,built-ins/AsyncIteratorPrototype,language/statements/using,language/statements/await-using --both-modes --jobs 3 --timeout 12 --json ../resource112.json
+python3 scripts/run_test262.py --paths built-ins/Error,built-ins/NativeErrors,built-ins/SuppressedError,built-ins/AggregateError --both-modes --jobs 3 --timeout 12 --json ../err113.json
+python3 scripts/run_test262.py --paths built-ins/DisposableStack,built-ins/AsyncDisposableStack,built-ins/SuppressedError,built-ins/AsyncIteratorPrototype,language/statements/using,language/statements/await-using --both-modes --jobs 3 --timeout 12 --json ../resource113.json
 ```
 
 ### Full baseline at `5948b5da9`
@@ -488,6 +514,9 @@ python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 3 --json rep
 | `src/rt_uri.goose` | URI codecs, UTF-8 validation and legacy escapes |
 | `src/rt_atomics.goose` | Single-agent integer operations, waiter queues and deadline handling |
 | `src/rt_calendar.goose` | Temporal calendar identifiers, year conversion and eras |
+| `src/rt_dispose.goose` | Resource capabilities, stack operations and async cleanup |
+| `src/rt_error.goose` | Error objects, stack accessors and causes |
+| `src/rt_unicode.goose` | Unicode mappings, contextual casing and normalization |
 | `src/rt_extra.goose` | `JSON.stringify`/`parse` and microtask queue |
 | `src/rt_builtins.goose` | Realm initialization (`rt_init_realm`) and builtin method dispatch |
 | `src/codegen.goose` | IR → Wasm function emission, minimal WASI fast path, `_start` entry point |
