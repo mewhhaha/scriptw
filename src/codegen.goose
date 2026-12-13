@@ -325,7 +325,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     let num_i64_locals: i64 = 6 + f.local_count + plan.max_depth;
     let F0: i64 = i64_base + num_i64_locals;
 
-    let legacy = fid > 0 && !f.is_strict && (f.flags & (FN_METHOD | FN_CONSTRUCTOR | FN_GEN | FN_ASYNC | FN_ARROW)) == 0;
+    let legacy = fid > 0 && !f.is_strict && (f.flags & (FN_EVAL | FN_METHOD | FN_CONSTRUCTOR | FN_GEN | FN_ASYNC | FN_ARROW)) == 0;
     // Stop ordinary recursion while there is space to construct and
     // catch a JS RangeError. Tail transfers release their frame first.
     w_global_get(b, rt.g_trace_depth); w_i32_const(b, 1024); w_i32_ge_u(b);
@@ -345,7 +345,10 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         if !legacy && rt.fn_active_function >= 0 {
             // Hide strict callers and resumable or synthetic frames.
             w_global_get(b, rt.g_trace_depth); w_i32_const(b, ACTIVE_FRAME_SIZE); w_i32_mul(b);
-            w_i32_const(b, 0); w_i32_store(b, rt.frames_base);
+            // Eval is not a function call. Mark its synthetic frame so
+            // caller reflection skips it without bypassing strict code.
+            w_i32_const(b, if (f.flags & FN_EVAL) != 0 && !f.is_strict { -1 } else { 0 });
+            w_i32_store(b, rt.frames_base);
         }
     w_end(b);
     w_global_get(b, rt.g_trace_depth); w_i32_const(b, 1); w_i32_add(b); w_global_set(b, rt.g_trace_depth);

@@ -15,6 +15,7 @@ struct LexMark {
 }
 
 struct ParserState {
+    arrow_no_in: bool = false,
     strict: bool = false,
     in_async: bool = false,
     in_gen: bool = false,
@@ -560,7 +561,7 @@ recursive fn parse_arrow(l: Lexer&, m: Model&, a: Ast&, st: ParserState, is_asyn
     }
     if st.strict { flags |= FN_STRICT; }
     flags |= FN_EXPR_BODY;
-    let body_expr = parse_assign_expr(l, m, a, fn_st, false);
+    let body_expr = parse_assign_expr(l, m, a, fn_st, st.arrow_no_in);
     let fid = ast_add_func(a, FuncNode {
         name_atom: -1,
         params_start: p_start,
@@ -1415,7 +1416,11 @@ recursive fn parse_assign_expr(l: Lexer&, m: Model&, a: Ast&, st: ParserState, n
         return ast_add_expr(a, ExprNode { kind: EXPR_YIELD, a: arg, flags: flags, pos: pos });
     }
 
-    let left = parse_binary(l, m, a, st, 1, no_in);
+    // A concise arrow body inherits the In grammar parameter of the
+    // assignment expression. Parenthesized subexpressions reset it.
+    var expr_st = st;
+    expr_st.arrow_no_in = no_in;
+    let left = parse_binary(l, m, a, expr_st, 1, no_in);
     let aop = parse_assign_op(l.cur.kind);
     if aop >= 0 {
         let pos = l.cur.start;

@@ -117,7 +117,11 @@ fn w_array_species(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_if(b, WT_VOID);
         w_has_tag_local(b, 15, TAG_FN); w_i32_eqz(b);
         w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Invalid array species"); w_end(b);
-        w_local_get(b, 15); w_i32_wrap_i64(b); w_i32_load(b, 36); w_i32_const(b, BI_ARR_CTOR); w_i32_ne(b); w_local_set(b, 12);
+        // An explicitly selected foreign @@species must construct
+        // in that realm. Only the current intrinsic can be inlined.
+        w_local_get(b, 15); w_i32_wrap_i64(b); w_i32_load(b, 36); w_i32_const(b, BI_ARR_CTOR); w_i32_ne(b);
+        w_local_get(b, 15); w_i32_wrap_i64(b); w_i32_load(b, 52); w_global_get(b, rt.g_realm); w_i32_ne(b); w_i32_or(b);
+        w_local_set(b, 12);
     w_end(b);
     w_local_get(b, 12);
     w_if(b, WT_VOID);

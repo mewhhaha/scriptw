@@ -50,7 +50,23 @@ fn w_named_intrinsic(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, name:
     w_i32_const(b, 0); w_i32_const(b, 0); w_i32_const(b, arity); w_i32_const(b, bi);
     w_call(b, rt.fn_new_fn); w_i32_wrap_i64(b); w_local_tee(b, 3);
     w_i32_const(b, OF_NO_CTOR); w_i32_store(b, 20);
-    w_local_get(b, 3); w_push_static_str(b, wm, rt, m, name); w_i64_store(b, 56);
+    // NativeFunction permits an optional IdentifierName. Some
+    // accessor and symbol display names contain punctuation that
+    // cannot occur there. Preserve their actual name property.
+    var start: i64 = 0;
+    if name.len >= 4 && (name[0..4] == "get " || name[0..4] == "set ") { start = 4; }
+    var representable = true;
+    for i in name.len - start {
+        let c = name[start + i];
+        if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' || c == '$' { continue; }
+        if i > 0 && c >= '0' && c <= '9' { continue; }
+        representable = false;
+        break;
+    }
+    w_local_get(b, 3);
+    if representable { w_push_static_str(b, wm, rt, m, name); }
+    else { w_push_static_str_atom(b, wm, rt, m, ATOM_EMPTY); }
+    w_i64_store(b, 56);
     w_local_get(b, 3); w_push_static_str_atom(b, wm, rt, m, ATOM_NAME);
     w_push_static_str(b, wm, rt, m, name); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
     w_local_get(b, 3); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
