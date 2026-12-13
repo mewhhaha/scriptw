@@ -347,6 +347,7 @@ struct ModuleExport {
 }
 
 root struct Ast {
+    eval_callbacks: i64 = -1, // indirect source entries for native callbacks
     empty_constructors: i64 = -1, // first of four shared empty source bodies
     prepared: PreparedSource[>..] = [],
     source_args: i64[>..] = [],

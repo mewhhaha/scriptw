@@ -110,6 +110,8 @@ const IR_MODULE_LOAD: i64 = 158; // evaluate static dependency
 // static/private flags, extra initializer list and field transform list.
 const IR_DECORATE: i64 = 164;
 const IR_INITIALIZERS: i64 = 165; // [value, receiver, list] -> value (a=1 for transforms)
+const IR_EVAL_REGISTER: i64 = 182; // a = text atom, stack: [closure or null for SyntaxError] -> []
+const IR_EVAL_UNMATCHED: i64 = 183; // reject unmatched direct eval strings, a = first argument local
 const IR_FIRST_ARG: i64 = 181; // internal dense arguments array -> first value or undefined
 const IR_SOURCE_PROTO: i64 = 180; // a = kind, b = newTarget local, c = closure local
 const IR_SCRIPT_LEXICAL: i64 = 179; // a = atom, b = const, c = check only
@@ -203,6 +205,7 @@ const NEED_EXN: i64 = 256;
 const NEED_REALM: i64 = 512;
 const NEED_BIGINT: i64 = 1024;
 const NEED_REGEX: i64 = 2048;
+const NEED_EVAL_CALLBACKS: i64 = 131072;
 const NEED_SCRIPT_SCOPE: i64 = 65536;
 const NEED_AGENTS: i64 = 32768;
 const NEED_PRIVATE_DEF: i64 = 16384;
@@ -304,6 +307,8 @@ fn ir_op_name(code: i64) -> const u8[:] {
     if code == IR_EVAL_ENV { return "eval.env"; }
     if code == IR_EVAL_DECLARE { return "eval.declare"; }
     if code == IR_ENV_THIS { return "env.this"; }
+    if code == IR_EVAL_REGISTER { return "eval.register"; }
+    if code == IR_EVAL_UNMATCHED { return "eval.unmatched"; }
     if code == IR_FIRST_ARG { return "args.first"; }
     if code == IR_SOURCE_PROTO { return "source.prototype"; }
     if code == IR_SOURCE_MATCH { return "source.match"; }

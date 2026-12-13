@@ -1448,6 +1448,27 @@ read(true); read(false);
         False,
     ),
     (
+        "prepared_native_eval_callbacks",
+        r"""
+let total = 4;
+const read = eval.bind(null, "total += 2");
+function check() {
+  let total = 42;
+  print(read(), total);
+  let sources = ["total", "++total", "total * 2", 7];
+  print(sources.map(eval).join(","));
+  print(eval("total"), total, eval(12));
+  try { ["var !"].map(eval); } catch (e) { print(e.name); }
+  const arr = ["total"];
+  arr.map = f => f === eval;
+  print(arr.map(eval));
+}
+check();
+print(total);
+""",
+        False,
+    ),
+    (
         "prepared_nested_loops",
         r"""
 function compute(code) {
@@ -2885,6 +2906,17 @@ UNSUPPORTED_EVAL_TESTS: list[tuple[str, str]] = [
 function read(src) { return eval(src); }
 read("1+2");
 try { read(String(Date.now())); } catch (e) { print(e.name, e.message.includes("unsupported")); }
+"""),
+    ("mutated_eval_callback_source", """
+const source = ["2+2"];
+source[0] = String(Date.now());
+source.map(eval);
+"""),
+    ("direct_cannot_use_callback_scope", """
+let value = 2;
+["value"].map(eval);
+function run(code) { let value = 42; return eval(code); }
+run(["val", "ue"].join(""));
 """),
     ("caught_runtime_loop_source", """
 function read(src) { const code = "(" + src + ")"; return eval(code); }

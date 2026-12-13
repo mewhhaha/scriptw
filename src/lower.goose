@@ -1486,6 +1486,9 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
         ir_emit(ir, IR_BR, if adapter != 0 { 3 } else { 2 }, 0, 0);
         ir_emit(ir, IR_END, 0, 0, 0);
     }
+    if a.eval_callbacks >= 0 && e.source_kind == SOURCE_DIRECT {
+        ir_emit(ir, IR_EVAL_UNMATCHED, args, 0, 0);
+    }
     ir_emit(ir, IR_END, 0, 0, 0);
     if adapter != 0 { ir_emit(ir, IR_END, 0, 0, 0); }
     ir_emit(ir, IR_LOCAL_GET, callee, 0, 0);
@@ -3393,6 +3396,19 @@ fn lower_program(m: Model&, a: const Ast&, r: const Res&, ir: IrModule&) {
         ir_emit(ir, IR_THROW_ERR, model_intern(m, "Cannot redeclare a restricted global binding"), 4, 0);
     }
     low_init_func_bindings(ir, r, 0);
+    if a.eval_callbacks >= 0 {
+        let callbacks = a.exprs[a.eval_callbacks];
+        for i in callbacks.source_count {
+            let item = a.prepared[callbacks.source_first + i];
+            if item.fid < 0 || r.funcs[item.fid + 1].eval_conflict {
+                ir_emit(ir, IR_NULL, 0, 0, 0);
+            } else {
+                lc.pending_funcs.push(item.fid + 1);
+                ir_emit(ir, IR_CLOSURE, item.fid + 1, 0, 0);
+            }
+            ir_emit(ir, IR_EVAL_REGISTER, a.source_args[item.first], 0, 0);
+        }
+    }
     for i in a.units.len {
         let unit = a.units[i];
         if unit.fid > 0 {

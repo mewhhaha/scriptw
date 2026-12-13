@@ -1230,6 +1230,13 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_else(b); w_i32_const(b, 0); w_end(b);
                 w_i32_and(b);
             }
+        } else if c == IR_EVAL_REGISTER {
+            w_local_set(b, T0);
+            w_global_get(b, rt.g_eval_callbacks); w_push_static_str_atom(b, wm, rt, m, op.a);
+            w_local_get(b, T0); w_i32_const(b, 0); w_call(b, rt.fn_prop_def_raw);
+        } else if c == IR_EVAL_UNMATCHED {
+            w_has_tag_local(b, js_loc_base + op.a, TAG_STR);
+            w_if(b, WT_VOID); w_call(b, rt.fn_throw_unsupported_eval); w_end(b);
         } else if c == IR_FIRST_ARG {
             w_i32_wrap_i64(b); w_local_tee(b, S0); w_i32_load(b, 24);
             w_if(b, WT_I64); w_local_get(b, S0); w_i32_load(b, 32); w_i64_load(b, 0);
@@ -1859,6 +1866,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.g_global_obj = wm_add_global_i32(wm, true, 0);
     rt.g_obj_proto = wm_add_global_i32(wm, true, 0);
     rt.g_arr_proto = wm_add_global_i32(wm, true, 0);
+    if (ir.needs & NEED_EVAL_CALLBACKS) != 0 { rt.g_eval_callbacks = wm_add_global_i32(wm, true, 0); }
     if (ir.needs & NEED_SCRIPT_SCOPE) != 0 { rt.g_script_scope = wm_add_global_i32(wm, true, 0); }
     rt.g_intrinsic_script = wm_add_global_i32(wm, true, 0);
     rt.g_intrinsic_evaluate = wm_add_global_i32(wm, true, 0);

@@ -1035,6 +1035,7 @@ fn resolve_program(a: const Ast&, r: Res&) {
         res_hoist_stmt(r, a, a.ids[a.root_start + i], 0, 0);
     }
     res_stmt_list(r, a, a.root_start, a.root_len, 0, 0);
+    if a.eval_callbacks >= 0 { res_source_variants(r, a, a.exprs[a.eval_callbacks], 0); }
 
     // Module lexical environments are siblings, never nested in the entry module.
     if a.is_module { r.env_stack.resize(0, ScopeEntry {}); }

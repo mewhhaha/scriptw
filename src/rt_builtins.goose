@@ -206,6 +206,9 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_i32_const(b, (rt.g_tarr_proto - rt.g_global_obj + 1) * 4);
         w_call(b, rt.fn_alloc); w_global_set(b, rt.g_realm);
     }
+    if rt.g_eval_callbacks >= 0 {
+        w_i32_const(b, 0); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_eval_callbacks);
+    }
     if rt.g_script_scope >= 0 {
         w_i32_const(b, 0); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_script_scope);
     }
@@ -2317,7 +2320,20 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_bi_case(b, BI_EVAL);
         w_bi_arg(b, 0); w_local_set(b, 15);
         w_has_tag_local(b, 15, TAG_STR);
-        w_if(b, WT_VOID); w_call(b, rt.fn_throw_unsupported_eval); w_end(b);
+        w_if(b, WT_VOID);
+            if rt.g_eval_callbacks >= 0 {
+                w_global_get(b, rt.g_eval_callbacks); w_local_get(b, 15); w_call(b, rt.fn_prop_find_own);
+                w_local_tee(b, 5); w_if(b, WT_VOID);
+                    w_local_get(b, 5); w_i64_load(b, 8); w_local_tee(b, 16);
+                    w_i64_const(b, JS_NULL); w_i64_eq(b);
+                    w_if(b, WT_VOID); big_error(b, wm, rt, m, 4, "Invalid source text"); w_end(b);
+                    w_local_get(b, 16); w_global_get(b, rt.g_global_obj); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
+                    w_i32_const(b, 0); w_i32_const(b, 0); w_i64_const(b, JS_UNDEF);
+                    w_call(b, rt.fn_call); w_return(b);
+                w_end(b);
+            }
+            w_call(b, rt.fn_throw_unsupported_eval);
+        w_end(b);
         w_local_get(b, 15); w_return(b);
     w_end(b);
     w_bi_case(b, BI_UNSUPPORTED_EVAL);

@@ -1310,10 +1310,16 @@ fn check_early_errors(m: Model&, a: Ast&) -> bool {
     if !m.has_error {
         ee_finish(ec, a);
         ee_forwarded_sources(ec, m, a);
+        ee_native_eval_sources(ec, m, a);
         var index: i64 = 0;
         while index < ec.sites.len {
             let site = ec.sites[index];
             ee_compile_site(ec, m, a, site);
+            // Direct source cannot use an indirect callback closure,
+            // even when identical text occurs in both environments.
+            if a.eval_callbacks >= 0 && site.kind == SOURCE_DIRECT {
+                a.exprs[site.eid].source_kind = SOURCE_DIRECT;
+            }
             index += 1;
         }
     }
@@ -2389,6 +2395,58 @@ fn ee_compile_site(ec: EeChecker&, m: Model&, a: Ast&, original: SourceSite) {
             }
         }
     }
+}
+
+// Native callers (for example map and bound functions) invoke eval
+// indirectly, without a JS call site at the point of invocation.
+// Compile a finite set of potential arguments for the realm's intrinsic.
+// Never replace a callback, bypass a method, or run the array iteration
+// here. The runtime compares the actual strings against the prepared set.
+fn ee_callback_argument(ec: EeChecker&, m: Model&, a: Ast&, offset: i64) {
+    let arg = a.ids[offset];
+    if arg < 0 { return; }
+    if a.eval_callbacks < 0 {
+        let id = ast_add_expr(a, ExprNode { c: 1 });
+        a.exprs[id].source_first = a.prepared.len;
+        a.eval_callbacks = id;
+    }
+    let site = SourceSite { eid: a.eval_callbacks, kind: SOURCE_INDIRECT };
+    a.exprs[site.eid].b = offset;
+    if ee_source_candidate(ec, m, a, site, SourceInput {}, true) { return; }
+    let name = ee_source_name(a, arg);
+    if name < 0 { return; }
+    let decls = a.var_decls.len;
+    for i in decls {
+        let decl = a.var_decls[i];
+        if decl.init < 0 || decl.pat < 0 { continue; }
+        let pat = a.pats[decl.pat];
+        if pat.kind == PAT_IDENT && pat.a == name {
+            ee_source_candidate(ec, m, a, site, SourceInput { name: name, value: decl.init }, true);
+        }
+    }
+}
+
+fn ee_native_eval_sources(ec: EeChecker&, m: Model&, a: Ast&) {
+    let end = a.exprs.len;
+    for i in end {
+        let call = a.exprs[i];
+        if call.kind != EXPR_CALL || call.a < 0 || call.c < 1 { continue; }
+        let target = a.exprs[call.a];
+        if target.kind != EXPR_MEMBER || target.a < 0 || (target.flags & (EF_COMPUTED | EF_PRIVATE)) != 0 { continue; }
+        let name = model_atom_bytes(m, target.b);
+        if name == "bind" && call.c >= 2 && ee_source_target(ec, m, a, a.exprs[target.a]) == SOURCE_INDIRECT {
+            ee_callback_argument(ec, m, a, call.b + 1);
+            continue;
+        }
+        let cb = a.ids[call.b];
+        if cb < 0 || a.exprs[cb].kind != EXPR_IDENT || ee_source_target(ec, m, a, a.exprs[cb]) != SOURCE_INDIRECT { continue; }
+        if name != "map" && name != "forEach" && name != "filter" && name != "some" && name != "every" && name != "find" { continue; }
+        let list = ee_source_list(a, target.a);
+        if list < 0 { continue; }
+        let array = a.exprs[list];
+        for j in array.b { ee_callback_argument(ec, m, a, array.a + j); }
+    }
+    if a.eval_callbacks >= 0 && a.exprs[a.eval_callbacks].source_count == 0 { a.eval_callbacks = -1; }
 }
 
 // An implicit derived constructor passes its incoming arguments to
