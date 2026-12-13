@@ -57,6 +57,10 @@ Options:
 
 The runner supplies a test-only host for realm creation, buffer detachment and cooperative agents. The compiler links literal worker scripts and templates with numeric expression parameters. Direct broadcast callbacks suspend on loop iterations and direct Atomics.wait calls. Agents have separate globals and job queues, with shared storage for broadcast buffers. Normal builds omit it. Any failure or unsupported case results in a nonzero exit.
 
+Known source runs through the normal parser, early-error checks, resolver, IR and Wasm emitter. A prepared call checks the realm's intrinsic before using a compiled body. Empty completions and thrown syntax errors remain observable at the call site. Direct eval captures caller bindings. Indirect eval and Function use the global scope. Sloppy eval can add deletable declarations. An unsupported runtime string raises EvalError and the Test262 host reports it even when caught.
+
+For non-simple parameter lists the pinned direct eval cases require a SyntaxError if a var declaration conflicts with the implicit arguments binding in a default initializer. Node.js v24.19.0 and v26.13.1 allowed the declaration in a local probe. Scriptw follows the pinned cases.
+
 Never branch on Test262 file paths, source comments, or assertion strings to manufacture conformance, and never count unsupported dynamic `eval` tests as passing.
 
 ## Measured conformance
@@ -367,6 +371,12 @@ These results cover later commits. The eight validation failures all came from `
 | `beb277273` | Complete Atomics subtree with cooperative agents | 389 | 778 | 778 | 0 | 0 |
 | `cafa41640` | Global declarations, identifier resolution and new.target | 70 | 125 | 100 | 0 | 25 |
 | `cafa41640` | Async-from-sync iterator protocol and cleanup | 38 | 76 | 76 | 0 | 0 |
+| `42c355cef` | Class declarations and expressions, staging decorators and prototype retrieval | 8,572 | 16,980 | 16,489 | 2 | 489 |
+| `beb277273` | Replacement templates, callbacks and staging strings | 217 | 430 | 418 | 0 | 12 |
+| `cafa41640` | Weak collections, weak references and finalization | 302 | 603 | 593 | 0 | 10 |
+| `6505c1759` | Function reflection, arrows, RegExp execution and staging RegExp | 1,075 | 1,963 | 1,583 | 0 | 380 |
+| `83dc9ef2b` | Math builtins and staging precision checks | 357 | 714 | 714 | 0 | 0 |
+| `774ab5799` | Literal source in direct and indirect eval, including Annex B | 816 | 924 | 610 | 301 | 13 |
 
 Commands in table order, run from the corresponding checkout with a writable temporary directory and a release compiler. Each report path is relative to that checkout.
 
@@ -593,6 +603,12 @@ python3 scripts/run_test262.py --paths language/identifiers,staging/sm/String,bu
 python3 scripts/run_test262.py --paths built-ins/Atomics --both-modes --jobs 3 --timeout 12 --json ../atom221.json
 python3 scripts/run_test262.py --paths language/global-code,language/identifier-resolution,language/expressions/new.target --both-modes --jobs 3 --timeout 15 --json ../global222.json
 python3 scripts/run_test262.py --paths built-ins/AsyncFromSyncIteratorPrototype --both-modes --jobs 3 --timeout 15 --json ../async222.json
+python3 scripts/run_test262.py --paths language/statements/class,language/expressions/class,staging/sm/class,staging/decorators,built-ins/Object/getPrototypeOf,built-ins/Reflect/getPrototypeOf --both-modes --jobs 4 --timeout 12 --json ../cl218.json
+python3 scripts/run_test262.py --paths staging/sm/String,built-ins/String/prototype/replace,built-ins/String/prototype/replaceAll,built-ins/RegExp/prototype/Symbol.replace --both-modes --jobs 3 --timeout 15 --json ../repl221.json
+python3 scripts/run_test262.py --paths built-ins/WeakRef,built-ins/WeakMap,built-ins/WeakSet,built-ins/FinalizationRegistry --both-modes --jobs 3 --timeout 15 --json ../gc222.json
+python3 scripts/run_test262.py --paths staging/sm/Function,built-ins/Function,language/expressions/arrow-function,staging/sm/RegExp,built-ins/RegExp/prototype/exec --both-modes --jobs 3 --timeout 15 --json ../fun223all.json
+python3 scripts/run_test262.py --paths built-ins/Math,staging/sm/Math --both-modes --jobs 3 --timeout 15 --json ../math224.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code --both-modes --jobs 3 --timeout 15 --json ../eval226.json
 ```
 
 ### Full baseline at `5948b5da9`
