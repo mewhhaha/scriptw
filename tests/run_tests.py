@@ -1557,6 +1557,30 @@ print(new Int32Array([Infinity])[0], Math.imul(2 ** 64 + 4096, 2));
         False,
     ),
     (
+        "atomic_aliasing_coercion_and_fifo",
+        """
+        const buffer = new SharedArrayBuffer(16);
+        const a = new Int32Array(buffer);
+        const b = new BigInt64Array(buffer);
+        print(Atomics.store(a, 0, 4294967297.8), Atomics.load(a, 0));
+        print(Atomics.compareExchange(a, 0, 4294967297, -1), a[0]);
+        print(Atomics.add(b, 1, (1n << 70n) - 1n).toString(), b[1].toString());
+        print(Atomics.exchange(a, 0, { valueOf() { a[0] = 45; return 0; } }), a[0]);
+        print(Atomics.wait(a, 0, -1), Atomics.wait(a, 0, 0, 0));
+        const first = Atomics.waitAsync(a, 0, 0);
+        const second = Atomics.waitAsync(b, 0, 0n);
+        second.value.then(s => print("second", s));
+        first.value.then(s => print("first", s));
+        print(Atomics.notify(a, 1), Atomics.notify(b, 0, 1), Atomics.notify(a, 0));
+        const resize = new ArrayBuffer(8, { maxByteLength: 16 });
+        const view = new Uint16Array(resize);
+        try {
+            Atomics.add(view, 1, { valueOf() { resize.resize(2); return 42; } });
+        } catch (e) { print(e.name); }
+        """,
+        False,
+    ),
+    (
         "typed_array_numeric_properties",
         """
 const a = new Uint8Array([5,6]);

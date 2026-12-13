@@ -122,3 +122,9 @@ jobs:
           python3 scripts/run_test262.py \
             --paths intl402/Temporal/PlainDate/from/era-boundary-japanese.js,intl402/Temporal/PlainDate/prototype/add/basic-buddhist.js,intl402/Temporal/PlainDate/prototype/until/wrapping-at-end-of-month-gregory.js,intl402/Temporal/PlainDate/prototype/with/basic-roc.js,built-ins/RegExp/lookBehind/captures.js,built-ins/RegExp/property-escapes/generated/strings/RGI_Emoji.js,built-ins/RegExp/prototype/Symbol.replace/coerce-lastindex.js \
             --both-modes --jobs 3 --timeout 15
+
+      - name: Check integer view validation, agent suspension and asynchronous notification
+        run: |
+          python3 scripts/run_test262.py \
+            --paths built-ins/Atomics/add/immutable-buffer.js,built-ins/Atomics/wait/cannot-suspend-throws.js,built-ins/Atomics/waitAsync/returns-result-object-value-is-promise-resolves-to-ok.js,built-ins/Atomics/notify/retrieve-length-before-index-coercion.js,built-ins/Temporal/PlainMonthDay/from/fields-string.js \
+            --both-modes --jobs 3
