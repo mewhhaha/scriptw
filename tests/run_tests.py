@@ -1238,6 +1238,20 @@ print(Array.prototype.slice.call(src).join(","));
         False,
     ),
     (
+        "flatten_order_and_depth",
+        """
+const nested = [[,1], [2, [,3, [4]]]];
+print(nested.flat(Infinity).join(","), nested.flat(0)[0] === nested[0]);
+const trace = [];
+const mapped = [1, 2].flatMap(x => {
+  trace.push("map" + x);
+  return new Proxy([x], { get(t, k) { trace.push(k); return t[k]; } });
+});
+print(mapped.join(), trace.join());
+""",
+        False,
+    ),
+    (
         "array_length_and_mutations",
         """
 const a = [];

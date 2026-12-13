@@ -2973,27 +2973,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     emit_indexed_sort(b, wm, rt, m);
     emit_array_move(b, wm, rt, m);
     emit_array_callbacks(b, wm, rt, m);
-    w_bi_case(b, BI_ARR_FLAT);
-        w_local_get(b, 1); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 24); w_local_set(b, 8);
-        w_local_get(b, 8); w_call(b, rt.fn_new_arr); w_local_set(b, 19);
-        w_i32_const(b, 0); w_local_set(b, 5);
-        w_block(b, WT_VOID); w_loop(b, WT_VOID);
-            w_local_get(b, 5); w_local_get(b, 8); w_i32_ge_u(b); w_br_if(b, 1);
-            w_local_get(b, 9); w_i32_load(b, 32); w_local_get(b, 5); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_i64_load(b, 0); w_local_set(b, 20);
-            w_has_tag_local(b, 20, TAG_ARR);
-            w_if(b, WT_VOID); w_local_get(b, 19); w_local_get(b, 20); w_call(b, rt.fn_arr_spread); w_drop(b);
-            w_else(b); w_local_get(b, 19); w_local_get(b, 20); w_call(b, rt.fn_arr_push); w_drop(b);
-            w_end(b);
-            w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5); w_br(b, 0);
-        w_end(b); w_end(b);
-        w_local_get(b, 19); w_return(b);
-    w_end(b);
-    w_bi_case(b, BI_ARR_FLAT_MAP);
-        w_i32_const(b, BI_ARR_MAP); w_local_get(b, 1); w_local_get(b, 2); w_local_get(b, 3); w_local_get(b, 4);
-        w_call(b, rt.fn_call_builtin); w_local_set(b, 18);
-        w_i32_const(b, BI_ARR_FLAT); w_local_get(b, 18); w_local_get(b, 2); w_i32_const(b, 0); w_local_get(b, 4);
-        w_call(b, rt.fn_call_builtin); w_return(b);
-    w_end(b);
+    emit_array_flatten(b, wm, rt, m);
 
     // ---- String constructors & prototype methods ----
     w_bi_case(b, BI_STR_TO_STRING);
