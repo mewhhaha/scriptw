@@ -4,7 +4,7 @@
 
 ![Scriptw and Node 26 latency across six edge workloads: process launch, fresh tenant and warm execution](docs/rust-rewrite/assets/local-20261212/edge-latency.svg)
 
-On 2026-12-13, standalone WASI commands [beat Porffor Alpha 27](#compared-with-other-compilers) on all 17 live calls, 17 batches and five comparable edge launches in three passes. The five size-optimized executables totaled **1.579 MB** against Porffor’s **1.708 MB** as built and **1.606 MB** stripped.
+On 2026-12-13, standalone WASI commands on wtime v0.15.0 [beat Porffor Alpha 27](#compared-with-other-compilers) on all 17 live calls, 17 batches and five comparable edge launches by combined medians. The five executables totaled **1.581 MB** against Porffor’s **1.708 MB** as built and **1.606 MB** stripped.
 
 ## What it is
 
@@ -122,23 +122,25 @@ Published status artifacts: `test262/snapshots/barrier-aggregate-133276280818687
 [Full test details](docs/rust-rewrite/test262-current.md) · [Refresh workflow](CONTRIBUTING.md#test262).
 <!-- scriptw-status:end -->
 
-The published run predates the new standalone optimizations. Later verification covered focused Rust suites and output comparisons ([current work](docs/rust-rewrite/current-inventory.md)).
+The published run predates the standalone optimizations and wtime update. Later verification covered focused Rust suites and output comparisons ([current work](docs/rust-rewrite/current-inventory.md)).
 
 ## Compared with other compilers
 
-On 2026-12-13 the [default Linux x86-64 runner](CONTRIBUTING.md#static-runner-for-linux-x86-64) beat [Porffor Alpha 27](https://github.com/CanadaHonk/porffor/releases/tag/alpha-27) on **14/17** live single calls by combined medians, **17/17** batches and **0/5** comparable edge launches. Static pruning cut the geometric mean edge launch time from 3.001 to 1.727 ms. Porffor took 1.286 ms.
+On 2026-12-13 the [default Linux x86-64 runner](CONTRIBUTING.md#static-runner-for-linux-x86-64) beat [Porffor Alpha 27](https://github.com/CanadaHonk/porffor/releases/tag/alpha-27) on **15/17** live single calls, **17/17** batches and **0/5** comparable edge launches by combined medians. Static pruning cut the geometric mean edge launch time from 6.973 to 3.855 ms. Porffor took 3.045 ms.
 
-Standalone WASI commands won **17/17**, **17/17** and **5/5** respectively in every pass. In a separate edge comparison with [Binaryen inlining disabled](CONTRIBUTING.md#smaller-standalone-wasi-commands), Scriptw produced smaller files on **5/5** apps against Porffor as built and **3/5** against stripped Porffor. Shrinking the five files from **3.606 to 1.579 MB** cost speed. Launches rose from **0.879 to 1.318 ms**, still ahead of stripped Porffor at **1.693 ms**. Times include process startup, output and exit. Query is excluded because Porffor produced different text.
+Standalone WASI won **17/17**, **17/17** and **5/5** respectively by combined medians. Edge wins varied from 3/5 to 5/5 per pass under heavy host load. With [Binaryen inlining disabled](CONTRIBUTING.md#smaller-standalone-wasi-commands), Scriptw produced smaller executables on **5/5** apps against Porffor as built and **3/5** against stripped Porffor. Times include process startup, output and exit. Query is excluded because Porffor produced different text.
 
-![Total executable size and launch time for five edge apps, including stripped Porffor](docs/rust-rewrite/assets/local-20261213/porffor-edge.svg)
+Updating wtime reduced CPU time for compiling and loading Wasm by **17.8%** on six edge apps and **20.8%** on 17 GC-free live inputs. The full CLI precompile on edge apps used about the same CPU and took longer under load. The five standalone executables grew by 2,160 bytes.
 
-[Live calls by program](docs/rust-rewrite/assets/local-20261213/porffor-live.svg) · [All results and methods](docs/rust-rewrite/benchmarks.md#porffor-alpha-27-2026-12-13)
+![Compilation and launch times with wtime v0.15.0 and the previous revision](docs/rust-rewrite/assets/local-20261213/wtime-015.svg)
+
+[Current results and methods](docs/rust-rewrite/benchmarks.md#wtime-v0150-2026-12-13) · [Earlier size and launch charts](docs/rust-rewrite/benchmarks.md#porffor-alpha-27-2026-12-13)
 
 In the earlier comparison with runtime inputs on the same Wasm engine, Scriptw won 12 of 17 execution comparisons with Scriptc 0.5.2 and 9 of 13 with the earlier Porffor 0.61.13. Both peers won more fresh launches. [Native results and sizes](docs/rust-rewrite/benchmarks.md#porffor-alpha-27-2026-12-12) · [Wasm comparisons](docs/rust-rewrite/benchmarks.md#wasm-compilers-2026-12-12) · [Past runs](docs/rust-rewrite/benchmark-archive.md)
 
 ## Limits
 
-- **One backend.** Scriptw builds use a pinned Git revision of `wtime-aot-host`. The WASI checks cover specific commands on wtime and Wasmtime 47. Browser support is unverified.
+- **One backend.** Scriptw builds use [wtime v0.15.0](https://github.com/mewhhaha/wtime/tree/2fe6f4850de0eab6749ca071e729f93364f92e9d) for native AOT execution. The WASI checks cover specific commands on wtime and Wasmtime 47. Browser support is unverified.
 - **No runtime `eval`.** `eval` and `new Function` are unsupported in standalone Wasm ([runtime requirements](docs/rust-rewrite/runtime-requirements.md)).
 - **Few Web APIs.** UTF-8 codecs, byte streams, events, abort signals and tasks work as far as the tested React Server Components fixtures need. Fetch, Request, URL and the DOM are unsupported.
 - **Size limits.** Very large strings and BigInts, nesting beyond 1,000 levels and recursion beyond 4,096 frames throw `RangeError` or `SyntaxError` ([exact limits](docs/rust-rewrite/runtime-requirements.md#implementation-limits)).

@@ -207,11 +207,10 @@ accepts `--case <file.js>`.
   family pruning print `2`. Preserve the explicit rejection until every
   reachable operation can run. Owner is WASI code generation.
 - The engine's `aot_gc_virtual_reservation` tests expose two differences
-  with wtime at `dd42e74`. A null array access reports `BadSignature`
-  instead of `NullReference`, and the default engine admits an image
-  produced with a 1 GiB GC reservation. Both failures reproduce with the
-  engine sources from `999ae6f23` linked against the current compiler
-  dependencies. Owners are wtime trap reporting and image admission.
+  with both wtime `dd42e74` and v0.15.0. A null array access reports
+  `BadSignature` instead of `NullReference`. The default engine admits an
+  image produced with a 1 GiB GC reservation. Owners are wtime trap
+  reporting and image admission.
 - Program size and compile time: program Wasm is about 68 bytes per source
   byte, the inference prepass lowers every body twice, and the lowering maps
   use `String` keys. Owner: AOT codegen and IR lowering.
@@ -230,38 +229,21 @@ accepts `--case <file.js>`.
   which checks that pure scalar loops in R have an audited owner, a conditional
   exit and a local update. [Deadline contract](contracts/execution-deadlines.md).
   Owner: Engine native policy.
-- The active `wtime-aot` backend (`8029f2709`, `v0.1.20` + AArch64 GC/cdylib
-  parity and Spectre teardown scrubbing) supersedes the proposed
-  `call_indirect` table. A typed funcref `struct.get` compiles to one `mov`
-  and `call_ref` dispatches in four instructions without an interned-table
-  lookup or type check. `call_indirect` adds five memory loads, two `lfence`
-  barriers and a canonical type check.
-- Remeasure copying-collection cost on retained RSC Realms. The pinned
-  `wtime-aot-host` (`8029f2709`) has a nursery, a card table, a minor collector,
-  and persistent Old/Young WeakMap splitting. Repeat the
-  [older host-side measurements](benchmark-archive.md#host-side-costs-2026-11-13)
-  before estimating further collector gains.
-  That host pools concurrency slots. The linear-memory virtual-address reuse
-  assumed by [pooled_private_memory](../../crates/scriptw-engine/src/embedding/tests/pooled_private_memory.rs)
-  requires host allocator support beyond that pool. Shared R/P canonical type
-  metadata in `.swep` images likewise depends on `wtime-aot-host`. Owner:
-  runtime value/storage representation and host collector.
-- Adopting `wtime v0.1.21` (`3a91d069`, commits `2e2e7606b`–`3a91d069`) is
-  blocked upstream because `2e2e7606b` rejects `StoreSnapshot` capture and
-  `instantiate_prepared` whenever a Store contains a `SharedMemory` (breaking
-  `EmbeddedRuntime::capture_snapshot` / `instantiate_from_snapshot` for all
-  linked Scriptw runtimes, which import `scriptw.shared_memory`) and counts
-  imported + defined memories against `max_memories_per_module(1)`. Upstream
-  host support is needed for snapshots of Stores with exclusively-owned shared
-  memory and for reporting null GC field access as `NullReference`.
-- Standalone `scriptw-run` (`portable-native-only`) omits both raw packages,
-  skips NativeHost emission and native compilation, and deduplicates all nine
-  host Intl blobs (`9 → 0` duplicate host copies, Minimal Intl digest
-  unchanged). Its stripped x86-64 release binary is ~53.2 MB (`.rodata`
-  ~45.1 MB, including `SCRIPTW_RUNTIME_PORTABLE_NATIVE` at ~22.5 MB and
-  ~22 MB of single-copy host Intl provider assets). Further runner size work
-  requires compacting or lazily loading host Intl provider data while
-  preserving the Minimal Intl identity. Owner: engine/Intl packaging.
+- Remeasure copying-collection cost on retained RSC Realms with
+  [wtime v0.15.0](benchmarks.md#wtime-v0150-2026-12-13). Compare with the
+  [earlier host measurements](benchmark-archive.md#host-side-costs-2026-11-13)
+  before estimating collector gains. Check allocator reuse separately with
+  [pooled private memory](../../crates/scriptw-engine/src/embedding/tests/pooled_private_memory.rs).
+  The two linked snapshot tests for weak roots, host hooks and cached
+  throws passed on v0.15.0. Before changing dispatch, recheck the earlier
+  `8029f2709` finding that `call_indirect` added five memory loads, two
+  barriers and a type check versus `call_ref`. Sharing canonical type
+  metadata across the runtime and program still depends on host support.
+  Owners are runtime value representation and the host collector.
+- The stripped static PIE runner is 23,840,680 bytes on Linux x86-64.
+  Measure the remaining cost of loading the shared runtime and Intl data.
+  Preserve the provider identity and report the runner separately from
+  per-program image sizes. Owners are engine and Intl packaging.
 - Reduce the current Fast gaps on `args-unused.js` and `frame-compact.js`. Measure remaining full Number conversions, classify rows during projection, preserve original payloads, and branch once to integer or existing Number loops. Carry conditional domains through call slots and exact Add/Sub bounds; retain fractions, negative zero, nonfinite values, overflow and fallback. Owner: scalar-call planning.
 - Test amortizing `frame-compact.js` projection across its closed outer loop. Recount projection allocations and own-data probes on the current source, then prove intervening effects cannot invalidate rows before hoisting. Owner: scalar-call planning.
 - Reduce cross-block value transport or establish a stronger spill-home compaction hypothesis. The isolated block-local prototype reduces current Fast `vn`/`ft` fixed frames 213,856→200,864 B / 85,664→81,696 B, but request medians move only −0.35% / −0.97% (sync/async). Keep the fork outside the product. The anonymous static census lacks named-function/module and dynamic-frequency attribution; precompiled Backtracking R is outside it. Preserve CFG lifetimes, explicit GC roots, debug locations, argument slots, alignment and move order. [Evidence](react-architecture-current.json). Owner: compiler backend/spill homes.

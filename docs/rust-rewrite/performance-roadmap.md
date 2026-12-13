@@ -2,13 +2,15 @@
 
 ## Where the December 13 results leave us
 
-The [edge-only comparison](benchmarks.md#edge-deployment-size) cleared the original five-file target against Alpha 27. The smallest build is 1.579 MB, 56% smaller than the previous 3.606 MB. It beats stripped Porffor by 26,912 bytes combined, with 3/5 individual wins. Extra Binaryen passes already showed diminishing returns. The new size build also took 50% longer to launch than the larger previous commands on this panel. Maintain separate speed and size measurements.
+The [wtime v0.15.0 comparison](benchmarks.md#wtime-v0150-2026-12-13) puts the five files at 1,581,440 bytes, 24,752 bytes below stripped Porffor. The default runner won 15/17 live starts and 0/5 edge starts. The table keeps the earlier timing baseline because the new run shared a heavily loaded host.
+
+The [edge-only comparison](benchmarks.md#edge-deployment-size) cleared the original five-file target against Alpha 27. The earlier build totaled 1.579 MB, 56% smaller than the previous 3.606 MB. It beat stripped Porffor by 26,912 bytes combined, with 3/5 individual wins. Extra Binaryen passes already showed diminishing returns. The new size build also took 50% longer to launch than the larger previous commands on this panel. Maintain separate speed and size measurements.
 
 | Area | Measured gap | Next experiment and estimated effort |
 | --- | --- | --- |
 | Small launches | 14/17 combined for the default runner. A link-only trial saved no time. | Spend a day measuring the first page faults and runtime attachment with a cold process. Saving 50 µs would cover two of the three median gaps under the measured load. Keep static PIE and stack checks. |
 | Edge launches | Pruning cut 3.001 ms to 1.727 ms but added 3.40 MB across five images. Porffor took 1.286 ms. | Over several weeks, prototype reusable validated import and type plans in the pinned host. A 0.22 ms saving like the earlier snapshot prototype would cover about half the remaining gap if it transfers to pruned images. Invalidate plans with the producer and host identity. |
-| Edge size | JSON API and nested result exceed stripped Porffor by 608 and 2,464 bytes. | Profile shared serialization helpers and allocation paths on both apps and an unseen fixture. Budget a few days. Another 1% reduction would cover both gaps if spread evenly. Recover speed by retaining hot paths only where measurements justify their bytes. |
+| Edge size | On v0.15.0 JSON API and nested result exceed stripped Porffor by 360 and 2,280 bytes. | Profile shared serialization helpers and allocation paths on both apps and an unseen fixture. Budget a few days. Another 1% reduction would cover both gaps if spread evenly. Recover speed by retaining hot paths only where measurements justify their bytes. |
 | Computed names | Automatic mode emits 1,726,525 bytes for the stdin sorting fixture versus 245,849 with an explicit static-name guarantee. | Track numeric key proofs through callbacks, including guarded builtin replacement. This needs cross-function analysis and may take weeks. Keep the conservative fallback for unknown names. |
 
 The targets of 0.189 ms for a live call, 0.435 ms for a linked app and 381,626 bytes for five executables remain open. The time targets predate the change to blocking waits. Establish a fresh baseline with the same timing harness before claiming a 10× gain.

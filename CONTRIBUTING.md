@@ -540,14 +540,16 @@ Omit `--native` and its arguments for a Wasm-only report. Count only the ordinar
 
 #### Standalone WASI launch comparison
 
-Use the same JavaScript, Node references and Porffor executables as above. Scriptw emits Wasm. In a separate build step the pinned [wtime AOT tool](https://github.com/mewhhaha/wtime/tree/dd42e745d32f1d63ec9139d58401c9d80f8826b3/tools/wtime-aot) can precompile eligible WASI modules to standalone Linux x86-64 commands. Run the following in a checkout with the release Scriptw CLI built. For example, set `source_file` to `$d/porffor/scriptw/vary-objects/input.js`.
+Use the same JavaScript, Node references and Porffor executables as above. Scriptw emits Wasm. The [wtime v0.15.0 AOT tool](https://github.com/mewhhaha/wtime/tree/2fe6f4850de0eab6749ca071e729f93364f92e9d/tools/wtime-aot) can precompile eligible WASI modules to standalone Linux x86-64 commands. Run the following in a checkout with the release Scriptw CLI built. For example, set `source_file` to `$d/porffor/scriptw/vary-objects/input.js`.
+
+The [December 12 launch archive](docs/rust-rewrite/assets/local-20261212/porffor-wasi.json.xz) and [December 13 edge archive](docs/rust-rewrite/assets/local-20261213/porffor-size.json.xz) used the earlier wtime revision `dd42e745d32f1d63ec9139d58401c9d80f8826b3`. To reproduce those measurements, use that commit in the checkout command and the corresponding Scriptw build from the archive. Regenerate precompiled images whenever you change the host revision.
 
 ```sh
 (
 set -eu
 out=$(mktemp -d target/wasi-launch.XXXXXX)
 git clone --quiet https://github.com/mewhhaha/wtime.git "$out/wtime"
-git -C "$out/wtime" checkout --quiet dd42e745d32f1d63ec9139d58401c9d80f8826b3
+git -C "$out/wtime" checkout --quiet 2fe6f4850de0eab6749ca071e729f93364f92e9d
 tool="$out/wtime/tools/wtime-aot"
 python3 -B scripts/limited_verification.py -- cargo build --locked --release --manifest-path "$tool/Cargo.toml" --target-dir "$tool/target"
 python3 -B scripts/limited_verification.py -- ./target/release/scriptw --jobs 1 build wasi "$source_file" -o "$out/command.wasm"
@@ -581,7 +583,7 @@ done
 
 For the [ABI 135 comparison](docs/rust-rewrite/assets/local-20261212/porffor-abi135.json.xz), we also tested Binaryen 133 before wtime's size build. Use a self-contained WASI command whose only external interface is the WASI host. Closed-world optimization assumes that no other code can use internal types or functions. Keep the unoptimized command for output checks. This step adds compile time and a separate tool dependency.
 
-With the pinned `wtime-aot` and `wasm-opt` on your path, set `source_file` to a JavaScript input as above. For the December 13 audited inputs, add `--pruning static` immediately after `build wasi` to reproduce the measurements.
+Put `wasm-opt` and the [wtime-aot build for your comparison](#standalone-wasi-launch-comparison) on your path and set `source_file` to a JavaScript input as above. For the December 13 audited inputs, add `--pruning static` immediately after `build wasi` to reproduce the measurements.
 
 ```sh
 (

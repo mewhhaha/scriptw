@@ -26,6 +26,10 @@ version = "0.1.0"
 authors = ["Scriptw contributors"]
 repository = "https://github.com/mewhhaha/scriptw"
 
+[workspace.dependencies]
+# Producers and consumers must use the same wtime host for native images.
+wasmtime = { package = "wtime-aot-host", git = "https://github.com/mewhhaha/wtime.git", rev = "2fe6f4850de0eab6749ca071e729f93364f92e9d" }
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 # A dropped `Result` silently skips an error path in emitted code; every

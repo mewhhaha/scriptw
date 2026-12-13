@@ -17,17 +17,17 @@
     }
   ],
   "domain": "scriptw-locale-time-zones-native-v1",
-  "kernel_sha256": "f7c61b88cab4b4790df5b5d091d294c618be0403442f762643fc463e383dc7be",
+  "kernel_sha256": "02de86dde04e65203058ce45cc804166e746b91eb2faf4272329c90149a4cead",
   "production_sources": [
     {
-      "bytes": 92404,
+      "bytes": 92409,
       "path": "Cargo.lock",
-      "sha256": "360190a693e3fefa1242949ab062b750bb07db2f80017b63d7236d6ebc017ca7"
+      "sha256": "ec5597bcde70f5b9a8e6d02cec6d3849a3c19f6eb94995d70617d352228aa7ef"
     },
     {
-      "bytes": 6699,
+      "bytes": 6938,
       "path": "Cargo.toml",
-      "sha256": "8a6e8e0f201da7f1ef56f27460731a017f7d1480433fdbe9c1568e0719e2c5fa"
+      "sha256": "9f8db037fe810cb78a0a1b8876779ad961d56085803c8dfa7336c99c3d8ee9c7"
     },
     {
       "bytes": 143590,
@@ -187,7 +187,7 @@
     {
       "bytes": 565,
       "path": "crates/scriptw-intl/src/provider/named_time_zones/identity.rs",
-      "sha256": "0ae497770cd601beadf79eba78419ce7ab551cc2ca9023ccc92d85ddf8f609e6"
+      "sha256": "630d91c2366fd1b7a17ead22014ed34a46de628b066b1ca6ee10ca31899d73a0"
     },
     {
       "bytes": 3624,

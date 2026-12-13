@@ -36,7 +36,7 @@
   "owners": [
     {
       "path": "Cargo.toml",
-      "sha256": "8a6e8e0f201da7f1ef56f27460731a017f7d1480433fdbe9c1568e0719e2c5fa"
+      "sha256": "9f8db037fe810cb78a0a1b8876779ad961d56085803c8dfa7336c99c3d8ee9c7"
     },
     {
       "path": "crates/scriptw-intl/Cargo.toml",
@@ -257,5 +257,5 @@
   "utf16_policy": "direct pinned compare_utf16; isolated units have ICU replacement weights, valid pairs are scalar; raw units preserved; no lexical tie-breaker",
   "available_locales_count": null,
   "available_sort_collations_count": null,
-  "data_sha256": "fc6f587ba362873aaf3062fccc86a502be1b849f27d7e2b6de2d18bf1ff0d80f"
+  "data_sha256": "34cce3a1385d0cfc4c2c4d383784f576ec57e5d33fee44def3c07943bebc1792"
 }

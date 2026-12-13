@@ -55,6 +55,62 @@ Each of 24 interleaved rounds per engine and workload used a fresh process. The 
 | router | 24.14 | 29.99 | 32.03 |
 | Geomean | 56.73 | 67.81 | 70.33 |
 
+## wtime v0.15.0 (2026-12-13)
+
+We rebuilt the CLI, runtime, runner and standalone commands with [wtime v0.15.0](https://github.com/mewhhaha/wtime/releases/tag/v0.15.0) (`2fe6f48`). All 58 inputs produced the same WASI bytes as the [previous build](#porffor-alpha-27-2026-12-13) (`dd42e74`). Scriptw matched the Node output for all 58. Porffor Alpha 27 returned a different Unicode string on query, so we kept it in compilation measurements and excluded it from paired launches and size totals.
+
+![Compilation and launch time for Scriptw with two wtime versions](assets/local-20261213/wtime-015.svg)
+
+### Compiling six edge apps
+
+**The speedup was in Wasm compilation and loading.** Across six edge modules, `Module::new` fell from 158.05 to 123.78 ms. A second run with process CPU accounting confirmed a 17.8% CPU reduction. The full CLI precompile used almost the same CPU and took more wall time under load. It works from JavaScript and emits a different kind of image, so subtracting these measurements would not isolate frontend cost.
+
+| Operation | Wall before | Wall v0.15 | CPU before | CPU v0.15 |
+| --- | ---: | ---: | ---: | ---: |
+| Edge Store modules, repeat | 117.79 ms | 98.11 ms | 98.07 ms | 80.57 ms |
+| Live Store modules, repeat | 0.787 ms | 0.656 ms | 0.684 ms | 0.542 ms |
+| CLI default | 153.41 ms | 165.18 ms | 83.78 ms | 84.09 ms |
+| CLI pruned | 1,506.62 ms | 1,526.36 ms | 934.03 ms | 937.08 ms |
+
+On the 17 live-input modules the first Store run took 0.689 ms before and 0.563 ms after, with 20 timed samples per module following one warmup. We repeated both Store measurements with the same sample counts. wtime’s x64 admission data shows that 52 of 58 WASI modules avoid GC, including all 17 live inputs. All six edge modules use GC, exceptions and typed reference calls. These exclude them from [per-function optimization](https://github.com/mewhhaha/wtime/blob/2fe6f4850de0eab6749ca071e729f93364f92e9d/tools/wtime-aot/src/x64/compile/baseline/mod.rs#L21-L41). The comparison spans multiple wtime releases, so it cannot isolate that optimization.
+
+Each process ran on CPU 3 of a shared Linux x86-64 Ryzen 7 7800X3D host. For the Store measurement we timed `Module::new` with the same unoptimized WASI bytes and Scriptw’s speed configuration, excluding file reads, engine creation and serialization. Each app had one warmup and ten samples per version. The CLI comparison timed a fresh `scriptw --jobs 1 precompile --policy speed --native-only` process through exit, including writing the file. The pruned variant added `--standalone --pruning static` for audited inputs. We alternated versions, ran one warmup and six timed samples per app and version, and checked each resulting image on the matching runner. Results use the geometric mean of app medians.
+
+### Launching precompiled programs
+
+| Wall time (ms) | Default before | Default v0.15 | Pruned before | Pruned v0.15 | WASI before | WASI v0.15 | Porffor | Stripped |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fixed input | 1.349 | 1.408 | 1.331 | 1.365 | 0.352 | 0.347 | 1.690 | 1.743 |
+| Live input | 1.386 | 1.404 | 1.393 | 1.350 | 0.350 | 0.362 | 1.820 | 1.834 |
+| 64 calls | 1.922 | 1.879 | 1.872 | 1.908 | 0.526 | 0.618 | 10.872 | 10.909 |
+| Five matched edge apps | 7.043 | 6.973 | 4.137 | 3.855 | 2.176 | 2.150 | 3.045 | 3.144 |
+| Print control | 1.419 | 1.502 | 1.494 | 1.608 | 0.338 | 0.380 | 1.365 | 1.638 |
+
+The default static PIE runner won 15/17 live calls, 17/17 batches and 0/5 edge launches against Porffor as built. Standalone WASI won 17/17, 17/17 and 5/5 against both Porffor builds by combined medians. Edge wins against unstripped Porffor varied from 5 to 3 to 5 across passes. A separate repeat with only standalone executables used eight warmups and 120 samples per build and app in each of three passes. Both Scriptw versions beat both Porffor builds 5/5 in every pass. Wall times were 1.287 ms before and 1.257 ms on v0.15, against 1.630 ms for Porffor and 1.631 ms stripped. Scriptw CPU time was nearly unchanged at 0.941 and 0.944 ms.
+
+**Timing uncertainty.** The one-minute load average ranged from about 56 to 70 at pass boundaries. All 52 non-edge WASI executables had identical hashes across versions, yet the batch timings differed by 17%. Treat small wall-time changes cautiously. For the five matched apps, child CPU time fell from 3.458 to 3.409 ms for the default runner, 1.876 to 1.837 ms for pruned images and 0.978 to 0.956 ms for WASI. Porffor used 1.330 ms as built and 1.358 ms stripped.
+
+### Five matched edge executables
+
+| Complete file (bytes) | WASI before | WASI v0.15 | Porffor | Stripped |
+| --- | ---: | ---: | ---: | ---: |
+| HTML | 319,384 | 318,840 | 342,120 | 322,056 |
+| JSON API | 326,760 | 326,512 | 347,144 | 326,152 |
+| Middleware | 305,208 | 308,816 | 338,224 | 317,960 |
+| Nested result | 332,720 | 332,536 | 351,496 | 330,256 |
+| Router | 295,208 | 294,736 | 329,504 | 309,768 |
+| **Total** | **1,579,280** | **1,581,440** | **1,708,488** | **1,606,192** |
+
+Four files shrank. Middleware’s read-only data grew by 1,160 bytes, moving the page-aligned code start from `0x11000` to `0x12000` even though the code shrank by 484 bytes. That added 3,608 bytes to the file, leaving a **2,160-byte increase** overall. Scriptw still wins 5/5 as built and 3/5 stripped. JSON API and nested result exceed stripped Porffor by 360 and 2,280 bytes.
+
+For `scriptw-run`, the five default images stayed at 1,221,277 bytes. Pruned speed images shrank from 4,620,957 to 4,604,573 bytes. These counts exclude the shared runner, which changed from 23,841,000 to 23,840,680 bytes stripped. Comparing those images directly with complete executables would omit the shared cost.
+
+**Method.** We reused the [earlier inputs and Porffor binaries](#porffor-alpha-27-2026-12-13). Both Scriptw builds used the Rust emitter override `profile.release.package.scriptw-aot-wasm.opt-level=0` and separate release builds of the runner. We checked hashes before reusing the same Binaryen outputs with each x64 `wtime-aot --opt-size` build. Edge commands used the [no-inlining recipe](../../CONTRIBUTING.md#smaller-standalone-wasi-commands). Other commands used the earlier type optimization recipe. Scriptw commands are statically linked. Porffor uses Clang -O3 with dynamic linking. System libraries are excluded.
+
+The harness rotated all eight builds with a warm file cache, captured output through process exit and checked every result. Each of three passes used four warmups and 40 measured launches per program and build, or 24 for batches. Each comparison combines the per-program, per-pass medians by geometric mean. The CSV names default images `before` and `runner`, pruned images `oldpruned` and `pruned`, and WASI executables `old` and `new`.
+
+[Per-case results](assets/local-20261213/wtime-015.csv) · [Raw samples, identities, inputs and scripts](assets/local-20261213/wtime-015.json.xz)
+
 ## Porffor Alpha 27 (2026-12-13)
 
 The standalone WASI build launched faster than [Porffor Alpha 27](https://github.com/CanadaHonk/porffor/releases/tag/alpha-27) on every matching program in three passes, with and without stripping Porffor. The standard runner still lost the five edge launches. This comparison uses the same Alpha 27 binaries as December 12. GitHub’s latest release and npm’s `latest` tag still pointed to Alpha 27 (`0.0.0-alpha.27`, `09fd45a`).

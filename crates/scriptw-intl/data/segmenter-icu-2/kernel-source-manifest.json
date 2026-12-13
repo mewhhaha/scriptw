@@ -10,7 +10,7 @@
     ]
   },
   "host_call_abi": 17,
-  "kernel_sha256": "d9a62cd8f704355b9f0a85bfe16f54efe47132e48738ff064a3c4dcf1c38279d",
+  "kernel_sha256": "6ccb55d0ce8102cfce5fb33da062c5655af004c1872b8c1bca7cd56fba97bf77",
   "operations_reserved": [
     33,
     34,
@@ -414,14 +414,14 @@
   "source_manifest_sha256": "8612f2eb0857fab45863f717f63e95220274747717549f92b2f1af394f067cbe",
   "source_rows": [
     {
-      "bytes": 92404,
+      "bytes": 92409,
       "path": "Cargo.lock",
-      "sha256": "360190a693e3fefa1242949ab062b750bb07db2f80017b63d7236d6ebc017ca7"
+      "sha256": "ec5597bcde70f5b9a8e6d02cec6d3849a3c19f6eb94995d70617d352228aa7ef"
     },
     {
-      "bytes": 6699,
+      "bytes": 6938,
       "path": "Cargo.toml",
-      "sha256": "8a6e8e0f201da7f1ef56f27460731a017f7d1480433fdbe9c1568e0719e2c5fa"
+      "sha256": "9f8db037fe810cb78a0a1b8876779ad961d56085803c8dfa7336c99c3d8ee9c7"
     },
     {
       "bytes": 126501,
