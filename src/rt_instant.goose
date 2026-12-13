@@ -376,6 +376,27 @@ fn instant_unit(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, name: cons
     w_end(b);
 }
 
+fn instant_fraction_option(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, scratch: i64) {
+    instant_option(b, wm, rt, m, "fractionalSecondDigits");
+    w_if(b, WT_VOID);
+        w_is_num_local(b, 15);
+        w_if(b, WT_VOID);
+            w_local_get(b, 15); w_f64_reinterpret_i64(b); w_local_tee(b, scratch); w_f64_const(b, 0.0); w_f64_ge(b);
+            w_local_get(b, scratch); w_f64_const(b, 10.0); w_f64_lt(b); w_i32_and(b); w_i32_eqz(b);
+            w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Invalid fractional precision"); w_end(b);
+            w_local_get(b, scratch); w_i32_trunc_sat_f64_u(b); w_local_tee(b, 10); w_local_set(b, 5);
+            w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                w_local_get(b, 5); w_i32_const(b, 9); w_i32_ge_u(b); w_br_if(b, 1);
+                w_local_get(b, 33); w_f64_const(b, 10.0); w_f64_mul(b); w_local_set(b, 33);
+                big_step(b, 5, 1); w_br(b, 0);
+            w_end(b); w_end(b);
+        w_else(b);
+            instant_str(b, wm, rt, m); instant_is(b, wm, rt, m, "auto"); w_i32_eqz(b);
+            w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Invalid fractional precision"); w_end(b);
+        w_end(b);
+    w_end(b);
+}
+
 // Read options in observable order. 10 precision (-1 auto, -2 minute),
 // 12 rounding direction, 13 explicit zone, 14 offset minutes, 32 increment,
 // 33 nanoseconds per unit. Defer unit validation until after the zone lookup.
@@ -403,24 +424,7 @@ fn instant_options(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
                     w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Invalid rounding increment"); w_end(b);
                 w_end(b);
             w_else(b);
-                instant_option(b, wm, rt, m, "fractionalSecondDigits");
-                w_if(b, WT_VOID);
-                    w_is_num_local(b, 15);
-                    w_if(b, WT_VOID);
-                        w_local_get(b, 15); w_f64_reinterpret_i64(b); w_local_tee(b, 23); w_f64_const(b, 0.0); w_f64_ge(b);
-                        w_local_get(b, 23); w_f64_const(b, 10.0); w_f64_lt(b); w_i32_and(b); w_i32_eqz(b);
-                        w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Invalid fractional precision"); w_end(b);
-                        w_local_get(b, 23); w_i32_trunc_sat_f64_u(b); w_local_tee(b, 10); w_local_set(b, 5);
-                        w_block(b, WT_VOID); w_loop(b, WT_VOID);
-                            w_local_get(b, 5); w_i32_const(b, 9); w_i32_ge_u(b); w_br_if(b, 1);
-                            w_local_get(b, 33); w_f64_const(b, 10.0); w_f64_mul(b); w_local_set(b, 33);
-                            big_step(b, 5, 1); w_br(b, 0);
-                        w_end(b); w_end(b);
-                    w_else(b);
-                        instant_str(b, wm, rt, m); instant_is(b, wm, rt, m, "auto"); w_i32_eqz(b);
-                        w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Invalid fractional precision"); w_end(b);
-                    w_end(b);
-                w_end(b);
+                instant_fraction_option(b, wm, rt, m, 23);
             w_end(b);
             instant_option(b, wm, rt, m, "roundingMode");
             w_if(b, WT_VOID);

@@ -1754,6 +1754,28 @@ def main() -> int:
         failed += 1
         print(f"  [FAIL] dump_ir_cli: rc={proc_ir.returncode}")
 
+    # The Node.js 24 oracle does not expose Temporal by default. Check
+    # positive and negative ties against the exact expected values directly.
+    print("\n=== 5. Temporal rounding on both Wasm runtimes ===")
+    rounding = """
+        for (const n of [-2500, -1500, -1, 1, 1500, 2500]) {
+            const d = Temporal.Duration.from({ milliseconds: n });
+            for (const roundingMode of ["floor", "ceil", "halfFloor", "halfCeil", "halfEven"]) {
+                print(d.round({ smallestUnit: "second", roundingMode }).total("seconds"));
+            }
+        }
+        print(Temporal.Duration.from("PT4000H0.000000001S").total("hours"));
+    """
+    expected = "-3 -2 -3 -2 -2  -2 -1 -2 -1 -2  -1 0 0 0 0  0 1 0 0 0  1 2 1 2 2  2 3 2 3 2  4000.0000000000005"
+    for runner in ("wtime-aot", "node"):
+        rc, output, error = run_scriptw(rounding, False, runner)
+        if rc == 0 and output.split() == expected.split():
+            passed += 1
+            print(f"  [PASS] duration_rounding ({runner})")
+        else:
+            failed += 1
+            print(f"  [FAIL] duration_rounding ({runner}) rc={rc} out={output!r} error={error!r}")
+
     elapsed = time.monotonic() - t0
     print(f"\nSummary: {passed} passed, {failed} failed ({elapsed:.2f}s)")
     return 0 if failed == 0 else 1
