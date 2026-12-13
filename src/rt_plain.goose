@@ -80,9 +80,10 @@ fn emit_plain_parse(wm: WasmModule&, rt: const RtPlan&) {
     w_if(b, WT_VOID);
         w_plain_time_input(b);
     w_else(b);
-        // A calendar property also accepts ISO month-day and year-month
-        // forms. Local 4 holds the length before annotations in this mode.
-        w_local_get(b, 1); w_i32_load(b, 4); w_i32_eqz(b);
+        // A calendar property accepts either short form. PlainMonthDay
+        // and PlainYearMonth only accept their own short form or a full date.
+        w_local_get(b, 1); w_i32_load(b, 4); w_local_tee(b, 3); w_i32_eqz(b);
+        w_local_get(b, 3); w_i32_const(b, OK_MONTH_DAY); w_i32_ge_u(b); w_i32_or(b);
         w_if(b, WT_VOID);
             w_local_get(b, 5); w_local_set(b, 2);
             w_block(b, WT_VOID); w_loop(b, WT_VOID);
@@ -92,21 +93,40 @@ fn emit_plain_parse(wm: WasmModule&, rt: const RtPlan&) {
             w_local_get(b, 5); w_local_get(b, 2); w_i32_sub(b); w_local_set(b, 4);
             w_local_get(b, 2); w_local_set(b, 5);
         w_end(b);
-        w_local_get(b, 4); w_i32_const(b, 5); w_i32_eq(b);
-        w_if(b, WT_VOID);
-            w_f64_const(b, 1972.0); w_local_set(b, 24);
-            date_read(b, 25, 2, 2, 12); date_expect(b, 45); date_read(b, 26, 2, 2, 31); w_invalid_day(b); date_reject(b);
-        w_else(b);
-            w_local_get(b, 4); w_i32_const(b, 7); w_i32_eq(b);
+        w_block(b, WT_VOID);
+            w_local_get(b, 3); w_i32_const(b, OK_YEAR_MONTH); w_i32_ne(b);
+            w_local_get(b, 4); w_i32_const(b, 4); w_i32_ge_u(b); w_i32_and(b);
             w_if(b, WT_VOID);
-                date_read(b, 24, 4, 4, 9999); date_expect(b, 45); date_read(b, 25, 2, 2, 12);
-                w_f64_const(b, 1.0); w_local_set(b, 26);
-            w_else(b); instant_date(b); w_end(b);
+                w_local_get(b, 5); w_i32_load8_u(b, 0); w_i32_const(b, 45); w_i32_eq(b);
+                w_local_get(b, 5); w_i32_load8_u(b, 1); w_i32_const(b, 45); w_i32_eq(b); w_i32_and(b);
+                w_if(b, WT_VOID);
+                    date_advance(b, 2); big_step(b, 4, -2);
+                    w_local_get(b, 4); w_i32_const(b, 5); w_i32_gt_u(b); date_reject(b);
+                w_end(b);
+                w_local_get(b, 4); w_i32_const(b, 5); w_i32_le_u(b);
+                w_if(b, WT_VOID);
+                    w_f64_const(b, 1972.0); w_local_set(b, 24);
+                    date_read(b, 25, 2, 2, 12);
+                    date_is(b, 45); w_if(b, WT_VOID); date_advance(b, 1); w_end(b);
+                    date_read(b, 26, 2, 2, 31); w_invalid_day(b); date_reject(b); w_br(b, 2);
+                w_end(b);
+            w_end(b);
+            w_local_get(b, 3); w_i32_const(b, OK_MONTH_DAY); w_i32_ne(b);
+            w_local_get(b, 4); date_sign(b);
+            w_if(b, WT_I32); w_i32_const(b, 9); w_else(b); w_i32_const(b, 6); w_end(b);
+            w_i32_sub(b); w_i32_const(b, 1); w_i32_le_u(b); w_i32_and(b);
+            w_if(b, WT_VOID);
+                date_read_year(b, true); date_is(b, 45); w_if(b, WT_VOID); date_advance(b, 1); w_end(b);
+                date_read(b, 25, 2, 2, 12); w_f64_const(b, 1.0); w_local_set(b, 26); w_br(b, 1);
+            w_end(b);
+            instant_date(b);
+            date_is(b, 84); date_is(b, 116); w_i32_or(b); date_is(b, 32); w_i32_or(b);
+            w_if(b, WT_VOID);
+                date_advance(b, 1); instant_time(b, false);
+            w_else(b); date_sign(b); date_reject(b); w_end(b);
         w_end(b);
-        date_is(b, 84); date_is(b, 116); w_i32_or(b); date_is(b, 32); w_i32_or(b);
-        w_if(b, WT_VOID);
-            date_advance(b, 1); instant_time(b, false);
-        w_else(b); date_sign(b); date_reject(b); w_end(b);
+        w_local_get(b, 3); w_i32_const(b, OK_MONTH_DAY); w_i32_eq(b);
+        w_if(b, WT_VOID); w_f64_const(b, 1972.0); w_local_set(b, 24); w_end(b);
     w_end(b);
     date_sign(b);
     w_if(b, WT_VOID); date_advance(b, 1); instant_time(b, true); w_end(b);
@@ -138,18 +158,36 @@ fn w_plain_midnight(b: u8[>..]&) {
 }
 
 fn w_plain_range(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
-    w_local_get(b, 21); w_f64_const(b, -8640000086400000.0); w_f64_ge(b);
-    w_local_get(b, 21); w_f64_const(b, 8640000086400000.0); w_f64_lt(b); w_i32_and(b); w_i32_eqz(b);
-    w_plain_kind(b, OK_PLAIN_DATETIME); w_local_get(b, 21); w_f64_const(b, -8640000086400000.0); w_f64_eq(b);
-    w_i32_and(b); w_local_get(b, 34); w_f64_const(b, 0.0); w_f64_eq(b); w_i32_and(b); w_i32_or(b);
+    w_plain_kind(b, OK_YEAR_MONTH);
+    w_if(b, WT_I32);
+        w_local_get(b, 21); w_f64_const(b, -8640001641600000.0); w_f64_ge(b);
+        w_local_get(b, 21); w_f64_const(b, 8640001555200000.0); w_f64_lt(b); w_i32_and(b); w_i32_eqz(b);
+    w_else(b);
+        w_local_get(b, 21); w_f64_const(b, -8640000086400000.0); w_f64_ge(b);
+        w_local_get(b, 21); w_f64_const(b, 8640000086400000.0); w_f64_lt(b); w_i32_and(b); w_i32_eqz(b);
+        w_plain_kind(b, OK_PLAIN_DATETIME); w_local_get(b, 21); w_f64_const(b, -8640000086400000.0); w_f64_eq(b);
+        w_i32_and(b); w_local_get(b, 34); w_f64_const(b, 0.0); w_f64_eq(b); w_i32_and(b); w_i32_or(b);
+    w_end(b);
     w_instant_check(b, wm, rt, m);
 }
 
 fn w_plain_new(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
-    w_plain_kind(b, OK_PLAIN_DATE);
+    w_plain_kind(b, OK_PLAIN_DATE); w_plain_partial(b); w_i32_or(b);
     w_if(b, WT_VOID);
         w_plain_midnight(b); w_local_set(b, 21); w_f64_const(b, 0.0); w_local_set(b, 34);
-        w_global_get(b, rt.g_plain_date); w_local_set(b, 9);
+        w_plain_partial(b);
+        w_if(b, WT_VOID);
+            // Preserve explicit reference fields on constructor calls and copies.
+            w_is_op(b, BI_PLAIN_CTOR); w_i32_eqz(b); w_local_get(b, 18); w_i64_eqz(b); w_i32_and(b);
+            w_if(b, WT_VOID);
+                w_plain_range(b, wm, rt, m); w_date_split(b);
+                w_plain_kind(b, OK_MONTH_DAY);
+                w_if(b, WT_VOID); w_f64_const(b, 1972.0); w_local_set(b, 24);
+                w_else(b); w_f64_const(b, 1.0); w_local_set(b, 26); w_end(b);
+                w_civil_join(b);
+            w_end(b);
+            w_global_get(b, rt.g_month_day); w_global_get(b, rt.g_year_month); w_plain_kind(b, OK_MONTH_DAY); w_select(b); w_local_set(b, 9);
+        w_else(b); w_global_get(b, rt.g_plain_date); w_local_set(b, 9); w_end(b);
     w_else(b);
         w_plain_kind(b, OK_PLAIN_TIME);
         w_if(b, WT_VOID);
@@ -192,26 +230,76 @@ fn w_plain_join(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_civil_join(b);
 }
 
+// Month-days and year-months retain a reference ISO date. Constructors
+// can specify it explicitly, conversions use 1972 or the first of the month.
+fn w_partial_ctor(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_plain_kind(b, OK_MONTH_DAY);
+    w_if(b, WT_VOID);
+        for k in 2 { w_bi_arg(b, k); w_local_set(b, 15); w_plain_number(b, wm, rt, m, 25 + k); }
+        w_f64_const(b, 1972.0); w_local_set(b, 24);
+    w_else(b);
+        for k in 2 { w_bi_arg(b, k); w_local_set(b, 15); w_plain_number(b, wm, rt, m, 24 + k); }
+        w_f64_const(b, 1.0); w_local_set(b, 26);
+    w_end(b);
+    w_iso_calendar(b, wm, rt, m, 2);
+    w_bi_arg(b, 3); w_local_tee(b, 15); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
+    w_if(b, WT_VOID);
+        w_plain_kind(b, OK_MONTH_DAY);
+        w_if(b, WT_VOID); w_plain_number(b, wm, rt, m, 24);
+        w_else(b); w_plain_number(b, wm, rt, m, 26); w_end(b);
+    w_end(b);
+}
+
+fn w_plain_partial(b: u8[>..]&) {
+    w_local_get(b, 12); w_i32_const(b, OK_MONTH_DAY); w_i32_ge_u(b);
+}
+
+fn w_plain_has_time(b: u8[>..]&) {
+    w_plain_kind(b, OK_PLAIN_TIME); w_plain_kind(b, OK_PLAIN_DATETIME); w_i32_or(b);
+}
+
+fn w_partial_date(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_bi_arg(b, 0); w_local_set(b, 16);
+    w_is_objlike_local(b, 16); w_i32_eqz(b);
+    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected date fields"); w_end(b);
+    w_date_split(b);
+    w_local_get(b, 16); w_plain_kind(b, OK_MONTH_DAY);
+    w_if(b, WT_I64); w_push_static_str(b, wm, rt, m, "year"); w_else(b); w_push_static_str(b, wm, rt, m, "day"); w_end(b);
+    w_call(b, rt.fn_prop_get); w_local_tee(b, 15); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
+    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Missing date field"); w_end(b);
+    w_plain_kind(b, OK_MONTH_DAY);
+    w_if(b, WT_VOID); w_plain_number(b, wm, rt, m, 24);
+    w_else(b);
+        w_plain_number(b, wm, rt, m, 26);
+        w_local_get(b, 26); w_f64_const(b, 1.0); w_f64_lt(b); w_instant_check(b, wm, rt, m);
+        w_local_get(b, 26); w_f64_const(b, 31.0); w_f64_min(b); w_local_set(b, 26);
+    w_end(b);
+    w_plain_regulate_day(b, wm, rt, m); w_civil_join(b);
+}
+
 fn w_plain_ctor(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 4); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
     w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Temporal constructor requires new"); w_end(b);
-    w_plain_kind(b, OK_PLAIN_TIME);
-    w_if(b, WT_VOID);
-        w_f64_const(b, 1970.0); w_local_set(b, 24);
-        w_f64_const(b, 1.0); w_local_set(b, 25); w_f64_const(b, 1.0); w_local_set(b, 26);
+    w_plain_partial(b); w_if(b, WT_VOID); w_partial_ctor(b, wm, rt, m);
     w_else(b);
-        for k in 3 { w_bi_arg(b, k); w_local_set(b, 15); w_plain_number(b, wm, rt, m, 24 + k); }
-        w_plain_kind(b, OK_PLAIN_DATE);
-        w_if(b, WT_VOID); w_iso_calendar(b, wm, rt, m, 3); w_end(b);
-    w_end(b);
-    w_plain_kind(b, OK_PLAIN_DATE); w_i32_eqz(b);
-    w_if(b, WT_VOID);
-        for k in 6 {
-            w_plain_kind(b, OK_PLAIN_TIME); w_if(b, WT_I64); w_bi_arg(b, k); w_else(b); w_bi_arg(b, k + 3); w_end(b);
-            w_local_tee(b, 15); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
-            w_if(b, WT_VOID); w_plain_number(b, wm, rt, m, 27 + k); w_end(b);
-        }
-        w_plain_kind(b, OK_PLAIN_DATETIME); w_if(b, WT_VOID); w_iso_calendar(b, wm, rt, m, 9); w_end(b);
+        w_plain_kind(b, OK_PLAIN_TIME);
+        w_if(b, WT_VOID);
+            w_f64_const(b, 1970.0); w_local_set(b, 24);
+            w_f64_const(b, 1.0); w_local_set(b, 25); w_f64_const(b, 1.0); w_local_set(b, 26);
+        w_else(b);
+            for k in 3 { w_bi_arg(b, k); w_local_set(b, 15); w_plain_number(b, wm, rt, m, 24 + k); }
+            w_plain_kind(b, OK_PLAIN_DATE);
+            w_if(b, WT_VOID); w_iso_calendar(b, wm, rt, m, 3); w_end(b);
+        w_end(b);
+        w_plain_kind(b, OK_PLAIN_DATE); w_i32_eqz(b);
+        w_if(b, WT_VOID);
+            for k in 6 {
+                w_plain_kind(b, OK_PLAIN_TIME); w_if(b, WT_I64); w_bi_arg(b, k); w_else(b); w_bi_arg(b, k + 3); w_end(b);
+                w_local_tee(b, 15); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
+                w_if(b, WT_VOID); w_plain_number(b, wm, rt, m, 27 + k); w_end(b);
+            }
+            w_plain_kind(b, OK_PLAIN_DATETIME); w_if(b, WT_VOID); w_iso_calendar(b, wm, rt, m, 9); w_end(b);
+        w_end(b);
     w_end(b);
     w_i32_const(b, 1); w_local_set(b, 13);
     w_plain_join(b, wm, rt, m);
@@ -233,6 +321,15 @@ fn w_plain_bag(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 16); w_push_static_str(b, wm, rt, m, "calendar"); w_call(b, rt.fn_prop_get);
         w_local_tee(b, 15); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
         w_if(b, WT_VOID);
+            w_has_tag_local(b, 15, TAG_OBJ);
+            w_if(b, WT_VOID);
+                w_local_get(b, 15); w_i32_wrap_i64(b); w_i32_load(b, 0); w_local_set(b, 5);
+                w_local_get(b, 5); w_i32_const(b, OK_ZONED); w_i32_eq(b);
+                for k in 5 {
+                    if k != 2 { w_local_get(b, 5); w_i32_const(b, OK_PLAIN_DATE + k); w_i32_eq(b); w_i32_or(b); }
+                }
+                w_if(b, WT_VOID); w_push_static_str(b, wm, rt, m, "iso8601"); w_local_set(b, 15); w_end(b);
+            w_end(b);
             w_has_tag_local(b, 15, TAG_STR); w_i32_eqz(b);
             w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected calendar identifier"); w_end(b);
             w_i32_const(b, BI_STR_TO_LOWER); w_local_get(b, 15); w_local_get(b, 2); w_i32_const(b, 0);
@@ -246,8 +343,12 @@ fn w_plain_bag(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_end(b);
         w_end(b);
     w_end(b);
+    w_plain_kind(b, OK_YEAR_MONTH); w_if(b, WT_VOID); w_f64_const(b, 1.0); w_local_set(b, 26); w_end(b);
     for k in order {
-        w_plain_kind(b, if k < 3 { OK_PLAIN_TIME } else { OK_PLAIN_DATE }); w_i32_eqz(b);
+        if k < 3 {
+            w_plain_kind(b, OK_PLAIN_TIME); w_i32_eqz(b);
+            if k == 2 { w_plain_kind(b, OK_YEAR_MONTH); w_i32_eqz(b); w_i32_and(b); }
+        } else { w_plain_has_time(b); }
         w_if(b, WT_VOID);
             w_local_get(b, 16); w_push_static_str(b, wm, rt, m, names[k]); w_call(b, rt.fn_prop_get);
             w_local_tee(b, 15); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
@@ -258,7 +359,12 @@ fn w_plain_bag(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 }
                 w_i32_const(b, 1); w_local_set(b, 11);
             w_else(b);
-                if k == 0 || k == 2 { w_type_error(b, wm, rt, m, "Missing date field"); }
+                if k == 0 {
+                    w_plain_kind(b, OK_MONTH_DAY);
+                    w_if(b, WT_VOID); w_f64_const(b, 1972.0); w_local_set(b, 24);
+                    w_else(b); w_type_error(b, wm, rt, m, "Missing year"); w_end(b);
+                }
+                if k == 2 { w_type_error(b, wm, rt, m, "Missing day"); }
             w_end(b);
             if k == 1 {
                 w_local_get(b, 16); w_push_static_str(b, wm, rt, m, "monthCode"); w_call(b, rt.fn_prop_get);
@@ -313,7 +419,8 @@ fn w_plain_from(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_is_objlike_local(b, 16); w_i32_eqz(b);
         w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected ISO string or object"); w_end(b);
         w_local_get(b, 16); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 0); w_local_set(b, 10);
-        w_local_get(b, 10); w_local_get(b, 12); w_i32_eq(b);
+        w_local_get(b, 10); w_local_get(b, 12); w_i32_eq(b); w_local_tee(b, 5); w_i64_extend_i32_u(b); w_local_set(b, 18);
+        w_local_get(b, 5);
         w_local_get(b, 10); w_i32_const(b, OK_PLAIN_DATETIME); w_i32_eq(b); w_i32_or(b);
         w_local_get(b, 10); w_i32_const(b, OK_PLAIN_DATE); w_i32_eq(b); w_plain_kind(b, OK_PLAIN_DATETIME); w_i32_and(b); w_i32_or(b);
         w_local_get(b, 10); w_i32_const(b, OK_ZONED); w_i32_eq(b); w_i32_or(b);
@@ -334,7 +441,7 @@ fn w_plain_from(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
 
 fn w_plain_convert(b: u8[>..]&, rt: const RtPlan&, arg: i64) {
     w_bi_arg(b, arg); w_local_set(b, 15);
-    for k in 3 {
+    for k in 5 {
         w_plain_kind(b, OK_PLAIN_DATE + k);
         w_if(b, WT_VOID); w_builtin_one(b, rt, BI_PLAIN_FROM + k * PLAIN_STRIDE, 15, 11); w_local_set(b, 16); w_end(b);
     }
@@ -391,16 +498,20 @@ fn w_plain_text(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 w_end(b);
             w_end(b);
         w_end(b);
-        w_plain_kind(b, OK_PLAIN_DATE); w_i32_eqz(b);
+        w_plain_has_time(b);
         w_if(b, WT_VOID); w_plain_clock_options(b, wm, rt, m); w_end(b);
     w_end(b);
     w_date_split(b); w_i32_const(b, MEM_TMP_BUF); w_local_set(b, 5);
     w_plain_kind(b, OK_PLAIN_TIME); w_i32_eqz(b);
     w_if(b, WT_VOID);
-        w_date_year_text(b, true); w_date_char(b, 45); w_date_digits(b, 25, 2); w_date_char(b, 45); w_date_digits(b, 26, 2);
+        w_plain_kind(b, OK_MONTH_DAY); w_i32_eqz(b); w_local_get(b, 13); w_i32_or(b);
+        w_if(b, WT_VOID); w_date_year_text(b, true); w_date_char(b, 45); w_end(b);
+        w_date_digits(b, 25, 2);
+        w_plain_kind(b, OK_YEAR_MONTH); w_i32_eqz(b); w_local_get(b, 13); w_i32_or(b);
+        w_if(b, WT_VOID); w_date_char(b, 45); w_date_digits(b, 26, 2); w_end(b);
     w_end(b);
     w_plain_kind(b, OK_PLAIN_DATETIME); w_if(b, WT_VOID); w_date_char(b, 84); w_end(b);
-    w_plain_kind(b, OK_PLAIN_DATE); w_i32_eqz(b);
+    w_plain_has_time(b);
     w_if(b, WT_VOID); instant_clock_text(b); w_end(b);
     w_i32_const(b, MEM_TMP_BUF); w_local_get(b, 5); w_i32_const(b, MEM_TMP_BUF); w_i32_sub(b);
     w_call(b, rt.fn_str_alloc); w_local_set(b, 15);
@@ -512,7 +623,12 @@ fn emit_plain(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_bi_case(b, BI_PLAIN_ZONE);
         w_bi_arg(b, 0); w_local_set(b, 16); w_zoned_local(b, wm, rt, m);
     w_end(b);
-    w_bi_case(b, BI_PLAIN_DATE); w_i32_const(b, OK_PLAIN_DATE); w_local_set(b, 12); w_end(b);
+    w_bi_case(b, BI_PLAIN_TO_MD); w_i32_const(b, OK_MONTH_DAY); w_local_set(b, 12); w_plain_new(b, wm, rt, m); w_end(b);
+    w_bi_case(b, BI_PLAIN_TO_YM); w_i32_const(b, OK_YEAR_MONTH); w_local_set(b, 12); w_plain_new(b, wm, rt, m); w_end(b);
+    w_bi_case(b, BI_PLAIN_DATE);
+        w_plain_partial(b); w_if(b, WT_VOID); w_partial_date(b, wm, rt, m); w_end(b);
+        w_i32_const(b, OK_PLAIN_DATE); w_local_set(b, 12);
+    w_end(b);
     w_bi_case(b, BI_PLAIN_TIME); w_i32_const(b, OK_PLAIN_TIME); w_local_set(b, 12); w_end(b);
     w_bi_case(b, BI_PLAIN_DATETIME);
         w_bi_arg(b, 0); w_local_tee(b, 15); w_i64_const(b, JS_UNDEF); w_i64_ne(b);

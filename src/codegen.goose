@@ -1332,6 +1332,8 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.g_plain_date = wm_add_global_i32(wm, true, 0);
     rt.g_plain_datetime = wm_add_global_i32(wm, true, 0);
     rt.g_plain_time = wm_add_global_i32(wm, true, 0);
+    rt.g_month_day = wm_add_global_i32(wm, true, 0);
+    rt.g_year_month = wm_add_global_i32(wm, true, 0);
     rt.g_instant_proto = wm_add_global_i32(wm, true, 0);
     rt.g_date_proto = wm_add_global_i32(wm, true, 0);
     rt.g_dv_proto = wm_add_global_i32(wm, true, 0);

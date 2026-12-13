@@ -34,6 +34,8 @@ const OK_DURATION: i64 = 31;
 const OK_PLAIN_DATE: i64 = 32;
 const OK_PLAIN_DATETIME: i64 = 33;
 const OK_PLAIN_TIME: i64 = 34;
+const OK_MONTH_DAY: i64 = 35;
+const OK_YEAR_MONTH: i64 = 36;
 const OK_INSTANT: i64 = 29;
 const OK_DATE: i64 = 7;
 const OK_PROMISE: i64 = 8;
@@ -501,7 +503,7 @@ const BI_DURATION_ROUND: i64 = 605;
 
 // PlainDate, PlainDateTime and PlainTime share method offsets. The
 // runtime normalizes each range before dispatching to the civil helpers.
-const PLAIN_STRIDE: i64 = 40;
+const PLAIN_STRIDE: i64 = 48;
 const BI_PLAIN_CTOR: i64 = 610;
 const BI_PLAIN_FROM: i64 = 611;
 const BI_PLAIN_COMPARE: i64 = 612;
@@ -520,6 +522,8 @@ const BI_PLAIN_ADD: i64 = 646;
 const BI_PLAIN_SUBTRACT: i64 = 647;
 const BI_PLAIN_SINCE: i64 = 648;
 const BI_PLAIN_UNTIL: i64 = 649;
+const BI_PLAIN_TO_MD: i64 = 650;
+const BI_PLAIN_TO_YM: i64 = 651;
 const BI_PERF_NOW: i64 = 208;
 const BI_ABUF_IS_VIEW: i64 = 270;
 const BI_DETACH_BUFFER: i64 = 271;
@@ -721,6 +725,8 @@ root struct RtPlan {
     g_plain_date: i64 = -1,
     g_plain_datetime: i64 = -1,
     g_plain_time: i64 = -1,
+    g_month_day: i64 = -1,
+    g_year_month: i64 = -1,
     g_instant_proto: i64 = -1,
     g_date_proto: i64 = -1,
     g_dv_proto: i64 = -1,

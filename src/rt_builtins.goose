@@ -44,40 +44,47 @@ fn w_named_intrinsic(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, name:
 }
 
 fn w_init_plain(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
-    let names: const u8[:][3] = ["PlainDate", "PlainDateTime", "PlainTime"];
-    let tags: const u8[:][3] = ["Temporal.PlainDate", "Temporal.PlainDateTime", "Temporal.PlainTime"];
+    let names: const u8[:][5] = ["PlainDate", "PlainDateTime", "PlainTime", "PlainMonthDay", "PlainYearMonth"];
+    let tags: const u8[:][5] = ["Temporal.PlainDate", "Temporal.PlainDateTime", "Temporal.PlainTime", "Temporal.PlainMonthDay", "Temporal.PlainYearMonth"];
     let fields: const u8[:][23] = [
         "year", "month", "day", "hour", "minute", "second", "millisecond", "microsecond", "nanosecond",
         "monthCode", "dayOfWeek", "dayOfYear", "weekOfYear", "yearOfWeek", "inLeapYear", "daysInMonth",
         "monthsInYear", "daysInWeek", "daysInYear", "hoursInDay", "era", "eraYear", "calendarId"
     ];
-    for k in 3 {
+    for k in 5 {
         let base = k * PLAIN_STRIDE;
-        let proto = if k == 0 { rt.g_plain_date } else if k == 1 { rt.g_plain_datetime } else { rt.g_plain_time };
+        let proto = if k == 0 { rt.g_plain_date } else if k == 1 { rt.g_plain_datetime } else if k == 2 { rt.g_plain_time } else if k == 3 { rt.g_month_day } else { rt.g_year_month };
         w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, proto);
-        w_def_ctor(b, wm, rt, m, 1, 2, names[k], BI_PLAIN_CTOR + base, if k == 2 { 0 } else { 3 }, proto);
+        w_def_ctor(b, wm, rt, m, 1, 2, names[k], BI_PLAIN_CTOR + base, if k == 2 { 0 } else if k >= 3 { 2 } else { 3 }, proto);
         w_def_builtin(b, wm, rt, m, 2, "from", BI_PLAIN_FROM + base, 1);
-        w_def_builtin(b, wm, rt, m, 2, "compare", BI_PLAIN_COMPARE + base, 2);
+        if k != 3 { w_def_builtin(b, wm, rt, m, 2, "compare", BI_PLAIN_COMPARE + base, 2); }
         w_global_get(b, proto); w_local_set(b, 1);
         w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
         w_push_static_str(b, wm, rt, m, tags[k]); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
         for j in 23 {
             let time = j >= 3 && j < 9;
-            if j != 19 && ((time && k != 0) || (!time && k != 2)) {
+            let md = j == 2 || j == 9 || j == 22;
+            let ym = j == 0 || j == 1 || j == 9 || (j >= 14 && j <= 16) || j == 18 || j >= 20;
+            if (k == 3 && md) || (k == 4 && ym) || (k < 3 && j != 19 && ((time && k != 0) || (!time && k != 2))) {
                 w_intrinsic_getter(b, wm, rt, m, fields[j], BI_PLAIN_YEAR + j + base);
             }
         }
-        w_def_builtin(b, wm, rt, m, 1, "add", BI_PLAIN_ADD + base, 1);
-        w_def_builtin(b, wm, rt, m, 1, "subtract", BI_PLAIN_SUBTRACT + base, 1);
+        if k < 3 { w_def_builtin(b, wm, rt, m, 1, "add", BI_PLAIN_ADD + base, 1); }
+        if k < 3 { w_def_builtin(b, wm, rt, m, 1, "subtract", BI_PLAIN_SUBTRACT + base, 1); }
         w_def_builtin(b, wm, rt, m, 1, "equals", BI_PLAIN_EQUALS + base, 1);
         w_def_builtin(b, wm, rt, m, 1, "toString", BI_PLAIN_STRING + base, 0);
         w_def_builtin(b, wm, rt, m, 1, "toJSON", BI_PLAIN_JSON + base, 0);
-        w_def_builtin(b, wm, rt, m, 1, "since", BI_PLAIN_SINCE + base, 1);
-        w_def_builtin(b, wm, rt, m, 1, "until", BI_PLAIN_UNTIL + base, 1);
+        if k < 3 { w_def_builtin(b, wm, rt, m, 1, "since", BI_PLAIN_SINCE + base, 1); }
+        if k < 3 { w_def_builtin(b, wm, rt, m, 1, "until", BI_PLAIN_UNTIL + base, 1); }
         w_def_builtin(b, wm, rt, m, 1, "toLocaleString", BI_PLAIN_LOCALE + base, 0);
         w_def_builtin(b, wm, rt, m, 1, "valueOf", BI_PLAIN_VALUE + base, 0);
-        if k != 0 { w_def_builtin(b, wm, rt, m, 1, "round", BI_PLAIN_ROUND + base, 1); }
-        if k != 2 { w_def_builtin(b, wm, rt, m, 1, "toZonedDateTime", BI_PLAIN_ZONE + base, 1); }
+        if k == 1 || k == 2 { w_def_builtin(b, wm, rt, m, 1, "round", BI_PLAIN_ROUND + base, 1); }
+        if k < 2 { w_def_builtin(b, wm, rt, m, 1, "toZonedDateTime", BI_PLAIN_ZONE + base, 1); }
+        if k < 2 {
+            w_def_builtin(b, wm, rt, m, 1, "toPlainMonthDay", BI_PLAIN_TO_MD + base, 0);
+            w_def_builtin(b, wm, rt, m, 1, "toPlainYearMonth", BI_PLAIN_TO_YM + base, 0);
+        }
+        if k >= 3 { w_def_builtin(b, wm, rt, m, 1, "toPlainDate", BI_PLAIN_DATE + base, 1); }
         if k == 0 { w_def_builtin(b, wm, rt, m, 1, "toPlainDateTime", BI_PLAIN_DATETIME, 0); }
         if k == 1 {
             w_def_builtin(b, wm, rt, m, 1, "toPlainDate", BI_PLAIN_DATE + base, 0);
@@ -4144,7 +4151,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_call(b, rt.fn_duration); w_return(b);
     w_end(b);
     emit_instant_methods(b, wm, rt, m);
-    w_local_get(b, 0); w_i32_const(b, BI_PLAIN_CTOR); w_i32_sub(b); w_i32_const(b, 3 * PLAIN_STRIDE); w_i32_lt_u(b);
+    w_local_get(b, 0); w_i32_const(b, BI_PLAIN_CTOR); w_i32_sub(b); w_i32_const(b, 5 * PLAIN_STRIDE); w_i32_lt_u(b);
     w_if(b, WT_VOID);
         for i in 5 { w_local_get(b, i); }
         w_call(b, rt.fn_plain); w_return(b);
