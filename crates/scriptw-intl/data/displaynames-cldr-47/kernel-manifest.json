@@ -6,14 +6,14 @@
       "sha256": "8a6e8e0f201da7f1ef56f27460731a017f7d1480433fdbe9c1568e0719e2c5fa"
     },
     {
-      "bytes": 143016,
+      "bytes": 143042,
       "path": "crates/scriptw-aot-wasm/src/emit.rs",
-      "sha256": "9b7e33e608e8efd9b29fc13dd562e583b81950b772e373d5469ea289b3ec4f88"
+      "sha256": "ad00dcdd3cfaccb26ac454435e10226c37580250d2b828a13585c52b9df28935"
     },
     {
-      "bytes": 126507,
+      "bytes": 126400,
       "path": "crates/scriptw-aot-wasm/src/emit/module_assembly.rs",
-      "sha256": "af2c21817a41721485428a13818f40741a8c7ee95320dfaae11a24b3a7934892"
+      "sha256": "5bc1f0c2707cfdea38f589c8125458ac4ff841da3b0dcbe4ec509873c18479b4"
     },
     {
       "bytes": 37057,
@@ -623,7 +623,7 @@
       "version": "0.10.9"
     }
   ],
-  "provider_data_sha256": "2aef5792670ba7ef4682981cd4bea1e7c1910c060648d64f33cdb545a4d2b750",
+  "provider_data_sha256": "fd5c6fa0d953918a41384b4a59f6916d2601e3d1faf02a738ad527c186ad7c4c",
   "schema_version": 1,
   "scope": "actual immutable image admission, retained selected data owners, checked native algorithm, primitive codecs, host consumer and captured CLDR inputs; tests and self identities excluded; runtime acceptance pending",
   "service": "DisplayNames",

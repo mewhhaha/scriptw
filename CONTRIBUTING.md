@@ -502,9 +502,41 @@ The harness checks all three outputs and rotates launch order. Compare only prog
 
 #### Static runner for Linux x86-64
 
-On Linux x86-64 with glibc, lld and the static C libraries installed, build the full runner with `python3 -B scripts/limited_verification.py -- cargo build-runner-static`. This Cargo alias applies static PIE linking and packed relative relocations to the final executable only. It retains support for linked and standalone images. The executable includes the C runtime, which increases its size and requires a rebuild to pick up C runtime updates.
+A native Linux x86-64 GNU release build of `scriptw-run` selects static PIE with packed relative relocations when it detects the workspace’s default linker flags, glibc 2.36 or newer, lld with input remapping and the static system archives. This affects only the runner executable. It supports both linked and standalone images. The executable includes the C runtime, which increases its size and requires a rebuild to pick up C runtime updates.
 
-Copy the result out of `target/release/scriptw-run` before rebuilding the dynamically linked runner. Use the same images from the same compiler for both links. Rebuild the compiler if the source fingerprint changed.
+Other targets, custom linkers and builds missing prerequisites retain the toolchain’s normal link mode. Use `file target/release/scriptw-run` to check the result. To compare links, save each binary before the next build and use the same precompiled images for both.
+
+```sh
+SCRIPTW_RUN_DYNAMIC=1 python3 -B scripts/limited_verification.py -- cargo build --locked --release -p scriptw-run --bin scriptw-run
+cp target/release/scriptw-run target/release/scriptw-run-dynamic
+python3 -B scripts/limited_verification.py -- cargo build --locked --release -p scriptw-run --bin scriptw-run
+file target/release/scriptw-run target/release/scriptw-run-dynamic
+```
+
+The explicit `cargo build-runner-static` alias requests static CRT linking from rustc on Linux x86-64. It requires the static libraries and a glibc that supports packed relative relocations.
+
+#### Diagnosing launch costs and standalone size
+
+On Linux, build the diagnostic runner against the same source and feature set as the image producer. For a static comparison on the glibc and lld setup above, run these commands with `image` set to a trusted, matching `.swep` file.
+
+```sh
+python3 -B scripts/limited_verification.py -- cargo rustc --release --locked -p scriptw-run --example launch_profile -- -C target-feature=+crt-static -C link-arg=-Wl,-z,pack-relative-relocs
+python3 -B scripts/limited_verification.py -- target/release/examples/launch_profile "$image"
+```
+
+The program keeps stdout intact and prints a tab-separated report on stderr after dropping the runtime. CPU time, minor faults, allocation calls and requested bytes are phase deltas. Live bytes and the high-water mark are process totals. These counters include the profiler's own Rust allocations and exclude memory mappings and managed Wasm objects. The first interval starts at process creation. The last ends before the report and process exit. Use the ordinary runner for end-to-end comparisons.
+
+To trace standalone size, set `source_file` to the input and `aot` to the pinned wtime executable from the next section. Use a distinct output directory per invocation. The sidecar names surviving functions and records direct calls, function references, signatures and data uses. The Python tool uses GNU `readelf` to match wtime's DWARF line ranges to Wasm byte offsets.
+
+```sh
+out=$(mktemp -d target/size-map.XXXXXX)
+SCRIPTW_WASI_MAP_PATH="$out/map.tsv" python3 -B scripts/limited_verification.py -- target/release/scriptw --jobs 1 build wasi "$source_file" -o "$out/app.wasm"
+python3 -B scripts/limited_verification.py -- "$aot" "$out/app.wasm" --backend x64 --opt-size -o "$out/app"
+python3 -B scripts/limited_verification.py -- "$aot" "$out/app.wasm" --backend x64 --opt-size --debug-info -o "$out/debug"
+python3 -B scripts/limited_verification.py -- python3 -B scripts/wasi-size-map.py "$out/app.wasm" "$out/map.tsv" --native "$out/app" "$out/debug" > "$out/map.json"
+```
+
+Omit `--native` and its arguments for a Wasm-only report. Count only the ordinary executable for deployment. Unassigned text and bytes outside text remain visible. Direct references alone cannot prove that a function is dead. Keep the module and sidecar together, since subsequent transformations such as Binaryen can change every function index.
 
 #### Standalone WASI launch comparison
 
@@ -549,7 +581,7 @@ python3 -B scripts/limited_verification.py -- "$out/command"
 )
 ```
 
-The archive contains `prepare.py`, `optimize.py`, `time.py` and `results.py` in `scripts`. The timing harness needs the previous static runner with its own images and the previous wtime size build. It checks hashes before rotating all eight deployments. Keep the query failure in the results. Only paired successes contribute to the comparison.
+The [default runner comparison](docs/rust-rewrite/assets/local-20261212/porffor-startup.json.xz) contains `prepare.py`, `optimize.py`, `time.py` and `results.py` in `scripts`. The timing harness uses the previous dynamic runner with its own images and the previous wtime size build. It checks hashes before rotating all eight deployments. Keep the query failure in the results. Only paired successes contribute to the comparison.
 
 #### Earlier Wasm compiler
 

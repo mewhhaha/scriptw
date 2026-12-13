@@ -1,4 +1,4 @@
-//! Outline repeated, typed GC allocations in the validated native-only program.
+//! Outline repeated, typed GC allocations in validated modules for native and WASI deployment.
 //! Existing type indices, function indices and recursive groups remain intact.
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
@@ -174,7 +174,7 @@ fn append_entries(input: &[u8], count: u32, extra: &[u8]) -> Result<Vec<u8>, Str
     Ok(section)
 }
 
-pub(super) fn outline(bytes: &[u8]) -> Result<Option<Vec<u8>>, String> {
+pub(crate) fn outline(bytes: &[u8]) -> Result<Option<Vec<u8>>, String> {
     let plan = Plan::read(bytes)?;
     let mut counts = BTreeMap::new();
     for body in &plan.bodies {

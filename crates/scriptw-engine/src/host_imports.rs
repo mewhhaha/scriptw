@@ -179,17 +179,10 @@ pub(super) fn register<'module>(
     module: &'module WasmtimeModule,
     additional_names: impl Iterator<Item = &'module str>,
 ) -> Result<(), EngineError> {
-    let mut names = HashSet::new();
-    let mut record_name = |name: &'module str| {
-        names.try_reserve(1).map_err(|error| {
-            EngineError::new(format!("wasmtime host import selection failed: {error}"))
-        })?;
-        names.insert(name);
-        Ok(())
-    };
-    let scanned = wasm_gc_host::ScannedGcHostImports::scan(module, &mut record_name)?;
+    let mut names = HostNames::default();
+    let scanned = wasm_gc_host::ScannedGcHostImports::scan(module, |name| names.record(name))?;
     for name in additional_names {
-        record_name(name)?;
+        names.record(name)?;
     }
     register_selected(linker, Some(module), &names, scanned)
 }
@@ -201,21 +194,56 @@ pub(super) fn resolve_fixed(
     name: &str,
 ) -> wasmtime::Result<WasmtimeExtern> {
     let mut linker = WasmtimeLinker::new(store.as_context().engine());
-    register_selected(
-        &mut linker,
-        None,
-        &HashSet::from([name]),
-        Default::default(),
-    )
-    .map_err(wasmtime::Error::new)?;
+    let mut names = HostNames::default();
+    names.record(name).map_err(wasmtime::Error::new)?;
+    register_selected(&mut linker, None, &names, Default::default())
+        .map_err(wasmtime::Error::new)?;
     linker.get(&mut store, WASM_HOST_IMPORT_NAMESPACE, name)
+}
+
+// Standalone modules often need only clocks and output. Record these names
+// inline so their first link needs neither a hash table allocation nor a walk
+// over every GC, agent and math callback. Both sets use the same registration
+// functions and fixed signatures for standalone and linked modules.
+const IO_IMPORTS: [&str; 4] = [
+    WASM_HOST_IMPORT_WALL_CLOCK_MILLIS,
+    WASM_HOST_IMPORT_MONOTONIC_CLOCK_NANOS,
+    WASM_HOST_IMPORT_PRINT_I64,
+    WASM_HOST_IMPORT_PRINT_LINE_UTF8,
+];
+
+#[derive(Default)]
+struct HostNames<'module> {
+    io: [bool; IO_IMPORTS.len()],
+    other: HashSet<&'module str>,
+}
+
+impl<'module> HostNames<'module> {
+    fn record(&mut self, name: &'module str) -> Result<(), EngineError> {
+        if let Some(index) = IO_IMPORTS.iter().position(|&item| item == name) {
+            self.io[index] = true;
+        } else {
+            self.other.try_reserve(1).map_err(|error| {
+                EngineError::new(format!("wasmtime host import selection failed: {error}"))
+            })?;
+            self.other.insert(name);
+        }
+        Ok(())
+    }
+
+    fn contains(&self, name: &str) -> bool {
+        match IO_IMPORTS.iter().position(|&item| item == name) {
+            Some(index) => self.io[index],
+            None => self.other.contains(name),
+        }
+    }
 }
 
 /// Fixed callbacks use our own signatures. The selection of names never
 /// derives a signature from the importing module.
 pub(super) struct FixedHostFunctions<'linker, 'module> {
     pub(super) linker: &'linker mut WasmtimeLinker<WasmHostState>,
-    names: Option<&'linker HashSet<&'module str>>,
+    names: Option<&'linker HostNames<'module>>,
 }
 
 impl FixedHostFunctions<'_, '_> {
@@ -250,44 +278,19 @@ impl<'linker> FixedHostFunctions<'linker, '_> {
 fn register_selected(
     linker: &mut WasmtimeLinker<WasmHostState>,
     print_caller: Option<&WasmtimeModule>,
-    names: &HashSet<&str>,
+    names: &HostNames<'_>,
     scanned: wasm_gc_host::ScannedGcHostImports<'_>,
 ) -> Result<(), EngineError> {
     let mut linker = FixedHostFunctions {
         linker,
         names: Some(names),
     };
-    linker
-        .func_wrap(
-            WASM_HOST_IMPORT_NAMESPACE,
-            WASM_HOST_IMPORT_REJECT_RUNTIME_SEMANTICS,
-            wasm_reject_runtime_semantics,
-        )
-        .map_err(|err| EngineError::new(format!("wasmtime linker setup failed: {err}")))?;
-    linker
-        .func_wrap(
-            WASM_HOST_IMPORT_NAMESPACE,
-            WASM_HOST_IMPORT_AGENT_CAN_SUSPEND,
-            |caller: WasmtimeCaller<'_, WasmHostState>| -> i32 {
-                i32::from(caller.data().can_block)
-            },
-        )
-        .map_err(|err| EngineError::new(format!("wasmtime linker setup failed: {err}")))?;
-    wasm_gc_host::link_scanned(&mut linker, scanned)?;
-    linker
-        .func_wrap(
-            WASM_HOST_IMPORT_NAMESPACE,
-            WASM_HOST_IMPORT_AGENT_CALL,
-            wasm_agent_host::agent_call,
-        )
-        .map_err(|err| EngineError::new(format!("wasmtime linker setup failed: {err}")))?;
-    linker
-        .func_wrap(
-            WASM_HOST_IMPORT_NAMESPACE,
-            WASM_HOST_IMPORT_RANDOM_F64,
-            wasm_random_f64,
-        )
-        .map_err(|err| EngineError::new(format!("wasmtime linker setup failed: {err}")))?;
+    if !names.other.is_empty() {
+        register_extended(&mut linker, scanned)?;
+    }
+    if !names.io.iter().any(|&selected| selected) {
+        return Ok(());
+    }
     linker
         .func_wrap(
             WASM_HOST_IMPORT_NAMESPACE,
@@ -314,18 +317,6 @@ fn register_selected(
                     .monotonic_instant()
                     .saturating_duration_since(caller.data().monotonic_clock_origin)
                     .as_i64_saturating()
-            },
-        )
-        .map_err(|err| EngineError::new(format!("wasmtime linker setup failed: {err}")))?;
-    linker
-        .func_wrap(
-            WASM_HOST_IMPORT_NAMESPACE,
-            WASM_HOST_IMPORT_SLEEP_NANOS,
-            |_caller: WasmtimeCaller<'_, WasmHostState>, nanos: i64| {
-                let Ok(nanos) = u64::try_from(nanos) else {
-                    return;
-                };
-                std::thread::sleep(std::time::Duration::from_nanos(nanos.min(1_000_000)));
             },
         )
         .map_err(|err| EngineError::new(format!("wasmtime linker setup failed: {err}")))?;
@@ -414,6 +405,56 @@ fn register_selected(
                     }
                     _ => unreachable!("memory kind was validated before allocation"),
                 }
+            },
+        )
+        .map_err(|err| EngineError::new(format!("wasmtime linker setup failed: {err}")))?;
+    Ok(())
+}
+
+fn register_extended(
+    linker: &mut FixedHostFunctions<'_, '_>,
+    scanned: wasm_gc_host::ScannedGcHostImports<'_>,
+) -> Result<(), EngineError> {
+    linker
+        .func_wrap(
+            WASM_HOST_IMPORT_NAMESPACE,
+            WASM_HOST_IMPORT_REJECT_RUNTIME_SEMANTICS,
+            wasm_reject_runtime_semantics,
+        )
+        .map_err(|err| EngineError::new(format!("wasmtime linker setup failed: {err}")))?;
+    linker
+        .func_wrap(
+            WASM_HOST_IMPORT_NAMESPACE,
+            WASM_HOST_IMPORT_AGENT_CAN_SUSPEND,
+            |caller: WasmtimeCaller<'_, WasmHostState>| -> i32 {
+                i32::from(caller.data().can_block)
+            },
+        )
+        .map_err(|err| EngineError::new(format!("wasmtime linker setup failed: {err}")))?;
+    wasm_gc_host::link_scanned(linker, scanned)?;
+    linker
+        .func_wrap(
+            WASM_HOST_IMPORT_NAMESPACE,
+            WASM_HOST_IMPORT_AGENT_CALL,
+            wasm_agent_host::agent_call,
+        )
+        .map_err(|err| EngineError::new(format!("wasmtime linker setup failed: {err}")))?;
+    linker
+        .func_wrap(
+            WASM_HOST_IMPORT_NAMESPACE,
+            WASM_HOST_IMPORT_RANDOM_F64,
+            wasm_random_f64,
+        )
+        .map_err(|err| EngineError::new(format!("wasmtime linker setup failed: {err}")))?;
+    linker
+        .func_wrap(
+            WASM_HOST_IMPORT_NAMESPACE,
+            WASM_HOST_IMPORT_SLEEP_NANOS,
+            |_caller: WasmtimeCaller<'_, WasmHostState>, nanos: i64| {
+                let Ok(nanos) = u64::try_from(nanos) else {
+                    return;
+                };
+                std::thread::sleep(std::time::Duration::from_nanos(nanos.min(1_000_000)));
             },
         )
         .map_err(|err| EngineError::new(format!("wasmtime linker setup failed: {err}")))?;

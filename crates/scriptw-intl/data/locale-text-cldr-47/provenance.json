@@ -35,9 +35,9 @@
     "profile_sha256": "b85256e1db8dc6a087cd02af4e3ca27348f41f545d8ba072beda7e0f1e5a7fd3",
     "sources": [
       {
-        "bytes": 92395,
+        "bytes": 92404,
         "path": "Cargo.lock",
-        "sha256": "e9ca3c4b69879c2e002b04a6a2777399f76a1fd77bfe0561426f3139658be3a3"
+        "sha256": "360190a693e3fefa1242949ab062b750bb07db2f80017b63d7236d6ebc017ca7"
       },
       {
         "bytes": 6699,
@@ -45,14 +45,14 @@
         "sha256": "8a6e8e0f201da7f1ef56f27460731a017f7d1480433fdbe9c1568e0719e2c5fa"
       },
       {
-        "bytes": 126507,
+        "bytes": 126400,
         "path": "crates/scriptw-aot-wasm/src/emit/module_assembly.rs",
-        "sha256": "af2c21817a41721485428a13818f40741a8c7ee95320dfaae11a24b3a7934892"
+        "sha256": "5bc1f0c2707cfdea38f589c8125458ac4ff841da3b0dcbe4ec509873c18479b4"
       },
       {
-        "bytes": 143016,
+        "bytes": 143042,
         "path": "crates/scriptw-aot-wasm/src/emit.rs",
-        "sha256": "9b7e33e608e8efd9b29fc13dd562e583b81950b772e373d5469ea289b3ec4f88"
+        "sha256": "ad00dcdd3cfaccb26ac454435e10226c37580250d2b828a13585c52b9df28935"
       },
       {
         "bytes": 37057,
@@ -77,7 +77,7 @@
       {
         "bytes": 25988,
         "path": "crates/scriptw-intl/data/datetime-cldr-47/kernel-identity.json",
-        "sha256": "60b29b0384b10e06327417d2adf7a5c931fd7ba568e9a1824d1b68b248540193"
+        "sha256": "09b71d9818b0be306bd7da8107a34224122ac69212be08bb10b471eaa3afeba3"
       },
       {
         "bytes": 34690,
@@ -152,7 +152,7 @@
       {
         "bytes": 328,
         "path": "crates/scriptw-intl/src/provider/datetime/identity.rs",
-        "sha256": "5e0ce667ccff217e0aa4063b77ad1e4feacaceaa9ed01f9cc4c48c2a400d69db"
+        "sha256": "4362b4bace43651e6108610379732da104c1e29ad51c8ba2cbd63f6ea55e0daa"
       },
       {
         "bytes": 3906,
@@ -266,7 +266,7 @@
       }
     ]
   },
-  "kernel_sha256": "5f8f0bc295932a4410dd15cca416b10e9a2c250e1acfd06efc2654ca8e78c1d3",
+  "kernel_sha256": "2e2743da6337a741f91f8950aaf773a3051eb1f89f78dec313dbed4d32742d4f",
   "kernel_source_closure": "explicit production module inventory; unknown/missing production source rejects",
   "license": "UNICODE LICENSE V3; exact same-commit pinned LICENSE copied",
   "normative_source": "https://tc39.es/ecma402/#sec-textdirectionoflocale",

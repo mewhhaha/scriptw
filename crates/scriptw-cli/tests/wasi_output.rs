@@ -35,6 +35,7 @@ fn wasi_engine() -> Engine {
     Engine::new(&config).expect("construct Wasmtime WASI engine")
 }
 
+#[derive(Debug)]
 struct WasiRunResult {
     exit_code: i32,
     stdout: String,
@@ -157,6 +158,72 @@ fn wasi_builds_and_executes_minimal_and_heap_scripts() {
 }
 
 #[test]
+fn wasi_installs_number_parsers_without_global_references() {
+    for mode in ["auto", "families"] {
+        let wasm = build_wasi_cli(
+            r#"const b = 2;
+               const a = { get x() { return b; } };
+               print(a.x);
+               print(Number.parseInt("11", a.x));
+               print(Number.parseFloat("1.5px"));"#,
+            "number-layouts.js",
+            &["--pruning", mode],
+        );
+        let result = run_wasi_module(&wasm, b"");
+        assert_eq!(result.exit_code, 0, "{mode}: {result:?}");
+        assert_eq!(result.stdout, "2\n3\n1.5\n");
+        assert!(result.stderr.is_empty());
+    }
+}
+
+#[test]
+fn wasi_object_create_retains_descriptor_validation() {
+    let wasm = build_wasi_cli(
+        r#"print(Object.create({x:7}).x);
+           try { Object.create(null, {x:1}); }
+           catch (error) { print(error instanceof TypeError); }"#,
+        "create.js",
+        &[],
+    );
+    let result = run_wasi_module(&wasm, b"");
+    assert_eq!(result.exit_code, 0, "{result:?}");
+    assert_eq!(result.stdout, "7\ntrue\n");
+    assert!(result.stderr.is_empty());
+}
+
+#[test]
+fn wasi_full_layout_reaches_host_capability_checks() {
+    // A full realm needs Number's parser aliases even without references to
+    // either global. Missing aliases used to abort intrinsic layout generation
+    // before the linker could diagnose the unsupported Math.pow dependency.
+    let dir = temp_dir("full-layout");
+    let source = dir.join("getter.js");
+    fs::write(
+        &source,
+        "const b=2; const a={get x(){return b;}}; print(a.x);",
+    )
+    .unwrap();
+    let out = dir.join("getter.wasm");
+    let capture = run_cli_capture(vec![
+        "build".into(),
+        "wasi".into(),
+        "--pruning".into(),
+        "full".into(),
+        source.to_string_lossy().into_owned(),
+        "-o".into(),
+        out.to_string_lossy().into_owned(),
+    ]);
+    let diagnostic = String::from_utf8_lossy(&capture.stderr);
+    assert_ne!(capture.exit_code, 0);
+    assert!(
+        diagnostic.contains("does not yet support reachable host import `scriptw_host.number_pow`"),
+        "{diagnostic}"
+    );
+    assert!(!out.exists());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn wasi_catches_malformed_uri_without_an_explicit_error_constructor() {
     let wasm = build_wasi_cli(
         r#"try { decodeURIComponent("%E0%A4%A"); } catch (e) { print(e.name); }
@@ -243,4 +310,55 @@ fn wasi_edge_router_matches_scriptw_run_stdout() {
         .strip_suffix("run outcome: ")
         .unwrap();
     assert_eq!(wasi_run.stdout, expected_js_stdout);
+}
+
+#[test]
+fn wasi_json_stringify_preserves_get_order_and_replacer_context() {
+    let source = r#"
+        const child = { toJSON(key) { print(key); return [undefined, "茶"]; } };
+        const root = {
+            get first() { print("get"); this.second = child; return true; },
+            second: 0,
+            skip: undefined
+        };
+        print(JSON.stringify(root));
+        print(JSON.stringify({ keep: [3], drop: 2 }, function(key, value) {
+            if (key === "") print(this[key] === value);
+            if (key === "drop") return undefined;
+            return value;
+        }, 1));
+    "#;
+    let wasm = build_wasi_cli(source, "stringify.js", &[]);
+    let result = run_wasi_module(&wasm, b"");
+    assert_eq!(result.exit_code, 0, "stderr={}", result.stderr);
+    assert_eq!(
+        result.stdout,
+        "get\nsecond\n{\"first\":true,\"second\":[null,\"茶\"]}\ntrue\n{\n \"keep\": [\n  3\n ]\n}\n"
+    );
+    assert!(result.stderr.is_empty());
+}
+
+#[test]
+fn wasi_receiver_definitions_distinguish_updates_from_new_properties() {
+    let source = r#"
+        const record = new Map();
+        Object.defineProperty(record, "old", { writable: true, value: 1 });
+        record.old = 2;
+        record.fresh = 3;
+        print(record.old);
+        print(Object.keys(record).join(","));
+        const list = [];
+        list[2] = record.fresh;
+        list.length = 1;
+        print(list.length);
+        print(list[2]);
+        const accessor = { get item() { return record.old; } };
+        accessor.item = 4;
+        print(accessor.item);
+    "#;
+    let wasm = build_wasi_cli(source, "receiver.js", &[]);
+    let result = run_wasi_module(&wasm, b"");
+    assert_eq!(result.exit_code, 0, "stderr={}", result.stderr);
+    assert_eq!(result.stdout, "2\nfresh\n1\nundefined\n2\n");
+    assert!(result.stderr.is_empty());
 }

@@ -80,9 +80,9 @@
     "profile_sha256": "fcb074bd730a2c73a58a3c11a040a46efb959b35dc8e4a0457d955a7d9d722fe",
     "sources": [
       {
-        "bytes": 92395,
+        "bytes": 92404,
         "path": "Cargo.lock",
-        "sha256": "e9ca3c4b69879c2e002b04a6a2777399f76a1fd77bfe0561426f3139658be3a3"
+        "sha256": "360190a693e3fefa1242949ab062b750bb07db2f80017b63d7236d6ebc017ca7"
       },
       {
         "bytes": 6699,
@@ -90,14 +90,14 @@
         "sha256": "8a6e8e0f201da7f1ef56f27460731a017f7d1480433fdbe9c1568e0719e2c5fa"
       },
       {
-        "bytes": 143016,
+        "bytes": 143042,
         "path": "crates/scriptw-aot-wasm/src/emit.rs",
-        "sha256": "9b7e33e608e8efd9b29fc13dd562e583b81950b772e373d5469ea289b3ec4f88"
+        "sha256": "ad00dcdd3cfaccb26ac454435e10226c37580250d2b828a13585c52b9df28935"
       },
       {
-        "bytes": 126507,
+        "bytes": 126400,
         "path": "crates/scriptw-aot-wasm/src/emit/module_assembly.rs",
-        "sha256": "af2c21817a41721485428a13818f40741a8c7ee95320dfaae11a24b3a7934892"
+        "sha256": "5bc1f0c2707cfdea38f589c8125458ac4ff841da3b0dcbe4ec509873c18479b4"
       },
       {
         "bytes": 37057,
@@ -277,7 +277,7 @@
       {
         "bytes": 25988,
         "path": "crates/scriptw-intl/data/datetime-cldr-47/kernel-identity.json",
-        "sha256": "60b29b0384b10e06327417d2adf7a5c931fd7ba568e9a1824d1b68b248540193"
+        "sha256": "09b71d9818b0be306bd7da8107a34224122ac69212be08bb10b471eaa3afeba3"
       },
       {
         "bytes": 4610,
@@ -297,7 +297,7 @@
       {
         "bytes": 21807,
         "path": "crates/scriptw-intl/data/iana-tzdb-2026a/manifest.json",
-        "sha256": "1a052a7b6f23c87ff93fe5c1a688553d4f88f82388cf87d9210516155da2ee58"
+        "sha256": "b877df340d896b0956db0a19b77769851071aba91d03619c0232e339e283145c"
       },
       {
         "bytes": 51680,
@@ -512,7 +512,7 @@
       {
         "bytes": 328,
         "path": "crates/scriptw-intl/src/provider/datetime/identity.rs",
-        "sha256": "5e0ce667ccff217e0aa4063b77ad1e4feacaceaa9ed01f9cc4c48c2a400d69db"
+        "sha256": "4362b4bace43651e6108610379732da104c1e29ad51c8ba2cbd63f6ea55e0daa"
       },
       {
         "bytes": 8582,
@@ -722,7 +722,7 @@
       {
         "bytes": 565,
         "path": "crates/scriptw-intl/src/provider/named_time_zones/identity.rs",
-        "sha256": "707727e1387f5b69ab5d5fac176288a707cf84f839a3cab165e9d1deab547ddb"
+        "sha256": "3a1cdd005ba7b0777a47ba6bd34880d4c96c6b4b785edbaf945d3cf586aa4aed"
       },
       {
         "bytes": 5089,
@@ -851,7 +851,7 @@
       }
     ]
   },
-  "kernel_sha256": "f1eccf880219ff349c6ff52e1b5fd774facdf0571c6108cfc3812c10305898ba",
+  "kernel_sha256": "545e8551d99ed2581c880c4139e0e5e24ead4de8cea73db1b6d1bbc63d0bfb5a",
   "language_region_selector_count": 0,
   "normative_source": "https://tc39.es/ecma402/#sec-calendarsoflocale",
   "ordering": "calendar preference order; canonical BCP47 aliases; stable uniqueness; runtime filter against actual checked DateTime AvailableCalendars",

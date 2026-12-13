@@ -2048,12 +2048,8 @@ fn emit_script_module_with_factory(
             ObjectToPropertyDescriptor, compile_object_to_property_descriptor_helper;
             ObjectDefineOwnProperty, compile_object_define_own_property_helper;
         );
-        let uses_object_define_properties = compiled_standard_builtins.iter().any(|b| {
-            matches!(
-                b,
-                StandardBuiltinId::ObjectDefineProperties | StandardBuiltinId::ObjectCreate
-            )
-        });
+        let uses_object_define_properties =
+            crate::builtin_pruning::uses_object_define_properties(&compiled_standard_builtins);
         register_runtime_helper_if!(
             uses_object_define_properties,
             ObjectDefineProperties,

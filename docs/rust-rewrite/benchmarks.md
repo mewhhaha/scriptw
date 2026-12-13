@@ -59,7 +59,94 @@ Each of 24 interleaved rounds per engine and workload used a fresh process. The 
 
 [Alpha 27](https://github.com/CanadaHonk/porffor/releases/tag/alpha-27) was the latest GitHub release and npm `latest` (`0.0.0-alpha.27`, commit `09fd45a`). It compiles JavaScript through C to native code. We compared it with two ways of deploying Scriptw Wasm. The [separate Wasm comparison](#wasm-compilers-2026-12-12) uses the older Porffor compiler.
 
+### Three launch passes and edge size
+
+The default runner won **14, 13 and 11** of 17 live single-call comparisons with Porffor. The preceding static runner won **14, 13 and 12** in those same passes. Both won all batches and lost every comparable edge app. The earlier 2/17 and 5/17 results came from a different run. The new measurements show how sensitive these counts are to conditions on this shared host.
+
+![Single live call against Porffor, geometric mean of three pass medians](assets/local-20261212/porffor-roadmap.svg)
+
+| Launch through exit, ms | Prior runner | Current runner | Standalone WASI | Porffor |
+| --- | ---: | ---: | ---: | ---: |
+| Fixed input | 1.620 / 1.624 / 1.633 | 1.622 / 1.640 / 1.634 | 1.264 / 1.268 / 1.275 | 1.699 / 1.706 / 1.724 |
+| Live input | 1.609 / 1.622 / 1.620 | 1.604 / 1.621 / 1.637 | 1.264 / 1.269 / 1.275 | 1.710 / 1.721 / 1.734 |
+| 64 calls | 1.628 / 1.667 / 1.662 | 1.632 / 1.677 / 1.669 | 1.266 / 1.285 / 1.283 | 4.910 / 5.108 / 4.976 |
+| Matched edge apps | 3.263 / 3.373 / 3.384 | 3.260 / 3.313 / 3.363 | 1.518 / 1.527 / 1.535 | 1.952 / 1.986 / 1.982 |
+| Print control | 1.585 / 1.622 / 1.651 | 1.632 / 1.616 / 1.642 | 1.272 / 1.274 / 1.276 | 1.551 / 1.569 / 1.558 |
+
+Each entry gives three geometric means of per-program medians. The figure combines the three medians for each case. The four remaining live losses on that measure are both numeric loops, empty join and reverse sort at 128 items. A lower median can be within measurement noise. The 95% paired bootstrap intervals favor the runner over Porffor on 9, 9 and 8 live cases, favor Porffor on 0, 1 and 1, and overlap zero on the rest. Against the previous runner only 2, 1 and 0 favor the new runner. Standalone WASI leads Porffor on all 17 live cases in all three passes even with that interval check. Intervals use 1,000 resamples of aligned rounds per case, without correction for multiple comparisons or host drift. They describe this machine only.
+
+**Timing boundary.** The main comparison keeps Python's original 20-second subprocess timeout. An empty child took 1.403 ms with that timeout and 0.309 ms with a blocking wait. A separate diagnostic used a signal deadline with the blocking wait, still capturing output and waiting for process exit. Live input times were 0.481 ms for the runner, 0.182 ms for WASI and 0.541 ms for Porffor. First-pass child CPU times in the original harness were 0.427, 0.101 and 0.509 ms. No baseline time was subtracted.
+
+#### Complete edge executables
+
+The compiler now shares repeated typed allocation sequences after linking and reuses property descriptor handling in pruned commands. The five matched executables shrank **8.5%** with wtime's size flag and **5.5%** with Binaryen plus that flag. Even the smaller set still exceeds Porffor by **1,897,152 bytes**. The earlier set was 2,107,776 bytes over, so these changes closed **10.0%** of that gap.
+
+![Complete standalone size and time by deployment](assets/local-20261212/porffor-roadmap-edge.svg)
+
+| Bytes | Prior size build | Size build | Prior with Binaryen | With Binaryen | Porffor |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| HTML | 903,528 | 820,688 | 743,984 | 701,216 | 342,120 |
+| JSON API | 941,552 | 863,024 | 781,968 | 737,072 | 347,144 |
+| Middleware | 870,072 | 797,472 | 711,456 | 674,416 | 338,224 |
+| Nested result | 971,320 | 892,368 | 811,616 | 765,208 | 351,496 |
+| Router | 922,704 | 842,384 | 767,240 | 727,728 | 329,504 |
+| Matched total | 4,609,176 | 4,215,936 | 3,816,264 | 3,605,640 | 1,708,488 |
+| Query, excluded | 954,720 | 875,344 | 784,544 | 739,376 | 352,392 |
+
+All six Scriptw outputs matched Node. Porffor produced `cafÉ` instead of `café` on query. The totals count whole files and exclude shared system libraries. The separate runner deployment uses 1,225,373 image bytes for the five apps plus one 24,166,184-byte stripped runner, down from 24,171,432. The dynamic runner is 23,199,064 bytes. The 17 live single-call WASI size builds remain 197,632 bytes combined versus 3,663,848 bytes for Porffor.
+
+#### What the profiles show
+
+- **Startup.** On the 10,000-iteration loop, startup through argument handling took 189 µs of CPU, attachment 59 µs and linking 4.8 µs. Keeping print and clock imports inline removed one Rust allocation from linking. On router and JSON API, attachment took 1.12 and 1.13 ms with 11,535 and 11,574 Rust allocations. These are medians of 20 instrumented launches after four warmups. The [profiler](../../CONTRIBUTING.md#diagnosing-launch-costs-and-standalone-size) tracks Rust heap activity separately from managed GC.
+- **Host experiment.** A separate wtime patch shares registry snapshots until mutation and stores consecutive canonical IDs compactly. Across five matched apps, attachment allocations fell from 11,566 to 8,434 and attachment CPU time from 1.18 to 1.00 ms. End-to-end wall time fell from 2.240 to 2.020 ms in a two-way comparison with a blocking wait. Each build used 64 timed launches after four warmups, alternating order. Live stores can still force a copy when the registry grows. The patch and test are inside the raw archive. The default runner and eight-way comparison use unmodified wtime.
+- **Code size.** Instrumented wtime emitted byte-identical executables. The five Binaryen builds contain 2,807,968 bytes of generated function bodies, 69,780 of GC descriptors, 389,368 of safepoint tables, 8,412 of function-local data and 330,112 other bytes. Before Binaryen, the router's JSON value formatter alone used 64,472 native bytes, with a further 19,749 for primitive formatting. The archive includes first-level callers and function references, including self-references. These costs overlap across callers.
+- **Objects and GC.** For a private record with two proven own keys the compiler can select a local at the read site. On `property-dynamic`, the size build fell from 489,824 to 434,032 bytes and launch CPU from 158.5 to 143 µs across 40 trials. This compares the whole change set. Escaping records still use the ordinary object model. All 58 runner cases reported zero automatic collections in a separate diagnostic launch. Requests to collect after instantiation and evaluation preserved output on all 58. The six linked edge apps reported two collections each. The 52 scalar cases reported none.
+- **Costs.** In five compile trials after one warmup, router WASI compilation went from 275 to 292 ms of CPU and peak RSS from 56,336 to 59,624 KiB. JSON API went from 287 to 283 ms and 55,900 to 59,056 KiB. With an already linked runtime and a fresh store and realm each time, the current router and JSON API medians were 158 and 223 µs over 384 executions each, including output and store drop.
+
+**Reproduction.** The [comparison procedure](../../CONTRIBUTING.md#comparison-with-porffor) uses a shared Linux x86-64 host, CPU 3, warm files and fresh processes. Rotate eight deployments over four warmups and 32 timed rounds per case, or two warmups and 16 rounds for batches. Check every output, including runner completion, against the same Node references. The 544 single-call and batch clock combinations also passed a deterministic WASI check. Scriptw used source fingerprint `bff66b21022c` on `999ae6f23`, with Rust emitter opt-level 0 to fit local memory. Previous images use `f5f07988a0e7`. Wtime x64 at `dd42e74` links statically. Binaryen 133 uses the [closed-world size settings](../../CONTRIBUTING.md#smaller-standalone-wasi-commands). Porffor uses Clang `-O3` and dynamic linking. Build time is outside launch timing.
+
+**Build identity.** A subsequent fix for strict inlined callers changed the source fingerprint to `9f029ef3b26d`. Rebuilding all 58 inputs produced identical WASI bytes and identical native image payloads before the 126-byte admission footer. The new runner passed all 58 output checks. Timings above remain attached to the original measured binaries.
+
+[All cases and sizes](assets/local-20261212/porffor-roadmap.csv) · [Medians, p95 and paired intervals](assets/local-20261212/porffor-roadmap-intervals.csv) · [Raw samples, identities, maps, experiments and scripts](assets/local-20261212/porffor-roadmap.json.xz) · [Remaining work](performance-roadmap.md)
+
 ### Runner and WASI deployment options
+
+On this Linux x86-64 machine the [default release build](../../CONTRIBUTING.md#static-runner-for-linux-x86-64) now links the full runner as a static PIE. Across the 17 live inputs, single-call launch time fell **16.7%** on the first pass. The previous default won **1/17** against Porffor on both passes. The new default won **2/17** and **5/17**. Without the largest win (`retained-objects`), Porffor leads 1.833 to 1.891 ms and 1.830 to 1.900 ms on repeat. The stripped executable grew from 23,204,344 to 24,171,432 bytes. Both current builds load identical images and support programs that need the shared runtime.
+
+![Previous and current default runners and standalone WASI launches compared with Porffor](assets/local-20261212/porffor-startup.svg)
+
+| Launch through exit, ms | Prior default | Dynamic opt-out | Default | WASI | Porffor | Default repeat | WASI repeat | Porffor repeat |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fixed input | 2.297 | 2.306 | 1.913 (2/17) | 1.322 (17/17) | 1.889 | 1.904 (4/17) | 1.319 (17/17) | 1.924 |
+| Runtime input | 2.272 | 2.287 | 1.892 (2/17) | 1.332 (17/17) | 1.908 | 1.901 (5/17) | 1.327 (17/17) | 1.909 |
+| 64 calls | 2.333 | 2.336 | 1.904 (17/17) | 1.342 (17/17) | 6.052 | 2.050 (17/17) | 1.376 (17/17) | 6.467 |
+| Edge apps | 4.800 | 4.825 | 4.353 (0/5) | 1.786 (5/5) | 2.363 | 4.357 (0/5) | 1.791 (5/5) | 2.474 |
+| Print control | 2.260 | 2.418 | 1.900 (0/1) | 1.319 (1/1) | 1.667 | 1.909 (0/1) | 1.318 (1/1) | 1.855 |
+
+Parentheses count lower medians against Porffor within that pass. The print control runs a single program. Fixed inputs allow constant folding. The live inputs use the clock, with a separate check covering all 544 possible case and seed combinations for single calls and batches. Single-call child CPU time on the first pass was 0.973 ms for the previous runner, 0.625 ms for the new default, 0.119 ms for WASI and 0.618 ms for Porffor.
+
+**Launch variability.** A separate four-way trial on the same host compared the default runner, two experimental links and Porffor. The unchanged default won 12 and 11 cases in that trial. Ordering functions by a startup trace saved 23–28 µs of child CPU time versus its matching control, but wall time improved in only 8 and 9 cases. The default build omits the profile. The archive keeps this trial separate from the eight-way comparison above.
+
+#### Standalone edge size
+
+Pruned commands share one JSON traversal and reuse the property definition helper for updates and new properties. The shared runtime retains the extra fast paths. Pruning keeps the array iterator when an activation creates an arguments object, even for getters and methods that never name it.
+
+![Complete executable size and launch time for five edge apps](assets/local-20261212/porffor-startup-edge.svg)
+
+| Bytes | WASI Wasm | Default executable | Prior size build | Size build | Prior Binaryen + size | Binaryen + size | Porffor |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fixed input | 3,149 | 193,936 | 184,416 | 184,416 | 184,416 | 184,416 | 3,658,488 |
+| Runtime input | 8,710 | 212,832 | 197,632 | 197,632 | 196,832 | 196,832 | 3,663,848 |
+| 64 calls | 9,424 | 213,808 | 198,560 | 198,560 | 197,792 | 197,792 | 3,677,360 |
+| Edge apps | 2,086,885 | 4,807,656 | 5,411,520 | 4,609,176 | 4,508,576 | 3,816,264 | 1,708,488 |
+
+The five edge executables shrank **14.8%** using the same wtime size flag. With [Binaryen 133](../../CONTRIBUTING.md#smaller-standalone-wasi-commands) before wtime, they shrank **15.4%** and remain **2.23×** Porffor’s size. The size builds took 1.777 ms before and 1.788 ms after, then 1.775 and 1.792 ms on repeat. The Binaryen builds took 1.766 and 1.778 ms. The five runner images occupy 1,225,373 bytes in addition to the shared runner. Neither executable totals nor image sizes include system libraries.
+
+**Method.** We rotated eight deployments on CPU 3 of a shared Linux x86-64 machine with a warm file cache. Each pass used four warmups and 32 samples per program, or two warmups and 16 samples for batches. Times are geometric means of per-program medians and include process creation, stdout capture and exit. Every output must match Node, with the expected completion line for runners. Porffor emitted `cafÉ` instead of `café` on query, so the five matched apps exclude it. The chart uses the first pass. The compiler build used opt-level 0 for the Rust emitter crate to fit local memory. This does not change the wtime code generation flags. Compilation time is excluded. Scriptw used the working tree based on `999ae6f23` with source fingerprint `f5f07988a0e7`. Wtime x64 produced static commands. Porffor used Clang `-O3` and dynamic linking.
+
+[Per-case results](assets/local-20261212/porffor-startup.csv) · [Raw samples, identities and scripts](assets/local-20261212/porffor-startup.json.xz) · [Reproduction](../../CONTRIBUTING.md#standalone-wasi-launch-comparison)
+
+### Earlier ABI 135 link and JSON comparison
 
 The full static PIE runner took **1.915 ms** for a single call with a runtime input, down from **1.992 ms** for the previous static runner. Porffor took **2.000 ms**. Scriptw won 10 of 17 cases, then 11 of 17 on repeat. Removing the largest win (`retained-objects`) leaves 1.915 versus 1.920 ms on the first pass, effectively a tie. On repeat, the same 16 cases took 2.399 versus 2.608 ms. The dynamic runner won only one and then two of the 17 cases.
 
@@ -77,7 +164,7 @@ Both runner builds execute the same `.swep` images. The [static PIE link](../../
 
 Standalone WASI commands won all 57 paired launches twice. With runtime inputs, Porffor took 1.47× as long for a single call and 4.91× as long for 64 calls on the first pass. The repeat ratios were 1.74× and 3.99×. These commands use the pinned wtime x64 AOT tool. The full runner loads a separate precompiled image on every launch.
 
-#### Standalone edge size
+#### Earlier standalone edge size
 
 ABI 135 shares one primitive formatter and string quoting routine across JSON traversal paths. Pruned commands also reuse the compact-object fast path inside the builtin. With the same wtime `--opt-size` flag, the five paired executables shrank **30.2%**. The optional [Binaryen 133 pass](../../CONTRIBUTING.md#smaller-standalone-wasi-commands) reduced them by **41.8%** overall. The resulting 4,508,576 bytes are still 2.64× Porffor’s total. Each file includes its own runtime. Scriptw links statically and Porffor dynamically. All executable sizes count complete files and exclude system libraries.
 

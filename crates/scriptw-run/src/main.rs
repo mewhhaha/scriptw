@@ -24,7 +24,7 @@ impl HostHooks for StdoutHostHooks {
 }
 
 fn main() -> ExitCode {
-    match run() {
+    match run(|_| {}) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");
@@ -33,7 +33,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run() -> Result<(), String> {
+pub(crate) fn run(phase: impl FnMut(&'static str)) -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
     let image = args
         .next()
@@ -60,13 +60,14 @@ fn run() -> Result<(), String> {
                     path.display()
                 ));
             }
-            run_image(path)
+            run_image(path, phase)
         }
     }
 }
 
 #[allow(unsafe_code)]
-fn run_image(path: &Path) -> Result<(), String> {
+fn run_image(path: &Path, mut phase: impl FnMut(&'static str)) -> Result<(), String> {
+    phase("startup");
     // SAFETY: Invoking the runner supplies a trusted, same-build producer
     // image and promises to keep the opened inode unchanged until exit.
     // Every derived Wasmtime owner is scoped to this invocation.
@@ -86,15 +87,19 @@ fn run_image(path: &Path) -> Result<(), String> {
             "image requires the shared runtime. Rebuild scriptw-run without standalone-only".into(),
         );
     }
+    phase("image");
     let mut config = wasmtime::Config::new();
     configure_precompiled_wasm_runtime(&mut config);
     let engine = wasmtime::Engine::new(&config)
         .map_err(|error| format!("cannot create the precompiled Wasmtime Engine: {error:#}"))?;
+    phase("engine");
     let runtime =
         EmbeddedRuntime::from_precompiled(&engine, &image).map_err(|error| error.to_string())?;
+    phase("attach");
     let prepared = runtime
         .prepare_standard()
         .map_err(|error| error.to_string())?;
+    phase("link");
     let realm = RealmBuilder::new()
         .with_host_hooks(Box::new(StdoutHostHooks))
         .build();
@@ -103,12 +108,15 @@ fn run_image(path: &Path) -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     let mut store = wasmtime::Store::new(&engine, state);
     store.limiter(|state| state.limits_mut());
+    phase("state");
     let instance = prepared
         .instantiate(&mut store)
         .map_err(|error| error.to_string())?;
+    phase("instantiate");
     let observed = instance
         .evaluate(&mut store)
         .map_err(|error| error.to_string())?;
+    phase("evaluate");
     match observed.completion {
         ObservedCompletion::Normal(value) => {
             let outcome = RunOutcome {

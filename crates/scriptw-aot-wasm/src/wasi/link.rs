@@ -428,7 +428,11 @@ pub(super) fn wrap_standalone_to_wasi(standalone_bytes: &[u8]) -> Result<Vec<u8>
 }
 
 /// Merge `R_pruned` and `P` into a single WASI Preview 1 module.
-pub(super) fn merge_to_wasi(r_bytes: &[u8], p_bytes: &[u8]) -> Result<Vec<u8>, EmitError> {
+pub(super) fn merge_to_wasi(
+    r_bytes: &[u8],
+    p_bytes: &[u8],
+    names: Option<&mut super::attribution::FunctionNames>,
+) -> Result<Vec<u8>, EmitError> {
     let r = parse_module(r_bytes)?;
     let p = parse_module(p_bytes)?;
 
@@ -662,6 +666,24 @@ pub(super) fn merge_to_wasi(r_bytes: &[u8], p_bytes: &[u8]) -> Result<Vec<u8>, E
 
     let start_func_idx = next_def_func;
     functions.function(ty_start);
+
+    if let Some(names) = names {
+        names.record(
+            r_bytes,
+            "runtime",
+            r.func_imports.len() as u32,
+            r_defs_start,
+        )?;
+        names.record(
+            p_bytes,
+            "program",
+            p.func_imports.len() as u32,
+            p_defs_start,
+        )?;
+        for ((module, name), index) in &adapter_indices {
+            names.insert(*index, format!("adapter::{module}.{name}"));
+        }
+    }
 
     // Build function index maps for R and P.
     let resolve_host = |module: &str, name: &str| -> Result<u32, EmitError> {

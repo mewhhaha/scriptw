@@ -27,6 +27,7 @@ use crate::runtime_artifact::{
 };
 use crate::{EmitError, PromiseRejectionPolicy, RuntimeSourceCompilationProfile, WasmArtifact};
 
+mod attribution;
 mod compact;
 mod link;
 mod output;
@@ -44,6 +45,22 @@ pub fn emit_wasi(
     intl_profile: &scriptw_intl::IntlCompilationProfile,
     inputs: RuntimeArtifactInputs<'_>,
     options: WasiEmitOptions,
+) -> Result<WasmArtifact, EmitError> {
+    let path = std::env::var_os("SCRIPTW_WASI_MAP_PATH");
+    let mut map = path.as_ref().map(|_| attribution::FunctionNames::default());
+    let artifact = emit_command(program, intl_profile, inputs, options, map.as_mut())?;
+    if let (Some(map), Some(path)) = (map, path) {
+        map.write(&artifact.bytes, path.as_ref())?;
+    }
+    Ok(artifact)
+}
+
+fn emit_command(
+    program: &ProgramIr,
+    intl_profile: &scriptw_intl::IntlCompilationProfile,
+    inputs: RuntimeArtifactInputs<'_>,
+    options: WasiEmitOptions,
+    mut map: Option<&mut attribution::FunctionNames>,
 ) -> Result<WasmArtifact, EmitError> {
     if let Some(diagnostic) = program.wasm_blocking_diagnostic() {
         return Err(EmitError::unsupported(diagnostic.message.clone()));
@@ -85,8 +102,11 @@ pub fn emit_wasi(
     let intl_selection = inputs.intl_selection(intl_profile)?;
     if let Some(standalone) = emit::admit_standalone_runtime_free(script) {
         let emitted = emit::emit_standalone_for_wasi(&standalone, &intl_selection)?;
+        if let Some(names) = map.as_deref_mut() {
+            names.record(&emitted.artifact.bytes, "program", 0, 0)?;
+        }
         let linked = link::wrap_standalone_to_wasi(&emitted.artifact.bytes)?;
-        let compacted = compact::compact_wasi_module(&linked)?;
+        let compacted = compact::compact_wasi_module(&linked, map)?;
         return Ok(wasi_artifact(
             compacted,
             "direct-js-to-wasi module (standalone)",
@@ -98,19 +118,32 @@ pub fn emit_wasi(
     if options.pruning == WasiBuiltinPruning::Auto {
         strip_builtin_entry_guards(&mut prepared_script);
     }
+    let audit = ProgramLegacyReflectionAudit::for_program(program, ProgramUse::Standalone);
     let pruned = Arc::new(PrunedBuiltins::for_script(
         &prepared_script,
         options.pruning,
-    ));
+        &audit,
+    )?);
     if !prepared_script.prepared_dynamic_functions.is_empty() {
         crate::builtins::append_empty_dynamic_function_bodies(&mut prepared_script);
     }
     let filter = BuiltinFilter::Pruned(pruned);
 
-    let (r_bytes, p_bytes) = emit_pruned_pair(program, &prepared_script, &intl_selection, &filter)?;
+    let (r_bytes, p_bytes) = emit_pruned_pair(audit, &prepared_script, &intl_selection, &filter)?;
 
-    let merged = link::merge_to_wasi(&r_bytes, &p_bytes)?;
-    let compacted = compact::compact_wasi_module(&merged)?;
+    let merged = link::merge_to_wasi(&r_bytes, &p_bytes, map.as_deref_mut())?;
+    let compacted = compact::compact_wasi_module(&merged, map)?;
+    // Share repeated typed constructors after linking, when the complete
+    // set of live allocation sites is known. Original indices stay fixed.
+    let compacted = match crate::native_size::outline_allocations(&compacted)
+        .map_err(|error| EmitError::unsupported(format!("WASI allocation outlining: {error}")))?
+    {
+        Some(outlined) if outlined.len() < compacted.len() => {
+            validate_wasi_bytes(&outlined)?;
+            outlined
+        }
+        _ => compacted,
+    };
     Ok(wasi_artifact(compacted, "direct-js-to-wasi module"))
 }
 
@@ -135,7 +168,7 @@ fn strip_builtin_entry_guards(script: &mut ScriptIr) {
 }
 
 fn emit_pruned_pair(
-    program: &ProgramIr,
+    audit: ProgramLegacyReflectionAudit,
     script: &ScriptIr,
     intl_selection: &scriptw_intl::IntlDataSelection,
     filter: &BuiltinFilter,
@@ -169,7 +202,6 @@ fn emit_pruned_pair(
         Arc::clone(compilation),
     ));
 
-    let audit = ProgramLegacyReflectionAudit::for_program(program, ProgramUse::Standalone);
     let program_emitted = emit::emit_program_module_with_filter(
         script,
         audit,

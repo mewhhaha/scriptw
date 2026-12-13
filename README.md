@@ -4,13 +4,13 @@
 
 ![Scriptw and Node 26 latency across six edge workloads: process launch, fresh tenant and warm execution](docs/rust-rewrite/assets/local-20261212/edge-latency.svg)
 
-On 2026-12-12, six edge programs launched and finished in **3.47 ms** with precompiled Scriptw and **21.40 ms** with Node 26.15.0 (geometric means). [Against Porffor Alpha 27](#compared-with-other-compilers), standalone Scriptw WASI commands won all 17 single-call launches and all 17 batches in two runs.
+On 2026-12-12, six edge programs launched and finished in **3.47 ms** with precompiled Scriptw and **21.40 ms** with Node 26.15.0 (geometric means). [Against Porffor Alpha 27](#compared-with-other-compilers), standalone Scriptw WASI commands won all 17 single-call launches and all 17 batches in three runs.
 
 ## What it is
 
 Scriptw is an experimental compiler, written in Rust, that turns JavaScript into real Wasm code. It aims for two things:
 
-- **Correctness.** It passes the whole pinned Test262 suite apart from four tests we believe are faulty and the tests that need runtime `eval` ([details below](#conformance)).
+- **Correctness.** We measure the full pinned Test262 suite and track [every failure](docs/rust-rewrite/test262-current.md#remaining-failures).
 - **Fast starts.** Compile once, then launch or create a fresh tenant with no parsing or warmup. This suits edge functions, CLIs and short-lived requests.
 
 Scriptw is pre-1.0. Its CLI and Rust API run Wasm on wtime's native AOT host with Wasm GC. [Limits](#limits)
@@ -48,7 +48,7 @@ cargo build --locked --release -p scriptw-run --bin scriptw-run
 ./target/release/scriptw-run hello.swep
 ```
 
-On Linux x86-64 with glibc, use [`cargo build-runner-static`](CONTRIBUTING.md#static-runner-for-linux-x86-64) for the fastest measured full runner. It supports linked images. If every image runs without the shared runtime, you can instead add `--features standalone-only` to the regular build to omit it. This smaller runner rejects linked images. [How to check an image](docs/rust-rewrite/runtime-requirements.md#standalone-images)
+On supported Linux x86-64 systems the release build selects [static PIE linking](CONTRIBUTING.md#static-runner-for-linux-x86-64) automatically. Set `SCRIPTW_RUN_DYNAMIC=1` when building to retain dynamic linking. Both builds support linked images. If every image runs without the shared runtime, you can instead add `--features standalone-only` to the regular build to omit it. This smaller runner rejects linked images. [How to check an image](docs/rust-rewrite/runtime-requirements.md#standalone-images)
 
 A precompiled image runs on the same Scriptw build and CPU features that produced it.
 One-shot script execution can omit legacy `caller` and `arguments` bookkeeping when the compiler proves the whole script cannot observe them. Use `--standalone` with `build wasm` or `precompile` to enable this proof for an artifact used solely through its entry point.
@@ -95,32 +95,29 @@ Peak RSS ranged from 10.54 to 11.06 MiB for Scriptw and 60.75 to 61.56 MiB for N
 
 ## Conformance
 
-Scriptw passes **102,561 of 102,994** pinned Test262 executions. The rest fall into two groups:
+The full run recorded four known disagreements, four worker exits, two timeouts and one compiler limit. The worker-exit cases passed in fresh processes. They remain failures in the [original results](docs/rust-rewrite/test262-current.md#remaining-failures).
 
-- **4 tests we believe are faulty.** Each disagrees with the specification or with upstream data and is tracked upstream. They stay counted as failures ([reasons and upstream links](docs/rust-rewrite/test262-current.md#remaining-failures)).
-- **429 tests that need `eval` or `new Function`.** Standalone Wasm ships no parser or interpreter, so compiling source at run time is out of scope by design ([scope policy](docs/rust-rewrite/runtime-requirements.md#out-of-scope-tests)).
-
-Nothing else fails and nothing is unimplemented.
+The chart separates dynamic source compilation from standalone Wasm because standalone programs ship without a JavaScript parser. The native-host total below includes those cases.
 
 <!-- scriptw-test-graph:start -->
-![Test262: 102,561 passing in scope, 4 failing, 0 not implemented, 429 out of standalone Wasm scope](docs/rust-rewrite/assets/test262-status.svg)
+![Test262: 102,554 passing in scope, 11 failing, 0 not implemented, 429 out of standalone Wasm scope](docs/rust-rewrite/assets/test262-status.svg)
 
-**Published full run, 2026-11-29:** 102,994 mode-specific
-executions at pin `6a4268a93`, compiler `bac35c4b8`.
+**Published full run, 2026-12-13:** 102,994 mode-specific
+executions at pin `6a4268a93`, compiler `999ae6f23`.
 The **429 out-of-scope executions** passed through the native host;
 standalone Wasm excludes their dynamic source compilation. All four categories
 retain the full denominator, including every failure.
-[Scope inventory](docs/rust-rewrite/test262-chart-full-20261022.json) · [Published result](test262/snapshots/published-status-wasm-aot-39ffd14a736f24012b3dfd55b78a01b3a3282b13127cc33f06b82579d7159c54.json) ·
+[Scope inventory](docs/rust-rewrite/test262-chart-full-20261022.json) · [Published result](test262/snapshots/published-status-wasm-aot-ff745d0defff76116c29ab6de0b62a1a75eda9ec57bbd8aee4a1aacfd076156e.json) ·
 [Scope policy](docs/rust-rewrite/runtime-requirements.md#out-of-scope-tests).
 <!-- scriptw-test-graph:end -->
 
 ## Current Status
 <!-- scriptw-status:start -->
-Published Test262 (`wasm-aot`, `2026-11-29`): `102990/102994` passed; `4` failed.
+Published Test262 (`wasm-aot`, `2026-12-13`): `102983/102994` passed; `11` failed.
 Native-host conformance includes cases unsupported by standalone Wasm; it does not establish current HEAD coverage.
 Pinned revisions: `ecma262=5345883164f463e87f8b40aca4956157ecba8783` `test262=6a4268a9354a545d41c3b62efebc478ed8c521f4`
-Compiler build fingerprint: `2abffb5596dcd119067a2005e8e590b84d7d4e7a876cde6e2a6dbaf34b092413`; executing image SHA-256: `200c49561643b134b9f973019590e6b682ce4d8ad36bc998780313b97f116a35`
-Published status artifacts: `test262/snapshots/local-bac35c4b8-reuse-20261128-aggregate-13327628081868727304.json` and `test262/snapshots/local-bac35c4b8-reuse-20261128-aggregate-13327628081868727304.txt`
+Compiler build fingerprint: `9f029ef3b26de6e73578b3f3020d20c281262d70e93179d0991afbe874a936b5`; executing image SHA-256: `839d55c338b55d76712e2e8becff49d3526c55cd13eff0365625ce6851a113cb`
+Published status artifacts: `test262/snapshots/barrier-aggregate-13327628081868727304.json` and `test262/snapshots/barrier-aggregate-13327628081868727304.txt`
 [Full test details](docs/rust-rewrite/test262-current.md) · [Refresh workflow](CONTRIBUTING.md#test262).
 <!-- scriptw-status:end -->
 
@@ -128,11 +125,11 @@ The full run covers compiler `bac35c4b8`. Later changes ran the affected Rust su
 
 ## Compared with other compilers
 
-On 2026-12-12 the [full static runner](CONTRIBUTING.md#static-runner-for-linux-x86-64) launched one call with a live input in **1.915 ms** versus **2.000 ms** for [Porffor Alpha 27](https://github.com/CanadaHonk/porffor/releases/tag/alpha-27). It won **10/17** cases and **11/17** on repeat. One large win accounted for most of the first pass’s lead. The default dynamic runner won **1/17** and **2/17**.
+On 2026-12-12 the [default Linux x86-64 runner](CONTRIBUTING.md#static-runner-for-linux-x86-64) beat [Porffor Alpha 27](https://github.com/CanadaHonk/porffor/releases/tag/alpha-27) on **14, 13 and 11 of 17** live single calls in three passes. The previous runner won 14, 13 and 12 alongside it. Both won **17/17** batches and lost all five comparable edge launches.
 
-Standalone WASI commands won **17/17** single calls and **17/17** batches on both passes. They also launched faster on all five comparable edge apps. Sharing JSON formatting cut their combined size from **7.75 MB to 5.41 MB** with wtime’s size setting. [Binaryen](CONTRIBUTING.md#smaller-standalone-wasi-commands) reduced that to **4.51 MB**, still **2.64×** Porffor’s **1.71 MB**. Times include process startup, output and exit.
+Standalone WASI commands won **17/17** single calls, **17/17** batches and **5/5** comparable edge launches in every pass. The five size-optimized executables shrank from **4.61 to 4.22 MB**. With [Binaryen](CONTRIBUTING.md#smaller-standalone-wasi-commands) they fell from **3.82 to 3.61 MB**, still **2.11×** Porffor’s **1.71 MB**. Times include process startup, output and exit.
 
-![Single-call launches against Porffor Alpha 27 with the dynamic runner, static runner and standalone WASI commands](docs/rust-rewrite/assets/local-20261212/porffor-abi135.svg)
+![One live call against Porffor Alpha 27, combining three passes for each runner and standalone WASI](docs/rust-rewrite/assets/local-20261212/porffor-roadmap.svg)
 
 In the earlier comparison with runtime inputs on the same Wasm engine, Scriptw won 12 of 17 execution comparisons with Scriptc 0.5.2 and 9 of 13 with the earlier Porffor 0.61.13. Both peers won more fresh launches. [Native results and sizes](docs/rust-rewrite/benchmarks.md#porffor-alpha-27-2026-12-12) · [Wasm comparisons](docs/rust-rewrite/benchmarks.md#wasm-compilers-2026-12-12) · [Past runs](docs/rust-rewrite/benchmark-archive.md)
 

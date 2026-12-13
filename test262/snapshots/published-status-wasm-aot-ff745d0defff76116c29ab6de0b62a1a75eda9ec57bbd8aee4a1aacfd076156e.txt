@@ -1,0 +1,45 @@
+published real Test262 status
+producer=scriptw
+refresh_date=2026-12-13
+execution_backend=wasm-aot
+manifest_hash=13327628081868727304
+compiler_identity={"source_fingerprint_scheme":"scriptw-program-cache-compiler-v3","source_fingerprint":"9f029ef3b26de6e73578b3f3020d20c281262d70e93179d0991afbe874a936b5","source_revision":{"kind":"git-commit","commit":"999ae6f236d64098e0067de177fcad5cc433497e"},"executable_sha256":"839d55c338b55d76712e2e8becff49d3526c55cd13eff0365625ce6851a113cb"}
+pinned: ecma262=5345883164f463e87f8b40aca4956157ecba8783 test262=6a4268a9354a545d41c3b62efebc478ed8c521f4
+fake_wasm_safe=187/187
+fake_full=191/191
+real_total=102994
+real_passed=102983
+real_failed=11
+goal=Full pinned Test262 green
+progress=102983/102994
+remaining_to_green=11
+burn_down: NotImplemented=0 Crash=6 Bug=5
+snapshot_json=test262/snapshots/barrier-aggregate-13327628081868727304.json
+snapshot_txt=test262/snapshots/barrier-aggregate-13327628081868727304.txt
+outcomes:
+  Success=102983
+  NotImplemented=0
+  Crash=6
+  Bug=5
+failure_kinds:
+  Runtime=7
+  HostHarness=4
+  EarlyError=0
+  Lowering=0
+  Parser=0
+  Unsupported=0
+  WasmBackend=0
+failure_origins:
+  unknown=7
+  local-harness=4
+  boa-parser=0
+  boa-runtime=0
+  icu-intl=0
+  spec-exec-host=0
+  wasm-backend=0
+top_targets:
+  built-ins/ArrayBuffer: 439/442 passed (failed 3)
+  intl402/Temporal/ZonedDateTime: 248/250 passed (failed 2)
+  staging/sm/regress: 180/182 passed (failed 2)
+  annexB: 1376/1377 passed (failed 1)
+  built-ins/Array/prototype: 249/250 passed (failed 1)

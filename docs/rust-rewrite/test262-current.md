@@ -1,4 +1,39 @@
-# Current Test262 baseline — 2026-11-29
+# Current Test262 baseline — 2026-12-13
+
+The full pinned Wasm AOT campaign recorded **102,983 passes in 102,994 executions**. The report retains 5 bug outcomes and 6 crashes, including deadline interrupts. Each strict and non-strict execution counts separately. None of the follow-up runs replaced the original results.
+
+The local Linux x86-64 run used one reusable case worker, one compiler job, a 4 GiB memory limit with no swap, one retained module capped at 64 MiB and the standard 60-second deadline. It used the release profile with the Rust Wasm emitter at opt-level 0 and wtime at `dd42e74`. The [published status](../../test262/snapshots/published-status-wasm-aot-ff745d0defff76116c29ab6de0b62a1a75eda9ec57bbd8aee4a1aacfd076156e.json) identifies the measured executable and its [aggregate](../../test262/snapshots/barrier-aggregate-13327628081868727304.json). The [portable chart evidence](test262-chart-full-20261022.json) includes the complete set of per-node results and the audited [standalone scope](runtime-requirements.md#out-of-scope-tests).
+
+- Source fingerprint `9f029ef3b26de6e73578b3f3020d20c281262d70e93179d0991afbe874a936b5`
+- Executable SHA-256 `839d55c338b55d76712e2e8becff49d3526c55cd13eff0365625ce6851a113cb`
+- Test262 pin `6a4268a9354a545d41c3b62efebc478ed8c521f4`
+- ECMA-262 pin `5345883164f463e87f8b40aca4956157ecba8783`
+
+The two strict-caller tests `15.3.5.4_2-42gs.js` and `15.3.5.4_2-43gs.js` exposed a missing caller barrier during the initial run. Both passed in the full rerun after the compiler preserved this boundary for inlined closures.
+
+## Remaining failures
+
+| Original execution ID | Outcome | Explanation / tracking |
+| --- | --- | --- |
+| `sloppy-script:annexB/language/function-code/block-decl-func-skip-arguments.js` | Bug | Implicit arguments binding conflict; Test262 #5113 / PR #5112 |
+| `sloppy-script:intl402/Temporal/ZonedDateTime/links.js` | Bug | Johnston/Honolulu identity conflict; related ECMA-402 #806 |
+| `strict-script:intl402/Temporal/ZonedDateTime/links.js` | Bug | Same timezone conflict in strict mode |
+| `sloppy-script:staging/sm/lexical-environment/block-scoped-functions-annex-b-label.js` | Bug | Labelled function visibility; related ECMA-262 #1595, no exact issue found |
+| `sloppy-script:built-ins/ArrayBuffer/prototype/transferToFixedLength/from-resizable-to-larger.js` | Crash | A reused worker exited without reporting a result. The fresh-process replay passed. |
+| `sloppy-script:staging/sm/Function/function-name-assignment.js` | Bug | The wtime x64 compiler rejected function 101 above the 262,144 basic-block limit. |
+| `sloppy-script:staging/sm/regress/regress-1507322-deep-weakmap.js` | Crash | The 99,999-entry WeakMap chain exceeded the deadline. |
+| `strict-script:built-ins/Array/prototype/reduceRight/15.4.4.22-9-c-i-4.js` | Crash | A reused worker exited without reporting a result. The fresh-process replay passed. |
+| `strict-script:built-ins/ArrayBuffer/prototype/transferToFixedLength/from-fixed-to-zero.js` | Crash | A reused worker exited without reporting a result. The fresh-process replay passed. |
+| `strict-script:built-ins/ArrayBuffer/prototype/transferToFixedLength/from-resizable-to-larger.js` | Crash | A reused worker exited without reporting a result. The fresh-process replay passed. |
+| `strict-script:staging/sm/regress/regress-1507322-deep-weakmap.js` | Crash | The 99,999-entry WeakMap chain exceeded the deadline. |
+
+The four earlier disagreements remain counted. [Reasons and upstream links](../../test262/errata/proposals/upstream-status-20261021.md) describe their original review.
+
+The [diagnostic replays](assets/local-20261213/test262-replays.json) used fresh workers on both the previous static runner build's compiler and this one. Both reached the same block limit and timed out in both WeakMap modes. All worker-exit cases passed in fresh processes on both builds. That leaves the reason for the original exits unresolved.
+
+## Historical evidence
+
+### 2026-11-29 full run
 
 The complete pinned suite ran through the optimized default-feature Wasm-AOT
 compiler: **102,990 Success / 4 Bug / 0 Crash / 0 NotImplemented**, covering
@@ -26,34 +61,7 @@ The subsequent merge combining ABI 99 with `wtime-aot-host` (`d8083e4c9`) is
 not covered by this full Wasmtime-47 run; it ran affected Rust suites and
 `ci-fast.sh`.
 
-The [canonical manifest](../../test262/snapshots/published-status-wasm-aot.manifest.json)
-selects the immutable native [JSON](../../test262/snapshots/published-status-wasm-aot-39ffd14a736f24012b3dfd55b78a01b3a3282b13127cc33f06b82579d7159c54.json)
-and [text](../../test262/snapshots/published-status-wasm-aot-39ffd14a736f24012b3dfd55b78a01b3a3282b13127cc33f06b82579d7159c54.txt)
-members and the
-[aggregate snapshot](../../test262/snapshots/local-bac35c4b8-reuse-20261128-aggregate-13327628081868727304.json)
-they name. The [portable chart record](test262-chart-full-20261022.json)
-embeds the aggregate and all 748 leaf snapshots, verifies their identities,
-and applies the unchanged 429-execution scope audit (its filename is the
-first full campaign's). The README bars contain **102,561 in-scope passes /
-4 failures / 0 unimplemented / 429 out of standalone Wasm scope**. All 429
-scoped-out cases passed through the native host. No lossless log archive was
-retained for this run.
-[Scope policy](runtime-requirements.md#out-of-scope-tests).
-
-## Remaining failures
-
-| Original execution ID | Outcome | Explanation / tracking |
-| --- | --- | --- |
-| `sloppy-script:annexB/language/function-code/block-decl-func-skip-arguments.js` | Bug | Implicit arguments binding conflict; Test262 #5113 / PR #5112 |
-| `sloppy-script:intl402/Temporal/ZonedDateTime/links.js` | Bug | Johnston/Honolulu identity conflict; related ECMA-402 #806 |
-| `strict-script:intl402/Temporal/ZonedDateTime/links.js` | Bug | Same timezone conflict in strict mode |
-| `sloppy-script:staging/sm/lexical-environment/block-scoped-functions-annex-b-label.js` | Bug | Labelled function visibility; related ECMA-262 #1595, no exact issue found |
-
-[Reasons, exact controls and upstream links](../../test262/errata/proposals/upstream-status-20261021.md)
-retain the 2026-10-21 upstream status check. No new upstream-status check is
-claimed by this suite run. By user decision, all four remain ordinary failures.
-
-## Historical evidence
+The [published result](../../test262/snapshots/published-status-wasm-aot-39ffd14a736f24012b3dfd55b78a01b3a3282b13127cc33f06b82579d7159c54.json) records the historical counts and compiler identity.
 
 ### 2026-11-18 full run
 
@@ -102,7 +110,7 @@ retains native aggregate/leaf snapshots, text reports, provenance, raw logs,
 memory samples, commands and an inventory. The [verification receipt](test262-full-20261023.json)
 records its SHA-256 and exact census/failure checks.
 
-Its portable chart record (`test262-chart-full-20261022.json` as committed at `183953284`; the file now holds the 2026-11-29 run) independently embeds
+Its portable chart record (`test262-chart-full-20261022.json` as committed at `183953284`; the file now holds the latest full run) independently embeds
 the aggregate and all 748 leaves, verifies identities and disjoint execution IDs,
 and applies the unchanged 429-execution scope audit. The filename identifies the
 campaign start; its measurement date is **2026-10-23**. The README bars contain
@@ -131,20 +139,15 @@ directly comparable. See the [publication contract](reproducible-publication-dri
 
 ## Reproduce
 
-Build the ordinary release compiler, then run the full provenance-bound matrix:
+Use the [local limits and Test262 workflow](../../CONTRIBUTING.md#test262) and a fresh snapshot name. Keep the same compiler, suite pin, worker count and execution settings when resuming.
 
 ```sh
-THREADS=4 JOBS=1 REUSE_CASE_WORKERS=1 MAX_MATRIX_NODES=16 \
-SCRIPTW_BIN=./target/release/scriptw \
-SNAPSHOT_DIR=test262/snapshots \
-python3 -B scripts/limited_verification.py --cloud --cloud-cpus auto -- \
-  ./scripts/publish-real-status-low-ram.sh wasm-aot fresh-current-family
-python3 -B scripts/generate-test-graph.py --refresh-evidence --full-evidence
-python3 -B scripts/generate-test-graph.py --check
+python3 -B scripts/limited_verification.py -- cargo build --locked --release --config 'profile.release.package.scriptw-aot-wasm.opt-level=0' -p scriptw-cli --bin scriptw
+set -e
+for action in report-all publish-status
+do
+  python3 -B scripts/limited_verification.py -- target/release/scriptw --jobs 1 test262 "$action" --execution-backend wasm-aot --suite-root test262/vendor/test262 --snapshot-dir test262/snapshots --snapshot-name fresh-current-family --threads 1 --reuse-case-workers --timeout-ms 60000
+done
+python3 -B scripts/limited_verification.py -- python3 -B scripts/generate-test-graph.py --refresh-evidence --full-evidence
+python3 -B scripts/limited_verification.py -- python3 -B scripts/generate-test-graph.py --check
 ```
-
-Use the same family/settings when resuming; completed execution IDs and literal
-failures stay in their original checkpoints. A fresh compiler or suite requires
-a fresh family. Canonical publication remains gated on full native proof.
-For a frozen checkout, import its immutable generation and manifest unchanged
-before capturing the graph, preserving historical members and aliases.

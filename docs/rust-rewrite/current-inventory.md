@@ -8,6 +8,16 @@ commands and resource policy. [Acceptance](conformance-acceptance.md) and
 
 ## Next work
 
+- Resolve the [additional Test262 failures](test262-current.md#remaining-failures).
+  The Test262 worker owner needs to isolate the four exits seen with reuse.
+  Fresh workers passed those cases. The GC owner needs to profile the deep
+  WeakMap chain in both modes. The wtime x64 and AOT codegen owners need to
+  reduce the control-flow graph for the function-name assignment test.
+  Both the timeout and block limit reproduce on the previous build.
+
+The [performance roadmap](performance-roadmap.md) covers default runner startup,
+standalone executable size and the experiments that will guide both changes.
+
 Use the [21 focused programs and scores](benchmark-archive.md#focused-performance-situations)
 to measure these hills individually; [the runner](../../CONTRIBUTING.md#focused-performance-situations)
 accepts `--case <file.js>`.
@@ -186,6 +196,17 @@ accepts `--case <file.js>`.
   capped at 2,048 slots and 32,768 units in total. React Flight resolver call
   sites fell from 1,021 to 4 (3 to 0 in `js::ft`), with 97.0% of UTF-16
   units still lazy.
+- The WASI linker needs math host support for `build wasi --pruning full`.
+  Full retention includes `Math.pow`, so even `const b=2; const a={get x(){return b;}}; print(a.x)`
+  reaches the unsupported `scriptw_host.number_pow` import. Automatic and
+  family pruning print `2`. Preserve the explicit rejection until every
+  reachable operation can run. Owner is WASI code generation.
+- The engine's `aot_gc_virtual_reservation` tests expose two differences
+  with wtime at `dd42e74`. A null array access reports `BadSignature`
+  instead of `NullReference`, and the default engine admits an image
+  produced with a 1 GiB GC reservation. Both failures reproduce with the
+  engine sources from `999ae6f23` linked against the current compiler
+  dependencies. Owners are wtime trap reporting and image admission.
 - Program size and compile time: program Wasm is about 68 bytes per source
   byte, the inference prepass lowers every body twice, and the lowering maps
   use `String` keys. Owner: AOT codegen and IR lowering.
@@ -464,7 +485,7 @@ accepts `--case <file.js>`.
   expects that replacement and passes
   ([replay](failed-case-replay-20261021.md); Test262 #5113 and PR #5112,
   [status](../../test262/errata/proposals/upstream-status-20261021.md)). It
-  is one of the four published failures; resolve it with the Test262 pin
+  is one of the four tracked disagreements. Resolve it with the Test262 pin
   that settles which reading the suite keeps. Owner: front end and lowering
   (Annex B function declarations).
 - Correctness-batch review items left open, each with its reason: the cost of

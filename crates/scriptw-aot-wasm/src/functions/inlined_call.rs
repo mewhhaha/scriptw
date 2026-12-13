@@ -412,24 +412,28 @@ impl FunctionBuilder<'_> {
             None
         };
 
-        let previous_active_fn = if needs_activation
-            && !self.function_arguments_protocol.omits_legacy_reflection()
-            && callee_local.is_some()
-        {
-            let callee = callee_local.as_ref().expect("checked is_some");
-            let callable = schema.reserve_gc_local(function).initialize(
-                callee.cast_reference::<FunctionObject>(schema, function),
-                function,
-            );
-            let previous = schema
-                .reserve_gc_local(function)
-                .initialize(schema.load_active_source_function(function), function);
-            schema.replace_active_source_function(&callable, function);
-            callable.clear(function);
-            Some(previous)
-        } else {
-            None
-        };
+        let previous_active_fn =
+            if !needs_activation || self.function_arguments_protocol.omits_legacy_reflection() {
+                None
+            } else if let Some(callee) = &callee_local {
+                let callable = schema.reserve_gc_local(function).initialize(
+                    callee.cast_reference::<FunctionObject>(schema, function),
+                    function,
+                );
+                let previous = schema.save_active_source_function_nullable(function);
+                schema.replace_active_source_function(&callable, function);
+                callable.clear(function);
+                Some(previous)
+            } else if inline.strict && !self.functions.program_omits_legacy_reflection() {
+                // A direct-only strict closure may have been eliminated. Its
+                // callees must still see null for .caller. Use the same unwind
+                // and return cleanup without materializing a function object.
+                let previous = schema.save_active_source_function_nullable(function);
+                schema.clear_active_source_function(function);
+                Some(previous)
+            } else {
+                None
+            };
 
         let saved_stmt_value = self.save_statement_list_value(function);
 

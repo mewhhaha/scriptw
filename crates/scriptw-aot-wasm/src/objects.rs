@@ -2040,7 +2040,11 @@ impl<'a> FunctionBuilder<'a> {
         // An object whose live chain the call-free walk proves yields a data
         // value or absence, which no receiver can observe; only a getter,
         // which the walk declines, would see the receiver.
-        self.emit_computed_read_walk(target, key.value(), result, exit, function);
+        // Standalone builds use the receiver-aware walk below for both cases.
+        // Its ordinary data path also avoids allocating descriptor snapshots.
+        if !self.is_pruned_runtime() {
+            self.emit_computed_read_walk(target, key.value(), result, exit, function);
+        }
         // ToObject is the identity on an object; only primitives need its owner.
         self.emit_is_heap_object_like_tag_i32(target.tag(), function);
         self.open_frame(ControlFrameKind::If, function);
@@ -2165,7 +2169,6 @@ impl<'a> FunctionBuilder<'a> {
         function.instruction(&Instruction::End);
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
-        step.clear(schema, function);
         advanced.load(function);
         self.open_frame(ControlFrameKind::If, function);
         schema
@@ -2187,22 +2190,18 @@ impl<'a> FunctionBuilder<'a> {
         schema.release_i32_local(advanced, function);
         header.clear(function);
         cursor.clear(function);
-        let probe = self.emit_ordinary_get_probe(target, key, function)?;
-        probe.emit_supported_i32(function);
-        function.instruction(&Instruction::I32Eqz);
-        self.open_frame(ControlFrameKind::If, function);
+        // We only reach this point when the first step was unsupported.
+        // Ordinary objects and functions were both handled by that step.
         let handled = self.emit_array_own_data_read(target, key, result, function)?;
         handled.load(function);
         self.emit_branch_if_to_target(exit, function);
         let descriptor = self.emit_proxy_target_own_descriptor(target, key, function)?;
-        probe.observe_completed_descriptor(&descriptor, self, function);
+        step.observe_completed_descriptor(&descriptor, self, function);
         descriptor.clear(function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        let value = probe.value();
-        probe.emit_found_i32(function);
+        let value = step.value();
+        step.emit_found_i32(function);
         self.open_frame(ControlFrameKind::If, function);
-        probe.emit_getter_i32(function);
+        step.emit_getter_i32(function);
         self.open_frame(ControlFrameKind::If, function);
         self.emit_found_getter_call(value, receiver, result, function)?;
         function.instruction(&Instruction::Else);
@@ -2269,7 +2268,7 @@ impl<'a> FunctionBuilder<'a> {
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
         schema.release_i32_local(handled, function);
-        probe.clear(schema, function);
+        step.clear(schema, function);
         Ok(())
     }
 
@@ -2842,19 +2841,23 @@ impl<'a> FunctionBuilder<'a> {
         )?;
         // A Map, Set, WeakMap, WeakSet or Promise: the call-free walk asks
         // each object above it for the key, as it does for a computed add.
-        let header = self.emit_plain_composite_header(target, function);
-        header.load(schema, function).is_null(function);
-        function.instruction(&Instruction::I32Eqz);
-        self.open_frame(ControlFrameKind::If, function);
-        let composite = schema.reserve_gc_local(function).initialize(
-            header.load(schema, function).require_non_null(function),
-            function,
-        );
-        self.emit_chain_above_lacks_key(&composite, key.value(), closed, function);
-        composite.clear(function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        header.clear(function);
+        // Pruned runtimes use the existing OrdinarySet tail call for these
+        // objects instead of emitting another string and symbol chain walk.
+        if !self.is_pruned_runtime() {
+            let header = self.emit_plain_composite_header(target, function);
+            header.load(schema, function).is_null(function);
+            function.instruction(&Instruction::I32Eqz);
+            self.open_frame(ControlFrameKind::If, function);
+            let composite = schema.reserve_gc_local(function).initialize(
+                header.load(schema, function).require_non_null(function),
+                function,
+            );
+            self.emit_chain_above_lacks_key(&composite, key.value(), closed, function);
+            composite.clear(function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+            header.clear(function);
+        }
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
         Ok(closed)
@@ -3159,6 +3162,13 @@ impl<'a> FunctionBuilder<'a> {
         function: &mut Function,
     ) -> Result<(), EmitError> {
         let incoming = definition.descriptor();
+        if self.is_pruned_runtime() {
+            // The compact receiver probe has already run. Share the remaining
+            // definition with every other receiver instead of duplicating
+            // ordinary storage for both create and update on composite headers.
+            return self
+                .emit_object_define_entry_validated(receiver, key, &incoming, result, function);
+        }
         let schema = self.runtime_schema();
         // A Map, Set, WeakMap, WeakSet or Promise keeps every own property
         // in its ordinary header and has the ordinary [[DefineOwnProperty]]:
@@ -3196,11 +3206,17 @@ impl<'a> FunctionBuilder<'a> {
         result: &CompletionLocals,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        if self.is_pruned_runtime() {
+            // The key and descriptor are normalized. The shared definition
+            // helper handles exotic receivers and Proxy traps without a
+            // private JS carrier or a second ToPropertyDescriptor conversion.
+            return self
+                .emit_object_define_entry_validated(receiver, key, incoming, result, function);
+        }
         let schema = self.runtime_schema();
-        let inline_array = !self.is_pruned_runtime()
-            && !classify(incoming)
-                .terms(DescriptorSide::Accessor)
-                .statically_true;
+        let inline_array = !classify(incoming)
+            .terms(DescriptorSide::Accessor)
+            .statically_true;
         let done = self.open_frame(ControlFrameKind::Block, function);
         if inline_array {
             receiver.try_if_sealed_reference::<crate::gc_types::ArrayObject>(

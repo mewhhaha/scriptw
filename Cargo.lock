@@ -2347,6 +2347,7 @@ dependencies = [
 name = "scriptw-run"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "scriptw-engine",
  "wtime-aot-host",
 ]

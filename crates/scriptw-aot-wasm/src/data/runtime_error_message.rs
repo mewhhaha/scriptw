@@ -1450,6 +1450,8 @@ impl StringPool {
             || has_id(StandardBuiltinId::EncodeUriComponent)
             || has_id(StandardBuiltinId::DecodeUriComponent);
 
+        let uses_define_properties =
+            crate::builtin_pruning::uses_object_define_properties(compiled);
         let compiled_names: std::collections::BTreeSet<&str> =
             compiled.iter().map(|b| b.debug_name()).collect();
         let method_absent = |text: &str, prefix: &str| -> bool {
@@ -1609,7 +1611,11 @@ impl StringPool {
                 || (!has_string_normalize && text.starts_with("String.prototype.normalize"))
                 || method_absent(text, "Array.prototype.")
                 || method_absent(text, "TypedArray.prototype.")
-                || method_absent(text, "Object.")
+                // Object.create and Object.defineProperties share the
+                // descriptor check even if Object.defineProperty is absent.
+                || (method_absent(text, "Object.")
+                    && !(uses_define_properties
+                        && *message == RuntimeErrorMessage::OBJECT_DEFINEPROPERTY_ATTRIBUTES_MUST_BE_OBJECT))
                 || method_absent(text, "String.prototype.")
                 || method_absent(
                     text.strip_prefix("First argument to ").unwrap_or(text),

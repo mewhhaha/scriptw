@@ -106,7 +106,7 @@ fn backend_classifies_dynamic_keys_and_preserves_prototype_fallback() {
         "pub(crate) fn emit_canonical_numeric_property_key_i32(",
     );
     let probe = read
-        .find("self.emit_ordinary_get_probe(target, key, function)?;")
+        .find("self.emit_object_get_probe(&cursor, key, &header, function)?;")
         .unwrap();
     let own = read
         .find("self.emit_proxy_target_own_descriptor(target, key, function)?;")
@@ -114,7 +114,7 @@ fn backend_classifies_dynamic_keys_and_preserves_prototype_fallback() {
     let prototype = read
         .find("self.emit_ordinary_get_prototype_of(target, value, function);")
         .unwrap();
-    // The ordinary-chain walk before the probe also continues through
+    // The ordinary-chain walk also continues through
     // ObjectRead; the general path's inherited read is the last one.
     let inherited = read
         .rfind("crate::runtime_helpers::ObjectReadArguments::new(")

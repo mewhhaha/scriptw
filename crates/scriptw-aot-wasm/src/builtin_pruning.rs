@@ -11,6 +11,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use crate::arguments_protocol::{ProgramLegacyReflectionAudit, UserFunctionActivationPlan};
 use scriptw_ir::{HostBuiltinId, ScriptIr, StandardBuiltinId};
 
 /// Controls how aggressively self-contained WASI builds prune unused standard
@@ -386,8 +387,21 @@ fn builtin_method_property_name(builtin: StandardBuiltinId) -> Option<&'static s
     Some(member)
 }
 
+pub(crate) fn uses_object_define_properties(compiled: &[StandardBuiltinId]) -> bool {
+    compiled.iter().any(|id| {
+        matches!(
+            id,
+            StandardBuiltinId::ObjectDefineProperties | StandardBuiltinId::ObjectCreate
+        )
+    })
+}
+
 impl PrunedBuiltins {
-    pub(crate) fn for_script(script: &ScriptIr, mode: WasiBuiltinPruning) -> Self {
+    pub(crate) fn for_script(
+        script: &ScriptIr,
+        mode: WasiBuiltinPruning,
+        audit: &ProgramLegacyReflectionAudit,
+    ) -> Result<Self, crate::EmitError> {
         let mut host_builtins = script.host_builtins.clone();
         if host_builtins.contains(&HostBuiltinId::CreateHTMLDDA)
             && !host_builtins.contains(&HostBuiltinId::HTMLDDA)
@@ -406,22 +420,24 @@ impl PrunedBuiltins {
         }
 
         if mode == WasiBuiltinPruning::Full {
-            for extra in [
+            // A complete Number layout aliases the realm's parseInt and parseFloat
+            // even when the script never refers to either global by name.
+            for extra in HostBuiltinId::every_realm_globals().chain([
                 HostBuiltinId::GeneratorFunctionConstructor,
                 HostBuiltinId::AsyncFunctionConstructor,
                 HostBuiltinId::AsyncGeneratorFunctionConstructor,
                 HostBuiltinId::AsyncDisposableStackSyncDispose,
-            ] {
+            ]) {
                 if !host_builtins.contains(&extra) {
                     host_builtins.push(extra);
                 }
             }
-            return Self {
+            return Ok(Self {
                 standard_builtins: StandardBuiltinId::all_functions().to_vec(),
                 host_builtins,
                 uses_module_namespace: true,
                 uses_arguments_object: true,
-            };
+            });
         }
 
         let reach = crate::data::StringPool::collect_script_reachability(script);
@@ -674,9 +690,25 @@ impl PrunedBuiltins {
         .into_iter()
         .any(|id| guard_builtins.contains(&id) || id.global_name().is_some_and(has_name));
 
+        // An activation can materialize arguments even when no source
+        // expression names it (for example a getter closing over a binding).
+        // Its own @@iterator needs the realm's original Array.prototype.values.
+        let mut uses_arguments_object = has_name("arguments")
+            || !script.prepared_dynamic_functions.is_empty()
+            || !script.prepared_scripts.is_empty();
+        for function in &script.functions {
+            if uses_arguments_object {
+                break;
+            }
+            let plan = UserFunctionActivationPlan::in_program(function, audit.clone())?;
+            let (_, binds_arguments) = plan.binding_storage();
+            uses_arguments_object = binds_arguments;
+        }
+
         let mut standard_builtins = Vec::new();
         for &builtin in StandardBuiltinId::all_functions() {
             if is_mandatory_core_builtin(builtin)
+                || (uses_arguments_object && builtin == StandardBuiltinId::ArrayPrototypeValues)
                 || guard_builtins.contains(&builtin)
                 || (builtin == StandardBuiltinId::ObjectDefineProperty
                     && (has_class || has_name("defineProperty")))
@@ -861,19 +893,24 @@ impl PrunedBuiltins {
             standard_builtins.push(builtin);
         }
 
+        // Number's two parser properties refer to the realm globals even
+        // when there is no corresponding identifier read in the program.
+        if standard_builtins.contains(&StandardBuiltinId::NumberConstructor) {
+            for id in HostBuiltinId::every_realm_globals() {
+                if !prune_methods || has_name(id.as_str()) {
+                    push_host(id);
+                }
+            }
+        }
         let uses_module_namespace = reach.has_module_namespace
             || reach.has_dynamic_import
             || standard_builtins.contains(&StandardBuiltinId::ShadowRealmConstructor);
-        let uses_arguments_object = reach.strings.contains("arguments")
-            || !script.prepared_dynamic_functions.is_empty()
-            || !script.prepared_scripts.is_empty();
-
-        Self {
+        Ok(Self {
             standard_builtins,
             host_builtins,
             uses_module_namespace,
             uses_arguments_object,
-        }
+        })
     }
 }
 

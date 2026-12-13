@@ -1,9 +1,9 @@
 {
   "files": [
     {
-      "bytes": 92395,
+      "bytes": 92404,
       "path": "Cargo.lock",
-      "sha256": "e9ca3c4b69879c2e002b04a6a2777399f76a1fd77bfe0561426f3139658be3a3"
+      "sha256": "360190a693e3fefa1242949ab062b750bb07db2f80017b63d7236d6ebc017ca7"
     },
     {
       "bytes": 6699,
@@ -11,14 +11,14 @@
       "sha256": "8a6e8e0f201da7f1ef56f27460731a017f7d1480433fdbe9c1568e0719e2c5fa"
     },
     {
-      "bytes": 143016,
+      "bytes": 143042,
       "path": "crates/scriptw-aot-wasm/src/emit.rs",
-      "sha256": "9b7e33e608e8efd9b29fc13dd562e583b81950b772e373d5469ea289b3ec4f88"
+      "sha256": "ad00dcdd3cfaccb26ac454435e10226c37580250d2b828a13585c52b9df28935"
     },
     {
-      "bytes": 126507,
+      "bytes": 126400,
       "path": "crates/scriptw-aot-wasm/src/emit/module_assembly.rs",
-      "sha256": "af2c21817a41721485428a13818f40741a8c7ee95320dfaae11a24b3a7934892"
+      "sha256": "5bc1f0c2707cfdea38f589c8125458ac4ff841da3b0dcbe4ec509873c18479b4"
     },
     {
       "bytes": 37057,
@@ -193,7 +193,7 @@
     {
       "bytes": 13222,
       "path": "crates/scriptw-intl/data/list-icu-2/manifest.json",
-      "sha256": "2f9b86c4f009f891fc7f4b9aae3442fa57807fd54c7679e92f3ebef6854f6c81"
+      "sha256": "946d53fb506d6c3bb9a76cdfd9a06a0c4290b8545c914f57aade9de6fa3fba4f"
     },
     {
       "bytes": 3352,
@@ -378,7 +378,7 @@
     {
       "bytes": 327,
       "path": "crates/scriptw-intl/src/list_format/identity.rs",
-      "sha256": "9263cf4d46f8951b1ad8ed6daacbec1e8b9cc700f51163227002d4f735947cdc"
+      "sha256": "8d6a94ddbf5fd3d8ac1b6e3feeb360a2b2bfa1f9f34fa6384a2801f76151f47f"
     },
     {
       "bytes": 5033,
@@ -1094,7 +1094,7 @@
       "version": "1.0.23"
     }
   ],
-  "provider_data_sha256": "8a7aca2db291d7366edf87d3c3a4abf9792ef720e15546f218842846f06a31c4",
+  "provider_data_sha256": "f381f540f810de1a16082c3184e9aeba1c26952b0e2c9cc2d4f13c24aceb6ca7",
   "schema_version": 1,
   "scope": "actual immutable native Duration image, retained selected Number/List owners, global/native/host source, complete primitive codecs and primary CLDR47 authority; native and AOT execution pending",
   "service": "DurationFormat"

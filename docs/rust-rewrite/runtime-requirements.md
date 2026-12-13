@@ -135,6 +135,13 @@ could trap or have side effects. Non-defaultable local initialization is
 preserved. The pass falls back to unchanged instructions when its analysis
 limits are exceeded.
 
+Pruned WASI commands use a single general JSON serialization traversal.
+They retain `Array.prototype.values` when an activation creates an arguments
+object, even if the script never names `arguments`. They share property
+definition across receiver types once the key and descriptor have been
+normalized. The shared runtime keeps the specialized
+paths that can be reused across multiple programs.
+
 General WASI modules can still require GC, exceptions and tail calls. When a
 URI encoder or decoder is reachable, builtin pruning retains the `URIError`
 constructor so malformed input reaches the JavaScript exception handler.

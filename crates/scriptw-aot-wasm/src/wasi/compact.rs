@@ -44,15 +44,15 @@ fn user_err(msg: impl Into<String>) -> reencode::Error<String> {
     reencode::Error::UserError(msg.into())
 }
 
-struct BodyEdges {
-    funcs: Vec<u32>,
+pub(super) struct BodyEdges {
+    pub(super) funcs: Vec<u32>,
     ref_funcs: Vec<u32>,
     globals: Vec<u32>,
     tags: Vec<u32>,
-    data: Vec<u32>,
+    pub(super) data: Vec<u32>,
 }
 
-fn scan_operators(body: &wasmparser::FunctionBody<'_>) -> Result<BodyEdges, EmitError> {
+pub(super) fn scan_operators(body: &wasmparser::FunctionBody<'_>) -> Result<BodyEdges, EmitError> {
     let mut funcs = Vec::new();
     let mut ref_funcs = Vec::new();
     let mut globals = Vec::new();
@@ -168,7 +168,10 @@ impl Reencode for FullRemapper<'_> {
     }
 }
 
-pub(super) fn compact_wasi_module(bytes: &[u8]) -> Result<Vec<u8>, EmitError> {
+pub(super) fn compact_wasi_module(
+    bytes: &[u8],
+    names: Option<&mut super::attribution::FunctionNames>,
+) -> Result<Vec<u8>, EmitError> {
     // --- 1. Parse all sections of the merged module ---
     let mut rec_groups: Vec<wasmparser::RecGroup> = Vec::new();
     let mut func_imports: Vec<(String, String, u32)> = Vec::new();
@@ -431,6 +434,10 @@ pub(super) fn compact_wasi_module(bytes: &[u8]) -> Result<Vec<u8>, EmitError> {
             func_map.insert(old, next_func);
             next_func += 1;
         }
+    }
+
+    if let Some(names) = names {
+        names.remap(&func_map);
     }
 
     let mut global_map = BTreeMap::new();
@@ -913,7 +920,7 @@ mod tests {
             .section(&tags)
             .section(&exports)
             .section(&code);
-        let bytes = compact_wasi_module(&module.finish()).unwrap();
+        let bytes = compact_wasi_module(&module.finish(), None).unwrap();
         let mut constants = Vec::new();
         let mut division = false;
         for payload in parser().parse_all(&bytes) {
@@ -1005,7 +1012,7 @@ mod tests {
         let input = module.finish();
 
         let compacted =
-            compact_wasi_module(&input).expect("WASI compaction handles live/dead tags");
+            compact_wasi_module(&input, None).expect("WASI compaction handles live/dead tags");
 
         let mut section_ids = Vec::new();
         let mut tag_count = 0u32;

@@ -1697,6 +1697,7 @@ impl FunctionBuilder<'_> {
         mask: DescriptorMask,
         found: I32Local,
         attribute: I32Local,
+        shared_header: Option<&GcLocal<OrdinaryObject, Nullable>>,
         function: &mut Function,
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
@@ -1780,7 +1781,13 @@ impl FunctionBuilder<'_> {
                 .reference(),
             function,
         );
-        self.emit_ordinary_own_property_attribute(&header, key, mask, found, attribute, function)?;
+        if let Some(shared) = shared_header {
+            shared.replace(header.load(schema, function).nullable(), function);
+        } else {
+            self.emit_ordinary_own_property_attribute(
+                &header, key, mask, found, attribute, function,
+            )?;
+        }
         header.clear(function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);

@@ -3358,6 +3358,13 @@ impl RuntimeSchema {
         callable.load(self, function);
         emit_root_set(function, self.active_source_function);
     }
+    pub(crate) fn clear_active_source_function(&self, function: &mut Function) {
+        function.instruction(&Instruction::RefNull(
+            self.reference_type::<FunctionObject>(GcNullability::Nullable)
+                .heap_type,
+        ));
+        emit_root_set(function, self.active_source_function);
+    }
     pub(crate) fn load_current_realm(
         &self,
         function: &mut Function,
