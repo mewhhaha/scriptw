@@ -518,6 +518,8 @@ fn w_relative_round(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_get(b, 36); cal_fixed_months(b, 42); w_f64_div(b); w_f64_trunc(b); w_local_set(b, 22);
         w_end(b);
         w_local_get(b, 36); w_local_get(b, 22); cal_fixed_months(b, 42); w_f64_mul(b); w_f64_sub(b); w_local_set(b, 23);
+        cal_lunar(b, 42); w_local_get(b, 14); w_i32_eqz(b); w_i32_and(b);
+        w_if(b, WT_VOID); w_local_get(b, 36); w_local_set(b, 23); w_lunar_years(b, rt); w_end(b);
     w_end(b);
     w_local_get(b, 14); w_i32_const(b, 2); w_i32_eq(b);
     w_local_get(b, 10); w_i32_const(b, 2); w_i32_eq(b); w_i32_or(b);
@@ -652,9 +654,54 @@ fn w_reference_calendar(b: u8[>..]&, obj: i64) {
     w_if(b, WT_VOID); cal_fixed_months(b, 42); w_local_set(b, 33); w_end(b);
 }
 
-fn w_month_index(b: u8[>..]&, rt: const RtPlan&, date: i64) {
+// The linear month index includes leap months in all preceding years.
+// Save the original year, code, index and ordinal in 43..46 for the
+// final decomposition of a month difference into years and months.
+fn w_month_base(b: u8[>..]&, rt: const RtPlan&) {
+    w_local_get(b, 24); cal_fixed_months(b, 42); w_f64_mul(b);
+    cal_info(b, rt, 42); w_i32_const(b, 17); w_i32_shr_u(b); w_f64_convert_i32_u(b); w_f64_add(b);
+}
+
+fn w_month_index(b: u8[>..]&, rt: const RtPlan&, date: i64, save: bool) {
     w_local_get(b, date); w_i32_wrap_i64(b); w_f64_load(b, 40); w_local_set(b, 21); cal_split(b, rt, 42);
-    w_local_get(b, 24); cal_fixed_months(b, 42); w_f64_mul(b); w_local_get(b, 25); w_f64_add(b);
+    w_month_base(b, rt); w_local_get(b, 25); w_f64_add(b);
+    if save {
+        w_local_tee(b, 45);
+        w_local_get(b, 24); w_local_set(b, 43);
+        w_local_get(b, 25); w_local_set(b, 46);
+        cal_lunar(b, 42); w_if(b, WT_VOID);
+            cal_code(b, rt, 42); w_f64_convert_i32_u(b); w_local_set(b, 44);
+        w_end(b);
+    }
+}
+
+// Order M05, M05L, M06 independently of a particular year's ordinal.
+fn w_code_order(b: u8[>..]&, code: i64) {
+    w_local_get(b, code); w_i32_trunc_sat_f64_u(b); w_i32_const(b, 15); w_i32_and(b);
+    w_i32_const(b, 1); w_i32_shl(b);
+    w_local_get(b, code); w_i32_trunc_sat_f64_u(b); w_i32_const(b, 4); w_i32_shr_u(b); w_i32_add(b);
+    w_f64_convert_i32_u(b);
+}
+
+fn w_lunar_years(b: u8[>..]&, rt: const RtPlan&) {
+    // Input 23 is a directed number of whole months. Find the last
+    // anniversary reached, then measure from its constrained month.
+    w_local_get(b, 43); w_local_set(b, 24);
+    w_local_get(b, 46); w_local_get(b, 23); w_f64_add(b); w_local_set(b, 25);
+    cal_balance(b, rt, 42);
+    cal_code(b, rt, 42); w_f64_convert_i32_u(b); w_local_set(b, 47);
+    w_f64_const(b, -1.0); w_f64_const(b, 1.0);
+    w_local_get(b, 23); w_f64_const(b, 0.0); w_f64_lt(b); w_select(b); w_local_set(b, 48);
+    w_code_order(b, 47); w_code_order(b, 44); w_f64_sub(b); w_local_get(b, 48); w_f64_mul(b);
+    w_f64_const(b, 0.0); w_f64_lt(b);
+    w_if(b, WT_VOID); w_local_get(b, 24); w_local_get(b, 48); w_f64_sub(b); w_local_set(b, 24); w_end(b);
+    w_local_get(b, 24); w_local_get(b, 43); w_f64_sub(b); w_local_set(b, 22);
+    w_local_get(b, 23); w_local_get(b, 45); w_f64_add(b);
+    w_month_base(b, rt);
+    w_local_get(b, 42); w_i32_trunc_sat_f64_u(b); w_local_get(b, 24); w_i32_trunc_sat_f64_s(b);
+    w_local_get(b, 44); w_i32_trunc_sat_f64_u(b); w_call(b, rt.fn_cal_map); w_f64_convert_i32_u(b); w_f64_add(b);
+    w_f64_sub(b); w_local_set(b, 23);
+    w_f64_const(b, 0.0); w_local_set(b, 24); w_f64_const(b, 0.0); w_local_set(b, 25);
 }
 
 // Bracket endpoint 18 between consecutive whole years or months from
@@ -662,8 +709,8 @@ fn w_month_index(b: u8[>..]&, rt: const RtPlan&, date: i64) {
 // two months reaches Mar 31 even when the first boundary is Feb 28.
 // 33 = months per unit, 36 = whole units, 37 = direction, 38 = anchor ms.
 fn w_calendar_interval(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
-    w_month_index(b, rt, 18); w_local_get(b, 26); w_local_set(b, 41);
-    w_month_index(b, rt, 19); w_f64_sub(b);
+    w_month_index(b, rt, 18, false); w_local_get(b, 26); w_local_set(b, 41);
+    w_month_index(b, rt, 19, true); w_f64_sub(b);
     w_local_get(b, 33); w_f64_div(b); w_f64_trunc(b); w_local_set(b, 36);
     // When retaining days, compare the original day numbers before
     // constraining the anniversary. A Jan 29 start has not reached
@@ -829,9 +876,7 @@ fn w_year_month_difference(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&)
     w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_load(b, 48);
     w_local_get(b, 18); w_i32_wrap_i64(b); w_i32_load(b, 48); w_i32_ne(b); w_duration_range(b, wm, rt, m);
     for k in 2 {
-        w_local_get(b, if k == 0 { 1 } else { 18 }); w_i32_wrap_i64(b); w_f64_load(b, 40); w_local_set(b, 21);
-        cal_split(b, rt, 42);
-        w_local_get(b, 24); cal_fixed_months(b, 42); w_f64_mul(b); w_local_get(b, 25); w_f64_add(b);
+        w_month_index(b, rt, if k == 0 { 1 } else { 18 }, k == 0);
         w_i64_trunc_sat_f64_s(b); w_local_set(b, 19 + k);
     }
     w_is_op(b, BI_PLAIN_SINCE + 4 * PLAIN_STRIDE);
@@ -898,8 +943,17 @@ fn w_year_month_difference(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&)
     w_local_get(b, 7); w_call(b, rt.fn_big_double); w_local_set(b, 23);
     w_local_get(b, 14); w_i32_const(b, 2); w_i32_ne(b);
     w_if(b, WT_VOID);
-        w_local_get(b, 23); cal_fixed_months(b, 42); w_f64_div(b); w_f64_trunc(b); w_local_set(b, 22);
-        w_local_get(b, 23); w_local_get(b, 22); cal_fixed_months(b, 42); w_f64_mul(b); w_f64_sub(b); w_local_set(b, 23);
+        cal_lunar(b, 42);
+        w_if(b, WT_VOID);
+            w_bi_case(b, BI_PLAIN_SINCE + 4 * PLAIN_STRIDE); w_local_get(b, 23); w_f64_neg(b); w_local_set(b, 23); w_end(b);
+            w_lunar_years(b, rt);
+            w_bi_case(b, BI_PLAIN_SINCE + 4 * PLAIN_STRIDE);
+                for k in 2 { w_local_get(b, 22+k); w_f64_neg(b); w_local_set(b, 22+k); }
+            w_end(b);
+        w_else(b);
+            w_local_get(b, 23); cal_fixed_months(b, 42); w_f64_div(b); w_f64_trunc(b); w_local_set(b, 22);
+            w_local_get(b, 23); w_local_get(b, 22); cal_fixed_months(b, 42); w_f64_mul(b); w_f64_sub(b); w_local_set(b, 23);
+        w_end(b);
     w_end(b);
 }
 
@@ -1103,5 +1157,5 @@ fn emit_duration(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_if(b, WT_VOID); w_duration_bag(b, wm, rt, m); w_end(b);
     w_end(b);
     w_duration_new(b, wm, rt, m);
-    wm_set_func_body(wm, rt.fn_duration, 10, 6, 22, b[..]);
+    wm_set_func_body(wm, rt.fn_duration, 10, 6, 28, b[..]);
 }
