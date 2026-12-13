@@ -39,6 +39,24 @@ DIFF_TESTS: list[tuple[str, str, bool]] = [
         False,
     ),
     (
+        "intl_segments_iterators_and_display_names",
+        """
+        for (const granularity of ["word","sentence","grapheme"]) {
+          const s = new Intl.Segmenter("en", {granularity}).segment("A\\u0301! 🇯🇵 2.3 👍🏾.");
+          const i = s[Symbol.iterator](), j = s[Symbol.iterator]();
+          print(i.next().value.segment, s.containing(5).index, j.next().value.segment);
+          for (const part of s) print(part.index,part.segment,part.isWordLike);
+          print(s.containing(-1),s.containing(100));
+        }
+        for (const loc of ["en","fr","es","ja"]) {
+          print(new Intl.DisplayNames(loc,{type:"region"}).of("US"));
+          print(new Intl.DisplayNames(loc,{type:"language"}).of("de"));
+          print(new Intl.DisplayNames(loc,{type:"dateTimeField"}).of("minute"));
+        }
+        """,
+        False,
+    ),
+    (
         "intl_duration_fractional_and_plural_units",
         """
         const fmt = new Intl.DurationFormat("en", {style:"digital"});
