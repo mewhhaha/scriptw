@@ -31,6 +31,9 @@ const OK_SET: i64 = 5;
 const OK_REGEXP: i64 = 6;
 const OK_ZONED: i64 = 30;
 const OK_DURATION: i64 = 31;
+const OK_PLAIN_DATE: i64 = 32;
+const OK_PLAIN_DATETIME: i64 = 33;
+const OK_PLAIN_TIME: i64 = 34;
 const OK_INSTANT: i64 = 29;
 const OK_DATE: i64 = 7;
 const OK_PROMISE: i64 = 8;
@@ -493,6 +496,23 @@ const BI_DURATION_STRING: i64 = 602;
 const BI_DURATION_COMPARE: i64 = 603;
 const BI_DURATION_TOTAL: i64 = 604;
 const BI_DURATION_ROUND: i64 = 605;
+
+// PlainDate, PlainDateTime and PlainTime share method offsets. The
+// runtime normalizes each range before dispatching to the civil helpers.
+const PLAIN_STRIDE: i64 = 40;
+const BI_PLAIN_CTOR: i64 = 610;
+const BI_PLAIN_FROM: i64 = 611;
+const BI_PLAIN_COMPARE: i64 = 612;
+const BI_PLAIN_EQUALS: i64 = 613;
+const BI_PLAIN_JSON: i64 = 614;
+const BI_PLAIN_STRING: i64 = 615;
+const BI_PLAIN_LOCALE: i64 = 616;
+const BI_PLAIN_VALUE: i64 = 617;
+const BI_PLAIN_ZONE: i64 = 618;
+const BI_PLAIN_DATE: i64 = 619;
+const BI_PLAIN_TIME: i64 = 620;
+const BI_PLAIN_DATETIME: i64 = 621;
+const BI_PLAIN_YEAR: i64 = 623;
 const BI_PERF_NOW: i64 = 208;
 const BI_ABUF_IS_VIEW: i64 = 270;
 const BI_DETACH_BUFFER: i64 = 271;
@@ -691,6 +711,9 @@ root struct RtPlan {
     g_temporal: i64 = -1,
     g_zoned_proto: i64 = -1,
     g_duration_proto: i64 = -1,
+    g_plain_date: i64 = -1,
+    g_plain_datetime: i64 = -1,
+    g_plain_time: i64 = -1,
     g_instant_proto: i64 = -1,
     g_date_proto: i64 = -1,
     g_dv_proto: i64 = -1,
@@ -860,6 +883,8 @@ root struct RtPlan {
     fn_instant_format: i64 = -1,
     fn_zoned: i64 = -1,
     fn_duration: i64 = -1,
+    fn_plain: i64 = -1,
+    fn_plain_parse: i64 = -1,
     fn_instant_parse: i64 = -1,
     fn_date_parse: i64 = -1,
     fn_date: i64 = -1,

@@ -19,6 +19,7 @@ import rt_date;
 import rt_instant;
 import rt_zoned;
 import rt_duration;
+import rt_plain;
 
 // Detect whether the module can use the zero-runtime minimal WASI fast path.
 fn cg_is_minimal_wasi(ir: const IrModule&) -> bool {
@@ -1328,6 +1329,9 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.g_temporal = wm_add_global_i32(wm, true, 0);
     rt.g_zoned_proto = wm_add_global_i32(wm, true, 0);
     rt.g_duration_proto = wm_add_global_i32(wm, true, 0);
+    rt.g_plain_date = wm_add_global_i32(wm, true, 0);
+    rt.g_plain_datetime = wm_add_global_i32(wm, true, 0);
+    rt.g_plain_time = wm_add_global_i32(wm, true, 0);
     rt.g_instant_proto = wm_add_global_i32(wm, true, 0);
     rt.g_date_proto = wm_add_global_i32(wm, true, 0);
     rt.g_dv_proto = wm_add_global_i32(wm, true, 0);
@@ -1493,9 +1497,11 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     let ty_instant_parse = wm_add_type(wm, p_i64_i32[..], p_f64[..]);
     rt.fn_zoned = wm_reserve_func(wm, rt.ty_builtin);
     rt.fn_duration = wm_reserve_func(wm, rt.ty_builtin);
+    rt.fn_plain = wm_reserve_func(wm, rt.ty_builtin);
     rt.fn_zone_offset = wm_reserve_func(wm, rt.ty_i64_f64);
     rt.fn_instant_format = wm_reserve_func(wm, rt.ty_builtin);
     rt.fn_zoned_parse = wm_reserve_func(wm, ty_instant_parse);
+    rt.fn_plain_parse = wm_reserve_func(wm, ty_instant_parse);
     rt.fn_instant_parse = wm_reserve_func(wm, ty_instant_parse);
     rt.fn_date_parse = wm_reserve_func(wm, rt.ty_i64_f64);
     rt.fn_date = wm_reserve_func(wm, rt.ty_builtin);
@@ -1637,6 +1643,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_instant_parse(wm, rt, true);
     emit_zoned(wm, rt, m);
     emit_duration(wm, rt, m);
+    emit_plain(wm, rt, m);
     emit_instant_format(wm, rt, m);
     emit_rt_call_builtin(wm, rt, m);
 

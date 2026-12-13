@@ -159,7 +159,7 @@ fn instant_time(b: u8[>..]&, offset: bool) {
     w_end(b);
 }
 
-fn instant_month_length(b: u8[>..]&) {
+fn w_invalid_day(b: u8[>..]&) {
     w_local_get(b, 24); w_i32_trunc_sat_f64_s(b); w_local_set(b, 7);
     w_local_get(b, 25); w_i32_trunc_sat_f64_u(b); w_local_set(b, 8);
     w_local_get(b, 26); w_i32_trunc_sat_f64_u(b);
@@ -172,7 +172,7 @@ fn instant_month_length(b: u8[>..]&) {
     w_else(b);
         w_i32_const(b, 30); w_i32_const(b, 2773); w_local_get(b, 8); w_i32_shr_u(b); w_i32_const(b, 1); w_i32_and(b); w_i32_add(b);
     w_end(b);
-    w_i32_gt_u(b); date_reject(b);
+    w_i32_gt_u(b);
 }
 
 fn instant_letter(b: u8[>..]&, lower: bool) {
@@ -242,16 +242,20 @@ fn instant_annotations(b: u8[>..]&) {
     w_end(b); w_end(b);
 }
 
+fn instant_date(b: u8[>..]&) {
+    date_read_year(b, true);
+    date_is(b, 45); w_local_tee(b, 11); w_if(b, WT_VOID); date_advance(b, 1); w_end(b);
+    date_read(b, 25, 2, 2, 12);
+    w_local_get(b, 11); w_if(b, WT_VOID); date_expect(b, 45); w_end(b);
+    date_read(b, 26, 2, 2, 31); w_invalid_day(b); date_reject(b);
+}
+
 fn emit_instant_parse(wm: WasmModule&, rt: const RtPlan&, zoned: bool) {
     var b: u8[>..] = [];
     // Return milliseconds and write the remaining nanoseconds to argument 1.
     w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 5); w_i32_load(b, 0);
     date_advance(b, 8); w_local_get(b, 5); w_i32_add(b); w_local_set(b, 6);
-    date_read_year(b, true);
-    date_is(b, 45); w_local_tee(b, 11); w_if(b, WT_VOID); date_advance(b, 1); w_end(b);
-    date_read(b, 25, 2, 2, 12);
-    w_local_get(b, 11); w_if(b, WT_VOID); date_expect(b, 45); w_end(b);
-    date_read(b, 26, 2, 2, 31); instant_month_length(b);
+    instant_date(b);
     date_is(b, 84); date_is(b, 116); w_i32_or(b); date_is(b, 32); w_i32_or(b); w_i32_eqz(b); date_reject(b);
     date_advance(b, 1); instant_time(b, false);
     date_sign(b);
@@ -302,7 +306,7 @@ fn emit_zone_offset(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         date_read_year(b, true); date_is(b, 45); w_local_tee(b, 11); w_if(b, WT_VOID); date_advance(b, 1); w_end(b);
         date_read(b, 25, 2, 2, 12);
         w_local_get(b, 11); w_if(b, WT_VOID); date_expect(b, 45); w_end(b);
-        date_read(b, 26, 2, 2, 31); instant_month_length(b);
+        date_read(b, 26, 2, 2, 31); w_invalid_day(b); date_reject(b);
         date_is(b, 84); date_is(b, 116); w_i32_or(b); date_is(b, 32); w_i32_or(b);
         w_if(b, WT_VOID); date_advance(b, 1); instant_time(b, false); w_end(b);
         w_local_get(b, 5); w_local_set(b, 12);
@@ -512,12 +516,7 @@ fn instant_offset_text(b: u8[>..]&) {
     w_date_digits(b, 27, 2); w_date_char(b, 58); w_date_digits(b, 28, 2);
 }
 
-fn instant_text(b: u8[>..]&, rt: const RtPlan&) {
-    w_local_get(b, 21); w_local_get(b, 14); w_f64_convert_i32_s(b); w_f64_const(b, 60000.0); w_f64_mul(b); w_f64_add(b); w_local_set(b, 21);
-    w_date_split(b);
-    w_i32_const(b, MEM_TMP_BUF); w_local_set(b, 5);
-    w_date_year_text(b, true); w_date_char(b, 45); w_date_digits(b, 25, 2); w_date_char(b, 45);
-    w_date_digits(b, 26, 2); w_date_char(b, 84);
+fn instant_clock_text(b: u8[>..]&) {
     w_date_digits(b, 27, 2); w_date_char(b, 58); w_date_digits(b, 28, 2);
     w_local_get(b, 10); w_i32_const(b, -2); w_i32_ne(b);
     w_if(b, WT_VOID);
@@ -539,6 +538,15 @@ fn instant_text(b: u8[>..]&, rt: const RtPlan&) {
             w_end(b);
         w_end(b);
     w_end(b);
+}
+
+fn instant_text(b: u8[>..]&, rt: const RtPlan&) {
+    w_local_get(b, 21); w_local_get(b, 14); w_f64_convert_i32_s(b); w_f64_const(b, 60000.0); w_f64_mul(b); w_f64_add(b); w_local_set(b, 21);
+    w_date_split(b);
+    w_i32_const(b, MEM_TMP_BUF); w_local_set(b, 5);
+    w_date_year_text(b, true); w_date_char(b, 45); w_date_digits(b, 25, 2); w_date_char(b, 45);
+    w_date_digits(b, 26, 2); w_date_char(b, 84);
+    instant_clock_text(b);
     w_local_get(b, 13);
     w_if(b, WT_VOID);
         instant_offset_text(b);

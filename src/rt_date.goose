@@ -50,7 +50,7 @@ fn w_date_clip(b: u8[>..]&) {
 
 // MakeDay and MakeTime. Normalize months before applying the leap-year
 // correction. Other overflows carry naturally through the millisecond sum.
-fn w_date_join(b: u8[>..]&) {
+fn w_civil_join(b: u8[>..]&) {
     for k in 7 { w_local_get(b, 24 + k); w_f64_trunc(b); w_local_set(b, 24 + k); }
     w_local_get(b, 25); w_f64_const(b, 12.0); w_f64_div(b); w_f64_floor(b); w_local_set(b, 22);
     w_local_get(b, 25); w_local_get(b, 22); w_f64_const(b, 12.0); w_f64_mul(b); w_f64_sub(b); w_local_set(b, 25);
@@ -74,7 +74,10 @@ fn w_date_join(b: u8[>..]&) {
     w_local_get(b, 28); w_f64_const(b, 60000.0); w_f64_mul(b); w_f64_add(b);
     w_local_get(b, 29); w_f64_const(b, 1000.0); w_f64_mul(b); w_f64_add(b);
     w_local_get(b, 30); w_f64_add(b); w_f64_add(b); w_local_set(b, 21);
-    w_date_clip(b);
+}
+
+fn w_date_join(b: u8[>..]&) {
+    w_civil_join(b); w_date_clip(b);
 }
 
 fn w_date_legacy_year(b: u8[>..]&) {
