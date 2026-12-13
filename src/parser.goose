@@ -1997,3 +1997,83 @@ fn parse_program(m: Model&, a: Ast&, opts: CompileOptions, offset: i64) {
     a.root_start = rs;
     a.root_len = rc;
 }
+
+// Host worker entries must be available to the AOT compiler. Parse a
+// literal script, or a template with numeric expression parameters, in
+// its own script context. No runtime strings enter the parser.
+fn agent_member(m: const Model&, a: const Ast&, eid: i64, method: const u8[:]) -> bool {
+    if eid < 0 { return false; }
+    let member = a.exprs[eid];
+    if member.kind != EXPR_MEMBER || (member.flags & (EF_COMPUTED | EF_PRIVATE)) != 0 || model_atom_bytes(m, member.b) != method { return false; }
+    let owner = a.exprs[member.a];
+    if owner.kind != EXPR_MEMBER || (owner.flags & (EF_COMPUTED | EF_PRIVATE)) != 0 || model_atom_bytes(m, owner.b) != "agent" { return false; }
+    let root_expr = a.exprs[owner.a];
+    return root_expr.kind == EXPR_IDENT && model_atom_bytes(m, root_expr.a) == "$262";
+}
+
+fn parse_agent_entries(m: Model&, a: Ast&) {
+    let root_start = a.root_start;
+    let root_len = a.root_len;
+    let strict = a.is_strict;
+    let module_code = a.is_module;
+    let count = a.exprs.len;
+    for eid in count {
+        let call = a.exprs[eid];
+        if call.kind != EXPR_CALL || call.c != 1 || !agent_member(m, a, call.a, "start") { continue; }
+        let text = a.exprs[a.ids[call.b]];
+        if text.kind != EXPR_STR && (text.kind != EXPR_TEMPLATE || text.c >= 0) { continue; }
+        var body: u8[>..] = [];
+        let params = a.ids.len;
+        var positions: i64[>..] = [];
+        if text.kind == EXPR_STR {
+            body.append(model_atom_bytes(m, text.a));
+        } else {
+            for i in text.b {
+                if (i & 1) == 0 { body.append(model_atom_bytes(m, a.ids[text.a + i])); continue; }
+                var name: u8[>..] = [];
+                format(name, "__scriptw_agent_", eid, "_", i);
+                let atom = model_intern(m, name[..]);
+                let pid = ast_add_pat(a, PatNode { kind: PAT_IDENT, a: atom, pos: text.pos });
+                a.ids.push(pid);
+                positions.push(body.len + 1);
+                body.append("("); body.append(name[..]); body.append(")");
+            }
+        }
+        let arity = a.ids.len - params;
+        let first = a.exprs.len;
+        m.src.push(10);
+        let offset = m.src.len;
+        m.src.append(body[..]);
+        parse_program(m, a, CompileOptions {}, offset);
+        if m.has_error { break; }
+        // Each placeholder must survive parsing as its own expression.
+        // Holes in strings, comments and regular expressions cannot be
+        // lowered by passing a number to the compiled worker.
+        var found: i64 = 0;
+        for j in a.exprs.len - first {
+            let item = a.exprs[first + j];
+            if item.kind == EXPR_IDENT && found < arity && item.pos == offset + positions[found] &&
+               item.a == a.pats[a.ids[params + found]].a { found += 1; }
+            if item.kind != EXPR_CALL || item.c < 1 || !agent_member(m, a, item.a, "receiveBroadcast") { continue; }
+            let callback = a.exprs[a.ids[item.b]];
+            if callback.kind == EXPR_FUNC && (a.funcs[callback.a].flags & FN_GEN) == 0 {
+                a.funcs[callback.a].flags |= FN_AGENT_CALLBACK;
+            }
+        }
+        if found != arity {
+            model_error(m, DIAG_UNSUPPORTED, text.pos, "worker interpolation must be a numeric expression");
+            break;
+        }
+        let block_id = ast_add_stmt(a, StmtNode { kind: STMT_BLOCK, a: a.root_start, b: a.root_len, pos: offset });
+        let fid = ast_add_func(a, FuncNode {
+            params_start: params, params_len: arity, body_stmt: block_id,
+            flags: if a.is_strict { FN_STRICT } else { 0 }, pos: offset,
+        });
+        a.agent_entries.push(fid);
+        a.exprs[eid].d = fid;
+    }
+    a.root_start = root_start;
+    a.root_len = root_len;
+    a.is_strict = strict;
+    a.is_module = module_code;
+}

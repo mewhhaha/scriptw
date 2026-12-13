@@ -42,6 +42,7 @@ fn compile_driver(mode: i64, is_module: bool, module_entry: bool, test_host: boo
     if binary_source.len > 0 { a.binary_source = model_intern(m, binary_source); }
     if module_entry { a.entry_unit = 1; }
     parse_program(m, a, opts, 0);
+    if test_host && !m.has_error { parse_agent_entries(m, a); }
     if !m.has_error {
         let async_entry = check_early_errors(m, a);
         a.entry_await = async_entry;

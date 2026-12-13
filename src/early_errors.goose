@@ -1256,6 +1256,12 @@ fn check_early_errors(m: Model&, a: Ast&) -> bool {
     var ec = EeChecker {};
     let ctx = EeCtx { strict: a.is_strict, in_func: false, loop_depth: 0, switch_depth: 0, allow_await: a.is_module };
     ee_check_stmt_list(ec, m, a, a.root_start, a.root_len, ctx, 0, a.is_module);
+    for fid in a.agent_entries {
+        let module_code = a.is_module;
+        a.is_module = false;
+        ee_check_func(ec, m, a, fid, EeCtx {});
+        a.is_module = module_code;
+    }
     // Check single-statement grammar before introducing the implicit
     // block around each permitted if/else function declaration.
     for fid in ec.lexical_functions { a.funcs[fid].flags |= FN_LEXICAL_ONLY; }

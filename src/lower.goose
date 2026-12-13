@@ -1718,6 +1718,32 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
             return;
         }
         low_callee(lc, m, a, r, ir, ctx, e.a);
+        if e.d >= 0 {
+            // Keep the original argument for an overridden start method.
+            // Substitute once in source order and pass the same primitive
+            // strings to the linked host entry for numeric validation.
+            let text = a.exprs[a.ids[e.b]];
+            let arity = a.funcs[e.d].params_len;
+            let args = ctx.next_local;
+            ctx.next_local += arity;
+            if text.kind == EXPR_STR { ir_emit(ir, IR_STR, text.a, 0, 0); }
+            else {
+                ir_emit(ir, IR_STR, a.ids[text.a], 0, 0);
+                for i in arity {
+                    low_expr(lc, m, a, r, ir, ctx, a.ids[text.a + 2*i + 1]);
+                    ir_emit(ir, IR_TO_STR, 0, 0, 0);
+                    ir_emit(ir, IR_LOCAL_TEE, args + i, 0, 0);
+                    ir_emit(ir, IR_ADD, 0, 0, 0);
+                    ir_emit(ir, IR_STR, a.ids[text.a + 2*i + 2], 0, 0);
+                    ir_emit(ir, IR_ADD, 0, 0, 0);
+                }
+            }
+            lc.pending_funcs.push(e.d + 1);
+            ir_emit(ir, IR_CLOSURE, e.d + 1, 0, 0);
+            for i in arity { ir_emit(ir, IR_LOCAL_GET, args + i, 0, 0); }
+            ir_emit(ir, IR_AGENT_START, arity, 0, 0);
+            return;
+        }
         if low_has_spread_arg(a, e.b, e.c) {
             low_push_args_array(lc, m, a, r, ir, ctx, e.b, e.c);
             ir_emit(ir, IR_CALL_SPREAD, 0, 0, 0);
@@ -1725,6 +1751,11 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
             let hint_fid = low_call_hint(lc, a, r, e.a);
             for i in e.c { low_expr(lc, m, a, r, ir, ctx, a.ids[e.b + i]); }
             ir_emit(ir, IR_CALL, e.c, hint_fid, 0);
+        }
+        if ctx.func_id > 0 && (a.funcs[ctx.func_id - 1].flags & FN_AGENT_CALLBACK) != 0 &&
+           ce.kind == EXPR_MEMBER && (ce.flags & EF_COMPUTED) == 0 && model_atom_bytes(m, ce.b) == "wait" &&
+           a.exprs[ce.a].kind == EXPR_IDENT && model_atom_bytes(m, a.exprs[ce.a].a) == "Atomics" && r.expr_binding[ce.a] < 0 {
+            low_await(ir, ctx);
         }
         return;
     }
@@ -2231,6 +2262,16 @@ recursive fn low_statement_list(lc: Lowerer&, m: Model&, a: const Ast&, r: const
     low_close_resources(lc, ir, ctx, scope);
 }
 
+// Cooperative worker turns use the async continuation machinery. Check
+// only loops in linked worker callbacks, leaving ordinary code untouched.
+fn low_agent_turn(a: const Ast&, ir: IrModule&, ctx: const LowerCtx&) {
+    if ctx.func_id > 0 && (a.funcs[ctx.func_id - 1].flags & FN_AGENT_CALLBACK) != 0 {
+        ir_emit(ir, IR_AGENT_YIELD, 0, 0, 0);
+        low_await(ir, ctx);
+        ir_emit(ir, IR_POP, 0, 0, 0);
+    }
+}
+
 recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, sid: i64) {
     if sid < 0 { return; }
     let s = a.stmts[sid];
@@ -2340,6 +2381,7 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         ir_emit(ir, IR_NOT, 0, 0, 0);
         ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
         ir_emit(ir, IR_BR_IF, ctx.ctrl_depth - brk_d, 0, 0);
+        low_agent_turn(a, ir, ctx);
         let cmark = lc.ctrls.len;
         lc.ctrls.push(CtrlTarget { label_atom: -1, break_depth: brk_d, cont_depth: cont_d, is_loop: true });
         if my_label >= 0 {
@@ -2365,6 +2407,7 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         ir_emit(ir, IR_BLOCK, 0, 0, 0);
         ctx.ctrl_depth += 1;
         let cont_d = ctx.ctrl_depth;
+        low_agent_turn(a, ir, ctx);
         let cmark = lc.ctrls.len;
         lc.ctrls.push(CtrlTarget { label_atom: -1, break_depth: brk_d, cont_depth: cont_d, is_loop: true });
         if my_label >= 0 {
@@ -2425,6 +2468,7 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         ir_emit(ir, IR_BLOCK, 0, 0, 0);
         ctx.ctrl_depth += 1;
         let cont_d = ctx.ctrl_depth;
+        low_agent_turn(a, ir, ctx);
         let cmark = lc.ctrls.len;
         lc.ctrls.push(CtrlTarget { label_atom: -1, break_depth: brk_d, cont_depth: cont_d, is_loop: true });
         if my_label >= 0 {
@@ -2828,7 +2872,8 @@ fn low_compile_func(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: I
 
     let fr = r.funcs[fid];
     let ast_fid = fid - 1;
-    let f = a.funcs[ast_fid];
+    var f = a.funcs[ast_fid];
+    if (f.flags & FN_AGENT_CALLBACK) != 0 { f.flags |= FN_ASYNC; }
     let ops_start = ir.ops.len;
     let owner_cls = lc.func_owner_class[fid];
     let is_derived_ctor = owner_cls >= 0 && ((f.flags & FN_CONSTRUCTOR) != 0) && lc.class_has_super[owner_cls];

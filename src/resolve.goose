@@ -817,6 +817,15 @@ fn resolve_program(a: const Ast&, r: Res&) {
         if unit.fid > 0 { res_func(r, a, unit.fid - 1, 0); }
     }
 
+    if a.agent_entries.len > 0 {
+        r.env_stack.resize(0, ScopeEntry {});
+        for fid in a.agent_entries {
+            r.funcs[0].is_strict = false;
+            res_func(r, a, fid, 0);
+        }
+        r.funcs[0].is_strict = a.is_strict;
+    }
+
     // Flatten per-function upvalue specs into contiguous slices in r.upvals.
     for fid in r.funcs.len {
         let start = r.upvals.len;

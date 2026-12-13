@@ -110,6 +110,8 @@ const IR_MODULE_LOAD: i64 = 158; // evaluate static dependency
 // static/private flags, extra initializer list and field transform list.
 const IR_DECORATE: i64 = 164;
 const IR_INITIALIZERS: i64 = 165; // [value, receiver, list] -> value (a=1 for transforms)
+const IR_AGENT_YIELD: i64 = 168; // [] -> promise resolved on the next worker turn
+const IR_AGENT_START: i64 = 167; // [callee, receiver, source, entry, ...parameters] -> result
 const IR_LITERAL_ARRAY: i64 = 166; // a = literal start, b = length, c = row width (0 for flat)
 const IR_MODULE_READY: i64 = 163; // end of graph setup, before running entry code
 const IR_SET_RECEIVER: i64 = 162; // base, key, value, receiver -> value
@@ -188,6 +190,7 @@ const NEED_EXN: i64 = 256;
 const NEED_REALM: i64 = 512;
 const NEED_BIGINT: i64 = 1024;
 const NEED_REGEX: i64 = 2048;
+const NEED_AGENTS: i64 = 32768;
 const NEED_PRIVATE_DEF: i64 = 16384;
 const NEED_DECORATORS: i64 = 8192;
 const NEED_ACTIVE_CALLS: i64 = 4096;
@@ -370,6 +373,8 @@ fn ir_op_name(code: i64) -> const u8[:] {
     if code == IR_MODULE_LOAD { return "module.load"; }
     if code == IR_SET_RECEIVER { return "set.receiver"; }
     if code == IR_MODULE_DATA { return "module.data"; }
+    if code == IR_AGENT_YIELD { return "agent.yield"; }
+    if code == IR_AGENT_START { return "agent.start"; }
     if code == IR_LITERAL_ARRAY { return "literal.array"; }
     if code == IR_DECORATE { return "decorate"; }
     if code == IR_INITIALIZERS { return "initializers"; }

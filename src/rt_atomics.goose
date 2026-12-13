@@ -195,8 +195,14 @@ fn atomic_wait(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     atomic_clock(b, wm, rt, m); w_f64_add(b); w_local_tee(b, 22);
     w_f64_const(b, 1.7976931348623157e308); w_f64_gt(b);
     w_if(b, WT_VOID); w_f64_const(b, 0.0); w_f64_const(b, 0.0); w_f64_div(b); w_local_set(b, 22); w_end(b);
-    w_bi_case(b, BI_ATOMIC_WAIT);
-        // No other agent can notify a synchronous waiter in this host.
+    w_is_op(b, BI_ATOMIC_WAIT);
+    if rt.g_agent >= 0 {
+        // A linked worker's blocking call suspends its compiled callback
+        // on the same FIFO as waitAsync, leaving other agents runnable.
+        w_global_get(b, rt.g_agent); w_i32_eqz(b); w_i32_and(b);
+    }
+    w_if(b, WT_VOID);
+        // At a synchronous top-level wait only a finite timer can progress.
         w_local_get(b, 22); w_local_get(b, 22); w_f64_ne(b);
         w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Indefinite blocking requires a second agent"); w_end(b);
         w_loop(b, WT_VOID);
@@ -204,7 +210,8 @@ fn atomic_wait(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_end(b);
         w_push_static_str(b, wm, rt, m, "timed-out"); w_return(b);
     w_end(b);
-    w_i32_const(b, 24); w_call(b, rt.fn_alloc); w_local_tee(b, 13); w_i32_const(b, 0); w_i32_store(b, 0);
+    w_i32_const(b, if rt.g_agent >= 0 { 32 } else { 24 }); w_call(b, rt.fn_alloc); w_local_tee(b, 13); w_i32_const(b, 0); w_i32_store(b, 0);
+    if rt.g_agent >= 0 { w_local_get(b, 13); w_global_get(b, rt.g_microtasks); w_i32_store(b, 24); }
     w_local_get(b, 13); w_local_get(b, 10); w_i32_store(b, 4);
     w_local_get(b, 13); w_call(b, rt.fn_promise_new); w_local_tee(b, 19); w_i64_store(b, 8);
     w_local_get(b, 13); w_local_get(b, 22); w_f64_store(b, 16);
@@ -239,7 +246,12 @@ fn atomic_deliver(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, tick: bo
             w_local_get(b, 5); w_i64_load(b, 8);
             w_local_get(b, 13); w_if(b, WT_I64); w_push_static_str(b, wm, rt, m, "timed-out");
             w_else(b); big_step(b, 7, 1); w_push_static_str(b, wm, rt, m, "ok"); w_end(b);
+            if rt.g_agent >= 0 {
+                w_global_get(b, rt.g_microtasks); w_local_set(b, 12);
+                w_local_get(b, 5); w_i32_load(b, 24); w_global_set(b, rt.g_microtasks);
+            }
             w_call(b, rt.fn_promise_fulfill); w_drop(b);
+            if rt.g_agent >= 0 { w_local_get(b, 12); w_global_set(b, rt.g_microtasks); }
             w_i32_const(b, 1); w_local_set(b, 8);
         w_else(b);
             w_local_get(b, 5); w_local_set(b, 6);

@@ -8,6 +8,7 @@ import rt_core;
 import rt_math;
 import rt_obj;
 import rt_decorators;
+import rt_agents;
 import rt_prototype;
 import rt_bytes;
 import rt_extra;
@@ -1317,12 +1318,18 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_def_builtin(b, wm, rt, m, 1, "detachArrayBuffer", BI_DETACH_BUFFER, 1);
         w_def_builtin(b, wm, rt, m, 1, "createRealm", BI_CREATE_REALM, 0);
         w_def_builtin(b, wm, rt, m, 1, "gc", BI_GC, 0);
-        // The WASI command owns one agent, with an empty report queue.
+        // The test host provides a separate agent API in each realm.
         w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_set(b, 2);
         w_def_builtin(b, wm, rt, m, 2, "monotonicNow", BI_AGENT_NOW, 0);
         w_def_builtin(b, wm, rt, m, 2, "sleep", BI_AGENT_SLEEP, 1);
         w_def_builtin(b, wm, rt, m, 2, "getReport", BI_AGENT_REPORT, 0);
         w_def_builtin(b, wm, rt, m, 2, "start", BI_AGENT_START, 1);
+        if rt.g_agent >= 0 {
+            w_def_builtin(b, wm, rt, m, 2, "broadcast", BI_AGENT_BROADCAST, 2);
+            w_def_builtin(b, wm, rt, m, 2, "receiveBroadcast", BI_AGENT_RECEIVE, 1);
+            w_def_builtin(b, wm, rt, m, 2, "report", BI_AGENT_SEND, 1);
+            w_def_builtin(b, wm, rt, m, 2, "leaving", BI_AGENT_LEAVE, 0);
+        }
         w_local_get(b, 1); w_push_static_str(b, wm, rt, m, "agent");
         w_local_get(b, 2); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
         w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
@@ -2196,7 +2203,12 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     // locals f64: 21=x, 22=y, 23=z
 
     w_local_get(b, 0); w_i32_const(b, BI_ATOMIC_ADD); w_i32_sub(b); w_i32_const(b, BI_ATOMIC_TICK - BI_ATOMIC_ADD); w_i32_le_u(b);
-    w_if(b, WT_VOID); emit_atomic_access(b, wm, rt, m); w_end(b);
+    w_if(b, WT_VOID);
+        if rt.g_agent >= 0 {
+            w_bi_case(b, BI_ATOMIC_LOAD); agent_pump(b, rt); w_end(b);
+        }
+        emit_atomic_access(b, wm, rt, m);
+    w_end(b);
 
     emit_byte_methods(b, wm, rt, m);
     emit_intl_methods(b, wm, rt, m);
@@ -2225,10 +2237,12 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_shadow_builtins(b, wm, rt, m);
     if rt.test_host {
         w_bi_case(b, BI_HTML_DDA); w_i64_const(b, JS_NULL); w_return(b); w_end(b);
+        if rt.g_agent >= 0 { emit_agents(b, wm, rt, m); }
         w_bi_case(b, BI_AGENT_NOW);
             atomic_clock(b, wm, rt, m); w_f64_const(b, 1000000.0); w_f64_div(b); w_call(b, rt.fn_box_f64); w_return(b);
         w_end(b);
         w_bi_case(b, BI_AGENT_SLEEP);
+            agent_pump(b, rt);
             w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_local_tee(b, 21);
             w_f64_const(b, 1.7976931348623157e308); w_f64_gt(b);
             w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Sleep requires a finite duration"); w_end(b);
@@ -2241,7 +2255,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_end(b);
         w_bi_case(b, BI_AGENT_REPORT); w_i64_const(b, JS_NULL); w_return(b); w_end(b);
         w_bi_case(b, BI_AGENT_START);
-            w_type_error(b, wm, rt, m, "Starting additional agents requires a multi-agent host");
+            w_call(b, rt.fn_throw_unsupported_eval); w_unreachable(b);
         w_end(b);
         w_bi_case(b, BI_GC);
             w_i32_const(b, 1); w_global_set(b, rt.g_gc_requested);

@@ -2900,6 +2900,43 @@ RangeError
             failed += 1
             print(f"  [FAIL] recursion ({runner}) rc={rc} out={output!r} error={error!r}")
 
+    # Exercise the actual test host in both runners. The worker must see
+    # only its own globals, resume after a spin, and wake on a shared word.
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import run_test262 as host
+    worker = """
+        const NUM = 10;
+        const sab = new SharedArrayBuffer(8);
+        const a = new Int32Array(sab);
+        $262.agent.start(`
+            $262.agent.receiveBroadcast(function(b, id) {
+                const view = new Int32Array(b);
+                while (Atomics.load(view, 1) === 0) {}
+                $262.agent.report(typeof NUM + ":" + id + ":" + ${NUM});
+                $262.agent.report(Atomics.wait(view, 0, 0));
+                $262.agent.leaving();
+            });`);
+        $262.agent.broadcast(sab, 4);
+        assert.sameValue($262.agent.getReport(), null);
+        Atomics.store(a, 1, 1);
+        assert.sameValue($262.agent.getReport(), "undefined:4:10");
+        assert.sameValue(Atomics.notify(a, 0), 1);
+        assert.sameValue($262.agent.getReport(), "ok");
+        const original = $262.agent.start;
+        $262.agent.start = function(s) { assert.sameValue(arguments.length, 1); return s; };
+        assert.sameValue($262.agent.start(`print(${NUM})`), "print(10)");
+        $262.agent.start = original;
+    """
+    for runner in ("wtime-aot", "node"):
+        result = host.run_one_case("agent.js", worker, host.parse_frontmatter(worker), False,
+                                   runner, host.resolve_wtime_aot(), host.default_backend(), True, 15)
+        if result[0] == "pass":
+            passed += 1
+            print(f"  [PASS] agent_shared_wait ({runner})")
+        else:
+            failed += 1
+            print(f"  [FAIL] agent_shared_wait ({runner}) {result}")
+
     # Allocate enough between jobs to cross the automatic threshold.
     # A host may choose when to collect, so use the Scriptw checkpoint
     # contract here instead of comparing cleanup scheduling with V8.

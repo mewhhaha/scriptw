@@ -276,6 +276,9 @@ fn emit_gc(wm: WasmModule&, rt: const RtPlan&) {
     emit_gc_mark(wm, rt);
     var b: u8[>..] = [];
     w_global_get(b, rt.g_trace_depth); w_if(b, WT_VOID); w_return(b); w_end(b);
+    // A worker turn saves the host job queue and realm in Wasm locals.
+    // Wait for the next host checkpoint before tracing.
+    if rt.g_agent >= 0 { w_global_get(b, rt.g_agent); w_if(b, WT_VOID); w_return(b); w_end(b); }
     w_i32_const(b, 0); w_global_set(b, rt.g_gc_requested);
     gc_index(b, rt);
     gc_trace(b, wm, rt);

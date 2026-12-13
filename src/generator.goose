@@ -34,6 +34,8 @@ fn gen_stack_delta(op: IrOp) -> i64 {
     if (c >= IR_UNDEF && c <= IR_TDZ_VAL) || c == IR_DUP || c == IR_LOCAL_GET || c == IR_CELL_GET || c == IR_UPVAL_GET || c == IR_GLOBAL_GET || c == IR_GLOBAL_TYPEOF || c == IR_GLOBAL_DEL { return 1; }
     if (c >= IR_THIS && c <= IR_ARGUMENTS_OBJ) || c == IR_NEW_OBJ || c == IR_TEMPLATE || c == IR_NEW_ARR || c == IR_CLOSURE || c == IR_HOME_OBJECT || c == IR_CALLEE || c == IR_RESUME_KIND || c == IR_RESUME_VALUE { return 1; }
     if c == IR_MODULE_REGISTER || c == IR_DYNAMIC_IMPORT { return -1; }
+    if c == IR_AGENT_YIELD { return 1; }
+    if c == IR_AGENT_START { return -3 - op.a; }
     if c == IR_LITERAL_ARRAY { return 1; }
     if c == IR_DECORATE { return -9; }
     if c == IR_INITIALIZERS { return -2; }

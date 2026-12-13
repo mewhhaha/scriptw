@@ -175,6 +175,7 @@ const FN_EXPR_BODY: i64 = 32;
 const FN_CONSTRUCTOR: i64 = 64;
 const FN_METHOD: i64 = 128;
 const FN_DEFAULT_CTOR: i64 = 256;
+const FN_AGENT_CALLBACK: i64 = 1024; // resumable receiveBroadcast callback
 const FN_LEXICAL_ONLY: i64 = 512; // Block function without an Annex B var binding
 
 struct ExprNode {
@@ -309,6 +310,7 @@ struct ModuleExport {
 }
 
 root struct Ast {
+    agent_entries: i64[>..] = [], // independent host scripts referenced by EXPR_CALL.d
     entry_await: bool = false,
     entry_unit: i64 = 0, // A script prelude can precede the entry module.
     units: ModuleUnit[>..] = [],

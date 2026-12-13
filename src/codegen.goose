@@ -12,6 +12,7 @@ import wasm_enc;
 import rt_layout;
 import rt_core;
 import rt_gc;
+import rt_agents;
 import rt_math;
 import rt_obj;
 import rt_shadow;
@@ -1088,6 +1089,30 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_end(b);
             }
             w_local_get(b, T0);
+        } else if c == IR_AGENT_YIELD {
+            w_global_get(b, rt.g_agent); w_if(b, WT_I64);
+                w_global_get(b, rt.g_agent); w_call(b, rt.fn_promise_new); w_local_tee(b, T0); w_i64_store(b, 32);
+                w_local_get(b, T0);
+            w_else(b); w_i64_const(b, JS_UNDEF); w_end(b);
+        } else if c == IR_AGENT_START {
+            let count = op.a + 2;
+            cg_spill_args(b, rt, count, S0, T0);
+            w_local_set(b, T1); w_local_set(b, T0);
+            w_local_get(b, S0); w_i32_const(b, count * 8); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
+            w_has_tag_local(b, T0, TAG_FN);
+            w_if(b, WT_I32);
+                w_local_get(b, T0); w_i32_wrap_i64(b); w_local_tee(b, S1);
+                w_i32_load(b, 0); w_i32_const(b, OK_FN); w_i32_eq(b);
+                w_local_get(b, S1); w_i32_load(b, 36); w_i32_const(b, BI_AGENT_START); w_i32_eq(b); w_i32_and(b);
+            w_else(b); w_i32_const(b, 0); w_end(b);
+            w_if(b, WT_I64);
+                w_i32_const(b, BI_AGENT_LINKED); w_local_get(b, T1);
+                w_local_get(b, S0); w_i32_const(b, count); w_i64_const(b, JS_UNDEF); w_call(b, rt.fn_call_builtin);
+            w_else(b);
+                w_local_get(b, T0); w_local_get(b, T1); w_local_get(b, S0);
+                w_i32_const(b, 1); w_i64_const(b, JS_UNDEF); w_call(b, rt.fn_call);
+            w_end(b);
+            w_local_get(b, S0); w_global_set(b, rt.g_arg_sp);
         } else if c == IR_DECORATE || c == IR_INITIALIZERS {
             let count = if c == IR_DECORATE { 10 } else { 3 };
             let bi = if c == IR_DECORATE { BI_DECORATE } else if op.a == 1 { BI_RUN_TRANSFORMS } else { BI_RUN_EXTRAS };
@@ -1447,6 +1472,7 @@ fn cg_emit_start(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&) {
         // Timer delivery belongs to the host checkpoint, never a nested
         // await. An indefinite async wait alone does not keep a command alive.
         w_loop(b, WT_VOID);
+            agent_pump(b, rt);
             w_call(b, rt.fn_promise_drain);
             w_global_get(b, rt.g_wait_head);
             w_if(b, WT_VOID);
@@ -1743,6 +1769,13 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.g_next_sym_id = wm_add_global_i32(wm, true, 17);
     rt.g_rng_state = wm_add_global_i64(wm, true, 88172645463325252);
     rt.can_block = can_block;
+    if test_host && (ir.needs & NEED_AGENTS) != 0 {
+        rt.g_agent = wm_add_global_i32(wm, true, 0);
+        rt.g_agents = wm_add_global_i32(wm, true, 0);
+        rt.g_agent_tail = wm_add_global_i32(wm, true, 0);
+        rt.g_reports = wm_add_global_i32(wm, true, 0);
+        rt.g_report_tail = wm_add_global_i32(wm, true, 0);
+    }
     rt.g_wait_head = wm_add_global_i32(wm, true, 0);
     rt.g_wait_tail = wm_add_global_i32(wm, true, 0);
     rt.g_microtasks = wm_add_global_i32(wm, true, 0);
