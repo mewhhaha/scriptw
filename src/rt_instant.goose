@@ -349,19 +349,24 @@ fn emit_instant_parse(wm: WasmModule&, rt: const RtPlan&, zoned: bool) {
             w_local_get(b, 1); w_i32_load(b, 8); w_local_set(b, 5);
             w_local_get(b, 36); w_f64_const(b, 2.0); w_f64_eq(b);
             w_if(b, WT_VOID);
-                w_local_get(b, 5); w_local_get(b, 21); w_local_get(b, 37); w_f64_const(b, 1000.0); w_f64_mul(b); w_f64_sub(b);
-                w_i32_const(b, 0); w_call(b, rt.fn_zone_query); w_local_tee(b, 22); w_local_get(b, 37); w_f64_eq(b);
-                // ISO strings may carry the nearest whole minute to an LMT offset.
-                w_local_get(b, 22); w_f64_abs(b); w_f64_const(b, 30.0); w_f64_add(b); w_f64_const(b, 60.0);
-                w_f64_div(b); w_f64_floor(b); w_f64_const(b, 60.0); w_f64_mul(b);
-                w_local_get(b, 22); w_f64_const(b, 0.0); w_f64_lt(b);
-                w_if(b, WT_F64); w_f64_const(b, -1.0); w_else(b); w_f64_const(b, 1.0); w_end(b);
-                w_f64_mul(b); w_local_get(b, 37); w_f64_eq(b);
-                w_local_get(b, 38); w_f64_const(b, 6.0); w_f64_le(b); w_i32_and(b); w_i32_or(b);
-                w_if(b, WT_VOID);
-                    w_local_get(b, 21); w_local_get(b, 22); w_f64_const(b, 1000.0); w_f64_mul(b); w_f64_sub(b); w_local_set(b, 21);
-                    w_br(b, 2);
-                w_end(b);
+                // Try offsets in chronological order. A backwards shift
+                // of less than one minute can make both candidates match.
+                for side in 2 {
+                    w_local_get(b, 5); w_local_get(b, 21);
+                    w_f64_const(b, if side == 0 { -86400000.0 } else { 86400000.0 }); w_f64_add(b);
+                    w_i32_const(b, 0); w_call(b, rt.fn_zone_query); w_local_tee(b, 22); w_local_get(b, 37); w_f64_eq(b);
+                    // ISO strings may carry the nearest whole minute to an LMT offset.
+                    w_local_get(b, 22); w_f64_abs(b); w_f64_const(b, 30.0); w_f64_add(b); w_f64_const(b, 60.0);
+                    w_f64_div(b); w_f64_floor(b); w_f64_const(b, 60.0); w_f64_mul(b);
+                    w_local_get(b, 22); w_f64_const(b, 0.0); w_f64_lt(b);
+                    w_if(b, WT_F64); w_f64_const(b, -1.0); w_else(b); w_f64_const(b, 1.0); w_end(b);
+                    w_f64_mul(b); w_local_get(b, 37); w_f64_eq(b);
+                    w_local_get(b, 38); w_f64_const(b, 6.0); w_f64_le(b); w_i32_and(b); w_i32_or(b);
+                    w_local_get(b, 5); w_local_get(b, 21); w_local_get(b, 22); w_f64_const(b, 1000.0); w_f64_mul(b);
+                    w_f64_sub(b); w_local_tee(b, 23); w_i32_const(b, 0); w_call(b, rt.fn_zone_query);
+                    w_local_get(b, 22); w_f64_eq(b); w_i32_and(b);
+                    w_if(b, WT_VOID); w_local_get(b, 23); w_local_set(b, 21); w_br(b, 2); w_end(b);
+                }
                 w_local_get(b, 1); w_i32_load(b, 16); w_i32_eqz(b); date_reject(b);
             w_end(b);
             w_local_get(b, 5); w_local_get(b, 21); w_local_get(b, 1); w_i32_load(b, 24); w_call(b, rt.fn_zone_wall); w_local_set(b, 21);

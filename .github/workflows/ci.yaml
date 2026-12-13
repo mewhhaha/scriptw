@@ -174,3 +174,9 @@ jobs:
           python3 scripts/run_test262.py \
             --paths built-ins/Array/fromAsync/async-iterable-input-does-not-await-input.js,built-ins/Array/fromAsync/mapfn-async-throws-close-sync-iterator.js,built-ins/Array/fromAsync/asyncitems-operations.js,built-ins/Array/from/Array.from_forwards-length-for-array-likes.js \
             --both-modes --jobs 2
+
+      - name: Check IANA transitions, variable-length days and calendar aliases
+        run: |
+          python3 scripts/run_test262.py \
+            --paths intl402/Intl/supportedValuesOf/timeZones-include-non-continental.js,intl402/Temporal/ZonedDateTime/prototype/getTimeZoneTransition/transition-at-instant-boundaries.js,intl402/Temporal/ZonedDateTime/prototype/round/round-dst-boundaries.js,intl402/Temporal/ZonedDateTime/prototype/until/same-date-reverse-wallclock.js,intl402/Temporal/ZonedDateTime/from/zoneddatetime-sub-minute-offset.js,intl402/Temporal/Duration/prototype/total/dst-day-length.js,intl402/Temporal/Duration/prototype/round/dst-rounding-result.js,intl402/Temporal/PlainDate/from/canonicalize-era-codes.js \
+            --both-modes --jobs 2 --timeout 12
