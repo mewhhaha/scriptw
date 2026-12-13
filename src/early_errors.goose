@@ -198,7 +198,8 @@ recursive fn ee_check_func(ec: EeChecker&, m: Model&, a: const Ast&, fid: i64, c
         loop_depth: 0,
         switch_depth: 0,
     };
-    if fctx.strict && (f.flags & (FN_ARROW | FN_METHOD)) == 0 && ee_is_restricted_strict_ident(f.name_atom) {
+    if fctx.strict && f.name_atom > 0 && (f.flags & (FN_ARROW | FN_METHOD)) == 0 &&
+       (ee_is_restricted_strict_ident(f.name_atom) || ee_strict_reserved(model_atom_bytes(m, f.name_atom))) {
         model_error(m, DIAG_EARLY, f.pos, "invalid function name in strict mode");
     }
     fctx.allow_await = (f.flags & FN_ASYNC) != 0;
@@ -1102,6 +1103,9 @@ recursive fn ee_check_stmt(ec: EeChecker&, m: Model&, a: const Ast&, sid: i64, c
         ee_check_stmt(ec, m, a, s.a, lctx, scope_mark);
         ee_check_expr(ec, m, a, s.b, ctx);
     } else if s.kind == STMT_FOR {
+        if (s.flags & SF_AWAIT) != 0 {
+            model_error(m, DIAG_EARLY, s.pos, "for await requires an of clause");
+        }
         let mark = ec.decls.len;
         if s.a >= 0 {
             if (s.flags & SF_INIT_EXPR) != 0 {

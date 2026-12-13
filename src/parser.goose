@@ -1534,7 +1534,7 @@ recursive fn parse_for_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i
         if l.cur.kind != TK_RPAREN { upd_e = parse_expr(l, m, a, st, false); }
         parse_expect(l, m, TK_RPAREN, "expected ')' after for clauses");
         let body = parse_stmt(l, m, a, st, true);
-        return ast_add_stmt(a, StmtNode { kind: STMT_FOR, a: -1, b: test_e, c: upd_e, d: body, pos: pos });
+        return ast_add_stmt(a, StmtNode { kind: STMT_FOR, a: -1, b: test_e, c: upd_e, d: body, flags: (if is_await { SF_AWAIT } else { 0 }), pos: pos });
     }
 
     let resource = parse_resource_hint(l, m, true);
@@ -1573,7 +1573,7 @@ recursive fn parse_for_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i
         if l.cur.kind != TK_RPAREN { upd_e = parse_expr(l, m, a, st, false); }
         parse_expect(l, m, TK_RPAREN, "expected ')' after for update");
         let body = parse_stmt(l, m, a, st, true);
-        return ast_add_stmt(a, StmtNode { kind: STMT_FOR, a: init_stmt, b: test_e, c: upd_e, d: body, pos: pos });
+        return ast_add_stmt(a, StmtNode { kind: STMT_FOR, a: init_stmt, b: test_e, c: upd_e, d: body, flags: (if is_await { SF_AWAIT } else { 0 }), pos: pos });
     }
 
     let starts_async = l.cur.kind == TK_IDENT && l.cur.atom == ATOM_ASYNC && (l.cur.flags & TF_ESCAPED) == 0;
@@ -1603,7 +1603,7 @@ recursive fn parse_for_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i
     if l.cur.kind != TK_RPAREN { upd_e = parse_expr(l, m, a, st, false); }
     parse_expect(l, m, TK_RPAREN, "expected ')' after for update");
     let body = parse_stmt(l, m, a, st, true);
-    return ast_add_stmt(a, StmtNode { kind: STMT_FOR, a: init_e, b: test_e, c: upd_e, d: body, flags: SF_INIT_EXPR, pos: pos });
+    return ast_add_stmt(a, StmtNode { kind: STMT_FOR, a: init_e, b: test_e, c: upd_e, d: body, flags: SF_INIT_EXPR | (if is_await { SF_AWAIT } else { 0 }), pos: pos });
 }
 
 fn parse_module_source(l: Lexer&, m: Model&, a: Ast&, from: bool) -> i64, i64 {
