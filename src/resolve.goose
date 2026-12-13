@@ -1023,6 +1023,7 @@ fn resolve_program(a: const Ast&, r: Res&) {
     r.funcs[0].parent_func = -1;
     let tbid = res_add_binding(r, -2, BK_THIS, 0, true, false, false);
     r.funcs[0].this_binding = tbid;
+    if a.prelude >= 0 { res_func(r, a, a.prelude, 0); }
 
     for i in a.root_len {
         res_hoist_stmt(r, a, a.ids[a.root_start + i], 0, 0);

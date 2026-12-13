@@ -114,13 +114,11 @@ def load_harness(name: str) -> str:
     return _HARNESS_CACHE[name]
 
 
-def assemble_source(src: str, meta: dict, strict: bool) -> str:
+def harness_source(meta: dict) -> str:
     flags = set(meta["flags"])
     if "raw" in flags:
-        return src
+        return ""
     parts: list[str] = []
-    if strict and "module" not in flags:
-        parts.append('"use strict";\n')
     parts.append(load_harness("sta.js"))
     parts.append("\n")
     parts.append(load_harness("assert.js"))
@@ -131,7 +129,6 @@ def assemble_source(src: str, meta: dict, strict: bool) -> str:
     for inc in meta["includes"]:
         parts.append(load_harness(inc))
         parts.append("\n")
-    parts.append(src)
     return "".join(parts)
 
 
@@ -159,7 +156,9 @@ def run_one_case(
     try:
         # Run the harness as a global script before evaluating the module.
         # The module itself is read from its original file, including for self-imports.
-        full_src = assemble_source("" if is_module else src, meta, strict)
+        prelude = harness_source(meta)
+        directive = '"use strict";\n' if strict and "raw" not in flags else ""
+        full_src = prelude if is_module else prelude + directive + src
     except OSError as exc:
         return ("fail", "harness_error", str(exc))
     c_args = [str(COMPILER_BIN)]
@@ -173,6 +172,8 @@ def run_one_case(
         # INTERPRETING.md specifies one virtual module with a host-provided source.
         c_args.extend(["--empty-binary-source", "<module source>"])
         c_args.extend(["--source-name", str((TEST_DIR / name).resolve())])
+    if prelude and not is_module:
+        c_args.extend(["--prelude-bytes", str(len(prelude.encode("utf-8")))])
     if "CanBlockIsFalse" in flags:
         c_args.append("--no-block")
     if is_module:

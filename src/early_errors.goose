@@ -1278,6 +1278,13 @@ recursive fn ee_check_stmt(ec: EeChecker&, m: Model&, a: const Ast&, sid: i64, c
 fn check_early_errors(m: Model&, a: Ast&) -> bool {
     var ec = EeChecker {};
     ee_source_aliases(ec, m, a, 0);
+    if !a.is_module && a.prelude >= 0 {
+        let f = a.funcs[a.prelude];
+        let body = a.stmts[f.body_stmt];
+        let pre = EeCtx { owner: a.prelude, strict: (f.flags & FN_STRICT) != 0 };
+        ee_check_stmt_list(ec, m, a, body.a, body.b, pre, 0, false);
+        if m.has_error { return false; }
+    }
     let ctx = EeCtx { strict: a.is_strict, in_func: false, loop_depth: 0, switch_depth: 0, allow_await: a.is_module };
     ee_check_stmt_list(ec, m, a, a.root_start, a.root_len, ctx, 0, a.is_module);
     for fid in a.agent_entries {

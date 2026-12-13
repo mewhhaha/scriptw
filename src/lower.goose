@@ -3335,6 +3335,13 @@ fn lower_program(m: Model&, a: const Ast&, r: const Res&, ir: IrModule&) {
     ir.unit_count = a.units.len;
     ir.module_slots = r.module_slots;
     for req in a.requests { ir.requests.push(req); }
+    if a.prelude >= 0 {
+        lc.pending_funcs.push(a.prelude + 1);
+        ir_emit(ir, IR_CLOSURE, a.prelude + 1, 0, 0);
+        ir_emit(ir, IR_REALM_GLOBAL, 0, 0, 0);
+        ir_emit(ir, IR_CALL, 0, 0, 0);
+        ir_emit(ir, IR_POP, 0, 0, 0);
+    }
     if r.restricted_global {
         ir_emit(ir, IR_THROW_ERR, model_intern(m, "Cannot redeclare a restricted global binding"), 4, 0);
     }

@@ -20,7 +20,7 @@ fn print_usage() {
     write_stdout("scriptw-compiler 0.2.0-goose (Goose / goosew + wtime-aot)\nUsage:\n  scriptw-compiler build wasi|wasm [--module] [-o PATH] <file.js|->\n  scriptw-compiler check [--module] <file.js|->\n  scriptw-compiler dump-ir [--module] <file.js|->\n  scriptw-compiler version\n");
 }
 
-fn compile_driver(mode: i64, is_module: bool, module_entry: bool, test_host: bool, can_block: bool, input_path: const u8[:], source_name: const u8[:], binary_source: const u8[:], output_path: const u8[:]) -> i32 {
+fn compile_driver(mode: i64, is_module: bool, module_entry: bool, test_host: bool, can_block: bool, prelude_bytes: i64, input_path: const u8[:], source_name: const u8[:], binary_source: const u8[:], output_path: const u8[:]) -> i32 {
     var m = Model {};
     model_init(m);
 
@@ -41,7 +41,25 @@ fn compile_driver(mode: i64, is_module: bool, module_entry: bool, test_host: boo
     var a = Ast {};
     if binary_source.len > 0 { a.binary_source = model_intern(m, binary_source); }
     if module_entry { a.entry_unit = 1; }
-    parse_program(m, a, opts, 0);
+    if prelude_bytes > 0 {
+        if !test_host || is_module || module_entry || prelude_bytes > m.src.len {
+            write_stderr("scriptw: invalid host script prelude\n");
+            return 2;
+        }
+        // Keep script boundaries through parsing and declaration
+        // instantiation. The entry's directive prologue belongs to
+        // the entry alone. Both scripts share a realm and the AST.
+        var entry: u8[>..] = [];
+        entry.append(m.src[prelude_bytes..]);
+        m.src.resize(prelude_bytes, 0);
+        parse_program(m, a, opts, 0);
+        let body = ast_add_stmt(a, StmtNode { kind: STMT_BLOCK, a: a.root_start, b: a.root_len, pos: 0 });
+        var flags = FN_SCRIPT_SOURCE | FN_GLOBAL_SOURCE | FN_EVAL;
+        if a.is_strict { flags |= FN_STRICT; }
+        a.prelude = ast_add_func(a, FuncNode { body_stmt: body, flags: flags, pos: 0 });
+        m.src.append(entry[..]);
+    }
+    if !m.has_error { parse_program(m, a, opts, prelude_bytes); }
     if test_host && !m.has_error { parse_agent_entries(m, a); }
     if !m.has_error {
         let async_entry = check_early_errors(m, a);
@@ -114,7 +132,7 @@ fn cli_main() -> i32 {
     let argv = args();
     if argv.len <= 1 {
         // Default: compile JS from stdin to Wasm on stdout.
-        return compile_driver(MODE_BUILD, false, false, false, true, "-", "-", "", "-");
+        return compile_driver(MODE_BUILD, false, false, false, true, 0, "-", "-", "", "-");
     }
 
     let cmd = argv[1];
@@ -139,7 +157,7 @@ fn cli_main() -> i32 {
             i += 1;
         }
     } else if cmd == "-" {
-        return compile_driver(MODE_BUILD, false, false, false, true, "-", "-", "", "-");
+        return compile_driver(MODE_BUILD, false, false, false, true, 0, "-", "-", "", "-");
     } else {
         var err: u8[>..] = [];
         err.append("scriptw-compiler: unknown command '");
@@ -151,6 +169,7 @@ fn cli_main() -> i32 {
 
     var is_module = false;
     var module_entry = false;
+    var prelude_bytes: i64 = 0;
     var test_host = false;
     var can_block = true;
     var in_idx: i64 = -1;
@@ -172,6 +191,14 @@ fn cli_main() -> i32 {
         } else if a == "--no-block" {
             can_block = false;
             i += 1;
+        } else if a == "--prelude-bytes" && i + 1 < argv.len {
+            let size = argv[i+1];
+            if size.len == 0 || size.len > 9 { return 2; }
+            for c in size {
+                if c < '0' || c > '9' { return 2; }
+                prelude_bytes = prelude_bytes * 10 + (c as i64 - 48);
+            }
+            i += 2;
         } else if a == "--module-entry" {
             module_entry = true;
             i += 1;
@@ -206,7 +233,7 @@ fn cli_main() -> i32 {
         write_stderr("scriptw: --module-entry requires a script prelude and --source-name\n");
         return 2;
     }
-    return compile_driver(mode, is_module, module_entry, test_host, can_block, input_path, if name_idx >= 0 { argv[name_idx] } else { input_path }, if binary_idx >= 0 { argv[binary_idx] } else { "" }, output_path);
+    return compile_driver(mode, is_module, module_entry, test_host, can_block, prelude_bytes, input_path, if name_idx >= 0 { argv[name_idx] } else { input_path }, if binary_idx >= 0 { argv[binary_idx] } else { "" }, output_path);
 }
 
 fn main() {
