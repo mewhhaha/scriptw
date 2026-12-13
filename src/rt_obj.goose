@@ -2046,10 +2046,11 @@ fn emit_rt_call(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 5); w_i32_load(b, 36); w_local_tee(b, 6);
     w_if(b, WT_VOID);
         if rt.fn_call_builtin >= 0 {
-            // Promise and disposal callbacks retain their record independently of this.
+            // Internal callbacks retain their record independently of this.
             w_local_get(b, 6); w_i32_const(b, BI_PROMISE_RESOLVE_CB); w_i32_sub(b); w_i32_const(b, 1); w_i32_le_u(b);
             w_local_get(b, 6); w_i32_const(b, BI_CAPABILITY_EXECUTOR); w_i32_sub(b);
             w_i32_const(b, BI_FINALLY_THROW - BI_CAPABILITY_EXECUTOR); w_i32_le_u(b); w_i32_or(b);
+            w_local_get(b, 6); w_i32_const(b, BI_COLLATOR_BOUND); w_i32_eq(b); w_i32_or(b);
             if rt.fn_module_load >= 0 {
                 w_local_get(b, 6); w_i32_const(b, BI_MODULE_JOB); w_i32_sub(b); w_i32_const(b, 1); w_i32_le_u(b); w_i32_or(b);
             }

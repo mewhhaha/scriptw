@@ -85,59 +85,21 @@ fn emit_unicode_tables(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     emit_uc_compose(wm, rt); emit_normalize(wm, rt, m);
 }
 
-// Validate the language and subtag boundaries of every requested locale.
-// Only the first language determines casing. 1 = Turkic, 2 = Lithuanian.
+// Canonicalize the entire input before selecting the first language.
 fn case_locale(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     rx_const(b, 12, 0);
-    w_bi_arg(b, 0); w_local_set(b, 16);
-    w_local_get(b, 16); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
+    w_bi_arg(b, 0); w_call(b, rt.fn_loc_list); w_local_set(b, 16);
+    w_arraylike_length(b, wm, rt, m, 16);
     w_if(b, WT_VOID);
-        w_has_tag_local(b, 16, TAG_STR);
-        w_if(b, WT_VOID); rx_const(b, 8, 1);
-        w_else(b); w_arraylike_length(b, wm, rt, m, 16); w_local_set(b, 8); w_end(b);
-        rx_const(b, 5, 0); rx_const(b, 11, 0);
-        big_loop(b, 5, 8);
-            w_has_tag_local(b, 16, TAG_STR);
-            w_if(b, WT_VOID); w_local_get(b, 16); w_local_set(b, 17);
-            w_else(b);
-                w_local_get(b, 5); w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64); w_local_tee(b, 17);
-                w_local_get(b, 16); w_call(b, rt.fn_in); w_i64_const(b, JS_FALSE); w_i64_eq(b);
-                w_if(b, WT_VOID); rx_step(b, 5, 1); w_br(b, 2); w_end(b);
-                w_local_get(b, 16); w_local_get(b, 17); w_call(b, rt.fn_prop_get); w_local_set(b, 17);
-                w_has_tag_local(b, 17, TAG_STR); w_is_objlike_local(b, 17); w_i32_or(b); w_i32_eqz(b);
-                w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Invalid locale element"); w_end(b);
-                w_local_get(b, 17); rx_string(b, wm, rt, m, 17);
-            w_end(b);
-            w_local_get(b, 17); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 0); w_local_set(b, 7);
-            rx_const(b, 10, 0); rx_const(b, 13, 0); rx_const(b, 14, 0);
-            rx_const(b, 6, 0); big_loop(b, 6, 7);
-                w_local_get(b, 9); w_local_get(b, 6); w_i32_add(b); w_i32_load8_u(b, 8); w_local_set(b, 10);
-                rx_eq(b, 10, 45);
-                w_if(b, WT_VOID);
-                    rx_eq(b, 13, 0); rx_eq(b, 14, 0); rx_eq(b, 13, 1); w_i32_and(b); w_i32_or(b);
-                    w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Invalid language tag"); w_end(b);
-                    rx_const(b, 14, 1); rx_const(b, 13, 0);
-                w_else(b);
-                    rx_step(b, 13, 1); rx_between(b, 10, 65, 90); rx_between(b, 10, 97, 122); w_i32_or(b);
-                    rx_between(b, 10, 48, 57); w_local_get(b, 14); w_i32_and(b); w_i32_or(b); w_i32_eqz(b);
-                    w_local_get(b, 13); w_i32_const(b, 8); w_i32_gt_u(b); w_i32_or(b);
-                    w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Invalid language tag"); w_end(b);
-                w_end(b);
-            big_next(b, 6);
-            w_local_get(b, 13); w_i32_const(b, 2); w_i32_lt_u(b);
-            w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Invalid language tag"); w_end(b);
-            rx_eq(b, 11, 0); w_if(b, WT_VOID);
-                rx_const(b, 11, 1);
-                rx_eq(b, 7, 2); w_if(b, WT_I32); w_i32_const(b, 1);
-                w_else(b); w_local_get(b, 9); w_i32_load8_u(b, 10); w_i32_const(b, 45); w_i32_eq(b); w_end(b);
-                w_if(b, WT_VOID);
-                    w_local_get(b, 9); w_i32_load16_u(b, 8); w_i32_const(b, 0x2020); w_i32_or(b); w_local_set(b, 10);
-                    rx_eq(b, 10, 0x7274); rx_eq(b, 10, 0x7a61); w_i32_or(b);
-                    w_if(b, WT_VOID); rx_const(b, 12, 1); w_end(b);
-                    rx_eq(b, 10, 0x746c); w_if(b, WT_VOID); rx_const(b, 12, 2); w_end(b);
-                w_end(b);
-            w_end(b);
-        big_next(b, 5);
+        w_local_get(b, 16); w_i64_const(b, 0); w_call(b, rt.fn_prop_get);
+        w_call(b, rt.fn_loc_parts); w_i64_load(b, 16); w_i32_wrap_i64(b); w_local_tee(b, 9);
+        w_i32_load(b, 0); w_i32_const(b, 2); w_i32_eq(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 9); w_i32_load16_u(b, 8); w_local_set(b, 10);
+            rx_eq(b, 10, 0x7274); rx_eq(b, 10, 0x7a61); w_i32_or(b);
+            w_if(b, WT_VOID); rx_const(b, 12, 1); w_end(b);
+            rx_eq(b, 10, 0x746c); w_if(b, WT_VOID); rx_const(b, 12, 2); w_end(b);
+        w_end(b);
     w_end(b);
 }
 
@@ -389,13 +351,12 @@ fn string_normalize(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 15); w_i32_wrap_i64(b); w_local_get(b, 5); w_call(b, rt.fn_normalize);
         w_i64_extend_i32_u(b); w_i64_const(b, TAG_STR); w_i64_or(b); w_return(b);
     w_end(b);
-    // Canonically equivalent strings compare equal. Default ordering is
-    // by decomposed scalar value until locale collation is available.
     w_bi_case(b, BI_STR_LOCALE_COMPARE);
         string_receiver(b, wm, rt, m); w_bi_arg(b, 0); rx_string(b, wm, rt, m, 16);
-        for k in 2 {
-            w_local_get(b, 15 + k); w_i32_wrap_i64(b); w_i32_const(b, 1); w_call(b, rt.fn_normalize);
-        }
-        w_call(b, rt.fn_str_cmp); w_f64_convert_i32_s(b); w_call(b, rt.fn_box_f64); w_return(b);
+        w_bi_arg(b, 1); w_local_set(b, 17); w_bi_arg(b, 2); w_local_set(b, 18);
+        w_builtin_pair(b, rt, BI_COLLATOR_CTOR, 17, 18, 5); w_i32_wrap_i64(b); w_i32_load(b, 24); w_local_set(b, 5);
+        for k in 2 { w_local_get(b, 15 + k); w_i32_wrap_i64(b); }
+        w_local_get(b, 5); w_i32_load(b, 56); w_call(b, rt.fn_collator_cmp);
+        w_f64_convert_i32_s(b); w_call(b, rt.fn_box_f64); w_return(b);
     w_end(b);
 }

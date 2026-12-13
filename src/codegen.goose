@@ -27,6 +27,7 @@ import rt_instant;
 import rt_zoned;
 import rt_timezone;
 import rt_locale;
+import rt_collator;
 import rt_duration;
 import rt_promise;
 import rt_dispose;
@@ -1568,6 +1569,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.g_regex_proto = wm_add_global_i32(wm, true, 0);
     rt.g_promise_proto = wm_add_global_i32(wm, true, 0);
     rt.g_promise_ctor = wm_add_global_i32(wm, true, 0);
+    rt.g_collator_proto = wm_add_global_i32(wm, true, 0);
     rt.g_locale_proto = wm_add_global_i32(wm, true, 0);
     rt.g_temporal = wm_add_global_i32(wm, true, 0);
     rt.g_zoned_proto = wm_add_global_i32(wm, true, 0);
@@ -1787,6 +1789,9 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_loc_parts = wm_reserve_func(wm, rt.ty_i64_i32);
     rt.fn_loc_option = wm_reserve_func(wm, ty_i64_i32_i64);
     rt.fn_locale = wm_reserve_func(wm, rt.ty_builtin);
+    rt.fn_collator = wm_reserve_func(wm, rt.ty_builtin);
+    rt.fn_collator_key = wm_reserve_func(wm, rt.ty_i32_i32_i32);
+    rt.fn_collator_cmp = wm_reserve_func(wm, ty_i32_i32_i32_i32);
     rt.fn_loc_lookup = wm_reserve_func(wm, ty_i64_i32_i64);
     rt.fn_loc_alias = wm_reserve_func(wm, ty_i64_i32_i64);
     rt.fn_loc_join = wm_reserve_func(wm, rt.ty_i64_i64_i64);
@@ -1981,7 +1986,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_date(wm, rt, m);
     emit_instant_parse(wm, rt, false);
     emit_instant_parse(wm, rt, true);
-    emit_timezone(wm, rt); emit_locales(wm, rt, m);
+    emit_timezone(wm, rt); emit_locales(wm, rt, m); emit_collator(wm, rt, m);
     emit_zoned(wm, rt, m);
     emit_duration(wm, rt, m);
     emit_plain(wm, rt, m);

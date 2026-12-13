@@ -734,6 +734,15 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_push_static_str(b, wm, rt, m, "Intl"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
     w_def_builtin(b, wm, rt, m, 1, "getCanonicalLocales", BI_INTL_CANON, 1);
     w_def_builtin(b, wm, rt, m, 1, "supportedValuesOf", BI_INTL_VALUES, 1);
+    w_local_get(b, 1); w_local_set(b, 4);
+    w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_collator_proto);
+    w_def_ctor(b, wm, rt, m, 1, 2, "Collator", BI_COLLATOR_CTOR, 0, rt.g_collator_proto);
+    w_def_builtin(b, wm, rt, m, 2, "supportedLocalesOf", BI_COLLATOR_SUPPORTED, 1);
+    w_global_get(b, rt.g_collator_proto); w_local_tee(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
+    w_push_static_str(b, wm, rt, m, "Intl.Collator"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+    w_intrinsic_getter(b, wm, rt, m, "compare", BI_COLLATOR_COMPARE);
+    w_def_builtin(b, wm, rt, m, 1, "resolvedOptions", BI_COLLATOR_RESOLVED, 0);
+    w_local_get(b, 4); w_local_set(b, 1);
     w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_locale_proto);
     w_def_ctor(b, wm, rt, m, 1, 2, "Locale", BI_LOCALE_CTOR, 1, rt.g_locale_proto);
     w_global_get(b, rt.g_locale_proto); w_local_tee(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);

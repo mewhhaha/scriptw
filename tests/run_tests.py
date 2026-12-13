@@ -39,6 +39,23 @@ DIFF_TESTS: list[tuple[str, str, bool]] = [
         False,
     ),
     (
+        "intl_collator_options_and_bound_compare",
+        """
+        const col = new Intl.Collator("en-u-kf-upper-kn", { sensitivity: "variant" });
+        const cmp = col.compare;
+        print(cmp === col.compare, col.resolvedOptions().numeric, col.resolvedOptions().caseFirst);
+        print(["a9", "a10", "a2", "A2"].sort(cmp));
+        for (const sensitivity of ["base", "accent", "case", "variant"]) {
+          const opts = { sensitivity, ignorePunctuation: true };
+          const c = new Intl.Collator("fr", opts);
+          print(c.compare("é", "e"), "é".localeCompare("E", "fr", opts), c.compare("a-b", "ab"));
+        }
+        print("i".toLocaleUpperCase(new Intl.Locale("tr")));
+        print(["AE", "Ä", "Af", "Ab"].sort(new Intl.Collator("de-u-co-phonebk").compare));
+        """,
+        False,
+    ),
+    (
         "intl_locale_tags_and_preferences",
         """
         print(Intl.getCanonicalLocales(["iw", "EN", "en", "en-latn-us", "zh-hant"]).join());
