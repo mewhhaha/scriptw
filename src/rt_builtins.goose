@@ -3750,10 +3750,15 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_call(b, rt.fn_call); w_return(b);
     w_end(b);
     w_bi_case(b, BI_FN_BIND);
+        w_has_tag_local(b, 1, TAG_FN); w_i32_eqz(b);
+        w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "bind target must be callable"); w_end(b);
+        w_builtin_one(b, rt, BI_OBJ_GET_PROTO, 1, 11); w_local_set(b, 15);
         w_i32_const(b, 56); w_call(b, rt.fn_alloc); w_local_set(b, 9);
         w_local_get(b, 9); w_i32_const(b, OK_FN); w_i32_store(b, 0);
-        w_local_get(b, 9); w_global_get(b, rt.g_fn_proto); w_i32_store(b, 4);
-        w_local_get(b, 9); w_i32_const(b, OF_BOUND); w_i32_store(b, 20);
+        w_is_objlike_local(b, 15);
+        w_if(b, WT_VOID); w_local_get(b, 9); w_local_get(b, 15); w_i32_wrap_i64(b); w_i32_store(b, 4); w_end(b);
+        w_local_get(b, 9); w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_load(b, 20);
+        w_i32_const(b, OF_NO_CTOR); w_i32_and(b); w_i32_const(b, OF_BOUND); w_i32_or(b); w_i32_store(b, 20);
         w_local_get(b, 9); w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_store(b, 28); // target fn ptr
         w_local_get(b, 9); w_bi_arg(b, 0); w_i64_store(b, 40); // bound this
         w_i32_const(b, 4); w_call(b, rt.fn_new_arr); w_local_set(b, 19);
@@ -3765,6 +3770,28 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5); w_br(b, 0);
         w_end(b); w_end(b);
         w_local_get(b, 9); w_local_get(b, 19); w_i32_wrap_i64(b); w_i32_store(b, 48);
+        // Read length only if it is own, then read name, preserving
+        // getter order and lengths above the signed 32-bit range.
+        w_f64_const(b, 0.0); w_local_set(b, 21);
+        w_push_static_str_atom(b, wm, rt, m, ATOM_LENGTH); w_local_set(b, 16);
+        w_builtin_pair(b, rt, BI_OBJ_HAS_OWN, 1, 16, 11); w_i64_const(b, JS_TRUE); w_i64_eq(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 1); w_local_get(b, 16); w_call(b, rt.fn_prop_get); w_local_set(b, 17);
+            w_is_num_local(b, 17);
+            w_if(b, WT_VOID);
+                w_local_get(b, 17); w_f64_reinterpret_i64(b); w_f64_trunc(b);
+                w_local_get(b, 19); w_i32_wrap_i64(b); w_i32_load(b, 24); w_f64_convert_i32_u(b);
+                w_f64_sub(b); w_local_tee(b, 22); w_f64_const(b, 0.0); w_f64_gt(b);
+                w_if(b, WT_VOID); w_local_get(b, 22); w_local_set(b, 21); w_end(b);
+            w_end(b);
+        w_end(b);
+        w_local_get(b, 9); w_local_get(b, 16); w_local_get(b, 21); w_call(b, rt.fn_box_f64);
+        w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+        w_local_get(b, 1); w_push_static_str_atom(b, wm, rt, m, ATOM_NAME); w_call(b, rt.fn_prop_get); w_local_set(b, 17);
+        w_local_get(b, 9); w_push_static_str_atom(b, wm, rt, m, ATOM_NAME); w_push_static_str(b, wm, rt, m, "bound ");
+        w_has_tag_local(b, 17, TAG_STR);
+        w_if(b, WT_I64); w_local_get(b, 17); w_else(b); w_push_static_str_atom(b, wm, rt, m, ATOM_EMPTY); w_end(b);
+        w_call(b, rt.fn_str_concat); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
         w_local_get(b, 9); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b); w_return(b);
     w_end(b);
     w_bi_case(b, BI_FN_TO_STRING);

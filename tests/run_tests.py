@@ -673,6 +673,22 @@ print(RegExp.escape("abc#-ñ😃/."));
         False,
     ),
     (
+        "unicode_properties_and_large_argument_vectors",
+        r"""
+const points = [];
+for (let i = 0; i < 10000; i++) points.push(0x4e00 + i);
+Object.defineProperty(points, Symbol.iterator, { get() { throw new Error("apply should not iterate"); } });
+const text = String.fromCodePoint.apply(null, points);
+print(text.length, /^\p{Script=Han}+$/u.test(text), /\P{Letter}/u.test(text));
+print(/\p{scx=Hani}/v.test("𠮷"), /\p{gc=Sc}/u.test("$"), /\p{Emoji}/u.test("😃"));
+function Pair(a, b) { this.sum = a + b; this.original = new.target === Pair; }
+const Bound = Pair.bind(null, 2).bind(null);
+const pair = new Bound(3);
+print(Bound.name, Bound.length, pair.sum, pair.original, pair instanceof Bound);
+""",
+        False,
+    ),
+    (
         "regexp_basic",
         """
 const r1 = /^hello\\s+\\w+$/i;

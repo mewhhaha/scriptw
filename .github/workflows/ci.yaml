@@ -110,3 +110,9 @@ jobs:
           python3 scripts/run_test262.py \
             --paths built-ins/Temporal/PlainDate/prototype/toZonedDateTime/order-of-operations.js,built-ins/Temporal/PlainDateTime/prototype/toZonedDateTime/options-read-before-algorithmic-validation.js,built-ins/Promise/try/avoids-wrap-for-subclass.js,built-ins/Promise/prototype/finally/species-constructor.js,built-ins/AggregateError/message-tostring-abrupt-symbol.js \
             --both-modes --jobs 3
+
+      - name: Check RegExp backtracking, Unicode properties and large argument lists
+        run: |
+          python3 scripts/run_test262.py \
+            --paths built-ins/RegExp/prototype/exec/duplicate-named-indices-groups-properties.js,built-ins/RegExp/prototype/exec/regexp-builtin-exec-v-u-flag.js,built-ins/RegExp/escape/escaped-surrogates.js,built-ins/RegExp/property-escapes/generated/Script_-_Han.js,built-ins/Date/prototype/toString/format.js,built-ins/Function/prototype/bind/instance-construct-newtarget-boundtarget-bound.js \
+            --both-modes --jobs 2 --timeout 15

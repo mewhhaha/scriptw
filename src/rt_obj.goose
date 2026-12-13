@@ -1727,6 +1727,11 @@ fn emit_rt_instanceof(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_i32_const(b, 1); w_push_static_str(b, wm, rt, m, "Right-hand side of 'instanceof' is not callable");
         w_call(b, rt.fn_throw_err);
     w_end(b);
+    w_local_get(b, 1); w_i32_wrap_i64(b); w_local_tee(b, 2); w_i32_load(b, 20); w_i32_const(b, OF_BOUND); w_i32_and(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 0); w_local_get(b, 2); w_i32_load(b, 28); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
+        w_call(b, rt.fn_instanceof); w_return(b);
+    w_end(b);
     w_is_objlike_local(b, 0); w_i32_eqz(b);
     w_if(b, WT_VOID); w_i64_const(b, JS_FALSE); w_return(b); w_end(b);
     w_local_get(b, 1); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE);
@@ -1803,6 +1808,37 @@ fn emit_rt_new_fn(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     wm_set_func_body(wm, rt.fn_new_fn, 1, 2, 0, b[..]);
 }
 
+// [[Call]] and [[Construct]] prepend the same bound arguments. Reuse
+// the incoming vector when bind only supplied a receiver.
+fn w_bound_forward(b: u8[>..]&, rt: const RtPlan&, construct: bool) {
+    w_local_get(b, 5); w_i32_load(b, 20); w_i32_const(b, OF_BOUND); w_i32_and(b);
+    w_if(b, WT_VOID);
+        if construct {
+            w_local_get(b, 0); w_local_get(b, 4); w_i64_eq(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 5); w_i32_load(b, 28); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b); w_local_set(b, 4);
+            w_end(b);
+            w_i64_const(b, JS_UNDEF); w_local_set(b, 1);
+        } else {
+            w_local_get(b, 5); w_i64_load(b, 40); w_local_set(b, 1);
+        }
+        w_local_get(b, 5); w_i32_load(b, 28); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b); w_local_set(b, 0);
+        w_local_get(b, 5); w_i32_load(b, 48); w_local_tee(b, 5); w_i32_load(b, 24);
+        w_if(b, WT_VOID);
+            w_local_get(b, 5); w_i32_load(b, 24); w_local_get(b, 3); w_i32_add(b); w_i32_const(b, 3); w_i32_shl(b);
+            w_call(b, rt.fn_alloc); w_local_set(b, 6);
+            w_local_get(b, 6); w_local_get(b, 5); w_i32_load(b, 32);
+            w_local_get(b, 5); w_i32_load(b, 24); w_i32_const(b, 3); w_i32_shl(b); w_memory_copy(b);
+            w_local_get(b, 6); w_local_get(b, 5); w_i32_load(b, 24); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b);
+            w_local_get(b, 2); w_local_get(b, 3); w_i32_const(b, 3); w_i32_shl(b); w_memory_copy(b);
+            w_local_get(b, 6); w_local_set(b, 2);
+            w_local_get(b, 5); w_i32_load(b, 24); w_local_get(b, 3); w_i32_add(b); w_local_set(b, 3);
+        w_end(b);
+        for k in 5 { w_local_get(b, k); }
+        w_call(b, if construct { rt.fn_new } else { rt.fn_call }); w_return(b);
+    w_end(b);
+}
+
 // rt_call(callee: i64, this_val: i64, argv: i32, argc: i32, new_target: i64) -> i64
 fn emit_rt_call(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
@@ -1849,28 +1885,7 @@ fn emit_rt_call(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 5); w_i64_load(b, 32); w_local_get(b, 1); w_local_get(b, 2); w_local_get(b, 3); w_local_get(b, 4);
         w_call(b, rt.fn_call); w_return(b);
     w_end(b);
-    // Bound function handling (flags & OF_BOUND):
-    w_local_get(b, 5); w_i32_load(b, 20); w_i32_const(b, OF_BOUND); w_i32_and(b);
-    w_if(b, WT_VOID);
-        // target_fn stored at offset 40? We store: env_ptr (28)=target_fn_ptr, bound_this (40)=i64, bound_args_arr (48)=arr_ptr
-        w_local_get(b, 5); w_i32_load(b, 28); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b); w_local_set(b, 12);
-        w_local_get(b, 5); w_i32_load(b, 48); w_local_tee(b, 7);
-        w_if(b, WT_I32); w_local_get(b, 7); w_i32_load(b, 24); w_else(b); w_i32_const(b, 0); w_end(b);
-        w_local_set(b, 8);
-        // A bound call needs a fresh vector for the two argument lists.
-        w_local_get(b, 8); w_local_get(b, 3); w_i32_add(b); w_i32_const(b, 3); w_i32_shl(b);
-        w_call(b, rt.fn_alloc); w_local_set(b, 9);
-        w_local_get(b, 8); w_if(b, WT_VOID);
-            w_local_get(b, 9); w_local_get(b, 7); w_i32_load(b, 32);
-            w_local_get(b, 8); w_i32_const(b, 3); w_i32_shl(b); w_memory_copy(b);
-        w_end(b);
-        w_local_get(b, 9); w_local_get(b, 8); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b);
-        w_local_get(b, 2); w_local_get(b, 3); w_i32_const(b, 3); w_i32_shl(b); w_memory_copy(b);
-        w_local_get(b, 12);
-        w_local_get(b, 5); w_i64_load(b, 40);
-        w_local_get(b, 9); w_local_get(b, 8); w_local_get(b, 3); w_i32_add(b); w_local_get(b, 4);
-        w_call(b, rt.fn_call); w_return(b);
-    w_end(b);
+    w_bound_forward(b, rt, false);
 
     if rt.g_realm >= 0 {
         // Bound functions and proxies have already forwarded to the target.
@@ -1962,6 +1977,7 @@ fn emit_rt_new(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_call(b, rt.fn_throw_err);
         w_end(b);
     w_end(b);
+    w_bound_forward(b, rt, true);
     // Proxy `construct` trap dispatch!
     w_local_get(b, 5); w_i32_load(b, 0); w_i32_const(b, OK_PROXY); w_i32_eq(b);
     w_if(b, WT_VOID);
