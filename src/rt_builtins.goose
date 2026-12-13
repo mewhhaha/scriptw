@@ -744,6 +744,126 @@ fn w_validate_own_keys(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 19); w_return(b);
 }
 
+// ToPropertyDescriptor reads inherited fields in specification order.
+// Store values in a private null-prototype object so that validation and
+// application never repeat getters. Local 14 records present fields.
+fn w_read_descriptor(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_i32_const(b, 0); w_call(b, rt.fn_new_obj); w_local_set(b, 20);
+    w_i32_const(b, 0); w_local_set(b, 14);
+    for i in 6 {
+        if i == 0 { w_push_static_str(b, wm, rt, m, "enumerable"); }
+        if i == 1 { w_push_static_str(b, wm, rt, m, "configurable"); }
+        if i == 2 { w_push_static_str(b, wm, rt, m, "value"); }
+        if i == 3 { w_push_static_str(b, wm, rt, m, "writable"); }
+        if i == 4 { w_push_static_str(b, wm, rt, m, "get"); }
+        if i == 5 { w_push_static_str(b, wm, rt, m, "set"); }
+        w_local_tee(b, 18); w_local_get(b, 17); w_call(b, rt.fn_in); w_i64_const(b, JS_TRUE); w_i64_eq(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 14); w_i32_const(b, 1 << i); w_i32_or(b); w_local_set(b, 14);
+            w_local_get(b, 17); w_local_get(b, 18); w_call(b, rt.fn_prop_get);
+            if i < 2 || i == 3 {
+                w_call(b, rt.fn_to_bool);
+                w_if(b, WT_I64); w_i64_const(b, JS_TRUE); w_else(b); w_i64_const(b, JS_FALSE); w_end(b);
+            }
+            w_local_set(b, 19);
+            if i >= 4 {
+                w_has_tag_local(b, 19, TAG_FN); w_local_get(b, 19); w_i64_const(b, JS_UNDEF); w_i64_eq(b); w_i32_or(b); w_i32_eqz(b);
+                w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Accessor must be callable or undefined"); w_end(b);
+            }
+            w_local_get(b, 20); w_i32_wrap_i64(b); w_local_get(b, 18); w_local_get(b, 19);
+            w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
+        w_end(b);
+    }
+    w_descriptor_has(b, 12); w_descriptor_has(b, 48); w_i32_and(b);
+    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Invalid mixed data and accessor descriptor"); w_end(b);
+    w_local_get(b, 20); w_local_set(b, 17);
+}
+
+fn w_descriptor_has(b: u8[>..]&, mask: i64) {
+    w_local_get(b, 14); w_i32_const(b, mask); w_i32_and(b); w_i32_eqz(b); w_i32_eqz(b);
+}
+
+// Original entry 10, original attributes 13, new attributes 12.
+// Only supplied fields may change, including individual accessor halves.
+fn w_apply_descriptor(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_local_get(b, 10); w_i32_eqz(b); w_i32_eqz(b);
+    w_local_get(b, 13); w_i32_const(b, PDF_CONFIG); w_i32_and(b); w_i32_eqz(b); w_i32_and(b);
+    w_local_set(b, 6); // non-configurable
+    w_local_get(b, 13); w_i32_const(b, PDF_ACCESSOR); w_i32_and(b); w_i32_eqz(b); w_i32_eqz(b); w_local_set(b, 7);
+    w_local_get(b, 13); w_local_set(b, 12);
+    for i in 3 {
+        let attr = if i == 0 { PDF_ENUM } else if i == 1 { PDF_CONFIG } else { PDF_WRITABLE };
+        w_descriptor_has(b, if i == 2 { 8 } else { 1 << i });
+        w_if(b, WT_VOID);
+            w_local_get(b, 12); w_i32_const(b, ~attr); w_i32_and(b); w_local_set(b, 12);
+            w_local_get(b, 17);
+            if i == 0 { w_push_static_str(b, wm, rt, m, "enumerable"); }
+            if i == 1 { w_push_static_str(b, wm, rt, m, "configurable"); }
+            if i == 2 { w_push_static_str(b, wm, rt, m, "writable"); }
+            w_call(b, rt.fn_prop_get); w_i64_const(b, JS_TRUE); w_i64_eq(b);
+            w_if(b, WT_VOID); w_local_get(b, 12); w_i32_const(b, attr); w_i32_or(b); w_local_set(b, 12); w_end(b);
+        w_end(b);
+    }
+    // A generic descriptor preserves the existing kind.
+    w_descriptor_has(b, 48);
+    w_descriptor_has(b, 12); w_i32_eqz(b); w_local_get(b, 7); w_i32_and(b); w_i32_or(b);
+    w_local_set(b, 8);
+    w_local_get(b, 6);
+    w_if(b, WT_VOID);
+        w_local_get(b, 7); w_local_get(b, 8); w_i32_ne(b);
+        w_local_get(b, 12); w_local_get(b, 13); w_i32_xor(b);
+        w_i32_const(b, PDF_CONFIG | PDF_ENUM); w_i32_and(b); w_i32_or(b);
+        w_if(b, WT_VOID); w_reject_define(b, wm, rt, m); w_end(b);
+    w_end(b);
+    w_local_get(b, 8);
+    w_if(b, WT_VOID);
+        for i in 2 {
+            w_descriptor_has(b, 16 << i);
+            w_if(b, WT_VOID);
+                w_local_get(b, 17);
+                if i == 0 { w_push_static_str(b, wm, rt, m, "get"); }
+                else { w_push_static_str(b, wm, rt, m, "set"); }
+                w_call(b, rt.fn_prop_get); w_local_set(b, 18 + i);
+                w_local_get(b, 6);
+                w_if(b, WT_VOID);
+                    w_local_get(b, 10); w_i64_load(b, 16 + 8 * i); w_local_get(b, 18 + i); w_i64_ne(b);
+                    w_if(b, WT_VOID); w_reject_define(b, wm, rt, m); w_end(b);
+                w_end(b);
+            w_else(b);
+                w_local_get(b, 7);
+                w_if(b, WT_I64); w_local_get(b, 10); w_i64_load(b, 16 + 8 * i); w_else(b); w_i64_const(b, JS_UNDEF); w_end(b);
+                w_local_set(b, 18 + i);
+            w_end(b);
+        }
+        for i in 2 {
+            w_local_get(b, 9); w_local_get(b, 16); w_local_get(b, 18 + i);
+            w_local_get(b, 12); w_i32_const(b, ~PDF_WRITABLE); w_i32_and(b);
+            w_i32_const(b, if i == 0 { PDF_ACCESSOR } else { PDF_ACCESSOR | 0x80000000 }); w_i32_or(b);
+            w_call(b, rt.fn_prop_def_raw);
+        }
+    w_else(b);
+        w_descriptor_has(b, 4);
+        w_if(b, WT_I64);
+            w_local_get(b, 17); w_push_static_str_atom(b, wm, rt, m, ATOM_VALUE); w_call(b, rt.fn_prop_get);
+        w_else(b);
+            w_local_get(b, 10); w_i32_eqz(b); w_local_get(b, 7); w_i32_or(b);
+            w_if(b, WT_I64); w_i64_const(b, JS_UNDEF); w_else(b); w_local_get(b, 10); w_i64_load(b, 8); w_end(b);
+        w_end(b);
+        w_local_set(b, 18);
+        w_local_get(b, 6); w_local_get(b, 13); w_i32_const(b, PDF_WRITABLE); w_i32_and(b); w_i32_eqz(b); w_i32_and(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 12); w_i32_const(b, PDF_WRITABLE); w_i32_and(b);
+            w_if(b, WT_VOID); w_reject_define(b, wm, rt, m); w_end(b);
+            w_local_get(b, 10); w_i64_load(b, 8); w_local_set(b, 19);
+            w_builtin_pair(b, rt, BI_OBJ_IS, 18, 19, 11); w_i64_const(b, JS_FALSE); w_i64_eq(b);
+            w_if(b, WT_VOID); w_reject_define(b, wm, rt, m); w_end(b);
+        w_end(b);
+        w_local_get(b, 9); w_local_get(b, 16); w_local_get(b, 18);
+        w_local_get(b, 12); w_i32_const(b, ~PDF_ACCESSOR); w_i32_and(b);
+        w_call(b, rt.fn_prop_def_raw);
+    w_end(b);
+}
+
 fn w_reject_define(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_bi_case(b, BI_REFLECT_DEF_PROP); w_i64_const(b, JS_FALSE); w_return(b); w_end(b);
     w_type_error(b, wm, rt, m, "Cannot redefine non-configurable property");
@@ -1869,6 +1989,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_i32_const(b, 1); w_push_static_str(b, wm, rt, m, "Property description must be an object");
             w_call(b, rt.fn_throw_err);
         w_end(b);
+        w_read_descriptor(b, wm, rt, m);
         w_local_get(b, 15); w_i32_wrap_i64(b); w_local_set(b, 9);
         // Proxy `defineProperty` trap dispatch!
         w_local_get(b, 9); w_i32_load(b, 0); w_i32_const(b, OK_PROXY); w_i32_eq(b);
@@ -1878,6 +1999,8 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_get(b, 9); w_i64_load(b, 40); w_push_static_str(b, wm, rt, m, "defineProperty"); w_call(b, rt.fn_prop_get); w_local_set(b, 18);
             w_has_method(b, wm, rt, m, 18);
             w_if(b, WT_VOID);
+                // FromPropertyDescriptor exposes an ordinary object to the trap.
+                w_local_get(b, 17); w_i32_wrap_i64(b); w_global_get(b, rt.g_obj_proto); w_i32_store(b, 4);
                 w_global_get(b, rt.g_arg_sp); w_local_tee(b, 11);
                 w_local_get(b, 9); w_i64_load(b, 32); w_i64_store(b, 0);
                 w_local_get(b, 11); w_local_get(b, 16); w_i64_store(b, 8);
@@ -1949,83 +2072,10 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_i32_const(b, 1); w_push_static_str(b, wm, rt, m, "Cannot define property, object is not extensible");
             w_call(b, rt.fn_throw_err);
         w_end(b);
-        // Preserve existing flags if updating an existing property!
         w_local_get(b, 10);
         w_if(b, WT_I32); w_local_get(b, 10); w_i32_load(b, 32); w_else(b); w_i32_const(b, 0); w_end(b);
-        w_local_tee(b, 12); w_local_set(b, 13); // 13 = original flags
-        // Reject changing configurable/enumerable/kind/non-writable on non-configurable existing property!
-        w_local_get(b, 10); w_i32_const(b, 0); w_i32_ne(b);
-        w_local_get(b, 13); w_i32_const(b, PDF_CONFIG); w_i32_and(b); w_i32_eqz(b); w_i32_and(b);
-        w_if(b, WT_VOID);
-            w_push_static_str(b, wm, rt, m, "configurable"); w_local_get(b, 17); w_call(b, rt.fn_in); w_i64_const(b, JS_TRUE); w_i64_eq(b);
-            w_if(b, WT_VOID);
-                w_local_get(b, 17); w_push_static_str(b, wm, rt, m, "configurable"); w_call(b, rt.fn_prop_get); w_call(b, rt.fn_to_bool);
-                w_if(b, WT_VOID); w_reject_define(b, wm, rt, m); w_end(b);
-            w_end(b);
-            w_push_static_str(b, wm, rt, m, "enumerable"); w_local_get(b, 17); w_call(b, rt.fn_in); w_i64_const(b, JS_TRUE); w_i64_eq(b);
-            w_if(b, WT_VOID);
-                w_local_get(b, 17); w_push_static_str(b, wm, rt, m, "enumerable"); w_call(b, rt.fn_prop_get); w_call(b, rt.fn_to_bool);
-                w_local_get(b, 13); w_i32_const(b, PDF_ENUM); w_i32_and(b); w_i32_const(b, 0); w_i32_ne(b);
-                w_i32_ne(b);
-                w_if(b, WT_VOID); w_reject_define(b, wm, rt, m); w_end(b);
-            w_end(b);
-            w_local_get(b, 13); w_i32_const(b, PDF_ACCESSOR); w_i32_and(b); w_i32_eqz(b);
-            w_local_get(b, 13); w_i32_const(b, PDF_WRITABLE); w_i32_and(b); w_i32_eqz(b); w_i32_and(b);
-            w_if(b, WT_VOID);
-                w_push_static_str(b, wm, rt, m, "writable"); w_local_get(b, 17); w_call(b, rt.fn_in); w_i64_const(b, JS_TRUE); w_i64_eq(b);
-                w_if(b, WT_VOID);
-                    w_local_get(b, 17); w_push_static_str(b, wm, rt, m, "writable"); w_call(b, rt.fn_prop_get); w_call(b, rt.fn_to_bool);
-                    w_if(b, WT_VOID); w_reject_define(b, wm, rt, m); w_end(b);
-                w_end(b);
-                w_push_static_str_atom(b, wm, rt, m, ATOM_VALUE); w_local_get(b, 17); w_call(b, rt.fn_in); w_i64_const(b, JS_TRUE); w_i64_eq(b);
-                w_if(b, WT_VOID);
-                    w_local_get(b, 17); w_push_static_str_atom(b, wm, rt, m, ATOM_VALUE); w_call(b, rt.fn_prop_get); w_local_get(b, 10); w_i64_load(b, 8); w_i64_ne(b);
-                    w_if(b, WT_VOID); w_reject_define(b, wm, rt, m); w_end(b);
-                w_end(b);
-            w_end(b);
-        w_end(b);
-        w_push_static_str(b, wm, rt, m, "writable"); w_local_get(b, 17); w_call(b, rt.fn_in); w_i64_const(b, JS_TRUE); w_i64_eq(b);
-        w_if(b, WT_VOID);
-            w_local_get(b, 12); w_i32_const(b, ~PDF_WRITABLE); w_i32_and(b); w_local_set(b, 12);
-            w_local_get(b, 17); w_push_static_str(b, wm, rt, m, "writable"); w_call(b, rt.fn_prop_get); w_call(b, rt.fn_to_bool);
-            w_if(b, WT_VOID); w_local_get(b, 12); w_i32_const(b, PDF_WRITABLE); w_i32_or(b); w_local_set(b, 12); w_end(b);
-        w_end(b);
-        w_push_static_str(b, wm, rt, m, "enumerable"); w_local_get(b, 17); w_call(b, rt.fn_in); w_i64_const(b, JS_TRUE); w_i64_eq(b);
-        w_if(b, WT_VOID);
-            w_local_get(b, 12); w_i32_const(b, ~PDF_ENUM); w_i32_and(b); w_local_set(b, 12);
-            w_local_get(b, 17); w_push_static_str(b, wm, rt, m, "enumerable"); w_call(b, rt.fn_prop_get); w_call(b, rt.fn_to_bool);
-            w_if(b, WT_VOID); w_local_get(b, 12); w_i32_const(b, PDF_ENUM); w_i32_or(b); w_local_set(b, 12); w_end(b);
-        w_end(b);
-        w_push_static_str(b, wm, rt, m, "configurable"); w_local_get(b, 17); w_call(b, rt.fn_in); w_i64_const(b, JS_TRUE); w_i64_eq(b);
-        w_if(b, WT_VOID);
-            w_local_get(b, 12); w_i32_const(b, ~PDF_CONFIG); w_i32_and(b); w_local_set(b, 12);
-            w_local_get(b, 17); w_push_static_str(b, wm, rt, m, "configurable"); w_call(b, rt.fn_prop_get); w_call(b, rt.fn_to_bool);
-            w_if(b, WT_VOID); w_local_get(b, 12); w_i32_const(b, PDF_CONFIG); w_i32_or(b); w_local_set(b, 12); w_end(b);
-        w_end(b);
-        // Check getter/setter vs data descriptor.
-        w_push_static_str(b, wm, rt, m, "get"); w_local_get(b, 17); w_call(b, rt.fn_in); w_i64_const(b, JS_TRUE); w_i64_eq(b);
-        w_push_static_str(b, wm, rt, m, "set"); w_local_get(b, 17); w_call(b, rt.fn_in); w_i64_const(b, JS_TRUE); w_i64_eq(b); w_i32_or(b);
-        w_if(b, WT_VOID);
-            w_local_get(b, 17); w_push_static_str(b, wm, rt, m, "get"); w_call(b, rt.fn_prop_get); w_local_set(b, 18);
-            w_local_get(b, 17); w_push_static_str(b, wm, rt, m, "set"); w_call(b, rt.fn_prop_get); w_local_set(b, 19);
-            w_local_get(b, 9); w_local_get(b, 16); w_local_get(b, 18);
-            w_local_get(b, 12); w_i32_const(b, PDF_ACCESSOR); w_i32_or(b);
-            w_call(b, rt.fn_prop_def_raw);
-            w_local_get(b, 9); w_local_get(b, 16); w_local_get(b, 19);
-            w_local_get(b, 12); w_i32_const(b, PDF_ACCESSOR); w_i32_or(b); w_i32_const(b, -2147483648); w_i32_or(b);
-            w_call(b, rt.fn_prop_def_raw);
-        w_else(b);
-            w_push_static_str_atom(b, wm, rt, m, ATOM_VALUE); w_local_get(b, 17); w_call(b, rt.fn_in); w_i64_const(b, JS_TRUE); w_i64_eq(b);
-            w_if(b, WT_I64);
-                w_local_get(b, 17); w_push_static_str_atom(b, wm, rt, m, ATOM_VALUE); w_call(b, rt.fn_prop_get);
-            w_else(b);
-                w_local_get(b, 10); w_if(b, WT_I64); w_local_get(b, 10); w_i64_load(b, 8); w_else(b); w_i64_const(b, JS_UNDEF); w_end(b);
-            w_end(b);
-            w_local_set(b, 18);
-            w_local_get(b, 9); w_local_get(b, 16); w_local_get(b, 18);
-            w_local_get(b, 12); w_i32_const(b, ~PDF_ACCESSOR); w_i32_and(b);
-            w_call(b, rt.fn_prop_def_raw);
-        w_end(b);
+        w_local_set(b, 13);
+        w_apply_descriptor(b, wm, rt, m);
         w_has_tag_local(b, 15, TAG_ARR);
         w_if(b, WT_VOID);
             emit_try_index(b, rt, 16, 21); w_local_tee(b, 5); w_i32_const(b, 0x0fffffff); w_i32_lt_u(b);

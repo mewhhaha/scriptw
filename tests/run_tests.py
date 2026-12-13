@@ -416,6 +416,28 @@ print(vals.join(","), [...range].join(":"));
         False,
     ),
     (
+        "descriptor_read_order_and_kind_changes",
+        """
+const log = [];
+const desc = new Proxy({ enumerable: 1, value: "x", writable: true }, {
+  has(t,k) { log.push("has " + k); return k in t; },
+  get(t,k) { log.push("get " + k); return t[k]; }
+});
+const obj = {};
+Object.defineProperty(obj, "x", desc);
+print(log.join("|"), obj.x);
+const getter = () => 4;
+Object.defineProperty(obj, "y", {get: getter, configurable:true});
+Object.defineProperty(obj, "y", {enumerable: true, configurable:false});
+print(obj.y, Reflect.defineProperty(obj, "y", {get: getter}),
+      Reflect.defineProperty(obj, "y", {value:4}), Reflect.defineProperty(obj, "y", {get: undefined}));
+for (const d of [{value:1, get:undefined}, {set:42}]) {
+  try { Object.defineProperty(obj, "z", d); } catch (e) { print(e.name); }
+}
+""",
+        False,
+    ),
+    (
         "copy_properties_order_and_exclusions",
         """
 const symbol = Symbol("omitted");
