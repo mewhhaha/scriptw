@@ -7,6 +7,7 @@ import rt_layout;
 import rt_core;
 import rt_obj;
 import rt_extra;
+import rt_regex;
 import rt_buffer;
 import rt_typed;
 import rt_array;
@@ -459,6 +460,9 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_builtin(b, wm, rt, m, 1, "isDisjointFrom", BI_SET_DISJOINT, 1);
 
     w_global_get(b, rt.g_regex_proto); w_local_set(b, 1);
+    w_intrinsic_getter(b, wm, rt, m, "source", BI_REGEX_SOURCE);
+    w_intrinsic_getter(b, wm, rt, m, "flags", BI_REGEX_FLAGS);
+    for k in 8 { w_intrinsic_getter(b, wm, rt, m, rx_flag_name(k), BI_REGEX_FLAG + k); }
     w_def_builtin(b, wm, rt, m, 1, "test", BI_REGEX_TEST, 1);
     w_def_builtin(b, wm, rt, m, 1, "exec", BI_REGEX_EXEC, 1);
     w_def_builtin(b, wm, rt, m, 1, "toString", BI_REGEX_TO_STR, 0);
@@ -656,6 +660,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_ctor(b, wm, rt, m, 0, 2, "Set", BI_SET_CTOR, 0, rt.g_set_proto);
     w_def_ctor(b, wm, rt, m, 0, 2, "WeakSet", BI_WEAK_SET_CTOR, 0, rt.g_weak_set_proto);
     w_def_ctor(b, wm, rt, m, 0, 2, "RegExp", BI_REGEX_CTOR, 2, rt.g_regex_proto);
+    w_def_builtin(b, wm, rt, m, 2, "escape", BI_REGEX_ESCAPE, 1);
     w_def_ctor(b, wm, rt, m, 0, 2, "Date", BI_DATE_CTOR, 7, rt.g_date_proto);
     w_def_builtin(b, wm, rt, m, 2, "UTC", BI_DATE_UTC, 7);
     w_def_builtin(b, wm, rt, m, 2, "parse", BI_DATE_PARSE, 1);
@@ -4024,6 +4029,8 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_end(b);
         w_big_ptr(b, 15); w_local_get(b, 12); w_call(b, rt.fn_bigint_to_str); w_return(b);
     w_end(b);
+    rx_between(b, 0, BI_REGEX_FLAGS, BI_REGEX_FLAG + 7);
+    w_if(b, WT_VOID); w_regex_accessors(b, wm, rt, m); w_end(b);
     w_bi_case(b, BI_REGEX_TO_STR);
         w_is_objlike_local(b, 1); w_i32_eqz(b);
         w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected object"); w_end(b);

@@ -14,6 +14,7 @@ import rt_core;
 import rt_obj;
 import rt_bigint;
 import rt_extra;
+import rt_regex;
 import rt_builtins;
 import rt_date;
 import rt_instant;
@@ -1493,6 +1494,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_json_revive = wm_reserve_func(wm, ty_json_walk);
     rt.fn_json_parse_inner = wm_reserve_func(wm, rt.ty_str_slice);
     rt.fn_json_parse = wm_reserve_func(wm, ty_i32_i32_i64);
+    rt.fn_regex_escape = wm_reserve_func(wm, ty_i32_i32_i64);
     rt.fn_regex_new = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_regex_exec = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_promise_static = wm_reserve_func(wm, rt.ty_builtin);
@@ -1644,6 +1646,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
 
     emit_rt_json_stringify(wm, rt, m);
     emit_rt_json_parse(wm, rt, m);
+    emit_rt_regex_escape(wm, rt, m);
     emit_rt_regex_new(wm, rt, m);
     emit_rt_regex_exec(wm, rt, m);
     emit_rt_promises(wm, rt, m);

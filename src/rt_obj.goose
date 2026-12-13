@@ -53,6 +53,35 @@ fn w_has_method(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, loc: i64) 
 // Strings
 // ---------------------------------------------------------------------------
 
+// Read a WTF-8 scalar into 5, advancing byte cursor 3. String pointer
+// 0 and byte length 2 are preserved. Locals 6 and 7 are scratch.
+fn w_read_wtf8(b: u8[>..]&) {
+    w_local_get(b, 0); w_local_get(b, 3); w_i32_add(b); w_i32_load8_u(b, 8); w_local_set(b, 5);
+    w_local_get(b, 3); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 3);
+    w_local_get(b, 5); w_i32_const(b, 128); w_i32_ge_u(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 5); w_i32_const(b, 192); w_i32_lt_u(b);
+        w_if(b, WT_VOID); w_i32_const(b, 65533); w_local_set(b, 5);
+        w_else(b);
+            w_i32_const(b, 1);
+            w_local_get(b, 5); w_i32_const(b, 224); w_i32_ge_u(b); w_i32_add(b);
+            w_local_get(b, 5); w_i32_const(b, 240); w_i32_ge_u(b); w_i32_add(b); w_local_set(b, 6);
+            w_local_get(b, 5); w_i32_const(b, 63); w_local_get(b, 6); w_i32_shr_u(b); w_i32_and(b); w_local_set(b, 5);
+            w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                w_local_get(b, 3); w_local_get(b, 2); w_i32_ge_u(b);
+                w_if(b, WT_VOID); w_i32_const(b, 65533); w_local_set(b, 5); w_br(b, 2); w_end(b);
+                w_local_get(b, 0); w_local_get(b, 3); w_i32_add(b); w_i32_load8_u(b, 8); w_local_tee(b, 7);
+                w_i32_const(b, 192); w_i32_and(b); w_i32_const(b, 128); w_i32_ne(b);
+                w_if(b, WT_VOID); w_i32_const(b, 65533); w_local_set(b, 5); w_br(b, 2); w_end(b);
+                w_local_get(b, 5); w_i32_const(b, 6); w_i32_shl(b);
+                w_local_get(b, 7); w_i32_const(b, 63); w_i32_and(b); w_i32_or(b); w_local_set(b, 5);
+                w_local_get(b, 3); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 3);
+                w_local_get(b, 6); w_i32_const(b, 1); w_i32_sub(b); w_local_tee(b, 6); w_br_if(b, 0);
+            w_end(b); w_end(b);
+        w_end(b);
+    w_end(b);
+}
+
 // ECMAScript indexes UTF-16 code units. The runtime keeps UTF-8 byte lengths
 // for WASI and accepts WTF-8 for lone surrogates. Index -1 asks for length.
 fn emit_rt_utf16_at(wm: WasmModule&, rt: const RtPlan&) {
@@ -61,30 +90,7 @@ fn emit_rt_utf16_at(wm: WasmModule&, rt: const RtPlan&) {
     w_local_get(b, 0); w_i32_load(b, 0); w_local_set(b, 2);
     w_block(b, WT_VOID); w_loop(b, WT_VOID);
         w_local_get(b, 3); w_local_get(b, 2); w_i32_ge_u(b); w_br_if(b, 1);
-        w_local_get(b, 0); w_local_get(b, 3); w_i32_add(b); w_i32_load8_u(b, 8); w_local_set(b, 5);
-        w_local_get(b, 3); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 3);
-        w_local_get(b, 5); w_i32_const(b, 128); w_i32_ge_u(b);
-        w_if(b, WT_VOID);
-            w_local_get(b, 5); w_i32_const(b, 192); w_i32_lt_u(b);
-            w_if(b, WT_VOID); w_i32_const(b, 65533); w_local_set(b, 5);
-            w_else(b);
-                w_i32_const(b, 1);
-                w_local_get(b, 5); w_i32_const(b, 224); w_i32_ge_u(b); w_i32_add(b);
-                w_local_get(b, 5); w_i32_const(b, 240); w_i32_ge_u(b); w_i32_add(b); w_local_set(b, 6);
-                w_local_get(b, 5); w_i32_const(b, 63); w_local_get(b, 6); w_i32_shr_u(b); w_i32_and(b); w_local_set(b, 5);
-                w_block(b, WT_VOID); w_loop(b, WT_VOID);
-                    w_local_get(b, 3); w_local_get(b, 2); w_i32_ge_u(b);
-                    w_if(b, WT_VOID); w_i32_const(b, 65533); w_local_set(b, 5); w_br(b, 2); w_end(b);
-                    w_local_get(b, 0); w_local_get(b, 3); w_i32_add(b); w_i32_load8_u(b, 8); w_local_tee(b, 7);
-                    w_i32_const(b, 192); w_i32_and(b); w_i32_const(b, 128); w_i32_ne(b);
-                    w_if(b, WT_VOID); w_i32_const(b, 65533); w_local_set(b, 5); w_br(b, 2); w_end(b);
-                    w_local_get(b, 5); w_i32_const(b, 6); w_i32_shl(b);
-                    w_local_get(b, 7); w_i32_const(b, 63); w_i32_and(b); w_i32_or(b); w_local_set(b, 5);
-                    w_local_get(b, 3); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 3);
-                    w_local_get(b, 6); w_i32_const(b, 1); w_i32_sub(b); w_local_tee(b, 6); w_br_if(b, 0);
-                w_end(b); w_end(b);
-            w_end(b);
-        w_end(b);
+        w_read_wtf8(b);
         w_local_get(b, 5); w_i32_const(b, 65536); w_i32_ge_u(b);
         w_if(b, WT_VOID);
             w_local_get(b, 4); w_local_get(b, 1); w_i32_eq(b);
