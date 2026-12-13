@@ -2269,11 +2269,28 @@ def main() -> int:
         const a = Temporal.PlainDate.from({ calendar: "roc", era: "broc", eraYear: 1, month: 1, day: 29 });
         print(a.toString(), a.until(a.with({ month: 2 }), { largestUnit: "month" }).toString());
         try { a.until(d); } catch (e) { print(e.name); }
+        const adar = Temporal.PlainDate.from({calendar: "hebrew", year: 5784, monthCode: "M06", day: 1});
+        const later = adar.add({years: 1});
+        print(adar.toString(), adar.month, later.month, later.monthCode);
+        for (const calendar of ["chinese", "dangi"]) {
+            for (const year of [-5738, 1601, 2599]) {
+                const first = Temporal.PlainDate.from({calendar, year, month: 1, day: 1});
+                const prev = first.subtract({days: 1});
+                print(first.year, first.day, prev.year, prev.day === prev.daysInMonth);
+            }
+        }
     """
     expected = """heisei 31 reiwa 2019-04-30[u-ca=japanese]
 2543 be 2000-02-29T12:00:00+00:00[UTC][u-ca=buddhist] 2000-02-29T12:00:00+00:00[UTC]
 1911-01-29[u-ca=roc] P30D
 RangeError
+2024-03-11[u-ca=hebrew] 7 6 M06
+-5738 1 -5739 true
+1601 1 1600 true
+2599 1 2598 true
+-5738 1 -5739 true
+1601 1 1600 true
+2599 1 2598 true
 """
     for runner in ("wtime-aot", "node"):
         rc, output, error = run_scriptw(calendars, False, runner)

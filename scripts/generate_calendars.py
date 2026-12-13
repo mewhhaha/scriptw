@@ -59,7 +59,7 @@ def solar_corrections():
 
 def month_table(name, first, last, approximate_day):
     """Eight bytes per year. Store a day number, thirteen month lengths,
-    the inserted month ordinal and the count of earlier leap months."""
+    and the inserted month ordinal."""
     cal = Calendar(name)
     day = approximate_day
     while cal.get(day)[0] < first:
@@ -68,7 +68,6 @@ def month_table(name, first, last, approximate_day):
     assert (y, ordinal) == (first, 0), (name, y, ordinal, d)
     day -= d - 1
     table = bytearray()
-    extra = 0
     try:
         for year in range(first, last + 1):
             start = day
@@ -79,14 +78,13 @@ def month_table(name, first, last, approximate_day):
                     break
                 assert (y, ordinal, d) == (year, i, 1), (name, year, i, day, y, ordinal, d)
                 assert length in (29, 30)
-                if inserted or (name == "hebrew" and month == 5):
+                if inserted:
                     assert not leap
                     leap = i + 1
                 mask |= (length - 29) << i
                 day += length
             assert bool(leap) == (day - start > 360)
-            table.extend(struct.pack("<iI", start, mask | leap << 13 | extra << 17))
-            extra += bool(leap)
+            table.extend(struct.pack("<iI", start, mask | leap << 13))
     finally:
         cal.close()
     return table
@@ -128,11 +126,31 @@ MODERN = {
 }
 
 
+def mean_new_year(year, offset):
+    """Check joins against the ICU4X mean-term model used in rt_calendar."""
+    day = 86400000
+    solar = day * 146097 // 400
+    month = day * 295305888531 // 10000000000
+    term = 945848640000 + offset + (year - 2000) * solar
+    reference = 947182440000 + offset
+    end = (term // day + 1) * day - 1
+    moon = reference + ((end - reference) // month) * month
+    remaining = 2
+    leap = False
+    while remaining or (not leap and (moon + month) // day <= term // day):
+        moon += month
+        if not leap and moon // day <= term // day:
+            leap = True
+        else:
+            remaining -= 1
+            term += solar // 12
+    return moon // day
+
+
 def modern_boundaries(name, table, first):
     """Replace the modern interval and check both joins to the wider data."""
     modern = base64.b64decode(MODERN[name])
     epoch = datetime.date(1970, 1, 1)
-    extra = 0
     expected = None
     for i in range(len(table) // 8):
         year = first + i
@@ -141,12 +159,15 @@ def modern_boundaries(name, table, first):
             pos = (year - 1900) * 3
             bits = int.from_bytes(modern[pos:pos + 3], "little")
             start = (datetime.date(year, 1, 19) - epoch).days + (bits >> 17)
+        # Píngqì and the astronomical data must join on one civil day.
+        if year in (1601, 2599):
+            old, new = {"chinese": (27940000, 28800000), "dangi": (30472000, 32400000)}[name]
+            assert start == mean_new_year(year, old if year < 1900 else new)
         if expected is not None:
             assert start == expected, (name, year, start, expected)
         bits &= 0x1ffff
         leap = bool(bits >> 13)
-        struct.pack_into("<iI", table, i * 8, start, bits | extra << 17)
-        extra += leap
+        struct.pack_into("<iI", table, i * 8, start, bits)
         expected = start + 29 * (12 + leap) + (bits & 8191).bit_count()
 
 

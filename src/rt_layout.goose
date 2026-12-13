@@ -1086,6 +1086,7 @@ root struct RtPlan {
     fn_hebrew_elapsed: i64 = -1,
     fn_hebrew_start: i64 = -1,
     fn_cal_reference: i64 = -1,
+    fn_pingqi: i64 = -1,
     fn_cal_info: i64 = -1,
     fn_cal_map: i64 = -1,
     fn_cal_start: i64 = -1,

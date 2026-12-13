@@ -662,8 +662,17 @@ fn w_month_base(b: u8[>..]&, rt: const RtPlan&) {
     w_if(b, WT_F64);
         w_local_get(b, 24); w_i32_trunc_sat_f64_s(b); hebrew_months(b); w_f64_convert_i32_s(b);
     w_else(b);
-        w_local_get(b, 24); cal_fixed_months(b, 42); w_f64_mul(b);
-        cal_info(b, rt, 42); w_i32_const(b, 17); w_i32_shr_u(b); w_f64_convert_i32_u(b); w_f64_add(b);
+        w_local_get(b, 42); w_f64_const(b, CAL_CHINESE as f64); w_f64_ge(b);
+        w_if(b, WT_F64);
+            // Count new moons relative to January 2000, including spans
+            // that cross from the table to the mean lunar calendar.
+            w_local_get(b, 42); w_i32_trunc_sat_f64_u(b); w_local_get(b, 24); w_i32_trunc_sat_f64_s(b);
+            w_i32_const(b, 0); w_call(b, rt.fn_cal_start); w_f64_convert_i32_s(b);
+            w_f64_const(b, 10963.0); w_f64_sub(b); w_f64_const(b, 86400000.0); w_f64_mul(b);
+            w_f64_const(b, 2551442876.0); w_f64_div(b); w_f64_nearest(b);
+        w_else(b);
+            w_local_get(b, 24); cal_fixed_months(b, 42); w_f64_mul(b);
+        w_end(b);
     w_end(b);
 }
 

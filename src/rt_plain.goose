@@ -626,6 +626,9 @@ fn w_plain_bag(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_is_zoned_bag(b);
     w_if(b, WT_VOID); w_zoned_options(b, wm, rt, m, false);
     w_else(b); w_plain_overflow(b, wm, rt, m); w_end(b);
+    // Validate non-ISO years before reducing a month-day to its reference year.
+    cal_is(b, CAL_ISO); w_i32_eqz(b); w_local_get(b, 24); w_f64_abs(b);
+    w_f64_const(b, 400000.0); w_f64_gt(b); w_i32_and(b); w_instant_check(b, wm, rt, m);
     // Without a year a month code identifies a reference date directly.
     // The ordinal is only meaningful after selecting that calendar year.
     w_local_get(b, 44); w_f64_const(b, 0.0); w_f64_ne(b); cal_arithmetic(b, 37); w_i32_and(b);

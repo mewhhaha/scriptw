@@ -1702,6 +1702,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_hebrew_start = wm_reserve_func(wm, rt.ty_i32_i32);
     rt.fn_cal_reference = wm_reserve_func(wm, ty_i32_i32_i32_i32);
     rt.fn_cal_info = wm_reserve_func(wm, rt.ty_i32_i32_i32);
+    rt.fn_pingqi = wm_reserve_func(wm, ty_i32_i32_i32_i32);
     rt.fn_cal_map = wm_reserve_func(wm, ty_i32_i32_i32_i32);
     rt.fn_cal_start = wm_reserve_func(wm, ty_i32_i32_i32_i32);
     rt.fn_cal_decode = wm_reserve_func(wm, rt.ty_i32_i32_i32);

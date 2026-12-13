@@ -123,6 +123,12 @@ jobs:
             --paths intl402/Temporal/PlainDate/from/era-boundary-japanese.js,intl402/Temporal/PlainDate/prototype/add/basic-buddhist.js,intl402/Temporal/PlainDate/prototype/until/wrapping-at-end-of-month-gregory.js,intl402/Temporal/PlainDate/prototype/with/basic-roc.js,built-ins/RegExp/lookBehind/captures.js,built-ins/RegExp/property-escapes/generated/strings/RGI_Emoji.js,built-ins/RegExp/prototype/Symbol.replace/coerce-lastindex.js \
             --both-modes --jobs 3 --timeout 15
 
+      - name: Check leap months, calendar boundaries and aliases
+        run: |
+          python3 scripts/run_test262.py \
+            --paths intl402/Temporal/PlainDate/prototype/with/leap-months-hebrew.js,intl402/Temporal/PlainDate/prototype/until/leap-months-chinese.js,intl402/Temporal/ZonedDateTime/prototype/until/chinese-calendar-dates.js,intl402/Temporal/PlainMonthDay/from/chinese-dangi-leap-month-with-year-from-options-bag.js,intl402/Temporal/PlainMonthDay/from/dont-calculate-month-info-for-out-of-range-year.js,intl402/Temporal/PlainDate/prototype/since/intercalary-month-coptic.js,intl402/Temporal/PlainDate/prototype/subtract/month-boundary-islamic-umalqura.js,intl402/Temporal/PlainMonthDay/from/canonicalize-calendar.js \
+            --both-modes --jobs 3 --timeout 15
+
       - name: Check integer view validation, agent suspension and asynchronous notification
         run: |
           python3 scripts/run_test262.py \
