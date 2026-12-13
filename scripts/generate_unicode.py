@@ -192,3 +192,58 @@ with out.open("a") as f:
         blob = b"".join(struct.pack("<II", *pair) for pair in properties[key])
         f.write(f'\nfn unicode_{key.lower()}() -> const u8[:] {{\n')
         f.write('    return "' + literal(blob) + '";\n}\n')
+
+# ECMAScript canonicalization differs between Unicode and legacy regexps.
+# Enumerate each equivalence class as a cycle so range tests also work
+# for classes with more than two members (e.g. K, k, Kelvin sign).
+fold = api("u_foldCase", integer, integer, integer)
+upper = api("u_strToUpper", integer, pointer, integer, pointer, integer, cstring, pointer)
+
+
+def case_cycles(unicode):
+    classes = {}
+    out = (c.c_uint16 * 8)()
+    error = integer()
+    for cp in range(0x110000 if unicode else 0x10000):
+        if unicode:
+            mapped = fold(cp, 0)
+        else:
+            length = upper(out, len(out), c.byref(c.c_uint16(cp)), 1, b"", c.byref(error))
+            assert error.value <= 0
+            if length != 1 or (cp >= 128 and out[0] < 128):
+                continue
+            mapped = out[0]
+        if cp != mapped:
+            classes.setdefault(mapped, [mapped]).append(cp)
+    edges = {}
+    for points in classes.values():
+        for src, dst in zip(points, points[1:] + points[:1]):
+            assert src not in edges
+            edges[src] = dst
+    records = bytearray()
+    last = -1
+    for cp, mapped in sorted(edges.items()):
+        if cp <= last:
+            continue
+        last = cp
+        if mapped == cp + 1 and edges.get(mapped) == cp:
+            while edges.get(last) == last + 1 and edges.get(last + 1) == last:
+                last += 2
+            last -= 1
+            delta = -2147483648
+        else:
+            delta = mapped - cp
+            while edges.get(last + 1) == last + 1 + delta:
+                last += 1
+        records.extend(struct.pack("<IIi", cp, last, delta))
+    return records
+
+
+with out.open("a") as f:
+    for mode in ("unicode", "legacy"):
+        blob = case_cycles(mode == "unicode")
+        print(f"{mode} folding table: {len(blob)} bytes")
+        f.write(f'\nfn unicode_fold_{mode}(out: u8[>..]&) {{\n')
+        for i in range(0, len(blob), 384):
+            f.write('    out.append("' + literal(blob[i:i+384]) + '");\n')
+        f.write("}\n")

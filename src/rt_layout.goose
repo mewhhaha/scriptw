@@ -948,6 +948,7 @@ root struct RtPlan {
     fn_rx_units: i64 = -1,
     fn_rx_slice: i64 = -1,
     fn_rx_compile: i64 = -1,
+    fn_rx_case: i64 = -1,
     fn_rx_atom: i64 = -1,
     fn_rx_run: i64 = -1,
     fn_rx_member: i64 = -1,

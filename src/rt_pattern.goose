@@ -492,17 +492,51 @@ fn emit_rx_compile(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     wm_set_func_body(wm, rt.fn_rx_compile, 25, 0, 0, b[..]);
 }
 
-fn rx_word(b: u8[>..]&, c: i64) {
+// Lookup the next scalar with the same Canonicalize result. Most case
+// pairs are contiguous runs or alternating upper/lower code points.
+fn emit_rx_case(wm: WasmModule&, rt: RtPlan&) {
+    var b: u8[>..] = [];
+    var table: u8[>..] = [];
+    unicode_fold_unicode(table);
+    let offset = rt_align8(rt.data_end);
+    let split = table.len;
+    unicode_fold_legacy(table);
+    wm_add_data(wm, offset, table[..]);
+    rt.data_end = rt_align8(offset + table.len);
+    w_local_get(b, 1); w_i32_const(b, 96); w_i32_and(b);
+    w_if(b, WT_VOID); rx_const(b, 2, offset); rx_const(b, 4, split / 12);
+    w_else(b); rx_const(b, 2, offset + split); rx_const(b, 4, (table.len - split) / 12); w_end(b);
+    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+        w_local_get(b, 3); w_local_get(b, 4); w_i32_ge_u(b); w_br_if(b, 1);
+        w_local_get(b, 3); w_local_get(b, 4); w_i32_add(b); w_i32_const(b, 1); w_i32_shr_u(b); w_local_set(b, 5);
+        w_local_get(b, 2); w_local_get(b, 5); w_i32_const(b, 12); w_i32_mul(b); w_i32_add(b); w_local_set(b, 6);
+        rx_load(b, 6, 0, 7);
+        w_local_get(b, 0); w_local_get(b, 7); w_i32_lt_u(b);
+        w_if(b, WT_VOID); w_local_get(b, 5); w_local_set(b, 4); w_br(b, 1); w_end(b);
+        w_local_get(b, 0); w_local_get(b, 6); w_i32_load(b, 4); w_i32_gt_u(b);
+        w_if(b, WT_VOID); rx_add(b, 5, 1); w_local_set(b, 3); w_br(b, 1); w_end(b);
+        rx_load(b, 6, 8, 8); rx_eq(b, 8, -2147483648);
+        w_if(b, WT_VOID);
+            w_local_get(b, 0); w_local_get(b, 7); w_i32_sub(b); w_i32_const(b, 1); w_i32_xor(b);
+            w_local_get(b, 7); w_i32_add(b); w_return(b);
+        w_end(b);
+        w_local_get(b, 0); w_local_get(b, 8); w_i32_add(b); w_return(b);
+    w_end(b); w_end(b);
+    w_local_get(b, 0);
+    wm_set_func_body(wm, rt.fn_rx_case, 7, 0, 0, b[..]);
+}
+
+fn rx_word(b: u8[>..]&, c: i64, flags: i64) {
     rx_between(b, c, 48, 57); rx_between(b, c, 65, 90); w_i32_or(b);
     rx_between(b, c, 97, 122); w_i32_or(b); rx_eq(b, c, 95); w_i32_or(b);
+    // The only non-ASCII characters folding into the ASCII word set.
+    rx_eq(b, c, 0x17f); rx_eq(b, c, 0x212a); w_i32_or(b);
+    w_local_get(b, flags); w_i32_const(b, 2); w_i32_and(b); w_i32_eqz(b); w_i32_eqz(b); w_i32_and(b);
+    w_local_get(b, flags); w_i32_const(b, 96); w_i32_and(b); w_i32_eqz(b); w_i32_eqz(b); w_i32_and(b); w_i32_or(b);
 }
 
 fn rx_line(b: u8[>..]&, c: i64) {
     rx_eq(b, c, 10); rx_eq(b, c, 13); w_i32_or(b); rx_between(b, c, 8232, 8233); w_i32_or(b);
-}
-
-fn rx_fold(b: u8[>..]&, c: i64) {
-    rx_between(b, c, 65, 90); w_if(b, WT_VOID); rx_step(b, c, 32); w_end(b);
 }
 
 fn rx_in_range(b: u8[>..]&, c: i64, lo: i64, hi: i64) {
@@ -530,13 +564,24 @@ fn emit_rx_atom(wm: WasmModule&, rt: const RtPlan&) {
         w_if(b, WT_VOID);
             w_local_get(b, 3); w_i32_const(b, -25); w_i32_lt_s(b);
             w_if(b, WT_VOID);
-                w_local_get(b, 3); w_local_get(b, 1); w_call(b, rt.fn_rx_member); w_local_set(b, 7);
+                // In v-mode complement the folded set. In u-mode
+                // complement each member before closing over case.
+                w_local_get(b, 3); w_i32_const(b, 1); w_i32_and(b);
+                w_local_get(b, 2); w_i32_const(b, 64); w_i32_and(b); w_i32_eqz(b); w_i32_eqz(b); w_i32_and(b); w_local_set(b, 9);
+                w_local_get(b, 1); w_local_set(b, 8);
+                w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                    w_local_get(b, 3); w_local_get(b, 8); w_call(b, rt.fn_rx_member); w_local_tee(b, 7);
+                    w_local_get(b, 9); w_i32_ne(b); w_br_if(b, 1);
+                    w_local_get(b, 2); w_i32_const(b, 2); w_i32_and(b); w_i32_eqz(b); w_br_if(b, 1);
+                    w_local_get(b, 8); w_local_get(b, 2); w_call(b, rt.fn_rx_case); w_local_tee(b, 8);
+                    w_local_get(b, 1); w_i32_ne(b); w_br_if(b, 0);
+                w_end(b); w_end(b);
             w_else(b);
             rx_between(b, 3, RX_DIGIT - 1, RX_DIGIT);
             w_if(b, WT_I32); rx_between(b, 1, 48, 57);
             w_else(b);
                 rx_between(b, 3, RX_WORD - 1, RX_WORD);
-                w_if(b, WT_I32); rx_word(b, 1);
+                w_if(b, WT_I32); rx_word(b, 1, 2);
                 w_else(b);
                     rx_between(b, 1, 9, 13); rx_between(b, 1, 8192, 8202); w_i32_or(b);
                     let space: i64[9] = [32,160,5760,8232,8233,8239,8287,12288,65279];
@@ -546,20 +591,19 @@ fn emit_rx_atom(wm: WasmModule&, rt: const RtPlan&) {
             w_local_get(b, 3); w_i32_const(b, 1); w_i32_and(b); w_i32_xor(b); w_local_set(b, 7);
             w_end(b);
         w_else(b);
-            rx_in_range(b, 1, 3, 4); w_local_set(b, 7);
-            w_local_get(b, 2); w_i32_const(b, 2); w_i32_and(b); w_if(b, WT_VOID);
-                rx_between(b, 1, 65, 90); rx_between(b, 1, 97, 122); w_i32_or(b);
-                w_if(b, WT_VOID);
-                    w_local_get(b, 1); w_i32_const(b, 32); w_i32_xor(b); w_local_set(b, 8);
-                    rx_in_range(b, 8, 3, 4); w_local_get(b, 7); w_i32_or(b); w_local_set(b, 7);
-                w_end(b);
-            w_end(b);
+            w_local_get(b, 1); w_local_set(b, 8);
+            w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                rx_in_range(b, 8, 3, 4); w_local_tee(b, 7); w_br_if(b, 1);
+                w_local_get(b, 2); w_i32_const(b, 2); w_i32_and(b); w_i32_eqz(b); w_br_if(b, 1);
+                w_local_get(b, 8); w_local_get(b, 2); w_call(b, rt.fn_rx_case); w_local_tee(b, 8);
+                w_local_get(b, 1); w_i32_ne(b); w_br_if(b, 0);
+            w_end(b); w_end(b);
         w_end(b);
         w_local_get(b, 7); w_br_if(b, 1); w_local_get(b, 5); w_i32_eqz(b); w_br_if(b, 1);
         rx_load(b, 5, 8, 5); w_local_get(b, 5); w_br_if(b, 0);
     w_end(b); w_end(b);
     w_local_get(b, 7); w_local_get(b, 6); w_i32_xor(b);
-    wm_set_func_body(wm, rt.fn_rx_atom, 6, 0, 0, b[..]);
+    wm_set_func_body(wm, rt.fn_rx_atom, 7, 0, 0, b[..]);
 }
 
 // The matcher invokes no JS while choices are live. Each choice snapshots
@@ -628,7 +672,14 @@ fn rx_backref(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         rx_at(b, 1, 15); w_i32_load(b, 4); w_local_set(b, 17);
         rx_at(b, 1, 6); w_i32_load(b, 4); w_local_set(b, 18);
         w_local_get(b, 10); w_i32_const(b, 2); w_i32_and(b);
-        w_if(b, WT_VOID); rx_fold(b, 17); rx_fold(b, 18); w_end(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 17); w_local_set(b, 12);
+            w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                w_local_get(b, 17); w_local_get(b, 18); w_i32_eq(b); w_br_if(b, 1);
+                w_local_get(b, 17); w_local_get(b, 10); w_call(b, rt.fn_rx_case); w_local_tee(b, 17);
+                w_local_get(b, 12); w_i32_ne(b); w_br_if(b, 0);
+            w_end(b); w_end(b);
+        w_end(b);
         w_local_get(b, 17); w_local_get(b, 18); w_i32_ne(b); w_br_if(b, 4);
         rx_step(b, 15, 1); rx_step(b, 6, 1); w_br(b, 0);
     w_end(b); w_end(b);
@@ -759,7 +810,7 @@ fn emit_rx_run(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 w_end(b);
                 rx_eq(b, 9, RX_BOUNDARY); rx_eq(b, 9, RX_NONBOUNDARY); w_i32_or(b);
                 w_if(b, WT_VOID);
-                    rx_word(b, 14); rx_word(b, 15); w_i32_xor(b); rx_eq(b, 9, RX_BOUNDARY); w_i32_ne(b); w_br_if(b, 2);
+                    rx_word(b, 14, 10); rx_word(b, 15, 10); w_i32_xor(b); rx_eq(b, 9, RX_BOUNDARY); w_i32_ne(b); w_br_if(b, 2);
                     rx_next(b); w_br(b, 1);
                 w_end(b);
                 rx_eq(b, 9, RX_REF);
