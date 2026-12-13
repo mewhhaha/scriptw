@@ -1238,6 +1238,25 @@ print(Array.prototype.slice.call(src).join(","));
         False,
     ),
     (
+        "iterator_lazy_order_and_close",
+        """
+const trace = [];
+function* source() {
+  try {
+    for (let i = 0; i < 10; i++) { trace.push(i); yield i; }
+  } finally { trace.push("close"); }
+}
+const it = source().drop(1).map((v, i) => v + i).filter(x => x > 1)
+  .flatMap(x => [x, x + 1]).take(3);
+print(trace.length, it.next().value, trace.join(","));
+print(it.toArray().join(","), trace.join(","));
+class Stop extends Error {}
+const closable = {next() { return {value: 1}; }, return() { throw new Stop(); }};
+try { Iterator.from(closable).take(0).next(); } catch (e) { print(e instanceof Stop); }
+""",
+        False,
+    ),
+    (
         "iterator_wrappers_and_consumers",
         """
 let reads = 0, calls = 0, closed = 0;
