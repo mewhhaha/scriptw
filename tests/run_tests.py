@@ -2696,6 +2696,27 @@ RangeError
             failed += 1
             print(f"  [FAIL] temporal_zones ({runner}) rc={rc} out={output!r} error={error!r}")
 
+    # Node does not implement proper tail calls. Exercise the same
+    # compiled control flow on the native and portable Wasm runtimes.
+    recursion = """
+        "use strict";
+        function even(n) { return n === 0 || odd(n - 1); }
+        function odd(n) { return n !== 0 && even(n - 1); }
+        function fail() { throw "failure"; }
+        function catchHere() { try { return fail(); } catch (e) { return e; } }
+        function recurse(n) { return 1 + recurse(n + 1); }
+        try { recurse(0); } catch (e) { print(e.name); }
+        print(even(100000), odd(99999), catchHere());
+    """
+    for runner in ("wtime-aot", "node"):
+        rc, output, error = run_scriptw(recursion, False, runner)
+        if rc == 0 and output == "RangeError\ntrue true failure\n":
+            passed += 1
+            print(f"  [PASS] recursion ({runner})")
+        else:
+            failed += 1
+            print(f"  [FAIL] recursion ({runner}) rc={rc} out={output!r} error={error!r}")
+
     # Allocate enough between jobs to cross the automatic threshold.
     # A host may choose when to collect, so use the Scriptw checkpoint
     # contract here instead of comparing cleanup scheduling with V8.

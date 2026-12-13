@@ -101,6 +101,10 @@ fn w_call(b: u8[>..]&, func_idx: i64) { b.push(0x10); wb_u32(b, func_idx); }
 fn w_call_indirect(b: u8[>..]&, type_idx: i64, table_idx: i64) {
     b.push(0x11); wb_u32(b, type_idx); wb_u32(b, table_idx);
 }
+fn w_return_call(b: u8[>..]&, func_idx: i64) { b.push(0x12); wb_u32(b, func_idx); }
+fn w_return_call_indirect(b: u8[>..]&, type_idx: i64, table_idx: i64) {
+    b.push(0x13); wb_u32(b, type_idx); wb_u32(b, table_idx);
+}
 fn w_try_table_catch(b: u8[>..]&, bt: u8, tag_idx: i64, label_depth: i64) {
     b.push(0x1F);
     b.push(bt);

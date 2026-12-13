@@ -210,7 +210,7 @@ fn cg_emit_fast_stub(wm: WasmModule&, rt: const RtPlan&, fid: i64, fast_k: i64) 
             w_i64_const(b, JS_UNDEF);
         w_end(b);
     }
-    w_call(b, rt.js_fast_funcs[fid]);
+    w_return_call(b, rt.js_fast_funcs[fid]);
     wm_set_func_body(wm, rt.js_wasm_funcs[fid], 0, 0, 0, b[..]);
 }
 
@@ -302,6 +302,12 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     let F0: i64 = i64_base + num_i64_locals;
 
     let legacy = fid > 0 && !f.is_strict && (f.flags & (FN_METHOD | FN_CONSTRUCTOR | FN_GEN | FN_ASYNC | FN_ARROW)) == 0;
+    // Stop ordinary recursion while there is space to construct and
+    // catch a JS RangeError. Tail transfers release their frame first.
+    w_global_get(b, rt.g_trace_depth); w_i32_const(b, 1024); w_i32_ge_u(b);
+    w_if(b, WT_VOID);
+        w_i32_const(b, 3); w_push_static_str(b, wm, rt, m, "Maximum call stack size exceeded"); w_call(b, rt.fn_throw_err);
+    w_end(b);
     // A JS frame is active only while this compiled entry is running.
     // The outer handler restores depth on abrupt exits, including calls
     // caught by runtime helpers rather than a JS catch statement.
@@ -1117,6 +1123,28 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_call(b, rt.fn_prop_def_raw);
             }
             w_local_get(b, T0);
+        } else if (c == IR_CALL || c == IR_CALL_SPREAD) && op.c == 1 &&
+                (f.flags & (FN_GEN | FN_ASYNC | FN_CONSTRUCTOR)) == 0 && try_sp_stack.len == 0 {
+            // A tail call has no caller left to pop an argument vector.
+            // Use an independent snapshot, just as for spread calls.
+            if c == IR_CALL {
+                if op.a == 0 { w_i32_const(b, 0); }
+                else {
+                    w_i32_const(b, op.a * 8); w_call(b, rt.fn_alloc); w_local_set(b, S0);
+                    var k = op.a;
+                    while k > 0 {
+                        k -= 1;
+                        w_local_set(b, T0); w_local_get(b, S0); w_local_get(b, T0); w_i64_store(b, k * 8);
+                    }
+                    w_local_get(b, S0);
+                }
+                w_i32_const(b, op.a);
+            } else {
+                w_i32_wrap_i64(b); w_local_tee(b, S0); w_i32_load(b, 32);
+                w_local_get(b, S0); w_i32_load(b, 24);
+            }
+            w_i64_const(b, JS_UNDEF);
+            w_trace_leave(b, rt); w_return_call(b, rt.fn_call);
         } else if c == IR_CALL {
             let argc = op.a;
             let hint_fid = op.b;

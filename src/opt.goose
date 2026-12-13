@@ -189,6 +189,31 @@ fn opt_record_op_needs(m: const Model&, ir: IrModule&, op: IrOp) {
     }
 }
 
+// Follow return values backwards through both arms of conditionals,
+// including short-circuit and nullish operators. Other instructions
+// consume the value and break the tail position. The emitter also
+// checks for active exception handlers and resumable functions.
+fn opt_mark_tail_calls(ir: IrModule&, fid: i64) {
+    let f = ir.funcs[fid];
+    if fid == 0 || !f.is_strict { return; }
+    var joins: bool[>..] = [];
+    var tail = false;
+    var i = f.ops_start + f.ops_len;
+    while i > f.ops_start {
+        i -= 1;
+        let c = ir.ops[i].code;
+        if c == IR_END {
+            joins.push(tail);
+        } else if c == IR_ELSE {
+            tail = joins[joins.len - 1];
+        } else if c != IR_NOP {
+            if c == IR_IF || c == IR_IF_VAL || c == IR_BLOCK || c == IR_LOOP { joins.pop(); }
+            if tail && (c == IR_CALL || c == IR_CALL_SPREAD) { ir.ops[i].c = 1; }
+            tail = c == IR_RETURN;
+        }
+    }
+}
+
 fn optimize_ir(m: Model&, ir: IrModule&) {
     // 1. Fold constants & peepholes into a fresh op stream.
     var new_ops: IrOp[>..] = [];
@@ -197,6 +222,7 @@ fn optimize_ir(m: Model&, ir: IrModule&) {
     }
     ir.ops.clear();
     for op in new_ops { ir.ops.push(op); }
+    for fid in ir.funcs.len { opt_mark_tail_calls(ir, fid); }
 
     // 2. Compute exact runtime capability bitmask & intern static strings.
     ir.needs = 0;

@@ -120,7 +120,7 @@ const IR_OBJ_REST: i64 = 100;   // [src, excluded_arr] -> [rest_obj]
 
 // Functions, closures, calls, classes.
 const IR_CLOSURE: i64 = 105;    // a = fid, b = 0 (plain), -1 (class constructor), or home local + 1, c = atom + 1, 0 for function name or -(local + 1) for computed key
-const IR_CALL: i64 = 106;       // a = argc; stack: [callee, this_val, arg0..argN-1] -> [res]
+const IR_CALL: i64 = 106;       // a = argc, b = target hint, c = tail position; stack: [callee, this_val, arg0..argN-1] -> [res]
 const IR_CALL_SPREAD: i64 = 107;// stack: [callee, this_val, args_arr] -> [res]
 const IR_NEW: i64 = 108;        // a = argc; stack: [callee, arg0..argN-1] -> [obj]
 const IR_NEW_SPREAD: i64 = 109; // stack: [callee, args_arr] -> [obj]

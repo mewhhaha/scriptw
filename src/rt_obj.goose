@@ -2208,7 +2208,7 @@ fn emit_rt_call(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 0); w_local_get(b, 4);
     w_local_get(b, 5); w_i32_load(b, 20); w_i32_const(b, OF_GENERATOR); w_i32_and(b); w_select(b);
     w_local_get(b, 5); w_i32_load(b, 24); // table_idx
-    w_call_indirect(b, rt.ty_js_fn, 0);
+    w_return_call_indirect(b, rt.ty_js_fn, 0);
     wm_set_func_body(wm, rt.fn_call, 7, 2, 0, b[..]);
 }
 
