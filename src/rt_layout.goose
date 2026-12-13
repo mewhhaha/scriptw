@@ -410,6 +410,7 @@ const BI_TARR_ABSTRACT: i64 = 392;
 const BI_TARR_TAG: i64 = 393;
 const BI_WEAK_REF: i64 = 394;
 const BI_DEREF: i64 = 395;
+const BI_TARR_SUBARRAY: i64 = 396;
 const BI_TARR_SLICE: i64 = 221;
 const BI_TARR_FILL: i64 = 222;
 const BI_TARR_SET: i64 = 223;

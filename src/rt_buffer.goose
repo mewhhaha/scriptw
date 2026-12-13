@@ -378,7 +378,7 @@ fn emit_view_access(b: u8[>..]&, rt: const RtPlan&) {
             w_i32_const(b, MEM_TMP_BUF);
             w_local_get(b, 21); w_f64_abs(b); w_f64_const(b, 1.0 / 0.0); w_f64_lt(b);
             w_if(b, WT_I32);
-                w_local_get(b, 21); w_f64_const(b, 4294967296.0); w_call(b, rt.fn_fmod_f64); w_f64_to_i32_es(b);
+                w_local_get(b, 21); w_f64_to_i32_es(b, rt);
             w_else(b); w_i32_const(b, 0); w_end(b);
             w_i32_store(b, 0);
         w_end(b);

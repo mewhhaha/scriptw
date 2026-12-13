@@ -627,7 +627,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_else(b);
                 w_local_get(b, T0);
                 w_call(b, rt.fn_to_num);
-                w_f64_to_i32_es(b);
+                w_f64_to_i32_es(b, rt);
                 w_i32_const(b, -1); w_i32_xor(b);
                 w_f64_convert_i32_s(b);
                 w_call(b, rt.fn_box_f64);

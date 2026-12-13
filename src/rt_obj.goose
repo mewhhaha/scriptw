@@ -939,6 +939,7 @@ fn emit_rt_prop_set(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 w_local_get(b, 4); w_i32_load(b, 4); w_local_tee(b, 7);
                 w_if(b, WT_VOID);
                     w_local_get(b, 7); w_i32_load(b, 0); w_i32_const(b, OK_PROXY); w_i32_eq(b);
+                    w_local_get(b, 7); w_i32_load(b, 0); w_i32_const(b, OK_TARR); w_i32_eq(b); w_i32_or(b);
                     w_if(b, WT_VOID); w_store_with_receiver(b, wm, rt, m, 7, 1); w_end(b);
                 w_end(b);
                 w_local_get(b, 4); w_i32_load(b, 20); w_i32_const(b, OF_NO_EXT); w_i32_and(b); w_i32_const(b, 0); w_i32_ne(b);
@@ -1013,7 +1014,7 @@ fn emit_rt_prop_set(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 w_end(b);
                 w_local_get(b, 8); w_i32_const(b, TAK_I8); w_i32_eq(b);
                 w_local_get(b, 8); w_i32_const(b, TAK_U8); w_i32_eq(b); w_i32_or(b);
-                w_if(b, WT_VOID); w_local_get(b, 9); w_local_get(b, 5); w_i32_add(b); w_local_get(b, 13); w_f64_to_i32_es(b); w_i32_store8(b, 0); w_local_get(b, 2); w_return(b); w_end(b);
+                w_if(b, WT_VOID); w_local_get(b, 9); w_local_get(b, 5); w_i32_add(b); w_local_get(b, 13); w_f64_to_i32_es(b, rt); w_i32_store8(b, 0); w_local_get(b, 2); w_return(b); w_end(b);
                 w_local_get(b, 8); w_i32_const(b, TAK_U8C); w_i32_eq(b);
                 w_if(b, WT_VOID);
                     w_local_get(b, 13); w_f64_const(b, 0.0); w_f64_max(b); w_f64_const(b, 255.0); w_f64_min(b); w_f64_nearest(b); w_i32_trunc_sat_f64_u(b); w_local_set(b, 7);
@@ -1021,10 +1022,10 @@ fn emit_rt_prop_set(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 w_end(b);
                 w_local_get(b, 8); w_i32_const(b, TAK_I16); w_i32_eq(b);
                 w_local_get(b, 8); w_i32_const(b, TAK_U16); w_i32_eq(b); w_i32_or(b);
-                w_if(b, WT_VOID); w_local_get(b, 9); w_local_get(b, 5); w_i32_const(b, 1); w_i32_shl(b); w_i32_add(b); w_local_get(b, 13); w_f64_to_i32_es(b); w_i32_store16(b, 0); w_local_get(b, 2); w_return(b); w_end(b);
+                w_if(b, WT_VOID); w_local_get(b, 9); w_local_get(b, 5); w_i32_const(b, 1); w_i32_shl(b); w_i32_add(b); w_local_get(b, 13); w_f64_to_i32_es(b, rt); w_i32_store16(b, 0); w_local_get(b, 2); w_return(b); w_end(b);
                 w_local_get(b, 8); w_i32_const(b, TAK_I32); w_i32_eq(b);
                 w_local_get(b, 8); w_i32_const(b, TAK_U32); w_i32_eq(b); w_i32_or(b);
-                w_if(b, WT_VOID); w_local_get(b, 9); w_local_get(b, 5); w_i32_const(b, 2); w_i32_shl(b); w_i32_add(b); w_local_get(b, 13); w_f64_to_i32_es(b); w_i32_store(b, 0); w_local_get(b, 2); w_return(b); w_end(b);
+                w_if(b, WT_VOID); w_local_get(b, 9); w_local_get(b, 5); w_i32_const(b, 2); w_i32_shl(b); w_i32_add(b); w_local_get(b, 13); w_f64_to_i32_es(b, rt); w_i32_store(b, 0); w_local_get(b, 2); w_return(b); w_end(b);
                 w_local_get(b, 8); w_i32_const(b, TAK_F32); w_i32_eq(b);
                 w_if(b, WT_VOID); w_local_get(b, 9); w_local_get(b, 5); w_i32_const(b, 2); w_i32_shl(b); w_i32_add(b); w_local_get(b, 13); w_f32_demote_f64(b); w_f32_store(b, 0); w_local_get(b, 2); w_return(b); w_end(b);
                 w_local_get(b, 9); w_local_get(b, 5); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_local_get(b, 13); w_f64_store(b, 0);

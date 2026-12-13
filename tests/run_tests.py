@@ -1204,6 +1204,21 @@ try { new WeakRef(Symbol.for("x")); } catch (e) { print(e.name); }
         False,
     ),
     (
+        "typed_array_species_and_shared_views",
+        """
+const a = new Uint16Array([10,20,30,40,50,60]);
+const view = a.subarray(-3, -1);
+view[1] = 71;
+print(a[4], view.buffer === a.buffer, view.byteOffset, view.length);
+a.constructor = { [Symbol.species]: function() { return new Uint16Array(a.buffer,4); } };
+print(Array.from(a.slice(1,4)).join(","));
+let n = 0;
+print(Reflect.set(a, "-0", {valueOf(){n++; return 0;}}), n);
+print(new Int32Array([Infinity])[0], Math.imul(2 ** 64 + 4096, 2));
+""",
+        False,
+    ),
+    (
         "typed_array_numeric_properties",
         """
 const a = new Uint8Array([5,6]);

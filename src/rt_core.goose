@@ -1186,8 +1186,10 @@ fn emit_rt_num_binop(wm: WasmModule&, rt: const RtPlan&, fidx: i64, op_kind: i64
 }
 
 // ToInt32 helper inline: f64 -> i32 per ECMAScript ToInt32 (mod 2^32, signed).
-fn w_f64_to_i32_es(b: u8[>..]&) {
-    // Handle NaN/Inf/0 -> 0, else rem 2^32 via i64 trunc_sat for in-range values!
+fn w_f64_to_i32_es(b: u8[>..]&, rt: const RtPlan&) {
+    // Reduce before truncation so infinities yield NaN (then zero), and
+    // values outside the signed 64-bit range retain their low bits.
+    w_f64_const(b, 4294967296.0); w_call(b, rt.fn_fmod_f64);
     w_i64_trunc_sat_f64_s(b);
     w_i32_wrap_i64(b);
 }
@@ -1210,8 +1212,8 @@ fn emit_rt_bit_binop(wm: WasmModule&, rt: const RtPlan&, fidx: i64, op_kind: i64
             w_big_tag(b); w_return(b);
         w_end(b);
     }
-    w_local_get(b, 0); w_call(b, rt.fn_to_num); w_f64_to_i32_es(b);
-    w_local_get(b, 1); w_call(b, rt.fn_to_num); w_f64_to_i32_es(b);
+    w_local_get(b, 0); w_call(b, rt.fn_to_num); w_f64_to_i32_es(b, rt);
+    w_local_get(b, 1); w_call(b, rt.fn_to_num); w_f64_to_i32_es(b, rt);
     if op_kind == 0 { w_i32_const(b, 31); w_i32_and(b); w_i32_shl(b); w_f64_convert_i32_s(b); }
     else if op_kind == 1 { w_i32_const(b, 31); w_i32_and(b); w_i32_shr_s(b); w_f64_convert_i32_s(b); }
     else if op_kind == 2 { w_i32_const(b, 31); w_i32_and(b); w_i32_shr_u(b); w_f64_convert_i32_u(b); }
