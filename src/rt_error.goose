@@ -43,6 +43,8 @@ fn error_stack(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 1); w_i32_wrap_i64(b); w_global_get(b, rt.g_err_proto); w_i32_eq(b); w_i32_or(b);
         w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Invalid stack receiver"); w_end(b);
         w_bi_arg(b, 0); w_local_set(b, 15);
+        w_has_tag_local(b, 15, TAG_STR); w_i32_eqz(b);
+        w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected string stack value"); w_end(b);
         w_push_static_str(b, wm, rt, m, "stack"); w_local_set(b, 16);
         w_builtin_pair(b, rt, BI_OBJ_GET_OWN_DESC, 1, 16, 11); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
         w_if(b, WT_VOID);
