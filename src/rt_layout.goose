@@ -441,6 +441,7 @@ const BI_SET_HEX: i64 = 993;
 const BI_SET_BASE64: i64 = 994;
 const BI_TO_HEX: i64 = 995;
 const BI_TO_BASE64: i64 = 996;
+const BI_INTL_VALUES: i64 = 997;
 const MODULE_SIZE: i64 = 72;
 const OK_STACK: i64 = 38;
 const OK_ASYNC_STACK: i64 = 39;

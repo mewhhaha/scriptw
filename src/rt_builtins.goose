@@ -20,6 +20,7 @@ import rt_sort;
 import rt_collection;
 import rt_iterator;
 import rt_instant;
+import rt_intl;
 
 // Inline helper: define a non-constructible builtin method on target_ptr (stored in i32 local `obj_loc`),
 // using local 3 as scratch fn ptr so `.name` and `OF_NO_CTOR` are always set!
@@ -724,6 +725,13 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_builtin(b, wm, rt, m, 2, "UTC", BI_DATE_UTC, 7);
     w_def_builtin(b, wm, rt, m, 2, "parse", BI_DATE_PARSE, 1);
     w_def_builtin(b, wm, rt, m, 2, "now", BI_DATE_NOW, 0);
+
+    w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_set(b, 1);
+    w_local_get(b, 0); w_push_static_str(b, wm, rt, m, "Intl"); w_local_get(b, 1); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
+    w_i32_const(b, PDF_CONFIG | PDF_WRITABLE); w_call(b, rt.fn_prop_def_raw);
+    w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
+    w_push_static_str(b, wm, rt, m, "Intl"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+    w_def_builtin(b, wm, rt, m, 1, "supportedValuesOf", BI_INTL_VALUES, 1);
 
     w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_set(b, 1);
     w_local_get(b, 0); w_push_static_str(b, wm, rt, m, "Temporal"); w_local_get(b, 1); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
@@ -1846,6 +1854,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_if(b, WT_VOID); emit_atomic_access(b, wm, rt, m); w_end(b);
 
     emit_byte_methods(b, wm, rt, m);
+    emit_intl_methods(b, wm, rt, m);
     // ---- BI_PRINT ----
     w_bi_case(b, BI_PRINT);
         w_i32_const(b, 0); w_local_set(b, 5);
