@@ -38,6 +38,7 @@ struct EeCtx {
 }
 
 struct SourceSite {
+    via_call: bool = false,
     caller: i64 = -1,
     literals_only: bool = false,
     eid: i64 = -1,
@@ -1409,17 +1410,20 @@ fn ee_source_site(ec: EeChecker&, m: const Model&, a: const Ast&, eid: i64, ctx:
     var target = a.exprs[call.a];
     let direct = target.kind == EXPR_IDENT && target.a == ATOM_EVAL && (call.flags & EF_OPTIONAL) == 0;
     if target.kind == EXPR_SEQ && target.b > 0 { target = a.exprs[a.ids[target.a + target.b - 1]]; }
+    let via_call = target.kind == EXPR_MEMBER && (target.flags & (EF_COMPUTED | EF_PRIVATE)) == 0 &&
+        model_atom_bytes(m, target.b) == "call" && call.kind == EXPR_CALL;
+    if via_call { target = a.exprs[target.a]; }
     var kind = ee_source_target(ec, m, a, target);
-    if kind == 0 { return; }
+    if kind == 0 || (via_call && kind == SOURCE_SHADOW) { return; }
     if !source_constructor(kind) {
-        if call.c == 0 || call.kind != EXPR_CALL { return; }
+        if call.c == 0 || (via_call && call.c == 1) || call.kind != EXPR_CALL { return; }
         if direct { kind = SOURCE_DIRECT; }
     }
     for i in call.c {
         let arg = a.ids[call.b + i];
         if arg < 0 || a.exprs[arg].kind == EXPR_SPREAD { return; }
     }
-    var site = SourceSite { caller: ctx.owner, literals_only: ec.literals_only, eid: eid, kind: kind };
+    var site = SourceSite { via_call: via_call, caller: ctx.owner, literals_only: ec.literals_only, eid: eid, kind: kind };
     if kind == SOURCE_DIRECT {
         site.context.owner = ctx.owner;
         site.context.strict = ctx.strict;
@@ -1563,6 +1567,7 @@ fn ee_prepare_source(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite, a
         }
         for idx in check.site_private { parent.site_private.push(idx); }
     }
+    a.exprs[site.eid].source_via_call = site.via_call;
     a.exprs[site.eid].source_kind = site.kind;
     a.exprs[site.eid].source_count += 1;
     let first = a.source_args.len;
@@ -1587,14 +1592,72 @@ recursive fn ee_source_name(a: const Ast&, eid: i64) -> i64 {
     return -1;
 }
 
+fn ee_source_args(a: const Ast&, site: SourceSite) -> ExprNode {
+    var call = a.exprs[site.eid];
+    if site.via_call && call.c > 0 { call.b += 1; call.c -= 1; }
+    return call;
+}
+
+// Guess only text which is present in the input. Observable ToString
+// runs on the real arguments before comparing these candidates. A
+// replacement method, getter or exception always keeps its effects.
+fn ee_constructor_text(m: const Model&, a: const Ast&, eid: i64, out: u8[>..]&) -> bool {
+    var e = a.exprs[eid];
+    if e.kind == EXPR_IDENT {
+        let name = e.a;
+        if name == ATOM_UNDEFINED { out.append("undefined"); return true; }
+        for decl in a.var_decls {
+            if decl.init < 0 || decl.pat < 0 { continue; }
+            let pat = a.pats[decl.pat];
+            if pat.kind == PAT_IDENT && pat.a == name { e = a.exprs[decl.init]; break; }
+        }
+    }
+    if e.kind == EXPR_STR { out.append(model_atom_bytes(m, e.a)); return true; }
+    if e.kind == EXPR_NULL { out.append("null"); return true; }
+    if e.kind == EXPR_BOOL {
+        if e.a == 0 { out.append("false"); } else { out.append("true"); }
+        return true;
+    }
+    if e.kind == EXPR_NUM && e.num >= 0.0 && e.num <= 9007199254740991.0 {
+        let n = e.num as i64;
+        if n as f64 == e.num { format(out, n); return true; }
+    }
+    if e.kind == EXPR_ARRAY && e.b == 0 { return true; }
+    if e.kind != EXPR_OBJECT { return false; }
+    for i in e.b {
+        let p = a.props[e.a + i];
+        if p.key_atom != ATOM_TO_STRING || (p.flags & PF_COMPUTED) != 0 { continue; }
+        var fid: i64 = -1;
+        if p.kind == PROP_METHOD { fid = p.val_expr; }
+        if p.kind == PROP_DATA && p.val_expr >= 0 && a.exprs[p.val_expr].kind == EXPR_FUNC { fid = a.exprs[p.val_expr].a; }
+        if fid < 0 { return false; }
+        let fn_node = a.funcs[fid];
+        var result = fn_node.body_expr;
+        if fn_node.body_stmt >= 0 {
+            let body = a.stmts[fn_node.body_stmt];
+            if body.b <= 0 { return false; }
+            let last = a.stmts[a.ids[body.a + body.b - 1]];
+            if last.kind != STMT_RETURN { return false; }
+            result = last.a;
+        }
+        return ee_literal_text(m, a, result, SourceInput {}, out);
+    }
+    out.append("[object Object]");
+    return true;
+}
+
 fn ee_source_candidate(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite, input: SourceInput, needs_check: bool) -> bool {
-    let call = a.exprs[site.eid];
+    let call = ee_source_args(a, site);
     let count = if source_constructor(site.kind) { call.c } else { 1 };
     var args: i64[>..] = [];
     var buffer: u8[>..] = [];
     for i in count {
         buffer.resize(0, 0);
-        if !ee_literal_text(m, a, a.ids[call.b + i], input, buffer) { return false; }
+        let arg = a.ids[call.b + i];
+        if !ee_literal_text(m, a, arg, input, buffer) {
+            buffer.resize(0, 0);
+            if !needs_check || !source_constructor(site.kind) || !ee_constructor_text(m, a, arg, buffer) { return false; }
+        }
         let atom = model_intern(m, buffer[..]);
         args.push(atom);
     }
@@ -1611,7 +1674,7 @@ fn ee_source_candidate(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite,
 }
 
 fn ee_compile_site(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite) {
-    let call = a.exprs[site.eid];
+    let call = ee_source_args(a, site);
     if call.source_kind != 0 { return; }
     a.exprs[site.eid].source_first = a.prepared.len;
     if ee_source_candidate(ec, m, a, site, SourceInput {}, false) || site.literals_only { return; }
@@ -1621,6 +1684,7 @@ fn ee_compile_site(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite) {
         name = ee_source_name(a, a.ids[call.b + i]);
         if name >= 0 { break; }
     }
+    if source_constructor(site.kind) { ee_source_candidate(ec, m, a, site, SourceInput {}, true); }
     if name < 0 { return; }
     let end = a.exprs.len;
     let decls = a.var_decls.len;

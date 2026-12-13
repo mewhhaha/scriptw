@@ -1347,7 +1347,14 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
     }
     let out = low_alloc_temp(ctx);
     ir_emit(ir, IR_BLOCK, 0, 0, 0);
-    ir_emit(ir, IR_LOCAL_GET, callee, 0, 0);
+    let target = if e.source_via_call { receiver } else { callee };
+    let skip = if e.source_via_call && e.c > 0 { 1 } else { 0 };
+    if e.source_via_call {
+        ir_emit(ir, IR_LOCAL_GET, callee, 0, 0);
+        ir_emit(ir, IR_SOURCE_MATCH, SOURCE_CALL, 0, 0);
+        ir_emit(ir, IR_IF, 0, 0, 0);
+    }
+    ir_emit(ir, IR_LOCAL_GET, target, 0, 0);
     // A closure with global lexical captures can only be used in the
     // realm whose lexical cells were resolved. An indirect eval without
     // captures can run in another realm with its own global object.
@@ -1358,11 +1365,20 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
     }
     ir_emit(ir, IR_SOURCE_MATCH, e.source_kind, if switch_realm && e.source_kind != SOURCE_SHADOW { 1 } else { 0 }, 0);
     ir_emit(ir, IR_IF, 0, 0, 0);
+    if source_constructor(e.source_kind) && a.prepared[e.source_first].count > 0 {
+        // Only the genuine constructor performs ToString. Keep converted
+        // values for the unmatched-source path to avoid repeated effects.
+        for j in e.c - skip {
+            ir_emit(ir, IR_LOCAL_GET, args + skip + j, 0, 0);
+            ir_emit(ir, IR_TO_STR, 0, 0, 0);
+            ir_emit(ir, IR_LOCAL_SET, args + skip + j, 0, 0);
+        }
+    }
     for i in e.source_count {
         let variant = a.prepared[e.source_first + i];
         ir_emit(ir, IR_BLOCK, 0, 0, 0);
         for j in variant.count {
-            ir_emit(ir, IR_LOCAL_GET, args + j, 0, 0);
+            ir_emit(ir, IR_LOCAL_GET, args + skip + j, 0, 0);
             ir_emit(ir, IR_STR, a.source_args[variant.first + j], 0, 0);
             ir_emit(ir, IR_SNE, 0, 0, 0);
             ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
@@ -1376,7 +1392,7 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
         if switch_realm {
             saved = low_alloc_temp(ctx);
             caught = low_alloc_temp(ctx);
-            ir_emit(ir, IR_SOURCE_ENTER, e.source_kind, callee, receiver);
+            ir_emit(ir, IR_SOURCE_ENTER, e.source_kind, target, receiver);
             ir_emit(ir, IR_LOCAL_SET, saved, 0, 0);
             ir_emit(ir, IR_TRY_BEGIN, caught, 0, 0);
         }
@@ -1410,10 +1426,11 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
                 ir_emit(ir, IR_LOCAL_SET, out, 0, 0);
             }
         }
-        ir_emit(ir, IR_BR, 2, 0, 0);
+        ir_emit(ir, IR_BR, if e.source_via_call { 3 } else { 2 }, 0, 0);
         ir_emit(ir, IR_END, 0, 0, 0);
     }
     ir_emit(ir, IR_END, 0, 0, 0);
+    if e.source_via_call { ir_emit(ir, IR_END, 0, 0, 0); }
     ir_emit(ir, IR_LOCAL_GET, callee, 0, 0);
     if e.kind == EXPR_CALL { ir_emit(ir, IR_LOCAL_GET, receiver, 0, 0); }
     for i in e.c { ir_emit(ir, IR_LOCAL_GET, args + i, 0, 0); }

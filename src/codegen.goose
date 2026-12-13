@@ -1146,6 +1146,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             }
         } else if c == IR_SOURCE_MATCH {
             var intrinsic = rt.g_intrinsic_eval;
+            if op.a == SOURCE_CALL { intrinsic = rt.g_intrinsic_call; }
             if op.a == SOURCE_FUNCTION { intrinsic = rt.g_intrinsic_function; }
             if op.a == SOURCE_GENERATOR { intrinsic = rt.g_intrinsic_gen; }
             if op.a == SOURCE_ASYNC { intrinsic = rt.g_intrinsic_async; }
@@ -1784,6 +1785,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.g_arr_proto = wm_add_global_i32(wm, true, 0);
     rt.g_intrinsic_script = wm_add_global_i32(wm, true, 0);
     rt.g_intrinsic_evaluate = wm_add_global_i32(wm, true, 0);
+    rt.g_intrinsic_call = wm_add_global_i32(wm, true, 0);
     rt.g_intrinsic_eval = wm_add_global_i32(wm, true, 0);
     rt.g_intrinsic_function = wm_add_global_i32(wm, true, 0);
     rt.g_intrinsic_async = wm_add_global_i32(wm, true, 0);

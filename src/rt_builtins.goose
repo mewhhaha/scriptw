@@ -240,6 +240,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     // 3. Function.prototype methods
     w_global_get(b, rt.g_fn_proto); w_local_set(b, 1);
     w_def_builtin(b, wm, rt, m, 1, "call", BI_FN_CALL, 1);
+    w_local_get(b, 3); w_global_set(b, rt.g_intrinsic_call);
     w_def_builtin(b, wm, rt, m, 1, "apply", BI_FN_APPLY, 2);
     w_def_builtin(b, wm, rt, m, 1, "bind", BI_FN_BIND, 1);
     w_def_builtin(b, wm, rt, m, 1, "toString", BI_FN_TO_STRING, 0);
@@ -2301,6 +2302,17 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 15); w_return(b);
     w_end(b);
     w_bi_case(b, BI_UNSUPPORTED_EVAL);
+        // Even when the resulting source is unknown, CreateDynamicFunction
+        // converts parameter strings and the body in order. A user error
+        // during coercion takes precedence over unsupported compilation.
+        w_i32_const(b, 0); w_local_set(b, 5);
+        w_block(b, WT_VOID); w_loop(b, WT_VOID);
+            w_local_get(b, 5); w_local_get(b, 3); w_i32_ge_u(b); w_br_if(b, 1);
+            w_local_get(b, 2); w_local_get(b, 5); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_i64_load(b, 0);
+            rx_string(b, wm, rt, m, 15);
+            w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5);
+            w_br(b, 0);
+        w_end(b); w_end(b);
         w_call(b, rt.fn_throw_unsupported_eval);
         w_i64_const(b, JS_UNDEF); w_return(b);
     w_end(b);

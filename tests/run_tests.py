@@ -1308,6 +1308,27 @@ print(locked(),delete globalThis.locked);
         False,
     ),
     (
+        "prepared_constructor_coercions",
+        r"""
+let seq = "";
+let p={toString(){seq+="p";return "arg"}};
+let b={toString(){seq+="b";return "return arg+2"}};
+print(new Function(p,b)(40),seq);
+let fail={toString(){throw "error"}};
+try { new Function(p,fail) } catch(e) {print(e,seq)}
+try { new Function(Symbol()) } catch(e) {print(e.name)}
+print(Function.call({},"a","return a + 1")(4));
+Function.call = function(x, first){return first === p;};
+print(Function.call(null,p,b),seq);
+delete Function.call;
+try {new Function({})} catch(e){print(e.name)}
+let z = 12;
+function f(){let z=8;return eval.call(null,"z")}
+print(f());
+""",
+        False,
+    ),
+    (
         "eval_without_dynamic_source",
         """
 const x = {toString() { throw Error("coerced"); }};
