@@ -64,6 +64,11 @@ fn low_alloc_temp(ctx: LowerCtx&) -> i64 {
 
 fn low_emit_binding_get(ir: IrModule&, r: const Res&, bid: i64, upval: i64) {
     let b = r.bindings[bid];
+    if b.kind == BK_IMPORT {
+        ir_emit(ir, IR_MODULE_GET, b.import_unit, 0, 0);
+        if b.import_name >= 0 { ir_emit(ir, IR_PROP_GET, b.import_name, 0, 0); }
+        return;
+    }
     if b.is_global {
         ir_emit(ir, IR_GLOBAL_GET, b.atom, 0, 0);
         return;
@@ -1030,6 +1035,13 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
     if e.kind == EXPR_BIGINT { ir_emit(ir, IR_BIGINT, e.a, 0, 0); return; }
     if e.kind == EXPR_REGEX { ir_emit(ir, IR_REGEX, e.a, e.b, 0); return; }
 
+    if e.kind == EXPR_IMPORT {
+        low_expr(lc, m, a, r, ir, ctx, e.a);
+        if e.b >= 0 { low_expr(lc, m, a, r, ir, ctx, e.b); } else { ir_emit(ir, IR_UNDEF, 0, 0, 0); }
+        ir_emit(ir, IR_DYNAMIC_IMPORT, e.c, e.op, 0);
+        return;
+    }
+    if e.kind == EXPR_META { ir_emit(ir, IR_MODULE_GET, e.c, 1, 0); return; }
     if e.kind == EXPR_THIS {
         if ctx.this_local >= 0 {
             ir_emit(ir, IR_LOCAL_GET, ctx.this_local, 0, 0);
@@ -1753,6 +1765,12 @@ recursive fn low_statement_list(lc: Lowerer&, m: Model&, a: const Ast&, r: const
             if item.kind == STMT_VAR && item.resource > hint { hint = item.resource; }
         }
     }
+    for i in count {
+        let s = a.stmts[a.ids[first+i]];
+        if (s.kind == STMT_IMPORT || s.kind == STMT_EXPORT_NAMED) && s.d >= 0 {
+            ir_emit(ir, IR_MODULE_LOAD, s.d, 0, 0);
+        }
+    }
     let scope = low_open_resources(lc, ir, ctx, hint);
     for i in count { low_stmt(lc, m, a, r, ir, ctx, a.ids[first + i]); }
     low_close_resources(lc, ir, ctx, scope);
@@ -2338,7 +2356,7 @@ fn low_init_func_bindings(ir: IrModule&, r: const Res&, func_id: i64) {
             ir_emit(ir, IR_UNDEF, 0, 0, 0);
         }
         if b.captured {
-            ir_emit(ir, IR_CELL_NEW, 0, 0, 0);
+            ir_emit(ir, IR_CELL_NEW, b.module_slot + 1, 0, 0);
         }
         ir_emit(ir, IR_LOCAL_SET, b.slot, 0, 0);
     }
@@ -2458,6 +2476,16 @@ fn low_compile_func(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: I
     };
 }
 
+fn low_name_before(m: const Model&, lhs: i64, rhs: i64) -> bool {
+    let a = model_atom_bytes(m, lhs);
+    let b = model_atom_bytes(m, rhs);
+    for i in a.len {
+        if i >= b.len { return false; }
+        if a[i] != b[i] { return a[i] < b[i]; }
+    }
+    return a.len < b.len;
+}
+
 fn lower_program(m: Model&, a: const Ast&, r: const Res&, ir: IrModule&) {
     ir.is_module = a.is_module;
     var lc = Lowerer {};
@@ -2509,7 +2537,39 @@ fn lower_program(m: Model&, a: const Ast&, r: const Res&, ir: IrModule&) {
         ctrl_depth: 0,
     };
     let ops0_start = ir.ops.len;
+    ir.unit_count = a.units.len;
+    ir.module_slots = r.module_slots;
+    for req in a.requests { ir.requests.push(req); }
     low_init_func_bindings(ir, r, 0);
+    for i in a.units.len {
+        let unit = a.units[i];
+        if unit.fid > 0 {
+            lc.pending_funcs.push(unit.fid);
+            ir_emit(ir, IR_CLOSURE, unit.fid, 0, 0);
+        } else { ir_emit(ir, IR_UNDEF, 0, 0, 0); }
+        ir_emit(ir, IR_MODULE_REGISTER, i, if i == 0 { 1 } else { unit.failure }, 0);
+    }
+    // Namespace keys are sorted independently of declaration order.
+    var ordered: i64[>..] = [];
+    for i in a.exports.len {
+        if a.exports[i].star || r.export_binding[i] == -1 { continue; }
+        var j = ordered.len;
+        ordered.push(i);
+        while j > 0 {
+            let prev = a.exports[ordered[j-1]];
+            let next = a.exports[i];
+            if prev.owner < next.owner || (prev.owner == next.owner && !low_name_before(m, next.name, prev.name)) { break; }
+            ordered[j] = ordered[j-1];
+            j -= 1;
+        }
+        ordered[j] = i;
+    }
+    for i in ordered {
+        let ex = a.exports[i];
+        let bid = r.export_binding[i];
+        let slot = if bid < 0 { bid } else { r.bindings[bid].module_slot };
+        ir_emit(ir, IR_MODULE_EXPORT, ex.owner, ex.name, slot);
+    }
     low_statement_list(lc, m, a, r, ir, ctx0, a.root_start, a.root_len);
     ir_emit(ir, IR_UNDEF, 0, 0, 0);
     ir_emit(ir, IR_RETURN, 0, 0, 0);

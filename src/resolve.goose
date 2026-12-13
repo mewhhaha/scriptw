@@ -3,6 +3,7 @@ import std;
 import model;
 import ast;
 
+const BK_IMPORT: i64 = 12;
 const BK_VAR: i64 = 1;
 const BK_LET: i64 = 2;
 const BK_CONST: i64 = 3;
@@ -16,6 +17,9 @@ const BK_WITH: i64 = 11;
 const BK_SELF: i64 = 10;
 
 struct Binding {
+    module_slot: i64 = -1,
+    import_unit: i64 = -1,
+    import_name: i64 = -1,
     atom: i64 = -1,
     kind: i64 = 0,
     func_id: i64 = 0,     // 0 = top-level script, 1.. = ast.funcs[fid-1]
@@ -61,6 +65,8 @@ struct WithRef {
 }
 
 root struct Res {
+    module_slots: i64 = 0,
+    export_binding: i64[>..] = [],
     with_refs: WithRef[>..] = [],
     expr_with: WithPath[>..] = [],
     pat_with: WithPath[>..] = [],
@@ -481,6 +487,9 @@ recursive fn res_expr(r: Res&, a: const Ast&, eid: i64, func_id: i64) {
     } else if e.kind == EXPR_CALL || e.kind == EXPR_NEW {
         res_expr(r, a, e.a, func_id);
         for i in e.c { res_expr(r, a, a.ids[e.b + i], func_id); }
+    } else if e.kind == EXPR_IMPORT {
+        res_expr(r, a, e.a, func_id);
+        res_expr(r, a, e.b, func_id);
     } else if e.kind == EXPR_SPREAD || e.kind == EXPR_UNARY || e.kind == EXPR_UPDATE || e.kind == EXPR_AWAIT || e.kind == EXPR_YIELD || e.kind == EXPR_CHAIN {
         res_expr(r, a, e.a, func_id);
     } else if e.kind == EXPR_BINARY || e.kind == EXPR_LOGICAL {
@@ -512,7 +521,15 @@ fn res_declare_list(r: Res&, a: const Ast&, start: i64, count: i64, func_id: i64
             if sid < 0 { continue; }
         }
         let s = a.stmts[sid];
-        if s.kind == STMT_VAR && (s.flags == VK_LET || s.flags == VK_CONST) {
+        if s.kind == STMT_IMPORT {
+            for j in s.c / 2 {
+                let name = a.ids[s.b+2*j+1];
+                let bid = res_add_binding(r, name, BK_IMPORT, func_id, true, false, false);
+                r.bindings[bid].import_unit = s.d;
+                r.bindings[bid].import_name = a.ids[s.b+2*j];
+                res_push_scope_binding(r, name, bid, depth, func_id);
+            }
+        } else if s.kind == STMT_VAR && (s.flags == VK_LET || s.flags == VK_CONST) {
             let bk = if s.flags == VK_CONST { BK_CONST } else { BK_LET };
             for j in s.b {
                 res_bind_pat(r, a, a.var_decls[s.a + j].pat, bk, func_id, depth, false);
@@ -537,6 +554,19 @@ fn res_declare_list(r: Res&, a: const Ast&, start: i64, count: i64, func_id: i64
 
 recursive fn res_stmt_list(r: Res&, a: const Ast&, start: i64, count: i64, func_id: i64, depth: i64) {
     res_declare_list(r, a, start, count, func_id, depth);
+    for j in a.exports.len {
+        let ex = a.exports[j];
+        let unit = a.units[ex.owner];
+        if unit.fid == func_id && unit.first == start && ex.target < 0 {
+            let bid = res_lookup_in_scope(r, ex.local, depth, func_id);
+            r.export_binding[j] = bid;
+            if bid >= 0 && r.bindings[bid].kind != BK_IMPORT && r.bindings[bid].module_slot < 0 {
+                r.bindings[bid].captured = true;
+                r.bindings[bid].module_slot = r.module_slots;
+                r.module_slots += 1;
+            }
+        }
+    }
     for i in count {
         res_stmt(r, a, a.ids[start + i], func_id, depth);
     }
@@ -661,6 +691,7 @@ recursive fn res_stmt(r: Res&, a: const Ast&, sid: i64, func_id: i64, depth: i64
 }
 
 fn resolve_program(a: const Ast&, r: Res&) {
+    r.export_binding.resize(a.exports.len, -1);
     r.expr_with.resize(a.exprs.len, WithPath {});
     r.pat_with.resize(a.pats.len, WithPath {});
     r.stmt_with.resize(a.stmts.len, -1);
@@ -683,6 +714,12 @@ fn resolve_program(a: const Ast&, r: Res&) {
         res_hoist_stmt(r, a, a.ids[a.root_start + i], 0, 0);
     }
     res_stmt_list(r, a, a.root_start, a.root_len, 0, 0);
+
+    // Module lexical environments are siblings, never nested in the entry module.
+    if a.is_module { r.env_stack.resize(0, ScopeEntry {}); }
+    for unit in a.units {
+        if unit.fid > 0 { res_func(r, a, unit.fid - 1, 0); }
+    }
 
     // Flatten per-function upvalue specs into contiguous slices in r.upvals.
     for fid in r.funcs.len {

@@ -1299,6 +1299,19 @@ fn w_apply_descriptor(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_if(b, WT_I64); w_i64_const(b, JS_UNDEF); w_else(b); w_local_get(b, 10); w_i64_load(b, 8); w_end(b);
         w_end(b);
         w_local_set(b, 18);
+        if rt.fn_module_load >= 0 {
+            // Module namespace descriptors report writable, but cannot
+            // detach the live binding or replace its current value.
+            w_local_get(b, 9); w_i32_load(b, 0); w_i32_const(b, OK_MODULE); w_i32_eq(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 10); w_i64_load(b, 8); w_call(b, rt.fn_check_tdz); w_local_set(b, 19);
+                w_local_get(b, 12); w_local_get(b, 13); w_i32_ne(b);
+                w_builtin_pair(b, rt, BI_OBJ_IS, 18, 19, 11); w_i64_const(b, JS_FALSE); w_i64_eq(b); w_i32_or(b);
+                w_if(b, WT_VOID); w_reject_define(b, wm, rt, m); w_end(b);
+                w_bi_case(b, BI_REFLECT_DEF_PROP); w_i64_const(b, JS_TRUE); w_return(b); w_end(b);
+                w_local_get(b, 15); w_return(b);
+            w_end(b);
+        }
         w_local_get(b, 6); w_local_get(b, 13); w_i32_const(b, PDF_WRITABLE); w_i32_and(b); w_i32_eqz(b); w_i32_and(b);
         w_if(b, WT_VOID);
             w_local_get(b, 12); w_i32_const(b, PDF_WRITABLE); w_i32_and(b);
@@ -2768,6 +2781,9 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_end(b);
         w_local_get(b, 15); w_i32_wrap_i64(b); w_local_get(b, 16); w_call(b, rt.fn_prop_find_own); w_local_tee(b, 9);
         w_i32_eqz(b); w_if(b, WT_VOID); w_i64_const(b, JS_UNDEF); w_return(b); w_end(b);
+        if rt.fn_module_load >= 0 {
+            w_local_get(b, 9); w_i64_load(b, 8); w_call(b, rt.fn_check_tdz); w_drop(b);
+        }
         w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_local_tee(b, 19); w_i32_wrap_i64(b); w_local_set(b, 10);
         w_local_get(b, 9); w_i32_load(b, 32); w_local_set(b, 12);
         w_local_get(b, 12); w_i32_const(b, PDF_ACCESSOR); w_i32_and(b);
@@ -3728,6 +3744,11 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         for k in 5 { w_local_get(b, k); }
         w_call(b, rt.fn_stack); w_return(b);
     w_end(b);
+    if rt.fn_module_load >= 0 {
+        w_bi_case(b, BI_MODULE_JOB);
+            w_local_get(b, 1); w_i32_wrap_i64(b); w_call(b, rt.fn_module_load); w_return(b);
+        w_end(b);
+    }
     error_builtins(b, wm, rt, m);
 
     // ---- JSON ----
@@ -4285,6 +4306,10 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 3); w_i32_const(b, 4); w_i32_ge_u(b);
         w_if(b, WT_I64); w_bi_arg(b, 3); w_else(b); w_local_get(b, 15); w_end(b); w_local_set(b, 20);
 
+        if rt.fn_module_load >= 0 {
+            w_local_get(b, 15); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, OK_MODULE); w_i32_eq(b);
+            w_if(b, WT_VOID); w_i64_const(b, JS_FALSE); w_return(b); w_end(b);
+        }
         // OrdinarySetWithOwnDescriptor. A missing trap forwards the receiver
         // unchanged. Descriptors and setters can throw and must propagate.
         w_block(b, WT_VOID); w_loop(b, WT_VOID);

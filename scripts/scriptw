@@ -89,15 +89,13 @@ def run_compiler(
 
 
 def compile_js_to_wasm_bytes(source_path: str, is_module: bool) -> bytes:
-    if source_path == "-":
-        src_bytes = sys.stdin.buffer.read()
-    else:
-        src_bytes = Path(source_path).read_bytes()
+    path = None if source_path == "-" else Path(source_path).resolve()
     c_args = ["build", "wasi"]
     if is_module or source_path.endswith(".mjs"):
         c_args.append("--module")
-    c_args.append("-")
-    proc = run_compiler(c_args, stdin_bytes=src_bytes, capture_stdout=True)
+    c_args.append(str(path) if path else "-")
+    proc = run_compiler(c_args, allow_dirs=[path.parent] if path else [],
+                        stdin_bytes=None if path else sys.stdin.buffer.read(), capture_stdout=True)
     if proc.returncode != 0:
         sys.exit(proc.returncode)
     return proc.stdout

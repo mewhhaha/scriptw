@@ -1,0 +1,278 @@
+// Link local JavaScript modules at compile time. Each source shares the
+// atom and syntax arenas, but has a separate strict lexical environment.
+import std;
+import os;
+import model;
+import ast;
+import parser;
+import early_errors;
+import resolve;
+
+fn module_path(m: Model&, parent: i64, spec: i64) -> i64 {
+    let source = model_atom_bytes(m, parent);
+    let name = model_atom_bytes(m, spec);
+    if source == "-" || name.len < 2 || name[0] != '.' ||
+       (name[1] != '/' && !(name.len >= 3 && name[1] == '.' && name[2] == '/')) { return -1; }
+    var end = source.len;
+    while end > 0 && source[end-1] != '/' { end -= 1; }
+    var buf: u8[>..] = [];
+    buf.append(source[0..end]);
+    var i: i64 = 0;
+    while i < name.len {
+        let start = i;
+        while i < name.len && name[i] != '/' {
+            if name[i] == 0 { return -1; }
+            i += 1;
+        }
+        let part = name[start..i];
+        if part == ".." {
+            if buf.len <= 1 { return -1; }
+            var prev = buf.len - 1;
+            while prev > 0 && buf[prev-1] != '/' { prev -= 1; }
+            buf.resize(prev, 0);
+        } else if part.len > 0 && part != "." {
+            buf.append(part);
+            if i < name.len { buf.push('/'); }
+        }
+        i += 1;
+    }
+    return model_intern(m, buf[..]);
+}
+
+fn module_request(m: Model&, a: Ast&, owner: i64, spec: i64) -> i64 {
+    for req in a.requests { if req.owner == owner && req.spec == spec { return req.target; } }
+    let path = module_path(m, a.units[owner].path, spec);
+    var target: i64 = -1;
+    for i in a.units.len {
+        if a.units[i].path == path && (i != 0 || a.is_module) { target = i; break; }
+    }
+    if target < 0 {
+        target = a.units.len;
+        a.units.push(ModuleUnit { path: path });
+    }
+    a.requests.push(ModuleRequest { owner: owner, spec: spec, target: target });
+    return target;
+}
+
+recursive fn module_export_pat(a: Ast&, owner: i64, pid: i64) {
+    if pid < 0 { return; }
+    let pat = a.pats[pid];
+    if pat.kind == PAT_IDENT {
+        a.exports.push(ModuleExport { owner: owner, name: pat.a, local: pat.a });
+    } else if pat.kind == PAT_REST || pat.kind == PAT_ASSIGN {
+        module_export_pat(a, owner, pat.a);
+    } else if pat.kind == PAT_ARRAY {
+        for j in pat.b { module_export_pat(a, owner, a.ids[pat.a+j]); }
+    } else if pat.kind == PAT_OBJECT {
+        for j in pat.b { module_export_pat(a, owner, a.pat_props[pat.a+j].pat); }
+    }
+}
+
+fn module_collect(m: Model&, a: Ast&, owner: i64, expr_start: i64) {
+    let unit = a.units[owner];
+    for i in unit.count {
+        let sid = a.ids[unit.first+i];
+        let s = a.stmts[sid];
+        if s.kind == STMT_IMPORT {
+            let target = module_request(m, a, owner, s.a);
+            a.stmts[sid].d = target;
+        } else if s.kind == STMT_EXPORT_NAMED {
+            var target: i64 = -1;
+            if s.c >= 0 {
+                target = module_request(m, a, owner, s.c);
+                a.stmts[sid].d = target;
+            }
+            if s.flags != 0 {
+                a.exports.push(ModuleExport { owner: owner, name: s.a, target: target, star: s.a < 0 });
+            }
+            for j in s.b / 2 {
+                a.exports.push(ModuleExport { owner: owner, name: a.ids[s.a+2*j+1], target: target, local: a.ids[s.a+2*j] });
+            }
+        } else if s.kind == STMT_EXPORT_DECL || s.kind == STMT_EXPORT_DEFAULT {
+            let decl = a.stmts[s.a];
+            if decl.kind == STMT_VAR {
+                for j in decl.b { module_export_pat(a, owner, a.var_decls[decl.a+j].pat); }
+            } else if decl.kind == STMT_FUNC || decl.kind == STMT_CLASS {
+                let name = if decl.kind == STMT_FUNC { a.funcs[decl.a].name_atom } else { a.classes[decl.a].name_atom };
+                a.exports.push(ModuleExport { owner: owner, name: if s.kind == STMT_EXPORT_DEFAULT { ATOM_DEFAULT } else { name }, local: name });
+            } else {
+                model_error(m, DIAG_SYNTAX, s.pos, "expected export declaration");
+            }
+        }
+    }
+    for j in a.exprs.len - expr_start {
+        let id = expr_start+j;
+        let e = a.exprs[id];
+        if e.kind == EXPR_META || e.kind == EXPR_IMPORT { a.exprs[id].c = owner; }
+        if e.kind == EXPR_IMPORT && e.a >= 0 && a.exprs[e.a].kind == EXPR_STR {
+            let _target = module_request(m, a, owner, a.exprs[e.a].a);
+        }
+    }
+}
+
+fn discover_modules(m: Model&, a: Ast&, source_name: const u8[:]) {
+    var needed = a.is_module;
+    if !needed {
+        for e in a.exprs { if e.kind == EXPR_IMPORT { needed = true; break; } }
+    }
+    if !needed { return; }
+    let entry = model_intern(m, source_name);
+    let module = a.is_module;
+    let strict = a.is_strict;
+    a.units.push(ModuleUnit { path: entry, first: a.root_start, count: a.root_len });
+    module_collect(m, a, 0, 0);
+    if m.has_error { return; }
+    var owner: i64 = 1;
+    while owner < a.units.len {
+        let path = a.units[owner].path;
+        var source: u8[>..] = [];
+        if path < 0 || !read_file(model_atom_bytes(m, path), source) {
+            a.units[owner].failure = 5;
+            owner += 1;
+            continue;
+        }
+        let first = a.exprs.len;
+        let funcs = a.funcs.len;
+        let classes = a.classes.len;
+        let exports = a.exports.len;
+        m.src.push('\n');
+        let offset = m.src.len;
+        m.src.append(source[..]);
+        parse_program(m, a, CompileOptions { is_module: true }, offset);
+        if !m.has_error { check_early_errors(m, a); }
+        if !m.has_error {
+            a.units[owner].first = a.root_start;
+            a.units[owner].count = a.root_len;
+            a.is_module = module;
+            module_collect(m, a, owner, first);
+        }
+        if m.has_error {
+            // Keep parse failures for dynamic requests until import() runs.
+            m.has_error = false;
+            m.diags.resize(0, Diagnostic {});
+            m.diag_bytes.resize(0, 0);
+            a.exprs.resize(first, ExprNode {});
+            a.funcs.resize(funcs, FuncNode {});
+            a.classes.resize(classes, ClassNode {});
+            a.exports.resize(exports, ModuleExport {});
+            a.units[owner].count = 0;
+            a.units[owner].failure = 4;
+        } else {
+            let body = ast_add_stmt(a, StmtNode { kind: STMT_BLOCK, a: a.root_start, b: a.root_len });
+            a.funcs.push(FuncNode { body_stmt: body, flags: FN_STRICT, pos: offset, source_start: offset, source_end: m.src.len });
+            a.units[owner].fid = a.funcs.len;
+        }
+        owner += 1;
+    }
+    a.is_module = module;
+    a.is_strict = strict;
+    a.root_start = a.units[0].first;
+    a.root_len = a.units[0].count;
+}
+
+// A resolved export is a binding id, or -2-unit for a namespace. A cycle
+// without a defining binding and an ambiguous star export both fail lookup.
+fn module_lookup(a: const Ast&, owner: i64, name: i64) -> i64 {
+    for i in a.exports.len {
+        if a.exports[i].owner == owner && a.exports[i].name == name { return i; }
+    }
+    return -1;
+}
+
+fn module_binding(a: const Ast&, r: const Res&, index: i64) -> i64 {
+    var current = index;
+    var steps = a.exports.len;
+    while current >= 0 && steps > 0 {
+        steps -= 1;
+        let ex = a.exports[current];
+        var target = ex.target;
+        var name = ex.local;
+        if target < 0 {
+            let bid = r.export_binding[current];
+            if bid < 0 || r.bindings[bid].kind != BK_IMPORT { return bid; }
+            target = r.bindings[bid].import_unit;
+            name = r.bindings[bid].import_name;
+        }
+        if name < 0 { return -2-target; }
+        current = module_lookup(a, target, name);
+    }
+    return -1;
+}
+
+fn link_modules(m: Model&, a: Ast&, r: Res&) {
+    if a.units.len == 0 { return; }
+    let explicit = a.exports.len;
+    for i in explicit {
+        let ex = a.exports[i];
+        if ex.star { continue; }
+        if module_lookup(a, ex.owner, ex.name) != i || (ex.target < 0 && r.export_binding[i] < 0) {
+            if ex.owner == 0 { model_error(m, DIAG_EARLY, 0, "duplicate or undeclared export"); return; }
+            a.units[ex.owner].failure = 4;
+        }
+    }
+    // Propagate star names to a fixed point before following alias chains.
+    var changed = true;
+    while changed {
+        changed = false;
+        for i in explicit {
+            let ex = a.exports[i];
+            if !ex.star { continue; }
+            for j in a.exports.len {
+                let item = a.exports[j];
+                if item.owner != ex.target || item.star || item.name == ATOM_DEFAULT { continue; }
+                let index = module_lookup(a, ex.owner, item.name);
+                if index < 0 {
+                    a.exports.push(ModuleExport { owner: ex.owner, name: item.name, target: ex.target, local: item.name });
+                    r.export_binding.push(-1);
+                    changed = true;
+                }
+            }
+        }
+    }
+    for i in a.exports.len {
+        let ex = a.exports[i];
+        if ex.star { continue; }
+        let bid = module_binding(a, r, i);
+        r.export_binding[i] = bid;
+        if bid == -1 && i < explicit { a.units[ex.owner].failure = 4; }
+    }
+    for i in explicit {
+        let ex = a.exports[i];
+        if !ex.star { continue; }
+        for j in a.exports.len {
+            let item = a.exports[j];
+            if item.owner != ex.target || item.star || item.name == ATOM_DEFAULT { continue; }
+            let idx = module_lookup(a, ex.owner, item.name);
+            if idx >= explicit && r.export_binding[idx] != r.export_binding[j] { r.export_binding[idx] = -1; }
+        }
+    }
+    changed = true;
+    while changed {
+        changed = false;
+        for i in a.units.len {
+            let unit = a.units[i];
+            if unit.failure != 0 { continue; }
+            for j in unit.count {
+                let s = a.stmts[a.ids[unit.first+j]];
+                if (s.kind != STMT_IMPORT && s.kind != STMT_EXPORT_NAMED) || s.d < 0 { continue; }
+                var failure = a.units[s.d].failure;
+                if s.kind == STMT_IMPORT {
+                    for k in s.c / 2 {
+                        let name = a.ids[s.b+2*k];
+                        if name < 0 { continue; }
+                        let idx = module_lookup(a, s.d, name);
+                        if idx < 0 || r.export_binding[idx] == -1 { failure = 4; }
+                    }
+                }
+                if failure > 0 {
+                    a.units[i].failure = failure;
+                    changed = true;
+                    break;
+                }
+            }
+        }
+    }
+    if a.units[0].failure != 0 {
+        model_error(m, DIAG_RESOLUTION, 0, "cannot resolve module or exported binding");
+    }
+}

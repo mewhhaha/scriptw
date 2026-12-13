@@ -31,6 +31,8 @@ const EXPR_SEQ: i64 = 26;       // a = list_start, b = list_len
 const EXPR_AWAIT: i64 = 27;     // a = arg_expr
 const EXPR_YIELD: i64 = 28;     // a = arg_expr (-1 if none), flags: EF_DELEGATE
 const EXPR_PRIVATE_IN: i64 = 29; // a = private_atom, b = rhs_expr
+const EXPR_IMPORT: i64 = 31; // a = specifier, b = options, c = referrer
+const EXPR_META: i64 = 32;
 const EXPR_CHAIN: i64 = 30;     // a = inner optional chain expr
 
 // Expression flags.
@@ -255,7 +257,32 @@ struct SwitchCaseNode {
     pos: i64 = 0,
 }
 
+struct ModuleUnit {
+    path: i64 = -1,
+    first: i64 = 0,
+    count: i64 = 0,
+    fid: i64 = 0,
+    failure: i64 = 0,
+}
+
+struct ModuleRequest {
+    owner: i64 = 0,
+    spec: i64 = -1,
+    target: i64 = -1,
+}
+
+struct ModuleExport {
+    owner: i64 = 0,
+    name: i64 = -1,
+    target: i64 = -1,
+    local: i64 = -1,
+    star: bool = false,
+}
+
 root struct Ast {
+    units: ModuleUnit[>..] = [],
+    requests: ModuleRequest[>..] = [],
+    exports: ModuleExport[>..] = [],
     exprs: ExprNode[>..] = [],
     stmts: StmtNode[>..] = [],
     var_decls: VarDecl[>..] = [],

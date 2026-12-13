@@ -690,7 +690,10 @@ fn ee_regex_literal(ec: EeChecker&, m: const Model&, pattern: i64, options: i64)
 recursive fn ee_check_expr(ec: EeChecker&, m: Model&, a: const Ast&, eid: i64, ctx: EeCtx) {
     if eid < 0 { return; }
     let e = a.exprs[eid];
-    if e.kind == EXPR_REGEX && !ee_regex_literal(ec, m, e.a, e.b) {
+    if e.kind == EXPR_IMPORT {
+        ee_check_expr(ec, m, a, e.a, ctx);
+        ee_check_expr(ec, m, a, e.b, ctx);
+    } else if e.kind == EXPR_REGEX && !ee_regex_literal(ec, m, e.a, e.b) {
         model_error(m, DIAG_EARLY, e.pos, "invalid regular expression flags or character class");
     } else if e.kind == EXPR_IDENT && e.a == ATOM_ARGUMENTS && ctx.forbid_arguments {
         model_error(m, DIAG_EARLY, e.pos, "arguments is not allowed in a class initializer");
@@ -819,8 +822,13 @@ recursive fn ee_check_stmt_list(ec: EeChecker&, m: Model&, a: const Ast&, start:
     for i in count {
         let sid = a.ids[start + i];
         if sid < 0 { continue; }
-        let s = a.stmts[sid];
-        if s.kind == STMT_VAR {
+        var s = a.stmts[sid];
+        if s.kind == STMT_EXPORT_DECL || s.kind == STMT_EXPORT_DEFAULT { s = a.stmts[s.a]; }
+        if s.kind == STMT_IMPORT {
+            for j in s.c / 2 {
+                ee_check_scope_decl(ec, m, scope_mark, a.ids[s.b+2*j+1], true, true, false, true, s.pos, false);
+            }
+        } else if s.kind == STMT_VAR {
             if s.resource != 0 && !ctx.in_func && !block_scope {
                 model_error(m, DIAG_EARLY, s.pos, "using declarations require a block, function or module");
             }

@@ -935,6 +935,42 @@ recursive fn parse_primary(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i6
     let tok = l.cur;
     let pos = tok.start;
 
+    if tok.kind == TK_KW_IMPORT {
+        if (tok.flags & TF_ESCAPED) != 0 { model_error(m, DIAG_SYNTAX, pos, "escaped import"); }
+        lex_next(l, m);
+        var phase: i64 = 0;
+        if l.cur.kind == TK_DOT {
+            lex_next(l, m);
+            let name = l.cur;
+            if name.kind != TK_IDENT || (name.flags & TF_ESCAPED) != 0 {
+                model_error(m, DIAG_SYNTAX, pos, "invalid import property");
+                return -1;
+            }
+            lex_next(l, m);
+            if model_atom_bytes(m, name.atom) == "meta" && a.is_module {
+                return ast_add_expr(a, ExprNode { kind: EXPR_META, pos: pos });
+            } else if model_atom_bytes(m, name.atom) == "source" {
+                phase = 1;
+            } else if model_atom_bytes(m, name.atom) == "defer" {
+                phase = 2;
+            } else {
+                model_error(m, DIAG_SYNTAX, pos, "invalid import property");
+                return -1;
+            }
+        }
+        parse_expect(l, m, TK_LPAREN, "expected '(' after import");
+        let spec = parse_assign_expr(l, m, a, nst, false);
+        var options: i64 = -1;
+        if l.cur.kind == TK_COMMA {
+            lex_next(l, m);
+            if l.cur.kind != TK_RPAREN {
+                options = parse_assign_expr(l, m, a, nst, false);
+                if l.cur.kind == TK_COMMA { lex_next(l, m); }
+            }
+        }
+        parse_expect(l, m, TK_RPAREN, "expected ')' after import");
+        return ast_add_expr(a, ExprNode { kind: EXPR_IMPORT, op: phase, a: spec, b: options, pos: pos });
+    }
     if tok.kind == TK_SLASH || tok.kind == TK_DIV_ASSIGN {
         lex_rescan_regex(l, m);
         let rtok = l.cur;
@@ -1429,6 +1465,35 @@ recursive fn parse_for_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i
     return ast_add_stmt(a, StmtNode { kind: STMT_FOR, a: init_e, b: test_e, c: upd_e, d: body, flags: SF_INIT_EXPR, pos: pos });
 }
 
+fn parse_module_source(l: Lexer&, m: Model&, a: Ast&, from: bool) -> i64 {
+    if from {
+        if l.cur.atom != ATOM_FROM { model_error(m, DIAG_SYNTAX, l.cur.start, "expected from"); return -1; }
+        lex_next(l, m);
+    }
+    let spec = l.cur.atom;
+    parse_expect(l, m, TK_STR, "expected module specifier");
+    if l.cur.kind == TK_KW_WITH && !l.cur.nl_before {
+        lex_next(l, m);
+        parse_expect(l, m, TK_LBRACE, "expected import attributes");
+        let start = a.id_stack.len;
+        while l.cur.kind != TK_RBRACE && !m.has_error {
+            let key = parse_prop_name_atom(l, m);
+            for i in a.id_stack.len - start {
+                if a.id_stack[start+i] == key { model_error(m, DIAG_SYNTAX, l.cur.start, "duplicate attribute"); }
+            }
+            a.id_stack.push(key);
+            parse_expect(l, m, TK_COLON, "expected ':'");
+            parse_expect(l, m, TK_STR, "expected attribute string");
+            if l.cur.kind != TK_COMMA { break; }
+            lex_next(l, m);
+        }
+        a.id_stack.resize(start, 0);
+        parse_expect(l, m, TK_RBRACE, "expected '}'");
+    }
+    parse_semi(l, m);
+    return spec;
+}
+
 recursive fn parse_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState, single: bool) -> i64 {
     if st.depth > 256 {
         model_error(m, DIAG_SYNTAX, l.cur.start, "maximum nesting depth exceeded");
@@ -1618,25 +1683,43 @@ recursive fn parse_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState, single: 
         return ast_add_stmt(a, StmtNode { kind: STMT_DEBUGGER, pos: pos });
     }
     if tok.kind == TK_KW_EXPORT {
-        if !a.is_module {
-            model_error(m, DIAG_SYNTAX, pos, "'export' may only appear in ES modules");
+        if !a.is_module || st.depth != 0 {
+            model_error(m, DIAG_SYNTAX, pos, "export requires module top level");
         }
         lex_next(l, m);
         if l.cur.kind == TK_KW_DEFAULT {
             lex_next(l, m);
+            let async_fn = l.cur.atom == ATOM_ASYNC && lex_peek(l, m).kind == TK_KW_FUNCTION && !lex_peek(l, m).nl_before;
+            if async_fn { lex_next(l, m); }
             if l.cur.kind == TK_KW_FUNCTION {
-                let fid = parse_function(l, m, a, nst, true, false);
+                let fid = parse_function(l, m, a, nst, true, async_fn);
+                if a.funcs[fid].name_atom < 0 { a.funcs[fid].name_atom = ATOM_DEFAULT; }
                 let s = ast_add_stmt(a, StmtNode { kind: STMT_FUNC, a: fid, pos: pos });
                 return ast_add_stmt(a, StmtNode { kind: STMT_EXPORT_DEFAULT, a: s, flags: SF_EXPORT_STMT, pos: pos });
             }
             if l.cur.kind == TK_KW_CLASS {
                 let cid = parse_class(l, m, a, nst, true);
+                if a.classes[cid].name_atom < 0 { a.classes[cid].name_atom = ATOM_DEFAULT; }
                 let s = ast_add_stmt(a, StmtNode { kind: STMT_CLASS, a: cid, pos: pos });
                 return ast_add_stmt(a, StmtNode { kind: STMT_EXPORT_DEFAULT, a: s, flags: SF_EXPORT_STMT, pos: pos });
             }
             let e = parse_assign_expr(l, m, a, nst, false);
             parse_semi(l, m);
-            return ast_add_stmt(a, StmtNode { kind: STMT_EXPORT_DEFAULT, a: e, pos: pos });
+            let pat = ast_add_pat(a, PatNode { kind: PAT_IDENT, a: ATOM_DEFAULT, pos: pos });
+            let decl = a.var_decls.len;
+            a.var_decls.push(VarDecl { pat: pat, init: e, pos: pos });
+            let s = ast_add_stmt(a, StmtNode { kind: STMT_VAR, a: decl, b: 1, flags: VK_CONST, pos: pos });
+            return ast_add_stmt(a, StmtNode { kind: STMT_EXPORT_DEFAULT, a: s, flags: SF_EXPORT_STMT, pos: pos });
+        }
+        if l.cur.kind == TK_STAR {
+            lex_next(l, m);
+            var name: i64 = -1;
+            if l.cur.atom == ATOM_AS {
+                lex_next(l, m);
+                name = parse_prop_name_atom(l, m);
+            }
+            let spec = parse_module_source(l, m, a, true);
+            return ast_add_stmt(a, StmtNode { kind: STMT_EXPORT_NAMED, a: name, b: 0, c: spec, flags: 1, pos: pos });
         }
         if l.cur.kind == TK_LBRACE {
             lex_next(l, m);
@@ -1653,29 +1736,54 @@ recursive fn parse_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState, single: 
                 if l.cur.kind == TK_COMMA { lex_next(l, m); } else { break; }
             }
             parse_expect(l, m, TK_RBRACE, "expected '}' in export list");
-            parse_semi(l, m);
+            var spec: i64 = -1;
+            if l.cur.atom == ATOM_FROM { spec = parse_module_source(l, m, a, true); } else { parse_semi(l, m); }
             let s, c = ast_commit_ids(a, mark);
-            return ast_add_stmt(a, StmtNode { kind: STMT_EXPORT_NAMED, a: s, b: c, pos: pos });
+            return ast_add_stmt(a, StmtNode { kind: STMT_EXPORT_NAMED, a: s, b: c, c: spec, pos: pos });
         }
         let decl = parse_stmt(l, m, a, nst, false);
         return ast_add_stmt(a, StmtNode { kind: STMT_EXPORT_DECL, a: decl, pos: pos });
     }
-    if tok.kind == TK_KW_IMPORT {
-        if !a.is_module {
-            model_error(m, DIAG_SYNTAX, pos, "'import' may only appear in ES modules");
-        }
+    if tok.kind == TK_KW_IMPORT && lex_peek(l, m).kind != TK_LPAREN && lex_peek(l, m).kind != TK_DOT {
+        if !a.is_module || st.depth != 0 { model_error(m, DIAG_SYNTAX, pos, "import requires module top level"); }
         lex_next(l, m);
-        while l.cur.kind != TK_SEMI && l.cur.kind != TK_EOF && !l.cur.nl_before {
-            if l.cur.kind == TK_STR {
-                let src_atom = l.cur.atom;
-                lex_next(l, m);
-                parse_semi(l, m);
-                return ast_add_stmt(a, StmtNode { kind: STMT_IMPORT, a: src_atom, pos: pos });
-            }
-            lex_next(l, m);
+        let mark = a.id_stack.len;
+        let from = l.cur.kind != TK_STR;
+        var list = from;
+        if from && parse_is_ident_like(l.cur) {
+            let local = parse_ident_atom(l, m, nst);
+            a.id_stack.push(ATOM_DEFAULT);
+            a.id_stack.push(local);
+            list = l.cur.kind == TK_COMMA;
+            if list { lex_next(l, m); }
         }
-        parse_semi(l, m);
-        return ast_add_stmt(a, StmtNode { kind: STMT_IMPORT, a: ATOM_EMPTY, pos: pos });
+        if list && l.cur.kind == TK_STAR {
+            lex_next(l, m);
+            if l.cur.atom != ATOM_AS { model_error(m, DIAG_SYNTAX, pos, "expected as"); }
+            lex_next(l, m);
+            let local = parse_ident_atom(l, m, nst);
+            a.id_stack.push(-1);
+            a.id_stack.push(local);
+        } else if list {
+            parse_expect(l, m, TK_LBRACE, "expected named imports");
+            while l.cur.kind != TK_RBRACE && !m.has_error {
+                let ident = l.cur.kind == TK_IDENT;
+                let name = parse_prop_name_atom(l, m);
+                var local = name;
+                if l.cur.atom == ATOM_AS {
+                    lex_next(l, m);
+                    local = parse_ident_atom(l, m, nst);
+                } else if !ident { model_error(m, DIAG_SYNTAX, pos, "expected local binding name"); }
+                a.id_stack.push(name);
+                a.id_stack.push(local);
+                if l.cur.kind != TK_COMMA { break; }
+                lex_next(l, m);
+            }
+            parse_expect(l, m, TK_RBRACE, "expected '}'");
+        }
+        let spec = parse_module_source(l, m, a, from);
+        let first, count = ast_commit_ids(a, mark);
+        return ast_add_stmt(a, StmtNode { kind: STMT_IMPORT, a: spec, b: first, c: count, pos: pos });
     }
 
     // Labeled statement: `ident : stmt`
@@ -1694,9 +1802,10 @@ recursive fn parse_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState, single: 
     return ast_add_stmt(a, StmtNode { kind: STMT_EXPR, a: expr, pos: pos });
 }
 
-fn parse_program(m: Model&, a: Ast&, opts: CompileOptions) {
+fn parse_program(m: Model&, a: Ast&, opts: CompileOptions, offset: i64) {
     var l = Lexer {};
-    lex_init(l, m);
+    l.pos = offset;
+    l.cur = lex_scan_one(l, m);
     a.is_module = opts.is_module;
     var st = ParserState { strict: opts.is_module, in_async: false, in_gen: false, in_func: false, depth: 0 };
     let mark = a.id_stack.len;

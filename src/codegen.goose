@@ -26,6 +26,7 @@ import rt_zoned;
 import rt_duration;
 import rt_promise;
 import rt_dispose;
+import rt_module;
 import rt_plain;
 
 // Detect whether the module can use the zero-runtime minimal WASI fast path.
@@ -342,10 +343,16 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_local_set(b, js_loc_base + op.a);
         } else if c == IR_LOCAL_TEE {
             w_local_tee(b, js_loc_base + op.a);
+        } else if c >= IR_MODULE_REGISTER && c <= IR_DYNAMIC_IMPORT {
+            emit_module_op(b, wm, rt, m, op, S1, T0);
         } else if c == IR_CELL_NEW {
             w_local_set(b, T0);
-            w_i32_const(b, 8);
-            w_call(b, rt.fn_alloc);
+            if op.a > 0 {
+                w_i32_const(b, rt.module_cells + (op.a-1)*8);
+            } else {
+                w_i32_const(b, 8);
+                w_call(b, rt.fn_alloc);
+            }
             w_local_tee(b, S1);
             w_local_get(b, T0);
             w_i64_store(b, 0);
@@ -1398,6 +1405,15 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.tag_js_exn = wm_add_tag(wm, rt.ty_exn_tag);
 
     // 4. Register runtime globals.
+    if ir.unit_count > 0 {
+        rt.module_base = rt.data_end;
+        rt.data_end += ir.unit_count * MODULE_SIZE;
+        rt.module_cells = rt.data_end;
+        rt.data_end += ir.module_slots * 8;
+        rt.fn_module_load = wm_reserve_func(wm, ty_i32_i64);
+        let ty_import = wm_add_type(wm, p_i64_i64_i32[..], p_i64[..]);
+        rt.fn_dynamic_import = wm_reserve_func(wm, ty_import);
+    }
     rt.trace_base = rt.data_end; rt.data_end += TRACE_FRAMES * 4;
     rt.g_trace_depth = wm_add_global_i32(wm, true, 0);
     rt.g_heap_ptr = wm_add_global_i32(wm, true, 0);
@@ -1800,6 +1816,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_promises(wm, rt, m);
     emit_promise_static(wm, rt, m);
     emit_stack(wm, rt, m);
+    if ir.unit_count > 0 { emit_modules(wm, rt, m, ir); }
     if test_host { emit_rt_enter_realm(wm, rt); }
     emit_rt_init_realm(wm, rt, m);
     emit_rt_date(wm, rt, m);

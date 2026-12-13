@@ -420,6 +420,9 @@ const BI_ATOMIC_WAIT_ASYNC: i64 = 923;
 const BI_ATOMIC_TICK: i64 = 924; // Internal delivery of expired waiters after Promise jobs
 
 const BI_REGEX_REPLACE: i64 = 907;
+const OK_MODULE: i64 = 40;
+const BI_MODULE_JOB: i64 = 980;
+const MODULE_SIZE: i64 = 40;
 const OK_STACK: i64 = 38;
 const OK_ASYNC_STACK: i64 = 39;
 const SYM_DISPOSE: i64 = 14;
@@ -824,6 +827,10 @@ root struct RtPlan {
     g_aggregate_proto: i64 = -1,
     g_stack_proto: i64 = -1,
     g_async_stack_proto: i64 = -1,
+    module_base: i64 = 0,
+    module_cells: i64 = 0,
+    fn_module_load: i64 = -1,
+    fn_dynamic_import: i64 = -1,
     fn_stack: i64 = -1,
     g_suppressed_proto: i64 = -1,
     g_trace_depth: i64 = -1,

@@ -160,7 +160,15 @@ def run_one_case(
         full_src = assemble_source(src, meta, strict)
     except OSError as exc:
         return ("fail", "harness_error", str(exc))
-    c_args = [str(COMPILER_BIN), "build", "wasi", "--test262-host"]
+    c_args = [str(COMPILER_BIN)]
+    # Harness text comes from stdin, but relative module requests refer to the test file.
+    link = is_module or "import" in full_src
+    if link:
+        c_args.extend(["--allow-files", str(TEST_DIR.resolve()), "--"])
+    c_args.extend(["build", "wasi", "--test262-host"])
+    if link:
+        name = rel_path.removesuffix(" [strict]").removesuffix(" [sloppy]")
+        c_args.extend(["--source-name", str((TEST_DIR / name).resolve())])
     if "CanBlockIsFalse" in flags:
         c_args.append("--no-block")
     if is_module:
@@ -179,7 +187,8 @@ def run_one_case(
 
     if comp.returncode != 0:
         err = comp.stderr.decode("utf-8", errors="replace").strip()
-        if (comp.returncode == 1 and neg_phase in ("parse", "early")
+        if (((comp.returncode == 1 and neg_phase in ("parse", "early"))
+             or (comp.returncode == 3 and neg_phase == "resolution"))
                 and neg_type and err.startswith(f"{neg_type} (")):
             return ("pass", "expected_compile_error", err)
         return ("fail", "compile_error", err[:240])

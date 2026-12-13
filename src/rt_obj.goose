@@ -1030,7 +1030,9 @@ fn emit_rt_prop_get(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 w_end(b);
                 w_i64_const(b, JS_UNDEF); w_return(b);
             w_end(b);
-            w_local_get(b, 4); w_i64_load(b, 8); w_return(b);
+            w_local_get(b, 4); w_i64_load(b, 8);
+            if rt.fn_module_load >= 0 { w_call(b, rt.fn_check_tdz); }
+            w_return(b);
         w_end(b);
         w_local_get(b, 3); w_i32_load(b, 4); w_local_tee(b, 3); w_i32_eqz(b); w_br_if(b, 1);
         w_local_get(b, 3); w_i32_load(b, 0); w_i32_const(b, OK_ARR); w_i32_eq(b);
@@ -1065,6 +1067,13 @@ fn emit_rt_prop_set(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 4); w_i32_load(b, 0); w_i32_const(b, OK_PROXY); w_i32_eq(b);
     w_if(b, WT_VOID); w_store_with_receiver(b, wm, rt, m, 4, 1); w_end(b);
 
+    if rt.fn_module_load >= 0 {
+        w_local_get(b, 4); w_i32_load(b, 0); w_i32_const(b, OK_MODULE); w_i32_eq(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 3); w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Read-only module namespace"); w_end(b);
+            w_local_get(b, 2); w_return(b);
+        w_end(b);
+    }
     // Array fast path: numeric index & `.length` truncation!
     w_has_tag_local(b, 0, TAG_ARR);
     w_if(b, WT_I32);
@@ -1930,6 +1939,9 @@ fn emit_rt_call(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_get(b, 6); w_i32_const(b, BI_PROMISE_RESOLVE_CB); w_i32_sub(b); w_i32_const(b, 1); w_i32_le_u(b);
             w_local_get(b, 6); w_i32_const(b, BI_CAPABILITY_EXECUTOR); w_i32_sub(b);
             w_i32_const(b, BI_FINALLY_THROW - BI_CAPABILITY_EXECUTOR); w_i32_le_u(b); w_i32_or(b);
+            if rt.fn_module_load >= 0 {
+                w_local_get(b, 6); w_i32_const(b, BI_MODULE_JOB); w_i32_eq(b); w_i32_or(b);
+            }
             w_local_get(b, 6); w_i32_const(b, BI_DISPOSE_RESUME); w_i32_sub(b); w_i32_const(b, 1); w_i32_le_u(b); w_i32_or(b);
             w_if(b, WT_VOID); w_local_get(b, 5); w_i64_load(b, 40); w_local_set(b, 1); w_end(b);
             w_local_get(b, 6); w_local_get(b, 1); w_local_get(b, 2); w_local_get(b, 3); w_local_get(b, 4);

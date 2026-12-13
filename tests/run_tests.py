@@ -1912,6 +1912,9 @@ print(revokedErr);
 # ---------------------------------------------------------------------------
 
 EARLY_ERROR_TESTS: list[tuple[str, str, bool]] = [
+    ("duplicate_import", "import { x as y } from './lib.js'; const y = 2;", True),
+    ("duplicate_export", "const n = 1; export { n }; export { n };", True),
+    ("undeclared_export", "export { missing };", True),
     ("const_missing_init", "const x;\n", False),
     ("for_of_initializer", "for (const [x] = [] of []) {}", False),
     ("for_of_var_conflict", "for (let x of []) { if (true) { var x; } }", False),
@@ -1984,6 +1987,67 @@ def run_scriptw(src: str, is_module: bool, runner: str) -> tuple[int, str, str]:
     return proc.returncode, proc.stdout, proc.stderr
 
 
+# Real file paths exercise relative resolution, aliasing and graph identity.
+MODULE_TESTS = {
+    "live_module_namespace": {
+        "entry.mjs": '''
+            import label, { value, inc } from "./index.mjs";
+            import * as ns from "./counter.mjs";
+            print(label, value, ns.count, Object.keys(ns).join());
+            print(Object.getPrototypeOf(ns) === null, Object.isExtensible(ns));
+            print(Object.prototype.toString.call(ns), Reflect.set(ns, "count", 12));
+            print(Reflect.defineProperty(ns, "count", {value: 12}));
+            inc();
+            print(value, ns.count, Object.getOwnPropertyDescriptor(ns, "count").value);
+            import("././counter.mjs").then(again => print(again === ns, again.count));
+        ''',
+        "index.mjs": '''
+            export { default, count as value } from "./counter.mjs";
+            export * from "./counter.mjs";
+        ''',
+        "counter.mjs": '''
+            export default "counter";
+            export let count = 41;
+            export function inc() { count++; }
+        ''',
+    },
+    "module_cycle_and_cached_error": {
+        "entry.mjs": '''
+            import { other } from "./peer.mjs";
+            export function double(i) { return 2 * i; }
+            print(other, import.meta === import.meta);
+            const first = import("./broken.mjs");
+            const again = import("./broken.mjs");
+            print(first !== again);
+            Promise.allSettled([first, again]).then(([a,b]) =>
+                print(a.status, a.reason.name, a.reason === b.reason));
+        ''',
+        "peer.mjs": '''
+            import { double } from "./entry.mjs";
+            export const other = double(21);
+        ''',
+        "broken.mjs": 'throw new RangeError("module");',
+    },
+}
+
+
+def run_module_case(files: dict[str, str]) -> bool:
+    with tempfile.TemporaryDirectory() as td:
+        entry = Path(td) / "entry.mjs"
+        for name, src in files.items():
+            (entry.parent / name).write_text(src)
+        entry.write_text(NODE_PRINT_SHIM + files[entry.name])
+        oracle = subprocess.run(["node", str(entry)], capture_output=True, timeout=15)
+        entry.write_text(files[entry.name])
+        for runner in ("wtime-aot", "node"):
+            result = subprocess.run([str(SCRIPTW), "run", "--runner", runner, str(entry)],
+                                    capture_output=True, timeout=20)
+            if oracle.returncode or result.returncode or result.stdout != oracle.stdout:
+                print(f"    {runner} got {result.stdout!r} {result.stderr!r}, expected {oracle.stdout!r} {oracle.stderr!r}")
+                return False
+    return True
+
+
 def main() -> int:
     if not SCRIPTW.exists() or not COMPILER.exists():
         print("ERROR: build/bin/scriptw or build/scriptw-compiler missing; run ./build.sh first", file=sys.stderr)
@@ -1994,6 +2058,13 @@ def main() -> int:
     failed = 0
 
     print("=== 1. Differential tests (Scriptw wtime-aot + Scriptw node:wasi vs Node.js) ===")
+    for name, files in MODULE_TESTS.items():
+        if run_module_case(files):
+            print(f"  [PASS] {name}")
+            passed += 1
+        else:
+            print(f"  [FAIL] {name}")
+            failed += 1
     for name, src, is_mod in DIFF_TESTS:
         n_rc, n_out, n_err = run_node_oracle(src, is_mod)
         if n_rc != 0:

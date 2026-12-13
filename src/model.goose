@@ -6,6 +6,7 @@ const SCRIPTW_VERSION: const u8[:] = "0.2.0-goose";
 const DIAG_SYNTAX: i64 = 1;
 const DIAG_EARLY: i64 = 2;
 const DIAG_UNSUPPORTED: i64 = 3;
+const DIAG_RESOLUTION: i64 = 5;
 const DIAG_INTERNAL: i64 = 4;
 
 struct AtomInfo {
@@ -300,7 +301,7 @@ fn model_error(m: Model&, kind: i64, pos: i64, msg: const u8[:]) {
 
 fn model_format_diags(m: const Model&, out: u8[>..]&) {
     for d in m.diags {
-        if d.kind == DIAG_SYNTAX { out.append("SyntaxError"); }
+        if d.kind == DIAG_SYNTAX || d.kind == DIAG_RESOLUTION { out.append("SyntaxError"); }
         else if d.kind == DIAG_EARLY { out.append("SyntaxError"); }
         else if d.kind == DIAG_UNSUPPORTED { out.append("UnsupportedError"); }
         else { out.append("CompilerError"); }

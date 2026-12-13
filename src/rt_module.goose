@@ -1,0 +1,120 @@
+// One fixed record per linked unit. The namespace and import.meta objects
+// use the ordinary object heap. The initializer is a compiled JS closure.
+import std;
+import model;
+import ir;
+import wasm_enc;
+import rt_layout;
+import rt_core;
+import rt_obj;
+import rt_promise;
+
+// +0 namespace, +8 initializer, +16 state, +24 cached exception, +32 meta.
+fn module_addr(rt: const RtPlan&, index: i64) -> i64 {
+    return rt.module_base + MODULE_SIZE * index;
+}
+
+fn emit_module_op(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, op: IrOp, ptr: i64, tmp: i64) {
+    let addr = module_addr(rt, op.a);
+    if op.code == IR_MODULE_REGISTER {
+        w_local_set(b, tmp);
+        w_i32_const(b, addr); w_local_get(b, tmp); w_i64_store(b, 8);
+        w_i32_const(b, addr); w_i32_const(b, op.b); w_i32_store(b, 16);
+        w_i32_const(b, addr); w_i32_const(b, 0); w_call(b, rt.fn_new_obj); w_local_tee(b, tmp); w_i64_store(b, 0);
+        w_local_get(b, tmp); w_i32_wrap_i64(b); w_local_set(b, ptr);
+        w_local_get(b, ptr); w_i32_const(b, OK_MODULE); w_i32_store(b, 0);
+        w_local_get(b, ptr); w_i32_const(b, OF_NO_EXT); w_i32_store(b, 20);
+        w_local_get(b, ptr); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
+        w_push_static_str(b, wm, rt, m, "Module"); w_i32_const(b, 0); w_call(b, rt.fn_prop_def_raw);
+        w_i32_const(b, addr); w_i32_const(b, 0); w_call(b, rt.fn_new_obj); w_i64_store(b, 32);
+    } else if op.code == IR_MODULE_EXPORT {
+        w_i32_const(b, addr); w_i32_load(b, 0); w_local_set(b, ptr);
+        w_local_get(b, ptr); w_push_static_str_atom(b, wm, rt, m, op.b);
+        if op.c < 0 {
+            w_i32_const(b, module_addr(rt, -2-op.c)); w_i64_load(b, 0);
+        } else { w_i64_const(b, JS_TDZ); }
+        w_i32_const(b, PDF_ENUM | PDF_WRITABLE); w_call(b, rt.fn_prop_def_raw);
+        if op.c >= 0 {
+            let cell = rt.module_cells + op.c * 8;
+            if op.a != 0 {
+                w_i32_const(b, cell); w_i64_const(b, JS_TDZ); w_i64_store(b, 0);
+            }
+            w_local_get(b, ptr); w_push_static_str_atom(b, wm, rt, m, op.b); w_call(b, rt.fn_prop_find_own);
+            w_i32_const(b, cell); w_i32_store(b, PROP_ARG_CELL);
+        }
+    } else if op.code == IR_MODULE_GET {
+        w_i32_const(b, addr); w_i64_load(b, 32*op.b);
+    } else if op.code == IR_MODULE_LOAD {
+        w_i32_const(b, addr); w_call(b, rt.fn_module_load); w_drop(b);
+    } else {
+        w_i32_const(b, op.a*4 + op.b); w_call(b, rt.fn_dynamic_import);
+    }
+}
+
+fn emit_modules(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&) {
+    var b: u8[>..] = [];
+    // Evaluation visits each initializer once, including in cyclic graphs.
+    w_local_get(b, 0); w_i32_load(b, 16); w_local_set(b, 1);
+    w_local_get(b, 1); w_i32_const(b, 3); w_i32_eq(b);
+    w_if(b, WT_VOID); w_local_get(b, 0); w_i64_load(b, 24); w_throw(b, rt.tag_js_exn); w_end(b);
+    w_local_get(b, 1); w_i32_const(b, 4); w_i32_eq(b);
+    w_if(b, WT_VOID);
+        w_i32_const(b, 4); w_push_static_str(b, wm, rt, m, "Invalid module"); w_call(b, rt.fn_throw_err);
+    w_end(b);
+    w_local_get(b, 1); w_i32_const(b, 5); w_i32_eq(b);
+    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Module unavailable"); w_end(b);
+    w_local_get(b, 1); w_i32_eqz(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 0); w_i32_const(b, 1); w_i32_store(b, 16);
+        w_global_get(b, rt.g_arg_sp); w_local_set(b, 2);
+        w_block(b, WT_I64); w_try_table_catch(b, WT_VOID, rt.tag_js_exn, 0);
+            w_local_get(b, 0); w_i64_load(b, 8); w_i64_const(b, JS_UNDEF);
+            w_local_get(b, 2); w_i32_const(b, 0); w_i64_const(b, JS_UNDEF); w_call(b, rt.fn_call); w_drop(b);
+            w_local_get(b, 0); w_i32_const(b, 2); w_i32_store(b, 16);
+            w_local_get(b, 0); w_i64_load(b, 0); w_return(b);
+        w_end(b); w_unreachable(b); w_end(b);
+        w_local_set(b, 3); w_local_get(b, 2); w_global_set(b, rt.g_arg_sp);
+        w_local_get(b, 0); w_local_get(b, 3); w_i64_store(b, 24);
+        w_local_get(b, 0); w_i32_const(b, 3); w_i32_store(b, 16);
+        w_local_get(b, 3); w_throw(b, rt.tag_js_exn);
+    w_end(b);
+    w_local_get(b, 0); w_i64_load(b, 0);
+    wm_set_func_body(wm, rt.fn_module_load, 2, 1, 0, b[..]);
+
+    // Specifier and options expressions ran before this call. Coercion
+    // errors reject a fresh promise. Evaluation runs as a promise job.
+    b.clear();
+    w_global_get(b, rt.g_arg_sp); w_local_set(b, 3);
+    w_block(b, WT_I64); w_try_table_catch(b, WT_VOID, rt.tag_js_exn, 0);
+        w_property_key(b, rt, 0);
+        w_has_tag_local(b, 0, TAG_SYM);
+        w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Cannot import a symbol"); w_end(b);
+        w_local_get(b, 1); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
+        w_if(b, WT_VOID);
+            w_is_objlike_local(b, 1); w_i32_eqz(b);
+            w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Invalid import options"); w_end(b);
+            w_local_get(b, 1); w_push_static_str(b, wm, rt, m, "with"); w_call(b, rt.fn_prop_get); w_local_set(b, 1);
+            w_local_get(b, 1); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
+            w_is_objlike_local(b, 1); w_i32_eqz(b); w_i32_and(b);
+            w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Invalid import attributes"); w_end(b);
+        w_end(b);
+        for req in ir.requests {
+            w_local_get(b, 2); w_i32_const(b, 2); w_i32_shr_u(b); w_i32_const(b, req.owner); w_i32_eq(b);
+            w_local_get(b, 0); w_push_static_str_atom(b, wm, rt, m, req.spec); w_call(b, rt.fn_seq); w_i32_and(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 2); w_i32_const(b, 3); w_i32_and(b); w_i32_const(b, 1); w_i32_eq(b);
+                w_if(b, WT_VOID);
+                    w_i32_const(b, 4); w_push_static_str(b, wm, rt, m, "No module source object"); w_call(b, rt.fn_throw_err);
+                w_end(b);
+                w_i32_const(b, module_addr(rt, req.target)); w_local_set(b, 9);
+                w_i64_const(b, JS_UNDEF); w_call(b, rt.fn_promise_resolve_val);
+                promise_callback(b, wm, rt, m, BI_MODULE_JOB, 9);
+                w_i64_const(b, JS_UNDEF); w_i32_const(b, 0); w_call(b, rt.fn_promise_then); w_return(b);
+            w_end(b);
+        }
+        w_type_error(b, wm, rt, m, "Module was not linked");
+    w_end(b); w_unreachable(b); w_end(b);
+    w_local_get(b, 3); w_global_set(b, rt.g_arg_sp);
+    w_call(b, rt.fn_promise_reject_val);
+    wm_set_func_body(wm, rt.fn_dynamic_import, 8, 16, 0, b[..]);
+}
