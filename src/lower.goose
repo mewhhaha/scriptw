@@ -2734,7 +2734,7 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         let state = low_alloc_temp(ctx);
         if s.d >= 0 {
             // Annex B permits this only on a simple var in sloppy for-in.
-            low_expr(lc, m, a, r, ir, ctx, s.d);
+            low_named_expr(lc, m, a, r, ir, ctx, s.d, a.pats[s.a].a);
             low_pat_assign(lc, m, a, r, ir, ctx, s.a, true);
         }
         low_expr(lc, m, a, r, ir, ctx, s.b);

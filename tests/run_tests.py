@@ -1432,6 +1432,22 @@ print(replaced.args.join(),replaced.tag);
         False,
     ),
     (
+        "prepared_conditional_callee_and_destructuring",
+        r"""
+let label = 'global';
+function read(flag) {
+    let label = 'local';
+    const indirect = eval;
+    print((flag ? eval : x => x)('label'));
+    print(eval("indirect('label')"));
+    for (const [prefix, suffix] of [["label + ","'!'"], ["label + ","'?'"]])
+        print(eval(prefix + suffix));
+}
+read(true); read(false);
+""",
+        False,
+    ),
+    (
         "prepared_nested_loops",
         r"""
 function compute(code) {

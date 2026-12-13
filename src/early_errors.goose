@@ -1502,7 +1502,21 @@ fn ee_result_function(a: const Ast&, fid: i64) -> i64 {
 
 // A syntactic alias is a hint only. The Wasm guard still requires
 // identity with the original intrinsic, even after reassignment.
-fn ee_source_target(ec: const EeChecker&, m: const Model&, a: const Ast&, target: ExprNode) -> i64 {
+recursive fn ee_source_target(ec: const EeChecker&, m: const Model&, a: const Ast&, target: ExprNode) -> i64 {
+    // Comma and conditional expressions discard the Reference, even
+    // when their value is the intrinsic eval. The original expression
+    // still determines the actual callee and runs all side effects.
+    if target.kind == EXPR_SEQ && target.b > 0 {
+        return ee_source_target(ec, m, a, a.exprs[a.ids[target.a + target.b - 1]]);
+    }
+    if target.kind == EXPR_COND || target.kind == EXPR_LOGICAL {
+        let left = if target.kind == EXPR_COND { target.b } else { target.a };
+        let right = if target.kind == EXPR_COND { target.c } else { target.b };
+        if left < 0 || right < 0 { return 0; }
+        let kind = ee_source_target(ec, m, a, a.exprs[left]);
+        if kind != 0 { return kind; }
+        return ee_source_target(ec, m, a, a.exprs[right]);
+    }
     if target.kind == EXPR_IDENT {
         if target.a == ATOM_EVAL { return SOURCE_INDIRECT; }
         if target.a == ATOM_FUNCTION { return SOURCE_FUNCTION; }
@@ -1615,7 +1629,6 @@ fn ee_source_site(ec: EeChecker&, m: const Model&, a: const Ast&, eid: i64, ctx:
     let call = a.exprs[eid];
     var target = a.exprs[call.a];
     let direct = target.kind == EXPR_IDENT && target.a == ATOM_EVAL && (call.flags & EF_OPTIONAL) == 0;
-    if target.kind == EXPR_SEQ && target.b > 0 { target = a.exprs[a.ids[target.a + target.b - 1]]; }
     var adapter: i64 = 0;
     if call.kind == EXPR_CALL && target.kind == EXPR_MEMBER && (target.flags & (EF_COMPUTED | EF_PRIVATE)) == 0 {
         let method = model_atom_bytes(m, target.b);
@@ -1748,6 +1761,10 @@ fn ee_parse_source(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite, arg
     m.src.push(10);
     let offset = m.src.len;
     var check = EeChecker { literals_only: true };
+    if site.kind == SOURCE_DIRECT {
+        check.aliases.append(parent.aliases[..]);
+        check.eval_member = parent.eval_member;
+    }
     var fid: i64 = -1;
     if source_constructor(site.kind) {
         fid = ee_constructor_source(m, a, args, site.kind);
@@ -2008,34 +2025,56 @@ fn ee_loop_candidates(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, inpu
     var trial = input;
     var lists: i64[3] = [-1, -1, -1];
     var positions: i64[3] = [-1, -1, -1];
+    var columns: i64[3] = [-1, -1, -1];
     var length: i64 = 0;
     var count: i64 = 1;
     for stmt in a.stmts {
         if stmt.kind != STMT_FOR_OF || stmt.a < 0 || (stmt.flags & 3) == 0 || stmt.pos > a.exprs[id].pos { continue; }
-        let pat = a.pats[stmt.a];
-        if pat.kind != PAT_IDENT || !ee_loop_reference(a, id, pat.a) { continue; }
-        let list = ee_source_list(a, stmt.b);
-        if list < 0 || a.exprs[list].b == 0 { continue; }
-        var slot = length;
-        for i in length { if trial.loop_names[i] == pat.a { slot = i; } }
-        if slot == lists.len { return; }
-        if positions[slot] >= stmt.pos { continue; }
-        positions[slot] = stmt.pos;
-        lists[slot] = list;
-        trial.loop_names[slot] = pat.a;
-        if slot == length { length += 1; }
+        let pattern = a.pats[stmt.a];
+        let width = if pattern.kind == PAT_ARRAY { pattern.b } else { 1 };
+        for col in width {
+            let pid = if pattern.kind == PAT_ARRAY { a.ids[pattern.a + col] } else { stmt.a };
+            if pid < 0 { continue; }
+            let pat = a.pats[pid];
+            if pat.kind != PAT_IDENT || !ee_loop_reference(a, id, pat.a) { continue; }
+            let list = ee_source_list(a, stmt.b);
+            if list < 0 || a.exprs[list].b == 0 { continue; }
+            var slot = length;
+            for i in length { if trial.loop_names[i] == pat.a { slot = i; } }
+            if slot == lists.len { return; }
+            if positions[slot] >= stmt.pos { continue; }
+            positions[slot] = stmt.pos;
+            lists[slot] = list;
+            columns[slot] = if pattern.kind == PAT_ARRAY { col } else { -1 };
+            trial.loop_names[slot] = pat.a;
+            if slot == length { length += 1; }
+        }
     }
     if length == 0 { return; }
+    // Destructured bindings share a row. Do not mix columns of
+    // different rows, even though a text guard would reject them.
+    var strides: i64[3] = [0, 0, 0];
     for j in length {
+        for k in j {
+            if positions[k] == positions[j] { strides[j] = strides[k]; break; }
+        }
+        if strides[j] != 0 { continue; }
+        strides[j] = count;
         count *= a.exprs[lists[j]].b;
         if count > 256 { return; }
     }
     for i in count {
-        var index = i;
         for j in length {
             let array = a.exprs[lists[j]];
-            trial.loop_values[j] = a.ids[array.a + index % array.b];
-            index /= array.b;
+            var value = a.ids[array.a + (i / strides[j]) % array.b];
+            if columns[j] >= 0 {
+                let row = ee_source_list(a, value);
+                value = -1;
+                if row >= 0 && columns[j] < a.exprs[row].b {
+                    value = a.ids[a.exprs[row].a + columns[j]];
+                }
+            }
+            trial.loop_values[j] = value;
         }
         ee_source_candidate(ec, m, a, site, trial, true);
     }
