@@ -140,6 +140,61 @@ print(target[sym]);
         False,
     ),
     (
+        "synchronous_and_asynchronous_resource_scopes",
+        """
+function item(n) { return {[Symbol.dispose](){print("dispose", n)}} }
+function run() { using a = item(1), b = item(2); return 42; }
+print(run());
+try {
+    using bad = {[Symbol.dispose](){ throw 33; }};
+    throw 44;
+} catch(e) { print(e.name, e.error, e.suppressed); }
+for (using x of [item(3), item(4)]) { print("loop"); continue; }
+async function f() {
+    using x = item(5);
+    await using y = item(6);
+    await using z = null;
+    print("async");
+}
+f().then(() => print("done"), e => print("failed", e));
+print("end");
+""",
+        False,
+    ),
+    (
+        "disposal_order_move_and_async_rejection",
+        """
+let s = new DisposableStack();
+s.adopt(1,x=>print("adopt",x));
+s.use({[Symbol.dispose](){print("use")}});
+s.defer(()=>print("defer"));
+const t = s.move();
+print(s.disposed, t.disposed, t.dispose === t[Symbol.dispose]);
+t.dispose();
+t.dispose();
+let a = new AsyncDisposableStack();
+a.adopt(2,x=>{print("adopt",x);throw "outer"});
+a.use({[Symbol.dispose](){print("async use")}});
+a.defer(async()=>{ print("before"); await Promise.resolve(); print("after"); throw "inner"; });
+a.disposeAsync().then(()=>print("done"),e=>print(e.name,e.error,e.suppressed));
+print("end");
+""",
+        False,
+    ),
+    (
+        "error_slots_prototype_and_cause",
+        """
+let log = [];
+const err = new RangeError({toString(){log.push("message");return "bad"}}, {get cause(){log.push("cause");return 42}});
+print(String(err), err.cause, Object.hasOwn(err,"name"), Object.hasOwn(new Error(),"message"), log.join(","));
+print(Error.isError(err), Error.isError(Object.create(Error.prototype)), Error.isError(new Proxy(err,{})));
+function makeFailure() { return new TypeError("nested"); }
+print(makeFailure().stack.includes("makeFailure"));
+print(Error.prototype.toString.call({name:"", message:"reason"}));
+""",
+        False,
+    ),
+    (
         "control_flow_and_labels",
         """
 let out = [];
