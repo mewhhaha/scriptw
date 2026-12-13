@@ -1602,6 +1602,13 @@ fn w_apply_descriptor(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_if(b, WT_VOID); w_local_get(b, 12); w_i32_const(b, attr); w_i32_or(b); w_local_set(b, 12); w_end(b);
         w_end(b);
     }
+    // Retire a legacy frame-backed value when its data is replaced,
+    // converted to an accessor, made writable or made permanent.
+    w_local_get(b, 12); w_i32_const(b, PDF_CONFIG | PDF_WRITABLE); w_i32_and(b);
+    w_i32_const(b, PDF_CONFIG); w_i32_ne(b); w_descriptor_has(b, 4 | 16 | 32); w_i32_or(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 12); w_i32_const(b, ~(PDF_CALLER | PDF_ARGUMENTS)); w_i32_and(b); w_local_set(b, 12);
+    w_end(b);
     // A generic descriptor preserves the existing kind.
     w_descriptor_has(b, 48);
     w_descriptor_has(b, 12); w_i32_eqz(b); w_local_get(b, 7); w_i32_and(b); w_i32_or(b);
@@ -3528,7 +3535,8 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_block(b, WT_VOID); w_loop(b, WT_VOID);
                 w_local_get(b, 5); w_local_get(b, 8); w_i32_ge_u(b); w_br_if(b, 1);
                 w_local_get(b, 9); w_i32_load(b, 8); w_local_get(b, 5); w_i32_const(b, PROP_ENTRY_SIZE); w_i32_mul(b); w_i32_add(b); w_local_tee(b, 10);
-                w_local_get(b, 10); w_i32_load(b, 32); w_i32_const(b, ~PDF_CONFIG); w_i32_and(b); w_i32_store(b, 32);
+                w_refresh_legacy_value(b, rt, 10, 9);
+                w_local_get(b, 10); w_i32_load(b, 32); w_i32_const(b, ~(PDF_CONFIG | PDF_CALLER | PDF_ARGUMENTS)); w_i32_and(b); w_i32_store(b, 32);
                 w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5); w_br(b, 0);
             w_end(b); w_end(b);
         w_end(b);
@@ -3707,7 +3715,8 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 w_local_get(b, 9); w_i32_load(b, 8); w_local_get(b, 5); w_i32_const(b, PROP_ENTRY_SIZE); w_i32_mul(b); w_i32_add(b); w_local_tee(b, 10);
                 w_refresh_argument(b, 10);
                 w_local_get(b, 10); w_i32_const(b, 0); w_i32_store(b, PROP_ARG_CELL);
-                w_local_get(b, 10); w_i32_load(b, 32); w_i32_const(b, ~(PDF_CONFIG | PDF_WRITABLE)); w_i32_and(b); w_i32_store(b, 32);
+                w_refresh_legacy_value(b, rt, 10, 9);
+                w_local_get(b, 10); w_i32_load(b, 32); w_i32_const(b, ~(PDF_CONFIG | PDF_CALLER | PDF_ARGUMENTS | PDF_WRITABLE)); w_i32_and(b); w_i32_store(b, 32);
                 w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5); w_br(b, 0);
             w_end(b); w_end(b);
         w_end(b);

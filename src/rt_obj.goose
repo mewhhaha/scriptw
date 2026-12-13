@@ -577,14 +577,18 @@ fn emit_rt_active_function(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     wm_set_func_body(wm, rt.fn_active_function, 5, 1, 0, b[..]);
 }
 
-fn w_refresh_own_value(b: u8[>..]&, rt: const RtPlan&, entry: i64) {
-    w_refresh_argument(b, entry);
+fn w_refresh_legacy_value(b: u8[>..]&, rt: const RtPlan&, entry: i64, owner: i64) {
     if rt.fn_active_function < 0 { return; }
     w_local_get(b, entry); w_i32_load(b, 32); w_i32_const(b, PDF_CALLER | PDF_ARGUMENTS); w_i32_and(b);
     w_if(b, WT_VOID);
-        w_local_get(b, entry); w_local_get(b, 0); w_local_get(b, entry); w_i32_load(b, 32);
+        w_local_get(b, entry); w_local_get(b, owner); w_local_get(b, entry); w_i32_load(b, 32);
         w_call(b, rt.fn_active_function); w_i64_store(b, 8);
     w_end(b);
+}
+
+fn w_refresh_own_value(b: u8[>..]&, rt: const RtPlan&, entry: i64) {
+    w_refresh_argument(b, entry);
+    w_refresh_legacy_value(b, rt, entry, 0);
 }
 
 fn w_refresh_argument(b: u8[>..]&, entry: i64) {
@@ -2136,7 +2140,9 @@ fn emit_rt_new_fn(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_get(b, 4);
             if i == 0 { w_push_static_str_atom(b, wm, rt, m, ATOM_ARGUMENTS); }
             else { w_push_static_str(b, wm, rt, m, "caller"); }
-            w_i64_const(b, JS_NULL); w_i32_const(b, if i == 0 { PDF_ARGUMENTS } else { PDF_CALLER }); w_call(b, rt.fn_prop_def_raw);
+            // Legacy stack inspection changes between calls. A data
+            // property must be configurable while it follows a frame.
+            w_i64_const(b, JS_NULL); w_i32_const(b, PDF_CONFIG | (if i == 0 { PDF_ARGUMENTS } else { PDF_CALLER })); w_call(b, rt.fn_prop_def_raw);
         }
     w_end(b);
     // Non-builtin JS functions get an automatic `.prototype` object with `.constructor = fn`.
