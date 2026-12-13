@@ -843,7 +843,8 @@ recursive fn low_class_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
     if super_local >= 0 {
         ir_emit(ir, IR_LOCAL_GET, super_local, 0, 0);
     } else {
-        ir_emit(ir, IR_UNDEF, 0, 0, 0);
+        // Distinguish an absent heritage clause from extends undefined.
+        ir_emit(ir, IR_TDZ_VAL, 0, 0, 0);
     }
     ir_emit(ir, IR_CLASS_INIT, 0, 0, 0);
     ir_emit(ir, IR_LOCAL_TEE, ctor_local, 0, 0);
@@ -1105,7 +1106,7 @@ fn low_super_base(a: const Ast&, ir: IrModule&, ctx: const LowerCtx&) {
 }
 
 fn low_super_receiver(ir: IrModule&, ctx: const LowerCtx&) {
-    if ctx.this_local >= 0 { ir_emit(ir, IR_LOCAL_GET, ctx.this_local, 0, 0); }
+    if ctx.this_local >= 0 { ir_emit(ir, IR_LOCAL_GET, ctx.this_local, 0, 0); ir_emit(ir, IR_CHECK_TDZ, 0, 0, 0); }
     else { ir_emit(ir, IR_THIS, 0, 0, 0); }
 }
 
@@ -1186,11 +1187,13 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
     if e.kind == EXPR_THIS {
         if ctx.this_local >= 0 {
             ir_emit(ir, IR_LOCAL_GET, ctx.this_local, 0, 0);
+            ir_emit(ir, IR_CHECK_TDZ, 0, 0, 0);
             return;
         }
         let uv = r.expr_upval[eid];
         if uv >= 0 {
             ir_emit(ir, IR_UPVAL_GET, uv, 0, 0);
+            ir_emit(ir, IR_CHECK_TDZ, 0, 0, 0);
         } else {
             ir_emit(ir, IR_THIS, 0, 0, 0);
         }
@@ -1375,7 +1378,7 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
             low_super_base(a, ir, ctx);
             if (e.flags & EF_COMPUTED) != 0 { low_expr(lc, m, a, r, ir, ctx, e.b); }
             else { ir_emit(ir, IR_STR, e.b, 0, 0); }
-            if ctx.this_local >= 0 { ir_emit(ir, IR_LOCAL_GET, ctx.this_local, 0, 0); }
+            if ctx.this_local >= 0 { ir_emit(ir, IR_LOCAL_GET, ctx.this_local, 0, 0); ir_emit(ir, IR_CHECK_TDZ, 0, 0, 0); }
             else { ir_emit(ir, IR_THIS, 0, 0, 0); }
             ir_emit(ir, IR_GET_RECEIVER, 0, 0, 0);
             return;
@@ -1444,7 +1447,7 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
             let this_tmp = low_alloc_temp(ctx);
             if a.exprs[ce.a].kind == EXPR_SUPER {
                 low_expr(lc, m, a, r, ir, ctx, e.a);
-                if ctx.this_local >= 0 { ir_emit(ir, IR_LOCAL_GET, ctx.this_local, 0, 0); }
+                if ctx.this_local >= 0 { ir_emit(ir, IR_LOCAL_GET, ctx.this_local, 0, 0); ir_emit(ir, IR_CHECK_TDZ, 0, 0, 0); }
                 else { ir_emit(ir, IR_THIS, 0, 0, 0); }
                 ir_emit(ir, IR_LOCAL_SET, this_tmp, 0, 0);
             } else {
@@ -2566,7 +2569,7 @@ fn low_compile_func(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: I
     };
     if is_derived_ctor {
         ctx.this_local = low_alloc_temp(ctx);
-        ir_emit(ir, IR_UNDEF, 0, 0, 0);
+        ir_emit(ir, IR_TDZ_VAL, 0, 0, 0);
         ir_emit(ir, IR_LOCAL_SET, ctx.this_local, 0, 0);
     }
 
@@ -2633,15 +2636,13 @@ fn low_compile_func(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: I
             low_hoist_funcs(lc, m, a, r, ir, ctx, f.body_stmt);
             low_stmt(lc, m, a, r, ir, ctx, f.body_stmt);
         }
-        if is_derived_ctor {
-            ir_emit(ir, IR_LOCAL_GET, ctx.this_local, 0, 0);
-        } else {
-            ir_emit(ir, IR_UNDEF, 0, 0, 0);
-        }
+        ir_emit(ir, IR_UNDEF, 0, 0, 0);
         ir_emit(ir, IR_RETURN, 0, 0, 0);
     }
 
     ir.funcs[fid] = IrFunc {
+        derived_this: ctx.this_local,
+        this_cell: if is_derived_ctor && r.bindings[fr.this_binding].captured { r.bindings[fr.this_binding].slot } else { -1 },
         mapped_args: fr.mapped_args,
         field_key_count: ir.funcs[fid].field_key_count,
         id: fid,

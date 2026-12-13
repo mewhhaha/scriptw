@@ -60,6 +60,7 @@ const OK_ASYNC_FROM_SYNC: i64 = 25;
 const OK_ITER_WRAP: i64 = 27;
 const OK_ITER_HELPER: i64 = 28;
 const OK_WEAK_REF: i64 = 26;
+const OF_DERIVED: i64 = 8192;
 const OF_GENERATOR: i64 = 2048;
 const GEN_START: i64 = 0;
 const GEN_EXECUTING: i64 = 1;

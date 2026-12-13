@@ -1859,7 +1859,11 @@ fn emit_rt_new_fn(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 4); w_local_get(b, 0); w_i32_store(b, 24);
     w_local_get(b, 4); w_local_get(b, 1); w_i32_store(b, 28);
     w_local_get(b, 4); w_local_get(b, 2); w_i32_store(b, 32);
-    // A negative creation kind denotes a compiled generator, never a builtin.
+    // Ordinary methods and arrows have neither [[Construct]] nor a prototype.
+    w_local_get(b, 3); w_i32_const(b, -4); w_i32_eq(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 4); w_i32_const(b, OF_NO_CTOR); w_i32_store(b, 20);
+    w_else(b);
     w_local_get(b, 3); w_i32_const(b, 0); w_i32_lt_s(b);
     w_if(b, WT_VOID);
         w_local_get(b, 4);
@@ -1872,6 +1876,7 @@ fn emit_rt_new_fn(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 4); w_i32_const(b, OF_GENERATOR | OF_NO_CTOR); w_i32_store(b, 20);
     w_else(b);
         w_local_get(b, 4); w_local_get(b, 3); w_i32_store(b, 36);
+    w_end(b);
     w_end(b);
     if rt.g_realm >= 0 {
         w_local_get(b, 4); w_global_get(b, rt.g_realm); w_i32_store(b, 52);
@@ -2120,6 +2125,13 @@ fn emit_rt_new(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 0); w_i64_const(b, JS_UNDEF); w_local_get(b, 2); w_local_get(b, 3); w_local_get(b, 4);
         w_call(b, rt.fn_call); w_return(b);
     w_end(b);
+    // Derived constructors allocate through super, which is also the first
+    // point at which the new target's prototype may be observed.
+    w_local_get(b, 5); w_i32_load(b, 20); w_i32_const(b, OF_DERIVED); w_i32_and(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 0); w_i64_const(b, JS_TDZ); w_local_get(b, 2); w_local_get(b, 3); w_local_get(b, 4);
+        w_call(b, rt.fn_call); w_return(b);
+    w_end(b);
     // Determine prototype from new_target.prototype (falling back to ctor.prototype or Object.prototype).
     w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE);
     w_call(b, rt.fn_prop_get); w_local_set(b, 7);
@@ -2154,18 +2166,26 @@ fn emit_rt_new_spread(wm: WasmModule&, rt: const RtPlan&) {
 fn emit_rt_class_init(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
     // params: 0=ctor, 1=super; locals i64: 2=cproto, 3=sproto
-    w_is_objlike_local(b, 1);
-    w_if(b, WT_VOID);
-        // Set ctor.__proto__ = super
+    w_local_get(b, 0); w_i32_wrap_i64(b); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE);
+    w_call(b, rt.fn_prop_find_own); w_i32_const(b, 0); w_i32_store(b, 32);
+    w_local_get(b, 1); w_i64_const(b, JS_TDZ); w_i64_eq(b);
+    w_if(b, WT_VOID); w_local_get(b, 0); w_return(b); w_end(b);
+    w_local_get(b, 0); w_i32_wrap_i64(b); w_i32_const(b, OF_DERIVED); w_i32_store(b, 20);
+    w_local_get(b, 0); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get); w_local_set(b, 2);
+    w_local_get(b, 1); w_i64_const(b, JS_NULL); w_i64_eq(b);
+    w_if(b, WT_VOID); w_i64_const(b, JS_NULL); w_local_set(b, 3);
+    w_else(b);
+        w_has_tag_local(b, 1, TAG_FN);
+        w_if(b, WT_I32); w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_load(b, 20); w_i32_const(b, OF_NO_CTOR); w_i32_and(b);
+        w_else(b); w_i32_const(b, 1); w_end(b);
+        w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Class extends a non-constructor"); w_end(b);
         w_local_get(b, 0); w_i32_wrap_i64(b); w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_store(b, 4);
-        // Set ctor.prototype.__proto__ = super.prototype
-        w_local_get(b, 0); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get); w_local_set(b, 2);
         w_local_get(b, 1); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get); w_local_set(b, 3);
-        w_is_objlike_local(b, 2); w_is_objlike_local(b, 3); w_i32_and(b);
-        w_if(b, WT_VOID);
-            w_local_get(b, 2); w_i32_wrap_i64(b); w_local_get(b, 3); w_i32_wrap_i64(b); w_i32_store(b, 4);
-        w_end(b);
+        w_is_objlike_local(b, 3); w_i32_eqz(b); w_local_get(b, 3); w_i64_const(b, JS_NULL); w_i64_ne(b); w_i32_and(b);
+        w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Invalid superclass prototype"); w_end(b);
     w_end(b);
+    w_local_get(b, 2); w_i32_wrap_i64(b); w_local_get(b, 3); w_i32_wrap_i64(b);
+    w_i32_const(b, 0); w_is_objlike_local(b, 3); w_select(b); w_i32_store(b, 4);
     w_local_get(b, 0);
     wm_set_func_body(wm, rt.fn_class_init, 0, 2, 0, b[..]);
 }

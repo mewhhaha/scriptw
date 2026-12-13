@@ -111,7 +111,7 @@ fn cg_normalize_prop_key(b: u8[>..]&, rt: const RtPlan&, loc_key: i64) {
 fn cg_analyze_fast_arity(ir: const IrModule&, fid: i64) -> i64 {
     if fid == 0 { return -1; }
     let f = ir.funcs[fid];
-    if (f.flags & (FN_GEN | FN_ASYNC)) != 0 { return -1; }
+    if (f.flags & (FN_GEN | FN_ASYNC | FN_CONSTRUCTOR)) != 0 { return -1; }
     if f.arity > 4 { return -1; }
     var max_arg: i64 = f.arity - 1;
     for i in f.ops_len {
@@ -213,6 +213,20 @@ fn cg_emit_fast_stub(wm: WasmModule&, rt: const RtPlan&, fid: i64, fast_k: i64) 
     wm_set_func_body(wm, rt.js_wasm_funcs[fid], 0, 0, 0, b[..]);
 }
 
+// Bind this after Construct returns, before running instance fields.
+// A second super still invokes the base constructor before failing.
+fn cg_bind_super(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, f: const IrFunc&, base: i64, tmp: i64) {
+    if f.derived_this < 0 { return; }
+    w_local_get(b, base + f.derived_this); w_i64_const(b, JS_TDZ); w_i64_ne(b);
+    w_if(b, WT_VOID);
+        w_i32_const(b, 2); w_push_static_str(b, wm, rt, m, "Super constructor already called"); w_call(b, rt.fn_throw_err);
+    w_end(b);
+    if f.this_cell >= 0 {
+        w_local_tee(b, tmp);
+        w_local_get(b, base + f.this_cell); w_i32_wrap_i64(b); w_local_get(b, tmp); w_i64_store(b, 0);
+    }
+}
+
 fn cg_key(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: const Model&, key: i64, base: i64) {
     if key < PRIVATE_KEY { w_push_static_str_atom(b, wm, rt, m, key); return; }
     let index = (key - PRIVATE_KEY) >> 1;
@@ -274,6 +288,10 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     w_global_get(b, rt.g_trace_depth); w_i32_const(b, 1); w_i32_add(b); w_global_set(b, rt.g_trace_depth);
     w_block(b, WT_I64); w_try_table_catch(b, WT_VOID, rt.tag_js_exn, 0);
 
+    if (f.flags & FN_CONSTRUCTOR) != 0 {
+        w_local_get(b, 4); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
+        w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Class constructor requires new"); w_end(b);
+    }
     // Initialize JS local slots to `undefined` (skip for tiny fast functions whose slots are initialized in IR!).
     for s in f.local_count {
         w_i64_const(b, JS_UNDEF);
@@ -1017,7 +1035,9 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_i32_const(b, tf.arity);
             if (tf.flags & FN_GEN) != 0 {
                 w_i32_const(b, if (tf.flags & FN_ASYNC) != 0 { -2 } else { -1 });
-            } else { w_i32_const(b, if (tf.flags & FN_ASYNC) != 0 { -3 } else { 0 }); }
+            } else if (tf.flags & FN_ASYNC) != 0 { w_i32_const(b, -3); }
+            else if (tf.flags & (FN_METHOD | FN_ARROW)) != 0 && (tf.flags & FN_CONSTRUCTOR) == 0 { w_i32_const(b, -4); }
+            else { w_i32_const(b, 0); }
             w_call(b, rt.fn_new_fn);
             if extra != 0 {
                 w_local_set(b, T0);
@@ -1153,6 +1173,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_local_get(b, S0); w_global_set(b, rt.g_arg_sp);
                 w_local_get(b, T2);
             }
+            cg_bind_super(b, wm, rt, m, f, js_loc_base, T0);
         } else if c == IR_SUPER_CALL_SPREAD {
             w_local_set(b, T2); // args_arr
             w_local_set(b, T1); // new_target
@@ -1162,6 +1183,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_local_get(b, T2);
             w_local_get(b, T1);
             w_call(b, rt.fn_new_spread);
+            cg_bind_super(b, wm, rt, m, f, js_loc_base, T0);
         } else if c == IR_PRINT_STR_LIT {
             let ptr, len = rt_static_print_line(wm, rt, m, op.a);
             w_i32_const(b, ptr);
@@ -1236,6 +1258,17 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_push_static_str_atom(b, wm, rt, m, op.a);
             w_call(b, rt.fn_throw_err);
         } else if c == IR_RETURN {
+            if f.derived_this >= 0 {
+                // A returned object replaces this. Only undefined may
+                // fall through to the (possibly uninitialized) binding.
+                w_local_tee(b, T0); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
+                w_if(b, WT_I64); w_local_get(b, js_loc_base + f.derived_this); w_call(b, rt.fn_check_tdz);
+                w_else(b);
+                    w_is_objlike_local(b, T0); w_i32_eqz(b);
+                    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Invalid derived constructor return"); w_end(b);
+                    w_local_get(b, T0);
+                w_end(b);
+            }
             w_trace_leave(b, rt); w_return(b);
         } else if c == IR_AWAIT {
             w_call(b, rt.fn_await);

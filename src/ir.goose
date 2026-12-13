@@ -193,6 +193,8 @@ struct IrOp {
 }
 
 struct IrFunc {
+    derived_this: i64 = -1,
+    this_cell: i64 = -1,
     mapped_args: bool = false,
     field_key_count: i64 = 0,
     id: i64 = 0,
