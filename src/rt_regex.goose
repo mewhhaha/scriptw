@@ -74,21 +74,23 @@ fn emit_rt_regex_exec(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     // params: 0=re_val, 1=str_val
     // locals i32: 2=rp, 3=pat, 4=plen, 5=sp, 6=slen, 7=fmask, 8=start, 9=pi, 10=si, 11=pc, 12=sc, 13=ok, 14=q, 15=neg, 16=ci, 17=matched, 18=c_lo, 19=c_hi, 20=atom_end
     // locals i64: 21=sval, 22=arr
-    w_local_get(b, 0); w_i32_wrap_i64(b); w_local_set(b, 2);
+    w_has_tag_local(b, 0, TAG_OBJ); w_i32_eqz(b);
+    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected RegExp receiver"); w_end(b);
+    w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 2); w_i32_load(b, 0); w_i32_const(b, OK_REGEXP); w_i32_ne(b);
+    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected RegExp receiver"); w_end(b);
+    w_local_get(b, 1); rx_string(b, wm, rt, m, 21);
+    w_local_get(b, 21); w_i32_wrap_i64(b); w_local_tee(b, 5); w_i32_load(b, 0); w_local_set(b, 6);
     w_local_get(b, 2); w_i32_load(b, 24); w_local_tee(b, 3); w_i32_load(b, 0); w_local_set(b, 4);
     w_local_get(b, 2); w_i32_load(b, 28); w_local_set(b, 7);
-    w_local_get(b, 1); w_call(b, rt.fn_to_str); w_local_tee(b, 21);
-    w_i32_wrap_i64(b); w_local_tee(b, 5); w_i32_load(b, 0); w_local_set(b, 6);
-
-    // Starting position: lastIndex if global flag set, else 0.
-    w_local_get(b, 7); w_i32_const(b, 1); w_i32_and(b);
-    w_if(b, WT_I32); w_local_get(b, 2); w_i32_load(b, 32); w_else(b); w_i32_const(b, 0); w_end(b);
-    w_local_set(b, 8);
+    // Coerce even when lastIndex is ignored. Only global and sticky
+    // patterns update it, and those writes must throw on failure.
+    rx_last_key(b, wm, rt, m, 0); w_call(b, rt.fn_prop_get); w_call(b, rt.fn_to_num); w_i32_trunc_sat_f64_u(b);
+    w_i32_const(b, 0); w_local_get(b, 7); w_i32_const(b, 129); w_i32_and(b); w_select(b); w_local_set(b, 8);
 
     // Try matching at each start position 0..slen!
     w_block(b, WT_VOID);
     w_loop(b, WT_VOID);
-        w_local_get(b, 8); w_local_get(b, 6); w_i32_gt_s(b); w_br_if(b, 1);
+        w_local_get(b, 8); w_local_get(b, 6); w_i32_gt_u(b); w_br_if(b, 1);
         w_i32_const(b, 0); w_local_set(b, 9);
         w_local_get(b, 8); w_local_set(b, 10);
         w_i32_const(b, 1); w_local_set(b, 13); // ok = 1
@@ -236,9 +238,8 @@ fn emit_rt_regex_exec(wm: WasmModule&, rt: RtPlan&, m: Model&) {
 
         w_local_get(b, 13);
         w_if(b, WT_VOID);
-            // Match succeeded! Update lastIndex if global, return [matched_str] with .index and .input!
-            w_local_get(b, 7); w_i32_const(b, 1); w_i32_and(b);
-            w_if(b, WT_VOID); w_local_get(b, 2); w_local_get(b, 10); w_i32_store(b, 32); w_end(b);
+            w_local_get(b, 7); w_i32_const(b, 129); w_i32_and(b);
+            w_if(b, WT_VOID); rx_set_index(b, wm, rt, m, 0, 10); w_end(b);
             w_i32_const(b, 2); w_call(b, rt.fn_new_arr); w_local_tee(b, 22);
             w_local_get(b, 5); w_local_get(b, 8); w_local_get(b, 10); w_call(b, rt.fn_str_slice);
             w_call(b, rt.fn_arr_push); w_drop(b);
@@ -247,13 +248,17 @@ fn emit_rt_regex_exec(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
             w_local_get(b, 22); w_i32_wrap_i64(b); w_push_static_str(b, wm, rt, m, "input");
             w_local_get(b, 21); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
+            w_local_get(b, 22); w_i32_wrap_i64(b); w_push_static_str(b, wm, rt, m, "groups");
+            w_i64_const(b, JS_UNDEF); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
             w_local_get(b, 22); w_return(b);
         w_end(b);
 
+        w_local_get(b, 7); w_i32_const(b, 128); w_i32_and(b); w_br_if(b, 1);
         w_local_get(b, 8); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 8);
         w_br(b, 0);
     w_end(b); w_end(b);
-    w_local_get(b, 2); w_i32_const(b, 0); w_i32_store(b, 32);
+    w_local_get(b, 7); w_i32_const(b, 129); w_i32_and(b);
+    w_if(b, WT_VOID); rx_set_index(b, wm, rt, m, 0, -1); w_end(b);
     w_i64_const(b, JS_NULL);
     wm_set_func_body(wm, rt.fn_regex_exec, 19, 2, 0, b[..]);
 }
@@ -398,4 +403,126 @@ fn w_regex_accessors(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_get(b, 9); w_i32_load(b, 28); w_i32_const(b, rx_flag_mask(k)); w_i32_and(b); w_select(b); w_return(b);
         w_end(b);
     }
+}
+
+// RegExp algorithms use abstract ToString, including the error when
+// conversion of an object returns a Symbol.
+fn rx_string(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, dst: i64) {
+    w_i32_const(b, 2); w_call(b, rt.fn_to_prim); w_local_set(b, dst);
+    w_has_tag_local(b, dst, TAG_SYM);
+    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Cannot convert symbol to string"); w_end(b);
+    w_local_get(b, dst); w_call(b, rt.fn_to_str); w_local_set(b, dst);
+}
+
+fn rx_last_key(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, obj: i64) {
+    w_local_get(b, obj); w_push_static_str(b, wm, rt, m, "lastIndex");
+}
+
+fn rx_set_index(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, obj: i64, pos: i64) {
+    rx_last_key(b, wm, rt, m, obj);
+    if pos < 0 { w_i64_const(b, 0); }
+    else { w_local_get(b, pos); w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64); }
+    w_i32_const(b, 1); w_call(b, rt.fn_prop_set); w_drop(b);
+}
+
+fn rx_invoke(b: u8[>..]&, rt: const RtPlan&, receiver: i64, arg: i64, sp: i64) {
+    w_global_get(b, rt.g_arg_sp); w_local_tee(b, sp); w_local_get(b, arg); w_i64_store(b, 0);
+    w_local_get(b, sp); w_i32_const(b, 8); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
+    w_local_get(b, receiver); w_local_get(b, sp); w_i32_const(b, 1); w_i64_const(b, JS_UNDEF);
+    w_call(b, rt.fn_call); w_local_get(b, sp); w_global_set(b, rt.g_arg_sp);
+}
+
+// RegExpExec re-reads exec for every match, including custom matchers.
+fn emit_rt_regex_dispatch(wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    var b: u8[>..] = [];
+    w_local_get(b, 0); w_push_static_str(b, wm, rt, m, "exec"); w_call(b, rt.fn_prop_get); w_local_set(b, 3);
+    w_has_tag_local(b, 3, TAG_FN);
+    w_if(b, WT_VOID);
+        w_local_get(b, 3); rx_invoke(b, rt, 0, 1, 2); w_local_set(b, 3);
+        w_is_objlike_local(b, 3); w_local_get(b, 3); w_i64_const(b, JS_NULL); w_i64_eq(b); w_i32_or(b);
+        w_if(b, WT_VOID); w_local_get(b, 3); w_return(b); w_end(b);
+        w_type_error(b, wm, rt, m, "RegExp exec must return an object or null");
+    w_end(b);
+    w_local_get(b, 0); w_local_get(b, 1); w_call(b, rt.fn_regex_exec);
+    wm_set_func_body(wm, rt.fn_regex_dispatch, 1, 1, 0, b[..]);
+}
+
+fn rx_contains(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, flags: i64, flag: const u8[:]) {
+    w_local_get(b, flags); w_i32_wrap_i64(b); w_i32_const(b, rt_static_str(wm, rt, m, flag));
+    w_i32_const(b, 0); w_call(b, rt.fn_str_index_of); w_i32_const(b, -1); w_i32_ne(b);
+}
+
+// Advance by one UTF-16 code unit, or by a full surrogate pair in u/v mode.
+fn rx_advance(b: u8[>..]&, rt: const RtPlan&, str: i64, pos: i64, unicode: i64, tmp: i64) {
+    w_local_get(b, unicode);
+    w_if(b, WT_VOID);
+        w_local_get(b, str); w_i32_wrap_i64(b); w_local_get(b, pos); w_call(b, rt.fn_utf16_at); w_local_set(b, tmp);
+        rx_between(b, tmp, 0xd800, 0xdbff);
+        w_if(b, WT_VOID);
+            w_local_get(b, str); w_i32_wrap_i64(b); w_local_get(b, pos); w_i32_const(b, 1); w_i32_add(b);
+            w_call(b, rt.fn_utf16_at); w_local_set(b, tmp);
+            rx_between(b, tmp, 0xdc00, 0xdfff);
+            w_if(b, WT_VOID); w_local_get(b, pos); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, pos); w_end(b);
+        w_end(b);
+    w_end(b);
+    w_local_get(b, pos); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, pos);
+}
+
+fn w_regex_match_search(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_is_objlike_local(b, 1); w_i32_eqz(b);
+    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "RegExp receiver must be an object"); w_end(b);
+    w_bi_arg(b, 0); rx_string(b, wm, rt, m, 15);
+    w_bi_case(b, BI_REGEX_TEST);
+        w_local_get(b, 1); w_local_get(b, 15); w_call(b, rt.fn_regex_dispatch); w_i64_const(b, JS_NULL); w_i64_eq(b);
+        w_if(b, WT_I64); w_i64_const(b, JS_FALSE); w_else(b); w_i64_const(b, JS_TRUE); w_end(b); w_return(b);
+    w_end(b);
+    w_bi_case(b, BI_REGEX_SEARCH);
+        rx_last_key(b, wm, rt, m, 1); w_call(b, rt.fn_prop_get); w_local_tee(b, 16); w_i64_const(b, 0); w_i64_ne(b);
+        w_if(b, WT_VOID); rx_set_index(b, wm, rt, m, 1, -1); w_end(b);
+        w_local_get(b, 1); w_local_get(b, 15); w_call(b, rt.fn_regex_dispatch); w_local_set(b, 17);
+        rx_last_key(b, wm, rt, m, 1); w_call(b, rt.fn_prop_get); w_local_set(b, 18);
+        w_builtin_pair(b, rt, BI_OBJ_IS, 16, 18, 11); w_i64_const(b, JS_TRUE); w_i64_ne(b);
+        w_if(b, WT_VOID);
+            rx_last_key(b, wm, rt, m, 1); w_local_get(b, 16); w_i32_const(b, 1); w_call(b, rt.fn_prop_set); w_drop(b);
+        w_end(b);
+        w_local_get(b, 17); w_i64_const(b, JS_NULL); w_i64_eq(b);
+        w_if(b, WT_VOID); w_f64_const(b, -1.0); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
+        w_local_get(b, 17); w_push_static_str(b, wm, rt, m, "index"); w_call(b, rt.fn_prop_get); w_return(b);
+    w_end(b);
+    w_local_get(b, 1); w_push_static_str(b, wm, rt, m, "flags"); w_call(b, rt.fn_prop_get); rx_string(b, wm, rt, m, 16);
+    rx_contains(b, wm, rt, m, 16, "g"); w_i32_eqz(b);
+    w_if(b, WT_VOID); w_local_get(b, 1); w_local_get(b, 15); w_call(b, rt.fn_regex_dispatch); w_return(b); w_end(b);
+    rx_contains(b, wm, rt, m, 16, "u"); rx_contains(b, wm, rt, m, 16, "v"); w_i32_or(b); w_local_set(b, 5);
+    rx_set_index(b, wm, rt, m, 1, -1);
+    w_i32_const(b, 4); w_call(b, rt.fn_new_arr); w_local_set(b, 19);
+    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+        w_local_get(b, 1); w_local_get(b, 15); w_call(b, rt.fn_regex_dispatch); w_local_tee(b, 17);
+        w_i64_const(b, JS_NULL); w_i64_eq(b); w_br_if(b, 1);
+        w_local_get(b, 17); w_push_static_str(b, wm, rt, m, "0"); w_call(b, rt.fn_prop_get); rx_string(b, wm, rt, m, 18);
+        w_local_get(b, 19); w_local_get(b, 18); w_call(b, rt.fn_arr_push); w_drop(b);
+        w_local_get(b, 18); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_eqz(b);
+        w_if(b, WT_VOID);
+            rx_last_key(b, wm, rt, m, 1); w_call(b, rt.fn_prop_get); w_call(b, rt.fn_to_num); w_i32_trunc_sat_f64_u(b); w_local_set(b, 6);
+            rx_advance(b, rt, 15, 6, 5, 7); rx_set_index(b, wm, rt, m, 1, 6);
+        w_end(b);
+        w_br(b, 0);
+    w_end(b); w_end(b);
+    w_local_get(b, 19); w_i64_const(b, JS_NULL); w_local_get(b, 19); w_i32_wrap_i64(b); w_i32_load(b, 24); w_select(b); w_return(b);
+}
+
+fn w_string_pattern(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, sym: i64) {
+    w_local_get(b, 1); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
+    w_local_get(b, 1); w_i64_const(b, JS_NULL); w_i64_eq(b); w_i32_or(b);
+    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected string receiver"); w_end(b);
+    w_bi_arg(b, 0); w_local_set(b, 15);
+    w_local_get(b, 15); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
+    w_local_get(b, 15); w_i64_const(b, JS_NULL); w_i64_ne(b); w_i32_and(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 15); w_i64_const(b, TAG_SYM | sym); w_call(b, rt.fn_prop_get); w_local_set(b, 16);
+        w_has_method(b, wm, rt, m, 16);
+        w_if(b, WT_VOID); w_local_get(b, 16); rx_invoke(b, rt, 15, 1, 11); w_return(b); w_end(b);
+    w_end(b);
+    w_local_get(b, 1); rx_string(b, wm, rt, m, 17);
+    w_local_get(b, 15); w_i64_const(b, JS_UNDEF); w_call(b, rt.fn_regex_new); w_local_tee(b, 15);
+    w_i64_const(b, TAG_SYM | sym); w_call(b, rt.fn_prop_get); rx_invoke(b, rt, 15, 17, 11); w_return(b);
 }

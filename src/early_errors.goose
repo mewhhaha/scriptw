@@ -281,10 +281,74 @@ recursive fn ee_check_class(ec: EeChecker&, m: Model&, a: const Ast&, cid: i64, 
     ec.private_props.resize(mark, 0);
 }
 
+// The v grammar reserves punctuation inside nested class sets. A leading
+// caret negates the set and does not participate in a doubled punctuator.
+fn ee_regex_sets(pattern: const u8[:]) -> bool {
+    var depth: i64 = 0;
+    var start: i64 = 0;
+    var i: i64 = 0;
+    while i < pattern.len {
+        let c = pattern[i];
+        i += 1;
+        if c == '\\' {
+            if i >= pattern.len { return false; }
+            let escape = pattern[i];
+            i += 1;
+            if (escape == 'p' || escape == 'P' || escape == 'q' || escape == 'u') && i < pattern.len && pattern[i] == '{' {
+                i += 1;
+                while i < pattern.len && pattern[i] != '}' {
+                    if pattern[i] == '\\' { i += 1; }
+                    i += 1;
+                }
+                if i >= pattern.len { return false; }
+                i += 1;
+            }
+        } else if c == '[' {
+            depth += 1;
+            if i < pattern.len && pattern[i] == '^' { i += 1; }
+            start = i;
+        } else if c == ']' {
+            if depth == 0 { return false; }
+            depth -= 1;
+        } else if depth > 0 {
+            if c == '(' || c == ')' || c == '{' || c == '}' || c == '/' || c == '|' { return false; }
+            if c == '-' || (c == '&' && i < pattern.len && pattern[i] == '&') {
+                if i == start + 1 { return false; }
+                if i < pattern.len && pattern[i] == c {
+                    i += 1;
+                    if i < pattern.len && pattern[i] == c { return false; }
+                }
+                if i >= pattern.len || pattern[i] == ']' { return false; }
+                start = i;
+            } else if i < pattern.len && c == pattern[i] {
+                for reserved in "!#$%*+,.:;<=>?@^\x60~" { if c == reserved { return false; } }
+            }
+        }
+    }
+    return depth == 0;
+}
+
+fn ee_regex_literal(m: const Model&, pattern: i64, options: i64) -> bool {
+    let flags = model_atom_bytes(m, options);
+    var seen: i64 = 0;
+    let valid: const u8[:] = "dgimsuvy";
+    for c in flags {
+        var bit: i64 = 0;
+        for i in valid.len { if c == valid[i] { bit = 1 << i; } }
+        if bit == 0 || (seen & bit) != 0 { return false; }
+        seen |= bit;
+    }
+    if (seen & 96) == 96 { return false; }
+    if (seen & 64) != 0 { return ee_regex_sets(model_atom_bytes(m, pattern)); }
+    return true;
+}
+
 recursive fn ee_check_expr(ec: EeChecker&, m: Model&, a: const Ast&, eid: i64, ctx: EeCtx) {
     if eid < 0 { return; }
     let e = a.exprs[eid];
-    if e.kind == EXPR_IDENT && e.a == ATOM_ARGUMENTS && ctx.forbid_arguments {
+    if e.kind == EXPR_REGEX && !ee_regex_literal(m, e.a, e.b) {
+        model_error(m, DIAG_EARLY, e.pos, "invalid regular expression flags or character class");
+    } else if e.kind == EXPR_IDENT && e.a == ATOM_ARGUMENTS && ctx.forbid_arguments {
         model_error(m, DIAG_EARLY, e.pos, "arguments is not allowed in a class initializer");
     } else if e.kind == EXPR_SUPER {
         model_error(m, DIAG_EARLY, e.pos, "expected super call or property access");
