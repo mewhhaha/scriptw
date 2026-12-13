@@ -12,6 +12,7 @@ import rt_typed;
 import rt_array;
 import rt_sort;
 import rt_collection;
+import rt_iterator;
 
 // Inline helper: define a non-constructible builtin method on target_ptr (stored in i32 local `obj_loc`),
 // using local 3 as scratch fn ptr so `.name` and `OF_NO_CTOR` are always set!
@@ -60,12 +61,14 @@ fn w_def_ctor(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, g_loc: i64, 
     w_global_get(b, proto_g); w_i64_extend_i32_u(b); w_i64_const(b, if bi == BI_ARR_CTOR { TAG_ARR } else { TAG_OBJ }); w_i64_or(b);
     w_i32_const(b, 0);
     w_call(b, rt.fn_prop_def_raw);
-    // proto.constructor = ctor
-    w_global_get(b, proto_g);
-    w_push_static_str_atom(b, wm, rt, m, ATOM_CONSTRUCTOR);
-    w_local_get(b, c_loc); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
-    w_i32_const(b, PDF_WRITABLE | PDF_CONFIG);
-    w_call(b, rt.fn_prop_def_raw);
+    if bi != BI_IT_CTOR {
+        // proto.constructor = ctor
+        w_global_get(b, proto_g);
+        w_push_static_str_atom(b, wm, rt, m, ATOM_CONSTRUCTOR);
+        w_local_get(b, c_loc); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
+        w_i32_const(b, PDF_WRITABLE | PDF_CONFIG);
+        w_call(b, rt.fn_prop_def_raw);
+    }
     // ctor.name = name
     w_local_get(b, c_loc);
     w_push_static_str_atom(b, wm, rt, m, ATOM_NAME);
@@ -182,8 +185,34 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_tee(b, 1);
     w_i64_const(b, TAG_SYM | SYM_ITERATOR); w_named_intrinsic(b, wm, rt, m, "[Symbol.iterator]", BI_ITER_SELF, 0);
     w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
-    w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
-    w_push_static_str(b, wm, rt, m, "Iterator"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+    w_local_get(b, 1); w_global_set(b, rt.g_iterator_proto);
+    w_def_ctor(b, wm, rt, m, 0, 2, "Iterator", BI_IT_CTOR, 0, rt.g_iterator_proto);
+    w_local_get(b, 2); w_global_set(b, rt.g_iterator_ctor);
+    w_def_builtin(b, wm, rt, m, 2, "from", BI_IT_FROM, 1);
+    w_def_builtin(b, wm, rt, m, 1, "every", BI_IT_EVERY, 1);
+    w_def_builtin(b, wm, rt, m, 1, "some", BI_IT_SOME, 1);
+    w_def_builtin(b, wm, rt, m, 1, "find", BI_IT_FIND, 1);
+    w_def_builtin(b, wm, rt, m, 1, "forEach", BI_IT_EACH, 1);
+    w_def_builtin(b, wm, rt, m, 1, "reduce", BI_IT_REDUCE, 1);
+    w_def_builtin(b, wm, rt, m, 1, "toArray", BI_IT_ARRAY, 0);
+    w_def_builtin(b, wm, rt, m, 1, "includes", BI_IT_INCLUDES, 1);
+    w_def_builtin(b, wm, rt, m, 1, "join", BI_IT_JOIN, 1);
+    for j in 2 {
+        w_local_get(b, 1); w_push_static_str_atom(b, wm, rt, m, ATOM_CONSTRUCTOR);
+        if j == 0 { w_named_intrinsic(b, wm, rt, m, "get constructor", BI_IT_GET_CTOR, 0); }
+        else { w_named_intrinsic(b, wm, rt, m, "set constructor", BI_IT_SET_CTOR, 1); }
+        w_i32_const(b, PDF_ACCESSOR | PDF_CONFIG | (j << 31)); w_call(b, rt.fn_prop_def_raw);
+        w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
+        if j == 0 { w_named_intrinsic(b, wm, rt, m, "get [Symbol.toStringTag]", BI_IT_GET_TAG, 0); }
+        else { w_named_intrinsic(b, wm, rt, m, "set [Symbol.toStringTag]", BI_IT_SET_TAG, 1); }
+        w_i32_const(b, PDF_ACCESSOR | PDF_CONFIG | (j << 31)); w_call(b, rt.fn_prop_def_raw);
+    }
+    w_local_get(b, 1); w_i64_const(b, TAG_SYM | 14);
+    w_named_intrinsic(b, wm, rt, m, "[Symbol.dispose]", BI_IT_DISPOSE, 0);
+    w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+    w_local_get(b, 1); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_tee(b, 2); w_global_set(b, rt.g_wrap_iter_proto);
+    w_def_builtin(b, wm, rt, m, 2, "next", BI_IT_WRAP_NEXT, 0);
+    w_def_builtin(b, wm, rt, m, 2, "return", BI_IT_WRAP_RETURN, 0);
     emit_generator_prototypes(b, wm, rt, m, false);
     emit_generator_prototypes(b, wm, rt, m, true);
     w_iterator_proto(b, wm, rt, m, rt.g_array_iter_proto, BI_ARR_ITER_NEXT, "Array Iterator");
@@ -960,18 +989,6 @@ fn w_iterator_alias(b: u8[>..]&, rt: const RtPlan&) {
     w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
 }
 
-// The builtin dispatcher holds the iteration value in 17 and done in 18.
-fn w_make_iterator_result(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
-    w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_local_tee(b, 19); w_i32_wrap_i64(b); w_local_set(b, 10);
-    w_local_get(b, 10); w_push_static_str_atom(b, wm, rt, m, ATOM_VALUE); w_local_get(b, 17); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
-    w_local_get(b, 10); w_push_static_str_atom(b, wm, rt, m, ATOM_DONE); w_local_get(b, 18); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
-}
-
-fn w_iterator_result(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
-    w_make_iterator_result(b, wm, rt, m);
-    w_local_get(b, 19); w_return(b);
-}
-
 // Map and Set keep a cursor in the append-only entry sequence. Deleted
 // entries stay in place, so deletion and growth cannot invalidate the cursor.
 fn emit_collection_iterator(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, is_set: bool) {
@@ -1081,6 +1098,7 @@ fn emit_array_iterator_methods(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Mod
         w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Invalid typed array"); w_end(b);
         w_local_get(b, 0); w_i32_const(b, BI_TARR_VALUES - BI_ARR_VALUES); w_i32_sub(b); w_local_set(b, 0);
     w_end(b);
+    emit_iterator_methods(b, wm, rt, m);
     w_bi_case(b, BI_ITER_SELF); w_local_get(b, 1); w_return(b); w_end(b);
     w_local_get(b, 0); w_i32_const(b, BI_ARR_VALUES); w_i32_sub(b); w_i32_const(b, 2); w_i32_le_u(b);
     w_if(b, WT_VOID);

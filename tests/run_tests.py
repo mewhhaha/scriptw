@@ -1238,6 +1238,23 @@ print(Array.prototype.slice.call(src).join(","));
         False,
     ),
     (
+        "iterator_wrappers_and_consumers",
+        """
+let reads = 0, calls = 0, closed = 0;
+const src = { get next() {
+  reads++;
+  return function() { return {value: ++calls, done: calls > 4}; };
+}, return() { closed++; return {}; } };
+const it = Iterator.from(src);
+print(it instanceof Iterator, reads, calls);
+print(it.find((x, i) => i === 1), reads, calls, closed);
+print(Iterator.from("cat").toArray().join("-"));
+print(Iterator.from([1, 2, 3]).reduce((acc, x, i) => acc + x * i));
+try { Iterator.from(src).every(() => { throw "stop"; }); } catch (e) { print(e, closed); }
+""",
+        False,
+    ),
+    (
         "flatten_order_and_depth",
         """
 const nested = [[,1], [2, [,3, [4]]]];
