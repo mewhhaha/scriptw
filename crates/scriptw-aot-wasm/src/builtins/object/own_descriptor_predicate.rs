@@ -30,7 +30,7 @@ impl FunctionBuilder<'_> {
                 self.emit_builtin_arg_to_value(0, &key_value, function);
             }
         }
-        if !self.is_pruned_runtime() {
+        if !self.is_pruned_for_size() {
             // When both operands are already an actual OrdinaryObject and a String,
             // neither ToObject nor ToPropertyKey can observe or throw, regardless of
             // the spec's coercion order between the static and prototype forms.
@@ -109,7 +109,7 @@ impl FunctionBuilder<'_> {
         };
         self.emit_own_property_enumerability(&object, &key, boolean, enumerable, function)?;
         key.clear(function);
-        if !self.is_pruned_runtime() {
+        if !self.is_pruned_for_size() {
             self.pop_control(ControlFrameKind::If);
             function.instruction(&Instruction::End);
         }

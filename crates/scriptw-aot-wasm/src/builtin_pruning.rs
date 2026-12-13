@@ -23,6 +23,9 @@ pub enum WasiBuiltinPruning {
     /// reflection inspection is present).
     #[default]
     Auto,
+    /// The caller has audited computed keys. All builtin names used at
+    /// runtime occur as static names or literals in the program.
+    Static,
     /// Prune entire unreferenced builtin families (Temporal, Intl, RegExp,
     /// Date, Map/Set, Promise, Atomics, WebStreams, unused TypedArrays, etc.)
     /// while retaining every method of referenced families.
@@ -46,6 +49,7 @@ pub(crate) struct ScriptReachability {
     pub(crate) has_class: bool,
     pub(crate) has_module_namespace: bool,
     pub(crate) has_instanceof: bool,
+    pub(crate) has_computed_key: bool,
 }
 
 /// Concrete pruned builtin selection shared by a WASI build's `R_pruned` and `P`.
@@ -56,6 +60,7 @@ pub(crate) struct PrunedBuiltins {
     pub(crate) uses_module_namespace: bool,
     pub(crate) uses_arguments_object: bool,
     pub(crate) uses_legacy_reflection: bool,
+    pub(crate) optimize_for_size: bool,
 }
 
 /// Builtin selection policy passed to module assembly.
@@ -397,6 +402,15 @@ impl PrunedBuiltins {
         mode: WasiBuiltinPruning,
         audit: &ProgramLegacyReflectionAudit,
     ) -> Result<Self, crate::EmitError> {
+        Self::for_script_with_goal(script, mode, audit, true)
+    }
+
+    pub(crate) fn for_script_with_goal(
+        script: &ScriptIr,
+        mode: WasiBuiltinPruning,
+        audit: &ProgramLegacyReflectionAudit,
+        optimize_for_size: bool,
+    ) -> Result<Self, crate::EmitError> {
         let mut host_builtins = script.host_builtins.clone();
         if host_builtins.contains(&HostBuiltinId::CreateHTMLDDA)
             && !host_builtins.contains(&HostBuiltinId::HTMLDDA)
@@ -433,6 +447,7 @@ impl PrunedBuiltins {
                 uses_module_namespace: true,
                 uses_arguments_object: true,
                 uses_legacy_reflection: true,
+                optimize_for_size,
             });
         }
 
@@ -496,7 +511,12 @@ impl PrunedBuiltins {
             || has_name("getOwnPropertyDescriptors")
             || has_name("getOwnPropertySymbols");
 
-        let prune_methods = mode == WasiBuiltinPruning::Auto && !reflection_inspection;
+        let prune_methods = !reflection_inspection
+            && match mode {
+                WasiBuiltinPruning::Auto => !reach.has_computed_key,
+                WasiBuiltinPruning::Static => true,
+                WasiBuiltinPruning::Families | WasiBuiltinPruning::Full => false,
+            };
 
         let guard_has_family = |pred: fn(BuiltinFamily) -> bool| {
             guard_builtins.iter().any(|&b| pred(classify_family(b)))
@@ -929,6 +949,7 @@ impl PrunedBuiltins {
             uses_module_namespace,
             uses_arguments_object,
             uses_legacy_reflection,
+            optimize_for_size,
         })
     }
 }

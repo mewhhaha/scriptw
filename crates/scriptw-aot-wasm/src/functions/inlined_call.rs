@@ -577,7 +577,7 @@ impl FunctionBuilder<'_> {
         } else {
             None
         };
-        let use_dynamic_helper = !self.is_pruned_runtime()
+        let use_dynamic_helper = !self.is_pruned_for_size()
             && plan.as_ref().is_some_and(|p| {
                 p.uses_dynamic_helper(&json.entries)
                     && self.runtime_helper_base.is_some()

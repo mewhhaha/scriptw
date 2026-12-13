@@ -3,6 +3,7 @@ use scriptw_engine::{
     ObservedJsValue, PrecompiledEmbeddedProgram, RealmBuilder, RunOutcome,
 };
 use std::ffi::OsStr;
+use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -10,6 +11,15 @@ use std::process::ExitCode;
 const USAGE: &str = "Usage: scriptw-run <image.swep>";
 #[cfg(feature = "standalone-only")]
 const USAGE: &str = "Usage: scriptw-run <image.swep> (standalone images only)";
+
+fn write_stdout_line(text: impl std::fmt::Display) {
+    if let Err(error) = writeln!(std::io::stdout().lock(), "{text}") {
+        // HostHooks::print_line cannot return an error to the evaluator.
+        // Never report a successful run after losing any of its output.
+        let _ = writeln!(std::io::stderr(), "cannot write to stdout: {error}");
+        std::process::exit(1);
+    }
+}
 
 struct StdoutHostHooks;
 
@@ -19,12 +29,12 @@ impl HostHooks for StdoutHostHooks {
     }
 
     fn print_line(&self, text: &str) {
-        println!("{text}");
+        write_stdout_line(text);
     }
 }
 
 fn main() -> ExitCode {
-    match run(|_| {}) {
+    match run(|_| {}, cfg!(target_os = "linux")) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");
@@ -33,7 +43,7 @@ fn main() -> ExitCode {
     }
 }
 
-pub(crate) fn run(phase: impl FnMut(&'static str)) -> Result<(), String> {
+pub(crate) fn run(phase: impl FnMut(&'static str), exit_after_output: bool) -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
     let image = args
         .next()
@@ -43,13 +53,13 @@ pub(crate) fn run(phase: impl FnMut(&'static str)) -> Result<(), String> {
     }
     match image.to_str() {
         Some("--help") => {
-            println!(
+            write_stdout_line(format_args!(
                 "{USAGE}\n\nRun a trusted image from scriptw precompile. Keep the image file unchanged during execution."
-            );
+            ));
             Ok(())
         }
         Some("--version") => {
-            println!("scriptw-run {}", env!("CARGO_PKG_VERSION"));
+            write_stdout_line(concat!("scriptw-run ", env!("CARGO_PKG_VERSION")));
             Ok(())
         }
         _ => {
@@ -60,18 +70,22 @@ pub(crate) fn run(phase: impl FnMut(&'static str)) -> Result<(), String> {
                     path.display()
                 ));
             }
-            run_image(path, phase)
+            run_image(path, phase, exit_after_output)
         }
     }
 }
 
 #[allow(unsafe_code)]
-fn run_image(path: &Path, mut phase: impl FnMut(&'static str)) -> Result<(), String> {
+fn run_image(
+    path: &Path,
+    mut phase: impl FnMut(&'static str),
+    exit_after_output: bool,
+) -> Result<(), String> {
     phase("startup");
     // SAFETY: Invoking the runner supplies a trusted, same-build producer
     // image and promises to keep the opened inode unchanged until exit.
     // Every derived Wasmtime owner is scoped to this invocation.
-    let image = unsafe { PrecompiledEmbeddedProgram::from_file(path) };
+    let image = unsafe { PrecompiledEmbeddedProgram::from_file_for_single_run(path) };
     #[cfg(not(feature = "standalone-only"))]
     let image = image.map_err(|error| error.to_string())?;
     // A linked image can fail receipt validation before we get a typed
@@ -123,7 +137,16 @@ fn run_image(path: &Path, mut phase: impl FnMut(&'static str)) -> Result<(), Str
                 backend_used: observed.backend_used,
                 note: format_completion(&value),
             };
-            println!("run outcome: {outcome:?}");
+            write_stdout_line(format_args!("run outcome: {outcome:?}"));
+            if exit_after_output {
+                // In the single-shot runner the kernel can reclaim the store,
+                // engine and image mappings together. The diagnostic runner
+                // returns normally to measure teardown.
+                std::io::stdout()
+                    .flush()
+                    .map_err(|error| format!("cannot flush stdout: {error}"))?;
+                std::process::exit(0);
+            }
             Ok(())
         }
         ObservedCompletion::Throw(value) => {

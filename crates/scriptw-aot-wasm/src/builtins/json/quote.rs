@@ -15,7 +15,7 @@ impl FunctionBuilder<'_> {
         let output = StringAccumulatorCursor::open_with_mode(
             accumulator,
             self.runtime_helper_base,
-            self.is_pruned_runtime(),
+            self.is_pruned_for_size(),
             s,
             f,
         );
@@ -139,7 +139,7 @@ impl FunctionBuilder<'_> {
         let output = StringAccumulatorCursor::open_with_mode(
             accumulator,
             self.runtime_helper_base,
-            self.is_pruned_runtime(),
+            self.is_pruned_for_size(),
             s,
             f,
         );
@@ -155,7 +155,7 @@ impl FunctionBuilder<'_> {
         let output = StringAccumulatorCursor::open_with_mode(
             accumulator,
             self.runtime_helper_base,
-            self.is_pruned_runtime(),
+            self.is_pruned_for_size(),
             s,
             f,
         );
@@ -193,7 +193,7 @@ impl FunctionBuilder<'_> {
         let output = StringAccumulatorCursor::open_with_mode(
             accumulator,
             self.runtime_helper_base,
-            self.is_pruned_runtime(),
+            self.is_pruned_for_size(),
             s,
             f,
         );
@@ -285,7 +285,7 @@ impl FunctionBuilder<'_> {
         let output = StringAccumulatorCursor::open_with_mode(
             accumulator,
             self.runtime_helper_base,
-            self.is_pruned_runtime(),
+            self.is_pruned_for_size(),
             s,
             f,
         );
@@ -350,7 +350,7 @@ impl FunctionBuilder<'_> {
         let output = StringAccumulatorCursor::open_with_mode(
             accumulator,
             self.runtime_helper_base,
-            self.is_pruned_runtime(),
+            self.is_pruned_for_size(),
             s,
             f,
         );
@@ -445,7 +445,7 @@ impl FunctionBuilder<'_> {
 
         // Fast Latin-1 input path. Pruned builds omit the duplicate Latin-1
         // escape loop and reuse the single UTF-16 loop via `EnsureStringCodeUnits`.
-        let pruned = self.is_pruned_runtime();
+        let pruned = self.is_pruned_for_size();
         if !pruned {
             self.emit_string_is_latin1_i32(string, f);
             self.open_frame(ControlFrameKind::If, f);
@@ -1141,7 +1141,7 @@ impl FunctionBuilder<'_> {
         length.load(f);
         f.instruction(&Instruction::I32GeU);
         self.emit_branch_if_to_target(done, f);
-        if self.is_pruned_runtime() {
+        if self.is_pruned_for_size() {
             if let Some(base) = self.runtime_helper_base {
                 output.append_json_plain_run(units, index, length, base, s, f);
                 index.load(f);

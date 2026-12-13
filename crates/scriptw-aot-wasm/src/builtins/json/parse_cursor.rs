@@ -24,7 +24,7 @@ impl<'a> JsonCursor<'a> {
         f: &mut Function,
     ) -> Self {
         let s = builder.runtime_schema();
-        let pruned_utf16_only = builder.is_pruned_runtime();
+        let pruned_utf16_only = builder.is_pruned_for_size();
         let bytes = s
             .reserve_gc_local::<ByteArray, Nullable>(f)
             .initialize_null(s, f);

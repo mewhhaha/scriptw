@@ -115,7 +115,7 @@ impl FunctionBuilder<'_> {
         let helper_base = self
             .runtime_helper_base()
             .expect("native string search requires its registered find helper");
-        let pruned = self.is_pruned_runtime();
+        let pruned = self.is_pruned_for_size();
         if !pruned {
             self.emit_string_is_latin1_i32(input, f);
             self.open_frame(ControlFrameKind::If, f);
@@ -1065,7 +1065,7 @@ impl FunctionBuilder<'_> {
         let needle_len32 = s.reserve_i32_local(f);
         self.emit_string_length_i32(&needle, f);
         needle_len32.store(f);
-        if !self.is_pruned_runtime() {
+        if !self.is_pruned_for_size() {
             needle_len32.load(f);
             f.instruction(&Instruction::I32Const(1));
             f.instruction(&Instruction::I32Eq);

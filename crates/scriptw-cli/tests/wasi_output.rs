@@ -158,6 +158,19 @@ fn wasi_builds_and_executes_minimal_and_heap_scripts() {
 }
 
 #[test]
+fn wasi_retains_dynamically_named_prototype_methods() {
+    let wasm = build_wasi_cli(
+        r#"function name(s) { return s.slice(1); }
+           print("hey"[name("_toUpperCase")]());"#,
+        "computed-method.js",
+        &[],
+    );
+    let result = run_wasi_module(&wasm, b"");
+    assert_eq!(result.exit_code, 0, "{result:?}");
+    assert_eq!(result.stdout, "HEY\n");
+}
+
+#[test]
 fn wasi_installs_number_parsers_without_global_references() {
     for mode in ["auto", "families"] {
         let wasm = build_wasi_cli(
@@ -238,7 +251,7 @@ fn wasi_catches_malformed_uri_without_an_explicit_error_constructor() {
 }
 
 #[test]
-fn wasi_top_three_product_module_executes_with_stdin_and_beats_scriptc_size() {
+fn wasi_top_three_product_executes_in_both_modes_and_static_build_beats_scriptc_size() {
     let source = r#"import { readByte } from "stdin";
 
 function readInput() {
@@ -265,20 +278,33 @@ export function topThreeProduct(input) {
 
 print(topThreeProduct(readInput()));
 "#;
-    let wasm = build_wasi_cli(source, "top_three_product.mjs", &["--module"]);
-    eprintln!("top_three_product.mjs WASI size = {} bytes", wasm.len());
-    assert!(
-        wasm.len() < 451_157,
-        "expected top-three-product.mjs WASI output ({} B) to be smaller than scriptc (451,157 B)",
-        wasm.len()
-    );
+    // The accumulator is indexed by the result of map(Number). Its callback
+    // parameter loses that fact in the IR. Exercise the conservative default
+    // as well as the audited static-name build used for size comparisons.
+    for mode in ["auto", "static"] {
+        let wasm = build_wasi_cli(
+            source,
+            "top_three_product.mjs",
+            &["--module", "--pruning", mode],
+        );
+        eprintln!(
+            "top_three_product.mjs {mode} WASI size = {} bytes",
+            wasm.len()
+        );
+        if mode == "static" {
+            assert!(
+                wasm.len() < 451_157,
+                "expected static top-three-product.mjs WASI output ({} B) to be smaller than scriptc (451,157 B)",
+                wasm.len()
+            );
+        }
 
-    // Input frequencies: 3 appears 3x, 2 appears 3x, 1 appears 3x, 4 appears 1x -> 3 * 2 * 1 = 6.
-    // Use distinct counts so tie-breaking is unambiguous: 5 (4x), 3 (3x), 2 (2x), 9 (1x) -> 5*3*2 = 30.
-    let run = run_wasi_module(&wasm, b"5\n3\n5\n2\n3\n5\n9\n2\n3\n5");
-    assert_eq!(run.exit_code, 0, "stderr={}", run.stderr);
-    assert_eq!(run.stdout, "30\n");
-    assert!(run.stderr.is_empty());
+        // Distinct counts make tie breaking unambiguous. 5, 3 and 2 win.
+        let run = run_wasi_module(&wasm, b"5\n3\n5\n2\n3\n5\n9\n2\n3\n5");
+        assert_eq!(run.exit_code, 0, "{mode} stderr={}", run.stderr);
+        assert_eq!(run.stdout, "30\n", "{mode}");
+        assert!(run.stderr.is_empty());
+    }
 }
 
 #[test]

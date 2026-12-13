@@ -1166,7 +1166,7 @@ impl FunctionBuilder<'_> {
         pending: &CompletionLocals,
         f: &mut Function,
     ) -> Result<(), EmitError> {
-        if self.is_pruned_runtime() {
+        if self.is_pruned_for_size() {
             present.set_constant(0, f);
             let key = self.emit_array_native_index_key(index, f)?;
             self.emit_object_has_property_i32(source, &key, present, f)?;
@@ -1225,7 +1225,7 @@ impl FunctionBuilder<'_> {
         pending: &CompletionLocals,
         f: &mut Function,
     ) -> Result<(), EmitError> {
-        if self.is_pruned_runtime() {
+        if self.is_pruned_for_size() {
             return self.emit_array_callback_vector_call(callback, this_arg, arguments, pending, f);
         }
         let handled =
@@ -1261,7 +1261,7 @@ impl FunctionBuilder<'_> {
         present: I32Local,
         f: &mut Function,
     ) -> Result<(), EmitError> {
-        if self.is_pruned_runtime() {
+        if self.is_pruned_for_size() {
             present.set_constant(0, f);
             let key = self.emit_array_native_index_key(index, f)?;
             self.emit_object_has_property_i32(source, &key, present, f)?;
@@ -1503,7 +1503,7 @@ impl FunctionBuilder<'_> {
         default_species: Option<I32Local>,
         f: &mut Function,
     ) -> Result<(), EmitError> {
-        if (default_species.is_none() || self.is_pruned_runtime())
+        if (default_species.is_none() || self.is_pruned_for_size())
             && self.runtime_helper_base.is_some()
         {
             if let Some(flag) = default_species {
@@ -1585,7 +1585,7 @@ impl FunctionBuilder<'_> {
         // The intrinsic proof and the observable species lookup both use
         // the same ArrayCreate body when they select the default.
         let create_default = self.open_frame(ControlFrameKind::Block, f);
-        if !self.is_pruned_runtime() || default_species.is_some() {
+        if !self.is_pruned_for_size() || default_species.is_some() {
             self.emit_array_default_species_proof(
                 source,
                 length,
@@ -2497,7 +2497,7 @@ impl FunctionBuilder<'_> {
         count.store(f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        let pruned = self.is_pruned_runtime();
+        let pruned = self.is_pruned_for_size();
         let default_species = (!pruned).then(|| s.reserve_i32_local(f));
         self.emit_array_species_create_with_default_flag(
             &receiver,
@@ -4804,7 +4804,7 @@ impl FunctionBuilder<'_> {
             }
         }
         let joined = self.open_frame(ControlFrameKind::Block, f);
-        if !self.is_pruned_runtime() && matches!(operation, ArrayStringOperation::Join) {
+        if !self.is_pruned_for_size() && matches!(operation, ArrayStringOperation::Join) {
             match &receiver_kind {
                 ToLocaleStringReceiverKind::ArrayLike => {
                     let handled =
@@ -4818,7 +4818,7 @@ impl FunctionBuilder<'_> {
         }
         let text = string_buffer::ArrayStringBuffer::new_with_mode(
             s,
-            self.is_pruned_runtime(),
+            self.is_pruned_for_size(),
             self.runtime_helper_base,
             f,
         );

@@ -484,7 +484,7 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) {
         let s = self.runtime_schema();
-        if self.is_pruned_runtime() {
+        if self.is_pruned_for_size() {
             if let Some(base) = self.runtime_helper_base {
                 unit.set_constant(-1, f);
                 pos.load(f);
@@ -940,7 +940,7 @@ impl FunctionBuilder<'_> {
         // Sparse (`(raw_len >> 4) > escape_count`): locate each subsequent `\`
         // with `CodeUnitFind` and bulk-copy plain spans.
         // Dense: tight register-resident loop with one branch per plain unit.
-        if !self.is_pruned_runtime() {
+        if !self.is_pruned_for_size() {
             raw_len.load(f);
             f.instruction(&Instruction::I32Const(4));
             f.instruction(&Instruction::I32ShrU);
@@ -1063,7 +1063,7 @@ impl FunctionBuilder<'_> {
             f.branch_if_to_label(dense_loop);
             f.instruction(&Instruction::End); // end dense_loop
         }
-        if !self.is_pruned_runtime() {
+        if !self.is_pruned_for_size() {
             f.instruction(&Instruction::End);
         }
 

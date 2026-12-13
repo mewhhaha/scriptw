@@ -168,11 +168,11 @@
     },
     {
       "path": "crates/scriptw-aot-wasm/src/emit.rs",
-      "sha256": "ad00dcdd3cfaccb26ac454435e10226c37580250d2b828a13585c52b9df28935"
+      "sha256": "0d181e61748f209aa21309d1606fa0c3b6ea1f1c9a99346c8f1121fb23cb6f1e"
     },
     {
       "path": "crates/scriptw-aot-wasm/src/emit/module_assembly.rs",
-      "sha256": "5bc1f0c2707cfdea38f589c8125458ac4ff841da3b0dcbe4ec509873c18479b4"
+      "sha256": "f31e3b89843e19dfeff29e6ff4013e156d8b9b0f13ef0e2d7d0611efbfe81b5c"
     },
     {
       "path": "crates/scriptw-intl/src/collator_image/projection/rows.rs",
@@ -257,5 +257,5 @@
   "utf16_policy": "direct pinned compare_utf16; isolated units have ICU replacement weights, valid pairs are scalar; raw units preserved; no lexical tie-breaker",
   "available_locales_count": null,
   "available_sort_collations_count": null,
-  "data_sha256": "0cac2ac5f6be4dd3902ba2694f95b64e74b69b3772a245484072fff617b2f18b"
+  "data_sha256": "fc6f587ba362873aaf3062fccc86a502be1b849f27d7e2b6de2d18bf1ff0d80f"
 }

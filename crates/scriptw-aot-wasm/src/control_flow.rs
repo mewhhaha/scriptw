@@ -9480,7 +9480,7 @@ impl<'a> FunctionBuilder<'a> {
                 );
         }
         let emit_dense_lane = !self.in_builtin_fallback_region()
-            && !self.is_pruned_runtime()
+            && !self.is_pruned_for_size()
             && matches!(&lifecycle, SyncForOfIterationLifecycleLocals::Assignment(_));
         let fast_array = if emit_dense_lane {
             self.emit_for_of_array_acquire_call(&source, function)?

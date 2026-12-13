@@ -90,14 +90,14 @@
         "sha256": "8a6e8e0f201da7f1ef56f27460731a017f7d1480433fdbe9c1568e0719e2c5fa"
       },
       {
-        "bytes": 143042,
+        "bytes": 143590,
         "path": "crates/scriptw-aot-wasm/src/emit.rs",
-        "sha256": "ad00dcdd3cfaccb26ac454435e10226c37580250d2b828a13585c52b9df28935"
+        "sha256": "0d181e61748f209aa21309d1606fa0c3b6ea1f1c9a99346c8f1121fb23cb6f1e"
       },
       {
-        "bytes": 126400,
+        "bytes": 126501,
         "path": "crates/scriptw-aot-wasm/src/emit/module_assembly.rs",
-        "sha256": "5bc1f0c2707cfdea38f589c8125458ac4ff841da3b0dcbe4ec509873c18479b4"
+        "sha256": "f31e3b89843e19dfeff29e6ff4013e156d8b9b0f13ef0e2d7d0611efbfe81b5c"
       },
       {
         "bytes": 37057,
@@ -277,7 +277,7 @@
       {
         "bytes": 25988,
         "path": "crates/scriptw-intl/data/datetime-cldr-47/kernel-identity.json",
-        "sha256": "09b71d9818b0be306bd7da8107a34224122ac69212be08bb10b471eaa3afeba3"
+        "sha256": "5c2a509d6704a9d47a818f0a8e4dbf38774d972c2a0d9053d650d0db16dab48c"
       },
       {
         "bytes": 4610,
@@ -297,7 +297,7 @@
       {
         "bytes": 21807,
         "path": "crates/scriptw-intl/data/iana-tzdb-2026a/manifest.json",
-        "sha256": "b877df340d896b0956db0a19b77769851071aba91d03619c0232e339e283145c"
+        "sha256": "cc056ebd876cfd43337a1fcc04eb0d1be36a26384e3d673ca4336f6dd4b87f1f"
       },
       {
         "bytes": 51680,
@@ -512,7 +512,7 @@
       {
         "bytes": 328,
         "path": "crates/scriptw-intl/src/provider/datetime/identity.rs",
-        "sha256": "4362b4bace43651e6108610379732da104c1e29ad51c8ba2cbd63f6ea55e0daa"
+        "sha256": "13a607db6e693f4c45e67b8eb85b68fcd6bf26393c24c84991505f51bc1c2746"
       },
       {
         "bytes": 8582,
@@ -722,7 +722,7 @@
       {
         "bytes": 565,
         "path": "crates/scriptw-intl/src/provider/named_time_zones/identity.rs",
-        "sha256": "3a1cdd005ba7b0777a47ba6bd34880d4c96c6b4b785edbaf945d3cf586aa4aed"
+        "sha256": "0ae497770cd601beadf79eba78419ce7ab551cc2ca9023ccc92d85ddf8f609e6"
       },
       {
         "bytes": 5089,
@@ -851,7 +851,7 @@
       }
     ]
   },
-  "kernel_sha256": "545e8551d99ed2581c880c4139e0e5e24ead4de8cea73db1b6d1bbc63d0bfb5a",
+  "kernel_sha256": "ca2e555fd597d38492ae3677f0ae78570b9efdb7d85013ab29d54e6dfbcd7bca",
   "language_region_selector_count": 0,
   "normative_source": "https://tc39.es/ecma402/#sec-calendarsoflocale",
   "ordering": "calendar preference order; canonical BCP47 aliases; stable uniqueness; runtime filter against actual checked DateTime AvailableCalendars",

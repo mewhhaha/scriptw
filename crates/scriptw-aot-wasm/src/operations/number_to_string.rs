@@ -43,7 +43,7 @@ impl<'a> FunctionBuilder<'a> {
         function.instruction(&Instruction::If(BlockType::Result(ValType::Ref(reference))));
         let _ = self.emit_pooled_integer_string(integer, function)?;
         function.instruction(&Instruction::Else);
-        if self.is_pruned_runtime() {
+        if self.is_pruned_for_size() {
             let magnitude = schema.reserve_i64_local(function);
             integer.load(function);
             function.instruction(&Instruction::I64ExtendI32U);

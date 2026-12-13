@@ -42,14 +42,14 @@
         "sha256": "8a6e8e0f201da7f1ef56f27460731a017f7d1480433fdbe9c1568e0719e2c5fa"
       },
       {
-        "bytes": 126400,
+        "bytes": 126501,
         "path": "crates/scriptw-aot-wasm/src/emit/module_assembly.rs",
-        "sha256": "5bc1f0c2707cfdea38f589c8125458ac4ff841da3b0dcbe4ec509873c18479b4"
+        "sha256": "f31e3b89843e19dfeff29e6ff4013e156d8b9b0f13ef0e2d7d0611efbfe81b5c"
       },
       {
-        "bytes": 143042,
+        "bytes": 143590,
         "path": "crates/scriptw-aot-wasm/src/emit.rs",
-        "sha256": "ad00dcdd3cfaccb26ac454435e10226c37580250d2b828a13585c52b9df28935"
+        "sha256": "0d181e61748f209aa21309d1606fa0c3b6ea1f1c9a99346c8f1121fb23cb6f1e"
       },
       {
         "bytes": 37057,
@@ -74,7 +74,7 @@
       {
         "bytes": 25988,
         "path": "crates/scriptw-intl/data/datetime-cldr-47/kernel-identity.json",
-        "sha256": "09b71d9818b0be306bd7da8107a34224122ac69212be08bb10b471eaa3afeba3"
+        "sha256": "5c2a509d6704a9d47a818f0a8e4dbf38774d972c2a0d9053d650d0db16dab48c"
       },
       {
         "bytes": 34690,
@@ -154,7 +154,7 @@
       {
         "bytes": 328,
         "path": "crates/scriptw-intl/src/provider/datetime/identity.rs",
-        "sha256": "4362b4bace43651e6108610379732da104c1e29ad51c8ba2cbd63f6ea55e0daa"
+        "sha256": "13a607db6e693f4c45e67b8eb85b68fcd6bf26393c24c84991505f51bc1c2746"
       },
       {
         "bytes": 3906,
@@ -273,7 +273,7 @@
       }
     ]
   },
-  "kernel_sha256": "5a447b69c6643495cc85ff042a0b4acee28bb37801f19d1a8ead368092236818",
+  "kernel_sha256": "1aec699888bcbdb1f511cf81ee5bcc97fb8f34faf1aac652f12946b624c8a781",
   "language_region_selector_count": 23,
   "normative_source": "https://tc39.es/ecma402/#sec-hourcyclesoflocale",
   "ordering": "allowed preference order; stable uniqueness after projection; never prepend preferred",

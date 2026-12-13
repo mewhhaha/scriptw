@@ -439,10 +439,13 @@ fn emit_script_module_with_factory(
         crate::profile::collect::ProfileMemory::after(program_memories),
         property_access,
         compile_program
-            && matches!(
+            && (matches!(
                 kind.source_compilation_profile(),
                 crate::RuntimeSourceCompilationProfile::NativeHost
-            ),
+            ) || matches!(
+                builtin_filter,
+                crate::builtin_pruning::BuiltinFilter::Pruned(_)
+            )),
     )
     .with_record_layouts(if compile_program {
         &source.program

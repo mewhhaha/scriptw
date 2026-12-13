@@ -342,7 +342,7 @@ impl FunctionBuilder<'_> {
         let s = self.runtime_schema();
         let result = s.reserve_completion(&mut f);
         let done = self.open_frame(ControlFrameKind::Block, &mut f);
-        if !self.is_pruned_runtime() {
+        if !self.is_pruned_for_size() {
             // A packed miss is a known hole. Descriptor-backed arrays can still
             // have own data at every index, so probe those slots before forming a key.
             s.array_storage_is_packed(&p.array, &mut f);

@@ -294,6 +294,7 @@ pub(crate) struct RuntimeBootstrapPlanData {
     pub(crate) skip_module_namespace: bool,
     pub(crate) skip_arguments_object: bool,
     pub(crate) skip_legacy_reflection: bool,
+    pub(crate) optimize_for_size: bool,
     /// Private because installing `Temporal` carries the obligation represented
     /// by [`RuntimeBootstrapPlan::temporal_namespace_members`].
     temporal: TemporalNamespacePlan,
@@ -364,6 +365,7 @@ impl RuntimeBootstrapPlan {
         plan.skip_module_namespace = !pruned.uses_module_namespace;
         plan.skip_arguments_object = !pruned.uses_arguments_object;
         plan.skip_legacy_reflection = !pruned.uses_legacy_reflection;
+        plan.optimize_for_size = pruned.optimize_for_size;
         for &builtin in compiled {
             plan.standard_roots.insert(builtin);
         }

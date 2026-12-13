@@ -836,7 +836,7 @@ impl FunctionBuilder<'_> {
             array.clear(function);
             function.instruction(&Instruction::Else);
         }
-        if !self.is_pruned_runtime() {
+        if !self.is_pruned_for_size() {
             // Get(O, ! ToString(index)) on an actual Array (never a
             // Proxy) whose own element at this index is a data
             // property is that value: OrdinaryGet finds it before

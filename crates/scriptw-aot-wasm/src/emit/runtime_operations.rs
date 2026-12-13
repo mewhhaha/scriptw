@@ -83,7 +83,7 @@ impl<'a> FunctionBuilder<'a> {
         self.emit_branch_to_target(exit, &mut function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
-        if !self.is_pruned_runtime() {
+        if !self.is_pruned_for_size() {
             let found = self.emit_raw_numeric_array_own_data_read(
                 &parameters.target,
                 &parameters.key,

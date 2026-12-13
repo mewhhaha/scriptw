@@ -196,6 +196,11 @@ accepts `--case <file.js>`.
   capped at 2,048 slots and 32,768 units in total. React Flight resolver call
   sites fell from 1,021 to 4 (3 to 0 in `js::ft`), with 97.0% of UTF-16
   units still lazy.
+- Automatic builtin pruning retains all methods in selected families when
+  callback argument types cannot rule out computed method names. Recover the
+  numeric key proof through array callbacks on the stdin sorting fixture
+  without losing dynamically named methods. [Sizes and controls](benchmarks.md#method-and-reproduction).
+  Owner is WASI code generation.
 - The WASI linker needs math host support for `build wasi --pruning full`.
   Full retention includes `Math.pow`, so even `const b=2; const a={get x(){return b;}}; print(a.x)`
   reaches the unsupported `scriptw_host.number_pow` import. Automatic and

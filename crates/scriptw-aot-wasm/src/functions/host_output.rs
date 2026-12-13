@@ -74,7 +74,7 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::I32Const(0x80));
         function.instruction(&Instruction::I32LtU);
         self.open_frame(ControlFrameKind::If, function);
-        if !self.is_pruned_runtime() {
+        if !self.is_pruned_for_size() {
             // Most print output is ASCII. Copy four UTF-16 units with one UTF-8
             // store when all four fit, then resume at the next unread unit.
             length.load(function);

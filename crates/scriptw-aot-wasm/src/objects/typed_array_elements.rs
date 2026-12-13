@@ -126,6 +126,10 @@ impl FunctionBuilder<'_> {
             < StandardBuiltinId::all_functions().len()
     }
 
+    pub(crate) fn is_pruned_for_size(&self) -> bool {
+        self.runtime_bootstrap_plan.optimize_for_size && self.is_pruned_runtime()
+    }
+
     pub(crate) fn compiled_typed_array_kinds(&self) -> Vec<TypedArrayElementKind> {
         if !self.has_typed_array() {
             return Vec::new();

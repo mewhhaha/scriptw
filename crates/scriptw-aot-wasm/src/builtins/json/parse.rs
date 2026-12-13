@@ -30,7 +30,7 @@ impl FunctionBuilder<'_> {
         let s = self.runtime_schema();
         let cursor = JsonCursor::open(text, self, f);
         let object_scratch =
-            (!self.is_pruned_runtime()).then(|| JsonParseObjectScratch::open(s, f));
+            (!self.is_pruned_for_size()).then(|| JsonParseObjectScratch::open(s, f));
         let retry = s.reserve_i32_local(f);
         retry.set_constant(0, f);
         let start = s.reserve_i32_local(f);

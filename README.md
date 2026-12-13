@@ -4,7 +4,7 @@
 
 ![Scriptw and Node 26 latency across six edge workloads: process launch, fresh tenant and warm execution](docs/rust-rewrite/assets/local-20261212/edge-latency.svg)
 
-On 2026-12-12, six edge programs launched and finished in **3.47 ms** with precompiled Scriptw and **21.40 ms** with Node 26.15.0 (geometric means). [Against Porffor Alpha 27](#compared-with-other-compilers), standalone Scriptw WASI commands won all 17 single-call launches and all 17 batches in three runs.
+On 2026-12-13, standalone WASI commands [beat Porffor Alpha 27](#compared-with-other-compilers) on all 17 live calls, 17 batches and five comparable edge launches in three passes. The five size-optimized executables totaled **1.579 MB** against Porffor’s **1.708 MB** as built and **1.606 MB** stripped.
 
 ## What it is
 
@@ -53,6 +53,7 @@ On supported Linux x86-64 systems the release build selects [static PIE linking]
 A precompiled image runs on the same Scriptw build and CPU features that produced it.
 One-shot script execution can omit legacy `caller` and `arguments` bookkeeping when the compiler proves the whole script cannot observe them. Use `--standalone` with `build wasm` or `precompile` to enable this proof for an artifact used solely through its entry point.
 For edge deployment, add `--native-only` to `precompile` to omit the portable Wasm copy from the image.
+When every builtin name occurs literally in the source, [static pruning](docs/rust-rewrite/runtime-requirements.md#standalone-programs-with-static-builtin-names) can reduce startup time at the cost of a larger image. Use `precompile --standalone --pruning static` or `build wasi --pruning static` only after checking that assumption.
 Add `--policy size` to use the shared ECMAScript runtime for generic property access paths and optimize native code for size (`OptLevel::SpeedAndSize`).
 With an execution profile, the size policy also moves first-use cache setup for property reads that never ran during training into the shared runtime. [Profile-guided lowering results](docs/rust-rewrite/benchmarks.md#profile-guided-lowering)
 Pass `--size-optimizer /path/to/wasm-opt` to shrink the native program and share repeated allocation code. [Typed-value and register allocation results](docs/rust-rewrite/benchmarks.md#typed-values-and-native-register-allocation)
@@ -121,15 +122,17 @@ Published status artifacts: `test262/snapshots/barrier-aggregate-133276280818687
 [Full test details](docs/rust-rewrite/test262-current.md) · [Refresh workflow](CONTRIBUTING.md#test262).
 <!-- scriptw-status:end -->
 
-The full run covers compiler `bac35c4b8`. Later changes ran the affected Rust suites and CI checks, not a new full run ([current work](docs/rust-rewrite/current-inventory.md)).
+The published run predates the new standalone optimizations. Later verification covered focused Rust suites and output comparisons ([current work](docs/rust-rewrite/current-inventory.md)).
 
 ## Compared with other compilers
 
-On 2026-12-12 the [default Linux x86-64 runner](CONTRIBUTING.md#static-runner-for-linux-x86-64) beat [Porffor Alpha 27](https://github.com/CanadaHonk/porffor/releases/tag/alpha-27) on **14, 13 and 11 of 17** live single calls in three passes. The previous runner won 14, 13 and 12 alongside it. Both won **17/17** batches and lost all five comparable edge launches.
+On 2026-12-13 the [default Linux x86-64 runner](CONTRIBUTING.md#static-runner-for-linux-x86-64) beat [Porffor Alpha 27](https://github.com/CanadaHonk/porffor/releases/tag/alpha-27) on **14/17** live single calls by combined medians, **17/17** batches and **0/5** comparable edge launches. Static pruning cut the geometric mean edge launch time from 3.001 to 1.727 ms. Porffor took 1.286 ms.
 
-Standalone WASI commands won **17/17** single calls, **17/17** batches and **5/5** comparable edge launches in every pass. The five size-optimized executables shrank from **4.61 to 4.22 MB**. With [Binaryen](CONTRIBUTING.md#smaller-standalone-wasi-commands) they fell from **3.82 to 3.61 MB**, still **2.11×** Porffor’s **1.71 MB**. Times include process startup, output and exit.
+Standalone WASI commands won **17/17**, **17/17** and **5/5** respectively in every pass. In a separate edge comparison with [Binaryen inlining disabled](CONTRIBUTING.md#smaller-standalone-wasi-commands), Scriptw produced smaller files on **5/5** apps against Porffor as built and **3/5** against stripped Porffor. Shrinking the five files from **3.606 to 1.579 MB** cost speed. Launches rose from **0.879 to 1.318 ms**, still ahead of stripped Porffor at **1.693 ms**. Times include process startup, output and exit. Query is excluded because Porffor produced different text.
 
-![One live call against Porffor Alpha 27, combining three passes for each runner and standalone WASI](docs/rust-rewrite/assets/local-20261212/porffor-roadmap.svg)
+![Total executable size and launch time for five edge apps, including stripped Porffor](docs/rust-rewrite/assets/local-20261213/porffor-edge.svg)
+
+[Live calls by program](docs/rust-rewrite/assets/local-20261213/porffor-live.svg) · [All results and methods](docs/rust-rewrite/benchmarks.md#porffor-alpha-27-2026-12-13)
 
 In the earlier comparison with runtime inputs on the same Wasm engine, Scriptw won 12 of 17 execution comparisons with Scriptc 0.5.2 and 9 of 13 with the earlier Porffor 0.61.13. Both peers won more fresh launches. [Native results and sizes](docs/rust-rewrite/benchmarks.md#porffor-alpha-27-2026-12-12) · [Wasm comparisons](docs/rust-rewrite/benchmarks.md#wasm-compilers-2026-12-12) · [Past runs](docs/rust-rewrite/benchmark-archive.md)
 

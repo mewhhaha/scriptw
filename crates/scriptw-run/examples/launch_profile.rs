@@ -1,4 +1,5 @@
-//! Diagnostic runner. The regular binary uses an empty observer and the system allocator.
+//! Count system allocations and include teardown in the final sample.
+//! The regular Linux runner exits directly after writing its result.
 #[cfg(target_os = "linux")]
 #[allow(dead_code)]
 #[path = "../src/main.rs"]
@@ -107,7 +108,7 @@ mod profile {
 fn main() -> Result<(), String> {
     // Defer formatting and I/O until after the store and engine drop.
     let mut samples = Vec::with_capacity(10);
-    let status = runner::run(|phase| samples.push(profile::Sample::take(phase)));
+    let status = runner::run(|phase| samples.push(profile::Sample::take(phase)), false);
     samples.push(profile::Sample::take("output_and_drop"));
     status?;
     let mut previous = profile::Sample::default();

@@ -562,11 +562,26 @@ The archive preserves two compiler identities. `manifest` records the build used
 
 The [six-way comparison](docs/rust-rewrite/assets/local-20261212/porffor-deployment.json.xz) records both full runner builds and the default and size-optimized wtime commands. For the latter, use the direct compiler invocation `wtime-aot command.wasm --backend x64 --opt-size -o command`. The archive contains the exact invocations in `scripts.prepare.py` and `scripts.runner.sh`. The CSV counts each image separately. Add the corresponding runner from `manifest.binaries` once for deployment totals.
 
+#### Standalone images with static builtin names
+
+For the December 13 comparison, all builtin methods in the inputs were named
+literally. See the [static pruning contract](docs/rust-rewrite/runtime-requirements.md#standalone-programs-with-static-builtin-names)
+before using this on another program. Compare both policies against ordinary
+`precompile --native-only` with the same full runner and check the complete
+output and completion of each.
+
+```sh
+for policy in speed size; do
+  python3 -B scripts/limited_verification.py -- ./target/release/scriptw --jobs 1 precompile --native-only --standalone --pruning static --policy "$policy" "$source_file" -o "target/$policy.swep"
+  python3 -B scripts/limited_verification.py -- ./target/release/scriptw-run "target/$policy.swep"
+done
+```
+
 #### Smaller standalone WASI commands
 
 For the [ABI 135 comparison](docs/rust-rewrite/assets/local-20261212/porffor-abi135.json.xz), we also tested Binaryen 133 before wtime's size build. Use a self-contained WASI command whose only external interface is the WASI host. Closed-world optimization assumes that no other code can use internal types or functions. Keep the unoptimized command for output checks. This step adds compile time and a separate tool dependency.
 
-With the pinned `wtime-aot` and `wasm-opt` on your path, set `source_file` to a JavaScript input as above.
+With the pinned `wtime-aot` and `wasm-opt` on your path, set `source_file` to a JavaScript input as above. For the December 13 audited inputs, add `--pruning static` immediately after `build wasi` to reproduce the measurements.
 
 ```sh
 (
@@ -579,6 +594,17 @@ chmod +x "$out/command"
 wc -c "$out/command.wasm" "$out/min.wasm" "$out/command"
 python3 -B scripts/limited_verification.py -- "$out/command"
 )
+```
+
+For the [December 13 edge comparison](docs/rust-rewrite/benchmarks.md#edge-deployment-size), replace the Binaryen command in the subshell above with the following. The quotes prevent shell expansion of the wildcard. The full panel enabled inlining and omitted the first three passes before the first `-Oz`. The [edge archive](docs/rust-rewrite/assets/local-20261213/porffor-size.json.xz) includes the exact commands in `scripts.small.sh`. Compare with both the original Porffor executable and a separate copy made with `strip --strip-all -o stripped native`.
+
+```sh
+BINARYEN_CORES=1 python3 -B scripts/limited_verification.py -- wasm-opt "$out/command.wasm" \
+  --all-features --closed-world '--no-inline=*' \
+  --merge-similar-functions --type-merging --minimize-rec-groups -Oz \
+  --gufa-optimizing --merge-similar-functions -Oz \
+  --gufa-optimizing --type-merging --merge-similar-functions -Oz \
+  --minimize-rec-groups -o "$out/min.wasm"
 ```
 
 The [default runner comparison](docs/rust-rewrite/assets/local-20261212/porffor-startup.json.xz) contains `prepare.py`, `optimize.py`, `time.py` and `results.py` in `scripts`. The timing harness uses the previous dynamic runner with its own images and the previous wtime size build. It checks hashes before rotating all eight deployments. Keep the query failure in the results. Only paired successes contribute to the comparison.

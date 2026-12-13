@@ -52,7 +52,7 @@ impl FunctionBuilder<'_> {
             .set_constant(ArrayCallbackDispatch::General as i32, f);
         // The general Call path manages its own realm.
         prepared.preserves_realm.set_constant(1, f);
-        if self.is_pruned_runtime() {
+        if self.is_pruned_for_size() {
             return prepared;
         }
         let done = self.open_frame(ControlFrameKind::Block, f);
@@ -152,7 +152,7 @@ impl FunctionBuilder<'_> {
         pending: &CompletionLocals,
         f: &mut Function,
     ) -> Result<(), EmitError> {
-        if self.is_pruned_runtime() {
+        if self.is_pruned_for_size() {
             return self.emit_array_callback_vector_call(
                 prepared.callback,
                 this_arg,

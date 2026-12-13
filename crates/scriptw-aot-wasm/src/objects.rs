@@ -1252,7 +1252,7 @@ impl<'a> FunctionBuilder<'a> {
         // never satisfy the concrete Array reference test.
         let found = schema.reserve_i32_local(&mut function);
         found.set_constant(0, &mut function);
-        if !self.is_pruned_runtime() {
+        if !self.is_pruned_for_size() {
             parameters.index.load(&mut function);
             function.instruction(&Instruction::I64Const(u32::MAX as i64));
             function.instruction(&Instruction::I64LtU);
@@ -2044,7 +2044,7 @@ impl<'a> FunctionBuilder<'a> {
         // which the walk declines, would see the receiver.
         // Standalone builds use the receiver-aware walk below for both cases.
         // Its ordinary data path also avoids allocating descriptor snapshots.
-        if !self.is_pruned_runtime() {
+        if !self.is_pruned_for_size() {
             self.emit_computed_read_walk(target, key.value(), result, exit, function);
         }
         // ToObject is the identity on an object; only primitives need its owner.
@@ -2103,7 +2103,7 @@ impl<'a> FunctionBuilder<'a> {
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
         let exit = self.open_frame(ControlFrameKind::Block, function);
-        let step = if !self.is_pruned_runtime() {
+        let step = if !self.is_pruned_for_size() {
             // The objects whose own lookup for the key is the ordinary one in
             // their header (`emit_object_get_probe`) answer Get along their
             // chain here, without a helper entry per hop: their own lookup and
@@ -2850,7 +2850,7 @@ impl<'a> FunctionBuilder<'a> {
         // each object above it for the key, as it does for a computed add.
         // Pruned runtimes use the existing OrdinarySet tail call for these
         // objects instead of emitting another string and symbol chain walk.
-        if !self.is_pruned_runtime() {
+        if !self.is_pruned_for_size() {
             let header = self.emit_plain_composite_header(target, function);
             header.load(schema, function).is_null(function);
             function.instruction(&Instruction::I32Eqz);
@@ -2882,7 +2882,7 @@ impl<'a> FunctionBuilder<'a> {
         let schema = self.runtime_schema();
         let boolean = schema.reserve_i32_local(function);
         let exit = self.open_frame(ControlFrameKind::Block, function);
-        if !self.is_pruned_runtime() {
+        if !self.is_pruned_for_size() {
             // Both probes accept only an existing writable own data property on
             // the actual receiver. New properties, inherited setters, descriptors
             // and exotic receivers retain the general Set algorithm below.
@@ -2950,7 +2950,7 @@ impl<'a> FunctionBuilder<'a> {
         prototype.tag().load(function);
         function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Null as i32));
         function.instruction(&Instruction::I32Ne);
-        if !self.is_pruned_runtime() {
+        if !self.is_pruned_for_size() {
             let closed = self.emit_set_chain_lacks_key_i32(target, key, function)?;
             closed.load(function);
             function.instruction(&Instruction::I32Eqz);

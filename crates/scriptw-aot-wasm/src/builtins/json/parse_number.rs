@@ -49,7 +49,7 @@ impl FunctionBuilder<'_> {
         out: &ValueLocals,
         f: &mut Function,
     ) -> Result<(), EmitError> {
-        if self.is_pruned_runtime() {
+        if self.is_pruned_for_size() {
             return self.emit_json_parse_number_compact(cursor, first, realm, message, out, f);
         }
         let s = self.runtime_schema();

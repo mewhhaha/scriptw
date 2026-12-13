@@ -115,7 +115,10 @@ fn emit_command(
 
     // General JS/ESM path: pruned R + maximally compact standalone P -> link + DCE + GC type compaction.
     let mut prepared_script = script.clone();
-    if options.pruning == WasiBuiltinPruning::Auto {
+    if matches!(
+        options.pruning,
+        WasiBuiltinPruning::Auto | WasiBuiltinPruning::Static
+    ) {
         strip_builtin_entry_guards(&mut prepared_script);
         scriptw_ir::strip_non_direct_guarded_inlines(&mut prepared_script);
     }
@@ -130,7 +133,13 @@ fn emit_command(
     }
     let filter = BuiltinFilter::Pruned(pruned);
 
-    let (r_bytes, p_bytes) = emit_pruned_pair(audit, &prepared_script, &intl_selection, &filter)?;
+    let (r_bytes, p_bytes) = emit_pruned_pair(
+        audit,
+        &prepared_script,
+        &intl_selection,
+        &filter,
+        ProgramPropertyAccess::SharedAll,
+    )?;
 
     let merged = link::merge_to_wasi(&r_bytes, &p_bytes, map.as_deref_mut())?;
     let compacted = compact::compact_wasi_module(&merged, map)?;
@@ -172,11 +181,105 @@ fn strip_builtin_entry_guards(script: &mut ScriptIr) {
     }
 }
 
+/// Emit a self-contained host module (`memory`, `main`, live `scriptw_host.*`
+/// imports, no `scriptw_runtime` dependency) by merging a builtin-pruned runtime
+/// with the compiled program and running whole-module DCE, dead-cast folding,
+/// and GC type compaction.
+///
+/// Requires the caller to guarantee the static builtin name contract
+/// of [`WasiBuiltinPruning::Static`].
+///
+/// Returns `Ok(None)` when the program either already qualifies for the zero-GC
+/// scalar standalone fast path or requires a feature better served by the shared
+/// linked runtime (ES module exports, Intl, shared memory, foreign modules, or
+/// dynamic source compilation).
+pub fn emit_host_standalone_pruned(
+    program: &ProgramIr,
+    intl_profile: &scriptw_intl::IntlCompilationProfile,
+    inputs: RuntimeArtifactInputs<'_>,
+    optimize_for_size: bool,
+) -> Result<Option<WasmArtifact>, EmitError> {
+    if program.wasm_blocking_diagnostic().is_some() {
+        return Ok(None);
+    }
+    if *intl_profile != scriptw_intl::IntlCompilationProfile::Minimal {
+        return Ok(None);
+    }
+    let Some(script) = program.script.as_ref() else {
+        return Ok(None);
+    };
+    let is_module_entry = program.modules.as_ref().is_some_and(|g| !g.entry_is_script);
+    if is_module_entry || script.module_entry_evaluation().is_some() {
+        return Ok(None);
+    }
+    if !script.prepared_dynamic_functions.is_empty()
+        || !script.foreign_modules.is_empty()
+        || script.foreign_modules.error_tag().is_some()
+    {
+        return Ok(None);
+    }
+    // Let pure runtime-free scalar scripts keep the zero-GC scalar fast path.
+    if emit::admit_standalone_primitive(script).is_some()
+        || emit::admit_standalone_print(script).is_some()
+        || emit::runtime_requirement::ClockPrint::admit(script).is_some()
+        || emit::admit_standalone_runtime_free(script).is_some()
+    {
+        return Ok(None);
+    }
+
+    let intl_selection = inputs.intl_selection(intl_profile)?;
+    let mut prepared_script = script.clone();
+    if optimize_for_size {
+        strip_builtin_entry_guards(&mut prepared_script);
+        scriptw_ir::strip_non_direct_guarded_inlines(&mut prepared_script);
+    }
+    let audit = ProgramLegacyReflectionAudit::for_program(program, ProgramUse::Standalone);
+    let pruned = Arc::new(PrunedBuiltins::for_script_with_goal(
+        &prepared_script,
+        WasiBuiltinPruning::Static,
+        &audit,
+        optimize_for_size,
+    )?);
+    let filter = BuiltinFilter::Pruned(pruned);
+    let property_access = if optimize_for_size {
+        ProgramPropertyAccess::SharedAll
+    } else {
+        ProgramPropertyAccess::Inline
+    };
+
+    let (r_bytes, p_bytes) = emit_pruned_pair(
+        audit,
+        &prepared_script,
+        &intl_selection,
+        &filter,
+        property_access,
+    )?;
+    let Ok(merged) = link::merge_to_host_standalone(&r_bytes, &p_bytes) else {
+        return Ok(None);
+    };
+    let outline_min_sites = if optimize_for_size { Some(2) } else { Some(6) };
+    let Ok((compacted, gc_host_imports)) = compact::compact_host_module(&merged, outline_min_sites)
+    else {
+        return Ok(None);
+    };
+    let len = compacted.len();
+    Ok(Some(WasmArtifact {
+        bytes: compacted,
+        invariant_note: "direct-js-to-wasm pruned standalone host module",
+        debug_dump: format!("module: js-aot-standalone-pruned\nexport func: main\nbytes: {len}"),
+        function_sizes: Vec::new(),
+        gc_host_imports,
+        runtime: None,
+        site_map: crate::profile::SiteMap::default(),
+    }))
+}
+
 fn emit_pruned_pair(
     audit: ProgramLegacyReflectionAudit,
     script: &ScriptIr,
     intl_selection: &scriptw_intl::IntlDataSelection,
     filter: &BuiltinFilter,
+    property_access: ProgramPropertyAccess,
 ) -> Result<(Vec<u8>, Vec<u8>), EmitError> {
     let empty_parsed = scriptw_front::parse(";", scriptw_front::ParseOptions::script())
         .map_err(|_| EmitError::unsupported("the empty runtime script must parse"))?;
@@ -214,7 +317,7 @@ fn emit_pruned_pair(
         PromiseRejectionPolicy::default(),
         intl_selection,
         crate::profile::ProfileUse::None,
-        ProgramPropertyAccess::SharedAll,
+        property_access,
         filter,
     )?;
 

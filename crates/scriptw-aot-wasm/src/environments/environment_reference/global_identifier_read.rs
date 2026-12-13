@@ -201,7 +201,7 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::End);
         entry.clear(function);
 
-        if !self.is_pruned_runtime() {
+        if !self.is_pruned_for_size() {
             let miss = self.open_frame(ControlFrameKind::Block, function);
             let realm = schema
                 .field(EnvironmentSchema::DEFINING_REALM)

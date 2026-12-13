@@ -182,7 +182,43 @@ pub(super) fn compact_wasi_module(
         };
         current = compact_wasi_once(&folded, names.as_deref_mut())?;
     }
+    // Erase nullable references to uninstantiated GC struct/array types that
+    // have no remaining direct operations (e.g. pruned subsystem fields on Realm),
+    // then compact the TypeSection so those dead types drop out of the rec group.
+    for _ in 0..2 {
+        let Some(erased) = dead_casts::erase_uninstantiated_gc_types(&current)? else {
+            break;
+        };
+        current = compact_wasi_once(&erased, names.as_deref_mut())?;
+    }
     Ok(current)
+}
+
+/// Equal parameter/result lists identify a function type only outside a
+/// recursive cycle. A signature referring to itself is distinct from a later
+/// signature referring to that same index.
+fn standalone_signature(
+    sub: &wasm_encoder::SubType,
+    index: u32,
+) -> Option<&wasm_encoder::FuncType> {
+    use wasm_encoder::{CompositeInnerType, HeapType, ValType};
+
+    let ty = &sub.composite_type;
+    let CompositeInnerType::Func(signature) = &ty.inner else {
+        return None;
+    };
+    if !sub.is_final
+        || sub.supertype_idx.is_some()
+        || ty.shared
+        || ty.descriptor.is_some()
+        || ty.describes.is_some()
+    {
+        return None;
+    }
+    let recursive = signature.params().iter().chain(signature.results()).any(|vt| {
+        matches!(vt, ValType::Ref(rt) if matches!(rt.heap_type, HeapType::Concrete(t) | HeapType::Exact(t) if t == index))
+    });
+    (!recursive).then_some(signature)
 }
 
 fn compact_wasi_once(
@@ -433,10 +469,57 @@ fn compact_wasi_once(
         }
     }
 
-    // Build dense index maps.
+    // Build dense index maps, deduplicating identical final standalone function
+    // types (non-rec singletons with no supertype) to minimize rec-group count
+    // and native host type-registration work.
     let mut type_map = BTreeMap::new();
-    for (new_idx, &old_idx) in type_collector.types.iter().enumerate() {
-        type_map.insert(old_idx, new_idx as u32);
+    let mut types = TypeSection::new();
+    let mut standalone_funcs = std::collections::HashMap::new();
+    let mut next_type_idx = 0u32;
+    let empty_map = BTreeMap::new();
+    let mut cursor = 0u32;
+    for group in &rec_groups {
+        let start = cursor;
+        cursor += group.types().len() as u32;
+        // Assign the whole group before rewriting any references within it.
+        let surviving: Vec<_> = (start..cursor)
+            .zip(group.types())
+            .filter(|(index, _)| type_collector.types.contains(index))
+            .collect();
+        for &(old, _) in &surviving {
+            type_map.insert(old, next_type_idx);
+            next_type_idx += 1;
+        }
+        let mut remapper = FullRemapper {
+            type_map: &type_map,
+            func_map: &empty_map,
+            global_map: &empty_map,
+            tag_map: &empty_map,
+            data_map: &empty_map,
+        };
+        match surviving.as_slice() {
+            [] => {}
+            [(old, sub)] => {
+                let encoded = remapper.sub_type((*sub).clone()).map_err(err)?;
+                let assigned = next_type_idx - 1;
+                if let Some(signature) = standalone_signature(&encoded, assigned) {
+                    if let Some(&canonical) = standalone_funcs.get(signature) {
+                        type_map.insert(*old, canonical);
+                        next_type_idx -= 1;
+                        continue;
+                    }
+                    standalone_funcs.insert(signature.clone(), assigned);
+                }
+                types.ty().subtype(&encoded);
+            }
+            _ => {
+                let members = surviving
+                    .into_iter()
+                    .map(|(_, sub)| remapper.sub_type(sub.clone()).map_err(err))
+                    .collect::<Result<Vec<_>, _>>()?;
+                types.ty().rec(members);
+            }
+        }
     }
 
     let mut func_map = BTreeMap::new();
@@ -504,32 +587,6 @@ fn compact_wasi_once(
         tag_map: &tag_map,
         data_map: &data_map,
     };
-
-    // TypeSection: preserve rec groups with only their surviving live members.
-    let mut types = TypeSection::new();
-    let mut cursor = 0u32;
-    for group in &rec_groups {
-        let is_rec = group.is_explicit_rec_group();
-        let len = group.types().len() as u32;
-        let mut surviving = Vec::new();
-        for (offset, sub) in group.types().enumerate() {
-            let old_idx = cursor + offset as u32;
-            if type_map.contains_key(&old_idx) {
-                surviving.push(remapper.sub_type(sub.clone()).map_err(err)?);
-            }
-        }
-        cursor += len;
-        if surviving.is_empty() {
-            continue;
-        }
-        if is_rec && surviving.len() > 1 {
-            types.ty().rec(surviving);
-        } else {
-            for sub in surviving {
-                types.ty().subtype(&sub);
-            }
-        }
-    }
 
     // ImportSection (always standard Imports::Single for V8 / Wasmtime 47 compatibility)
     let mut imports = ImportSection::new();
@@ -748,6 +805,212 @@ fn compact_wasi_once(
             ))
         })?;
     Ok(final_bytes)
+}
+
+/// Compact a merged self-contained host module (`memory` + `main` + `scriptw_host.*`)
+/// using the same DCE, dead-cast folding, GC type compaction, dead-local elimination,
+/// and runtime string-pool compaction passes as WASI, then attach the Portable
+/// source-compilation authority section required by precompiled embedding admission.
+pub(super) fn compact_host_module(
+    bytes: &[u8],
+    outline_min_sites: Option<usize>,
+) -> Result<(Vec<u8>, Vec<crate::GcHostImport>), EmitError> {
+    let compacted = compact_wasi_module(bytes, None)?;
+    let compacted = match outline_min_sites {
+        Some(min_sites) => {
+            match crate::native_size::outline_allocations_with_min_sites(&compacted, min_sites) {
+                Ok(Some(outlined)) if super::validate_wasi_bytes(&outlined).is_ok() => outlined,
+                _ => compacted,
+            }
+        }
+        None => compacted,
+    };
+    let mut gc_host_imports = Vec::new();
+    let mut final_bytes = collapse_internal_type_groups(&compacted, &mut gc_host_imports)?;
+    let custom = wasm_encoder::CustomSection {
+        name: std::borrow::Cow::Borrowed(crate::RUNTIME_SOURCE_COMPILATION_PROFILE_CUSTOM_SECTION),
+        data: std::borrow::Cow::Borrowed(
+            &[crate::RuntimeSourceCompilationProfile::Portable.wire()],
+        ),
+    };
+    wasm_encoder::Section::append_to(&custom, &mut final_bytes);
+    super::validate_wasi_bytes(&final_bytes)?;
+    Ok((final_bytes, gc_host_imports))
+}
+
+/// Place all internal (non-import, non-export, non-tag) types of a self-contained
+/// standalone host module into a single `rec` group, keeping boundary function
+/// types (`scriptw_host.*` imports, `main` export, tags) as standalone final
+/// types so host `Linker`/`TypedFunc` canonical types match.
+fn collapse_internal_type_groups(
+    bytes: &[u8],
+    gc_host_imports: &mut Vec<crate::GcHostImport>,
+) -> Result<Vec<u8>, EmitError> {
+    let mut flat_subtypes: Vec<wasmparser::SubType> = Vec::new();
+    let mut func_import_types: Vec<u32> = Vec::new();
+    let mut def_func_types: Vec<u32> = Vec::new();
+    let mut tag_types: Vec<u32> = Vec::new();
+    let mut export_funcs: Vec<u32> = Vec::new();
+
+    for payload in parser().parse_all(bytes) {
+        match payload.map_err(err)? {
+            Payload::TypeSection(reader) => {
+                for group in reader {
+                    for sub in group.map_err(err)?.into_types() {
+                        flat_subtypes.push(sub);
+                    }
+                }
+            }
+            Payload::ImportSection(reader) => {
+                for imp in reader.into_imports() {
+                    let imp = imp.map_err(err)?;
+                    match imp.ty {
+                        TypeRef::Func(ty) | TypeRef::FuncExact(ty) => {
+                            func_import_types.push(ty);
+                            if let Some(&row) = crate::GcHostImport::ALL
+                                .iter()
+                                .find(|row| row.module() == imp.module && row.name() == imp.name)
+                            {
+                                gc_host_imports.push(row);
+                            }
+                        }
+                        TypeRef::Tag(tag) => tag_types.push(tag.func_type_idx),
+                        _ => {}
+                    }
+                }
+            }
+            Payload::FunctionSection(reader) => {
+                for ty in reader {
+                    def_func_types.push(ty.map_err(err)?);
+                }
+            }
+            Payload::TagSection(reader) => {
+                for tag in reader {
+                    tag_types.push(tag.map_err(err)?.func_type_idx);
+                }
+            }
+            Payload::ExportSection(reader) => {
+                for exp in reader {
+                    let exp = exp.map_err(err)?;
+                    if matches!(exp.kind, ExternalKind::Func | ExternalKind::FuncExact) {
+                        export_funcs.push(exp.index);
+                    }
+                }
+            }
+            Payload::CodeSectionStart { .. } => break,
+            _ => {}
+        }
+    }
+
+    if flat_subtypes.len() <= 8 {
+        return Ok(bytes.to_vec());
+    }
+
+    let mut boundary_types: BTreeSet<u32> = BTreeSet::new();
+    boundary_types.extend(func_import_types.iter().copied());
+    boundary_types.extend(tag_types.iter().copied());
+    let num_imports = func_import_types.len() as u32;
+    for func_idx in export_funcs {
+        let sig = if func_idx < num_imports {
+            func_import_types[func_idx as usize]
+        } else {
+            def_func_types[(func_idx - num_imports) as usize]
+        };
+        boundary_types.insert(sig);
+    }
+
+    let mut internal_order: Vec<u32> = Vec::with_capacity(flat_subtypes.len());
+    let mut early_boundary: Vec<u32> = Vec::new();
+    let mut late_boundary: Vec<u32> = Vec::new();
+    for idx in 0..flat_subtypes.len() as u32 {
+        if !boundary_types.contains(&idx) {
+            internal_order.push(idx);
+        } else {
+            let mut deps = TypeCollector::default();
+            deps.sub_type(flat_subtypes[idx as usize].clone())
+                .map_err(err)?;
+            if deps.types.iter().any(|d| !boundary_types.contains(d)) {
+                late_boundary.push(idx);
+            } else {
+                early_boundary.push(idx);
+            }
+        }
+    }
+    if internal_order.len() <= 1 {
+        return Ok(bytes.to_vec());
+    }
+
+    // Check that no internal type references a late_boundary type and no
+    // early_boundary type references a late_boundary type.
+    let late_set: BTreeSet<u32> = late_boundary.iter().copied().collect();
+    for &idx in internal_order.iter().chain(early_boundary.iter()) {
+        let mut deps = TypeCollector::default();
+        deps.sub_type(flat_subtypes[idx as usize].clone())
+            .map_err(err)?;
+        if deps.types.iter().any(|d| late_set.contains(d)) {
+            return Ok(bytes.to_vec());
+        }
+    }
+
+    struct RegroupTypes<'a> {
+        type_map: BTreeMap<u32, u32>,
+        subtypes: &'a [wasmparser::SubType],
+        early: &'a [u32],
+        internal: &'a [u32],
+        late: &'a [u32],
+    }
+    impl Reencode for RegroupTypes<'_> {
+        type Error = String;
+
+        fn type_index(&mut self, ty: u32) -> Result<u32, reencode::Error<String>> {
+            self.type_map
+                .get(&ty)
+                .copied()
+                .ok_or_else(|| user_err(format!("missing collapsed type index {ty}")))
+        }
+
+        fn parse_type_section(
+            &mut self,
+            types: &mut TypeSection,
+            _: wasmparser::TypeSectionReader<'_>,
+        ) -> Result<(), reencode::Error<String>> {
+            for &idx in self.early {
+                types
+                    .ty()
+                    .subtype(&self.sub_type(self.subtypes[idx as usize].clone())?);
+            }
+            let mut members = Vec::with_capacity(self.internal.len());
+            for &idx in self.internal {
+                members.push(self.sub_type(self.subtypes[idx as usize].clone())?);
+            }
+            types.ty().rec(members);
+            for &idx in self.late {
+                types
+                    .ty()
+                    .subtype(&self.sub_type(self.subtypes[idx as usize].clone())?);
+            }
+            Ok(())
+        }
+    }
+
+    let mut remapper = RegroupTypes {
+        type_map: early_boundary
+            .iter()
+            .chain(&internal_order)
+            .chain(&late_boundary)
+            .enumerate()
+            .map(|(new, &old)| (old, new as u32))
+            .collect(),
+        subtypes: &flat_subtypes,
+        early: &early_boundary,
+        internal: &internal_order,
+        late: &late_boundary,
+    };
+    let mut out = Module::new();
+    remapper
+        .parse_core_module(&mut out, parser(), bytes)
+        .map_err(err)?;
+    Ok(out.finish())
 }
 
 fn emit_active_nonzero_chunks(

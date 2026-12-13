@@ -776,3 +776,316 @@ fn record_allocation(op: &Operator<'_>, instantiated: &mut BTreeSet<u32>) {
         _ => {}
     }
 }
+
+fn record_direct_gc_op(op: &Operator<'_>, used: &mut BTreeSet<u32>) {
+    match *op {
+        Operator::StructNew { struct_type_index }
+        | Operator::StructNewDefault { struct_type_index }
+        | Operator::StructGet {
+            struct_type_index, ..
+        }
+        | Operator::StructGetS {
+            struct_type_index, ..
+        }
+        | Operator::StructGetU {
+            struct_type_index, ..
+        }
+        | Operator::StructSet {
+            struct_type_index, ..
+        } => {
+            used.insert(struct_type_index);
+        }
+        Operator::ArrayNew { array_type_index }
+        | Operator::ArrayNewDefault { array_type_index }
+        | Operator::ArrayNewFixed {
+            array_type_index, ..
+        }
+        | Operator::ArrayNewData {
+            array_type_index, ..
+        }
+        | Operator::ArrayNewElem {
+            array_type_index, ..
+        }
+        | Operator::ArrayGet { array_type_index }
+        | Operator::ArrayGetS { array_type_index }
+        | Operator::ArrayGetU { array_type_index }
+        | Operator::ArraySet { array_type_index }
+        | Operator::ArrayFill { array_type_index }
+        | Operator::ArrayInitData {
+            array_type_index, ..
+        }
+        | Operator::ArrayInitElem {
+            array_type_index, ..
+        } => {
+            used.insert(array_type_index);
+        }
+        Operator::ArrayCopy {
+            array_type_index_dst,
+            array_type_index_src,
+        } => {
+            used.insert(array_type_index_dst);
+            used.insert(array_type_index_src);
+        }
+        Operator::RefTestNonNull { hty }
+        | Operator::RefTestNullable { hty }
+        | Operator::RefCastNonNull { hty }
+        | Operator::RefCastNullable { hty } => {
+            if let wasmparser::HeapType::Concrete(UnpackedIndex::Module(t)) = hty {
+                used.insert(t);
+            }
+        }
+        Operator::BrOnCast {
+            from_ref_type,
+            to_ref_type,
+            ..
+        }
+        | Operator::BrOnCastFail {
+            from_ref_type,
+            to_ref_type,
+            ..
+        } => {
+            for rt in [from_ref_type, to_ref_type] {
+                if let wasmparser::HeapType::Concrete(UnpackedIndex::Module(t)) = rt.heap_type() {
+                    used.insert(t);
+                }
+            }
+        }
+        Operator::TypedSelect { ty }
+        | Operator::Block {
+            blockty: BlockType::Type(ty),
+        }
+        | Operator::Loop {
+            blockty: BlockType::Type(ty),
+        }
+        | Operator::If {
+            blockty: BlockType::Type(ty),
+        } => record_non_null_valtype(ty, used),
+        Operator::TryTable { ref try_table } => {
+            if let BlockType::Type(ty) = try_table.ty {
+                record_non_null_valtype(ty, used);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn non_null_type(vt: wasmparser::ValType) -> Option<u32> {
+    match vt {
+        wasmparser::ValType::Ref(rt) if !rt.is_nullable() => concrete_module_type(rt.heap_type()),
+        _ => None,
+    }
+}
+
+fn record_non_null_valtype(vt: wasmparser::ValType, used: &mut BTreeSet<u32>) {
+    if let Some(t) = non_null_type(vt) {
+        used.insert(t);
+    }
+}
+
+struct DeadTypeEraser<'a> {
+    erasable: &'a BTreeSet<u32>,
+    changed: bool,
+}
+
+impl Reencode for DeadTypeEraser<'_> {
+    type Error = String;
+
+    fn heap_type(
+        &mut self,
+        heap_type: wasmparser::HeapType,
+    ) -> Result<wasm_encoder::HeapType, wasm_encoder::reencode::Error<String>> {
+        if let wasmparser::HeapType::Concrete(UnpackedIndex::Module(t)) = heap_type {
+            if self.erasable.contains(&t) {
+                self.changed = true;
+                return Ok(wasm_encoder::HeapType::Abstract {
+                    shared: false,
+                    ty: wasm_encoder::AbstractHeapType::None,
+                });
+            }
+        }
+        wasm_encoder::reencode::utils::heap_type(self, heap_type)
+    }
+}
+
+/// Replace nullable references to uninstantiated concrete GC struct/array types
+/// that have no direct struct/array/cast operations (e.g. pruned subsystem slots
+/// on `Realm`) with `(ref null none)` so a subsequent compaction pass drops the
+/// dead struct/array definitions from the `rec` group.
+pub(super) fn erase_uninstantiated_gc_types(bytes: &[u8]) -> Result<Option<Vec<u8>>, EmitError> {
+    let mut flat_subtypes: Vec<wasmparser::SubType> = Vec::new();
+    let mut func_import_types: Vec<u32> = Vec::new();
+    let mut def_func_types: Vec<u32> = Vec::new();
+    let mut tag_types: Vec<u32> = Vec::new();
+    let mut globals: Vec<wasmparser::Global<'_>> = Vec::new();
+    let mut export_funcs: Vec<u32> = Vec::new();
+    let mut export_globals: Vec<u32> = Vec::new();
+    let mut keep_gc: BTreeSet<u32> = BTreeSet::new();
+
+    for payload in parser().parse_all(bytes) {
+        match payload.map_err(err)? {
+            Payload::TypeSection(reader) => {
+                for group in reader {
+                    flat_subtypes.extend(group.map_err(err)?.into_types());
+                }
+            }
+            Payload::ImportSection(reader) => {
+                for imp in reader.into_imports() {
+                    let imp = imp.map_err(err)?;
+                    match imp.ty {
+                        TypeRef::Func(ty) | TypeRef::FuncExact(ty) => func_import_types.push(ty),
+                        TypeRef::Tag(tag) => tag_types.push(tag.func_type_idx),
+                        TypeRef::Global(g) => {
+                            collect_valtype_concrete(g.content_type, &mut keep_gc)
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Payload::FunctionSection(reader) => {
+                for ty in reader {
+                    def_func_types.push(ty.map_err(err)?);
+                }
+            }
+            Payload::TagSection(reader) => {
+                for tag in reader {
+                    tag_types.push(tag.map_err(err)?.func_type_idx);
+                }
+            }
+            Payload::GlobalSection(reader) => {
+                for g in reader {
+                    let g = g.map_err(err)?;
+                    record_non_null_valtype(g.ty.content_type, &mut keep_gc);
+                    for op in g.init_expr.get_operators_reader() {
+                        record_direct_gc_op(&op.map_err(err)?, &mut keep_gc);
+                    }
+                    globals.push(g);
+                }
+            }
+            Payload::ExportSection(reader) => {
+                for exp in reader {
+                    let exp = exp.map_err(err)?;
+                    match exp.kind {
+                        wasmparser::ExternalKind::Func | wasmparser::ExternalKind::FuncExact => {
+                            export_funcs.push(exp.index);
+                        }
+                        wasmparser::ExternalKind::Global => {
+                            export_globals.push(exp.index);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Payload::CodeSectionEntry(body) => {
+                for local in body.get_locals_reader().map_err(err)? {
+                    let (_, vt) = local.map_err(err)?;
+                    record_non_null_valtype(vt, &mut keep_gc);
+                }
+                for op in body.get_operators_reader().map_err(err)? {
+                    record_direct_gc_op(&op.map_err(err)?, &mut keep_gc);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Keep concrete GC types on import/export/tag/exported-global boundaries,
+    // non-nullable references in function signatures, and packed-scalar arrays
+    // used by host completion reflection (StringValue Latin1/UTF-16 & BigInt limbs).
+    let mut boundary_sig_types: BTreeSet<u32> = BTreeSet::new();
+    boundary_sig_types.extend(func_import_types.iter().copied());
+    boundary_sig_types.extend(tag_types.iter().copied());
+    let num_imports = func_import_types.len() as u32;
+    for func_idx in export_funcs {
+        let sig = if func_idx < num_imports {
+            func_import_types[func_idx as usize]
+        } else {
+            def_func_types[(func_idx - num_imports) as usize]
+        };
+        boundary_sig_types.insert(sig);
+    }
+    for gidx in export_globals {
+        if let Some(g) = globals.get(gidx as usize) {
+            collect_valtype_concrete(g.ty.content_type, &mut keep_gc);
+        }
+    }
+    for (idx, sub) in flat_subtypes.iter().enumerate() {
+        let idx_u32 = idx as u32;
+        match &sub.composite_type.inner {
+            CompositeInnerType::Func(f) => {
+                let is_boundary = boundary_sig_types.contains(&idx_u32);
+                for &vt in f.params().iter().chain(f.results().iter()) {
+                    if is_boundary {
+                        collect_valtype_concrete(vt, &mut keep_gc);
+                    } else {
+                        record_non_null_valtype(vt, &mut keep_gc);
+                    }
+                }
+            }
+            CompositeInnerType::Array(arr) => {
+                if matches!(
+                    arr.0.element_type,
+                    wasmparser::StorageType::I8
+                        | wasmparser::StorageType::I16
+                        | wasmparser::StorageType::Val(wasmparser::ValType::I64)
+                ) {
+                    keep_gc.insert(idx_u32);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Close `keep_gc` to a fixpoint over supertypes and non-nullable fields of
+    // kept GC structs/arrays.
+    let mut queue: std::collections::VecDeque<u32> = keep_gc.iter().copied().collect();
+    while let Some(ty) = queue.pop_front() {
+        let Some(sub) = flat_subtypes.get(ty as usize) else {
+            continue;
+        };
+        if let Some(UnpackedIndex::Module(parent)) = sub.supertype_idx.map(|u| u.unpack()) {
+            if keep_gc.insert(parent) {
+                queue.push_back(parent);
+            }
+        }
+        let fields: &[wasmparser::FieldType] = match &sub.composite_type.inner {
+            CompositeInnerType::Struct(st) => &st.fields,
+            CompositeInnerType::Array(arr) => std::slice::from_ref(&arr.0),
+            _ => &[],
+        };
+        for field in fields {
+            if let wasmparser::StorageType::Val(vt) = field.element_type {
+                if let Some(dep) = non_null_type(vt) {
+                    if keep_gc.insert(dep) {
+                        queue.push_back(dep);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut erasable: BTreeSet<u32> = BTreeSet::new();
+    for (idx, sub) in flat_subtypes.iter().enumerate() {
+        let idx_u32 = idx as u32;
+        if matches!(
+            sub.composite_type.inner,
+            CompositeInnerType::Struct(_) | CompositeInnerType::Array(_)
+        ) && !keep_gc.contains(&idx_u32)
+        {
+            erasable.insert(idx_u32);
+        }
+    }
+    if erasable.is_empty() {
+        return Ok(None);
+    }
+
+    let mut eraser = DeadTypeEraser {
+        erasable: &erasable,
+        changed: false,
+    };
+
+    let mut module = Module::new();
+    eraser
+        .parse_core_module(&mut module, parser(), bytes)
+        .map_err(err)?;
+    Ok(eraser.changed.then(|| module.finish()))
+}

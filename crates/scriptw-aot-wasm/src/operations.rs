@@ -3477,7 +3477,7 @@ impl<'a> FunctionBuilder<'a> {
         let length = schema.reserve_i32_local(function);
         self.emit_string_length_i32(string, function);
         length.store(function);
-        let code_units = self.is_pruned_runtime().then(|| {
+        let code_units = self.is_pruned_for_size().then(|| {
             schema
                 .reserve_gc_local::<crate::gc_types::CodeUnitArray, crate::gc_types::NonNullable>(
                     function,
@@ -3500,7 +3500,7 @@ impl<'a> FunctionBuilder<'a> {
                 }
             };
         let converted = self.open_frame(ControlFrameKind::Block, function);
-        if !self.is_pruned_runtime() {
+        if !self.is_pruned_for_size() {
             self.emit_short_decimal_integer_or_fall_through(
                 string,
                 length,
@@ -4197,7 +4197,7 @@ impl<'a> FunctionBuilder<'a> {
         function.instruction(&Instruction::I64Sub);
         function.instruction(&Instruction::I32WrapI64);
         span.store(function);
-        if self.is_pruned_runtime() {
+        if self.is_pruned_for_size() {
             let source_units = schema
                 .reserve_gc_local::<crate::gc_types::CodeUnitArray, crate::gc_types::NonNullable>(
                     function,
@@ -7306,7 +7306,7 @@ impl<'a> FunctionBuilder<'a> {
         let result = schema.reserve_i32_local(function);
         if self.outline_string_equality {
             if let Some(base) = self.runtime_helper_base {
-                if self.is_pruned_runtime() || self.compact_source_operations() {
+                if self.is_pruned_for_size() || self.compact_source_operations() {
                     schema
                         .call_helper(
                             crate::runtime_helpers::StringEqualityArguments::new(left, right, fold),

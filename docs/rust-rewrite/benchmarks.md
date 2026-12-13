@@ -55,6 +55,58 @@ Each of 24 interleaved rounds per engine and workload used a fresh process. The 
 | router | 24.14 | 29.99 | 32.03 |
 | Geomean | 56.73 | 67.81 | 70.33 |
 
+## Porffor Alpha 27 (2026-12-13)
+
+The standalone WASI build launched faster than [Porffor Alpha 27](https://github.com/CanadaHonk/porffor/releases/tag/alpha-27) on every matching program in three passes, with and without stripping Porffor. The standard runner still lost the five edge launches. This comparison uses the same Alpha 27 binaries as December 12. GitHub’s latest release and npm’s `latest` tag still pointed to Alpha 27 (`0.0.0-alpha.27`, `09fd45a`).
+
+![Single-call launches by program, previous and current Scriptw runner and standalone WASI](assets/local-20261213/porffor-live.svg)
+
+| Launch through exit, ms | Previous runner | Default runner | Pruned speed image | Pruned size image | Previous WASI | New WASI | Porffor | Porffor stripped |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fixed input | 0.799 | 0.743 | 0.739 | 0.767 | 0.219 | 0.221 | 0.868 | 0.854 |
+| Live input | 0.766 | 0.732 | 0.684 | 0.740 | 0.218 | 0.219 | 0.864 | 0.841 |
+| 64 calls | 0.713 | 0.651 | 0.629 | 0.654 | 0.246 | 0.254 | 4.552 | 4.526 |
+| Five matched edge apps | 3.187 | 3.001 | 1.727 | 2.323 | 0.684 | 0.976 | 1.286 | 1.290 |
+| Print control | 0.688 | 0.619 | 0.690 | 0.731 | 0.214 | 0.214 | 0.612 | 0.647 |
+
+New WASI in this table uses extra type optimization. Each number combines the per-program, per-pass medians by geometric mean. The full runner won 13/17 live comparisons in each pass and 14/17 when combining each program’s three medians. It lost the 10,000-iteration loop, empty join and singleton join. The last gap was only 5 µs. Individual wins depend on scheduling. The three image modes use the same scalar fast path on the live inputs, so differences between them show noise.
+
+**Host load matters.** All passes are included. The first ran under heavier contention. Across the three passes the full runner took 1.724 / 0.479 / 0.475 ms for a live call and Porffor took 2.190 / 0.544 / 0.541 ms. Standalone WASI took 0.308 / 0.186 / 0.185 ms. Edge launches were 2.442 / 0.624 / 0.611 ms for WASI and 3.040 / 0.838 / 0.834 ms for Porffor. Child CPU time also rose for the new size-focused WASI edge build, from 0.407 to 0.610 ms overall. Smaller code here shares more helpers and does less work inline.
+
+### Edge deployment size
+
+![Complete files and fresh-process time for five matching edge apps](assets/local-20261213/porffor-edge.svg)
+
+| Executable bytes | Previous + Binaryen | wtime only | Original flags | Extra type optimization | No inlining | Porffor | Porffor stripped |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| HTML | 701,216 | 365,912 | 337,528 | 336,536 | 319,384 | 342,120 | 322,056 |
+| JSON API | 737,072 | 373,840 | 344,064 | 338,976 | 326,760 | 347,144 | 326,152 |
+| Middleware | 674,416 | 351,216 | 325,384 | 319,992 | 305,208 | 338,224 | 317,960 |
+| Nested result | 765,208 | 381,328 | 350,656 | 345,240 | 332,720 | 351,496 | 330,256 |
+| Router | 727,728 | 342,696 | 313,008 | 311,800 | 295,208 | 329,504 | 309,768 |
+| **Total** | **3,605,640** | **1,814,992** | **1,670,640** | **1,652,544** | **1,579,280** | **1,708,488** | **1,606,192** |
+
+The compiler removes unreachable runtime functions and GC types, packs literals, shares conversion code and uses smaller JSON and array implementations. Keeping the original Binaryen flags isolates the compiler improvement. Extra type optimization saved another 18,096 bytes. Disabling Binaryen inlining and merging similar functions before the first optimization pass saved another 73,264. All five commands beat Porffor as built. After stripping Porffor, Scriptw is **26,912 bytes smaller overall**, with two losses of 608 bytes on JSON API and 2,464 on nested result. Scriptw files are statically linked and already stripped. Porffor uses Clang `-O3` and dynamic linking. Both totals exclude system libraries.
+
+The graph shows a **separate edge-only comparison** that added the no-inlining variant. We remeasured the same binaries alongside it, using three passes with six warmups and 60 samples per app and build. The new smallest files won all five matching launches against both Porffor builds on every pass. The geometric means were 1.318 ms for Scriptw and 1.693 ms for stripped Porffor. The larger previous Scriptw commands took 0.879 ms. This tradeoff matters if launch time is more important than disk space. Compare times within one panel because host load varied.
+
+[Edge-only timings and sizes](assets/local-20261213/porffor-size.csv) · [Raw samples, flags and experiments](assets/local-20261213/porffor-size.json.xz). The edge-only CSV uses `old` for the previous Binaryen commands, `strong` for extra type optimization and `new` for the no-inlining variant.
+
+The standard runner uses a verified mapping for one launch and exits after flushing output on Linux. It retains static PIE, guarded execution stacks and the full runtime. Its stripped file is 23,841,000 bytes, down from 24,166,184. Add it once to the five image totals of 1,221,277 bytes for the default build, 4,620,957 for pruned speed and 2,359,965 for pruned size. The larger pruned images avoid attaching a shared runtime on these inputs. Speed mode cut 42% off default edge launch time, leaving a 0.442 ms gap to Porffor.
+
+A separate 50-sample linking experiment preserved the full runner’s stack checks and output handling. Safe identical code folding produced the exact same file as the static PIE control. Fixed-address linking increased live launch time from 0.505 to 0.524 ms. The release build kept PIE.
+
+### Method and reproduction
+
+- Linux x86-64, Ryzen 7 7800X3D, CPU 3, warm filesystem cache, one worker. Each pass rotated case and deployment order, checked output, warmed up four times, then collected 40 fresh launches per case or 20 for batches. A signal deadline allowed blocking waits for all programs. The previous day's main harness used timeout polling, so the table remeasures the archived binaries alongside the candidates. No launch overhead was subtracted.
+- All 58 Scriptw inputs matched the Node reference. Both Porffor versions of query produced `cafÉ` instead of `café`. The archive retains that failure and Scriptw’s six edge results. Live runs check the seed and output. A separate deterministic check exercised all 544 clock cases on the emitted WASI modules. Fixed inputs allow compile-time evaluation. The live programs read the clock and can use arithmetic reductions.
+- Both runners used `--native-only` images and emitted the full completion line. The pruned alternatives add [`--standalone --pruning static`](runtime-requirements.md#standalone-programs-with-static-builtin-names). WASI used `--pruning static`, Binaryen 133 and the pinned wtime x64 size setting. The inputs use literal builtin names. Automatic pruning protects computed method access but can retain extra code. On the separate stdin sorting fixture, automatic mode emitted 1,726,525 bytes and static mode emitted 245,849. Both returned 30. Only the audited static build beat the 451,157-byte Scriptc reference.
+- The release build used `profile.release.package.scriptw-aot-wasm.opt-level=0` for the Rust emitter and regular release settings for the runner. The archive records the working-tree compiler fingerprint and executable hashes. The previous build is the December 12 measurement checkpoint. This is a focused comparison, separate from the published Test262 run.
+
+[Per-case timing and sizes](assets/local-20261213/porffor-launch.csv) · [Raw samples, code, inputs, outputs and identities](assets/local-20261213/porffor-launch.json.xz) · [Build commands](../../CONTRIBUTING.md#smaller-standalone-wasi-commands)
+
+In the CSV, `old` and `runner` are the previous and current full runner. `pruned` and `compact` are speed and size images. `prior` is the previous Binaryen WASI build. `raw`, `original` and `new` use wtime alone, the original Binaryen flags and the additional type optimization, respectively. `porffor` and `stripped` differ only by symbol stripping.
+
 ## Porffor Alpha 27 (2026-12-12)
 
 [Alpha 27](https://github.com/CanadaHonk/porffor/releases/tag/alpha-27) was the latest GitHub release and npm `latest` (`0.0.0-alpha.27`, commit `09fd45a`). It compiles JavaScript through C to native code. We compared it with two ways of deploying Scriptw Wasm. The [separate Wasm comparison](#wasm-compilers-2026-12-12) uses the older Porffor compiler.

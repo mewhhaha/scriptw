@@ -556,6 +556,22 @@ fn entry_records_are_constructed_only_by_insertion_or_first_use_of_a_builtin_row
             );
         }
         if source.text.contains("Instruction::StructNew") {
+            if source.path == "wasi/compact.rs" {
+                let (production, tests) = source
+                    .text
+                    .split_once("#[cfg(test)]\nmod tests {")
+                    .expect("WASI compaction fixtures are test-only");
+                assert!(!production.contains("Instruction::StructNew"));
+                let mut sites = tests.match_indices("Instruction::StructNew");
+                let (offset, _) = sites.next().expect("live subtype allocation fixture");
+                assert_eq!(
+                    enclosing_function(tests, offset),
+                    "compact_wasi_folds_uninstantiated_gc_casts_and_drops_dead_types_and_helpers"
+                );
+                assert!(tests[offset..].starts_with("Instruction::StructNew(1)"));
+                assert!(sites.next().is_none());
+                continue;
+            }
             // These single-type constructors work directly on the Wasm
             // operand stack. They cannot create a dictionary entry.
             let operand = match source.path.as_str() {

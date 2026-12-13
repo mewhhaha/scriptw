@@ -667,7 +667,7 @@ impl FunctionBuilder<'_> {
             .initialize(replacement_opt.load(s, f).require_non_null(f), f);
         replacement_opt.clear(f);
         let accumulator = s.reserve_gc_local(f).initialize(
-            StringAccumulatorCursor::allocate_with_mode(s, 128, self.is_pruned_runtime(), f),
+            StringAccumulatorCursor::allocate_with_mode(s, 128, self.is_pruned_for_size(), f),
             f,
         );
         accumulator_opt.replace(accumulator.load(s, f).nullable(), f);
@@ -768,7 +768,7 @@ impl FunctionBuilder<'_> {
         let text = s.reserve_gc_local(f).initialize(
             StringAccumulatorCursor::publish_with_mode(
                 &accumulator,
-                self.is_pruned_runtime(),
+                self.is_pruned_for_size(),
                 s,
                 f,
             ),
@@ -825,7 +825,7 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) -> Result<(), EmitError> {
         let s = self.runtime_schema();
-        if self.is_pruned_runtime() {
+        if self.is_pruned_for_size() {
             self.emit_json_tag_test(key, WasmRuntimeValueTag::Number, f);
             self.open_frame(ControlFrameKind::If, f);
             let text = s
@@ -900,7 +900,7 @@ impl FunctionBuilder<'_> {
         bits: I64Local,
         f: &mut Function,
     ) -> Result<GcStackReference<StringValue>, EmitError> {
-        if self.is_pruned_runtime() {
+        if self.is_pruned_for_size() {
             return self.emit_number_to_string_payload(bits, f);
         }
         let s = self.runtime_schema();
@@ -991,7 +991,7 @@ impl FunctionBuilder<'_> {
         // Get(value, "toJSON"). The call-free walk answers from the live
         // chain exactly when OrdinaryGet finds a data property or none
         // without running anything; every other value uses Get.
-        if self.is_pruned_runtime() {
+        if self.is_pruned_for_size() {
             self.emit_json_get(&value, &to_json, &method, f)?;
         } else {
             key_value.set_reference(&to_json, s, f);
@@ -1075,7 +1075,7 @@ impl FunctionBuilder<'_> {
         let output = StringAccumulatorCursor::open_with_mode(
             &accumulator,
             self.runtime_helper_base,
-            self.is_pruned_runtime(),
+            self.is_pruned_for_size(),
             s,
             f,
         );
@@ -1121,7 +1121,7 @@ impl FunctionBuilder<'_> {
             let output = StringAccumulatorCursor::open_with_mode(
                 &accumulator,
                 self.runtime_helper_base,
-                self.is_pruned_runtime(),
+                self.is_pruned_for_size(),
                 s,
                 f,
             );
@@ -1186,7 +1186,7 @@ impl FunctionBuilder<'_> {
         let output = StringAccumulatorCursor::open_with_mode(
             accumulator,
             self.runtime_helper_base,
-            self.is_pruned_runtime(),
+            self.is_pruned_for_size(),
             s,
             f,
         );
@@ -1277,7 +1277,7 @@ impl FunctionBuilder<'_> {
         let output = StringAccumulatorCursor::open_with_mode(
             &p.accumulator,
             self.runtime_helper_base,
-            self.is_pruned_runtime(),
+            self.is_pruned_for_size(),
             s,
             &mut f,
         );
@@ -1331,7 +1331,7 @@ impl FunctionBuilder<'_> {
         self.open_frame(ControlFrameKind::If, f);
         // The signed truncation round trip admits exactly the I32 integers,
         // including both spellings of zero. Pruned builds reuse NumberToString.
-        if self.is_pruned_runtime() {
+        if self.is_pruned_for_size() {
             let text = s
                 .reserve_gc_local(f)
                 .initialize(self.emit_number_to_string_payload(value.scalar(), f)?, f);
@@ -1649,7 +1649,7 @@ impl FunctionBuilder<'_> {
         );
         property_list.load(s, f).is_null(f);
         self.open_frame(ControlFrameKind::If, f);
-        if self.is_pruned_runtime() {
+        if self.is_pruned_for_size() {
             let snapshot = self.emit_json_enumerable_key_table(value, item, f)?;
             keys.replace(snapshot.load(s, f).nullable(), f);
             snapshot.clear(f);
@@ -1732,7 +1732,7 @@ impl FunctionBuilder<'_> {
         key_value.set_number(key_value.scalar(), f);
         json_i32(member_flag, 0, f);
         f.instruction(&Instruction::Else);
-        if !self.is_pruned_runtime() {
+        if !self.is_pruned_for_size() {
             plain_keys.load(s, f).is_null(f);
             f.instruction(&Instruction::I32Eqz);
             self.open_frame(ControlFrameKind::If, f);
@@ -1775,7 +1775,7 @@ impl FunctionBuilder<'_> {
         list.clear(f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        if !self.is_pruned_runtime() {
+        if !self.is_pruned_for_size() {
             self.pop_control(ControlFrameKind::If);
             f.instruction(&Instruction::End);
         }
@@ -1788,7 +1788,7 @@ impl FunctionBuilder<'_> {
         let serialized = self.open_frame(ControlFrameKind::Block, f);
         member.copy_from(value, f);
         json_i32(fetched, 0, f);
-        if !self.is_pruned_runtime() {
+        if !self.is_pruned_for_size() {
             direct.load(f);
             self.open_frame(ControlFrameKind::If, f);
             // Get(value, key): the captured storage's slot while it is still
@@ -1828,7 +1828,7 @@ impl FunctionBuilder<'_> {
             let output = StringAccumulatorCursor::open_with_mode(
                 accumulator,
                 self.runtime_helper_base,
-                self.is_pruned_runtime(),
+                self.is_pruned_for_size(),
                 s,
                 f,
             );

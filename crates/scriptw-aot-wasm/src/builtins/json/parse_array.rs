@@ -76,7 +76,7 @@ impl<'a> FreshJsonArrayElement<'a> {
         f.instruction(&Instruction::I64Const(u32::MAX as i64));
         f.instruction(&Instruction::I64LtU);
         builder.open_frame(ControlFrameKind::If, f);
-        if builder.is_pruned_runtime() {
+        if builder.is_pruned_for_size() {
             builder.emit_array_indexed_publish_default_data(
                 &self.array,
                 self.ordinal,

@@ -170,9 +170,10 @@ impl StringAccumulatorCursor {
         self.bytes.load(schema, function).is_null(function);
         function.instruction(&Instruction::I32Eqz);
         function.instruction(&Instruction::If(BlockType::Empty));
-        let src_bytes = schema
-            .reserve_gc_local(function)
-            .initialize(self.bytes.load(schema, function).require_non_null(function), function);
+        let src_bytes = schema.reserve_gc_local(function).initialize(
+            self.bytes.load(schema, function).require_non_null(function),
+            function,
+        );
         let cap = schema.reserve_i32_local(function);
         schema
             .array_type::<ByteArray>()
@@ -357,9 +358,10 @@ impl StringAccumulatorCursor {
             unit_array.filled(GcOperand::i32(0), capacity, function),
             function,
         );
-        let src = schema
-            .reserve_gc_local(function)
-            .initialize(self.units.load(schema, function).require_non_null(function), function);
+        let src = schema.reserve_gc_local(function).initialize(
+            self.units.load(schema, function).require_non_null(function),
+            function,
+        );
         emit_code_unit_copy(
             &grown,
             None,
@@ -396,9 +398,10 @@ impl StringAccumulatorCursor {
                 byte_array.filled(GcOperand::i32(0), capacity, function),
                 function,
             );
-            let src = schema
-                .reserve_gc_local(function)
-                .initialize(self.bytes.load(schema, function).require_non_null(function), function);
+            let src = schema.reserve_gc_local(function).initialize(
+                self.bytes.load(schema, function).require_non_null(function),
+                function,
+            );
             emit_byte_copy(
                 &grown,
                 None,
@@ -537,9 +540,10 @@ impl StringAccumulatorCursor {
         schema: &RuntimeSchema,
         function: &mut Function,
     ) {
-        let dst = schema
-            .reserve_gc_local(function)
-            .initialize(self.units.load(schema, function).require_non_null(function), function);
+        let dst = schema.reserve_gc_local(function).initialize(
+            self.units.load(schema, function).require_non_null(function),
+            function,
+        );
         emit_code_unit_copy(
             &dst,
             Some(self.length),
@@ -567,9 +571,10 @@ impl StringAccumulatorCursor {
         schema: &RuntimeSchema,
         function: &mut Function,
     ) {
-        let dst = schema
-            .reserve_gc_local(function)
-            .initialize(self.bytes.load(schema, function).require_non_null(function), function);
+        let dst = schema.reserve_gc_local(function).initialize(
+            self.bytes.load(schema, function).require_non_null(function),
+            function,
+        );
         emit_byte_copy(
             &dst,
             Some(self.length),
@@ -601,12 +606,19 @@ impl StringAccumulatorCursor {
         function: &mut Function,
     ) {
         let dst = schema.reserve_gc_local(function).initialize(
-            self.units
-                .load(schema, function)
-                .require_non_null(function),
+            self.units.load(schema, function).require_non_null(function),
             function,
         );
-        emit_latin1_widen_range(&dst, self.length, source, start, count, base, schema, function);
+        emit_latin1_widen_range(
+            &dst,
+            self.length,
+            source,
+            start,
+            count,
+            base,
+            schema,
+            function,
+        );
         dst.clear(function);
         self.length.load(function);
         count.load(function);
@@ -888,9 +900,10 @@ impl StringAccumulatorCursor {
         Self::emit_check_overflow(self.length, count, overflow, function);
         self.widen_to_utf16(None, schema, function);
         self.reserve(owner, count, overflow, schema, function);
-        let dst_units = schema
-            .reserve_gc_local(function)
-            .initialize(self.units.load(schema, function).require_non_null(function), function);
+        let dst_units = schema.reserve_gc_local(function).initialize(
+            self.units.load(schema, function).require_non_null(function),
+            function,
+        );
         emit_code_unit_copy(
             &dst_units,
             Some(self.length),
@@ -925,9 +938,10 @@ impl StringAccumulatorCursor {
         self.reserve(owner, count, overflow, schema, function);
         self.bytes.load(schema, function).is_null(function);
         function.unlikely(&Instruction::If(BlockType::Empty));
-        let dst_units = schema
-            .reserve_gc_local(function)
-            .initialize(self.units.load(schema, function).require_non_null(function), function);
+        let dst_units = schema.reserve_gc_local(function).initialize(
+            self.units.load(schema, function).require_non_null(function),
+            function,
+        );
         emit_latin1_widen_range(
             &dst_units,
             self.length,
@@ -940,9 +954,10 @@ impl StringAccumulatorCursor {
         );
         dst_units.clear(function);
         function.instruction(&Instruction::Else);
-        let dst_bytes = schema
-            .reserve_gc_local(function)
-            .initialize(self.bytes.load(schema, function).require_non_null(function), function);
+        let dst_bytes = schema.reserve_gc_local(function).initialize(
+            self.bytes.load(schema, function).require_non_null(function),
+            function,
+        );
         emit_byte_copy(
             &dst_bytes,
             Some(self.length),
@@ -1235,9 +1250,10 @@ impl StringAccumulatorCursor {
         extra.load(function);
         function.instruction(&Instruction::ArrayFill(unit_array.type_index().raw()));
         function.instruction(&Instruction::Else);
-        let dst_units = schema
-            .reserve_gc_local(function)
-            .initialize(self.units.load(schema, function).require_non_null(function), function);
+        let dst_units = schema.reserve_gc_local(function).initialize(
+            self.units.load(schema, function).require_non_null(function),
+            function,
+        );
         emit_code_unit_copy(
             &dst_units,
             Some(start),
@@ -1287,18 +1303,12 @@ impl StringAccumulatorCursor {
         extra.load(function);
         function.instruction(&Instruction::ArrayFill(unit_array.type_index().raw()));
         function.instruction(&Instruction::Else);
-        let dst_units = schema
-            .reserve_gc_local(function)
-            .initialize(self.units.load(schema, function).require_non_null(function), function);
-        emit_latin1_widen_range(
-            &dst_units,
-            start,
-            &src_bytes,
-            src_offset,
-            unit_count,
-            None,
-            schema,
+        let dst_units = schema.reserve_gc_local(function).initialize(
+            self.units.load(schema, function).require_non_null(function),
             function,
+        );
+        emit_latin1_widen_range(
+            &dst_units, start, &src_bytes, src_offset, unit_count, None, schema, function,
         );
         Self::emit_doubling_copy_units(&dst_units, start, unit_count, extra, schema, function);
         dst_units.clear(function);
@@ -1317,9 +1327,10 @@ impl StringAccumulatorCursor {
         extra.load(function);
         function.instruction(&Instruction::ArrayFill(byte_array.type_index().raw()));
         function.instruction(&Instruction::Else);
-        let dst_bytes = schema
-            .reserve_gc_local(function)
-            .initialize(self.bytes.load(schema, function).require_non_null(function), function);
+        let dst_bytes = schema.reserve_gc_local(function).initialize(
+            self.bytes.load(schema, function).require_non_null(function),
+            function,
+        );
         emit_byte_copy(
             &dst_bytes,
             Some(start),
@@ -1427,7 +1438,10 @@ impl StringAccumulatorCursor {
         let cursor = Self::open_with_mode(owner, None, utf16_only, schema, function);
         if utf16_only {
             let src_units = schema.reserve_gc_local(function).initialize(
-                cursor.units.load(schema, function).require_non_null(function),
+                cursor
+                    .units
+                    .load(schema, function)
+                    .require_non_null(function),
                 function,
             );
             let exact = StringConstruction::allocate(
@@ -1461,9 +1475,13 @@ impl StringAccumulatorCursor {
         let string_ty = schema.reference_type::<StringValue>(GcNullability::NonNullable);
         cursor.bytes.load(schema, function).is_null(function);
         function.unlikely(&Instruction::If(BlockType::Result(ValType::Ref(string_ty))));
-        let src_units = schema
-            .reserve_gc_local(function)
-            .initialize(cursor.units.load(schema, function).require_non_null(function), function);
+        let src_units = schema.reserve_gc_local(function).initialize(
+            cursor
+                .units
+                .load(schema, function)
+                .require_non_null(function),
+            function,
+        );
         let exact = StringConstruction::allocate(
             schema,
             schema.reserve_gc_local(function),
@@ -1483,9 +1501,13 @@ impl StringAccumulatorCursor {
         src_units.clear(function);
         let _ = exact.publish(schema, function);
         function.instruction(&Instruction::Else);
-        let src_bytes = schema
-            .reserve_gc_local(function)
-            .initialize(cursor.bytes.load(schema, function).require_non_null(function), function);
+        let src_bytes = schema.reserve_gc_local(function).initialize(
+            cursor
+                .bytes
+                .load(schema, function)
+                .require_non_null(function),
+            function,
+        );
         let exact = Latin1StringConstruction::allocate(
             schema,
             schema.reserve_gc_local(function),
@@ -1531,11 +1553,18 @@ impl StringAccumulatorCursor {
         function.unlikely(&Instruction::If(BlockType::Result(ValType::Ref(
             code_units_ty,
         ))));
-        let _ = cursor.units.load(schema, function).require_non_null(function);
+        let _ = cursor
+            .units
+            .load(schema, function)
+            .require_non_null(function);
         function.instruction(&Instruction::Else);
-        let src_bytes = schema
-            .reserve_gc_local(function)
-            .initialize(cursor.bytes.load(schema, function).require_non_null(function), function);
+        let src_bytes = schema.reserve_gc_local(function).initialize(
+            cursor
+                .bytes
+                .load(schema, function)
+                .require_non_null(function),
+            function,
+        );
         let exact = StringConstruction::allocate(
             schema,
             schema.reserve_gc_local(function),
@@ -1592,7 +1621,7 @@ impl crate::emit::FunctionBuilder<'_> {
         let overflow = self.open_frame(crate::emit::ControlFrameKind::Block, &mut f);
         let overflow_label = self.local_branch_label(overflow);
         let capacity = s.reserve_i32_local(&mut f);
-        if self.is_pruned_runtime() {
+        if self.is_pruned_for_size() {
             let unit_array = s.array_type::<CodeUnitArray>();
             let src_units = s.reserve_gc_local(&mut f).initialize(
                 s.field(StringAccumulatorSchema::UNITS)

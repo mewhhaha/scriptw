@@ -21,7 +21,7 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) -> Result<I32Local, EmitError> {
         let s = self.runtime_schema();
-        if self.is_pruned_runtime() {
+        if self.is_pruned_for_size() {
             let handled = s.reserve_i32_local(f);
             handled.set_constant(0, f);
             return Ok(handled);

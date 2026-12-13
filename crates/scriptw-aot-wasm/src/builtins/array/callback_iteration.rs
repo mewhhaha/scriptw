@@ -293,7 +293,7 @@ impl FunctionBuilder<'_> {
         pending: &CompletionLocals,
         f: &mut Function,
     ) -> Result<(), EmitError> {
-        if self.is_pruned_runtime() {
+        if self.is_pruned_for_size() {
             if let Some(edge) = packed_edge {
                 edge.clear(f);
             }
@@ -448,7 +448,7 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) -> Result<(), EmitError> {
         let s = self.runtime_schema();
-        if self.is_pruned_runtime() {
+        if self.is_pruned_for_size() {
             let pending = s.reserve_completion(f);
             let key = self.emit_array_native_index_key(index, f)?;
             self.emit_create_data_property_or_throw(target, &key, value, &pending, f)?;

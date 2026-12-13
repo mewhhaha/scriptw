@@ -154,18 +154,37 @@ fn arguments_callee_definition_keeps_the_sole_complete_conversion_producer() {
         "pub(crate) fn compile_object_define_own_property_helper(",
         "fn emit_object_define_entry_validated_kernel(",
     ));
-    assert_eq!(
-        define_helper
-            .matches("self.emit_object_define_entry_validated_kernel(")
-            .count(),
-        1
+    let unpack = compact(between(
+        DEFINE,
+        "fn emit_with_unpacked_partial_descriptor<R>(",
+        "pub(crate) fn compile_validate_stored_descriptor_helper(",
+    ));
+    ordered(
+        &unpack,
+        &[
+            "body:implFnOnce(&mutSelf,&WasmDescriptor<'_>,&mutFunction)",
+            "letfields=DescriptorObjectFields{",
+            "letincoming=fields.from_runtime_checked();",
+            "letoutcome=body(self,&incoming,function);",
+            "setter.clear(function);",
+            "getter.clear(function);",
+            "value.clear(function);",
+        ],
     );
-    assert!(define_helper.contains("&fields.from_runtime_checked(),"));
+    ordered(
+        &define_helper,
+        &[
+            "self.emit_with_unpacked_partial_descriptor(&parameters.descriptor,&mutfunction,",
+            "|builder,incoming,function|{",
+            "builder.emit_object_define_entry_validated_kernel(&parameters.target,&parameters.key,incoming,&output,function,)",
+        ],
+    );
     assert_eq!(
         compact(DEFINE)
-            .matches("self.emit_object_define_entry_validated_kernel(")
+            .matches(".emit_object_define_entry_validated_kernel(")
             .count(),
-        1
+        1,
+        "only the checked unpack callback may enter the define kernel"
     );
     let builtin = compact(BUILTIN);
     ordered(

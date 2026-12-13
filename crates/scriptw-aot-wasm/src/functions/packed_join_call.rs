@@ -18,7 +18,7 @@ impl FunctionBuilder<'_> {
         // this emitter owns both the pure route and saved-operand fallback.
         // A tail continuation admits the same route: the guarded native join
         // runs no user code, and a miss keeps the proper tail call.
-        if self.is_pruned_runtime()
+        if self.is_pruned_for_size()
             || arguments.len() > 1
             || arguments.iter().any(|argument| {
                 matches!(

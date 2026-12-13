@@ -198,6 +198,9 @@ impl<'a> WasmProgramRef<'a> {
             bytes,
             runtime: None,
             compilation_policy: None,
+            #[cfg(target_arch = "x86_64")]
+            store_context_restore: wasmtime::StoreContextRestore::Shared,
+            #[cfg(not(target_arch = "x86_64"))]
             store_context_restore: wasmtime::StoreContextRestore::Inline,
             defined_order: &[],
             native_outline: None,
@@ -210,6 +213,13 @@ impl<'a> WasmProgramRef<'a> {
             bytes,
             runtime: runtime.map(ProgramRuntimeRef::Raw),
             compilation_policy: None,
+            #[cfg(target_arch = "x86_64")]
+            store_context_restore: if runtime.is_none() {
+                wasmtime::StoreContextRestore::Shared
+            } else {
+                wasmtime::StoreContextRestore::Inline
+            },
+            #[cfg(not(target_arch = "x86_64"))]
             store_context_restore: wasmtime::StoreContextRestore::Inline,
             defined_order: &[],
             native_outline: None,
