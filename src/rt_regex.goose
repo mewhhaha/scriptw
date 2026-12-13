@@ -450,6 +450,9 @@ fn rx_constructor(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_has_tag_local(b, 4, TAG_FN);
     w_if(b, WT_VOID);
         w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get); w_local_set(b, 18);
+        w_is_objlike_local(b, 18); w_i32_eqz(b); w_if(b, WT_VOID);
+            w_default_prototype(b, rt, 4, rt.g_regex_proto); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b); w_local_set(b, 18);
+        w_end(b);
     w_end(b);
     w_local_get(b, 15); w_local_get(b, 16); w_call(b, rt.fn_regex_new); w_local_set(b, 19);
     w_has_tag_local(b, 4, TAG_FN);

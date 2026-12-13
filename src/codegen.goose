@@ -1754,6 +1754,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_new_fn = wm_reserve_func(wm, rt.ty_new_fn);
     rt.fn_call = wm_reserve_func(wm, rt.ty_call);
     rt.fn_call_spread = wm_reserve_func(wm, ty_call_spread);
+    rt.fn_function_realm = wm_reserve_func(wm, rt.ty_i32_i32);
     rt.fn_new = wm_reserve_func(wm, rt.ty_call);
     rt.fn_new_spread = wm_reserve_func(wm, ty_call_spread);
     rt.fn_class_init = wm_reserve_func(wm, rt.ty_i64_i64_i64);
@@ -2015,6 +2016,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_new_fn(wm, rt, m);
     emit_rt_call(wm, rt, m);
     emit_rt_call_spread(wm, rt);
+    emit_rt_function_realm(wm, rt, m);
     emit_rt_new(wm, rt, m);
     emit_rt_new_spread(wm, rt);
     emit_rt_class_init(wm, rt, m);

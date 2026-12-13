@@ -1129,6 +1129,7 @@ root struct RtPlan {
     fn_new_fn: i64 = -1,
     fn_call: i64 = -1,
     fn_call_spread: i64 = -1,
+    fn_function_realm: i64 = -1,
     fn_new: i64 = -1,
     fn_new_spread: i64 = -1,
     fn_class_init: i64 = -1,

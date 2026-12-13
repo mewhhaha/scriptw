@@ -247,7 +247,11 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     // Function.prototype has a single poison pill shared by both accessors.
     w_named_intrinsic(b, wm, rt, m, "", BI_THROW_TYPE_ERROR, 0); w_drop(b);
     w_local_get(b, 3); w_global_set(b, rt.g_throw_type_error);
-    w_local_get(b, 3); w_i32_const(b, OF_NO_CTOR | OF_NO_EXT); w_i32_store(b, 20);
+    w_local_get(b, 3); w_i32_const(b, OF_NO_CTOR | OF_NO_EXT | OF_FROZEN | OF_SEALED); w_i32_store(b, 20);
+    for atom in 2 {
+        w_local_get(b, 3); w_push_static_str_atom(b, wm, rt, m, if atom == 0 { ATOM_NAME } else { ATOM_LENGTH });
+        w_call(b, rt.fn_prop_find_own); w_i32_const(b, 0); w_i32_store(b, 32);
+    }
     for i in 2 {
         for j in 2 {
             w_local_get(b, 1);
@@ -2085,7 +2089,9 @@ fn w_builtin_proto(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, fallbac
     w_has_tag_local(b, 4, TAG_FN);
     w_if(b, WT_I32);
         w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get); w_local_set(b, 20);
-        w_local_get(b, 20); w_i32_wrap_i64(b); w_global_get(b, fallback); w_is_objlike_local(b, 20); w_select(b);
+        w_is_objlike_local(b, 20); w_if(b, WT_I32);
+            w_local_get(b, 20); w_i32_wrap_i64(b);
+        w_else(b); w_default_prototype(b, rt, 4, fallback); w_end(b);
     w_else(b); w_global_get(b, fallback); w_end(b);
 }
 

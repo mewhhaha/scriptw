@@ -2224,6 +2224,31 @@ fn emit_rt_call_spread(wm: WasmModule&, rt: const RtPlan&) {
     wm_set_func_body(wm, rt.fn_call_spread, 0, 0, 0, b[..]);
 }
 
+// GetFunctionRealm runs after a prototype getter has returned a
+// primitive. The getter may have revoked any proxy in the target chain.
+fn emit_rt_function_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    var b: u8[>..] = [];
+    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+        w_local_get(b, 0); w_i32_load(b, 0); w_i32_const(b, OK_PROXY); w_i32_eq(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 0); w_i32_load(b, 20); w_i32_const(b, OF_PROXY_REVOKED); w_i32_and(b);
+            w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Revoked proxy has no function realm"); w_end(b);
+            w_local_get(b, 0); w_i32_load(b, 32); w_local_set(b, 0); w_br(b, 1);
+        w_end(b);
+        w_local_get(b, 0); w_i32_load(b, 20); w_i32_const(b, OF_BOUND); w_i32_and(b); w_i32_eqz(b); w_br_if(b, 1);
+        w_local_get(b, 0); w_i32_load(b, 28); w_local_set(b, 0); w_br(b, 0);
+    w_end(b); w_end(b);
+    if rt.g_realm >= 0 { w_local_get(b, 0); w_i32_load(b, 52); }
+    else { w_i32_const(b, 0); }
+    wm_set_func_body(wm, rt.fn_function_realm, 0, 0, 0, b[..]);
+}
+
+fn w_default_prototype(b: u8[>..]&, rt: const RtPlan&, target: i64, fallback: i64) {
+    w_local_get(b, target); w_i32_wrap_i64(b); w_call(b, rt.fn_function_realm);
+    if rt.g_realm >= 0 { w_i32_load(b, (fallback - rt.g_global_obj) * 4); }
+    else { w_drop(b); w_global_get(b, fallback); }
+}
+
 // rt_new(ctor: i64, unused_this: i64, argv: i32, argc: i32, new_target: i64) -> i64
 fn emit_rt_new(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
@@ -2309,12 +2334,12 @@ fn emit_rt_new(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Invalid derived constructor return"); w_end(b);
         w_local_get(b, 9); w_return(b);
     w_end(b);
-    // Determine prototype from new_target.prototype (falling back to ctor.prototype or Object.prototype).
+    // Determine the prototype in the new target’s realm.
     w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE);
     w_call(b, rt.fn_prop_get); w_local_set(b, 7);
     w_is_objlike_local(b, 7);
     w_if(b, WT_I32); w_local_get(b, 7); w_i32_wrap_i64(b);
-    w_else(b); w_global_get(b, rt.g_obj_proto);
+    w_else(b); w_default_prototype(b, rt, 4, rt.g_obj_proto);
     w_end(b);
     w_local_set(b, 5);
     w_local_get(b, 5); w_call(b, rt.fn_new_obj); w_local_set(b, 8);
