@@ -265,6 +265,7 @@ const MODULE_TEXT: i64 = 2;
 const MODULE_BYTES: i64 = 3;
 
 struct ModuleUnit {
+    has_await: bool = false,
     format_id: i64 = 0,
     path: i64 = -1,
     first: i64 = 0,
@@ -289,6 +290,7 @@ struct ModuleExport {
 }
 
 root struct Ast {
+    entry_await: bool = false,
     entry_unit: i64 = 0, // A script prelude can precede the entry module.
     units: ModuleUnit[>..] = [],
     has_defer: bool = false,

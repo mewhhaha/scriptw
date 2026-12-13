@@ -208,7 +208,14 @@ struct IrFunc {
     source_end: i64 = 0,
 }
 
+struct DeferredDependency {
+    root_id: i64 = 0,
+    target: i64 = 0,
+    async_module: bool = false,
+}
+
 root struct IrModule {
+    deferred_deps: DeferredDependency[>..] = [],
     has_defer: bool = false,
     unit_count: i64 = 0,
     module_slots: i64 = 0,

@@ -169,7 +169,7 @@ fn discover_modules(m: Model&, a: Ast&, source_name: const u8[:]) {
     let entry = model_intern(m, source_name);
     let module = a.is_module;
     let strict = a.is_strict;
-    a.units.push(ModuleUnit { path: if a.entry_unit == 0 { entry } else { -1 }, first: a.root_start, count: a.root_len });
+    a.units.push(ModuleUnit { has_await: a.entry_await, path: if a.entry_unit == 0 { entry } else { -1 }, first: a.root_start, count: a.root_len });
     if a.entry_unit > 0 { a.units.push(ModuleUnit { path: entry }); }
     module_collect(m, a, 0, 0);
     if m.has_error { return; }
@@ -197,7 +197,10 @@ fn discover_modules(m: Model&, a: Ast&, source_name: const u8[:]) {
         } else {
             model_error(m, DIAG_SYNTAX, offset, "unknown module format");
         }
-        if !m.has_error { check_early_errors(m, a); }
+        if !m.has_error {
+            let async_module = check_early_errors(m, a);
+            a.units[owner].has_await = async_module;
+        }
         if !m.has_error {
             a.units[owner].first = a.root_start;
             a.units[owner].count = a.root_len;

@@ -85,7 +85,7 @@ fn emit_module_op(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, op: IrOp
     } else if op.code == IR_MODULE_GET {
         w_i32_const(b, addr); w_i64_load(b, if op.b == 2 { 40 } else { 32*op.b });
     } else if op.code == IR_MODULE_LOAD {
-        w_i32_const(b, addr); w_call(b, rt.fn_module_load); w_drop(b);
+        w_i32_const(b, addr + op.b); w_call(b, rt.fn_module_load); w_drop(b);
     } else {
         w_i32_const(b, op.a*4 + op.b); w_call(b, rt.fn_dynamic_import);
     }
@@ -93,6 +93,36 @@ fn emit_module_op(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, op: IrOp
 
 fn emit_modules(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&) {
     var b: u8[>..] = [];
+    // A module record is aligned. A low bit of 1 gathers asynchronous
+    // dependencies, 2 checks readiness on a deferred property access.
+    if rt.has_defer {
+        w_local_get(b, 0); w_i32_const(b, 3); w_i32_and(b); w_local_tee(b, 2);
+        w_if(b, WT_VOID);
+            w_local_get(b, 0); w_i32_const(b, ~3); w_i32_and(b); w_local_set(b, 0);
+            w_local_get(b, 2); w_i32_const(b, 1); w_i32_eq(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 0); w_i32_load(b, 16); w_i32_eqz(b);
+                w_if(b, WT_VOID);
+                    for dep in ir.deferred_deps {
+                        if !dep.async_module { continue; }
+                        w_local_get(b, 0); w_i32_const(b, module_addr(rt, dep.root_id)); w_i32_eq(b);
+                        w_if(b, WT_VOID); w_i32_const(b, module_addr(rt, dep.target)); w_call(b, rt.fn_module_load); w_drop(b); w_end(b);
+                    }
+                w_end(b);
+                w_local_get(b, 0); w_i64_load(b, 40); w_return(b);
+            w_end(b);
+            w_local_get(b, 0); w_i32_load(b, 16); w_i32_const(b, 2); w_i32_lt_u(b);
+            w_if(b, WT_VOID);
+                for dep in ir.deferred_deps {
+                    w_local_get(b, 0); w_i32_const(b, module_addr(rt, dep.root_id)); w_i32_eq(b);
+                    w_i32_const(b, module_addr(rt, dep.target)); w_i32_load(b, 16);
+                    if dep.async_module { w_i32_const(b, 2); w_i32_lt_u(b); }
+                    else { w_i32_const(b, 1); w_i32_eq(b); }
+                    w_i32_and(b); w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Deferred module is not ready"); w_end(b);
+                }
+            w_end(b);
+        w_end(b);
+    }
     // Evaluation visits each initializer once, including in cyclic graphs.
     w_local_get(b, 0); w_i32_load(b, 16); w_local_set(b, 1);
     w_local_get(b, 1); w_i32_const(b, 3); w_i32_eq(b);
@@ -175,7 +205,7 @@ fn emit_modules(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&) {
                     w_local_get(b, 2); w_i32_const(b, 3); w_i32_and(b); w_i32_const(b, 2); w_i32_eq(b);
                     w_local_get(b, 9); w_i32_load(b, 16); w_i32_const(b, 4); w_i32_lt_u(b); w_i32_and(b);
                     w_if(b, WT_VOID);
-                        w_local_get(b, 9); w_i64_load(b, 40); w_call(b, rt.fn_promise_resolve_val); w_return(b);
+                        w_local_get(b, 9); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 9);
                     w_end(b);
                 }
                 w_i64_const(b, JS_UNDEF); w_call(b, rt.fn_promise_resolve_val);

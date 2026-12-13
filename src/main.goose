@@ -42,7 +42,8 @@ fn compile_driver(mode: i64, is_module: bool, module_entry: bool, test_host: boo
     if module_entry { a.entry_unit = 1; }
     parse_program(m, a, opts, 0);
     if !m.has_error {
-        check_early_errors(m, a);
+        let async_entry = check_early_errors(m, a);
+        a.entry_await = async_entry;
     }
     if m.has_error {
         var diag_out: u8[>..] = [];

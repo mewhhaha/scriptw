@@ -1777,8 +1777,8 @@ recursive fn low_statement_list(lc: Lowerer&, m: Model&, a: const Ast&, r: const
     }
     for i in count {
         let s = a.stmts[a.ids[first+i]];
-        if ((s.kind == STMT_IMPORT && s.flags == 0) || s.kind == STMT_EXPORT_NAMED) && s.d >= 0 {
-            ir_emit(ir, IR_MODULE_LOAD, s.d, 0, 0);
+        if (s.kind == STMT_IMPORT || s.kind == STMT_EXPORT_NAMED) && s.d >= 0 {
+            ir_emit(ir, IR_MODULE_LOAD, s.d, if s.kind == STMT_IMPORT { s.flags } else { 0 }, 0);
         }
     }
     let scope = low_open_resources(lc, ir, ctx, hint);
@@ -2496,6 +2496,30 @@ fn low_name_before(m: const Model&, lhs: i64, rhs: i64) -> bool {
     return a.len < b.len;
 }
 
+// Flatten each deferred dependency graph in source order. Stop at
+// top-level await boundaries, which must run even for deferred import.
+fn low_deferred_dependencies(a: const Ast&, ir: IrModule&) {
+    var seen: i64[>..] = [];
+    var work: i64[>..] = [];
+    seen.resize(a.units.len, -1);
+    for root_id in a.units.len {
+        work.push(root_id);
+        while work.len > 0 {
+            let target = work[work.len-1];
+            work.resize(work.len-1, 0);
+            if seen[target] == root_id { continue; }
+            seen[target] = root_id;
+            let unit = a.units[target];
+            ir.deferred_deps.push(DeferredDependency { root_id: root_id, target: target, async_module: unit.has_await });
+            if unit.has_await { continue; }
+            for i in unit.count {
+                let s = a.stmts[a.ids[unit.first+unit.count-i-1]];
+                if (s.kind == STMT_IMPORT || s.kind == STMT_EXPORT_NAMED) && s.d >= 0 { work.push(s.d); }
+            }
+        }
+    }
+}
+
 fn lower_program(m: Model&, a: const Ast&, r: const Res&, ir: IrModule&) {
     ir.is_module = a.is_module;
     var lc = Lowerer {};
@@ -2548,6 +2572,7 @@ fn lower_program(m: Model&, a: const Ast&, r: const Res&, ir: IrModule&) {
     };
     let ops0_start = ir.ops.len;
     ir.has_defer = a.has_defer;
+    if a.has_defer { low_deferred_dependencies(a, ir); }
     ir.unit_count = a.units.len;
     ir.module_slots = r.module_slots;
     for req in a.requests { ir.requests.push(req); }

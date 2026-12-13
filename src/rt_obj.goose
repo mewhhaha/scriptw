@@ -500,9 +500,8 @@ fn w_touch_module(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, ptr: i64
                 w_local_get(b, key); w_push_static_str(b, wm, rt, m, "then"); w_call(b, rt.fn_seq);
                 w_i32_or(b); w_i32_eqz(b); w_if(b, WT_VOID);
             }
-            w_local_get(b, ptr); w_i32_load(b, 32); w_i32_load(b, 16); w_i32_const(b, 1); w_i32_eq(b);
-            w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Deferred module is already evaluating"); w_end(b);
-            w_local_get(b, ptr); w_i32_load(b, 32); w_call(b, rt.fn_module_load); w_drop(b);
+            w_local_get(b, ptr); w_i32_load(b, 32); w_i32_const(b, 2); w_i32_add(b);
+            w_call(b, rt.fn_module_load); w_drop(b);
             if key >= 0 { w_end(b); }
         w_end(b);
     w_end(b);

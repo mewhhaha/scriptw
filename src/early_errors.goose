@@ -35,6 +35,7 @@ struct EeCtx {
 }
 
 root struct EeChecker {
+    top_level_await: bool = false,
     in_static_block: bool = false,
     unicode_keys: u8[>..] = [],
     decls: EeDecl[>..<] = [],
@@ -698,6 +699,7 @@ fn ee_regex_literal(ec: EeChecker&, m: const Model&, pattern: i64, options: i64)
 recursive fn ee_check_expr(ec: EeChecker&, m: Model&, a: const Ast&, eid: i64, ctx: EeCtx) {
     if eid < 0 { return; }
     let e = a.exprs[eid];
+    if e.kind == EXPR_AWAIT && !ctx.in_func { ec.top_level_await = true; }
     if e.kind == EXPR_NEW_TARGET && !ctx.in_func && !ctx.forbid_arguments {
         model_error(m, DIAG_EARLY, e.pos, "new.target outside function");
     } else if e.kind == EXPR_AWAIT && !ctx.allow_await {
@@ -922,6 +924,9 @@ recursive fn ee_check_stmt(ec: EeChecker&, m: Model&, a: const Ast&, sid: i64, c
     if s.kind == STMT_EMPTY || s.kind == STMT_DEBUGGER || s.kind == STMT_IMPORT || s.kind == STMT_EXPORT_NAMED {
         return;
     }
+    if !ctx.in_func && (s.resource == RESOURCE_ASYNC || (s.kind == STMT_FOR_OF && (s.flags & SF_AWAIT) != 0)) {
+        ec.top_level_await = true;
+    }
     if s.resource == RESOURCE_ASYNC && !ctx.allow_await {
         model_error(m, DIAG_EARLY, s.pos, "await using requires an async context");
     }
@@ -1125,8 +1130,9 @@ recursive fn ee_check_stmt(ec: EeChecker&, m: Model&, a: const Ast&, sid: i64, c
     }
 }
 
-fn check_early_errors(m: Model&, a: const Ast&) {
+fn check_early_errors(m: Model&, a: const Ast&) -> bool {
     var ec = EeChecker {};
     let ctx = EeCtx { strict: a.is_strict, in_func: false, loop_depth: 0, switch_depth: 0, allow_await: a.is_module };
     ee_check_stmt_list(ec, m, a, a.root_start, a.root_len, ctx, 0, a.is_module);
+    return ec.top_level_await;
 }
