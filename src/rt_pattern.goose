@@ -335,15 +335,51 @@ fn rx_escape_atom(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, dst: i64
             w_end(b);
             rx_eq(b, dst, 99); w_if(b, WT_VOID);
                 rx_load(b, 3, 0, 18); rx_between(b, 18, 65, 90); rx_between(b, 18, 97, 122); w_i32_or(b);
+                if in_class {
+                    rx_between(b, 18, 48, 57); rx_eq(b, 18, 95); w_i32_or(b);
+                    w_local_get(b, 1); w_i32_const(b, 96); w_i32_and(b); w_i32_eqz(b); w_i32_and(b); w_i32_or(b);
+                }
                 w_if(b, WT_VOID);
                     w_local_get(b, 18); w_i32_const(b, 31); w_i32_and(b); w_local_set(b, dst);
                     rx_step(b, 3, 4); w_br(b, 2);
                 w_end(b);
+                // Invalid legacy control escapes match a literal backslash,
+                // leaving the c available to the following atom or range.
+                w_local_get(b, 1); w_i32_const(b, 96); w_i32_and(b); w_i32_eqz(b);
+                w_if(b, WT_VOID); rx_const(b, dst, 92); rx_step(b, 3, -4); w_br(b, 2); w_end(b);
             w_end(b);
             w_local_get(b, 1); w_i32_const(b, 96); w_i32_and(b); w_if(b, WT_VOID);
                 rx_eq(b, dst, 48); rx_load(b, 3, 0, 18); rx_between(b, 18, 48, 57); w_i32_and(b);
                 if in_class { rx_eq(b, dst, 66); w_i32_or(b); }
                 w_if(b, WT_VOID); big_error(b, wm, rt, m, 4, "Invalid class or numeric escape"); w_end(b);
+            w_end(b);
+            // Parse the full decimal first. In non-Unicode mode an
+            // out-of-range reference falls back to at most three octal
+            // digits (at most two when the leading digit exceeds 3).
+            rx_between(b, dst, 48, 57);
+            w_local_get(b, 1); w_i32_const(b, 96); w_i32_and(b); w_i32_eqz(b); w_i32_and(b);
+            w_if(b, WT_VOID);
+                if !in_class {
+                    rx_eq(b, dst, 48); w_i32_eqz(b);
+                    w_if(b, WT_VOID);
+                        w_local_get(b, 3); w_local_set(b, 33);
+                        rx_step(b, 3, -4); rx_decimal(b, 12);
+                        w_local_get(b, 12); w_local_get(b, 32); w_i32_le_u(b);
+                        w_if(b, WT_VOID);
+                            rx_store(b, 5, 32, 12); rx_const(b, dst, RX_REF); w_br(b, 3);
+                        w_end(b);
+                        w_local_get(b, 33); w_local_set(b, 3);
+                    w_end(b);
+                }
+                rx_between(b, dst, 56, 57); w_br_if(b, 1);
+                rx_step(b, dst, -48);
+                for i in 2 {
+                    rx_load(b, 3, 0, 18); rx_between(b, 18, 48, 55); w_i32_eqz(b); w_br_if(b, 1);
+                    if i == 1 { w_local_get(b, dst); w_i32_const(b, 31); w_i32_gt_u(b); w_br_if(b, 1); }
+                    w_local_get(b, dst); w_i32_const(b, 3); w_i32_shl(b); rx_add(b, 18, -48); w_i32_or(b);
+                    w_local_set(b, dst); rx_step(b, 3, 4);
+                }
+                w_br(b, 1);
             w_end(b);
             let esc: const u8[:] = "dDwWsSbBfnrtv0";
             let values: i64[14] = [RX_DIGIT,RX_DIGIT-1,RX_WORD,RX_WORD-1,RX_SPACE,RX_SPACE-1,RX_BOUNDARY,RX_NONBOUNDARY,12,10,13,9,11,0];
@@ -478,6 +514,14 @@ fn rx_class(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
                     w_local_get(b, 11); w_local_get(b, 12); w_i32_or(b); w_i32_const(b, 0); w_i32_lt_s(b);
                     w_if(b, WT_VOID); big_error(b, wm, rt, m, 4, "Invalid class range endpoint"); w_end(b);
                 w_end(b);
+                // Legacy class escapes at either end of a range turn
+                // the dash into its own literal union operand.
+                w_local_get(b, 11); w_local_get(b, 12); w_i32_or(b); w_i32_const(b, 0); w_i32_lt_s(b);
+                w_if(b, WT_VOID);
+                    rx_class_operand(b, rt); rx_store(b, 13, 0, 11); rx_store(b, 13, 4, 11);
+                    rx_class_operand(b, rt); rx_init(b, 13, 0, 45); rx_init(b, 13, 4, 45);
+                    w_local_get(b, 12); w_local_set(b, 11);
+                w_end(b);
                 w_local_get(b, 11); w_local_get(b, 12); w_i32_gt_s(b);
                 w_if(b, WT_VOID); big_error(b, wm, rt, m, 4, "Reversed character range"); w_end(b);
             w_end(b);
@@ -609,6 +653,8 @@ fn emit_rx_compile(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "RegExp pattern too large"); w_end(b);
     w_local_get(b, 2); w_i32_load(b, 0); w_i32_const(b, 4); w_i32_add(b);
     w_i32_const(b, RX_NODE); w_i32_mul(b); w_call(b, rt.fn_alloc); w_local_set(b, 4);
+    // Local 32 counts captures, including forward references. It
+    // disambiguates decimal references from legacy octal escapes.
     // In a legacy pattern without named groups, backslash-k is an
     // identity escape. Look ahead for declarations, including forward
     // references, while excluding escaped parentheses and classes.
@@ -623,7 +669,11 @@ fn emit_rx_compile(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_if(b, WT_VOID);
             rx_peek(b, 11, 4, 63); rx_peek(b, 11, 8, 60); w_i32_and(b);
             rx_peek(b, 11, 12, 61); rx_peek(b, 11, 12, 33); w_i32_or(b); w_i32_eqz(b); w_i32_and(b);
-            w_if(b, WT_VOID); rx_init(b, 4, 28, 1); w_br(b, 3); w_end(b);
+            w_if(b, WT_VOID); rx_init(b, 4, 28, 1); rx_step(b, 32, 1);
+            w_else(b);
+                rx_peek(b, 11, 4, 63); w_i32_eqz(b);
+                w_if(b, WT_VOID); rx_step(b, 32, 1); w_end(b);
+            w_end(b);
         w_end(b);
         rx_step(b, 11, 4); w_br(b, 0);
     w_end(b); w_end(b);
@@ -699,7 +749,7 @@ fn emit_rx_compile(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         rx_load(b, 11, 52, 11); w_br(b, 0);
     w_end(b); w_end(b);
     rx_store(b, 4, 0, 7); rx_store(b, 4, 4, 8); w_local_get(b, 4);
-    wm_set_func_body(wm, rt.fn_rx_compile, 30, 0, 0, b[..]);
+    wm_set_func_body(wm, rt.fn_rx_compile, 32, 0, 0, b[..]);
 }
 
 // Lookup the next scalar with the same Canonicalize result. Most case
