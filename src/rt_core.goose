@@ -920,18 +920,22 @@ fn emit_rt_exp_f64(wm: WasmModule&, rt: const RtPlan&) {
     w_if(b, WT_VOID); w_f64_const(b, 0.0); w_return(b); w_end(b);
     w_local_get(b, 0); w_f64_const(b, 1.4426950408889634); w_f64_mul(b); w_f64_nearest(b); w_i32_trunc_sat_f64_s(b); w_local_set(b, 1);
     // Split ln(2) so the product with the high part is exact.
-    w_local_get(b, 0);
-    for j in 2 {
-        w_local_get(b, 1); w_f64_convert_i32_s(b);
-        w_f64_const(b, if j == 0 { 0.6931471803691238 } else { 1.9082149292705877e-10 });
-        w_f64_mul(b); w_f64_sub(b);
-    }
-    w_local_set(b, 2);
+    w_local_get(b, 0); w_local_get(b, 1); w_f64_convert_i32_s(b);
+    w_f64_const(b, 0.6931471803691238); w_f64_mul(b); w_f64_sub(b); w_local_tee(b, 3);
+    w_local_get(b, 1); w_f64_convert_i32_s(b); w_f64_const(b, 1.9082149292705877e-10);
+    w_f64_mul(b); w_local_tee(b, 5); w_f64_sub(b); w_local_set(b, 2);
+    // Keep 1 + high and its rounding residual separate from the
+    // quadratic tail. Fold the low part of k*log(2) into that tail.
+    w_f64_const(b, 1.0); w_local_get(b, 3); w_f64_add(b); w_local_tee(b, 4);
+    w_local_get(b, 3); w_local_get(b, 4); w_f64_const(b, 1.0); w_f64_sub(b); w_f64_sub(b);
+    w_local_get(b, 5); w_f64_sub(b);
     w_f64_const(b, 1.0);
-    for j in 14 {
+    for j in 12 {
         w_local_get(b, 2); w_f64_mul(b); w_f64_const(b, (14 - j) as! f64); w_f64_div(b);
         w_f64_const(b, 1.0); w_f64_add(b);
     }
+    w_local_get(b, 2); w_local_get(b, 2); w_f64_mul(b); w_f64_mul(b);
+    w_f64_const(b, 0.5); w_f64_mul(b); w_f64_add(b); w_f64_add(b);
     w_local_set(b, 4);
     w_local_get(b, 1); w_i32_const(b, 1024); w_i32_eq(b);
     w_if(b, WT_VOID);
@@ -952,7 +956,7 @@ fn emit_rt_exp_f64(wm: WasmModule&, rt: const RtPlan&) {
 
 fn emit_rt_log_f64(wm: WasmModule&, rt: const RtPlan&, base: i64, fid: i64) {
     var b: u8[>..] = [];
-    // param 0: x; locals i32: 1=e; locals i64: 2=bits; locals f64: 3=m, 4=y, 5=y2, 6=term, 7=sum
+    // param 0: x; locals i32: 1=e; locals i64: 2=bits; locals f64: 3=m, 4=y, 5=y2, 6=m-1
     w_local_get(b, 0); w_f64_const(b, 0.0); w_f64_lt(b);
     w_if(b, WT_VOID); w_f64_const(b, 0.0 / 0.0); w_return(b); w_end(b);
     w_local_get(b, 0); w_f64_const(b, 0.0); w_f64_eq(b);
@@ -984,16 +988,15 @@ fn emit_rt_log_f64(wm: WasmModule&, rt: const RtPlan&, base: i64, fid: i64) {
     w_local_get(b, 3); w_f64_const(b, 1.0); w_f64_add(b);
     w_f64_div(b); w_local_tee(b, 4);
     w_local_get(b, 4); w_f64_mul(b); w_local_set(b, 5);
-    w_local_get(b, 4); w_local_set(b, 6);
-    w_local_get(b, 4); w_local_set(b, 7);
-    var k: i64 = 3;
-    while k <= 19 {
-        w_local_get(b, 6); w_local_get(b, 5); w_f64_mul(b); w_local_tee(b, 6);
-        w_f64_const(b, k as! f64); w_f64_div(b);
-        w_local_get(b, 7); w_f64_add(b); w_local_set(b, 7);
-        k += 2;
+    // With f = m-1 and y = f/(2+f), 2*y = f - y*f.
+    // Keep the leading f exact and evaluate only the correction in y.
+    w_local_get(b, 3); w_f64_const(b, 1.0); w_f64_sub(b); w_local_tee(b, 6);
+    w_local_get(b, 4); w_local_get(b, 6);
+    w_f64_const(b, 2.0 / 23.0);
+    for j in 10 {
+        w_local_get(b, 5); w_f64_mul(b); w_f64_const(b, 2.0 / ((21 - j*2) as! f64)); w_f64_add(b);
     }
-    w_local_get(b, 7); w_f64_const(b, 2.0); w_f64_mul(b);
+    w_local_get(b, 5); w_f64_mul(b); w_f64_sub(b); w_f64_mul(b); w_f64_sub(b);
     if base == 2 {
         w_f64_const(b, 1.4426950408889634); w_f64_mul(b);
         w_local_get(b, 1); w_f64_convert_i32_s(b); w_f64_add(b);
@@ -1006,7 +1009,7 @@ fn emit_rt_log_f64(wm: WasmModule&, rt: const RtPlan&, base: i64, fid: i64) {
             w_f64_mul(b); w_f64_add(b);
         }
     }
-    wm_set_func_body(wm, fid, 1, 1, 5, b[..]);
+    wm_set_func_body(wm, fid, 1, 1, 4, b[..]);
 }
 
 fn emit_rt_pow_f64(wm: WasmModule&, rt: const RtPlan&) {

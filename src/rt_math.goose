@@ -125,6 +125,18 @@ fn emit_math_deltas(wm: WasmModule&, rt: const RtPlan&) {
     }
     {
         var b: u8[>..] = [];
+        // Avoid losing x to the rounding of 1+x near zero. The first
+        // omitted term at |x| <= 1/4 is smaller than 2^-64.
+        w_local_get(b, 0); w_f64_abs(b); w_f64_const(b, 0.25); w_f64_le(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 0); w_local_get(b, 0); w_local_get(b, 0); w_f64_mul(b);
+            w_f64_const(b, 1.0 / 32.0);
+            for j in 30 {
+                w_local_get(b, 0); w_f64_neg(b); w_f64_mul(b);
+                w_f64_const(b, 1.0 / ((31-j) as! f64)); w_f64_add(b);
+            }
+            w_f64_mul(b); w_f64_sub(b); w_return(b);
+        w_end(b);
         w_local_get(b, 0); w_f64_const(b, 1.0); w_f64_add(b); w_local_tee(b, 1);
         w_f64_const(b, 1.0); w_f64_eq(b);
         w_if(b, WT_VOID); w_local_get(b, 0); w_return(b); w_end(b);
@@ -138,6 +150,31 @@ fn emit_math_deltas(wm: WasmModule&, rt: const RtPlan&) {
         w_f64_add(b);
         wm_set_func_body(wm, rt.fn_log1p, 0, 0, 1, b[..]);
     }
+}
+
+// Lambert's continued fractions. Form the correction to x first,
+// preserving signed zero and the leading bits of small arguments.
+fn math_tanh_small(b: u8[>..]&, rt: const RtPlan&, inverse: bool) {
+    w_local_get(b, 22); w_f64_const(b, if inverse { 0.5 } else { 1.0 }); w_f64_le(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 21); w_local_get(b, 21); w_f64_mul(b); w_local_set(b, 23);
+        w_local_get(b, 21); w_local_get(b, 21); w_local_get(b, 23);
+        let levels: i64 = if inverse { 16 } else { 10 };
+        w_f64_const(b, (2*levels + 1) as! f64); w_local_set(b, 22);
+        for j in levels - 1 {
+            let k = levels - j;
+            w_f64_const(b, (2*k - 1) as! f64); w_local_get(b, 23);
+            if inverse { w_f64_const(b, (k*k) as! f64); w_f64_mul(b); }
+            w_local_get(b, 22); w_f64_div(b);
+            if inverse { w_f64_sub(b); } else { w_f64_add(b); }
+            w_local_set(b, 22);
+        }
+        w_local_get(b, 22); w_local_get(b, 23);
+        if inverse { w_f64_sub(b); } else { w_f64_add(b); }
+        w_f64_div(b); w_f64_mul(b);
+        if inverse { w_f64_add(b); } else { w_f64_sub(b); }
+        w_local_get(b, 21); w_f64_copysign(b); math_return(b, rt);
+    w_end(b);
 }
 
 fn math_extended(b: u8[>..]&, rt: const RtPlan&) {
@@ -160,6 +197,18 @@ fn math_extended(b: u8[>..]&, rt: const RtPlan&) {
                 w_f64_const(b, 0.5); w_f64_mul(b); w_local_get(b, 23); w_f64_mul(b);
             w_else(b);
                 if j == 0 {
+                    // Odd series avoids amplification of expm1 rounding.
+                    w_local_get(b, 22); w_f64_const(b, 1.0); w_f64_le(b);
+                    w_if(b, WT_VOID);
+                        w_local_get(b, 22); w_local_get(b, 22); w_f64_mul(b); w_local_set(b, 23);
+                        w_local_get(b, 21); w_local_get(b, 21); w_f64_const(b, 1.0);
+                        for k in 9 {
+                            let n = 19 - k*2;
+                            w_local_get(b, 23); w_f64_mul(b); w_f64_const(b, (n*(n-1)) as! f64); w_f64_div(b);
+                            if n > 3 { w_f64_const(b, 1.0); w_f64_add(b); }
+                        }
+                        w_f64_mul(b); w_f64_add(b); math_return(b, rt);
+                    w_end(b);
                     w_local_get(b, 22); w_call(b, rt.fn_expm1); w_local_tee(b, 23);
                     w_local_get(b, 23); w_local_get(b, 23); w_f64_const(b, 1.0); w_f64_add(b);
                 } else {
@@ -196,13 +245,17 @@ fn math_extended(b: u8[>..]&, rt: const RtPlan&) {
         w_end(b);
     }
     w_bi_case(b, BI_MATH_TANH);
-        w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_local_tee(b, 21); w_f64_abs(b);
-        w_f64_const(b, -2.0); w_f64_mul(b); w_call(b, rt.fn_expm1); w_local_tee(b, 22);
-        w_local_get(b, 22); w_f64_const(b, 2.0); w_f64_add(b); w_f64_div(b);
+        w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_local_tee(b, 21); w_f64_abs(b); w_local_set(b, 22);
+        math_tanh_small(b, rt, false);
+        w_f64_const(b, 1.0); w_f64_const(b, 2.0); w_local_get(b, 22);
+        w_f64_const(b, 2.0); w_f64_mul(b); w_call(b, rt.fn_exp_f64);
+        w_f64_const(b, 1.0); w_f64_add(b); w_f64_div(b); w_f64_sub(b);
         w_local_get(b, 21); w_f64_copysign(b); math_return(b, rt);
     w_end(b);
     w_bi_case(b, BI_MATH_ATANH);
-        w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_local_tee(b, 21); w_f64_abs(b); w_local_tee(b, 22);
+        w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_local_tee(b, 21); w_f64_abs(b); w_local_set(b, 22);
+        math_tanh_small(b, rt, true);
+        w_local_get(b, 22);
         w_f64_const(b, 2.0); w_f64_mul(b);
         w_f64_const(b, 1.0); w_local_get(b, 22); w_f64_sub(b); w_f64_div(b);
         w_call(b, rt.fn_log1p); w_f64_const(b, 0.5); w_f64_mul(b);

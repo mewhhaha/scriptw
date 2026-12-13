@@ -185,6 +185,15 @@ for (const x of [131072, 1e30, Number.MAX_VALUE]) {
 print(Math.log2(Number.MIN_VALUE), Math.f16round(65519), Math.f16round(65520));
 print(Math.hypot(Infinity, NaN), Math.hypot(3e200, 4e200) / 1e200);
 print(Math.expm1(1e-20) === 1e-20, Math.log1p(1e-20) === 1e-20);
+for (const x of [Number.MIN_VALUE, 1e-300, -1e-300, 1e300, Number.MAX_VALUE]) {
+    const y = Math.cbrt(x);
+    print(Math.abs(x / (y * y) / y - 1) < 1e-15);
+}
+for (const x of [-0, 0.1, 0.49, 0.75, 0.99]) {
+    print(Math.abs(Math.tanh(Math.atanh(x)) - x) <= Number.EPSILON,
+          Math.abs(Math.asinh(Math.sinh(x)) - x) <= Number.EPSILON);
+}
+print(Math.exp(1) === Math.E, Math.exp(-1) === 1 / Math.E, Object.is(Math.log1p(-0), -0));
 print(Object.is(-4 % 2, -0), Number.MAX_VALUE % Number.MIN_VALUE, 2.5 % Infinity);
         """,
         False,

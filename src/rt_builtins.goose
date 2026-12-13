@@ -2501,7 +2501,15 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_end(b);
     w_bi_case(b, BI_MATH_CBRT);
         w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_local_tee(b, 21);
-        w_f64_abs(b); w_f64_const(b, 1.0 / 3.0); w_call(b, rt.fn_pow_f64);
+        w_f64_abs(b); w_local_tee(b, 22); w_f64_const(b, 0.0); w_f64_gt(b);
+        w_local_get(b, 22); w_f64_const(b, 1.0 / 0.0); w_f64_lt(b); w_i32_and(b);
+        w_if(b, WT_F64);
+            // Correct the exponentiation estimate with a Newton step.
+            // Squaring the estimate is safe even at the binary64 limits.
+            w_local_get(b, 22); w_f64_const(b, 1.0 / 3.0); w_call(b, rt.fn_pow_f64); w_local_tee(b, 23);
+            w_local_get(b, 22); w_local_get(b, 23); w_local_get(b, 23); w_f64_mul(b); w_f64_div(b);
+            w_local_get(b, 23); w_f64_sub(b); w_f64_const(b, 3.0); w_f64_div(b); w_f64_add(b);
+        w_else(b); w_local_get(b, 22); w_end(b);
         w_local_get(b, 21); w_f64_copysign(b); w_call(b, rt.fn_box_f64); w_return(b);
     w_end(b);
     w_bi_case(b, BI_MATH_HYPOT);
