@@ -423,7 +423,7 @@ const BI_REGEX_REPLACE: i64 = 907;
 const OK_MODULE: i64 = 40;
 const BI_MODULE_JOB: i64 = 980;
 const BI_MODULE_NS: i64 = 981;
-const MODULE_SIZE: i64 = 64;
+const MODULE_SIZE: i64 = 72;
 const OK_STACK: i64 = 38;
 const OK_ASYNC_STACK: i64 = 39;
 const SYM_DISPOSE: i64 = 14;
@@ -829,6 +829,7 @@ root struct RtPlan {
     g_stack_proto: i64 = -1,
     g_async_stack_proto: i64 = -1,
     has_defer: bool = false,
+    g_module_active: i64 = -1,
     module_base: i64 = 0,
     module_cells: i64 = 0,
     fn_module_job: i64 = -1,

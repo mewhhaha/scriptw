@@ -10,6 +10,7 @@ import rt_core;
 import rt_obj;
 import rt_promise;
 
+// +64 evaluation parent, +68 cycle root.
 // +48 async completion, +56 pending deferred dependency.
 // +0 namespace, +8 initializer, +16 state, +24 cached exception, +32 meta, +40 deferred namespace.
 fn module_addr(rt: const RtPlan&, index: i64) -> i64 {
@@ -48,6 +49,7 @@ fn emit_module_op(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, op: IrOp
         }
     } else if op.code == IR_MODULE_REGISTER {
         w_local_set(b, tmp);
+        w_i32_const(b, addr); w_i32_const(b, addr); w_i32_store(b, 68);
         w_i32_const(b, addr); w_local_get(b, tmp); w_i64_store(b, 8);
         w_i32_const(b, addr); w_i32_const(b, op.b); w_i32_store(b, 16);
         let count = if rt.has_defer { 2 } else { 1 };
@@ -87,11 +89,14 @@ fn emit_module_op(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, op: IrOp
         if op.b == 3 {
             // An already evaluated dependency does not suspend its importer.
             // A back edge may have no completion promise yet.
-            w_i32_const(b, addr); w_i32_load(b, 48); w_local_tee(b, ptr);
+            w_i32_const(b, addr); w_i32_load(b, 68); w_local_set(b, ptr);
+            w_local_get(b, ptr); w_i32_load(b, 16); w_i32_const(b, 1); w_i32_eq(b);
+            w_if(b, WT_VOID); w_i32_const(b, addr); w_local_set(b, ptr); w_end(b);
+            w_local_get(b, ptr); w_i64_load(b, 48); w_local_tee(b, tmp); w_i32_wrap_i64(b); w_local_tee(b, ptr);
             w_if(b, WT_I64);
                 w_local_get(b, ptr); w_i32_load(b, 24); w_i32_const(b, 1); w_i32_eq(b);
                 w_if(b, WT_I64); w_i64_const(b, JS_UNDEF);
-                w_else(b); w_i32_const(b, addr); w_i64_load(b, 48); w_end(b);
+                w_else(b); w_local_get(b, tmp); w_end(b);
             w_else(b); w_i64_const(b, JS_UNDEF); w_end(b);
         } else {
             w_i32_const(b, addr); w_i64_load(b, if op.b == 2 { 40 } else { 32*op.b });
@@ -154,6 +159,19 @@ fn emit_modules(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&) {
     }
     // Evaluation visits each initializer once, including in cyclic graphs.
     w_local_get(b, 0); w_i32_load(b, 16); w_local_set(b, 1);
+    // A back edge joins the active path to its ancestor's cycle.
+    // Outside callers observe the root completion, even if an individual
+    // member has already fulfilled its own evaluation promise.
+    w_local_get(b, 1); w_i32_const(b, 1); w_i32_eq(b);
+    w_if(b, WT_VOID);
+        w_global_get(b, rt.g_module_active); w_local_set(b, 2);
+        w_block(b, WT_VOID); w_loop(b, WT_VOID);
+            w_local_get(b, 2); w_i32_eqz(b); w_br_if(b, 1);
+            w_local_get(b, 2); w_local_get(b, 0); w_i32_eq(b); w_br_if(b, 1);
+            w_local_get(b, 2); w_local_get(b, 0); w_i32_load(b, 68); w_i32_store(b, 68);
+            w_local_get(b, 2); w_i32_load(b, 64); w_local_set(b, 2); w_br(b, 0);
+        w_end(b); w_end(b);
+    w_end(b);
     w_local_get(b, 1); w_i32_const(b, 3); w_i32_eq(b);
     w_if(b, WT_VOID); w_local_get(b, 0); w_i64_load(b, 24); w_throw(b, rt.tag_js_exn); w_end(b);
     w_local_get(b, 1); w_i32_const(b, 4); w_i32_eq(b);
@@ -164,17 +182,21 @@ fn emit_modules(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&) {
     w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Module unavailable"); w_end(b);
     w_local_get(b, 1); w_i32_eqz(b);
     w_if(b, WT_VOID);
+        w_local_get(b, 0); w_global_get(b, rt.g_module_active); w_i32_store(b, 64);
+        w_local_get(b, 0); w_global_set(b, rt.g_module_active);
         w_local_get(b, 0); w_i32_const(b, 1); w_i32_store(b, 16);
         w_global_get(b, rt.g_arg_sp); w_local_set(b, 2);
         w_block(b, WT_I64); w_try_table_catch(b, WT_VOID, rt.tag_js_exn, 0);
             w_local_get(b, 0); w_i64_load(b, 8); w_i64_const(b, JS_UNDEF);
             w_local_get(b, 2); w_i32_const(b, 0); w_i64_const(b, JS_UNDEF); w_call(b, rt.fn_call); w_local_set(b, 3);
+            w_local_get(b, 0); w_i32_load(b, 64); w_global_set(b, rt.g_module_active);
             w_has_tag_local(b, 3, TAG_OBJ);
             w_if(b, WT_VOID); w_local_get(b, 0); w_local_get(b, 3); w_i64_store(b, 48); w_end(b);
             w_local_get(b, 0); w_i32_const(b, 2); w_i32_store(b, 16);
             w_local_get(b, 0); w_i64_load(b, 0); w_return(b);
         w_end(b); w_unreachable(b); w_end(b);
         w_local_set(b, 3); w_local_get(b, 2); w_global_set(b, rt.g_arg_sp);
+        w_local_get(b, 0); w_i32_load(b, 64); w_global_set(b, rt.g_module_active);
         w_local_get(b, 0); w_local_get(b, 3); w_i64_store(b, 24);
         w_local_get(b, 0); w_i32_const(b, 3); w_i32_store(b, 16);
         w_local_get(b, 3); w_throw(b, rt.tag_js_exn);
@@ -188,7 +210,13 @@ fn emit_modules(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&) {
     w_local_get(b, 0); w_call(b, rt.fn_module_load); w_local_set(b, 11);
     w_local_get(b, 0); w_i32_const(b, 1); w_i32_and(b); w_local_set(b, 1);
     w_local_get(b, 0); w_local_get(b, 1); w_i32_sub(b); w_local_set(b, 0);
-    w_local_get(b, 0); w_local_get(b, 1); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_i64_load(b, 48); w_local_set(b, 12);
+    w_local_get(b, 1); w_if(b, WT_I64);
+        w_local_get(b, 0); w_i64_load(b, 56);
+    w_else(b);
+        w_local_get(b, 0); w_i32_load(b, 68); w_local_tee(b, 2); w_i32_load(b, 16); w_i32_const(b, 3); w_i32_eq(b);
+        w_if(b, WT_VOID); w_local_get(b, 2); w_i64_load(b, 24); w_throw(b, rt.tag_js_exn); w_end(b);
+        w_local_get(b, 2); w_i64_load(b, 48);
+    w_end(b); w_local_set(b, 12);
     w_has_tag_local(b, 12, TAG_OBJ);
     w_if(b, WT_VOID);
         w_local_get(b, 0); w_local_get(b, 1); w_i32_const(b, 40); w_i32_mul(b); w_i32_add(b); w_local_set(b, 9);

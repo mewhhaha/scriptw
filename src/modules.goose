@@ -276,24 +276,14 @@ fn module_lookup(a: const Ast&, owner: i64, name: i64) -> i64 {
     return -1;
 }
 
-fn module_binding(a: const Ast&, r: const Res&, index: i64) -> i64 {
-    var current = index;
-    var steps = a.exports.len;
-    while current >= 0 && steps > 0 {
-        steps -= 1;
-        let ex = a.exports[current];
-        var target = ex.target;
-        var name = ex.local;
-        if target < 0 {
-            let bid = r.export_binding[current];
-            if bid < 0 || r.bindings[bid].kind != BK_IMPORT { return bid; }
-            target = r.bindings[bid].import_unit;
-            name = r.bindings[bid].import_name;
-        }
-        if name < 0 { return -2-2*target - (if name == -2 { 1 } else { 0 }); }
-        current = module_lookup(a, target, name);
-    }
-    return -1;
+const MODULE_AMBIGUOUS: i64 = 2147483647;
+
+// A cyclic path contributes no candidate until it reaches a concrete
+// definition. Distinct paths to the same binding do not conflict.
+fn merge_binding(old: i64, candidate: i64) -> i64 {
+    if old == -1 { return candidate; }
+    if candidate == -1 || old == candidate { return old; }
+    return MODULE_AMBIGUOUS;
 }
 
 fn link_modules(m: Model&, a: Ast&, r: Res&) {
@@ -326,38 +316,47 @@ fn link_modules(m: Model&, a: Ast&, r: Res&) {
             }
         }
     }
-    for i in a.exports.len {
-        let ex = a.exports[i];
-        if ex.star { continue; }
-        let bid = module_binding(a, r, i);
-        r.export_binding[i] = bid;
-        if bid == -1 && i < explicit { a.units[ex.owner].failure = 4; }
-    }
-    for i in explicit {
-        let ex = a.exports[i];
-        if !ex.star { continue; }
-        for j in a.exports.len {
-            let item = a.exports[j];
-            if item.owner != ex.target || item.star || item.name == ATOM_DEFAULT { continue; }
-            let idx = module_lookup(a, ex.owner, item.name);
-            if idx >= explicit && r.export_binding[idx] != r.export_binding[j] { r.export_binding[idx] = -1; }
-        }
-    }
-    // An ambiguous star name is omitted from the namespace. Explicitly
-    // re-exporting that name is a resolution error, including through aliases.
+    var resolved: i64[>..] = [];
+    resolved.resize(a.exports.len, -1);
     changed = true;
     while changed {
         changed = false;
-        for i in a.exports.len {
+        for i in explicit {
             let ex = a.exports[i];
-            if ex.target < 0 || ex.local < 0 || r.export_binding[i] == -1 { continue; }
-            let idx = module_lookup(a, ex.target, ex.local);
-            if idx < 0 || r.export_binding[idx] == -1 {
-                r.export_binding[i] = -1;
-                if i < explicit { a.units[ex.owner].failure = 4; }
-                changed = true;
+            if ex.star {
+                for j in a.exports.len {
+                    let item = a.exports[j];
+                    if item.owner != ex.target || item.star || item.name == ATOM_DEFAULT { continue; }
+                    let idx = module_lookup(a, ex.owner, item.name);
+                    if idx < explicit { continue; }
+                    let next = merge_binding(resolved[idx], resolved[j]);
+                    if next != resolved[idx] { resolved[idx] = next; changed = true; }
+                }
+                continue;
             }
+            var target = ex.target;
+            var name = ex.local;
+            var bid = r.export_binding[i];
+            if target < 0 && bid >= 0 && r.bindings[bid].kind == BK_IMPORT {
+                target = r.bindings[bid].import_unit;
+                name = r.bindings[bid].import_name;
+            }
+            if target >= 0 {
+                if name < 0 { bid = -2-2*target - (if name == -2 { 1 } else { 0 }); }
+                else {
+                    let idx = module_lookup(a, target, name);
+                    bid = if idx < 0 { -1 } else { resolved[idx] };
+                }
+            }
+            if resolved[i] != bid { resolved[i] = bid; changed = true; }
         }
+    }
+    for i in a.exports.len {
+        let ex = a.exports[i];
+        if ex.star { continue; }
+        let bid = if resolved[i] == MODULE_AMBIGUOUS { -1 } else { resolved[i] };
+        r.export_binding[i] = bid;
+        if bid == -1 && i < explicit { a.units[ex.owner].failure = 4; }
     }
     changed = true;
     while changed {

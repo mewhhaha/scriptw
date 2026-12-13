@@ -1417,6 +1417,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     // 4. Register runtime globals.
     if ir.unit_count > 0 {
         rt.has_defer = ir.has_defer;
+        rt.g_module_active = wm_add_global_i32(wm, true, 0);
         rt.module_base = rt.data_end;
         rt.data_end += ir.unit_count * MODULE_SIZE;
         rt.module_cells = rt.data_end;
