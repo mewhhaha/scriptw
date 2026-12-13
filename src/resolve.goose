@@ -233,7 +233,7 @@ recursive fn res_hoist_block_item(r: Res&, a: const Ast&, sid: i64, func_id: i64
         return;
     }
     let f = a.funcs[s.a];
-    if r.funcs[func_id].is_strict || (f.flags & (FN_ASYNC | FN_GEN)) != 0 { return; }
+    if r.funcs[func_id].is_strict || (f.flags & (FN_ASYNC | FN_GEN | FN_LEXICAL_ONLY)) != 0 { return; }
     res_hoist_stmt(r, a, sid, func_id, depth);
     r.legacy_func_binding[s.a] = r.func_name_binding[s.a];
     r.func_name_binding[s.a] = -1;

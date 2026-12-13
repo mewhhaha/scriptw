@@ -174,6 +174,7 @@ const FN_EXPR_BODY: i64 = 32;
 const FN_CONSTRUCTOR: i64 = 64;
 const FN_METHOD: i64 = 128;
 const FN_DEFAULT_CTOR: i64 = 256;
+const FN_LEXICAL_ONLY: i64 = 512; // Block function without an Annex B var binding
 
 struct ExprNode {
     kind: i64 = 0,

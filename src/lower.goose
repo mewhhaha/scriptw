@@ -2567,9 +2567,6 @@ recursive fn low_hoist_funcs(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
             ir_emit(ir, IR_CLOSURE, fid, 0, 0);
             low_emit_binding_set(ir, m, r, bid, -1, true, ctx.is_strict);
         }
-    } else if s.kind == STMT_IF {
-        low_hoist_funcs(lc, m, a, r, ir, ctx, s.b);
-        if s.c >= 0 { low_hoist_funcs(lc, m, a, r, ir, ctx, s.c); }
     } else if s.kind == STMT_EXPORT_DECL {
         low_hoist_funcs(lc, m, a, r, ir, ctx, s.a);
     } else if s.kind == STMT_EXPORT_DEFAULT && (s.flags & SF_EXPORT_STMT) != 0 {

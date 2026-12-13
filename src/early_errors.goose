@@ -35,6 +35,8 @@ struct EeCtx {
 }
 
 root struct EeChecker {
+    lexical_functions: i64[>..] = [],
+    branch_functions: i64[>..] = [],
     top_level_await: bool = false,
     in_static_block: bool = false,
     unicode_keys: u8[>..] = [],
@@ -881,7 +883,28 @@ fn ee_module_name(m: Model&, atom: i64, pos: i64) {
     }
 }
 
+// Annex B creates an additional var binding only if replacing the
+// declaration with var would be legal in every enclosing scope.
+fn ee_block_function(ec: EeChecker&, a: const Ast&, fid: i64, ctx: EeCtx, outer_end: i64) {
+    let name = a.funcs[fid].name_atom;
+    var blocked = ctx.in_func && name == ATOM_ARGUMENTS;
+    var i = ctx.var_scope;
+    while i < outer_end {
+        let d = ec.decls[i];
+        if d.atom == name && (d.is_param || d.is_lex) { blocked = true; break; }
+        i += 1;
+    }
+    if blocked { ec.lexical_functions.push(fid); }
+}
+
 recursive fn ee_check_stmt_list(ec: EeChecker&, m: Model&, a: const Ast&, start: i64, count: i64, ctx: EeCtx, scope_mark: i64, block_scope: bool) {
+    ee_register_list(ec, m, a, start, count, ctx, scope_mark, block_scope);
+    for i in count {
+        ee_check_stmt(ec, m, a, a.ids[start + i], ctx, scope_mark);
+    }
+}
+
+fn ee_register_list(ec: EeChecker&, m: Model&, a: const Ast&, start: i64, count: i64, ctx: EeCtx, scope_mark: i64, block_scope: bool) {
     // First register block-level declarations for duplicate checking.
     for i in count {
         let sid = a.ids[start + i];
@@ -921,12 +944,10 @@ recursive fn ee_check_stmt_list(ec: EeChecker&, m: Model&, a: const Ast&, start:
             let f = a.funcs[s.a];
             if f.name_atom >= 0 {
                 let sloppy_fn = block_scope && !ctx.strict && (f.flags & (FN_ASYNC | FN_GEN)) == 0;
+                if sloppy_fn { ee_block_function(ec, a, s.a, ctx, scope_mark); }
                 ee_check_scope_decl(ec, m, scope_mark, f.name_atom, block_scope, false, false, ctx.strict, f.pos, sloppy_fn);
             }
         }
-    }
-    for i in count {
-        ee_check_stmt(ec, m, a, a.ids[start + i], ctx, scope_mark);
     }
 }
 
@@ -987,6 +1008,13 @@ recursive fn ee_check_stmt(ec: EeChecker&, m: Model&, a: const Ast&, sid: i64, c
         }
     } else if s.kind == STMT_IF {
         ee_check_expr(ec, m, a, s.a, ctx);
+        for i in 2 {
+            let branch = if i == 0 { s.b } else { s.c };
+            if branch >= 0 && a.stmts[branch].kind == STMT_FUNC {
+                ee_block_function(ec, a, a.stmts[branch].a, ctx, ec.decls.len);
+                ec.branch_functions.push(branch);
+            }
+        }
         ee_check_single_stmt(m, a, s.b, ctx.strict, true);
         ee_check_stmt(ec, m, a, s.b, ctx, scope_mark);
         if s.c >= 0 {
@@ -1075,7 +1103,12 @@ recursive fn ee_check_stmt(ec: EeChecker&, m: Model&, a: const Ast&, sid: i64, c
                     model_error(m, DIAG_EARLY, a.stmts[sid].pos, "using declaration directly in switch clause");
                 }
             }
-            ee_check_stmt_list(ec, m, a, cs.stmts_start, cs.stmts_len, sctx, mark, true);
+            ee_register_list(ec, m, a, cs.stmts_start, cs.stmts_len, sctx, mark, true);
+        }
+        // All clauses share one lexical scope, including later clauses.
+        for i in s.c {
+            let cs = a.cases[s.b + i];
+            for j in cs.stmts_len { ee_check_stmt(ec, m, a, a.ids[cs.stmts_start + j], sctx, mark); }
         }
         ec.decls.resize(mark, EeDecl {});
     } else if s.kind == STMT_BREAK {
@@ -1167,9 +1200,19 @@ recursive fn ee_check_stmt(ec: EeChecker&, m: Model&, a: const Ast&, sid: i64, c
     }
 }
 
-fn check_early_errors(m: Model&, a: const Ast&) -> bool {
+fn check_early_errors(m: Model&, a: Ast&) -> bool {
     var ec = EeChecker {};
     let ctx = EeCtx { strict: a.is_strict, in_func: false, loop_depth: 0, switch_depth: 0, allow_await: a.is_module };
     ee_check_stmt_list(ec, m, a, a.root_start, a.root_len, ctx, 0, a.is_module);
+    // Check single-statement grammar before introducing the implicit
+    // block around each permitted if/else function declaration.
+    for fid in ec.lexical_functions { a.funcs[fid].flags |= FN_LEXICAL_ONLY; }
+    for sid in ec.branch_functions {
+        let declaration = a.stmts[sid];
+        let child = ast_add_stmt(a, declaration);
+        let start = a.ids.len;
+        a.ids.push(child);
+        a.stmts[sid] = StmtNode { kind: STMT_BLOCK, a: start, b: 1, pos: declaration.pos };
+    }
     return ec.top_level_await;
 }
