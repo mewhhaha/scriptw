@@ -178,16 +178,108 @@ fn rx_quantifier(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_end(b);
 }
 
+// Decode hex digits at the pattern cursor. Width 0 denotes a braced
+// escape. Leading zeroes never count against the Unicode scalar limit.
+fn rx_hex_digits(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    rx_const(b, 19, 0); rx_const(b, 20, 0);
+    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+        rx_at(b, 3, 20); w_i32_load(b, 0); w_local_set(b, 21);
+        rx_between(b, 21, 48, 57);
+        w_if(b, WT_I32); rx_add(b, 21, -48);
+        w_else(b);
+            w_local_get(b, 21); w_i32_const(b, 32); w_i32_or(b); w_local_set(b, 21);
+            rx_between(b, 21, 97, 102); w_i32_eqz(b); w_br_if(b, 2); rx_add(b, 21, -87);
+        w_end(b);
+        w_local_get(b, 19); w_i32_const(b, 4); w_i32_shl(b); w_i32_or(b); w_local_tee(b, 19);
+        w_i32_const(b, 1114111); w_i32_gt_u(b);
+        w_if(b, WT_VOID); big_error(b, wm, rt, m, 4, "Unicode escape out of range"); w_end(b);
+        rx_step(b, 20, 1); w_local_get(b, 20); w_local_get(b, 18); w_i32_ne(b); w_br_if(b, 0);
+    w_end(b); w_end(b);
+}
+
+fn rx_hex_escape(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, dst: i64, name: bool) {
+    w_i32_const(b, 2); w_i32_const(b, 4); rx_eq(b, dst, 120); w_select(b); w_local_set(b, 18);
+    if name { rx_const(b, 26, 1); }
+    else { w_local_get(b, 1); w_i32_const(b, 96); w_i32_and(b); w_i32_eqz(b); w_i32_eqz(b); w_local_set(b, 26); }
+    rx_eq(b, dst, 117); rx_peek(b, 3, 0, 123); w_i32_and(b); w_local_get(b, 26); w_i32_and(b);
+    w_if(b, WT_VOID); rx_const(b, 18, 0); rx_step(b, 3, 4); w_end(b);
+    rx_hex_digits(b, wm, rt, m);
+    rx_eq(b, 18, 0);
+    w_if(b, WT_VOID);
+        rx_at(b, 3, 20); w_i32_load(b, 0); w_i32_const(b, 125); w_i32_ne(b);
+        w_local_get(b, 20); w_i32_eqz(b); w_i32_or(b);
+        w_if(b, WT_VOID); big_error(b, wm, rt, m, 4, "Invalid Unicode escape"); w_end(b);
+        rx_step(b, 3, 4);
+    w_else(b);
+        w_local_get(b, 20); w_local_get(b, 18); w_i32_ne(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 26); w_if(b, WT_VOID); big_error(b, wm, rt, m, 4, "Incomplete hex escape"); w_end(b);
+            if !name { w_br(b, 3); }
+        w_end(b);
+    w_end(b);
+    rx_at(b, 3, 20); w_local_set(b, 3); w_local_get(b, 19); w_local_set(b, dst);
+    // Only two adjacent fixed-width Unicode escapes form one scalar.
+    rx_between(b, dst, 0xd800, 0xdbff); rx_eq(b, 18, 4); w_i32_and(b);
+    w_local_get(b, 26); w_i32_and(b); rx_peek(b, 3, 0, 92); w_i32_and(b); rx_peek(b, 3, 4, 117); w_i32_and(b);
+    w_if(b, WT_VOID);
+        rx_step(b, 3, 8); rx_hex_digits(b, wm, rt, m);
+        rx_eq(b, 20, 4); rx_between(b, 19, 0xdc00, 0xdfff); w_i32_and(b);
+        w_if(b, WT_VOID); w_combine_surrogates(b, dst, 19); w_local_set(b, dst); rx_step(b, 3, 16);
+        w_else(b); rx_step(b, 3, -8); w_end(b);
+    w_end(b);
+}
+
+// Decode group names into the already consumed part of the private
+// pattern buffer. Resolve non-ASCII identifier classes once per pattern.
 fn rx_name(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
-    rx_step(b, 3, 4); w_local_get(b, 3); w_local_set(b, 15);
+    rx_step(b, 3, 4); w_local_get(b, 3); w_local_tee(b, 15); w_local_set(b, 22);
     w_block(b, WT_VOID); w_loop(b, WT_VOID);
         rx_peek(b, 3, 0, 62); w_br_if(b, 1);
         rx_peek(b, 3, 0, -1); w_if(b, WT_VOID); big_error(b, wm, rt, m, 4, "Unterminated group name"); w_end(b);
-        rx_step(b, 3, 4); w_br(b, 0);
+        rx_take(b, 23);
+        rx_eq(b, 23, 92);
+        w_if(b, WT_VOID);
+            rx_peek(b, 3, 0, 117); w_i32_eqz(b);
+            w_if(b, WT_VOID); big_error(b, wm, rt, m, 4, "Invalid escape in group name"); w_end(b);
+            rx_take(b, 23); rx_hex_escape(b, wm, rt, m, 23, true);
+        w_else(b);
+            rx_between(b, 23, 0xd800, 0xdbff);
+            w_if(b, WT_VOID);
+                rx_load(b, 3, 0, 24); rx_between(b, 24, 0xdc00, 0xdfff);
+                w_if(b, WT_VOID); w_combine_surrogates(b, 23, 24); w_local_set(b, 23); rx_step(b, 3, 4); w_end(b);
+            w_end(b);
+        w_end(b);
+        w_local_get(b, 22); w_local_get(b, 15); w_i32_ne(b); w_local_set(b, 24);
+        w_local_get(b, 23); w_i32_const(b, 128); w_i32_lt_u(b);
+        w_if(b, WT_I32);
+            rx_between(b, 23, 65, 90); rx_between(b, 23, 97, 122); w_i32_or(b);
+            rx_eq(b, 23, 95); w_i32_or(b); rx_eq(b, 23, 36); w_i32_or(b);
+            rx_between(b, 23, 48, 57); w_local_get(b, 24); w_i32_and(b); w_i32_or(b);
+        w_else(b);
+            w_local_get(b, 24); w_if(b, WT_VOID);
+            for k in 2 {
+                if k == 1 { w_else(b); }
+                let key: const u8[:] = if k == 0 { "ID_Continue" } else { "ID_Start" };
+                let off = 32 + k * 4;
+                rx_load(b, 4, off, 25); w_local_get(b, 25); w_i32_eqz(b);
+                w_if(b, WT_VOID);
+                    w_i32_const(b, rt_static_str(wm, rt, m, key)); w_i32_const(b, 0); w_call(b, rt.fn_rx_units); w_local_set(b, 25);
+                    rx_add(b, 25, 4); rx_add(b, 25, (key.len + 1) * 4); w_call(b, rt.fn_rx_property); w_local_set(b, 25);
+                    rx_store(b, 4, off, 25);
+                w_end(b);
+            }
+            w_end(b);
+            w_i32_const(b, 0); w_local_get(b, 25); w_i32_sub(b); w_local_get(b, 23); w_call(b, rt.fn_rx_member);
+            rx_between(b, 23, 0x200c, 0x200d); w_local_get(b, 24); w_i32_and(b); w_i32_or(b);
+        w_end(b);
+        w_i32_eqz(b); w_if(b, WT_VOID); big_error(b, wm, rt, m, 4, "Invalid capture name"); w_end(b);
+        rx_store(b, 22, 0, 23); rx_step(b, 22, 4); w_br(b, 0);
     w_end(b); w_end(b);
+    w_local_get(b, 22); w_local_get(b, 15); w_i32_eq(b);
+    w_if(b, WT_VOID); big_error(b, wm, rt, m, 4, "Empty capture name"); w_end(b);
     w_local_get(b, 5); w_local_get(b, 2);
     for k in 2 {
-        w_local_get(b, if k == 0 { 15 } else { 3 }); w_local_get(b, 2); w_i32_sub(b);
+        w_local_get(b, if k == 0 { 15 } else { 22 }); w_local_get(b, 2); w_i32_sub(b);
         w_i32_const(b, 2); w_i32_shr_u(b); w_i32_const(b, 1); w_i32_sub(b);
     }
     w_call(b, rt.fn_rx_slice); w_i32_wrap_i64(b); w_i32_store(b, 48); rx_step(b, 3, 4);
@@ -246,32 +338,7 @@ fn rx_escape_atom(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, dst: i64
             }
             rx_eq(b, dst, 120); rx_eq(b, dst, 117); w_i32_or(b);
             w_if(b, WT_VOID);
-                w_i32_const(b, 2); w_i32_const(b, 4); rx_eq(b, dst, 120); w_select(b); w_local_set(b, 18);
-                rx_const(b, 19, 0); rx_const(b, 20, 0);
-                rx_eq(b, dst, 117); rx_peek(b, 3, 0, 123); w_i32_and(b);
-                w_local_get(b, 1); w_i32_const(b, 96); w_i32_and(b); w_i32_eqz(b); w_i32_eqz(b); w_i32_and(b);
-                w_if(b, WT_VOID); rx_const(b, 18, 7); rx_step(b, 3, 4); w_end(b);
-                w_block(b, WT_VOID); w_loop(b, WT_VOID);
-                    w_local_get(b, 20); w_local_get(b, 18); w_i32_ge_u(b); w_br_if(b, 1);
-                    rx_at(b, 3, 20); w_i32_load(b, 0); w_local_set(b, 21);
-                    rx_between(b, 21, 48, 57);
-                    w_if(b, WT_I32); rx_add(b, 21, -48);
-                    w_else(b);
-                        w_local_get(b, 21); w_i32_const(b, 32); w_i32_or(b); w_local_set(b, 21);
-                        rx_between(b, 21, 97, 102); w_i32_eqz(b); w_br_if(b, 2); rx_add(b, 21, -87);
-                    w_end(b);
-                    w_local_get(b, 19); w_i32_const(b, 4); w_i32_shl(b); w_i32_or(b); w_local_set(b, 19);
-                    rx_step(b, 20, 1); w_br(b, 0);
-                w_end(b); w_end(b);
-                rx_eq(b, 18, 7);
-                w_if(b, WT_VOID);
-                    rx_at(b, 3, 20); w_i32_load(b, 0); w_i32_const(b, 125); w_i32_ne(b);
-                    w_local_get(b, 20); w_i32_eqz(b); w_i32_or(b);
-                    w_local_get(b, 19); w_i32_const(b, 1114111); w_i32_gt_u(b); w_i32_or(b);
-                    w_if(b, WT_VOID); big_error(b, wm, rt, m, 4, "Invalid Unicode escape"); w_end(b);
-                    rx_step(b, 3, 4);
-                w_else(b); w_local_get(b, 20); w_local_get(b, 18); w_i32_ne(b); w_br_if(b, 2); w_end(b);
-                rx_at(b, 3, 20); w_local_set(b, 3); w_local_get(b, 19); w_local_set(b, dst);
+                rx_hex_escape(b, wm, rt, m, dst, false);
             w_end(b);
         w_end(b);
     w_else(b);
@@ -422,7 +489,7 @@ fn emit_rx_compile(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         rx_step(b, 5, RX_NODE); w_br(b, 0);
     w_end(b); w_end(b);
     rx_store(b, 4, 0, 7); rx_store(b, 4, 4, 8); w_local_get(b, 4);
-    wm_set_func_body(wm, rt.fn_rx_compile, 20, 0, 0, b[..]);
+    wm_set_func_body(wm, rt.fn_rx_compile, 25, 0, 0, b[..]);
 }
 
 fn rx_word(b: u8[>..]&, c: i64) {
