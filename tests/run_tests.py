@@ -1390,6 +1390,20 @@ calc();
         False,
     ),
     (
+        "prepared_nested_loops",
+        r"""
+function compute(code) {
+    const value = 5;
+    const source = `value + (${code})`;
+    return (() => eval(source))();
+}
+for (const left of ["2", "3"])
+    for (const right of ["1","2"]) print(compute(`${left} * ${right} + ${left}`));
+for (const left of ["17"]) print(compute(left));
+""",
+        False,
+    ),
+    (
         "prepared_template_identity",
         r"""
 function tag(t){ return t; }
@@ -2813,6 +2827,15 @@ UNSUPPORTED_EVAL_TESTS: list[tuple[str, str]] = [
 function read(src) { return eval(src); }
 read("1+2");
 try { read(String(Date.now())); } catch (e) { print(e.name, e.message.includes("unsupported")); }
+"""),
+    ("caught_runtime_loop_source", """
+function read(src) { const code = "(" + src + ")"; return eval(code); }
+let choices = ["1+1", "3+3"];
+for (const term of choices) {
+    try { if (read(term) !== 2) throw Error(); }
+    catch (e) { print(e.name, e.message.includes("unsupported")); }
+    choices[1] = String(Date.now());
+}
 """),
     ("mutated_literal_list", """
 function run(code){ return eval(code); }
