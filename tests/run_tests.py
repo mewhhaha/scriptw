@@ -691,6 +691,23 @@ example(7);
         False,
     ),
     (
+        "destructuring_named_evaluation_and_checks",
+        """
+const [a = () => 1, b = function named() {}, c = class { constructor() {} }] = [];
+let {d = function() {}, e = class { static name() { return "custom"; } }} = {};
+let f;
+({x: f = () => 2} = {});
+const obj = {meth: function() {}};
+print(a.name, b.name, c.name, d.name, e.name(), f.name, obj.meth.name);
+let side = 0;
+try { let {[++side]: x} = null; } catch (e) { print(e.name, side); }
+try { ({} = undefined); } catch (e) { print(e.name); }
+try { [z] = [++side]; } catch (e) { print(e.name, side); }
+let z;
+""",
+        False,
+    ),
+    (
         "block_functions_and_switch_scope",
         """
 "use strict";

@@ -78,6 +78,15 @@ fn low_emit_binding_get(ir: IrModule&, r: const Res&, bid: i64, upval: i64) {
     }
 }
 
+// Simple assignment does not read the previous value. Check the binding
+// after evaluating the RHS, before writing or reporting a const error.
+fn low_check_write(ir: IrModule&, r: const Res&, bid: i64, upval: i64) {
+    if r.bindings[bid].is_tdz {
+        low_emit_binding_get(ir, r, bid, upval);
+        ir_emit(ir, IR_POP, 0, 0, 0);
+    }
+}
+
 fn low_emit_binding_set(ir: IrModule&, m: Model&, r: const Res&, bid: i64, upval: i64, is_init: bool, is_strict: bool) {
     let b = r.bindings[bid];
     if !is_init && b.is_const {
@@ -356,6 +365,7 @@ recursive fn low_pat_assign(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
     if p.kind == PAT_IDENT {
         let bid = r.pat_binding[pid];
         if bid >= 0 {
+            if !is_init { low_check_write(ir, r, bid, r.pat_upval[pid]); }
             low_emit_binding_set(ir, m, r, bid, r.pat_upval[pid], is_init, ctx.is_strict);
         } else {
             ir_emit(ir, IR_GLOBAL_SET, p.a, if ctx.is_strict { 1 } else { 0 }, 0);
@@ -388,7 +398,8 @@ recursive fn low_pat_assign(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
         ir_emit(ir, IR_IS_UNDEF, 0, 0, 0);
         ir_emit(ir, IR_IF, 0, 0, 0);
         ctx.ctrl_depth += 1;
-        low_expr(lc, m, a, r, ir, ctx, p.b);
+        let target = a.pats[p.a];
+        low_named_expr(lc, m, a, r, ir, ctx, p.b, if target.kind == PAT_IDENT { target.a } else { -1 });
         ir_emit(ir, IR_LOCAL_SET, tmp, 0, 0);
         ir_emit(ir, IR_END, 0, 0, 0);
         ctx.ctrl_depth -= 1;
@@ -402,7 +413,12 @@ recursive fn low_pat_assign(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
     }
     if p.kind == PAT_OBJECT {
         let obj_tmp = low_alloc_temp(ctx);
-        ir_emit(ir, IR_LOCAL_SET, obj_tmp, 0, 0);
+        // RequireObjectCoercible runs even for {} and before computed keys.
+        ir_emit(ir, IR_LOCAL_TEE, obj_tmp, 0, 0);
+        ir_emit(ir, IR_IS_NULLISH, 0, 0, 0);
+        ir_emit(ir, IR_IF, 0, 0, 0);
+        ir_emit(ir, IR_THROW_TYPE_ERR, model_intern(m, "Cannot destructure null or undefined"), 0, 0);
+        ir_emit(ir, IR_END, 0, 0, 0);
         var has_rest = false;
         for i in p.b {
             if a.pat_props[p.a + i].is_rest { has_rest = true; }
@@ -517,7 +533,7 @@ recursive fn low_push_args_array(lc: Lowerer&, m: Model&, a: const Ast&, r: cons
 }
 
 // Lower a class expression or declaration, leaving the class constructor JSVal on the stack.
-recursive fn low_class_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, cid: i64) {
+recursive fn low_class_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, cid: i64, inferred_name: i64) {
     let c = a.classes[cid];
     var super_local: i64 = -1;
     if c.super_expr >= 0 {
@@ -533,7 +549,8 @@ recursive fn low_class_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
 
     let ctor_local = low_alloc_temp(ctx);
     let proto_local = low_alloc_temp(ctx);
-    ir_emit(ir, IR_CLOSURE, ctor_fid, -1, 0);
+    let name = if c.name_atom >= 0 { c.name_atom } else if inferred_name >= 0 { inferred_name } else { ATOM_EMPTY };
+    ir_emit(ir, IR_CLOSURE, ctor_fid, -1, name + 1);
     if super_local >= 0 {
         ir_emit(ir, IR_LOCAL_GET, super_local, 0, 0);
     } else {
@@ -730,6 +747,12 @@ recursive fn low_chain_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
 
 // Lower expression leaving exactly one JSVal (i64) on the stack.
 recursive fn low_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, eid: i64) {
+    low_named_expr(lc, m, a, r, ir, ctx, eid, -1);
+}
+
+// NamedEvaluation only applies to the immediate anonymous definition.
+// The inferred name is metadata and does not introduce a lexical binding.
+recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, eid: i64, inferred_name: i64) {
     if eid < 0 {
         ir_emit(ir, IR_UNDEF, 0, 0, 0);
         return;
@@ -859,7 +882,7 @@ recursive fn low_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
                     low_expr(lc, m, a, r, ir, ctx, p.val_expr);
                     ir_emit(ir, IR_SET_PROTO, 0, 0, 0);
                 } else {
-                    low_expr(lc, m, a, r, ir, ctx, p.val_expr);
+                    low_named_expr(lc, m, a, r, ir, ctx, p.val_expr, p.key_atom);
                     ir_emit(ir, IR_DEF_PROP, p.key_atom, 0, 0);
                 }
             }
@@ -870,12 +893,13 @@ recursive fn low_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
     if e.kind == EXPR_FUNC {
         let fid = e.a + 1;
         lc.pending_funcs.push(fid);
-        ir_emit(ir, IR_CLOSURE, fid, 0, 0);
+        let name = if a.funcs[e.a].name_atom < 0 { inferred_name } else { -1 };
+        ir_emit(ir, IR_CLOSURE, fid, 0, name + 1);
         return;
     }
 
     if e.kind == EXPR_CLASS {
-        low_class_expr(lc, m, a, r, ir, ctx, e.a);
+        low_class_expr(lc, m, a, r, ir, ctx, e.a, inferred_name);
         return;
     }
 
@@ -1256,9 +1280,12 @@ recursive fn low_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
             let bid = r.expr_binding[e.a];
             if e.op == AOP_EQ {
                 let tmp = low_alloc_temp(ctx);
-                low_expr(lc, m, a, r, ir, ctx, e.b);
+                low_named_expr(lc, m, a, r, ir, ctx, e.b, tgt.a);
                 ir_emit(ir, IR_LOCAL_TEE, tmp, 0, 0);
-                if bid >= 0 { low_emit_binding_set(ir, m, r, bid, r.expr_upval[e.a], false, ctx.is_strict); }
+                if bid >= 0 {
+                    low_check_write(ir, r, bid, r.expr_upval[e.a]);
+                    low_emit_binding_set(ir, m, r, bid, r.expr_upval[e.a], false, ctx.is_strict);
+                }
                 else { ir_emit(ir, IR_GLOBAL_SET, tgt.a, if ctx.is_strict { 1 } else { 0 }, 0); }
                 ir_emit(ir, IR_LOCAL_GET, tmp, 0, 0);
                 return;
@@ -1273,7 +1300,7 @@ recursive fn low_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
                 else { ir_emit(ir, IR_IS_NULLISH, 0, 0, 0); }
                 ir_emit(ir, IR_IF, 0, 0, 0);
                 ctx.ctrl_depth += 1;
-                low_expr(lc, m, a, r, ir, ctx, e.b);
+                low_named_expr(lc, m, a, r, ir, ctx, e.b, tgt.a);
                 ir_emit(ir, IR_LOCAL_TEE, tmp, 0, 0);
                 if bid >= 0 { low_emit_binding_set(ir, m, r, bid, r.expr_upval[e.a], false, ctx.is_strict); }
                 else { ir_emit(ir, IR_GLOBAL_SET, tgt.a, if ctx.is_strict { 1 } else { 0 }, 0); }
@@ -1458,7 +1485,8 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         for j in s.b {
             let d = a.var_decls[s.a + j];
             if d.init >= 0 {
-                low_expr(lc, m, a, r, ir, ctx, d.init);
+                let target = a.pats[d.pat];
+                low_named_expr(lc, m, a, r, ir, ctx, d.init, if target.kind == PAT_IDENT { target.a } else { -1 });
                 low_pat_assign(lc, m, a, r, ir, ctx, d.pat, true);
             } else if !is_var {
                 ir_emit(ir, IR_UNDEF, 0, 0, 0);
@@ -1468,7 +1496,7 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         return;
     }
     if s.kind == STMT_CLASS {
-        low_class_expr(lc, m, a, r, ir, ctx, s.a);
+        low_class_expr(lc, m, a, r, ir, ctx, s.a, -1);
         let bid = r.class_name_binding[s.a];
         if bid >= 0 {
             low_emit_binding_set(ir, m, r, bid, -1, true, true);

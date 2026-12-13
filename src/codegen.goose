@@ -808,7 +808,8 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_local_tee(b, T0);
             w_i32_wrap_i64(b);
             w_push_static_str_atom(b, wm, rt, m, ATOM_NAME);
-            w_push_static_str_atom(b, wm, rt, m, if tf.name_atom >= 0 { tf.name_atom } else { ATOM_EMPTY });
+            let name = if op.c > 0 { op.c - 1 } else if tf.name_atom >= 0 { tf.name_atom } else { ATOM_EMPTY };
+            w_push_static_str_atom(b, wm, rt, m, name);
             w_i32_const(b, PDF_CONFIG);
             w_call(b, rt.fn_prop_def_raw);
             w_local_get(b, T0);
