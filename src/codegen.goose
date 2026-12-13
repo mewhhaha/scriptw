@@ -826,6 +826,8 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             if op.a >= PRIVATE_KEY {
                 w_local_tee(b, S0); w_i32_load(b, 0); w_i32_const(b, OK_MODULE); w_i32_eq(b);
                 w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Cannot add private field to module namespace"); w_end(b);
+                w_local_get(b, S0); w_i32_load(b, 20); w_i32_const(b, OF_NO_EXT); w_i32_and(b);
+                w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Cannot add private member to non-extensible object"); w_end(b);
                 w_local_get(b, S0); cg_key(b, wm, rt, m, op.a, js_loc_base); w_call(b, rt.fn_prop_find_own);
                 w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Duplicate private member"); w_end(b);
                 w_local_get(b, S0);
@@ -853,6 +855,11 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_local_set(b, T0); // obj
             cg_normalize_prop_key(b, rt, T1);
             w_local_get(b, T0); w_i32_wrap_i64(b); w_local_tee(b, S1);
+            if op.b == 2 {
+                w_local_get(b, S1); w_i32_load(b, 20); w_i32_const(b, OF_NO_EXT); w_i32_and(b);
+                w_local_get(b, S1); w_i32_load(b, 0); w_i32_const(b, OK_MODULE); w_i32_eq(b); w_i32_or(b);
+                w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Cannot add private accessor"); w_end(b);
+            }
             w_local_get(b, T1);
             w_call(b, rt.fn_prop_find_own);
             w_local_tee(b, S2);
@@ -1264,15 +1271,10 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_call(b, rt.fn_throw_err);
         } else if c == IR_RETURN {
             if f.derived_this >= 0 {
-                // A returned object replaces this. Only undefined may
-                // fall through to the (possibly uninitialized) binding.
-                w_local_tee(b, T0); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
-                w_if(b, WT_I64); w_local_get(b, js_loc_base + f.derived_this); w_call(b, rt.fn_check_tdz);
-                w_else(b);
-                    w_is_objlike_local(b, T0); w_i32_eqz(b);
-                    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Invalid derived constructor return"); w_end(b);
-                    w_local_get(b, T0);
-                w_end(b);
+                // Forward the uninitialized marker as well as primitive
+                // results. Construct validates them outside the JS body.
+                w_local_tee(b, T0); w_local_get(b, js_loc_base + f.derived_this);
+                w_local_get(b, T0); w_i64_const(b, JS_UNDEF); w_i64_ne(b); w_select(b);
             }
             w_trace_leave(b, rt); w_return(b);
         } else if c == IR_AWAIT {
