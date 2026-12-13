@@ -741,6 +741,16 @@ print(/^[\q{abc|ab|a}]bc$/v.test("abc"),/^[\q{abc|ab|a}]$/iv.test("AbC"));
         False,
     ),
     (
+        "lookbehind_direction_capture_ranges_and_backreferences",
+        r"""
+print(JSON.stringify(/(?<=([ab]+)([bc]+))$/.exec("abc")));
+print(JSON.stringify(/(?<=(?<a>\w)+)f/d.exec("abcdef").indices));
+print("hello".match(/(?<![a-c])l/g).join(":"));
+print(/(?<=😃)x/u.test("😃x"),/(?<=\1(abc))x/.test("abcabcx"));
+""",
+        False,
+    ),
+    (
         "regexp_basic",
         """
 const r1 = /^hello\\s+\\w+$/i;

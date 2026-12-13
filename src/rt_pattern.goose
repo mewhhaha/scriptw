@@ -24,6 +24,7 @@ const RX_DIGIT: i64 = -20;
 const RX_WORD: i64 = -22;
 const RX_SPACE: i64 = -24;
 const RX_NODE: i64 = 64;
+const RX_BACKWARD: i64 = 256; // Internal direction bit, scoped like an inline modifier.
 
 fn rx_eq(b: u8[>..]&, loc: i64, v: i64) {
     w_local_get(b, loc); w_i32_const(b, v); w_i32_eq(b);
@@ -461,8 +462,12 @@ fn rx_open_group(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_block(b, WT_VOID);
             rx_peek(b, 3, 0, 60); rx_peek(b, 3, 4, 33); rx_peek(b, 3, 4, 61); w_i32_or(b); w_i32_eqz(b); w_i32_and(b);
             w_if(b, WT_VOID); rx_const(b, 12, 1); rx_name(b, wm, rt, m); w_br(b, 1); w_end(b);
+            rx_peek(b, 3, 0, 60); w_local_tee(b, 13);
+            w_if(b, WT_VOID); rx_step(b, 3, 4); w_end(b);
             rx_peek(b, 3, 0, 61); rx_peek(b, 3, 0, 33); w_i32_or(b);
             w_if(b, WT_VOID);
+                w_local_get(b, 1); w_i32_const(b, -1 - RX_BACKWARD); w_i32_and(b);
+                w_local_get(b, 13); w_i32_const(b, RX_BACKWARD); w_i32_mul(b); w_i32_or(b); w_local_set(b, 1);
                 w_local_get(b, 5); rx_peek(b, 3, 0, 33); w_i32_const(b, 1); w_i32_add(b); w_i32_store(b, 40);
                 rx_step(b, 3, 4); w_br(b, 1);
             w_end(b);
@@ -494,6 +499,24 @@ fn rx_open_group(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_else(b); rx_store(b, 4, 12, 5); w_end(b);
         w_local_get(b, 5); w_local_set(b, 9);
     w_end(b);
+}
+
+// Finalize each branch independently. Lookbehind evaluates terms in
+// reverse order, while alternatives and capture numbers stay in source
+// order. Nested groups already have their own entry and next sibling.
+fn rx_finish_branch(b: u8[>..]&) {
+    rx_load(b, 6, 4, 11); rx_add(b, 11, RX_NODE); w_local_set(b, 12);
+    w_local_get(b, 1); w_i32_const(b, RX_BACKWARD); w_i32_and(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 5); w_local_set(b, 13);
+        w_block(b, WT_VOID); w_loop(b, WT_VOID);
+            w_local_get(b, 12); w_local_get(b, 5); w_i32_eq(b); w_br_if(b, 1);
+            rx_load(b, 12, 4, 14); rx_store(b, 12, 4, 13);
+            w_local_get(b, 12); w_local_set(b, 13); w_local_get(b, 14); w_local_set(b, 12); w_br(b, 0);
+        w_end(b); w_end(b);
+        w_local_get(b, 13); w_local_set(b, 12);
+    w_end(b);
+    rx_store(b, 11, 56, 12);
 }
 
 fn emit_rx_compile(wm: WasmModule&, rt: RtPlan&, m: Model&) {
@@ -534,12 +557,14 @@ fn emit_rx_compile(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             rx_open_group(b, wm, rt, m); rx_step(b, 5, RX_NODE); w_br(b, 1);
         w_end(b);
         rx_eq(b, 10, 124); w_if(b, WT_VOID);
+            rx_finish_branch(b);
             rx_init(b, 5, 0, RX_ALT); rx_store(b, 5, 44, 6);
             rx_load(b, 6, 4, 11); rx_store(b, 11, 24, 5); rx_store(b, 6, 4, 5);
             rx_step(b, 3, 4); rx_step(b, 5, RX_NODE); w_br(b, 1);
         w_end(b);
         rx_eq(b, 10, 41); rx_eq(b, 10, -1); w_i32_or(b);
         w_if(b, WT_VOID);
+            rx_finish_branch(b);
             rx_init(b, 5, 0, RX_CLOSE); rx_store(b, 5, 44, 6);
             w_local_get(b, 6); rx_add(b, 5, RX_NODE); w_i32_store(b, 4);
             w_local_get(b, 6); w_local_get(b, 7); w_local_get(b, 6); w_i32_load(b, 20); w_i32_sub(b); w_i32_store(b, 36);
@@ -777,7 +802,7 @@ fn rx_slot(b: u8[>..]&, group: i64) {
 fn rx_choose(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 5); w_i32_load(b, 24);
     w_if(b, WT_VOID); rx_save(b, wm, rt, m, 2); w_end(b);
-    rx_step(b, 5, RX_NODE); rx_const(b, 7, 0); rx_const(b, 8, 0);
+    rx_load(b, 5, 56, 5); rx_const(b, 7, 0); rx_const(b, 8, 0);
 }
 
 fn rx_next(b: u8[>..]&) {
@@ -809,6 +834,12 @@ fn rx_backref(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         rx_const(b, 15, 0); rx_const(b, 16, 0);
     w_end(b); w_end(b);
     rx_const(b, 19, 0);
+    w_local_get(b, 10); w_i32_const(b, RX_BACKWARD); w_i32_and(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 16); w_local_get(b, 15); w_i32_sub(b); w_local_tee(b, 31);
+        w_local_get(b, 6); w_i32_gt_u(b); w_br_if(b, 3);
+        w_local_get(b, 6); w_local_get(b, 31); w_i32_sub(b); w_local_tee(b, 31); w_local_set(b, 6);
+    w_end(b);
     w_block(b, WT_VOID); w_loop(b, WT_VOID);
         w_local_get(b, 15); w_local_get(b, 16); w_i32_ge_u(b); w_br_if(b, 1);
         rx_at(b, 1, 15); w_i32_load(b, 4); w_local_set(b, 17);
@@ -917,7 +948,10 @@ fn emit_rx_run(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                     w_local_get(b, 11); w_i32_load(b, 0); w_local_get(b, 6); w_i32_eq(b);
                     w_local_get(b, 7); w_local_get(b, 5); w_i32_load(b, 8); w_i32_ge_u(b);
                     w_i32_and(b); w_br_if(b, 2);
-                    rx_store(b, 11, 4, 6);
+                    rx_load(b, 11, 0, 12);
+                    w_local_get(b, 12); w_local_get(b, 6); w_i32_gt_u(b);
+                    w_if(b, WT_VOID); rx_store(b, 11, 4, 12); rx_store(b, 11, 0, 6);
+                    w_else(b); rx_store(b, 11, 4, 6); w_end(b);
                     w_local_get(b, 5); w_i32_load(b, 44); w_i32_eqz(b);
                     w_if(b, WT_VOID); w_local_get(b, 20); w_global_set(b, rt.g_heap_ptr); w_local_get(b, 3); w_return(b); w_end(b);
                     rx_step(b, 7, 1); w_br(b, 1);
@@ -975,9 +1009,22 @@ fn emit_rx_run(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 w_if(b, WT_VOID);
                     w_local_get(b, 6); w_local_set(b, 24);
                     rx_backref(b, wm, rt, m);
+                    w_local_get(b, 10); w_i32_const(b, RX_BACKWARD); w_i32_and(b);
+                    w_if(b, WT_VOID); w_local_get(b, 31); w_local_set(b, 6); w_end(b);
                     w_local_get(b, 6); w_local_get(b, 24); w_i32_eq(b);
                     w_if(b, WT_VOID); rx_next(b); w_br(b, 2); w_end(b);
                 w_else(b);
+                    w_local_get(b, 10); w_i32_const(b, RX_BACKWARD); w_i32_and(b);
+                    w_if(b, WT_VOID);
+                        w_local_get(b, 6); w_i32_eqz(b); w_br_if(b, 3);
+                        rx_step(b, 6, -1);
+                        rx_eq(b, 15, -2);
+                        w_if(b, WT_VOID);
+                            rx_step(b, 6, -1); rx_at(b, 1, 6); w_i32_load(b, 4); w_local_set(b, 15);
+                        w_end(b);
+                        w_local_get(b, 5); w_local_get(b, 15); w_local_get(b, 10); w_call(b, rt.fn_rx_atom);
+                        w_i32_eqz(b); w_br_if(b, 3); rx_step(b, 7, 1); w_br(b, 2);
+                    w_end(b);
                     w_local_get(b, 6); w_local_get(b, 21); w_i32_ge_u(b); w_br_if(b, 2);
                     w_local_get(b, 5); w_local_get(b, 14); w_local_get(b, 10); w_call(b, rt.fn_rx_atom);
                     w_if(b, WT_I32);
@@ -1003,7 +1050,7 @@ fn emit_rx_run(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         rx_step(b, 2, 1); w_br(b, 0);
     w_end(b); w_end(b);
     w_i32_const(b, 0);
-    wm_set_func_body(wm, rt.fn_rx_run, 28, 0, 0, b[..]);
+    wm_set_func_body(wm, rt.fn_rx_run, 29, 0, 0, b[..]);
 }
 
 // A property table starts with a range count, followed by unsigned LEB
