@@ -39,6 +39,33 @@ DIFF_TESTS: list[tuple[str, str, bool]] = [
         False,
     ),
     (
+        "super_set_receiver_and_nested_private_scope",
+        """
+        class Base {
+          set foo(value) { this.value = value; }
+          get foo() { return this.value; }
+        }
+        class Derived extends Base {
+          #secret = 42;
+          constructor() { super(); super.foo = 4; }
+          bump() {
+            const old = super.foo++;
+            super['foo'] += 2;
+            super.foo ||= 9;
+            print(old, this.value, super.foo);
+            const self = this;
+            return class Inner { read() { return (() => self.#secret)(); } };
+          }
+        }
+        const Inner = new Derived().bump();
+        print(new Inner().read());
+        const obj = { __proto__: {set x(v) { this.val = v; }},
+                      f() { super.x = 11; return this.val; } };
+        print(obj.f());
+        """,
+        False,
+    ),
+    (
         "const_fold_print",
         'console.log(1 + 2 * 3);\nconsole.log("a" + "b");\nconsole.log(true);\nconsole.log(null);\nconsole.log(undefined);\n',
         False,
@@ -1989,6 +2016,18 @@ def run_scriptw(src: str, is_module: bool, runner: str) -> tuple[int, str, str]:
 
 # Real file paths exercise relative resolution, aliasing and graph identity.
 MODULE_TESTS = {
+    "computed_import_side_effects_and_identity": {
+        "entry.mjs": '''
+            let path = './counter';
+            const suffix = '.mjs';
+            const first = await import(path += suffix);
+            const second = await import(path);
+            function tag(parts) { return parts[0]; }
+            const third = await import(tag`./counter.mjs`);
+            print(path, first === second, second === third, first.n);
+        ''',
+        "counter.mjs": "export const n = 7;",
+    },
     "live_module_namespace": {
         "entry.mjs": '''
             import label, { value, inc } from "./index.mjs";

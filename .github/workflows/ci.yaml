@@ -146,3 +146,9 @@ jobs:
           python3 scripts/run_test262.py \
             --paths built-ins/Error/isError/errors-other-realm.js,built-ins/Error/prototype/stack/setter-non-string-value.js,built-ins/AsyncDisposableStack/prototype/disposeAsync/explicit-await-for-null.js,built-ins/DisposableStack/prototype/dispose/throws-suppressederror-if-multiple-errors-during-disposal.js,language/statements/using/initializer-disposed-if-subsequent-initializer-throws.js,language/statements/await-using/await-using-does-not-imply-await-if-not-evaluated.js \
             --both-modes --jobs 2
+
+      - name: Check linked modules, source objects, deferred imports and top-level await
+        run: |
+          python3 scripts/run_test262.py \
+            --paths language/module-code/top-level-await/async-module-does-not-block-sibling-modules.js,language/module-code/namespace/internals/super-set-to-tdz-binding-with-accessor.js,language/import/import-attributes/json-idempotency.js,language/import/import-bytes/bytes-from-png.js,language/import/import-defer/evaluation-triggers/trigger-exported-string-super-get.js,language/module-code/instn-star-iee-single-cycle-same-name.js,language/module-code/source-phase-import/reexport-source-binding-named-import.js,staging/source-phase-imports/module-source-prototype-chain.js \
+            --both-modes --jobs 2
