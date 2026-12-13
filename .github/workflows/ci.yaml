@@ -152,3 +152,9 @@ jobs:
           python3 scripts/run_test262.py \
             --paths language/module-code/top-level-await/async-module-does-not-block-sibling-modules.js,language/module-code/namespace/internals/super-set-to-tdz-binding-with-accessor.js,language/import/import-attributes/json-idempotency.js,language/import/import-bytes/bytes-from-png.js,language/import/import-defer/evaluation-triggers/trigger-exported-string-super-get.js,language/module-code/instn-star-iee-single-cycle-same-name.js,language/module-code/source-phase-import/reexport-source-binding-named-import.js,staging/source-phase-imports/module-source-prototype-chain.js \
             --both-modes --jobs 2
+
+      - name: Check array construction, async mapping and iterator cleanup
+        run: |
+          python3 scripts/run_test262.py \
+            --paths built-ins/Array/fromAsync/async-iterable-input-does-not-await-input.js,built-ins/Array/fromAsync/mapfn-async-throws-close-sync-iterator.js,built-ins/Array/fromAsync/asyncitems-operations.js,built-ins/Array/from/Array.from_forwards-length-for-array-likes.js \
+            --both-modes --jobs 2

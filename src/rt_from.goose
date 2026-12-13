@@ -78,6 +78,9 @@ fn from_init(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         promise_args(b, rt, 1);
         w_local_get(b, 1); w_i64_const(b, JS_UNDEF); w_local_get(b, 11); w_local_get(b, 7); w_i32_eqz(b); w_local_get(b, 1);
         w_call(b, rt.fn_new); w_local_set(b, 19);
+        // Only the intrinsic constructor guarantees a fresh, unobservable
+        // array. Custom constructors can return proxies or existing objects.
+        w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_load(b, 36); w_i32_const(b, BI_ARR_CTOR); w_i32_ne(b); w_local_set(b, 12);
         w_local_get(b, 11); w_global_set(b, rt.g_arg_sp);
     w_else(b);
         w_local_get(b, 27); w_call(b, rt.fn_box_f64); w_local_set(b, 20);

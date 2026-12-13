@@ -66,6 +66,39 @@ DIFF_TESTS: list[tuple[str, str, bool]] = [
         False,
     ),
     (
+        "array_factories_async_mapping_and_close",
+        """
+        function Box(n) { this.args = arguments.length; this.n = n; }
+        const combine = function(x, i) { return x * this.multiplier + i; };
+        const obj = Array.from.call(Box, {0:2, 1:4, length:2}, combine, {multiplier:3});
+        print(obj instanceof Box, obj.args, obj.n, obj.length, obj[0], obj[1]);
+        const values = Array.of.call(Box, 3, 5);
+        print(values instanceof Box, values.length, values[1]);
+        let log = [];
+        function* range() { try { yield 1; yield 2; } finally { log.push("close"); } }
+        try { Array.from(range(), x => { log.push(x); throw 3; }); } catch(e) { log.push(e); }
+        print(log.join(','));
+        (async () => {
+            const input = { 0:Promise.resolve(2), 1:4, length:2 };
+            const custom = await Array.fromAsync.call(Box, input, combine, {multiplier:3});
+            print(custom instanceof Box, custom.args, custom.n, custom.length, custom[0], custom[1]);
+            const mapped = await Array.fromAsync(range(), async x => x * 2);
+            print(mapped.join(','));
+            const token = Promise.resolve(7);
+            let i = 0;
+            const source = { [Symbol.asyncIterator]() {return this;},
+                async next() {return {value:token, done:i++ > 0};},
+                async return() {await 0; log.push('closed'); return {done:true};} };
+            const raw = await Array.fromAsync(source);
+            print(raw[0] === token);
+            i = 0;
+            try { await Array.fromAsync(source, async () => { throw 9; }); } catch (e) {log.push(e);}
+            print(log.join(','));
+        })();
+        """,
+        False,
+    ),
+    (
         "const_fold_print",
         'console.log(1 + 2 * 3);\nconsole.log("a" + "b");\nconsole.log(true);\nconsole.log(null);\nconsole.log(undefined);\n',
         False,
