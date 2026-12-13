@@ -257,6 +257,10 @@ fn parse_bin_op(kind: i64) -> i64 {
 recursive fn parse_expr_to_pat(a: Ast&, m: Model&, eid: i64) -> i64 {
     if eid < 0 { return -1; }
     let e = a.exprs[eid];
+    if (e.flags & EF_PAREN) != 0 && (e.kind == EXPR_ARRAY || e.kind == EXPR_OBJECT || e.kind == EXPR_ASSIGN) {
+        model_error(m, DIAG_SYNTAX, e.pos, "parenthesized destructuring pattern");
+        return -1;
+    }
     if e.kind == EXPR_IDENT {
         return ast_add_pat(a, PatNode { kind: PAT_IDENT, a: e.a, pos: e.pos });
     }
@@ -366,6 +370,7 @@ recursive fn parse_pattern(l: Lexer&, m: Model&, a: Ast&, st: ParserState, allow
             var key_expr: i64 = -1;
             var flags: i64 = 0;
             let kpos = l.cur.start;
+            let shorthand = parse_is_ident_like(l.cur);
             if l.cur.kind == TK_LBRACK {
                 flags |= PF_COMPUTED;
                 lex_next(l, m);
@@ -384,6 +389,10 @@ recursive fn parse_pattern(l: Lexer&, m: Model&, a: Ast&, st: ParserState, allow
                 lex_next(l, m);
                 val_pat = parse_pattern(l, m, a, nst, true);
             } else {
+                if !shorthand {
+                    model_error(m, DIAG_SYNTAX, kpos, "binding shorthand requires an identifier");
+                    return -1;
+                }
                 flags |= PF_SHORTHAND;
                 val_pat = ast_add_pat(a, PatNode { kind: PAT_IDENT, a: key_atom, pos: kpos });
                 if l.cur.kind == TK_ASSIGN {
@@ -665,7 +674,7 @@ recursive fn parse_class(l: Lexer&, m: Model&, a: Ast&, st: ParserState, is_expr
             is_gen = true;
             lex_next(l, m);
         }
-        if !auto_accessor && !is_async && !is_gen && l.cur.kind == TK_IDENT && (l.cur.atom == ATOM_GET || l.cur.atom == ATOM_SET_KW) {
+        if !auto_accessor && !is_async && !is_gen && l.cur.kind == TK_IDENT && (l.cur.flags & TF_ESCAPED) == 0 && (l.cur.atom == ATOM_GET || l.cur.atom == ATOM_SET_KW) {
             let pk = lex_peek(l, m);
             if pk.kind != TK_STAR && pk.kind != TK_LPAREN && pk.kind != TK_ASSIGN && pk.kind != TK_SEMI && pk.kind != TK_RBRACE {
                 prop_kind = if l.cur.atom == ATOM_GET { PROP_GET } else { PROP_SET };
@@ -844,7 +853,7 @@ recursive fn parse_object_lit(l: Lexer&, m: Model&, a: Ast&, st: ParserState) ->
             is_gen = true;
             lex_next(l, m);
         }
-        if !is_async && !is_gen && l.cur.kind == TK_IDENT && (l.cur.atom == ATOM_GET || l.cur.atom == ATOM_SET_KW) {
+        if !is_async && !is_gen && l.cur.kind == TK_IDENT && (l.cur.flags & TF_ESCAPED) == 0 && (l.cur.atom == ATOM_GET || l.cur.atom == ATOM_SET_KW) {
             let pk = lex_peek(l, m);
             if pk.kind != TK_COLON && pk.kind != TK_COMMA && pk.kind != TK_RBRACE && pk.kind != TK_LPAREN && pk.kind != TK_ASSIGN {
                 pkind = if l.cur.atom == ATOM_GET { PROP_GET } else { PROP_SET };
@@ -867,6 +876,10 @@ recursive fn parse_object_lit(l: Lexer&, m: Model&, a: Ast&, st: ParserState) ->
             if l.cur.kind == TK_PRIVATE { model_error(m, DIAG_SYNTAX, l.cur.start, "private names are not object property names"); }
             if (l.cur.flags & TF_LEGACY_OCTAL) != 0 { flags |= PF_LEGACY_KEY; }
             key_atom = parse_prop_name_atom(l, m);
+        }
+        if (is_async || is_gen || pkind != PROP_DATA) && l.cur.kind != TK_LPAREN {
+            model_error(m, DIAG_SYNTAX, ppos, "method prefix requires a parameter list");
+            break;
         }
         if l.cur.kind == TK_LPAREN {
             if pkind == PROP_DATA { pkind = PROP_METHOD; }

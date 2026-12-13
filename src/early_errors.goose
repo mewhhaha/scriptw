@@ -47,19 +47,35 @@ fn ee_is_restricted_strict_ident(atom: i64) -> bool {
     return atom == ATOM_EVAL || atom == ATOM_ARGUMENTS;
 }
 
+fn ee_strict_reserved(name: const u8[:]) -> bool {
+    return name == "implements" || name == "interface" || name == "package" || name == "private" ||
+        name == "protected" || name == "public" || name == "static" || name == "yield" || name == "let";
+}
+
+// Property names may spell keywords. Once a key doubles as a reference
+// or binding, check the decoded name under the enclosing grammar.
+fn ee_identifier(m: Model&, atom: i64, pos: i64, ctx: EeCtx, module_code: bool) {
+    let name = model_atom_bytes(m, atom);
+    let kw = lex_keyword_kind(name);
+    let reserved = kw != TK_IDENT && kw != TK_KW_LET && kw != TK_KW_AWAIT && kw != TK_KW_YIELD;
+    if reserved || name == "enum" || (ctx.strict && ee_strict_reserved(name)) ||
+       (kw == TK_KW_YIELD && ctx.in_generator) || (kw == TK_KW_AWAIT && (module_code || ctx.allow_await)) {
+        model_error(m, DIAG_EARLY, pos, "reserved word used as identifier");
+    }
+}
+
 fn ee_check_scope_decl(ec: EeChecker&, m: Model&, scope_mark: i64, atom: i64, is_lex: bool, is_const: bool, is_param: bool, strict: bool, pos: i64, sloppy_block_fn: bool) {
     if ec.in_static_block && atom >= 0 && model_atom_bytes(m, atom) == "await" {
         model_error(m, DIAG_EARLY, pos, "await binding in class static block");
     }
-    if strict && atom >= 0 {
-        let name = model_atom_bytes(m, atom);
-        if name == "implements" || name == "interface" || name == "package" || name == "private" ||
-           name == "protected" || name == "public" || name == "static" || name == "yield" || name == "let" {
-            model_error(m, DIAG_EARLY, pos, "reserved binding name in strict mode");
-            return;
-        }
+    // Arrow, method and non-simple parameter lists require unique names
+    // even in sloppy code. Their binding restrictions use the function
+    // context in ee_check_pat_exprs, independently of uniqueness.
+    if !is_param && strict && atom >= 0 && ee_strict_reserved(model_atom_bytes(m, atom)) {
+        model_error(m, DIAG_EARLY, pos, "reserved binding name in strict mode");
+        return;
     }
-    if strict && ee_is_restricted_strict_ident(atom) {
+    if !is_param && strict && ee_is_restricted_strict_ident(atom) {
         model_error(m, DIAG_EARLY, pos, "cannot bind 'eval' or 'arguments' in strict mode");
         return;
     }
@@ -116,9 +132,7 @@ recursive fn ee_check_pat_exprs(ec: EeChecker&, m: Model&, a: const Ast&, pid: i
         if ctx.strict && ee_is_restricted_strict_ident(p.a) {
             model_error(m, DIAG_EARLY, p.pos, "invalid strict mode binding or assignment");
         }
-        if (ctx.strict || ctx.in_generator) && model_atom_bytes(m, p.a) == "yield" {
-            model_error(m, DIAG_EARLY, p.pos, "yield cannot be an identifier in this context");
-        }
+        ee_identifier(m, p.a, p.pos, ctx, a.is_module);
     } else if p.kind == PAT_ASSIGN {
         ee_check_pat_exprs(ec, m, a, p.a, ctx);
         ee_check_expr(ec, m, a, p.b, ctx);
@@ -194,13 +208,18 @@ recursive fn ee_check_func(ec: EeChecker&, m: Model&, a: const Ast&, fid: i64, c
     let param_strict = fctx.strict || ((f.flags & FN_ARROW) != 0) || ((f.flags & FN_METHOD) != 0) || has_non_simple;
     let decl_mark = ec.decls.len;
     let lbl_mark = ec.labels.len;
-    fctx.in_params = true;
+    var params = fctx;
+    params.in_params = true;
+    // The cover grammar inherits Yield and Await until the arrow.
+    if (f.flags & FN_ARROW) != 0 {
+        params.in_generator = ctx.in_generator;
+        params.allow_await = fctx.allow_await || ctx.allow_await || enclosing_static;
+    }
     for i in f.params_len {
         let pid = a.ids[f.params_start + i];
         ee_collect_pat_decls(ec, m, a, pid, decl_mark, false, false, true, param_strict);
-        ee_check_pat_exprs(ec, m, a, pid, fctx);
+        ee_check_pat_exprs(ec, m, a, pid, params);
     }
-    fctx.in_params = false;
     if f.body_stmt >= 0 {
         let blk = a.stmts[f.body_stmt];
         if blk.kind == STMT_BLOCK {
@@ -715,15 +734,26 @@ recursive fn ee_check_expr(ec: EeChecker&, m: Model&, a: const Ast&, eid: i64, c
         ee_check_expr(ec, m, a, e.b, ctx);
     } else if e.kind == EXPR_REGEX && !ee_regex_literal(ec, m, e.a, e.b) {
         model_error(m, DIAG_EARLY, e.pos, "invalid regular expression flags or character class");
-    } else if e.kind == EXPR_IDENT && e.a == ATOM_ARGUMENTS && ctx.forbid_arguments {
-        model_error(m, DIAG_EARLY, e.pos, "arguments is not allowed in a class initializer");
+    } else if e.kind == EXPR_IDENT {
+        ee_identifier(m, e.a, e.pos, ctx, a.is_module || ec.in_static_block);
+        if e.a == ATOM_ARGUMENTS && ctx.forbid_arguments {
+            model_error(m, DIAG_EARLY, e.pos, "arguments is not allowed in a class initializer");
+        }
     } else if e.kind == EXPR_SUPER {
         model_error(m, DIAG_EARLY, e.pos, "expected super call or property access");
     } else if e.kind == EXPR_ARRAY || e.kind == EXPR_SEQ {
         for i in e.b { ee_check_expr(ec, m, a, a.ids[e.a + i], ctx); }
     } else if e.kind == EXPR_OBJECT {
+        var has_proto = false;
         for i in e.b {
             let p = a.props[e.a + i];
+            if (p.flags & PF_SHORTHAND) != 0 && p.val_expr >= 0 && a.exprs[p.val_expr].kind == EXPR_ASSIGN {
+                model_error(m, DIAG_EARLY, p.pos, "initializer outside a destructuring pattern");
+            }
+            if p.kind == PROP_DATA && (p.flags & (PF_COMPUTED | PF_SHORTHAND)) == 0 && p.key_atom == ATOM_PROTO {
+                if has_proto { model_error(m, DIAG_EARLY, p.pos, "duplicate object prototype setter"); }
+                has_proto = true;
+            }
             if ctx.strict && (p.flags & PF_LEGACY_KEY) != 0 { model_error(m, DIAG_EARLY, p.pos, "legacy property key escape in strict mode"); }
             if (p.flags & PF_COMPUTED) != 0 { ee_check_expr(ec, m, a, p.key_expr, ctx); }
             if p.kind == PROP_METHOD || p.kind == PROP_GET || p.kind == PROP_SET {
