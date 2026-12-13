@@ -53,9 +53,65 @@ Options:
 - `--runner wtime-aot|node` — native `wtime-aot` (default) or portable `node:wasi`
 - `--both-modes` — run both sloppy and strict modes for dual-mode tests
 - `--limit N` — bound the number of files for quick checks
-- `--json <path>` — write a structured report with per-category counts and sample failures
+- `--json <path>` — write a structured report with per-category counts, failures and unsupported cases
+
+The runner supplies a test-only host for realm creation and buffer detachment. Normal builds omit it. Any failure or unsupported case results in a nonzero exit.
 
 Never branch on Test262 file paths, source comments, or assertion strings to manufacture conformance, and never count unsupported dynamic `eval` tests as passing.
+
+## Measured conformance
+
+All runs below used the release Goose compiler on Linux x86-64 on 2026-12-13 with the pinned Test262 revision `6a4268a9354a545d41c3b62efebc478ed8c521f4`. The native runner used `wtime-aot --backend x64 --baseline`. A dual-mode file contributes two executions with `--both-modes`. The selections overlap and their totals cannot be added.
+
+### Full baseline at `5948b5da9`
+
+The frozen build ran all 53,616 files in 1,789 seconds. Of 102,994 executions, 41,816 passed, 57,874 failed and 3,304 reported unsupported dynamic evaluation. The failures include 226 timeouts, 152 AOT validation errors, 3,065 missing early errors and 4,159 incomplete async tests. Temporal accounts for 13,268 failures across `built-ins` and `intl402`. Module loading, test host coverage and runtime behavior all affect these results.
+
+```sh
+ulimit -c 0
+python3 scripts/run_test262.py --paths . --both-modes --jobs 8 --timeout 3 --json results.json >report 2>progress
+```
+
+### Targeted runs after the baseline
+
+| Revision | Selection | Files | Executions | Passed | Failed | Unsupported |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `bac0b84b8` | Object, Proxy, Reflect and Array.isArray | 724 | 724 | 679 | 32 | 13 |
+| `bac0b84b8` | Symbol, Reflect and Proxy.ownKeys | 278 | 552 | 550 | 0 | 2 |
+| `bac0b84b8` | DataView | 561 | 1,122 | 1,118 | 0 | 4 |
+| `bac0b84b8` | Class element syntax | 502 | 1,004 | 196 | 808 | 0 |
+| `600e65fe7` | Class element syntax | 502 | 1,004 | 1,004 | 0 | 0 |
+| `600e65fe7` | JSON, BigInt and BigInt expression files | 384 | 768 | 768 | 0 | 0 |
+| `600e65fe7` | Core language and builtins | 974 | 974 | 857 | 48 | 69 |
+
+Run the following commands separately from the repository root at the indicated revision after `./build.sh`.
+
+```sh
+python3 scripts/run_test262.py --paths built-ins/Array/isArray,built-ins/Object/isFrozen,built-ins/Object/isSealed,built-ins/Object/isExtensible,built-ins/Object/seal,built-ins/Object/freeze,built-ins/Object/preventExtensions,built-ins/Object/getOwnPropertyNames,built-ins/Object/getOwnPropertySymbols,built-ins/Object/getOwnPropertyDescriptors,built-ins/Proxy/get,built-ins/Proxy/set,built-ins/Proxy/has,built-ins/Proxy/deleteProperty,built-ins/Proxy/apply,built-ins/Proxy/construct,built-ins/Proxy/revocable,built-ins/Reflect --jobs 6 --show-failures 200
+
+python3 scripts/run_test262.py --paths built-ins/Symbol,built-ins/Reflect,built-ins/Proxy/ownKeys --both-modes --jobs 3
+
+python3 scripts/run_test262.py --paths built-ins/DataView --both-modes --jobs 4
+
+python3 scripts/run_test262.py --paths language/expressions/class/elements/syntax,language/statements/class/elements/syntax --both-modes --jobs 4
+
+python3 scripts/run_test262.py --paths "built-ins/JSON,built-ins/BigInt,$(cd test262/vendor/test262/test && find language/expressions -name 'bigint*.js' | sort | paste -sd,)" --both-modes --jobs 4
+
+python3 scripts/run_test262.py --paths language/literals/boolean,language/literals/null,language/types/undefined,language/types/null,language/types/boolean,language/expressions/addition,language/expressions/subtraction,language/expressions/multiplication,language/expressions/division,language/expressions/logical-not,language/expressions/conditional,language/statements/if,language/statements/while,language/statements/do-while,language/statements/switch,language/statements/try,built-ins/Math/abs,built-ins/Math/floor,built-ins/Math/ceil,built-ins/Math/max,built-ins/Math/min,built-ins/Math/sqrt,built-ins/Math/pow,built-ins/JSON,built-ins/Array/isArray --jobs 6
+```
+
+The 79 files with AOT validation errors at `5948b5da9` were also replayed at `bac0b84b8`. All 152 executions compiled to valid Wasm. Of these, 116 passed, 36 failed at runtime and none reported unsupported evaluation. Reproduce this diagnostic selection with the full baseline's JSON file.
+
+```sh
+cases=$(python3 - <<'PY'
+import json
+with open("results.json") as report:
+    failures = json.load(report)["failures"]
+print(",".join(sorted({case["test"].split(" [")[0] for case in failures if case["category"] == "aot_error"})))
+PY
+)
+python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 3 --json replay.json
+```
 
 ## Compiler layout (`src/`)
 
@@ -73,7 +129,9 @@ Never branch on Test262 file paths, source comments, or assertion strings to man
 | `src/wasm_enc.goose` | WebAssembly 3.0 binary encoder (`try_table`, `call_indirect`, bulk memory) |
 | `src/rt_layout.goose` | NaN-boxed `JSVal` tags, linear-memory object/array/TypedArray ABI, `RtPlan` |
 | `src/rt_core.goose` | Bump allocator, WASI I/O, `ToPrimitive`/`ToNumber`/`ToString`, IEEE-754 math, operators |
-| `src/rt_obj.goose` | Strings, objects, prototypes, arrays, iterators, closures, calls, classes, BigInt |
+| `src/rt_obj.goose` | Strings, objects, prototypes, arrays, iterators, closures, calls, classes |
+| `src/rt_bigint.goose` | Variable-width BigInt arithmetic, binary64 conversion and decimal formatting |
+| `src/rt_buffer.goose` | ArrayBuffer, single-instance SharedArrayBuffer and DataView operations |
 | `src/rt_extra.goose` | `JSON.stringify`/`parse`, `RegExp`, `Promise` + microtask queue |
 | `src/rt_builtins.goose` | Realm initialization (`rt_init_realm`) and builtin method dispatch |
 | `src/codegen.goose` | IR → Wasm function emission, minimal WASI fast path, `_start` entry point |
