@@ -704,6 +704,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_global_get(b, rt.g_temporal); w_local_set(b, 1);
     w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_zoned_proto);
     w_def_ctor(b, wm, rt, m, 1, 2, "ZonedDateTime", BI_ZONE_CTOR, 2, rt.g_zoned_proto);
+    w_def_builtin(b, wm, rt, m, 2, "compare", BI_ZONE_COMPARE, 2);
     w_def_builtin(b, wm, rt, m, 2, "from", BI_ZONE_FROM, 1);
     w_global_get(b, rt.g_zoned_proto); w_local_set(b, 1);
     w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
@@ -736,6 +737,19 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_intrinsic_getter(b, wm, rt, m, "offsetNanoseconds", BI_ZONE_OFFSETNANOSECONDS);
     w_intrinsic_getter(b, wm, rt, m, "epochNanoseconds", BI_ZONE_EPOCHNANOSECONDS);
     w_intrinsic_getter(b, wm, rt, m, "epochMilliseconds", BI_ZONE_EPOCHMILLISECONDS);
+    w_def_builtin(b, wm, rt, m, 1, "equals", BI_ZONE_EQUALS, 1);
+    w_def_builtin(b, wm, rt, m, 1, "toPlainDate", BI_ZONE_DATE, 0);
+    w_def_builtin(b, wm, rt, m, 1, "toPlainTime", BI_ZONE_TIME, 0);
+    w_def_builtin(b, wm, rt, m, 1, "toPlainDateTime", BI_ZONE_DATETIME, 0);
+    w_def_builtin(b, wm, rt, m, 1, "withTimeZone", BI_ZONE_WITH_ZONE, 1);
+    w_def_builtin(b, wm, rt, m, 1, "getTimeZoneTransition", BI_ZONE_TRANSITION, 1);
+    w_def_builtin(b, wm, rt, m, 1, "add", BI_ZONE_ADD, 1);
+    w_def_builtin(b, wm, rt, m, 1, "subtract", BI_ZONE_SUBTRACT, 1);
+    w_def_builtin(b, wm, rt, m, 1, "round", BI_ZONE_ROUND, 1);
+    w_def_builtin(b, wm, rt, m, 1, "with", BI_ZONE_WITH, 1);
+    w_def_builtin(b, wm, rt, m, 1, "withCalendar", BI_ZONE_WITH_CAL, 1);
+    w_def_builtin(b, wm, rt, m, 1, "withPlainTime", BI_ZONE_WITH_TIME, 0);
+    w_def_builtin(b, wm, rt, m, 1, "startOfDay", BI_ZONE_START, 0);
     w_def_builtin(b, wm, rt, m, 1, "toInstant", BI_ZONE_INSTANT, 0);
     w_def_builtin(b, wm, rt, m, 1, "toString", BI_ZONE_STRING, 0);
     w_def_builtin(b, wm, rt, m, 1, "toJSON", BI_ZONE_JSON, 0);
@@ -4157,6 +4171,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_end(b);
 
     w_local_get(b, 0); w_i32_const(b, BI_INSTANT_ZONED); w_i32_sub(b); w_i32_const(b, BI_ZONE_FROM - BI_INSTANT_ZONED); w_i32_le_u(b);
+    w_local_get(b, 0); w_i32_const(b, BI_ZONE_COMPARE); w_i32_sub(b); w_i32_const(b, BI_ZONE_START - BI_ZONE_COMPARE); w_i32_le_u(b); w_i32_or(b);
     w_if(b, WT_VOID);
         for i in 5 { w_local_get(b, i); }
         w_call(b, rt.fn_zoned); w_return(b);

@@ -15,7 +15,8 @@ const UTC_ZONE: i64 = 1440;
 
 fn w_zone_code(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_block(b, WT_VOID);
-        w_is_objlike_local(b, 16); w_is_op(b, BI_INSTANT_ZONED); w_i32_and(b);
+        w_is_objlike_local(b, 16); w_is_op(b, BI_INSTANT_ZONED); w_is_op(b, BI_ZONE_WITH_ZONE); w_i32_or(b);
+        w_is_op(b, BI_PLAIN_REFERENCE); w_i32_or(b); w_i32_and(b);
         w_if(b, WT_VOID);
             w_local_get(b, 16); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, OK_ZONED); w_i32_eq(b);
             w_if(b, WT_VOID); w_local_get(b, 16); w_i32_wrap_i64(b); w_i32_load(b, 28); w_local_set(b, 14); w_br(b, 2); w_end(b);
@@ -124,6 +125,10 @@ fn w_civil_fields(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
 
 fn w_zoned_local(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_zone_code(b, wm, rt, m);
+    w_zoned_from_wall(b, wm, rt, m);
+}
+
+fn w_zoned_from_wall(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 14); w_i32_const(b, UTC_ZONE); w_i32_ne(b);
     w_if(b, WT_VOID);
         w_local_get(b, 21); w_local_get(b, 14); w_f64_convert_i32_s(b); w_f64_const(b, 60000.0); w_f64_mul(b);
@@ -135,8 +140,80 @@ fn w_zoned_local(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_timestamp_new(b, wm, rt, m, true);
 }
 
+// Compare instants first. Equality additionally requires the same
+// time zone identifier (UTC and +00:00 identify distinct zones).
+fn w_zoned_compare(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_bi_case(b, BI_ZONE_EQUALS);
+        w_collection_brand(b, wm, rt, m, OK_ZONED);
+        w_local_get(b, 1); w_local_set(b, 18); w_bi_arg(b, 0); w_local_set(b, 15);
+    w_else(b);
+        w_bi_arg(b, 0); w_local_set(b, 15); w_builtin_one(b, rt, BI_ZONE_FROM, 15, 11); w_local_set(b, 18);
+        w_bi_arg(b, 1); w_local_set(b, 15);
+    w_end(b);
+    w_builtin_one(b, rt, BI_ZONE_FROM, 15, 11); w_local_set(b, 19);
+    for k in 2 { w_local_get(b, 18 + k); w_i32_wrap_i64(b); w_i32_load(b, 32); }
+    w_call(b, rt.fn_big_cmp); w_local_set(b, 5);
+    w_bi_case(b, BI_ZONE_EQUALS);
+        w_i64_const(b, JS_TRUE); w_i64_const(b, JS_FALSE);
+        for k in 2 { w_local_get(b, 18 + k); w_i32_wrap_i64(b); w_i32_load(b, 28); }
+        w_i32_eq(b); w_local_get(b, 5); w_i32_eqz(b); w_i32_and(b); w_select(b); w_return(b);
+    w_end(b);
+    w_local_get(b, 5); w_i32_const(b, 0); w_i32_gt_s(b); w_local_get(b, 5); w_i32_const(b, 0); w_i32_lt_s(b);
+    w_i32_sub(b); w_f64_convert_i32_s(b); w_call(b, rt.fn_box_f64); w_return(b);
+}
+
+fn w_zoned_transition(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_bi_arg(b, 0); w_local_set(b, 16);
+    w_has_tag_local(b, 16, TAG_STR);
+    w_if(b, WT_VOID); w_local_get(b, 16); w_local_set(b, 15);
+    w_else(b);
+        w_is_objlike_local(b, 16); w_i32_eqz(b);
+        w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected transition options"); w_end(b);
+        instant_option(b, wm, rt, m, "direction"); w_i32_eqz(b);
+        w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Missing transition direction"); w_end(b);
+        instant_str(b, wm, rt, m);
+    w_end(b);
+    instant_is(b, wm, rt, m, "next"); instant_is(b, wm, rt, m, "previous"); w_i32_or(b); w_i32_eqz(b);
+    w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Invalid transition direction"); w_end(b);
+    // UTC and fixed offsets have no transitions.
+    w_i64_const(b, JS_NULL); w_return(b);
+}
+
+// UTC and fixed offsets have uniform days. Project the instant to the
+// local timeline, call the intrinsic civil operation with the original
+// arguments, then translate back to epoch nanoseconds with the same zone.
+fn w_zoned_derive(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_bi_case(b, BI_ZONE_WITH_ZONE);
+        w_bi_arg(b, 0); w_local_set(b, 16); w_zone_code(b, wm, rt, m);
+        w_local_get(b, 9); w_i64_load(b, 32); w_local_set(b, 15);
+        w_timestamp_new(b, wm, rt, m, true);
+    w_end(b);
+    w_bi_case(b, BI_ZONE_TRANSITION); w_zoned_transition(b, wm, rt, m); w_end(b);
+    w_bi_case(b, BI_ZONE_DATE); w_builtin_one(b, rt, BI_PLAIN_FROM, 1, 11); w_return(b); w_end(b);
+    w_bi_case(b, BI_ZONE_TIME); w_builtin_one(b, rt, BI_PLAIN_FROM + 2 * PLAIN_STRIDE, 1, 11); w_return(b); w_end(b);
+    w_builtin_one(b, rt, BI_PLAIN_FROM + PLAIN_STRIDE, 1, 11); w_local_set(b, 18);
+    w_bi_case(b, BI_ZONE_DATETIME); w_local_get(b, 18); w_return(b); w_end(b);
+    w_local_get(b, 9); w_i32_load(b, 28); w_local_set(b, 14);
+    let civil: i64[7] = [BI_PLAIN_ADD, BI_PLAIN_SUBTRACT, BI_PLAIN_ROUND, BI_PLAIN_WITH, BI_PLAIN_CAL, BI_PLAIN_CLOCK, BI_PLAIN_CLOCK];
+    w_block(b, WT_VOID);
+    for k in 7 {
+        w_bi_case(b, BI_ZONE_ADD + k);
+            w_i32_const(b, civil[k] + PLAIN_STRIDE); w_local_set(b, 5);
+            if k == 6 { w_i32_const(b, 0); w_local_set(b, 3); }
+            w_br(b, 1);
+        w_end(b);
+    }
+    w_end(b);
+    w_local_get(b, 5); w_local_get(b, 18); w_local_get(b, 2); w_local_get(b, 3); w_i64_const(b, JS_UNDEF);
+    w_call(b, rt.fn_plain); w_i32_wrap_i64(b); w_local_tee(b, 9); w_f64_load(b, 40); w_local_set(b, 21);
+    w_local_get(b, 9); w_i32_load(b, 24); w_f64_convert_i32_u(b); w_local_set(b, 34);
+    w_zoned_from_wall(b, wm, rt, m);
+}
+
 fn emit_zoned(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
+    w_is_op(b, BI_ZONE_COMPARE); w_is_op(b, BI_ZONE_EQUALS); w_i32_or(b);
+    w_if(b, WT_VOID); w_zoned_compare(b, wm, rt, m); w_end(b);
     w_bi_case(b, BI_ZONE_FROM);
         w_bi_arg(b, 0); w_local_set(b, 16);
         w_is_objlike_local(b, 16);
@@ -180,6 +257,8 @@ fn emit_zoned(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_end(b);
     w_bi_case(b, BI_ZONE_VALUE); w_type_error(b, wm, rt, m, "Cannot coerce a Temporal.ZonedDateTime"); w_end(b);
     w_collection_brand(b, wm, rt, m, OK_ZONED);
+    w_local_get(b, 0); w_i32_const(b, BI_ZONE_DATE); w_i32_ge_u(b);
+    w_if(b, WT_VOID); w_zoned_derive(b, wm, rt, m); w_end(b);
     w_bi_case(b, BI_ZONE_INSTANT);
         w_local_get(b, 9); w_i64_load(b, 32); w_local_set(b, 15);
         w_timestamp_new(b, wm, rt, m, false);
