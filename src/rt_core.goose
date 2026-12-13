@@ -861,14 +861,41 @@ fn emit_rt_typeof(wm: WasmModule&, rt: RtPlan&, m: Model&) {
 // Pure-Wasm IEEE-754 math helpers: fmod, exp, log, pow, sin, cos, atan!
 fn emit_rt_fmod_f64(wm: WasmModule&, rt: const RtPlan&) {
     var b: u8[>..] = [];
-    // param 0: x, param 1: y -> x - trunc(x / y) * y
-    w_local_get(b, 1); w_f64_const(b, 0.0); w_f64_eq(b);
+    // Work on magnitudes and restore the dividend sign, including -0.
+    w_local_get(b, 0); w_f64_abs(b); w_local_set(b, 2);
+    w_local_get(b, 1); w_f64_abs(b); w_local_set(b, 3);
+    w_local_get(b, 2); w_f64_const(b, 1.0 / 0.0); w_f64_lt(b);
+    w_local_get(b, 3); w_f64_const(b, 0.0); w_f64_gt(b); w_i32_and(b); w_i32_eqz(b);
     w_if(b, WT_VOID); w_f64_const(b, 0.0 / 0.0); w_return(b); w_end(b);
-    w_local_get(b, 0);
-    w_local_get(b, 0); w_local_get(b, 1); w_f64_div(b); w_f64_trunc(b);
-    w_local_get(b, 1); w_f64_mul(b);
-    w_f64_sub(b);
-    wm_set_func_body(wm, rt.fn_fmod_f64, 0, 0, 0, b[..]);
+    w_local_get(b, 2); w_local_get(b, 3); w_f64_lt(b);
+    w_if(b, WT_VOID); w_local_get(b, 0); w_return(b); w_end(b);
+
+    // Integer operands are common, including ToInt32 modulo 2^32.
+    w_local_get(b, 2); w_f64_const(b, 18446744073709551616.0); w_f64_lt(b);
+    for j in 2 {
+        w_local_get(b, 2 + j); w_f64_trunc(b); w_local_get(b, 2 + j); w_f64_eq(b); w_i32_and(b);
+    }
+    w_if(b, WT_F64);
+        w_local_get(b, 2); w_i64_trunc_sat_f64_u(b); w_local_get(b, 3); w_i64_trunc_sat_f64_u(b);
+        w_i64_rem_u(b); w_f64_convert_i64_u(b);
+    w_else(b);
+        // Binary long division keeps each subtraction exact. Computing
+        // trunc(x/y)*y would lose low bits or overflow for tiny divisors.
+        w_local_get(b, 3); w_local_set(b, 4);
+        w_block(b, WT_VOID); w_loop(b, WT_VOID);
+            w_local_get(b, 4); w_f64_const(b, 2.0); w_f64_mul(b); w_local_get(b, 2); w_f64_gt(b); w_br_if(b, 1);
+            w_local_get(b, 4); w_f64_const(b, 2.0); w_f64_mul(b); w_local_set(b, 4); w_br(b, 0);
+        w_end(b); w_end(b);
+        w_block(b, WT_VOID); w_loop(b, WT_VOID);
+            w_local_get(b, 2); w_local_get(b, 4); w_f64_ge(b);
+            w_if(b, WT_VOID); w_local_get(b, 2); w_local_get(b, 4); w_f64_sub(b); w_local_set(b, 2); w_end(b);
+            w_local_get(b, 4); w_local_get(b, 3); w_f64_eq(b); w_br_if(b, 1);
+            w_local_get(b, 4); w_f64_const(b, 0.5); w_f64_mul(b); w_local_set(b, 4); w_br(b, 0);
+        w_end(b); w_end(b);
+        w_local_get(b, 2);
+    w_end(b);
+    w_local_get(b, 0); w_f64_copysign(b);
+    wm_set_func_body(wm, rt.fn_fmod_f64, 0, 0, 3, b[..]);
 }
 
 fn emit_rt_exp_f64(wm: WasmModule&, rt: const RtPlan&) {
