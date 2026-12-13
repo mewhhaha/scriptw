@@ -185,7 +185,7 @@ fn module_data(m: Model&, a: Ast&, source: u8[:], fmt: i64) {
     }
     let atom = model_intern(m, source);
     let e = ast_add_expr(a, ExprNode { kind: EXPR_MODULE_DATA, a: atom, b: fmt });
-    let pat = ast_add_pat(a, PatNode { kind: PAT_IDENT, a: ATOM_DEFAULT });
+    let pat = ast_add_pat(a, PatNode { synthetic_default: true, kind: PAT_IDENT, a: ATOM_DEFAULT });
     let decl = a.var_decls.len;
     a.var_decls.push(VarDecl { pat: pat, init: e });
     let s = ast_add_stmt(a, StmtNode { kind: STMT_VAR, a: decl, b: 1, flags: VK_CONST });

@@ -1769,7 +1769,7 @@ recursive fn parse_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState, single: 
             }
             let e = parse_assign_expr(l, m, a, nst, false);
             parse_semi(l, m);
-            let pat = ast_add_pat(a, PatNode { kind: PAT_IDENT, a: ATOM_DEFAULT, pos: pos });
+            let pat = ast_add_pat(a, PatNode { synthetic_default: true, kind: PAT_IDENT, a: ATOM_DEFAULT, pos: pos });
             let decl = a.var_decls.len;
             a.var_decls.push(VarDecl { pat: pat, init: e, pos: pos });
             let s = ast_add_stmt(a, StmtNode { kind: STMT_VAR, a: decl, b: 1, flags: VK_CONST, pos: pos });

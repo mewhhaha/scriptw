@@ -132,7 +132,7 @@ recursive fn ee_check_pat_exprs(ec: EeChecker&, m: Model&, a: const Ast&, pid: i
         if ctx.strict && ee_is_restricted_strict_ident(p.a) {
             model_error(m, DIAG_EARLY, p.pos, "invalid strict mode binding or assignment");
         }
-        ee_identifier(m, p.a, p.pos, ctx, a.is_module);
+        if !p.synthetic_default { ee_identifier(m, p.a, p.pos, ctx, a.is_module); }
     } else if p.kind == PAT_ASSIGN {
         ee_check_pat_exprs(ec, m, a, p.a, ctx);
         ee_check_expr(ec, m, a, p.b, ctx);

@@ -215,6 +215,7 @@ struct VarDecl {
 }
 
 struct PatNode {
+    synthetic_default: bool = false, // module export cell, no source identifier
     rest_comma: bool = false,
     kind: i64 = 0,
     a: i64 = -1,
