@@ -1,5 +1,6 @@
-"""Render the 2026-12-04 (v0.1.0-preview.12) edge comparison from its published process samples."""
+"""Render the README edge chart from a published measurement archive."""
 
+import argparse
 import json
 import lzma
 from pathlib import Path
@@ -12,7 +13,7 @@ import matplotlib.pyplot as plt
 from matplotlib.ticker import MaxNLocator, StrMethodFormatter
 
 
-ASSETS = Path(__file__).resolve().parents[1] / "docs/rust-rewrite/assets/local-20261204-p12"
+ASSETS = Path(__file__).resolve().parents[1] / "docs/rust-rewrite/assets/local-20261213"
 COLORS = ("#006b70", "#a75119")
 
 
@@ -72,12 +73,17 @@ def render(measurements):
 
 
 if __name__ == "__main__":
-    with lzma.open(ASSETS / "measurements.json.xz", "rt") as source:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("archive", nargs="?", type=Path, default=ASSETS / "edge-measurements.json.xz")
+    archive = parser.parse_args().archive
+    with lzma.open(archive, "rt") as source:
         data = json.load(source)
+    # Keep older dated archives reproducible, including the preview 12 suffix.
+    cohort = archive.parent.name.removeprefix("local-")
     with plt.rc_context({"font.family": "DejaVu Sans", "svg.fonttype": "none",
-                         "svg.hashsalt": "scriptw-edge-latency-20261204-p12"}):
+                         "svg.hashsalt": f"scriptw-edge-latency-{cohort}"}):
         figure = render(data)
-        output = ASSETS / "edge-latency.svg"
+        output = archive.parent / "edge-latency.svg"
         figure.savefig(output, metadata={"Date": None, "Title": "Edge workload latency"})
         plt.close(figure)
         output.write_text("\n".join(line.rstrip() for line in output.read_text().splitlines()) + "\n")

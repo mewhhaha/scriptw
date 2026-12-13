@@ -328,7 +328,10 @@ replace the [published full-suite result](docs/rust-rewrite/test262-current.md).
 
 ## Benchmark charts
 
-The edge latency chart reads published process samples. Rendering executes no
+The [README edge chart](docs/rust-rewrite/assets/local-20261213/edge-latency.svg)
+reads the [December 13 samples](docs/rust-rewrite/assets/local-20261213/edge-measurements.json.xz).
+To render a previous run, pass its archive path as the positional argument.
+The renderer writes `edge-latency.svg` next to that archive and executes no
 JavaScript, Wasm or native program images. Use Matplotlib 3.11.2 to reproduce
 the committed SVG. [Current benchmark details](docs/rust-rewrite/benchmarks.md)
 

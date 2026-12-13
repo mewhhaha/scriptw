@@ -2,7 +2,7 @@
 
 **JavaScript compiled ahead of time to WebAssembly.** No interpreter, no JIT warmup: a precompiled program starts in a few milliseconds.
 
-![Scriptw and Node 26 latency across six edge workloads: process launch, fresh tenant and warm execution](docs/rust-rewrite/assets/local-20261212/edge-latency.svg)
+![Scriptw and Node 26 latency across six edge workloads: process launch, fresh tenant and warm execution](docs/rust-rewrite/assets/local-20261213/edge-latency.svg)
 
 On 2026-12-13, standalone WASI commands on wtime v0.15.0 [beat Porffor Alpha 27](#compared-with-other-compilers) on all 17 live calls, 17 batches and five comparable edge launches by combined medians. The five executables totaled **1.581 MB** against Porffor’s **1.708 MB** as built and **1.606 MB** stripped.
 
@@ -76,23 +76,23 @@ Going further:
 
 ## Compiler performance
 
-On 2026-12-11, Scriptw could compute the final output of all 17 fixed-input benchmarks at compile time. The resulting Wasm programs needed no shared runtime or GC allocations. Compared with Scriptw at `b6e2685c1`, **execution was 98.5× faster** and **program Wasm was 98.2× smaller** by geometric mean. Including fresh Store setup, the speedup was **11.1×**.
+In the [December 13 comparison](docs/rust-rewrite/benchmarks.md#compiler-performance-2026-12-13) against `b6e2685c1`, Scriptw precomputed all 17 fixed outputs. Execution was **115.4× faster**, or **26.4×** including fresh Store setup. The geometric mean program size fell from 19,962 to **189 bytes** of Wasm. On three changing-input programs, execution took 0.9% longer under heavy load and Wasm was 5.6% smaller.
 
-With runtime inputs, Scriptw can keep private object fields in locals across branches and loops. On 2026-12-12, a [focused benchmark](docs/rust-rewrite/benchmarks.md#compile-time-layout-inference) used **27.9% fewer instructions** in a private loop and **18.0% fewer** when reading a large object in a loop. Early returns used 1.3% more instructions. The program grew by 889 bytes of Wasm.
+Compared with the ABI 134 build before [object layout inference](docs/rust-rewrite/benchmarks.md#object-layout-on-wtime-v0150-2026-12-13), the current build used **28.1% fewer instructions** in a private loop and **18.1% fewer** when reading a large object in a loop. Early returns used 1.2% more instructions. The program grew by 911 bytes of Wasm.
 
-In the [DD HTTP benchmark](docs/rust-rewrite/benchmarks.md#dd-worker-http-2026-12-12) on 2026-12-12, the local ABI 134 build used **17.4% less server CPU per text request** and **23.9% less per JSON request** than preview 15. With DD’s updated x86-64 bootstrap compression, the server shrank from 67.33 MB to **60.81 MB**. Compared with DD’s earlier ABI 128 build, the JavaScript thread executed 10.0% more instructions for text and 27.2% fewer for JSON.
+In the [December 13 DD HTTP rerun](docs/rust-rewrite/benchmarks.md#dd-worker-http-2026-12-13), ABI 135 used **11.6% less server CPU per text request** and **18.8% less per JSON request** than preview 15. Against ABI 134, CPU fell 1.05% for text and 0.78% for JSON, within run-to-run variation. The server measured **60.76 MB**, compared with 60.81 MB on ABI 134 and 67.33 MB on preview 15.
 
 ## Compared with Node
 
-On 2026-12-12 we compared the local ABI 134 build with [Node 26.15.0](https://nodejs.org/en/blog/release/v26.15.0) on one Ryzen 7 7800X3D CPU with a warm file cache. `scriptw-run` loaded precompiled images. Node ran source with its disk compile cache disabled.
+On 2026-12-13 we compared Scriptw on wtime v0.15.0 with [Node 26.15.0](https://nodejs.org/en/blog/release/v26.15.0) on one Ryzen 7 7800X3D CPU with a warm file cache. `scriptw-run` loaded precompiled images. Node ran source with its disk compile cache disabled.
 
 | Six edge workloads, geometric mean | Scriptw | Node | Scriptw wins |
 | --- | ---: | ---: | ---: |
-| Launch to exit | 3.47 ms | 21.40 ms | 6/6 |
-| Fresh tenant with code loaded | 281.66 µs | 591.03 µs | 6/6 |
-| Warm call | 56.73 µs | 67.81 µs classic / 70.33 µs CommonJS | 5/6 in both |
+| Launch to exit | 3.15 ms | 26.23 ms | 6/6 |
+| Fresh tenant with code loaded | 332.91 µs | 688.43 µs | 6/6 |
+| Warm call | 65.13 µs | 81.47 µs classic / 79.82 µs CommonJS | 5/6 in both |
 
-Peak RSS ranged from 10.54 to 11.06 MiB for Scriptw and 60.75 to 61.56 MiB for Node. Middleware was the warm loss at 17.10 µs versus 11.36 / 12.16 µs. [Measurements and methods](docs/rust-rewrite/benchmarks.md#native-cold-start-and-edge-2026-12-12)
+Peak RSS ranged from 9.71 to 10.24 MiB for Scriptw and 51.88 to 52.48 MiB for Node. Middleware was the warm loss at 18.20 µs versus 15.69 / 16.13 µs. [Measurements and methods](docs/rust-rewrite/benchmarks.md#native-cold-start-and-edge-2026-12-13)
 
 ## Conformance
 
@@ -134,9 +134,9 @@ Updating wtime reduced CPU time for compiling and loading Wasm by **17.8%** on s
 
 ![Compilation and launch times with wtime v0.15.0 and the previous revision](docs/rust-rewrite/assets/local-20261213/wtime-015.svg)
 
-[Current results and methods](docs/rust-rewrite/benchmarks.md#wtime-v0150-2026-12-13) · [Earlier size and launch charts](docs/rust-rewrite/benchmarks.md#porffor-alpha-27-2026-12-13)
+[Current results and methods](docs/rust-rewrite/benchmarks.md#wtime-v0150-2026-12-13) · [Launch times by program](docs/rust-rewrite/assets/local-20261213/wtime-015-launch.svg) · [Edge sizes and times](docs/rust-rewrite/assets/local-20261213/wtime-015-edge.svg)
 
-In the earlier comparison with runtime inputs on the same Wasm engine, Scriptw won 12 of 17 execution comparisons with Scriptc 0.5.2 and 9 of 13 with the earlier Porffor 0.61.13. Both peers won more fresh launches. [Native results and sizes](docs/rust-rewrite/benchmarks.md#porffor-alpha-27-2026-12-12) · [Wasm comparisons](docs/rust-rewrite/benchmarks.md#wasm-compilers-2026-12-12) · [Past runs](docs/rust-rewrite/benchmark-archive.md)
+In the [same-engine Wasm comparison](docs/rust-rewrite/benchmarks.md#wasm-compilers-2026-12-13), Scriptw won execution on **17/17** bounded runtime inputs against Scriptc 0.5.2 and **13/13** matching cases against Porffor 0.61.13. It won 16/17 and 10/13 fresh launches respectively. These inputs vary loop bounds over 16 values, which lets Scriptw simplify the work. Scriptc launched faster on all five matched edge apps. [Past runs](docs/rust-rewrite/benchmark-archive.md)
 
 ## Limits
 

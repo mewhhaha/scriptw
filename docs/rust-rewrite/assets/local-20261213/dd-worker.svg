@@ -1,0 +1,218 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
+  "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="864pt" height="378pt" viewBox="0 0 864 378" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <title>DD worker HTTP performance across four Scriptw builds</title>
+ <metadata>
+  <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+   <cc:Work>
+    <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
+    <dc:title>DD worker HTTP performance across four Scriptw builds</dc:title>
+    <dc:format>image/svg+xml</dc:format>
+    <dc:creator>
+     <cc:Agent>
+      <dc:title>Matplotlib v3.11.2, https://matplotlib.org/</dc:title>
+     </cc:Agent>
+    </dc:creator>
+   </cc:Work>
+  </rdf:RDF>
+ </metadata>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 378
+L 864 378
+L 864 0
+L 0 0
+z
+" style="fill: #ffffff"/>
+  </g>
+  <g id="axes_1">
+   <g id="patch_2">
+    <path d="M 151.2 116.562293
+L 294.72264 116.562293
+L 294.72264 140.016732
+L 151.2 140.016732
+z
+" clip-path="url(#p5947478b33)" style="fill: #a2b3c2"/>
+   </g>
+   <g id="patch_3">
+    <path d="M 151.2 160.815951
+L 320.131343 160.815951
+L 320.131343 184.27039
+L 151.2 184.27039
+z
+" clip-path="url(#p5947478b33)" style="fill: #708ca3"/>
+   </g>
+   <g id="patch_4">
+    <path d="M 151.2 205.06961
+L 304.563736 205.06961
+L 304.563736 228.524049
+L 151.2 228.524049
+z
+" clip-path="url(#p5947478b33)" style="fill: #4c697e"/>
+   </g>
+   <g id="patch_5">
+    <path d="M 151.2 249.323268
+L 299.058515 249.323268
+L 299.058515 272.777707
+L 151.2 272.777707
+z
+" clip-path="url(#p5947478b33)" style="fill: #006b70"/>
+   </g>
+   <g id="text_1">
+    <text style="font-weight: 700; font-size: 12px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #172c3c" x="151.2" y="91.2492" transform="rotate(-0 151.2 91.2492)">Text (µs)</text>
+   </g>
+   <g id="text_2">
+    <text style="font-size: 11px; font-family: 'DejaVu Sans'; text-anchor: end; fill: #172c3c" x="141.064119" y="131.147364" transform="rotate(-0 141.064119 131.147364)">Earlier DD pin</text>
+   </g>
+   <g id="text_3">
+    <text style="font-size: 10.4px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #172c3c" x="300.128443" y="130.991075" transform="rotate(-0 300.128443 130.991075)">61.55</text>
+   </g>
+   <g id="text_4">
+    <text style="font-size: 11px; font-family: 'DejaVu Sans'; text-anchor: end; fill: #172c3c" x="141.064119" y="175.401022" transform="rotate(-0 141.064119 175.401022)">Preview 15</text>
+   </g>
+   <g id="text_5">
+    <text style="font-size: 10.4px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #172c3c" x="325.537146" y="175.244733" transform="rotate(-0 325.537146 175.244733)">72.44</text>
+   </g>
+   <g id="text_6">
+    <text style="font-size: 11px; font-family: 'DejaVu Sans'; text-anchor: end; fill: #172c3c" x="141.064119" y="219.654681" transform="rotate(-0 141.064119 219.654681)">Previous local</text>
+   </g>
+   <g id="text_7">
+    <text style="font-size: 10.4px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #172c3c" x="309.969539" y="219.498392" transform="rotate(-0 309.969539 219.498392)">65.77</text>
+   </g>
+   <g id="text_8">
+    <text style="font-weight: 700; font-size: 11px; font-family: 'DejaVu Sans'; text-anchor: end; fill: #172c3c" x="141.064119" y="263.90791" transform="rotate(-0 141.064119 263.90791)">Current</text>
+   </g>
+   <g id="text_9">
+    <text style="font-weight: 700; font-size: 10.4px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #172c3c" x="304.464318" y="263.75205" transform="rotate(-0 304.464318 263.75205)">63.41</text>
+   </g>
+  </g>
+  <g id="axes_2">
+   <g id="patch_6">
+    <path d="M 390.528 116.562293
+L 538.386529 116.562293
+L 538.386529 140.016732
+L 390.528 140.016732
+z
+" clip-path="url(#p81c03a9af3)" style="fill: #a2b3c2"/>
+   </g>
+   <g id="patch_7">
+    <path d="M 390.528 160.815951
+L 559.459343 160.815951
+L 559.459343 184.27039
+L 390.528 184.27039
+z
+" clip-path="url(#p81c03a9af3)" style="fill: #708ca3"/>
+   </g>
+   <g id="patch_8">
+    <path d="M 390.528 205.06961
+L 529.565238 205.06961
+L 529.565238 228.524049
+L 390.528 228.524049
+z
+" clip-path="url(#p81c03a9af3)" style="fill: #4c697e"/>
+   </g>
+   <g id="patch_9">
+    <path d="M 390.528 249.323268
+L 528.068045 249.323268
+L 528.068045 272.777707
+L 390.528 272.777707
+z
+" clip-path="url(#p81c03a9af3)" style="fill: #006b70"/>
+   </g>
+   <g id="text_10">
+    <text style="font-weight: 700; font-size: 12px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #172c3c" x="390.528" y="91.2492" transform="rotate(-0 390.528 91.2492)">JSON (µs)</text>
+   </g>
+   <g id="text_11">
+    <text style="font-size: 10.4px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #172c3c" x="543.792332" y="130.991075" transform="rotate(-0 543.792332 130.991075)">91.48</text>
+   </g>
+   <g id="text_12">
+    <text style="font-size: 10.4px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #172c3c" x="564.865146" y="175.244733" transform="rotate(-0 564.865146 175.244733)">104.51</text>
+   </g>
+   <g id="text_13">
+    <text style="font-size: 10.4px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #172c3c" x="534.971041" y="219.498392" transform="rotate(-0 534.971041 219.498392)">86.02</text>
+   </g>
+   <g id="text_14">
+    <text style="font-weight: 700; font-size: 10.4px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #172c3c" x="533.473848" y="263.75205" transform="rotate(-0 533.473848 263.75205)">85.09</text>
+   </g>
+  </g>
+  <g id="axes_3">
+   <g id="patch_10">
+    <path d="M 629.856 116.562293
+L 788.527651 116.562293
+L 788.527651 140.016732
+L 629.856 140.016732
+z
+" clip-path="url(#p662a0c1b9e)" style="fill: #a2b3c2"/>
+   </g>
+   <g id="patch_11">
+    <path d="M 629.856 160.815951
+L 798.787343 160.815951
+L 798.787343 184.27039
+L 629.856 184.27039
+z
+" clip-path="url(#p662a0c1b9e)" style="fill: #708ca3"/>
+   </g>
+   <g id="patch_12">
+    <path d="M 629.856 205.06961
+L 782.428807 205.06961
+L 782.428807 228.524049
+L 629.856 228.524049
+z
+" clip-path="url(#p662a0c1b9e)" style="fill: #4c697e"/>
+   </g>
+   <g id="patch_13">
+    <path d="M 629.856 249.323268
+L 782.28959 249.323268
+L 782.28959 272.777707
+L 629.856 272.777707
+z
+" clip-path="url(#p662a0c1b9e)" style="fill: #006b70"/>
+   </g>
+   <g id="text_15">
+    <text style="font-weight: 700; font-size: 12px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #172c3c" x="629.856" y="91.2492" transform="rotate(-0 629.856 91.2492)">Server (MB)</text>
+   </g>
+   <g id="text_16">
+    <text style="font-size: 10.4px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #172c3c" x="793.933454" y="130.991075" transform="rotate(-0 793.933454 130.991075)">63.24</text>
+   </g>
+   <g id="text_17">
+    <text style="font-size: 10.4px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #172c3c" x="804.193146" y="175.244733" transform="rotate(-0 804.193146 175.244733)">67.33</text>
+   </g>
+   <g id="text_18">
+    <text style="font-size: 10.4px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #172c3c" x="787.83461" y="219.498392" transform="rotate(-0 787.83461 219.498392)">60.81</text>
+   </g>
+   <g id="text_19">
+    <text style="font-weight: 700; font-size: 10.4px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #172c3c" x="787.695393" y="263.75205" transform="rotate(-0 787.695393 263.75205)">60.76</text>
+   </g>
+  </g>
+  <g id="text_20">
+   <text style="font-weight: 700; font-size: 18px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #172c3c" x="27.648" y="35.154" transform="rotate(-0 27.648 35.154)">DD worker HTTP performance across four Scriptw builds</text>
+  </g>
+  <g id="text_21">
+   <text style="font-size: 11px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #465d6e" x="28.512" y="61.236" transform="rotate(-0 28.512 61.236)">Linux x86-64  /  13 Dec 2026     •     Median server CPU per request and complete executable size. Lower is better.</text>
+  </g>
+  <g id="text_22">
+   <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #465d6e" x="27.648" y="319.41" transform="rotate(-0 27.648 319.41)">64 rounds   /   80,000 verified requests per route and build   /   1 client and 1 active server on the same logical CPU</text>
+  </g>
+  <g id="text_23">
+   <text style="font-size: 9.6px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #465d6e" x="27.648" y="341.334" transform="rotate(-0 27.648 341.334)">The previous local build and current build use the same DD bootstrap compression. Earlier builds use the release settings.</text>
+  </g>
+  <g id="text_24">
+   <text style="font-size: 9.6px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #465d6e" x="27.648" y="362.124" transform="rotate(-0 27.648 362.124)">Current uses Scriptw 640ab23 and wtime v0.15.0. The comparison includes compiler, runtime and packaging changes.</text>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="p5947478b33">
+   <rect x="151.2" y="103.95" width="226.368" height="181.44"/>
+  </clipPath>
+  <clipPath id="p81c03a9af3">
+   <rect x="390.528" y="103.95" width="226.368" height="181.44"/>
+  </clipPath>
+  <clipPath id="p662a0c1b9e">
+   <rect x="629.856" y="103.95" width="226.368" height="181.44"/>
+  </clipPath>
+ </defs>
+</svg>
