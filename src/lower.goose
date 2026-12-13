@@ -21,6 +21,7 @@ struct FinallyFrame {
 }
 
 struct LowerCtx {
+    resource_stack: i64 = -1,
     func_id: i64 = 0,
     is_strict: bool = false,
     is_async: bool = false,
@@ -1688,6 +1689,75 @@ recursive fn low_collect_captured_pat(lc: Lowerer&, a: const Ast&, r: const Res&
     }
 }
 
+// A resource scope owns a private disposal capability. Reuse the finally
+// machinery so a suspended generator and non-local jumps retain it.
+struct ResourceScope {
+    hint: i64 = 0,
+    previous: i64 = -1,
+}
+
+fn low_open_resources(lc: Lowerer&, ir: IrModule&, ctx: LowerCtx&, hint: i64) -> ResourceScope {
+    let scope = ResourceScope { hint: hint, previous: ctx.resource_stack };
+    if hint == 0 { return scope; }
+    ctx.resource_stack = low_alloc_temp(ctx);
+    let kind = low_alloc_temp(ctx);
+    let value = low_alloc_temp(ctx);
+    ir_emit(ir, IR_RESOURCE_BEGIN, 0, 0, 0);
+    ir_emit(ir, IR_LOCAL_SET, ctx.resource_stack, 0, 0);
+    ir_emit_num(ir, 0.0);
+    ir_emit(ir, IR_LOCAL_SET, kind, 0, 0);
+    ir_emit(ir, IR_BLOCK, 0, 0, 0);
+    ctx.ctrl_depth += 1;
+    lc.fins.push(FinallyFrame { kind_local: kind, val_local: value, exit_depth: ctx.ctrl_depth, ctrl_base: lc.ctrls.len });
+    ir_emit(ir, IR_TRY_BEGIN, value, 0, 0);
+    ctx.ctrl_depth += 3;
+    return scope;
+}
+
+fn low_close_resources(lc: Lowerer&, ir: IrModule&, ctx: LowerCtx&, scope: ResourceScope) {
+    if scope.hint == 0 { return; }
+    let frame = lc.fins[lc.fins.len - 1];
+    lc.fins.pop();
+    ir_emit(ir, IR_TRY_CATCH, 0, 0, 0);
+    ir_emit_num(ir, 2.0);
+    ir_emit(ir, IR_LOCAL_SET, frame.kind_local, 0, 0);
+    ir_emit(ir, IR_TRY_END, 0, 0, 0);
+    ir_emit(ir, IR_END, 0, 0, 0);
+    ctx.ctrl_depth -= 4;
+    ir_emit(ir, IR_LOCAL_GET, ctx.resource_stack, 0, 0);
+    ir_emit(ir, IR_LOCAL_GET, frame.kind_local, 0, 0);
+    ir_emit(ir, IR_LOCAL_GET, frame.val_local, 0, 0);
+    ir_emit(ir, IR_RESOURCE_END, 0, 0, 0);
+    if scope.hint == RESOURCE_ASYNC {
+        // Only a registration that actually ran can force an await.
+        ir_emit(ir, IR_LOCAL_TEE, ctx.resource_stack, 0, 0);
+        ir_emit(ir, IR_IS_UNDEF, 0, 0, 0);
+        ir_emit(ir, IR_IF, 0, 0, 0);
+        ir_emit(ir, IR_ELSE, 0, 0, 0);
+        ir_emit(ir, IR_LOCAL_GET, ctx.resource_stack, 0, 0);
+        low_await(ir, ctx);
+        ir_emit(ir, IR_POP, 0, 0, 0);
+        ir_emit(ir, IR_END, 0, 0, 0);
+    } else { ir_emit(ir, IR_POP, 0, 0, 0); }
+    ctx.resource_stack = scope.previous;
+    low_resume_completion(lc, ir, ctx, frame.kind_local, frame.val_local);
+}
+
+recursive fn low_statement_list(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, first: i64, count: i64) {
+    var hint: i64 = 0;
+    for i in count {
+        let sid = a.ids[first + i];
+        low_hoist_funcs(lc, m, a, r, ir, ctx, sid);
+        if sid >= 0 {
+            let item = a.stmts[sid];
+            if item.kind == STMT_VAR && item.resource > hint { hint = item.resource; }
+        }
+    }
+    let scope = low_open_resources(lc, ir, ctx, hint);
+    for i in count { low_stmt(lc, m, a, r, ir, ctx, a.ids[first + i]); }
+    low_close_resources(lc, ir, ctx, scope);
+}
+
 recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, sid: i64) {
     if sid < 0 { return; }
     let s = a.stmts[sid];
@@ -1736,8 +1806,7 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         return;
     }
     if s.kind == STMT_BLOCK {
-        for i in s.b { low_hoist_funcs(lc, m, a, r, ir, ctx, a.ids[s.a + i]); }
-        for i in s.b { low_stmt(lc, m, a, r, ir, ctx, a.ids[s.a + i]); }
+        low_statement_list(lc, m, a, r, ir, ctx, s.a, s.b);
         return;
     }
     if s.kind == STMT_EXPR {
@@ -1751,7 +1820,9 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
             let d = a.var_decls[s.a + j];
             if d.init >= 0 {
                 let target = a.pats[d.pat];
+                if s.resource != 0 { ir_emit(ir, IR_LOCAL_GET, ctx.resource_stack, 0, 0); }
                 low_named_expr(lc, m, a, r, ir, ctx, d.init, if target.kind == PAT_IDENT { target.a } else { -1 });
+                if s.resource != 0 { ir_emit(ir, IR_RESOURCE_ADD, s.resource, 0, 0); }
                 low_pat_assign(lc, m, a, r, ir, ctx, d.pat, true);
             } else if !is_var {
                 ir_emit(ir, IR_UNDEF, 0, 0, 0);
@@ -1840,6 +1911,8 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         return;
     }
     if s.kind == STMT_FOR {
+        let hint = if s.a >= 0 && (s.flags & SF_INIT_EXPR) == 0 { a.stmts[s.a].resource } else { 0 };
+        let scope = low_open_resources(lc, ir, ctx, hint);
         let cap_mark = lc.for_let_slots.len;
         if s.a >= 0 {
             if (s.flags & SF_INIT_EXPR) != 0 {
@@ -1906,6 +1979,7 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         ctx.ctrl_depth -= 1;
         ir_emit(ir, IR_END, 0, 0, 0);
         ctx.ctrl_depth -= 1;
+        low_close_resources(lc, ir, ctx, scope);
         lc.for_let_slots.resize(cap_mark, 0);
         return;
     }
@@ -1997,10 +2071,14 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
             ir_emit(ir, IR_TRY_BEGIN, val, 0, 0);
             ctx.ctrl_depth += 3;
         }
+        let scope = low_open_resources(lc, ir, ctx, s.resource);
+        if s.resource != 0 { ir_emit(ir, IR_LOCAL_GET, ctx.resource_stack, 0, 0); }
         low_pattern_reference(lc, m, a, r, ir, ctx, s.a);
         ir_emit(ir, IR_LOCAL_GET, item, 0, 0);
+        if s.resource != 0 { ir_emit(ir, IR_RESOURCE_ADD, s.resource, 0, 0); }
         low_pat_assign(lc, m, a, r, ir, ctx, s.a, vk != VK_NONE);
         low_stmt(lc, m, a, r, ir, ctx, s.c);
+        low_close_resources(lc, ir, ctx, scope);
         if s.kind == STMT_FOR_OF {
             ir_emit(ir, IR_TRY_CATCH, 0, 0, 0);
             ctx.ctrl_depth -= 2;
@@ -2350,8 +2428,7 @@ fn low_compile_func(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: I
     } else if f.body_stmt >= 0 {
         let blk = a.stmts[f.body_stmt];
         if blk.kind == STMT_BLOCK {
-            for i in blk.b { low_hoist_funcs(lc, m, a, r, ir, ctx, a.ids[blk.a + i]); }
-            for i in blk.b { low_stmt(lc, m, a, r, ir, ctx, a.ids[blk.a + i]); }
+            low_statement_list(lc, m, a, r, ir, ctx, blk.a, blk.b);
         } else {
             low_hoist_funcs(lc, m, a, r, ir, ctx, f.body_stmt);
             low_stmt(lc, m, a, r, ir, ctx, f.body_stmt);
@@ -2433,12 +2510,7 @@ fn lower_program(m: Model&, a: const Ast&, r: const Res&, ir: IrModule&) {
     };
     let ops0_start = ir.ops.len;
     low_init_func_bindings(ir, r, 0);
-    for i in a.root_len {
-        low_hoist_funcs(lc, m, a, r, ir, ctx0, a.ids[a.root_start + i]);
-    }
-    for i in a.root_len {
-        low_stmt(lc, m, a, r, ir, ctx0, a.ids[a.root_start + i]);
-    }
+    low_statement_list(lc, m, a, r, ir, ctx0, a.root_start, a.root_len);
     ir_emit(ir, IR_UNDEF, 0, 0, 0);
     ir_emit(ir, IR_RETURN, 0, 0, 0);
     ir.funcs[0] = IrFunc {

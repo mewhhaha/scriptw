@@ -811,6 +811,9 @@ recursive fn ee_check_stmt_list(ec: EeChecker&, m: Model&, a: const Ast&, start:
         if sid < 0 { continue; }
         let s = a.stmts[sid];
         if s.kind == STMT_VAR {
+            if s.resource != 0 && !ctx.in_func && !block_scope {
+                model_error(m, DIAG_EARLY, s.pos, "using declarations require a block, function or module");
+            }
             let vk = s.flags;
             let is_lex = vk == VK_LET || vk == VK_CONST;
             let is_const = vk == VK_CONST;
@@ -872,6 +875,12 @@ recursive fn ee_check_stmt(ec: EeChecker&, m: Model&, a: const Ast&, sid: i64, c
     if s.kind == STMT_EMPTY || s.kind == STMT_DEBUGGER || s.kind == STMT_IMPORT || s.kind == STMT_EXPORT_NAMED {
         return;
     }
+    if s.resource == RESOURCE_ASYNC && !ctx.allow_await {
+        model_error(m, DIAG_EARLY, s.pos, "await using requires an async context");
+    }
+    if s.resource != 0 && s.kind == STMT_FOR_IN {
+        model_error(m, DIAG_EARLY, s.pos, "using is invalid in for-in");
+    }
     if s.kind == STMT_BLOCK {
         let mark = ec.decls.len;
         ee_check_stmt_list(ec, m, a, s.a, s.b, ctx, mark, true);
@@ -881,6 +890,9 @@ recursive fn ee_check_stmt(ec: EeChecker&, m: Model&, a: const Ast&, sid: i64, c
     } else if s.kind == STMT_VAR {
         for j in s.b {
             let d = a.var_decls[s.a + j];
+            if s.resource != 0 && a.pats[d.pat].kind != PAT_IDENT {
+                model_error(m, DIAG_EARLY, d.pos, "using requires a binding identifier");
+            }
             ee_check_pat_exprs(ec, m, a, d.pat, ctx);
             if d.init >= 0 { ee_check_expr(ec, m, a, d.init, ctx); }
         }
@@ -967,6 +979,12 @@ recursive fn ee_check_stmt(ec: EeChecker&, m: Model&, a: const Ast&, sid: i64, c
                 if def_count > 1 { model_error(m, DIAG_EARLY, cs.pos, "more than one default clause in switch"); }
             } else {
                 ee_check_expr(ec, m, a, cs.test_expr, ctx);
+            }
+            for j in cs.stmts_len {
+                let sid = a.ids[cs.stmts_start + j];
+                if sid >= 0 && a.stmts[sid].resource != 0 && a.stmts[sid].kind == STMT_VAR {
+                    model_error(m, DIAG_EARLY, a.stmts[sid].pos, "using declaration directly in switch clause");
+                }
             }
             ee_check_stmt_list(ec, m, a, cs.stmts_start, cs.stmts_len, sctx, mark, true);
         }
@@ -1055,6 +1073,7 @@ recursive fn ee_check_stmt(ec: EeChecker&, m: Model&, a: const Ast&, sid: i64, c
             ee_check_expr(ec, m, a, s.a, ctx);
         }
     } else if s.kind == STMT_EXPORT_DECL {
+        if a.stmts[s.a].resource != 0 { model_error(m, DIAG_EARLY, s.pos, "cannot export a using declaration"); }
         ee_check_stmt(ec, m, a, s.a, ctx, scope_mark);
     }
 }

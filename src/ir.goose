@@ -102,6 +102,9 @@ const IR_OBJ_SPREAD: i64 = 94;  // [dst, src] -> [dst]
 const IR_SET_PROTO: i64 = 95;   // [obj, proto] -> [obj]
 const IR_GET_PROTO: i64 = 96;   // [obj] -> [proto]
 const IR_ENUM_BEGIN: i64 = 97; // [value] -> [for-in state]
+const IR_RESOURCE_BEGIN: i64 = 152; // [] -> [capability]
+const IR_RESOURCE_ADD: i64 = 153;   // [capability, value] -> [value], a = hint
+const IR_RESOURCE_END: i64 = 154;   // [capability, completion kind, value] -> [promise or undefined]
 const IR_ENUM_NEXT: i64 = 151; // [for-in state] -> [key or undefined]
 const IR_ITER_TO_ARR: i64 = 98; // [iterable] -> [array of items]
 const IR_ARR_SLICE: i64 = 99;   // a = start_idx; [arr] -> [sub_arr]
@@ -323,6 +326,9 @@ fn ir_op_name(code: i64) -> const u8[:] {
     if code == IR_GET_RECEIVER { return "get_receiver"; }
     if code == IR_GET_PROTO { return "get_proto"; }
     if code == IR_ENUM_BEGIN { return "enum_begin"; }
+    if code == IR_RESOURCE_BEGIN { return "resource_begin"; }
+    if code == IR_RESOURCE_ADD { return "resource_add"; }
+    if code == IR_RESOURCE_END { return "resource_end"; }
     if code == IR_ENUM_NEXT { return "enum_next"; }
     if code == IR_ITER_TO_ARR { return "iter_to_arr"; }
     if code == IR_ARR_SLICE { return "arr.slice"; }

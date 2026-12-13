@@ -18,6 +18,8 @@ const DISPOSE_RECEIVER: i64 = 0;
 const DISPOSE_ADOPT: i64 = 1;
 const DISPOSE_DEFER: i64 = 2;
 const DISPOSE_FALLBACK: i64 = 3;
+const DISPOSE_EMPTY: i64 = 4;
+const DISPOSE_SYNC: i64 = 8;
 
 fn stack_new(b: u8[>..]&, rt: const RtPlan&, kind: i64) {
     w_call(b, rt.fn_new_obj); w_local_tee(b, 19); w_i32_wrap_i64(b); w_local_set(b, 10);
@@ -30,7 +32,11 @@ fn stack_register(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, async_st
     w_bi_case(b, BI_STACK_USE);
         w_local_get(b, 15); w_i64_const(b, JS_NULL); w_i64_eq(b);
         w_local_get(b, 15); w_i64_const(b, JS_UNDEF); w_i64_eq(b); w_i32_or(b);
-        w_if(b, WT_VOID); w_local_get(b, 15); w_return(b); w_end(b);
+        w_if(b, WT_VOID);
+        if async_stack {
+            rx_const(b, 5, DISPOSE_EMPTY); w_i64_const(b, JS_UNDEF); w_local_set(b, 16);
+        } else { w_local_get(b, 15); w_return(b); }
+        w_else(b);
         w_is_objlike_local(b, 15); w_i32_eqz(b);
         w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected disposable object"); w_end(b);
         rx_const(b, 5, DISPOSE_RECEIVER);
@@ -41,14 +47,17 @@ fn stack_register(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, async_st
         }
         w_local_get(b, 15); w_i64_const(b, TAG_SYM | SYM_DISPOSE); w_call(b, rt.fn_prop_get); w_local_set(b, 16);
         if async_stack { w_end(b); }
+        w_end(b);
     w_else(b);
         w_bi_case(b, BI_STACK_ADOPT); rx_const(b, 5, DISPOSE_ADOPT); w_bi_arg(b, 1); w_local_set(b, 16);
         w_else(b);
             rx_const(b, 5, DISPOSE_DEFER); w_local_get(b, 15); w_local_set(b, 16); w_i64_const(b, JS_UNDEF); w_local_set(b, 15);
         w_end(b);
     w_end(b);
-    w_has_tag_local(b, 16, TAG_FN); w_i32_eqz(b);
+    w_has_tag_local(b, 16, TAG_FN); w_i32_eqz(b); rx_eq(b, 5, DISPOSE_EMPTY); w_i32_eqz(b); w_i32_and(b);
     w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected callable disposer"); w_end(b);
+    if async_stack { rx_init(b, 9, 0, OK_ASYNC_STACK); }
+    else { rx_step(b, 5, DISPOSE_SYNC); }
     w_i32_const(b, 24); w_call(b, rt.fn_alloc); w_local_tee(b, 8);
     w_local_get(b, 9); w_i32_load(b, 28); w_i32_store(b, 0);
     rx_store(b, 8, 4, 5);
@@ -76,7 +85,8 @@ fn stack_new_error(b: u8[>..]&, rt: const RtPlan&) {
 }
 
 fn stack_invoke(b: u8[>..]&, rt: const RtPlan&) {
-    rx_load(b, 8, 4, 5);
+    w_local_get(b, 8); w_i32_load(b, 4); w_local_tee(b, 6);
+    w_i32_const(b, 7); w_i32_and(b); w_local_set(b, 5);
     w_local_get(b, 8); w_i64_load(b, 8); w_local_set(b, 15);
     w_local_get(b, 8); w_i64_load(b, 16);
     rx_eq(b, 5, DISPOSE_ADOPT);
@@ -88,26 +98,56 @@ fn stack_invoke(b: u8[>..]&, rt: const RtPlan&) {
     w_local_get(b, 11); w_global_set(b, rt.g_arg_sp);
 }
 
+// Await a value, then continue with the same linked list and completion.
+// State 3 means a nullish resource still needs a turn. State 5 records
+// that an earlier async operation already supplied one.
+fn stack_await(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    rx_init(b, 9, 24, 5);
+    promise_callback(b, wm, rt, m, BI_DISPOSE_RESUME, 9);
+    promise_callback(b, wm, rt, m, BI_DISPOSE_REJECT, 9);
+    w_i32_const(b, 0); w_call(b, rt.fn_promise_then); w_drop(b);
+    w_local_get(b, 20); w_return(b);
+}
+
 fn stack_drain(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, async_stack: bool) {
     w_block(b, WT_VOID); w_loop(b, WT_VOID);
         w_local_get(b, 9); w_i32_load(b, 28); w_local_tee(b, 8); w_i32_eqz(b); w_br_if(b, 1);
+        if async_stack {
+            rx_load(b, 8, 4, 6);
+            rx_eq(b, 6, DISPOSE_EMPTY);
+            w_if(b, WT_VOID);
+                w_local_get(b, 9); w_local_get(b, 8); w_i32_load(b, 0); w_i32_store(b, 28);
+                rx_peek(b, 9, 24, 1); w_if(b, WT_VOID); rx_init(b, 9, 24, 3); w_end(b);
+                w_br(b, 1);
+            w_end(b);
+            rx_peek(b, 9, 24, 3); rx_eq(b, 6, DISPOSE_SYNC); w_i32_and(b);
+            w_if(b, WT_VOID);
+                w_i64_const(b, JS_UNDEF); w_call(b, rt.fn_promise_resolve_val); stack_await(b, wm, rt, m);
+            w_end(b);
+        }
         w_local_get(b, 9); w_local_get(b, 8); w_i32_load(b, 0); w_i32_store(b, 28);
         w_block(b, WT_I64); w_try_table_catch(b, WT_VOID, rt.tag_js_exn, 0);
             stack_invoke(b, rt);
             if async_stack {
                 w_local_set(b, 16);
+                rx_eq(b, 6, DISPOSE_SYNC); w_br_if(b, 2);
                 rx_eq(b, 5, DISPOSE_FALLBACK);
                 w_if(b, WT_I64); w_i64_const(b, JS_UNDEF); w_else(b); w_local_get(b, 16); w_end(b);
-                w_call(b, rt.fn_promise_resolve_val);
-                promise_callback(b, wm, rt, m, BI_DISPOSE_RESUME, 9);
-                promise_callback(b, wm, rt, m, BI_DISPOSE_REJECT, 9);
-                w_i32_const(b, 0); w_call(b, rt.fn_promise_then); w_drop(b);
-                w_local_get(b, 20); w_return(b);
+                w_call(b, rt.fn_promise_resolve_val); stack_await(b, wm, rt, m);
             } else { w_drop(b); w_br(b, 2); }
         w_end(b); w_unreachable(b); w_end(b);
         w_local_set(b, 15); w_local_get(b, 11); w_global_set(b, rt.g_arg_sp);
+        if async_stack {
+            rx_eq(b, 5, DISPOSE_FALLBACK);
+            w_if(b, WT_VOID); w_local_get(b, 15); w_call(b, rt.fn_promise_reject_val); stack_await(b, wm, rt, m); w_end(b);
+        }
         stack_failure(b, wm, rt, m); w_br(b, 0);
     w_end(b); w_end(b);
+    if async_stack {
+        rx_peek(b, 9, 24, 3); w_if(b, WT_VOID);
+            w_i64_const(b, JS_UNDEF); w_call(b, rt.fn_promise_resolve_val); stack_await(b, wm, rt, m);
+        w_end(b);
+    }
     w_local_get(b, 9); w_i64_load(b, 32); w_local_tee(b, 15); w_i64_const(b, JS_HOLE); w_i64_ne(b);
     w_if(b, WT_VOID);
         if async_stack {
@@ -169,6 +209,28 @@ fn emit_stack(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
     // Builtin signature, i32 locals 5..14 and i64 locals 15..26.
     w_global_get(b, rt.g_arg_sp); w_local_set(b, 11);
+    // Lexical using declarations call these intrinsics directly. User
+    // replacements of the constructors and prototype methods are irrelevant.
+    w_bi_case(b, BI_RESOURCE_BEGIN);
+        w_i32_const(b, 0); stack_new(b, rt, OK_STACK); w_local_get(b, 19); w_return(b);
+    w_end(b);
+    for k in 2 {
+        w_bi_case(b, BI_RESOURCE_USE + k);
+            w_local_get(b, 1); w_i32_wrap_i64(b); w_local_set(b, 9); rx_const(b, 0, BI_STACK_USE);
+            stack_register(b, wm, rt, m, k == 1);
+        w_end(b);
+    }
+    w_bi_case(b, BI_RESOURCE_END);
+        w_local_get(b, 1); w_i32_wrap_i64(b); w_local_set(b, 9);
+        w_bi_arg(b, 0); w_f64_reinterpret_i64(b); w_f64_const(b, 2.0); w_f64_eq(b);
+        w_if(b, WT_VOID); w_local_get(b, 9); w_bi_arg(b, 1); w_i64_store(b, 32); w_end(b);
+        rx_init(b, 9, 24, 1);
+        rx_peek(b, 9, 0, OK_ASYNC_STACK);
+        w_if(b, WT_VOID);
+            w_local_get(b, 9); w_call(b, rt.fn_promise_new); w_local_tee(b, 20); w_i64_store(b, 40);
+            stack_drain(b, wm, rt, m, true);
+        w_else(b); stack_drain(b, wm, rt, m, false); w_end(b);
+    w_end(b);
     w_bi_case(b, BI_DISPOSE_IGNORE); w_i64_const(b, JS_UNDEF); w_return(b); w_end(b);
     w_is_op(b, BI_DISPOSE_RESUME); w_is_op(b, BI_DISPOSE_REJECT); w_i32_or(b);
     w_if(b, WT_VOID);

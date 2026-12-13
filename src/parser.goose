@@ -1298,6 +1298,31 @@ recursive fn parse_block(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i64 
     return ast_add_stmt(a, StmtNode { kind: STMT_BLOCK, a: s, b: c, pos: pos });
 }
 
+// A contextual using starts a declaration only before an identifier on
+// the same line. In a for head, "using of" can instead assign to using.
+fn parse_resource_hint(l: Lexer&, m: Model&, in_for: bool) -> i64 {
+    let save = lex_save(l);
+    var hint = RESOURCE_SYNC;
+    if l.cur.kind == TK_KW_AWAIT {
+        lex_next(l, m);
+        hint = RESOURCE_ASYNC;
+    }
+    let token = l.cur;
+    if token.kind == TK_IDENT && (token.flags & TF_ESCAPED) == 0 && model_atom_bytes(m, token.atom) == "using" && (hint == RESOURCE_SYNC || !token.nl_before) {
+        let next = lex_peek(l, m);
+        if !next.nl_before && parse_is_ident_like(next) {
+            if !in_for || next.atom != ATOM_OF || hint == RESOURCE_ASYNC { return hint; }
+            lex_next(l, m);
+            let after = lex_peek(l, m);
+            lex_restore(l, save);
+            if after.kind == TK_ASSIGN { return hint; }
+            return 0;
+        }
+    }
+    lex_restore(l, save);
+    return 0;
+}
+
 recursive fn parse_var_decl_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState, vk: i64, no_in: bool, consume_semi: bool) -> i64 {
     let pos = l.cur.start;
     lex_next(l, m); // var/let/const
@@ -1339,8 +1364,10 @@ recursive fn parse_for_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i
         return ast_add_stmt(a, StmtNode { kind: STMT_FOR, a: -1, b: test_e, c: upd_e, d: body, pos: pos });
     }
 
+    let resource = parse_resource_hint(l, m, true);
     var vk: i64 = VK_NONE;
-    if l.cur.kind == TK_KW_VAR { vk = VK_VAR; }
+    if resource != 0 { vk = VK_CONST; }
+    else if l.cur.kind == TK_KW_VAR { vk = VK_VAR; }
     else if l.cur.kind == TK_KW_LET {
         let pk = lex_peek(l, m);
         if pk.kind == TK_IDENT || pk.kind == TK_LBRACK || pk.kind == TK_LBRACE || pk.kind == TK_KW_YIELD || pk.kind == TK_KW_AWAIT {
@@ -1350,6 +1377,7 @@ recursive fn parse_for_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i
 
     if vk != VK_NONE {
         let init_stmt = parse_var_decl_stmt(l, m, a, st, vk, true, false);
+        a.stmts[init_stmt].resource = resource;
         let decl_start = a.stmts[init_stmt].a;
         let decl_len = a.stmts[init_stmt].b;
         if decl_len == 1 && (l.cur.kind == TK_KW_IN || (l.cur.kind == TK_IDENT && l.cur.atom == ATOM_OF && (l.cur.flags & TF_ESCAPED) == 0)) {
@@ -1362,7 +1390,7 @@ recursive fn parse_for_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i
             let kind = if is_of { STMT_FOR_OF } else { STMT_FOR_IN };
             var flags = vk;
             if is_await { flags |= SF_AWAIT; }
-            return ast_add_stmt(a, StmtNode { kind: kind, a: pat, b: rhs, c: body, d: a.var_decls[decl_start].init, flags: flags, pos: pos });
+            return ast_add_stmt(a, StmtNode { resource: resource, kind: kind, a: pat, b: rhs, c: body, d: a.var_decls[decl_start].init, flags: flags, pos: pos });
         }
         parse_expect(l, m, TK_SEMI, "expected ';' after for initializer");
         var test_e: i64 = -1;
@@ -1417,6 +1445,14 @@ recursive fn parse_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState, single: 
     }
     if tok.kind == TK_LBRACE {
         return parse_block(l, m, a, nst);
+    }
+    if tok.kind == TK_IDENT || tok.kind == TK_KW_AWAIT {
+        let resource = parse_resource_hint(l, m, false);
+        if resource != 0 {
+            let sid = parse_var_decl_stmt(l, m, a, nst, VK_CONST, false, true);
+            a.stmts[sid].resource = resource;
+            return sid;
+        }
     }
     if tok.kind == TK_KW_VAR {
         return parse_var_decl_stmt(l, m, a, nst, VK_VAR, false, true);

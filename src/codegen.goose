@@ -878,6 +878,16 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_else(b);
                 w_i64_const(b, JS_NULL);
             w_end(b);
+        } else if c == IR_RESOURCE_BEGIN || c == IR_RESOURCE_ADD || c == IR_RESOURCE_END {
+            let count = if c == IR_RESOURCE_BEGIN { 0 } else if c == IR_RESOURCE_ADD { 1 } else { 2 };
+            let bi = if c == IR_RESOURCE_BEGIN { BI_RESOURCE_BEGIN } else if c == IR_RESOURCE_END { BI_RESOURCE_END } else if op.a == RESOURCE_ASYNC { BI_RESOURCE_USE_ASYNC } else { BI_RESOURCE_USE };
+            cg_spill_args(b, rt, count, S0, T0);
+            if count > 0 { w_local_set(b, T1); }
+            w_local_get(b, S0); w_i32_const(b, count * 8); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
+            w_i32_const(b, bi);
+            if count > 0 { w_local_get(b, T1); } else { w_i64_const(b, JS_UNDEF); }
+            w_local_get(b, S0); w_i32_const(b, count); w_i64_const(b, JS_UNDEF); w_call(b, rt.fn_stack);
+            w_local_get(b, S0); w_global_set(b, rt.g_arg_sp);
         } else if c == IR_ENUM_BEGIN {
             w_call(b, rt.fn_enum_begin);
         } else if c == IR_ENUM_NEXT {

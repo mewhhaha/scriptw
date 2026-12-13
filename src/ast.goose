@@ -182,7 +182,11 @@ struct ExprNode {
     pos: i64 = 0,
 }
 
+const RESOURCE_SYNC: i64 = 1;
+const RESOURCE_ASYNC: i64 = 2;
+
 struct StmtNode {
+    resource: i64 = 0, // A using binding otherwise has const semantics.
     kind: i64 = 0,
     a: i64 = -1,
     b: i64 = -1,
