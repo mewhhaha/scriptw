@@ -39,6 +39,25 @@ DIFF_TESTS: list[tuple[str, str, bool]] = [
         False,
     ),
     (
+        "finalization_registration_and_token_reuse",
+        """
+const registry = new FinalizationRegistry(value => print(value));
+const key = {}, token = Symbol("token"), tail = {};
+registry.register(key, "a", token);
+registry.register(key, "b", tail);
+registry.register({}, "c", token);
+registry.register(Symbol("x"), "d", token);
+print(registry.unregister(token), registry.unregister(token), registry.unregister(tail));
+registry.register(key, 1, tail);
+print(registry.unregister(tail), registry.unregister(key), Object.prototype.toString.call(registry));
+for (const bad of [() => registry.register(key, key), () => registry.register(Symbol.for("x"), 1),
+                   () => registry.register({}, 1, null), () => registry.unregister(1)]) {
+  try { bad(); } catch (e) { print(e.name); }
+}
+        """,
+        False,
+    ),
+    (
         "sloppy_caller_and_arguments_lifetime",
         """
 function inspect(n) {

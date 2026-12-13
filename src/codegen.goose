@@ -1636,6 +1636,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.g_wrap_iter_proto = wm_add_global_i32(wm, true, 0);
     rt.g_helper_proto = wm_add_global_i32(wm, true, 0);
     rt.g_array_iter_proto = wm_add_global_i32(wm, true, 0);
+    rt.g_registry_proto = wm_add_global_i32(wm, true, 0);
     rt.g_weak_ref_proto = wm_add_global_i32(wm, true, 0);
     for i in TAK_COUNT {
         let proto = wm_add_global_i32(wm, true, 0);
