@@ -866,12 +866,22 @@ fn emit_rt_promises(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_if(b, WT_VOID); w_return(b); w_end(b);
         w_block(b, WT_VOID);
         w_loop(b, WT_VOID);
+            // Only collect between jobs. Avoid a final sweep on process exit
+            // unless the test host explicitly requested one.
+            w_global_get(b, rt.g_gc_requested);
+            w_global_get(b, rt.g_heap_ptr); w_global_get(b, rt.g_gc_end); w_i32_sub(b);
+            w_i32_const(b, 8388608); w_i32_ge_u(b);
+            w_local_get(b, 0); w_i32_load(b, 20); w_local_get(b, 0); w_i32_load(b, 24); w_i32_lt_u(b);
+            w_i32_and(b); w_i32_or(b);
+            w_if(b, WT_VOID); w_call(b, rt.fn_gc_collect); w_end(b);
             // Read persistent queue head from qptr + 20 so re-entrant drains (e.g. await inside .then) never re-run tasks!
             w_local_get(b, 0); w_i32_load(b, 20); w_local_tee(b, 1);
             w_local_get(b, 0); w_i32_load(b, 24); w_i32_ge_u(b); w_br_if(b, 1);
             w_local_get(b, 0); w_local_get(b, 1); w_i32_const(b, 1); w_i32_add(b); w_i32_store(b, 20);
             w_local_get(b, 0); w_i32_load(b, 32); w_local_get(b, 1); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b);
             w_i64_load(b, 0); w_local_tee(b, 10); w_i32_wrap_i64(b); w_local_set(b, 2);
+            w_local_get(b, 0); w_i32_load(b, 32); w_local_get(b, 1); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b);
+            w_i64_const(b, JS_UNDEF); w_i64_store(b, 0);
 
             w_local_get(b, 2); w_i32_load(b, 32); w_i64_load(b, 0); w_local_set(b, 11);
             w_local_get(b, 2); w_i32_load(b, 32); w_i64_load(b, 8); w_local_set(b, 12);

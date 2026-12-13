@@ -1304,6 +1304,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_def_ctor(b, wm, rt, m, 1, 2, "AbstractModuleSource", BI_MODULE_ABSTRACT, 0, rt.g_module_source_proto);
         w_def_builtin(b, wm, rt, m, 1, "detachArrayBuffer", BI_DETACH_BUFFER, 1);
         w_def_builtin(b, wm, rt, m, 1, "createRealm", BI_CREATE_REALM, 0);
+        w_def_builtin(b, wm, rt, m, 1, "gc", BI_GC, 0);
         w_def_builtin(b, wm, rt, m, 1, "IsHTMLDDA", BI_HTML_DDA, 0);
         w_def_builtin(b, wm, rt, m, 1, "evalScript", BI_UNSUPPORTED_EVAL, 1);
         w_local_get(b, 1); w_push_static_str(b, wm, rt, m, "global");
@@ -2120,6 +2121,7 @@ fn w_finalization_registry(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&)
         w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Cleanup must be callable"); w_end(b);
         w_builtin_proto(b, wm, rt, m, rt.g_registry_proto); w_call(b, rt.fn_new_obj);
         w_local_tee(b, 19); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_const(b, OK_REGISTRY); w_i32_store(b, 0);
+        w_gc_kind(b, 9, GC_REGISTRY);
         w_local_get(b, 9); w_local_get(b, 15); w_i64_store(b, 32);
         w_local_get(b, 19); w_return(b);
     w_end(b);
@@ -2135,6 +2137,7 @@ fn w_finalization_registry(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&)
         w_if(b, WT_VOID);
             w_local_get(b, 9); w_local_get(b, 10); w_i32_load(b, 0); w_i32_store(b, 28);
         w_else(b); w_i32_const(b, 32); w_call(b, rt.fn_alloc); w_local_set(b, 10); w_end(b);
+        w_gc_kind(b, 10, GC_CELL);
         w_local_get(b, 10); w_local_get(b, 9); w_i32_load(b, 24); w_i32_store(b, 0);
         for i in 3 { w_local_get(b, 10); w_local_get(b, 15+i); w_i64_store(b, 8+i*8); }
         w_local_get(b, 9); w_local_get(b, 10); w_i32_store(b, 24);
@@ -2199,6 +2202,10 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
 
     if rt.g_realm >= 0 {
         w_bi_case(b, BI_HTML_DDA); w_i64_const(b, JS_NULL); w_return(b); w_end(b);
+        w_bi_case(b, BI_GC);
+            w_i32_const(b, 1); w_global_set(b, rt.g_gc_requested);
+            w_i64_const(b, JS_UNDEF); w_return(b);
+        w_end(b);
         w_bi_case(b, BI_CREATE_REALM);
             w_global_get(b, rt.g_realm); w_local_set(b, 9);
             w_call(b, rt.fn_init_realm);
@@ -4476,6 +4483,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_builtin_proto(b, wm, rt, m, rt.g_weak_ref_proto);
         w_call(b, rt.fn_new_obj); w_local_tee(b, 19); w_i32_wrap_i64(b); w_local_set(b, 9);
         w_local_get(b, 9); w_i32_const(b, OK_WEAK_REF); w_i32_store(b, 0);
+        w_gc_kind(b, 9, GC_WEAK);
         // As with WeakMap, no target is reclaimed until the heap collects.
         w_local_get(b, 9); w_local_get(b, 15); w_i64_store(b, 32);
         w_local_get(b, 19); w_return(b);

@@ -945,7 +945,11 @@ fn rx_save(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, mode: i64) {
     w_global_get(b, rt.g_heap_ptr); w_local_get(b, 20); w_i32_sub(b);
     w_i32_const(b, 67108864); w_i32_ge_u(b);
     w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "RegExp backtracking limit exceeded"); w_end(b);
-    w_local_get(b, 4); w_call(b, rt.fn_alloc); w_local_tee(b, 13);
+    // Backtrack frames must be contiguous. Keep a valid heap header
+    // even if an exception unwinds the matcher before a normal pop.
+    rx_add(b, 4, 8); w_call(b, rt.fn_alloc_raw); w_local_tee(b, 13);
+    rx_add(b, 4, 8); w_i32_store(b, 0);
+    rx_add(b, 13, 8); w_local_tee(b, 13);
     w_local_get(b, 3); w_local_get(b, 4); w_memory_copy(b);
     if mode == 1 { rx_store(b, 13, 0, 5); rx_store(b, 13, 8, 7); }
     else {
@@ -1200,7 +1204,7 @@ fn emit_rx_run(wm: WasmModule&, rt: RtPlan&, m: Model&) {
 
             w_global_get(b, rt.g_heap_ptr); w_local_get(b, 20); w_i32_gt_u(b);
             w_if(b, WT_VOID);
-                w_global_get(b, rt.g_heap_ptr); w_local_get(b, 4); w_i32_sub(b); w_local_tee(b, 13); w_global_set(b, rt.g_heap_ptr);
+                w_global_get(b, rt.g_heap_ptr); w_local_get(b, 4); w_i32_sub(b); w_local_tee(b, 13); w_i32_const(b, 8); w_i32_sub(b); w_global_set(b, rt.g_heap_ptr);
                 w_local_get(b, 3); w_local_get(b, 13); w_local_get(b, 4); w_memory_copy(b);
                 rx_load(b, 3, 0, 5); rx_load(b, 3, 4, 6); rx_load(b, 3, 8, 7); rx_load(b, 3, 12, 8);
                 w_br(b, 1);

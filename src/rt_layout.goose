@@ -59,6 +59,12 @@ const OK_ASYNC_TASK: i64 = 24;
 const OK_ASYNC_FROM_SYNC: i64 = 25;
 const OK_ITER_WRAP: i64 = 27;
 const OK_ITER_HELPER: i64 = 28;
+const GC_WEAK: i64 = 1;
+const GC_CELL: i64 = 2;
+const GC_REGISTRY: i64 = 3;
+const GC_FREE: i64 = 4;
+const GC_CACHED: i64 = 5;
+const GC_BIN_MAX: i64 = 512;
 const OK_REGISTRY: i64 = 54;
 const OK_WEAK_REF: i64 = 26;
 const OF_DERIVED: i64 = 8192;
@@ -838,6 +844,7 @@ const BI_TARR_TAG: i64 = 393;
 const BI_FINALIZATION_REGISTRY: i64 = 1107;
 const BI_REGISTER: i64 = 1108;
 const BI_UNREGISTER: i64 = 1109;
+const BI_GC: i64 = 1110;
 const BI_WEAK_REF: i64 = 394;
 const BI_DEREF: i64 = 395;
 const BI_TARR_SUBARRAY: i64 = 396;
@@ -932,6 +939,13 @@ root struct RtPlan {
     tag_js_exn: i64 = -1,
 
     // Globals.
+    gc_bins: i64 = 0,
+    fn_gc_mark: i64 = -1,
+    fn_gc_collect: i64 = -1,
+    fn_alloc_raw: i64 = -1,
+    g_gc_end: i64 = -1,
+    g_gc_work: i64 = -1,
+    g_gc_requested: i64 = -1,
     g_heap_ptr: i64 = -1,
     g_arg_sp: i64 = -1,
     // Only the conformance host exposes multiple realms. The realm-local
@@ -1401,4 +1415,9 @@ fn w_error_data(b: u8[>..]&, rt: const RtPlan&, obj: i64) {
     w_local_get(b, obj); w_local_get(b, obj); w_i32_load(b, 24); w_call(b, rt.fn_alloc); w_i32_store(b, 28);
     w_local_get(b, obj); w_i32_load(b, 28); w_i32_const(b, rt.trace_base);
     w_local_get(b, obj); w_i32_load(b, 24); w_memory_copy(b);
+}
+
+fn w_gc_kind(b: u8[>..]&, ptr: i64, kind: i64) {
+    for i in 2 { w_local_get(b, ptr); w_i32_const(b, 8); w_i32_sub(b); }
+    w_i32_load(b, 0); w_i32_const(b, kind); w_i32_or(b); w_i32_store(b, 0);
 }

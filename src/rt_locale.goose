@@ -25,6 +25,7 @@ fn loc_expand(b: u8[>..]&, rt: const RtPlan&) {
     w_if(b, WT_VOID);
         w_local_get(b, 2); w_i32_load(b, 4); w_local_tee(b, 3); w_call(b, rt.fn_alloc);
         w_local_tee(b, 8); w_local_tee(b, 4); w_local_get(b, 3); w_i32_add(b); w_local_set(b, 3);
+        w_gc_kind(b, 8, GC_CACHED);
         w_local_get(b, 2); w_local_get(b, 8); w_i32_store(b, 0); loc_step(b, 2, 8);
         w_loop(b, WT_VOID);
             w_local_get(b, 2); w_i32_load8_u(b, 0); w_local_set(b, 5); loc_step(b, 2, 1);

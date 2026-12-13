@@ -2665,6 +2665,54 @@ RangeError
             failed += 1
             print(f"  [FAIL] temporal_zones ({runner}) rc={rc} out={output!r} error={error!r}")
 
+    # Allocate enough between jobs to cross the automatic threshold.
+    # A host may choose when to collect, so use the Scriptw checkpoint
+    # contract here instead of comparing cleanup scheduling with V8.
+    gc_jobs = """
+        var registry = new FinalizationRegistry(v => print("cleanup", v));
+        var weak, current, retained;
+        var live = {v:42}, liveRef = new WeakRef(live);
+        var zone = Temporal.ZonedDateTime.from("2024-03-10T01:00[America/New_York]");
+        var formatter = new Intl.NumberFormat("de-DE");
+        var token = {};
+        (function() {
+            let obj = {}, keep = [live, /a(b+)c/];
+            retained = () => keep;
+            weak = new WeakRef(obj);
+            registry.register(obj, "gone");
+            registry.register(live, "live");
+            registry.register({}, "cancelled", token);
+            registry.unregister(token);
+            current = new Uint8Array(9 * 1024 * 1024);
+            current[32] = 77;
+        })();
+        print(weak.deref() !== undefined, zone.offset, formatter.format(1234));
+        Promise.resolve().then(() => {
+            print(weak.deref() === undefined, liveRef.deref() === live, current[32]);
+            print(retained()[0].v, retained()[1].exec("abbc")[1]);
+            current = new Uint8Array(9 * 1024 * 1024);
+            print(current[32], zone.add({hours: 2}).offset);
+            Promise.resolve().then(() => {
+                print(retained()[0].v, formatter.format(1234), liveRef.deref().v);
+            });
+        });
+    """
+    expected = """true -05:00 1.234
+cleanup gone
+true true 77
+42 bb
+0 -04:00
+42 1.234 42
+"""
+    for runner in ("wtime-aot", "node"):
+        rc, output, error = run_scriptw(gc_jobs, False, runner)
+        if rc == 0 and output == expected:
+            passed += 1
+            print(f"  [PASS] gc_jobs ({runner})")
+        else:
+            failed += 1
+            print(f"  [FAIL] gc_jobs ({runner}) rc={rc} out={output!r} error={error!r}")
+
     calendars = """
         const d = Temporal.PlainDate.from("2019-04-30[u-ca=japanese]");
         print(d.era, d.eraYear, d.add({ days: 1 }).era, d.toString());

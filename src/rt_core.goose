@@ -41,11 +41,16 @@ fn w_is_objlike_local(b: u8[>..]&, loc: i64) {
 fn emit_rt_alloc(wm: WasmModule&, rt: const RtPlan&) {
     var b: u8[>..] = [];
     // param 0: size; local 1: ptr, local 2: end_ptr, local 3: cur_bytes, local 4: need_pages
+    w_local_get(b, 0); w_i32_const(b, -8); w_i32_gt_u(b);
+    w_if(b, WT_VOID); w_unreachable(b); w_end(b);
     // aligned = (size + 7) & -8
     w_local_get(b, 0); w_i32_const(b, 7); w_i32_add(b); w_i32_const(b, -8); w_i32_and(b);
     w_local_set(b, 0);
     w_global_get(b, rt.g_heap_ptr); w_local_tee(b, 1);
     w_local_get(b, 0); w_i32_add(b); w_local_tee(b, 2);
+    w_local_get(b, 1); w_i32_lt_u(b);
+    w_if(b, WT_VOID); w_unreachable(b); w_end(b);
+    w_local_get(b, 2);
     w_memory_size(b); w_i32_const(b, 16); w_i32_shl(b); w_local_tee(b, 3);
     w_i32_gt_u(b);
     w_if(b, WT_VOID);
@@ -65,7 +70,7 @@ fn emit_rt_alloc(wm: WasmModule&, rt: const RtPlan&) {
     // Zero-initialize allocated bytes via memory.fill.
     w_local_get(b, 1); w_i32_const(b, 0); w_local_get(b, 0); w_memory_fill(b);
     w_local_get(b, 1);
-    wm_set_func_body(wm, rt.fn_alloc, 4, 0, 0, b[..]);
+    wm_set_func_body(wm, rt.fn_alloc_raw, 4, 0, 0, b[..]);
 }
 
 // rt_write_bytes(ptr: i32, len: i32) -> void (fd = 1) and rt_write_stderr (fd = 2).
@@ -284,7 +289,7 @@ fn emit_rt_str_to_num(wm: WasmModule&, rt: const RtPlan&) {
     // fewer than 800 significant decimal digits. Keep a sticky digit beyond.
     // 8=decimal scale, 9=temporary string, 10=used digits, 11=sticky,
     // 12=unsigned result, 13=power of ten
-    w_i32_const(b, 816); w_call(b, rt.fn_alloc); w_local_set(b, 9);
+    w_i32_const(b, 816); w_call(b, rt.fn_alloc_raw); w_local_set(b, 9);
     for part in 2 {
         if part == 1 {
             w_block(b, WT_VOID);

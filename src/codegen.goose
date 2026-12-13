@@ -11,6 +11,7 @@ import ir;
 import wasm_enc;
 import rt_layout;
 import rt_core;
+import rt_gc;
 import rt_math;
 import rt_obj;
 import rt_bytes;
@@ -1358,6 +1359,7 @@ fn cg_emit_start(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&) {
     var b: u8[>..] = [];
     // locals i32: 0=sptr; locals i64: 1=exn, 2=sval
     w_i32_const(b, rt.arg_stack_base); w_global_set(b, rt.g_arg_sp);
+    w_i32_const(b, rt.heap_start); w_global_set(b, rt.g_gc_end);
     w_i32_const(b, rt.heap_start); w_global_set(b, rt.g_heap_ptr);
     w_call(b, rt.fn_init_realm);
 
@@ -1551,12 +1553,16 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
         let ty_import = wm_add_type(wm, p_i64_i64_i32[..], p_i64[..]);
         rt.fn_dynamic_import = wm_reserve_func(wm, ty_import);
     }
+    rt.gc_bins = rt.data_end; rt.data_end += GC_BIN_MAX / 2 + 8;
     if (ir.needs & NEED_ACTIVE_CALLS) != 0 {
         rt.frames_base = rt.data_end; rt.data_end += TRACE_FRAMES * ACTIVE_FRAME_SIZE;
         rt.fn_active_function = wm_reserve_func(wm, ty_i32_i32_i64);
     }
     rt.trace_base = rt.data_end; rt.data_end += TRACE_FRAMES * 4;
     rt.g_trace_depth = wm_add_global_i32(wm, true, 0);
+    rt.g_gc_end = wm_add_global_i32(wm, true, 0);
+    rt.g_gc_requested = wm_add_global_i32(wm, true, 0);
+    rt.g_gc_work = wm_add_global_i32(wm, true, 0);
     rt.g_heap_ptr = wm_add_global_i32(wm, true, 0);
     rt.g_arg_sp = wm_add_global_i32(wm, true, 0);
     if test_host {
@@ -1654,6 +1660,9 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
 
     // 5. Reserve all runtime & compiled JS functions.
     rt.fn_start = wm_reserve_func(wm, rt.ty_void_void);
+    rt.fn_alloc_raw = wm_reserve_func(wm, rt.ty_i32_i32);
+    rt.fn_gc_mark = wm_reserve_func(wm, ty_i32_void);
+    rt.fn_gc_collect = wm_reserve_func(wm, rt.ty_void_void);
     rt.fn_alloc = wm_reserve_func(wm, rt.ty_i32_i32);
     rt.fn_write_bytes = wm_reserve_func(wm, rt.ty_i32_i32_void);
     rt.fn_write_stderr = wm_reserve_func(wm, rt.ty_i32_i32_void);
@@ -2078,6 +2087,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
 
     // 9. Emit `_start` last (after all static string data segments are placed!).
     cg_emit_start(wm, rt, m, ir);
+    emit_gc(wm, rt);
 
     // 10. Serialize final WebAssembly binary!
     wm_emit(wm, out);
