@@ -1208,6 +1208,9 @@ print(f(2),f.name,f.length, f.toString());
 try { eval("return 3"); } catch (e) { print(e.name); }
 try { new Function("a){};/*","*/ return 3"); } catch (e) { print(e.name); }
 print(eval('eval("1+2")'));
+print(eval('while(true){try{1;break} finally{2}}'),
+      eval('while(true){try{1} finally{2;break}}'),
+      eval('do{try{1} finally{continue}}while(false)'));
 function other(eval,Function) { print(eval("return 5"),new Function("z").z); }
 other(x=>x, function S(z){ this.z=z });
 let side = 0;

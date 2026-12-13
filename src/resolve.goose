@@ -865,7 +865,9 @@ recursive fn res_stmt(r: Res&, a: const Ast&, sid: i64, func_id: i64, depth: i64
     let s = a.stmts[sid];
     if s.kind == STMT_BLOCK {
         let mark = r.env_stack.len;
-        res_stmt_list(r, a, s.a, s.b, func_id, mark + 1);
+        // An empty parent still introduces a lexical boundary. The
+        // stack length only measures bindings to pop on the way out.
+        res_stmt_list(r, a, s.a, s.b, func_id, depth + 1);
         r.env_stack.resize(mark, ScopeEntry {});
     } else if s.kind == STMT_EXPR || s.kind == STMT_RETURN || s.kind == STMT_THROW {
         if s.a >= 0 { res_expr(r, a, s.a, func_id); }
@@ -889,7 +891,7 @@ recursive fn res_stmt(r: Res&, a: const Ast&, sid: i64, func_id: i64, depth: i64
         res_expr(r, a, s.b, func_id);
     } else if s.kind == STMT_FOR {
         let mark = r.env_stack.len;
-        let nd = mark + 1;
+        let nd = depth + 1;
         if s.a >= 0 {
             if (s.flags & SF_INIT_EXPR) != 0 {
                 res_expr(r, a, s.a, func_id);
@@ -910,7 +912,7 @@ recursive fn res_stmt(r: Res&, a: const Ast&, sid: i64, func_id: i64, depth: i64
         r.env_stack.resize(mark, ScopeEntry {});
     } else if s.kind == STMT_FOR_IN || s.kind == STMT_FOR_OF {
         let mark = r.env_stack.len;
-        let nd = mark + 1;
+        let nd = depth + 1;
         let vk = s.flags & 3;
         if vk == VK_LET || vk == VK_CONST {
             let bk = if vk == VK_CONST { BK_CONST } else { BK_LET };
@@ -928,7 +930,7 @@ recursive fn res_stmt(r: Res&, a: const Ast&, sid: i64, func_id: i64, depth: i64
     } else if s.kind == STMT_SWITCH {
         res_expr(r, a, s.a, func_id);
         let mark = r.env_stack.len;
-        let nd = mark + 1;
+        let nd = depth + 1;
         // All cases share a lexical scope, including the selectors.
         for i in s.c {
             let cs = a.cases[s.b + i];
@@ -944,7 +946,7 @@ recursive fn res_stmt(r: Res&, a: const Ast&, sid: i64, func_id: i64, depth: i64
         res_stmt(r, a, s.a, func_id, depth);
         if s.c >= 0 {
             let mark = r.env_stack.len;
-            let nd = mark + 1;
+            let nd = depth + 1;
             if s.b >= 0 {
                 res_bind_pat(r, a, s.b, BK_CATCH, func_id, nd, false);
                 res_pat_defaults_and_assign(r, a, s.b, func_id, false);
@@ -964,9 +966,9 @@ recursive fn res_stmt(r: Res&, a: const Ast&, sid: i64, func_id: i64, depth: i64
         let mark = r.env_stack.len;
         let bid = res_add_binding(r, -3, BK_WITH, func_id, false, false, false);
         r.stmt_with[sid] = bid;
-        res_push_scope_binding(r, -3, bid, mark + 1, func_id);
+        res_push_scope_binding(r, -3, bid, depth + 1, func_id);
         r.with_depth += 1;
-        res_stmt(r, a, s.b, func_id, mark + 1);
+        res_stmt(r, a, s.b, func_id, depth + 1);
         r.with_depth -= 1;
         r.env_stack.resize(mark, ScopeEntry {});
     } else if s.kind == STMT_EXPORT_DEFAULT {

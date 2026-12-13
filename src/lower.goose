@@ -2974,10 +2974,22 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         ctx.ctrl_depth -= 1;
 
         // Run finally body (now outside this finally frame, so return/throw/break inside finally takes precedence!).
-        let completion = ctx.completion;
-        ctx.completion = -1;
+        // A normally completing finally discards its value. A break
+        // or continue exiting it carries its own completion instead and
+        // skips the restoration below.
+        var prior: i64 = -1;
+        if ctx.completion >= 0 {
+            prior = low_alloc_temp(ctx);
+            ir_emit(ir, IR_LOCAL_GET, ctx.completion, 0, 0);
+            ir_emit(ir, IR_LOCAL_SET, prior, 0, 0);
+            ir_emit(ir, IR_UNDEF, 0, 0, 0);
+            ir_emit(ir, IR_LOCAL_SET, ctx.completion, 0, 0);
+        }
         low_stmt(lc, m, a, r, ir, ctx, s.d);
-        ctx.completion = completion;
+        if prior >= 0 {
+            ir_emit(ir, IR_LOCAL_GET, prior, 0, 0);
+            ir_emit(ir, IR_LOCAL_SET, ctx.completion, 0, 0);
+        }
 
         low_resume_completion(lc, ir, ctx, fin_kind, fin_val);
         return;
