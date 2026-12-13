@@ -54,6 +54,7 @@ struct FuncResolve {
     eval_count: i64 = 0,
     eval_conflict: bool = false,
     eval_env: i64 = -1,
+    scope_start: i64 = 0,
     resolving_params: bool = false,
     body_depth: i64 = 0,
     param_environment: bool = false,
@@ -420,11 +421,13 @@ fn res_eval_declarations(r: Res&, a: const Ast&, fid: i64, mark: i64) {
         let item = r.env_stack[mark + j];
         let bid = item.binding_id;
         var target = frame.eval_env;
+        // The variable environment stops at this activation. Nested
+        // functions can be parsed before their enclosing declarations,
+        // so function IDs do not describe the scope chain.
         var i = mark;
-        while i > 0 {
+        while i > frame.scope_start {
             i -= 1;
             let outer = r.env_stack[i];
-            if outer.func_id < owner { break; }
             if outer.atom != item.atom { continue; }
             if outer.binding_id < 0 {
                 if frame.resolving_params { r.funcs[fid].eval_conflict = true; }
@@ -457,6 +460,7 @@ recursive fn res_func(r: Res&, a: const Ast&, ast_fid: i64, parent_func: i64) {
     let fid = ast_fid + 1;
     let f = a.funcs[ast_fid];
     r.funcs[fid].parent_func = parent_func;
+    r.funcs[fid].scope_start = r.env_stack.len;
     r.funcs[fid].script_source = (f.flags & FN_SCRIPT_SOURCE) != 0;
     r.funcs[fid].is_strict = ((f.flags & FN_GLOBAL_SOURCE) == 0 && r.funcs[parent_func].is_strict) || ((f.flags & FN_STRICT) != 0);
 

@@ -1239,6 +1239,17 @@ function test(run) {
   try { eval("var x=3"); } catch (e) { print(e.name); }
 }
 test(false); test(true);
+function outer() {
+    let a=1; var b=3;
+    function inner() {
+        eval("var a=44");
+        eval('eval("var b=5")');
+        print(a,b);
+    }
+    inner();
+    print(a,b);
+}
+outer();
 function p(x=eval("var value='p'"),get=()=>value) {
   eval("var value='body'");
   print(get(), value);
