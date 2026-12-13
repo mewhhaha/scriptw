@@ -276,6 +276,7 @@ fn emit_calendar(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_i32_const(b, 0);
     wm_set_func_body(wm, rt.fn_cal_info, 1, 0, 0, b[..]);
     emit_cal_map(wm, rt, m);
+    emit_cal_reference(wm, rt, m);
     b.clear();
     // cal_start(calendar, year, month) -> epoch day. During inversion
     // use ordered sentinels to bracket the finite calendar tables.
@@ -547,4 +548,76 @@ fn cal_apply_code(b: u8[>..]&, rt: const RtPlan&) {
     w_local_get(b, 37); w_i32_trunc_sat_f64_u(b); w_local_get(b, 24); w_i32_trunc_sat_f64_s(b);
     w_local_get(b, 42); w_i32_trunc_sat_f64_u(b); w_local_get(b, 13); w_i32_const(b, 5); w_i32_shl(b); w_i32_or(b);
     w_call(b, rt.fn_cal_map); w_f64_convert_i32_u(b);
+}
+
+// Month-day references use the most recent matching day on or before
+// 1972-12-31. For Chinese and Dangi, search the modern reference interval
+// and allow the next occurrence for uncommon leap months 9, 10 and 11.
+// Parameters: calendar, month code, day with bit 6 set for overflow reject.
+fn emit_cal_reference(wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    var b: u8[>..] = [];
+    w_local_get(b, 2); w_i32_const(b, 64); w_i32_and(b); w_local_set(b, 8);
+    w_local_get(b, 2); w_i32_const(b, 63); w_i32_and(b); w_local_set(b, 2);
+    w_local_get(b, 0); w_i32_const(b, 1095); w_call(b, rt.fn_cal_decode);
+    w_i32_const(b, 9); w_i32_shr_s(b); w_local_set(b, 7);
+    w_local_get(b, 0); w_i32_const(b, CAL_HEBREW); w_i32_lt_u(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 1); w_i32_const(b, 1); w_i32_sub(b);
+        w_i32_const(b, 13); w_i32_const(b, 12); w_local_get(b, 0); w_i32_const(b, CAL_ETHIOAA); w_i32_le_u(b); w_select(b);
+        w_i32_ge_u(b);
+        w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Invalid month code"); w_end(b);
+    w_end(b);
+    w_loop(b, WT_VOID);
+        w_local_get(b, 7); w_local_set(b, 3);
+        w_i32_const(b, -1); w_local_set(b, 9);
+        w_block(b, WT_VOID); w_loop(b, WT_VOID);
+            w_block(b, WT_VOID);
+                w_local_get(b, 0); w_i32_const(b, CAL_HEBREW); w_i32_ge_u(b);
+                w_if(b, WT_VOID);
+                    w_local_get(b, 0); w_local_get(b, 3); w_local_get(b, 1); w_call(b, rt.fn_cal_map); w_local_set(b, 4);
+                    w_local_get(b, 0); w_local_get(b, 3); w_local_get(b, 4); w_i32_const(b, 64); w_i32_or(b); w_call(b, rt.fn_cal_map);
+                    w_local_get(b, 1); w_i32_ne(b); w_br_if(b, 1);
+                w_else(b);
+                    w_local_get(b, 1); w_i32_const(b, 1); w_i32_sub(b); w_local_set(b, 4);
+                w_end(b);
+                w_local_get(b, 0); w_local_get(b, 3); w_local_get(b, 4); w_call(b, rt.fn_cal_start);
+                w_local_get(b, 2); w_i32_add(b); w_i32_const(b, 1); w_i32_sub(b); w_local_set(b, 5);
+                w_local_get(b, 9); w_i32_const(b, 0); w_i32_lt_s(b);
+                w_local_get(b, 5); w_i32_const(b, 1095); w_i32_gt_s(b); w_i32_and(b); w_br_if(b, 0);
+                w_local_get(b, 0); w_local_get(b, 3); w_local_get(b, 4); w_i32_const(b, 1); w_i32_add(b); w_call(b, rt.fn_cal_start);
+                w_local_get(b, 5); w_i32_gt_s(b);
+                w_if(b, WT_VOID); w_local_get(b, 5); w_return(b); w_end(b);
+            w_end(b);
+            w_local_get(b, 3); w_local_get(b, 9); w_i32_add(b); w_local_set(b, 3);
+            w_local_get(b, 3); w_local_get(b, 7); w_i32_sub(b); w_i32_const(b, -72); w_i32_lt_s(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 1); w_i32_const(b, 25); w_i32_sub(b); w_i32_const(b, 2); w_i32_gt_u(b); w_br_if(b, 2);
+                w_local_get(b, 2); w_i32_const(b, 30); w_i32_ge_u(b); w_br_if(b, 2);
+                w_i32_const(b, 1); w_local_set(b, 9);
+                w_local_get(b, 7); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 3);
+            w_end(b);
+            w_local_get(b, 3); w_local_get(b, 7); w_i32_sub(b); w_i32_const(b, 100); w_i32_le_s(b); w_br_if(b, 0);
+        w_end(b); w_end(b);
+        w_local_get(b, 8); w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "No reference day for calendar"); w_end(b);
+        w_local_get(b, 0); w_i32_const(b, CAL_CHINESE); w_i32_ge_u(b);
+        w_local_get(b, 1); w_i32_const(b, 16); w_i32_ge_u(b); w_i32_and(b);
+        w_local_get(b, 2); w_i32_const(b, 30); w_i32_le_u(b); w_i32_and(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 1); w_i32_const(b, 15); w_i32_and(b); w_local_set(b, 1);
+        w_else(b);
+            w_local_get(b, 2); w_i32_const(b, 1); w_i32_le_u(b);
+            w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Invalid calendar day"); w_end(b);
+            w_local_get(b, 2); w_i32_const(b, 1); w_i32_sub(b); w_local_set(b, 2);
+        w_end(b);
+        w_br(b, 0);
+    w_end(b); w_unreachable(b);
+    wm_set_func_body(wm, rt.fn_cal_reference, 7, 0, 0, b[..]);
+}
+
+// Expects the calendar and code on the operand stack.
+fn cal_reference(b: u8[>..]&, rt: const RtPlan&) {
+    w_local_get(b, 26); w_f64_const(b, 32.0); w_f64_min(b); w_i32_trunc_sat_f64_u(b);
+    w_local_get(b, 13); w_i32_const(b, 6); w_i32_shl(b); w_i32_or(b);
+    w_call(b, rt.fn_cal_reference); w_f64_convert_i32_s(b); w_f64_const(b, 86400000.0); w_f64_mul(b);
+    w_local_set(b, 21);
 }

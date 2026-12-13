@@ -191,10 +191,18 @@ fn w_plain_new(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_is_op(b, BI_PLAIN_CTOR); w_i32_eqz(b); w_local_get(b, 18); w_i64_eqz(b); w_i32_and(b);
             w_if(b, WT_VOID);
                 w_plain_range(b, wm, rt, m); cal_split(b, rt, 37);
-                w_plain_kind(b, OK_MONTH_DAY);
-                w_if(b, WT_VOID); w_f64_const(b, 1972.0); w_local_set(b, 24);
-                w_else(b); w_f64_const(b, 1.0); w_local_set(b, 26); w_end(b);
-                cal_join(b, rt, 37);
+                w_plain_kind(b, OK_MONTH_DAY); cal_arithmetic(b, 37); w_i32_and(b);
+                w_if(b, WT_VOID);
+                    w_local_get(b, 37); w_i32_trunc_sat_f64_u(b);
+                    cal_lunar(b, 37); w_if(b, WT_I32); cal_code(b, rt, 37);
+                    w_else(b); w_local_get(b, 25); w_i32_trunc_sat_f64_u(b); w_i32_const(b, 1); w_i32_add(b); w_end(b);
+                    cal_reference(b, rt);
+                w_else(b);
+                    w_plain_kind(b, OK_MONTH_DAY);
+                    w_if(b, WT_VOID); w_f64_const(b, 1972.0); w_local_set(b, 24);
+                    w_else(b); w_f64_const(b, 1.0); w_local_set(b, 26); w_end(b);
+                    cal_join(b, rt, 37);
+                w_end(b);
             w_end(b);
             w_global_get(b, rt.g_month_day); w_global_get(b, rt.g_year_month); w_plain_kind(b, OK_MONTH_DAY); w_select(b); w_local_set(b, 9);
         w_else(b); w_global_get(b, rt.g_plain_date); w_local_set(b, 9); w_end(b);
@@ -270,8 +278,9 @@ fn w_plain_join(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     }
     w_local_get(b, 25); w_f64_const(b, 1.0); w_f64_sub(b); w_local_set(b, 25);
     w_plain_regulate_day(b, wm, rt, m, 37);
-    // A year in a month-day field bag affects February's length only.
+    // ISO month-days always use the leap reference year.
     w_plain_kind(b, OK_MONTH_DAY); w_is_op(b, BI_PLAIN_CTOR); w_i32_eqz(b); w_i32_and(b);
+    cal_arithmetic(b, 37); w_i32_eqz(b); w_i32_and(b);
     w_if(b, WT_VOID); w_f64_const(b, 1972.0); w_local_set(b, 24); w_end(b);
     w_local_get(b, 31); w_f64_const(b, 1000.0); w_f64_mul(b); w_local_get(b, 32); w_f64_add(b); w_local_set(b, 34);
     cal_join(b, rt, 37);
@@ -309,13 +318,15 @@ fn w_partial_date(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_bi_arg(b, 0); w_local_set(b, 16);
     w_is_objlike_local(b, 16); w_i32_eqz(b);
     w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected date fields"); w_end(b);
-    cal_split(b, rt, 37);
+    cal_split(b, rt, 37); cal_save_code(b, rt);
     w_local_get(b, 16); w_plain_kind(b, OK_MONTH_DAY);
     w_if(b, WT_I64); w_push_static_str(b, wm, rt, m, "year"); w_else(b); w_push_static_str(b, wm, rt, m, "day"); w_end(b);
     w_call(b, rt.fn_prop_get); w_local_tee(b, 15); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
     w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Missing date field"); w_end(b);
     w_plain_kind(b, OK_MONTH_DAY);
-    w_if(b, WT_VOID); w_plain_number(b, wm, rt, m, 24);
+    w_if(b, WT_VOID);
+        w_plain_number(b, wm, rt, m, 24); cal_year(b, true); w_local_set(b, 24);
+        cal_lunar(b, 37); w_if(b, WT_VOID); cal_apply_code(b, rt); w_local_set(b, 25); w_end(b);
     w_else(b);
         w_plain_number(b, wm, rt, m, 26);
         w_local_get(b, 26); w_f64_const(b, 1.0); w_f64_lt(b); w_instant_check(b, wm, rt, m);
@@ -525,7 +536,8 @@ fn w_plain_bag(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 34); w_f64_const(b, 1000.0); w_f64_div(b); w_f64_floor(b); w_local_set(b, 31);
         w_local_get(b, 34); w_local_get(b, 31); w_f64_const(b, 1000.0); w_f64_mul(b); w_f64_sub(b); w_local_set(b, 32);
         w_plain_kind(b, OK_YEAR_MONTH); w_if(b, WT_VOID); w_f64_const(b, 1.0); w_local_set(b, 26); w_end(b);
-        w_plain_kind(b, OK_MONTH_DAY); w_if(b, WT_VOID); w_f64_const(b, 1972.0); w_local_set(b, 24); w_end(b);
+        w_plain_kind(b, OK_MONTH_DAY); cal_arithmetic(b, 37); w_i32_eqz(b); w_i32_and(b);
+        w_if(b, WT_VOID); w_f64_const(b, 1972.0); w_local_set(b, 24); w_end(b);
     w_else(b);
         w_plain_kind(b, OK_PLAIN_TIME);
         w_if(b, WT_VOID);
@@ -567,6 +579,7 @@ fn w_plain_bag(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
                             cal_is(b, CAL_ISO); w_i32_eqz(b); w_local_get(b, 10); w_i32_and(b);
                             w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Month requires a calendar year"); w_end(b);
                             w_f64_const(b, 1972.0); w_local_set(b, 24);
+                            w_f64_const(b, 1.0); w_local_set(b, 44);
                         w_else(b); w_type_error(b, wm, rt, m, "Missing year"); w_end(b);
                         w_end(b);
                     }
@@ -613,6 +626,17 @@ fn w_plain_bag(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_is_zoned_bag(b);
     w_if(b, WT_VOID); w_zoned_options(b, wm, rt, m, false);
     w_else(b); w_plain_overflow(b, wm, rt, m); w_end(b);
+    // Without a year a month code identifies a reference date directly.
+    // The ordinal is only meaningful after selecting that calendar year.
+    w_local_get(b, 44); w_f64_const(b, 0.0); w_f64_ne(b); cal_arithmetic(b, 37); w_i32_and(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 23); w_f64_const(b, 13.0); w_f64_gt(b); w_instant_check(b, wm, rt, m);
+        w_local_get(b, 37); w_i32_trunc_sat_f64_u(b);
+        w_local_get(b, 23); w_i32_trunc_sat_f64_u(b);
+        w_local_get(b, 14); w_i32_const(b, 4); w_i32_eq(b); w_i32_const(b, 4); w_i32_shl(b); w_i32_or(b);
+        cal_reference(b, rt);
+        w_i64_const(b, 1); w_local_set(b, 18);
+    w_else(b);
     // Check calendar suitability only after converting all required fields.
     w_local_get(b, 14); w_if(b, WT_VOID);
         cal_lunar(b, 37);
@@ -633,6 +657,7 @@ fn w_plain_bag(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_if(b, WT_VOID); cal_apply_code(b, rt); w_f64_const(b, 1.0); w_f64_add(b); w_local_set(b, 25); w_end(b);
     w_end(b);
     w_plain_join(b, wm, rt, m);
+    w_end(b);
 }
 
 // A bracketed time zone precedes any key-value annotations. Route these
@@ -1053,5 +1078,5 @@ fn emit_plain(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_return(b);
     w_end(b);
     w_plain_new(b, wm, rt, m);
-    wm_set_func_body(wm, rt.fn_plain, 10, 6, 23, b[..]);
+    wm_set_func_body(wm, rt.fn_plain, 10, 6, 24, b[..]);
 }
