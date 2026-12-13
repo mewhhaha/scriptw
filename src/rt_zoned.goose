@@ -69,7 +69,7 @@ fn w_ordinal_date(b: u8[>..]&) {
 }
 
 fn w_civil_fields(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
-    w_date_split(b); cal_fields(b, wm, rt, m);
+    cal_split(b, rt, 37); cal_fields(b, wm, rt, m); cal_regular_fields(b, rt);
     for k in 7 {
         if k == 0 { continue; }
         w_bi_case(b, BI_ZONE_YEAR + k);
