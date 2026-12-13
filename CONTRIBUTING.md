@@ -279,6 +279,14 @@ These results cover later commits. The eight validation failures all came from `
 | `aefed37d1` | Array.from, Array.of and Array.fromAsync | 158 | 308 | 304 | 0 | 4 |
 | `75e76701c` | Array.from, Array.of and Array.fromAsync | 158 | 308 | 304 | 0 | 4 |
 | `75e76701c` | Array.fromAsync | 95 | 186 | 186 | 0 | 0 |
+| `75e76701c` | Seven non-ISO calendars | 605 | 1,210 | 0 | 1,210 | 0 |
+| `fd6ced6c3` | Seven non-ISO calendars | 605 | 1,210 | 1,210 | 0 | 0 |
+| `25962e5da` | Previous seven calendars and Umm al-Qura | 686 | 1,372 | 1,372 | 0 | 0 |
+| `656209fb5` | Hebrew, Chinese and Dangi | 279 | 558 | 404 | 154 | 0 |
+| `c3b9d6baa` | Hebrew, Chinese and Dangi | 279 | 558 | 536 | 22 | 0 |
+| `cd64a63ab` | Intl Temporal month-day | 90 | 180 | 86 | 94 | 0 |
+| `f2d7ebfdd` | Intl Temporal month-day | 90 | 180 | 140 | 40 | 0 |
+| `f2d7ebfdd` | Hebrew, Chinese and Dangi | 279 | 558 | 558 | 0 | 0 |
 
 Commands in table order, run from the corresponding checkout with a writable temporary directory and a release compiler. Each report path is relative to that checkout.
 
@@ -453,6 +461,14 @@ python3 scripts/run_test262.py --paths built-ins/Array/from,built-ins/Array/of,b
 python3 scripts/run_test262.py --paths built-ins/Array/from,built-ins/Array/of,built-ins/Array/fromAsync --both-modes --jobs 3 --timeout 12 --json ../arrfrom129.json
 python3 scripts/run_test262.py --paths built-ins/Array/from,built-ins/Array/of,built-ins/Array/fromAsync --both-modes --jobs 3 --timeout 12 --json ../arrfrom130.json
 python3 scripts/run_test262.py --paths built-ins/Array/fromAsync --both-modes --jobs 3 --timeout 12 --json ../afa130.json
+python3 scripts/run_test262.py --paths "$(cd test262/vendor/test262/test && find intl402/Temporal -type f -name '*.js' | grep -E '(coptic|ethiopic|ethioaa|islamic-civil|islamic-tbla|indian|persian)\.js$' | LC_ALL=C sort | paste -sd,)" --both-modes --jobs 3 --timeout 12 --json ../cal7130.json
+python3 scripts/run_test262.py --paths "$(cd test262/vendor/test262/test && find intl402/Temporal -type f -name '*.js' | grep -E '(coptic|ethiopic|ethioaa|islamic-civil|islamic-tbla|indian|persian)\.js$' | LC_ALL=C sort | paste -sd,)" --both-modes --jobs 3 --timeout 12 --json ../cal7131.json
+python3 scripts/run_test262.py --paths "$(cd test262/vendor/test262/test && find intl402/Temporal -type f -name '*.js' | grep -E '(coptic|ethiopic|ethioaa|islamic-civil|islamic-tbla|indian|persian|islamic-umalqura)\.js$' | LC_ALL=C sort | paste -sd,)" --both-modes --jobs 3 --timeout 12 --json ../cal8132.json
+python3 scripts/run_test262.py --paths "$(cd test262/vendor/test262/test && find intl402/Temporal -type f -name '*.js' | grep -E '(chinese|dangi|hebrew)\.js$' | LC_ALL=C sort | paste -sd,)" --both-modes --jobs 3 --timeout 12 --json ../cal3133.json
+python3 scripts/run_test262.py --paths "$(cd test262/vendor/test262/test && find intl402/Temporal -type f -name '*.js' | grep -E '(chinese|dangi|hebrew)\.js$' | LC_ALL=C sort | paste -sd,)" --both-modes --jobs 3 --timeout 12 --json ../cal3134.json
+python3 scripts/run_test262.py --paths intl402/Temporal/PlainMonthDay --both-modes --jobs 3 --timeout 12 --json ../md135.json
+python3 scripts/run_test262.py --paths intl402/Temporal/PlainMonthDay --both-modes --jobs 3 --timeout 12 --json ../md136.json
+python3 scripts/run_test262.py --paths "$(cd test262/vendor/test262/test && find intl402/Temporal -type f -name '*.js' | grep -E '(chinese|dangi|hebrew)\.js$' | LC_ALL=C sort | paste -sd,)" --both-modes --jobs 3 --timeout 12 --json ../cal3136.json
 ```
 
 ### Full baseline at `5948b5da9`
