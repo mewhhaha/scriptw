@@ -349,6 +349,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
 
     // 7. Global constructors & static methods.
     w_def_ctor(b, wm, rt, m, 0, 2, "Object", BI_OBJ_CTOR, 1, rt.g_obj_proto);
+    w_def_builtin(b, wm, rt, m, 2, "groupBy", BI_OBJ_GROUP, 2);
     w_def_builtin(b, wm, rt, m, 2, "keys", BI_OBJ_KEYS, 1);
     w_def_builtin(b, wm, rt, m, 2, "values", BI_OBJ_VALUES, 1);
     w_def_builtin(b, wm, rt, m, 2, "entries", BI_OBJ_ENTRIES, 1);
@@ -407,6 +408,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_ctor(b, wm, rt, m, 0, 2, "URIError", BI_URI_ERR_CTOR, 1, rt.g_uri_err_proto);
     w_def_ctor(b, wm, rt, m, 0, 2, "EvalError", BI_EVAL_ERR_CTOR, 1, rt.g_eval_err_proto);
     w_def_ctor(b, wm, rt, m, 0, 2, "Map", BI_MAP_CTOR, 0, rt.g_map_proto);
+    w_def_builtin(b, wm, rt, m, 2, "groupBy", BI_MAP_GROUP, 2);
     w_def_ctor(b, wm, rt, m, 0, 2, "WeakMap", BI_WEAK_MAP_CTOR, 0, rt.g_weak_map_proto);
     w_def_ctor(b, wm, rt, m, 0, 2, "Set", BI_SET_CTOR, 0, rt.g_set_proto);
     w_def_ctor(b, wm, rt, m, 0, 2, "WeakSet", BI_WEAK_SET_CTOR, 0, rt.g_weak_set_proto);
@@ -3645,6 +3647,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 18); w_return(b);
     w_end(b);
 
+    emit_group_by(b, wm, rt, m);
     emit_set_algebra(b, wm, rt, m);
     emit_collection_ctors(b, wm, rt, m);
     emit_collection_methods(b, wm, rt, m);

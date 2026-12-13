@@ -54,6 +54,26 @@ fn w_collection_ctor(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, bi: i
     w_end(b);
 }
 
+// Items in 15, iterator in 17, next in 18, saved argument stack in 11.
+fn w_get_collection_iterator(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_local_get(b, 15); w_i64_const(b, TAG_SYM | SYM_ITERATOR); w_call(b, rt.fn_prop_get);
+    w_call_no_args(b, rt, 15); w_local_set(b, 17);
+    w_is_objlike_local(b, 17); w_i32_eqz(b);
+    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected iterator object"); w_end(b);
+    w_local_get(b, 17); w_push_static_str_atom(b, wm, rt, m, ATOM_NEXT); w_call(b, rt.fn_prop_get); w_local_set(b, 18);
+    w_global_get(b, rt.g_arg_sp); w_local_set(b, 11);
+}
+
+// Exit the enclosing loop on done, otherwise put the value in local 20.
+fn w_collection_step(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_local_get(b, 18); w_call_no_args(b, rt, 17); w_local_set(b, 20);
+    w_is_objlike_local(b, 20); w_i32_eqz(b);
+    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected iterator result object"); w_end(b);
+    w_local_get(b, 20); w_push_static_str_atom(b, wm, rt, m, ATOM_DONE); w_call(b, rt.fn_prop_get);
+    w_call(b, rt.fn_to_bool); w_br_if(b, 1);
+    w_local_get(b, 20); w_push_static_str_atom(b, wm, rt, m, ATOM_VALUE); w_call(b, rt.fn_prop_get); w_local_set(b, 20);
+}
+
 fn emit_collection_ctors(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_block(b, WT_VOID); w_block(b, WT_VOID);
         w_collection_ctor(b, wm, rt, m, BI_MAP_CTOR, OK_MAP, rt.g_map_proto);
@@ -70,19 +90,9 @@ fn emit_collection_ctors(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_call(b, rt.fn_prop_get); w_local_set(b, 16);
         w_has_tag_local(b, 16, TAG_FN); w_i32_eqz(b);
         w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Collection adder must be callable"); w_end(b);
-        w_local_get(b, 15); w_i64_const(b, TAG_SYM | SYM_ITERATOR); w_call(b, rt.fn_prop_get);
-        w_call_no_args(b, rt, 15); w_local_set(b, 17);
-        w_is_objlike_local(b, 17); w_i32_eqz(b);
-        w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected iterator object"); w_end(b);
-        w_local_get(b, 17); w_push_static_str_atom(b, wm, rt, m, ATOM_NEXT); w_call(b, rt.fn_prop_get); w_local_set(b, 18);
-        w_global_get(b, rt.g_arg_sp); w_local_set(b, 11);
+        w_get_collection_iterator(b, wm, rt, m);
         w_block(b, WT_VOID); w_loop(b, WT_VOID);
-            w_local_get(b, 18); w_call_no_args(b, rt, 17); w_local_set(b, 20);
-            w_is_objlike_local(b, 20); w_i32_eqz(b);
-            w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected iterator result object"); w_end(b);
-            w_local_get(b, 20); w_push_static_str_atom(b, wm, rt, m, ATOM_DONE); w_call(b, rt.fn_prop_get);
-            w_call(b, rt.fn_to_bool); w_br_if(b, 1);
-            w_local_get(b, 20); w_push_static_str_atom(b, wm, rt, m, ATOM_VALUE); w_call(b, rt.fn_prop_get); w_local_set(b, 20);
+            w_collection_step(b, wm, rt, m);
             w_block(b, WT_I64); w_try_table_catch(b, WT_VOID, rt.tag_js_exn, 0);
                 w_local_get(b, 11); w_i32_const(b, 16); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
                 w_local_get(b, 8); w_i32_const(b, 2); w_i32_eq(b);
@@ -357,11 +367,7 @@ fn emit_set_algebra(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_is_op(b, BI_SET_UNION); w_is_op(b, BI_SET_SYMMETRIC); w_i32_or(b);
     w_if(b, WT_VOID); w_copy_set(b, rt); w_end(b);
     w_block(b, WT_VOID); w_loop(b, WT_VOID);
-        w_local_get(b, 18); w_call_no_args(b, rt, 17); w_local_set(b, 20);
-        w_is_objlike_local(b, 20); w_i32_eqz(b);
-        w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected iterator result"); w_end(b);
-        w_local_get(b, 20); w_push_static_str_atom(b, wm, rt, m, ATOM_DONE); w_call(b, rt.fn_prop_get); w_call(b, rt.fn_to_bool); w_br_if(b, 1);
-        w_local_get(b, 20); w_push_static_str_atom(b, wm, rt, m, ATOM_VALUE); w_call(b, rt.fn_prop_get); w_local_set(b, 20);
+        w_collection_step(b, wm, rt, m);
         w_bi_case(b, BI_SET_UNION); w_set_op(b, rt, BI_SET_ADD, 19); w_drop(b); w_br(b, 1); w_end(b);
         w_bi_case(b, BI_SET_DIFFERENCE); w_set_op(b, rt, BI_SET_DELETE, 19); w_drop(b); w_br(b, 1); w_end(b);
         w_set_op(b, rt, BI_SET_HAS, 1); w_i64_const(b, JS_TRUE); w_i64_eq(b); w_local_set(b, 7);
@@ -383,5 +389,64 @@ fn emit_set_algebra(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_i64_const(b, JS_FALSE); w_return(b);
     w_end(b); w_end(b);
     w_local_get(b, 19); w_return(b);
+    w_end(b);
+}
+
+// GroupBy consumes a single iterator and closes it on abrupt callback or
+// ToPropertyKey completion. Map groups preserve identity and SameValueZero.
+fn emit_group_by(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_is_op(b, BI_MAP_GROUP); w_is_op(b, BI_OBJ_GROUP); w_i32_or(b);
+    w_if(b, WT_VOID);
+        w_bi_arg(b, 0); w_local_set(b, 15);
+        w_bi_arg(b, 1); w_local_set(b, 16);
+        w_has_tag_local(b, 16, TAG_FN); w_i32_eqz(b);
+        w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected callable grouping function"); w_end(b);
+        w_bi_case(b, BI_MAP_GROUP);
+            w_global_get(b, rt.g_map_proto); w_collection_new(b, rt, OK_MAP);
+        w_else(b);
+            w_i32_const(b, 0); w_call(b, rt.fn_new_obj); w_local_set(b, 19);
+        w_end(b);
+        w_get_collection_iterator(b, wm, rt, m);
+        w_i32_const(b, 0); w_local_set(b, 5);
+        w_block(b, WT_VOID); w_loop(b, WT_VOID);
+            w_collection_step(b, wm, rt, m);
+            w_block(b, WT_VOID); w_block(b, WT_I64); w_try_table_catch(b, WT_VOID, rt.tag_js_exn, 0);
+                w_local_get(b, 11); w_local_get(b, 20); w_i64_store(b, 0);
+                w_local_get(b, 11); w_local_get(b, 5); w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64); w_i64_store(b, 8);
+                w_local_get(b, 11); w_i32_const(b, 16); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
+                w_local_get(b, 16); w_i64_const(b, JS_UNDEF); w_local_get(b, 11); w_i32_const(b, 2); w_i64_const(b, JS_UNDEF);
+                w_call(b, rt.fn_call); w_local_set(b, 15);
+                w_local_get(b, 11); w_global_set(b, rt.g_arg_sp);
+                w_bi_case(b, BI_MAP_GROUP);
+                    w_local_get(b, 15); w_i64_const(b, 1); w_i64_shl(b); w_i64_eqz(b);
+                    w_if(b, WT_VOID); w_i64_const(b, 0); w_local_set(b, 15); w_end(b);
+                w_else(b); w_property_key(b, rt, 15); w_end(b);
+            w_end(b); w_br(b, 1); w_end(b);
+            w_close_on_throw(b, wm, rt, m, 17);
+            w_end(b);
+            w_bi_case(b, BI_MAP_GROUP);
+                w_local_get(b, 11); w_local_get(b, 15); w_i64_store(b, 0);
+                w_local_get(b, 11); w_i32_const(b, 16); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
+                w_i32_const(b, BI_MAP_GET); w_local_get(b, 19); w_local_get(b, 11); w_i32_const(b, 1); w_i64_const(b, JS_UNDEF);
+                w_call(b, rt.fn_call_builtin); w_local_tee(b, 1); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
+                w_if(b, WT_VOID);
+                    w_local_get(b, 11); w_i32_const(b, 1); w_call(b, rt.fn_new_arr); w_local_tee(b, 1); w_i64_store(b, 8);
+                    w_i32_const(b, BI_MAP_SET); w_local_get(b, 19); w_local_get(b, 11); w_i32_const(b, 2); w_i64_const(b, JS_UNDEF);
+                    w_call(b, rt.fn_call_builtin); w_drop(b);
+                w_end(b);
+                w_local_get(b, 11); w_global_set(b, rt.g_arg_sp);
+            w_else(b);
+                w_local_get(b, 19); w_local_get(b, 15); w_call(b, rt.fn_prop_get); w_local_tee(b, 1);
+                w_i64_const(b, JS_UNDEF); w_i64_eq(b);
+                w_if(b, WT_VOID);
+                    w_local_get(b, 19); w_i32_wrap_i64(b); w_local_get(b, 15);
+                    w_i32_const(b, 1); w_call(b, rt.fn_new_arr); w_local_tee(b, 1);
+                    w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
+                w_end(b);
+            w_end(b);
+            w_local_get(b, 1); w_local_get(b, 20); w_call(b, rt.fn_arr_push); w_drop(b);
+            w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5); w_br(b, 0);
+        w_end(b); w_end(b);
+        w_local_get(b, 19); w_return(b);
     w_end(b);
 }

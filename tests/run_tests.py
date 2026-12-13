@@ -440,6 +440,21 @@ print(target.b, assigned, log.join("|"));
         False,
     ),
     (
+        "group_by_iterable_and_property_keys",
+        """
+const symbol = Symbol("key");
+const groups = Object.groupBy("abc", (v, i) => i === 1 ? symbol : "__proto__");
+print(Object.getPrototypeOf(groups) === null, groups[symbol].join(","), groups.__proto__.join(","));
+const m = Map.groupBy([-0, 0, NaN, NaN], v => v);
+print(m.size, 1 / [...m.keys()][0], m.get(NaN).length);
+let closed = false;
+function* input() { try { yield 1; yield 2; } finally { closed = true; } }
+try { Object.groupBy(input(), () => ({ toString() { throw "bad"; } })); }
+catch (e) { print(e, closed); }
+""",
+        False,
+    ),
+    (
         "set_algebra",
         """
 const a = new Set([1, 2, 3, 4]);
