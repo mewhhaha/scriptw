@@ -516,6 +516,7 @@ recursive fn parse_class(l: Lexer&, m: Model&, a: Ast&, st: ParserState, is_expr
         lex_next(l, m);
         super_expr = parse_lhs_expr(l, m, a, cst);
     }
+    var ctor: i64 = -1;
     parse_expect(l, m, TK_LBRACE, "expected '{' in class body");
     let mark = a.prop_stack.len;
     while l.cur.kind != TK_RBRACE && l.cur.kind != TK_EOF && !m.has_error {
@@ -592,6 +593,7 @@ recursive fn parse_class(l: Lexer&, m: Model&, a: Ast&, st: ParserState, is_expr
                 flags: fflags,
                 pos: epos,
             });
+            if (fflags & FN_CONSTRUCTOR) != 0 { ctor = fid; }
             a.prop_stack.push(PropNode {
                 kind: prop_kind,
                 key_atom: key_atom,
@@ -620,7 +622,17 @@ recursive fn parse_class(l: Lexer&, m: Model&, a: Ast&, st: ParserState, is_expr
     }
     parse_expect(l, m, TK_RBRACE, "expected '}' after class body");
     let es, ec = ast_commit_props(a, mark);
+    // Give implicit constructors their own scope and function id before
+    // resolution. Instance initializers can capture the surrounding scope.
+    if ctor < 0 {
+        let body = ast_add_stmt(a, StmtNode { kind: STMT_BLOCK, a: 0, b: 0, pos: pos });
+        ctor = ast_add_func(a, FuncNode {
+            name_atom: name_atom, body_stmt: body,
+            flags: FN_STRICT | FN_CONSTRUCTOR | FN_METHOD | FN_DEFAULT_CTOR, pos: pos,
+        });
+    }
     return ast_add_class(a, ClassNode {
+        ctor: ctor,
         name_atom: name_atom,
         super_expr: super_expr,
         elems_start: es,

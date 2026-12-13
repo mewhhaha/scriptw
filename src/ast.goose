@@ -165,6 +165,7 @@ const FN_EXPR: i64 = 16;
 const FN_EXPR_BODY: i64 = 32;
 const FN_CONSTRUCTOR: i64 = 64;
 const FN_METHOD: i64 = 128;
+const FN_DEFAULT_CTOR: i64 = 256;
 
 struct ExprNode {
     kind: i64 = 0,
@@ -229,6 +230,7 @@ struct FuncNode {
 }
 
 struct ClassNode {
+    ctor: i64 = -1,
     name_atom: i64 = -1,
     super_expr: i64 = -1,
     elems_start: i64 = 0,

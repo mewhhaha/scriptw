@@ -569,6 +569,100 @@ try { call(4); } catch (e) { print(e.name); }
         False,
     ),
     (
+        "class_implicit_constructors_and_home_objects",
+        """
+function factory(x) {
+    class Parent { base = x; }
+    class Child extends Parent { result = this.base + 2; }
+    return new Child().result;
+}
+print(factory(40));
+class A { constructor(n) { this.x = n; } }
+class B extends A {}
+print(new B(11).x);
+class MyRegExp extends RegExp {}
+print(MyRegExp[Symbol.species] === MyRegExp);
+class C extends B { get n() {return this.x + 1} method() { return this.n; } }
+class D extends C { method() { return super.method() + super.n; } }
+class E extends D {}
+print(new E(20).method());
+""",
+        False,
+    ),
+    (
+        "symbol_identity_and_utf16_access",
+        r"""
+const s = String.fromCodePoint(0x410, 0x1f600, 0x3c0);
+print(s.length, s[0], s[1].charCodeAt(0), s[2].charCodeAt(0), s.at(-1), s.codePointAt(1));
+print(s === String.fromCharCode(0x410, 0xd83d, 0xde00, 0x3c0));
+print(Object.keys(Object(s)).join(","), Object.getOwnPropertyDescriptor(Object(s),"3").value);
+print(String(Symbol.iterator), Symbol.for(s) === Symbol.for(s), Symbol.keyFor(Symbol.for(s)), Symbol.keyFor(Symbol(s)));
+print(Symbol().description, Object(Symbol("name")).description, Symbol("").description === "");
+print(Boolean.prototype.valueOf(), Object(42).valueOf(), Object(false).toString());
+""",
+        False,
+    ),
+    (
+        "proxy_receiver_and_invariants",
+        """
+const target = { get k() { return this.x; }, set k(v) { this.x = v; } };
+const receiver = { x: 11 };
+const forwarded = new Proxy(new Proxy(target, {}), {});
+print(Reflect.get(forwarded, "k", receiver), Reflect.set(forwarded, "k", 20, receiver), receiver.x, target.x);
+const child = Object.create(forwarded);
+child.k = 42;
+print(child.x, child.k);
+const symbol = Symbol("id");
+const locked = Object.defineProperty({}, symbol, { value: 42 });
+const invalid = new Proxy(locked, {
+    ownKeys() { return ["ok"]; }, get() { return 3; }, has() { return false; },
+    set() { return true; }, deleteProperty() { return true; }
+});
+for (const op of [() => Object.getOwnPropertyNames(invalid), () => invalid[symbol],
+    () => symbol in invalid, () => Reflect.set(invalid, symbol, 1), () => delete invalid[symbol]]) {
+    try { op(); } catch (e) { print(e.name); }
+}
+const keys = ["b", symbol, "a"];
+const proxy = new Proxy({}, { ownKeys() { return keys; } });
+print(Reflect.ownKeys(proxy) !== keys, Object.getOwnPropertySymbols(proxy)[0] === symbol);
+const list = [1];
+Object.defineProperty(list, "0", { value: 3 });
+Object.defineProperty(list, "2", { get() { return 7; } });
+print(list.length, list.join(":"));
+""",
+        False,
+    ),
+    (
+        "dataview_shared_bytes_and_resize",
+        """
+const ab = new ArrayBuffer(24, { maxByteLength: 48 });
+const v = new DataView(ab, 1, 16);
+const all = new Uint8Array(ab);
+const fixed = new Uint16Array(ab, 4, 6);
+v.setUint32(0, 0x12345678);
+print(all[1], all[4], v.getUint32(0, true), fixed.buffer === ab);
+v.setBigInt64(1, -(1n << 62n) - 1n, true);
+print(v.getBigInt64(1, true), v.getBigUint64(1, true));
+v.setFloat16(9, 1.00048828125);
+print(v.getFloat16(9), v.getUint16(9));
+v.setFloat64(0, -0, true);
+print(Object.is(v.getFloat64(0, true), -0));
+const track = new DataView(ab, 2);
+try { v.setUint8(0, { valueOf() { ab.resize(8); return 42; } }); } catch(e) { print(e.name); }
+print(track.byteLength, all.length, fixed.length, fixed[0], ArrayBuffer.isView(v));
+ab.resize(24);
+print(v.byteLength, v.getUint8(15), fixed.byteOffset, fixed.byteLength);
+const moved = ab.transfer(32);
+print(ab.detached, all.byteLength, moved.byteLength, moved.maxByteLength);
+const shared = new SharedArrayBuffer(4, {maxByteLength: 8});
+const words = new Uint32Array(shared);
+new DataView(shared).setUint32(0, 42, true);
+shared.grow(8);
+print(words.length, words[0], words[1]);
+""",
+        False,
+    ),
+    (
         "typed_arrays_and_arraybuffer",
         """
 const buf = new ArrayBuffer(16);

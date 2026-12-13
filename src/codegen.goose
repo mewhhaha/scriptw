@@ -617,23 +617,26 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_local_get(b, T1);
             w_i32_const(b, op.b);
             w_call(b, rt.fn_prop_set);
-        } else if c == IR_PROP_DEL {
-            w_push_static_str_atom(b, wm, rt, m, op.a);
+        } else if c == IR_PROP_DEL || c == IR_ELEM_DEL {
+            if c == IR_PROP_DEL { w_push_static_str_atom(b, wm, rt, m, op.a); }
             w_call(b, rt.fn_prop_del);
+            if ir.funcs[fid].is_strict {
+                w_local_tee(b, T0); w_i64_const(b, JS_FALSE); w_i64_eq(b);
+                w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Cannot delete property"); w_end(b);
+                w_local_get(b, T0);
+            }
         } else if c == IR_ELEM_GET {
             w_call(b, rt.fn_prop_get);
         } else if c == IR_ELEM_SET {
             w_i32_const(b, op.b);
             w_call(b, rt.fn_prop_set);
-        } else if c == IR_ELEM_DEL {
-            w_call(b, rt.fn_prop_del);
         } else if c == IR_DEF_PROP {
             w_local_set(b, T1);
             w_local_tee(b, T0);
             w_i32_wrap_i64(b);
             w_push_static_str_atom(b, wm, rt, m, op.a);
             w_local_get(b, T1);
-            w_i32_const(b, PDF_DEFAULT);
+            w_i32_const(b, if op.b == 1 { PDF_WRITABLE | PDF_CONFIG } else { PDF_DEFAULT });
             w_call(b, rt.fn_prop_def_raw);
             w_local_get(b, T0);
         } else if c == IR_DEF_ELEM {
@@ -644,7 +647,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_local_get(b, T0); w_i32_wrap_i64(b);
             w_local_get(b, T1);
             w_local_get(b, T2);
-            w_i32_const(b, PDF_DEFAULT);
+            w_i32_const(b, if op.b == 1 { PDF_WRITABLE | PDF_CONFIG } else { PDF_DEFAULT });
             w_call(b, rt.fn_prop_def_raw);
             w_local_get(b, T0);
         } else if c == IR_DEF_ACCESSOR {
@@ -660,7 +663,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_i32_eqz(b);
             w_if(b, WT_VOID);
                 w_local_get(b, S1); w_local_get(b, T1); w_i64_const(b, JS_UNDEF);
-                w_i32_const(b, PDF_ACCESSOR | PDF_ENUM | PDF_CONFIG);
+                w_i32_const(b, if op.b == 1 { PDF_ACCESSOR | PDF_CONFIG } else { PDF_ACCESSOR | PDF_ENUM | PDF_CONFIG });
                 w_call(b, rt.fn_prop_def_raw);
                 w_local_get(b, S1); w_local_get(b, T1);
                 w_call(b, rt.fn_prop_find_own);
@@ -698,6 +701,10 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_end(b);
             w_end(b);
             w_local_get(b, T0);
+        } else if c == IR_HOME_OBJECT {
+            w_local_get(b, 0); w_i64_load(b, f.upval_len * 4);
+        } else if c == IR_GET_RECEIVER {
+            w_call(b, rt.fn_get_receiver);
         } else if c == IR_GET_PROTO {
             w_local_set(b, T0);
             w_is_objlike_local(b, T0);
@@ -734,11 +741,14 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_call(b, rt.fn_obj_rest);
         } else if c == IR_CLOSURE {
             let tf = ir.funcs[op.a];
-            if tf.upval_len == 0 {
+            // The final environment slot records the class home object.
+            // new.target may be a further subclass and cannot stand in for it.
+            let extra = if op.b == 0 { 0 } else { 8 };
+            if tf.upval_len == 0 && extra == 0 {
                 w_i32_const(b, 0);
                 w_local_set(b, S2);
             } else {
-                w_i32_const(b, tf.upval_len * 4);
+                w_i32_const(b, tf.upval_len * 4 + extra);
                 w_call(b, rt.fn_alloc);
                 w_local_set(b, S2);
                 for u in tf.upval_len {
@@ -759,15 +769,21 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_i32_const(b, tf.arity);
             w_i32_const(b, 0);
             w_call(b, rt.fn_new_fn);
-            if tf.name_atom >= 0 {
-                w_local_tee(b, T0);
-                w_i32_wrap_i64(b);
-                w_push_static_str_atom(b, wm, rt, m, ATOM_NAME);
-                w_push_static_str_atom(b, wm, rt, m, tf.name_atom);
-                w_i32_const(b, PDF_CONFIG);
-                w_call(b, rt.fn_prop_def_raw);
+            if op.b != 0 {
+                w_local_set(b, T0);
+                w_local_get(b, S2);
+                if op.b < 0 { w_local_get(b, T0); }
+                else { w_local_get(b, js_loc_base + op.b - 1); }
+                w_i64_store(b, tf.upval_len * 4);
                 w_local_get(b, T0);
             }
+            w_local_tee(b, T0);
+            w_i32_wrap_i64(b);
+            w_push_static_str_atom(b, wm, rt, m, ATOM_NAME);
+            w_push_static_str_atom(b, wm, rt, m, if tf.name_atom >= 0 { tf.name_atom } else { ATOM_EMPTY });
+            w_i32_const(b, PDF_CONFIG);
+            w_call(b, rt.fn_prop_def_raw);
+            w_local_get(b, T0);
         } else if c == IR_CALL {
             let argc = op.a;
             let hint_fid = op.b;
@@ -1135,6 +1151,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.g_arr_proto = wm_add_global_i32(wm, true, 0);
     rt.g_fn_proto = wm_add_global_i32(wm, true, 0);
     rt.g_str_proto = wm_add_global_i32(wm, true, 0);
+    rt.g_sym_proto = wm_add_global_i32(wm, true, 0);
     rt.g_big_proto = wm_add_global_i32(wm, true, 0);
     rt.g_num_proto = wm_add_global_i32(wm, true, 0);
     rt.g_bool_proto = wm_add_global_i32(wm, true, 0);
@@ -1150,8 +1167,12 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.g_regex_proto = wm_add_global_i32(wm, true, 0);
     rt.g_promise_proto = wm_add_global_i32(wm, true, 0);
     rt.g_date_proto = wm_add_global_i32(wm, true, 0);
+    rt.g_dv_proto = wm_add_global_i32(wm, true, 0);
+    rt.g_sab_proto = wm_add_global_i32(wm, true, 0);
     rt.g_abuf_proto = wm_add_global_i32(wm, true, 0);
     rt.g_tarr_proto = wm_add_global_i32(wm, true, 0);
+    rt.g_sym_registry = wm_add_global_i32(wm, true, 0);
+    rt.g_sym_desc = wm_add_global_i32(wm, true, 0);
     rt.g_next_sym_id = wm_add_global_i32(wm, true, 16);
     rt.g_rng_state = wm_add_global_i64(wm, true, 88172645463325252);
     rt.g_microtasks = wm_add_global_i32(wm, true, 0);
@@ -1201,6 +1222,8 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_throw_unsupported_eval = wm_reserve_func(wm, rt.ty_void_void);
     rt.fn_check_tdz = wm_reserve_func(wm, rt.ty_i64_i64);
 
+    rt.fn_utf16_at = wm_reserve_func(wm, rt.ty_i32_i32_i32);
+    rt.fn_encode_point = wm_reserve_func(wm, rt.ty_i32_i32_i32);
     rt.fn_str_alloc = wm_reserve_func(wm, ty_i32_i32_i64);
     rt.fn_str_concat = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_str_eq = wm_reserve_func(wm, rt.ty_i32_i32_i32);
@@ -1209,10 +1232,13 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_str_index_of = wm_reserve_func(wm, ty_i32_i32_i32_i32);
 
     rt.fn_new_obj = wm_reserve_func(wm, ty_i32_i64);
+    rt.fn_typed_length = wm_reserve_func(wm, rt.ty_i32_i32);
     rt.fn_prop_find_own = wm_reserve_func(wm, rt.ty_i32_i64_i32);
     rt.fn_prop_def_raw = wm_reserve_func(wm, rt.ty_i32_i64_i64_i32_i64);
     rt.fn_index_key = wm_reserve_func(wm, rt.ty_i32_i32);
     rt.fn_order_keys = wm_reserve_func(wm, rt.ty_i64_i64);
+    rt.fn_get_receiver = wm_reserve_func(wm, ty_i64_i64_i64_i64);
+    rt.fn_proxy_check = wm_reserve_func(wm, rt.ty_i64_i64_i64_i32_i64);
     rt.fn_prop_get = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_prop_set = wm_reserve_func(wm, rt.ty_i64_i64_i64_i32_i64);
     rt.fn_prop_del = wm_reserve_func(wm, rt.ty_i64_i64_i64);
@@ -1361,17 +1387,21 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_check_tdz(wm, rt, m);
 
     emit_rt_str_alloc(wm, rt);
+    emit_rt_utf16_at(wm, rt);
+    emit_rt_encode_point(wm, rt);
     emit_rt_str_concat(wm, rt);
     emit_rt_str_eq(wm, rt);
     emit_rt_str_cmp(wm, rt);
     emit_rt_str_slice(wm, rt);
     emit_rt_str_index_of(wm, rt);
     emit_rt_new_obj(wm, rt);
+    emit_rt_typed_length(wm, rt);
     emit_rt_prop_find_own(wm, rt);
     emit_rt_prop_def_raw(wm, rt);
     emit_rt_index_key(wm, rt);
     emit_rt_order_keys(wm, rt);
     emit_rt_prop_get(wm, rt, m);
+    emit_rt_proxy_check(wm, rt, m);
     emit_rt_prop_set(wm, rt, m);
     emit_rt_prop_del(wm, rt, m);
     emit_rt_new_arr(wm, rt);

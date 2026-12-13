@@ -721,6 +721,15 @@ fn emit_rt_to_str(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_end(b);
     w_has_tag_local(b, 0, TAG_SYM);
     w_if(b, WT_VOID);
+        w_global_get(b, rt.g_sym_desc); w_local_get(b, 0); w_call(b, rt.fn_prop_find_own); w_local_tee(b, 1);
+        w_if(b, WT_VOID);
+            w_local_get(b, 1); w_i64_load(b, 8); w_local_set(b, 5);
+            w_has_tag_local(b, 5, TAG_STR);
+            w_if(b, WT_VOID);
+                w_push_static_str(b, wm, rt, m, "Symbol("); w_local_get(b, 5); w_call(b, rt.fn_str_concat);
+                w_push_static_str(b, wm, rt, m, ")"); w_call(b, rt.fn_str_concat); w_return(b);
+            w_end(b);
+        w_end(b);
         w_push_static_str(b, wm, rt, m, "Symbol()"); w_return(b);
     w_end(b);
     // Array: join elements with ','

@@ -36,9 +36,14 @@ const OK_TARR: i64 = 10;
 const OK_PRIM_WRAP: i64 = 11;
 const OK_ARGS: i64 = 12;
 const OK_PROXY: i64 = 13;
+const OK_DVIEW: i64 = 15;
 const OK_RAW_JSON: i64 = 14;
 
 // Object flags stored at header offset 20.
+const OF_SHARED: i64 = 512;
+const OF_IMMUTABLE: i64 = 1024;
+const OF_DETACHED: i64 = 128;
+const OF_RESIZABLE: i64 = 256;
 const OF_FROZEN: i64 = 1;
 const OF_SEALED: i64 = 2;
 const OF_NO_EXT: i64 = 4;
@@ -76,6 +81,7 @@ const MEM_TMP_BUF: i64 = 256;       // 256-byte general scratch
 const MEM_DATA_START: i64 = 1024;   // start of static string data
 
 // Well-known symbol IDs.
+const SYM_SPECIES: i64 = 11;
 const SYM_ITERATOR: i64 = 1;
 const SYM_TO_PRIMITIVE: i64 = 2;
 const SYM_TO_STRING_TAG: i64 = 3;
@@ -154,6 +160,7 @@ const BI_ARR_TO_STRING: i64 = 60;
 const BI_STR_CTOR: i64 = 70;
 const BI_STR_FROM_CHAR_CODE: i64 = 71;
 const BI_STR_FROM_CODE_POINT: i64 = 72;
+const BI_STR_CODE_POINT_AT: i64 = 248;
 const BI_STR_CHAR_AT: i64 = 73;
 const BI_STR_CHAR_CODE_AT: i64 = 74;
 const BI_STR_SLICE: i64 = 75;
@@ -186,6 +193,9 @@ const BI_NUM_IS_INTEGER: i64 = 103;
 const BI_NUM_IS_SAFE_INT: i64 = 104;
 const BI_NUM_TO_STRING: i64 = 105;
 const BI_NUM_TO_FIXED: i64 = 106;
+const BI_BOOL_VALUE: i64 = 257;
+const BI_BOOL_STRING: i64 = 258;
+const BI_NUM_VALUE: i64 = 259;
 const BI_BOOL_CTOR: i64 = 108;
 const BI_FN_CALL: i64 = 110;
 const BI_FN_APPLY: i64 = 111;
@@ -249,6 +259,11 @@ const BI_SET_DELETE: i64 = 178;
 const BI_SET_CLEAR: i64 = 179;
 const BI_SET_FOR_EACH: i64 = 180;
 const BI_SET_VALUES: i64 = 181;
+const BI_SPECIES: i64 = 264;
+const BI_SYM_KEY_FOR: i64 = 260;
+const BI_SYM_VALUE: i64 = 261;
+const BI_SYM_STRING: i64 = 262;
+const BI_SYM_DESC: i64 = 263;
 const BI_SYM_CTOR: i64 = 185;
 const BI_SYM_FOR: i64 = 186;
 const BI_BIGINT_AS_INT: i64 = 250;
@@ -275,6 +290,32 @@ const BI_DATE_CTOR: i64 = 205;
 const BI_DATE_NOW: i64 = 206;
 const BI_DATE_GET_TIME: i64 = 207;
 const BI_PERF_NOW: i64 = 208;
+const BI_ABUF_IS_VIEW: i64 = 270;
+const BI_DETACH_BUFFER: i64 = 271;
+const BI_ABUF_LENGTH: i64 = 272;
+const BI_ABUF_MAX: i64 = 273;
+const BI_ABUF_DETACHED: i64 = 274;
+const BI_ABUF_RESIZABLE: i64 = 275;
+const BI_ABUF_RESIZE: i64 = 276;
+const BI_DV_CTOR: i64 = 277;
+const BI_DV_BUFFER: i64 = 278;
+const BI_DV_OFFSET: i64 = 279;
+const BI_DV_LENGTH: i64 = 280;
+const BI_DV_GET: i64 = 281; // 11 element formats
+const BI_DV_SET: i64 = 292;
+const BI_SAB_CTOR: i64 = 303;
+const BI_SAB_LENGTH: i64 = 304;
+const BI_SAB_MAX: i64 = 305;
+const BI_SAB_GROWABLE: i64 = 306;
+const BI_SAB_GROW: i64 = 307;
+const BI_ABUF_IMMUTABLE: i64 = 308;
+const BI_ABUF_TRANSFER: i64 = 309;
+const BI_ABUF_FIXED: i64 = 310;
+const BI_ABUF_TO_IMMUTABLE: i64 = 311;
+const BI_TARR_LENGTH: i64 = 312;
+const BI_TARR_BYTES: i64 = 313;
+const BI_TARR_OFFSET: i64 = 314;
+const BI_TARR_BUFFER: i64 = 315;
 const BI_ABUF_CTOR: i64 = 210;
 const BI_TARR_CTOR_BASE: i64 = 211; // 211..219 = I8..F64
 const BI_TARR_SLICE: i64 = 221;
@@ -282,6 +323,10 @@ const BI_TARR_FILL: i64 = 222;
 const BI_TARR_SET: i64 = 223;
 const BI_PROMISE_RESOLVE_CB: i64 = 225;
 const BI_PROMISE_REJECT_CB: i64 = 226;
+const PROXY_GET: i64 = 0;
+const PROXY_SET: i64 = 1;
+const PROXY_HIDE: i64 = 2;
+
 // Proxy & Reflect
 const BI_PROXY_CTOR: i64 = 230;
 const BI_PROXY_REVOCABLE: i64 = 231;
@@ -347,6 +392,7 @@ root struct RtPlan {
     g_arr_proto: i64 = -1,
     g_fn_proto: i64 = -1,
     g_str_proto: i64 = -1,
+    g_sym_proto: i64 = -1,
     g_big_proto: i64 = -1,
     g_num_proto: i64 = -1,
     g_bool_proto: i64 = -1,
@@ -362,8 +408,13 @@ root struct RtPlan {
     g_regex_proto: i64 = -1,
     g_promise_proto: i64 = -1,
     g_date_proto: i64 = -1,
+    g_dv_proto: i64 = -1,
+    g_sab_proto: i64 = -1,
     g_abuf_proto: i64 = -1,
     g_tarr_proto: i64 = -1,
+    // Agent-wide identities and descriptions are shared by all realms.
+    g_sym_registry: i64 = -1,
+    g_sym_desc: i64 = -1,
     g_next_sym_id: i64 = -1,
     g_rng_state: i64 = -1,
     g_microtasks: i64 = -1,   // pointer to Array of pending promise microtask closures
@@ -416,6 +467,8 @@ root struct RtPlan {
     fn_check_tdz: i64 = -1,
 
     // String helpers.
+    fn_utf16_at: i64 = -1,
+    fn_encode_point: i64 = -1,
     fn_str_alloc: i64 = -1,
     fn_str_concat: i64 = -1,
     fn_str_eq: i64 = -1,
@@ -431,10 +484,13 @@ root struct RtPlan {
     fn_arr_set: i64 = -1,
     fn_arr_spread: i64 = -1,
     fn_arr_slice: i64 = -1,
+    fn_typed_length: i64 = -1,
     fn_prop_find_own: i64 = -1,
     fn_prop_def_raw: i64 = -1,
     fn_index_key: i64 = -1,
     fn_order_keys: i64 = -1,
+    fn_get_receiver: i64 = -1,
+    fn_proxy_check: i64 = -1,
     fn_prop_get: i64 = -1,
     fn_prop_set: i64 = -1,
     fn_prop_del: i64 = -1,
@@ -584,4 +640,20 @@ fn w_big_tag(b: u8[>..]&) {
 }
 fn w_big_ptr(b: u8[>..]&, loc: i64) {
     w_local_get(b, loc); w_i32_wrap_i64(b);
+}
+
+// Helper inside rt_call_builtin: load arg `idx` (or JS_UNDEF if idx >= argc).
+// Assumes params: 0=bi, 1=this_val, 2=argv, 3=argc, 4=new_target.
+fn w_bi_arg(b: u8[>..]&, idx: i64) {
+    w_local_get(b, 3); w_i32_const(b, idx); w_i32_gt_u(b);
+    w_if(b, WT_I64);
+        w_local_get(b, 2); w_i64_load(b, idx * 8);
+    w_else(b);
+        w_i64_const(b, JS_UNDEF);
+    w_end(b);
+}
+
+fn w_bi_case(b: u8[>..]&, id: i64) {
+    w_local_get(b, 0); w_i32_const(b, id); w_i32_eq(b);
+    w_if(b, WT_VOID);
 }

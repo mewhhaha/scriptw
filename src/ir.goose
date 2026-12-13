@@ -89,6 +89,7 @@ const IR_PROP_DEL: i64 = 87;    // a = atom; [obj] -> [bool]
 const IR_ELEM_GET: i64 = 88;    // [obj, key] -> [val]
 const IR_ELEM_SET: i64 = 89;    // b = strict; [obj, key, val] -> [val]
 const IR_ELEM_DEL: i64 = 90;    // [obj, key] -> [bool]
+// For property, element and accessor definitions, b = 1 marks a non-enumerable class method.
 const IR_DEF_PROP: i64 = 91;    // a = atom; [obj, val] -> [obj]
 const IR_DEF_ELEM: i64 = 92;    // [obj, key, val] -> [obj]
 const IR_DEF_ACCESSOR: i64 = 93;// a = kind (0=get, 1=set); [obj, key, fn] -> [obj]
@@ -101,7 +102,7 @@ const IR_ARR_SLICE: i64 = 99;   // a = start_idx; [arr] -> [sub_arr]
 const IR_OBJ_REST: i64 = 100;   // [src, excluded_arr] -> [rest_obj]
 
 // Functions, closures, calls, classes.
-const IR_CLOSURE: i64 = 105;    // a = ir_func_id (upvalues described in func's upval spec!)
+const IR_CLOSURE: i64 = 105;    // a = fid, b = 0 (plain), -1 (class constructor), or home local + 1
 const IR_CALL: i64 = 106;       // a = argc; stack: [callee, this_val, arg0..argN-1] -> [res]
 const IR_CALL_SPREAD: i64 = 107;// stack: [callee, this_val, args_arr] -> [res]
 const IR_NEW: i64 = 108;        // a = argc; stack: [callee, arg0..argN-1] -> [obj]
@@ -130,6 +131,9 @@ const IR_TRY_END: i64 = 130;
 const IR_THROW: i64 = 131;      // consumes JSVal, throws Wasm tag $js_exn
 const IR_THROW_TYPE_ERR: i64 = 132; // a = msg atom
 const IR_RETURN: i64 = 133;     // consumes JSVal, returns from function
+
+const IR_HOME_OBJECT: i64 = 138; // class method's home object or active constructor
+const IR_GET_RECEIVER: i64 = 139; // [target, key, receiver] -> [value]
 
 // Async / Promise helpers.
 const IR_AWAIT: i64 = 135;      // [val] -> [unwrapped value]
@@ -285,6 +289,8 @@ fn ir_op_name(code: i64) -> const u8[:] {
     if code == IR_DEF_ACCESSOR { return "def.accessor"; }
     if code == IR_OBJ_SPREAD { return "obj.spread"; }
     if code == IR_SET_PROTO { return "set_proto"; }
+    if code == IR_HOME_OBJECT { return "home_object"; }
+    if code == IR_GET_RECEIVER { return "get_receiver"; }
     if code == IR_GET_PROTO { return "get_proto"; }
     if code == IR_KEYS_ARR { return "keys_arr"; }
     if code == IR_ITER_TO_ARR { return "iter_to_arr"; }

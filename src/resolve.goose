@@ -303,13 +303,15 @@ recursive fn res_class(r: Res&, a: const Ast&, cid: i64, func_id: i64, depth: i6
         res_push_scope_binding(r, c.name_atom, bid, depth + 1, func_id);
         r.class_name_binding[cid] = bid;
     }
+    res_func(r, a, c.ctor, func_id);
     for i in c.elems_len {
         let p = a.props[c.elems_start + i];
-        if (p.flags & PF_COMPUTED) != 0 { res_expr(r, a, p.key_expr, func_id); }
+        let field_owner = if p.kind == PROP_FIELD && (p.flags & PF_STATIC) == 0 { c.ctor + 1 } else { func_id };
+        if (p.flags & PF_COMPUTED) != 0 { res_expr(r, a, p.key_expr, field_owner); }
         if p.kind == PROP_METHOD || p.kind == PROP_GET || p.kind == PROP_SET {
-            res_func(r, a, p.val_expr, func_id);
+            if p.val_expr != c.ctor { res_func(r, a, p.val_expr, func_id); }
         } else if p.kind == PROP_FIELD && p.val_expr >= 0 {
-            res_expr(r, a, p.val_expr, func_id);
+            res_expr(r, a, p.val_expr, field_owner);
         } else if p.kind == PROP_STATIC_BLOCK {
             res_stmt(r, a, p.val_expr, func_id, depth + 1);
         }

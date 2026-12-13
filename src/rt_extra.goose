@@ -103,23 +103,6 @@ fn emit_rt_json_stringify(wm: WasmModule&, rt: RtPlan&, m: Model&) {
 // Each walk carries its own state so callbacks can recursively call JSON APIs.
 // Frame: parent +0, container +8, callback +16, optional key list +24,
 // gap +32, indentation +40. Only ancestors participate in cycle detection.
-fn json_builtin(b: u8[>..]&, rt: const RtPlan&, bi: i64, arg: i64, sp: i64) {
-    w_global_get(b, rt.g_arg_sp); w_local_tee(b, sp); w_local_get(b, arg); w_i64_store(b, 0);
-    w_local_get(b, sp); w_i32_const(b, 8); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
-    w_i32_const(b, bi); w_i64_const(b, JS_UNDEF); w_local_get(b, sp); w_i32_const(b, 1); w_i64_const(b, JS_UNDEF);
-    w_call(b, rt.fn_call_builtin); w_local_get(b, sp); w_global_set(b, rt.g_arg_sp);
-}
-
-fn json_array_item(b: u8[>..]&, arr: i64, i: i64) {
-    w_local_get(b, arr); w_i32_wrap_i64(b); w_i32_load(b, 32);
-    w_local_get(b, i); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_i64_load(b, 0);
-}
-
-fn json_length(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, loc: i64) {
-    w_local_get(b, loc); w_push_static_str_atom(b, wm, rt, m, ATOM_LENGTH);
-    w_call(b, rt.fn_prop_get); w_call(b, rt.fn_to_num); w_i32_trunc_sat_f64_u(b);
-}
-
 fn json_unbox(b: u8[>..]&, rt: const RtPlan&, loc: i64, tmp: i64, key: bool) {
     w_has_tag_local(b, loc, TAG_OBJ);
     w_if(b, WT_VOID);
@@ -151,10 +134,10 @@ fn emit_json_options(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_i64_const(b, JS_UNDEF); w_local_set(b, 7);
     w_has_tag_local(b, 0, TAG_FN); w_i32_eqz(b);
     w_if(b, WT_VOID);
-        json_builtin(b, rt, BI_ARR_IS_ARRAY, 0, 3); w_i64_const(b, JS_TRUE); w_i64_eq(b);
+        w_builtin_one(b, rt, BI_ARR_IS_ARRAY, 0, 3); w_i64_const(b, JS_TRUE); w_i64_eq(b);
         w_if(b, WT_VOID);
             w_i32_const(b, 4); w_call(b, rt.fn_new_arr); w_local_set(b, 7);
-            json_length(b, wm, rt, m, 0); w_local_set(b, 4);
+            w_arraylike_length(b, wm, rt, m, 0); w_local_set(b, 4);
             w_block(b, WT_VOID); w_loop(b, WT_VOID);
                 w_local_get(b, 5); w_local_get(b, 4); w_i32_ge_u(b); w_br_if(b, 1);
                 w_local_get(b, 0); w_local_get(b, 5); w_f64_convert_i32_u(b); w_call(b, rt.fn_num_to_str);
@@ -166,7 +149,7 @@ fn emit_json_options(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 w_i32_const(b, 0); w_local_set(b, 6);
                 w_block(b, WT_VOID); w_loop(b, WT_VOID);
                     w_local_get(b, 6); w_local_get(b, 7); w_i32_wrap_i64(b); w_i32_load(b, 24); w_i32_ge_u(b); w_br_if(b, 1);
-                    json_array_item(b, 7, 6); w_local_get(b, 8); w_call(b, rt.fn_seq); w_br_if(b, 2);
+                    w_dense_item(b, 7, 6); w_local_get(b, 8); w_call(b, rt.fn_seq); w_br_if(b, 2);
                     w_local_get(b, 6); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 6); w_br(b, 0);
                 w_end(b); w_end(b);
                 w_local_get(b, 7); w_local_get(b, 8); w_call(b, rt.fn_arr_push); w_drop(b); w_br(b, 0);
@@ -282,13 +265,13 @@ fn emit_json_walk(wm: WasmModule&, rt: RtPlan&, m: Model&, revive: bool) {
         w_local_get(b, 4); w_local_get(b, 2); w_i32_store(b, 0);
         w_local_get(b, 4); w_local_get(b, 10); w_i64_store(b, 8);
         if revive { w_local_get(b, 4); w_local_get(b, 8); w_i32_store(b, 4); }
-        json_builtin(b, rt, BI_ARR_IS_ARRAY, 10, 3); w_i64_const(b, JS_TRUE); w_i64_eq(b); w_local_tee(b, 5);
+        w_builtin_one(b, rt, BI_ARR_IS_ARRAY, 10, 3); w_i64_const(b, JS_TRUE); w_i64_eq(b); w_local_tee(b, 5);
         w_if(b, WT_VOID);
-            json_length(b, wm, rt, m, 10); w_local_set(b, 6);
+            w_arraylike_length(b, wm, rt, m, 10); w_local_set(b, 6);
         w_else(b);
             w_local_get(b, 2); w_i64_load(b, 24); w_local_set(b, 11);
             w_has_tag_local(b, 11, TAG_ARR); w_i32_eqz(b);
-            w_if(b, WT_VOID); json_builtin(b, rt, BI_OBJ_KEYS, 10, 3); w_local_set(b, 11); w_end(b);
+            w_if(b, WT_VOID); w_builtin_one(b, rt, BI_OBJ_KEYS, 10, 3); w_local_set(b, 11); w_end(b);
             w_local_get(b, 11); w_i32_wrap_i64(b); w_i32_load(b, 24); w_local_set(b, 6);
         w_end(b);
         if !revive {
@@ -303,7 +286,7 @@ fn emit_json_walk(wm: WasmModule&, rt: RtPlan&, m: Model&, revive: bool) {
             w_local_get(b, 7); w_local_get(b, 6); w_i32_ge_u(b); w_br_if(b, 1);
             w_local_get(b, 5);
             w_if(b, WT_I64); w_local_get(b, 7); w_f64_convert_i32_u(b); w_call(b, rt.fn_num_to_str);
-            w_else(b); json_array_item(b, 11, 7); w_end(b); w_local_set(b, 13);
+            w_else(b); w_dense_item(b, 11, 7); w_end(b); w_local_set(b, 13);
             w_local_get(b, 10); w_local_get(b, 13); w_local_get(b, 4); w_call(b, fid); w_local_set(b, 14);
             w_local_get(b, 7); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 7);
             if revive {
