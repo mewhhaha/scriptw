@@ -1179,6 +1179,16 @@ try { new WeakRef(Symbol.for("x")); } catch (e) { print(e.name); }
         False,
     ),
     (
+        "typed_array_numeric_properties",
+        """
+const a = new Uint8Array([5,6]);
+a["-0"] = 7; a.NaN = 8; a["01"] = 9;
+print(0 in a, delete a[1], Reflect.ownKeys(a).join(","), Object.getOwnPropertyDescriptor(a,"1").value);
+print(Reflect.defineProperty(a,"1",{value:255}), Reflect.defineProperty(a,"0",{writable:false}), a[1], a["-0"], a.NaN);
+""",
+        False,
+    ),
+    (
         "typed_arrays_and_arraybuffer",
         """
 const buf = new ArrayBuffer(16);

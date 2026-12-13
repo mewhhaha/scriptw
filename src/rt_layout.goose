@@ -594,6 +594,7 @@ root struct RtPlan {
     fn_arr_set: i64 = -1,
     fn_arr_spread: i64 = -1,
     fn_arr_slice: i64 = -1,
+    fn_typed_index: i64 = -1,
     fn_typed_length: i64 = -1,
     fn_prop_find_own: i64 = -1,
     fn_prop_def_raw: i64 = -1,

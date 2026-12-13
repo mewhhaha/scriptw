@@ -2047,6 +2047,33 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_bi_case(b, BI_REFLECT_DEF_PROP); w_local_get(b, 19); w_return(b); w_end(b);
             w_local_get(b, 15); w_return(b);
         w_end(b);
+        w_local_get(b, 9); w_i32_load(b, 0); w_i32_const(b, OK_TARR); w_i32_eq(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 16); w_call(b, rt.fn_typed_index); w_local_tee(b, 5); w_i32_const(b, -1); w_i32_ne(b);
+            w_if(b, WT_VOID);
+                w_valid_typed_index(b, rt, 9, 5); w_i32_eqz(b); w_descriptor_has(b, 48); w_i32_or(b);
+                w_if(b, WT_VOID); w_reject_define(b, wm, rt, m); w_end(b);
+                for i in 3 {
+                    w_descriptor_has(b, if i == 2 { 8 } else { 1 << i });
+                    w_if(b, WT_VOID);
+                        w_local_get(b, 17);
+                        if i == 0 { w_push_static_str(b, wm, rt, m, "enumerable"); }
+                        if i == 1 { w_push_static_str(b, wm, rt, m, "configurable"); }
+                        if i == 2 { w_push_static_str(b, wm, rt, m, "writable"); }
+                        w_call(b, rt.fn_prop_get); w_i64_const(b, JS_FALSE); w_i64_eq(b);
+                        w_if(b, WT_VOID); w_reject_define(b, wm, rt, m); w_end(b);
+                    w_end(b);
+                }
+                w_descriptor_has(b, 4);
+                w_if(b, WT_VOID);
+                    w_local_get(b, 15); w_local_get(b, 16);
+                    w_local_get(b, 17); w_push_static_str_atom(b, wm, rt, m, ATOM_VALUE); w_call(b, rt.fn_prop_get);
+                    w_i32_const(b, 1); w_call(b, rt.fn_prop_set); w_drop(b);
+                w_end(b);
+                w_bi_case(b, BI_REFLECT_DEF_PROP); w_i64_const(b, JS_TRUE); w_return(b); w_end(b);
+                w_local_get(b, 15); w_return(b);
+            w_end(b);
+        w_end(b);
         // A length update through Reflect.set / a forwarding proxy uses
         // the array's internal length slot, just like direct assignment.
         w_has_tag_local(b, 15, TAG_ARR);
@@ -2175,6 +2202,26 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_i64_const(b, JS_UNDEF); w_return(b);
         w_end(b);
         w_is_objlike_local(b, 15); w_i32_eqz(b); w_if(b, WT_VOID); w_i64_const(b, JS_UNDEF); w_return(b); w_end(b);
+        w_local_get(b, 15); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 0); w_i32_const(b, OK_TARR); w_i32_eq(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 16); w_call(b, rt.fn_typed_index); w_local_tee(b, 5); w_i32_const(b, -1); w_i32_ne(b);
+            w_if(b, WT_VOID);
+                w_valid_typed_index(b, rt, 9, 5); w_i32_eqz(b);
+                w_if(b, WT_VOID); w_i64_const(b, JS_UNDEF); w_return(b); w_end(b);
+                w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_local_tee(b, 19); w_i32_wrap_i64(b); w_local_set(b, 10);
+                w_local_get(b, 10); w_push_static_str_atom(b, wm, rt, m, ATOM_VALUE);
+                w_local_get(b, 15); w_local_get(b, 16); w_call(b, rt.fn_prop_get);
+                w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
+                for i in 3 {
+                    w_local_get(b, 10);
+                    if i == 0 { w_push_static_str(b, wm, rt, m, "enumerable"); }
+                    if i == 1 { w_push_static_str(b, wm, rt, m, "configurable"); }
+                    if i == 2 { w_push_static_str(b, wm, rt, m, "writable"); }
+                    w_i64_const(b, JS_TRUE); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
+                }
+                w_local_get(b, 19); w_return(b);
+            w_end(b);
+        w_end(b);
         // Proxy `getOwnPropertyDescriptor` trap dispatch!
         w_local_get(b, 15); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 0); w_i32_const(b, OK_PROXY); w_i32_eq(b);
         w_if(b, WT_VOID);
@@ -2341,6 +2388,18 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                     w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5); w_br(b, 0);
                 w_end(b); w_end(b);
                 w_local_get(b, 19); w_return(b);
+            w_end(b);
+            w_local_get(b, 15); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 0);
+            w_i32_const(b, OK_TARR); w_i32_eq(b); w_local_get(b, 12); w_i32_and(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 9); w_call(b, rt.fn_typed_length); w_local_set(b, 8);
+                w_i32_const(b, 0); w_local_set(b, 5);
+                w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                    w_local_get(b, 5); w_local_get(b, 8); w_i32_ge_s(b); w_br_if(b, 1);
+                    w_local_get(b, 19); w_local_get(b, 5); w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64);
+                    w_call(b, rt.fn_to_str); w_call(b, rt.fn_arr_push); w_drop(b);
+                    w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5); w_br(b, 0);
+                w_end(b); w_end(b);
             w_end(b);
         w_end(b);
         w_has_tag_local(b, 15, TAG_ARR); w_local_get(b, 12); w_i32_and(b);
