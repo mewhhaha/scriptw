@@ -355,6 +355,9 @@ fn date_read(b: u8[>..]&, field: i64, min: i64, max: i64, limit: i64) {
         date_advance(b, 1); w_local_get(b, 8); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 8); w_br(b, 0);
     w_end(b); w_end(b);
     w_local_get(b, 8); w_i32_const(b, min); w_i32_lt_u(b); date_reject(b);
+    if min == 1 && max == 2 {
+        w_local_get(b, 13); w_local_get(b, 8); w_i32_const(b, 1); w_i32_eq(b); w_i32_or(b); w_local_set(b, 13);
+    }
     if max == 0 {
         for k in 2 {
             w_local_get(b, 8); w_i32_const(b, k + 1); w_i32_le_u(b);
@@ -382,11 +385,11 @@ fn date_read_year(b: u8[>..]&, iso: bool) {
     w_else(b); date_read(b, 24, 4, if iso { 4 } else { 6 }, 999999); w_end(b);
 }
 
-fn date_read_time(b: u8[>..]&) {
-    date_read(b, 27, 2, 2, 24); date_expect(b, 58); date_read(b, 28, 2, 2, 59);
+fn date_read_time(b: u8[>..]&, width: i64) {
+    date_read(b, 27, width, 2, 24); date_expect(b, 58); date_read(b, 28, width, 2, 59);
     date_is(b, 58);
     w_if(b, WT_VOID);
-        date_advance(b, 1); date_read(b, 29, 2, 2, 59);
+        date_advance(b, 1); date_read(b, 29, width, 2, 59);
         date_is(b, 46); w_if(b, WT_VOID); date_advance(b, 1); date_read(b, 30, 1, 0, 999); w_end(b);
     w_end(b);
     w_local_get(b, 27); w_f64_const(b, 24.0); w_f64_eq(b);
@@ -400,8 +403,12 @@ fn date_read_zone(b: u8[>..]&) {
     date_sign(b);
     w_if(b, WT_VOID);
         date_advance(b, 1); date_read(b, 22, 2, 2, 23);
-        date_is(b, 58); w_if(b, WT_VOID); date_advance(b, 1); w_end(b);
-        date_read(b, 23, 2, 2, 59);
+        // The space-separated form also accepts a bare hour offset.
+        w_local_get(b, 12); w_local_get(b, 5); w_local_get(b, 6); w_i32_eq(b); w_i32_and(b); w_i32_eqz(b);
+        w_if(b, WT_VOID);
+            date_is(b, 58); w_if(b, WT_VOID); date_advance(b, 1); w_end(b);
+            date_read(b, 23, 2, 2, 59);
+        w_end(b);
         w_local_get(b, 28); w_local_get(b, 22); w_f64_const(b, 60.0); w_f64_mul(b);
         w_local_get(b, 23); w_f64_add(b); w_local_get(b, 10);
         w_if(b, WT_F64); w_f64_const(b, 1.0); w_else(b); w_f64_const(b, -1.0); w_end(b);
@@ -447,7 +454,7 @@ fn emit_date_parse(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         date_expect(b, 32); date_read_year(b, false);
         date_is(b, 32);
         w_if(b, WT_VOID);
-            date_advance(b, 1); date_read_time(b); date_expect(b, 32);
+            date_advance(b, 1); date_read_time(b, 2); date_expect(b, 32);
             date_expect(b, 71); date_expect(b, 77); date_expect(b, 84); date_read_zone(b);
             date_is(b, 32); w_if(b, WT_VOID);
                 date_advance(b, 1); date_expect(b, 40);
@@ -461,11 +468,17 @@ fn emit_date_parse(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_else(b);
         date_read_year(b, true);
         date_is(b, 45); w_if(b, WT_VOID);
-            date_advance(b, 1); date_read(b, 25, 2, 2, 12);
-            date_is(b, 45); w_if(b, WT_VOID); date_advance(b, 1); date_read(b, 26, 2, 2, 31); w_end(b);
+            date_advance(b, 1); date_read(b, 25, 1, 2, 12);
+            date_is(b, 45); w_if(b, WT_VOID); date_advance(b, 1); date_read(b, 26, 1, 2, 31); w_end(b);
         w_end(b);
-        date_is(b, 84); date_is(b, 116); w_i32_or(b); date_is(b, 32); w_i32_or(b);
-        w_if(b, WT_VOID); date_advance(b, 1); date_read_time(b); w_end(b);
+        // Local 12 distinguishes legacy space-separated timestamps.
+        // Local 13 records short components, which ISO T forbids.
+        date_is(b, 32); w_local_set(b, 12);
+        date_is(b, 84); date_is(b, 116); w_i32_or(b); w_local_get(b, 12); w_i32_or(b);
+        w_if(b, WT_VOID);
+            date_advance(b, 1); date_read_time(b, 1);
+            w_local_get(b, 12); w_i32_eqz(b); w_local_get(b, 13); w_i32_and(b); date_reject(b);
+        w_end(b);
         date_read_zone(b);
     w_end(b);
     w_local_get(b, 5); w_local_get(b, 6); w_i32_ne(b); date_reject(b);
