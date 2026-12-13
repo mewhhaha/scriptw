@@ -500,13 +500,20 @@ fn low_pattern_step(ir: IrModule&, source: i64, next: i64, done: i64, step: i64,
 // Destructuring evaluates the assignment reference before fetching its
 // value. Keep the receiver and optional key below the value on the stack.
 // Nested patterns prepare their own references when their turn arrives.
-recursive fn low_pattern_reference(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, pid: i64) {
-    if pid < 0 { return; }
-    var target = a.pats[pid];
-    if target.kind == PAT_ASSIGN || target.kind == PAT_REST { target = a.pats[target.a]; }
-    if target.kind != PAT_EXPR { return; }
+recursive fn low_pattern_reference(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, pid: i64) -> i64 {
+    if pid < 0 { return -1; }
+    let pat = a.pats[pid];
+    let id = if pat.kind == PAT_ASSIGN || pat.kind == PAT_REST { pat.a } else { pid };
+    if id < 0 { return -1; }
+    let target = a.pats[id];
+    if target.kind == PAT_IDENT {
+        // ResolveBinding precedes iterator steps, property reads and
+        // defaults. A getter may change which with object has this name.
+        return low_with_receiver(ir, r, ctx, r.pat_with[id], target.a);
+    }
+    if target.kind != PAT_EXPR { return -1; }
     let member = a.exprs[target.a];
-    if member.kind == EXPR_CALL { return; }
+    if member.kind == EXPR_CALL { return -1; }
     if a.exprs[member.a].kind == EXPR_SUPER {
         // Evaluate this before the key and capture the base before
         // destructuring reads the next value or evaluates a default.
@@ -518,10 +525,11 @@ recursive fn low_pattern_reference(lc: Lowerer&, m: Model&, a: const Ast&, r: co
         ir_emit(ir, IR_LOCAL_SET, key, 0, 0);
         low_super_base(a, ir, ctx);
         ir_emit(ir, IR_LOCAL_GET, key, 0, 0);
-        return;
+        return -1;
     }
     low_expr(lc, m, a, r, ir, ctx, member.a);
     if (member.flags & EF_COMPUTED) != 0 { low_expr(lc, m, a, r, ir, ctx, member.b); }
+    return -1;
 }
 
 recursive fn low_array_pattern(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, p: PatNode, is_init: bool) {
@@ -553,7 +561,7 @@ recursive fn low_array_pattern(lc: Lowerer&, m: Model&, a: const Ast&, r: const 
     ctx.ctrl_depth += 3;
     for i in p.b {
         let sub = a.ids[p.a + i];
-        low_pattern_reference(lc, m, a, r, ir, ctx, sub);
+        let base = low_pattern_reference(lc, m, a, r, ir, ctx, sub);
         if sub >= 0 && a.pats[sub].kind == PAT_REST {
             let rest = low_alloc_temp(ctx);
             ir_emit(ir, IR_NEW_ARR, 0, 0, 0);
@@ -575,7 +583,7 @@ recursive fn low_array_pattern(lc: Lowerer&, m: Model&, a: const Ast&, r: const 
             ir_emit(ir, IR_END, 0, 0, 0);
             ir_emit(ir, IR_END, 0, 0, 0);
             ir_emit(ir, IR_LOCAL_GET, rest, 0, 0);
-            low_pat_assign(lc, m, a, r, ir, ctx, a.pats[sub].a, is_init);
+            low_put_pattern(lc, m, a, r, ir, ctx, a.pats[sub].a, is_init, base);
             break;
         }
         ir_emit(ir, IR_UNDEF, 0, 0, 0);
@@ -588,7 +596,7 @@ recursive fn low_array_pattern(lc: Lowerer&, m: Model&, a: const Ast&, r: const 
         ir_emit(ir, IR_END, 0, 0, 0);
         if sub >= 0 {
             ir_emit(ir, IR_LOCAL_GET, value, 0, 0);
-            low_pat_assign(lc, m, a, r, ir, ctx, sub, is_init);
+            low_put_pattern(lc, m, a, r, ir, ctx, sub, is_init, base);
         }
     }
     ir_emit(ir, IR_TRY_CATCH, 0, 0, 0);
@@ -632,9 +640,13 @@ recursive fn low_pat_assign(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
         ir_emit(ir, IR_POP, 0, 0, 0);
         return;
     }
+    let base = low_pattern_reference(lc, m, a, r, ir, ctx, pid);
+    low_put_pattern(lc, m, a, r, ir, ctx, pid, is_init, base);
+}
+
+recursive fn low_put_pattern(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, pid: i64, is_init: bool, base: i64) {
     let p = a.pats[pid];
     if p.kind == PAT_IDENT {
-        let base = low_with_receiver(ir, r, ctx, r.pat_with[pid], p.a);
         low_ident_write(ir, m, r, ctx, p.a, r.pat_binding[pid], r.pat_upval[pid], base, is_init, !is_init);
         return;
     }
@@ -671,7 +683,7 @@ recursive fn low_pat_assign(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
         ir_emit(ir, IR_END, 0, 0, 0);
         ctx.ctrl_depth -= 1;
         ir_emit(ir, IR_LOCAL_GET, tmp, 0, 0);
-        low_pat_assign(lc, m, a, r, ir, ctx, p.a, is_init);
+        low_put_pattern(lc, m, a, r, ir, ctx, p.a, is_init, base);
         return;
     }
     if p.kind == PAT_ARRAY {
@@ -698,12 +710,13 @@ recursive fn low_pat_assign(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
         }
         for i in p.b {
             let pp = a.pat_props[p.a + i];
+            var ref_base: i64 = -1;
             if pp.is_rest {
-                low_pattern_reference(lc, m, a, r, ir, ctx, pp.pat);
+                ref_base = low_pattern_reference(lc, m, a, r, ir, ctx, pp.pat);
                 ir_emit(ir, IR_LOCAL_GET, obj_tmp, 0, 0);
                 ir_emit(ir, IR_LOCAL_GET, excl_tmp, 0, 0);
                 ir_emit(ir, IR_OBJ_REST, 0, 0, 0);
-                low_pat_assign(lc, m, a, r, ir, ctx, pp.pat, is_init);
+                low_put_pattern(lc, m, a, r, ir, ctx, pp.pat, is_init, ref_base);
                 break;
             }
             if (pp.flags & PF_COMPUTED) != 0 {
@@ -717,7 +730,7 @@ recursive fn low_pat_assign(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
                     ir_emit(ir, IR_ARR_PUSH, 0, 0, 0);
                     ir_emit(ir, IR_POP, 0, 0, 0);
                 }
-                low_pattern_reference(lc, m, a, r, ir, ctx, pp.pat);
+                ref_base = low_pattern_reference(lc, m, a, r, ir, ctx, pp.pat);
                 ir_emit(ir, IR_LOCAL_GET, obj_tmp, 0, 0);
                 ir_emit(ir, IR_LOCAL_GET, ktmp, 0, 0);
                 ir_emit(ir, IR_ELEM_GET, 0, 0, 0);
@@ -728,11 +741,11 @@ recursive fn low_pat_assign(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
                     ir_emit(ir, IR_ARR_PUSH, 0, 0, 0);
                     ir_emit(ir, IR_POP, 0, 0, 0);
                 }
-                low_pattern_reference(lc, m, a, r, ir, ctx, pp.pat);
+                ref_base = low_pattern_reference(lc, m, a, r, ir, ctx, pp.pat);
                 ir_emit(ir, IR_LOCAL_GET, obj_tmp, 0, 0);
                 ir_emit(ir, IR_PROP_GET, pp.key_atom, 0, 0);
             }
-            low_pat_assign(lc, m, a, r, ir, ctx, pp.pat, is_init);
+            low_put_pattern(lc, m, a, r, ir, ctx, pp.pat, is_init, ref_base);
         }
         return;
     }
@@ -2585,10 +2598,11 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
             let d = a.var_decls[s.a + j];
             if d.init >= 0 {
                 let target = a.pats[d.pat];
+                let base = low_pattern_reference(lc, m, a, r, ir, ctx, d.pat);
                 if s.resource != 0 { ir_emit(ir, IR_LOCAL_GET, ctx.resource_stack, 0, 0); }
                 low_named_expr(lc, m, a, r, ir, ctx, d.init, if target.kind == PAT_IDENT { target.a } else { -1 });
                 if s.resource != 0 { ir_emit(ir, IR_RESOURCE_ADD, s.resource, 0, 0); }
-                low_pat_assign(lc, m, a, r, ir, ctx, d.pat, true);
+                low_put_pattern(lc, m, a, r, ir, ctx, d.pat, true, base);
             } else if !is_var {
                 ir_emit(ir, IR_UNDEF, 0, 0, 0);
                 low_pat_assign(lc, m, a, r, ir, ctx, d.pat, true);
@@ -2760,8 +2774,9 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         let state = low_alloc_temp(ctx);
         if s.d >= 0 {
             // Annex B permits this only on a simple var in sloppy for-in.
+            let base = low_pattern_reference(lc, m, a, r, ir, ctx, s.a);
             low_named_expr(lc, m, a, r, ir, ctx, s.d, a.pats[s.a].a);
-            low_pat_assign(lc, m, a, r, ir, ctx, s.a, true);
+            low_put_pattern(lc, m, a, r, ir, ctx, s.a, true, base);
         }
         low_expr(lc, m, a, r, ir, ctx, s.b);
         if s.kind == STMT_FOR_IN {
@@ -2843,10 +2858,10 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         }
         let scope = low_open_resources(lc, ir, ctx, s.resource);
         if s.resource != 0 { ir_emit(ir, IR_LOCAL_GET, ctx.resource_stack, 0, 0); }
-        low_pattern_reference(lc, m, a, r, ir, ctx, s.a);
+        let base = low_pattern_reference(lc, m, a, r, ir, ctx, s.a);
         ir_emit(ir, IR_LOCAL_GET, item, 0, 0);
         if s.resource != 0 { ir_emit(ir, IR_RESOURCE_ADD, s.resource, 0, 0); }
-        low_pat_assign(lc, m, a, r, ir, ctx, s.a, vk != VK_NONE);
+        low_put_pattern(lc, m, a, r, ir, ctx, s.a, vk != VK_NONE, base);
         low_stmt(lc, m, a, r, ir, ctx, s.c);
         low_close_resources(lc, ir, ctx, scope);
         if s.kind == STMT_FOR_OF {
