@@ -4,6 +4,7 @@ import model;
 import ast;
 
 struct EeDecl {
+    loop_binding: bool = false,
     atom: i64 = -1,
     is_lex: bool = false,
     is_const: bool = false,
@@ -25,6 +26,8 @@ struct EeCtx {
     allow_super_call: bool = false,
     allow_super_property: bool = false,
     forbid_arguments: bool = false,
+    in_generator: bool = false,
+    var_scope: i64 = 0,
 }
 
 root struct EeChecker {
@@ -91,16 +94,32 @@ fn ee_is_valid_assign_lhs(a: const Ast&, eid: i64) -> bool {
 recursive fn ee_check_pat_exprs(ec: EeChecker&, m: Model&, a: const Ast&, pid: i64, ctx: EeCtx) {
     if pid < 0 { return; }
     let p = a.pats[pid];
-    if p.kind == PAT_ASSIGN {
+    if p.kind == PAT_IDENT {
+        if ctx.strict && ee_is_restricted_strict_ident(p.a) {
+            model_error(m, DIAG_EARLY, p.pos, "invalid strict mode binding or assignment");
+        }
+        if (ctx.strict || ctx.in_generator) && model_atom_bytes(m, p.a) == "yield" {
+            model_error(m, DIAG_EARLY, p.pos, "yield cannot be an identifier in this context");
+        }
+    } else if p.kind == PAT_ASSIGN {
         ee_check_pat_exprs(ec, m, a, p.a, ctx);
         ee_check_expr(ec, m, a, p.b, ctx);
     } else if p.kind == PAT_REST {
+        if p.rest_comma || (p.a >= 0 && a.pats[p.a].kind == PAT_ASSIGN) {
+            model_error(m, DIAG_EARLY, p.pos, "rest element cannot have an initializer or following comma");
+        }
         ee_check_pat_exprs(ec, m, a, p.a, ctx);
     } else if p.kind == PAT_ARRAY {
         for i in p.b { ee_check_pat_exprs(ec, m, a, a.ids[p.a + i], ctx); }
     } else if p.kind == PAT_OBJECT {
         for i in p.b {
             let pp = a.pat_props[p.a + i];
+            if pp.is_rest && pp.pat >= 0 {
+                let target = a.pats[pp.pat];
+                if (pp.flags & PF_SPREAD_COMMA) != 0 || (target.kind != PAT_IDENT && target.kind != PAT_EXPR) {
+                    model_error(m, DIAG_EARLY, target.pos, "invalid object rest target or following comma");
+                }
+            }
             if (pp.flags & PF_COMPUTED) != 0 { ee_check_expr(ec, m, a, pp.key_expr, ctx); }
             ee_check_pat_exprs(ec, m, a, pp.pat, ctx);
         }
@@ -117,6 +136,8 @@ recursive fn ee_check_func(ec: EeChecker&, m: Model&, a: const Ast&, fid: i64, c
         loop_depth: 0,
         switch_depth: 0,
     };
+    fctx.in_generator = (f.flags & FN_GEN) != 0;
+    fctx.var_scope = ec.decls.len;
     // Arrows inherit the surrounding super and arguments bindings.
     if (f.flags & FN_ARROW) != 0 {
         fctx.allow_super_call = ctx.allow_super_call;
@@ -245,7 +266,7 @@ recursive fn ee_check_class(ec: EeChecker&, m: Model&, a: const Ast&, cid: i64, 
             field.forbid_arguments = true;
             if p.val_expr >= 0 { ee_check_expr(ec, m, a, p.val_expr, field); }
         } else if p.kind == PROP_STATIC_BLOCK {
-            let sctx = EeCtx { strict: true, allow_super_property: true, forbid_arguments: true };
+            let sctx = EeCtx { strict: true, allow_super_property: true, forbid_arguments: true, var_scope: ec.decls.len };
             ee_check_stmt(ec, m, a, p.val_expr, sctx, ec.decls.len);
         }
     }
@@ -344,6 +365,30 @@ recursive fn ee_check_expr(ec: EeChecker&, m: Model&, a: const Ast&, eid: i64, c
     }
 }
 
+// A var crosses block boundaries up to the nearest function or static block.
+// Lexical declarations in an inner block may shadow a loop binding.
+fn ee_check_loop_decls(ec: EeChecker&, m: Model&, ctx: EeCtx, start: i64, vk: i64) {
+    for i in ec.decls.len - start {
+        let id = start + i;
+        let d = ec.decls[id];
+        if vk == VK_VAR {
+            var j = ctx.var_scope;
+            while j < start {
+                if ec.decls[j].loop_binding && ec.decls[j].atom == d.atom {
+                    model_error(m, DIAG_EARLY, d.pos, "var conflicts with a lexical loop binding");
+                    break;
+                }
+                j += 1;
+            }
+        } else {
+            ec.decls[id].loop_binding = true;
+            if model_atom_bytes(m, d.atom) == "let" {
+                model_error(m, DIAG_EARLY, d.pos, "lexical loop binding cannot be named let");
+            }
+        }
+    }
+}
+
 recursive fn ee_check_stmt_list(ec: EeChecker&, m: Model&, a: const Ast&, start: i64, count: i64, ctx: EeCtx, scope_mark: i64, block_scope: bool) {
     // First register block-level declarations for duplicate checking.
     for i in count {
@@ -359,7 +404,9 @@ recursive fn ee_check_stmt_list(ec: EeChecker&, m: Model&, a: const Ast&, start:
                 if is_const && d.init < 0 {
                     model_error(m, DIAG_EARLY, d.pos, "missing initializer in const declaration");
                 }
+                let start_decl = ec.decls.len;
                 ee_collect_pat_decls(ec, m, a, d.pat, scope_mark, is_lex, is_const, false, ctx.strict);
+                if vk == VK_VAR && ctx.loop_depth > 0 { ee_check_loop_decls(ec, m, ctx, start_decl, vk); }
             }
         } else if s.kind == STMT_CLASS {
             let c = a.classes[s.a];
@@ -456,6 +503,7 @@ recursive fn ee_check_stmt(ec: EeChecker&, m: Model&, a: const Ast&, sid: i64, c
                         }
                         ee_collect_pat_decls(ec, m, a, d.pat, mark, is_lex, init_s.flags == VK_CONST, false, ctx.strict);
                     }
+                    ee_check_loop_decls(ec, m, ctx, mark, init_s.flags);
                 }
                 ee_check_stmt(ec, m, a, s.a, ctx, mark);
             }
@@ -470,7 +518,18 @@ recursive fn ee_check_stmt(ec: EeChecker&, m: Model&, a: const Ast&, sid: i64, c
         let mark = ec.decls.len;
         let vk = s.flags & 3;
         if vk != VK_NONE {
+            // Annex B permits an initializer only for a simple sloppy var in for-in.
+            if s.d >= 0 && (s.kind == STMT_FOR_OF || ctx.strict || vk != VK_VAR || a.pats[s.a].kind != PAT_IDENT) {
+                model_error(m, DIAG_EARLY, s.pos, "initializer not permitted in loop declaration");
+            } else if s.d >= 0 {
+                ee_check_expr(ec, m, a, s.d, ctx);
+            }
             ee_collect_pat_decls(ec, m, a, s.a, mark, vk != VK_VAR, vk == VK_CONST, false, ctx.strict);
+            ee_check_loop_decls(ec, m, ctx, mark, vk);
+        } else if s.a >= 0 {
+            if a.pats[s.a].kind == PAT_ASSIGN || (s.kind == STMT_FOR_OF && (s.flags & (SF_ASYNC_LHS | SF_AWAIT)) == SF_ASYNC_LHS) {
+                model_error(m, DIAG_EARLY, s.pos, "invalid loop assignment target");
+            }
         }
         ee_check_pat_exprs(ec, m, a, s.a, ctx);
         ee_check_expr(ec, m, a, s.b, ctx);

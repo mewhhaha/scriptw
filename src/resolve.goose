@@ -537,6 +537,7 @@ recursive fn res_stmt(r: Res&, a: const Ast&, sid: i64, func_id: i64, depth: i64
             res_bind_pat(r, a, s.a, bk, func_id, nd, false);
             res_pat_defaults_and_assign(r, a, s.a, func_id, false);
         } else if vk == VK_VAR {
+            if s.d >= 0 { res_expr(r, a, s.d, func_id); }
             res_pat_defaults_and_assign(r, a, s.a, func_id, false);
         } else {
             res_pat_defaults_and_assign(r, a, s.a, func_id, true);

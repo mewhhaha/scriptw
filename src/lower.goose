@@ -1620,6 +1620,11 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         let source = low_alloc_temp(ctx);
         let cursor = low_alloc_temp(ctx);
         let state = low_alloc_temp(ctx);
+        if s.d >= 0 {
+            // Annex B permits this only on a simple var in sloppy for-in.
+            low_expr(lc, m, a, r, ir, ctx, s.d);
+            low_pat_assign(lc, m, a, r, ir, ctx, s.a, true);
+        }
         low_expr(lc, m, a, r, ir, ctx, s.b);
         if s.kind == STMT_FOR_IN {
             ir_emit(ir, IR_KEYS_ARR, 0, 0, 0);

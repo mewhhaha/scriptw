@@ -673,6 +673,24 @@ print(ret(), log.join());
         False,
     ),
     (
+        "loop_binding_scopes_and_initializers",
+        """
+function example(value) {
+    for (var k = value in {}) {}
+    print(k);
+    for (let x of [1]) {
+        { let x = 2; print(x); }
+        function nested() { var x = 3; return x; }
+        print(x, nested());
+    }
+    let async;
+    for ((async) of [4]) print(async);
+}
+example(7);
+""",
+        False,
+    ),
+    (
         "block_functions_and_switch_scope",
         """
 "use strict";
@@ -922,6 +940,12 @@ print(revokedErr);
 
 EARLY_ERROR_TESTS: list[tuple[str, str, bool]] = [
     ("const_missing_init", "const x;\n", False),
+    ("for_of_initializer", "for (const [x] = [] of []) {}", False),
+    ("for_of_var_conflict", "for (let x of []) { if (true) { var x; } }", False),
+    ("for_of_assignment_method", "for ({ get x() {} } of []) {}", False),
+    ("array_rest_comma", "[...x,] = [];", False),
+    ("object_rest_comma", "({...x,} = {});", False),
+    ("strict_pattern_target", '"use strict"; [arguments] = [];', False),
     ("dup_let", "let a = 1; let a = 2;\n", False),
     ("let_and_var_clash", "let a = 1; var a = 2;\n", False),
     ("return_outside_fn", "return 1;\n", False),

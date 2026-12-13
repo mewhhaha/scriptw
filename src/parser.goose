@@ -224,7 +224,7 @@ recursive fn parse_expr_to_pat(a: Ast&, m: Model&, eid: i64) -> i64 {
                 a.id_stack.push(-1);
             } else if a.exprs[elem].kind == EXPR_SPREAD {
                 let inner = parse_expr_to_pat(a, m, a.exprs[elem].a);
-                let rp = ast_add_pat(a, PatNode { kind: PAT_REST, a: inner, pos: a.exprs[elem].pos });
+                let rp = ast_add_pat(a, PatNode { rest_comma: (a.exprs[elem].flags & EF_SPREAD_COMMA) != 0, kind: PAT_REST, a: inner, pos: a.exprs[elem].pos });
                 a.id_stack.push(rp);
             } else {
                 a.id_stack.push(parse_expr_to_pat(a, m, elem));
@@ -239,7 +239,11 @@ recursive fn parse_expr_to_pat(a: Ast&, m: Model&, eid: i64) -> i64 {
             let prop = a.props[e.a + i];
             if prop.kind == PROP_SPREAD {
                 let inner = parse_expr_to_pat(a, m, prop.val_expr);
-                a.pat_prop_stack.push(PatProp { pat: inner, is_rest: true });
+                a.pat_prop_stack.push(PatProp { pat: inner, flags: prop.flags, is_rest: true });
+            } else if prop.kind != PROP_DATA {
+                // Method values store a function index, never an expression index.
+                model_error(m, DIAG_SYNTAX, prop.pos, "method is not an assignment target");
+                break;
             } else {
                 let inner = parse_expr_to_pat(a, m, prop.val_expr);
                 a.pat_prop_stack.push(PatProp {
@@ -733,7 +737,8 @@ recursive fn parse_object_lit(l: Lexer&, m: Model&, a: Ast&, st: ParserState) ->
         if l.cur.kind == TK_ELLIPSIS {
             lex_next(l, m);
             let sp = parse_assign_expr(l, m, a, st, false);
-            a.prop_stack.push(PropNode { kind: PROP_SPREAD, val_expr: sp, pos: ppos });
+            let spread_flags = if l.cur.kind == TK_COMMA { PF_SPREAD_COMMA } else { 0 };
+            a.prop_stack.push(PropNode { kind: PROP_SPREAD, val_expr: sp, flags: spread_flags, pos: ppos });
             if l.cur.kind == TK_COMMA { lex_next(l, m); } else { break; }
             continue;
         }
@@ -831,7 +836,8 @@ recursive fn parse_array_lit(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> 
             let sp_pos = l.cur.start;
             lex_next(l, m);
             let arg = parse_assign_expr(l, m, a, st, false);
-            a.id_stack.push(ast_add_expr(a, ExprNode { kind: EXPR_SPREAD, a: arg, pos: sp_pos }));
+            let spread_flags = if l.cur.kind == TK_COMMA { EF_SPREAD_COMMA } else { 0 };
+            a.id_stack.push(ast_add_expr(a, ExprNode { kind: EXPR_SPREAD, a: arg, flags: spread_flags, pos: sp_pos }));
         } else {
             a.id_stack.push(parse_assign_expr(l, m, a, st, false));
         }
@@ -1287,7 +1293,7 @@ recursive fn parse_for_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i
         let init_stmt = parse_var_decl_stmt(l, m, a, st, vk, true, false);
         let decl_start = a.stmts[init_stmt].a;
         let decl_len = a.stmts[init_stmt].b;
-        if decl_len == 1 && (l.cur.kind == TK_KW_IN || (l.cur.kind == TK_IDENT && l.cur.atom == ATOM_OF)) {
+        if decl_len == 1 && (l.cur.kind == TK_KW_IN || (l.cur.kind == TK_IDENT && l.cur.atom == ATOM_OF && (l.cur.flags & TF_ESCAPED) == 0)) {
             let is_of = l.cur.kind != TK_KW_IN;
             lex_next(l, m);
             let rhs = if is_of { parse_assign_expr(l, m, a, st, false) } else { parse_expr(l, m, a, st, false) };
@@ -1297,7 +1303,7 @@ recursive fn parse_for_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i
             let kind = if is_of { STMT_FOR_OF } else { STMT_FOR_IN };
             var flags = vk;
             if is_await { flags |= SF_AWAIT; }
-            return ast_add_stmt(a, StmtNode { kind: kind, a: pat, b: rhs, c: body, flags: flags, pos: pos });
+            return ast_add_stmt(a, StmtNode { kind: kind, a: pat, b: rhs, c: body, d: a.var_decls[decl_start].init, flags: flags, pos: pos });
         }
         parse_expect(l, m, TK_SEMI, "expected ';' after for initializer");
         var test_e: i64 = -1;
@@ -1310,8 +1316,9 @@ recursive fn parse_for_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i
         return ast_add_stmt(a, StmtNode { kind: STMT_FOR, a: init_stmt, b: test_e, c: upd_e, d: body, pos: pos });
     }
 
+    let starts_async = l.cur.kind == TK_IDENT && l.cur.atom == ATOM_ASYNC && (l.cur.flags & TF_ESCAPED) == 0;
     let init_e = parse_expr(l, m, a, st, true);
-    if l.cur.kind == TK_KW_IN || (l.cur.kind == TK_IDENT && l.cur.atom == ATOM_OF) {
+    if l.cur.kind == TK_KW_IN || (l.cur.kind == TK_IDENT && l.cur.atom == ATOM_OF && (l.cur.flags & TF_ESCAPED) == 0) {
         let is_of = l.cur.kind != TK_KW_IN;
         lex_next(l, m);
         let rhs = if is_of { parse_assign_expr(l, m, a, st, false) } else { parse_expr(l, m, a, st, false) };
@@ -1320,6 +1327,7 @@ recursive fn parse_for_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i
         let pat = parse_expr_to_pat(a, m, init_e);
         let kind = if is_of { STMT_FOR_OF } else { STMT_FOR_IN };
         var flags: i64 = VK_NONE;
+        if starts_async && init_e >= 0 && a.exprs[init_e].kind == EXPR_IDENT { flags |= SF_ASYNC_LHS; }
         if is_await { flags |= SF_AWAIT; }
         return ast_add_stmt(a, StmtNode { kind: kind, a: pat, b: rhs, c: body, flags: flags, pos: pos });
     }

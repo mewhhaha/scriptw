@@ -41,6 +41,7 @@ const EF_PAT_TARGET: i64 = 8;
 const EF_PRIVATE: i64 = 16;
 const EF_DELEGATE: i64 = 32;
 const EF_PAREN: i64 = 64;
+const EF_SPREAD_COMMA: i64 = 128; // invalid if reinterpreted as a rest target
 
 // Unary operators.
 const UOP_PLUS: i64 = 1;
@@ -107,8 +108,8 @@ const STMT_IF: i64 = 5;         // a = test_expr, b = cons_stmt, c = alt_stmt (-
 const STMT_WHILE: i64 = 6;      // a = test_expr, b = body_stmt
 const STMT_DO_WHILE: i64 = 7;   // a = body_stmt, b = test_expr
 const STMT_FOR: i64 = 8;        // a = init_stmt_or_expr (-1), b = test_expr (-1), c = update_expr (-1), d = body_stmt, flags: SF_INIT_EXPR
-const STMT_FOR_IN: i64 = 9;     // a = lhs_pat_or_expr, b = rhs_expr, c = body_stmt, flags: VK_* (0=expr, 1=var, 2=let, 3=const)
-const STMT_FOR_OF: i64 = 10;    // a = lhs_pat_or_expr, b = rhs_expr, c = body_stmt, flags: VK_* | SF_AWAIT
+const STMT_FOR_IN: i64 = 9;     // a = lhs_pat_or_expr, b = rhs_expr, c = body_stmt, d = decl initializer, flags: VK_* (0=expr, 1=var, 2=let, 3=const)
+const STMT_FOR_OF: i64 = 10;    // a = lhs_pat_or_expr, b = rhs_expr, c = body_stmt, d = decl initializer, flags: VK_* | SF_AWAIT
 const STMT_SWITCH: i64 = 11;    // a = disc_expr, b = cases_start, c = cases_len (ast.cases)
 const STMT_BREAK: i64 = 12;     // a = label_atom (-1)
 const STMT_CONTINUE: i64 = 13;  // a = label_atom (-1)
@@ -132,6 +133,7 @@ const VK_CONST: i64 = 3;
 
 const SF_INIT_EXPR: i64 = 1;
 const SF_AWAIT: i64 = 16;
+const SF_ASYNC_LHS: i64 = 64; // unparenthesized async before of
 const SF_EXPORT_STMT: i64 = 32;
 
 // Pattern kinds.
@@ -155,6 +157,7 @@ const PF_COMPUTED: i64 = 1;
 const PF_STATIC: i64 = 2;
 const PF_PRIVATE: i64 = 4;
 const PF_SHORTHAND: i64 = 8;
+const PF_SPREAD_COMMA: i64 = 16;
 
 // Function flags.
 const FN_ARROW: i64 = 1;
@@ -196,6 +199,7 @@ struct VarDecl {
 }
 
 struct PatNode {
+    rest_comma: bool = false,
     kind: i64 = 0,
     a: i64 = -1,
     b: i64 = -1,
