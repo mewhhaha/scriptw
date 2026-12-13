@@ -48,13 +48,17 @@ fn w_date_clip(b: u8[>..]&) {
     w_else(b); w_f64_const(b, 0.0 / 0.0); w_end(b); w_local_set(b, 21);
 }
 
+fn w_normalize_month(b: u8[>..]&) {
+    w_local_get(b, 25); w_f64_const(b, 12.0); w_f64_div(b); w_f64_floor(b); w_local_set(b, 22);
+    w_local_get(b, 25); w_local_get(b, 22); w_f64_const(b, 12.0); w_f64_mul(b); w_f64_sub(b); w_local_set(b, 25);
+    w_local_get(b, 24); w_local_get(b, 22); w_f64_add(b); w_local_set(b, 24);
+}
+
 // MakeDay and MakeTime. Normalize months before applying the leap-year
 // correction. Other overflows carry naturally through the millisecond sum.
 fn w_civil_join(b: u8[>..]&) {
     for k in 7 { w_local_get(b, 24 + k); w_f64_trunc(b); w_local_set(b, 24 + k); }
-    w_local_get(b, 25); w_f64_const(b, 12.0); w_f64_div(b); w_f64_floor(b); w_local_set(b, 22);
-    w_local_get(b, 25); w_local_get(b, 22); w_f64_const(b, 12.0); w_f64_mul(b); w_f64_sub(b); w_local_set(b, 25);
-    w_local_get(b, 24); w_local_get(b, 22); w_f64_add(b); w_local_set(b, 24);
+    w_normalize_month(b);
     w_local_get(b, 25); w_f64_const(b, 2.0); w_f64_lt(b);
     w_if(b, WT_VOID);
         w_local_get(b, 24); w_f64_const(b, 1.0); w_f64_sub(b); w_local_set(b, 24);

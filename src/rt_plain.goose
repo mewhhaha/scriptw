@@ -641,9 +641,7 @@ fn w_plain_add(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_f64_const(b, -1.0); w_f64_const(b, 1.0); w_is_op(b, BI_PLAIN_SUBTRACT); w_select(b);
             w_f64_mul(b); w_f64_add(b); w_local_set(b, if k == 2 { 35 } else { 24 + k });
         }
-        w_local_get(b, 25); w_f64_const(b, 12.0); w_f64_div(b); w_f64_floor(b); w_local_set(b, 22);
-        w_local_get(b, 25); w_local_get(b, 22); w_f64_const(b, 12.0); w_f64_mul(b); w_f64_sub(b); w_local_set(b, 25);
-        w_local_get(b, 24); w_local_get(b, 22); w_f64_add(b); w_local_set(b, 24);
+        w_normalize_month(b);
         w_plain_regulate_day(b, wm, rt, m);
         w_local_get(b, 26); w_local_get(b, 35); w_f64_add(b); w_local_set(b, 26);
         for k in 4 { w_f64_const(b, 0.0); w_local_set(b, 27 + k); }
