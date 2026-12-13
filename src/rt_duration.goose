@@ -1044,7 +1044,8 @@ fn w_duration_difference(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 11); w_i32_const(b, OK_PLAIN_TIME); w_i32_eq(b); w_i32_or(b); w_duration_range(b, wm, rt, m);
         w_local_get(b, 11); w_i32_const(b, OK_ZONED); w_i32_eq(b);
         w_if(b, WT_VOID);
-            w_local_get(b, 9); w_i32_load(b, 28); w_local_get(b, 19); w_i32_wrap_i64(b); w_i32_load(b, 28);
+            w_local_get(b, 9); w_i32_load(b, 28); w_call(b, rt.fn_zone_primary);
+            w_local_get(b, 19); w_i32_wrap_i64(b); w_i32_load(b, 28); w_call(b, rt.fn_zone_primary);
             w_i32_ne(b); w_duration_range(b, wm, rt, m);
             // Check the far boundary before selecting the nearer result.
             // A whole-day increment is exact on a constant-offset timeline.

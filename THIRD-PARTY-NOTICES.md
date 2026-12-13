@@ -89,6 +89,15 @@ dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 ```
 
+## Time zone data
+
+`src/zone_data.goose` contains tables derived from the public-domain
+[IANA Time Zone Database 2026a](https://data.iana.org/time-zones/releases/tzdata2026a.tar.gz)
+and Scriptw's pinned identifier catalogue. To regenerate, run
+`python3 scripts/generate_zones.py` with CPython and `zic`. The generator
+verifies the input hashes and reads the two data files from commit
+`999ae6f23` or from a directory supplied with `--input-dir`.
+
 ## Build toolchains (not vendored in Git)
 
 `./build.sh` uses prebuilt release binaries (or local sibling checkouts) of:

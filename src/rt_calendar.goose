@@ -574,8 +574,6 @@ fn cal_regular_fields(b: u8[>..]&, rt: const RtPlan&) {
             cal_is(b, CAL_CIVIL); cal_is(b, CAL_TBLA); w_i32_or(b); cal_is(b, CAL_UMALQURA); w_i32_or(b); w_select(b); w_f64_eq(b); w_end(b);
             w_if(b, WT_I64); w_i64_const(b, JS_TRUE); w_else(b); w_i64_const(b, JS_FALSE); w_end(b); w_return(b);
         w_end(b);
-        w_is_op(b, BI_ZONE_YEAROFWEEK); w_is_op(b, BI_ZONE_WEEKOFYEAR); w_i32_or(b);
-        w_if(b, WT_VOID); w_i64_const(b, JS_UNDEF); w_return(b); w_end(b);
     w_end(b);
 }
 

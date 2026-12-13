@@ -289,13 +289,16 @@ fn emit_instant_parse(wm: WasmModule&, rt: const RtPlan&, zoned: bool) {
     date_is(b, 84); date_is(b, 116); w_i32_or(b); date_is(b, 32); w_i32_or(b);
     w_if(b, WT_VOID); date_advance(b, 1); instant_time(b, false);
     w_else(b);
-        if zoned { date_is(b, 91); w_i32_eqz(b); date_reject(b); }
+        if zoned { date_is(b, 91); w_i32_eqz(b); date_reject(b); w_local_get(b, 1); w_i32_const(b, 4); w_i32_store(b, 24); }
         else { w_f64_const(b, 0.0 / 0.0); w_return(b); }
     w_end(b);
     date_sign(b);
     w_if(b, WT_VOID);
+        if zoned { w_local_get(b, 5); w_f64_convert_i32_u(b); w_local_set(b, 38); }
         date_advance(b, 1); instant_time(b, true);
         if zoned {
+            // An offset containing seconds must match exactly, even :00.
+            w_local_get(b, 5); w_f64_convert_i32_u(b); w_local_get(b, 38); w_f64_sub(b); w_local_set(b, 38);
             // Matching a candidate offset (reject or prefer) requires
             // computing the epoch day of the unadjusted wall time first.
             // Use and ignore can apply their chosen offset directly.
@@ -305,34 +308,31 @@ fn emit_instant_parse(wm: WasmModule&, rt: const RtPlan&, zoned: bool) {
                 w_local_get(b, 25); w_f64_const(b, 3.0); w_f64_eq(b); w_i32_and(b);
                 w_local_get(b, 26); w_f64_const(b, 19.0); w_f64_eq(b); w_i32_and(b); date_reject(b);
             w_end(b);
-            w_local_get(b, 1); w_i32_load(b, 16); w_i32_eqz(b);
+            // Non-use policies start with wall time. Keep a supplied
+            // candidate in seconds for the reject/prefer round trip.
+            w_local_get(b, 1); w_i32_load(b, 16); w_i32_const(b, 1); w_i32_ne(b);
             w_if(b, WT_VOID);
-                // Fixed zones reject a numeric offset inconsistent with the ID.
-                w_local_get(b, 32); w_f64_const(b, 60.0); w_f64_mul(b); w_local_get(b, 33); w_f64_add(b);
+                w_local_get(b, 32); w_f64_const(b, 3600.0); w_f64_mul(b);
+                w_local_get(b, 33); w_f64_const(b, 60.0); w_f64_mul(b); w_f64_add(b);
+                w_local_get(b, 34); w_f64_add(b); w_local_get(b, 35); w_f64_const(b, 1000000000.0); w_f64_div(b); w_f64_add(b);
                 w_local_get(b, 10); w_if(b, WT_F64); w_f64_const(b, -1.0); w_else(b); w_f64_const(b, 1.0); w_end(b);
-                w_f64_mul(b); w_local_get(b, 1); w_f64_load(b, 8); w_f64_ne(b); date_reject(b);
-                w_local_get(b, 34); w_local_get(b, 35); w_f64_add(b); w_f64_const(b, 0.0); w_f64_ne(b); date_reject(b);
-            w_end(b);
-            // With prefer or ignore, the fixed zone uniquely determines
-            // the offset. With use, keep the supplied numeric offset.
-            w_local_get(b, 1); w_i32_load(b, 16); w_i32_const(b, 2); w_i32_ge_u(b);
-            w_if(b, WT_VOID);
-                w_local_get(b, 1); w_f64_load(b, 8); w_local_set(b, 33);
-                w_i32_const(b, 0); w_local_set(b, 10);
-                for k in 3 { w_f64_const(b, 0.0); w_local_set(b, if k == 0 { 32 } else { 33 + k }); }
-            w_end(b);
+                w_f64_mul(b); w_local_set(b, 37);
+                w_f64_const(b, 1.0); w_f64_const(b, 2.0); w_local_get(b, 1); w_i32_load(b, 16);
+                w_i32_const(b, 2); w_i32_eq(b); w_select(b); w_local_set(b, 36);
+            w_else(b);
         }
         for k in 4 {
             w_local_get(b, 27 + k); w_local_get(b, 32 + k); w_local_get(b, 10);
             w_if(b, WT_F64); w_f64_const(b, 1.0); w_else(b); w_f64_const(b, -1.0); w_end(b);
             w_f64_mul(b); w_f64_add(b); w_local_set(b, 27 + k);
         }
+        if zoned { w_end(b); }
     w_else(b);
         date_is(b, 90); date_is(b, 122); w_i32_or(b);
         w_if(b, WT_VOID); date_advance(b, 1);
         w_else(b);
             if zoned {
-                w_local_get(b, 28); w_local_get(b, 1); w_f64_load(b, 8); w_f64_sub(b); w_local_set(b, 28);
+                w_f64_const(b, 1.0); w_local_set(b, 36);
             } else { w_f64_const(b, 0.0 / 0.0); w_return(b); }
         w_end(b);
     w_end(b);
@@ -342,20 +342,46 @@ fn emit_instant_parse(wm: WasmModule&, rt: const RtPlan&, zoned: bool) {
     w_local_get(b, 30); w_f64_const(b, 1000000.0); w_f64_div(b); w_f64_floor(b); w_local_set(b, 23);
     w_local_get(b, 1); w_local_get(b, 30); w_local_get(b, 23); w_f64_const(b, 1000000.0); w_f64_mul(b); w_f64_sub(b);
     w_i32_trunc_sat_f64_u(b); w_i32_store(b, 0);
-    w_local_get(b, 23); w_local_set(b, 30); w_date_join(b);
+    w_local_get(b, 23); w_local_set(b, 30); w_civil_join(b);
+    if zoned {
+        w_local_get(b, 36); w_f64_const(b, 0.0); w_f64_ne(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 1); w_i32_load(b, 8); w_local_set(b, 5);
+            w_local_get(b, 36); w_f64_const(b, 2.0); w_f64_eq(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 5); w_local_get(b, 21); w_local_get(b, 37); w_f64_const(b, 1000.0); w_f64_mul(b); w_f64_sub(b);
+                w_i32_const(b, 0); w_call(b, rt.fn_zone_query); w_local_tee(b, 22); w_local_get(b, 37); w_f64_eq(b);
+                // ISO strings may carry the nearest whole minute to an LMT offset.
+                w_local_get(b, 22); w_f64_abs(b); w_f64_const(b, 30.0); w_f64_add(b); w_f64_const(b, 60.0);
+                w_f64_div(b); w_f64_floor(b); w_f64_const(b, 60.0); w_f64_mul(b);
+                w_local_get(b, 22); w_f64_const(b, 0.0); w_f64_lt(b);
+                w_if(b, WT_F64); w_f64_const(b, -1.0); w_else(b); w_f64_const(b, 1.0); w_end(b);
+                w_f64_mul(b); w_local_get(b, 37); w_f64_eq(b);
+                w_local_get(b, 38); w_f64_const(b, 6.0); w_f64_le(b); w_i32_and(b); w_i32_or(b);
+                w_if(b, WT_VOID);
+                    w_local_get(b, 21); w_local_get(b, 22); w_f64_const(b, 1000.0); w_f64_mul(b); w_f64_sub(b); w_local_set(b, 21);
+                    w_br(b, 2);
+                w_end(b);
+                w_local_get(b, 1); w_i32_load(b, 16); w_i32_eqz(b); date_reject(b);
+            w_end(b);
+            w_local_get(b, 5); w_local_get(b, 21); w_local_get(b, 1); w_i32_load(b, 24); w_call(b, rt.fn_zone_wall); w_local_set(b, 21);
+        w_end(b);
+    }
+    w_date_clip(b);
     w_local_get(b, 21); w_f64_const(b, 8640000000000000.0); w_f64_eq(b);
     w_local_get(b, 1); w_i32_load(b, 0); w_i32_eqz(b); w_i32_eqz(b); w_i32_and(b); date_reject(b);
     w_local_get(b, 21);
-    wm_set_func_body(wm, if zoned { rt.fn_zoned_parse } else { rt.fn_instant_parse }, 13, 6, 15, b[..]);
+    wm_set_func_body(wm, if zoned { rt.fn_zoned_parse } else { rt.fn_instant_parse }, 13, 6, 18, b[..]);
 }
 
-// Parse an offset zone, optionally supplied as a date-time string.
-// Return a signed count of minutes or NaN for an invalid identifier.
+// Parse a time zone, optionally supplied as a date-time string.
+// Return its zone code, or NaN for an invalid identifier.
 fn emit_zone_offset(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
     w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 5); w_i32_load(b, 0);
     date_advance(b, 8); w_local_get(b, 5); w_i32_add(b); w_local_set(b, 6);
     w_local_get(b, 6); w_local_get(b, 5); w_i32_sub(b); w_i32_const(b, 7); w_i32_gt_u(b);
+    instant_digit(b); date_sign(b); w_i32_or(b); w_i32_and(b);
     w_if(b, WT_VOID);
         date_read_year(b, true); date_is(b, 45); w_local_tee(b, 11); w_if(b, WT_VOID); date_advance(b, 1); w_end(b);
         date_read(b, 25, 2, 2, 12);
@@ -379,8 +405,6 @@ fn emit_zone_offset(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     // ZonedDateTime requires an annotation. A bare zone identifier
     // remains valid in a timeZone option.
     w_i32_const(b, MEM_TMP_BUF); w_local_get(b, 13); w_i32_store(b, 4);
-    // Preserve the difference between UTC and an explicit +00:00.
-    w_i32_const(b, MEM_TMP_BUF); w_i32_const(b, 0); w_i32_store(b, 0);
     date_sign(b);
     w_if(b, WT_VOID);
         date_advance(b, 1); date_read(b, 22, 2, 2, 23);
@@ -392,14 +416,17 @@ fn emit_zone_offset(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 22); w_f64_const(b, 60.0); w_f64_mul(b); w_local_get(b, 23); w_f64_add(b); w_local_set(b, 21);
         w_local_get(b, 10); w_if(b, WT_VOID); w_local_get(b, 21); w_f64_neg(b); w_local_set(b, 21); w_end(b);
     w_else(b);
-        w_i32_const(b, MEM_TMP_BUF); w_i32_const(b, 1); w_i32_store(b, 0);
-        w_local_get(b, 12); w_i32_eqz(b); w_i32_eqz(b); date_is(b, 90); date_is(b, 122); w_i32_or(b); w_i32_and(b);
-        w_if(b, WT_VOID); date_advance(b, 1);
+        w_local_get(b, 12); w_i32_eqz(b); w_i32_eqz(b); w_local_get(b, 13); w_i32_eqz(b); w_i32_and(b);
+        date_is(b, 90); date_is(b, 122); w_i32_or(b); w_i32_and(b);
+        w_if(b, WT_VOID); date_advance(b, 1); w_f64_const(b, 1440.0); w_local_set(b, 21);
         w_else(b);
-            for k in 3 {
-                date_peek(b); w_i32_const(b, 32); w_i32_or(b);
-                w_i32_const(b, if k == 0 { 117 } else if k == 1 { 116 } else { 99 }); w_i32_ne(b); date_reject(b); date_advance(b, 1);
-            }
+            w_local_get(b, 5); w_local_set(b, 7);
+            w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                w_local_get(b, 5); w_local_get(b, 6); w_i32_ge_u(b); w_br_if(b, 1);
+                date_is(b, 93); w_br_if(b, 1); date_advance(b, 1); w_br(b, 0);
+            w_end(b); w_end(b);
+            w_local_get(b, 7); w_local_get(b, 5); w_call(b, rt.fn_zone_lookup); w_local_tee(b, 7); w_i32_eqz(b); date_reject(b);
+            w_local_get(b, 7); w_f64_convert_i32_u(b); w_local_set(b, 21);
         w_end(b);
     w_end(b);
     w_local_get(b, 13); w_if(b, WT_VOID);
@@ -645,12 +672,24 @@ fn instant_round(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, plain: bo
     w_local_get(b, 34); w_local_get(b, 23); w_f64_const(b, 1000000.0); w_f64_mul(b); w_f64_sub(b); w_local_set(b, 34);
 }
 
-fn instant_offset_text(b: u8[>..]&) {
+// Offset getters retain historical seconds. ISO strings round to minutes.
+fn instant_offset_text(b: u8[>..]&, exact: bool) {
+    if !exact {
+        w_local_get(b, 14); w_i32_const(b, -30); w_i32_const(b, 30);
+        w_local_get(b, 14); w_i32_const(b, 0); w_i32_lt_s(b); w_select(b); w_i32_add(b);
+        w_i32_const(b, 60); w_i32_div_s(b); w_i32_const(b, 60); w_i32_mul(b); w_local_set(b, 14);
+    }
     w_local_get(b, 14); w_i32_const(b, 0); w_i32_lt_s(b);
     w_if(b, WT_VOID); w_date_char(b, 45); w_else(b); w_date_char(b, 43); w_end(b);
-    w_local_get(b, 14); w_i32_const(b, 60); w_i32_div_s(b); w_f64_convert_i32_s(b); w_local_set(b, 27);
-    w_local_get(b, 14); w_i32_const(b, 60); w_i32_rem_s(b); w_f64_convert_i32_s(b); w_local_set(b, 28);
+    w_local_get(b, 14); w_i32_const(b, 3600); w_i32_div_s(b); w_f64_convert_i32_s(b); w_local_set(b, 27);
+    w_local_get(b, 14); w_i32_const(b, 60); w_i32_div_s(b); w_i32_const(b, 60); w_i32_rem_s(b); w_f64_convert_i32_s(b); w_local_set(b, 28);
     w_date_digits(b, 27, 2); w_date_char(b, 58); w_date_digits(b, 28, 2);
+    if exact {
+        w_local_get(b, 14); w_i32_const(b, 60); w_i32_rem_s(b); w_local_tee(b, 6);
+        w_if(b, WT_VOID); w_local_get(b, 6); w_f64_convert_i32_s(b); w_local_set(b, 29);
+            w_date_char(b, 58); w_date_digits(b, 29, 2);
+        w_end(b);
+    }
 }
 
 fn instant_clock_text(b: u8[>..]&) {
@@ -678,7 +717,7 @@ fn instant_clock_text(b: u8[>..]&) {
 }
 
 fn instant_text(b: u8[>..]&, rt: const RtPlan&) {
-    w_local_get(b, 21); w_local_get(b, 14); w_f64_convert_i32_s(b); w_f64_const(b, 60000.0); w_f64_mul(b); w_f64_add(b); w_local_set(b, 21);
+    w_local_get(b, 21); w_local_get(b, 14); w_f64_convert_i32_s(b); w_f64_const(b, 1000.0); w_f64_mul(b); w_f64_add(b); w_local_set(b, 21);
     w_date_split(b);
     w_i32_const(b, MEM_TMP_BUF); w_local_set(b, 5);
     w_date_year_text(b, true); w_date_char(b, 45); w_date_digits(b, 25, 2); w_date_char(b, 45);
@@ -687,7 +726,7 @@ fn instant_text(b: u8[>..]&, rt: const RtPlan&) {
     w_local_get(b, 13);
     w_if(b, WT_VOID);
         w_local_get(b, 13); w_i32_const(b, 1); w_i32_eq(b);
-        w_if(b, WT_VOID); instant_offset_text(b); w_end(b);
+        w_if(b, WT_VOID); instant_offset_text(b, false); w_end(b);
     w_else(b); w_date_char(b, 90); w_end(b);
     w_i32_const(b, MEM_TMP_BUF); w_local_get(b, 5); w_i32_const(b, MEM_TMP_BUF); w_i32_sub(b);
     w_call(b, rt.fn_str_alloc);
@@ -705,6 +744,7 @@ fn emit_instant_format(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_call(b, rt.fn_big_add); w_big_tag(b); w_local_set(b, 15);
         w_timestamp_new(b, wm, rt, m, false);
     w_end(b);
+    w_local_get(b, 14); w_local_get(b, 21); w_i32_const(b, 0); w_call(b, rt.fn_zone_query); w_i32_trunc_sat_f64_s(b); w_local_set(b, 14);
     instant_text(b, rt);
     wm_set_func_body(wm, rt.fn_instant_format, 10, 6, 16, b[..]);
 }

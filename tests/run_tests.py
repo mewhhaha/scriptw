@@ -2337,6 +2337,37 @@ SyntaxError
             failed += 1
             print(f"  [FAIL] uint8array_codecs ({runner}) rc={rc} out={output!r} error={error!r}")
 
+    zones = """
+        const Z = Temporal.ZonedDateTime;
+        const ny = Z.from("2024-03-10T01:00[america/new_york]");
+        print(ny.timeZoneId, ny.hoursInDay, ny.add("P1D").hour, ny.add("PT24H").hour);
+        const fold = Z.from("2024-11-03T01:30[US/Eastern]", {disambiguation:"later"});
+        print(fold.offset, fold.hoursInDay, fold.equals(fold.withTimeZone("America/New_York")));
+        print(fold.with({minute:31}).offset, fold.with({minute:31},{offset:"ignore"}).offset);
+        const next = ny.getTimeZoneTransition("next");
+        print(next.toString(), next.subtract({nanoseconds:1}).offset);
+        print(Z.from("1970-01-01T12:00-00:45[Africa/Monrovia]").offset);
+        print(Z.from("2500-07-01[Europe/Berlin]").offset);
+        try { Z.from("2024-03-10T02:30[America/New_York]", {disambiguation:"reject"}); }
+        catch(e) { print(e.name); }
+    """
+    expected = """America/New_York 23 1 2
+-05:00 25 true
+-05:00 -04:00
+2024-03-10T03:00:00-04:00[America/New_York] -05:00
+-00:44:30
++02:00
+RangeError
+"""
+    for runner in ("wtime-aot", "node"):
+        rc, output, error = run_scriptw(zones, False, runner)
+        if rc == 0 and output == expected:
+            passed += 1
+            print(f"  [PASS] temporal_zones ({runner})")
+        else:
+            failed += 1
+            print(f"  [FAIL] temporal_zones ({runner}) rc={rc} out={output!r} error={error!r}")
+
     calendars = """
         const d = Temporal.PlainDate.from("2019-04-30[u-ca=japanese]");
         print(d.era, d.eraYear, d.add({ days: 1 }).era, d.toString());
