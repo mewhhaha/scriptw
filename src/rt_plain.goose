@@ -2,6 +2,7 @@
 // There is no implicit time zone conversion. PlainTime uses 1970-01-01
 // internally and PlainDate is normalized to midnight.
 import std;
+import rt_calendar;
 import model;
 import wasm_enc;
 import rt_layout;
@@ -224,7 +225,8 @@ fn w_plain_new(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get); w_local_set(b, 16);
         w_is_objlike_local(b, 16); w_if(b, WT_VOID); w_local_get(b, 16); w_i32_wrap_i64(b); w_local_set(b, 9); w_end(b);
     w_end(b);
-    w_local_get(b, 9); w_call(b, rt.fn_new_obj); w_local_tee(b, 19); w_i32_wrap_i64(b); w_local_set(b, 9);
+    w_plain_kind(b, OK_PLAIN_TIME); w_if(b, WT_VOID); w_f64_const(b, 0.0); w_local_set(b, 37); w_end(b);
+    cal_alloc(b, rt); w_local_tee(b, 19); w_i32_wrap_i64(b); w_local_set(b, 9);
     w_local_get(b, 9); w_local_get(b, 12); w_i32_store(b, 0);
     w_local_get(b, 9); w_local_get(b, 34); w_i32_trunc_sat_f64_u(b); w_i32_store(b, 24);
     w_bi_case(b, BI_PLAIN_REFERENCE);
@@ -277,7 +279,7 @@ fn w_partial_ctor(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         for k in 2 { w_bi_arg(b, k); w_local_set(b, 15); w_plain_number(b, wm, rt, m, 24 + k); }
         w_f64_const(b, 1.0); w_local_set(b, 26);
     w_end(b);
-    w_iso_calendar(b, wm, rt, m, 2);
+    w_ctor_calendar(b, wm, rt, m, 2);
     w_bi_arg(b, 3); w_local_tee(b, 15); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
     w_if(b, WT_VOID);
         w_plain_kind(b, OK_MONTH_DAY);
@@ -325,7 +327,7 @@ fn w_plain_ctor(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_else(b);
             for k in 3 { w_bi_arg(b, k); w_local_set(b, 15); w_plain_number(b, wm, rt, m, 24 + k); }
             w_plain_kind(b, OK_PLAIN_DATE);
-            w_if(b, WT_VOID); w_iso_calendar(b, wm, rt, m, 3); w_end(b);
+            w_if(b, WT_VOID); w_ctor_calendar(b, wm, rt, m, 3); w_end(b);
         w_end(b);
         w_plain_kind(b, OK_PLAIN_DATE); w_i32_eqz(b);
         w_if(b, WT_VOID);
@@ -334,7 +336,7 @@ fn w_plain_ctor(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 w_local_tee(b, 15); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
                 w_if(b, WT_VOID); w_plain_number(b, wm, rt, m, 27 + k); w_end(b);
             }
-            w_plain_kind(b, OK_PLAIN_DATETIME); w_if(b, WT_VOID); w_iso_calendar(b, wm, rt, m, 9); w_end(b);
+            w_plain_kind(b, OK_PLAIN_DATETIME); w_if(b, WT_VOID); w_ctor_calendar(b, wm, rt, m, 9); w_end(b);
         w_end(b);
     w_end(b);
     w_i32_const(b, 1); w_local_set(b, 13);
@@ -342,6 +344,7 @@ fn w_plain_ctor(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
 }
 
 fn w_plain_read(b: u8[>..]&) {
+    cal_read(b, 9);
     w_local_get(b, 9); w_f64_load(b, 40); w_local_set(b, 21);
     w_local_get(b, 9); w_i32_load(b, 24); w_f64_convert_i32_u(b); w_local_set(b, 34);
 }
@@ -354,14 +357,15 @@ fn w_plain_calendar(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         for k in 5 {
             if k != 2 { w_local_get(b, 5); w_i32_const(b, OK_PLAIN_DATE + k); w_i32_eq(b); w_i32_or(b); }
         }
-        w_if(b, WT_VOID); w_push_static_str(b, wm, rt, m, "iso8601"); w_local_set(b, 15); w_end(b);
+        w_if(b, WT_VOID); w_local_get(b, 15); w_i32_wrap_i64(b); w_local_set(b, 5); cal_read(b, 5); cal_string(b, wm, rt, m); w_local_set(b, 15); w_end(b);
     w_end(b);
     w_has_tag_local(b, 15, TAG_STR); w_i32_eqz(b);
     w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected calendar identifier"); w_end(b);
     w_i32_const(b, BI_STR_TO_LOWER); w_local_get(b, 15); w_local_get(b, 2); w_i32_const(b, 0);
     w_i64_const(b, JS_UNDEF); w_call(b, rt.fn_call_builtin); w_local_set(b, 15);
-    instant_is(b, wm, rt, m, "iso8601"); w_i32_eqz(b);
+    cal_lookup(b, wm, rt, m, 15); cal_is(b, -1);
     w_if(b, WT_VOID);
+        w_f64_const(b, 0.0); w_local_set(b, 37);
         w_i32_const(b, MEM_TMP_BUF); w_i32_const(b, 0); w_i32_store(b, 4);
         w_local_get(b, 15); w_i32_const(b, MEM_TMP_BUF); w_call(b, rt.fn_plain_parse);
         w_local_tee(b, 35); w_local_get(b, 35); w_f64_ne(b);
@@ -462,6 +466,7 @@ fn w_plain_bag(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_tee(b, 15); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
             w_if(b, WT_VOID);
                 w_plain_number(b, wm, rt, m, 24 + k);
+                if k == 0 { cal_year(b, true); w_local_set(b, 24); }
                 if k == 1 { w_i32_const(b, 1); w_local_set(b, 10); }
                 if k == 1 || k == 2 {
                     w_local_get(b, 24 + k); w_f64_const(b, 1.0); w_f64_lt(b); w_instant_check(b, wm, rt, m);
@@ -600,7 +605,8 @@ fn w_plain_compare(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 34); w_local_set(b, 21); w_local_get(b, 9); w_i32_load(b, 24); w_f64_convert_i32_u(b); w_local_set(b, 22);
     w_end(b);
     w_bi_case(b, BI_PLAIN_EQUALS);
-        w_i64_const(b, JS_TRUE); w_i64_const(b, JS_FALSE); w_local_get(b, 21); w_local_get(b, 22); w_f64_eq(b); w_select(b); w_return(b);
+        w_i64_const(b, JS_TRUE); w_i64_const(b, JS_FALSE); w_local_get(b, 21); w_local_get(b, 22); w_f64_eq(b);
+        w_local_get(b, 9); w_i32_load(b, 48); w_f64_convert_i32_u(b); w_local_get(b, 37); w_f64_eq(b); w_i32_and(b); w_select(b); w_return(b);
     w_end(b);
     w_local_get(b, 21); w_local_get(b, 22); w_f64_gt(b); w_local_get(b, 21); w_local_get(b, 22); w_f64_lt(b);
     w_i32_sub(b); w_f64_convert_i32_s(b); w_call(b, rt.fn_box_f64); w_return(b);
@@ -629,6 +635,7 @@ fn w_plain_clock_options(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
 
 fn w_plain_text(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_i32_const(b, -1); w_local_set(b, 10);
+    cal_is(b, CAL_ISO); w_i32_eqz(b); w_local_set(b, 13);
     w_bi_case(b, BI_PLAIN_STRING);
         w_plain_kind(b, OK_PLAIN_TIME); w_i32_eqz(b);
         w_if(b, WT_VOID);
@@ -640,7 +647,8 @@ fn w_plain_text(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 w_if(b, WT_VOID);
                     instant_str(b, wm, rt, m);
                     w_block(b, WT_VOID);
-                        instant_is(b, wm, rt, m, "auto"); instant_is(b, wm, rt, m, "never"); w_i32_or(b); w_br_if(b, 0);
+                        instant_is(b, wm, rt, m, "auto"); w_br_if(b, 0);
+                        instant_is(b, wm, rt, m, "never"); w_if(b, WT_VOID); w_i32_const(b, 0); w_local_set(b, 13); w_br(b, 1); w_end(b);
                         instant_is(b, wm, rt, m, "always"); w_if(b, WT_VOID); w_i32_const(b, 1); w_local_set(b, 13); w_br(b, 1); w_end(b);
                         instant_is(b, wm, rt, m, "critical"); w_if(b, WT_VOID); w_i32_const(b, 2); w_local_set(b, 13); w_br(b, 1); w_end(b);
                         big_error(b, wm, rt, m, 3, "Invalid calendarName");
@@ -667,8 +675,7 @@ fn w_plain_text(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_call(b, rt.fn_str_alloc); w_local_set(b, 15);
     w_local_get(b, 13); w_if(b, WT_VOID);
         w_local_get(b, 15); w_local_get(b, 13); w_i32_const(b, 2); w_i32_eq(b);
-        w_if(b, WT_I64); w_push_static_str(b, wm, rt, m, "[!u-ca=iso8601]");
-        w_else(b); w_push_static_str(b, wm, rt, m, "[u-ca=iso8601]"); w_end(b);
+        cal_suffix(b, wm, rt, m);
         w_call(b, rt.fn_str_concat); w_return(b);
     w_end(b);
     w_local_get(b, 15); w_return(b);
@@ -924,5 +931,5 @@ fn emit_plain(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_return(b);
     w_end(b);
     w_plain_new(b, wm, rt, m);
-    wm_set_func_body(wm, rt.fn_plain, 10, 6, 16, b[..]);
+    wm_set_func_body(wm, rt.fn_plain, 10, 6, 21, b[..]);
 }

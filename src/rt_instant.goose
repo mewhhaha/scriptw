@@ -1,6 +1,7 @@
 // Temporal.Instant stores an exact BigInt timestamp. Keep milliseconds
 // and the nonnegative sub-millisecond remainder for calendar conversion.
 import std;
+import rt_calendar;
 import model;
 import wasm_enc;
 import rt_layout;
@@ -35,7 +36,9 @@ fn w_timestamp_new(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, zoned: 
         w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get); w_local_set(b, 16);
         w_is_objlike_local(b, 16); w_if(b, WT_VOID); w_local_get(b, 16); w_i32_wrap_i64(b); w_local_set(b, 9); w_end(b);
     w_end(b);
-    w_local_get(b, 9); w_call(b, rt.fn_new_obj); w_local_tee(b, 19); w_i32_wrap_i64(b); w_local_set(b, 9);
+    if zoned { cal_alloc(b, rt); }
+    else { w_local_get(b, 9); w_call(b, rt.fn_new_obj); }
+    w_local_tee(b, 19); w_i32_wrap_i64(b); w_local_set(b, 9);
     w_local_get(b, 9); w_i32_const(b, if zoned { OK_ZONED } else { OK_INSTANT }); w_i32_store(b, 0);
     if zoned { w_local_get(b, 9); w_local_get(b, 14); w_i32_store(b, 28); }
     w_local_get(b, 9); w_local_get(b, 15); w_i64_store(b, 32);
@@ -472,6 +475,7 @@ fn w_zoned_display(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, option:
             instant_is(b, wm, rt, m, "never");
             w_if(b, WT_VOID);
                 if loc == 13 { w_i32_const(b, 2); w_local_set(b, 13); }
+                if loc == 18 { w_i64_const(b, 0); w_local_set(b, 18); }
                 if loc == 19 { w_i64_const(b, 1); w_local_set(b, 19); }
                 w_br(b, 1);
             w_end(b);

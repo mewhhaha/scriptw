@@ -1,6 +1,7 @@
 // Fixed-offset ISO zoned timestamps. A zone code is a signed minute
 // offset or UTC_ZONE for the named UTC zone. Other names require tzdb.
 import std;
+import rt_calendar;
 import model;
 import wasm_enc;
 import rt_layout;
@@ -34,14 +35,14 @@ fn w_zone_code(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_end(b);
 }
 
-fn w_iso_calendar(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, arg: i64) {
+fn w_ctor_calendar(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, arg: i64) {
     w_bi_arg(b, arg); w_local_tee(b, 16); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
     w_if(b, WT_VOID);
         w_has_tag_local(b, 16, TAG_STR); w_i32_eqz(b);
         w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected calendar identifier"); w_end(b);
         w_i32_const(b, BI_STR_TO_LOWER); w_local_get(b, 16); w_local_get(b, 2); w_i32_const(b, 0);
-        w_i64_const(b, JS_UNDEF); w_call(b, rt.fn_call_builtin); w_push_static_str(b, wm, rt, m, "iso8601"); w_call(b, rt.fn_seq);
-        w_i32_eqz(b); w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Unsupported calendar"); w_end(b);
+        w_i64_const(b, JS_UNDEF); w_call(b, rt.fn_call_builtin); w_local_set(b, 16);
+        cal_lookup(b, wm, rt, m, 16); cal_is(b, -1); w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Unsupported calendar"); w_end(b);
     w_end(b);
 }
 
@@ -68,8 +69,9 @@ fn w_ordinal_date(b: u8[>..]&) {
 }
 
 fn w_civil_fields(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
-    w_date_split(b);
+    w_date_split(b); cal_fields(b, wm, rt, m);
     for k in 7 {
+        if k == 0 { continue; }
         w_bi_case(b, BI_ZONE_YEAR + k);
             w_local_get(b, 24 + k);
             if k == 1 { w_f64_const(b, 1.0); w_f64_add(b); }
@@ -87,7 +89,6 @@ fn w_civil_fields(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_i32_const(b, MEM_TMP_BUF); w_local_set(b, 5); w_date_char(b, 77); w_date_digits(b, 25, 2);
         w_i32_const(b, MEM_TMP_BUF); w_i32_const(b, 3); w_call(b, rt.fn_str_alloc); w_return(b);
     w_end(b);
-    w_bi_case(b, BI_ZONE_CALENDARID); w_push_static_str(b, wm, rt, m, "iso8601"); w_return(b); w_end(b);
     w_bi_case(b, BI_ZONE_MONTHSINYEAR); w_f64_const(b, 12.0); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
     w_bi_case(b, BI_ZONE_DAYSINWEEK); w_f64_const(b, 7.0); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
     w_bi_case(b, BI_ZONE_HOURSINDAY); w_f64_const(b, 24.0); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
@@ -196,7 +197,9 @@ fn w_zoned_compare(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_bi_case(b, BI_ZONE_EQUALS);
         w_i64_const(b, JS_TRUE); w_i64_const(b, JS_FALSE);
         for k in 2 { w_local_get(b, 18 + k); w_i32_wrap_i64(b); w_i32_load(b, 28); }
-        w_i32_eq(b); w_local_get(b, 5); w_i32_eqz(b); w_i32_and(b); w_select(b); w_return(b);
+        w_i32_eq(b); w_local_get(b, 5); w_i32_eqz(b); w_i32_and(b);
+        for k in 2 { w_local_get(b, 18 + k); w_i32_wrap_i64(b); w_i32_load(b, 48); }
+        w_i32_eq(b); w_i32_and(b); w_select(b); w_return(b);
     w_end(b);
     w_local_get(b, 5); w_i32_const(b, 0); w_i32_gt_s(b); w_local_get(b, 5); w_i32_const(b, 0); w_i32_lt_s(b);
     w_i32_sub(b); w_f64_convert_i32_s(b); w_call(b, rt.fn_box_f64); w_return(b);
@@ -265,7 +268,7 @@ fn w_zoned_derive(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 5); w_local_get(b, 18); w_local_get(b, 2); w_local_get(b, 3); w_i64_const(b, JS_UNDEF);
     w_call(b, rt.fn_plain); w_i32_wrap_i64(b); w_local_tee(b, 9); w_f64_load(b, 40); w_local_set(b, 21);
     w_local_get(b, 9); w_i32_load(b, 24); w_f64_convert_i32_u(b); w_local_set(b, 34);
-    w_zoned_from_wall(b, wm, rt, m);
+    cal_read(b, 9); w_zoned_from_wall(b, wm, rt, m);
 }
 
 fn emit_zoned(wm: WasmModule&, rt: RtPlan&, m: Model&) {
@@ -280,7 +283,7 @@ fn emit_zoned(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_if(b, WT_VOID);
                 w_zoned_bag_call(b, rt, BI_PLAIN_ZONED_BAG);
             w_end(b);
-            w_zoned_options(b, wm, rt, m, false);
+            cal_read(b, 9); w_zoned_options(b, wm, rt, m, false);
             w_local_get(b, 9); w_i32_load(b, 28); w_local_set(b, 14);
             w_local_get(b, 9); w_i64_load(b, 32); w_local_set(b, 15);
         w_else(b);
@@ -306,7 +309,7 @@ fn emit_zoned(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Temporal.ZonedDateTime requires new"); w_end(b);
             w_bi_arg(b, 0); w_i32_const(b, 0); w_call(b, rt.fn_big_convert); w_local_set(b, 15);
             w_bi_arg(b, 1); w_local_set(b, 16); w_zone_code(b, wm, rt, m);
-            w_iso_calendar(b, wm, rt, m, 2);
+            w_ctor_calendar(b, wm, rt, m, 2);
         w_else(b);
             w_collection_brand(b, wm, rt, m, OK_INSTANT);
             w_local_get(b, 9); w_i64_load(b, 32); w_local_set(b, 15);
@@ -315,7 +318,7 @@ fn emit_zoned(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_timestamp_new(b, wm, rt, m, true);
     w_end(b);
     w_bi_case(b, BI_ZONE_VALUE); w_type_error(b, wm, rt, m, "Cannot coerce a Temporal.ZonedDateTime"); w_end(b);
-    w_collection_brand(b, wm, rt, m, OK_ZONED);
+    w_collection_brand(b, wm, rt, m, OK_ZONED); cal_read(b, 9);
     w_local_get(b, 0); w_i32_const(b, BI_ZONE_DATE); w_i32_ge_u(b);
     w_if(b, WT_VOID); w_zoned_derive(b, wm, rt, m); w_end(b);
     w_bi_case(b, BI_ZONE_INSTANT);
@@ -337,6 +340,7 @@ fn emit_zoned(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 0); w_i32_const(b, BI_ZONE_LOCALE); w_i32_le_u(b);
     w_if(b, WT_VOID);
         w_i32_const(b, -1); w_local_set(b, 10); w_i32_const(b, 1); w_local_set(b, 13);
+        cal_is(b, CAL_ISO); w_i32_eqz(b); w_i64_extend_i32_u(b); w_local_set(b, 18);
         w_bi_case(b, BI_ZONE_STRING);
             instant_options(b, wm, rt, m, BI_ZONE_STRING);
             instant_round(b, wm, rt, m, false);
@@ -354,8 +358,7 @@ fn emit_zoned(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 15); w_local_get(b, 18); w_i64_eqz(b); w_i32_eqz(b);
         w_if(b, WT_I64);
             w_local_get(b, 18); w_i64_const(b, 2); w_i64_eq(b);
-            w_if(b, WT_I64); w_push_static_str(b, wm, rt, m, "[!u-ca=iso8601]");
-            w_else(b); w_push_static_str(b, wm, rt, m, "[u-ca=iso8601]"); w_end(b);
+            cal_suffix(b, wm, rt, m);
         w_else(b); w_push_static_str(b, wm, rt, m, ""); w_end(b);
         w_call(b, rt.fn_str_concat); w_return(b);
     w_end(b);
@@ -363,5 +366,5 @@ fn emit_zoned(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_bi_case(b, BI_ZONE_HOURSINDAY); w_zoned_day_bounds(b, wm, rt, m); w_end(b);
     w_civil_fields(b, wm, rt, m);
     w_i64_const(b, JS_UNDEF);
-    wm_set_func_body(wm, rt.fn_zoned, 10, 6, 16, b[..]);
+    wm_set_func_body(wm, rt.fn_zoned, 10, 6, 17, b[..]);
 }
