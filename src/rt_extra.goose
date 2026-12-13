@@ -874,6 +874,14 @@ fn emit_rt_promises(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_get(b, 0); w_i32_load(b, 20); w_local_get(b, 0); w_i32_load(b, 24); w_i32_lt_u(b);
             w_i32_and(b); w_i32_or(b);
             w_if(b, WT_VOID); w_call(b, rt.fn_gc_collect); w_end(b);
+            // A self-replenishing Promise queue must not starve timed
+            // waiters. Deliver only after the previous JS job returned.
+            w_global_get(b, rt.g_wait_head); w_i32_eqz(b); w_global_get(b, rt.g_trace_depth); w_i32_or(b); w_i32_eqz(b);
+            w_if(b, WT_VOID);
+                w_i32_const(b, BI_ATOMIC_TICK); w_i64_const(b, JS_UNDEF);
+                w_global_get(b, rt.g_arg_sp); w_i32_const(b, 0); w_i64_const(b, JS_UNDEF);
+                w_call(b, rt.fn_call_builtin); w_drop(b);
+            w_end(b);
             // Read persistent queue head from qptr + 20 so re-entrant drains (e.g. await inside .then) never re-run tasks!
             w_local_get(b, 0); w_i32_load(b, 20); w_local_tee(b, 1);
             w_local_get(b, 0); w_i32_load(b, 24); w_i32_ge_u(b); w_br_if(b, 1);
