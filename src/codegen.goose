@@ -96,7 +96,7 @@ fn cg_normalize_prop_key(b: u8[>..]&, rt: const RtPlan&, loc_key: i64) {
 fn cg_analyze_fast_arity(ir: const IrModule&, fid: i64) -> i64 {
     if fid == 0 { return -1; }
     let f = ir.funcs[fid];
-    if (f.flags & FN_GEN) != 0 { return -1; }
+    if (f.flags & (FN_GEN | FN_ASYNC)) != 0 { return -1; }
     if f.arity > 4 { return -1; }
     var max_arg: i64 = f.arity - 1;
     for i in f.ops_len {
@@ -203,7 +203,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     let f = ir.funcs[fid];
     var b: u8[>..] = [];
 
-    let is_gen = (f.flags & FN_GEN) != 0;
+    let is_gen = (f.flags & (FN_GEN | FN_ASYNC)) != 0;
     var plan = GenPlan {};
     if is_gen { gen_plan(plan, ir, f); }
     // Count IR_TRY_BEGIN ops so every nested try gets its own saved arg-stack pointer local!
@@ -876,7 +876,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_i32_const(b, tf.arity);
             if (tf.flags & FN_GEN) != 0 {
                 w_i32_const(b, if (tf.flags & FN_ASYNC) != 0 { -2 } else { -1 });
-            } else { w_i32_const(b, 0); }
+            } else { w_i32_const(b, if (tf.flags & FN_ASYNC) != 0 { -3 } else { 0 }); }
             w_call(b, rt.fn_new_fn);
             if extra != 0 {
                 w_local_set(b, T0);
@@ -1292,6 +1292,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.g_async_gen_proto = wm_add_global_i32(wm, true, 0);
     rt.g_gen_fn_proto = wm_add_global_i32(wm, true, 0);
     rt.g_async_gen_fn_proto = wm_add_global_i32(wm, true, 0);
+    rt.g_async_fn_proto = wm_add_global_i32(wm, true, 0);
     rt.g_map_iter_proto = wm_add_global_i32(wm, true, 0);
     rt.g_set_iter_proto = wm_add_global_i32(wm, true, 0);
     rt.g_string_iter_proto = wm_add_global_i32(wm, true, 0);
@@ -1425,6 +1426,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_promise_resolve_val = wm_reserve_func(wm, rt.ty_i64_i64);
     rt.fn_promise_reject_val = wm_reserve_func(wm, rt.ty_i64_i64);
     rt.fn_promise_then = wm_reserve_func(wm, ty_i64_i64_i64_i64);
+    rt.fn_promise_fulfill = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_promise_drain = wm_reserve_func(wm, rt.ty_void_void);
     rt.fn_await = wm_reserve_func(wm, rt.ty_i64_i64);
     rt.fn_init_realm = wm_reserve_func(wm, rt.ty_void_void);

@@ -869,6 +869,28 @@ try { with (null) {} } catch (e) { print(e.name); }
         False,
     ),
     (
+        "async_pending_and_thenable_order",
+        """
+const events = [];
+let settle;
+const waiting = new Promise(resolve => { settle = resolve; });
+async function work(item) {
+  events.push("start");
+  const x = await item;
+  events.push(x);
+  return x;
+}
+const a = work(waiting);
+const b = work({ then(resolve, reject) { resolve(43); reject(7); } });
+events.push("queued");
+settle(19);
+a.then(x => b).then(v => print(v, events.join(",")));
+async function defaults(x = missing) { return x; }
+defaults().catch(e => print(e.name));
+""",
+        False,
+    ),
+    (
         "async_generator_queue",
         """
 const events = [];

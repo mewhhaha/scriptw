@@ -1023,6 +1023,41 @@ fn emit_rt_promises(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 1);
         wm_set_func_body(wm, rt.fn_promise_new, 1, 2, 0, b[..]);
     }
+    // Resolve a fresh promise with a value. Reading then is synchronous,
+    // invoking it runs in a later PromiseResolveThenableJob.
+    {
+        var b: u8[>..] = [];
+        // 0=promise, 1=value, 2=ptr, 3..5=scratch, 6=sp, 7=then
+        w_local_get(b, 0); w_i32_wrap_i64(b); w_local_set(b, 2);
+        w_global_get(b, rt.g_arg_sp); w_local_set(b, 6);
+        w_block(b, WT_VOID); w_block(b, WT_I64); w_try_table_catch(b, WT_VOID, rt.tag_js_exn, 0);
+            w_local_get(b, 0); w_local_get(b, 1); w_i64_eq(b);
+            w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Promise cannot resolve to itself"); w_end(b);
+            w_is_objlike_local(b, 1);
+            w_if(b, WT_VOID);
+                w_local_get(b, 1); w_push_static_str(b, wm, rt, m, "then"); w_call(b, rt.fn_prop_get); w_local_set(b, 7);
+                w_has_tag_local(b, 7, TAG_FN);
+                w_if(b, WT_VOID);
+                    w_global_get(b, rt.g_microtasks); w_i64_extend_i32_u(b); w_i64_const(b, TAG_ARR); w_i64_or(b);
+                    w_i32_const(b, 3); w_call(b, rt.fn_new_arr);
+                    w_local_get(b, 0); w_call(b, rt.fn_arr_push);
+                    w_local_get(b, 1); w_call(b, rt.fn_arr_push);
+                    w_local_get(b, 7); w_call(b, rt.fn_arr_push);
+                    w_call(b, rt.fn_arr_push); w_drop(b);
+                    w_local_get(b, 0); w_return(b);
+                w_end(b);
+            w_end(b);
+            w_local_get(b, 2); w_i32_const(b, 1); w_i32_store(b, 24);
+            w_local_get(b, 2); w_local_get(b, 1); w_i64_store(b, 32);
+        w_end(b); w_br(b, 1); w_end(b);
+            w_local_set(b, 7); w_local_get(b, 6); w_global_set(b, rt.g_arg_sp);
+            w_local_get(b, 2); w_i32_const(b, 2); w_i32_store(b, 24);
+            w_local_get(b, 2); w_local_get(b, 7); w_i64_store(b, 32);
+        w_end(b);
+        w_schedule_reactions(b, rt, 2, 3, 4, 5);
+        w_local_get(b, 0);
+        wm_set_func_body(wm, rt.fn_promise_fulfill, 5, 1, 0, b[..]);
+    }
     // rt_promise_resolve_val(val: i64) -> i64 (settled fulfilled promise, or pass-through if already Promise)
     {
         var b: u8[>..] = [];
@@ -1032,12 +1067,8 @@ fn emit_rt_promises(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_get(b, 0); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, OK_PROMISE); w_i32_eq(b);
             w_if(b, WT_VOID); w_local_get(b, 0); w_return(b); w_end(b);
         w_end(b);
-        w_call(b, rt.fn_promise_new); w_local_tee(b, 2);
-        w_i32_wrap_i64(b); w_local_set(b, 1);
-        w_local_get(b, 1); w_i32_const(b, 1); w_i32_store(b, 24);
-        w_local_get(b, 1); w_local_get(b, 0); w_i64_store(b, 32);
-        w_local_get(b, 2);
-        wm_set_func_body(wm, rt.fn_promise_resolve_val, 1, 1, 0, b[..]);
+        w_call(b, rt.fn_promise_new); w_local_get(b, 0); w_call(b, rt.fn_promise_fulfill);
+        wm_set_func_body(wm, rt.fn_promise_resolve_val, 0, 0, 0, b[..]);
     }
     // rt_promise_reject_val(err: i64) -> i64 (settled rejected promise)
     {
@@ -1109,6 +1140,14 @@ fn emit_rt_promises(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 w_local_get(b, 6); w_global_set(b, rt.g_arg_sp); w_br(b, 1);
             w_end(b);
             w_local_get(b, 2); w_i32_load(b, 32); w_i64_load(b, 16); w_local_set(b, 13);
+            // Thenable job [target, receiver, then]. The record holds
+            // both arguments needed to create fresh resolving functions.
+            w_local_get(b, 2); w_i32_load(b, 24); w_i32_const(b, 3); w_i32_eq(b);
+            w_if(b, WT_VOID);
+                w_i32_const(b, BI_PROMISE_THENABLE); w_local_get(b, 11);
+                w_local_get(b, 2); w_i32_load(b, 32); w_i32_const(b, 8); w_i32_add(b);
+                w_i32_const(b, 2); w_i64_const(b, JS_UNDEF); w_call(b, rt.fn_call_builtin); w_drop(b); w_br(b, 1);
+            w_end(b);
             w_local_get(b, 2); w_i32_load(b, 32); w_i64_load(b, 24); w_local_set(b, 14);
             w_local_get(b, 11); w_i32_wrap_i64(b); w_local_tee(b, 3); w_i32_load(b, 24); w_local_set(b, 4);
             w_local_get(b, 3); w_i64_load(b, 32); w_local_set(b, 15);
@@ -1130,25 +1169,12 @@ fn emit_rt_promises(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                     w_local_get(b, 16); w_i64_const(b, JS_UNDEF); w_local_get(b, 6); w_i32_const(b, 1); w_i64_const(b, JS_UNDEF);
                     w_call(b, rt.fn_call); w_local_set(b, 17);
                     w_local_get(b, 6); w_global_set(b, rt.g_arg_sp);
-                    // Unwrap if callback returned a settled Promise!
-                    w_is_objlike_local(b, 17);
-                    w_if(b, WT_VOID);
-                        w_local_get(b, 17); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, OK_PROMISE); w_i32_eq(b);
-                        w_if(b, WT_VOID);
-                            w_local_get(b, 5); w_local_get(b, 17); w_i32_wrap_i64(b); w_i32_load(b, 24); w_i32_store(b, 24);
-                            w_local_get(b, 5); w_local_get(b, 17); w_i32_wrap_i64(b); w_i64_load(b, 32); w_i64_store(b, 32);
-                        w_else(b);
-                            w_local_get(b, 5); w_i32_const(b, 1); w_i32_store(b, 24);
-                            w_local_get(b, 5); w_local_get(b, 17); w_i64_store(b, 32);
-                        w_end(b);
-                    w_else(b);
-                        w_local_get(b, 5); w_i32_const(b, 1); w_i32_store(b, 24);
-                        w_local_get(b, 5); w_local_get(b, 17); w_i64_store(b, 32);
-                    w_end(b);
+                    w_local_get(b, 14); w_local_get(b, 17); w_call(b, rt.fn_promise_fulfill); w_drop(b);
+                    w_br(b, 4); // next task (fulfillment scheduled any reactions)
                 w_end(b); // end try_table
                 w_br(b, 1);
                 w_end(b); // end catch block (caught on stack)
-                w_local_set(b, 18);
+                w_local_set(b, 18); w_local_get(b, 6); w_global_set(b, rt.g_arg_sp);
                 w_local_get(b, 5); w_i32_const(b, 2); w_i32_store(b, 24);
                 w_local_get(b, 5); w_local_get(b, 18); w_i64_store(b, 32);
                 w_end(b); // end outer block

@@ -167,17 +167,27 @@ fn gen_terminate(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, g: const 
                 w_local_get(b, GEN_FRAME); w_local_get(b, base + j); w_i64_store(b, 24 + j * 8);
             }
             if c == IR_GEN_START {
-                // Defaults may have changed the function's prototype.
-                w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get); w_local_set(b, 4);
-                w_is_objlike_local(b, 4);
-                w_if(b, WT_I32); w_local_get(b, 4); w_i32_wrap_i64(b);
-                w_else(b); w_global_get(b, if (f.flags & FN_ASYNC) != 0 { rt.g_async_gen_proto } else { rt.g_gen_proto }); w_end(b);
-                w_call(b, rt.fn_new_obj); w_local_set(b, 4);
+                let task = (f.flags & FN_GEN) == 0;
+                if task {
+                    w_i32_const(b, 0); w_call(b, rt.fn_new_obj); w_local_set(b, 4);
+                } else {
+                    // Defaults may have changed the function's prototype.
+                    w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get); w_local_set(b, 4);
+                    w_is_objlike_local(b, 4);
+                    w_if(b, WT_I32); w_local_get(b, 4); w_i32_wrap_i64(b);
+                    w_else(b); w_global_get(b, if (f.flags & FN_ASYNC) != 0 { rt.g_async_gen_proto } else { rt.g_gen_proto }); w_end(b);
+                    w_call(b, rt.fn_new_obj); w_local_set(b, 4);
+                }
                 w_local_get(b, 4); w_i32_wrap_i64(b); w_i32_const(b, if (f.flags & FN_ASYNC) != 0 { OK_ASYNC_GENERATOR } else { OK_GENERATOR }); w_i32_store(b, 0);
                 w_local_get(b, 4); w_i32_wrap_i64(b); w_local_get(b, GEN_FRAME); w_i32_store(b, 28);
-                w_local_get(b, 4);
-            }
-            else {
+                if task {
+                    // Internal task frames never escape. The first request
+                    // runs synchronously up to the first suspension.
+                    w_local_get(b, 4); w_i32_wrap_i64(b); w_i32_const(b, OK_ASYNC_TASK); w_i32_store(b, 0);
+                    w_i32_const(b, BI_ASYNC_START); w_local_get(b, 4); w_global_get(b, rt.g_arg_sp);
+                    w_i32_const(b, 0); w_i64_const(b, JS_UNDEF); w_call(b, rt.fn_call_builtin);
+                } else { w_local_get(b, 4); }
+            } else {
                 w_local_get(b, 4); w_i32_wrap_i64(b);
                 w_i32_const(b, if op.a == 0 { GEN_SUSPENDED } else if op.a == 2 { GEN_AWAIT } else { GEN_FORWARD }); w_i32_store(b, 24);
                 w_local_get(b, base - 1);

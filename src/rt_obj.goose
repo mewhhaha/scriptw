@@ -1457,8 +1457,13 @@ fn emit_rt_new_fn(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     // A negative creation kind denotes a compiled generator, never a builtin.
     w_local_get(b, 3); w_i32_const(b, 0); w_i32_lt_s(b);
     w_if(b, WT_VOID);
-        w_local_get(b, 4); w_global_get(b, rt.g_async_gen_fn_proto); w_global_get(b, rt.g_gen_fn_proto);
-        w_local_get(b, 3); w_i32_const(b, -2); w_i32_eq(b); w_select(b); w_i32_store(b, 4);
+        w_local_get(b, 4);
+        w_local_get(b, 3); w_i32_const(b, -3); w_i32_eq(b);
+        w_if(b, WT_I32); w_global_get(b, rt.g_async_fn_proto);
+        w_else(b);
+        w_global_get(b, rt.g_async_gen_fn_proto); w_global_get(b, rt.g_gen_fn_proto);
+        w_local_get(b, 3); w_i32_const(b, -2); w_i32_eq(b); w_select(b);
+        w_end(b); w_i32_store(b, 4);
         w_local_get(b, 4); w_i32_const(b, OF_GENERATOR | OF_NO_CTOR); w_i32_store(b, 20);
     w_else(b);
         w_local_get(b, 4); w_local_get(b, 3); w_i32_store(b, 36);
@@ -1472,7 +1477,7 @@ fn emit_rt_new_fn(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 2); w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64);
     w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
     // Non-builtin JS functions get an automatic `.prototype` object with `.constructor = fn`.
-    w_local_get(b, 3); w_i32_const(b, 0); w_i32_le_s(b);
+    w_local_get(b, 3); w_i32_const(b, 2); w_i32_add(b); w_i32_const(b, 2); w_i32_le_u(b);
     w_if(b, WT_VOID);
         w_local_get(b, 3);
         w_if(b, WT_VOID);

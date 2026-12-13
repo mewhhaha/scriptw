@@ -298,9 +298,6 @@ fn low_emit_return(lc: Lowerer&, ir: IrModule&, ctx: LowerCtx&) {
         ir_emit(ir, IR_BR, ctx.ctrl_depth - f.exit_depth, 0, 0);
         return;
     }
-    if ctx.is_async {
-        ir_emit(ir, IR_PROMISE_RESOLVE, 0, 0, 0);
-    }
     ir_emit(ir, IR_RETURN, 0, 0, 0);
 }
 
@@ -334,7 +331,7 @@ fn low_iterator_close(m: Model&, ir: IrModule&, ctx: LowerCtx&, source: i64, thr
 // Await suspends an async generator without completing its current
 // iterator request. Rejections throw at the original await site.
 fn low_await(ir: IrModule&, ctx: const LowerCtx&) {
-    if !ctx.is_async_gen { ir_emit(ir, IR_AWAIT, 0, 0, 0); return; }
+    if !ctx.is_async_gen && !ctx.is_async { ir_emit(ir, IR_AWAIT, 0, 0, 0); return; }
     ir_emit(ir, IR_YIELD, 2, 0, 0);
     ir_emit(ir, IR_RESUME_KIND, 2, 0, 0);
     ir_emit(ir, IR_IF, 0, 0, 0);
@@ -2273,6 +2270,9 @@ fn low_compile_func(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: I
         ir_emit(ir, IR_LOCAL_SET, ctx.this_local, 0, 0);
     }
 
+    // Ordinary async functions enter their frame immediately. Even
+    // parameter initialization failures must reject the returned promise.
+    if ctx.is_async { ir_emit(ir, IR_GEN_START, 0, 0, 0); }
     low_init_func_bindings(ir, r, fid);
 
     // Unpack parameters.
@@ -2342,19 +2342,8 @@ fn low_compile_func(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: I
         }
     }
 
-    // Async function wraps body in try/catch to reject on uncaught throws.
-    var async_catch_tmp: i64 = -1;
-    if ctx.is_async {
-        async_catch_tmp = low_alloc_temp(ctx);
-        ir_emit(ir, IR_TRY_BEGIN, async_catch_tmp, 0, 0);
-        ctx.ctrl_depth += 3;
-    }
-
     if (f.flags & FN_EXPR_BODY) != 0 {
         low_expr(lc, m, a, r, ir, ctx, f.body_expr);
-        if ctx.is_async {
-            ir_emit(ir, IR_PROMISE_RESOLVE, 0, 0, 0);
-        }
         ir_emit(ir, IR_RETURN, 0, 0, 0);
     } else if f.body_stmt >= 0 {
         let blk = a.stmts[f.body_stmt];
@@ -2370,20 +2359,7 @@ fn low_compile_func(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: I
         } else {
             ir_emit(ir, IR_UNDEF, 0, 0, 0);
         }
-        if ctx.is_async {
-            ir_emit(ir, IR_PROMISE_RESOLVE, 0, 0, 0);
-        }
         ir_emit(ir, IR_RETURN, 0, 0, 0);
-    }
-
-    if ctx.is_async {
-        ir_emit(ir, IR_TRY_CATCH, 0, 0, 0);
-        ctx.ctrl_depth -= 2;
-        ir_emit(ir, IR_LOCAL_GET, async_catch_tmp, 0, 0);
-        ir_emit(ir, IR_PROMISE_REJECT, 0, 0, 0);
-        ir_emit(ir, IR_RETURN, 0, 0, 0);
-        ir_emit(ir, IR_TRY_END, 0, 0, 0);
-        ctx.ctrl_depth -= 1;
     }
 
     ir.funcs[fid] = IrFunc {
