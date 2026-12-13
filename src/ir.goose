@@ -183,6 +183,7 @@ const NEED_EXN: i64 = 256;
 const NEED_REALM: i64 = 512;
 const NEED_BIGINT: i64 = 1024;
 const NEED_REGEX: i64 = 2048;
+const NEED_ACTIVE_CALLS: i64 = 4096;
 
 struct IrOp {
     code: i64 = 0,

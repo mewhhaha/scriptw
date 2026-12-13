@@ -137,6 +137,13 @@ fn opt_fold_func(m: Model&, ir: IrModule&, fid: i64, out_ops: IrOp[>..]&) {
 
 fn opt_record_op_needs(m: const Model&, ir: IrModule&, op: IrOp) {
     let c = op.code;
+    // The closed module has no host callbacks. Programs without property
+    // reads cannot inspect a live function. Include dynamic keys, with
+    // resolution, reflection via method reads and global prototype writes.
+    if c == IR_PROP_GET || c == IR_ELEM_GET || c == IR_GET_RECEIVER || c == IR_WITH_OBJECT ||
+       (c == IR_GLOBAL_SET && op.a == ATOM_PROTO) {
+        ir.needs |= NEED_ACTIVE_CALLS;
+    }
     if c == IR_STR || c == IR_PRINT_STR_LIT {
         let _ = ir_intern_str_atom(ir, m, op.a);
     } else if c == IR_BIGINT {

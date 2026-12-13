@@ -300,6 +300,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     let num_i64_locals: i64 = 6 + f.local_count + plan.max_depth;
     let F0: i64 = i64_base + num_i64_locals;
 
+    let legacy = fid > 0 && !f.is_strict && (f.flags & (FN_METHOD | FN_CONSTRUCTOR | FN_GEN | FN_ASYNC | FN_ARROW)) == 0;
     // A JS frame is active only while this compiled entry is running.
     // The outer handler restores depth on abrupt exits, including calls
     // caught by runtime helpers rather than a JS catch statement.
@@ -310,6 +311,11 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         else if f.name_atom > 0 { w_i32_const(b, rt_static_str_atom(wm, rt, m, f.name_atom)); }
         else { w_i32_const(b, rt_static_str(wm, rt, m, "<anonymous>")); }
         w_i32_store(b, rt.trace_base);
+        if !legacy && rt.fn_active_function >= 0 {
+            // Hide strict callers and resumable or synthetic frames.
+            w_global_get(b, rt.g_trace_depth); w_i32_const(b, ACTIVE_FRAME_SIZE); w_i32_mul(b);
+            w_i32_const(b, 0); w_i32_store(b, rt.frames_base);
+        }
     w_end(b);
     w_global_get(b, rt.g_trace_depth); w_i32_const(b, 1); w_i32_add(b); w_global_set(b, rt.g_trace_depth);
     w_block(b, WT_I64); w_try_table_catch(b, WT_VOID, rt.tag_js_exn, 0);
@@ -604,25 +610,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                     w_i32_const(b, PDF_ACCESSOR | (j << 31)); w_call(b, rt.fn_prop_def_raw);
                 }
             }
-            w_local_get(b, S1); w_i64_const(b, TAG_SYM | SYM_ITERATOR);
-            w_global_get(b, rt.g_array_values); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
-            w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
-            w_local_get(b, S1); w_local_get(b, 3); w_i32_store(b, 24);
-            w_local_get(b, S1); w_push_static_str_atom(b, wm, rt, m, ATOM_LENGTH);
-            w_local_get(b, 3); w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64);
-            w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
-            w_i32_const(b, 0); w_local_set(b, S0);
-            w_block(b, WT_VOID);
-            w_loop(b, WT_VOID);
-                w_local_get(b, S0); w_local_get(b, 3); w_i32_ge_u(b); w_br_if(b, 1);
-                w_local_get(b, S1);
-                w_local_get(b, S0); w_f64_convert_i32_u(b); w_call(b, rt.fn_num_to_str);
-                w_local_get(b, 2); w_local_get(b, S0); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_i64_load(b, 0);
-                w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
-                w_local_get(b, S0); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, S0);
-                w_br(b, 0);
-            w_end(b);
-            w_end(b);
+            w_argument_elements(b, wm, rt, m, S1, 2, 3, S0);
             w_local_get(b, T0);
         } else if c == IR_ADD {
             cg_inline_arith(b, T0, T1, F0, 0, rt.fn_add);
@@ -1102,6 +1090,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_i32_const(b, if (tf.flags & FN_ASYNC) != 0 { -2 } else { -1 });
             } else if (tf.flags & FN_ASYNC) != 0 { w_i32_const(b, -3); }
             else if (tf.flags & (FN_METHOD | FN_ARROW)) != 0 && (tf.flags & FN_CONSTRUCTOR) == 0 { w_i32_const(b, -4); }
+            else if !tf.is_strict && (tf.flags & FN_CONSTRUCTOR) == 0 { w_i32_const(b, -5); }
             else { w_i32_const(b, 0); }
             w_call(b, rt.fn_new_fn);
             if extra != 0 {
@@ -1151,6 +1140,9 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_end(b);
                 w_local_get(b, S2);
                 w_if(b, WT_I64);
+                    if !ir.funcs[hint_fid].is_strict {
+                        w_record_call(b, rt, S1, S2, argc, T2);
+                    }
                     w_local_get(b, S1); w_i32_load(b, 28); // env_ptr
                     w_local_get(b, T1);                    // this_val
                     for ak in target_k {
@@ -1558,6 +1550,10 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
         rt.fn_module_job = wm_reserve_func(wm, ty_i32_i64);
         let ty_import = wm_add_type(wm, p_i64_i64_i32[..], p_i64[..]);
         rt.fn_dynamic_import = wm_reserve_func(wm, ty_import);
+    }
+    if (ir.needs & NEED_ACTIVE_CALLS) != 0 {
+        rt.frames_base = rt.data_end; rt.data_end += TRACE_FRAMES * ACTIVE_FRAME_SIZE;
+        rt.fn_active_function = wm_reserve_func(wm, ty_i32_i32_i64);
     }
     rt.trace_base = rt.data_end; rt.data_end += TRACE_FRAMES * 4;
     rt.g_trace_depth = wm_add_global_i32(wm, true, 0);
@@ -1992,6 +1988,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_new_obj(wm, rt);
     emit_rt_typed_length(wm, rt);
     emit_rt_prop_bucket(wm, rt);
+    if rt.fn_active_function >= 0 { emit_rt_active_function(wm, rt, m); }
     emit_rt_prop_find_own(wm, rt, m);
     emit_rt_prop_def_raw(wm, rt);
     emit_create_data(wm, rt, m);

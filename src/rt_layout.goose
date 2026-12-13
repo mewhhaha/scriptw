@@ -144,6 +144,9 @@ const PDF_CONFIG: i64 = 4;
 const PDF_ACCESSOR: i64 = 8;
 const PDF_PRIVATE_METHOD: i64 = 32;
 const PDF_DELETED: i64 = 16;
+const PDF_CALLER: i64 = 64;
+const PDF_ARGUMENTS: i64 = 128;
+const ACTIVE_FRAME_SIZE: i64 = 48;
 const PDF_DEFAULT: i64 = 7; // writable | enumerable | configurable
 
 // TypedArray element kinds (aux1).
@@ -954,6 +957,8 @@ root struct RtPlan {
     fn_stack: i64 = -1,
     g_suppressed_proto: i64 = -1,
     g_trace_depth: i64 = -1,
+    frames_base: i64 = 0,
+    fn_active_function: i64 = -1,
     trace_base: i64 = 0,
     g_err_proto: i64 = -1,
     g_type_err_proto: i64 = -1,

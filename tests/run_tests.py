@@ -39,6 +39,29 @@ DIFF_TESTS: list[tuple[str, str, bool]] = [
         False,
     ),
     (
+        "sloppy_caller_and_arguments_lifetime",
+        """
+function inspect(n) {
+  const parent = inspect.caller;
+  const args = inspect.arguments;
+  print(parent === null ? "none" : parent.name, args.length, args[0], args[1]);
+  if (n > 0) {
+    inspect(n - 1);
+    print(inspect.arguments[0], Object.getOwnPropertyDescriptor(inspect, "caller").value === parent);
+  }
+  if (n < 0) throw n;
+}
+function outer() { inspect(1, "extra"); }
+function strict() { "use strict"; inspect(0); }
+outer();
+strict();
+try { inspect(-1); } catch (e) { print(e); }
+print(inspect.caller, inspect.arguments);
+try { print(strict.caller); } catch (e) { print(e.name); }
+        """,
+        False,
+    ),
+    (
         "regexp_legacy_captures_and_compile",
         r"""
 const re = /(a)(b)?/;

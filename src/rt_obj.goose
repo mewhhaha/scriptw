@@ -436,7 +436,101 @@ fn emit_rt_typed_length(wm: WasmModule&, rt: const RtPlan&) {
     wm_set_func_body(wm, rt.fn_typed_length, 3, 0, 0, b[..]);
 }
 
-// rt_prop_find_own(obj_ptr: i32, key_val: i64) -> i32 (entry ptr, or 0 if not found)
+// Shared by lexical arguments objects and snapshots of active arguments.
+fn w_argument_elements(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, obj: i64, argv: i64, argc: i64, index: i64) {
+    w_local_get(b, obj); w_i64_const(b, TAG_SYM | SYM_ITERATOR);
+    w_global_get(b, rt.g_array_values); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
+    w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+    w_local_get(b, obj); w_local_get(b, argc); w_i32_store(b, 24);
+    w_local_get(b, obj); w_push_static_str_atom(b, wm, rt, m, ATOM_LENGTH);
+    w_local_get(b, argc); w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64);
+    w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+    w_i32_const(b, 0); w_local_set(b, index);
+    w_block(b, WT_VOID);
+    w_loop(b, WT_VOID);
+        w_local_get(b, index); w_local_get(b, argc); w_i32_ge_u(b); w_br_if(b, 1);
+        w_local_get(b, obj);
+        w_local_get(b, index); w_f64_convert_i32_u(b); w_call(b, rt.fn_num_to_str);
+        w_local_get(b, argv); w_local_get(b, index); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_i64_load(b, 0);
+        w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
+        w_local_get(b, index); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, index);
+        w_br(b, 0);
+    w_end(b);
+    w_end(b);
+}
+
+// The trace entry records the callee and the argument vector until
+// the JS frame unwinds. Direct calls keep their register arguments in
+// the entry itself. Generic calls already have a stable argument vector.
+fn w_record_call(b: u8[>..]&, rt: const RtPlan&, target: i64, scratch: i64, count: i64, args: i64) {
+    if rt.fn_active_function < 0 { return; }
+    w_global_get(b, rt.g_trace_depth); w_i32_const(b, TRACE_FRAMES); w_i32_lt_u(b);
+    w_if(b, WT_VOID);
+        w_global_get(b, rt.g_trace_depth); w_i32_const(b, ACTIVE_FRAME_SIZE); w_i32_mul(b);
+        w_i32_const(b, rt.frames_base); w_i32_add(b); w_local_tee(b, scratch);
+        w_local_get(b, target); w_i32_store(b, 0);
+        if count < 0 {
+            w_local_get(b, scratch); w_local_get(b, 3); w_i32_store(b, 4);
+            w_local_get(b, scratch); w_local_get(b, 2); w_i32_store(b, 8);
+        } else {
+            w_local_get(b, scratch); w_i32_const(b, count); w_i32_store(b, 4);
+            w_local_get(b, scratch); w_local_get(b, scratch); w_i32_const(b, 16); w_i32_add(b); w_i32_store(b, 8);
+            for i in count {
+                w_local_get(b, scratch); w_local_get(b, args + i); w_i64_store(b, 16 + 8*i);
+            }
+        }
+    w_end(b);
+}
+
+// Resolve legacy data properties at lookup, including descriptor reads.
+// Strict functions, methods and arrows never install these properties.
+fn emit_rt_active_function(wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    var b: u8[>..] = [];
+    // 0 function pointer, 1 property flags, 2 frame, 3 object,
+    // 4 argv, 5 argc, 6 index, 7 result.
+    w_global_get(b, rt.g_trace_depth); w_i32_const(b, TRACE_FRAMES); w_i32_gt_u(b);
+    w_if(b, WT_VOID); w_i64_const(b, JS_NULL); w_return(b); w_end(b);
+    w_global_get(b, rt.g_trace_depth); w_i32_const(b, ACTIVE_FRAME_SIZE); w_i32_mul(b);
+    w_i32_const(b, rt.frames_base); w_i32_add(b); w_local_set(b, 2);
+    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+        w_local_get(b, 2); w_i32_const(b, rt.frames_base); w_i32_eq(b);
+        w_if(b, WT_VOID); w_i64_const(b, JS_NULL); w_return(b); w_end(b);
+        w_local_get(b, 2); w_i32_const(b, ACTIVE_FRAME_SIZE); w_i32_sub(b); w_local_tee(b, 2);
+        w_i32_load(b, 0); w_local_get(b, 0); w_i32_eq(b); w_br_if(b, 1); w_br(b, 0);
+    w_end(b); w_end(b);
+    w_local_get(b, 1); w_i32_const(b, PDF_CALLER); w_i32_and(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 2); w_i32_const(b, rt.frames_base); w_i32_ne(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 2); w_i32_const(b, ACTIVE_FRAME_SIZE); w_i32_sub(b); w_i32_load(b, 0); w_local_tee(b, 3);
+            w_if(b, WT_VOID);
+                w_local_get(b, 3); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b); w_return(b);
+            w_end(b);
+        w_end(b);
+        w_i64_const(b, JS_NULL); w_return(b);
+    w_end(b);
+    w_local_get(b, 2); w_i32_load(b, 4); w_local_set(b, 5);
+    w_local_get(b, 2); w_i32_load(b, 8); w_local_set(b, 4);
+    w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_local_tee(b, 7); w_i32_wrap_i64(b); w_local_tee(b, 3);
+    w_i32_const(b, OK_ARGS); w_i32_store(b, 0);
+    w_local_get(b, 3); w_push_static_str(b, wm, rt, m, "callee");
+    w_local_get(b, 0); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
+    w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+    w_argument_elements(b, wm, rt, m, 3, 4, 5, 6);
+    w_local_get(b, 7);
+    wm_set_func_body(wm, rt.fn_active_function, 5, 1, 0, b[..]);
+}
+
+fn w_refresh_own_value(b: u8[>..]&, rt: const RtPlan&, entry: i64) {
+    w_refresh_argument(b, entry);
+    if rt.fn_active_function < 0 { return; }
+    w_local_get(b, entry); w_i32_load(b, 32); w_i32_const(b, PDF_CALLER | PDF_ARGUMENTS); w_i32_and(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, entry); w_local_get(b, 0); w_local_get(b, entry); w_i32_load(b, 32);
+        w_call(b, rt.fn_active_function); w_i64_store(b, 8);
+    w_end(b);
+}
+
 fn w_refresh_argument(b: u8[>..]&, entry: i64) {
     w_local_get(b, entry); w_i32_load(b, PROP_ARG_CELL);
     w_if(b, WT_VOID);
@@ -512,6 +606,7 @@ fn w_touch_module(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, ptr: i64
     w_end(b);
 }
 
+// Return the entry address, or zero when absent.
 fn emit_rt_prop_find_own(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
     // params: 0=obj_ptr, 1=key_val; locals i32: 2=props, 3=len, 4=i, 5=entry
@@ -523,7 +618,7 @@ fn emit_rt_prop_find_own(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_if(b, WT_VOID);
             w_local_get(b, 5); w_i32_load(b, 32); w_i32_const(b, PDF_DELETED); w_i32_and(b);
             w_if(b, WT_VOID); w_i32_const(b, 0); w_return(b); w_end(b);
-            w_refresh_argument(b, 5);
+            w_refresh_own_value(b, rt, 5);
         w_end(b);
         w_local_get(b, 5); w_return(b);
     w_end(b);
@@ -539,7 +634,7 @@ fn emit_rt_prop_find_own(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_if(b, WT_VOID);
             w_local_get(b, 5); w_i64_load(b, 0); w_local_get(b, 1); w_call(b, rt.fn_seq);
             w_if(b, WT_VOID);
-                w_refresh_argument(b, 5);
+                w_refresh_own_value(b, rt, 5);
                 w_local_get(b, 5); w_return(b);
             w_end(b);
         w_end(b);
@@ -1915,6 +2010,10 @@ fn emit_rt_new_fn(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 4); w_local_get(b, 0); w_i32_store(b, 24);
     w_local_get(b, 4); w_local_get(b, 1); w_i32_store(b, 28);
     w_local_get(b, 4); w_local_get(b, 2); w_i32_store(b, 32);
+    // -5 requests a sloppy ordinary function. Normalize to the ordinary
+    // table dispatch tag while retaining the marker until properties exist.
+    w_local_get(b, 3); w_i32_const(b, -5); w_i32_eq(b); w_i64_extend_i32_u(b); w_local_set(b, 6);
+    w_local_get(b, 6); w_i32_wrap_i64(b); w_if(b, WT_VOID); w_i32_const(b, 0); w_local_set(b, 3); w_end(b);
     // Ordinary methods and arrows have neither [[Construct]] nor a prototype.
     w_local_get(b, 3); w_i32_const(b, -4); w_i32_eq(b);
     w_if(b, WT_VOID);
@@ -1948,6 +2047,14 @@ fn emit_rt_new_fn(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_if(b, WT_VOID);
         w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_NAME);
         w_push_static_str(b, wm, rt, m, ""); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+    w_end(b);
+    w_local_get(b, 6); w_i32_wrap_i64(b); w_if(b, WT_VOID);
+        for i in 2 {
+            w_local_get(b, 4);
+            if i == 0 { w_push_static_str_atom(b, wm, rt, m, ATOM_ARGUMENTS); }
+            else { w_push_static_str(b, wm, rt, m, "caller"); }
+            w_i64_const(b, JS_NULL); w_i32_const(b, if i == 0 { PDF_ARGUMENTS } else { PDF_CALLER }); w_call(b, rt.fn_prop_def_raw);
+        }
     w_end(b);
     // Non-builtin JS functions get an automatic `.prototype` object with `.constructor = fn`.
     w_local_get(b, 3); w_i32_const(b, 2); w_i32_add(b); w_i32_const(b, 2); w_i32_le_u(b);
@@ -2090,6 +2197,7 @@ fn emit_rt_call(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_i64_const(b, JS_UNDEF); w_return(b);
     w_end(b);
 
+    w_record_call(b, rt, 5, 7, -1, 0);
     // Compiled JS function direct table dispatch (`call_indirect`)!
     w_local_get(b, 5); w_i32_load(b, 28); // env_ptr
     w_local_get(b, 1); // this_val
