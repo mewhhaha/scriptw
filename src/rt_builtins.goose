@@ -465,6 +465,9 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_intrinsic_getter(b, wm, rt, m, "source", BI_REGEX_SOURCE);
     w_intrinsic_getter(b, wm, rt, m, "flags", BI_REGEX_FLAGS);
     for k in 8 { w_intrinsic_getter(b, wm, rt, m, rx_flag_name(k), BI_REGEX_FLAG + k); }
+    w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_REPLACE);
+    w_named_intrinsic(b, wm, rt, m, "[Symbol.replace]", BI_REGEX_REPLACE, 2);
+    w_i32_const(b, PDF_CONFIG | PDF_WRITABLE); w_call(b, rt.fn_prop_def_raw);
     let rx_symbols: i64[4] = [SYM_MATCH, SYM_SEARCH, SYM_SPLIT, SYM_MATCH_ALL];
     let rx_names: const u8[:][4] = ["[Symbol.match]","[Symbol.search]","[Symbol.split]","[Symbol.matchAll]"];
     for k in 4 {
@@ -3528,54 +3531,10 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 18); w_i32_wrap_i64(b); w_i32_const(b, 0); w_local_get(b, 6); w_call(b, rt.fn_str_slice);
         w_call(b, rt.fn_str_concat); w_return(b);
     w_end(b);
-    w_bi_case(b, BI_STR_REPLACE);
-        w_local_get(b, 1); w_call(b, rt.fn_to_str); w_local_tee(b, 15); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 0); w_local_set(b, 8);
-        w_bi_arg(b, 0); w_local_set(b, 16);
-        w_bi_arg(b, 1); w_call(b, rt.fn_to_str); w_local_set(b, 17);
-        // If arg0 is RegExp, use rt_regex_exec!
-        w_is_objlike_local(b, 16);
-        w_if(b, WT_VOID);
-            w_local_get(b, 16); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, OK_REGEXP); w_i32_eq(b);
-            w_if(b, WT_VOID);
-                rx_set_index(b, wm, rt, m, 16, -1);
-                w_local_get(b, 16); w_local_get(b, 15); w_call(b, rt.fn_regex_dispatch); w_local_tee(b, 18);
-                w_i64_const(b, JS_NULL); w_i64_eq(b); w_if(b, WT_VOID); w_local_get(b, 15); w_return(b); w_end(b);
-                w_local_get(b, 18); w_push_static_str(b, wm, rt, m, "index"); w_call(b, rt.fn_prop_get); w_call(b, rt.fn_to_num); w_i32_trunc_sat_f64_s(b); w_local_set(b, 5);
-                w_local_get(b, 18); w_i32_wrap_i64(b); w_i32_load(b, 32); w_i64_load(b, 0); w_i32_wrap_i64(b); w_i32_load(b, 0); w_local_set(b, 6);
-                w_local_get(b, 9); w_i32_const(b, 0); w_local_get(b, 5); w_call(b, rt.fn_str_slice);
-                w_local_get(b, 17); w_call(b, rt.fn_str_concat);
-                w_local_get(b, 9); w_local_get(b, 5); w_local_get(b, 6); w_i32_add(b); w_local_get(b, 8); w_call(b, rt.fn_str_slice);
-                w_call(b, rt.fn_str_concat); w_return(b);
-            w_end(b);
-        w_end(b);
-        w_local_get(b, 16); w_call(b, rt.fn_to_str); w_i32_wrap_i64(b); w_local_tee(b, 10); w_i32_load(b, 0); w_local_set(b, 6);
-        w_local_get(b, 9); w_local_get(b, 10); w_i32_const(b, 0); w_call(b, rt.fn_str_index_of); w_local_tee(b, 5);
-        w_i32_const(b, 0); w_i32_lt_s(b); w_if(b, WT_VOID); w_local_get(b, 15); w_return(b); w_end(b);
-        w_local_get(b, 9); w_i32_const(b, 0); w_local_get(b, 5); w_call(b, rt.fn_str_slice);
-        w_local_get(b, 17); w_call(b, rt.fn_str_concat);
-        w_local_get(b, 9); w_local_get(b, 5); w_local_get(b, 6); w_i32_add(b); w_local_get(b, 8); w_call(b, rt.fn_str_slice);
-        w_call(b, rt.fn_str_concat); w_return(b);
-    w_end(b);
-    w_bi_case(b, BI_STR_REPLACE_ALL);
-        w_local_get(b, 1); w_call(b, rt.fn_to_str); w_local_tee(b, 15); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 0); w_local_set(b, 8);
-        w_bi_arg(b, 0); w_call(b, rt.fn_to_str); w_i32_wrap_i64(b); w_local_tee(b, 10); w_i32_load(b, 0); w_local_set(b, 12);
-        w_bi_arg(b, 1); w_call(b, rt.fn_to_str); w_local_set(b, 17);
-        w_push_static_str(b, wm, rt, m, ""); w_local_set(b, 18);
-        w_i32_const(b, 0); w_local_set(b, 5);
-        w_block(b, WT_VOID); w_loop(b, WT_VOID);
-            w_local_get(b, 9); w_local_get(b, 10); w_local_get(b, 5); w_call(b, rt.fn_str_index_of); w_local_tee(b, 6);
-            w_i32_const(b, 0); w_i32_lt_s(b);
-            w_if(b, WT_VOID);
-                w_local_get(b, 18); w_local_get(b, 9); w_local_get(b, 5); w_local_get(b, 8); w_call(b, rt.fn_str_slice);
-                w_call(b, rt.fn_str_concat); w_local_set(b, 18); w_br(b, 2);
-            w_end(b);
-            w_local_get(b, 18); w_local_get(b, 9); w_local_get(b, 5); w_local_get(b, 6); w_call(b, rt.fn_str_slice);
-            w_call(b, rt.fn_str_concat); w_local_get(b, 17); w_call(b, rt.fn_str_concat); w_local_set(b, 18);
-            w_local_get(b, 6); w_local_get(b, 12); w_i32_add(b); w_local_set(b, 5);
-            w_local_get(b, 12); w_i32_eqz(b); w_if(b, WT_VOID); w_br(b, 2); w_end(b);
-            w_br(b, 0);
-        w_end(b); w_end(b);
-        w_local_get(b, 18); w_return(b);
+    w_is_op(b, BI_STR_REPLACE); w_is_op(b, BI_STR_REPLACE_ALL); w_i32_or(b); w_is_op(b, BI_REGEX_REPLACE); w_i32_or(b);
+    w_if(b, WT_VOID);
+        for k in 5 { w_local_get(b, k); }
+        w_call(b, rt.fn_regex_replace); w_return(b);
     w_end(b);
     w_bi_case(b, BI_STR_MATCH); w_string_pattern(b, wm, rt, m, SYM_MATCH); w_end(b);
     w_bi_case(b, BI_STR_SEARCH); w_string_pattern(b, wm, rt, m, SYM_SEARCH); w_end(b);

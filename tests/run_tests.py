@@ -705,6 +705,19 @@ print("x".split(/\k<x>/).join(","));
         False,
     ),
     (
+        "regexp_replace_substitutions_callbacks_and_order",
+        r"""
+print("x😃a1b22".replace(/(?<key>[a-z])(\d+)/g,"[$<key>:$02:$10:$&:$$]"));
+print("x😃a1b22".replace(/(?<key>[a-z])(\d+)/g, (m,k,v,i,s,g) => g.key + (i + Number(v))));
+print("ab".replaceAll("", "x"), "ab".replaceAll("a", "$0,$1,$&,$`,$'"));
+print("a😃b".replace(/(?:)/gu, "|"), "a😃b".replaceAll("", ""));
+const pattern = /a/g;
+print("aba".replace(pattern, function(m,i) { pattern.exec = () => null; return i; }));
+print("x".replace({ [Symbol.replace](s,t) { return s + t; } }, "z"));
+""",
+        False,
+    ),
+    (
         "regexp_basic",
         """
 const r1 = /^hello\\s+\\w+$/i;

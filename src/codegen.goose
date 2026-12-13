@@ -15,6 +15,7 @@ import rt_obj;
 import rt_bigint;
 import rt_extra;
 import rt_regex;
+import rt_replace;
 import rt_pattern;
 import rt_builtins;
 import rt_date;
@@ -1506,6 +1507,9 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_rx_run = wm_reserve_func(wm, ty_i32_i32_i32_i32);
     rt.fn_rx_member = wm_reserve_func(wm, rt.ty_i32_i32_i32);
     rt.fn_rx_property = wm_reserve_func(wm, rt.ty_i32_i32_i32);
+    rt.fn_regex_replace = wm_reserve_func(wm, rt.ty_builtin);
+    rt.fn_repl_template = wm_reserve_func(wm, rt.ty_builtin);
+    rt.fn_repl_join = wm_reserve_func(wm, rt.ty_i64_i64);
     rt.fn_regex_methods = wm_reserve_func(wm, rt.ty_builtin);
     rt.fn_regex_new = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_regex_exec = wm_reserve_func(wm, rt.ty_i64_i64_i64);
@@ -1667,6 +1671,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rx_member(wm, rt);
     emit_rx_atom(wm, rt);
     emit_rx_run(wm, rt, m);
+    emit_rt_replace(wm, rt, m);
     emit_rt_regex_methods(wm, rt, m);
     emit_rt_regex_new(wm, rt, m);
     emit_rt_regex_exec(wm, rt, m);

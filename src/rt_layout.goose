@@ -384,6 +384,7 @@ const BI_REGEX_SPLIT: i64 = 903;
 const BI_REGEX_MATCH_ALL: i64 = 904;
 const BI_REGEX_NEXT: i64 = 905;
 const BI_STR_MATCH_ALL: i64 = 906;
+const BI_REGEX_REPLACE: i64 = 907;
 const OK_REGEX_ITER: i64 = 37;
 const SYM_MATCH_ALL: i64 = 8;
 const SYM_REPLACE: i64 = 9;
@@ -951,6 +952,9 @@ root struct RtPlan {
     fn_rx_run: i64 = -1,
     fn_rx_member: i64 = -1,
     fn_rx_property: i64 = -1,
+    fn_regex_replace: i64 = -1,
+    fn_repl_template: i64 = -1,
+    fn_repl_join: i64 = -1,
     fn_regex_methods: i64 = -1,
     fn_regex_new: i64 = -1,
     fn_regex_exec: i64 = -1,
