@@ -1283,6 +1283,8 @@ print(read("++x"),read("x+12"));
 try { read("return"); } catch(e) { print(e.name); }
 const source = "2+3";
 print(eval(source));
+function runWith(execute){let value=4;return execute("typeof value")}
+print(runWith(eval),runWith(text=>text));
 """,
         False,
     ),

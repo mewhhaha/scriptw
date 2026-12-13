@@ -1451,6 +1451,46 @@ fn ee_source_aliases(ec: EeChecker&, m: const Model&, a: const Ast&, first: i64)
     }
 }
 
+fn ee_function_name(a: const Ast&, fid: i64, returned_by: i64) -> i64 {
+    let f = a.funcs[fid];
+    if returned_by < 0 && f.name_atom >= 0 { return f.name_atom; }
+    for decl in a.var_decls {
+        if decl.init < 0 || decl.pat < 0 { continue; }
+        let value = a.exprs[decl.init];
+        let matches = if returned_by >= 0 { decl.init == returned_by } else { value.kind == EXPR_FUNC && value.a == fid };
+        if matches && a.pats[decl.pat].kind == PAT_IDENT { return a.pats[decl.pat].a; }
+    }
+    return -1;
+}
+
+fn ee_parameter(a: const Ast&, fid: i64, name: i64) -> i64 {
+    let f = a.funcs[fid];
+    for i in f.params_len {
+        let pat = a.pats[a.ids[f.params_start + i]];
+        if pat.kind == PAT_IDENT && pat.a == name { return i; }
+    }
+    return -1;
+}
+
+// A parameter may receive a reference to an intrinsic. Use the call
+// sites only to suggest a candidate, never to skip the identity check.
+fn ee_parameter_target(ec: const EeChecker&, m: const Model&, a: const Ast&, fid: i64, name: i64) -> i64 {
+    let pos = ee_parameter(a, fid, name);
+    if pos < 0 { return 0; }
+    let fn_name = ee_function_name(a, fid, -1);
+    for outer in a.exprs {
+        if outer.kind != EXPR_CALL || outer.a < 0 || outer.c <= pos { continue; }
+        let callee = a.exprs[outer.a];
+        if (callee.kind == EXPR_IDENT && callee.a == fn_name) || (callee.kind == EXPR_FUNC && callee.a == fid) {
+            let arg = a.ids[outer.b + pos];
+            if arg < 0 { continue; }
+            let kind = ee_source_target(ec, m, a, a.exprs[arg]);
+            if kind != 0 { return kind; }
+        }
+    }
+    return 0;
+}
+
 fn ee_source_site(ec: EeChecker&, m: const Model&, a: const Ast&, eid: i64, ctx: EeCtx) {
     let call = a.exprs[eid];
     var target = a.exprs[call.a];
@@ -1475,6 +1515,9 @@ fn ee_source_site(ec: EeChecker&, m: const Model&, a: const Ast&, eid: i64, ctx:
         }
     }
     var kind = ee_source_target(ec, m, a, target);
+    if kind == 0 && target.kind == EXPR_IDENT && ctx.owner >= 0 && !ec.literals_only && call.c > 0 {
+        kind = ee_parameter_target(ec, m, a, ctx.owner, target.a);
+    }
     if kind == 0 || (adapter == SOURCE_CONSTRUCT && !source_constructor(kind)) { return; }
     var argc = call.c;
     if adapter == SOURCE_CALL && argc > 0 { argc -= 1; }
@@ -1799,25 +1842,9 @@ fn ee_array_sources(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, name: 
 }
 
 fn ee_function_sources(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, name: i64, fid: i64, end: i64) {
-    let f = a.funcs[fid];
-    var param: i64 = -1;
-    for i in f.params_len {
-        let pat = a.pats[a.ids[f.params_start + i]];
-        if pat.kind == PAT_IDENT && pat.a == name { param = i; break; }
-    }
+    let param = ee_parameter(a, fid, name);
     if param < 0 { return; }
-    var fn_name = if site.returned_by >= 0 { -1 } else { f.name_atom };
-    if fn_name < 0 {
-        for decl in a.var_decls {
-            if decl.init < 0 || decl.pat < 0 { continue; }
-            let value = a.exprs[decl.init];
-            let matches = if site.returned_by >= 0 { decl.init == site.returned_by } else { value.kind == EXPR_FUNC && value.a == fid };
-            if matches && a.pats[decl.pat].kind == PAT_IDENT {
-                fn_name = a.pats[decl.pat].a;
-                break;
-            }
-        }
-    }
+    let fn_name = ee_function_name(a, fid, site.returned_by);
     for i in end {
         let outer = a.exprs[i];
         if (outer.kind != EXPR_CALL && outer.kind != EXPR_NEW) || outer.a < 0 { continue; }
