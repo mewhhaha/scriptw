@@ -75,6 +75,8 @@ Two passes of 31 alternating launches per version on Linux x64 measured median c
 
 A local Node.js v24.19.0 WASI run on Linux x64 compared `458754fce` with `c503b79e6`. Twelve successive jobs each allocated 6,000 objects, kept one object through a closure in a Map, and requested a host collection when available. The final exported memory size fell from 31,260,672 to 6,094,848 bytes. Both runs printed `72078 3000 3011`. This measures the size of Wasm memory at exit. Process RSS and peak live data were not measured.
 
+On 2026-12-13, twelve Promise jobs each allocated a 9 MiB Uint8Array, checked its first and last bytes for zero, wrote sentinels and retained a separate 512-byte view. The sum of the initial bytes was zero and the retained values summed to 78. On Node.js v24.19.0 WASI the final memory size fell from 115,212,288 bytes at `beb277273` to 11,665,408 bytes at `cafa41640`. Both release builds used automatic collection. The collector now preserves large blocks and counts reuse toward the next job's allocation threshold. Long synchronous calls still have no collection point.
+
 On a chain of 16,000 object keys, the median CPU time of three interleaved launches of precompiled x64 programs fell from 2,290.90 ms at `7c05fed33` to 10.22 ms at `88fa13416`. Node.js v24.19.0 took 48.83 ms including startup. Elapsed medians on the shared machine were 6,744.32, 73.30 and 206.76 ms respectively. The loop inserted a new object for each key in a WeakMap, retrieved the next key, then walked from the head to the first missing key. Each run counted 16,001 objects. This workload stresses identity lookup. Small collections still use linear search.
 
 ### Full run at `5dbf00885`
@@ -359,6 +361,12 @@ These results cover later commits. The eight validation failures all came from `
 | `b3f616148` | Number, parseFloat, parseInt and legacy conversion cases | 470 | 940 | 934 | 0 | 6 |
 | `b3f616148` | Complete Atomics subtree with host clock and agent API | 389 | 778 | 560 | 218 | 0 |
 | `e0fc24513` | ShadowRealm, top-level await, namespaces, attributes and deferred, byte and source imports | 450 | 515 | 443 | 0 | 72 |
+| `227b07a54` | Direct and indirect non-string eval arguments | 4 | 8 | 8 | 0 | 0 |
+| `227b07a54` | Delete, property access, labels, shifts and relational comparisons | 647 | 1,235 | 1,198 | 0 | 37 |
+| `83485cc93` | Identifiers, function source text, array expressions and staging strings | 447 | 893 | 873 | 2 | 18 |
+| `beb277273` | Complete Atomics subtree with cooperative agents | 389 | 778 | 778 | 0 | 0 |
+| `cafa41640` | Global declarations, identifier resolution and new.target | 70 | 125 | 100 | 0 | 25 |
+| `cafa41640` | Async-from-sync iterator protocol and cleanup | 38 | 76 | 76 | 0 | 0 |
 
 Commands in table order, run from the corresponding checkout with a writable temporary directory and a release compiler. Each report path is relative to that checkout.
 
@@ -579,6 +587,12 @@ python3 scripts/run_test262.py --paths built-ins/WeakMap,built-ins/WeakSet,built
 python3 scripts/run_test262.py --paths built-ins/parseFloat,built-ins/parseInt,built-ins/Number,staging/sm/Number,staging/sm/global/parseInt-01.js --both-modes --jobs 3 --timeout 12 --json ../nums211.json
 python3 scripts/run_test262.py --paths built-ins/Atomics --both-modes --jobs 3 --timeout 12 --json ../atom211.json
 python3 scripts/run_test262.py --paths built-ins/ShadowRealm,language/module-code/top-level-await,language/module-code/namespace,language/import/import-attributes,language/import/import-bytes,language/import/import-defer/evaluation-triggers,language/module-code/source-phase-import,staging/source-phase-imports --both-modes --jobs 4 --timeout 12 --json ../realm213.json
+python3 scripts/run_test262.py --paths language/eval-code/indirect/non-string-primitive.js,language/eval-code/indirect/non-string-object.js,language/eval-code/direct/non-string-object.js,language/eval-code/direct/non-string-primitive.js --both-modes --jobs 2 --timeout 12 --json ../nonstring217.json
+python3 scripts/run_test262.py --paths language/expressions/delete,language/expressions/in,language/expressions/optional-chaining,language/expressions/new.target,language/expressions/property-accessors,language/statements/continue,language/statements/break,language/statements/labeled,language/expressions/less-than,language/expressions/greater-than,language/expressions/less-than-or-equal,language/expressions/greater-than-or-equal,language/expressions/bitwise-and,language/expressions/bitwise-or,language/expressions/bitwise-xor,language/expressions/left-shift,language/expressions/right-shift,language/expressions/unsigned-right-shift --both-modes --jobs 3 --timeout 12 --json ../ops217.json
+python3 scripts/run_test262.py --paths language/identifiers,staging/sm/String,built-ins/Function/prototype/toString,language/expressions/array --both-modes --jobs 3 --timeout 20 --json ../big219.json
+python3 scripts/run_test262.py --paths built-ins/Atomics --both-modes --jobs 3 --timeout 12 --json ../atom221.json
+python3 scripts/run_test262.py --paths language/global-code,language/identifier-resolution,language/expressions/new.target --both-modes --jobs 3 --timeout 15 --json ../global222.json
+python3 scripts/run_test262.py --paths built-ins/AsyncFromSyncIteratorPrototype --both-modes --jobs 3 --timeout 15 --json ../async222.json
 ```
 
 ### Full baseline at `5948b5da9`
@@ -682,7 +696,9 @@ python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 3 --json rep
 | `src/rt_replace.goose` | Replacement templates, symbol dispatch and callback ordering |
 | `src/rt_string.goose` | UTF-16 string operations and legacy HTML methods |
 | `src/rt_uri.goose` | URI codecs, UTF-8 validation and legacy escapes |
-| `src/rt_atomics.goose` | Single-agent integer operations, waiter queues and deadline handling |
+| `src/rt_atomics.goose` | Integer operations, waiter queues and deadline handling |
+| `src/rt_agents.goose` | Linked test worker realms, scheduling, broadcast and FIFO reports |
+| `src/rt_decorators.goose` | Class and element decorators, replacement values and initializer callbacks |
 | `src/rt_calendar.goose` | Temporal calendar identifiers, year conversion and eras |
 | `src/rt_dispose.goose` | Resource capabilities, stack operations and async cleanup |
 | `src/rt_error.goose` | Error objects, stack accessors and causes |
