@@ -263,6 +263,7 @@ const MODULE_JS: i64 = 0;
 const MODULE_JSON: i64 = 1;
 const MODULE_TEXT: i64 = 2;
 const MODULE_BYTES: i64 = 3;
+const MODULE_SOURCE: i64 = 4;
 
 struct ModuleUnit {
     async_graph: bool = false,
@@ -294,6 +295,7 @@ root struct Ast {
     entry_await: bool = false,
     entry_unit: i64 = 0, // A script prelude can precede the entry module.
     units: ModuleUnit[>..] = [],
+    binary_source: i64 = -1,
     has_defer: bool = false,
     requests: ModuleRequest[>..] = [],
     exports: ModuleExport[>..] = [],

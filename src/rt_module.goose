@@ -20,7 +20,18 @@ fn module_addr(rt: const RtPlan&, index: i64) -> i64 {
 fn emit_module_op(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, op: IrOp, ptr: i64, tmp: i64) {
     let addr = module_addr(rt, op.a);
     if op.code == IR_MODULE_DATA {
-        if op.b == MODULE_BYTES {
+        if op.b == MODULE_SOURCE {
+            // Host binary sources are opaque, immutable byte sequences.
+            let bytes = model_atom_bytes(m, op.a);
+            let start = rt.data_end;
+            wm_add_data(wm, start, bytes);
+            rt.data_end = rt_align8(start + bytes.len);
+            w_global_get(b, rt.g_binary_proto); w_call(b, rt.fn_new_obj); w_local_tee(b, tmp); w_i32_wrap_i64(b); w_local_set(b, ptr);
+            w_local_get(b, ptr); w_i32_const(b, OK_MODULE_SOURCE); w_i32_store(b, 0);
+            w_local_get(b, ptr); w_i32_const(b, bytes.len); w_i32_store(b, 24);
+            w_local_get(b, ptr); w_i32_const(b, start); w_i32_store(b, 28);
+            w_local_get(b, tmp);
+        } else if op.b == MODULE_BYTES {
             let bytes = model_atom_bytes(m, op.a);
             let start = rt.data_end;
             wm_add_data(wm, start, bytes);
@@ -266,15 +277,18 @@ fn emit_modules(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&) {
                 w_local_get(b, 8); w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Import attributes must be strings"); w_end(b);
             w_end(b);
         w_end(b);
+        w_local_get(b, 2); w_i32_const(b, 3); w_i32_and(b); w_i32_const(b, 1); w_i32_eq(b);
+        w_if(b, WT_VOID); w_i32_const(b, MODULE_SOURCE); w_local_set(b, 7); w_end(b);
         for req in ir.requests {
             w_local_get(b, 2); w_i32_const(b, 2); w_i32_shr_u(b); w_i32_const(b, req.owner); w_i32_eq(b);
             w_local_get(b, 7); w_i32_const(b, req.format_id); w_i32_eq(b); w_i32_and(b);
             w_local_get(b, 0); w_push_static_str_atom(b, wm, rt, m, req.spec); w_call(b, rt.fn_seq); w_i32_and(b);
             w_if(b, WT_VOID);
-                w_local_get(b, 2); w_i32_const(b, 3); w_i32_and(b); w_i32_const(b, 1); w_i32_eq(b);
-                w_if(b, WT_VOID);
-                    w_i32_const(b, 4); w_push_static_str(b, wm, rt, m, "No module source object"); w_call(b, rt.fn_throw_err);
-                w_end(b);
+                if req.format_id == MODULE_SOURCE {
+                    w_i32_const(b, module_addr(rt, req.target)); w_call(b, rt.fn_module_load);
+                    w_push_static_str_atom(b, wm, rt, m, ATOM_DEFAULT); w_call(b, rt.fn_prop_get);
+                    w_call(b, rt.fn_promise_resolve_val); w_return(b);
+                }
                 w_i32_const(b, module_addr(rt, req.target)); w_local_set(b, 9);
                 if rt.has_defer {
                     w_local_get(b, 2); w_i32_const(b, 3); w_i32_and(b); w_i32_const(b, 2); w_i32_eq(b);

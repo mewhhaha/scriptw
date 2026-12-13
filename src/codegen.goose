@@ -1492,6 +1492,8 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.g_date_proto = wm_add_global_i32(wm, true, 0);
     rt.g_dv_proto = wm_add_global_i32(wm, true, 0);
     rt.g_sab_proto = wm_add_global_i32(wm, true, 0);
+    rt.g_module_source_proto = wm_add_global_i32(wm, true, 0);
+    rt.g_binary_proto = wm_add_global_i32(wm, true, 0);
     rt.g_abuf_proto = wm_add_global_i32(wm, true, 0);
     rt.g_array_values = wm_add_global_i32(wm, true, 0);
     rt.g_throw_type_error = wm_add_global_i32(wm, true, 0);

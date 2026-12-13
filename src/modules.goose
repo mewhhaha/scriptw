@@ -42,7 +42,7 @@ fn module_path(m: Model&, parent: i64, spec: i64) -> i64 {
 
 fn module_request(m: Model&, a: Ast&, owner: i64, spec: i64, fmt: i64) -> i64 {
     for req in a.requests { if req.owner == owner && req.spec == spec && req.format_id == fmt { return req.target; } }
-    let path = module_path(m, a.units[owner].path, spec);
+    let path = if fmt == MODULE_SOURCE && spec == a.binary_source { spec } else { module_path(m, a.units[owner].path, spec) };
     var target: i64 = -1;
     for i in a.units.len {
         if a.units[i].path == path && a.units[i].format_id == fmt && (i != 0 || a.is_module) { target = i; break; }
@@ -129,6 +129,7 @@ fn module_collect(m: Model&, a: Ast&, owner: i64, expr_start: i64) {
         }
     }
     var computed = false;
+    var computed_source = false;
     for j in a.exprs.len - expr_start {
         let id = expr_start+j;
         let e = a.exprs[id];
@@ -136,13 +137,14 @@ fn module_collect(m: Model&, a: Ast&, owner: i64, expr_start: i64) {
         if e.kind == EXPR_META || e.kind == EXPR_IMPORT { a.exprs[id].c = owner; }
         if e.kind == EXPR_IMPORT && e.a >= 0 && a.exprs[e.a].kind == EXPR_STR {
             let spec = a.exprs[e.a].a;
-            let _target = module_request(m, a, owner, spec, MODULE_JS);
-            if e.b >= 0 {
+            let _target = module_request(m, a, owner, spec, if e.op == 1 { MODULE_SOURCE } else { MODULE_JS });
+            if e.b >= 0 && e.op != 1 {
                 // A getter or proxy can select the format at runtime.
                 for k in 3 { let _unit = module_request(m, a, owner, spec, k + 1); }
             }
         } else if e.kind == EXPR_IMPORT {
             computed = true;
+            if e.op == 1 { computed_source = true; }
         }
     }
     if computed {
@@ -160,6 +162,9 @@ fn module_collect(m: Model&, a: Ast&, owner: i64, expr_start: i64) {
             }
             if spec < 0 { continue; }
             let path = model_atom_bytes(m, spec);
+            if computed_source && (spec == a.binary_source || (path.len >= 5 && path[0] == '.' && path[path.len-4..] == ".bin")) {
+                let _source = module_request(m, a, owner, spec, MODULE_SOURCE);
+            }
             if path.len >= 5 && path[0] == '.' && (path[path.len-3..] == ".js" || path[path.len-4..] == ".mjs") {
                 let _target = module_request(m, a, owner, spec, MODULE_JS);
             }
@@ -219,7 +224,9 @@ fn discover_modules(m: Model&, a: Ast&, source_name: const u8[:]) {
     while owner < a.units.len {
         let path = a.units[owner].path;
         var source: u8[>..] = [];
-        if path < 0 || !read_file(model_atom_bytes(m, path), source) {
+        let fmt = a.units[owner].format_id;
+        let virtual_source = fmt == MODULE_SOURCE && path >= 0 && path == a.binary_source;
+        if path < 0 || (!virtual_source && !read_file(model_atom_bytes(m, path), source)) {
             a.units[owner].failure = 5;
             owner += 1;
             continue;
@@ -230,7 +237,15 @@ fn discover_modules(m: Model&, a: Ast&, source_name: const u8[:]) {
         let exports = a.exports.len;
         m.src.push('\n');
         let offset = m.src.len;
-        let fmt = a.units[owner].format_id;
+        if fmt == MODULE_SOURCE && !virtual_source {
+            let name = model_atom_bytes(m, path);
+            if name.len < 4 || name[name.len-4..] != ".bin" {
+                // Source text modules have no ModuleSource object.
+                a.units[owner].failure = 4;
+                owner += 1;
+                continue;
+            }
+        }
         if fmt == MODULE_JS {
             m.src.append(source[..]);
             parse_program(m, a, CompileOptions { is_module: true }, offset);
@@ -393,12 +408,14 @@ fn link_modules(m: Model&, a: Ast&, r: Res&) {
         changed = false;
         for i in a.units.len {
             let unit = a.units[i];
-            if unit.failure != 0 { continue; }
+            // The graph must load before export resolution can fail.
+            // A missing file takes precedence over a missing binding.
+            if unit.failure == 5 { continue; }
             for j in unit.count {
                 let s = a.stmts[a.ids[unit.first+j]];
                 if (s.kind != STMT_IMPORT && s.kind != STMT_EXPORT_NAMED) || s.d < 0 { continue; }
                 var failure = a.units[s.d].failure;
-                if s.kind == STMT_IMPORT {
+                if failure == 0 && s.kind == STMT_IMPORT {
                     for k in s.c / 2 {
                         let name = a.ids[s.b+2*k];
                         if name < 0 { continue; }
@@ -406,10 +423,9 @@ fn link_modules(m: Model&, a: Ast&, r: Res&) {
                         if idx < 0 || r.export_binding[idx] == -1 { failure = 4; }
                     }
                 }
-                if failure > 0 {
+                if failure > a.units[i].failure {
                     a.units[i].failure = failure;
                     changed = true;
-                    break;
                 }
             }
         }

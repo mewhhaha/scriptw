@@ -20,7 +20,7 @@ fn print_usage() {
     write_stdout("scriptw-compiler 0.2.0-goose (Goose / goosew + wtime-aot)\nUsage:\n  scriptw-compiler build wasi|wasm [--module] [-o PATH] <file.js|->\n  scriptw-compiler check [--module] <file.js|->\n  scriptw-compiler dump-ir [--module] <file.js|->\n  scriptw-compiler version\n");
 }
 
-fn compile_driver(mode: i64, is_module: bool, module_entry: bool, test_host: bool, can_block: bool, input_path: const u8[:], source_name: const u8[:], output_path: const u8[:]) -> i32 {
+fn compile_driver(mode: i64, is_module: bool, module_entry: bool, test_host: bool, can_block: bool, input_path: const u8[:], source_name: const u8[:], binary_source: const u8[:], output_path: const u8[:]) -> i32 {
     var m = Model {};
     model_init(m);
 
@@ -39,6 +39,7 @@ fn compile_driver(mode: i64, is_module: bool, module_entry: bool, test_host: boo
 
     var opts = CompileOptions { is_module: is_module, compact: false };
     var a = Ast {};
+    if binary_source.len > 0 { a.binary_source = model_intern(m, binary_source); }
     if module_entry { a.entry_unit = 1; }
     parse_program(m, a, opts, 0);
     if !m.has_error {
@@ -111,7 +112,7 @@ fn cli_main() -> i32 {
     let argv = args();
     if argv.len <= 1 {
         // Default: compile JS from stdin to Wasm on stdout.
-        return compile_driver(MODE_BUILD, false, false, false, true, "-", "-", "-");
+        return compile_driver(MODE_BUILD, false, false, false, true, "-", "-", "", "-");
     }
 
     let cmd = argv[1];
@@ -136,7 +137,7 @@ fn cli_main() -> i32 {
             i += 1;
         }
     } else if cmd == "-" {
-        return compile_driver(MODE_BUILD, false, false, false, true, "-", "-", "-");
+        return compile_driver(MODE_BUILD, false, false, false, true, "-", "-", "", "-");
     } else {
         var err: u8[>..] = [];
         err.append("scriptw-compiler: unknown command '");
@@ -151,6 +152,7 @@ fn cli_main() -> i32 {
     var test_host = false;
     var can_block = true;
     var in_idx: i64 = -1;
+    var binary_idx: i64 = -1;
     var name_idx: i64 = -1;
     var out_idx: i64 = -1;
 
@@ -158,6 +160,9 @@ fn cli_main() -> i32 {
         let a = argv[i];
         if a == "--source-name" && i + 1 < argv.len {
             name_idx = i + 1;
+            i += 2;
+        } else if a == "--empty-binary-source" && i + 1 < argv.len {
+            binary_idx = i + 1;
             i += 2;
         } else if a == "--test262-host" {
             test_host = true;
@@ -199,7 +204,7 @@ fn cli_main() -> i32 {
         write_stderr("scriptw: --module-entry requires a script prelude and --source-name\n");
         return 2;
     }
-    return compile_driver(mode, is_module, module_entry, test_host, can_block, input_path, if name_idx >= 0 { argv[name_idx] } else { input_path }, output_path);
+    return compile_driver(mode, is_module, module_entry, test_host, can_block, input_path, if name_idx >= 0 { argv[name_idx] } else { input_path }, if binary_idx >= 0 { argv[binary_idx] } else { "" }, output_path);
 }
 
 fn main() {

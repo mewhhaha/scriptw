@@ -1780,6 +1780,17 @@ recursive fn parse_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState, single: 
         let from = l.cur.kind != TK_STR;
         var list = from;
         let deferred = l.cur.kind == TK_IDENT && model_atom_bytes(m, l.cur.atom) == "defer" && lex_peek(l, m).kind == TK_STAR;
+        var source_phase = false;
+        if l.cur.kind == TK_IDENT && model_atom_bytes(m, l.cur.atom) == "source" {
+            // Distinguish the default binding named source, including
+            // "import source from 'x'", from "import source from from 'x'".
+            let saved = lex_save(l);
+            lex_next(l, m);
+            if parse_is_ident_like(l.cur) && lex_peek(l, m).atom == ATOM_FROM {
+                if (saved.cur.flags & TF_ESCAPED) != 0 { model_error(m, DIAG_SYNTAX, pos, "escaped source"); }
+                source_phase = true;
+            } else { lex_restore(l, saved); }
+        }
         if deferred {
             if (l.cur.flags & TF_ESCAPED) != 0 { model_error(m, DIAG_SYNTAX, pos, "escaped defer"); }
             lex_next(l, m);
@@ -1817,7 +1828,11 @@ recursive fn parse_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState, single: 
         }
         let spec, kind = parse_module_source(l, m, a, from);
         let first, count = ast_commit_ids(a, mark);
-        return ast_add_stmt(a, StmtNode { module_format: kind, kind: STMT_IMPORT, a: spec, b: first, c: count, flags: if deferred { 1 } else { 0 }, pos: pos });
+        if source_phase && (list || count != 2 || kind != MODULE_JS) {
+            model_error(m, DIAG_SYNTAX, pos, "invalid source import");
+        }
+        let fmt = if source_phase { MODULE_SOURCE } else { kind };
+        return ast_add_stmt(a, StmtNode { module_format: fmt, kind: STMT_IMPORT, a: spec, b: first, c: count, flags: if deferred { 1 } else { 0 }, pos: pos });
     }
 
     // Labeled statement: `ident : stmt`

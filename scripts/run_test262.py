@@ -170,6 +170,8 @@ def run_one_case(
     c_args.extend(["build", "wasi", "--test262-host"])
     if link:
         name = rel_path.removesuffix(" [strict]").removesuffix(" [sloppy]")
+        # INTERPRETING.md specifies one virtual module with a host-provided source.
+        c_args.extend(["--empty-binary-source", "<module source>"])
         c_args.extend(["--source-name", str((TEST_DIR / name).resolve())])
     if "CanBlockIsFalse" in flags:
         c_args.append("--no-block")

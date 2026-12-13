@@ -421,8 +421,11 @@ const BI_ATOMIC_TICK: i64 = 924; // Internal delivery of expired waiters after P
 
 const BI_REGEX_REPLACE: i64 = 907;
 const OK_MODULE: i64 = 40;
+const OK_MODULE_SOURCE: i64 = 41;
 const BI_MODULE_JOB: i64 = 980;
 const BI_MODULE_NS: i64 = 981;
+const BI_MODULE_ABSTRACT: i64 = 982;
+const BI_MODULE_TAG: i64 = 983;
 const MODULE_SIZE: i64 = 72;
 const OK_STACK: i64 = 38;
 const OK_ASYNC_STACK: i64 = 39;
@@ -867,6 +870,8 @@ root struct RtPlan {
     g_date_proto: i64 = -1,
     g_dv_proto: i64 = -1,
     g_sab_proto: i64 = -1,
+    g_module_source_proto: i64 = -1,
+    g_binary_proto: i64 = -1,
     g_abuf_proto: i64 = -1,
     g_array_values: i64 = -1,
     g_throw_type_error: i64 = -1,

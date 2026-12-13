@@ -1118,12 +1118,23 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_num_prop(b, wm, rt, m, 0, "NaN", 0.0 / 0.0);
     w_def_num_prop(b, wm, rt, m, 0, "Infinity", 1.0 / 0.0);
 
+    if rt.g_realm >= 0 || rt.fn_module_load >= 0 {
+        w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_module_source_proto);
+        w_global_get(b, rt.g_module_source_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_binary_proto);
+        w_global_get(b, rt.g_module_source_proto); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
+        w_named_intrinsic(b, wm, rt, m, "get [Symbol.toStringTag]", BI_MODULE_TAG, 0);
+        w_i32_const(b, PDF_ACCESSOR | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+        if rt.g_realm < 0 {
+            w_def_ctor(b, wm, rt, m, -1, 2, "AbstractModuleSource", BI_MODULE_ABSTRACT, 0, rt.g_module_source_proto);
+        }
+    }
     if rt.g_realm >= 0 {
         // Keep a snapshot of intrinsic pointers, never a copy of the objects.
         for i in (rt.g_tarr_proto - rt.g_global_obj + 1) {
             w_global_get(b, rt.g_realm); w_global_get(b, rt.g_global_obj + i); w_i32_store(b, i * 4);
         }
         w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_set(b, 1);
+        w_def_ctor(b, wm, rt, m, 1, 2, "AbstractModuleSource", BI_MODULE_ABSTRACT, 0, rt.g_module_source_proto);
         w_def_builtin(b, wm, rt, m, 1, "detachArrayBuffer", BI_DETACH_BUFFER, 1);
         w_def_builtin(b, wm, rt, m, 1, "createRealm", BI_CREATE_REALM, 0);
         w_def_builtin(b, wm, rt, m, 1, "IsHTMLDDA", BI_HTML_DDA, 0);
@@ -3757,6 +3768,17 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_if(b, WT_VOID);
         for k in 5 { w_local_get(b, k); }
         w_call(b, rt.fn_stack); w_return(b);
+    w_end(b);
+    w_bi_case(b, BI_MODULE_ABSTRACT);
+        w_type_error(b, wm, rt, m, "AbstractModuleSource cannot be constructed");
+    w_end(b);
+    w_bi_case(b, BI_MODULE_TAG);
+        w_has_tag_local(b, 1, TAG_OBJ);
+        w_if(b, WT_VOID);
+            w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, OK_MODULE_SOURCE); w_i32_eq(b);
+            w_if(b, WT_VOID); w_push_static_str(b, wm, rt, m, "BinaryModuleSource"); w_return(b); w_end(b);
+        w_end(b);
+        w_i64_const(b, JS_UNDEF); w_return(b);
     w_end(b);
     if rt.fn_module_load >= 0 {
         w_bi_case(b, BI_MODULE_JOB);
