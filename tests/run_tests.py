@@ -2755,6 +2755,8 @@ MODULE_TESTS = {
             const s = new ShadowRealm();
             let x="caller";
             print(s.evaluate("typeof x"),s.evaluate("globalThis.value = 12"),s.evaluate("value+3"));
+            const inner=s.evaluate("const t=new ShadowRealm(); code=>t.evaluate(code)");
+            print(inner("globalThis.value=31"),inner("value+1"),s.evaluate("value"));
             const cb=s.evaluate("let count=2; x=>x(++count)");
             print(cb(n=>n*2),cb(n=>n*2));
             try { s.evaluate("throw 1") } catch (e) { print(e.name, e instanceof TypeError); }

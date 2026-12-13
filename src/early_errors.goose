@@ -40,6 +40,7 @@ struct EeCtx {
 struct SourceSite {
     via_call: bool = false,
     caller: i64 = -1,
+    returned_by: i64 = -1, // outer prepared call returning this function
     literals_only: bool = false,
     eid: i64 = -1,
     kind: i64 = 0,
@@ -1573,8 +1574,22 @@ fn ee_prepare_source(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite, a
             a.funcs[site.context.owner].flags |= FN_EVAL_SCOPE;
         }
         ee_finish(check, a);
+        // Link a script's final function expression to invocations of
+        // its result in the original program. Never follow speculative
+        // source recursively, even if a string contains a call to itself.
+        var returned: i64 = -1;
+        if !site.literals_only && !source_constructor(site.kind) {
+            let body = a.stmts[a.funcs[fid].body_stmt];
+            if body.b > 0 {
+                let last = a.stmts[a.ids[body.a + body.b - 1]];
+                if last.kind == STMT_EXPR && last.a >= 0 && a.exprs[last.a].kind == EXPR_FUNC {
+                    returned = a.exprs[last.a].a;
+                }
+            }
+        }
         for nested in check.sites {
             var next = nested;
+            if returned >= 0 && nested.caller == returned { next.returned_by = site.eid; }
             next.first += parent.site_private.len;
             parent.sites.push(next);
         }
@@ -1719,12 +1734,13 @@ fn ee_function_sources(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, nam
         if pat.kind == PAT_IDENT && pat.a == name { param = i; break; }
     }
     if param < 0 { return; }
-    var fn_name = f.name_atom;
+    var fn_name = if site.returned_by >= 0 { -1 } else { f.name_atom };
     if fn_name < 0 {
         for decl in a.var_decls {
             if decl.init < 0 || decl.pat < 0 { continue; }
             let value = a.exprs[decl.init];
-            if value.kind == EXPR_FUNC && value.a == fid && a.pats[decl.pat].kind == PAT_IDENT {
+            let matches = if site.returned_by >= 0 { decl.init == site.returned_by } else { value.kind == EXPR_FUNC && value.a == fid };
+            if matches && a.pats[decl.pat].kind == PAT_IDENT {
                 fn_name = a.pats[decl.pat].a;
                 break;
             }
@@ -1734,7 +1750,7 @@ fn ee_function_sources(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, nam
         let outer = a.exprs[i];
         if (outer.kind != EXPR_CALL && outer.kind != EXPR_NEW) || outer.a < 0 { continue; }
         let target = a.exprs[outer.a];
-        if (target.kind == EXPR_IDENT && target.a == fn_name) || (target.kind == EXPR_FUNC && target.a == fid) {
+        if (target.kind == EXPR_IDENT && target.a == fn_name) || (target.kind == EXPR_FUNC && target.a == fid) || outer.a == site.returned_by {
             ee_source_candidate(ec, m, a, site, SourceInput { caller: fid, call: i }, true);
         }
         if param != 0 || target.kind != EXPR_MEMBER || outer.c == 0 || (target.flags & EF_COMPUTED) != 0 { continue; }
@@ -1753,7 +1769,7 @@ fn ee_compile_site(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite) {
     let call = ee_source_args(a, site);
     if call.source_kind != 0 { return; }
     a.exprs[site.eid].source_first = a.prepared.len;
-    if ee_source_candidate(ec, m, a, site, SourceInput {}, false) || site.literals_only { return; }
+    if ee_source_candidate(ec, m, a, site, SourceInput {}, false) || (site.literals_only && site.returned_by < 0) { return; }
     let count = if source_constructor(site.kind) { call.c } else { 1 };
     var name: i64 = -1;
     for i in count {
@@ -1762,6 +1778,10 @@ fn ee_compile_site(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite) {
     }
     if source_constructor(site.kind) { ee_source_candidate(ec, m, a, site, SourceInput {}, true); }
     if name < 0 { return; }
+    if site.returned_by >= 0 {
+        ee_function_sources(ec, m, a, site, name, site.caller, a.exprs.len);
+        return;
+    }
     let end = a.exprs.len;
     let decls = a.var_decls.len;
     let nfuncs = a.funcs.len;
