@@ -939,6 +939,8 @@ root struct RtPlan {
     fn_rx_compile: i64 = -1,
     fn_rx_atom: i64 = -1,
     fn_rx_run: i64 = -1,
+    fn_rx_member: i64 = -1,
+    fn_rx_property: i64 = -1,
     fn_regex_new: i64 = -1,
     fn_regex_exec: i64 = -1,
     fn_promise_static: i64 = -1,

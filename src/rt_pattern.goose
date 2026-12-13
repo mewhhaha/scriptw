@@ -8,6 +8,7 @@ import rt_layout;
 import rt_core;
 import rt_obj;
 import rt_bigint;
+import unicode_data;
 
 const RX_DOT: i64 = -3;
 const RX_BEGIN: i64 = -4;
@@ -201,6 +202,21 @@ fn rx_escape_atom(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, dst: i64
         rx_peek(b, 3, 0, -1); w_if(b, WT_VOID); big_error(b, wm, rt, m, 4, "Trailing backslash"); w_end(b);
         rx_take(b, dst);
         w_block(b, WT_VOID);
+            rx_eq(b, dst, 112); rx_eq(b, dst, 80); w_i32_or(b);
+            w_local_get(b, 1); w_i32_const(b, 96); w_i32_and(b); w_i32_eqz(b); w_i32_eqz(b); w_i32_and(b);
+            w_if(b, WT_VOID);
+                rx_peek(b, 3, 0, 123); w_i32_eqz(b);
+                w_if(b, WT_VOID); big_error(b, wm, rt, m, 4, "Expected Unicode property"); w_end(b);
+                rx_step(b, 3, 4); w_local_get(b, 3); w_local_set(b, 18);
+                w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                    rx_peek(b, 3, 0, 125); w_br_if(b, 1);
+                    rx_peek(b, 3, 0, -1); w_if(b, WT_VOID); big_error(b, wm, rt, m, 4, "Unterminated Unicode property"); w_end(b);
+                    rx_step(b, 3, 4); w_br(b, 0);
+                w_end(b); w_end(b);
+                w_i32_const(b, 0); w_local_get(b, 18); w_local_get(b, 3); w_call(b, rt.fn_rx_property);
+                rx_eq(b, dst, 80); w_i32_or(b); w_i32_sub(b); w_local_set(b, dst);
+                rx_step(b, 3, 4); w_br(b, 1);
+            w_end(b);
             let esc: const u8[:] = "dDwWsSbBfnrtv0";
             let values: i64[14] = [RX_DIGIT,RX_DIGIT-1,RX_WORD,RX_WORD-1,RX_SPACE,RX_SPACE-1,RX_BOUNDARY,RX_NONBOUNDARY,12,10,13,9,11,0];
             for k in 14 {
@@ -415,6 +431,10 @@ fn emit_rx_atom(wm: WasmModule&, rt: const RtPlan&) {
         w_else(b); w_local_get(b, 3); w_local_set(b, 4); w_end(b);
         w_local_get(b, 3); w_i32_const(b, 0); w_i32_lt_s(b);
         w_if(b, WT_VOID);
+            w_local_get(b, 3); w_i32_const(b, -25); w_i32_lt_s(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 3); w_local_get(b, 1); w_call(b, rt.fn_rx_member); w_local_set(b, 7);
+            w_else(b);
             rx_between(b, 3, RX_DIGIT - 1, RX_DIGIT);
             w_if(b, WT_I32); rx_between(b, 1, 48, 57);
             w_else(b);
@@ -427,6 +447,7 @@ fn emit_rx_atom(wm: WasmModule&, rt: const RtPlan&) {
                 w_end(b);
             w_end(b);
             w_local_get(b, 3); w_i32_const(b, 1); w_i32_and(b); w_i32_xor(b); w_local_set(b, 7);
+            w_end(b);
         w_else(b);
             rx_in_range(b, 1, 3, 4); w_local_set(b, 7);
             w_local_get(b, 2); w_i32_const(b, 2); w_i32_and(b); w_if(b, WT_VOID);
@@ -621,4 +642,81 @@ fn emit_rx_run(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_end(b); w_end(b);
     w_i32_const(b, 0);
     wm_set_func_body(wm, rt.fn_rx_run, 22, 0, 0, b[..]);
+}
+
+// A property table starts with a range count, followed by unsigned LEB
+// gap and length pairs. Expand just the referenced property at construction
+// time, then binary search its inclusive ranges for each input character.
+fn rx_varint(b: u8[>..]&) {
+    rx_const(b, 9, 0); rx_const(b, 10, 0);
+    w_loop(b, WT_VOID);
+        w_local_get(b, 2); w_i32_load8_u(b, 0); w_local_set(b, 11); rx_step(b, 2, 1);
+        w_local_get(b, 11); w_i32_const(b, 127); w_i32_and(b); w_local_get(b, 10); w_i32_shl(b);
+        w_local_get(b, 9); w_i32_or(b); w_local_set(b, 9);
+        rx_step(b, 10, 7); w_local_get(b, 11); w_i32_const(b, 128); w_i32_and(b); w_br_if(b, 0);
+    w_end(b);
+}
+
+fn emit_rx_property(wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    var b: u8[>..] = [];
+    var bytes: u8[>..] = [];
+    unicode_aliases(bytes);
+    let directory = rt_align8(rt.data_end);
+    let ranges = directory + bytes.len;
+    unicode_ranges(bytes);
+    wm_add_data(wm, directory, bytes[..]);
+    rt.data_end = rt_align8(directory + bytes.len);
+    // 0..1 point to the first and one-past-last code unit of the name.
+    rx_const(b, 2, directory);
+    w_local_get(b, 1); w_local_get(b, 0); w_i32_sub(b); w_i32_const(b, 2); w_i32_shr_u(b); w_local_set(b, 1);
+    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+        w_local_get(b, 2); w_i32_load8_u(b, 0); w_local_set(b, 3); rx_step(b, 2, 1);
+        w_local_get(b, 3); w_i32_eqz(b);
+        w_if(b, WT_VOID); big_error(b, wm, rt, m, 4, "Unknown Unicode property"); w_end(b);
+        w_local_get(b, 1); w_local_get(b, 3); w_i32_eq(b);
+        w_if(b, WT_VOID);
+            rx_const(b, 4, 0);
+            w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                w_local_get(b, 4); w_local_get(b, 3); w_i32_ge_u(b); w_br_if(b, 4);
+                rx_at(b, 0, 4); w_i32_load(b, 0);
+                w_local_get(b, 2); w_local_get(b, 4); w_i32_add(b); w_i32_load8_u(b, 0); w_i32_ne(b); w_br_if(b, 1);
+                rx_step(b, 4, 1); w_br(b, 0);
+            w_end(b); w_end(b);
+        w_end(b);
+        rx_add(b, 2, 4); w_local_get(b, 3); w_i32_add(b); w_local_set(b, 2); w_br(b, 0);
+    w_end(b); w_end(b);
+    w_local_get(b, 2); w_local_get(b, 3); w_i32_add(b); w_i32_load(b, 0); w_i32_const(b, ranges); w_i32_add(b); w_local_set(b, 2);
+    w_local_get(b, 2); w_i32_load16_u(b, 0); w_local_set(b, 3); rx_step(b, 2, 2);
+    w_local_get(b, 3); w_i32_const(b, 3); w_i32_shl(b); w_i32_const(b, 4); w_i32_add(b);
+    w_call(b, rt.fn_alloc); w_local_set(b, 5); rx_store(b, 5, 0, 3); rx_add(b, 5, 4); w_local_set(b, 6);
+    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+        w_local_get(b, 3); w_i32_eqz(b); w_br_if(b, 1);
+        for k in 2 {
+            rx_varint(b);
+            w_local_get(b, 7); w_local_get(b, 9); w_i32_add(b); w_local_set(b, 7); rx_store(b, 6, k * 4, 7);
+        }
+        rx_step(b, 7, 1); rx_step(b, 6, 8); rx_step(b, 3, -1); w_br(b, 0);
+    w_end(b); w_end(b);
+    w_local_get(b, 5);
+    wm_set_func_body(wm, rt.fn_rx_property, 10, 0, 0, b[..]);
+}
+
+fn emit_rx_member(wm: WasmModule&, rt: const RtPlan&) {
+    var b: u8[>..] = [];
+    // The negative atom encodes an aligned address and an inversion bit.
+    w_local_get(b, 0); w_i32_const(b, 1); w_i32_and(b); w_local_set(b, 6);
+    w_i32_const(b, 0); w_local_get(b, 0); w_i32_sub(b); w_i32_const(b, -2); w_i32_and(b); w_local_set(b, 0);
+    rx_load(b, 0, 0, 3);
+    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+        w_local_get(b, 2); w_local_get(b, 3); w_i32_ge_u(b); w_br_if(b, 1);
+        w_local_get(b, 2); w_local_get(b, 3); w_i32_add(b); w_i32_const(b, 1); w_i32_shr_u(b); w_local_set(b, 4);
+        w_local_get(b, 0); w_local_get(b, 4); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_local_set(b, 5);
+        w_local_get(b, 1); w_local_get(b, 5); w_i32_load(b, 4); w_i32_lt_u(b);
+        w_if(b, WT_VOID); w_local_get(b, 4); w_local_set(b, 3); w_br(b, 1); w_end(b);
+        w_local_get(b, 1); w_local_get(b, 5); w_i32_load(b, 8); w_i32_le_u(b);
+        w_if(b, WT_VOID); w_local_get(b, 6); w_i32_eqz(b); w_return(b); w_end(b);
+        rx_add(b, 4, 1); w_local_set(b, 2); w_br(b, 0);
+    w_end(b); w_end(b);
+    w_local_get(b, 6);
+    wm_set_func_body(wm, rt.fn_rx_member, 5, 0, 0, b[..]);
 }

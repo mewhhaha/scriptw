@@ -2,6 +2,7 @@
 import std;
 import model;
 import ast;
+import unicode_data;
 
 struct EeDecl {
     loop_binding: bool = false,
@@ -33,6 +34,7 @@ struct EeCtx {
 }
 
 root struct EeChecker {
+    unicode_keys: u8[>..] = [],
     decls: EeDecl[>..<] = [],
     labels: EeLabel[>..<] = [],
     private_props: i64[>..] = [],
@@ -328,7 +330,50 @@ fn ee_regex_sets(pattern: const u8[:]) -> bool {
     return depth == 0;
 }
 
-fn ee_regex_literal(m: const Model&, pattern: i64, options: i64) -> bool {
+// ECMAScript property aliases are exact, unlike ICU's loose matching.
+// The compiler and dynamic RegExp constructor share the same directory.
+fn ee_unicode_property(ec: EeChecker&, key: const u8[:]) -> bool {
+    if ec.unicode_keys.len == 0 { unicode_aliases(ec.unicode_keys); }
+    var off: i64 = 0;
+    while off < ec.unicode_keys.len {
+        let n = ec.unicode_keys[off] as i64;
+        if n == 0 { break; }
+        off += 1;
+        if key.len == n && key == ec.unicode_keys[off..off + n] { return true; }
+        off += n + 4;
+    }
+    return false;
+}
+
+fn ee_regex_properties(ec: EeChecker&, pattern: const u8[:], sets: bool) -> bool {
+    var i: i64 = 0;
+    while i < pattern.len {
+        let c = pattern[i];
+        i += 1;
+        if c != '\\' { continue; }
+        if i >= pattern.len { return false; }
+        let esc = pattern[i];
+        i += 1;
+        if esc != 'p' && esc != 'P' { continue; }
+        if i >= pattern.len || pattern[i] != '{' { return false; }
+        i += 1;
+        let begin = i;
+        while i < pattern.len && pattern[i] != '}' { i += 1; }
+        if i >= pattern.len { return false; }
+        let key = pattern[begin..i];
+        if !ee_unicode_property(ec, key) {
+            // Properties of strings are only valid for positive v escapes.
+            if !sets || esc == 'P' { return false; }
+            if key != "Basic_Emoji" && key != "Emoji_Keycap_Sequence" && key != "RGI_Emoji_Modifier_Sequence" &&
+               key != "RGI_Emoji_Flag_Sequence" && key != "RGI_Emoji_Tag_Sequence" &&
+               key != "RGI_Emoji_ZWJ_Sequence" && key != "RGI_Emoji" { return false; }
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn ee_regex_literal(ec: EeChecker&, m: const Model&, pattern: i64, options: i64) -> bool {
     let flags = model_atom_bytes(m, options);
     var seen: i64 = 0;
     let valid: const u8[:] = "dgimsuvy";
@@ -339,6 +384,7 @@ fn ee_regex_literal(m: const Model&, pattern: i64, options: i64) -> bool {
         seen |= bit;
     }
     if (seen & 96) == 96 { return false; }
+    if (seen & 96) != 0 && !ee_regex_properties(ec, model_atom_bytes(m, pattern), (seen & 64) != 0) { return false; }
     if (seen & 64) != 0 { return ee_regex_sets(model_atom_bytes(m, pattern)); }
     return true;
 }
@@ -346,7 +392,7 @@ fn ee_regex_literal(m: const Model&, pattern: i64, options: i64) -> bool {
 recursive fn ee_check_expr(ec: EeChecker&, m: Model&, a: const Ast&, eid: i64, ctx: EeCtx) {
     if eid < 0 { return; }
     let e = a.exprs[eid];
-    if e.kind == EXPR_REGEX && !ee_regex_literal(m, e.a, e.b) {
+    if e.kind == EXPR_REGEX && !ee_regex_literal(ec, m, e.a, e.b) {
         model_error(m, DIAG_EARLY, e.pos, "invalid regular expression flags or character class");
     } else if e.kind == EXPR_IDENT && e.a == ATOM_ARGUMENTS && ctx.forbid_arguments {
         model_error(m, DIAG_EARLY, e.pos, "arguments is not allowed in a class initializer");
