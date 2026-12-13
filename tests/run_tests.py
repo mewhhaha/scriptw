@@ -1365,6 +1365,22 @@ calc();
         False,
     ),
     (
+        "prepared_template_identity",
+        r"""
+function tag(t){ return t; }
+function make(){return eval("() => tag`test`")}
+let a=make(), b=make();
+print(a()===a(),b()===b(), a()===b());
+function build(){return new Function("tag","return () => tag`a`")}
+let f=build(),g=build();
+print(f(tag)()===f(tag)(),g(tag)()===f(tag)());
+function nested(){return eval("()=>()=>tag`test`")}
+const n=nested();
+print(n()()===n()(),n()()===nested()());
+""",
+        False,
+    ),
+    (
         "prepared_reflection",
         r"""
 let log = "";

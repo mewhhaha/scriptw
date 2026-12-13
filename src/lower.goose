@@ -1391,7 +1391,12 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
     var switch_realm = e.source_kind != SOURCE_DIRECT;
     for i in e.source_count {
         let fid = a.prepared[e.source_first + i].fid + 1;
-        if fid > 0 && (r.funcs[fid].upval_len > 0 || r.funcs[fid].eval_conflict) { switch_realm = false; }
+        if fid <= 0 { continue; }
+        let fn_info = r.funcs[fid];
+        if fn_info.eval_conflict { switch_realm = false; }
+        for u in fn_info.upval_len {
+            if r.upvals[fn_info.upval_start + u].binding_id >= 0 { switch_realm = false; }
+        }
     }
     ir_emit(ir, IR_SOURCE_MATCH, e.source_kind, if switch_realm { 1 } else { 0 }, 0);
     ir_emit(ir, IR_IF, 0, 0, 0);
@@ -1769,7 +1774,7 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
                 ir.template_atoms.push(a.ids[e.a + k * 2]);
                 ir.template_atoms.push(a.ids[e.d + k]);
             }
-            ir_emit(ir, IR_TEMPLATE, offset, count, 0);
+            ir_emit(ir, IR_TEMPLATE, offset, count, r.expr_upval[eid] + 1);
             // Evaluate expression args.
             var argc: i64 = 1;
             var j: i64 = 1;

@@ -807,8 +807,14 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         } else if c == IR_TEMPLATE {
             // Template identity belongs to a syntactic site, including
             // when several closures execute code for the same site.
-            let site = wm_add_global_i64(wm, true, 0);
-            w_global_get(b, site); w_i64_eqz(b);
+            var site: i64 = -1;
+            if op.c == 0 {
+                site = wm_add_global_i64(wm, true, 0);
+                w_global_get(b, site);
+            } else {
+                w_local_get(b, 0); w_i32_load(b, (op.c - 1) * 4); w_i64_load(b, 0);
+            }
+            w_local_tee(b, T0); w_i64_eqz(b);
             w_if(b, WT_VOID);
                 for part in 2 {
                     w_i32_const(b, op.b); w_call(b, rt.fn_new_arr);
@@ -826,9 +832,13 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                     w_local_get(b, T0 + part); w_i32_wrap_i64(b);
                     w_i32_const(b, OF_FROZEN | OF_SEALED | OF_NO_EXT | OF_LENGTH_LOCKED); w_i32_store(b, 20);
                 }
-                w_local_get(b, T0); w_global_set(b, site);
+                if op.c == 0 { w_local_get(b, T0); w_global_set(b, site); }
+                else {
+                    w_local_get(b, 0); w_i32_load(b, (op.c - 1) * 4);
+                    w_local_get(b, T0); w_i64_store(b, 0);
+                }
             w_end(b);
-            w_global_get(b, site);
+            w_local_get(b, T0);
         } else if c == IR_LITERAL_ARRAY {
             let data = cg_literal_data(wm, rt, m, ir, op);
             w_i32_const(b, op.b); w_call(b, rt.fn_new_arr); w_local_tee(b, T0);
@@ -1296,7 +1306,10 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 for u in tf.upval_len {
                     let uv = ir.upvals[tf.upval_start + u];
                     w_local_get(b, S2);
-                    if uv.from_local {
+                    if uv.parent_idx < 0 {
+                        w_i32_const(b, 8); w_call(b, rt.fn_alloc); w_local_tee(b, S0);
+                        w_i64_const(b, 0); w_i64_store(b, 0); w_local_get(b, S0);
+                    } else if uv.from_local {
                         w_local_get(b, js_loc_base + uv.parent_idx);
                         w_i32_wrap_i64(b);
                     } else {

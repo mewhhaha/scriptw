@@ -45,7 +45,7 @@ struct Binding {
 struct UpvalueSpec {
     binding_id: i64 = -1,
     from_local: bool = true, // true = parent's local[parent_idx] holds cell ptr; false = parent's upval[parent_idx]
-    parent_idx: i64 = 0,
+    parent_idx: i64 = 0, // -1 allocates a fresh template cache cell
 }
 
 struct FuncResolve {
@@ -645,6 +645,23 @@ fn res_capture_lexical_this(r: Res&, a: const Ast&, func_id: i64) -> i64, i64 {
     return -1, -1;
 }
 
+// Every evaluation creates a new set of template sites. Capture
+// one cell per site through all closures inside that evaluation, so
+// sibling closures share the object even after the script returns.
+recursive fn res_template_site(r: Res&, a: const Ast&, fid: i64) -> i64 {
+    if fid == 0 { return -1; }
+    var parent: i64 = -1;
+    if (a.funcs[fid - 1].flags & (FN_EVAL | FN_GLOBAL_SOURCE)) == 0 {
+        parent = res_template_site(r, a, r.funcs[fid].parent_func);
+        if parent < 0 { return -1; }
+    }
+    var index: i64 = 0;
+    for owner in r.uv_func { if owner == fid { index += 1; } }
+    r.uv_func.push(fid);
+    r.uv_spec.push(UpvalueSpec { from_local: false, parent_idx: parent });
+    return index;
+}
+
 recursive fn res_expr(r: Res&, a: const Ast&, eid: i64, func_id: i64) {
     if eid < 0 { return; }
     let e = a.exprs[eid];
@@ -710,7 +727,10 @@ recursive fn res_expr(r: Res&, a: const Ast&, eid: i64, func_id: i64) {
     } else if e.kind == EXPR_CLASS {
         res_class(r, a, e.a, func_id, r.env_stack.len);
     } else if e.kind == EXPR_TEMPLATE {
-        if e.c >= 0 { res_expr(r, a, e.c, func_id); }
+        if e.c >= 0 {
+            r.expr_upval[eid] = res_template_site(r, a, func_id);
+            res_expr(r, a, e.c, func_id);
+        }
         var i: i64 = 1;
         while i < e.b {
             res_expr(r, a, a.ids[e.a + i], func_id);

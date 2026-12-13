@@ -82,7 +82,7 @@ const IR_DEC_VAL: i64 = 73;     // JSVal -> ToNumber(v) - 1
 
 // Objects, arrays, properties, iteration.
 const IR_NEW_OBJ: i64 = 80;
-const IR_TEMPLATE: i64 = 150; // a = cooked/raw atom pairs, b = segment count
+const IR_TEMPLATE: i64 = 150; // a = cooked/raw atom pairs, b = segment count, c = cache upvalue + 1 or 0 for static
 const IR_NEW_ARR: i64 = 81;     // a = initial capacity hint
 const IR_ARR_PUSH: i64 = 82;    // [arr, val] -> [arr]
 const IR_ARR_HOLE: i64 = 83;    // [arr] -> [arr]
