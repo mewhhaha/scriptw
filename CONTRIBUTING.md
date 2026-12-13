@@ -63,6 +63,16 @@ Never branch on Test262 file paths, source comments, or assertion strings to man
 
 All runs below used the release Goose compiler on Linux x86-64 on 2026-12-13 with the pinned Test262 revision `6a4268a9354a545d41c3b62efebc478ed8c521f4`. The native runner used `wtime-aot --backend x64 --baseline`. A dual-mode file contributes two executions with `--both-modes`. The selections overlap and their totals cannot be added.
 
+### Full run at `b98e7057e`
+
+The frozen compiler ran 53,616 files in 2,696 seconds. Of 102,994 executions, **80,417 passed, 18,904 failed and 3,673 explicitly reported unsupported dynamic evaluation**. That is 11,721 more passes than at `6fabed4fd`. The failures include 23 runtime timeouts, 1,383 missing early errors and 0 Wasm validation failures. The largest groups were `intl402/Temporal` (3,922 failures) and `built-ins/RegExp` (3,198). This run includes the ISO Temporal, Date and Promise changes and predates the RegExp and identifier work.
+
+```sh
+ulimit -c 0
+export TMPDIR="$PWD/tmp"
+python3 scripts/run_test262.py --paths . --both-modes --jobs 8 --timeout 3 --json results.json >report 2>progress
+```
+
 ### Full run at `6fabed4fd`
 
 The frozen compiler ran 53,616 files in 1,681 seconds. Of 102,994 executions, **68,696 passed, 30,627 failed and 3,671 explicitly reported unsupported dynamic evaluation**. That is 17,525 more passes than at `f854dd815`. There were 42 runtime timeouts, 1,383 missing early errors and no Wasm validation failures. The largest failure groups were Temporal (13,268 across `built-ins` and `intl402`) and `built-ins/RegExp` (3,198). The run predates the Date and Temporal implementations below.
@@ -190,6 +200,15 @@ These results cover later commits. The eight validation failures all came from `
 | `098d70192` | RegExp and String matching and search | 451 | 902 | 890 | 0 | 12 |
 | `ec2a57049` | String and RegExp split and matchAll | 232 | 464 | 456 | 3 | 5 |
 | `524615852` | String and RegExp split and matchAll | 232 | 464 | 458 | 0 | 6 |
+| `b9059151f` | String and RegExp replacements | 170 | 336 | 81 | 251 | 4 |
+| `f16e9385a` | RegExp Unicode property escapes | 613 | 1,226 | 1,226 | 0 | 0 |
+| `0c4ba6f56` | String and RegExp replacements | 170 | 336 | 332 | 0 | 4 |
+| `0c4ba6f56` | JavaScript identifiers | 268 | 535 | 521 | 14 | 0 |
+| `0c4ba6f56` | RegExp literals, names, modifiers and Unicode sets | 460 | 920 | 442 | 432 | 46 |
+| `5af0d5c15` | JavaScript identifiers | 268 | 535 | 535 | 0 | 0 |
+| `351741290` | RegExp literals, names, modifiers and Unicode sets | 460 | 920 | 774 | 100 | 46 |
+| `8a6514faa` | RegExp literals, names, modifiers and Unicode sets | 460 | 920 | 802 | 72 | 46 |
+| `ba0cdd158` | RegExp literals, names, modifiers and Unicode sets | 460 | 920 | 806 | 68 | 46 |
 
 Commands in table order, run from the corresponding checkout with a writable temporary directory and a release compiler. Each report path is relative to that checkout.
 
@@ -295,6 +314,15 @@ python3 scripts/run_test262.py --paths built-ins/Function/prototype/apply,built-
 python3 scripts/run_test262.py --paths built-ins/RegExp/prototype/dotAll,built-ins/RegExp/prototype/flags,built-ins/RegExp/prototype/global,built-ins/RegExp/prototype/hasIndices,built-ins/RegExp/prototype/ignoreCase,built-ins/RegExp/prototype/multiline,built-ins/RegExp/prototype/source,built-ins/RegExp/prototype/sticky,built-ins/RegExp/prototype/unicode,built-ins/RegExp/prototype/unicodeSets,built-ins/RegExp/prototype/test,built-ins/RegExp/prototype/toString,built-ins/RegExp/escape,built-ins/RegExp/prototype/exec,built-ins/RegExp/prototype/Symbol.match,built-ins/RegExp/prototype/Symbol.search,built-ins/String/prototype/match,built-ins/String/prototype/search --both-modes --jobs 3 --json ../rmatch78.json
 python3 scripts/run_test262.py --paths built-ins/String/prototype/split,built-ins/String/prototype/matchAll,built-ins/RegExp/prototype/Symbol.split,built-ins/RegExp/prototype/Symbol.matchAll,built-ins/RegExpStringIteratorPrototype --both-modes --jobs 3 --json ../rsplit79.json
 python3 scripts/run_test262.py --paths built-ins/String/prototype/split,built-ins/String/prototype/matchAll,built-ins/RegExp/prototype/Symbol.split,built-ins/RegExp/prototype/Symbol.matchAll,built-ins/RegExpStringIteratorPrototype --both-modes --jobs 3 --json ../rsplit80.json
+python3 scripts/run_test262.py --paths built-ins/String/prototype/replace,built-ins/String/prototype/replaceAll,built-ins/RegExp/prototype/Symbol.replace --both-modes --jobs 3 --json ../replace80.json
+python3 scripts/run_test262.py --paths built-ins/RegExp/property-escapes --both-modes --jobs 3 --timeout 15 --json ../unicode81.json
+python3 scripts/run_test262.py --paths built-ins/String/prototype/replace,built-ins/String/prototype/replaceAll,built-ins/RegExp/prototype/Symbol.replace --both-modes --jobs 3 --json ../replace82.json
+python3 scripts/run_test262.py --paths language/identifiers --both-modes --jobs 2 --json ../ident82.json
+python3 scripts/run_test262.py --paths language/literals/regexp,built-ins/RegExp/named-groups,built-ins/RegExp/regexp-modifiers,built-ins/RegExp/unicodeSets --both-modes --jobs 3 --json ../rparse82.json
+python3 scripts/run_test262.py --paths language/identifiers --both-modes --jobs 2 --json ../ident83.json
+python3 scripts/run_test262.py --paths language/literals/regexp,built-ins/RegExp/named-groups,built-ins/RegExp/regexp-modifiers,built-ins/RegExp/unicodeSets --both-modes --jobs 3 --json ../rparse84.json
+python3 scripts/run_test262.py --paths language/literals/regexp,built-ins/RegExp/named-groups,built-ins/RegExp/regexp-modifiers,built-ins/RegExp/unicodeSets --both-modes --jobs 3 --json ../rparse86.json
+python3 scripts/run_test262.py --paths language/literals/regexp,built-ins/RegExp/named-groups,built-ins/RegExp/regexp-modifiers,built-ins/RegExp/unicodeSets --both-modes --jobs 3 --json ../rparse87.json
 ```
 
 ### Full baseline at `5948b5da9`
@@ -395,6 +423,7 @@ python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 3 --json rep
 | `src/rt_promise.goose` | Promise capabilities, combinators, species and cleanup reactions |
 | `src/rt_pattern.goose` | RegExp groups, alternatives, quantifiers and Unicode property matching |
 | `src/rt_regex.goose` | RegExp objects, flags, match results and symbol methods |
+| `src/rt_replace.goose` | Replacement templates, symbol dispatch and callback ordering |
 | `src/rt_extra.goose` | `JSON.stringify`/`parse` and microtask queue |
 | `src/rt_builtins.goose` | Realm initialization (`rt_init_realm`) and builtin method dispatch |
 | `src/codegen.goose` | IR → Wasm function emission, minimal WASI fast path, `_start` entry point |
