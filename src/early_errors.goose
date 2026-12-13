@@ -48,6 +48,7 @@ struct SourceSite {
 }
 
 root struct EeChecker {
+    aliases: i64[>..] = [],
     literals_only: bool = false,
     sites: SourceSite[>..] = [],
     site_private: i64[>..] = [],
@@ -1274,6 +1275,7 @@ recursive fn ee_check_stmt(ec: EeChecker&, m: Model&, a: const Ast&, sid: i64, c
 
 fn check_early_errors(m: Model&, a: Ast&) -> bool {
     var ec = EeChecker {};
+    ee_source_aliases(ec, m, a, 0);
     let ctx = EeCtx { strict: a.is_strict, in_func: false, loop_depth: 0, switch_depth: 0, allow_await: a.is_module };
     ee_check_stmt_list(ec, m, a, a.root_start, a.root_len, ctx, 0, a.is_module);
     for fid in a.agent_entries {
@@ -1351,20 +1353,66 @@ recursive fn ee_literal_text(m: const Model&, a: const Ast&, eid: i64, input: So
     return false;
 }
 
+// A syntactic alias is a hint only. The Wasm guard still requires
+// identity with the original intrinsic, even after reassignment.
+fn ee_source_target(ec: const EeChecker&, m: const Model&, a: const Ast&, target: ExprNode) -> i64 {
+    if target.kind == EXPR_IDENT {
+        if target.a == ATOM_EVAL { return SOURCE_INDIRECT; }
+        if target.a == ATOM_FUNCTION { return SOURCE_FUNCTION; }
+        if target.a >= 0 && target.a < ec.aliases.len { return ec.aliases[target.a]; }
+        return 0;
+    }
+    if target.kind != EXPR_MEMBER || (target.flags & EF_PRIVATE) != 0 { return 0; }
+    var name = target.b;
+    if (target.flags & EF_COMPUTED) != 0 {
+        if name < 0 || a.exprs[name].kind != EXPR_STR { return 0; }
+        name = a.exprs[name].a;
+    }
+    if name == ATOM_EVAL { return SOURCE_INDIRECT; }
+    if name == ATOM_FUNCTION { return SOURCE_FUNCTION; }
+    if name != ATOM_CONSTRUCTOR || target.a < 0 { return 0; }
+    var exemplar = a.exprs[target.a];
+    if exemplar.kind == EXPR_CALL && exemplar.c == 1 && exemplar.a >= 0 {
+        let helper = a.exprs[exemplar.a];
+        if helper.kind == EXPR_MEMBER && (helper.flags & EF_COMPUTED) == 0 &&
+           model_atom_bytes(m, helper.b) == "getPrototypeOf" {
+            exemplar = a.exprs[a.ids[exemplar.b]];
+        }
+    }
+    if exemplar.kind == EXPR_FUNC {
+        let flags = a.funcs[exemplar.a].flags;
+        if (flags & FN_GEN) != 0 {
+            return if (flags & FN_ASYNC) != 0 { SOURCE_ASYNC_GENERATOR } else { SOURCE_GENERATOR };
+        }
+        if (flags & FN_ASYNC) != 0 { return SOURCE_ASYNC; }
+    }
+    return SOURCE_FUNCTION;
+}
+
+fn ee_source_aliases(ec: EeChecker&, m: const Model&, a: const Ast&, first: i64) {
+    for i in a.var_decls.len - first {
+        let decl = a.var_decls[first + i];
+        if decl.init < 0 || decl.pat < 0 { continue; }
+        let pat = a.pats[decl.pat];
+        if pat.kind != PAT_IDENT || pat.a < 0 { continue; }
+        let kind = ee_source_target(ec, m, a, a.exprs[decl.init]);
+        if kind == 0 { continue; }
+        if ec.aliases.len <= pat.a { ec.aliases.resize(m.atoms.len, 0); }
+        ec.aliases[pat.a] = kind;
+    }
+}
+
 fn ee_source_site(ec: EeChecker&, m: const Model&, a: const Ast&, eid: i64, ctx: EeCtx) {
     let call = a.exprs[eid];
     var target = a.exprs[call.a];
-    let direct = target.kind == EXPR_IDENT && (call.flags & EF_OPTIONAL) == 0;
+    let direct = target.kind == EXPR_IDENT && target.a == ATOM_EVAL && (call.flags & EF_OPTIONAL) == 0;
     if target.kind == EXPR_SEQ && target.b > 0 { target = a.exprs[a.ids[target.a + target.b - 1]]; }
-    var name: i64 = -1;
-    if target.kind == EXPR_IDENT { name = target.a; }
-    if target.kind == EXPR_MEMBER && (target.flags & (EF_COMPUTED | EF_PRIVATE)) == 0 { name = target.b; }
-    var kind: i64 = 0;
-    if name == ATOM_EVAL && call.c > 0 && call.kind == EXPR_CALL {
-        kind = if direct { SOURCE_DIRECT } else { SOURCE_INDIRECT };
-    } else if name == ATOM_FUNCTION || name == ATOM_CONSTRUCTOR {
-        kind = SOURCE_FUNCTION;
-    } else { return; }
+    var kind = ee_source_target(ec, m, a, target);
+    if kind == 0 { return; }
+    if kind == SOURCE_INDIRECT {
+        if call.c == 0 || call.kind != EXPR_CALL { return; }
+        if direct { kind = SOURCE_DIRECT; }
+    }
     for i in call.c {
         let arg = a.ids[call.b + i];
         if arg < 0 || a.exprs[arg].kind == EXPR_SPREAD { return; }
@@ -1386,9 +1434,14 @@ fn ee_source_site(ec: EeChecker&, m: const Model&, a: const Ast&, eid: i64, ctx:
 
 // Parse the two grammars with hard boundaries. A closing delimiter or
 // comment in a parameter cannot consume part of the function body.
-fn ee_constructor_source(m: Model&, a: Ast&, args: const i64[:]) -> i64 {
+fn ee_constructor_source(m: Model&, a: Ast&, args: const i64[:], kind: i64) -> i64 {
     let start = m.src.len;
-    m.src.append("function anonymous");
+    let async_fn = kind == SOURCE_ASYNC || kind == SOURCE_ASYNC_GENERATOR;
+    let gen_fn = kind == SOURCE_GENERATOR || kind == SOURCE_ASYNC_GENERATOR;
+    if async_fn { m.src.append("async "); }
+    m.src.append("function");
+    if gen_fn { m.src.push('*'); }
+    m.src.append(" anonymous");
     let offset = m.src.len;
     m.src.push('(');
     var text: u8[>..] = [];
@@ -1407,7 +1460,7 @@ fn ee_constructor_source(m: Model&, a: Ast&, args: const i64[:]) -> i64 {
     l.source_start = offset;
     l.pos = offset;
     l.cur = lex_scan_one(l, m);
-    let st = ParserState { in_func: true };
+    let st = ParserState { in_async: async_fn, in_gen: gen_fn, in_func: true };
     let params, count = parse_param_list(l, m, a, st);
     if m.has_error { return -1; }
     if l.previous_end != boundary || l.cur.start != boundary + 1 {
@@ -1418,8 +1471,12 @@ fn ee_constructor_source(m: Model&, a: Ast&, args: const i64[:]) -> i64 {
     if l.previous_end != m.src.len { model_error(m, DIAG_SYNTAX, start, "invalid function body"); }
     // "anonymous" is the display name, not a local self-binding.
     let name = model_intern(m, "anonymous");
+    var flags = FN_GLOBAL_SOURCE;
+    if strict { flags |= FN_STRICT; }
+    if async_fn { flags |= FN_ASYNC; }
+    if gen_fn { flags |= FN_GEN; }
     return ast_add_func(a, FuncNode { name_atom: name, params_start: params, params_len: count, body_stmt: body,
-        flags: FN_GLOBAL_SOURCE | (if strict { FN_STRICT } else { 0 }), pos: start, source_start: start, source_end: m.src.len });
+        flags: flags, pos: start, source_start: start, source_end: m.src.len });
 }
 
 fn ee_prepare_source(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite, args: const i64[:], needs_check: bool) {
@@ -1447,8 +1504,9 @@ fn ee_prepare_source(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite, a
     let offset = m.src.len;
     var check = EeChecker { literals_only: true };
     var fid: i64 = -1;
-    if site.kind == SOURCE_FUNCTION {
-        fid = ee_constructor_source(m, a, args);
+    if source_constructor(site.kind) {
+        fid = ee_constructor_source(m, a, args, site.kind);
+        if !m.has_error { ee_source_aliases(check, m, a, decls); }
         if !m.has_error { ee_check_func(check, m, a, fid, EeCtx {}); }
     } else {
         for i in site.count { check.private_props.push(parent.site_private[site.first + i]); }
@@ -1456,6 +1514,7 @@ fn ee_prepare_source(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite, a
         var ctx = site.context;
         parse_program(m, a, CompileOptions { strict_script: ctx.strict }, offset);
         if !m.has_error {
+            ee_source_aliases(check, m, a, decls);
             ctx.strict = a.is_strict;
             ee_check_stmt_list(check, m, a, a.root_start, a.root_len, ctx, 0, false);
             let block_id = ast_add_stmt(a, StmtNode { kind: STMT_BLOCK, a: a.root_start, b: a.root_len, pos: offset });
@@ -1528,7 +1587,7 @@ recursive fn ee_source_name(a: const Ast&, eid: i64) -> i64 {
 
 fn ee_source_candidate(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite, input: SourceInput, needs_check: bool) -> bool {
     let call = a.exprs[site.eid];
-    let count = if site.kind == SOURCE_FUNCTION { call.c } else { 1 };
+    let count = if source_constructor(site.kind) { call.c } else { 1 };
     var args: i64[>..] = [];
     var buffer: u8[>..] = [];
     for i in count {
@@ -1554,7 +1613,7 @@ fn ee_compile_site(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite) {
     if call.source_kind != 0 { return; }
     a.exprs[site.eid].source_first = a.prepared.len;
     if ee_source_candidate(ec, m, a, site, SourceInput {}, false) || site.literals_only { return; }
-    let count = if site.kind == SOURCE_FUNCTION { call.c } else { 1 };
+    let count = if source_constructor(site.kind) { call.c } else { 1 };
     var name: i64 = -1;
     for i in count {
         name = ee_source_name(a, a.ids[call.b + i]);

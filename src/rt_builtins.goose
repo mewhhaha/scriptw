@@ -692,6 +692,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_push_static_str(b, wm, rt, m, "AsyncFunction"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
     w_local_get(b, 1); w_push_static_str_atom(b, wm, rt, m, ATOM_CONSTRUCTOR);
     w_named_intrinsic(b, wm, rt, m, "AsyncFunction", BI_UNSUPPORTED_EVAL, 1);
+    w_local_get(b, 3); w_global_set(b, rt.g_intrinsic_async);
     w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
     w_local_get(b, 3); w_i32_const(b, 0); w_i32_store(b, 20);
     w_local_get(b, 3); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE);
@@ -1869,6 +1870,7 @@ fn emit_generator_prototypes(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model
     w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
     w_local_get(b, 2); w_push_static_str_atom(b, wm, rt, m, ATOM_CONSTRUCTOR);
     w_named_intrinsic(b, wm, rt, m, if is_async { "AsyncGeneratorFunction" } else { "GeneratorFunction" }, BI_UNSUPPORTED_EVAL, 1);
+    w_local_get(b, 3); w_global_set(b, if is_async { rt.g_intrinsic_async_gen } else { rt.g_intrinsic_gen });
     w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
     w_local_get(b, 3); w_i32_const(b, 0); w_i32_store(b, 20);
     w_local_get(b, 3); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE);

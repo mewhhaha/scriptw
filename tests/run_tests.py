@@ -1273,6 +1273,28 @@ print(eval(source));
         False,
     ),
     (
+        "prepared_intrinsic_aliases",
+        r"""
+var G = Object.getPrototypeOf(function*() {}).constructor;
+var A = (async function() {}).constructor;
+var AG = Object.getPrototypeOf(async function*() {}).constructor;
+let x=24;
+function aliases(){
+  const ev = eval, other = globalThis["eval"], F = Function;
+  let x=101;
+  print(ev("x"), other("x"), F("return x")());
+}
+aliases();
+const g=G("x", "yield x; yield x*2");
+print(g.name, g.length, [...g(9)].join(), g.toString());
+try { G("yield", ""); } catch (e) { print(e.name); }
+const a=new A("x","return await x+10");
+const ag=AG("yield await 15");
+Promise.all([a(5),ag().next()]).then(([x,y])=>print(x,y.value,y.done));
+""",
+        False,
+    ),
+    (
         "eval_without_dynamic_source",
         """
 const x = {toString() { throw Error("coerced"); }};

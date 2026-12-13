@@ -1366,7 +1366,7 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
         } else {
             lc.pending_funcs.push(fid);
             ir_emit(ir, IR_CLOSURE, fid, 0, 0);
-            if e.source_kind != SOURCE_FUNCTION {
+            if !source_constructor(e.source_kind) {
                 ir_emit(ir, if e.source_kind == SOURCE_DIRECT { IR_UNDEF } else { IR_REALM_GLOBAL }, 0, 0, 0);
                 ir_emit(ir, IR_CALL, 0, 0, 0);
             }

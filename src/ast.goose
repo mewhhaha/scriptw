@@ -184,6 +184,14 @@ const FN_LEXICAL_ONLY: i64 = 512; // Block function without an Annex B var bindi
 const SOURCE_DIRECT: i64 = 1;
 const SOURCE_INDIRECT: i64 = 2;
 const SOURCE_FUNCTION: i64 = 3;
+const SOURCE_ASYNC: i64 = 4;
+const SOURCE_GENERATOR: i64 = 5;
+const SOURCE_ASYNC_GENERATOR: i64 = 6;
+
+fn source_constructor(kind: i64) -> bool {
+    return kind >= SOURCE_FUNCTION && kind <= SOURCE_ASYNC_GENERATOR;
+}
+
 const FN_EVAL_SCOPE: i64 = 8192; // can gain bindings through a direct eval
 const FN_EVAL: i64 = 2048;
 const FN_GLOBAL_SOURCE: i64 = 4096;
