@@ -138,6 +138,7 @@ recursive fn ee_check_pat_exprs(ec: EeChecker&, m: Model&, a: const Ast&, pid: i
                     model_error(m, DIAG_EARLY, target.pos, "invalid object rest target or following comma");
                 }
             }
+            if ctx.strict && (pp.flags & PF_LEGACY_KEY) != 0 { model_error(m, DIAG_EARLY, p.pos, "legacy property key escape in strict mode"); }
             if (pp.flags & PF_COMPUTED) != 0 { ee_check_expr(ec, m, a, pp.key_expr, ctx); }
             ee_check_pat_exprs(ec, m, a, pp.pat, ctx);
         }
@@ -184,7 +185,7 @@ recursive fn ee_check_func(ec: EeChecker&, m: Model&, a: const Ast&, fid: i64, c
                 if stmt.kind != STMT_EXPR || stmt.a < 0 { break; }
                 let directive = a.exprs[stmt.a];
                 if directive.kind != EXPR_STR || (directive.flags & EF_PAREN) != 0 { break; }
-                if directive.a == ATOM_USE_STRICT && directive.pos + 11 < m.src.len && m.src[directive.pos + 11] == m.src[directive.pos] {
+                if ast_use_strict(m, directive) {
                     model_error(m, DIAG_EARLY, directive.pos, "use strict directive with non-simple parameters");
                 }
             }
@@ -271,6 +272,7 @@ recursive fn ee_check_class(ec: EeChecker&, m: Model&, a: const Ast&, cid: i64, 
     var ctor_count: i64 = 0;
     for i in c.elems_len {
         let p = a.props[c.elems_start + i];
+        if cctx.strict && (p.flags & PF_LEGACY_KEY) != 0 { model_error(m, DIAG_EARLY, p.pos, "legacy property key escape in strict mode"); }
         if (p.flags & PF_COMPUTED) != 0 { ee_check_expr(ec, m, a, p.key_expr, cctx); }
         if p.kind == PROP_METHOD || p.kind == PROP_GET || p.kind == PROP_SET {
             if (a.funcs[p.val_expr].flags & FN_CONSTRUCTOR) != 0 {
@@ -699,6 +701,10 @@ fn ee_regex_literal(ec: EeChecker&, m: const Model&, pattern: i64, options: i64)
 recursive fn ee_check_expr(ec: EeChecker&, m: Model&, a: const Ast&, eid: i64, ctx: EeCtx) {
     if eid < 0 { return; }
     let e = a.exprs[eid];
+    // Strictness also covers literals before "use strict" in a directive prologue.
+    if ctx.strict && (e.flags & EF_LEGACY_LITERAL) != 0 {
+        model_error(m, DIAG_EARLY, e.pos, "legacy numeric literal or escape in strict mode");
+    }
     if e.kind == EXPR_AWAIT && !ctx.in_func { ec.top_level_await = true; }
     if e.kind == EXPR_NEW_TARGET && !ctx.in_func && !ctx.forbid_arguments {
         model_error(m, DIAG_EARLY, e.pos, "new.target outside function");
@@ -718,6 +724,7 @@ recursive fn ee_check_expr(ec: EeChecker&, m: Model&, a: const Ast&, eid: i64, c
     } else if e.kind == EXPR_OBJECT {
         for i in e.b {
             let p = a.props[e.a + i];
+            if ctx.strict && (p.flags & PF_LEGACY_KEY) != 0 { model_error(m, DIAG_EARLY, p.pos, "legacy property key escape in strict mode"); }
             if (p.flags & PF_COMPUTED) != 0 { ee_check_expr(ec, m, a, p.key_expr, ctx); }
             if p.kind == PROP_METHOD || p.kind == PROP_GET || p.kind == PROP_SET {
                 ee_check_accessor(m, a, p);

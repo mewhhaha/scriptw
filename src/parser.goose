@@ -110,7 +110,8 @@ fn parse_numeric_key(l: Lexer&, m: Model&, a: Ast&) -> i64 {
     let t = l.cur;
     lex_next(l, m);
     if t.kind == TK_BIGINT { return ast_add_expr(a, ExprNode { kind: EXPR_BIGINT, a: t.atom, pos: t.start }); }
-    return ast_add_expr(a, ExprNode { kind: EXPR_NUM, num: t.num, pos: t.start });
+    let flags: i64 = if (t.flags & TF_LEGACY_OCTAL) != 0 { EF_LEGACY_LITERAL } else { 0 };
+    return ast_add_expr(a, ExprNode { kind: EXPR_NUM, num: t.num, flags: flags, pos: t.start });
 }
 
 fn parse_prop_name_atom(l: Lexer&, m: Model&) -> i64 {
@@ -375,6 +376,7 @@ recursive fn parse_pattern(l: Lexer&, m: Model&, a: Ast&, st: ParserState, allow
                 key_expr = parse_numeric_key(l, m, a);
             } else {
                 if l.cur.kind == TK_PRIVATE { model_error(m, DIAG_SYNTAX, l.cur.start, "private names are not object property names"); }
+                if (l.cur.flags & TF_LEGACY_OCTAL) != 0 { flags |= PF_LEGACY_KEY; }
                 key_atom = parse_prop_name_atom(l, m);
             }
             var val_pat: i64 = -1;
@@ -449,7 +451,7 @@ recursive fn parse_func_body(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> 
         if saw_directive && s >= 0 && a.stmts[s].kind == STMT_EXPR {
             let e = a.stmts[s].a;
             if e >= 0 && a.exprs[e].kind == EXPR_STR && (a.exprs[e].flags & EF_PAREN) == 0 {
-                if a.exprs[e].a == ATOM_USE_STRICT {
+                if ast_use_strict(m, a.exprs[e]) {
                     body_st.strict = true;
                 }
             } else {
@@ -682,6 +684,7 @@ recursive fn parse_class(l: Lexer&, m: Model&, a: Ast&, st: ParserState, is_expr
             key_expr = parse_numeric_key(l, m, a);
         } else {
             if l.cur.kind == TK_PRIVATE { flags |= PF_PRIVATE; }
+            if (l.cur.flags & TF_LEGACY_OCTAL) != 0 { flags |= PF_LEGACY_KEY; }
             key_atom = parse_prop_name_atom(l, m);
         }
         if !auto_accessor && l.cur.kind == TK_LPAREN {
@@ -862,6 +865,7 @@ recursive fn parse_object_lit(l: Lexer&, m: Model&, a: Ast&, st: ParserState) ->
             key_expr = parse_numeric_key(l, m, a);
         } else {
             if l.cur.kind == TK_PRIVATE { model_error(m, DIAG_SYNTAX, l.cur.start, "private names are not object property names"); }
+            if (l.cur.flags & TF_LEGACY_OCTAL) != 0 { flags |= PF_LEGACY_KEY; }
             key_atom = parse_prop_name_atom(l, m);
         }
         if l.cur.kind == TK_LPAREN {
@@ -1020,22 +1024,18 @@ recursive fn parse_primary(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i6
         return ast_add_expr(a, ExprNode { kind: EXPR_BOOL, a: 0, pos: pos });
     }
     if tok.kind == TK_NUM {
-        if st.strict && (tok.flags & TF_LEGACY_OCTAL) != 0 {
-            model_error(m, DIAG_SYNTAX, pos, "legacy octal literal not allowed in strict mode");
-        }
+        let flags: i64 = if (tok.flags & TF_LEGACY_OCTAL) != 0 { EF_LEGACY_LITERAL } else { 0 };
         lex_next(l, m);
-        return ast_add_expr(a, ExprNode { kind: EXPR_NUM, num: tok.num, pos: pos });
+        return ast_add_expr(a, ExprNode { kind: EXPR_NUM, num: tok.num, flags: flags, pos: pos });
     }
     if tok.kind == TK_BIGINT {
         lex_next(l, m);
         return ast_add_expr(a, ExprNode { kind: EXPR_BIGINT, a: tok.atom, pos: pos });
     }
     if tok.kind == TK_STR {
-        if st.strict && (tok.flags & TF_LEGACY_OCTAL) != 0 {
-            model_error(m, DIAG_SYNTAX, pos, "legacy octal escape not allowed in strict mode");
-        }
+        let flags: i64 = if (tok.flags & TF_LEGACY_OCTAL) != 0 { EF_LEGACY_LITERAL } else { 0 };
         lex_next(l, m);
-        return ast_add_expr(a, ExprNode { kind: EXPR_STR, a: tok.atom, pos: pos });
+        return ast_add_expr(a, ExprNode { kind: EXPR_STR, a: tok.atom, flags: flags, pos: pos });
     }
     if tok.kind == TK_TPL_NO_SUB || tok.kind == TK_TPL_HEAD {
         return parse_template(l, m, a, nst, -1);
@@ -1895,7 +1895,7 @@ fn parse_program(m: Model&, a: Ast&, opts: CompileOptions, offset: i64) {
         if saw_directive && s >= 0 && a.stmts[s].kind == STMT_EXPR {
             let e = a.stmts[s].a;
             if e >= 0 && a.exprs[e].kind == EXPR_STR && (a.exprs[e].flags & EF_PAREN) == 0 {
-                if a.exprs[e].a == ATOM_USE_STRICT {
+                if ast_use_strict(m, a.exprs[e]) {
                     st.strict = true;
                 }
             } else {

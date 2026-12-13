@@ -405,7 +405,13 @@ fn lex_scan_escape(l: Lexer&, m: Model&, out: u8[>..]&, legacy_octal: bool&) -> 
         if l.pos < n && m.src[l.pos] == '\n' { l.pos += 1; }
         return true;
     }
+    if c == 0xe2 && l.pos + 1 < n && m.src[l.pos] == 0x80 && (m.src[l.pos + 1] == 0xa8 || m.src[l.pos + 1] == 0xa9) {
+        l.pos += 2;
+        return true;
+    }
+    if c == '8' || c == '9' { legacy_octal = true; }
     if c == '0' {
+        if l.pos < n && (m.src[l.pos] == '8' || m.src[l.pos] == '9') { legacy_octal = true; }
         if l.pos < n && m.src[l.pos] >= '0' && m.src[l.pos] <= '7' {
             legacy_octal = true;
             var val: i64 = 0;
@@ -577,123 +583,92 @@ fn lex_scan_template_chunk(l: Lexer&, m: Model&, is_head: bool, start: i64, nl: 
     return Token { kind: TK_EOF, start: start, end: l.pos, nl_before: nl };
 }
 
+// Scan one uninterrupted radix-specific run. A separator must have a
+// digit on each side within this run, even adjacent to a prefix or exponent.
+fn lex_digits(l: Lexer&, m: Model&, base: i64, separators: bool) -> i64 {
+    let start = l.buf.len;
+    while l.pos < m.src.len {
+        let c = m.src[l.pos];
+        if c == '_' {
+            let next = if l.pos + 1 < m.src.len { lex_hex_val(m.src[l.pos + 1]) } else { -1 };
+            if !separators || l.buf.len == start || next < 0 || next >= base {
+                model_error(m, DIAG_SYNTAX, l.pos, "invalid numeric separator");
+                break;
+            }
+        } else {
+            let digit = lex_hex_val(c);
+            if digit < 0 || digit >= base { break; }
+            l.buf.push(c);
+        }
+        l.pos += 1;
+    }
+    return l.buf.len - start;
+}
+
 fn lex_scan_number(l: Lexer&, m: Model&, start: i64, nl: bool) -> Token {
     let n = m.src.len;
     l.buf.clear();
     var flags: i64 = 0;
-
-    if m.src[l.pos] == '0' && l.pos + 1 < n {
-        let nxt = m.src[l.pos + 1];
-        if nxt == 'x' || nxt == 'X' || nxt == 'b' || nxt == 'B' || nxt == 'o' || nxt == 'O' {
-            let base: i64 = if nxt == 'x' || nxt == 'X' { 16 } else if nxt == 'b' || nxt == 'B' { 2 } else { 8 };
-            l.pos += 2;
-            var val: f64 = 0.0;
-            var digits: i64 = 0;
-            l.buf.push('0');
-            l.buf.push(nxt);
-            while l.pos < n {
-                let c = m.src[l.pos];
-                if c == '_' { l.pos += 1; continue; }
-                let d = lex_hex_val(c);
-                if d < 0 || d >= base { break; }
-                val = val * (base as! f64) + (d as! f64);
-                l.buf.push(c);
-                digits += 1;
-                l.pos += 1;
-            }
-            if digits == 0 {
-                model_error(m, DIAG_SYNTAX, start, "missing digits in radix numeric literal");
-            }
-            if l.pos < n && m.src[l.pos] == 'n' {
-                l.pos += 1;
-                let atom = model_intern(m, l.buf[..]);
-                return Token { kind: TK_BIGINT, start: start, end: l.pos, nl_before: nl, atom: atom };
-            }
-            return Token { kind: TK_NUM, start: start, end: l.pos, nl_before: nl, num: val };
-        }
-        if nxt >= '0' && nxt <= '9' {
-            // Legacy octal or non-octal decimal with leading zero.
-            var is_oct = true;
-            var k = l.pos + 1;
-            while k < n && m.src[k] >= '0' && m.src[k] <= '9' {
-                if m.src[k] >= '8' { is_oct = false; }
-                k += 1;
-            }
-            if is_oct && (k >= n || (m.src[k] != '.' && m.src[k] != 'e' && m.src[k] != 'E')) {
-                flags |= TF_LEGACY_OCTAL;
-                var val: f64 = 0.0;
-                l.pos += 1;
-                while l.pos < k {
-                    val = val * 8.0 + ((m.src[l.pos] - '0') as! f64);
-                    l.pos += 1;
-                }
-                return Token { kind: TK_NUM, start: start, end: l.pos, nl_before: nl, num: val, flags: flags };
-            }
-        }
-    }
-
+    var base: i64 = 10;
     var is_float = false;
-    while l.pos < n {
-        let c = m.src[l.pos];
-        if c >= '0' && c <= '9' {
-            l.buf.push(c);
-            l.pos += 1;
-        } else if c == '_' {
-            l.pos += 1;
-        } else {
-            break;
-        }
+    let zero = m.src[start] == '0';
+    if zero && start + 1 < n {
+        let nxt = m.src[start + 1];
+        if nxt == 'x' || nxt == 'X' { base = 16; }
+        else if nxt == 'b' || nxt == 'B' { base = 2; }
+        else if nxt == 'o' || nxt == 'O' { base = 8; }
     }
-    if l.pos < n && m.src[l.pos] == '.' {
-        is_float = true;
-        l.buf.push('.');
-        l.pos += 1;
-        while l.pos < n {
-            let c = m.src[l.pos];
-            if c >= '0' && c <= '9' {
-                l.buf.push(c);
+    if base != 10 {
+        l.buf.append(m.src[start..start+2]);
+        l.pos += 2;
+        if lex_digits(l, m, base, true) == 0 {
+            model_error(m, DIAG_SYNTAX, start, "missing digits in radix numeric literal");
+        }
+    } else {
+        if lex_digits(l, m, 10, !zero) > 1 && zero {
+            flags |= TF_LEGACY_OCTAL;
+            base = 8;
+            for digit in l.buf { if digit >= '8' { base = 10; break; } }
+        }
+        if base == 10 && l.pos < n && m.src[l.pos] == '.' {
+            is_float = true;
+            l.buf.push('.');
+            l.pos += 1;
+            lex_digits(l, m, 10, true);
+        }
+        if base == 10 && l.pos < n && (m.src[l.pos] == 'e' || m.src[l.pos] == 'E') {
+            is_float = true;
+            l.buf.push('e');
+            l.pos += 1;
+            if l.pos < n && (m.src[l.pos] == '+' || m.src[l.pos] == '-') {
+                l.buf.push(m.src[l.pos]);
                 l.pos += 1;
-            } else if c == '_' {
-                l.pos += 1;
-            } else {
-                break;
+            }
+            if lex_digits(l, m, 10, true) == 0 {
+                model_error(m, DIAG_SYNTAX, start, "missing exponent digits");
             }
         }
     }
-    if l.pos < n && (m.src[l.pos] == 'e' || m.src[l.pos] == 'E') {
-        is_float = true;
-        l.buf.push('e');
-        l.pos += 1;
-        if l.pos < n && (m.src[l.pos] == '+' || m.src[l.pos] == '-') {
-            l.buf.push(m.src[l.pos]);
-            l.pos += 1;
-        }
-        var exp_digits: i64 = 0;
-        while l.pos < n {
-            let c = m.src[l.pos];
-            if c >= '0' && c <= '9' {
-                l.buf.push(c);
-                exp_digits += 1;
-                l.pos += 1;
-            } else if c == '_' {
-                l.pos += 1;
-            } else {
-                break;
-            }
-        }
-        if exp_digits == 0 {
-            model_error(m, DIAG_SYNTAX, start, "missing exponent digits");
+    let bigint = !is_float && flags == 0 && l.pos < n && m.src[l.pos] == 'n';
+    if bigint { l.pos += 1; }
+    if l.pos < n {
+        let cp, _ = lex_scalar(m.src[..], l.pos);
+        if (cp >= 48 && cp <= 57) || lex_identifier_scalar(cp, true) || cp == 92 {
+            model_error(m, DIAG_SYNTAX, l.pos, "identifier or digit after numeric literal");
         }
     }
-    if !is_float && l.pos < n && m.src[l.pos] == 'n' {
-        l.pos += 1;
+    if bigint {
         let atom = model_intern(m, l.buf[..]);
         return Token { kind: TK_BIGINT, start: start, end: l.pos, nl_before: nl, atom: atom };
     }
-    let val, ok = parse_flt(l.buf[..]);
-    if !ok {
-        model_error(m, DIAG_SYNTAX, start, "invalid numeric literal");
-        return Token { kind: TK_NUM, start: start, end: l.pos, nl_before: nl, num: 0.0 };
+    var val: f64 = 0.0;
+    if base != 10 {
+        let first: i64 = if flags == 0 { 2 } else { 0 };
+        for c in l.buf[first..] { val = val * (base as! f64) + (lex_hex_val(c) as! f64); }
+    } else {
+        let num, ok = parse_flt(l.buf[..]);
+        if !ok { model_error(m, DIAG_SYNTAX, start, "invalid numeric literal"); }
+        val = num;
     }
     return Token { kind: TK_NUM, start: start, end: l.pos, nl_before: nl, num: val, flags: flags };
 }

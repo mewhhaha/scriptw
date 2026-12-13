@@ -43,6 +43,7 @@ const EF_PREFIX: i64 = 4;
 const EF_PAT_TARGET: i64 = 8;
 const EF_PRIVATE: i64 = 16;
 const EF_DELEGATE: i64 = 32;
+const EF_LEGACY_LITERAL: i64 = 256;
 const EF_PAREN: i64 = 64;
 const EF_SPREAD_COMMA: i64 = 128; // invalid if reinterpreted as a rest target
 
@@ -160,6 +161,7 @@ const PF_COMPUTED: i64 = 1;
 const PF_STATIC: i64 = 2;
 const PF_PRIVATE: i64 = 4;
 const PF_SHORTHAND: i64 = 8;
+const PF_LEGACY_KEY: i64 = 32;
 const PF_SPREAD_COMMA: i64 = 16;
 
 // Function flags.
@@ -183,6 +185,12 @@ struct ExprNode {
     num: f64 = 0.0,
     flags: i64 = 0,
     pos: i64 = 0,
+}
+
+// A directive requires the exact source spelling, with no escapes or
+// line continuations even if the cooked string is identical.
+fn ast_use_strict(m: const Model&, e: ExprNode) -> bool {
+    return e.a == ATOM_USE_STRICT && e.pos + 11 < m.src.len && m.src[e.pos + 11] == m.src[e.pos];
 }
 
 const RESOURCE_SYNC: i64 = 1;
