@@ -13,22 +13,78 @@ import rt_date;
 import rt_instant;
 import rt_zoned;
 
+// A bare time may not also be an ISO month-day or year-month. Inspect
+// the numeric prefix without consuming it. An explicit T disambiguates it.
+fn w_plain_time_prefix(b: u8[>..]&) {
+    w_local_get(b, 5); w_local_set(b, 2);
+    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+        instant_digit(b); w_i32_eqz(b); w_br_if(b, 1);
+        w_local_get(b, 3); w_i32_const(b, 10); w_i32_mul(b); date_peek(b);
+        w_i32_add(b); w_i32_const(b, 48); w_i32_sub(b); w_local_set(b, 3);
+        date_advance(b, 1); big_step(b, 4, 1);
+        w_local_get(b, 4); w_i32_const(b, 6); w_i32_ge_u(b); w_br_if(b, 1);
+        date_is(b, 45); w_if(b, WT_VOID); w_local_get(b, 4); w_local_set(b, 11); date_advance(b, 1); w_end(b);
+        w_br(b, 0);
+    w_end(b); w_end(b);
+    date_is(b, 91); w_local_get(b, 5); w_local_get(b, 6); w_i32_eq(b); w_i32_or(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 3); w_i32_const(b, 100); w_i32_rem_u(b); w_local_set(b, 9);
+        w_local_get(b, 4); w_i32_const(b, 6); w_i32_eq(b);
+        w_local_get(b, 11); w_i32_const(b, 2); w_i32_ne(b); w_i32_and(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 9); w_i32_const(b, 1); w_i32_sub(b); w_i32_const(b, 12); w_i32_lt_u(b); date_reject(b);
+        w_end(b);
+        w_local_get(b, 4); w_i32_const(b, 4); w_i32_eq(b);
+        w_local_get(b, 9); w_i32_eqz(b); w_i32_eqz(b); w_i32_and(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 3); w_i32_const(b, 100); w_i32_div_u(b); w_i32_const(b, 1); w_i32_sub(b);
+            w_local_tee(b, 3); w_i32_const(b, 12); w_i32_lt_u(b);
+            w_if(b, WT_VOID);
+                w_f64_const(b, 2000.0); w_local_set(b, 24);
+                w_local_get(b, 3); w_f64_convert_i32_u(b); w_local_set(b, 25);
+                w_local_get(b, 9); w_f64_convert_i32_u(b); w_local_set(b, 26);
+                w_invalid_day(b); w_i32_eqz(b); date_reject(b);
+            w_end(b);
+        w_end(b);
+    w_end(b);
+    w_local_get(b, 2); w_local_set(b, 5);
+}
+
+fn w_plain_time_input(b: u8[>..]&) {
+    // Look for a date-time separator before the first annotation.
+    w_local_get(b, 5); w_local_set(b, 2);
+    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+        instant_digit(b); date_is(b, 45); w_i32_or(b); date_is(b, 43); w_i32_or(b); w_i32_eqz(b); w_br_if(b, 1);
+        date_advance(b, 1); w_br(b, 0);
+    w_end(b); w_end(b);
+    date_is(b, 84); date_is(b, 116); w_i32_or(b); date_is(b, 32); w_i32_or(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 5); w_local_get(b, 2); w_i32_ne(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 2); w_local_set(b, 5); instant_date(b);
+            date_is(b, 84); date_is(b, 116); w_i32_or(b); date_is(b, 32); w_i32_or(b); w_i32_eqz(b); date_reject(b);
+        w_else(b); date_is(b, 32); date_reject(b); w_end(b);
+        date_advance(b, 1);
+    w_else(b);
+        w_local_get(b, 2); w_local_set(b, 5); w_plain_time_prefix(b);
+    w_end(b);
+    w_f64_const(b, 1970.0); w_local_set(b, 24); w_f64_const(b, 0.0); w_local_set(b, 25);
+    w_f64_const(b, 1.0); w_local_set(b, 26); instant_time(b, false);
+}
+
 fn emit_plain_parse(wm: WasmModule&, rt: const RtPlan&) {
     var b: u8[>..] = [];
     w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 5); w_i32_load(b, 0);
     date_advance(b, 8); w_local_get(b, 5); w_i32_add(b); w_local_set(b, 6);
     w_local_get(b, 1); w_i32_load(b, 4); w_i32_const(b, OK_PLAIN_TIME); w_i32_eq(b);
     w_if(b, WT_VOID);
-        w_f64_const(b, 1970.0); w_local_set(b, 24); w_f64_const(b, 1.0); w_local_set(b, 26);
-        date_is(b, 84); date_is(b, 116); w_i32_or(b);
-        w_if(b, WT_VOID); date_advance(b, 1); w_end(b);
-        instant_time(b, false);
+        w_plain_time_input(b);
     w_else(b);
         instant_date(b);
         date_is(b, 84); date_is(b, 116); w_i32_or(b); date_is(b, 32); w_i32_or(b);
         w_if(b, WT_VOID);
             date_advance(b, 1); instant_time(b, false);
-        w_end(b);
+        w_else(b); date_sign(b); date_reject(b); w_end(b);
     w_end(b);
     date_sign(b);
     w_if(b, WT_VOID); date_advance(b, 1); instant_time(b, true); w_end(b);
@@ -95,12 +151,17 @@ fn w_plain_number(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, field: i
 fn w_plain_join(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     let limits: i64[8] = [12, 31, 23, 59, 59, 999, 999, 999];
     for j in 8 {
+        w_local_get(b, 13); w_i32_eqz(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 25 + j); w_f64_const(b, if j < 2 { 1.0 } else { 0.0 }); w_f64_max(b);
+            w_f64_const(b, limits[j] as f64); w_f64_min(b); w_local_set(b, 25 + j);
+        w_end(b);
         w_local_get(b, 25 + j); w_f64_const(b, if j < 2 { 1.0 } else { 0.0 }); w_f64_lt(b);
         w_local_get(b, 25 + j); w_f64_const(b, limits[j] as f64); w_f64_gt(b); w_i32_or(b);
         w_instant_check(b, wm, rt, m);
     }
     w_local_get(b, 25); w_f64_const(b, 1.0); w_f64_sub(b); w_local_set(b, 25);
-    w_invalid_day(b); w_instant_check(b, wm, rt, m);
+    w_plain_regulate_day(b, wm, rt, m);
     w_local_get(b, 31); w_f64_const(b, 1000.0); w_f64_mul(b); w_local_get(b, 32); w_f64_add(b); w_local_set(b, 34);
     w_civil_join(b);
 }
@@ -126,6 +187,7 @@ fn w_plain_ctor(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         }
         w_plain_kind(b, OK_PLAIN_DATETIME); w_if(b, WT_VOID); w_iso_calendar(b, wm, rt, m, 9); w_end(b);
     w_end(b);
+    w_i32_const(b, 1); w_local_set(b, 13);
     w_plain_join(b, wm, rt, m);
 }
 
@@ -147,6 +209,8 @@ fn w_plain_bag(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_if(b, WT_VOID);
             w_has_tag_local(b, 15, TAG_STR); w_i32_eqz(b);
             w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected calendar identifier"); w_end(b);
+            w_i32_const(b, BI_STR_TO_LOWER); w_local_get(b, 15); w_local_get(b, 2); w_i32_const(b, 0);
+            w_i64_const(b, JS_UNDEF); w_call(b, rt.fn_call_builtin); w_local_set(b, 15);
             instant_is(b, wm, rt, m, "iso8601"); w_i32_eqz(b);
             w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Unsupported calendar"); w_end(b);
         w_end(b);
@@ -169,7 +233,9 @@ fn w_plain_bag(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 w_local_get(b, 16); w_push_static_str(b, wm, rt, m, "monthCode"); w_call(b, rt.fn_prop_get);
                 w_local_tee(b, 15); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
                 w_if(b, WT_VOID);
-                    instant_str(b, wm, rt, m);
+                    w_local_get(b, 15); w_i32_const(b, 2); w_call(b, rt.fn_to_prim); w_local_set(b, 15);
+                    w_has_tag_local(b, 15, TAG_STR); w_i32_eqz(b);
+                    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected string month code"); w_end(b);
                     w_local_get(b, 15); w_i32_wrap_i64(b); w_local_tee(b, 5); w_i32_load(b, 0); w_i32_const(b, 3); w_i32_ne(b);
                     w_instant_check(b, wm, rt, m);
                     w_local_get(b, 5); w_i32_load8_u(b, 8); w_i32_const(b, 77); w_i32_ne(b); w_instant_check(b, wm, rt, m);
@@ -178,6 +244,8 @@ fn w_plain_bag(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
                         w_i32_const(b, 9); w_i32_gt_u(b); w_instant_check(b, wm, rt, m);
                     }
                     w_local_get(b, 6); w_i32_const(b, 10); w_i32_mul(b); w_local_get(b, 7); w_i32_add(b); w_f64_convert_i32_u(b); w_local_set(b, 23);
+                    w_local_get(b, 23); w_f64_const(b, 12.0); w_f64_gt(b); w_local_get(b, 23); w_f64_const(b, 1.0); w_f64_lt(b);
+                    w_i32_or(b); w_instant_check(b, wm, rt, m);
                     w_local_get(b, 25); w_f64_const(b, 0.0); w_f64_ne(b); w_local_get(b, 25); w_local_get(b, 23); w_f64_ne(b); w_i32_and(b);
                     w_instant_check(b, wm, rt, m); w_local_get(b, 23); w_local_set(b, 25);
                 w_else(b);
@@ -188,6 +256,7 @@ fn w_plain_bag(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_end(b);
     }
     w_local_get(b, 11); w_i32_eqz(b); w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Missing time fields"); w_end(b);
+    w_plain_overflow(b, wm, rt, m);
     w_plain_join(b, wm, rt, m);
 }
 
@@ -197,7 +266,9 @@ fn w_plain_from(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_if(b, WT_VOID);
         w_i32_const(b, MEM_TMP_BUF); w_local_get(b, 12); w_i32_store(b, 4);
         w_local_get(b, 16); w_i32_const(b, MEM_TMP_BUF); w_call(b, rt.fn_plain_parse); w_local_set(b, 21);
+        w_local_get(b, 21); w_local_get(b, 21); w_f64_ne(b); w_instant_check(b, wm, rt, m);
         w_i32_const(b, MEM_TMP_BUF); w_i32_load(b, 0); w_f64_convert_i32_u(b); w_local_set(b, 34);
+        w_plain_overflow(b, wm, rt, m);
     w_else(b);
         w_is_objlike_local(b, 16); w_i32_eqz(b);
         w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected ISO string or object"); w_end(b);
@@ -216,6 +287,7 @@ fn w_plain_from(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
                     w_f64_add(b); w_local_set(b, 21);
                 w_end(b);
             w_end(b);
+            w_plain_overflow(b, wm, rt, m);
         w_else(b); w_plain_bag(b, wm, rt, m); w_end(b);
     w_end(b);
 }
