@@ -1054,6 +1054,12 @@ recursive fn low_chain_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
     }
     if e.kind == EXPR_CALL {
         let ce = a.exprs[e.a];
+        // A super call constructs the receiver and initializes fields
+        // before any subsequent optional step observes the result.
+        if ce.kind == EXPR_SUPER {
+            low_expr(lc, m, a, r, ir, ctx, eid);
+            return;
+        }
         let base = low_alloc_temp(ctx);
         ir_emit(ir, IR_UNDEF, 0, 0, 0);
         ir_emit(ir, IR_LOCAL_SET, base, 0, 0);

@@ -90,7 +90,11 @@ const missing = null;
 print(missing?.getId(++n), (missing?.getId)?.(++n), n);
 try { (missing?.getId)(++n); } catch (e) { print(e.name, n); }
 class Parent { read() { return this.id; } }
-class Child extends Parent { id = 4; run() { return super.read?.(); } }
+class Child extends Parent {
+  id = 4;
+  constructor() { print(super()?.id); }
+  run() { return super.read?.(); }
+}
 print(new Child().run());
 var label = "outer";
 try { throw 1; } catch (label) {
