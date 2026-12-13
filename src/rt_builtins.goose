@@ -7,6 +7,7 @@ import rt_layout;
 import rt_core;
 import rt_math;
 import rt_obj;
+import rt_decorators;
 import rt_prototype;
 import rt_bytes;
 import rt_extra;
@@ -2199,6 +2200,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
 
     emit_byte_methods(b, wm, rt, m);
     emit_intl_methods(b, wm, rt, m);
+    if rt.decorators { emit_decorators(b, wm, rt, m); }
     // ---- BI_PRINT ----
     w_bi_case(b, BI_PRINT);
         w_i32_const(b, 0); w_local_set(b, 5);

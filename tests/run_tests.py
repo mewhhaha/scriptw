@@ -2702,6 +2702,58 @@ def main() -> int:
         failed += 1
         print(f"  [FAIL] dump_ir_cli: rc={proc_ir.returncode}")
 
+    # The pinned syntax cases use decorators without asserting the order
+    # or values they produce. Node 24 cannot parse decorator syntax.
+    decorators = """
+        const log = [];
+        let late, access;
+        function make(name) {
+          log.push('eval ' + name);
+          return function(value, ctx) {
+            log.push(ctx.kind + ' ' + ctx.name + ' ' + name + ' ' + ctx.static);
+            late = ctx.addInitializer;
+            ctx.addInitializer(function() { log.push('init ' + name); });
+            if (ctx.kind === 'method') return function() { return value.call(this) + 1; };
+            if (ctx.kind === 'field') {
+              if (ctx.private) access = ctx.access;
+              return function(x) { return x * 10 + Number(name); };
+            }
+            if (ctx.kind === 'class') return class extends value { replacement() { return 100; } };
+          }
+        }
+        @make("outer")
+        class C {
+          @make("1") @make("2") #x = 0;
+          @make("m") ["get"]() { return this.#x; }
+          @make("3") static y = 2;
+          static { log.push('static ' + this.y); }
+        }
+        const obj = new C();
+        print(log.join(','));
+        print(obj.get(), C.y, obj.replacement(), access.has(obj), access.has({}), access.get(obj));
+        access.set(obj,3); print(obj.get());
+        try { late(()=>{}); } catch (e) { print(e.name); }
+        const dec = { d(v, c) { print(this === dec, c.name); } };
+        @dec.d class Example {}
+        try { @(function(v,c) { late=c.addInitializer; throw 1; }) class Bad {} } catch (e) {print(e);}
+        try { late(()=>{}); } catch (e) { print(e.name); }
+    """
+    expected = """eval outer,eval 1,eval 2,eval m,eval 3,method get m false,field y 3 true,field #x 2 false,field #x 1 false,class C outer undefined,init 3,static 23,init outer,init m,init 2,init 1
+13 23 100 true false 12
+4
+TypeError
+true Example
+1
+TypeError"""
+    for runner in ("wtime-aot", "node"):
+        rc, output, error = run_scriptw(decorators, False, runner)
+        if rc == 0 and output.strip() == expected:
+            passed += 1
+            print(f"  [PASS] decorator_order_replacement_and_access ({runner})")
+        else:
+            failed += 1
+            print(f"  [FAIL] decorator_order_replacement_and_access ({runner}) rc={rc} out={output!r} error={error!r}")
+
     # The Node.js 24 oracle does not expose Temporal by default. Check
     # positive and negative ties against the exact expected values directly.
     print("\n=== 5. Temporal rounding and calendar boundaries on both Wasm runtimes ===")

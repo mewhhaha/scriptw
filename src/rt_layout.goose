@@ -219,6 +219,13 @@ const BI_UNESCAPE: i64 = 929;
 const BI_ENCODE_URI_COMP: i64 = 6;
 const BI_DECODE_URI_COMP: i64 = 7;
 const BI_EVAL: i64 = 1121;
+const BI_DECORATE: i64 = 1122;
+const BI_RUN_EXTRAS: i64 = 1123;
+const BI_RUN_TRANSFORMS: i64 = 1124;
+const BI_ADD_INITIALIZER: i64 = 1125;
+const BI_ACCESS_HAS: i64 = 1126;
+const BI_ACCESS_GET: i64 = 1127;
+const BI_ACCESS_SET: i64 = 1128;
 const BI_UNSUPPORTED_EVAL: i64 = 8;
 // Object
 const BI_OBJ_CTOR: i64 = 10;
@@ -962,6 +969,7 @@ root struct RtPlan {
     g_gc_requested: i64 = -1,
     g_heap_ptr: i64 = -1,
     g_arg_sp: i64 = -1,
+    decorators: bool = false,
     test_host: bool = false,
     g_shadow_proto: i64 = -1,
     fn_shadow_value: i64 = -1,

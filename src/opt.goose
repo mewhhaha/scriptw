@@ -144,6 +144,7 @@ fn opt_record_op_needs(m: const Model&, ir: IrModule&, op: IrOp) {
        (c == IR_GLOBAL_SET && op.a == ATOM_PROTO) {
         ir.needs |= NEED_ACTIVE_CALLS;
     }
+    if c == IR_DECORATE { ir.needs |= NEED_DECORATORS; }
     if c == IR_STR || c == IR_PRINT_STR_LIT {
         let _ = ir_intern_str_atom(ir, m, op.a);
     } else if c == IR_BIGINT {

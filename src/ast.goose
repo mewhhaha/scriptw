@@ -234,10 +234,12 @@ struct PatProp {
 }
 
 struct PropNode {
+    decorators: i64 = 0,
+    decorators_len: i64 = 0,
     kind: i64 = 0,
     key_atom: i64 = -1,
     key_expr: i64 = -1,
-    val_expr: i64 = -1, // or func_id for method/get/set, or stmt_id for static block
+    val_expr: i64 = -1, // or func_id for method/get/set/static block
     flags: i64 = 0,
     pos: i64 = 0,
 }
@@ -255,6 +257,8 @@ struct FuncNode {
 }
 
 struct ClassNode {
+    decorators: i64 = 0,
+    decorators_len: i64 = 0,
     initializer: i64 = -1,
     static_initializer: i64 = -1,
     ctor: i64 = -1,

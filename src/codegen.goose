@@ -872,7 +872,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_local_set(b, T1); // key
             w_local_set(b, T0); // obj
             w_property_key(b, rt, T1);
-            if op.b == 1 || op.c == 1 { cg_method_name(b, wm, rt, m, T1, T2, T3, ""); }
+            if (op.b == 1 && op.c != 2) || op.c == 1 { cg_method_name(b, wm, rt, m, T1, T2, T3, ""); }
             if op.b == 1 {
                 w_local_get(b, T0); w_i32_wrap_i64(b); w_local_get(b, T1); w_call(b, rt.fn_prop_find_own); w_local_tee(b, S2);
                 w_if(b, WT_VOID);
@@ -892,7 +892,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_local_set(b, T1); // key
             w_local_set(b, T0); // obj
             w_property_key(b, rt, T1);
-            if op.b != 2 { cg_method_name(b, wm, rt, m, T1, T2, T3, if op.a == 0 { "get " } else { "set " }); }
+            if op.b != 2 && op.c == 0 { cg_method_name(b, wm, rt, m, T1, T2, T3, if op.a == 0 { "get " } else { "set " }); }
             w_local_get(b, T0); w_i32_wrap_i64(b); w_local_tee(b, S1);
             if op.b == 2 {
                 w_local_get(b, S1); w_i32_load(b, 20); w_i32_const(b, OF_NO_EXT); w_i32_and(b);
@@ -1048,6 +1048,13 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_end(b);
             }
             w_local_get(b, T0);
+        } else if c == IR_DECORATE || c == IR_INITIALIZERS {
+            let count = if c == IR_DECORATE { 10 } else { 3 };
+            let bi = if c == IR_DECORATE { BI_DECORATE } else if op.a == 1 { BI_RUN_TRANSFORMS } else { BI_RUN_EXTRAS };
+            cg_spill_args(b, rt, count, S0, T0);
+            w_local_get(b, S0); w_i32_const(b, count * 8); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
+            w_i32_const(b, bi); w_i64_const(b, JS_UNDEF); w_local_get(b, S0); w_i32_const(b, count); w_i64_const(b, JS_UNDEF);
+            w_call(b, rt.fn_call_builtin); w_local_get(b, S0); w_global_set(b, rt.g_arg_sp);
         } else if c == IR_SET_FIELD_KEY {
             let ctor = ir.funcs[op.c];
             w_local_set(b, T0);
@@ -1581,6 +1588,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.g_gc_work = wm_add_global_i32(wm, true, 0);
     rt.g_heap_ptr = wm_add_global_i32(wm, true, 0);
     rt.g_arg_sp = wm_add_global_i32(wm, true, 0);
+    rt.decorators = (ir.needs & NEED_DECORATORS) != 0;
     rt.test_host = test_host;
     rt.g_realm = wm_add_global_i32(wm, true, 0);
     rt.fn_enter_realm = wm_reserve_func(wm, ty_i32_void);

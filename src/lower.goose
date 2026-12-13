@@ -54,6 +54,7 @@ root struct Lowerer {
     // Pending label atom from STMT_LABEL applied to next statement.
     pending_label: i64 = -1,
     // Current class super expression / instance fields for constructor lowering.
+    decorator_slots: i64[>..<] = [],
     class_has_super: bool[>..] = [],
     class_parent: i64[>..] = [],
     func_owner_class: i64[>..] = [],
@@ -811,6 +812,103 @@ recursive fn low_computed_value(lc: Lowerer&, m: Model&, a: const Ast&, r: const
     low_named_expr(lc, m, a, r, ir, ctx, eid, inferred);
 }
 
+recursive fn low_callee(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, callee: i64) {
+    let ce = a.exprs[callee];
+    // Method call `obj.m(...)` or `super.m(...)`.
+    if ce.kind == EXPR_CHAIN {
+        let receiver = low_alloc_temp(ctx);
+        ir_emit(ir, IR_UNDEF, 0, 0, 0);
+        ir_emit(ir, IR_LOCAL_SET, receiver, 0, 0);
+        low_chain(lc, m, a, r, ir, ctx, ce.a, receiver, false);
+        ir_emit(ir, IR_LOCAL_GET, receiver, 0, 0);
+    } else if ce.kind == EXPR_MEMBER {
+        let this_tmp = low_alloc_temp(ctx);
+        if a.exprs[ce.a].kind == EXPR_SUPER {
+            low_expr(lc, m, a, r, ir, ctx, callee);
+            low_super_receiver(ir, ctx);
+            ir_emit(ir, IR_LOCAL_SET, this_tmp, 0, 0);
+        } else {
+            low_expr(lc, m, a, r, ir, ctx, ce.a);
+            ir_emit(ir, IR_LOCAL_TEE, this_tmp, 0, 0);
+            if (ce.flags & EF_COMPUTED) != 0 {
+                low_expr(lc, m, a, r, ir, ctx, ce.b);
+                ir_emit(ir, IR_ELEM_GET, 0, 0, 0);
+            } else {
+                let prop = if (ce.flags & EF_PRIVATE) != 0 { low_private_ref(r, callee) } else { ce.b };
+                ir_emit(ir, IR_PROP_GET, prop, 0, 0);
+            }
+        }
+        ir_emit(ir, IR_LOCAL_GET, this_tmp, 0, 0);
+    } else if ce.kind == EXPR_IDENT && r.expr_with[callee].len > 0 {
+        let base = low_with_receiver(ir, r, ctx, r.expr_with[callee], ce.a);
+        low_ident_read(ir, r, callee, ce.a, base, 0);
+        ir_emit(ir, IR_LOCAL_GET, base, 0, 0);
+    } else {
+        low_expr(lc, m, a, r, ir, ctx, callee);
+        ir_emit(ir, IR_UNDEF, 0, 0, 0);
+    }
+}
+
+// Capture each decorator and its reference receiver once, in source
+// order. Nested expressions may allocate other locals between pairs.
+recursive fn low_decorators(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, start: i64, count: i64) -> i64 {
+    let base = ctx.next_local;
+    ctx.next_local += count * 2;
+    for i in count {
+        let eid = a.ids[start + i];
+        let value = base + 2*i;
+        low_callee(lc, m, a, r, ir, ctx, eid);
+        ir_emit(ir, IR_LOCAL_SET, value + 1, 0, 0);
+        ir_emit(ir, IR_LOCAL_SET, value, 0, 0);
+    }
+    return base;
+}
+
+fn low_initializer_list(ir: IrModule&, ctx: LowerCtx&) -> i64 {
+    let list = low_alloc_temp(ctx);
+    ir_emit(ir, IR_NEW_ARR, 0, 0, 0);
+    ir_emit(ir, IR_LOCAL_SET, list, 0, 0);
+    return list;
+}
+
+// A class has kind 0. For private elements the display name and
+// the key captured by context.access are intentionally distinct.
+fn low_apply_decorators(m: Model&, ir: IrModule&, base: i64, p: PropNode, key: i64, computed: i64, extras: i64, transforms: i64) {
+    if p.decorators_len == 0 { return; }
+    var kind = model_intern(m, "class");
+    if p.kind == PROP_METHOD { kind = model_intern(m, "method"); }
+    if p.kind == PROP_GET { kind = model_intern(m, "getter"); }
+    if p.kind == PROP_SET { kind = model_intern(m, "setter"); }
+    if p.kind == PROP_FIELD { kind = model_intern(m, "field"); }
+    let private_name = (p.flags & PF_PRIVATE) != 0;
+    for j in p.decorators_len {
+        let value = base + (p.decorators_len - j - 1)*2;
+        ir_emit(ir, IR_LOCAL_GET, value, 0, 0);
+        ir_emit(ir, IR_LOCAL_GET, value + 1, 0, 0);
+        ir_emit(ir, IR_STR, kind, 0, 0);
+        if computed >= 0 { ir_emit(ir, IR_LOCAL_GET, computed, 0, 0); }
+        else if private_name { ir_emit(ir, IR_STR, low_member_name(m, p.key_atom, PROP_FIELD, true), 0, 0); }
+        else { ir_emit(ir, IR_STR, key, 0, 0); }
+        if private_name { ir_emit(ir, IR_STR, key, 0, 0); }
+        else { ir_emit(ir, IR_DUP, 0, 0, 0); }
+        if p.kind == 0 { ir_emit(ir, IR_UNDEF, 0, 0, 0); }
+        else { ir_emit(ir, IR_BOOL, if (p.flags & PF_STATIC) != 0 { 1 } else { 0 }, 0, 0); }
+        ir_emit(ir, IR_BOOL, if private_name { 1 } else { 0 }, 0, 0);
+        ir_emit(ir, IR_LOCAL_GET, extras, 0, 0);
+        if transforms < 0 { ir_emit(ir, IR_UNDEF, 0, 0, 0); }
+        else { ir_emit(ir, IR_LOCAL_GET, transforms, 0, 0); }
+        ir_emit(ir, IR_DECORATE, 0, 0, 0);
+    }
+}
+
+fn low_extra_initializers(ir: IrModule&, slot: i64) {
+    ir_emit(ir, IR_UNDEF, 0, 0, 0);
+    ir_emit(ir, IR_THIS, 0, 0, 0);
+    ir_emit(ir, IR_FIELD_KEY, slot, 0, 0);
+    ir_emit(ir, IR_INITIALIZERS, 0, 0, 0);
+    ir_emit(ir, IR_POP, 0, 0, 0);
+}
+
 recursive fn low_class_fields(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, cid: i64, is_static: bool) {
     let cls = a.classes[cid];
     var slot: i64 = 0;
@@ -828,6 +926,14 @@ recursive fn low_class_fields(lc: Lowerer&, m: Model&, a: const Ast&, r: const R
         if p.kind == PROP_METHOD { ir_emit(ir, IR_DEF_PROP, k, 1, 0); }
         else { ir_emit(ir, IR_DEF_ACCESSOR, if p.kind == PROP_GET { 0 } else { 1 }, 2, 0); }
         ir_emit(ir, IR_POP, 0, 0, 0);
+    }
+    for i in cls.elems_len {
+        let p = a.props[cls.elems_start + i];
+        if ((p.flags & PF_STATIC) != 0) == is_static && p.kind != PROP_FIELD && p.decorators_len > 0 {
+            low_extra_initializers(ir, slot);
+            slot += 1;
+            break;
+        }
     }
     var home: i64 = -1;
     for i in cls.elems_len {
@@ -859,6 +965,12 @@ recursive fn low_class_fields(lc: Lowerer&, m: Model&, a: const Ast&, r: const R
             low_named_expr(lc, m, a, r, ir, ctx, p.val_expr, name);
         }
         else { ir_emit(ir, IR_UNDEF, 0, 0, 0); }
+        if p.decorators_len > 0 {
+            ir_emit(ir, IR_THIS, 0, 0, 0);
+            ir_emit(ir, IR_FIELD_KEY, slot, 0, 0);
+            ir_emit(ir, IR_INITIALIZERS, 1, 0, 0);
+            slot += 1;
+        }
         if (p.flags & PF_COMPUTED) != 0 {
             ir_emit(ir, IR_DEF_ELEM, 0, 2, 0);
         } else {
@@ -866,12 +978,17 @@ recursive fn low_class_fields(lc: Lowerer&, m: Model&, a: const Ast&, r: const R
             ir_emit(ir, IR_DEF_PROP, k, if k >= PRIVATE_KEY { 0 } else { 2 }, 0);
         }
         ir_emit(ir, IR_POP, 0, 0, 0);
+        if p.decorators_len > 0 {
+            low_extra_initializers(ir, slot);
+            slot += 1;
+        }
     }
 }
 
 // Lower a class expression or declaration, leaving the class constructor JSVal on the stack.
 recursive fn low_class_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, cid: i64, inferred_name: i64) {
     let c = a.classes[cid];
+    let class_base = low_decorators(lc, m, a, r, ir, ctx, c.decorators, c.decorators_len);
     let outer_strict = ctx.is_strict;
     ctx.is_strict = true;
     let cbid = r.class_inner[cid];
@@ -938,66 +1055,137 @@ recursive fn low_class_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
     var static_slot: i64 = 0;
     var method_slot: i64 = 0;
     var slot: i64 = 0;
+    var method_extras: i64 = -1;
+    var static_extras: i64 = -1;
+    var decorated = false;
     for i in c.elems_len {
         let p = a.props[c.elems_start + i];
         if (p.flags & (PF_PRIVATE | PF_STATIC)) == PF_PRIVATE && p.kind != PROP_FIELD { slot += 1; }
+        if p.decorators_len == 0 { continue; }
+        decorated = true;
+        if p.kind == PROP_FIELD { continue; }
+        if (p.flags & PF_STATIC) != 0 {
+            if static_extras < 0 { static_extras = low_initializer_list(ir, ctx); }
+        } else if method_extras < 0 { method_extras = low_initializer_list(ir, ctx); }
     }
-    for i in c.elems_len {
+    if method_extras >= 0 {
+        ir_emit(ir, IR_LOCAL_GET, method_extras, 0, 0);
+        ir_emit(ir, IR_SET_FIELD_KEY, slot, init_local, init_fid);
+        slot += 1;
+    }
+    if static_extras >= 0 {
+        ir_emit(ir, IR_LOCAL_GET, static_extras, 0, 0);
+        ir_emit(ir, IR_SET_FIELD_KEY, static_slot, static_local, static_fid);
+        static_slot += 1;
+    }
+
+    // Evaluate decorators and keys together, then decorate static and
+    // instance methods before the corresponding groups of fields.
+    let mark = lc.decorator_slots.len;
+    if decorated {
+        for i in c.elems_len {
+            let p = a.props[c.elems_start + i];
+            let first = low_decorators(lc, m, a, r, ir, ctx, p.decorators, p.decorators_len);
+            lc.decorator_slots.push(first);
+            var computed: i64 = -1;
+            if (p.flags & PF_COMPUTED) != 0 {
+                computed = low_alloc_temp(ctx);
+                low_expr(lc, m, a, r, ir, ctx, p.key_expr);
+                ir_emit(ir, IR_PROPERTY_KEY, 0, 0, 0);
+                ir_emit(ir, IR_LOCAL_SET, computed, 0, 0);
+            }
+            lc.decorator_slots.push(computed);
+        }
+        for group in 4 {
+            for i in c.elems_len {
+                let p = a.props[c.elems_start + i];
+                if ((p.flags & PF_STATIC) == 0) != ((group & 1) != 0) { continue; }
+                if (p.kind == PROP_FIELD) == (group >= 2) { lc.decorator_slots.push(i); }
+            }
+        }
+    }
+    for j in c.elems_len {
+        let i = if decorated { lc.decorator_slots[mark + 2*c.elems_len + j] } else { j };
         let p = a.props[c.elems_start + i];
+        if p.kind == PROP_STATIC_BLOCK { continue; }
         let is_static = (p.flags & PF_STATIC) != 0;
-        if p.kind == PROP_METHOD || p.kind == PROP_GET || p.kind == PROP_SET {
+        let private_name = (p.flags & PF_PRIVATE) != 0;
+        let key = if private_name { low_private_decl(r, c.elems_start + i, ctx.func_id) } else { p.key_atom };
+        let computed = if decorated { lc.decorator_slots[mark + 2*i + 1] } else { -1 };
+        let base = if decorated { lc.decorator_slots[mark + 2*i] } else { -1 };
+        if p.kind != PROP_FIELD {
             let mfid = p.val_expr + 1;
             if mfid == ctor_fid { continue; }
             lc.func_owner_class[mfid] = cid;
             lc.pending_funcs.push(mfid);
-            let target_local = if is_static { ctor_local } else { proto_local };
-            let private_name = (p.flags & PF_PRIVATE) != 0;
-            let name_override = if p.key_atom >= 0 { low_member_name(m, p.key_atom, p.kind, private_name) + 1 } else { 0 };
-            if private_name && !is_static {
-                ir_emit(ir, IR_CLOSURE, mfid, target_local + 1, name_override);
+            let target = if is_static { ctor_local } else { proto_local };
+            let capture = private_name && !is_static;
+            if !capture {
+                ir_emit(ir, IR_LOCAL_GET, target, 0, 0);
+                if computed >= 0 { ir_emit(ir, IR_LOCAL_GET, computed, 0, 0); }
+                else if (p.flags & PF_COMPUTED) != 0 { low_expr(lc, m, a, r, ir, ctx, p.key_expr); }
+                else if p.kind != PROP_METHOD { ir_emit(ir, IR_STR, key, 0, 0); }
+            }
+            let name_override = if p.key_atom >= 0 { low_member_name(m, p.key_atom, p.kind, private_name) + 1 } else if computed >= 0 && p.decorators_len > 0 { -1 - computed } else { 0 };
+            ir_emit(ir, IR_CLOSURE, mfid, target + 1, name_override);
+            low_apply_decorators(m, ir, base, p, key, computed, if is_static { static_extras } else { method_extras }, -1);
+            if capture {
                 ir_emit(ir, IR_SET_FIELD_KEY, method_slot, init_local, init_fid);
                 method_slot += 1;
                 continue;
             }
-            ir_emit(ir, IR_LOCAL_GET, target_local, 0, 0);
-            if p.kind == PROP_GET || p.kind == PROP_SET {
-                if (p.flags & PF_COMPUTED) != 0 {
-                    low_expr(lc, m, a, r, ir, ctx, p.key_expr);
-                } else {
-                    let k = if (p.flags & PF_PRIVATE) != 0 { low_private_decl(r, c.elems_start + i, ctx.func_id) } else { p.key_atom };
-                    ir_emit(ir, IR_STR, k, 0, 0);
-                }
-                ir_emit(ir, IR_CLOSURE, mfid, target_local + 1, name_override);
-                ir_emit(ir, IR_DEF_ACCESSOR, if p.kind == PROP_GET { 0 } else { 1 }, if private_name { 2 } else { 1 }, 0);
-                ir_emit(ir, IR_POP, 0, 0, 0);
+            if p.kind != PROP_METHOD {
+                ir_emit(ir, IR_DEF_ACCESSOR, if p.kind == PROP_GET { 0 } else { 1 }, if private_name { 2 } else { 1 }, p.decorators_len);
             } else if (p.flags & PF_COMPUTED) != 0 {
-                low_expr(lc, m, a, r, ir, ctx, p.key_expr);
-                ir_emit(ir, IR_CLOSURE, mfid, target_local + 1, name_override);
-                ir_emit(ir, IR_DEF_ELEM, 0, 1, 0);
-                ir_emit(ir, IR_POP, 0, 0, 0);
+                ir_emit(ir, IR_DEF_ELEM, 0, 1, if p.decorators_len > 0 { 2 } else { 0 });
             } else {
-                let k = if (p.flags & PF_PRIVATE) != 0 { low_private_decl(r, c.elems_start + i, ctx.func_id) } else { p.key_atom };
-                ir_emit(ir, IR_CLOSURE, mfid, target_local + 1, name_override);
-                ir_emit(ir, IR_DEF_PROP, k, 1, 0);
+                ir_emit(ir, IR_DEF_PROP, key, 1, 0);
+            }
+            ir_emit(ir, IR_POP, 0, 0, 0);
+        } else {
+            let store = if is_static { static_local } else { init_local };
+            let fid = if is_static { static_fid } else { init_fid };
+            var index = if is_static { static_slot } else { slot };
+            if (p.flags & PF_COMPUTED) != 0 {
+                if computed >= 0 { ir_emit(ir, IR_LOCAL_GET, computed, 0, 0); }
+                else {
+                    low_expr(lc, m, a, r, ir, ctx, p.key_expr);
+                    ir_emit(ir, IR_PROPERTY_KEY, 0, 0, 0);
+                }
+                ir_emit(ir, IR_SET_FIELD_KEY, index, store, fid);
+                index += 1;
+            }
+            if p.decorators_len > 0 {
+                let transforms = low_initializer_list(ir, ctx);
+                let extras = low_initializer_list(ir, ctx);
+                ir_emit(ir, IR_UNDEF, 0, 0, 0);
+                low_apply_decorators(m, ir, base, p, key, computed, extras, transforms);
                 ir_emit(ir, IR_POP, 0, 0, 0);
+                ir_emit(ir, IR_LOCAL_GET, transforms, 0, 0);
+                ir_emit(ir, IR_SET_FIELD_KEY, index, store, fid);
+                ir_emit(ir, IR_LOCAL_GET, extras, 0, 0);
+                ir_emit(ir, IR_SET_FIELD_KEY, index + 1, store, fid);
+                index += 2;
             }
-        } else if p.kind == PROP_FIELD && (p.flags & PF_COMPUTED) != 0 {
-            low_expr(lc, m, a, r, ir, ctx, p.key_expr);
-            ir_emit(ir, IR_PROPERTY_KEY, 0, 0, 0);
-            if is_static {
-                ir_emit(ir, IR_SET_FIELD_KEY, static_slot, static_local, static_fid);
-                static_slot += 1;
-            } else {
-                ir_emit(ir, IR_SET_FIELD_KEY, slot, init_local, init_fid);
-                slot += 1;
-            }
+            if is_static { static_slot = index; } else { slot = index; }
         }
     }
+    lc.decorator_slots.resize(mark, 0);
     if init_fid > 0 { ir.funcs[init_fid].field_key_count = slot; }
     // Computed keys see the class name in its temporal dead zone.
     if cbid >= 0 {
         ir_emit(ir, IR_LOCAL_GET, ctor_local, 0, 0);
         low_emit_binding_set(ir, m, r, cbid, -1, true, true);
+    }
+    var result = ctor_local;
+    var class_extras: i64 = -1;
+    if c.decorators_len > 0 {
+        class_extras = low_initializer_list(ir, ctx);
+        result = low_alloc_temp(ctx);
+        ir_emit(ir, IR_LOCAL_GET, ctor_local, 0, 0);
+        let class_info = PropNode { decorators_len: c.decorators_len };
+        low_apply_decorators(m, ir, class_base, class_info, name, if name < -1 { -2 - name } else { -1 }, class_extras, -1);
+        ir_emit(ir, IR_LOCAL_SET, result, 0, 0);
     }
     if static_fid > 0 {
         ir.funcs[static_fid].field_key_count = static_slot;
@@ -1008,7 +1196,12 @@ recursive fn low_class_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
     }
     ctx.cur_class_id = lc.class_parent[cid];
     ctx.is_strict = outer_strict;
-    ir_emit(ir, IR_LOCAL_GET, ctor_local, 0, 0);
+    ir_emit(ir, IR_LOCAL_GET, result, 0, 0);
+    if class_extras >= 0 {
+        ir_emit(ir, IR_LOCAL_GET, result, 0, 0);
+        ir_emit(ir, IR_LOCAL_GET, class_extras, 0, 0);
+        ir_emit(ir, IR_INITIALIZERS, 0, 0, 0);
+    }
 }
 
 fn low_call_hint(lc: const Lowerer&, a: const Ast&, r: const Res&, callee: i64) -> i64 {
@@ -1475,39 +1668,7 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
             low_initialize_instance(ir, ctx, r.funcs[ctx.func_id].initializer_uv);
             return;
         }
-        // Method call `obj.m(...)` or `super.m(...)`.
-        if ce.kind == EXPR_CHAIN {
-            let receiver = low_alloc_temp(ctx);
-            ir_emit(ir, IR_UNDEF, 0, 0, 0);
-            ir_emit(ir, IR_LOCAL_SET, receiver, 0, 0);
-            low_chain(lc, m, a, r, ir, ctx, ce.a, receiver, false);
-            ir_emit(ir, IR_LOCAL_GET, receiver, 0, 0);
-        } else if ce.kind == EXPR_MEMBER {
-            let this_tmp = low_alloc_temp(ctx);
-            if a.exprs[ce.a].kind == EXPR_SUPER {
-                low_expr(lc, m, a, r, ir, ctx, e.a);
-                low_super_receiver(ir, ctx);
-                ir_emit(ir, IR_LOCAL_SET, this_tmp, 0, 0);
-            } else {
-                low_expr(lc, m, a, r, ir, ctx, ce.a);
-                ir_emit(ir, IR_LOCAL_TEE, this_tmp, 0, 0);
-                if (ce.flags & EF_COMPUTED) != 0 {
-                    low_expr(lc, m, a, r, ir, ctx, ce.b);
-                    ir_emit(ir, IR_ELEM_GET, 0, 0, 0);
-                } else {
-                    let prop = if (ce.flags & EF_PRIVATE) != 0 { low_private_ref(r, e.a) } else { ce.b };
-                    ir_emit(ir, IR_PROP_GET, prop, 0, 0);
-                }
-            }
-            ir_emit(ir, IR_LOCAL_GET, this_tmp, 0, 0);
-        } else if ce.kind == EXPR_IDENT && r.expr_with[e.a].len > 0 {
-            let base = low_with_receiver(ir, r, ctx, r.expr_with[e.a], ce.a);
-            low_ident_read(ir, r, e.a, ce.a, base, 0);
-            ir_emit(ir, IR_LOCAL_GET, base, 0, 0);
-        } else {
-            low_expr(lc, m, a, r, ir, ctx, e.a);
-            ir_emit(ir, IR_UNDEF, 0, 0, 0);
-        }
+        low_callee(lc, m, a, r, ir, ctx, e.a);
         if low_has_spread_arg(a, e.b, e.c) {
             low_push_args_array(lc, m, a, r, ir, ctx, e.b, e.c);
             ir_emit(ir, IR_CALL_SPREAD, 0, 0, 0);

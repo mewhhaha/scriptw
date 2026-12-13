@@ -605,8 +605,40 @@ fn parse_auto_accessor(m: Model&, a: Ast&, key: i64, init: i64, flags: i64, pos:
     }
 }
 
+// Outside parentheses the grammar only permits a dotted reference
+// followed by at most one call. In particular a '[' starts the next key.
+recursive fn parse_decorators(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i64, i64 {
+    let mark = a.id_stack.len;
+    while !m.has_error && l.cur.kind == TK_AT {
+        let start = l.cur.start;
+        lex_next(l, m);
+        var eid: i64 = -1;
+        if l.cur.kind == TK_LPAREN {
+            lex_next(l, m);
+            eid = parse_expr(l, m, a, st, false);
+            parse_expect(l, m, TK_RPAREN, "expected ')' after decorator");
+        } else {
+            let atom = parse_ident_atom(l, m, st);
+            eid = ast_add_expr(a, ExprNode { kind: EXPR_IDENT, a: atom, pos: start });
+            while l.cur.kind == TK_DOT && !m.has_error {
+                lex_next(l, m);
+                let flags = if l.cur.kind == TK_PRIVATE { EF_PRIVATE } else { 0 };
+                let prop = parse_member_name(l, m);
+                eid = ast_add_expr(a, ExprNode { kind: EXPR_MEMBER, a: eid, b: prop, flags: flags, pos: start });
+            }
+            if l.cur.kind == TK_LPAREN {
+                let args, argc = parse_args(l, m, a, st);
+                eid = ast_add_expr(a, ExprNode { kind: EXPR_CALL, a: eid, b: args, c: argc, pos: start });
+            }
+        }
+        a.id_stack.push(eid);
+    }
+    return ast_commit_ids(a, mark);
+}
+
 recursive fn parse_class(l: Lexer&, m: Model&, a: Ast&, st: ParserState, is_expr: bool) -> i64 {
     let pos = l.cur.start;
+    let decorators, decorators_len = parse_decorators(l, m, a, st);
     parse_expect(l, m, TK_KW_CLASS, "expected 'class'");
     var cst = st;
     cst.strict = true; // Class bodies are always strict.
@@ -637,10 +669,12 @@ recursive fn parse_class(l: Lexer&, m: Model&, a: Ast&, st: ParserState, is_expr
             continue;
         }
         let epos = l.cur.start;
+        let decs, count = parse_decorators(l, m, a, cst);
         var flags: i64 = 0;
         if l.cur.kind == TK_IDENT && l.cur.atom == ATOM_STATIC && (l.cur.flags & TF_ESCAPED) == 0 {
             let pk = lex_peek(l, m);
             if pk.kind == TK_LBRACE {
+                if count > 0 { model_error(m, DIAG_SYNTAX, epos, "cannot decorate a static block"); }
                 lex_next(l, m);
                 var block_state = cst;
                 block_state.in_async = false;
@@ -725,6 +759,7 @@ recursive fn parse_class(l: Lexer&, m: Model&, a: Ast&, st: ParserState, is_expr
             });
             if (fflags & FN_CONSTRUCTOR) != 0 { ctor = fid; }
             a.prop_stack.push(PropNode {
+                decorators: decs, decorators_len: count,
                 kind: prop_kind,
                 key_atom: key_atom,
                 key_expr: key_expr,
@@ -746,10 +781,12 @@ recursive fn parse_class(l: Lexer&, m: Model&, a: Ast&, st: ParserState, is_expr
             }
             parse_semi(l, m);
             if auto_accessor {
+                if count > 0 { model_error(m, DIAG_SYNTAX, epos, "decorated auto-accessors are not supported"); }
                 parse_auto_accessor(m, a, key_atom, init_e, flags, epos);
                 continue;
             }
             a.prop_stack.push(PropNode {
+                decorators: decs, decorators_len: count,
                 kind: PROP_FIELD,
                 key_atom: key_atom,
                 key_expr: key_expr,
@@ -778,7 +815,7 @@ recursive fn parse_class(l: Lexer&, m: Model&, a: Ast&, st: ParserState, is_expr
     var initializer: i64 = -1;
     for i in ec {
         let p = a.props[es + i];
-        if (p.flags & PF_STATIC) == 0 && (p.kind == PROP_FIELD || (p.flags & PF_PRIVATE) != 0) {
+        if (p.flags & PF_STATIC) == 0 && (p.kind == PROP_FIELD || (p.flags & PF_PRIVATE) != 0 || p.decorators_len > 0) {
             let body = ast_add_stmt(a, StmtNode { kind: STMT_BLOCK, a: 0, b: 0, pos: pos });
             initializer = ast_add_func(a, FuncNode { body_stmt: body, flags: FN_STRICT | FN_METHOD, pos: pos });
             break;
@@ -789,13 +826,14 @@ recursive fn parse_class(l: Lexer&, m: Model&, a: Ast&, st: ParserState, is_expr
     var static_initializer: i64 = -1;
     for i in ec {
         let p = a.props[es + i];
-        if (p.flags & PF_STATIC) != 0 && (p.kind == PROP_FIELD || p.kind == PROP_STATIC_BLOCK) {
+        if (p.flags & PF_STATIC) != 0 && (p.kind == PROP_FIELD || p.kind == PROP_STATIC_BLOCK || p.decorators_len > 0) {
             let body = ast_add_stmt(a, StmtNode { kind: STMT_BLOCK, a: 0, b: 0, pos: pos });
             static_initializer = ast_add_func(a, FuncNode { body_stmt: body, flags: FN_STRICT | FN_METHOD, pos: pos });
             break;
         }
     }
     return ast_add_class(a, ClassNode {
+        decorators: decorators, decorators_len: decorators_len,
         initializer: initializer,
         static_initializer: static_initializer,
         ctor: ctor,
@@ -1092,7 +1130,7 @@ recursive fn parse_primary(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i6
         let fid = parse_function(l, m, a, nst, true, false);
         return ast_add_expr(a, ExprNode { kind: EXPR_FUNC, a: fid, pos: pos });
     }
-    if tok.kind == TK_KW_CLASS {
+    if tok.kind == TK_KW_CLASS || tok.kind == TK_AT {
         let cid = parse_class(l, m, a, nst, true);
         return ast_add_expr(a, ExprNode { kind: EXPR_CLASS, a: cid, pos: pos });
     }
@@ -1643,7 +1681,7 @@ recursive fn parse_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState, single: 
             return ast_add_stmt(a, StmtNode { kind: STMT_FUNC, a: fid, pos: pos });
         }
     }
-    if tok.kind == TK_KW_CLASS {
+    if tok.kind == TK_KW_CLASS || tok.kind == TK_AT {
         let cid = parse_class(l, m, a, nst, false);
         return ast_add_stmt(a, StmtNode { kind: STMT_CLASS, a: cid, pos: pos });
     }
@@ -1795,7 +1833,7 @@ recursive fn parse_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState, single: 
                 let s = ast_add_stmt(a, StmtNode { kind: STMT_FUNC, a: fid, pos: pos });
                 return ast_add_stmt(a, StmtNode { kind: STMT_EXPORT_DEFAULT, a: s, flags: SF_EXPORT_STMT, pos: pos });
             }
-            if l.cur.kind == TK_KW_CLASS {
+            if l.cur.kind == TK_KW_CLASS || l.cur.kind == TK_AT {
                 let cid = parse_class(l, m, a, nst, true);
                 if a.classes[cid].name_atom < 0 { a.classes[cid].name_atom = ATOM_DEFAULT; }
                 let s = ast_add_stmt(a, StmtNode { kind: STMT_CLASS, a: cid, pos: pos });

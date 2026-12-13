@@ -113,6 +113,7 @@ const TK_BXOR_ASSIGN: i64 = 123;
 const TK_AND_ASSIGN: i64 = 124;
 const TK_OR_ASSIGN: i64 = 125;
 const TK_NULLISH_ASSIGN: i64 = 126;
+const TK_AT: i64 = 127;
 
 const TF_LEGACY_OCTAL: i64 = 1;
 const TF_ESCAPED: i64 = 2;
@@ -770,6 +771,7 @@ fn lex_scan_one(l: Lexer&, m: Model&) -> Token {
     if c == '}' { l.pos += 1; return Token { kind: TK_RBRACE, start: start, end: l.pos, nl_before: nl }; }
     if c == '[' { l.pos += 1; return Token { kind: TK_LBRACK, start: start, end: l.pos, nl_before: nl }; }
     if c == ']' { l.pos += 1; return Token { kind: TK_RBRACK, start: start, end: l.pos, nl_before: nl }; }
+    if c == '@' { l.pos += 1; return Token { kind: TK_AT, start: start, end: l.pos, nl_before: nl }; }
     if c == ';' { l.pos += 1; return Token { kind: TK_SEMI, start: start, end: l.pos, nl_before: nl }; }
     if c == ',' { l.pos += 1; return Token { kind: TK_COMMA, start: start, end: l.pos, nl_before: nl }; }
     if c == ':' { l.pos += 1; return Token { kind: TK_COLON, start: start, end: l.pos, nl_before: nl }; }

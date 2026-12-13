@@ -263,6 +263,7 @@ fn ee_check_accessor(m: Model&, a: const Ast&, p: PropNode) {
 
 recursive fn ee_check_class(ec: EeChecker&, m: Model&, a: const Ast&, cid: i64, ctx: EeCtx) {
     let c = a.classes[cid];
+    for i in c.decorators_len { ee_check_expr(ec, m, a, a.ids[c.decorators + i], ctx); }
     var cctx = ctx;
     cctx.strict = true;
     if c.name_atom >= 0 && c.name_atom != ATOM_DEFAULT {
@@ -303,6 +304,7 @@ recursive fn ee_check_class(ec: EeChecker&, m: Model&, a: const Ast&, cid: i64, 
     var ctor_count: i64 = 0;
     for i in c.elems_len {
         let p = a.props[c.elems_start + i];
+        for j in p.decorators_len { ee_check_expr(ec, m, a, a.ids[p.decorators + j], cctx); }
         if cctx.strict && (p.flags & PF_LEGACY_KEY) != 0 { model_error(m, DIAG_EARLY, p.pos, "legacy property key escape in strict mode"); }
         if (p.flags & PF_COMPUTED) != 0 { ee_check_expr(ec, m, a, p.key_expr, cctx); }
         if p.kind == PROP_METHOD || p.kind == PROP_GET || p.kind == PROP_SET {
@@ -310,6 +312,7 @@ recursive fn ee_check_class(ec: EeChecker&, m: Model&, a: const Ast&, cid: i64, 
                 if (a.funcs[p.val_expr].flags & (FN_ASYNC | FN_GEN)) != 0 {
                     model_error(m, DIAG_EARLY, p.pos, "constructor cannot be async or a generator");
                 }
+                if p.decorators_len > 0 { model_error(m, DIAG_EARLY, p.pos, "cannot decorate the constructor"); }
                 ctor_count += 1;
                 if ctor_count > 1 {
                     model_error(m, DIAG_EARLY, p.pos, "class may only have one constructor");

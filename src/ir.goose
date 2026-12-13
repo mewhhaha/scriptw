@@ -106,6 +106,10 @@ const IR_MODULE_REGISTER: i64 = 155; // closure -> () with unit id, initial stat
 const IR_MODULE_EXPORT: i64 = 156; // unit, public name, cell slot or encoded namespace
 const IR_MODULE_GET: i64 = 157; // push namespace or import.meta
 const IR_MODULE_LOAD: i64 = 158; // evaluate static dependency
+// Decoration takes value, decorator and receiver, kind, name, key,
+// static/private flags, extra initializer list and field transform list.
+const IR_DECORATE: i64 = 164;
+const IR_INITIALIZERS: i64 = 165; // [value, receiver, list] -> value (a=1 for transforms)
 const IR_MODULE_READY: i64 = 163; // end of graph setup, before running entry code
 const IR_SET_RECEIVER: i64 = 162; // base, key, value, receiver -> value
 const IR_MODULE_DATA: i64 = 161; // push default value from a data module
@@ -183,6 +187,7 @@ const NEED_EXN: i64 = 256;
 const NEED_REALM: i64 = 512;
 const NEED_BIGINT: i64 = 1024;
 const NEED_REGEX: i64 = 2048;
+const NEED_DECORATORS: i64 = 8192;
 const NEED_ACTIVE_CALLS: i64 = 4096;
 
 struct IrOp {
@@ -356,6 +361,8 @@ fn ir_op_name(code: i64) -> const u8[:] {
     if code == IR_MODULE_LOAD { return "module.load"; }
     if code == IR_SET_RECEIVER { return "set.receiver"; }
     if code == IR_MODULE_DATA { return "module.data"; }
+    if code == IR_DECORATE { return "decorate"; }
+    if code == IR_INITIALIZERS { return "initializers"; }
     if code == IR_MODULE_READY { return "module.ready"; }
     if code == IR_MODULE_ARM { return "module.arm"; }
     if code == IR_DYNAMIC_IMPORT { return "import"; }
