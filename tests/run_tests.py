@@ -708,6 +708,27 @@ let z;
         False,
     ),
     (
+        "destructuring_reference_order",
+        """
+let log = [];
+let target = {};
+function key() { log.push("key"); return "x"; }
+function fail() { log.push("fail"); throw "boom"; }
+const src = {[Symbol.iterator]() {
+    return {
+        next() { log.push("next"); return {value: 42, done: false}; },
+        return() { log.push("close"); return {}; }
+    };
+}};
+[target[key()]] = src;
+print(target.x, log.join());
+try { [...target[fail()]] = src; } catch (e) { print(e, log.join()); }
+({a: target[key()] = 3} = {get a() {log.push("getter");}});
+for (target[key()] of [5]) print(target.x, log.join());
+""",
+        False,
+    ),
+    (
         "block_functions_and_switch_scope",
         """
 "use strict";
