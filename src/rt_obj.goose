@@ -5,6 +5,7 @@ import ir;
 import wasm_enc;
 import rt_layout;
 import rt_core;
+import rt_bigint;
 
 fn w_builtin_one(b: u8[>..]&, rt: const RtPlan&, bi: i64, arg: i64, sp: i64) {
     w_global_get(b, rt.g_arg_sp); w_local_tee(b, sp); w_local_get(b, arg); w_i64_store(b, 0);
@@ -334,14 +335,58 @@ fn emit_rt_new_obj(wm: WasmModule&, rt: const RtPlan&) {
     wm_set_func_body(wm, rt.fn_new_obj, 1, 0, 0, b[..]);
 }
 
+// Round directly from binary64 to binary16. Scaling by a power of two keeps
+// halfway cases exact and avoids double rounding through binary32.
+fn w_pack_half(b: u8[>..]&, value: i64, magnitude: i64) {
+    w_local_get(b, value); w_f64_abs(b); w_local_tee(b, magnitude); w_local_get(b, magnitude); w_f64_ne(b);
+    w_if(b, WT_I32); w_i32_const(b, 0x7e00);
+    w_else(b);
+        w_local_get(b, magnitude); w_f64_const(b, 65520.0); w_f64_ge(b);
+        w_if(b, WT_I32); w_i32_const(b, 0x7c00);
+        w_else(b);
+            w_local_get(b, magnitude); w_i64_reinterpret_f64(b); w_i64_const(b, 52); w_i64_shr_u(b); w_i32_wrap_i64(b); w_local_tee(b, 7);
+            w_i32_const(b, 1009); w_i32_lt_u(b);
+            w_if(b, WT_I32);
+                w_local_get(b, magnitude); w_f64_const(b, 16777216.0); w_f64_mul(b); w_f64_nearest(b); w_i32_trunc_sat_f64_u(b);
+            w_else(b);
+                w_local_get(b, magnitude); w_i32_const(b, 2056); w_local_get(b, 7); w_i32_sub(b);
+                w_i64_extend_i32_u(b); w_i64_const(b, 52); w_i64_shl(b); w_f64_reinterpret_i64(b);
+                w_f64_mul(b); w_f64_nearest(b); w_i32_trunc_sat_f64_u(b);
+                w_local_get(b, 7); w_i32_const(b, 1009); w_i32_sub(b); w_i32_const(b, 10); w_i32_shl(b); w_i32_add(b);
+            w_end(b);
+        w_end(b);
+    w_end(b);
+    w_local_get(b, value); w_i64_reinterpret_f64(b); w_i64_const(b, 48); w_i64_shr_u(b); w_i32_wrap_i64(b);
+    w_i32_const(b, 32768); w_i32_and(b); w_i32_or(b);
+}
+
+fn w_unpack_half(b: u8[>..]&) {
+    w_i32_load16_u(b, 0); w_local_tee(b, 7); w_i32_const(b, 10); w_i32_shr_u(b);
+    w_i32_const(b, 31); w_i32_and(b); w_local_set(b, 8);
+    w_local_get(b, 7); w_i32_const(b, 1023); w_i32_and(b); w_local_set(b, 6);
+    w_local_get(b, 8); w_i32_eqz(b);
+    w_if(b, WT_F64);
+        w_local_get(b, 6); w_f64_convert_i32_u(b); w_f64_const(b, 16777216.0); w_f64_div(b);
+    w_else(b);
+        w_i32_const(b, 2047); w_local_get(b, 8); w_i32_const(b, 1008); w_i32_add(b);
+        w_local_get(b, 8); w_i32_const(b, 31); w_i32_eq(b); w_select(b);
+        w_i64_extend_i32_u(b); w_i64_const(b, 52); w_i64_shl(b);
+        w_local_get(b, 6); w_i64_extend_i32_u(b); w_i64_const(b, 42); w_i64_shl(b); w_i64_or(b); w_f64_reinterpret_i64(b);
+    w_end(b);
+    w_local_get(b, 7); w_i64_extend_i32_u(b); w_i64_const(b, 48); w_i64_shl(b); w_f64_reinterpret_i64(b);
+    w_f64_copysign(b);
+}
+
 // A typed array stores the declared count (-1 for tracking), kind, data,
 // byte offset and tagged backing buffer at +24/+28/+32/+36/+40.
 fn w_typed_size(b: u8[>..]&, kind: i64) {
+    w_local_get(b, kind); w_i32_const(b, TAK_F16); w_i32_eq(b);
+    w_if(b, WT_I32); w_i32_const(b, 2); w_else(b);
     w_i32_const(b, 1);
     w_local_get(b, kind); w_i32_const(b, TAK_I16); w_i32_ge_u(b);
     w_local_get(b, kind); w_i32_const(b, TAK_I32); w_i32_ge_u(b); w_i32_add(b);
     w_local_get(b, kind); w_i32_const(b, TAK_F64); w_i32_ge_u(b); w_i32_add(b);
-    w_i32_shl(b);
+    w_i32_shl(b); w_end(b);
 }
 
 // Return -1 for detached or out-of-bounds views, distinguishing valid empty views.
@@ -696,6 +741,22 @@ fn emit_rt_prop_get(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                             w_if(b, WT_VOID); w_i64_const(b, JS_UNDEF); w_return(b); w_end(b);
                             w_local_get(b, 3); w_i32_load(b, 32); w_local_set(b, 8); // data_ptr
                             w_local_get(b, 3); w_i32_load(b, 28); w_local_set(b, 6); // elem_kind
+                            w_local_get(b, 6); w_i32_const(b, TAK_F16); w_i32_eq(b);
+                            w_if(b, WT_VOID);
+                                w_local_get(b, 8); w_local_get(b, 5); w_i32_const(b, 1); w_i32_shl(b); w_i32_add(b);
+                                w_unpack_half(b); w_call(b, rt.fn_box_f64); w_return(b);
+                            w_end(b);
+                            w_local_get(b, 6); w_i32_const(b, TAK_BIG_I64); w_i32_sub(b); w_i32_const(b, 1); w_i32_le_u(b);
+                            w_if(b, WT_VOID);
+                                w_local_get(b, 8); w_local_get(b, 5); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_local_set(b, 8);
+                                w_i32_const(b, 8); w_call(b, rt.fn_big_new); w_local_tee(b, 4);
+                                w_local_get(b, 8); w_i64_load(b, 0); w_i64_store(b, 8);
+                                w_local_get(b, 4); w_i32_const(b, 8);
+                                w_i32_const(b, 255); w_i32_const(b, 0);
+                                w_local_get(b, 6); w_i32_const(b, TAK_BIG_I64); w_i32_eq(b);
+                                w_local_get(b, 8); w_i32_load8_s(b, 7); w_i32_const(b, 0); w_i32_lt_s(b); w_i32_and(b); w_select(b);
+                                w_call(b, rt.fn_big_norm); w_big_tag(b); w_return(b);
+                            w_end(b);
                             w_local_get(b, 6); w_i32_const(b, TAK_I8); w_i32_eq(b);
                             w_if(b, WT_VOID); w_local_get(b, 8); w_local_get(b, 5); w_i32_add(b); w_i32_load8_s(b, 0); w_f64_convert_i32_s(b); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
                             w_local_get(b, 6); w_i32_const(b, TAK_U8); w_i32_eq(b);
@@ -884,8 +945,12 @@ fn emit_rt_prop_set(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         emit_try_index(b, rt, 1, 13);
         w_local_tee(b, 5); w_i32_const(b, 0); w_i32_ge_s(b);
         w_if(b, WT_VOID);
-            // ToNumber may resize or detach the backing buffer.
-            w_local_get(b, 2); w_call(b, rt.fn_to_num); w_local_set(b, 13);
+            // Coercion can run JS and resize or detach the buffer.
+            w_local_get(b, 4); w_i32_load(b, 28); w_i32_const(b, TAK_BIG_I64); w_i32_sub(b); w_i32_const(b, 1); w_i32_le_u(b);
+            w_local_tee(b, 10);
+            w_if(b, WT_VOID);
+                w_local_get(b, 2); w_i32_const(b, 0); w_call(b, rt.fn_big_convert); w_i32_wrap_i64(b); w_local_set(b, 6);
+            w_else(b); w_local_get(b, 2); w_call(b, rt.fn_to_num); w_local_set(b, 13); w_end(b);
             w_local_get(b, 5); w_local_get(b, 4); w_call(b, rt.fn_typed_length); w_i32_lt_s(b);
             w_if(b, WT_VOID);
                 w_local_get(b, 4); w_i32_load(b, 40); w_i32_load(b, 20); w_i32_const(b, OF_IMMUTABLE); w_i32_and(b);
@@ -895,6 +960,21 @@ fn emit_rt_prop_set(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 w_end(b);
                 w_local_get(b, 4); w_i32_load(b, 32); w_local_set(b, 9);
                 w_local_get(b, 4); w_i32_load(b, 28); w_local_set(b, 8);
+                w_local_get(b, 10);
+                w_if(b, WT_VOID);
+                    w_local_get(b, 9); w_local_get(b, 5); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_local_set(b, 9);
+                    w_i32_const(b, 0); w_local_set(b, 7);
+                    w_loop(b, WT_VOID);
+                        w_local_get(b, 9); w_local_get(b, 7); w_i32_add(b); big_read(b, 6, 7); w_i32_store8(b, 0);
+                        w_local_get(b, 7); w_i32_const(b, 1); w_i32_add(b); w_local_tee(b, 7); w_i32_const(b, 8); w_i32_lt_u(b); w_br_if(b, 0);
+                    w_end(b);
+                    w_local_get(b, 2); w_return(b);
+                w_end(b);
+                w_local_get(b, 8); w_i32_const(b, TAK_F16); w_i32_eq(b);
+                w_if(b, WT_VOID);
+                    w_local_get(b, 9); w_local_get(b, 5); w_i32_const(b, 1); w_i32_shl(b); w_i32_add(b);
+                    w_pack_half(b, 13, 14); w_i32_store16(b, 0); w_local_get(b, 2); w_return(b);
+                w_end(b);
                 w_local_get(b, 8); w_i32_const(b, TAK_I8); w_i32_eq(b);
                 w_local_get(b, 8); w_i32_const(b, TAK_U8); w_i32_eq(b); w_i32_or(b);
                 w_if(b, WT_VOID); w_local_get(b, 9); w_local_get(b, 5); w_i32_add(b); w_local_get(b, 13); w_f64_to_i32_es(b); w_i32_store8(b, 0); w_local_get(b, 2); w_return(b); w_end(b);
@@ -990,7 +1070,7 @@ fn emit_rt_prop_set(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 4); w_local_get(b, 11); w_local_get(b, 2); w_i32_const(b, PDF_DEFAULT);
     w_call(b, rt.fn_prop_def_raw);
     w_local_get(b, 2);
-    wm_set_func_body(wm, rt.fn_prop_set, 7, 2, 1, b[..]);
+    wm_set_func_body(wm, rt.fn_prop_set, 7, 2, 2, b[..]);
 }
 
 // rt_prop_del(obj_val: i64, key_val: i64) -> i64 (JS_TRUE / JS_FALSE)

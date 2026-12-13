@@ -367,48 +367,6 @@ fn emit_buffer_methods(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_end(b);
 }
 
-// Round directly from binary64 to binary16. Scaling by a power of two keeps
-// halfway cases exact and avoids double rounding through binary32.
-fn w_pack_half(b: u8[>..]&) {
-    w_local_get(b, 21); w_f64_abs(b); w_local_tee(b, 22); w_local_get(b, 22); w_f64_ne(b);
-    w_if(b, WT_I32); w_i32_const(b, 0x7e00);
-    w_else(b);
-        w_local_get(b, 22); w_f64_const(b, 65520.0); w_f64_ge(b);
-        w_if(b, WT_I32); w_i32_const(b, 0x7c00);
-        w_else(b);
-            w_local_get(b, 22); w_i64_reinterpret_f64(b); w_i64_const(b, 52); w_i64_shr_u(b); w_i32_wrap_i64(b); w_local_tee(b, 7);
-            w_i32_const(b, 1009); w_i32_lt_u(b);
-            w_if(b, WT_I32);
-                w_local_get(b, 22); w_f64_const(b, 16777216.0); w_f64_mul(b); w_f64_nearest(b); w_i32_trunc_sat_f64_u(b);
-            w_else(b);
-                w_local_get(b, 22); w_i32_const(b, 2056); w_local_get(b, 7); w_i32_sub(b);
-                w_i64_extend_i32_u(b); w_i64_const(b, 52); w_i64_shl(b); w_f64_reinterpret_i64(b);
-                w_f64_mul(b); w_f64_nearest(b); w_i32_trunc_sat_f64_u(b);
-                w_local_get(b, 7); w_i32_const(b, 1009); w_i32_sub(b); w_i32_const(b, 10); w_i32_shl(b); w_i32_add(b);
-            w_end(b);
-        w_end(b);
-    w_end(b);
-    w_local_get(b, 21); w_i64_reinterpret_f64(b); w_i64_const(b, 48); w_i64_shr_u(b); w_i32_wrap_i64(b);
-    w_i32_const(b, 32768); w_i32_and(b); w_i32_or(b);
-}
-
-fn w_unpack_half(b: u8[>..]&) {
-    w_i32_load16_u(b, 0); w_local_tee(b, 7); w_i32_const(b, 10); w_i32_shr_u(b);
-    w_i32_const(b, 31); w_i32_and(b); w_local_set(b, 8);
-    w_local_get(b, 7); w_i32_const(b, 1023); w_i32_and(b); w_local_set(b, 6);
-    w_local_get(b, 8); w_i32_eqz(b);
-    w_if(b, WT_F64);
-        w_local_get(b, 6); w_f64_convert_i32_u(b); w_f64_const(b, 16777216.0); w_f64_div(b);
-    w_else(b);
-        w_i32_const(b, 2047); w_local_get(b, 8); w_i32_const(b, 1008); w_i32_add(b);
-        w_local_get(b, 8); w_i32_const(b, 31); w_i32_eq(b); w_select(b);
-        w_i64_extend_i32_u(b); w_i64_const(b, 52); w_i64_shl(b);
-        w_local_get(b, 6); w_i64_extend_i32_u(b); w_i64_const(b, 42); w_i64_shl(b); w_i64_or(b); w_f64_reinterpret_i64(b);
-    w_end(b);
-    w_local_get(b, 7); w_i64_extend_i32_u(b); w_i64_const(b, 48); w_i64_shl(b); w_f64_reinterpret_i64(b);
-    w_f64_copysign(b);
-}
-
 // All conversions that can invoke JS have completed. Copy the checked region
 // to/from little-endian scratch space, reversing bytes for big-endian accesses.
 fn emit_view_access(b: u8[>..]&, rt: const RtPlan&) {
@@ -428,7 +386,7 @@ fn emit_view_access(b: u8[>..]&, rt: const RtPlan&) {
             w_local_get(b, 12); w_i32_const(b, 6 + i); w_i32_eq(b);
             w_if(b, WT_VOID);
                 w_i32_const(b, MEM_TMP_BUF);
-                if i == 0 { w_pack_half(b); w_i32_store16(b, 0); }
+                if i == 0 { w_pack_half(b, 21, 22); w_i32_store16(b, 0); }
                 else if i == 1 { w_local_get(b, 21); w_f32_demote_f64(b); w_f32_store(b, 0); }
                 else { w_local_get(b, 21); w_f64_store(b, 0); }
             w_end(b);

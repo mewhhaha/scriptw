@@ -49,6 +49,7 @@ const OK_WEAK_SET: i64 = 22;
 const OK_ASYNC_GENERATOR: i64 = 23;
 const OK_ASYNC_TASK: i64 = 24;
 const OK_ASYNC_FROM_SYNC: i64 = 25;
+const OK_WEAK_REF: i64 = 26;
 const OF_GENERATOR: i64 = 2048;
 const GEN_START: i64 = 0;
 const GEN_EXECUTING: i64 = 1;
@@ -139,6 +140,10 @@ const TAK_I32: i64 = 6;
 const TAK_U32: i64 = 7;
 const TAK_F32: i64 = 8;
 const TAK_F64: i64 = 9;
+const TAK_BIG_I64: i64 = 10;
+const TAK_BIG_U64: i64 = 11;
+const TAK_F16: i64 = 12;
+const TAK_COUNT: i64 = 12;
 
 // Fixed linear memory scratch layout (0..1024).
 const MEM_IOV_PTR: i64 = 0;         // iovec { ptr: i32, len: i32 }
@@ -400,7 +405,11 @@ const BI_TARR_VALUES: i64 = 324;
 const BI_TARR_KEYS: i64 = 325;
 const BI_TARR_ENTRIES: i64 = 326;
 const BI_ABUF_CTOR: i64 = 210;
-const BI_TARR_CTOR_BASE: i64 = 211; // 211..219 = I8..F64
+const BI_TARR_CTOR_BASE: i64 = 380;
+const BI_TARR_ABSTRACT: i64 = 392;
+const BI_TARR_TAG: i64 = 393;
+const BI_WEAK_REF: i64 = 394;
+const BI_DEREF: i64 = 395;
 const BI_TARR_SLICE: i64 = 221;
 const BI_TARR_FILL: i64 = 222;
 const BI_TARR_SET: i64 = 223;
@@ -509,6 +518,8 @@ root struct RtPlan {
     g_set_iter_proto: i64 = -1,
     g_string_iter_proto: i64 = -1,
     g_array_iter_proto: i64 = -1,
+    g_weak_ref_proto: i64 = -1,
+    g_tarr_first: i64 = -1,
     g_tarr_proto: i64 = -1,
     // Agent-wide identities and descriptions are shared by all realms.
     g_sym_registry: i64 = -1,

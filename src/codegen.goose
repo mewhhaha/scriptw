@@ -1330,6 +1330,11 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.g_set_iter_proto = wm_add_global_i32(wm, true, 0);
     rt.g_string_iter_proto = wm_add_global_i32(wm, true, 0);
     rt.g_array_iter_proto = wm_add_global_i32(wm, true, 0);
+    rt.g_weak_ref_proto = wm_add_global_i32(wm, true, 0);
+    for i in TAK_COUNT {
+        let proto = wm_add_global_i32(wm, true, 0);
+        if i == 0 { rt.g_tarr_first = proto; }
+    }
     rt.g_tarr_proto = wm_add_global_i32(wm, true, 0);
     rt.g_sym_registry = wm_add_global_i32(wm, true, 0);
     rt.g_sym_desc = wm_add_global_i32(wm, true, 0);

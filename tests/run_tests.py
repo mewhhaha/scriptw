@@ -1162,6 +1162,23 @@ print(words.length, words[0], words[1]);
         False,
     ),
     (
+        "typed_array_brands_bigint_and_float16",
+        """
+const u = new BigUint64Array([0n, -1n, (1n << 100n) + 23n]);
+const s = new BigInt64Array(u.buffer);
+print(u[0], u[1], s[1], s[2], s.BYTES_PER_ELEMENT, s.byteLength);
+s[0] = -(1n << 63n);
+print(u[0], new DataView(u.buffer).getBigInt64(0, true));
+print(s.constructor.name, s instanceof BigUint64Array, Object.prototype.toString.call(u));
+try { s[1] = 4; } catch (e) { print(e.name); }
+const h = new Float16Array([1.2, -2.5, 65520, -0]);
+print(h[0], h[1], h[2], 1/h[3], h.byteLength, new DataView(h.buffer).getFloat16(2, true));
+print(new WeakRef(s).deref() === s);
+try { new WeakRef(Symbol.for("x")); } catch (e) { print(e.name); }
+""",
+        False,
+    ),
+    (
         "typed_arrays_and_arraybuffer",
         """
 const buf = new ArrayBuffer(16);
