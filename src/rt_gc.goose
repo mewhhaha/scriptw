@@ -8,7 +8,7 @@ import rt_core;
 
 // Each allocation has two header words. The first is its aligned total
 // byte size and three low tag bits. The second links either the mark
-// worklist or an exact-size free list. Scratch allocations that rewind
+// worklist or a size-segregated free list. Scratch allocations that rewind
 // the bump pointer are not part of the heap at a checkpoint.
 fn gc_add(b: u8[>..]&, local: i64, delta: i64) {
     w_local_get(b, local); w_i32_const(b, delta); w_i32_add(b);
@@ -19,7 +19,21 @@ fn gc_size(b: u8[>..]&, local: i64) {
 }
 
 fn gc_bin(b: u8[>..]&, rt: const RtPlan&, size: i64) {
-    w_local_get(b, size); w_i32_const(b, 1); w_i32_shr_u(b); w_i32_const(b, rt.gc_bins); w_i32_add(b);
+    w_local_get(b, size); w_i32_const(b, GC_BIN_MAX); w_i32_le_u(b);
+    w_if(b, WT_I32);
+        w_local_get(b, size); w_i32_const(b, 1); w_i32_shr_u(b); w_i32_const(b, rt.gc_bins); w_i32_add(b);
+    w_else(b);
+        // floor(log2(size)) ranges from 9 to 31 for large blocks.
+        w_i32_const(b, rt.gc_bins + GC_LARGE_BASE + 22*4);
+        w_local_get(b, size); w_i32_clz(b); w_i32_const(b, 2); w_i32_shl(b); w_i32_sub(b);
+    w_end(b);
+}
+
+fn gc_release(b: u8[>..]&, rt: const RtPlan&, ptr: i64, size: i64, bin: i64) {
+    w_local_get(b, ptr); w_local_get(b, size); w_i32_const(b, GC_FREE); w_i32_or(b); w_i32_store(b, 0);
+    gc_bin(b, rt, size); w_local_set(b, bin);
+    w_local_get(b, ptr); w_local_get(b, bin); w_i32_load(b, 0); w_i32_store(b, 4);
+    w_local_get(b, bin); w_local_get(b, ptr); w_i32_store(b, 0);
 }
 
 fn emit_gc_alloc(wm: WasmModule&, rt: const RtPlan&) {
@@ -29,19 +43,37 @@ fn emit_gc_alloc(wm: WasmModule&, rt: const RtPlan&) {
     w_if(b, WT_VOID); w_unreachable(b); w_end(b);
     w_local_get(b, 0); w_i32_eqz(b); w_local_get(b, 0); w_i32_add(b);
     w_i32_const(b, 15); w_i32_add(b); w_i32_const(b, -8); w_i32_and(b); w_local_set(b, 0);
-    w_local_get(b, 0); w_i32_const(b, GC_BIN_MAX); w_i32_le_u(b);
-    w_if(b, WT_VOID);
-        gc_bin(b, rt, 0); w_local_tee(b, 1); w_i32_load(b, 0); w_local_tee(b, 2);
+    gc_bin(b, rt, 0); w_local_set(b, 1);
+    // Exact bins need one probe. Bound the search within a large size
+    // class so that many slightly smaller holes cannot stall allocation.
+    w_i32_const(b, 16); w_local_set(b, 3);
+    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+        w_local_get(b, 1); w_i32_load(b, 0); w_local_tee(b, 2); w_i32_eqz(b); w_br_if(b, 1);
+        gc_size(b, 2); w_local_tee(b, 4); w_local_get(b, 0); w_i32_ge_u(b);
         w_if(b, WT_VOID);
             w_local_get(b, 1); w_local_get(b, 2); w_i32_load(b, 4); w_i32_store(b, 0);
+            w_local_get(b, 4); w_local_get(b, 0); w_i32_sub(b); w_local_tee(b, 5);
+            w_i32_const(b, 16); w_i32_ge_u(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 2); w_local_get(b, 0); w_i32_add(b); w_local_set(b, 4);
+                gc_release(b, rt, 4, 5, 1);
+            w_else(b);
+                // Keep an eight-byte sliver in the allocated block.
+                w_local_get(b, 4); w_local_set(b, 0);
+            w_end(b);
             w_local_get(b, 2); w_i32_const(b, 0); w_local_get(b, 0); w_memory_fill(b);
+            w_global_get(b, rt.g_gc_reused); w_local_get(b, 0); w_i32_add(b); w_global_set(b, rt.g_gc_reused);
+            w_br(b, 2);
         w_end(b);
-    w_end(b);
+        gc_add(b, 2, 4); w_local_set(b, 1);
+        gc_add(b, 3, -1); w_local_tee(b, 3); w_br_if(b, 0);
+        w_i32_const(b, 0); w_local_set(b, 2);
+    w_end(b); w_end(b);
     w_local_get(b, 2); w_i32_eqz(b);
     w_if(b, WT_VOID); w_local_get(b, 0); w_call(b, rt.fn_alloc_raw); w_local_set(b, 2); w_end(b);
     w_local_get(b, 2); w_local_get(b, 0); w_i32_store(b, 0);
     gc_add(b, 2, 8);
-    wm_set_func_body(wm, rt.fn_alloc, 2, 0, 0, b[..]);
+    wm_set_func_body(wm, rt.fn_alloc, 5, 0, 0, b[..]);
 }
 
 // Address candidates may point inside a property table, environment
@@ -218,27 +250,15 @@ fn gc_process_weak(b: u8[>..]&, rt: const RtPlan&) {
 
 fn gc_sweep(b: u8[>..]&, rt: const RtPlan&) {
     // Return the unused suffix to the bump allocator. Rebuild the bins
-    // from scratch, splitting larger holes into reusable blocks.
-    w_i32_const(b, rt.gc_bins); w_i32_const(b, 0); w_i32_const(b, GC_BIN_MAX / 2 + 8); w_memory_fill(b);
+    // from scratch, keeping large buffer allocations reusable.
+    w_i32_const(b, rt.gc_bins); w_i32_const(b, 0); w_i32_const(b, GC_BIN_BYTES); w_memory_fill(b);
     w_i32_const(b, rt.heap_start); w_local_set(b, 0);
     w_block(b, WT_VOID); w_loop(b, WT_VOID);
         w_local_get(b, 0); w_local_get(b, 5); w_i32_ge_u(b); w_br_if(b, 1);
         gc_size(b, 0); w_local_set(b, 1);
         w_local_get(b, 0); w_i32_load(b, 4); w_i32_eqz(b);
         w_if(b, WT_VOID);
-            w_local_get(b, 1); w_i32_const(b, GC_BIN_MAX); w_i32_gt_u(b);
-            w_if(b, WT_VOID);
-                // Leave at least a header and eight bytes in the remainder.
-                w_local_get(b, 1); w_local_set(b, 4);
-                w_i32_const(b, GC_BIN_MAX - 8); w_local_set(b, 1);
-                gc_add(b, 0, GC_BIN_MAX - 8); w_local_tee(b, 2);
-                gc_add(b, 4, 8 - GC_BIN_MAX); w_i32_store(b, 0);
-                w_local_get(b, 2); w_i32_const(b, 0); w_i32_store(b, 4);
-            w_end(b);
-            w_local_get(b, 0); w_local_get(b, 1); w_i32_const(b, GC_FREE); w_i32_or(b); w_i32_store(b, 0);
-            gc_bin(b, rt, 1); w_local_set(b, 2);
-            w_local_get(b, 0); w_local_get(b, 2); w_i32_load(b, 0); w_i32_store(b, 4);
-            w_local_get(b, 2); w_local_get(b, 0); w_i32_store(b, 0);
+            gc_release(b, rt, 0, 1, 2);
         w_else(b);
             w_local_get(b, 0); w_i32_const(b, 0); w_i32_store(b, 4);
         w_end(b);
@@ -284,6 +304,7 @@ fn emit_gc(wm: WasmModule&, rt: const RtPlan&) {
     gc_trace(b, wm, rt);
     gc_process_weak(b, rt);
     gc_sweep(b, rt);
+    w_i32_const(b, 0); w_global_set(b, rt.g_gc_reused);
     gc_cleanup(b, rt);
     wm_set_func_body(wm, rt.fn_gc_collect, 9, 1, 0, b[..]);
 }

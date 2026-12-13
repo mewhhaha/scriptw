@@ -1670,7 +1670,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
         let ty_import = wm_add_type(wm, p_i64_i64_i32[..], p_i64[..]);
         rt.fn_dynamic_import = wm_reserve_func(wm, ty_import);
     }
-    rt.gc_bins = rt.data_end; rt.data_end += GC_BIN_MAX / 2 + 8;
+    rt.gc_bins = rt.data_end; rt.data_end += GC_BIN_BYTES;
     if (ir.needs & NEED_ACTIVE_CALLS) != 0 {
         rt.frames_base = rt.data_end; rt.data_end += TRACE_FRAMES * ACTIVE_FRAME_SIZE;
         rt.fn_active_function = wm_reserve_func(wm, ty_i32_i32_i64);
@@ -1678,6 +1678,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.trace_base = rt.data_end; rt.data_end += TRACE_FRAMES * 4;
     rt.g_trace_depth = wm_add_global_i32(wm, true, 0);
     rt.g_gc_end = wm_add_global_i32(wm, true, 0);
+    rt.g_gc_reused = wm_add_global_i32(wm, true, 0);
     rt.g_gc_requested = wm_add_global_i32(wm, true, 0);
     rt.g_gc_work = wm_add_global_i32(wm, true, 0);
     rt.g_heap_ptr = wm_add_global_i32(wm, true, 0);

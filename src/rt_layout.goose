@@ -67,6 +67,9 @@ const GC_CACHED: i64 = 5;
 const GC_WEAK_TABLE: i64 = 6;
 const GC_WEAK_COLLECTION: i64 = 7;
 const GC_BIN_MAX: i64 = 512;
+// Exact sizes through 512 bytes, then one list per binary magnitude.
+const GC_LARGE_BASE: i64 = GC_BIN_MAX / 2 + 4;
+const GC_BIN_BYTES: i64 = GC_LARGE_BASE + 23 * 4;
 const OK_SHADOW_REALM: i64 = 55;
 const OK_REGISTRY: i64 = 54;
 const OK_WEAK_REF: i64 = 26;
@@ -971,6 +974,7 @@ root struct RtPlan {
     fn_gc_collect: i64 = -1,
     fn_alloc_raw: i64 = -1,
     g_gc_end: i64 = -1,
+    g_gc_reused: i64 = -1,
     g_gc_work: i64 = -1,
     g_gc_requested: i64 = -1,
     g_heap_ptr: i64 = -1,

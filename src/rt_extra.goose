@@ -870,6 +870,8 @@ fn emit_rt_promises(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             // unless the test host explicitly requested one.
             w_global_get(b, rt.g_gc_requested);
             w_global_get(b, rt.g_heap_ptr); w_global_get(b, rt.g_gc_end); w_i32_sub(b);
+            // Reusing a dead buffer also consumes the allocation budget.
+            w_global_get(b, rt.g_gc_reused); w_i32_add(b);
             w_i32_const(b, 8388608); w_i32_ge_u(b);
             w_local_get(b, 0); w_i32_load(b, 20); w_local_get(b, 0); w_i32_load(b, 24); w_i32_lt_u(b);
             w_i32_and(b); w_i32_or(b);

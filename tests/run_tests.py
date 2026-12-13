@@ -2967,6 +2967,7 @@ RangeError
             registry.unregister(token);
             current = new Uint8Array(9 * 1024 * 1024);
             current[32] = 77;
+            current[current.length - 1] = 42;
         })();
         print(weak.deref() !== undefined, zone.offset, formatter.format(1234));
         Promise.resolve().then(() => {
@@ -2978,6 +2979,14 @@ RangeError
             print(current[32], zone.add({hours: 2}).offset);
             Promise.resolve().then(() => {
                 print(retained()[0].v, formatter.format(1234), liveRef.deref().v);
+                // The first buffer is now dead. Reuse a smaller region
+                // and check that its stale bytes and tail are cleared.
+                const reused = new Uint8Array(8 * 1024 * 1024);
+                const rest = new Uint8Array(1024 * 1024 - 8);
+                print(reused[32], rest[rest.length - 1]);
+                reused[32] = 51;
+                rest[0] = 63;
+                Promise.resolve().then(() => print(reused[32], rest[0], current[32]));
             });
         });
     """
@@ -2988,6 +2997,8 @@ true 22
 42 bb
 0 -04:00
 42 1.234 42
+0 0
+51 63 0
 """
     for runner in ("wtime-aot", "node"):
         rc, output, error = run_scriptw(gc_jobs, False, runner)
