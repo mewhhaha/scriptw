@@ -1098,6 +1098,11 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_global_get(b, rt.g_agent); w_call(b, rt.fn_promise_new); w_local_tee(b, T0); w_i64_store(b, 32);
                 w_local_get(b, T0);
             w_else(b); w_i64_const(b, JS_UNDEF); w_end(b);
+        } else if c == IR_SOURCE_MATCH {
+            w_global_get(b, if op.a == SOURCE_FUNCTION { rt.g_intrinsic_function } else { rt.g_intrinsic_eval });
+            w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b); w_i64_eq(b);
+        } else if c == IR_REALM_GLOBAL {
+            w_global_get(b, rt.g_global_obj); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
         } else if c == IR_AGENT_START {
             let count = op.a + 2;
             cg_spill_args(b, rt, count, S0, T0);
@@ -1690,6 +1695,8 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.g_global_obj = wm_add_global_i32(wm, true, 0);
     rt.g_obj_proto = wm_add_global_i32(wm, true, 0);
     rt.g_arr_proto = wm_add_global_i32(wm, true, 0);
+    rt.g_intrinsic_eval = wm_add_global_i32(wm, true, 0);
+    rt.g_intrinsic_function = wm_add_global_i32(wm, true, 0);
     rt.g_fn_proto = wm_add_global_i32(wm, true, 0);
     rt.g_str_proto = wm_add_global_i32(wm, true, 0);
     rt.g_sym_proto = wm_add_global_i32(wm, true, 0);

@@ -4,6 +4,7 @@ import model;
 import ast;
 import unicode_data;
 import lexer;
+import parser;
 
 struct EeDecl {
     atom: i64 = -1,
@@ -35,7 +36,17 @@ struct EeCtx {
     var_scope: i64 = 0,
 }
 
+struct SourceSite {
+    eid: i64 = -1,
+    kind: i64 = 0,
+    context: EeCtx = EeCtx {},
+    first: i64 = 0,
+    count: i64 = 0,
+}
+
 root struct EeChecker {
+    sites: SourceSite[>..] = [],
+    site_private: i64[>..] = [],
     lexical_functions: i64[>..] = [],
     branch_functions: i64[>..] = [],
     top_level_await: bool = false,
@@ -821,6 +832,7 @@ recursive fn ee_check_expr(ec: EeChecker&, m: Model&, a: const Ast&, eid: i64, c
         } else { ee_check_expr(ec, m, a, e.a, ctx); }
         if (e.flags & EF_COMPUTED) != 0 { ee_check_expr(ec, m, a, e.b, ctx); }
     } else if e.kind == EXPR_CALL || e.kind == EXPR_NEW {
+        if e.a >= 0 { ee_source_site(ec, m, a, eid, ctx); }
         if e.a >= 0 && a.exprs[e.a].kind == EXPR_SUPER {
             if !ctx.allow_super_call || e.kind == EXPR_NEW || (e.flags & EF_OPTIONAL) != 0 {
                 model_error(m, DIAG_EARLY, e.pos, "super call outside a derived constructor");
@@ -1265,6 +1277,19 @@ fn check_early_errors(m: Model&, a: Ast&) -> bool {
         ee_check_func(ec, m, a, fid, EeCtx {});
         a.is_module = module_code;
     }
+    if !m.has_error {
+        ee_finish(ec, a);
+        var index: i64 = 0;
+        while index < ec.sites.len {
+            let site = ec.sites[index];
+            ee_prepare_source(ec, m, a, site);
+            index += 1;
+        }
+    }
+    return ec.top_level_await;
+}
+
+fn ee_finish(ec: const EeChecker&, a: Ast&) {
     // Check single-statement grammar before introducing the implicit
     // block around each permitted if/else function declaration.
     for fid in ec.lexical_functions { a.funcs[fid].flags |= FN_LEXICAL_ONLY; }
@@ -1275,5 +1300,185 @@ fn check_early_errors(m: Model&, a: Ast&) -> bool {
         a.ids.push(child);
         a.stmts[sid] = StmtNode { kind: STMT_BLOCK, a: start, b: 1, pos: declaration.pos };
     }
-    return ec.top_level_await;
+}
+
+// A literal expression has no reads, coercions or user callbacks. Keep
+// evaluating the real argument list even when we can compile its text.
+recursive fn ee_literal_text(m: const Model&, a: const Ast&, eid: i64, out: u8[>..]&) -> bool {
+    if eid < 0 { return false; }
+    let text = a.exprs[eid];
+    if text.kind == EXPR_STR {
+        out.append(model_atom_bytes(m, text.a));
+        return true;
+    }
+    if text.kind == EXPR_TEMPLATE && text.c < 0 {
+        for i in text.b {
+            if (i & 1) == 0 { out.append(model_atom_bytes(m, a.ids[text.a + i])); }
+            else if !ee_literal_text(m, a, a.ids[text.a + i], out) { return false; }
+        }
+        return true;
+    }
+    if text.kind == EXPR_BINARY && text.op == BOP_ADD {
+        return ee_literal_text(m, a, text.a, out) && ee_literal_text(m, a, text.b, out);
+    }
+    return false;
+}
+
+fn ee_source_site(ec: EeChecker&, m: const Model&, a: const Ast&, eid: i64, ctx: EeCtx) {
+    let call = a.exprs[eid];
+    var target = a.exprs[call.a];
+    let direct = target.kind == EXPR_IDENT && (call.flags & EF_OPTIONAL) == 0;
+    if target.kind == EXPR_SEQ && target.b > 0 { target = a.exprs[a.ids[target.a + target.b - 1]]; }
+    var name: i64 = -1;
+    if target.kind == EXPR_IDENT { name = target.a; }
+    if target.kind == EXPR_MEMBER && (target.flags & (EF_COMPUTED | EF_PRIVATE)) == 0 { name = target.b; }
+    var kind: i64 = 0;
+    if name == ATOM_EVAL && call.c > 0 && call.kind == EXPR_CALL {
+        kind = if direct { SOURCE_DIRECT } else { SOURCE_INDIRECT };
+    } else if name == ATOM_FUNCTION || name == ATOM_CONSTRUCTOR {
+        kind = SOURCE_FUNCTION;
+    } else { return; }
+    var text: u8[>..] = [];
+    for i in call.c {
+        let arg = a.ids[call.b + i];
+        if arg < 0 || a.exprs[arg].kind == EXPR_SPREAD { return; }
+        if (i == 0 || kind == SOURCE_FUNCTION) && !ee_literal_text(m, a, arg, text) { return; }
+    }
+    var site = SourceSite { eid: eid, kind: kind };
+    if kind == SOURCE_DIRECT {
+        site.context.strict = ctx.strict;
+        site.context.allow_super_call = ctx.allow_super_call;
+        site.context.allow_super_property = ctx.allow_super_property;
+        site.context.allow_new_target = ctx.allow_new_target;
+        site.context.forbid_arguments = ctx.forbid_arguments;
+        site.first = ec.site_private.len;
+        site.count = ec.private_props.len;
+        for idx in ec.private_props { ec.site_private.push(idx); }
+    }
+    ec.sites.push(site);
+}
+
+// Parse the two grammars with hard boundaries. A closing delimiter or
+// comment in a parameter cannot consume part of the function body.
+fn ee_constructor_source(m: Model&, a: Ast&, call: ExprNode) -> i64 {
+    let start = m.src.len;
+    m.src.append("function anonymous");
+    let offset = m.src.len;
+    m.src.push('(');
+    var text: u8[>..] = [];
+    for i in call.c {
+        if i + 1 == call.c { break; }
+        if i > 0 { text.push(','); }
+        ee_literal_text(m, a, a.ids[call.b + i], text);
+    }
+    m.src.append(text[..]);
+    m.src.append("\n)");
+    let boundary = m.src.len;
+    m.src.append(" {\n");
+    text.resize(0, 0);
+    if call.c > 0 { ee_literal_text(m, a, a.ids[call.b + call.c - 1], text); }
+    m.src.append(text[..]);
+    m.src.append("\n}");
+    var l = Lexer {};
+    l.source_start = offset;
+    l.pos = offset;
+    l.cur = lex_scan_one(l, m);
+    let st = ParserState { in_func: true };
+    let params, count = parse_param_list(l, m, a, st);
+    if m.has_error { return -1; }
+    if l.previous_end != boundary || l.cur.start != boundary + 1 {
+        model_error(m, DIAG_SYNTAX, start, "invalid function parameters");
+        return -1;
+    }
+    let body, strict = parse_func_body(l, m, a, st);
+    if l.previous_end != m.src.len { model_error(m, DIAG_SYNTAX, start, "invalid function body"); }
+    // "anonymous" is the display name, not a local self-binding.
+    let name = model_intern(m, "anonymous");
+    return ast_add_func(a, FuncNode { name_atom: name, params_start: params, params_len: count, body_stmt: body,
+        flags: FN_GLOBAL_SOURCE | (if strict { FN_STRICT } else { 0 }), pos: start, source_start: start, source_end: m.src.len });
+}
+
+fn ee_prepare_source(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite) {
+    let call = a.exprs[site.eid];
+    if call.source_kind != 0 { return; }
+    let root_start = a.root_start;
+    let root_len = a.root_len;
+    let module_code = a.is_module;
+    let strict = a.is_strict;
+    let defer_before = a.has_defer;
+    let source_end = m.src.len;
+    let exprs = a.exprs.len;
+    let funcs = a.funcs.len;
+    let classes = a.classes.len;
+    let stmts = a.stmts.len;
+    let decls = a.var_decls.len;
+    let props = a.props.len;
+    let pats = a.pats.len;
+    let pat_props = a.pat_props.len;
+    let cases = a.cases.len;
+    let ids = a.ids.len;
+    let exports = a.exports.len;
+    let requests = a.requests.len;
+    a.is_module = false;
+    a.is_strict = false;
+    m.src.push(10);
+    let offset = m.src.len;
+    var check = EeChecker {};
+    var fid: i64 = -1;
+    if site.kind == SOURCE_FUNCTION {
+        fid = ee_constructor_source(m, a, call);
+        if !m.has_error { ee_check_func(check, m, a, fid, EeCtx {}); }
+    } else {
+        for i in site.count { check.private_props.push(parent.site_private[site.first + i]); }
+        var text: u8[>..] = [];
+        ee_literal_text(m, a, a.ids[call.b], text);
+        m.src.append(text[..]);
+        var ctx = site.context;
+        parse_program(m, a, CompileOptions { strict_script: ctx.strict }, offset);
+        if !m.has_error {
+            ctx.strict = a.is_strict;
+            ee_check_stmt_list(check, m, a, a.root_start, a.root_len, ctx, 0, false);
+            let block_id = ast_add_stmt(a, StmtNode { kind: STMT_BLOCK, a: a.root_start, b: a.root_len, pos: offset });
+            var flags = FN_EVAL | FN_ARROW;
+            if site.kind == SOURCE_INDIRECT { flags = FN_EVAL | FN_GLOBAL_SOURCE; }
+            if ctx.strict { flags |= FN_STRICT; }
+            fid = ast_add_func(a, FuncNode { body_stmt: block_id, flags: flags, pos: offset });
+        }
+    }
+    a.root_start = root_start;
+    a.root_len = root_len;
+    a.is_strict = strict;
+    a.is_module = module_code;
+    if m.has_error {
+        let syntax = m.diags[0].kind == DIAG_SYNTAX || m.diags[0].kind == DIAG_EARLY;
+        m.has_error = false;
+        m.diags.resize(0, Diagnostic {});
+        m.diag_bytes.resize(0, 0);
+        m.src.resize(source_end, 0);
+        a.has_defer = defer_before;
+        a.exprs.resize(exprs, ExprNode {});
+        a.funcs.resize(funcs, FuncNode {});
+        a.classes.resize(classes, ClassNode {});
+        a.stmts.resize(stmts, StmtNode {});
+        a.var_decls.resize(decls, VarDecl {});
+        a.props.resize(props, PropNode {});
+        a.pats.resize(pats, PatNode {});
+        a.pat_props.resize(pat_props, PatProp {});
+        a.cases.resize(cases, SwitchCaseNode {});
+        a.ids.resize(ids, 0);
+        a.exports.resize(exports, ModuleExport {});
+        a.requests.resize(requests, ModuleRequest {});
+        if !syntax { return; }
+        fid = -1;
+    } else {
+        ee_finish(check, a);
+        for nested in check.sites {
+            var next = nested;
+            next.first += parent.site_private.len;
+            parent.sites.push(next);
+        }
+        for idx in check.site_private { parent.site_private.push(idx); }
+    }
+    a.exprs[site.eid].source_kind = site.kind;
+    a.exprs[site.eid].source_func = fid;
 }

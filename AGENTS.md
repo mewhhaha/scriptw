@@ -5,7 +5,7 @@
 - Scriptw is a greenfield Goose JavaScript-to-WebAssembly AOT compiler rewrite until 1.0, built with [`goosew`](https://github.com/mewhhaha/goose-to-wasm) and [`wtime-aot`](https://github.com/mewhhaha/wtime) for sub-second compiler builds and standalone native WASI execution. Breaking changes are welcome when they improve compiler architecture or ECMAScript correctness; do not preserve legacy APIs, layouts or behavior merely for compatibility.
 - WebAssembly is the sole product compilation target. C/native JavaScript output and a REPL are outside scope.
 - Compile JavaScript through lexing, parsing, early errors, lexical/closure scope resolution, Spec/Lowering IR, IR optimization, and real WebAssembly binary emission (`src/*.goose`). Never ship an interpreter or VM compiled to Wasm, or emit an evaluator blob instead of the compiled program.
-- Dynamic source evaluation (`eval`, `new Function`, cross-realm `Function` constructors) is explicitly unsupported in standalone Wasm because it would require bundling a parser and compiler/interpreter. Report these cases clearly (`EvalError` / `UnsupportedError`); do not silently skip them or count them as passing.
+- Compile known source strings ahead of time through the standard compiler pipeline. Guard each prepared call against replaced builtins and preserve the JavaScript scope and error timing. Runtime-generated source remains explicitly unsupported in standalone Wasm. Report it clearly (`EvalError` / `UnsupportedError`) and never silently skip or count unsupported executions as passing.
 
 ## Runtime and correctness
 

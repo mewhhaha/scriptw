@@ -25,6 +25,7 @@ struct Diagnostic {
 }
 
 struct CompileOptions {
+    strict_script: bool = false,
     is_module: bool = false,
     check_only: bool = false,
     dump_ir: bool = false,

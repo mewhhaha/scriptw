@@ -1981,7 +1981,7 @@ fn parse_program(m: Model&, a: Ast&, opts: CompileOptions, offset: i64) {
     l.pos = offset;
     l.cur = lex_scan_one(l, m);
     a.is_module = opts.is_module;
-    var st = ParserState { strict: opts.is_module, in_async: false, in_gen: false, in_func: false, depth: 0 };
+    var st = ParserState { strict: opts.is_module || opts.strict_script, in_async: false, in_gen: false, in_func: false, depth: 0 };
     let mark = a.id_stack.len;
     var saw_directive = true;
     while l.cur.kind != TK_EOF && !m.has_error {

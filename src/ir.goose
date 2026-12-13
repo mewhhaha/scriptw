@@ -110,6 +110,8 @@ const IR_MODULE_LOAD: i64 = 158; // evaluate static dependency
 // static/private flags, extra initializer list and field transform list.
 const IR_DECORATE: i64 = 164;
 const IR_INITIALIZERS: i64 = 165; // [value, receiver, list] -> value (a=1 for transforms)
+const IR_SOURCE_MATCH: i64 = 170; // [callee] -> i32 identity with the current realm's intrinsic
+const IR_REALM_GLOBAL: i64 = 171; // [] -> global this value
 const IR_GLOBAL_HAS: i64 = 169; // a = atom, test binding before RHS evaluation
 const IR_AGENT_YIELD: i64 = 168; // [] -> promise resolved on the next worker turn
 const IR_AGENT_START: i64 = 167; // [callee, receiver, source, entry, ...parameters] -> result
@@ -287,6 +289,8 @@ fn ir_op_name(code: i64) -> const u8[:] {
     if code == IR_REGEX { return "regex"; }
     if code == IR_TDZ_VAL { return "tdz_val"; }
     if code == IR_POP { return "pop"; }
+    if code == IR_SOURCE_MATCH { return "source.match"; }
+    if code == IR_REALM_GLOBAL { return "realm.global"; }
     if code == IR_DUP { return "dup"; }
     if code == IR_LOCAL_GET { return "local.get"; }
     if code == IR_LOCAL_SET { return "local.set"; }

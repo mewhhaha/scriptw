@@ -685,6 +685,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
 
     w_def_ctor(b, wm, rt, m, 0, 2, "Boolean", BI_BOOL_CTOR, 1, rt.g_bool_proto);
     w_def_ctor(b, wm, rt, m, 0, 2, "Function", BI_UNSUPPORTED_EVAL, 1, rt.g_fn_proto);
+    w_local_get(b, 2); w_global_set(b, rt.g_intrinsic_function);
     // The dynamic function constructors inherit from Function.
     w_global_get(b, rt.g_fn_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_tee(b, 1); w_global_set(b, rt.g_async_fn_proto);
     w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
@@ -1284,6 +1285,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_builtin(b, wm, rt, m, 0, "escape", BI_ESCAPE, 1);
     w_def_builtin(b, wm, rt, m, 0, "unescape", BI_UNESCAPE, 1);
     w_def_builtin(b, wm, rt, m, 0, "eval", BI_EVAL, 1);
+    w_local_get(b, 3); w_global_set(b, rt.g_intrinsic_eval);
     w_local_get(b, 0); w_push_static_str(b, wm, rt, m, "globalThis"); w_local_get(b, 0); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b); w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
     w_local_get(b, 0); w_push_static_str(b, wm, rt, m, "undefined"); w_i64_const(b, JS_UNDEF); w_i32_const(b, 0); w_call(b, rt.fn_prop_def_raw);
     w_def_num_prop(b, wm, rt, m, 0, "NaN", 0.0 / 0.0);

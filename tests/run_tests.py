@@ -1192,6 +1192,40 @@ print("\u{10000}" < "\uFFFF", "😀a\u{10000}" > "😀a\uD800",
         False,
     ),
     (
+        "ahead_of_time_source",
+        r"""
+let v = 7;
+function test(a) {
+  let v = 25;
+  const g=eval('v += a; (() => ++v)');
+  print(g(), g(), v, eval('this.n'),eval('arguments[0]'));
+  print((0,eval)('v'), eval?.('v'), Function("return v")());
+  print(eval('try { 42 } finally { 41 }'),eval("let x='yes'; x; var a"),eval('1; if(false)2;'));
+}
+test.call({n:3},5);
+let f=new Function("x", "y=3", "return x+y");
+print(f(2),f.name,f.length, f.toString());
+try { eval("return 3"); } catch (e) { print(e.name); }
+try { new Function("a){};/*","*/ return 3"); } catch (e) { print(e.name); }
+print(eval('eval("1+2")'));
+function other(eval,Function) { print(eval("return 5"),new Function("z").z); }
+other(x=>x, function S(z){ this.z=z });
+let side = 0;
+print(eval("side", ++side), side, eval("20" + " + 22"), eval(`'ok'`));
+if (false) eval("invalid let = [");
+function strictScope() {
+    "use strict";
+    try { eval("with ({}) {}"); } catch (e) { print(e.name); }
+    print(eval("var confined = 3; confined"), typeof confined);
+    print((0, eval)("this === globalThis"), Function("return this === globalThis")());
+}
+strictScope();
+class Token { #key = 8; read() { return eval("this.#key") } }
+print(new Token().read());
+""",
+        False,
+    ),
+    (
         "eval_without_dynamic_source",
         """
 const x = {toString() { throw Error("coerced"); }};
@@ -2536,9 +2570,9 @@ EARLY_ERROR_TESTS: list[tuple[str, str, bool]] = [
 # ---------------------------------------------------------------------------
 
 UNSUPPORTED_EVAL_TESTS: list[tuple[str, str]] = [
-    ("direct_eval", 'eval("1 + 1");\n'),
-    ("new_function", 'new Function("return 1");\n'),
-    ("caught_eval_reports_unsupported", 'try { eval("1+1"); } catch (e) { print(e.name, e.message.includes("unsupported")); }\n'),
+    ("direct_eval", 'eval("1 + " + Date.now());\n'),
+    ("new_function", 'new Function("return " + Date.now());\n'),
+    ("caught_eval_reports_unsupported", 'try { eval(String(Date.now())); } catch (e) { print(e.name, e.message.includes("unsupported")); }\n'),
 ]
 
 

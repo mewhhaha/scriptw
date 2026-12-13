@@ -21,6 +21,7 @@ struct FinallyFrame {
 }
 
 struct LowerCtx {
+    completion: i64 = -1,
     resource_stack: i64 = -1,
     func_id: i64 = 0,
     is_strict: bool = false,
@@ -1303,6 +1304,7 @@ recursive fn low_chain_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
         }
         if (e.flags & EF_OPTIONAL) != 0 { low_chain_guard(ir, ctx, out, depth, delete_id >= 0); }
         ir_emit(ir, IR_LOCAL_GET, base, 0, 0);
+        if e.source_kind != 0 { low_source_call(lc, m, a, r, ir, ctx, e); return; }
         if low_has_spread_arg(a, e.b, e.c) {
             low_push_args_array(lc, m, a, r, ir, ctx, e.b, e.c);
             ir_emit(ir, IR_CALL_SPREAD, 0, 0, 0);
@@ -1314,6 +1316,42 @@ recursive fn low_chain_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
         return;
     }
     low_expr(lc, m, a, r, ir, ctx, eid);
+}
+
+// The callee and receiver are already on the stack. Preserve the JS
+// order of evaluation, including extra arguments and abrupt completions.
+// A replaced or shadowed builtin still receives the original arguments.
+recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, e: ExprNode) {
+    let callee = low_alloc_temp(ctx);
+    let receiver = low_alloc_temp(ctx);
+    if e.kind == EXPR_CALL { ir_emit(ir, IR_LOCAL_SET, receiver, 0, 0); }
+    ir_emit(ir, IR_LOCAL_SET, callee, 0, 0);
+    let args = ctx.next_local;
+    ctx.next_local += e.c;
+    for i in e.c {
+        low_expr(lc, m, a, r, ir, ctx, a.ids[e.b + i]);
+        ir_emit(ir, IR_LOCAL_SET, args + i, 0, 0);
+    }
+    ir_emit(ir, IR_LOCAL_GET, callee, 0, 0);
+    ir_emit(ir, IR_SOURCE_MATCH, e.source_kind, 0, 0);
+    ir_emit(ir, IR_IF_VAL, 0, 0, 0);
+    if e.source_func < 0 {
+        ir_emit(ir, IR_THROW_ERR, model_intern(m, "Invalid source text"), 4, 0);
+        ir_emit(ir, IR_UNDEF, 0, 0, 0);
+    } else {
+        lc.pending_funcs.push(e.source_func + 1);
+        ir_emit(ir, IR_CLOSURE, e.source_func + 1, 0, 0);
+        if e.source_kind != SOURCE_FUNCTION {
+            ir_emit(ir, if e.source_kind == SOURCE_DIRECT { IR_UNDEF } else { IR_REALM_GLOBAL }, 0, 0, 0);
+            ir_emit(ir, IR_CALL, 0, 0, 0);
+        }
+    }
+    ir_emit(ir, IR_ELSE, 0, 0, 0);
+    ir_emit(ir, IR_LOCAL_GET, callee, 0, 0);
+    if e.kind == EXPR_CALL { ir_emit(ir, IR_LOCAL_GET, receiver, 0, 0); }
+    for i in e.c { ir_emit(ir, IR_LOCAL_GET, args + i, 0, 0); }
+    ir_emit(ir, if e.kind == EXPR_NEW { IR_NEW } else { IR_CALL }, e.c, 0, 0);
+    ir_emit(ir, IR_END, 0, 0, 0);
 }
 
 // Lower expression leaving exactly one JSVal (i64) on the stack.
@@ -1730,6 +1768,7 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
             return;
         }
         low_callee(lc, m, a, r, ir, ctx, e.a);
+        if e.source_kind != 0 { low_source_call(lc, m, a, r, ir, ctx, e); return; }
         if e.d >= 0 {
             // Keep the original argument for an overridden start method.
             // Substitute once in source order and pass the same primitive
@@ -1774,6 +1813,7 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
 
     if e.kind == EXPR_NEW {
         low_expr(lc, m, a, r, ir, ctx, e.a);
+        if e.source_kind != 0 { low_source_call(lc, m, a, r, ir, ctx, e); return; }
         if low_has_spread_arg(a, e.b, e.c) {
             low_push_args_array(lc, m, a, r, ir, ctx, e.b, e.c);
             ir_emit(ir, IR_NEW_SPREAD, 0, 0, 0);
@@ -2306,6 +2346,10 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
     let my_label = lc.pending_label;
     lc.pending_label = -1;
 
+    if ctx.completion >= 0 && ((s.kind >= STMT_IF && s.kind <= STMT_SWITCH) || s.kind == STMT_TRY || s.kind == STMT_WITH) {
+        ir_emit(ir, IR_UNDEF, 0, 0, 0);
+        ir_emit(ir, IR_LOCAL_SET, ctx.completion, 0, 0);
+    }
     if s.kind == STMT_WITH {
         let binding = r.bindings[r.stmt_with[sid]];
         low_expr(lc, m, a, r, ir, ctx, s.a);
@@ -2353,7 +2397,8 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
     }
     if s.kind == STMT_EXPR {
         low_expr(lc, m, a, r, ir, ctx, s.a);
-        ir_emit(ir, IR_POP, 0, 0, 0);
+        if ctx.completion >= 0 { ir_emit(ir, IR_LOCAL_SET, ctx.completion, 0, 0); }
+        else { ir_emit(ir, IR_POP, 0, 0, 0); }
         return;
     }
     if s.kind == STMT_VAR {
@@ -2757,6 +2802,10 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
                 ir_emit(ir, IR_LOCAL_GET, catch_tmp, 0, 0);
                 low_pat_assign(lc, m, a, r, ir, ctx, s.b, true);
             }
+            if ctx.completion >= 0 {
+                ir_emit(ir, IR_UNDEF, 0, 0, 0);
+                ir_emit(ir, IR_LOCAL_SET, ctx.completion, 0, 0);
+            }
             low_stmt(lc, m, a, r, ir, ctx, s.c);
             ir_emit(ir, IR_TRY_END, 0, 0, 0);
             ctx.ctrl_depth -= 1;
@@ -2797,6 +2846,10 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
                 ir_emit(ir, IR_LOCAL_GET, inner_catch, 0, 0);
                 low_pat_assign(lc, m, a, r, ir, ctx, s.b, true);
             }
+            if ctx.completion >= 0 {
+                ir_emit(ir, IR_UNDEF, 0, 0, 0);
+                ir_emit(ir, IR_LOCAL_SET, ctx.completion, 0, 0);
+            }
             low_stmt(lc, m, a, r, ir, ctx, s.c);
             ir_emit(ir, IR_TRY_END, 0, 0, 0);
             ctx.ctrl_depth -= 1;
@@ -2817,7 +2870,10 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         ctx.ctrl_depth -= 1;
 
         // Run finally body (now outside this finally frame, so return/throw/break inside finally takes precedence!).
+        let completion = ctx.completion;
+        ctx.completion = -1;
         low_stmt(lc, m, a, r, ir, ctx, s.d);
+        ctx.completion = completion;
 
         low_resume_completion(lc, ir, ctx, fin_kind, fin_val);
         return;
@@ -2999,6 +3055,11 @@ fn low_compile_func(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: I
         low_expr(lc, m, a, r, ir, ctx, f.body_expr);
         ir_emit(ir, IR_RETURN, 0, 0, 0);
     } else if f.body_stmt >= 0 {
+        if (f.flags & FN_EVAL) != 0 {
+            ctx.completion = low_alloc_temp(ctx);
+            ir_emit(ir, IR_UNDEF, 0, 0, 0);
+            ir_emit(ir, IR_LOCAL_SET, ctx.completion, 0, 0);
+        }
         let blk = a.stmts[f.body_stmt];
         if blk.kind == STMT_BLOCK {
             low_statement_list(lc, m, a, r, ir, ctx, blk.a, blk.b);
@@ -3006,7 +3067,8 @@ fn low_compile_func(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: I
             low_hoist_funcs(lc, m, a, r, ir, ctx, f.body_stmt);
             low_stmt(lc, m, a, r, ir, ctx, f.body_stmt);
         }
-        ir_emit(ir, IR_UNDEF, 0, 0, 0);
+        if ctx.completion >= 0 { ir_emit(ir, IR_LOCAL_GET, ctx.completion, 0, 0); }
+        else { ir_emit(ir, IR_UNDEF, 0, 0, 0); }
         ir_emit(ir, IR_RETURN, 0, 0, 0);
     }
 

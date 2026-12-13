@@ -80,6 +80,7 @@ struct WithRef {
 }
 
 root struct Res {
+    hidden: ScopeEntry[>..<] = [],
     restricted_global: bool = false,
     module_slots: i64 = 0,
     export_binding: i64[>..] = [],
@@ -323,7 +324,7 @@ fn res_identifier(r: Res&, a: const Ast&, atom: i64, func_id: i64) -> i64 {
     while owner > 0 && (a.funcs[owner - 1].flags & FN_ARROW) != 0 {
         owner = r.funcs[owner].parent_func;
     }
-    if owner <= 0 { return -1; }
+    if owner <= 0 || (a.funcs[owner - 1].flags & FN_EVAL) != 0 { return -1; }
     if r.funcs[owner].arguments_binding < 0 {
         let args = res_add_binding(r, ATOM_ARGUMENTS, BK_ARGUMENTS, owner, false, false, false);
         r.funcs[owner].arguments_binding = args;
@@ -382,7 +383,7 @@ recursive fn res_func(r: Res&, a: const Ast&, ast_fid: i64, parent_func: i64) {
     let fid = ast_fid + 1;
     let f = a.funcs[ast_fid];
     r.funcs[fid].parent_func = parent_func;
-    r.funcs[fid].is_strict = r.funcs[parent_func].is_strict || ((f.flags & FN_STRICT) != 0);
+    r.funcs[fid].is_strict = ((f.flags & FN_GLOBAL_SOURCE) == 0 && r.funcs[parent_func].is_strict) || ((f.flags & FN_STRICT) != 0);
 
     let mark = r.env_stack.len;
     let depth = mark + 1;
@@ -400,7 +401,7 @@ recursive fn res_func(r: Res&, a: const Ast&, ast_fid: i64, parent_func: i64) {
         r.funcs[fid].this_binding = tbid;
         // A non-arrow function's implicit arguments shadows outer names.
         // Leave the actual object lazy until a reference requires it.
-        res_push_scope_binding(r, ATOM_ARGUMENTS, -1, depth - 1, fid);
+        if (f.flags & FN_EVAL) == 0 { res_push_scope_binding(r, ATOM_ARGUMENTS, -1, depth - 1, fid); }
     }
 
     // All parameter names shadow outer bindings before the first
@@ -618,6 +619,25 @@ recursive fn res_expr(r: Res&, a: const Ast&, eid: i64, func_id: i64) {
         res_expr(r, a, e.a, func_id);
         if (e.flags & EF_COMPUTED) != 0 { res_expr(r, a, e.b, func_id); }
     } else if e.kind == EXPR_CALL || e.kind == EXPR_NEW {
+        if e.source_func >= 0 {
+            // Keep the real closure creation path so references to global
+            // lexical declarations can travel through intermediate scopes.
+            // Only direct eval sees the caller's lexical environment.
+            let mark = r.hidden.len;
+            let with_depth = r.with_depth;
+            if e.source_kind != SOURCE_DIRECT {
+                r.with_depth = 0;
+                while r.env_stack.len > 0 {
+                    let top = r.env_stack[r.env_stack.len - 1];
+                    if !a.is_module && top.func_id == 0 && top.scope_depth == 0 { break; }
+                    r.hidden.push(top);
+                    r.env_stack.pop();
+                }
+            }
+            res_func(r, a, e.source_func, func_id);
+            while r.hidden.len > mark { r.env_stack.push(r.hidden[r.hidden.len - 1]); r.hidden.pop(); }
+            r.with_depth = with_depth;
+        }
         res_expr(r, a, e.a, func_id);
         for i in e.c { res_expr(r, a, a.ids[e.b + i], func_id); }
     } else if e.kind == EXPR_IMPORT {

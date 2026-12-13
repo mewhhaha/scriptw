@@ -179,7 +179,17 @@ const FN_DEFAULT_CTOR: i64 = 256;
 const FN_AGENT_CALLBACK: i64 = 1024; // resumable receiveBroadcast callback
 const FN_LEXICAL_ONLY: i64 = 512; // Block function without an Annex B var binding
 
+// Source text parsed during compilation. A failed parse belongs to the
+// call, so its SyntaxError must be catchable and conditional.
+const SOURCE_DIRECT: i64 = 1;
+const SOURCE_INDIRECT: i64 = 2;
+const SOURCE_FUNCTION: i64 = 3;
+const FN_EVAL: i64 = 2048;
+const FN_GLOBAL_SOURCE: i64 = 4096;
+
 struct ExprNode {
+    source_kind: i64 = 0,
+    source_func: i64 = -1,
     kind: i64 = 0,
     op: i64 = 0,
     a: i64 = -1,
