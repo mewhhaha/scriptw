@@ -272,8 +272,7 @@ fn w_duration_new(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_duration_limit(b, wm, rt, m);
     w_global_get(b, rt.g_duration_proto); w_local_set(b, 9);
     w_bi_case(b, BI_DURATION_CTOR);
-        w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get); w_local_set(b, 16);
-        w_is_objlike_local(b, 16); w_if(b, WT_VOID); w_local_get(b, 16); w_i32_wrap_i64(b); w_local_set(b, 9); w_end(b);
+        w_constructor_proto(b, wm, rt, m, 4, 16, rt.g_duration_proto); w_local_set(b, 9);
     w_end(b);
     w_i32_const(b, 80); w_call(b, rt.fn_alloc); w_local_set(b, 8);
     for k in 10 { w_local_get(b, 8); w_local_get(b, 22 + k); w_f64_const(b, 0.0); w_f64_add(b); w_f64_store(b, k * 8); }

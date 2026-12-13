@@ -46,10 +46,7 @@ fn emit_iterator_methods(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 4); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
         w_local_get(b, 4); w_iterator_ctor(b, rt); w_i64_eq(b); w_i32_or(b);
         w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Iterator is an abstract constructor"); w_end(b);
-        w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get); w_local_set(b, 15);
-        w_is_objlike_local(b, 15);
-        w_if(b, WT_I32); w_local_get(b, 15); w_i32_wrap_i64(b);
-        w_else(b); w_global_get(b, rt.g_iterator_proto); w_end(b);
+        w_constructor_proto(b, wm, rt, m, 4, 15, rt.g_iterator_proto);
         w_call(b, rt.fn_new_obj); w_return(b);
     w_end(b);
     w_bi_case(b, BI_IT_GET_CTOR); w_iterator_ctor(b, rt); w_return(b); w_end(b);

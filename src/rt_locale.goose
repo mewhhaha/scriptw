@@ -579,9 +579,7 @@ fn emit_locale(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_bi_case(b, BI_LOCALE_CTOR);
         w_local_get(b, 4); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
         w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Intl.Locale requires new"); w_end(b);
-        w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get); w_local_set(b, 15);
-        w_local_get(b, 15); w_i32_wrap_i64(b); w_global_get(b, rt.g_locale_proto); w_is_objlike_local(b, 15);
-        w_select(b); w_local_set(b, 9);
+        w_constructor_proto(b, wm, rt, m, 4, 15, rt.g_locale_proto); w_local_set(b, 9);
         w_bi_arg(b, 0); w_local_set(b, 15); loc_unwrap(b, 15);
         w_has_tag_local(b, 15, TAG_STR); w_is_objlike_local(b, 15); w_i32_or(b); w_i32_eqz(b);
         w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected a language tag"); w_end(b);

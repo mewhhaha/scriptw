@@ -1222,10 +1222,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             let nt = js_loc_base + op.b;
             let protos: i64[4] = [rt.g_fn_proto, rt.g_async_fn_proto, rt.g_gen_fn_proto, rt.g_async_gen_fn_proto];
             w_local_get(b, js_loc_base + op.c); w_i32_wrap_i64(b);
-            w_local_get(b, nt); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get); w_local_set(b, T0);
-            w_is_objlike_local(b, T0); w_if(b, WT_I32);
-                w_local_get(b, T0); w_i32_wrap_i64(b);
-            w_else(b); w_default_prototype(b, rt, nt, protos[op.a - SOURCE_FUNCTION]); w_end(b);
+            w_constructor_proto(b, wm, rt, m, nt, T0, protos[op.a - SOURCE_FUNCTION]);
             w_i32_store(b, 4);
         } else if c == IR_SOURCE_ENTER {
             w_global_get(b, rt.g_realm); w_i64_extend_i32_u(b);

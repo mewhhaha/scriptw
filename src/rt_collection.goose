@@ -50,9 +50,7 @@ fn w_collection_ctor(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, bi: i
     w_bi_case(b, bi);
         w_local_get(b, 4); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
         w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Collection constructor requires new"); w_end(b);
-        w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get); w_local_set(b, 15);
-        w_is_objlike_local(b, 15);
-        w_if(b, WT_I32); w_local_get(b, 15); w_i32_wrap_i64(b); w_else(b); w_global_get(b, proto); w_end(b);
+        w_constructor_proto(b, wm, rt, m, 4, 15, proto);
         w_collection_new(b, rt, kind);
         w_i32_const(b, if kind == OK_MAP || kind == OK_WEAK_MAP { 2 } else { 1 }); w_local_set(b, 8);
         w_br(b, 1);

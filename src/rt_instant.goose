@@ -33,8 +33,7 @@ fn w_timestamp_new(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, zoned: 
     w_call(b, rt.fn_big_mul); w_call(b, rt.fn_big_cmp); w_i32_const(b, 0); w_i32_gt_s(b); w_instant_check(b, wm, rt, m);
     w_global_get(b, if zoned { rt.g_zoned_proto } else { rt.g_instant_proto }); w_local_set(b, 9);
     w_bi_case(b, if zoned { BI_ZONE_CTOR } else { BI_INSTANT_CTOR });
-        w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get); w_local_set(b, 16);
-        w_is_objlike_local(b, 16); w_if(b, WT_VOID); w_local_get(b, 16); w_i32_wrap_i64(b); w_local_set(b, 9); w_end(b);
+        w_constructor_proto(b, wm, rt, m, 4, 16, if zoned { rt.g_zoned_proto } else { rt.g_instant_proto }); w_local_set(b, 9);
     w_end(b);
     if zoned { cal_alloc(b, rt); }
     else { w_local_get(b, 9); w_call(b, rt.fn_new_obj); }

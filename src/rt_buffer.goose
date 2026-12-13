@@ -53,9 +53,7 @@ fn buffer_detach(b: u8[>..]&) {
 
 // GetPrototypeFromConstructor can run user code. The resulting pointer is in local 11.
 fn buffer_prototype(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, fallback: i64) {
-    w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get); w_local_set(b, 17);
-    w_is_objlike_local(b, 17); w_if(b, WT_I32); w_local_get(b, 17); w_i32_wrap_i64(b);
-    w_else(b); w_global_get(b, fallback); w_end(b); w_local_set(b, 11);
+    w_constructor_proto(b, wm, rt, m, 4, 17, fallback); w_local_set(b, 11);
 }
 
 // Interpret start and end relative to the original length (local 8).

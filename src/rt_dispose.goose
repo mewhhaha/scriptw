@@ -170,14 +170,7 @@ fn stack_methods(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, async_sta
     w_bi_case(b, BI_STACK_CTOR);
         w_local_get(b, 4); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
         w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Stack constructor requires new"); w_end(b);
-        w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get); w_local_set(b, 15);
-        w_is_objlike_local(b, 15);
-        w_if(b, WT_I32); w_local_get(b, 15); w_i32_wrap_i64(b);
-        w_else(b);
-        if rt.g_realm >= 0 {
-            w_local_get(b, 4); w_i32_wrap_i64(b); w_i32_load(b, 52); w_i32_load(b, (proto - rt.g_global_obj) * 4);
-        } else { w_global_get(b, proto); }
-        w_end(b);
+        w_constructor_proto(b, wm, rt, m, 4, 15, proto);
         stack_new(b, rt, kind); w_local_get(b, 19); w_return(b);
     w_end(b);
     w_collection_brand(b, wm, rt, m, kind);

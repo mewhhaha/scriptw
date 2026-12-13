@@ -174,8 +174,7 @@ fn intl_create(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, proto: i64,
     w_global_get(b, proto); w_local_set(b, 9);
     w_local_get(b, 4); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
     w_if(b, WT_VOID);
-        w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get); w_local_set(b, 18);
-        w_is_objlike_local(b, 18); w_if(b, WT_VOID); w_local_get(b, 18); w_i32_wrap_i64(b); w_local_set(b, 9); w_end(b);
+        w_constructor_proto(b, wm, rt, m, 4, 18, proto); w_local_set(b, 9);
     w_end(b);
     w_local_get(b, 9); w_call(b, rt.fn_new_obj); w_local_tee(b, 19); w_i32_wrap_i64(b); w_local_tee(b, 9);
     w_i32_const(b, kind); w_i32_store(b, 0);

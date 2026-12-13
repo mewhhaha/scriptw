@@ -2343,6 +2343,16 @@ fn w_default_prototype(b: u8[>..]&, rt: const RtPlan&, target: i64, fallback: i6
     else { w_drop(b); w_global_get(b, fallback); }
 }
 
+// GetPrototypeFromConstructor performs a single observable Get.
+// Only a primitive result needs GetFunctionRealm (including checks
+// for revoked proxies). Leave the unboxed prototype on the stack.
+fn w_constructor_proto(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, target: i64, scratch: i64, fallback: i64) {
+    w_local_get(b, target); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get); w_local_set(b, scratch);
+    w_is_objlike_local(b, scratch); w_if(b, WT_I32);
+        w_local_get(b, scratch); w_i32_wrap_i64(b);
+    w_else(b); w_default_prototype(b, rt, target, fallback); w_end(b);
+}
+
 // rt_new(ctor: i64, unused_this: i64, argv: i32, argc: i32, new_target: i64) -> i64
 fn emit_rt_new(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];

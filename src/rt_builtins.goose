@@ -2150,10 +2150,7 @@ fn emit_async_generator_methods(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Mo
 fn w_builtin_proto(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, fallback: i64) {
     w_has_tag_local(b, 4, TAG_FN);
     w_if(b, WT_I32);
-        w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get); w_local_set(b, 20);
-        w_is_objlike_local(b, 20); w_if(b, WT_I32);
-            w_local_get(b, 20); w_i32_wrap_i64(b);
-        w_else(b); w_default_prototype(b, rt, 4, fallback); w_end(b);
+        w_constructor_proto(b, wm, rt, m, 4, 20, fallback);
     w_else(b); w_global_get(b, fallback); w_end(b);
 }
 
@@ -4532,10 +4529,9 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_has_tag_local(b, 15, TAG_FN); w_i32_eqz(b);
             w_local_get(b, 4); w_i64_const(b, JS_UNDEF); w_i64_eq(b); w_i32_or(b);
             w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected new Promise with callable executor"); w_end(b);
-            w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get); w_local_set(b, 18);
-            w_call(b, rt.fn_promise_new); w_local_set(b, 19);
-            w_is_objlike_local(b, 18);
-            w_if(b, WT_VOID); w_local_get(b, 19); w_i32_wrap_i64(b); w_local_get(b, 18); w_i32_wrap_i64(b); w_i32_store(b, 4); w_end(b);
+            w_constructor_proto(b, wm, rt, m, 4, 18, rt.g_promise_proto); w_local_set(b, 9);
+            w_call(b, rt.fn_promise_new); w_local_tee(b, 19); w_i32_wrap_i64(b);
+            w_local_get(b, 9); w_i32_store(b, 4);
             w_i64_const(b, JS_UNDEF); w_local_set(b, 18);
         w_else(b);
             w_local_get(b, 1); w_local_set(b, 19);
@@ -4659,11 +4655,13 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_bi_arg(b, 0); w_local_set(b, 15);
         w_is_objlike_local(b, 15); w_i32_eqz(b);
         w_if(b, WT_VOID); w_local_get(b, 15); buffer_index(b, wm, rt, m); w_local_set(b, 8); w_end(b);
-        w_i64_const(b, JS_UNDEF); w_local_set(b, 20);
-        w_is_objlike_local(b, 4);
+        w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get); w_local_set(b, 20);
+        w_is_objlike_local(b, 20); w_i32_eqz(b);
         w_if(b, WT_VOID);
-            w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE);
-            w_call(b, rt.fn_prop_get); w_local_set(b, 20);
+            // The typed array prototypes occupy consecutive realm slots.
+            w_local_get(b, 4); w_i32_wrap_i64(b); w_call(b, rt.fn_function_realm);
+            w_local_get(b, 12); w_i32_const(b, 2); w_i32_shl(b); w_i32_add(b);
+            w_i32_load(b, (rt.g_tarr_first - 1 - rt.g_global_obj) * 4); w_i64_extend_i32_u(b); w_local_set(b, 20);
         w_end(b);
         w_typed_size(b, 12); w_local_set(b, 7);
         w_is_objlike_local(b, 15);
@@ -4714,15 +4712,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_get(b, 9); w_local_get(b, 11); w_i32_store(b, 32);
         w_end(b);
         w_local_get(b, 9); w_i32_load(b, 28); w_local_get(b, 6); w_i32_add(b); w_local_set(b, 10);
-        w_is_objlike_local(b, 20);
-        w_if(b, WT_I32); w_local_get(b, 20); w_i32_wrap_i64(b);
-        w_else(b);
-            w_global_get(b, rt.g_tarr_first);
-            for i in (TAK_COUNT - 1) {
-                w_global_get(b, rt.g_tarr_first + i + 1);
-                w_local_get(b, 12); w_i32_const(b, i + 2); w_i32_ne(b); w_select(b);
-            }
-        w_end(b);
+        w_local_get(b, 20); w_i32_wrap_i64(b);
         w_call(b, rt.fn_new_obj); w_local_tee(b, 19); w_i32_wrap_i64(b); w_local_set(b, 9);
         w_local_get(b, 9); w_i32_const(b, OK_TARR); w_i32_store(b, 0);
         w_local_get(b, 9); w_local_get(b, 8); w_i32_store(b, 24);

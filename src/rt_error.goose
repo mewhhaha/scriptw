@@ -95,15 +95,15 @@ fn error_builtins(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 0); w_i32_const(b, BI_ERR_CTOR); w_i32_sub(b); w_i32_const(b, 6); w_i32_le_u(b);
     w_is_op(b, BI_SUPPRESSED_ERROR); w_i32_or(b); w_is_op(b, BI_AGGREGATE_ERROR); w_i32_or(b);
     w_if(b, WT_VOID);
-        let protos: i64[7] = [rt.g_err_proto, rt.g_type_err_proto, rt.g_ref_err_proto, rt.g_range_err_proto, rt.g_syntax_err_proto, rt.g_uri_err_proto, rt.g_eval_err_proto];
-        for i in 7 { w_bi_case(b, BI_ERR_CTOR + i); w_global_get(b, protos[i]); w_local_set(b, 9); w_end(b); }
-        w_bi_case(b, BI_AGGREGATE_ERROR); w_global_get(b, rt.g_aggregate_proto); w_local_set(b, 9); w_end(b);
-        w_bi_case(b, BI_SUPPRESSED_ERROR); w_global_get(b, rt.g_suppressed_proto); w_local_set(b, 9); w_end(b);
-        w_has_tag_local(b, 4, TAG_FN);
-        w_if(b, WT_VOID);
-            w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get); w_local_set(b, 15);
-            w_is_objlike_local(b, 15); w_if(b, WT_VOID); w_local_get(b, 15); w_i32_wrap_i64(b); w_local_set(b, 9); w_end(b);
-        w_end(b);
+        let protos: i64[9] = [rt.g_err_proto, rt.g_type_err_proto, rt.g_ref_err_proto, rt.g_range_err_proto, rt.g_syntax_err_proto, rt.g_uri_err_proto, rt.g_eval_err_proto, rt.g_aggregate_proto, rt.g_suppressed_proto];
+        for i in 9 {
+            w_bi_case(b, if i == 8 { BI_SUPPRESSED_ERROR } else if i == 7 { BI_AGGREGATE_ERROR } else { BI_ERR_CTOR + i });
+                w_has_tag_local(b, 4, TAG_FN);
+                w_if(b, WT_I32); w_constructor_proto(b, wm, rt, m, 4, 15, protos[i]);
+                w_else(b); w_global_get(b, protos[i]); w_end(b);
+                w_local_set(b, 9);
+            w_end(b);
+        }
         w_local_get(b, 9); w_call(b, rt.fn_new_obj); w_local_tee(b, 19); w_i32_wrap_i64(b); w_local_set(b, 10);
         w_error_data(b, rt, 10);
         w_bi_arg(b, 0); w_local_set(b, 16);
