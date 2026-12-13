@@ -1044,7 +1044,21 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj);
             w_local_get(b, T0); w_local_get(b, T1); w_i32_const(b, 0); w_call(b, rt.fn_copy_properties);
         } else if c == IR_PROPERTY_KEY {
-            w_local_set(b, T0); w_property_key(b, rt, T0); w_local_get(b, T0);
+            w_local_set(b, T0);
+            if op.a == 0 {
+                w_property_key(b, rt, T0);
+            } else {
+                // Leave nullish base errors to GetValue, before coercion.
+                // Primitive keys can still use the dense numeric fast path.
+                let base = js_loc_base + op.a - 1;
+                w_is_objlike_local(b, T0);
+                w_if(b, WT_VOID);
+                    w_local_get(b, base); w_i64_const(b, JS_NULL); w_i64_ne(b);
+                    w_local_get(b, base); w_i64_const(b, JS_UNDEF); w_i64_ne(b); w_i32_and(b);
+                    w_if(b, WT_VOID); w_property_key(b, rt, T0); w_end(b);
+                w_end(b);
+            }
+            w_local_get(b, T0);
         } else if c == IR_SET_FIELD_KEY {
             let ctor = ir.funcs[op.c];
             w_local_set(b, T0);
@@ -1100,13 +1114,17 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 }
                 w_local_get(b, T0);
             }
-            w_local_tee(b, T0);
-            w_i32_wrap_i64(b);
-            w_push_static_str_atom(b, wm, rt, m, ATOM_NAME);
-            let name = if op.c > 0 { op.c - 1 } else if tf.name_atom >= 0 { tf.name_atom } else { ATOM_EMPTY };
-            w_push_static_str_atom(b, wm, rt, m, name);
-            w_i32_const(b, PDF_CONFIG);
-            w_call(b, rt.fn_prop_def_raw);
+            w_local_set(b, T0);
+            if op.c < 0 {
+                cg_method_name(b, wm, rt, m, js_loc_base - op.c - 1, T0, T1, "");
+            } else {
+                w_local_get(b, T0); w_i32_wrap_i64(b);
+                w_push_static_str_atom(b, wm, rt, m, ATOM_NAME);
+                let name = if op.c > 0 { op.c - 1 } else if tf.name_atom >= 0 { tf.name_atom } else { ATOM_EMPTY };
+                w_push_static_str_atom(b, wm, rt, m, name);
+                w_i32_const(b, PDF_CONFIG);
+                w_call(b, rt.fn_prop_def_raw);
+            }
             w_local_get(b, T0);
         } else if c == IR_CALL {
             let argc = op.a;

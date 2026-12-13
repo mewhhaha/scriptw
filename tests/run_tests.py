@@ -39,6 +39,19 @@ DIFF_TESTS: list[tuple[str, str, bool]] = [
         False,
     ),
     (
+        "computed_names_and_static_initialization",
+        """
+const sym = Symbol("n"), events = [];
+const key = { [Symbol.toPrimitive]() { events.push("key"); return sym; } };
+const o = {[key]: class {static observed = this.name;}, [2]: function(){}, ["a"]: (events.push("val"), 3)};
+print(o[sym].name, o[sym].observed, o[2].name, o.a, events.join(","));
+class C { [sym] = () => {}; static [sym] = function(){} }
+print(C[sym].name, new C()[sym].name);
+let f; (f) = function() {}; print(f.name.length);
+        """,
+        False,
+    ),
+    (
         "intl_segments_iterators_and_display_names",
         """
         for (const granularity of ["word","sentence","grapheme"]) {

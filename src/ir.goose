@@ -119,7 +119,7 @@ const IR_ARR_SLICE: i64 = 99;   // a = start_idx; [arr] -> [sub_arr]
 const IR_OBJ_REST: i64 = 100;   // [src, excluded_arr] -> [rest_obj]
 
 // Functions, closures, calls, classes.
-const IR_CLOSURE: i64 = 105;    // a = fid, b = 0 (plain), -1 (class constructor), or home local + 1, c = name atom + 1 (0 uses function name)
+const IR_CLOSURE: i64 = 105;    // a = fid, b = 0 (plain), -1 (class constructor), or home local + 1, c = atom + 1, 0 for function name or -(local + 1) for computed key
 const IR_CALL: i64 = 106;       // a = argc; stack: [callee, this_val, arg0..argN-1] -> [res]
 const IR_CALL_SPREAD: i64 = 107;// stack: [callee, this_val, args_arr] -> [res]
 const IR_NEW: i64 = 108;        // a = argc; stack: [callee, arg0..argN-1] -> [obj]
@@ -158,7 +158,7 @@ const IR_GET_RECEIVER: i64 = 139; // [target, key, receiver] -> [value]
 // YIELD consumes a value. Its continuation reads the incoming completion.
 const IR_SET_FIELD_KEY: i64 = 148; // pop key into ctor environment (a = slot, b = local, c = fid)
 const IR_FIELD_KEY: i64 = 149;     // push constructor's captured key at slot a
-const IR_PROPERTY_KEY: i64 = 147; // [value] -> [string or symbol]
+const IR_PROPERTY_KEY: i64 = 147; // a=0 full conversion, a>0 retain observable conversion for a reference with base local a-1
 const IR_CALLEE: i64 = 146; // self binding of a named function expression
 const IR_GEN_START: i64 = 142;
 const IR_YIELD: i64 = 143; // a = 0 yield, 1 forward yield*, 2 await a promise reaction
