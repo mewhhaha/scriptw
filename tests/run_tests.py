@@ -440,6 +440,31 @@ print(target.b, assigned, log.join("|"));
         False,
     ),
     (
+        "weak_collections_and_iterator_close",
+        """
+const k = {}, sym = Symbol("private"), registered = Symbol.for("private");
+const map = new WeakMap([[k, 2], [sym, 3]]);
+const set = new WeakSet([k, sym, Symbol.iterator]);
+print(map.get(k), map.get(sym), map.has({}), set.has(sym), set.has(Symbol.iterator));
+print(map.has(registered), set.delete(0), map.delete(k), map.has(k));
+for (const value of [42, null, registered]) {
+  try { set.add(value); } catch (e) { print(e.name); }
+}
+try { Map.prototype.has.call(map, k); } catch (e) { print(e.name); }
+let closed = false;
+function* pairs() { try { yield [42, "no"]; } finally { closed = true; } }
+try { new WeakMap(pairs()); } catch (e) { print(e.name, closed); }
+const log = [];
+class Custom extends Map {
+  set(k,v) { log.push(k); return super.set(k,v); }
+}
+function* input() { yield ["x", 1]; log.push("yielded"); yield ["y", 2]; }
+const m = new Custom(input());
+print(m instanceof Custom, m.size, log.join("|"));
+""",
+        False,
+    ),
+    (
         "live_collection_and_unicode_iterators",
         r"""
 const m = new Map([["a", 1], ["b", 2], ["c", 3]]);

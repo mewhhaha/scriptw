@@ -715,22 +715,6 @@ fn emit_rt_prop_get(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                         w_end(b);
                     w_end(b);
 
-                    // Map/Set `.size` getter!
-                    w_local_get(b, 7); w_i32_const(b, OK_MAP); w_i32_eq(b);
-                    w_local_get(b, 7); w_i32_const(b, OK_SET); w_i32_eq(b); w_i32_or(b);
-                    w_if(b, WT_VOID);
-                        w_has_tag_local(b, 1, TAG_STR);
-                        w_if(b, WT_VOID);
-                            w_local_get(b, 1); w_i32_wrap_i64(b);
-                            w_i32_const(b, rt_static_str(wm, rt, m, "size"));
-                            w_call(b, rt.fn_str_eq);
-                            w_if(b, WT_VOID);
-                                w_local_get(b, 3); w_i32_load(b, 36);
-                                w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64); w_return(b);
-                            w_end(b);
-                        w_end(b);
-                    w_end(b);
-
                     // Function `.length` fallback when not overridden as own prop.
                     w_has_tag_local(b, 0, TAG_FN);
                     w_if(b, WT_VOID);
