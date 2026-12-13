@@ -658,8 +658,13 @@ fn w_reference_calendar(b: u8[>..]&, obj: i64) {
 // Save the original year, code, index and ordinal in 43..46 for the
 // final decomposition of a month difference into years and months.
 fn w_month_base(b: u8[>..]&, rt: const RtPlan&) {
-    w_local_get(b, 24); cal_fixed_months(b, 42); w_f64_mul(b);
-    cal_info(b, rt, 42); w_i32_const(b, 17); w_i32_shr_u(b); w_f64_convert_i32_u(b); w_f64_add(b);
+    w_local_get(b, 42); w_f64_const(b, CAL_HEBREW as f64); w_f64_eq(b);
+    w_if(b, WT_F64);
+        w_local_get(b, 24); w_i32_trunc_sat_f64_s(b); hebrew_months(b); w_f64_convert_i32_s(b);
+    w_else(b);
+        w_local_get(b, 24); cal_fixed_months(b, 42); w_f64_mul(b);
+        cal_info(b, rt, 42); w_i32_const(b, 17); w_i32_shr_u(b); w_f64_convert_i32_u(b); w_f64_add(b);
+    w_end(b);
 }
 
 fn w_month_index(b: u8[>..]&, rt: const RtPlan&, date: i64, save: bool) {

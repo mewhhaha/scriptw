@@ -204,38 +204,85 @@ fn cal_table_start(b: u8[>..]&, base: i64, first: i64) {
     w_i32_popcnt(b); w_i32_add(b); w_return(b);
 }
 
+// Count lunar months before Tishri, including seven insertions per
+// nineteen-year cycle. Floor division is essential for earlier years.
+fn hebrew_months(b: u8[>..]&) {
+    w_i32_const(b, 235); w_i32_mul(b); w_i32_const(b, 234); w_i32_sub(b); cal_floor_div(b, 19);
+}
+
+fn emit_hebrew(wm: WasmModule&, rt: const RtPlan&) {
+    var b: u8[>..] = [];
+    // A lunar month is 29 days plus 13753 parts out of 25920.
+    w_local_get(b, 0); hebrew_months(b); w_local_tee(b, 1);
+    w_f64_convert_i32_s(b); w_f64_const(b, 13753.0); w_f64_mul(b);
+    w_f64_const(b, 12084.0); w_f64_add(b); w_f64_const(b, 25920.0); w_f64_div(b); w_f64_floor(b);
+    w_i32_trunc_sat_f64_s(b); w_local_get(b, 1); w_i32_const(b, 29); w_i32_mul(b); w_i32_add(b); w_local_tee(b, 1);
+    // Postpone when the new year would fall on a forbidden weekday.
+    w_local_get(b, 1); w_i32_const(b, 154000001); w_i32_add(b); w_i32_const(b, 3); w_i32_mul(b);
+    w_i32_const(b, 7); w_i32_rem_u(b); w_i32_const(b, 3); w_i32_lt_u(b); w_i32_add(b);
+    wm_set_func_body(wm, rt.fn_hebrew_elapsed, 1, 0, 0, b[..]);
+
+    b.clear();
+    w_local_get(b, 0); w_call(b, rt.fn_hebrew_elapsed); w_local_tee(b, 1);
+    w_i32_const(b, 2092590); w_i32_sub(b);
+    // The second postponement prevents 356- and 382-day years.
+    w_local_get(b, 0); w_i32_const(b, 1); w_i32_add(b); w_call(b, rt.fn_hebrew_elapsed);
+    w_local_get(b, 1); w_i32_sub(b); w_i32_const(b, 356); w_i32_eq(b);
+    w_if(b, WT_I32); w_i32_const(b, 2);
+    w_else(b);
+        w_local_get(b, 1); w_local_get(b, 0); w_i32_const(b, 1); w_i32_sub(b); w_call(b, rt.fn_hebrew_elapsed);
+        w_i32_sub(b); w_i32_const(b, 382); w_i32_eq(b);
+    w_end(b); w_i32_add(b);
+    wm_set_func_body(wm, rt.fn_hebrew_start, 1, 0, 0, b[..]);
+}
+
 fn emit_calendar(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var bytes: u8[>..] = [];
     let corrections = rt.data_end; calendar_persian(bytes);
     let uma = rt.data_end + bytes.len; calendar_umalqura(bytes);
-    let hebrew = rt.data_end + bytes.len; calendar_hebrew(bytes);
+    emit_hebrew(wm, rt);
     let chinese = rt.data_end + bytes.len; calendar_chinese(bytes);
     let dangi = rt.data_end + bytes.len; calendar_dangi(bytes);
-    let bases: i64[3] = [hebrew, chinese, dangi];
+    let bases: i64[2] = [chinese, dangi];
     wm_add_data(wm, rt.data_end, bytes[..]); rt.data_end = rt_align8(rt.data_end + bytes.len);
     var b: u8[>..] = [];
     // cal_info returns the packed month lengths, leap ordinal and count
     // of preceding inserted months. Years outside the tables must fail.
-    for i in 3 {
-        let first = if i == 0 { 3000 } else { 1600 };
-        let count = if i == 0 { 4000 } else { 1000 };
-        w_local_get(b, 0); w_i32_const(b, CAL_HEBREW + i); w_i32_eq(b);
+    for i in 2 {
+        let first: i64 = 1600;
+        let count: i64 = 1000;
+        w_local_get(b, 0); w_i32_const(b, CAL_CHINESE + i); w_i32_eq(b);
         w_if(b, WT_VOID);
             w_local_get(b, 1); w_i32_const(b, first); w_i32_sub(b); w_local_tee(b, 1); w_i32_const(b, count); w_i32_ge_u(b);
             w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Calendar year outside table"); w_end(b);
             w_local_get(b, 1); w_i32_const(b, 3); w_i32_shl(b); w_i32_load(b, bases[i] + 4); w_return(b);
         w_end(b);
     }
+    w_local_get(b, 0); w_i32_const(b, CAL_HEBREW); w_i32_eq(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 1); w_i32_const(b, 400000); w_i32_add(b); w_i32_const(b, 800000); w_i32_gt_u(b);
+        w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Invalid Hebrew year"); w_end(b);
+        w_local_get(b, 1); w_i32_const(b, 1); w_i32_add(b); w_call(b, rt.fn_hebrew_start);
+        w_local_get(b, 1); w_call(b, rt.fn_hebrew_start); w_i32_sub(b); w_local_tee(b, 2);
+        w_i32_const(b, 360); w_i32_gt_s(b);
+        w_if(b, WT_I32); w_i32_const(b, 2741 | (6 << 13));
+        w_else(b); w_i32_const(b, 1365); w_end(b);
+        // Long Cheshvan in a complete year and short Kislev in a deficient year.
+        w_local_get(b, 2); w_i32_const(b, 10); w_i32_rem_u(b); w_local_tee(b, 2);
+        w_i32_const(b, 5); w_i32_eq(b); w_i32_const(b, 1); w_i32_shl(b); w_i32_add(b);
+        w_local_get(b, 2); w_i32_const(b, 3); w_i32_eq(b); w_i32_const(b, 2); w_i32_shl(b); w_i32_sub(b);
+        w_return(b);
+    w_end(b);
     w_i32_const(b, 0);
-    wm_set_func_body(wm, rt.fn_cal_info, 0, 0, 0, b[..]);
+    wm_set_func_body(wm, rt.fn_cal_info, 1, 0, 0, b[..]);
     emit_cal_map(wm, rt, m);
     b.clear();
     // cal_start(calendar, year, month) -> epoch day. During inversion
     // use ordered sentinels to bracket the finite calendar tables.
-    for i in 3 {
-        let first = if i == 0 { 3000 } else { 1600 };
-        let count = if i == 0 { 4000 } else { 1000 };
-        w_local_get(b, 0); w_i32_const(b, CAL_HEBREW + i); w_i32_eq(b);
+    for i in 2 {
+        let first: i64 = 1600;
+        let count: i64 = 1000;
+        w_local_get(b, 0); w_i32_const(b, CAL_CHINESE + i); w_i32_eq(b);
         w_if(b, WT_VOID);
             w_local_get(b, 1); w_i32_const(b, first); w_i32_lt_s(b);
             w_if(b, WT_VOID); w_i32_const(b, -150000000); w_return(b); w_end(b);
@@ -246,6 +293,14 @@ fn emit_calendar(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     }
     w_local_get(b, 1); w_i32_const(b, 400000); w_i32_add(b); w_i32_const(b, 800000); w_i32_gt_u(b);
     w_if(b, WT_VOID); w_i32_const(b, 150000000); w_return(b); w_end(b);
+    w_local_get(b, 0); w_i32_const(b, CAL_HEBREW); w_i32_eq(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 1); w_call(b, rt.fn_hebrew_start);
+        w_local_get(b, 2); w_i32_const(b, 29); w_i32_mul(b); w_i32_add(b);
+        w_local_get(b, 0); w_local_get(b, 1); w_call(b, rt.fn_cal_info);
+        w_i32_const(b, 1); w_local_get(b, 2); w_i32_shl(b); w_i32_const(b, 1); w_i32_sub(b); w_i32_and(b);
+        w_i32_popcnt(b); w_i32_add(b); w_return(b);
+    w_end(b);
     w_local_get(b, 0); w_i32_const(b, CAL_ETHIOAA); w_i32_le_u(b);
     w_if(b, WT_VOID);
         w_local_get(b, 2); w_i32_const(b, 13); w_i32_eq(b);

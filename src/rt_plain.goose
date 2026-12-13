@@ -563,7 +563,10 @@ fn w_plain_bag(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
                         w_local_get(b, 40); w_f64_const(b, 0.0); w_f64_eq(b);
                         w_if(b, WT_VOID);
                         w_plain_kind(b, OK_MONTH_DAY);
-                        w_if(b, WT_VOID); w_f64_const(b, 1972.0); w_local_set(b, 24);
+                        w_if(b, WT_VOID);
+                            cal_is(b, CAL_ISO); w_i32_eqz(b); w_local_get(b, 10); w_i32_and(b);
+                            w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Month requires a calendar year"); w_end(b);
+                            w_f64_const(b, 1972.0); w_local_set(b, 24);
                         w_else(b); w_type_error(b, wm, rt, m, "Missing year"); w_end(b);
                         w_end(b);
                     }
@@ -604,6 +607,9 @@ fn w_plain_bag(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         if k == 0 { w_plain_resolve_era(b, wm, rt, m); }
     }
     w_local_get(b, 11); w_i32_eqz(b); w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Missing Temporal fields"); w_end(b);
+    // Zoned options reuse local 10 for the offset policy. Preserve the
+    // presence of an explicit month before reading those options.
+    w_local_get(b, 10); w_f64_convert_i32_u(b); w_local_set(b, 43);
     w_is_zoned_bag(b);
     w_if(b, WT_VOID); w_zoned_options(b, wm, rt, m, false);
     w_else(b); w_plain_overflow(b, wm, rt, m); w_end(b);
@@ -623,7 +629,7 @@ fn w_plain_bag(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 25); w_f64_const(b, 0.0); w_f64_ne(b); w_local_get(b, 25); w_local_get(b, 23); w_f64_ne(b); w_i32_and(b);
         w_instant_check(b, wm, rt, m); w_local_get(b, 23); w_local_set(b, 25);
     w_else(b);
-        w_local_get(b, 42); w_f64_const(b, 0.0); w_f64_ne(b); w_local_get(b, 10); w_i32_eqz(b); w_i32_and(b);
+        w_local_get(b, 42); w_f64_const(b, 0.0); w_f64_ne(b); w_local_get(b, 43); w_f64_const(b, 0.0); w_f64_eq(b); w_i32_and(b);
         w_if(b, WT_VOID); cal_apply_code(b, rt); w_f64_const(b, 1.0); w_f64_add(b); w_local_set(b, 25); w_end(b);
     w_end(b);
     w_plain_join(b, wm, rt, m);
@@ -1047,5 +1053,5 @@ fn emit_plain(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_return(b);
     w_end(b);
     w_plain_new(b, wm, rt, m);
-    wm_set_func_body(wm, rt.fn_plain, 10, 6, 22, b[..]);
+    wm_set_func_body(wm, rt.fn_plain, 10, 6, 23, b[..]);
 }
