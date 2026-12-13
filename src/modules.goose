@@ -69,6 +69,32 @@ recursive fn module_export_pat(a: Ast&, owner: i64, pid: i64) {
     }
 }
 
+// A candidate only adds a possible edge to the graph. The original
+// expression still runs, including assignments, coercions and tag calls.
+recursive fn module_path_parts(m: const Model&, a: const Ast&, unit: ModuleUnit, eid: i64, buf: u8[>..]&) -> bool {
+    let e = a.exprs[eid];
+    if (e.kind == EXPR_BINARY && e.op == BOP_ADD) ||
+       (e.kind == EXPR_ASSIGN && e.op == AOP_ADD && (e.flags & EF_PAT_TARGET) == 0) {
+        return module_path_parts(m, a, unit, e.a, buf) && module_path_parts(m, a, unit, e.b, buf);
+    }
+    if e.kind == EXPR_STR { buf.append(model_atom_bytes(m, e.a)); return true; }
+    if e.kind == EXPR_TEMPLATE && e.b == 1 { buf.append(model_atom_bytes(m, a.ids[e.a])); return true; }
+    if e.kind != EXPR_IDENT { return false; }
+    for i in unit.count {
+        let s = a.stmts[a.ids[unit.first+i]];
+        if s.kind != STMT_VAR { continue; }
+        for j in s.b {
+            let d = a.var_decls[s.a+j];
+            let p = a.pats[d.pat];
+            if p.kind == PAT_IDENT && p.a == e.a && d.init >= 0 && a.exprs[d.init].kind == EXPR_STR {
+                buf.append(model_atom_bytes(m, a.exprs[d.init].a));
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 fn module_collect(m: Model&, a: Ast&, owner: i64, expr_start: i64) {
     let unit = a.units[owner];
     for i in unit.count {
@@ -127,7 +153,11 @@ fn module_collect(m: Model&, a: Ast&, owner: i64, expr_start: i64) {
             let e = a.exprs[expr_start+j];
             var spec: i64 = -1;
             if e.kind == EXPR_STR { spec = e.a; }
-            if e.kind == EXPR_TEMPLATE && e.b == 1 && e.c < 0 { spec = a.ids[e.a]; }
+            if e.kind == EXPR_TEMPLATE && e.b == 1 { spec = a.ids[e.a]; }
+            if e.kind == EXPR_IMPORT && e.a >= 0 {
+                var parts: u8[>..] = [];
+                if module_path_parts(m, a, unit, e.a, parts) { spec = model_intern(m, parts[..]); }
+            }
             if spec < 0 { continue; }
             let path = model_atom_bytes(m, spec);
             if path.len >= 5 && path[0] == '.' && (path[path.len-3..] == ".js" || path[path.len-4..] == ".mjs") {
