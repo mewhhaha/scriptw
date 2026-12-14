@@ -1603,7 +1603,18 @@ fn ee_source_site(ec: EeChecker&, m: const Model&, a: const Ast&, eid: i64, ctx:
             }
         }
     }
+    if call.c >= 3 && target.kind == EXPR_MEMBER && (target.flags & (EF_COMPUTED | EF_PRIVATE)) == 0 {
+        let inner = model_atom_bytes(m, target.b);
+        if adapter == SOURCE_CALL && (inner == "call" || inner == "apply") {
+            adapter = if inner == "call" { SOURCE_CALL_CALL } else { SOURCE_APPLY_CALL };
+            target = a.exprs[a.ids[call.b]];
+        } else if adapter == SOURCE_REFLECT_APPLY && inner == "call" {
+            adapter = SOURCE_REFLECT_CALL;
+            target = a.exprs[a.ids[call.b + 1]];
+        }
+    }
     var targets = ee_target_mask(ec, m, a, target);
+    if adapter >= SOURCE_CALL_CALL { targets &= (15 << SOURCE_FUNCTION) | (1 << SOURCE_INDIRECT); }
     var bound_call: i64 = -1;
     if targets == 0 && adapter == 0 {
         var id = call.a;
@@ -1640,20 +1651,21 @@ fn ee_source_site(ec: EeChecker&, m: const Model&, a: const Ast&, eid: i64, ctx:
     var kind = ee_first_target(if constructors != 0 { constructors } else { targets });
     if kind == 0 { return; }
     var argc = call.c;
-    if adapter == SOURCE_CALL && argc > 0 { argc -= 1; }
+    if argc > 0 { argc -= source_skip(adapter); }
     var list_hint: i64 = -1;
-    if adapter >= SOURCE_APPLY {
-        let index = if adapter == SOURCE_REFLECT_APPLY { 2 } else { 1 };
-        let arg = a.ids[call.b + index];
+    let slot = source_list_slot(adapter);
+    if slot >= 0 {
+        let arg = a.ids[call.b + slot];
         if arg < 0 { return; }
         let source = ee_literal_table(ec, a, arg);
         if source < 0 { return; }
         let list = a.exprs[source];
-        if source != arg {
+        if list.kind != EXPR_ARRAY { return; }
+        if adapter == SOURCE_REFLECT_CALL && list.b < 2 { return; }
+        if source != arg || adapter >= SOURCE_CALL_CALL {
             if list.b == 0 { return; }
             list_hint = source;
         }
-        if list.kind != EXPR_ARRAY { return; }
         argc = list.b;
         for i in argc {
             let item = a.ids[list.a + i];

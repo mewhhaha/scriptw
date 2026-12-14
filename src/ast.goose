@@ -194,6 +194,23 @@ const SOURCE_CALL: i64 = 9; // Function.prototype.call identity guard
 const SOURCE_APPLY: i64 = 10;
 const SOURCE_REFLECT_APPLY: i64 = 11;
 const SOURCE_CONSTRUCT: i64 = 12;
+const SOURCE_CALL_CALL: i64 = 13;
+const SOURCE_APPLY_CALL: i64 = 14;
+const SOURCE_REFLECT_CALL: i64 = 15;
+
+// The list is the outer argument containing the input to apply or
+// construct. The implicit receiver of a nested call is never source.
+fn source_list_slot(adapter: i64) -> i64 {
+    if adapter == SOURCE_APPLY || adapter == SOURCE_CONSTRUCT { return 1; }
+    if adapter == SOURCE_REFLECT_APPLY || adapter == SOURCE_APPLY_CALL || adapter == SOURCE_REFLECT_CALL { return 2; }
+    return -1;
+}
+
+fn source_skip(adapter: i64) -> i64 {
+    if adapter == SOURCE_CALL_CALL { return 2; }
+    if adapter == SOURCE_CALL { return 1; }
+    return 0;
+}
 
 fn source_constructor(kind: i64) -> bool {
     return kind >= SOURCE_FUNCTION && kind <= SOURCE_ASYNC_GENERATOR;

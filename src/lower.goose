@@ -1430,12 +1430,10 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
     let out = low_alloc_temp(ctx);
     ir_emit(ir, IR_BLOCK, 0, 0, 0);
     let adapter = e.source_adapter;
-    if adapter >= SOURCE_APPLY {
-        // A guarded apply or construct uses the dense argument list,
-        // never the outer target, receiver or newTarget as source text.
-        list = args + (if adapter == SOURCE_REFLECT_APPLY { 2 } else { 1 });
-    }
-    var target = if adapter == 0 { callee } else if adapter >= SOURCE_REFLECT_APPLY { args } else { receiver };
+    let slot = source_list_slot(adapter);
+    let list_prefix = if adapter == SOURCE_REFLECT_CALL { 1 } else { 0 };
+    if slot >= 0 { list = args + slot; }
+    var target = if adapter == 0 { callee } else if adapter >= SOURCE_REFLECT_APPLY { args + list_prefix } else { receiver };
     let bound = (e.flags & EF_BOUND_SOURCE) != 0;
     if bound {
         target = low_alloc_temp(ctx);
@@ -1452,10 +1450,19 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
         ir_emit(ir, IR_NEW_TARGET, 0, 0, 0);
         ir_emit(ir, IR_LOCAL_SET, new_target, 0, 0);
     }
-    let skip = if adapter == SOURCE_CALL && e.c > 0 { 1 } else { 0 };
+    let skip = if e.c > 0 { source_skip(adapter) } else { 0 };
+    let nested = adapter >= SOURCE_CALL_CALL;
+    let guards = if nested { 2 } else if adapter != 0 { 1 } else { 0 };
     if adapter != 0 {
+        let method = if !nested { adapter } else if adapter == SOURCE_REFLECT_CALL { SOURCE_REFLECT_APPLY } else { SOURCE_CALL };
         ir_emit(ir, IR_LOCAL_GET, callee, 0, 0);
-        ir_emit(ir, IR_SOURCE_MATCH, adapter, 1, new_target + 1);
+        ir_emit(ir, IR_SOURCE_MATCH, method, 1, new_target + 1);
+        ir_emit(ir, IR_IF, 0, 0, 0);
+    }
+    if nested {
+        let inner = if adapter == SOURCE_APPLY_CALL { SOURCE_APPLY } else { SOURCE_CALL };
+        ir_emit(ir, IR_LOCAL_GET, if adapter == SOURCE_REFLECT_CALL { args } else { receiver }, 0, 0);
+        ir_emit(ir, IR_SOURCE_MATCH, inner, 1, 0);
         ir_emit(ir, IR_IF, 0, 0, 0);
     }
     var alternatives: i64 = 0;
@@ -1500,12 +1507,12 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
             ir_emit(ir, IR_BOUND_ARGS, 0, 0, 0);
             ir_emit(ir, IR_LOCAL_SET, list, 0, 0);
         }
-        if adapter >= SOURCE_APPLY && a.prepared[e.source_first].count > 0 {
+        if slot >= 0 && a.prepared[e.source_first].count > 0 {
             // Snapshot only after both identity guards. The ordinary
             // fallback receives the snapshot if text or arity changed,
             // so user-defined indexed getters run exactly once.
             ir_emit(ir, IR_LOCAL_GET, list, 0, 0);
-            ir_emit(ir, IR_SOURCE_LIST, if adapter == SOURCE_APPLY { 1 } else { 0 }, if source_constructor(kind) { 1 } else { 0 }, 0);
+            ir_emit(ir, IR_SOURCE_LIST, if adapter == SOURCE_APPLY || adapter == SOURCE_APPLY_CALL { 1 } else { 0 }, if source_constructor(kind) { 1 } else { 0 }, list_prefix);
             ir_emit(ir, IR_LOCAL_SET, list, 0, 0);
         }
         if list < 0 && !forwarding && source_constructor(kind) && a.prepared[e.source_first].count > 0 {
@@ -1548,7 +1555,7 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
                 ir_emit(ir, IR_BR_IF, 0, 0, 0);
             }
             let list_guard = bound || (list >= 0 && variant.count > 0 && source_constructor(kind));
-            let stored = if !bound { variant.count } else if source_constructor(kind) { variant.count - e.c } else { 0 };
+            let stored = if !bound { variant.count + list_prefix } else if source_constructor(kind) { variant.count - e.c } else { 0 };
             if forwarding || list_guard {
                 if forwarding { ir_emit(ir, IR_ARG_COUNT, 0, 0, 0); }
                 else {
@@ -1563,9 +1570,9 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
             for j in variant.count {
                 if forwarding { ir_emit(ir, IR_ARG_GET, j, 0, 0); }
                 else if bound && j >= stored { ir_emit(ir, IR_LOCAL_GET, args + j - stored, 0, 0); }
-                else if list_guard || adapter >= SOURCE_APPLY {
+                else if list_guard || slot >= 0 {
                     ir_emit(ir, IR_LOCAL_GET, list, 0, 0);
-                    ir_emit(ir, IR_LIST_ARG, j, 0, 0);
+                    ir_emit(ir, IR_LIST_ARG, j + list_prefix, 0, 0);
                 }
                 else { ir_emit(ir, IR_LOCAL_GET, args + skip + j, 0, 0); }
                 ir_emit(ir, IR_STR, a.source_args[variant.first + j], 0, 0);
@@ -1606,7 +1613,7 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
                 }
                 if shadow { low_leave_realm(ir, m, outer, false, false); }
             }
-            let done = if adapter != 0 { 3 } else { 2 };
+            let done = 2 + guards;
             ir_emit(ir, IR_BR, if bucket >= 0 { done + 1 } else { done }, 0, 0);
             ir_emit(ir, IR_END, 0, 0, 0);
         }
@@ -1616,7 +1623,7 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
         }
         ir_emit(ir, IR_END, 0, 0, 0);
     }
-    if adapter != 0 { ir_emit(ir, IR_END, 0, 0, 0); }
+    for i in guards { ir_emit(ir, IR_END, 0, 0, 0); }
     ir_emit(ir, IR_LOCAL_GET, callee, 0, 0);
     if e.kind == EXPR_CALL { ir_emit(ir, IR_LOCAL_GET, receiver, 0, 0); }
     if forwarding {

@@ -1272,6 +1272,13 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 // All argument reads precede the constructor's ToString
                 // conversions. Only mutate our private dense snapshot.
                 w_local_get(b, T1); w_i32_wrap_i64(b); w_i32_load(b, 32); w_local_set(b, S2);
+                // Reflect.apply(call, ctor, [receiver, ...args]) must
+                // preserve the receiver without calling its toString.
+                if op.c != 0 {
+                    w_local_get(b, S0); w_if(b, WT_VOID);
+                        rx_step(b, S0, -1); rx_step(b, S2, 8);
+                    w_end(b);
+                }
                 w_block(b, WT_VOID); w_loop(b, WT_VOID);
                     w_local_get(b, S0); w_i32_eqz(b); w_br_if(b, 1);
                     w_local_get(b, S2); w_i64_load(b, 0); rx_string(b, wm, rt, m, T0);

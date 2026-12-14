@@ -1692,6 +1692,32 @@ show(()=>eval(...source()));
         False,
     ),
     (
+        "prepared_nested_forwarding",
+        r"""
+function test(n,f){try{print(n,f())}catch(e){print(n,e.name)}}
+const code="return 42", expr="21*2";
+test(1,()=>Function.prototype.call.call(Function,null,code)());
+test(2,()=>Function.prototype.apply.call(Function,null,[code])());
+test(3,()=>Reflect.apply(Function.prototype.call,Function,[null, code])());
+test(4,()=>Function.prototype.call.call(eval,null,expr,2));
+test(5,()=>Function.prototype.apply.call(eval,null,[expr,3]));
+test(6,()=>Reflect.apply(Function.prototype.call,eval,[null,expr,4]));
+const list = [null,"x","return x+1"];
+const trace=[];
+Object.defineProperty(list,0,{get(){trace.push("r");return {toString(){throw Error();}}}});
+Object.defineProperty(list,1,{get(){trace.push("p");return {toString(){trace.push("pstr");return "x";}}}});
+Object.defineProperty(list,2,{get(){trace.push("b");return {toString(){trace.push("bstr");return "return x+1";}}}});
+test(7,()=>Reflect.apply(Function.prototype.call,Function,list)(41));
+print(trace.join("-"));
+const fake={call(){return arguments[0]===Function && arguments[2]}};
+test(8,()=>Function.prototype.call.call(fake.call,null,Function,true,42));
+test(9,()=>fake.call.call(Function,null,code));
+test(10,()=>Reflect.apply(fake.call, Function, [Function,null,code]));
+test(11,()=>Function.prototype.call.call(Function,null,"x","return x+2")(40));
+""",
+        False,
+    ),
+    (
         "prepared_record_helpers",
         r"""
 const contexts = {

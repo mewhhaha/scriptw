@@ -249,12 +249,14 @@ fn ee_source_args(a: const Ast&, site: SourceSite) -> ExprNode {
         let bind = a.exprs[site.bound_call];
         if bind.c > 1 { call.c += bind.c - 1; }
     }
-    if site.adapter == SOURCE_CALL && call.c > 0 { call.b += 1; call.c -= 1; }
-    if site.adapter >= SOURCE_APPLY {
-        let index = if site.adapter == SOURCE_REFLECT_APPLY { 2 } else { 1 };
-        let list = a.exprs[if site.list_hint >= 0 { site.list_hint } else { a.ids[call.b + index] }];
-        call.b = list.a;
-        call.c = list.b;
+    let skip = source_skip(site.adapter);
+    if call.c > 0 { call.b += skip; call.c -= skip; }
+    let slot = source_list_slot(site.adapter);
+    if slot >= 0 {
+        let list = a.exprs[if site.list_hint >= 0 { site.list_hint } else { a.ids[call.b + slot] }];
+        let prefix = if site.adapter == SOURCE_REFLECT_CALL { 1 } else { 0 };
+        call.b = list.a + prefix;
+        call.c = list.b - prefix;
     }
     return call;
 }
@@ -1211,7 +1213,8 @@ fn ee_compile_site(ec: EeChecker&, m: Model&, a: Ast&, original: SourceSite) {
         // constructor. The identity guard still checks the exact kind.
         let expr = a.exprs[site.eid];
         var callee = a.exprs[expr.a];
-        if site.adapter >= SOURCE_REFLECT_APPLY { callee = a.exprs[a.ids[expr.b]]; }
+        if site.adapter == SOURCE_REFLECT_CALL { callee = a.exprs[a.ids[expr.b + 1]]; }
+        else if site.adapter >= SOURCE_REFLECT_APPLY { callee = a.exprs[a.ids[expr.b]]; }
         else if site.adapter != 0 && callee.kind == EXPR_MEMBER { callee = a.exprs[callee.a]; }
         if callee.kind == EXPR_IDENT && callee.a != ATOM_FUNCTION {
             for decl in a.var_decls {
@@ -1279,7 +1282,7 @@ fn ee_compile_site(ec: EeChecker&, m: Model&, a: Ast&, original: SourceSite) {
     }
     if ee_source_candidate(ec, m, a, site, SourceInput {}, site.list_hint >= 0) { return; }
     ee_joined_sources(ec, m, a, site);
-    if site.adapter >= SOURCE_APPLY || (site.literals_only && site.returned_by < 0) { return; }
+    if source_list_slot(site.adapter) >= 0 || (site.literals_only && site.returned_by < 0) { return; }
     let count = if source_constructor(site.kind) { call.c } else { 1 };
     var name: i64 = -1;
     for i in count {
