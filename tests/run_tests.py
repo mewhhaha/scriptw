@@ -1588,6 +1588,34 @@ print(get("42"));
         False,
     ),
     (
+        "prepared_record_helpers",
+        r"""
+const contexts = {
+ normal: {C:Function, text:x=>"function f(){"+x+"}", code:"return 9"},
+ async: {C:(async function(){}).constructor, text:x=>"async function f(){"+x+"}", code:"return 10"}
+};
+function prepare(k,x) {
+ const {C,text,code}=contexts[k];
+ try { print(C(x).constructor===C); } catch(e){print(e.name)}
+ const whole=text(x);
+ try { print(typeof eval(whole)); }catch(e){print(e.name)}
+ try { print(C(code).constructor===C); }catch(e){print(e.name)}
+}
+prepare("normal","return 2");
+prepare("async","return await 2");
+prepare("normal","return await 2");
+const selected=contexts.normal;
+selected.text=x=>{ print("called",x); return "function f(){return 2}"; };
+function observe(k,x) {
+ const {text}=contexts[k];
+ const body=text(x);
+ print(eval(body));
+}
+observe("normal","return 2");
+""",
+        False,
+    ),
+    (
         "prepared_bound_constructors",
         r"""
 function show(f){try{print(f());}catch(e){print(e.name)}}

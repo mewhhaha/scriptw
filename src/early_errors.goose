@@ -56,6 +56,7 @@ struct SourceSite {
 }
 
 struct SourceValue {
+    projected: bool = false,
     expr: i64 = -1,
     next: i64 = -1,
 }
@@ -1468,6 +1469,31 @@ recursive fn ee_pattern_sources(ec: EeChecker&, m: const Model&, a: const Ast&, 
         return;
     }
     let table = ee_literal_table(ec, a, value);
+    let access = a.exprs[value];
+    if table < 0 && access.kind == EXPR_MEMBER && (access.flags & EF_COMPUTED) != 0 {
+        // A computed lookup can select any literal row. Only descend
+        // into the row itself, never follow user getters or cyclic aliases.
+        let base = ee_literal_table(ec, a, access.a);
+        if base >= 0 {
+            let outer = a.exprs[base];
+            if outer.b <= 256 {
+                for j in outer.b {
+                    var row: i64 = -1;
+                    if outer.kind == EXPR_ARRAY { row = a.ids[outer.a + j]; }
+                    else {
+                        let entry = a.props[outer.a + j];
+                        if entry.kind == PROP_DATA { row = entry.val_expr; }
+                    }
+                    if row < 0 || row >= value { continue; }
+                    let kind = a.exprs[row].kind;
+                    if kind == EXPR_ARRAY || kind == EXPR_OBJECT {
+                        ee_pattern_sources(ec, m, a, pid, row, collect);
+                    }
+                }
+            }
+        }
+        return;
+    }
     if pat.kind == PAT_ARRAY && table >= 0 && a.exprs[table].kind == EXPR_ARRAY {
         let array = a.exprs[table];
         for i in pat.b {

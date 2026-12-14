@@ -743,7 +743,7 @@ fn ee_index_sources(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, id: i6
 fn ee_index_source_values(ec: EeChecker&, m: const Model&, a: const Ast&) {
     ec.source_heads.resize(m.atoms.len, -1);
     for item in ec.projections {
-        ec.source_values.push(SourceValue { expr: item.expr, next: ec.source_heads[item.name] });
+        ec.source_values.push(SourceValue { projected: true, expr: item.expr, next: ec.source_heads[item.name] });
         ec.source_heads[item.name] = ec.source_values.len - 1;
     }
     ec.param_heads.resize(m.atoms.len, -1);
@@ -803,6 +803,8 @@ fn ee_index_source_values(ec: EeChecker&, m: const Model&, a: const Ast&) {
 // Enumerate bounded paths through the syntax only. Never read a live
 // binding or run a condition here. The exact text guard is mandatory.
 struct SourcePath {
+    helper_param: i64 = -1,
+    helper_arg: i64 = -1,
     repeat_budget: i64 = 0,
     text_limit: i64 = SOURCE_TEXT_LIMIT,
     choices: i64 = 0,
@@ -887,7 +889,27 @@ fn ee_earlier_value(ec: const EeChecker&, a: const Ast&, site: SourceSite, id: i
         var index = ec.source_heads[e.a];
         while index >= 0 {
             let item = ec.source_values[index];
-            if item.expr < id { value = item.expr; break; }
+            if item.expr < id {
+                if !item.projected { return item.expr; }
+                var head = index;
+                var count: i64 = 0;
+                while head >= 0 && count <= 256 {
+                    let hint = ec.source_values[head];
+                    if hint.projected && hint.expr < id { count += 1; }
+                    head = hint.next;
+                }
+                var choice = if count == 1 { 0 } else { ee_path_choice(path, id, count) };
+                if choice < 0 { return -1; }
+                while index >= 0 {
+                    let hint = ec.source_values[index];
+                    if hint.projected && hint.expr < id {
+                        if choice == 0 { return hint.expr; }
+                        choice -= 1;
+                    }
+                    index = hint.next;
+                }
+                return -1;
+            }
             index = item.next;
         }
     } else {
@@ -934,12 +956,34 @@ recursive fn ee_join_text(ec: const EeChecker&, m: const Model&, a: const Ast&, 
         if known { ee_number_text(number, out); return true; }
     }
     if e.kind == EXPR_IDENT {
+        if path.helper_param >= 0 && path.helper_param == e.a {
+            let name = path.helper_param;
+            path.helper_param = -1;
+            let ok = ee_join_text(ec, m, a, site, path.helper_arg, path, depth + 1, out);
+            path.helper_param = name;
+            return ok;
+        }
         let value = ee_earlier_value(ec, a, site, id, path);
         return ee_join_text(ec, m, a, site, value, path, depth + 1, out);
     }
     if e.kind == EXPR_CALL && ee_code_units(m, a, e, out) { return true; }
     if e.kind == EXPR_CALL && e.a >= 0 {
         let method = a.exprs[e.a];
+        if method.kind == EXPR_IDENT && e.c == 1 && path.helper_arg < 0 {
+            let value = ee_earlier_value(ec, a, site, e.a, path);
+            if value < 0 || a.exprs[value].kind != EXPR_FUNC { return false; }
+            let fid = a.exprs[value].a;
+            let f = a.funcs[fid];
+            if f.params_len != 1 { return false; }
+            let param = a.pats[a.ids[f.params_start]];
+            if param.kind != PAT_IDENT { return false; }
+            path.helper_param = param.a;
+            path.helper_arg = a.ids[e.b];
+            let ok = ee_join_text(ec, m, a, site, ee_result_expr(a, fid), path, depth + 1, out);
+            path.helper_param = -1;
+            path.helper_arg = -1;
+            return ok;
+        }
         if method.kind != EXPR_MEMBER || method.a < 0 || (method.flags & (EF_COMPUTED | EF_PRIVATE)) != 0 { return false; }
         let name = model_atom_bytes(m, method.b);
         if name == "join" || name == "stringify" {
