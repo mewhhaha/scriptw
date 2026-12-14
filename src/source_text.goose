@@ -705,11 +705,59 @@ fn ee_parameter(a: const Ast&, fid: i64, name: i64) -> i64 {
     return -1;
 }
 
+// A literal prefix plus an update of a literal-initialized counter can
+// describe a finite parameter list. This is a per-candidate prediction,
+// never a substitution for calling the real conversion methods.
+struct ParameterCounter {
+    enabled: bool = false,
+    name: i64 = -1,
+    value: f64 = 0.0,
+}
+
+fn ee_numbered_parameter(m: const Model&, a: const Ast&, result: i64, counter: ParameterCounter&, out: u8[>..]&) -> bool {
+    if result < 0 { return false; }
+    let add = a.exprs[result];
+    if add.kind != EXPR_BINARY || add.op != BOP_ADD { return false; }
+    let prefix = a.exprs[add.a];
+    let update = a.exprs[add.b];
+    if prefix.kind != EXPR_STR || update.kind != EXPR_UPDATE { return false; }
+    let target = a.exprs[update.a];
+    if target.kind != EXPR_IDENT { return false; }
+    if counter.name < 0 {
+        for decl in a.var_decls {
+            if decl.pat < 0 || decl.init < 0 { continue; }
+            let pat = a.pats[decl.pat];
+            let init = a.exprs[decl.init];
+            if pat.kind == PAT_IDENT && pat.a == target.a && init.kind == EXPR_NUM {
+                counter.name = target.a;
+                counter.value = init.num;
+                break;
+            }
+        }
+    }
+    if counter.name != target.a { return false; }
+    let before = counter.value;
+    counter.value += if update.op == 0 { 1.0 } else { -1.0 };
+    out.append(model_atom_bytes(m, prefix.a));
+    ee_number_text(if (update.flags & EF_PREFIX) != 0 { counter.value } else { before }, out);
+    return true;
+}
+
 // Guess only text which is present in the input. Observable ToString
 // runs on the real arguments before comparing these candidates. A
 // replacement method, getter or exception always keeps its effects.
 fn ee_constructor_text(m: const Model&, a: const Ast&, eid: i64, out: u8[>..]&) -> bool {
+    var counter = ParameterCounter {};
+    return ee_coercion_text(m, a, eid, counter, 0, out);
+}
+
+recursive fn ee_coercion_text(m: const Model&, a: const Ast&, eid: i64, counter: ParameterCounter&, depth: i64, out: u8[>..]&) -> bool {
+    if eid < 0 || depth > 32 { return false; }
     var e = a.exprs[eid];
+    if counter.enabled && e.kind == EXPR_BINARY && e.op == BOP_ADD {
+        return ee_coercion_text(m, a, e.a, counter, depth + 1, out) &&
+               ee_coercion_text(m, a, e.b, counter, depth + 1, out);
+    }
     if e.kind == EXPR_IDENT {
         let name = e.a;
         if name == ATOM_UNDEFINED { out.append("undefined"); return true; }
@@ -750,6 +798,7 @@ fn ee_constructor_text(m: const Model&, a: const Ast&, eid: i64, out: u8[>..]&) 
             if last.kind != STMT_RETURN { return false; }
             result = last.a;
         }
+        if counter.enabled && ee_numbered_parameter(m, a, result, counter, out) { return true; }
         return ee_literal_text(m, a, result, SourceInput {}, out);
     }
     out.append("[object Object]");

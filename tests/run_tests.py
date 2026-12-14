@@ -1366,6 +1366,10 @@ print(locked(),delete globalThis.locked);
     (
         "prepared_constructor_coercions",
         r"""
+let index = 6;
+let key = {toString(){return "key"+index++}};
+let numbered = Function(key, key+","+key, "return key6+key7+key8");
+print(numbered("a","b","c"), index);
 let seq = "";
 let p={toString(){seq+="p";return "arg"}};
 let b={toString(){seq+="b";return "return arg+2"}};
@@ -3534,6 +3538,17 @@ EARLY_ERROR_TESTS: list[tuple[str, str, bool]] = [
 # ---------------------------------------------------------------------------
 
 UNSUPPORTED_EVAL_TESTS: list[tuple[str, str]] = [
+    ("caught_changed_parameter_counter", """
+let index = 0;
+let key = {toString(){return "k"+(++index)}};
+function make(){ return Function(key, key, "return k1+k2"); }
+if (make()(20,22) !== 42) throw Error();
+try { make(); }
+catch (e) {
+  if (index !== 4) throw Error(index);
+  print(e.name, e.message.includes("unsupported"));
+}
+"""),
     ("caught_replaced_trim_source", """
 let calls = 0;
 const original = String.prototype.trim;

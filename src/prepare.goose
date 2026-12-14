@@ -1167,12 +1167,41 @@ fn ee_joined_sources(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite) {
     ee_join_ids(ec, m, a, site, ids[..]);
 }
 
+// Concatenation coerces its operands while evaluating argument expressions.
+// The constructor converts the remaining parameter objects only afterwards.
+// Consider just the finite list at this site with a literal function body.
+fn ee_numbered_source(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, ids: const i64[:]) {
+    let last = ids.len - 1;
+    if last < 1 || ids[last] < 0 || a.exprs[ids[last]].kind != EXPR_STR { return; }
+    var args: i64[>..] = [];
+    args.resize(ids.len, -1);
+    args[last] = a.exprs[ids[last]].a;
+    var counter = ParameterCounter { enabled: true };
+    var buffer: u8[>..] = [];
+    var total: i64 = 0;
+    for phase in 2 {
+        for i in last {
+            if ids[i] < 0 { return; }
+            let e = a.exprs[ids[i]];
+            let joined = e.kind == EXPR_BINARY && e.op == BOP_ADD;
+            if joined != (phase == 0) { continue; }
+            buffer.clear();
+            if !ee_coercion_text(m, a, ids[i], counter, 0, buffer) { return; }
+            total += buffer.len;
+            if total > SOURCE_TEXT_LIMIT { return; }
+            args[i] = model_intern(m, buffer[..]);
+        }
+    }
+    if counter.name >= 0 { ee_add_source(ec, m, a, site, args[..], true); }
+}
+
 // Ordinary calls, flattened spreads and indirect callbacks use the
 // same bounded discovery. Hold a private list of expression IDs since
 // parsing any candidate may grow the original AST arenas.
 fn ee_join_ids(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, ids: const i64[:]) {
     let count = ids.len;
     if count == 0 { return; }
+    if source_constructor(site.kind) { ee_numbered_source(ec, m, a, site, ids); }
     var args: i64[>..] = [];
     var buffer: u8[>..] = [];
     var choice: i64 = 0;
