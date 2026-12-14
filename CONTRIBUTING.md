@@ -306,6 +306,37 @@ let s=0;for(let i=0;i<10000000;i++)s+=i;print(s);
 
 On 2026-12-14, the Linux x64 comparison used a Ryzen 7 7800X3D, release compilers, `goosew` v2026.6-2 and the same optimized `wtime-aot` v0.15.0 x64 backend. The Rust checkout had an identical source tree to `f5d970a78`. Read the six execution entries and their expected stdout from `crates/scriptw-cli/tests/fixtures/edge_rendering/portable-manifest.json` at that revision using `git show`. All native results matched byte for byte.
 
+On 2026-12-14, `259812e07` reduced fresh launch time by 16.1% and warm batch time by 14.5% against the previous PR head. All six apps improved in both measures. Compilation times changed by less than 3% in either direction. Wasm and native executables grew by 0.13% and 0.15%. The JSON API accounts for most of the size advantage over Rust. Four individual Wasm files were larger than Rust’s.
+
+| Six archived edge apps | Rust main | Goose `8d58a0ee4` | Goose `259812e07` |
+|---|---:|---:|---:|
+| CLI JS to Wasm (ms) | 111.82 | 4.25 | 4.30 |
+| Direct Goose compiler (ms) | — | 3.37 | 3.28 |
+| JS to native (ms) | 128.24 | 23.74 | 23.20 |
+| Wasm bytes | 253,513 | 192,845 | 193,092 |
+| Native bytes | 547,515 | 400,114 | 400,715 |
+| Fresh launch with one batch (ms) | 0.726 | 0.755 | 0.634 |
+| Warm batch (µs) | 291.70 | 144.39 | 123.51 |
+
+The table shows geometric means of per-app medians from one interleaved release run. Run `python3 tests/bench_standalone.py --previous /path/to/8d58a0ee4/build/bin/scriptw --rust /path/to/archived/scriptw` with the default counts. After one warm-up round, each app and compiler contributed nine CLI builds, seven optimized native builds, eighteen process launches and nine warm samples. Each Goose build also had nine direct compiler timings with byte-identical Wasm. All six current Wasm modules matched the manifest under Node.js v24.19.0 WASI.
+
+Warm samples time 500 calls after 50 warm-ups using Linux socket timestamps and exclude the final serialization. A batch handles 32 requests for HTML, 48 for nested results and 64 for the others. Fresh launches include the final serialization. Each cell below lists Rust, previous Goose and current Goose in that order.
+
+| App | Fresh launch (ms) | Warm batch (µs) | Separate launch check (µs) |
+|---|---:|---:|---:|
+| json-api | 0.795 / 0.722 / 0.588 | 239.2 / 122.6 / 103.3 | 713 / 675 / 582 |
+| router | 0.511 / 0.554 / 0.485 | 167.6 / 78.8 / 65.3 | 534 / 537 / 465 |
+| query | 0.939 / 0.912 / 0.752 | 515.2 / 232.0 / 215.3 | 1026 / 870 / 775 |
+| middleware | 0.484 / 0.562 / 0.447 | 143.5 / 63.5 / 48.3 | 508 / 524 / 438 |
+| html | 0.950 / 0.936 / 0.899 | 617.9 / 258.5 / 240.4 | 1072 / 947 / 863 |
+| nested-result | 0.836 / 0.967 / 0.750 | 336.4 / 246.6 / 210.8 | 820 / 941 / 827 |
+
+For the separate launch check, precompile each app once per compiler, rotate app and compiler order for 62 rounds and discard the first two. Verify stdout after every launch. The geometric means were 0.748, 0.727 and 0.635 ms respectively. The nested result took 827 µs with current Goose and 820 µs with Rust, reversing their order from the main run. Treat its launch ranking as uncertain.
+
+Small object literals with distinct static data keys share an allocation with their property table. Built-in methods start with their own precomputed length and name slots. JSON serialization rechecks the live property before using a saved slot. In a separate instrumented run of `print(JSON.stringify({}));` on Node WASI, heap allocations fell from 690 to 431, generic property definitions from 944 to 451 and heap usage at the end of realm initialization from 91,296 to 81,264 bytes.
+
+#### Earlier comparisons
+
 | Geometric mean of per-app medians | Rust | Goose `19ad62d5c` | Goose with selective runtime emission |
 | --- | ---: | ---: | ---: |
 | Public CLI to Wasm | 112.02 ms | 38.25 ms | 10.03 ms |
@@ -351,16 +382,19 @@ The measurements rotated compiler order per app and round. Each run discarded on
 
 The compiler prunes unreachable builtin families and separates Unicode case conversion from normalization. Named reads validate cached property slots on each access. Direct array appends check the receiver and its prototypes. JSON serialization snapshots keys on ordinary records and reads each value when visited, so callbacks can still change later values.
 
-On compiler `a42a9d603`, this pinned subset at `6a4268a93` passed 1,890 of 1,890 executions across 948 files on 2026-12-14. Linux x64 `wtime-aot` v0.15.0 with `--baseline` reported zero failures, unsupported cases or timeouts.
+#### Object and runtime checks
+
+At `259812e07`, both builds and type checking passed. All 267 suite checks passed, including 184 differential cases on native and portable WASI. All 15 CLI, embedding and linker tests passed. On 2026-12-14 the two pinned Test262 subsets passed 1,890/1,890 runtime-service executions across 948 files and 2,660/2,660 object and function executions across 1,374 files. Both used Linux x64 `wtime-aot` v0.15.0 with `--baseline` and both applicable modes at `6a4268a93`. Each reported zero failures, unsupported cases or timeouts. Run the service subset first and the object and function subset second.
 
 ```sh
+mkdir -p build/perf4
 cases=intl402/Number/prototype/toLocaleString,intl402/String/prototype/localeCompare,intl402/String/prototype/toLocaleLowerCase
 cases="$cases,built-ins/String/prototype/match,built-ins/String/prototype/search,built-ins/String/prototype/split"
 cases="$cases,built-ins/String/prototype/normalize,built-ins/String/prototype/toUpperCase"
 cases="$cases,built-ins/Array/prototype/map,built-ins/Array/prototype/reduce,built-ins/Array/prototype/join"
 cases="$cases,built-ins/JSON/stringify,intl402/Intl/supportedValuesOf,built-ins/Function/prototype/toString"
-mkdir -p build/perf3
-python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 6 --timeout 30 --json build/perf3/services.json
+python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 6 --timeout 30 --json build/perf4/services.json
+python3 scripts/run_test262.py --paths language/expressions/object,built-ins/Object/keys,built-ins/Object/getOwnPropertyNames,built-ins/Function/prototype/bind --both-modes --jobs 6 --timeout 30 --json build/perf4/objects.json
 ```
 
 ### Embedded workers and memory
