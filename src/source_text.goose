@@ -1,6 +1,7 @@
 // Read-only source hints. These helpers inspect syntax only. They
 // neither execute JavaScript nor decide whether to enter a compiled body.
 import std;
+import binary;
 import model;
 import ast;
 import lexer;
@@ -106,6 +107,71 @@ fn ee_raw_template(m: const Model&, a: const Ast&, text: ExprNode) -> bool {
     return base.kind == EXPR_IDENT && base.a == ATOM_STRING && model_atom_bytes(m, tag.b) == "raw";
 }
 
+// Format numeric hints with JavaScript's fixed/scientific cutoffs.
+// Their actual String conversion still runs before the text comparison.
+fn ee_number_text(value: f64, out: u8[>..]&) {
+    if value != value { out.append("NaN"); return; }
+    if value == 0.0 { out.push(48); return; }
+    var n = value;
+    if n < 0.0 { out.push(45); n = -n; }
+    if binary::bits_of_f64(n) == 0x7ff0000000000000 { out.append("Infinity"); return; }
+    if n <= 9007199254740991.0 {
+        let integer = n as i64;
+        if integer as f64 == n { format(out, integer); return; }
+    }
+    var raw: u8[>..] = [];
+    format(raw, n);
+    var exp = raw.len;
+    for i in raw.len { if raw[i] == 101 { exp = i; break; } }
+    if exp == raw.len { out.append(raw[..]); return; }
+    var power: i64 = 0;
+    for i in raw.len - exp - 1 {
+        let ch = raw[exp + 1 + i];
+        if ch >= 48 && ch <= 57 { power = power * 10 + (ch as i64) - 48; }
+    }
+    if raw[exp + 1] == 45 { power = -power; }
+    if power < -6 || power >= 21 {
+        out.append(raw[..exp + 1]);
+        if power >= 0 { out.push(43); }
+        format(out, power);
+        return;
+    }
+    if power < 0 {
+        out.append("0.");
+        for i in -power - 1 { out.push(48); }
+    }
+    var count: i64 = 0;
+    for i in exp {
+        if raw[i] == 46 { continue; }
+        if power >= 0 && count == power + 1 { out.push(46); }
+        out.push(raw[i]);
+        count += 1;
+    }
+    while count < power + 1 { out.push(48); count += 1; }
+}
+
+// Fold just numeric syntax, keeping 1 + 2 distinct from "1" + 2.
+// Never inspect a live object or call a conversion method here.
+recursive fn ee_numeric_hint(a: const Ast&, id: i64, depth: i64) -> f64, bool {
+    if id < 0 || depth > 16 { return 0.0, false; }
+    let e = a.exprs[id];
+    if e.kind == EXPR_NUM { return e.num, true; }
+    if e.kind == EXPR_UNARY && (e.op == UOP_NEG || e.op == UOP_PLUS) {
+        let n, known = ee_numeric_hint(a, e.a, depth + 1);
+        if e.op == UOP_NEG { return -n, known; }
+        return n, known;
+    }
+    if e.kind != EXPR_BINARY || e.op < BOP_ADD || e.op > BOP_DIV { return 0.0, false; }
+    let lhs, left = ee_numeric_hint(a, e.a, depth + 1);
+    if !left { return 0.0, false; }
+    let rhs, right = ee_numeric_hint(a, e.b, depth + 1);
+    if !right { return 0.0, false; }
+    if e.op == BOP_ADD { return lhs + rhs, true; }
+    if e.op == BOP_SUB { return lhs - rhs, true; }
+    if e.op == BOP_MUL { return lhs * rhs, true; }
+    return lhs / rhs, true;
+}
+
 fn ee_primitive_text(m: const Model&, e: ExprNode, out: u8[>..]&) -> bool {
     if e.kind == EXPR_IDENT && (e.a == ATOM_UNDEFINED || e.a == ATOM_NAN || e.a == ATOM_INFINITY) {
         out.append(model_atom_bytes(m, e.a));
@@ -118,9 +184,12 @@ fn ee_primitive_text(m: const Model&, e: ExprNode, out: u8[>..]&) -> bool {
         if e.a == 0 { out.append("false"); } else { out.append("true"); }
         return true;
     }
-    if e.kind == EXPR_NUM && e.num >= 0.0 && e.num <= 9007199254740991.0 {
-        let n = e.num as i64;
-        if n as f64 == e.num { format(out, n); return true; }
+    if e.kind == EXPR_NUM { ee_number_text(e.num, out); return true; }
+    if e.kind == EXPR_BIGINT {
+        let digits = model_atom_bytes(m, e.a);
+        for ch in digits { if ch < 48 || ch > 57 { return false; } }
+        out.append(digits);
+        return true;
     }
     return false;
 }
@@ -195,6 +264,11 @@ recursive fn ee_literal_text(m: const Model&, a: const Ast&, eid: i64, input: So
         if value < 0 {
             return input.helpers && ee_function_text(m, a, text, out);
         }
+        // A substituted binding is always guarded. Numeric hints must
+        // never turn a bare non-string eval argument into a script.
+        if ee_primitive_text(m, a.exprs[value], out) { return true; }
+        let number, known = ee_numeric_hint(a, value, 0);
+        if known { ee_number_text(number, out); return true; }
         // An argument is evaluated in the calling scope. Only the
         // forwarding substitution retains its caller's parameters.
         var actual = input;

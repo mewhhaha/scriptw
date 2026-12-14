@@ -900,9 +900,10 @@ recursive fn ee_join_text(ec: const EeChecker&, m: const Model&, a: const Ast&, 
     if id < 0 || depth > 32 || path.remaining == 0 || out.len > 1048576 { return false; }
     path.remaining -= 1;
     let e = a.exprs[id];
-    if e.kind == EXPR_STR {
-        out.append(model_atom_bytes(m, e.a));
-        return true;
+    if ee_primitive_text(m, e, out) { return true; }
+    if e.kind == EXPR_BINARY || e.kind == EXPR_UNARY {
+        let number, known = ee_numeric_hint(a, id, 0);
+        if known { ee_number_text(number, out); return true; }
     }
     if e.kind == EXPR_IDENT {
         let value = ee_earlier_value(ec, a, site, id, path);

@@ -1593,6 +1593,21 @@ function test(text){print(compile("test", "("+text+")")); }
         False,
     ),
     (
+        "prepared_primitive_conversions",
+        r"""
+print(eval("1+"+2),eval(`1+${2}`),eval("1+ "+ -2));
+print(eval(`3+${1.5}`),eval(`2+${7n}`),eval("0+"+true),eval("0+"+null));
+print(eval(1+2+"+3"),eval((2+3)*4+"+5"),Function("return "+42)());
+print(eval(`4 + ${2*3}`));
+for (const n of [1e-8,1e-6,1.15e-4,1e20,1e21,1e22,-0,0/0,1/0,-1/0]) {
+  print(eval(`"${n}"`), Object.is(eval(n),n));
+}
+const box = new String("123");
+print(eval(box) === box, eval(1n) === 1n);
+""",
+        False,
+    ),
+    (
         "prepared_indexed_combinations",
         r"""
 const parts=["1+2","4*5"];
