@@ -69,6 +69,8 @@ The runner compiles the harness as a separate script. Its declarations are avail
 
 The compiler can prepare alternatives from literal assignments, default parameters, captured arguments, regular expression sources, raw templates, fixed string replacements, array iteration and destructuring. Loop combinations are bounded at three names and 256 rows. Joined arguments can share up to four independent choices and 2,048 combinations. Beyond 256 combinations the compiler requires the total predicted text to fit in 1 MiB. It can trace rest arguments from literal rows through slices and joins, and try each string append once in source order. These limits bound speculative compilation. Array iteration, argument coercion and getters still execute normally. Unmatched text remains unsupported. A default constructor derived from a function constructor checks the actual superclass, argument count and string values before creating the compiled closure with the original new target.
 
+The compiler checks both methods for nested `call` and `apply` invocations. It can trace up to 16 chained bound functions. Arguments are converted in the order received by the constructor, with bound parameters first. A failed match never repeats a user conversion.
+
 A call through `bind` can combine parameter names fixed at binding time with a body supplied at invocation. The compiler checks the stored target, argument count and string values before using a prepared function. For `apply`, `Reflect.apply` and `Reflect.construct`, it snapshots the argument list once after verifying the adapter and target. Indexed getters run before constructor argument conversion. Replaced builtins still receive the original arguments.
 
 A joined text prediction normally has a 1 MiB limit. Repetitions too large for this limit draw from a shared 32 MiB expansion budget. Speculative preparation never calls user code. The run still evaluates the expressions, so a replacement method or a changed record can produce a different value. Only a value with a compiled match for that call and grammar can run. Unsupported text raises `EvalError` even if it would otherwise be valid JavaScript.
@@ -89,7 +91,7 @@ The Rust implementation on [main at f5d970a78](https://github.com/mewhhaha/scrip
 
 ### Portable eval verification
 
-On 2026-12-14 at `746420422`, the Node.js v24.19.0 WASI runner passed all 924 executions from 816 files with zero failures and zero unsupported cases. Both Node runners propagate the exit status returned by `WASI.start`. This run is separate from the native measurements.
+On 2026-12-14 at `746420422`, the Node.js v24.19.0 WASI runner passed all 924 executions from 816 files with zero failures and zero unsupported cases. Both Node runners propagate the exit status returned by `WASI.start`. The same command at `bd65b92eb` on 2026-12-14, writing `../node286.json`, again passed 924 of 924 executions from 816 files with zero failures and zero unsupported cases. This version identifies the dedicated host diagnostic, so a user exception mentioning unsupported evaluation is reported as an ordinary exception. Both runs are separate from the native measurements.
 
 ```sh
 python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code --runner node --both-modes --jobs 3 --timeout 15 --json ../node273.json
@@ -116,6 +118,17 @@ Indexing declarations and assignments removes a repeated scan at each site. Smal
 
 A repeat on 2026-12-14 comparing `0b82a0783` with `059b9355d` measured 14.27 vs 14.24 ms at 16 variables, 23.88 vs 21.29 ms at 256, 115.19 vs 50.49 ms at 1,024 and 362.12 vs 111.13 ms at 2,048. The same seven-run protocol checked the sums on both builds. The later modules were 65 bytes larger after the realm changes.
 
+At `63a77cf02`, the README repeat used seven invocations of `build/scriptw-compiler build wasi -`, checking byte-for-byte determinism for each script. One `wtime-aot --backend x64` invocation produced each executable. Seven interleaved process launches per engine compared each result with the expected stdout. CPU time includes user and system time of the child process. The sources were as follows.
+
+```js
+function fib(n){return n<=1?n:fib(n-1)+fib(n-2)}
+print(fib(30));
+```
+
+```js
+let s=0;for(let i=0;i<10000000;i++)s+=i;print(s);
+```
+
 ### Dispatch across prepared alternatives
 
 On 2026-12-14, Linux x64 release builds at `bd63fabba` and `7f36a3229` compiled one function with three indexed reads from a literal array of decimal strings from zero through N−1. It passed the text `return A+B+C` to `Function`, using the three selected values for A, B and C. Three nested loops visited every triple once. Each native executable printed the expected sum of 3 × N³ × (N−1) / 2. Compilation used `build/scriptw-compiler build wasi -` and `wtime-aot --backend x64 --baseline`. Each time below is the median CPU time in milliseconds of 11 fresh launches including startup.
@@ -139,6 +152,8 @@ On 2026-12-13 (commit `cd82ae20f`) and 2026-12-14 (commit `90b3a4b67`) the six e
 | Middleware | 2.20 | 2.22 | 31.21 | 1,931,241 |
 | HTML | 4.36 | 4.52 | 34.11 | 1,931,987 |
 | Nested result | 3.26 | 3.20 | 32.97 | 1,934,695 |
+
+On 2026-12-14 at `63a77cf02` all six fixtures again matched the archived stdout on both engines. In the same order, median CPU times were 2.49, 2.16, 3.13, 2.19, 4.25 and 3.25 ms for precompiled commands and 33.34, 31.83, 31.98, 31.47, 32.10 and 31.83 ms for Node.js. The Wasm modules ranged from 1,931,642 to 1,935,096 bytes. These measurements cover fresh launches, excluding compilation and linking.
 
 ### Heap and collection measurements
 
@@ -191,6 +206,9 @@ Each row covers all files with at least one failure or at least one unsupported 
 | `8ade9e7bc` | 2026-12-14 | `smallus267` | unsupported | `smallus270` | 38 | 75 | 3 | 0 | 72 |
 | `746420422` | 2026-12-14 | `smallus270` | unsupported | `smallus273` | 36 | 72 | 6 | 0 | 66 |
 | `7f36a3229` | 2026-12-14 | `smallus273` | unsupported | `smallus279` | 33 | 66 | 10 | 0 | 56 |
+| `0f0675c38` | 2026-12-14 | `test262-e0fc24513` | failures | `fail280` | 240 | 457 | 454 | 3 | 0 |
+| `45d32ec5f` | 2026-12-14 | `smallus279` | unsupported | `smallus281` | 28 | 56 | 2 | 0 | 54 |
+| `bd65b92eb` | 2026-12-14 | `smallus281` | unsupported | `smallus286` | 27 | 54 | 0 | 0 | 54 |
 
 Use the earlier replay command with the input and output filenames from each row, adding the `.json` extension. For failures, replace the `files` line with the following expression.
 
@@ -605,6 +623,22 @@ These results cover later commits. The eight validation failures all came from `
 | `bd63fabba` | 2026-12-14 | Try, throw and ShadowRealm.evaluate after sharing saved stack pointers | 252 | 490 | 490 | 0 | 0 |
 | `7f36a3229` | 2026-12-14 | Constructor grammars, repeated source and combinations after hash dispatch | 5 | 10 | 10 | 0 | 0 |
 | `0f0675c38` | 2026-12-14 | Constructor grammars, repeated source and combinations with late initializers | 5 | 10 | 10 | 0 | 0 |
+| `e0bd181c6` | 2026-12-14 | RegExp builtins, RegExp literals and Annex B RegExp after compacting Unicode escapes | 2,181 | 4,360 | 4,348 | 0 | 12 |
+| `7f36a3229` | 2026-12-14 | Prepared calls and strict staging after hash grouping | 1,023 | 1,312 | 1,312 | 0 | 0 |
+| `7f36a3229` | 2026-12-14 | Async and generator constructors after hash grouping | 65 | 130 | 130 | 0 | 0 |
+| `0f0675c38` | 2026-12-14 | Prepared calls after late initializer support | 1,023 | 1,312 | 1,312 | 0 | 0 |
+| `45d32ec5f` | 2026-12-14 | Function parameter boundary checks using rest arguments | 1 | 2 | 2 | 0 | 0 |
+| `45d32ec5f` | 2026-12-14 | Constructor grammars, repeated source and combinations after rest arguments | 5 | 10 | 10 | 0 | 0 |
+| `45d32ec5f` | 2026-12-14 | Prepared calls and strict staging with rest arguments | 1,023 | 1,312 | 1,312 | 0 | 0 |
+| `0e3b7d671` | 2026-12-14 | CI selection of large literals, constructor grammars and combinations | 6 | 12 | 12 | 0 | 0 |
+| `0e3b7d671` | 2026-12-14 | Array.from, Array.fromAsync and Function.prototype.bind | 242 | 476 | 476 | 0 | 0 |
+| `0e3b7d671` | 2026-12-14 | Prepared calls and strict staging after bound eval and array factories | 1,023 | 1,312 | 1,312 | 0 | 0 |
+| `3ffd3f3dc` | 2026-12-14 | Constructor grammars, repeated source and combinations after chained binding support | 6 | 12 | 12 | 0 | 0 |
+| `63a77cf02` | 2026-12-14 | All eight files with failures or crashes in the retired compiler report, both applicable modes | 8 | 13 | 13 | 0 | 0 |
+| `3ffd3f3dc` | 2026-12-14 | Array factories, Reflect.apply and construct, call, apply and bind after chained binding support | 358 | 692 | 684 | 0 | 8 |
+| `bd65b92eb` | 2026-12-14 | Large literals, constructor grammars and combinations after host diagnostic change | 6 | 12 | 12 | 0 | 0 |
+| `63a77cf02` | 2026-12-14 | CI selection of prepared source after forwarded constructor conversions | 6 | 12 | 12 | 0 | 0 |
+| `3ffd3f3dc` | 2026-12-14 | Prepared calls and strict staging with nested and bound adapters | 1,023 | 1,312 | 1,312 | 0 | 0 |
 
 Commands in table order, run from the corresponding checkout with a writable temporary directory and a release compiler. Each report path is relative to that checkout.
 
@@ -939,6 +973,22 @@ python3 scripts/run_test262.py --paths staging/sm/expressions/object-literal-__p
 python3 scripts/run_test262.py --paths language/statements/try,language/statements/throw,built-ins/ShadowRealm/prototype/evaluate --both-modes --jobs 3 --timeout 15 --json ../try278.json
 python3 scripts/run_test262.py --paths staging/sm/expressions/object-literal-__proto__.js,staging/sm/async-functions/await-in-arrow-parameters.js,staging/sm/String/unicode-braced.js,staging/sm/RegExp/unicode-braced.js,staging/sm/RegExp/unicode-class-braced.js --both-modes --jobs 2 --timeout 45 --json ../v279.json
 python3 scripts/run_test262.py --paths staging/sm/expressions/object-literal-__proto__.js,staging/sm/async-functions/await-in-arrow-parameters.js,staging/sm/String/unicode-braced.js,staging/sm/RegExp/unicode-braced.js,staging/sm/RegExp/unicode-class-braced.js --both-modes --jobs 2 --timeout 45 --json ../v280.json
+python3 scripts/run_test262.py --paths built-ins/RegExp,language/literals/regexp,annexB/built-ins/RegExp --both-modes --jobs 4 --timeout 30 --json ../rx276.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code,language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 3 --timeout 15 --json ../combo279.json
+python3 scripts/run_test262.py --paths staging/sm/generators/runtime.js,built-ins/GeneratorFunction,built-ins/AsyncGeneratorFunction,built-ins/AsyncFunction --both-modes --jobs 3 --timeout 15 --json ../gen279.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code,language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 3 --timeout 15 --json ../combo280.json
+python3 scripts/run_test262.py --paths staging/sm/Function/invalid-parameter-list.js --both-modes --jobs 2 --timeout 15 --json ../rest281.json
+python3 scripts/run_test262.py --paths staging/sm/expressions/object-literal-__proto__.js,staging/sm/async-functions/await-in-arrow-parameters.js,staging/sm/String/unicode-braced.js,staging/sm/RegExp/unicode-braced.js,staging/sm/RegExp/unicode-class-braced.js --both-modes --jobs 2 --timeout 45 --json ../v281.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code,language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 3 --timeout 15 --json ../combo281.json
+python3 scripts/run_test262.py --paths staging/sm/expressions/object-literal-__proto__.js,staging/sm/async-functions/await-in-arrow-parameters.js,staging/sm/String/unicode-braced.js,staging/sm/RegExp/unicode-braced.js,staging/sm/RegExp/unicode-class-braced.js,staging/sm/Function/invalid-parameter-list.js --both-modes --jobs 2 --timeout 45 --json ../ci282.json
+python3 scripts/run_test262.py --paths built-ins/Array/from,built-ins/Array/fromAsync,built-ins/Function/prototype/bind --both-modes --jobs 3 --timeout 15 --json ../array282.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code,language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 3 --timeout 15 --json ../combo282.json
+python3 scripts/run_test262.py --paths staging/sm/expressions/object-literal-__proto__.js,staging/sm/async-functions/await-in-arrow-parameters.js,staging/sm/String/unicode-braced.js,staging/sm/RegExp/unicode-braced.js,staging/sm/RegExp/unicode-class-braced.js,staging/sm/Function/invalid-parameter-list.js --both-modes --jobs 2 --timeout 45 --json ../ci285.json
+python3 scripts/run_test262.py --paths annexB/language/function-code/block-decl-func-skip-arguments.js,intl402/Temporal/ZonedDateTime/links.js,staging/sm/lexical-environment/block-scoped-functions-annex-b-label.js,built-ins/ArrayBuffer/prototype/transferToFixedLength/from-resizable-to-larger.js,staging/sm/Function/function-name-assignment.js,staging/sm/regress/regress-1507322-deep-weakmap.js,built-ins/Array/prototype/reduceRight/15.4.4.22-9-c-i-4.js,built-ins/ArrayBuffer/prototype/transferToFixedLength/from-fixed-to-zero.js --both-modes --jobs 2 --timeout 60 --json ../rust287.json
+python3 scripts/run_test262.py --paths built-ins/Function/prototype/bind,built-ins/Function/prototype/call,built-ins/Function/prototype/apply,built-ins/Reflect/apply,built-ins/Reflect/construct,built-ins/Array/from,built-ins/Array/fromAsync --both-modes --jobs 3 --timeout 15 --json ../focus285.json
+python3 scripts/run_test262.py --paths staging/sm/expressions/object-literal-__proto__.js,staging/sm/async-functions/await-in-arrow-parameters.js,staging/sm/String/unicode-braced.js,staging/sm/RegExp/unicode-braced.js,staging/sm/RegExp/unicode-class-braced.js,staging/sm/Function/invalid-parameter-list.js --both-modes --jobs 2 --timeout 45 --json ../ci286.json
+python3 scripts/run_test262.py --paths staging/sm/expressions/object-literal-__proto__.js,staging/sm/async-functions/await-in-arrow-parameters.js,staging/sm/String/unicode-braced.js,staging/sm/RegExp/unicode-braced.js,staging/sm/RegExp/unicode-class-braced.js,staging/sm/Function/invalid-parameter-list.js --both-modes --jobs 2 --timeout 45 --json ../ci287.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code,language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 3 --timeout 15 --json ../combo285.json
 ```
 
 ### Full baseline at `5948b5da9`

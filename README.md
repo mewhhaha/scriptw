@@ -30,15 +30,17 @@ Linux x86-64, 2026-12-13. Each time below is the median of seven fresh processes
 
 At `5948b5da9`, a dev compiler build took 229 ms and a release build took 806 ms. The Fibonacci program took 1.98 ms to compile to Wasm. Its module grew from 67,222 to 96,412 bytes as the runtime expanded. The hello example remained 141 bytes. Build times vary with machine load.
 
+A 2026-12-14 repeat at `63a77cf02` used **process CPU time** on a busy Linux x64 host. Across seven fresh launches, median times including startup were 22.91 ms for Fibonacci and 70.91 ms for the sum, versus 42.27 and 126.94 ms on Node.js v24.19.0. These timings exclude compilation. Each script took a median 14.58 ms of CPU time to compile to Wasm, followed by a single native build of 333 and 359 ms respectively. The larger runtime increased the Wasm files to 1,920,587 and 1,917,561 bytes. The hello example still produced 141 bytes. See the [archived example measurements](CONTRIBUTING.md#archived-edge-examples).
+
 A separate lookup benchmark wrote 10,000 numeric keys on an ordinary object, read them back and summed the values. Adding a hash index for large property tables reduced the median from 1,217.88 ms at `93e937cce` to 6.44 ms at `e42baeeb7`. Node.js took 49.79 ms alongside the indexed build. Each median covers three fresh processes on the same host, including startup. All printed `49995000`. The index costs extra memory for large objects.
 
 For `Array.from({ length: 10000 }, (x, i) => i + 1)`, writing directly into fresh intrinsic arrays cut the median from 9.45 ms at `aefed37d1` to 1.38 ms at `75e76701c`. Node.js v24.19.0 took 19.55 ms. These are seven interleaved process launches per version, including startup, with the length and first and last values checked. Custom constructors still use property descriptors.
 
 ## Correctness
 
-On 2026-12-14, `python3 tests/run_tests.py` passed **227 of 227 checks** at `0f0675c38`, including 158 programs compared against Node.js v24.19.0 on native `wtime-aot` and portable `node:wasi`.
+On 2026-12-14, `python3 tests/run_tests.py` passed **240 of 240 checks** at `63a77cf02`, including 164 programs compared against Node.js v24.19.0 on native `wtime-aot` and portable `node:wasi`.
 
-On 2026-12-14 the `language/eval-code` and `annexB/language/eval-code` directories passed **924 of 924 executions** on each of native `wtime-aot` at `4b96b564b` and portable `node:wasi` at `746420422` (816 files per run, both applicable modes, zero failures or unsupported executions).
+On 2026-12-14 the `language/eval-code` and `annexB/language/eval-code` directories passed **924 of 924 executions** on each of native `wtime-aot` at `4b96b564b` and portable `node:wasi` at `bd65b92eb` (816 files per run, both applicable modes, zero failures or unsupported executions).
 
 The full pinned Test262 run at `e0fc24513` on 2026-12-14 passed **98,624 of 102,994 executions** (95.8%), with 448 failures and 3,922 explicitly unsupported executions. That is 3,315 more passes than the preceding run. This measurement predates prepared source and cooperative agents. See [the dated results and commands](CONTRIBUTING.md#measured-conformance) for exact revisions and scopes. Test262 used revision `6a4268a93` and native x64 `wtime-aot --baseline`.
 
