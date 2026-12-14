@@ -112,6 +112,8 @@ const IR_DECORATE: i64 = 164;
 const IR_INITIALIZERS: i64 = 165; // [value, receiver, list] -> value (a=1 for transforms)
 const IR_EVAL_REGISTER: i64 = 182; // a = text atom, stack: [closure or null for SyntaxError] -> []
 const IR_EVAL_UNMATCHED: i64 = 183; // reject unmatched source, a = first eval argument local or -1 for a constructor
+const IR_SOURCE_UNIT: i64 = 190; // string -> i32 match against prefix, suffix and code-unit bitmap
+const IR_SOURCE_REGEX: i64 = 191; // checked literal source -> new RegExp
 const IR_SOURCE_HASH: i64 = 187; // value -> masked i64 hash, a = mask
 const IR_SOURCE_BUCKET: i64 = 188; // masked hash -> i32 test against bucket a
 const IR_BOUND_TARGET: i64 = 185; // function -> bound target or undefined, a = required stored arity
@@ -315,6 +317,8 @@ fn ir_op_name(code: i64) -> const u8[:] {
     if code == IR_ENV_THIS { return "env.this"; }
     if code == IR_EVAL_REGISTER { return "eval.register"; }
     if code == IR_EVAL_UNMATCHED { return "eval.unmatched"; }
+    if code == IR_SOURCE_UNIT { return "source.unit"; }
+    if code == IR_SOURCE_REGEX { return "source.regex"; }
     if code == IR_SOURCE_HASH { return "source.hash"; }
     if code == IR_SOURCE_BUCKET { return "source.bucket"; }
     if code == IR_BOUND_TARGET { return "bound.target"; }

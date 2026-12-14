@@ -1579,7 +1579,7 @@ recursive fn parse_for_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i
         if l.cur.kind != TK_RPAREN { upd_e = parse_expr(l, m, a, st, false); }
         parse_expect(l, m, TK_RPAREN, "expected ')' after for update");
         let body = parse_stmt(l, m, a, st, true);
-        return ast_add_stmt(a, StmtNode { kind: STMT_FOR, a: init_stmt, b: test_e, c: upd_e, d: body, flags: (if is_await { SF_AWAIT } else { 0 }), pos: pos });
+        return ast_add_stmt(a, StmtNode { loop_end: l.previous_end, kind: STMT_FOR, a: init_stmt, b: test_e, c: upd_e, d: body, flags: (if is_await { SF_AWAIT } else { 0 }), pos: pos });
     }
 
     let starts_async = l.cur.kind == TK_IDENT && l.cur.atom == ATOM_ASYNC && (l.cur.flags & TF_ESCAPED) == 0;
@@ -1609,7 +1609,7 @@ recursive fn parse_for_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i
     if l.cur.kind != TK_RPAREN { upd_e = parse_expr(l, m, a, st, false); }
     parse_expect(l, m, TK_RPAREN, "expected ')' after for update");
     let body = parse_stmt(l, m, a, st, true);
-    return ast_add_stmt(a, StmtNode { kind: STMT_FOR, a: init_e, b: test_e, c: upd_e, d: body, flags: SF_INIT_EXPR | (if is_await { SF_AWAIT } else { 0 }), pos: pos });
+    return ast_add_stmt(a, StmtNode { loop_end: l.previous_end, kind: STMT_FOR, a: init_e, b: test_e, c: upd_e, d: body, flags: SF_INIT_EXPR | (if is_await { SF_AWAIT } else { 0 }), pos: pos });
 }
 
 fn parse_module_source(l: Lexer&, m: Model&, a: Ast&, from: bool) -> i64, i64 {
@@ -1997,6 +1997,14 @@ fn parse_program(m: Model&, a: Ast&, opts: CompileOptions, offset: i64) {
     var saw_directive = true;
     while l.cur.kind != TK_EOF && !m.has_error {
         let s = parse_stmt(l, m, a, st, false);
+        // Adjacent empty top-level blocks have the same empty completion
+        // as one. Keep the first to terminate the directive prologue.
+        if s >= 0 && a.stmts[s].kind == STMT_BLOCK && a.stmts[s].b == 0 {
+            while l.cur.kind == TK_LBRACE && lex_peek(l, m).kind == TK_RBRACE {
+                lex_next(l, m);
+                lex_next(l, m);
+            }
+        }
         if saw_directive && s >= 0 && a.stmts[s].kind == STMT_EXPR {
             let e = a.stmts[s].a;
             if e >= 0 && a.exprs[e].kind == EXPR_STR && (a.exprs[e].flags & EF_PAREN) == 0 {

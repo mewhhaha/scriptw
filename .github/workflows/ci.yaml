@@ -45,6 +45,14 @@ jobs:
           python3 tests/test_embedding.py
           python3 tests/test_linker.py
 
+      - name: Verify finite source preparation across loops and helper calls
+        run: |
+          cases=language/comments/S7.4_A5.js,language/literals/regexp/S7.8.5_A1.4_T2.js
+          cases="$cases,staging/sm/class/methDefn.js,staging/sm/expressions/octal-literals.js"
+          cases="$cases,staging/sm/expressions/destructuring-array-default-class.js"
+          cases="$cases,staging/sm/regress/regress-610026.js,staging/sm/regress/regress-619003-1.js"
+          python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 2 --timeout 60
+
       - name: Exercise nested allocations with large live caller heaps
         run: |
           cases=built-ins/Function/prototype/toString/built-in-function-object.js

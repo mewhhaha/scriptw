@@ -1577,6 +1577,20 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
                 ir_emit(ir, IR_SOURCE_MATCH, SOURCE_DIRECT, if variant.foreign { 0 } else { -1 }, 0);
                 ir_emit(ir, IR_BR_IF, 0, 0, 0);
             }
+            if variant.units >= 0 {
+                ir_emit(ir, IR_LOCAL_GET, args + skip, 0, 0);
+                ir_emit(ir, IR_SOURCE_UNIT, a.source_args[variant.first], a.source_args[variant.first+1], variant.units);
+                ir_emit(ir, IR_IF, 0, 0, 0);
+                if variant.regex {
+                    ir_emit(ir, IR_LOCAL_GET, args + skip, 0, 0);
+                    ir_emit(ir, IR_SOURCE_REGEX, 0, 0, 0);
+                } else { ir_emit(ir, IR_UNDEF, 0, 0, 0); }
+                ir_emit(ir, IR_LOCAL_SET, out, 0, 0);
+                ir_emit(ir, IR_BR, 3 + guards, 0, 0);
+                ir_emit(ir, IR_END, 0, 0, 0);
+                ir_emit(ir, IR_END, 0, 0, 0);
+                continue;
+            }
             let list_guard = list >= 0 && variant.count > 0 && source_constructor(kind);
             let stored = variant.count - prefix + list_prefix;
             if forwarding || list_guard {

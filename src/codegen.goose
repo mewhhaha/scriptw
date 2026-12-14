@@ -1287,6 +1287,38 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_has_tag_local(b, js_loc_base + op.a, TAG_STR);
                 w_if(b, WT_VOID); w_call(b, rt.fn_throw_unsupported_eval); w_end(b);
             } else { w_call(b, rt.fn_throw_unsupported_eval); w_unreachable(b); }
+        } else if c == IR_SOURCE_UNIT {
+            // The fragments are ASCII. Check both verbatim, then require
+            // exactly one UTF-16 unit between them and a set bit for it.
+            let prefix = model_atom_bytes(m, op.a).len;
+            let suffix = model_atom_bytes(m, op.b).len;
+            let mask = rt_static_str_atom(wm, rt, m, op.c);
+            w_local_set(b, T0);
+            w_has_tag_local(b, T0, TAG_STR);
+            w_if(b, WT_I32);
+                w_local_get(b, T0); w_i32_wrap_i64(b); w_local_tee(b, S0);
+                w_i32_const(b, -1); w_call(b, rt.fn_utf16_at);
+                w_i32_const(b, prefix+suffix+1); w_i32_eq(b);
+                w_if(b, WT_I32);
+                    w_local_get(b, S0); w_i32_const(b, 0); w_i32_const(b, prefix);
+                    w_call(b, rt.fn_str_slice); w_i32_wrap_i64(b);
+                    w_i32_const(b, rt_static_str_atom(wm, rt, m, op.a)); w_call(b, rt.fn_str_eq);
+                    if suffix > 0 {
+                        w_local_get(b, S0); w_i32_const(b, -suffix); w_local_get(b, S0); w_i32_load(b, 0);
+                        w_call(b, rt.fn_str_slice); w_i32_wrap_i64(b);
+                        w_i32_const(b, rt_static_str_atom(wm, rt, m, op.b)); w_call(b, rt.fn_str_eq);
+                        w_i32_and(b);
+                    }
+                    w_local_get(b, S0); w_i32_const(b, prefix); w_call(b, rt.fn_utf16_at);
+                    w_local_tee(b, S1); w_i32_const(b, 3); w_i32_shr_u(b); w_i32_load8_u(b, mask+8);
+                    w_local_get(b, S1); w_i32_const(b, 7); w_i32_and(b); w_i32_shr_u(b);
+                    w_i32_and(b);
+                w_else(b); w_i32_const(b, 0); w_end(b);
+            w_else(b); w_i32_const(b, 0); w_end(b);
+        } else if c == IR_SOURCE_REGEX {
+            w_i32_wrap_i64(b); w_i32_const(b, 1); w_i32_const(b, -1); w_call(b, rt.fn_str_slice);
+            w_push_static_str_atom(b, wm, rt, m, 0);
+            w_call(b, rt.fn_regex_new);
         } else if c == IR_SOURCE_HASH {
             w_call(b, rt.fn_collection_hash); w_i32_const(b, op.a); w_i32_and(b); w_i64_extend_i32_u(b);
         } else if c == IR_SOURCE_BUCKET {

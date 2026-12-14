@@ -280,8 +280,8 @@ fn ee_trim_hint(method: const u8[:], start: i64, out: u8[>..]&) -> bool {
 // Source offsets are bytes, while JavaScript string indexes are UTF-16
 // code units. A slice can retain just one half of a surrogate pair.
 fn ee_slice_hint(method: const u8[:], m: const Model&, a: const Ast&, call: ExprNode, start: i64, path: SourcePath&, out: u8[>..]&) -> bool {
-    if call.c > 2 || out.len > SOURCE_TEXT_LIMIT { return false; }
-    var limits: i64[2] = [0, SOURCE_TEXT_LIMIT];
+    if call.c > 2 || out.len > path.text_limit { return false; }
+    var limits: i64[2] = [0, path.text_limit];
     for i in call.c {
         let n, known = ee_size_hint(m, a, a.ids[call.b + i]);
         if !known || !(n >= -2147483648.0 && n <= 2147483647.0) { return false; }

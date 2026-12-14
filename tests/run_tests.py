@@ -1513,6 +1513,66 @@ print(total);
         False,
     ),
     (
+        "prepared_counted_loops_and_shared_literal_bodies",
+        r"""
+let text = "([";
+for (let i=2; i<=6; ++i) text += "(" + i + " * x),";
+text += "])";
+let x=2;
+print(eval(text).join(","));
+let copy = "x+";
+for (let i=0; i<3; i++) copy += copy;
+copy += copy.slice(0,-1);
+print(eval(copy));
+let values = [];
+for (let i=1; i<=3; i++) {
+    values.push("x+" + i);
+    print(eval(values.join(" + ")));
+}
+const names = ["a","b"];
+let a0=1,b0=2,a1=3,b1=4;
+for (let i=0; i<2; ++i) names.forEach(function(n) { print(eval(n + i)); });
+let previous;
+for (let u=65; u<69; ++u) {
+    const re = eval("/p" + String.fromCharCode(u) + "/");
+    print(re.source, re === previous, re.test("pB"));
+    previous = re;
+}
+let mark=0;
+for (let c=9; c<12; ++c) {
+    eval("//" + String.fromCharCode(c) + "mark++");
+}
+print(mark);
+""",
+        False,
+    ),
+    (
+        "prepared_helper_arguments_and_local_counters",
+        r"""
+var seq=90;
+function invoke(label,options) {
+    let seq=1;
+    const queue=[];
+    queue.push(`"${label}"`);
+    for (const part of queue) {
+        if (!options.skip) { print(eval(`${part} + ${seq}`)); seq++; }
+        print(eval(`${part} + ${seq}`));
+    }
+}
+function dispatch(label, options={}) {
+    let name = `first-${label}`;
+    invoke(name,options);
+    name = `second-${label}`;
+    invoke(name,options);
+}
+globalThis.render = dispatch;
+render("A");
+render("B", {skip:true});
+print(seq);
+""",
+        False,
+    ),
+    (
         "prepared_nested_loops",
         r"""
 function compute(code) {
@@ -4167,6 +4227,13 @@ RangeError
         # A caught runtime-generated string is still unsupported. A
         # hand-thrown error with the same message is an ordinary failure.
         for label, src, outcome in (
+            ("replaced_code_unit", """String.fromCharCode = () => "Z";
+              for (let i=65;i<66;i++) try { eval("/" + String.fromCharCode(i) + "/"); } catch (e) {}""",
+             ("unsupported", "unsupported_dynamic_eval")),
+            ("replaced_source_list", """let code = "";
+              for(let i=0; i<3; ++i) {code += "1+"; break;}
+              code += "0"; try { eval(code); } catch (e) {}""",
+             ("unsupported", "unsupported_dynamic_eval")),
             ("caught_dynamic_source", "try { eval(String(Date.now())); } catch (e) {}", ("unsupported", "unsupported_dynamic_eval")),
             ("user_eval_error", 'throw new EvalError("UnsupportedError: dynamic source evaluation is unsupported in standalone Wasm");', ("fail", "runtime_error")),
         ):

@@ -154,6 +154,8 @@ fn opt_record_op_needs(m: const Model&, ir: IrModule&, op: IrOp) {
     } else if c == IR_BIGINT {
         let _ = ir_intern_str_atom(ir, m, op.a);
         ir.needs |= NEED_BIGINT | NEED_HEAP | NEED_STR | NEED_EXN;
+    } else if c == IR_SOURCE_REGEX {
+        ir.needs |= NEED_REGEX | NEED_OBJ | NEED_STR | NEED_HEAP | NEED_REALM;
     } else if c == IR_REGEX {
         let _ = ir_intern_str_atom(ir, m, op.a);
         let _ = ir_intern_str_atom(ir, m, op.b);

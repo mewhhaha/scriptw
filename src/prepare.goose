@@ -710,6 +710,99 @@ fn ee_index_sources(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, id: i6
     }
 }
 
+// Match only a literal-initialized, increasing counter. A range is a
+// source prediction. Neither the loop nor its effects run at compile time.
+fn ee_index_range(ec: EeChecker&, a: const Ast&, sid: i64) {
+    let stmt = a.stmts[sid];
+    if stmt.a < 0 || stmt.b < 0 || stmt.c < 0 || stmt.d < 0 { return; }
+    let test = a.exprs[stmt.b];
+    let update = a.exprs[stmt.c];
+    if test.kind != EXPR_BINARY || (test.op != BOP_LT && test.op != BOP_LE) ||
+       update.kind != EXPR_UPDATE || update.op != 0 { return; }
+    let target = a.exprs[update.a];
+    let lhs = a.exprs[test.a];
+    let bound = a.exprs[test.b];
+    if target.kind != EXPR_IDENT || lhs.kind != EXPR_IDENT || target.a != lhs.a || bound.kind != EXPR_NUM { return; }
+    var init: i64 = -1;
+    if (stmt.flags & SF_INIT_EXPR) != 0 {
+        let expr = a.exprs[stmt.a];
+        if expr.kind != EXPR_ASSIGN || expr.op != AOP_EQ || (expr.flags & EF_PAT_TARGET) != 0 { return; }
+        if a.exprs[expr.a].kind != EXPR_IDENT || a.exprs[expr.a].a != lhs.a { return; }
+        init = expr.b;
+    } else {
+        let vars = a.stmts[stmt.a];
+        if vars.kind != STMT_VAR || vars.b != 1 { return; }
+        let decl = a.var_decls[vars.a];
+        if decl.pat < 0 || a.pats[decl.pat].kind != PAT_IDENT || a.pats[decl.pat].a != lhs.a { return; }
+        init = decl.init;
+    }
+    if init < 0 || a.exprs[init].kind != EXPR_NUM { return; }
+    let start = a.exprs[init].num;
+    if !(start >= 0.0 && start <= bound.num && bound.num <= 2147483647.0) { return; }
+    let first = start as i64;
+    let last = bound.num as i64;
+    if first as f64 != start || last as f64 != bound.num { return; }
+    let count = last - first + (if test.op == BOP_LE { 1 } else { 0 });
+    if count < 1 || count > 65536 { return; }
+    ec.ranges.push(SourceRange { sid: sid, name: lhs.a, first: first, count: count });
+}
+
+fn ee_in_range(a: const Ast&, r: SourceRange, pos: i64) -> bool {
+    let loop_stmt = a.stmts[r.sid];
+    return a.stmts[loop_stmt.d].pos <= pos && pos < loop_stmt.loop_end;
+}
+
+// Match only literal pieces and the induction variable. Preserve the
+// runtime evaluation and require an exact match for the entire result.
+recursive fn ee_range_piece(m: const Model&, a: const Ast&, id: i64, name: i64, n: i64, depth: i64, out: u8[>..]&) -> bool {
+    if depth > 16 || id < 0 || out.len > SOURCE_TEXT_LIMIT { return false; }
+    let e = a.exprs[id];
+    if e.kind == EXPR_IDENT && e.a == name { ee_number_text(n as f64, out); return true; }
+    if e.kind == EXPR_BINARY && e.op == BOP_ADD {
+        return ee_range_piece(m, a, e.a, name, n, depth + 1, out) &&
+               ee_range_piece(m, a, e.b, name, n, depth + 1, out);
+    }
+    return ee_primitive_text(m, e, out);
+}
+
+fn ee_body_expression(a: const Ast&, r: SourceRange) -> i64 {
+    var body = a.stmts[a.stmts[r.sid].d];
+    if body.kind == STMT_BLOCK && body.b > 0 { body = a.stmts[a.ids[body.a]]; }
+    return if body.kind == STMT_EXPR { body.a } else { -1 };
+}
+
+fn ee_prefix_slice(m: const Model&, a: const Ast&, rhs: ExprNode, name: i64) -> bool {
+    if rhs.kind != EXPR_CALL || rhs.a < 0 { return false; }
+    let method = a.exprs[rhs.a];
+    return method.kind == EXPR_MEMBER && (method.flags & (EF_COMPUTED | EF_PRIVATE)) == 0 &&
+           model_atom_bytes(m, method.b) == "slice" && a.exprs[method.a].kind == EXPR_IDENT &&
+           a.exprs[method.a].a == name;
+}
+
+// A self-append reads the prefix accumulated so far. Reserve the
+// expansion before copying it, using the same budget as String.repeat.
+fn ee_copy_prefix(m: const Model&, a: const Ast&, start: i64, count: i64, slice: i64, path: SourcePath&, out: u8[>..]&) -> bool {
+    if out.len == start { return true; }
+    var length = out.len - start;
+    for i in count {
+        if length > (path.repeat_budget + path.text_limit - start) / 2 { return false; }
+        length *= 2;
+    }
+    let extra = start + length - path.text_limit;
+    if extra > 0 {
+        path.repeat_budget -= extra;
+        path.text_limit += extra;
+    }
+    var prev: u8[>..] = [];
+    for i in count {
+        prev.resize(0, 0);
+        prev.append(out[start..]);
+        if slice >= 0 && !ee_slice_hint("slice", m, a, a.exprs[slice], 0, path, prev) { return false; }
+        out.append(prev[..]);
+    }
+    return true;
+}
+
 // Index the original program once. Looking up potential values by
 // name avoids scanning all declarations and assignments at every site.
 // In particular, do not feed generated script declarations back into
@@ -736,6 +829,7 @@ fn ee_index_source_values(ec: EeChecker&, m: const Model&, a: const Ast&) {
     for i in a.stmts.len {
         let stmt = a.stmts[i];
         if stmt.kind == STMT_FOR_OF && (stmt.flags & 3) != 0 && stmt.a >= 0 { ec.source_loops.push(i); }
+        if stmt.kind == STMT_FOR { ee_index_range(ec, a, i); }
     }
     for i in a.var_decls.len {
         let idx = a.var_decls.len - 1 - i;
@@ -755,11 +849,23 @@ fn ee_index_source_values(ec: EeChecker&, m: const Model&, a: const Ast&) {
                 ec.source_values.push(SourceValue { expr: id, next: ec.call_heads[target.a] });
                 ec.call_heads[target.a] = ec.source_values.len - 1;
             } else if target.kind == EXPR_MEMBER && (target.flags & (EF_COMPUTED | EF_PRIVATE)) == 0 &&
+                      assignment.c == 1 && model_atom_bytes(m, target.b) == "push" {
+                ec.pushes.push(id);
+            } else if target.kind == EXPR_MEMBER && (target.flags & (EF_COMPUTED | EF_PRIVATE)) == 0 &&
                       assignment.c > 0 && ee_element_callback(model_atom_bytes(m, target.b)) {
                 let callback = a.exprs[a.ids[assignment.b]];
-                if callback.kind != EXPR_IDENT || callback.a < 0 { continue; }
+                if (callback.kind != EXPR_IDENT && callback.kind != EXPR_FUNC) || callback.a < 0 { continue; }
                 let array = ee_source_list(a, target.a);
                 if array < 0 || a.exprs[array].b == 0 { continue; }
+                if callback.kind == EXPR_FUNC {
+                    let fn_node = a.funcs[callback.a];
+                    if fn_node.params_len == 0 { continue; }
+                    let pat = a.pats[a.ids[fn_node.params_start]];
+                    if pat.kind != PAT_IDENT || pat.a < 0 { continue; }
+                    ec.source_params.push(SourceParam { array: array, fid: callback.a, next: ec.param_heads[pat.a] });
+                    ec.param_heads[pat.a] = ec.source_params.len - 1;
+                    continue;
+                }
                 // One index entry covers all calls from this iteration.
                 ec.source_values.push(SourceValue { expr: array, next: ec.call_heads[callback.a] });
                 ec.call_heads[callback.a] = ec.source_values.len - 1;
@@ -778,6 +884,17 @@ fn ee_index_source_values(ec: EeChecker&, m: const Model&, a: const Ast&) {
         ec.source_values.push(SourceValue { expr: assignment.b, next: ec.source_heads[lhs.a] });
         ec.source_heads[lhs.a] = ec.source_values.len - 1;
     }
+    // A named helper may be published as a global property and
+    // subsequently called through that property's identifier.
+    for e in a.exprs {
+        if e.kind != EXPR_ASSIGN || e.op != AOP_EQ || (e.flags & EF_PAT_TARGET) != 0 || e.a < 0 || e.b < 0 { continue; }
+        let lhs = a.exprs[e.a];
+        let rhs = a.exprs[e.b];
+        if lhs.kind == EXPR_MEMBER && (lhs.flags & (EF_COMPUTED | EF_PRIVATE)) == 0 && lhs.b >= 0 &&
+           rhs.kind == EXPR_IDENT && rhs.a >= 0 && ec.call_heads[rhs.a] < 0 {
+            ec.call_heads[rhs.a] = ec.call_heads[lhs.b];
+        }
+    }
 }
 
 // A joined source may depend on several literal bindings at once.
@@ -788,6 +905,9 @@ struct SourcePath {
     helper_arg: i64 = -1,
     repeat_budget: i64 = 0,
     text_limit: i64 = SOURCE_TEXT_LIMIT,
+    unit_arg: i64 = -1,
+    unit_at: i64 = -1,
+    max_choices: i64 = 2048,
     choices: i64 = 0,
     product: i64 = 1,
     branches: i64 = 0,
@@ -802,7 +922,7 @@ fn ee_path_choice(path: SourcePath&, id: i64, size: i64) -> i64 {
     for i in path.branches {
         if path.nodes[i] == id { return path.selected[i]; }
     }
-    if size < 1 || size > 2048 / path.product || path.branches == 4 { return -1; }
+    if size < 1 || size > path.max_choices / path.product || path.branches == 4 { return -1; }
     let choice = (path.choices / path.product) % size;
     path.nodes[path.branches] = id;
     path.selected[path.branches] = choice;
@@ -828,6 +948,11 @@ fn ee_join_parameter(ec: const EeChecker&, a: const Ast&, id: i64, path: SourceP
     if best < 0 { return -1; }
     let param = ec.source_params[best];
     let f = a.funcs[param.fid];
+    if param.array >= 0 {
+        let list = a.exprs[param.array];
+        let choice = ee_path_choice(path, -2 - param.fid, list.b);
+        return if choice >= 0 { a.ids[list.a + choice] } else { -1 };
+    }
     index = ec.call_heads[f.name_atom];
     var count: i64 = 0;
     while index >= 0 && count <= 256 {
@@ -867,6 +992,33 @@ fn ee_binding_hint(ec: const EeChecker&, a: const Ast&, site: SourceSite, id: i6
         if e.a < 0 || e.a >= ec.source_heads.len { return -1; }
         let actual = ee_join_parameter(ec, a, id, path);
         if actual >= 0 { return actual; }
+        if site.caller >= 0 {
+            let f = a.funcs[site.caller];
+            if f.source_start <= e.pos && e.pos < f.source_end {
+                var head = ec.source_heads[e.a];
+                var local: i64 = -1;
+                while head >= 0 {
+                    let v = ec.source_values[head];
+                    if v.projected { local = -1; break; }
+                    if v.expr >= 0 && v.expr < id && v.expr > local && a.exprs[v.expr].pos >= f.source_start { local = v.expr; }
+                    head = v.next;
+                }
+                if local >= 0 { return local; }
+            }
+        }
+        if path.branches > 0 {
+            // Trace reads inside a selected argument to the latest earlier
+            // write, keeping related parameters on the same invocation.
+            var head = ec.source_heads[e.a];
+            var prior: i64 = -1;
+            while head >= 0 {
+                let v = ec.source_values[head];
+                if v.projected { prior = -1; break; }
+                if v.expr < id && v.expr > prior { prior = v.expr; }
+                head = v.next;
+            }
+            if prior >= 0 { return prior; }
+        }
         // The text of a function can precede a later initializer which
         // has already run by the time the function is called. Prefer
         // earlier hints, then try the later one. Actual TDZ and binding
@@ -1018,6 +1170,91 @@ fn ee_list_window(ec: const EeChecker&, m: const Model&, a: const Ast&, site: So
     return array;
 }
 
+// A list initialized empty and populated by a single push before a
+// for-of loop gives the loop variable a candidate expression. The
+// runtime iterator and the assembled string are still observed.
+fn ee_pushed_item(ec: const EeChecker&, m: const Model&, a: const Ast&, stmt: StmtNode) -> i64 {
+    if stmt.b < 0 || a.exprs[stmt.b].kind != EXPR_IDENT { return -1; }
+    let name = a.exprs[stmt.b].a;
+    let list = ee_source_list(a, stmt.b);
+    if list < 0 || a.exprs[list].b != 0 { return -1; }
+    var item: i64 = -1;
+    for id in ec.pushes {
+        if id <= list || id >= stmt.b { continue; }
+        let call = a.exprs[id];
+        let member = a.exprs[call.a];
+        let obj = a.exprs[member.a];
+        if obj.kind != EXPR_IDENT || obj.a != name || model_atom_bytes(m, member.b) != "push" { continue; }
+        if item >= 0 { return -1; }
+        item = a.ids[call.b];
+    }
+    return item;
+}
+
+// A plain Boolean data property on a literal argument can distinguish
+// paths through conditional increments. Do not invoke getters or follow
+// prototype chains. Unknown conditions provide no counter prediction.
+fn ee_option_hint(ec: const EeChecker&, a: const Ast&, site: SourceSite, id: i64, path: SourcePath&) -> i64 {
+    if id < 0 { return -1; }
+    let e = a.exprs[id];
+    let invert = e.kind == EXPR_UNARY && e.op == UOP_NOT;
+    let member = if invert { a.exprs[e.a] } else { e };
+    if member.kind != EXPR_MEMBER || (member.flags & (EF_COMPUTED | EF_PRIVATE)) != 0 { return -1; }
+    var base = member.a;
+    for step in 6 {
+        if base < 0 { return -1; }
+        let obj = a.exprs[base];
+        if obj.kind == EXPR_IDENT { base = ee_binding_hint(ec, a, site, base, path); continue; }
+        if obj.kind != EXPR_OBJECT { return -1; }
+        var enabled = false;
+        for i in obj.b {
+            let item = a.props[obj.a + i];
+            if item.kind != PROP_DATA || (item.flags & PF_COMPUTED) != 0 { return -1; }
+            if item.key_atom == member.b {
+                if item.val_expr < 0 || a.exprs[item.val_expr].kind != EXPR_BOOL { return -1; }
+                enabled = a.exprs[item.val_expr].a != 0;
+            }
+        }
+        return if enabled != invert { 1 } else { 0 };
+    }
+    return -1;
+}
+
+struct SourceCounter {
+    name: i64 = -1,
+    start: i64 = 0,
+    end: i64 = 0,
+    delta: i64 = 0,
+    budget: i64 = 256,
+}
+
+// Only standalone ++/-- statements contribute to the predicted offset.
+// Unknown branches and nested loops cannot increase the analysis budget.
+recursive fn ee_count_updates(ec: const EeChecker&, m: const Model&, a: const Ast&, site: SourceSite, sid: i64, counter: SourceCounter&, path: SourcePath&) {
+    if sid < 0 || counter.budget == 0 { return; }
+    counter.budget -= 1;
+    let stmt = a.stmts[sid];
+    if stmt.pos >= counter.end { return; }
+    if stmt.kind == STMT_BLOCK {
+        for j in stmt.b {
+            if counter.budget == 0 { return; }
+            ee_count_updates(ec, m, a, site, a.ids[stmt.a+j], counter, path);
+        }
+    } else if stmt.kind == STMT_FOR_OF && ee_pushed_item(ec, m, a, stmt) >= 0 {
+        ee_count_updates(ec, m, a, site, stmt.c, counter, path);
+    } else if stmt.kind == STMT_IF {
+        let branch = ee_option_hint(ec, a, site, stmt.a, path);
+        if branch >= 0 { ee_count_updates(ec, m, a, site, if branch == 1 { stmt.b } else { stmt.c }, counter, path); }
+    } else if stmt.kind == STMT_EXPR && stmt.a >= 0 && stmt.pos > counter.start {
+        let update = a.exprs[stmt.a];
+        if update.kind != EXPR_UPDATE || update.a < 0 { return; }
+        let target = a.exprs[update.a];
+        if target.kind == EXPR_IDENT && target.a == counter.name {
+            counter.delta += if update.op == 0 { 1 } else { -1 };
+        }
+    }
+}
+
 recursive fn ee_join_text(ec: const EeChecker&, m: const Model&, a: const Ast&, site: SourceSite, id: i64, path: SourcePath&, depth: i64, out: u8[>..]&) -> bool {
     if id < 0 || depth > 32 || path.remaining == 0 || out.len > path.text_limit { return false; }
     path.remaining -= 1;
@@ -1035,16 +1272,62 @@ recursive fn ee_join_text(ec: const EeChecker&, m: const Model&, a: const Ast&, 
             path.helper_param = name;
             return ok;
         }
+        if site.depth == 0 {
+            for r in ec.ranges {
+                if r.name == e.a && ee_in_range(a, r, e.pos) {
+                    let choice = ee_path_choice(path, a.stmts[r.sid].c, r.count);
+                    if choice < 0 { return false; }
+                    ee_number_text((r.first + choice) as f64, out);
+                    return true;
+                }
+            }
+        }
+        if site.depth == 0 && ec.pushes.len > 0 {
+            for sid in ec.source_loops {
+                let stmt = a.stmts[sid];
+                let pat = a.pats[stmt.a];
+                if pat.kind != PAT_IDENT || pat.a != e.a || stmt.pos >= e.pos || stmt.loop_end <= e.pos { continue; }
+                let item = ee_pushed_item(ec, m, a, stmt);
+                if item >= 0 { return ee_join_text(ec, m, a, site, item, path, depth+1, out); }
+            }
+        }
+        let start = out.len;
         let value = ee_binding_hint(ec, a, site, id, path);
+        if value >= 0 && a.exprs[value].kind == EXPR_NUM && site.caller >= 0 && site.depth == 0 {
+            let owner = a.funcs[site.caller];
+            let init = a.exprs[value];
+            if owner.source_start <= init.pos && init.pos < e.pos && e.pos < owner.source_end {
+                var counter = SourceCounter { name: e.a, start: init.pos, end: e.pos };
+                ee_count_updates(ec, m, a, site, owner.body_stmt, counter, path);
+                ee_number_text(init.num + counter.delta as f64, out);
+                return true;
+            }
+        }
         if !ee_join_text(ec, m, a, site, value, path, depth + 1, out) { return false; }
-        // Try each syntactic append once, in source order. This never
-        // unrolls loops or mutates a binding. Only exact text can match.
+        // Each append contributes a literal piece or a bounded series.
         if site.depth == 0 && e.a >= 0 && e.a < ec.append_heads.len {
             var next = ec.append_heads[e.a];
             while next >= 0 {
                 let append = ec.source_values[next];
                 if append.expr >= id { break; }
-                if append.expr > value && !ee_join_text(ec, m, a, site, a.exprs[append.expr].b, path, depth + 1, out) { return false; }
+                if append.expr > value {
+                    var series = SourceRange {};
+                    for r in ec.ranges {
+                        if r.count <= 4096 && ee_body_expression(a, r) == append.expr && e.pos >= a.stmts[r.sid].loop_end { series = r; break; }
+                    }
+                    let right = a.exprs[append.expr].b;
+                    let rhs = a.exprs[right];
+                    if rhs.kind == EXPR_IDENT && rhs.a == e.a {
+                        let copies = if series.sid >= 0 { series.count } else { 1 };
+                        if !ee_copy_prefix(m, a, start, copies, -1, path, out) { return false; }
+                    } else if series.sid >= 0 {
+                        for j in series.count {
+                            if !ee_range_piece(m, a, right, series.name, series.first + j, 0, out) { return false; }
+                        }
+                    } else if ee_prefix_slice(m, a, rhs, e.a) {
+                        if !ee_copy_prefix(m, a, start, 1, right, path, out) { return false; }
+                    } else if !ee_join_text(ec, m, a, site, right, path, depth + 1, out) { return false; }
+                }
                 next = append.next;
             }
         }
@@ -1070,6 +1353,12 @@ recursive fn ee_join_text(ec: const EeChecker&, m: const Model&, a: const Ast&, 
         }
         if method.kind != EXPR_MEMBER || method.a < 0 || (method.flags & (EF_COMPUTED | EF_PRIVATE)) != 0 { return false; }
         let name = model_atom_bytes(m, method.b);
+        if name == "fromCharCode" && e.c == 1 && path.unit_arg < 0 && out.len > 0 && out[0] == '/' &&
+           a.exprs[method.a].kind == EXPR_IDENT && a.exprs[method.a].a == ATOM_STRING {
+            path.unit_arg = a.ids[e.b];
+            path.unit_at = out.len;
+            return true;
+        }
         if name == "join" || name == "stringify" {
             let json = name == "stringify";
             let base = a.exprs[method.a];
@@ -1079,6 +1368,29 @@ recursive fn ee_join_text(ec: const EeChecker&, m: const Model&, a: const Ast&, 
                 return ee_quoted_hint(model_atom_bytes(m, a.exprs[arg].a), out);
             }
             let array = ee_list_window(ec, m, a, site, arg, path);
+            if !json && site.depth == 0 && base.kind == EXPR_IDENT && array.kind == EXPR_ARRAY && array.b == 0 &&
+               (e.c == 0 || (e.c == 1 && a.exprs[a.ids[e.b]].kind == EXPR_STR)) {
+                for r in ec.ranges {
+                    if !ee_in_range(a, r, e.pos) { continue; }
+                    let head = ee_body_expression(a, r);
+                    if head < 0 || head >= id { continue; }
+                    let push = a.exprs[head];
+                    if push.kind != EXPR_CALL || push.c != 1 || push.a < 0 { continue; }
+                    let member = a.exprs[push.a];
+                    if member.kind != EXPR_MEMBER || (member.flags & (EF_COMPUTED | EF_PRIVATE)) != 0 ||
+                       model_atom_bytes(m, member.b) != "push" || a.exprs[member.a].kind != EXPR_IDENT || a.exprs[member.a].a != base.a { continue; }
+                    let last = ee_path_choice(path, a.stmts[r.sid].c, r.count);
+                    if last < 0 { return false; }
+                    for j in last + 1 {
+                        if j > 0 {
+                            if e.c == 0 { out.push(','); }
+                            else { out.append(model_atom_bytes(m, a.exprs[a.ids[e.b]].a)); }
+                        }
+                        if !ee_range_piece(m, a, a.ids[push.b], r.name, r.first + j, 0, out) { return false; }
+                    }
+                    return true;
+                }
+            }
             return ee_array_text(m, a, array, e, json, out);
         }
         if name == "toString" && e.c == 0 {
@@ -1159,6 +1471,106 @@ recursive fn ee_join_text(ec: const EeChecker&, m: const Model&, a: const Ast&, 
     return false;
 }
 
+// A single code unit can have tens of thousands of statically known
+// values. Compile the exact set into bitmaps instead of emitting one
+// closure and one string comparison per variant. Only empty programs
+// and standalone unflagged RegExp literals share executable code.
+// All exceptions take the ordinary parse/resolve/lower path.
+fn ee_unit_number(text: const u8[:]) -> i64 {
+    if text.len == 0 || text.len > 16 { return -1; }
+    var radix: i64 = 10;
+    var at: i64 = 0;
+    if text.len > 2 && text[0] == '0' && (text[1] == 'x' || text[1] == 'X') { radix = 16; at = 2; }
+    var n: i64 = 0;
+    while at < text.len {
+        if !lex_is_hex(text[at]) { return -1; }
+        let digit = lex_hex_val(text[at]);
+        if digit >= radix { return -1; }
+        n = n * radix + digit;
+        if n > 65535 { return -1; }
+        at += 1;
+    }
+    return n;
+}
+
+fn ee_unit_sources(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, path: SourcePath, text: const u8[:]) {
+    if path.unit_arg < 0 || path.product != 1 || path.unit_at < 1 || path.unit_at > text.len ||
+       text.len > 128 || text[0] != '/' || site.depth != 0 || site.kind != SOURCE_DIRECT ||
+       site.adapter != 0 || ec.unit_budget <= 0 { return; }
+    for byte in text { if byte >= 128 { return; } }
+    var empty: u8[>..] = [];
+    var regex: u8[>..] = [];
+    var seen: u8[>..] = [];
+    empty.resize(8192, 0);
+    regex.resize(8192, 0);
+    seen.resize(8192, 0);
+    var exceptions: i64[>..] = [];
+    var probe = Model {};
+    model_init(probe);
+    var check = EeChecker {};
+    var digits: u8[>..] = [];
+    var choice: i64 = 0;
+    var limit: i64 = 1;
+    var have_empty = false;
+    var have_regex = false;
+    while choice < limit {
+        if ec.unit_budget == 0 { return; }
+        ec.unit_budget -= 1;
+        var unit = SourcePath { text_limit: 16, choices: choice, max_choices: 65536 };
+        digits.resize(0, 0);
+        if !ee_join_text(ec, m, a, site, path.unit_arg, unit, 0, digits) { return; }
+        let cu = ee_unit_number(digits[..]);
+        if cu < 0 { return; }
+        limit = unit.product;
+        choice += 1;
+        let slot = cu >> 3;
+        let bit = (1 << (cu & 7)) as! u8;
+        if (seen[slot] & bit) != 0 { continue; }
+        seen[slot] |= bit;
+        probe.src.resize(0, 0);
+        probe.src.append(text[..path.unit_at]);
+        lex_push_utf8(probe.src, cu);
+        probe.src.append(text[path.unit_at..]);
+        var l = Lexer {};
+        l.cur = lex_scan_one(l, probe);
+        if !probe.has_error && l.cur.kind == TK_EOF {
+            empty[slot] |= bit;
+            have_empty = true;
+            continue;
+        }
+        if !probe.has_error && l.cur.start == 0 && (l.cur.kind == TK_SLASH || l.cur.kind == TK_DIV_ASSIGN) {
+            lex_rescan_regex(l, probe);
+            if !probe.has_error && l.cur.end == probe.src.len && l.cur.aux_atom == 0 &&
+               ee_regex_literal(check, probe, l.cur.atom, l.cur.aux_atom) {
+                regex[slot] |= bit;
+                have_regex = true;
+                continue;
+            }
+        }
+        probe.has_error = false;
+        probe.diags.resize(0, Diagnostic {});
+        probe.diag_bytes.resize(0, 0);
+        if exceptions.len == 32 { return; }
+        exceptions.push(model_intern(m, probe.src[..]));
+    }
+    for atom in exceptions {
+        let args: i64[1] = [atom];
+        ee_add_source(ec, m, a, site, args[..], true);
+    }
+    let before = model_intern(m, text[..path.unit_at]);
+    let after = model_intern(m, text[path.unit_at..]);
+    for i in 2 {
+        if (i == 0 && !have_empty) || (i == 1 && !have_regex) { continue; }
+        let mask = if i == 0 { model_intern(m, empty[..]) } else { model_intern(m, regex[..]) };
+        let first = a.source_args.len;
+        a.source_args.push(before);
+        a.source_args.push(after);
+        a.exprs[site.eid].source_kind = SOURCE_DIRECT as i32;
+        a.exprs[site.eid].source_count += 1;
+        a.prepared.push(PreparedSource { units: mask, regex: i == 1, first: first, count: 2 });
+    }
+}
+
 fn ee_joined_sources(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite) {
     let call = ee_source_args(a, site);
     let count = if source_constructor(site.kind) { call.c } else { 1 };
@@ -1220,6 +1632,10 @@ fn ee_join_ids(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, ids: const 
                     if !source_constructor(site.kind) || !ee_constructor_text(m, a, ids[i], buffer) { break; }
                 }
                 if buffer.len > path.text_limit { break; }
+            }
+            if path.unit_arg >= 0 {
+                if count == 1 { ee_unit_sources(ec, m, a, site, path, buffer[..]); }
+                return;
             }
             total += buffer.len;
             // Keep the larger cross product for small sources only.

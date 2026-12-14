@@ -62,7 +62,15 @@ struct SourceValue {
     next: i64 = -1,
 }
 
+struct SourceRange {
+    sid: i64 = -1,
+    name: i64 = -1,
+    first: i64 = 0,
+    count: i64 = 0,
+}
+
 struct SourceParam {
+    array: i64 = -1,
     fid: i64 = -1,
     slot: i64 = -1,
     next: i64 = -1,
@@ -75,6 +83,7 @@ struct SourceProjection {
 
 root struct EeChecker {
     // Shared across speculative calls, including unsuccessful predictions.
+    unit_budget: i64 = 262144,
     repeat_budget: i64 = 33554432,
     bound_calls: i64[>..] = [],
     bound_chain: i64[>..] = [],
@@ -87,6 +96,8 @@ root struct EeChecker {
     source_heads: i64[>..] = [],
     append_heads: i64[>..] = [],
     source_values: SourceValue[>..] = [],
+    pushes: i64[>..] = [],
+    ranges: SourceRange[>..] = [],
     source_loops: i64[>..] = [],
     eval_member: bool = false,
     aliases: i64[>..] = [],

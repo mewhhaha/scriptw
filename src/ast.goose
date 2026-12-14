@@ -221,6 +221,8 @@ const FN_EVAL: i64 = 2048;
 const FN_GLOBAL_SOURCE: i64 = 4096;
 
 struct PreparedSource {
+    units: i64 = -1, // prevalidated code-unit set between two literal source fragments
+    regex: bool = false,
     bound_shape: i64 = -1, // a.ids stores depth and arity of each bound wrapper
     alternative: i64 = 0, // alternate grammar selected by intrinsic identity
     foreign: bool = false, // bare eval bound to another realm’s intrinsic
@@ -258,7 +260,7 @@ const RESOURCE_SYNC: i64 = 1;
 const RESOURCE_ASYNC: i64 = 2;
 
 struct StmtNode {
-    loop_end: i64 = -1, // extent of a for-in/of body for source inference
+    loop_end: i64 = -1, // extent of a for loop body for source inference
     module_format: i64 = 0,
     resource: i64 = 0, // A using binding otherwise has const semantics.
     kind: i64 = 0,
