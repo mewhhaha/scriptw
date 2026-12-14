@@ -1932,7 +1932,11 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
 
     if e.kind == EXPR_OBJECT {
         let capacity = low_record_capacity(a, e);
-        ir_emit(ir, IR_NEW_OBJ, capacity, 0, 0);
+        let keys = ir.record_keys.len;
+        if capacity != 0 {
+            for i in e.b { ir.record_keys.push(a.props[e.a+i].key_atom); }
+        }
+        ir_emit(ir, IR_NEW_OBJ, capacity, keys, ir.record_keys.len - keys);
         var home: i64 = 0;
         for i in e.b {
             let k = a.props[e.a+i].kind;

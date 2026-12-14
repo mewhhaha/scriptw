@@ -955,6 +955,72 @@ try { new f(); } catch(e) { print(e.name); }
         False,
     ),
     (
+        "record_shape_read_write_and_invalidation",
+        """
+function read(o) { return o.credits; }
+function write(o, x) { "use strict"; return o.credits = x; }
+function bump(o) { o.points += 2; return o.points; }
+const a = {name:"a", credits:1, points:2};
+const b = {name:"b", credits:5, points:7, extra:true};
+const other = {name:"x", unrelated:44};
+for (const x of [a, b, other, {name:"short"}]) {
+    print(read(x), write(x, 11), read(x), x.unrelated);
+}
+print(bump(a), bump(b), JSON.stringify(a));
+let trace = "";
+function replace() {
+    Object.defineProperty(a, "credits", {
+        get() {trace += "g"; return 33;},
+        set(v) {trace += "s"+v;}, enumerable:false, configurable:true
+    });
+    return 17;
+}
+print(a.credits = replace(), read(a), trace, JSON.stringify(a));
+delete b.credits;
+Object.setPrototypeOf(b, {get credits(){return 42;}});
+print(read(b), JSON.stringify(b));
+Object.freeze(a);
+try { bump(a); } catch(e) {print(e.name);}
+print(a.points);
+const c = Object.freeze({onlyHere: 3});
+function strictSet(o) {"use strict"; o.onlyHere = 4;}
+try { strictSet(c); } catch(e) {print(e.name);}
+print(c.onlyHere);
+""",
+        False,
+    ),
+    (
+        "record_json_layout_and_live_hooks",
+        r"""
+const inner = {v:3};
+const data = {a:undefined, b:0, c:inner, d:Symbol("d"), e:"hi"};
+print(JSON.stringify(data), JSON.stringify(data, ["e","b","a"]));
+print(JSON.stringify(data, null, 2));
+print(JSON.stringify({n:1, "2":"second", "1":"first", "a\n":3, "é":4, '"':5}));
+const own = {toJSON: function(k) {return "key="+k;}};
+print(JSON.stringify({a:own, b:1}));
+let events = "";
+Object.defineProperty(Object.prototype, "toJSON", {
+    configurable:true, get(){ events += this === inner ? "i" : "o"; return undefined; }
+});
+print(JSON.stringify(data), events);
+delete Object.prototype.toJSON;
+const later = {s:1};
+const obj = {first: {toJSON: function(){
+    Object.defineProperty(later, "toJSON", {value:()=>8});
+    delete obj.drop;
+    Object.defineProperty(obj,"last",{get(){return 99;}});
+    obj.extra = "new";
+    return 7;
+}}, drop:2, later, last:4};
+print(JSON.stringify(obj));
+try { JSON.stringify({value:123n}); } catch(e) { print(e.name); }
+const cycle = {back:null}; cycle.back = cycle;
+try { JSON.stringify(cycle); } catch(e) { print(e.name); }
+""",
+        False,
+    ),
+    (
         "json_record_slots_after_reentrant_changes",
         """
 const value = {a:1, b:2, c:3, d:4, e:5};

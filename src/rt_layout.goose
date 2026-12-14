@@ -75,6 +75,10 @@ const GC_BIN_BYTES: i64 = GC_LARGE_BASE + 23 * 4;
 const OK_SHADOW_REALM: i64 = 55;
 const OK_REGISTRY: i64 = 54;
 const OK_WEAK_REF: i64 = 26;
+// Ordinary records carry a static layout address at +24 while this bit
+// is set. Only data writes, prototype changes and integrity changes may
+// preserve it. No static layout ever points into the managed heap.
+const OF_RECORD: i64 = 32768;
 const OF_EVAL_ENV: i64 = 16384;
 const OF_DERIVED: i64 = 8192;
 const OF_GENERATOR: i64 = 2048;
@@ -154,6 +158,7 @@ const PROP_ARG_CELL: i64 = 36;
 // Two four-byte buckets per slot keep the load factor at or below 1/2.
 const PROP_INDEX_MIN: i64 = 32;
 const PROP_ENTRY_SIZE: i64 = 40;
+const RECORD_VALUE_OFFSET: i64 = 48 + 8; // header + first entry's value
 const PDF_WRITABLE: i64 = 1;
 const PDF_ENUM: i64 = 2;
 const PDF_CONFIG: i64 = 4;
@@ -1407,6 +1412,9 @@ root struct RtPlan {
 
     // Static string memory layout (pointer to string header in linear memory, by atom ID).
     atom_ptr: i64[>..] = [],
+    record_shapes: i64[>..] = [],
+    field_shapes: i64[>..] = [],
+    field_offsets: i64[>..] = [],
     static_fills: u8[>..] = [],
     // Static raw print-line memory layout: offset & byte length (for direct WASI print fast path).
     print_lit_ptr: i64[>..] = [],

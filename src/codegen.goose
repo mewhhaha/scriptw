@@ -329,6 +329,118 @@ fn cg_literal_data(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&,
     return addr;
 }
 
+// Intern ordered literal keys once per module. The first two words and
+// the key vector match the ordinary JSON key snapshot. The second word
+// points at prequoted key tokens when all names are safe for that path.
+fn cg_record_shapes(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&) {
+    if ir.record_keys.len == 0 { return; }
+    rt.record_shapes.resize(ir.record_keys.len, 0);
+    rt.field_shapes.resize(m.atoms.len, 0);
+    rt.field_offsets.resize(m.atoms.len, 0);
+    var size: i64 = 16;
+    while size < ir.record_keys.len * 2 { size *= 2; }
+    var buckets: i64[>..] = [];
+    buckets.resize(size, -1);
+    for pos in ir.ops.len {
+        let op = ir.ops[pos];
+        if op.code != IR_NEW_OBJ || op.c == 0 { continue; }
+        var hash = op.c;
+        for i in op.c { hash = (hash * 31 + ir.record_keys[op.b+i]) & (size - 1); }
+        while buckets[hash] >= 0 {
+            let prev = ir.ops[buckets[hash]];
+            var same = prev.c == op.c;
+            if same {
+                for i in op.c {
+                    if ir.record_keys[prev.b+i] != ir.record_keys[op.b+i] { same = false; break; }
+                }
+            }
+            if same { rt.record_shapes[op.b] = rt.record_shapes[prev.b]; break; }
+            hash = (hash + 1) & (size - 1);
+        }
+        if rt.record_shapes[op.b] != 0 { continue; }
+        buckets[hash] = pos;
+        // Long, escaped and possible array-index keys use the generic
+        // serializer. A nonzero token pointer also certifies that a
+        // lookup for toJSON must start at the prototype.
+        var tokens = true;
+        for i in op.c {
+            let name = model_atom_bytes(m, ir.record_keys[op.b+i]);
+            if name == "toJSON" || name.len > 80 { tokens = false; }
+            if name.len > 0 && name[0] >= '0' && name[0] <= '9' { tokens = false; }
+            for ch in name {
+                if ch < 32 || ch >= 127 || ch == 34 || ch == 92 { tokens = false; break; }
+            }
+        }
+        var bytes: u8[>..] = [];
+        bytes.resize(8 + op.c * (if tokens { 16 } else { 8 }), 0);
+        bytes[0] = op.c as! u8;
+        for i in op.c {
+            let atom = ir.record_keys[op.b+i];
+            let key = TAG_STR | rt_static_str_atom(wm, rt, m, atom);
+            for j in 8 { bytes[8 + i*8 + j] = ((key >> (8*j)) & 255) as! u8; }
+            if tokens {
+                var text: u8[>..] = [];
+                text.push(34); text.append(model_atom_bytes(m, atom)); text.push(34); text.push(58);
+                let token = TAG_STR | rt_static_str(wm, rt, m, text[..]);
+                for j in 8 { bytes[8 + (op.c+i)*8 + j] = ((token >> (8*j)) & 255) as! u8; }
+            }
+        }
+        let addr = rt_align8(rt.data_end);
+        if tokens {
+            let start = addr + 8 + op.c*8;
+            for j in 4 { bytes[4+j] = ((start >> (8*j)) & 255) as! u8; }
+        }
+        wm_add_data(wm, addr, bytes[..]);
+        rt.data_end = addr + bytes.len;
+        rt.record_shapes[op.b] = addr;
+        for i in op.c {
+            let atom = ir.record_keys[op.b+i];
+            // Distinguish a unique layout from a common offset across
+            // layouts. Conflicting offsets retain the dynamic slot cache.
+            if rt.field_shapes[atom] == 0 {
+                rt.field_shapes[atom] = addr;
+                rt.field_offsets[atom] = RECORD_VALUE_OFFSET + i * PROP_ENTRY_SIZE;
+            } else {
+                rt.field_shapes[atom] = -1;
+                if rt.field_offsets[atom] != RECORD_VALUE_OFFSET + i * PROP_ENTRY_SIZE { rt.field_offsets[atom] = 0; }
+            }
+        }
+    }
+}
+
+// Open a result block for a guarded load or store. The caller emits
+// the generic operation on a miss and closes the block. The exact flag
+// check excludes frozen and sealed objects, including after RHS evaluation.
+fn cg_record_access(b: u8[>..]&, rt: const RtPlan&, atom: i64, receiver: i64, value: i64, ptr: i64, write: bool) -> bool {
+    if atom < 0 || atom >= rt.field_shapes.len || rt.field_offsets[atom] == 0 { return false; }
+    if !write { w_local_set(b, receiver); }
+    w_block(b, WT_I64); w_block(b, WT_VOID);
+        w_has_tag_local(b, receiver, TAG_OBJ); w_i32_eqz(b); w_br_if(b, 0);
+        w_local_get(b, receiver); w_i32_wrap_i64(b); w_local_tee(b, ptr);
+        if rt.field_shapes[atom] > 0 {
+            w_i64_load(b, 20);
+            w_i64_const(b, (rt.field_shapes[atom] << 32) | OF_RECORD); w_i64_ne(b); w_br_if(b, 0);
+        } else {
+            // Different shapes agree on this offset. Check the actual
+            // slot since an unrelated record may reach the same site.
+            w_i32_load(b, 20); w_i32_const(b, OF_RECORD); w_i32_ne(b); w_br_if(b, 0);
+            let slot = (rt.field_offsets[atom] - RECORD_VALUE_OFFSET) / PROP_ENTRY_SIZE;
+            if slot > 0 {
+                w_local_get(b, ptr); w_i32_load(b, 12); w_i32_const(b, slot); w_i32_le_u(b); w_br_if(b, 0);
+            }
+            w_local_get(b, ptr); w_i64_load(b, rt.field_offsets[atom] - 8);
+            w_i64_const(b, TAG_STR | rt.atom_ptr[atom]); w_i64_ne(b); w_br_if(b, 0);
+        }
+        w_local_get(b, ptr);
+        if write {
+            w_local_get(b, value); w_i64_store(b, rt.field_offsets[atom]); w_local_get(b, value);
+        } else { w_i64_load(b, rt.field_offsets[atom]); }
+        w_br(b, 1);
+    w_end(b);
+    if !write { w_local_get(b, receiver); }
+    return true;
+}
+
 // Compile one IrFunc into a Wasm function body (either generic `ty_js_fn` or direct fast-entry).
 fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&, fid: i64, is_fast: bool, fast_k: i64) {
     let f = ir.funcs[fid];
@@ -873,7 +985,12 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_end(b);
         } else if c == IR_NEW_OBJ {
             if op.a == 0 { w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); }
-            else { w_i32_const(b, op.a); w_call(b, rt.fn_new_record); }
+            else {
+                w_i32_const(b, op.a); w_call(b, rt.fn_new_record);
+                w_local_tee(b, T0); w_i32_wrap_i64(b);
+                w_i64_const(b, (rt.record_shapes[op.b] << 32) | OF_RECORD); w_i64_store(b, 20);
+                w_local_get(b, T0);
+            }
         } else if c == IR_TEMPLATE {
             // Template identity belongs to a syntactic site, including
             // when several closures execute code for the same site.
@@ -955,6 +1072,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_i64_const(b, JS_UNDEF);
             w_end(b);
         } else if c == IR_PROP_GET {
+            let shaped = cg_record_access(b, rt, op.a, T0, T1, S0, false);
             cg_key(b, wm, rt, m, op.a, js_loc_base);
             var cached = false;
             if op.a < PRIVATE_KEY && op.a != ATOM_LENGTH {
@@ -967,9 +1085,11 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 rt.data_end = slot + 4;
                 w_i32_const(b, slot); w_call(b, rt.fn_cached_get);
             } else { w_call(b, rt.fn_prop_get); }
+            if shaped { w_end(b); }
         } else if c == IR_PROP_SET {
             w_local_set(b, T1);
             w_local_set(b, T0);
+            let shaped = op.c == 0 && cg_record_access(b, rt, op.a, T0, T1, S0, true);
             if op.c != 0 {
                 cg_key(b, wm, rt, m, op.a, js_loc_base); w_local_get(b, T0); w_call(b, rt.fn_in);
                 if op.b != 0 {
@@ -982,6 +1102,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_local_get(b, T1);
             w_i32_const(b, op.b);
             w_call(b, rt.fn_prop_set);
+            if shaped { w_end(b); }
         } else if c == IR_PROP_DEL || c == IR_ELEM_DEL {
             if c == IR_PROP_DEL { w_push_static_str_atom(b, wm, rt, m, op.a); }
             w_call(b, rt.fn_prop_del);
@@ -2663,6 +2784,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     }
     emit_rt_call_builtin(wm, rt, m);
 
+    cg_record_shapes(wm, rt, m, ir);
     // 8. Emit all compiled JavaScript functions (fast-entry + generic wrapper when eligible).
     for fid in ir.funcs.len {
         if rt.js_fast_funcs[fid] >= 0 {

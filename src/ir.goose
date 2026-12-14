@@ -81,7 +81,7 @@ const IR_INC_VAL: i64 = 72;     // JSVal -> ToNumber(v) + 1
 const IR_DEC_VAL: i64 = 73;     // JSVal -> ToNumber(v) - 1
 
 // Objects, arrays, properties, iteration.
-const IR_NEW_OBJ: i64 = 80;     // a = initial inline property capacity, zero for generic objects
+const IR_NEW_OBJ: i64 = 80;     // a = capacity, b/c = ordered record key range (zero count for generic objects)
 const IR_TEMPLATE: i64 = 150; // a = cooked/raw atom pairs, b = segment count, c = cache upvalue + 1 or 0 for static
 const IR_NEW_ARR: i64 = 81;     // a = initial capacity hint
 const IR_ARR_PUSH: i64 = 82;    // [arr, val] -> [arr]
@@ -272,6 +272,7 @@ struct IrLiteral {
 
 root struct IrModule {
     empty_constructors: i64 = -1,
+    record_keys: i64[>..] = [],
     literals: IrLiteral[>..] = [],
     deferred_deps: DeferredDependency[>..] = [],
     has_defer: bool = false,

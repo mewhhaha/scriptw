@@ -842,6 +842,13 @@ fn emit_create_data(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     wm_set_func_body(wm, rt.fn_create_data, 2, 1, 0, b[..]);
 }
 
+// Fall back to the ordinary table on descriptor or key changes.
+// Keep the original table live so aliases and callback mutations agree.
+fn w_forget_record(b: u8[>..]&, obj: i64) {
+    w_local_get(b, obj); w_local_get(b, obj); w_i32_load(b, 20);
+    w_i32_const(b, ~OF_RECORD); w_i32_and(b); w_i32_store(b, 20);
+}
+
 // rt_prop_def_raw(obj_ptr: i32, key_val: i64, val: i64, pflags: i32) -> void
 // Sets or appends own property entry cleanly (growing table if needed).
 fn emit_rt_prop_def_raw(wm: WasmModule&, rt: const RtPlan&) {
@@ -854,6 +861,7 @@ fn emit_rt_prop_def_raw(wm: WasmModule&, rt: const RtPlan&) {
 
     w_local_get(b, 0); w_local_get(b, 1); w_call(b, rt.fn_prop_find_own); w_local_tee(b, 4);
     w_if(b, WT_VOID);
+        w_forget_record(b, 0);
         // An accessor definition detaches the mapping. A data definition
         // updates the shared value before possibly making it read-only.
         w_local_get(b, 4); w_i32_load(b, PROP_ARG_CELL);
@@ -889,6 +897,7 @@ fn emit_rt_prop_def_raw(wm: WasmModule&, rt: const RtPlan&) {
     // The key is normalized and known absent. Realm method tables
     // can enter here directly. Keep growth and indexing shared.
     b.clear();
+    w_forget_record(b, 0);
     w_local_get(b, 0); w_i32_load(b, 12); w_local_set(b, 5);
     w_local_get(b, 0); w_i32_load(b, 16); w_local_set(b, 6);
     w_local_get(b, 5); w_local_get(b, 6); w_i32_ge_u(b);
@@ -1844,6 +1853,7 @@ fn emit_rt_prop_del(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 3); w_i32_load(b, 32); w_i32_const(b, PDF_CONFIG); w_i32_and(b); w_i32_eqz(b);
         w_i32_or(b);
         w_if(b, WT_VOID); w_i64_const(b, JS_FALSE); w_return(b); w_end(b);
+        w_forget_record(b, 2);
         w_local_get(b, 3); w_local_get(b, 3); w_i32_load(b, 32); w_i32_const(b, PDF_DELETED); w_i32_or(b); w_i32_store(b, 32);
     w_end(b);
     w_i64_const(b, JS_TRUE);
