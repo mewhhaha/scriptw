@@ -47,6 +47,35 @@ import rt_from;
 import rt_module;
 import rt_plain;
 
+// Only closed scalar code can discard the locale services. Check every
+// compiled body, including nested functions. There is no property lookup,
+// receiver access or dynamic scope in this subset. Calls must name
+// a declared function. Only script-declared globals are accessible.
+// Call hints by themselves are insufficient because a global function can be reassigned.
+fn cg_closed_scalars(ir: const IrModule&, atom_count: i64) -> bool {
+    if ir.is_module { return false; }
+    var globals: bool[>..] = [];
+    for op in ir.ops {
+        let c = op.code;
+        if c == IR_GLOBAL_DECL {
+            if globals.len == 0 { globals.resize(atom_count, false); }
+            globals[op.a] = true;
+            continue;
+        }
+        if c == IR_GLOBAL_GET || c == IR_GLOBAL_SET {
+            if op.a < 0 || op.a >= globals.len || !globals[op.a] { return false; }
+            continue;
+        }
+        if (c >= IR_NOP && c <= IR_BIGINT) || c == IR_TDZ_VAL || c == IR_POP || c == IR_DUP ||
+           (c >= IR_LOCAL_GET && c <= IR_CHECK_TDZ) || c == IR_ARG_GET || c == IR_ARG_COUNT ||
+           (c >= IR_ADD && c <= IR_GE) || (c >= IR_NEG && c <= IR_DEC_VAL) ||
+           c == IR_CLOSURE || (c == IR_CALL && op.b > 0) || c == IR_CALLEE || c == IR_GEN_START ||
+           c == IR_PRINT_STR_LIT || c == IR_PRINT_ARGS || (c >= IR_BLOCK && c <= IR_RETURN) { continue; }
+        return false;
+    }
+    return true;
+}
+
 // Detect whether the module can use the zero-runtime minimal WASI fast path.
 fn cg_is_minimal_wasi(ir: const IrModule&) -> bool {
     if ir.funcs.len != 1 && ir.empty_constructors != 1 { return false; }
@@ -166,8 +195,7 @@ fn cg_inline_arith(b: u8[>..]&, T0: i64, T1: i64, F0: i64, op_kind: i64, slow_fn
     w_end(b);
 }
 
-// Emit inline fast-path comparison producing i32 (0/1) directly on the Wasm stack!
-// cmp_kind: 0=lt, 1=le, 2=gt, 3=ge, 4=seq, 5=sne
+// Comparisons produce i32 until a JavaScript value is required.
 fn cg_inline_cmp_i32(b: u8[>..]&, rt: const RtPlan&, T0: i64, T1: i64, cmp_kind: i64) {
     w_local_set(b, T1);
     w_local_set(b, T0);
@@ -177,20 +205,20 @@ fn cg_inline_cmp_i32(b: u8[>..]&, rt: const RtPlan&, T0: i64, T1: i64, cmp_kind:
     w_if(b, WT_I32);
         w_local_get(b, T0); w_f64_reinterpret_i64(b);
         w_local_get(b, T1); w_f64_reinterpret_i64(b);
-        if cmp_kind == 0 { w_f64_lt(b); }
-        else if cmp_kind == 1 { w_f64_le(b); }
-        else if cmp_kind == 2 { w_f64_gt(b); }
-        else if cmp_kind == 3 { w_f64_ge(b); }
-        else if cmp_kind == 4 { w_f64_eq(b); }
+        if cmp_kind == IR_LT { w_f64_lt(b); }
+        else if cmp_kind == IR_LE { w_f64_le(b); }
+        else if cmp_kind == IR_GT { w_f64_gt(b); }
+        else if cmp_kind == IR_GE { w_f64_ge(b); }
+        else if cmp_kind == IR_SEQ { w_f64_eq(b); }
         else { w_f64_ne(b); }
     w_else(b);
         w_local_get(b, T0);
         w_local_get(b, T1);
-        if cmp_kind == 0 { w_call(b, rt.fn_lt); w_i64_const(b, JS_TRUE); w_i64_eq(b); }
-        else if cmp_kind == 1 { w_call(b, rt.fn_le); w_i64_const(b, JS_TRUE); w_i64_eq(b); }
-        else if cmp_kind == 2 { w_call(b, rt.fn_gt); w_i64_const(b, JS_TRUE); w_i64_eq(b); }
-        else if cmp_kind == 3 { w_call(b, rt.fn_ge); w_i64_const(b, JS_TRUE); w_i64_eq(b); }
-        else if cmp_kind == 4 { w_call(b, rt.fn_seq); }
+        if cmp_kind == IR_LT { w_call(b, rt.fn_lt); w_i64_const(b, JS_TRUE); w_i64_eq(b); }
+        else if cmp_kind == IR_LE { w_call(b, rt.fn_le); w_i64_const(b, JS_TRUE); w_i64_eq(b); }
+        else if cmp_kind == IR_GT { w_call(b, rt.fn_gt); w_i64_const(b, JS_TRUE); w_i64_eq(b); }
+        else if cmp_kind == IR_GE { w_call(b, rt.fn_ge); w_i64_const(b, JS_TRUE); w_i64_eq(b); }
+        else if cmp_kind == IR_SEQ { w_call(b, rt.fn_seq); }
         else { w_call(b, rt.fn_seq); w_i32_eqz(b); }
     w_end(b);
 }
@@ -388,7 +416,6 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     while i < f.ops_len {
         let op = ir.ops[f.ops_start + i];
         let c = op.code;
-        let next_is_to_bool = (i + 1 < f.ops_len) && (ir.ops[f.ops_start + i + 1].code == IR_TO_BOOL);
         i += 1;
 
         if is_gen {
@@ -698,38 +725,24 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_call(b, rt.fn_bor);
         } else if c == IR_BXOR {
             w_call(b, rt.fn_bxor);
-        } else if c == IR_EQ {
-            w_call(b, rt.fn_eq);
-            if next_is_to_bool { i += 1; }
-            else { w_if(b, WT_I64); w_i64_const(b, JS_TRUE); w_else(b); w_i64_const(b, JS_FALSE); w_end(b); }
-        } else if c == IR_NE {
-            w_call(b, rt.fn_eq);
-            if next_is_to_bool { w_i32_eqz(b); i += 1; }
-            else { w_if(b, WT_I64); w_i64_const(b, JS_FALSE); w_else(b); w_i64_const(b, JS_TRUE); w_end(b); }
-        } else if c == IR_SEQ {
-            cg_inline_cmp_i32(b, rt, T0, T1, 4);
-            if next_is_to_bool { i += 1; }
-            else { w_if(b, WT_I64); w_i64_const(b, JS_TRUE); w_else(b); w_i64_const(b, JS_FALSE); w_end(b); }
-        } else if c == IR_SNE {
-            cg_inline_cmp_i32(b, rt, T0, T1, 5);
-            if next_is_to_bool { i += 1; }
-            else { w_if(b, WT_I64); w_i64_const(b, JS_TRUE); w_else(b); w_i64_const(b, JS_FALSE); w_end(b); }
-        } else if c == IR_LT {
-            cg_inline_cmp_i32(b, rt, T0, T1, 0);
-            if next_is_to_bool { i += 1; }
-            else { w_if(b, WT_I64); w_i64_const(b, JS_TRUE); w_else(b); w_i64_const(b, JS_FALSE); w_end(b); }
-        } else if c == IR_LE {
-            cg_inline_cmp_i32(b, rt, T0, T1, 1);
-            if next_is_to_bool { i += 1; }
-            else { w_if(b, WT_I64); w_i64_const(b, JS_TRUE); w_else(b); w_i64_const(b, JS_FALSE); w_end(b); }
-        } else if c == IR_GT {
-            cg_inline_cmp_i32(b, rt, T0, T1, 2);
-            if next_is_to_bool { i += 1; }
-            else { w_if(b, WT_I64); w_i64_const(b, JS_TRUE); w_else(b); w_i64_const(b, JS_FALSE); w_end(b); }
-        } else if c == IR_GE {
-            cg_inline_cmp_i32(b, rt, T0, T1, 3);
-            if next_is_to_bool { i += 1; }
-            else { w_if(b, WT_I64); w_i64_const(b, JS_TRUE); w_else(b); w_i64_const(b, JS_FALSE); w_end(b); }
+        } else if c >= IR_EQ && c <= IR_GE {
+            if c == IR_EQ || c == IR_NE {
+                w_call(b, rt.fn_eq);
+                if c == IR_NE { w_i32_eqz(b); }
+            } else {
+                cg_inline_cmp_i32(b, rt, T0, T1, c);
+            }
+            // Loop exits branch on the negated condition. Negate the
+            // result, not the relation, to preserve unordered comparisons.
+            if i < f.ops_len && ir.ops[f.ops_start + i].code == IR_NOT {
+                w_i32_eqz(b);
+                i += 1;
+            }
+            if i < f.ops_len && ir.ops[f.ops_start + i].code == IR_TO_BOOL {
+                i += 1;
+            } else {
+                w_if(b, WT_I64); w_i64_const(b, JS_TRUE); w_else(b); w_i64_const(b, JS_FALSE); w_end(b);
+            }
         } else if c == IR_IN {
             w_call(b, rt.fn_in);
         } else if c == IR_INSTANCEOF {
@@ -2217,6 +2230,8 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_zoned = wm_reserve_func(wm, rt.ty_builtin);
     rt.fn_duration = wm_reserve_func(wm, rt.ty_builtin);
     rt.fn_plain = wm_reserve_func(wm, rt.ty_builtin);
+    // Contiguous Intl helper slots keep the shared builtin dispatch ABI
+    // independent of whether the module can reach locale services.
     rt.fn_loc_max = wm_reserve_func(wm, ty_i32_i64);
     rt.fn_loc_info = wm_reserve_func(wm, rt.ty_builtin);
     rt.fn_loc_parts = wm_reserve_func(wm, rt.ty_i64_i32);
@@ -2446,13 +2461,27 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_date(wm, rt, m);
     emit_instant_parse(wm, rt, false);
     emit_instant_parse(wm, rt, true);
-    emit_timezone(wm, rt); emit_locales(wm, rt, m); emit_collator(wm, rt, m); emit_number_format(wm, rt, m); emit_date_format(wm, rt, m);
-    emit_segmenter(wm, rt, m);
-    emit_displaynames(wm, rt, m);
-    emit_durationformat(wm, rt, m);
-    emit_relative(wm, rt, m);
-    emit_plural(wm, rt, m);
-    emit_listformat(wm, rt, m);
+    emit_timezone(wm, rt);
+    if cg_closed_scalars(ir, m.atoms.len) {
+        // The shared dispatcher still references these signatures. Do
+        // not emit any code or data for unreachable locale operations.
+        var dead: u8[>..] = [];
+        w_unreachable(dead);
+        for i in rt.fn_loc_list - rt.fn_loc_max + 1 {
+            wm_set_func_body(wm, rt.fn_loc_max + i, 0, 0, 0, dead[..]);
+        }
+    } else {
+        emit_locales(wm, rt, m);
+        emit_collator(wm, rt, m);
+        emit_number_format(wm, rt, m);
+        emit_date_format(wm, rt, m);
+        emit_segmenter(wm, rt, m);
+        emit_displaynames(wm, rt, m);
+        emit_durationformat(wm, rt, m);
+        emit_relative(wm, rt, m);
+        emit_plural(wm, rt, m);
+        emit_listformat(wm, rt, m);
+    }
     emit_zoned(wm, rt, m);
     emit_duration(wm, rt, m);
     emit_plain(wm, rt, m);

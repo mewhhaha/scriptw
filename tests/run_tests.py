@@ -732,6 +732,46 @@ print(pairs.join(","));
         False,
     ),
     (
+        "negated_comparisons_and_resumption",
+        """
+function compare(a, b) {
+  const values = [!(a==b), !(a!=b), !(a===b), !(a!==b), !(a<b), !(a<=b), !(a>b), !(a>=b)];
+  const bits = [];
+  if (!(a==b)) bits.push(1);
+  if (!(a!=b)) bits.push(2);
+  if (!(a===b)) bits.push(3);
+  if (!(a!==b)) bits.push(4);
+  if (!(a<b)) bits.push(5);
+  if (!(a<=b)) bits.push(6);
+  if (!(a>b)) bits.push(7);
+  if (!(a>=b)) bits.push(8);
+  print(values.join(),bits.join());
+}
+const order=[];
+const left={valueOf(){order.push("l");return 2;}};
+const right={valueOf(){order.push("r");return 3;}};
+compare(left,right);print(order.join(""));
+compare(0/0,1); compare("3",3n); compare(0,-0); compare("a","b");
+function* decisions() {
+    if (!((yield 1) < 2)) yield "unordered";
+    return !((yield 2) === 3);
+}
+const g=decisions();
+print(g.next().value,g.next(NaN).value,g.next().value,g.next(3).value);
+""",
+        False,
+    ),
+    (
+        "scalar_recursion_and_loop",
+        """
+function fib(n){return n<=1?n:fib(n-1)+fib(n-2)}
+let sum=0;
+for(let i=0;i<20;i++)sum+=fib(i);
+print(sum);
+""",
+        False,
+    ),
+    (
         "closures_recursion_and_for_let",
         """
 function fib(n) {
