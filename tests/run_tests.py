@@ -1602,14 +1602,24 @@ for(let i=0;i<4;i++) for(let j=0;j<4;j++) for(let k=0;k<4;k++) {
  s+=value;
 }
 print(s.length,go(3,2,1));
-const digits = ["1","2","3","4"];
 function* read(x,y,z) {
  let r = 1;
  const source = "r+"+digits[x]+digits[y]+digits[z];
  yield eval(source);
 }
-
+const digits = ["1","2","3","4"];
 print(read(0,1,2).next().value);
+function test(f){try{print(f())}catch(e){print(e.name)}}
+function applyPart(k){return eval(code[k]+" + "+right)}
+function build(x){return Function(prefix+contents[x])()}
+test(()=>applyPart(1));
+test(()=>build(1));
+const code=["2","3"],right="40";
+const prefix="return ",contents=["44","45"];
+test(()=>applyPart(1));
+test(()=>applyPart(0));
+test(()=>build(1));
+test(()=>build(0));
 """,
         False,
     ),

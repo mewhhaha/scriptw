@@ -879,30 +879,41 @@ fn ee_join_parameter(ec: const EeChecker&, a: const Ast&, id: i64, path: SourceP
     return if pat.kind == PAT_ASSIGN { pat.b } else { -1 };
 }
 
-fn ee_earlier_value(ec: const EeChecker&, a: const Ast&, site: SourceSite, id: i64, path: SourcePath&) -> i64 {
+fn ee_binding_hint(ec: const EeChecker&, a: const Ast&, site: SourceSite, id: i64, path: SourcePath&) -> i64 {
     let e = a.exprs[id];
     var value: i64 = -1;
     if site.depth == 0 {
         if e.a < 0 || e.a >= ec.source_heads.len { return -1; }
         let actual = ee_join_parameter(ec, a, id, path);
         if actual >= 0 { return actual; }
+        // The text of a function can precede a later initializer which
+        // has already run by the time the function is called. Prefer
+        // earlier hints, then try the later one. Actual TDZ and binding
+        // reads still occur before the exact string comparison.
         var index = ec.source_heads[e.a];
+        var limit = id;
+        if site.caller >= 0 {
+            var next = index;
+            while next >= 0 && ec.source_values[next].expr >= id { next = ec.source_values[next].next; }
+            if next < 0 { limit = a.exprs.len; }
+            else { index = next; }
+        }
         while index >= 0 {
             let item = ec.source_values[index];
-            if item.expr < id {
+            if item.expr < limit {
                 if !item.projected { return item.expr; }
                 var head = index;
                 var count: i64 = 0;
                 while head >= 0 && count <= 256 {
                     let hint = ec.source_values[head];
-                    if hint.projected && hint.expr < id { count += 1; }
+                    if hint.projected && hint.expr < limit { count += 1; }
                     head = hint.next;
                 }
                 var choice = if count == 1 { 0 } else { ee_path_choice(path, id, count) };
                 if choice < 0 { return -1; }
                 while index >= 0 {
                     let hint = ec.source_values[index];
-                    if hint.projected && hint.expr < id {
+                    if hint.projected && hint.expr < limit {
                         if choice == 0 { return hint.expr; }
                         choice -= 1;
                     }
@@ -913,13 +924,14 @@ fn ee_earlier_value(ec: const EeChecker&, a: const Ast&, site: SourceSite, id: i
             index = item.next;
         }
     } else {
-        // Nested scripts can use their own earlier initializers,
-        // never candidates from the enclosing or sibling scripts.
+        // Only use initializers in the same nested script.
         for i in site.decl_end - site.decl_start {
             let decl = a.var_decls[site.decl_start + i];
-            if decl.pat < 0 || decl.init < 0 || decl.init >= id { continue; }
+            if decl.pat < 0 || decl.init < 0 { continue; }
             let pat = a.pats[decl.pat];
-            if pat.kind == PAT_IDENT && pat.a == e.a { value = decl.init; break; }
+            if pat.kind != PAT_IDENT || pat.a != e.a { continue; }
+            if decl.init < id { return decl.init; }
+            if site.caller >= 0 && value < 0 { value = decl.init; }
         }
     }
     return value;
@@ -963,14 +975,14 @@ recursive fn ee_join_text(ec: const EeChecker&, m: const Model&, a: const Ast&, 
             path.helper_param = name;
             return ok;
         }
-        let value = ee_earlier_value(ec, a, site, id, path);
+        let value = ee_binding_hint(ec, a, site, id, path);
         return ee_join_text(ec, m, a, site, value, path, depth + 1, out);
     }
     if e.kind == EXPR_CALL && ee_code_units(m, a, e, out) { return true; }
     if e.kind == EXPR_CALL && e.a >= 0 {
         let method = a.exprs[e.a];
         if method.kind == EXPR_IDENT && e.c == 1 && path.helper_arg < 0 {
-            let value = ee_earlier_value(ec, a, site, e.a, path);
+            let value = ee_binding_hint(ec, a, site, e.a, path);
             if value < 0 || a.exprs[value].kind != EXPR_FUNC { return false; }
             let fid = a.exprs[value].a;
             let f = a.funcs[fid];
@@ -991,7 +1003,7 @@ recursive fn ee_join_text(ec: const EeChecker&, m: const Model&, a: const Ast&, 
             let base = a.exprs[method.a];
             if json && (e.c != 1 || base.kind != EXPR_IDENT || base.a != ATOM_JSON) { return false; }
             var arg = if json { a.ids[e.b] } else { method.a };
-            if a.exprs[arg].kind == EXPR_IDENT { arg = ee_earlier_value(ec, a, site, arg, path); }
+            if a.exprs[arg].kind == EXPR_IDENT { arg = ee_binding_hint(ec, a, site, arg, path); }
             return ee_array_text(m, a, arg, e, json, out);
         }
         if name == "slice" || name == "substr" || name == "substring" || name == "repeat" {
@@ -1023,7 +1035,7 @@ recursive fn ee_join_text(ec: const EeChecker&, m: const Model&, a: const Ast&, 
     }
     if e.kind == EXPR_MEMBER && (e.flags & EF_COMPUTED) != 0 && e.a >= 0 {
         var base = e.a;
-        if a.exprs[base].kind == EXPR_IDENT { base = ee_earlier_value(ec, a, site, base, path); }
+        if a.exprs[base].kind == EXPR_IDENT { base = ee_binding_hint(ec, a, site, base, path); }
         if base < 0 { return false; }
         let table = a.exprs[base];
         if table.kind != EXPR_ARRAY && table.kind != EXPR_OBJECT { return false; }
