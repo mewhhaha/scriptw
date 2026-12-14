@@ -341,6 +341,27 @@ fn ee_code_units(m: const Model&, a: const Ast&, e: ExprNode, out: u8[>..]&) -> 
     return true;
 }
 
+fn ee_table_entry(a: const Ast&, id: i64, key: i64, computed: bool) -> i64 {
+    if id < 0 || key < 0 { return -1; }
+    let table = a.exprs[id];
+    var name = key;
+    if computed {
+        let e = a.exprs[key];
+        if e.kind == EXPR_NUM && table.kind == EXPR_ARRAY && e.num >= 0.0 && e.num < table.b as f64 {
+            let index = e.num as i64;
+            return if index as f64 == e.num { a.ids[table.a + index] } else { -1 };
+        }
+        if e.kind != EXPR_STR { return -1; }
+        name = e.a;
+    }
+    if table.kind != EXPR_OBJECT { return -1; }
+    for i in table.b {
+        let prop = a.props[table.a + table.b - 1 - i];
+        if prop.kind == PROP_DATA && (prop.flags & PF_COMPUTED) == 0 && prop.key_atom == name { return prop.val_expr; }
+    }
+    return -1;
+}
+
 fn ee_member_target(m: const Model&, a: const Ast&, target: ExprNode) -> i64 {
     if target.kind != EXPR_MEMBER || (target.flags & EF_PRIVATE) != 0 { return 0; }
     var name = target.b;

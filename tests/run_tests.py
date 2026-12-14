@@ -1555,6 +1555,39 @@ show(()=>Function("return G('yield 5')().next().value;")());
         False,
     ),
     (
+        "prepared_destructuring_and_member_aliases",
+        r"""
+function show(f){try{print(f());}catch(e){print(e.name)}}
+const {eval: indirect, Function: Build}=globalThis;
+show(()=>indirect("6*7"));
+show(()=>Build("return 43")());
+const pair=[eval,Function];
+const [read,ctor]=pair;
+show(()=>read("2*5"));
+show(()=>ctor("return 35")());
+const bag={run:eval, gen:(function*(){}).constructor};
+const {run,gen}=bag;
+show(()=>run("6*7"));
+show(()=>gen("yield 44")().next().value);
+show(()=>bag.run("5+5"));
+show(()=>bag.gen("yield 77")().next().value);
+const {constructor: G}=Object.getPrototypeOf(function*(){});
+show(()=>G('yield 2')().next().value);
+let dyn, run2;
+({eval:run2, Function:dyn}=globalThis);
+show(()=>run2("1+2"));
+show(()=>dyn("return 4")());
+const {body}={body:"return 9"};
+show(()=>Function(body)());
+let calls=0;
+Object.defineProperty(bag, "run", {get(){calls++;return text=>"replaced:"+text}});
+print(bag.run("1+2"),calls);
+const [get=eval]=[];
+print(get("42"));
+""",
+        False,
+    ),
+    (
         "prepared_constructor_grammars",
         r"""
 const Gen = (function*(){}).constructor;
@@ -3139,6 +3172,12 @@ UNSUPPORTED_EVAL_TESTS: list[tuple[str, str]] = [
 function read(src) { return eval(src); }
 read("1+2");
 try { read(String(Date.now())); } catch (e) { print(e.name, e.message.includes("unsupported")); }
+"""),
+    ("changed_source_record", """
+const record = { body:"return 9" };
+record.body = "return " + Date.now();
+const { body } = record;
+Function(body);
 """),
     ("replaced_source_method", """
 function test(input) { return () => eval(input.replace("?", "3")); }

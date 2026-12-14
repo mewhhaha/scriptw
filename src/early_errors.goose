@@ -64,7 +64,14 @@ struct SourceParam {
     next: i64 = -1,
 }
 
+struct SourceProjection {
+    name: i64 = -1,
+    expr: i64 = -1,
+}
+
 root struct EeChecker {
+    tables: i64[>..] = [],
+    projections: SourceProjection[>..] = [],
     enclosing: i64[>..] = [],
     param_heads: i64[>..] = [],
     source_params: SourceParam[>..] = [],
@@ -1376,18 +1383,25 @@ fn ee_source_target(ec: const EeChecker&, m: const Model&, a: const Ast&, target
 
 // Commas, assignments and conditionals discard the Reference. Retain
 // every potential grammar and let the evaluated callee select the body.
-recursive fn ee_target_mask(ec: const EeChecker&, m: const Model&, a: const Ast&, target: ExprNode) -> i64 {
+fn ee_target_mask(ec: const EeChecker&, m: const Model&, a: const Ast&, target: ExprNode) -> i64 {
+    var remaining: i64 = 256;
+    return ee_target_branch(ec, m, a, target, remaining);
+}
+
+recursive fn ee_target_branch(ec: const EeChecker&, m: const Model&, a: const Ast&, target: ExprNode, remaining: i64&) -> i64 {
+    if remaining <= 0 { return 0; }
+    remaining -= 1;
     if target.kind == EXPR_SEQ && target.b > 0 {
-        return ee_target_mask(ec, m, a, a.exprs[a.ids[target.a + target.b - 1]]);
+        return ee_target_branch(ec, m, a, a.exprs[a.ids[target.a + target.b - 1]], remaining);
     }
     if target.kind == EXPR_ASSIGN && target.op == AOP_EQ && target.b >= 0 {
-        return ee_target_mask(ec, m, a, a.exprs[target.b]);
+        return ee_target_branch(ec, m, a, a.exprs[target.b], remaining);
     }
     if target.kind == EXPR_COND || target.kind == EXPR_LOGICAL {
         let left = if target.kind == EXPR_COND { target.b } else { target.a };
         let right = if target.kind == EXPR_COND { target.c } else { target.b };
         if left < 0 || right < 0 { return 0; }
-        return ee_target_mask(ec, m, a, a.exprs[left]) | ee_target_mask(ec, m, a, a.exprs[right]);
+        return ee_target_branch(ec, m, a, a.exprs[left], remaining) | ee_target_branch(ec, m, a, a.exprs[right], remaining);
     }
     if target.kind == EXPR_IDENT {
         if target.a == ATOM_EVAL { return 1 << SOURCE_INDIRECT; }
@@ -1396,17 +1410,77 @@ recursive fn ee_target_mask(ec: const EeChecker&, m: const Model&, a: const Ast&
         return 0;
     }
     let kind = ee_member_target(m, a, target);
-    return if kind == 0 { 0 } else { 1 << kind };
+    var mask = if kind == 0 { 0 } else { 1 << kind };
+    if target.kind == EXPR_MEMBER && target.a >= 0 && (target.flags & EF_PRIVATE) == 0 {
+        let table = ee_literal_table(ec, a, target.a);
+        let value = ee_table_entry(a, table, target.b, (target.flags & EF_COMPUTED) != 0);
+        // Only traverse earlier expressions. Self-referential objects
+        // cannot cause a cycle, even under a shadowed name.
+        if value >= 0 && value < target.a { mask |= ee_target_branch(ec, m, a, a.exprs[value], remaining); }
+    }
+    return mask;
 }
 
 fn ee_add_alias(ec: EeChecker&, m: const Model&, a: const Ast&, name: i64, value: i64) -> bool {
     if name < 0 || value < 0 { return false; }
-    let mask = ee_target_mask(ec, m, a, a.exprs[value]);
-    if mask == 0 { return false; }
+    return ee_alias_mask(ec, m, name, ee_target_mask(ec, m, a, a.exprs[value]));
+}
+
+fn ee_alias_mask(ec: EeChecker&, m: const Model&, name: i64, mask: i64) -> bool {
+    if name < 0 || mask == 0 { return false; }
     if ec.aliases.len <= name { ec.aliases.resize(m.atoms.len, 0); }
     let before = ec.aliases[name];
     ec.aliases[name] |= mask;
     return before != ec.aliases[name];
+}
+
+fn ee_literal_table(ec: const EeChecker&, a: const Ast&, id: i64) -> i64 {
+    if id < 0 { return -1; }
+    let base = a.exprs[id];
+    if base.kind == EXPR_ARRAY || base.kind == EXPR_OBJECT { return id; }
+    if base.kind != EXPR_IDENT || base.a < 0 || base.a >= ec.tables.len { return -1; }
+    return ec.tables[base.a];
+}
+
+// Destructuring is a source of both callees and text. Predictions do
+// not replace iteration, getters, defaults or the final identity check.
+recursive fn ee_pattern_sources(ec: EeChecker&, m: const Model&, a: const Ast&, pid: i64, value: i64, collect: bool) {
+    if pid < 0 { return; }
+    let pat = a.pats[pid];
+    if pat.kind == PAT_ASSIGN {
+        ee_pattern_sources(ec, m, a, pat.a, pat.b, collect);
+        if value >= 0 { ee_pattern_sources(ec, m, a, pat.a, value, collect); }
+        return;
+    }
+    if value < 0 { return; }
+    if pat.kind == PAT_IDENT {
+        ee_add_alias(ec, m, a, pat.a, value);
+        if collect && pat.a >= 0 { ec.projections.push(SourceProjection { name: pat.a, expr: value }); }
+        return;
+    }
+    let table = ee_literal_table(ec, a, value);
+    if pat.kind == PAT_ARRAY && table >= 0 && a.exprs[table].kind == EXPR_ARRAY {
+        let array = a.exprs[table];
+        for i in pat.b {
+            let element = if i < array.b { a.ids[array.a + i] } else { -1 };
+            ee_pattern_sources(ec, m, a, a.ids[pat.a + i], element, collect);
+        }
+    }
+    if pat.kind != PAT_OBJECT { return; }
+    for i in pat.b {
+        let field = a.pat_props[pat.a + i];
+        if field.is_rest || field.pat < 0 { continue; }
+        let computed = (field.flags & PF_COMPUTED) != 0;
+        let key = if computed { field.key_expr } else { field.key_atom };
+        let item = ee_table_entry(a, table, key, computed);
+        ee_pattern_sources(ec, m, a, field.pat, item, collect);
+        var dest = a.pats[field.pat];
+        if dest.kind == PAT_ASSIGN { dest = a.pats[dest.a]; }
+        if dest.kind != PAT_IDENT { continue; }
+        let access = ExprNode { kind: EXPR_MEMBER, a: value, b: key, flags: if computed { EF_COMPUTED } else { 0 } };
+        let kind = ee_member_target(m, a, access);
+        if kind != 0 { ee_alias_mask(ec, m, dest.a, 1 << kind); }
+    }
 }
 
 fn ee_source_aliases(ec: EeChecker&, m: const Model&, a: const Ast&, first: i64, exprs: i64) {
@@ -1417,12 +1491,24 @@ fn ee_source_aliases(ec: EeChecker&, m: const Model&, a: const Ast&, first: i64,
             let decl = a.var_decls[first + i];
             if decl.init < 0 || decl.pat < 0 { continue; }
             let pat = a.pats[decl.pat];
-            if pat.kind == PAT_IDENT { ee_add_alias(ec, m, a, pat.a, decl.init); }
+            if pat.kind == PAT_IDENT {
+                ee_add_alias(ec, m, a, pat.a, decl.init);
+                let table = ee_literal_table(ec, a, decl.init);
+                if table >= 0 && pat.a >= 0 {
+                    if ec.tables.len <= pat.a { ec.tables.resize(m.atoms.len, -1); }
+                    ec.tables[pat.a] = table;
+                }
+            } else { ee_pattern_sources(ec, m, a, decl.pat, decl.init, pass == 0); }
         }
         var changed = false;
         for i in a.exprs.len - exprs {
             let e = a.exprs[exprs + i];
-            if e.kind != EXPR_ASSIGN || e.op != AOP_EQ || (e.flags & EF_PAT_TARGET) != 0 || e.a < 0 { continue; }
+            if e.kind != EXPR_ASSIGN || e.op != AOP_EQ || e.a < 0 { continue; }
+            if (e.flags & EF_PAT_TARGET) != 0 {
+                ee_pattern_sources(ec, m, a, e.a, e.b, pass == 0);
+                changed = true;
+                continue;
+            }
             let lhs = a.exprs[e.a];
             if lhs.kind == EXPR_IDENT && ee_add_alias(ec, m, a, lhs.a, e.b) { changed = true; }
         }

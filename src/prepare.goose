@@ -721,6 +721,10 @@ fn ee_index_sources(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, id: i6
 // speculative analysis of unrelated sites in the enclosing program.
 fn ee_index_source_values(ec: EeChecker&, m: const Model&, a: const Ast&) {
     ec.source_heads.resize(m.atoms.len, -1);
+    for item in ec.projections {
+        ec.source_values.push(SourceValue { expr: item.expr, next: ec.source_heads[item.name] });
+        ec.source_heads[item.name] = ec.source_values.len - 1;
+    }
     ec.param_heads.resize(m.atoms.len, -1);
     ec.call_heads.resize(m.atoms.len, -1);
     for fid in a.funcs.len {
