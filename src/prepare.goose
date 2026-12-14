@@ -180,6 +180,7 @@ fn ee_parse_source(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite, arg
 fn ee_prepare_source(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite, args: const i64[:], needs_check: bool) {
     let fid = ee_parse_source(parent, m, a, site, args);
     if fid == -2 { return; }
+    if site.bound_call >= 0 { a.exprs[site.eid].flags |= EF_BOUND_SOURCE; }
     a.exprs[site.eid].source_adapter = site.adapter;
     a.exprs[site.eid].source_kind = site.kind;
     a.exprs[site.eid].source_count += 1;
@@ -241,6 +242,10 @@ recursive fn ee_source_name(a: const Ast&, eid: i64) -> i64 {
 
 fn ee_source_args(a: const Ast&, site: SourceSite) -> ExprNode {
     var call = a.exprs[site.eid];
+    if site.bound_call >= 0 {
+        let bind = a.exprs[site.bound_call];
+        if bind.c > 1 { call.c += bind.c - 1; }
+    }
     if site.adapter == SOURCE_CALL && call.c > 0 { call.b += 1; call.c -= 1; }
     if site.adapter >= SOURCE_APPLY {
         let index = if site.adapter == SOURCE_REFLECT_APPLY { 2 } else { 1 };
@@ -251,6 +256,19 @@ fn ee_source_args(a: const Ast&, site: SourceSite) -> ExprNode {
     return call;
 }
 
+// Keep the bind and invocation expressions in their original scopes.
+// Only the predicted constructor text sees the concatenated arguments.
+fn ee_source_arg(a: const Ast&, site: SourceSite, call: ExprNode, i: i64) -> i64 {
+    if site.bound_call >= 0 {
+        let bind = a.exprs[site.bound_call];
+        if bind.c > 1 {
+            if i < bind.c - 1 { return a.ids[bind.b + 1 + i]; }
+            return a.ids[call.b + i - (bind.c - 1)];
+        }
+    }
+    return a.ids[call.b + i];
+}
+
 fn ee_source_candidate(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite, input: SourceInput, needs_check: bool) -> bool {
     let call = ee_source_args(a, site);
     let count = if source_constructor(site.kind) { call.c } else { 1 };
@@ -258,7 +276,7 @@ fn ee_source_candidate(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite,
     var buffer: u8[>..] = [];
     for i in count {
         buffer.resize(0, 0);
-        let arg = a.ids[call.b + i];
+        let arg = ee_source_arg(a, site, call, i);
         if !ee_literal_text(m, a, arg, input, buffer) {
             buffer.resize(0, 0);
             if !needs_check || input.caller >= 0 || !source_constructor(site.kind) || !ee_constructor_text(m, a, arg, buffer) { return false; }
@@ -1001,7 +1019,7 @@ fn ee_joined_sources(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite) {
         args.resize(0, 0);
         for i in count {
             buffer.resize(0, 0);
-            if !ee_join_text(ec, m, a, site, a.ids[call.b + i], path, 0, buffer) || buffer.len > SOURCE_TEXT_LIMIT { break; }
+            if !ee_join_text(ec, m, a, site, ee_source_arg(a, site, call, i), path, 0, buffer) || buffer.len > SOURCE_TEXT_LIMIT { break; }
             let atom = model_intern(m, buffer[..]);
             args.push(atom);
         }
@@ -1013,7 +1031,7 @@ fn ee_joined_sources(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite) {
 
 fn ee_compile_site(ec: EeChecker&, m: Model&, a: Ast&, original: SourceSite) {
     var site = original;
-    if site.kind == SOURCE_FUNCTION {
+    if site.kind == SOURCE_FUNCTION && site.bound_call < 0 {
         // Alias collection precedes preparation. A previous eval may
         // now have a parsed result identifying a generator or async
         // constructor. The identity guard still checks the exact kind.
@@ -1034,6 +1052,10 @@ fn ee_compile_site(ec: EeChecker&, m: Model&, a: Ast&, original: SourceSite) {
     let call = ee_source_args(a, site);
     if call.source_kind != 0 { return; }
     a.exprs[site.eid].source_first = a.prepared.len;
+    if site.bound_call >= 0 {
+        if !ee_source_candidate(ec, m, a, site, SourceInput {}, true) { ee_joined_sources(ec, m, a, site); }
+        return;
+    }
     if site.adapter == 0 && source_constructor(site.kind) {
         for i in call.c {
             let arg = a.exprs[a.ids[call.b + i]];

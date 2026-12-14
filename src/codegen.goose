@@ -1237,6 +1237,20 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         } else if c == IR_EVAL_UNMATCHED {
             w_has_tag_local(b, js_loc_base + op.a, TAG_STR);
             w_if(b, WT_VOID); w_call(b, rt.fn_throw_unsupported_eval); w_end(b);
+        } else if c == IR_BOUND_TARGET {
+            w_local_set(b, T0);
+            w_has_tag_local(b, T0, TAG_FN);
+            w_if(b, WT_I64);
+                w_local_get(b, T0); w_i32_wrap_i64(b); w_local_tee(b, S0); w_i32_load(b, 0);
+                w_i32_const(b, OK_FN); w_i32_eq(b);
+                w_local_get(b, S0); w_i32_load(b, 20); w_i32_const(b, OF_BOUND); w_i32_and(b);
+                w_i32_eqz(b); w_i32_eqz(b); w_i32_and(b);
+                w_if(b, WT_I64);
+                    w_local_get(b, S0); w_i32_load(b, 28); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
+                w_else(b); w_i64_const(b, JS_UNDEF); w_end(b);
+            w_else(b); w_i64_const(b, JS_UNDEF); w_end(b);
+        } else if c == IR_BOUND_ARGS {
+            w_i32_wrap_i64(b); w_i32_load(b, 48); w_i64_extend_i32_u(b); w_i64_const(b, TAG_ARR); w_i64_or(b);
         } else if c == IR_SOURCE_LIST {
             w_local_set(b, T0);
             if op.a != 0 {

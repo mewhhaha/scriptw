@@ -1588,6 +1588,32 @@ print(get("42"));
         False,
     ),
     (
+        "prepared_bound_constructors",
+        r"""
+function show(f){try{print(f());}catch(e){print(e.name)}}
+const F=Function.bind(null,"x");
+show(()=>F("return x*2")(12));
+show(()=>new F("return x+1")(41));
+show(()=>Function.bind(null,"return 43")()());
+show(()=>Function.bind(null)("return 44")());
+show(()=>Function.bind(null,"x = ;","return 0")());
+const Gen = (function*(){}).constructor;
+const G=Gen.bind(null,"x");
+show(()=>G("yield x")(45).next().value);
+const param="y", body="return y+1";
+const H = Function.bind(null,param);
+show(()=>H(body)(45));
+const old = Function.bind;
+Function.bind = () => function(s){return ()=>s;};
+const I = Function.bind(null, "x");
+Function.bind = old;
+show(()=>I("return x")());
+const J = (function(s){return ()=>s;}).bind(null);
+show(()=>J("hello")());
+""",
+        False,
+    ),
+    (
         "prepared_stored_argument_lists",
         r"""
 function show(f){try{print(f());}catch(e){print(e.name)}}
@@ -3230,6 +3256,14 @@ UNSUPPORTED_EVAL_TESTS: list[tuple[str, str]] = [
 function read(src) { return eval(src); }
 read("1+2");
 try { read(String(Date.now())); } catch (e) { print(e.name, e.message.includes("unsupported")); }
+"""),
+    ("changed_bound_arguments", """
+let body = "return 1";
+let conversions = 0;
+body = {toString(){conversions++;return "return " + Date.now();}};
+const F = Function.bind(null,body);
+try { F(); }
+catch (e) { if (conversions !== 1) throw Error(); print(e.name, e.message.includes("unsupported")); }
 """),
     ("caught_changed_argument_list", """
 let reads = 0, conversions = 0;

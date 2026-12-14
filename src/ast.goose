@@ -37,6 +37,7 @@ const EXPR_META: i64 = 32;
 const EXPR_CHAIN: i64 = 30;     // a = inner optional chain expr
 
 // Expression flags.
+const EF_BOUND_SOURCE: i64 = 1024; // guard a bound constructor and its stored arguments
 const EF_COMPUTED: i64 = 1;
 const EF_OPTIONAL: i64 = 2;
 const EF_PREFIX: i64 = 4;

@@ -38,6 +38,7 @@ struct EeCtx {
 }
 
 struct SourceSite {
+    bound_call: i64 = -1,
     list_hint: i64 = -1,
     depth: i64 = 0,
     decl_start: i64 = 0,
@@ -71,6 +72,7 @@ struct SourceProjection {
 }
 
 root struct EeChecker {
+    bound_calls: i64[>..] = [],
     tables: i64[>..] = [],
     projections: SourceProjection[>..] = [],
     enclosing: i64[>..] = [],
@@ -1424,6 +1426,10 @@ recursive fn ee_target_branch(ec: const EeChecker&, m: const Model&, a: const As
 
 fn ee_add_alias(ec: EeChecker&, m: const Model&, a: const Ast&, name: i64, value: i64) -> bool {
     if name < 0 || value < 0 { return false; }
+    if ee_bind_receiver(m, a, value) >= 0 {
+        if ec.bound_calls.len <= name { ec.bound_calls.resize(m.atoms.len, -1); }
+        ec.bound_calls[name] = value;
+    }
     return ee_alias_mask(ec, m, name, ee_target_mask(ec, m, a, a.exprs[value]));
 }
 
@@ -1536,6 +1542,16 @@ fn ee_parameter_targets(ec: const EeChecker&, m: const Model&, a: const Ast&, fi
     return mask;
 }
 
+fn ee_bind_receiver(m: const Model&, a: const Ast&, id: i64) -> i64 {
+    if id < 0 { return -1; }
+    let bind = a.exprs[id];
+    if bind.kind != EXPR_CALL || bind.a < 0 { return -1; }
+    let method = a.exprs[bind.a];
+    if method.kind != EXPR_MEMBER || (method.flags & (EF_COMPUTED | EF_PRIVATE)) != 0 ||
+       model_atom_bytes(m, method.b) != "bind" { return -1; }
+    return method.a;
+}
+
 fn ee_source_site(ec: EeChecker&, m: const Model&, a: const Ast&, eid: i64, ctx: EeCtx) {
     let call = a.exprs[eid];
     var target = a.exprs[call.a];
@@ -1559,6 +1575,23 @@ fn ee_source_site(ec: EeChecker&, m: const Model&, a: const Ast&, eid: i64, ctx:
         }
     }
     var targets = ee_target_mask(ec, m, a, target);
+    var bound_call: i64 = -1;
+    if targets == 0 && adapter == 0 {
+        var id = call.a;
+        if target.kind == EXPR_IDENT && target.a >= 0 && target.a < ec.bound_calls.len { id = ec.bound_calls[target.a]; }
+        let receiver = ee_bind_receiver(m, a, id);
+        if receiver >= 0 {
+            targets = ee_target_mask(ec, m, a, a.exprs[receiver]) & (15 << SOURCE_FUNCTION);
+            if targets != 0 {
+                let bind = a.exprs[id];
+                if bind.c <= 1 && call.c == 0 { return; }
+                for j in bind.c {
+                    if a.exprs[a.ids[bind.b + j]].kind == EXPR_SPREAD { return; }
+                }
+                bound_call = id;
+            }
+        }
+    }
     if targets == 0 && target.kind == EXPR_IDENT && ctx.owner >= 0 && !ec.literals_only && call.c > 0 {
         for i in ec.enclosing.len {
             let fid = ec.enclosing[ec.enclosing.len - 1 - i];
@@ -1601,9 +1634,9 @@ fn ee_source_site(ec: EeChecker&, m: const Model&, a: const Ast&, eid: i64, ctx:
     for i in call.c {
         let arg = a.ids[call.b + i];
         if arg < 0 { return; }
-        if a.exprs[arg].kind == EXPR_SPREAD && adapter != 0 { return; }
+        if a.exprs[arg].kind == EXPR_SPREAD && (adapter != 0 || bound_call >= 0) { return; }
     }
-    var site = SourceSite { list_hint: list_hint, targets: targets, adapter: adapter, caller: ctx.owner, literals_only: ec.literals_only, eid: eid, kind: kind };
+    var site = SourceSite { bound_call: bound_call, list_hint: list_hint, targets: targets, adapter: adapter, caller: ctx.owner, literals_only: ec.literals_only, eid: eid, kind: kind };
     if kind == SOURCE_DIRECT {
         site.context.owner = ctx.owner;
         site.context.strict = ctx.strict;

@@ -1404,7 +1404,15 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
         // never the outer target, receiver or newTarget as source text.
         list = args + (if adapter == SOURCE_REFLECT_APPLY { 2 } else { 1 });
     }
-    let target = if adapter == 0 { callee } else if adapter >= SOURCE_REFLECT_APPLY { args } else { receiver };
+    var target = if adapter == 0 { callee } else if adapter >= SOURCE_REFLECT_APPLY { args } else { receiver };
+    let bound = (e.flags & EF_BOUND_SOURCE) != 0;
+    if bound {
+        target = low_alloc_temp(ctx);
+        list = low_alloc_temp(ctx);
+        ir_emit(ir, IR_LOCAL_GET, callee, 0, 0);
+        ir_emit(ir, IR_BOUND_TARGET, 0, 0, 0);
+        ir_emit(ir, IR_LOCAL_SET, target, 0, 0);
+    }
     let this_arg = if adapter == 0 { receiver } else if adapter == SOURCE_REFLECT_APPLY { args + 1 } else { args };
     let forwarding = e.kind == EXPR_SUPER;
     var new_target = if adapter == SOURCE_CONSTRUCT && e.c >= 3 { args + 2 } else { -1 };
@@ -1450,6 +1458,13 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
         }
         ir_emit(ir, IR_SOURCE_MATCH, kind, if switch_realm || has_foreign { 1 } else { 0 }, 0);
         ir_emit(ir, IR_IF, 0, 0, 0);
+        if bound {
+            // Access private slots only after checking the actual target.
+            // Non-string values take the ordinary call path for coercion.
+            ir_emit(ir, IR_LOCAL_GET, callee, 0, 0);
+            ir_emit(ir, IR_BOUND_ARGS, 0, 0, 0);
+            ir_emit(ir, IR_LOCAL_SET, list, 0, 0);
+        }
         if adapter >= SOURCE_APPLY && a.prepared[e.source_first].count > 0 {
             // Snapshot only after both identity guards. The ordinary
             // fallback receives the snapshot if text or arity changed,
@@ -1477,19 +1492,21 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
                 ir_emit(ir, IR_BR_IF, 0, 0, 0);
             }
             let list_guard = list >= 0 && variant.count > 0 && source_constructor(kind);
+            let stored = if bound { variant.count - e.c } else { variant.count };
             if forwarding || list_guard {
                 if forwarding { ir_emit(ir, IR_ARG_COUNT, 0, 0, 0); }
                 else {
                     ir_emit(ir, IR_LOCAL_GET, list, 0, 0);
                     ir_emit(ir, IR_LIST_ARG, -1, 0, 0);
                 }
-                ir_emit_num(ir, variant.count as! f64);
+                ir_emit_num(ir, stored as! f64);
                 ir_emit(ir, IR_SNE, 0, 0, 0);
                 ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
                 ir_emit(ir, IR_BR_IF, 0, 0, 0);
             }
             for j in variant.count {
                 if forwarding { ir_emit(ir, IR_ARG_GET, j, 0, 0); }
+                else if bound && j >= stored { ir_emit(ir, IR_LOCAL_GET, args + j - stored, 0, 0); }
                 else if list_guard || adapter >= SOURCE_APPLY {
                     ir_emit(ir, IR_LOCAL_GET, list, 0, 0);
                     ir_emit(ir, IR_LIST_ARG, j, 0, 0);
