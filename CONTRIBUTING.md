@@ -306,6 +306,39 @@ let s=0;for(let i=0;i<10000000;i++)s+=i;print(s);
 
 On 2026-12-14, the Linux x64 comparison used a Ryzen 7 7800X3D, release compilers, `goosew` v2026.6-2 and the same optimized `wtime-aot` v0.15.0 x64 backend. The Rust checkout had an identical source tree to `f5d970a78`. Read the six execution entries and their expected stdout from `crates/scriptw-cli/tests/fixtures/edge_rendering/portable-manifest.json` at that revision using `git show`. All native results matched byte for byte.
 
+On 2026-12-14, `0e28306b1` reduced CLI time to Wasm by 24.3%, time to native by 9.9% and warm batch time by 10.6% against the previous PR head in the run below. All six apps beat Rust on both fresh and warm execution. Wasm and native executables shrank by 9.8% and 10.2% against previous Goose. Router and middleware still produced larger Wasm files than Rust. All six native files were smaller than Rust’s.
+
+| Six archived edge apps | Rust main | Goose `8763534ab` | Goose `0e28306b1` |
+|---|---:|---:|---:|
+| CLI JS to Wasm (ms) | 129.13 | 6.29 | 4.76 |
+| Direct Goose compiler (ms) | — | 4.62 | 3.62 |
+| JS to native (ms) | 150.64 | 30.07 | 27.10 |
+| Wasm bytes | 253,513 | 192,443 | 173,604 |
+| Native bytes | 547,515 | 396,876 | 356,268 |
+| Fresh launch with one batch (ms) | 0.845 | 0.687 | 0.597 |
+| Warm batch (µs) | 348.23 | 118.94 | 106.34 |
+
+The table shows geometric means of per-app medians from one interleaved release run. Run `python3 tests/bench_standalone.py --previous /path/to/8763534ab/build/bin/scriptw --rust /path/to/archived/scriptw` with the default counts. After one warm-up round, each app and compiler contributed nine CLI builds, seven optimized native builds, eighteen process launches and nine warm samples. Each Goose build also had nine direct compiler timings with byte-identical Wasm. All six current Wasm modules matched the manifest under Node.js v24.19.0 WASI.
+
+Warm samples time 500 calls after 50 warm-ups using Linux socket timestamps and exclude the final serialization. A batch handles 32 requests for HTML, 48 for nested results and 64 for the others. Fresh launches include the final serialization. Each cell below lists Rust, previous Goose and current Goose in that order.
+
+| App | Fresh launch (ms) | Warm batch (µs) | Separate launch check (µs) |
+|---|---:|---:|---:|
+| json-api | 0.795 / 0.592 / 0.590 | 265.4 / 103.5 / 95.7 | 776 / 613 / 576 |
+| router | 0.552 / 0.442 / 0.423 | 185.1 / 60.3 / 52.5 | 578 / 438 / 421 |
+| query | 1.163 / 0.789 / 0.678 | 653.7 / 189.9 / 157.3 | 1086 / 788 / 664 |
+| middleware | 0.662 / 0.482 / 0.462 | 170.5 / 51.6 / 42.7 | 544 / 428 / 415 |
+| html | 1.155 / 1.196 / 0.731 | 829.8 / 217.7 / 215.5 | 1115 / 711 / 680 |
+| nested-result | 0.937 / 0.885 / 0.795 | 392.2 / 212.8 / 199.2 | 927 / 790 / 794 |
+
+For the separate launch check, precompile each app once per compiler, rotate app and compiler order for 62 rounds and discard the first two. Verify stdout after every launch. The geometric means were 0.806, 0.609, 0.575 ms respectively. Host load varied. The first, busier benchmark measured 1.648 ms for previous Goose and 1.893 ms for current Goose, followed by 0.554 and 0.526 ms in its separate launch check. We repeated the complete comparison after load fell. Both 60-launch checks showed roughly 5% lower launch times overall. In the repeat check the nested-result median increased by 4 µs. Treat small per-app differences as uncertain.
+
+A separate CPU check measured child user plus system time with `getrusage(RUSAGE_CHILDREN)` around each process. It used five measured rounds after one warm-up, three native builds and the same rotating order. Previous and current Goose consumed 6.28 and 4.55 ms for the CLI build to Wasm, 95.54 and 88.06 ms across all threads for a native build, and 118.88 and 109.60 µs per batch including startup and final output amortized over all 550 calls. This check corroborates the direction of the changes. The main table uses elapsed time.
+
+The compiler now omits async runtime code when it can rule out access. Three synthetic empty function bodies used to keep that code reachable even in synchronous apps. The ordinary empty `Function()` body remains available. The runtime can search and slice ASCII strings by byte offset and split on single-byte separators without decoding the entire input. The UTF-16 paths still handle searches and slices on non-ASCII text.
+
+#### Previous run on a quieter host
+
 On 2026-12-14, `209f3031b` reduced fresh launch time by 14.8% and warm batch time by 19.6% against the previous PR head. HTML had the largest warm improvement at 30.1%. All six apps beat both references on both measures. Compilation times changed by less than 0.5%. Wasm and native executables shrank by 0.34% and 0.96%. The JSON API accounts for most of the size advantage over Rust. Four individual Wasm files were larger than Rust’s.
 
 | Six archived edge apps | Rust main | Goose `6dd2dfdb4` | Goose `209f3031b` |
@@ -383,6 +416,21 @@ Run `python3 tests/bench_standalone.py` from a release checkout on Linux x64 wit
 The measurements rotated compiler order per app and round. Each run discarded one round, then measured nine CLI and direct Wasm builds, seven optimized native builds, eighteen process launches and nine warm samples per app and compiler. Pool the samples from all three runs before taking medians. Warm measurements use Linux kernel timestamps on a local datagram socket for the two output markers. The compiler alone took 3.85 ms on Goose, down from 5.28 ms. Its output matched the public CLI.
 
 The compiler prunes unreachable builtin families and separates Unicode case conversion from normalization. Named reads validate cached property slots on each access. Direct array appends check the receiver and its prototypes. JSON serialization snapshots keys on ordinary records and reads each value when visited, so callbacks can still change later values.
+
+#### String and runtime checks
+
+At `0e28306b1`, type checking and both builds passed. All 275 suite checks passed, including 192 differential cases on native and portable WASI. All 15 CLI, embedding and linker tests passed. On 2026-12-14, Linux x64 `wtime-aot` v0.15.0 with `--baseline` passed 1,890/1,890 runtime-service executions across 948 files and 532/532 string and Array.fromAsync executions across 268 files. Both pinned Test262 subsets ran at `6a4268a93` in both applicable modes. Each reported zero failures, unsupported cases or timeouts.
+
+```sh
+mkdir -p build/perf6
+cases=intl402/Number/prototype/toLocaleString,intl402/String/prototype/localeCompare,intl402/String/prototype/toLocaleLowerCase
+cases="$cases,built-ins/String/prototype/match,built-ins/String/prototype/search,built-ins/String/prototype/split"
+cases="$cases,built-ins/String/prototype/normalize,built-ins/String/prototype/toUpperCase"
+cases="$cases,built-ins/Array/prototype/map,built-ins/Array/prototype/reduce,built-ins/Array/prototype/join"
+cases="$cases,built-ins/JSON/stringify,intl402/Intl/supportedValuesOf,built-ins/Function/prototype/toString"
+python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 6 --timeout 30 --json build/perf6/services.json
+python3 scripts/run_test262.py --paths built-ins/String/prototype/indexOf,built-ins/String/prototype/includes,built-ins/String/prototype/slice,built-ins/String/prototype/substring,annexB/built-ins/String/prototype/substr,built-ins/Array/fromAsync --both-modes --jobs 6 --timeout 30 --json build/perf6/strings.json
+```
 
 #### Iterator and runtime checks
 
