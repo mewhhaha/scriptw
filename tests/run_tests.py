@@ -1548,6 +1548,27 @@ for (const C of ctors) {
         False,
     ),
     (
+        "prepared_indexed_combinations",
+        r"""
+const parts=["1+2","4*5"];
+for(let i=0;i<2;i++){
+  const src=parts[i];
+  print(eval(src));
+  print(Function("return "+parts[i])());
+}
+const form = {a:"2",b:"3"};
+for (const k in form) {
+ const expr = form[k] + " * " + form[k];
+ print(eval(expr));
+}
+let reads=0;
+Object.defineProperty(parts, 0, {get(){reads++;return "4*5"}});
+let alias=parts[0];
+print(eval(alias),reads);
+""",
+        False,
+    ),
+    (
         "prepared_factory_and_table_sources",
         r"""
 function make(n) {

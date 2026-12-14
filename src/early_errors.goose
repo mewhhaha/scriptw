@@ -2559,8 +2559,50 @@ fn ee_index_source_values(ec: EeChecker&, m: const Model&, a: const Ast&) {
 // binding or run a condition here. The exact text guard is mandatory.
 struct SourcePath {
     choices: i64 = 0,
+    product: i64 = 1,
     branches: i64 = 0,
+    nodes: i64[4] = [-1, -1, -1, -1],
+    selected: i64[4] = [-1, -1, -1, -1],
     remaining: i64 = 1024,
+}
+
+// Repeated uses of the same initializer share a choice. Limit the
+// total combinations across the entire argument list, not each read.
+fn ee_path_choice(path: SourcePath&, id: i64, size: i64) -> i64 {
+    for i in path.branches {
+        if path.nodes[i] == id { return path.selected[i]; }
+    }
+    if size < 1 || size > 256 / path.product || path.branches == 4 { return -1; }
+    let choice = (path.choices / path.product) % size;
+    path.nodes[path.branches] = id;
+    path.selected[path.branches] = choice;
+    path.product *= size;
+    path.branches += 1;
+    return choice;
+}
+
+fn ee_earlier_value(ec: const EeChecker&, a: const Ast&, site: SourceSite, id: i64) -> i64 {
+    let e = a.exprs[id];
+    var value: i64 = -1;
+    if site.depth == 0 {
+        if e.a < 0 || e.a >= ec.source_heads.len { return -1; }
+        var index = ec.source_heads[e.a];
+        while index >= 0 {
+            let item = ec.source_values[index];
+            if item.expr < id { value = item.expr; break; }
+            index = item.next;
+        }
+    } else {
+        // Nested scripts can use their own earlier initializers,
+        // never candidates from the enclosing or sibling scripts.
+        for i in site.decl_end - site.decl_start {
+            let decl = a.var_decls[site.decl_start + i];
+            if decl.pat < 0 || decl.init < 0 || decl.init >= id { continue; }
+            let pat = a.pats[decl.pat];
+            if pat.kind == PAT_IDENT && pat.a == e.a { value = decl.init; break; }
+        }
+    }
+    return value;
 }
 
 recursive fn ee_join_text(ec: const EeChecker&, m: const Model&, a: const Ast&, site: SourceSite, id: i64, path: SourcePath&, depth: i64, out: u8[>..]&) -> bool {
@@ -2572,33 +2614,33 @@ recursive fn ee_join_text(ec: const EeChecker&, m: const Model&, a: const Ast&, 
         return true;
     }
     if e.kind == EXPR_IDENT {
-        var value: i64 = -1;
-        if site.depth == 0 {
-            if e.a < 0 || e.a >= ec.source_heads.len { return false; }
-            var index = ec.source_heads[e.a];
-            while index >= 0 {
-                let item = ec.source_values[index];
-                if item.expr < id { value = item.expr; break; }
-                index = item.next;
-            }
-        } else {
-            // Nested scripts can use their own earlier initializers,
-            // never candidates from the enclosing or sibling scripts.
-            for i in site.decl_end - site.decl_start {
-                let decl = a.var_decls[site.decl_start + i];
-                if decl.pat < 0 || decl.init < 0 || decl.init >= id { continue; }
-                let pat = a.pats[decl.pat];
-                if pat.kind == PAT_IDENT && pat.a == e.a { value = decl.init; break; }
-            }
-        }
+        let value = ee_earlier_value(ec, a, site, id);
         return ee_join_text(ec, m, a, site, value, path, depth + 1, out);
     }
     if e.kind == EXPR_COND {
-        if path.branches == 4 { return false; }
-        let choice = path.choices & (1 << path.branches);
-        path.branches += 1;
+        let choice = ee_path_choice(path, id, 2);
+        if choice < 0 { return false; }
         let branch = if choice == 0 { e.b } else { e.c };
         return ee_join_text(ec, m, a, site, branch, path, depth + 1, out);
+    }
+    if e.kind == EXPR_MEMBER && (e.flags & EF_COMPUTED) != 0 && e.a >= 0 {
+        var base = e.a;
+        if a.exprs[base].kind == EXPR_IDENT { base = ee_earlier_value(ec, a, site, base); }
+        if base < 0 { return false; }
+        let table = a.exprs[base];
+        if table.kind != EXPR_ARRAY && table.kind != EXPR_OBJECT { return false; }
+        // Indexing is observable. Enumerate possible values without
+        // evaluating the key, then check the complete string at runtime.
+        let index = ee_path_choice(path, id, table.b);
+        if index < 0 { return false; }
+        var item: i64 = -1;
+        if table.kind == EXPR_ARRAY { item = a.ids[table.a + index]; }
+        else {
+            let prop = a.props[table.a + index];
+            if prop.kind != PROP_DATA { return false; }
+            item = prop.val_expr;
+        }
+        return ee_join_text(ec, m, a, site, item, path, depth + 1, out);
     }
     if e.kind == EXPR_BINARY && e.op == BOP_ADD {
         return ee_join_text(ec, m, a, site, e.a, path, depth + 1, out) &&
@@ -2633,7 +2675,7 @@ fn ee_joined_sources(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite) {
             args.push(atom);
         }
         if args.len == count { ee_add_source(ec, m, a, site, args[..], true); }
-        if (1 << path.branches) > limit { limit = 1 << path.branches; }
+        if path.product > limit { limit = path.product; }
         choice += 1;
     }
 }
