@@ -1649,6 +1649,32 @@ function test(text){print(compile("test", "("+text+")")); }
         False,
     ),
     (
+        "prepared_slices_repetition_and_joins",
+        r"""
+function show(f){try{print(f());}catch(e){print(e.name)}}
+show(()=>eval("😀4+8!".slice(2,-1)));
+show(()=>eval("α5+3x".substr(1,3)));
+show(()=>eval("ab77".substring(4,2)));
+show(()=>eval("2+".repeat(2)+"2"));
+show(()=>eval(["2","+","5"].join("")));
+show(()=>eval([1,2,3].join("+")));
+show(()=>eval(Array(5).join("1+")+"1"));
+show(()=>eval("42+".concat("1")));
+show(()=>eval(JSON.stringify([1,2,3])).length);
+let value = 2;
+["value"].map(eval);
+function run(code) { let value = 42; return eval(code); }
+print(run(["val", "ue"].join("")));
+const original=String.prototype.slice;
+let calls=0;
+String.prototype.slice=function(a,b){calls++;return original.call(this,a,b)};
+const answer=eval("X43".slice(1));
+String.prototype.slice=original;
+print(calls,answer);
+""",
+        False,
+    ),
+    (
         "prepared_primitive_conversions",
         r"""
 print(eval("1+"+2),eval(`1+${2}`),eval("1+ "+ -2));
@@ -3205,7 +3231,9 @@ source.map(eval);
 let value = 2;
 ["value"].map(eval);
 function run(code) { let value = 42; return eval(code); }
-run(["val", "ue"].join(""));
+const chars = [];
+for (const ch of "value") chars.push(ch);
+run(chars.join(""));
 """),
     ("caught_runtime_loop_source", """
 function read(src) { const code = "(" + src + ")"; return eval(code); }

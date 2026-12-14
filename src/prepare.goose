@@ -883,7 +883,7 @@ fn ee_earlier_value(ec: const EeChecker&, a: const Ast&, site: SourceSite, id: i
 // Only predict plain substitutions. Custom methods and changes
 // to the arguments are observed by the original call and guard.
 fn ee_substitute_text(find: const u8[:], start: i64, split: i64, out: u8[>..]&) -> bool {
-    if find.len > 128 || out.len > 1048576 { return false; }
+    if find.len > 128 || out.len > SOURCE_TEXT_LIMIT { return false; }
     for i in out.len - split { if out[split + i] == 36 { return false; } }
     if split - start >= find.len {
         for i in split - start - find.len + 1 {
@@ -902,7 +902,7 @@ fn ee_substitute_text(find: const u8[:], start: i64, split: i64, out: u8[>..]&) 
 }
 
 recursive fn ee_join_text(ec: const EeChecker&, m: const Model&, a: const Ast&, site: SourceSite, id: i64, path: SourcePath&, depth: i64, out: u8[>..]&) -> bool {
-    if id < 0 || depth > 32 || path.remaining == 0 || out.len > 1048576 { return false; }
+    if id < 0 || depth > 32 || path.remaining == 0 || out.len > SOURCE_TEXT_LIMIT { return false; }
     path.remaining -= 1;
     let e = a.exprs[id];
     if ee_primitive_text(m, e, out) { return true; }
@@ -915,10 +915,31 @@ recursive fn ee_join_text(ec: const EeChecker&, m: const Model&, a: const Ast&, 
         return ee_join_text(ec, m, a, site, value, path, depth + 1, out);
     }
     if e.kind == EXPR_CALL && ee_code_units(m, a, e, out) { return true; }
-    if e.kind == EXPR_CALL && e.a >= 0 && e.c == 2 {
+    if e.kind == EXPR_CALL && e.a >= 0 {
         let method = a.exprs[e.a];
-        if method.kind != EXPR_MEMBER || (method.flags & (EF_COMPUTED | EF_PRIVATE)) != 0 ||
-           model_atom_bytes(m, method.b) != "replace" { return false; }
+        if method.kind != EXPR_MEMBER || method.a < 0 || (method.flags & (EF_COMPUTED | EF_PRIVATE)) != 0 { return false; }
+        let name = model_atom_bytes(m, method.b);
+        if name == "join" || name == "stringify" {
+            let json = name == "stringify";
+            let base = a.exprs[method.a];
+            if json && (e.c != 1 || base.kind != EXPR_IDENT || base.a != ATOM_JSON) { return false; }
+            var arg = if json { a.ids[e.b] } else { method.a };
+            if a.exprs[arg].kind == EXPR_IDENT { arg = ee_earlier_value(ec, a, site, arg, path); }
+            return ee_array_text(m, a, arg, e, json, out);
+        }
+        if name == "slice" || name == "substr" || name == "substring" || name == "repeat" {
+            let mark = out.len;
+            if !ee_join_text(ec, m, a, site, method.a, path, depth + 1, out) { return false; }
+            return ee_slice_hint(name, a, e, mark, out);
+        }
+        if name == "concat" {
+            if !ee_join_text(ec, m, a, site, method.a, path, depth + 1, out) { return false; }
+            for i in e.c {
+                if !ee_join_text(ec, m, a, site, a.ids[e.b + i], path, depth + 1, out) { return false; }
+            }
+            return true;
+        }
+        if name != "replace" || e.c != 2 { return false; }
         let needle = a.exprs[a.ids[e.b]];
         if needle.kind != EXPR_STR { return false; }
         let start = out.len;
@@ -980,7 +1001,7 @@ fn ee_joined_sources(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite) {
         args.resize(0, 0);
         for i in count {
             buffer.resize(0, 0);
-            if !ee_join_text(ec, m, a, site, a.ids[call.b + i], path, 0, buffer) || buffer.len > 1048576 { break; }
+            if !ee_join_text(ec, m, a, site, a.ids[call.b + i], path, 0, buffer) || buffer.len > SOURCE_TEXT_LIMIT { break; }
             let atom = model_intern(m, buffer[..]);
             args.push(atom);
         }

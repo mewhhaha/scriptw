@@ -172,6 +172,112 @@ recursive fn ee_numeric_hint(a: const Ast&, id: i64, depth: i64) -> f64, bool {
     return lhs / rhs, true;
 }
 
+const SOURCE_TEXT_LIMIT: i64 = 1048576;
+
+fn ee_clamp_index(index: i64, size: i64) -> i64 {
+    if index < 0 { return 0; }
+    return if index > size { size } else { index };
+}
+
+// Source offsets are bytes, while JavaScript string indexes are UTF-16
+// code units. A slice can retain just one half of a surrogate pair.
+fn ee_slice_hint(method: const u8[:], a: const Ast&, call: ExprNode, start: i64, out: u8[>..]&) -> bool {
+    if call.c > 2 || out.len > SOURCE_TEXT_LIMIT { return false; }
+    var limits: i64[2] = [0, SOURCE_TEXT_LIMIT];
+    for i in call.c {
+        let n, known = ee_numeric_hint(a, a.ids[call.b + i], 0);
+        if !known || !(n >= -2147483648.0 && n <= 2147483647.0) { return false; }
+        limits[i] = n as i64;
+    }
+    let bytes = out.len - start;
+    if method == "repeat" {
+        if limits[0] < 0 { return false; }
+        if limits[0] == 0 { out.resize(start, 0); return true; }
+        if bytes == 0 { return true; }
+        if limits[0] > (SOURCE_TEXT_LIMIT - start) / bytes { return false; }
+        var copy: u8[>..] = [];
+        copy.append(out[start..]);
+        for i in limits[0] - 1 { out.append(copy[..]); }
+        return true;
+    }
+    var size: i64 = 0;
+    var pos = start;
+    while pos < out.len {
+        let cp, width = lex_scalar(out[..], pos);
+        if cp < 0 { return false; }
+        size += if cp > 65535 { 2 } else { 1 };
+        pos += width;
+    }
+    var from = limits[0];
+    var end = limits[1];
+    if from < 0 && method != "substring" { from += size; }
+    from = ee_clamp_index(from, size);
+    if method == "substr" { end += from; }
+    if method == "slice" && end < 0 { end += size; }
+    end = ee_clamp_index(end, size);
+    if method == "substring" && end < from { let tmp = end; end = from; from = tmp; }
+    if end <= from { out.resize(start, 0); return true; }
+    var sliced: u8[>..] = [];
+    pos = start;
+    var offset: i64 = 0;
+    while pos < out.len && offset < end {
+        let cp, width = lex_scalar(out[..], pos);
+        if cp > 65535 {
+            if offset >= from && offset + 1 == end { lex_push_utf8(sliced, 0xd800 + ((cp - 65536) >> 10)); }
+            else if offset + 1 == from { lex_push_utf8(sliced, 0xdc00 + (cp & 1023)); }
+            else if offset >= from { lex_push_utf8(sliced, cp); }
+            offset += 2;
+        } else {
+            if offset >= from { lex_push_utf8(sliced, cp); }
+            offset += 1;
+        }
+        pos += width;
+    }
+    out.resize(start, 0);
+    out.append(sliced[..]);
+    return true;
+}
+
+// Only data already present in the syntax supplies candidates. The
+// runtime still performs all iteration and property reads.
+fn ee_array_text(m: const Model&, a: const Ast&, id: i64, call: ExprNode, json: bool, out: u8[>..]&) -> bool {
+    if id < 0 || call.c > 1 { return false; }
+    let array = a.exprs[id];
+    var length = array.b;
+    if array.kind != EXPR_ARRAY {
+        if json || (array.kind != EXPR_CALL && array.kind != EXPR_NEW) || array.a < 0 || array.c != 1 { return false; }
+        let ctor = a.exprs[array.a];
+        let count = a.exprs[a.ids[array.b]];
+        if ctor.kind != EXPR_IDENT || ctor.a != ATOM_ARRAY || count.kind != EXPR_NUM ||
+           !(count.num >= 0.0 && count.num <= 65536.0) { return false; }
+        length = count.num as i64;
+    }
+    var separator: u8[>..] = [];
+    if !json && call.c == 1 {
+        let sep = a.exprs[a.ids[call.b]];
+        if sep.kind != EXPR_STR { return false; }
+        if model_atom_bytes(m, sep.a).len > SOURCE_TEXT_LIMIT { return false; }
+        separator.append(model_atom_bytes(m, sep.a));
+    } else { separator.push(44); }
+    if json { out.push(91); }
+    for i in length {
+        if out.len > SOURCE_TEXT_LIMIT { return false; }
+        if i > 0 { out.append(separator[..]); }
+        if array.kind != EXPR_ARRAY { continue; }
+        let item = a.ids[array.a + i];
+        if item < 0 || a.exprs[item].kind == EXPR_NULL ||
+           (a.exprs[item].kind == EXPR_IDENT && a.exprs[item].a == ATOM_UNDEFINED) {
+            if json { out.append("null"); }
+            continue;
+        }
+        let e = a.exprs[item];
+        if json && e.kind != EXPR_NUM && e.kind != EXPR_BOOL { return false; }
+        if !ee_primitive_text(m, e, out) { return false; }
+    }
+    if json { out.push(93); }
+    return true;
+}
+
 fn ee_primitive_text(m: const Model&, e: ExprNode, out: u8[>..]&) -> bool {
     if e.kind == EXPR_IDENT && (e.a == ATOM_UNDEFINED || e.a == ATOM_NAN || e.a == ATOM_INFINITY) {
         out.append(model_atom_bytes(m, e.a));
