@@ -150,26 +150,75 @@ fn ee_number_text(value: f64, out: u8[>..]&) {
     while count < power + 1 { out.push(48); count += 1; }
 }
 
-// Fold just numeric syntax, keeping 1 + 2 distinct from "1" + 2.
+// All bitwise operations use the low 32 bits of the truncated number.
+// Decline large or non-finite inputs before converting to an integer.
+fn ee_word_hint(value: f64) -> i64, bool {
+    if !(value >= -9007199254740991.0 && value <= 9007199254740991.0) { return 0, false; }
+    return (value as i64) as! i32, true;
+}
+
+// Predict numeric source text, keeping 1 + 2 distinct from "1" + 2.
 // Never inspect a live object or call a conversion method here.
-recursive fn ee_numeric_hint(a: const Ast&, id: i64, depth: i64) -> f64, bool {
+recursive fn ee_numeric_hint(m: const Model&, a: const Ast&, id: i64, depth: i64) -> f64, bool {
     if id < 0 || depth > 16 { return 0.0, false; }
     let e = a.exprs[id];
     if e.kind == EXPR_NUM { return e.num, true; }
-    if e.kind == EXPR_UNARY && (e.op == UOP_NEG || e.op == UOP_PLUS) {
-        let n, known = ee_numeric_hint(a, e.a, depth + 1);
+    if e.kind == EXPR_UNARY && (e.op == UOP_NEG || e.op == UOP_PLUS || e.op == UOP_BITNOT) {
+        var n: f64 = 0.0;
+        var known = false;
+        if e.a >= 0 && a.exprs[e.a].kind == EXPR_STR {
+            let digits = model_atom_bytes(m, a.exprs[e.a].a);
+            if digits.len == 0 || digits.len > 64 { return 0.0, false; }
+            let value, ok = parse_flt(digits);
+            n = value;
+            known = ok;
+        } else {
+            let value, ok = ee_numeric_hint(m, a, e.a, depth + 1);
+            n = value;
+            known = ok;
+        }
         if e.op == UOP_NEG { return -n, known; }
+        if e.op == UOP_BITNOT {
+            let word, ok = ee_word_hint(n);
+            return (word ^ -1) as! f64, known && ok;
+        }
         return n, known;
     }
-    if e.kind != EXPR_BINARY || e.op < BOP_ADD || e.op > BOP_DIV { return 0.0, false; }
-    let lhs, left = ee_numeric_hint(a, e.a, depth + 1);
+    if e.kind == EXPR_CALL && e.a >= 0 && e.c == 1 {
+        let method = a.exprs[e.a];
+        if method.kind != EXPR_MEMBER || method.a < 0 || (method.flags & (EF_COMPUTED | EF_PRIVATE)) != 0 { return 0.0, false; }
+        let base = a.exprs[method.a];
+        if base.kind != EXPR_IDENT || base.a != ATOM_MATH { return 0.0, false; }
+        let n, known = ee_numeric_hint(m, a, a.ids[e.b], depth + 1);
+        if !known || !(n >= -9007199254740991.0 && n <= 9007199254740991.0) { return 0.0, false; }
+        let integer = (n as i64) as! f64;
+        let name = model_atom_bytes(m, method.b);
+        if name == "floor" { return if n < integer { integer - 1.0 } else { integer }, true; }
+        if name == "ceil" { return if n > integer { integer + 1.0 } else { integer }, true; }
+        if name == "trunc" { return integer, true; }
+        if name == "abs" { return if n < 0.0 { -n } else { n }, true; }
+        return 0.0, false;
+    }
+    if e.kind != EXPR_BINARY || e.op < BOP_ADD || e.op > BOP_BXOR || e.op == BOP_EXP || e.op == BOP_MOD { return 0.0, false; }
+    let lhs, left = ee_numeric_hint(m, a, e.a, depth + 1);
     if !left { return 0.0, false; }
-    let rhs, right = ee_numeric_hint(a, e.b, depth + 1);
+    let rhs, right = ee_numeric_hint(m, a, e.b, depth + 1);
     if !right { return 0.0, false; }
     if e.op == BOP_ADD { return lhs + rhs, true; }
     if e.op == BOP_SUB { return lhs - rhs, true; }
     if e.op == BOP_MUL { return lhs * rhs, true; }
-    return lhs / rhs, true;
+    if e.op == BOP_DIV { return lhs / rhs, true; }
+    let x, x_ok = ee_word_hint(lhs);
+    let y, y_ok = ee_word_hint(rhs);
+    if !x_ok || !y_ok { return 0.0, false; }
+    let shift = y & 31;
+    if e.op == BOP_SHL { return ((x << shift) as! i32) as! f64, true; }
+    if e.op == BOP_SAR { return (x >> shift) as! f64, true; }
+    if e.op == BOP_SHR { return ((x & 0xffffffff) >> shift) as! f64, true; }
+    if e.op == BOP_BAND { return (x & y) as! f64, true; }
+    if e.op == BOP_BOR { return (x | y) as! f64, true; }
+    if e.op == BOP_BXOR { return (x ^ y) as! f64, true; }
+    return 0.0, false;
 }
 
 const SOURCE_TEXT_LIMIT: i64 = 1048576;
@@ -190,9 +239,9 @@ fn ee_size_hint(m: const Model&, a: const Ast&, id: i64) -> f64, bool {
         let base = a.exprs[prop.a];
         if base.kind != EXPR_IDENT || base.a != ATOM_MATH { return 0.0, false; }
         left = a.ids[expr.b]; right = a.ids[expr.b + 1];
-    } else { return ee_numeric_hint(a, id, 0); }
-    let x, lhs = ee_numeric_hint(a, left, 0);
-    let y, rhs = ee_numeric_hint(a, right, 0);
+    } else { return ee_numeric_hint(m, a, id, 0); }
+    let x, lhs = ee_numeric_hint(m, a, left, 0);
+    let y, rhs = ee_numeric_hint(m, a, right, 0);
     if !lhs || !rhs || !(y >= 0.0 && y <= 64.0) || (y as i64) as! f64 != y { return 0.0, false; }
     var n: f64 = 1.0;
     for i in y as i64 { n *= x; }
@@ -202,6 +251,30 @@ fn ee_size_hint(m: const Model&, a: const Ast&, id: i64) -> f64, bool {
 fn ee_clamp_index(index: i64, size: i64) -> i64 {
     if index < 0 { return 0; }
     return if index > size { size } else { index };
+}
+
+// Trim only the receiver of this call, preserving any preceding
+// template or concatenation text in the same output buffer.
+fn ee_trim_hint(method: const u8[:], start: i64, out: u8[>..]&) -> bool {
+    var first = start;
+    var last = start;
+    var pos = start;
+    while pos < out.len {
+        let cp, width = lex_scalar(out[..], pos);
+        if cp < 0 { return false; }
+        let space = (cp >= 9 && cp <= 13) || cp == 32 || cp == 0x2028 || cp == 0x2029 || lex_space_separator(cp);
+        if !space { last = pos + width; }
+        else if pos == first { first += width; }
+        pos += width;
+    }
+    if method == "trimStart" || method == "trimLeft" { last = out.len; }
+    if method == "trimEnd" || method == "trimRight" { first = start; }
+    let count = if last > first { last - first } else { 0 };
+    if first != start {
+        for i in count { out[start + i] = out[first + i]; }
+    }
+    out.resize(start + count, 0);
+    return true;
 }
 
 // Source offsets are bytes, while JavaScript string indexes are UTF-16
@@ -273,6 +346,33 @@ fn ee_slice_hint(method: const u8[:], m: const Model&, a: const Ast&, call: Expr
     return true;
 }
 
+// Build the same quoted source as JSON.stringify for string literals.
+// There is no object traversal or invocation of toJSON during preparation.
+fn ee_quoted_hint(bytes: const u8[:], out: u8[>..]&) -> bool {
+    let digits = "0123456789abcdef";
+    let escapes = "btn fr"; // U+0008..U+000D except vertical tab.
+    var pos: i64 = 0;
+    out.push(34);
+    while pos < bytes.len {
+        let cp, width = lex_scalar(bytes, pos);
+        if cp < 0 || out.len > SOURCE_TEXT_LIMIT { return false; }
+        if cp == 34 || cp == 92 {
+            out.push(92);
+            out.push(cp as! u8);
+        } else if cp == 8 || cp == 9 || cp == 10 || cp == 12 || cp == 13 {
+            out.push(92);
+            out.push(escapes[cp - 8]);
+        } else if cp < 32 || (cp >= 0xd800 && cp <= 0xdfff) {
+            out.push(92);
+            out.push(117);
+            for j in 4 { out.push(digits[(cp >> (12 - j * 4)) & 15]); }
+        } else { out.append(bytes[pos..pos + width]); }
+        pos += width;
+    }
+    out.push(34);
+    return true;
+}
+
 // Only data already present in the syntax supplies candidates. The
 // runtime still performs all iteration and property reads.
 fn ee_array_text(m: const Model&, a: const Ast&, array: ExprNode, call: ExprNode, json: bool, out: u8[>..]&) -> bool {
@@ -305,6 +405,10 @@ fn ee_array_text(m: const Model&, a: const Ast&, array: ExprNode, call: ExprNode
             continue;
         }
         let e = a.exprs[item];
+        if json && e.kind == EXPR_STR {
+            if !ee_quoted_hint(model_atom_bytes(m, e.a), out) { return false; }
+            continue;
+        }
         if json && e.kind != EXPR_NUM && e.kind != EXPR_BOOL { return false; }
         if !ee_primitive_text(m, e, out) { return false; }
     }
@@ -407,7 +511,7 @@ recursive fn ee_literal_text(m: const Model&, a: const Ast&, eid: i64, input: So
         // A substituted binding is always guarded. Numeric hints must
         // never turn a bare non-string eval argument into a script.
         if ee_primitive_text(m, a.exprs[value], out) { return true; }
-        let number, known = ee_numeric_hint(a, value, 0);
+        let number, known = ee_numeric_hint(m, a, value, 0);
         if known { ee_number_text(number, out); return true; }
         // An argument is evaluated in the calling scope. Only the
         // forwarding substitution retains its caller's parameters.
@@ -469,14 +573,21 @@ fn ee_result_function(a: const Ast&, fid: i64) -> i64 {
 fn ee_code_units(m: const Model&, a: const Ast&, e: ExprNode, out: u8[>..]&) -> bool {
     if e.kind != EXPR_CALL || e.a < 0 || e.c > 256 { return false; }
     let method = a.exprs[e.a];
-    if method.kind != EXPR_MEMBER || method.a < 0 || (method.flags & (EF_COMPUTED | EF_PRIVATE)) != 0 ||
-       model_atom_bytes(m, method.b) != "fromCharCode" { return false; }
+    if method.kind != EXPR_MEMBER || method.a < 0 || (method.flags & (EF_COMPUTED | EF_PRIVATE)) != 0 { return false; }
+    let name = model_atom_bytes(m, method.b);
+    if name != "fromCharCode" && name != "fromCodePoint" { return false; }
     let base = a.exprs[method.a];
     if base.kind != EXPR_IDENT || base.a != ATOM_STRING { return false; }
     for i in e.c {
-        let item = a.exprs[a.ids[e.b + i]];
-        if item.kind != EXPR_NUM || item.num < 0.0 || item.num > 65535.0 { return false; }
-        lex_push_utf8(out, item.num as! i64);
+        let n, known = ee_numeric_hint(m, a, a.ids[e.b + i], 0);
+        let code, ok = ee_word_hint(n);
+        if !known || !ok { return false; }
+        if name == "fromCodePoint" {
+            if n < 0.0 || n > 0x10ffff as f64 || code as! f64 != n { return false; }
+            lex_push_utf8(out, code);
+        } else {
+            lex_push_utf8(out, code & 65535);
+        }
     }
     return true;
 }

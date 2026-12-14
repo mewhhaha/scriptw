@@ -1023,8 +1023,8 @@ recursive fn ee_join_text(ec: const EeChecker&, m: const Model&, a: const Ast&, 
     path.remaining -= 1;
     let e = a.exprs[id];
     if ee_primitive_text(m, e, out) { return true; }
-    if e.kind == EXPR_BINARY || e.kind == EXPR_UNARY {
-        let number, known = ee_numeric_hint(a, id, 0);
+    if e.kind == EXPR_BINARY || e.kind == EXPR_UNARY || e.kind == EXPR_CALL {
+        let number, known = ee_size_hint(m, a, id);
         if known { ee_number_text(number, out); return true; }
     }
     if e.kind == EXPR_IDENT {
@@ -1075,8 +1075,19 @@ recursive fn ee_join_text(ec: const EeChecker&, m: const Model&, a: const Ast&, 
             let base = a.exprs[method.a];
             if json && (e.c != 1 || base.kind != EXPR_IDENT || base.a != ATOM_JSON) { return false; }
             let arg = if json { a.ids[e.b] } else { method.a };
+            if json && arg >= 0 && a.exprs[arg].kind == EXPR_STR {
+                return ee_quoted_hint(model_atom_bytes(m, a.exprs[arg].a), out);
+            }
             let array = ee_list_window(ec, m, a, site, arg, path);
             return ee_array_text(m, a, array, e, json, out);
+        }
+        if name == "toString" && e.c == 0 {
+            return ee_join_text(ec, m, a, site, method.a, path, depth + 1, out);
+        }
+        if name == "trim" || name == "trimStart" || name == "trimEnd" || name == "trimLeft" || name == "trimRight" {
+            let mark = out.len;
+            if !ee_join_text(ec, m, a, site, method.a, path, depth + 1, out) { return false; }
+            return ee_trim_hint(name, mark, out);
         }
         if name == "slice" || name == "substr" || name == "substring" || name == "repeat" {
             let mark = out.len;

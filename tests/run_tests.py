@@ -2055,6 +2055,22 @@ for(const [Ctor, n] of [[Int16Array, 1],[Float32Array, 2]]) {
         False,
     ),
     (
+        "prepared_numeric_unicode_and_quoted_source",
+        r"""
+print(eval("1+" + (0xff & 41)), eval("1+" + (1 << 31)), eval("1+" + (-4 >>> 1)));
+print(eval("1+" + +"41"), eval("1+" + Math.floor(41.8)), eval("1+" + Math.ceil(-1.8)));
+print(eval(String.fromCodePoint(34,0x1f64a,34)), eval(String.fromCharCode(0x10036,42,55)));
+print(Function("return " + "\ufeff 6*7 \u2028".trim())(), eval("6*" + "  7".trimStart()));
+print(eval(JSON.stringify('"\n\t\\\b\f\r\x00✨')).length, eval(JSON.stringify(["a",'b']))[1]);
+print(eval(JSON.stringify('\ud800')).charCodeAt(0),eval(JSON.stringify('\ud83d\ude00')));
+let calls = 0;
+const original = Math.floor;
+Math.floor = n => { calls++; return original(n); };
+print(eval("1+"+Math.floor(41.8)), calls);
+""",
+        False,
+    ),
+    (
         "prepared_spread_constructors",
         r"""
 const args=["a","return a + 1"];
@@ -3478,6 +3494,19 @@ EARLY_ERROR_TESTS: list[tuple[str, str, bool]] = [
 # ---------------------------------------------------------------------------
 
 UNSUPPORTED_EVAL_TESTS: list[tuple[str, str]] = [
+    ("caught_replaced_trim_source", """
+let calls = 0;
+const original = String.prototype.trim;
+function read() { return eval("  6*7 ".trim()); }
+if (read() !== 42) throw Error();
+String.prototype.trim = function(){ calls++; return "1+" + Date.now(); };
+try { read(); }
+catch (e) {
+  String.prototype.trim = original;
+  if (calls !== 1) throw Error(calls);
+  print(e.name, e.message.includes("unsupported"));
+}
+"""),
     ("caught_runtime_source", """
 function read(src) { return eval(src); }
 read("1+2");
