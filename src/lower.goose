@@ -1368,6 +1368,40 @@ fn low_leave_realm(ir: IrModule&, m: Model&, saved: i64, shadow: bool, invalid: 
     ir_emit(ir, IR_SOURCE_RESTORE, 0, 0, 0);
 }
 
+// Match the low bits of the runtime collection hash (FNV-1a).
+// Buckets only narrow the search. Check every string for equality.
+fn low_source_buckets(m: const Model&, a: const Ast&, e: ExprNode, order: i64[>..]&, buckets: i64[>..]&) -> i64 {
+    var size: i64 = 4;
+    while size < 128 && size * 8 < e.source_count { size *= 2; }
+    var offsets: i64[>..] = [];
+    offsets.resize(size, 0);
+    for i in e.source_count {
+        let v = a.prepared[e.source_first + i];
+        if v.count != 1 { return 0; }
+        var h: u32 = 2166136261;
+        for byte in model_atom_bytes(m, a.source_args[v.first]) {
+            h = ((h ^ (byte as! u32)) * 16777619) as! u32;
+        }
+        let bucket = (h as! i64) & (size - 1);
+        buckets.push(bucket);
+        offsets[bucket] += 1;
+    }
+    var start: i64 = 0;
+    for i in size {
+        let count = offsets[i];
+        if count == e.source_count { return 0; }
+        offsets[i] = start;
+        start += count;
+    }
+    order.resize(e.source_count, 0);
+    for i in e.source_count {
+        let bucket = buckets[i];
+        order[offsets[bucket]] = i;
+        offsets[bucket] += 1;
+    }
+    return size;
+}
+
 // The callee and receiver are already on the stack. Preserve the JS
 // order of evaluation, including extra arguments and abrupt completions.
 // A replaced or shadowed builtin still receives the original arguments.
@@ -1483,9 +1517,30 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
                 ir_emit(ir, IR_LOCAL_SET, args + skip + j, 0, 0);
             }
         }
-        for i in e.source_count {
+        var order: i64[>..] = [];
+        var buckets: i64[>..] = [];
+        var hash: i64 = -1;
+        var bucket: i64 = -1;
+        if list < 0 && !forwarding && e.source_count >= 24 {
+            let size = low_source_buckets(m, a, e, order, buckets);
+            if size > 0 {
+                hash = low_alloc_temp(ctx);
+                ir_emit(ir, IR_LOCAL_GET, args + skip, 0, 0);
+                ir_emit(ir, IR_SOURCE_HASH, size - 1, 0, 0);
+                ir_emit(ir, IR_LOCAL_SET, hash, 0, 0);
+            }
+        }
+        for pos in e.source_count {
+            let i = if hash < 0 { pos } else { order[pos] };
             let variant = a.prepared[e.source_first + i];
             if variant.alternative != alternative { continue; }
+            if hash >= 0 && buckets[i] != bucket {
+                if bucket >= 0 { ir_emit(ir, IR_END, 0, 0, 0); }
+                bucket = buckets[i];
+                ir_emit(ir, IR_LOCAL_GET, hash, 0, 0);
+                ir_emit(ir, IR_SOURCE_BUCKET, bucket, 0, 0);
+                ir_emit(ir, IR_IF, 0, 0, 0);
+            }
             ir_emit(ir, IR_BLOCK, 0, 0, 0);
             if has_foreign {
                 ir_emit(ir, IR_LOCAL_GET, target, 0, 0);
@@ -1551,9 +1606,11 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
                 }
                 if shadow { low_leave_realm(ir, m, outer, false, false); }
             }
-            ir_emit(ir, IR_BR, if adapter != 0 { 3 } else { 2 }, 0, 0);
+            let done = if adapter != 0 { 3 } else { 2 };
+            ir_emit(ir, IR_BR, if bucket >= 0 { done + 1 } else { done }, 0, 0);
             ir_emit(ir, IR_END, 0, 0, 0);
         }
+        if bucket >= 0 { ir_emit(ir, IR_END, 0, 0, 0); }
         if a.eval_callbacks >= 0 && kind == SOURCE_DIRECT {
             ir_emit(ir, IR_EVAL_UNMATCHED, args, 0, 0);
         }

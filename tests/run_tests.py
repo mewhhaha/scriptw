@@ -1588,6 +1588,32 @@ print(get("42"));
         False,
     ),
     (
+        "prepared_bucket_collisions_and_closures",
+        r"""
+const parts=["a","β","😄","Z"];
+function go(a,b,c) {
+ const body='return "' + parts[a]+parts[b]+parts[c]+'"';
+ return Function(body)();
+}
+let s="";
+for(let i=0;i<4;i++) for(let j=0;j<4;j++) for(let k=0;k<4;k++) {
+ const value=go(i,j,k);
+ if(value!==parts[i]+parts[j]+parts[k]) throw new Error(value);
+ s+=value;
+}
+print(s.length,go(3,2,1));
+const digits = ["1","2","3","4"];
+function* read(x,y,z) {
+ let r = 1;
+ const source = "r+"+digits[x]+digits[y]+digits[z];
+ yield eval(source);
+}
+
+print(read(0,1,2).next().value);
+""",
+        False,
+    ),
+    (
         "prepared_record_helpers",
         r"""
 const contexts = {
@@ -3319,6 +3345,13 @@ Object.defineProperty(args, 0, {get(){
 }});
 try { Reflect.construct(Function,args) }
 catch(e) { if(reads !== 1 || conversions !== 1) throw Error(); print(e.name,e.message.includes("unsupported")); }
+"""),
+    ("changed_bucket_source", """
+const values=["1","2","3","4"];
+function call(a,b,c) { const body="return "+values[a]+values[b]+values[c]; return Function(body)(); }
+call(1,2,3);
+values[0]=String(Date.now());
+call(0,0,0);
 """),
     ("changed_source_record", """
 const record = { body:"return 9" };

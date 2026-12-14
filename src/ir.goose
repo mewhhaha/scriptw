@@ -112,6 +112,8 @@ const IR_DECORATE: i64 = 164;
 const IR_INITIALIZERS: i64 = 165; // [value, receiver, list] -> value (a=1 for transforms)
 const IR_EVAL_REGISTER: i64 = 182; // a = text atom, stack: [closure or null for SyntaxError] -> []
 const IR_EVAL_UNMATCHED: i64 = 183; // reject unmatched direct eval strings, a = first argument local
+const IR_SOURCE_HASH: i64 = 187; // value -> masked i64 hash, a = mask
+const IR_SOURCE_BUCKET: i64 = 188; // masked hash -> i32 test against bucket a
 const IR_BOUND_TARGET: i64 = 185; // function -> bound target or undefined
 const IR_BOUND_ARGS: i64 = 186; // checked bound function -> private argument array
 const IR_SOURCE_LIST: i64 = 184; // [array-like] -> dense argument snapshot, a = allow nullish, b = stringify
@@ -312,6 +314,8 @@ fn ir_op_name(code: i64) -> const u8[:] {
     if code == IR_ENV_THIS { return "env.this"; }
     if code == IR_EVAL_REGISTER { return "eval.register"; }
     if code == IR_EVAL_UNMATCHED { return "eval.unmatched"; }
+    if code == IR_SOURCE_HASH { return "source.hash"; }
+    if code == IR_SOURCE_BUCKET { return "source.bucket"; }
     if code == IR_BOUND_TARGET { return "bound.target"; }
     if code == IR_BOUND_ARGS { return "bound.args"; }
     if code == IR_SOURCE_LIST { return "source.list"; }

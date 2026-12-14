@@ -1240,6 +1240,10 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         } else if c == IR_EVAL_UNMATCHED {
             w_has_tag_local(b, js_loc_base + op.a, TAG_STR);
             w_if(b, WT_VOID); w_call(b, rt.fn_throw_unsupported_eval); w_end(b);
+        } else if c == IR_SOURCE_HASH {
+            w_call(b, rt.fn_collection_hash); w_i32_const(b, op.a); w_i32_and(b); w_i64_extend_i32_u(b);
+        } else if c == IR_SOURCE_BUCKET {
+            w_i64_const(b, op.a); w_i64_eq(b);
         } else if c == IR_BOUND_TARGET {
             w_local_set(b, T0);
             w_has_tag_local(b, T0, TAG_FN);
