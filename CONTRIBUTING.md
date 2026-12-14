@@ -89,6 +89,29 @@ Dates are local to Europe/Warsaw. Unless a later date is indicated, runs complet
 
 The Rust implementation on [main at f5d970a78](https://github.com/mewhhaha/scriptw/blob/f5d970a78308067d6fc65f0e919be162d8bf5026/docs/rust-rewrite/test262-current.md) recorded 102,983 passes, five bugs and six crashes on this pin. Its 60-second deadline and [native compilation of dynamic source](https://github.com/mewhhaha/scriptw/blob/f5d970a78308067d6fc65f0e919be162d8bf5026/docs/rust-rewrite/runtime-requirements.md#dynamic-source-eval-and-function-constructors) differ from the standalone runs here. That revision also preserves the Rust size maps and edge benchmarks. Its measurement scripts depend on archived build outputs and compiler metadata.
 
+### Full run at `99cbc8416`
+
+The full pinned Test262 run at `99cbc8416` on 2026-12-14 passed **102,864 of 102,994 executions** (99.87%), with 8 failures and 122 explicitly unsupported executions. That is 4,240 more passes than at `e0fc24513`. This run included prepared source and cooperative agents. It predates the latest source, binding and code generation changes.
+
+The Linux x64 `wtime-aot --baseline` run covered 53,616 files in 5,624.52 seconds. I increased the timeout from 10 to 15 seconds per stage because this host was running several workloads. The Rust report above used a 60-second timeout.
+
+```sh
+ulimit -c 0
+mkdir -p "$TMPDIR/test262-99cbc8416"
+export TMPDIR="$TMPDIR/test262-99cbc8416"
+python3 scripts/run_test262.py --paths . --both-modes --jobs 8 --timeout 15 --json results.json >report 2>progress
+cp results.json ../test262-99cbc8416.json
+```
+
+On 2026-12-14 at `0783c126f`, I replayed every file with a failure or unsupported execution from the `99cbc8416` run using the same native x64 baseline runner and pin. The two selections use the [replay commands](#replaying-previously-unsupported-source) with input `test262-99cbc8416.json` and both applicable modes. They include passing modes of affected files. They are separate measurements and cannot be added to the full result.
+
+| Selection | Output | Files | Executions | Passed | Failed | Unsupported |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Failures | `fail292.json` | 7 | 10 | 6 | 4 | 0 |
+| Unsupported | `us292.json` | 64 | 122 | 68 | 0 | 54 |
+
+The newer compiler passed the binding-order checks and the legacy caller and arguments descriptor tests. Four failures remained in three staging files. Two executions check the optional spelling of computed native function names. The other two expect a block function to overwrite the enclosing arguments object. The staging expectations conflict with the pinned native syntax matcher and Annex B binding test described below. All 54 unsupported executions generated source at runtime. The 27 files use mutable counters in conversions, character scans, or strings assembled in loops. The compiler does not execute those loops or user conversions while preparing source.
+
 ### Portable eval verification
 
 On 2026-12-14 at `746420422`, the Node.js v24.19.0 WASI runner passed all 924 executions from 816 files with zero failures and zero unsupported cases. Both Node runners propagate the exit status returned by `WASI.start`. The same command at `bd65b92eb` on 2026-12-14, writing `../node286.json`, again passed 924 of 924 executions from 816 files with zero failures and zero unsupported cases. This version identifies the dedicated host diagnostic, so a user exception mentioning unsupported evaluation is reported as an ordinary exception. Both runs are separate from the native measurements.
@@ -129,6 +152,17 @@ print(fib(30));
 let s=0;for(let i=0;i<10000000;i++)s+=i;print(s);
 ```
 
+### Scalar code size and comparison branches
+
+On 2026-12-14 I compared Linux x64 release builds at `61fb2cd89` and `0783c126f` on the two scripts above. The compiler scans every body and omits the Intl services for scalar code without property reads or indirect source access. It keeps the shared runtime ABI. The two build columns give median process CPU time in milliseconds across seven `build/scriptw-compiler build wasi -` runs and three `wtime-aot --backend x64` runs per revision. I alternated the order and checked each Wasm file for determinism. The hello example remained 141 bytes. A nested call to `new Intl.NumberFormat("de-DE").format(12345)` produced identical 1,920,554-byte modules and printed `12.345` on both revisions.
+
+| Program | Wasm bytes before / after | ELF bytes before / after | JS to Wasm (ms) | Wasm to x64 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Fibonacci | 1,920,587 / 817,794 | 2,473,992 / 1,273,736 | 14.45 / 10.89 | 330.36 / 293.56 |
+| Sum | 1,917,561 / 814,728 | 2,468,064 / 1,263,640 | 15.14 / 11.12 | 333.29 / 300.05 |
+
+An intermediate build omitting Intl alone slowed the sum loop by 21% in a paired comparison. The loop still called the Boolean conversion helper twice per iteration. The final change negates the comparison result directly, preserving the behavior of comparisons with NaN. Across 24 fresh process pairs, median CPU time including launch fell from 71.41 to 38.61 ms for the sum and 23.87 to 22.88 ms for Fibonacci. Each pair used the same logical CPU, rotating over 16 CPUs with alternating launch order. Every run printed `49999995000000` or `832040` respectively.
+
 ### Dispatch across prepared alternatives
 
 On 2026-12-14, Linux x64 release builds at `bd63fabba` and `7f36a3229` compiled one function with three indexed reads from a literal array of decimal strings from zero through N−1. It passed the text `return A+B+C` to `Function`, using the three selected values for A, B and C. Three nested loops visited every triple once. Each native executable printed the expected sum of 3 × N³ × (N−1) / 2. Compilation used `build/scriptw-compiler build wasi -` and `wtime-aot --backend x64 --baseline`. Each time below is the median CPU time in milliseconds of 11 fresh launches including startup.
@@ -154,6 +188,8 @@ On 2026-12-13 (commit `cd82ae20f`) and 2026-12-14 (commit `90b3a4b67`) the six e
 | Nested result | 3.26 | 3.20 | 32.97 | 1,934,695 |
 
 On 2026-12-14 at `63a77cf02` all six fixtures again matched the archived stdout on both engines. In the same order, median CPU times were 2.49, 2.16, 3.13, 2.19, 4.25 and 3.25 ms for precompiled commands and 33.34, 31.83, 31.98, 31.47, 32.10 and 31.83 ms for Node.js. The Wasm modules ranged from 1,931,642 to 1,935,096 bytes. These measurements cover fresh launches, excluding compilation and linking.
+
+At `0783c126f` on 2026-12-14, all six archived outputs matched again. Under the same seven-launch protocol, precompiled commands used 2.46, 2.20, 3.20, 2.16, 4.34 and 3.07 ms of median CPU time. Node.js used 33.13, 30.91, 31.66, 31.62, 32.84 and 31.25 ms. All six exercise object properties and retained the locale tables.
 
 ### Heap and collection measurements
 
@@ -209,6 +245,10 @@ Each row covers all files with at least one failure or at least one unsupported 
 | `0f0675c38` | 2026-12-14 | `test262-e0fc24513` | failures | `fail280` | 240 | 457 | 454 | 3 | 0 |
 | `45d32ec5f` | 2026-12-14 | `smallus279` | unsupported | `smallus281` | 28 | 56 | 2 | 0 | 54 |
 | `bd65b92eb` | 2026-12-14 | `smallus281` | unsupported | `smallus286` | 27 | 54 | 0 | 0 | 54 |
+| `3ffd3f3dc` | 2026-12-14 | `test262-e0fc24513` | unsupported | `us285` | 2,499 | 3,922 | 3,867 | 1 | 54 |
+| `63a77cf02` | 2026-12-14 | `smallus281` | unsupported | `smallus287` | 27 | 54 | 0 | 0 | 54 |
+| `61fb2cd89` | 2026-12-14 | `smallus281` | unsupported | `smallus289` | 27 | 54 | 0 | 0 | 54 |
+| `0783c126f` | 2026-12-14 | `smallus281` | unsupported | `smallus291` | 27 | 54 | 0 | 0 | 54 |
 
 Use the earlier replay command with the input and output filenames from each row, adding the `.json` extension. For failures, replace the `files` line with the following expression.
 
@@ -639,6 +679,13 @@ These results cover later commits. The eight validation failures all came from `
 | `bd65b92eb` | 2026-12-14 | Large literals, constructor grammars and combinations after host diagnostic change | 6 | 12 | 12 | 0 | 0 |
 | `63a77cf02` | 2026-12-14 | CI selection of prepared source after forwarded constructor conversions | 6 | 12 | 12 | 0 | 0 |
 | `3ffd3f3dc` | 2026-12-14 | Prepared calls and strict staging with nested and bound adapters | 1,023 | 1,312 | 1,312 | 0 | 0 |
+| `63a77cf02` | 2026-12-14 | Prepared calls and strict staging after forwarded coercions | 1,023 | 1,312 | 1,312 | 0 | 0 |
+| `63a77cf02` | 2026-12-14 | Array factories, Reflect, bind, call and apply after forwarded coercions | 358 | 692 | 684 | 0 | 8 |
+| `61fb2cd89` | 2026-12-14 | Constructor grammars, large literals and combinations after numeric and Unicode text changes | 6 | 12 | 12 | 0 | 0 |
+| `61fb2cd89` | 2026-12-14 | Prepared calls and strict staging after numeric and Unicode text changes | 1,023 | 1,312 | 1,312 | 0 | 0 |
+| `0783c126f` | 2026-12-14 | All eight comparison directories and logical negation after branch fusion | 348 | 688 | 688 | 0 | 0 |
+| `0783c126f` | 2026-12-14 | CI selection of prepared source after branch fusion | 6 | 12 | 12 | 0 | 0 |
+| `0783c126f` | 2026-12-14 | Prepared calls, tagged templates and strict staging with fused comparisons | 1,023 | 1,312 | 1,312 | 0 | 0 |
 
 Commands in table order, run from the corresponding checkout with a writable temporary directory and a release compiler. Each report path is relative to that checkout.
 
@@ -989,6 +1036,13 @@ python3 scripts/run_test262.py --paths built-ins/Function/prototype/bind,built-i
 python3 scripts/run_test262.py --paths staging/sm/expressions/object-literal-__proto__.js,staging/sm/async-functions/await-in-arrow-parameters.js,staging/sm/String/unicode-braced.js,staging/sm/RegExp/unicode-braced.js,staging/sm/RegExp/unicode-class-braced.js,staging/sm/Function/invalid-parameter-list.js --both-modes --jobs 2 --timeout 45 --json ../ci286.json
 python3 scripts/run_test262.py --paths staging/sm/expressions/object-literal-__proto__.js,staging/sm/async-functions/await-in-arrow-parameters.js,staging/sm/String/unicode-braced.js,staging/sm/RegExp/unicode-braced.js,staging/sm/RegExp/unicode-class-braced.js,staging/sm/Function/invalid-parameter-list.js --both-modes --jobs 2 --timeout 45 --json ../ci287.json
 python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code,language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 3 --timeout 15 --json ../combo285.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code,language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 3 --timeout 15 --json ../combo287.json
+python3 scripts/run_test262.py --paths built-ins/Function/prototype/bind,built-ins/Function/prototype/call,built-ins/Function/prototype/apply,built-ins/Reflect/apply,built-ins/Reflect/construct,built-ins/Array/from,built-ins/Array/fromAsync --both-modes --jobs 3 --timeout 15 --json ../focus287.json
+python3 scripts/run_test262.py --paths staging/sm/expressions/object-literal-__proto__.js,staging/sm/async-functions/await-in-arrow-parameters.js,staging/sm/String/unicode-braced.js,staging/sm/RegExp/unicode-braced.js,staging/sm/RegExp/unicode-class-braced.js,staging/sm/Function/invalid-parameter-list.js --both-modes --jobs 2 --timeout 45 --json ../ci289.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code,language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 3 --timeout 15 --json ../combo289.json
+python3 scripts/run_test262.py --paths language/expressions/does-not-equals,language/expressions/equals,language/expressions/greater-than,language/expressions/greater-than-or-equal,language/expressions/less-than,language/expressions/less-than-or-equal,language/expressions/logical-not,language/expressions/strict-does-not-equals,language/expressions/strict-equals --both-modes --jobs 4 --timeout 15 --json ../comp291.json
+python3 scripts/run_test262.py --paths staging/sm/expressions/object-literal-__proto__.js,staging/sm/async-functions/await-in-arrow-parameters.js,staging/sm/String/unicode-braced.js,staging/sm/RegExp/unicode-braced.js,staging/sm/RegExp/unicode-class-braced.js,staging/sm/Function/invalid-parameter-list.js --both-modes --jobs 2 --timeout 45 --json ../ci291.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code,language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 3 --timeout 15 --json ../combo291.json
 ```
 
 ### Full baseline at `5948b5da9`
