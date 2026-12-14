@@ -35,8 +35,16 @@ fail() {
     exit 2
 }
 
-script=$(readlink -f -- "$0")
-root=${script%/scripts/scriptw}
+# The installed link and the source script both identify the project
+# directly. Resolve any other launcher (including external symlinks).
+script=$0
+[[ $script == /* ]] || script=$PWD/$script
+root=${script%/build/bin/scriptw}
+root=${root%/scripts/scriptw}
+if [[ $script == "$root" || ! $script -ef $root/scripts/scriptw || -L $root/scripts/scriptw ]]; then
+    script=$(readlink -f -- "$0")
+    root=${script%/scripts/scriptw}
+fi
 build=$root/build
 compiler=$build/scriptw-compiler
 cmd=${1:-help}
@@ -82,7 +90,18 @@ done
 args=()
 input=$src
 if [[ $src != - ]]; then
-    input=$(realpath -m -- "$src")
+    # Keep the canonical path for module resolution and the WASI preopen.
+    # Ordinary paths need only shell builtins. Let realpath handle links
+    # and dot components, including links in parent directories.
+    [[ $input == /* ]] || input=$PWD/$input
+    path=$input
+    while [[ -n $path ]]; do
+        if [[ -L $path || $path == */. || $path == */.. || $path == */ ]]; then
+            input=$(realpath -m -- "$src")
+            break
+        fi
+        path=${path%/*}
+    done
     dir=${input%/*}
     args=(--allow-files "${dir:-/}" --)
 fi
@@ -117,8 +136,10 @@ if [[ $cmd == build ]]; then
     parent=.
     if [[ $out == */* ]]; then parent=${out%/*}; fi
     if [[ $src != - && ! -L $out && ( ! -e $out || -f $out ) && ${parent:-/} -ef ${dir:-/} ]]; then
-        "$compiler" "${args[@]}" -o "${dir}/${out##*/}"
-        wasm=$out
+        # Report the known byte count from the compiler. No need to
+        # start wc or keep the shell around once the output is validated.
+        if [[ ${SCRIPTW_QUIET:-} != 1 ]]; then args+=(--report-build "$target: $out"); fi
+        exec "$compiler" "${args[@]}" -o "${dir}/${out##*/}"
     else
         # Stage other outputs to keep file access scoped to the source
         # directory, and preserve the destination on compilation errors.

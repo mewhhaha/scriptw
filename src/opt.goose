@@ -290,18 +290,32 @@ fn opt_index_key(ir: const IrModule&, f: IrFunc, pos: i64, unknown: bool[>..]&) 
 fn opt_method_needs(m: const Model&, ir: const IrModule&) -> i64 {
     let all = NEED_LOCALE_METHODS | NEED_REGEX | NEED_UNICODE;
     var needs: i64 = 0;
+    var record_read = false;
+    var mutable = false;
     for f in ir.funcs {
         var unknown: bool[>..] = [];
         for i in f.ops_len {
             let op = ir.ops[f.ops_start + i];
             let c = op.code;
-            if c == IR_ELEM_GET && !opt_index_key(ir, f, f.ops_start + i, unknown) { return all; }
+            if c == IR_ELEM_GET && !opt_index_key(ir, f, f.ops_start + i, unknown) {
+                if op.a != 1 { return all; }
+                record_read = true;
+            }
+            // An unmodified plain record can inherit Object methods, but
+            // none of the specialized primitive services. Reject writes and
+            // indirect ways to replace Object.hasOwn or install a prototype.
+            if c == IR_PROP_SET || c == IR_ELEM_SET || c == IR_SET_RECEIVER ||
+               c == IR_PROP_DEL || c == IR_ELEM_DEL || c == IR_GET_PROTO ||
+               (c == IR_GLOBAL_DECL && model_atom_bytes(m, op.a) == "Object") { mutable = true; }
             if c == IR_GET_RECEIVER || c == IR_DEF_ACCESSOR || c == IR_SET_PROTO { return all; }
             if (c == IR_GLOBAL_GET || c == IR_GLOBAL_DECL) && model_atom_bytes(m, op.a) == "RegExp" {
                 needs |= NEED_REGEX;
             }
             if c == IR_PROP_GET && op.a < PRIVATE_KEY {
                 let key = model_atom_bytes(m, op.a);
+                if key == "assign" || key == "setPrototypeOf" || key == "getPrototypeOf" ||
+                   key == "defineProperty" || key == "defineProperties" || key == "__defineGetter__" ||
+                   key == "__defineSetter__" || key == "__lookupSetter__" { mutable = true; }
                 if key == "getOwnPropertyDescriptor" || key == "getOwnPropertyDescriptors" ||
                    key == "prototype" || key == "__proto__" { return all; }
                 if key == "toLocaleString" || key == "localeCompare" || key == "toLocaleLowerCase" ||
@@ -311,7 +325,32 @@ fn opt_method_needs(m: const Model&, ir: const IrModule&) -> i64 {
             }
         }
     }
+    if record_read && mutable { return all; }
     return needs;
+}
+
+// Lowering stores each method receiver in a fresh temporary. Recognize
+// literal pairs only. Keep the original calls for the guarded slow path.
+fn opt_split_join(m: const Model&, ir: const IrModule&, pos: i64) -> bool {
+    for k in 2 {
+        let p = pos + 5*k;
+        let prop = ir.ops[p+1];
+        let arg = ir.ops[p+3];
+        let call = ir.ops[p+4];
+        if ir.ops[p].code != IR_LOCAL_TEE || prop.code != IR_PROP_GET || prop.c != 0 ||
+           prop.a >= PRIVATE_KEY || ir.ops[p+2].code != IR_LOCAL_GET ||
+           ir.ops[p+2].a != ir.ops[p].a || arg.code != IR_STR || arg.a >= PRIVATE_KEY ||
+           call.code != IR_CALL || call.a != 1 || call.b != 0 { return false; }
+        let name = model_atom_bytes(m, prop.a);
+        let bytes = model_atom_bytes(m, arg.a);
+        if k == 0 {
+            if name != "split" || bytes.len != 1 || bytes[0] >= 128 { return false; }
+        } else {
+            // Nonempty ASCII boundaries cannot join two lone surrogates.
+            if name != "join" || bytes.len == 0 || bytes[0] >= 128 || bytes[bytes.len-1] >= 128 { return false; }
+        }
+    }
+    return true;
 }
 
 fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool) {
@@ -334,7 +373,12 @@ fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool) {
     for f in ir.funcs {
         if f.name_atom >= 0 { let _ = ir_intern_str_atom(ir, m, f.name_atom); }
         for i in f.ops_len {
-            opt_record_op_needs(m, ir, ir.ops[f.ops_start + i]);
+            let pos = f.ops_start + i;
+            opt_record_op_needs(m, ir, ir.ops[pos]);
+            if ir.ops[pos].code == IR_LOCAL_TEE && i + 10 <= f.ops_len && opt_split_join(m, ir, pos) {
+                ir.ops[pos].b = 1;
+                ir.needs |= NEED_SPLIT_JOIN;
+            }
         }
     }
     // Shared empty bodies are reachable only through a constructor.

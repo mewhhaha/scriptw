@@ -20,7 +20,7 @@ fn print_usage() {
     write_stdout("scriptw-compiler 0.2.0-goose (Goose / goosew + wtime-aot)\nUsage:\n  scriptw-compiler build wasi|wasm|embedded [--module] [-o PATH] <file.js|->\n  scriptw-compiler check [--module] <file.js|->\n  scriptw-compiler dump-ir [--module] <file.js|->\n  scriptw-compiler version\n");
 }
 
-fn compile_driver(mode: i64, embedded: bool, registry: const u8[:], is_module: bool, module_entry: bool, test_host: bool, can_block: bool, prelude_bytes: i64, input_path: const u8[:], source_name: const u8[:], binary_source: const u8[:], output_path: const u8[:]) -> i32 {
+fn compile_driver(mode: i64, embedded: bool, registry: const u8[:], is_module: bool, module_entry: bool, test_host: bool, can_block: bool, prelude_bytes: i64, input_path: const u8[:], source_name: const u8[:], binary_source: const u8[:], output_path: const u8[:], report: const u8[:]) -> i32 {
     var m = Model {};
     model_init(m);
     if registry.len > 0 && ((mode == MODE_BUILD && !embedded) || !host_declarations(m, registry)) {
@@ -129,6 +129,13 @@ fn compile_driver(mode: i64, embedded: bool, registry: const u8[:], is_module: b
         write_stderr(err[..]);
         return 1;
     }
+    if report.len != 0 {
+        var info: u8[>..] = [];
+        info.append("built ");
+        info.append(report);
+        format(info, " (", wasm.len, " bytes)\n");
+        write_stderr(info[..]);
+    }
     return 0;
 }
 
@@ -136,7 +143,7 @@ fn cli_main() -> i32 {
     let argv = args();
     if argv.len <= 1 {
         // Default: compile JS from stdin to Wasm on stdout.
-        return compile_driver(MODE_BUILD, false, "", false, false, false, true, 0, "-", "-", "", "-");
+        return compile_driver(MODE_BUILD, false, "", false, false, false, true, 0, "-", "-", "", "-", "");
     }
 
     let cmd = argv[1];
@@ -165,7 +172,7 @@ fn cli_main() -> i32 {
             i += 1;
         }
     } else if cmd == "-" {
-        return compile_driver(MODE_BUILD, false, "", false, false, false, true, 0, "-", "-", "", "-");
+        return compile_driver(MODE_BUILD, false, "", false, false, false, true, 0, "-", "-", "", "-", "");
     } else {
         var err: u8[>..] = [];
         err.append("scriptw-compiler: unknown command '");
@@ -185,6 +192,7 @@ fn cli_main() -> i32 {
     var binary_idx: i64 = -1;
     var name_idx: i64 = -1;
     var out_idx: i64 = -1;
+    var report_idx: i64 = -1;
 
     while i < argv.len {
         let a = argv[i];
@@ -217,6 +225,9 @@ fn cli_main() -> i32 {
         } else if a == "--module" {
             is_module = true;
             i += 1;
+        } else if a == "--report-build" && i + 1 < argv.len {
+            report_idx = i + 1;
+            i += 2;
         } else if a == "-o" || a == "--output" {
             if i + 1 >= argv.len {
                 write_stderr("scriptw-compiler: -o requires an output path\n");
@@ -249,7 +260,7 @@ fn cli_main() -> i32 {
         write_stderr("scriptw: the test host is unavailable for embedded modules\n");
         return 2;
     }
-    return compile_driver(mode, embedded, if host_idx >= 0 { argv[host_idx] } else { "" }, is_module, module_entry, test_host, can_block, prelude_bytes, input_path, if name_idx >= 0 { argv[name_idx] } else { input_path }, if binary_idx >= 0 { argv[binary_idx] } else { "" }, output_path);
+    return compile_driver(mode, embedded, if host_idx >= 0 { argv[host_idx] } else { "" }, is_module, module_entry, test_host, can_block, prelude_bytes, input_path, if name_idx >= 0 { argv[name_idx] } else { input_path }, if binary_idx >= 0 { argv[binary_idx] } else { "" }, output_path, if report_idx >= 0 { argv[report_idx] } else { "" });
 }
 
 fn main() {

@@ -21,7 +21,7 @@ const IR_DUP: i64 = 11;
 
 const IR_LOCAL_GET: i64 = 15;   // a = local slot
 const IR_LOCAL_SET: i64 = 16;   // a = local slot (consumes value)
-const IR_LOCAL_TEE: i64 = 17;   // a = local slot (leaves value)
+const IR_LOCAL_TEE: i64 = 17;   // a = local slot (leaves value), b=1 starts a guarded split/join pair
 const IR_CELL_NEW: i64 = 18;    // b = private group size or 0 for one cell, consumes init val -> pushes i64(cell_ptr)
 const IR_CELL_GET: i64 = 19;    // a = local slot holding cell ptr -> pushes JSVal
 const IR_CELL_SET: i64 = 20;    // a = local slot holding cell ptr, consumes val
@@ -91,7 +91,7 @@ const IR_ARR_SPREAD: i64 = 84;  // [arr, iter] -> [arr]
 const IR_PROP_GET: i64 = 85;    // a = atom; [obj] -> [val]
 const IR_PROP_SET: i64 = 86;    // a = atom, b = strict; [obj, val] -> [val]
 const IR_PROP_DEL: i64 = 87;    // a = atom; [obj] -> [bool]
-const IR_ELEM_GET: i64 = 88;    // [obj, key] -> [val]
+const IR_ELEM_GET: i64 = 88;    // [obj, key] -> [val], a=1 for a confined constant record
 const IR_ELEM_SET: i64 = 89;    // b = strict; [obj, key, val] -> [val]
 const IR_ELEM_DEL: i64 = 90;    // [obj, key] -> [bool]
 // For property, element and accessor definitions, b = 1 marks a non-enumerable class method.
@@ -212,6 +212,7 @@ const NEED_FUNC: i64 = 128;
 const NEED_EXN: i64 = 256;
 const NEED_REALM: i64 = 512;
 const NEED_BIGINT: i64 = 1024;
+const NEED_SPLIT_JOIN: i64 = 2097152;
 const NEED_REGEX: i64 = 2048;
 const NEED_INTL_GLOBALS: i64 = 262144;
 const NEED_LOCALE_METHODS: i64 = 524288;

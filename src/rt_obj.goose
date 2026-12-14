@@ -212,6 +212,70 @@ fn emit_rt_str_alloc(wm: WasmModule&, rt: const RtPlan&) {
     wm_set_func_body(wm, rt.fn_str_alloc, 1, 0, 0, b[..]);
 }
 
+// Inspect own data descriptors without invoking getters. A replacement,
+// proxy or foreign intrinsic needs normal dispatch. The literal separator
+// is primitive, so split does not consult Symbol.split.
+fn emit_rt_split_join(wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    var b: u8[>..] = [];
+    w_block(b, WT_VOID);
+        w_has_tag_local(b, 0, TAG_STR); w_i32_eqz(b); w_br_if(b, 0);
+        for k in 2 {
+            w_global_get(b, if k == 0 { rt.g_str_proto } else { rt.g_arr_proto });
+            if k == 0 { w_push_static_str(b, wm, rt, m, "split"); }
+            else { w_push_static_str(b, wm, rt, m, "join"); }
+            w_call(b, rt.fn_prop_find_own); w_local_tee(b, 1); w_i32_eqz(b); w_br_if(b, 0);
+            w_local_get(b, 1); w_i32_load(b, 32); w_i32_const(b, PDF_ACCESSOR); w_i32_and(b); w_br_if(b, 0);
+            w_local_get(b, 1); w_i64_load(b, 8); w_local_set(b, 0);
+            w_has_tag_local(b, 0, TAG_FN); w_i32_eqz(b); w_br_if(b, 0);
+            w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 1); w_i32_load(b, 0);
+            w_i32_const(b, OK_FN); w_i32_ne(b); w_br_if(b, 0);
+            w_local_get(b, 1); w_i32_load(b, 36); w_i32_const(b, if k == 0 { BI_STR_SPLIT } else { BI_ARR_JOIN });
+            w_i32_ne(b); w_br_if(b, 0);
+            w_local_get(b, 1); w_i32_load(b, 52); w_global_get(b, rt.g_realm); w_i32_ne(b); w_br_if(b, 0);
+        }
+        w_i32_const(b, 1); w_return(b);
+    w_end(b); w_i32_const(b, 0);
+    wm_set_func_body(wm, rt.fn_split_join_guard, 1, 0, 0, b[..]);
+
+    // Replace a single ASCII byte in WTF-8. Count first so that a miss
+    // returns the original string and a hit needs one exact allocation.
+    b.clear();
+    // 0 input, 1 byte, 2 replacement, 3 cursor, 4 end, 5 hits, 6 replacement
+    // length, 7 result, 8 destination, 9 output length (i64).
+    w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 3); w_i32_load(b, 0);
+    w_local_get(b, 3); w_i32_add(b); w_local_set(b, 4);
+    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+        w_local_get(b, 3); w_local_get(b, 4); w_i32_ge_u(b); w_br_if(b, 1);
+        w_local_get(b, 3); w_i32_load8_u(b, 8); w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_eq(b);
+        w_local_get(b, 5); w_i32_add(b); w_local_set(b, 5);
+        w_local_get(b, 3); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 3); w_br(b, 0);
+    w_end(b); w_end(b);
+    w_local_get(b, 5); w_i32_eqz(b); w_if(b, WT_VOID); w_local_get(b, 0); w_return(b); w_end(b);
+    w_local_get(b, 2); w_i32_wrap_i64(b); w_i32_load(b, 0); w_local_tee(b, 6);
+    w_i32_const(b, 1); w_i32_sub(b); w_i64_extend_i32_u(b); w_local_get(b, 5); w_i64_extend_i32_u(b); w_i64_mul(b);
+    w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 3); w_i32_load(b, 0); w_i64_extend_i32_u(b); w_i64_add(b);
+    w_local_tee(b, 9); w_i64_const(b, 2147483639); w_i64_gt_u(b);
+    w_if(b, WT_VOID); w_i32_const(b, 3); w_push_static_str(b, wm, rt, m, "Invalid string length"); w_call(b, rt.fn_throw_err); w_end(b);
+    w_local_get(b, 9); w_i32_wrap_i64(b); w_i32_const(b, 8); w_i32_add(b); w_call(b, rt.fn_alloc);
+    w_local_tee(b, 7); w_local_get(b, 9); w_i32_wrap_i64(b); w_i32_store(b, 0);
+    w_local_get(b, 7); w_local_set(b, 8);
+    w_loop(b, WT_VOID);
+        w_local_get(b, 3); w_i32_load8_u(b, 8); w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_eq(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 8); w_i32_const(b, 8); w_i32_add(b);
+            w_local_get(b, 2); w_i32_wrap_i64(b); w_i32_const(b, 8); w_i32_add(b);
+            w_local_get(b, 6); w_memory_copy(b);
+            w_local_get(b, 8); w_local_get(b, 6); w_i32_add(b); w_local_set(b, 8);
+        w_else(b);
+            w_local_get(b, 8); w_local_get(b, 3); w_i32_load8_u(b, 8); w_i32_store8(b, 8);
+            w_local_get(b, 8); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 8);
+        w_end(b);
+        w_local_get(b, 3); w_i32_const(b, 1); w_i32_add(b); w_local_tee(b, 3); w_local_get(b, 4); w_i32_lt_u(b); w_br_if(b, 0);
+    w_end(b);
+    w_local_get(b, 7); w_i64_extend_i32_u(b); w_i64_const(b, TAG_STR); w_i64_or(b);
+    wm_set_func_body(wm, rt.fn_replace_byte, 6, 1, 0, b[..]);
+}
+
 // rt_str_concat(a_val: i64, b_val: i64) -> i64 (TAG_STR)
 fn emit_rt_str_concat(wm: WasmModule&, rt: const RtPlan&) {
     var b: u8[>..] = [];
@@ -782,7 +846,12 @@ fn emit_rt_prop_def_raw(wm: WasmModule&, rt: const RtPlan&) {
     w_local_get(b, 5); w_local_get(b, 6); w_i32_ge_u(b);
     w_if(b, WT_VOID);
         w_local_get(b, 6); w_i32_eqz(b);
-        w_if(b, WT_I32); w_i32_const(b, 8); w_else(b); w_local_get(b, 6); w_i32_const(b, 2); w_i32_mul(b); w_end(b);
+        // A builtin normally owns just length and name. Small records
+        // also dominate ordinary object creation. Grow on demand.
+        w_if(b, WT_I32);
+            w_i32_const(b, 2); w_i32_const(b, 4);
+            w_local_get(b, 0); w_i32_load(b, 0); w_i32_const(b, OK_FN); w_i32_eq(b); w_select(b);
+        w_else(b); w_local_get(b, 6); w_i32_const(b, 2); w_i32_mul(b); w_end(b);
         w_local_set(b, 7);
         w_local_get(b, 7);
         w_i32_const(b, PROP_ENTRY_SIZE + 8); w_i32_const(b, PROP_ENTRY_SIZE);

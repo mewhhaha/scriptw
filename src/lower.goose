@@ -61,6 +61,7 @@ root struct Lowerer {
     func_owner_class: i64[>..] = [],
     // Direct-call specialization hint: binding ID -> IrFunc ID (>0 if uniquely bound to one function decl).
     binding_to_fid: i64[>..] = [],
+    record_binding: bool[>..] = [],
 }
 
 fn low_alloc_temp(ctx: LowerCtx&) -> i64 {
@@ -2063,7 +2064,9 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
         }
         if (e.flags & EF_COMPUTED) != 0 {
             low_expr(lc, m, a, r, ir, ctx, e.b);
-            ir_emit(ir, IR_ELEM_GET, 0, 0, 0);
+            let bid = r.expr_binding[e.a];
+            let record = a.exprs[e.a].kind == EXPR_IDENT && bid >= 0 && bid < lc.record_binding.len && lc.record_binding[bid];
+            ir_emit(ir, IR_ELEM_GET, if record { 1 } else { 0 }, 0, 0);
         } else {
             let prop = if (e.flags & EF_PRIVATE) != 0 { low_private_ref(r, eid) } else { e.b };
             ir_emit(ir, IR_PROP_GET, prop, 0, 0);
@@ -3518,6 +3521,49 @@ fn low_deferred_dependencies(a: const Ast&, ir: IrModule&) {
     }
 }
 
+// Identify local constant dictionaries by resolved binding, including
+// reads in nested closures. A const alone does not freeze its value.
+// Permit reads and Object.hasOwn queries only. The optimizer separately
+// checks for mutation of the builtins and prototype chain.
+fn low_record_bindings(lc: Lowerer&, m: const Model&, a: const Ast&, r: const Res&) {
+    for d in a.var_decls {
+        if d.init < 0 || a.pats[d.pat].kind != PAT_IDENT { continue; }
+        let obj = a.exprs[d.init];
+        if obj.kind != EXPR_OBJECT { continue; }
+        let bid = r.pat_binding[d.pat];
+        if bid < 0 || r.bindings[bid].kind != BK_CONST || r.bindings[bid].func_id == 0 { continue; }
+        var plain = true;
+        for i in obj.b {
+            let prop = a.props[obj.a+i];
+            if prop.kind != PROP_DATA || prop.key_atom < 0 || (prop.flags & PF_COMPUTED) != 0 ||
+               model_atom_bytes(m, prop.key_atom) == "__proto__" || prop.val_expr < 0 ||
+               a.exprs[prop.val_expr].kind > EXPR_STR { plain = false; break; }
+        }
+        if plain {
+            if lc.record_binding.len == 0 { lc.record_binding.resize(r.bindings.len, false); }
+            lc.record_binding[bid] = true;
+        }
+    }
+    if lc.record_binding.len == 0 { return; }
+    var read: bool[>..] = [];
+    read.resize(a.exprs.len, false);
+    for e in a.exprs {
+        if e.kind == EXPR_MEMBER && (e.flags & EF_COMPUTED) != 0 { read[e.a] = true; }
+        if e.kind != EXPR_CALL || e.c != 2 { continue; }
+        let callee = a.exprs[e.a];
+        if callee.kind != EXPR_MEMBER || (callee.flags & (EF_COMPUTED | EF_PRIVATE)) != 0 ||
+           model_atom_bytes(m, callee.b) != "hasOwn" { continue; }
+        let base = a.exprs[callee.a];
+        if base.kind == EXPR_IDENT && r.expr_binding[callee.a] < 0 && model_atom_bytes(m, base.a) == "Object" {
+            read[a.ids[e.b]] = true;
+        }
+    }
+    for i in a.exprs.len {
+        let bid = r.expr_binding[i];
+        if bid >= 0 && a.exprs[i].kind == EXPR_IDENT && !read[i] { lc.record_binding[bid] = false; }
+    }
+}
+
 fn lower_program(m: Model&, a: const Ast&, r: const Res&, ir: IrModule&) {
     ir.is_module = a.is_module;
     var lc = Lowerer {};
@@ -3525,6 +3571,7 @@ fn lower_program(m: Model&, a: const Ast&, r: const Res&, ir: IrModule&) {
     lc.class_parent.resize(a.classes.len, -1);
     lc.func_owner_class.resize(a.funcs.len + 1, -1);
     lc.class_has_super.resize(a.classes.len, false);
+    low_record_bindings(lc, m, a, r);
     lc.binding_to_fid.resize(r.bindings.len, 0);
     for ast_fid in a.funcs.len {
         let bid = r.func_name_binding[ast_fid];

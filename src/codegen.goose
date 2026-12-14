@@ -444,6 +444,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     if is_gen { gen_prologue(b, rt, plan, js_loc_base, f.local_count + plan.max_depth); }
     var try_catch_stack: i64[>..] = [];
 
+    var split_end: i64 = -1;
     var i: i64 = 0;
     while i < f.ops_len {
         let op = ir.ops[f.ops_start + i];
@@ -457,6 +458,24 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 gen_terminate(b, wm, rt, m, plan, ir, f, i - 1, js_loc_base);
                 continue;
             }
+        }
+        // Each successful replacement returns another primitive string.
+        // No JS executes between pairs, so one guard covers the whole chain.
+        if !is_gen && split_end < 0 && c == IR_LOCAL_TEE && op.b == 1 {
+            w_local_tee(b, T0); w_call(b, rt.fn_split_join_guard);
+            w_if(b, WT_I64);
+                w_local_get(b, T0);
+                split_end = i - 1;
+                while split_end < f.ops_len {
+                    let p = f.ops_start + split_end;
+                    if ir.ops[p].code != IR_LOCAL_TEE || ir.ops[p].b != 1 { break; }
+                    w_i64_const(b, model_atom_bytes(m, ir.ops[p+3].a)[0] as! i64);
+                    w_push_static_str_atom(b, wm, rt, m, ir.ops[p+8].a);
+                    w_call(b, rt.fn_replace_byte);
+                    split_end += 10;
+                }
+            w_else(b);
+                w_local_get(b, T0);
         }
         if c == IR_RESUME_KIND {
             w_local_get(b, 4); w_i32_wrap_i64(b); w_i32_load(b, 32); w_i32_const(b, op.a); w_i32_eq(b);
@@ -1745,6 +1764,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         } else if c == IR_PROMISE_REJECT {
             w_call(b, rt.fn_promise_reject_val);
         }
+        if i == split_end { w_end(b); split_end = -1; }
     }
 
     if is_gen { w_end(b); w_end(b); }
@@ -2184,6 +2204,10 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_uri = wm_reserve_func(wm, ty_i32_i32_i64);
     rt.fn_utf16_at = wm_reserve_func(wm, rt.ty_i32_i32_i32);
     rt.fn_encode_point = wm_reserve_func(wm, rt.ty_i32_i32_i32);
+    if (ir.needs & NEED_SPLIT_JOIN) != 0 {
+        rt.fn_split_join_guard = wm_reserve_func(wm, rt.ty_i64_i32);
+        rt.fn_replace_byte = wm_reserve_func(wm, ty_i64_i64_i64_i64);
+    }
     rt.fn_str_alloc = wm_reserve_func(wm, ty_i32_i32_i64);
     rt.fn_str_concat = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_str_eq = wm_reserve_func(wm, rt.ty_i32_i32_i32);
@@ -2259,6 +2283,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_bigint_to_str = wm_reserve_func(wm, ty_i32_i32_i64);
 
     let ty_json_walk = wm_add_type(wm, p_i64_i64_i32[..], p_i64[..]);
+    rt.fn_json_append = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_json_scalar = wm_reserve_func(wm, rt.ty_i64_i64);
     rt.fn_json_options = wm_reserve_func(wm, rt.ty_i64_i64_i32);
     rt.fn_json_stringify = wm_reserve_func(wm, ty_json_walk);
@@ -2452,6 +2477,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_throw_unsupported_eval(wm, rt, m);
     emit_rt_check_tdz(wm, rt, m);
 
+    if rt.fn_replace_byte >= 0 { emit_rt_split_join(wm, rt, m); }
     emit_rt_str_alloc(wm, rt);
     rt.intl_globals = (ir.needs & NEED_INTL_GLOBALS) != 0;
     if (ir.needs & NEED_UNICODE) == 0 { cg_unused_services(wm, rt.fn_unicode_lookup, rt.fn_case_context); }

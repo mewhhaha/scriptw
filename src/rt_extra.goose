@@ -95,6 +95,7 @@ fn emit_rt_json_stringify(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_end(b);
     w_i64_const(b, JS_UNDEF);
     wm_set_func_body(wm, rt.fn_json_scalar, 7, 0, 1, b[..]);
+    emit_json_append(wm, rt, m);
     emit_json_options(wm, rt, m);
     emit_json_walk(wm, rt, m, false);
     emit_json_walk(wm, rt, m, true);
@@ -187,11 +188,39 @@ fn json_callback(b: u8[>..]&, rt: const RtPlan&, receiver: i64, argc: i64) {
     w_call(b, rt.fn_call); w_local_get(b, 3); w_global_set(b, rt.g_arg_sp);
 }
 
+// Append one serialized fragment to the private buffer of a JSON frame.
+// +0 is the byte count, +4 the capacity until publication. JSON punctuation
+// separates tokens, so no append can combine a split surrogate pair.
+fn emit_json_append(wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    var b: u8[>..] = [];
+    // 0 buffer address, 1 fragment, 2 dst, 3 used, 4 capacity, 5 fragment
+    // length, 6 new length, 7 new allocation.
+    w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 2); w_i32_load(b, 0); w_local_set(b, 3);
+    w_local_get(b, 2); w_i32_load(b, 4); w_local_set(b, 4);
+    w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_load(b, 0); w_local_tee(b, 5);
+    w_local_get(b, 3); w_i32_add(b); w_local_tee(b, 6); w_local_get(b, 4); w_i32_gt_u(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 6); w_i32_const(b, 2147483639); w_i32_gt_u(b);
+        w_if(b, WT_VOID); w_i32_const(b, 3); w_push_static_str(b, wm, rt, m, "Invalid string length"); w_call(b, rt.fn_throw_err); w_end(b);
+        w_local_get(b, 4); w_i32_const(b, 1); w_i32_shl(b); w_local_tee(b, 4); w_local_get(b, 6); w_i32_lt_u(b);
+        w_local_get(b, 4); w_i32_const(b, 2147483639); w_i32_gt_u(b); w_i32_or(b);
+        w_if(b, WT_VOID); w_local_get(b, 6); w_local_set(b, 4); w_end(b);
+        w_local_get(b, 4); w_i32_const(b, 8); w_i32_add(b); w_call(b, rt.fn_alloc); w_local_tee(b, 7);
+        w_local_get(b, 2); w_local_get(b, 3); w_i32_const(b, 8); w_i32_add(b); w_memory_copy(b);
+        w_local_get(b, 7); w_local_tee(b, 2); w_local_get(b, 4); w_i32_store(b, 4);
+    w_end(b);
+    w_local_get(b, 2); w_local_get(b, 6); w_i32_store(b, 0);
+    w_local_get(b, 2); w_i32_const(b, 8); w_i32_add(b); w_local_get(b, 3); w_i32_add(b);
+    w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_const(b, 8); w_i32_add(b); w_local_get(b, 5); w_memory_copy(b);
+    w_local_get(b, 2); w_i64_extend_i32_u(b);
+    wm_set_func_body(wm, rt.fn_json_append, 6, 0, 0, b[..]);
+}
+
 fn json_indent(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, frame: i64) {
     w_local_get(b, 9);
     w_if(b, WT_VOID);
-        w_local_get(b, 15); w_push_static_str(b, wm, rt, m, "\n"); w_call(b, rt.fn_str_concat);
-        w_local_get(b, frame); w_i64_load(b, 40); w_call(b, rt.fn_str_concat); w_local_set(b, 15);
+        w_local_get(b, 15); w_push_static_str(b, wm, rt, m, "\n"); w_call(b, rt.fn_json_append);
+        w_local_get(b, frame); w_i64_load(b, 40); w_call(b, rt.fn_json_append); w_local_set(b, 15);
     w_end(b);
 }
 
@@ -280,7 +309,12 @@ fn emit_json_walk(wm: WasmModule&, rt: RtPlan&, m: Model&, revive: bool) {
                 w_local_get(b, 4); w_local_get(b, 2); w_i64_load(b, 40); w_local_get(b, 2); w_i64_load(b, 32);
                 w_call(b, rt.fn_str_concat); w_i64_store(b, 40);
             w_end(b);
-            w_push_static_str(b, wm, rt, m, "["); w_push_static_str(b, wm, rt, m, "{"); w_local_get(b, 5); w_select(b); w_local_set(b, 15);
+            // The unshared buffer holds an opening delimiter followed by
+            // complete JSON tokens. It is never exposed to callbacks.
+            w_i32_const(b, 72); w_call(b, rt.fn_alloc); w_local_tee(b, 3); w_i32_const(b, 1); w_i32_store(b, 0);
+            w_local_get(b, 3); w_i32_const(b, 64); w_i32_store(b, 4);
+            w_local_get(b, 3); w_i32_const(b, '['); w_i32_const(b, '{'); w_local_get(b, 5); w_select(b); w_i32_store8(b, 8);
+            w_local_get(b, 3); w_i64_extend_i32_u(b); w_local_set(b, 15);
         }
         w_block(b, WT_VOID); w_loop(b, WT_VOID);
             w_local_get(b, 7); w_local_get(b, 6); w_i32_ge_u(b); w_br_if(b, 1);
@@ -340,24 +374,27 @@ fn emit_json_walk(wm: WasmModule&, rt: RtPlan&, m: Model&, revive: bool) {
                 w_end(b);
                 w_local_get(b, 8);
                 w_if(b, WT_VOID);
-                    w_local_get(b, 15); w_push_static_str(b, wm, rt, m, ","); w_call(b, rt.fn_str_concat); w_local_set(b, 15);
+                    w_local_get(b, 15); w_push_static_str(b, wm, rt, m, ","); w_call(b, rt.fn_json_append); w_local_set(b, 15);
                 w_end(b);
                 w_i32_const(b, 1); w_local_set(b, 8);
                 json_indent(b, wm, rt, m, 4);
                 w_local_get(b, 5); w_i32_eqz(b);
                 w_if(b, WT_VOID);
-                    w_local_get(b, 15); w_local_get(b, 13); w_call(b, rt.fn_json_scalar); w_call(b, rt.fn_str_concat);
+                    w_local_get(b, 15); w_local_get(b, 13); w_call(b, rt.fn_json_scalar); w_call(b, rt.fn_json_append);
                     w_push_static_str(b, wm, rt, m, ": "); w_push_static_str(b, wm, rt, m, ":"); w_local_get(b, 9); w_select(b);
-                    w_call(b, rt.fn_str_concat); w_local_set(b, 15);
+                    w_call(b, rt.fn_json_append); w_local_set(b, 15);
                 w_end(b);
-                w_local_get(b, 15); w_local_get(b, 14); w_call(b, rt.fn_str_concat); w_local_set(b, 15);
+                w_local_get(b, 15); w_local_get(b, 14); w_call(b, rt.fn_json_append); w_local_set(b, 15);
             }
             w_br(b, 0);
         w_end(b); w_end(b);
         if !revive {
             w_local_get(b, 8); w_if(b, WT_VOID); json_indent(b, wm, rt, m, 2); w_end(b);
             w_local_get(b, 15); w_push_static_str(b, wm, rt, m, "]"); w_push_static_str(b, wm, rt, m, "}");
-            w_local_get(b, 5); w_select(b); w_call(b, rt.fn_str_concat); w_return(b);
+            w_local_get(b, 5); w_select(b); w_call(b, rt.fn_json_append); w_local_tee(b, 15);
+            // Publish an ordinary immutable string with no cached hash.
+            w_i32_wrap_i64(b); w_i32_const(b, 0); w_i32_store(b, 4);
+            w_local_get(b, 15); w_i64_const(b, TAG_STR); w_i64_or(b); w_return(b);
         }
     w_end(b);
     if revive {

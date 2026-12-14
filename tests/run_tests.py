@@ -762,6 +762,59 @@ print(g.next().value,g.next(NaN).value,g.next().value,g.next(3).value);
         False,
     ),
     (
+        "literal_split_join_and_prototype_effects",
+        r"""
+function transform(s) {
+  "use strict";
+  return s.split("&").join("$&").split("'").join("::");
+}
+print(transform(""), transform("茶&&'🙂'&"), transform("\ud800&\udc00").length);
+const split = String.prototype.split, join = Array.prototype.join;
+const log = [];
+Object.defineProperty(Array.prototype, "join", {configurable:true, get() {
+  log.push("join"); return join;
+}});
+print(transform("a&b"), join.call(log, ","));
+Object.defineProperty(Array.prototype, "join", {value:join, configurable:true, writable:true});
+String.prototype.split = function(s) { return ["patched", s]; };
+print(transform("a&b"));
+String.prototype.split = split;
+const separator = {[Symbol.split](s) { return [s, "hook"]; }};
+print("a&b".split(separator).join("!"));
+print(transform({split(x){ return {join(y){return x+y;}}; }}));
+print(transform("a&b"));
+""",
+        False,
+    ),
+    (
+        "computed_record_prototype_change",
+        """
+function read(key) {
+  const values = {a:1, b:2};
+  Object.setPrototypeOf(values, String.prototype);
+  return values[key].call("e\\u0301");
+}
+print(read("norm" + "alize"));
+""",
+        False,
+    ),
+    (
+        "json_growing_result_and_nested_callbacks",
+        r"""
+const rows = Array.from({length: 80}, (_,i) => ({id:i, name:"茶🙂" + i}));
+let calls = 0;
+const result = JSON.stringify({rows}, (k,v) => {
+  if (k === "name") { calls++; return JSON.stringify([v,"\ud800"]); }
+  if (k === "id" && v % 2) return undefined;
+  return v;
+}, "  ");
+const last = JSON.parse(result).rows[79];
+print(result.length, calls, last.id, JSON.parse(last.name)[0], result.slice(-20));
+print(({[result]:42})[String(result)], JSON.stringify([{},null,[],undefined]));
+""",
+        False,
+    ),
+    (
         "computed_primitive_services",
         r"""
 const names = ["toLocaleString", "localeCompare", "toLocaleLowerCase", "normalize", "match"];
@@ -4072,7 +4125,8 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="scriptw cli ") as tmp:
         base = Path(tmp)
         entry = base / "entry point.mjs"
-        entry.write_text("export const words = ['red', 'blue']; print(words[1]);")
+        (base / "words.mjs").write_text("export const words = ['red', 'blue'];")
+        entry.write_text("import {words} from './words.mjs'; print(words[1]);")
         direct = entry.with_suffix(".wasm")
         staged = base / "other dir" / "output.wasm"
         env = dict(os.environ, SCRIPTW_QUIET="1")
@@ -4083,6 +4137,14 @@ def main() -> int:
             ok &= proc.returncode == 0 and not proc.stdout and not proc.stderr
         original = direct.read_bytes() if direct.exists() else b""
         ok &= original.startswith(b"\x00asm") and len(original) < 500_000
+        # A symlinked module must resolve imports alongside its target.
+        alias = staged.parent / "alias.mjs"
+        alias.symlink_to(entry.resolve())
+        env.pop("SCRIPTW_QUIET")
+        proc = subprocess.run([SCRIPTW, "build", "wasi", alias, "-o", direct],
+                              capture_output=True, timeout=10, env=env)
+        ok &= proc.returncode == 0 and not proc.stdout and direct.read_bytes() == original
+        ok &= proc.stderr == f"built wasi: {direct} ({len(original)} bytes)\n".encode()
         entry.write_text("export const = ;")
         for path in (direct, staged):
             proc = subprocess.run([SCRIPTW, "build", "wasi", entry, "-o", path],
