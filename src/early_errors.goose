@@ -38,7 +38,8 @@ struct EeCtx {
 }
 
 struct SourceSite {
-    bound_call: i64 = -1,
+    bound_start: i64 = 0,
+    bound_count: i64 = 0,
     list_hint: i64 = -1,
     depth: i64 = 0,
     decl_start: i64 = 0,
@@ -76,6 +77,7 @@ root struct EeChecker {
     // Shared across speculative calls, including unsuccessful predictions.
     repeat_budget: i64 = 33554432,
     bound_calls: i64[>..] = [],
+    bound_chain: i64[>..] = [],
     tables: i64[>..] = [],
     projections: SourceProjection[>..] = [],
     enclosing: i64[>..] = [],
@@ -1615,27 +1617,37 @@ fn ee_source_site(ec: EeChecker&, m: const Model&, a: const Ast&, eid: i64, ctx:
     }
     var targets = ee_target_mask(ec, m, a, target);
     if adapter >= SOURCE_CALL_CALL { targets &= (15 << SOURCE_FUNCTION) | (1 << SOURCE_INDIRECT); }
-    var bound_call: i64 = -1;
-    if targets == 0 && adapter == 0 {
+    let bound_start = ec.bound_chain.len;
+    if targets == 0 && adapter <= SOURCE_CONSTRUCT {
         var id = call.a;
-        if target.kind == EXPR_IDENT && target.a >= 0 && target.a < ec.bound_calls.len { id = ec.bound_calls[target.a]; }
-        let receiver = ee_bind_receiver(m, a, id);
-        if receiver >= 0 {
+        if adapter == SOURCE_APPLY || adapter == SOURCE_CALL { id = a.exprs[call.a].a; }
+        else if adapter != 0 { id = a.ids[call.b]; }
+        var stored: i64 = 0;
+        // Bound targets are immutable. Track a finite chain and guard
+        // every link and prefix length before accessing the arguments.
+        for depth in 16 {
+            if id < 0 { break; }
+            let candidate = a.exprs[id];
+            if candidate.kind == EXPR_IDENT && candidate.a >= 0 && candidate.a < ec.bound_calls.len {
+                id = ec.bound_calls[candidate.a];
+            }
+            let receiver = ee_bind_receiver(m, a, id);
+            if receiver < 0 { break; }
             let bind = a.exprs[id];
+            if bind.c > 1 { stored += bind.c - 1; }
+            for j in bind.c {
+                if a.exprs[a.ids[bind.b + j]].kind == EXPR_SPREAD { return; }
+            }
+            ec.bound_chain.push(id);
             let mask = ee_target_mask(ec, m, a, a.exprs[receiver]);
             targets = mask & (15 << SOURCE_FUNCTION);
-            // Without a bound first argument, an indirect eval reads
-            // the text supplied at invocation, ignoring later arguments.
-            if call.kind == EXPR_CALL && bind.c <= 1 && call.c > 0 { targets |= mask & (1 << SOURCE_INDIRECT); }
-            if targets != 0 {
-                if bind.c <= 1 && call.c == 0 { return; }
-                for j in bind.c {
-                    if a.exprs[a.ids[bind.b + j]].kind == EXPR_SPREAD { return; }
-                }
-                bound_call = id;
-            }
+            if call.kind == EXPR_CALL && stored == 0 && call.c > 0 { targets |= mask & (1 << SOURCE_INDIRECT); }
+            if targets != 0 { break; }
+            id = receiver;
         }
+        if ec.bound_chain.len > bound_start && (targets == 0 || (stored == 0 && call.c == 0)) { return; }
     }
+    let bound_count = ec.bound_chain.len - bound_start;
     if targets == 0 && target.kind == EXPR_IDENT && ctx.owner >= 0 && !ec.literals_only && call.c > 0 {
         for i in ec.enclosing.len {
             let fid = ec.enclosing[ec.enclosing.len - 1 - i];
@@ -1679,9 +1691,9 @@ fn ee_source_site(ec: EeChecker&, m: const Model&, a: const Ast&, eid: i64, ctx:
     for i in call.c {
         let arg = a.ids[call.b + i];
         if arg < 0 { return; }
-        if a.exprs[arg].kind == EXPR_SPREAD && (adapter != 0 || bound_call >= 0) { return; }
+        if a.exprs[arg].kind == EXPR_SPREAD && (adapter != 0 || bound_count > 0) { return; }
     }
-    var site = SourceSite { bound_call: bound_call, list_hint: list_hint, targets: targets, adapter: adapter, caller: ctx.owner, literals_only: ec.literals_only, eid: eid, kind: kind };
+    var site = SourceSite { bound_start: bound_start, bound_count: bound_count, list_hint: list_hint, targets: targets, adapter: adapter, caller: ctx.owner, literals_only: ec.literals_only, eid: eid, kind: kind };
     if kind == SOURCE_DIRECT {
         site.context.owner = ctx.owner;
         site.context.strict = ctx.strict;

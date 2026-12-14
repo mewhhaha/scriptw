@@ -114,7 +114,7 @@ const IR_EVAL_REGISTER: i64 = 182; // a = text atom, stack: [closure or null for
 const IR_EVAL_UNMATCHED: i64 = 183; // reject unmatched direct eval strings, a = first argument local
 const IR_SOURCE_HASH: i64 = 187; // value -> masked i64 hash, a = mask
 const IR_SOURCE_BUCKET: i64 = 188; // masked hash -> i32 test against bucket a
-const IR_BOUND_TARGET: i64 = 185; // function -> bound target or undefined
+const IR_BOUND_TARGET: i64 = 185; // function -> bound target or undefined, a = required stored arity
 const IR_BOUND_ARGS: i64 = 186; // checked bound function -> private argument array
 const IR_SOURCE_LIST: i64 = 184; // [array-like] -> dense argument snapshot, a = allow nullish, b = stringify, c = receiver prefix
 const IR_LIST_ARG: i64 = 181; // internal dense arguments array -> item a, undefined if missing, length if a = -1

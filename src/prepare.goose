@@ -172,9 +172,11 @@ fn ee_parse_source(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite, arg
             next.decl_start = decls;
             next.decl_end = a.var_decls.len;
             if returned >= 0 && nested.caller == returned { next.returned_by = site.eid; }
+            next.bound_start += parent.bound_chain.len;
             next.first += parent.site_private.len;
             parent.sites.push(next);
         }
+        parent.bound_chain.append(check.bound_chain[..]);
         for idx in check.site_private { parent.site_private.push(idx); }
     }
     return fid;
@@ -183,7 +185,6 @@ fn ee_parse_source(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite, arg
 fn ee_prepare_source(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite, args: const i64[:], needs_check: bool) {
     let fid = ee_parse_source(parent, m, a, site, args);
     if fid == -2 { return; }
-    if site.bound_call >= 0 { a.exprs[site.eid].flags |= EF_BOUND_SOURCE; }
     a.exprs[site.eid].source_adapter = site.adapter;
     a.exprs[site.eid].source_kind = site.kind;
     a.exprs[site.eid].source_count += 1;
@@ -245,10 +246,6 @@ recursive fn ee_source_name(a: const Ast&, eid: i64) -> i64 {
 
 fn ee_source_args(a: const Ast&, site: SourceSite) -> ExprNode {
     var call = a.exprs[site.eid];
-    if site.bound_call >= 0 {
-        let bind = a.exprs[site.bound_call];
-        if bind.c > 1 { call.c += bind.c - 1; }
-    }
     let skip = source_skip(site.adapter);
     if call.c > 0 { call.b += skip; call.c -= skip; }
     let slot = source_list_slot(site.adapter);
@@ -261,19 +258,6 @@ fn ee_source_args(a: const Ast&, site: SourceSite) -> ExprNode {
     return call;
 }
 
-// Keep the bind and invocation expressions in their original scopes.
-// Only the predicted constructor text sees the concatenated arguments.
-fn ee_source_arg(a: const Ast&, site: SourceSite, call: ExprNode, i: i64) -> i64 {
-    if site.bound_call >= 0 {
-        let bind = a.exprs[site.bound_call];
-        if bind.c > 1 {
-            if i < bind.c - 1 { return a.ids[bind.b + 1 + i]; }
-            return a.ids[call.b + i - (bind.c - 1)];
-        }
-    }
-    return a.ids[call.b + i];
-}
-
 fn ee_source_candidate(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite, input: SourceInput, needs_check: bool) -> bool {
     let call = ee_source_args(a, site);
     let count = if source_constructor(site.kind) { call.c } else { 1 };
@@ -281,7 +265,7 @@ fn ee_source_candidate(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite,
     var buffer: u8[>..] = [];
     for i in count {
         buffer.resize(0, 0);
-        let arg = ee_source_arg(a, site, call, i);
+        let arg = a.ids[call.b + i];
         if !ee_literal_text(m, a, arg, input, buffer) {
             buffer.resize(0, 0);
             if !needs_check || input.caller >= 0 || !source_constructor(site.kind) || !ee_constructor_text(m, a, arg, buffer) { return false; }
@@ -1168,7 +1152,7 @@ fn ee_joined_sources(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite) {
     let call = ee_source_args(a, site);
     let count = if source_constructor(site.kind) { call.c } else { 1 };
     var ids: i64[>..] = [];
-    for i in count { ids.push(ee_source_arg(a, site, call, i)); }
+    for i in count { ids.push(a.ids[call.b + i]); }
     ee_join_ids(ec, m, a, site, ids[..]);
 }
 
@@ -1207,7 +1191,7 @@ fn ee_join_ids(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, ids: const 
 
 fn ee_compile_site(ec: EeChecker&, m: Model&, a: Ast&, original: SourceSite) {
     var site = original;
-    if site.kind == SOURCE_FUNCTION && site.bound_call < 0 {
+    if site.kind == SOURCE_FUNCTION && site.bound_count == 0 {
         // Alias collection precedes preparation. A previous eval may
         // now have a parsed result identifying a generator or async
         // constructor. The identity guard still checks the exact kind.
@@ -1229,8 +1213,23 @@ fn ee_compile_site(ec: EeChecker&, m: Model&, a: Ast&, original: SourceSite) {
     let call = ee_source_args(a, site);
     if call.source_kind != 0 { return; }
     a.exprs[site.eid].source_first = a.prepared.len;
-    if site.bound_call >= 0 {
-        if !ee_source_candidate(ec, m, a, site, SourceInput {}, true) { ee_joined_sources(ec, m, a, site); }
+    if site.bound_count > 0 {
+        var ids: i64[>..] = [];
+        let shape = a.ids.len;
+        a.ids.push(site.bound_count);
+        // The last bind is the outermost wrapper. Arguments reach the
+        // constructor in the opposite order, followed by the call inputs.
+        for j in site.bound_count {
+            let outer = a.exprs[ec.bound_chain[site.bound_start + j]];
+            a.ids.push(if outer.c > 0 { outer.c - 1 } else { 0 });
+            let bind = a.exprs[ec.bound_chain[site.bound_start + site.bound_count - j - 1]];
+            if bind.c > 1 { ids.append(a.ids[bind.b + 1..bind.b + bind.c]); }
+        }
+        let count = if source_constructor(site.kind) { call.c } else { 1 };
+        if count > 0 { ids.append(a.ids[call.b..call.b + count]); }
+        let first = a.prepared.len;
+        ee_join_ids(ec, m, a, site, ids[..]);
+        if a.prepared.len > first { a.prepared[first].bound_shape = shape; }
         return;
     }
     if site.adapter == 0 && source_constructor(site.kind) {

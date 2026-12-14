@@ -1253,7 +1253,10 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_local_get(b, S0); w_i32_load(b, 20); w_i32_const(b, OF_BOUND); w_i32_and(b);
                 w_i32_eqz(b); w_i32_eqz(b); w_i32_and(b);
                 w_if(b, WT_I64);
-                    w_local_get(b, S0); w_i32_load(b, 28); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
+                    w_local_get(b, S0); w_i32_load(b, 48); w_i32_load(b, 24); w_i32_const(b, op.a); w_i32_eq(b);
+                    w_if(b, WT_I64);
+                        w_local_get(b, S0); w_i32_load(b, 28); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
+                    w_else(b); w_i64_const(b, JS_UNDEF); w_end(b);
                 w_else(b); w_i64_const(b, JS_UNDEF); w_end(b);
             w_else(b); w_i64_const(b, JS_UNDEF); w_end(b);
         } else if c == IR_BOUND_ARGS {

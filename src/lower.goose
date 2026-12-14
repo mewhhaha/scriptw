@@ -1434,13 +1434,19 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
     let list_prefix = if adapter == SOURCE_REFLECT_CALL { 1 } else { 0 };
     if slot >= 0 { list = args + slot; }
     var target = if adapter == 0 { callee } else if adapter >= SOURCE_REFLECT_APPLY { args + list_prefix } else { receiver };
-    let bound = (e.flags & EF_BOUND_SOURCE) != 0;
-    if bound {
-        target = low_alloc_temp(ctx);
-        list = low_alloc_temp(ctx);
-        ir_emit(ir, IR_LOCAL_GET, callee, 0, 0);
-        ir_emit(ir, IR_BOUND_TARGET, 0, 0, 0);
-        ir_emit(ir, IR_LOCAL_SET, target, 0, 0);
+    let shape = if e.source_count > 0 { a.prepared[e.source_first].bound_shape } else { -1 };
+    var wrappers: i64[>..] = [];
+    var prefix: i64 = 0;
+    if shape >= 0 {
+        for j in a.ids[shape] {
+            let count = a.ids[shape + 1 + j];
+            wrappers.push(target);
+            ir_emit(ir, IR_LOCAL_GET, target, 0, 0);
+            ir_emit(ir, IR_BOUND_TARGET, count, 0, 0);
+            target = low_alloc_temp(ctx);
+            ir_emit(ir, IR_LOCAL_SET, target, 0, 0);
+            prefix += count;
+        }
     }
     let this_arg = if adapter == 0 { receiver } else if adapter == SOURCE_REFLECT_APPLY { args + 1 } else { args };
     let forwarding = e.kind == EXPR_SUPER;
@@ -1500,22 +1506,15 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
         }
         ir_emit(ir, IR_SOURCE_MATCH, kind, if switch_realm || has_foreign { 1 } else { 0 }, 0);
         ir_emit(ir, IR_IF, 0, 0, 0);
-        if bound {
-            // Access private slots only after checking the actual target.
-            // Non-string values take the ordinary call path for coercion.
-            ir_emit(ir, IR_LOCAL_GET, callee, 0, 0);
-            ir_emit(ir, IR_BOUND_ARGS, 0, 0, 0);
-            ir_emit(ir, IR_LOCAL_SET, list, 0, 0);
-        }
         if slot >= 0 && a.prepared[e.source_first].count > 0 {
             // Snapshot only after both identity guards. The ordinary
             // fallback receives the snapshot if text or arity changed,
             // so user-defined indexed getters run exactly once.
             ir_emit(ir, IR_LOCAL_GET, list, 0, 0);
-            ir_emit(ir, IR_SOURCE_LIST, if adapter == SOURCE_APPLY || adapter == SOURCE_APPLY_CALL { 1 } else { 0 }, if source_constructor(kind) { 1 } else { 0 }, list_prefix);
+            ir_emit(ir, IR_SOURCE_LIST, if adapter == SOURCE_APPLY || adapter == SOURCE_APPLY_CALL { 1 } else { 0 }, if source_constructor(kind) && prefix == 0 { 1 } else { 0 }, list_prefix);
             ir_emit(ir, IR_LOCAL_SET, list, 0, 0);
         }
-        if list < 0 && !forwarding && source_constructor(kind) && a.prepared[e.source_first].count > 0 {
+        if prefix == 0 && list < 0 && !forwarding && source_constructor(kind) && a.prepared[e.source_first].count > 0 {
             // Only the genuine constructor performs ToString. Keep converted
             // values for the unmatched-source path to avoid repeated effects.
             for j in e.c - skip {
@@ -1528,7 +1527,7 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
         var buckets: i64[>..] = [];
         var hash: i64 = -1;
         var bucket: i64 = -1;
-        if list < 0 && !forwarding && e.source_count >= 24 {
+        if prefix == 0 && list < 0 && !forwarding && e.source_count >= 24 {
             let size = low_source_buckets(m, a, e, order, buckets);
             if size > 0 {
                 hash = low_alloc_temp(ctx);
@@ -1554,8 +1553,8 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
                 ir_emit(ir, IR_SOURCE_MATCH, SOURCE_DIRECT, if variant.foreign { 0 } else { -1 }, 0);
                 ir_emit(ir, IR_BR_IF, 0, 0, 0);
             }
-            let list_guard = bound || (list >= 0 && variant.count > 0 && source_constructor(kind));
-            let stored = if !bound { variant.count + list_prefix } else if source_constructor(kind) { variant.count - e.c } else { 0 };
+            let list_guard = list >= 0 && variant.count > 0 && source_constructor(kind);
+            let stored = variant.count - prefix + list_prefix;
             if forwarding || list_guard {
                 if forwarding { ir_emit(ir, IR_ARG_COUNT, 0, 0, 0); }
                 else {
@@ -1567,14 +1566,23 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
                 ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
                 ir_emit(ir, IR_BR_IF, 0, 0, 0);
             }
+            var layer = wrappers.len - 1;
+            var start: i64 = 0;
             for j in variant.count {
                 if forwarding { ir_emit(ir, IR_ARG_GET, j, 0, 0); }
-                else if bound && j >= stored { ir_emit(ir, IR_LOCAL_GET, args + j - stored, 0, 0); }
-                else if list_guard || slot >= 0 {
+                else if j < prefix {
+                    while layer >= 0 && start + a.ids[shape + 1 + layer] <= j {
+                        start += a.ids[shape + 1 + layer];
+                        layer -= 1;
+                    }
+                    ir_emit(ir, IR_LOCAL_GET, wrappers[layer], 0, 0);
+                    ir_emit(ir, IR_BOUND_ARGS, 0, 0, 0);
+                    ir_emit(ir, IR_LIST_ARG, j - start, 0, 0);
+                } else if list_guard || slot >= 0 {
                     ir_emit(ir, IR_LOCAL_GET, list, 0, 0);
-                    ir_emit(ir, IR_LIST_ARG, j + list_prefix, 0, 0);
+                    ir_emit(ir, IR_LIST_ARG, j - prefix + list_prefix, 0, 0);
                 }
-                else { ir_emit(ir, IR_LOCAL_GET, args + skip + j, 0, 0); }
+                else { ir_emit(ir, IR_LOCAL_GET, args + skip + j - prefix, 0, 0); }
                 ir_emit(ir, IR_STR, a.source_args[variant.first + j], 0, 0);
                 ir_emit(ir, IR_SNE, 0, 0, 0);
                 ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
@@ -1602,7 +1610,19 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
                     ir_emit(ir, IR_CALL, 0, 0, 0);
                 }
                 ir_emit(ir, IR_LOCAL_SET, out, 0, 0);
-                if new_target >= 0 { ir_emit(ir, IR_SOURCE_PROTO, kind, new_target, out); }
+                if new_target >= 0 {
+                    // Bound [[Construct]] substitutes the inner target
+                    // when newTarget equals the wrapper being invoked.
+                    for wrapper in wrappers {
+                        ir_emit(ir, IR_LOCAL_GET, new_target, 0, 0);
+                        ir_emit(ir, IR_LOCAL_GET, wrapper, 0, 0);
+                        ir_emit(ir, IR_SNE, 0, 0, 0);
+                        ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
+                        ir_emit(ir, IR_IF, 0, 0, 0);
+                    }
+                    ir_emit(ir, IR_SOURCE_PROTO, kind, new_target, out);
+                    for wrapper in wrappers { ir_emit(ir, IR_END, 0, 0, 0); }
+                }
             }
             if enter {
                 low_leave_realm(ir, m, saved, shadow, invalid);

@@ -1718,6 +1718,35 @@ test(11,()=>Function.prototype.call.call(Function,null,"x","return x+2")(40));
         False,
     ),
     (
+        "prepared_bound_chains_and_reflection",
+        r"""
+function show(f){try{print(f())}catch(e){print(e.name)}}
+const code="return 42";
+show(()=>Reflect.construct(Function.bind(null),[code])());
+show(()=>Function.bind(null).bind(null,code)()());
+const outer=Function.bind(null,"a");
+const inner=outer.bind(null,"b");
+const pair=inner.bind(null,"return a*b");
+show(()=>pair()(6,7));
+show(()=>new pair()(6,7));
+show(()=>inner("return a+b")(20,22));
+show(()=>inner.call(null,"return a+b")(20,22));
+show(()=>inner.apply(null,["return a+b"])(20,22));
+show(()=>Reflect.apply(inner,null,["return a+b"])(20,22));
+show(()=>Reflect.construct(inner,["return a+b"])(20,22));
+show(()=>Reflect.construct(inner,["return a+b"],inner)(20,22));
+show(()=>Reflect.construct(inner,["return a+b"],outer)(20,22));
+function Other(){}
+show(()=>Object.getPrototypeOf(Reflect.construct(inner,["return a+b"],Other))===Other.prototype);
+const E=eval.bind(null).bind(null);
+show(()=>E("21*2"));
+show(()=>Reflect.apply(E,null,["21*2"]));
+show(()=>E.apply(null,["21*2"]));
+show(()=>eval("Function.bind(null, 'a').bind(null,'return a+1')()(41)"));
+""",
+        False,
+    ),
+    (
         "prepared_record_helpers",
         r"""
 const contexts = {

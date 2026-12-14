@@ -37,7 +37,6 @@ const EXPR_META: i64 = 32;
 const EXPR_CHAIN: i64 = 30;     // a = inner optional chain expr
 
 // Expression flags.
-const EF_BOUND_SOURCE: i64 = 1024; // guard a bound constructor and its stored arguments
 const EF_COMPUTED: i64 = 1;
 const EF_OPTIONAL: i64 = 2;
 const EF_PREFIX: i64 = 4;
@@ -222,6 +221,7 @@ const FN_EVAL: i64 = 2048;
 const FN_GLOBAL_SOURCE: i64 = 4096;
 
 struct PreparedSource {
+    bound_shape: i64 = -1, // a.ids stores depth and arity of each bound wrapper
     alternative: i64 = 0, // alternate grammar selected by intrinsic identity
     foreign: bool = false, // bare eval bound to another realm’s intrinsic
     fid: i64 = -1,
