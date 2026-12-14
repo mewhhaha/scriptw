@@ -541,6 +541,12 @@ fn ee_callback_sources(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, nam
     }
 }
 
+fn ee_element_callback(method: const u8[:]) -> bool {
+    return method == "forEach" || method == "map" || method == "filter" || method == "some" ||
+           method == "every" || method == "find" || method == "findLast" ||
+           method == "findIndex" || method == "findLastIndex";
+}
+
 fn ee_function_sources(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, name: i64, fid: i64, end: i64, binding: SourceInput) {
     let param = ee_parameter(a, fid, name);
     if param < 0 { return; }
@@ -567,7 +573,7 @@ fn ee_function_sources(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, nam
         let callback = a.exprs[arg];
         if !((callback.kind == EXPR_FUNC && callback.a == fid) || (callback.kind == EXPR_IDENT && callback.a == fn_name)) { continue; }
         let method = model_atom_bytes(m, target.b);
-        if method == "forEach" || method == "map" || method == "filter" || method == "some" || method == "every" {
+        if ee_element_callback(method) {
             ee_array_sources(ec, m, a, site, name, target.a);
         }
     }
@@ -748,6 +754,15 @@ fn ee_index_source_values(ec: EeChecker&, m: const Model&, a: const Ast&) {
             if target.kind == EXPR_IDENT && target.a >= 0 {
                 ec.source_values.push(SourceValue { expr: id, next: ec.call_heads[target.a] });
                 ec.call_heads[target.a] = ec.source_values.len - 1;
+            } else if target.kind == EXPR_MEMBER && (target.flags & (EF_COMPUTED | EF_PRIVATE)) == 0 &&
+                      assignment.c > 0 && ee_element_callback(model_atom_bytes(m, target.b)) {
+                let callback = a.exprs[a.ids[assignment.b]];
+                if callback.kind != EXPR_IDENT || callback.a < 0 { continue; }
+                let array = ee_source_list(a, target.a);
+                if array < 0 || a.exprs[array].b == 0 { continue; }
+                // One index entry covers all calls from this iteration.
+                ec.source_values.push(SourceValue { expr: array, next: ec.call_heads[callback.a] });
+                ec.call_heads[callback.a] = ec.source_values.len - 1;
             }
         }
         if assignment.kind != EXPR_ASSIGN || assignment.op != AOP_EQ || (assignment.flags & EF_PAT_TARGET) != 0 || assignment.a < 0 { continue; }
@@ -805,14 +820,25 @@ fn ee_join_parameter(ec: const EeChecker&, a: const Ast&, id: i64, path: SourceP
     index = ec.call_heads[f.name_atom];
     var count: i64 = 0;
     while index >= 0 && count <= 256 {
-        count += 1;
+        let call = a.exprs[ec.source_values[index].expr];
+        count += if call.kind == EXPR_ARRAY { call.b } else { 1 };
         index = ec.source_values[index].next;
     }
-    let choice = ee_path_choice(path, -2 - param.fid, count);
+    var choice = ee_path_choice(path, -2 - param.fid, count);
     if choice < 0 { return -1; }
     index = ec.call_heads[f.name_atom];
-    for i in choice { index = ec.source_values[index].next; }
+    while index >= 0 {
+        let candidate = a.exprs[ec.source_values[index].expr];
+        let width = if candidate.kind == EXPR_ARRAY { candidate.b } else { 1 };
+        if choice < width { break; }
+        choice -= width;
+        index = ec.source_values[index].next;
+    }
+    if index < 0 { return -1; }
     let call = a.exprs[ec.source_values[index].expr];
+    if call.kind == EXPR_ARRAY {
+        return if param.slot == 0 { a.ids[call.a + choice] } else { -1 };
+    }
     if call.c > param.slot {
         let arg = a.ids[call.b + param.slot];
         if arg < 0 { return -1; }
@@ -1124,7 +1150,7 @@ fn ee_native_eval_sources(ec: EeChecker&, m: Model&, a: Ast&) {
         }
         let cb = a.ids[call.b];
         if cb < 0 || a.exprs[cb].kind != EXPR_IDENT || ee_source_target(ec, m, a, a.exprs[cb]) != SOURCE_INDIRECT { continue; }
-        if name != "map" && name != "forEach" && name != "filter" && name != "some" && name != "every" && name != "find" { continue; }
+        if !ee_element_callback(name) { continue; }
         let list = ee_source_list(a, target.a);
         if list < 0 { continue; }
         let array = a.exprs[list];

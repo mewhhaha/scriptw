@@ -1581,9 +1581,14 @@ const codes = Object.freeze([...list("4")].concat("8-1"));
 for (const code of codes) print(eval(code));
 const convert = String;
 String = function(value) { calls++; return convert(value); };
-for (const x of [null, true, 12, "21+21"]) print(eval(String(x)));
+const values = [];
+for (const x of [null, true, 12, "21+21"]) values.push(eval(String(x)));
 String = convert;
-print(calls);
+print(...values, calls);
+function compile(name, src){ return eval(src); }
+function test(text){print(compile("test", "("+text+")")); }
+["1+2", "5*6"].forEach(test);
+["2**8","-1"].map(test);
 """,
         False,
     ),
