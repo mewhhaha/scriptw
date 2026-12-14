@@ -1,0 +1,36 @@
+{
+  "runner": "wtime-aot",
+  "backend": "x64",
+  "baseline": true,
+  "paths": [
+    "."
+  ],
+  "files": 53616,
+  "executions": 102994,
+  "passed": 102993,
+  "failed": 1,
+  "unsupported": 0,
+  "pass_rate_pct": 99.99902906965454,
+  "elapsed_s": 3091.43,
+  "categories": {
+    "ok": 94234,
+    "expected_runtime_error": 66,
+    "expected_compile_error": 8693,
+    "runtime_error": 1
+  },
+  "sample_failures": [
+    {
+      "test": "annexB/language/function-code/block-decl-func-skip-arguments.js",
+      "category": "runtime_error",
+      "detail": "Uncaught Test262Error: Expected SameValue(\u00ab\"function arguments() {}\"\u00bb, \u00ab\"[object Arguments]\"\u00bb) to be true"
+    }
+  ],
+  "failures": [
+    {
+      "test": "annexB/language/function-code/block-decl-func-skip-arguments.js",
+      "category": "runtime_error",
+      "detail": "Uncaught Test262Error: Expected SameValue(\u00ab\"function arguments() {}\"\u00bb, \u00ab\"[object Arguments]\"\u00bb) to be true"
+    }
+  ],
+  "unsupported_cases": []
+}

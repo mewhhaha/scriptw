@@ -77,7 +77,7 @@ For non-simple parameter lists the pinned direct eval cases require a SyntaxErro
 
 The runner compiles the harness as a separate script. Its declarations are available to the test without changing the directive prologue or strictness of the test script. For spread calls, the first value after actual iteration controls source selection. The pinned call tests require direct eval for a bare intrinsic `eval(...iter)`. Node.js v24.19.0 used the global environment for that form in a local probe.
 
-The compiler can prepare alternatives from literal assignments, default parameters, captured arguments, regular expression sources, raw templates, fixed string replacements, array iteration and destructuring. Loop combinations are bounded at three names and 256 rows. Joined arguments can share up to four independent choices and 2,048 combinations. Beyond 256 combinations the compiler requires the total predicted text to fit in 1 MiB. It can trace rest arguments from literal rows through slices and joins, and try each string append once in source order. These limits bound speculative compilation. Array iteration, argument coercion and getters still execute normally. Unmatched text remains unsupported. A default constructor derived from a function constructor checks the actual superclass, argument count and string values before creating the compiled closure with the original new target.
+The compiler can prepare alternatives from literal assignments, default parameters, captured arguments, regular expression sources, raw templates, fixed string replacements, array iteration and destructuring. Combinations from literal for-of lists are bounded at three names and 256 rows. Joined arguments can share up to four independent choices and 2,048 combinations. Beyond 256 combinations the compiler requires the total predicted text to fit in 1 MiB. It can trace rest arguments from literal rows through slices and joins, and predict string appends in source order. These limits bound speculative compilation. Array iteration, argument coercion and getters still execute normally. Unmatched text remains unsupported. A default constructor derived from a function constructor checks the actual superclass, argument count and string values before creating the compiled closure with the original new target.
 
 The compiler checks both methods for nested `call` and `apply` invocations. It can trace up to 16 chained bound functions. Arguments are converted in the order received by the constructor, with bound parameters first. A failed match never repeats a user conversion.
 
@@ -85,13 +85,19 @@ A call through `bind` can combine parameter names fixed at binding time with a b
 
 For a literal constructor body, a parameter object can supply names made from a constant prefix and a literal-initialized counter. The compiler predicts just the finite parameter list at that call. It first considers argument expressions that concatenate strings, then objects converted inside the constructor. The runtime still performs the real conversions once, in order, and checks the resulting strings before invoking the compiled body. A changed counter or method producing an unmatched name raises `EvalError`.
 
-A joined text prediction normally has a 1 MiB limit. Repetitions too large for this limit draw from a shared 32 MiB expansion budget. Speculative preparation never calls user code. The run still evaluates the expressions, so a replacement method or a changed record can produce a different value. Only a value with a compiled match for that call and grammar can run. Unsupported text raises `EvalError` even if it would otherwise be valid JavaScript.
+Counted loops with a literal start, a constant upper bound and a unit increment can supply a series of up to 4,096 appends. A single pushed value can also flow through a for-of loop into a helper template. The compiler traces parameter choices together, including Boolean options that guard a local counter. Every branch, update and call still executes in the guest.
+
+For a finite set of character codes in a comment or standalone unflagged RegExp literal, the compiler can check up to 65,536 values at a site. It tokenizes the candidate strings and validates the patterns ahead of time. The emitted code checks the full prefix, suffix, UTF-16 length and membership in the prevalidated set. An empty program yields undefined. A matched RegExp literal creates a fresh object. Exceptional variants, such as a line terminator that ends a comment, go through ordinary compilation. The compiler allows at most 262,144 code-unit predictions across a program.
+
+A joined text prediction normally has a 1 MiB limit. Repetitions and self-appends too large for this limit draw from a shared 32 MiB expansion budget. The compiler reserves up to 65,535 virtual Wasm pages so the Goose regions can hold large source atoms. Physical memory grows on demand. This setting applies only to the compiler. Speculative preparation never calls user code. The run still evaluates the expressions, so a replacement method or a changed record can produce a different value. Only a value with a compiled match for that call and grammar can run. Unsupported text raises `EvalError` even if it would otherwise be valid JavaScript.
 
 Bound eval and array methods can call the intrinsic indirectly without a JavaScript call site. A realm-local table maps prepared callback text to closures over the global environment. Direct eval never uses this table. Spreads into function constructors are checked against the actual iterator output. When a loop calls more than one type of function constructor, each grammar gets a separate compiled result or deferred syntax error.
 
 In sloppy code, resolving a `var` declaration inside `with` precedes the initializer. In object binding patterns, resolving an identifier target precedes the property read. This follows the pinned binding order even where Node.js v24.19.0 selected a different object after an initializer deleted a property. A legacy function’s stack-dependent `caller` and `arguments` properties are configurable until fixed by a descriptor or integrity operation. Once non-configurable and non-writable, they retain a stable value. Node.js v24.19.0 exposed changing values through such data descriptors in a local probe.
 
-Two staging tests expect a block function named `arguments` to replace an enclosing arguments object. `annexB/language/function-code/block-decl-func-skip-arguments.js` requires that binding to be preserved. Scriptw follows Annex B. The staging native name test permits punctuation in computed names, while the pinned native function matcher requires an IdentifierName. Native source omits those names and keeps the original `name` property. All staging tests remain enabled.
+The [current FunctionDeclarationInstantiation algorithm](https://tc39.es/ecma262/multipage/ordinary-and-exotic-objects-behaviours.html#sec-functiondeclarationinstantiation) tests the formal parameter names when deciding whether to copy a sloppy block function to the enclosing variable environment. A formal parameter named `arguments` prevents that copy. The implicit binding does not. The pinned [2017 test](test262/vendor/test262/test/annexB/language/function-code/block-decl-func-skip-arguments.js) expects the older behavior, in conflict with the staging cases for [block functions](test262/vendor/test262/test/staging/sm/lexical-environment/block-scoped-functions-annex-b-arguments.js) and [direct eval](test262/vendor/test262/test/staging/sm/regress/regress-602621.js). Scriptw keeps all three enabled. See [Test262 issue 5113](https://github.com/tc39/test262/issues/5113).
+
+The pinned [native function matcher](test262/vendor/test262/harness/nativeFunctionMatcher.js) accepts bracketed computed names. Scriptw includes well-known symbol keys in native function source and omits invalid identifier spellings on legacy accessors such as `$&`. Their original `name` properties are preserved.
 
 Never branch on Test262 file paths, source comments, or assertion strings to manufacture conformance, and never count unsupported dynamic `eval` tests as passing.
 
@@ -102,6 +108,47 @@ Dates are local to Europe/Warsaw. Unless a later date is indicated, runs complet
 Set `TMPDIR` to an existing writable temporary directory that permits execution before running the commands below. Each of the two latest full runs used a separate build directory and a release compiler built from the revision shown.
 
 The Rust implementation on [main at f5d970a78](https://github.com/mewhhaha/scriptw/blob/f5d970a78308067d6fc65f0e919be162d8bf5026/docs/rust-rewrite/test262-current.md) recorded 102,983 passes, five bugs and six crashes on this pin. Its 60-second deadline and [native compilation of dynamic source](https://github.com/mewhhaha/scriptw/blob/f5d970a78308067d6fc65f0e919be162d8bf5026/docs/rust-rewrite/runtime-requirements.md#dynamic-source-eval-and-function-constructors) differ from the standalone runs here. That revision also preserves the Rust size maps and edge benchmarks. Its measurement scripts depend on archived build outputs and compiler metadata.
+
+### Full run at `e1c88ec28`
+
+On 2026-12-14 the [full report](test262/reports/e1c88ec28.json) recorded **102,993 passes in 102,994 executions (99.999%)** across all 53,616 files, with one failure, zero unsupported executions, zero crashes and zero timeouts. Linux x64 `wtime-aot --baseline` ran both applicable modes at pin `6a4268a93` in 3,091.43 seconds. The command exits nonzero because the failure is included.
+
+```sh
+ulimit -c 0
+mkdir -p "$TMPDIR/test262-e1c88ec28"
+export TMPDIR="$TMPDIR/test262-e1c88ec28"
+python3 scripts/run_test262.py --paths . --both-modes --jobs 8 --timeout 60 --json results.json >report 2>progress
+cp results.json ../test262-e1c88ec28.json
+```
+
+All 44 previous failures and unsupported executions now pass. The newly failing [implicit arguments test](test262/vendor/test262/test/annexB/language/function-code/block-decl-func-skip-arguments.js) expects a prior version of the binding rules. It also failed on the archived Rust implementation. The net gain was 43 passes over `edd912f7d` and 10 over the archived Rust report. These counts compare the same pin with different hosts. Runtime-generated code without a compiled match remains unsupported.
+
+### Finite source and binding checks at `e1c88ec28`
+
+On 2026-12-14 I replayed every failure and unsupported case from the previous full report at `edd912f7d`. All 44 executions across 23 files passed on each of Linux x64 `wtime-aot --baseline` and portable `node:wasi` with Node.js v24.19.0. Both reported zero failures and zero unsupported cases. This selection omits the conflicting Annex B case, which had passed on the older compiler. The expanded selection below includes it and passed 445 of 446 executions across 327 files on Linux x64, with one failure and zero unsupported cases.
+
+```sh
+python3 scripts/run_test262.py --paths "$(python3 -c 'import json;data=json.load(open("test262/reports/edd912f7d.json")); print(",".join(dict.fromkeys(t.split(" [")[0] for t in data["unsupported_cases"]+[f["test"] for f in data["failures"]])))')" --both-modes --jobs 4 --timeout 60 --json build/tail-report.json --show-failures 10
+python3 scripts/run_test262.py --paths "$(python3 -c 'import json;data=json.load(open("test262/reports/edd912f7d.json")); print(",".join(dict.fromkeys(t.split(" [")[0] for t in data["unsupported_cases"]+[f["test"] for f in data["failures"]])))')" --both-modes --runner node --jobs 2 --timeout 60 --json build/portable-report.json --show-failures 10
+python3 scripts/run_test262.py --paths annexB/language/function-code,staging/sm/lexical-environment,staging/sm/regress/regress-602621.js,built-ins/Function/prototype/toString,staging/sm/Function --both-modes --jobs 3 --timeout 60 --json build/arguments-report.json
+```
+
+[Upstream PR 5112](https://github.com/tc39/test262/pull/5112) proposes changing the 2017 expectation and testing an explicit parameter named `arguments`. I checked its unmerged version at `1f3d994e2` separately on 2026-12-14. The single non-strict execution passed on each host with no failures or unsupported cases. It is excluded from all pinned results.
+
+```sh
+gh api -H 'Accept: application/vnd.github.raw+json' 'repos/tc39/test262/contents/test/annexB/language/function-code/block-decl-func-skip-arguments.js?ref=1f3d994e2658c2934a64781ffbb7a9b3782d3310' >build/arguments-proposed.js
+PYTHONPATH=scripts python3 - <<'PY'
+from pathlib import Path
+import run_test262 as t
+src = Path("build/arguments-proposed.js").read_text()
+meta = t.parse_frontmatter(src)
+assert "noStrict" in meta["flags"]
+for runner in ("wtime-aot","node"):
+    result = t.run_one_case("proposed.js", src, meta, False, runner, t.resolve_wtime_aot(), t.default_backend(), True, 60)
+    print(runner, result)
+    assert result[0] == "pass"
+PY
+```
 
 ### Full run at `edd912f7d`
 
@@ -115,7 +162,7 @@ python3 scripts/run_test262.py --paths . --both-modes --jobs 8 --timeout 60 --js
 cp results.json ../test262-edd912f7d.json
 ```
 
-All four failures matched the report at `1d45dc251`, including the diagnostics. Two expect a computed name in a native function's source and two expect a block function to overwrite the implicit arguments binding. See the [earlier comparison](#full-run-at-1d45dc251). Exactly 14 constructor executions moved from unsupported to passing. The 40 remaining unsupported executions cover eight files generating comments and regular expressions from character codes and twelve files assembling source inside loops, each in both modes. The runner includes unsupported cases in the denominator and exits nonzero.
+All four failures matched the report at `1d45dc251`, including the diagnostics. Two expect a computed name in a native function's source and two expect a block function to overwrite the implicit arguments binding. See the [earlier comparison](#full-run-at-1d45dc251). Exactly 14 constructor executions moved from unsupported to passing. At that revision the 40 unsupported executions covered eight files generating comments and regular expressions from character codes and twelve files assembling source inside loops, each in both modes. The runner includes unsupported cases in the denominator and exits nonzero.
 
 ### Loop collection regression and verification
 
@@ -160,7 +207,7 @@ python3 scripts/run_test262.py --paths . --both-modes --jobs 8 --timeout 15 --js
 cp results.json ../test262-1d45dc251.json
 ```
 
-The four failures span three staging files. `staging/sm/Function/function-toString-builtin-name.js` expects the optional spelling `[Symbol.split]` in both modes. Scriptw follows the syntax checked by `harness/nativeFunctionMatcher.js`. The other two cases, `staging/sm/lexical-environment/block-scoped-functions-annex-b-arguments.js` and `staging/sm/regress/regress-602621.js`, expect a block function to overwrite the enclosing arguments object. Scriptw preserves it as required by `annexB/language/function-code/block-decl-func-skip-arguments.js`.
+The four failures span three staging files. `staging/sm/Function/function-toString-builtin-name.js` expects the optional spelling `[Symbol.split]` in both modes. At this revision Scriptw omitted the computed name. The matcher also accepts bracketed names. The other two cases, `staging/sm/lexical-environment/block-scoped-functions-annex-b-arguments.js` and `staging/sm/regress/regress-602621.js`, expect a block function to overwrite the enclosing arguments object. At this revision Scriptw preserved it as expected by `annexB/language/function-code/block-decl-func-skip-arguments.js`.
 
 The 54 unsupported executions come from 27 files, each run in two modes. Seven use mutable counters in Function argument conversions. Eight scan character codes to generate comments and regular expressions. Twelve build source in loops in the test or its helpers. These calls still report unsupported evaluation even if the script catches the error. The report is a record of results and is never read by the test runner.
 
@@ -212,7 +259,7 @@ On 2026-12-14 at `0783c126f`, I replayed every file with a failure or unsupporte
 | Failures | `fail292.json` | 7 | 10 | 6 | 4 | 0 |
 | Unsupported | `us292.json` | 64 | 122 | 68 | 0 | 54 |
 
-The newer compiler passed the binding-order checks and the legacy caller and arguments descriptor tests. Four failures remained in three staging files. Two executions check the optional spelling of computed native function names. The other two expect a block function to overwrite the enclosing arguments object. The staging expectations conflict with the pinned native syntax matcher and Annex B binding test described below. All 54 unsupported executions generated source at runtime. The 27 files use mutable counters in conversions, character scans, or strings assembled in loops. The compiler does not execute those loops or user conversions while preparing source.
+The newer compiler passed the binding-order checks and the legacy caller and arguments descriptor tests. Four failures remained in three staging files. Two executions check the optional spelling of computed native function names. The other two expect a block function to overwrite the enclosing arguments object. Only the binding expectations conflict with another pinned test. The native syntax matcher accepts both name formats. All 54 unsupported executions generated source at runtime. The 27 files use mutable counters in conversions, character scans, or strings assembled in loops. The compiler does not execute those loops or user conversions while preparing source.
 
 ### Portable eval verification
 
@@ -1271,7 +1318,10 @@ python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 3 --json rep
 | `src/rt_replace.goose` | Replacement templates, symbol dispatch and callback ordering |
 | `src/rt_string.goose` | UTF-16 string operations and legacy HTML methods |
 | `src/rt_uri.goose` | URI codecs, UTF-8 validation and legacy escapes |
-| `src/rt_atomics.goose` | Integer operations, waiter queues and deadline handling |
+| `src/rt_atomics.goose` | Atomic Wasm instructions, waiter queues and deadline handling |
+| `src/rt_embed.goose` | Embedding calls, job checkpoints and snapshots |
+| `src/rt_foreign.goose` | Typed host imports, shared buffers and asynchronous responses |
+| `scripts/scriptw_embed.py` | Native linker, worker instances and shared wait queues |
 | `src/rt_agents.goose` | Linked test worker realms, scheduling, broadcast and FIFO reports |
 | `src/rt_decorators.goose` | Class and element decorators, replacement values and initializer callbacks |
 | `src/rt_calendar.goose` | Temporal calendar identifiers, year conversion and eras |
