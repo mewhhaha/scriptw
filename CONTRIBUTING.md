@@ -11,7 +11,7 @@ Scriptw is written in Goose (`src/*.goose`) and requires no Rust, Cargo, Clang, 
 1. **`goosew`** (`v2026.6-2`, Goose-to-Wasm compiler + stdlib): checks `$GOOSEW_BIN`, a sibling `../goose-to-wasm/build/bin/goosew` checkout, `PATH`, or downloads the SHA-256-verified release archive into `build/toolchain/`.
 2. **`wtime-aot`** (`v0.14.0`, Wasm-to-native AOT compiler): checks `$WTIME_AOT_BIN`, a sibling `../wtime/tools/wtime-aot/target/release/wtime-aot` checkout, `PATH`, or downloads the SHA-256-verified release binary into `build/toolchain/`.
 
-The CLI (`scripts/scriptw`) uses Bash and GNU coreutils on Linux. Python 3 handles build timing, JSON host registries (`scripts/host_registry.py`), the differential suite (`tests/run_tests.py`) and Test262 (`scripts/run_test262.py`). Node.js (v24+/v26+) is used as the differential oracle and portable `node:wasi` check.
+The CLI (`scripts/scriptw`) uses Bash and GNU coreutils on Linux. On Linux with procfs and a host C compiler, `./build.sh` also builds an optional launcher for file-based WASI builds and precompilation. It passes the source directory to the Goose compiler and stages cross-directory and native builds in an anonymous memory file. Other commands use the shell script. Set `SCRIPTW_NO_NATIVE_LAUNCHER=1` when building to use the shell for all commands. `CC` can select an alternative C compiler. Python 3 handles build timing, JSON host registries (`scripts/host_registry.py`), the differential suite (`tests/run_tests.py`) and Test262 (`scripts/run_test262.py`). Node.js (v24+/v26+) is used as the differential oracle and portable `node:wasi` check.
 
 ## Build & check
 
@@ -25,7 +25,7 @@ Build outputs land in `build/` (gitignored):
 
 - `build/scriptw-compiler.wasm` — compiled Goose compiler module
 - `build/scriptw-compiler` — native AOT compiler executable
-- `build/bin/scriptw` — CLI wrapper symlink to `scripts/scriptw`
+- `build/bin/scriptw` — optional Linux launcher or symlink to `scripts/scriptw`
 - `build/toolchain.env` — resolved toolchain paths & backend
 
 ## Testing
@@ -36,6 +36,7 @@ Differential programs run through Node.js as an oracle, native `wtime-aot` and p
 
 ```sh
 python3 tests/run_tests.py
+python3 tests/test_cli.py
 python3 tests/test_embedding.py
 python3 tests/test_linker.py
 ```
@@ -320,24 +321,37 @@ Measure seven launches of each precompiled executable. For warm execution replac
 
 The optimizer checks globals and property reads across all functions before selecting runtime services. Computed keys that might name a method retain locale, normalization and regular expression support. Programs that can access the global object retain the full realm. The native backend can compile separate builtin families in parallel.
 
-On 2026-12-14 I repeated the six-app comparison with the same machine, reference and toolchain. The following table uses the geometric mean of the six per-app medians. Every launch and final warm result matched the manifest byte for byte.
+On 2026-12-14 the same machine and toolchain ran three interleaved comparisons of Rust, Goose `6573b5c4d` and Goose `a42a9d603`. The table uses geometric means of the six per-app medians. All native launches and final warm results matched the manifest. The six new Wasm modules also produced the expected stdout under Node.js v24.19.0 WASI.
 
-| Six archived edge apps | Rust main | Goose `f47cdff56` | Goose `47003fc13` |
+| Six archived edge apps | Rust main | Goose `6573b5c4d` | Goose `a42a9d603` |
 |---|---:|---:|---:|
-| CLI JS to Wasm (ms) | 115.34 | 12.01 | 6.73 |
-| JS to native (ms) | 135.70 | 35.76 | 31.75 |
-| Wasm bytes | 253,513 | 414,753 | 279,533 |
-| Native bytes | 547,515 | 726,219 | 558,070 |
-| Fresh launch with one batch (ms) | 0.797 | 1.438 | 0.909 |
-| Warm batch (µs) | 300.03 | 268.28 | 208.31 |
+| CLI JS to Wasm (ms) | 143.37 | 8.38 | 5.49 |
+| JS to native (ms) | 169.15 | 44.79 | 36.55 |
+| Wasm bytes | 253,513 | 279,533 | 192,845 |
+| Native bytes | 547,515 | 558,070 | 400,114 |
+| Fresh launch with one batch (ms) | 1.000 | 1.102 | 1.008 |
+| Warm batch (µs) | 382.94 | 288.84 | 204.65 |
 
-The two interleaved runs rotated the order of the three compilers per app and round. Use the commands above with one discarded round per run, then nine CLI and direct Wasm builds, seven optimized native builds, eighteen process launches and nine warm samples per app and compiler. Pool the samples from both runs before taking medians. The host was shared. Both runs used Linux kernel timestamps on a local datagram socket for the two output markers. The compiler alone took 3.87 ms on Goose, down from 5.32 ms. Its output matched the public CLI.
+The host was busy with concurrent builds. Fresh launch rankings changed between runs. Compare columns within this experiment. Absolute times varied substantially with scheduling. In particular, the fresh measurements include startup, one batch, output serialization and process exit. Goose beat Rust on all six warm batches and two of six fresh launches. The Rust JSON API module was unusually large, so individual size comparisons differ from the aggregate.
 
-Guarded literal split/join chains reduced warm HTML time from 930 to 433 µs per batch. A private growable JSON buffer avoids recopying the output prefix on each append. Smaller initial property tables reduce allocation during realm creation. Summing one warm batch from each app gives 1.454 ms for Goose and 2.078 ms for Rust across 336 requests. This sum estimates one particular workload mix.
+Each cell below lists Rust, previous Goose and current Goose in that order.
 
-The optimizer can omit primitive method tables for confined constant records, even in a closure. Unknown receivers, escaped bindings and potential prototype changes still keep the relevant services. Router Wasm fell from 863,310 to 262,595 bytes and JSON API from 865,824 to 265,109 bytes. The other four modules grew by less than 1 KiB each.
+| App | JS to Wasm (ms) | JS to native (ms) | Fresh (ms) | Warm (µs) | Wasm bytes | Native bytes |
+|---|---:|---:|---:|---:|---:|---:|
+| JSON API | 353.55 / 10.50 / 6.84 | 436.86 / 72.94 / 60.43 | 1.323 / 1.215 / 1.582 | 446.6 / 318.9 / 228.4 | 1,546,578 / 265,109 / 186,074 | 2,068,000 / 544,576 / 389,128 |
+| Router | 117.28 / 8.37 / 4.69 | 148.97 / 39.53 / 30.66 | 0.672 / 0.727 / 0.676 | 216.6 / 164.3 / 100.9 | 156,529 / 262,595 / 183,503 | 385,664 / 539,520 / 384,072 |
+| Query | 119.56 / 7.34 / 5.38 | 156.83 / 46.88 / 36.90 | 1.543 / 1.454 / 1.249 | 615.6 / 405.6 / 350.4 | 229,139 / 372,946 / 217,139 | 494,144 / 650,784 / 430,632 |
+| Middleware | 109.33 / 8.18 / 5.35 | 116.69 / 37.05 / 32.38 | 0.596 / 0.787 / 0.647 | 166.2 / 119.9 / 87.8 | 164,590 / 262,164 / 201,199 | 395,008 / 538,592 / 418,568 |
+| HTML | 114.75 / 6.94 / 4.55 | 145.93 / 36.13 / 30.06 | 1.245 / 1.228 / 0.958 | 673.3 / 455.9 / 277.0 | 167,663 / 263,892 / 184,826 | 410,400 / 538,656 / 387,304 |
+| Nested result | 139.65 / 9.43 / 6.48 | 134.76 / 44.63 / 35.82 | 0.984 / 1.441 / 1.271 | 473.1 / 499.9 / 374.0 | 173,419 / 265,611 / 186,550 | 421,648 / 544,576 / 393,256 |
 
-On compiler `47003fc13`, this pinned subset at `6a4268a93` passed 1,890 of 1,890 executions across 948 files on 2026-12-14. Linux x64 `wtime-aot` v0.15.0 with `--baseline` reported zero failures, unsupported cases or timeouts.
+Run `python3 tests/bench_standalone.py` from a release checkout on Linux x64 with local history for `f5d970a78`. To compare with existing binaries, add `--previous /path/to/previous/build/bin/scriptw --rust /path/to/archived/scriptw`. The harness uses the current build’s `wtime-aot` for all three variants. It prints raw samples and a summary as JSON.
+
+The measurements rotated compiler order per app and round. Each run discarded one round, then measured nine CLI and direct Wasm builds, seven optimized native builds, eighteen process launches and nine warm samples per app and compiler. Pool the samples from all three runs before taking medians. Warm measurements use Linux kernel timestamps on a local datagram socket for the two output markers. The compiler alone took 3.85 ms on Goose, down from 5.28 ms. Its output matched the public CLI.
+
+The compiler prunes unreachable builtin families and separates Unicode case conversion from normalization. Named reads validate cached property slots on each access. Direct array appends check the receiver and its prototypes. JSON serialization snapshots keys on ordinary records and reads each value when visited, so callbacks can still change later values.
+
+On compiler `a42a9d603`, this pinned subset at `6a4268a93` passed 1,890 of 1,890 executions across 948 files on 2026-12-14. Linux x64 `wtime-aot` v0.15.0 with `--baseline` reported zero failures, unsupported cases or timeouts.
 
 ```sh
 cases=intl402/Number/prototype/toLocaleString,intl402/String/prototype/localeCompare,intl402/String/prototype/toLocaleLowerCase
@@ -345,8 +359,8 @@ cases="$cases,built-ins/String/prototype/match,built-ins/String/prototype/search
 cases="$cases,built-ins/String/prototype/normalize,built-ins/String/prototype/toUpperCase"
 cases="$cases,built-ins/Array/prototype/map,built-ins/Array/prototype/reduce,built-ins/Array/prototype/join"
 cases="$cases,built-ins/JSON/stringify,intl402/Intl/supportedValuesOf,built-ins/Function/prototype/toString"
-mkdir -p build/perf2
-python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 6 --timeout 30 --json build/perf2/services.json
+mkdir -p build/perf3
+python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 6 --timeout 30 --json build/perf3/services.json
 ```
 
 ### Embedded workers and memory
