@@ -66,6 +66,8 @@ const GC_FREE: i64 = 4;
 const GC_CACHED: i64 = 5;
 const GC_WEAK_TABLE: i64 = 6;
 const GC_WEAK_COLLECTION: i64 = 7;
+const GC_BUDGET: i64 = 8388608;
+const GC_LOOP_LOCALS: i64 = 1024;
 const GC_BIN_MAX: i64 = 512;
 // Exact sizes through 512 bytes, then one list per binary magnitude.
 const GC_LARGE_BASE: i64 = GC_BIN_MAX / 2 + 4;
@@ -974,6 +976,10 @@ root struct RtPlan {
 
     // Globals.
     gc_bins: i64 = 0,
+    gc_roots: i64 = 0,
+    g_gc_roots_end: i64 = -1,
+    g_gc_floor: i64 = -1,
+    g_gc_running: i64 = -1,
     fn_gc_mark: i64 = -1,
     fn_gc_collect: i64 = -1,
     fn_alloc_raw: i64 = -1,
@@ -1483,9 +1489,16 @@ fn w_bi_case(b: u8[>..]&, id: i64) {
     w_if(b, WT_VOID);
 }
 
+fn w_gc_due(b: u8[>..]&, rt: const RtPlan&) {
+    w_global_get(b, rt.g_heap_ptr); w_global_get(b, rt.g_gc_end); w_i32_sub(b);
+    w_global_get(b, rt.g_gc_reused); w_i32_add(b);
+    w_i32_const(b, GC_BUDGET); w_i32_ge_u(b);
+}
+
 // Keep names for a bounded prefix of the synchronous JS call stack.
 // Depth counts all frames so unwinding through the limit is balanced.
 const TRACE_FRAMES: i64 = 64;
+
 fn w_trace_leave(b: u8[>..]&, rt: const RtPlan&) {
     w_global_get(b, rt.g_trace_depth); w_i32_const(b, 1); w_i32_sub(b); w_global_set(b, rt.g_trace_depth);
 }

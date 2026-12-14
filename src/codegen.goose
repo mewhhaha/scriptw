@@ -13,6 +13,7 @@ import rt_layout;
 import rt_core;
 import rt_gc;
 import rt_agents;
+import rt_embed;
 import rt_math;
 import rt_obj;
 import rt_shadow;
@@ -47,18 +48,19 @@ import rt_from;
 import rt_module;
 import rt_plain;
 
-// Only closed scalar code can discard the locale services. Check every
-// compiled body, including nested functions. There is no property lookup,
-// receiver access or dynamic scope in this subset. Calls must name
-// a declared function. Only script-declared globals are accessible.
-// Call hints by themselves are insufficient because a global function can be reassigned.
-fn cg_closed_scalars(ir: const IrModule&, atom_count: i64) -> bool {
-    if ir.is_module { return false; }
+// Check every body, including nested functions and statically linked
+// modules. These instructions cannot read methods or observably look up
+// Unicode, regular expression, time zone or locale services. Embedded
+// scripts expose arbitrary globals to the host, so only modules qualify.
+fn cg_closed_scalars(m: const Model&, ir: const IrModule&, embedded: bool) -> bool {
+    if embedded && !ir.is_module { return false; }
     var globals: bool[>..] = [];
     for op in ir.ops {
         let c = op.code;
         if c == IR_GLOBAL_DECL {
-            if globals.len == 0 { globals.resize(atom_count, false); }
+            if globals.len == 0 { globals.resize(m.atoms.len, false); }
+            // A var declaration alone need not replace a builtin.
+            if model_atom_bytes(m, op.a) == "RegExp" { return false; }
             globals[op.a] = true;
             continue;
         }
@@ -66,6 +68,8 @@ fn cg_closed_scalars(ir: const IrModule&, atom_count: i64) -> bool {
             if op.a < 0 || op.a >= globals.len || !globals[op.a] { return false; }
             continue;
         }
+        if ir.is_module && (c == IR_MODULE_REGISTER || c == IR_MODULE_EXPORT ||
+            c == IR_MODULE_GET || c == IR_MODULE_LOAD || c == IR_MODULE_READY) { continue; }
         if (c >= IR_NOP && c <= IR_BIGINT) || c == IR_TDZ_VAL || c == IR_POP || c == IR_DUP ||
            (c >= IR_LOCAL_GET && c <= IR_CHECK_TDZ) || c == IR_ARG_GET || c == IR_ARG_COUNT ||
            (c >= IR_ADD && c <= IR_GE) || (c >= IR_NEG && c <= IR_DEC_VAL) ||
@@ -74,6 +78,16 @@ fn cg_closed_scalars(ir: const IrModule&, atom_count: i64) -> bool {
         return false;
     }
     return true;
+}
+
+// The shared builtin dispatcher still calls the same signatures. Keep
+// their slots and make a violated reachability assumption trap immediately.
+fn cg_unused_services(wm: WasmModule&, first: i64, last: i64) {
+    var dead: u8[>..] = [];
+    w_unreachable(dead);
+    for i in last - first + 1 {
+        wm_set_func_body(wm, first + i, 0, 0, 0, dead[..]);
+    }
 }
 
 // Detect whether the module can use the zero-runtime minimal WASI fast path.
@@ -328,7 +342,14 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     var try_depth: i64 = 0;
     var try_count: i64 = 0;
     var uses_this = false;
+    var has_loop = false;
+    var allocates = false;
     for i in f.ops_len {
+        let op = ir.ops[f.ops_start + i];
+        let c = op.code;
+        if c == IR_LOOP && op.a == 1 { has_loop = true; }
+        if c == IR_NEW || c == IR_NEW_SPREAD || c == IR_NEW_OBJ || c == IR_NEW_ARR ||
+           c == IR_LITERAL_ARRAY || c == IR_CALL || c == IR_CALL_SPREAD { allocates = true; }
         if ir.ops[f.ops_start + i].code == IR_THIS { uses_this = true; }
         if ir.ops[f.ops_start + i].code == IR_TRY_BEGIN {
             try_depth += 1;
@@ -344,7 +365,18 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     let S2: i64 = param_count + 2;
     let S3: i64 = param_count + 3;
     let try_sp_base: i64 = param_count + 6;
-    let num_i32_locals: i64 = if is_gen { 7 } else { 6 + try_count };
+    let checkpoint = !is_gen && has_loop && allocates && f.local_count <= GC_LOOP_LOCALS;
+    let floor = try_sp_base + try_count;
+    let num_i32_locals: i64 = if is_gen { 7 } else { 6 + try_count + (if checkpoint { 1 } else { 0 }) };
+    if checkpoint {
+        if rt.gc_roots == 0 {
+            rt.gc_roots = rt_align8(rt.data_end);
+            rt.data_end = rt.gc_roots + (GC_LOOP_LOCALS + 1) * 4;
+        }
+        // Retain every allocation that could be held by a suspended
+        // caller, including values on its opaque Wasm operand stack.
+        w_global_get(b, rt.g_heap_ptr); w_local_set(b, floor);
+    }
 
     // i64 locals start right after i32 locals:
     //   i64_base + 0..5 = scratch T0..T5
@@ -1623,6 +1655,9 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_block(b, WT_VOID);
         } else if c == IR_LOOP {
             w_loop(b, WT_VOID);
+            if checkpoint && op.a == 1 {
+                w_gc_checkpoint(b, rt, floor, js_loc_base, f.local_count);
+            }
         } else if c == IR_IF {
             w_if(b, WT_VOID);
         } else if c == IR_IF_VAL {
@@ -1689,7 +1724,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
 }
 
 // Emit `_start` entry point after all data segments have stabilized.
-fn cg_emit_start(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&) {
+fn cg_emit_start(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&, embedded: bool) {
     // Allocate static error-reporting strings BEFORE locking down data_end / arg_stack_base / heap_start!
     let uncaught_ptr = rt_static_str(wm, rt, m, "Uncaught ");
     let nl_ptr = rt_static_str(wm, rt, m, "\n");
@@ -1699,6 +1734,7 @@ fn cg_emit_start(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&) {
     rt.heap_start = rt_align16(rt.arg_stack_base + 65536);
 
     var b: u8[>..] = [];
+    if embedded { embed_require_fresh(b, rt); }
     b.append(rt.static_fills[..]);
     // locals i32: 0=sptr; locals i64: 1=exn, 2=sval
     w_i32_const(b, rt.arg_stack_base); w_global_set(b, rt.g_arg_sp);
@@ -1722,18 +1758,7 @@ fn cg_emit_start(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&) {
         w_i64_const(b, JS_UNDEF);     // new_target
         w_call(b, rt.js_wasm_funcs[0]);
         w_drop(b);
-        // Timer delivery belongs to the host checkpoint, never a nested
-        // await. An indefinite async wait alone does not keep a command alive.
-        w_loop(b, WT_VOID);
-            agent_pump(b, rt);
-            w_call(b, rt.fn_promise_drain);
-            w_global_get(b, rt.g_wait_head);
-            w_if(b, WT_VOID);
-                w_i32_const(b, BI_ATOMIC_TICK); w_i64_const(b, JS_UNDEF);
-                w_global_get(b, rt.g_arg_sp); w_i32_const(b, 0); w_i64_const(b, JS_UNDEF);
-                w_call(b, rt.fn_call_builtin); w_i64_const(b, JS_TRUE); w_i64_eq(b); w_br_if(b, 1);
-            w_end(b);
-        w_end(b);
+        drain_jobs(b, rt);
         if ir.entry_unit > 0 {
             w_module_ptr(b, rt, ir.entry_unit * MODULE_SIZE); w_i32_load(b, 48); w_local_tee(b, 0);
             w_if(b, WT_VOID);
@@ -1831,8 +1856,8 @@ fn cg_function_sources(wm: WasmModule&, rt: RtPlan&, m: const Model&, ir: const 
     rt.data_end = rt_align8(rt.function_sources + bytes.len);
 }
 
-fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool, can_block: bool) {
-    if cg_is_minimal_wasi(ir) {
+fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool, can_block: bool, embedded: bool) {
+    if !embedded && cg_is_minimal_wasi(ir) {
         cg_emit_minimal_wasi(m, ir, out);
         return;
     }
@@ -1901,9 +1926,13 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.ty_call = wm_add_type(wm, p_call[..], p_i64[..]);
 
     // 2. Register WASI Preview 1 imports.
-    rt.imp_fd_write = wm_add_import_func(wm, "wasi_snapshot_preview1", "fd_write", ty_fd_write);
-    rt.imp_proc_exit = wm_add_import_func(wm, "wasi_snapshot_preview1", "proc_exit", ty_i32_void);
-    rt.imp_clock_time_get = wm_add_import_func(wm, "wasi_snapshot_preview1", "clock_time_get", ty_clock);
+    if embedded {
+        embed_imports(wm, rt, ty_fd_write, ty_i32_void, ty_clock);
+    } else {
+        rt.imp_fd_write = wm_add_import_func(wm, "wasi_snapshot_preview1", "fd_write", ty_fd_write);
+        rt.imp_proc_exit = wm_add_import_func(wm, "wasi_snapshot_preview1", "proc_exit", ty_i32_void);
+        rt.imp_clock_time_get = wm_add_import_func(wm, "wasi_snapshot_preview1", "clock_time_get", ty_clock);
+    }
 
     // 3. Register JS exception tag.
     rt.tag_js_exn = wm_add_tag(wm, rt.ty_exn_tag);
@@ -1930,6 +1959,9 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.g_gc_end = wm_add_global_i32(wm, true, 0);
     rt.g_gc_reused = wm_add_global_i32(wm, true, 0);
     rt.g_gc_requested = wm_add_global_i32(wm, true, 0);
+    rt.g_gc_floor = wm_add_global_i32(wm, true, 0);
+    rt.g_gc_roots_end = wm_add_global_i32(wm, true, 0);
+    rt.g_gc_running = wm_add_global_i32(wm, true, 0);
     rt.g_gc_work = wm_add_global_i32(wm, true, 0);
     rt.g_heap_ptr = wm_add_global_i32(wm, true, 0);
     rt.g_arg_sp = wm_add_global_i32(wm, true, 0);
@@ -2336,7 +2368,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
 
     // 6. Exports.
     wm_add_export(wm, "memory", DESC_MEM, 0);
-    wm_add_export(wm, "_start", DESC_FUNC, rt.fn_start);
+    wm_add_export(wm, if embedded { "_initialize" } else { "_start" }, DESC_FUNC, rt.fn_start);
 
     // 7. Emit all runtime helper bodies.
     emit_rt_alloc(wm, rt);
@@ -2384,7 +2416,9 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_check_tdz(wm, rt, m);
 
     emit_rt_str_alloc(wm, rt);
-    emit_unicode_tables(wm, rt, m);
+    let scalar = cg_closed_scalars(m, ir, embedded);
+    if scalar { cg_unused_services(wm, rt.fn_unicode_lookup, rt.fn_case_context); }
+    else { emit_unicode_tables(wm, rt, m); }
     emit_rt_uri(wm, rt, m);
     emit_rt_utf16_at(wm, rt);
     emit_rt_encode_point(wm, rt);
@@ -2435,21 +2469,25 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
 
     emit_rt_json_stringify(wm, rt, m);
     emit_rt_json_parse(wm, rt, m);
-    emit_rt_regex_escape(wm, rt, m);
-    emit_rt_regex_dispatch(wm, rt, m);
-    emit_rx_units(wm, rt, m);
-    emit_rx_slice(wm, rt);
-    emit_rx_compile(wm, rt, m);
-    emit_rx_property(wm, rt, m);
-    emit_rx_member(wm, rt);
-    emit_rx_case(wm, rt);
-    emit_rx_atom(wm, rt);
-    emit_rx_set(wm, rt);
-    emit_rx_run(wm, rt, m);
-    emit_rt_replace(wm, rt, m);
-    emit_rt_regex_methods(wm, rt, m);
-    emit_rt_regex_new(wm, rt, m);
-    emit_rt_regex_exec(wm, rt, m);
+    if scalar {
+        cg_unused_services(wm, rt.fn_regex_escape, rt.fn_regex_exec);
+    } else {
+        emit_rt_regex_escape(wm, rt, m);
+        emit_rt_regex_dispatch(wm, rt, m);
+        emit_rx_units(wm, rt, m);
+        emit_rx_slice(wm, rt);
+        emit_rx_compile(wm, rt, m);
+        emit_rx_property(wm, rt, m);
+        emit_rx_member(wm, rt);
+        emit_rx_case(wm, rt);
+        emit_rx_atom(wm, rt);
+        emit_rx_set(wm, rt);
+        emit_rx_run(wm, rt, m);
+        emit_rt_replace(wm, rt, m);
+        emit_rt_regex_methods(wm, rt, m);
+        emit_rt_regex_new(wm, rt, m);
+        emit_rt_regex_exec(wm, rt, m);
+    }
     emit_rt_promises(wm, rt, m);
     emit_promise_static(wm, rt, m);
     emit_from(wm, rt, m);
@@ -2461,16 +2499,11 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_date(wm, rt, m);
     emit_instant_parse(wm, rt, false);
     emit_instant_parse(wm, rt, true);
-    emit_timezone(wm, rt);
-    if cg_closed_scalars(ir, m.atoms.len) {
-        // The shared dispatcher still references these signatures. Do
-        // not emit any code or data for unreachable locale operations.
-        var dead: u8[>..] = [];
-        w_unreachable(dead);
-        for i in rt.fn_loc_list - rt.fn_loc_max + 1 {
-            wm_set_func_body(wm, rt.fn_loc_max + i, 0, 0, 0, dead[..]);
-        }
+    if scalar {
+        cg_unused_services(wm, rt.fn_zone_table, rt.fn_zone_wall);
+        cg_unused_services(wm, rt.fn_loc_max, rt.fn_loc_list);
     } else {
+        emit_timezone(wm, rt);
         emit_locales(wm, rt, m);
         emit_collator(wm, rt, m);
         emit_number_format(wm, rt, m);
@@ -2500,7 +2533,8 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     }
 
     // 9. Emit `_start` last (after all static string data segments are placed!).
-    cg_emit_start(wm, rt, m, ir);
+    if embedded { emit_embedded(wm, rt, m, ir, ty_void_i64); }
+    cg_emit_start(wm, rt, m, ir, embedded);
     emit_gc(wm, rt);
 
     // 10. Serialize final WebAssembly binary!

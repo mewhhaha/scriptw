@@ -1,6 +1,5 @@
-// Non-moving collection at host job boundaries. During a JS call Wasm
-// locals and operands are live roots, so allocation only requests a
-// checkpoint. No collector runs on the allocation path.
+// Non-moving collection at host job boundaries and compiler-selected
+// statement loops. Allocation itself never runs a collector.
 import std;
 import wasm_enc;
 import rt_layout;
@@ -100,6 +99,25 @@ fn emit_gc_mark(wm: WasmModule&, rt: const RtPlan&) {
     wm_set_func_body(wm, rt.fn_gc_mark, 2, 0, 0, b[..]);
 }
 
+// Only the current frame can have live locals newer than its entry
+// watermark. Spill their address words and the (possibly boxed) receiver.
+// No JavaScript runs during this collection, including cleanup callbacks.
+fn w_gc_checkpoint(b: u8[>..]&, rt: const RtPlan&, floor: i64, base: i64, count: i64) {
+    w_gc_due(b, rt);
+    w_if(b, WT_VOID);
+        w_local_get(b, floor); w_global_set(b, rt.g_gc_floor);
+        for i in count + 1 {
+            w_i32_const(b, rt.gc_roots);
+            w_local_get(b, if i == 0 { 1 } else { base + i - 1 });
+            w_i32_wrap_i64(b); w_i32_store(b, i * 4);
+        }
+        w_i32_const(b, rt.gc_roots + (count + 1) * 4); w_global_set(b, rt.g_gc_roots_end);
+        w_call(b, rt.fn_gc_collect);
+        w_i32_const(b, 0); w_global_set(b, rt.g_gc_floor);
+        w_i32_const(b, 0); w_global_set(b, rt.g_gc_roots_end);
+    w_end(b);
+}
+
 fn gc_index(b: u8[>..]&, rt: const RtPlan&) {
     w_global_get(b, rt.g_heap_ptr); w_global_set(b, rt.g_gc_end);
     w_global_get(b, rt.g_gc_end); w_i32_const(b, 255 - rt.heap_start); w_i32_add(b);
@@ -169,7 +187,35 @@ fn gc_ephemerons(b: u8[>..]&, rt: const RtPlan&, compact: bool) {
     w_end(b); w_end(b);
 }
 
+// Keep weak edges strong until the end of the job. This also suppresses
+// ephemeron compaction, registry updates and user callbacks mid-call.
+fn gc_trace_kind(b: u8[>..]&, rt: const RtPlan&) {
+    w_local_get(b, 0); w_i32_load(b, 0); w_i32_const(b, 7); w_i32_and(b);
+    if rt.gc_roots != 0 {
+        w_i32_const(b, 0); w_global_get(b, rt.g_gc_floor); w_i32_eqz(b); w_select(b);
+    }
+    w_local_set(b, 3);
+}
+
 fn gc_trace(b: u8[>..]&, wm: const WasmModule&, rt: const RtPlan&) {
+    if rt.gc_roots != 0 {
+        w_global_get(b, rt.g_gc_floor); w_if(b, WT_VOID);
+            // Old objects may have acquired references to young objects.
+            // Trace them, including any allocations in recycled holes.
+            w_i32_const(b, rt.heap_start); w_local_set(b, 0);
+            w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                w_local_get(b, 0); w_global_get(b, rt.g_gc_floor); w_i32_ge_u(b); w_br_if(b, 1);
+                w_local_get(b, 0); w_global_get(b, rt.g_gc_end); w_i32_ge_u(b); w_br_if(b, 1);
+                w_local_get(b, 0); w_call(b, rt.fn_gc_mark);
+                w_local_get(b, 0); gc_size(b, 0); w_i32_add(b); w_local_set(b, 0); w_br(b, 0);
+            w_end(b); w_end(b);
+            w_i32_const(b, rt.gc_roots); w_local_set(b, 0);
+            w_loop(b, WT_VOID);
+                w_local_get(b, 0); w_i32_load(b, 0); w_call(b, rt.fn_gc_mark);
+                gc_add(b, 0, 4); w_local_tee(b, 0); w_global_get(b, rt.g_gc_roots_end); w_i32_lt_u(b); w_br_if(b, 0);
+            w_end(b);
+        w_end(b);
+    }
     // All realm pointers, pending jobs and cached template objects are
     // Wasm globals. Do not retain obsolete stack frames or argument slots.
     for i in wm.globals.len {
@@ -184,7 +230,7 @@ fn gc_trace(b: u8[>..]&, wm: const WasmModule&, rt: const RtPlan&) {
         w_global_get(b, rt.g_gc_work); w_local_tee(b, 0); w_i32_const(b, 1); w_i32_eq(b); w_br_if(b, 1);
         w_local_get(b, 0); w_i32_load(b, 4); w_global_set(b, rt.g_gc_work);
         w_local_get(b, 0); gc_size(b, 0); w_i32_add(b); w_local_set(b, 1);
-        w_local_get(b, 0); w_i32_load(b, 0); w_i32_const(b, 7); w_i32_and(b); w_local_set(b, 3);
+        gc_trace_kind(b, rt);
         w_local_get(b, 3); w_i32_const(b, GC_WEAK_TABLE); w_i32_eq(b); w_br_if(b, 0);
         w_local_get(b, 3); w_i32_const(b, GC_WEAK_COLLECTION); w_i32_eq(b);
         w_if(b, WT_VOID);
@@ -233,7 +279,7 @@ fn gc_process_weak(b: u8[>..]&, rt: const RtPlan&) {
         w_local_get(b, 0); gc_size(b, 0); w_i32_add(b); w_local_set(b, 1);
         w_local_get(b, 0); w_i32_load(b, 4); w_if(b, WT_VOID);
             w_local_get(b, 1); w_local_set(b, 5);
-            w_local_get(b, 0); w_i32_load(b, 0); w_i32_const(b, 7); w_i32_and(b); w_local_set(b, 3);
+            gc_trace_kind(b, rt);
             w_local_get(b, 3); w_i32_const(b, GC_WEAK); w_i32_eq(b);
             w_if(b, WT_VOID); gc_clear_slot(b, 40); w_end(b);
             w_local_get(b, 3); w_i32_const(b, GC_CELL); w_i32_eq(b);
@@ -295,16 +341,27 @@ fn emit_gc(wm: WasmModule&, rt: const RtPlan&) {
     emit_gc_alloc(wm, rt);
     emit_gc_mark(wm, rt);
     var b: u8[>..] = [];
-    w_global_get(b, rt.g_trace_depth); w_if(b, WT_VOID); w_return(b); w_end(b);
+    w_global_get(b, rt.g_trace_depth); w_i32_const(b, 0); w_i32_ne(b);
+    w_global_get(b, rt.g_gc_floor); w_i32_eqz(b); w_i32_and(b);
+    w_global_get(b, rt.g_gc_running); w_i32_or(b);
+    w_if(b, WT_VOID); w_return(b); w_end(b);
     // A worker turn saves the host job queue and realm in Wasm locals.
     // Wait for the next host checkpoint before tracing.
     if rt.g_agent >= 0 { w_global_get(b, rt.g_agent); w_if(b, WT_VOID); w_return(b); w_end(b); }
-    w_i32_const(b, 0); w_global_set(b, rt.g_gc_requested);
+    w_i32_const(b, 1); w_global_set(b, rt.g_gc_running);
+    // A partial collection never satisfies a full collection request.
+    w_global_get(b, rt.g_gc_floor); w_i32_const(b, 0); w_i32_ne(b); w_global_set(b, rt.g_gc_requested);
     gc_index(b, rt);
     gc_trace(b, wm, rt);
     gc_process_weak(b, rt);
     gc_sweep(b, rt);
     w_i32_const(b, 0); w_global_set(b, rt.g_gc_reused);
-    gc_cleanup(b, rt);
+    // A throwing cleanup callback must not disable later collections.
+    w_block(b, WT_I64); w_try_table_catch(b, WT_VOID, rt.tag_js_exn, 0);
+        gc_cleanup(b, rt);
+        w_i32_const(b, 0); w_global_set(b, rt.g_gc_running);
+        w_return(b);
+    w_end(b); w_unreachable(b); w_end(b);
+    w_i32_const(b, 0); w_global_set(b, rt.g_gc_running); w_throw(b, rt.tag_js_exn);
     wm_set_func_body(wm, rt.fn_gc_collect, 9, 1, 0, b[..]);
 }

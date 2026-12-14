@@ -40,6 +40,9 @@ jobs:
       - name: Run differential, early-error, eval, and minimal-Wasm test suite
         run: python3 tests/run_tests.py
 
+      - name: Verify native and portable embedding, isolation and collection
+        run: python3 tests/test_embedding.py
+
       - name: Verify prepared source, eval scope, call expressions and strict mode
         run: |
           python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code,language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 2 --timeout 15

@@ -163,7 +163,7 @@ const IR_PRINT_ARGS: i64 = 116;    // a = argc; prints space-separated args + '\
 
 // Structured control flow (maps cleanly to Wasm structured blocks & try_table).
 const IR_BLOCK: i64 = 120;      // void block
-const IR_LOOP: i64 = 121;       // void loop
+const IR_LOOP: i64 = 121;       // void loop, a=1 at a statement boundary with no live operands
 const IR_IF: i64 = 122;         // consumes i32 cond (void block)
 const IR_IF_VAL: i64 = 123;     // consumes i32 cond (result i64)
 const IR_ELSE: i64 = 124;

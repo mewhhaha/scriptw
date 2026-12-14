@@ -17,10 +17,10 @@ const MODE_CHECK: i64 = 1;
 const MODE_DUMP_IR: i64 = 2;
 
 fn print_usage() {
-    write_stdout("scriptw-compiler 0.2.0-goose (Goose / goosew + wtime-aot)\nUsage:\n  scriptw-compiler build wasi|wasm [--module] [-o PATH] <file.js|->\n  scriptw-compiler check [--module] <file.js|->\n  scriptw-compiler dump-ir [--module] <file.js|->\n  scriptw-compiler version\n");
+    write_stdout("scriptw-compiler 0.2.0-goose (Goose / goosew + wtime-aot)\nUsage:\n  scriptw-compiler build wasi|wasm|embedded [--module] [-o PATH] <file.js|->\n  scriptw-compiler check [--module] <file.js|->\n  scriptw-compiler dump-ir [--module] <file.js|->\n  scriptw-compiler version\n");
 }
 
-fn compile_driver(mode: i64, is_module: bool, module_entry: bool, test_host: bool, can_block: bool, prelude_bytes: i64, input_path: const u8[:], source_name: const u8[:], binary_source: const u8[:], output_path: const u8[:]) -> i32 {
+fn compile_driver(mode: i64, embedded: bool, is_module: bool, module_entry: bool, test_host: bool, can_block: bool, prelude_bytes: i64, input_path: const u8[:], source_name: const u8[:], binary_source: const u8[:], output_path: const u8[:]) -> i32 {
     var m = Model {};
     model_init(m);
 
@@ -105,7 +105,7 @@ fn compile_driver(mode: i64, is_module: bool, module_entry: bool, test_host: boo
     }
 
     var wasm: u8[>..] = [];
-    codegen_module(m, ir_mod, wasm, test_host, can_block);
+    codegen_module(m, ir_mod, wasm, test_host, can_block, embedded);
     if m.has_error {
         var diag_out: u8[>..] = [];
         model_format_diags(m, diag_out);
@@ -132,7 +132,7 @@ fn cli_main() -> i32 {
     let argv = args();
     if argv.len <= 1 {
         // Default: compile JS from stdin to Wasm on stdout.
-        return compile_driver(MODE_BUILD, false, false, false, true, 0, "-", "-", "", "-");
+        return compile_driver(MODE_BUILD, false, false, false, false, true, 0, "-", "-", "", "-");
     }
 
     let cmd = argv[1];
@@ -145,6 +145,7 @@ fn cli_main() -> i32 {
         return 0;
     }
 
+    var embedded = false;
     var mode: i64 = MODE_BUILD;
     var i: i64 = 2;
     if cmd == "check" {
@@ -153,11 +154,14 @@ fn cli_main() -> i32 {
         mode = MODE_DUMP_IR;
     } else if cmd == "build" {
         mode = MODE_BUILD;
-        if i < argv.len && (argv[i] == "wasi" || argv[i] == "wasm") {
+        if i < argv.len && argv[i] == "embedded" {
+            embedded = true;
+            i += 1;
+        } else if i < argv.len && (argv[i] == "wasi" || argv[i] == "wasm") {
             i += 1;
         }
     } else if cmd == "-" {
-        return compile_driver(MODE_BUILD, false, false, false, true, 0, "-", "-", "", "-");
+        return compile_driver(MODE_BUILD, false, false, false, false, true, 0, "-", "-", "", "-");
     } else {
         var err: u8[>..] = [];
         err.append("scriptw-compiler: unknown command '");
@@ -233,7 +237,11 @@ fn cli_main() -> i32 {
         write_stderr("scriptw: --module-entry requires a script prelude and --source-name\n");
         return 2;
     }
-    return compile_driver(mode, is_module, module_entry, test_host, can_block, prelude_bytes, input_path, if name_idx >= 0 { argv[name_idx] } else { input_path }, if binary_idx >= 0 { argv[binary_idx] } else { "" }, output_path);
+    if embedded && test_host {
+        write_stderr("scriptw: the test host is unavailable for embedded modules\n");
+        return 2;
+    }
+    return compile_driver(mode, embedded, is_module, module_entry, test_host, can_block, prelude_bytes, input_path, if name_idx >= 0 { argv[name_idx] } else { input_path }, if binary_idx >= 0 { argv[binary_idx] } else { "" }, output_path);
 }
 
 fn main() {

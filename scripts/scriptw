@@ -88,9 +88,9 @@ def run_compiler(
     )
 
 
-def compile_js_to_wasm_bytes(source_path: str, is_module: bool) -> bytes:
+def compile_js_to_wasm_bytes(source_path: str, is_module: bool, embedded: bool = False) -> bytes:
     path = None if source_path == "-" else Path(source_path).resolve()
-    c_args = ["build", "wasi"]
+    c_args = ["build", "embedded" if embedded else "wasi"]
     if is_module or source_path.endswith(".mjs"):
         c_args.append("--module")
     c_args.append(str(path) if path else "-")
@@ -101,7 +101,7 @@ def compile_js_to_wasm_bytes(source_path: str, is_module: bool) -> bytes:
     return proc.stdout
 
 
-def aot_compile_wasm(wasm_bytes: bytes, out_path: Path | None, baseline: bool) -> Path:
+def aot_compile_wasm(wasm_bytes: bytes, out_path: Path | None, baseline: bool, embedded: bool = False) -> Path:
     wtime_aot = resolve_wtime_aot()
     backend = default_backend()
     if out_path is not None:
@@ -111,6 +111,8 @@ def aot_compile_wasm(wasm_bytes: bytes, out_path: Path | None, baseline: bool) -
             wasm_tmp = Path(tf.name)
         try:
             cmd = [wtime_aot, str(wasm_tmp), "--backend", backend, "-o", str(out_path)]
+            if embedded:
+                cmd.append("--cdylib")
             if baseline and backend == "x64":
                 cmd.append("--baseline")
             proc = subprocess.run(cmd)
@@ -175,8 +177,10 @@ Commands:
       Compile JavaScript to a standalone WASI Preview 1 .wasm module.
   build wasm [--module] [-o PATH] <file.js|->
       Alias for build wasi (standalone WebAssembly module).
-  precompile [--module] [--baseline] [-o PATH] <file.js>
-      Compile JavaScript to a standalone native executable via wtime-aot.
+  build embedded [--module] [-o PATH] <file.js|->
+      Compile a reusable WebAssembly instance with the Scriptw host ABI.
+  precompile [--embedded] [--module] [--baseline] [-o PATH] <file.js>
+      Build a native command or an embedded shared library via wtime-aot.
   check [--module] <file.js|->
       Parse, validate early errors, and resolve scopes without emitting Wasm.
   dump-ir [--module] <file.js|->
@@ -232,8 +236,8 @@ def main(argv: list[str]) -> int:
         return run_compiler(c_args, allow_dirs=[p.parent]).returncode
 
     if cmd == "build":
-        if not rest or rest[0] not in ("wasm", "wasi"):
-            sys.stderr.write("scriptw build: expected 'wasi' or 'wasm'\n")
+        if not rest or rest[0] not in ("wasm", "wasi", "embedded"):
+            sys.stderr.write("scriptw build: expected 'wasi', 'wasm' or 'embedded'\n")
             return 2
         sub = rest[0]
         is_module = False
@@ -262,7 +266,7 @@ def main(argv: list[str]) -> int:
         if not file_arg:
             sys.stderr.write("scriptw build: missing input file\n")
             return 2
-        wasm_bytes = compile_js_to_wasm_bytes(file_arg, is_module)
+        wasm_bytes = compile_js_to_wasm_bytes(file_arg, is_module, sub == "embedded")
         if out_path is None:
             if file_arg == "-":
                 sys.stdout.buffer.write(wasm_bytes)
@@ -276,6 +280,7 @@ def main(argv: list[str]) -> int:
         return 0
 
     if cmd == "precompile":
+        embedded = False
         is_module = False
         baseline = False
         out_path = None
@@ -285,6 +290,9 @@ def main(argv: list[str]) -> int:
             a = rest[i]
             if a == "--module":
                 is_module = True
+                i += 1
+            elif a == "--embedded":
+                embedded = True
                 i += 1
             elif a == "--baseline":
                 baseline = True
@@ -304,9 +312,9 @@ def main(argv: list[str]) -> int:
         if not file_arg:
             sys.stderr.write("scriptw precompile: missing input file\n")
             return 2
-        wasm_bytes = compile_js_to_wasm_bytes(file_arg, is_module)
-        target = Path(out_path) if out_path else Path(file_arg).with_suffix("")
-        aot_compile_wasm(wasm_bytes, target, baseline)
+        wasm_bytes = compile_js_to_wasm_bytes(file_arg, is_module, embedded)
+        target = Path(out_path) if out_path else Path(file_arg).with_suffix(".so" if embedded else "")
+        aot_compile_wasm(wasm_bytes, target, baseline, embedded)
         return 0
 
     if cmd == "run":
