@@ -1927,7 +1927,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
 
     // 2. Register WASI Preview 1 imports.
     if embedded {
-        embed_imports(wm, rt, ty_fd_write, ty_i32_void, ty_clock);
+        embed_imports(wm, rt, m, ty_fd_write, ty_i32_void, ty_clock);
     } else {
         rt.imp_fd_write = wm_add_import_func(wm, "wasi_snapshot_preview1", "fd_write", ty_fd_write);
         rt.imp_proc_exit = wm_add_import_func(wm, "wasi_snapshot_preview1", "proc_exit", ty_i32_void);
@@ -2076,6 +2076,10 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
         rt.g_agent_tail = wm_add_global_i32(wm, true, 0);
         rt.g_reports = wm_add_global_i32(wm, true, 0);
         rt.g_report_tail = wm_add_global_i32(wm, true, 0);
+    }
+    if rt.host_async {
+        rt.g_host_head = wm_add_global_i32(wm, true, 0);
+        rt.g_host_tail = wm_add_global_i32(wm, true, 0);
     }
     rt.g_wait_head = wm_add_global_i32(wm, true, 0);
     rt.g_wait_tail = wm_add_global_i32(wm, true, 0);

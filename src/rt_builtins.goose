@@ -1,6 +1,7 @@
 // Compiled Wasm Realm initializer (`rt_init_realm`) and native builtin dispatcher (`rt_call_builtin`).
 import std;
 import model;
+import rt_foreign;
 import ir;
 import wasm_enc;
 import rt_layout;
@@ -2273,6 +2274,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     // locals i64: 15=v0, 16=v1, 17=v2, 18=acc, 19=out, 20=item
     // locals f64: 21=x, 22=y, 23=z
 
+    foreign_dispatch(b, wm, rt, m);
     w_local_get(b, 0); w_i32_const(b, BI_ATOMIC_ADD); w_i32_sub(b); w_i32_const(b, BI_ATOMIC_TICK - BI_ATOMIC_ADD); w_i32_le_u(b);
     w_if(b, WT_VOID);
         if rt.g_agent >= 0 {

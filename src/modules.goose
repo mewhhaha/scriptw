@@ -9,6 +9,78 @@ import parser;
 import prepare;
 import resolve;
 
+// The driver supplies validated, normalized rows. Recheck all lengths,
+// type codes and names here before using any declaration to emit Wasm.
+fn host_declarations(m: Model&, rows: const u8[:]) -> bool {
+    var pos: i64 = 0;
+    var offset: i64 = 65536;
+    while pos < rows.len {
+        if m.hosts.len >= 256 { return false; }
+        var atoms: i64[3] = [0,0,0];
+        for field in 3 {
+            let start = pos;
+            while pos < rows.len && rows[pos] != 9 && rows[pos] != 10 {
+                let c = rows[pos];
+                if field < 2 {
+                    let alpha = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+                    let digit = pos > start && c >= '0' && c <= '9';
+                    let path = field == 0 && pos > start && (c == ':' || c == '/' || c == '-' || c == '.');
+                    if !alpha && !digit && !path && !(c == '_' && (field == 1 || pos > start)) && !(field == 1 && c == '$') { return false; }
+                }
+                pos += 1;
+            }
+            if pos == start || pos == rows.len || (rows[pos] == 10) != (field == 2) { return false; }
+            atoms[field] = model_intern(m, rows[start..pos]);
+            pos += 1;
+        }
+        let spec = model_atom_bytes(m, atoms[0]);
+        if spec == "scriptw" || spec == "scriptw_host" || spec == "scriptw_runtime" || spec == "scriptw_foreign" || spec == "wasi_snapshot_preview1" { return false; }
+        for item in m.hosts { if item.spec == atoms[0] && item.name == atoms[1] { return false; } }
+        let sig = model_atom_bytes(m, atoms[2]);
+        var h = HostBinding { spec: atoms[0], name: atoms[1], signature: atoms[2] };
+        if sig[0] == '#' {
+            if sig.len < 2 || sig.len > 10 { return false; }
+            for j in sig.len - 1 {
+                let c = sig[j+1];
+                if c < '0' || c > '9' { return false; }
+                h.length = h.length * 10 + (c as i64 - 48);
+            }
+            h.offset = offset;
+            offset += (h.length + 65535) & -65536;
+            if h.length == 0 || offset > 268435456 + 65536 { return false; }
+        } else {
+            h.asynchronous = sig[0] == '!';
+            let start: i64 = if h.asynchronous { 1 } else { 0 };
+            h.arity = sig.len - start - 2;
+            if h.arity < 0 || h.arity > 64 || sig[sig.len-2] != '>' { return false; }
+            for j in h.arity + 1 {
+                let c = sig[if j == h.arity { sig.len-1 } else { start+j }];
+                if c != 'n' && c != 's' && c != 'b' && !(j == h.arity && c == 'v') { return false; }
+            }
+        }
+        m.hosts.push(h);
+    }
+    return true;
+}
+
+fn module_host(m: const Model&, a: Ast&, spec: i64) {
+    a.is_module = true;
+    a.is_strict = true;
+    a.root_start = a.ids.len;
+    for i in m.hosts.len {
+        let binding = m.hosts[i];
+        if binding.spec != spec { continue; }
+        let e = ast_add_expr(a, ExprNode { kind: EXPR_MODULE_DATA, a: i, b: MODULE_HOST });
+        let pat = ast_add_pat(a, PatNode { kind: PAT_IDENT, a: binding.name });
+        let decl = a.var_decls.len;
+        a.var_decls.push(VarDecl { pat: pat, init: e });
+        let s = ast_add_stmt(a, StmtNode { kind: STMT_VAR, a: decl, b: 1, flags: VK_CONST });
+        let ex = ast_add_stmt(a, StmtNode { kind: STMT_EXPORT_DECL, a: s, flags: SF_EXPORT_STMT });
+        a.ids.push(ex);
+    }
+    a.root_len = a.ids.len - a.root_start;
+}
+
 fn module_path(m: Model&, parent: i64, spec: i64) -> i64 {
     let source = model_atom_bytes(m, parent);
     let name = model_atom_bytes(m, spec);
@@ -42,7 +114,10 @@ fn module_path(m: Model&, parent: i64, spec: i64) -> i64 {
 
 fn module_request(m: Model&, a: Ast&, owner: i64, spec: i64, fmt: i64) -> i64 {
     for req in a.requests { if req.owner == owner && req.spec == spec && req.format_id == fmt { return req.target; } }
-    let path = if fmt == MODULE_SOURCE && spec == a.binary_source { spec } else { module_path(m, a.units[owner].path, spec) };
+    var path = if fmt == MODULE_SOURCE && spec == a.binary_source { spec } else { module_path(m, a.units[owner].path, spec) };
+    if fmt == MODULE_JS {
+        for h in m.hosts { if h.spec == spec { path = spec; break; } }
+    }
     var target: i64 = -1;
     for i in a.units.len {
         if a.units[i].path == path && a.units[i].format_id == fmt && (i != 0 || a.is_module) { target = i; break; }
@@ -242,7 +317,11 @@ fn discover_modules(m: Model&, a: Ast&, source_name: const u8[:]) {
         var source: u8[>..] = [];
         let fmt = a.units[owner].format_id;
         let virtual_source = fmt == MODULE_SOURCE && path >= 0 && path == a.binary_source;
-        if path < 0 || (!virtual_source && !read_file(model_atom_bytes(m, path), source)) {
+        var host = false;
+        if fmt == MODULE_JS {
+            for h in m.hosts { if h.spec == path { host = true; break; } }
+        }
+        if path < 0 || (!host && !virtual_source && !read_file(model_atom_bytes(m, path), source)) {
             a.units[owner].failure = 5;
             owner += 1;
             continue;
@@ -262,7 +341,9 @@ fn discover_modules(m: Model&, a: Ast&, source_name: const u8[:]) {
                 continue;
             }
         }
-        if fmt == MODULE_JS {
+        if host {
+            module_host(m, a, path);
+        } else if fmt == MODULE_JS {
             m.src.append(source[..]);
             parse_program(m, a, CompileOptions { is_module: true }, offset);
         } else if fmt > 0 {

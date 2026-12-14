@@ -41,7 +41,9 @@ jobs:
         run: python3 tests/run_tests.py
 
       - name: Verify native and portable embedding, isolation and collection
-        run: python3 tests/test_embedding.py
+        run: |
+          python3 tests/test_embedding.py
+          python3 tests/test_linker.py
 
       - name: Exercise nested allocations with large live caller heaps
         run: |

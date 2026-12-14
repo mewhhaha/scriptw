@@ -288,6 +288,7 @@ root struct WasmModule {
     data_bytes: u8[>..] = [],
     data_segs: WasmDataSeg[>..] = [],
     // Memory initial pages.
+    shared: bool = false,
     min_pages: i64 = 1,
 }
 
@@ -421,8 +422,9 @@ fn wm_emit(wm: const WasmModule&, out: u8[>..]&) {
     // 5. Memory section.
     sec.clear();
     wb_u32(sec, 1);
-    sec.push(0x00); // min only (unbounded grow)
+    sec.push(if wm.shared { 0x03 } else { 0x00 });
     wb_u32(sec, wm.min_pages);
+    if wm.shared { wb_u32(sec, 65536); }
     wb_sec(out, SEC_MEMORY, sec[..]);
 
     // 13. Tag section (must appear before Global/Export/Code in Wasm binary order: between Memory and Global!).

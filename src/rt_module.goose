@@ -2,6 +2,7 @@
 // use the ordinary object heap. The initializer is a compiled JS closure.
 import std;
 import model;
+import rt_foreign;
 import ast;
 import ir;
 import wasm_enc;
@@ -23,7 +24,9 @@ fn w_module_ptr(b: u8[>..]&, rt: const RtPlan&, offset: i64) {
 fn emit_module_op(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, op: IrOp, ptr: i64, tmp: i64) {
     let addr = MODULE_SIZE * op.a;
     if op.code == IR_MODULE_DATA {
-        if op.b == MODULE_SOURCE {
+        if op.b == MODULE_HOST {
+            foreign_value(b, wm, rt, m, op.a, ptr, tmp);
+        } else if op.b == MODULE_SOURCE {
             // Host binary sources are opaque, immutable byte sequences.
             let bytes = model_atom_bytes(m, op.a);
             let start = rt.data_end;

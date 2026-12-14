@@ -1,6 +1,7 @@
 // Host entry points use the same object layout, call path and job queue
 // as commands. The native wtime-aot library ABI accepts one scalar per call.
 import model;
+import rt_foreign;
 import ir;
 import wasm_enc;
 import rt_layout;
@@ -14,6 +15,15 @@ fn drain_jobs(b: u8[>..]&, rt: const RtPlan&) {
     w_loop(b, WT_VOID);
         agent_pump(b, rt);
         w_call(b, rt.fn_promise_drain);
+        if rt.host_async {
+            // Complete one owned operation, then drain its reactions
+            // before delivering another. Nested awaits never block here.
+            w_global_get(b, rt.g_host_head); w_if(b, WT_VOID);
+                w_global_get(b, rt.g_host_head); w_i32_load(b, 4); w_i64_const(b, JS_UNDEF);
+                w_global_get(b, rt.g_arg_sp); w_i32_const(b, 0); w_i64_const(b, JS_UNDEF);
+                w_call(b, rt.fn_call_builtin); w_drop(b); w_br(b, 1);
+            w_end(b);
+        }
         w_global_get(b, rt.g_wait_head);
         w_if(b, WT_VOID);
             w_i32_const(b, BI_ATOMIC_TICK); w_i64_const(b, JS_UNDEF);
@@ -23,10 +33,11 @@ fn drain_jobs(b: u8[>..]&, rt: const RtPlan&) {
     w_end(b);
 }
 
-fn embed_imports(wm: WasmModule&, rt: RtPlan&, write_type: i64, exit_type: i64, clock_type: i64) {
+fn embed_imports(wm: WasmModule&, rt: RtPlan&, m: const Model&, write_type: i64, exit_type: i64, clock_type: i64) {
     let output = wm_add_import_func(wm, "scriptw", "stdout", rt.ty_i64_i64);
     let error = wm_add_import_func(wm, "scriptw", "stderr", rt.ty_i64_i64);
     let clock = wm_add_import_func(wm, "scriptw", "clock", rt.ty_i64_i64);
+    foreign_imports(wm, rt, m);
     rt.imp_fd_write = wm_reserve_func(wm, write_type);
     rt.imp_proc_exit = wm_reserve_func(wm, exit_type);
     rt.imp_clock_time_get = wm_reserve_func(wm, clock_type);

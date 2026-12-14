@@ -37,9 +37,16 @@ Differential programs run through Node.js as an oracle, native `wtime-aot` and p
 ```sh
 python3 tests/run_tests.py
 python3 tests/test_embedding.py
+python3 tests/test_linker.py
 ```
 
-The [embedding tests](tests/test_embedding.py) use native shared libraries and a separate Node.js host that drives the Wasm exports directly. See the [host interface](docs/embedding.md).
+The [embedding tests](tests/test_embedding.py) use native shared libraries and a separate Node.js host that drives the Wasm exports directly. The [linker tests](tests/test_linker.py) also require Linux x86-64 for native shared memory. See the [host interface](docs/embedding.md).
+
+On 2026-12-14, the Linux x64 `wtime-aot --baseline` run below passed all 1,588 applicable executions of 1,092 files at pin `6a4268a93` with zero failures and zero unsupported cases. This tests the standalone runtime. Parallel native sharing is exercised separately by the linker tests.
+
+```sh
+python3 scripts/run_test262.py --paths built-ins/Atomics,built-ins/SharedArrayBuffer,language/module-code --both-modes --jobs 6 --timeout 15 --json build/host-t262.json
+```
 
 ### 2. Pinned Test262 conformance runner
 

@@ -114,7 +114,18 @@ const ATOM_AGGREGATE_ERROR: i64 = 74;
 // identify a private name within the class allocation.
 const PRIVATE_KEY: i64 = 4294967296;
 
+struct HostBinding {
+    spec: i64 = 0,
+    name: i64 = 0,
+    signature: i64 = 0,
+    length: i64 = 0,
+    offset: i64 = 0,
+    arity: i64 = 0,
+    asynchronous: bool = false,
+}
+
 root struct Model {
+    hosts: HostBinding[>..] = [],
     src: u8[>..] = [],
     script_atom: i64 = -1,
     script_start: i64 = 0,
