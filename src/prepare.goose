@@ -602,15 +602,9 @@ fn ee_function_sources(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, nam
 }
 
 fn ee_spread_candidate(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, eid: i64) {
-    var text: u8[>..] = [];
-    if !ee_literal_text(m, a, eid, SourceInput {}, text) { return; }
-    let atom = model_intern(m, text[..]);
-    let call = a.exprs[site.eid];
-    for j in call.source_count {
-        if a.source_args[a.prepared[call.source_first + j].first] == atom { return; }
-    }
-    let args: i64[1] = [atom];
-    ee_prepare_source(ec, m, a, site, args[..], true);
+    if eid < 0 { return; }
+    let ids: i64[1] = [eid];
+    ee_join_ids(ec, m, a, site, ids[..]);
 }
 
 // A custom iterator may yield literal text directly or read it from
@@ -677,8 +671,7 @@ fn ee_spread_iterable(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, valu
 // still run in the output, followed by length and element guards.
 fn ee_constructor_list(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, name: i64, row: i64) {
     let call = a.exprs[site.eid];
-    var args: i64[>..] = [];
-    var buffer: u8[>..] = [];
+    var ids: i64[>..] = [];
     for i in call.c {
         let id = a.ids[call.b + i];
         let arg = a.exprs[id];
@@ -691,14 +684,9 @@ fn ee_constructor_list(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, nam
             start = a.exprs[list].a;
             count = a.exprs[list].b;
         }
-        for j in count {
-            buffer.resize(0, 0);
-            if !ee_literal_text(m, a, a.ids[start + j], SourceInput {}, buffer) { return; }
-            let atom = model_intern(m, buffer[..]);
-            args.push(atom);
-        }
+        ids.append(a.ids[start..start + count]);
     }
-    if args.len > 0 { ee_add_source(ec, m, a, site, args[..], true); }
+    if ids.len > 0 { ee_join_ids(ec, m, a, site, ids[..]); }
 }
 
 // Prepare strings read from a list or a column of a literal table.
@@ -1175,9 +1163,19 @@ recursive fn ee_join_text(ec: const EeChecker&, m: const Model&, a: const Ast&, 
 }
 
 fn ee_joined_sources(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite) {
-    if site.depth > 2 { return; }
     let call = ee_source_args(a, site);
     let count = if source_constructor(site.kind) { call.c } else { 1 };
+    var ids: i64[>..] = [];
+    for i in count { ids.push(ee_source_arg(a, site, call, i)); }
+    ee_join_ids(ec, m, a, site, ids[..]);
+}
+
+// Ordinary calls, flattened spreads and indirect callbacks use the
+// same bounded discovery. Hold a private list of expression IDs since
+// parsing any candidate may grow the original AST arenas.
+fn ee_join_ids(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, ids: const i64[:]) {
+    let count = ids.len;
+    if count == 0 { return; }
     var args: i64[>..] = [];
     var buffer: u8[>..] = [];
     var choice: i64 = 0;
@@ -1188,7 +1186,10 @@ fn ee_joined_sources(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite) {
         args.resize(0, 0);
         for i in count {
             buffer.resize(0, 0);
-            if !ee_join_text(ec, m, a, site, ee_source_arg(a, site, call, i), path, 0, buffer) || buffer.len > path.text_limit { break; }
+            if !ee_literal_text(m, a, ids[i], SourceInput {}, buffer) {
+                buffer.resize(0, 0);
+                if site.depth > 2 || !ee_join_text(ec, m, a, site, ids[i], path, 0, buffer) || buffer.len > path.text_limit { break; }
+            }
             total += buffer.len;
             // Keep the larger cross product for small sources only.
             if choice >= 256 && total > SOURCE_TEXT_LIMIT { return; }
@@ -1345,6 +1346,8 @@ fn ee_callback_argument(ec: EeChecker&, m: Model&, a: Ast&, offset: i64) {
     let site = SourceSite { eid: a.eval_callbacks, kind: SOURCE_INDIRECT };
     a.exprs[site.eid].b = offset;
     if ee_source_candidate(ec, m, a, site, SourceInput {}, true) { return; }
+    if ec.source_heads.len == 0 { ee_index_source_values(ec, m, a); }
+    ee_joined_sources(ec, m, a, site);
     let name = ee_source_name(a, arg);
     if name < 0 { return; }
     let decls = a.var_decls.len;

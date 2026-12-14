@@ -1673,6 +1673,25 @@ test();
         False,
     ),
     (
+        "prepared_spread_bindings",
+        r"""
+function show(f){try{print(f())}catch(e){print(e.name)}}
+const code="return 42", expr="21*2";
+show(()=>new Function(...[code])());
+show(()=>eval(...[expr]));
+show(()=>Function(...["x", "return "+expr+"+x"])(1));
+const more=["2","1"];
+show(()=>[more.join("")+"*2"].map(eval).join(","));
+const prefix = "return ";
+function *values() { yield prefix.length + 2; }
+show(()=>eval(...values()));
+const q="21*2";
+function *source() { yield q; }
+show(()=>eval(...source()));
+""",
+        False,
+    ),
+    (
         "prepared_record_helpers",
         r"""
 const contexts = {
