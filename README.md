@@ -23,7 +23,7 @@ For a reusable library, run `./build/bin/scriptw precompile --embedded app.mjs -
 
 ## Performance
 
-Across [six edge applications](CONTRIBUTING.md#standalone-edge-applications) on Linux x64, Goose `259812e07` compiled JS to Wasm in 4.30 ms and to native executables in 23.20 ms. Rust main took 111.82 ms and 128.24 ms. Warm batches took 124 µs on Goose and 292 µs on Rust. Fresh processes including one batch took 0.634 ms and 0.726 ms respectively. These are geometric means of per-app medians. Goose Wasm files were 24% smaller overall, driven by the JSON API. Four individual Wasm files were larger than Rust’s.
+Across [six edge applications](CONTRIBUTING.md#standalone-edge-applications) on Linux x64, Goose `209f3031b` compiled JS to Wasm in 4.36 ms and to native executables in 23.66 ms. Rust main took 111.90 ms and 130.53 ms. Warm batches took 100 µs on Goose and 292 µs on Rust. Fresh processes including one batch took 0.537 ms and 0.731 ms respectively. These are geometric means of per-app medians. Goose Wasm files were 24% smaller overall, driven by the JSON API. Four individual Wasm files were larger than Rust’s.
 
 Linux x86-64, 2026-12-13. Each time below is the median of seven fresh processes including startup. Scriptw ran precompiled executables. Node.js v24.19.0 ran the same source with `node -e`. Outputs matched. These two examples measure the effect of guarded direct calls, numeric operations and binding checks on the Goose rewrite.
 
@@ -42,7 +42,7 @@ For `Array.from({ length: 10000 }, (x, i) => i + 1)`, writing directly into fres
 
 ## Correctness
 
-On 2026-12-14, `python3 tests/run_tests.py` passed **267 of 267 checks**, including 184 programs compared against Node.js v24.19.0 on native `wtime-aot` and portable `node:wasi`. All three CLI tests and twelve embedding and linker tests passed on Linux x64, including a portable Node.js host.
+On 2026-12-14, `python3 tests/run_tests.py` passed **271 of 271 checks**, including 188 programs compared against Node.js v24.19.0 on native `wtime-aot` and portable `node:wasi`. All three CLI tests and twelve embedding and linker tests passed on Linux x64, including a portable Node.js host.
 
 On 2026-12-14 the `language/eval-code` and `annexB/language/eval-code` directories passed **924 of 924 executions** on each of native `wtime-aot` at `4b96b564b` and portable `node:wasi` at `bd65b92eb` (816 files per run, both applicable modes, zero failures or unsupported executions).
 
