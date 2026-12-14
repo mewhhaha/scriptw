@@ -679,7 +679,11 @@ recursive fn res_source_variants(r: Res&, a: const Ast&, e: ExprNode, func_id: i
         r.with_depth = 0;
         while r.env_stack.len > 0 {
             let top = r.env_stack[r.env_stack.len - 1];
-            if !variant.foreign && e.source_kind != SOURCE_SHADOW && !a.is_module && top.func_id == 0 && top.scope_depth == 0 { break; }
+            // Indirect source may execute in a different realm. Resolve
+            // against its global environment at entry, including const
+            // checks and conflicts with existing lexical declarations.
+            if !a.realm_scripts && !variant.foreign && e.source_kind != SOURCE_SHADOW && !a.is_module &&
+               top.func_id == 0 && top.scope_depth == 0 { break; }
             r.hidden.push(top);
             r.env_stack.pop();
         }
@@ -853,6 +857,7 @@ recursive fn res_stmt_list(r: Res&, a: const Ast&, start: i64, count: i64, func_
             let name = r.bindings[bid].atom;
             r.bindings[bid].script_lexical = true;
             r.bindings[bid].is_global = true;
+            if a.realm_scripts { continue; }
             for outer in r.env_stack {
                 if outer.func_id == 0 && outer.atom == name && outer.binding_id >= 0 && !r.bindings[outer.binding_id].is_global {
                     r.funcs[func_id].eval_conflict = true;
@@ -1025,6 +1030,9 @@ fn resolve_program(a: const Ast&, r: Res&) {
 
     // Func 0 = top-level script/module, Func 1..N = AST functions.
     r.funcs.resize(a.funcs.len + 1, FuncResolve {});
+    // Use the same realm-local declarative record as subsequent Scripts.
+    // Single-realm programs can continue to use local slots and cells.
+    r.funcs[0].script_source = a.realm_scripts;
     r.funcs[0].is_strict = a.is_strict;
     r.funcs[0].parent_func = -1;
     let tbid = res_add_binding(r, -2, BK_THIS, 0, true, false, false);

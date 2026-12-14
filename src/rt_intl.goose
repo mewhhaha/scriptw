@@ -204,6 +204,10 @@ fn w_locale_number(b: u8[>..]&, rt: const RtPlan&, value: i64) {
     w_call(b, rt.fn_nf_render); w_local_get(b, 5); w_global_set(b, rt.g_arg_sp); w_return(b);
 }
 
+fn w_intl_fallback_symbol(b: u8[>..]&, rt: const RtPlan&) {
+    w_global_get(b, rt.g_intl_fallback); w_i64_extend_i32_u(b); w_i64_const(b, TAG_SYM); w_i64_or(b);
+}
+
 // Legacy callable constructors use OrdinaryHasInstance, independently of
 // Symbol.hasInstance. Only resolvedOptions and the format getter unwrap.
 fn intl_chain(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, create: bool, kind: i64, proto: i64) {
@@ -220,12 +224,12 @@ fn intl_chain(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, create: bool
         w_end(b);
         if create {
             w_local_get(b, 1); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 20); w_i32_const(b, OF_NO_EXT); w_i32_and(b);
-            w_local_get(b, 9); w_i64_const(b, TAG_SYM | SYM_INTL_FALLBACK); w_call(b, rt.fn_prop_find_own); w_i32_or(b);
+            w_local_get(b, 9); w_intl_fallback_symbol(b, rt); w_call(b, rt.fn_prop_find_own); w_i32_or(b);
             w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Cannot initialize legacy formatter"); w_end(b);
-            w_local_get(b, 9); w_i64_const(b, TAG_SYM | SYM_INTL_FALLBACK); w_local_get(b, 19);
+            w_local_get(b, 9); w_intl_fallback_symbol(b, rt); w_local_get(b, 19);
             w_i32_const(b, 0); w_call(b, rt.fn_prop_def_raw); w_local_get(b, 1); w_return(b);
         } else {
-            w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_INTL_FALLBACK); w_call(b, rt.fn_prop_get); w_local_set(b, 1);
+            w_local_get(b, 1); w_intl_fallback_symbol(b, rt); w_call(b, rt.fn_prop_get); w_local_set(b, 1);
         }
     w_end(b);
 }

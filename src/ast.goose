@@ -379,6 +379,7 @@ root struct Ast {
     pat_prop_stack: PatProp[>..<] = [],
     case_stack: SwitchCaseNode[>..<] = [],
     // Root script/module body statements.
+    realm_scripts: bool = false, // multiple global environments may run the same prepared code
     prelude: i64 = -1, // separate host Script Record, executed before the entry
     root_start: i64 = 0,
     root_len: i64 = 0,

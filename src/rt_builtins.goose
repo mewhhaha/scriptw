@@ -1042,9 +1042,13 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_if(b, WT_VOID);
         w_i32_const(b, 0); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_sym_registry);
         w_i32_const(b, 0); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_sym_desc);
-        w_global_get(b, rt.g_sym_desc); w_i64_const(b, TAG_SYM | SYM_INTL_FALLBACK);
-        w_push_static_str(b, wm, rt, m, "IntlLegacyConstructedSymbol"); w_i32_const(b, 0); w_call(b, rt.fn_prop_def_raw);
     w_end(b);
+    // Intl.[[FallbackSymbol]] is unique to a realm. Both legacy
+    // formatter constructors use it, but Symbol.for cannot find it.
+    w_global_get(b, rt.g_next_sym_id); w_global_set(b, rt.g_intl_fallback);
+    w_global_get(b, rt.g_next_sym_id); w_i32_const(b, 1); w_i32_add(b); w_global_set(b, rt.g_next_sym_id);
+    w_global_get(b, rt.g_sym_desc); w_intl_fallback_symbol(b, rt);
+    w_push_static_str(b, wm, rt, m, "IntlLegacyConstructedSymbol"); w_i32_const(b, 0); w_call(b, rt.fn_prop_def_raw);
     w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_sym_proto);
     w_def_ctor(b, wm, rt, m, 0, 2, "Symbol", BI_SYM_CTOR, 0, rt.g_sym_proto);
     w_def_builtin(b, wm, rt, m, 2, "for", BI_SYM_FOR, 1);

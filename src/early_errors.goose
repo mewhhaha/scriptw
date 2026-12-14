@@ -1317,7 +1317,8 @@ fn check_early_errors(m: Model&, a: Ast&) -> bool {
             if atom < 0 || a.exprs[atom].kind != EXPR_STR { continue; }
             atom = a.exprs[atom].a;
         }
-        if atom == ATOM_EVAL { ec.eval_member = true; break; }
+        if atom == ATOM_EVAL { ec.eval_member = true; }
+        if atom >= 0 && model_atom_bytes(m, atom) == "createRealm" { a.realm_scripts = true; }
     }
     if !a.is_module && a.prelude >= 0 {
         let f = a.funcs[a.prelude];
@@ -1351,6 +1352,7 @@ fn check_early_errors(m: Model&, a: Ast&) -> bool {
             index += 1;
         }
     }
+    a.realm_scripts = a.realm_scripts && !a.is_module && a.prepared.len > 0;
     return ec.top_level_await;
 }
 

@@ -3535,7 +3535,32 @@ RangeError
         assert.sameValue($262.agent.start(`print(${NUM})`), "print(10)");
         $262.agent.start = original;
     """
+    realm_source = """
+        const binding = "outer";
+        const foreign = $262.createRealm();
+        foreign.global.binding = "object";
+        function read(r) { return r.evalScript("binding"); }
+        function declare(r) { return r.evalScript("let binding = 13; binding"); }
+        function update(g) { return g.Function("return ++binding"); }
+        assert.sameValue(read(foreign), "object");
+        assert.sameValue(read($262), "outer");
+        assert.sameValue(declare(foreign), 13);
+        assert.throws(SyntaxError, () => declare($262));
+        assert.sameValue(update(foreign.global)(), 14);
+        assert.throws(TypeError, update(globalThis));
+        assert.sameValue(foreign.global.eval("binding"), 14);
+        assert.sameValue(foreign.global.binding, "object");
+        assert.sameValue(binding, "outer");
+    """
     for runner in ("wtime-aot", "node"):
+        result = host.run_one_case("realm.js", realm_source, host.parse_frontmatter(realm_source), False,
+                                   runner, host.resolve_wtime_aot(), host.default_backend(), True, 15)
+        if result[0] == "pass":
+            passed += 1
+            print(f"  [PASS] realm_lexical_scope ({runner})")
+        else:
+            failed += 1
+            print(f"  [FAIL] realm_lexical_scope ({runner}) {result}")
         result = host.run_one_case("agent.js", worker, host.parse_frontmatter(worker), False,
                                    runner, host.resolve_wtime_aot(), host.default_backend(), True, 15)
         if result[0] == "pass":

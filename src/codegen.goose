@@ -1873,6 +1873,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.g_arr_proto = wm_add_global_i32(wm, true, 0);
     if (ir.needs & NEED_EVAL_CALLBACKS) != 0 { rt.g_eval_callbacks = wm_add_global_i32(wm, true, 0); }
     if (ir.needs & NEED_SCRIPT_SCOPE) != 0 { rt.g_script_scope = wm_add_global_i32(wm, true, 0); }
+    rt.g_intl_fallback = wm_add_global_i32(wm, true, 0);
     rt.g_intrinsic_script = wm_add_global_i32(wm, true, 0);
     rt.g_intrinsic_evaluate = wm_add_global_i32(wm, true, 0);
     rt.g_intrinsic_call = wm_add_global_i32(wm, true, 0);
@@ -1965,7 +1966,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.g_tarr_proto = wm_add_global_i32(wm, true, 0);
     rt.g_sym_registry = wm_add_global_i32(wm, true, 0);
     rt.g_sym_desc = wm_add_global_i32(wm, true, 0);
-    rt.g_next_sym_id = wm_add_global_i32(wm, true, 17);
+    rt.g_next_sym_id = wm_add_global_i32(wm, true, SYM_ASYNC_DISPOSE + 1);
     rt.g_rng_state = wm_add_global_i64(wm, true, 88172645463325252);
     rt.can_block = can_block;
     if test_host && (ir.needs & NEED_AGENTS) != 0 {

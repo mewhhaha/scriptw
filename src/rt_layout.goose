@@ -569,7 +569,6 @@ const BI_LOCALE_LAST: i64 = BI_LOCALE_WEEK;
 const MODULE_SIZE: i64 = 72;
 const OK_STACK: i64 = 38;
 const OK_ASYNC_STACK: i64 = 39;
-const SYM_INTL_FALLBACK: i64 = 16;
 const SYM_DISPOSE: i64 = 14;
 const SYM_ASYNC_DISPOSE: i64 = 15;
 
@@ -997,6 +996,7 @@ root struct RtPlan {
     g_arr_proto: i64 = -1,
     g_eval_callbacks: i64 = -1,
     g_script_scope: i64 = -1,
+    g_intl_fallback: i64 = -1,
     g_intrinsic_script: i64 = -1,
     g_intrinsic_evaluate: i64 = -1,
     g_intrinsic_call: i64 = -1,
