@@ -1548,6 +1548,31 @@ for (const C of ctors) {
         False,
     ),
     (
+        "prepared_captured_parameters_and_replacements",
+        r"""
+let reads = 0;
+const original = String.prototype.replace;
+String.prototype.replace = function(from, to) {
+    reads++;
+    return original.call(this, from, to);
+};
+function prepare(run, expression, hole = "value") {
+    const source = expression.replace("@", hole);
+    return () => run(source);
+}
+let value = 14;
+const indirect = this[String.fromCharCode(101,118,97,108)];
+const one = prepare(indirect, "@*3");
+const two = prepare(Function, "return @", "23");
+const user = prepare(s => s, "user:@");
+String.prototype.replace = original;
+print(one(),two()(),user(),reads);
+print(eval(String.fromCharCode(49,43,50)));
+print(globalThis["ev"+"al"]("value+2"));
+""",
+        False,
+    ),
+    (
         "prepared_indexed_combinations",
         r"""
 const parts=["1+2","4*5"];
@@ -3056,6 +3081,12 @@ UNSUPPORTED_EVAL_TESTS: list[tuple[str, str]] = [
 function read(src) { return eval(src); }
 read("1+2");
 try { read(String(Date.now())); } catch (e) { print(e.name, e.message.includes("unsupported")); }
+"""),
+    ("replaced_source_method", """
+function test(input) { return () => eval(input.replace("?", "3")); }
+const call = test("1 + ?");
+String.prototype.replace = function() { return String(Date.now()); };
+call();
 """),
     ("mutated_joined_source", """
 const head = "return ";
