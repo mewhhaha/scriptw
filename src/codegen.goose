@@ -1237,6 +1237,30 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         } else if c == IR_EVAL_UNMATCHED {
             w_has_tag_local(b, js_loc_base + op.a, TAG_STR);
             w_if(b, WT_VOID); w_call(b, rt.fn_throw_unsupported_eval); w_end(b);
+        } else if c == IR_SOURCE_LIST {
+            w_local_set(b, T0);
+            if op.a != 0 {
+                w_local_get(b, T0); w_i64_const(b, JS_NULL); w_i64_eq(b);
+                w_local_get(b, T0); w_i64_const(b, JS_UNDEF); w_i64_eq(b); w_i32_or(b);
+                w_if(b, WT_VOID);
+                    w_i32_const(b, 0); w_call(b, rt.fn_new_arr); w_local_set(b, T0);
+                w_end(b);
+            }
+            w_collect_arguments(b, wm, rt, m, T0, S0, S1, T1);
+            if op.b != 0 {
+                // All argument reads precede the constructor's ToString
+                // conversions. Only mutate our private dense snapshot.
+                w_local_get(b, T1); w_i32_wrap_i64(b); w_i32_load(b, 32); w_local_set(b, S2);
+                w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                    w_local_get(b, S0); w_i32_eqz(b); w_br_if(b, 1);
+                    w_local_get(b, S2); w_i64_load(b, 0); rx_string(b, wm, rt, m, T0);
+                    w_local_get(b, S2); w_local_get(b, T0); w_i64_store(b, 0);
+                    w_local_get(b, S2); w_i32_const(b, 8); w_i32_add(b); w_local_set(b, S2);
+                    w_local_get(b, S0); w_i32_const(b, 1); w_i32_sub(b); w_local_set(b, S0);
+                    w_br(b, 0);
+                w_end(b); w_end(b);
+            }
+            w_local_get(b, T1);
         } else if c == IR_LIST_ARG {
             w_i32_wrap_i64(b); w_local_tee(b, S0); w_i32_load(b, 24);
             if op.a < 0 {

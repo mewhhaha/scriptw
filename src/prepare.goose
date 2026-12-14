@@ -244,7 +244,7 @@ fn ee_source_args(a: const Ast&, site: SourceSite) -> ExprNode {
     if site.adapter == SOURCE_CALL && call.c > 0 { call.b += 1; call.c -= 1; }
     if site.adapter >= SOURCE_APPLY {
         let index = if site.adapter == SOURCE_REFLECT_APPLY { 2 } else { 1 };
-        let list = a.exprs[a.ids[call.b + index]];
+        let list = a.exprs[if site.list_hint >= 0 { site.list_hint } else { a.ids[call.b + index] }];
         call.b = list.a;
         call.c = list.b;
     }
@@ -1081,7 +1081,7 @@ fn ee_compile_site(ec: EeChecker&, m: Model&, a: Ast&, original: SourceSite) {
         }
         return;
     }
-    if ee_source_candidate(ec, m, a, site, SourceInput {}, false) { return; }
+    if ee_source_candidate(ec, m, a, site, SourceInput {}, site.list_hint >= 0) { return; }
     ee_joined_sources(ec, m, a, site);
     if site.adapter >= SOURCE_APPLY || (site.literals_only && site.returned_by < 0) { return; }
     let count = if source_constructor(site.kind) { call.c } else { 1 };

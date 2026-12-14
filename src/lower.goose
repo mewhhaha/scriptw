@@ -1450,6 +1450,14 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
         }
         ir_emit(ir, IR_SOURCE_MATCH, kind, if switch_realm || has_foreign { 1 } else { 0 }, 0);
         ir_emit(ir, IR_IF, 0, 0, 0);
+        if adapter >= SOURCE_APPLY && a.prepared[e.source_first].count > 0 {
+            // Snapshot only after both identity guards. The ordinary
+            // fallback receives the snapshot if text or arity changed,
+            // so user-defined indexed getters run exactly once.
+            ir_emit(ir, IR_LOCAL_GET, list, 0, 0);
+            ir_emit(ir, IR_SOURCE_LIST, if adapter == SOURCE_APPLY { 1 } else { 0 }, if source_constructor(kind) { 1 } else { 0 }, 0);
+            ir_emit(ir, IR_LOCAL_SET, list, 0, 0);
+        }
         if list < 0 && !forwarding && source_constructor(kind) && a.prepared[e.source_first].count > 0 {
             // Only the genuine constructor performs ToString. Keep converted
             // values for the unmatched-source path to avoid repeated effects.

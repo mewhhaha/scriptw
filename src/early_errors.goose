@@ -38,6 +38,7 @@ struct EeCtx {
 }
 
 struct SourceSite {
+    list_hint: i64 = -1,
     depth: i64 = 0,
     decl_start: i64 = 0,
     decl_end: i64 = 0,
@@ -1574,11 +1575,18 @@ fn ee_source_site(ec: EeChecker&, m: const Model&, a: const Ast&, eid: i64, ctx:
     if kind == 0 { return; }
     var argc = call.c;
     if adapter == SOURCE_CALL && argc > 0 { argc -= 1; }
+    var list_hint: i64 = -1;
     if adapter >= SOURCE_APPLY {
-        // A fresh, dense literal list cannot escape before the call.
-        // Holes and spreads require observable indexed reads.
         let index = if adapter == SOURCE_REFLECT_APPLY { 2 } else { 1 };
-        let list = a.exprs[a.ids[call.b + index]];
+        let arg = a.ids[call.b + index];
+        if arg < 0 { return; }
+        let source = ee_literal_table(ec, a, arg);
+        if source < 0 { return; }
+        let list = a.exprs[source];
+        if source != arg {
+            if list.b == 0 { return; }
+            list_hint = source;
+        }
         if list.kind != EXPR_ARRAY { return; }
         argc = list.b;
         for i in argc {
@@ -1595,7 +1603,7 @@ fn ee_source_site(ec: EeChecker&, m: const Model&, a: const Ast&, eid: i64, ctx:
         if arg < 0 { return; }
         if a.exprs[arg].kind == EXPR_SPREAD && adapter != 0 { return; }
     }
-    var site = SourceSite { targets: targets, adapter: adapter, caller: ctx.owner, literals_only: ec.literals_only, eid: eid, kind: kind };
+    var site = SourceSite { list_hint: list_hint, targets: targets, adapter: adapter, caller: ctx.owner, literals_only: ec.literals_only, eid: eid, kind: kind };
     if kind == SOURCE_DIRECT {
         site.context.owner = ctx.owner;
         site.context.strict = ctx.strict;

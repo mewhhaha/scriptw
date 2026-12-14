@@ -1588,6 +1588,38 @@ print(get("42"));
         False,
     ),
     (
+        "prepared_stored_argument_lists",
+        r"""
+function show(f){try{print(f());}catch(e){print(e.name)}}
+const params = ["x","return x+1"];
+const expr = ["21*2"];
+show(()=>Function.apply(null,params)(41));
+show(()=>Reflect.apply(Function,null,params)(41));
+show(()=>Reflect.construct(Function,params)(41));
+show(()=>eval.apply(null,expr));
+show(()=>Reflect.apply(eval,null,expr));
+show(()=>Function.apply(null, ["return 44"])());
+show(()=>Reflect.construct(Function,["return 45"])());
+show(()=>Reflect.apply(Function, null, ["return 46"])());
+const trace = [];
+Object.defineProperty(params,0,{get(){ trace.push("get0"); return {toString(){ trace.push("str0"); return "x"; }}; }});
+Object.defineProperty(params,1,{get(){ trace.push("get1"); return {toString(){ trace.push("str1"); return "return x+1"; }}; }});
+print(Reflect.construct(Function,params)(12),trace.join("-"));
+trace.length=0;
+const original = Reflect.apply;
+Reflect.apply=(fn,obj,args)=>args===params;
+print(Reflect.apply(Function,null,params), trace.length);
+Reflect.apply=original;
+const e = ["1+1"];
+Object.defineProperty(e,1,{get(){trace.push("side");return true;}});
+print(eval.apply(null,e),trace.join("-"));
+let nil=["1"];
+nil=null;
+print(eval.apply(null,nil));
+""",
+        False,
+    ),
+    (
         "prepared_constructor_grammars",
         r"""
 const Gen = (function*(){}).constructor;
@@ -3198,6 +3230,16 @@ UNSUPPORTED_EVAL_TESTS: list[tuple[str, str]] = [
 function read(src) { return eval(src); }
 read("1+2");
 try { read(String(Date.now())); } catch (e) { print(e.name, e.message.includes("unsupported")); }
+"""),
+    ("caught_changed_argument_list", """
+let reads = 0, conversions = 0;
+const args = ["return 1"];
+Object.defineProperty(args, 0, {get(){
+  reads++;
+  return {toString(){conversions++;return "return " + Date.now();}};
+}});
+try { Reflect.construct(Function,args) }
+catch(e) { if(reads !== 1 || conversions !== 1) throw Error(); print(e.name,e.message.includes("unsupported")); }
 """),
     ("changed_source_record", """
 const record = { body:"return 9" };
