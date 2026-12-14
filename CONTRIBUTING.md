@@ -36,7 +36,10 @@ Differential programs run through Node.js as an oracle, native `wtime-aot` and p
 
 ```sh
 python3 tests/run_tests.py
+python3 tests/test_embedding.py
 ```
+
+The [embedding tests](tests/test_embedding.py) use native shared libraries and a separate Node.js host that drives the Wasm exports directly. See the [host interface](docs/embedding.md).
 
 ### 2. Pinned Test262 conformance runner
 
@@ -73,6 +76,8 @@ The compiler checks both methods for nested `call` and `apply` invocations. It c
 
 A call through `bind` can combine parameter names fixed at binding time with a body supplied at invocation. The compiler checks the stored target, argument count and string values before using a prepared function. For `apply`, `Reflect.apply` and `Reflect.construct`, it snapshots the argument list once after verifying the adapter and target. Indexed getters run before constructor argument conversion. Replaced builtins still receive the original arguments.
 
+For a literal constructor body, a parameter object can supply names made from a constant prefix and a literal-initialized counter. The compiler predicts just the finite parameter list at that call. It first considers argument expressions that concatenate strings, then objects converted inside the constructor. The runtime still performs the real conversions once, in order, and checks the resulting strings before invoking the compiled body. A changed counter or method producing an unmatched name raises `EvalError`.
+
 A joined text prediction normally has a 1 MiB limit. Repetitions too large for this limit draw from a shared 32 MiB expansion budget. Speculative preparation never calls user code. The run still evaluates the expressions, so a replacement method or a changed record can produce a different value. Only a value with a compiled match for that call and grammar can run. Unsupported text raises `EvalError` even if it would otherwise be valid JavaScript.
 
 Bound eval and array methods can call the intrinsic indirectly without a JavaScript call site. A realm-local table maps prepared callback text to closures over the global environment. Direct eval never uses this table. Spreads into function constructors are checked against the actual iterator output. When a loop calls more than one type of function constructor, each grammar gets a separate compiled result or deferred syntax error.
@@ -88,6 +93,17 @@ Never branch on Test262 file paths, source comments, or assertion strings to man
 Dates are local to Europe/Warsaw. Unless a later date is indicated, runs completed on 2026-12-13. All runs below used the release Goose compiler on Linux x86-64 with the pinned Test262 revision `6a4268a9354a545d41c3b62efebc478ed8c521f4`. The native runner used `wtime-aot --backend x64 --baseline`. A dual-mode file contributes two executions with `--both-modes`. The selections overlap and their totals cannot be added.
 
 The Rust implementation on [main at f5d970a78](https://github.com/mewhhaha/scriptw/blob/f5d970a78308067d6fc65f0e919be162d8bf5026/docs/rust-rewrite/test262-current.md) recorded 102,983 passes, five bugs and six crashes on this pin. Its 60-second deadline and [native compilation of dynamic source](https://github.com/mewhhaha/scriptw/blob/f5d970a78308067d6fc65f0e919be162d8bf5026/docs/rust-rewrite/runtime-requirements.md#dynamic-source-eval-and-function-constructors) differ from the standalone runs here. That revision also preserves the Rust size maps and edge benchmarks. Its measurement scripts depend on archived build outputs and compiler metadata.
+
+### Numbered constructor parameters
+
+On 2026-12-14 the seven files below went from 14 explicitly unsupported executions at `80b7cdbeb` (zero passes or failures) to 14 passes at `9614c55c9` (zero failures or unsupported executions). The focused comparison used the dev compiler with the Linux x64 native runner in both modes. The arguments still undergo the actual JavaScript conversions. The differential suite also checks the conversion order and rejection of changed strings.
+
+```sh
+cases=built-ins/Function/S15.3.2.1_A2_T4.js,built-ins/Function/S15.3.2.1_A2_T5.js,built-ins/Function/S15.3.2.1_A2_T6.js
+cases="$cases,built-ins/Function/prototype/apply/S15.3.4.3_A7_T3.js,built-ins/Function/prototype/apply/S15.3.4.3_A7_T4.js"
+cases="$cases,built-ins/Function/prototype/call/S15.3.4.4_A6_T3.js,built-ins/Function/prototype/call/S15.3.4.4_A6_T4.js"
+python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 6 --timeout 15 --json build/ctcases.json
+```
 
 ### Full run at `1d45dc251`
 
@@ -194,6 +210,25 @@ print(fib(30));
 ```js
 let s=0;for(let i=0;i<10000000;i++)s+=i;print(s);
 ```
+
+### Embedded workers and memory
+
+On 2026-12-14 at `646e0b6c3` I ran `python3 tests/bench_embedding.py --workers 4 --batches 48 --repeats 5` on Linux x64. This requires local Git history containing `f5d970a78`. The benchmark reads its six portable edge fixtures, exposes their serialized results as a function and checks every output against the archived manifest. Both modes start each input from the same snapshot. The first creates a new native instance per input. The second keeps one instance per worker and restores its memory and globals for each input. A restore clears any memory beyond the image. The table reports median process CPU time per batch over five alternating runs, including thread pool creation. These numbers measure total CPU consumption across threads. They do not measure elapsed latency per request.
+
+| Workload | Requests per batch | Fresh instance (µs) | Reused instance (µs) |
+| --- | ---: | ---: | ---: |
+| JSON orders | 64 | 2,321.94 | 756.71 |
+| Routing | 64 | 1,923.51 | 622.08 |
+| Query normalization | 64 | 2,877.75 | 1,210.66 |
+| Middleware | 64 | 1,807.73 | 591.16 |
+| HTML | 32 | 4,312.74 | 2,290.74 |
+| Nested results | 48 | 3,088.14 | 1,042.03 |
+
+A separate synchronous test allocated 96 successive 1 MiB Uint8Arrays, read the first and last byte of each before writing them and kept the third array alive. At return, linear memory measured 102,694,912 bytes on the development build before loop collection and 12,713,984 bytes at `9614c55c9`. Both returned zero for the sum of initial bytes, 2 for the retained byte and 95 for the last byte. The permanent test also checks an outer frame, a weak reference and retention through a snapshot.
+
+The compiler checks the 8 MiB allocation budget at statement loop headers in synchronous functions containing a call, constructor or object or array allocation and at most 1,024 local slots. A partial collection traces the current receiver, locals, globals and all allocations older than the current invocation. This protects callers' Wasm operands at the cost of retaining some dead objects. Weak edges stay strong until a full job checkpoint. Collection reuses blocks and cannot shrink the Wasm memory.
+
+At `646e0b6c3` the Fibonacci and sum programs above compiled to 474,925 and 471,852 bytes. The compiler can omit Unicode, RegExp, time zone and locale services for a restricted instruction set across every linked function. The embedded module `let n=0;export function count(s){return (++n)+":"+s}` decreased from 1,926,684 bytes on the initial embedding build to 480,859 bytes. A module using Intl.NumberFormat retained its tables and changed from 1,927,080 to 1,927,209 bytes. Scripts that expose global properties to the embedding host retain all services.
 
 ### Scalar code size and comparison branches
 

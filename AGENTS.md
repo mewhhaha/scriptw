@@ -9,7 +9,8 @@
 
 ## Runtime and correctness
 
-- Emitted modules target WebAssembly 3.0 Core + linear memory + exception handling (`try_table`/`throw`) + bulk memory + WASI Preview 1 (`wasi_snapshot_preview1`), compiled to standalone native executables via `wtime-aot` (`--backend x64` / `--backend aarch64`) and verified for portability against Node.js `node:wasi`.
+- Standalone modules target WebAssembly 3.0 Core + linear memory + exception handling (`try_table`/`throw`) + bulk memory + WASI Preview 1 (`wasi_snapshot_preview1`), compiled to standalone native executables via `wtime-aot` (`--backend x64` / `--backend aarch64`) and verified for portability against Node.js `node:wasi`.
+- Embedded modules use the same compiled functions and heap with the [Scriptw host interface](docs/embedding.md). Verify with `python3 tests/test_embedding.py` on native and portable hosts.
 - Maintain one backend and one NaN-boxed linear-memory object/runtime ABI (`src/rt_layout.goose`). Do not add parallel heaps, compatibility backends, or fallback interpreters.
 - Target literal 100% ECMAScript and pinned Test262 conformance. Correctness comes before speed. Every failure needs a real root cause; permanent skip lists, silent expected failures, and Test262 path/message special-casing are unacceptable.
 - Keep differential fixture results (`tests/run_tests.py`), pinned Test262 subsets (`scripts/run_test262.py`), and full pinned Test262 runs strictly distinct. A green differential suite is not 100% ECMAScript or full Test262 conformance.
