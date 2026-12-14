@@ -3257,7 +3257,7 @@ function read(src) { return eval(src); }
 read("1+2");
 try { read(String(Date.now())); } catch (e) { print(e.name, e.message.includes("unsupported")); }
 """),
-    ("changed_bound_arguments", """
+    ("caught_changed_bound_arguments", """
 let body = "return 1";
 let conversions = 0;
 body = {toString(){conversions++;return "return " + Date.now();}};
