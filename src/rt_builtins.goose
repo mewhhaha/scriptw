@@ -31,10 +31,8 @@ import rt_locale;
 // Inline helper: define a non-constructible builtin method on target_ptr (stored in i32 local `obj_loc`),
 // using local 3 as scratch fn ptr so `.name` and `OF_NO_CTOR` are always set!
 fn w_def_builtin(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, obj_loc: i64, name: const u8[:], bi: i64, arity: i64) {
-    w_local_get(b, obj_loc); w_push_static_str(b, wm, rt, m, name);
-    w_named_intrinsic(b, wm, rt, m, name, bi, arity);
-    w_i32_const(b, PDF_WRITABLE | PDF_CONFIG);
-    w_call(b, rt.fn_prop_def_raw);
+    w_local_get(b, obj_loc); w_i32_const(b, rt_static_str(wm, rt, m, name));
+    w_i32_const(b, arity); w_i32_const(b, bi); w_call(b, rt.fn_install_method); w_local_set(b, 3);
 }
 
 // Well-known symbols have the same identity in every realm.
@@ -60,6 +58,16 @@ fn emit_named_intrinsic(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
     w_local_get(b, 4);
     wm_set_func_body(wm, rt.fn_named_intrinsic, 1, 0, 0, b[..]);
+
+    // Ordinary methods use a single identifier for the key, display name
+    // and source name. Return the function pointer for intrinsic aliases.
+    b.clear();
+    w_local_get(b, 0); w_local_get(b, 1); w_i64_extend_i32_u(b); w_i64_const(b, TAG_STR); w_i64_or(b);
+    w_local_get(b, 2); w_local_get(b, 3); w_local_get(b, 1); w_local_get(b, 1);
+    w_call(b, rt.fn_named_intrinsic); w_local_tee(b, 4); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
+    w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+    w_local_get(b, 4);
+    wm_set_func_body(wm, rt.fn_install_method, 1, 0, 0, b[..]);
 }
 
 fn w_named_intrinsic(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, name: const u8[:], bi: i64, arity: i64) {
@@ -534,15 +542,19 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_global_get(b, rt.g_err_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_syntax_err_proto);
     w_global_get(b, rt.g_err_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_uri_err_proto);
     w_global_get(b, rt.g_err_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_eval_err_proto);
-    w_local_get(b, 1); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_map_proto);
-    w_local_get(b, 1); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_weak_map_proto);
-    w_local_get(b, 1); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_set_proto);
-    w_local_get(b, 1); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_weak_set_proto);
+    if rt.collections {
+        w_local_get(b, 1); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_map_proto);
+        w_local_get(b, 1); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_weak_map_proto);
+        w_local_get(b, 1); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_set_proto);
+        w_local_get(b, 1); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_weak_set_proto);
+    }
     w_local_get(b, 1); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_regex_proto);
     w_local_get(b, 1); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_promise_proto);
     w_local_get(b, 1); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_date_proto);
-    w_local_get(b, 1); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_abuf_proto);
-    w_local_get(b, 1); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_tarr_proto);
+    if rt.extended_globals {
+        w_local_get(b, 1); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_abuf_proto);
+        w_local_get(b, 1); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_tarr_proto);
+    }
     w_local_get(b, 1); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_tee(b, 0); w_global_set(b, rt.g_global_obj);
     // The job queue belongs to the agent, shared across all realms.
     w_global_get(b, rt.g_microtasks); w_i32_eqz(b);
@@ -779,83 +791,87 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_i32_const(b, PDF_ACCESSOR | PDF_CONFIG | (1 << 31)); w_call(b, rt.fn_prop_def_raw);
     w_def_builtin(b, wm, rt, m, 1, "toString", BI_ERR_TO_STRING, 0);
 
-    w_global_get(b, rt.g_weak_map_proto); w_local_set(b, 1);
-    w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
-    w_push_static_str(b, wm, rt, m, "WeakMap"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
-    w_def_builtin(b, wm, rt, m, 1, "get", BI_WEAK_MAP_GET, 1);
-    w_def_builtin(b, wm, rt, m, 1, "set", BI_WEAK_MAP_SET, 2);
-    w_def_builtin(b, wm, rt, m, 1, "has", BI_WEAK_MAP_HAS, 1);
-    w_def_builtin(b, wm, rt, m, 1, "delete", BI_WEAK_MAP_DELETE, 1);
-    w_def_builtin(b, wm, rt, m, 1, "getOrInsert", BI_WEAK_MAP_INSERT, 2);
-    w_def_builtin(b, wm, rt, m, 1, "getOrInsertComputed", BI_WEAK_MAP_COMPUTE, 2);
+    if rt.collections {
+        w_global_get(b, rt.g_weak_map_proto); w_local_set(b, 1);
+        w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
+        w_push_static_str(b, wm, rt, m, "WeakMap"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+        w_def_builtin(b, wm, rt, m, 1, "get", BI_WEAK_MAP_GET, 1);
+        w_def_builtin(b, wm, rt, m, 1, "set", BI_WEAK_MAP_SET, 2);
+        w_def_builtin(b, wm, rt, m, 1, "has", BI_WEAK_MAP_HAS, 1);
+        w_def_builtin(b, wm, rt, m, 1, "delete", BI_WEAK_MAP_DELETE, 1);
+        w_def_builtin(b, wm, rt, m, 1, "getOrInsert", BI_WEAK_MAP_INSERT, 2);
+        w_def_builtin(b, wm, rt, m, 1, "getOrInsertComputed", BI_WEAK_MAP_COMPUTE, 2);
 
-    w_global_get(b, rt.g_weak_set_proto); w_local_set(b, 1);
-    w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
-    w_push_static_str(b, wm, rt, m, "WeakSet"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
-    w_def_builtin(b, wm, rt, m, 1, "add", BI_WEAK_SET_ADD, 1);
-    w_def_builtin(b, wm, rt, m, 1, "has", BI_WEAK_SET_HAS, 1);
-    w_def_builtin(b, wm, rt, m, 1, "delete", BI_WEAK_SET_DELETE, 1);
+        w_global_get(b, rt.g_weak_set_proto); w_local_set(b, 1);
+        w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
+        w_push_static_str(b, wm, rt, m, "WeakSet"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+        w_def_builtin(b, wm, rt, m, 1, "add", BI_WEAK_SET_ADD, 1);
+        w_def_builtin(b, wm, rt, m, 1, "has", BI_WEAK_SET_HAS, 1);
+        w_def_builtin(b, wm, rt, m, 1, "delete", BI_WEAK_SET_DELETE, 1);
 
-    w_global_get(b, rt.g_map_proto); w_local_set(b, 1);
-    w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
-    w_push_static_str(b, wm, rt, m, "Map"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
-    w_local_get(b, 1); w_push_static_str(b, wm, rt, m, "size");
-    w_named_intrinsic(b, wm, rt, m, "get size", BI_MAP_SIZE, 0);
-    w_i32_const(b, PDF_ACCESSOR | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
-    w_def_builtin(b, wm, rt, m, 1, "getOrInsert", BI_MAP_INSERT, 2);
-    w_def_builtin(b, wm, rt, m, 1, "getOrInsertComputed", BI_MAP_COMPUTE, 2);
-    w_def_builtin(b, wm, rt, m, 1, "get", BI_MAP_GET, 1);
-    w_def_builtin(b, wm, rt, m, 1, "set", BI_MAP_SET, 2);
-    w_def_builtin(b, wm, rt, m, 1, "has", BI_MAP_HAS, 1);
-    w_def_builtin(b, wm, rt, m, 1, "delete", BI_MAP_DELETE, 1);
-    w_def_builtin(b, wm, rt, m, 1, "clear", BI_MAP_CLEAR, 0);
-    w_def_builtin(b, wm, rt, m, 1, "forEach", BI_MAP_FOR_EACH, 1);
-    w_def_builtin(b, wm, rt, m, 1, "entries", BI_MAP_ENTRIES, 0);
-    w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_ITERATOR); w_intrinsic_alias(b, rt);
-    w_def_builtin(b, wm, rt, m, 1, "keys", BI_MAP_KEYS, 0);
-    w_def_builtin(b, wm, rt, m, 1, "values", BI_MAP_VALUES, 0);
+        w_global_get(b, rt.g_map_proto); w_local_set(b, 1);
+        w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
+        w_push_static_str(b, wm, rt, m, "Map"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+        w_local_get(b, 1); w_push_static_str(b, wm, rt, m, "size");
+        w_named_intrinsic(b, wm, rt, m, "get size", BI_MAP_SIZE, 0);
+        w_i32_const(b, PDF_ACCESSOR | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+        w_def_builtin(b, wm, rt, m, 1, "getOrInsert", BI_MAP_INSERT, 2);
+        w_def_builtin(b, wm, rt, m, 1, "getOrInsertComputed", BI_MAP_COMPUTE, 2);
+        w_def_builtin(b, wm, rt, m, 1, "get", BI_MAP_GET, 1);
+        w_def_builtin(b, wm, rt, m, 1, "set", BI_MAP_SET, 2);
+        w_def_builtin(b, wm, rt, m, 1, "has", BI_MAP_HAS, 1);
+        w_def_builtin(b, wm, rt, m, 1, "delete", BI_MAP_DELETE, 1);
+        w_def_builtin(b, wm, rt, m, 1, "clear", BI_MAP_CLEAR, 0);
+        w_def_builtin(b, wm, rt, m, 1, "forEach", BI_MAP_FOR_EACH, 1);
+        w_def_builtin(b, wm, rt, m, 1, "entries", BI_MAP_ENTRIES, 0);
+        w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_ITERATOR); w_intrinsic_alias(b, rt);
+        w_def_builtin(b, wm, rt, m, 1, "keys", BI_MAP_KEYS, 0);
+        w_def_builtin(b, wm, rt, m, 1, "values", BI_MAP_VALUES, 0);
 
-    w_global_get(b, rt.g_set_proto); w_local_set(b, 1);
-    w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
-    w_push_static_str(b, wm, rt, m, "Set"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
-    w_local_get(b, 1); w_push_static_str(b, wm, rt, m, "size");
-    w_named_intrinsic(b, wm, rt, m, "get size", BI_SET_SIZE, 0);
-    w_i32_const(b, PDF_ACCESSOR | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
-    w_def_builtin(b, wm, rt, m, 1, "add", BI_SET_ADD, 1);
-    w_def_builtin(b, wm, rt, m, 1, "has", BI_SET_HAS, 1);
-    w_def_builtin(b, wm, rt, m, 1, "delete", BI_SET_DELETE, 1);
-    w_def_builtin(b, wm, rt, m, 1, "clear", BI_SET_CLEAR, 0);
-    w_def_builtin(b, wm, rt, m, 1, "forEach", BI_SET_FOR_EACH, 1);
-    w_def_builtin(b, wm, rt, m, 1, "values", BI_SET_VALUES, 0);
-    w_local_get(b, 1); w_push_static_str(b, wm, rt, m, "keys"); w_intrinsic_alias(b, rt);
-    w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_ITERATOR); w_intrinsic_alias(b, rt);
-    w_def_builtin(b, wm, rt, m, 1, "entries", BI_SET_ENTRIES, 0);
-    w_def_builtin(b, wm, rt, m, 1, "union", BI_SET_UNION, 1);
-    w_def_builtin(b, wm, rt, m, 1, "difference", BI_SET_DIFFERENCE, 1);
-    w_def_builtin(b, wm, rt, m, 1, "symmetricDifference", BI_SET_SYMMETRIC, 1);
-    w_def_builtin(b, wm, rt, m, 1, "intersection", BI_SET_INTERSECTION, 1);
-    w_def_builtin(b, wm, rt, m, 1, "isSubsetOf", BI_SET_SUBSET, 1);
-    w_def_builtin(b, wm, rt, m, 1, "isSupersetOf", BI_SET_SUPERSET, 1);
-    w_def_builtin(b, wm, rt, m, 1, "isDisjointFrom", BI_SET_DISJOINT, 1);
-
-    w_global_get(b, rt.g_regex_proto); w_local_set(b, 1);
-    w_intrinsic_getter(b, wm, rt, m, "source", BI_REGEX_SOURCE);
-    w_intrinsic_getter(b, wm, rt, m, "flags", BI_REGEX_FLAGS);
-    for k in 8 { w_intrinsic_getter(b, wm, rt, m, rx_flag_name(k), BI_REGEX_FLAG + k); }
-    w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_REPLACE);
-    w_named_intrinsic(b, wm, rt, m, "[Symbol.replace]", BI_REGEX_REPLACE, 2);
-    w_i32_const(b, PDF_CONFIG | PDF_WRITABLE); w_call(b, rt.fn_prop_def_raw);
-    let rx_symbols: i64[4] = [SYM_MATCH, SYM_SEARCH, SYM_SPLIT, SYM_MATCH_ALL];
-    let rx_names: const u8[:][4] = ["[Symbol.match]","[Symbol.search]","[Symbol.split]","[Symbol.matchAll]"];
-    for k in 4 {
-        w_local_get(b, 1); w_i64_const(b, TAG_SYM | rx_symbols[k]);
-        w_named_intrinsic(b, wm, rt, m, rx_names[k], BI_REGEX_MATCH + k, if k == 2 { 2 } else { 1 });
-        w_i32_const(b, PDF_CONFIG | PDF_WRITABLE); w_call(b, rt.fn_prop_def_raw);
+        w_global_get(b, rt.g_set_proto); w_local_set(b, 1);
+        w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
+        w_push_static_str(b, wm, rt, m, "Set"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+        w_local_get(b, 1); w_push_static_str(b, wm, rt, m, "size");
+        w_named_intrinsic(b, wm, rt, m, "get size", BI_SET_SIZE, 0);
+        w_i32_const(b, PDF_ACCESSOR | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+        w_def_builtin(b, wm, rt, m, 1, "add", BI_SET_ADD, 1);
+        w_def_builtin(b, wm, rt, m, 1, "has", BI_SET_HAS, 1);
+        w_def_builtin(b, wm, rt, m, 1, "delete", BI_SET_DELETE, 1);
+        w_def_builtin(b, wm, rt, m, 1, "clear", BI_SET_CLEAR, 0);
+        w_def_builtin(b, wm, rt, m, 1, "forEach", BI_SET_FOR_EACH, 1);
+        w_def_builtin(b, wm, rt, m, 1, "values", BI_SET_VALUES, 0);
+        w_local_get(b, 1); w_push_static_str(b, wm, rt, m, "keys"); w_intrinsic_alias(b, rt);
+        w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_ITERATOR); w_intrinsic_alias(b, rt);
+        w_def_builtin(b, wm, rt, m, 1, "entries", BI_SET_ENTRIES, 0);
+        w_def_builtin(b, wm, rt, m, 1, "union", BI_SET_UNION, 1);
+        w_def_builtin(b, wm, rt, m, 1, "difference", BI_SET_DIFFERENCE, 1);
+        w_def_builtin(b, wm, rt, m, 1, "symmetricDifference", BI_SET_SYMMETRIC, 1);
+        w_def_builtin(b, wm, rt, m, 1, "intersection", BI_SET_INTERSECTION, 1);
+        w_def_builtin(b, wm, rt, m, 1, "isSubsetOf", BI_SET_SUBSET, 1);
+        w_def_builtin(b, wm, rt, m, 1, "isSupersetOf", BI_SET_SUPERSET, 1);
+        w_def_builtin(b, wm, rt, m, 1, "isDisjointFrom", BI_SET_DISJOINT, 1);
     }
-    w_def_builtin(b, wm, rt, m, 1, "test", BI_REGEX_TEST, 1);
-    w_def_builtin(b, wm, rt, m, 1, "exec", BI_REGEX_EXEC, 1);
-    w_def_builtin(b, wm, rt, m, 1, "compile", BI_REGEX_COMPILE, 2);
-    w_def_builtin(b, wm, rt, m, 1, "toString", BI_REGEX_TO_STR, 0);
+
+    if rt.regex {
+        w_global_get(b, rt.g_regex_proto); w_local_set(b, 1);
+        w_intrinsic_getter(b, wm, rt, m, "source", BI_REGEX_SOURCE);
+        w_intrinsic_getter(b, wm, rt, m, "flags", BI_REGEX_FLAGS);
+        for k in 8 { w_intrinsic_getter(b, wm, rt, m, rx_flag_name(k), BI_REGEX_FLAG + k); }
+        w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_REPLACE);
+        w_named_intrinsic(b, wm, rt, m, "[Symbol.replace]", BI_REGEX_REPLACE, 2);
+        w_i32_const(b, PDF_CONFIG | PDF_WRITABLE); w_call(b, rt.fn_prop_def_raw);
+        let rx_symbols: i64[4] = [SYM_MATCH, SYM_SEARCH, SYM_SPLIT, SYM_MATCH_ALL];
+        let rx_names: const u8[:][4] = ["[Symbol.match]","[Symbol.search]","[Symbol.split]","[Symbol.matchAll]"];
+        for k in 4 {
+            w_local_get(b, 1); w_i64_const(b, TAG_SYM | rx_symbols[k]);
+            w_named_intrinsic(b, wm, rt, m, rx_names[k], BI_REGEX_MATCH + k, if k == 2 { 2 } else { 1 });
+            w_i32_const(b, PDF_CONFIG | PDF_WRITABLE); w_call(b, rt.fn_prop_def_raw);
+        }
+        w_def_builtin(b, wm, rt, m, 1, "test", BI_REGEX_TEST, 1);
+        w_def_builtin(b, wm, rt, m, 1, "exec", BI_REGEX_EXEC, 1);
+        w_def_builtin(b, wm, rt, m, 1, "compile", BI_REGEX_COMPILE, 2);
+        w_def_builtin(b, wm, rt, m, 1, "toString", BI_REGEX_TO_STR, 0);
+    }
 
     w_global_get(b, rt.g_promise_proto); w_local_set(b, 1);
     w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
@@ -866,48 +882,50 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
 
     if rt.intl_globals { w_init_date_prototype(b, wm, rt, m); }
 
-    w_global_get(b, rt.g_tarr_proto); w_local_set(b, 1);
-    w_def_builtin(b, wm, rt, m, 1, "keys", BI_TARR_KEYS, 0);
-    w_def_builtin(b, wm, rt, m, 1, "entries", BI_TARR_ENTRIES, 0);
-    w_def_builtin(b, wm, rt, m, 1, "values", BI_TARR_VALUES, 0);
-    w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_ITERATOR);
-    w_local_get(b, 3); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
-    w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
-    w_intrinsic_getter(b, wm, rt, m, "length", BI_TARR_LENGTH);
-    w_intrinsic_getter(b, wm, rt, m, "byteLength", BI_TARR_BYTES);
-    w_intrinsic_getter(b, wm, rt, m, "byteOffset", BI_TARR_OFFSET);
-    w_intrinsic_getter(b, wm, rt, m, "buffer", BI_TARR_BUFFER);
-    w_local_get(b, 1); w_push_static_str_atom(b, wm, rt, m, ATOM_TO_STRING);
-    w_global_get(b, rt.g_arr_proto); w_i64_extend_i32_u(b); w_i64_const(b, TAG_ARR); w_i64_or(b);
-    w_push_static_str_atom(b, wm, rt, m, ATOM_TO_STRING); w_call(b, rt.fn_prop_get);
-    w_i32_const(b, PDF_CONFIG | PDF_WRITABLE); w_call(b, rt.fn_prop_def_raw);
-    w_def_builtin(b, wm, rt, m, 1, "join", BI_TARR_JOIN, 1);
-    w_def_builtin(b, wm, rt, m, 1, "toLocaleString", BI_TARR_LOCALE, 0);
-    w_def_builtin(b, wm, rt, m, 1, "sort", BI_TARR_SORT, 1);
-    w_def_builtin(b, wm, rt, m, 1, "toSorted", BI_TARR_TO_SORTED, 1);
-    w_def_builtin(b, wm, rt, m, 1, "toReversed", BI_TARR_TO_REVERSED, 0);
-    w_def_builtin(b, wm, rt, m, 1, "with", BI_TARR_WITH, 2);
-    w_def_builtin(b, wm, rt, m, 1, "map", BI_TARR_MAP, 1);
-    w_def_builtin(b, wm, rt, m, 1, "filter", BI_TARR_FILTER, 1);
-    w_def_builtin(b, wm, rt, m, 1, "forEach", BI_TARR_FOR_EACH, 1);
-    w_def_builtin(b, wm, rt, m, 1, "some", BI_TARR_SOME, 1);
-    w_def_builtin(b, wm, rt, m, 1, "every", BI_TARR_EVERY, 1);
-    w_def_builtin(b, wm, rt, m, 1, "find", BI_TARR_FIND, 1);
-    w_def_builtin(b, wm, rt, m, 1, "findIndex", BI_TARR_FIND_INDEX, 1);
-    w_def_builtin(b, wm, rt, m, 1, "findLast", BI_TARR_FIND_LAST, 1);
-    w_def_builtin(b, wm, rt, m, 1, "findLastIndex", BI_TARR_FIND_LAST_INDEX, 1);
-    w_def_builtin(b, wm, rt, m, 1, "reduce", BI_TARR_REDUCE, 1);
-    w_def_builtin(b, wm, rt, m, 1, "reduceRight", BI_TARR_REDUCE_RIGHT, 1);
-    w_def_builtin(b, wm, rt, m, 1, "at", BI_TARR_AT, 1);
-    w_def_builtin(b, wm, rt, m, 1, "includes", BI_TARR_INCLUDES, 1);
-    w_def_builtin(b, wm, rt, m, 1, "indexOf", BI_TARR_INDEX_OF, 1);
-    w_def_builtin(b, wm, rt, m, 1, "lastIndexOf", BI_TARR_LAST_INDEX_OF, 1);
-    w_def_builtin(b, wm, rt, m, 1, "copyWithin", BI_TARR_COPY_WITHIN, 2);
-    w_def_builtin(b, wm, rt, m, 1, "reverse", BI_TARR_REVERSE, 0);
-    w_def_builtin(b, wm, rt, m, 1, "slice", BI_TARR_SLICE, 2);
-    w_def_builtin(b, wm, rt, m, 1, "subarray", BI_TARR_SUBARRAY, 2);
-    w_def_builtin(b, wm, rt, m, 1, "fill", BI_TARR_FILL, 1);
-    w_def_builtin(b, wm, rt, m, 1, "set", BI_TARR_SET, 1);
+    if rt.extended_globals {
+        w_global_get(b, rt.g_tarr_proto); w_local_set(b, 1);
+        w_def_builtin(b, wm, rt, m, 1, "keys", BI_TARR_KEYS, 0);
+        w_def_builtin(b, wm, rt, m, 1, "entries", BI_TARR_ENTRIES, 0);
+        w_def_builtin(b, wm, rt, m, 1, "values", BI_TARR_VALUES, 0);
+        w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_ITERATOR);
+        w_local_get(b, 3); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
+        w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+        w_intrinsic_getter(b, wm, rt, m, "length", BI_TARR_LENGTH);
+        w_intrinsic_getter(b, wm, rt, m, "byteLength", BI_TARR_BYTES);
+        w_intrinsic_getter(b, wm, rt, m, "byteOffset", BI_TARR_OFFSET);
+        w_intrinsic_getter(b, wm, rt, m, "buffer", BI_TARR_BUFFER);
+        w_local_get(b, 1); w_push_static_str_atom(b, wm, rt, m, ATOM_TO_STRING);
+        w_global_get(b, rt.g_arr_proto); w_i64_extend_i32_u(b); w_i64_const(b, TAG_ARR); w_i64_or(b);
+        w_push_static_str_atom(b, wm, rt, m, ATOM_TO_STRING); w_call(b, rt.fn_prop_get);
+        w_i32_const(b, PDF_CONFIG | PDF_WRITABLE); w_call(b, rt.fn_prop_def_raw);
+        w_def_builtin(b, wm, rt, m, 1, "join", BI_TARR_JOIN, 1);
+        w_def_builtin(b, wm, rt, m, 1, "toLocaleString", BI_TARR_LOCALE, 0);
+        w_def_builtin(b, wm, rt, m, 1, "sort", BI_TARR_SORT, 1);
+        w_def_builtin(b, wm, rt, m, 1, "toSorted", BI_TARR_TO_SORTED, 1);
+        w_def_builtin(b, wm, rt, m, 1, "toReversed", BI_TARR_TO_REVERSED, 0);
+        w_def_builtin(b, wm, rt, m, 1, "with", BI_TARR_WITH, 2);
+        w_def_builtin(b, wm, rt, m, 1, "map", BI_TARR_MAP, 1);
+        w_def_builtin(b, wm, rt, m, 1, "filter", BI_TARR_FILTER, 1);
+        w_def_builtin(b, wm, rt, m, 1, "forEach", BI_TARR_FOR_EACH, 1);
+        w_def_builtin(b, wm, rt, m, 1, "some", BI_TARR_SOME, 1);
+        w_def_builtin(b, wm, rt, m, 1, "every", BI_TARR_EVERY, 1);
+        w_def_builtin(b, wm, rt, m, 1, "find", BI_TARR_FIND, 1);
+        w_def_builtin(b, wm, rt, m, 1, "findIndex", BI_TARR_FIND_INDEX, 1);
+        w_def_builtin(b, wm, rt, m, 1, "findLast", BI_TARR_FIND_LAST, 1);
+        w_def_builtin(b, wm, rt, m, 1, "findLastIndex", BI_TARR_FIND_LAST_INDEX, 1);
+        w_def_builtin(b, wm, rt, m, 1, "reduce", BI_TARR_REDUCE, 1);
+        w_def_builtin(b, wm, rt, m, 1, "reduceRight", BI_TARR_REDUCE_RIGHT, 1);
+        w_def_builtin(b, wm, rt, m, 1, "at", BI_TARR_AT, 1);
+        w_def_builtin(b, wm, rt, m, 1, "includes", BI_TARR_INCLUDES, 1);
+        w_def_builtin(b, wm, rt, m, 1, "indexOf", BI_TARR_INDEX_OF, 1);
+        w_def_builtin(b, wm, rt, m, 1, "lastIndexOf", BI_TARR_LAST_INDEX_OF, 1);
+        w_def_builtin(b, wm, rt, m, 1, "copyWithin", BI_TARR_COPY_WITHIN, 2);
+        w_def_builtin(b, wm, rt, m, 1, "reverse", BI_TARR_REVERSE, 0);
+        w_def_builtin(b, wm, rt, m, 1, "slice", BI_TARR_SLICE, 2);
+        w_def_builtin(b, wm, rt, m, 1, "subarray", BI_TARR_SUBARRAY, 2);
+        w_def_builtin(b, wm, rt, m, 1, "fill", BI_TARR_FILL, 1);
+        w_def_builtin(b, wm, rt, m, 1, "set", BI_TARR_SET, 1);
+    }
 
     // 7. Global constructors & static methods.
     w_def_ctor(b, wm, rt, m, 0, 2, "Object", BI_OBJ_CTOR, 1, rt.g_obj_proto);
@@ -1002,46 +1020,52 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_global_get(b, proto); w_push_static_str_atom(b, wm, rt, m, ATOM_MESSAGE);
         w_push_static_str_atom(b, wm, rt, m, ATOM_EMPTY); w_i32_const(b, PDF_CONFIG | PDF_WRITABLE); w_call(b, rt.fn_prop_def_raw);
     }
-    for k in 2 {
-        let proto = if k == 0 { rt.g_stack_proto } else { rt.g_async_stack_proto };
-        let name: const u8[:] = if k == 0 { "DisposableStack" } else { "AsyncDisposableStack" };
-        let method: const u8[:] = if k == 0 { "dispose" } else { "disposeAsync" };
-        let base = k * STACK_ASYNC;
-        w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_tee(b, 1); w_global_set(b, proto);
-        w_def_ctor(b, wm, rt, m, 0, 2, name, BI_STACK_CTOR + base, 0, proto);
-        w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG); w_push_static_str(b, wm, rt, m, name);
-        w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
-        w_intrinsic_getter(b, wm, rt, m, "disposed", BI_STACK_DISPOSED + base);
-        w_def_builtin(b, wm, rt, m, 1, "use", BI_STACK_USE + base, 1);
-        w_def_builtin(b, wm, rt, m, 1, "adopt", BI_STACK_ADOPT + base, 2);
-        w_def_builtin(b, wm, rt, m, 1, "defer", BI_STACK_DEFER + base, 1);
-        w_def_builtin(b, wm, rt, m, 1, "move", BI_STACK_MOVE + base, 0);
-        w_def_builtin(b, wm, rt, m, 1, method, BI_STACK_DISPOSE + base, 0);
-        w_local_get(b, 1); w_i64_const(b, TAG_SYM | (SYM_DISPOSE + k));
-        w_local_get(b, 3); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
-        w_i32_const(b, PDF_CONFIG | PDF_WRITABLE); w_call(b, rt.fn_prop_def_raw);
-    }
-    w_def_ctor(b, wm, rt, m, 0, 2, "Map", BI_MAP_CTOR, 0, rt.g_map_proto);
-    w_def_builtin(b, wm, rt, m, 2, "groupBy", BI_MAP_GROUP, 2);
-    w_def_ctor(b, wm, rt, m, 0, 2, "WeakMap", BI_WEAK_MAP_CTOR, 0, rt.g_weak_map_proto);
-    w_def_ctor(b, wm, rt, m, 0, 2, "Set", BI_SET_CTOR, 0, rt.g_set_proto);
-    w_def_ctor(b, wm, rt, m, 0, 2, "WeakSet", BI_WEAK_SET_CTOR, 0, rt.g_weak_set_proto);
-    w_def_ctor(b, wm, rt, m, 0, 2, "RegExp", BI_REGEX_CTOR, 2, rt.g_regex_proto);
-    w_local_get(b, 2); w_global_set(b, rt.g_regex_ctor);
-    w_i32_const(b, 112); w_call(b, rt.fn_alloc); w_global_set(b, rt.g_regex_state);
-    w_local_get(b, 2); w_local_set(b, 1);
-    let legacy: const u8[:][19] = ["input", "lastMatch", "$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8", "$9", "lastParen", "leftContext", "rightContext", "$_", "$&", "$+", "$`", "$'"];
-    let aliases: i64[5] = [0,1,11,12,13];
-    for i in 19 {
-        let slot = if i < 14 { i } else { aliases[i-14] };
-        w_intrinsic_getter(b, wm, rt, m, legacy[i], BI_REGEX_STAT + slot);
-        if slot == 0 {
-            w_local_get(b, 1); w_push_static_str(b, wm, rt, m, legacy[i]);
-            w_named_intrinsic(b, wm, rt, m, if i == 0 { "set input" } else { "set $_" }, BI_REGEX_STAT + 14, 1);
-            w_i32_const(b, PDF_ACCESSOR | PDF_CONFIG | (1 << 31)); w_call(b, rt.fn_prop_def_raw);
+    if rt.extended_globals {
+        for k in 2 {
+            let proto = if k == 0 { rt.g_stack_proto } else { rt.g_async_stack_proto };
+            let name: const u8[:] = if k == 0 { "DisposableStack" } else { "AsyncDisposableStack" };
+            let method: const u8[:] = if k == 0 { "dispose" } else { "disposeAsync" };
+            let base = k * STACK_ASYNC;
+            w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_tee(b, 1); w_global_set(b, proto);
+            w_def_ctor(b, wm, rt, m, 0, 2, name, BI_STACK_CTOR + base, 0, proto);
+            w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG); w_push_static_str(b, wm, rt, m, name);
+            w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+            w_intrinsic_getter(b, wm, rt, m, "disposed", BI_STACK_DISPOSED + base);
+            w_def_builtin(b, wm, rt, m, 1, "use", BI_STACK_USE + base, 1);
+            w_def_builtin(b, wm, rt, m, 1, "adopt", BI_STACK_ADOPT + base, 2);
+            w_def_builtin(b, wm, rt, m, 1, "defer", BI_STACK_DEFER + base, 1);
+            w_def_builtin(b, wm, rt, m, 1, "move", BI_STACK_MOVE + base, 0);
+            w_def_builtin(b, wm, rt, m, 1, method, BI_STACK_DISPOSE + base, 0);
+            w_local_get(b, 1); w_i64_const(b, TAG_SYM | (SYM_DISPOSE + k));
+            w_local_get(b, 3); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
+            w_i32_const(b, PDF_CONFIG | PDF_WRITABLE); w_call(b, rt.fn_prop_def_raw);
         }
     }
-    w_def_builtin(b, wm, rt, m, 2, "escape", BI_REGEX_ESCAPE, 1);
+    if rt.collections {
+        w_def_ctor(b, wm, rt, m, 0, 2, "Map", BI_MAP_CTOR, 0, rt.g_map_proto);
+        w_def_builtin(b, wm, rt, m, 2, "groupBy", BI_MAP_GROUP, 2);
+        w_def_ctor(b, wm, rt, m, 0, 2, "WeakMap", BI_WEAK_MAP_CTOR, 0, rt.g_weak_map_proto);
+        w_def_ctor(b, wm, rt, m, 0, 2, "Set", BI_SET_CTOR, 0, rt.g_set_proto);
+        w_def_ctor(b, wm, rt, m, 0, 2, "WeakSet", BI_WEAK_SET_CTOR, 0, rt.g_weak_set_proto);
+    }
+    if rt.regex {
+        w_def_ctor(b, wm, rt, m, 0, 2, "RegExp", BI_REGEX_CTOR, 2, rt.g_regex_proto);
+        w_local_get(b, 2); w_global_set(b, rt.g_regex_ctor);
+        w_i32_const(b, 112); w_call(b, rt.fn_alloc); w_global_set(b, rt.g_regex_state);
+        w_local_get(b, 2); w_local_set(b, 1);
+        let legacy: const u8[:][19] = ["input", "lastMatch", "$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8", "$9", "lastParen", "leftContext", "rightContext", "$_", "$&", "$+", "$`", "$'"];
+        let aliases: i64[5] = [0,1,11,12,13];
+        for i in 19 {
+            let slot = if i < 14 { i } else { aliases[i-14] };
+            w_intrinsic_getter(b, wm, rt, m, legacy[i], BI_REGEX_STAT + slot);
+            if slot == 0 {
+                w_local_get(b, 1); w_push_static_str(b, wm, rt, m, legacy[i]);
+                w_named_intrinsic(b, wm, rt, m, if i == 0 { "set input" } else { "set $_" }, BI_REGEX_STAT + 14, 1);
+                w_i32_const(b, PDF_ACCESSOR | PDF_CONFIG | (1 << 31)); w_call(b, rt.fn_prop_def_raw);
+            }
+        }
+        w_def_builtin(b, wm, rt, m, 2, "escape", BI_REGEX_ESCAPE, 1);
+    }
     if rt.intl_globals {
         w_init_intl_globals(b, wm, rt, m);
     } else {
@@ -1117,171 +1141,175 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_builtin(b, wm, rt, m, 1, "toLocaleString", BI_BIGINT_LOCALE, 0);
     w_def_builtin(b, wm, rt, m, 1, "valueOf", BI_BIGINT_VALUE, 0);
 
-    // Shared storage is visible to every view in this WASI instance.
-    w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_sab_proto);
-    w_def_ctor(b, wm, rt, m, 0, 2, "SharedArrayBuffer", BI_SAB_CTOR, 1, rt.g_sab_proto);
-    w_global_get(b, rt.g_sab_proto); w_local_set(b, 1);
-    w_def_builtin(b, wm, rt, m, 1, "slice", BI_SAB_SLICE, 2);
-    w_def_builtin(b, wm, rt, m, 1, "grow", BI_SAB_GROW, 1);
-    w_intrinsic_getter(b, wm, rt, m, "byteLength", BI_SAB_LENGTH);
-    w_intrinsic_getter(b, wm, rt, m, "maxByteLength", BI_SAB_MAX);
-    w_intrinsic_getter(b, wm, rt, m, "growable", BI_SAB_GROWABLE);
-    w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
-    w_push_static_str(b, wm, rt, m, "SharedArrayBuffer"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+    if rt.extended_globals {
+        // Shared storage is visible to every view in this WASI instance.
+        w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_sab_proto);
+        w_def_ctor(b, wm, rt, m, 0, 2, "SharedArrayBuffer", BI_SAB_CTOR, 1, rt.g_sab_proto);
+        w_global_get(b, rt.g_sab_proto); w_local_set(b, 1);
+        w_def_builtin(b, wm, rt, m, 1, "slice", BI_SAB_SLICE, 2);
+        w_def_builtin(b, wm, rt, m, 1, "grow", BI_SAB_GROW, 1);
+        w_intrinsic_getter(b, wm, rt, m, "byteLength", BI_SAB_LENGTH);
+        w_intrinsic_getter(b, wm, rt, m, "maxByteLength", BI_SAB_MAX);
+        w_intrinsic_getter(b, wm, rt, m, "growable", BI_SAB_GROWABLE);
+        w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
+        w_push_static_str(b, wm, rt, m, "SharedArrayBuffer"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
 
-    // ArrayBuffer & TypedArrays
-    w_def_ctor(b, wm, rt, m, 0, 2, "ArrayBuffer", BI_ABUF_CTOR, 1, rt.g_abuf_proto);
-    w_def_builtin(b, wm, rt, m, 2, "isView", BI_ABUF_IS_VIEW, 1);
-    w_global_get(b, rt.g_abuf_proto); w_local_set(b, 1);
-    w_def_builtin(b, wm, rt, m, 1, "slice", BI_ABUF_SLICE, 2);
-    w_def_builtin(b, wm, rt, m, 1, "sliceToImmutable", BI_ABUF_SLICE_IMMUTABLE, 2);
-    w_def_builtin(b, wm, rt, m, 1, "resize", BI_ABUF_RESIZE, 1);
-    w_def_builtin(b, wm, rt, m, 1, "transfer", BI_ABUF_TRANSFER, 0);
-    w_def_builtin(b, wm, rt, m, 1, "transferToFixedLength", BI_ABUF_FIXED, 0);
-    w_def_builtin(b, wm, rt, m, 1, "transferToImmutable", BI_ABUF_TO_IMMUTABLE, 0);
-    w_intrinsic_getter(b, wm, rt, m, "immutable", BI_ABUF_IMMUTABLE);
-    w_intrinsic_getter(b, wm, rt, m, "byteLength", BI_ABUF_LENGTH);
-    w_intrinsic_getter(b, wm, rt, m, "maxByteLength", BI_ABUF_MAX);
-    w_intrinsic_getter(b, wm, rt, m, "detached", BI_ABUF_DETACHED);
-    w_intrinsic_getter(b, wm, rt, m, "resizable", BI_ABUF_RESIZABLE);
-    w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
-    w_push_static_str(b, wm, rt, m, "ArrayBuffer"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
-    w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_dv_proto);
-    w_def_ctor(b, wm, rt, m, 0, 2, "DataView", BI_DV_CTOR, 1, rt.g_dv_proto);
-    w_global_get(b, rt.g_dv_proto); w_local_set(b, 1);
-    w_intrinsic_getter(b, wm, rt, m, "buffer", BI_DV_BUFFER);
-    w_intrinsic_getter(b, wm, rt, m, "byteOffset", BI_DV_OFFSET);
-    w_intrinsic_getter(b, wm, rt, m, "byteLength", BI_DV_LENGTH);
-    w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
-    w_push_static_str(b, wm, rt, m, "DataView"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
-    w_def_builtin(b, wm, rt, m, 1, "getInt8", BI_DV_GET + 0, 1);
-    w_def_builtin(b, wm, rt, m, 1, "getUint8", BI_DV_GET + 1, 1);
-    w_def_builtin(b, wm, rt, m, 1, "getInt16", BI_DV_GET + 2, 1);
-    w_def_builtin(b, wm, rt, m, 1, "getUint16", BI_DV_GET + 3, 1);
-    w_def_builtin(b, wm, rt, m, 1, "getInt32", BI_DV_GET + 4, 1);
-    w_def_builtin(b, wm, rt, m, 1, "getUint32", BI_DV_GET + 5, 1);
-    w_def_builtin(b, wm, rt, m, 1, "getFloat16", BI_DV_GET + 6, 1);
-    w_def_builtin(b, wm, rt, m, 1, "getFloat32", BI_DV_GET + 7, 1);
-    w_def_builtin(b, wm, rt, m, 1, "getFloat64", BI_DV_GET + 8, 1);
-    w_def_builtin(b, wm, rt, m, 1, "getBigInt64", BI_DV_GET + 9, 1);
-    w_def_builtin(b, wm, rt, m, 1, "getBigUint64", BI_DV_GET + 10, 1);
-    w_def_builtin(b, wm, rt, m, 1, "setInt8", BI_DV_SET + 0, 2);
-    w_def_builtin(b, wm, rt, m, 1, "setUint8", BI_DV_SET + 1, 2);
-    w_def_builtin(b, wm, rt, m, 1, "setInt16", BI_DV_SET + 2, 2);
-    w_def_builtin(b, wm, rt, m, 1, "setUint16", BI_DV_SET + 3, 2);
-    w_def_builtin(b, wm, rt, m, 1, "setInt32", BI_DV_SET + 4, 2);
-    w_def_builtin(b, wm, rt, m, 1, "setUint32", BI_DV_SET + 5, 2);
-    w_def_builtin(b, wm, rt, m, 1, "setFloat16", BI_DV_SET + 6, 2);
-    w_def_builtin(b, wm, rt, m, 1, "setFloat32", BI_DV_SET + 7, 2);
-    w_def_builtin(b, wm, rt, m, 1, "setFloat64", BI_DV_SET + 8, 2);
-    w_def_builtin(b, wm, rt, m, 1, "setBigInt64", BI_DV_SET + 9, 2);
-    w_def_builtin(b, wm, rt, m, 1, "setBigUint64", BI_DV_SET + 10, 2);
-    w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_tee(b, 1); w_global_set(b, rt.g_weak_ref_proto);
-    w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
-    w_push_static_str(b, wm, rt, m, "WeakRef"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
-    w_def_builtin(b, wm, rt, m, 1, "deref", BI_DEREF, 0);
-    w_def_ctor(b, wm, rt, m, 0, 2, "WeakRef", BI_WEAK_REF, 1, rt.g_weak_ref_proto);
-    w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_tee(b, 1); w_global_set(b, rt.g_registry_proto);
-    w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
-    w_push_static_str(b, wm, rt, m, "FinalizationRegistry"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
-    w_def_builtin(b, wm, rt, m, 1, "register", BI_REGISTER, 2);
-    w_def_builtin(b, wm, rt, m, 1, "unregister", BI_UNREGISTER, 1);
-    w_def_ctor(b, wm, rt, m, 0, 2, "FinalizationRegistry", BI_FINALIZATION_REGISTRY, 1, rt.g_registry_proto);
+        // ArrayBuffer & TypedArrays
+        w_def_ctor(b, wm, rt, m, 0, 2, "ArrayBuffer", BI_ABUF_CTOR, 1, rt.g_abuf_proto);
+        w_def_builtin(b, wm, rt, m, 2, "isView", BI_ABUF_IS_VIEW, 1);
+        w_global_get(b, rt.g_abuf_proto); w_local_set(b, 1);
+        w_def_builtin(b, wm, rt, m, 1, "slice", BI_ABUF_SLICE, 2);
+        w_def_builtin(b, wm, rt, m, 1, "sliceToImmutable", BI_ABUF_SLICE_IMMUTABLE, 2);
+        w_def_builtin(b, wm, rt, m, 1, "resize", BI_ABUF_RESIZE, 1);
+        w_def_builtin(b, wm, rt, m, 1, "transfer", BI_ABUF_TRANSFER, 0);
+        w_def_builtin(b, wm, rt, m, 1, "transferToFixedLength", BI_ABUF_FIXED, 0);
+        w_def_builtin(b, wm, rt, m, 1, "transferToImmutable", BI_ABUF_TO_IMMUTABLE, 0);
+        w_intrinsic_getter(b, wm, rt, m, "immutable", BI_ABUF_IMMUTABLE);
+        w_intrinsic_getter(b, wm, rt, m, "byteLength", BI_ABUF_LENGTH);
+        w_intrinsic_getter(b, wm, rt, m, "maxByteLength", BI_ABUF_MAX);
+        w_intrinsic_getter(b, wm, rt, m, "detached", BI_ABUF_DETACHED);
+        w_intrinsic_getter(b, wm, rt, m, "resizable", BI_ABUF_RESIZABLE);
+        w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
+        w_push_static_str(b, wm, rt, m, "ArrayBuffer"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+        w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_dv_proto);
+        w_def_ctor(b, wm, rt, m, 0, 2, "DataView", BI_DV_CTOR, 1, rt.g_dv_proto);
+        w_global_get(b, rt.g_dv_proto); w_local_set(b, 1);
+        w_intrinsic_getter(b, wm, rt, m, "buffer", BI_DV_BUFFER);
+        w_intrinsic_getter(b, wm, rt, m, "byteOffset", BI_DV_OFFSET);
+        w_intrinsic_getter(b, wm, rt, m, "byteLength", BI_DV_LENGTH);
+        w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
+        w_push_static_str(b, wm, rt, m, "DataView"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+        w_def_builtin(b, wm, rt, m, 1, "getInt8", BI_DV_GET + 0, 1);
+        w_def_builtin(b, wm, rt, m, 1, "getUint8", BI_DV_GET + 1, 1);
+        w_def_builtin(b, wm, rt, m, 1, "getInt16", BI_DV_GET + 2, 1);
+        w_def_builtin(b, wm, rt, m, 1, "getUint16", BI_DV_GET + 3, 1);
+        w_def_builtin(b, wm, rt, m, 1, "getInt32", BI_DV_GET + 4, 1);
+        w_def_builtin(b, wm, rt, m, 1, "getUint32", BI_DV_GET + 5, 1);
+        w_def_builtin(b, wm, rt, m, 1, "getFloat16", BI_DV_GET + 6, 1);
+        w_def_builtin(b, wm, rt, m, 1, "getFloat32", BI_DV_GET + 7, 1);
+        w_def_builtin(b, wm, rt, m, 1, "getFloat64", BI_DV_GET + 8, 1);
+        w_def_builtin(b, wm, rt, m, 1, "getBigInt64", BI_DV_GET + 9, 1);
+        w_def_builtin(b, wm, rt, m, 1, "getBigUint64", BI_DV_GET + 10, 1);
+        w_def_builtin(b, wm, rt, m, 1, "setInt8", BI_DV_SET + 0, 2);
+        w_def_builtin(b, wm, rt, m, 1, "setUint8", BI_DV_SET + 1, 2);
+        w_def_builtin(b, wm, rt, m, 1, "setInt16", BI_DV_SET + 2, 2);
+        w_def_builtin(b, wm, rt, m, 1, "setUint16", BI_DV_SET + 3, 2);
+        w_def_builtin(b, wm, rt, m, 1, "setInt32", BI_DV_SET + 4, 2);
+        w_def_builtin(b, wm, rt, m, 1, "setUint32", BI_DV_SET + 5, 2);
+        w_def_builtin(b, wm, rt, m, 1, "setFloat16", BI_DV_SET + 6, 2);
+        w_def_builtin(b, wm, rt, m, 1, "setFloat32", BI_DV_SET + 7, 2);
+        w_def_builtin(b, wm, rt, m, 1, "setFloat64", BI_DV_SET + 8, 2);
+        w_def_builtin(b, wm, rt, m, 1, "setBigInt64", BI_DV_SET + 9, 2);
+        w_def_builtin(b, wm, rt, m, 1, "setBigUint64", BI_DV_SET + 10, 2);
+        w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_tee(b, 1); w_global_set(b, rt.g_weak_ref_proto);
+        w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
+        w_push_static_str(b, wm, rt, m, "WeakRef"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+        w_def_builtin(b, wm, rt, m, 1, "deref", BI_DEREF, 0);
+        w_def_ctor(b, wm, rt, m, 0, 2, "WeakRef", BI_WEAK_REF, 1, rt.g_weak_ref_proto);
+        w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_tee(b, 1); w_global_set(b, rt.g_registry_proto);
+        w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
+        w_push_static_str(b, wm, rt, m, "FinalizationRegistry"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+        w_def_builtin(b, wm, rt, m, 1, "register", BI_REGISTER, 2);
+        w_def_builtin(b, wm, rt, m, 1, "unregister", BI_UNREGISTER, 1);
+        w_def_ctor(b, wm, rt, m, 0, 2, "FinalizationRegistry", BI_FINALIZATION_REGISTRY, 1, rt.g_registry_proto);
 
-    // Per-kind prototypes inherit the shared TypedArray accessors. The
-    // abstract constructor is reachable only through the prototype chain.
-    w_def_ctor(b, wm, rt, m, -1, 4, "TypedArray", BI_TARR_ABSTRACT, 0, rt.g_tarr_proto);
-    w_def_builtin(b, wm, rt, m, 4, "from", BI_TARR_FROM, 1);
-    w_def_builtin(b, wm, rt, m, 4, "of", BI_TARR_OF, 0);
-    w_global_get(b, rt.g_tarr_proto); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
-    w_named_intrinsic(b, wm, rt, m, "get [Symbol.toStringTag]", BI_TARR_TAG, 0);
-    w_i32_const(b, PDF_ACCESSOR | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
-    var widths: f64[12] = [1.0, 1.0, 1.0, 2.0, 2.0, 4.0, 4.0, 4.0, 8.0, 8.0, 8.0, 2.0];
-    for i in TAK_COUNT {
-        w_global_get(b, rt.g_tarr_proto); w_call(b, rt.fn_new_obj);
-        w_i32_wrap_i64(b); w_local_tee(b, 1); w_global_set(b, rt.g_tarr_first + i);
-        w_def_ctor(b, wm, rt, m, 0, 2, typed_name(i + 1), BI_TARR_CTOR_BASE + i, 3, rt.g_tarr_first + i);
-        w_local_get(b, 2); w_local_get(b, 4); w_i32_store(b, 4);
-        w_def_num_prop(b, wm, rt, m, 1, "BYTES_PER_ELEMENT", widths[i]);
-        w_def_num_prop(b, wm, rt, m, 2, "BYTES_PER_ELEMENT", widths[i]);
-        if i + 1 == TAK_U8 {
-            w_def_builtin(b, wm, rt, m, 2, "fromHex", BI_FROM_HEX, 1);
-            w_def_builtin(b, wm, rt, m, 2, "fromBase64", BI_FROM_BASE64, 1);
-            w_def_builtin(b, wm, rt, m, 1, "setFromHex", BI_SET_HEX, 1);
-            w_def_builtin(b, wm, rt, m, 1, "setFromBase64", BI_SET_BASE64, 1);
-            w_def_builtin(b, wm, rt, m, 1, "toHex", BI_TO_HEX, 0);
-            w_def_builtin(b, wm, rt, m, 1, "toBase64", BI_TO_BASE64, 0);
+        // Per-kind prototypes inherit the shared TypedArray accessors. The
+        // abstract constructor is reachable only through the prototype chain.
+        w_def_ctor(b, wm, rt, m, -1, 4, "TypedArray", BI_TARR_ABSTRACT, 0, rt.g_tarr_proto);
+        w_def_builtin(b, wm, rt, m, 4, "from", BI_TARR_FROM, 1);
+        w_def_builtin(b, wm, rt, m, 4, "of", BI_TARR_OF, 0);
+        w_global_get(b, rt.g_tarr_proto); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
+        w_named_intrinsic(b, wm, rt, m, "get [Symbol.toStringTag]", BI_TARR_TAG, 0);
+        w_i32_const(b, PDF_ACCESSOR | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+        var widths: f64[12] = [1.0, 1.0, 1.0, 2.0, 2.0, 4.0, 4.0, 4.0, 8.0, 8.0, 8.0, 2.0];
+        for i in TAK_COUNT {
+            w_global_get(b, rt.g_tarr_proto); w_call(b, rt.fn_new_obj);
+            w_i32_wrap_i64(b); w_local_tee(b, 1); w_global_set(b, rt.g_tarr_first + i);
+            w_def_ctor(b, wm, rt, m, 0, 2, typed_name(i + 1), BI_TARR_CTOR_BASE + i, 3, rt.g_tarr_first + i);
+            w_local_get(b, 2); w_local_get(b, 4); w_i32_store(b, 4);
+            w_def_num_prop(b, wm, rt, m, 1, "BYTES_PER_ELEMENT", widths[i]);
+            w_def_num_prop(b, wm, rt, m, 2, "BYTES_PER_ELEMENT", widths[i]);
+            if i + 1 == TAK_U8 {
+                w_def_builtin(b, wm, rt, m, 2, "fromHex", BI_FROM_HEX, 1);
+                w_def_builtin(b, wm, rt, m, 2, "fromBase64", BI_FROM_BASE64, 1);
+                w_def_builtin(b, wm, rt, m, 1, "setFromHex", BI_SET_HEX, 1);
+                w_def_builtin(b, wm, rt, m, 1, "setFromBase64", BI_SET_BASE64, 1);
+                w_def_builtin(b, wm, rt, m, 1, "toHex", BI_TO_HEX, 0);
+                w_def_builtin(b, wm, rt, m, 1, "toBase64", BI_TO_BASE64, 0);
+            }
         }
+
+        // Atomics
+        w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_set(b, 2);
+        w_def_builtin(b, wm, rt, m, 2, "add", BI_ATOMIC_ADD, 3);
+        w_def_builtin(b, wm, rt, m, 2, "sub", BI_ATOMIC_SUB, 3);
+        w_def_builtin(b, wm, rt, m, 2, "and", BI_ATOMIC_AND, 3);
+        w_def_builtin(b, wm, rt, m, 2, "or", BI_ATOMIC_OR, 3);
+        w_def_builtin(b, wm, rt, m, 2, "xor", BI_ATOMIC_XOR, 3);
+        w_def_builtin(b, wm, rt, m, 2, "exchange", BI_ATOMIC_EXCHANGE, 3);
+        w_def_builtin(b, wm, rt, m, 2, "compareExchange", BI_ATOMIC_CAS, 4);
+        w_def_builtin(b, wm, rt, m, 2, "load", BI_ATOMIC_LOAD, 2);
+        w_def_builtin(b, wm, rt, m, 2, "store", BI_ATOMIC_STORE, 3);
+        w_def_builtin(b, wm, rt, m, 2, "isLockFree", BI_ATOMIC_LOCK_FREE, 1);
+        w_def_builtin(b, wm, rt, m, 2, "pause", BI_ATOMIC_PAUSE, 0);
+        w_def_builtin(b, wm, rt, m, 2, "notify", BI_ATOMIC_NOTIFY, 3);
+        w_def_builtin(b, wm, rt, m, 2, "wait", BI_ATOMIC_WAIT, 4);
+        w_def_builtin(b, wm, rt, m, 2, "waitAsync", BI_ATOMIC_WAIT_ASYNC, 4);
+        w_local_get(b, 2); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG); w_push_static_str(b, wm, rt, m, "Atomics"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+        w_local_get(b, 0); w_push_static_str(b, wm, rt, m, "Atomics"); w_local_get(b, 2); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b); w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
     }
 
-    // Atomics
-    w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_set(b, 2);
-    w_def_builtin(b, wm, rt, m, 2, "add", BI_ATOMIC_ADD, 3);
-    w_def_builtin(b, wm, rt, m, 2, "sub", BI_ATOMIC_SUB, 3);
-    w_def_builtin(b, wm, rt, m, 2, "and", BI_ATOMIC_AND, 3);
-    w_def_builtin(b, wm, rt, m, 2, "or", BI_ATOMIC_OR, 3);
-    w_def_builtin(b, wm, rt, m, 2, "xor", BI_ATOMIC_XOR, 3);
-    w_def_builtin(b, wm, rt, m, 2, "exchange", BI_ATOMIC_EXCHANGE, 3);
-    w_def_builtin(b, wm, rt, m, 2, "compareExchange", BI_ATOMIC_CAS, 4);
-    w_def_builtin(b, wm, rt, m, 2, "load", BI_ATOMIC_LOAD, 2);
-    w_def_builtin(b, wm, rt, m, 2, "store", BI_ATOMIC_STORE, 3);
-    w_def_builtin(b, wm, rt, m, 2, "isLockFree", BI_ATOMIC_LOCK_FREE, 1);
-    w_def_builtin(b, wm, rt, m, 2, "pause", BI_ATOMIC_PAUSE, 0);
-    w_def_builtin(b, wm, rt, m, 2, "notify", BI_ATOMIC_NOTIFY, 3);
-    w_def_builtin(b, wm, rt, m, 2, "wait", BI_ATOMIC_WAIT, 4);
-    w_def_builtin(b, wm, rt, m, 2, "waitAsync", BI_ATOMIC_WAIT_ASYNC, 4);
-    w_local_get(b, 2); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG); w_push_static_str(b, wm, rt, m, "Atomics"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
-    w_local_get(b, 0); w_push_static_str(b, wm, rt, m, "Atomics"); w_local_get(b, 2); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b); w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
-
-    // Math object
-    w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_set(b, 2);
-    w_def_num_prop(b, wm, rt, m, 2, "PI", 3.141592653589793);
-    w_def_num_prop(b, wm, rt, m, 2, "E", 2.718281828459045);
-    w_def_num_prop(b, wm, rt, m, 2, "LN2", 0.6931471805599453);
-    w_def_num_prop(b, wm, rt, m, 2, "LN10", 2.302585092994046);
-    w_def_num_prop(b, wm, rt, m, 2, "LOG2E", 1.4426950408889634);
-    w_def_num_prop(b, wm, rt, m, 2, "LOG10E", 0.4342944819032518);
-    w_def_num_prop(b, wm, rt, m, 2, "SQRT2", 1.4142135623730951);
-    w_def_num_prop(b, wm, rt, m, 2, "SQRT1_2", 0.7071067811865476);
-    w_def_builtin(b, wm, rt, m, 2, "expm1", BI_MATH_EXPM1, 1);
-    w_def_builtin(b, wm, rt, m, 2, "log1p", BI_MATH_LOG1P, 1);
-    w_def_builtin(b, wm, rt, m, 2, "f16round", BI_MATH_F16ROUND, 1);
-    w_def_builtin(b, wm, rt, m, 2, "sinh", BI_MATH_SINH, 1);
-    w_def_builtin(b, wm, rt, m, 2, "cosh", BI_MATH_COSH, 1);
-    w_def_builtin(b, wm, rt, m, 2, "tanh", BI_MATH_TANH, 1);
-    w_def_builtin(b, wm, rt, m, 2, "asinh", BI_MATH_ASINH, 1);
-    w_def_builtin(b, wm, rt, m, 2, "acosh", BI_MATH_ACOSH, 1);
-    w_def_builtin(b, wm, rt, m, 2, "atanh", BI_MATH_ATANH, 1);
-    w_def_builtin(b, wm, rt, m, 2, "sumPrecise", BI_MATH_SUM, 1);
-    w_def_builtin(b, wm, rt, m, 2, "abs", BI_MATH_ABS, 1);
-    w_def_builtin(b, wm, rt, m, 2, "floor", BI_MATH_FLOOR, 1);
-    w_def_builtin(b, wm, rt, m, 2, "ceil", BI_MATH_CEIL, 1);
-    w_def_builtin(b, wm, rt, m, 2, "round", BI_MATH_ROUND, 1);
-    w_def_builtin(b, wm, rt, m, 2, "trunc", BI_MATH_TRUNC, 1);
-    w_def_builtin(b, wm, rt, m, 2, "sqrt", BI_MATH_SQRT, 1);
-    w_def_builtin(b, wm, rt, m, 2, "pow", BI_MATH_POW, 2);
-    w_def_builtin(b, wm, rt, m, 2, "min", BI_MATH_MIN, 2);
-    w_def_builtin(b, wm, rt, m, 2, "max", BI_MATH_MAX, 2);
-    w_def_builtin(b, wm, rt, m, 2, "sign", BI_MATH_SIGN, 1);
-    w_def_builtin(b, wm, rt, m, 2, "clz32", BI_MATH_CLZ32, 1);
-    w_def_builtin(b, wm, rt, m, 2, "imul", BI_MATH_IMUL, 2);
-    w_def_builtin(b, wm, rt, m, 2, "fround", BI_MATH_FROUND, 1);
-    w_def_builtin(b, wm, rt, m, 2, "sin", BI_MATH_SIN, 1);
-    w_def_builtin(b, wm, rt, m, 2, "cos", BI_MATH_COS, 1);
-    w_def_builtin(b, wm, rt, m, 2, "tan", BI_MATH_TAN, 1);
-    w_def_builtin(b, wm, rt, m, 2, "exp", BI_MATH_EXP, 1);
-    w_def_builtin(b, wm, rt, m, 2, "log", BI_MATH_LOG, 1);
-    w_def_builtin(b, wm, rt, m, 2, "log2", BI_MATH_LOG2, 1);
-    w_def_builtin(b, wm, rt, m, 2, "log10", BI_MATH_LOG10, 1);
-    w_def_builtin(b, wm, rt, m, 2, "atan", BI_MATH_ATAN, 1);
-    w_def_builtin(b, wm, rt, m, 2, "atan2", BI_MATH_ATAN2, 2);
-    w_def_builtin(b, wm, rt, m, 2, "asin", BI_MATH_ASIN, 1);
-    w_def_builtin(b, wm, rt, m, 2, "acos", BI_MATH_ACOS, 1);
-    w_def_builtin(b, wm, rt, m, 2, "cbrt", BI_MATH_CBRT, 1);
-    w_def_builtin(b, wm, rt, m, 2, "hypot", BI_MATH_HYPOT, 2);
-    w_def_builtin(b, wm, rt, m, 2, "random", BI_MATH_RANDOM, 0);
-    w_local_get(b, 2); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG); w_push_static_str(b, wm, rt, m, "Math"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
-    w_local_get(b, 0); w_push_static_str(b, wm, rt, m, "Math"); w_local_get(b, 2); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b); w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+    if rt.math_global {
+        // Math object
+        w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_set(b, 2);
+        w_def_num_prop(b, wm, rt, m, 2, "PI", 3.141592653589793);
+        w_def_num_prop(b, wm, rt, m, 2, "E", 2.718281828459045);
+        w_def_num_prop(b, wm, rt, m, 2, "LN2", 0.6931471805599453);
+        w_def_num_prop(b, wm, rt, m, 2, "LN10", 2.302585092994046);
+        w_def_num_prop(b, wm, rt, m, 2, "LOG2E", 1.4426950408889634);
+        w_def_num_prop(b, wm, rt, m, 2, "LOG10E", 0.4342944819032518);
+        w_def_num_prop(b, wm, rt, m, 2, "SQRT2", 1.4142135623730951);
+        w_def_num_prop(b, wm, rt, m, 2, "SQRT1_2", 0.7071067811865476);
+        w_def_builtin(b, wm, rt, m, 2, "expm1", BI_MATH_EXPM1, 1);
+        w_def_builtin(b, wm, rt, m, 2, "log1p", BI_MATH_LOG1P, 1);
+        w_def_builtin(b, wm, rt, m, 2, "f16round", BI_MATH_F16ROUND, 1);
+        w_def_builtin(b, wm, rt, m, 2, "sinh", BI_MATH_SINH, 1);
+        w_def_builtin(b, wm, rt, m, 2, "cosh", BI_MATH_COSH, 1);
+        w_def_builtin(b, wm, rt, m, 2, "tanh", BI_MATH_TANH, 1);
+        w_def_builtin(b, wm, rt, m, 2, "asinh", BI_MATH_ASINH, 1);
+        w_def_builtin(b, wm, rt, m, 2, "acosh", BI_MATH_ACOSH, 1);
+        w_def_builtin(b, wm, rt, m, 2, "atanh", BI_MATH_ATANH, 1);
+        w_def_builtin(b, wm, rt, m, 2, "sumPrecise", BI_MATH_SUM, 1);
+        w_def_builtin(b, wm, rt, m, 2, "abs", BI_MATH_ABS, 1);
+        w_def_builtin(b, wm, rt, m, 2, "floor", BI_MATH_FLOOR, 1);
+        w_def_builtin(b, wm, rt, m, 2, "ceil", BI_MATH_CEIL, 1);
+        w_def_builtin(b, wm, rt, m, 2, "round", BI_MATH_ROUND, 1);
+        w_def_builtin(b, wm, rt, m, 2, "trunc", BI_MATH_TRUNC, 1);
+        w_def_builtin(b, wm, rt, m, 2, "sqrt", BI_MATH_SQRT, 1);
+        w_def_builtin(b, wm, rt, m, 2, "pow", BI_MATH_POW, 2);
+        w_def_builtin(b, wm, rt, m, 2, "min", BI_MATH_MIN, 2);
+        w_def_builtin(b, wm, rt, m, 2, "max", BI_MATH_MAX, 2);
+        w_def_builtin(b, wm, rt, m, 2, "sign", BI_MATH_SIGN, 1);
+        w_def_builtin(b, wm, rt, m, 2, "clz32", BI_MATH_CLZ32, 1);
+        w_def_builtin(b, wm, rt, m, 2, "imul", BI_MATH_IMUL, 2);
+        w_def_builtin(b, wm, rt, m, 2, "fround", BI_MATH_FROUND, 1);
+        w_def_builtin(b, wm, rt, m, 2, "sin", BI_MATH_SIN, 1);
+        w_def_builtin(b, wm, rt, m, 2, "cos", BI_MATH_COS, 1);
+        w_def_builtin(b, wm, rt, m, 2, "tan", BI_MATH_TAN, 1);
+        w_def_builtin(b, wm, rt, m, 2, "exp", BI_MATH_EXP, 1);
+        w_def_builtin(b, wm, rt, m, 2, "log", BI_MATH_LOG, 1);
+        w_def_builtin(b, wm, rt, m, 2, "log2", BI_MATH_LOG2, 1);
+        w_def_builtin(b, wm, rt, m, 2, "log10", BI_MATH_LOG10, 1);
+        w_def_builtin(b, wm, rt, m, 2, "atan", BI_MATH_ATAN, 1);
+        w_def_builtin(b, wm, rt, m, 2, "atan2", BI_MATH_ATAN2, 2);
+        w_def_builtin(b, wm, rt, m, 2, "asin", BI_MATH_ASIN, 1);
+        w_def_builtin(b, wm, rt, m, 2, "acos", BI_MATH_ACOS, 1);
+        w_def_builtin(b, wm, rt, m, 2, "cbrt", BI_MATH_CBRT, 1);
+        w_def_builtin(b, wm, rt, m, 2, "hypot", BI_MATH_HYPOT, 2);
+        w_def_builtin(b, wm, rt, m, 2, "random", BI_MATH_RANDOM, 0);
+        w_local_get(b, 2); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG); w_push_static_str(b, wm, rt, m, "Math"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+        w_local_get(b, 0); w_push_static_str(b, wm, rt, m, "Math"); w_local_get(b, 2); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b); w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+    }
 
     // JSON object
     w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_set(b, 2);
@@ -1292,32 +1320,34 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 2); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG); w_push_static_str(b, wm, rt, m, "JSON"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
     w_local_get(b, 0); w_push_static_str(b, wm, rt, m, "JSON"); w_local_get(b, 2); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b); w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
 
-    // Proxy constructor (no `.prototype` per ECMAScript §28.2.1!)
-    w_i32_const(b, 0); w_i32_const(b, 0); w_i32_const(b, 2); w_i32_const(b, BI_PROXY_CTOR);
-    w_call(b, rt.fn_new_fn); w_i32_wrap_i64(b); w_local_set(b, 2);
-    w_local_get(b, 2); w_push_static_str_atom(b, wm, rt, m, ATOM_NAME); w_push_static_str(b, wm, rt, m, "Proxy"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
-    w_def_builtin(b, wm, rt, m, 2, "revocable", BI_PROXY_REVOCABLE, 2);
-    w_local_get(b, 0); w_push_static_str(b, wm, rt, m, "Proxy"); w_local_get(b, 2); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b); w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+    if rt.extended_globals {
+        // Proxy constructor (no `.prototype` per ECMAScript §28.2.1!)
+        w_i32_const(b, 0); w_i32_const(b, 0); w_i32_const(b, 2); w_i32_const(b, BI_PROXY_CTOR);
+        w_call(b, rt.fn_new_fn); w_i32_wrap_i64(b); w_local_set(b, 2);
+        w_local_get(b, 2); w_push_static_str_atom(b, wm, rt, m, ATOM_NAME); w_push_static_str(b, wm, rt, m, "Proxy"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+        w_def_builtin(b, wm, rt, m, 2, "revocable", BI_PROXY_REVOCABLE, 2);
+        w_local_get(b, 0); w_push_static_str(b, wm, rt, m, "Proxy"); w_local_get(b, 2); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b); w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
 
-    // Reflect object
-    w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_set(b, 2);
-    w_def_builtin(b, wm, rt, m, 2, "get", BI_REFLECT_GET, 2);
-    w_def_builtin(b, wm, rt, m, 2, "set", BI_REFLECT_SET, 3);
-    w_def_builtin(b, wm, rt, m, 2, "has", BI_REFLECT_HAS, 2);
-    w_def_builtin(b, wm, rt, m, 2, "deleteProperty", BI_REFLECT_DEL, 2);
-    w_def_builtin(b, wm, rt, m, 2, "ownKeys", BI_REFLECT_OWN_KEYS, 1);
-    w_def_builtin(b, wm, rt, m, 2, "getOwnPropertyDescriptor", BI_REFLECT_GET_DESC, 2);
-    w_def_builtin(b, wm, rt, m, 2, "defineProperty", BI_REFLECT_DEF_PROP, 3);
-    w_def_builtin(b, wm, rt, m, 2, "getPrototypeOf", BI_REFLECT_GET_PROTO, 1);
-    w_def_builtin(b, wm, rt, m, 2, "setPrototypeOf", BI_REFLECT_SET_PROTO, 2);
-    w_def_builtin(b, wm, rt, m, 2, "isExtensible", BI_REFLECT_IS_EXT, 1);
-    w_def_builtin(b, wm, rt, m, 2, "preventExtensions", BI_REFLECT_PREV_EXT, 1);
-    w_def_builtin(b, wm, rt, m, 2, "apply", BI_REFLECT_APPLY, 3);
-    w_local_get(b, 3); w_global_set(b, rt.g_intrinsic_reflect_apply);
-    w_def_builtin(b, wm, rt, m, 2, "construct", BI_REFLECT_CONSTRUCT, 2);
-    w_local_get(b, 3); w_global_set(b, rt.g_intrinsic_construct);
-    w_local_get(b, 2); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG); w_push_static_str(b, wm, rt, m, "Reflect"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
-    w_local_get(b, 0); w_push_static_str(b, wm, rt, m, "Reflect"); w_local_get(b, 2); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b); w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+        // Reflect object
+        w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_set(b, 2);
+        w_def_builtin(b, wm, rt, m, 2, "get", BI_REFLECT_GET, 2);
+        w_def_builtin(b, wm, rt, m, 2, "set", BI_REFLECT_SET, 3);
+        w_def_builtin(b, wm, rt, m, 2, "has", BI_REFLECT_HAS, 2);
+        w_def_builtin(b, wm, rt, m, 2, "deleteProperty", BI_REFLECT_DEL, 2);
+        w_def_builtin(b, wm, rt, m, 2, "ownKeys", BI_REFLECT_OWN_KEYS, 1);
+        w_def_builtin(b, wm, rt, m, 2, "getOwnPropertyDescriptor", BI_REFLECT_GET_DESC, 2);
+        w_def_builtin(b, wm, rt, m, 2, "defineProperty", BI_REFLECT_DEF_PROP, 3);
+        w_def_builtin(b, wm, rt, m, 2, "getPrototypeOf", BI_REFLECT_GET_PROTO, 1);
+        w_def_builtin(b, wm, rt, m, 2, "setPrototypeOf", BI_REFLECT_SET_PROTO, 2);
+        w_def_builtin(b, wm, rt, m, 2, "isExtensible", BI_REFLECT_IS_EXT, 1);
+        w_def_builtin(b, wm, rt, m, 2, "preventExtensions", BI_REFLECT_PREV_EXT, 1);
+        w_def_builtin(b, wm, rt, m, 2, "apply", BI_REFLECT_APPLY, 3);
+        w_local_get(b, 3); w_global_set(b, rt.g_intrinsic_reflect_apply);
+        w_def_builtin(b, wm, rt, m, 2, "construct", BI_REFLECT_CONSTRUCT, 2);
+        w_local_get(b, 3); w_global_set(b, rt.g_intrinsic_construct);
+        w_local_get(b, 2); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG); w_push_static_str(b, wm, rt, m, "Reflect"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+        w_local_get(b, 0); w_push_static_str(b, wm, rt, m, "Reflect"); w_local_get(b, 2); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b); w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+    }
 
     // console object
     w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_set(b, 2);
@@ -1348,13 +1378,15 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_num_prop(b, wm, rt, m, 0, "NaN", 0.0 / 0.0);
     w_def_num_prop(b, wm, rt, m, 0, "Infinity", 1.0 / 0.0);
 
-    w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_tee(b, 1); w_global_set(b, rt.g_shadow_proto);
-    w_def_ctor(b, wm, rt, m, 0, 2, "ShadowRealm", BI_SHADOW_CTOR, 0, rt.g_shadow_proto);
-    w_def_builtin(b, wm, rt, m, 1, "evaluate", BI_SHADOW_EVAL, 1);
-    w_local_get(b, 3); w_global_set(b, rt.g_intrinsic_evaluate);
-    w_def_builtin(b, wm, rt, m, 1, "importValue", BI_SHADOW_IMPORT, 2);
-    w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
-    w_push_static_str(b, wm, rt, m, "ShadowRealm"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+    if rt.extended_globals {
+        w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_tee(b, 1); w_global_set(b, rt.g_shadow_proto);
+        w_def_ctor(b, wm, rt, m, 0, 2, "ShadowRealm", BI_SHADOW_CTOR, 0, rt.g_shadow_proto);
+        w_def_builtin(b, wm, rt, m, 1, "evaluate", BI_SHADOW_EVAL, 1);
+        w_local_get(b, 3); w_global_set(b, rt.g_intrinsic_evaluate);
+        w_def_builtin(b, wm, rt, m, 1, "importValue", BI_SHADOW_IMPORT, 2);
+        w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
+        w_push_static_str(b, wm, rt, m, "ShadowRealm"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+    }
     if rt.g_modules >= 0 {
         w_i32_const(b, rt.module_bytes); w_call(b, rt.fn_alloc); w_global_set(b, rt.g_modules);
     }
@@ -1407,6 +1439,11 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 1); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
         w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
     }
+    // Neither prototype starts with indexed properties. Property tables
+    // append new entries and tombstone deletions, so a change in count
+    // conservatively disables the direct append path.
+    w_global_get(b, rt.g_arr_proto); w_i32_load(b, 12); w_global_set(b, rt.g_array_keys);
+    w_global_get(b, rt.g_obj_proto); w_i32_load(b, 12); w_global_set(b, rt.g_object_keys);
     wm_set_func_body(wm, rt.fn_init_realm, 5, 0, 0, b[..]);
 }
 
@@ -2328,15 +2365,17 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     rx_between(b, 0, BI_JSON_STRINGIFY, BI_JSON_IS_RAW);
     w_if(b, WT_VOID); w_builtin_tail(b, json); w_end(b);
     foreign_dispatch(b, wm, rt, m);
-    w_local_get(b, 0); w_i32_const(b, BI_ATOMIC_ADD); w_i32_sub(b); w_i32_const(b, BI_ATOMIC_TICK - BI_ATOMIC_ADD); w_i32_le_u(b);
-    w_if(b, WT_VOID);
-        if rt.g_agent >= 0 {
-            w_bi_case(b, BI_ATOMIC_LOAD); agent_pump(b, rt); w_end(b);
-        }
-        emit_atomic_access(b, wm, rt, m);
-    w_end(b);
+    if rt.extended_globals {
+        w_local_get(b, 0); w_i32_const(b, BI_ATOMIC_ADD); w_i32_sub(b); w_i32_const(b, BI_ATOMIC_TICK - BI_ATOMIC_ADD); w_i32_le_u(b);
+        w_if(b, WT_VOID);
+            if rt.g_agent >= 0 {
+                w_bi_case(b, BI_ATOMIC_LOAD); agent_pump(b, rt); w_end(b);
+            }
+            emit_atomic_access(b, wm, rt, m);
+        w_end(b);
 
-    emit_byte_methods(b, wm, rt, m);
+        emit_byte_methods(b, wm, rt, m);
+    }
     emit_intl_methods(b, wm, rt, m);
     if rt.decorators { emit_decorators(b, wm, rt, m); }
     // ---- BI_PRINT ----
@@ -2360,7 +2399,9 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_i64_const(b, JS_UNDEF); w_return(b);
     w_end(b);
 
-    w_shadow_builtins(b, wm, rt, m);
+    if rt.extended_globals {
+        w_shadow_builtins(b, wm, rt, m);
+    }
     if rt.test_host {
         w_bi_case(b, BI_HTML_DDA); w_i64_const(b, JS_NULL); w_return(b); w_end(b);
         if rt.g_agent >= 0 { emit_agents(b, wm, rt, m); }
@@ -2593,169 +2634,171 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_call(b, rt.fn_box_f64); w_return(b);
     w_end(b);
 
-    // ---- Math methods ----
-    math_sum(b, wm, rt, m);
-    math_extended(b, rt);
-    w_bi_case(b, BI_MATH_ABS); w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_f64_abs(b); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
-    w_bi_case(b, BI_MATH_FLOOR); w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_f64_floor(b); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
-    w_bi_case(b, BI_MATH_CEIL); w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_f64_ceil(b); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
-    w_bi_case(b, BI_MATH_TRUNC); w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_f64_trunc(b); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
-    w_bi_case(b, BI_MATH_ROUND);
-        w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_local_tee(b, 21);
-        // Nearest-even differs from round-to-positive only at exact
-        // half steps that rounded down. Never add 0.5 to a large input.
-        w_f64_nearest(b); w_local_set(b, 22);
-        w_local_get(b, 21); w_local_get(b, 22); w_f64_sub(b); w_f64_const(b, 0.5); w_f64_eq(b);
-        w_if(b, WT_VOID); w_local_get(b, 22); w_f64_const(b, 1.0); w_f64_add(b); w_local_set(b, 22); w_end(b);
-        w_local_get(b, 22); w_local_get(b, 21); w_f64_copysign(b); math_return(b, rt);
-    w_end(b);
-    w_bi_case(b, BI_MATH_SQRT); w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_f64_sqrt(b); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
-    w_bi_case(b, BI_MATH_POW);
-        w_bi_arg(b, 0); w_call(b, rt.fn_to_num);
-        w_bi_arg(b, 1); w_call(b, rt.fn_to_num);
-        w_call(b, rt.fn_pow_f64); w_call(b, rt.fn_box_f64); w_return(b);
-    w_end(b);
-    w_bi_case(b, BI_MATH_SIN); w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_i32_const(b, 0); w_call(b, rt.fn_trig); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
-    w_bi_case(b, BI_MATH_COS); w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_i32_const(b, 1); w_call(b, rt.fn_trig); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
-    w_bi_case(b, BI_MATH_TAN);
-        w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_local_tee(b, 21);
-        w_i32_const(b, 0); w_call(b, rt.fn_trig); w_local_get(b, 21); w_i32_const(b, 1); w_call(b, rt.fn_trig); w_f64_div(b); w_call(b, rt.fn_box_f64); w_return(b);
-    w_end(b);
-    w_bi_case(b, BI_MATH_EXP); w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_call(b, rt.fn_exp_f64); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
-    w_bi_case(b, BI_MATH_LOG); w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_call(b, rt.fn_log_f64); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
-    w_bi_case(b, BI_MATH_LOG2); w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_call(b, rt.fn_log2); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
-    w_bi_case(b, BI_MATH_LOG10); w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_call(b, rt.fn_log10); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
-    w_bi_case(b, BI_MATH_ATAN); w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_call(b, rt.fn_atan_f64); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
-    w_bi_case(b, BI_MATH_ATAN2);
-        w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_local_set(b, 21); // y
-        w_bi_arg(b, 1); w_call(b, rt.fn_to_num); w_local_set(b, 22); // x
-        for j in 2 {
-            w_local_get(b, 21 + j); w_local_get(b, 21 + j); w_f64_ne(b);
-            w_if(b, WT_VOID); w_local_get(b, 21 + j); math_return(b, rt); w_end(b);
-        }
-        // Reduce both axes to the first quadrant, then restore their signs.
-        w_local_get(b, 21); w_f64_const(b, 0.0); w_f64_eq(b);
-        w_if(b, WT_F64); w_f64_const(b, 0.0);
-        w_else(b);
-            w_local_get(b, 21); w_f64_abs(b); w_local_get(b, 22); w_f64_abs(b); w_f64_eq(b);
-            w_if(b, WT_F64); w_f64_const(b, 0.7853981633974483);
-            w_else(b);
-                w_local_get(b, 21); w_local_get(b, 22); w_f64_div(b); w_f64_abs(b); w_call(b, rt.fn_atan_f64);
-            w_end(b);
+    if rt.math_global {
+        // ---- Math methods ----
+        math_sum(b, wm, rt, m);
+        math_extended(b, rt);
+        w_bi_case(b, BI_MATH_ABS); w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_f64_abs(b); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
+        w_bi_case(b, BI_MATH_FLOOR); w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_f64_floor(b); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
+        w_bi_case(b, BI_MATH_CEIL); w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_f64_ceil(b); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
+        w_bi_case(b, BI_MATH_TRUNC); w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_f64_trunc(b); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
+        w_bi_case(b, BI_MATH_ROUND);
+            w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_local_tee(b, 21);
+            // Nearest-even differs from round-to-positive only at exact
+            // half steps that rounded down. Never add 0.5 to a large input.
+            w_f64_nearest(b); w_local_set(b, 22);
+            w_local_get(b, 21); w_local_get(b, 22); w_f64_sub(b); w_f64_const(b, 0.5); w_f64_eq(b);
+            w_if(b, WT_VOID); w_local_get(b, 22); w_f64_const(b, 1.0); w_f64_add(b); w_local_set(b, 22); w_end(b);
+            w_local_get(b, 22); w_local_get(b, 21); w_f64_copysign(b); math_return(b, rt);
         w_end(b);
-        w_local_set(b, 23);
-        w_local_get(b, 22); w_i64_reinterpret_f64(b); w_i64_const(b, 0); w_i64_lt_s(b);
-        w_if(b, WT_F64); w_f64_const(b, 3.141592653589793); w_local_get(b, 23); w_f64_sub(b);
-        w_else(b); w_local_get(b, 23); w_end(b);
-        w_local_get(b, 21); w_f64_copysign(b); math_return(b, rt);
-    w_end(b);
-    w_bi_case(b, BI_MATH_ASIN);
-        w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_local_tee(b, 21);
-        w_f64_const(b, 1.0); w_local_get(b, 21); w_local_get(b, 21); w_f64_mul(b); w_f64_sub(b); w_f64_sqrt(b);
-        w_f64_div(b); w_call(b, rt.fn_atan_f64); w_call(b, rt.fn_box_f64); w_return(b);
-    w_end(b);
-    w_bi_case(b, BI_MATH_ACOS);
-        w_f64_const(b, 1.5707963267948966);
-        w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_local_tee(b, 21);
-        w_f64_const(b, 1.0); w_local_get(b, 21); w_local_get(b, 21); w_f64_mul(b); w_f64_sub(b); w_f64_sqrt(b);
-        w_f64_div(b); w_call(b, rt.fn_atan_f64); w_f64_sub(b); w_call(b, rt.fn_box_f64); w_return(b);
-    w_end(b);
-    w_bi_case(b, BI_MATH_CBRT);
-        w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_local_tee(b, 21);
-        w_f64_abs(b); w_local_tee(b, 22); w_f64_const(b, 0.0); w_f64_gt(b);
-        w_local_get(b, 22); w_f64_const(b, 1.0 / 0.0); w_f64_lt(b); w_i32_and(b);
-        w_if(b, WT_F64);
-            // Correct the exponentiation estimate with a Newton step.
-            // Squaring the estimate is safe even at the binary64 limits.
-            w_local_get(b, 22); w_f64_const(b, 1.0 / 3.0); w_call(b, rt.fn_pow_f64); w_local_tee(b, 23);
-            w_local_get(b, 22); w_local_get(b, 23); w_local_get(b, 23); w_f64_mul(b); w_f64_div(b);
-            w_local_get(b, 23); w_f64_sub(b); w_f64_const(b, 3.0); w_f64_div(b); w_f64_add(b);
-        w_else(b); w_local_get(b, 22); w_end(b);
-        w_local_get(b, 21); w_f64_copysign(b); w_call(b, rt.fn_box_f64); w_return(b);
-    w_end(b);
-    w_bi_case(b, BI_MATH_HYPOT);
-        // Accumulate squares relative to the largest absolute input. All
-        // conversions are observable, even after an infinity or NaN.
-        w_f64_const(b, 0.0); w_local_set(b, 21);
-        w_f64_const(b, 0.0); w_local_set(b, 23);
-        w_i32_const(b, 0); w_local_set(b, 5);
-        w_block(b, WT_VOID); w_loop(b, WT_VOID);
-            w_local_get(b, 5); w_local_get(b, 3); w_i32_ge_u(b); w_br_if(b, 1);
-            w_local_get(b, 2); w_local_get(b, 5); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_i64_load(b, 0);
-            w_call(b, rt.fn_to_num); w_f64_abs(b); w_local_set(b, 22);
-            w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5);
-            w_local_get(b, 22); w_f64_const(b, 0.0); w_f64_eq(b); w_br_if(b, 0);
-            w_local_get(b, 22); w_local_get(b, 23); w_f64_gt(b);
-            w_if(b, WT_VOID);
-                w_local_get(b, 21); w_local_get(b, 23); w_local_get(b, 22); w_f64_div(b);
-                w_local_get(b, 22); w_local_set(b, 23);
-                w_local_tee(b, 22); w_local_get(b, 22); w_f64_mul(b); w_f64_mul(b);
-                w_f64_const(b, 1.0); w_f64_add(b); w_local_set(b, 21);
-            w_else(b);
-                w_local_get(b, 22); w_local_get(b, 23); w_f64_div(b); w_local_tee(b, 22); w_local_get(b, 22); w_f64_mul(b);
-                w_local_get(b, 21); w_f64_add(b); w_local_set(b, 21);
-            w_end(b);
-            w_br(b, 0);
-        w_end(b); w_end(b);
-        w_local_get(b, 23); w_f64_const(b, 1.0 / 0.0); w_f64_eq(b);
-        w_if(b, WT_F64); w_local_get(b, 23);
-        w_else(b); w_local_get(b, 21); w_f64_sqrt(b); w_local_get(b, 23); w_f64_mul(b); w_end(b);
-        math_return(b, rt);
-    w_end(b);
-    w_bi_case(b, BI_MATH_MIN);
-        w_f64_const(b, 1.0 / 0.0); w_local_set(b, 21);
-        w_i32_const(b, 0); w_local_set(b, 5);
-        w_block(b, WT_VOID); w_loop(b, WT_VOID);
-            w_local_get(b, 5); w_local_get(b, 3); w_i32_ge_u(b); w_br_if(b, 1);
-            w_local_get(b, 21);
-            w_local_get(b, 2); w_local_get(b, 5); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_i64_load(b, 0);
-            w_call(b, rt.fn_to_num); w_f64_min(b); w_local_set(b, 21);
-            w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5); w_br(b, 0);
-        w_end(b); w_end(b);
-        w_local_get(b, 21); w_call(b, rt.fn_box_f64); w_return(b);
-    w_end(b);
-    w_bi_case(b, BI_MATH_MAX);
-        w_f64_const(b, -1.0 / 0.0); w_local_set(b, 21);
-        w_i32_const(b, 0); w_local_set(b, 5);
-        w_block(b, WT_VOID); w_loop(b, WT_VOID);
-            w_local_get(b, 5); w_local_get(b, 3); w_i32_ge_u(b); w_br_if(b, 1);
-            w_local_get(b, 21);
-            w_local_get(b, 2); w_local_get(b, 5); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_i64_load(b, 0);
-            w_call(b, rt.fn_to_num); w_f64_max(b); w_local_set(b, 21);
-            w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5); w_br(b, 0);
-        w_end(b); w_end(b);
-        w_local_get(b, 21); w_call(b, rt.fn_box_f64); w_return(b);
-    w_end(b);
-    w_bi_case(b, BI_MATH_SIGN);
-        w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_local_tee(b, 21);
-        w_f64_const(b, 0.0); w_f64_gt(b);
-        w_if(b, WT_F64); w_f64_const(b, 1.0);
-        w_else(b); w_local_get(b, 21); w_f64_const(b, 0.0); w_f64_lt(b); w_if(b, WT_F64); w_f64_const(b, -1.0); w_else(b); w_local_get(b, 21); w_end(b);
+        w_bi_case(b, BI_MATH_SQRT); w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_f64_sqrt(b); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
+        w_bi_case(b, BI_MATH_POW);
+            w_bi_arg(b, 0); w_call(b, rt.fn_to_num);
+            w_bi_arg(b, 1); w_call(b, rt.fn_to_num);
+            w_call(b, rt.fn_pow_f64); w_call(b, rt.fn_box_f64); w_return(b);
         w_end(b);
-        w_call(b, rt.fn_box_f64); w_return(b);
-    w_end(b);
-    w_bi_case(b, BI_MATH_CLZ32);
-        w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_f64_to_i32_es(b, rt); w_i32_clz(b); w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64); w_return(b);
-    w_end(b);
-    w_bi_case(b, BI_MATH_IMUL);
-        w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_f64_to_i32_es(b, rt);
-        w_bi_arg(b, 1); w_call(b, rt.fn_to_num); w_f64_to_i32_es(b, rt);
-        w_i32_mul(b); w_f64_convert_i32_s(b); w_call(b, rt.fn_box_f64); w_return(b);
-    w_end(b);
-    w_bi_case(b, BI_MATH_FROUND);
-        w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_f32_demote_f64(b); w_f64_promote_f32(b); w_call(b, rt.fn_box_f64); w_return(b);
-    w_end(b);
-    w_bi_case(b, BI_MATH_RANDOM);
-        // xorshift64* PRNG
-        w_global_get(b, rt.g_rng_state); w_local_tee(b, 15);
-        w_local_get(b, 15); w_i64_const(b, 12); w_i64_shr_u(b); w_i64_xor(b); w_local_tee(b, 15);
-        w_local_get(b, 15); w_i64_const(b, 25); w_i64_shl(b); w_i64_xor(b); w_local_tee(b, 15);
-        w_local_get(b, 15); w_i64_const(b, 27); w_i64_shr_u(b); w_i64_xor(b); w_local_tee(b, 15);
-        w_global_set(b, rt.g_rng_state);
-        w_local_get(b, 15); w_i64_const(b, 2685821657736338717); w_i64_mul(b);
-        w_i64_const(b, 11); w_i64_shr_u(b); w_f64_convert_i64_u(b);
-        w_f64_const(b, 1.1102230246251565e-16); w_f64_mul(b); w_call(b, rt.fn_box_f64); w_return(b);
-    w_end(b);
+        w_bi_case(b, BI_MATH_SIN); w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_i32_const(b, 0); w_call(b, rt.fn_trig); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
+        w_bi_case(b, BI_MATH_COS); w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_i32_const(b, 1); w_call(b, rt.fn_trig); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
+        w_bi_case(b, BI_MATH_TAN);
+            w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_local_tee(b, 21);
+            w_i32_const(b, 0); w_call(b, rt.fn_trig); w_local_get(b, 21); w_i32_const(b, 1); w_call(b, rt.fn_trig); w_f64_div(b); w_call(b, rt.fn_box_f64); w_return(b);
+        w_end(b);
+        w_bi_case(b, BI_MATH_EXP); w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_call(b, rt.fn_exp_f64); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
+        w_bi_case(b, BI_MATH_LOG); w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_call(b, rt.fn_log_f64); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
+        w_bi_case(b, BI_MATH_LOG2); w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_call(b, rt.fn_log2); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
+        w_bi_case(b, BI_MATH_LOG10); w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_call(b, rt.fn_log10); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
+        w_bi_case(b, BI_MATH_ATAN); w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_call(b, rt.fn_atan_f64); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
+        w_bi_case(b, BI_MATH_ATAN2);
+            w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_local_set(b, 21); // y
+            w_bi_arg(b, 1); w_call(b, rt.fn_to_num); w_local_set(b, 22); // x
+            for j in 2 {
+                w_local_get(b, 21 + j); w_local_get(b, 21 + j); w_f64_ne(b);
+                w_if(b, WT_VOID); w_local_get(b, 21 + j); math_return(b, rt); w_end(b);
+            }
+            // Reduce both axes to the first quadrant, then restore their signs.
+            w_local_get(b, 21); w_f64_const(b, 0.0); w_f64_eq(b);
+            w_if(b, WT_F64); w_f64_const(b, 0.0);
+            w_else(b);
+                w_local_get(b, 21); w_f64_abs(b); w_local_get(b, 22); w_f64_abs(b); w_f64_eq(b);
+                w_if(b, WT_F64); w_f64_const(b, 0.7853981633974483);
+                w_else(b);
+                    w_local_get(b, 21); w_local_get(b, 22); w_f64_div(b); w_f64_abs(b); w_call(b, rt.fn_atan_f64);
+                w_end(b);
+            w_end(b);
+            w_local_set(b, 23);
+            w_local_get(b, 22); w_i64_reinterpret_f64(b); w_i64_const(b, 0); w_i64_lt_s(b);
+            w_if(b, WT_F64); w_f64_const(b, 3.141592653589793); w_local_get(b, 23); w_f64_sub(b);
+            w_else(b); w_local_get(b, 23); w_end(b);
+            w_local_get(b, 21); w_f64_copysign(b); math_return(b, rt);
+        w_end(b);
+        w_bi_case(b, BI_MATH_ASIN);
+            w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_local_tee(b, 21);
+            w_f64_const(b, 1.0); w_local_get(b, 21); w_local_get(b, 21); w_f64_mul(b); w_f64_sub(b); w_f64_sqrt(b);
+            w_f64_div(b); w_call(b, rt.fn_atan_f64); w_call(b, rt.fn_box_f64); w_return(b);
+        w_end(b);
+        w_bi_case(b, BI_MATH_ACOS);
+            w_f64_const(b, 1.5707963267948966);
+            w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_local_tee(b, 21);
+            w_f64_const(b, 1.0); w_local_get(b, 21); w_local_get(b, 21); w_f64_mul(b); w_f64_sub(b); w_f64_sqrt(b);
+            w_f64_div(b); w_call(b, rt.fn_atan_f64); w_f64_sub(b); w_call(b, rt.fn_box_f64); w_return(b);
+        w_end(b);
+        w_bi_case(b, BI_MATH_CBRT);
+            w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_local_tee(b, 21);
+            w_f64_abs(b); w_local_tee(b, 22); w_f64_const(b, 0.0); w_f64_gt(b);
+            w_local_get(b, 22); w_f64_const(b, 1.0 / 0.0); w_f64_lt(b); w_i32_and(b);
+            w_if(b, WT_F64);
+                // Correct the exponentiation estimate with a Newton step.
+                // Squaring the estimate is safe even at the binary64 limits.
+                w_local_get(b, 22); w_f64_const(b, 1.0 / 3.0); w_call(b, rt.fn_pow_f64); w_local_tee(b, 23);
+                w_local_get(b, 22); w_local_get(b, 23); w_local_get(b, 23); w_f64_mul(b); w_f64_div(b);
+                w_local_get(b, 23); w_f64_sub(b); w_f64_const(b, 3.0); w_f64_div(b); w_f64_add(b);
+            w_else(b); w_local_get(b, 22); w_end(b);
+            w_local_get(b, 21); w_f64_copysign(b); w_call(b, rt.fn_box_f64); w_return(b);
+        w_end(b);
+        w_bi_case(b, BI_MATH_HYPOT);
+            // Accumulate squares relative to the largest absolute input. All
+            // conversions are observable, even after an infinity or NaN.
+            w_f64_const(b, 0.0); w_local_set(b, 21);
+            w_f64_const(b, 0.0); w_local_set(b, 23);
+            w_i32_const(b, 0); w_local_set(b, 5);
+            w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                w_local_get(b, 5); w_local_get(b, 3); w_i32_ge_u(b); w_br_if(b, 1);
+                w_local_get(b, 2); w_local_get(b, 5); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_i64_load(b, 0);
+                w_call(b, rt.fn_to_num); w_f64_abs(b); w_local_set(b, 22);
+                w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5);
+                w_local_get(b, 22); w_f64_const(b, 0.0); w_f64_eq(b); w_br_if(b, 0);
+                w_local_get(b, 22); w_local_get(b, 23); w_f64_gt(b);
+                w_if(b, WT_VOID);
+                    w_local_get(b, 21); w_local_get(b, 23); w_local_get(b, 22); w_f64_div(b);
+                    w_local_get(b, 22); w_local_set(b, 23);
+                    w_local_tee(b, 22); w_local_get(b, 22); w_f64_mul(b); w_f64_mul(b);
+                    w_f64_const(b, 1.0); w_f64_add(b); w_local_set(b, 21);
+                w_else(b);
+                    w_local_get(b, 22); w_local_get(b, 23); w_f64_div(b); w_local_tee(b, 22); w_local_get(b, 22); w_f64_mul(b);
+                    w_local_get(b, 21); w_f64_add(b); w_local_set(b, 21);
+                w_end(b);
+                w_br(b, 0);
+            w_end(b); w_end(b);
+            w_local_get(b, 23); w_f64_const(b, 1.0 / 0.0); w_f64_eq(b);
+            w_if(b, WT_F64); w_local_get(b, 23);
+            w_else(b); w_local_get(b, 21); w_f64_sqrt(b); w_local_get(b, 23); w_f64_mul(b); w_end(b);
+            math_return(b, rt);
+        w_end(b);
+        w_bi_case(b, BI_MATH_MIN);
+            w_f64_const(b, 1.0 / 0.0); w_local_set(b, 21);
+            w_i32_const(b, 0); w_local_set(b, 5);
+            w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                w_local_get(b, 5); w_local_get(b, 3); w_i32_ge_u(b); w_br_if(b, 1);
+                w_local_get(b, 21);
+                w_local_get(b, 2); w_local_get(b, 5); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_i64_load(b, 0);
+                w_call(b, rt.fn_to_num); w_f64_min(b); w_local_set(b, 21);
+                w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5); w_br(b, 0);
+            w_end(b); w_end(b);
+            w_local_get(b, 21); w_call(b, rt.fn_box_f64); w_return(b);
+        w_end(b);
+        w_bi_case(b, BI_MATH_MAX);
+            w_f64_const(b, -1.0 / 0.0); w_local_set(b, 21);
+            w_i32_const(b, 0); w_local_set(b, 5);
+            w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                w_local_get(b, 5); w_local_get(b, 3); w_i32_ge_u(b); w_br_if(b, 1);
+                w_local_get(b, 21);
+                w_local_get(b, 2); w_local_get(b, 5); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_i64_load(b, 0);
+                w_call(b, rt.fn_to_num); w_f64_max(b); w_local_set(b, 21);
+                w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5); w_br(b, 0);
+            w_end(b); w_end(b);
+            w_local_get(b, 21); w_call(b, rt.fn_box_f64); w_return(b);
+        w_end(b);
+        w_bi_case(b, BI_MATH_SIGN);
+            w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_local_tee(b, 21);
+            w_f64_const(b, 0.0); w_f64_gt(b);
+            w_if(b, WT_F64); w_f64_const(b, 1.0);
+            w_else(b); w_local_get(b, 21); w_f64_const(b, 0.0); w_f64_lt(b); w_if(b, WT_F64); w_f64_const(b, -1.0); w_else(b); w_local_get(b, 21); w_end(b);
+            w_end(b);
+            w_call(b, rt.fn_box_f64); w_return(b);
+        w_end(b);
+        w_bi_case(b, BI_MATH_CLZ32);
+            w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_f64_to_i32_es(b, rt); w_i32_clz(b); w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64); w_return(b);
+        w_end(b);
+        w_bi_case(b, BI_MATH_IMUL);
+            w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_f64_to_i32_es(b, rt);
+            w_bi_arg(b, 1); w_call(b, rt.fn_to_num); w_f64_to_i32_es(b, rt);
+            w_i32_mul(b); w_f64_convert_i32_s(b); w_call(b, rt.fn_box_f64); w_return(b);
+        w_end(b);
+        w_bi_case(b, BI_MATH_FROUND);
+            w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_f32_demote_f64(b); w_f64_promote_f32(b); w_call(b, rt.fn_box_f64); w_return(b);
+        w_end(b);
+        w_bi_case(b, BI_MATH_RANDOM);
+            // xorshift64* PRNG
+            w_global_get(b, rt.g_rng_state); w_local_tee(b, 15);
+            w_local_get(b, 15); w_i64_const(b, 12); w_i64_shr_u(b); w_i64_xor(b); w_local_tee(b, 15);
+            w_local_get(b, 15); w_i64_const(b, 25); w_i64_shl(b); w_i64_xor(b); w_local_tee(b, 15);
+            w_local_get(b, 15); w_i64_const(b, 27); w_i64_shr_u(b); w_i64_xor(b); w_local_tee(b, 15);
+            w_global_set(b, rt.g_rng_state);
+            w_local_get(b, 15); w_i64_const(b, 2685821657736338717); w_i64_mul(b);
+            w_i64_const(b, 11); w_i64_shr_u(b); w_f64_convert_i64_u(b);
+            w_f64_const(b, 1.1102230246251565e-16); w_f64_mul(b); w_call(b, rt.fn_box_f64); w_return(b);
+        w_end(b);
+    }
 
     finish_builtin_group(b, wm, rt.fn_call_builtin, objects);
     // ---- Object static & prototype methods ----
@@ -3870,12 +3913,16 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
 
     finish_builtin_group(b, wm, objects, arrays);
     // ---- Array constructors & prototype methods ----
-    emit_generator_methods(b, wm, rt, m);
-    emit_async_generator_methods(b, wm, rt, m);
+    if rt.generators {
+        emit_generator_methods(b, wm, rt, m);
+        emit_async_generator_methods(b, wm, rt, m);
+    }
     emit_async_from_sync(b, wm, rt, m);
     emit_array_iterator_methods(b, wm, rt, m);
-    emit_collection_iterator(b, wm, rt, m, false);
-    emit_collection_iterator(b, wm, rt, m, true);
+    if rt.collections {
+        emit_collection_iterator(b, wm, rt, m, false);
+        emit_collection_iterator(b, wm, rt, m, true);
+    }
     emit_string_iterator(b, wm, rt, m);
     w_bi_case(b, BI_ARR_CTOR);
         w_builtin_proto(b, wm, rt, m, rt.g_arr_proto); w_local_set(b, 10);
@@ -4385,12 +4432,14 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_push_static_str(b, wm, rt, m, "function () { [native code] }"); w_return(b);
     w_end(b);
 
-    w_local_get(b, 0); w_i32_const(b, BI_STACK_CTOR); w_i32_sub(b);
-    w_i32_const(b, BI_DISPOSE_IGNORE - BI_STACK_CTOR); w_i32_le_u(b);
-    w_if(b, WT_VOID);
-        for k in 5 { w_local_get(b, k); }
-        w_call(b, rt.fn_stack); w_return(b);
-    w_end(b);
+    if rt.extended_globals {
+        w_local_get(b, 0); w_i32_const(b, BI_STACK_CTOR); w_i32_sub(b);
+        w_i32_const(b, BI_DISPOSE_IGNORE - BI_STACK_CTOR); w_i32_le_u(b);
+        w_if(b, WT_VOID);
+            for k in 5 { w_local_get(b, k); }
+            w_call(b, rt.fn_stack); w_return(b);
+        w_end(b);
+    }
     w_bi_case(b, BI_MODULE_ABSTRACT);
         w_type_error(b, wm, rt, m, "AbstractModuleSource cannot be constructed");
     w_end(b);
@@ -4483,10 +4532,12 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_end(b);
 
     emit_group_by(b, wm, rt, m);
-    emit_set_algebra(b, wm, rt, m);
-    emit_collection_ctors(b, wm, rt, m);
     emit_collection_hash(wm, rt);
-    emit_collection_methods(b, wm, rt, m);
+    if rt.collections {
+        emit_set_algebra(b, wm, rt, m);
+        emit_collection_ctors(b, wm, rt, m);
+        emit_collection_methods(b, wm, rt, m);
+    }
 
     // ---- Symbol & BigInt & RegExp ----
     w_bi_case(b, BI_SPECIES); w_local_get(b, 1); w_return(b); w_end(b);
@@ -4598,23 +4649,25 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_end(b);
         w_big_ptr(b, 15); w_local_get(b, 12); w_call(b, rt.fn_bigint_to_str); w_return(b);
     w_end(b);
-    rx_between(b, 0, BI_REGEX_FLAGS, BI_REGEX_FLAG + 7);
-    w_if(b, WT_VOID); w_regex_accessors(b, wm, rt, m); w_end(b);
-    w_bi_case(b, BI_REGEX_TO_STR);
-        w_is_objlike_local(b, 1); w_i32_eqz(b);
-        w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected object"); w_end(b);
-        w_push_static_str(b, wm, rt, m, "/");
-        w_local_get(b, 1); w_push_static_str(b, wm, rt, m, "source"); w_call(b, rt.fn_prop_get); w_call(b, rt.fn_to_str); w_call(b, rt.fn_str_concat);
-        w_push_static_str(b, wm, rt, m, "/"); w_call(b, rt.fn_str_concat);
-        w_local_get(b, 1); w_push_static_str(b, wm, rt, m, "flags"); w_call(b, rt.fn_prop_get); w_call(b, rt.fn_to_str); w_call(b, rt.fn_str_concat);
-        w_return(b);
-    w_end(b);
-    rx_legacy(b, wm, rt, m);
-    w_bi_case(b, BI_REGEX_EXEC);
-        w_local_get(b, 1); w_bi_arg(b, 0); w_call(b, rt.fn_regex_exec); w_return(b);
-    w_end(b);
-    w_is_op(b, BI_REGEX_TEST); w_is_op(b, BI_REGEX_MATCH); w_i32_or(b); w_is_op(b, BI_REGEX_SEARCH); w_i32_or(b);
-    w_if(b, WT_VOID); w_regex_match_search(b, wm, rt, m); w_end(b);
+    if rt.regex {
+        rx_between(b, 0, BI_REGEX_FLAGS, BI_REGEX_FLAG + 7);
+        w_if(b, WT_VOID); w_regex_accessors(b, wm, rt, m); w_end(b);
+        w_bi_case(b, BI_REGEX_TO_STR);
+            w_is_objlike_local(b, 1); w_i32_eqz(b);
+            w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected object"); w_end(b);
+            w_push_static_str(b, wm, rt, m, "/");
+            w_local_get(b, 1); w_push_static_str(b, wm, rt, m, "source"); w_call(b, rt.fn_prop_get); w_call(b, rt.fn_to_str); w_call(b, rt.fn_str_concat);
+            w_push_static_str(b, wm, rt, m, "/"); w_call(b, rt.fn_str_concat);
+            w_local_get(b, 1); w_push_static_str(b, wm, rt, m, "flags"); w_call(b, rt.fn_prop_get); w_call(b, rt.fn_to_str); w_call(b, rt.fn_str_concat);
+            w_return(b);
+        w_end(b);
+        rx_legacy(b, wm, rt, m);
+        w_bi_case(b, BI_REGEX_EXEC);
+            w_local_get(b, 1); w_bi_arg(b, 0); w_call(b, rt.fn_regex_exec); w_return(b);
+        w_end(b);
+        w_is_op(b, BI_REGEX_TEST); w_is_op(b, BI_REGEX_MATCH); w_i32_or(b); w_is_op(b, BI_REGEX_SEARCH); w_i32_or(b);
+        w_if(b, WT_VOID); w_regex_match_search(b, wm, rt, m); w_end(b);
+    }
 
     // ---- Promise ----
     w_local_get(b, 0); w_i32_const(b, BI_PROMISE_RESOLVE); w_i32_sub(b);
@@ -4732,157 +4785,159 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_end(b);
 
     finish_builtin_group(b, wm, json, buffers);
-    // ---- ArrayBuffer & TypedArrays ----
-    emit_buffer_methods(b, wm, rt, m);
-    w_finalization_registry(b, wm, rt, m);
-    w_bi_case(b, BI_WEAK_REF);
-        w_local_get(b, 4); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
-        w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "WeakRef requires new"); w_end(b);
-        w_bi_arg(b, 0); w_local_set(b, 15);
-        w_require_weak_target(b, wm, rt, m, 15);
-        w_builtin_proto(b, wm, rt, m, rt.g_weak_ref_proto);
-        w_call(b, rt.fn_new_obj); w_local_tee(b, 19); w_i32_wrap_i64(b); w_local_set(b, 9);
-        w_local_get(b, 9); w_i32_const(b, OK_WEAK_REF); w_i32_store(b, 0);
-        w_gc_kind(b, 9, GC_WEAK);
-        // As with WeakMap, no target is reclaimed until the heap collects.
-        w_local_get(b, 9); w_local_get(b, 15); w_i64_store(b, 32);
-        w_local_get(b, 19); w_return(b);
-    w_end(b);
-    w_bi_case(b, BI_DEREF);
-        w_collection_brand(b, wm, rt, m, OK_WEAK_REF);
-        w_local_get(b, 9); w_i64_load(b, 32); w_return(b);
-    w_end(b);
-    w_bi_case(b, BI_TARR_ABSTRACT); w_type_error(b, wm, rt, m, "TypedArray is abstract"); w_end(b);
-    w_bi_case(b, BI_TARR_TAG);
-        w_has_tag_local(b, 1, TAG_OBJ);
-        w_if(b, WT_VOID);
-            w_local_get(b, 1); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 0); w_i32_const(b, OK_TARR); w_i32_eq(b);
+    if rt.extended_globals {
+        // ---- ArrayBuffer & TypedArrays ----
+        emit_buffer_methods(b, wm, rt, m);
+        w_finalization_registry(b, wm, rt, m);
+        w_bi_case(b, BI_WEAK_REF);
+            w_local_get(b, 4); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
+            w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "WeakRef requires new"); w_end(b);
+            w_bi_arg(b, 0); w_local_set(b, 15);
+            w_require_weak_target(b, wm, rt, m, 15);
+            w_builtin_proto(b, wm, rt, m, rt.g_weak_ref_proto);
+            w_call(b, rt.fn_new_obj); w_local_tee(b, 19); w_i32_wrap_i64(b); w_local_set(b, 9);
+            w_local_get(b, 9); w_i32_const(b, OK_WEAK_REF); w_i32_store(b, 0);
+            w_gc_kind(b, 9, GC_WEAK);
+            // As with WeakMap, no target is reclaimed until the heap collects.
+            w_local_get(b, 9); w_local_get(b, 15); w_i64_store(b, 32);
+            w_local_get(b, 19); w_return(b);
+        w_end(b);
+        w_bi_case(b, BI_DEREF);
+            w_collection_brand(b, wm, rt, m, OK_WEAK_REF);
+            w_local_get(b, 9); w_i64_load(b, 32); w_return(b);
+        w_end(b);
+        w_bi_case(b, BI_TARR_ABSTRACT); w_type_error(b, wm, rt, m, "TypedArray is abstract"); w_end(b);
+        w_bi_case(b, BI_TARR_TAG);
+            w_has_tag_local(b, 1, TAG_OBJ);
             w_if(b, WT_VOID);
-                w_local_get(b, 9); w_i32_load(b, 28); w_local_set(b, 12);
-                for i in TAK_COUNT {
-                    w_local_get(b, 12); w_i32_const(b, i + 1); w_i32_eq(b);
-                    w_if(b, WT_VOID); w_push_static_str(b, wm, rt, m, typed_name(i + 1)); w_return(b); w_end(b);
-                }
+                w_local_get(b, 1); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 0); w_i32_const(b, OK_TARR); w_i32_eq(b);
+                w_if(b, WT_VOID);
+                    w_local_get(b, 9); w_i32_load(b, 28); w_local_set(b, 12);
+                    for i in TAK_COUNT {
+                        w_local_get(b, 12); w_i32_const(b, i + 1); w_i32_eq(b);
+                        w_if(b, WT_VOID); w_push_static_str(b, wm, rt, m, typed_name(i + 1)); w_return(b); w_end(b);
+                    }
+                w_end(b);
             w_end(b);
+            w_i64_const(b, JS_UNDEF); w_return(b);
         w_end(b);
-        w_i64_const(b, JS_UNDEF); w_return(b);
-    w_end(b);
-    w_local_get(b, 0); w_i32_const(b, BI_TARR_CTOR_BASE); w_i32_sub(b); w_i32_const(b, TAK_COUNT); w_i32_lt_u(b);
-    w_if(b, WT_VOID);
-        w_local_get(b, 4); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
-        w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Typed array constructor requires new"); w_end(b);
-        w_local_get(b, 0); w_i32_const(b, BI_TARR_CTOR_BASE - 1); w_i32_sub(b); w_local_set(b, 12);
-        // Only a primitive length undergoes ToIndex before the
-        // newTarget.prototype lookup. Objects are handled afterwards.
-        w_bi_arg(b, 0); w_local_set(b, 15);
-        w_is_objlike_local(b, 15); w_i32_eqz(b);
-        w_if(b, WT_VOID); w_local_get(b, 15); buffer_index(b, wm, rt, m); w_local_set(b, 8); w_end(b);
-        // Change-by-copy and default species call this helper with a
-        // null newTarget to request the current realm's intrinsic.
-        w_local_get(b, 4); w_i64_const(b, JS_NULL); w_i64_eq(b);
-        w_if(b, WT_I64); w_i64_const(b, JS_UNDEF);
-        w_else(b);
-            w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get);
-        w_end(b); w_local_set(b, 20);
-        w_is_objlike_local(b, 20); w_i32_eqz(b);
+        w_local_get(b, 0); w_i32_const(b, BI_TARR_CTOR_BASE); w_i32_sub(b); w_i32_const(b, TAK_COUNT); w_i32_lt_u(b);
         w_if(b, WT_VOID);
-            // The typed array prototypes occupy consecutive realm slots.
+            w_local_get(b, 4); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
+            w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Typed array constructor requires new"); w_end(b);
+            w_local_get(b, 0); w_i32_const(b, BI_TARR_CTOR_BASE - 1); w_i32_sub(b); w_local_set(b, 12);
+            // Only a primitive length undergoes ToIndex before the
+            // newTarget.prototype lookup. Objects are handled afterwards.
+            w_bi_arg(b, 0); w_local_set(b, 15);
+            w_is_objlike_local(b, 15); w_i32_eqz(b);
+            w_if(b, WT_VOID); w_local_get(b, 15); buffer_index(b, wm, rt, m); w_local_set(b, 8); w_end(b);
+            // Change-by-copy and default species call this helper with a
+            // null newTarget to request the current realm's intrinsic.
             w_local_get(b, 4); w_i64_const(b, JS_NULL); w_i64_eq(b);
-            w_if(b, WT_I32); w_global_get(b, rt.g_realm);
-            w_else(b); w_local_get(b, 4); w_i32_wrap_i64(b); w_call(b, rt.fn_function_realm); w_end(b);
-            w_local_get(b, 12); w_i32_const(b, 2); w_i32_shl(b); w_i32_add(b);
-            w_i32_load(b, (rt.g_tarr_first - 1 - rt.g_global_obj) * 4); w_i64_extend_i32_u(b); w_local_set(b, 20);
-        w_end(b);
-        w_typed_size(b, 12); w_local_set(b, 7);
-        w_is_objlike_local(b, 15);
-        w_if(b, WT_I32);
-            w_local_get(b, 15); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 0); w_i32_const(b, OK_ABUF); w_i32_eq(b);
-        w_else(b); w_i32_const(b, 0); w_end(b);
-        w_if(b, WT_VOID);
-            // Buffer-backed views share storage. Local 6 holds the byte offset.
-            w_bi_arg(b, 1); buffer_index(b, wm, rt, m); w_local_tee(b, 6); w_local_get(b, 7); w_i32_rem_u(b);
-            w_if(b, WT_VOID); buffer_range_error(b, wm, rt, m); w_end(b);
-            w_bi_arg(b, 2); w_local_tee(b, 17); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
-            w_if(b, WT_VOID); w_local_get(b, 17); buffer_index(b, wm, rt, m); w_local_set(b, 8); w_end(b);
-            buffer_attached(b, wm, rt, m);
-            w_local_get(b, 6); w_local_get(b, 9); w_i32_load(b, 24); w_i32_gt_u(b);
-            w_if(b, WT_VOID); buffer_range_error(b, wm, rt, m); w_end(b);
-            w_local_get(b, 9); w_i32_load(b, 24); w_local_get(b, 6); w_i32_sub(b); w_local_set(b, 11);
-            w_local_get(b, 17); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
+            w_if(b, WT_I64); w_i64_const(b, JS_UNDEF);
+            w_else(b);
+                w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get);
+            w_end(b); w_local_set(b, 20);
+            w_is_objlike_local(b, 20); w_i32_eqz(b);
             w_if(b, WT_VOID);
-                w_local_get(b, 9); w_i32_load(b, 20); w_i32_const(b, OF_RESIZABLE); w_i32_and(b);
-                w_if(b, WT_VOID); w_i32_const(b, -1); w_local_set(b, 8);
+                // The typed array prototypes occupy consecutive realm slots.
+                w_local_get(b, 4); w_i64_const(b, JS_NULL); w_i64_eq(b);
+                w_if(b, WT_I32); w_global_get(b, rt.g_realm);
+                w_else(b); w_local_get(b, 4); w_i32_wrap_i64(b); w_call(b, rt.fn_function_realm); w_end(b);
+                w_local_get(b, 12); w_i32_const(b, 2); w_i32_shl(b); w_i32_add(b);
+                w_i32_load(b, (rt.g_tarr_first - 1 - rt.g_global_obj) * 4); w_i64_extend_i32_u(b); w_local_set(b, 20);
+            w_end(b);
+            w_typed_size(b, 12); w_local_set(b, 7);
+            w_is_objlike_local(b, 15);
+            w_if(b, WT_I32);
+                w_local_get(b, 15); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 0); w_i32_const(b, OK_ABUF); w_i32_eq(b);
+            w_else(b); w_i32_const(b, 0); w_end(b);
+            w_if(b, WT_VOID);
+                // Buffer-backed views share storage. Local 6 holds the byte offset.
+                w_bi_arg(b, 1); buffer_index(b, wm, rt, m); w_local_tee(b, 6); w_local_get(b, 7); w_i32_rem_u(b);
+                w_if(b, WT_VOID); buffer_range_error(b, wm, rt, m); w_end(b);
+                w_bi_arg(b, 2); w_local_tee(b, 17); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
+                w_if(b, WT_VOID); w_local_get(b, 17); buffer_index(b, wm, rt, m); w_local_set(b, 8); w_end(b);
+                buffer_attached(b, wm, rt, m);
+                w_local_get(b, 6); w_local_get(b, 9); w_i32_load(b, 24); w_i32_gt_u(b);
+                w_if(b, WT_VOID); buffer_range_error(b, wm, rt, m); w_end(b);
+                w_local_get(b, 9); w_i32_load(b, 24); w_local_get(b, 6); w_i32_sub(b); w_local_set(b, 11);
+                w_local_get(b, 17); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
+                w_if(b, WT_VOID);
+                    w_local_get(b, 9); w_i32_load(b, 20); w_i32_const(b, OF_RESIZABLE); w_i32_and(b);
+                    w_if(b, WT_VOID); w_i32_const(b, -1); w_local_set(b, 8);
+                    w_else(b);
+                        w_local_get(b, 11); w_local_get(b, 7); w_i32_rem_u(b);
+                        w_if(b, WT_VOID); buffer_range_error(b, wm, rt, m); w_end(b);
+                        w_local_get(b, 11); w_local_get(b, 7); w_i32_div_u(b); w_local_set(b, 8);
+                    w_end(b);
                 w_else(b);
-                    w_local_get(b, 11); w_local_get(b, 7); w_i32_rem_u(b);
+                    w_local_get(b, 8); w_local_get(b, 11); w_local_get(b, 7); w_i32_div_u(b); w_i32_gt_u(b);
                     w_if(b, WT_VOID); buffer_range_error(b, wm, rt, m); w_end(b);
-                    w_local_get(b, 11); w_local_get(b, 7); w_i32_div_u(b); w_local_set(b, 8);
                 w_end(b);
             w_else(b);
-                w_local_get(b, 8); w_local_get(b, 11); w_local_get(b, 7); w_i32_div_u(b); w_i32_gt_u(b);
-                w_if(b, WT_VOID); buffer_range_error(b, wm, rt, m); w_end(b);
-            w_end(b);
-        w_else(b);
-            w_is_objlike_local(b, 15);
-            w_if(b, WT_VOID);
-                w_local_get(b, 15); w_i64_const(b, TAG_SYM | SYM_ITERATOR); w_call(b, rt.fn_prop_get); w_local_set(b, 17);
-                w_has_method(b, wm, rt, m, 17);
+                w_is_objlike_local(b, 15);
                 w_if(b, WT_VOID);
-                    w_local_get(b, 15); w_local_get(b, 17); w_call(b, rt.fn_collect_iter); w_local_set(b, 16);
-                w_else(b); w_local_get(b, 15); w_local_set(b, 16); w_end(b);
-                w_arraylike_length(b, wm, rt, m, 16); w_local_set(b, 8);
-                w_i32_const(b, 1); w_local_set(b, 13);
+                    w_local_get(b, 15); w_i64_const(b, TAG_SYM | SYM_ITERATOR); w_call(b, rt.fn_prop_get); w_local_set(b, 17);
+                    w_has_method(b, wm, rt, m, 17);
+                    w_if(b, WT_VOID);
+                        w_local_get(b, 15); w_local_get(b, 17); w_call(b, rt.fn_collect_iter); w_local_set(b, 16);
+                    w_else(b); w_local_get(b, 15); w_local_set(b, 16); w_end(b);
+                    w_arraylike_length(b, wm, rt, m, 16); w_local_set(b, 8);
+                    w_i32_const(b, 1); w_local_set(b, 13);
+                w_end(b);
+                w_local_get(b, 8); w_i32_const(b, 268435456); w_local_get(b, 7); w_i32_div_u(b); w_i32_gt_u(b);
+                w_if(b, WT_VOID); buffer_range_error(b, wm, rt, m); w_end(b);
+                w_local_get(b, 8); w_local_get(b, 7); w_i32_mul(b); w_local_set(b, 11);
+                w_global_get(b, rt.g_abuf_proto); w_call(b, rt.fn_new_obj); w_local_tee(b, 15); w_i32_wrap_i64(b); w_local_set(b, 9);
+                w_local_get(b, 9); w_i32_const(b, OK_ABUF); w_i32_store(b, 0);
+                w_local_get(b, 9); w_local_get(b, 11); w_i32_store(b, 24);
+                w_local_get(b, 9); w_local_get(b, 11); w_call(b, rt.fn_alloc); w_i32_store(b, 28);
+                w_local_get(b, 9); w_local_get(b, 11); w_i32_store(b, 32);
             w_end(b);
-            w_local_get(b, 8); w_i32_const(b, 268435456); w_local_get(b, 7); w_i32_div_u(b); w_i32_gt_u(b);
-            w_if(b, WT_VOID); buffer_range_error(b, wm, rt, m); w_end(b);
-            w_local_get(b, 8); w_local_get(b, 7); w_i32_mul(b); w_local_set(b, 11);
-            w_global_get(b, rt.g_abuf_proto); w_call(b, rt.fn_new_obj); w_local_tee(b, 15); w_i32_wrap_i64(b); w_local_set(b, 9);
-            w_local_get(b, 9); w_i32_const(b, OK_ABUF); w_i32_store(b, 0);
-            w_local_get(b, 9); w_local_get(b, 11); w_i32_store(b, 24);
-            w_local_get(b, 9); w_local_get(b, 11); w_call(b, rt.fn_alloc); w_i32_store(b, 28);
-            w_local_get(b, 9); w_local_get(b, 11); w_i32_store(b, 32);
+            w_local_get(b, 9); w_i32_load(b, 28); w_local_get(b, 6); w_i32_add(b); w_local_set(b, 10);
+            w_local_get(b, 20); w_i32_wrap_i64(b);
+            w_call(b, rt.fn_new_obj); w_local_tee(b, 19); w_i32_wrap_i64(b); w_local_set(b, 9);
+            w_local_get(b, 9); w_i32_const(b, OK_TARR); w_i32_store(b, 0);
+            w_local_get(b, 9); w_local_get(b, 8); w_i32_store(b, 24);
+            w_local_get(b, 9); w_local_get(b, 12); w_i32_store(b, 28);
+            w_local_get(b, 9); w_local_get(b, 10); w_i32_store(b, 32);
+            w_local_get(b, 9); w_local_get(b, 6); w_i32_store(b, 36);
+            w_local_get(b, 9); w_local_get(b, 15); w_i64_store(b, 40);
+            w_local_get(b, 13);
+            w_if(b, WT_VOID);
+                w_i32_const(b, 0); w_local_set(b, 5);
+                w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                    w_local_get(b, 5); w_local_get(b, 8); w_i32_ge_u(b); w_br_if(b, 1);
+                    w_local_get(b, 19); w_local_get(b, 5); w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64);
+                    w_local_get(b, 16); w_local_get(b, 5); w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64); w_call(b, rt.fn_prop_get);
+                    w_i32_const(b, 0); w_call(b, rt.fn_prop_set); w_drop(b);
+                    w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5); w_br(b, 0);
+                w_end(b); w_end(b);
+            w_end(b);
+            w_local_get(b, 19); w_return(b);
         w_end(b);
-        w_local_get(b, 9); w_i32_load(b, 28); w_local_get(b, 6); w_i32_add(b); w_local_set(b, 10);
-        w_local_get(b, 20); w_i32_wrap_i64(b);
-        w_call(b, rt.fn_new_obj); w_local_tee(b, 19); w_i32_wrap_i64(b); w_local_set(b, 9);
-        w_local_get(b, 9); w_i32_const(b, OK_TARR); w_i32_store(b, 0);
-        w_local_get(b, 9); w_local_get(b, 8); w_i32_store(b, 24);
-        w_local_get(b, 9); w_local_get(b, 12); w_i32_store(b, 28);
-        w_local_get(b, 9); w_local_get(b, 10); w_i32_store(b, 32);
-        w_local_get(b, 9); w_local_get(b, 6); w_i32_store(b, 36);
-        w_local_get(b, 9); w_local_get(b, 15); w_i64_store(b, 40);
-        w_local_get(b, 13);
+        w_local_get(b, 0); w_i32_const(b, BI_TARR_LENGTH); w_i32_sub(b); w_i32_const(b, 3); w_i32_le_u(b);
         w_if(b, WT_VOID);
-            w_i32_const(b, 0); w_local_set(b, 5);
-            w_block(b, WT_VOID); w_loop(b, WT_VOID);
-                w_local_get(b, 5); w_local_get(b, 8); w_i32_ge_u(b); w_br_if(b, 1);
-                w_local_get(b, 19); w_local_get(b, 5); w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64);
-                w_local_get(b, 16); w_local_get(b, 5); w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64); w_call(b, rt.fn_prop_get);
-                w_i32_const(b, 0); w_call(b, rt.fn_prop_set); w_drop(b);
-                w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5); w_br(b, 0);
-            w_end(b); w_end(b);
+            buffer_brand(b, wm, rt, m, 1, 9, OK_TARR);
+            w_bi_case(b, BI_TARR_BUFFER); w_local_get(b, 9); w_i64_load(b, 40); w_return(b); w_end(b);
+            w_local_get(b, 9); w_call(b, rt.fn_typed_length); w_local_tee(b, 8); w_i32_const(b, 0); w_i32_lt_s(b);
+            w_if(b, WT_VOID); w_i64_const(b, 0); w_return(b); w_end(b);
+            w_bi_case(b, BI_TARR_OFFSET); w_local_get(b, 9); w_i32_load(b, 36); buffer_result(b, rt); w_end(b);
+            w_bi_case(b, BI_TARR_BYTES);
+                w_local_get(b, 9); w_i32_load(b, 28); w_local_set(b, 12);
+                w_local_get(b, 8); w_typed_size(b, 12); w_i32_mul(b); buffer_result(b, rt);
+            w_end(b);
+            w_local_get(b, 8); buffer_result(b, rt);
         w_end(b);
-        w_local_get(b, 19); w_return(b);
-    w_end(b);
-    w_local_get(b, 0); w_i32_const(b, BI_TARR_LENGTH); w_i32_sub(b); w_i32_const(b, 3); w_i32_le_u(b);
-    w_if(b, WT_VOID);
-        buffer_brand(b, wm, rt, m, 1, 9, OK_TARR);
-        w_bi_case(b, BI_TARR_BUFFER); w_local_get(b, 9); w_i64_load(b, 40); w_return(b); w_end(b);
-        w_local_get(b, 9); w_call(b, rt.fn_typed_length); w_local_tee(b, 8); w_i32_const(b, 0); w_i32_lt_s(b);
-        w_if(b, WT_VOID); w_i64_const(b, 0); w_return(b); w_end(b);
-        w_bi_case(b, BI_TARR_OFFSET); w_local_get(b, 9); w_i32_load(b, 36); buffer_result(b, rt); w_end(b);
-        w_bi_case(b, BI_TARR_BYTES);
-            w_local_get(b, 9); w_i32_load(b, 28); w_local_set(b, 12);
-            w_local_get(b, 8); w_typed_size(b, 12); w_i32_mul(b); buffer_result(b, rt);
-        w_end(b);
-        w_local_get(b, 8); buffer_result(b, rt);
-    w_end(b);
-    emit_typed_writes(b, wm, rt, m);
-    emit_typed_slice(b, wm, rt, m);
-    emit_typed_factories(b, wm, rt, m);
-    emit_typed_copy(b, wm, rt, m);
-    emit_typed_callbacks(b, wm, rt, m);
-    emit_typed_search(b, wm, rt, m);
-    emit_typed_reorder(b, wm, rt, m);
+        emit_typed_writes(b, wm, rt, m);
+        emit_typed_slice(b, wm, rt, m);
+        emit_typed_factories(b, wm, rt, m);
+        emit_typed_copy(b, wm, rt, m);
+        emit_typed_callbacks(b, wm, rt, m);
+        emit_typed_search(b, wm, rt, m);
+        emit_typed_reorder(b, wm, rt, m);
+    }
 
     w_is_op(b, BI_ENCODE_URI_COMP); w_is_op(b, BI_DECODE_URI_COMP); w_i32_or(b);
     w_local_get(b, 0); w_i32_const(b, BI_ENCODE_URI); w_i32_sub(b); w_i32_const(b, BI_UNESCAPE - BI_ENCODE_URI); w_i32_le_u(b); w_i32_or(b);
@@ -4891,70 +4946,72 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 15); w_i32_wrap_i64(b); w_local_get(b, 0); w_call(b, rt.fn_uri); w_return(b);
     w_end(b);
 
-    // ---- Proxy & Reflect ----
-    w_bi_case(b, BI_PROXY_CTOR);
-        w_local_get(b, 4); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
-        w_if(b, WT_VOID);
-            w_i32_const(b, 1); w_push_static_str(b, wm, rt, m, "Constructor Proxy requires 'new'");
-            w_call(b, rt.fn_throw_err);
+    if rt.extended_globals {
+        // ---- Proxy & Reflect ----
+        w_bi_case(b, BI_PROXY_CTOR);
+            w_local_get(b, 4); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
+            w_if(b, WT_VOID);
+                w_i32_const(b, 1); w_push_static_str(b, wm, rt, m, "Constructor Proxy requires 'new'");
+                w_call(b, rt.fn_throw_err);
+            w_end(b);
+            w_bi_arg(b, 0); w_local_set(b, 15); // target
+            w_bi_arg(b, 1); w_local_set(b, 16); // handler
+            w_is_objlike_local(b, 15); w_is_objlike_local(b, 16); w_i32_and(b); w_i32_eqz(b);
+            w_if(b, WT_VOID);
+                w_i32_const(b, 1); w_push_static_str(b, wm, rt, m, "Cannot create proxy with a non-object as target or handler");
+                w_call(b, rt.fn_throw_err);
+            w_end(b);
+            w_i32_const(b, 48); w_call(b, rt.fn_alloc); w_local_set(b, 9);
+            w_local_get(b, 9); w_i32_const(b, OK_PROXY); w_i32_store(b, 0);
+            w_local_get(b, 9); w_local_get(b, 15); w_i32_wrap_i64(b); w_i32_load(b, 20);
+            w_i32_const(b, OF_NO_CTOR); w_i32_and(b); w_i32_store(b, 20);
+            w_local_get(b, 9); w_local_get(b, 15); w_i32_wrap_i64(b); w_i32_load(b, 4); w_i32_store(b, 4);
+            w_local_get(b, 9); w_local_get(b, 15); w_i64_store(b, 32);
+            w_local_get(b, 9); w_local_get(b, 16); w_i64_store(b, 40);
+            w_has_tag_local(b, 15, TAG_FN);
+            w_if(b, WT_I64);
+                w_local_get(b, 9); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
+            w_else(b);
+                w_local_get(b, 9); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
+            w_end(b);
+            w_return(b);
         w_end(b);
-        w_bi_arg(b, 0); w_local_set(b, 15); // target
-        w_bi_arg(b, 1); w_local_set(b, 16); // handler
-        w_is_objlike_local(b, 15); w_is_objlike_local(b, 16); w_i32_and(b); w_i32_eqz(b);
-        w_if(b, WT_VOID);
-            w_i32_const(b, 1); w_push_static_str(b, wm, rt, m, "Cannot create proxy with a non-object as target or handler");
-            w_call(b, rt.fn_throw_err);
+        w_bi_case(b, BI_PROXY_REVOCABLE);
+            w_bi_arg(b, 0); w_local_set(b, 15);
+            w_bi_arg(b, 1); w_local_set(b, 16);
+            w_global_get(b, rt.g_arg_sp); w_local_tee(b, 11);
+            w_local_get(b, 15); w_i64_store(b, 0);
+            w_local_get(b, 11); w_local_get(b, 16); w_i64_store(b, 8);
+            w_local_get(b, 11); w_i32_const(b, 16); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
+            w_i32_const(b, BI_PROXY_CTOR); w_i64_const(b, JS_UNDEF); w_local_get(b, 11); w_i32_const(b, 2); w_i64_const(b, JS_TRUE);
+            w_call(b, rt.fn_call_builtin); w_local_set(b, 18); // proxy
+            // Create revoke function bound to `proxy` (local 18) via BI_FN_BIND!
+            w_i32_const(b, 0); w_i32_const(b, 0); w_i32_const(b, 0); w_i32_const(b, BI_PROXY_REVOKE_CB);
+            w_call(b, rt.fn_new_fn); w_local_set(b, 19);
+            w_local_get(b, 11); w_local_get(b, 18); w_i64_store(b, 0);
+            w_i32_const(b, BI_FN_BIND); w_local_get(b, 19); w_local_get(b, 11); w_i32_const(b, 1); w_i64_const(b, JS_UNDEF);
+            w_call(b, rt.fn_call_builtin); w_local_set(b, 19);
+            w_local_get(b, 11); w_global_set(b, rt.g_arg_sp);
+            w_local_get(b, 19); w_i32_wrap_i64(b); w_local_tee(b, 9);
+            w_local_get(b, 9); w_i32_load(b, 20); w_i32_const(b, OF_NO_CTOR); w_i32_or(b); w_i32_store(b, 20);
+            w_local_get(b, 9); w_push_static_str_atom(b, wm, rt, m, ATOM_LENGTH); w_i64_const(b, 0);
+            w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+            w_local_get(b, 9); w_push_static_str_atom(b, wm, rt, m, ATOM_NAME); w_push_static_str(b, wm, rt, m, "");
+            w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+            w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_local_tee(b, 20); w_i32_wrap_i64(b); w_local_set(b, 9);
+            w_local_get(b, 9); w_push_static_str(b, wm, rt, m, "proxy"); w_local_get(b, 18); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
+            w_local_get(b, 9); w_push_static_str(b, wm, rt, m, "revoke"); w_local_get(b, 19); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
+            w_local_get(b, 20); w_return(b);
         w_end(b);
-        w_i32_const(b, 48); w_call(b, rt.fn_alloc); w_local_set(b, 9);
-        w_local_get(b, 9); w_i32_const(b, OK_PROXY); w_i32_store(b, 0);
-        w_local_get(b, 9); w_local_get(b, 15); w_i32_wrap_i64(b); w_i32_load(b, 20);
-        w_i32_const(b, OF_NO_CTOR); w_i32_and(b); w_i32_store(b, 20);
-        w_local_get(b, 9); w_local_get(b, 15); w_i32_wrap_i64(b); w_i32_load(b, 4); w_i32_store(b, 4);
-        w_local_get(b, 9); w_local_get(b, 15); w_i64_store(b, 32);
-        w_local_get(b, 9); w_local_get(b, 16); w_i64_store(b, 40);
-        w_has_tag_local(b, 15, TAG_FN);
-        w_if(b, WT_I64);
-            w_local_get(b, 9); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
-        w_else(b);
-            w_local_get(b, 9); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
+        w_bi_case(b, BI_PROXY_REVOKE_CB);
+            w_is_objlike_local(b, 1);
+            w_if(b, WT_VOID);
+                w_local_get(b, 1); w_i32_wrap_i64(b); w_local_tee(b, 9);
+                w_local_get(b, 9); w_i32_load(b, 20); w_i32_const(b, OF_PROXY_REVOKED); w_i32_or(b); w_i32_store(b, 20);
+            w_end(b);
+            w_i64_const(b, JS_UNDEF); w_return(b);
         w_end(b);
-        w_return(b);
-    w_end(b);
-    w_bi_case(b, BI_PROXY_REVOCABLE);
-        w_bi_arg(b, 0); w_local_set(b, 15);
-        w_bi_arg(b, 1); w_local_set(b, 16);
-        w_global_get(b, rt.g_arg_sp); w_local_tee(b, 11);
-        w_local_get(b, 15); w_i64_store(b, 0);
-        w_local_get(b, 11); w_local_get(b, 16); w_i64_store(b, 8);
-        w_local_get(b, 11); w_i32_const(b, 16); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
-        w_i32_const(b, BI_PROXY_CTOR); w_i64_const(b, JS_UNDEF); w_local_get(b, 11); w_i32_const(b, 2); w_i64_const(b, JS_TRUE);
-        w_call(b, rt.fn_call_builtin); w_local_set(b, 18); // proxy
-        // Create revoke function bound to `proxy` (local 18) via BI_FN_BIND!
-        w_i32_const(b, 0); w_i32_const(b, 0); w_i32_const(b, 0); w_i32_const(b, BI_PROXY_REVOKE_CB);
-        w_call(b, rt.fn_new_fn); w_local_set(b, 19);
-        w_local_get(b, 11); w_local_get(b, 18); w_i64_store(b, 0);
-        w_i32_const(b, BI_FN_BIND); w_local_get(b, 19); w_local_get(b, 11); w_i32_const(b, 1); w_i64_const(b, JS_UNDEF);
-        w_call(b, rt.fn_call_builtin); w_local_set(b, 19);
-        w_local_get(b, 11); w_global_set(b, rt.g_arg_sp);
-        w_local_get(b, 19); w_i32_wrap_i64(b); w_local_tee(b, 9);
-        w_local_get(b, 9); w_i32_load(b, 20); w_i32_const(b, OF_NO_CTOR); w_i32_or(b); w_i32_store(b, 20);
-        w_local_get(b, 9); w_push_static_str_atom(b, wm, rt, m, ATOM_LENGTH); w_i64_const(b, 0);
-        w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
-        w_local_get(b, 9); w_push_static_str_atom(b, wm, rt, m, ATOM_NAME); w_push_static_str(b, wm, rt, m, "");
-        w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
-        w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_local_tee(b, 20); w_i32_wrap_i64(b); w_local_set(b, 9);
-        w_local_get(b, 9); w_push_static_str(b, wm, rt, m, "proxy"); w_local_get(b, 18); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
-        w_local_get(b, 9); w_push_static_str(b, wm, rt, m, "revoke"); w_local_get(b, 19); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
-        w_local_get(b, 20); w_return(b);
-    w_end(b);
-    w_bi_case(b, BI_PROXY_REVOKE_CB);
-        w_is_objlike_local(b, 1);
-        w_if(b, WT_VOID);
-            w_local_get(b, 1); w_i32_wrap_i64(b); w_local_tee(b, 9);
-            w_local_get(b, 9); w_i32_load(b, 20); w_i32_const(b, OF_PROXY_REVOKED); w_i32_or(b); w_i32_store(b, 20);
-        w_end(b);
-        w_i64_const(b, JS_UNDEF); w_return(b);
-    w_end(b);
+    }
     w_bi_case(b, BI_REFLECT_GET);
         w_bi_arg(b, 0); w_local_set(b, 15);
         w_is_objlike_local(b, 15); w_i32_eqz(b);

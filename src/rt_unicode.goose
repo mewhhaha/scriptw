@@ -70,19 +70,21 @@ fn emit_case_context(wm: WasmModule&, rt: const RtPlan&) {
     wm_set_func_body(wm, rt.fn_case_context, 4, 0, 0, b[..]);
 }
 
-fn emit_unicode_tables(wm: WasmModule&, rt: RtPlan&, m: Model&) {
+fn emit_unicode_tables(wm: WasmModule&, rt: RtPlan&, m: Model&, normalize: bool) {
     var bytes: u8[>..] = [];
     rt.uc_context = rt.data_end; unicode_context(bytes);
     rt.uc_lower = rt.data_end + bytes.len; unicode_lower(bytes);
     rt.uc_upper = rt.data_end + bytes.len; unicode_upper(bytes);
     rt.uc_expansions = rt.data_end + bytes.len; unicode_expansions(bytes);
-    rt.uc_canonical = rt.data_end + bytes.len; unicode_canonical(bytes);
-    rt.uc_compatibility = rt.data_end + bytes.len; unicode_compatibility(bytes);
-    rt.uc_sequences = rt.data_end + bytes.len; unicode_decompositions(bytes);
-    rt.uc_pairs = rt.data_end + bytes.len; unicode_pairs(bytes);
+    if normalize {
+        rt.uc_canonical = rt.data_end + bytes.len; unicode_canonical(bytes);
+        rt.uc_compatibility = rt.data_end + bytes.len; unicode_compatibility(bytes);
+        rt.uc_sequences = rt.data_end + bytes.len; unicode_decompositions(bytes);
+        rt.uc_pairs = rt.data_end + bytes.len; unicode_pairs(bytes);
+    }
     wm_add_data(wm, rt.data_end, bytes[..]); rt.data_end = rt_align8(rt.data_end + bytes.len);
     emit_unicode_lookup(wm, rt); emit_case_context(wm, rt);
-    emit_uc_compose(wm, rt); emit_normalize(wm, rt, m);
+    if normalize { emit_uc_compose(wm, rt); emit_normalize(wm, rt, m); }
 }
 
 // Canonicalize the entire input before selecting the first language.

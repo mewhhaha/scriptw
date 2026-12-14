@@ -787,6 +787,77 @@ print(transform("a&b"));
         False,
     ),
     (
+        "named_read_after_shape_and_prototype_changes",
+        """
+function read(o) { return o.x; }
+const a = {x: 1}, b = {a: 2, x: 3};
+print(read(a), read(b), read(a));
+for (let i=0; i<80; i++) a["field"+i] = i;
+a.x = 4;
+print(read(a));
+delete a.x;
+Object.setPrototypeOf(a, {x:5});
+print(read(a));
+Object.defineProperty(a, "x", {get() { return this.field7; }});
+print(read(a), read(new Proxy(b, {get(){ return 9; }})));
+function upper(s) { return s.toUpperCase(); }
+function push(v) { return v.push(11); }
+const list = [];
+print(upper("ß"), push(list));
+list.push = x => x * 2;
+print(push(list));
+delete list.push;
+Object.setPrototypeOf(list, {push: x => x + 3});
+Object.defineProperty(String.prototype, "toUpperCase", {get() { return () => String(this) + "!"; }});
+print(push(list), upper("abc"));
+""",
+        False,
+    ),
+    (
+        "realm_declarations_preserve_intrinsics",
+        """
+var Uint8Array, Proxy, Map, Math, RegExp;
+print(new Uint8Array([258])[0], new Map([[1, 2]]).get(1), Math.max(12, 3));
+print(new Proxy({x:1}, {}).x, new RegExp("a").test("abc"));
+""",
+        False,
+    ),
+    (
+        "array_append_guards_and_inherited_index",
+        """
+const a = [1];
+print(a.push(2, 3), a.join(","));
+Object.defineProperty(a, "length", {writable: false});
+try { a.push(4); } catch (e) { print(e.name, a.length); }
+const b = [];
+Object.preventExtensions(b);
+try { b.push(5); } catch (e) { print(e.name, b.length); }
+let observed;
+Object.defineProperty(Array.prototype, "2", {set(v){observed=v;}, configurable:true});
+const c = [0, 1];
+const length = c.push(9, 10);
+delete Array.prototype[2];
+print(length, observed, Object.hasOwn(c,"2"), c[3]);
+""",
+        False,
+    ),
+    (
+        "json_snapshot_keys_before_mutating_hook",
+        """
+const record = {first:1, second:2, deleted:3, last:4};
+print(JSON.stringify(record, (key, value) => {
+  if (key === "first") {
+    delete record.deleted;
+    record.added = 7;
+    Object.defineProperty(record, "second", {get() {return 8;}, enumerable:false});
+  }
+  return value;
+}));
+print(JSON.stringify({z:1, "10":2, "2":3, "":4, [Symbol()]:5}));
+""",
+        False,
+    ),
+    (
         "computed_record_prototype_change",
         """
 function read(key) {

@@ -38,7 +38,9 @@ jobs:
         run: ./build.sh
 
       - name: Run differential, early-error, eval, and minimal-Wasm test suite
-        run: python3 tests/run_tests.py
+        run: |
+          python3 tests/run_tests.py
+          python3 tests/test_cli.py
 
       - name: Verify native and portable embedding, isolation and collection
         run: |

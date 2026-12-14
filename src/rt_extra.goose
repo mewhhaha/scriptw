@@ -224,11 +224,47 @@ fn json_indent(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, frame: i64)
     w_end(b);
 }
 
+// A JSON key list never escapes to user code. For ordinary records with
+// non-index string keys, snapshot only the keys, in insertion order. Values
+// must still be read from the holder after each potentially mutating hook.
+// Return zero for objects that need the full EnumerableOwnProperties path.
+fn emit_json_keys(wm: WasmModule&, rt: const RtPlan&) {
+    var b: u8[>..] = [];
+    // 0 holder, 1 object, 2 cursor, 3 remaining, 4 snapshot, 5 output, 6 key
+    w_block(b, WT_VOID);
+        w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 1); w_i32_load(b, 0); w_br_if(b, 0);
+        w_local_get(b, 1); w_i32_load(b, 8); w_local_set(b, 2);
+        w_local_get(b, 1); w_i32_load(b, 12); w_local_tee(b, 3);
+        w_i32_const(b, 3); w_i32_shl(b); w_i32_const(b, 8); w_i32_add(b); w_call(b, rt.fn_alloc); w_local_tee(b, 4);
+        w_local_get(b, 3); w_i32_store(b, 0);
+        w_local_get(b, 4); w_local_set(b, 5);
+        w_block(b, WT_VOID); w_loop(b, WT_VOID);
+            w_local_get(b, 3); w_i32_eqz(b); w_br_if(b, 1);
+            w_local_get(b, 2); w_i32_load(b, 32); w_i32_const(b, PDF_DEFAULT); w_i32_ne(b); w_br_if(b, 2);
+            w_local_get(b, 2); w_i64_load(b, 0); w_local_set(b, 6);
+            w_has_tag_local(b, 6, TAG_STR); w_i32_eqz(b); w_br_if(b, 2);
+            w_local_get(b, 6); w_i32_wrap_i64(b); w_i32_load(b, 0);
+            w_if(b, WT_VOID);
+                w_local_get(b, 6); w_i32_wrap_i64(b); w_i32_load8_u(b, 8); w_i32_const(b, '0'); w_i32_sub(b);
+                w_i32_const(b, 9); w_i32_le_u(b); w_br_if(b, 3);
+            w_end(b);
+            w_local_get(b, 5); w_local_get(b, 6); w_i64_store(b, 8);
+            w_local_get(b, 5); w_i32_const(b, 8); w_i32_add(b); w_local_set(b, 5);
+            w_local_get(b, 2); w_i32_const(b, PROP_ENTRY_SIZE); w_i32_add(b); w_local_set(b, 2);
+            w_local_get(b, 3); w_i32_const(b, 1); w_i32_sub(b); w_local_set(b, 3); w_br(b, 0);
+        w_end(b); w_end(b);
+        w_local_get(b, 4); w_return(b);
+    w_end(b);
+    w_i32_const(b, 0);
+    wm_set_func_body(wm, rt.fn_json_keys, 5, 1, 0, b[..]);
+}
+
 // Emit separate pre-order serialization and post-order internalization walks.
 // Snapshot keys (or array length) before visiting children. Read each value
 // when reached so an earlier callback can modify later siblings.
 fn emit_json_walk(wm: WasmModule&, rt: RtPlan&, m: Model&, revive: bool) {
     var b: u8[>..] = [];
+    if !revive { emit_json_keys(wm, rt); }
     let fid = if revive { rt.fn_json_revive } else { rt.fn_json_stringify };
     // 0 holder, 1 key, 2 frame. i32: 3 scratch, 4 child frame, 5 array,
     // 6 len, 7 index, 8 emitted count or parse record, 9 pretty. i64: 10 value, 11 keys,
@@ -294,14 +330,35 @@ fn emit_json_walk(wm: WasmModule&, rt: RtPlan&, m: Model&, revive: bool) {
         w_local_get(b, 4); w_local_get(b, 2); w_i32_store(b, 0);
         w_local_get(b, 4); w_local_get(b, 10); w_i64_store(b, 8);
         if revive { w_local_get(b, 4); w_local_get(b, 8); w_i32_store(b, 4); }
-        w_builtin_one(b, rt, BI_ARR_IS_ARRAY, 10, 3); w_i64_const(b, JS_TRUE); w_i64_eq(b); w_local_tee(b, 5);
+        // Only proxies need the recursive IsArray check.
+        w_local_get(b, 10); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, OK_PROXY); w_i32_eq(b);
+        w_if(b, WT_I32);
+            w_builtin_one(b, rt, BI_ARR_IS_ARRAY, 10, 3); w_i64_const(b, JS_TRUE); w_i64_eq(b);
+        w_else(b); w_has_tag_local(b, 10, TAG_ARR); w_end(b);
+        w_local_tee(b, 5);
         w_if(b, WT_VOID);
             w_arraylike_length(b, wm, rt, m, 10); w_local_set(b, 6);
         w_else(b);
             w_local_get(b, 2); w_i64_load(b, 24); w_local_set(b, 11);
             w_has_tag_local(b, 11, TAG_ARR); w_i32_eqz(b);
-            w_if(b, WT_VOID); w_builtin_one(b, rt, BI_OBJ_KEYS, 10, 3); w_local_set(b, 11); w_end(b);
-            w_local_get(b, 11); w_i32_wrap_i64(b); w_i32_load(b, 24); w_local_set(b, 6);
+            w_if(b, WT_VOID);
+                if !revive {
+                    // Local 8 counts emitted children. Local 16 is unused
+                    // by stringify and holds the private key snapshot.
+                    w_local_get(b, 10); w_call(b, rt.fn_json_keys); w_i64_extend_i32_u(b); w_local_tee(b, 16);
+                    w_i64_eqz(b); w_if(b, WT_VOID);
+                }
+                w_builtin_one(b, rt, BI_OBJ_KEYS, 10, 3); w_local_set(b, 11);
+                if !revive { w_end(b); }
+            w_end(b);
+            if !revive {
+                w_local_get(b, 16); w_i32_wrap_i64(b);
+                w_if(b, WT_I32); w_local_get(b, 16); w_i32_wrap_i64(b); w_i32_load(b, 0);
+                w_else(b);
+            }
+            w_local_get(b, 11); w_i32_wrap_i64(b); w_i32_load(b, 24);
+            if !revive { w_end(b); }
+            w_local_set(b, 6);
         w_end(b);
         if !revive {
             w_local_get(b, 2); w_i64_load(b, 32); w_i32_wrap_i64(b); w_i32_load(b, 0); w_local_tee(b, 9);
@@ -320,7 +377,17 @@ fn emit_json_walk(wm: WasmModule&, rt: RtPlan&, m: Model&, revive: bool) {
             w_local_get(b, 7); w_local_get(b, 6); w_i32_ge_u(b); w_br_if(b, 1);
             w_local_get(b, 5);
             w_if(b, WT_I64); w_local_get(b, 7); w_f64_convert_i32_u(b); w_call(b, rt.fn_num_to_str);
-            w_else(b); w_dense_item(b, 11, 7); w_end(b); w_local_set(b, 13);
+            w_else(b);
+                if !revive {
+                    w_local_get(b, 16); w_i32_wrap_i64(b);
+                    w_if(b, WT_I64);
+                        w_local_get(b, 16); w_i32_wrap_i64(b); w_local_get(b, 7); w_i32_const(b, 3); w_i32_shl(b);
+                        w_i32_add(b); w_i64_load(b, 8);
+                    w_else(b);
+                }
+                w_dense_item(b, 11, 7);
+                if !revive { w_end(b); }
+            w_end(b); w_local_set(b, 13);
             w_local_get(b, 10); w_local_get(b, 13); w_local_get(b, 4); w_call(b, fid); w_local_set(b, 14);
             w_local_get(b, 7); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 7);
             if revive {

@@ -1177,6 +1177,48 @@ fn w_private_access(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, write:
     w_end(b);
 }
 
+// A named read can reuse a slot across records with the same key order.
+// Check the current table, key and descriptor on every hit so growth,
+// deletion, prototype changes, and GC never require invalidation.
+fn emit_cached_get(wm: WasmModule&, rt: const RtPlan&) {
+    var b: u8[>..] = [];
+    // 0 receiver, 1 non-index name other than length, 2 cache address,
+    // 3 property owner, 4 slot number, 5 candidate entry.
+    w_block(b, WT_VOID);
+        w_has_tag_local(b, 0, TAG_OBJ);
+        w_if(b, WT_VOID);
+            w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 3); w_i32_load(b, 0); w_br_if(b, 1);
+        w_else(b);
+            w_has_tag_local(b, 0, TAG_STR);
+            w_if(b, WT_VOID); w_global_get(b, rt.g_str_proto); w_local_set(b, 3);
+            w_else(b);
+                w_has_tag_local(b, 0, TAG_ARR); w_i32_eqz(b); w_br_if(b, 2);
+                w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 3); w_i32_load(b, 0);
+                w_i32_const(b, OK_ARR); w_i32_ne(b); w_br_if(b, 2);
+                w_local_get(b, 3); w_i32_load(b, 12); w_br_if(b, 2);
+                w_local_get(b, 3); w_i32_load(b, 4); w_local_tee(b, 3); w_global_get(b, rt.g_arr_proto); w_i32_ne(b); w_br_if(b, 2);
+            w_end(b);
+        w_end(b);
+        w_local_get(b, 2); w_i32_load(b, 0); w_local_tee(b, 4); w_local_get(b, 3); w_i32_load(b, 12); w_i32_lt_u(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 3); w_i32_load(b, 8); w_local_get(b, 4); w_i32_const(b, PROP_ENTRY_SIZE); w_i32_mul(b); w_i32_add(b);
+            w_local_tee(b, 5); w_i64_load(b, 0); w_local_get(b, 1); w_i64_eq(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 5); w_i32_load(b, 32); w_i32_const(b, PDF_ACCESSOR | PDF_DELETED | PDF_ARGUMENTS | PDF_CALLER); w_i32_and(b);
+                w_local_get(b, 5); w_i32_load(b, PROP_ARG_CELL); w_i32_or(b); w_br_if(b, 2);
+                w_local_get(b, 5); w_i64_load(b, 8); w_return(b);
+            w_end(b);
+        w_end(b);
+        w_local_get(b, 3); w_local_get(b, 1); w_call(b, rt.fn_prop_find_own); w_local_tee(b, 5); w_i32_eqz(b); w_br_if(b, 0);
+        w_local_get(b, 5); w_i32_load(b, 32); w_i32_const(b, PDF_ACCESSOR); w_i32_and(b); w_br_if(b, 0);
+        w_local_get(b, 2); w_local_get(b, 5); w_local_get(b, 3); w_i32_load(b, 8); w_i32_sub(b);
+        w_i32_const(b, PROP_ENTRY_SIZE); w_i32_div_u(b); w_i32_store(b, 0);
+        w_local_get(b, 5); w_i64_load(b, 8); w_return(b);
+    w_end(b);
+    w_local_get(b, 0); w_local_get(b, 1); w_call(b, rt.fn_prop_get);
+    wm_set_func_body(wm, rt.fn_cached_get, 3, 0, 0, b[..]);
+}
+
 fn emit_rt_prop_get(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
     w_local_get(b, 0); w_local_get(b, 1); w_local_get(b, 0); w_call(b, rt.fn_get_receiver);
@@ -2336,6 +2378,33 @@ fn emit_rt_call(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 5); w_i32_load(b, 36); w_local_tee(b, 6);
     w_if(b, WT_VOID);
         if rt.fn_call_builtin >= 0 {
+            // Direct append for ordinary extensible arrays with the original
+            // prototype chain. Reject sparse lengths, locked arrays, indexed
+            // descriptors and inherited setters before writing anything.
+            w_local_get(b, 6); w_i32_const(b, BI_ARR_PUSH); w_i32_eq(b);
+            w_if(b, WT_VOID);
+                w_has_tag_local(b, 1, TAG_ARR); w_i32_eqz(b); w_br_if(b, 0);
+                w_local_get(b, 1); w_i32_wrap_i64(b); w_local_tee(b, 7); w_i32_load(b, 0);
+                w_i32_const(b, OK_ARR); w_i32_ne(b); w_br_if(b, 0);
+                for offset in [12, 20, 36] {
+                    w_local_get(b, 7); w_i32_load(b, offset); w_br_if(b, 0);
+                }
+                w_local_get(b, 7); w_i32_load(b, 4); w_global_get(b, rt.g_arr_proto); w_i32_ne(b); w_br_if(b, 0);
+                w_global_get(b, rt.g_arr_proto); w_i32_load(b, 4); w_global_get(b, rt.g_obj_proto); w_i32_ne(b); w_br_if(b, 0);
+                w_global_get(b, rt.g_obj_proto); w_i32_load(b, 4); w_br_if(b, 0);
+                w_global_get(b, rt.g_arr_proto); w_i32_load(b, 24); w_br_if(b, 0);
+                w_global_get(b, rt.g_arr_proto); w_i32_load(b, 12); w_global_get(b, rt.g_array_keys); w_i32_ne(b); w_br_if(b, 0);
+                w_global_get(b, rt.g_obj_proto); w_i32_load(b, 12); w_global_get(b, rt.g_object_keys); w_i32_ne(b); w_br_if(b, 0);
+                w_i32_const(b, 0); w_local_set(b, 10);
+                w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                    w_local_get(b, 10); w_local_get(b, 3); w_i32_ge_u(b); w_br_if(b, 1);
+                    w_local_get(b, 7); w_local_get(b, 7); w_i32_load(b, 24);
+                    w_local_get(b, 2); w_local_get(b, 10); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_i64_load(b, 0);
+                    w_call(b, rt.fn_arr_set);
+                    w_local_get(b, 10); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 10); w_br(b, 0);
+                w_end(b); w_end(b);
+                w_local_get(b, 7); w_i32_load(b, 24); w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64); w_return(b);
+            w_end(b);
             w_local_get(b, 6); w_i32_const(b, BI_SHADOW_WRAP); w_i32_eq(b);
             w_if(b, WT_VOID);
                 w_local_get(b, 5); w_i64_load(b, 40);

@@ -312,8 +312,23 @@ WTIME_AOT_BIN=$WTIME_AOT
 AOT_BACKEND=$AOT_BACKEND
 EOF
 
-ln -sf "$ROOT/scripts/scriptw" "$BUILD_DIR/bin/scriptw"
 chmod +x "$ROOT/scripts/scriptw"
+# The optional launcher only handles file transport. A host without a C
+# compiler or Linux procfs can use the complete shell CLI directly.
+install_cli() {
+  local src="$ROOT/scripts/scriptw_launcher.c" dst="$BUILD_DIR/bin/scriptw"
+  local cc="${CC:-cc}"
+  if [[ ${SCRIPTW_NO_NATIVE_LAUNCHER:-0} != 1 && $OSTYPE == linux* && -e /proc/self/exe ]] && command -v "$cc" >/dev/null; then
+    if [[ -x "$dst" && ! -L "$dst" && ! "$src" -nt "$dst" ]]; then return 0; fi
+    if "$cc" -O2 "$src" -o "$dst.new"; then
+      mv -f "$dst.new" "$dst"
+      return 0
+    fi
+    rm -f "$dst.new"
+  fi
+  ln -sf "$ROOT/scripts/scriptw" "$dst"
+}
+install_cli
 
 python3 -c "
 g = ($t1 - $t0) * 1000

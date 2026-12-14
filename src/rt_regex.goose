@@ -653,19 +653,23 @@ fn emit_rt_regex_methods(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     // 11 sp, 12 fullUnicode, 13 global, 14 counter, 15 input JSVal,
     // 16 separator/flags, 17 matcher, 18 result, 19 output, 20 limit.
     w_global_get(b, rt.g_arg_sp); w_local_set(b, 11);
-    w_bi_case(b, BI_REGEX_CTOR); rx_constructor(b, wm, rt, m); w_end(b);
-    w_bi_case(b, BI_REGEX_NEXT); rx_iterator_next(b, wm, rt, m); w_end(b);
-    w_bi_case(b, BI_STR_MATCH_ALL);
-        rx_string_delegate(b, wm, rt, m, SYM_MATCH_ALL, true);
-        w_local_get(b, 16); w_push_static_str(b, wm, rt, m, "g"); w_call(b, rt.fn_regex_new); w_local_tee(b, 17);
-        w_i64_const(b, TAG_SYM | SYM_MATCH_ALL); w_call(b, rt.fn_prop_get); rx_invoke(b, rt, 17, 15, 11); w_return(b);
-    w_end(b);
-    w_bi_case(b, BI_STR_SPLIT);
+    if rt.regex {
+        w_bi_case(b, BI_REGEX_CTOR); rx_constructor(b, wm, rt, m); w_end(b);
+        w_bi_case(b, BI_REGEX_NEXT); rx_iterator_next(b, wm, rt, m); w_end(b);
+        w_bi_case(b, BI_STR_MATCH_ALL);
+            rx_string_delegate(b, wm, rt, m, SYM_MATCH_ALL, true);
+            w_local_get(b, 16); w_push_static_str(b, wm, rt, m, "g"); w_call(b, rt.fn_regex_new); w_local_tee(b, 17);
+            w_i64_const(b, TAG_SYM | SYM_MATCH_ALL); w_call(b, rt.fn_prop_get); rx_invoke(b, rt, 17, 15, 11); w_return(b);
+        w_end(b);
+        w_bi_case(b, BI_STR_SPLIT);
+            rx_string_delegate(b, wm, rt, m, SYM_SPLIT, false);
+        w_else(b);
+            rx_species(b, wm, rt, m);
+            w_bi_case(b, BI_REGEX_MATCH_ALL); rx_match_iterator(b, wm, rt, m); w_end(b);
+        w_end(b);
+    } else {
         rx_string_delegate(b, wm, rt, m, SYM_SPLIT, false);
-    w_else(b);
-        rx_species(b, wm, rt, m);
-        w_bi_case(b, BI_REGEX_MATCH_ALL); rx_match_iterator(b, wm, rt, m); w_end(b);
-    w_end(b);
+    }
     rx_split(b, wm, rt, m); w_unreachable(b);
     wm_set_func_body(wm, rt.fn_regex_methods, 10, 11, 1, b[..]);
 }

@@ -253,6 +253,32 @@ fn opt_needs_intl_globals(m: const Model&, ir: const IrModule&, embedded: bool) 
     return false;
 }
 
+// Only prune families rooted exclusively at global bindings. A var
+// declaration can leave a pre-existing global intact. Resource management
+// also reaches the stack dispatcher directly, without reading a global.
+fn opt_global_services(m: const Model&, ir: const IrModule&) -> i64 {
+    let all = NEED_EXTENDED_GLOBALS | NEED_COLLECTIONS | NEED_MATH;
+    if (ir.needs & NEED_INTL_GLOBALS) != 0 { return all; }
+    var needs: i64 = 0;
+    for op in ir.ops {
+        let c = op.code;
+        if c == IR_RESOURCE_BEGIN || c == IR_SHADOW_VALUE { needs |= NEED_EXTENDED_GLOBALS; }
+        if (c >= IR_GLOBAL_GET && c <= IR_GLOBAL_DEL) || c == IR_GLOBAL_HAS {
+            let name = model_atom_bytes(m, op.a);
+            if name == "Map" || name == "Set" || name == "WeakMap" || name == "WeakSet" {
+                needs |= NEED_COLLECTIONS;
+            }
+            if name == "RegExp" { needs |= NEED_REGEX; }
+            if name == "Math" { needs |= NEED_MATH; }
+            if name == "Atomics" || name == "ArrayBuffer" || name == "SharedArrayBuffer" ||
+               name == "DataView" || name == "WeakRef" || name == "FinalizationRegistry" ||
+               name == "Proxy" || name == "DisposableStack" || name == "AsyncDisposableStack" ||
+               (name.len > 5 && name[name.len - 5 ..] == "Array") { needs |= NEED_EXTENDED_GLOBALS; }
+        }
+    }
+    return needs;
+}
+
 // ToPropertyKey of an index, including a BigInt, cannot name a method.
 // Check every write to a candidate local, including catch bindings. Initial
 // undefined and the TDZ sentinel cannot supply a method name either.
@@ -288,7 +314,7 @@ fn opt_index_key(ir: const IrModule&, f: IrFunc, pos: i64, unknown: bool[>..]&) 
 // never name the corresponding global constructor. The global analysis has
 // already ruled out Reflect, global receivers and dynamically entered realms.
 fn opt_method_needs(m: const Model&, ir: const IrModule&) -> i64 {
-    let all = NEED_LOCALE_METHODS | NEED_REGEX | NEED_UNICODE;
+    let all = NEED_LOCALE_METHODS | NEED_REGEX | NEED_UNICODE | NEED_NORMALIZE;
     var needs: i64 = 0;
     var record_read = false;
     var mutable = false;
@@ -320,7 +346,8 @@ fn opt_method_needs(m: const Model&, ir: const IrModule&) -> i64 {
                    key == "prototype" || key == "__proto__" { return all; }
                 if key == "toLocaleString" || key == "localeCompare" || key == "toLocaleLowerCase" ||
                    key == "toLocaleUpperCase" { needs |= NEED_LOCALE_METHODS; }
-                if key == "toLowerCase" || key == "toUpperCase" || key == "normalize" { needs |= NEED_UNICODE; }
+                if key == "toLowerCase" || key == "toUpperCase" { needs |= NEED_UNICODE; }
+                if key == "normalize" { needs |= NEED_UNICODE | NEED_NORMALIZE; }
                 if key == "match" || key == "matchAll" || key == "search" { needs |= NEED_REGEX; }
             }
         }
@@ -392,7 +419,8 @@ fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool) {
         ir.needs |= opt_method_needs(m, ir);
     }
     // Transitive runtime dependencies.
-    if (ir.needs & NEED_LOCALE_METHODS) != 0 { ir.needs |= NEED_UNICODE; }
+    ir.needs |= opt_global_services(m, ir);
+    if (ir.needs & NEED_LOCALE_METHODS) != 0 { ir.needs |= NEED_UNICODE | NEED_NORMALIZE; }
     if (ir.needs & NEED_REALM) != 0 {
         ir.needs |= NEED_OBJ | NEED_ARR | NEED_FUNC | NEED_STR | NEED_HEAP | NEED_EXN | NEED_WASI_WRITE | NEED_WASI_EXIT | NEED_WASI_CLOCK;
     }

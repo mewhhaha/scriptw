@@ -956,7 +956,17 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_end(b);
         } else if c == IR_PROP_GET {
             cg_key(b, wm, rt, m, op.a, js_loc_base);
-            w_call(b, rt.fn_prop_get);
+            var cached = false;
+            if op.a < PRIVATE_KEY && op.a != ATOM_LENGTH {
+                let key = model_atom_bytes(m, op.a);
+                cached = key.len > 0 && (key[0] < '0' || key[0] > '9');
+            }
+            if cached {
+                // Store only a slot number. Never retain a JS heap pointer.
+                let slot = (rt.data_end + 3) & (~3);
+                rt.data_end = slot + 4;
+                w_i32_const(b, slot); w_call(b, rt.fn_cached_get);
+            } else { w_call(b, rt.fn_prop_get); }
         } else if c == IR_PROP_SET {
             w_local_set(b, T1);
             w_local_set(b, T0);
@@ -2019,6 +2029,8 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.g_arg_sp = wm_add_global_i32(wm, true, 0);
     rt.decorators = (ir.needs & NEED_DECORATORS) != 0;
     rt.test_host = test_host;
+    rt.g_array_keys = wm_add_global_i32(wm, true, 0);
+    rt.g_object_keys = wm_add_global_i32(wm, true, 0);
     rt.g_realm = wm_add_global_i32(wm, true, 0);
     rt.fn_enter_realm = wm_reserve_func(wm, ty_i32_void);
     rt.g_global_obj = wm_add_global_i32(wm, true, 0);
@@ -2229,6 +2241,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_create_data = wm_reserve_func(wm, ty_i64_i64_i64_i64);
     rt.fn_get_receiver = wm_reserve_func(wm, ty_i64_i64_i64_i64);
     rt.fn_proxy_check = wm_reserve_func(wm, rt.ty_i64_i64_i64_i32_i64);
+    rt.fn_cached_get = wm_reserve_func(wm, wm_add_type(wm, p_i64_i64_i32[..], p_i64[..]));
     rt.fn_prop_get = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_prop_set = wm_reserve_func(wm, rt.ty_i64_i64_i64_i32_i64);
     rt.fn_prop_del = wm_reserve_func(wm, rt.ty_i64_i64_i64);
@@ -2247,6 +2260,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_ordinary_instanceof = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_instanceof = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_new_fn = wm_reserve_func(wm, rt.ty_new_fn);
+    rt.fn_install_method = wm_reserve_func(wm, wm_add_type(wm, p_i32x4[..], p_i32[..]));
     rt.fn_named_intrinsic = wm_reserve_func(wm, wm_add_type(wm, p_i32x4[..], p_i32[..]));
     rt.fn_shadow_value = wm_reserve_func(wm, rt.ty_i64_i64);
     rt.fn_call = wm_reserve_func(wm, rt.ty_call);
@@ -2284,6 +2298,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
 
     let ty_json_walk = wm_add_type(wm, p_i64_i64_i32[..], p_i64[..]);
     rt.fn_json_append = wm_reserve_func(wm, rt.ty_i64_i64_i64);
+    rt.fn_json_keys = wm_reserve_func(wm, rt.ty_i64_i32);
     rt.fn_json_scalar = wm_reserve_func(wm, rt.ty_i64_i64);
     rt.fn_json_options = wm_reserve_func(wm, rt.ty_i64_i64_i32);
     rt.fn_json_stringify = wm_reserve_func(wm, ty_json_walk);
@@ -2448,13 +2463,26 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_typeof(wm, rt, m);
     emit_rt_fmod_f64(wm, rt);
     emit_rt_exp_f64(wm, rt);
-    emit_math_deltas(wm, rt);
+    rt.extended_globals = test_host || embedded || (ir.needs & NEED_EXTENDED_GLOBALS) != 0;
+    rt.collections = test_host || embedded || (ir.needs & NEED_COLLECTIONS) != 0;
+    rt.math_global = test_host || embedded || (ir.needs & NEED_MATH) != 0;
+    rt.regex = (ir.needs & NEED_REGEX) != 0;
+    for f in ir.funcs {
+        if (f.flags & (FN_GEN | FN_ASYNC)) != 0 { rt.generators = true; break; }
+    }
     emit_rt_log_f64(wm, rt, 0, rt.fn_log_f64);
-    emit_rt_log_f64(wm, rt, 2, rt.fn_log2);
-    emit_rt_log_f64(wm, rt, 10, rt.fn_log10);
     emit_rt_pow_f64(wm, rt);
-    emit_math_trig(wm, rt);
-    emit_rt_atan_f64(wm, rt);
+    if rt.math_global {
+        emit_math_deltas(wm, rt);
+        emit_rt_log_f64(wm, rt, 2, rt.fn_log2);
+        emit_rt_log_f64(wm, rt, 10, rt.fn_log10);
+        emit_math_trig(wm, rt);
+        emit_rt_atan_f64(wm, rt);
+    } else {
+        cg_unused_services(wm, rt.fn_expm1, rt.fn_log1p);
+        cg_unused_services(wm, rt.fn_log2, rt.fn_log10);
+        cg_unused_services(wm, rt.fn_trig, rt.fn_atan_f64);
+    }
     emit_rt_add(wm, rt, m);
     emit_rt_num_binop(wm, rt, rt.fn_sub, 0);
     emit_rt_num_binop(wm, rt, rt.fn_mul, 1);
@@ -2481,7 +2509,11 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_str_alloc(wm, rt);
     rt.intl_globals = (ir.needs & NEED_INTL_GLOBALS) != 0;
     if (ir.needs & NEED_UNICODE) == 0 { cg_unused_services(wm, rt.fn_unicode_lookup, rt.fn_case_context); }
-    else { emit_unicode_tables(wm, rt, m); }
+    else {
+        let normalize = (ir.needs & NEED_NORMALIZE) != 0;
+        emit_unicode_tables(wm, rt, m, normalize);
+        if !normalize { cg_unused_services(wm, rt.fn_uc_compose, rt.fn_normalize); }
+    }
     emit_rt_uri(wm, rt, m);
     emit_rt_utf16_at(wm, rt);
     emit_rt_encode_point(wm, rt);
@@ -2498,11 +2530,14 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_prop_def_raw(wm, rt);
     if rt.fn_define_private >= 0 { emit_rt_define_private(wm, rt, m); }
     emit_create_data(wm, rt, m);
-    emit_byte_decode(wm, rt, m);
-    emit_byte_encode(wm, rt, m);
+    if rt.extended_globals {
+        emit_byte_decode(wm, rt, m);
+        emit_byte_encode(wm, rt, m);
+    } else { cg_unused_services(wm, rt.fn_byte_decode, rt.fn_byte_encode); }
     emit_rt_index_key(wm, rt);
     emit_rt_typed_index(wm, rt, m);
     emit_rt_order_keys(wm, rt);
+    emit_cached_get(wm, rt);
     emit_rt_prop_get(wm, rt, m);
     emit_rt_proxy_check(wm, rt, m);
     emit_rt_prop_set(wm, rt, m);
@@ -2535,13 +2570,15 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     if (ir.needs & NEED_REGEX) == 0 && cg_closed_scalars(m, ir, embedded) {
         cg_unused_services(wm, rt.fn_regex_escape, rt.fn_regex_exec);
     } else {
-        emit_rt_regex_escape(wm, rt, m);
-        emit_rt_regex_dispatch(wm, rt, m);
         emit_rx_units(wm, rt, m);
         emit_rx_slice(wm, rt);
         // Plain split/replace and UTF-16 operations share units and slices
         // with RegExp, but do not require pattern compilation or execution.
-        if (ir.needs & NEED_REGEX) != 0 {
+        if rt.regex {
+            emit_rt_regex_escape(wm, rt, m);
+            emit_rt_regex_dispatch(wm, rt, m);
+            emit_rt_regex_new(wm, rt, m);
+            emit_rt_regex_exec(wm, rt, m);
             emit_rx_compile(wm, rt, m);
             emit_rx_property(wm, rt, m);
             emit_rx_member(wm, rt);
@@ -2550,17 +2587,18 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
             emit_rx_set(wm, rt);
             emit_rx_run(wm, rt, m);
         } else {
+            cg_unused_services(wm, rt.fn_regex_escape, rt.fn_regex_dispatch);
             cg_unused_services(wm, rt.fn_rx_compile, rt.fn_rx_property);
+            cg_unused_services(wm, rt.fn_regex_new, rt.fn_regex_exec);
         }
         emit_rt_replace(wm, rt, m);
         emit_rt_regex_methods(wm, rt, m);
-        emit_rt_regex_new(wm, rt, m);
-        emit_rt_regex_exec(wm, rt, m);
     }
     emit_rt_promises(wm, rt, m);
     emit_promise_static(wm, rt, m);
     emit_from(wm, rt, m);
-    emit_stack(wm, rt, m);
+    if rt.extended_globals { emit_stack(wm, rt, m); }
+    else { cg_unused_services(wm, rt.fn_stack, rt.fn_stack); }
     if ir.unit_count > 0 { emit_modules(wm, rt, m, ir); }
     emit_rt_enter_realm(wm, rt);
     emit_named_intrinsic(wm, rt, m);
