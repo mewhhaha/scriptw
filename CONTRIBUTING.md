@@ -316,11 +316,28 @@ On 2026-12-14, the Linux x64 comparison used a Ryzen 7 7800X3D, release compiler
 
 Rotate compiler order across rounds, discard one warm-up, then take seven wall-clock samples per app for `scriptw build wasi input.js -o output.wasm` and five for `scriptw precompile input.js -o command`. Use the source directory for both outputs. For Rust, time `build wasi` plus `wtime-aot output.wasm --backend x64 -o command` to produce the equivalent executable. The Goose compiler alone took 4.38 ms using `build/scriptw-compiler --allow-files "$dir" -- build wasi "$dir/input.js" -o "$dir/output.wasm"`, down from 8.33 ms.
 
-Measure seven launches of each precompiled executable. For warm execution replace the final print with 50 warm-up calls to `run()`, then 500 calls between stdout markers. Time those markers over a pipe, divide by 500 and serialize the final result after the second marker. One call processes a batch of 32 or 64 requests. Warm results vary by workload. HTML took 899 µs on Goose and 617 µs on Rust.
+Measure seven launches of each precompiled executable. For warm execution replace the final print with 50 warm-up calls to `run()`, then 500 calls between stdout markers. Time those markers over a pipe, divide by 500 and serialize the final result after the second marker. One call processes 32 requests for HTML, 48 for nested results and 64 for each other app. Warm results vary by workload. HTML took 899 µs on Goose and 617 µs on Rust.
 
 The optimizer checks globals and property reads across all functions before selecting runtime services. Computed keys that might name a method retain locale, normalization and regular expression support. Programs that can access the global object retain the full realm. The native backend can compile separate builtin families in parallel.
 
-For the selective runtime changes, this pinned subset at `6a4268a93` passed 1,890 of 1,890 executions across 948 files on 2026-12-14. Linux x64 `wtime-aot` v0.15.0 with `--baseline` reported zero failures, unsupported cases or timeouts.
+On 2026-12-14 I repeated the six-app comparison with the same machine, reference and toolchain. The following table uses the geometric mean of the six per-app medians. Every launch and final warm result matched the manifest byte for byte.
+
+| Six archived edge apps | Rust main | Goose `f47cdff56` | Goose `47003fc13` |
+|---|---:|---:|---:|
+| CLI JS to Wasm (ms) | 115.34 | 12.01 | 6.73 |
+| JS to native (ms) | 135.70 | 35.76 | 31.75 |
+| Wasm bytes | 253,513 | 414,753 | 279,533 |
+| Native bytes | 547,515 | 726,219 | 558,070 |
+| Fresh launch with one batch (ms) | 0.797 | 1.438 | 0.909 |
+| Warm batch (µs) | 300.03 | 268.28 | 208.31 |
+
+The two interleaved runs rotated the order of the three compilers per app and round. Use the commands above with one discarded round per run, then nine CLI and direct Wasm builds, seven optimized native builds, eighteen process launches and nine warm samples per app and compiler. Pool the samples from both runs before taking medians. The host was shared. Both runs used Linux kernel timestamps on a local datagram socket for the two output markers. The compiler alone took 3.87 ms on Goose, down from 5.32 ms. Its output matched the public CLI.
+
+Guarded literal split/join chains reduced warm HTML time from 930 to 433 µs per batch. A private growable JSON buffer avoids recopying the output prefix on each append. Smaller initial property tables reduce allocation during realm creation. Summing one warm batch from each app gives 1.454 ms for Goose and 2.078 ms for Rust across 336 requests. This sum estimates one particular workload mix.
+
+The optimizer can omit primitive method tables for confined constant records, even in a closure. Unknown receivers, escaped bindings and potential prototype changes still keep the relevant services. Router Wasm fell from 863,310 to 262,595 bytes and JSON API from 865,824 to 265,109 bytes. The other four modules grew by less than 1 KiB each.
+
+On compiler `47003fc13`, this pinned subset at `6a4268a93` passed 1,890 of 1,890 executions across 948 files on 2026-12-14. Linux x64 `wtime-aot` v0.15.0 with `--baseline` reported zero failures, unsupported cases or timeouts.
 
 ```sh
 cases=intl402/Number/prototype/toLocaleString,intl402/String/prototype/localeCompare,intl402/String/prototype/toLocaleLowerCase
@@ -328,7 +345,8 @@ cases="$cases,built-ins/String/prototype/match,built-ins/String/prototype/search
 cases="$cases,built-ins/String/prototype/normalize,built-ins/String/prototype/toUpperCase"
 cases="$cases,built-ins/Array/prototype/map,built-ins/Array/prototype/reduce,built-ins/Array/prototype/join"
 cases="$cases,built-ins/JSON/stringify,intl402/Intl/supportedValuesOf,built-ins/Function/prototype/toString"
-python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 6 --timeout 30 --json build/services-final.json
+mkdir -p build/perf2
+python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 6 --timeout 30 --json build/perf2/services.json
 ```
 
 ### Embedded workers and memory
