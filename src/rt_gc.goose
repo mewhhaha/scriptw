@@ -103,7 +103,20 @@ fn emit_gc_mark(wm: WasmModule&, rt: const RtPlan&) {
 // watermark. Spill their address words and the (possibly boxed) receiver.
 // No JavaScript runs during this collection, including cleanup callbacks.
 fn w_gc_checkpoint(b: u8[>..]&, rt: const RtPlan&, floor: i64, base: i64, count: i64) {
-    w_gc_due(b, rt);
+    // A partial collection may have to trace the entire caller heap.
+    // Charge at least half the previous heap span between passes so
+    // repeated calls on a growing heap cannot cause quadratic scanning.
+    w_global_get(b, rt.g_heap_ptr); w_global_get(b, rt.g_gc_end); w_i32_sub(b);
+    w_global_get(b, rt.g_gc_reused); w_i32_add(b);
+    w_global_get(b, rt.g_gc_end); w_i32_const(b, 1); w_i32_shr_u(b);
+    w_i32_const(b, GC_BUDGET);
+    w_global_get(b, rt.g_gc_end); w_i32_const(b, GC_BUDGET * 2); w_i32_gt_u(b);
+    w_select(b); w_i32_ge_u(b);
+    // A small helper cannot reclaim the caller's allocations. Defer to
+    // an enclosing loop unless this frame grew the heap substantially.
+    w_global_get(b, rt.g_heap_ptr); w_i64_extend_i32_u(b);
+    w_local_get(b, floor); w_i64_extend_i32_u(b); w_i64_sub(b);
+    w_i64_const(b, GC_BUDGET); w_i64_ge_s(b); w_i32_and(b);
     w_if(b, WT_VOID);
         w_local_get(b, floor); w_global_set(b, rt.g_gc_floor);
         for i in count + 1 {

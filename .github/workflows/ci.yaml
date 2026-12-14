@@ -43,6 +43,14 @@ jobs:
       - name: Verify native and portable embedding, isolation and collection
         run: python3 tests/test_embedding.py
 
+      - name: Exercise nested allocations with large live caller heaps
+        run: |
+          cases=built-ins/Function/prototype/toString/built-in-function-object.js
+          copy=built-ins/TypedArray/prototype/copyWithin
+          cases="$cases,$copy/coerced-values-end-detached-prototype.js,$copy/coerced-values-end-detached.js,$copy/coerced-values-start-detached.js"
+          cases="$cases,staging/sm/TypedArray/element-setting-converts-using-ToNumber.js"
+          python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 2 --timeout 15
+
       - name: Verify prepared source, eval scope, call expressions and strict mode
         run: |
           python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code,language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 2 --timeout 15
