@@ -1747,6 +1747,28 @@ show(()=>eval("Function.bind(null, 'a').bind(null,'return a+1')()(41)"));
         False,
     ),
     (
+        "prepared_forwarded_coercions",
+        r"""
+const log=[];
+const x={toString(){log.push("p");return "x";}};
+const b={toString(){log.push("b");return "return x+1";}};
+function show(f){log.length=0;try{print(f(),log.join(""))}catch(e){print(e.name,log.join(""))}}
+show(()=>Function(x,b)(41));
+show(()=>Function(...[x,b])(41));
+show(()=>Function.bind(null,x)(b)(41));
+show(()=>Function.bind(null,x,b)()(41));
+show(()=>Reflect.apply(Function,null,[x,b])(41));
+show(()=>Reflect.construct(Function,[x,b])(41));
+const params=[x,b];
+show(()=>Function(...params)(41));
+show(()=>Function.apply(null,params)(41));
+show(()=>Function.bind(null,x).apply(null,[b])(41));
+const F=Function.bind(null,x);
+show(()=>Reflect.construct(F,[b])(41));
+""",
+        False,
+    ),
+    (
         "prepared_record_helpers",
         r"""
 const contexts = {
@@ -3505,6 +3527,18 @@ const run = eval.bind(null);
 let src = "42";
 src = String(Date.now());
 run(src);
+"""),
+    ("caught_bound_coercion_change", """
+const log=[];
+const x={toString(){log.push("p");return "x";}};
+const b={toString(){log.push("b");return "return x+1";}};
+const args=[b];
+const f=Function.bind(null,x);
+Object.defineProperty(args,0,{get(){log.push("g");return b;}});
+function call(){return Reflect.construct(f,args)(41);}
+const value=call();
+b.toString=function(){log.push("z");return "return "+Date.now();};
+try {call();} catch(e) { if(value!==42 || log.join("")!=="gpbgpz") throw Error(log.join("")); print(e.name,e.message.includes("unsupported")); }
 """),
     ("changed_source_record", """
 const record = { body:"return 9" };

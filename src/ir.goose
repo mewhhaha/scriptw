@@ -111,12 +111,13 @@ const IR_MODULE_LOAD: i64 = 158; // evaluate static dependency
 const IR_DECORATE: i64 = 164;
 const IR_INITIALIZERS: i64 = 165; // [value, receiver, list] -> value (a=1 for transforms)
 const IR_EVAL_REGISTER: i64 = 182; // a = text atom, stack: [closure or null for SyntaxError] -> []
-const IR_EVAL_UNMATCHED: i64 = 183; // reject unmatched direct eval strings, a = first argument local
+const IR_EVAL_UNMATCHED: i64 = 183; // reject unmatched source, a = first eval argument local or -1 for a constructor
 const IR_SOURCE_HASH: i64 = 187; // value -> masked i64 hash, a = mask
 const IR_SOURCE_BUCKET: i64 = 188; // masked hash -> i32 test against bucket a
 const IR_BOUND_TARGET: i64 = 185; // function -> bound target or undefined, a = required stored arity
 const IR_BOUND_ARGS: i64 = 186; // checked bound function -> private argument array
-const IR_SOURCE_LIST: i64 = 184; // [array-like] -> dense argument snapshot, a = allow nullish, b = stringify, c = receiver prefix
+const IR_SOURCE_LIST: i64 = 184; // [array-like] -> dense argument snapshot, a = allow nullish
+const IR_SOURCE_STRINGS: i64 = 189; // convert a private dense list in place, a = receiver prefix
 const IR_LIST_ARG: i64 = 181; // internal dense arguments array -> item a, undefined if missing, length if a = -1
 const IR_SOURCE_PROTO: i64 = 180; // a = kind, b = newTarget local, c = closure local
 const IR_SCRIPT_LEXICAL: i64 = 179; // a = atom, b = const, c = check only
@@ -318,6 +319,7 @@ fn ir_op_name(code: i64) -> const u8[:] {
     if code == IR_SOURCE_BUCKET { return "source.bucket"; }
     if code == IR_BOUND_TARGET { return "bound.target"; }
     if code == IR_BOUND_ARGS { return "bound.args"; }
+    if code == IR_SOURCE_STRINGS { return "source.strings"; }
     if code == IR_SOURCE_LIST { return "source.list"; }
     if code == IR_LIST_ARG { return "args.item"; }
     if code == IR_SOURCE_PROTO { return "source.prototype"; }

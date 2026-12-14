@@ -1238,8 +1238,10 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_global_get(b, rt.g_eval_callbacks); w_push_static_str_atom(b, wm, rt, m, op.a);
             w_local_get(b, T0); w_i32_const(b, 0); w_call(b, rt.fn_prop_def_raw);
         } else if c == IR_EVAL_UNMATCHED {
-            w_has_tag_local(b, js_loc_base + op.a, TAG_STR);
-            w_if(b, WT_VOID); w_call(b, rt.fn_throw_unsupported_eval); w_end(b);
+            if op.a >= 0 {
+                w_has_tag_local(b, js_loc_base + op.a, TAG_STR);
+                w_if(b, WT_VOID); w_call(b, rt.fn_throw_unsupported_eval); w_end(b);
+            } else { w_call(b, rt.fn_throw_unsupported_eval); w_unreachable(b); }
         } else if c == IR_SOURCE_HASH {
             w_call(b, rt.fn_collection_hash); w_i32_const(b, op.a); w_i32_and(b); w_i64_extend_i32_u(b);
         } else if c == IR_SOURCE_BUCKET {
@@ -1271,26 +1273,27 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_end(b);
             }
             w_collect_arguments(b, wm, rt, m, T0, S0, S1, T1);
-            if op.b != 0 {
-                // All argument reads precede the constructor's ToString
-                // conversions. Only mutate our private dense snapshot.
-                w_local_get(b, T1); w_i32_wrap_i64(b); w_i32_load(b, 32); w_local_set(b, S2);
-                // Reflect.apply(call, ctor, [receiver, ...args]) must
-                // preserve the receiver without calling its toString.
-                if op.c != 0 {
-                    w_local_get(b, S0); w_if(b, WT_VOID);
-                        rx_step(b, S0, -1); rx_step(b, S2, 8);
-                    w_end(b);
-                }
-                w_block(b, WT_VOID); w_loop(b, WT_VOID);
-                    w_local_get(b, S0); w_i32_eqz(b); w_br_if(b, 1);
-                    w_local_get(b, S2); w_i64_load(b, 0); rx_string(b, wm, rt, m, T0);
-                    w_local_get(b, S2); w_local_get(b, T0); w_i64_store(b, 0);
-                    w_local_get(b, S2); w_i32_const(b, 8); w_i32_add(b); w_local_set(b, S2);
-                    w_local_get(b, S0); w_i32_const(b, 1); w_i32_sub(b); w_local_set(b, S0);
-                    w_br(b, 0);
-                w_end(b); w_end(b);
+            w_local_get(b, T1);
+        } else if c == IR_SOURCE_STRINGS {
+            w_local_tee(b, T1); w_i32_wrap_i64(b); w_i32_load(b, 24); w_local_set(b, S0);
+            // All argument reads precede the constructor's ToString
+            // conversions. Only mutate our private dense snapshot.
+            w_local_get(b, T1); w_i32_wrap_i64(b); w_i32_load(b, 32); w_local_set(b, S2);
+            // Reflect.apply(call, ctor, [receiver, ...args]) must
+            // preserve the receiver without calling its toString.
+            if op.a != 0 {
+                w_local_get(b, S0); w_if(b, WT_VOID);
+                    rx_step(b, S0, -1); rx_step(b, S2, 8);
+                w_end(b);
             }
+            w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                w_local_get(b, S0); w_i32_eqz(b); w_br_if(b, 1);
+                w_local_get(b, S2); w_i64_load(b, 0); rx_string(b, wm, rt, m, T0);
+                w_local_get(b, S2); w_local_get(b, T0); w_i64_store(b, 0);
+                w_local_get(b, S2); w_i32_const(b, 8); w_i32_add(b); w_local_set(b, S2);
+                w_local_get(b, S0); w_i32_const(b, 1); w_i32_sub(b); w_local_set(b, S0);
+                w_br(b, 0);
+            w_end(b); w_end(b);
             w_local_get(b, T1);
         } else if c == IR_LIST_ARG {
             w_i32_wrap_i64(b); w_local_tee(b, S0); w_i32_load(b, 24);

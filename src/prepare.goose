@@ -1174,7 +1174,12 @@ fn ee_join_ids(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, ids: const 
             buffer.resize(0, 0);
             if !ee_literal_text(m, a, ids[i], SourceInput {}, buffer) {
                 buffer.resize(0, 0);
-                if site.depth > 2 || !ee_join_text(ec, m, a, site, ids[i], path, 0, buffer) || buffer.len > path.text_limit { break; }
+                if site.depth > 2 || ids[i] < 0 { break; }
+                if !ee_join_text(ec, m, a, site, ids[i], path, 0, buffer) {
+                    buffer.resize(0, 0);
+                    if !source_constructor(site.kind) || !ee_constructor_text(m, a, ids[i], buffer) { break; }
+                }
+                if buffer.len > path.text_limit { break; }
             }
             total += buffer.len;
             // Keep the larger cross product for small sources only.

@@ -1511,10 +1511,34 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
             // fallback receives the snapshot if text or arity changed,
             // so user-defined indexed getters run exactly once.
             ir_emit(ir, IR_LOCAL_GET, list, 0, 0);
-            ir_emit(ir, IR_SOURCE_LIST, if adapter == SOURCE_APPLY || adapter == SOURCE_APPLY_CALL { 1 } else { 0 }, if source_constructor(kind) && prefix == 0 { 1 } else { 0 }, list_prefix);
+            ir_emit(ir, IR_SOURCE_LIST, if adapter == SOURCE_APPLY || adapter == SOURCE_APPLY_CALL { 1 } else { 0 }, 0, 0);
             ir_emit(ir, IR_LOCAL_SET, list, 0, 0);
         }
-        if prefix == 0 && list < 0 && !forwarding && source_constructor(kind) && a.prepared[e.source_first].count > 0 {
+        // Coerce in the final argument order, after reading the entire
+        // apply list. Never modify a bound function's stored values.
+        let converted = ctx.next_local;
+        if prefix > 0 {
+            ctx.next_local += prefix;
+            var index = converted;
+            for k in wrappers.len {
+                let layer = wrappers.len - 1 - k;
+                for j in a.ids[shape + 1 + layer] {
+                    ir_emit(ir, IR_LOCAL_GET, wrappers[layer], 0, 0);
+                    ir_emit(ir, IR_BOUND_ARGS, 0, 0, 0);
+                    ir_emit(ir, IR_LIST_ARG, j, 0, 0);
+                    ir_emit(ir, IR_TO_STR, 0, 0, 0);
+                    ir_emit(ir, IR_LOCAL_SET, index, 0, 0);
+                    index += 1;
+                }
+            }
+        }
+        let stringify = !forwarding && source_constructor(kind) && a.prepared[e.source_first].count > 0;
+        if list >= 0 && stringify {
+            ir_emit(ir, IR_LOCAL_GET, list, 0, 0);
+            ir_emit(ir, IR_SOURCE_STRINGS, list_prefix, 0, 0);
+            ir_emit(ir, IR_LOCAL_SET, list, 0, 0);
+        }
+        if list < 0 && stringify {
             // Only the genuine constructor performs ToString. Keep converted
             // values for the unmatched-source path to avoid repeated effects.
             for j in e.c - skip {
@@ -1566,18 +1590,10 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
                 ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
                 ir_emit(ir, IR_BR_IF, 0, 0, 0);
             }
-            var layer = wrappers.len - 1;
-            var start: i64 = 0;
             for j in variant.count {
                 if forwarding { ir_emit(ir, IR_ARG_GET, j, 0, 0); }
                 else if j < prefix {
-                    while layer >= 0 && start + a.ids[shape + 1 + layer] <= j {
-                        start += a.ids[shape + 1 + layer];
-                        layer -= 1;
-                    }
-                    ir_emit(ir, IR_LOCAL_GET, wrappers[layer], 0, 0);
-                    ir_emit(ir, IR_BOUND_ARGS, 0, 0, 0);
-                    ir_emit(ir, IR_LIST_ARG, j - start, 0, 0);
+                    ir_emit(ir, IR_LOCAL_GET, converted + j, 0, 0);
                 } else if list_guard || slot >= 0 {
                     ir_emit(ir, IR_LOCAL_GET, list, 0, 0);
                     ir_emit(ir, IR_LIST_ARG, j - prefix + list_prefix, 0, 0);
@@ -1638,6 +1654,12 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
             ir_emit(ir, IR_END, 0, 0, 0);
         }
         if bucket >= 0 { ir_emit(ir, IR_END, 0, 0, 0); }
+        if prefix > 0 {
+            // Re-invoking the wrapper would repeat observable coercions.
+            // There is at least one source argument, so the intrinsic
+            // cannot be the zero-argument constructor here.
+            ir_emit(ir, IR_EVAL_UNMATCHED, -1, 0, 0);
+        }
         if a.eval_callbacks >= 0 && kind == SOURCE_DIRECT {
             ir_emit(ir, IR_EVAL_UNMATCHED, args, 0, 0);
         }
