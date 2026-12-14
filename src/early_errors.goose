@@ -72,6 +72,8 @@ struct SourceProjection {
 }
 
 root struct EeChecker {
+    // Shared across speculative calls, including unsuccessful predictions.
+    repeat_budget: i64 = 33554432,
     bound_calls: i64[>..] = [],
     tables: i64[>..] = [],
     projections: SourceProjection[>..] = [],

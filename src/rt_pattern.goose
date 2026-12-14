@@ -645,10 +645,47 @@ fn rx_finish_branch(b: u8[>..]&) {
     rx_store(b, 11, 56, 12);
 }
 
+// A braced Unicode escape consumes a single atom even with millions
+// of leading zeroes. Compact that padding in the private decoder buffer
+// before sizing the node arena. The externally visible source is untouched.
+fn rx_compact_escapes(b: u8[>..]&) {
+    w_local_get(b, 2); w_i32_load(b, 0); w_i32_const(b, 4096); w_i32_ge_u(b);
+    w_local_get(b, 1); w_i32_const(b, 96); w_i32_and(b); w_i32_eqz(b); w_i32_eqz(b); w_i32_and(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 3); w_local_tee(b, 11); w_local_set(b, 13);
+        w_block(b, WT_VOID); w_loop(b, WT_VOID);
+            rx_peek(b, 11, 0, -1); w_br_if(b, 1);
+            rx_peek(b, 11, 0, 92); rx_peek(b, 11, 4, -1); w_i32_eqz(b); w_i32_and(b);
+            w_if(b, WT_VOID);
+                rx_peek(b, 11, 4, 117); rx_peek(b, 11, 8, 123); w_i32_and(b);
+                w_if(b, WT_VOID);
+                    w_local_get(b, 13); w_local_get(b, 11); w_i32_const(b, 12); w_memory_copy(b);
+                    rx_step(b, 11, 12); rx_step(b, 13, 12);
+                    // Leave at least one zero, including in an all-zero escape.
+                    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                        rx_peek(b, 11, 0, 48); rx_peek(b, 11, 4, 48); w_i32_and(b); w_i32_eqz(b); w_br_if(b, 1);
+                        rx_step(b, 11, 4); w_br(b, 0);
+                    w_end(b); w_end(b);
+                    w_br(b, 2);
+                w_end(b);
+                // Copy escaped backslashes in pairs.
+                w_local_get(b, 13); w_local_get(b, 11); w_i64_load(b, 0); w_i64_store(b, 0);
+                rx_step(b, 11, 8); rx_step(b, 13, 8); w_br(b, 1);
+            w_end(b);
+            w_local_get(b, 13); w_local_get(b, 11); w_i32_load(b, 0); w_i32_store(b, 0);
+            rx_step(b, 11, 4); rx_step(b, 13, 4); w_br(b, 0);
+        w_end(b); w_end(b);
+        for k in 6 { rx_init(b, 13, k * 4, -1); }
+        w_local_get(b, 2); w_local_get(b, 13); w_local_get(b, 3); w_i32_sub(b);
+        w_i32_const(b, 2); w_i32_shr_u(b); w_i32_store(b, 0);
+    w_end(b);
+}
+
 fn emit_rx_compile(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
     w_local_get(b, 0); w_local_get(b, 1); w_i32_const(b, 96); w_i32_and(b);
     w_call(b, rt.fn_rx_units); w_local_set(b, 2); rx_add(b, 2, 4); w_local_set(b, 3);
+    rx_compact_escapes(b);
     w_local_get(b, 2); w_i32_load(b, 0); w_i32_const(b, 4194304); w_i32_gt_u(b);
     w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "RegExp pattern too large"); w_end(b);
     w_local_get(b, 2); w_i32_load(b, 0); w_i32_const(b, 4); w_i32_add(b);

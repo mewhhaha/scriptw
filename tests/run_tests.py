@@ -1707,6 +1707,23 @@ function test(text){print(compile("test", "("+text+")")); }
         False,
     ),
     (
+        "prepared_large_repeat_and_regexp_source",
+        r"""
+const code = "/\\u{"+"0".repeat(2 ** 13)+"41}/u";
+const re=eval(code);
+print(re.test("A"), re.source.length, re.toString()===code);
+const zeros="0".repeat(Math.pow(2, 13));
+const all=new RegExp("\\u{"+zeros+"}", "u");
+print(all.test("\0"),all.source.length);
+const bracket=new RegExp("[\\u{"+zeros+"41}-\\u{"+zeros+"43}]", "u");
+print(bracket.test("B"),bracket.test("D"),bracket.source.length);
+const escaped=new RegExp("\\\\u\\{"+zeros+"\\}", "u");
+print(escaped.test("\\u{"+zeros+"}"),escaped.test("\\u{0}"));
+try {new RegExp("\\u{"+zeros+"110000}", "u");} catch(e){print(e.name);}
+""",
+        False,
+    ),
+    (
         "prepared_slices_repetition_and_joins",
         r"""
 function show(f){try{print(f());}catch(e){print(e.name)}}

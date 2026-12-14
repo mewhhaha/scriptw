@@ -116,7 +116,10 @@ fn ee_parse_source(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite, arg
         for i in site.count { check.private_props.push(parent.site_private[site.first + i]); }
         m.src.append(model_atom_bytes(m, args[0]));
         var ctx = site.context;
+        m.script_atom = args[0];
+        m.script_start = offset;
         parse_program(m, a, CompileOptions { strict_script: ctx.strict }, offset);
+        m.script_atom = -1;
         if !m.has_error {
             ee_source_aliases(check, m, a, decls, exprs);
             ctx.strict = a.is_strict;
@@ -800,6 +803,8 @@ fn ee_index_source_values(ec: EeChecker&, m: const Model&, a: const Ast&) {
 // Enumerate bounded paths through the syntax only. Never read a live
 // binding or run a condition here. The exact text guard is mandatory.
 struct SourcePath {
+    repeat_budget: i64 = 0,
+    text_limit: i64 = SOURCE_TEXT_LIMIT,
     choices: i64 = 0,
     product: i64 = 1,
     branches: i64 = 0,
@@ -920,7 +925,7 @@ fn ee_substitute_text(find: const u8[:], start: i64, split: i64, out: u8[>..]&) 
 }
 
 recursive fn ee_join_text(ec: const EeChecker&, m: const Model&, a: const Ast&, site: SourceSite, id: i64, path: SourcePath&, depth: i64, out: u8[>..]&) -> bool {
-    if id < 0 || depth > 32 || path.remaining == 0 || out.len > SOURCE_TEXT_LIMIT { return false; }
+    if id < 0 || depth > 32 || path.remaining == 0 || out.len > path.text_limit { return false; }
     path.remaining -= 1;
     let e = a.exprs[id];
     if ee_primitive_text(m, e, out) { return true; }
@@ -948,7 +953,7 @@ recursive fn ee_join_text(ec: const EeChecker&, m: const Model&, a: const Ast&, 
         if name == "slice" || name == "substr" || name == "substring" || name == "repeat" {
             let mark = out.len;
             if !ee_join_text(ec, m, a, site, method.a, path, depth + 1, out) { return false; }
-            return ee_slice_hint(name, a, e, mark, out);
+            return ee_slice_hint(name, m, a, e, mark, path, out);
         }
         if name == "concat" {
             if !ee_join_text(ec, m, a, site, method.a, path, depth + 1, out) { return false; }
@@ -1015,14 +1020,15 @@ fn ee_joined_sources(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite) {
     var choice: i64 = 0;
     var limit: i64 = 1;
     while choice < limit {
-        var path = SourcePath { choices: choice };
+        var path = SourcePath { repeat_budget: ec.repeat_budget, choices: choice };
         args.resize(0, 0);
         for i in count {
             buffer.resize(0, 0);
-            if !ee_join_text(ec, m, a, site, ee_source_arg(a, site, call, i), path, 0, buffer) || buffer.len > SOURCE_TEXT_LIMIT { break; }
+            if !ee_join_text(ec, m, a, site, ee_source_arg(a, site, call, i), path, 0, buffer) || buffer.len > path.text_limit { break; }
             let atom = model_intern(m, buffer[..]);
             args.push(atom);
         }
+        ec.repeat_budget = path.repeat_budget;
         if args.len == count { ee_add_source(ec, m, a, site, args[..], true); }
         if path.product > limit { limit = path.product; }
         choice += 1;

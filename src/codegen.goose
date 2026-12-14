@@ -1669,6 +1669,7 @@ fn cg_emit_start(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&) {
     rt.heap_start = rt_align16(rt.arg_stack_base + 65536);
 
     var b: u8[>..] = [];
+    b.append(rt.static_fills[..]);
     // locals i32: 0=sptr; locals i64: 1=exn, 2=sval
     w_i32_const(b, rt.arg_stack_base); w_global_set(b, rt.g_arg_sp);
     w_i32_const(b, rt.heap_start); w_global_set(b, rt.g_gc_end);

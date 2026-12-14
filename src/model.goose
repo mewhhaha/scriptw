@@ -116,6 +116,8 @@ const PRIVATE_KEY: i64 = 4294967296;
 
 root struct Model {
     src: u8[>..] = [],
+    script_atom: i64 = -1,
+    script_start: i64 = 0,
     str_bytes: u8[>..] = [],
     atoms: AtomInfo[>..] = [],
     atom_buckets: i64[>..] = [],
@@ -148,6 +150,21 @@ fn model_rehash(m: Model&, new_cap: i64) {
 }
 
 fn model_intern(m: Model&, s: const u8[:]) -> i64 {
+    return model_insert_atom(m, s, -1);
+}
+
+// Unmodified tokens in a prepared script can point directly into its
+// immutable source atom. These offsets survive speculative parse rollback.
+fn model_source_atom(m: Model&, start: i64, end: i64) -> i64 {
+    var shared: i64 = -1;
+    if m.script_atom >= 0 && start >= m.script_start {
+        let atom = m.atoms[m.script_atom];
+        if end - m.script_start <= atom.len { shared = atom.start + start - m.script_start; }
+    }
+    return model_insert_atom(m, m.src[start..end], shared);
+}
+
+fn model_insert_atom(m: Model&, s: const u8[:], shared: i64) -> i64 {
     if m.atom_buckets.len == 0 {
         m.atom_buckets.resize(256, -1);
     }
@@ -167,8 +184,8 @@ fn model_intern(m: Model&, s: const u8[:]) -> i64 {
         slot = (slot + 1) & mask;
     }
     let id = m.atoms.len;
-    let start = m.str_bytes.len;
-    m.str_bytes.append(s);
+    let start = if shared >= 0 { shared } else { m.str_bytes.len };
+    if shared < 0 { m.str_bytes.append(s); }
     m.atoms.push(AtomInfo { start: start, len: s.len, hash: h });
     m.atom_buckets[slot] = id;
     return id;

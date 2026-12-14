@@ -1362,6 +1362,7 @@ root struct RtPlan {
 
     // Static string memory layout (pointer to string header in linear memory, by atom ID).
     atom_ptr: i64[>..] = [],
+    static_fills: u8[>..] = [],
     // Static raw print-line memory layout: offset & byte length (for direct WASI print fast path).
     print_lit_ptr: i64[>..] = [],
     print_lit_len: i64[>..] = [],
@@ -1398,10 +1399,32 @@ fn rt_static_str_atom(wm: WasmModule&, rt: RtPlan&, m: const Model&, atom: i64) 
     seg.push(((h32 >> 8) & 255) as! u8);
     seg.push(((h32 >> 16) & 255) as! u8);
     seg.push(((h32 >> 24) & 255) as! u8);
-    seg.append(bytes);
-    wm_add_data(wm, ptr, seg[..]);
+    if bytes.len < 4096 {
+        seg.append(bytes);
+        wm_add_data(wm, ptr, seg[..]);
+    } else {
+        // Keep long runs out of the Wasm data section. Reconstruct the
+        // exact bytes in the original address range before realm setup.
+        wm_add_data(wm, ptr, seg[..]);
+        var start: i64 = 0;
+        var pos: i64 = 0;
+        while pos < bytes.len {
+            let from = pos;
+            let value = bytes[pos];
+            pos += 1;
+            while pos < bytes.len && bytes[pos] == value { pos += 1; }
+            if pos - from < 4096 { continue; }
+            wm_add_data(wm, ptr + 8 + start, bytes[start..from]);
+            w_i32_const(rt.static_fills, ptr + 8 + from);
+            w_i32_const(rt.static_fills, value as! i64);
+            w_i32_const(rt.static_fills, pos - from);
+            w_memory_fill(rt.static_fills);
+            start = pos;
+        }
+        wm_add_data(wm, ptr + 8 + start, bytes[start..]);
+    }
     rt.atom_ptr[atom] = ptr;
-    rt.data_end = rt_align8(ptr + seg.len);
+    rt.data_end = rt_align8(ptr + 8 + bytes.len);
     return ptr;
 }
 

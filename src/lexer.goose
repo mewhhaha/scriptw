@@ -933,7 +933,6 @@ fn lex_rescan_regex(l: Lexer&, m: Model&) {
     l.has_peek = false;
     l.pos = start + 1;
     let n = m.src.len;
-    l.buf.clear();
     var in_class = false;
     var closed = false;
     while l.pos < n {
@@ -943,10 +942,8 @@ fn lex_rescan_regex(l: Lexer&, m: Model&) {
         let c = m.src[l.pos];
         if c == '\n' || c == '\r' { break; }
         if c == '\\' {
-            l.buf.push(c);
             l.pos += 1;
             if l.pos < n && m.src[l.pos] != '\n' && m.src[l.pos] != '\r' {
-                l.buf.push(m.src[l.pos]);
                 l.pos += 1;
             }
             continue;
@@ -958,7 +955,6 @@ fn lex_rescan_regex(l: Lexer&, m: Model&) {
             closed = true;
             break;
         }
-        l.buf.push(c);
         l.pos += 1;
     }
     if !closed {
@@ -966,15 +962,14 @@ fn lex_rescan_regex(l: Lexer&, m: Model&) {
         l.cur = Token { kind: TK_EOF, start: start, end: l.pos, nl_before: nl };
         return;
     }
-    let pat_atom = model_intern(m, l.buf[..]);
-    l.raw_buf.clear();
+    let pat_atom = model_source_atom(m, start + 1, l.pos - 1);
+    let flags_start = l.pos;
     while l.pos < n {
         let cp, width = lex_scalar(m.src[..], l.pos);
         if !lex_identifier_scalar(cp, false) { break; }
-        l.raw_buf.append(m.src[l.pos..l.pos+width]);
         l.pos += width;
     }
-    let flags_atom = model_intern(m, l.raw_buf[..]);
+    let flags_atom = model_source_atom(m, flags_start, l.pos);
     l.cur = Token { kind: TK_REGEX, start: start, end: l.pos, nl_before: nl, atom: pat_atom, aux_atom: flags_atom };
 }
 

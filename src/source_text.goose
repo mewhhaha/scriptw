@@ -174,6 +174,31 @@ recursive fn ee_numeric_hint(a: const Ast&, id: i64, depth: i64) -> f64, bool {
 
 const SOURCE_TEXT_LIMIT: i64 = 1048576;
 
+// Only suggest powers with small non-negative integer exponents.
+// The call (including any replacement Math.pow) still runs normally.
+fn ee_size_hint(m: const Model&, a: const Ast&, id: i64) -> f64, bool {
+    if id < 0 { return 0.0, false; }
+    let expr = a.exprs[id];
+    var left: i64 = -1;
+    var right: i64 = -1;
+    if expr.kind == EXPR_BINARY && expr.op == BOP_EXP {
+        left = expr.a; right = expr.b;
+    } else if expr.kind == EXPR_CALL && expr.c == 2 && expr.a >= 0 {
+        let prop = a.exprs[expr.a];
+        if prop.kind != EXPR_MEMBER || prop.a < 0 || (prop.flags & (EF_COMPUTED | EF_PRIVATE)) != 0 ||
+           model_atom_bytes(m, prop.b) != "pow" { return 0.0, false; }
+        let base = a.exprs[prop.a];
+        if base.kind != EXPR_IDENT || base.a != ATOM_MATH { return 0.0, false; }
+        left = a.ids[expr.b]; right = a.ids[expr.b + 1];
+    } else { return ee_numeric_hint(a, id, 0); }
+    let x, lhs = ee_numeric_hint(a, left, 0);
+    let y, rhs = ee_numeric_hint(a, right, 0);
+    if !lhs || !rhs || !(y >= 0.0 && y <= 64.0) || (y as i64) as! f64 != y { return 0.0, false; }
+    var n: f64 = 1.0;
+    for i in y as i64 { n *= x; }
+    return n, true;
+}
+
 fn ee_clamp_index(index: i64, size: i64) -> i64 {
     if index < 0 { return 0; }
     return if index > size { size } else { index };
@@ -181,11 +206,11 @@ fn ee_clamp_index(index: i64, size: i64) -> i64 {
 
 // Source offsets are bytes, while JavaScript string indexes are UTF-16
 // code units. A slice can retain just one half of a surrogate pair.
-fn ee_slice_hint(method: const u8[:], a: const Ast&, call: ExprNode, start: i64, out: u8[>..]&) -> bool {
+fn ee_slice_hint(method: const u8[:], m: const Model&, a: const Ast&, call: ExprNode, start: i64, path: SourcePath&, out: u8[>..]&) -> bool {
     if call.c > 2 || out.len > SOURCE_TEXT_LIMIT { return false; }
     var limits: i64[2] = [0, SOURCE_TEXT_LIMIT];
     for i in call.c {
-        let n, known = ee_numeric_hint(a, a.ids[call.b + i], 0);
+        let n, known = ee_size_hint(m, a, a.ids[call.b + i]);
         if !known || !(n >= -2147483648.0 && n <= 2147483647.0) { return false; }
         limits[i] = n as i64;
     }
@@ -194,7 +219,17 @@ fn ee_slice_hint(method: const u8[:], a: const Ast&, call: ExprNode, start: i64,
         if limits[0] < 0 { return false; }
         if limits[0] == 0 { out.resize(start, 0); return true; }
         if bytes == 0 { return true; }
-        if limits[0] > (SOURCE_TEXT_LIMIT - start) / bytes { return false; }
+        let size = limits[0] * bytes;
+        if size > SOURCE_TEXT_LIMIT - start {
+            if size > path.repeat_budget { return false; }
+            path.repeat_budget -= size;
+            path.text_limit += size;
+        }
+        if bytes == 1 {
+            let fill = out[start];
+            out.resize(start + size, fill);
+            return true;
+        }
         var copy: u8[>..] = [];
         copy.append(out[start..]);
         for i in limits[0] - 1 { out.append(copy[..]); }
