@@ -56,6 +56,7 @@ jobs:
       - name: Exercise nested allocations with large live caller heaps
         run: |
           cases=built-ins/Function/prototype/toString/built-in-function-object.js
+          cases="$cases,staging/sm/Function/function-toString-builtin-name.js,annexB/language/function-code/block-decl-func-skip-arguments.js"
           copy=built-ins/TypedArray/prototype/copyWithin
           cases="$cases,$copy/coerced-values-end-detached-prototype.js,$copy/coerced-values-end-detached.js,$copy/coerced-values-start-detached.js"
           cases="$cases,staging/sm/TypedArray/element-setting-converts-using-ToNumber.js"

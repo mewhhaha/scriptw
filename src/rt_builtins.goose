@@ -51,11 +51,12 @@ fn w_named_intrinsic(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, name:
     w_i32_const(b, 0); w_i32_const(b, 0); w_i32_const(b, arity); w_i32_const(b, bi);
     w_call(b, rt.fn_new_fn); w_i32_wrap_i64(b); w_local_tee(b, 3);
     w_i32_const(b, OF_NO_CTOR); w_i32_store(b, 20);
-    // NativeFunction permits an optional IdentifierName. Some
-    // accessor and symbol display names contain punctuation that
-    // cannot occur there. Preserve their actual name property.
+    // Keep well-known symbol keys in computed property syntax. Legacy
+    // accessor aliases such as "$&" cannot appear as identifiers.
+    // The .name property retains the original display name in both cases.
     var start: i64 = 0;
     if name.len >= 4 && (name[0..4] == "get " || name[0..4] == "set ") { start = 4; }
+    let computed = name.len > start + 9 && name[start..start+8] == "[Symbol." && name[name.len-1] == ']';
     var representable = true;
     for i in name.len - start {
         let c = name[start + i];
@@ -65,7 +66,7 @@ fn w_named_intrinsic(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, name:
         break;
     }
     w_local_get(b, 3);
-    if representable { w_push_static_str(b, wm, rt, m, name); }
+    if computed || representable { w_push_static_str(b, wm, rt, m, name); }
     else { w_push_static_str_atom(b, wm, rt, m, ATOM_EMPTY); }
     w_i64_store(b, 56);
     w_local_get(b, 3); w_push_static_str_atom(b, wm, rt, m, ATOM_NAME);
