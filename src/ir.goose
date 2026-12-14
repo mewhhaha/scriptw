@@ -81,7 +81,7 @@ const IR_INC_VAL: i64 = 72;     // JSVal -> ToNumber(v) + 1
 const IR_DEC_VAL: i64 = 73;     // JSVal -> ToNumber(v) - 1
 
 // Objects, arrays, properties, iteration.
-const IR_NEW_OBJ: i64 = 80;
+const IR_NEW_OBJ: i64 = 80;     // a = initial inline property capacity, zero for generic objects
 const IR_TEMPLATE: i64 = 150; // a = cooked/raw atom pairs, b = segment count, c = cache upvalue + 1 or 0 for static
 const IR_NEW_ARR: i64 = 81;     // a = initial capacity hint
 const IR_ARR_PUSH: i64 = 82;    // [arr, val] -> [arr]
@@ -95,7 +95,7 @@ const IR_ELEM_GET: i64 = 88;    // [obj, key] -> [val], a=1 for a confined const
 const IR_ELEM_SET: i64 = 89;    // b = strict; [obj, key, val] -> [val]
 const IR_ELEM_DEL: i64 = 90;    // [obj, key] -> [bool]
 // For property, element and accessor definitions, b = 1 marks a non-enumerable class method.
-const IR_DEF_PROP: i64 = 91;    // a = atom; [obj, val] -> [obj]
+const IR_DEF_PROP: i64 = 91;    // a = atom, c = 1 for a fresh record field; [obj, val] -> [obj]
 const IR_DEF_ELEM: i64 = 92;    // [obj, key, val] -> [obj]
 const IR_DEF_ACCESSOR: i64 = 93;// a = kind (0=get, 1=set); [obj, key, fn] -> [obj]
 const IR_OBJ_SPREAD: i64 = 94;  // [dst, src] -> [dst]

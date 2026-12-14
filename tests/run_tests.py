@@ -787,6 +787,69 @@ print(transform("a&b"));
         False,
     ),
     (
+        "record_initialization_and_growth",
+        """
+let log = "";
+function mark(x) { log += x; return x; }
+Object.defineProperty(Object.prototype, "field", {set(v){log += "!";}, configurable:true});
+function* make() {
+    return {field: mark("a"), 3: yield mark("b"), 1: mark("c"), fn: function(){}};
+}
+const it = make();
+print(it.next().value, log);
+const o = it.next("three").value;
+print(log, Object.keys(o).join(","), o.field, o[3], o.fn.name);
+delete Object.prototype.field;
+const sym = Symbol("field");
+o[sym] = "symbol";
+for (let i=0; i<70; i++) o["k"+i] = i;
+const key = ["fi","eld"].join("");
+print(o[key], o[sym], o.k69, Object.getOwnPropertyDescriptor(o,key).enumerable);
+delete o.field;
+Object.defineProperty(o,key,{get(){return this.k33;}});
+print(Object.freeze(o).field, Reflect.set(o, "k69", 0), o.k69);
+const mixed = {x: 1, x: 2, ...{y:3}, [key]:4, __proto__: {p:5}};
+print(mixed.x, mixed.y, mixed.field, mixed.p, Object.keys(mixed).join(","));
+""",
+        False,
+    ),
+    (
+        "intrinsic_property_tables_and_aliases",
+        """
+const f = Array.prototype.values;
+print(f === Array.prototype[Symbol.iterator], Reflect.ownKeys(f).join(","));
+for (const k of ["length","name"]) {
+    const d = Object.getOwnPropertyDescriptor(f, k);
+    print(d.value, d.writable, d.enumerable, d.configurable);
+}
+Object.defineProperty(f, "name", {value:"renamed"});
+for (let i=0; i<40; i++) f["p"+i] = i;
+print(f.name, f.length, f.p39, Array.prototype[Symbol.iterator].name, Array.prototype.keys.name);
+print(f.call([42]).next().value, Object.getPrototypeOf(f) === Function.prototype);
+try { new f(); } catch(e) { print(e.name); }
+""",
+        False,
+    ),
+    (
+        "json_record_slots_after_reentrant_changes",
+        """
+const value = {a:1, b:2, c:3, d:4, e:5};
+print(JSON.stringify(value, function(k,v) {
+    if (k === "a" && this === value) {
+        for (let i=0; i<40; i++) this["extra"+i] = i;
+        Object.defineProperty(this, "b", {get(){ return JSON.stringify({nested:this.a}); }});
+        delete this.c;
+        Object.setPrototypeOf(this, {c:33});
+        delete this.d;
+        this.d = 44;
+        this.e = [1, {a:2}];
+    }
+    return v;
+}));
+""",
+        False,
+    ),
+    (
         "named_read_after_shape_and_prototype_changes",
         """
 function read(o) { return o.x; }

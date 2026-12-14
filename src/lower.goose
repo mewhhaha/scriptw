@@ -1791,8 +1791,22 @@ recursive fn low_super_store(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
     }
 }
 
-// NamedEvaluation only applies to the immediate anonymous definition.
-// The inferred name is metadata and does not introduce a lexical binding.
+// Only fixed, distinct data names can bypass DefineOwnProperty. Bound the
+// duplicate check and round capacity to a power of two for later hash growth.
+fn low_record_capacity(a: const Ast&, e: ExprNode) -> i64 {
+    if e.b == 0 || e.b > 16 { return 0; }
+    var capacity: i64 = 1;
+    for i in e.b {
+        let p = a.props[e.a+i];
+        if p.kind != PROP_DATA || (p.flags & PF_COMPUTED) != 0 || p.key_atom == ATOM_PROTO { return 0; }
+        for j in i {
+            if a.props[e.a+j].key_atom == p.key_atom { return 0; }
+        }
+        if i == capacity { capacity *= 2; }
+    }
+    return capacity;
+}
+
 // Dense primitive literals have no observable evaluation steps. Retain
 // the dimensions so every evaluation creates new arrays and new rows.
 fn low_literal_array(a: const Ast&, ir: IrModule&, array: ExprNode) -> bool {
@@ -1834,6 +1848,8 @@ fn low_literal_array(a: const Ast&, ir: IrModule&, array: ExprNode) -> bool {
     return false;
 }
 
+// NamedEvaluation only applies to the immediate anonymous definition.
+// The inferred name is metadata and does not introduce a lexical binding.
 recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, eid: i64, inferred_name: i64) {
     if eid < 0 {
         ir_emit(ir, IR_UNDEF, 0, 0, 0);
@@ -1915,7 +1931,8 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
     }
 
     if e.kind == EXPR_OBJECT {
-        ir_emit(ir, IR_NEW_OBJ, 0, 0, 0);
+        let capacity = low_record_capacity(a, e);
+        ir_emit(ir, IR_NEW_OBJ, capacity, 0, 0);
         var home: i64 = 0;
         for i in e.b {
             let k = a.props[e.a+i].kind;
@@ -1964,7 +1981,7 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
                     ir_emit(ir, IR_SET_PROTO, 0, 0, 0);
                 } else {
                     low_named_expr(lc, m, a, r, ir, ctx, p.val_expr, p.key_atom);
-                    ir_emit(ir, IR_DEF_PROP, p.key_atom, 0, 0);
+                    ir_emit(ir, IR_DEF_PROP, p.key_atom, 0, if capacity != 0 { 1 } else { 0 });
                 }
             }
         }

@@ -472,6 +472,34 @@ fn emit_rt_str_index_of(wm: WasmModule&, rt: const RtPlan&) {
 // Objects & Properties
 // ---------------------------------------------------------------------------
 
+// Store a fresh record and its small property table in one GC allocation.
+// Keep the usual table ABI so all later operations, including growth,
+// accessors and deletion, use the same object code.
+fn emit_rt_record(wm: WasmModule&, rt: const RtPlan&) {
+    var b: u8[>..] = [];
+    w_local_get(b, 0); w_i32_const(b, PROP_ENTRY_SIZE); w_i32_mul(b); w_i32_const(b, 48); w_i32_add(b);
+    w_call(b, rt.fn_alloc); w_local_tee(b, 1); w_global_get(b, rt.g_obj_proto); w_i32_store(b, 4);
+    w_local_get(b, 1); w_local_get(b, 1); w_i32_const(b, 48); w_i32_add(b); w_i32_store(b, 8);
+    w_local_get(b, 1); w_local_get(b, 0); w_i32_store(b, 16);
+    w_local_get(b, 1); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
+    wm_set_func_body(wm, rt.fn_new_record, 1, 0, 0, b[..]);
+
+    // Emit each field after its initializer. The unexposed record cannot
+    // change shape while a value expression runs or suspends.
+    b.clear();
+    w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 3);
+    w_local_get(b, 3); w_i32_load(b, 12); w_local_tee(b, 4);
+    w_i32_const(b, PROP_ENTRY_SIZE); w_i32_mul(b); w_i32_add(b); w_local_set(b, 5);
+    w_local_get(b, 5); w_local_get(b, 2); w_i64_store(b, 48);
+    w_local_get(b, 5); w_local_get(b, 1); w_i64_store(b, 56);
+    w_local_get(b, 5); w_i64_const(b, JS_UNDEF); w_i64_store(b, 64);
+    w_local_get(b, 5); w_i64_const(b, JS_UNDEF); w_i64_store(b, 72);
+    w_local_get(b, 5); w_i32_const(b, PDF_DEFAULT); w_i32_store(b, 80);
+    w_local_get(b, 3); w_local_get(b, 4); w_i32_const(b, 1); w_i32_add(b); w_i32_store(b, 12);
+    w_local_get(b, 0);
+    wm_set_func_body(wm, rt.fn_record_field, 3, 0, 0, b[..]);
+}
+
 // rt_new_obj(proto_ptr: i32) -> i64 (TAG_OBJ)
 fn emit_rt_new_obj(wm: WasmModule&, rt: const RtPlan&) {
     var b: u8[>..] = [];
@@ -756,7 +784,21 @@ fn emit_rt_prop_find_own(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_tee(b, 5);
         w_i32_load(b, 32); w_i32_const(b, PDF_DELETED); w_i32_and(b); w_i32_eqz(b);
         w_if(b, WT_VOID);
-            w_local_get(b, 5); w_i64_load(b, 0); w_local_get(b, 1); w_call(b, rt.fn_seq);
+            // Own keys are normalized strings or symbols. Identity covers
+            // symbols and interned names. Only compare bytes for equal
+            // length strings, including keys constructed at runtime.
+            w_local_get(b, 5); w_i64_load(b, 0); w_local_tee(b, 6); w_local_get(b, 1); w_i64_eq(b);
+            w_if(b, WT_I32); w_i32_const(b, 1);
+            w_else(b);
+                w_has_tag_local(b, 6, TAG_STR); w_has_tag_local(b, 1, TAG_STR); w_i32_and(b);
+                w_if(b, WT_I32);
+                    w_local_get(b, 6); w_i32_wrap_i64(b); w_i32_load(b, 0);
+                    w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_eq(b);
+                    w_if(b, WT_I32);
+                        w_local_get(b, 6); w_i32_wrap_i64(b); w_local_get(b, 1); w_i32_wrap_i64(b); w_call(b, rt.fn_str_eq);
+                    w_else(b); w_i32_const(b, 0); w_end(b);
+                w_else(b); w_i32_const(b, 0); w_end(b);
+            w_end(b);
             w_if(b, WT_VOID);
                 w_refresh_own_value(b, rt, 5);
                 w_local_get(b, 5); w_return(b);
@@ -766,7 +808,7 @@ fn emit_rt_prop_find_own(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_br(b, 0);
     w_end(b); w_end(b);
     w_i32_const(b, 0);
-    wm_set_func_body(wm, rt.fn_prop_find_own, 4, 0, 0, b[..]);
+    wm_set_func_body(wm, rt.fn_prop_find_own, 4, 1, 0, b[..]);
 }
 
 // CreateDataPropertyOrThrow for class fields and custom array species.
@@ -862,6 +904,15 @@ fn emit_rt_prop_def_raw(wm: WasmModule&, rt: const RtPlan&) {
             w_local_get(b, 8); w_local_get(b, 9);
             w_local_get(b, 5); w_i32_const(b, PROP_ENTRY_SIZE); w_i32_mul(b);
             w_memory_copy(b);
+            // The GC scans the whole object. Drop the obsolete inline
+            // values so replaced properties cannot keep old objects alive.
+            w_local_get(b, 9); w_local_get(b, 0); w_i32_sub(b);
+            w_i32_const(b, 64); w_i32_const(b, 48);
+            w_local_get(b, 0); w_i32_load(b, 0); w_i32_const(b, OK_FN); w_i32_eq(b); w_select(b); w_i32_eq(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 9); w_i32_const(b, 0);
+                w_local_get(b, 5); w_i32_const(b, PROP_ENTRY_SIZE); w_i32_mul(b); w_memory_fill(b);
+            w_end(b);
         w_end(b);
         w_local_get(b, 0); w_local_get(b, 8); w_i32_store(b, 8);
         w_local_get(b, 0); w_local_get(b, 7); w_i32_store(b, 16);

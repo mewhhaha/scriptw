@@ -990,6 +990,7 @@ root struct RtPlan {
     g_gc_work: i64 = -1,
     g_gc_requested: i64 = -1,
     g_heap_ptr: i64 = -1,
+    g_heap_high: i64 = -1,
     g_arg_sp: i64 = -1,
     decorators: bool = false,
     test_host: bool = false,
@@ -1201,6 +1202,8 @@ root struct RtPlan {
 
     // Object, Array, Function, Class, Iteration helpers.
     fn_new_obj: i64 = -1,
+    fn_new_record: i64 = -1,
+    fn_record_field: i64 = -1,
     fn_new_arr: i64 = -1,
     fn_arr_push: i64 = -1,
     fn_arr_get: i64 = -1,

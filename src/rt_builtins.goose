@@ -49,13 +49,34 @@ fn w_well_known_symbol(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, id:
 // static string addresses for the display name and printable source name.
 fn emit_named_intrinsic(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
-    w_i32_const(b, 0); w_i32_const(b, 0); w_local_get(b, 0); w_local_get(b, 1);
-    w_call(b, rt.fn_new_fn); w_i32_wrap_i64(b); w_local_tee(b, 4);
-    w_i32_const(b, OF_NO_CTOR); w_i32_store(b, 20);
+    // Precompute the two own descriptors in creation order. Each realm
+    // gets its own mutable function and property table in one allocation.
+    // The allocator zeroes the unused header fields and argument cells.
+    w_i32_const(b, 64 + 2 * PROP_ENTRY_SIZE); w_call(b, rt.fn_alloc); w_local_tee(b, 4);
+    w_i32_const(b, OK_FN); w_i32_store(b, 0);
+    w_local_get(b, 4); w_global_get(b, rt.g_fn_proto); w_i32_store(b, 4);
+    w_local_get(b, 4); w_local_get(b, 4); w_i32_const(b, 64); w_i32_add(b); w_i32_store(b, 8);
+    w_local_get(b, 4); w_i32_const(b, 2); w_i32_store(b, 12);
+    w_local_get(b, 4); w_i32_const(b, 2); w_i32_store(b, 16);
+    w_local_get(b, 4); w_i32_const(b, OF_NO_CTOR); w_i32_store(b, 20);
+    w_local_get(b, 4); w_local_get(b, 0); w_i32_store(b, 32);
+    w_local_get(b, 4); w_local_get(b, 1); w_i32_store(b, 36);
+    w_local_get(b, 4); w_global_get(b, rt.g_realm); w_i32_store(b, 52);
     w_local_get(b, 4); w_local_get(b, 3); w_i64_extend_i32_u(b); w_i64_const(b, TAG_STR); w_i64_or(b); w_i64_store(b, 56);
-    w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_NAME);
-    w_local_get(b, 2); w_i64_extend_i32_u(b); w_i64_const(b, TAG_STR); w_i64_or(b);
-    w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+    for i in 2 {
+        let offset = 64 + i * PROP_ENTRY_SIZE;
+        w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, if i == 0 { ATOM_LENGTH } else { ATOM_NAME }); w_i64_store(b, offset);
+        w_local_get(b, 4);
+        if i == 0 {
+            w_local_get(b, 0); w_f64_convert_i32_u(b); w_i64_reinterpret_f64(b);
+        } else {
+            w_local_get(b, 2); w_i64_extend_i32_u(b); w_i64_const(b, TAG_STR); w_i64_or(b);
+        }
+        w_i64_store(b, offset + 8);
+        w_local_get(b, 4); w_i64_const(b, JS_UNDEF); w_i64_store(b, offset + 16);
+        w_local_get(b, 4); w_i64_const(b, JS_UNDEF); w_i64_store(b, offset + 24);
+        w_local_get(b, 4); w_i32_const(b, PDF_CONFIG); w_i32_store(b, offset + 32);
+    }
     w_local_get(b, 4);
     wm_set_func_body(wm, rt.fn_named_intrinsic, 1, 0, 0, b[..]);
 
@@ -556,6 +577,14 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 1); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, rt.g_tarr_proto);
     }
     w_local_get(b, 1); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_tee(b, 0); w_global_set(b, rt.g_global_obj);
+    // These three objects each receive dozens of own properties in
+    // every realm. Start at the indexed capacity to avoid rehashing.
+    for i in 3 {
+        let owner = if i == 0 { rt.g_global_obj } else if i == 1 { rt.g_arr_proto } else { rt.g_str_proto };
+        let capacity = 64;
+        w_global_get(b, owner); w_i32_const(b, capacity); w_i32_store(b, 16);
+        w_global_get(b, owner); w_i32_const(b, capacity * (PROP_ENTRY_SIZE + 8)); w_call(b, rt.fn_alloc); w_i32_store(b, 8);
+    }
     // The job queue belongs to the agent, shared across all realms.
     w_global_get(b, rt.g_microtasks); w_i32_eqz(b);
     w_if(b, WT_VOID);
@@ -5233,8 +5262,8 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
 
 // Wrap the input as a fresh own data property, bypassing inherited setters.
 fn json_root(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, walk: i64) {
-    w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_local_tee(b, 19); w_i32_wrap_i64(b);
-    w_push_static_str(b, wm, rt, m, ""); w_local_get(b, 18); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
+    w_i32_const(b, 1); w_call(b, rt.fn_new_record); w_local_get(b, 18);
+    w_push_static_str(b, wm, rt, m, ""); w_call(b, rt.fn_record_field); w_local_set(b, 19);
     w_local_get(b, 19); w_push_static_str(b, wm, rt, m, ""); w_local_get(b, 10); w_call(b, walk); w_return(b);
 }
 

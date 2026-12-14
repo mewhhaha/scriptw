@@ -269,7 +269,19 @@ fn emit_json_walk(wm: WasmModule&, rt: RtPlan&, m: Model&, revive: bool) {
     // 0 holder, 1 key, 2 frame. i32: 3 scratch, 4 child frame, 5 array,
     // 6 len, 7 index, 8 emitted count or parse record, 9 pretty. i64: 10 value, 11 keys,
     // 12 hook, 13 child key, 14 result, 15 text, 16 context.
-    w_local_get(b, 0); w_local_get(b, 1); w_call(b, rt.fn_prop_get); w_local_set(b, 10);
+    if !revive {
+        // Stringify uses frame+4 for the expected slot. The root wrapper
+        // has one own property at slot zero. Recheck the live descriptor
+        // after every callback, including changes to later siblings.
+        w_local_get(b, 2); w_i32_load(b, 4); w_i32_const(b, -1); w_i32_ne(b);
+        w_if(b, WT_I64);
+            w_local_get(b, 0); w_local_get(b, 1); w_local_get(b, 2); w_i32_const(b, 4); w_i32_add(b);
+            w_call(b, rt.fn_cached_get);
+        w_else(b);
+    }
+    w_local_get(b, 0); w_local_get(b, 1); w_call(b, rt.fn_prop_get);
+    if !revive { w_end(b); }
+    w_local_set(b, 10);
     if revive {
         // The root frame points directly to its record. Child frames point
         // to the parent's record, which may be absent after a replacement.
@@ -330,6 +342,7 @@ fn emit_json_walk(wm: WasmModule&, rt: RtPlan&, m: Model&, revive: bool) {
         w_local_get(b, 4); w_local_get(b, 2); w_i32_store(b, 0);
         w_local_get(b, 4); w_local_get(b, 10); w_i64_store(b, 8);
         if revive { w_local_get(b, 4); w_local_get(b, 8); w_i32_store(b, 4); }
+        else { w_local_get(b, 4); w_i32_const(b, -1); w_i32_store(b, 4); }
         // Only proxies need the recursive IsArray check.
         w_local_get(b, 10); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, OK_PROXY); w_i32_eq(b);
         w_if(b, WT_I32);
@@ -381,6 +394,9 @@ fn emit_json_walk(wm: WasmModule&, rt: RtPlan&, m: Model&, revive: bool) {
                 if !revive {
                     w_local_get(b, 16); w_i32_wrap_i64(b);
                     w_if(b, WT_I64);
+                        // Only the ordinary record snapshot has one key
+                        // per original table slot, in the same order.
+                        w_local_get(b, 4); w_local_get(b, 7); w_i32_store(b, 4);
                         w_local_get(b, 16); w_i32_wrap_i64(b); w_local_get(b, 7); w_i32_const(b, 3); w_i32_shl(b);
                         w_i32_add(b); w_i64_load(b, 8);
                     w_else(b);

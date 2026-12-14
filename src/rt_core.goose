@@ -67,8 +67,19 @@ fn emit_rt_alloc(wm: WasmModule&, rt: const RtPlan&) {
         w_if(b, WT_VOID); w_unreachable(b); w_end(b);
     w_end(b);
     w_local_get(b, 2); w_global_set(b, rt.g_heap_ptr);
-    // Zero-initialize allocated bytes via memory.fill.
+    // Fresh Wasm memory is already zeroed. Track the furthest raw
+    // allocation across scratch rewinds and GC sweeps. Embedded hosts
+    // can restore an older snapshot over used pages, so always clear there.
+    if rt.g_heap_high >= 0 {
+        w_local_get(b, 1); w_global_get(b, rt.g_heap_high); w_i32_lt_u(b);
+        w_if(b, WT_VOID);
+    }
     w_local_get(b, 1); w_i32_const(b, 0); w_local_get(b, 0); w_memory_fill(b);
+    if rt.g_heap_high >= 0 {
+        w_end(b);
+        w_local_get(b, 2); w_global_get(b, rt.g_heap_high); w_i32_gt_u(b);
+        w_if(b, WT_VOID); w_local_get(b, 2); w_global_set(b, rt.g_heap_high); w_end(b);
+    }
     w_local_get(b, 1);
     wm_set_func_body(wm, rt.fn_alloc_raw, 4, 0, 0, b[..]);
 }

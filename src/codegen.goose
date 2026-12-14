@@ -872,8 +872,8 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_end(b);
             w_end(b);
         } else if c == IR_NEW_OBJ {
-            w_global_get(b, rt.g_obj_proto);
-            w_call(b, rt.fn_new_obj);
+            if op.a == 0 { w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); }
+            else { w_i32_const(b, op.a); w_call(b, rt.fn_new_record); }
         } else if c == IR_TEMPLATE {
             // Template identity belongs to a syntactic site, including
             // when several closures execute code for the same site.
@@ -1006,6 +1006,9 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_local_get(b, T1);
             w_i32_const(b, if op.b == 1 { PDF_PRIVATE_METHOD } else { 0 });
             w_call(b, rt.fn_define_private);
+        } else if c == IR_DEF_PROP && op.c == 1 {
+            w_push_static_str_atom(b, wm, rt, m, op.a);
+            w_call(b, rt.fn_record_field);
         } else if c == IR_DEF_PROP {
             w_local_set(b, T1);
             w_local_tee(b, T0);
@@ -2026,6 +2029,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.g_gc_running = wm_add_global_i32(wm, true, 0);
     rt.g_gc_work = wm_add_global_i32(wm, true, 0);
     rt.g_heap_ptr = wm_add_global_i32(wm, true, 0);
+    if !embedded { rt.g_heap_high = wm_add_global_i32(wm, true, 0); }
     rt.g_arg_sp = wm_add_global_i32(wm, true, 0);
     rt.decorators = (ir.needs & NEED_DECORATORS) != 0;
     rt.test_host = test_host;
@@ -2228,6 +2232,8 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_str_index_of = wm_reserve_func(wm, ty_i32_i32_i32_i32);
 
     rt.fn_new_obj = wm_reserve_func(wm, ty_i32_i64);
+    rt.fn_new_record = wm_reserve_func(wm, ty_i32_i64);
+    rt.fn_record_field = wm_reserve_func(wm, ty_i64_i64_i64_i64);
     rt.fn_typed_index = wm_reserve_func(wm, rt.ty_i64_i32);
     rt.fn_typed_length = wm_reserve_func(wm, rt.ty_i32_i32);
     rt.fn_prop_bucket = wm_reserve_func(wm, rt.ty_i32_i64_i32);
@@ -2523,6 +2529,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_str_slice(wm, rt);
     emit_rt_str_index_of(wm, rt);
     emit_rt_new_obj(wm, rt);
+    emit_rt_record(wm, rt);
     emit_rt_typed_length(wm, rt);
     emit_rt_prop_bucket(wm, rt);
     if rt.fn_active_function >= 0 { emit_rt_active_function(wm, rt, m); }
