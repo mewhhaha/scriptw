@@ -1399,6 +1399,11 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
     let out = low_alloc_temp(ctx);
     ir_emit(ir, IR_BLOCK, 0, 0, 0);
     let adapter = e.source_adapter;
+    if adapter >= SOURCE_APPLY {
+        // A guarded apply or construct uses the dense argument list,
+        // never the outer target, receiver or newTarget as source text.
+        list = args + (if adapter == SOURCE_REFLECT_APPLY { 2 } else { 1 });
+    }
     let target = if adapter == 0 { callee } else if adapter >= SOURCE_REFLECT_APPLY { args } else { receiver };
     let this_arg = if adapter == 0 { receiver } else if adapter == SOURCE_REFLECT_APPLY { args + 1 } else { args };
     let forwarding = e.kind == EXPR_SUPER;
@@ -1445,7 +1450,7 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
         }
         ir_emit(ir, IR_SOURCE_MATCH, kind, if switch_realm || has_foreign { 1 } else { 0 }, 0);
         ir_emit(ir, IR_IF, 0, 0, 0);
-        if !spread && source_constructor(kind) && a.prepared[e.source_first].count > 0 {
+        if list < 0 && !forwarding && source_constructor(kind) && a.prepared[e.source_first].count > 0 {
             // Only the genuine constructor performs ToString. Keep converted
             // values for the unmatched-source path to avoid repeated effects.
             for j in e.c - skip {
@@ -1463,7 +1468,7 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
                 ir_emit(ir, IR_SOURCE_MATCH, SOURCE_DIRECT, if variant.foreign { 0 } else { -1 }, 0);
                 ir_emit(ir, IR_BR_IF, 0, 0, 0);
             }
-            let list_guard = spread && source_constructor(kind);
+            let list_guard = list >= 0 && variant.count > 0 && source_constructor(kind);
             if forwarding || list_guard {
                 if forwarding { ir_emit(ir, IR_ARG_COUNT, 0, 0, 0); }
                 else {
@@ -1477,7 +1482,7 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
             }
             for j in variant.count {
                 if forwarding { ir_emit(ir, IR_ARG_GET, j, 0, 0); }
-                else if list_guard {
+                else if list_guard || adapter >= SOURCE_APPLY {
                     ir_emit(ir, IR_LOCAL_GET, list, 0, 0);
                     ir_emit(ir, IR_LIST_ARG, j, 0, 0);
                 }

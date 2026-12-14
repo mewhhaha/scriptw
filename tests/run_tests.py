@@ -1531,6 +1531,31 @@ print(visits);
         False,
     ),
     (
+        "prepared_joined_bindings_and_conditionals",
+        r"""
+function demo() {
+ const x = 20;
+ const name = "x";
+ const suffix = " + 22";
+ const src = name + suffix;
+ print(eval(src), eval(name + suffix));
+ const arg = "n", expr = "return n * 2";
+ print(Function(arg, expr)(8));
+ const choice = true;
+ print(eval(choice ? "x+1" : "x+2"));
+ print(eval("const y='x+1'; eval(y)"));
+}
+demo();
+const a = "x", fn = "return x + 3";
+print(Reflect.construct(Function,[a,fn])(4), Function.apply(null,[a,fn])(5));
+print(Reflect.apply(eval,null,[a === "x" ? "6*6" : "4*4"]));
+let reads = 0;
+function choose(flag) { return eval((++reads, flag) ? "40+2" : "21*2"); }
+print(choose(true),choose(false),reads);
+""",
+        False,
+    ),
+    (
         "prepared_spread_constructors",
         r"""
 const args=["a","return a + 1"];
@@ -2958,6 +2983,12 @@ UNSUPPORTED_EVAL_TESTS: list[tuple[str, str]] = [
 function read(src) { return eval(src); }
 read("1+2");
 try { read(String(Date.now())); } catch (e) { print(e.name, e.message.includes("unsupported")); }
+"""),
+    ("mutated_joined_source", """
+const head = "return ";
+let tail = "42";
+tail = String(Date.now());
+Reflect.construct(Function, [head + tail]);
 """),
     ("changed_constructor_spread_length", """
 const args = ["return 1"];

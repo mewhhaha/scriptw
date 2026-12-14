@@ -38,6 +38,9 @@ struct EeCtx {
 }
 
 struct SourceSite {
+    depth: i64 = 0,
+    decl_start: i64 = 0,
+    decl_end: i64 = 0,
     constructors: i64 = 0,
     adapter: i64 = 0,
     caller: i64 = -1,
@@ -1873,6 +1876,9 @@ fn ee_parse_source(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite, arg
         let returned = if site.literals_only || source_constructor(site.kind) { -1 } else { ee_result_function(a, fid) };
         for nested in check.sites {
             var next = nested;
+            next.depth = site.depth + 1;
+            next.decl_start = decls;
+            next.decl_end = a.var_decls.len;
             if returned >= 0 && nested.caller == returned { next.returned_by = site.eid; }
             next.first += parent.site_private.len;
             parent.sites.push(next);
@@ -2476,6 +2482,90 @@ fn ee_index_source_values(ec: EeChecker&, m: const Model&, a: const Ast&) {
     }
 }
 
+// A joined source may depend on several literal bindings at once.
+// Enumerate bounded paths through the syntax only. Never read a live
+// binding or run a condition here. The exact text guard is mandatory.
+struct SourcePath {
+    choices: i64 = 0,
+    branches: i64 = 0,
+    remaining: i64 = 1024,
+}
+
+recursive fn ee_join_text(ec: const EeChecker&, m: const Model&, a: const Ast&, site: SourceSite, id: i64, path: SourcePath&, depth: i64, out: u8[>..]&) -> bool {
+    if id < 0 || depth > 32 || path.remaining == 0 || out.len > 1048576 { return false; }
+    path.remaining -= 1;
+    let e = a.exprs[id];
+    if e.kind == EXPR_STR {
+        out.append(model_atom_bytes(m, e.a));
+        return true;
+    }
+    if e.kind == EXPR_IDENT {
+        var value: i64 = -1;
+        if site.depth == 0 {
+            if e.a < 0 || e.a >= ec.source_heads.len { return false; }
+            var index = ec.source_heads[e.a];
+            while index >= 0 {
+                let item = ec.source_values[index];
+                if item.expr < id { value = item.expr; break; }
+                index = item.next;
+            }
+        } else {
+            // Nested scripts can use their own earlier initializers,
+            // never candidates from the enclosing or sibling scripts.
+            for i in site.decl_end - site.decl_start {
+                let decl = a.var_decls[site.decl_start + i];
+                if decl.pat < 0 || decl.init < 0 || decl.init >= id { continue; }
+                let pat = a.pats[decl.pat];
+                if pat.kind == PAT_IDENT && pat.a == e.a { value = decl.init; break; }
+            }
+        }
+        return ee_join_text(ec, m, a, site, value, path, depth + 1, out);
+    }
+    if e.kind == EXPR_COND {
+        if path.branches == 4 { return false; }
+        let choice = path.choices & (1 << path.branches);
+        path.branches += 1;
+        let branch = if choice == 0 { e.b } else { e.c };
+        return ee_join_text(ec, m, a, site, branch, path, depth + 1, out);
+    }
+    if e.kind == EXPR_BINARY && e.op == BOP_ADD {
+        return ee_join_text(ec, m, a, site, e.a, path, depth + 1, out) &&
+               ee_join_text(ec, m, a, site, e.b, path, depth + 1, out);
+    }
+    if e.kind == EXPR_TEMPLATE && e.c < 0 {
+        for i in e.b {
+            let item = a.ids[e.a + i];
+            if (i & 1) == 0 { out.append(model_atom_bytes(m, item)); }
+            else if !ee_join_text(ec, m, a, site, item, path, depth + 1, out) { return false; }
+        }
+        return true;
+    }
+    return false;
+}
+
+fn ee_joined_sources(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite) {
+    if site.depth > 2 { return; }
+    let call = ee_source_args(a, site);
+    let count = if source_constructor(site.kind) { call.c } else { 1 };
+    var args: i64[>..] = [];
+    var buffer: u8[>..] = [];
+    var choice: i64 = 0;
+    var limit: i64 = 1;
+    while choice < limit {
+        var path = SourcePath { choices: choice };
+        args.resize(0, 0);
+        for i in count {
+            buffer.resize(0, 0);
+            if !ee_join_text(ec, m, a, site, a.ids[call.b + i], path, 0, buffer) || buffer.len > 1048576 { break; }
+            let atom = model_intern(m, buffer[..]);
+            args.push(atom);
+        }
+        if args.len == count { ee_add_source(ec, m, a, site, args[..], true); }
+        if (1 << path.branches) > limit { limit = 1 << path.branches; }
+        choice += 1;
+    }
+}
+
 fn ee_compile_site(ec: EeChecker&, m: Model&, a: Ast&, original: SourceSite) {
     var site = original;
     if site.kind == SOURCE_FUNCTION {
@@ -2547,6 +2637,7 @@ fn ee_compile_site(ec: EeChecker&, m: Model&, a: Ast&, original: SourceSite) {
         return;
     }
     if ee_source_candidate(ec, m, a, site, SourceInput {}, false) { return; }
+    ee_joined_sources(ec, m, a, site);
     if site.adapter >= SOURCE_APPLY || (site.literals_only && site.returned_by < 0) { return; }
     let count = if source_constructor(site.kind) { call.c } else { 1 };
     var name: i64 = -1;
