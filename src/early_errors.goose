@@ -50,7 +50,16 @@ struct SourceSite {
     count: i64 = 0,
 }
 
+struct SourceValue {
+    expr: i64 = -1,
+    decl: i64 = -1,
+    next: i64 = -1,
+}
+
 root struct EeChecker {
+    source_heads: i64[>..] = [],
+    source_values: SourceValue[>..] = [],
+    source_loops: i64[>..] = [],
     eval_member: bool = false,
     aliases: i64[>..] = [],
     constructors: i64[>..] = [],
@@ -1329,6 +1338,7 @@ fn check_early_errors(m: Model&, a: Ast&) -> bool {
     }
     if !m.has_error {
         ee_finish(ec, a);
+        if ec.sites.len > 0 { ee_index_source_values(ec, m, a); }
         ee_forwarded_sources(ec, m, a);
         ee_native_eval_sources(ec, m, a);
         var index: i64 = 0;
@@ -2089,8 +2099,9 @@ fn ee_loop_candidates(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, inpu
     var columns: i64[3] = [-1, -1, -1];
     var length: i64 = 0;
     var count: i64 = 1;
-    for stmt in a.stmts {
-        if stmt.kind != STMT_FOR_OF || stmt.a < 0 || (stmt.flags & 3) == 0 || stmt.pos > a.exprs[id].pos { continue; }
+    for sid in ec.source_loops {
+        let stmt = a.stmts[sid];
+        if stmt.pos > a.exprs[id].pos { continue; }
         let pattern = a.pats[stmt.a];
         let width = if pattern.kind == PAT_ARRAY { pattern.b } else { 1 };
         for col in width {
@@ -2436,6 +2447,35 @@ fn ee_index_sources(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, id: i6
     }
 }
 
+// Index the original program once. Looking up potential values by
+// name avoids scanning all declarations and assignments at every site.
+// In particular, do not feed generated script declarations back into
+// speculative analysis of unrelated sites in the enclosing program.
+fn ee_index_source_values(ec: EeChecker&, m: const Model&, a: const Ast&) {
+    ec.source_heads.resize(m.atoms.len, -1);
+    for i in a.stmts.len {
+        let stmt = a.stmts[i];
+        if stmt.kind == STMT_FOR_OF && (stmt.flags & 3) != 0 && stmt.a >= 0 { ec.source_loops.push(i); }
+    }
+    for i in a.var_decls.len {
+        let idx = a.var_decls.len - 1 - i;
+        let decl = a.var_decls[idx];
+        if decl.init < 0 || decl.pat < 0 { continue; }
+        let pat = a.pats[decl.pat];
+        if pat.kind != PAT_IDENT || pat.a < 0 { continue; }
+        ec.source_values.push(SourceValue { expr: decl.init, decl: idx, next: ec.source_heads[pat.a] });
+        ec.source_heads[pat.a] = ec.source_values.len - 1;
+    }
+    for i in a.exprs.len {
+        let assignment = a.exprs[a.exprs.len - 1 - i];
+        if assignment.kind != EXPR_ASSIGN || assignment.op != AOP_EQ || (assignment.flags & EF_PAT_TARGET) != 0 || assignment.a < 0 { continue; }
+        let lhs = a.exprs[assignment.a];
+        if lhs.kind != EXPR_IDENT || lhs.a < 0 { continue; }
+        ec.source_values.push(SourceValue { expr: assignment.b, next: ec.source_heads[lhs.a] });
+        ec.source_heads[lhs.a] = ec.source_values.len - 1;
+    }
+}
+
 fn ee_compile_site(ec: EeChecker&, m: Model&, a: Ast&, original: SourceSite) {
     var site = original;
     if site.kind == SOURCE_FUNCTION {
@@ -2523,46 +2563,41 @@ fn ee_compile_site(ec: EeChecker&, m: Model&, a: Ast&, original: SourceSite) {
         ee_function_sources(ec, m, a, site, name, site.caller, a.exprs.len, SourceInput {});
         return;
     }
+    if name >= ec.source_heads.len { return; }
     let end = a.exprs.len;
-    let decls = a.var_decls.len;
     let nfuncs = a.funcs.len;
-    let nstmts = a.stmts.len;
-    for i in end {
-        let assignment = a.exprs[i];
-        if assignment.kind != EXPR_ASSIGN || assignment.op != AOP_EQ || (assignment.flags & EF_PAT_TARGET) != 0 || assignment.a < 0 { continue; }
-        let lhs = a.exprs[assignment.a];
-        if lhs.kind == EXPR_IDENT && lhs.a == name {
-            ee_source_candidate(ec, m, a, site, SourceInput { name: name, value: assignment.b }, true);
-        }
+    var index = ec.source_heads[name];
+    while index >= 0 && ec.source_values[index].decl < 0 {
+        let item = ec.source_values[index];
+        ee_source_candidate(ec, m, a, site, SourceInput { name: name, value: item.expr }, true);
+        index = item.next;
     }
     for i in count { ee_loop_candidates(ec, m, a, site, SourceInput {}, a.ids[call.b + i]); }
-    for fid in nfuncs {
-        let f = a.funcs[fid];
-        if fid == site.caller || (f.source_start <= call.pos && call.pos < f.source_end) {
-            ee_function_sources(ec, m, a, site, name, fid, end, SourceInput {});
+    if site.caller >= 0 {
+        for fid in nfuncs {
+            let f = a.funcs[fid];
+            if fid == site.caller || (f.source_start <= call.pos && call.pos < f.source_end) {
+                ee_function_sources(ec, m, a, site, name, fid, end, SourceInput {});
+            }
         }
     }
-    for i in nstmts {
-        let stmt = a.stmts[i];
-        if stmt.kind == STMT_FOR_OF && (stmt.flags & 3) != 0 && stmt.a >= 0 {
-            let pat = a.pats[stmt.a];
-            if pat.kind == PAT_IDENT && pat.a == name { ee_array_sources(ec, m, a, site, name, stmt.b); }
-        }
+    for sid in ec.source_loops {
+        let stmt = a.stmts[sid];
+        let pat = a.pats[stmt.a];
+        if pat.kind == PAT_IDENT && pat.a == name { ee_array_sources(ec, m, a, site, name, stmt.b); }
     }
-    for i in decls {
-        let decl = a.var_decls[i];
-        if decl.init < 0 || decl.pat < 0 { continue; }
-        let pat = a.pats[decl.pat];
-        if pat.kind == PAT_IDENT && pat.a == name {
-            let binding = SourceInput { name: name, value: decl.init };
-            if ee_source_candidate(ec, m, a, site, binding, true) { continue; }
-            let param = ee_source_name(a, decl.init);
-            if param < 0 { continue; }
-            for fid in nfuncs {
-                let f = a.funcs[fid];
-                if f.source_start <= decl.pos && decl.pos < f.source_end {
-                    ee_function_sources(ec, m, a, site, param, fid, end, binding);
-                }
+    while index >= 0 {
+        let item = ec.source_values[index];
+        index = item.next;
+        let binding = SourceInput { name: name, value: item.expr };
+        if ee_source_candidate(ec, m, a, site, binding, true) { continue; }
+        let param = ee_source_name(a, item.expr);
+        if param < 0 { continue; }
+        let decl = a.var_decls[item.decl];
+        for fid in nfuncs {
+            let f = a.funcs[fid];
+            if f.source_start <= decl.pos && decl.pos < f.source_end {
+                ee_function_sources(ec, m, a, site, param, fid, end, binding);
             }
         }
     }
