@@ -821,7 +821,7 @@ fn ee_path_choice(path: SourcePath&, id: i64, size: i64) -> i64 {
     for i in path.branches {
         if path.nodes[i] == id { return path.selected[i]; }
     }
-    if size < 1 || size > 256 / path.product || path.branches == 4 { return -1; }
+    if size < 1 || size > 2048 / path.product || path.branches == 4 { return -1; }
     let choice = (path.choices / path.product) % size;
     path.nodes[path.branches] = id;
     path.selected[path.branches] = choice;
@@ -1063,12 +1063,16 @@ fn ee_joined_sources(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite) {
     var buffer: u8[>..] = [];
     var choice: i64 = 0;
     var limit: i64 = 1;
+    var total: i64 = 0;
     while choice < limit {
         var path = SourcePath { repeat_budget: ec.repeat_budget, choices: choice };
         args.resize(0, 0);
         for i in count {
             buffer.resize(0, 0);
             if !ee_join_text(ec, m, a, site, ee_source_arg(a, site, call, i), path, 0, buffer) || buffer.len > path.text_limit { break; }
+            total += buffer.len;
+            // Keep the larger cross product for small sources only.
+            if choice >= 256 && total > SOURCE_TEXT_LIMIT { return; }
             let atom = model_intern(m, buffer[..]);
             args.push(atom);
         }

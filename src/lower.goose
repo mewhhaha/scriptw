@@ -1347,13 +1347,10 @@ recursive fn low_chain_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
 // A prepared call may cross two boundaries. The intrinsic's realm
 // supplies the wrapper and errors, while the receiver's inner realm
 // owns the script. Always unwind each boundary on both exit paths.
-fn low_enter_realm(ir: IrModule&, ctx: LowerCtx&, kind: i64, target: i64, receiver: i64) -> i64 {
-    let saved = low_alloc_temp(ctx);
-    let caught = low_alloc_temp(ctx);
+fn low_enter_realm(ir: IrModule&, saved: i64, kind: i64, target: i64, receiver: i64) {
     ir_emit(ir, IR_SOURCE_ENTER, kind, target, receiver);
     ir_emit(ir, IR_LOCAL_SET, saved, 0, 0);
-    ir_emit(ir, IR_TRY_BEGIN, caught, 0, 0);
-    return saved;
+    ir_emit(ir, IR_TRY_BEGIN, saved + 1, 0, 0);
 }
 
 fn low_leave_realm(ir: IrModule&, m: Model&, saved: i64, shadow: bool, invalid: bool) {
@@ -1435,6 +1432,10 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
     // An unprepared direct call also needs the intrinsic identity check
     // when the realm has compiled indirect callbacks.
     alternatives |= 1;
+    // At most one prepared alternative enters a realm per invocation.
+    // Share its saved realm and exception slots across all branches.
+    var saved: i64 = -1;
+    var outer: i64 = -1;
     for alternative in SOURCE_ASYNC_GENERATOR + 1 {
         if (alternatives & (1 << alternative)) == 0 { continue; }
         let kind = if alternative == 0 { e.source_kind } else { alternative };
@@ -1521,11 +1522,13 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
             let invalid = fid == 0 || r.funcs[fid].eval_conflict;
             let shadow = kind == SOURCE_SHADOW;
             let enter = switch_realm || variant.foreign;
-            var saved: i64 = -1;
-            var outer: i64 = -1;
             if enter {
-                if shadow { outer = low_enter_realm(ir, ctx, SOURCE_INDIRECT, target, receiver); }
-                saved = low_enter_realm(ir, ctx, kind, target, this_arg);
+                if shadow {
+                    if outer < 0 { outer = ctx.next_local; ctx.next_local += 2; }
+                    low_enter_realm(ir, outer, SOURCE_INDIRECT, target, receiver);
+                }
+                if saved < 0 { saved = ctx.next_local; ctx.next_local += 2; }
+                low_enter_realm(ir, saved, kind, target, this_arg);
             }
             if invalid {
                 ir_emit(ir, IR_THROW_ERR, model_intern(m, "Invalid source text"), 4, 0);

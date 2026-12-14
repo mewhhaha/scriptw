@@ -295,13 +295,18 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     let is_gen = (f.flags & (FN_GEN | FN_ASYNC)) != 0;
     var plan = GenPlan {};
     if is_gen { gen_plan(plan, ir, f); }
-    // Count IR_TRY_BEGIN ops so every nested try gets its own saved arg-stack pointer local!
+    // Only simultaneously active try bodies need separate saved
+    // stack pointers. A catch restores the pointer before any JS runs.
+    var try_depth: i64 = 0;
     var try_count: i64 = 0;
     var uses_this = false;
     for i in f.ops_len {
         if ir.ops[f.ops_start + i].code == IR_THIS { uses_this = true; }
         if ir.ops[f.ops_start + i].code == IR_TRY_BEGIN {
-            try_count += 1;
+            try_depth += 1;
+            if try_depth > try_count { try_count = try_depth; }
+        } else if ir.ops[f.ops_start + i].code == IR_TRY_CATCH {
+            try_depth -= 1;
         }
     }
 
@@ -377,8 +382,6 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         w_end(b);
     }
     if is_gen { gen_prologue(b, rt, plan, js_loc_base, f.local_count + plan.max_depth); }
-    var try_alloc: i64 = 0;
-    var try_sp_stack: i64[>..] = [];
     var try_catch_stack: i64[>..] = [];
 
     var i: i64 = 0;
@@ -1411,7 +1414,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             }
             w_local_get(b, T0);
         } else if (c == IR_CALL || c == IR_CALL_SPREAD) && op.c == 1 &&
-                (f.flags & (FN_GEN | FN_ASYNC | FN_CONSTRUCTOR)) == 0 && try_sp_stack.len == 0 {
+                (f.flags & (FN_GEN | FN_ASYNC | FN_CONSTRUCTOR)) == 0 && try_catch_stack.len == 0 {
             // A tail call has no caller left to pop an argument vector.
             // Use an independent snapshot, just as for spread calls.
             if c == IR_CALL {
@@ -1603,9 +1606,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         } else if c == IR_BR_IF {
             w_br_if(b, op.a);
         } else if c == IR_TRY_BEGIN {
-            let sp_loc = try_sp_base + try_alloc;
-            try_alloc += 1;
-            try_sp_stack.push(sp_loc);
+            let sp_loc = try_sp_base + try_catch_stack.len;
             try_catch_stack.push(op.a);
             w_global_get(b, rt.g_arg_sp);
             w_local_set(b, sp_loc);
@@ -1613,10 +1614,9 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_block(b, WT_I64);
             w_try_table_catch(b, WT_VOID, rt.tag_js_exn, 0);
         } else if c == IR_TRY_CATCH {
-            let sp_loc = try_sp_stack[try_sp_stack.len - 1];
             let catch_local = try_catch_stack[try_catch_stack.len - 1];
-            try_sp_stack.pop();
             try_catch_stack.pop();
+            let sp_loc = try_sp_base + try_catch_stack.len;
             w_end(b); // end try_table
             w_br(b, 1); // skip catch -> jump to end of outer block
             w_end(b); // end catch block (caught JSVal is on stack)
