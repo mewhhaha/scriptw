@@ -1009,7 +1009,9 @@ fn ee_module_name(m: Model&, atom: i64, pos: i64) {
 // declaration with var would be legal in every enclosing scope.
 fn ee_block_function(ec: EeChecker&, a: const Ast&, fid: i64, ctx: EeCtx, outer_end: i64) {
     let name = a.funcs[fid].name_atom;
-    var blocked = ctx.in_func && name == ATOM_ARGUMENTS;
+    // Only formal parameter names participate in Annex B eligibility.
+    // The implicit arguments object is a binding, not a formal parameter.
+    var blocked = false;
     var i = ctx.var_scope;
     while i < outer_end {
         let d = ec.decls[i];

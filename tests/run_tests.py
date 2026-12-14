@@ -810,6 +810,34 @@ print(outer(1)(20)(300));
         False,
     ),
     (
+        "sloppy_block_function_arguments",
+        r"""
+function example(value, enter) {
+    const saved = arguments;
+    const read = () => arguments;
+    if (enter) { function arguments() { return value; } }
+    value += 3;
+    print(typeof read(), saved[0], enter ? arguments() : arguments[0]);
+}
+example(1, false);
+example(2, true);
+(function(arguments) {
+    { function arguments() {} }
+    print(typeof arguments, arguments);
+})(7);
+(function(capture=()=>arguments) {
+    print(typeof arguments);
+    { function arguments() {} }
+    print(typeof arguments, typeof capture());
+})();
+(function(...items) {
+    { function arguments() {} }
+    print(typeof arguments, items.length);
+})(1,2);
+""",
+        False,
+    ),
+    (
         "functions_this_call_apply_bind_arguments",
         """
 function greet(prefix, suffix) {

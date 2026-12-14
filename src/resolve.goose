@@ -214,35 +214,42 @@ fn res_with_path(r: Res&, atom: i64, func_id: i64) -> WithPath {
     return WithPath { start: start, len: r.with_refs.len - start };
 }
 
+// Ordinary vars and Annex B copies can reuse the arguments binding.
+// A separate body environment starts with a copy so parameter closures
+// continue to see the original value.
+fn res_hoist_var(r: Res&, a: const Ast&, atom: i64, func_id: i64, depth: i64) -> i64 {
+    let existing = res_lookup_in_scope(r, atom, depth, func_id);
+    if existing >= 0 { return existing; }
+    var initial_from: i64 = -1;
+    if func_id > 0 {
+        let separate = r.funcs[func_id].param_environment;
+        if separate { initial_from = res_lookup_in_scope(r, atom, depth - 1, func_id); }
+        if initial_from < 0 && atom == ATOM_ARGUMENTS && (a.funcs[func_id-1].flags & (FN_ARROW | FN_EVAL)) == 0 {
+            initial_from = res_identifier(r, a, atom, func_id);
+            if !separate {
+                res_push_scope_binding(r, atom, initial_from, depth, func_id);
+                return initial_from;
+            }
+        }
+    }
+    let bid = res_add_binding(r, atom, BK_VAR, func_id, false, false, func_id == 0 && !a.is_module);
+    r.bindings[bid].initial_from = initial_from;
+    res_push_scope_binding(r, atom, bid, depth, func_id);
+    return bid;
+}
+
 recursive fn res_bind_pat(r: Res&, a: const Ast&, pid: i64, kind: i64, func_id: i64, depth: i64, is_var_hoist: bool) {
     if pid < 0 { return; }
     let p = a.pats[pid];
     if p.kind == PAT_IDENT {
         if is_var_hoist {
-            let existing = res_lookup_in_scope(r, p.a, depth, func_id);
-            if existing >= 0 {
-                r.pat_binding[pid] = existing;
-                return;
-            }
-        }
-        var initial_from: i64 = -1;
-        if is_var_hoist && func_id > 0 {
-            let separate = r.funcs[func_id].param_environment;
-            if separate { initial_from = res_lookup_in_scope(r, p.a, depth - 1, func_id); }
-            if initial_from < 0 && p.a == ATOM_ARGUMENTS && (a.funcs[func_id-1].flags & (FN_ARROW | FN_EVAL)) == 0 {
-                initial_from = res_identifier(r, a, p.a, func_id);
-                if !separate {
-                    res_push_scope_binding(r, p.a, initial_from, depth, func_id);
-                    r.pat_binding[pid] = initial_from;
-                    return;
-                }
-            }
+            r.pat_binding[pid] = res_hoist_var(r, a, p.a, func_id, depth);
+            return;
         }
         let is_global = func_id == 0 && kind == BK_VAR && !a.is_module;
         let is_const = kind == BK_CONST;
         let is_tdz = kind == BK_LET || kind == BK_CONST || kind == BK_CLASS;
         let bid = res_add_binding(r, p.a, kind, func_id, is_const, is_tdz, is_global);
-        r.bindings[bid].initial_from = initial_from;
         res_push_scope_binding(r, p.a, bid, depth, func_id);
         r.pat_binding[pid] = bid;
     } else if p.kind == PAT_ASSIGN {
@@ -268,6 +275,10 @@ recursive fn res_hoist_block_item(r: Res&, a: const Ast&, sid: i64, func_id: i64
     }
     let f = a.funcs[s.a];
     if r.funcs[func_id].is_strict || (f.flags & (FN_ASYNC | FN_GEN | FN_LEXICAL_ONLY)) != 0 { return; }
+    if f.name_atom == ATOM_ARGUMENTS && func_id > 0 && (a.funcs[func_id-1].flags & FN_EVAL) == 0 {
+        r.legacy_func_binding[s.a] = res_hoist_var(r, a, f.name_atom, func_id, depth);
+        return;
+    }
     res_hoist_stmt(r, a, sid, func_id, depth);
     r.legacy_func_binding[s.a] = r.func_name_binding[s.a];
     r.func_name_binding[s.a] = -1;
