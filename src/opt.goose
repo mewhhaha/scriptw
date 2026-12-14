@@ -221,7 +221,100 @@ fn opt_mark_tail_calls(ir: IrModule&, fid: i64) {
     }
 }
 
-fn optimize_ir(m: Model&, ir: IrModule&) {
+// Calendar and time-zone services are rooted at Date, Temporal and Intl.
+// Look through every function, including linked modules and prepared source.
+// Unknown global reads may invoke an inherited accessor on the global object.
+// Keep the full realm if it can escape, including through sloppy receivers.
+fn opt_needs_intl_globals(m: const Model&, ir: const IrModule&, embedded: bool) -> bool {
+    if embedded && !ir.is_module { return true; }
+    var declared: bool[>..] = [];
+    for op in ir.ops {
+        let c = op.code;
+        if c == IR_THIS || c == IR_REALM_GLOBAL || c == IR_WITH_OBJECT || c == IR_SOURCE_ENTER ||
+           c == IR_EVAL_REGISTER || c == IR_ENV_THIS || c == IR_AGENT_START { return true; }
+        if (c >= IR_GLOBAL_GET && c <= IR_GLOBAL_DEL) || c == IR_GLOBAL_HAS {
+            let name = model_atom_bytes(m, op.a);
+            if name == "Intl" || name == "Temporal" || name == "Date" || name == "globalThis" ||
+               name == "Reflect" || name == "$262" || name == "ShadowRealm" || name == "__proto__" { return true; }
+            if c == IR_GLOBAL_DECL {
+                if declared.len == 0 { declared.resize(m.atoms.len, false); }
+                declared[op.a] = true;
+            } else if op.a >= declared.len || !declared[op.a] {
+                if c != IR_GLOBAL_GET && c != IR_GLOBAL_TYPEOF { return true; }
+                if name != "Array" && name != "BigInt" && name != "Boolean" && name != "JSON" &&
+                   name != "Map" && name != "Math" && name != "Number" && name != "Object" &&
+                   name != "RegExp" && name != "Set" && name != "String" && name != "Symbol" &&
+                   name != "encodeURI" && name != "encodeURIComponent" && name != "decodeURI" &&
+                   name != "decodeURIComponent" && name != "parseInt" && name != "parseFloat" &&
+                   name != "undefined" && name != "NaN" && name != "Infinity" { return true; }
+            }
+        }
+    }
+    return false;
+}
+
+// ToPropertyKey of an index, including a BigInt, cannot name a method.
+// Check every write to a candidate local, including catch bindings. Initial
+// undefined and the TDZ sentinel cannot supply a method name either.
+fn opt_index_result(c: i64) -> bool {
+    return c == IR_NUM || c == IR_BIGINT || c == IR_MOD || c == IR_INC_VAL || c == IR_DEC_VAL ||
+           c == IR_TO_NUM || c == IR_TDZ_VAL || c == IR_UNDEF;
+}
+
+fn opt_index_key(ir: const IrModule&, f: IrFunc, pos: i64, unknown: bool[>..]&) -> bool {
+    var i = pos;
+    if i > f.ops_start && ir.ops[i - 1].code == IR_CHECK_TDZ { i -= 1; }
+    if i == f.ops_start { return false; }
+    let producer = ir.ops[i - 1];
+    if opt_index_result(producer.code) { return true; }
+    if producer.code != IR_LOCAL_GET { return false; }
+    if unknown.len == 0 {
+        unknown.resize(f.local_count, false);
+        var numeric = false;
+        for j in f.ops_len {
+            let op = ir.ops[f.ops_start + j];
+            if op.code == IR_LOCAL_SET || op.code == IR_LOCAL_TEE {
+                if !numeric { unknown[op.a] = true; }
+            } else if op.code == IR_TRY_BEGIN {
+                unknown[op.a] = true;
+            }
+            if op.code != IR_LOCAL_TEE { numeric = opt_index_result(op.code); }
+        }
+    }
+    return !unknown[producer.a];
+}
+
+// Include services reachable through prototypes, even for programs which
+// never name the corresponding global constructor. The global analysis has
+// already ruled out Reflect, global receivers and dynamically entered realms.
+fn opt_method_needs(m: const Model&, ir: const IrModule&) -> i64 {
+    let all = NEED_LOCALE_METHODS | NEED_REGEX | NEED_UNICODE;
+    var needs: i64 = 0;
+    for f in ir.funcs {
+        var unknown: bool[>..] = [];
+        for i in f.ops_len {
+            let op = ir.ops[f.ops_start + i];
+            let c = op.code;
+            if c == IR_ELEM_GET && !opt_index_key(ir, f, f.ops_start + i, unknown) { return all; }
+            if c == IR_GET_RECEIVER || c == IR_DEF_ACCESSOR || c == IR_SET_PROTO { return all; }
+            if (c == IR_GLOBAL_GET || c == IR_GLOBAL_DECL) && model_atom_bytes(m, op.a) == "RegExp" {
+                needs |= NEED_REGEX;
+            }
+            if c == IR_PROP_GET && op.a < PRIVATE_KEY {
+                let key = model_atom_bytes(m, op.a);
+                if key == "getOwnPropertyDescriptor" || key == "getOwnPropertyDescriptors" ||
+                   key == "prototype" || key == "__proto__" { return all; }
+                if key == "toLocaleString" || key == "localeCompare" || key == "toLocaleLowerCase" ||
+                   key == "toLocaleUpperCase" { needs |= NEED_LOCALE_METHODS; }
+                if key == "toLowerCase" || key == "toUpperCase" || key == "normalize" { needs |= NEED_UNICODE; }
+                if key == "match" || key == "matchAll" || key == "search" { needs |= NEED_REGEX; }
+            }
+        }
+    }
+    return needs;
+}
+
+fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool) {
     // 1. Fold constants & peepholes into a fresh op stream.
     var new_ops: IrOp[>..] = [];
     for fid in ir.funcs.len {
@@ -249,7 +342,13 @@ fn optimize_ir(m: Model&, ir: IrModule&) {
     if ir.funcs.len > 1 && ir.empty_constructors != 1 {
         ir.needs |= NEED_FUNC | NEED_HEAP;
     }
+    if opt_needs_intl_globals(m, ir, embedded) {
+        ir.needs |= NEED_INTL_GLOBALS | NEED_LOCALE_METHODS | NEED_REGEX;
+    } else {
+        ir.needs |= opt_method_needs(m, ir);
+    }
     // Transitive runtime dependencies.
+    if (ir.needs & NEED_LOCALE_METHODS) != 0 { ir.needs |= NEED_UNICODE; }
     if (ir.needs & NEED_REALM) != 0 {
         ir.needs |= NEED_OBJ | NEED_ARR | NEED_FUNC | NEED_STR | NEED_HEAP | NEED_EXN | NEED_WASI_WRITE | NEED_WASI_EXIT | NEED_WASI_CLOCK;
     }

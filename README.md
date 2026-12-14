@@ -6,7 +6,7 @@ Scriptw compiles JavaScript ahead of time to WebAssembly, either as a standalone
 
 ## Get started
 
-`build.sh` uses local tools or downloads verified releases of `goosew` v2026.6-2 and `wtime-aot` v0.14.0. The CLI uses Python 3.
+`build.sh` uses local tools or downloads verified releases of `goosew` v2026.6-2 and `wtime-aot` v0.14.0. The Bash CLI runs ordinary builds directly. Python 3 handles host registries (`--link`) and Test262.
 
 ```sh
 ./build.sh
@@ -22,6 +22,8 @@ printf 'print("Hello Wasm");\n' > hello.js
 For a reusable library, run `./build/bin/scriptw precompile --embedded app.mjs -o app.so`. The [embedding guide](docs/embedding.md) covers the Python host, portable Wasm calls, snapshots, typed host imports and worker threads with optional shared memory.
 
 ## Performance
+
+Across [six edge applications](CONTRIBUTING.md#standalone-edge-applications) on Linux x64, the public CLI compiled JavaScript to Wasm in 10.03 ms and to native executables in 31.63 ms. The previous Goose build at `19ad62d5c` took 38.25 ms and 112.08 ms. Wasm size fell 79%. Rust still launched these executables faster, averaging 0.79 ms versus 1.53 ms for a fresh process including one batch.
 
 Linux x86-64, 2026-12-13. Each time below is the median of seven fresh processes including startup. Scriptw ran precompiled executables. Node.js v24.19.0 ran the same source with `node -e`. Outputs matched. These two examples measure the effect of guarded direct calls, numeric operations and binding checks on the Goose rewrite.
 
@@ -40,7 +42,7 @@ For `Array.from({ length: 10000 }, (x, i) => i + 1)`, writing directly into fres
 
 ## Correctness
 
-On 2026-12-14, `python3 tests/run_tests.py` passed **252 of 252 checks** at `e1c88ec28`, including 170 programs compared against Node.js v24.19.0 on native `wtime-aot` and portable `node:wasi`. All twelve separate embedding and linker tests passed at `e1c88ec28` on Linux x64, including a portable Node.js host.
+On 2026-12-14, `python3 tests/run_tests.py` passed **257 of 257 checks**, including 174 programs compared against Node.js v24.19.0 on native `wtime-aot` and portable `node:wasi`. All twelve separate embedding and linker tests passed on Linux x64, including a portable Node.js host.
 
 On 2026-12-14 the `language/eval-code` and `annexB/language/eval-code` directories passed **924 of 924 executions** on each of native `wtime-aot` at `4b96b564b` and portable `node:wasi` at `bd65b92eb` (816 files per run, both applicable modes, zero failures or unsupported executions).
 

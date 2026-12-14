@@ -1,228 +1,10 @@
-#!/usr/bin/env python3
-"""Scriptw CLI driver wrapping the Goose compiler binary and wtime-aot."""
+#!/usr/bin/env bash
+# Keep the normal build path to the Goose compiler free of interpreter imports.
+set -euo pipefail
 
-from __future__ import annotations
-
-import hashlib
-import json
-import re
-import os
-from pathlib import Path
-import platform
-import shutil
-import subprocess
-import sys
-import tempfile
-
-
-ROOT = Path(__file__).resolve().parent.parent
-BUILD_DIR = ROOT / "build"
-COMPILER_BIN = BUILD_DIR / "scriptw-compiler"
-RUN_CACHE = BUILD_DIR / "run-cache"
-
-
-def load_toolchain_env() -> dict[str, str]:
-    env_file = BUILD_DIR / "toolchain.env"
-    data: dict[str, str] = {}
-    if env_file.is_file():
-        for line in env_file.read_text(encoding="utf-8").splitlines():
-            if "=" in line and not line.startswith("#"):
-                k, v = line.split("=", 1)
-                data[k.strip()] = v.strip()
-    return data
-
-
-def resolve_wtime_aot() -> str:
-    env_bin = os.environ.get("WTIME_AOT_BIN")
-    if env_bin and os.access(env_bin, os.X_OK):
-        return env_bin
-    tc = load_toolchain_env()
-    if tc.get("WTIME_AOT_BIN") and os.access(tc["WTIME_AOT_BIN"], os.X_OK):
-        return tc["WTIME_AOT_BIN"]
-    found = shutil.which("wtime-aot")
-    if found:
-        return found
-    for cand in (
-        ROOT.parent / "wtime/tools/wtime-aot/target/release/wtime-aot",
-        BUILD_DIR / "toolchain/wtime-aot-v0.14.0/wtime-aot",
-    ):
-        if cand.is_file() and os.access(cand, os.X_OK):
-            return str(cand)
-    raise SystemExit("scriptw: wtime-aot not found; run ./build.sh or set WTIME_AOT_BIN")
-
-
-def default_backend() -> str:
-    tc = load_toolchain_env()
-    if tc.get("AOT_BACKEND"):
-        return tc["AOT_BACKEND"]
-    m = platform.machine().lower()
-    return "aarch64" if m in ("aarch64", "arm64") else "x64"
-
-
-def ensure_compiler() -> Path:
-    if not COMPILER_BIN.is_file():
-        raise SystemExit("scriptw: build/scriptw-compiler not found; run ./build.sh first")
-    return COMPILER_BIN
-
-
-def run_compiler(
-    args: list[str],
-    allow_dirs: list[Path] | None = None,
-    stdin_bytes: bytes | None = None,
-    capture_stdout: bool = False,
-) -> subprocess.CompletedProcess[bytes]:
-    compiler = ensure_compiler()
-    cmd: list[str] = [str(compiler)]
-    seen: set[str] = set()
-    for d in allow_dirs or []:
-        resolved = str(d.resolve())
-        if resolved not in seen:
-            seen.add(resolved)
-            cmd.extend(["--allow-files", resolved])
-    if seen:
-        cmd.append("--")
-    cmd.extend(args)
-    return subprocess.run(
-        cmd,
-        input=stdin_bytes,
-        stdout=subprocess.PIPE if capture_stdout else None,
-        stderr=None,
-    )
-
-
-def host_registry(path: str) -> str:
-    """Encode the closed set of module exports admitted by the embedder."""
-    def unique(items):
-        result = {}
-        for key, value in items:
-            if key in result:
-                raise ValueError(f"duplicate declaration {key!r}")
-            result[key] = value
-        return result
-
-    modules = json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=unique)
-    if not isinstance(modules, dict) or not modules:
-        raise ValueError("expected at least one host module")
-    codes = {"number": "n", "string": "s", "bytes": "b"}
-    rows = []
-    for spec, exports in sorted(modules.items()):
-        if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9:._/-]*", spec) or spec in {
-                "scriptw", "scriptw_host", "scriptw_runtime", "scriptw_foreign", "wasi_snapshot_preview1"}:
-            raise ValueError(f"invalid or reserved host module {spec!r}")
-        if not isinstance(exports, dict) or not exports:
-            raise ValueError(f"expected exports for {spec!r}")
-        for name, desc in sorted(exports.items()):
-            if not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", name) or not isinstance(desc, str):
-                raise ValueError(f"invalid declaration for {name!r}")
-            if re.fullmatch(r"shared:[1-9][0-9]{0,8}", desc):
-                sig = "#" + desc[7:]
-            else:
-                params, _, result = desc.partition("->")
-                prefix = "!" if params.startswith("async ") else ""
-                params = params.removeprefix("async ").strip()
-                types = [t.strip() for t in params.split(",")] if params else []
-                result = result.strip()
-                if any(t not in codes for t in types) or result not in (*codes, "void"):
-                    raise ValueError(f"invalid signature for {name!r}")
-                sig = prefix + "".join(codes[t] for t in types) + ">" + codes.get(result, "v")
-            rows.append(f"{spec}\t{name}\t{sig}\n")
-    registry = "".join(rows)
-    if len(registry) > 65536:
-        raise ValueError("host registry exceeds 64 KiB")
-    return registry
-
-
-def registry_args(path: str) -> list[str]:
-    try:
-        return ["--host-registry", host_registry(path)]
-    except (ValueError, OSError) as exc:
-        sys.exit(f"scriptw: {exc}")
-
-
-def compile_js_to_wasm_bytes(source_path: str, is_module: bool, embedded: bool = False,
-                             link: str | None = None) -> bytes:
-    path = None if source_path == "-" else Path(source_path).resolve()
-    c_args = ["build", "embedded" if embedded else "wasi"]
-    if link is not None:
-        if not embedded:
-            sys.exit("scriptw: --link requires an embedded build")
-        c_args.extend(registry_args(link))
-    if is_module or source_path.endswith(".mjs"):
-        c_args.append("--module")
-    c_args.append(str(path) if path else "-")
-    proc = run_compiler(c_args, allow_dirs=[path.parent] if path else [],
-                        stdin_bytes=None if path else sys.stdin.buffer.read(), capture_stdout=True)
-    if proc.returncode != 0:
-        sys.exit(proc.returncode)
-    return proc.stdout
-
-
-def aot_compile_wasm(wasm_bytes: bytes, out_path: Path | None, baseline: bool, embedded: bool = False) -> Path:
-    wtime_aot = resolve_wtime_aot()
-    backend = default_backend()
-    if out_path is not None:
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(suffix=".wasm", delete=False) as tf:
-            tf.write(wasm_bytes)
-            wasm_tmp = Path(tf.name)
-        try:
-            cmd = [wtime_aot, str(wasm_tmp), "--backend", backend, "-o", str(out_path)]
-            if embedded:
-                cmd.append("--cdylib")
-            if baseline and backend == "x64":
-                cmd.append("--baseline")
-            proc = subprocess.run(cmd)
-            if proc.returncode != 0:
-                sys.exit(proc.returncode)
-            os.chmod(out_path, 0o755)
-            return out_path
-        finally:
-            wasm_tmp.unlink(missing_ok=True)
-
-    RUN_CACHE.mkdir(parents=True, exist_ok=True)
-    digest = hashlib.sha256(wasm_bytes).hexdigest()[:24]
-    tag = f"{backend}-base" if baseline else backend
-    cached_bin = RUN_CACHE / f"prog-{tag}-{digest}"
-    if cached_bin.is_file() and os.access(cached_bin, os.X_OK):
-        return cached_bin
-    wasm_tmp = RUN_CACHE / f"prog-{tag}-{digest}.wasm"
-    out_tmp = RUN_CACHE / f"prog-{tag}-{digest}.tmp.{os.getpid()}"
-    wasm_tmp.write_bytes(wasm_bytes)
-    try:
-        cmd = [wtime_aot, str(wasm_tmp), "--backend", backend, "-o", str(out_tmp)]
-        if baseline and backend == "x64":
-            cmd.append("--baseline")
-        proc = subprocess.run(cmd)
-        if proc.returncode != 0:
-            out_tmp.unlink(missing_ok=True)
-            sys.exit(proc.returncode)
-        os.chmod(out_tmp, 0o755)
-        out_tmp.replace(cached_bin)
-        return cached_bin
-    finally:
-        wasm_tmp.unlink(missing_ok=True)
-
-
-def run_wasm_in_node(wasm_bytes: bytes) -> int:
-    with tempfile.NamedTemporaryFile(suffix=".wasm", delete=False) as tf:
-        tf.write(wasm_bytes)
-        wasm_tmp = Path(tf.name)
-    try:
-        script = (
-            'const fs=require("fs"),{WASI}=require("wasi");'
-            'const w=new WASI({version:"preview1"});'
-            'const m=new WebAssembly.Module(fs.readFileSync(process.argv[1]));'
-            'const i=new WebAssembly.Instance(m,w.getImportObject());'
-            'process.exitCode=w.start(i);'
-        )
-        proc = subprocess.run(["node", "--no-warnings", "-e", script, str(wasm_tmp)])
-        return proc.returncode
-    finally:
-        wasm_tmp.unlink(missing_ok=True)
-
-
-def usage() -> str:
-    return """scriptw <command> [options] <file>
+usage() {
+    cat <<'HELP'
+scriptw <command> [options] <file>
 
 JavaScript-to-WebAssembly AOT compiler written in Goose (compiled via goosew + wtime-aot).
 
@@ -245,189 +27,178 @@ Commands:
       Run pinned Test262 cases through the Goose Scriptw compiler.
   version
       Print compiler version and build information.
-"""
+HELP
+}
 
+fail() {
+    printf 'scriptw: %s\n' "$1" >&2
+    exit 2
+}
 
-def main(argv: list[str]) -> int:
-    if not argv or argv[0] in ("-h", "--help", "help"):
-        sys.stdout.write(usage())
-        return 0
+script=$(readlink -f -- "$0")
+root=${script%/scripts/scriptw}
+build=$root/build
+compiler=$build/scriptw-compiler
+cmd=${1:-help}
+if (( $# )); then shift; fi
+case "$cmd" in
+    help|-h|--help) usage; exit 0 ;;
+    test262) exec python3 "$root/scripts/run_test262.py" "$@" ;;
+    version) exec "$compiler" version ;;
+    build)
+        case "${1:-}" in
+            wasm|wasi|embedded) target=$1; shift ;;
+            *) fail "build: expected 'wasi', 'wasm' or 'embedded'" ;;
+        esac ;;
+    run|precompile|check|dump-ir) target=wasi ;;
+    *) fail "unknown command '$cmd'" ;;
+esac
+[[ -x $compiler ]] || fail "build/scriptw-compiler not found; run ./build.sh first"
 
-    cmd = argv[0]
-    rest = argv[1:]
+src='' out='' link='' runner=wtime-aot
+module=() baseline=()
+while (( $# )); do
+    case "$cmd:$1" in
+        *:--module) module=(--module) ;;
+        build:--compact|build:--standalone) ;;
+        build:-o|build:--output|precompile:-o|precompile:--output)
+            [[ $# -ge 2 && -n $2 ]] || fail "$cmd: -o requires a path"
+            out=$2; shift ;;
+        check:--link|dump-ir:--link|precompile:--link|build:--link)
+            [[ $# -ge 2 && -n $2 && -z $link ]] || fail "--link requires one registry"
+            link=$2; shift ;;
+        precompile:--embedded) target=embedded ;;
+        precompile:--baseline|run:--baseline) baseline=(--baseline) ;;
+        run:--runner)
+            (( $# >= 2 )) || fail "run: --runner requires wtime-aot or node"
+            runner=$2; shift ;;
+        *:-?*) fail "$cmd: unknown flag $1" ;;
+        *) src=$1 ;;
+    esac
+    shift
+done
+[[ -n $src ]] || fail "$cmd: missing input file"
+[[ $src != *.mjs ]] || module=(--module)
+args=()
+input=$src
+if [[ $src != - ]]; then
+    input=$(realpath -m -- "$src")
+    dir=${input%/*}
+    args=(--allow-files "${dir:-/}" --)
+fi
+if [[ $cmd == check || $cmd == dump-ir ]]; then
+    args+=("$cmd")
+else
+    args+=(build "$target")
+fi
+if [[ -n $link ]]; then
+    [[ $target == embedded || $cmd == check || $cmd == dump-ir ]] || fail "--link requires an embedded build"
+    registry=$(python3 "$root/scripts/host_registry.py" "$link")
+    # Command substitution removes the final record delimiter.
+    args+=(--host-registry "$registry"$'\n')
+fi
+args+=("${module[@]}" "$input")
+if [[ $cmd == check || $cmd == dump-ir || ($cmd == build && $src == - && -z $out) ]]; then
+    exec "$compiler" "${args[@]}"
+fi
 
-    if cmd == "version":
-        proc = run_compiler(["version"])
-        return proc.returncode
+ensure_parent() {
+    if [[ $1 == */* && -n ${1%/*} && ! -d ${1%/*} ]]; then mkdir -p -- "${1%/*}"; fi
+}
+stem=$src
+case "${src##*/}" in
+    ?*.?*) stem=${src%.*} ;;
+esac
+if [[ $cmd == build ]]; then
+    out=${out:-$stem.wasm}
+    ensure_parent "$out"
+    # When -o is in the source directory, the compiler already has
+    # access. It only opens the destination after compilation succeeds.
+    parent=.
+    if [[ $out == */* ]]; then parent=${out%/*}; fi
+    if [[ $src != - && ! -L $out && ( ! -e $out || -f $out ) && ${parent:-/} -ef ${dir:-/} ]]; then
+        "$compiler" "${args[@]}" -o "${dir}/${out##*/}"
+        wasm=$out
+    else
+        # Stage other outputs to keep file access scoped to the source
+        # directory, and preserve the destination on compilation errors.
+        tmp=$(mktemp -d "${TMPDIR:-/tmp}/scriptw.XXXXXXXX")
+        trap 'rm -rf -- "$tmp"' EXIT
+        wasm=$tmp/program.wasm
+        "$compiler" "${args[@]}" >"$wasm"
+        cat "$wasm" >"$out"
+    fi
+    if [[ ${SCRIPTW_QUIET:-} != 1 ]]; then
+        printf 'built %s: %s (%s bytes)\n' "$target" "$out" "$(wc -c <"$wasm")" >&2
+    fi
+    exit 0
+fi
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/scriptw.XXXXXXXX")
+trap 'rm -rf -- "$tmp"' EXIT
+wasm=$tmp/program.wasm
+"$compiler" "${args[@]}" >"$wasm"
 
-    if cmd == "test262":
-        runner = ROOT / "scripts" / "run_test262.py"
-        if not runner.is_file():
-            sys.stderr.write("scriptw: scripts/run_test262.py not found\n")
-            return 1
-        return subprocess.run([sys.executable, str(runner), *rest]).returncode
+if [[ $runner == node ]]; then
+    node --no-warnings -e '
+        const fs = require("fs"), {WASI} = require("wasi");
+        const wasi = new WASI({version:"preview1"});
+        const module = new WebAssembly.Module(fs.readFileSync(process.argv[1]));
+        process.exitCode = wasi.start(new WebAssembly.Instance(module, wasi.getImportObject()));
+    ' "$wasm"
+    exit 0
+fi
+[[ $runner == wtime-aot ]] || fail "run: unsupported runner $runner"
 
-    if cmd in ("check", "dump-ir"):
-        is_module = False
-        file_arg: str | None = None
-        c_args = [cmd]
-        options = iter(rest)
-        for a in options:
-            if a == "--link" and len(c_args) == 1:
-                link = next(options, None)
-                if link is None:
-                    sys.exit("scriptw: --link requires a registry")
-                c_args.extend(registry_args(link))
-            elif a == "--module":
-                is_module = True
-            elif a.startswith("-") and a != "-":
-                sys.stderr.write(f"scriptw {cmd}: unknown flag {a}\n")
-                return 2
-            else:
-                file_arg = a
-        if not file_arg:
-            sys.stderr.write(f"scriptw {cmd}: missing input file\n")
-            return 2
-        if is_module or file_arg.endswith(".mjs"):
-            c_args.append("--module")
-        if file_arg == "-":
-            c_args.append("-")
-            return run_compiler(c_args, stdin_bytes=sys.stdin.buffer.read()).returncode
-        p = Path(file_arg).resolve()
-        c_args.append(str(p))
-        return run_compiler(c_args, allow_dirs=[p.parent]).returncode
+# Read the paths as data. Build and install directories may contain spaces.
+aot=${WTIME_AOT_BIN:-}
+backend=''
+if [[ -f $build/toolchain.env ]]; then
+    while IFS='=' read -r key value; do
+        case "$key" in
+            WTIME_AOT_BIN) [[ -x $aot ]] || aot=$value ;;
+            AOT_BACKEND) backend=$value ;;
+        esac
+    done < "$build/toolchain.env"
+fi
+if [[ ! -x $aot ]]; then
+    aot=$(command -v wtime-aot || true)
+    for candidate in "$root/../wtime/tools/wtime-aot/target/release/wtime-aot" "$build/toolchain/wtime-aot-v0.14.0/wtime-aot"; do
+        [[ ! -x $aot && -x $candidate ]] && aot=$candidate
+    done
+    [[ -x $aot ]] || fail "wtime-aot not found; run ./build.sh or set WTIME_AOT_BIN"
+fi
+if [[ -z $backend ]]; then
+    case "$(uname -m)" in aarch64|arm64) backend=aarch64 ;; *) backend=x64 ;; esac
+fi
+[[ $backend == x64 ]] || baseline=()
+options=(--backend "$backend" "${baseline[@]}")
+if [[ $cmd == precompile ]]; then
+    if [[ $target == embedded ]]; then
+        options+=(--cdylib)
+        out=${out:-$stem.so}
+    else
+        out=${out:-$stem}
+    fi
+    if [[ $src != - && $src -ef $out ]]; then fail "precompile: use -o to avoid overwriting the source"; fi
+    ensure_parent "$out"
+    "$aot" "$wasm" "${options[@]}" -o "$out"
+    chmod 755 -- "$out"
+    exit 0
+fi
 
-    if cmd == "build":
-        if not rest or rest[0] not in ("wasm", "wasi", "embedded"):
-            sys.stderr.write("scriptw build: expected 'wasi', 'wasm' or 'embedded'\n")
-            return 2
-        sub = rest[0]
-        link = None
-        is_module = False
-        out_path: str | None = None
-        file_arg = None
-        i = 1
-        while i < len(rest):
-            a = rest[i]
-            if a == "--link" and i + 1 < len(rest) and link is None:
-                link = rest[i + 1]
-                i += 2
-            elif a == "--module":
-                is_module = True
-                i += 1
-            elif a in ("-o", "--output"):
-                if i + 1 >= len(rest):
-                    sys.stderr.write("scriptw build: -o requires a path\n")
-                    return 2
-                out_path = rest[i + 1]
-                i += 2
-            elif a in ("--standalone", "--compact"):
-                i += 1
-            elif a.startswith("-") and a != "-":
-                sys.stderr.write(f"scriptw build: unknown flag {a}\n")
-                return 2
-            else:
-                file_arg = a
-                i += 1
-        if not file_arg:
-            sys.stderr.write("scriptw build: missing input file\n")
-            return 2
-        wasm_bytes = compile_js_to_wasm_bytes(file_arg, is_module, sub == "embedded", link)
-        if out_path is None:
-            if file_arg == "-":
-                sys.stdout.buffer.write(wasm_bytes)
-                return 0
-            out_path = str(Path(file_arg).with_suffix(".wasm"))
-        out = Path(out_path)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_bytes(wasm_bytes)
-        if os.environ.get("SCRIPTW_QUIET") != "1":
-            sys.stderr.write(f"built {sub}: {out} ({len(wasm_bytes)} bytes)\n")
-        return 0
-
-    if cmd == "precompile":
-        embedded = False
-        link = None
-        is_module = False
-        baseline = False
-        out_path = None
-        file_arg = None
-        i = 0
-        while i < len(rest):
-            a = rest[i]
-            if a == "--link" and i + 1 < len(rest) and link is None:
-                link = rest[i + 1]
-                i += 2
-            elif a == "--module":
-                is_module = True
-                i += 1
-            elif a == "--embedded":
-                embedded = True
-                i += 1
-            elif a == "--baseline":
-                baseline = True
-                i += 1
-            elif a in ("-o", "--output"):
-                if i + 1 >= len(rest):
-                    sys.stderr.write("scriptw precompile: -o requires a path\n")
-                    return 2
-                out_path = rest[i + 1]
-                i += 2
-            elif a.startswith("-") and a != "-":
-                sys.stderr.write(f"scriptw precompile: unknown flag {a}\n")
-                return 2
-            else:
-                file_arg = a
-                i += 1
-        if not file_arg:
-            sys.stderr.write("scriptw precompile: missing input file\n")
-            return 2
-        wasm_bytes = compile_js_to_wasm_bytes(file_arg, is_module, embedded, link)
-        target = Path(out_path) if out_path else Path(file_arg).with_suffix(".so" if embedded else "")
-        aot_compile_wasm(wasm_bytes, target, baseline, embedded)
-        return 0
-
-    if cmd == "run":
-        is_module = False
-        baseline = False
-        runner = "wtime-aot"
-        file_arg = None
-        i = 0
-        while i < len(rest):
-            a = rest[i]
-            if a == "--module":
-                is_module = True
-                i += 1
-            elif a == "--baseline":
-                baseline = True
-                i += 1
-            elif a == "--runner":
-                if i + 1 >= len(rest):
-                    sys.stderr.write("scriptw run: --runner requires wtime-aot or node\n")
-                    return 2
-                runner = rest[i + 1]
-                i += 2
-            elif a.startswith("-") and a != "-":
-                sys.stderr.write(f"scriptw run: unknown flag {a}\n")
-                return 2
-            else:
-                file_arg = a
-                i += 1
-        if not file_arg:
-            sys.stderr.write("scriptw run: missing input file\n")
-            return 2
-        wasm_bytes = compile_js_to_wasm_bytes(file_arg, is_module)
-        if runner == "node":
-            return run_wasm_in_node(wasm_bytes)
-        if runner != "wtime-aot":
-            sys.stderr.write(f"scriptw run: unsupported runner {runner}\n")
-            return 2
-        exe = aot_compile_wasm(wasm_bytes, None, baseline)
-        return subprocess.run([str(exe)]).returncode
-
-    sys.stderr.write(f"scriptw: unknown command '{cmd}'\n{usage()}")
-    return 2
-
-
-if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+# Publish cache entries atomically. Concurrent runs never share a writable
+# Wasm file or executable, even when they compile identical sources.
+cache=$build/run-cache
+mkdir -p -- "$cache"
+digest=$(sha256sum < "$wasm")
+tag=$backend
+if (( ${#baseline[@]} )); then tag+=-base; fi
+exe=$cache/prog-$tag-${digest:0:24}
+if [[ ! -x $exe ]]; then
+    staging=$(mktemp -d "$cache/.compile.XXXXXXXX")
+    trap 'rm -rf -- "$tmp" "$staging"' EXIT
+    "$aot" "$wasm" "${options[@]}" -o "$staging/program"
+    chmod 755 "$staging/program"
+    mv -f "$staging/program" "$exe"
+fi
+"$exe"

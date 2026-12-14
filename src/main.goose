@@ -99,7 +99,7 @@ fn compile_driver(mode: i64, embedded: bool, registry: const u8[:], is_module: b
         write_stderr(diag_out[..]);
         return 1;
     }
-    optimize_ir(m, ir_mod);
+    optimize_ir(m, ir_mod, embedded);
 
     if mode == MODE_DUMP_IR {
         var dump: u8[>..] = [];

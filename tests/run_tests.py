@@ -762,6 +762,49 @@ print(g.next().value,g.next(NaN).value,g.next().value,g.next(3).value);
         False,
     ),
     (
+        "computed_primitive_services",
+        r"""
+const names = ["toLocaleString", "localeCompare", "toLocaleLowerCase", "normalize", "match"];
+function invoke(n, i, a, b) { return n[names[i]](a,b); }
+print(invoke(12345.6,0,"de-DE"),invoke(1100,0,"en-US",{style:"currency",currency:"USD"}));
+print(invoke(1234,0,"en-US",{style:"unit",unit:"kilometer",unitDisplay:"long"}));
+print(invoke("a",1,"b","de-DE"),invoke("I",2,"tr"),invoke("e\u0301",3),invoke("aa",4,"a+")[0]);
+""",
+        False,
+    ),
+    (
+        "index_reassigned_to_method",
+        """
+let key = 0;
+for (let i=0; i<2; ++i) {
+    const field = "abcd"[key];
+    if (i) print(field.call("abc", "b."));
+    else print(field);
+    key = "se" + "arch";
+}
+""",
+        False,
+    ),
+    (
+        "implicit_global_services",
+        """
+function read(key) { return this[key]; }
+const format = new (read("In" + "tl").DateTimeFormat)("en-US", {timeZone:"Asia/Tokyo"});
+print(format.resolvedOptions().timeZone, new (read("Da" + "te"))(0).getUTCFullYear());
+""",
+        False,
+    ),
+    (
+        "numeric_indices_and_string_operations",
+        """
+const parts = "red,blue,green".split(",");
+let out = [];
+for (let i = 0; i < parts.length; i++) out.push(parts[i].replace("e", "x"));
+print(JSON.stringify(out), parts[7 % parts.length].slice(1));
+""",
+        False,
+    ),
+    (
         "scalar_recursion_and_loop",
         """
 function fib(n){return n<=1?n:fib(n-1)+fib(n-2)}
@@ -4024,6 +4067,33 @@ def main() -> int:
     else:
         failed += 1
         print(f"  [FAIL] dump_ir_cli: rc={proc_ir.returncode}")
+
+    # Verify both direct and staged output, including failure preservation.
+    with tempfile.TemporaryDirectory(prefix="scriptw cli ") as tmp:
+        base = Path(tmp)
+        entry = base / "entry point.mjs"
+        entry.write_text("export const words = ['red', 'blue']; print(words[1]);")
+        direct = entry.with_suffix(".wasm")
+        staged = base / "other dir" / "output.wasm"
+        env = dict(os.environ, SCRIPTW_QUIET="1")
+        ok = True
+        for args in ([], ["--output", str(staged)]):
+            proc = subprocess.run([SCRIPTW, "build", "wasm", *args, entry],
+                                  capture_output=True, timeout=10, env=env)
+            ok &= proc.returncode == 0 and not proc.stdout and not proc.stderr
+        original = direct.read_bytes() if direct.exists() else b""
+        ok &= original.startswith(b"\x00asm") and len(original) < 500_000
+        entry.write_text("export const = ;")
+        for path in (direct, staged):
+            proc = subprocess.run([SCRIPTW, "build", "wasi", entry, "-o", path],
+                                  capture_output=True, timeout=10)
+            ok &= proc.returncode != 0 and path.is_file() and path.read_bytes() == original
+        if ok:
+            passed += 1
+            print("  [PASS] cli_module_output_and_error_preservation")
+        else:
+            failed += 1
+            print("  [FAIL] cli_module_output_and_error_preservation")
 
     # The pinned syntax cases use decorators without asserting the order
     # or values they produce. Node 24 cannot parse decorator syntax.

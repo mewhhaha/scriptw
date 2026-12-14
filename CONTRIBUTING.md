@@ -11,7 +11,7 @@ Scriptw is written in Goose (`src/*.goose`) and requires no Rust, Cargo, Clang, 
 1. **`goosew`** (`v2026.6-2`, Goose-to-Wasm compiler + stdlib): checks `$GOOSEW_BIN`, a sibling `../goose-to-wasm/build/bin/goosew` checkout, `PATH`, or downloads the SHA-256-verified release archive into `build/toolchain/`.
 2. **`wtime-aot`** (`v0.14.0`, Wasm-to-native AOT compiler): checks `$WTIME_AOT_BIN`, a sibling `../wtime/tools/wtime-aot/target/release/wtime-aot` checkout, `PATH`, or downloads the SHA-256-verified release binary into `build/toolchain/`.
 
-Python 3 is used for the CLI driver (`scripts/scriptw`), differential suite (`tests/run_tests.py`), and Test262 runner (`scripts/run_test262.py`). Node.js (v24+/v26+) is used as the differential oracle and portable `node:wasi` check.
+The CLI (`scripts/scriptw`) uses Bash and GNU coreutils on Linux. Python 3 handles build timing, JSON host registries (`scripts/host_registry.py`), the differential suite (`tests/run_tests.py`) and Test262 (`scripts/run_test262.py`). Node.js (v24+/v26+) is used as the differential oracle and portable `node:wasi` check.
 
 ## Build & check
 
@@ -299,6 +299,36 @@ print(fib(30));
 
 ```js
 let s=0;for(let i=0;i<10000000;i++)s+=i;print(s);
+```
+
+### Standalone edge applications
+
+On 2026-12-14, the Linux x64 comparison used a Ryzen 7 7800X3D, release compilers, `goosew` v2026.6-2 and the same optimized `wtime-aot` v0.15.0 x64 backend. The Rust checkout had an identical source tree to `f5d970a78`. Read the six execution entries and their expected stdout from `crates/scriptw-cli/tests/fixtures/edge_rendering/portable-manifest.json` at that revision using `git show`. All native results matched byte for byte.
+
+| Geometric mean of per-app medians | Rust | Goose `19ad62d5c` | Goose with selective runtime emission |
+| --- | ---: | ---: | ---: |
+| Public CLI to Wasm | 112.02 ms | 38.25 ms | 10.03 ms |
+| JS to native executable | 128.42 ms | 112.08 ms | 31.63 ms |
+| Wasm bytes | 253,513 | 1,933,959 | 414,753 |
+| Native executable bytes | 547,515 | 2,501,567 | 726,219 |
+| Process launch including one batch | 0.79 ms | 2.19 ms | 1.53 ms |
+| Warm batch | 293.44 µs | 280.85 µs | 258.26 µs |
+
+Rotate compiler order across rounds, discard one warm-up, then take seven wall-clock samples per app for `scriptw build wasi input.js -o output.wasm` and five for `scriptw precompile input.js -o command`. Use the source directory for both outputs. For Rust, time `build wasi` plus `wtime-aot output.wasm --backend x64 -o command` to produce the equivalent executable. The Goose compiler alone took 4.38 ms using `build/scriptw-compiler --allow-files "$dir" -- build wasi "$dir/input.js" -o "$dir/output.wasm"`, down from 8.33 ms.
+
+Measure seven launches of each precompiled executable. For warm execution replace the final print with 50 warm-up calls to `run()`, then 500 calls between stdout markers. Time those markers over a pipe, divide by 500 and serialize the final result after the second marker. One call processes a batch of 32 or 64 requests. Warm results vary by workload. HTML took 899 µs on Goose and 617 µs on Rust.
+
+The optimizer checks globals and property reads across all functions before selecting runtime services. Computed keys that might name a method retain locale, normalization and regular expression support. Programs that can access the global object retain the full realm. The native backend can compile separate builtin families in parallel.
+
+For the selective runtime changes, this pinned subset at `6a4268a93` passed 1,890 of 1,890 executions across 948 files on 2026-12-14. Linux x64 `wtime-aot` v0.15.0 with `--baseline` reported zero failures, unsupported cases or timeouts.
+
+```sh
+cases=intl402/Number/prototype/toLocaleString,intl402/String/prototype/localeCompare,intl402/String/prototype/toLocaleLowerCase
+cases="$cases,built-ins/String/prototype/match,built-ins/String/prototype/search,built-ins/String/prototype/split"
+cases="$cases,built-ins/String/prototype/normalize,built-ins/String/prototype/toUpperCase"
+cases="$cases,built-ins/Array/prototype/map,built-ins/Array/prototype/reduce,built-ins/Array/prototype/join"
+cases="$cases,built-ins/JSON/stringify,intl402/Intl/supportedValuesOf,built-ins/Function/prototype/toString"
+python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 6 --timeout 30 --json build/services-final.json
 ```
 
 ### Embedded workers and memory

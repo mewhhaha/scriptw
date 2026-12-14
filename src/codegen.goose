@@ -2223,6 +2223,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_ordinary_instanceof = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_instanceof = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_new_fn = wm_reserve_func(wm, rt.ty_new_fn);
+    rt.fn_named_intrinsic = wm_reserve_func(wm, wm_add_type(wm, p_i32x4[..], p_i32[..]));
     rt.fn_shadow_value = wm_reserve_func(wm, rt.ty_i64_i64);
     rt.fn_call = wm_reserve_func(wm, rt.ty_call);
     rt.fn_shadow_call = wm_reserve_func(wm, rt.ty_call);
@@ -2452,8 +2453,8 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_check_tdz(wm, rt, m);
 
     emit_rt_str_alloc(wm, rt);
-    let scalar = cg_closed_scalars(m, ir, embedded);
-    if scalar { cg_unused_services(wm, rt.fn_unicode_lookup, rt.fn_case_context); }
+    rt.intl_globals = (ir.needs & NEED_INTL_GLOBALS) != 0;
+    if (ir.needs & NEED_UNICODE) == 0 { cg_unused_services(wm, rt.fn_unicode_lookup, rt.fn_case_context); }
     else { emit_unicode_tables(wm, rt, m); }
     emit_rt_uri(wm, rt, m);
     emit_rt_utf16_at(wm, rt);
@@ -2505,20 +2506,26 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
 
     emit_rt_json_stringify(wm, rt, m);
     emit_rt_json_parse(wm, rt, m);
-    if scalar {
+    if (ir.needs & NEED_REGEX) == 0 && cg_closed_scalars(m, ir, embedded) {
         cg_unused_services(wm, rt.fn_regex_escape, rt.fn_regex_exec);
     } else {
         emit_rt_regex_escape(wm, rt, m);
         emit_rt_regex_dispatch(wm, rt, m);
         emit_rx_units(wm, rt, m);
         emit_rx_slice(wm, rt);
-        emit_rx_compile(wm, rt, m);
-        emit_rx_property(wm, rt, m);
-        emit_rx_member(wm, rt);
-        emit_rx_case(wm, rt);
-        emit_rx_atom(wm, rt);
-        emit_rx_set(wm, rt);
-        emit_rx_run(wm, rt, m);
+        // Plain split/replace and UTF-16 operations share units and slices
+        // with RegExp, but do not require pattern compilation or execution.
+        if (ir.needs & NEED_REGEX) != 0 {
+            emit_rx_compile(wm, rt, m);
+            emit_rx_property(wm, rt, m);
+            emit_rx_member(wm, rt);
+            emit_rx_case(wm, rt);
+            emit_rx_atom(wm, rt);
+            emit_rx_set(wm, rt);
+            emit_rx_run(wm, rt, m);
+        } else {
+            cg_unused_services(wm, rt.fn_rx_compile, rt.fn_rx_property);
+        }
         emit_rt_replace(wm, rt, m);
         emit_rt_regex_methods(wm, rt, m);
         emit_rt_regex_new(wm, rt, m);
@@ -2530,19 +2537,14 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_stack(wm, rt, m);
     if ir.unit_count > 0 { emit_modules(wm, rt, m, ir); }
     emit_rt_enter_realm(wm, rt);
+    emit_named_intrinsic(wm, rt, m);
     emit_rt_init_realm(wm, rt, m);
-    emit_calendar(wm, rt, m);
-    emit_rt_date(wm, rt, m);
-    emit_instant_parse(wm, rt, false);
-    emit_instant_parse(wm, rt, true);
-    if scalar {
-        cg_unused_services(wm, rt.fn_zone_table, rt.fn_zone_wall);
-        cg_unused_services(wm, rt.fn_loc_max, rt.fn_loc_list);
-    } else {
+    if rt.intl_globals {
+        emit_calendar(wm, rt, m);
+        emit_rt_date(wm, rt, m);
+        emit_instant_parse(wm, rt, false);
+        emit_instant_parse(wm, rt, true);
         emit_timezone(wm, rt);
-        emit_locales(wm, rt, m);
-        emit_collator(wm, rt, m);
-        emit_number_format(wm, rt, m);
         emit_date_format(wm, rt, m);
         emit_segmenter(wm, rt, m);
         emit_displaynames(wm, rt, m);
@@ -2550,11 +2552,28 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
         emit_relative(wm, rt, m);
         emit_plural(wm, rt, m);
         emit_listformat(wm, rt, m);
+        emit_zoned(wm, rt, m);
+        emit_duration(wm, rt, m);
+        emit_plain(wm, rt, m);
+        emit_instant_format(wm, rt, m);
+    } else {
+        cg_unused_services(wm, rt.fn_zoned, rt.fn_plain);
+        cg_unused_services(wm, rt.fn_zone_table, rt.fn_date);
     }
-    emit_zoned(wm, rt, m);
-    emit_duration(wm, rt, m);
-    emit_plain(wm, rt, m);
-    emit_instant_format(wm, rt, m);
+    if (ir.needs & NEED_LOCALE_METHODS) == 0 {
+        cg_unused_services(wm, rt.fn_loc_max, rt.fn_loc_list);
+    } else {
+        // Number and string prototype methods can be looked up by computed
+        // keys even without any reference to the Intl namespace.
+        if !rt.intl_globals {
+            cg_unused_services(wm, rt.fn_loc_max, rt.fn_loc_info);
+            cg_unused_services(wm, rt.fn_locale, rt.fn_dtf_emit);
+            emit_plural_category(wm, rt);
+        }
+        emit_locales(wm, rt, m);
+        emit_collator(wm, rt, m);
+        emit_number_format(wm, rt, m);
+    }
     emit_rt_call_builtin(wm, rt, m);
 
     // 8. Emit all compiled JavaScript functions (fast-entry + generic wrapper when eligible).

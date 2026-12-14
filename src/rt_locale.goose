@@ -54,11 +54,20 @@ fn emit_loc_alias(wm: WasmModule&, rt: RtPlan&) {
         LOCALE_GROUP_19, LOCALE_GROUP_20, LOCALE_GROUP_21, LOCALE_GROUP_22, LOCALE_GROUP_23, LOCALE_GROUP_24, LOCALE_GROUP_25, LOCALE_GROUP_26, LOCALE_GROUP_27, LOCALE_GROUP_28, LOCALE_GROUP_29, LOCALE_GROUP_30];
     let start = rt.data_end;
     locale_data_bytes(bytes);
-    wm_add_data(wm, start, bytes[..]); rt.data_end = rt_align8(start + bytes.len);
+    // Groups are independently compressed and all record offsets are
+    // group-relative. Primitive methods need language aliases (0..2),
+    // collation (9), number formatting (10..18) and plural rules (26).
+    var offset = start;
     for k in LOCALE_GROUPS {
+        if !rt.intl_globals && k > 2 && (k < 9 || k > 18) && k != 26 { continue; }
+        let end = if k + 1 < LOCALE_GROUPS { index[k + 1] } else { bytes.len };
         w_local_get(b, 1); w_i32_const(b, k); w_i32_eq(b);
-        w_if(b, WT_VOID); w_i32_const(b, start + index[k]); w_local_set(b, 2); w_end(b);
+        w_if(b, WT_VOID); w_i32_const(b, offset); w_local_set(b, 2); w_end(b);
+        if !rt.intl_globals { wm_add_data(wm, offset, bytes[index[k]..end]); }
+        offset += end - index[k];
     }
+    if rt.intl_globals { wm_add_data(wm, start, bytes[..]); }
+    rt.data_end = rt_align8(offset);
     loc_expand(b, rt);
     w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 4); w_i32_load(b, 0); w_local_set(b, 5);
     w_local_get(b, 2); w_local_get(b, 4); w_i32_load8_u(b, 8); w_i32_const(b, 31); w_i32_mul(b);
@@ -423,8 +432,11 @@ fn emit_loc_list(wm: WasmModule&, rt: RtPlan&, m: Model&) {
 fn emit_locales(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     emit_loc_alias(wm, rt); emit_loc_lists(wm, rt, m);
     emit_loc_base(wm, rt, m); emit_loc_canon(wm, rt, m); emit_loc_list(wm, rt, m);
-    emit_loc_lookup(wm, rt); emit_loc_max(wm, rt, m); emit_loc_info(wm, rt, m);
-    emit_loc_parts(wm, rt, m); emit_loc_option(wm, rt, m); emit_locale(wm, rt, m);
+    emit_loc_lookup(wm, rt);
+    emit_loc_parts(wm, rt, m); emit_loc_option(wm, rt, m);
+    if rt.intl_globals {
+        emit_loc_max(wm, rt, m); emit_loc_info(wm, rt, m); emit_locale(wm, rt, m);
+    }
 }
 
 fn loc_field(id: i64) -> const u8[:] {
