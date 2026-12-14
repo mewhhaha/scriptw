@@ -363,19 +363,28 @@ fn ee_member_target(m: const Model&, a: const Ast&, target: ExprNode) -> i64 {
     if model_atom_bytes(m, name) == "evaluate" { return SOURCE_SHADOW; }
     if model_atom_bytes(m, name) == "evalScript" { return SOURCE_SCRIPT; }
     if name != ATOM_CONSTRUCTOR || target.a < 0 { return 0; }
+    // A reference to the prototype may have been stored separately.
+    // Follow syntax only, leaving the actual property access and the
+    // constructor identity check at the original call site.
     var exemplar = a.exprs[target.a];
-    if exemplar.kind == EXPR_CALL && exemplar.c == 1 && exemplar.a >= 0 {
-        let helper = a.exprs[exemplar.a];
-        if helper.kind == EXPR_MEMBER && (helper.flags & EF_COMPUTED) == 0 &&
-           model_atom_bytes(m, helper.b) == "getPrototypeOf" {
-            exemplar = a.exprs[a.ids[exemplar.b]];
+    var fid: i64 = -1;
+    for step in 8 {
+        if exemplar.kind == EXPR_FUNC { fid = exemplar.a; break; }
+        if exemplar.kind == EXPR_CALL {
+            if exemplar.c == 1 && exemplar.a >= 0 {
+                let helper = a.exprs[exemplar.a];
+                if helper.kind == EXPR_MEMBER && (helper.flags & (EF_COMPUTED | EF_PRIVATE)) == 0 &&
+                   model_atom_bytes(m, helper.b) == "getPrototypeOf" {
+                    exemplar = a.exprs[a.ids[exemplar.b]];
+                    continue;
+                }
+            }
+            if exemplar.source_count == 1 && !source_constructor(exemplar.source_kind) {
+                fid = ee_result_function(a, a.prepared[exemplar.source_first].fid);
+            }
+            break;
         }
-    }
-    var fid = if exemplar.kind == EXPR_FUNC { exemplar.a } else { -1 };
-    if exemplar.kind == EXPR_CALL && exemplar.source_count == 1 && !source_constructor(exemplar.source_kind) {
-        fid = ee_result_function(a, a.prepared[exemplar.source_first].fid);
-    }
-    if exemplar.kind == EXPR_IDENT {
+        if exemplar.kind != EXPR_IDENT { break; }
         for i in a.funcs.len {
             let f = a.funcs[i];
             if f.name_atom == exemplar.a && (f.flags & (FN_METHOD | FN_EXPR | FN_GLOBAL_SOURCE)) == 0 {
@@ -383,13 +392,15 @@ fn ee_member_target(m: const Model&, a: const Ast&, target: ExprNode) -> i64 {
                 break;
             }
         }
-        if fid < 0 {
-            for decl in a.var_decls {
-                if decl.pat < 0 || decl.init < 0 || a.exprs[decl.init].kind != EXPR_FUNC { continue; }
-                let pat = a.pats[decl.pat];
-                if pat.kind == PAT_IDENT && pat.a == exemplar.a { fid = a.exprs[decl.init].a; break; }
-            }
+        if fid >= 0 { break; }
+        var init: i64 = -1;
+        for decl in a.var_decls {
+            if decl.pat < 0 || decl.init < 0 { continue; }
+            let pat = a.pats[decl.pat];
+            if pat.kind == PAT_IDENT && pat.a == exemplar.a { init = decl.init; break; }
         }
+        if init < 0 { break; }
+        exemplar = a.exprs[init];
     }
     if fid >= 0 {
         let flags = a.funcs[fid].flags;

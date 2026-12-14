@@ -102,10 +102,11 @@ fn ee_parse_source(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite, arg
     m.src.push(10);
     let offset = m.src.len;
     var check = EeChecker { literals_only: true };
-    if site.kind == SOURCE_DIRECT {
-        check.aliases.append(parent.aliases[..]);
-        check.eval_member = parent.eval_member;
-    }
+    // A global function constructor can refer to an alias declared in
+    // the outer script. Only copy grammar hints. The resolver still
+    // excludes caller locals and lowering checks the callee identity.
+    check.aliases.append(parent.aliases[..]);
+    check.eval_member = parent.eval_member;
     var fid: i64 = -1;
     if source_constructor(site.kind) {
         fid = ee_constructor_source(m, a, args, site.kind);

@@ -1532,6 +1532,29 @@ print(make("outer"));
         False,
     ),
     (
+        "prepared_nested_constructor_aliases",
+        r"""
+function* g(){}
+var GP = Object.getPrototypeOf(g);
+var G = GP.constructor;
+var GG = (function*(){}).constructor;
+function show(f){try{print(f());}catch(e){print(e.name)}}
+show(()=>G('yield 42')().next().value);
+show(()=>GG("yield 42")().next().value);
+show(()=>Function("return GG('yield 8')().next().value;")());
+show(()=>Function("return G('yield 8')().next().value;")());
+show(()=>Function("return G('yield','return yield');")());
+function local() {
+  const OnlyHere = GG;
+  return Function("return OnlyHere('yield 17')")();
+}
+show(local);
+G = s => () => ({ next: () => ({value:"replacement"}) });
+show(()=>Function("return G('yield 5')().next().value;")());
+""",
+        False,
+    ),
+    (
         "prepared_constructor_grammars",
         r"""
 const Gen = (function*(){}).constructor;
