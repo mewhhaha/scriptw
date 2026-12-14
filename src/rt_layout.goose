@@ -1005,6 +1005,8 @@ root struct RtPlan {
     test_host: bool = false,
     regex: bool = true,
     generators: bool = false,
+    promises: bool = false,
+    locale_methods: bool = false,
     extended_globals: bool = true,
     collections: bool = true,
     math_global: bool = true,
@@ -1206,6 +1208,7 @@ root struct RtPlan {
     fn_str_concat: i64 = -1,
     fn_str_eq: i64 = -1,
     fn_str_cmp: i64 = -1,
+    fn_ascii: i64 = -1,
     fn_str_slice: i64 = -1,
     fn_str_index_of: i64 = -1,
 

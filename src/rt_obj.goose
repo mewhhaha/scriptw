@@ -446,7 +446,7 @@ fn emit_rt_str_index_of(wm: WasmModule&, rt: const RtPlan&) {
     w_local_get(b, 2); w_local_set(b, 5);
     w_block(b, WT_VOID);
     w_loop(b, WT_VOID);
-        w_local_get(b, 5); w_local_get(b, 4); w_i32_add(b); w_local_get(b, 3); w_i32_gt_s(b); w_br_if(b, 1);
+        w_local_get(b, 5); w_local_get(b, 4); w_i32_add(b); w_local_get(b, 3); w_i32_gt_u(b); w_br_if(b, 1);
         w_i32_const(b, 1); w_local_set(b, 7);
         w_i32_const(b, 0); w_local_set(b, 6);
         w_block(b, WT_VOID);

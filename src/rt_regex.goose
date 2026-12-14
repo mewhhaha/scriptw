@@ -583,6 +583,35 @@ fn rx_append_slice(b: u8[>..]&, rt: const RtPlan&, start: i64, end: i64) {
     w_call(b, rt.fn_rx_slice); w_call(b, rt.fn_arr_push); w_drop(b); rx_split_full(b);
 }
 
+// A one-byte separator never occurs inside a multibyte WTF-8 sequence.
+// Slice the original bytes directly, including empty and trailing fields.
+fn rx_split_byte(b: u8[>..]&, rt: const RtPlan&) {
+    w_local_get(b, 16); w_i32_wrap_i64(b); w_local_tee(b, 13); w_i32_load(b, 0);
+    w_i32_const(b, 1); w_i32_eq(b);
+    w_if(b, WT_VOID);
+        rx_split_full(b);
+        w_local_get(b, 13); w_i32_load8_u(b, 8); w_local_set(b, 11);
+        w_local_get(b, 15); w_i32_wrap_i64(b); w_local_tee(b, 10); w_i32_load(b, 0); w_local_set(b, 5);
+        rx_const(b, 7, 0); rx_const(b, 8, 0);
+        w_block(b, WT_VOID); w_loop(b, WT_VOID);
+            w_local_get(b, 7); w_local_get(b, 5); w_i32_ge_u(b); w_br_if(b, 1);
+            w_local_get(b, 10); w_local_get(b, 7); w_i32_add(b); w_i32_load8_u(b, 8);
+            w_local_get(b, 11); w_i32_eq(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 19); w_local_get(b, 10); w_local_get(b, 8); w_local_get(b, 7);
+                w_call(b, rt.fn_str_slice); w_call(b, rt.fn_arr_push); w_drop(b); rx_split_full(b);
+                rx_add(b, 7, 1); w_local_set(b, 8);
+            w_end(b);
+            rx_step(b, 7, 1); w_br(b, 0);
+        w_end(b); w_end(b);
+        w_local_get(b, 19);
+        w_local_get(b, 8); w_if(b, WT_I64);
+            w_local_get(b, 10); w_local_get(b, 8); w_local_get(b, 5); w_call(b, rt.fn_str_slice);
+        w_else(b); w_local_get(b, 15); w_end(b);
+        w_call(b, rt.fn_arr_push); w_return(b);
+    w_end(b);
+}
+
 // The input and plain separator are UTF-16 arrays. RegExp split uses
 // the same output cursor, but advances by code point for u or v flags.
 fn rx_split(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
@@ -591,6 +620,7 @@ fn rx_split(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 16); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
         w_if(b, WT_VOID); rx_split_full(b); w_local_get(b, 19); w_local_get(b, 15); w_call(b, rt.fn_arr_push); w_return(b); w_end(b);
         w_local_get(b, 16); rx_string(b, wm, rt, m, 16);
+        rx_split_byte(b, rt);
         w_local_get(b, 16); w_i32_wrap_i64(b); w_i32_const(b, 0); w_call(b, rt.fn_rx_units); w_local_set(b, 13);
         rx_load(b, 13, 0, 11);
     w_end(b);

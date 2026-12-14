@@ -3,6 +3,7 @@ import std;
 import binary;
 import model;
 import ir;
+import ast;
 
 fn opt_is_neg_zero(v: f64) -> bool {
     return binary::bits_of_f64(v) == 0x8000000000000000;
@@ -314,7 +315,7 @@ fn opt_index_key(ir: const IrModule&, f: IrFunc, pos: i64, unknown: bool[>..]&) 
 // never name the corresponding global constructor. The global analysis has
 // already ruled out Reflect, global receivers and dynamically entered realms.
 fn opt_method_needs(m: const Model&, ir: const IrModule&) -> i64 {
-    let all = NEED_LOCALE_METHODS | NEED_REGEX | NEED_UNICODE | NEED_NORMALIZE;
+    let all = NEED_LOCALE_METHODS | NEED_REGEX | NEED_UNICODE | NEED_NORMALIZE | NEED_PROMISES;
     var needs: i64 = 0;
     var record_read = false;
     var mutable = false;
@@ -333,12 +334,22 @@ fn opt_method_needs(m: const Model&, ir: const IrModule&) -> i64 {
             if c == IR_PROP_SET || c == IR_ELEM_SET || c == IR_SET_RECEIVER ||
                c == IR_PROP_DEL || c == IR_ELEM_DEL || c == IR_GET_PROTO ||
                (c == IR_GLOBAL_DECL && model_atom_bytes(m, op.a) == "Object") { mutable = true; }
+            // Array.fromAsync creates promises even without a global
+            // Promise read. The three Array factories share one dispatcher.
+            if c == IR_AWAIT || c == IR_PROMISE_RESOLVE || c == IR_PROMISE_REJECT ||
+               c == IR_DYNAMIC_IMPORT || c == IR_AGENT_START || c == IR_RESOURCE_BEGIN ||
+               (c == IR_GET_ITERATOR && op.a != 0) { needs |= NEED_PROMISES; }
             if c == IR_GET_RECEIVER || c == IR_DEF_ACCESSOR || c == IR_SET_PROTO { return all; }
+            if (c >= IR_GLOBAL_GET && c <= IR_GLOBAL_DEL) || c == IR_GLOBAL_HAS {
+                if model_atom_bytes(m, op.a) == "Promise" { needs |= NEED_PROMISES; }
+            }
             if (c == IR_GLOBAL_GET || c == IR_GLOBAL_DECL) && model_atom_bytes(m, op.a) == "RegExp" {
                 needs |= NEED_REGEX;
             }
             if c == IR_PROP_GET && op.a < PRIVATE_KEY {
                 let key = model_atom_bytes(m, op.a);
+                if key == "fromAsync" || key == "from" || key == "of" ||
+                   key == "defineProperty" || key == "defineProperties" { needs |= NEED_PROMISES; }
                 if key == "assign" || key == "setPrototypeOf" || key == "getPrototypeOf" ||
                    key == "defineProperty" || key == "defineProperties" || key == "__defineGetter__" ||
                    key == "__defineSetter__" || key == "__lookupSetter__" { mutable = true; }
@@ -380,7 +391,33 @@ fn opt_split_join(m: const Model&, ir: const IrModule&, pos: i64) -> bool {
     return true;
 }
 
-fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool) {
+// Empty Function constructors occupy the last four function IDs. Only
+// source async/generator functions can expose the other three constructors
+// in a closed synchronous realm. Keep the ordinary Function() body.
+fn opt_async_services(m: const Model&, ir: IrModule&, host: bool) {
+    if host || ir.unit_count > 0 || m.hosts.len != 0 ||
+       (ir.needs & (NEED_INTL_GLOBALS | NEED_EXTENDED_GLOBALS | NEED_PROMISES)) != 0 {
+        ir.needs |= NEED_PROMISES;
+        return;
+    }
+    var end = ir.funcs.len;
+    if ir.empty_constructors >= 0 && ir.empty_constructors + 4 == end {
+        end = ir.empty_constructors + 1;
+    }
+    for i in end {
+        if (ir.funcs[i].flags & (FN_ASYNC | FN_GEN)) != 0 {
+            ir.needs |= NEED_PROMISES;
+            return;
+        }
+    }
+    if end < ir.funcs.len {
+        // opt_fold_func has packed the op stream in function ID order.
+        ir.ops.resize(ir.funcs[end].ops_start, IrOp {});
+        ir.funcs.resize(end, IrFunc {});
+    }
+}
+
+fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool, test_host: bool) {
     // 1. Fold constants & peepholes into a fresh op stream.
     var new_ops: IrOp[>..] = [];
     for fid in ir.funcs.len {
@@ -420,6 +457,7 @@ fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool) {
     }
     // Transitive runtime dependencies.
     ir.needs |= opt_global_services(m, ir);
+    opt_async_services(m, ir, embedded || test_host);
     if (ir.needs & NEED_LOCALE_METHODS) != 0 { ir.needs |= NEED_UNICODE | NEED_NORMALIZE; }
     if (ir.needs & NEED_REALM) != 0 {
         ir.needs |= NEED_OBJ | NEED_ARR | NEED_FUNC | NEED_STR | NEED_HEAP | NEED_EXN | NEED_WASI_WRITE | NEED_WASI_EXIT | NEED_WASI_CLOCK;

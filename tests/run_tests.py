@@ -787,6 +787,47 @@ print(transform("a&b"));
         False,
     ),
     (
+        "string_byte_paths_and_utf16_boundaries",
+        r"""
+for (const s of ["", "aaaaaaa", "abcdefgh", "12345678abc", "0123456é!", "12345678😀x", "a\ud800:b"]) {
+    print(s.indexOf("", Infinity), s.indexOf("a", Infinity), s.includes("a", -Infinity));
+    print(s.indexOf("é"), s.includes("\ude00"), s.indexOf("x", NaN));
+    print(JSON.stringify([s.substring(9, 6), s.slice(-3, -1), s.substr(7, 2), s.split(":")]));
+}
+for (const s of [":a::😀:", ":", "x:y", "", "a\0b"]) {
+    for (const limit of [0, 1, 2, 8]) print(JSON.stringify(s.split(":", limit)));
+}
+let log = "";
+const needle = {toString(){ log += "n"; return "x"; }};
+const pos = {valueOf(){ log += "p"; return 2.9; }};
+print("axxx".indexOf(needle, pos), "axx".includes(needle, pos), log);
+""",
+        False,
+    ),
+    (
+        "synchronous_empty_function_constructor",
+        """
+const factory = (() => 42).constructor;
+print(factory()(), Function()(), new factory()());
+""",
+        False,
+    ),
+    (
+        "promise_jobs_from_array_factory",
+        """
+Array.fromAsync([2, 3], n => n * n).then(xs => print(xs.join(",")));
+""",
+        False,
+    ),
+    (
+        "promise_jobs_from_indirect_factory",
+        """
+function convert(key) { return Array[key]([4, 5]); }
+convert("from" + "Async").then(xs => print(xs.join(",")));
+""",
+        False,
+    ),
+    (
         "array_values_iterator_live_cursor_and_close",
         """
 const a = [undefined, 2, 3];

@@ -17,13 +17,39 @@ fn string_receiver(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 1); rx_string(b, wm, rt, m, 15);
 }
 
+// Only ASCII has one byte per UTF-16 code unit. Read complete words
+// first and never probe past the end of the string.
+fn emit_ascii(wm: WasmModule&, rt: const RtPlan&) {
+    var b: u8[>..] = [];
+    w_local_get(b, 0); w_i32_load(b, 0); w_local_set(b, 1);
+    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+        w_local_get(b, 1); w_i32_const(b, 8); w_i32_lt_u(b); w_br_if(b, 1);
+        w_local_get(b, 0); w_i64_load(b, 8); w_i64_const(b, -9187201950435737472); w_i64_and(b);
+        w_i64_eqz(b); w_i32_eqz(b); w_if(b, WT_VOID); w_i32_const(b, 0); w_return(b); w_end(b);
+        w_local_get(b, 0); w_i32_const(b, 8); w_i32_add(b); w_local_set(b, 0);
+        w_local_get(b, 1); w_i32_const(b, 8); w_i32_sub(b); w_local_set(b, 1); w_br(b, 0);
+    w_end(b); w_end(b);
+    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+        w_local_get(b, 1); w_i32_eqz(b); w_br_if(b, 1);
+        w_local_get(b, 1); w_i32_const(b, 1); w_i32_sub(b); w_local_tee(b, 1);
+        w_local_get(b, 0); w_i32_add(b); w_i32_load8_u(b, 8); w_i32_const(b, 128); w_i32_ge_u(b);
+        w_if(b, WT_VOID); w_i32_const(b, 0); w_return(b); w_end(b);
+        w_br(b, 0);
+    w_end(b); w_end(b);
+    w_i32_const(b, 1);
+    wm_set_func_body(wm, rt.fn_ascii, 1, 0, 0, b[..]);
+}
+
 fn string_slices(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_is_op(b, BI_STR_SLICE); w_is_op(b, BI_STR_SUBSTRING); w_i32_or(b);
     w_is_op(b, BI_STR_SUBSTR); w_i32_or(b);
     w_if(b, WT_VOID);
         string_receiver(b, wm, rt, m);
-        w_local_get(b, 15); w_i32_wrap_i64(b); w_i32_const(b, 0); w_call(b, rt.fn_rx_units);
-        w_local_tee(b, 9); w_i32_load(b, 0); w_local_set(b, 8);
+        w_local_get(b, 15); w_i32_wrap_i64(b); w_local_tee(b, 9); w_call(b, rt.fn_ascii); w_local_tee(b, 10);
+        w_i32_eqz(b); w_if(b, WT_VOID);
+            w_local_get(b, 9); w_i32_const(b, 0); w_call(b, rt.fn_rx_units); w_local_set(b, 9);
+        w_end(b);
+        w_local_get(b, 9); w_i32_load(b, 0); w_local_set(b, 8);
         for k in 2 {
             let idx = 5 + k;
             w_bi_arg(b, k); w_local_tee(b, 16); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
@@ -48,6 +74,10 @@ fn string_slices(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_end(b);
         w_is_op(b, BI_STR_SUBSTRING); w_local_get(b, 5); w_local_get(b, 6); w_i32_gt_u(b); w_i32_and(b);
         w_if(b, WT_VOID); w_local_get(b, 5); w_local_get(b, 6); w_local_set(b, 5); w_local_set(b, 6); w_end(b);
+        w_local_get(b, 10);
+        w_if(b, WT_VOID);
+            w_local_get(b, 9); w_local_get(b, 5); w_local_get(b, 6); w_call(b, rt.fn_str_slice); w_return(b);
+        w_end(b);
         w_local_get(b, 9); w_local_get(b, 5); w_local_get(b, 6); w_call(b, rt.fn_rx_slice); w_return(b);
     w_end(b);
 }
@@ -151,6 +181,22 @@ fn string_search(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "RegExp is not a valid search string"); w_end(b);
         w_end(b);
         w_local_get(b, 16); rx_string(b, wm, rt, m, 16);
+        // A non-ASCII needle cannot occur in an ASCII haystack. Keep
+        // position conversion after both strings and perform it once.
+        w_is_op(b, BI_STR_INDEX_OF); w_is_op(b, BI_STR_INCLUDES); w_i32_or(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 15); w_i32_wrap_i64(b); w_local_tee(b, 9); w_call(b, rt.fn_ascii);
+            w_if(b, WT_VOID);
+                w_local_get(b, 9); w_local_get(b, 16); w_i32_wrap_i64(b);
+                w_bi_arg(b, 1); w_call(b, rt.fn_to_num); w_i32_trunc_sat_f64_s(b);
+                w_call(b, rt.fn_str_index_of); w_local_set(b, 13);
+                w_local_get(b, 14); w_if(b, WT_VOID);
+                    w_i64_const(b, JS_TRUE); w_i64_const(b, JS_FALSE); w_local_get(b, 13); w_i32_const(b, -1); w_i32_ne(b);
+                    w_select(b); w_return(b);
+                w_end(b);
+                w_local_get(b, 13); w_f64_convert_i32_s(b); w_call(b, rt.fn_box_f64); w_return(b);
+            w_end(b);
+        w_end(b);
         for k in 2 {
             w_local_get(b, 15 + k); w_i32_wrap_i64(b); w_i32_const(b, 0); w_call(b, rt.fn_rx_units);
             w_local_tee(b, 9 + k); w_i32_load(b, 0); w_local_set(b, 8 - k);

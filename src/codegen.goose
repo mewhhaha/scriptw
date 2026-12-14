@@ -1826,7 +1826,7 @@ fn cg_emit_start(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&, e
         w_i64_const(b, JS_UNDEF);     // new_target
         w_call(b, rt.js_wasm_funcs[0]);
         w_drop(b);
-        drain_jobs(b, rt);
+        if rt.promises { drain_jobs(b, rt); }
         if ir.entry_unit > 0 {
             w_module_ptr(b, rt, ir.entry_unit * MODULE_SIZE); w_i32_load(b, 48); w_local_tee(b, 0);
             w_if(b, WT_VOID);
@@ -2231,6 +2231,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_str_concat = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_str_eq = wm_reserve_func(wm, rt.ty_i32_i32_i32);
     rt.fn_str_cmp = wm_reserve_func(wm, rt.ty_i32_i32_i32);
+    rt.fn_ascii = wm_reserve_func(wm, rt.ty_i32_i32);
     rt.fn_str_slice = wm_reserve_func(wm, rt.ty_str_slice);
     rt.fn_str_index_of = wm_reserve_func(wm, ty_i32_i32_i32_i32);
 
@@ -2520,6 +2521,8 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     if rt.fn_replace_byte >= 0 { emit_rt_split_join(wm, rt, m); }
     emit_rt_str_alloc(wm, rt);
     rt.intl_globals = (ir.needs & NEED_INTL_GLOBALS) != 0;
+    rt.locale_methods = (ir.needs & NEED_LOCALE_METHODS) != 0;
+    rt.promises = (ir.needs & NEED_PROMISES) != 0;
     if (ir.needs & NEED_UNICODE) == 0 { cg_unused_services(wm, rt.fn_unicode_lookup, rt.fn_case_context); }
     else {
         let normalize = (ir.needs & NEED_NORMALIZE) != 0;
@@ -2532,6 +2535,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_str_concat(wm, rt);
     emit_rt_str_eq(wm, rt);
     emit_rt_str_cmp(wm, rt);
+    emit_ascii(wm, rt);
     emit_rt_str_slice(wm, rt);
     emit_rt_str_index_of(wm, rt);
     emit_rt_new_obj(wm, rt);
@@ -2608,9 +2612,14 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
         emit_rt_replace(wm, rt, m);
         emit_rt_regex_methods(wm, rt, m);
     }
-    emit_rt_promises(wm, rt, m);
-    emit_promise_static(wm, rt, m);
-    emit_from(wm, rt, m);
+    if rt.promises {
+        emit_rt_promises(wm, rt, m);
+        emit_promise_static(wm, rt, m);
+        emit_from(wm, rt, m);
+    } else {
+        cg_unused_services(wm, rt.fn_from, rt.fn_from);
+        cg_unused_services(wm, rt.fn_promise_static, rt.fn_await);
+    }
     if rt.extended_globals { emit_stack(wm, rt, m); }
     else { cg_unused_services(wm, rt.fn_stack, rt.fn_stack); }
     if ir.unit_count > 0 { emit_modules(wm, rt, m, ir); }
@@ -2638,7 +2647,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
         cg_unused_services(wm, rt.fn_zoned, rt.fn_plain);
         cg_unused_services(wm, rt.fn_zone_table, rt.fn_date);
     }
-    if (ir.needs & NEED_LOCALE_METHODS) == 0 {
+    if !rt.locale_methods {
         cg_unused_services(wm, rt.fn_loc_max, rt.fn_loc_list);
     } else {
         // Number and string prototype methods can be looked up by computed
