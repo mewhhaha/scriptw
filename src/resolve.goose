@@ -1032,7 +1032,7 @@ fn resolve_program(a: const Ast&, r: Res&) {
     r.funcs.resize(a.funcs.len + 1, FuncResolve {});
     // Use the same realm-local declarative record as subsequent Scripts.
     // Single-realm programs can continue to use local slots and cells.
-    r.funcs[0].script_source = a.realm_scripts;
+    r.funcs[0].script_source = a.realm_scripts && !a.is_module && a.prepared.len > 0;
     r.funcs[0].is_strict = a.is_strict;
     r.funcs[0].parent_func = -1;
     let tbid = res_add_binding(r, -2, BK_THIS, 0, true, false, false);

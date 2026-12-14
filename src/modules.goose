@@ -6,7 +6,7 @@ import json;
 import model;
 import ast;
 import parser;
-import early_errors;
+import prepare;
 import resolve;
 
 fn module_path(m: Model&, parent: i64, spec: i64) -> i64 {
@@ -271,7 +271,7 @@ fn discover_modules(m: Model&, a: Ast&, source_name: const u8[:]) {
             model_error(m, DIAG_SYNTAX, offset, "unknown module format");
         }
         if !m.has_error {
-            let async_module = check_early_errors(m, a);
+            let async_module = prepare_program(m, a);
             a.units[owner].has_await = async_module;
         }
         if !m.has_error {

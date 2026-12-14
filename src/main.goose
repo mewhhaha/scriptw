@@ -4,7 +4,7 @@ import os;
 import model;
 import ast;
 import parser;
-import early_errors;
+import prepare;
 import modules;
 import resolve;
 import ir;
@@ -62,7 +62,7 @@ fn compile_driver(mode: i64, is_module: bool, module_entry: bool, test_host: boo
     if !m.has_error { parse_program(m, a, opts, prelude_bytes); }
     if test_host && !m.has_error { parse_agent_entries(m, a); }
     if !m.has_error {
-        let async_entry = check_early_errors(m, a);
+        let async_entry = prepare_program(m, a);
         a.entry_await = async_entry;
     }
     if m.has_error {
