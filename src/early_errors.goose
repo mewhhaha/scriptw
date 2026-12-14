@@ -83,6 +83,7 @@ root struct EeChecker {
     source_params: SourceParam[>..] = [],
     call_heads: i64[>..] = [],
     source_heads: i64[>..] = [],
+    append_heads: i64[>..] = [],
     source_values: SourceValue[>..] = [],
     source_loops: i64[>..] = [],
     eval_member: bool = false,

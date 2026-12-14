@@ -1624,6 +1624,27 @@ test(()=>build(0));
         False,
     ),
     (
+        "prepared_rest_windows_and_appends",
+        r"""
+function show(f){try{print(f())}catch(e){print(e.name)}}
+function run(...pieces) {
+ let code="(";
+ code+=pieces.slice(0,-1).join(" + ");
+ code+=") * ";
+ code+=pieces[pieces.length-1];
+ return eval(code);
+}
+const rows=[["2","3","4"],["5","6","7"]];
+for(const row of rows)show(()=>run(...row));
+show(()=>run("6","7"));
+let literal="return ";
+literal+="40";
+literal+=" + 2";
+show(()=>Function(literal)());
+""",
+        False,
+    ),
+    (
         "prepared_record_helpers",
         r"""
 const contexts = {
@@ -3362,6 +3383,20 @@ function call(a,b,c) { const body="return "+values[a]+values[b]+values[c]; retur
 call(1,2,3);
 values[0]=String(Date.now());
 call(0,0,0);
+"""),
+    ("caught_runtime_append", """
+let reads = 0;
+const parts = ["1", "2", "3"];
+Object.defineProperty(parts, 1, {get(){ reads++; return String(Date.now()); }});
+function call(...input) {
+ let code="return ";
+ code+=input.slice(0,-1).join("+");
+ code+="+";
+ code+=input[input.length-1];
+ return Function(code)();
+}
+try { call(...parts); }
+catch(e) { if(reads !== 1) throw Error(); print(e.name, e.message.includes("unsupported")); }
 """),
     ("changed_source_record", """
 const record = { body:"return 9" };

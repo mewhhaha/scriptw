@@ -791,9 +791,16 @@ fn ee_index_source_values(ec: EeChecker&, m: const Model&, a: const Ast&) {
                 ec.call_heads[callback.a] = ec.source_values.len - 1;
             }
         }
-        if assignment.kind != EXPR_ASSIGN || assignment.op != AOP_EQ || (assignment.flags & EF_PAT_TARGET) != 0 || assignment.a < 0 { continue; }
+        if assignment.kind != EXPR_ASSIGN || (assignment.flags & EF_PAT_TARGET) != 0 || assignment.a < 0 { continue; }
         let lhs = a.exprs[assignment.a];
         if lhs.kind != EXPR_IDENT || lhs.a < 0 { continue; }
+        if assignment.op == AOP_ADD {
+            if ec.append_heads.len == 0 { ec.append_heads.resize(m.atoms.len, -1); }
+            ec.source_values.push(SourceValue { expr: id, next: ec.append_heads[lhs.a] });
+            ec.append_heads[lhs.a] = ec.source_values.len - 1;
+            continue;
+        }
+        if assignment.op != AOP_EQ { continue; }
         ec.source_values.push(SourceValue { expr: assignment.b, next: ec.source_heads[lhs.a] });
         ec.source_heads[lhs.a] = ec.source_values.len - 1;
     }
@@ -958,6 +965,85 @@ fn ee_substitute_text(find: const u8[:], start: i64, split: i64, out: u8[>..]&) 
     return true;
 }
 
+// Represent a rest argument list as a read-only window onto the
+// existing syntax. Every lookup for this invocation shares its choice.
+fn ee_rest_window(ec: const EeChecker&, a: const Ast&, site: SourceSite, name: i64, path: SourcePath&) -> ExprNode {
+    if site.depth != 0 || site.caller < 0 { return ExprNode {}; }
+    let f = a.funcs[site.caller];
+    if f.params_len == 0 || f.name_atom < 0 || f.name_atom >= ec.call_heads.len { return ExprNode {}; }
+    let skip = f.params_len - 1;
+    let rest = a.pats[a.ids[f.params_start + skip]];
+    if rest.kind != PAT_REST || a.pats[rest.a].kind != PAT_IDENT || a.pats[rest.a].a != name { return ExprNode {}; }
+    let head = ec.call_heads[f.name_atom];
+    var index = head;
+    var count: i64 = 0;
+    while index >= 0 && count <= 256 { count += 1; index = ec.source_values[index].next; }
+    let choice = ee_path_choice(path, -2 - site.caller, count);
+    if choice < 0 { return ExprNode {}; }
+    index = head;
+    for i in choice { index = ec.source_values[index].next; }
+    let call = a.exprs[ec.source_values[index].expr];
+    if call.kind != EXPR_CALL && call.kind != EXPR_NEW { return ExprNode {}; }
+    var start = call.b;
+    var size = call.c;
+    if size == 1 && a.exprs[a.ids[start]].kind == EXPR_SPREAD {
+        let spread = a.exprs[a.ids[start]].a;
+        var source = ee_source_list(a, spread);
+        if source < 0 && spread >= 0 && a.exprs[spread].kind == EXPR_IDENT {
+            for sid in ec.source_loops {
+                let stmt = a.stmts[sid];
+                let pat = a.pats[stmt.a];
+                if pat.kind != PAT_IDENT || pat.a != a.exprs[spread].a { continue; }
+                let rows = ee_source_list(a, stmt.b);
+                if rows < 0 { continue; }
+                let table = a.exprs[rows];
+                let row = ee_path_choice(path, spread, table.b);
+                if row < 0 { return ExprNode {}; }
+                source = ee_source_list(a, a.ids[table.a + row]);
+                break;
+            }
+        }
+        if source < 0 { return ExprNode {}; }
+        start = a.exprs[source].a;
+        size = a.exprs[source].b;
+    }
+    if size < skip { return ExprNode {}; }
+    return ExprNode { kind: EXPR_ARRAY, a: start + skip, b: size - skip };
+}
+
+fn ee_list_window(ec: const EeChecker&, m: const Model&, a: const Ast&, site: SourceSite, id: i64, path: SourcePath&) -> ExprNode {
+    var base = id;
+    let call = a.exprs[id];
+    if call.kind == EXPR_CALL && call.a >= 0 {
+        let prop = a.exprs[call.a];
+        if prop.kind == EXPR_MEMBER && (prop.flags & (EF_COMPUTED | EF_PRIVATE)) == 0 &&
+           model_atom_bytes(m, prop.b) == "slice" { base = prop.a; }
+    }
+    if base < 0 { return ExprNode {}; }
+    var array = a.exprs[base];
+    if array.kind == EXPR_IDENT {
+        array = ee_rest_window(ec, a, site, array.a, path);
+        if array.kind != EXPR_ARRAY {
+            let init = ee_binding_hint(ec, a, site, base, path);
+            if init < 0 { return ExprNode {}; }
+            array = a.exprs[init];
+        }
+    }
+    if base == id { return array; }
+    if array.kind != EXPR_ARRAY || call.c > 2 { return ExprNode {}; }
+    var bounds: i64[2] = [0, array.b];
+    for i in call.c {
+        let n, known = ee_size_hint(m, a, a.ids[call.b + i]);
+        if !known || !(n >= -2147483648.0 && n <= 2147483647.0) { return ExprNode {}; }
+        var offset = n as i64;
+        if offset < 0 { offset += array.b; }
+        bounds[i] = ee_clamp_index(offset, array.b);
+    }
+    array.a += bounds[0];
+    array.b = ee_clamp_index(bounds[1] - bounds[0], array.b);
+    return array;
+}
+
 recursive fn ee_join_text(ec: const EeChecker&, m: const Model&, a: const Ast&, site: SourceSite, id: i64, path: SourcePath&, depth: i64, out: u8[>..]&) -> bool {
     if id < 0 || depth > 32 || path.remaining == 0 || out.len > path.text_limit { return false; }
     path.remaining -= 1;
@@ -976,7 +1062,19 @@ recursive fn ee_join_text(ec: const EeChecker&, m: const Model&, a: const Ast&, 
             return ok;
         }
         let value = ee_binding_hint(ec, a, site, id, path);
-        return ee_join_text(ec, m, a, site, value, path, depth + 1, out);
+        if !ee_join_text(ec, m, a, site, value, path, depth + 1, out) { return false; }
+        // Try each syntactic append once, in source order. This never
+        // unrolls loops or mutates a binding. Only exact text can match.
+        if site.depth == 0 && e.a >= 0 && e.a < ec.append_heads.len {
+            var next = ec.append_heads[e.a];
+            while next >= 0 {
+                let append = ec.source_values[next];
+                if append.expr >= id { break; }
+                if append.expr > value && !ee_join_text(ec, m, a, site, a.exprs[append.expr].b, path, depth + 1, out) { return false; }
+                next = append.next;
+            }
+        }
+        return true;
     }
     if e.kind == EXPR_CALL && ee_code_units(m, a, e, out) { return true; }
     if e.kind == EXPR_CALL && e.a >= 0 {
@@ -1002,9 +1100,9 @@ recursive fn ee_join_text(ec: const EeChecker&, m: const Model&, a: const Ast&, 
             let json = name == "stringify";
             let base = a.exprs[method.a];
             if json && (e.c != 1 || base.kind != EXPR_IDENT || base.a != ATOM_JSON) { return false; }
-            var arg = if json { a.ids[e.b] } else { method.a };
-            if a.exprs[arg].kind == EXPR_IDENT { arg = ee_binding_hint(ec, a, site, arg, path); }
-            return ee_array_text(m, a, arg, e, json, out);
+            let arg = if json { a.ids[e.b] } else { method.a };
+            let array = ee_list_window(ec, m, a, site, arg, path);
+            return ee_array_text(m, a, array, e, json, out);
         }
         if name == "slice" || name == "substr" || name == "substring" || name == "repeat" {
             let mark = out.len;
@@ -1034,10 +1132,19 @@ recursive fn ee_join_text(ec: const EeChecker&, m: const Model&, a: const Ast&, 
         return ee_join_text(ec, m, a, site, branch, path, depth + 1, out);
     }
     if e.kind == EXPR_MEMBER && (e.flags & EF_COMPUTED) != 0 && e.a >= 0 {
-        var base = e.a;
-        if a.exprs[base].kind == EXPR_IDENT { base = ee_binding_hint(ec, a, site, base, path); }
-        if base < 0 { return false; }
-        let table = a.exprs[base];
+        let table = ee_list_window(ec, m, a, site, e.a, path);
+        if table.kind == EXPR_ARRAY && e.b >= 0 {
+            let key = a.exprs[e.b];
+            if key.kind == EXPR_BINARY && key.op == BOP_SUB && key.a >= 0 && key.b >= 0 {
+                let length = a.exprs[key.a];
+                let tail = a.exprs[key.b];
+                if length.kind == EXPR_MEMBER && length.b == ATOM_LENGTH && (length.flags & EF_COMPUTED) == 0 &&
+                   tail.kind == EXPR_NUM && tail.num >= 1.0 && tail.num <= table.b as f64 {
+                    let item = a.ids[table.a + table.b - (tail.num as i64)];
+                    return ee_join_text(ec, m, a, site, item, path, depth + 1, out);
+                }
+            }
+        }
         if table.kind != EXPR_ARRAY && table.kind != EXPR_OBJECT { return false; }
         // Indexing is observable. Enumerate possible values without
         // evaluating the key, then check the complete string at runtime.

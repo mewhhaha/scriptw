@@ -275,9 +275,8 @@ fn ee_slice_hint(method: const u8[:], m: const Model&, a: const Ast&, call: Expr
 
 // Only data already present in the syntax supplies candidates. The
 // runtime still performs all iteration and property reads.
-fn ee_array_text(m: const Model&, a: const Ast&, id: i64, call: ExprNode, json: bool, out: u8[>..]&) -> bool {
-    if id < 0 || call.c > 1 { return false; }
-    let array = a.exprs[id];
+fn ee_array_text(m: const Model&, a: const Ast&, array: ExprNode, call: ExprNode, json: bool, out: u8[>..]&) -> bool {
+    if call.c > 1 { return false; }
     var length = array.b;
     if array.kind != EXPR_ARRAY {
         if json || (array.kind != EXPR_CALL && array.kind != EXPR_NEW) || array.a < 0 || array.c != 1 { return false; }
