@@ -23,7 +23,7 @@ fn prepare_program(m: Model&, a: Ast&) -> bool {
             // Direct source cannot use an indirect callback closure,
             // even when identical text occurs in both environments.
             if a.eval_callbacks >= 0 && site.kind == SOURCE_DIRECT {
-                a.exprs[site.eid].source_kind = SOURCE_DIRECT;
+                a.exprs[site.eid].source_kind = SOURCE_DIRECT as i32;
             }
             index += 1;
         }
@@ -185,8 +185,8 @@ fn ee_parse_source(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite, arg
 fn ee_prepare_source(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite, args: const i64[:], needs_check: bool) {
     let fid = ee_parse_source(parent, m, a, site, args);
     if fid == -2 { return; }
-    a.exprs[site.eid].source_adapter = site.adapter;
-    a.exprs[site.eid].source_kind = site.kind;
+    a.exprs[site.eid].source_adapter = site.adapter as i32;
+    a.exprs[site.eid].source_kind = site.kind as i32;
     a.exprs[site.eid].source_count += 1;
     let first = a.source_args.len;
     if needs_check { for arg in args { a.source_args.push(arg); } }
@@ -1228,7 +1228,7 @@ fn ee_compile_site(ec: EeChecker&, m: Model&, a: Ast&, original: SourceSite) {
     }
     let call = ee_source_args(a, site);
     if call.source_kind != 0 { return; }
-    a.exprs[site.eid].source_first = a.prepared.len;
+    a.exprs[site.eid].source_first = a.prepared.len as i32;
     if site.bound_count > 0 {
         var ids: i64[>..] = [];
         let shape = a.ids.len;
@@ -1358,7 +1358,7 @@ fn ee_callback_argument(ec: EeChecker&, m: Model&, a: Ast&, offset: i64) {
     if arg < 0 { return; }
     if a.eval_callbacks < 0 {
         let id = ast_add_expr(a, ExprNode { c: 1 });
-        a.exprs[id].source_first = a.prepared.len;
+        a.exprs[id].source_first = a.prepared.len as i32;
         a.eval_callbacks = id;
     }
     let site = SourceSite { eid: a.eval_callbacks, kind: SOURCE_INDIRECT };
@@ -1416,7 +1416,7 @@ fn ee_forwarded_sources(ec: EeChecker&, m: Model&, a: Ast&) {
         let kind = ee_source_target(ec, m, a, a.exprs[c.super_expr]);
         if !source_constructor(kind) { continue; }
         let eid = ast_add_expr(a, ExprNode { kind: EXPR_SUPER, pos: c.pos });
-        a.exprs[eid].source_first = a.prepared.len;
+        a.exprs[eid].source_first = a.prepared.len as i32;
         let site = SourceSite { eid: eid, kind: kind };
         for i in end {
             let call = a.exprs[i];

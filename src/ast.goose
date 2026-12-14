@@ -230,10 +230,13 @@ struct PreparedSource {
 }
 
 struct ExprNode {
-    source_adapter: i64 = 0,
-    source_kind: i64 = 0,
-    source_first: i64 = 0,
-    source_count: i64 = 0,
+    // Every expression pays for these fields, even in a program with no
+    // prepared source. The kind and adapter are small enums. Indices
+    // and counts address PreparedSource records in a Wasm32 arena.
+    source_adapter: i32 = 0,
+    source_kind: i32 = 0,
+    source_first: i32 = 0,
+    source_count: i32 = 0,
     kind: i64 = 0,
     op: i64 = 0,
     a: i64 = -1,

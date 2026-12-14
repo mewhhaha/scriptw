@@ -56,7 +56,7 @@ jobs:
       - name: Check constructor grammars, large repeated source and finite combinations
         run: |
           python3 scripts/run_test262.py \
-            --paths staging/sm/expressions/object-literal-__proto__.js,staging/sm/async-functions/await-in-arrow-parameters.js,staging/sm/String/unicode-braced.js,staging/sm/RegExp/unicode-braced.js,staging/sm/RegExp/unicode-class-braced.js,staging/sm/Function/invalid-parameter-list.js \
+            --paths staging/sm/String/string-upper-lower-mapping.js,staging/sm/expressions/object-literal-__proto__.js,staging/sm/async-functions/await-in-arrow-parameters.js,staging/sm/String/unicode-braced.js,staging/sm/RegExp/unicode-braced.js,staging/sm/RegExp/unicode-class-braced.js,staging/sm/Function/invalid-parameter-list.js \
             --both-modes --jobs 2 --timeout 45
 
       - name: Run bounded pinned Test262 conformance check
