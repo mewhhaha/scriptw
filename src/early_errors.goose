@@ -41,7 +41,7 @@ struct SourceSite {
     depth: i64 = 0,
     decl_start: i64 = 0,
     decl_end: i64 = 0,
-    constructors: i64 = 0,
+    targets: i64 = 0,
     adapter: i64 = 0,
     caller: i64 = -1,
     returned_by: i64 = -1, // outer prepared call returning this function
@@ -64,7 +64,6 @@ root struct EeChecker {
     source_loops: i64[>..] = [],
     eval_member: bool = false,
     aliases: i64[>..] = [],
-    constructors: i64[>..] = [],
     literals_only: bool = false,
     sites: SourceSite[>..] = [],
     site_private: i64[>..] = [],
@@ -1295,7 +1294,7 @@ recursive fn ee_check_stmt(ec: EeChecker&, m: Model&, a: const Ast&, sid: i64, c
 
 fn check_early_errors(m: Model&, a: Ast&) -> bool {
     var ec = EeChecker {};
-    ee_source_aliases(ec, m, a, 0);
+    ee_source_aliases(ec, m, a, 0, 0);
     // The same loop binding can receive constructors with different
     // grammars. Check each body against each possible constructor.
     for stmt in a.stmts {
@@ -1308,10 +1307,7 @@ fn check_early_errors(m: Model&, a: Ast&) -> bool {
         for i in array.b {
             let item = a.ids[array.a + i];
             if item < 0 { continue; }
-            let kind = ee_source_target(ec, m, a, a.exprs[item]);
-            if !source_constructor(kind) { continue; }
-            if ec.constructors.len <= pat.a { ec.constructors.resize(m.atoms.len, 0); }
-            ec.constructors[pat.a] |= 1 << kind;
+            ee_add_alias(ec, m, a, pat.a, item);
         }
     }
     for e in a.exprs {
@@ -1585,27 +1581,44 @@ fn ee_result_function(a: const Ast&, fid: i64) -> i64 {
 
 // A syntactic alias is a hint only. The Wasm guard still requires
 // identity with the original intrinsic, even after reassignment.
-recursive fn ee_source_target(ec: const EeChecker&, m: const Model&, a: const Ast&, target: ExprNode) -> i64 {
-    // Comma and conditional expressions discard the Reference, even
-    // when their value is the intrinsic eval. The original expression
-    // still determines the actual callee and runs all side effects.
+fn ee_first_target(mask: i64) -> i64 {
+    if mask == 0 { return 0; }
+    for i in SOURCE_SCRIPT {
+        if (mask & (1 << (i + 1))) != 0 { return i + 1; }
+    }
+    return 0;
+}
+
+fn ee_source_target(ec: const EeChecker&, m: const Model&, a: const Ast&, target: ExprNode) -> i64 {
+    return ee_first_target(ee_target_mask(ec, m, a, target));
+}
+
+// Commas, assignments and conditionals discard the Reference. Retain
+// every potential grammar and let the evaluated callee select the body.
+recursive fn ee_target_mask(ec: const EeChecker&, m: const Model&, a: const Ast&, target: ExprNode) -> i64 {
     if target.kind == EXPR_SEQ && target.b > 0 {
-        return ee_source_target(ec, m, a, a.exprs[a.ids[target.a + target.b - 1]]);
+        return ee_target_mask(ec, m, a, a.exprs[a.ids[target.a + target.b - 1]]);
+    }
+    if target.kind == EXPR_ASSIGN && target.op == AOP_EQ && target.b >= 0 {
+        return ee_target_mask(ec, m, a, a.exprs[target.b]);
     }
     if target.kind == EXPR_COND || target.kind == EXPR_LOGICAL {
         let left = if target.kind == EXPR_COND { target.b } else { target.a };
         let right = if target.kind == EXPR_COND { target.c } else { target.b };
         if left < 0 || right < 0 { return 0; }
-        let kind = ee_source_target(ec, m, a, a.exprs[left]);
-        if kind != 0 { return kind; }
-        return ee_source_target(ec, m, a, a.exprs[right]);
+        return ee_target_mask(ec, m, a, a.exprs[left]) | ee_target_mask(ec, m, a, a.exprs[right]);
     }
     if target.kind == EXPR_IDENT {
-        if target.a == ATOM_EVAL { return SOURCE_INDIRECT; }
-        if target.a == ATOM_FUNCTION { return SOURCE_FUNCTION; }
+        if target.a == ATOM_EVAL { return 1 << SOURCE_INDIRECT; }
+        if target.a == ATOM_FUNCTION { return 1 << SOURCE_FUNCTION; }
         if target.a >= 0 && target.a < ec.aliases.len { return ec.aliases[target.a]; }
         return 0;
     }
+    let kind = ee_member_target(m, a, target);
+    return if kind == 0 { 0 } else { 1 << kind };
+}
+
+fn ee_member_target(m: const Model&, a: const Ast&, target: ExprNode) -> i64 {
     if target.kind != EXPR_MEMBER || (target.flags & EF_PRIVATE) != 0 { return 0; }
     var name = target.b;
     if (target.flags & EF_COMPUTED) != 0 {
@@ -1655,16 +1668,34 @@ recursive fn ee_source_target(ec: const EeChecker&, m: const Model&, a: const As
     return SOURCE_FUNCTION;
 }
 
-fn ee_source_aliases(ec: EeChecker&, m: const Model&, a: const Ast&, first: i64) {
-    for i in a.var_decls.len - first {
-        let decl = a.var_decls[first + i];
-        if decl.init < 0 || decl.pat < 0 { continue; }
-        let pat = a.pats[decl.pat];
-        if pat.kind != PAT_IDENT || pat.a < 0 { continue; }
-        let kind = ee_source_target(ec, m, a, a.exprs[decl.init]);
-        if kind == 0 { continue; }
-        if ec.aliases.len <= pat.a { ec.aliases.resize(m.atoms.len, 0); }
-        ec.aliases[pat.a] = kind;
+fn ee_add_alias(ec: EeChecker&, m: const Model&, a: const Ast&, name: i64, value: i64) -> bool {
+    if name < 0 || value < 0 { return false; }
+    let mask = ee_target_mask(ec, m, a, a.exprs[value]);
+    if mask == 0 { return false; }
+    if ec.aliases.len <= name { ec.aliases.resize(m.atoms.len, 0); }
+    let before = ec.aliases[name];
+    ec.aliases[name] |= mask;
+    return before != ec.aliases[name];
+}
+
+fn ee_source_aliases(ec: EeChecker&, m: const Model&, a: const Ast&, first: i64, exprs: i64) {
+    // Declarations and assignments live in separate arenas. A second
+    // pass picks up declarations referring to earlier assignments.
+    for pass in 2 {
+        for i in a.var_decls.len - first {
+            let decl = a.var_decls[first + i];
+            if decl.init < 0 || decl.pat < 0 { continue; }
+            let pat = a.pats[decl.pat];
+            if pat.kind == PAT_IDENT { ee_add_alias(ec, m, a, pat.a, decl.init); }
+        }
+        var changed = false;
+        for i in a.exprs.len - exprs {
+            let e = a.exprs[exprs + i];
+            if e.kind != EXPR_ASSIGN || e.op != AOP_EQ || (e.flags & EF_PAT_TARGET) != 0 || e.a < 0 { continue; }
+            let lhs = a.exprs[e.a];
+            if lhs.kind == EXPR_IDENT && ee_add_alias(ec, m, a, lhs.a, e.b) { changed = true; }
+        }
+        if !changed { break; }
     }
 }
 
@@ -1691,21 +1722,21 @@ fn ee_parameter(a: const Ast&, fid: i64, name: i64) -> i64 {
 
 // A parameter may receive a reference to an intrinsic. Use the call
 // sites only to suggest a candidate, never to skip the identity check.
-fn ee_parameter_target(ec: const EeChecker&, m: const Model&, a: const Ast&, fid: i64, name: i64) -> i64 {
+fn ee_parameter_targets(ec: const EeChecker&, m: const Model&, a: const Ast&, fid: i64, name: i64) -> i64 {
     let pos = ee_parameter(a, fid, name);
     if pos < 0 { return 0; }
     let fn_name = ee_function_name(a, fid, -1);
+    var mask: i64 = 0;
     for outer in a.exprs {
         if outer.kind != EXPR_CALL || outer.a < 0 || outer.c <= pos { continue; }
         let callee = a.exprs[outer.a];
         if (callee.kind == EXPR_IDENT && callee.a == fn_name) || (callee.kind == EXPR_FUNC && callee.a == fid) {
             let arg = a.ids[outer.b + pos];
             if arg < 0 { continue; }
-            let kind = ee_source_target(ec, m, a, a.exprs[arg]);
-            if kind != 0 { return kind; }
+            mask |= ee_target_mask(ec, m, a, a.exprs[arg]);
         }
     }
-    return 0;
+    return mask;
 }
 
 fn ee_source_site(ec: EeChecker&, m: const Model&, a: const Ast&, eid: i64, ctx: EeCtx) {
@@ -1730,20 +1761,16 @@ fn ee_source_site(ec: EeChecker&, m: const Model&, a: const Ast&, eid: i64, ctx:
             }
         }
     }
-    var kind = ee_source_target(ec, m, a, target);
-    if kind == 0 && target.kind == EXPR_IDENT && ctx.owner >= 0 && !ec.literals_only && call.c > 0 {
-        kind = ee_parameter_target(ec, m, a, ctx.owner, target.a);
+    var targets = ee_target_mask(ec, m, a, target);
+    if targets == 0 && target.kind == EXPR_IDENT && ctx.owner >= 0 && !ec.literals_only && call.c > 0 {
+        targets = ee_parameter_targets(ec, m, a, ctx.owner, target.a);
     }
-    var constructors: i64 = 0;
-    if target.kind == EXPR_IDENT && target.a >= 0 && target.a < ec.constructors.len {
-        constructors = ec.constructors[target.a];
-        if kind == 0 {
-            for i in 4 {
-                if (constructors & (1 << (SOURCE_FUNCTION + i))) != 0 { kind = SOURCE_FUNCTION + i; break; }
-            }
-        }
-    }
-    if kind == 0 || (adapter == SOURCE_CONSTRUCT && !source_constructor(kind)) { return; }
+    let constructors = targets & (15 << SOURCE_FUNCTION);
+    if adapter == SOURCE_CONSTRUCT || call.kind == EXPR_NEW { targets = constructors; }
+    // Constructors consume the entire list. An indirect eval sharing
+    // this site uses just its first argument.
+    var kind = ee_first_target(if constructors != 0 { constructors } else { targets });
+    if kind == 0 { return; }
     var argc = call.c;
     if adapter == SOURCE_CALL && argc > 0 { argc -= 1; }
     if adapter >= SOURCE_APPLY {
@@ -1767,7 +1794,7 @@ fn ee_source_site(ec: EeChecker&, m: const Model&, a: const Ast&, eid: i64, ctx:
         if arg < 0 { return; }
         if a.exprs[arg].kind == EXPR_SPREAD && adapter != 0 { return; }
     }
-    var site = SourceSite { constructors: constructors, adapter: adapter, caller: ctx.owner, literals_only: ec.literals_only, eid: eid, kind: kind };
+    var site = SourceSite { targets: targets, adapter: adapter, caller: ctx.owner, literals_only: ec.literals_only, eid: eid, kind: kind };
     if kind == SOURCE_DIRECT {
         site.context.owner = ctx.owner;
         site.context.strict = ctx.strict;
@@ -1860,7 +1887,7 @@ fn ee_parse_source(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite, arg
     var fid: i64 = -1;
     if source_constructor(site.kind) {
         fid = ee_constructor_source(m, a, args, site.kind);
-        if !m.has_error { ee_source_aliases(check, m, a, decls); }
+        if !m.has_error { ee_source_aliases(check, m, a, decls, exprs); }
         if !m.has_error { ee_check_func(check, m, a, fid, EeCtx {}); }
     } else {
         for i in site.count { check.private_props.push(parent.site_private[site.first + i]); }
@@ -1868,7 +1895,7 @@ fn ee_parse_source(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite, arg
         var ctx = site.context;
         parse_program(m, a, CompileOptions { strict_script: ctx.strict }, offset);
         if !m.has_error {
-            ee_source_aliases(check, m, a, decls);
+            ee_source_aliases(check, m, a, decls, exprs);
             ctx.strict = a.is_strict;
             ee_check_stmt_list(check, m, a, a.root_start, a.root_len, ctx, 0, false);
             let block_id = ast_add_stmt(a, StmtNode { kind: STMT_BLOCK, a: a.root_start, b: a.root_len, pos: offset });
@@ -1937,16 +1964,19 @@ fn ee_prepare_source(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite, a
     if needs_check { for arg in args { a.source_args.push(arg); } }
     let count = a.source_args.len - first;
     a.prepared.push(PreparedSource { fid: fid, first: first, count: count });
-    if site.constructors != 0 && source_constructor(site.kind) {
-        for i in 4 {
-            let kind = SOURCE_FUNCTION + i;
-            if kind == site.kind || (site.constructors & (1 << kind)) == 0 { continue; }
+    if source_constructor(site.kind) {
+        for i in 5 {
+            let kind = SOURCE_INDIRECT + i;
+            if kind == site.kind || (site.targets & (1 << kind)) == 0 { continue; }
+            if kind == SOURCE_INDIRECT && args.len == 0 { continue; }
             var other = site;
             other.kind = kind;
-            let alt = ee_parse_source(parent, m, a, other, args);
+            let end = if kind == SOURCE_INDIRECT { 1 } else { args.len };
+            let alt = ee_parse_source(parent, m, a, other, args[..end]);
             if alt == -2 { continue; }
             a.exprs[site.eid].source_count += 1;
-            a.prepared.push(PreparedSource { constructor_kind: kind, fid: alt, first: first, count: count });
+            let checks = if needs_check { end } else { 0 };
+            a.prepared.push(PreparedSource { alternative: kind, fid: alt, first: first, count: checks });
         }
     }
     // The Reference name alone does not establish a direct eval. A

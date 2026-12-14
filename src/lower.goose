@@ -1421,7 +1421,7 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
     }
     var alternatives: i64 = 0;
     for i in e.source_count {
-        let alternative = a.prepared[e.source_first + i].constructor_kind;
+        let alternative = a.prepared[e.source_first + i].alternative;
         alternatives |= 1 << alternative;
     }
     // An unprepared direct call also needs the intrinsic identity check
@@ -1438,7 +1438,7 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
         var has_foreign = false;
         for i in e.source_count {
             let candidate = a.prepared[e.source_first + i];
-            if candidate.constructor_kind != alternative { continue; }
+            if candidate.alternative != alternative { continue; }
             if candidate.foreign { has_foreign = true; continue; }
             let fid = candidate.fid + 1;
             if fid <= 0 { continue; }
@@ -1461,7 +1461,7 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
         }
         for i in e.source_count {
             let variant = a.prepared[e.source_first + i];
-            if variant.constructor_kind != alternative { continue; }
+            if variant.alternative != alternative { continue; }
             ir_emit(ir, IR_BLOCK, 0, 0, 0);
             if has_foreign {
                 ir_emit(ir, IR_LOCAL_GET, target, 0, 0);

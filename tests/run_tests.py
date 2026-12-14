@@ -1499,6 +1499,39 @@ print(n()()===n()(),n()()===nested()());
         False,
     ),
     (
+        "prepared_assigned_and_conditional_intrinsics",
+        r"""
+var outer = 12;
+const genCtor = (function*(){}).constructor;
+let read, make;
+read = eval;
+const indirect = read;
+function testLocal() {
+  let outer = 99;
+  print(indirect("outer"), (read = eval)("outer + 1"));
+}
+testLocal();
+function run(K) {
+  try { print(K("yield 6")().next().value); } catch (e) { print(e.name); }
+}
+run(Function);
+run(genCtor);
+for (const flag of [false,true]) {
+  const ctor = flag ? Function : genCtor;
+  const result = ctor("return 10")();
+  print(flag ? result : result.next().value);
+  const other = (flag ? genCtor : Function)("return 11")();
+  print(flag ? other.next().value : other);
+  make = flag ? Function : read;
+  const value = make("outer", "return outer * 3");
+  print(flag ? value(7) : value);
+}
+make = s => "custom:" + s;
+print(make("outer"));
+""",
+        False,
+    ),
+    (
         "prepared_constructor_grammars",
         r"""
 const Gen = (function*(){}).constructor;
