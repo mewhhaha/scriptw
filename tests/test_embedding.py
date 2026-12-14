@@ -91,11 +91,17 @@ assert.deepEqual(call(e, "fail"), [1, "RangeError: bad"]);
 assert.deepEqual(call(e, "echo", "𐐷"), [0, "async:𐐷"]);
 assert.deepEqual(call(e, "stress", "32"), [0, "first:0:31:3:alive:2"]);
 const len = Number(e.scriptw_save());
-const f = make(new Uint8Array(e.memory.buffer).slice(0, len));
+const snapshot = new Uint8Array(e.memory.buffer).slice(0, len);
+const f = make(snapshot);
 f.scriptw_collect();
 assert.deepEqual(call(f, "retained"), [0, "2"]);
 assert.deepEqual(call(f, "count", "a"), [0, "2:a"]);
 assert.deepEqual(call(e, "count", "b"), [0, "2:b"]);
+const bytes = new Uint8Array(f.memory.buffer);
+bytes.set(snapshot);
+bytes.fill(0, len);
+f.scriptw_restore();
+assert.deepEqual(call(f, "count", "c"), [0, "2:c"]);
 assert.equal(log, "init\\n");
 assert.throws(() => e._initialize(), WebAssembly.RuntimeError);
 """
@@ -151,6 +157,8 @@ class Embedding(unittest.TestCase):
         self.assertEqual(self.program.map(snap, "count", values, workers=4),
                          ["2:" + x for x in values])
         self.assertEqual(self.instance.call("count", "b"), "2:b")
+        self.instance.restore(snap)
+        self.assertEqual(self.instance.call("count", "c"), "2:c")
         with self.assertRaises(ValueError):
             Program(self.lib).instantiate(snap)
         barrier = threading.Barrier(2, timeout=10)
@@ -175,6 +183,12 @@ class Embedding(unittest.TestCase):
 
     def test_memory_and_collection(self):
         vm = self.instance
+        initial = vm.snapshot()
+        with self.program.instantiate(initial, max_pages=vm.memory_bytes // 65536) as limited:
+            with self.assertRaises(TrapError):
+                limited.call("stress", "96")
+            with self.assertRaisesRegex(RuntimeError, "closed"):
+                limited.call("count")
         self.assertEqual(vm.call("stress", "96"), "first:0:95:3:alive:2")
         self.assertLess(vm.memory_bytes, 32 * 1024 * 1024)
         vm.collect()
@@ -184,6 +198,10 @@ class Embedding(unittest.TestCase):
                 self.assertEqual(restored.call("allocate"), f"{i + 1}:0")
             self.assertLess(restored.memory_bytes, 32 * 1024 * 1024)
             self.assertEqual(restored.call("retained"), "2")
+        vm.restore(initial)
+        with self.assertRaises(GuestError):
+            vm.call("retained")
+        self.assertEqual(vm.call("allocate"), "1:0")
         with self.assertRaises(TrapError):
             self.program.instantiate(snap, max_pages=1)
 

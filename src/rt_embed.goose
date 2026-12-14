@@ -66,8 +66,8 @@ fn embed_export(wm: WasmModule&, name: const u8[:], signature: i64, words: i64, 
 }
 
 // Save the mutable globals alongside memory, after all JS functions have
-// allocated their caches. The function table is immutable. A fresh instance
-// already has the correct code and table, and restores without running JS.
+// allocated their caches. The function table is immutable. A fresh or idle
+// instance already has the correct code and restores without running JS.
 fn embed_snapshot(wm: WasmModule&, rt: RtPlan&, input: i64, result: i64, size_type: i64) {
     let base = rt_align8(rt.data_end);
     rt.data_end = base + wm.globals.len * 8;
@@ -77,7 +77,11 @@ fn embed_snapshot(wm: WasmModule&, rt: RtPlan&, input: i64, result: i64, size_ty
     w_global_get(save, rt.g_wait_head);
     w_if(save, WT_VOID); w_i64_const(save, 0); w_return(save); w_end(save);
     w_i64_const(save, JS_UNDEF); w_global_set(save, result);
-    embed_require_fresh(load, rt);
+    // A worker can restore the same image between calls. It cannot
+    // replace a live invocation, reserved input or cleanup callback.
+    w_global_get(load, input); w_global_get(load, rt.g_trace_depth); w_i32_or(load);
+    w_global_get(load, rt.g_gc_running); w_i32_or(load);
+    w_if(load, WT_VOID); w_unreachable(load); w_end(load);
     for i in wm.globals.len {
         let g = wm.globals[i];
         if !g.mutable { continue; }
