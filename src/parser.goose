@@ -1569,7 +1569,7 @@ recursive fn parse_for_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i
             let kind = if is_of { STMT_FOR_OF } else { STMT_FOR_IN };
             var flags = vk;
             if is_await { flags |= SF_AWAIT; }
-            return ast_add_stmt(a, StmtNode { resource: resource, kind: kind, a: pat, b: rhs, c: body, d: a.var_decls[decl_start].init, flags: flags, pos: pos });
+            return ast_add_stmt(a, StmtNode { loop_end: l.previous_end, resource: resource, kind: kind, a: pat, b: rhs, c: body, d: a.var_decls[decl_start].init, flags: flags, pos: pos });
         }
         parse_expect(l, m, TK_SEMI, "expected ';' after for initializer");
         var test_e: i64 = -1;
@@ -1599,7 +1599,7 @@ recursive fn parse_for_stmt(l: Lexer&, m: Model&, a: Ast&, st: ParserState) -> i
         var flags: i64 = VK_NONE;
         if starts_async && init_e >= 0 && a.exprs[init_e].kind == EXPR_IDENT { flags |= SF_ASYNC_LHS; }
         if is_await { flags |= SF_AWAIT; }
-        return ast_add_stmt(a, StmtNode { kind: kind, a: pat, b: rhs, c: body, flags: flags, pos: pos });
+        return ast_add_stmt(a, StmtNode { loop_end: l.previous_end, kind: kind, a: pat, b: rhs, c: body, flags: flags, pos: pos });
     }
     parse_expect(l, m, TK_SEMI, "expected ';' after for initializer");
     var test_e: i64 = -1;

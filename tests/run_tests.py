@@ -1556,6 +1556,25 @@ print(choose(true),choose(false),reads);
         False,
     ),
     (
+        "prepared_function_source_and_raw_templates",
+        r"""
+function twice(n) { /* source */ return n * 2; }
+print(eval("(" + twice.toString() + ")")(9), eval("(" + twice + ")")(5));
+twice.toString = function(){throw "conversion";};
+try { eval("(" + twice + ")"); } catch(e) { print(e); }
+print(eval(String.raw`"\u0061"`));
+let tags=0;
+const raw=String.raw;
+String.raw=function(...args){tags++;return raw(...args)};
+print(eval(String.raw`"\u0062"`),tags);
+for(const [Ctor, n] of [[Int16Array, 1],[Float32Array, 2]]) {
+  for(const Ctor of [null]) {}
+  print(eval(`new ${Ctor.name}([1,2]).length`), n);
+}
+""",
+        False,
+    ),
+    (
         "prepared_spread_constructors",
         r"""
 const args=["a","return a + 1"];

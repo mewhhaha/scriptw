@@ -55,7 +55,6 @@ struct SourceSite {
 
 struct SourceValue {
     expr: i64 = -1,
-    decl: i64 = -1,
     next: i64 = -1,
 }
 
@@ -1433,20 +1432,72 @@ fn ee_pattern_text(m: const Model&, a: const Ast&, obj: ExprNode, out: u8[>..]&)
     return true;
 }
 
+fn ee_input_value(a: const Ast&, input: SourceInput, name: i64) -> i64 {
+    if input.name == name { return input.value; }
+    if input.caller >= 0 {
+        let f = a.funcs[input.caller];
+        let call = a.exprs[input.call];
+        for i in f.params_len {
+            if input.offset + i >= call.c { break; }
+            let param = a.pats[a.ids[f.params_start + i]];
+            if param.kind == PAT_IDENT && param.a == name { return a.ids[call.b + input.offset + i]; }
+        }
+    }
+    for i in input.loop_names.len {
+        if input.loop_names[i] == name { return input.loop_values[i]; }
+    }
+    return -1;
+}
+
+// These are guesses about observable conversions. The program still
+// performs ToPrimitive, invokes the tag or reads the real getter.
+fn ee_function_text(m: const Model&, a: const Ast&, expr: ExprNode, out: u8[>..]&) -> bool {
+    if expr.kind != EXPR_IDENT && expr.kind != EXPR_FUNC { return false; }
+    for i in a.funcs.len {
+        let fnc = a.funcs[i];
+        if expr.kind == EXPR_FUNC && expr.a != i { continue; }
+        if expr.kind == EXPR_IDENT && fnc.name_atom != expr.a { continue; }
+        if fnc.source_start < 0 || fnc.source_end <= fnc.source_start || fnc.source_end > m.src.len { continue; }
+        out.append(m.src[fnc.source_start..fnc.source_end]);
+        return true;
+    }
+    return false;
+}
+
+fn ee_raw_template(m: const Model&, a: const Ast&, text: ExprNode) -> bool {
+    if text.c < 0 || text.d < 0 { return false; }
+    let tag = a.exprs[text.c];
+    if tag.kind != EXPR_MEMBER || (tag.flags & (EF_COMPUTED | EF_PRIVATE)) != 0 || tag.a < 0 { return false; }
+    let base = a.exprs[tag.a];
+    return base.kind == EXPR_IDENT && base.a == ATOM_STRING && model_atom_bytes(m, tag.b) == "raw";
+}
+
 recursive fn ee_literal_text(m: const Model&, a: const Ast&, eid: i64, input: SourceInput, out: u8[>..]&) -> bool {
     if eid < 0 { return false; }
     if eid == input.replace_expr {
         return ee_literal_text(m, a, input.replacement, SourceInput {}, out);
     }
     let text = a.exprs[eid];
-    if input.helpers && text.kind == EXPR_MEMBER && (text.flags & (EF_COMPUTED | EF_PRIVATE)) == 0 &&
-       text.a >= 0 && model_atom_bytes(m, text.b) == "source" && ee_pattern_text(m, a, a.exprs[text.a], out) {
-        return true;
+    if text.kind == EXPR_MEMBER && (text.flags & (EF_COMPUTED | EF_PRIVATE)) == 0 && text.a >= 0 {
+        let base = a.exprs[text.a];
+        let value = if base.kind == EXPR_IDENT { ee_input_value(a, input, base.a) } else { -1 };
+        if input.helpers || value >= 0 {
+            let obj = if value >= 0 { a.exprs[value] } else { base };
+            if model_atom_bytes(m, text.b) == "source" && ee_pattern_text(m, a, obj, out) { return true; }
+            if text.b == ATOM_NAME && obj.kind == EXPR_IDENT && value >= 0 {
+                out.append(model_atom_bytes(m, obj.a));
+                return true;
+            }
+        }
     }
     // One return expression can supply a candidate. It is never a
     // substitute for calling the helper, which may have side effects.
     if input.helpers && text.kind == EXPR_CALL && text.a >= 0 {
         let callee = a.exprs[text.a];
+        if callee.kind == EXPR_MEMBER && (callee.flags & (EF_COMPUTED | EF_PRIVATE)) == 0 &&
+           callee.b == ATOM_TO_STRING && callee.a >= 0 && text.c == 0 {
+            return ee_function_text(m, a, a.exprs[callee.a], out);
+        }
         if callee.kind != EXPR_IDENT && callee.kind != EXPR_FUNC { return false; }
         for i in a.funcs.len {
             if callee.kind == EXPR_IDENT && callee.a != a.funcs[i].name_atom { continue; }
@@ -1475,43 +1526,31 @@ recursive fn ee_literal_text(m: const Model&, a: const Ast&, eid: i64, input: So
         return false;
     }
     if text.kind == EXPR_IDENT {
-        var value: i64 = -1;
-        if input.name == text.a {
-            // Resolve the callback argument in the forwarding call's
-            // context, even when both functions use the same name.
-            var next = input;
-            next.name = -1;
-            return ee_literal_text(m, a, input.value, next, out);
-        }
-        if input.caller >= 0 {
-            let f = a.funcs[input.caller];
-            let call = a.exprs[input.call];
-            for i in f.params_len {
-                if input.offset + i >= call.c { break; }
-                let param = a.pats[a.ids[f.params_start + i]];
-                if param.kind == PAT_IDENT && param.a == text.a { value = a.ids[call.b + input.offset + i]; }
-            }
-        }
+        let value = ee_input_value(a, input, text.a);
         if value < 0 {
-            for i in input.loop_names.len {
-                if input.loop_names[i] == text.a {
-                    return ee_literal_text(m, a, input.loop_values[i], SourceInput {}, out);
-                }
-            }
-            return false;
+            return input.helpers && ee_function_text(m, a, text, out);
         }
+        // An argument is evaluated in the calling scope. Only the
+        // forwarding substitution retains its caller's parameters.
         var actual = input;
-        actual.caller = -1;
+        if input.name != text.a { actual.caller = -1; }
         actual.name = -1;
+        actual.loop_names = [-1, -1, -1];
+        if input.caller >= 0 || input.name == text.a {
+            actual.loop_names = input.loop_names;
+        }
         return ee_literal_text(m, a, value, actual, out);
     }
     if text.kind == EXPR_STR {
         out.append(model_atom_bytes(m, text.a));
         return true;
     }
-    if text.kind == EXPR_TEMPLATE && text.c < 0 {
+    if text.kind == EXPR_TEMPLATE && (text.c < 0 || (input.helpers && ee_raw_template(m, a, text))) {
         for i in text.b {
-            if (i & 1) == 0 { out.append(model_atom_bytes(m, a.ids[text.a + i])); }
+            if (i & 1) == 0 {
+                let index = if text.c < 0 { text.a + i } else { text.d + i / 2 };
+                out.append(model_atom_bytes(m, a.ids[index]));
+            }
             else if !ee_literal_text(m, a, a.ids[text.a + i], input, out) { return false; }
         }
         return true;
@@ -2084,6 +2123,7 @@ recursive fn ee_loop_reference(a: const Ast&, id: i64, name: i64) -> bool {
     if id < 0 { return false; }
     let e = a.exprs[id];
     if e.kind == EXPR_IDENT { return e.a == name; }
+    if e.kind == EXPR_MEMBER && e.a >= 0 { return ee_loop_reference(a, e.a, name); }
     if e.kind == EXPR_CALL {
         for i in e.c { if ee_loop_reference(a, a.ids[e.b + i], name) { return true; } }
     }
@@ -2107,7 +2147,7 @@ fn ee_loop_candidates(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, inpu
     var count: i64 = 1;
     for sid in ec.source_loops {
         let stmt = a.stmts[sid];
-        if stmt.pos > a.exprs[id].pos { continue; }
+        if stmt.pos > a.exprs[id].pos || stmt.loop_end <= a.exprs[id].pos { continue; }
         let pattern = a.pats[stmt.a];
         let width = if pattern.kind == PAT_ARRAY { pattern.b } else { 1 };
         for col in width {
@@ -2469,7 +2509,7 @@ fn ee_index_source_values(ec: EeChecker&, m: const Model&, a: const Ast&) {
         if decl.init < 0 || decl.pat < 0 { continue; }
         let pat = a.pats[decl.pat];
         if pat.kind != PAT_IDENT || pat.a < 0 { continue; }
-        ec.source_values.push(SourceValue { expr: decl.init, decl: idx, next: ec.source_heads[pat.a] });
+        ec.source_values.push(SourceValue { expr: decl.init, next: ec.source_heads[pat.a] });
         ec.source_heads[pat.a] = ec.source_values.len - 1;
     }
     for i in a.exprs.len {
@@ -2658,11 +2698,6 @@ fn ee_compile_site(ec: EeChecker&, m: Model&, a: Ast&, original: SourceSite) {
     let end = a.exprs.len;
     let nfuncs = a.funcs.len;
     var index = ec.source_heads[name];
-    while index >= 0 && ec.source_values[index].decl < 0 {
-        let item = ec.source_values[index];
-        ee_source_candidate(ec, m, a, site, SourceInput { name: name, value: item.expr }, true);
-        index = item.next;
-    }
     for i in count { ee_loop_candidates(ec, m, a, site, SourceInput {}, a.ids[call.b + i]); }
     if site.caller >= 0 {
         for fid in nfuncs {
@@ -2684,10 +2719,10 @@ fn ee_compile_site(ec: EeChecker&, m: Model&, a: Ast&, original: SourceSite) {
         if ee_source_candidate(ec, m, a, site, binding, true) { continue; }
         let param = ee_source_name(a, item.expr);
         if param < 0 { continue; }
-        let decl = a.var_decls[item.decl];
+        let pos = a.exprs[item.expr].pos;
         for fid in nfuncs {
             let f = a.funcs[fid];
-            if f.source_start <= decl.pos && decl.pos < f.source_end {
+            if f.source_start <= pos && pos < f.source_end {
                 ee_function_sources(ec, m, a, site, param, fid, end, binding);
             }
         }
