@@ -288,6 +288,13 @@ def collect_tests(paths: list[str], limit: int) -> list[Path]:
     return files
 
 
+def pass_rate(passed: int, total: int) -> float:
+    # Preserve a visible gap when even a single execution is outstanding.
+    pct = 100.0 * passed / total if total else 0.0
+    rounded = round(pct, 2)
+    return pct if passed < total and rounded == 100.0 else rounded
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Run pinned Test262 cases through Goose Scriptw.")
     ap.add_argument(
@@ -378,11 +385,11 @@ def main() -> int:
     passed = counts["pass"]
     failed = counts["fail"]
     unsupported = counts["unsupported"]
-    pct = (100.0 * passed / total) if total else 0.0
+    pct = pass_rate(passed, total)
 
     print(
         f"Test262 ({args.runner}, files={len(files)}, executions={total}): "
-        f"{passed} passed ({pct:.1f}%), {failed} failed, {unsupported} unsupported ({elapsed:.2f}s)"
+        f"{passed} passed ({pct}%), {failed} failed, {unsupported} unsupported ({elapsed:.2f}s)"
     )
     print("Categories:", dict(cats.most_common()))
 
@@ -407,7 +414,7 @@ def main() -> int:
                     "passed": passed,
                     "failed": failed,
                     "unsupported": unsupported,
-                    "pass_rate_pct": round(pct, 2),
+                    "pass_rate_pct": pct,
                     "elapsed_s": round(elapsed, 2),
                     "categories": dict(cats),
                     "sample_failures": failures[:50],

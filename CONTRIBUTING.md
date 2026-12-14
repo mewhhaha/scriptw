@@ -90,9 +90,45 @@ Never branch on Test262 file paths, source comments, or assertion strings to man
 
 ## Measured conformance
 
-Dates are local to Europe/Warsaw. Unless a later date is indicated, runs completed on 2026-12-13. All runs below used the release Goose compiler on Linux x86-64 with the pinned Test262 revision `6a4268a9354a545d41c3b62efebc478ed8c521f4`. The native runner used `wtime-aot --backend x64 --baseline`. A dual-mode file contributes two executions with `--both-modes`. The selections overlap and their totals cannot be added.
+Dates are local to Europe/Warsaw. Unless a later date is indicated, runs completed on 2026-12-13. Unless otherwise noted, the runs below used the release Goose compiler on Linux x86-64 with the pinned Test262 revision `6a4268a9354a545d41c3b62efebc478ed8c521f4`. The native runner used `wtime-aot --backend x64 --baseline`. A dual-mode file contributes two executions with `--both-modes`. The selections overlap and their totals cannot be added.
+
+Set `TMPDIR` to an existing writable temporary directory that permits execution before running the commands below. Each of the two latest full runs used a separate build directory and a release compiler built from the revision shown.
 
 The Rust implementation on [main at f5d970a78](https://github.com/mewhhaha/scriptw/blob/f5d970a78308067d6fc65f0e919be162d8bf5026/docs/rust-rewrite/test262-current.md) recorded 102,983 passes, five bugs and six crashes on this pin. Its 60-second deadline and [native compilation of dynamic source](https://github.com/mewhhaha/scriptw/blob/f5d970a78308067d6fc65f0e919be162d8bf5026/docs/rust-rewrite/runtime-requirements.md#dynamic-source-eval-and-function-constructors) differ from the standalone runs here. That revision also preserves the Rust size maps and edge benchmarks. Its measurement scripts depend on archived build outputs and compiler metadata.
+
+### Full run at `edd912f7d`
+
+On 2026-12-14 Linux x64 `wtime-aot --baseline` ran 53,616 files in both applicable modes in 3,931.56 seconds. The [full report](test262/reports/edd912f7d.json) records **102,950 of 102,994 passing (99.96%)**, four staging failures, 40 explicitly unsupported executions and zero timeouts. The 60-second per-stage deadline matches the duration used in the archived Rust report. The pass count is 33 below Rust's. The two implementations support different sources, so the count difference does not identify a set of 33 individual tests.
+
+```sh
+ulimit -c 0
+mkdir -p "$TMPDIR/test262-edd912f7d"
+export TMPDIR="$TMPDIR/test262-edd912f7d"
+python3 scripts/run_test262.py --paths . --both-modes --jobs 8 --timeout 60 --json results.json >report 2>progress
+cp results.json ../test262-edd912f7d.json
+```
+
+All four failures matched the report at `1d45dc251`, including the diagnostics. Two expect a computed name in a native function's source and two expect a block function to overwrite the implicit arguments binding. See the [earlier comparison](#full-run-at-1d45dc251). Exactly 14 constructor executions moved from unsupported to passing. The 40 remaining unsupported executions cover eight files generating comments and regular expressions from character codes and twelve files assembling source inside loops, each in both modes. The runner includes unsupported cases in the denominator and exits nonzero.
+
+### Loop collection regression and verification
+
+The [intermediate full run](test262/reports/9614c55c9.json) on 2026-12-14 at `9614c55c9` with Linux x64 `wtime-aot --baseline` took 3,623.91 seconds for the same 53,616 files and 102,994 executions. It recorded 102,940 passes, 14 failures including ten execution timeouts, and 40 explicitly unsupported cases. The original loop checkpoint repeatedly traced large caller heaps in small inner functions. A two-worker replay of those ten executions with a 35-second deadline yielded eight passes, two timeouts and zero unsupported cases. At `edd912f7d`, the five affected files passed all ten executions in 6.33 seconds with two workers at the original 15-second deadline, zero failures and zero unsupported cases. CI runs the same selection.
+
+```sh
+ulimit -c 0
+mkdir -p "$TMPDIR/test262-9614c55c9"
+export TMPDIR="$TMPDIR/test262-9614c55c9"
+python3 scripts/run_test262.py --paths . --both-modes --jobs 12 --timeout 15 --json results.json >report 2>progress
+cp results.json ../test262-9614c55c9.json
+
+cases=built-ins/Function/prototype/toString/built-in-function-object.js
+copy=built-ins/TypedArray/prototype/copyWithin
+cases="$cases,$copy/coerced-values-end-detached-prototype.js,$copy/coerced-values-end-detached.js,$copy/coerced-values-start-detached.js"
+cases="$cases,staging/sm/TypedArray/element-setting-converts-using-ToNumber.js"
+python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 2 --timeout 35 --json retry.json
+# After switching to the corrected release build at edd912f7d
+python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 2 --timeout 15 --json build/retryT.json
+```
 
 ### Numbered constructor parameters
 
@@ -224,9 +260,9 @@ On 2026-12-14 at `646e0b6c3` I ran `python3 tests/bench_embedding.py --workers 4
 | HTML | 32 | 4,312.74 | 2,290.74 |
 | Nested results | 48 | 3,088.14 | 1,042.03 |
 
-A separate synchronous test allocated 96 successive 1 MiB Uint8Arrays, read the first and last byte of each before writing them and kept the third array alive. At return, linear memory measured 102,694,912 bytes on the development build before loop collection and 12,713,984 bytes at `9614c55c9`. Both returned zero for the sum of initial bytes, 2 for the retained byte and 95 for the last byte. The permanent test also checks an outer frame, a weak reference and retention through a snapshot.
+A separate synchronous test allocated 96 successive 1 MiB Uint8Arrays, read the first and last byte of each before writing them and kept the third array alive. At return, linear memory measured 102,694,912 bytes on the development build before loop collection and 12,713,984 bytes at both `9614c55c9` and `edd912f7d`. All returned zero for the sum of initial bytes, 2 for the retained byte and 95 for the last byte. The permanent test also checks an outer frame, a weak reference and retention through a snapshot.
 
-The compiler checks the 8 MiB allocation budget at statement loop headers in synchronous functions containing a call, constructor or object or array allocation and at most 1,024 local slots. A partial collection traces the current receiver, locals, globals and all allocations older than the current invocation. This protects callers' Wasm operands at the cost of retaining some dead objects. Weak edges stay strong until a full job checkpoint. Collection reuses blocks and cannot shrink the Wasm memory.
+The compiler checks allocation pressure at statement loop headers in synchronous functions containing a call, constructor or object or array allocation and at most 1,024 local slots. The current invocation must have grown the heap by at least 8 MiB. The allocation budget between partial collections is the larger of 8 MiB and half the previously used span of linear memory. Reused blocks count toward the budget. A partial collection traces the current receiver, locals, globals and all allocations older than the current invocation. This protects callers' Wasm operands at the cost of retaining some dead objects. Weak edges stay strong until a full job checkpoint. Collection reuses blocks and cannot shrink the Wasm memory.
 
 At `646e0b6c3` the Fibonacci and sum programs above compiled to 474,925 and 471,852 bytes. The compiler can omit Unicode, RegExp, time zone and locale services for a restricted instruction set across every linked function. The embedded module `let n=0;export function count(s){return (++n)+":"+s}` decreased from 1,926,684 bytes on the initial embedding build to 480,859 bytes. A module using Intl.NumberFormat retained its tables and changed from 1,927,080 to 1,927,209 bytes. Scripts that expose global properties to the embedding host retain all services.
 

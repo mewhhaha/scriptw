@@ -40,11 +40,11 @@ For `Array.from({ length: 10000 }, (x, i) => i + 1)`, writing directly into fres
 
 ## Correctness
 
-On 2026-12-14, `python3 tests/run_tests.py` passed **245 of 245 checks** at `9614c55c9`, including 167 programs compared against Node.js v24.19.0 on native `wtime-aot` and portable `node:wasi`. All six separate embedding tests passed at `646e0b6c3` on Linux x64, including a portable Node.js host.
+On 2026-12-14, `python3 tests/run_tests.py` passed **245 of 245 checks** at `edd912f7d`, including 167 programs compared against Node.js v24.19.0 on native `wtime-aot` and portable `node:wasi`. All six separate embedding tests passed at `edd912f7d` on Linux x64, including a portable Node.js host.
 
 On 2026-12-14 the `language/eval-code` and `annexB/language/eval-code` directories passed **924 of 924 executions** on each of native `wtime-aot` at `4b96b564b` and portable `node:wasi` at `bd65b92eb` (816 files per run, both applicable modes, zero failures or unsupported executions).
 
-On 2026-12-14, the full pinned Test262 run at `1d45dc251` passed **102,936 of 102,994 executions (99.94%)**. Four staging executions failed and 54 explicitly reported unsupported runtime-generated source. The [full report](test262/reports/1d45dc251.json) lists every outstanding case. The Linux x64 `wtime-aot --baseline` runner used both applicable modes of Test262 revision `6a4268a93`. See [commands and comparison with Rust](CONTRIBUTING.md#measured-conformance).
+On 2026-12-14 the [full pinned Test262 run](test262/reports/edd912f7d.json) at `edd912f7d` passed **102,950 of 102,994 executions (99.96%)**. Four staging executions failed, 40 explicitly reported unsupported runtime-generated source and none timed out. Linux x64 `wtime-aot --baseline` ran both applicable modes across 53,616 files at Test262 revision `6a4268a93`. See [commands and comparison with Rust](CONTRIBUTING.md#measured-conformance).
 
 ## Limits
 
