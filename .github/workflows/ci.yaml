@@ -44,6 +44,15 @@ jobs:
         run: |
           python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code,language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 2 --timeout 15
 
+      - name: Check realm bindings and prepared calls through lists and callbacks
+        run: |
+          cases=intl402/FallbackSymbol,built-ins/ShadowRealm/WrappedFunction/name.js
+          cases="$cases,staging/sm/TypedArray/Tconstructor-fromTypedArray-byteLength.js,staging/sm/TypedArray/constructor-ArrayBuffer-species-wrap.js"
+          cases="$cases,staging/sm/Function/function-name-method.js,staging/sm/syntax/keyword-unescaped-requirement.js,staging/sm/misc/future-reserved-words.js"
+          cases="$cases,staging/sm/async-functions/async-contains-unicode-escape.js,staging/sm/extensions/expression-closure-syntax.js"
+          cases="$cases,staging/sm/expressions/destructuring-pattern-parenthesized.js,staging/sm/expressions/named-accessor-function.js,staging/sm/RegExp/7.8.5-01.js"
+          python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 2 --timeout 15
+
       - name: Run bounded pinned Test262 conformance check
         run: |
           python3 scripts/run_test262.py \
