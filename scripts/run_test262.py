@@ -244,7 +244,11 @@ def run_one_case(
     out = exec_proc.stdout.decode("utf-8", errors="replace")
     err = exec_proc.stderr.decode("utf-8", errors="replace").strip()
 
-    if "dynamic source evaluation" in err and "unsupported" in err.lower():
+    # The test host emits a standalone diagnostic before raising the
+    # catchable EvalError. An exception message chosen by JS may contain
+    # the same words, including when a negative test throws EvalError.
+    diagnostic = "UnsupportedError: dynamic source evaluation is unsupported in standalone Wasm"
+    if err.partition("\n")[0] == diagnostic:
         return ("unsupported", "unsupported_dynamic_eval", err[:200])
 
     if neg_phase == "runtime":

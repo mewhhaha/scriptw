@@ -4046,6 +4046,20 @@ RangeError
         else:
             failed += 1
             print(f"  [FAIL] uncaught_exit_status ({runner}) {result}")
+        # A caught runtime-generated string is still unsupported. A
+        # hand-thrown error with the same message is an ordinary failure.
+        for label, src, outcome in (
+            ("caught_dynamic_source", "try { eval(String(Date.now())); } catch (e) {}", ("unsupported", "unsupported_dynamic_eval")),
+            ("user_eval_error", 'throw new EvalError("UnsupportedError: dynamic source evaluation is unsupported in standalone Wasm");', ("fail", "runtime_error")),
+        ):
+            result = host.run_one_case(label + ".js", src, host.parse_frontmatter(src), False,
+                                       runner, host.resolve_wtime_aot(), host.default_backend(), True, 15)
+            if result[:2] == outcome:
+                passed += 1
+                print(f"  [PASS] {label} ({runner})")
+            else:
+                failed += 1
+                print(f"  [FAIL] {label} ({runner}) {result}")
         result = host.run_one_case("realm.js", realm_source, host.parse_frontmatter(realm_source), False,
                                    runner, host.resolve_wtime_aot(), host.default_backend(), True, 15)
         if result[0] == "pass":
