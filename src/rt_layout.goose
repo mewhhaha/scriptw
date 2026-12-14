@@ -1295,6 +1295,7 @@ root struct RtPlan {
     fn_json_scalar: i64 = -1,
     fn_json_options: i64 = -1,
     fn_json_revive: i64 = -1,
+    fn_json_prepare: i64 = -1,
     fn_json_stringify: i64 = -1,
     fn_json_parse_inner: i64 = -1,
     fn_json_parse: i64 = -1,

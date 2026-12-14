@@ -17,11 +17,39 @@ import rt_obj;
 const JSON_SHORT_BYTES: i64 = 80;
 const JSON_TOKEN_SIZE: i64 = (8 + 2 + 6 * JSON_SHORT_BYTES + 7) & (-8);
 
+// Copy a word up to its first control, quote, backslash or possible
+// surrogate. The subtraction marks bytes below the threshold. A borrow
+// may mark a later byte too, but cannot move the first match. In little
+// endian order ctz(mask) / 8 gives the clean prefix (8 for no match).
+fn json_copy_word(b: u8[>..]&) {
+    let ones: i64 = 0x0101010101010101;
+    w_local_get(b, 2); w_local_get(b, 3); w_i32_sub(b); w_i32_const(b, 8); w_i32_ge_u(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 8); w_local_get(b, 3); w_i32_add(b); w_i64_load(b, 8); w_local_set(b, 9);
+        for c in [0, 34, 92, 237] {
+            w_local_get(b, 9);
+            if c != 0 { w_i64_const(b, ones * c); w_i64_xor(b); }
+            w_local_tee(b, 10); w_i64_const(b, if c == 0 { ones * 32 } else { ones }); w_i64_sub(b);
+            w_local_get(b, 10); w_i64_const(b, -1); w_i64_xor(b); w_i64_and(b);
+            if c != 0 { w_i64_or(b); }
+        }
+        w_i64_const(b, -9187201950435737472); w_i64_and(b);
+        w_i64_ctz(b); w_i32_wrap_i64(b); w_i32_const(b, 3); w_i32_shr_u(b); w_local_set(b, 7);
+        // Space was reserved for six output bytes per remaining byte.
+        // The scalar path overwrites any bytes after the clean prefix.
+        w_local_get(b, 6); w_local_get(b, 9); w_i64_store(b, 0);
+        for loc in [3, 6] {
+            w_local_get(b, loc); w_local_get(b, 7); w_i32_add(b); w_local_set(b, loc);
+        }
+        w_local_get(b, 7); w_i32_const(b, 8); w_i32_eq(b); w_br_if(b, 1);
+    w_end(b);
+}
+
 // Emit scalar serialization and the recursive JSON walks.
 fn emit_rt_json_stringify(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
     // params 0: v, 1: private token slot or zero
-    // locals i32: 2=len, 3=i, 4=c, 5=buffer, 6=out, 7=temp, 8=ptr. f64: 9=x
+    // locals i32: 2=len, 3=i, 4=c, 5=buffer, 6=out, 7=temp, 8=ptr. i64: 9=word, 10=test. f64: 11=x
     w_local_get(b, 0); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
     w_has_tag_local(b, 0, TAG_FN); w_i32_or(b);
     w_has_tag_local(b, 0, TAG_SYM); w_i32_or(b);
@@ -35,10 +63,10 @@ fn emit_rt_json_stringify(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     // Number: NaN and +/-Infinity become "null".
     w_is_num_local(b, 0);
     w_if(b, WT_VOID);
-        w_local_get(b, 0); w_f64_reinterpret_i64(b); w_local_tee(b, 9);
-        w_local_get(b, 9); w_f64_sub(b); w_f64_const(b, 0.0); w_f64_ne(b); // NaN or Inf!
+        w_local_get(b, 0); w_f64_reinterpret_i64(b); w_local_tee(b, 11);
+        w_local_get(b, 11); w_f64_sub(b); w_f64_const(b, 0.0); w_f64_ne(b); // NaN or Inf!
         w_if(b, WT_VOID); w_push_static_str(b, wm, rt, m, "null"); w_return(b); w_end(b);
-        w_local_get(b, 9); w_call(b, rt.fn_num_to_str); w_return(b);
+        w_local_get(b, 11); w_call(b, rt.fn_num_to_str); w_return(b);
     w_end(b);
     // QuoteJSONString. Allocate for the worst case (six bytes per input
     // byte) once. A lone surrogate is represented internally as WTF-8.
@@ -71,6 +99,11 @@ fn emit_rt_json_stringify(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_if(b, WT_VOID);
                 w_local_get(b, 6); w_local_get(b, 4); w_i32_store8(b, 0);
                 w_local_get(b, 6); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 6);
+                // Scan only inside an unescaped run. Consecutive
+                // escapes go straight through the scalar path.
+                w_loop(b, WT_VOID);
+                    json_copy_word(b);
+                w_end(b);
                 w_br(b, 1);
             w_end(b);
             w_local_get(b, 4); w_i32_const(b, 237); w_i32_eq(b);
@@ -126,7 +159,7 @@ fn emit_rt_json_stringify(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 5); w_local_get(b, 2); w_call(b, rt.fn_str_alloc); w_return(b);
     w_end(b);
     w_i64_const(b, JS_UNDEF);
-    wm_set_func_body(wm, rt.fn_json_scalar, 7, 0, 1, b[..]);
+    wm_set_func_body(wm, rt.fn_json_scalar, 7, 2, 1, b[..]);
     emit_json_append(wm, rt, m);
     emit_json_options(wm, rt, m);
     emit_json_walk(wm, rt, m, false);
@@ -162,10 +195,10 @@ fn json_unbox(b: u8[>..]&, rt: const RtPlan&, loc: i64, tmp: i64, key: bool) {
 fn emit_json_options(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
     // 0 replacer, 1 space, 2 frame, 3 sp, 4 len, 5 i, 6 j, 7 list, 8 item, 9 tmp
-    w_i32_const(b, 48); w_call(b, rt.fn_alloc); w_local_tee(b, 2);
+    w_i32_const(b, 56); w_call(b, rt.fn_alloc); w_local_tee(b, 2);
     w_local_get(b, 0); w_i64_store(b, 16);
     w_i64_const(b, JS_UNDEF); w_local_set(b, 7);
-    w_has_tag_local(b, 0, TAG_FN); w_i32_eqz(b);
+    w_has_tag_local(b, 0, TAG_ARR); w_has_tag_local(b, 0, TAG_OBJ); w_i32_or(b);
     w_if(b, WT_VOID);
         w_builtin_one(b, rt, BI_ARR_IS_ARRAY, 0, 3); w_i64_const(b, JS_TRUE); w_i64_eq(b);
         w_if(b, WT_VOID);
@@ -299,24 +332,24 @@ fn emit_json_keys(wm: WasmModule&, rt: const RtPlan&) {
     wm_set_func_body(wm, rt.fn_json_keys, 5, 1, 0, b[..]);
 }
 
-// Emit separate pre-order serialization and post-order internalization walks.
-// Snapshot keys (or array length) before visiting children. Read each value
-// when reached so an earlier callback can modify later siblings.
-fn emit_json_walk(wm: WasmModule&, rt: RtPlan&, m: Model&, revive: bool) {
+// Resolve a property before emitting its comma or key. The result is
+// undefined for an omitted property, a complete token for a scalar or
+// raw JSON, or a container to visit using the same output buffer.
+fn emit_json_prepare(wm: WasmModule&, rt: RtPlan&, m: Model&, tokens: i64) {
     var b: u8[>..] = [];
-    let tokens = rt_align8(rt.data_end);
-    if !revive {
-        rt.data_end = tokens + 2 * JSON_TOKEN_SIZE;
-        emit_json_keys(wm, rt);
-    }
-    let fid = if revive { rt.fn_json_revive } else { rt.fn_json_stringify };
-    // 0 holder, 1 key, 2 frame. i32: 3 scratch, 4 child frame, 5 array,
-    // 6 len, 7 index, 8 emitted count or parse record, 9 pretty. i64: 10 value, 11 keys,
-    // 12 hook, 13 child key, 14 result, 15 text, 16 context.
-    if !revive {
-        // Stringify uses frame+4 for the expected slot. The root wrapper
-        // has one own property at slot zero. Recheck the live descriptor
-        // after every callback, including changes to later siblings.
+    // 0 holder (original value at the root), 1 key, 2 frame.
+    // Only a callable replacer can observe the synthetic root holder.
+    w_local_get(b, 2); w_i32_load(b, 0); w_i32_eqz(b);
+    w_if(b, WT_I64);
+        w_local_get(b, 0);
+        w_local_get(b, 2); w_i64_load(b, 16); w_local_set(b, 12);
+        w_has_tag_local(b, 12, TAG_FN);
+        w_if(b, WT_VOID);
+            w_i32_const(b, 1); w_call(b, rt.fn_new_record); w_local_get(b, 0);
+            w_local_get(b, 1); w_call(b, rt.fn_record_field); w_local_set(b, 0);
+        w_end(b);
+    w_else(b);
+        // Frame +4 is a hint. Recheck the live descriptor after each callback.
         w_local_get(b, 2); w_i32_load(b, 4); w_i32_const(b, -1); w_i32_ne(b);
         w_if(b, WT_I64);
             // The slot belongs to the original snapshot. A descriptor
@@ -331,11 +364,90 @@ fn emit_json_walk(wm: WasmModule&, rt: RtPlan&, m: Model&, revive: bool) {
                 w_call(b, rt.fn_cached_get);
             w_end(b);
         w_else(b);
-    }
-    w_local_get(b, 0); w_local_get(b, 1); w_call(b, rt.fn_prop_get);
-    if !revive { w_end(b); }
+            w_local_get(b, 0); w_local_get(b, 1); w_call(b, rt.fn_prop_get);
+        w_end(b);
+    w_end(b);
     w_local_set(b, 10);
+    w_is_objlike_local(b, 10); w_has_tag_local(b, 10, TAG_BIG); w_i32_or(b);
+    w_if(b, WT_VOID);
+        // A new toJSON key must extend the prototype table, even after
+        // deletion. Check the original chain and counts on every visit.
+        w_block(b, WT_VOID); w_block(b, WT_VOID);
+            w_global_get(b, rt.g_obj_proto); w_i32_load(b, 4); w_br_if(b, 0);
+            w_global_get(b, rt.g_obj_proto); w_i32_load(b, 12); w_global_get(b, rt.g_object_keys); w_i32_ne(b); w_br_if(b, 0);
+            w_local_get(b, 10); w_i32_wrap_i64(b); w_local_set(b, 3);
+            w_has_tag_local(b, 10, TAG_ARR);
+            w_if(b, WT_VOID);
+                w_local_get(b, 3); w_i32_load(b, 0); w_i32_const(b, OK_ARR); w_i32_ne(b); w_br_if(b, 1);
+                w_local_get(b, 3); w_i32_load(b, 12); w_br_if(b, 1);
+                w_local_get(b, 3); w_i32_load(b, 4); w_global_get(b, rt.g_arr_proto); w_i32_ne(b); w_br_if(b, 1);
+                w_global_get(b, rt.g_arr_proto); w_i32_load(b, 12); w_global_get(b, rt.g_array_keys); w_i32_ne(b); w_br_if(b, 1);
+                w_global_get(b, rt.g_arr_proto); w_local_set(b, 3);
+            w_else(b);
+                // Only shapes with prequoted keys exclude an own toJSON.
+                w_has_tag_local(b, 10, TAG_OBJ); w_i32_eqz(b); w_br_if(b, 1);
+                w_local_get(b, 3); w_i32_load(b, 20); w_i32_const(b, OF_RECORD); w_i32_and(b); w_i32_eqz(b); w_br_if(b, 1);
+                w_local_get(b, 3); w_i32_load(b, 24); w_i32_load(b, 4); w_i32_eqz(b); w_br_if(b, 1);
+            w_end(b);
+            w_local_get(b, 3); w_i32_load(b, 4); w_global_get(b, rt.g_obj_proto); w_i32_eq(b); w_br_if(b, 1);
+        w_end(b);
+            w_local_get(b, 10); w_push_static_str(b, wm, rt, m, "toJSON"); w_call(b, rt.fn_prop_get); w_local_set(b, 12);
+            w_has_tag_local(b, 12, TAG_FN);
+            w_if(b, WT_VOID); json_callback(b, rt, 10, 1); w_local_set(b, 10); w_end(b);
+        w_end(b);
+    w_end(b);
+    w_local_get(b, 2); w_i64_load(b, 16); w_local_set(b, 12);
+    w_has_tag_local(b, 12, TAG_FN);
+    w_if(b, WT_VOID); json_callback(b, rt, 0, 2); w_local_set(b, 10); w_end(b);
+    json_unbox(b, rt, 10, 12, false);
+    w_has_tag_local(b, 10, TAG_OBJ);
+    w_if(b, WT_VOID);
+        w_local_get(b, 10); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, OK_RAW_JSON); w_i32_eq(b);
+        w_if(b, WT_VOID); w_local_get(b, 10); w_i32_wrap_i64(b); w_i64_load(b, 32); w_return(b); w_end(b);
+    w_end(b);
+    w_has_tag_local(b, 10, TAG_BIG);
+    w_if(b, WT_VOID);
+        w_i32_const(b, 1); w_push_static_str(b, wm, rt, m, "Cannot serialize BigInt"); w_call(b, rt.fn_throw_err);
+    w_end(b);
+    w_has_tag_local(b, 10, TAG_FN);
+    w_if(b, WT_VOID); w_i64_const(b, JS_UNDEF); w_return(b); w_end(b);
+    w_is_objlike_local(b, 10);
+    w_if(b, WT_VOID); w_local_get(b, 10); w_return(b); w_end(b);
+    w_local_get(b, 10);
+    w_i32_const(b, tokens + JSON_TOKEN_SIZE); w_i32_const(b, 0); w_local_get(b, 2); w_i32_load(b, 0); w_select(b);
+    w_call(b, rt.fn_json_scalar);
+    wm_set_func_body(wm, rt.fn_json_prepare, 7, 3, 0, b[..]);
+}
+
+// Local 12 holds a directly loaded property. Return a token to the
+// outer result block, or fall through to ordinary property preparation.
+fn json_try_scalar(b: u8[>..]&, rt: const RtPlan&, tokens: i64) {
+    w_is_objlike_local(b, 12); w_has_tag_local(b, 12, TAG_BIG); w_i32_or(b); w_br_if(b, 0);
+    w_local_get(b, 2); w_i64_load(b, 16); w_local_set(b, 14);
+    w_has_tag_local(b, 14, TAG_FN); w_br_if(b, 0);
+    w_local_get(b, 12); w_i32_const(b, tokens + JSON_TOKEN_SIZE);
+    w_call(b, rt.fn_json_scalar); w_br(b, 1);
+}
+
+// Emit separate pre-order serialization and post-order internalization walks.
+// Snapshot keys (or array length) before visiting children. Read each value
+// when reached so an earlier callback can modify later siblings.
+fn emit_json_walk(wm: WasmModule&, rt: RtPlan&, m: Model&, revive: bool) {
+    var b: u8[>..] = [];
+    let tokens = rt_align8(rt.data_end);
+    if !revive {
+        rt.data_end = tokens + 2 * JSON_TOKEN_SIZE;
+        emit_json_keys(wm, rt);
+        emit_json_prepare(wm, rt, m, tokens);
+    }
+    let fid = if revive { rt.fn_json_revive } else { rt.fn_json_stringify };
+    // Revive takes a holder and key. Stringify takes a prepared value
+    // and a private buffer address (zero at the root). Both take frame 2.
+    // i32: 3 scratch, 4 child frame, 5 array,
+    // 6 len, 7 index, 8 emitted count or parse record, 9 pretty. i64: 10 value, 11 keys,
+    // 12 hook, 13 child key, 14 result, 15 text, 16 context.
     if revive {
+        w_local_get(b, 0); w_local_get(b, 1); w_call(b, rt.fn_prop_get); w_local_set(b, 10);
         // The root frame points directly to its record. Child frames point
         // to the parent's record, which may be absent after a replacement.
         w_local_get(b, 2); w_i32_load(b, 4); w_local_set(b, 8);
@@ -353,44 +465,7 @@ fn emit_json_walk(wm: WasmModule&, rt: RtPlan&, m: Model&, revive: bool) {
                 w_if(b, WT_VOID); w_i32_const(b, 0); w_local_set(b, 8); w_end(b);
             w_end(b);
         w_end(b);
-    }
-    if !revive {
-        w_is_objlike_local(b, 10); w_has_tag_local(b, 10, TAG_BIG); w_i32_or(b);
-        w_if(b, WT_VOID);
-            // A serializable record shape excludes an own toJSON.
-            // Check the intrinsic prototype at the point of use, since
-            // any earlier callback could have installed an inherited hook.
-            w_block(b, WT_VOID); w_block(b, WT_VOID);
-                w_has_tag_local(b, 10, TAG_OBJ); w_i32_eqz(b); w_br_if(b, 0);
-                w_local_get(b, 10); w_i32_wrap_i64(b); w_local_tee(b, 3); w_i32_load(b, 20);
-                w_i32_const(b, OF_RECORD); w_i32_and(b); w_i32_eqz(b); w_br_if(b, 0);
-                w_local_get(b, 3); w_i32_load(b, 24); w_i32_load(b, 4); w_i32_eqz(b); w_br_if(b, 0);
-                w_local_get(b, 3); w_i32_load(b, 4); w_global_get(b, rt.g_obj_proto); w_i32_ne(b); w_br_if(b, 0);
-                w_global_get(b, rt.g_obj_proto); w_i32_load(b, 4); w_br_if(b, 0);
-                w_global_get(b, rt.g_obj_proto); w_push_static_str(b, wm, rt, m, "toJSON");
-                w_call(b, rt.fn_prop_find_own); w_i32_eqz(b); w_br_if(b, 1);
-            w_end(b);
-                w_local_get(b, 10); w_push_static_str(b, wm, rt, m, "toJSON"); w_call(b, rt.fn_prop_get); w_local_set(b, 12);
-                w_has_tag_local(b, 12, TAG_FN);
-                w_if(b, WT_VOID); json_callback(b, rt, 10, 1); w_local_set(b, 10); w_end(b);
-            w_end(b);
-        w_end(b);
-        w_local_get(b, 2); w_i64_load(b, 16); w_local_set(b, 12);
-        w_has_tag_local(b, 12, TAG_FN);
-        w_if(b, WT_VOID); json_callback(b, rt, 0, 2); w_local_set(b, 10); w_end(b);
-        json_unbox(b, rt, 10, 12, false);
-        w_has_tag_local(b, 10, TAG_OBJ);
-        w_if(b, WT_VOID);
-            w_local_get(b, 10); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, OK_RAW_JSON); w_i32_eq(b);
-            w_if(b, WT_VOID); w_local_get(b, 10); w_i32_wrap_i64(b); w_i64_load(b, 32); w_return(b); w_end(b);
-        w_end(b);
-        w_has_tag_local(b, 10, TAG_BIG);
-        w_if(b, WT_VOID);
-            w_i32_const(b, 1); w_push_static_str(b, wm, rt, m, "Cannot serialize BigInt"); w_call(b, rt.fn_throw_err);
-        w_end(b);
-        w_has_tag_local(b, 10, TAG_FN);
-        w_if(b, WT_VOID); w_i64_const(b, JS_UNDEF); w_return(b); w_end(b);
-    }
+    } else { w_local_get(b, 0); w_local_set(b, 10); }
     w_is_objlike_local(b, 10);
     w_if(b, WT_VOID);
         if !revive {
@@ -404,7 +479,18 @@ fn emit_json_walk(wm: WasmModule&, rt: RtPlan&, m: Model&, revive: bool) {
                 w_local_get(b, 3); w_i32_load(b, 0); w_local_set(b, 3); w_br(b, 0);
             w_end(b); w_end(b);
         }
-        w_i32_const(b, 48); w_call(b, rt.fn_alloc); w_local_tee(b, 4);
+        if revive {
+            w_i32_const(b, 48); w_call(b, rt.fn_alloc); w_local_set(b, 4);
+        } else {
+            // Each depth has at most one active child. Reuse its frame
+            // across siblings. Reentrant stringify has a separate root.
+            w_local_get(b, 2); w_i32_load(b, 48); w_local_tee(b, 4); w_i32_eqz(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 2); w_i32_const(b, 56); w_call(b, rt.fn_alloc);
+                w_local_tee(b, 4); w_i32_store(b, 48);
+            w_end(b);
+        }
+        w_local_get(b, 4);
         w_local_get(b, 2); w_i32_const(b, 48); w_memory_copy(b);
         w_local_get(b, 4); w_local_get(b, 2); w_i32_store(b, 0);
         w_local_get(b, 4); w_local_get(b, 10); w_i64_store(b, 8);
@@ -417,7 +503,11 @@ fn emit_json_walk(wm: WasmModule&, rt: RtPlan&, m: Model&, revive: bool) {
         w_else(b); w_has_tag_local(b, 10, TAG_ARR); w_end(b);
         w_local_tee(b, 5);
         w_if(b, WT_VOID);
-            w_arraylike_length(b, wm, rt, m, 10); w_local_set(b, 6);
+            w_local_get(b, 10); w_i32_wrap_i64(b); w_local_tee(b, 3); w_i32_load(b, 0);
+            w_i32_const(b, OK_ARR); w_i32_eq(b);
+            w_if(b, WT_I32); w_array_length(b, 3);
+            w_else(b); w_arraylike_length(b, wm, rt, m, 10); w_end(b);
+            w_local_set(b, 6);
         w_else(b);
             w_local_get(b, 2); w_i64_load(b, 24); w_local_set(b, 11);
             w_has_tag_local(b, 11, TAG_ARR); w_i32_eqz(b);
@@ -446,15 +536,33 @@ fn emit_json_walk(wm: WasmModule&, rt: RtPlan&, m: Model&, revive: bool) {
                 w_local_get(b, 4); w_local_get(b, 2); w_i64_load(b, 40); w_local_get(b, 2); w_i64_load(b, 32);
                 w_call(b, rt.fn_str_concat); w_i64_store(b, 40);
             w_end(b);
-            // The unshared buffer holds an opening delimiter followed by
-            // complete JSON tokens. It is never exposed to callbacks.
-            w_i32_const(b, 72); w_call(b, rt.fn_alloc); w_local_tee(b, 3); w_i32_const(b, 1); w_i32_store(b, 0);
-            w_local_get(b, 3); w_i32_const(b, 64); w_i32_store(b, 4);
-            w_local_get(b, 3); w_i32_const(b, '['); w_i32_const(b, '{'); w_local_get(b, 5); w_select(b); w_i32_store8(b, 8);
-            w_local_get(b, 3); w_i64_extend_i32_u(b); w_local_set(b, 15);
+            // A nested container appends to its parent, returning the
+            // updated address if a growth operation moved the buffer.
+            w_local_get(b, 1); w_i64_eqz(b);
+            w_if(b, WT_VOID);
+                w_i32_const(b, 72); w_call(b, rt.fn_alloc); w_local_tee(b, 3); w_i32_const(b, 1); w_i32_store(b, 0);
+                w_local_get(b, 3); w_i32_const(b, 64); w_i32_store(b, 4);
+                w_local_get(b, 3); w_i32_const(b, '['); w_i32_const(b, '{'); w_local_get(b, 5); w_select(b); w_i32_store8(b, 8);
+                w_local_get(b, 3); w_i64_extend_i32_u(b); w_local_set(b, 15);
+            w_else(b);
+                w_local_get(b, 1); w_push_static_str(b, wm, rt, m, "["); w_push_static_str(b, wm, rt, m, "{");
+                w_local_get(b, 5); w_select(b); w_call(b, rt.fn_json_append); w_local_set(b, 15);
+            w_end(b);
         }
         w_block(b, WT_VOID); w_loop(b, WT_VOID);
             w_local_get(b, 7); w_local_get(b, 6); w_i32_ge_u(b); w_br_if(b, 1);
+            if !revive {
+                w_block(b, WT_I64); w_block(b, WT_VOID);
+                    // A dense primitive element cannot invoke toJSON. Unless
+                    // a replacer observes the index, omit its string key.
+                    w_local_get(b, 5); w_i32_eqz(b); w_br_if(b, 0);
+                    w_local_get(b, 10); w_i32_wrap_i64(b); w_local_tee(b, 3); w_i32_load(b, 0);
+                    w_i32_const(b, OK_ARR); w_i32_ne(b); w_br_if(b, 0);
+                    w_local_get(b, 7); w_local_get(b, 3); w_i32_load(b, 24); w_i32_ge_u(b); w_br_if(b, 0);
+                    w_dense_item(b, 10, 7); w_local_tee(b, 12); w_i64_const(b, JS_HOLE); w_i64_eq(b); w_br_if(b, 0);
+                    json_try_scalar(b, rt, tokens);
+                w_end(b);
+            }
             w_local_get(b, 5);
             w_if(b, WT_I64); w_local_get(b, 7); w_f64_convert_i32_u(b); w_call(b, rt.fn_num_to_str);
             w_else(b);
@@ -472,23 +580,17 @@ fn emit_json_walk(wm: WasmModule&, rt: RtPlan&, m: Model&, revive: bool) {
                 if !revive { w_end(b); }
             w_end(b); w_local_set(b, 13);
             if !revive {
-                // Primitives need neither a recursive walk nor a hook
-                // lookup. Keep objects, functions, BigInts and replacers
-                // on the full path, including changes by earlier hooks.
-                w_block(b, WT_I64); w_block(b, WT_VOID);
+                w_block(b, WT_VOID);
                     w_local_get(b, 16); w_i64_eqz(b); w_br_if(b, 0);
                     w_local_get(b, 10); w_i32_wrap_i64(b); w_local_tee(b, 3); w_i32_load(b, 20);
                     w_i32_const(b, OF_RECORD); w_i32_and(b); w_i32_eqz(b); w_br_if(b, 0);
-                    w_local_get(b, 2); w_i64_load(b, 16); w_local_set(b, 12);
-                    w_has_tag_local(b, 12, TAG_FN); w_br_if(b, 0);
                     w_local_get(b, 3); w_local_get(b, 7); w_i32_const(b, PROP_ENTRY_SIZE); w_i32_mul(b);
                     w_i32_add(b); w_i64_load(b, RECORD_VALUE_OFFSET); w_local_set(b, 12);
-                    w_is_objlike_local(b, 12); w_has_tag_local(b, 12, TAG_BIG); w_i32_or(b); w_br_if(b, 0);
-                    w_local_get(b, 12); w_i32_const(b, tokens + JSON_TOKEN_SIZE);
-                    w_call(b, rt.fn_json_scalar); w_br(b, 1);
+                    json_try_scalar(b, rt, tokens);
                 w_end(b);
             }
-            w_local_get(b, 10); w_local_get(b, 13); w_local_get(b, 4); w_call(b, fid);
+            w_local_get(b, 10); w_local_get(b, 13); w_local_get(b, 4);
+            w_call(b, if revive { fid } else { rt.fn_json_prepare });
             if !revive { w_end(b); }
             w_local_set(b, 14);
             w_local_get(b, 7); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 7);
@@ -564,17 +666,26 @@ fn emit_json_walk(wm: WasmModule&, rt: RtPlan&, m: Model&, revive: bool) {
                         w_call(b, rt.fn_json_append); w_local_set(b, 15);
                     w_end(b);
                 w_end(b);
-                w_local_get(b, 15); w_local_get(b, 14); w_call(b, rt.fn_json_append); w_local_set(b, 15);
+                w_has_tag_local(b, 14, TAG_STR);
+                w_if(b, WT_I64);
+                    w_local_get(b, 15); w_local_get(b, 14); w_call(b, rt.fn_json_append);
+                w_else(b);
+                    w_local_get(b, 14); w_local_get(b, 15); w_local_get(b, 4); w_call(b, fid);
+                w_end(b); w_local_set(b, 15);
             }
             w_br(b, 0);
         w_end(b); w_end(b);
         if !revive {
             w_local_get(b, 8); w_if(b, WT_VOID); json_indent(b, wm, rt, m, 2); w_end(b);
             w_local_get(b, 15); w_push_static_str(b, wm, rt, m, "]"); w_push_static_str(b, wm, rt, m, "}");
-            w_local_get(b, 5); w_select(b); w_call(b, rt.fn_json_append); w_local_tee(b, 15);
-            // Publish an ordinary immutable string with no cached hash.
-            w_i32_wrap_i64(b); w_i32_const(b, 0); w_i32_store(b, 4);
-            w_local_get(b, 15); w_i64_const(b, TAG_STR); w_i64_or(b); w_return(b);
+            w_local_get(b, 5); w_select(b); w_call(b, rt.fn_json_append); w_local_set(b, 15);
+            w_local_get(b, 1); w_i64_eqz(b);
+            w_if(b, WT_VOID);
+                // Only the root publishes the buffer as a JS string.
+                w_local_get(b, 15); w_i32_wrap_i64(b); w_i32_const(b, 0); w_i32_store(b, 4);
+                w_local_get(b, 15); w_i64_const(b, TAG_STR); w_i64_or(b); w_return(b);
+            w_end(b);
+            w_local_get(b, 15); w_return(b);
         }
     w_end(b);
     if revive {
@@ -589,11 +700,7 @@ fn emit_json_walk(wm: WasmModule&, rt: RtPlan&, m: Model&, revive: bool) {
             w_end(b);
         w_end(b);
         json_callback(b, rt, 0, 3);
-    } else {
-        w_local_get(b, 10);
-        w_i32_const(b, tokens + JSON_TOKEN_SIZE); w_i32_const(b, 0); w_local_get(b, 2); w_i32_load(b, 0); w_select(b);
-        w_call(b, rt.fn_json_scalar);
-    }
+    } else { w_local_get(b, 10); }
     wm_set_func_body(wm, fid, 7, 7, 0, b[..]);
 }
 

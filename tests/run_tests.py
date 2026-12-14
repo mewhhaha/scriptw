@@ -1123,6 +1123,74 @@ print(read("norm" + "alize"));
         False,
     ),
     (
+        "json_streaming_hooks_and_frame_reuse",
+        """
+const shared = {skip: undefined, text: "ab".repeat(90), n: 1};
+const root = {toJSON(key) { return {a:[shared, shared], b:{x:1, y:2}}; }};
+let holder, log = [];
+const text = JSON.stringify(root, function(k,v) {
+    if (k === "") holder = this;
+    if (k === "n") {
+        log.push(this === shared);
+        const nested = JSON.stringify({values:[0, v + 1, [true, null]]});
+        try { JSON.stringify({fail:1n}); } catch (e) {log.push(e.name);}
+        return nested;
+    }
+    if (k === "x") return undefined;
+    return v;
+}, 2);
+print(holder[""] === root, Object.keys(holder).length, log.join("|"), text);
+print(JSON.stringify({a:[], b:{}, c:[, undefined, Symbol(), function(){}]}));
+const cycle = {back:null}; cycle.back = cycle;
+try { JSON.stringify({a:[shared], b:[cycle]}); } catch (e) {print(e.name);}
+print(JSON.stringify([shared, [shared]]));
+""",
+        False,
+    ),
+    (
+        "json_array_live_reads_and_prototype_hooks",
+        """
+const a = [1, 2, 3, 4];
+Object.defineProperty(a, 1, {get(){
+    delete a[2];
+    a.length = 3;
+    return 22;
+}});
+const proto = Object.create(Array.prototype);
+proto[2] = 33;
+Object.setPrototypeOf(a, proto);
+print(JSON.stringify(a));
+const b = [0, false, "x", null, undefined];
+print(JSON.stringify(b, function(k,v){ return this === b ? k + "=" + String(v) : v; }));
+let calls = 0;
+const start = {toJSON(){
+    Array.prototype.toJSON = function(k) { calls++; return k + this.length; };
+    return 1;
+}};
+print(JSON.stringify({start, list:[1, 2]}), calls);
+delete Array.prototype.toJSON;
+const c = [4,5]; c.toJSON = k => k + "!";
+print(JSON.stringify({a:c,b:[6,7]}));
+const events = [];
+const proxy = new Proxy([3,4], {get(t,k,r){ events.push(k);return Reflect.get(t,k,r); }});
+print(JSON.stringify(proxy),events.join(","));
+""",
+        False,
+    ),
+    (
+        "json_quote_word_boundaries",
+        r"""
+for (let n=0; n<8; ++n) {
+    const prefix = "A".repeat(9+n);
+    for (const special of ['"', '\\', '\n', '\u0000', '\u001f', '\ud800', '\udc00', '🙂', '\ud7ff']) {
+        const name = prefix + special + "0123456789";
+        print(JSON.stringify({[name]:name, tail:[name.repeat(4), undefined]}));
+    }
+}
+""",
+        False,
+    ),
+    (
         "json_growing_result_and_nested_callbacks",
         r"""
 const rows = Array.from({length: 80}, (_,i) => ({id:i, name:"茶🙂" + i}));

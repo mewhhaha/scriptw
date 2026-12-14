@@ -4568,8 +4568,9 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     // ---- JSON ----
     w_bi_case(b, BI_JSON_STRINGIFY);
         w_bi_arg(b, 1); w_bi_arg(b, 2); w_call(b, rt.fn_json_options); w_local_set(b, 10);
-        w_bi_arg(b, 0); w_local_set(b, 18);
-        json_root(b, wm, rt, m, rt.fn_json_stringify);
+        w_bi_arg(b, 0); w_push_static_str(b, wm, rt, m, ""); w_local_get(b, 10);
+        w_call(b, rt.fn_json_prepare);
+        w_i64_const(b, 0); w_local_get(b, 10); w_call(b, rt.fn_json_stringify); w_return(b);
     w_end(b);
     w_bi_case(b, BI_JSON_IS_RAW);
         w_bi_arg(b, 0); w_local_set(b, 15);
@@ -4629,7 +4630,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_if(b, WT_VOID);
             w_i32_const(b, 48); w_call(b, rt.fn_alloc); w_local_tee(b, 10); w_local_get(b, 15); w_i64_store(b, 16);
             w_local_get(b, 10); w_local_get(b, 11); w_i32_load(b, 8); w_i32_store(b, 4);
-            json_root(b, wm, rt, m, rt.fn_json_revive);
+            json_revive_root(b, wm, rt, m);
         w_end(b);
         w_local_get(b, 18); w_return(b);
     w_end(b);
@@ -5341,10 +5342,10 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
 }
 
 // Wrap the input as a fresh own data property, bypassing inherited setters.
-fn json_root(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, walk: i64) {
+fn json_revive_root(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_i32_const(b, 1); w_call(b, rt.fn_new_record); w_local_get(b, 18);
     w_push_static_str(b, wm, rt, m, ""); w_call(b, rt.fn_record_field); w_local_set(b, 19);
-    w_local_get(b, 19); w_push_static_str(b, wm, rt, m, ""); w_local_get(b, 10); w_call(b, walk); w_return(b);
+    w_local_get(b, 19); w_push_static_str(b, wm, rt, m, ""); w_local_get(b, 10); w_call(b, rt.fn_json_revive); w_return(b);
 }
 
 fn emit_rt_enter_realm(wm: WasmModule&, rt: const RtPlan&) {

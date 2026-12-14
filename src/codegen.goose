@@ -2435,6 +2435,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_json_keys = wm_reserve_func(wm, rt.ty_i64_i32);
     rt.fn_json_scalar = wm_reserve_func(wm, ty_i64_i32_i64);
     rt.fn_json_options = wm_reserve_func(wm, rt.ty_i64_i64_i32);
+    rt.fn_json_prepare = wm_reserve_func(wm, ty_json_walk);
     rt.fn_json_stringify = wm_reserve_func(wm, ty_json_walk);
     rt.fn_json_revive = wm_reserve_func(wm, ty_json_walk);
     rt.fn_json_parse_inner = wm_reserve_func(wm, rt.ty_str_slice);
