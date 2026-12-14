@@ -89,6 +89,49 @@ Dates are local to Europe/Warsaw. Unless a later date is indicated, runs complet
 
 The Rust implementation on [main at f5d970a78](https://github.com/mewhhaha/scriptw/blob/f5d970a78308067d6fc65f0e919be162d8bf5026/docs/rust-rewrite/test262-current.md) recorded 102,983 passes, five bugs and six crashes on this pin. Its 60-second deadline and [native compilation of dynamic source](https://github.com/mewhhaha/scriptw/blob/f5d970a78308067d6fc65f0e919be162d8bf5026/docs/rust-rewrite/runtime-requirements.md#dynamic-source-eval-and-function-constructors) differ from the standalone runs here. That revision also preserves the Rust size maps and edge benchmarks. Its measurement scripts depend on archived build outputs and compiler metadata.
 
+### Full run at `1d45dc251`
+
+On 2026-12-14, the full pinned Test262 run at `1d45dc251` passed **102,936 of 102,994 executions (99.94%)**. Four staging executions failed and 54 explicitly reported unsupported runtime-generated source. The [full report](test262/reports/1d45dc251.json) lists every outstanding case. The Linux x64 `wtime-aot --baseline` runner completed 53,616 files in 3,145.05 seconds. Both Unicode mapping executions now pass. All other outcomes match `0783c126f`. The runner counted no unexpected compile errors, validation errors or timeouts. Its 15-second timeout applies separately to compilation, native linking and execution.
+
+```sh
+ulimit -c 0
+mkdir -p "$TMPDIR/test262-1d45dc251"
+export TMPDIR="$TMPDIR/test262-1d45dc251"
+python3 scripts/run_test262.py --paths . --both-modes --jobs 8 --timeout 15 --json results.json >report 2>progress
+cp results.json ../test262-1d45dc251.json
+```
+
+The four failures span three staging files. `staging/sm/Function/function-toString-builtin-name.js` expects the optional spelling `[Symbol.split]` in both modes. Scriptw follows the syntax checked by `harness/nativeFunctionMatcher.js`. The other two cases, `staging/sm/lexical-environment/block-scoped-functions-annex-b-arguments.js` and `staging/sm/regress/regress-602621.js`, expect a block function to overwrite the enclosing arguments object. Scriptw preserves it as required by `annexB/language/function-code/block-decl-func-skip-arguments.js`.
+
+The 54 unsupported executions come from 27 files, each run in two modes. Seven use mutable counters in Function argument conversions. Eight scan character codes to generate comments and regular expressions. Twelve build source in loops in the test or its helpers. These calls still report unsupported evaluation even if the script catches the error. The report is a record of results and is never read by the test runner.
+
+### Full run at `0783c126f`
+
+On 2026-12-14 the frozen compiler ran 53,616 files in 3,369.67 seconds on Linux x64 using `wtime-aot --baseline`. Of 102,994 executions, 102,934 passed (99.94%), six failed and 54 explicitly reported unsupported dynamic evaluation. The four runtime failures and all 54 unsupported executions matched the replay of `99cbc8416`. Two new compile failures came from `staging/sm/String/string-upper-lower-mapping.js`. That file contains a 65,536-row array. Source metadata was using four 64-bit fields on every expression. The Goose allocation region reserved for expressions filled up during parsing.
+
+```sh
+ulimit -c 0
+mkdir -p "$TMPDIR/test262-0783c126f"
+export TMPDIR="$TMPDIR/test262-0783c126f"
+python3 scripts/run_test262.py --paths . --both-modes --jobs 8 --timeout 15 --json results.json >report 2>progress
+cp results.json ../test262-0783c126f.json
+```
+
+At `1d45dc251`, checked 32-bit fields for the two enums, index and count reduced expression storage from 104 to 88 bytes. The compiler's maximum page count stayed at 32,768. A binary search over `var x=[1,1,...];` with a trailing comma, using `build/scriptw-compiler check -`, raised the maximum number of literal elements from 191,064 to 225,803. The six edge fixtures, Fibonacci and the sum loop produced byte-for-byte identical Wasm before and after the change.
+
+On 2026-12-14 the following pinned command on that Unicode file ran both modes with `wtime-aot --baseline`. At `0783c126f` both failed to compile (0 passed, 2 failed, 0 unsupported). At `1d45dc251` both the dev and release compiler passed each mode (2 passed, 0 failed, 0 unsupported per build). The release command below writes `unicode294.json`. The earlier and dev runs used `unicode293.json` and `devunicode294.json` respectively.
+
+```sh
+python3 scripts/run_test262.py --paths staging/sm/String/string-upper-lower-mapping.js --both-modes --jobs 2 --timeout 15 --json build/unicode294.json
+```
+
+On the same date the `1d45dc251` release compiler replayed all affected files using the [replay commands](#replaying-previously-unsupported-source) with input `test262-0783c126f.json` and both applicable modes under the same native baseline runner.
+
+| Selection | Output | Files | Executions | Passed | Failed | Unsupported |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Failures | `fail294.json` | 4 | 6 | 2 | 4 | 0 |
+| Unsupported | `us294.json` | 27 | 54 | 0 | 0 | 54 |
+
 ### Full run at `99cbc8416`
 
 The full pinned Test262 run at `99cbc8416` on 2026-12-14 passed **102,864 of 102,994 executions** (99.87%), with 8 failures and 122 explicitly unsupported executions. That is 4,240 more passes than at `e0fc24513`. This run included prepared source and cooperative agents. It predates the latest source, binding and code generation changes.
@@ -686,6 +729,8 @@ These results cover later commits. The eight validation failures all came from `
 | `0783c126f` | 2026-12-14 | All eight comparison directories and logical negation after branch fusion | 348 | 688 | 688 | 0 | 0 |
 | `0783c126f` | 2026-12-14 | CI selection of prepared source after branch fusion | 6 | 12 | 12 | 0 | 0 |
 | `0783c126f` | 2026-12-14 | Prepared calls, tagged templates and strict staging with fused comparisons | 1,023 | 1,312 | 1,312 | 0 | 0 |
+| `1d45dc251` | 2026-12-14 | Large Unicode arrays, constructor grammars and repeated source after metadata compaction | 7 | 14 | 14 | 0 | 0 |
+| `1d45dc251` | 2026-12-14 | Prepared calls, tagged templates and strict staging with compact source metadata | 1,023 | 1,312 | 1,312 | 0 | 0 |
 
 Commands in table order, run from the corresponding checkout with a writable temporary directory and a release compiler. Each report path is relative to that checkout.
 
@@ -1043,6 +1088,8 @@ python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-c
 python3 scripts/run_test262.py --paths language/expressions/does-not-equals,language/expressions/equals,language/expressions/greater-than,language/expressions/greater-than-or-equal,language/expressions/less-than,language/expressions/less-than-or-equal,language/expressions/logical-not,language/expressions/strict-does-not-equals,language/expressions/strict-equals --both-modes --jobs 4 --timeout 15 --json ../comp291.json
 python3 scripts/run_test262.py --paths staging/sm/expressions/object-literal-__proto__.js,staging/sm/async-functions/await-in-arrow-parameters.js,staging/sm/String/unicode-braced.js,staging/sm/RegExp/unicode-braced.js,staging/sm/RegExp/unicode-class-braced.js,staging/sm/Function/invalid-parameter-list.js --both-modes --jobs 2 --timeout 45 --json ../ci291.json
 python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code,language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 3 --timeout 15 --json ../combo291.json
+python3 scripts/run_test262.py --paths staging/sm/String/string-upper-lower-mapping.js,staging/sm/expressions/object-literal-__proto__.js,staging/sm/async-functions/await-in-arrow-parameters.js,staging/sm/String/unicode-braced.js,staging/sm/RegExp/unicode-braced.js,staging/sm/RegExp/unicode-class-braced.js,staging/sm/Function/invalid-parameter-list.js --both-modes --jobs 2 --timeout 45 --json ../ci294.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code,language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 3 --timeout 15 --json ../combo294.json
 ```
 
 ### Full baseline at `5948b5da9`
