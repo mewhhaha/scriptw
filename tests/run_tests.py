@@ -3481,21 +3481,19 @@ def main() -> int:
 
     print("\n=== 3. Explicit unsupported dynamic eval tests ===")
     for name, src in UNSUPPORTED_EVAL_TESTS:
-        rc, out, err = run_scriptw(src, False, "wtime-aot")
-        if name.startswith("caught_"):
-            if rc == 0 and out.strip() == "EvalError true":
-                passed += 1
-                print(f"  [PASS] {name}")
+        for runner in ("wtime-aot", "node"):
+            rc, out, err = run_scriptw(src, False, runner)
+            if name.startswith("caught_"):
+                ok = rc == 0 and out.strip() == "EvalError true"
             else:
+                ok = rc == 1 and "unsupported" in err.lower()
+            if not ok:
                 failed += 1
-                print(f"  [FAIL] {name}: rc={rc} out={out!r} err={err!r}")
+                print(f"  [FAIL] {name} ({runner}): rc={rc} out={out!r} err={err!r}")
+                break
         else:
-            if rc != 0 and "unsupported" in err.lower():
-                passed += 1
-                print(f"  [PASS] {name}")
-            else:
-                failed += 1
-                print(f"  [FAIL] {name}: expected non-zero unsupported error, got rc={rc} out={out!r} err={err!r}")
+            passed += 1
+            print(f"  [PASS] {name}")
 
     print("\n=== 4. Minimal Wasm output & CLI checks ===")
     proc = subprocess.run([str(SCRIPTW), "build", "wasi", "-"], input=b'print("Hello Wasm");\n', capture_output=True, timeout=10)
@@ -3730,6 +3728,17 @@ RangeError
         assert.sameValue(binding, "outer");
     """
     for runner in ("wtime-aot", "node"):
+        # WASI.start returns the guest exit code. Losing it turns an
+        # uncaught exception into a false positive in the portable runner.
+        thrown = 'throw new TypeError("exit status");'
+        result = host.run_one_case("throw.js", thrown, host.parse_frontmatter(thrown), False,
+                                   runner, host.resolve_wtime_aot(), host.default_backend(), True, 15)
+        if result[:2] == ("fail", "runtime_error") and result[2].startswith("Uncaught TypeError"):
+            passed += 1
+            print(f"  [PASS] uncaught_exit_status ({runner})")
+        else:
+            failed += 1
+            print(f"  [FAIL] uncaught_exit_status ({runner}) {result}")
         result = host.run_one_case("realm.js", realm_source, host.parse_frontmatter(realm_source), False,
                                    runner, host.resolve_wtime_aot(), host.default_backend(), True, 15)
         if result[0] == "pass":

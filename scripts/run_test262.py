@@ -220,7 +220,7 @@ def run_one_case(
                     'const w=new WASI({version:"preview1"});'
                     'const m=new WebAssembly.Module(fs.readFileSync(process.argv[1]));'
                     'const i=new WebAssembly.Instance(m,w.getImportObject());'
-                    'w.start(i);'
+                    'process.exitCode=w.start(i);'
                 )
                 exec_proc = subprocess.run(
                     ["node", "--no-warnings", "-e", script, str(wasm_file)],
