@@ -106,6 +106,25 @@ fn ee_raw_template(m: const Model&, a: const Ast&, text: ExprNode) -> bool {
     return base.kind == EXPR_IDENT && base.a == ATOM_STRING && model_atom_bytes(m, tag.b) == "raw";
 }
 
+fn ee_primitive_text(m: const Model&, e: ExprNode, out: u8[>..]&) -> bool {
+    if e.kind == EXPR_IDENT && (e.a == ATOM_UNDEFINED || e.a == ATOM_NAN || e.a == ATOM_INFINITY) {
+        out.append(model_atom_bytes(m, e.a));
+        return true;
+    }
+    if e.kind == EXPR_UNARY && e.op == UOP_VOID { out.append("undefined"); return true; }
+    if e.kind == EXPR_STR { out.append(model_atom_bytes(m, e.a)); return true; }
+    if e.kind == EXPR_NULL { out.append("null"); return true; }
+    if e.kind == EXPR_BOOL {
+        if e.a == 0 { out.append("false"); } else { out.append("true"); }
+        return true;
+    }
+    if e.kind == EXPR_NUM && e.num >= 0.0 && e.num <= 9007199254740991.0 {
+        let n = e.num as i64;
+        if n as f64 == e.num { format(out, n); return true; }
+    }
+    return false;
+}
+
 recursive fn ee_literal_text(m: const Model&, a: const Ast&, eid: i64, input: SourceInput, out: u8[>..]&) -> bool {
     if eid < 0 { return false; }
     if eid == input.replace_expr {
@@ -122,6 +141,17 @@ recursive fn ee_literal_text(m: const Model&, a: const Ast&, eid: i64, input: So
                 out.append(model_atom_bytes(m, obj.a));
                 return true;
             }
+        }
+    }
+    // Only speculate on String conversions for guarded candidates.
+    // The global can be replaced, even with literal arguments.
+    if text.kind == EXPR_CALL && text.a >= 0 && text.c == 1 {
+        let ctor = a.exprs[text.a];
+        if ctor.kind == EXPR_IDENT && ctor.a == ATOM_STRING {
+            let item = a.exprs[a.ids[text.b]];
+            let value = if item.kind == EXPR_IDENT { ee_input_value(a, input, item.a) } else { -1 };
+            if value >= 0 { return ee_primitive_text(m, a.exprs[value], out); }
+            if input.helpers && ee_primitive_text(m, item, out) { return true; }
         }
     }
     // One return expression can supply a candidate. It is never a
@@ -344,17 +374,7 @@ fn ee_constructor_text(m: const Model&, a: const Ast&, eid: i64, out: u8[>..]&) 
             if value.kind == EXPR_STR || value.kind == EXPR_BOOL || value.kind == EXPR_NUM { e = value; }
         }
     }
-    if e.kind == EXPR_UNARY && e.op == UOP_VOID { out.append("undefined"); return true; }
-    if e.kind == EXPR_STR { out.append(model_atom_bytes(m, e.a)); return true; }
-    if e.kind == EXPR_NULL { out.append("null"); return true; }
-    if e.kind == EXPR_BOOL {
-        if e.a == 0 { out.append("false"); } else { out.append("true"); }
-        return true;
-    }
-    if e.kind == EXPR_NUM && e.num >= 0.0 && e.num <= 9007199254740991.0 {
-        let n = e.num as i64;
-        if n as f64 == e.num { format(out, n); return true; }
-    }
+    if ee_primitive_text(m, e, out) { return true; }
     if e.kind == EXPR_ARRAY && e.b == 0 { return true; }
     if e.kind != EXPR_OBJECT { return false; }
     for i in e.b {

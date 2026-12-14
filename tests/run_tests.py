@@ -1573,6 +1573,21 @@ print(globalThis["ev"+"al"]("value+2"));
         False,
     ),
     (
+        "prepared_list_construction_and_string_calls",
+        r"""
+let calls=0;
+function list(part) { calls++; return ["1+"+part, part+"*3"]; }
+const codes = Object.freeze([...list("4")].concat("8-1"));
+for (const code of codes) print(eval(code));
+const convert = String;
+String = function(value) { calls++; return convert(value); };
+for (const x of [null, true, 12, "21+21"]) print(eval(String(x)));
+String = convert;
+print(calls);
+""",
+        False,
+    ),
+    (
         "prepared_indexed_combinations",
         r"""
 const parts=["1+2","4*5"];

@@ -231,6 +231,10 @@ recursive fn ee_source_name(a: const Ast&, eid: i64) -> i64 {
         return ee_source_name(a, e.b);
     }
     if e.kind == EXPR_TEMPLATE && e.b > 1 { return ee_source_name(a, a.ids[e.a + 1]); }
+    if e.kind == EXPR_CALL && e.c == 1 && e.a >= 0 {
+        let callee = a.exprs[e.a];
+        if callee.kind == EXPR_IDENT && callee.a == ATOM_STRING { return ee_source_name(a, a.ids[e.b]); }
+    }
     return -1;
 }
 
@@ -280,14 +284,73 @@ fn ee_add_source(parent: EeChecker&, m: Model&, a: Ast&, site: SourceSite, args:
     ee_prepare_source(parent, m, a, site, args, needs_check);
 }
 
-fn ee_array_sources(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, name: i64, list: i64) {
-    let source = ee_source_list(a, list);
-    if source < 0 { return; }
-    let array = a.exprs[source];
-    for i in array.b {
-        let value = a.ids[array.a + i];
-        if value >= 0 { ee_source_candidate(ec, m, a, site, SourceInput { name: name, value: value }, true); }
+// Follow known portions of a list even if another spread is unknown.
+// A mutable array or a replaced method can yield different values, so
+// every element is only a prediction checked against the actual text.
+recursive fn ee_list_items(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, input: SourceInput, id: i64, spread: bool, depth: i64, budget: i64&) {
+    if id < 0 || depth > 12 || budget <= 0 { return; }
+    budget -= 1;
+    let e = a.exprs[id];
+    if e.kind == EXPR_SPREAD {
+        ee_list_items(ec, m, a, site, input, e.a, true, depth + 1, budget);
+        return;
     }
+    if e.kind == EXPR_LOGICAL || e.kind == EXPR_COND {
+        let lhs = if e.kind == EXPR_COND { e.b } else { e.a };
+        let rhs = if e.kind == EXPR_COND { e.c } else { e.b };
+        ee_list_items(ec, m, a, site, input, lhs, spread, depth + 1, budget);
+        ee_list_items(ec, m, a, site, input, rhs, spread, depth + 1, budget);
+        return;
+    }
+    if !spread {
+        var item = input;
+        item.value = id;
+        ee_source_candidate(ec, m, a, site, item, true);
+        return;
+    }
+    if e.kind == EXPR_IDENT && e.a >= 0 && e.a < ec.source_heads.len {
+        var index = ec.source_heads[e.a];
+        while index >= 0 && budget > 0 {
+            let entry = ec.source_values[index];
+            if entry.expr < id { ee_list_items(ec, m, a, site, input, entry.expr, true, depth + 1, budget); }
+            index = entry.next;
+        }
+    } else if e.kind == EXPR_ARRAY {
+        for i in e.b {
+            if budget <= 0 { break; }
+            ee_list_items(ec, m, a, site, input, a.ids[e.a + i], false, depth + 1, budget);
+        }
+    } else if e.kind == EXPR_CALL && e.a >= 0 {
+        let target = a.exprs[e.a];
+        if target.kind == EXPR_MEMBER && (target.flags & (EF_COMPUTED | EF_PRIVATE)) == 0 {
+            let method = model_atom_bytes(m, target.b);
+            if method == "freeze" && e.c == 1 {
+                ee_list_items(ec, m, a, site, input, a.ids[e.b], true, depth + 1, budget);
+            } else if method == "concat" {
+                ee_list_items(ec, m, a, site, input, target.a, true, depth + 1, budget);
+                for i in e.c {
+                    let arg = a.ids[e.b + i];
+                    ee_list_items(ec, m, a, site, input, arg, a.exprs[arg].kind == EXPR_ARRAY, depth + 1, budget);
+                }
+            }
+        } else if target.kind == EXPR_IDENT && input.caller < 0 {
+            for fid in a.funcs.len {
+                if a.funcs[fid].name_atom != target.a { continue; }
+                let result = ee_result_expr(a, fid);
+                if result < 0 || a.exprs[result].kind != EXPR_ARRAY { continue; }
+                var helper = input;
+                helper.caller = fid;
+                helper.call = id;
+                ee_list_items(ec, m, a, site, helper, result, true, depth + 1, budget);
+                break;
+            }
+        }
+    }
+}
+
+fn ee_array_sources(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, name: i64, list: i64) {
+    var budget: i64 = 512;
+    ee_list_items(ec, m, a, site, SourceInput { name: name }, list, true, 0, budget);
 }
 
 fn ee_loop_candidates(ec: EeChecker&, m: Model&, a: Ast&, site: SourceSite, input: SourceInput, id: i64) {
