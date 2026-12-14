@@ -1610,9 +1610,13 @@ fn ee_source_site(ec: EeChecker&, m: const Model&, a: const Ast&, eid: i64, ctx:
         if target.kind == EXPR_IDENT && target.a >= 0 && target.a < ec.bound_calls.len { id = ec.bound_calls[target.a]; }
         let receiver = ee_bind_receiver(m, a, id);
         if receiver >= 0 {
-            targets = ee_target_mask(ec, m, a, a.exprs[receiver]) & (15 << SOURCE_FUNCTION);
+            let bind = a.exprs[id];
+            let mask = ee_target_mask(ec, m, a, a.exprs[receiver]);
+            targets = mask & (15 << SOURCE_FUNCTION);
+            // Without a bound first argument, an indirect eval reads
+            // the text supplied at invocation, ignoring later arguments.
+            if call.kind == EXPR_CALL && bind.c <= 1 && call.c > 0 { targets |= mask & (1 << SOURCE_INDIRECT); }
             if targets != 0 {
-                let bind = a.exprs[id];
                 if bind.c <= 1 && call.c == 0 { return; }
                 for j in bind.c {
                     if a.exprs[a.ids[bind.b + j]].kind == EXPR_SPREAD { return; }

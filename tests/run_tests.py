@@ -1645,6 +1645,34 @@ show(()=>Function(literal)());
         False,
     ),
     (
+        "bound_eval_and_array_factories",
+        r"""
+function show(f){try{print(f())}catch(e){print(e.name)}}
+var n=30;
+function test(){
+ const n=1;
+ const ev=eval.bind(null);
+ const suffix="12";
+ show(()=>ev("n+12"));
+ show(()=>ev("1+n+"+suffix));
+ show(()=>ev("n+13",true));
+ show(()=>eval.bind(null)("n+14"));
+ show(()=>eval.bind(null,"2+n+"+suffix)());
+ show(()=>["3+n+"+suffix, "n+15"].map(eval).join(","));
+ show(()=>Array.from(["n+16","n+17"],eval).join(","));
+ show(()=>ev(12));
+ const old=eval.bind;
+ eval.bind=()=>function(s){return s;};
+ const other=eval.bind(null);
+ eval.bind=old;
+ show(()=>other("n+19"));
+ Array.fromAsync(["n+20","n+21"], eval).then(xs=>print(xs.join(",")));
+}
+test();
+""",
+        False,
+    ),
+    (
         "prepared_record_helpers",
         r"""
 const contexts = {
@@ -3397,6 +3425,12 @@ function call(...input) {
 }
 try { call(...parts); }
 catch(e) { if(reads !== 1) throw Error(); print(e.name, e.message.includes("unsupported")); }
+"""),
+    ("changed_bound_eval", """
+const run = eval.bind(null);
+let src = "42";
+src = String(Date.now());
+run(src);
 """),
     ("changed_source_record", """
 const record = { body:"return 9" };

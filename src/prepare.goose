@@ -1370,10 +1370,11 @@ fn ee_native_eval_sources(ec: EeChecker&, m: Model&, a: Ast&) {
             ee_callback_argument(ec, m, a, call.b + 1);
             continue;
         }
-        let cb = a.ids[call.b];
+        let factory = (name == "from" || name == "fromAsync") && call.c >= 2;
+        if !factory && !ee_element_callback(name) { continue; }
+        let cb = a.ids[if factory { call.b + 1 } else { call.b }];
         if cb < 0 || a.exprs[cb].kind != EXPR_IDENT || ee_source_target(ec, m, a, a.exprs[cb]) != SOURCE_INDIRECT { continue; }
-        if !ee_element_callback(name) { continue; }
-        let list = ee_source_list(a, target.a);
+        let list = ee_source_list(a, if factory { a.ids[call.b] } else { target.a });
         if list < 0 { continue; }
         let array = a.exprs[list];
         for j in array.b { ee_callback_argument(ec, m, a, array.a + j); }
