@@ -185,7 +185,7 @@ fn opt_record_op_needs(m: const Model&, ir: IrModule&, op: IrOp) {
         ir.needs |= NEED_ARR | NEED_OBJ | NEED_STR | NEED_HEAP | NEED_REALM | NEED_EXN;
     } else if c >= IR_MODULE_REGISTER && c <= IR_DYNAMIC_IMPORT {
         ir.needs |= NEED_FUNC | NEED_OBJ | NEED_ARR | NEED_STR | NEED_HEAP | NEED_REALM | NEED_EXN;
-    } else if c == IR_SET_RECEIVER || c == IR_RESOURCE_BEGIN || c == IR_RESOURCE_ADD || c == IR_RESOURCE_END || c == IR_SOURCE_LIST || c == IR_CLOSURE || c == IR_CALL || c == IR_CALL_SPREAD || c == IR_NEW || c == IR_NEW_SPREAD || c == IR_CLASS_INIT || c == IR_SUPER_CALL || c == IR_SUPER_CALL_SPREAD {
+    } else if c == IR_SET_RECEIVER || c == IR_RESOURCE_BEGIN || c == IR_RESOURCE_ADD || c == IR_RESOURCE_END || c == IR_SOURCE_LIST || c == IR_CLOSURE || c == IR_ITER_STEP || c == IR_CALL || c == IR_CALL_SPREAD || c == IR_NEW || c == IR_NEW_SPREAD || c == IR_CLASS_INIT || c == IR_SUPER_CALL || c == IR_SUPER_CALL_SPREAD {
         ir.needs |= NEED_FUNC | NEED_OBJ | NEED_ARR | NEED_STR | NEED_HEAP | NEED_REALM | NEED_EXN;
     } else if c == IR_TRY_BEGIN || c == IR_THROW || c == IR_CHECK_TDZ {
         ir.needs |= NEED_EXN | NEED_WASI_WRITE | NEED_WASI_EXIT | NEED_STR | NEED_HEAP;

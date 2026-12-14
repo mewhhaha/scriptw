@@ -787,6 +787,89 @@ print(transform("a&b"));
         False,
     ),
     (
+        "array_values_iterator_live_cursor_and_close",
+        """
+const a = [undefined, 2, 3];
+const it = a.values();
+for (const v of it) {
+    print(v);
+    if (v === undefined) {
+        a.push(4);
+        Object.defineProperty(a, 1, {get(){ print("get"); return 22; }});
+    }
+}
+a.push(5);
+print(it.next().done);
+const b = [1,,3];
+const proto = Object.create(Array.prototype);
+proto[1] = "inherited";
+Object.setPrototypeOf(b, proto);
+print([...b].join("/"));
+const open = [7, 8, 9].values();
+open.return = function(){ print("close", this.next().value); return {}; };
+for (const v of open) { print(v); break; }
+print(open.next().value);
+function* walk(xs){ for (const x of xs) yield () => x; }
+const callbacks = [...walk([11,12])];
+print(callbacks[0](), callbacks[1]());
+""",
+        False,
+    ),
+    (
+        "array_values_iterator_observable_next",
+        """
+const it = [1,2].values();
+const orig = it.next;
+let log = "";
+Object.defineProperty(it, "next", {get(){
+    log += "N";
+    return function(){
+        const r = orig.call(this);
+        return { get done(){log += "D"; return r.done;},
+                 get value(){log += "V"; return r.value;} };
+    };
+}});
+for (const v of it) print(v);
+print(log);
+const other = [3].values();
+other.next = orig.bind([4,5].values());
+print([...other].join(","));
+const bad = { [Symbol.iterator](){return this;}, next(){return 42;} };
+try { for (const x of bad) print(x); } catch(e) { print(e.name); }
+""",
+        False,
+    ),
+    (
+        "join_strings_boundary_and_reentrant_conversion",
+        r"""
+print(["", "a", "茶", "", "🍵"].join("::"));
+print(["\ud83c", "", "\udf75"].join(""));
+print(["\ud83c", "x"].join("\udf75"));
+const a = ["a","b","c"];
+print(a.join({toString(){ a.length=1; return "!"; }}));
+const b = ["x","y","z"];
+Object.defineProperty(b, 1, {get(){ b[2]="changed"; return "getter"; }});
+print(b.join("|"));
+print(Array.prototype.join.call(new Proxy(["x","y"], {
+    get(t, k){ print(k); return t[k]; }
+}), ":"));
+""",
+        False,
+    ),
+    (
+        "json_short_tokens_are_private",
+        r"""
+const saved = JSON.stringify("saved");
+const ctrl = "\u0001".repeat(80);
+const value = {[ctrl]:ctrl, large:ctrl+"\u0003", lone:"\ud800", empty:"", nested:["a","b"]};
+const text = JSON.stringify(value, (k,v) => k === "lone" ? JSON.stringify([v,"\n"]) : v, 1);
+const result = JSON.parse(text);
+print(text.length, result[ctrl] === ctrl, result.large.length, result.lone, result.nested.join(""), saved);
+print(JSON.stringify({a:JSON.stringify("first"),b:JSON.stringify("second")}));
+""",
+        False,
+    ),
+    (
         "record_initialization_and_growth",
         """
 let log = "";

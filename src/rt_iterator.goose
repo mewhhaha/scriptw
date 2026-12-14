@@ -9,9 +9,10 @@ import rt_collection;
 
 // The builtin dispatcher holds the iteration value in 17 and done in 18.
 fn w_make_iterator_result(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
-    w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_local_tee(b, 19); w_i32_wrap_i64(b); w_local_set(b, 10);
-    w_local_get(b, 10); w_push_static_str_atom(b, wm, rt, m, ATOM_VALUE); w_local_get(b, 17); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
-    w_local_get(b, 10); w_push_static_str_atom(b, wm, rt, m, ATOM_DONE); w_local_get(b, 18); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
+    w_i32_const(b, 2); w_call(b, rt.fn_new_record);
+    w_local_get(b, 17); w_push_static_str_atom(b, wm, rt, m, ATOM_VALUE); w_call(b, rt.fn_record_field);
+    w_local_get(b, 18); w_push_static_str_atom(b, wm, rt, m, ATOM_DONE); w_call(b, rt.fn_record_field);
+    w_local_set(b, 19);
 }
 
 fn w_iterator_result(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {

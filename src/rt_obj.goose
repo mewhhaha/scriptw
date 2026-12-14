@@ -882,7 +882,13 @@ fn emit_rt_prop_def_raw(wm: WasmModule&, rt: const RtPlan&) {
         w_return(b);
     w_end(b);
 
-    // Append new entry, growing property array if len >= cap.
+    w_local_get(b, 0); w_local_get(b, 1); w_local_get(b, 2); w_local_get(b, 3);
+    w_call(b, rt.fn_prop_append);
+    wm_set_func_body(wm, rt.fn_prop_def_raw, 1, 0, 0, b[..]);
+
+    // The key is normalized and known absent. Realm method tables
+    // can enter here directly. Keep growth and indexing shared.
+    b.clear();
     w_local_get(b, 0); w_i32_load(b, 12); w_local_set(b, 5);
     w_local_get(b, 0); w_i32_load(b, 16); w_local_set(b, 6);
     w_local_get(b, 5); w_local_get(b, 6); w_i32_ge_u(b);
@@ -950,7 +956,7 @@ fn emit_rt_prop_def_raw(wm: WasmModule&, rt: const RtPlan&) {
         w_local_get(b, 4); w_local_get(b, 3); w_i32_store(b, 32);
     w_end(b);
     w_local_get(b, 0); w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_i32_store(b, 12);
-    wm_set_func_body(wm, rt.fn_prop_def_raw, 6, 0, 0, b[..]);
+    wm_set_func_body(wm, rt.fn_prop_append, 6, 0, 0, b[..]);
 }
 
 // CanonicalNumericIndexString distinguishes ordinary properties (-1)
@@ -1937,6 +1943,53 @@ fn emit_rt_arr_slice(wm: WasmModule&, rt: const RtPlan&) {
     wm_set_func_body(wm, rt.fn_arr_slice, 3, 1, 0, b[..]);
 }
 
+// A synchronous for-of consumes the result without exposing it. Only
+// scalar-replace next() for an intrinsic values iterator over an ordinary
+// dense element. Recheck the live length and storage on every iteration.
+fn emit_rt_iter_step(wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    var b: u8[>..] = [];
+    // 0 cached next, 1 iterator, 2 function/array, 3 cursor, 4 index, 5 value
+    w_block(b, WT_VOID);
+        w_has_tag_local(b, 0, TAG_FN); w_i32_eqz(b); w_br_if(b, 0);
+        w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 2);
+        w_i32_load(b, 0); w_i32_const(b, OK_FN); w_i32_ne(b); w_br_if(b, 0);
+        w_local_get(b, 2); w_i32_load(b, 36); w_i32_const(b, BI_ARR_ITER_NEXT); w_i32_ne(b); w_br_if(b, 0);
+        w_local_get(b, 2); w_i32_load(b, 20); w_i32_const(b, OF_BOUND); w_i32_and(b); w_br_if(b, 0);
+        w_local_get(b, 2); w_i32_load(b, 52); w_global_get(b, rt.g_realm); w_i32_ne(b); w_br_if(b, 0);
+        w_has_tag_local(b, 1, TAG_OBJ); w_i32_eqz(b); w_br_if(b, 0);
+        w_local_get(b, 1); w_i32_wrap_i64(b); w_local_tee(b, 3);
+        w_i32_load(b, 0); w_i32_const(b, OK_ARRAY_ITER); w_i32_ne(b); w_br_if(b, 0);
+        w_local_get(b, 3); w_i32_load(b, 28); w_i32_const(b, BI_ARR_VALUES); w_i32_ne(b); w_br_if(b, 0);
+        w_local_get(b, 3); w_i64_load(b, 32); w_local_set(b, 5);
+        w_has_tag_local(b, 5, TAG_ARR); w_i32_eqz(b); w_br_if(b, 0);
+        w_local_get(b, 5); w_i32_wrap_i64(b); w_local_tee(b, 2);
+        w_i32_load(b, 0); w_i32_const(b, OK_ARR); w_i32_ne(b); w_br_if(b, 0);
+        w_local_get(b, 2); w_i32_load(b, 12); w_br_if(b, 0);
+        w_local_get(b, 3); w_i32_load(b, 24); w_local_tee(b, 4);
+        w_local_get(b, 2); w_i32_load(b, 24); w_i32_ge_u(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 3); w_i64_const(b, JS_UNDEF); w_i64_store(b, 32);
+            w_i64_const(b, JS_HOLE); w_return(b);
+        w_end(b);
+        w_local_get(b, 4); w_local_get(b, 2); w_i32_load(b, 28); w_i32_ge_u(b); w_br_if(b, 0);
+        w_dense_item(b, 5, 4); w_local_tee(b, 5); w_i64_const(b, JS_HOLE); w_i64_eq(b); w_br_if(b, 0);
+        w_local_get(b, 3); w_local_get(b, 4); w_i32_const(b, 1); w_i32_add(b); w_i32_store(b, 24);
+        w_local_get(b, 5); w_return(b);
+    w_end(b);
+
+    // IteratorStepValue for all observable calls. The cursor is still
+    // untouched here, including when a hole requires a prototype lookup.
+    w_local_get(b, 0); w_local_get(b, 1); w_global_get(b, rt.g_arg_sp); w_i32_const(b, 0); w_i64_const(b, JS_UNDEF);
+    w_call(b, rt.fn_call); w_local_set(b, 5);
+    w_is_objlike_local(b, 5); w_i32_eqz(b);
+    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Iterator result must be an object"); w_end(b);
+    w_local_get(b, 5); w_push_static_str_atom(b, wm, rt, m, ATOM_DONE); w_call(b, rt.fn_prop_get);
+    w_call(b, rt.fn_to_bool);
+    w_if(b, WT_VOID); w_i64_const(b, JS_HOLE); w_return(b); w_end(b);
+    w_local_get(b, 5); w_push_static_str_atom(b, wm, rt, m, ATOM_VALUE); w_call(b, rt.fn_prop_get);
+    wm_set_func_body(wm, rt.fn_iter_step, 3, 1, 0, b[..]);
+}
+
 // rt_iter_to_arr(iterable: i64) -> i64 (TAG_ARR): handles Array, String, Set, Map, TypedArray, and custom [Symbol.iterator]!
 fn emit_rt_iter_to_arr(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
@@ -1956,15 +2009,9 @@ fn emit_rt_iter_to_arr(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_call(b, rt.fn_prop_get); w_local_set(b, 4);
     w_block(b, WT_VOID);
     w_loop(b, WT_VOID);
-        w_local_get(b, 4); w_local_get(b, 3); w_global_get(b, rt.g_arg_sp); w_i32_const(b, 0); w_i64_const(b, JS_UNDEF);
-        w_call(b, rt.fn_call); w_local_set(b, 5);
-        w_is_objlike_local(b, 5); w_i32_eqz(b);
-        w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Iterator result must be an object"); w_end(b);
-        w_local_get(b, 5);
-        w_push_static_str_atom(b, wm, rt, m, ATOM_DONE); w_call(b, rt.fn_prop_get);
-        w_call(b, rt.fn_to_bool); w_br_if(b, 1);
-        w_local_get(b, 2);
-        w_local_get(b, 5); w_push_static_str_atom(b, wm, rt, m, ATOM_VALUE); w_call(b, rt.fn_prop_get);
+        w_local_get(b, 4); w_local_get(b, 3); w_call(b, rt.fn_iter_step); w_local_tee(b, 5);
+        w_i64_const(b, JS_HOLE); w_i64_eq(b); w_br_if(b, 1);
+        w_local_get(b, 2); w_local_get(b, 5);
         w_call(b, rt.fn_arr_push); w_drop(b);
         w_br(b, 0);
     w_end(b); w_end(b);

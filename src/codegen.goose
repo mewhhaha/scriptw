@@ -349,7 +349,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         let c = op.code;
         if c == IR_LOOP && op.a == 1 { has_loop = true; }
         if c == IR_NEW || c == IR_NEW_SPREAD || c == IR_NEW_OBJ || c == IR_NEW_ARR ||
-           c == IR_LITERAL_ARRAY || c == IR_CALL || c == IR_CALL_SPREAD { allocates = true; }
+           c == IR_LITERAL_ARRAY || c == IR_ITER_STEP || c == IR_CALL || c == IR_CALL_SPREAD { allocates = true; }
         if ir.ops[f.ops_start + i].code == IR_THIS { uses_this = true; }
         if ir.ops[f.ops_start + i].code == IR_TRY_BEGIN {
             try_depth += 1;
@@ -1140,6 +1140,9 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_call(b, rt.fn_enum_begin);
         } else if c == IR_ENUM_NEXT {
             w_call(b, rt.fn_enum_next);
+        } else if c == IR_ITER_STEP {
+            w_call(b, rt.fn_iter_step); w_local_tee(b, js_loc_base + op.a);
+            w_i64_const(b, JS_HOLE); w_i64_eq(b);
         } else if c == IR_GET_ITERATOR {
             if op.a != 0 {
                 w_local_tee(b, T0); w_i64_const(b, TAG_SYM | SYM_ASYNC_ITERATOR); w_call(b, rt.fn_prop_get); w_local_set(b, T1);
@@ -2239,6 +2242,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_prop_bucket = wm_reserve_func(wm, rt.ty_i32_i64_i32);
     rt.fn_prop_find_own = wm_reserve_func(wm, rt.ty_i32_i64_i32);
     if (ir.needs & NEED_PRIVATE_DEF) != 0 { rt.fn_define_private = wm_reserve_func(wm, rt.ty_i64_i64_i64_i32_i64); }
+    rt.fn_prop_append = wm_reserve_func(wm, rt.ty_i32_i64_i64_i32_i64);
     rt.fn_prop_def_raw = wm_reserve_func(wm, rt.ty_i32_i64_i64_i32_i64);
     rt.fn_index_key = wm_reserve_func(wm, rt.ty_i32_i32);
     rt.fn_order_keys = wm_reserve_func(wm, rt.ty_i64_i64);
@@ -2256,6 +2260,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_arr_set = wm_reserve_func(wm, ty_i32_i32_i64_void);
     rt.fn_arr_push = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_arr_slice = wm_reserve_func(wm, ty_i64_i32_i64);
+    rt.fn_iter_step = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_collect_iter = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_iter_to_arr = wm_reserve_func(wm, rt.ty_i64_i64);
     rt.fn_arr_spread = wm_reserve_func(wm, rt.ty_i64_i64_i64);
@@ -2266,6 +2271,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_ordinary_instanceof = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_instanceof = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_new_fn = wm_reserve_func(wm, rt.ty_new_fn);
+    rt.fn_install_methods = wm_reserve_func(wm, ty_i32_i32_i32_i32);
     rt.fn_install_method = wm_reserve_func(wm, wm_add_type(wm, p_i32x4[..], p_i32[..]));
     rt.fn_named_intrinsic = wm_reserve_func(wm, wm_add_type(wm, p_i32x4[..], p_i32[..]));
     rt.fn_shadow_value = wm_reserve_func(wm, rt.ty_i64_i64);
@@ -2305,7 +2311,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     let ty_json_walk = wm_add_type(wm, p_i64_i64_i32[..], p_i64[..]);
     rt.fn_json_append = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_json_keys = wm_reserve_func(wm, rt.ty_i64_i32);
-    rt.fn_json_scalar = wm_reserve_func(wm, rt.ty_i64_i64);
+    rt.fn_json_scalar = wm_reserve_func(wm, ty_i64_i32_i64);
     rt.fn_json_options = wm_reserve_func(wm, rt.ty_i64_i64_i32);
     rt.fn_json_stringify = wm_reserve_func(wm, ty_json_walk);
     rt.fn_json_revive = wm_reserve_func(wm, ty_json_walk);
@@ -2554,6 +2560,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_arr_set(wm, rt);
     emit_rt_arr_push(wm, rt);
     emit_rt_arr_slice(wm, rt);
+    emit_rt_iter_step(wm, rt, m);
     emit_rt_iter_to_arr(wm, rt, m);
     emit_rt_arr_spread(wm, rt);
     emit_rt_enumeration(wm, rt, m);

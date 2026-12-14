@@ -113,6 +113,7 @@ const IR_INITIALIZERS: i64 = 165; // [value, receiver, list] -> value (a=1 for t
 const IR_EVAL_REGISTER: i64 = 182; // a = text atom, stack: [closure or null for SyntaxError] -> []
 const IR_EVAL_UNMATCHED: i64 = 183; // reject unmatched source, a = first eval argument local or -1 for a constructor
 const IR_SOURCE_UNIT: i64 = 190; // string -> i32 match against prefix, suffix and code-unit bitmap
+const IR_ITER_STEP: i64 = 192; // [next, iterator] -> [i32 done], a = value local
 const IR_SOURCE_REGEX: i64 = 191; // checked literal source -> new RegExp
 const IR_SOURCE_HASH: i64 = 187; // value -> masked i64 hash, a = mask
 const IR_SOURCE_BUCKET: i64 = 188; // masked hash -> i32 test against bucket a
@@ -441,6 +442,7 @@ fn ir_op_name(code: i64) -> const u8[:] {
     if code == IR_RESOURCE_BEGIN { return "resource_begin"; }
     if code == IR_RESOURCE_ADD { return "resource_add"; }
     if code == IR_RESOURCE_END { return "resource_end"; }
+    if code == IR_ITER_STEP { return "iter_step"; }
     if code == IR_ENUM_NEXT { return "enum_next"; }
     if code == IR_ITER_TO_ARR { return "iter_to_arr"; }
     if code == IR_ARR_SLICE { return "arr.slice"; }

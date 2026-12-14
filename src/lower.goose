@@ -2979,10 +2979,13 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
             ir_emit(ir, IR_ENUM_NEXT, 0, 0, 0);
             ir_emit(ir, IR_LOCAL_TEE, state, 0, 0);
             ir_emit(ir, IR_IS_UNDEF, 0, 0, 0);
+        } else if !is_async_loop {
+            ir_emit(ir, IR_LOCAL_GET, source, 0, 0);
+            ir_emit(ir, IR_ITER_STEP, state, 0, 0);
         } else {
             ir_emit(ir, IR_LOCAL_GET, source, 0, 0);
             ir_emit(ir, IR_CALL, 0, 0, 0);
-            if is_async_loop { low_await(ir, ctx); }
+            low_await(ir, ctx);
             ir_emit(ir, IR_REQUIRE_OBJECT, 0, 0, 0);
             ir_emit(ir, IR_LOCAL_TEE, state, 0, 0);
             ir_emit(ir, IR_PROP_GET, ATOM_DONE, 0, 0);
@@ -3000,7 +3003,7 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         }
 
         ir_emit(ir, IR_LOCAL_GET, state, 0, 0);
-        if s.kind == STMT_FOR_OF {
+        if s.kind == STMT_FOR_OF && is_async_loop {
             ir_emit(ir, IR_PROP_GET, ATOM_VALUE, 0, 0);
         }
         let item = low_alloc_temp(ctx);

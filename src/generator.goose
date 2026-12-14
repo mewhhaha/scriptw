@@ -50,6 +50,7 @@ fn gen_stack_delta(op: IrOp) -> i64 {
     if c == IR_SET_FIELD_KEY || c == IR_POP || c == IR_MAP_ARG || c == IR_LOCAL_SET || c == IR_CELL_SET || c == IR_UPVAL_SET || c == IR_GLOBAL_SET || (c >= IR_ADD && c <= IR_INSTANCEOF) { return -1; }
     if c == IR_ARR_PUSH || c == IR_ARR_SPREAD || c == IR_PROP_SET || c == IR_ELEM_GET || c == IR_ELEM_DEL || c == IR_DEF_PROP || c == IR_OBJ_SPREAD || c == IR_SET_PROTO || c == IR_OBJ_REST || c == IR_NEW_SPREAD || c == IR_CLASS_INIT { return -1; }
     if c == IR_ELEM_SET || c == IR_DEF_ELEM || c == IR_DEF_ACCESSOR || c == IR_GET_RECEIVER || c == IR_CALL_SPREAD || c == IR_SUPER_CALL_SPREAD { return -2; }
+    if c == IR_ITER_STEP { return -1; }
     if c == IR_CALL || c == IR_SUPER_CALL { return -1 - op.a; }
     if c == IR_NEW { return -op.a; }
     if c == IR_PRINT_ARGS { return 1 - op.a; }

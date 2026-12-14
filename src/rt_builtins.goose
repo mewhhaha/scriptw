@@ -28,11 +28,54 @@ import rt_instant;
 import rt_intl;
 import rt_locale;
 
-// Inline helper: define a non-constructible builtin method on target_ptr (stored in i32 local `obj_loc`),
-// using local 3 as scratch fn ptr so `.name` and `OF_NO_CTOR` are always set!
+// Record the insertion point in the realm initializer. Any intervening
+// instructions (especially alias captures from local 3) end the run.
 fn w_def_builtin(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, obj_loc: i64, name: const u8[:], bi: i64, arity: i64) {
-    w_local_get(b, obj_loc); w_i32_const(b, rt_static_str(wm, rt, m, name));
-    w_i32_const(b, arity); w_i32_const(b, bi); w_call(b, rt.fn_install_method); w_local_set(b, 3);
+    let ptr = rt_static_str(wm, rt, m, name);
+    rt.realm_methods.push(RealmMethod { position: b.len, owner: obj_loc, name: ptr, builtin: bi, arity: arity });
+}
+
+// Pack runs of fresh methods as (name address, arity, builtin id). Keep
+// individual calls for short runs where the table would cost more bytes.
+fn finish_realm(wm: WasmModule&, rt: RtPlan&, body: const u8[:]) {
+    var b: u8[>..] = [];
+    var data: u8[>..] = [];
+    let base = rt_align8(rt.data_end);
+    var pos: i64 = 0;
+    var i: i64 = 0;
+    while i < rt.realm_methods.len {
+        let first = rt.realm_methods[i];
+        b.append(body[pos..first.position]);
+        pos = first.position;
+        var end = i + 1;
+        while end < rt.realm_methods.len && rt.realm_methods[end].position == pos && rt.realm_methods[end].owner == first.owner {
+            end += 1;
+        }
+        if end - i < 3 {
+            while i < end {
+                let item = rt.realm_methods[i];
+                w_local_get(b, item.owner); w_i32_const(b, item.name);
+                w_i32_const(b, item.arity); w_i32_const(b, item.builtin);
+                w_call(b, rt.fn_install_method); w_local_set(b, 3);
+                i += 1;
+            }
+        } else {
+            w_local_get(b, first.owner); w_i32_const(b, base + data.len);
+            while i < end {
+                let item = rt.realm_methods[i];
+                for j in 4 { data.push(((item.name >> (8 * j)) & 255) as! u8); }
+                data.push(item.arity as! u8);
+                for j in 3 { data.push(((item.builtin >> (8 * j)) & 255) as! u8); }
+                i += 1;
+            }
+            w_i32_const(b, base + data.len);
+            w_call(b, rt.fn_install_methods); w_local_set(b, 3);
+        }
+    }
+    b.append(body[pos..]);
+    wm_add_data(wm, base, data[..]);
+    rt.data_end = base + data.len;
+    wm_set_func_body(wm, rt.fn_init_realm, 5, 0, 0, b[..]);
 }
 
 // Well-known symbols have the same identity in every realm.
@@ -86,9 +129,24 @@ fn emit_named_intrinsic(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 0); w_local_get(b, 1); w_i64_extend_i32_u(b); w_i64_const(b, TAG_STR); w_i64_or(b);
     w_local_get(b, 2); w_local_get(b, 3); w_local_get(b, 1); w_local_get(b, 1);
     w_call(b, rt.fn_named_intrinsic); w_local_tee(b, 4); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
-    w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
+    w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_append);
     w_local_get(b, 4);
     wm_set_func_body(wm, rt.fn_install_method, 1, 0, 0, b[..]);
+
+    // Consecutive methods on a fresh intrinsic have distinct keys.
+    // Allocate each function in its own realm and retain the last
+    // pointer for aliases such as the global eval binding.
+    b.clear();
+    w_loop(b, WT_VOID);
+        w_local_get(b, 0); w_local_get(b, 1); w_i32_load(b, 0);
+        w_local_get(b, 1); w_i32_load8_u(b, 4);
+        w_local_get(b, 1); w_i32_load(b, 4); w_i32_const(b, 8); w_i32_shr_u(b);
+        w_call(b, rt.fn_install_method); w_local_set(b, 3);
+        w_local_get(b, 1); w_i32_const(b, 8); w_i32_add(b); w_local_tee(b, 1);
+        w_local_get(b, 2); w_i32_lt_u(b); w_br_if(b, 0);
+    w_end(b);
+    w_local_get(b, 3);
+    wm_set_func_body(wm, rt.fn_install_methods, 1, 0, 0, b[..]);
 }
 
 fn w_named_intrinsic(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, name: const u8[:], bi: i64, arity: i64) {
@@ -1473,7 +1531,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     // conservatively disables the direct append path.
     w_global_get(b, rt.g_arr_proto); w_i32_load(b, 12); w_global_set(b, rt.g_array_keys);
     w_global_get(b, rt.g_obj_proto); w_i32_load(b, 12); w_global_set(b, rt.g_object_keys);
-    wm_set_func_body(wm, rt.fn_init_realm, 5, 0, 0, b[..]);
+    finish_realm(wm, rt, b[..]);
 }
 
 // Copy a proxy trap's array-like result before invoking any target hooks.
@@ -4040,6 +4098,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_has_tag_local(b, 15, TAG_SYM); w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Symbol separator"); w_end(b);
             w_local_get(b, 15); w_call(b, rt.fn_to_str);
         w_end(b); w_local_set(b, 15);
+        w_join_strings(b, rt);
         w_push_static_str(b, wm, rt, m, ""); w_local_set(b, 18);
         w_i32_const(b, 0); w_local_set(b, 5);
         w_block(b, WT_VOID); w_loop(b, WT_VOID);

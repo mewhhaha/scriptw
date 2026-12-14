@@ -941,7 +941,16 @@ const BI_REFLECT_PREV_EXT: i64 = 245;
 const BI_REFLECT_APPLY: i64 = 246;
 const BI_REFLECT_CONSTRUCT: i64 = 247;
 
+struct RealmMethod {
+    position: i64,
+    owner: i64,
+    name: i64,
+    builtin: i64,
+    arity: i64,
+}
+
 root struct RtPlan {
+    realm_methods: RealmMethod[>..] = [],
     // Imports.
     imp_fd_write: i64 = -1,
     imp_proc_exit: i64 = -1,
@@ -1218,6 +1227,7 @@ root struct RtPlan {
     fn_byte_encode: i64 = -1,
     fn_byte_decode: i64 = -1,
     fn_create_data: i64 = -1,
+    fn_prop_append: i64 = -1,
     fn_prop_def_raw: i64 = -1,
     fn_define_private: i64 = -1,
     fn_index_key: i64 = -1,
@@ -1231,9 +1241,11 @@ root struct RtPlan {
     fn_copy_properties: i64 = -1,
     fn_enum_begin: i64 = -1,
     fn_enum_next: i64 = -1,
+    fn_iter_step: i64 = -1,
     fn_collect_iter: i64 = -1,
     fn_iter_to_arr: i64 = -1,
     fn_new_fn: i64 = -1,
+    fn_install_methods: i64 = -1,
     fn_install_method: i64 = -1,
     fn_named_intrinsic: i64 = -1,
     fn_call: i64 = -1,

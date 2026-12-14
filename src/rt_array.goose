@@ -7,6 +7,57 @@ import rt_core;
 import rt_obj;
 import rt_buffer;
 
+// Array.prototype.join after separator conversion. No user code can run
+// between these passes if every element is an own dense primitive string.
+// Local 8 holds the original length, 15 the separator and 14 the locale flag.
+fn w_join_strings(b: u8[>..]&, rt: const RtPlan&) {
+    w_block(b, WT_VOID);
+        w_local_get(b, 14); w_br_if(b, 0);
+        w_has_tag_local(b, 1, TAG_ARR); w_i32_eqz(b); w_br_if(b, 0);
+        w_local_get(b, 1); w_i32_wrap_i64(b); w_local_tee(b, 6);
+        w_i32_load(b, 0); w_i32_const(b, OK_ARR); w_i32_ne(b); w_br_if(b, 0);
+        w_local_get(b, 6); w_i32_load(b, 12); w_br_if(b, 0);
+        w_local_get(b, 8); w_i32_eqz(b); w_br_if(b, 0);
+        w_local_get(b, 6); w_i32_load(b, 24); w_local_get(b, 8); w_i32_ne(b); w_br_if(b, 0);
+        w_local_get(b, 6); w_i32_load(b, 28); w_local_get(b, 8); w_i32_lt_u(b); w_br_if(b, 0);
+        w_local_get(b, 15); w_i32_wrap_i64(b); w_local_tee(b, 7); w_i32_load(b, 0); w_local_tee(b, 9);
+        w_if(b, WT_VOID);
+            w_local_get(b, 7); w_i32_load8_u(b, 8); w_i32_const(b, 237); w_i32_eq(b); w_br_if(b, 1);
+        w_end(b);
+        w_local_get(b, 8); w_i32_const(b, 1); w_i32_sub(b); w_i64_extend_i32_u(b);
+        w_local_get(b, 9); w_i64_extend_i32_u(b); w_i64_mul(b); w_local_set(b, 18);
+        w_i32_const(b, 0); w_local_set(b, 5);
+        w_loop(b, WT_VOID);
+            w_dense_item(b, 1, 5); w_local_set(b, 20);
+            w_has_tag_local(b, 20, TAG_STR); w_i32_eqz(b); w_br_if(b, 1);
+            w_local_get(b, 20); w_i32_wrap_i64(b); w_local_tee(b, 10); w_i32_load(b, 0); w_local_tee(b, 11);
+            w_if(b, WT_VOID);
+                // A leading WTF-8 low surrogate may pair with the last
+                // nonempty fragment. Let ordinary concatenation handle it.
+                w_local_get(b, 10); w_i32_load8_u(b, 8); w_i32_const(b, 237); w_i32_eq(b); w_br_if(b, 2);
+                w_local_get(b, 18); w_local_get(b, 11); w_i64_extend_i32_u(b); w_i64_add(b); w_local_set(b, 18);
+            w_end(b);
+            w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_tee(b, 5); w_local_get(b, 8); w_i32_lt_u(b); w_br_if(b, 0);
+        w_end(b);
+        w_local_get(b, 18); w_i64_const(b, 2147483639); w_i64_gt_u(b); w_br_if(b, 0);
+        w_local_get(b, 18); w_i32_wrap_i64(b); w_i32_const(b, 8); w_i32_add(b); w_call(b, rt.fn_alloc);
+        w_local_tee(b, 6); w_local_get(b, 18); w_i32_wrap_i64(b); w_i32_store(b, 0);
+        w_local_get(b, 6); w_i32_const(b, 8); w_i32_add(b); w_local_set(b, 12);
+        w_i32_const(b, 0); w_local_set(b, 5);
+        w_loop(b, WT_VOID);
+            w_local_get(b, 5); w_if(b, WT_VOID);
+                w_local_get(b, 12); w_local_get(b, 7); w_i32_const(b, 8); w_i32_add(b); w_local_get(b, 9); w_memory_copy(b);
+                w_local_get(b, 12); w_local_get(b, 9); w_i32_add(b); w_local_set(b, 12);
+            w_end(b);
+            w_dense_item(b, 1, 5); w_i32_wrap_i64(b); w_local_tee(b, 10); w_i32_load(b, 0); w_local_set(b, 11);
+            w_local_get(b, 12); w_local_get(b, 10); w_i32_const(b, 8); w_i32_add(b); w_local_get(b, 11); w_memory_copy(b);
+            w_local_get(b, 12); w_local_get(b, 11); w_i32_add(b); w_local_set(b, 12);
+            w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_tee(b, 5); w_local_get(b, 8); w_i32_lt_u(b); w_br_if(b, 0);
+        w_end(b);
+        w_local_get(b, 6); w_i64_extend_i32_u(b); w_i64_const(b, TAG_STR); w_i64_or(b); w_return(b);
+    w_end(b);
+}
+
 // ToObject followed by LengthOfArrayLike. Retain the full safe integer
 // length for searches, which can start above the wasm32 index range.
 fn w_array_object(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
