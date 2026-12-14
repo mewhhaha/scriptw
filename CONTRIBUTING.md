@@ -67,6 +67,10 @@ The runner compiles the harness as a separate script. Its declarations are avail
 
 The compiler can prepare alternatives from literal assignments, parameter values, regular expression sources, array iteration and destructuring. It bounds combinations of loop bindings at three names and 256 rows. These are speculative compilation limits. Array iteration, argument coercion and getters still execute normally. Unmatched text remains unsupported. A default constructor derived from a function constructor checks the actual superclass, argument count and string values before creating the compiled closure with the original new target.
 
+Bound eval and array methods can call the intrinsic indirectly without a JavaScript call site. A realm-local table maps prepared callback text to closures over the global environment. Direct eval never uses this table. Spreads into function constructors are checked against the actual iterator output. When a loop calls more than one type of function constructor, each grammar gets a separate compiled result or deferred syntax error.
+
+In sloppy code, resolving a `var` declaration inside `with` precedes the initializer. In object binding patterns, resolving an identifier target precedes the property read. This follows the pinned binding order even where Node.js v24.19.0 selected a different object after an initializer deleted a property. A legacy function’s stack-dependent `caller` and `arguments` properties are configurable until fixed by a descriptor or integrity operation. Once non-configurable and non-writable, they retain a stable value. Node.js v24.19.0 exposed changing values through such data descriptors in a local probe.
+
 Two staging tests expect a block function named `arguments` to replace an enclosing arguments object. `annexB/language/function-code/block-decl-func-skip-arguments.js` requires that binding to be preserved. Scriptw follows Annex B. The staging native name test permits punctuation in computed names, while the pinned native function matcher requires an IdentifierName. Native source omits those names and keeps the original `name` property. All staging tests remain enabled.
 
 Never branch on Test262 file paths, source comments, or assertion strings to manufacture conformance, and never count unsupported dynamic `eval` tests as passing.
@@ -83,6 +87,32 @@ At `167ae3687` the 19 locale data groups used 1,051,236 bytes. Group compression
 
 Two passes of 31 alternating launches per version on Linux x64 measured median child CPU time for `build/scriptw-compiler build wasi -` (user plus system, CPU 10). Compiling `function fib(n){return n<=1?n:fib(n-1)+fib(n-2)} print(fib(30));` took 9.89 and 12.08 ms before compression, then 8.92 and 10.36 ms after. For `print(new Intl.NumberFormat("de-DE",{style:"currency",currency:"EUR"}).format(12345.6));` the medians were 10.67 and 11.87 ms before, then 9.65 and 9.98 ms after. Native output matched Node.js v24.19.0 for both programs. Execution time showed no consistent improvement.
 
+### Preparing many source strings
+
+On 2026-12-14, seven interleaved release compiler invocations on Linux x64 compared `0b82a0783` with `81dd4c6f5`. Each compiled a script containing `let x=2,s=0;`, then `let tI="x+I"; s+=eval(tI);` with each I replaced by a successive integer starting at zero, then `print(s);`. The figures are median child CPU milliseconds for `build/scriptw-compiler build wasi -`, excluding native compilation. Wasm bytes matched across versions. Each output ran through `wtime-aot --backend x64 --baseline` and returned the expected sum.
+
+| Variables | Before | Indexed | Wasm bytes | Sum |
+| ---: | ---: | ---: | ---: | ---: |
+| 16 | 14.15 | 14.55 | 1,933,198 | 152 |
+| 256 | 25.25 | 20.71 | 2,154,085 | 33,152 |
+| 1,024 | 112.06 | 48.36 | 2,861,478 | 525,824 |
+| 2,048 | 365.14 | 103.05 | 3,805,608 | 2,100,224 |
+
+Indexing declarations and assignments removes a repeated scan at each site. Small scripts saw little change. Large scripts still pay for separate parsing, scope resolution and code generation for each prepared body.
+
+### Archived edge examples
+
+On 2026-12-13 (commit `cd82ae20f`) and 2026-12-14 (commit `90b3a4b67`) the six execution fixtures from `crates/scriptw-cli/tests/fixtures/edge_rendering/portable-manifest.json` at `f5d970a78` produced byte-identical expected stdout under both native Wasm and Node.js v24.19.0. Compilation used `build/scriptw-compiler build wasi -` followed by `wtime-aot --backend x64`. Each value is the median CPU time in milliseconds of seven fresh launches per engine, alternating execution order. These timings include startup. The machine was under load, so wall time and the retired embedding benchmarks are not directly comparable.
+
+| Example | `cd82ae20f` | `90b3a4b67` | Node.js alongside `90b3a4b67` | Wasm bytes at `90b3a4b67` |
+| --- | ---: | ---: | ---: | ---: |
+| JSON API | 2.70 | 2.54 | 33.35 | 1,933,770 |
+| Router | 2.36 | 2.28 | 33.58 | 1,931,705 |
+| Query | 3.22 | 3.17 | 33.23 | 1,933,336 |
+| Middleware | 2.20 | 2.22 | 31.21 | 1,931,241 |
+| HTML | 4.36 | 4.52 | 34.11 | 1,931,987 |
+| Nested result | 3.26 | 3.20 | 32.97 | 1,934,695 |
+
 ### Heap and collection measurements
 
 A local Node.js v24.19.0 WASI run on Linux x64 compared `458754fce` with `c503b79e6`. Twelve successive jobs each allocated 6,000 objects, kept one object through a closure in a Map, and requested a host collection when available. The final exported memory size fell from 31,260,672 to 6,094,848 bytes. Both runs printed `72078 3000 3011`. This measures the size of Wasm memory at exit. Process RSS and peak live data were not measured.
@@ -93,17 +123,18 @@ On a chain of 16,000 object keys, the median CPU time of three interleaved launc
 
 ### Replaying previously unsupported source
 
-On 2026-12-14 each revision ran the 2,394 files that had at least one unsupported execution in the full !5dbf00885! report. The native x64 baseline runner executed both applicable modes, for 3,779 executions per revision. Starting with !4b96b564b!, the harness runs as a separate script. The table measures the same file selection each time.
+On 2026-12-14 each revision ran the 2,394 files that had at least one unsupported execution in the full `5dbf00885` report. The native x64 baseline runner executed both applicable modes, for 3,779 executions per revision. Starting with `4b96b564b`, the harness runs as a separate script. The table measures the same file selection each time.
 
 | Revision | Output | Passed | Failed | Unsupported |
 | --- | --- | ---: | ---: | ---: |
-| !57507be4c! | !us232! | 3,280 | 121 | 378 |
-| !8b448eed3! | !us243! | 3,514 | 3 | 262 |
-| !4b6bc6b92! | !us250! | 3,608 | 3 | 168 |
+| `57507be4c` | `us232` | 3,280 | 121 | 378 |
+| `8b448eed3` | `us243` | 3,514 | 3 | 262 |
+| `4b6bc6b92` | `us250` | 3,608 | 3 | 168 |
+| `90b3a4b67` | `us253` | 3,656 | 1 | 122 |
 
-Run from the frozen build directory with the earlier full report in its parent. Replace !us250! with the corresponding output name. Passing the file list inside Python avoids the shell argument length limit.
+Run from the frozen build directory with the earlier full report in its parent. Replace `us250` with the corresponding output name. Passing the file list inside Python avoids the shell argument length limit.
 
-!!!sh
+```sh
 python3 - <<'PY'
 import json,sys,runpy
 data=json.load(open('../test262-5dbf00885.json'))
@@ -112,6 +143,34 @@ assert all("," not in name for name in files)
 sys.argv=["scripts/run_test262.py","--paths",",".join(files),"--both-modes","--jobs","4","--timeout","15","--json","../us250.json"]
 runpy.run_path(sys.argv[0],run_name="__main__")
 PY
+```
+
+### Replaying the full run at `e0fc24513`
+
+Each row covers all files with at least one failure or at least one unsupported case in the specified input report. Both applicable modes are included even when only one failed. Selections overlap. Runs used the native x64 baseline runner and the same pinned revision as the full runs.
+
+| Revision | Date | Input | Selection | Output | Files | Executions | Passed | Failed | Unsupported |
+| --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `8dadbb91b` | 2026-12-14 | `test262-e0fc24513` | failures | `fail257` | 240 | 457 | 450 | 7 | 0 |
+| `0b82a0783` | 2026-12-14 | `test262-e0fc24513` | failures | `fail258` | 240 | 457 | 454 | 3 | 0 |
+| `8dadbb91b` | 2026-12-14 | `test262-e0fc24513` | unsupported | `us257` | 2,499 | 3,922 | 3,813 | 1 | 108 |
+| `fb0829421` | 2026-12-14 | `us257` | unsupported | `smallus260` | 55 | 108 | 0 | 0 | 108 |
+
+Use the earlier replay command with the input and output filenames from each row, adding the `.json` extension. For failures, replace the `files` line with the following expression.
+
+```python
+files=sorted({x["test"].rsplit(" [",1)[0] for x in data["failures"]})
+```
+
+### Full run at `e0fc24513`
+
+The full pinned Test262 run at `e0fc24513` finished on 2026-12-14. The frozen compiler ran 53,616 files in 8,980 seconds with a 10-second timeout per stage. Of 102,994 executions, **98,624 passed, 448 failed and 3,922 explicitly reported unsupported dynamic evaluation**. That is 3,315 more passes than at `5dbf00885`. Failures included 218 Atomics executions, 41 missing early errors and one runtime timeout. The unsupported count grew by 143 as more cases reached dynamic source evaluation, including 72 ShadowRealm executions and 64 eval-code executions. This run predates prepared strings, cooperative agents and subsequent class, parser and runtime changes.
+
+```sh
+ulimit -c 0
+mkdir -p "$TMPDIR/test262-e0fc24513"
+export TMPDIR="$TMPDIR/test262-e0fc24513"
+python3 scripts/run_test262.py --paths . --both-modes --jobs 8 --timeout 10 --json results.json >report 2>progress
 ```
 
 ### Full run at `5dbf00885`
@@ -445,6 +504,15 @@ These results cover later commits. The eight validation failures all came from `
 | `c125e1534` | 2026-12-14 | RegExp.source and expression statements after tracing assignment and pattern text | 15 | 30 | 30 | 0 | 0 |
 | `c125e1534` | 2026-12-14 | Optional chaining including the staging script | 39 | 77 | 77 | 0 | 0 |
 | `c125e1534` | 2026-12-14 | Function and GeneratorFunction subclasses after forwarding | 9 | 18 | 18 | 0 | 0 |
+| `90b3a4b67` | 2026-12-14 | Staging Function and global eval plus foreign bare eval | 70 | 112 | 104 | 2 | 6 |
+| `a5faee8c9` | 2026-12-14 | Staging global eval and foreign eval after native callback registration | 17 | 25 | 25 | 0 | 0 |
+| `a5faee8c9` | 2026-12-14 | Prepared calls, strict staging, ShadowRealm.evaluate and eval after callback registration | 1,023 | 1,312 | 1,312 | 0 | 0 |
+| `99cbc8416` | 2026-12-14 | Hashbang, async and generator constructors, Function and GeneratorFunction subclasses | 102 | 181 | 181 | 0 | 0 |
+| `99cbc8416` | 2026-12-14 | Calls, tagged templates, ShadowRealm.evaluate and strict staging after constructor changes | 207 | 388 | 388 | 0 | 0 |
+| `99cbc8416` | 2026-12-14 | Selected staging closures and indexed strings before preparation | 9 | 14 | 0 | 0 | 14 |
+| `8dadbb91b` | 2026-12-14 | Selected staging closures and indexed strings after preparation | 9 | 14 | 14 | 0 | 0 |
+| `0b82a0783` | 2026-12-14 | Binding destructuring, variable statements and with | 378 | 528 | 528 | 0 | 0 |
+| `0b82a0783` | 2026-12-14 | Function caller and arguments, property invariants, seal and freeze | 156 | 308 | 308 | 0 | 0 |
 
 Commands in table order, run from the corresponding checkout with a writable temporary directory and a release compiler. Each report path is relative to that checkout.
 
@@ -714,6 +782,15 @@ python3 scripts/run_test262.py --paths language/statements/class/subclass/builti
 python3 scripts/run_test262.py --paths built-ins/RegExp/prototype/source,language/statements/expression --both-modes --jobs 3 --timeout 15 --json ../regexp252.json
 python3 scripts/run_test262.py --paths language/expressions/optional-chaining,staging/sm/expressions/optional-chain.js --both-modes --jobs 3 --timeout 15 --json ../opt252.json
 python3 scripts/run_test262.py --paths language/statements/class/subclass/builtin-objects/Function,language/statements/class/subclass/builtin-objects/GeneratorFunction --both-modes --jobs 3 --timeout 15 --json ../sub252.json
+python3 scripts/run_test262.py --paths staging/sm/Function,staging/sm/global,staging/sm/extensions/cross-global-eval-is-indirect.js --both-modes --jobs 3 --timeout 15 --json ../pat253.json
+python3 scripts/run_test262.py --paths staging/sm/global,staging/sm/extensions/cross-global-eval-is-indirect.js --both-modes --jobs 3 --timeout 15 --json ../callbacks254.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code,language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 3 --timeout 15 --json ../combo254.json
+python3 scripts/run_test262.py --paths language/comments/hashbang,built-ins/AsyncGeneratorFunction,built-ins/AsyncFunction,built-ins/GeneratorFunction,language/statements/class/subclass/builtin-objects/Function,language/statements/class/subclass/builtin-objects/GeneratorFunction --both-modes --jobs 3 --timeout 15 --json ../ctors256.json
+python3 scripts/run_test262.py --paths language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 3 --timeout 15 --json ../source256.json
+python3 scripts/run_test262.py --paths staging/sm/regress/regress-554955-2.js,staging/sm/regress/regress-554955-3.js,staging/sm/regress/regress-554955-4.js,staging/sm/regress/regress-554955-5.js,staging/sm/regress/regress-699682.js,staging/sm/String/split-xregexp.js,staging/sm/statements/property-reference-self-assignment.js,staging/sm/expressions/optional-chain-first-expression.js,staging/sm/misc/unicode-escaped-keyword.js --both-modes --jobs 3 --timeout 15 --json ../factory256.json
+python3 scripts/run_test262.py --paths staging/sm/regress/regress-554955-2.js,staging/sm/regress/regress-554955-3.js,staging/sm/regress/regress-554955-4.js,staging/sm/regress/regress-554955-5.js,staging/sm/regress/regress-699682.js,staging/sm/String/split-xregexp.js,staging/sm/statements/property-reference-self-assignment.js,staging/sm/expressions/optional-chain-first-expression.js,staging/sm/misc/unicode-escaped-keyword.js --both-modes --jobs 3 --timeout 15 --json ../factory257.json
+python3 scripts/run_test262.py --paths language/destructuring/binding,language/statements/variable,language/statements/with --both-modes --jobs 3 --timeout 15 --json ../with258.json
+python3 scripts/run_test262.py --paths built-ins/Object/internals/DefineOwnProperty,built-ins/Function/prototype/caller,built-ins/Function/prototype/arguments,built-ins/Function/prototype/caller-arguments,built-ins/Object/seal,built-ins/Object/freeze --both-modes --jobs 3 --timeout 15 --json ../obj258.json
 ```
 
 ### Full baseline at `5948b5da9`

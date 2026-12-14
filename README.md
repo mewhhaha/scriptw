@@ -36,11 +36,11 @@ For `Array.from({ length: 10000 }, (x, i) => i + 1)`, writing directly into fres
 
 ## Correctness
 
-On 2026-12-14, `python3 tests/run_tests.py` passed **194 of 194 checks** at `c125e1534`, including 138 programs compared against Node.js v24.19.0 on native `wtime-aot` and portable `node:wasi`.
+On 2026-12-14, `python3 tests/run_tests.py` passed **202 of 202 checks** at `0b82a0783`, including 143 programs compared against Node.js v24.19.0 on native `wtime-aot` and portable `node:wasi`.
 
 On 2026-12-14 the `language/eval-code` and `annexB/language/eval-code` directories passed **924 of 924 executions** at `4b96b564b` (816 files, both applicable modes, zero failures or unsupported executions).
 
-The full pinned Test262 run at `5dbf00885` passed **95,309 of 102,994 executions** (92.5%), with 3,906 failures and 3,779 explicitly unsupported executions. That is 4,616 more passes than the preceding run. This measurement predates later locale, Math, syntax, reflection, collection, tail-call and source compilation changes. See [the dated results and commands](CONTRIBUTING.md#measured-conformance) for exact revisions and scopes. Test262 used revision `6a4268a93` and native x64 `wtime-aot --baseline`.
+The full pinned Test262 run at `e0fc24513` on 2026-12-14 passed **98,624 of 102,994 executions** (95.8%), with 448 failures and 3,922 explicitly unsupported executions. That is 3,315 more passes than the preceding run. This measurement predates prepared source and cooperative agents. See [the dated results and commands](CONTRIBUTING.md#measured-conformance) for exact revisions and scopes. Test262 used revision `6a4268a93` and native x64 `wtime-aot --baseline`.
 
 ## Limits
 
