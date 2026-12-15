@@ -39,6 +39,55 @@ DIFF_TESTS: list[tuple[str, str, bool]] = [
         False,
     ),
     (
+        "local_append_snapshots_coercion_and_surrogate_pairs",
+        r"""
+        function render() {
+          let out = "", other = "";
+          const saved = [];
+          for (let i=0; i<2000; i++) {
+            out += "<li>";
+            out += i;
+            out += "\ud83d";
+            out += "\ude00</li>";
+            other += "a";
+            if (i===1 || i===20) saved.push(out);
+          }
+          print(out.length, out.slice(-17), other.length, saved[0], saved[1].length);
+          out += (saved.push(out), "!");
+          print(saved[2].length, out.length);
+          const alias = (out += "?");
+          out += "z";
+          print(alias.slice(-4), out.slice(-4));
+          out = "same";
+          out += "";
+          out += out;
+          out += (out = "x");
+          print(out, "same");
+          out += { [Symbol.toPrimitive](hint){ print(hint); return 42n; } };
+          try { out += Symbol("x"); } catch (e) { print(e.name); }
+          try { out += {valueOf(){ throw "oops"; }}; } catch (e) { print(e); }
+          out += true;
+          print(out);
+          out = 2;
+          out += 3;
+          out += "!";
+          out += "!";
+          print(out);
+        }
+        render();
+        function capture() {
+          let text = "a";
+          const read = () => text;
+          text += "b";
+          const saved = read();
+          text += "c";
+          print(saved, text);
+        }
+        capture();
+        """,
+        False,
+    ),
+    (
         "join_observable_conversions_and_string_boundaries",
         r"""
         const log = [];
@@ -57,6 +106,30 @@ DIFF_TESTS: list[tuple[str, str, bool]] = [
         view[-0]=3; view[-1]=7; view[NaN]=4; view[1.5]=10;
         print(view.join("-"), view[-0], view[-1], view[NaN], view[1.5], view["-0"]);
         try { print([1,Symbol(),3].join()); } catch(e) { print(e.name); }
+        """,
+        False,
+    ),
+    (
+        "loop_collection_live_prefix_and_weak_edges",
+        """
+        function batch() {
+          let text = "", weak, key, saved;
+          const map = new WeakMap();
+          for (let i=0; i<128; ++i) {
+            const buf = new Uint8Array(128 * 1024);
+            buf[42] = i;
+            if (i===6) {
+              key = {};
+              weak = new WeakRef(key);
+              map.set(key, buf);
+              saved = text;
+            }
+            text += "abc";
+            text += i;
+          }
+          print(weak.deref() === key, map.get(key)[42], saved, text.length, text.slice(-12));
+        }
+        batch();
         """,
         False,
     ),

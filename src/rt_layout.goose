@@ -67,6 +67,8 @@ const GC_CACHED: i64 = 5;
 const GC_WEAK_TABLE: i64 = 6;
 const GC_WEAK_COLLECTION: i64 = 7;
 const GC_BUDGET: i64 = 8388608;
+// Recycle loop temporaries sooner. Job boundaries retain their own budget.
+const GC_LOOP_BUDGET: i64 = 2097152;
 const GC_LOOP_LOCALS: i64 = 1024;
 const GC_BIN_MAX: i64 = 512;
 // Exact sizes through 512 bytes, then one list per binary magnitude.
@@ -1214,6 +1216,7 @@ root struct RtPlan {
     fn_replace_map: i64 = -1,
     fn_str_alloc: i64 = -1,
     fn_str_concat: i64 = -1,
+    fn_str_append: i64 = -1,
     fn_str_eq: i64 = -1,
     fn_str_cmp: i64 = -1,
     fn_ascii: i64 = -1,

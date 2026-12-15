@@ -188,7 +188,7 @@ fn cg_inline_box_f64(b: u8[>..]&, loc_f: i64) {
 }
 
 // Emit inline fast-path numeric arithmetic (op_kind: 0=add, 1=sub, 2=mul, 3=div), falling back to `slow_fn`.
-fn cg_inline_arith(b: u8[>..]&, T0: i64, T1: i64, F0: i64, op_kind: i64, slow_fn: i64) {
+fn cg_inline_arith(b: u8[>..]&, T0: i64, T1: i64, F0: i64, op_kind: i64, slow_fn: i64, owner: i64, append_fn: i64) {
     w_local_set(b, T1);
     w_local_set(b, T0);
     w_is_num_local(b, T0);
@@ -203,9 +203,18 @@ fn cg_inline_arith(b: u8[>..]&, T0: i64, T1: i64, F0: i64, op_kind: i64, slow_fn
         else { w_f64_div(b); }
         cg_inline_box_f64(b, F0);
     w_else(b);
+        if owner >= 0 {
+            w_has_tag_local(b, T0, TAG_STR);
+            w_if(b, WT_I64);
+                w_local_get(b, T0); w_local_get(b, T1); w_local_get(b, owner);
+                w_call(b, append_fn);
+                w_i32_const(b, 1); w_local_set(b, owner);
+            w_else(b);
+        }
         w_local_get(b, T0);
         w_local_get(b, T1);
         w_call(b, slow_fn);
+        if owner >= 0 { w_end(b); }
     w_end(b);
 }
 
@@ -474,10 +483,21 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     var uses_this = false;
     var has_loop = false;
     var allocates = false;
+    // Each accumulator gets a private ownership bit in this activation.
+    // Suspended frames use ordinary addition so no bit needs spilling.
+    var owners: i64[>..] = [];
+    var owner_count: i64 = 0;
     for i in f.ops_len {
         let op = ir.ops[f.ops_start + i];
         let c = op.code;
         if c == IR_LOOP && op.a == 1 { has_loop = true; }
+        if !is_gen && c == IR_ADD && op.a > 0 {
+            if owners.len == 0 { owners.resize(f.local_count, -1); }
+            if owners[op.a - 1] < 0 {
+                owners[op.a - 1] = owner_count;
+                owner_count += 1;
+            }
+        }
         if c == IR_NEW || c == IR_NEW_SPREAD || c == IR_NEW_OBJ || c == IR_NEW_ARR ||
            c == IR_LITERAL_ARRAY || c == IR_ITER_STEP || c == IR_CALL || c == IR_CALL_SPREAD { allocates = true; }
         if ir.ops[f.ops_start + i].code == IR_THIS { uses_this = true; }
@@ -497,7 +517,8 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     let try_sp_base: i64 = param_count + 6;
     let checkpoint = !is_gen && has_loop && allocates && f.local_count <= GC_LOOP_LOCALS;
     let floor = try_sp_base + try_count;
-    let num_i32_locals: i64 = if is_gen { 7 } else { 6 + try_count + (if checkpoint { 1 } else { 0 }) };
+    let owner_base = floor + (if checkpoint { 1 } else { 0 });
+    let num_i32_locals: i64 = if is_gen { 7 } else { owner_base + owner_count - param_count };
     if checkpoint {
         if rt.gc_roots == 0 {
             rt.gc_roots = rt_align8(rt.data_end);
@@ -600,6 +621,12 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 split_end = i - 1 + op.b * 10;
             w_else(b);
                 w_local_get(b, T0);
+        }
+        // An ordinary read may publish a prefix. A write may install an
+        // aliased value. This also handles reads and writes inside the RHS.
+        if owners.len > 0 && ((c == IR_LOCAL_GET || c == IR_LOCAL_SET) && op.b == 0 ||
+           c == IR_LOCAL_TEE) && owners[op.a] >= 0 {
+            w_i32_const(b, 0); w_local_set(b, owner_base + owners[op.a]);
         }
         if c == IR_RESUME_KIND {
             w_local_get(b, 4); w_i32_wrap_i64(b); w_i32_load(b, 32); w_i32_const(b, op.a); w_i32_eq(b);
@@ -877,13 +904,14 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_argument_elements(b, wm, rt, m, S1, 2, 3, S0);
             w_local_get(b, T0);
         } else if c == IR_ADD {
-            cg_inline_arith(b, T0, T1, F0, 0, rt.fn_add);
+            let owner = if !is_gen && op.a > 0 { owner_base + owners[op.a - 1] } else { -1 };
+            cg_inline_arith(b, T0, T1, F0, 0, rt.fn_add, owner, rt.fn_str_append);
         } else if c == IR_SUB {
-            cg_inline_arith(b, T0, T1, F0, 1, rt.fn_sub);
+            cg_inline_arith(b, T0, T1, F0, 1, rt.fn_sub, -1, -1);
         } else if c == IR_MUL {
-            cg_inline_arith(b, T0, T1, F0, 2, rt.fn_mul);
+            cg_inline_arith(b, T0, T1, F0, 2, rt.fn_mul, -1, -1);
         } else if c == IR_DIV {
-            cg_inline_arith(b, T0, T1, F0, 3, rt.fn_div);
+            cg_inline_arith(b, T0, T1, F0, 3, rt.fn_div, -1, -1);
         } else if c == IR_MOD {
             w_call(b, rt.fn_mod);
         } else if c == IR_EXP {
@@ -2366,6 +2394,9 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     }
     rt.fn_str_alloc = wm_reserve_func(wm, ty_i32_i32_i64);
     rt.fn_str_concat = wm_reserve_func(wm, rt.ty_i64_i64_i64);
+    if (ir.needs & NEED_LOCAL_APPEND) != 0 {
+        rt.fn_str_append = wm_reserve_func(wm, wm_add_type(wm, p_i64_i64_i32[..], p_i64[..]));
+    }
     rt.fn_str_eq = wm_reserve_func(wm, rt.ty_i32_i32_i32);
     rt.fn_str_cmp = wm_reserve_func(wm, rt.ty_i32_i32_i32);
     rt.fn_ascii = wm_reserve_func(wm, rt.ty_i32_i32);
@@ -2672,6 +2703,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_utf16_at(wm, rt);
     emit_rt_encode_point(wm, rt);
     emit_rt_str_concat(wm, rt);
+    if rt.fn_str_append >= 0 { emit_rt_str_append(wm, rt, m); }
     emit_rt_str_eq(wm, rt);
     emit_rt_str_cmp(wm, rt);
     emit_ascii(wm, rt);

@@ -109,14 +109,14 @@ fn w_gc_checkpoint(b: u8[>..]&, rt: const RtPlan&, floor: i64, base: i64, count:
     w_global_get(b, rt.g_heap_ptr); w_global_get(b, rt.g_gc_end); w_i32_sub(b);
     w_global_get(b, rt.g_gc_reused); w_i32_add(b);
     w_global_get(b, rt.g_gc_end); w_i32_const(b, 1); w_i32_shr_u(b);
-    w_i32_const(b, GC_BUDGET);
-    w_global_get(b, rt.g_gc_end); w_i32_const(b, GC_BUDGET * 2); w_i32_gt_u(b);
+    w_i32_const(b, GC_LOOP_BUDGET);
+    w_global_get(b, rt.g_gc_end); w_i32_const(b, GC_LOOP_BUDGET * 2); w_i32_gt_u(b);
     w_select(b); w_i32_ge_u(b);
     // A small helper cannot reclaim the caller's allocations. Defer to
     // an enclosing loop unless this frame grew the heap substantially.
     w_global_get(b, rt.g_heap_ptr); w_i64_extend_i32_u(b);
     w_local_get(b, floor); w_i64_extend_i32_u(b); w_i64_sub(b);
-    w_i64_const(b, GC_BUDGET); w_i64_ge_s(b); w_i32_and(b);
+    w_i64_const(b, GC_LOOP_BUDGET); w_i64_ge_s(b); w_i32_and(b);
     w_if(b, WT_VOID);
         w_local_get(b, floor); w_global_set(b, rt.g_gc_floor);
         for i in count + 1 {
@@ -136,14 +136,18 @@ fn gc_index(b: u8[>..]&, rt: const RtPlan&) {
     w_global_get(b, rt.g_gc_end); w_i32_const(b, 255 - rt.heap_start); w_i32_add(b);
     w_i32_const(b, 8); w_i32_shr_u(b); w_i32_const(b, 2); w_i32_shl(b);
     w_call(b, rt.fn_alloc_raw); w_local_set(b, 3);
+    // Local 5 tracks the live end. Cached blocks are marked here and
+    // never queued, so record their ends separately from the worklist.
+    w_i32_const(b, rt.heap_start); w_local_set(b, 5);
     w_i32_const(b, rt.heap_start); w_local_tee(b, 0); w_local_set(b, 2);
     w_block(b, WT_VOID); w_loop(b, WT_VOID);
         w_local_get(b, 0); w_global_get(b, rt.g_gc_end); w_i32_ge_u(b); w_br_if(b, 1);
         // The zone and locale caches contain binary data and no heap
         // references. They are referenced by static compressed records.
         w_local_get(b, 0); w_local_get(b, 0); w_i32_load(b, 0); w_i32_const(b, 7); w_i32_and(b);
-        w_i32_const(b, GC_CACHED); w_i32_eq(b); w_i32_store(b, 4);
+        w_i32_const(b, GC_CACHED); w_i32_eq(b); w_local_tee(b, 4); w_i32_store(b, 4);
         w_local_get(b, 0); gc_size(b, 0); w_i32_add(b); w_local_set(b, 1);
+        w_local_get(b, 4); w_if(b, WT_VOID); w_local_get(b, 1); w_local_set(b, 5); w_end(b);
         w_block(b, WT_VOID); w_loop(b, WT_VOID);
             w_local_get(b, 2); w_local_get(b, 1); w_i32_ge_u(b); w_br_if(b, 1);
             w_local_get(b, 3); w_local_get(b, 0); w_i32_store(b, 0);
@@ -243,6 +247,8 @@ fn gc_trace(b: u8[>..]&, wm: const WasmModule&, rt: const RtPlan&) {
         w_global_get(b, rt.g_gc_work); w_local_tee(b, 0); w_i32_const(b, 1); w_i32_eq(b); w_br_if(b, 1);
         w_local_get(b, 0); w_i32_load(b, 4); w_global_set(b, rt.g_gc_work);
         w_local_get(b, 0); gc_size(b, 0); w_i32_add(b); w_local_set(b, 1);
+        w_local_get(b, 1); w_local_get(b, 5); w_i32_gt_u(b);
+        w_if(b, WT_VOID); w_local_get(b, 1); w_local_set(b, 5); w_end(b);
         gc_trace_kind(b, rt);
         w_local_get(b, 3); w_i32_const(b, GC_WEAK_TABLE); w_i32_eq(b); w_br_if(b, 0);
         w_local_get(b, 3); w_i32_const(b, GC_WEAK_COLLECTION); w_i32_eq(b);
@@ -366,7 +372,10 @@ fn emit_gc(wm: WasmModule&, rt: const RtPlan&) {
     w_global_get(b, rt.g_gc_floor); w_i32_const(b, 0); w_i32_ne(b); w_global_set(b, rt.g_gc_requested);
     gc_index(b, rt);
     gc_trace(b, wm, rt);
-    gc_process_weak(b, rt);
+    // Loop checkpoints already traced weak edges strongly. The live
+    // end is known, so only a full collection needs the weak slot pass.
+    w_global_get(b, rt.g_gc_floor); w_i32_eqz(b);
+    w_if(b, WT_VOID); gc_process_weak(b, rt); w_end(b);
     gc_sweep(b, rt);
     w_i32_const(b, 0); w_global_set(b, rt.g_gc_reused);
     // A throwing cleanup callback must not disable later collections.

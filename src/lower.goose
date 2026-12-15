@@ -2764,6 +2764,23 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         return;
     }
     if s.kind == STMT_EXPR {
+        // Only a discarded compound assignment may keep the new string
+        // private. The normal read still checks the TDZ before the RHS.
+        let e = a.exprs[s.a];
+        if ctx.completion < 0 && e.kind == EXPR_ASSIGN && e.op == AOP_ADD &&
+           (e.flags & EF_PAT_TARGET) == 0 && a.exprs[e.a].kind == EXPR_IDENT &&
+           r.expr_with[e.a].len == 0 && r.expr_upval[e.a] < 0 && r.expr_binding[e.a] >= 0 {
+            let binding = r.bindings[r.expr_binding[e.a]];
+            if (binding.kind == BK_LET || binding.kind == BK_VAR) && !binding.is_global &&
+               !binding.captured && !binding.is_const && !binding.eval_decl {
+                ir_emit(ir, IR_LOCAL_GET, binding.slot, 1, 0);
+                if binding.is_tdz { ir_emit(ir, IR_CHECK_TDZ, 0, 0, 0); }
+                low_expr(lc, m, a, r, ir, ctx, e.b);
+                ir_emit(ir, IR_ADD, binding.slot + 1, 0, 0);
+                ir_emit(ir, IR_LOCAL_SET, binding.slot, 1, 0);
+                return;
+            }
+        }
         low_expr(lc, m, a, r, ir, ctx, s.a);
         if ctx.completion >= 0 { ir_emit(ir, IR_LOCAL_SET, ctx.completion, 0, 0); }
         else { ir_emit(ir, IR_POP, 0, 0, 0); }

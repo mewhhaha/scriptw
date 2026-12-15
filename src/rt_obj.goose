@@ -386,6 +386,47 @@ fn emit_rt_str_concat(wm: WasmModule&, rt: const RtPlan&) {
     wm_set_func_body(wm, rt.fn_str_concat, 7, 0, 0, b[..]);
 }
 
+// The caller owns a string only after this helper returned successfully.
+// Never return either argument directly, even for an empty prefix or suffix.
+// The allocation remains a normal flat string and can escape on any read.
+fn emit_rt_str_append(wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    var b: u8[>..] = [];
+    // 0 string, 1 RHS, 2 private flag then prefix pointer, 3..8 as in
+    // str_concat, 9 required bytes. Convert before touching the prefix.
+    w_is_objlike_local(b, 1);
+    w_if(b, WT_VOID); w_local_get(b, 1); w_i32_const(b, 0); w_call(b, rt.fn_to_prim); w_local_set(b, 1); w_end(b);
+    w_has_tag_local(b, 1, TAG_SYM);
+    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Cannot convert a Symbol value to a string"); w_end(b);
+    w_local_get(b, 1); w_call(b, rt.fn_to_str); w_i32_wrap_i64(b); w_local_tee(b, 3);
+    w_i32_load(b, 0); w_local_set(b, 5);
+    w_local_get(b, 0); w_i32_wrap_i64(b); w_i32_load(b, 0); w_local_tee(b, 4);
+    w_local_get(b, 5); w_i32_add(b); w_local_tee(b, 9);
+    w_i32_const(b, 2147483624); w_i32_gt_u(b);
+    w_if(b, WT_VOID); w_i32_const(b, 3); w_push_static_str(b, wm, rt, m, "Invalid string length"); w_call(b, rt.fn_throw_err); w_end(b);
+    w_local_get(b, 2); w_local_tee(b, 7);
+    w_if(b, WT_VOID);
+        // Subtract the collector and string headers from the block size.
+        w_local_get(b, 0); w_i32_wrap_i64(b); w_i32_const(b, 8); w_i32_sub(b);
+        w_i32_load(b, 0); w_i32_const(b, -8); w_i32_and(b); w_i32_const(b, 16); w_i32_sub(b);
+        w_local_get(b, 9); w_i32_ge_u(b);
+        w_if(b, WT_VOID); w_local_get(b, 0); w_i32_wrap_i64(b); w_local_set(b, 6); w_end(b);
+    w_end(b);
+    w_local_get(b, 0); w_i32_wrap_i64(b); w_local_set(b, 2);
+    w_local_get(b, 6); w_i32_eqz(b);
+    w_if(b, WT_VOID);
+        // Reserve spare space only for repeated appends. Keep the
+        // doubled capacity and both headers within signed Wasm32.
+        w_local_get(b, 9); w_local_get(b, 9); w_i32_const(b, 1073741812); w_i32_le_u(b);
+        w_local_get(b, 7); w_i32_and(b); w_i32_shl(b); w_i32_const(b, 8); w_i32_add(b); w_call(b, rt.fn_alloc); w_local_tee(b, 6);
+        w_i32_const(b, 8); w_i32_add(b);
+        w_local_get(b, 2); w_i32_const(b, 8); w_i32_add(b); w_local_get(b, 4); w_memory_copy(b);
+    w_end(b);
+    w_local_get(b, 6); w_local_get(b, 9); w_i32_store(b, 0);
+    w_concat_tail(b, rt);
+    w_local_get(b, 6); w_i64_extend_i32_u(b); w_i64_const(b, TAG_STR); w_i64_or(b);
+    wm_set_func_body(wm, rt.fn_str_append, 7, 0, 0, b[..]);
+}
+
 // Copy the second string (3, length 5) after the first (2, length 4)
 // into result 6. The first string may be the output buffer itself.
 // Locals 7 and 8 are scratch. The final length is 4 + 5.

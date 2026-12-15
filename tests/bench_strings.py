@@ -27,6 +27,17 @@ def workloads():
     for name, row in [("ids", ids), ("mixed", mixed), ("strings", list(map(str, ids)))]:
         yield name, row, 't.join(i % 2 ? "," : "|")', 4
 
+    # Build complete responses with incremental writes, including row setup.
+    yield "rows", 2000, """(function render(count) {
+        const rows = [];
+        for (let j=0; j<count; j++) rows.push({id:j, title:"Green tea 茶 " + j});
+        let html = "<ul>";
+        for (const row of rows) {
+            html += '<li data-id="' + row.id + '">' + row.title + '</li>';
+        }
+        return html + "</ul>";
+    })(t)""", 1
+
     escape = """t.split("&").join("&amp;").split("<").join("&lt;").split(">").join("&gt;").split('"').join("&quot;").split("'").join("&#39;")"""
     yield "clean", "green tea", escape, 120000
     yield "html", "<&>o\"'&bé" * 12, escape, 12000

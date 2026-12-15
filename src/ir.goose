@@ -19,6 +19,7 @@ const IR_TDZ_VAL: i64 = 8;
 const IR_POP: i64 = 10;
 const IR_DUP: i64 = 11;
 
+// For LOCAL_GET and LOCAL_SET, b = 1 brackets a discarded local += statement.
 const IR_LOCAL_GET: i64 = 15;   // a = local slot
 const IR_LOCAL_SET: i64 = 16;   // a = local slot (consumes value)
 const IR_LOCAL_TEE: i64 = 17;   // a = local slot (leaves value), b = guarded split/join pair count, c = replacement table offset
@@ -45,7 +46,7 @@ const IR_MAP_ARG: i64 = 36; // consume arguments object, a = index, b = paramete
 const IR_ARGUMENTS_OBJ: i64 = 35; // pushes arguments array-like object
 
 // Operators.
-const IR_ADD: i64 = 40;
+const IR_ADD: i64 = 40;        // a = destination slot + 1 for discarded local +=
 const IR_SUB: i64 = 41;
 const IR_MUL: i64 = 42;
 const IR_DIV: i64 = 43;
@@ -213,6 +214,7 @@ const NEED_FUNC: i64 = 128;
 const NEED_EXN: i64 = 256;
 const NEED_REALM: i64 = 512;
 const NEED_BIGINT: i64 = 1024;
+const NEED_LOCAL_APPEND: i64 = 134217728;
 const NEED_PROMISES: i64 = 67108864;
 const NEED_NORMALIZE: i64 = 33554432;
 const NEED_EXTENDED_GLOBALS: i64 = 4194304;
