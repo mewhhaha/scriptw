@@ -304,6 +304,96 @@ let s=0;for(let i=0;i<10000000;i++)s+=i;print(s);
 
 ### Standalone edge applications
 
+On 2026-12-15, `ccf48a46f` reduced six-app warm elapsed time by 2.7–3.0% and CPU time by 3.1% across two paired, single-CPU comparisons with `05d075fd2`. HTML and query improved most. On the shared host with unrestricted scheduling, warm time rose 2.7% in the first run and fell 0.8% in the repeat. Compilation to Wasm was quicker in both runs. Native build and launch timings changed direction. Wasm grew 0.15% and native executables grew 0.40%. Both Goose builds used the same local `goosew` (checkout `2ac9298`) and all three variants used the same optimized x64 `wtime-aot` (checkout `6946bfe6`). The reference was the archived release compiler with the Rust tree at `f5d970a78`. All native runs matched the six fixtures in the archived portable manifest on a Linux x64 Ryzen 7 7800X3D.
+
+The first comparison ran under heavy contention. The one-minute load average started at 55.90 and ended at 36.72. Middleware took 65.6% longer and query took 24.0% less time with the new compiler.
+
+| Six archived edge apps | Rust main | Goose `05d075fd2` | Goose `ccf48a46f` |
+|---|---:|---:|---:|
+| CLI JS to Wasm (ms) | 231.88 | 13.94 | 12.27 |
+| Direct Goose compiler (ms) | — | 11.79 | 10.14 |
+| JS to native (ms) | 350.69 | 95.34 | 107.31 |
+| Wasm bytes | 253,513 | 176,257 | 176,527 |
+| Native bytes | 547,418 | 359,316 | 360,753 |
+| Fresh launch with one batch (ms) | 3.063 | 2.443 | 2.571 |
+| Warm batch (µs) | 658.83 | 213.87 | 219.64 |
+
+The repeat used the same command after the load average fell to 25.87. It ended at 18.57. HTML took 14.7% less time and query took 10.1% less, while JSON API took 28.4% longer.
+
+| Six archived edge apps | Rust main | Goose `05d075fd2` | Goose `ccf48a46f` |
+|---|---:|---:|---:|
+| CLI JS to Wasm (ms) | 141.40 | 7.12 | 5.60 |
+| Direct Goose compiler (ms) | — | 5.08 | 3.88 |
+| JS to native (ms) | 174.62 | 29.71 | 27.73 |
+| Wasm bytes | 253,513 | 176,257 | 176,527 |
+| Native bytes | 547,418 | 359,316 | 360,753 |
+| Fresh launch with one batch (ms) | 1.009 | 0.626 | 0.624 |
+| Warm batch (µs) | 384.05 | 103.16 | 102.36 |
+
+Each table shows geometric means of per-app medians from one interleaved release run. Run `python3 tests/bench_standalone.py --previous /path/to/05d075fd2/build/bin/scriptw --rust /path/to/archived/scriptw` with the default counts. After one warm-up round, each app and compiler contributed nine CLI builds, seven optimized native builds, eighteen process launches and nine warm samples. Each Goose build also had nine direct compiler timings with byte-identical Wasm. All six current Wasm modules matched the manifest under Node.js v24.19.0 WASI.
+
+Warm samples time 500 calls after 50 warm-ups using Linux socket timestamps and exclude the final serialization. A batch handles 32 requests for HTML, 48 for nested results and 64 for the others. Fresh launches include the final serialization. The first two timing columns below use the lighter-load repeat. Each cell lists Rust, previous Goose and current Goose in that order.
+
+| App | Fresh launch (ms) | Warm batch (µs) | Separate launch check (µs) |
+|---|---:|---:|---:|
+| json-api | 1.459 / 0.869 / 0.708 | 378.4 / 115.2 / 147.9 | 2555 / 1662 / 1868 |
+| router | 0.761 / 0.473 / 0.460 | 232.9 / 55.3 / 55.0 | 1556 / 1182 / 916 |
+| query | 1.211 / 0.754 / 0.859 | 659.1 / 178.6 / 160.5 | 3207 / 2235 / 1236 |
+| middleware | 0.666 / 0.419 / 0.404 | 171.8 / 39.6 / 38.4 | 1611 / 1016 / 1169 |
+| html | 1.184 / 0.622 / 0.651 | 739.4 / 173.2 / 147.7 | 3712 / 2057 / 1839 |
+| nested-result | 0.999 / 0.745 / 0.804 | 434.9 / 154.7 / 155.5 | 3210 / 1528 / 2106 |
+
+For the separate launch check, precompile each app once per compiler, rotate app and compiler order for 62 rounds and discard the first two. Verify stdout after every launch. The geometric means were 2.501, 1.553, 1.457 ms respectively. This check ran shortly after the first comparison, while the host was busy. The launch difference was much smaller in the lighter-load repeat.
+
+A separate run measured child user plus system time using `getrusage(RUSAGE_CHILDREN)` around each process. It used five measured rounds after one warm-up, three native builds and the same rotating order. Previous and current Goose consumed 8.12 and 6.51 ms for the CLI build to Wasm, 88.73 and 88.84 ms across all threads for a native build, and 165.24 and 168.20 µs per batch including startup and final output amortized over all 550 calls. Both three-way comparisons use elapsed time.
+
+For a paired comparison, pin both Goose variants to logical CPU 3, rotate the six apps and alternate compiler order on each of 18 rounds. Discard two warm-up rounds. With the same socket timing and output checks, the geometric mean fell from 152.34 to 147.83 µs (3.0% lower). CPU time across the whole process divided by 550 calls fell from 144.18 to 139.67 µs (3.1% lower). The table shows elapsed time on CPU 3.
+
+On logical CPU 6 the same procedure gave 92.37 and 89.86 µs elapsed (2.7% lower) and 94.25 and 91.36 µs CPU time (3.1% lower). Elapsed time improved most on HTML (14.3%) and query (7.8%). JSON API took 2.7% longer, router 2.8% longer, middleware 0.2% longer and nested results 1.3% longer. The differences in absolute time between CPUs illustrate how much the shared host varied.
+
+| App | Previous Goose (µs) | New Goose (µs) | Change |
+|---|---:|---:|---:|
+| json-api | 152.22 | 156.43 | +2.8% |
+| router | 86.55 | 82.33 | -4.9% |
+| query | 240.95 | 234.60 | -2.6% |
+| middleware | 59.19 | 57.30 | -3.2% |
+| html | 283.31 | 248.63 | -12.2% |
+| nested-result | 234.81 | 242.49 | +3.3% |
+
+The compiler combines literal ASCII `split` and `join` chains in reverse order so a later substitution also applies to earlier output. It keeps the original calls for changed methods and non-string receivers. Each compiled group covers at most 16 pairs, bounds newly composed data to 4 KiB and reserves a 1 KiB lookup table in linear memory. Only populated entries are serialized. JSON parsing now allocates one destination per escaped string. URI decoding copies ordinary ASCII runs and can return an unchanged input directly. Both decoders share hexadecimal and surrogate handling.
+
+The runtime reserves another 4 KiB for 256 write-once string slots. Strings of one to eight bytes can share storage after a length and byte comparison. A collision uses normal heap allocation. Instrumented builds counted calls to the allocator from the string copy, concatenation, split/join, JSON string decoding and URI helpers for one batch including the final output. These counts exclude other allocations and the size of static storage.
+
+| Application | Previous allocations | New allocations |
+|---|---:|---:|
+| JSON API | 584 | 41 |
+| Router | 407 | 154 |
+| Query | 1,176 | 323 |
+| Middleware | 226 | 58 |
+| HTML | 2,596 | 1,123 |
+| Nested results | 504 | 109 |
+
+The focused string benchmark improved in all 12 cases. CPU time dropped 30.6% for plain JSON parsing, 89.6% for escape-heavy JSON, 77.5% for the HTML replacement chain and 15.6–63.1% for URI decoding.
+
+To reproduce the separate string measurements, run `python3 tests/bench_strings.py --previous /path/to/05d075fd2/build/bin/scriptw --cpu 5`. Each row shows median child user plus system milliseconds for a whole process. The benchmark alternates the order of the two optimized native builds over 16 rounds, omits the first two and checks every output against Node.js. The cases run different iteration counts, so compare columns within each row.
+
+| Case | Previous Goose (ms) | New Goose (ms) | Change |
+|---|---:|---:|---:|
+| `plain` | 8.29 | 5.75 | -30.6% |
+| `escape` | 19.19 | 2.00 | -89.6% |
+| `tiny` | 5.53 | 3.39 | -38.7% |
+| `uni` | 13.20 | 1.99 | -84.9% |
+| `clean` | 9.45 | 4.37 | -53.7% |
+| `html` | 55.46 | 12.50 | -77.5% |
+| `cascade` | 39.61 | 16.95 | -57.2% |
+| `plainuri` | 10.43 | 3.85 | -63.1% |
+| `early` | 13.23 | 6.37 | -51.8% |
+| `late` | 12.46 | 5.88 | -52.9% |
+| `dense` | 8.01 | 5.76 | -28.1% |
+| `uniuri` | 4.79 | 4.04 | -15.6% |
+
+#### Earlier JSON streaming comparison
+
 On 2026-12-14, the Linux x64 comparison used a Ryzen 7 7800X3D, release compilers, `goosew` v2026.6-2 and the same optimized `wtime-aot` v0.15.0 x64 backend. The Rust checkout had an identical source tree to `f5d970a78`. Read the six execution entries and their expected stdout from `crates/scriptw-cli/tests/fixtures/edge_rendering/portable-manifest.json` at that revision using `git show`. All native results matched byte for byte.
 
 On 2026-12-14, `1f9f70c1a` reduced warm time by 5.5% across the six apps compared with `14bf40846`. Nested results took 26.9% less time. Query took 30.4% longer in this run, a slowdown that did not recur in either paired check. Wasm grew by 0.43% and native executables by 0.38%. Compiling to Wasm took 5.5% less elapsed time and building a native executable took 7.5% longer. The CPU measurements moved in the opposite direction for both builds, so the evidence for a compile speed change is weak.
@@ -515,6 +605,22 @@ Run `python3 tests/bench_standalone.py` from a release checkout on Linux x64 wit
 The measurements rotated compiler order per app and round. Each run discarded one round, then measured nine CLI and direct Wasm builds, seven optimized native builds, eighteen process launches and nine warm samples per app and compiler. Pool the samples from all three runs before taking medians. Warm measurements use Linux kernel timestamps on a local datagram socket for the two output markers. The compiler alone took 3.85 ms on Goose, down from 5.28 ms. Its output matched the public CLI.
 
 The compiler prunes unreachable builtin families and separates Unicode case conversion from normalization. Named reads validate cached property slots on each access. Direct array appends check the receiver and its prototypes. JSON serialization snapshots keys on ordinary records and reads each value when visited, so callbacks can still change later values.
+
+#### String processing checks
+
+At `ccf48a46f`, type checking and both builds passed. All 284 suite checks passed, including 201 differential cases on native and portable WASI. All 15 CLI, embedding and linker tests passed. On 2026-12-15, Linux x64 `wtime-aot` from checkout `6946bfe6` with `--baseline` passed 1,036/1,036 JSON, split, join and URI codec executions across 518 files and 681/681 string, RegExp, proxy and array executions across 342 files. Both pinned Test262 subsets ran at `6a4268a93` in both applicable modes. Each reported zero failures, unsupported cases or timeouts.
+
+```sh
+mkdir -p build/perf9
+cases=built-ins/JSON,built-ins/String/prototype/split,built-ins/Array/prototype/join
+cases="$cases,built-ins/encodeURI,built-ins/encodeURIComponent,built-ins/decodeURI,built-ins/decodeURIComponent"
+cases="$cases,annexB/built-ins/escape,annexB/built-ins/unescape"
+python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 6 --timeout 30 --json build/perf9/strings.json
+cases=built-ins/String/prototype/slice,built-ins/String/prototype/match,built-ins/String/prototype/search
+cases="$cases,built-ins/String/prototype/replace,built-ins/String/prototype/replaceAll,built-ins/RegExp/prototype/Symbol.split"
+cases="$cases,built-ins/Proxy/get,built-ins/Proxy/revocable,built-ins/Array/isArray"
+python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 6 --timeout 30 --json build/perf9/services.json
+```
 
 #### JSON streaming checks
 
