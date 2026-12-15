@@ -931,6 +931,58 @@ print(JSON.stringify(strings.map(s => ("!"+s+"!").slice(1,-1))));
         False,
     ),
     (
+        "literal_replace_all_guard_and_boundaries",
+        r"""
+function map(s) {
+  return s.replaceAll("a", "ab!").replaceAll("b", "aa").replaceAll("a", "x");
+}
+for (const s of ["", "nothing", "aaab", "茶a\ud800b\udc00", "🙂", "\0aa"])
+  print(JSON.stringify(map(s)));
+for (let n=0; n<18; n++) {
+  const s = "z".repeat(n) + "ababbaba\0aba";
+  print(s.indexOf("aba"), s.indexOf("aba",n+1), s.indexOf("ba",n+7),
+        s.replaceAll("aba", "<>"), s.replace("aba", "x"), s.replaceAll("ba", ""));
+}
+print("\ud800-\udc00".replaceAll("-","") === "𐀀");
+print("a+a".replaceAll("a","$&!").replaceAll("+","$$"));
+print("aaa".replaceAll("a", (x,i) => i), "a".replaceAll("", "-"));
+const log = [];
+const search = { toString(){log.push("search"); return "cat";} };
+const value = { toString(){log.push("value"); return "dog";} };
+print("catcat".replaceAll(search, value),log.join());
+const saved = String.prototype.replaceAll;
+Object.defineProperty(String.prototype, "replaceAll", {
+  configurable:true, get(){
+    Object.defineProperty(String.prototype,"replaceAll",{value:saved,configurable:true,writable:true});
+    return function(){ return "abc"; };
+  }
+});
+print(map("abc"),map("abc"));
+const pattern = { [Symbol.replace](s,r) { return s + ":" + r; } };
+print("abc".replaceAll(pattern,"!"), "x".replace(pattern,"t"));
+print(map("abc"));
+""",
+        False,
+    ),
+    (
+        "json_flat_record_and_observable_fallback",
+        r"""
+function show(a,b,c) { return JSON.stringify({a,b,c}); }
+print(show(undefined, Symbol(), false), show("a\nb", -0, Infinity));
+print(show("茶".repeat(90), null, 2.5), show(1,{toJSON(){return "nested";}},3));
+const obj = {a:"x", b:42, c:true};
+print(JSON.stringify(obj));
+Object.defineProperty(obj,"a",{get(){ delete obj.c; return "get"; }});
+print(JSON.stringify(obj));
+try { show(1,2n,3); } catch (e) { print(e.name); }
+Object.prototype.toJSON = function(){return "inherited";};
+print(show(1,2,3));
+delete Object.prototype.toJSON;
+print(show(1,2,3));
+""",
+        False,
+    ),
+    (
         "literal_split_join_and_prototype_effects",
         r"""
 function transform(s) {

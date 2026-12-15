@@ -1213,6 +1213,7 @@ root struct RtPlan {
     hex_digits: i64 = 0,
     fn_encode_point: i64 = -1,
     fn_split_join_guard: i64 = -1,
+    fn_replace_all_guard: i64 = -1,
     fn_replace_map: i64 = -1,
     fn_str_alloc: i64 = -1,
     fn_str_concat: i64 = -1,

@@ -22,7 +22,7 @@ const IR_DUP: i64 = 11;
 // For LOCAL_GET and LOCAL_SET, b = 1 brackets a discarded local += statement.
 const IR_LOCAL_GET: i64 = 15;   // a = local slot
 const IR_LOCAL_SET: i64 = 16;   // a = local slot (consumes value)
-const IR_LOCAL_TEE: i64 = 17;   // a = local slot (leaves value), b = guarded split/join pair count, c = replacement table offset
+const IR_LOCAL_TEE: i64 = 17;   // a = local slot (leaves value), b = instruction count of guarded replacements, c = replacement table offset
 const IR_CELL_NEW: i64 = 18;    // b = private group size or 0 for one cell, consumes init val -> pushes i64(cell_ptr)
 const IR_CELL_GET: i64 = 19;    // a = local slot holding cell ptr -> pushes JSVal
 const IR_CELL_SET: i64 = 20;    // a = local slot holding cell ptr, consumes val
@@ -220,6 +220,7 @@ const NEED_NORMALIZE: i64 = 33554432;
 const NEED_EXTENDED_GLOBALS: i64 = 4194304;
 const NEED_COLLECTIONS: i64 = 8388608;
 const NEED_MATH: i64 = 16777216;
+const NEED_REPLACE_ALL: i64 = 268435456;
 const NEED_SPLIT_JOIN: i64 = 2097152;
 const NEED_REGEX: i64 = 2048;
 const NEED_INTL_GLOBALS: i64 = 262144;
@@ -273,6 +274,7 @@ struct IrLiteral {
 }
 
 struct IrReplacement {
+    replace_all: bool = false,
     byte: i64 = 0,
     atom: i64 = 0,
 }

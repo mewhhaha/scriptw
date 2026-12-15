@@ -595,7 +595,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     if is_gen { gen_prologue(b, rt, plan, js_loc_base, f.local_count + plan.max_depth); }
     var try_catch_stack: i64[>..] = [];
 
-    var split_end: i64 = -1;
+    var replacement_end: i64 = -1;
     var i: i64 = 0;
     while i < f.ops_len {
         let op = ir.ops[f.ops_start + i];
@@ -612,13 +612,14 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         }
         // Each successful replacement returns another primitive string.
         // No JS executes between pairs, so one guard covers the whole chain.
-        if !is_gen && split_end < 0 && c == IR_LOCAL_TEE && op.b > 0 {
-            w_local_tee(b, T0); w_call(b, rt.fn_split_join_guard);
+        if !is_gen && replacement_end < 0 && c == IR_LOCAL_TEE && op.b > 0 {
+            let guard_fn = if ir.replacements[op.c].replace_all { rt.fn_replace_all_guard } else { rt.fn_split_join_guard };
+            w_local_tee(b, T0); w_call(b, guard_fn);
             w_if(b, WT_I64);
                 w_local_get(b, T0);
                 w_i32_const(b, cg_replace_map(wm, rt, m, ir, op.c));
                 w_call(b, rt.fn_replace_map);
-                split_end = i - 1 + op.b * 10;
+                replacement_end = i - 1 + op.b;
             w_else(b);
                 w_local_get(b, T0);
         }
@@ -1941,7 +1942,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         } else if c == IR_PROMISE_REJECT {
             w_call(b, rt.fn_promise_reject_val);
         }
-        if i == split_end { w_end(b); split_end = -1; }
+        if i == replacement_end { w_end(b); replacement_end = -1; }
     }
 
     if is_gen { w_end(b); w_end(b); }
@@ -2390,6 +2391,11 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_encode_point = wm_reserve_func(wm, rt.ty_i32_i32_i32);
     if (ir.needs & NEED_SPLIT_JOIN) != 0 {
         rt.fn_split_join_guard = wm_reserve_func(wm, rt.ty_i64_i32);
+    }
+    if (ir.needs & NEED_REPLACE_ALL) != 0 {
+        rt.fn_replace_all_guard = wm_reserve_func(wm, rt.ty_i64_i32);
+    }
+    if (ir.needs & (NEED_REPLACE_ALL | NEED_SPLIT_JOIN)) != 0 {
         rt.fn_replace_map = wm_reserve_func(wm, ty_i64_i32_i64);
     }
     rt.fn_str_alloc = wm_reserve_func(wm, ty_i32_i32_i64);
@@ -2688,7 +2694,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_throw_unsupported_eval(wm, rt, m);
     emit_rt_check_tdz(wm, rt, m);
 
-    if rt.fn_replace_map >= 0 { emit_rt_split_join(wm, rt, m); }
+    if rt.fn_replace_map >= 0 { emit_rt_replacement_map(wm, rt, m); }
     emit_rt_str_alloc(wm, rt);
     rt.intl_globals = (ir.needs & NEED_INTL_GLOBALS) != 0;
     rt.locale_methods = (ir.needs & NEED_LOCALE_METHODS) != 0;

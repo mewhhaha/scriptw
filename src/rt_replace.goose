@@ -157,6 +157,69 @@ fn repl_collect(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_end(b); w_end(b);
 }
 
+// Copy the unmatched input range [cursor, end) and advance the output.
+fn repl_copy_gap(b: u8[>..]&, end: i64) {
+    w_local_get(b, 13);
+    w_local_get(b, 15); w_i32_wrap_i64(b); w_local_get(b, 8); w_i32_add(b); w_i32_const(b, 8); w_i32_add(b);
+    w_local_get(b, end); w_local_get(b, 8); w_i32_sub(b); w_local_tee(b, 14); w_memory_copy(b);
+    w_local_get(b, 13); w_local_get(b, 14); w_i32_add(b); w_local_set(b, 13);
+}
+
+// A literal replacement needs neither UTF-16 offsets nor capture arrays.
+// Delegate hooks and string conversions have already run. An ASCII match
+// cannot split a scalar, and a nonempty ASCII insertion separates any
+// lone surrogates. Deletion on non-ASCII input uses the full join path.
+fn repl_literal(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_block(b, WT_VOID);
+        rx_eq(b, 0, BI_REGEX_REPLACE); w_br_if(b, 0);
+        w_local_get(b, 16); w_i32_wrap_i64(b); w_i32_load(b, 0); w_local_tee(b, 7); w_i32_eqz(b); w_br_if(b, 0);
+        for i in 2 {
+            w_local_get(b, 16 + 4*i); w_i32_wrap_i64(b); w_call(b, rt.fn_ascii); w_i32_eqz(b); w_br_if(b, 0);
+        }
+        rx_contains(b, wm, rt, m, 20, "$"); w_br_if(b, 0);
+        w_local_get(b, 20); w_i32_wrap_i64(b); w_i32_load(b, 0); w_local_tee(b, 10); w_i32_eqz(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 15); w_i32_wrap_i64(b); w_call(b, rt.fn_ascii); w_i32_eqz(b); w_br_if(b, 1);
+        w_end(b);
+
+        // Count non-overlapping matches, then write one exact allocation.
+        // 5 input bytes, 6 match, 7 needle bytes, 8 cursor, 9 count,
+        // 10 insertion bytes, 12 output, 13 destination, 14 gap, 26 size.
+        w_local_get(b, 15); w_i32_wrap_i64(b); w_i32_load(b, 0); w_local_set(b, 5);
+        for pass in 2 {
+            rx_const(b, 8, 0);
+            w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                w_local_get(b, 15); w_i32_wrap_i64(b); w_local_get(b, 16); w_i32_wrap_i64(b);
+                w_local_get(b, 8); w_call(b, rt.fn_str_index_of); w_local_tee(b, 6);
+                w_i32_const(b, -1); w_i32_eq(b); w_br_if(b, 1);
+                if pass == 0 { rx_step(b, 9, 1); }
+                else {
+                    repl_copy_gap(b, 6);
+                    w_local_get(b, 13); w_local_get(b, 20); w_i32_wrap_i64(b); w_i32_const(b, 8); w_i32_add(b);
+                    w_local_get(b, 10); w_memory_copy(b);
+                    w_local_get(b, 13); w_local_get(b, 10); w_i32_add(b); w_local_set(b, 13);
+                }
+                w_local_get(b, 6); w_local_get(b, 7); w_i32_add(b); w_local_set(b, 8);
+                rx_eq(b, 0, BI_STR_REPLACE_ALL); w_br_if(b, 0);
+            w_end(b); w_end(b);
+            if pass == 0 {
+                w_local_get(b, 9); w_i32_eqz(b);
+                w_if(b, WT_VOID); w_local_get(b, 15); w_return(b); w_end(b);
+                w_local_get(b, 10); w_local_get(b, 7); w_i32_sub(b); w_i64_extend_i32_s(b);
+                w_local_get(b, 9); w_i64_extend_i32_u(b); w_i64_mul(b);
+                w_local_get(b, 5); w_i64_extend_i32_u(b); w_i64_add(b); w_local_tee(b, 26);
+                w_i64_const(b, 2147483639); w_i64_gt_u(b);
+                w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Invalid string length"); w_end(b);
+                w_local_get(b, 26); w_i32_wrap_i64(b); w_i32_const(b, 8); w_i32_add(b);
+                w_call(b, rt.fn_alloc); w_local_tee(b, 12); w_local_get(b, 26); w_i32_wrap_i64(b); w_i32_store(b, 0);
+                rx_add(b, 12, 8); w_local_set(b, 13);
+            }
+        }
+        repl_copy_gap(b, 5);
+        w_local_get(b, 12); w_i64_extend_i32_u(b); w_i64_const(b, TAG_STR); w_i64_or(b); w_return(b);
+    w_end(b);
+}
+
 fn repl_find(b: u8[>..]&, rt: const RtPlan&) {
     w_local_get(b, 16); w_i32_wrap_i64(b); w_i32_const(b, 0); w_call(b, rt.fn_rx_units); w_local_set(b, 12);
     rx_load(b, 12, 0, 7);
@@ -224,7 +287,10 @@ fn emit_rt_replace(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 16); rx_string(b, wm, rt, m, 16);
     w_end(b);
     w_bi_arg(b, 1); w_local_set(b, 20); w_has_tag_local(b, 20, TAG_FN); w_i32_eqz(b);
-    w_if(b, WT_VOID); w_local_get(b, 20); rx_string(b, wm, rt, m, 20); w_end(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 20); rx_string(b, wm, rt, m, 20);
+        repl_literal(b, wm, rt, m);
+    w_end(b);
     w_local_get(b, 15); w_i32_wrap_i64(b); w_i32_const(b, 0); w_call(b, rt.fn_rx_units); w_local_set(b, 10);
     rx_load(b, 10, 0, 5); w_i32_const(b, 4); w_call(b, rt.fn_new_arr); w_local_set(b, 17);
     w_bi_case(b, BI_REGEX_REPLACE); repl_collect(b, wm, rt, m);

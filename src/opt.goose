@@ -392,11 +392,32 @@ fn opt_split_join(m: const Model&, ir: const IrModule&, pos: i64) -> bool {
     return true;
 }
 
+// Single-byte search strings have no overlapping matches. Reject
+// substitution templates and boundaries that can combine surrogates.
+fn opt_replace_all(m: const Model&, ir: const IrModule&, pos: i64) -> bool {
+    let prop = ir.ops[pos+1];
+    let search = ir.ops[pos+3];
+    let subst = ir.ops[pos+4];
+    let call = ir.ops[pos+5];
+    if ir.ops[pos].code != IR_LOCAL_TEE || prop.code != IR_PROP_GET || prop.c != 0 ||
+       prop.a >= PRIVATE_KEY || ir.ops[pos+2].code != IR_LOCAL_GET ||
+       ir.ops[pos+2].a != ir.ops[pos].a || search.code != IR_STR || search.a >= PRIVATE_KEY ||
+       subst.code != IR_STR || subst.a >= PRIVATE_KEY || call.code != IR_CALL ||
+       call.a != 2 || call.b != 0 || model_atom_bytes(m, prop.a) != "replaceAll" { return false; }
+    let key = model_atom_bytes(m, search.a);
+    let text = model_atom_bytes(m, subst.a);
+    if key.len != 1 || key[0] >= 128 || text.len == 0 || text[0] >= 128 || text[text.len-1] >= 128 { return false; }
+    for ch in text { if ch == '$' { return false; } }
+    return true;
+}
+
 // A replacement emitted by an earlier pair is itself input to all later
 // pairs. Compose from right to left, including repeated separators. Stop
 // at a budget boundary so expanding chains cannot blow up compiler memory.
 // Each group still has a complete ordinary call sequence for the slow path.
-fn opt_replacements(m: Model&, ir: IrModule&, start: i64, end: i64) {
+fn opt_replacements(m: Model&, ir: IrModule&, start: i64, end: i64, replace_all: bool) {
+    let stride: i64 = if replace_all { 6 } else { 10 };
+    let subst: i64 = if replace_all { 4 } else { 8 };
     var limit = end;
     while limit > start {
         var table: i64[>..] = [];
@@ -404,10 +425,10 @@ fn opt_replacements(m: Model&, ir: IrModule&, start: i64, end: i64) {
         var bytes: u8[>..] = [];
         var pos = limit;
         var budget: i64 = 4096;
-        while pos > start && limit - pos < 160 {
-            let at = pos - 10;
+        while pos > start && limit - pos < 16 * stride {
+            let at = pos - stride;
             let key = model_atom_bytes(m, ir.ops[at + 3].a)[0] as! i64;
-            let atom = ir.ops[at + 8].a;
+            let atom = ir.ops[at + subst].a;
             var mapped = atom;
             if pos < limit {
                 bytes.clear();
@@ -430,17 +451,17 @@ fn opt_replacements(m: Model&, ir: IrModule&, start: i64, end: i64) {
             table[key] = mapped + 1;
             pos = at;
         }
-        ir.ops[pos].b = (limit - pos) / 10;
+        ir.ops[pos].b = limit - pos;
         ir.ops[pos].c = ir.replacements.len;
         for key in 128 {
             if table[key] > 0 {
-                ir.replacements.push(IrReplacement { byte: key, atom: table[key] - 1 });
+                ir.replacements.push(IrReplacement { replace_all: replace_all, byte: key, atom: table[key] - 1 });
             }
         }
         ir.replacements.push(IrReplacement { byte: -1 });
         limit = pos;
     }
-    ir.needs |= NEED_SPLIT_JOIN;
+    ir.needs |= if replace_all { NEED_REPLACE_ALL } else { NEED_SPLIT_JOIN };
 }
 
 // Empty Function constructors occupy the last four function IDs. Only
@@ -495,7 +516,10 @@ fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool, test_host: bool) {
             if pos < next || ir.ops[pos].code != IR_LOCAL_TEE { continue; }
             next = pos;
             while next + 10 <= f.ops_start + f.ops_len && opt_split_join(m, ir, next) { next += 10; }
-            if next > pos { opt_replacements(m, ir, pos, next); }
+            if next > pos { opt_replacements(m, ir, pos, next, false); continue; }
+            while next + 6 <= f.ops_start + f.ops_len && opt_replace_all(m, ir, next) { next += 6; }
+            // Single calls already use byte search without a lookup table.
+            if next - pos >= 12 { opt_replacements(m, ir, pos, next, true); }
         }
     }
     // Shared empty bodies are reachable only through a constructor.

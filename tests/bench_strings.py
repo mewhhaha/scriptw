@@ -38,6 +38,12 @@ def workloads():
         return html + "</ul>";
     })(t)""", 1
 
+    html_replace = """t.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;")"""
+    yield "replText", "Green tea and Cake " * 200, html_replace, 70
+    yield "replHTML", 'Green tea 茶 & "cake" <b>ok</b> ' * 120, html_replace, 12
+    yield "replShort", "Ada & Zoë", html_replace, 6000
+    yield "lines", "Tea 茶\r\nCake\r\n" * 200, r't.replaceAll("\r\n","\n")', 40
+
     escape = """t.split("&").join("&amp;").split("<").join("&lt;").split(">").join("&gt;").split('"').join("&quot;").split("'").join("&#39;")"""
     yield "clean", "green tea", escape, 120000
     yield "html", "<&>o\"'&bé" * 12, escape, 12000

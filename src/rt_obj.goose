@@ -301,27 +301,43 @@ fn emit_rt_str_alloc(wm: WasmModule&, rt: RtPlan&) {
 }
 
 // Inspect own data descriptors without invoking getters. A replacement,
-// proxy or foreign intrinsic needs normal dispatch. Literal separators
-// are primitive and split consults Symbol.split only on objects.
-fn emit_rt_split_join(wm: WasmModule&, rt: RtPlan&, m: Model&) {
+// proxy or foreign intrinsic needs normal dispatch.
+fn w_replacement_guard(b: u8[>..]&, rt: const RtPlan&, method: i64) {
+    w_local_tee(b, 1); w_i32_load(b, 32); w_i32_const(b, PDF_ACCESSOR | PDF_DELETED); w_i32_and(b); w_br_if(b, 0);
+    w_local_get(b, 1); w_i64_load(b, 8); w_local_set(b, 0);
+    w_has_tag_local(b, 0, TAG_FN); w_i32_eqz(b); w_br_if(b, 0);
+    w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 1); w_i32_load(b, 0);
+    w_i32_const(b, OK_FN); w_i32_ne(b); w_br_if(b, 0);
+    w_local_get(b, 1); w_i32_load(b, 36); w_i32_const(b, method);
+    w_i32_ne(b); w_br_if(b, 0);
+    w_local_get(b, 1); w_i32_load(b, 52); w_global_get(b, rt.g_realm); w_i32_ne(b); w_br_if(b, 0);
+}
+
+fn emit_rt_replacement_map(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
-    w_block(b, WT_VOID);
-        w_has_tag_local(b, 0, TAG_STR); w_i32_eqz(b); w_br_if(b, 0);
-        for k in 2 {
-            w_global_get(b, if k == 0 { rt.g_str_proto } else { rt.g_arr_proto }); w_i32_load(b, 8);
-            w_global_get(b, if k == 0 { rt.g_split_offset } else { rt.g_join_offset }); w_i32_add(b);
-            w_local_tee(b, 1); w_i32_load(b, 32); w_i32_const(b, PDF_ACCESSOR | PDF_DELETED); w_i32_and(b); w_br_if(b, 0);
-            w_local_get(b, 1); w_i64_load(b, 8); w_local_set(b, 0);
-            w_has_tag_local(b, 0, TAG_FN); w_i32_eqz(b); w_br_if(b, 0);
-            w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 1); w_i32_load(b, 0);
-            w_i32_const(b, OK_FN); w_i32_ne(b); w_br_if(b, 0);
-            w_local_get(b, 1); w_i32_load(b, 36); w_i32_const(b, if k == 0 { BI_STR_SPLIT } else { BI_ARR_JOIN });
-            w_i32_ne(b); w_br_if(b, 0);
-            w_local_get(b, 1); w_i32_load(b, 52); w_global_get(b, rt.g_realm); w_i32_ne(b); w_br_if(b, 0);
-        }
-        w_i32_const(b, 1); w_return(b);
-    w_end(b); w_i32_const(b, 0);
-    wm_set_func_body(wm, rt.fn_split_join_guard, 1, 0, 0, b[..]);
+    for kind in 2 {
+        let guard_fn = if kind == 0 { rt.fn_split_join_guard } else { rt.fn_replace_all_guard };
+        if guard_fn < 0 { continue; }
+        b.clear();
+        w_block(b, WT_VOID);
+            w_has_tag_local(b, 0, TAG_STR); w_i32_eqz(b); w_br_if(b, 0);
+            if kind == 0 {
+                for k in 2 {
+                    w_global_get(b, if k == 0 { rt.g_str_proto } else { rt.g_arr_proto }); w_i32_load(b, 8);
+                    w_global_get(b, if k == 0 { rt.g_split_offset } else { rt.g_join_offset }); w_i32_add(b);
+                    w_replacement_guard(b, rt, if k == 0 { BI_STR_SPLIT } else { BI_ARR_JOIN });
+                }
+            } else {
+                // Only object search values consult Symbol.replace.
+                // All separators in the composition are string literals.
+                w_global_get(b, rt.g_str_proto); w_push_static_str(b, wm, rt, m, "replaceAll");
+                w_call(b, rt.fn_prop_find_own); w_local_tee(b, 1); w_i32_eqz(b); w_br_if(b, 0);
+                w_local_get(b, 1); w_replacement_guard(b, rt, BI_STR_REPLACE_ALL);
+            }
+            w_i32_const(b, 1); w_return(b);
+        w_end(b); w_i32_const(b, 0);
+        wm_set_func_body(wm, guard_fn, 1, 0, 0, b[..]);
+    }
 
     // ASCII substitutions are nonempty and cannot create surrogate
     // pairs at their boundaries. Accumulate expansion in i64 before
@@ -565,39 +581,55 @@ fn emit_rt_str_slice(wm: WasmModule&, rt: const RtPlan&) {
 // rt_str_index_of(hay_ptr: i32, needle_ptr: i32, from: i32) -> i32 (-1 if not found)
 fn emit_rt_str_index_of(wm: WasmModule&, rt: const RtPlan&) {
     var b: u8[>..] = [];
-    // params: 0=hay, 1=needle, 2=from; locals i32: 3=hlen, 4=nlen, 5=i, 6=j, 7=ok
+    // Byte offsets for internal strings. The public indexOf caller checks
+    // ASCII before using a byte position as a UTF-16 index.
+    // 0 haystack, 1 needle, 2 position, 3 last possible start, 4 size,
+    // 5 first byte, 6 matched bytes, 7 repeated byte, 8 word/mask.
     w_local_get(b, 0); w_i32_load(b, 0); w_local_set(b, 3);
     w_local_get(b, 1); w_i32_load(b, 0); w_local_set(b, 4);
     w_local_get(b, 2); w_i32_const(b, 0); w_i32_lt_s(b);
     w_if(b, WT_VOID); w_i32_const(b, 0); w_local_set(b, 2); w_end(b);
     w_local_get(b, 4); w_i32_eqz(b);
     w_if(b, WT_VOID);
-        w_local_get(b, 2); w_local_get(b, 3); w_local_get(b, 2); w_local_get(b, 3); w_i32_lt_s(b); w_select(b);
+        w_local_get(b, 2); w_local_get(b, 3); w_local_get(b, 2); w_local_get(b, 3); w_i32_lt_u(b); w_select(b);
         w_return(b);
     w_end(b);
-    w_local_get(b, 2); w_local_set(b, 5);
-    w_block(b, WT_VOID);
-    w_loop(b, WT_VOID);
-        w_local_get(b, 5); w_local_get(b, 4); w_i32_add(b); w_local_get(b, 3); w_i32_gt_u(b); w_br_if(b, 1);
-        w_i32_const(b, 1); w_local_set(b, 7);
-        w_i32_const(b, 0); w_local_set(b, 6);
-        w_block(b, WT_VOID);
+    w_local_get(b, 4); w_local_get(b, 3); w_i32_gt_u(b);
+    w_if(b, WT_VOID); w_i32_const(b, -1); w_return(b); w_end(b);
+    w_local_get(b, 3); w_local_get(b, 4); w_i32_sub(b); w_local_set(b, 3);
+    w_local_get(b, 1); w_i32_load8_u(b, 8); w_local_tee(b, 5);
+    w_i64_extend_i32_u(b); w_i64_const(b, 72340172838076673); w_i64_mul(b); w_local_set(b, 7);
+    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+        w_local_get(b, 2); w_local_get(b, 3); w_i32_gt_u(b); w_br_if(b, 1);
+        w_local_get(b, 3); w_local_get(b, 2); w_i32_sub(b); w_i32_const(b, 7); w_i32_ge_u(b);
+        w_if(b, WT_VOID);
+            // The first zero byte in the XOR is the first candidate.
+            // Borrows can set later mask bits, so consume only that one.
+            w_local_get(b, 0); w_local_get(b, 2); w_i32_add(b); w_i64_load(b, 8);
+            w_local_get(b, 7); w_i64_xor(b); w_local_tee(b, 8);
+            w_i64_const(b, 72340172838076673); w_i64_sub(b);
+            w_local_get(b, 8); w_i64_const(b, -1); w_i64_xor(b); w_i64_and(b);
+            w_i64_const(b, -9187201950435737472); w_i64_and(b); w_local_tee(b, 8);
+            w_i64_eqz(b); w_if(b, WT_VOID); big_step(b, 2, 8); w_br(b, 2); w_end(b);
+            w_local_get(b, 2); w_local_get(b, 8); w_i64_ctz(b); w_i32_wrap_i64(b);
+            w_i32_const(b, 3); w_i32_shr_u(b); w_i32_add(b); w_local_set(b, 2);
+        w_else(b);
+            w_local_get(b, 0); w_local_get(b, 2); w_i32_add(b); w_i32_load8_u(b, 8);
+            w_local_get(b, 5); w_i32_ne(b);
+            w_if(b, WT_VOID); big_step(b, 2, 1); w_br(b, 2); w_end(b);
+        w_end(b);
+        w_i32_const(b, 1); w_local_set(b, 6);
         w_loop(b, WT_VOID);
-            w_local_get(b, 6); w_local_get(b, 4); w_i32_ge_u(b); w_br_if(b, 1);
-            w_local_get(b, 0); w_local_get(b, 5); w_i32_add(b); w_local_get(b, 6); w_i32_add(b); w_i32_load8_u(b, 8);
+            w_local_get(b, 6); w_local_get(b, 4); w_i32_eq(b);
+            w_if(b, WT_VOID); w_local_get(b, 2); w_return(b); w_end(b);
+            w_local_get(b, 0); w_local_get(b, 2); w_i32_add(b); w_local_get(b, 6); w_i32_add(b); w_i32_load8_u(b, 8);
             w_local_get(b, 1); w_local_get(b, 6); w_i32_add(b); w_i32_load8_u(b, 8);
-            w_i32_ne(b);
-            w_if(b, WT_VOID); w_i32_const(b, 0); w_local_set(b, 7); w_br(b, 2); w_end(b);
-            w_local_get(b, 6); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 6);
-            w_br(b, 0);
-        w_end(b); w_end(b);
-        w_local_get(b, 7);
-        w_if(b, WT_VOID); w_local_get(b, 5); w_return(b); w_end(b);
-        w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5);
-        w_br(b, 0);
+            w_i32_ne(b); w_if(b, WT_VOID); big_step(b, 2, 1); w_br(b, 2); w_end(b);
+            big_step(b, 6, 1); w_br(b, 0);
+        w_end(b);
     w_end(b); w_end(b);
     w_i32_const(b, -1);
-    wm_set_func_body(wm, rt.fn_str_index_of, 5, 0, 0, b[..]);
+    wm_set_func_body(wm, rt.fn_str_index_of, 4, 2, 0, b[..]);
 }
 
 // ---------------------------------------------------------------------------

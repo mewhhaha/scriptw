@@ -338,6 +338,64 @@ fn emit_json_keys(wm: WasmModule&, rt: const RtPlan&) {
     wm_set_func_body(wm, rt.fn_json_keys, 5, 1, 0, b[..]);
 }
 
+// The one-argument form can serialize a flat record without allocating
+// traversal frames. Only data fields and non-observable primitives qualify.
+fn json_flat_record(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    // A nonzero token table proves that no field is named toJSON
+    // and that ordinary own key order agrees with storage order.
+    // 5 record, 6 count, 7 key tokens, 8 index, 9 buffer, 12 comma,
+    // 15 input, 16 field, 17 output. The scratch token never escapes.
+    let slot = rt_align8(rt.data_end);
+    rt.data_end = slot + JSON_TOKEN_SIZE;
+    w_block(b, WT_VOID);
+        w_local_get(b, 3); w_i32_const(b, 1); w_i32_ne(b); w_br_if(b, 0);
+        w_bi_arg(b, 0); w_local_set(b, 15);
+        w_has_tag_local(b, 15, TAG_OBJ); w_i32_eqz(b); w_br_if(b, 0);
+        w_local_get(b, 15); w_i32_wrap_i64(b); w_local_tee(b, 5); w_i32_load(b, 20);
+        w_i32_const(b, OF_RECORD); w_i32_and(b); w_i32_eqz(b); w_br_if(b, 0);
+        w_local_get(b, 5); w_i32_load(b, 24); w_local_tee(b, 6); w_i32_load(b, 4);
+        w_local_tee(b, 7); w_i32_eqz(b); w_br_if(b, 0);
+        w_local_get(b, 5); w_i32_load(b, 4); w_global_get(b, rt.g_obj_proto); w_i32_ne(b); w_br_if(b, 0);
+        w_global_get(b, rt.g_obj_proto); w_i32_load(b, 4); w_br_if(b, 0);
+        w_global_get(b, rt.g_obj_proto); w_i32_load(b, 12); w_global_get(b, rt.g_object_keys); w_i32_ne(b); w_br_if(b, 0);
+        w_local_get(b, 6); w_i32_load(b, 0); w_local_set(b, 6);
+        for pass in 2 {
+            if pass == 1 {
+                w_i32_const(b, 72); w_call(b, rt.fn_alloc); w_local_tee(b, 9); w_i32_const(b, 1); w_i32_store(b, 0);
+                w_local_get(b, 9); w_i32_const(b, 64); w_i32_store(b, 4);
+                w_local_get(b, 9); w_i32_const(b, '{'); w_i32_store8(b, 8);
+                w_local_get(b, 9); w_i64_extend_i32_u(b); w_local_set(b, 17);
+                w_i32_const(b, 0); w_local_set(b, 12);
+            }
+            w_i32_const(b, 0); w_local_set(b, 8);
+            w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                w_local_get(b, 8); w_local_get(b, 6); w_i32_ge_u(b); w_br_if(b, 1);
+                w_local_get(b, 5); w_local_get(b, 8); w_i32_const(b, PROP_ENTRY_SIZE); w_i32_mul(b);
+                w_i32_add(b); w_i64_load(b, RECORD_VALUE_OFFSET); w_local_set(b, 16);
+                if pass == 0 {
+                    w_is_objlike_local(b, 16); w_has_tag_local(b, 16, TAG_BIG); w_i32_or(b); w_br_if(b, 2);
+                } else {
+                    w_local_get(b, 16); w_i32_const(b, slot); w_call(b, rt.fn_json_scalar); w_local_tee(b, 16);
+                    w_i64_const(b, JS_UNDEF); w_i64_ne(b);
+                    w_if(b, WT_VOID);
+                        w_local_get(b, 12);
+                        w_if(b, WT_VOID); w_local_get(b, 17); w_push_static_str(b, wm, rt, m, ","); w_call(b, rt.fn_json_append); w_local_set(b, 17); w_end(b);
+                        w_i32_const(b, 1); w_local_set(b, 12);
+                        w_local_get(b, 17); w_local_get(b, 7); w_local_get(b, 8); w_i32_const(b, 3); w_i32_shl(b);
+                        w_i32_add(b); w_i64_load(b, 0); w_call(b, rt.fn_json_append);
+                        w_local_get(b, 16); w_call(b, rt.fn_json_append); w_local_set(b, 17);
+                    w_end(b);
+                }
+                w_local_get(b, 8); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 8); w_br(b, 0);
+            w_end(b); w_end(b);
+        }
+        w_local_get(b, 17); w_push_static_str(b, wm, rt, m, "}"); w_call(b, rt.fn_json_append); w_local_tee(b, 17);
+        w_i32_wrap_i64(b); w_i32_const(b, 0); w_i32_store(b, 4);
+        w_local_get(b, 17); w_i64_const(b, TAG_STR); w_i64_or(b); w_return(b);
+    w_end(b);
+}
+
+
 // Resolve a property before emitting its comma or key. The result is
 // undefined for an omitted property, a complete token for a scalar or
 // raw JSON, or a container to visit using the same output buffer.
