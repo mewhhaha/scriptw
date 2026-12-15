@@ -1538,6 +1538,18 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 1); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
         w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
     }
+    // Keep offsets relative to the live property table. Insertions
+    // append and deletions leave tombstones, including across growth.
+    if rt.g_split_offset >= 0 {
+        for k in 2 {
+            let proto = if k == 0 { rt.g_str_proto } else { rt.g_arr_proto };
+            w_global_get(b, proto);
+            if k == 0 { w_push_static_str(b, wm, rt, m, "split"); }
+            else { w_push_static_str(b, wm, rt, m, "join"); }
+            w_call(b, rt.fn_prop_find_own); w_global_get(b, proto); w_i32_load(b, 8); w_i32_sub(b);
+            w_global_set(b, if k == 0 { rt.g_split_offset } else { rt.g_join_offset });
+        }
+    }
     // Neither prototype starts with indexed properties. Property tables
     // append new entries and tombstone deletions, so a change in count
     // conservatively disables the direct append path.

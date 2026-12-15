@@ -762,6 +762,80 @@ print(g.next().value,g.next(NaN).value,g.next().value,g.next(3).value);
         False,
     ),
     (
+        "composed_literal_replacements_and_method_changes",
+        r"""
+function map(s) {
+  return s.split("a").join("b!").split("b").join("aa").split("a").join("x");
+}
+for (const s of ["", "unchanged?", "aba", "茶a\ud800b\udc00", "🙂", "\0aa"])
+  print(JSON.stringify(map(s)));
+print("abc".split("a").join("xx").split("x").join("y".repeat(4)));
+print("aa".split("a").join("aa").split("a").join("aa").split("a").join("aa"));
+const saved = Array.prototype.join;
+for(let i=0;i<100;i++) Array.prototype["test"+i] = i;
+print(map("ab"));
+const original = String.prototype.split;
+Object.defineProperty(String.prototype, "split", {
+  configurable:true, get() {
+    Object.defineProperty(String.prototype, "split", {value:original, configurable:true, writable:true});
+    return function(input) { return [String(this), input]; };
+  }
+});
+print(map("ab"), map("ab"));
+let caught;
+delete Array.prototype.join;
+try { map("b"); } catch (e) { caught = e.name; }
+Array.prototype.join = saved;
+print(caught, map("ab"));
+""",
+        False,
+    ),
+    (
+        "json_decode_escape_boundaries_and_original_source",
+        r"""
+const tokens = ['"\\uD800\\uDC00"', '"a\ud800\\udc00b"', '"\\uD800\udc00"',
+                '"\\uD800x\\uDC00"', '"\\b\\f\\n\\r\\t\\/\\\\\\""', '"\\u0000\\u007f\\u07FF\\u0800"'];
+for (const token of tokens) {
+  const x = JSON.parse(token);
+  print(JSON.stringify(x), x.length, x.codePointAt(0));
+}
+const doc = '{"\\u0061":"a\\n\\u00e9","b":"\\uD800\\uDC00"}';
+print(JSON.stringify(JSON.parse(doc, (k,v,c) => {
+  if (k) print(k, c.source);
+  return v;
+})));
+for (const token of ['"\\x21"', '"\\u0x00"', '"\\u123"', '"abc\\', '"\\u0022', '"\\n\t"']) {
+  try { JSON.parse(token); } catch (e) { print(e.name); }
+}
+const long = JSON.parse('"' + 'ab\\n\\u1234'.repeat(4096) + '"');
+print(long.length, long.charCodeAt(long.length-1));
+""",
+        False,
+    ),
+    (
+        "short_string_identity_after_collisions_and_growth",
+        r"""
+const keys = [], obj = {}, map = new Map();
+for (let i=0; i<900; ++i) {
+  const part = "a".repeat(i%5) + i;
+  const k = ("abc" + part + "end").slice(3,-3);
+  keys.push(k);
+  map.set(k,i);
+  obj[k] = i;
+}
+let count = 0;
+for (let i=0; i<keys.length; ++i) {
+  const part = "a".repeat(i%5) + i;
+  const parsed = JSON.parse('"' + part + '"');
+  if (keys[i] === part && obj[parsed] === i && map.get(parsed) === i) count++;
+}
+print(count, Object.keys(obj).length, map.size);
+const strings = ["x","x\0","x\0\0","\0x","\0","\0\0","茶","😀","\ud800","\udc00"];
+print(JSON.stringify(strings.map(s => ("!"+s+"!").slice(1,-1))));
+""",
+        False,
+    ),
+    (
         "literal_split_join_and_prototype_effects",
         r"""
 function transform(s) {
@@ -3979,6 +4053,22 @@ print(caught.join(","));
         const string = s => ({ toString() { trace.push(s); return s; } });
         print(String.prototype.fontcolor.call(string("body"), string("blue")), trace.join());
         """,
+        False,
+    ),
+    (
+        "uri_decode_word_boundaries_and_malformed_escapes",
+        r"""
+for (let n = 0; n < 18; n++) {
+  const pad = "a".repeat(n);
+  const x = pad + "%2fX%3F" + pad + "%F0%90%80%80" + "茶" + pad + "%20";
+  print(decodeURI(x), decodeURIComponent(x), decodeURIComponent(pad) === pad);
+  print(unescape(pad + "%uD800%uDC00" + pad + "%ZZ%0%u00x1"));
+  for (const bad of ["%", "%2", "%zz", "%ED%A0%80", "%F0%80%80%80", "%C3"]) {
+    try { print(decodeURIComponent(pad + bad)); } catch (e) { print(e.name); }
+  }
+}
+print(unescape("%uD800\udc00") === "𐀀", unescape("\ud800%uDC00") === "𐀀");
+""",
         False,
     ),
     (

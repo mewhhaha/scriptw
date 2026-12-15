@@ -309,6 +309,24 @@ fn cg_key(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: const Model&, key: i64, 
     w_i64_const(b, TAG_SYM | PRIVATE_KEY); w_i64_or(b);
 }
 
+// Reserve entries for every byte, including non-ASCII input. Only
+// nonzero pointers need to be serialized into the module.
+fn cg_replace_map(wm: WasmModule&, rt: RtPlan&, m: const Model&, ir: const IrModule&, start: i64) -> i64 {
+    let addr = rt_align8(rt.data_end);
+    rt.data_end = addr + 256 * 4;
+    var i = start;
+    var data: u8[>..] = [];
+    while ir.replacements[i].byte >= 0 {
+        let entry = ir.replacements[i];
+        let ptr = rt_static_str_atom(wm, rt, m, entry.atom);
+        data.clear();
+        for j in 4 { data.push(((ptr >> (8 * j)) & 255) as! u8); }
+        wm_add_data(wm, addr + entry.byte * 4, data[..]);
+        i += 1;
+    }
+    return addr;
+}
+
 // Only immutable primitives live in the data segment. Nested row
 // objects and their writable element storage are allocated on each run.
 fn cg_literal_data(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&, op: IrOp) -> i64 {
@@ -573,19 +591,13 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         }
         // Each successful replacement returns another primitive string.
         // No JS executes between pairs, so one guard covers the whole chain.
-        if !is_gen && split_end < 0 && c == IR_LOCAL_TEE && op.b == 1 {
+        if !is_gen && split_end < 0 && c == IR_LOCAL_TEE && op.b > 0 {
             w_local_tee(b, T0); w_call(b, rt.fn_split_join_guard);
             w_if(b, WT_I64);
                 w_local_get(b, T0);
-                split_end = i - 1;
-                while split_end < f.ops_len {
-                    let p = f.ops_start + split_end;
-                    if ir.ops[p].code != IR_LOCAL_TEE || ir.ops[p].b != 1 { break; }
-                    w_i64_const(b, model_atom_bytes(m, ir.ops[p+3].a)[0] as! i64);
-                    w_push_static_str_atom(b, wm, rt, m, ir.ops[p+8].a);
-                    w_call(b, rt.fn_replace_byte);
-                    split_end += 10;
-                }
+                w_i32_const(b, cg_replace_map(wm, rt, m, ir, op.c));
+                w_call(b, rt.fn_replace_map);
+                split_end = i - 1 + op.b * 10;
             w_else(b);
                 w_local_get(b, T0);
         }
@@ -2157,6 +2169,10 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.g_arg_sp = wm_add_global_i32(wm, true, 0);
     rt.decorators = (ir.needs & NEED_DECORATORS) != 0;
     rt.test_host = test_host;
+    if (ir.needs & NEED_SPLIT_JOIN) != 0 {
+        rt.g_split_offset = wm_add_global_i32(wm, true, 0);
+        rt.g_join_offset = wm_add_global_i32(wm, true, 0);
+    }
     rt.g_array_keys = wm_add_global_i32(wm, true, 0);
     rt.g_object_keys = wm_add_global_i32(wm, true, 0);
     rt.g_realm = wm_add_global_i32(wm, true, 0);
@@ -2346,7 +2362,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_encode_point = wm_reserve_func(wm, rt.ty_i32_i32_i32);
     if (ir.needs & NEED_SPLIT_JOIN) != 0 {
         rt.fn_split_join_guard = wm_reserve_func(wm, rt.ty_i64_i32);
-        rt.fn_replace_byte = wm_reserve_func(wm, ty_i64_i64_i64_i64);
+        rt.fn_replace_map = wm_reserve_func(wm, ty_i64_i32_i64);
     }
     rt.fn_str_alloc = wm_reserve_func(wm, ty_i32_i32_i64);
     rt.fn_str_concat = wm_reserve_func(wm, rt.ty_i64_i64_i64);
@@ -2438,6 +2454,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_json_prepare = wm_reserve_func(wm, ty_json_walk);
     rt.fn_json_stringify = wm_reserve_func(wm, ty_json_walk);
     rt.fn_json_revive = wm_reserve_func(wm, ty_json_walk);
+    rt.fn_json_string = wm_reserve_func(wm, rt.ty_str_slice);
     rt.fn_json_parse_inner = wm_reserve_func(wm, rt.ty_str_slice);
     rt.fn_json_parse = wm_reserve_func(wm, ty_i32_i32_i64);
     rt.fn_regex_escape = wm_reserve_func(wm, ty_i32_i32_i64);
@@ -2640,7 +2657,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_throw_unsupported_eval(wm, rt, m);
     emit_rt_check_tdz(wm, rt, m);
 
-    if rt.fn_replace_byte >= 0 { emit_rt_split_join(wm, rt, m); }
+    if rt.fn_replace_map >= 0 { emit_rt_split_join(wm, rt, m); }
     emit_rt_str_alloc(wm, rt);
     rt.intl_globals = (ir.needs & NEED_INTL_GLOBALS) != 0;
     rt.locale_methods = (ir.needs & NEED_LOCALE_METHODS) != 0;

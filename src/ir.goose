@@ -21,7 +21,7 @@ const IR_DUP: i64 = 11;
 
 const IR_LOCAL_GET: i64 = 15;   // a = local slot
 const IR_LOCAL_SET: i64 = 16;   // a = local slot (consumes value)
-const IR_LOCAL_TEE: i64 = 17;   // a = local slot (leaves value), b=1 starts a guarded split/join pair
+const IR_LOCAL_TEE: i64 = 17;   // a = local slot (leaves value), b = guarded split/join pair count, c = replacement table offset
 const IR_CELL_NEW: i64 = 18;    // b = private group size or 0 for one cell, consumes init val -> pushes i64(cell_ptr)
 const IR_CELL_GET: i64 = 19;    // a = local slot holding cell ptr -> pushes JSVal
 const IR_CELL_SET: i64 = 20;    // a = local slot holding cell ptr, consumes val
@@ -270,7 +270,13 @@ struct IrLiteral {
     num: f64 = 0.0,
 }
 
+struct IrReplacement {
+    byte: i64 = 0,
+    atom: i64 = 0,
+}
+
 root struct IrModule {
+    replacements: IrReplacement[>..] = [],
     empty_constructors: i64 = -1,
     record_keys: i64[>..] = [],
     literals: IrLiteral[>..] = [],

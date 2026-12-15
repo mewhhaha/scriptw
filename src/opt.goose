@@ -391,6 +391,57 @@ fn opt_split_join(m: const Model&, ir: const IrModule&, pos: i64) -> bool {
     return true;
 }
 
+// A replacement emitted by an earlier pair is itself input to all later
+// pairs. Compose from right to left, including repeated separators. Stop
+// at a budget boundary so expanding chains cannot blow up compiler memory.
+// Each group still has a complete ordinary call sequence for the slow path.
+fn opt_replacements(m: Model&, ir: IrModule&, start: i64, end: i64) {
+    var limit = end;
+    while limit > start {
+        var table: i64[>..] = [];
+        table.resize(128, 0);
+        var bytes: u8[>..] = [];
+        var pos = limit;
+        var budget: i64 = 4096;
+        while pos > start && limit - pos < 160 {
+            let at = pos - 10;
+            let key = model_atom_bytes(m, ir.ops[at + 3].a)[0] as! i64;
+            let atom = ir.ops[at + 8].a;
+            var mapped = atom;
+            if pos < limit {
+                bytes.clear();
+                let text = model_atom_bytes(m, atom);
+                if text.len > budget { break; }
+                var full = false;
+                for i in text.len {
+                    let c = text[i] as! i64;
+                    if c < 128 && table[c] != 0 {
+                        let part = model_atom_bytes(m, table[c] - 1);
+                        if part.len > budget - bytes.len { full = true; break; }
+                        bytes.append(part);
+                    } else { bytes.push(text[i]); }
+                    if bytes.len > budget { full = true; break; }
+                }
+                if full { break; }
+                mapped = model_intern(m, bytes[..]);
+                budget -= bytes.len;
+            }
+            table[key] = mapped + 1;
+            pos = at;
+        }
+        ir.ops[pos].b = (limit - pos) / 10;
+        ir.ops[pos].c = ir.replacements.len;
+        for key in 128 {
+            if table[key] > 0 {
+                ir.replacements.push(IrReplacement { byte: key, atom: table[key] - 1 });
+            }
+        }
+        ir.replacements.push(IrReplacement { byte: -1 });
+        limit = pos;
+    }
+    ir.needs |= NEED_SPLIT_JOIN;
+}
+
 // Empty Function constructors occupy the last four function IDs. Only
 // source async/generator functions can expose the other three constructors
 // in a closed synchronous realm. Keep the ordinary Function() body.
@@ -436,13 +487,14 @@ fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool, test_host: bool) {
 
     for f in ir.funcs {
         if f.name_atom >= 0 { let _ = ir_intern_str_atom(ir, m, f.name_atom); }
+        var next = f.ops_start;
         for i in f.ops_len {
             let pos = f.ops_start + i;
             opt_record_op_needs(m, ir, ir.ops[pos]);
-            if ir.ops[pos].code == IR_LOCAL_TEE && i + 10 <= f.ops_len && opt_split_join(m, ir, pos) {
-                ir.ops[pos].b = 1;
-                ir.needs |= NEED_SPLIT_JOIN;
-            }
+            if pos < next || ir.ops[pos].code != IR_LOCAL_TEE { continue; }
+            next = pos;
+            while next + 10 <= f.ops_start + f.ops_len && opt_split_join(m, ir, next) { next += 10; }
+            if next > pos { opt_replacements(m, ir, pos, next); }
         }
     }
     // Shared empty bodies are reachable only through a constructor.
