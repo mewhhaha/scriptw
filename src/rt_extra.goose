@@ -18,24 +18,29 @@ import rt_bigint;
 const JSON_SHORT_BYTES: i64 = 80;
 const JSON_TOKEN_SIZE: i64 = (8 + 2 + 6 * JSON_SHORT_BYTES + 7) & (-8);
 
-// Copy a word up to its first control, quote, backslash or possible
-// surrogate. The subtraction marks bytes below the threshold. A borrow
-// may mark a later byte too, but cannot move the first match. In little
-// endian order ctz(mask) / 8 gives the clean prefix (8 for no match).
-fn json_copy_word(b: u8[>..]&) {
+// Count ordinary JSON bytes in a little-endian word. The first
+// control, quote or backslash ends the span. Stringify also checks
+// for potential surrogate leads. A borrow can flag a later byte but
+// cannot change the first match. A zero mask gives all eight bytes.
+fn json_word_prefix(b: u8[>..]&, word: i64, tmp: i64, quote: bool) {
     let ones: i64 = 0x0101010101010101;
+    for c in [0, 34, 92, 237] {
+        if c == 237 && !quote { continue; }
+        w_local_get(b, word);
+        if c != 0 { w_i64_const(b, ones * c); w_i64_xor(b); }
+        w_local_tee(b, tmp); w_i64_const(b, if c == 0 { ones * 32 } else { ones }); w_i64_sub(b);
+        w_local_get(b, tmp); w_i64_const(b, -1); w_i64_xor(b); w_i64_and(b);
+        if c != 0 { w_i64_or(b); }
+    }
+    w_i64_const(b, -9187201950435737472); w_i64_and(b);
+    w_i64_ctz(b); w_i32_wrap_i64(b); w_i32_const(b, 3); w_i32_shr_u(b);
+}
+
+fn json_copy_word(b: u8[>..]&) {
     w_local_get(b, 2); w_local_get(b, 3); w_i32_sub(b); w_i32_const(b, 8); w_i32_ge_u(b);
     w_if(b, WT_VOID);
         w_local_get(b, 8); w_local_get(b, 3); w_i32_add(b); w_i64_load(b, 8); w_local_set(b, 9);
-        for c in [0, 34, 92, 237] {
-            w_local_get(b, 9);
-            if c != 0 { w_i64_const(b, ones * c); w_i64_xor(b); }
-            w_local_tee(b, 10); w_i64_const(b, if c == 0 { ones * 32 } else { ones }); w_i64_sub(b);
-            w_local_get(b, 10); w_i64_const(b, -1); w_i64_xor(b); w_i64_and(b);
-            if c != 0 { w_i64_or(b); }
-        }
-        w_i64_const(b, -9187201950435737472); w_i64_and(b);
-        w_i64_ctz(b); w_i32_wrap_i64(b); w_i32_const(b, 3); w_i32_shr_u(b); w_local_set(b, 7);
+        json_word_prefix(b, 9, 10, true); w_local_set(b, 7);
         // Space was reserved for six output bytes per remaining byte.
         // The scalar path overwrites any bytes after the clean prefix.
         w_local_get(b, 6); w_local_get(b, 9); w_i64_store(b, 0);
@@ -817,9 +822,17 @@ fn emit_json_string(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_if(b, WT_VOID);
             w_local_get(b, 9); w_i32_eqz(b);
             w_if(b, WT_VOID); w_local_get(b, 3); w_local_set(b, 9); w_end(b);
-            big_step(b, 3, 1);
+            big_step(b, 3, 2); w_br(b, 1);
         w_end(b);
-        big_step(b, 3, 1); w_br(b, 0);
+        big_step(b, 3, 1);
+        // Only scan words inside a plain run. The opening quote and
+        // escape paths can never skip a delimiter or a raw control.
+        w_local_get(b, 2); w_local_get(b, 3); w_i32_sub(b); w_i32_const(b, 8); w_i32_ge_u(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 0); w_local_get(b, 3); w_i32_add(b); w_i64_load(b, 8); w_local_set(b, 12);
+            w_local_get(b, 3); json_word_prefix(b, 12, 13, false); w_i32_add(b); w_local_set(b, 3);
+        w_end(b);
+        w_br(b, 0);
     w_end(b); w_end(b);
     w_local_get(b, 1); w_local_get(b, 3); w_i32_const(b, 1); w_i32_add(b); w_i32_store(b, 0);
     w_local_get(b, 9); w_i32_eqz(b);
@@ -866,7 +879,7 @@ fn emit_json_string(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 3); w_local_get(b, 2); w_i32_lt_u(b); w_br_if(b, 0);
     w_end(b);
     w_decode_finish(b);
-    wm_set_func_body(wm, rt.fn_json_string, 9, 0, 0, b[..]);
+    wm_set_func_body(wm, rt.fn_json_string, 9, 2, 0, b[..]);
 }
 
 // Recursive-descent JSON parser helper: rt_json_parse(str_ptr: i32, pos_ptr: i32) -> i64
