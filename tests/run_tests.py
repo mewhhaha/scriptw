@@ -39,6 +39,28 @@ DIFF_TESTS: list[tuple[str, str, bool]] = [
         False,
     ),
     (
+        "join_observable_conversions_and_string_boundaries",
+        r"""
+        const log = [];
+        const a = [
+          {toString(){ log.push("value"); a[2] = 77; return "first"; }},
+          , 0, null, undefined, true, 12n
+        ];
+        Object.defineProperty(a,1,{get(){ log.push("get"); return "second"; }});
+        print(a.join({toString(){log.push("separator"); return "|";}}), log.join(","));
+        print([1,"\ud800",null,"\udc00",2].join("") === "1𐀀2");
+        print(["\ud800","z",false].join("\udc00").codePointAt(0));
+        const values = Array.from({length:5000}, (_,i) => i % 3 ? i : null);
+        const csv = values.join(",");
+        print(csv.length,csv.slice(0,12),csv.slice(-12));
+        const view = new Uint32Array([0,5,8]);
+        view[-0]=3; view[-1]=7; view[NaN]=4; view[1.5]=10;
+        print(view.join("-"), view[-0], view[-1], view[NaN], view[1.5], view["-0"]);
+        try { print([1,Symbol(),3].join()); } catch(e) { print(e.name); }
+        """,
+        False,
+    ),
+    (
         "finalization_registration_and_token_reuse",
         """
 const registry = new FinalizationRegistry(value => print(value));

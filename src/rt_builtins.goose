@@ -4126,12 +4126,21 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_get(b, 15); w_call(b, rt.fn_to_str);
         w_end(b); w_local_set(b, 15);
         w_join_strings(b, rt);
-        w_push_static_str(b, wm, rt, m, ""); w_local_set(b, 18);
+        // Preserve the order of getters and conversions. Keep each result
+        // once and flatten after the last conversion, including WTF-8 pairs
+        // split across separators. Bound the initial capacity for sparse or
+        // user-supplied lengths, which can exceed the available heap.
+        w_local_get(b, 8); w_i32_eqz(b);
+        w_if(b, WT_VOID); w_push_static_str(b, wm, rt, m, ""); w_return(b); w_end(b);
+        w_local_get(b, 8); w_i32_const(b, 4096); w_i32_le_u(b);
+        w_if(b, WT_I32); w_local_get(b, 8); w_i32_const(b, 1); w_i32_shl(b);
+        w_else(b); w_i32_const(b, 64); w_end(b);
+        w_call(b, rt.fn_new_arr); w_local_set(b, 18);
         w_i32_const(b, 0); w_local_set(b, 5);
         w_block(b, WT_VOID); w_loop(b, WT_VOID);
             w_local_get(b, 5); w_local_get(b, 8); w_i32_ge_u(b); w_br_if(b, 1);
             w_local_get(b, 5); w_i32_const(b, 0); w_i32_gt_u(b);
-            w_if(b, WT_VOID); w_local_get(b, 18); w_local_get(b, 15); w_call(b, rt.fn_str_concat); w_local_set(b, 18); w_end(b);
+            w_if(b, WT_VOID); w_local_get(b, 18); w_local_get(b, 15); w_call(b, rt.fn_arr_push); w_drop(b); w_end(b);
             w_local_get(b, 1); w_local_get(b, 5); w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64); w_call(b, rt.fn_prop_get);
             w_local_tee(b, 20); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
             w_local_get(b, 20); w_i64_const(b, JS_NULL); w_i64_ne(b); w_i32_and(b);
@@ -4148,11 +4157,11 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                     w_local_get(b, 11); w_global_set(b, rt.g_arg_sp);
                 w_end(b);
                 w_has_tag_local(b, 20, TAG_SYM); w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Cannot stringify symbol"); w_end(b);
-                w_local_get(b, 18); w_local_get(b, 20); w_call(b, rt.fn_to_str); w_call(b, rt.fn_str_concat); w_local_set(b, 18);
+                w_local_get(b, 18); w_local_get(b, 20); w_call(b, rt.fn_to_str); w_call(b, rt.fn_arr_push); w_drop(b);
             w_end(b);
             w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5); w_br(b, 0);
         w_end(b); w_end(b);
-        w_local_get(b, 18); w_return(b);
+        w_local_get(b, 18); w_call(b, rt.fn_join_fragments); w_return(b);
     w_end(b);
     w_bi_case(b, BI_OBJ_LOCALE);
         w_local_get(b, 1); w_push_static_str_atom(b, wm, rt, m, ATOM_TO_STRING); w_call(b, rt.fn_prop_get);

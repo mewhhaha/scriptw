@@ -23,6 +23,8 @@ For a reusable library, run `./build/bin/scriptw precompile --embedded app.mjs -
 
 ## Performance
 
+On 2026-12-15, four joins of 2,048 values per native process took 21.38 → 0.63 ms CPU for numeric IDs and 25.01 → 0.61 ms for mixed values compared with `724d592d2`. Dense strings already used a single output allocation and took 0.41 → 0.39 ms. [The benchmark](tests/bench_strings.py) checks output against Node.js. These are medians of 15 alternating runs pinned to one Linux x64 CPU, including launch and output.
+
 Across [six edge applications](CONTRIBUTING.md#standalone-edge-applications) on Linux x64, Goose `ccf48a46f` took 5.60 ms to compile JS to Wasm and 27.73 ms to build a native executable in the lighter-load run. Rust main took 141.40 ms and 174.62 ms. Warm batches took 102 µs on Goose and 384 µs on Rust. These are geometric means of per-app medians. Compared with the previous Goose build, paired single-CPU checks showed 3.1% less CPU time per batch. Unpinned warm time varied from 2.7% slower to 0.8% faster. Wasm grew 0.15%.
 
 Linux x86-64, 2026-12-13. Each time below is the median of seven fresh processes including startup. Scriptw ran precompiled executables. Node.js v24.19.0 ran the same source with `node -e`. Outputs matched. These two examples measure the effect of guarded direct calls, numeric operations and binding checks on the Goose rewrite.

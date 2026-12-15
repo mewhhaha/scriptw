@@ -19,9 +19,10 @@ fn repl_slot(b: u8[>..]&, list: i64, index: i64) {
     w_local_get(b, index); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b);
 }
 
+// Join a private list of primitive strings for replacement and array methods.
 // Compute the upper bound in 64 bits before allocating. A short
 // replacement template can repeat a long capture billions of bytes.
-fn emit_repl_join(wm: WasmModule&, rt: RtPlan&, m: Model&) {
+fn emit_join_fragments(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
     w_local_get(b, 0); w_i32_wrap_i64(b); w_i32_load(b, 24); w_local_set(b, 1);
     w_local_get(b, 1); w_i32_const(b, 1); w_i32_eq(b);
@@ -38,7 +39,7 @@ fn emit_repl_join(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 10); w_global_get(b, rt.g_heap_ptr); w_i64_extend_i32_u(b); w_i64_add(b);
     w_i64_const(b, 4294901760); w_i64_gt_u(b); w_i32_or(b);
     w_if(b, WT_VOID);
-        w_i32_const(b, 3); w_push_static_str(b, wm, rt, m, "Invalid replacement string length"); w_call(b, rt.fn_throw_err);
+        w_i32_const(b, 3); w_push_static_str(b, wm, rt, m, "Invalid combined string length"); w_call(b, rt.fn_throw_err);
     w_end(b);
     w_local_get(b, 10); w_i32_wrap_i64(b); w_i32_const(b, 8); w_i32_add(b); w_call(b, rt.fn_alloc);
     w_local_tee(b, 6); w_local_set(b, 2);
@@ -52,7 +53,7 @@ fn emit_repl_join(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_end(b); w_end(b);
     w_local_get(b, 6); w_local_get(b, 4); w_i32_store(b, 0);
     w_local_get(b, 6); w_i64_extend_i32_u(b); w_i64_const(b, TAG_STR); w_i64_or(b);
-    wm_set_func_body(wm, rt.fn_repl_join, 9, 1, 0, b[..]);
+    wm_set_func_body(wm, rt.fn_join_fragments, 9, 1, 0, b[..]);
 }
 
 fn repl_byte(b: u8[>..]&, idx: i64, offset: i64) {
@@ -123,7 +124,7 @@ fn emit_repl_template(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         rx_step(b, 7, 1); w_br(b, 0);
     w_end(b); w_end(b);
     w_local_get(b, 8); w_i32_eqz(b); w_if(b, WT_VOID); w_local_get(b, 1); w_return(b); w_end(b);
-    repl_literal(b, rt, 6); w_local_get(b, 15); w_call(b, rt.fn_repl_join);
+    repl_literal(b, rt, 6); w_local_get(b, 15); w_call(b, rt.fn_join_fragments);
     wm_set_func_body(wm, rt.fn_repl_template, 10, 4, 0, b[..]);
 }
 
@@ -205,7 +206,7 @@ fn repl_gap(b: u8[>..]&, rt: const RtPlan&, end: i64) {
 }
 
 fn emit_rt_replace(wm: WasmModule&, rt: RtPlan&, m: Model&) {
-    emit_repl_join(wm, rt, m); emit_repl_template(wm, rt, m);
+    emit_join_fragments(wm, rt, m); emit_repl_template(wm, rt, m);
     var b: u8[>..] = [];
     // 5 length, 6 position, 7 match length, 8 source cursor, 9 result index,
     // 10 UTF-16 input, 11 sp, 12..14 scratch, 15 input, 16 search,
@@ -255,6 +256,6 @@ fn emit_rt_replace(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         repl_gap(b, rt, 6); repl_push(b, rt, 24, 25);
         w_local_get(b, 6); w_local_get(b, 7); w_i32_add(b); w_local_set(b, 8); w_br(b, 0);
     w_end(b); w_end(b);
-    repl_gap(b, rt, 5); w_local_get(b, 24); w_call(b, rt.fn_repl_join);
+    repl_gap(b, rt, 5); w_local_get(b, 24); w_call(b, rt.fn_join_fragments);
     wm_set_func_body(wm, rt.fn_regex_replace, 10, 14, 1, b[..]);
 }

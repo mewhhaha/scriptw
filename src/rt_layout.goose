@@ -1316,7 +1316,7 @@ root struct RtPlan {
     fn_rx_property: i64 = -1,
     fn_regex_replace: i64 = -1,
     fn_repl_template: i64 = -1,
-    fn_repl_join: i64 = -1,
+    fn_join_fragments: i64 = -1,
     fn_regex_methods: i64 = -1,
     fn_regex_new: i64 = -1,
     fn_regex_exec: i64 = -1,

@@ -2472,7 +2472,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_rx_property = wm_reserve_func(wm, rt.ty_i32_i32_i32);
     rt.fn_regex_replace = wm_reserve_func(wm, rt.ty_builtin);
     rt.fn_repl_template = wm_reserve_func(wm, rt.ty_builtin);
-    rt.fn_repl_join = wm_reserve_func(wm, rt.ty_i64_i64);
+    rt.fn_join_fragments = wm_reserve_func(wm, rt.ty_i64_i64);
     rt.fn_regex_methods = wm_reserve_func(wm, rt.ty_builtin);
     rt.fn_regex_new = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_regex_exec = wm_reserve_func(wm, rt.ty_i64_i64_i64);

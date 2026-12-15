@@ -20,6 +20,13 @@ def workloads():
     ]:
         yield name, json.dumps(value), "JSON.parse(t)", count
 
+    # Mixed primitives and numbers require observable element conversions.
+    # Rotate delimiters so each full CSV result depends on the iteration.
+    ids = list(range(2048))
+    mixed = [None if i % 5 == 0 else f"cat{i}" if i % 2 == 0 else i for i in ids]
+    for name, row in [("ids", ids), ("mixed", mixed), ("strings", list(map(str, ids)))]:
+        yield name, row, 't.join(i % 2 ? "," : "|")', 4
+
     escape = """t.split("&").join("&amp;").split("<").join("&lt;").split(">").join("&gt;").split('"').join("&quot;").split("'").join("&#39;")"""
     yield "clean", "green tea", escape, 120000
     yield "html", "<&>o\"'&bé" * 12, escape, 12000
