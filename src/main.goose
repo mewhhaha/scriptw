@@ -17,10 +17,10 @@ const MODE_CHECK: i64 = 1;
 const MODE_DUMP_IR: i64 = 2;
 
 fn print_usage() {
-    write_stdout("scriptw-compiler 0.2.0-goose (Goose / goosew + wtime-aot)\nUsage:\n  scriptw-compiler build wasi|wasm|embedded [--module] [-o PATH] <file.js|->\n  scriptw-compiler check [--module] <file.js|->\n  scriptw-compiler dump-ir [--module] <file.js|->\n  scriptw-compiler version\n");
+    write_stdout("scriptw-compiler 0.2.0-goose (Goose / goosew + wtime-aot)\nUsage:\n  scriptw-compiler build wasi|wasm|embedded [--module] [--preload ./host.mjs] [-o PATH] <file.js|->\n  scriptw-compiler check [--module] [--preload ./host.mjs] <file.js|->\n  scriptw-compiler dump-ir [--module] [--preload ./host.mjs] <file.js|->\n  scriptw-compiler version\n");
 }
 
-fn compile_driver(mode: i64, embedded: bool, registry: const u8[:], is_module: bool, module_entry: bool, test_host: bool, can_block: bool, prelude_bytes: i64, input_path: const u8[:], source_name: const u8[:], binary_source: const u8[:], output_path: const u8[:], report: const u8[:]) -> i32 {
+fn compile_driver(preloads: const i64[:], mode: i64, embedded: bool, registry: const u8[:], is_module: bool, module_entry: bool, test_host: bool, can_block: bool, prelude_bytes: i64, input_path: const u8[:], source_name: const u8[:], binary_source: const u8[:], output_path: const u8[:], report: const u8[:]) -> i32 {
     var m = Model {};
     model_init(m);
     if registry.len > 0 && ((mode == MODE_BUILD && !embedded) || !host_declarations(m, registry)) {
@@ -64,6 +64,27 @@ fn compile_driver(mode: i64, embedded: bool, registry: const u8[:], is_module: b
         m.src.append(entry[..]);
     }
     if !m.has_error { parse_program(m, a, opts, prelude_bytes); }
+    // Add real side-effect imports without rewriting bytes, offsets, or
+    // entry exports. The normal linker owns module identity and ordering.
+    if preloads.len > 0 && !m.has_error {
+        if !is_module || input_path == "-" {
+            write_stderr("scriptw: --preload requires a module file as entry\n");
+            return 2;
+        }
+        let argv = args();
+        let first = a.ids.len;
+        for index in preloads {
+            let path = model_intern(m, argv[index]);
+            let sid = ast_add_stmt(a, StmtNode { kind: STMT_IMPORT, a: path });
+            a.ids.push(sid);
+        }
+        for i in a.root_len {
+            let sid = a.ids[a.root_start+i];
+            a.ids.push(sid);
+        }
+        a.root_start = first;
+        a.root_len += preloads.len;
+    }
     if test_host && !m.has_error { parse_agent_entries(m, a); }
     if !m.has_error {
         let async_entry = prepare_program(m, a);
@@ -141,9 +162,10 @@ fn compile_driver(mode: i64, embedded: bool, registry: const u8[:], is_module: b
 
 fn cli_main() -> i32 {
     let argv = args();
+    var preloads: i64[>..] = [];
     if argv.len <= 1 {
         // Default: compile JS from stdin to Wasm on stdout.
-        return compile_driver(MODE_BUILD, false, "", false, false, false, true, 0, "-", "-", "", "-", "");
+        return compile_driver(preloads[..], MODE_BUILD, false, "", false, false, false, true, 0, "-", "-", "", "-", "");
     }
 
     let cmd = argv[1];
@@ -172,7 +194,7 @@ fn cli_main() -> i32 {
             i += 1;
         }
     } else if cmd == "-" {
-        return compile_driver(MODE_BUILD, false, "", false, false, false, true, 0, "-", "-", "", "-", "");
+        return compile_driver(preloads[..], MODE_BUILD, false, "", false, false, false, true, 0, "-", "-", "", "-", "");
     } else {
         var err: u8[>..] = [];
         err.append("scriptw-compiler: unknown command '");
@@ -222,6 +244,9 @@ fn cli_main() -> i32 {
         } else if a == "--module-entry" {
             module_entry = true;
             i += 1;
+        } else if a == "--preload" && i + 1 < argv.len {
+            preloads.push(i+1);
+            i += 2;
         } else if a == "--module" {
             is_module = true;
             i += 1;
@@ -260,7 +285,7 @@ fn cli_main() -> i32 {
         write_stderr("scriptw: the test host is unavailable for embedded modules\n");
         return 2;
     }
-    return compile_driver(mode, embedded, if host_idx >= 0 { argv[host_idx] } else { "" }, is_module, module_entry, test_host, can_block, prelude_bytes, input_path, if name_idx >= 0 { argv[name_idx] } else { input_path }, if binary_idx >= 0 { argv[binary_idx] } else { "" }, output_path, if report_idx >= 0 { argv[report_idx] } else { "" });
+    return compile_driver(preloads[..], mode, embedded, if host_idx >= 0 { argv[host_idx] } else { "" }, is_module, module_entry, test_host, can_block, prelude_bytes, input_path, if name_idx >= 0 { argv[name_idx] } else { input_path }, if binary_idx >= 0 { argv[binary_idx] } else { "" }, output_path, if report_idx >= 0 { argv[report_idx] } else { "" });
 }
 
 fn main() {

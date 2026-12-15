@@ -42,6 +42,14 @@ fn wb_u32(out: u8[>..]&, val: i64) {
     }
 }
 
+fn wb_u32_size(n: i64) -> i64 {
+    if n < 128 { return 1; }
+    if n < 16384 { return 2; }
+    if n < 2097152 { return 3; }
+    if n < 268435456 { return 4; }
+    return 5;
+}
+
 fn wb_s32(out: u8[>..]&, val: i64) {
     var v: i64 = (val as! i32);
     while true {
@@ -249,6 +257,7 @@ struct WasmDataSeg {
     offset: i64 = 0,
     start: i64 = 0,
     len: i64 = 0,
+    strings: bool = false,
 }
 
 struct WasmGlobalDef {
@@ -378,6 +387,29 @@ fn wm_add_export(wm: WasmModule&, name: const u8[:], kind: u8, idx: i64) {
     wm.exports.push(WasmExportDef { name_start: start, name_len: name.len, kind: kind, idx: idx });
 }
 
+// Consecutive string records own the padding up to the next aligned
+// header. Only include those zeros when cheaper than another segment.
+// Never fill gaps between unrelated or out-of-order data segments.
+fn wm_add_string(wm: WasmModule&, offset: i64, hash: u64, bytes: const u8[:], inline_bytes: bool) {
+    var start = wm.data_bytes.len;
+    if wm.data_segs.len > 0 {
+        let last = wm.data_segs.len - 1;
+        let seg = wm.data_segs[last];
+        let gap = offset - seg.offset - seg.len;
+        if seg.strings && gap >= 0 && gap <= 5 {
+            wm.data_bytes.resize(start + gap, 0);
+            start = seg.start;
+        }
+    }
+    if start == wm.data_bytes.len {
+        wm.data_segs.push(WasmDataSeg { offset: offset, start: start, strings: true });
+    }
+    for i in 4 { wm.data_bytes.push(((bytes.len >> (8*i)) & 255) as! u8); }
+    for i in 4 { wm.data_bytes.push(((hash >> (8*i)) & 255) as! u8); }
+    if inline_bytes { wm.data_bytes.append(bytes); }
+    wm.data_segs[wm.data_segs.len - 1].len = wm.data_bytes.len - start;
+}
+
 fn wm_add_data(wm: WasmModule&, offset: i64, bytes: const u8[:]) {
     if bytes.len == 0 { return; }
     let start = wm.data_bytes.len;
@@ -480,15 +512,18 @@ fn wm_emit(wm: const WasmModule&, out: u8[>..]&) {
         wb_sec(out, SEC_ELEMENT, sec[..]);
     }
 
-    // 10. Code section.
+    // Function bodies dominate large bundles. Measure their prefixes
+    // first so we can write directly into the final module.
     if wm.code_spans.len > 0 {
-        sec.clear();
-        wb_u32(sec, wm.code_spans.len);
+        var size = wb_u32_size(wm.code_spans.len);
+        for sp in wm.code_spans { size += wb_u32_size(sp.len) + sp.len; }
+        out.push(SEC_CODE);
+        wb_u32(out, size);
+        wb_u32(out, wm.code_spans.len);
         for sp in wm.code_spans {
-            wb_u32(sec, sp.len);
-            sec.append(wm.code_bytes[sp.start..sp.start + sp.len]);
+            wb_u32(out, sp.len);
+            out.append(wm.code_bytes[sp.start..sp.start + sp.len]);
         }
-        wb_sec(out, SEC_CODE, sec[..]);
     }
 
     // 11. Data section.

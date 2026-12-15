@@ -39,6 +39,24 @@ DIFF_TESTS: list[tuple[str, str, bool]] = [
         False,
     ),
     (
+        "long_utf16_sequential_backward_and_repeated_reads",
+        r"""
+        for (const s of ["x".repeat(129), "café茶".repeat(50),
+                         "a\ud800b\udfff💡".repeat(50), "💡".repeat(90)]) {
+          let sum=0;
+          for (let i=0; i<s.length; ++i) {
+            sum+=s.charCodeAt(i)+s.codePointAt(i)+s[i].charCodeAt(0);
+          }
+          print(sum, s.length, s.at(-1).charCodeAt(0), s.charCodeAt(s.length));
+          for (const i of [63, 64, 65, 1, 0, 127, 128, 99, 99]) {
+            print(s.codePointAt(i), s.charAt(i).charCodeAt(0), s.length);
+          }
+        }
+        try { missingWorkerAPI(); } catch (e) { print(e.name, e.message); }
+        """,
+        False,
+    ),
+    (
         "local_append_snapshots_coercion_and_surrogate_pairs",
         r"""
         function render() {

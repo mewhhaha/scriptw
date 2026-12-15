@@ -51,6 +51,21 @@ export function stress(n) {
   return ["first", churn(+n, box), outer.name, box.buf[0]].join(":");
 }
 export function retained() { return saved.buf[0] }
+
+// Retain a small object after the buffers so collection must reuse
+// interior holes rather than simply rolling back the end of the heap.
+export function buffers() {
+  let total = 0;
+  for (const n of [65537, 64000, 54000, 49999, 36000, 32768]) {
+    for (let j = 0; j < 20; ++j) {
+      const buf = new Uint8Array(n);
+      total += buf.length + buf[0] + buf[n - 1];
+      buf[0] = buf[n - 1] = 123;
+    }
+  }
+  saved = {buf: [total]};
+  return total;
+}
 """
 
 # Use the raw memory and export protocol independently of the Python host.
@@ -204,6 +219,15 @@ class Embedding(unittest.TestCase):
         self.assertEqual(vm.call("allocate"), "1:0")
         with self.assertRaises(TrapError):
             self.program.instantiate(snap, max_pages=1)
+
+    def test_reuse_mixed_buffer_sizes(self):
+        vm = self.instance
+        total = str(sum((65537, 64000, 54000, 49999, 36000, 32768)) * 20)
+        for i in range(24):
+            self.assertEqual(vm.call("buffers"), total)
+            vm.collect()
+            self.assertEqual(vm.call("retained"), total)
+        self.assertLess(vm.memory_bytes, 32 * 1024 * 1024)
 
     def test_host_exception_discards_instance(self):
         def fail(fd, data):

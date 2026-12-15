@@ -584,7 +584,7 @@ fn emit_decimal_digits(wm: WasmModule&, rt: const RtPlan&) {
             w_local_get(b, 4); w_local_get(b, 7); decimal_small(b, rt, 5); w_call(b, rt.fn_big_mul);
             w_call(b, rt.fn_big_cmp); w_i32_const(b, 0); w_i32_ge_s(b); w_i32_and(b); w_local_set(b, 10);
             w_i32_const(b, MEM_TMP_BUF); w_local_get(b, 10); w_i32_const(b, 48); w_i32_add(b); w_i32_store8(b, 0);
-            w_local_get(b, 16); w_global_set(b, rt.g_heap_ptr);
+            w_local_get(b, 16); w_heap_rewind(b, rt);
             w_local_get(b, 1); w_i32_const(b, 1); w_i32_add(b); w_local_get(b, 10); w_i32_mul(b);
             w_i64_extend_i32_s(b); w_i64_const(b, 32); w_i64_shl(b); w_i64_const(b, 1); w_i64_or(b); w_return(b);
         w_end(b);
@@ -639,7 +639,7 @@ fn emit_decimal_digits(wm: WasmModule&, rt: const RtPlan&) {
         w_end(b);
     w_end(b);
     w_local_get(b, 11); w_local_get(b, 10); w_i32_const(b, 48); w_i32_add(b); w_i32_store8(b, MEM_TMP_BUF);
-    w_local_get(b, 16); w_global_set(b, rt.g_heap_ptr);
+    w_local_get(b, 16); w_heap_rewind(b, rt);
     w_local_get(b, 1); w_i64_extend_i32_s(b); w_i64_const(b, 32); w_i64_shl(b);
     w_local_get(b, 11); w_i32_const(b, 1); w_i32_add(b); w_i64_extend_i32_u(b); w_i64_or(b);
     wm_set_func_body(wm, rt.fn_decimal_digits, 14, 0, 0, b[..]);

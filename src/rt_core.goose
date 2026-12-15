@@ -13,28 +13,21 @@ fn w_is_num_local(b: u8[>..]&, loc: i64) {
     w_i64_lt_u(b);
 }
 
-// Emit inline check: does i64 local `loc` have tag `tag` (TAG_STR / TAG_OBJ / TAG_ARR / TAG_FN / TAG_SYM / TAG_BIG)?
+// A signed shift extracts the tag as a small negative constant. The
+// payload may contain any bits, including an interior heap pointer.
 fn w_has_tag_local(b: u8[>..]&, loc: i64, tag: i64) {
     w_local_get(b, loc);
-    w_i64_const(b, TAG_MASK);
-    w_i64_and(b);
-    w_i64_const(b, tag);
-    w_i64_eq(b);
+    w_i64_const(b, 48); w_i64_shr_s(b);
+    w_i64_const(b, tag >> 48); w_i64_eq(b);
 }
 
-// Emit inline check: is i64 local `loc` an object-like value (TAG_OBJ, TAG_ARR, or TAG_FN)?
+// Object, array and function tags are contiguous. Subtraction makes
+// both ends of this interval testable with one unsigned comparison.
 fn w_is_objlike_local(b: u8[>..]&, loc: i64) {
     w_local_get(b, loc);
-    w_i64_const(b, TAG_MASK);
-    w_i64_and(b);
-    w_i64_const(b, TAG_OBJ);
-    w_i64_ge_s(b);
-    w_local_get(b, loc);
-    w_i64_const(b, TAG_MASK);
-    w_i64_and(b);
-    w_i64_const(b, TAG_FN);
-    w_i64_le_s(b);
-    w_i32_and(b);
+    w_i64_const(b, 48); w_i64_shr_s(b);
+    w_i64_const(b, TAG_OBJ >> 48); w_i64_sub(b);
+    w_i64_const(b, (TAG_FN - TAG_OBJ) >> 48); w_i64_le_u(b);
 }
 
 // rt_alloc(size: i32) -> i32: 8-byte aligned bump allocator growing linear memory on demand, zero-filled.
@@ -335,7 +328,7 @@ fn emit_rt_str_to_num(wm: WasmModule&, rt: const RtPlan&) {
         if part == 1 { w_end(b); }
     }
     w_local_get(b, 5); w_i32_eqz(b);
-    w_if(b, WT_VOID); w_local_get(b, 9); w_global_set(b, rt.g_heap_ptr); w_f64_const(b, 0.0 / 0.0); w_return(b); w_end(b);
+    w_if(b, WT_VOID); w_local_get(b, 9); w_heap_rewind(b, rt); w_f64_const(b, 0.0 / 0.0); w_return(b); w_end(b);
 
     // Optional exponent.
     w_local_get(b, 2); w_local_get(b, 1); w_i32_lt_u(b);
@@ -374,11 +367,11 @@ fn emit_rt_str_to_num(wm: WasmModule&, rt: const RtPlan&) {
                 w_br(b, 0);
             w_end(b); w_end(b);
             w_local_get(b, 5); w_i32_eqz(b);
-            w_if(b, WT_VOID); w_local_get(b, 9); w_global_set(b, rt.g_heap_ptr); w_f64_const(b, 0.0 / 0.0); w_return(b); w_end(b);
+            w_if(b, WT_VOID); w_local_get(b, 9); w_heap_rewind(b, rt); w_f64_const(b, 0.0 / 0.0); w_return(b); w_end(b);
         w_end(b);
     w_end(b);
     w_local_get(b, 2); w_local_get(b, 1); w_i32_ne(b);
-    w_if(b, WT_VOID); w_local_get(b, 9); w_global_set(b, rt.g_heap_ptr); w_f64_const(b, 0.0 / 0.0); w_return(b); w_end(b);
+    w_if(b, WT_VOID); w_local_get(b, 9); w_heap_rewind(b, rt); w_f64_const(b, 0.0 / 0.0); w_return(b); w_end(b);
     w_local_get(b, 10);
     w_if(b, WT_VOID);
         w_local_get(b, 8); w_local_get(b, 6);
@@ -412,7 +405,7 @@ fn emit_rt_str_to_num(wm: WasmModule&, rt: const RtPlan&) {
             w_local_get(b, 9); w_local_get(b, 8); w_call(b, rt.fn_decimal_double); w_local_set(b, 12);
         w_end(b);
     w_end(b);
-    w_local_get(b, 9); w_global_set(b, rt.g_heap_ptr);
+    w_local_get(b, 9); w_heap_rewind(b, rt);
     w_local_get(b, 4);
     w_if(b, WT_F64); w_local_get(b, 12); w_f64_neg(b);
     w_else(b); w_local_get(b, 12);

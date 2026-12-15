@@ -22,9 +22,14 @@ fn gc_bin(b: u8[>..]&, rt: const RtPlan&, size: i64) {
     w_if(b, WT_I32);
         w_local_get(b, size); w_i32_const(b, 1); w_i32_shr_u(b); w_i32_const(b, rt.gc_bins); w_i32_add(b);
     w_else(b);
-        // floor(log2(size)) ranges from 9 to 31 for large blocks.
-        w_i32_const(b, rt.gc_bins + GC_LARGE_BASE + 22*4);
-        w_local_get(b, size); w_i32_clz(b); w_i32_const(b, 2); w_i32_shl(b); w_i32_sub(b);
+        // Group by exponent and leading fraction bits. A single list
+        // per power of two hides reusable buffers behind smaller holes
+        // when a worker repeatedly allocates several similar sizes.
+        w_i32_const(b, rt.gc_bins + GC_LARGE_BASE + (22 << (GC_BIN_BITS + 2)));
+        w_local_get(b, size); w_i32_clz(b); w_i32_const(b, GC_BIN_BITS + 2); w_i32_shl(b); w_i32_sub(b);
+        w_local_get(b, size); w_i32_const(b, 31 - GC_BIN_BITS);
+        w_local_get(b, size); w_i32_clz(b); w_i32_sub(b); w_i32_shr_u(b);
+        w_i32_const(b, (1 << GC_BIN_BITS) - 1); w_i32_and(b); w_i32_const(b, 2); w_i32_shl(b); w_i32_add(b);
     w_end(b);
 }
 
@@ -42,37 +47,30 @@ fn emit_gc_alloc(wm: WasmModule&, rt: const RtPlan&) {
     w_if(b, WT_VOID); w_unreachable(b); w_end(b);
     w_local_get(b, 0); w_i32_eqz(b); w_local_get(b, 0); w_i32_add(b);
     w_i32_const(b, 15); w_i32_add(b); w_i32_const(b, -8); w_i32_and(b); w_local_set(b, 0);
+    // Round up to the class boundary, limiting padding to 1/64.
+    // Backtrack frames left by a throwing RegExp use raw, unrounded
+    // sizes. They enter the class below their size and also fit.
+    w_local_get(b, 0); w_i32_const(b, GC_BIN_MAX); w_i32_gt_u(b);
+    w_if(b, WT_VOID);
+        w_i32_const(b, 1); w_i32_const(b, 31 - GC_BIN_BITS); w_local_get(b, 0); w_i32_clz(b);
+        w_i32_sub(b); w_i32_shl(b); w_i32_const(b, 1); w_i32_sub(b); w_local_set(b, 3);
+        w_local_get(b, 0); w_local_get(b, 3); w_i32_add(b);
+        w_local_get(b, 3); w_i32_const(b, -1); w_i32_xor(b); w_i32_and(b); w_local_tee(b, 0);
+        w_i32_eqz(b); w_if(b, WT_VOID); w_unreachable(b); w_end(b);
+    w_end(b);
     gc_bin(b, rt, 0); w_local_set(b, 1);
-    // Exact bins need one probe. Bound the search within a large size
-    // class so that many slightly smaller holes cannot stall allocation.
-    w_i32_const(b, 16); w_local_set(b, 3);
-    w_block(b, WT_VOID); w_loop(b, WT_VOID);
-        w_local_get(b, 1); w_i32_load(b, 0); w_local_tee(b, 2); w_i32_eqz(b); w_br_if(b, 1);
-        gc_size(b, 2); w_local_tee(b, 4); w_local_get(b, 0); w_i32_ge_u(b);
-        w_if(b, WT_VOID);
-            w_local_get(b, 1); w_local_get(b, 2); w_i32_load(b, 4); w_i32_store(b, 0);
-            w_local_get(b, 4); w_local_get(b, 0); w_i32_sub(b); w_local_tee(b, 5);
-            w_i32_const(b, 16); w_i32_ge_u(b);
-            w_if(b, WT_VOID);
-                w_local_get(b, 2); w_local_get(b, 0); w_i32_add(b); w_local_set(b, 4);
-                gc_release(b, rt, 4, 5, 1);
-            w_else(b);
-                // Keep an eight-byte sliver in the allocated block.
-                w_local_get(b, 4); w_local_set(b, 0);
-            w_end(b);
-            w_local_get(b, 2); w_i32_const(b, 0); w_local_get(b, 0); w_memory_fill(b);
-            w_global_get(b, rt.g_gc_reused); w_local_get(b, 0); w_i32_add(b); w_global_set(b, rt.g_gc_reused);
-            w_br(b, 2);
-        w_end(b);
-        gc_add(b, 2, 4); w_local_set(b, 1);
-        gc_add(b, 3, -1); w_local_tee(b, 3); w_br_if(b, 0);
-        w_i32_const(b, 0); w_local_set(b, 2);
-    w_end(b); w_end(b);
-    w_local_get(b, 2); w_i32_eqz(b);
-    w_if(b, WT_VOID); w_local_get(b, 0); w_call(b, rt.fn_alloc_raw); w_local_set(b, 2); w_end(b);
+    w_local_get(b, 1); w_i32_load(b, 0); w_local_tee(b, 2);
+    w_if(b, WT_VOID);
+        w_local_get(b, 1); w_local_get(b, 2); w_i32_load(b, 4); w_i32_store(b, 0);
+        gc_size(b, 2); w_local_set(b, 0);
+        w_local_get(b, 2); w_i32_const(b, 0); w_local_get(b, 0); w_memory_fill(b);
+        w_global_get(b, rt.g_gc_reused); w_local_get(b, 0); w_i32_add(b); w_global_set(b, rt.g_gc_reused);
+    w_else(b);
+        w_local_get(b, 0); w_call(b, rt.fn_alloc_raw); w_local_set(b, 2);
+    w_end(b);
     w_local_get(b, 2); w_local_get(b, 0); w_i32_store(b, 0);
     gc_add(b, 2, 8);
-    wm_set_func_body(wm, rt.fn_alloc, 5, 0, 0, b[..]);
+    wm_set_func_body(wm, rt.fn_alloc, 3, 0, 0, b[..]);
 }
 
 // Address candidates may point inside a property table, environment
@@ -370,6 +368,7 @@ fn emit_gc(wm: WasmModule&, rt: const RtPlan&) {
     w_i32_const(b, 1); w_global_set(b, rt.g_gc_running);
     // A partial collection never satisfies a full collection request.
     w_global_get(b, rt.g_gc_floor); w_i32_const(b, 0); w_i32_ne(b); w_global_set(b, rt.g_gc_requested);
+    w_i32_const(b, 0); w_global_set(b, rt.g_utf16_string);
     gc_index(b, rt);
     gc_trace(b, wm, rt);
     // Loop checkpoints already traced weak edges strongly. The live

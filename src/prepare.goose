@@ -10,7 +10,11 @@ import source_text;
 import early_errors;
 
 fn prepare_program(m: Model&, a: Ast&) -> bool {
-    var ec = EeChecker {};
+    return prepare_unit(m, a, UnitStart {});
+}
+
+fn prepare_unit(m: Model&, a: Ast&, start: UnitStart) -> bool {
+    var ec = EeChecker { start: start };
     check_early_errors(ec, m, a);
     if !m.has_error {
         if ec.sites.len > 0 { ee_index_source_values(ec, m, a); }
@@ -815,7 +819,8 @@ fn ee_index_source_values(ec: EeChecker&, m: const Model&, a: const Ast&) {
     }
     ec.param_heads.resize(m.atoms.len, -1);
     ec.call_heads.resize(m.atoms.len, -1);
-    for fid in a.funcs.len {
+    for j in a.funcs.len - ec.start.funcs {
+        let fid = ec.start.funcs + j;
         let f = a.funcs[fid];
         if f.name_atom < 0 { continue; }
         for slot in f.params_len {
@@ -826,12 +831,13 @@ fn ee_index_source_values(ec: EeChecker&, m: const Model&, a: const Ast&) {
             ec.param_heads[pat.a] = ec.source_params.len - 1;
         }
     }
-    for i in a.stmts.len {
+    for j in a.stmts.len - ec.start.stmts {
+        let i = ec.start.stmts + j;
         let stmt = a.stmts[i];
         if stmt.kind == STMT_FOR_OF && (stmt.flags & 3) != 0 && stmt.a >= 0 { ec.source_loops.push(i); }
         if stmt.kind == STMT_FOR { ee_index_range(ec, a, i); }
     }
-    for i in a.var_decls.len {
+    for i in a.var_decls.len - ec.start.decls {
         let idx = a.var_decls.len - 1 - i;
         let decl = a.var_decls[idx];
         if decl.init < 0 || decl.pat < 0 { continue; }
@@ -840,7 +846,7 @@ fn ee_index_source_values(ec: EeChecker&, m: const Model&, a: const Ast&) {
         ec.source_values.push(SourceValue { expr: decl.init, next: ec.source_heads[pat.a] });
         ec.source_heads[pat.a] = ec.source_values.len - 1;
     }
-    for i in a.exprs.len {
+    for i in a.exprs.len - ec.start.exprs {
         let id = a.exprs.len - 1 - i;
         let assignment = a.exprs[id];
         if (assignment.kind == EXPR_CALL || assignment.kind == EXPR_NEW) && assignment.a >= 0 {
@@ -886,7 +892,7 @@ fn ee_index_source_values(ec: EeChecker&, m: const Model&, a: const Ast&) {
     }
     // A named helper may be published as a global property and
     // subsequently called through that property's identifier.
-    for e in a.exprs {
+    for e in a.exprs[ec.start.exprs..] {
         if e.kind != EXPR_ASSIGN || e.op != AOP_EQ || (e.flags & EF_PAT_TARGET) != 0 || e.a < 0 || e.b < 0 { continue; }
         let lhs = a.exprs[e.a];
         let rhs = a.exprs[e.b];
@@ -1826,8 +1832,8 @@ fn ee_callback_argument(ec: EeChecker&, m: Model&, a: Ast&, offset: i64) {
 
 fn ee_native_eval_sources(ec: EeChecker&, m: Model&, a: Ast&) {
     let end = a.exprs.len;
-    for i in end {
-        let call = a.exprs[i];
+    for i in end - ec.start.exprs {
+        let call = a.exprs[ec.start.exprs+i];
         if call.kind != EXPR_CALL || call.a < 0 || call.c < 1 { continue; }
         let target = a.exprs[call.a];
         if target.kind != EXPR_MEMBER || target.a < 0 || (target.flags & (EF_COMPUTED | EF_PRIVATE)) != 0 { continue; }
@@ -1855,7 +1861,8 @@ fn ee_native_eval_sources(ec: EeChecker&, m: Model&, a: Ast&) {
 fn ee_forwarded_sources(ec: EeChecker&, m: Model&, a: Ast&) {
     let end = a.exprs.len;
     let classes = a.classes.len;
-    for cid in classes {
+    for j in classes - ec.start.classes {
+        let cid = ec.start.classes+j;
         let c = a.classes[cid];
         if c.ctor < 0 || c.super_expr < 0 || c.name_atom < 0 || (a.funcs[c.ctor].flags & FN_DEFAULT_CTOR) == 0 { continue; }
         let kind = ee_source_target(ec, m, a, a.exprs[c.super_expr]);
@@ -1863,8 +1870,8 @@ fn ee_forwarded_sources(ec: EeChecker&, m: Model&, a: Ast&) {
         let eid = ast_add_expr(a, ExprNode { kind: EXPR_SUPER, pos: c.pos });
         a.exprs[eid].source_first = a.prepared.len as i32;
         let site = SourceSite { eid: eid, kind: kind };
-        for i in end {
-            let call = a.exprs[i];
+        for i in end - ec.start.exprs {
+            let call = a.exprs[ec.start.exprs+i];
             if call.kind != EXPR_NEW || call.a < 0 || call.c == 0 { continue; }
             let target = a.exprs[call.a];
             if target.kind != EXPR_IDENT || target.a != c.name_atom { continue; }

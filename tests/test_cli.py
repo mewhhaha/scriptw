@@ -28,6 +28,28 @@ class CliTest(unittest.TestCase):
         return subprocess.run([cli or self.cli, *args], cwd=self.root, timeout=30,
                               capture_output=True, env=dict(os.environ, SCRIPTW_QUIET=str(int(quiet))))
 
+    def test_preload_order_identity_and_scope(self):
+        host = self.root / "host modules"
+        host.mkdir()
+        (host / "helper.mjs").write_text("export const n = 7;")
+        first = host / "first module.mjs"
+        first.write_text("import {n} from './helper.mjs'; globalThis.events ??= []; events.push(n);")
+        second = self.src / "second.mjs"
+        second.write_text("events.push(2);")
+        (self.src / "dep.mjs").write_text("events.push(3);")
+        self.entry.write_text("""import './second.mjs'; import './dep.mjs';
+            import {n} from './helper.mjs'; print(events.join(), n, typeof absent);""")
+        args = ("--preload", first, "--preload", second, "--preload", first, self.entry)
+        for runner in ("node", "wtime-aot"):
+            result = self.invoke("run", "--runner", runner, *args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, b"7,2,3 42 undefined\n")
+        second.write_text("throw new Error('stop before entry')")
+        result = self.invoke("run", *args)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"stop before entry", result.stderr)
+        self.assertEqual(result.stdout, b"")
+
     def test_module_paths_and_diagnostics(self):
         alias = self.root / "alias.mjs"
         alias.symlink_to(self.entry)

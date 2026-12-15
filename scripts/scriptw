@@ -8,6 +8,11 @@ scriptw <command> [options] <file>
 
 JavaScript-to-WebAssembly AOT compiler written in Goose (compiled via goosew + wtime-aot).
 
+Module option for run, build, precompile, check and dump-ir:
+  --preload path.mjs
+      Link a host initializer before the entry's imports. Repeat in execution order.
+      Requires a module file and grants compiler access to each initializer directory.
+
 Commands:
   run [--module] [--baseline] [--runner wtime-aot|node] <file.js|->
       Compile JavaScript to WASI Preview 1 Wasm and execute it natively via wtime-aot.
@@ -64,9 +69,12 @@ esac
 [[ -x $compiler ]] || fail "build/scriptw-compiler not found; run ./build.sh first"
 
 src='' out='' link='' runner=wtime-aot
-module=() baseline=()
+module=() baseline=() preloads=()
 while (( $# )); do
     case "$cmd:$1" in
+        *:--preload)
+            [[ $# -ge 2 && -n $2 && -f $2 ]] || fail "--preload requires a module file"
+            preloads+=("$(realpath -- "$2")"); shift ;;
         *:--module) module=(--module) ;;
         build:--compact|build:--standalone) ;;
         build:-o|build:--output|precompile:-o|precompile:--output)
@@ -103,7 +111,18 @@ if [[ $src != - ]]; then
         path=${path%/*}
     done
     dir=${input%/*}
-    args=(--allow-files "${dir:-/}" --)
+    args=(--allow-files "${dir:-/}")
+    for path in "${preloads[@]}"; do
+        parent=${path%/*}
+        for (( j=1; j<${#args[@]}; j+=2 )); do
+            if [[ ${args[j]} == "${parent:-/}" ]]; then continue 2; fi
+        done
+        args+=(--allow-files "${parent:-/}")
+    done
+    args+=(--)
+fi
+if (( ${#preloads[@]} )) && [[ -z ${module[*]} || $src == - ]]; then
+    fail "--preload requires a module file as entry"
 fi
 if [[ $cmd == check || $cmd == dump-ir ]]; then
     args+=("$cmd")
@@ -116,6 +135,9 @@ if [[ -n $link ]]; then
     # Command substitution removes the final record delimiter.
     args+=(--host-registry "$registry"$'\n')
 fi
+for path in "${preloads[@]}"; do
+    args+=(--preload "./$(realpath --relative-to="${dir:-/}" -- "$path")")
+done
 args+=("${module[@]}" "$input")
 if [[ $cmd == check || $cmd == dump-ir || ($cmd == build && $src == - && -z $out) ]]; then
     exec "$compiler" "${args[@]}"

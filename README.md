@@ -21,6 +21,8 @@ printf 'print("Hello Wasm");\n' > hello.js
 
 For a reusable library, run `./build/bin/scriptw precompile --embedded app.mjs -o app.so`. The [embedding guide](docs/embedding.md) covers the Python host, portable Wasm calls, snapshots, typed host imports and worker threads with optional shared memory.
 
+Use [`--preload` to add web or edge APIs](docs/embedding.md#adding-web-and-edge-apis) before application modules load. Combine it with `--link` for native host functions. The [React Router integration check](tests/test_react.py) compiles a Vite worker with an external web API implementation.
+
 ## Performance
 
 On 2026-12-15, four joins of 2,048 values per native process took 21.38 → 0.63 ms CPU for numeric IDs and 25.01 → 0.61 ms for mixed values compared with `724d592d2`. Dense strings already used a single output allocation and took 0.41 → 0.39 ms. [The benchmark](tests/bench_strings.py) checks output against Node.js. These are medians of 15 alternating runs pinned to one Linux x64 CPU, including launch and output.
@@ -44,7 +46,7 @@ For `Array.from({ length: 10000 }, (x, i) => i + 1)`, writing directly into fres
 
 ## Correctness
 
-On 2026-12-15, `python3 tests/run_tests.py` passed **284 of 284 checks**, including 201 programs compared against Node.js v24.19.0 on native `wtime-aot` and portable `node:wasi`. All three CLI tests and twelve embedding and linker tests passed on Linux x64, including a portable Node.js host.
+On 2026-12-16, `python3 tests/run_tests.py` passed **290 of 290 checks**, including 207 programs compared against Node.js v24.19.0 on native `wtime-aot` and portable `node:wasi`. Four CLI tests and thirteen embedding and linker tests passed on Linux x64.
 
 On 2026-12-14 the `language/eval-code` and `annexB/language/eval-code` directories passed **924 of 924 executions** on each of native `wtime-aot` at `4b96b564b` and portable `node:wasi` at `bd65b92eb` (816 files per run, both applicable modes, zero failures or unsupported executions).
 

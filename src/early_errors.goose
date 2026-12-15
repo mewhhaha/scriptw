@@ -81,7 +81,18 @@ struct SourceProjection {
     expr: i64 = -1,
 }
 
+// Source inference runs before resolution. A bare name in a dependency
+// cannot identify a private binding from a previously parsed module.
+struct UnitStart {
+    decls: i64 = 0,
+    exprs: i64 = 0,
+    stmts: i64 = 0,
+    funcs: i64 = 0,
+    classes: i64 = 0,
+}
+
 root struct EeChecker {
+    start: UnitStart = UnitStart {},
     // Shared across speculative calls, including unsuccessful predictions.
     unit_budget: i64 = 262144,
     repeat_budget: i64 = 33554432,
@@ -1334,10 +1345,10 @@ recursive fn ee_check_stmt(ec: EeChecker&, m: Model&, a: const Ast&, sid: i64, c
 }
 
 fn check_early_errors(ec: EeChecker&, m: Model&, a: Ast&) {
-    ee_source_aliases(ec, m, a, 0, 0);
+    ee_source_aliases(ec, m, a, ec.start.decls, ec.start.exprs);
     // The same loop binding can receive constructors with different
     // grammars. Check each body against each possible constructor.
-    for stmt in a.stmts {
+    for stmt in a.stmts[ec.start.stmts..] {
         if stmt.kind != STMT_FOR_OF || stmt.a < 0 || (stmt.flags & 3) == 0 { continue; }
         let pat = a.pats[stmt.a];
         if pat.kind != PAT_IDENT || pat.a < 0 { continue; }
@@ -1350,7 +1361,7 @@ fn check_early_errors(ec: EeChecker&, m: Model&, a: Ast&) {
             ee_add_alias(ec, m, a, pat.a, item);
         }
     }
-    for e in a.exprs {
+    for e in a.exprs[ec.start.exprs..] {
         if e.kind != EXPR_MEMBER || (e.flags & EF_PRIVATE) != 0 { continue; }
         var atom = e.b;
         if (e.flags & EF_COMPUTED) != 0 {
@@ -1574,7 +1585,7 @@ fn ee_parameter_targets(ec: const EeChecker&, m: const Model&, a: const Ast&, fi
     if pos < 0 { return 0; }
     let fn_name = ee_function_name(a, fid, -1);
     var mask: i64 = 0;
-    for outer in a.exprs {
+    for outer in a.exprs[ec.start.exprs..] {
         if outer.kind != EXPR_CALL || outer.a < 0 || outer.c <= pos { continue; }
         let callee = a.exprs[outer.a];
         if (callee.kind == EXPR_IDENT && callee.a == fn_name) || (callee.kind == EXPR_FUNC && callee.a == fid) {

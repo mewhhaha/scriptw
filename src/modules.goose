@@ -329,6 +329,7 @@ fn discover_modules(m: Model&, a: Ast&, source_name: const u8[:]) {
         let first = a.exprs.len;
         let funcs = a.funcs.len;
         let classes = a.classes.len;
+        let start = UnitStart { decls: a.var_decls.len, exprs: first, stmts: a.stmts.len, funcs: funcs, classes: classes };
         let exports = a.exports.len;
         m.src.push('\n');
         let offset = m.src.len;
@@ -352,7 +353,7 @@ fn discover_modules(m: Model&, a: Ast&, source_name: const u8[:]) {
             model_error(m, DIAG_SYNTAX, offset, "unknown module format");
         }
         if !m.has_error {
-            let async_module = prepare_program(m, a);
+            let async_module = prepare_unit(m, a, start);
             a.units[owner].has_await = async_module;
         }
         if !m.has_error {

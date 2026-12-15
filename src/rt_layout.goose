@@ -71,9 +71,10 @@ const GC_BUDGET: i64 = 8388608;
 const GC_LOOP_BUDGET: i64 = 2097152;
 const GC_LOOP_LOCALS: i64 = 1024;
 const GC_BIN_MAX: i64 = 512;
-// Exact sizes through 512 bytes, then one list per binary magnitude.
+// Exact sizes through 512 bytes, then 64 classes per binary magnitude.
 const GC_LARGE_BASE: i64 = GC_BIN_MAX / 2 + 4;
-const GC_BIN_BYTES: i64 = GC_LARGE_BASE + 23 * 4;
+const GC_BIN_BITS: i64 = 6;
+const GC_BIN_BYTES: i64 = GC_LARGE_BASE + 23 * (4 << GC_BIN_BITS);
 const OK_SHADOW_REALM: i64 = 55;
 const OK_REGISTRY: i64 = 54;
 const OK_WEAK_REF: i64 = 26;
@@ -1006,6 +1007,11 @@ root struct RtPlan {
     g_gc_work: i64 = -1,
     g_gc_requested: i64 = -1,
     g_heap_ptr: i64 = -1,
+    g_utf16_string: i64 = -1,
+    g_utf16_bytes: i64 = -1,
+    g_utf16_length: i64 = -1,
+    g_utf16_index: i64 = -1,
+    g_utf16_offset: i64 = -1,
     g_heap_high: i64 = -1,
     g_arg_sp: i64 = -1,
     decorators: bool = false,
@@ -1450,24 +1456,10 @@ fn rt_static_str_atom(wm: WasmModule&, rt: RtPlan&, m: const Model&, atom: i64) 
     if rt.atom_ptr[atom] != 0 { return rt.atom_ptr[atom]; }
     let bytes = model_atom_bytes(m, atom);
     let ptr = rt_align8(rt.data_end);
-    var seg: u8[>..] = [];
-    let len32: u32 = bytes.len as! u32;
-    let h32: u32 = (fnv1a_bytes(bytes) as! u32);
-    seg.push((len32 & 255) as! u8);
-    seg.push(((len32 >> 8) & 255) as! u8);
-    seg.push(((len32 >> 16) & 255) as! u8);
-    seg.push(((len32 >> 24) & 255) as! u8);
-    seg.push((h32 & 255) as! u8);
-    seg.push(((h32 >> 8) & 255) as! u8);
-    seg.push(((h32 >> 16) & 255) as! u8);
-    seg.push(((h32 >> 24) & 255) as! u8);
-    if bytes.len < 4096 {
-        seg.append(bytes);
-        wm_add_data(wm, ptr, seg[..]);
-    } else {
+    wm_add_string(wm, ptr, m.atoms[atom].hash, bytes, bytes.len < 4096);
+    if bytes.len >= 4096 {
         // Keep long runs out of the Wasm data section. Reconstruct the
         // exact bytes in the original address range before realm setup.
-        wm_add_data(wm, ptr, seg[..]);
         var start: i64 = 0;
         var pos: i64 = 0;
         while pos < bytes.len {
@@ -1543,6 +1535,13 @@ fn w_bi_arg(b: u8[>..]&, idx: i64) {
 fn w_bi_case(b: u8[>..]&, id: i64) {
     w_local_get(b, 0); w_i32_const(b, id); w_i32_eq(b);
     w_if(b, WT_VOID);
+}
+
+// A weak string cursor must never survive reuse of its allocation.
+fn w_heap_rewind(b: u8[>..]&, rt: const RtPlan&) {
+    w_global_set(b, rt.g_heap_ptr);
+    w_global_get(b, rt.g_utf16_string); w_global_get(b, rt.g_heap_ptr); w_i32_ge_u(b);
+    w_if(b, WT_VOID); w_i32_const(b, 0); w_global_set(b, rt.g_utf16_string); w_end(b);
 }
 
 fn w_gc_due(b: u8[>..]&, rt: const RtPlan&) {

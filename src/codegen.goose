@@ -2194,6 +2194,11 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.g_gc_running = wm_add_global_i32(wm, true, 0);
     rt.g_gc_work = wm_add_global_i32(wm, true, 0);
     rt.g_heap_ptr = wm_add_global_i32(wm, true, 0);
+    rt.g_utf16_string = wm_add_global_i32(wm, true, 0);
+    rt.g_utf16_bytes = wm_add_global_i32(wm, true, 0);
+    rt.g_utf16_length = wm_add_global_i32(wm, true, 0);
+    rt.g_utf16_index = wm_add_global_i32(wm, true, 0);
+    rt.g_utf16_offset = wm_add_global_i32(wm, true, 0);
     if !embedded { rt.g_heap_high = wm_add_global_i32(wm, true, 0); }
     rt.g_arg_sp = wm_add_global_i32(wm, true, 0);
     rt.decorators = (ir.needs & NEED_DECORATORS) != 0;

@@ -195,6 +195,30 @@ fn emit_rt_utf16_at(wm: WasmModule&, rt: const RtPlan&) {
     var b: u8[>..] = [];
     // 0 string, 1 index, 2 byte length, 3 byte offset, 4 units, 5 scalar, 6 trailing bytes, 7 next
     w_local_get(b, 0); w_i32_load(b, 0); w_local_set(b, 2);
+    // Remember one long immutable string per instance. The cached cursor
+    // always points just past a complete scalar, never into a surrogate
+    // pair. A length lookup must not move the cursor used by charCodeAt.
+    w_local_get(b, 2); w_i32_const(b, 128); w_i32_ge_u(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 0); w_global_get(b, rt.g_utf16_string); w_i32_eq(b);
+        w_local_get(b, 2); w_global_get(b, rt.g_utf16_bytes); w_i32_eq(b); w_i32_and(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 1); w_i32_const(b, -1); w_i32_eq(b);
+            w_global_get(b, rt.g_utf16_length); w_i32_const(b, -1); w_i32_ne(b); w_i32_and(b);
+            w_if(b, WT_VOID); w_global_get(b, rt.g_utf16_length); w_return(b); w_end(b);
+            w_local_get(b, 1); w_global_get(b, rt.g_utf16_index); w_i32_ge_u(b);
+            w_if(b, WT_VOID);
+                w_global_get(b, rt.g_utf16_offset); w_local_set(b, 3);
+                w_global_get(b, rt.g_utf16_index); w_local_set(b, 4);
+            w_end(b);
+        w_else(b);
+            w_local_get(b, 0); w_global_set(b, rt.g_utf16_string);
+            w_local_get(b, 2); w_global_set(b, rt.g_utf16_bytes);
+            w_i32_const(b, 0); w_global_set(b, rt.g_utf16_offset);
+            w_i32_const(b, 0); w_global_set(b, rt.g_utf16_index);
+            w_i32_const(b, -1); w_global_set(b, rt.g_utf16_length);
+        w_end(b);
+    w_end(b);
     w_block(b, WT_VOID); w_loop(b, WT_VOID);
         w_local_get(b, 3); w_local_get(b, 2); w_i32_ge_u(b); w_br_if(b, 1);
         w_read_wtf8(b);
@@ -208,10 +232,19 @@ fn emit_rt_utf16_at(wm: WasmModule&, rt: const RtPlan&) {
             w_local_get(b, 5); w_i32_const(b, 1023); w_i32_and(b); w_i32_const(b, 0xdc00); w_i32_or(b); w_local_set(b, 5);
         w_end(b);
         w_local_get(b, 4); w_local_get(b, 1); w_i32_eq(b);
-        w_if(b, WT_VOID); w_local_get(b, 5); w_return(b); w_end(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 2); w_i32_const(b, 128); w_i32_ge_u(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 3); w_global_set(b, rt.g_utf16_offset);
+                w_local_get(b, 4); w_i32_const(b, 1); w_i32_add(b); w_global_set(b, rt.g_utf16_index);
+            w_end(b);
+            w_local_get(b, 5); w_return(b);
+        w_end(b);
         w_local_get(b, 4); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 4);
         w_br(b, 0);
     w_end(b); w_end(b);
+    w_local_get(b, 2); w_i32_const(b, 128); w_i32_ge_u(b);
+    w_if(b, WT_VOID); w_local_get(b, 4); w_global_set(b, rt.g_utf16_length); w_end(b);
     w_local_get(b, 4); w_i32_const(b, -1); w_local_get(b, 1); w_i32_const(b, -1); w_i32_eq(b); w_select(b);
     wm_set_func_body(wm, rt.fn_utf16_at, 6, 0, 0, b[..]);
 }
@@ -2937,7 +2970,7 @@ fn emit_rt_globals(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_get(b, 0); w_call(b, rt.fn_prop_get); w_return(b);
         w_end(b);
         w_i32_const(b, 2); // ReferenceError
-        w_push_static_str(b, wm, rt, m, "ReferenceError: identifier is not defined");
+        w_local_get(b, 0); w_push_static_str(b, wm, rt, m, " is not defined"); w_call(b, rt.fn_str_concat);
         w_call(b, rt.fn_throw_err);
         w_i64_const(b, JS_UNDEF);
         wm_set_func_body(wm, rt.fn_global_get, 1, 0, 0, b[..]);

@@ -1141,7 +1141,7 @@ fn emit_rx_run(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                     rx_load(b, 5, 44, 5); rx_slot(b, 5); rx_load(b, 11, 8, 7);
                     w_local_get(b, 5); w_i32_load(b, 40);
                     w_if(b, WT_VOID);
-                        w_local_get(b, 11); w_i32_load(b, 12); w_global_set(b, rt.g_heap_ptr);
+                        w_local_get(b, 11); w_i32_load(b, 12); w_heap_rewind(b, rt);
                         rx_peek(b, 5, 40, 2); w_br_if(b, 3);
                         rx_load(b, 11, 0, 6);
                     w_end(b);
@@ -1154,7 +1154,7 @@ fn emit_rx_run(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                     w_if(b, WT_VOID); rx_store(b, 11, 4, 12); rx_store(b, 11, 0, 6);
                     w_else(b); rx_store(b, 11, 4, 6); w_end(b);
                     w_local_get(b, 5); w_i32_load(b, 44); w_i32_eqz(b);
-                    w_if(b, WT_VOID); w_local_get(b, 20); w_global_set(b, rt.g_heap_ptr); w_local_get(b, 3); w_return(b); w_end(b);
+                    w_if(b, WT_VOID); w_local_get(b, 20); w_heap_rewind(b, rt); w_local_get(b, 3); w_return(b); w_end(b);
                     rx_step(b, 7, 1); w_br(b, 1);
                 w_end(b);
 
@@ -1241,7 +1241,7 @@ fn emit_rx_run(wm: WasmModule&, rt: RtPlan&, m: Model&) {
 
             w_global_get(b, rt.g_heap_ptr); w_local_get(b, 20); w_i32_gt_u(b);
             w_if(b, WT_VOID);
-                w_global_get(b, rt.g_heap_ptr); w_local_get(b, 4); w_i32_sub(b); w_local_tee(b, 13); w_i32_const(b, 8); w_i32_sub(b); w_global_set(b, rt.g_heap_ptr);
+                w_global_get(b, rt.g_heap_ptr); w_local_get(b, 4); w_i32_sub(b); w_local_tee(b, 13); w_i32_const(b, 8); w_i32_sub(b); w_heap_rewind(b, rt);
                 w_local_get(b, 3); w_local_get(b, 13); w_local_get(b, 4); w_memory_copy(b);
                 rx_load(b, 3, 0, 5); rx_load(b, 3, 4, 6); rx_load(b, 3, 8, 7); rx_load(b, 3, 12, 8);
                 w_br(b, 1);

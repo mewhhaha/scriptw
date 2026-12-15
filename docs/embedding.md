@@ -39,6 +39,54 @@ assert program.map(image, "count", ["x", "y"], workers=2) == ["2:x", "2:y"]
 - `app.collect()` requests a collection while idle. `app.memory_bytes` includes reusable space. Wasm memory can grow and retain pages after collection. A snapshot copies the private portion of the used address range, including static data, free blocks and mutable globals. It can contain prior request data. Treat it as private to its owning program. Capture a clean image before accepting requests. Outstanding atomic waits prevent capture.
 - `map` runs native calls on worker threads and returns results in input order. Each worker restores the same image before processing the next input. Workers share compiled code and have independent JavaScript heaps. To share data across workers, link the same `SharedBuffer` into their program. The Test262 agent scheduler remains cooperative.
 
+## Adding web and edge APIs
+
+Use `--preload` to install APIs from ordinary JavaScript modules without editing the application bundle. Each initializer is a side-effect import before the entry's own imports. Scriptw compiles all of them to the same Wasm module. There is no runtime source loader. Preloads run once per instance, share the application's global object and keep their own lexical bindings. The entry retains its exports. Restoring a snapshot also restores the initialized globals.
+
+For example, the following host adds a UTF-8 encoder backed by a typed host import. Put the files in an empty directory.
+
+```sh
+mkdir -p build/edge
+cat > build/edge/host.json <<'JSON'
+{"edge:codec":{"encode":"string->bytes"}}
+JSON
+cat > build/edge/install.mjs <<'JS'
+import { encode } from "edge:codec";
+globalThis.TextEncoder = class TextEncoder {
+  encode(text = "") { return encode(String(text).toWellFormed()); }
+};
+JS
+cat > build/edge/app.mjs <<'JS'
+const encoder = new TextEncoder();
+export function length(text) { return encoder.encode(text).length; }
+JS
+build/bin/scriptw precompile --embedded --link build/edge/host.json \
+  --preload build/edge/install.mjs build/edge/app.mjs -o build/edge/app.so
+PYTHONPATH=scripts python3 - <<'PY'
+from scriptw_embed import Linker
+linker = Linker()
+linker.define("edge:codec", "encode", lambda value: value.encode("utf-8"))
+with linker.link("build/edge/app.so").instantiate() as app:
+    assert app.call("length", "café") == "5"
+PY
+```
+
+This example implements only `encode`. Supply the APIs your application needs. A pure JavaScript preload without native imports also works for standalone WASI. For example, `build/bin/scriptw run --preload network.mjs --preload timers.mjs app.mjs` links two modules in order. Relative imports resolve from the importing file. Normal ES module rules apply to cycles, duplicate imports and top-level await. If one initializer depends on another asynchronous initializer, express that dependency with an import.
+
+Use a file entry ending in `.mjs` or pass `--module`. The same option works for `check`, `dump-ir`, `build`, `precompile` and `run`. Paths on the command line resolve against the working directory. The compiler receives filesystem access to the entry and preload directories. Use dedicated directories containing only the sources you want to make available to the build. Preloads are trusted code in the same realm as the application.
+
+### React Router integration check
+
+[The optional test](../tests/test_react.py) takes a production Vite worker and the web API sources from a [DD Goose checkout](https://github.com/mewhhaha/dd/tree/e211adcd6cc96781ac50a3e5d03aaf938c4733b6). Build DD's `examples/vite-react-router-rsc` with its workspace dependencies installed, then run this from Scriptw.
+
+```sh
+python3 tests/test_react.py --dd ../dd --rounds 64
+```
+
+Pass `--worker /path/to/worker.js` for a bundle built elsewhere. The test compiles the entire worker, including React, React Router and the storefront, with DD's `src/dd_url.js` and `src/dd_web_runtime.js`. It checks Flight and HTML against Node with the same host, comparing status, content type, request counter and full body except displayed elapsed milliseconds. It executes native and portable WASI and a reusable native instance with linked UTF-8 codecs. Timings cover embedded calls, including serialization, with the first call per route excluded.
+
+This is a serial, in-process test. It uses a fixed session, in-memory KV and Memory fixtures, and a microtask scheduler for timers and async context. It does not exercise DD's HTTP server, persistent storage, concurrent requests, WebSockets or real timer delays.
+
 ## Host modules
 
 Declare imports in a JSON file such as `host.json`. Use the same `--link host.json` option for `check`, `dump-ir`, `build embedded` and `precompile --embedded`.
