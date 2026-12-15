@@ -304,6 +304,20 @@ let s=0;for(let i=0;i<10000000;i++)s+=i;print(s);
 
 ### Standalone edge applications
 
+On 2026-12-15, `python3 tests/bench_standalone.py --rust build/parity-times/rustmain --rounds 9 --native-rounds 7` compared release Goose `36a0fad38` with the archived Rust release built from the same tree as main `f5d970a78`. Both used the same optimized x64 `wtime-aot` on Linux. All six apps matched the archived expected output on cold launches and after each timed loop. These CPU-only batches contain 32–64 request records. They exclude network and framework overhead.
+
+| Warm batch (µs) | Rust main | Goose | Speedup |
+|---|---:|---:|---:|
+| JSON API | 246.82 | 72.48 | 3.41× |
+| Router | 171.64 | 40.97 | 4.19× |
+| Query | 516.00 | 113.58 | 4.54× |
+| Middleware | 140.87 | 29.96 | 4.70× |
+| HTML | 607.51 | 115.66 | 5.25× |
+| Nested result | 335.81 | 110.50 | 3.04× |
+| Geometric mean of medians | 292.65 | 71.09 | 4.12× |
+
+The same run measured 111.76 vs 3.90 ms for CLI compilation to Wasm, 127.07 vs 19.13 ms for native builds and 0.727 vs 0.454 ms for a fresh launch with one batch. Geometric mean size fell from 253,513 to 176,552 bytes for Wasm and from 547,418 to 360,785 bytes for native executables. Use paired measurements for comparisons between revisions because host load varies.
+
 On 2026-12-15, `ccf48a46f` reduced six-app warm elapsed time by 2.7–3.0% and CPU time by 3.1% across two paired, single-CPU comparisons with `05d075fd2`. HTML and query improved most. On the shared host with unrestricted scheduling, warm time rose 2.7% in the first run and fell 0.8% in the repeat. Compilation to Wasm was quicker in both runs. Native build and launch timings changed direction. Wasm grew 0.15% and native executables grew 0.40%. Both Goose builds used the same local `goosew` (checkout `2ac9298`) and all three variants used the same optimized x64 `wtime-aot` (checkout `6946bfe6`). The reference was the archived release compiler with the Rust tree at `f5d970a78`. All native runs matched the six fixtures in the archived portable manifest on a Linux x64 Ryzen 7 7800X3D.
 
 The first comparison ran under heavy contention. The one-minute load average started at 55.90 and ended at 36.72. Middleware took 65.6% longer and query took 24.0% less time with the new compiler.
