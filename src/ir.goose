@@ -174,7 +174,7 @@ const IR_PRINT_ARGS: i64 = 116;    // a = argc; prints space-separated args + '\
 
 // Structured control flow (maps cleanly to Wasm structured blocks & try_table).
 const IR_BLOCK: i64 = 120;      // void block
-const IR_LOOP: i64 = 121;       // void loop, a=1 at a statement boundary with no live operands
+const IR_LOOP: i64 = 121;       // void loop, a=1 at an empty statement boundary, b=1 checks GC pressure
 const IR_IF: i64 = 122;         // consumes i32 cond (void block)
 const IR_IF_VAL: i64 = 123;     // consumes i32 cond (result i64)
 const IR_ELSE: i64 = 124;
@@ -252,8 +252,8 @@ struct IrOp {
     num: f64 = 0.0,
 }
 
-// Do not introduce scalar temporaries that disable loop GC checkpoints.
-const GC_LOOP_LOCALS: i64 = 1024;
+// Bound the spill cost of introducing extra scalar record fields.
+const MAX_RECORD_LOCALS: i64 = 1024;
 
 struct IrFunc {
     init_start: i64 = 0,
@@ -296,6 +296,7 @@ struct IrReplacement {
 }
 
 root struct IrModule {
+    gc_root_count: i64 = 0,
     borrow_arrows: bool = false,
     borrow_records: bool = false,
     guard_stringify: bool = false,

@@ -180,7 +180,7 @@ fn emit_gc_mark(wm: WasmModule&, rt: const RtPlan&) {
 // Only the current frame can have live locals newer than its entry
 // watermark. Spill their address words and the (possibly boxed) receiver.
 // No JavaScript runs during this collection, including cleanup callbacks.
-fn w_gc_checkpoint(b: u8[>..]&, rt: const RtPlan&, floor: i64, base: i64, count: i64) {
+fn w_gc_checkpoint(b: u8[>..]&, rt: const RtPlan&, floor: i64, base: i64, count: i64, frame: i64) {
     // A partial collection may have to trace the entire caller heap.
     // Charge at least half the previous heap span between passes so
     // repeated calls on a growing heap cannot cause quadratic scanning.
@@ -201,7 +201,12 @@ fn w_gc_checkpoint(b: u8[>..]&, rt: const RtPlan&, floor: i64, base: i64, count:
             w_local_get(b, if i == 0 { 1 } else { base + i - 1 });
             w_i32_wrap_i64(b); w_i32_store(b, i * 4);
         }
-        w_i32_const(b, rt.gc_roots + (count + 1) * 4); w_global_set(b, rt.g_gc_roots_end);
+        var end = rt.gc_roots + (count + 1) * 4;
+        if frame >= 0 {
+            w_i32_const(b, end); w_local_get(b, frame); w_i32_store(b, 0);
+            end += 4;
+        }
+        w_i32_const(b, end); w_global_set(b, rt.g_gc_roots_end);
         w_call(b, rt.fn_gc_collect);
         w_i32_const(b, 0); w_global_set(b, rt.g_gc_floor);
         w_i32_const(b, 0); w_global_set(b, rt.g_gc_roots_end);

@@ -663,8 +663,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     var try_depth: i64 = 0;
     var try_count: i64 = 0;
     var uses_this = false;
-    var has_loop = false;
-    var allocates = false;
+    var checkpoint = false;
     // Each accumulator gets a private ownership bit in this activation.
     // Suspended frames use ordinary addition so no bit needs spilling.
     var owners: i64[>..] = [];
@@ -672,7 +671,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     for i in f.ops_len {
         let op = ir.ops[f.ops_start + i];
         let c = op.code;
-        if c == IR_LOOP && op.a == 1 { has_loop = true; }
+        if c == IR_LOOP && op.b != 0 { checkpoint = true; }
         if !is_gen && c == IR_ADD && op.a > 0 {
             if owners.len == 0 { owners.resize(f.local_count, -1); }
             if owners[op.a - 1] < 0 {
@@ -680,8 +679,6 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 owner_count += 1;
             }
         }
-        if c == IR_NEW || c == IR_NEW_SPREAD || c == IR_NEW_OBJ || c == IR_NEW_ARR ||
-           c == IR_LITERAL_ARRAY || c == IR_ITER_STEP || c == IR_CALL_DIRECT || c == IR_ARRAY_CALL || c == IR_CALL || c == IR_CALL_SPREAD { allocates = true; }
         if ir.ops[f.ops_start + i].code == IR_THIS { uses_this = true; }
         if ir.ops[f.ops_start + i].code == IR_TRY_BEGIN {
             try_depth += 1;
@@ -697,14 +694,13 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     let S2: i64 = param_count + 2;
     let S3: i64 = param_count + 3;
     let try_sp_base: i64 = param_count + 6;
-    let checkpoint = !is_gen && has_loop && allocates && f.local_count <= GC_LOOP_LOCALS;
-    let floor = try_sp_base + try_count;
+    let floor = if is_gen { GEN_SP + 1 } else { try_sp_base + try_count };
     let owner_base = floor + (if checkpoint { 1 } else { 0 });
-    let num_i32_locals: i64 = if is_gen { 7 } else { owner_base + owner_count - param_count };
+    let num_i32_locals = owner_base + owner_count - param_count;
     if checkpoint {
         if rt.gc_roots == 0 {
             rt.gc_roots = rt_align8(rt.data_end);
-            rt.data_end = rt.gc_roots + (GC_LOOP_LOCALS + 1) * 4;
+            rt.data_end = rt.gc_roots + ir.gc_root_count * 4;
         }
         // Retain every allocation that could be held by a suspended
         // caller, including values on its opaque Wasm operand stack.
@@ -773,6 +769,14 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         if is_gen {
             let pt = plan.points[i - 1];
             if pt.block_id >= 0 { gen_enter_block(b, rt, pt, js_loc_base + f.local_count); }
+            // Resumable backedges dispatch to the block *after* IR_LOOP.
+            // Only spill at an empty block entry, never across a yield.
+            if checkpoint && i > 1 && pt.block_id >= 0 && pt.depth == 0 {
+                let prev = ir.ops[f.ops_start + i - 2];
+                if prev.code == IR_LOOP && prev.b != 0 {
+                    w_gc_checkpoint(b, rt, floor, js_loc_base, f.local_count, GEN_FRAME);
+                }
+            }
             if gen_boundary(c) {
                 gen_terminate(b, wm, rt, m, plan, ir, f, i - 1, js_loc_base);
                 continue;
@@ -2021,8 +2025,8 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_block(b, WT_VOID);
         } else if c == IR_LOOP {
             w_loop(b, WT_VOID);
-            if checkpoint && op.a == 1 {
-                w_gc_checkpoint(b, rt, floor, js_loc_base, f.local_count);
+            if op.b != 0 {
+                w_gc_checkpoint(b, rt, floor, js_loc_base, f.local_count, -1);
             }
         } else if c == IR_IF {
             w_if(b, WT_VOID);

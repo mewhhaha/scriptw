@@ -45,6 +45,7 @@ jobs:
       - name: Verify native and portable embedding, isolation and collection
         run: |
           python3 tests/test_embedding.py
+          python3 tests/test_gc_loops.py
           python3 tests/test_linker.py
 
       - name: Verify finite source preparation across loops and helper calls

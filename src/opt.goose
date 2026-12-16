@@ -831,7 +831,7 @@ fn opt_private_record(flow: ArgumentFlow&, ir: IrModule&, f: IrFunc, pos: i64, s
             k = reads[k].prev;
         }
         if count > 1 {
-            if ir.funcs[f.id].local_count + count - 1 > GC_LOOP_LOCALS { return; }
+            if ir.funcs[f.id].local_count + count - 1 > MAX_RECORD_LOCALS { return; }
             ir.funcs[f.id].local_count += count - 1;
         }
         ir.ops[p] = IrOp {};
@@ -841,7 +841,7 @@ fn opt_private_record(flow: ArgumentFlow&, ir: IrModule&, f: IrFunc, pos: i64, s
             return;
         }
         let j = opt_field(ir, obj, use_op);
-        if j < 0 || ir.funcs[f.id].local_count >= GC_LOOP_LOCALS { return; }
+        if j < 0 || ir.funcs[f.id].local_count >= MAX_RECORD_LOCALS { return; }
         locals[j] = ir.funcs[f.id].local_count;
         ir.funcs[f.id].local_count += 1;
         ir.ops[p] = IrOp { code: IR_LOCAL_GET, a: locals[j] };
@@ -962,6 +962,79 @@ fn opt_private_values(flow: ArgumentFlow&, m: const Model&, ir: IrModule&, fid: 
     }
 }
 
+// A loop may allocate even after all its literal objects disappear. Prove
+// the cheap case instead: arithmetic on numbers, booleans and nullish
+// primitives cannot concatenate strings, produce BigInts or invoke user code.
+// Track the length of the known primitive suffix of the operand stack.
+// Lose that proof at every control edge and unrecognized operation.
+fn opt_loop_effects(ir: IrModule&, f: IrFunc) {
+    var unknown: bool[>..] = [];
+    unknown.resize(f.local_count, false);
+    var labels: i64[>..] = [];
+    // A non-primitive store can invalidate earlier reads across a backedge.
+    // Bound the cost of long dependency chains by dropping all local facts.
+    for pass in 5 {
+        if pass == 4 {
+            for j in f.local_count { unknown[j] = true; }
+        }
+        var changed = false;
+        var depth: i64 = 0;
+        var effect: i64 = -1;
+        for i in f.ops_len {
+            let pos = f.ops_start + i;
+            let op = ir.ops[pos];
+            let c = op.code;
+            if c == IR_NOP || c == IR_CHECK_TDZ { continue; }
+            if c == IR_NUM || c == IR_BOOL || c == IR_NULL || c == IR_UNDEF ||
+               c == IR_TDZ_VAL || c == IR_ARG_COUNT {
+                depth += 1;
+            } else if c == IR_LOCAL_GET {
+                depth = if unknown[op.a] { 0 } else { depth + 1 };
+            } else if c == IR_LOCAL_SET || c == IR_LOCAL_TEE {
+                if depth == 0 && !unknown[op.a] { unknown[op.a] = true; changed = true; }
+                if c == IR_LOCAL_SET && depth > 0 { depth -= 1; }
+            } else if c == IR_POP || c == IR_DUP {
+                if depth > 0 { depth += if c == IR_DUP { 1 } else { -1 }; }
+            } else if c >= IR_ADD && c <= IR_GE {
+                if depth >= 2 { depth -= 1; }
+                else {
+                    if c != IR_SEQ && c != IR_SNE { effect = pos; }
+                    depth = if c >= IR_EQ { 1 } else { 0 };
+                }
+            } else if c == IR_INC_VAL || c == IR_DEC_VAL || c == IR_NEG ||
+                      c == IR_POS || c == IR_TO_NUM || c == IR_BITNOT {
+                if depth == 0 { effect = pos; }
+            } else if c == IR_NOT || c == IR_TO_BOOL || c == IR_IS_NULLISH || c == IR_IS_UNDEF {
+                if depth == 0 { depth = 1; }
+            } else {
+                depth = 0;
+                if c == IR_BLOCK || c == IR_LOOP || c == IR_IF || c == IR_IF_VAL {
+                    labels.push(pos);
+                } else if c == IR_END {
+                    let start = labels[labels.len - 1];
+                    labels.pop();
+                    // The last effect also covers nested loops and branches.
+                    if ir.ops[start].code == IR_LOOP && ir.ops[start].a == 1 && effect > start {
+                        ir.ops[start].b = 1;
+                        let roots = f.local_count + 1 + (if (f.flags & (FN_GEN | FN_ASYNC)) != 0 { 1 } else { 0 });
+                        if roots > ir.gc_root_count { ir.gc_root_count = roots; }
+                    }
+                } else if c == IR_TRY_BEGIN || c == IR_ITER_STEP {
+                    if !unknown[op.a] { unknown[op.a] = true; changed = true; }
+                    effect = pos;
+                } else if c != IR_ELSE && c != IR_BR && c != IR_BR_IF && c != IR_RETURN &&
+                          c != IR_ARG_GET && c != IR_THIS && c != IR_STR &&
+                          c != IR_CELL_GET && c != IR_UPVAL_GET {
+                    // Includes calls, guarded fallbacks, property access,
+                    // conversions, suspension and all future operations.
+                    effect = pos;
+                }
+            }
+        }
+        if !changed { break; }
+    }
+}
+
 fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool, test_host: bool) {
     // 1. Fold constants & peepholes into a fresh op stream.
     var new_ops: IrOp[>..] = [];
@@ -986,12 +1059,15 @@ fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool, test_host: bool) {
     let _ = ir_intern_str_atom(ir, m, ATOM_EMPTY);
 
     var records = false;
+    ir.gc_root_count = 0;
     for f in ir.funcs {
+        var has_loop = false;
         if f.name_atom >= 0 { let _ = ir_intern_str_atom(ir, m, f.name_atom); }
         var next = f.ops_start;
         for i in f.ops_len {
             let pos = f.ops_start + i;
             opt_record_op_needs(m, ir, ir.ops[pos]);
+            if ir.ops[pos].code == IR_LOOP && ir.ops[pos].a == 1 { has_loop = true; }
             if ir.ops[pos].code == IR_NEW_OBJ && ir.ops[pos].c > 0 { records = true; }
             if pos < next || ir.ops[pos].code != IR_LOCAL_TEE { continue; }
             next = pos;
@@ -1001,6 +1077,7 @@ fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool, test_host: bool) {
             // Single calls already use byte search without a lookup table.
             if next - pos >= 12 { opt_replacements(m, ir, pos, next, true); }
         }
+        if has_loop { opt_loop_effects(ir, f); }
     }
     if !records { ir.record_keys.clear(); }
     // Shared empty bodies are reachable only through a constructor.

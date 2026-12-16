@@ -1,0 +1,117 @@
+"""Loop collection under allocation pressure, including implicit JS calls."""
+
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTW = ROOT / "build" / "bin" / "scriptw"
+WASI = """
+const {WASI} = require("node:wasi");
+const wasi = new WASI({version: "preview1", returnOnExit: true});
+const mod = new WebAssembly.Module(require("node:fs").readFileSync(process.argv[1]));
+const instance = new WebAssembly.Instance(mod, wasi.getImportObject());
+process.exitCode = wasi.start(instance);
+console.error(instance.exports.memory.buffer.byteLength);
+"""
+
+
+class LoopCollection(unittest.TestCase):
+    def measure(self, source, native=False):
+        with tempfile.TemporaryDirectory(dir=ROOT / "build") as directory:
+            src = Path(directory) / "loop.js"
+            wasm = src.with_suffix(".wasm")
+            src.write_text(source)
+            expected = subprocess.check_output(
+                ["node", "-e", "globalThis.print = console.log;\n" + source], timeout=30)
+            subprocess.run([SCRIPTW, "build", "wasi", "-o", wasm, src], check=True, timeout=30)
+            run = subprocess.run(["node", "--no-warnings", "-e", WASI, wasm],
+                                 capture_output=True, check=True, timeout=30)
+            self.assertEqual(run.stdout, expected)
+            if native:
+                self.assertEqual(subprocess.check_output(
+                    [SCRIPTW, "run", "--runner", "wtime-aot", src], timeout=60), expected)
+            return int(run.stderr)
+
+    def test_implicit_allocation(self):
+        for name, setup, body in [
+            ("projected", "", """
+                const row = {s: 'long enough string' + i, weight: 1};
+                total += row.s.length + row.weight;
+            """),
+            ("getter", "const reader = {get item(){return [1,2,3]}};",
+             "total = reader.item[0];"),
+        ]:
+            with self.subTest(name=name):
+                sizes = []
+                for n in (10000, 100000, 1000000):
+                    sizes.append(self.measure(setup + """
+                        function sum(n) {
+                            let total = 0;
+                            for (let i = 0; i < n; ++i) { %s }
+                            return total;
+                        }
+                        print(sum(%d));
+                    """ % (body, n), native=n == 1000000))
+                # Allow pages for the first collection, then require reuse.
+                self.assertLess(sizes[1] - sizes[0], 4 * 1024 * 1024)
+                self.assertLessEqual(sizes[2] - sizes[1], 1024 * 1024)
+
+    def test_live_roots(self):
+        # Keep a reference beyond the previous fixed 1024-local spill area.
+        padding = ", ".join(f"x{i} = {i}" for i in range(1030))
+        for name, source in [
+            ("wide", """
+                function wide(n) {
+                    let %s;
+                    const keep = [n, x1029];
+                    let last;
+                    for (let i = 0; i < 250000; i++) last = 'temporary string' + i;
+                    return keep.join('-') + last;
+                }
+                print('caller' + 123 + wide(7));
+            """ % padding),
+            ("suspended", """
+                function* work() {
+                    const before = yield 1;
+                    const keep = [before, 'saved'];
+                    let last;
+                    for (let i = 0; i < 250000; i++) last = 'temporary string' + i;
+                    yield last;
+                    return keep.join('-');
+                }
+                const g = work();
+                print(g.next().value, g.next('input').value, g.next().value);
+            """),
+            ("coercion", """
+                function run(x) {
+                    let total = 0;
+                    for (let i = 0; i < 250000; i++) total += +x;
+                    return total;
+                }
+                print(run({valueOf() {return [3, 4][0]}}));
+            """),
+        ]:
+            with self.subTest(name=name):
+                self.assertLess(self.measure(source, native=True), 8 * 1024 * 1024)
+
+    def test_per_loop_selection(self):
+        src = """
+            function work(x) {
+                let total = 0;
+                for (let i = 0; i < 500; ++i) total += i * 2;
+                for (let i = 0; i < 500; ++i) {
+                    if (i > 0) for (let j = 0; j < 5; ++j) x.read();
+                }
+                return total;
+            }
+        """
+        ir = subprocess.check_output([SCRIPTW, "dump-ir", "-"], input=src, text=True, timeout=30)
+        loops = [line.strip() for line in ir.splitlines() if line.strip().startswith("loop ")]
+        self.assertEqual(loops, ["loop 1", "loop 1 1", "loop 1 1"])
+
+
+if __name__ == "__main__":
+    unittest.main()
