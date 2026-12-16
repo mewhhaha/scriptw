@@ -230,6 +230,7 @@ jobs:
           cases="$cases,language/statements/continue/labeled-continue-label-set-nested.js"
           cases="$cases,built-ins/Array/prototype/sort/precise-length-1-no-access.js"
           cases="$cases,built-ins/Iterator/prototype/take/limit-rangeerror.js,built-ins/Iterator/prototype/drop/limit-rangeerror.js"
+          cases="$cases,built-ins/String/prototype/split/cstm-split-on-string-primitive.js,built-ins/String/prototype/match/cstm-matcher-on-number-primitive.js"
           cases="$cases,built-ins/Promise/try/avoids-wrap.js,built-ins/Promise/try/avoids-wrap-for-subclass.js"
           cases="$cases,built-ins/RegExp/buffer-boundaries,built-ins/RegExp/prototype/exec/u-lastindex-mid-surrogate-sticky.js"
           cases="$cases,built-ins/DataView/prototype/byteOffset/detached-buffer.js,built-ins/DataView/prototype/byteLength/resizable-array-buffer-fixed.js"

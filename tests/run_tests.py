@@ -59,7 +59,7 @@ DIFF_TESTS: list[tuple[str, str, bool]] = [
         False,
     ),
     (
-        "boxed_arraylike_receivers_and_primitive_hooks",
+        "boxed_arraylike_receivers_and_named_groups",
         r"""
         let receiver;
         Object.defineProperty(Number.prototype, "length", {
@@ -78,8 +78,9 @@ DIFF_TESTS: list[tuple[str, str, bool]] = [
         re.exec = () => ({0: "a", length: 1, index: 0, groups: 7});
         Object.defineProperty(Number.prototype, "name", {get() { "use strict"; return typeof this; }});
         print("a".replace(re, "$<name>"));
-        String.prototype[Symbol.split] = function (s) { "use strict"; return typeof this + s; };
-        print("abc".split("b"));
+        const separator = Object("b");
+        separator[Symbol.split] = function (s) { return String(this) + s; };
+        print("abc".split(separator));
         """,
         False,
     ),
