@@ -244,6 +244,35 @@ const NEED_PRIVATE_DEF: i64 = 16384;
 const NEED_DECORATORS: i64 = 8192;
 const NEED_ACTIVE_CALLS: i64 = 4096;
 
+// These global constructors exist independently of Intl. Keep the order
+// within each family in sync with the runtime's intrinsic and prototype IDs.
+const CTOR_ERROR: i64 = 0;
+const CTOR_COLLECTION: i64 = 9;
+const CTOR_TYPED: i64 = 13;
+const CTOR_COUNT: i64 = 25;
+
+fn ir_ctor_name(id: i64) -> const u8[:] {
+    let names: const u8[:][25] = [
+        "Error", "TypeError", "ReferenceError", "RangeError", "SyntaxError", "URIError",
+        "EvalError", "AggregateError", "SuppressedError",
+        "Map", "WeakMap", "Set", "WeakSet",
+        "Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array",
+        "Uint32Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array", "Float16Array",
+    ];
+    return names[id];
+}
+
+fn ir_ctor_needs(name: const u8[:]) -> i64 {
+    for id in CTOR_COUNT {
+        if ir_ctor_name(id) == name {
+            if id >= CTOR_TYPED { return NEED_EXTENDED_GLOBALS; }
+            if id >= CTOR_COLLECTION { return NEED_COLLECTIONS; }
+            return 0;
+        }
+    }
+    return -1;
+}
+
 struct IrOp {
     code: i64 = 0,
     a: i64 = 0,

@@ -310,21 +310,6 @@ fn w_def_num_prop(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, obj_loc:
     w_call(b, rt.fn_prop_def_raw);
 }
 
-fn typed_name(kind: i64) -> const u8[:] {
-    if kind == 1 { return "Int8Array"; }
-    if kind == 2 { return "Uint8Array"; }
-    if kind == 3 { return "Uint8ClampedArray"; }
-    if kind == 4 { return "Int16Array"; }
-    if kind == 5 { return "Uint16Array"; }
-    if kind == 6 { return "Int32Array"; }
-    if kind == 7 { return "Uint32Array"; }
-    if kind == 8 { return "Float32Array"; }
-    if kind == 9 { return "Float64Array"; }
-    if kind == 10 { return "BigInt64Array"; }
-    if kind == 11 { return "BigUint64Array"; }
-    return "Float16Array";
-}
-
 fn w_init_date_prototype(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_global_get(b, rt.g_date_proto); w_local_set(b, 1);
     w_def_builtin(b, wm, rt, m, 1, "toTemporalInstant", BI_INSTANT_DATE, 0);
@@ -1128,19 +1113,18 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         }
     }
     // Native errors inherit the constructor and share the ErrorData brand.
-    let err_names: const u8[:][9] = ["Error", "TypeError", "ReferenceError", "RangeError", "SyntaxError", "URIError", "EvalError", "AggregateError", "SuppressedError"];
     let err_protos: i64[9] = [rt.g_err_proto, rt.g_type_err_proto, rt.g_ref_err_proto, rt.g_range_err_proto, rt.g_syntax_err_proto, rt.g_uri_err_proto, rt.g_eval_err_proto, rt.g_aggregate_proto, rt.g_suppressed_proto];
     for i in 9 {
         let proto = err_protos[i];
         if i >= 7 { w_global_get(b, rt.g_err_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_global_set(b, proto); }
         let bi = if i == 7 { BI_AGGREGATE_ERROR } else if i == 8 { BI_SUPPRESSED_ERROR } else { BI_ERR_CTOR + i };
-        w_def_ctor(b, wm, rt, m, 0, 2, err_names[i], bi, if i < 7 { 1 } else { i - 5 }, proto);
+        w_def_ctor(b, wm, rt, m, 0, 2, ir_ctor_name(CTOR_ERROR + i), bi, if i < 7 { 1 } else { i - 5 }, proto);
         if i == 0 {
             w_local_get(b, 2); w_local_set(b, 1);
             w_def_builtin(b, wm, rt, m, 2, "isError", BI_ERR_IS_ERROR, 1);
         } else { w_local_get(b, 2); w_local_get(b, 1); w_i32_store(b, 4); }
         w_global_get(b, proto); w_push_static_str_atom(b, wm, rt, m, ATOM_NAME);
-        w_push_static_str(b, wm, rt, m, err_names[i]); w_i32_const(b, PDF_CONFIG | PDF_WRITABLE); w_call(b, rt.fn_prop_def_raw);
+        w_push_static_str(b, wm, rt, m, ir_ctor_name(CTOR_ERROR + i)); w_i32_const(b, PDF_CONFIG | PDF_WRITABLE); w_call(b, rt.fn_prop_def_raw);
         w_global_get(b, proto); w_push_static_str_atom(b, wm, rt, m, ATOM_MESSAGE);
         w_push_static_str_atom(b, wm, rt, m, ATOM_EMPTY); w_i32_const(b, PDF_CONFIG | PDF_WRITABLE); w_call(b, rt.fn_prop_def_raw);
     }
@@ -1166,11 +1150,11 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         }
     }
     if rt.collections {
-        w_def_ctor(b, wm, rt, m, 0, 2, "Map", BI_MAP_CTOR, 0, rt.g_map_proto);
+        w_def_ctor(b, wm, rt, m, 0, 2, ir_ctor_name(CTOR_COLLECTION + 0), BI_MAP_CTOR, 0, rt.g_map_proto);
         w_def_builtin(b, wm, rt, m, 2, "groupBy", BI_MAP_GROUP, 2);
-        w_def_ctor(b, wm, rt, m, 0, 2, "WeakMap", BI_WEAK_MAP_CTOR, 0, rt.g_weak_map_proto);
-        w_def_ctor(b, wm, rt, m, 0, 2, "Set", BI_SET_CTOR, 0, rt.g_set_proto);
-        w_def_ctor(b, wm, rt, m, 0, 2, "WeakSet", BI_WEAK_SET_CTOR, 0, rt.g_weak_set_proto);
+        w_def_ctor(b, wm, rt, m, 0, 2, ir_ctor_name(CTOR_COLLECTION + 1), BI_WEAK_MAP_CTOR, 0, rt.g_weak_map_proto);
+        w_def_ctor(b, wm, rt, m, 0, 2, ir_ctor_name(CTOR_COLLECTION + 2), BI_SET_CTOR, 0, rt.g_set_proto);
+        w_def_ctor(b, wm, rt, m, 0, 2, ir_ctor_name(CTOR_COLLECTION + 3), BI_WEAK_SET_CTOR, 0, rt.g_weak_set_proto);
     }
     if rt.regex {
         w_def_ctor(b, wm, rt, m, 0, 2, "RegExp", BI_REGEX_CTOR, 2, rt.g_regex_proto);
@@ -1359,7 +1343,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         for i in TAK_COUNT {
             w_global_get(b, rt.g_tarr_proto); w_call(b, rt.fn_new_obj);
             w_i32_wrap_i64(b); w_local_tee(b, 1); w_global_set(b, rt.g_tarr_first + i);
-            w_def_ctor(b, wm, rt, m, 0, 2, typed_name(i + 1), BI_TARR_CTOR_BASE + i, 3, rt.g_tarr_first + i);
+            w_def_ctor(b, wm, rt, m, 0, 2, ir_ctor_name(CTOR_TYPED + i), BI_TARR_CTOR_BASE + i, 3, rt.g_tarr_first + i);
             w_local_get(b, 2); w_local_get(b, 4); w_i32_store(b, 4);
             w_def_num_prop(b, wm, rt, m, 1, "BYTES_PER_ELEMENT", widths[i]);
             w_def_num_prop(b, wm, rt, m, 2, "BYTES_PER_ELEMENT", widths[i]);
@@ -5068,7 +5052,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                     w_local_get(b, 9); w_i32_load(b, 28); w_local_set(b, 12);
                     for i in TAK_COUNT {
                         w_local_get(b, 12); w_i32_const(b, i + 1); w_i32_eq(b);
-                        w_if(b, WT_VOID); w_push_static_str(b, wm, rt, m, typed_name(i + 1)); w_return(b); w_end(b);
+                        w_if(b, WT_VOID); w_push_static_str(b, wm, rt, m, ir_ctor_name(CTOR_TYPED + i)); w_return(b); w_end(b);
                     }
                 w_end(b);
             w_end(b);

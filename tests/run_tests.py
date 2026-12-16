@@ -299,6 +299,28 @@ DIFF_TESTS: list[tuple[str, str, bool]] = [
         False,
     ),
     (
+        "folded_property_receivers_and_constructor_rebinding",
+        """
+        const receiver = { n: 1, get item() { print('get'); return function() { return ++this.n } } };
+        print(receiver["it" + "em"](), receiver.n);
+        const saved = String.prototype.slice;
+        String.prototype.slice = function(i) { return this.length + i; };
+        print("abc"["sli"+"ce"](1));
+        String.prototype.slice = saved;
+        function local(Error) { return new Error("local").message; }
+        print(local(function(x) { this.message = x; }));
+        const previous = Error;
+        Error = function(x) { this.message = x + "!"; };
+        print(new Error("other").message);
+        Error = previous;
+        const C = globalThis[receiver.n === 2 ? "TypeError" : "Error"];
+        print(new C("test").name);
+        const inherited = Object.create({get value() { print("inherited"); return 42; }});
+        print(inherited["val" + "ue"]);
+        """,
+        False,
+    ),
+    (
         "private_dense_initializers_and_observable_array_uses",
         """
         function item(i) {

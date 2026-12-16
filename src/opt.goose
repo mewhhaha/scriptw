@@ -79,6 +79,13 @@ fn opt_fold_func(m: Model&, ir: IrModule&, fid: i64, out_ops: IrOp[>..]&) {
         }
         if n >= 1 {
             let prev1 = out_ops[out_ops.len - 1];
+            // The adjacent literal is the sole key producer, including
+            // after folding. A branch join would leave IR_END in between.
+            // Keep the receiver and ordinary property lookup in place.
+            if prev1.code == IR_STR && prev1.a < PRIVATE_KEY && op.code == IR_ELEM_GET {
+                out_ops[out_ops.len - 1] = IrOp { code: IR_PROP_GET, a: prev1.a };
+                continue;
+            }
             if prev1.code == IR_NUM && op.code == IR_NEG {
                 out_ops[out_ops.len - 1] = IrOp { code: IR_NUM, num: -prev1.num };
                 continue;
@@ -239,6 +246,21 @@ fn opt_clock_call(m: const Model&, ir: const IrModule&, pos: i64) -> bool {
            call.code == IR_CALL && call.a == 0 && call.b == 0;
 }
 
+// Prove the constructor read is consumed by new, below its evaluated
+// arguments. Calls, shuffles or joins that can consume it end the proof.
+fn opt_direct_new(ir: const IrModule&, pos: i64) -> bool {
+    var depth: i64 = 0;
+    var p = pos + 1;
+    while p < ir.ops.len && p - pos <= 64 {
+        let op = ir.ops[p];
+        if op.code == IR_NEW { return op.a == depth; }
+        depth = opt_expr_depth(op, depth);
+        if depth < 0 { return false; }
+        p += 1;
+    }
+    return false;
+}
+
 // Calendar and time-zone services are rooted at Date, Temporal and Intl.
 // Look through every function, including linked modules and prepared source.
 // Unknown global reads may invoke an inherited accessor on the global object.
@@ -257,6 +279,10 @@ fn opt_realm_needs(m: const Model&, ir: const IrModule&, embedded: bool) -> i64 
             // Limit pruning to direct reads. Computed keys, writes and
             // escapes still need every service reachable from the realm.
             if c == IR_GLOBAL_GET {
+                if opt_direct_new(ir, i) {
+                    let family = ir_ctor_needs(name);
+                    if family >= 0 { needs |= family; continue; }
+                }
                 if name == "Date" && opt_clock_call(m, ir, i + 1) {
                     needs |= NEED_DATE_NOW;
                     continue;

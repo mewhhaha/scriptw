@@ -28,6 +28,42 @@ class CliTest(unittest.TestCase):
         return subprocess.run([cli or self.cli, *args], cwd=self.root, timeout=30,
                               capture_output=True, env=dict(os.environ, SCRIPTW_QUIET=str(int(quiet))))
 
+    def test_literal_keys_and_direct_constructors(self):
+        src = self.src / "probe.js"
+        out = self.src / "probe.wasm"
+
+        def build(expression):
+            src.write_text(f"print({expression});")
+            result = self.invoke("build", "wasi", "-o", out, src)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return out.read_bytes()
+
+        self.assertEqual(build('[1]["length"]'), build("[1].length"))
+        self.assertEqual(build('"abc"["sli"+"ce"](1)'), build('"abc".slice(1)'))
+        for expression, marker in [
+            ('[1]["length"]', b"length"),
+            ('"abc"["sli"+"ce"](1)', b"slice"),
+            ('new Error("ok").message', b"Error"),
+            ('new WeakMap().has({})', b"WeakMap"),
+            ('new Uint8Array(4).length', b"Uint8Array"),
+        ]:
+            with self.subTest(expression=expression):
+                wasm = build(expression)
+                self.assertIn(marker, wasm)
+                self.assertNotIn(b"DateTimeFormat", wasm)
+                self.assertLess(len(wasm), 250000)
+                expected = subprocess.check_output(["node", "-e", "globalThis.print=console.log;" + src.read_text()])
+                for runner in ("wtime-aot", "node"):
+                    result = self.invoke("run", "--runner", runner, src)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout, expected)
+
+        for expression in ['(x => x)(Error).name', 'globalThis[globalThis.key]',
+                           '({})[Math.random() ? "x" : "y"]']:
+            with self.subTest(expression=expression):
+                marker = b"DateTimeFormat" if "Math.random" not in expression else b"normalize"
+                self.assertIn(marker, build(expression))
+
     def test_preload_order_identity_and_scope(self):
         host = self.root / "host modules"
         host.mkdir()

@@ -43,3 +43,25 @@ On December 16, 2026 the following pinned Test262 subset ran 54 files on the x64
 ```sh
 python3 -Bu scripts/run_test262.py --paths built-ins/Date/now,built-ins/Math/abs,intl402/Intl/getCanonicalLocales,staging/sm/global/globalThis-enumeration.js,built-ins/ShadowRealm/prototype/evaluate/globalthis-available-properties.js --both-modes --runner wtime-aot --jobs 1 --timeout 60 --json build/opt/align/clock262.json
 ```
+
+## Literal keys and known constructors
+
+For [issue #65](https://github.com/mewhhaha/scriptw/issues/65), a literal string immediately consumed by a property read can use the same lookup as a named property. The optimization runs after constant folding and keeps the receiver and evaluation order. A global constructor read consumed by a proven `new` expression selects the installation family for native errors, collections or typed arrays. A branch join, an alias or an unknown conversion can prevent this proof.
+
+Linux x64 release builds from 501a03352 and the change, each expression inside `print(...)`. The native figures include the standalone executable. Each output matched Node on both wtime-aot and portable WASI.
+
+| Expression | Wasm before | Wasm after | Native before | Native after |
+| --- | ---: | ---: | ---: | ---: |
+| `[1]["length"]` | 759,264 | 126,686 | 974,208 | 255,424 |
+| `"abc"["sli"+"ce"](1)` | 759,334 | 126,761 | 974,240 | 255,520 |
+| `new Error("ok").message` | 1,849,975 | 126,878 | 2,323,504 | 255,776 |
+| `new WeakMap().has({})` | 1,849,994 | 134,362 | 2,323,600 | 268,160 |
+| `new Uint8Array(4).length` | 1,849,964 | 175,892 | 2,323,472 | 352,992 |
+
+Both literal key examples produced Wasm byte-identical to their dot access equivalents. Passing the Error constructor as an argument retained the full realm and remained at 1,850,118 Wasm bytes.
+
+On December 16, 2026 this pinned subset ran 36 files on x64 wtime-aot, with 72 passed, 0 failed and 0 unsupported executions.
+
+```sh
+python3 -Bu scripts/run_test262.py --paths language/expressions/property-accessors,built-ins/WeakMap/constructor.js,built-ins/WeakMap/get-set-method-failure.js,built-ins/Error/constructor.js,built-ins/TypedArrayConstructors/ctors/length-arg --both-modes --runner wtime-aot --jobs 1 --timeout 60 --json build/opt/loops/keys262.json
+```
