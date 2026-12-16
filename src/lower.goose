@@ -2929,7 +2929,8 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         ir_emit(ir, IR_BLOCK, 0, 0, 0);
         ctx.ctrl_depth += 1;
         let brk_d = ctx.ctrl_depth;
-        ir_emit(ir, IR_LOOP, 1, 0, 0);
+        ir.number_loops.push(NumberLoop { start: s.pos, end: s.loop_end });
+        ir_emit(ir, IR_LOOP, 1, 0, ir.number_loops.len);
         ctx.ctrl_depth += 1;
         let top_d = ctx.ctrl_depth;
         if s.b >= 0 {

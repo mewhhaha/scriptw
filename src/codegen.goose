@@ -662,6 +662,124 @@ fn cg_trace_enter(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, name: i6
 }
 
 // Compile one IrFunc into a Wasm function body (either generic `ty_js_fn` or direct fast-entry).
+// Verify the actual instruction stream before allowing execution without
+// a pressure check. Reject unknown instructions, calls, throws, memory,
+// tables, globals and trapping conversions. Skip each immediate in full.
+fn cg_scalar_only(code: const u8[:]) -> bool {
+    var i: i64 = 0;
+    while i < code.len {
+        let c = code[i];
+        i += 1;
+        if c == 2 || c == 3 || c == 4 {
+            if i == code.len || (code[i] != WT_VOID && code[i] != WT_I64) { return false; }
+            i += 1;
+        } else if c == 0x0C || c == 0x0D || (c >= 0x20 && c <= 0x22) || c == 0x41 || c == 0x42 {
+            while i < code.len && code[i] >= 128 { i += 1; }
+            i += 1;
+        } else if c == 0x44 { i += 8; }
+        else if c == 0xFC && i < code.len && code[i] == 2 { i += 1; }
+        else if c == 5 || c == 11 || c == 0x1A || c == 0x45 || c == 0x52 || c == 0x54 ||
+                (c >= 0x61 && c <= 0x66) || (c >= 0x71 && c <= 0x76) || c == 0x9A ||
+                (c >= 0xA0 && c <= 0xA3) || c == 0xB7 || c == 0xBD || c == 0xBF { continue; }
+        else { return false; }
+    }
+    return i == code.len;
+}
+
+fn cg_number_segment(b: u8[>..]&, ir: const IrModule&, start: i64, end: i64, base: i64, bits: bool) {
+    for j in end-start {
+        let op = ir.ops[start+j];
+        let c = op.code;
+        if c == IR_LOCAL_GET { w_local_get(b, base + op.a); }
+        else if c == IR_LOCAL_SET { w_local_set(b, base + op.a); }
+        else if c == IR_LOCAL_TEE { w_local_tee(b, base + op.a); }
+        else if c == IR_NUM {
+            if bits { w_i32_const(b, op.num as! i64); }
+            else { w_f64_const(b, op.num); }
+        } else if c == IR_POP { w_drop(b); }
+        else if c == IR_NEG { w_f64_neg(b); }
+        else if c == IR_INC_VAL { w_f64_const(b, 1.0); w_f64_add(b); }
+        else if c == IR_DEC_VAL { w_f64_const(b, 1.0); w_f64_sub(b); }
+        else if c == IR_ADD { w_f64_add(b); }
+        else if c == IR_SUB { w_f64_sub(b); }
+        else if c == IR_MUL { w_f64_mul(b); }
+        else if c == IR_DIV { w_f64_div(b); }
+        else if c == IR_SHL { w_i32_shl(b); }
+        else if c == IR_SAR { w_i32_shr_s(b); }
+        else if c == IR_SHR { w_i32_shr_u(b); }
+        else if c == IR_BAND { w_i32_and(b); }
+        else if c == IR_BOR { w_i32_or(b); }
+        else if c == IR_BXOR { w_i32_xor(b); }
+        else if c == IR_LT { w_f64_lt(b); }
+        else if c == IR_LE { w_f64_le(b); }
+        else if c == IR_GT { w_f64_gt(b); }
+        else if c == IR_GE { w_f64_ge(b); }
+        else if c != IR_POS && c != IR_TO_NUM && c != IR_CHECK_TDZ && c != IR_NOP {
+            // Force rejection by cg_scalar_only if the planner is extended.
+            w_unreachable(b);
+        }
+    }
+}
+
+fn cg_number_loop(b: u8[>..]&, ir: const IrModule&, at: i64, p: NumberLoop, js: i64, ints: i64, floats: i64,
+                  owner_base: i64, owners: const i64[:]) {
+    w_block(b, WT_VOID);
+    for j in 16 {
+        let mask = 1 << j;
+        if (p.inputs & mask) == 0 { continue; }
+        w_is_num_local(b, js+j); w_i32_eqz(b); w_br_if(b, 0);
+        w_local_get(b, js+j); w_f64_reinterpret_i64(b);
+        if (p.bits & mask) != 0 {
+            // Exact roundtrip excludes -0, fractions and unsigned overflow.
+            w_i32_trunc_sat_f64_s(b); w_local_tee(b, ints+j);
+            w_f64_convert_i32_s(b); w_i64_reinterpret_f64(b);
+            w_local_get(b, js+j); w_i64_ne(b); w_br_if(b, 0);
+        } else { w_local_set(b, floats+j); }
+    }
+    cg_number_segment(b, ir, at+1, p.test+1, floats, false);
+    w_i32_eqz(b); w_br_if(b, 1); // zero trips leave every JS slot untouched
+    w_loop(b, WT_VOID);
+        cg_number_segment(b, ir, p.test+5, p.body_end, if p.bits != 0 { ints } else { floats }, p.bits != 0);
+        cg_number_segment(b, ir, p.body_end+1, p.latch, floats, false);
+        cg_number_segment(b, ir, at+1, p.test+1, floats, false);
+        w_br_if(b, 0);
+    w_end(b);
+    for j in 16 {
+        if (p.writes & (1 << j)) == 0 { continue; }
+        if (p.bits & (1 << j)) != 0 {
+            w_local_get(b, ints+j); w_f64_convert_i32_s(b); w_i64_reinterpret_f64(b);
+        } else {
+            w_local_get(b, floats+j); cg_inline_box_f64(b, floats-1);
+        }
+        w_local_set(b, js+j);
+        if owners.len > 0 && owners[j] >= 0 {
+            w_i32_const(b, 0); w_local_set(b, owner_base + owners[j]);
+        }
+    }
+    w_br(b, 1); // successful clone skips the original loop
+    w_end(b);
+}
+
+fn cg_loop_report(p: NumberLoop, func: i64, offset: i64, size: i64, reason: i64) {
+    var out: u8[>..] = [];
+    format(out, "{\"scope\":\"guarded-for\",\"start\":", p.start, ",\"end\":", p.end);
+    format(out, ",\"function\":", func, ",\"offset\":", offset, ",\"bytes\":", size);
+    if size > 0 {
+        out.append(",\"allocation\":\"none\",\"collection\":\"none\",\"fallback\":\"generic\"");
+    } else {
+        out.append(",\"blocker\":\"");
+        if reason == -1 { out.append("control flow or 96-op budget"); }
+        else if reason == -2 { out.append("local budget"); }
+        else if reason == -3 { out.append("suspension"); }
+        else if reason == -4 { out.append("byte budget"); }
+        else if reason == -5 { out.append("uncertified instruction"); }
+        else { out.append(ir_op_name(reason)); }
+        out.append("\"");
+    }
+    out.append("}\n");
+    write_stderr(out[..]);
+}
+
 fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&, fid: i64, is_fast: bool, fast_k: i64) {
     let f = ir.funcs[fid];
     var b: u8[>..] = [];
@@ -679,10 +797,25 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     // Suspended frames use ordinary addition so no bit needs spilling.
     var owners: i64[>..] = [];
     var owner_count: i64 = 0;
+    var ints: i64 = 0;
+    var floats: i64 = 0;
+    var budget: i64 = 2048;
     for i in f.ops_len {
         let op = ir.ops[f.ops_start + i];
         let c = op.code;
         if c == IR_LOOP && op.b != 0 { checkpoint = true; }
+        if c == IR_LOOP && op.c > 0 {
+            let p = ir.number_loops[op.c-1];
+            if p.latch > 0 {
+                for j in 16 {
+                    if (p.used & (1 << j)) == 0 { continue; }
+                    if (p.bits & (1 << j)) != 0 { ints = max(ints, j+1); }
+                    else { floats = max(floats, j+1); }
+                }
+            } else if ir.explain {
+                cg_loop_report(p, if is_fast { rt.js_fast_funcs[fid] } else { rt.js_wasm_funcs[fid] }, -1, 0, p.blocker);
+            }
+        }
         if !is_gen && c == IR_ADD && op.a > 0 {
             if owners.len == 0 { owners.resize(f.local_count, -1); }
             if owners[op.a - 1] < 0 {
@@ -707,7 +840,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     let try_sp_base: i64 = param_count + 6;
     let floor = if is_gen { GEN_SP + 1 } else { try_sp_base + try_count };
     let owner_base = floor + (if checkpoint { 1 } else { 0 });
-    let num_i32_locals = owner_base + owner_count - param_count;
+    let num_i32_locals = owner_base + owner_count + ints - param_count;
     if checkpoint {
         if rt.gc_roots == 0 {
             rt.gc_roots = rt_align8(rt.data_end);
@@ -2049,6 +2182,20 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         } else if c == IR_BLOCK {
             w_block(b, WT_VOID);
         } else if c == IR_LOOP {
+            if op.c > 0 && ir.number_loops[op.c-1].latch > 0 {
+                let p = ir.number_loops[op.c-1];
+                let start = b.len;
+                var reason: i64 = -4;
+                if budget > 0 {
+                    cg_number_loop(b, ir, f.ops_start + i - 1, p, js_loc_base, owner_base + owner_count, F0+1, owner_base, owners[..]);
+                    if b.len - start > min(budget, 512) { b.resize(start, 0); }
+                    else if !cg_scalar_only(b[start..]) { reason = -5; b.resize(start, 0); }
+                    budget -= b.len - start;
+                }
+                if ir.explain {
+                    cg_loop_report(p, if is_fast { rt.js_fast_funcs[fid] } else { rt.js_wasm_funcs[fid] }, start, b.len-start, reason);
+                }
+            }
             w_loop(b, WT_VOID);
             if op.b != 0 {
                 w_gc_checkpoint(b, rt, floor, js_loc_base, f.local_count, -1);
@@ -2118,7 +2265,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     w_end(b); w_unreachable(b); w_end(b);
     w_trace_leave(b, rt); w_throw(b, rt.tag_js_exn);
     let target_fidx = if is_fast { rt.js_fast_funcs[fid] } else { rt.js_wasm_funcs[fid] };
-    wm_set_func_body(wm, target_fidx, num_i32_locals, num_i64_locals, 1, b[..]);
+    wm_set_func_body(wm, target_fidx, num_i32_locals, num_i64_locals, 1 + floats, b[..]);
 }
 
 // Emit `_start` entry point after all data segments have stabilized.

@@ -13,6 +13,8 @@ Module option for run, build, precompile, check and dump-ir:
       Link a host initializer before the entry's imports. Repeat in execution order.
       Requires a module file and grants compiler access to each initializer directory.
 
+Build option --explain emits JSON lines about guarded numeric loops to stderr.
+
 Commands:
   run [--module] [--baseline] [--runner wtime-aot|node] <file.js|->
       Compile JavaScript to WASI Preview 1 Wasm and execute it natively via wtime-aot.
@@ -70,6 +72,7 @@ esac
 [[ -x $compiler ]] || fail "build/scriptw-compiler not found; run ./build.sh first"
 
 src='' out='' link='' native_cache='' runner=wtime-aot
+explain=0
 module=() baseline=() preloads=()
 while (( $# )); do
     case "$cmd:$1" in
@@ -77,6 +80,7 @@ while (( $# )); do
             [[ $# -ge 2 && -n $2 && -f $2 ]] || fail "--preload requires a module file"
             preloads+=("$(realpath -- "$2")"); shift ;;
         *:--module) module=(--module) ;;
+        build:--explain) explain=1 ;;
         build:--compact|build:--standalone) ;;
         build:-o|build:--output|precompile:-o|precompile:--output)
             [[ $# -ge 2 && -n $2 ]] || fail "$cmd: -o requires a path"
@@ -132,6 +136,7 @@ if [[ $cmd == check || $cmd == dump-ir ]]; then
     args+=("$cmd")
 else
     args+=(build "$target")
+    if [[ $explain == 1 ]]; then args+=(--explain); fi
 fi
 if [[ -n $link ]]; then
     [[ $target == embedded || $cmd == check || $cmd == dump-ir ]] || fail "--link requires an embedded build"
@@ -164,7 +169,7 @@ if [[ $cmd == build ]]; then
     if [[ $src != - && ! -L $out && ( ! -e $out || -f $out ) && ${parent:-/} -ef ${dir:-/} ]]; then
         # Report the known byte count from the compiler. No need to
         # start wc or keep the shell around once the output is validated.
-        if [[ ${SCRIPTW_QUIET:-} != 1 ]]; then args+=(--report-build "$target: $out"); fi
+        if [[ $explain == 0 && ${SCRIPTW_QUIET:-} != 1 ]]; then args+=(--report-build "$target: $out"); fi
         exec "$compiler" "${args[@]}" -o "${dir}/${out##*/}"
     else
         # Stage other outputs to keep file access scoped to the source
@@ -175,7 +180,7 @@ if [[ $cmd == build ]]; then
         "$compiler" "${args[@]}" >"$wasm"
         cat "$wasm" >"$out"
     fi
-    if [[ ${SCRIPTW_QUIET:-} != 1 ]]; then
+    if [[ $explain == 0 && ${SCRIPTW_QUIET:-} != 1 ]]; then
         printf 'built %s: %s (%s bytes)\n' "$target" "$out" "$(wc -c <"$wasm")" >&2
     fi
     exit 0

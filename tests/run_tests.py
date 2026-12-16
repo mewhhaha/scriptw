@@ -892,6 +892,32 @@ print(0xff, 0b101010, 0o77, 1_000_000);
         False,
     ),
     (
+        "guarded_loop_exits",
+        """
+function sum(x,n) {
+    let i = 0;
+    for (; i < n; ++i) x += i;
+    return [x, i, Object.is(x,-0)];
+}
+function bits(x,n) {
+    for(let i=0; i<n; ++i) { x ^= x << 13; x ^= x >>> 17; x ^= x << 5; }
+    return [x, Object.is(x,-0)];
+}
+function unsigned(x) { for(let i=0;i<2;++i)x=x>>>0;return x; }
+function product(x,n) { for(let i=n; i>0; --i) x = x * -2; return 1/x; }
+for (const x of [1, -0, -1.5, 4294967295, 2147483648, -2147483648, NaN, Infinity, "7", null, true]) {
+    for(const n of [0,1,3]) print(sum(x,n).join(),bits(x,n).join(),product(x,n));
+}
+print(unsigned(-1),sum(1,"3").join(),sum(1,NaN).join());
+let count=0;
+print(sum({valueOf(){++count;return 5;}},3).join(),count);
+function skipped(n) { for(let i=0;i<n;++i) x+=i; let x=9; return x; }
+print(skipped(0));
+try { skipped(1); } catch(e) { print(e.name); }
+""",
+        False,
+    ),
+    (
         "bitwise_and_shifts",
         """
 let x = 0x12345678;

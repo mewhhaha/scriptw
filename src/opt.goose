@@ -1151,6 +1151,80 @@ fn opt_loop_effects(ir: IrModule&, f: IrFunc) {
     }
 }
 
+// The comparison is side-effect free. The body and update are straight
+// lines with empty entry/exit stacks, so all definitions reach the latch.
+// Each slot has a single representation on both sides of the backedge.
+fn opt_number_segment(ir: const IrModule&, p: NumberLoop&, start: i64, end: i64, condition: bool, bits: bool) -> bool {
+    var depth: i64 = 0;
+    for j in end - start {
+        let op = ir.ops[start + j];
+        let c = op.code;
+        p.blocker = c;
+        if c == IR_NOP { continue; }
+        if c == IR_NUM {
+            if bits && (!(op.num >= -2147483648.0 && op.num <= 2147483647.0) ||
+                        op.num != (op.num as! i64) as! f64 || opt_is_neg_zero(op.num)) { return false; }
+            depth += 1;
+        } else if c == IR_LOCAL_GET || c == IR_LOCAL_SET || c == IR_LOCAL_TEE {
+            if op.a >= 16 { p.blocker = -2; return false; }
+            let mask = 1 << op.a;
+            if (p.used & mask) != 0 && ((p.bits & mask) != 0) != bits { return false; }
+            p.used |= mask;
+            if bits { p.bits |= mask; }
+            if c == IR_LOCAL_GET {
+                if (p.writes & mask) == 0 { p.inputs |= mask; }
+                depth += 1;
+            } else {
+                if condition || depth == 0 || (c == IR_LOCAL_TEE && op.b != 0) { return false; }
+                p.writes |= mask;
+                if c == IR_LOCAL_SET { depth -= 1; }
+            }
+        } else if depth > 0 && c == IR_CHECK_TDZ {
+            // Live inputs are guarded before any stores.
+        } else if depth > 0 && c == IR_POP {
+            depth -= 1;
+        } else if !bits && depth > 0 && (c == IR_TO_NUM || c == IR_POS || c == IR_NEG ||
+                                         c == IR_INC_VAL || c == IR_DEC_VAL) {
+            // Unary Number operation.
+        } else if depth >= 2 && (if bits { c >= IR_SHL && c <= IR_BXOR } else { c >= IR_ADD && c <= IR_DIV }) {
+            // An unsigned result above INT_MAX must stay internal to bitwise operations.
+            if c == IR_SHR && (start + j + 1 == end || ir.ops[start+j+1].code < IR_SHL ||
+                              ir.ops[start+j+1].code > IR_BXOR) { return false; }
+            depth -= 1;
+        } else { return false; }
+    }
+    return depth == (if condition { 2 } else { 0 });
+}
+
+fn opt_number_loop(ir: const IrModule&, f: IrFunc, at: i64, p: NumberLoop&) {
+    if (f.flags & (FN_GEN | FN_ASYNC)) != 0 { p.blocker = -3; return; }
+    let limit = min(f.ops_start + f.ops_len, at + 96);
+    var i = at + 1;
+    while i < limit && ir.ops[i].code != IR_BR_IF { i += 1; }
+    if i + 1 >= limit || i < at + 6 || ir.ops[i].a != 1 || ir.ops[i-1].code != IR_TO_BOOL ||
+       ir.ops[i-2].code != IR_NOT || ir.ops[i-3].code < IR_LT || ir.ops[i-3].code > IR_GE ||
+       ir.ops[i+1].code != IR_BLOCK { return; }
+    p.test = i - 3;
+    if !opt_number_segment(ir, p, at+1, p.test, true, false) { return; }
+    i += 2;
+    var bits = false;
+    while i < limit && ir.ops[i].code != IR_END {
+        let c = ir.ops[i].code;
+        if c >= IR_SHL && c <= IR_BXOR { bits = true; }
+        i += 1;
+    }
+    if !opt_number_segment(ir, p, p.test+5, i, false, bits) { return; }
+    if bits && p.bits == 0 { return; }
+    p.body_end = i;
+    i += 1;
+    while i < limit && ir.ops[i].code != IR_BR { i += 1; }
+    if i+2 >= limit || ir.ops[i].a != 0 || ir.ops[i+1].code != IR_END || ir.ops[i+2].code != IR_END {
+        p.blocker = -1; return;
+    }
+    if !opt_number_segment(ir, p, p.body_end+1, i, false, false) { return; }
+    p.latch = i;
+}
+
 fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool, test_host: bool) {
     // 1. Fold constants & peepholes into a fresh op stream.
     var new_ops: IrOp[>..] = [];
@@ -1193,7 +1267,18 @@ fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool, test_host: bool) {
             // Single calls already use byte search without a lookup table.
             if next - pos >= 12 { opt_replacements(m, ir, pos, next, true); }
         }
-        if has_loop { opt_loop_effects(ir, f); }
+        if has_loop {
+            opt_loop_effects(ir, f);
+            for j in f.ops_len {
+                let pos = f.ops_start + j;
+                let op = ir.ops[pos];
+                if op.code == IR_LOOP && op.c > 0 {
+                    var p = ir.number_loops[op.c - 1];
+                    opt_number_loop(ir, f, pos, p);
+                    ir.number_loops[op.c - 1] = p;
+                }
+            }
+        }
     }
     if !records { ir.record_keys.clear(); }
     // Shared empty bodies are reachable only through a constructor.

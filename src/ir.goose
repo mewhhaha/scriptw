@@ -324,7 +324,22 @@ struct IrReplacement {
     atom: i64 = 0,
 }
 
+struct NumberLoop {
+    start: i64 = 0,
+    end: i64 = 0,
+    test: i64 = 0,
+    body_end: i64 = 0,
+    latch: i64 = 0,
+    used: i64 = 0,
+    inputs: i64 = 0,
+    writes: i64 = 0,
+    bits: i64 = 0,
+    blocker: i64 = -1,
+}
+
 root struct IrModule {
+    number_loops: NumberLoop[>..] = [],
+    explain: bool = false,
     gc_root_count: i64 = 0,
     borrow_arrows: bool = false,
     borrow_records: bool = false,
