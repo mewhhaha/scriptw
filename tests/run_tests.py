@@ -2199,6 +2199,49 @@ print(JSON.stringify(out), parts[7 % parts.length].slice(1));
         False,
     ),
     (
+        "indexed_loop_reads_and_invalidation",
+        """
+        const keys = [-0, 0, 1, 2, 3, 5, 6, 1000000, -1, 0.1, NaN, Infinity, -Infinity, 4294967295,
+                      "0", "1", "-0", "01", "1.5", "length", "x", null, undefined, {toString(){return "1"}}];
+        const arrays = [[1,2,3], [4,,6], {0:7,1:8}, "abc",
+            new Proxy([1,2,3], { get(t,k) { return k === "1" ? 11 : t[k] } })];
+        Object.setPrototypeOf(arrays[1], {get 1() {return this[2]+2}});
+        for (const C of [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array,
+                        Int32Array, Uint32Array, Float32Array, Float64Array, Float16Array]) {
+            const view = new C(8);
+            view.set([NaN, -1, 3, 4, Infinity, -0], 2);
+            arrays.push(new C(view.buffer, C.BYTES_PER_ELEMENT * 2, 6));
+        }
+        const buffer = new ArrayBuffer(16, {maxByteLength:32});
+        const moving = new Uint32Array(buffer, 4);
+        const fixed = new Uint32Array(buffer, 4, 2);
+        moving[0] = 11;
+        arrays.push(moving, fixed, new Uint32Array(new SharedArrayBuffer(12)),
+                    new BigInt64Array([1n,-2n]), new BigUint64Array([1n,-2n]));
+        function read(a) {
+            for (let i=0; i<keys.length; i++) {
+                const v = a[keys[i]];
+                print(typeof v, String(v), Object.is(v,-0));
+            }
+        }
+        for (const a of arrays) read(a);
+        for (let i=0; i<4; i++) {
+            if (i===1) buffer.resize(4);
+            if (i===2) buffer.resize(24);
+            if (i===3) buffer.transfer();
+            print(moving[0], fixed[0]);
+        }
+        const values = [20,10];
+        const detached = new Uint8Array([9,8]);
+        for (let i=0; i<4; ++i) {
+            if (i===1) Object.defineProperty(values, 0, {get(){return 77}});
+            if (i===2) detached.buffer.transfer();
+            print(values[0], detached[0]);
+        }
+        """,
+        False,
+    ),
+    (
         "bitwise_numeric_guards_and_order",
         """
         let order = "";

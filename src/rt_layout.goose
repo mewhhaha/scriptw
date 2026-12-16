@@ -1316,6 +1316,7 @@ root struct RtPlan {
     fn_proxy_check: i64 = -1,
     fn_cached_get: i64 = -1,
     fn_prop_get: i64 = -1,
+    fn_index_read: i64 = -1,
     fn_prop_set: i64 = -1,
     fn_prop_del: i64 = -1,
     fn_copy_properties: i64 = -1,

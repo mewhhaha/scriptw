@@ -92,7 +92,7 @@ const IR_ARR_SPREAD: i64 = 84;  // [arr, iter] -> [arr]
 const IR_PROP_GET: i64 = 85;    // a = atom; [obj] -> [val]
 const IR_PROP_SET: i64 = 86;    // a = atom, b = strict; [obj, val] -> [val]
 const IR_PROP_DEL: i64 = 87;    // a = atom; [obj] -> [bool]
-const IR_ELEM_GET: i64 = 88;    // [obj, key] -> [val], a=1 for a confined constant record
+const IR_ELEM_GET: i64 = 88;    // [obj, key] -> [val], a=1 for a confined constant record, b=1 for loop reads
 const IR_ELEM_SET: i64 = 89;    // b = strict; [obj, key, val] -> [val]
 const IR_ELEM_DEL: i64 = 90;    // [obj, key] -> [bool]
 // For property, element and accessor definitions, b = 1 marks a non-enumerable class method.

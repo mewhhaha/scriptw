@@ -1301,7 +1301,8 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_local_get(b, T0);
             }
         } else if c == IR_ELEM_GET {
-            w_call(b, rt.fn_prop_get);
+            let reader = if op.b == 1 { cg_index_reader(wm, rt) } else { rt.fn_prop_get };
+            w_call(b, reader);
         } else if c == IR_ELEM_SET {
             w_i32_const(b, op.b);
             w_call(b, rt.fn_prop_set);

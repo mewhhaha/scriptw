@@ -1019,6 +1019,7 @@ fn opt_loop_effects(ir: IrModule&, f: IrFunc) {
         var changed = false;
         var depth: i64 = 0;
         var effect: i64 = -1;
+        var loops: i64 = 0;
         for i in f.ops_len {
             let pos = f.ops_start + i;
             let op = ir.ops[pos];
@@ -1049,9 +1050,11 @@ fn opt_loop_effects(ir: IrModule&, f: IrFunc) {
                 depth = 0;
                 if c == IR_BLOCK || c == IR_LOOP || c == IR_IF || c == IR_IF_VAL {
                     labels.push(pos);
+                    if c == IR_LOOP { loops += 1; }
                 } else if c == IR_END {
                     let start = labels[labels.len - 1];
                     labels.pop();
+                    if ir.ops[start].code == IR_LOOP { loops -= 1; }
                     // The last effect also covers nested loops and branches.
                     if ir.ops[start].code == IR_LOOP && ir.ops[start].a == 1 && effect > start {
                         ir.ops[start].b = 1;
@@ -1064,6 +1067,7 @@ fn opt_loop_effects(ir: IrModule&, f: IrFunc) {
                 } else if c != IR_ELSE && c != IR_BR && c != IR_BR_IF && c != IR_RETURN &&
                           c != IR_ARG_GET && c != IR_THIS && c != IR_STR &&
                           c != IR_CELL_GET && c != IR_UPVAL_GET {
+                    if c == IR_ELEM_GET && loops > 0 && op.a == 0 { ir.ops[pos].b = 1; }
                     // Includes calls, guarded fallbacks, property access,
                     // conversions, suspension and all future operations.
                     effect = pos;

@@ -1705,6 +1705,63 @@ fn emit_cached_get(wm: WasmModule&, rt: const RtPlan&) {
     wm_set_func_body(wm, rt.fn_cached_get, 3, 0, 0, b[..]);
 }
 
+// Both property dispatch and the loop reader arrive with the validated
+// index in local 5, element kind in 6 and offset-adjusted data in 8.
+// Floating point results must pass through the NaN canonicalizer.
+fn w_typed_number_load(b: u8[>..]&, rt: const RtPlan&) {
+    w_local_get(b, 6); w_i32_const(b, TAK_I8); w_i32_eq(b);
+    w_if(b, WT_VOID); w_local_get(b, 8); w_local_get(b, 5); w_i32_add(b); w_i32_load8_s(b, 0); w_f64_convert_i32_s(b); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
+    w_local_get(b, 6); w_i32_const(b, TAK_U8); w_i32_eq(b);
+    w_local_get(b, 6); w_i32_const(b, TAK_U8C); w_i32_eq(b); w_i32_or(b);
+    w_if(b, WT_VOID); w_local_get(b, 8); w_local_get(b, 5); w_i32_add(b); w_i32_load8_u(b, 0); w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
+    w_local_get(b, 6); w_i32_const(b, TAK_I16); w_i32_eq(b);
+    w_if(b, WT_VOID); w_local_get(b, 8); w_local_get(b, 5); w_i32_const(b, 1); w_i32_shl(b); w_i32_add(b); w_i32_load16_s(b, 0); w_f64_convert_i32_s(b); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
+    w_local_get(b, 6); w_i32_const(b, TAK_U16); w_i32_eq(b);
+    w_if(b, WT_VOID); w_local_get(b, 8); w_local_get(b, 5); w_i32_const(b, 1); w_i32_shl(b); w_i32_add(b); w_i32_load16_u(b, 0); w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
+    w_local_get(b, 6); w_i32_const(b, TAK_I32); w_i32_eq(b);
+    w_if(b, WT_VOID); w_local_get(b, 8); w_local_get(b, 5); w_i32_const(b, 2); w_i32_shl(b); w_i32_add(b); w_i32_load(b, 0); w_f64_convert_i32_s(b); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
+    w_local_get(b, 6); w_i32_const(b, TAK_U32); w_i32_eq(b);
+    w_if(b, WT_VOID); w_local_get(b, 8); w_local_get(b, 5); w_i32_const(b, 2); w_i32_shl(b); w_i32_add(b); w_i32_load(b, 0); w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
+    w_local_get(b, 6); w_i32_const(b, TAK_F32); w_i32_eq(b);
+    w_if(b, WT_VOID); w_local_get(b, 8); w_local_get(b, 5); w_i32_const(b, 2); w_i32_shl(b); w_i32_add(b); w_f32_load(b, 0); w_f64_promote_f32(b); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
+    w_local_get(b, 8); w_local_get(b, 5); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_f64_load(b, 0); w_call(b, rt.fn_box_f64); w_return(b);
+}
+
+// One shared reader per module with indexed reads in loops. Recheck
+// bounds and buffer state on every access, including after callbacks.
+fn cg_index_reader(wm: WasmModule&, rt: RtPlan&) -> i64 {
+    if rt.fn_index_read >= 0 { return rt.fn_index_read; }
+    rt.fn_index_read = wm_reserve_func(wm, rt.ty_i64_i64_i64);
+    var b: u8[>..] = [];
+    w_block(b, WT_VOID);
+        w_has_tag_local(b, 0, TAG_OBJ); w_has_tag_local(b, 0, TAG_ARR); w_i32_or(b); w_i32_eqz(b); w_br_if(b, 0);
+        // Tags are NaNs. An exact uint32 round trip rejects them, fractions
+        // and negative keys while preserving numeric negative zero.
+        w_local_get(b, 1); w_f64_reinterpret_i64(b); w_i32_trunc_sat_f64_u(b);
+        w_local_tee(b, 5); w_f64_convert_i32_u(b);
+        w_local_get(b, 1); w_f64_reinterpret_i64(b); w_f64_ne(b); w_br_if(b, 0);
+        w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 3); w_i32_load(b, 0); w_local_tee(b, 2);
+        w_i32_const(b, OK_ARR); w_i32_eq(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 5); w_local_get(b, 3); w_i32_load(b, 24); w_i32_ge_u(b); w_br_if(b, 1);
+            w_local_get(b, 3); w_i32_load(b, 32);
+            w_local_get(b, 5); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b);
+            w_i64_load(b, 0); w_local_tee(b, 9); w_i64_const(b, JS_HOLE); w_i64_eq(b); w_br_if(b, 1);
+            w_local_get(b, 9); w_return(b);
+        w_end(b);
+        w_local_get(b, 2); w_i32_const(b, OK_TARR); w_i32_ne(b); w_br_if(b, 0);
+        w_local_get(b, 3); w_i32_load(b, 28); w_local_tee(b, 6); w_i32_const(b, TAK_F64); w_i32_gt_u(b); w_br_if(b, 0);
+        w_local_get(b, 3); w_i32_load(b, 40); w_i32_load(b, 20);
+        w_i32_const(b, OF_DETACHED | OF_RESIZABLE | OF_SHARED); w_i32_and(b); w_br_if(b, 0);
+        w_local_get(b, 5); w_local_get(b, 3); w_i32_load(b, 24); w_i32_ge_u(b); w_br_if(b, 0);
+        w_local_get(b, 3); w_i32_load(b, 32); w_local_set(b, 8);
+        w_typed_number_load(b, rt);
+    w_end(b);
+    w_local_get(b, 0); w_local_get(b, 1); w_return_call(b, rt.fn_prop_get);
+    wm_set_func_body(wm, rt.fn_index_read, 7, 1, 0, b[..]);
+    return rt.fn_index_read;
+}
+
 // Direct numeric reads on Uint8Array and Uint8ClampedArray. A fixed
 // buffer keeps the view's original bounds and offset until detachment.
 fn w_get_byte_element(b: u8[>..]&) {
@@ -1883,22 +1940,7 @@ fn emit_rt_prop_get(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                     w_local_get(b, 8); w_i32_load8_s(b, 7); w_i32_const(b, 0); w_i32_lt_s(b); w_i32_and(b); w_select(b);
                     w_call(b, rt.fn_big_norm); w_big_tag(b); w_return(b);
                 w_end(b);
-                w_local_get(b, 6); w_i32_const(b, TAK_I8); w_i32_eq(b);
-                w_if(b, WT_VOID); w_local_get(b, 8); w_local_get(b, 5); w_i32_add(b); w_i32_load8_s(b, 0); w_f64_convert_i32_s(b); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
-                w_local_get(b, 6); w_i32_const(b, TAK_U8); w_i32_eq(b);
-                w_local_get(b, 6); w_i32_const(b, TAK_U8C); w_i32_eq(b); w_i32_or(b);
-                w_if(b, WT_VOID); w_local_get(b, 8); w_local_get(b, 5); w_i32_add(b); w_i32_load8_u(b, 0); w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
-                w_local_get(b, 6); w_i32_const(b, TAK_I16); w_i32_eq(b);
-                w_if(b, WT_VOID); w_local_get(b, 8); w_local_get(b, 5); w_i32_const(b, 1); w_i32_shl(b); w_i32_add(b); w_i32_load16_s(b, 0); w_f64_convert_i32_s(b); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
-                w_local_get(b, 6); w_i32_const(b, TAK_U16); w_i32_eq(b);
-                w_if(b, WT_VOID); w_local_get(b, 8); w_local_get(b, 5); w_i32_const(b, 1); w_i32_shl(b); w_i32_add(b); w_i32_load16_u(b, 0); w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
-                w_local_get(b, 6); w_i32_const(b, TAK_I32); w_i32_eq(b);
-                w_if(b, WT_VOID); w_local_get(b, 8); w_local_get(b, 5); w_i32_const(b, 2); w_i32_shl(b); w_i32_add(b); w_i32_load(b, 0); w_f64_convert_i32_s(b); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
-                w_local_get(b, 6); w_i32_const(b, TAK_U32); w_i32_eq(b);
-                w_if(b, WT_VOID); w_local_get(b, 8); w_local_get(b, 5); w_i32_const(b, 2); w_i32_shl(b); w_i32_add(b); w_i32_load(b, 0); w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
-                w_local_get(b, 6); w_i32_const(b, TAK_F32); w_i32_eq(b);
-                w_if(b, WT_VOID); w_local_get(b, 8); w_local_get(b, 5); w_i32_const(b, 2); w_i32_shl(b); w_i32_add(b); w_f32_load(b, 0); w_f64_promote_f32(b); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
-                w_local_get(b, 8); w_local_get(b, 5); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_f64_load(b, 0); w_call(b, rt.fn_box_f64); w_return(b);
+                w_typed_number_load(b, rt);
             w_end(b);
         w_end(b);
 
