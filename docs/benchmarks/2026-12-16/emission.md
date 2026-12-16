@@ -1,0 +1,22 @@
+# Embedded worker emission
+
+On December 16, 2026, writing active data segments directly into the Wasm output reduced peak resident memory by 1.2 MiB for DD’s router and 1.3 MiB for its Hono cart. Both modules matched the previous encoder byte for byte.
+
+## Compiler measurements
+
+Medians of seven fresh processes per worker and encoder, alternating order on one Linux x64 CPU. Times are process CPU milliseconds. Peak RSS is the high-water mark reported by Linux at return. PSS is proportional set size at the same checkpoint.
+
+| Worker | Encoder | Wasm bytes | Code generation ms | Total ms | Peak RSS MiB | Returned PSS MiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Router | Previous | 2,096,765 | 9.03 | 12.67 | 31.30 | 28.29 |
+| Router | Direct | 2,096,765 | 8.02 | 11.94 | 30.10 | 27.10 |
+| Hono cart | Previous | 2,471,487 | 10.80 | 19.62 | 36.95 | 34.05 |
+| Hono cart | Direct | 2,471,487 | 10.20 | 18.79 | 35.63 | 32.72 |
+
+A separate run compiled each input eight times in one process, clearing and reusing the output array. PSS after return stayed at 26.98 MiB for the router and 33.07 MiB for the cart with the new encoder. These checkpoints include reusable capacity and shared code pages. They do not measure live allocation sizes.
+
+## Method
+
+We used the [compiler probe in issue #60](https://github.com/mewhhaha/scriptw/issues/60) with [DD d75a1a8](https://github.com/mewhhaha/dd/tree/d75a1a811b5e4e650b41cad950f91c8a6e73cb14), its patched Scriptw cb962733e, and Goosew v2026.6-2. Only the data section encoder changed between builds. The probe stopped after source assembly, after each compiler phase and on return so the parent could read the process CPU clock, smaps_rollup and VmHWM. Total time starts after source assembly. These figures exclude Wasm validation, native compilation of the worker and server startup.
+
+For a separate functional check, we built DD with the new encoder, required native Scriptw execution and deployed the Hono worker with Memory and KV. All 25 consecutive cart requests returned HTTP 200 with the expected empty cart and a Memory counter that increased by exactly one.

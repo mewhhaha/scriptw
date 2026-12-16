@@ -526,17 +526,26 @@ fn wm_emit(wm: const WasmModule&, out: u8[>..]&) {
         }
     }
 
-    // 11. Data section.
+    // Measure active segments so the payload only travels from data_bytes
+    // to the output. The signed LEB width of an i32 offset equals the
+    // unsigned width after folding its sign into the low bit.
     if wm.data_segs.len > 0 {
-        sec.clear();
-        wb_u32(sec, wm.data_segs.len);
+        var size = wb_u32_size(wm.data_segs.len);
         for ds in wm.data_segs {
-            sec.push(0x00); // active memory 0
-            w_i32_const(sec, ds.offset);
-            w_end(sec);
-            wb_u32(sec, ds.len);
-            sec.append(wm.data_bytes[ds.start..ds.start + ds.len]);
+            let offset: i64 = ds.offset as! i32;
+            let folded = if offset < 0 { -2 * offset - 1 } else { 2 * offset };
+            // Memory zero, i32.const, end, and the two immediates.
+            size += 3 + wb_u32_size(folded) + wb_u32_size(ds.len) + ds.len;
         }
-        wb_sec(out, SEC_DATA, sec[..]);
+        out.push(SEC_DATA);
+        wb_u32(out, size);
+        wb_u32(out, wm.data_segs.len);
+        for ds in wm.data_segs {
+            out.push(0x00); // active memory 0
+            w_i32_const(out, ds.offset);
+            w_end(out);
+            wb_u32(out, ds.len);
+            out.append(wm.data_bytes[ds.start..ds.start + ds.len]);
+        }
     }
 }
