@@ -160,9 +160,10 @@ const PROP_ARG_CELL: i64 = 36;
 // Two four-byte buckets per slot keep the load factor at or below 1/2.
 const PROP_INDEX_MIN: i64 = 32;
 const PROP_ENTRY_SIZE: i64 = 40;
-// OF_RECORD literals share keys via the shape at +24. The count
-// at +12 tracks initialized fields. Full descriptors replace the packed
-// values on first use of the ordinary property table.
+// OF_RECORD points at a key snapshot via +24. Literals share static
+// snapshots. Parsed objects store theirs after the inline values in
+// the same allocation. The count at +12 tracks initialized fields.
+// Full descriptors replace the values when the property table is needed.
 const RECORD_VALUE_OFFSET: i64 = 48;
 const PDF_WRITABLE: i64 = 1;
 const PDF_ENUM: i64 = 2;

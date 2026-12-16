@@ -2556,9 +2556,12 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_str_index_of = wm_reserve_func(wm, ty_i32_i32_i32_i32);
 
     rt.fn_new_obj = wm_reserve_func(wm, ty_i32_i64);
+    let json = test_host || embedded || (ir.needs & NEED_JSON) != 0;
     if ir.record_keys.len > 0 {
         if ir.borrow_records { rt.fn_borrow_literal = wm_reserve_func(wm, ty_i32_i64); }
         rt.fn_new_literal = wm_reserve_func(wm, ty_i32_i64);
+    }
+    if ir.record_keys.len > 0 || json {
         rt.fn_literal_field = wm_reserve_func(wm, rt.ty_i64_i64_i64);
         rt.fn_record_slot = wm_reserve_func(wm, rt.ty_i32_i64_i32);
         rt.fn_expand_record = wm_reserve_func(wm, rt.ty_i32_i32_void);
@@ -2642,18 +2645,21 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_big_compare = wm_reserve_func(wm, rt.ty_i64_i64_i32);
     rt.fn_bigint_to_str = wm_reserve_func(wm, ty_i32_i32_i64);
 
-    let ty_json_walk = wm_add_type(wm, p_i64_i64_i32[..], p_i64[..]);
-    rt.fn_json_append = wm_reserve_func(wm, rt.ty_i64_i64_i64);
-    rt.fn_json_plain = wm_reserve_func(wm, ty_json_walk);
-    rt.fn_json_keys = wm_reserve_func(wm, rt.ty_i64_i32);
-    rt.fn_json_scalar = wm_reserve_func(wm, ty_i64_i32_i64);
-    rt.fn_json_options = wm_reserve_func(wm, rt.ty_i64_i64_i32);
-    rt.fn_json_prepare = wm_reserve_func(wm, ty_json_walk);
-    rt.fn_json_stringify = wm_reserve_func(wm, ty_json_walk);
-    rt.fn_json_revive = wm_reserve_func(wm, ty_json_walk);
-    rt.fn_json_string = wm_reserve_func(wm, wm_add_type(wm, p_i32x4[..], p_i64[..]));
-    rt.fn_json_parse_inner = wm_reserve_func(wm, rt.ty_str_slice);
-    rt.fn_json_parse = wm_reserve_func(wm, ty_i32_i32_i64);
+    if json {
+        let ty_json_walk = wm_add_type(wm, p_i64_i64_i32[..], p_i64[..]);
+        rt.fn_json_append = wm_reserve_func(wm, rt.ty_i64_i64_i64);
+        rt.fn_json_plain = wm_reserve_func(wm, ty_json_walk);
+        rt.fn_json_keys = wm_reserve_func(wm, rt.ty_i64_i32);
+        rt.fn_json_scalar = wm_reserve_func(wm, ty_i64_i32_i64);
+        rt.fn_json_options = wm_reserve_func(wm, rt.ty_i64_i64_i32);
+        rt.fn_json_prepare = wm_reserve_func(wm, ty_json_walk);
+        rt.fn_json_stringify = wm_reserve_func(wm, ty_json_walk);
+        rt.fn_json_revive = wm_reserve_func(wm, ty_json_walk);
+        rt.fn_json_string = wm_reserve_func(wm, wm_add_type(wm, p_i32x4[..], p_i64[..]));
+        rt.fn_json_parse_inner = wm_reserve_func(wm, rt.ty_str_slice);
+        rt.fn_json_parse = wm_reserve_func(wm, ty_i32_i32_i64);
+    }
+
     rt.fn_regex_escape = wm_reserve_func(wm, ty_i32_i32_i64);
     rt.fn_regex_dispatch = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_rx_units = wm_reserve_func(wm, rt.ty_i32_i32_i32);
@@ -2979,8 +2985,10 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_globals(wm, rt, m);
     emit_rt_bigint(wm, rt, m);
 
-    emit_rt_json_stringify(wm, rt, m);
-    emit_rt_json_parse(wm, rt, m);
+    if json {
+        emit_rt_json_stringify(wm, rt, m);
+        emit_rt_json_parse(wm, rt, m);
+    }
     if (ir.needs & NEED_REGEX) == 0 && cg_closed_scalars(m, ir, embedded) {
         cg_unused_services(wm, rt.fn_regex_escape, rt.fn_regex_exec);
     } else {

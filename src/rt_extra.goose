@@ -358,7 +358,7 @@ fn emit_json_keys(wm: WasmModule&, rt: const RtPlan&) {
 // algorithm once, including all getters, hooks, proxy traps and errors.
 fn emit_json_plain(wm: WasmModule&, rt: RtPlan&, m: Model&, slot: i64) {
     var b: u8[>..] = [];
-    // 0 container, 1 private buffer, 2 depth budget, 3 object,
+    // 0 container, 1 private buffer, 2 depth budget, 3 object then key cursor,
     // 4 array, 5 count, 6 cursor, 7 index, 8 prequoted keys, 9 value, 10 key.
     w_block(b, WT_VOID);
         w_local_get(b, 2); w_i32_eqz(b); w_br_if(b, 0);
@@ -378,12 +378,16 @@ fn emit_json_plain(wm: WasmModule&, rt: RtPlan&, m: Model&, slot: i64) {
             w_local_get(b, 3); w_i32_load(b, 8); w_local_set(b, 6);
             w_local_get(b, 3); w_i32_load(b, 20); w_i32_const(b, OF_RECORD); w_i32_and(b);
             w_if(b, WT_VOID);
-                w_local_get(b, 3); w_i32_load(b, 24); w_i32_load(b, 4); w_local_tee(b, 8); w_i32_eqz(b); w_br_if(b, 2);
+                w_local_get(b, 3); w_i32_load(b, 24); w_i32_load(b, 4); w_local_tee(b, 8); w_i32_eqz(b);
+                w_if(b, WT_VOID);
+                    w_local_get(b, 3); w_push_static_str(b, wm, rt, m, "toJSON"); w_call(b, rt.fn_record_slot); w_br_if(b, 3);
+                w_end(b);
                 w_local_get(b, 3); w_i32_const(b, RECORD_VALUE_OFFSET); w_i32_add(b); w_local_set(b, 6);
-            w_end(b);
-            w_local_get(b, 8); w_i32_eqz(b);
-            w_if(b, WT_VOID);
+                // Dynamic shapes keep keys alongside the packed values.
+                w_local_get(b, 3); w_i32_load(b, 24); w_local_set(b, 3);
+            w_else(b);
                 w_local_get(b, 3); w_push_static_str(b, wm, rt, m, "toJSON"); w_call(b, rt.fn_prop_find_own); w_br_if(b, 2);
+                w_i32_const(b, 0); w_local_set(b, 3);
             w_end(b);
         w_end(b);
         w_local_get(b, 1); w_push_static_str(b, wm, rt, m, "["); w_push_static_str(b, wm, rt, m, "{");
@@ -405,10 +409,17 @@ fn emit_json_plain(wm: WasmModule&, rt: RtPlan&, m: Model&, slot: i64) {
                     big_step(b, 8, 8);
                     w_local_get(b, 6); w_i64_load(b, 0); w_local_set(b, 9); big_step(b, 6, 8);
                 w_else(b);
-                    w_local_get(b, 6); w_i32_load(b, 32); w_i32_const(b, PDF_DEFAULT); w_i32_ne(b); w_br_if(b, 4);
-                    w_local_get(b, 6); w_i32_load(b, PROP_ARG_CELL); w_br_if(b, 4);
-                    w_local_get(b, 6); w_i64_load(b, 0); w_local_set(b, 10);
-                    w_has_tag_local(b, 10, TAG_STR); w_i32_eqz(b); w_br_if(b, 4);
+                    w_local_get(b, 3);
+                    w_if(b, WT_VOID);
+                        w_local_get(b, 3); w_i64_load(b, 8); w_local_set(b, 10); big_step(b, 3, 8);
+                        w_local_get(b, 6); w_i64_load(b, 0); w_local_set(b, 9); big_step(b, 6, 8);
+                    w_else(b);
+                        w_local_get(b, 6); w_i32_load(b, 32); w_i32_const(b, PDF_DEFAULT); w_i32_ne(b); w_br_if(b, 5);
+                        w_local_get(b, 6); w_i32_load(b, PROP_ARG_CELL); w_br_if(b, 5);
+                        w_local_get(b, 6); w_i64_load(b, 0); w_local_set(b, 10);
+                        w_has_tag_local(b, 10, TAG_STR); w_i32_eqz(b); w_br_if(b, 5);
+                        w_local_get(b, 6); w_i64_load(b, 8); w_local_set(b, 9); big_step(b, 6, PROP_ENTRY_SIZE);
+                    w_end(b);
                     w_local_get(b, 10); w_i32_wrap_i64(b); w_i32_load(b, 0);
                     w_if(b, WT_VOID);
                         w_local_get(b, 10); w_i32_wrap_i64(b); w_i32_load8_u(b, 8);
@@ -416,8 +427,6 @@ fn emit_json_plain(wm: WasmModule&, rt: RtPlan&, m: Model&, slot: i64) {
                     w_end(b);
                     w_local_get(b, 1); w_local_get(b, 10); w_i32_const(b, slot); w_call(b, rt.fn_json_scalar);
                     w_call(b, rt.fn_json_append); w_push_static_str(b, wm, rt, m, ":"); w_call(b, rt.fn_json_append); w_local_set(b, 1);
-                    w_local_get(b, 6); w_i64_load(b, 8); w_local_set(b, 9);
-                    big_step(b, 6, PROP_ENTRY_SIZE);
                 w_end(b);
             w_end(b);
             w_is_objlike_local(b, 9);
@@ -1129,7 +1138,7 @@ fn emit_rt_json_parse(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     // params: 0=str_ptr, 1=pos_ptr, 2=record. Save record in local 7,
     // reusing 2 for input length.
     w_local_get(b, 2); w_local_set(b, 7);
-    // i32: 2=len, 3=pos, 4=c, 5=start, 6=key template or digit start,
+    // i32: 2=len, 3=pos, 4=c, 5=object or start, 6=key template or digit start,
     // 7=reviver record or decimal scale. i64: 8=res, 9=key, 10=val,
     // reused as numerator, divisor and quotient bits. f64: 11=number.
     w_local_get(b, 0); w_i32_load(b, 0); w_local_set(b, 2);
@@ -1200,15 +1209,25 @@ fn emit_rt_json_parse(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_return(b);
             w_end(b);
         w_end(b);
-        // Cursor +20 holds the last completed small object from this
-        // parse. No user code can run until the complete tree is built.
-        // Match its unique key prefix only. Each object owns fresh slots.
+        // A small object owns one allocation containing its header,
+        // values and key snapshot. The last completed object at cursor
+        // +20 predicts capacity and supplies a prefix of unique keys.
+        // Only key strings are shared. Revivers run after the tree is
+        // complete, so nested parses cannot mutate the prefix.
+        w_i32_const(b, 4); w_local_set(b, 4);
         w_local_get(b, 1); w_i32_load(b, 20); w_local_tee(b, 6);
-        w_if(b, WT_I32);
-            w_i32_const(b, 8); w_i32_const(b, 4);
-            w_local_get(b, 6); w_i32_load(b, 12); w_i32_const(b, 4); w_i32_gt_u(b); w_select(b);
-        w_else(b); w_i32_const(b, 4); w_end(b);
-        w_call(b, rt.fn_new_record); w_local_set(b, 8);
+        w_if(b, WT_VOID);
+            w_local_get(b, 6); w_i32_load(b, 12); w_i32_const(b, 4); w_i32_gt_u(b);
+            w_if(b, WT_VOID); w_i32_const(b, 8); w_local_set(b, 4); w_end(b);
+            w_local_get(b, 6); w_i32_load(b, 24); w_local_set(b, 6);
+        w_end(b);
+        w_local_get(b, 4); w_i32_const(b, 4); w_i32_shl(b); w_i32_const(b, RECORD_VALUE_OFFSET + 8); w_i32_add(b);
+        w_call(b, rt.fn_alloc); w_local_tee(b, 5); w_global_get(b, rt.g_obj_proto); w_i32_store(b, 4);
+        w_local_get(b, 5); w_local_get(b, 4); w_i32_store(b, 16);
+        w_local_get(b, 5); w_i32_const(b, OF_RECORD); w_i32_store(b, 20);
+        w_local_get(b, 5); w_local_get(b, 5); w_i32_const(b, RECORD_VALUE_OFFSET); w_i32_add(b);
+        w_local_get(b, 4); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_i32_store(b, 24);
+        w_local_get(b, 5); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b); w_local_set(b, 8);
         w_block(b, WT_VOID);
         w_loop(b, WT_VOID);
             // Keys must be strings. Only values need reviver source records.
@@ -1218,11 +1237,10 @@ fn emit_rt_json_parse(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_i32_const(b, 0); w_local_set(b, 4);
             w_local_get(b, 6);
             w_if(b, WT_VOID);
-                w_local_get(b, 8); w_i32_wrap_i64(b); w_i32_load(b, 12); w_local_set(b, 4);
-                w_local_get(b, 4); w_local_get(b, 6); w_i32_load(b, 12); w_i32_lt_u(b);
+                w_local_get(b, 5); w_i32_load(b, 12); w_local_set(b, 4);
+                w_local_get(b, 4); w_local_get(b, 6); w_i32_load(b, 0); w_i32_lt_u(b);
                 w_if(b, WT_I32);
-                    w_local_get(b, 6); w_i32_load(b, 8); w_local_get(b, 4); w_i32_const(b, PROP_ENTRY_SIZE);
-                    w_i32_mul(b); w_i32_add(b); w_i32_load(b, 0);
+                    w_local_get(b, 6); w_local_get(b, 4); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_i32_load(b, 8);
                 w_else(b); w_i32_const(b, 0); w_end(b); w_local_set(b, 4);
             w_end(b);
             w_local_get(b, 0); w_local_get(b, 1); w_local_get(b, 3); w_local_get(b, 4);
@@ -1237,11 +1255,32 @@ fn emit_rt_json_parse(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_get(b, 1); w_local_get(b, 3); w_i32_const(b, 1); w_i32_add(b); w_i32_store(b, 0);
             w_local_get(b, 0); w_local_get(b, 1); w_call(b, rt.fn_json_parse); w_local_set(b, 10);
             json_save_child(b, rt, false);
-            w_local_get(b, 6);
-            w_if(b, WT_VOID);
-                w_local_get(b, 8); w_local_get(b, 10); w_local_get(b, 9); w_call(b, rt.fn_record_field); w_drop(b);
-            w_else(b);
-                w_local_get(b, 8); w_i32_wrap_i64(b); w_local_get(b, 9); w_local_get(b, 10); w_i32_const(b, PDF_DEFAULT);
+            // The first key and a matching prefix are unique. On a
+            // mismatch, replace duplicate values at their original slot.
+            w_block(b, WT_VOID);
+                w_block(b, WT_VOID);
+                    w_local_get(b, 5); w_i32_load(b, 24); w_i32_eqz(b); w_br_if(b, 0);
+                    w_local_get(b, 5); w_i32_load(b, 12); w_local_tee(b, 4); w_i32_eqz(b);
+                    w_local_get(b, 6); w_i32_or(b); w_i32_eqz(b);
+                    w_if(b, WT_VOID);
+                        w_local_get(b, 5); w_local_get(b, 9); w_call(b, rt.fn_record_slot); w_local_tee(b, 3);
+                        w_if(b, WT_VOID); w_local_get(b, 3); w_local_get(b, 10); w_i64_store(b, 0); w_br(b, 3); w_end(b);
+                    w_end(b);
+                    w_local_get(b, 4); w_local_get(b, 5); w_i32_load(b, 16); w_i32_ge_u(b);
+                    w_if(b, WT_VOID);
+                        // This key is known absent. Reserve its slot while
+                        // expanding and avoid searching the new table again.
+                        w_local_get(b, 5); w_i32_const(b, 1); w_call(b, rt.fn_expand_record);
+                        w_local_get(b, 5); w_local_get(b, 9); w_local_get(b, 10); w_i32_const(b, PDF_DEFAULT);
+                        w_call(b, rt.fn_prop_append); w_br(b, 2);
+                    w_end(b);
+                    w_local_get(b, 4); w_i32_const(b, 3); w_i32_shl(b); w_local_set(b, 3);
+                    w_local_get(b, 5); w_i32_load(b, 24); w_local_get(b, 3); w_i32_add(b); w_local_get(b, 9); w_i64_store(b, 8);
+                    w_local_get(b, 5); w_local_get(b, 3); w_i32_add(b); w_local_get(b, 10); w_i64_store(b, RECORD_VALUE_OFFSET);
+                    w_local_get(b, 5); w_local_get(b, 4); w_i32_const(b, 1); w_i32_add(b); w_i32_store(b, 12);
+                    w_br(b, 1);
+                w_end(b);
+                w_local_get(b, 5); w_local_get(b, 9); w_local_get(b, 10); w_i32_const(b, PDF_DEFAULT);
                 w_call(b, rt.fn_prop_def_raw);
             w_end(b);
             w_local_get(b, 1); w_i32_load(b, 0); w_local_set(b, 3);
@@ -1258,8 +1297,9 @@ fn emit_rt_json_parse(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_call(b, rt.fn_throw_err);
         w_end(b); w_end(b);
         w_local_get(b, 1); w_local_get(b, 3); w_i32_store(b, 0);
-        w_local_get(b, 8); w_i32_wrap_i64(b); w_local_tee(b, 6); w_i32_load(b, 12); w_i32_const(b, 8); w_i32_le_u(b);
-        w_if(b, WT_VOID); w_local_get(b, 1); w_local_get(b, 6); w_i32_store(b, 20); w_end(b);
+        w_local_get(b, 5); w_i32_load(b, 24); w_local_tee(b, 6);
+        w_if(b, WT_VOID); w_local_get(b, 6); w_local_get(b, 5); w_i32_load(b, 12); w_i32_store(b, 0); w_end(b);
+        w_local_get(b, 1); w_local_get(b, 5); w_i32_store(b, 20);
         w_local_get(b, 8); w_return(b);
     w_end(b);
 

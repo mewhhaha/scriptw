@@ -1021,6 +1021,59 @@ for (const token of ["01", "00.1", "1.", "-.5", "-", "2e", "1e+", "1.e-3", "1.0x
         False,
     ),
     (
+        "json_compact_keys_descriptors_and_expansion",
+        r"""
+const rows = JSON.parse(`[
+  {"b":0,"2":1,"1":2,"b":3,"__proto__":4},
+  {"b":5,"2":6,"1":7,"\u0062":8,"a":9},
+  {"a":1,"b":2,"c":3,"d":4,"e":5},
+  {"a":6,"b":7,"c":8,"d":9,"e":10,"f":11,"g":12,"h":13},
+  {"a":14,"b":15,"c":16,"d":17,"e":18,"f":19,"g":20,"h":21,"a":22,"i":23,"b":24}
+]`);
+for (const row of rows) print(Object.keys(row).join(","), JSON.stringify(row));
+const a=rows[0], b=rows[1], c=rows[3];
+print(a.__proto__, Object.getPrototypeOf(a)===Object.prototype, Object.hasOwn(a,"__proto__"));
+Object.freeze(a);
+print(Reflect.set(a,"b",10),Reflect.deleteProperty(a,"b"),JSON.stringify(Object.getOwnPropertyDescriptor(a,"b")));
+Object.defineProperty(b,"b",{get(){return this.a+1},enumerable:true});
+b.extra=42;
+delete b[1];
+print(JSON.stringify(b),a.b);
+Object.seal(c);
+c.a=3;
+print(Reflect.set(c,"i",99),Reflect.deleteProperty(c,"h"),JSON.stringify(c));
+const x=JSON.parse('{"a":1,"b":2}');
+x.c=3;
+x.d=4;
+x[Symbol.for("s")]=21;
+for(let i=0;i<60;i++)x["k"+i]=i;
+print(x.b,x.c,x.d,x.k59,x[Symbol.for("s")],Object.keys(x).length);
+""",
+        False,
+    ),
+    (
+        "json_compact_reviver_and_hooks",
+        r"""
+const log=[];
+const obj=JSON.parse('{"a":1,"b":2,"\u0061":3e0,"c":{"x":4}}',function(k,v,ctx){
+    if(k==="a"){ this.b=9; this.d=JSON.parse('{"inner":7}'); }
+    log.push(k+"="+ctx.source);
+    return k==="x" ? undefined : v;
+});
+print(log.join(","),JSON.stringify(obj));
+const arr=JSON.parse('[{"toJSON":0,"b":1},{"toJSON":0,"b":2}]');
+print(JSON.stringify(arr));
+arr[0].toJSON=function(k){arr[1].b=5;return k+this.b};
+print(JSON.stringify(arr),arr[1].b);
+const read=JSON.parse('{"u":1,"v":2}');
+Object.defineProperty(read,"u",{get(){this.v=42;return 7}});
+print(JSON.stringify(read));
+const key=["JS","ON"].join("");
+print(globalThis[key].stringify(globalThis[key].parse('{"x":3}')));
+""",
+        False,
+    ),
+    (
         "json_repeated_keys_and_live_child_hooks",
         r"""
 const rows = JSON.parse(`[
@@ -4955,6 +5008,15 @@ def run_scriptw(src: str, is_module: bool, runner: str) -> tuple[int, str, str]:
 
 # Real file paths exercise relative resolution, aliasing and graph identity.
 MODULE_TESTS = {
+    "json_import_without_global_read": {
+        "entry.mjs": """
+            import row from "./row.json" with { type: "json" };
+            print(row.id, row.items[1].name);
+            row.items[0].name = "changed";
+            print(row.items[0].name, row.items[1].name);
+        """,
+        "row.json": '{"id":7,"items":[{"name":"a"},{"name":"b"}]}',
+    },
     "prepared_shadow_source": {
         "entry.mjs": """
             const s = new ShadowRealm();

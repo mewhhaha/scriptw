@@ -715,9 +715,13 @@ fn emit_literal_record(wm: WasmModule&, rt: const RtPlan&) {
         w_local_get(b, 0); w_return_call(b, rt.fn_new_literal);
         wm_set_func_body(wm, rt.fn_borrow_literal, 1, 0, 0, b[..]);
     }
+}
 
+// Literal and parsed records use the same value slots and descriptor transition.
+fn emit_packed_fields(wm: WasmModule&, rt: const RtPlan&) {
+    if rt.fn_record_slot < 0 { return; }
+    var b: u8[>..] = [];
     // Initializers may suspend. Append only after each one completes.
-    b.clear();
     w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 2);
     w_local_get(b, 2); w_i32_load(b, 12); w_local_tee(b, 3);
     w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b);
@@ -795,6 +799,7 @@ fn emit_literal_record(wm: WasmModule&, rt: const RtPlan&) {
 // accessors and deletion, use the same object code.
 fn emit_rt_record(wm: WasmModule&, rt: const RtPlan&) {
     emit_literal_record(wm, rt);
+    emit_packed_fields(wm, rt);
     var b: u8[>..] = [];
     w_local_get(b, 0); w_i32_const(b, PROP_ENTRY_SIZE); w_i32_mul(b); w_i32_const(b, 48); w_i32_add(b);
     w_call(b, rt.fn_alloc); w_local_tee(b, 1); w_global_get(b, rt.g_obj_proto); w_i32_store(b, 4);

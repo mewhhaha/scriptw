@@ -259,11 +259,13 @@ fn opt_needs_intl_globals(m: const Model&, ir: const IrModule&, embedded: bool) 
 // declaration can leave a pre-existing global intact. Resource management
 // also reaches the stack dispatcher directly, without reading a global.
 fn opt_global_services(m: const Model&, ir: const IrModule&) -> i64 {
-    let all = NEED_EXTENDED_GLOBALS | NEED_COLLECTIONS | NEED_MATH;
+    let all = NEED_EXTENDED_GLOBALS | NEED_COLLECTIONS | NEED_MATH | NEED_JSON;
     if (ir.needs & NEED_INTL_GLOBALS) != 0 { return all; }
     var needs: i64 = 0;
     for op in ir.ops {
         let c = op.code;
+        // JSON modules call the intrinsic parser without a global read.
+        if c == IR_MODULE_DATA && op.b == MODULE_JSON { needs |= NEED_JSON; }
         if c == IR_RESOURCE_BEGIN || c == IR_SHADOW_VALUE { needs |= NEED_EXTENDED_GLOBALS; }
         if (c >= IR_GLOBAL_GET && c <= IR_GLOBAL_DEL) || c == IR_GLOBAL_HAS {
             let name = model_atom_bytes(m, op.a);
@@ -272,6 +274,7 @@ fn opt_global_services(m: const Model&, ir: const IrModule&) -> i64 {
             }
             if name == "RegExp" { needs |= NEED_REGEX; }
             if name == "Math" { needs |= NEED_MATH; }
+            if name == "JSON" { needs |= NEED_JSON; }
             if name == "Atomics" || name == "ArrayBuffer" || name == "SharedArrayBuffer" ||
                name == "DataView" || name == "WeakRef" || name == "FinalizationRegistry" ||
                name == "Proxy" || name == "DisposableStack" || name == "AsyncDisposableStack" ||
