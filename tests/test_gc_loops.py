@@ -41,6 +41,10 @@ class LoopCollection(unittest.TestCase):
                 const row = {s: 'long enough string' + i, weight: 1};
                 total += row.s.length + row.weight;
             """),
+            ("dense", "", """
+                const row = ['long enough string' + i, 1];
+                total += row[0].length + row[1];
+            """),
             ("getter", "const reader = {get item(){return [1,2,3]}};",
              "total = reader.item[0];"),
         ]:
@@ -58,6 +62,22 @@ class LoopCollection(unittest.TestCase):
                 # Allow pages for the first collection, then require reuse.
                 self.assertLess(sizes[1] - sizes[0], 4 * 1024 * 1024)
                 self.assertLessEqual(sizes[2] - sizes[1], 1024 * 1024)
+
+    def test_private_numeric_pair(self):
+        # Materializing this pair every iteration crosses the loop budget
+        # several times, even when collection keeps up with allocation.
+        source = """
+            function sum(n) {
+                let total = 0;
+                for (let i = 0; i < n; ++i) {
+                    const pair = [i, i + 1];
+                    total += pair[0] + pair[1];
+                }
+                return total;
+            }
+            print(sum(250000));
+        """
+        self.assertLess(self.measure(source, native=True), 1024 * 1024)
 
     def test_live_roots(self):
         # Keep a reference beyond the previous fixed 1024-local spill area.

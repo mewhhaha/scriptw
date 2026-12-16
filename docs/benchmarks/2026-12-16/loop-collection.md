@@ -25,3 +25,27 @@ On December 16, 2026 the following subset ran 113 files on x64 wtime-aot, with 2
 ```sh
 python3 -Bu scripts/run_test262.py --paths language/expressions/addition,language/expressions/yield,language/statements/for/head-let-fresh-binding-per-iteration.js,language/statements/for/head-let-destructuring.js --both-modes --runner wtime-aot --jobs 1 --timeout 60 --json build/opt/loops/loops262.json
 ```
+
+## Private dense arrays
+
+For [issue #63](https://github.com/mewhhaha/scriptw/issues/63) the compiler can now keep up to four dense array elements in locals when all reads use in-range literal indices in the same straight-line region. It evaluates even discarded initializers in order. Captures, writes, holes, spreads, aliases, method receivers and unknown indices keep ordinary array semantics.
+
+The numeric pair probe printed `62500000000` after 250,000 iterations. On December 16, 2026 we compared 376620f6f with the new optimizer on the same x64 CPU. The median native child CPU includes startup and printing over 32 alternating pairs after four warmup pairs. Separate Node WASI runs measured exported memory and counted entries to the generated allocator and collector with added Wasm counters.
+
+| Measure | Previous | Projected |
+| --- | ---: | ---: |
+| Native CPU | 13.805 ms | 2.546 ms |
+| Wasm bytes | 128,640 | 122,810 |
+| Native bytes | 259,584 | 247,616 |
+| Allocation calls, whole program | 250,359 | 359 |
+| Requested payload bytes | 20,067,695 | 67,695 |
+| Collections | 10 | 0 |
+| Final pages | 36 | 4 |
+
+At 100,000 iterations, actual calls fell from 100,359 to 359 and collections from four to zero. Startup and output still allocate. The loop retains a pressure check because the limit is a parameter whose comparison may invoke JavaScript.
+
+The pinned array subset on December 16, 2026 ran 52 files with x64 wtime-aot. It recorded 104 passed, 0 failed and 0 unsupported executions.
+
+```sh
+python3 -Bu scripts/run_test262.py --paths language/expressions/array --both-modes --runner wtime-aot --jobs 1 --timeout 60 --json build/opt/loops/pairs262.json
+```

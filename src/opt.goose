@@ -654,7 +654,15 @@ fn opt_after_read(ir: const IrModule&, pos: i64, end: i64) -> i64 {
     return pos + 1;
 }
 
-fn opt_field(ir: const IrModule&, obj: IrOp, read: IrOp) -> i64 {
+fn opt_field(ir: const IrModule&, obj: IrOp, pos: i64, end: i64) -> i64 {
+    let read = ir.ops[pos];
+    if obj.code == IR_NEW_ARR {
+        // Only a literal in-bounds index on a dense array is guaranteed
+        // to read an own element. Reject coercions and inherited lookups.
+        if pos + 1 >= end || read.code != IR_NUM || ir.ops[pos+1].code != IR_ELEM_GET { return -1; }
+        for j in obj.a { if read.num == j as! f64 { return j; } }
+        return -1;
+    }
     if read.code == IR_PROP_GET && read.c == 0 {
         for j in obj.c { if ir.record_keys[obj.b+j] == read.a { return j; } }
     }
@@ -782,19 +790,22 @@ fn opt_borrow_arguments(ir: IrModule&, flow: ArgumentFlow&) {
 
 // Replace a fresh literal by its used values. Keep all initializers in
 // order, including ones whose values are discarded or whose coercion throws.
-fn opt_private_record(flow: ArgumentFlow&, ir: IrModule&, f: IrFunc, pos: i64, slots: const PrivateSlot[:], reads: const LocalRead[:]) {
+fn opt_private_literal(flow: ArgumentFlow&, ir: IrModule&, f: IrFunc, pos: i64, slots: const PrivateSlot[:], reads: const LocalRead[:]) {
     let obj = ir.ops[pos];
+    let array = obj.code == IR_NEW_ARR;
+    let fields = if array { obj.a } else { obj.c };
     let end = f.ops_start + f.ops_len;
     var defs: i64[16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     var locals: i64[16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     var p = pos + 1;
-    for j in obj.c {
+    for j in fields {
         locals[j] = -1;
         var depth: i64 = 0;
         while p < end && p - pos <= 128 {
             let op = ir.ops[p];
             p += 1;
-            if depth == 1 && op.code == IR_DEF_PROP && op.c == 1 && op.a == ir.record_keys[obj.b+j] {
+            if depth == 1 && (if array { op.code == IR_ARR_PUSH }
+                              else { op.code == IR_DEF_PROP && op.c == 1 && op.a == ir.record_keys[obj.b+j] }) {
                 defs[j] = p-1;
                 break;
             }
@@ -811,7 +822,7 @@ fn opt_private_record(flow: ArgumentFlow&, ir: IrModule&, f: IrFunc, pos: i64, s
         let slot = slots[use_op.a];
         if slot.shared || slot.store != p { return; }
         last = slot.last;
-        if last >= 0 && reads[last].prev < 0 {
+        if !array && last >= 0 && reads[last].prev < 0 {
             let after = opt_after_read(ir, reads[last].pos, end);
             if after < end && ir.ops[after].code != IR_PROP_GET {
                 opt_argument_site(ir, f, pos, after, flow);
@@ -822,7 +833,7 @@ fn opt_private_record(flow: ArgumentFlow&, ir: IrModule&, f: IrFunc, pos: i64, s
         while k >= 0 {
             let read = opt_after_read(ir, reads[k].pos, end);
             if read >= end { return; }
-            let j = opt_field(ir, obj, ir.ops[read]);
+            let j = opt_field(ir, obj, read, end);
             if j < 0 { return; }
             if locals[j] < 0 {
                 locals[j] = if count == 0 { use_op.a } else { ir.funcs[f.id].local_count + count - 1 };
@@ -836,27 +847,29 @@ fn opt_private_record(flow: ArgumentFlow&, ir: IrModule&, f: IrFunc, pos: i64, s
         }
         ir.ops[p] = IrOp {};
     } else {
+        if array { return; }
         if use_op.code != IR_PROP_GET {
             opt_argument_site(ir, f, pos, p, flow);
             return;
         }
-        let j = opt_field(ir, obj, use_op);
+        let j = opt_field(ir, obj, p, end);
         if j < 0 || ir.funcs[f.id].local_count >= MAX_RECORD_LOCALS { return; }
         locals[j] = ir.funcs[f.id].local_count;
         ir.funcs[f.id].local_count += 1;
         ir.ops[p] = IrOp { code: IR_LOCAL_GET, a: locals[j] };
     }
     ir.ops[pos] = IrOp {};
-    for j in obj.c {
+    for j in fields {
         ir.ops[defs[j]] = if locals[j] < 0 { IrOp { code: IR_POP } } else { IrOp { code: IR_LOCAL_SET, a: locals[j] } };
     }
     while last >= 0 {
         let get = reads[last].pos;
         let read = opt_after_read(ir, get, end);
-        let field = opt_field(ir, obj, ir.ops[read]);
+        let field = opt_field(ir, obj, read, end);
         ir.ops[get] = IrOp { code: IR_LOCAL_GET, a: locals[field] };
         if read == get + 2 { ir.ops[get+1] = IrOp {}; }
         ir.ops[read] = IrOp {};
+        if array { ir.ops[read+1] = IrOp {}; }
         last = reads[last].prev;
     }
 }
@@ -952,8 +965,8 @@ fn opt_private_values(flow: ArgumentFlow&, m: const Model&, ir: IrModule&, fid: 
     for i in f.ops_len {
         let pos = f.ops_start + i;
         let op = ir.ops[pos];
-        if op.code == IR_NEW_OBJ && op.c > 0 {
-            opt_private_record(flow, ir, f, pos, slots[..], reads[..]);
+        if (op.code == IR_NEW_OBJ && op.c > 0) || (op.code == IR_NEW_ARR && op.a > 0 && op.a <= 4) {
+            opt_private_literal(flow, ir, f, pos, slots[..], reads[..]);
         } else if op.code == IR_ARG_GET {
             opt_param_uses(m, ir, f, pos, slots[..], reads[..], flow);
         } else if op.code == IR_CLOSURE && (ir.funcs[op.a].flags & FN_ARROW) != 0 {

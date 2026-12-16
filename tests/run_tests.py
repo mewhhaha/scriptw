@@ -299,6 +299,44 @@ DIFF_TESTS: list[tuple[str, str, bool]] = [
         False,
     ),
     (
+        "private_dense_initializers_and_observable_array_uses",
+        """
+        function item(i) {
+          print('init', i);
+          if (i < 0) throw i;
+          return i;
+        }
+        function project(n) {
+          const values = [item(1), item(n), item(3), item(4)];
+          return values[3] + values[0] + values[0];
+        }
+        print(project(2));
+        try { project(-2); } catch (e) { print('caught', e); }
+
+        function observable(n) {
+          const hole = [n,,n];
+          const spread = [...[n, n+1], n+2];
+          const dynamic = [7, 9];
+          const alias = [n, n+2], other = alias;
+          const changed = [n, n];
+          changed[1] = 77;
+          const captured = [n * 3, n];
+          const escaped = [n, n + 4];
+          const short = [n];
+          const method = [function() { return this.length; }];
+          Array.prototype[1] = 31;
+          print(hole[1], spread[2], dynamic[n], changed[1], short[1], method[0]());
+          delete Array.prototype[1];
+          other[0] = 8;
+          print(alias[0], alias === other, (() => captured[0])());
+          return escaped;
+        }
+        const retained = observable(1);
+        print(retained[0], retained[1], Array.isArray(retained));
+        """,
+        False,
+    ),
+    (
         "loop_collection_live_prefix_and_weak_edges",
         """
         function batch() {
