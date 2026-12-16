@@ -39,6 +39,21 @@ assert program.map(image, "count", ["x", "y"], workers=2) == ["2:x", "2:y"]
 - `app.collect()` requests a collection while idle. `app.memory_bytes` includes reusable space. Wasm memory can grow and retain pages after collection. A snapshot copies the private portion of the used address range, including static data, free blocks and mutable globals. It can contain prior request data. Treat it as private to its owning program. Capture a clean image before accepting requests. Outstanding atomic waits prevent capture.
 - `map` runs native calls on worker threads and returns results in input order. Each worker restores the same image before processing the next input. Workers share compiled code and have independent JavaScript heaps. To share data across workers, link the same `SharedBuffer` into their program. The Test262 agent scheduler remains cooperative.
 
+### Optional idle maintenance
+
+After copying a response, a serial host can call `app.maintain()` when its queue is empty and it expects enough idle time for a full collection. It returns `True` if it collected. The host owns the scheduling decision. Leave this off while requests are queued or when a pause would delay the next arrival. The usual collection checks at reservations, job boundaries and loop checkpoints still run.
+
+```python
+response = app.call("render", path)
+send_response(response)
+if not pending_requests and expected_idle_ms > pause_budget_ms:
+    app.maintain()
+```
+
+A collection runs synchronously and may run cleanup callbacks and their jobs. Measure pauses with your own heap and allow headroom. Once started, collection cannot be interrupted. A later call can still trigger automatic collection, especially when several requests arrive in a burst.
+
+The hook considers bytes allocated since collection, including reused blocks. It collects at the usual 8 MiB limit or when pressure reaches 6 MiB and the last request added at least 2 MiB without an intervening collection. It skips outstanding atomic waits. Use `app.gc_count` to count full and partial collections, including forced collections. Restoring a snapshot also restores the counter. Rebuild older embedded modules before using either new operation.
+
 ## Adding web and edge APIs
 
 Use `--preload` to install APIs from ordinary JavaScript modules without editing the application bundle. Each initializer is a side-effect import before the entry's own imports. Scriptw compiles all of them to the same Wasm module. There is no runtime source loader. Preloads run once per instance, share the application's global object and keep their own lexical bindings. The entry retains its exports. Restoring a snapshot also restores the initialized globals.
@@ -88,6 +103,14 @@ For a paired comparison, add `--previous /path/to/other/build/bin/scriptw --buil
 Pass `--worker /path/to/worker.js` for a bundle built elsewhere. The test compiles the entire worker, including React, React Router and the storefront, with DD's `src/dd_url.js` and `src/dd_web_runtime.js`. It checks Flight and HTML against Node with the same host, comparing status, content type, request counter and full body except displayed elapsed milliseconds. It executes native and portable WASI and a reusable native instance with linked UTF-8 codecs. Timings cover embedded calls, including serialization, with the first call per route excluded.
 
 This is a serial, in-process test. It uses a fixed session, in-memory KV and Memory fixtures, and a microtask scheduler for timers and async context. It does not exercise DD's HTTP server, persistent storage, concurrent requests, WebSockets or real timer delays.
+
+The [queue benchmark](../tests/bench_react_gc.py) runs the same worker with maintenance disabled and enabled on fresh instances. It first keeps a fixed number of requests outstanding. It then admits batches of that size with a gap after the last response. It checks every response against Node outside the timed queue. Latency includes queueing and any overrun from the previous gap. CPU per request includes maintenance. Results cover a serial instance and exclude network time.
+
+```sh
+python3 tests/bench_react_gc.py --dd ../dd --rounds 128 --depth 4 --gap-ms 10 --min-idle-ms 5 --json build/react-gc.json
+```
+
+Use `--routes rsc` or `--routes html` to isolate a route. The default alternates them. The 5 ms minimum is an adjustable benchmark setting. Try `--gap-ms 0.25 --min-idle-ms 0` to measure the cost of offering insufficient idle time.
 
 ## Host modules
 
@@ -147,6 +170,8 @@ The host must serialize operations, avoid reentry from callbacks and refresh its
 4. Read `scriptw_result() -> i64` and copy the packed result or error bytes before reserving input, collecting or saving. The Python host preserves isolated UTF-16 surrogates through UTF-8 surrogate pass-through.
 5. Between calls, `scriptw_collect()` runs a full collection. `scriptw_save() -> i64` packs mutable globals into memory and returns the length to copy from address zero. A zero length means the instance has outstanding waits.
 6. Restore only trusted bytes from the same compiled module into a fresh or idle instance. Grow its memory if necessary, copy the saved bytes to address zero, zero the unused suffix and call `scriptw_restore()`. Host callbacks and clocks remain local to the destination. The snapshot format is internal and can change between builds.
+
+Two optional exports support idle maintenance. After step 4, `scriptw_maintain() -> i32` returns 1 for a collection or 0 for a no-op. As with `scriptw_collect`, a collection releases the previous result. Calling it with input reserved traps. The read-only `scriptw_gc_count() -> i64` reports the snapshot's cumulative collection count.
 
 ### Additional Wasm imports
 

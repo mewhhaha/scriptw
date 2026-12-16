@@ -490,6 +490,20 @@ class Instance:
         with self._idle():
             self._invoke(b"scriptw_collect")
 
+    def maintain(self) -> bool:
+        """Offer idle time after a call. Skip this when requests are queued.
+
+        Returns True if the guest ran a synchronous collection.
+        """
+        with self._idle():
+            return bool(self._invoke(b"scriptw_maintain"))
+
+    @property
+    def gc_count(self) -> int:
+        """Full and partial collections in this instance's snapshot history."""
+        with self._idle():
+            return self._invoke(b"scriptw_gc_count")
+
     @property
     def memory_bytes(self) -> int:
         with self._idle():

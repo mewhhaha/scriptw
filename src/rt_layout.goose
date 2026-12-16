@@ -67,6 +67,8 @@ const GC_CACHED: i64 = 5;
 const GC_WEAK_TABLE: i64 = 6;
 const GC_WEAK_COLLECTION: i64 = 7;
 const GC_BUDGET: i64 = 8388608;
+// Idle hosts can reclaim a large request's garbage a quarter-budget early.
+const GC_IDLE_MARGIN: i64 = GC_BUDGET / 4;
 // Recycle loop temporaries sooner. Job boundaries retain their own budget.
 const GC_LOOP_BUDGET: i64 = 2097152;
 const GC_BIN_MAX: i64 = 512;
@@ -1033,6 +1035,8 @@ root struct RtPlan {
     g_gc_reused: i64 = -1,
     g_gc_work: i64 = -1,
     g_gc_requested: i64 = -1,
+    g_gc_call_start: i64 = -1,
+    g_gc_count: i64 = -1,
     g_heap_ptr: i64 = -1,
     g_utf16_string: i64 = -1,
     g_utf16_bytes: i64 = -1,
@@ -1593,9 +1597,13 @@ fn w_heap_rewind(b: u8[>..]&, rt: const RtPlan&) {
     w_if(b, WT_VOID); w_i32_const(b, 0); w_global_set(b, rt.g_utf16_string); w_end(b);
 }
 
-fn w_gc_due(b: u8[>..]&, rt: const RtPlan&) {
+fn w_gc_charge(b: u8[>..]&, rt: const RtPlan&) {
     w_global_get(b, rt.g_heap_ptr); w_global_get(b, rt.g_gc_end); w_i32_sub(b);
     w_global_get(b, rt.g_gc_reused); w_i32_add(b);
+}
+
+fn w_gc_due(b: u8[>..]&, rt: const RtPlan&) {
+    w_gc_charge(b, rt);
     w_i32_const(b, GC_BUDGET); w_i32_ge_u(b);
 }
 

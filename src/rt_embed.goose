@@ -187,6 +187,35 @@ fn embed_invoke(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&, in
     embed_export(wm, "scriptw_call", rt.ty_i32_i32, 4, 2, b[..]);
 }
 
+// The host offers idle time only after copying the response. Leave timers,
+// outstanding waits and explicit requests to their normal checkpoints.
+fn embed_maintenance(wm: WasmModule&, rt: const RtPlan&, input: i64, result: i64, collect: i64) {
+    var b: u8[>..] = [];
+    embed_require_idle(b, rt, input);
+    w_global_get(b, result); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
+    w_global_get(b, rt.g_wait_head); w_i32_or(b);
+    w_global_get(b, rt.g_gc_running); w_i32_or(b);
+    w_global_get(b, rt.g_trace_depth); w_i32_or(b);
+    if rt.host_async { w_global_get(b, rt.g_host_head); w_i32_or(b); }
+    w_if(b, WT_VOID); w_i32_const(b, 0); w_return(b); w_end(b);
+
+    w_gc_charge(b, rt); w_local_tee(b, 0);
+    w_i32_const(b, GC_BUDGET - GC_IDLE_MARGIN); w_i32_lt_u(b);
+    w_if(b, WT_VOID); w_i32_const(b, 0); w_return(b); w_end(b);
+    // At the normal limit any call qualifies. Below it, require a large
+    // increase since reserve. Subtract from the checked charge so a reset
+    // (-1 as unsigned) can never look like a large allocation.
+    w_local_get(b, 0); w_i32_const(b, GC_BUDGET); w_i32_ge_u(b);
+    w_global_get(b, rt.g_gc_call_start);
+    w_local_get(b, 0); w_i32_const(b, GC_IDLE_MARGIN); w_i32_sub(b); w_i32_le_u(b); w_i32_or(b);
+    w_if(b, WT_I32); w_call(b, collect); w_i32_const(b, 1);
+    w_else(b); w_i32_const(b, 0); w_end(b);
+    var empty: u8[0] = [];
+    var status: u8[1] = [WT_I32];
+    let signature = wm_add_type(wm, empty[..], status[..]);
+    embed_export(wm, "scriptw_maintain", signature, 1, 0, b[..]);
+}
+
 fn emit_embedded(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&, size_type: i64) {
     let input = wm_add_global_i32(wm, true, 0);
     let length = wm_add_global_i32(wm, true, 0);
@@ -195,7 +224,14 @@ fn emit_embedded(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&, s
     embed_require_idle(b, rt, input);
     w_i64_const(b, JS_UNDEF); w_global_set(b, result);
     w_call(b, rt.fn_gc_collect); drain_jobs(b, rt);
-    embed_export(wm, "scriptw_collect", rt.ty_void_void, 0, 0, b[..]);
+    let collect = wm_reserve_func(wm, rt.ty_void_void);
+    wm_set_func_body(wm, collect, 0, 0, 0, b[..]);
+    wm_add_export(wm, "scriptw_collect", DESC_FUNC, collect);
+    embed_maintenance(wm, rt, input, result, collect);
+
+    b.clear();
+    w_global_get(b, rt.g_gc_count);
+    embed_export(wm, "scriptw_gc_count", size_type, 0, 0, b[..]);
 
     b.clear();
     embed_require_idle(b, rt, input);
@@ -206,6 +242,7 @@ fn emit_embedded(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&, s
     // creating a Promise. Check the allocation budget between requests.
     w_gc_due(b, rt); w_global_get(b, rt.g_gc_requested); w_i32_or(b);
     w_if(b, WT_VOID); w_call(b, rt.fn_gc_collect); drain_jobs(b, rt); w_end(b);
+    w_gc_charge(b, rt); w_global_set(b, rt.g_gc_call_start);
     w_local_get(b, 0); w_global_set(b, length);
     w_local_get(b, 0); w_i32_const(b, 1); w_i32_add(b); w_call(b, rt.fn_alloc);
     w_global_set(b, input); w_global_get(b, input);

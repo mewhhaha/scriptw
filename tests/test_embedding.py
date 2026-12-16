@@ -29,6 +29,30 @@ export function known() { return eval("6 * 7") }
 export function generated(s) { return eval(s) }
 
 let saved;
+let weak;
+let finalized = 0;
+const registry = new FinalizationRegistry(n => {
+  Promise.resolve().then(() => { finalized += n; });
+});
+export function pressure(kib) {
+  const buf = new Uint8Array(Math.abs(+kib) * 1024);
+  buf[0] = 77;
+  saved = {buf};
+  const tmp = {buf};
+  weak = new WeakRef(tmp);
+  registry.register(tmp, 1);
+  if (+kib < 0) throw new RangeError("after allocation");
+  return buf.length;
+}
+export function weakGone() { return weak.deref() === undefined }
+export function cleanups() { return finalized }
+let view;
+export function pendingWait() {
+  view = new Int32Array(new SharedArrayBuffer(4));
+  Atomics.waitAsync(view, 0, 0);
+  return pressure("6656");
+}
+export function wake() { return Atomics.notify(view, 0); }
 export function allocate() {
   let buf = new Uint8Array(1024 * 1024);
   buf[0] = increment();
@@ -117,6 +141,16 @@ bytes.set(snapshot);
 bytes.fill(0, len);
 f.scriptw_restore();
 assert.deepEqual(call(f, "count", "c"), [0, "2:c"]);
+const idle = make(snapshot);
+assert.equal(idle.scriptw_maintain(), 0);
+assert.deepEqual(call(idle, "pressure", "6656"), [0, "6815744"]);
+const before = idle.scriptw_gc_count();
+assert.equal(idle.scriptw_maintain(), 1);
+assert.equal(idle.scriptw_gc_count(), before + 1n);
+assert.equal(idle.scriptw_maintain(), 0);
+assert.deepEqual(call(idle, "retained"), [0, "77"]);
+idle.scriptw_reserve(1);
+assert.throws(() => idle.scriptw_maintain(), WebAssembly.RuntimeError);
 assert.equal(log, "init\\n");
 assert.throws(() => e._initialize(), WebAssembly.RuntimeError);
 """
@@ -186,6 +220,8 @@ class Embedding(unittest.TestCase):
                 output.extend(data)
                 with self.assertRaisesRegex(RuntimeError, "busy"):
                     clone.call("count")
+                with self.assertRaisesRegex(RuntimeError, "busy"):
+                    clone.maintain()
                 if output.endswith(b"\n"):
                     barrier.wait()
 
@@ -195,6 +231,54 @@ class Embedding(unittest.TestCase):
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             list(pool.map(worker, ["left", "right"]))
+
+    def test_idle_maintenance(self):
+        vm = self.instance
+        self.assertFalse(vm.maintain())
+        vm.collect()
+        start = vm.gc_count
+        snap = vm.snapshot()
+        self.assertEqual(vm.call("pressure", "6656"), "6815744")
+        self.assertEqual(vm.gc_count, start)
+        self.assertTrue(vm.maintain())
+        self.assertFalse(vm.maintain())
+        self.assertEqual(vm.gc_count, start + 1)
+        self.assertEqual(vm.call("retained"), "77")
+        self.assertEqual(vm.call("weakGone"), "true")
+        self.assertEqual(vm.call("cleanups"), "1")
+        vm.restore(snap)
+        self.assertEqual(vm.gc_count, start)
+        with self.assertRaisesRegex(GuestError, "after allocation"):
+            vm.call("pressure", "-6656")
+        self.assertTrue(vm.maintain())
+        self.assertEqual(vm.call("retained"), "77")
+
+    def test_idle_maintenance_leaves_waiters_pending(self):
+        vm = self.instance
+        self.assertEqual(vm.call("pendingWait"), "6815744")
+        before = vm.gc_count
+        self.assertFalse(vm.maintain())
+        self.assertEqual(vm.gc_count, before)
+        self.assertEqual(vm.call("wake"), "1")
+
+    def test_idle_maintenance_preserves_automatic_budget(self):
+        vm = self.instance
+        vm.collect()
+        start = vm.gc_count
+        # A small request crossing the early threshold doesn't own the debt.
+        vm.call("pressure", "5632")
+        self.assertFalse(vm.maintain())
+        vm.call("pressure", "1024")
+        self.assertFalse(vm.maintain())
+        self.assertEqual(vm.gc_count, start)
+        vm.call("pressure", "2048")
+        self.assertTrue(vm.maintain())
+        self.assertEqual(vm.gc_count, start + 1)
+        # When the queue is busy, leave collection to the next reservation.
+        vm.call("pressure", "9216")
+        self.assertEqual(vm.call("retained"), "77")
+        self.assertEqual(vm.gc_count, start + 2)
+        self.assertFalse(vm.maintain())
 
     def test_memory_and_collection(self):
         vm = self.instance

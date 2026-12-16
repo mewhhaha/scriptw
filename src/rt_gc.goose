@@ -104,8 +104,7 @@ fn w_gc_checkpoint(b: u8[>..]&, rt: const RtPlan&, floor: i64, base: i64, count:
     // A partial collection may have to trace the entire caller heap.
     // Charge at least half the previous heap span between passes so
     // repeated calls on a growing heap cannot cause quadratic scanning.
-    w_global_get(b, rt.g_heap_ptr); w_global_get(b, rt.g_gc_end); w_i32_sub(b);
-    w_global_get(b, rt.g_gc_reused); w_i32_add(b);
+    w_gc_charge(b, rt);
     w_global_get(b, rt.g_gc_end); w_i32_const(b, 1); w_i32_shr_u(b);
     w_i32_const(b, GC_LOOP_BUDGET);
     w_global_get(b, rt.g_gc_end); w_i32_const(b, GC_LOOP_BUDGET * 2); w_i32_gt_u(b);
@@ -366,6 +365,11 @@ fn emit_gc(wm: WasmModule&, rt: const RtPlan&) {
     // Wait for the next host checkpoint before tracing.
     if rt.g_agent >= 0 { w_global_get(b, rt.g_agent); w_if(b, WT_VOID); w_return(b); w_end(b); }
     w_i32_const(b, 1); w_global_set(b, rt.g_gc_running);
+    if rt.g_gc_count >= 0 {
+        // Both partial and full collections restart the allocation budget.
+        w_i32_const(b, -1); w_global_set(b, rt.g_gc_call_start);
+        w_global_get(b, rt.g_gc_count); w_i64_const(b, 1); w_i64_add(b); w_global_set(b, rt.g_gc_count);
+    }
     // A partial collection never satisfies a full collection request.
     w_global_get(b, rt.g_gc_floor); w_i32_const(b, 0); w_i32_ne(b); w_global_set(b, rt.g_gc_requested);
     w_i32_const(b, 0); w_global_set(b, rt.g_utf16_string);

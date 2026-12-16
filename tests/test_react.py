@@ -29,9 +29,9 @@ def run(*cmd):
     return subprocess.run(cmd, check=True, stdout=subprocess.PIPE, timeout=120).stdout
 
 
-def compare(actual, expected, index):
+def compare(actual, expected, index, path):
     status, content_type, count, body = json.loads(actual)
-    flight = index % 2 == 0
+    flight = path.endswith(".rsc")
     mime = "text/x-component" if flight else "text/html"
     if status != 200 or not content_type.startswith(mime) or int(count) != index + 1:
         raise AssertionError((status, content_type, count))
@@ -57,7 +57,7 @@ def report(label, samples):
     print(f"{label} median {wall * 1000:.3f} ms wall, {cpu * 1000:.3f} ms CPU")
 
 
-def verify(dd, worker, rounds, work, previous, build_rounds):
+def prepare(dd, worker, rounds, work, routes=ROUTES):
     shutil.copyfile(worker, work / "worker.mjs")
     shutil.copyfile(FIXTURES / "request.mjs", work / "request.mjs")
     host = [FIXTURES / "host.mjs", dd / "src/dd_url.js", dd / "src/dd_web_runtime.js"]
@@ -75,27 +75,36 @@ def verify(dd, worker, rounds, work, previous, build_rounds):
 
     entry = work / "run.mjs"
     entry.write_text('import {render} from "./request.mjs";\n'
-                     'async function run() { for (const path of ' + json.dumps(ROUTES) +
+                     'async function run() { for (const path of ' + json.dumps(routes) +
                      ') print(await render(path)); }\nrun().catch(e=>{throw e});\n')
     reference = work / "expected.mjs"
     reference.write_text('import {render} from "./request.mjs";\n'
-                         f'for (let i=0;i<{rounds};i++) for (const path of {json.dumps(ROUTES)}) '
+                         f'for (let i=0;i<{rounds};i++) for (const path of {json.dumps(routes)}) '
                          'print(await render(path));\n')
     expected = run(*node, reference).decode().rstrip("\n").split("\n")
-    if len(expected) != rounds * len(ROUTES):
+    if len(expected) != rounds * len(routes):
         raise AssertionError("Incorrect number of reference responses")
 
     for runner in ("wtime-aot", "node"):
         actual = run(SCRIPTW, "run", "--runner", runner, *flags, entry).decode().rstrip("\n").split("\n")
-        if len(actual) != len(ROUTES):
+        if len(actual) != len(routes):
             raise AssertionError((runner, len(actual)))
         for i, response in enumerate(actual):
-            compare(response, expected[i], i)
-        print(f"{runner} WASI passed both routes")
+            compare(response, expected[i], i, routes[i])
+        print(f"{runner} WASI passed " + ", ".join(routes))
 
     # Exercise optional native codecs through the regular typed host registry.
     options = ["--link", FIXTURES / "codec.json", "--preload", FIXTURES / "codec.mjs",
                *flags, work / "request.mjs"]
+    linker = Linker()
+    linker.define("edge:codec", "encode", lambda value: value.encode("utf-16-le", "surrogatepass")
+                  .decode("utf-16-le", "replace").encode())
+    linker.define("edge:codec", "decode", lambda data: data.decode(errors="replace"))
+    return expected, options, linker
+
+
+def verify(dd, worker, rounds, work, previous, build_rounds):
+    expected, options, linker = prepare(dd, worker, rounds, work)
     tools = [("current", SCRIPTW)]
     if previous:
         tools.insert(0, ("previous", previous.resolve()))
@@ -115,10 +124,6 @@ def verify(dd, worker, rounds, work, previous, build_rounds):
     for output, samples in builds.items():
         report(f"{output.name} {output.stat().st_size} bytes", samples)
 
-    linker = Linker()
-    linker.define("edge:codec", "encode", lambda value: value.encode("utf-16-le", "surrogatepass")
-                  .decode("utf-16-le", "replace").encode())
-    linker.define("edge:codec", "decode", lambda data: data.decode(errors="replace"))
     with ExitStack() as stack:
         instances = {name: stack.enter_context(linker.link(work / (name + ".so")).instantiate())
                      for name, _ in tools}
@@ -134,7 +139,7 @@ def verify(dd, worker, rounds, work, previous, build_rounds):
                 response = instance.call("render", path)
                 wall = time.perf_counter() - start
                 elapsed = time.process_time() - cpu
-                compare(response, reference_response, i)
+                compare(response, reference_response, i, path)
                 if turn:
                     timings[name, path].append((wall, elapsed))
         for name, instance in instances.items():
