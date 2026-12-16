@@ -34,6 +34,10 @@ def programs():
         yield f"stringify-{name}", (setup + "const data=JSON.parse(text);" + loop
                                     + "{last=JSON.stringify(data);sum+=last.length;}print(sum,last);")
 
+    yield from api_programs()
+
+
+def api_programs():
     for name in ("edge-json-api.js", "edge-nested-result.js"):
         js = fixture(name).decode().rstrip()
         tail = "print(JSON.stringify(run()));"

@@ -78,9 +78,9 @@ const GC_BIN_BYTES: i64 = GC_LARGE_BASE + 23 * (4 << GC_BIN_BITS);
 const OK_SHADOW_REALM: i64 = 55;
 const OK_REGISTRY: i64 = 54;
 const OK_WEAK_REF: i64 = 26;
-// Ordinary records carry a static layout address at +24 while this bit
-// is set. Only data writes, prototype changes and integrity changes may
-// preserve it. No static layout ever points into the managed heap.
+// An ordinary record carries a key snapshot at +24 while this bit is
+// set. Literals share a static snapshot. A first extension can replace
+// it with a private heap snapshot. Both use the same field order.
 const OF_RECORD: i64 = 32768;
 const OF_EVAL_ENV: i64 = 16384;
 const OF_DERIVED: i64 = 8192;
@@ -161,7 +161,10 @@ const PROP_ARG_CELL: i64 = 36;
 // Two four-byte buckets per slot keep the load factor at or below 1/2.
 const PROP_INDEX_MIN: i64 = 32;
 const PROP_ENTRY_SIZE: i64 = 40;
-const RECORD_VALUE_OFFSET: i64 = 48 + 8; // header + first entry's value
+// OF_RECORD literals share keys via the shape at +24. The count
+// at +12 tracks initialized fields. Full descriptors replace the packed
+// values on first use of the ordinary property table.
+const RECORD_VALUE_OFFSET: i64 = 48;
 const PDF_WRITABLE: i64 = 1;
 const PDF_ENUM: i64 = 2;
 const PDF_CONFIG: i64 = 4;
@@ -1243,8 +1246,14 @@ root struct RtPlan {
 
     // Object, Array, Function, Class, Iteration helpers.
     fn_new_obj: i64 = -1,
+    fn_new_literal: i64 = -1,
+    fn_literal_field: i64 = -1,
+    fn_record_slot: i64 = -1,
+    fn_expand_record: i64 = -1,
     fn_new_record: i64 = -1,
     fn_record_field: i64 = -1,
+    fn_array_bound: i64 = -1,
+    fn_array_species: i64 = -1,
     fn_new_arr: i64 = -1,
     fn_arr_push: i64 = -1,
     fn_arr_get: i64 = -1,
@@ -1277,6 +1286,7 @@ root struct RtPlan {
     fn_iter_step: i64 = -1,
     fn_collect_iter: i64 = -1,
     fn_iter_to_arr: i64 = -1,
+    fn_new_method: i64 = -1,
     fn_new_fn: i64 = -1,
     fn_install_methods: i64 = -1,
     fn_install_method: i64 = -1,

@@ -1343,6 +1343,70 @@ try { new f(); } catch(e) { print(e.name); }
         False,
     ),
     (
+        "record_integrity_key_order_and_growth",
+        """
+"use strict";
+function make() { return {c:1, 21:2, a:3, 2:4, b:5}; }
+for (const lock of [Object.seal, Object.freeze, Object.preventExtensions]) {
+    const o = lock(make()), k = ["b"].join("");
+    const ks = Object.keys(o);
+    ks[0] = "changed";
+    print(Object.keys(o).join(","), Reflect.ownKeys(o).join(","), JSON.stringify(o));
+    try { o[k] = 9; } catch (e) { print(e.name); }
+    try { o.f = 6; } catch (e) { print(e.name); }
+    const d = Object.getOwnPropertyDescriptor(o, k);
+    print(d.value, d.writable, d.enumerable, d.configurable, Object.isSealed(o), Object.isFrozen(o));
+}
+const assigned = {a:1, b:2};
+assigned[["1","0"].join("")] = 3;
+print(Object.keys(assigned).join(","), JSON.stringify(assigned), JSON.stringify({a:1,b:2}));
+const hooked = {v:3};
+hooked.toJSON = function(){return {done:this.v};};
+print(JSON.stringify(hooked));
+const o = make(), other = make(), sym = Symbol();
+Object.setPrototypeOf(o,{set x(v) {this.a=v;}});
+o.x = 7;
+o[sym] = 8;
+for (let i=0; i<128; ++i) o["key"+i] = i;
+delete o.c;
+o.c = 99;
+print(o.a, other.a, o[sym], o.key127, Object.keys(o).pop(), Object.getOwnPropertySymbols(o).length);
+""",
+        False,
+    ),
+    (
+        "array_callbacks_reentrant_changes_and_function_descriptors",
+        """
+const a = [1,2,3,4], seen = [];
+const cb = (v, i, src) => {
+    seen.push(v);
+    if (!i) {
+        src.push(5,6,7,8,9,10);
+        delete src[1];
+        Object.setPrototypeOf(src, {1:20});
+        Object.defineProperty(src, 2, {get(){src.length=3; return 30;}});
+    }
+    return v*2;
+};
+const result = a.map(cb);
+print(seen.join(","), result.length, 3 in result, JSON.stringify(result));
+const b = [1,2,3,4], log = [];
+b.find((v,i) => { if (!i) b.length = 1; log.push(String(v)); return false; });
+print(log.join(","));
+function factory(n) { return { f(x) { return n+x; }, g:(a,b=0)=>n+a+b }; }
+const one = factory(1), two = factory(2);
+for (const key of ["f","g"]) {
+    const f = one[key];
+    print(f.name, f.length, Reflect.ownKeys(f).join(","), f(3), two[key](3));
+    Object.defineProperty(f, "name", {value:"new"});
+    f.extra = 1;
+    delete f.length;
+    print(f.name, Object.hasOwn(f,"length"), two[key].name, two[key].length, f.extra);
+}
+""",
+        False,
+    ),
+    (
         "record_shape_read_write_and_invalidation",
         """
 function read(o) { return o.credits; }
@@ -5231,6 +5295,9 @@ RangeError
         var token = {};
         (function() {
             let obj = {}, keep = [live, /a(b+)c/];
+            // Exercise a runtime key and a value reachable only through
+            // an extended literal after the next job's collection.
+            live[["collected", "key"].join("-")] = {answer:42};
             retained = () => keep;
             weak = new WeakRef(obj);
             // The value's edge back to its own dead key cannot keep it alive.
@@ -5252,6 +5319,7 @@ RangeError
         print(weak.deref() !== undefined, zone.offset, formatter.format(1234));
         Promise.resolve().then(() => {
             print(weak.deref() === undefined, liveRef.deref() === live, current[32]);
+            if (live["collected-key"].answer !== 42) throw new Error("lost extended field");
             const link = wm.get(live).key;
             print(ws.has(link), wm.get(link).v);
             print(retained()[0].v, retained()[1].exec("abbc")[1]);

@@ -102,17 +102,20 @@ The pinned [native function matcher](test262/vendor/test262/harness/nativeFuncti
 
 Never branch on Test262 file paths, source comments, or assertion strings to manufacture conformance, and never count unsupported dynamic `eval` tests as passing.
 
-### 3. Comparing JSON performance
+### 3. Comparing JSON, object and array performance
 
-Build both revisions in release mode using the same toolchain and CLI launcher. Keep the two build directories separate. On Linux, run the following command from the new checkout.
+Build both revisions in release mode using the same toolchain and CLI launcher. Keep the two build directories separate. On Linux, run the following commands from the new checkout.
 
 ```sh
 python3 tests/bench_json.py --previous /path/to/previous/build/bin/scriptw --rounds 14 --json build/json-times.json
+python3 tests/bench_objects.py --previous /path/to/previous/build/bin/scriptw --rounds 20 --json build/object-times.json
 ```
 
 Add `--cpu N` to pin timed runs to one available logical CPU. Each row reports median child CPU milliseconds for a complete native process, including startup and output. The benchmark alternates the order of the builds, discards two warmups per build and checks every output against Node. Compare columns within a row because iteration counts vary.
 
 The parse and stringify loops use integers, prices, long fractions, arrays of records, nested data, wide objects and escaped strings. The last two rows run the archived JSON API and nested-result handlers for 400 batches each, including validation, business logic and response construction. These CPU workloads exclude network I/O. Use `tests/bench_standalone.py` with the same `--previous` argument to compare compile times and artifact sizes.
+
+The object benchmark starts with the same two API handlers. It then measures computed reads, enumeration, integrity changes, descriptors, array iteration, closures and adding a property to literals of different sizes. Compare several widths because table growth costs depend on the initial capacity.
 
 ## Measured conformance
 

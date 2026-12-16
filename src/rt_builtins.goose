@@ -123,6 +123,16 @@ fn emit_named_intrinsic(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 4);
     wm_set_func_body(wm, rt.fn_named_intrinsic, 1, 0, 0, b[..]);
 
+    // Compiled arrows and methods start with the same two configurable
+    // descriptors and no prototype. A zero builtin id selects table
+    // dispatch and leaves Function.prototype.toString on the JS path.
+    b.clear();
+    w_local_get(b, 2); w_i32_const(b, 0); w_local_get(b, 3); w_local_get(b, 3);
+    w_call(b, rt.fn_named_intrinsic); w_local_tee(b, 4); w_local_get(b, 0); w_i32_store(b, 24);
+    w_local_get(b, 4); w_local_get(b, 1); w_i32_store(b, 28);
+    w_local_get(b, 4); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
+    wm_set_func_body(wm, rt.fn_new_method, 1, 0, 0, b[..]);
+
     // Ordinary methods use a single identifier for the key, display name
     // and source name. Return the function pointer for intrinsic aliases.
     b.clear();
@@ -2454,7 +2464,33 @@ fn finish_builtin_group(b: u8[>..]&, wm: WasmModule&, current: i64, next: i64) {
     b.clear();
 }
 
+// A compact record contains only enumerable string keys. Return a
+// fresh array so callers can mutate it independently of the shape.
+// Shape tokens certify that no key needs numeric index ordering.
+fn w_record_keys(b: u8[>..]&, rt: const RtPlan&, symbols: bool) {
+    if rt.fn_expand_record < 0 { return; }
+    w_block(b, WT_VOID);
+        w_has_tag_local(b, 15, TAG_OBJ); w_i32_eqz(b); w_br_if(b, 0);
+        w_local_get(b, 15); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 20);
+        w_i32_const(b, OF_RECORD); w_i32_and(b); w_i32_eqz(b); w_br_if(b, 0);
+        if symbols {
+            w_local_get(b, 12); w_i32_eqz(b);
+            w_if(b, WT_VOID); w_i32_const(b, 0); w_call(b, rt.fn_new_arr); w_return(b); w_end(b);
+        }
+        w_local_get(b, 9); w_i32_load(b, 12); w_local_tee(b, 8);
+        w_call(b, rt.fn_new_arr); w_local_tee(b, 19); w_i32_wrap_i64(b);
+        w_local_get(b, 8); w_i32_store(b, 24);
+        w_local_get(b, 19); w_i32_wrap_i64(b); w_i32_load(b, 32);
+        w_local_get(b, 9); w_i32_load(b, 24); w_local_tee(b, 10); w_i32_const(b, 8); w_i32_add(b);
+        w_local_get(b, 8); w_i32_const(b, 3); w_i32_shl(b); w_memory_copy(b);
+        w_local_get(b, 10); w_i32_load(b, 4); w_i32_eqz(b);
+        w_if(b, WT_VOID); w_local_get(b, 19); w_call(b, rt.fn_order_keys); w_return(b); w_end(b);
+        w_local_get(b, 19); w_return(b);
+    w_end(b);
+}
+
 fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    emit_array_helpers(wm, rt, m);
     var b: u8[>..] = [];
     // params: 0=bi, 1=this_val, 2=argv, 3=argc, 4=new_target
     // locals i32: 5=i, 6=j, 7=k, 8=len, 9=ptr, 10=ptr2, 11=sp, 12=n, 13=tmp, 14=tmp2
@@ -2950,6 +2986,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_end(b);
     w_bi_case(b, BI_OBJ_KEYS);
         w_bi_arg(b, 0); w_local_set(b, 15);
+        w_record_keys(b, rt, false);
         w_i32_const(b, 4); w_call(b, rt.fn_new_arr); w_local_set(b, 19);
         w_local_get(b, 15); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
         w_local_get(b, 15); w_i64_const(b, JS_NULL); w_i64_eq(b); w_i32_or(b);
@@ -3015,7 +3052,8 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_end(b);
         w_is_objlike_local(b, 15);
         w_if(b, WT_VOID);
-            w_local_get(b, 15); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 8); w_local_set(b, 10);
+            w_local_get(b, 15); w_i32_wrap_i64(b); w_local_set(b, 9);
+            w_local_get(b, 9); w_i32_load(b, 8); w_local_set(b, 10);
             w_local_get(b, 9); w_i32_load(b, 12); w_local_set(b, 8);
             w_i32_const(b, 0); w_local_set(b, 5);
             w_block(b, WT_VOID); w_loop(b, WT_VOID);
@@ -3660,6 +3698,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 0); w_i32_const(b, BI_OBJ_GET_OWN_SYMS); w_i32_eq(b); w_i32_or(b);
     w_if(b, WT_VOID);
         w_bi_arg(b, 0); w_local_set(b, 15);
+        w_record_keys(b, rt, true);
         w_local_get(b, 15); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
         w_local_get(b, 15); w_i64_const(b, JS_NULL); w_i64_eq(b); w_i32_or(b);
         w_if(b, WT_VOID); w_i32_const(b, 1); w_push_static_str(b, wm, rt, m, "Cannot convert undefined or null to object"); w_call(b, rt.fn_throw_err); w_end(b);
@@ -3763,6 +3802,9 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_get(b, 15); w_i32_wrap_i64(b); w_local_tee(b, 9);
             w_local_get(b, 9); w_i32_load(b, 20); w_i32_const(b, OF_SEALED | OF_NO_EXT); w_i32_or(b); w_i32_store(b, 20);
             // Clear PDF_CONFIG on all existing own properties!
+            // Uniform descriptors inherit the integrity bits until expansion.
+            w_local_get(b, 9); w_i32_load(b, 20); w_i32_const(b, OF_RECORD); w_i32_and(b);
+            w_if(b, WT_VOID); w_local_get(b, 15); w_return(b); w_end(b);
             w_local_get(b, 9); w_i32_load(b, 12); w_local_set(b, 8);
             w_i32_const(b, 0); w_local_set(b, 5);
             w_block(b, WT_VOID); w_loop(b, WT_VOID);
@@ -3781,6 +3823,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         exotic_integrity(b, wm, rt, m, false, true);
         w_local_get(b, 15); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 20); w_i32_const(b, OF_NO_EXT); w_i32_and(b); w_i32_eqz(b);
         w_if(b, WT_VOID); w_i64_const(b, JS_FALSE); w_return(b); w_end(b);
+        w_expand_record(b, rt, 9);
         w_local_get(b, 9); w_i32_load(b, 12); w_local_set(b, 8);
         w_i32_const(b, 0); w_local_set(b, 5);
         w_block(b, WT_VOID); w_loop(b, WT_VOID);
@@ -3799,6 +3842,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         exotic_integrity(b, wm, rt, m, true, true);
         w_local_get(b, 15); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 20); w_i32_const(b, OF_NO_EXT); w_i32_and(b); w_i32_eqz(b);
         w_if(b, WT_VOID); w_i64_const(b, JS_FALSE); w_return(b); w_end(b);
+        w_expand_record(b, rt, 9);
         w_local_get(b, 9); w_i32_load(b, 12); w_local_set(b, 8);
         w_i32_const(b, 0); w_local_set(b, 5);
         w_block(b, WT_VOID); w_loop(b, WT_VOID);
@@ -3940,6 +3984,9 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             }
             w_local_get(b, 9);
             w_local_get(b, 9); w_i32_load(b, 20); w_i32_const(b, OF_FROZEN | OF_SEALED | OF_NO_EXT); w_i32_or(b); w_i32_store(b, 20);
+            // Uniform descriptors inherit the integrity bits until expansion.
+            w_local_get(b, 9); w_i32_load(b, 20); w_i32_const(b, OF_RECORD); w_i32_and(b);
+            w_if(b, WT_VOID); w_local_get(b, 15); w_return(b); w_end(b);
             w_local_get(b, 9); w_i32_load(b, 12); w_local_set(b, 8);
             w_i32_const(b, 0); w_local_set(b, 5);
             w_block(b, WT_VOID); w_loop(b, WT_VOID);
@@ -5296,6 +5343,8 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         // A non-proxy stores all own symbols in its property table.
         // Append them in creation order without allocating or iterating
         // a second array (Array.prototype may have a custom iterator).
+        w_local_get(b, 9); w_i32_load(b, 20); w_i32_const(b, OF_RECORD); w_i32_and(b);
+        w_if(b, WT_VOID); w_local_get(b, 19); w_return(b); w_end(b);
         w_local_get(b, 9); w_i32_load(b, 12); w_local_set(b, 8);
         w_local_get(b, 9); w_i32_load(b, 8); w_local_set(b, 10);
         w_block(b, WT_VOID); w_loop(b, WT_VOID);

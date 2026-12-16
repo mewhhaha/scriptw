@@ -486,10 +486,10 @@ fn cg_record_shapes(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&
             // layouts. Conflicting offsets retain the dynamic slot cache.
             if rt.field_shapes[atom] == 0 {
                 rt.field_shapes[atom] = addr;
-                rt.field_offsets[atom] = RECORD_VALUE_OFFSET + i * PROP_ENTRY_SIZE;
+                rt.field_offsets[atom] = RECORD_VALUE_OFFSET + i * 8;
             } else {
                 rt.field_shapes[atom] = -1;
-                if rt.field_offsets[atom] != RECORD_VALUE_OFFSET + i * PROP_ENTRY_SIZE { rt.field_offsets[atom] = 0; }
+                if rt.field_offsets[atom] != RECORD_VALUE_OFFSET + i * 8 { rt.field_offsets[atom] = 0; }
             }
         }
     }
@@ -511,11 +511,11 @@ fn cg_record_access(b: u8[>..]&, rt: const RtPlan&, atom: i64, receiver: i64, va
             // Different shapes agree on this offset. Check the actual
             // slot since an unrelated record may reach the same site.
             w_i32_load(b, 20); w_i32_const(b, OF_RECORD); w_i32_ne(b); w_br_if(b, 0);
-            let slot = (rt.field_offsets[atom] - RECORD_VALUE_OFFSET) / PROP_ENTRY_SIZE;
+            let slot = (rt.field_offsets[atom] - RECORD_VALUE_OFFSET) / 8;
             if slot > 0 {
                 w_local_get(b, ptr); w_i32_load(b, 12); w_i32_const(b, slot); w_i32_le_u(b); w_br_if(b, 0);
             }
-            w_local_get(b, ptr); w_i64_load(b, rt.field_offsets[atom] - 8);
+            w_local_get(b, ptr); w_i32_load(b, 24); w_i64_load(b, 8 + slot * 8);
             w_i64_const(b, TAG_STR | rt.atom_ptr[atom]); w_i64_ne(b); w_br_if(b, 0);
         }
         w_local_get(b, ptr);
@@ -1066,10 +1066,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         } else if c == IR_NEW_OBJ {
             if op.a == 0 { w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); }
             else {
-                w_i32_const(b, op.a); w_call(b, rt.fn_new_record);
-                w_local_tee(b, T0); w_i32_wrap_i64(b);
-                w_i64_const(b, (rt.record_shapes[op.b] << 32) | OF_RECORD); w_i64_store(b, 20);
-                w_local_get(b, T0);
+                w_i32_const(b, rt.record_shapes[op.b]); w_call(b, rt.fn_new_literal);
             }
         } else if c == IR_TEMPLATE {
             // Template identity belongs to a syntactic site, including
@@ -1208,8 +1205,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_i32_const(b, if op.b == 1 { PDF_PRIVATE_METHOD } else { 0 });
             w_call(b, rt.fn_define_private);
         } else if c == IR_DEF_PROP && op.c == 1 {
-            w_push_static_str_atom(b, wm, rt, m, op.a);
-            w_call(b, rt.fn_record_field);
+            w_call(b, rt.fn_literal_field);
         } else if c == IR_DEF_PROP {
             w_local_set(b, T1);
             w_local_tee(b, T0);
@@ -1713,13 +1709,19 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_i32_const(b, rt.js_table_slots[op.a]);
             w_local_get(b, S2);
             w_i32_const(b, tf.arity);
-            if (tf.flags & FN_GEN) != 0 {
-                w_i32_const(b, if (tf.flags & FN_ASYNC) != 0 { -2 } else { -1 });
-            } else if (tf.flags & FN_ASYNC) != 0 { w_i32_const(b, -3); }
-            else if (tf.flags & (FN_METHOD | FN_ARROW)) != 0 && (tf.flags & FN_CONSTRUCTOR) == 0 { w_i32_const(b, -4); }
-            else if !tf.is_strict && (tf.flags & FN_CONSTRUCTOR) == 0 { w_i32_const(b, -5); }
-            else { w_i32_const(b, 0); }
-            w_call(b, rt.fn_new_fn);
+            let method = (tf.flags & (FN_METHOD | FN_ARROW)) != 0 && (tf.flags & (FN_GEN | FN_ASYNC | FN_CONSTRUCTOR)) == 0;
+            let name = if op.c > 0 { op.c - 1 } else if tf.name_atom >= 0 { tf.name_atom } else { ATOM_EMPTY };
+            if method {
+                w_i32_const(b, rt_static_str_atom(wm, rt, m, if op.c < 0 { ATOM_EMPTY } else { name }));
+                w_call(b, rt.fn_new_method);
+            } else {
+                if (tf.flags & FN_GEN) != 0 {
+                    w_i32_const(b, if (tf.flags & FN_ASYNC) != 0 { -2 } else { -1 });
+                } else if (tf.flags & FN_ASYNC) != 0 { w_i32_const(b, -3); }
+                else if !tf.is_strict && (tf.flags & FN_CONSTRUCTOR) == 0 { w_i32_const(b, -5); }
+                else { w_i32_const(b, 0); }
+                w_call(b, rt.fn_new_fn);
+            }
             if extra != 0 {
                 w_local_set(b, T0);
                 w_local_get(b, S2);
@@ -1731,18 +1733,18 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 }
                 w_local_get(b, T0);
             }
-            w_local_set(b, T0);
             if op.c < 0 {
+                w_local_set(b, T0);
                 cg_method_name(b, wm, rt, m, js_loc_base - op.c - 1, T0, T1, "");
-            } else {
-                w_local_get(b, T0); w_i32_wrap_i64(b);
+                w_local_get(b, T0);
+            } else if !method && name != ATOM_EMPTY {
+                w_local_tee(b, T0); w_i32_wrap_i64(b);
                 w_push_static_str_atom(b, wm, rt, m, ATOM_NAME);
-                let name = if op.c > 0 { op.c - 1 } else if tf.name_atom >= 0 { tf.name_atom } else { ATOM_EMPTY };
                 w_push_static_str_atom(b, wm, rt, m, name);
                 w_i32_const(b, PDF_CONFIG);
                 w_call(b, rt.fn_prop_def_raw);
+                w_local_get(b, T0);
             }
-            w_local_get(b, T0);
         } else if (c == IR_CALL || c == IR_CALL_SPREAD) && op.c == 1 &&
                 (f.flags & (FN_GEN | FN_ASYNC | FN_CONSTRUCTOR)) == 0 && try_catch_stack.len == 0 {
             // A tail call has no caller left to pop an argument vector.
@@ -2463,6 +2465,12 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_str_index_of = wm_reserve_func(wm, ty_i32_i32_i32_i32);
 
     rt.fn_new_obj = wm_reserve_func(wm, ty_i32_i64);
+    if ir.record_keys.len > 0 {
+        rt.fn_new_literal = wm_reserve_func(wm, ty_i32_i64);
+        rt.fn_literal_field = wm_reserve_func(wm, rt.ty_i64_i64_i64);
+        rt.fn_record_slot = wm_reserve_func(wm, rt.ty_i32_i64_i32);
+        rt.fn_expand_record = wm_reserve_func(wm, rt.ty_i32_i32_void);
+    }
     rt.fn_new_record = wm_reserve_func(wm, ty_i32_i64);
     rt.fn_record_field = wm_reserve_func(wm, ty_i64_i64_i64_i64);
     rt.fn_typed_index = wm_reserve_func(wm, rt.ty_i64_i32);
@@ -2483,6 +2491,9 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_prop_get = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_prop_set = wm_reserve_func(wm, rt.ty_i64_i64_i64_i32_i64);
     rt.fn_prop_del = wm_reserve_func(wm, rt.ty_i64_i64_i64);
+    var species_args: u8[2] = [WT_I64, WT_F64];
+    rt.fn_array_bound = wm_reserve_func(wm, rt.ty_i64_f64);
+    rt.fn_array_species = wm_reserve_func(wm, wm_add_type(wm, species_args[..], p_i64_i32[..]));
     rt.fn_new_arr = wm_reserve_func(wm, ty_i32_i64);
     rt.fn_arr_resize = wm_reserve_func(wm, rt.ty_i32_i32_i32);
     rt.fn_arr_set = wm_reserve_func(wm, ty_i32_i32_i64_void);
@@ -2499,6 +2510,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_in = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_ordinary_instanceof = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_instanceof = wm_reserve_func(wm, rt.ty_i64_i64_i64);
+    rt.fn_new_method = wm_reserve_func(wm, rt.ty_new_fn);
     rt.fn_new_fn = wm_reserve_func(wm, rt.ty_new_fn);
     rt.fn_install_methods = wm_reserve_func(wm, ty_i32_i32_i32_i32);
     rt.fn_install_method = wm_reserve_func(wm, wm_add_type(wm, p_i32x4[..], p_i32[..]));

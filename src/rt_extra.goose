@@ -323,6 +323,7 @@ fn emit_json_keys(wm: WasmModule&, rt: const RtPlan&) {
         w_if(b, WT_VOID);
             w_local_get(b, 1); w_i32_load(b, 24); w_local_tee(b, 4); w_i32_load(b, 4);
             w_if(b, WT_VOID); w_local_get(b, 4); w_return(b); w_end(b);
+            w_i32_const(b, 0); w_return(b);
         w_end(b);
         w_local_get(b, 1); w_i32_load(b, 8); w_local_set(b, 2);
         w_local_get(b, 1); w_i32_load(b, 12); w_local_tee(b, 3);
@@ -377,7 +378,8 @@ fn emit_json_plain(wm: WasmModule&, rt: RtPlan&, m: Model&, slot: i64) {
             w_local_get(b, 3); w_i32_load(b, 8); w_local_set(b, 6);
             w_local_get(b, 3); w_i32_load(b, 20); w_i32_const(b, OF_RECORD); w_i32_and(b);
             w_if(b, WT_VOID);
-                w_local_get(b, 3); w_i32_load(b, 24); w_i32_load(b, 4); w_local_set(b, 8);
+                w_local_get(b, 3); w_i32_load(b, 24); w_i32_load(b, 4); w_local_tee(b, 8); w_i32_eqz(b); w_br_if(b, 2);
+                w_local_get(b, 3); w_i32_const(b, RECORD_VALUE_OFFSET); w_i32_add(b); w_local_set(b, 6);
             w_end(b);
             w_local_get(b, 8); w_i32_eqz(b);
             w_if(b, WT_VOID);
@@ -401,6 +403,7 @@ fn emit_json_plain(wm: WasmModule&, rt: RtPlan&, m: Model&, slot: i64) {
                 w_if(b, WT_VOID);
                     w_local_get(b, 1); w_local_get(b, 8); w_i64_load(b, 0); w_call(b, rt.fn_json_append); w_local_set(b, 1);
                     big_step(b, 8, 8);
+                    w_local_get(b, 6); w_i64_load(b, 0); w_local_set(b, 9); big_step(b, 6, 8);
                 w_else(b);
                     w_local_get(b, 6); w_i32_load(b, 32); w_i32_const(b, PDF_DEFAULT); w_i32_ne(b); w_br_if(b, 4);
                     w_local_get(b, 6); w_i32_load(b, PROP_ARG_CELL); w_br_if(b, 4);
@@ -413,9 +416,9 @@ fn emit_json_plain(wm: WasmModule&, rt: RtPlan&, m: Model&, slot: i64) {
                     w_end(b);
                     w_local_get(b, 1); w_local_get(b, 10); w_i32_const(b, slot); w_call(b, rt.fn_json_scalar);
                     w_call(b, rt.fn_json_append); w_push_static_str(b, wm, rt, m, ":"); w_call(b, rt.fn_json_append); w_local_set(b, 1);
+                    w_local_get(b, 6); w_i64_load(b, 8); w_local_set(b, 9);
+                    big_step(b, 6, PROP_ENTRY_SIZE);
                 w_end(b);
-                w_local_get(b, 6); w_i64_load(b, 8); w_local_set(b, 9);
-                big_step(b, 6, PROP_ENTRY_SIZE);
             w_end(b);
             w_is_objlike_local(b, 9);
             w_if(b, WT_VOID);
@@ -480,8 +483,8 @@ fn emit_json_prepare(wm: WasmModule&, rt: RtPlan&, m: Model&, tokens: i64) {
             w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 3); w_i32_load(b, 20);
             w_i32_const(b, OF_RECORD); w_i32_and(b);
             w_if(b, WT_I64);
-                w_local_get(b, 3); w_local_get(b, 2); w_i32_load(b, 4); w_i32_const(b, PROP_ENTRY_SIZE);
-                w_i32_mul(b); w_i32_add(b); w_i64_load(b, RECORD_VALUE_OFFSET);
+                w_local_get(b, 3); w_local_get(b, 2); w_i32_load(b, 4); w_i32_const(b, 3);
+                w_i32_shl(b); w_i32_add(b); w_i64_load(b, RECORD_VALUE_OFFSET);
             w_else(b);
                 w_local_get(b, 0); w_local_get(b, 1); w_local_get(b, 2); w_i32_const(b, 4); w_i32_add(b);
                 w_call(b, rt.fn_cached_get);
@@ -708,7 +711,7 @@ fn emit_json_walk(wm: WasmModule&, rt: RtPlan&, m: Model&, revive: bool) {
                     w_local_get(b, 16); w_i64_eqz(b); w_br_if(b, 0);
                     w_local_get(b, 10); w_i32_wrap_i64(b); w_local_tee(b, 3); w_i32_load(b, 20);
                     w_i32_const(b, OF_RECORD); w_i32_and(b); w_i32_eqz(b); w_br_if(b, 0);
-                    w_local_get(b, 3); w_local_get(b, 7); w_i32_const(b, PROP_ENTRY_SIZE); w_i32_mul(b);
+                    w_local_get(b, 3); w_local_get(b, 7); w_i32_const(b, 3); w_i32_shl(b);
                     w_i32_add(b); w_i64_load(b, RECORD_VALUE_OFFSET); w_local_set(b, 12);
                     json_try_scalar(b, rt, tokens);
                 w_end(b);
