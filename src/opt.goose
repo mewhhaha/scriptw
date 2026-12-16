@@ -680,7 +680,49 @@ fn opt_after_read(ir: const IrModule&, pos: i64, end: i64) -> i64 {
     return pos + 1;
 }
 
-fn opt_field(ir: const IrModule&, obj: IrOp, pos: i64, end: i64) -> i64 {
+// Closed standalone scripts using only local scalar operations and
+// literal records cannot install a setter or freeze Object.prototype.
+// Reject indirect calls, host state and unknown instructions by default.
+fn opt_plain_prototype(ir: const IrModule&) -> bool {
+    if ir.is_module { return false; }
+    let entry = ir.funcs[0];
+    for i in entry.ops_len {
+        let op = ir.ops[entry.ops_start + i];
+        let c = op.code;
+        if c == IR_NOP || (c >= IR_UNDEF && c <= IR_STR) || c == IR_TDZ_VAL ||
+           c == IR_POP || c == IR_DUP || c == IR_LOCAL_GET || c == IR_LOCAL_SET ||
+           c == IR_LOCAL_TEE || c == IR_CHECK_TDZ || (c >= IR_ADD && c <= IR_GE) ||
+           (c >= IR_NEG && c <= IR_DEC_VAL) || c == IR_NEW_OBJ || c == IR_PROP_GET ||
+           c == IR_PROP_SET || c == IR_DEF_PROP || c == IR_PRINT_ARGS ||
+           c == IR_PRINT_STR_LIT || (c >= IR_BLOCK && c <= IR_BR_IF) || c == IR_RETURN { continue; }
+        return false;
+    }
+    return true;
+}
+
+// Match only a discarded assignment immediately after initialization.
+// Its temporary receiver must have exactly the generated single use.
+fn opt_append(ir: const IrModule&, slot: i64, pos: i64, end: i64, slots: const PrivateSlot[:], reads: const LocalRead[:]) -> i64, i64 {
+    if pos + 5 >= end || ir.ops[pos].code != IR_LOCAL_GET || ir.ops[pos].a != slot { return -1, -1; }
+    let store = opt_after_read(ir, pos, end);
+    let temp = ir.ops[store];
+    if temp.code != IR_LOCAL_SET || temp.a >= slots.len { return -1, -1; }
+    let use = slots[temp.a];
+    if use.shared || use.store != store || use.last < 0 || reads[use.last].prev >= 0 ||
+       reads[use.last].pos != store + 1 { return -1, -1; }
+    let rhs = store + 2;
+    let value = ir.ops[rhs];
+    if value.code == IR_LOCAL_GET {
+        if value.a == slot || value.a == temp.a { return -1, -1; }
+    } else if !opt_is_pure_const(value.code) { return -1, -1; }
+    let write = opt_after_read(ir, rhs, end);
+    if write + 1 >= end || ir.ops[write].code != IR_PROP_SET || ir.ops[write].c != 0 ||
+       ir.ops[write].a >= PRIVATE_KEY || ir.ops[write].a == ATOM_PROTO ||
+       ir.ops[write+1].code != IR_POP { return -1, -1; }
+    return rhs, write;
+}
+
+fn opt_field(ir: const IrModule&, obj: IrOp, pos: i64, end: i64, added: i64) -> i64 {
     let read = ir.ops[pos];
     if obj.code == IR_NEW_ARR {
         // Only a literal in-bounds index on a dense array is guaranteed
@@ -690,6 +732,7 @@ fn opt_field(ir: const IrModule&, obj: IrOp, pos: i64, end: i64) -> i64 {
         return -1;
     }
     if read.code == IR_PROP_GET && read.c == 0 {
+        if read.a == added { return obj.c; }
         for j in obj.c { if ir.record_keys[obj.b+j] == read.a { return j; } }
     }
     return -1;
@@ -713,6 +756,9 @@ struct ArgumentCall {
     arg: i64 = 0,
 }
 root struct ArgumentFlow {
+    plain_prototype: bool = false,
+    defs: i64[>..] = [],
+    locals: i64[>..] = [],
     params: ParamUses[>..] = [],
     fields: i64[>..] = [],
     calls: ArgumentCall[>..] = [],
@@ -821,24 +867,30 @@ fn opt_private_literal(flow: ArgumentFlow&, ir: IrModule&, f: IrFunc, pos: i64, 
     let array = obj.code == IR_NEW_ARR;
     let fields = if array { obj.a } else { obj.c };
     let end = f.ops_start + f.ops_len;
-    var defs: i64[16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-    var locals: i64[16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    // Bound the expression walk and field comparisons per candidate.
+    // Wide shapes still use the compact runtime representation on bailout.
+    if fields > 2048 { return; }
+    flow.defs.resize(fields + 1, -1);
+    flow.locals.resize(fields + 1, -1);
+    var added: i64 = -1;
+    var write: i64 = -1;
+    var rhs: i64 = -1;
     var p = pos + 1;
     for j in fields {
-        locals[j] = -1;
+        flow.locals[j] = -1;
         var depth: i64 = 0;
-        while p < end && p - pos <= 128 {
+        while p < end && p - pos <= 8192 {
             let op = ir.ops[p];
             p += 1;
             if depth == 1 && (if array { op.code == IR_ARR_PUSH }
                               else { op.code == IR_DEF_PROP && op.c == 1 && op.a == ir.record_keys[obj.b+j] }) {
-                defs[j] = p-1;
+                flow.defs[j] = p-1;
                 break;
             }
             depth = opt_expr_depth(op, depth);
             if depth < 0 { return; }
         }
-        if p >= end || p - pos > 128 { return; }
+        if p >= end || p - pos > 8192 { return; }
     }
     let use_op = ir.ops[p];
     var last: i64 = -1;
@@ -848,6 +900,16 @@ fn opt_private_literal(flow: ArgumentFlow&, ir: IrModule&, f: IrFunc, pos: i64, 
         let slot = slots[use_op.a];
         if slot.shared || slot.store != p { return; }
         last = slot.last;
+        if f.id == 0 && !array && flow.plain_prototype {
+            let value, set = opt_append(ir, use_op.a, p + 1, end, slots, reads);
+            if set >= 0 {
+                added = ir.ops[set].a;
+                for j in fields { if ir.record_keys[obj.b+j] == added { return; } }
+                rhs = value;
+                write = set;
+                flow.locals[fields] = -1;
+            }
+        }
         if !array && last >= 0 && reads[last].prev < 0 {
             let after = opt_after_read(ir, reads[last].pos, end);
             if after < end && ir.ops[after].code != IR_PROP_GET {
@@ -856,13 +918,17 @@ fn opt_private_literal(flow: ArgumentFlow&, ir: IrModule&, f: IrFunc, pos: i64, 
             }
         }
         var k = last;
+        var budget: i64 = 16384;
         while k >= 0 {
+            if write >= 0 && reads[k].pos == p + 1 { k = reads[k].prev; continue; }
+            budget -= fields;
+            if budget < 0 { return; }
             let read = opt_after_read(ir, reads[k].pos, end);
             if read >= end { return; }
-            let j = opt_field(ir, obj, read, end);
+            let j = opt_field(ir, obj, read, end, added);
             if j < 0 { return; }
-            if locals[j] < 0 {
-                locals[j] = if count == 0 { use_op.a } else { ir.funcs[f.id].local_count + count - 1 };
+            if flow.locals[j] < 0 {
+                flow.locals[j] = if count == 0 { use_op.a } else { ir.funcs[f.id].local_count + count - 1 };
                 count += 1;
             }
             k = reads[k].prev;
@@ -871,6 +937,12 @@ fn opt_private_literal(flow: ArgumentFlow&, ir: IrModule&, f: IrFunc, pos: i64, 
             if ir.funcs[f.id].local_count + count - 1 > MAX_RECORD_LOCALS { return; }
             ir.funcs[f.id].local_count += count - 1;
         }
+        if write >= 0 {
+            for j in rhs - p - 1 { ir.ops[p+1+j] = IrOp {}; }
+            let local = flow.locals[fields];
+            ir.ops[write] = if local < 0 { IrOp { code: IR_POP } } else { IrOp { code: IR_LOCAL_SET, a: local } };
+            ir.ops[write+1] = IrOp {};
+        }
         ir.ops[p] = IrOp {};
     } else {
         if array { return; }
@@ -878,21 +950,22 @@ fn opt_private_literal(flow: ArgumentFlow&, ir: IrModule&, f: IrFunc, pos: i64, 
             opt_argument_site(ir, f, pos, p, flow);
             return;
         }
-        let j = opt_field(ir, obj, p, end);
+        let j = opt_field(ir, obj, p, end, added);
         if j < 0 || ir.funcs[f.id].local_count >= MAX_RECORD_LOCALS { return; }
-        locals[j] = ir.funcs[f.id].local_count;
+        flow.locals[j] = ir.funcs[f.id].local_count;
         ir.funcs[f.id].local_count += 1;
-        ir.ops[p] = IrOp { code: IR_LOCAL_GET, a: locals[j] };
+        ir.ops[p] = IrOp { code: IR_LOCAL_GET, a: flow.locals[j] };
     }
     ir.ops[pos] = IrOp {};
     for j in fields {
-        ir.ops[defs[j]] = if locals[j] < 0 { IrOp { code: IR_POP } } else { IrOp { code: IR_LOCAL_SET, a: locals[j] } };
+        ir.ops[flow.defs[j]] = if flow.locals[j] < 0 { IrOp { code: IR_POP } } else { IrOp { code: IR_LOCAL_SET, a: flow.locals[j] } };
     }
     while last >= 0 {
         let get = reads[last].pos;
+        if write >= 0 && get == p + 1 { break; }
         let read = opt_after_read(ir, get, end);
-        let field = opt_field(ir, obj, read, end);
-        ir.ops[get] = IrOp { code: IR_LOCAL_GET, a: locals[field] };
+        let field = opt_field(ir, obj, read, end, added);
+        ir.ops[get] = IrOp { code: IR_LOCAL_GET, a: flow.locals[field] };
         if read == get + 2 { ir.ops[get+1] = IrOp {}; }
         ir.ops[read] = IrOp {};
         if array { ir.ops[read+1] = IrOp {}; }
@@ -1086,7 +1159,7 @@ fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool, test_host: bool) {
     }
     ir.ops.clear();
     for op in new_ops { ir.ops.push(op); }
-    var flow = ArgumentFlow {};
+    var flow = ArgumentFlow { plain_prototype: !embedded && !test_host && opt_plain_prototype(ir) };
     ir.init_slots.clear();
     for fid in ir.funcs.len {
         opt_mark_tail_calls(ir, fid);

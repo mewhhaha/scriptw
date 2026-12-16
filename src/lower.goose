@@ -39,6 +39,8 @@ struct LowerCtx {
 }
 
 root struct Lowerer {
+    record_epoch: i64 = 0,
+    record_seen: i64[>..] = [],
     ctrls: CtrlTarget[>..<] = [],
     fins: FinallyFrame[>..<] = [],
     // Queued AST functions to lower after current function finishes (avoids interleaving ops!).
@@ -1793,15 +1795,18 @@ recursive fn low_super_store(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
 
 // Only fixed, distinct data names can bypass DefineOwnProperty. Bound the
 // duplicate check and round capacity to a power of two for later hash growth.
-fn low_record_capacity(a: const Ast&, e: ExprNode) -> i64 {
-    if e.b == 0 || e.b > 16 { return 0; }
+fn low_record_capacity(lc: Lowerer&, a: const Ast&, e: ExprNode) -> i64 {
+    if e.b == 0 { return 0; }
+    lc.record_epoch += 1;
     var capacity: i64 = 1;
     for i in e.b {
         let p = a.props[e.a+i];
         if p.kind != PROP_DATA || (p.flags & PF_COMPUTED) != 0 || p.key_atom == ATOM_PROTO { return 0; }
-        for j in i {
-            if a.props[e.a+j].key_atom == p.key_atom { return 0; }
-        }
+        // Each atom gets one stamp, reused across shapes. A rejected
+        // literal cannot leave marks in the next literal's epoch.
+        if p.key_atom >= lc.record_seen.len { lc.record_seen.resize(p.key_atom + 1, 0); }
+        if lc.record_seen[p.key_atom] == lc.record_epoch { return 0; }
+        lc.record_seen[p.key_atom] = lc.record_epoch;
         if i == capacity { capacity *= 2; }
     }
     return capacity;
@@ -1931,7 +1936,7 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
     }
 
     if e.kind == EXPR_OBJECT {
-        let capacity = low_record_capacity(a, e);
+        let capacity = low_record_capacity(lc, a, e);
         let keys = ir.record_keys.len;
         if capacity != 0 {
             for i in e.b { ir.record_keys.push(a.props[e.a+i].key_atom); }

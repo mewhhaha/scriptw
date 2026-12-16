@@ -2199,6 +2199,29 @@ print(JSON.stringify(out), parts[7 % parts.length].slice(1));
         False,
     ),
     (
+        "wide_record_identity_enumeration_and_setters",
+        """
+        const item = {""" + ",".join(f"a{i}:{i}" for i in range(65)) + """};
+        const alias = item;
+        alias.a44 = 441;
+        print(item.a44, item.a64, Object.keys(item).join("-"));
+        Object.defineProperty(Object.prototype, "more", {
+            configurable: true, set(v) { print("setter", v); this.actual = v + 1; }
+        });
+        const obj = {a:1, b:2};
+        obj.more = 3;
+        print(obj.actual, obj.more, Object.keys(obj).join("-"));
+        const own = {a:1, more:2};
+        own.more = 4;
+        print(own.more);
+        delete Object.prototype.more;
+        const duplicate = {a:1,b:2,a:3};
+        const computed = {a:1, ["a"]: (print("key"),4)};
+        print(duplicate.a, computed.a);
+        """,
+        False,
+    ),
+    (
         "indexed_loop_reads_and_invalidation",
         """
         const keys = [-0, 0, 1, 2, 3, 5, 6, 1000000, -1, 0.1, NaN, Infinity, -Infinity, 4294967295,

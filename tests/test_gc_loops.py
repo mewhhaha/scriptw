@@ -79,6 +79,16 @@ class LoopCollection(unittest.TestCase):
         """
         self.assertLess(self.measure(source, native=True), 1024 * 1024)
 
+    def test_wide_record_growth(self):
+        for width in (17, 33, 65):
+            fields = ",".join(f"a{i}:n" for i in range(width - 1))
+            for append in (True, False):
+                with self.subTest(width=width, append=append):
+                    literal = "{" + fields + ("}; obj.more=n;" if append else ",more:n};")
+                    source = ("let s=0; for(let n=0;n<10000;++n){let obj=" +
+                              literal + "s+=obj.more+obj.a0;} print(s);")
+                    self.assertLess(self.measure(source, native=True), 1024 * 1024)
+
     def test_live_roots(self):
         # Keep a reference beyond the previous fixed 1024-local spill area.
         padding = ", ".join(f"x{i} = {i}" for i in range(1030))
