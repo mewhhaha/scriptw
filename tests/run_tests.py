@@ -1720,6 +1720,106 @@ print(sum);
         False,
     ),
     (
+        "private_argument_projection_and_publication",
+        """
+function read(pair, extra) { return pair.a + pair.b + extra; }
+function make(i) { return read({a:i, b:i+1}, i*2); }
+print(make(1),make(2));
+const original = read, saved = [];
+read = p => { saved.push(p); return p.a; };
+print(make(3),make(4));
+read = original;
+print(make(5), saved[0] !== saved[1], saved[0].b, saved[1].a);
+function alias(o) { return o; }
+function publish(i) { return alias({v:i}); }
+const first = publish(1);
+print(publish(2) !== first, first.v);
+function peek(o) { return o.x + o.y; }
+const seen = [];
+function probe(i) {
+    return peek({x:{valueOf(){
+        const active = peek.arguments[0];
+        seen.push(active);
+        active.y += 10;
+        return i;
+    }}, y:i});
+}
+print(probe(1),probe(2),seen[0] !== seen[1],seen[0].y);
+function inherited(o) { return o.missing; }
+Object.defineProperty(Object.prototype, "missing", {configurable:true,get(){return this;}});
+function missing(x) { return inherited({x}); }
+const one = missing(1);
+print(one !== missing(2), one.x);
+delete Object.prototype.missing;
+function defaults(o, other=o) { return other; }
+function duplicate(i) { return defaults({i}); }
+const before = duplicate(1);
+print(duplicate(2) !== before, before.i);
+""",
+        False,
+    ),
+    (
+        "borrowed_json_reentry_and_hooks",
+        """
+const saved = [];
+function serialize(o) { return JSON.stringify(o); }
+function run(i) { const o={i}; return serialize(o); }
+print(run(1),run(2));
+const intrinsic = JSON.stringify;
+JSON.stringify = x=>{ saved.push(x); return x.i; };
+print(run(3),run(4));
+JSON.stringify = new Proxy(intrinsic,{apply(f,t,args){saved.push(args[0]);return Reflect.apply(f,t,args);}});
+print(run(5), run(6));
+JSON.stringify = intrinsic;
+Object.prototype.toJSON = function(){ saved.push(this); return this.i; };
+print(run(7),run(8));
+delete Object.prototype.toJSON;
+function wrap(i) { return serialize({i,toJSON(){saved.push(this);return i;}}); }
+print(wrap(9),wrap(10));
+function nested(i) {
+    return serialize({i,child:{get v(){
+        if (i===11) run(12);
+        saved.push(serialize.arguments[0]);
+        return i;
+    }}});
+}
+print(nested(11),nested(13));
+print(run(14),saved.map(x=>x.i).join(","));
+for (const n of [24,200,6000,1,123,3400,37]) {
+    const s = "a".repeat(n);
+    print(run(s).length, run(s).slice(-3));
+}
+""",
+        False,
+    ),
+    (
+        "borrowed_arrow_captures_and_identity",
+        """
+const held = [];
+function invoke(fn,v) { return fn(v)+fn(v+1); }
+function use(i) { return invoke(x=>i+x, 3); }
+print(use(1),use(2));
+const original = invoke;
+invoke = (f,v)=>{held.push(f);return f(v);};
+print(use(3),use(4));
+invoke = original;
+print(use(5), held[0](7), held[1](7), held[0] !== held[1]);
+function once(f) { return f(); }
+function expose(i) {
+    const cb = () => { if (once.arguments) held.push(once.arguments[0]); return i; };
+    return once(cb);
+}
+print(expose(6),expose(7),held[2] !== held[3],held[2].name,held[2]());
+function recur(i) { return once(()=>i ? recur(i-1)+i : 0); }
+print(recur(8),recur(3));
+function retain(f) { return f; }
+const list=[];
+for(let i=0;i<4;i++) list.push(retain(()=>i));
+print(list.map(f=>f()).join(","));
+""",
+        False,
+    ),
+    (
         "private_record_order_and_escape",
         """
 const log = [];

@@ -448,10 +448,42 @@ fn json_try_plain(b: u8[>..]&, rt: const RtPlan&) {
         w_global_get(b, rt.g_obj_proto); w_i32_load(b, 12); w_global_get(b, rt.g_object_keys); w_i32_ne(b); w_br_if(b, 0);
         w_global_get(b, rt.g_arr_proto); w_i32_load(b, 4); w_global_get(b, rt.g_obj_proto); w_i32_ne(b); w_br_if(b, 0);
         w_global_get(b, rt.g_arr_proto); w_i32_load(b, 12); w_global_get(b, rt.g_array_keys); w_i32_ne(b); w_br_if(b, 0);
-        w_i32_const(b, 72); w_call(b, rt.fn_alloc); w_local_tee(b, 9); w_i32_const(b, 64); w_i32_store(b, 4);
+        if rt.fn_checked_stringify >= 0 {
+            // Start near the previous successful length for this shape.
+            // A nonzero token vector certifies compiler-owned storage.
+            // Shapes installed by later property additions have no tokens.
+            w_i32_const(b, 64); w_local_set(b, 12);
+            w_i32_const(b, 0); w_local_set(b, 13);
+            w_block(b, WT_VOID);
+                w_has_tag_local(b, 15, TAG_OBJ); w_i32_eqz(b); w_br_if(b, 0);
+                w_local_get(b, 15); w_i32_wrap_i64(b); w_local_tee(b, 14);
+                w_i32_load(b, 20); w_i32_const(b, OF_RECORD); w_i32_ne(b); w_br_if(b, 0);
+                w_local_get(b, 14); w_i32_load(b, 24); w_local_tee(b, 14);
+                w_i32_load(b, 4); w_i32_eqz(b); w_br_if(b, 0);
+                w_local_get(b, 14); w_i32_const(b, 4); w_i32_sub(b); w_local_tee(b, 13); w_i32_load(b, 0);
+                w_local_tee(b, 14); w_if(b, WT_VOID); w_local_get(b, 14); w_local_set(b, 12); w_end(b);
+            w_end(b);
+            w_local_get(b, 12); w_i32_const(b, 8); w_i32_add(b); w_call(b, rt.fn_alloc);
+            w_local_tee(b, 9); w_local_get(b, 12); w_i32_store(b, 4);
+        } else {
+            w_i32_const(b, 72); w_call(b, rt.fn_alloc); w_local_tee(b, 9); w_i32_const(b, 64); w_i32_store(b, 4);
+        }
         // Limit speculative recursion. The regular walk checks for cycles.
         w_local_get(b, 15); w_local_get(b, 9); w_i64_extend_i32_u(b); w_i32_const(b, 32);
         w_call(b, rt.fn_json_plain); w_local_tee(b, 17); w_i64_eqz(b); w_br_if(b, 0);
+        if rt.fn_checked_stringify >= 0 {
+            w_local_get(b, 13); w_if(b, WT_VOID);
+                // Round up with room for variation, cap speculative storage
+                // and decay the high-water mark after a smaller result.
+                w_local_get(b, 17); w_i32_wrap_i64(b); w_i32_load(b, 0);
+                w_i32_const(b, 39); w_i32_add(b); w_i32_const(b, -32); w_i32_and(b); w_local_set(b, 14);
+                w_local_get(b, 12); w_local_get(b, 12); w_i32_const(b, 3); w_i32_shr_u(b); w_i32_sub(b); w_local_set(b, 12);
+                w_local_get(b, 14); w_local_get(b, 12); w_i32_lt_u(b);
+                w_if(b, WT_VOID); w_local_get(b, 12); w_local_set(b, 14); w_end(b);
+                w_local_get(b, 13); w_i32_const(b, 2048); w_local_get(b, 14);
+                w_local_get(b, 14); w_i32_const(b, 2048); w_i32_gt_u(b); w_select(b); w_i32_store(b, 0);
+            w_end(b);
+        }
         w_local_get(b, 17); w_i32_wrap_i64(b); w_i32_const(b, 0); w_i32_store(b, 4);
         w_local_get(b, 17); w_i64_const(b, TAG_STR); w_i64_or(b); w_return(b);
     w_end(b);

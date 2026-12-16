@@ -966,7 +966,15 @@ struct GlobalSlot {
     reader: i64 = -1,
 }
 
+struct GuardedCall {
+    argc: i64 = 0,
+    mode: i64 = 0,
+    count: i64 = 0,
+    id: i64 = -1,
+}
+
 root struct RtPlan {
+    guards: GuardedCall[>..] = [],
     realm_methods: RealmMethod[>..] = [],
     // Imports.
     imp_fd_write: i64 = -1,
@@ -1012,6 +1020,9 @@ root struct RtPlan {
     fn_gc_collect: i64 = -1,
     fn_alloc_raw: i64 = -1,
     g_gc_end: i64 = -1,
+    g_borrowed: i64 = -1,
+    g_spare_arrow: i64 = -1,
+    g_spare_record: i64 = -1,
     g_gc_reused: i64 = -1,
     g_gc_work: i64 = -1,
     g_gc_requested: i64 = -1,
@@ -1245,6 +1256,9 @@ root struct RtPlan {
 
     // Object, Array, Function, Class, Iteration helpers.
     fn_new_obj: i64 = -1,
+    fn_borrow_arrow: i64 = -1,
+    fn_borrow_literal: i64 = -1,
+    fn_checked_stringify: i64 = -1,
     fn_new_literal: i64 = -1,
     fn_literal_field: i64 = -1,
     fn_record_slot: i64 = -1,
@@ -1578,6 +1592,12 @@ fn w_gc_due(b: u8[>..]&, rt: const RtPlan&) {
 // Keep names for a bounded prefix of the synchronous JS call stack.
 // Depth counts all frames so unwinding through the limit is balanced.
 const TRACE_FRAMES: i64 = 64;
+
+// Any observation of a private argument permanently cancels reuse for
+// that invocation. Nested calls may also replace the candidate.
+fn w_publish_argument(b: u8[>..]&, rt: const RtPlan&) {
+    if rt.g_borrowed >= 0 { w_i32_const(b, 0); w_global_set(b, rt.g_borrowed); }
+}
 
 fn w_trace_leave(b: u8[>..]&, rt: const RtPlan&) {
     w_global_get(b, rt.g_trace_depth); w_i32_const(b, 1); w_i32_sub(b); w_global_set(b, rt.g_trace_depth);

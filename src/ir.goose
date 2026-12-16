@@ -82,7 +82,7 @@ const IR_INC_VAL: i64 = 72;     // JSVal -> ToNumber(v) + 1
 const IR_DEC_VAL: i64 = 73;     // JSVal -> ToNumber(v) - 1
 
 // Objects, arrays, properties, iteration.
-const IR_NEW_OBJ: i64 = 80;     // a = capacity, b/c = ordered record key range (zero count for generic objects)
+const IR_NEW_OBJ: i64 = 80;     // a = capacity (negative for a borrowed argument), b/c = ordered record key range (zero count for generic objects)
 const IR_TEMPLATE: i64 = 150; // a = cooked/raw atom pairs, b = segment count, c = cache upvalue + 1 or 0 for static
 const IR_NEW_ARR: i64 = 81;     // a = initial capacity hint
 const IR_ARR_PUSH: i64 = 82;    // [arr, val] -> [arr]
@@ -153,7 +153,11 @@ const IR_OBJ_REST: i64 = 100;   // [src, excluded_arr] -> [rest_obj]
 
 // Functions, closures, calls, classes.
 const IR_CLOSURE: i64 = 105;    // a = fid, b = 0 (plain), -1 (class constructor), or home local + 1, c = atom + 1, 0 for function name or -(local + 1) for computed key
-const IR_CALL: i64 = 106;       // a = argc, b = target hint, c = tail position; stack: [callee, this_val, arg0..argN-1] -> [res]
+const CALL_STRINGIFY: i64 = -1; // verify the consumer before passing a private record
+const CALL_BORROW: i64 = 2; // 2..5, record argument 0..3
+const CALL_BORROW_ARROW: i64 = 6; // 6..9, arrow argument 0..3
+const IR_BORROW_ARROW: i64 = 196; // same operands as IR_CLOSURE, private to a guarded call
+const IR_CALL: i64 = 106;       // a = argc, b = target hint, c = 1 for tail position or a CALL_* mode; stack: [callee, this_val, arg0..argN-1] -> [res]
 const IR_ARROW_ENV: i64 = 193; // a = arrow fid, produces just the private environment
 const IR_CALL_DIRECT: i64 = 194; // IR_CALL with a proven environment and exact fid in b
 const IR_ARRAY_CALL: i64 = 195; // guarded method call with callback environment, b = arrow fid
@@ -288,6 +292,9 @@ struct IrReplacement {
 }
 
 root struct IrModule {
+    borrow_arrows: bool = false,
+    borrow_records: bool = false,
+    guard_stringify: bool = false,
     init_slots: i64[>..] = [],
     replacements: IrReplacement[>..] = [],
     empty_constructors: i64 = -1,
@@ -493,6 +500,7 @@ fn ir_op_name(code: i64) -> const u8[:] {
     if code == IR_PROPERTY_KEY { return "property_key"; }
     if code == IR_OBJ_REST { return "obj.rest"; }
     if code == IR_CLOSURE { return "closure"; }
+    if code == IR_BORROW_ARROW { return "arrow.borrow"; }
     if code == IR_ARROW_ENV { return "arrow.env"; }
     if code == IR_CALL_DIRECT { return "call.direct"; }
     if code == IR_ARRAY_CALL { return "call.array"; }
@@ -545,7 +553,9 @@ fn ir_dump(m: const Model&, ir: const IrModule&, out: u8[>..]&) {
                 if indent > 1 { indent -= 1; }
             }
             for _ in indent { out.append("  "); }
-            out.append(ir_op_name(op.code));
+            if op.code == IR_NEW_OBJ && op.a < 0 { out.append("record.borrow"); }
+            else if op.code == IR_CALL && op.c == CALL_STRINGIFY { out.append("call.stringify"); }
+            else { out.append(ir_op_name(op.code)); }
             if op.code == IR_NUM {
                 format(out, " ", op.num);
             } else if op.a >= PRIVATE_KEY && (op.code == IR_STR || op.code == IR_PROP_GET || op.code == IR_PROP_SET || op.code == IR_DEF_PROP) {
@@ -555,8 +565,12 @@ fn ir_dump(m: const Model&, ir: const IrModule&, out: u8[>..]&) {
                 out.append(model_atom_bytes(m, op.a));
                 out.push('"');
             } else if op.a != 0 || op.b != 0 || op.code == IR_LOCAL_GET || op.code == IR_LOCAL_SET || op.code == IR_BR || op.code == IR_BR_IF || op.code == IR_CALL || op.code == IR_CLOSURE || op.code == IR_BOOL {
-                format(out, " ", op.a);
+                format(out, " ", if op.code == IR_NEW_OBJ && op.a < 0 { -op.a } else { op.a });
                 if op.b != 0 { format(out, " ", op.b); }
+                if op.code == IR_CALL && op.c >= CALL_BORROW {
+                    let base = if op.c >= CALL_BORROW_ARROW { CALL_BORROW_ARROW } else { CALL_BORROW };
+                    format(out, " borrow=", op.c-base);
+                }
             }
             out.push('\n');
             if op.code == IR_BLOCK || op.code == IR_LOOP || op.code == IR_IF || op.code == IR_IF_VAL || op.code == IR_ELSE || op.code == IR_TRY_BEGIN || op.code == IR_TRY_CATCH {

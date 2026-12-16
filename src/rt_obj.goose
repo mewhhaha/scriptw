@@ -690,6 +690,32 @@ fn emit_literal_record(wm: WasmModule&, rt: const RtPlan&) {
     w_local_get(b, 1); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
     wm_set_func_body(wm, rt.fn_new_literal, 2, 0, 0, b[..]);
 
+    // Check out one ordinary heap record before evaluating initializers.
+    // It may escape, so a miss or exception needs no promotion or cleanup.
+    if rt.fn_borrow_literal >= 0 {
+        b.clear();
+        w_global_get(b, rt.g_spare_record); w_local_tee(b, 1);
+        w_if(b, WT_VOID);
+            w_local_get(b, 1); w_i32_load(b, 16); w_local_get(b, 0); w_i32_load(b, 0); w_i32_gt_u(b);
+            w_if(b, WT_VOID);
+                w_i32_const(b, 0); w_global_set(b, rt.g_spare_record);
+                // The record may subsequently escape through a guard miss.
+                // A narrower layout must not retain old trailing values.
+                w_local_get(b, 1); w_i32_load(b, 12); w_local_get(b, 0); w_i32_load(b, 0); w_i32_gt_u(b);
+                w_if(b, WT_VOID);
+                    w_local_get(b, 1); w_i32_const(b, RECORD_VALUE_OFFSET); w_i32_add(b); w_i32_const(b, 0);
+                    w_local_get(b, 1); w_i32_load(b, 12); w_i32_const(b, 3); w_i32_shl(b); w_memory_fill(b);
+                w_end(b);
+                w_local_get(b, 1); w_global_get(b, rt.g_obj_proto); w_i32_store(b, 4);
+                w_local_get(b, 1); w_i32_const(b, 0); w_i32_store(b, 12);
+                w_local_get(b, 1); w_local_get(b, 0); w_i32_store(b, 24);
+                w_local_get(b, 1); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b); w_return(b);
+            w_end(b);
+        w_end(b);
+        w_local_get(b, 0); w_return_call(b, rt.fn_new_literal);
+        wm_set_func_body(wm, rt.fn_borrow_literal, 1, 0, 0, b[..]);
+    }
+
     // Initializers may suspend. Append only after each one completes.
     b.clear();
     w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 2);
@@ -926,6 +952,8 @@ fn w_record_call(b: u8[>..]&, rt: const RtPlan&, target: i64, scratch: i64, coun
 // Strict functions, methods and arrows never install these properties.
 fn emit_rt_active_function(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
+    // Sloppy f.arguments can publish or mutate a borrowed argument.
+    w_publish_argument(b, rt);
     // 0 function pointer, 1 property flags, 2 frame, 3 object,
     // 4 argv, 5 argc, 6 index, 7 result.
     w_global_get(b, rt.g_trace_depth); w_i32_const(b, TRACE_FRAMES); w_i32_gt_u(b);

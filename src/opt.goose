@@ -187,7 +187,7 @@ fn opt_record_op_needs(m: const Model&, ir: IrModule&, op: IrOp) {
         ir.needs |= NEED_ARR | NEED_OBJ | NEED_STR | NEED_HEAP | NEED_REALM | NEED_EXN;
     } else if c >= IR_MODULE_REGISTER && c <= IR_DYNAMIC_IMPORT {
         ir.needs |= NEED_FUNC | NEED_OBJ | NEED_ARR | NEED_STR | NEED_HEAP | NEED_REALM | NEED_EXN;
-    } else if c == IR_SET_RECEIVER || c == IR_RESOURCE_BEGIN || c == IR_RESOURCE_ADD || c == IR_RESOURCE_END || c == IR_SOURCE_LIST || c == IR_CLOSURE || c == IR_ARROW_ENV || c == IR_CALL_DIRECT || c == IR_ARRAY_CALL || c == IR_ITER_STEP || c == IR_CALL || c == IR_CALL_SPREAD || c == IR_NEW || c == IR_NEW_SPREAD || c == IR_CLASS_INIT || c == IR_SUPER_CALL || c == IR_SUPER_CALL_SPREAD {
+    } else if c == IR_SET_RECEIVER || c == IR_RESOURCE_BEGIN || c == IR_RESOURCE_ADD || c == IR_RESOURCE_END || c == IR_SOURCE_LIST || c == IR_CLOSURE || c == IR_BORROW_ARROW || c == IR_ARROW_ENV || c == IR_CALL_DIRECT || c == IR_ARRAY_CALL || c == IR_ITER_STEP || c == IR_CALL || c == IR_CALL_SPREAD || c == IR_NEW || c == IR_NEW_SPREAD || c == IR_CLASS_INIT || c == IR_SUPER_CALL || c == IR_SUPER_CALL_SPREAD {
         ir.needs |= NEED_FUNC | NEED_OBJ | NEED_ARR | NEED_STR | NEED_HEAP | NEED_REALM | NEED_EXN;
     } else if c == IR_TRY_BEGIN || c == IR_THROW || c == IR_CHECK_TDZ {
         ir.needs |= NEED_EXN | NEED_WASI_WRITE | NEED_WASI_EXIT | NEED_STR | NEED_HEAP;
@@ -614,9 +614,128 @@ fn opt_field(ir: const IrModule&, obj: IrOp, read: IrOp) -> i64 {
     return -1;
 }
 
+// A fast-entry parameter may borrow a literal when every use selects
+// one of its own data properties or passes it to a guarded serializer.
+// Arrows can be borrowed if every use is a call. Gather these facts
+// once, independently of function declaration order.
+struct ParamUses {
+    seen: bool = false,
+    calls_only: bool = false,
+    fast: i64 = -2,
+    start: i64 = 0,
+    count: i64 = 0,
+    json_call: i64 = -1,
+}
+struct ArgumentCall {
+    literal: i64 = 0,
+    call: i64 = 0,
+    arg: i64 = 0,
+}
+root struct ArgumentFlow {
+    params: ParamUses[>..] = [],
+    fields: i64[>..] = [],
+    calls: ArgumentCall[>..] = [],
+}
+
+fn opt_param_uses(m: const Model&, ir: const IrModule&, f: IrFunc, pos: i64,
+                  slots: const PrivateSlot[:], reads: const LocalRead[:], flow: ArgumentFlow&) {
+    let end = f.ops_start + f.ops_len;
+    let arg = ir.ops[pos].a;
+    if f.id == 0 || arg >= 4 || f.arity > 4 || f.mapped_args { return; }
+    let index = 4*f.id + arg;
+    if flow.params.len == 0 { flow.params.resize(ir.funcs.len*4, ParamUses {}); }
+    // Multiple loads of the same argument (including forwarding) may
+    // denote independent aliases. Only accept one plain parameter.
+    if flow.params[index].seen {
+        flow.params[index] = ParamUses { seen: true };
+        return;
+    }
+    flow.params[index].seen = true;
+    if pos+1 >= end || ir.ops[pos+1].code != IR_LOCAL_SET || ir.ops[pos+1].a >= slots.len { return; }
+    let slot = slots[ir.ops[pos+1].a];
+    if slot.shared || slot.store != pos+1 || slot.last < 0 { return; }
+    let start = flow.fields.len;
+    var json_call: i64 = -1;
+    var calls_only = false;
+    var k = slot.last;
+    while k >= 0 {
+        let get = reads[k].pos;
+        let p = opt_after_read(ir, get, end);
+        if p >= end { return; }
+        let use_op = ir.ops[p];
+        if use_op.code == IR_UNDEF && opt_direct_use(ir, p, end, 4) >= 0 {
+            calls_only = true;
+        } else if use_op.code == IR_PROP_GET && use_op.c == 0 && use_op.a < PRIVATE_KEY {
+            if flow.fields.len - start >= 16 { return; }
+            flow.fields.push(use_op.a);
+        } else if use_op.code == IR_CALL && use_op.a == 1 && use_op.b == 0 && use_op.c == 0 &&
+                  json_call < 0 && get >= f.ops_start+2 && ir.ops[get-1].code == IR_LOCAL_GET &&
+                  ir.ops[get-2].code == IR_PROP_GET && ir.ops[get-2].a < PRIVATE_KEY &&
+                  model_atom_bytes(m, ir.ops[get-2].a) == "stringify" {
+            json_call = p;
+        } else { return; }
+        k = reads[k].prev;
+    }
+    if calls_only && (start != flow.fields.len || json_call >= 0) { return; }
+    flow.params[index] = ParamUses { seen: true, calls_only: calls_only, start: start, count: flow.fields.len - start, json_call: json_call };
+}
+
+// Follow the literal across the evaluation of later arguments. A receiver,
+// spread, alias, stack shuffle or control edge ends the proof.
+fn opt_argument_site(ir: const IrModule&, f: IrFunc, literal: i64, pos: i64, flow: ArgumentFlow&) {
+    var p = pos;
+    var depth: i64 = 0;
+    while p < f.ops_start + f.ops_len && p-pos <= 64 {
+        let op = ir.ops[p];
+        if op.code == IR_CALL && op.a > depth && op.a <= 4 && op.b > 0 && op.c == 0 {
+            flow.calls.push(ArgumentCall { literal: literal, call: p, arg: op.a-depth-1 });
+            return;
+        }
+        depth = opt_expr_depth(op, depth);
+        if depth < 0 { return; }
+        p += 1;
+    }
+}
+
+fn opt_borrow_arguments(ir: IrModule&, flow: ArgumentFlow&) {
+    for site in flow.calls {
+        let obj = ir.ops[site.literal];
+        let call = ir.ops[site.call];
+        let index = call.b*4 + site.arg;
+        if call.code != IR_CALL || call.b <= 0 || call.c != 0 || index >= flow.params.len { continue; }
+        let uses = flow.params[index];
+        if !uses.calls_only && uses.count == 0 && uses.json_call < 0 { continue; }
+        if uses.fast == -2 { flow.params[index].fast = ir_fast_arity(ir, call.b); }
+        if flow.params[index].fast < call.a { continue; }
+        if uses.calls_only {
+            if obj.code != IR_CLOSURE { continue; }
+            ir.borrow_arrows = true;
+            ir.ops[site.literal].code = IR_BORROW_ARROW;
+            ir.ops[site.call].c = CALL_BORROW_ARROW + site.arg;
+            continue;
+        }
+        if obj.code != IR_NEW_OBJ { continue; }
+        var own = true;
+        for i in uses.count {
+            let field = flow.fields[uses.start+i];
+            var found = false;
+            for j in obj.c { if ir.record_keys[obj.b+j] == field { found = true; break; } }
+            if !found { own = false; break; }
+        }
+        if !own { continue; }
+        ir.borrow_records = true;
+        ir.ops[site.literal].a = -obj.a;
+        ir.ops[site.call].c = CALL_BORROW + site.arg;
+        if uses.json_call >= 0 {
+            ir.guard_stringify = true;
+            ir.ops[uses.json_call].c = CALL_STRINGIFY;
+        }
+    }
+}
+
 // Replace a fresh literal by its used values. Keep all initializers in
 // order, including ones whose values are discarded or whose coercion throws.
-fn opt_private_record(ir: IrModule&, f: IrFunc, pos: i64, slots: const PrivateSlot[:], reads: const LocalRead[:]) {
+fn opt_private_record(flow: ArgumentFlow&, ir: IrModule&, f: IrFunc, pos: i64, slots: const PrivateSlot[:], reads: const LocalRead[:]) {
     let obj = ir.ops[pos];
     let end = f.ops_start + f.ops_len;
     var defs: i64[16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
@@ -644,6 +763,13 @@ fn opt_private_record(ir: IrModule&, f: IrFunc, pos: i64, slots: const PrivateSl
         let slot = slots[use_op.a];
         if slot.shared || slot.store != p { return; }
         last = slot.last;
+        if last >= 0 && reads[last].prev < 0 {
+            let after = opt_after_read(ir, reads[last].pos, end);
+            if after < end && ir.ops[after].code != IR_PROP_GET {
+                opt_argument_site(ir, f, pos, after, flow);
+                return;
+            }
+        }
         var k = last;
         while k >= 0 {
             let read = opt_after_read(ir, reads[k].pos, end);
@@ -662,6 +788,10 @@ fn opt_private_record(ir: IrModule&, f: IrFunc, pos: i64, slots: const PrivateSl
         }
         ir.ops[p] = IrOp {};
     } else {
+        if use_op.code != IR_PROP_GET {
+            opt_argument_site(ir, f, pos, p, flow);
+            return;
+        }
         let j = opt_field(ir, obj, use_op);
         if j < 0 || ir.funcs[f.id].local_count >= GC_LOOP_LOCALS { return; }
         locals[j] = ir.funcs[f.id].local_count;
@@ -720,7 +850,7 @@ fn opt_array_arrow(m: const Model&, ir: IrModule&, f: IrFunc, pos: i64) -> bool 
     return true;
 }
 
-fn opt_private_arrow(m: const Model&, ir: IrModule&, f: IrFunc, pos: i64, slots: const PrivateSlot[:], reads: const LocalRead[:]) {
+fn opt_private_arrow(flow: ArgumentFlow&, m: const Model&, ir: IrModule&, f: IrFunc, pos: i64, slots: const PrivateSlot[:], reads: const LocalRead[:]) {
     let end = f.ops_start + f.ops_len;
     let op = ir.ops[pos];
     let tf = ir.funcs[op.a];
@@ -736,7 +866,12 @@ fn opt_private_arrow(m: const Model&, ir: IrModule&, f: IrFunc, pos: i64, slots:
         var k = slot.last;
         while k >= 0 {
             let call = opt_direct_use(ir, opt_after_read(ir, reads[k].pos, end), end, arity);
-            if call < 0 { return; }
+            if call < 0 {
+                if k == slot.last && reads[k].prev < 0 {
+                    opt_argument_site(ir, f, pos, opt_after_read(ir, reads[k].pos, end), flow);
+                }
+                return;
+            }
             calls.push(call);
             k = reads[k].prev;
         }
@@ -746,14 +881,17 @@ fn opt_private_arrow(m: const Model&, ir: IrModule&, f: IrFunc, pos: i64, slots:
         }
     } else if use_op.code == IR_UNDEF {
         let call = opt_direct_use(ir, pos+1, end, ir_fast_arity(ir, op.a));
-        if call < 0 { return; }
+        if call < 0 { opt_argument_site(ir, f, pos, pos+1, flow); return; }
         ir.ops[call].code = IR_CALL_DIRECT;
         ir.ops[call].b = op.a;
-    } else { return; }
+    } else {
+        opt_argument_site(ir, f, pos, pos+1, flow);
+        return;
+    }
     ir.ops[pos].code = IR_ARROW_ENV;
 }
 
-fn opt_private_values(m: const Model&, ir: IrModule&, fid: i64) {
+fn opt_private_values(flow: ArgumentFlow&, m: const Model&, ir: IrModule&, fid: i64) {
     let f = ir.funcs[fid];
     if f.ops_len == 0 || (f.flags & (FN_ASYNC | FN_GEN)) != 0 { return; }
     var slots: PrivateSlot[>..] = [];
@@ -763,9 +901,11 @@ fn opt_private_values(m: const Model&, ir: IrModule&, fid: i64) {
         let pos = f.ops_start + i;
         let op = ir.ops[pos];
         if op.code == IR_NEW_OBJ && op.c > 0 {
-            opt_private_record(ir, f, pos, slots[..], reads[..]);
+            opt_private_record(flow, ir, f, pos, slots[..], reads[..]);
+        } else if op.code == IR_ARG_GET {
+            opt_param_uses(m, ir, f, pos, slots[..], reads[..], flow);
         } else if op.code == IR_CLOSURE && (ir.funcs[op.a].flags & FN_ARROW) != 0 {
-            opt_private_arrow(m, ir, f, pos, slots[..], reads[..]);
+            opt_private_arrow(flow, m, ir, f, pos, slots[..], reads[..]);
         }
     }
 }
@@ -778,11 +918,13 @@ fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool, test_host: bool) {
     }
     ir.ops.clear();
     for op in new_ops { ir.ops.push(op); }
+    var flow = ArgumentFlow {};
     ir.init_slots.clear();
     for fid in ir.funcs.len {
         opt_mark_tail_calls(ir, fid);
-        opt_private_values(m, ir, fid);
+        opt_private_values(flow, m, ir, fid);
     }
+    opt_borrow_arguments(ir, flow);
 
     // 2. Compute exact runtime capability bitmask & intern static strings.
     ir.needs = 0;

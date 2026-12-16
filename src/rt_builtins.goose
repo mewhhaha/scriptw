@@ -133,6 +133,23 @@ fn emit_named_intrinsic(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 4); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
     wm_set_func_body(wm, rt.fn_new_method, 1, 0, 0, b[..]);
 
+    if rt.fn_borrow_arrow >= 0 {
+        // Keep only an unobserved function from the same source and realm.
+        // Its captures belong to the new evaluation, including loop cells.
+        b.clear();
+        w_block(b, WT_VOID);
+            w_global_get(b, rt.g_spare_arrow); w_local_tee(b, 4); w_i32_eqz(b); w_br_if(b, 0);
+            w_local_get(b, 4); w_i32_load(b, 24); w_local_get(b, 0); w_i32_ne(b); w_br_if(b, 0);
+            w_local_get(b, 4); w_i32_load(b, 52); w_global_get(b, rt.g_realm); w_i32_ne(b); w_br_if(b, 0);
+            w_i32_const(b, 0); w_global_set(b, rt.g_spare_arrow);
+            w_local_get(b, 4); w_local_get(b, 1); w_i32_store(b, 28);
+            w_local_get(b, 4); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b); w_return(b);
+        w_end(b);
+        for i in 4 { w_local_get(b, i); }
+        w_return_call(b, rt.fn_new_method);
+        wm_set_func_body(wm, rt.fn_borrow_arrow, 1, 0, 0, b[..]);
+    }
+
     // Ordinary methods use a single identifier for the key, display name
     // and source name. Return the function pointer for intrinsic aliases.
     b.clear();
@@ -4636,6 +4653,8 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     // ---- JSON ----
     w_bi_case(b, BI_JSON_STRINGIFY);
         json_try_plain(b, rt);
+        // The observable serializer may pass the receiver to a toJSON hook.
+        w_publish_argument(b, rt);
         w_bi_arg(b, 1); w_bi_arg(b, 2); w_call(b, rt.fn_json_options); w_local_set(b, 10);
         w_bi_arg(b, 0); w_push_static_str(b, wm, rt, m, ""); w_local_get(b, 10);
         w_call(b, rt.fn_json_prepare);

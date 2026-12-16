@@ -369,6 +369,11 @@ fn emit_gc(wm: WasmModule&, rt: const RtPlan&) {
     // A partial collection never satisfies a full collection request.
     w_global_get(b, rt.g_gc_floor); w_i32_const(b, 0); w_i32_ne(b); w_global_set(b, rt.g_gc_requested);
     w_i32_const(b, 0); w_global_set(b, rt.g_utf16_string);
+    // Discard the weak cache before tracing or recycling heap addresses.
+    w_publish_argument(b, rt);
+    for cache in [rt.g_spare_record, rt.g_spare_arrow] {
+        if cache >= 0 { w_i32_const(b, 0); w_global_set(b, cache); }
+    }
     gc_index(b, rt);
     gc_trace(b, wm, rt);
     // Loop checkpoints already traced weak edges strongly. The live

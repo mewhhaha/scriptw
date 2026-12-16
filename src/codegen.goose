@@ -73,7 +73,7 @@ fn cg_closed_scalars(m: const Model&, ir: const IrModule&, embedded: bool) -> bo
         if (c >= IR_NOP && c <= IR_BIGINT) || c == IR_TDZ_VAL || c == IR_POP || c == IR_DUP ||
            (c >= IR_LOCAL_GET && c <= IR_CHECK_TDZ) || c == IR_ARG_GET || c == IR_ARG_COUNT ||
            (c >= IR_ADD && c <= IR_GE) || (c >= IR_NEG && c <= IR_DEC_VAL) ||
-           c == IR_CLOSURE || c == IR_ARROW_ENV || c == IR_CALL_DIRECT || (c == IR_CALL && op.b > 0) || c == IR_CALLEE || c == IR_GEN_START ||
+           c == IR_CLOSURE || c == IR_BORROW_ARROW || c == IR_ARROW_ENV || c == IR_CALL_DIRECT || (c == IR_CALL && op.b > 0) || c == IR_CALLEE || c == IR_GEN_START ||
            c == IR_PRINT_STR_LIT || c == IR_PRINT_ARGS || (c >= IR_BLOCK && c <= IR_RETURN) { continue; }
         return false;
     }
@@ -264,13 +264,27 @@ fn cg_global_read(b: u8[>..]&, rt: const RtPlan&, key: i64, cache: i64, entry: i
 // The operands of a generic call are already in parameter order.
 // Share the spill and restore sequence for repeated small arities.
 // Abrupt exits unwind to the same enclosing JS stack restore as inline calls.
-fn cg_call_adapter(wm: WasmModule&, rt: const RtPlan&, argc: i64) -> i64 {
+fn cg_call_adapter(wm: WasmModule&, rt: const RtPlan&, argc: i64, check_json: bool) -> i64 {
     let params: u8[6] = [WT_I64, WT_I64, WT_I64, WT_I64, WT_I64, WT_I64];
     let result: u8[1] = [WT_I64];
     let ty = wm_add_type(wm, params[0..argc+2], result[..]);
     let id = wm_reserve_func(wm, ty);
     let sp = argc + 2;
     var b: u8[>..] = [];
+    if check_json {
+        // A method name is only a hint. Proxies, bound functions and
+        // replacements can retain the argument, even on a caught throw.
+        w_block(b, WT_VOID);
+            w_block(b, WT_VOID);
+                w_has_tag_local(b, 0, TAG_FN); w_i32_eqz(b); w_br_if(b, 0);
+                w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, sp);
+                w_i32_load(b, 0); w_i32_const(b, OK_FN); w_i32_ne(b); w_br_if(b, 0);
+                w_local_get(b, sp); w_i32_load(b, 20); w_i32_const(b, OF_BOUND); w_i32_and(b); w_br_if(b, 0);
+                w_local_get(b, sp); w_i32_load(b, 36); w_i32_const(b, BI_JSON_STRINGIFY); w_i32_eq(b); w_br_if(b, 1);
+            w_end(b);
+            w_publish_argument(b, rt);
+        w_end(b);
+    }
     w_global_get(b, rt.g_arg_sp); w_local_set(b, sp);
     for i in argc {
         w_local_get(b, sp); w_local_get(b, 2 + i); w_i64_store(b, i * 8);
@@ -282,6 +296,92 @@ fn cg_call_adapter(wm: WasmModule&, rt: const RtPlan&, argc: i64) -> i64 {
     cg_primitive(b, rt, JS_UNDEF); w_call(b, rt.fn_call);
     if argc > 0 { w_local_get(b, sp); w_global_set(b, rt.g_arg_sp); }
     wm_set_func_body(wm, id, 1, 0, 0, b[..]);
+    return id;
+}
+
+// Preserve evaluation order and the actual callee. A failed identity
+// check passes ordinary heap values to the generic dispatch path.
+fn cg_guarded_call(b: u8[>..]&, rt: const RtPlan&, ir: const IrModule&, op: IrOp, S0: i64, T0: i64, adapter: bool) {
+    let S1 = S0 + 1;
+    let S2 = S0 + 2;
+    let T1 = T0 + 1;
+    let T2 = T0 + 2;
+    let argc = op.a;
+    let hint_fid = op.b;
+    let target_k = rt.js_fast_arity[hint_fid];
+    w_i32_const(b, 0); w_local_set(b, S2);
+    w_has_tag_local(b, T0, TAG_FN);
+    w_if(b, WT_VOID);
+        w_local_get(b, T0); w_i32_wrap_i64(b); w_local_tee(b, S1);
+        w_i32_load(b, 24); w_i32_const(b, rt.js_table_slots[hint_fid]); w_i32_eq(b);
+        w_local_get(b, S1); w_i32_load(b, 20); w_i32_eqz(b); w_i32_and(b);
+        w_local_get(b, S1); w_i32_load(b, 36); w_i32_eqz(b); w_i32_and(b);
+        if op.c >= CALL_BORROW {
+            w_local_get(b, S1); w_i32_load(b, 0); w_i32_const(b, OK_FN); w_i32_eq(b); w_i32_and(b);
+            w_local_get(b, S1); w_i32_load(b, 52); w_global_get(b, rt.g_realm); w_i32_eq(b); w_i32_and(b);
+        }
+        w_local_set(b, S2);
+    w_end(b);
+    w_local_get(b, S2);
+    w_if(b, WT_I64);
+        if !ir.funcs[hint_fid].is_strict {
+            w_record_call(b, rt, S1, S2, argc, T2);
+        }
+        let arrow = op.c >= CALL_BORROW_ARROW;
+        let arg = T2 + op.c - (if arrow { CALL_BORROW_ARROW } else { CALL_BORROW });
+        if op.c >= CALL_BORROW {
+            w_local_get(b, arg); w_i32_wrap_i64(b); w_global_set(b, rt.g_borrowed);
+        }
+        w_local_get(b, S1); w_i32_load(b, 28); // env_ptr
+        w_local_get(b, T1);                    // this_val
+        for ak in target_k {
+            if ak < argc { w_local_get(b, T2 + ak); }
+            else { cg_primitive(b, rt, JS_UNDEF); }
+        }
+        if adapter && op.c == 0 { w_return_call(b, rt.js_fast_funcs[hint_fid]); }
+        else { w_call(b, rt.js_fast_funcs[hint_fid]); }
+        if op.c >= CALL_BORROW {
+            // Only the same uninterrupted borrow may be reused.
+            // Never put a mismatched or throwing call in the cache.
+            w_global_get(b, rt.g_borrowed);
+            w_local_get(b, arg); w_i32_wrap_i64(b); w_i32_eq(b);
+            w_if(b, WT_VOID);
+                w_global_get(b, rt.g_borrowed); w_global_set(b, if arrow { rt.g_spare_arrow } else { rt.g_spare_record });
+                w_publish_argument(b, rt);
+            w_end(b);
+        }
+    w_else(b);
+        w_global_get(b, rt.g_arg_sp); w_local_set(b, S0);
+        for ak in argc {
+            w_local_get(b, S0); w_local_get(b, T2 + ak); w_i64_store(b, ak * 8);
+        }
+        if argc > 0 {
+            w_local_get(b, S0); w_i32_const(b, argc * 8); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
+        }
+        w_local_get(b, T0); w_local_get(b, T1); w_local_get(b, S0); w_i32_const(b, argc); cg_primitive(b, rt, JS_UNDEF);
+        w_call(b, rt.fn_call);
+        if argc > 0 {
+            w_local_set(b, T2);
+            w_local_get(b, S0); w_global_set(b, rt.g_arg_sp);
+            w_local_get(b, T2);
+        }
+    w_end(b);
+}
+
+// Repeated calls with the same target, arity and ownership proof share
+// one guard and fallback. Keep recursive calls inline.
+fn cg_guarded_adapter(wm: WasmModule&, rt: RtPlan&, ir: const IrModule&, op: IrOp) -> i64 {
+    let site = rt.guards[op.b];
+    if site.count < 2 || site.argc != op.a || site.mode != op.c { return -1; }
+    if site.id >= 0 { return site.id; }
+    let params: u8[6] = [WT_I64, WT_I64, WT_I64, WT_I64, WT_I64, WT_I64];
+    let result: u8[1] = [WT_I64];
+    let ty = wm_add_type(wm, params[0..op.a+2], result[..]);
+    let id = wm_reserve_func(wm, ty);
+    var b: u8[>..] = [];
+    cg_guarded_call(b, rt, ir, op, op.a+2, 0, true);
+    wm_set_func_body(wm, id, 3, 0, 0, b[..]);
+    rt.guards[op.b].id = id;
     return id;
 }
 
@@ -459,7 +559,8 @@ fn cg_record_shapes(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&
                 for j in 8 { bytes[8 + (op.c+i)*8 + j] = ((token >> (8*j)) & 255) as! u8; }
             }
         }
-        let addr = rt_align8(rt.data_end);
+        // The word before each shared shape holds an optional size hint.
+        let addr = rt_align8(rt.data_end + (if ir.guard_stringify { 4 } else { 0 }));
         if tokens {
             let start = addr + 8 + op.c*8;
             for j in 4 { bytes[4+j] = ((start >> (8*j)) & 255) as! u8; }
@@ -1054,7 +1155,8 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         } else if c == IR_NEW_OBJ {
             if op.a == 0 { w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); }
             else {
-                w_i32_const(b, rt.record_shapes[op.b]); w_call(b, rt.fn_new_literal);
+                w_i32_const(b, rt.record_shapes[op.b]);
+                w_call(b, if op.a < 0 { rt.fn_borrow_literal } else { rt.fn_new_literal });
             }
         } else if c == IR_TEMPLATE {
             // Template identity belongs to a syntactic site, including
@@ -1663,7 +1765,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_local_get(b, T0); w_i64_store(b, field_key_offset(ctor, op.a));
         } else if c == IR_FIELD_KEY {
             w_local_get(b, 0); w_i64_load(b, field_key_offset(f, op.a));
-        } else if c == IR_CLOSURE || c == IR_ARROW_ENV {
+        } else if c == IR_CLOSURE || c == IR_BORROW_ARROW || c == IR_ARROW_ENV {
             let tf = ir.funcs[op.a];
             // The slot after the upvalues records the class home object.
             // new.target may be a further subclass and cannot stand in for it.
@@ -1708,7 +1810,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             let name = if op.c > 0 { op.c - 1 } else if tf.name_atom >= 0 { tf.name_atom } else { ATOM_EMPTY };
             if method {
                 w_i32_const(b, rt_static_str_atom(wm, rt, m, if op.c < 0 { ATOM_EMPTY } else { name }));
-                w_call(b, rt.fn_new_method);
+                w_call(b, if c == IR_BORROW_ARROW { rt.fn_borrow_arrow } else { rt.fn_new_method });
             } else {
                 if (tf.flags & FN_GEN) != 0 {
                     w_i32_const(b, if (tf.flags & FN_ASYNC) != 0 { -2 } else { -1 });
@@ -1789,52 +1891,20 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             let argc = op.a;
             let hint_fid = op.b;
             if hint_fid > 0 && hint_fid < rt.js_fast_funcs.len && rt.js_fast_funcs[hint_fid] >= 0 && argc <= rt.js_fast_arity[hint_fid] {
-                // Guarded direct register-arg call! Falls back cleanly to rt_call if callee was mutated!
-                let target_k = rt.js_fast_arity[hint_fid];
-                var k: i64 = argc;
-                while k > 0 {
-                    k -= 1;
-                    w_local_set(b, T2 + k);
+                let shared = if fid != hint_fid { cg_guarded_adapter(wm, rt, ir, op) } else { -1 };
+                if shared >= 0 { w_call(b, shared); }
+                else {
+                    var k: i64 = argc;
+                    while k > 0 {
+                        k -= 1;
+                        w_local_set(b, T2 + k);
+                    }
+                    w_local_set(b, T1); // this_val
+                    w_local_set(b, T0); // callee
+                    cg_guarded_call(b, rt, ir, op, S0, T0, false);
                 }
-                w_local_set(b, T1); // this_val
-                w_local_set(b, T0); // callee
-                w_i32_const(b, 0); w_local_set(b, S2);
-                w_has_tag_local(b, T0, TAG_FN);
-                w_if(b, WT_VOID);
-                    w_local_get(b, T0); w_i32_wrap_i64(b); w_local_tee(b, S1);
-                    w_i32_load(b, 24); w_i32_const(b, rt.js_table_slots[hint_fid]); w_i32_eq(b);
-                    w_local_get(b, S1); w_i32_load(b, 20); w_i32_eqz(b); w_i32_and(b);
-                    w_local_get(b, S1); w_i32_load(b, 36); w_i32_eqz(b); w_i32_and(b);
-                    w_local_set(b, S2);
-                w_end(b);
-                w_local_get(b, S2);
-                w_if(b, WT_I64);
-                    if !ir.funcs[hint_fid].is_strict {
-                        w_record_call(b, rt, S1, S2, argc, T2);
-                    }
-                    w_local_get(b, S1); w_i32_load(b, 28); // env_ptr
-                    w_local_get(b, T1);                    // this_val
-                    for ak in target_k {
-                        if ak < argc { w_local_get(b, T2 + ak); }
-                        else { cg_primitive(b, rt, JS_UNDEF); }
-                    }
-                    w_call(b, rt.js_fast_funcs[hint_fid]);
-                w_else(b);
-                    w_global_get(b, rt.g_arg_sp); w_local_set(b, S0);
-                    for ak in argc {
-                        w_local_get(b, S0); w_local_get(b, T2 + ak); w_i64_store(b, ak * 8);
-                    }
-                    if argc > 0 {
-                        w_local_get(b, S0); w_i32_const(b, argc * 8); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
-                    }
-                    w_local_get(b, T0); w_local_get(b, T1); w_local_get(b, S0); w_i32_const(b, argc); cg_primitive(b, rt, JS_UNDEF);
-                    w_call(b, rt.fn_call);
-                    if argc > 0 {
-                        w_local_set(b, T2);
-                        w_local_get(b, S0); w_global_set(b, rt.g_arg_sp);
-                        w_local_get(b, T2);
-                    }
-                w_end(b);
+            } else if op.c == CALL_STRINGIFY {
+                w_call(b, rt.fn_checked_stringify);
             } else if argc < rt.call_adapters.len && rt.call_adapters[argc] >= 0 {
                 w_call(b, rt.call_adapters[argc]);
             } else {
@@ -2254,6 +2324,9 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.trace_base = rt.data_end; rt.data_end += TRACE_FRAMES * 4;
     rt.g_trace_depth = wm_add_global_i32(wm, true, 0);
     rt.g_gc_end = wm_add_global_i32(wm, true, 0);
+    if ir.borrow_records || ir.borrow_arrows { rt.g_borrowed = wm_add_global_i32(wm, true, 0); }
+    if ir.borrow_records { rt.g_spare_record = wm_add_global_i32(wm, true, 0); }
+    if ir.borrow_arrows { rt.g_spare_arrow = wm_add_global_i32(wm, true, 0); }
     rt.g_gc_reused = wm_add_global_i32(wm, true, 0);
     rt.g_gc_requested = wm_add_global_i32(wm, true, 0);
     rt.g_gc_floor = wm_add_global_i32(wm, true, 0);
@@ -2484,6 +2557,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
 
     rt.fn_new_obj = wm_reserve_func(wm, ty_i32_i64);
     if ir.record_keys.len > 0 {
+        if ir.borrow_records { rt.fn_borrow_literal = wm_reserve_func(wm, ty_i32_i64); }
         rt.fn_new_literal = wm_reserve_func(wm, ty_i32_i64);
         rt.fn_literal_field = wm_reserve_func(wm, rt.ty_i64_i64_i64);
         rt.fn_record_slot = wm_reserve_func(wm, rt.ty_i32_i64_i32);
@@ -2528,6 +2602,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_in = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_ordinary_instanceof = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_instanceof = wm_reserve_func(wm, rt.ty_i64_i64_i64);
+    if ir.borrow_arrows { rt.fn_borrow_arrow = wm_reserve_func(wm, rt.ty_new_fn); }
     rt.fn_new_method = wm_reserve_func(wm, rt.ty_new_fn);
     rt.fn_new_fn = wm_reserve_func(wm, rt.ty_new_fn);
     rt.fn_install_methods = wm_reserve_func(wm, ty_i32_i32_i32_i32);
@@ -2695,6 +2770,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.atom_glob_cache.resize(m.atoms.len, GlobalSlot {});
     var direct: bool[>..] = [];
     direct.resize(ir.funcs.len, false);
+    rt.guards.resize(ir.funcs.len, GuardedCall {});
     for f in ir.funcs {
         let self_binding = (f.flags & FN_EXPR) != 0 && f.name_atom >= 0;
         rt.direct_cell.push(f.upval_len == 1 && !f.mapped_args && !self_binding && f.field_key_count == 0);
@@ -2712,8 +2788,17 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
             rt.fn_array_callbacks = wm_reserve_func(wm, rt.ty_builtin);
         }
         if op.code == IR_CALL || op.code == IR_CALL_DIRECT {
-            if op.b > 0 && op.b < direct.len { direct[op.b] = true; }
-            else if op.a <= 4 { calls[op.a] += 1; }
+            if op.b > 0 && op.b < direct.len {
+                direct[op.b] = true;
+                if op.code == IR_CALL && op.c != 1 && op.a <= 4 {
+                    let site = rt.guards[op.b];
+                    if site.count == 0 || (site.mode == 0 && op.c >= CALL_BORROW) {
+                        rt.guards[op.b] = GuardedCall { argc: op.a, mode: op.c, count: 1 };
+                    } else if site.argc == op.a && site.mode == op.c {
+                        rt.guards[op.b].count += 1;
+                    }
+                }
+            } else if op.a <= 4 && op.c != CALL_STRINGIFY { calls[op.a] += 1; }
         }
     }
     for atom in rt.atom_glob_cache.len {
@@ -2731,9 +2816,10 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
             rt.atom_glob_cache[atom].reader = reader;
         }
     }
+    if ir.guard_stringify { rt.fn_checked_stringify = cg_call_adapter(wm, rt, 1, true); }
     for argc in 5 {
         var adapter: i64 = -1;
-        if calls[argc] >= 3 { adapter = cg_call_adapter(wm, rt, argc); }
+        if calls[argc] >= 3 { adapter = cg_call_adapter(wm, rt, argc, false); }
         rt.call_adapters.push(adapter);
     }
 
