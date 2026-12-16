@@ -72,8 +72,8 @@ fn emit_repl_template(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
     w_local_get(b, 1); w_i32_wrap_i64(b); w_local_tee(b, 5); w_i32_load(b, 0); w_local_set(b, 6);
     w_local_get(b, 4); w_i32_wrap_i64(b); w_i32_load(b, 32); w_i64_load(b, 0); w_local_set(b, 17);
-    repl_slot(b, 4, 3); w_i64_load(b, 24); w_local_tee(b, 18); w_i64_const(b, JS_NULL); w_i64_eq(b);
-    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Invalid named captures"); w_end(b);
+    repl_slot(b, 4, 3); w_i64_load(b, 24); w_local_tee(b, 18); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
+    w_if(b, WT_VOID); w_to_object(b, wm, rt, m, 18, 11); w_end(b);
     w_i32_const(b, 4); w_call(b, rt.fn_new_arr); w_local_set(b, 15);
     w_block(b, WT_VOID); w_loop(b, WT_VOID);
         rx_add(b, 7, 1); w_local_get(b, 6); w_i32_ge_u(b); w_br_if(b, 1);

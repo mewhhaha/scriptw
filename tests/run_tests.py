@@ -39,6 +39,100 @@ DIFF_TESTS: list[tuple[str, str, bool]] = [
         False,
     ),
     (
+        "symbol_coercion_and_observable_order",
+        r"""
+        const sym = Symbol("value");
+        const boxed = { [Symbol.toPrimitive](hint) { print(hint); return sym; } };
+        const operations = [
+            () => parseInt(sym, { valueOf() { print("unexpected radix"); return 10; } }),
+            () => Number.parseInt(boxed), () => parseFloat(boxed), () => Number.parseFloat(sym),
+            () => Date.parse(boxed), () => String.prototype.charAt.call(boxed),
+            () => [boxed].join(), () => [boxed, 1].sort(),
+            () => RegExp.prototype.toString.call({ source: boxed, get flags() { print("unexpected flags"); } }),
+            () => RegExp.prototype.toString.call({ source: "x", flags: sym })
+        ];
+        for (const op of operations) {
+            try { print(op()); } catch (e) { print(e.name); }
+        }
+        print(String(sym), parseInt(" -900719925474099267tail", 10));
+        """,
+        False,
+    ),
+    (
+        "boxed_arraylike_receivers_and_primitive_hooks",
+        r"""
+        let receiver;
+        Object.defineProperty(Number.prototype, "length", {
+            get() { "use strict"; receiver = this; return 1; }
+        });
+        Object.defineProperty(Number.prototype, "0", {
+            get() { "use strict"; return typeof this === "object" && this === receiver ? 7 : 9; }
+        });
+        print(Array.from(2)[0], Uint8Array.from(2)[0], String.raw({raw: 2}));
+        const t = new Uint8Array(1);
+        t.set(2);
+        print(t[0], Array.prototype.join.call(2));
+        Number.prototype.join = function () { "use strict"; return typeof this; };
+        print(Array.prototype.toString.call(2));
+        const re = /a/;
+        re.exec = () => ({0: "a", length: 1, index: 0, groups: 7});
+        Object.defineProperty(Number.prototype, "name", {get() { "use strict"; return typeof this; }});
+        print("a".replace(re, "$<name>"));
+        String.prototype[Symbol.split] = function (s) { "use strict"; return typeof this + s; };
+        print("abc".split("b"));
+        """,
+        False,
+    ),
+    (
+        "reviver_descriptors_and_utf16_spacing",
+        r"""
+        let calls = 0;
+        const a = JSON.parse("[1,2]", function(k, v) {
+            if (k === "0") Object.defineProperty(this, 1, {
+                configurable: true, get() { return 4; }, set() { calls++; }
+            });
+            return k === "1" ? v + 3 : v;
+        });
+        print(calls, a[1], Object.getOwnPropertyDescriptor(a, "1").value);
+        const box = Object(Symbol());
+        box.x = 2;
+        print(JSON.stringify([Object(Symbol()), box]));
+        for (const space of ["é".repeat(12), "a" + "😀".repeat(7)]) {
+            const line = JSON.stringify({x:1}, null, space).split("\n")[1];
+            print(line.indexOf('"'), line.charCodeAt(9));
+        }
+        """,
+        False,
+    ),
+    (
+        "iterator_limits_and_overrides",
+        r"""
+        print([1].values().take(1e20).next().value, [1].values().drop(1e20).next().done);
+        const target = {};
+        const p = new Proxy(target, {
+            defineProperty(t,k,d) { print(String(k),d.writable,d.enumerable,d.configurable); return Reflect.defineProperty(t,k,d); }
+        });
+        Object.getOwnPropertyDescriptor(Iterator.prototype, "constructor").set.call(p, 42);
+        print(target.constructor);
+        const it = [1].values();
+        Object.defineProperty(Iterator, Symbol.hasInstance, { value() { throw Error(); } });
+        print(Iterator.from(it) === it);
+        """,
+        False,
+    ),
+    (
+        "aliased_console_method",
+        r"""
+        const c = console, saved = c.log;
+        let calls = 0;
+        c.log = () => { calls++; };
+        console.log("ignored");
+        c.log = saved;
+        print(calls);
+        """,
+        False,
+    ),
+    (
         "enumeration_descriptor_order_and_shadowing",
         r"""
         const sym = Symbol("visible");
@@ -5691,6 +5785,22 @@ RangeError
             failed += 1
             print(f"  [FAIL] temporal_zones ({runner}) rc={rc} out={output!r} error={error!r}")
 
+    # Node 24 has no Iterator.prototype.join. A missing method also
+    # throws TypeError, so verify that conversion actually ran.
+    iterator_join = """
+        const item = { [Symbol.toPrimitive](hint) { print(hint); return Symbol(); } };
+        try { [item].values().join(); } catch (e) { print(e.name); }
+        try { [1].values().join(item); } catch (e) { print(e.name); }
+    """
+    for runner in ("wtime-aot", "node"):
+        rc, output, error = run_scriptw(iterator_join, False, runner)
+        if rc == 0 and output == "string\nTypeError\n" * 2:
+            passed += 1
+            print(f"  [PASS] iterator_join_conversion ({runner})")
+        else:
+            failed += 1
+            print(f"  [FAIL] iterator_join_conversion ({runner}) rc={rc} out={output!r} error={error!r}")
+
     # Node does not implement proper tail calls. Exercise the same
     # compiled control flow on the native and portable Wasm runtimes.
     recursion = """
@@ -5701,11 +5811,15 @@ RangeError
         function catchHere() { try { return fail(); } catch (e) { return e; } }
         function recurse(n) { return 1 + recurse(n + 1); }
         try { recurse(0); } catch (e) { print(e.name); }
+        function wide(n) {
+            return 1 + wide(n + 1, 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15);
+        }
+        try { wide(0); } catch (e) { print(e.name); }
         print(even(100000), odd(99999), catchHere());
     """
     for runner in ("wtime-aot", "node"):
         rc, output, error = run_scriptw(recursion, False, runner)
-        if rc == 0 and output == "RangeError\ntrue true failure\n":
+        if rc == 0 and output == "RangeError\nRangeError\ntrue true failure\n":
             passed += 1
             print(f"  [PASS] recursion ({runner})")
         else:

@@ -3632,18 +3632,30 @@ fn lower_program(m: Model&, a: const Ast&, r: const Res&, ir: IrModule&) {
         if b.atom == ATOM_PRINT { lc.print_shadowed = true; }
         if b.atom == ATOM_CONSOLE { lc.console_shadowed = true; }
     }
+    // A reference to console outside a direct console.log call can
+    // escape through an alias, including Object.defineProperty. Keep the
+    // tiny standalone print path only when all references are accounted for.
+    var console_refs: i64 = 0;
+    var log_calls: i64 = 0;
     for e in a.exprs {
-        if e.kind == EXPR_ASSIGN && (e.flags & EF_PAT_TARGET) == 0 && e.a >= 0 {
-            let lhs = a.exprs[e.a];
-            if lhs.kind == EXPR_IDENT {
-                if lhs.a == ATOM_PRINT { lc.print_shadowed = true; }
-                if lhs.a == ATOM_CONSOLE { lc.console_shadowed = true; }
-            } else if lhs.kind == EXPR_MEMBER && lhs.a >= 0 {
-                let obj = a.exprs[lhs.a];
-                if obj.kind == EXPR_IDENT && obj.a == ATOM_CONSOLE { lc.console_shadowed = true; }
+        if e.kind == EXPR_IDENT && e.a == ATOM_CONSOLE { console_refs += 1; }
+        if e.kind == EXPR_IDENT && e.a == ATOM_GLOBAL_THIS {
+            lc.console_shadowed = true;
+            lc.print_shadowed = true;
+        }
+        if e.kind == EXPR_CALL && e.a >= 0 {
+            let callee = a.exprs[e.a];
+            if callee.kind == EXPR_MEMBER && (callee.flags & EF_COMPUTED) == 0 && callee.b == ATOM_LOG && callee.a >= 0 {
+                let base = a.exprs[callee.a];
+                if base.kind == EXPR_IDENT && base.a == ATOM_CONSOLE { log_calls += 1; }
             }
         }
+        if e.kind == EXPR_ASSIGN && (e.flags & EF_PAT_TARGET) == 0 && e.a >= 0 {
+            let lhs = a.exprs[e.a];
+            if lhs.kind == EXPR_IDENT && lhs.a == ATOM_PRINT { lc.print_shadowed = true; }
+        }
     }
+    if console_refs != log_calls { lc.console_shadowed = true; }
 
     // Copy flattened upval specs into IrModule.
     for u in r.upvals { ir.upvals.push(u); }

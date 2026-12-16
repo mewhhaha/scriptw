@@ -913,7 +913,15 @@ fn emit_rt_to_str(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             // OrdinaryToPrimitive must try valueOf if toString is absent or
             // returns an object. Preserve the string hint for @@toPrimitive.
             w_local_get(b, 0); w_i32_const(b, 2); w_call(b, rt.fn_to_prim);
-            w_call(b, rt.fn_to_str); w_return(b);
+            // Only a direct Symbol may use the descriptive conversion
+            // in String(symbol) or a host diagnostic. A Symbol produced
+            // by an object's conversion always makes ToString abrupt.
+            w_local_set(b, 0); w_has_tag_local(b, 0, TAG_SYM);
+            w_if(b, WT_VOID);
+                w_i32_const(b, 1); w_push_static_str(b, wm, rt, m, "Cannot convert a Symbol value to a string");
+                w_call(b, rt.fn_throw_err);
+            w_end(b);
+            w_local_get(b, 0); w_call(b, rt.fn_to_str); w_return(b);
         w_end(b);
     }
     w_push_static_str(b, wm, rt, m, "[object Object]");

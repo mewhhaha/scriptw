@@ -381,6 +381,7 @@ fn emit_typed_writes(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_get(b, 10); w_call(b, rt.fn_typed_length); w_local_tee(b, 7); w_i32_const(b, 0); w_i32_lt_s(b);
             w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Invalid source typed array"); w_end(b);
         w_else(b);
+            w_to_object(b, wm, rt, m, 16, 11);
             w_arraylike_length(b, wm, rt, m, 16); w_local_set(b, 7);
         w_end(b);
         w_local_get(b, 6); w_local_get(b, 8); w_i32_gt_u(b);
@@ -439,6 +440,7 @@ fn emit_typed_factories(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_bi_arg(b, 0); w_local_tee(b, 16); w_i64_const(b, TAG_SYM | SYM_ITERATOR); w_call(b, rt.fn_prop_get); w_local_set(b, 15);
         w_has_method(b, wm, rt, m, 15);
         w_if(b, WT_VOID); w_local_get(b, 16); w_local_get(b, 15); w_call(b, rt.fn_collect_iter); w_local_set(b, 16); w_end(b);
+        w_to_object(b, wm, rt, m, 16, 11);
         w_arraylike_length(b, wm, rt, m, 16); w_local_set(b, 8);
     w_else(b);
         w_local_get(b, 3); w_local_set(b, 8);

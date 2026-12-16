@@ -56,6 +56,7 @@ fn from_init(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_end(b);
         w_local_get(b, 7); w_i32_eqz(b);
         w_if(b, WT_VOID);
+            w_to_object(b, wm, rt, m, 15, 11);
             w_local_get(b, 15); w_push_static_str_atom(b, wm, rt, m, ATOM_LENGTH);
             w_call(b, rt.fn_prop_get); w_call(b, rt.fn_to_num); w_f64_trunc(b);
             w_f64_const(b, 0.0); w_f64_max(b); w_f64_const(b, 9007199254740991.0); w_f64_min(b);

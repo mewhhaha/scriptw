@@ -61,6 +61,18 @@ fn w_dense_item(b: u8[>..]&, arr: i64, i: i64) {
     w_local_get(b, i); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_i64_load(b, 0);
 }
 
+// ToObject keeps the same wrapper for every subsequent property read.
+// Use the intrinsic constructor only after rejecting null and undefined.
+fn w_to_object(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, loc: i64, sp: i64) {
+    w_is_objlike_local(b, loc); w_i32_eqz(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, loc); w_i64_const(b, JS_NULL); w_i64_eq(b);
+        w_local_get(b, loc); w_i64_const(b, JS_UNDEF); w_i64_eq(b); w_i32_or(b);
+        w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected an object-coercible value"); w_end(b);
+        w_builtin_one(b, rt, BI_OBJ_CTOR, loc, sp); w_local_set(b, loc);
+    w_end(b);
+}
+
 fn w_arraylike_length(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, loc: i64) {
     w_local_get(b, loc); w_push_static_str_atom(b, wm, rt, m, ATOM_LENGTH);
     w_call(b, rt.fn_prop_get); w_call(b, rt.fn_to_num); w_i32_trunc_sat_f64_u(b);

@@ -408,7 +408,8 @@ fn w_string_pattern(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, sym: i
     w_local_get(b, 1); w_i64_const(b, JS_NULL); w_i64_eq(b); w_i32_or(b);
     w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected string receiver"); w_end(b);
     w_bi_arg(b, 0); w_local_set(b, 15);
-    w_is_objlike_local(b, 15);
+    w_local_get(b, 15); w_i64_const(b, JS_NULL); w_i64_ne(b);
+    w_local_get(b, 15); w_i64_const(b, JS_UNDEF); w_i64_ne(b); w_i32_and(b);
     w_if(b, WT_VOID);
         w_local_get(b, 15); w_i64_const(b, TAG_SYM | sym); w_call(b, rt.fn_prop_get); w_local_set(b, 16);
         w_has_method(b, wm, rt, m, 16);
@@ -476,10 +477,12 @@ fn rx_string_delegate(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, sym:
     w_local_get(b, 1); w_i64_const(b, JS_NULL); w_i64_eq(b); w_local_get(b, 1); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
     w_i32_or(b); w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected string receiver"); w_end(b);
     w_bi_arg(b, 0); w_local_set(b, 16);
-    w_is_objlike_local(b, 16);
+    w_local_get(b, 16); w_i64_const(b, JS_NULL); w_i64_ne(b);
+    w_local_get(b, 16); w_i64_const(b, JS_UNDEF); w_i64_ne(b); w_i32_and(b);
     w_if(b, WT_VOID);
         if all {
-            rx_is_regexp(b, rt, 16);
+            w_is_objlike_local(b, 16);
+            w_if(b, WT_I32); rx_is_regexp(b, rt, 16); w_else(b); w_i32_const(b, 0); w_end(b);
             w_if(b, WT_VOID);
                 w_local_get(b, 16); w_push_static_str(b, wm, rt, m, "flags"); w_call(b, rt.fn_prop_get);
                 rx_string(b, wm, rt, m, 17); rx_contains(b, wm, rt, m, 17, "g"); w_i32_eqz(b);

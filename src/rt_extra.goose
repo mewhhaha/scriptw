@@ -313,7 +313,12 @@ fn json_unbox(b: u8[>..]&, rt: const RtPlan&, loc: i64, tmp: i64, key: bool) {
             w_else(b);
                 w_has_tag_local(b, tmp, TAG_STR);
                 w_if(b, WT_VOID); w_local_get(b, loc); w_call(b, rt.fn_to_str); w_local_set(b, loc);
-                w_else(b); w_local_get(b, tmp); w_local_set(b, loc); w_end(b);
+                w_else(b);
+                    // Symbol wrappers remain ordinary objects, including
+                    // any enumerable properties added by the caller.
+                    w_has_tag_local(b, tmp, TAG_SYM); w_i32_eqz(b);
+                    w_if(b, WT_VOID); w_local_get(b, tmp); w_local_set(b, loc); w_end(b);
+                w_end(b);
             w_end(b);
         w_end(b);
     w_end(b);
@@ -363,7 +368,25 @@ fn emit_json_options(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_else(b);
         w_has_tag_local(b, 1, TAG_STR);
         w_if(b, WT_I64);
-            w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_const(b, 0); w_i32_const(b, 10); w_call(b, rt.fn_str_slice);
+            // JSON indentation is at most ten UTF-16 code units.
+            w_local_get(b, 1); w_i32_wrap_i64(b); w_local_tee(b, 3); w_call(b, rt.fn_ascii);
+            w_if(b, WT_I64);
+                w_local_get(b, 3); w_i32_const(b, 0); w_i32_const(b, 10); w_call(b, rt.fn_str_slice);
+            w_else(b);
+                // Decode only the prefix, even for a very long space string.
+                w_i32_const(b, 44); w_call(b, rt.fn_alloc); w_local_set(b, 4);
+                w_i32_const(b, 0); w_local_set(b, 5);
+                w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                    w_local_get(b, 3); w_local_get(b, 5); w_call(b, rt.fn_utf16_at);
+                    w_local_tee(b, 6); w_i32_const(b, -1); w_i32_eq(b); w_br_if(b, 1);
+                    w_local_get(b, 4); w_local_get(b, 5); w_i32_const(b, 2); w_i32_shl(b); w_i32_add(b);
+                    w_local_get(b, 6); w_i32_store(b, 4);
+                    w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_tee(b, 5);
+                    w_i32_const(b, 10); w_i32_lt_u(b); w_br_if(b, 0);
+                w_end(b); w_end(b);
+                w_local_get(b, 4); w_local_get(b, 5); w_i32_store(b, 0);
+                w_local_get(b, 4); w_i32_const(b, 0); w_local_get(b, 5); w_call(b, rt.fn_rx_slice);
+            w_end(b);
         w_else(b); w_push_static_str(b, wm, rt, m, ""); w_end(b);
     w_end(b);
     w_i64_store(b, 32);
@@ -1141,10 +1164,13 @@ fn emit_json_walk(wm: WasmModule&, rt: RtPlan&, m: Model&, revive: bool) {
                 w_if(b, WT_VOID);
                     w_local_get(b, 10); w_local_get(b, 13); w_call(b, rt.fn_prop_del); w_drop(b);
                 w_else(b);
-                    // Proxies observe CreateDataProperty via [[DefineOwnProperty]].
+                    // Proxies and reconfigured array elements must use
+                    // [[DefineOwnProperty]]. Assignment can call a setter
+                    // installed by an earlier reviver callback.
                     w_local_get(b, 10); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, OK_PROXY); w_i32_eq(b);
+                    w_local_get(b, 5); w_local_get(b, 3); w_i32_eqz(b); w_i32_eqz(b); w_i32_and(b); w_i32_or(b);
                     w_if(b, WT_VOID);
-                        w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_local_set(b, 16);
+                        w_i32_const(b, 0); w_call(b, rt.fn_new_obj); w_local_set(b, 16);
                         w_local_get(b, 16); w_i32_wrap_i64(b); w_push_static_str_atom(b, wm, rt, m, ATOM_VALUE);
                         w_local_get(b, 14); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
                         for k in 3 {

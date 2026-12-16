@@ -1183,6 +1183,7 @@ root struct RtPlan {
 
     // Core runtime function indices.
     fn_start: i64 = -1,
+    fn_arg_window: i64 = -1,
     fn_alloc: i64 = -1,
     fn_write_bytes: i64 = -1,
     fn_write_stderr: i64 = -1,

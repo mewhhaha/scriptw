@@ -145,7 +145,9 @@ fn string_html(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
 // alternate, including when raw is an arbitrary array-like object.
 fn string_raw(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_bi_case(b, BI_STR_RAW);
-        w_bi_arg(b, 0); w_push_static_str(b, wm, rt, m, "raw"); w_call(b, rt.fn_prop_get); w_local_set(b, 16);
+        w_bi_arg(b, 0); w_local_set(b, 16); w_to_object(b, wm, rt, m, 16, 11);
+        w_local_get(b, 16); w_push_static_str(b, wm, rt, m, "raw"); w_call(b, rt.fn_prop_get); w_local_set(b, 16);
+        w_to_object(b, wm, rt, m, 16, 11);
         w_arraylike_length(b, wm, rt, m, 16); w_local_set(b, 8);
         w_push_static_str(b, wm, rt, m, ""); w_local_set(b, 18);
         w_i32_const(b, 0); w_local_set(b, 5);

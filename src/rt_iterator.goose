@@ -61,9 +61,7 @@ fn emit_iterator_methods(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_else(b); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG); w_end(b); w_local_set(b, 16);
         w_builtin_pair(b, rt, BI_OBJ_GET_OWN_DESC, 1, 16, 11); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
         w_if(b, WT_VOID);
-            w_local_get(b, 9); w_i32_load(b, 20); w_i32_const(b, OF_NO_EXT); w_i32_and(b);
-            w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Non-extensible iterator"); w_end(b);
-            w_local_get(b, 9); w_local_get(b, 16); w_bi_arg(b, 0); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
+            w_local_get(b, 1); w_local_get(b, 16); w_bi_arg(b, 0); w_call(b, rt.fn_create_data); w_drop(b);
         w_else(b);
             w_local_get(b, 1); w_local_get(b, 16); w_bi_arg(b, 0); w_i32_const(b, 1); w_call(b, rt.fn_prop_set); w_drop(b);
         w_end(b);
@@ -77,7 +75,7 @@ fn emit_iterator_methods(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_end(b);
     w_bi_case(b, BI_IT_FROM);
         w_bi_arg(b, 0); w_local_set(b, 17); w_direct_iterator(b, wm, rt, m, true);
-        w_local_get(b, 17); w_iterator_ctor(b, rt); w_call(b, rt.fn_instanceof); w_i64_const(b, JS_TRUE); w_i64_eq(b);
+        w_local_get(b, 17); w_iterator_ctor(b, rt); w_call(b, rt.fn_ordinary_instanceof); w_i64_const(b, JS_TRUE); w_i64_eq(b);
         w_if(b, WT_VOID); w_local_get(b, 17); w_return(b); w_end(b);
         w_global_get(b, rt.g_wrap_iter_proto); w_call(b, rt.fn_new_obj); w_local_tee(b, 19); w_i32_wrap_i64(b); w_local_set(b, 9);
         w_local_get(b, 9); w_i32_const(b, OK_ITER_WRAP); w_i32_store(b, 0);
@@ -284,8 +282,6 @@ fn w_helper_factory(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_if(b, WT_I32);
                 w_local_get(b, 16); w_call(b, rt.fn_to_num); w_f64_trunc(b); w_local_tee(b, 22);
                 w_f64_const(b, 0.0); w_f64_ge(b); w_i32_eqz(b);
-                w_local_get(b, 22); w_f64_const(b, 9007199254740991.0); w_f64_gt(b);
-                w_local_get(b, 22); w_f64_const(b, 1.0 / 0.0); w_f64_ne(b); w_i32_and(b); w_i32_or(b);
             w_else(b);
                 w_is_num_local(b, 16); w_i32_eqz(b);
                 w_local_get(b, 16); w_f64_reinterpret_i64(b); w_local_tee(b, 22); w_f64_trunc(b); w_local_get(b, 22); w_f64_ne(b); w_i32_or(b);

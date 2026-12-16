@@ -2765,7 +2765,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_end(b);
     w_bi_case(b, BI_PARSE_FLOAT);
         // Trim leading whitespace and scan longest valid float prefix (sign, digits, '.', digits, e/E[+-]digits, Infinity), then parse slice!
-        w_bi_arg(b, 0); w_call(b, rt.fn_to_str); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 0); w_local_set(b, 8);
+        w_bi_arg(b, 0); rx_string(b, wm, rt, m, 15); w_local_get(b, 15); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 0); w_local_set(b, 8);
         w_i32_const(b, 0); w_local_set(b, 5); // start
         w_trim_bounds(b, rt, 9, 5, 8, 13, true, false);
         w_local_get(b, 5); w_local_set(b, 6); // end = start
@@ -2837,7 +2837,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_i32_wrap_i64(b); w_call(b, rt.fn_str_to_num); w_call(b, rt.fn_box_f64); w_return(b);
     w_end(b);
     w_bi_case(b, BI_PARSE_INT);
-        w_bi_arg(b, 0); w_call(b, rt.fn_to_str); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 0); w_local_set(b, 8);
+        w_bi_arg(b, 0); rx_string(b, wm, rt, m, 15); w_local_get(b, 15); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 0); w_local_set(b, 8);
         w_bi_arg(b, 1); w_local_tee(b, 16); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
         w_if(b, WT_I32); w_i32_const(b, 0); w_else(b); w_local_get(b, 16); w_call(b, rt.fn_to_num); w_f64_to_i32_es(b, rt); w_end(b);
         w_local_set(b, 12); // radix
@@ -2885,6 +2885,14 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_br(b, 0);
         w_end(b); w_end(b);
         w_local_get(b, 7); w_i32_eqz(b); w_if(b, WT_VOID); w_i64_const(b, CANON_NAN); w_return(b); w_end(b);
+        // Long decimal integers need one final rounding. Reuse the
+        // exact decimal parser on the accepted prefix, excluding its sign.
+        w_local_get(b, 12); w_i32_const(b, 10); w_i32_eq(b);
+        w_local_get(b, 7); w_i32_const(b, 15); w_i32_gt_u(b); w_i32_and(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 9); w_local_get(b, 5); w_local_get(b, 7); w_i32_sub(b); w_local_get(b, 5);
+            w_call(b, rt.fn_str_slice); w_i32_wrap_i64(b); w_call(b, rt.fn_str_to_num); w_local_set(b, 21);
+        w_end(b);
         w_local_get(b, 6); w_if(b, WT_F64); w_local_get(b, 21); w_f64_neg(b); w_else(b); w_local_get(b, 21); w_end(b);
         w_call(b, rt.fn_box_f64); w_return(b);
     w_end(b);
@@ -4279,7 +4287,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_if(b, WT_VOID);
         w_local_get(b, 13);
         w_if(b, WT_VOID); w_typed_validate(b, wm, rt, m);
-        w_else(b); w_arraylike_length(b, wm, rt, m, 1); w_local_set(b, 8); w_end(b);
+        w_else(b); w_array_object(b, wm, rt, m); w_arraylike_length(b, wm, rt, m, 1); w_local_set(b, 8); w_end(b);
         w_typed_match(b, BI_ARR_LOCALE); w_typed_match(b, BI_TARR_LOCALE); w_i32_or(b); w_local_set(b, 14);
         w_bi_arg(b, 0); w_local_tee(b, 15); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
         w_local_get(b, 14); w_i32_or(b);
@@ -4331,6 +4339,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_call_no_args(b, rt, 1); w_return(b);
     w_end(b);
     w_bi_case(b, BI_ARR_TO_STRING);
+        w_array_object(b, wm, rt, m);
         w_local_get(b, 1); w_push_static_str(b, wm, rt, m, "join"); w_call(b, rt.fn_prop_get); w_local_set(b, 15);
         w_has_tag_local(b, 15, TAG_FN);
         w_if(b, WT_VOID); w_local_get(b, 15); w_call_no_args(b, rt, 1); w_return(b); w_end(b);
@@ -4876,9 +4885,11 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_is_objlike_local(b, 1); w_i32_eqz(b);
             w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected object"); w_end(b);
             w_push_static_str(b, wm, rt, m, "/");
-            w_local_get(b, 1); w_push_static_str(b, wm, rt, m, "source"); w_call(b, rt.fn_prop_get); w_call(b, rt.fn_to_str); w_call(b, rt.fn_str_concat);
+            w_local_get(b, 1); w_push_static_str(b, wm, rt, m, "source"); w_call(b, rt.fn_prop_get);
+            rx_string(b, wm, rt, m, 15); w_local_get(b, 15); w_call(b, rt.fn_str_concat);
             w_push_static_str(b, wm, rt, m, "/"); w_call(b, rt.fn_str_concat);
-            w_local_get(b, 1); w_push_static_str(b, wm, rt, m, "flags"); w_call(b, rt.fn_prop_get); w_call(b, rt.fn_to_str); w_call(b, rt.fn_str_concat);
+            w_local_get(b, 1); w_push_static_str(b, wm, rt, m, "flags"); w_call(b, rt.fn_prop_get);
+            rx_string(b, wm, rt, m, 15); w_local_get(b, 15); w_call(b, rt.fn_str_concat);
             w_return(b);
         w_end(b);
         rx_legacy(b, wm, rt, m);

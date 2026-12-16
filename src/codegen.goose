@@ -139,10 +139,16 @@ fn cg_emit_minimal_wasi(m: const Model&, ir: const IrModule&, out: u8[>..]&) {
 
 // Helper: emit inline argument spill for calls with `argc` arguments on top of Wasm stack.
 // Expects stack: [...callee, (this/new_target), arg0..argN-1]
+// Check the entire outgoing argument list before writing any values.
+// The recursion depth limit alone does not bound wide calls.
+fn cg_arg_window(b: u8[>..]&, rt: const RtPlan&, argc: i64) {
+    if argc == 0 { w_global_get(b, rt.g_arg_sp); return; }
+    w_i32_const(b, argc); w_call(b, rt.fn_arg_window);
+}
+
 // Pops argN-1..arg0 into [sp .. sp + argc*8 - 8] using scratch i32 local `loc_sp` and i64 `loc_tmp`.
 fn cg_spill_args(b: u8[>..]&, rt: const RtPlan&, argc: i64, loc_sp: i64, loc_tmp: i64) {
-    w_global_get(b, rt.g_arg_sp);
-    w_local_set(b, loc_sp);
+    cg_arg_window(b, rt, argc); w_local_set(b, loc_sp);
     var k: i64 = argc;
     while k > 0 {
         k -= 1;
@@ -285,7 +291,7 @@ fn cg_call_adapter(wm: WasmModule&, rt: const RtPlan&, argc: i64, check_json: bo
             w_publish_argument(b, rt);
         w_end(b);
     }
-    w_global_get(b, rt.g_arg_sp); w_local_set(b, sp);
+    cg_arg_window(b, rt, argc); w_local_set(b, sp);
     for i in argc {
         w_local_get(b, sp); w_local_get(b, 2 + i); w_i64_store(b, i * 8);
     }
@@ -351,7 +357,7 @@ fn cg_guarded_call(b: u8[>..]&, rt: const RtPlan&, ir: const IrModule&, op: IrOp
             w_end(b);
         }
     w_else(b);
-        w_global_get(b, rt.g_arg_sp); w_local_set(b, S0);
+        cg_arg_window(b, rt, argc); w_local_set(b, S0);
         for ak in argc {
             w_local_get(b, S0); w_local_get(b, T2 + ak); w_i64_store(b, ak * 8);
         }
@@ -2093,8 +2099,22 @@ fn cg_emit_start(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&, e
     let nl_ptr = rt_static_str(wm, rt, m, "\n");
     let fallback_ptr = rt_static_str(wm, rt, m, "[object Object]");
 
+    let overflow_ptr = rt_static_str(wm, rt, m, "Maximum call stack size exceeded");
     rt.arg_stack_base = rt_align16(rt.data_end + 1024);
     rt.heap_start = rt_align16(rt.arg_stack_base + 65536);
+
+    // Keep headroom for builtin scratch arguments and exception creation.
+    var window: u8[>..] = [];
+    w_global_get(window, rt.g_arg_sp); w_local_tee(window, 1);
+    w_i32_const(window, rt.heap_start - 1024); w_i32_gt_u(window);
+    w_local_get(window, 0); w_i32_const(window, rt.heap_start - 1024);
+    w_local_get(window, 1); w_i32_sub(window); w_i32_const(window, 3); w_i32_shr_u(window);
+    w_i32_gt_u(window); w_i32_or(window);
+    w_if(window, WT_VOID);
+        w_i32_const(window, 3); w_i64_const(window, TAG_STR | overflow_ptr); w_call(window, rt.fn_throw_err);
+    w_end(window);
+    w_local_get(window, 1);
+    wm_set_func_body(wm, rt.fn_arg_window, 1, 0, 0, window[..]);
 
     var b: u8[>..] = [];
     if embedded { embed_require_fresh(b, rt); }
@@ -2477,6 +2497,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_alloc_raw = wm_reserve_func(wm, rt.ty_i32_i32);
     rt.fn_gc_mark = wm_reserve_func(wm, ty_i32_void);
     rt.fn_gc_collect = wm_reserve_func(wm, rt.ty_void_void);
+    rt.fn_arg_window = wm_reserve_func(wm, rt.ty_i32_i32);
     rt.fn_alloc = wm_reserve_func(wm, rt.ty_i32_i32);
     rt.fn_write_bytes = wm_reserve_func(wm, rt.ty_i32_i32_void);
     rt.fn_write_stderr = wm_reserve_func(wm, rt.ty_i32_i32_void);
