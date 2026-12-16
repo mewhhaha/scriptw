@@ -939,6 +939,10 @@ fn json_digits(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, collect: bo
     w_end(b); w_end(b);
     w_local_get(b, 3); w_local_get(b, 6); w_i32_eq(b);
     w_if(b, WT_VOID); json_syntax_error(b, wm, rt, m); w_end(b);
+    if collect {
+        // Undo the digit normalization once, even on a non-digit.
+        w_local_get(b, 4); w_i32_const(b, '0'); w_i32_add(b); w_local_set(b, 4);
+    }
 }
 
 // Short numeric tokens were validated while collecting their digits in 8.
@@ -1150,7 +1154,7 @@ fn emit_rt_json_parse(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_i32_const(b, 4); w_push_static_str(b, wm, rt, m, "Unexpected end of JSON input");
         w_call(b, rt.fn_throw_err);
     w_end(b);
-    w_local_get(b, 0); w_local_get(b, 3); w_i32_add(b); w_i32_load8_u(b, 8); w_local_set(b, 4);
+    // json_skip_space already left the first non-space byte in local 4.
 
     w_local_get(b, 1); w_local_get(b, 3); w_i32_store(b, 16);
     w_local_get(b, 4); w_i32_const(b, 34); w_i32_eq(b);
@@ -1308,18 +1312,21 @@ fn emit_rt_json_parse(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     json_keyword(b, wm, rt, m, "null", JS_NULL);
 
     w_local_get(b, 3); w_local_set(b, 5);
-    json_peek(b); w_i32_const(b, 45); w_i32_eq(b);
-    w_if(b, WT_VOID); json_advance(b); w_end(b);
-    json_peek(b); w_i32_const(b, 48); w_i32_eq(b);
-    w_if(b, WT_VOID); json_advance(b); w_else(b); json_digits(b, wm, rt, m, true); w_end(b);
-    json_peek(b); w_i32_const(b, 46); w_i32_eq(b);
+    // Keep the delimiter already read by the digit loop in local 4.
+    // At EOF the last digit cannot match a decimal point or exponent.
+    w_local_get(b, 4); w_i32_const(b, '-'); w_i32_eq(b);
+    w_if(b, WT_VOID); json_advance(b); json_peek(b); w_local_set(b, 4); w_end(b);
+    w_local_get(b, 4); w_i32_const(b, '0'); w_i32_eq(b);
+    w_if(b, WT_VOID); json_advance(b); json_peek(b); w_local_set(b, 4);
+    w_else(b); json_digits(b, wm, rt, m, true); w_end(b);
+    w_local_get(b, 4); w_i32_const(b, '.'); w_i32_eq(b);
     // Local 7 is no longer needed for child records. Use it for scale.
     w_i32_const(b, 0); w_local_set(b, 7);
     w_if(b, WT_VOID);
         json_advance(b); json_digits(b, wm, rt, m, true);
         w_local_get(b, 3); w_local_get(b, 6); w_i32_sub(b); w_local_set(b, 7);
     w_end(b);
-    json_peek(b); w_i32_const(b, 32); w_i32_or(b); w_i32_const(b, 101); w_i32_eq(b);
+    w_local_get(b, 4); w_i32_const(b, 32); w_i32_or(b); w_i32_const(b, 101); w_i32_eq(b);
     w_if(b, WT_VOID);
         json_advance(b); json_peek(b); w_local_tee(b, 4); w_i32_const(b, 43); w_i32_eq(b);
         w_local_get(b, 4); w_i32_const(b, 45); w_i32_eq(b); w_i32_or(b);
