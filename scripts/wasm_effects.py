@@ -140,12 +140,16 @@ class Graph:
                     else None)
 
 
-def compile_graph(cli, target, source, output):
+def compile_wasm(cli, target, source, output):
     result = subprocess.run([cli, "build", target, "--explain", source, "-o", output],
                             stderr=subprocess.PIPE, text=True)
     if result.returncode:
         raise ValueError(result.stderr)
-    return Graph(output, [json.loads(line) for line in result.stderr.splitlines()])
+    return [json.loads(line) for line in result.stderr.splitlines()]
+
+
+def compile_graph(cli, target, source, output):
+    return Graph(output, compile_wasm(cli, target, source, output))
 
 
 if __name__ == "__main__":

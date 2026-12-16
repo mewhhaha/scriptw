@@ -43,7 +43,7 @@ def compare(args, directory, launcher, aot, backend, name, src, expected, target
                 at = start + size
         else:
             details = json.loads(report)
-            for field in ("hits", "misses", "cache_bytes", "code_bytes", "data_bytes"):
+            for field in ("hits", "misses", "cache_bytes", "plan_hit", "plan_bytes", "code_bytes", "data_bytes"):
                 record[field] = details[field]
             if prior is not None:
                 if prior != wasm.read_bytes():

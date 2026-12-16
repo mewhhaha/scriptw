@@ -60,6 +60,11 @@ class LibraryTest(unittest.TestCase):
         self.assertEqual(again, serial[1][0])
         self.assertGreater(stats["hits"], 0)
         self.assertEqual(stats["misses"], 0)
+        self.assertTrue(stats["plan_hit"])
+        for plan in (self.work / "serial").glob("*/*.plan"):
+            plan.write_bytes(b"partial")
+        with self.assertRaisesRegex(ValueError, "invalid relocation plan"):
+            compile_one(1, "serial")
 
     def test_independent_mutable_instances(self):
         js = self.work / "counter.js"

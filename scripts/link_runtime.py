@@ -6,7 +6,10 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from wasm_effects import ROOT, compile_graph
+from types import SimpleNamespace
+import zlib
+
+from wasm_effects import ROOT, Graph, compile_wasm
 
 
 def encode(value):
@@ -50,7 +53,10 @@ def digest(data):
 class Library:
     """Immutable units. The compiler digest covers value layout, runtime ABI and features."""
     def __init__(self, path, compiler, target):
-        self.version = f"wasm3-v1-{target}-{digest(compiler.read_bytes())}"
+        version = hashlib.sha256()
+        for dependency in (compiler, Path(__file__), Path(__file__).with_name("wasm_effects.py")):
+            version.update(hashlib.sha256(dependency.read_bytes()).digest())
+        self.version = f"wasm3-v2-{target}-{version.hexdigest()}"
         self.path = path / self.version
         self.path.mkdir(exist_ok=True, parents=True)
         self.hits = self.misses = 0
@@ -64,6 +70,11 @@ class Library:
                 raise ValueError(f"invalid library unit {key}")
             self.hits += 1
             return cached, key
+        self.publish(path, payload)
+        self.misses += 1
+        return payload, key
+
+    def publish(self, path, payload):
         with tempfile.TemporaryDirectory(dir=self.path) as temp:
             stage = Path(temp) / "unit"
             stage.write_bytes(payload)
@@ -71,9 +82,10 @@ class Library:
                 path.hardlink_to(stage)
             except FileExistsError:
                 if path.read_bytes() != payload:
-                    raise ValueError(f"inconsistent library unit {key}")
-        self.misses += 1
-        return payload, key
+                    raise ValueError(f"inconsistent library unit {path.name}")
+
+
+RELOCATIONS = {"i32.const", "i64.const", "global.get", "global.set", "call_indirect", "return_call_indirect"}
 
 
 def relocate(raw, start, end, ops, indices, library, symbol, signature):
@@ -86,8 +98,7 @@ def relocate(raw, start, end, ops, indices, library, symbol, signature):
         if opcode in ("call", "return_call"):
             value, stop = read(raw, pos + 1)
             binding = encode(indices[value])
-        elif library and opcode in ("i32.const", "i64.const", "global.get", "global.set",
-                                    "call_indirect", "return_call_indirect"):
+        elif library and opcode in RELOCATIONS:
             _, stop = read(raw, pos + 1)
             binding = raw[pos + 1:stop]
         else:
@@ -125,9 +136,34 @@ def relocate_exports(section, indices):
     return bytes(out)
 
 
+def plan_module(graph):
+    # Keep only link-relevant sites. A plan contains no executable bodies.
+    # Absolute positions are valid exclusively for the exact input digest.
+    graph.report()
+    sites = {}
+    helpers = {i for k, i in graph.symbols.items() if k.startswith(("str_", "json_"))}
+    for i, body in graph.ops.items():
+        fields = []
+        for offset, op, *_ in body:
+            if op.startswith(("ref.", "table.")) or "call_ref" in op:
+                raise ValueError("unknown dynamic reference")
+            if op in ("call", "return_call") or (i in helpers and op in RELOCATIONS):
+                fields.append((offset, op))
+        sites[i] = fields
+    return dict(ops=sites, live=graph.live, imports=sorted(graph.imports), symbols=graph.symbols)
+
+
+def load_plan(path, key):
+    package = path.read_bytes()
+    if digest(key.encode() + package[64:]).encode() != package[:64]:
+        raise ValueError("invalid relocation plan")
+    data = json.loads(zlib.decompress(package[64:]))
+    for field in ("ops", "live"):
+        data[field] = {int(i): v for i, v in data[field].items()}
+    return data
+
+
 def link(graph, raw, library):
-    if graph.minimal:
-        return raw, dict(minimal=True, bytes=len(raw))
     sections = {}
     at = 8
     while at < len(raw):
@@ -137,9 +173,6 @@ def link(graph, raw, library):
             raise ValueError(f"unexpected Scriptw section {kind}")
         at = start+size
         sections[kind] = (start, raw[start:at])
-    if any(op.startswith(("ref.", "table.")) or "call_ref" in op
-           for ops in graph.ops.values() for _, op, *_ in ops):
-        raise ValueError("unknown dynamic reference")
     # Keep the entire private table, including callbacks and reflection
     # targets. Order remains stable, so stored function slots stay valid.
     live = sorted(set(graph.imports) | set(graph.live))
@@ -214,8 +247,7 @@ def link(graph, raw, library):
     result = raw[:8] + b"".join(bytes([k])+vector(updates.get(k, v)) for k, (_, v) in sections.items())
     return result, dict(before=len(raw), bytes=len(result), code_bytes=len(new_code),
                         data_bytes=len(updates.get(11, b"")), units=units, data=data_units,
-                        version=library.version, hits=library.hits, misses=library.misses,
-                        cache_bytes=sum(p.stat().st_size for p in library.path.iterdir() if p.is_file()))
+                        version=library.version, hits=library.hits, misses=library.misses)
 
 
 def build(cli, source, target, out, library):
@@ -223,15 +255,33 @@ def build(cli, source, target, out, library):
         raise ValueError("output must differ from source")
     with tempfile.TemporaryDirectory() as work:
         temp = Path(work) / "module.wasm"
-        graph = compile_graph(cli, target, source, temp)
-        graph.report()
+        records = compile_wasm(cli, target, source, temp)
         raw = temp.read_bytes()
-        if library is None:
-            result, report = raw, dict(bytes=len(raw))
+        minimal = any(r["scope"] == "minimal-wasi" for r in records)
+        if library is None or minimal:
+            subprocess.run(["wasm-validate", temp], check=True)
+            out.write_bytes(raw)
+            return dict(minimal=minimal, bytes=len(raw))
+        cache = Library(library, cli.parent.parent/"scriptw-compiler", target)
+        key = digest(raw)
+        path = cache.path / (key + ".plan")
+        reused = path.exists()
+        if reused:
+            plan = load_plan(path, key)
+            expected = plan.pop("output")
         else:
-            result, report = link(graph, raw, Library(library, cli.parent.parent/"scriptw-compiler", target))
+            plan = plan_module(Graph(temp, records))
+        result, report = link(SimpleNamespace(**plan), raw, cache)
+        if reused and digest(result) != expected:
+            raise ValueError("relocation plan produced different output")
         temp.write_bytes(result)
         subprocess.run(["wasm-validate", temp], check=True)
+        if not reused:
+            plan["output"] = digest(result)
+            payload = zlib.compress(json.dumps(plan, separators=(",", ":")).encode())
+            cache.publish(path, digest(key.encode()+payload).encode()+payload)
+        report.update(plan_hit=reused, plan_bytes=path.stat().st_size,
+                      cache_bytes=sum(p.stat().st_size for p in cache.path.iterdir() if p.is_file()))
         out.write_bytes(result)
         return report
 
