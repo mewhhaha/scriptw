@@ -1066,18 +1066,19 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_call(b, rt.fn_mod);
         } else if c == IR_EXP {
             w_call(b, rt.fn_exp);
-        } else if c == IR_SHL {
-            w_call(b, rt.fn_shl);
-        } else if c == IR_SAR {
-            w_call(b, rt.fn_sar);
-        } else if c == IR_SHR {
-            w_call(b, rt.fn_shr);
-        } else if c == IR_BAND {
-            w_call(b, rt.fn_band);
-        } else if c == IR_BOR {
-            w_call(b, rt.fn_bor);
-        } else if c == IR_BXOR {
-            w_call(b, rt.fn_bxor);
+        } else if c >= IR_SHL && c <= IR_BXOR {
+            let helpers: i64[6] = [rt.fn_shl, rt.fn_sar, rt.fn_shr, rt.fn_band, rt.fn_bor, rt.fn_bxor];
+            let kind = c - IR_SHL;
+            let rhs = ir.ops[f.ops_start + i - 2];
+            let literal = rhs.code == IR_NUM && rhs.num > -9223372036854775808.0 && rhs.num < 9223372036854775808.0;
+            w_local_set(b, T1); w_local_set(b, T0);
+            w_bit_guard(b, T0);
+            if !literal && rhs.code != IR_SHR { w_bit_guard(b, T1); w_i32_and(b); }
+            w_if(b, WT_I64);
+                w_bit_operand(b, T0); w_bit_operand(b, T1); w_bit_result(b, kind);
+            w_else(b);
+                w_local_get(b, T0); w_local_get(b, T1); w_call(b, helpers[kind]);
+            w_end(b);
         } else if c >= IR_EQ && c <= IR_GE {
             if c == IR_EQ || c == IR_NE {
                 w_call(b, rt.fn_eq);

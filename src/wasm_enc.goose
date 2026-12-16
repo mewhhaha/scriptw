@@ -244,6 +244,7 @@ fn w_i64_reinterpret_f64(b: u8[>..]&) { b.push(0xBD); }
 fn w_f64_reinterpret_i64(b: u8[>..]&) { b.push(0xBF); }
 fn w_i32_trunc_sat_f64_s(b: u8[>..]&) { b.push(0xFC); b.push(2); }
 fn w_i32_trunc_sat_f64_u(b: u8[>..]&) { b.push(0xFC); b.push(3); }
+fn w_i64_trunc_f64_s(b: u8[>..]&) { b.push(0xB0); }
 fn w_i64_trunc_sat_f64_s(b: u8[>..]&) { b.push(0xFC); b.push(6); }
 fn w_i64_trunc_sat_f64_u(b: u8[>..]&) { b.push(0xFC); b.push(7); }
 

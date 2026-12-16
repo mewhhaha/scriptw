@@ -1311,6 +1311,29 @@ fn w_f64_to_i32_es(b: u8[>..]&, rt: const RtPlan&) {
     w_i32_wrap_i64(b);
 }
 
+// Wasm shifts already mask the right operand to five bits.
+fn w_bit_result(b: u8[>..]&, op_kind: i64) {
+    if op_kind == 0 { w_i32_shl(b); w_f64_convert_i32_s(b); }
+    else if op_kind == 1 { w_i32_shr_s(b); w_f64_convert_i32_s(b); }
+    else if op_kind == 2 { w_i32_shr_u(b); w_f64_convert_i32_u(b); }
+    else if op_kind == 3 { w_i32_and(b); w_f64_convert_i32_s(b); }
+    else if op_kind == 4 { w_i32_or(b); w_f64_convert_i32_s(b); }
+    else { w_i32_xor(b); w_f64_convert_i32_s(b); }
+    w_i64_reinterpret_f64(b);
+}
+
+// The ordered comparison also rejects all NaN-boxed tags, NaNs and
+// infinities. Truncation then wrapping preserves the low 32 bits.
+fn w_bit_guard(b: u8[>..]&, slot: i64) {
+    w_local_get(b, slot); w_f64_reinterpret_i64(b); w_f64_abs(b);
+    w_f64_const(b, 9223372036854775808.0); w_f64_lt(b);
+}
+
+fn w_bit_operand(b: u8[>..]&, slot: i64) {
+    w_local_get(b, slot); w_f64_reinterpret_i64(b);
+    w_i64_trunc_f64_s(b); w_i32_wrap_i64(b);
+}
+
 fn emit_rt_bit_binop(wm: WasmModule&, rt: const RtPlan&, fidx: i64, op_kind: i64) {
     // op_kind: 0=shl, 1=sar, 2=shr, 3=band, 4=bor, 5=bxor
     var b: u8[>..] = [];
@@ -1336,13 +1359,7 @@ fn emit_rt_bit_binop(wm: WasmModule&, rt: const RtPlan&, fidx: i64, op_kind: i64
     }
     w_local_get(b, 0); w_call(b, rt.fn_to_num); w_f64_to_i32_es(b, rt);
     w_local_get(b, 1); w_call(b, rt.fn_to_num); w_f64_to_i32_es(b, rt);
-    if op_kind == 0 { w_i32_const(b, 31); w_i32_and(b); w_i32_shl(b); w_f64_convert_i32_s(b); }
-    else if op_kind == 1 { w_i32_const(b, 31); w_i32_and(b); w_i32_shr_s(b); w_f64_convert_i32_s(b); }
-    else if op_kind == 2 { w_i32_const(b, 31); w_i32_and(b); w_i32_shr_u(b); w_f64_convert_i32_u(b); }
-    else if op_kind == 3 { w_i32_and(b); w_f64_convert_i32_s(b); }
-    else if op_kind == 4 { w_i32_or(b); w_f64_convert_i32_s(b); }
-    else { w_i32_xor(b); w_f64_convert_i32_s(b); }
-    w_call(b, rt.fn_box_f64);
+    w_bit_result(b, op_kind);
     wm_set_func_body(wm, fidx, 0, 0, 0, b[..]);
 }
 

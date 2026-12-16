@@ -2199,6 +2199,26 @@ print(JSON.stringify(out), parts[7 % parts.length].slice(1));
         False,
     ),
     (
+        "bitwise_numeric_guards_and_order",
+        """
+        let order = "";
+        const values = [0, -0, 0.9, -0.9, 1, -1, 31, 32, 33, NaN, Infinity, -Infinity,
+          2147483647, 2147483648, -2147483649, 4294967295, 4294967296, 4294967297,
+          -4294967297, 2**53, 2**63 - 1024, 2**63, 2**63 + 2048, -(2**63), -(2**63) - 2048,
+          Number.MAX_VALUE, true, undefined, "4294967297", 1n, -2n, Symbol("s"),
+          {valueOf(){order+="L";return 7.5}},
+          {valueOf(){order+="R";return -3}},
+          {valueOf(){order+="X";throw new TypeError("stop")}}];
+        const ops = [(a,b)=>a<<b, (a,b)=>a>>b, (a,b)=>a>>>b, (a,b)=>a&b, (a,b)=>a|b, (a,b)=>a^b];
+        for (const op of ops) for (const a of values) for (const b of values) {
+          order = "";
+          try { const r = op(a,b); print(typeof r, String(r), order); }
+          catch (e) { print(e.name, order); }
+        }
+        """,
+        False,
+    ),
+    (
         "strict_tail_guard_evaluated_callee_and_environment",
         """
         "use strict";
