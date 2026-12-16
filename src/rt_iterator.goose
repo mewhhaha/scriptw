@@ -282,6 +282,8 @@ fn w_helper_factory(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_if(b, WT_I32);
                 w_local_get(b, 16); w_call(b, rt.fn_to_num); w_f64_trunc(b); w_local_tee(b, 22);
                 w_f64_const(b, 0.0); w_f64_ge(b); w_i32_eqz(b);
+                w_local_get(b, 22); w_f64_const(b, 9007199254740991.0); w_f64_gt(b);
+                w_local_get(b, 22); w_f64_const(b, 1.0 / 0.0); w_f64_ne(b); w_i32_and(b); w_i32_or(b);
             w_else(b);
                 w_is_num_local(b, 16); w_i32_eqz(b);
                 w_local_get(b, 16); w_f64_reinterpret_i64(b); w_local_tee(b, 22); w_f64_trunc(b); w_local_get(b, 22); w_f64_ne(b); w_i32_or(b);

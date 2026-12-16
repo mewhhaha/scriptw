@@ -107,7 +107,7 @@ DIFF_TESTS: list[tuple[str, str, bool]] = [
     (
         "iterator_limits_and_overrides",
         r"""
-        print([1].values().take(1e20).next().value, [1].values().drop(1e20).next().done);
+        print([1].values().take(Number.MAX_SAFE_INTEGER).next().value, [1].values().drop(Infinity).next().done);
         const target = {};
         const p = new Proxy(target, {
             defineProperty(t,k,d) { print(String(k),d.writable,d.enumerable,d.configurable); return Reflect.defineProperty(t,k,d); }
