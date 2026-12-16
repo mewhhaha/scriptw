@@ -187,7 +187,7 @@ fn opt_record_op_needs(m: const Model&, ir: IrModule&, op: IrOp) {
         ir.needs |= NEED_ARR | NEED_OBJ | NEED_STR | NEED_HEAP | NEED_REALM | NEED_EXN;
     } else if c >= IR_MODULE_REGISTER && c <= IR_DYNAMIC_IMPORT {
         ir.needs |= NEED_FUNC | NEED_OBJ | NEED_ARR | NEED_STR | NEED_HEAP | NEED_REALM | NEED_EXN;
-    } else if c == IR_SET_RECEIVER || c == IR_RESOURCE_BEGIN || c == IR_RESOURCE_ADD || c == IR_RESOURCE_END || c == IR_SOURCE_LIST || c == IR_CLOSURE || c == IR_ITER_STEP || c == IR_CALL || c == IR_CALL_SPREAD || c == IR_NEW || c == IR_NEW_SPREAD || c == IR_CLASS_INIT || c == IR_SUPER_CALL || c == IR_SUPER_CALL_SPREAD {
+    } else if c == IR_SET_RECEIVER || c == IR_RESOURCE_BEGIN || c == IR_RESOURCE_ADD || c == IR_RESOURCE_END || c == IR_SOURCE_LIST || c == IR_CLOSURE || c == IR_ARROW_ENV || c == IR_CALL_DIRECT || c == IR_ARRAY_CALL || c == IR_ITER_STEP || c == IR_CALL || c == IR_CALL_SPREAD || c == IR_NEW || c == IR_NEW_SPREAD || c == IR_CLASS_INIT || c == IR_SUPER_CALL || c == IR_SUPER_CALL_SPREAD {
         ir.needs |= NEED_FUNC | NEED_OBJ | NEED_ARR | NEED_STR | NEED_HEAP | NEED_REALM | NEED_EXN;
     } else if c == IR_TRY_BEGIN || c == IR_THROW || c == IR_CHECK_TDZ {
         ir.needs |= NEED_EXN | NEED_WASI_WRITE | NEED_WASI_EXIT | NEED_STR | NEED_HEAP;
@@ -490,6 +490,286 @@ fn opt_async_services(m: const Model&, ir: IrModule&, host: bool) {
     }
 }
 
+// A local is eligible only when its sole definition dominates every use
+// in the same straight-line region. A captured or implicitly used slot is
+// never a private temporary, even if it has no explicit local.get.
+struct PrivateSlot {
+    initial: i64 = -1,
+    defined: i64 = -1,
+    needs_init: bool = false,
+    store: i64 = -1,
+    last: i64 = -1,
+    shared: bool = false,
+}
+struct LocalRead {
+    pos: i64 = 0,
+    prev: i64 = -1,
+}
+
+// An entry-block store dominates the whole function. For other stores
+// we require a read in the very same block. Wasm's zero is not JS undefined.
+fn opt_implicit_use(slot: PrivateSlot&, start: i64) {
+    slot.shared = true;
+    if slot.defined < start { slot.needs_init = true; }
+}
+
+fn opt_local_uses(ir: IrModule&, f: IrFunc, slots: PrivateSlot[>..]&, reads: LocalRead[>..]&) {
+    slots.resize(f.local_count, PrivateSlot {});
+    var start = f.ops_start;
+    let end = start + f.ops_len;
+    if f.this_cell >= 0 { opt_implicit_use(slots[f.this_cell], start); }
+    if f.derived_this >= 0 { opt_implicit_use(slots[f.derived_this], start); }
+    for i in f.ops_len {
+        let pos = f.ops_start + i;
+        let op = ir.ops[pos];
+        let c = op.code;
+        if c == IR_LOCAL_SET || c == IR_LOCAL_TEE {
+            if slots[op.a].defined != end {
+                slots[op.a].defined = if start == f.ops_start { end } else { pos };
+            }
+        }
+        if c == IR_LOCAL_GET {
+            if slots[op.a].defined < start { slots[op.a].needs_init = true; }
+            if slots[op.a].store < start || op.b != 0 { slots[op.a].shared = true; }
+            if !slots[op.a].shared {
+                reads.push(LocalRead { pos: pos, prev: slots[op.a].last });
+                slots[op.a].last = reads.len - 1;
+            }
+        } else if c == IR_LOCAL_SET {
+            if slots[op.a].store >= 0 || op.b != 0 { slots[op.a].shared = true; }
+            if i == 0 || (ir.ops[pos-1].code != IR_TDZ_VAL && ir.ops[pos-1].code != IR_UNDEF) {
+                slots[op.a].store = pos;
+            } else {
+                slots[op.a].initial = pos;
+            }
+        } else if c == IR_LOCAL_TEE || c == IR_CELL_GET || c == IR_CELL_SET ||
+                  c == IR_ITER_STEP || c == IR_TRY_BEGIN || (c == IR_EVAL_UNMATCHED && op.a >= 0) {
+            opt_implicit_use(slots[op.a], start);
+        } else if c == IR_CLOSURE {
+            if op.b > 0 { opt_implicit_use(slots[op.b-1], start); }
+            if op.c < 0 { opt_implicit_use(slots[-op.c-1], start); }
+            let target = ir.funcs[op.a];
+            for j in target.upval_len {
+                let uv = ir.upvals[target.upval_start+j];
+                if uv.from_local && uv.parent_idx >= 0 { opt_implicit_use(slots[uv.parent_idx], start); }
+            }
+        } else if c == IR_SET_FIELD_KEY || c == IR_MAP_ARG {
+            opt_implicit_use(slots[op.b], start);
+        } else if c == IR_SOURCE_ENTER || c == IR_SOURCE_PROTO {
+            opt_implicit_use(slots[op.b], start);
+            if c == IR_SOURCE_PROTO || op.a == SOURCE_SHADOW { opt_implicit_use(slots[op.c], start); }
+        } else if c == IR_SOURCE_MATCH && op.c > 0 {
+            opt_implicit_use(slots[op.c-1], start);
+        } else if (c == IR_PROPERTY_KEY || c == IR_ADD) && op.a > 0 {
+            opt_implicit_use(slots[op.a-1], start);
+        }
+        if op.a >= PRIVATE_KEY && (op.a & 1) == 0 &&
+           (c == IR_STR || c == IR_PROP_GET || c == IR_PROP_SET || c == IR_DEF_PROP) {
+            opt_implicit_use(slots[(op.a & (PRIVATE_KEY-1)) >> 1], start);
+        }
+        if c >= IR_BLOCK && c <= IR_RETURN { start = pos + 1; }
+    }
+    ir.funcs[f.id].init_start = ir.init_slots.len;
+    for i in slots.len {
+        let slot = slots[i];
+        if slot.needs_init { ir.init_slots.push(i); }
+        // Every use follows the real store. The preceding undefined or
+        // TDZ value cannot be observed, even by a nested function.
+        if !slot.shared && slot.initial >= 0 && slot.store > slot.initial {
+            ir.ops[slot.initial-1] = IrOp {};
+            ir.ops[slot.initial] = IrOp {};
+        }
+    }
+    ir.funcs[f.id].init_count = ir.init_slots.len - ir.funcs[f.id].init_start;
+}
+
+// Track only expressions that cannot reach beneath their operands. Unknown
+// operations, control edges and shuffles terminate the proof. Bound the
+// lookahead so deeply nested input takes linear compilation time.
+fn opt_expr_depth(op: IrOp, depth: i64) -> i64 {
+    let c = op.code;
+    if (c >= IR_UNDEF && c <= IR_REGEX) || c == IR_LOCAL_GET || c == IR_UPVAL_GET ||
+       c == IR_CELL_GET || c == IR_GLOBAL_GET || c == IR_THIS || c == IR_ARG_GET ||
+       c == IR_CLOSURE || c == IR_ARROW_ENV || c == IR_NEW_OBJ || c == IR_NEW_ARR { return depth + 1; }
+    if depth < 1 { return -1; }
+    if c == IR_CHECK_TDZ || c == IR_PROP_GET || c == IR_LOCAL_TEE ||
+       (c >= IR_NEG && c <= IR_DEC_VAL) { return depth; }
+    if depth >= 2 && ((c >= IR_ADD && c <= IR_INSTANCEOF) || c == IR_ELEM_GET ||
+       c == IR_ARR_PUSH || c == IR_DEF_PROP) { return depth - 1; }
+    if (c == IR_CALL || c == IR_CALL_DIRECT || c == IR_ARRAY_CALL) && depth >= op.a + 2 {
+        return depth - op.a - 1;
+    }
+    return -1;
+}
+
+fn opt_after_read(ir: const IrModule&, pos: i64, end: i64) -> i64 {
+    if pos + 1 < end && ir.ops[pos+1].code == IR_CHECK_TDZ { return pos + 2; }
+    return pos + 1;
+}
+
+fn opt_field(ir: const IrModule&, obj: IrOp, read: IrOp) -> i64 {
+    if read.code == IR_PROP_GET && read.c == 0 {
+        for j in obj.c { if ir.record_keys[obj.b+j] == read.a { return j; } }
+    }
+    return -1;
+}
+
+// Replace a fresh literal by its used values. Keep all initializers in
+// order, including ones whose values are discarded or whose coercion throws.
+fn opt_private_record(ir: IrModule&, f: IrFunc, pos: i64, slots: const PrivateSlot[:], reads: const LocalRead[:]) {
+    let obj = ir.ops[pos];
+    let end = f.ops_start + f.ops_len;
+    var defs: i64[16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    var locals: i64[16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    var p = pos + 1;
+    for j in obj.c {
+        locals[j] = -1;
+        var depth: i64 = 0;
+        while p < end && p - pos <= 128 {
+            let op = ir.ops[p];
+            p += 1;
+            if depth == 1 && op.code == IR_DEF_PROP && op.c == 1 && op.a == ir.record_keys[obj.b+j] {
+                defs[j] = p-1;
+                break;
+            }
+            depth = opt_expr_depth(op, depth);
+            if depth < 0 { return; }
+        }
+        if p >= end || p - pos > 128 { return; }
+    }
+    let use_op = ir.ops[p];
+    var last: i64 = -1;
+    var count: i64 = 0;
+    if use_op.code == IR_LOCAL_SET {
+        let slot = slots[use_op.a];
+        if slot.shared || slot.store != p { return; }
+        last = slot.last;
+        var k = last;
+        while k >= 0 {
+            let read = opt_after_read(ir, reads[k].pos, end);
+            if read >= end { return; }
+            let j = opt_field(ir, obj, ir.ops[read]);
+            if j < 0 { return; }
+            if locals[j] < 0 {
+                locals[j] = if count == 0 { use_op.a } else { ir.funcs[f.id].local_count + count - 1 };
+                count += 1;
+            }
+            k = reads[k].prev;
+        }
+        if count > 1 {
+            if ir.funcs[f.id].local_count + count - 1 > GC_LOOP_LOCALS { return; }
+            ir.funcs[f.id].local_count += count - 1;
+        }
+        ir.ops[p] = IrOp {};
+    } else {
+        let j = opt_field(ir, obj, use_op);
+        if j < 0 || ir.funcs[f.id].local_count >= GC_LOOP_LOCALS { return; }
+        locals[j] = ir.funcs[f.id].local_count;
+        ir.funcs[f.id].local_count += 1;
+        ir.ops[p] = IrOp { code: IR_LOCAL_GET, a: locals[j] };
+    }
+    ir.ops[pos] = IrOp {};
+    for j in obj.c {
+        ir.ops[defs[j]] = if locals[j] < 0 { IrOp { code: IR_POP } } else { IrOp { code: IR_LOCAL_SET, a: locals[j] } };
+    }
+    while last >= 0 {
+        let get = reads[last].pos;
+        let read = opt_after_read(ir, get, end);
+        let field = opt_field(ir, obj, ir.ops[read]);
+        ir.ops[get] = IrOp { code: IR_LOCAL_GET, a: locals[field] };
+        if read == get + 2 { ir.ops[get+1] = IrOp {}; }
+        ir.ops[read] = IrOp {};
+        last = reads[last].prev;
+    }
+}
+
+fn opt_direct_use(ir: const IrModule&, pos: i64, end: i64, arity: i64) -> i64 {
+    if pos >= end || ir.ops[pos].code != IR_UNDEF { return -1; }
+    var depth: i64 = 0;
+    var p = pos + 1;
+    while p < end && p - pos <= 64 {
+        let op = ir.ops[p];
+        if op.code == IR_CALL && op.a == depth && depth <= arity { return p; }
+        depth = opt_expr_depth(op, depth);
+        if depth < 0 { return -1; }
+        p += 1;
+    }
+    return -1;
+}
+
+// A method name only selects sites worth guarding. The runtime verifies
+// the actual builtin, realm and absence of forwarding before passing an
+// environment to the shared array algorithm. Keep the second argument
+// simple so deferring allocation cannot cross user code.
+fn opt_array_arrow(m: const Model&, ir: IrModule&, f: IrFunc, pos: i64) -> bool {
+    if pos < f.ops_start + 2 || ir.ops[pos].c != 0 || ir.ops[pos-1].code != IR_LOCAL_GET { return false; }
+    let prop = ir.ops[pos-2];
+    if prop.code != IR_PROP_GET || prop.a >= PRIVATE_KEY || prop.c != 0 { return false; }
+    let key = model_atom_bytes(m, prop.a);
+    if key != "map" && key != "filter" && key != "reduce" && key != "reduceRight" &&
+       key != "forEach" && key != "find" && key != "findIndex" && key != "some" &&
+       key != "every" && key != "findLast" && key != "findLastIndex" { return false; }
+    var call = pos + 1;
+    let c = ir.ops[call].code;
+    if (c >= IR_UNDEF && c <= IR_STR) || c == IR_LOCAL_GET || c == IR_CELL_GET || c == IR_UPVAL_GET { call += 1; }
+    if call >= f.ops_start + f.ops_len || ir.ops[call].code != IR_CALL ||
+       ir.ops[call].a != call - pos || ir.ops[call].c != 0 { return false; }
+    ir.ops[call].code = IR_ARRAY_CALL;
+    ir.ops[call].b = ir.ops[pos].a;
+    ir.ops[pos].code = IR_ARROW_ENV;
+    return true;
+}
+
+fn opt_private_arrow(m: const Model&, ir: IrModule&, f: IrFunc, pos: i64, slots: const PrivateSlot[:], reads: const LocalRead[:]) {
+    let end = f.ops_start + f.ops_len;
+    let op = ir.ops[pos];
+    let tf = ir.funcs[op.a];
+    if pos + 1 >= end || op.b != 0 || op.c < 0 || tf.mapped_args || tf.name_atom >= 0 ||
+       (tf.flags & (FN_ARROW | FN_ASYNC | FN_GEN | FN_CONSTRUCTOR)) != FN_ARROW { return; }
+    if opt_array_arrow(m, ir, f, pos) { return; }
+    let use_op = ir.ops[pos+1];
+    if use_op.code == IR_LOCAL_SET {
+        let slot = slots[use_op.a];
+        if slot.shared || slot.store != pos+1 || slot.last < 0 { return; }
+        let arity = ir_fast_arity(ir, op.a);
+        var calls: i64[>..] = [];
+        var k = slot.last;
+        while k >= 0 {
+            let call = opt_direct_use(ir, opt_after_read(ir, reads[k].pos, end), end, arity);
+            if call < 0 { return; }
+            calls.push(call);
+            k = reads[k].prev;
+        }
+        for call in calls {
+            ir.ops[call].code = IR_CALL_DIRECT;
+            ir.ops[call].b = op.a;
+        }
+    } else if use_op.code == IR_UNDEF {
+        let call = opt_direct_use(ir, pos+1, end, ir_fast_arity(ir, op.a));
+        if call < 0 { return; }
+        ir.ops[call].code = IR_CALL_DIRECT;
+        ir.ops[call].b = op.a;
+    } else { return; }
+    ir.ops[pos].code = IR_ARROW_ENV;
+}
+
+fn opt_private_values(m: const Model&, ir: IrModule&, fid: i64) {
+    let f = ir.funcs[fid];
+    if f.ops_len == 0 || (f.flags & (FN_ASYNC | FN_GEN)) != 0 { return; }
+    var slots: PrivateSlot[>..] = [];
+    var reads: LocalRead[>..] = [];
+    opt_local_uses(ir, f, slots, reads);
+    for i in f.ops_len {
+        let pos = f.ops_start + i;
+        let op = ir.ops[pos];
+        if op.code == IR_NEW_OBJ && op.c > 0 {
+            opt_private_record(ir, f, pos, slots[..], reads[..]);
+        } else if op.code == IR_CLOSURE && (ir.funcs[op.a].flags & FN_ARROW) != 0 {
+            opt_private_arrow(m, ir, f, pos, slots[..], reads[..]);
+        }
+    }
+}
+
 fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool, test_host: bool) {
     // 1. Fold constants & peepholes into a fresh op stream.
     var new_ops: IrOp[>..] = [];
@@ -498,7 +778,11 @@ fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool, test_host: bool) {
     }
     ir.ops.clear();
     for op in new_ops { ir.ops.push(op); }
-    for fid in ir.funcs.len { opt_mark_tail_calls(ir, fid); }
+    ir.init_slots.clear();
+    for fid in ir.funcs.len {
+        opt_mark_tail_calls(ir, fid);
+        opt_private_values(m, ir, fid);
+    }
 
     // 2. Compute exact runtime capability bitmask & intern static strings.
     ir.needs = 0;
@@ -507,12 +791,14 @@ fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool, test_host: bool) {
     // Always reserve index 0 for empty string if any strings are used.
     let _ = ir_intern_str_atom(ir, m, ATOM_EMPTY);
 
+    var records = false;
     for f in ir.funcs {
         if f.name_atom >= 0 { let _ = ir_intern_str_atom(ir, m, f.name_atom); }
         var next = f.ops_start;
         for i in f.ops_len {
             let pos = f.ops_start + i;
             opt_record_op_needs(m, ir, ir.ops[pos]);
+            if ir.ops[pos].code == IR_NEW_OBJ && ir.ops[pos].c > 0 { records = true; }
             if pos < next || ir.ops[pos].code != IR_LOCAL_TEE { continue; }
             next = pos;
             while next + 10 <= f.ops_start + f.ops_len && opt_split_join(m, ir, next) { next += 10; }
@@ -522,6 +808,7 @@ fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool, test_host: bool) {
             if next - pos >= 12 { opt_replacements(m, ir, pos, next, true); }
         }
     }
+    if !records { ir.record_keys.clear(); }
     // Shared empty bodies are reachable only through a constructor.
     // They alone must not force a runtime into a print-only module.
     if ir.funcs.len > 1 && ir.empty_constructors != 1 {

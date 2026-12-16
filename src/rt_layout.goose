@@ -69,7 +69,6 @@ const GC_WEAK_COLLECTION: i64 = 7;
 const GC_BUDGET: i64 = 8388608;
 // Recycle loop temporaries sooner. Job boundaries retain their own budget.
 const GC_LOOP_BUDGET: i64 = 2097152;
-const GC_LOOP_LOCALS: i64 = 1024;
 const GC_BIN_MAX: i64 = 512;
 // Exact sizes through 512 bytes, then 64 classes per binary magnitude.
 const GC_LARGE_BASE: i64 = GC_BIN_MAX / 2 + 4;
@@ -1252,6 +1251,8 @@ root struct RtPlan {
     fn_expand_record: i64 = -1,
     fn_new_record: i64 = -1,
     fn_record_field: i64 = -1,
+    fn_callback_call: i64 = -1,
+    fn_array_callbacks: i64 = -1,
     fn_array_bound: i64 = -1,
     fn_array_species: i64 = -1,
     fn_new_arr: i64 = -1,
@@ -1443,6 +1444,7 @@ root struct RtPlan {
     empty_constructors: i64 = -1,
     js_table_slots: i64[>..] = [],
     // Direct register-arg fast-entry Wasm function index (-1 if ineligible) & arity (0..4).
+    direct_cell: bool[>..] = [],
     js_fast_funcs: i64[>..] = [],
     js_fast_arity: i64[>..] = [],
     // O(1) inline cache globals (mut i32 property index on g_global_obj) indexed by atom ID (-1 if uncached).

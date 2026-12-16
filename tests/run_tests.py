@@ -1720,6 +1720,95 @@ print(sum);
         False,
     ),
     (
+        "private_record_order_and_escape",
+        """
+const log = [];
+function mark(x) { log.push(x); if (x === 9) throw x; return x; }
+function project(i) {
+    const row = {left:mark(i), ignored:mark(i+1), right:mark(i+2)};
+    return row.right + row.left + row.right;
+}
+print(project(2), ({a:mark(5), b:mark(6)}).a);
+try { project(8); } catch (e) { print(e, log.join(",")); }
+try { const early = {x:early.x}; print(early.x); } catch (e) { print(e.name); }
+function conditional(flag) { if (flag) var row = {x:4}; return row.x; }
+try { conditional(false); } catch (e) { print(e.name); }
+function read() { return this.value; }
+const row = {read, value:3};
+const alias = row;
+alias.value += 2;
+print(row.read(), row.value);
+const inherited = {a:1};
+Object.prototype.extra = 6;
+print(inherited.extra);
+delete Object.prototype.extra;
+""",
+        False,
+    ),
+    (
+        "arrow_cells_calls_and_escape",
+        """
+function calls(x) {
+    "use strict";
+    const step = (a,b=2) => (x+=a*b);
+    const first = step(3);
+    return first + step(1,step(2));
+}
+function tail(x) { "use strict"; return (a=>a+x)(3); }
+print(calls(1), tail(8));
+function make(x) {
+    const add = a => () => x+=a;
+    const one = add(1), two = add(2);
+    return [one,two,()=>x];
+}
+const [a,b,get] = make(4);
+print(a(), b(), a(), get());
+let h = x => x+1;
+print(h(1)); h = x => x+2; print(h(1));
+function take(f) { return f; }
+const fn = x=>x;
+print(take(fn) === fn, fn.name, fn.length, fn(7));
+function tag(strings) { return () => strings; }
+function factory() { return () => tag`text`; }
+const tagged = factory();
+print(tagged()() === tagged()());
+""",
+        False,
+    ),
+    (
+        "array_callback_identity_and_reentry",
+        """
+const saved = [];
+function capture(cb, init) {
+    saved.push(cb);
+    return [cb.name, cb.length, cb(init), arguments.length].join(":");
+}
+function invoke(obj, x) { return obj.reduce(y=>x+y, 2); }
+print(invoke({reduce:capture}, 10), invoke({reduce:capture}, 20));
+print(saved[0] !== saved[1], saved[0](7), saved[1](7));
+const proxy = new Proxy(Array.prototype.map, {
+    apply(t, receiver, args) { saved.push(args[0]); return Reflect.apply(t,receiver,args); }
+});
+const values = [1,2,3];
+values.map = proxy;
+print(values.map(x=>x+5).join(","), saved[2](8));
+delete values.map;
+const other = {map:Array.prototype.map.bind(values)};
+print(other.map(v=>v*3).join(","));
+const nested = values.map((x,i,src) => src.filter(y=>y>x).reduce((a,b)=>a+b,i));
+print(nested.join(","));
+try { values.forEach(x=>{ if (x===2) throw x; }); } catch(e) { print(e); }
+print(values.map(x=>x+1).join(","));
+let called = 0;
+class List extends Array {
+    static get [Symbol.species]() { called++; return Array; }
+}
+const list = new List(2,4,6);
+print(list.map((v,i,a)=>{ if (!i) delete a[1]; return v; }).join(","),called);
+""",
+        False,
+    ),
+    (
         "closures_recursion_and_for_let",
         """
 function fib(n) {

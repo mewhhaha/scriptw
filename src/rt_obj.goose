@@ -3375,7 +3375,7 @@ fn emit_rt_order_keys(wm: WasmModule&, rt: const RtPlan&) {
 
 // Call fn 17 with receiver 16, item 20, index 5 (typed) or 23 and object 1.
 // Reductions (13) prepend accumulator 18. Return value in 15.
-fn w_indexed_callback(b: u8[>..]&, rt: const RtPlan&, typed: bool) {
+fn w_indexed_callback(b: u8[>..]&, rt: const RtPlan&, typed: bool, direct: bool) {
     w_global_get(b, rt.g_arg_sp); w_local_tee(b, 11); w_local_set(b, 14);
     w_local_get(b, 13); w_if(b, WT_VOID);
         w_local_get(b, 11); w_local_get(b, 18); w_i64_store(b, 0);
@@ -3387,7 +3387,18 @@ fn w_indexed_callback(b: u8[>..]&, rt: const RtPlan&, typed: bool) {
     w_call(b, rt.fn_box_f64); w_i64_store(b, 8);
     w_local_get(b, 14); w_local_get(b, 1); w_i64_store(b, 16);
     w_local_get(b, 14); w_i32_const(b, 24); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
+    if direct {
+        w_local_get(b, 4); w_i64_eqz(b); w_if(b, WT_I64);
+    }
     w_local_get(b, 17); w_local_get(b, 16); w_local_get(b, 11); w_local_get(b, 13); w_i32_const(b, 3); w_i32_add(b);
-    w_i64_const(b, JS_UNDEF); w_call(b, rt.fn_call); w_local_set(b, 15);
+    w_i64_const(b, JS_UNDEF); w_call(b, rt.fn_call);
+    if direct {
+        w_else(b);
+            w_local_get(b, 17); w_i32_wrap_i64(b); w_local_get(b, 16); w_local_get(b, 11);
+            w_local_get(b, 13); w_i32_const(b, 3); w_i32_add(b); w_i64_const(b, JS_UNDEF);
+            w_local_get(b, 4); w_i32_wrap_i64(b); w_call_indirect(b, rt.ty_js_fn, 0);
+        w_end(b);
+    }
+    w_local_set(b, 15);
     w_local_get(b, 11); w_global_set(b, rt.g_arg_sp);
 }

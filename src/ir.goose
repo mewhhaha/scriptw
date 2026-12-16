@@ -154,6 +154,9 @@ const IR_OBJ_REST: i64 = 100;   // [src, excluded_arr] -> [rest_obj]
 // Functions, closures, calls, classes.
 const IR_CLOSURE: i64 = 105;    // a = fid, b = 0 (plain), -1 (class constructor), or home local + 1, c = atom + 1, 0 for function name or -(local + 1) for computed key
 const IR_CALL: i64 = 106;       // a = argc, b = target hint, c = tail position; stack: [callee, this_val, arg0..argN-1] -> [res]
+const IR_ARROW_ENV: i64 = 193; // a = arrow fid, produces just the private environment
+const IR_CALL_DIRECT: i64 = 194; // IR_CALL with a proven environment and exact fid in b
+const IR_ARRAY_CALL: i64 = 195; // guarded method call with callback environment, b = arrow fid
 const IR_CALL_SPREAD: i64 = 107;// stack: [callee, this_val, args_arr] -> [res]
 const IR_NEW: i64 = 108;        // a = argc; stack: [callee, arg0..argN-1] -> [obj]
 const IR_NEW_SPREAD: i64 = 109; // stack: [callee, args_arr] -> [obj]
@@ -241,7 +244,12 @@ struct IrOp {
     num: f64 = 0.0,
 }
 
+// Do not introduce scalar temporaries that disable loop GC checkpoints.
+const GC_LOOP_LOCALS: i64 = 1024;
+
 struct IrFunc {
+    init_start: i64 = 0,
+    init_count: i64 = -1, // -1 initializes every local for suspended frames
     derived_this: i64 = -1,
     this_cell: i64 = -1,
     super_this_uv: i64 = -1,
@@ -280,6 +288,7 @@ struct IrReplacement {
 }
 
 root struct IrModule {
+    init_slots: i64[>..] = [],
     replacements: IrReplacement[>..] = [],
     empty_constructors: i64 = -1,
     record_keys: i64[>..] = [],
@@ -320,6 +329,27 @@ fn ir_intern_str_atom(ir: IrModule&, m: const Model&, atom: i64) -> i64 {
     ir.str_atoms.push(atom);
     ir.atom_to_str_idx[atom] = idx;
     return idx;
+}
+
+// Analyze whether IrFunc `fid` is eligible for direct register-arg fast entry (returns fast_arity 0..4, or -1 if ineligible).
+fn ir_fast_arity(ir: const IrModule&, fid: i64) -> i64 {
+    if fid == 0 { return -1; }
+    let f = ir.funcs[fid];
+    if (f.flags & (FN_GEN | FN_ASYNC | FN_CONSTRUCTOR)) != 0 { return -1; }
+    if f.arity > 4 { return -1; }
+    var max_arg: i64 = f.arity - 1;
+    for i in f.ops_len {
+        let op = ir.ops[f.ops_start + i];
+        let c = op.code;
+        if c == IR_ARG_COUNT || c == IR_REST_ARR || c == IR_ARGUMENTS_OBJ || c == IR_NEW_TARGET {
+            return -1;
+        }
+        if c == IR_ARG_GET {
+            if op.a >= 4 { return -1; }
+            if op.a > max_arg { max_arg = op.a; }
+        }
+    }
+    return max_arg + 1;
 }
 
 fn ir_op_name(code: i64) -> const u8[:] {
@@ -463,6 +493,9 @@ fn ir_op_name(code: i64) -> const u8[:] {
     if code == IR_PROPERTY_KEY { return "property_key"; }
     if code == IR_OBJ_REST { return "obj.rest"; }
     if code == IR_CLOSURE { return "closure"; }
+    if code == IR_ARROW_ENV { return "arrow.env"; }
+    if code == IR_CALL_DIRECT { return "call.direct"; }
+    if code == IR_ARRAY_CALL { return "call.array"; }
     if code == IR_CALL { return "call"; }
     if code == IR_CALL_SPREAD { return "call.spread"; }
     if code == IR_NEW { return "new"; }

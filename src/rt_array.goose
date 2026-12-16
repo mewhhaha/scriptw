@@ -228,15 +228,70 @@ fn w_array_result_item(b: u8[>..]&, rt: const RtPlan&, index: i64, val: i64) {
     w_end(b);
 }
 
+fn w_is_array_callback(b: u8[>..]&, id: i64) {
+    w_local_get(b, id); w_i32_const(b, BI_ARR_MAP); w_i32_sub(b); w_i32_const(b, BI_ARR_EVERY - BI_ARR_MAP); w_i32_le_u(b);
+    for kind in [BI_ARR_FIND_LAST, BI_ARR_FIND_LAST_INDEX] {
+        w_local_get(b, id); w_i32_const(b, kind); w_i32_eq(b); w_i32_or(b);
+    }
+}
+
+// (callee, receiver, environment, second, slot, arity, argc). A replaced,
+// bound, foreign or proxied method must receive a fresh, observable arrow.
+// The intrinsic consumes its callback synchronously and never publishes it.
+fn emit_callback_call(wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    var b: u8[>..] = [];
+    w_global_get(b, rt.g_arg_sp); w_local_tee(b, 7);
+    w_i32_const(b, 16); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
+    w_local_get(b, 7); w_local_get(b, 3); w_i64_store(b, 8);
+    w_block(b, WT_I64);
+        w_block(b, WT_VOID);
+            w_has_tag_local(b, 0, TAG_FN); w_i32_eqz(b); w_br_if(b, 0);
+            w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 8);
+            w_i32_load(b, 0); w_i32_const(b, OK_FN); w_i32_ne(b); w_br_if(b, 0);
+            w_local_get(b, 8); w_i32_load(b, 20); w_i32_const(b, OF_BOUND); w_i32_and(b); w_br_if(b, 0);
+            w_local_get(b, 8); w_i32_load(b, 52); w_global_get(b, rt.g_realm); w_i32_ne(b); w_br_if(b, 0);
+            w_local_get(b, 8); w_i32_load(b, 36); w_local_set(b, 8);
+            w_is_array_callback(b, 8); w_i32_eqz(b); w_br_if(b, 0);
+            w_local_get(b, 7); w_local_get(b, 2); w_i64_store(b, 0);
+            w_local_get(b, 8); w_local_get(b, 1); w_local_get(b, 7); w_local_get(b, 6);
+            w_local_get(b, 4); w_i64_extend_i32_u(b); w_call(b, rt.fn_array_callbacks); w_br(b, 1);
+        w_end(b);
+        w_local_get(b, 7);
+        w_local_get(b, 4); w_local_get(b, 2); w_i32_wrap_i64(b); w_local_get(b, 5);
+        w_i32_const(b, rt_static_str_atom(wm, rt, m, ATOM_EMPTY)); w_call(b, rt.fn_new_method); w_i64_store(b, 0);
+        w_local_get(b, 0); w_local_get(b, 1); w_local_get(b, 7); w_local_get(b, 6);
+        w_i64_const(b, JS_UNDEF); w_call(b, rt.fn_call);
+    w_end(b);
+    w_local_get(b, 7); w_global_set(b, rt.g_arg_sp);
+    wm_set_func_body(wm, rt.fn_callback_call, 2, 0, 0, b[..]);
+}
+
 // Capture the iteration bound once. HasProperty and Get must still observe
 // changes made by earlier callbacks, including inherited indexed values.
 fn emit_array_callbacks(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
-    w_local_get(b, 0); w_i32_const(b, BI_ARR_MAP); w_i32_sub(b); w_i32_const(b, BI_ARR_EVERY - BI_ARR_MAP); w_i32_le_u(b);
-    w_array_method(b, BI_ARR_FIND_LAST); w_i32_or(b); w_array_method(b, BI_ARR_FIND_LAST_INDEX); w_i32_or(b);
+    w_is_array_callback(b, 0);
     w_if(b, WT_VOID);
+    if rt.fn_array_callbacks >= 0 {
+        // Only this private entry can supply a table slot. Normal JS
+        // calls always pass zero regardless of the value of new.target.
+        for i in 4 { w_local_get(b, i); }
+        w_i64_const(b, 0); w_return_call(b, rt.fn_array_callbacks);
+        w_end(b);
+        var body: u8[>..] = [];
+        emit_array_iteration(body, wm, rt, m);
+        wm_set_func_body(wm, rt.fn_array_callbacks, 10, 6, 3, body[..]);
+        emit_callback_call(wm, rt, m);
+    } else {
+        emit_array_iteration(b, wm, rt, m);
+        w_end(b);
+    }
+}
+
+fn emit_array_iteration(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_array_receiver(b, wm, rt, m);
     w_bi_arg(b, 0); w_local_set(b, 17);
     w_has_tag_local(b, 17, TAG_FN); w_i32_eqz(b);
+    if rt.fn_array_callbacks >= 0 { w_local_get(b, 4); w_i64_eqz(b); w_i32_and(b); }
     w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected an array callback"); w_end(b);
     w_array_method(b, BI_ARR_MAP); w_array_method(b, BI_ARR_FILTER); w_i32_or(b);
     w_if(b, WT_VOID); w_array_species(b, rt); w_end(b);
@@ -285,7 +340,7 @@ fn emit_array_callbacks(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_end(b);
             w_local_get(b, 13); w_local_get(b, 18); w_i64_const(b, JS_HOLE); w_i64_eq(b); w_i32_and(b);
             w_if(b, WT_VOID); w_local_get(b, 20); w_local_set(b, 18); w_br(b, 1); w_end(b);
-            w_indexed_callback(b, rt, false);
+            w_indexed_callback(b, rt, false, rt.fn_array_callbacks >= 0);
             w_local_get(b, 13);
             w_if(b, WT_VOID); w_local_get(b, 15); w_local_set(b, 18); w_br(b, 1); w_end(b);
             w_bi_case(b, BI_ARR_MAP); w_array_result_item(b, rt, 5, 15); w_br(b, 1); w_end(b);
@@ -320,7 +375,6 @@ fn emit_array_callbacks(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_array_method(b, BI_ARR_MAP); w_array_method(b, BI_ARR_FILTER); w_i32_or(b);
     w_if(b, WT_VOID); w_local_get(b, 19); w_return(b); w_end(b);
     w_i64_const(b, JS_UNDEF); w_return(b);
-    w_end(b);
 }
 
 // Normalize an index against the original safe-integer length in 21.
@@ -730,7 +784,7 @@ fn emit_array_flatten(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_if(b, WT_VOID);
             w_local_get(b, 1); w_local_get(b, 15); w_call(b, rt.fn_prop_get); w_local_set(b, 20);
             w_array_method(b, BI_ARR_FLAT_MAP); w_local_get(b, 5); w_i32_eqz(b); w_i32_and(b);
-            w_if(b, WT_VOID); w_indexed_callback(b, rt, false); w_local_get(b, 15); w_local_set(b, 20); w_end(b);
+            w_if(b, WT_VOID); w_indexed_callback(b, rt, false, false); w_local_get(b, 15); w_local_set(b, 20); w_end(b);
             w_local_get(b, 22); w_f64_const(b, 0.0); w_f64_gt(b);
             w_if(b, WT_VOID);
                 w_builtin_one(b, rt, BI_ARR_IS_ARRAY, 20, 11); w_i64_const(b, JS_TRUE); w_i64_eq(b);

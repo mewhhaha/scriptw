@@ -182,7 +182,7 @@ fn emit_typed_callbacks(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_block(b, WT_VOID); w_loop(b, WT_VOID);
         w_local_get(b, 5); w_local_get(b, 8); w_i32_ge_u(b); w_br_if(b, 1);
         w_typed_read(b, rt, 5); w_local_set(b, 20);
-        w_indexed_callback(b, rt, true);
+        w_indexed_callback(b, rt, true, false);
         w_local_get(b, 13);
         w_if(b, WT_VOID); w_local_get(b, 15); w_local_set(b, 18); w_end(b);
         w_bi_case(b, BI_TARR_MAP);
