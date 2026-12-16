@@ -2393,6 +2393,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     var p_decimal_digits: u8[3] = [WT_I64, WT_I32, WT_I32];
     let ty_num_format = wm_add_type(wm, p_num_format[..], p_i64[..]);
     let ty_decimal_digits = wm_add_type(wm, p_decimal_digits[..], p_i64[..]);
+    rt.fn_short_decimal = wm_reserve_func(wm, wm_add_type(wm, p_num_format[0..2], p_i32[..]));
     rt.fn_num_format = wm_reserve_func(wm, ty_num_format);
     rt.fn_decimal_digits = wm_reserve_func(wm, ty_decimal_digits);
     rt.fn_decimal_double = wm_reserve_func(wm, wm_add_type(wm, p_i32_i32[..], p_f64[..]));
@@ -2538,13 +2539,14 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
 
     let ty_json_walk = wm_add_type(wm, p_i64_i64_i32[..], p_i64[..]);
     rt.fn_json_append = wm_reserve_func(wm, rt.ty_i64_i64_i64);
+    rt.fn_json_plain = wm_reserve_func(wm, ty_json_walk);
     rt.fn_json_keys = wm_reserve_func(wm, rt.ty_i64_i32);
     rt.fn_json_scalar = wm_reserve_func(wm, ty_i64_i32_i64);
     rt.fn_json_options = wm_reserve_func(wm, rt.ty_i64_i64_i32);
     rt.fn_json_prepare = wm_reserve_func(wm, ty_json_walk);
     rt.fn_json_stringify = wm_reserve_func(wm, ty_json_walk);
     rt.fn_json_revive = wm_reserve_func(wm, ty_json_walk);
-    rt.fn_json_string = wm_reserve_func(wm, rt.ty_str_slice);
+    rt.fn_json_string = wm_reserve_func(wm, wm_add_type(wm, p_i32x4[..], p_i64[..]));
     rt.fn_json_parse_inner = wm_reserve_func(wm, rt.ty_str_slice);
     rt.fn_json_parse = wm_reserve_func(wm, ty_i32_i32_i64);
     rt.fn_regex_escape = wm_reserve_func(wm, ty_i32_i32_i64);

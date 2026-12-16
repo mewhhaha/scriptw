@@ -102,6 +102,18 @@ The pinned [native function matcher](test262/vendor/test262/harness/nativeFuncti
 
 Never branch on Test262 file paths, source comments, or assertion strings to manufacture conformance, and never count unsupported dynamic `eval` tests as passing.
 
+### 3. Comparing JSON performance
+
+Build both revisions in release mode using the same toolchain and CLI launcher. Keep the two build directories separate. On Linux, run the following command from the new checkout.
+
+```sh
+python3 tests/bench_json.py --previous /path/to/previous/build/bin/scriptw --rounds 14 --json build/json-times.json
+```
+
+Add `--cpu N` to pin timed runs to one available logical CPU. Each row reports median child CPU milliseconds for a complete native process, including startup and output. The benchmark alternates the order of the builds, discards two warmups per build and checks every output against Node. Compare columns within a row because iteration counts vary.
+
+The parse and stringify loops use integers, prices, long fractions, arrays of records, nested data, wide objects and escaped strings. The last two rows run the archived JSON API and nested-result handlers for 400 batches each, including validation, business logic and response construction. These CPU workloads exclude network I/O. Use `tests/bench_standalone.py` with the same `--previous` argument to compare compile times and artifact sizes.
+
 ## Measured conformance
 
 Dates are local to Europe/Warsaw. Unless a later date is indicated, runs completed on 2026-12-13. Unless otherwise noted, the runs below used the release Goose compiler on Linux x86-64 with the pinned Test262 revision `6a4268a9354a545d41c3b62efebc478ed8c521f4`. The native runner used `wtime-aot --backend x64 --baseline`. A dual-mode file contributes two executions with `--both-modes`. The selections overlap and their totals cannot be added.

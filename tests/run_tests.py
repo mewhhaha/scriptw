@@ -980,6 +980,79 @@ print(caught, map("ab"));
         False,
     ),
     (
+        "json_decimal_roundtrips_and_source_boundaries",
+        r"""
+const raw = '[-0,-0.00,1.20,1e2,1.5E-2,0.000001,1e-7,1.000000000000001e-6,' +
+  '-0.000001023456789012345,0.30000000000000004,1000000000.000001,' +
+  '9007199254740991,9007199254740993,1e309,5e-324,1.7976931348623157e308]';
+const sources = [];
+const vals = JSON.parse(raw, (key, value, context) => {
+  if (key) sources.push(context.source);
+  return value;
+});
+print(sources.join("|"), Object.is(vals[0], -0), Object.is(vals[1], -0));
+print(JSON.stringify(vals), vals.join("|"));
+for (const n of [0.01, 0.0000009999999999999997, 0.000001, 11258999068426.23,
+                 1.005, -1.125, -0.5, 1.23456789012345, 1e21]) {
+  print(String(n), JSON.stringify({n}), n.toFixed(2), n.toPrecision(4), n.toExponential());
+}
+// Exercise rounding on both sides of exponent boundaries and exact ties.
+const view = new DataView(new ArrayBuffer(8));
+for (const text of ["9007199254740993.0", "9007199254740995.0", "123456789012345.67",
+                    "0.14285714285714285", "0.09999999999999999", "1234567890.12345678",
+                    "9999999999999999999", "-9999999999999999999"]) {
+  const x = JSON.parse(text);
+  view.setFloat64(0, x);
+  print(view.getUint32(0), view.getUint32(4), String(x), JSON.stringify([x]));
+}
+for (let e = -20; e <= 51; e++) {
+  view.setFloat64(0, 2 ** e);
+  const high = view.getUint32(0);
+  view.setUint32(4, 1);
+  const above = view.getFloat64(0);
+  view.setUint32(0, high - 1);
+  view.setUint32(4, 4294967295);
+  print(JSON.stringify([view.getFloat64(0), above, above / 7]));
+}
+for (const token of ["01", "00.1", "1.", "-.5", "-", "2e", "1e+", "1.e-3", "1.0x"]) {
+  try { print(JSON.parse(token)); } catch (e) { print(e.name); }
+}
+""",
+        False,
+    ),
+    (
+        "json_repeated_keys_and_live_child_hooks",
+        r"""
+const rows = JSON.parse(`[
+  {"a":1,"longname":2,"c":3,"d":4,"e":5,"f":6,"g":7,"h":8},
+  {"a":9,"longname":10,"c":11,"d":12,"e":13,"f":14,"g":15,"h":16,"extra":17},
+  {"a":18,"longname":19,"a":20,"__proto__":21},
+  {"a":22,"longnamX":23,"a":24,"\\u0061":25},
+  {"a":{"x":26},"longnamX":27,"":28,"茶":29},
+  {"a":{"x":30},"longnamX":31,"":32,"茶":33}
+]`);
+rows[1].a = 42;
+delete rows[0].c;
+rows[4].a.x = 34;
+print(rows[2].__proto__, Object.getPrototypeOf(rows[2]) === Object.prototype);
+print(JSON.stringify(rows));
+const changes = [];
+const data = { first: rows, second: { get x() { changes.push("x"); data.last = 4; return 2; } }, last: 3 };
+print(JSON.stringify(data), changes.join(","));
+data.second = new Proxy({y: 7}, {
+  get(t,k) { changes.push(String(k)); return t[k]; },
+  ownKeys(t) { changes.push("keys"); return Reflect.ownKeys(t); }
+});
+print(JSON.stringify(data), changes.join(","));
+let nested = data;
+for (let i=0; i<40; i++) nested = [nested];
+print(JSON.stringify(nested).length, changes.join(","));
+data.second = data;
+try { JSON.stringify(data); } catch (e) { print(e.name); }
+""",
+        False,
+    ),
+    (
         "json_decode_escape_boundaries_and_original_source",
         r"""
 const tokens = ['"\\uD800\\uDC00"', '"a\ud800\\udc00b"', '"\\uD800\udc00"',

@@ -63,12 +63,16 @@ def child_seconds():
     return usage.ru_utime + usage.ru_stime
 
 
-def compare(folder, args, name, value, expression, count):
-    src = (
-        f"let t={json.dumps(value)};let s=0;let last;"
-        f"for(let i=0;i<{count};i++){{last={expression};s+=last.length}}"
-        "print(s,JSON.stringify(last));"
-    )
+def programs():
+    for name, value, expression, count in workloads():
+        yield name, (
+            f"let t={json.dumps(value)};let s=0;let last;"
+            f"for(let i=0;i<{count};i++){{last={expression};s+=last.length}}"
+            "print(s,JSON.stringify(last));"
+        )
+
+
+def compare(folder, args, name, src):
     expected = subprocess.check_output(["node", "-e", "const print=console.log;" + src], timeout=30)
     samples = {"previous": [], "current": []}
     for label, cli in zip(samples, [args.previous, args.current]):
@@ -92,12 +96,12 @@ def compare(folder, args, name, value, expression, count):
     finally:
         os.sched_setaffinity(0, affinity)
     old, new = map(statistics.median, samples.values())
-    print(f"{name:<10} {old:8.2f} {new:8.2f} {100 * (new / old - 1):+7.1f}%", flush=True)
+    print(f"{name:<21} {old:8.2f} {new:8.2f} {100 * (new / old - 1):+7.1f}%", flush=True)
     return samples
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def benchmark(cases, description):
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--previous", required=True, type=Path)
     parser.add_argument("--current", type=Path, default=Path("build/bin/scriptw"))
     parser.add_argument("--cpu", type=int, help="Pin timed processes to a logical CPU")
@@ -107,15 +111,15 @@ def main():
     if args.rounds < 1:
         parser.error("--rounds must be positive")
     print("Child CPU milliseconds per process")
-    print("Case       Previous  Current   Change")
+    print("Case                  Previous  Current   Change")
     with tempfile.TemporaryDirectory() as tmp:
         samples = {
-            case[0]: compare(Path(tmp), args, *case)
-            for case in workloads()
+            name: compare(Path(tmp), args, name, src)
+            for name, src in cases
         }
     if args.json:
         args.json.write_text(json.dumps(samples, indent=2) + "\n")
 
 
 if __name__ == "__main__":
-    main()
+    benchmark(programs(), __doc__)

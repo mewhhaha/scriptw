@@ -4588,7 +4588,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     finish_builtin_group(b, wm, strings, json);
     // ---- JSON ----
     w_bi_case(b, BI_JSON_STRINGIFY);
-        json_flat_record(b, wm, rt, m);
+        json_try_plain(b, rt);
         w_bi_arg(b, 1); w_bi_arg(b, 2); w_call(b, rt.fn_json_options); w_local_set(b, 10);
         w_bi_arg(b, 0); w_push_static_str(b, wm, rt, m, ""); w_local_get(b, 10);
         w_call(b, rt.fn_json_prepare);

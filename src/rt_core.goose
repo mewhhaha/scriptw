@@ -529,11 +529,126 @@ fn emit_rt_to_num(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     wm_set_func_body(wm, rt.fn_to_num, 0, 0, 0, b[..]);
 }
 
+// Fixed notation for binary64 magnitudes in [1e-6, 2^52). Let x=m/2^e
+// where m includes the hidden bit. Except at powers of two, adjacent
+// values have equal spacing. Find the shortest decimal in that interval.
+fn short_fraction(b: u8[>..]&, powers: i64) {
+    // 2 decimal places k, 3 numerator n, 4 significand m, 9 magnitude,
+    // 5 binary shift t, 6 five=5^k, 7 residual r, 8 correction, 10 unit.
+    w_local_get(b, 9); w_f64_const(b, 0.000001); w_f64_lt(b);
+    w_if(b, WT_VOID); w_i32_const(b, 0); w_return(b); w_end(b);
+    w_local_get(b, 9); w_i64_reinterpret_f64(b); w_i64_const(b, 4503599627370495); w_i64_and(b);
+    w_local_tee(b, 4); w_i64_eqz(b);
+    w_if(b, WT_VOID); w_i32_const(b, 0); w_return(b); w_end(b);
+    w_local_get(b, 4); w_i64_const(b, 4503599627370496); w_i64_or(b); w_local_set(b, 4);
+
+    // k=floor(e log10(2)). The fixed-point approximation has the same
+    // floor for every e from 1 through 72. At most one integer fits the
+    // scaled interval at k, and at least one must fit at k+1.
+    w_i64_const(b, 1075); w_local_get(b, 9); w_i64_reinterpret_f64(b);
+    w_i64_const(b, 52); w_i64_shr_u(b); w_i64_sub(b); w_local_tee(b, 5);
+    w_i32_wrap_i64(b); w_i32_const(b, 1233); w_i32_mul(b); w_i32_const(b, 12); w_i32_shr_u(b); w_local_set(b, 2);
+    w_local_get(b, 5); w_local_get(b, 2); w_i64_extend_i32_u(b); w_i64_sub(b); w_local_set(b, 5);
+    w_local_get(b, 2); w_i32_const(b, 3); w_i32_shl(b); w_i64_load(b, powers); w_local_set(b, 6);
+    w_i64_const(b, 1); w_local_get(b, 5); w_i64_shl(b); w_f64_convert_i64_u(b); w_local_set(b, 10);
+
+    // x*10^k = m*5^k / 2^t. The product may be wide. Its difference
+    // from n*2^t is smaller than 2^t (t <= 51), so the low word gives
+    // the exact signed error. Correct double rounding at the midpoint.
+    w_local_get(b, 4); w_f64_convert_i64_u(b); w_local_get(b, 6); w_f64_convert_i64_u(b); w_f64_mul(b);
+    w_local_get(b, 10); w_f64_div(b); w_f64_nearest(b); w_i64_trunc_sat_f64_s(b); w_local_set(b, 3);
+    w_local_get(b, 4); w_local_get(b, 6); w_i64_mul(b);
+    w_local_get(b, 3); w_local_get(b, 5); w_i64_shl(b); w_i64_sub(b); w_local_tee(b, 7);
+    w_f64_convert_i64_s(b); w_local_get(b, 10); w_f64_div(b); w_f64_nearest(b); w_i64_trunc_sat_f64_s(b); w_local_set(b, 8);
+    w_local_get(b, 3); w_local_get(b, 8); w_i64_add(b); w_local_set(b, 3);
+    w_local_get(b, 7); w_local_get(b, 8); w_local_get(b, 5); w_i64_shl(b); w_i64_sub(b); w_local_tee(b, 7);
+    w_f64_convert_i64_s(b); w_f64_abs(b); w_f64_const(b, 2.0); w_f64_mul(b);
+    w_local_get(b, 6); w_f64_convert_i64_u(b); w_f64_gt(b);
+    w_if(b, WT_VOID);
+        // 5^k is odd, so equality at the previous boundary was impossible.
+        // 10*n is even, making ties-to-even on the remainder sufficient.
+        w_local_get(b, 3); w_i64_const(b, 10); w_i64_mul(b);
+        w_local_get(b, 7); w_f64_convert_i64_s(b); w_f64_const(b, 10.0); w_f64_mul(b);
+        w_local_get(b, 10); w_f64_div(b); w_f64_nearest(b); w_i64_trunc_sat_f64_s(b);
+        w_i64_add(b); w_local_set(b, 3);
+        w_local_get(b, 2); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 2);
+    w_else(b);
+        // A shorter representation on a coarser grid must have
+        // trailing zeros. Strip blocks first for short decimals.
+        for group in [4, 1] {
+            let divisor: i64 = if group == 4 { 10000 } else { 10 };
+            w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                w_local_get(b, 2); w_i32_const(b, group); w_i32_lt_u(b); w_br_if(b, 1);
+                w_local_get(b, 3); w_i64_const(b, divisor); w_i64_div_u(b); w_local_tee(b, 4);
+                w_i64_const(b, divisor); w_i64_mul(b); w_local_get(b, 3); w_i64_ne(b); w_br_if(b, 1);
+                w_local_get(b, 4); w_local_set(b, 3);
+                w_local_get(b, 2); w_i32_const(b, group); w_i32_sub(b); w_local_set(b, 2);
+                w_br(b, 0);
+            w_end(b); w_end(b);
+        }
+    w_end(b);
+}
+
+// Write a short ordinary decimal backwards into caller-owned space.
+// Return the first byte, or zero to request the full interval algorithm.
+// No precision or exponential formatting requests use this helper.
+fn emit_short_decimal(wm: WasmModule&, rt: RtPlan&) {
+    let powers = rt_align8(rt.data_end);
+    var table: u8[>..] = [];
+    var power: i64 = 1;
+    for i in 22 {
+        for j in 8 { table.push(((power >> (8 * j)) & 255) as! u8); }
+        power *= 5;
+    }
+    wm_add_data(wm, powers, table[..]); rt.data_end = powers + table.len;
+    var b: u8[>..] = [];
+    // 0 value, 1 end/cursor, 2 fractional digits, 3 significand,
+    // 4 quotient, 9 magnitude. At most 22 places plus "-0.".
+    w_local_get(b, 0); w_f64_abs(b); w_local_tee(b, 9);
+    w_f64_const(b, 9007199254740991.0); w_f64_le(b); w_i32_eqz(b);
+    w_if(b, WT_VOID); w_i32_const(b, 0); w_return(b); w_end(b);
+    w_local_get(b, 9); w_f64_trunc(b); w_local_get(b, 9); w_f64_ne(b);
+    w_if(b, WT_VOID);
+        short_fraction(b, powers);
+    w_else(b);
+        w_local_get(b, 9); w_i64_trunc_sat_f64_s(b); w_local_set(b, 3);
+    w_end(b);
+    w_loop(b, WT_VOID);
+        w_local_get(b, 3); w_i64_const(b, 10); w_i64_div_u(b); w_local_set(b, 4);
+        w_local_get(b, 1); w_i32_const(b, 1); w_i32_sub(b); w_local_tee(b, 1);
+        w_local_get(b, 3); w_i32_wrap_i64(b); w_local_get(b, 4); w_i32_wrap_i64(b);
+        w_i32_const(b, 10); w_i32_mul(b); w_i32_sub(b); w_i32_const(b, '0'); w_i32_add(b); w_i32_store8(b, 0);
+        w_local_get(b, 4); w_local_set(b, 3);
+        w_local_get(b, 2);
+        w_if(b, WT_VOID);
+            w_local_get(b, 2); w_i32_const(b, 1); w_i32_sub(b); w_local_tee(b, 2); w_br_if(b, 1);
+            w_local_get(b, 1); w_i32_const(b, 1); w_i32_sub(b); w_local_tee(b, 1);
+            w_i32_const(b, '.'); w_i32_store8(b, 0); w_br(b, 1);
+        w_end(b);
+        w_local_get(b, 3); w_i64_eqz(b); w_i32_eqz(b); w_br_if(b, 0);
+    w_end(b);
+    w_local_get(b, 0); w_f64_const(b, 0.0); w_f64_lt(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 1); w_i32_const(b, 1); w_i32_sub(b); w_local_tee(b, 1);
+        w_i32_const(b, '-'); w_i32_store8(b, 0);
+    w_end(b);
+    w_local_get(b, 1);
+    wm_set_func_body(wm, rt.fn_short_decimal, 1, 6, 2, b[..]);
+}
+
 // Shared decimal formatting for String(number) and Number methods.
 fn emit_rt_num_to_str(wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    emit_short_decimal(wm, rt);
     var b: u8[>..] = [];
+    w_local_get(b, 0); w_f64_const(b, 0.0); w_f64_eq(b);
+    w_if(b, WT_VOID); w_push_static_str(b, wm, rt, m, "0"); w_return(b); w_end(b);
+    w_local_get(b, 0); w_i32_const(b, MEM_NUM_BUF + 64); w_call(b, rt.fn_short_decimal); w_local_tee(b, 1);
+    w_if(b, WT_VOID);
+        w_local_get(b, 1); w_i32_const(b, MEM_NUM_BUF + 64); w_local_get(b, 1); w_i32_sub(b);
+        w_call(b, rt.fn_str_alloc); w_return(b);
+    w_end(b);
     w_local_get(b, 0); w_i32_const(b, 0); w_i32_const(b, 0); w_call(b, rt.fn_num_format);
-    wm_set_func_body(wm, rt.fn_num_to_str, 0, 0, 0, b[..]);
+    wm_set_func_body(wm, rt.fn_num_to_str, 1, 0, 0, b[..]);
     b.clear();
     // 0 value, 1 precision (0 shortest, positive significant digits,
     // negative -(fraction digits+1)), 2 force exponential notation.
@@ -564,35 +679,6 @@ fn emit_rt_num_to_str(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 0); w_f64_neg(b); w_local_set(b, 10);
     w_else(b);
         w_local_get(b, 0); w_local_set(b, 10);
-    w_end(b);
-
-    // Exact integer fast path: ax <= 9007199254740991.0 && floor(ax) == ax
-    w_local_get(b, 10); w_f64_const(b, 9007199254740991.0); w_f64_le(b);
-    w_local_get(b, 10); w_f64_floor(b); w_local_get(b, 10); w_f64_eq(b);
-    w_i32_and(b); w_local_get(b, 5); w_local_get(b, 6); w_i32_or(b); w_i32_eqz(b); w_i32_and(b);
-    w_if(b, WT_VOID);
-        w_local_get(b, 10); w_i64_trunc_sat_f64_s(b); w_local_set(b, 8);
-        w_i32_const(b, MEM_NUM_BUF + 64); w_local_set(b, 1);
-        w_block(b, WT_VOID);
-        w_loop(b, WT_VOID);
-            w_local_get(b, 8); w_i64_eqz(b); w_br_if(b, 1);
-            w_local_get(b, 1); w_i32_const(b, 1); w_i32_sub(b); w_local_set(b, 1);
-            w_local_get(b, 1);
-            w_local_get(b, 8); w_i64_const(b, 10); w_i64_rem_u(b); w_i32_wrap_i64(b);
-            w_i32_const(b, 48); w_i32_add(b);
-            w_i32_store8(b, 0);
-            w_local_get(b, 8); w_i64_const(b, 10); w_i64_div_u(b); w_local_set(b, 8);
-            w_br(b, 0);
-        w_end(b); w_end(b);
-        w_local_get(b, 2);
-        w_if(b, WT_VOID);
-            w_local_get(b, 1); w_i32_const(b, 1); w_i32_sub(b); w_local_set(b, 1);
-            w_local_get(b, 1); w_i32_const(b, 45); w_i32_store8(b, 0);
-        w_end(b);
-        w_local_get(b, 1);
-        w_i32_const(b, MEM_NUM_BUF + 64); w_local_get(b, 1); w_i32_sub(b);
-        w_call(b, rt.fn_str_alloc);
-        w_return(b);
     w_end(b);
 
     w_local_get(b, 10); w_f64_const(b, 0.0); w_f64_eq(b);
