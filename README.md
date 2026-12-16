@@ -20,7 +20,7 @@ Each build started with an empty compiler cache. Scriptw used Wasm and wtime-aot
 
 ![Total size of six Scriptw and Porffor executables, including stripped Porffor](docs/benchmarks/2026-12-16/size.svg)
 
-Across six apps, Scriptw used 113 kB less than Porffor as built and 22 kB more than stripped Porffor. Node used 12.7 kB of source plus a shared 152.97 MB binary.
+Across six apps, Scriptw used 189 kB less than Porffor as built and 54 kB less than stripped Porffor. Node used 12.7 kB of source plus a shared 152.97 MB binary.
 
 [Per-app measurements and methods](CONTRIBUTING.md#edge-apps-2026-12-16)
 
@@ -28,17 +28,17 @@ Across six apps, Scriptw used 113 kB less than Porffor as built and 22 kB more t
 
 We ran the same production build of a React Router storefront on a reused Scriptw instance and in Node 26. The Flight route returns the component data for a product page. The HTML route renders the page and embeds the Flight data for hydration.
 
-![Warm median renders for Scriptw and Node respectively, 4.07 and 0.71 ms for Flight, 24.09 and 3.22 ms for HTML](docs/benchmarks/2026-12-16/react.svg)
+![Warm median renders for Scriptw and Node respectively, 2.59 and 0.63 ms for Flight, 10.53 and 2.47 ms for HTML](docs/benchmarks/2026-12-16/react.svg)
 
-Node was faster on both routes. In a separate load test with four requests outstanding, one serial Scriptw instance served **52–74 requests per second**. Both tests used in-memory storage and excluded network time.
+Node was faster on both routes. In a separate load test with four requests outstanding, one serial Scriptw instance served **134–176 requests per second**. Both tests used in-memory storage and excluded network time.
 
-Scriptw precompiled the 490 kB worker bundle and DD web APIs into an **11.56 MB** native library in **1.69 s**. [Build sizes, p95 latency and reproduction steps](CONTRIBUTING.md#react-server-components-2026-12-16)
+Scriptw precompiled the 490 kB worker bundle and DD web APIs into an **11.55 MB** native library in **1.40 s**. [Build sizes, p95 latency and reproduction steps](CONTRIBUTING.md#react-server-components-2026-12-16)
 
 ## Embedding Scriptw in a workerd-like server
 
 Scriptw runs the JavaScript handler. Your host routes HTTP requests, supplies Web APIs and manages I/O.
 
-1. **Deploy once.** Run `./build/bin/scriptw precompile --embedded worker.mjs -o worker.so`. Use [`--preload` for Web APIs](docs/embedding.md#adding-web-and-edge-apis) and [`--link` for typed host functions](docs/embedding.md#host-modules).
+1. **Deploy once.** Run `./build/bin/scriptw precompile --embedded worker.mjs -o worker.so`. Install [Web APIs with `--preload`](docs/embedding.md#adding-web-and-edge-apis) and [typed host functions with `--link`](docs/embedding.md#host-modules). Import `scriptw:utf8` to encode and decode directly in Wasm.
 2. **Start a worker.** Load the library as a `Program`. Create an `Instance` for each worker so they share compiled code and keep separate JavaScript heaps. Capture a clean snapshot before handling requests.
 3. **Serve requests.** Call an exported handler with `app.call("render", path)`. Reuse the instance to keep state, or restore the snapshot between requests. Run concurrent requests on separate instances.
 

@@ -32,12 +32,13 @@ Build outputs land in `build/` (gitignored):
 
 ### 1. Differential & conformance test suite
 
-Differential programs run through Node.js as an oracle, native `wtime-aot` and portable `node:wasi`. The suite also checks early errors, explicit unsupported dynamic `eval` reports, minimal Wasm size and CLI behavior. The signed Temporal rounding checks use fixed expected results on both Wasm runtimes because Node.js 24 does not expose Temporal by default.
+Use Node 24 for the differential suite. Node 26 changed the legacy `Function.caller` descriptor used by the `sloppy_caller_and_arguments_lifetime` reference. Differential programs run through Node.js as an oracle, native `wtime-aot` and portable `node:wasi`. The suite also checks early errors, explicit unsupported dynamic `eval` reports, minimal Wasm size and CLI behavior. The signed Temporal rounding checks use fixed expected results on both Wasm runtimes because Node.js 24 does not expose Temporal by default.
 
 ```sh
 python3 tests/run_tests.py
 python3 tests/test_cli.py
 python3 tests/test_embedding.py
+python3 tests/test_utf8.py
 python3 tests/test_linker.py
 ```
 
@@ -332,31 +333,31 @@ let s=0;for(let i=0;i<10000000;i++)s+=i;print(s);
 
 ### Edge apps (2026-12-16)
 
-Scriptw `1f3cce9d5`, [Porffor Alpha 28](https://github.com/CanadaHonk/porffor/releases/tag/alpha-28) and Node 26.15.0 (V8 14.6.202.34-node.58) ran the same six [edge fixtures](tests/bench_embedding.py) from `f5d970a78`. Each app processes a batch of request records in memory and prints JSON. The harness checked every output byte against the archived manifest. The test excludes HTTP and framework overhead.
+Scriptw (release compiler SHA-256 `c71b08d9e9ee…`, working tree based on `cb962733e`), [Porffor Alpha 28](https://github.com/CanadaHonk/porffor/releases/tag/alpha-28) and Node 26.15.0 (V8 14.6.202.34-node.58) ran the same six [edge fixtures](tests/bench_embedding.py) from `f5d970a78`. Each app processes a batch of request records in memory and prints JSON. The harness checked every output byte against the archived manifest. The test excludes HTTP and framework overhead.
 
 **Runtime.** Each cell is the median of 48 fresh processes after eight warmups with a warm file cache. The harness rotated application and engine order and timed process creation through exit with stdout captured. Scriptw and Porffor ran native executables. Node ran CommonJS source with its disk compile cache disabled. Porffor and Node used small print adapters.
 
 | Launch to exit (ms) | Scriptw | Porffor | Node |
 | --- | ---: | ---: | ---: |
-| JSON API | 0.781 | 2.701 | 37.155 |
-| Router | 0.606 | 2.056 | 36.337 |
-| Query | 1.390 | 1.925 | 38.013 |
-| Middleware | 0.619 | 2.272 | 39.567 |
-| HTML | 0.947 | 3.436 | 39.805 |
-| Nested result | 1.418 | 2.480 | 47.286 |
-| Overall | 0.904 | 2.432 | 39.541 |
+| JSON API | 0.524 | 1.107 | 22.335 |
+| Router | 0.407 | 1.022 | 22.820 |
+| Query | 0.650 | 1.139 | 23.550 |
+| Middleware | 0.409 | 0.983 | 21.420 |
+| HTML | 0.527 | 1.669 | 22.900 |
+| Nested result | 0.615 | 1.368 | 23.478 |
+| Overall | 0.514 | 1.193 | 22.739 |
 
 **Compile time.** Each of three builds per app and compiler started in a fresh process with new home, cache and output directories. We timed JavaScript input through writing the native executable. Scriptw used `./build.sh --jobs 1` for the release compiler, then `scriptw precompile` with the optimized x64 wtime backend. Porffor used `porf native -j1 -O3` with Clang 23.1.5. We verified each build produced the same SHA-256 as the file timed at launch. V8 compiled during execution.
 
 | Median build time (s) | Scriptw | Porffor |
 | --- | ---: | ---: |
-| JSON API | 0.094 | 4.997 |
-| Router | 0.079 | 4.892 |
-| Query | 0.116 | 4.686 |
-| Middleware | 0.090 | 5.186 |
-| HTML | 0.089 | 4.372 |
-| Nested result | 0.080 | 5.175 |
-| Overall | 0.091 | 4.876 |
+| JSON API | 0.062 | 3.273 |
+| Router | 0.065 | 3.519 |
+| Query | 0.063 | 3.847 |
+| Middleware | 0.070 | 3.748 |
+| HTML | 0.075 | 3.844 |
+| Nested result | 0.059 | 4.143 |
+| Overall | 0.065 | 3.719 |
 
 Both timing tables report geometric means of the app medians in the last row. We pinned all processes to logical CPU 3 on a shared Linux x86-64 Ryzen 7 7800X3D. Host load and the small compile sample limit timing precision.
 
@@ -364,34 +365,34 @@ Both timing tables report geometric means of the app medians in the last row. We
 
 | Executable bytes | Scriptw | Porffor | Porffor stripped |
 | --- | ---: | ---: | ---: |
-| JSON API | 321,840 | 348,344 | 326,152 |
-| Router | 316,240 | 330,264 | 309,768 |
-| Query | 359,184 | 374,392 | 346,648 |
-| Middleware | 345,520 | 343,440 | 322,056 |
-| HTML | 318,544 | 343,000 | 322,056 |
-| Nested result | 325,936 | 360,640 | 338,448 |
-| Overall | 1,987,264 | 2,100,080 | 1,965,128 |
+| JSON API | 309,248 | 348,344 | 326,152 |
+| Router | 303,552 | 330,264 | 309,768 |
+| Query | 346,432 | 374,392 | 346,648 |
+| Middleware | 332,800 | 343,440 | 322,056 |
+| HTML | 305,856 | 343,000 | 322,056 |
+| Nested result | 313,376 | 360,640 | 338,448 |
+| Overall | 1,911,264 | 2,100,080 | 1,965,128 |
 
 Regenerate the README charts with `python3 scripts/render_edge_comparison.py`. The [measurement archive](docs/benchmarks/2026-12-16/comparison.json.xz) contains raw samples, tool and artifact hashes, and the launcher and measurement sources. The renderer reads the data without executing the archived code.
 
 ### React Server Components (2026-12-16)
 
-We ran the production Vite build of [DD’s React Router storefront](https://github.com/mewhhaha/dd/tree/e211adcd6cc96781ac50a3e5d03aaf938c4733b6/examples/vite-react-router-rsc) on Scriptw `5895cf51b` and Node 26.15.0. The build used React 19.3.0, React Router 8.5.3 and Vite 8.4.1. Both hosts ran the same worker, DD web APIs and [request handler](tests/fixtures/edge/request.mjs). The loader reads an in-memory product record and increments a session counter. The HTML response includes the Flight payload.
+We ran the production Vite build of [DD’s React Router storefront](https://github.com/mewhhaha/dd/tree/e211adcd6cc96781ac50a3e5d03aaf938c4733b6/examples/vite-react-router-rsc) on Scriptw and Node 26.15.0. The release compiler came from the working tree based on `cb962733e` with the UTF-8 module and property cache. Its SHA-256 starts with `c71b08d9e9ee`. The build used React 19.3.0, React Router 8.5.3 and Vite 8.4.1. Both hosts ran the same worker, DD web APIs and [request handler](tests/fixtures/edge/request.mjs). The loader reads an in-memory product record and increments a session counter. The HTML response includes the Flight payload.
 
 | Warm response | Scriptw median | Scriptw p95 | Node median | Node p95 |
 | --- | ---: | ---: | ---: | ---: |
-| `/projects/runtime.rsc` | 4.07 ms | 6.62 ms | 0.71 ms | 4.12 ms |
-| `/projects/runtime` | 24.09 ms | 34.75 ms | 3.22 ms | 16.91 ms |
+| `/projects/runtime.rsc` | 2.59 ms | 5.35 ms | 0.63 ms | 2.44 ms |
+| `/projects/runtime` | 10.53 ms | 15.95 ms | 2.47 ms | 6.70 ms |
 
 The [benchmark](tests/bench_react.py) ran four trials on logical CPU 3 of a shared Linux x86-64 Ryzen 7 7800X3D, alternating host order. Each trial started a new Scriptw instance and a new Node process. For each host we alternated Flight and HTML, discarding 32 warmup pairs and measuring 64 pairs. The table pools 256 samples per route and host and uses the nearest rank for p95. [Raw render and build timings](docs/benchmarks/2026-12-16/react.json)
 
-The timer covers the handler, body consumption, serialization and transfer of the result to the host. Scriptw uses the Python embedding API and linked UTF-8 codecs. Node uses native text codecs and materializes the response in a Buffer. Instance creation, process startup, validation and stdout are outside the timer. The serial [test host](docs/embedding.md#react-router-integration-check) schedules timers as microtasks and uses in-memory storage. These measurements exclude real timer delays, the HTTP server, network and persistent storage.
+The timer covers the handler, body consumption, serialization and transfer of the result to the host. Scriptw uses the Python embedding API with [UTF-8 conversion compiled into Wasm](docs/embedding.md#adding-web-and-edge-apis). Node uses native text codecs and materializes the response in a Buffer. Instance creation, process startup, validation and stdout are outside the timer. The serial [test host](docs/embedding.md#react-router-integration-check) schedules timers as microtasks and uses in-memory storage. These measurements exclude real timer delays, the HTTP server, network and persistent storage.
 
 All 768 responses per host, including warmups, matched a separate Node reference for status, content type, request counter and full body after normalizing displayed elapsed milliseconds. We also checked both routes on native WASI and Node’s WASI runner before timing.
 
-**Build cost.** Starting with the 489,647-byte Vite bundle, Scriptw compiled the application, DD web APIs and test entry to a 5,759,098-byte embedded Wasm module in 318 ms. Precompiling from the same sources to an 11,555,480-byte native library took 1.692 s. Both are medians of three builds and exclude Vite. The library imports the host codecs.
+**Build cost.** Starting with the 489,647-byte Vite bundle, Scriptw compiled the application, DD web APIs and test entry to a 5,761,573-byte embedded Wasm module in 236 ms. Precompiling from the same sources to an 11,551,384-byte native library took 1.402 s. Both are medians of three builds and exclude Vite.
 
-**Sustained load.** The [queue benchmark](tests/bench_react_gc.py) kept four requests outstanding on one serial Scriptw instance, replacing each completed request immediately. Across four runs of 128 alternating requests, throughput ranged from 52.1 to 74.2 requests/s and per-run p95 latency including queueing ranged from 70.5 to 120.7 ms. The two maintenance settings had no idle gaps in these runs. The [queue samples](docs/benchmarks/2026-12-16/react-queue.json.xz) also include four separate runs with 10 ms gaps between bursts, excluded from these ranges.
+**Sustained load.** The [queue benchmark](tests/bench_react_gc.py) kept four requests outstanding on one serial Scriptw instance, replacing each completed request immediately. Across four runs of 128 alternating requests, throughput ranged from 133.6 to 175.9 requests/s and per-run p95 latency including queueing ranged from 28.5 to 36.5 ms. The two maintenance settings had no idle gaps in these runs. The [queue samples](docs/benchmarks/2026-12-16/react-queue.json.xz) also include four separate runs with 10 ms gaps between bursts, excluded from these ranges.
 
 **Reproduction.** Use the [DD checkout](https://github.com/mewhhaha/dd/tree/e211adcd6cc96781ac50a3e5d03aaf938c4733b6) at `e211adcd6` in a sibling directory, with Node 26.15.0 and pnpm 12.8.1. From the Scriptw root on Linux, select an available logical CPU for both commands.
 
@@ -1801,7 +1802,7 @@ python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 3 --json rep
 
 - Generators, async iteration, explicit resource management, modules, Unicode, RegExp, Proxy, decorators, private field branding and typed arrays have gaps. Intl includes Locale, Collator, NumberFormat, DateTimeFormat, RelativeTimeFormat, DurationFormat, ListFormat, PluralRules, DisplayNames, Segmenter and supported value lists. Segmenter uses 49,266 bytes of Unicode 17 root break tables. Dictionary segmentation and locale-specific break rules are missing. Locale tables add 972,831 bytes to modules that can reach locale services and expand by group on first use. DisplayNames includes Arabic, Chinese, English, French, German, Hindi, Italian, Japanese, Korean, Portuguese, Russian and Spanish. Formatting has gaps in large-number plurals, compound units, range patterns, currency names and calendar and time zone labels. Date local time uses UTC. Temporal implements parts of Instant, Duration, ZonedDateTime, Now and the ISO plain date and time types. Zoned calculations use IANA 2026a data for 598 identifiers, including historical offsets, recurring rules and daylight-saving transitions. Temporal recognizes 16 calendar identifiers and their aliases. Calendar support is partial. Chinese and Dangi use astronomical data for 1601–2598 and a mean solar term model outside that range. Umm al-Qura uses tabular civil rules outside 1300–1600 AH. Calendar tables add 18,920 bytes to non-minimal modules. Modules that can reach time zone services include 106,289 bytes of zone tables that expand on first use.
 - RegExp has gaps in empty class strings and multi-code-point lookbehind. Nested classes are limited to 256 levels. Backtracking is capped at 64 MiB of choices and 20 million steps per match. Modules retaining the full runtime include 99,321 bytes of RegExp and identifier tables, 20,920 bytes of casing data and 85,160 bytes of normalization data. String comparison handles canonical equivalents, case, accents, numeric runs and German phonebook order. Other locale-specific tailoring is incomplete.
-- The CLI links relative imports from files under the entry directory and accepts declared host modules for embedded builds. Computed specifiers must match a request discovered at compile time. Deferred evaluation and asynchronous cycles have limited coverage. Source-phase imports of `.bin` files expose opaque binary sources. JavaScript files have no source object. ShadowRealm.importValue uses separate instances of linked modules and transfers primitives and callable wrappers. Resolution uses the entry directory.
+- The CLI links relative imports from files under the entry directory and provides `scriptw:utf8` on both targets. Embedded builds can also import declared host modules. Computed specifiers must match a request discovered at compile time. Deferred evaluation and asynchronous cycles have limited coverage. Source-phase imports of `.bin` files expose opaque binary sources. JavaScript files have no source object. ShadowRealm.importValue uses separate instances of linked modules and transfers primitives and callable wrappers. Resolution uses the entry directory.
 - Error.stack and legacy function introspection cover the first 64 synchronous frames. Stack traces omit line numbers and async parents. Ordinary recursion raises RangeError at 1,024 active JS frames. Strict tail transfers use Wasm tail calls and allocate argument snapshots.
 - Standalone programs contain no interpreter or parser. The compiler prepares known strings for `eval`, function constructors, `ShadowRealm.evaluate` and host scripts. It checks the builtin identity and guards alternatives with exact string comparisons. It can trace assignments, aliases, captured arguments, bound constructors, bounded counters and finite alternatives from literal records and arrays. Runtime-generated and unmatched source raises `EvalError`. The Test262 host also reports caught unsupported calls.
 - A non-moving collector runs between jobs after 8 MiB of allocation, including reused blocks. Conservative scanning can retain dead objects and weak symbol targets. Selected synchronous loops also collect newer allocations. Resumable frames, other loops and long stretches without checkpoints can still accumulate garbage. The allocator reuses small blocks and large buffers. Wasm memory cannot shrink. BigInt caps a single magnitude allocation at 16 MiB. Buffers reserve their maximum capacity up front, capped at 256 MiB. Guest-created shared buffers are local to one instance. Finite waits poll the monotonic clock and can use a full CPU core. The Test262 host schedules linked worker callbacks cooperatively. It shares bytes within one Wasm instance. It cannot run workers in parallel, propagate buffer growth across agents or suspend an arbitrary call stack.
@@ -1842,6 +1843,7 @@ python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 3 --json rep
 | `src/rt_regex.goose` | RegExp objects, flags, match results and symbol methods |
 | `src/rt_replace.goose` | Replacement templates, symbol dispatch and callback ordering |
 | `src/rt_string.goose` | UTF-16 string operations and legacy HTML methods |
+| `src/rt_utf8.goose` | Built-in UTF-8 conversion for standalone and embedded modules |
 | `src/rt_uri.goose` | URI codecs, UTF-8 validation and legacy escapes |
 | `src/rt_atomics.goose` | Atomic Wasm instructions, waiter queues and deadline handling |
 | `src/rt_embed.goose` | Embedding calls, job checkpoints and snapshots |
