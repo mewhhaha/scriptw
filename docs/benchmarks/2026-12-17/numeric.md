@@ -28,3 +28,23 @@ The differential suite passed 332 fixtures. On December 17, 2026 this separate p
 ```sh
 python3 -Bu scripts/run_test262.py --paths language/statements/for --both-modes --runner wtime-aot --jobs 1 --timeout 60 --json build/opt/peers/number262.json
 ```
+
+## Independent artifact audit
+
+```sh
+python3 scripts/wasm_effects.py program.js > build/effects.json
+python3 scripts/wasm_effects.py --target embedded program.js > build/embedded-effects.json
+python3 tests/test_wasm_effects.py
+```
+
+This optional audit uses WABT to validate and disassemble the same binary produced by the diagnostic build. It checks region boundaries against a separate list of decoded instructions and includes the generic branch in the whole-function graph. An additional runtime JSON line from `--explain` identifies reserved helpers and resumable functions.
+
+Each effect lists one shortest path of function indices. Reverse traversal from effect sites reaches a fixed point across recursion. A store can retain a value. Imports can call the host. Indirect calls include every table entry and still carry an unknown-target blocker. The analysis treats exports and table entries as independently callable roots. These rules overestimate exposure, including stores to temporary buffers. The audit never authorizes deleting a collector. The compiler omits heap services only for the existing minimal WASI path. A null allocation bound means unknown, even when counters stay flat. Embedded exports remain potential escapes across repeated calls.
+
+On this host the median audit took 84 ms of Python process CPU on the private pair and 104 ms on the router over five samples after one discard. These figures exclude WABT child CPU. The normal compiler only runs the bounded scalar instruction check. The independent graph audit adds no work to ordinary builds.
+
+On December 17, 2026 a separate pinned x64 wtime-aot generator subset ran 14 files with 28 passed, 0 failed and 0 unsupported executions.
+
+```sh
+python3 -Bu scripts/run_test262.py --paths built-ins/GeneratorPrototype/next --both-modes --runner wtime-aot --jobs 1 --timeout 60 --json build/opt/peers/effect262.json
+```

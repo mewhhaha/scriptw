@@ -2415,8 +2415,55 @@ fn cg_function_sources(wm: WasmModule&, rt: RtPlan&, m: const Model&, ir: const 
     rt.data_end = rt_align8(rt.function_sources + bytes.len);
 }
 
+// Keep diagnostic indices beside the actual reservations. Optional helpers
+// retain their -1 sentinel when the application does not request them.
+fn cg_effect_symbols(rt: const RtPlan&, ir: const IrModule&) {
+    var out: u8[>..] = [];
+    format(out, "{\"scope\":\"runtime\",\"symbols\":{\"start\":", rt.fn_start);
+    format(out, ",\"gc_mark\":", rt.fn_gc_mark, ",\"gc_collect\":", rt.fn_gc_collect);
+    format(out, ",\"alloc_raw\":", rt.fn_alloc_raw, ",\"alloc\":", rt.fn_alloc);
+    format(out, ",\"to_bool\":", rt.fn_to_bool, ",\"to_prim\":", rt.fn_to_prim);
+    format(out, ",\"to_num\":", rt.fn_to_num, ",\"to_str\":", rt.fn_to_str);
+    format(out, ",\"num_to_str\":", rt.fn_num_to_str, ",\"str_to_num\":", rt.fn_str_to_num);
+    format(out, ",\"add\":", rt.fn_add, ",\"throw_err\":", rt.fn_throw_err);
+    format(out, ",\"uri\":", rt.fn_uri, ",\"split_join_guard\":", rt.fn_split_join_guard);
+    format(out, ",\"replace_all_guard\":", rt.fn_replace_all_guard, ",\"replace_map\":", rt.fn_replace_map);
+    format(out, ",\"str_alloc\":", rt.fn_str_alloc, ",\"str_concat\":", rt.fn_str_concat);
+    format(out, ",\"str_append\":", rt.fn_str_append, ",\"str_eq\":", rt.fn_str_eq);
+    format(out, ",\"str_cmp\":", rt.fn_str_cmp, ",\"str_offset\":", rt.fn_str_offset);
+    format(out, ",\"str_slice\":", rt.fn_str_slice, ",\"str_index_of\":", rt.fn_str_index_of);
+    format(out, ",\"new_obj\":", rt.fn_new_obj, ",\"new_literal\":", rt.fn_new_literal);
+    format(out, ",\"new_record\":", rt.fn_new_record, ",\"callback_call\":", rt.fn_callback_call);
+    format(out, ",\"new_arr\":", rt.fn_new_arr, ",\"prop_bucket\":", rt.fn_prop_bucket);
+    format(out, ",\"prop_find_own\":", rt.fn_prop_find_own, ",\"prop_append\":", rt.fn_prop_append);
+    format(out, ",\"prop_def_raw\":", rt.fn_prop_def_raw, ",\"prop_get\":", rt.fn_prop_get);
+    format(out, ",\"prop_set\":", rt.fn_prop_set, ",\"prop_del\":", rt.fn_prop_del);
+    format(out, ",\"new_method\":", rt.fn_new_method, ",\"new_fn\":", rt.fn_new_fn);
+    format(out, ",\"call\":", rt.fn_call, ",\"new_spread\":", rt.fn_new_spread);
+    format(out, ",\"json_grow\":", rt.fn_json_grow, ",\"json_write_str\":", rt.fn_json_write_str);
+    format(out, ",\"json_check_record\":", rt.fn_json_check_record, ",\"json_append\":", rt.fn_json_append);
+    format(out, ",\"json_plain\":", rt.fn_json_plain, ",\"json_keys\":", rt.fn_json_keys);
+    format(out, ",\"json_scalar\":", rt.fn_json_scalar, ",\"json_options\":", rt.fn_json_options);
+    format(out, ",\"json_revive\":", rt.fn_json_revive, ",\"json_prepare\":", rt.fn_json_prepare);
+    format(out, ",\"json_stringify\":", rt.fn_json_stringify, ",\"json_string\":", rt.fn_json_string);
+    format(out, ",\"json_parse_inner\":", rt.fn_json_parse_inner, ",\"json_parse\":", rt.fn_json_parse);
+    format(out, ",\"rx_slice\":", rt.fn_rx_slice, ",\"promise_drain\":", rt.fn_promise_drain);
+    format(out, ",\"await\":", rt.fn_await, ",\"call_builtin\":", rt.fn_call_builtin);
+    out.append("},\"resumable\":[");
+    var comma = false;
+    for i in ir.funcs.len {
+        if (ir.funcs[i].flags & (FN_ASYNC | FN_GEN)) == 0 { continue; }
+        if comma { out.append(","); }
+        format(out, rt.js_wasm_funcs[i]);
+        comma = true;
+    }
+    out.append("]}\n");
+    write_stderr(out[..]);
+}
+
 fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool, can_block: bool, embedded: bool) {
     if !embedded && cg_is_minimal_wasi(ir) {
+        if ir.explain { write_stderr("{\"scope\":\"minimal-wasi\"}\n"); }
         cg_emit_minimal_wasi(m, ir, out);
         return;
     }
@@ -3298,6 +3345,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     cg_emit_start(wm, rt, m, ir, embedded);
     emit_gc(wm, rt);
 
+    if ir.explain { cg_effect_symbols(rt, ir); }
     // 10. Serialize final WebAssembly binary!
     wm_emit(wm, out);
 }
