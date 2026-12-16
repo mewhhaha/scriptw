@@ -1074,6 +1074,121 @@ print(globalThis[key].stringify(globalThis[key].parse('{"x":3}')));
         False,
     ),
     (
+        "json_stringify_keys_and_buffer_boundaries",
+        r"""
+// Parsed keys can change order or require escaping after a previous stringify.
+const p1 = JSON.parse('{"a":1,"b":2}');
+print(JSON.stringify(p1));
+p1["0"] = "zero";
+print(JSON.stringify(p1), Object.keys(p1).join(","));
+
+const p2 = JSON.parse('{"a":1,"b":2}');
+print(JSON.stringify(p2));
+p2["x\n\"y\\z"] = "v\t\"1";
+print(JSON.stringify(p2), JSON.stringify(p2, null, 1));
+
+const p3 = JSON.parse('{"":1,"\\n":2,"\\uD000":3,"\\uD800":4}');
+print(JSON.stringify(p3), JSON.stringify(p3), JSON.stringify(p3, null, 1));
+const longKey = "k".repeat(95);
+const p4 = JSON.parse('{"' + longKey + '":7,"short":8}');
+print(JSON.stringify(p4), JSON.stringify(p4));
+
+const strs = [
+  "", "a", "abcdefg", "abcdefgh", "abcdefghi", "0123456789abcdef",
+  "\"\\", "\b\f\n\r\t", "\u0000\u001f", "1234567\n", "\n1234567",
+  "\uD000", "abc\uD000def", "\uD800", "\uDFFF", "\uD800\uDC00", "Zoë 茶 😀",
+  "a".repeat(80), "a".repeat(81), "\u0000".repeat(80), "\u0000".repeat(81)
+];
+const box = JSON.parse('{"v":0}');
+for (const s of strs) {
+  box.v = s;
+  const a = JSON.stringify(box);
+  const b = JSON.stringify(box, (k, v) => v);
+  if (a !== b || a !== '{"v":' + JSON.stringify(s) + '}') throw new Error("str mismatch");
+}
+print(JSON.stringify(strs));
+
+const nums = [
+  0, -0, 1, -1, 9, -9, 10, -10, 99, -99, 100, -100, 999, -999,
+  1000, -1000, 9999, -9999, 10000, -10000, 2147483647, -2147483648,
+  9007199254740991, -9007199254740991, 9007199254740992,
+  0.01, -0.01, 1.25, 99999.999, 157220114.8, 1/7, -1/7, 1e-6, 1e-7, 1e20, 1e21, NaN, Infinity, -Infinity
+];
+print(JSON.stringify(nums));
+for (let n = 45; n <= 75; n++) {
+  const o = JSON.parse('{"k":"' + 'a'.repeat(n) + '","n":8}');
+  print(JSON.stringify(o));
+  o.n = -2147483648;
+  print(JSON.stringify(o));
+}
+""",
+        False,
+    ),
+    (
+        "json_stringify_hooks_and_reentry",
+        r"""
+// A hook can hide shared subtrees, cycles, BigInts and throwing getters.
+let dag = { leaf: "x".repeat(128) };
+for (let i = 0; i < 16; i++) dag = { l: dag, r: dag };
+const cyc = {}; cyc.self = cyc;
+
+const p1 = JSON.parse('{"huge":0,"b":2}');
+print(JSON.stringify(p1));
+p1.huge = dag;
+p1.toJSON = function(k) { return { ok: k, b: this.b }; };
+print(JSON.stringify(p1));
+
+const p2 = JSON.parse('{"a\\n":1,"huge":0,"to\\u004aSON":0}');
+print(JSON.stringify(p2));
+p2.huge = dag;
+p2.toJSON = () => "dag-skipped";
+print(JSON.stringify(p2));
+
+const p3 = JSON.parse('{"wrap":{"bad":1,"toJSON":0}}');
+p3.wrap.bad = 123n;
+p3.wrap.toJSON = () => 42;
+print(JSON.stringify(p3));
+
+const p4 = JSON.parse('{"a":1,"b":2}');
+Object.defineProperty(p4, "a", { enumerable: true, get() { throw new Error("unobserved"); } });
+p4.toJSON = () => "getter-skipped";
+print(JSON.stringify(p4));
+
+print(JSON.stringify({ huge: dag, cyc, toJSON() { return "lit-skipped"; } }));
+
+// Use the same call site for literal and parsed records. Filling all
+// four or eight slots leaves no room beside the keys for a size hint.
+function encode(o) { return JSON.stringify(o); }
+function literal(a) { return encode({a}); }
+print(literal(1));
+const rows = JSON.parse('[{"a":1,"b":2,"c":3,"d":4},{"a":1,"b":2,"c":3,"d":4,"e":5,"f":6,"g":7,"h":{"value":8}}]');
+const saved = [];
+for (let i = 0; i < 40000; i++) {
+  const row = rows[i % 2];
+  row.a = i;
+  const result = encode(row);
+  if (i % 5001 === 0) saved.push(result);
+}
+print(saved.join("|"), encode(rows));
+
+const inner = JSON.parse('{"x":"hi","y":1,"z":false}');
+const re = {
+  a: 1,
+  b: {
+    toJSON() {
+      const s1 = JSON.stringify(inner);
+      const parsed = JSON.parse(s1);
+      parsed.y += 10;
+      return s1 + "|" + JSON.stringify(parsed);
+    }
+  }
+};
+print(JSON.stringify(re));
+print(JSON.stringify(re, (k, v) => k === "a" ? JSON.stringify(inner) : v));
+""",
+        False,
+    ),
+    (
         "json_repeated_keys_and_live_child_hooks",
         r"""
 const rows = JSON.parse(`[

@@ -2647,6 +2647,9 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
 
     if json {
         let ty_json_walk = wm_add_type(wm, p_i64_i64_i32[..], p_i64[..]);
+        rt.fn_json_grow = wm_reserve_func(wm, rt.ty_i32_i32_i32);
+        rt.fn_json_write_str = wm_reserve_func(wm, ty_i32_i32_i32_i32);
+        rt.fn_json_check_record = wm_reserve_func(wm, rt.ty_i32_i32_i32);
         rt.fn_json_append = wm_reserve_func(wm, rt.ty_i64_i64_i64);
         rt.fn_json_plain = wm_reserve_func(wm, ty_json_walk);
         rt.fn_json_keys = wm_reserve_func(wm, rt.ty_i64_i32);
