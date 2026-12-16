@@ -136,7 +136,7 @@ export function buffers() {
 """
 
 # Use the raw memory and export protocol independently of the Python host.
-PORTABLE = """
+PORTABLE_HOST = """
 const assert = require("node:assert/strict");
 const mod = new WebAssembly.Module(require("fs").readFileSync(process.argv[1]));
 let log = "";
@@ -166,6 +166,9 @@ function call(e, name, s = "") {
   const status = e.scriptw_call(Buffer.byteLength(name));
   return [status, read(e, e.scriptw_result())];
 }
+"""
+
+PORTABLE = PORTABLE_HOST + """
 const e = make();
 assert.deepEqual(call(e, "count", "✈️"), [0, "1:✈️"]);
 assert.deepEqual(call(e, "now"), [0, "123456"]);
@@ -226,6 +229,33 @@ class Embedding(unittest.TestCase):
 
     def test_portable(self):
         subprocess.run(["node", "-e", PORTABLE, self.wasm], check=True, timeout=30)
+
+    def test_clock_and_static_globals(self):
+        # Compile separately so a dynamic lookup cannot mask missing services
+        # in a smaller worker. Use the same deterministic host clock as above.
+        def worker(name, body, expected):
+            src = self.root / (name + ".mjs")
+            src.write_text("export function run(key) {" + body + "}")
+            wasm = src.with_suffix(".wasm")
+            subprocess.run([SCRIPTW, "build", "embedded", src], check=True)
+            check = 'assert.deepEqual(call(make(), "run", "Date"), [0, process.argv[2]]);'
+            subprocess.run(["node", "-e", PORTABLE_HOST + check, wasm, expected],
+                           check=True, timeout=30)
+            return wasm.stat().st_size
+
+        plain = worker("plain", "return 42", "42")
+        for name, body, expected in [
+            ("clock", "return Date.now()", "123456"),
+            ("clockGlobal", "return globalThis.Date.now()", "123456"),
+            ("mathGlobal", "return globalThis.Math.abs(-42)", "42"),
+        ]:
+            with self.subTest(name=name):
+                self.assertLess(worker(name, body, expected), plain * 2)
+        worker("dynamic", "return new globalThis[key](0).getUTCFullYear()", "1970")
+        worker("escaped", "const C = Date; return C.UTC(1970, 0, 2)", "86400000")
+        worker("replaced", "Date.now = () => 17; return Date.now()", "17")
+        worker("rebound", "Date = { now() { return 19 } }; return Date.now()", "19")
+        worker("locale", "return Intl.getCanonicalLocales('EN-us')[0] + Date.now()", "en-US123456")
 
     def test_descriptor_changes_and_codec_across_snapshots(self):
         vm = self.instance

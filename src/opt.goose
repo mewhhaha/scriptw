@@ -224,36 +224,72 @@ fn opt_mark_tail_calls(ir: IrModule&, fid: i64) {
     }
 }
 
+// low_callee saves the receiver in a fresh temporary for a method call.
+// Only the exact zero-argument call consumes Date without exposing it.
+// Leave the global read, property lookup and call untouched.
+fn opt_clock_call(m: const Model&, ir: const IrModule&, pos: i64) -> bool {
+    if pos + 4 > ir.ops.len { return false; }
+    let save = ir.ops[pos];
+    let prop = ir.ops[pos + 1];
+    let receiver = ir.ops[pos + 2];
+    let call = ir.ops[pos + 3];
+    return save.code == IR_LOCAL_TEE && prop.code == IR_PROP_GET && prop.c == 0 &&
+           prop.a < PRIVATE_KEY && model_atom_bytes(m, prop.a) == "now" &&
+           receiver.code == IR_LOCAL_GET && receiver.a == save.a &&
+           call.code == IR_CALL && call.a == 0 && call.b == 0;
+}
+
 // Calendar and time-zone services are rooted at Date, Temporal and Intl.
 // Look through every function, including linked modules and prepared source.
 // Unknown global reads may invoke an inherited accessor on the global object.
 // Keep the full realm if it can escape, including through sloppy receivers.
-fn opt_needs_intl_globals(m: const Model&, ir: const IrModule&, embedded: bool) -> bool {
-    if embedded && !ir.is_module { return true; }
+fn opt_realm_needs(m: const Model&, ir: const IrModule&, embedded: bool) -> i64 {
+    if embedded && !ir.is_module { return NEED_INTL_GLOBALS; }
     var declared: bool[>..] = [];
-    for op in ir.ops {
+    var needs: i64 = 0;
+    for i in ir.ops.len {
+        let op = ir.ops[i];
         let c = op.code;
         if c == IR_THIS || c == IR_REALM_GLOBAL || c == IR_WITH_OBJECT || c == IR_SOURCE_ENTER ||
-           c == IR_EVAL_REGISTER || c == IR_ENV_THIS || c == IR_AGENT_START { return true; }
+           c == IR_EVAL_REGISTER || c == IR_ENV_THIS || c == IR_AGENT_START { return NEED_INTL_GLOBALS; }
         if (c >= IR_GLOBAL_GET && c <= IR_GLOBAL_DEL) || c == IR_GLOBAL_HAS {
             let name = model_atom_bytes(m, op.a);
+            // Limit pruning to direct reads. Computed keys, writes and
+            // escapes still need every service reachable from the realm.
+            if c == IR_GLOBAL_GET {
+                if name == "Date" && opt_clock_call(m, ir, i + 1) {
+                    needs |= NEED_DATE_NOW;
+                    continue;
+                }
+                if name == "globalThis" && i + 1 < ir.ops.len {
+                    let prop = ir.ops[i + 1];
+                    if prop.code == IR_PROP_GET && prop.c == 0 && prop.a < PRIVATE_KEY {
+                        let key = model_atom_bytes(m, prop.a);
+                        if key == "Math" { needs |= NEED_MATH; continue; }
+                        if key == "Date" && opt_clock_call(m, ir, i + 2) {
+                            needs |= NEED_DATE_NOW;
+                            continue;
+                        }
+                    }
+                }
+            }
             if name == "Intl" || name == "Temporal" || name == "Date" || name == "globalThis" ||
-               name == "Reflect" || name == "$262" || name == "ShadowRealm" || name == "__proto__" { return true; }
+               name == "Reflect" || name == "$262" || name == "ShadowRealm" || name == "__proto__" { return NEED_INTL_GLOBALS; }
             if c == IR_GLOBAL_DECL {
                 if declared.len == 0 { declared.resize(m.atoms.len, false); }
                 declared[op.a] = true;
             } else if op.a >= declared.len || !declared[op.a] {
-                if c != IR_GLOBAL_GET && c != IR_GLOBAL_TYPEOF { return true; }
+                if c != IR_GLOBAL_GET && c != IR_GLOBAL_TYPEOF { return NEED_INTL_GLOBALS; }
                 if name != "Array" && name != "BigInt" && name != "Boolean" && name != "JSON" &&
                    name != "Map" && name != "Math" && name != "Number" && name != "Object" &&
                    name != "RegExp" && name != "Set" && name != "String" && name != "Symbol" &&
                    name != "encodeURI" && name != "encodeURIComponent" && name != "decodeURI" &&
                    name != "decodeURIComponent" && name != "parseInt" && name != "parseFloat" &&
-                   name != "undefined" && name != "NaN" && name != "Infinity" { return true; }
+                   name != "undefined" && name != "NaN" && name != "Infinity" { return NEED_INTL_GLOBALS; }
             }
         }
     }
-    return false;
+    return needs;
 }
 
 // Only prune families rooted exclusively at global bindings. A var
@@ -972,8 +1008,9 @@ fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool, test_host: bool) {
     if ir.funcs.len > 1 && ir.empty_constructors != 1 {
         ir.needs |= NEED_FUNC | NEED_HEAP;
     }
-    if opt_needs_intl_globals(m, ir, embedded) {
-        ir.needs |= NEED_INTL_GLOBALS | NEED_LOCALE_METHODS | NEED_REGEX;
+    ir.needs |= opt_realm_needs(m, ir, embedded);
+    if (ir.needs & NEED_INTL_GLOBALS) != 0 {
+        ir.needs |= NEED_LOCALE_METHODS | NEED_REGEX;
     } else {
         ir.needs |= opt_method_needs(m, ir);
     }

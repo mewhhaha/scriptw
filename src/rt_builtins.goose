@@ -380,11 +380,6 @@ fn w_init_date_prototype(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
 }
 
 fn w_init_intl_globals(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
-    w_def_ctor(b, wm, rt, m, 0, 2, "Date", BI_DATE_CTOR, 7, rt.g_date_proto);
-    w_def_builtin(b, wm, rt, m, 2, "UTC", BI_DATE_UTC, 7);
-    w_def_builtin(b, wm, rt, m, 2, "parse", BI_DATE_PARSE, 1);
-    w_def_builtin(b, wm, rt, m, 2, "now", BI_DATE_NOW, 0);
-
     w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_set(b, 1);
     w_local_get(b, 0); w_push_static_str(b, wm, rt, m, "Intl"); w_local_get(b, 1); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
     w_i32_const(b, PDF_CONFIG | PDF_WRITABLE); w_call(b, rt.fn_prop_def_raw);
@@ -1194,6 +1189,14 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             }
         }
         w_def_builtin(b, wm, rt, m, 2, "escape", BI_REGEX_ESCAPE, 1);
+    }
+    if rt.date_now {
+        w_def_ctor(b, wm, rt, m, 0, 2, "Date", BI_DATE_CTOR, 7, rt.g_date_proto);
+        if rt.intl_globals {
+            w_def_builtin(b, wm, rt, m, 2, "UTC", BI_DATE_UTC, 7);
+            w_def_builtin(b, wm, rt, m, 2, "parse", BI_DATE_PARSE, 1);
+        }
+        w_def_builtin(b, wm, rt, m, 2, "now", BI_DATE_NOW, 0);
     }
     if rt.intl_globals {
         w_init_intl_globals(b, wm, rt, m);
@@ -5011,8 +5014,8 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             for i in 5 { w_local_get(b, i); }
             w_call(b, rt.fn_plain); w_return(b);
         w_end(b);
-
-        // ---- Date & performance.now ----
+    }
+    if rt.date_now {
         w_bi_case(b, BI_DATE_NOW);
             w_i32_const(b, 0); w_i64_const(b, 1000000); w_i32_const(b, MEM_CLOCK_OUT); w_call(b, rt.imp_clock_time_get); w_drop(b);
             w_i32_const(b, MEM_CLOCK_OUT); w_i64_load(b, 0); w_i64_const(b, 1000000); w_i64_div_u(b);

@@ -2957,6 +2957,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     if rt.fn_replace_map >= 0 { emit_rt_replacement_map(wm, rt, m); }
     emit_rt_str_alloc(wm, rt);
     rt.intl_globals = (ir.needs & NEED_INTL_GLOBALS) != 0;
+    rt.date_now = rt.intl_globals || (ir.needs & NEED_DATE_NOW) != 0;
     rt.locale_methods = (ir.needs & NEED_LOCALE_METHODS) != 0;
     rt.promises = (ir.needs & NEED_PROMISES) != 0;
     if (ir.needs & NEED_UNICODE) == 0 { cg_unused_services(wm, rt.fn_unicode_lookup, rt.fn_case_context); }

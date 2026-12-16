@@ -1064,6 +1064,7 @@ root struct RtPlan {
     utf8: bool = false,
     iterator_factories: bool = true,
     math_global: bool = true,
+    date_now: bool = false,
     intl_globals: bool = true,
     g_shadow_proto: i64 = -1,
     fn_shadow_value: i64 = -1,
