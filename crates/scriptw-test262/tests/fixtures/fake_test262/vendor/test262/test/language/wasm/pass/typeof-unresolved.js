@@ -1,5 +1,0 @@
-/*---
-flags: [raw]
----*/
-
-typeof missingName;

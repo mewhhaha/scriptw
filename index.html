@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Scriptw is a Rust JavaScript-to-WebAssembly AOT compiler, formerly Porffor.">
+  <meta name="description" content="Scriptw is a Goose JavaScript-to-WebAssembly AOT compiler built with goosew and wtime-aot.">
   <meta property="og:title" content="Scriptw — JavaScript to Wasm">
-  <meta property="og:description" content="A research compiler that translates JavaScript directly to WebAssembly.">
+  <meta property="og:description" content="A fast JavaScript-to-WebAssembly AOT compiler written in Goose, compiled natively with goosew and wtime-aot.">
   <meta property="og:type" content="website">
   <title>Scriptw — JavaScript to Wasm</title>
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
@@ -80,26 +80,28 @@
 <body>
   <main>
     <h1 class="wordmark">scriptw</h1>
-    <p class="former">Formerly Porffor.</p>
+    <p class="former">Written in Goose · compiled with <code>goosew</code> + <code>wtime-aot</code>.</p>
 
     <p>
-      Scriptw is an experimental JavaScript-to-WebAssembly compiler written in Rust.
-      Compile JavaScript and its builtins to Wasm, run it through Wasmtime, or
-      embed it in a Rust application. WebAssembly is the sole output target.
+      Scriptw is an experimental JavaScript-to-WebAssembly ahead-of-time compiler
+      written in Goose. Compile JavaScript and its builtins directly to standalone
+      WASI Preview 1 WebAssembly and run it natively via <code>wtime-aot</code> or
+      portably in WASI runtimes. WebAssembly is the sole output target.
     </p>
 
     <h2>Architecture</h2>
     <p>
-      JavaScript source → parsing and early errors → spec-shaped IR → lowering
-      IR → real Wasm code generation. Emitted programs are compiled user code,
-      not an interpreter or VM bundled into Wasm.
+      JavaScript source → lexing, parsing &amp; early errors → lexical/closure
+      scope resolution → Spec/Lowering IR → optimization → real WebAssembly 3.0
+      code generation. Emitted programs are compiled user code, not an
+      interpreter or VM bundled into Wasm.
     </p>
 
     <h2>Build and run</h2>
     <pre><code>git clone https://github.com/mewhhaha/scriptw.git
 cd scriptw
-./scripts/dev.sh build
-./target/debug/scriptw run program.js</code></pre>
+./build.sh
+./build/bin/scriptw run program.js</code></pre>
 
     <p>
       Read the <a href="https://github.com/mewhhaha/scriptw#readme">README and

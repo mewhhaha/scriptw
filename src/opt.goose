@@ -1,0 +1,991 @@
+// IR constant folding, peephole optimizations, string interning, and runtime reachability analysis.
+import std;
+import binary;
+import model;
+import ir;
+import ast;
+
+fn opt_is_neg_zero(v: f64) -> bool {
+    return binary::bits_of_f64(v) == 0x8000000000000000;
+}
+
+fn opt_is_nan(v: f64) -> bool {
+    return v != v;
+}
+
+fn opt_try_fold_bin_num(op: i64, a: f64, b: f64) -> IrOp, bool {
+    if op == IR_ADD { return IrOp { code: IR_NUM, num: a + b }, true; }
+    if op == IR_SUB { return IrOp { code: IR_NUM, num: a - b }, true; }
+    if op == IR_MUL { return IrOp { code: IR_NUM, num: a * b }, true; }
+    if op == IR_DIV { return IrOp { code: IR_NUM, num: a / b }, true; }
+    if op == IR_EXP {
+        if b == 0.0 { return IrOp { code: IR_NUM, num: 1.0 }, true; }
+        if b > 0.0 && b <= 64.0 && (b as! i64) as f64 == b {
+            var res: f64 = 1.0;
+            var base: f64 = a;
+            var e: i64 = b as! i64;
+            while e > 0 {
+                if (e & 1) != 0 { res = res * base; }
+                base = base * base;
+                e = e >> 1;
+            }
+            return IrOp { code: IR_NUM, num: res }, true;
+        }
+        return IrOp {}, false;
+    }
+    if op == IR_LT { return IrOp { code: IR_BOOL, a: if a < b { 1 } else { 0 } }, true; }
+    if op == IR_LE { return IrOp { code: IR_BOOL, a: if a <= b { 1 } else { 0 } }, true; }
+    if op == IR_GT { return IrOp { code: IR_BOOL, a: if a > b { 1 } else { 0 } }, true; }
+    if op == IR_GE { return IrOp { code: IR_BOOL, a: if a >= b { 1 } else { 0 } }, true; }
+    if op == IR_SEQ || op == IR_EQ { return IrOp { code: IR_BOOL, a: if a == b { 1 } else { 0 } }, true; }
+    if op == IR_SNE || op == IR_NE { return IrOp { code: IR_BOOL, a: if a != b { 1 } else { 0 } }, true; }
+    return IrOp {}, false;
+}
+
+fn opt_is_pure_const(code: i64) -> bool {
+    return code == IR_UNDEF || code == IR_NULL || code == IR_BOOL || code == IR_NUM || code == IR_STR;
+}
+
+fn opt_fold_func(m: Model&, ir: IrModule&, fid: i64, out_ops: IrOp[>..]&) {
+    let f = ir.funcs[fid];
+    let start = out_ops.len;
+    var i: i64 = 0;
+    while i < f.ops_len {
+        let op = ir.ops[f.ops_start + i];
+        i += 1;
+
+        // Constant binary folding when top 2 emitted ops are constants.
+        let n = out_ops.len - start;
+        if n >= 2 {
+            let prev1 = out_ops[out_ops.len - 1];
+            let prev2 = out_ops[out_ops.len - 2];
+            if prev2.code == IR_NUM && prev1.code == IR_NUM {
+                let folded, ok = opt_try_fold_bin_num(op.code, prev2.num, prev1.num);
+                if ok {
+                    out_ops.pop();
+                    out_ops[out_ops.len - 1] = folded;
+                    continue;
+                }
+            }
+            if prev2.code == IR_STR && prev1.code == IR_STR && op.code == IR_ADD {
+                var cat: u8[>..] = [];
+                cat.append(model_atom_bytes(m, prev2.a));
+                cat.append(model_atom_bytes(m, prev1.a));
+                let atom = model_intern(m, cat[..]);
+                out_ops.pop();
+                out_ops[out_ops.len - 1] = IrOp { code: IR_STR, a: atom };
+                continue;
+            }
+        }
+        if n >= 1 {
+            let prev1 = out_ops[out_ops.len - 1];
+            if prev1.code == IR_NUM && op.code == IR_NEG {
+                out_ops[out_ops.len - 1] = IrOp { code: IR_NUM, num: -prev1.num };
+                continue;
+            }
+            if prev1.code == IR_NUM && op.code == IR_POS {
+                continue;
+            }
+            if prev1.code == IR_BOOL && op.code == IR_NOT {
+                out_ops[out_ops.len - 1] = IrOp { code: IR_BOOL, a: if prev1.a != 0 { 0 } else { 1 } };
+                continue;
+            }
+            if opt_is_pure_const(prev1.code) && op.code == IR_POP {
+                out_ops.pop();
+                continue;
+            }
+            // Fold `print("literal")` or `print(small_int)` into direct WASI literal write!
+            if op.code == IR_PRINT_ARGS && op.a == 1 {
+                if prev1.code == IR_STR {
+                    out_ops[out_ops.len - 1] = IrOp { code: IR_PRINT_STR_LIT, a: prev1.a };
+                    out_ops.push(IrOp { code: IR_UNDEF });
+                    continue;
+                }
+                if prev1.code == IR_BOOL {
+                    let atom = model_intern(m, if prev1.a != 0 { "true" } else { "false" });
+                    out_ops[out_ops.len - 1] = IrOp { code: IR_PRINT_STR_LIT, a: atom };
+                    out_ops.push(IrOp { code: IR_UNDEF });
+                    continue;
+                }
+                if prev1.code == IR_NULL {
+                    let atom = model_intern(m, "null");
+                    out_ops[out_ops.len - 1] = IrOp { code: IR_PRINT_STR_LIT, a: atom };
+                    out_ops.push(IrOp { code: IR_UNDEF });
+                    continue;
+                }
+                if prev1.code == IR_UNDEF {
+                    let atom = model_intern(m, "undefined");
+                    out_ops[out_ops.len - 1] = IrOp { code: IR_PRINT_STR_LIT, a: atom };
+                    out_ops.push(IrOp { code: IR_UNDEF });
+                    continue;
+                }
+                if prev1.code == IR_NUM && !opt_is_nan(prev1.num) && !opt_is_neg_zero(prev1.num) && prev1.num >= -9007199254740991.0 && prev1.num <= 9007199254740991.0 && ((prev1.num as! i64) as f64) == prev1.num {
+                    var nbuf: u8[>..] = [];
+                    let iv: i64 = prev1.num as! i64;
+                    format(nbuf, iv);
+                    let atom = model_intern(m, nbuf[..]);
+                    out_ops[out_ops.len - 1] = IrOp { code: IR_PRINT_STR_LIT, a: atom };
+                    out_ops.push(IrOp { code: IR_UNDEF });
+                    continue;
+                }
+            }
+        }
+        out_ops.push(op);
+    }
+    ir.funcs[fid].ops_start = start;
+    ir.funcs[fid].ops_len = out_ops.len - start;
+}
+
+fn opt_record_op_needs(m: const Model&, ir: IrModule&, op: IrOp) {
+    let c = op.code;
+    // The closed module has no host callbacks. Programs without property
+    // reads cannot inspect a live function. Include dynamic keys, with
+    // resolution, reflection via method reads and global prototype writes.
+    if c == IR_PROP_GET || c == IR_ELEM_GET || c == IR_GET_RECEIVER || c == IR_WITH_OBJECT ||
+       (c == IR_GLOBAL_SET && op.a == ATOM_PROTO) {
+        ir.needs |= NEED_ACTIVE_CALLS;
+    }
+    if c == IR_EVAL_REGISTER { ir.needs |= NEED_EVAL_CALLBACKS | NEED_EXN | NEED_HEAP | NEED_STR; }
+    if c == IR_SCRIPT_LEXICAL { ir.needs |= NEED_SCRIPT_SCOPE; }
+    if c == IR_ADD && op.a > 0 { ir.needs |= NEED_LOCAL_APPEND; }
+    if c == IR_AGENT_START || c == IR_AGENT_YIELD { ir.needs |= NEED_AGENTS; }
+    if c == IR_DEF_PROP && op.a >= PRIVATE_KEY { ir.needs |= NEED_PRIVATE_DEF; }
+    if c == IR_DECORATE { ir.needs |= NEED_DECORATORS; }
+    if c == IR_STR || c == IR_PRINT_STR_LIT {
+        let _ = ir_intern_str_atom(ir, m, op.a);
+    } else if c == IR_BIGINT {
+        let _ = ir_intern_str_atom(ir, m, op.a);
+        ir.needs |= NEED_BIGINT | NEED_HEAP | NEED_STR | NEED_EXN;
+    } else if c == IR_SOURCE_REGEX {
+        ir.needs |= NEED_REGEX | NEED_OBJ | NEED_STR | NEED_HEAP | NEED_REALM;
+    } else if c == IR_REGEX {
+        let _ = ir_intern_str_atom(ir, m, op.a);
+        let _ = ir_intern_str_atom(ir, m, op.b);
+        ir.needs |= NEED_REGEX | NEED_OBJ | NEED_STR | NEED_HEAP | NEED_REALM;
+    } else if c == IR_SCRIPT_LEXICAL || c == IR_EVAL_DECLARE || c == IR_GLOBAL_HAS || c == IR_GLOBAL_GET || c == IR_GLOBAL_SET || c == IR_GLOBAL_DECL || c == IR_GLOBAL_TYPEOF || c == IR_GLOBAL_DEL {
+        let _ = ir_intern_str_atom(ir, m, op.a);
+        ir.needs |= NEED_REALM | NEED_OBJ | NEED_STR | NEED_HEAP | NEED_EXN;
+    } else if c == IR_PROP_GET || c == IR_PROP_SET || c == IR_PROP_DEL || c == IR_DEF_PROP {
+        let _ = ir_intern_str_atom(ir, m, op.a);
+        ir.needs |= NEED_OBJ | NEED_STR | NEED_HEAP | NEED_REALM | NEED_EXN;
+    } else if c == IR_THROW_ERR {
+        let _ = ir_intern_str_atom(ir, m, op.a);
+        ir.needs |= NEED_EXN | NEED_OBJ | NEED_STR | NEED_HEAP | NEED_REALM;
+    }
+
+    if c == IR_PRINT_STR_LIT {
+        ir.needs |= NEED_WASI_WRITE;
+    } else if c == IR_PRINT_ARGS {
+        ir.needs |= NEED_WASI_WRITE | NEED_STR | NEED_HEAP;
+    } else if c == IR_STR || c == IR_TO_STR || c == IR_TYPEOF {
+        ir.needs |= NEED_STR | NEED_HEAP;
+    } else if c == IR_CELL_NEW || c == IR_CELL_GET || c == IR_CELL_SET {
+        ir.needs |= NEED_HEAP;
+    } else if c == IR_NEW_OBJ || c == IR_ELEM_GET || c == IR_ELEM_SET || c == IR_ELEM_DEL || c == IR_DEF_ELEM || c == IR_DEF_ACCESSOR || c == IR_OBJ_SPREAD || c == IR_SET_PROTO || c == IR_GET_PROTO || c == IR_ENUM_BEGIN || c == IR_ENUM_NEXT || c == IR_PROPERTY_KEY || c == IR_OBJ_REST || c == IR_IN || c == IR_INSTANCEOF {
+        ir.needs |= NEED_OBJ | NEED_ARR | NEED_STR | NEED_HEAP | NEED_REALM | NEED_EXN;
+    } else if c == IR_TEMPLATE || c == IR_NEW_ARR || c == IR_LITERAL_ARRAY || c == IR_ARR_PUSH || c == IR_ARR_HOLE || c == IR_ARR_SPREAD || c == IR_ITER_TO_ARR || c == IR_GET_ITERATOR || c == IR_REQUIRE_OBJECT || c == IR_ARR_SLICE || c == IR_REST_ARR || c == IR_ARGUMENTS_OBJ {
+        ir.needs |= NEED_ARR | NEED_OBJ | NEED_STR | NEED_HEAP | NEED_REALM | NEED_EXN;
+    } else if c >= IR_MODULE_REGISTER && c <= IR_DYNAMIC_IMPORT {
+        ir.needs |= NEED_FUNC | NEED_OBJ | NEED_ARR | NEED_STR | NEED_HEAP | NEED_REALM | NEED_EXN;
+    } else if c == IR_SET_RECEIVER || c == IR_RESOURCE_BEGIN || c == IR_RESOURCE_ADD || c == IR_RESOURCE_END || c == IR_SOURCE_LIST || c == IR_CLOSURE || c == IR_BORROW_ARROW || c == IR_ARROW_ENV || c == IR_CALL_DIRECT || c == IR_ARRAY_CALL || c == IR_ITER_STEP || c == IR_CALL || c == IR_CALL_SPREAD || c == IR_NEW || c == IR_NEW_SPREAD || c == IR_CLASS_INIT || c == IR_SUPER_CALL || c == IR_SUPER_CALL_SPREAD {
+        ir.needs |= NEED_FUNC | NEED_OBJ | NEED_ARR | NEED_STR | NEED_HEAP | NEED_REALM | NEED_EXN;
+    } else if c == IR_TRY_BEGIN || c == IR_THROW || c == IR_CHECK_TDZ {
+        ir.needs |= NEED_EXN | NEED_WASI_WRITE | NEED_WASI_EXIT | NEED_STR | NEED_HEAP;
+    } else if c == IR_ADD || c == IR_SUB || c == IR_MUL || c == IR_DIV || c == IR_MOD || c == IR_EXP || c == IR_SHL || c == IR_SAR || c == IR_SHR || c == IR_BAND || c == IR_BOR || c == IR_BXOR || c == IR_EQ || c == IR_NE || c == IR_SEQ || c == IR_SNE || c == IR_LT || c == IR_LE || c == IR_GT || c == IR_GE || c == IR_NEG || c == IR_POS || c == IR_BITNOT || c == IR_TO_NUM || c == IR_INC_VAL || c == IR_DEC_VAL {
+        ir.needs |= NEED_STR | NEED_HEAP;
+    } else if c == IR_AWAIT || c == IR_PROMISE_RESOLVE || c == IR_PROMISE_REJECT {
+        ir.needs |= NEED_REALM | NEED_OBJ | NEED_FUNC | NEED_ARR | NEED_STR | NEED_HEAP | NEED_EXN;
+    }
+}
+
+// Follow return values backwards through both arms of conditionals,
+// including short-circuit and nullish operators. Other instructions
+// consume the value and break the tail position. The emitter also
+// checks for active exception handlers and resumable functions.
+fn opt_mark_tail_calls(ir: IrModule&, fid: i64) {
+    let f = ir.funcs[fid];
+    if fid == 0 || !f.is_strict { return; }
+    var joins: bool[>..] = [];
+    var tail = false;
+    var i = f.ops_start + f.ops_len;
+    while i > f.ops_start {
+        i -= 1;
+        let c = ir.ops[i].code;
+        if c == IR_END {
+            joins.push(tail);
+        } else if c == IR_ELSE {
+            tail = joins[joins.len - 1];
+        } else if c != IR_NOP {
+            if c == IR_IF || c == IR_IF_VAL || c == IR_BLOCK || c == IR_LOOP { joins.pop(); }
+            if tail && (c == IR_CALL || c == IR_CALL_SPREAD) { ir.ops[i].c = 1; }
+            tail = c == IR_RETURN;
+        }
+    }
+}
+
+// Calendar and time-zone services are rooted at Date, Temporal and Intl.
+// Look through every function, including linked modules and prepared source.
+// Unknown global reads may invoke an inherited accessor on the global object.
+// Keep the full realm if it can escape, including through sloppy receivers.
+fn opt_needs_intl_globals(m: const Model&, ir: const IrModule&, embedded: bool) -> bool {
+    if embedded && !ir.is_module { return true; }
+    var declared: bool[>..] = [];
+    for op in ir.ops {
+        let c = op.code;
+        if c == IR_THIS || c == IR_REALM_GLOBAL || c == IR_WITH_OBJECT || c == IR_SOURCE_ENTER ||
+           c == IR_EVAL_REGISTER || c == IR_ENV_THIS || c == IR_AGENT_START { return true; }
+        if (c >= IR_GLOBAL_GET && c <= IR_GLOBAL_DEL) || c == IR_GLOBAL_HAS {
+            let name = model_atom_bytes(m, op.a);
+            if name == "Intl" || name == "Temporal" || name == "Date" || name == "globalThis" ||
+               name == "Reflect" || name == "$262" || name == "ShadowRealm" || name == "__proto__" { return true; }
+            if c == IR_GLOBAL_DECL {
+                if declared.len == 0 { declared.resize(m.atoms.len, false); }
+                declared[op.a] = true;
+            } else if op.a >= declared.len || !declared[op.a] {
+                if c != IR_GLOBAL_GET && c != IR_GLOBAL_TYPEOF { return true; }
+                if name != "Array" && name != "BigInt" && name != "Boolean" && name != "JSON" &&
+                   name != "Map" && name != "Math" && name != "Number" && name != "Object" &&
+                   name != "RegExp" && name != "Set" && name != "String" && name != "Symbol" &&
+                   name != "encodeURI" && name != "encodeURIComponent" && name != "decodeURI" &&
+                   name != "decodeURIComponent" && name != "parseInt" && name != "parseFloat" &&
+                   name != "undefined" && name != "NaN" && name != "Infinity" { return true; }
+            }
+        }
+    }
+    return false;
+}
+
+// Only prune families rooted exclusively at global bindings. A var
+// declaration can leave a pre-existing global intact. Resource management
+// also reaches the stack dispatcher directly, without reading a global.
+fn opt_global_services(m: const Model&, ir: const IrModule&) -> i64 {
+    let all = NEED_EXTENDED_GLOBALS | NEED_COLLECTIONS | NEED_MATH | NEED_JSON;
+    if (ir.needs & NEED_INTL_GLOBALS) != 0 { return all; }
+    var needs: i64 = 0;
+    for op in ir.ops {
+        let c = op.code;
+        // JSON modules call the intrinsic parser without a global read.
+        if c == IR_MODULE_DATA && op.b == MODULE_JSON { needs |= NEED_JSON; }
+        if c == IR_RESOURCE_BEGIN || c == IR_SHADOW_VALUE { needs |= NEED_EXTENDED_GLOBALS; }
+        if (c >= IR_GLOBAL_GET && c <= IR_GLOBAL_DEL) || c == IR_GLOBAL_HAS {
+            let name = model_atom_bytes(m, op.a);
+            if name == "Map" || name == "Set" || name == "WeakMap" || name == "WeakSet" {
+                needs |= NEED_COLLECTIONS;
+            }
+            if name == "RegExp" { needs |= NEED_REGEX; }
+            if name == "Math" { needs |= NEED_MATH; }
+            if name == "JSON" { needs |= NEED_JSON; }
+            if name == "Atomics" || name == "ArrayBuffer" || name == "SharedArrayBuffer" ||
+               name == "DataView" || name == "WeakRef" || name == "FinalizationRegistry" ||
+               name == "Proxy" || name == "DisposableStack" || name == "AsyncDisposableStack" ||
+               (name.len > 5 && name[name.len - 5 ..] == "Array") { needs |= NEED_EXTENDED_GLOBALS; }
+        }
+    }
+    return needs;
+}
+
+// ToPropertyKey of an index, including a BigInt, cannot name a method.
+// Check every write to a candidate local, including catch bindings. Initial
+// undefined and the TDZ sentinel cannot supply a method name either.
+fn opt_index_result(c: i64) -> bool {
+    return c == IR_NUM || c == IR_BIGINT || c == IR_MOD || c == IR_INC_VAL || c == IR_DEC_VAL ||
+           c == IR_TO_NUM || c == IR_TDZ_VAL || c == IR_UNDEF;
+}
+
+fn opt_index_key(ir: const IrModule&, f: IrFunc, pos: i64, unknown: bool[>..]&) -> bool {
+    var i = pos;
+    if i > f.ops_start && ir.ops[i - 1].code == IR_CHECK_TDZ { i -= 1; }
+    if i == f.ops_start { return false; }
+    let producer = ir.ops[i - 1];
+    if opt_index_result(producer.code) { return true; }
+    if producer.code != IR_LOCAL_GET { return false; }
+    if unknown.len == 0 {
+        unknown.resize(f.local_count, false);
+        var numeric = false;
+        for j in f.ops_len {
+            let op = ir.ops[f.ops_start + j];
+            if op.code == IR_LOCAL_SET || op.code == IR_LOCAL_TEE {
+                if !numeric { unknown[op.a] = true; }
+            } else if op.code == IR_TRY_BEGIN {
+                unknown[op.a] = true;
+            }
+            if op.code != IR_LOCAL_TEE { numeric = opt_index_result(op.code); }
+        }
+    }
+    return !unknown[producer.a];
+}
+
+// Include services reachable through prototypes, even for programs which
+// never name the corresponding global constructor. The global analysis has
+// already ruled out Reflect, global receivers and dynamically entered realms.
+fn opt_method_needs(m: const Model&, ir: const IrModule&) -> i64 {
+    let all = NEED_LOCALE_METHODS | NEED_REGEX | NEED_UNICODE | NEED_NORMALIZE | NEED_PROMISES;
+    var needs: i64 = 0;
+    var record_read = false;
+    var mutable = false;
+    for f in ir.funcs {
+        var unknown: bool[>..] = [];
+        for i in f.ops_len {
+            let op = ir.ops[f.ops_start + i];
+            let c = op.code;
+            if c == IR_ELEM_GET && !opt_index_key(ir, f, f.ops_start + i, unknown) {
+                if op.a != 1 { return all; }
+                record_read = true;
+            }
+            // An unmodified plain record can inherit Object methods, but
+            // none of the specialized primitive services. Reject writes and
+            // indirect ways to replace Object.hasOwn or install a prototype.
+            if c == IR_PROP_SET || c == IR_ELEM_SET || c == IR_SET_RECEIVER ||
+               c == IR_PROP_DEL || c == IR_ELEM_DEL || c == IR_GET_PROTO ||
+               (c == IR_GLOBAL_DECL && model_atom_bytes(m, op.a) == "Object") { mutable = true; }
+            // Array.fromAsync creates promises even without a global
+            // Promise read. The three Array factories share one dispatcher.
+            if c == IR_AWAIT || c == IR_PROMISE_RESOLVE || c == IR_PROMISE_REJECT ||
+               c == IR_DYNAMIC_IMPORT || c == IR_AGENT_START || c == IR_RESOURCE_BEGIN ||
+               (c == IR_GET_ITERATOR && op.a != 0) { needs |= NEED_PROMISES; }
+            if c == IR_GET_RECEIVER || c == IR_DEF_ACCESSOR || c == IR_SET_PROTO { return all; }
+            if (c >= IR_GLOBAL_GET && c <= IR_GLOBAL_DEL) || c == IR_GLOBAL_HAS {
+                if model_atom_bytes(m, op.a) == "Promise" { needs |= NEED_PROMISES; }
+            }
+            if (c == IR_GLOBAL_GET || c == IR_GLOBAL_DECL) && model_atom_bytes(m, op.a) == "RegExp" {
+                needs |= NEED_REGEX;
+            }
+            if c == IR_PROP_GET && op.a < PRIVATE_KEY {
+                let key = model_atom_bytes(m, op.a);
+                if key == "fromAsync" || key == "from" || key == "of" ||
+                   key == "defineProperty" || key == "defineProperties" { needs |= NEED_PROMISES; }
+                if key == "assign" || key == "setPrototypeOf" || key == "getPrototypeOf" ||
+                   key == "defineProperty" || key == "defineProperties" || key == "__defineGetter__" ||
+                   key == "__defineSetter__" || key == "__lookupSetter__" { mutable = true; }
+                if key == "getOwnPropertyDescriptor" || key == "getOwnPropertyDescriptors" ||
+                   key == "prototype" || key == "__proto__" { return all; }
+                if key == "toLocaleString" || key == "localeCompare" || key == "toLocaleLowerCase" ||
+                   key == "toLocaleUpperCase" { needs |= NEED_LOCALE_METHODS; }
+                if key == "toLowerCase" || key == "toUpperCase" { needs |= NEED_UNICODE; }
+                if key == "normalize" { needs |= NEED_UNICODE | NEED_NORMALIZE; }
+                if key == "match" || key == "matchAll" || key == "search" { needs |= NEED_REGEX; }
+            }
+        }
+    }
+    if record_read && mutable { return all; }
+    return needs;
+}
+
+// Lowering stores each method receiver in a fresh temporary. Recognize
+// literal pairs only. Keep the original calls for the guarded slow path.
+fn opt_split_join(m: const Model&, ir: const IrModule&, pos: i64) -> bool {
+    for k in 2 {
+        let p = pos + 5*k;
+        let prop = ir.ops[p+1];
+        let arg = ir.ops[p+3];
+        let call = ir.ops[p+4];
+        if ir.ops[p].code != IR_LOCAL_TEE || prop.code != IR_PROP_GET || prop.c != 0 ||
+           prop.a >= PRIVATE_KEY || ir.ops[p+2].code != IR_LOCAL_GET ||
+           ir.ops[p+2].a != ir.ops[p].a || arg.code != IR_STR || arg.a >= PRIVATE_KEY ||
+           call.code != IR_CALL || call.a != 1 || call.b != 0 { return false; }
+        let name = model_atom_bytes(m, prop.a);
+        let bytes = model_atom_bytes(m, arg.a);
+        if k == 0 {
+            if name != "split" || bytes.len != 1 || bytes[0] >= 128 { return false; }
+        } else {
+            // Nonempty ASCII boundaries cannot join two lone surrogates.
+            if name != "join" || bytes.len == 0 || bytes[0] >= 128 || bytes[bytes.len-1] >= 128 { return false; }
+        }
+    }
+    return true;
+}
+
+// Single-byte search strings have no overlapping matches. Reject
+// substitution templates and boundaries that can combine surrogates.
+fn opt_replace_all(m: const Model&, ir: const IrModule&, pos: i64) -> bool {
+    let prop = ir.ops[pos+1];
+    let search = ir.ops[pos+3];
+    let subst = ir.ops[pos+4];
+    let call = ir.ops[pos+5];
+    if ir.ops[pos].code != IR_LOCAL_TEE || prop.code != IR_PROP_GET || prop.c != 0 ||
+       prop.a >= PRIVATE_KEY || ir.ops[pos+2].code != IR_LOCAL_GET ||
+       ir.ops[pos+2].a != ir.ops[pos].a || search.code != IR_STR || search.a >= PRIVATE_KEY ||
+       subst.code != IR_STR || subst.a >= PRIVATE_KEY || call.code != IR_CALL ||
+       call.a != 2 || call.b != 0 || model_atom_bytes(m, prop.a) != "replaceAll" { return false; }
+    let key = model_atom_bytes(m, search.a);
+    let text = model_atom_bytes(m, subst.a);
+    if key.len != 1 || key[0] >= 128 || text.len == 0 || text[0] >= 128 || text[text.len-1] >= 128 { return false; }
+    for ch in text { if ch == '$' { return false; } }
+    return true;
+}
+
+// A replacement emitted by an earlier pair is itself input to all later
+// pairs. Compose from right to left, including repeated separators. Stop
+// at a budget boundary so expanding chains cannot blow up compiler memory.
+// Each group still has a complete ordinary call sequence for the slow path.
+fn opt_replacements(m: Model&, ir: IrModule&, start: i64, end: i64, replace_all: bool) {
+    let stride: i64 = if replace_all { 6 } else { 10 };
+    let subst: i64 = if replace_all { 4 } else { 8 };
+    var limit = end;
+    while limit > start {
+        var table: i64[>..] = [];
+        table.resize(128, 0);
+        var bytes: u8[>..] = [];
+        var pos = limit;
+        var budget: i64 = 4096;
+        while pos > start && limit - pos < 16 * stride {
+            let at = pos - stride;
+            let key = model_atom_bytes(m, ir.ops[at + 3].a)[0] as! i64;
+            let atom = ir.ops[at + subst].a;
+            var mapped = atom;
+            if pos < limit {
+                bytes.clear();
+                let text = model_atom_bytes(m, atom);
+                if text.len > budget { break; }
+                var full = false;
+                for i in text.len {
+                    let c = text[i] as! i64;
+                    if c < 128 && table[c] != 0 {
+                        let part = model_atom_bytes(m, table[c] - 1);
+                        if part.len > budget - bytes.len { full = true; break; }
+                        bytes.append(part);
+                    } else { bytes.push(text[i]); }
+                    if bytes.len > budget { full = true; break; }
+                }
+                if full { break; }
+                mapped = model_intern(m, bytes[..]);
+                budget -= bytes.len;
+            }
+            table[key] = mapped + 1;
+            pos = at;
+        }
+        ir.ops[pos].b = limit - pos;
+        ir.ops[pos].c = ir.replacements.len;
+        for key in 128 {
+            if table[key] > 0 {
+                ir.replacements.push(IrReplacement { replace_all: replace_all, byte: key, atom: table[key] - 1 });
+            }
+        }
+        ir.replacements.push(IrReplacement { byte: -1 });
+        limit = pos;
+    }
+    ir.needs |= if replace_all { NEED_REPLACE_ALL } else { NEED_SPLIT_JOIN };
+}
+
+// Empty Function constructors occupy the last four function IDs. Only
+// source async/generator functions can expose the other three constructors
+// in a closed synchronous realm. Keep the ordinary Function() body.
+fn opt_async_services(m: const Model&, ir: IrModule&, host: bool) {
+    if host || ir.unit_count > 0 || m.hosts.len != 0 ||
+       (ir.needs & (NEED_INTL_GLOBALS | NEED_EXTENDED_GLOBALS | NEED_PROMISES)) != 0 {
+        ir.needs |= NEED_PROMISES;
+        return;
+    }
+    var end = ir.funcs.len;
+    if ir.empty_constructors >= 0 && ir.empty_constructors + 4 == end {
+        end = ir.empty_constructors + 1;
+    }
+    for i in end {
+        if (ir.funcs[i].flags & (FN_ASYNC | FN_GEN)) != 0 {
+            ir.needs |= NEED_PROMISES;
+            return;
+        }
+    }
+    if end < ir.funcs.len {
+        // opt_fold_func has packed the op stream in function ID order.
+        ir.ops.resize(ir.funcs[end].ops_start, IrOp {});
+        ir.funcs.resize(end, IrFunc {});
+    }
+}
+
+// A local is eligible only when its sole definition dominates every use
+// in the same straight-line region. A captured or implicitly used slot is
+// never a private temporary, even if it has no explicit local.get.
+struct PrivateSlot {
+    initial: i64 = -1,
+    defined: i64 = -1,
+    needs_init: bool = false,
+    store: i64 = -1,
+    last: i64 = -1,
+    shared: bool = false,
+}
+struct LocalRead {
+    pos: i64 = 0,
+    prev: i64 = -1,
+}
+
+// An entry-block store dominates the whole function. For other stores
+// we require a read in the very same block. Wasm's zero is not JS undefined.
+fn opt_implicit_use(slot: PrivateSlot&, start: i64) {
+    slot.shared = true;
+    if slot.defined < start { slot.needs_init = true; }
+}
+
+fn opt_local_uses(ir: IrModule&, f: IrFunc, slots: PrivateSlot[>..]&, reads: LocalRead[>..]&) {
+    slots.resize(f.local_count, PrivateSlot {});
+    var start = f.ops_start;
+    let end = start + f.ops_len;
+    if f.this_cell >= 0 { opt_implicit_use(slots[f.this_cell], start); }
+    if f.derived_this >= 0 { opt_implicit_use(slots[f.derived_this], start); }
+    for i in f.ops_len {
+        let pos = f.ops_start + i;
+        let op = ir.ops[pos];
+        let c = op.code;
+        if c == IR_LOCAL_SET || c == IR_LOCAL_TEE {
+            if slots[op.a].defined != end {
+                slots[op.a].defined = if start == f.ops_start { end } else { pos };
+            }
+        }
+        if c == IR_LOCAL_GET {
+            if slots[op.a].defined < start { slots[op.a].needs_init = true; }
+            if slots[op.a].store < start || op.b != 0 { slots[op.a].shared = true; }
+            if !slots[op.a].shared {
+                reads.push(LocalRead { pos: pos, prev: slots[op.a].last });
+                slots[op.a].last = reads.len - 1;
+            }
+        } else if c == IR_LOCAL_SET {
+            if slots[op.a].store >= 0 || op.b != 0 { slots[op.a].shared = true; }
+            if i == 0 || (ir.ops[pos-1].code != IR_TDZ_VAL && ir.ops[pos-1].code != IR_UNDEF) {
+                slots[op.a].store = pos;
+            } else {
+                slots[op.a].initial = pos;
+            }
+        } else if c == IR_LOCAL_TEE || c == IR_CELL_GET || c == IR_CELL_SET ||
+                  c == IR_ITER_STEP || c == IR_TRY_BEGIN || (c == IR_EVAL_UNMATCHED && op.a >= 0) {
+            opt_implicit_use(slots[op.a], start);
+        } else if c == IR_CLOSURE {
+            if op.b > 0 { opt_implicit_use(slots[op.b-1], start); }
+            if op.c < 0 { opt_implicit_use(slots[-op.c-1], start); }
+            let target = ir.funcs[op.a];
+            for j in target.upval_len {
+                let uv = ir.upvals[target.upval_start+j];
+                if uv.from_local && uv.parent_idx >= 0 { opt_implicit_use(slots[uv.parent_idx], start); }
+            }
+        } else if c == IR_SET_FIELD_KEY || c == IR_MAP_ARG {
+            opt_implicit_use(slots[op.b], start);
+        } else if c == IR_SOURCE_ENTER || c == IR_SOURCE_PROTO {
+            opt_implicit_use(slots[op.b], start);
+            if c == IR_SOURCE_PROTO || op.a == SOURCE_SHADOW { opt_implicit_use(slots[op.c], start); }
+        } else if c == IR_SOURCE_MATCH && op.c > 0 {
+            opt_implicit_use(slots[op.c-1], start);
+        } else if (c == IR_PROPERTY_KEY || c == IR_ADD) && op.a > 0 {
+            opt_implicit_use(slots[op.a-1], start);
+        }
+        if op.a >= PRIVATE_KEY && (op.a & 1) == 0 &&
+           (c == IR_STR || c == IR_PROP_GET || c == IR_PROP_SET || c == IR_DEF_PROP) {
+            opt_implicit_use(slots[(op.a & (PRIVATE_KEY-1)) >> 1], start);
+        }
+        if c >= IR_BLOCK && c <= IR_RETURN { start = pos + 1; }
+    }
+    ir.funcs[f.id].init_start = ir.init_slots.len;
+    for i in slots.len {
+        let slot = slots[i];
+        if slot.needs_init { ir.init_slots.push(i); }
+        // Every use follows the real store. The preceding undefined or
+        // TDZ value cannot be observed, even by a nested function.
+        if !slot.shared && slot.initial >= 0 && slot.store > slot.initial {
+            ir.ops[slot.initial-1] = IrOp {};
+            ir.ops[slot.initial] = IrOp {};
+        }
+    }
+    ir.funcs[f.id].init_count = ir.init_slots.len - ir.funcs[f.id].init_start;
+}
+
+// Track only expressions that cannot reach beneath their operands. Unknown
+// operations, control edges and shuffles terminate the proof. Bound the
+// lookahead so deeply nested input takes linear compilation time.
+fn opt_expr_depth(op: IrOp, depth: i64) -> i64 {
+    let c = op.code;
+    if (c >= IR_UNDEF && c <= IR_REGEX) || c == IR_LOCAL_GET || c == IR_UPVAL_GET ||
+       c == IR_CELL_GET || c == IR_GLOBAL_GET || c == IR_THIS || c == IR_ARG_GET ||
+       c == IR_CLOSURE || c == IR_ARROW_ENV || c == IR_NEW_OBJ || c == IR_NEW_ARR { return depth + 1; }
+    if depth < 1 { return -1; }
+    if c == IR_CHECK_TDZ || c == IR_PROP_GET || c == IR_LOCAL_TEE ||
+       (c >= IR_NEG && c <= IR_DEC_VAL) { return depth; }
+    if depth >= 2 && ((c >= IR_ADD && c <= IR_INSTANCEOF) || c == IR_ELEM_GET ||
+       c == IR_ARR_PUSH || c == IR_DEF_PROP) { return depth - 1; }
+    if (c == IR_CALL || c == IR_CALL_DIRECT || c == IR_ARRAY_CALL) && depth >= op.a + 2 {
+        return depth - op.a - 1;
+    }
+    return -1;
+}
+
+fn opt_after_read(ir: const IrModule&, pos: i64, end: i64) -> i64 {
+    if pos + 1 < end && ir.ops[pos+1].code == IR_CHECK_TDZ { return pos + 2; }
+    return pos + 1;
+}
+
+fn opt_field(ir: const IrModule&, obj: IrOp, read: IrOp) -> i64 {
+    if read.code == IR_PROP_GET && read.c == 0 {
+        for j in obj.c { if ir.record_keys[obj.b+j] == read.a { return j; } }
+    }
+    return -1;
+}
+
+// A fast-entry parameter may borrow a literal when every use selects
+// one of its own data properties or passes it to a guarded serializer.
+// Arrows can be borrowed if every use is a call. Gather these facts
+// once, independently of function declaration order.
+struct ParamUses {
+    seen: bool = false,
+    calls_only: bool = false,
+    fast: i64 = -2,
+    start: i64 = 0,
+    count: i64 = 0,
+    json_call: i64 = -1,
+}
+struct ArgumentCall {
+    literal: i64 = 0,
+    call: i64 = 0,
+    arg: i64 = 0,
+}
+root struct ArgumentFlow {
+    params: ParamUses[>..] = [],
+    fields: i64[>..] = [],
+    calls: ArgumentCall[>..] = [],
+}
+
+fn opt_param_uses(m: const Model&, ir: const IrModule&, f: IrFunc, pos: i64,
+                  slots: const PrivateSlot[:], reads: const LocalRead[:], flow: ArgumentFlow&) {
+    let end = f.ops_start + f.ops_len;
+    let arg = ir.ops[pos].a;
+    if f.id == 0 || arg >= 4 || f.arity > 4 || f.mapped_args { return; }
+    let index = 4*f.id + arg;
+    if flow.params.len == 0 { flow.params.resize(ir.funcs.len*4, ParamUses {}); }
+    // Multiple loads of the same argument (including forwarding) may
+    // denote independent aliases. Only accept one plain parameter.
+    if flow.params[index].seen {
+        flow.params[index] = ParamUses { seen: true };
+        return;
+    }
+    flow.params[index].seen = true;
+    if pos+1 >= end || ir.ops[pos+1].code != IR_LOCAL_SET || ir.ops[pos+1].a >= slots.len { return; }
+    let slot = slots[ir.ops[pos+1].a];
+    if slot.shared || slot.store != pos+1 || slot.last < 0 { return; }
+    let start = flow.fields.len;
+    var json_call: i64 = -1;
+    var calls_only = false;
+    var k = slot.last;
+    while k >= 0 {
+        let get = reads[k].pos;
+        let p = opt_after_read(ir, get, end);
+        if p >= end { return; }
+        let use_op = ir.ops[p];
+        if use_op.code == IR_UNDEF && opt_direct_use(ir, p, end, 4) >= 0 {
+            calls_only = true;
+        } else if use_op.code == IR_PROP_GET && use_op.c == 0 && use_op.a < PRIVATE_KEY {
+            if flow.fields.len - start >= 16 { return; }
+            flow.fields.push(use_op.a);
+        } else if use_op.code == IR_CALL && use_op.a == 1 && use_op.b == 0 && use_op.c == 0 &&
+                  json_call < 0 && get >= f.ops_start+2 && ir.ops[get-1].code == IR_LOCAL_GET &&
+                  ir.ops[get-2].code == IR_PROP_GET && ir.ops[get-2].a < PRIVATE_KEY &&
+                  model_atom_bytes(m, ir.ops[get-2].a) == "stringify" {
+            json_call = p;
+        } else { return; }
+        k = reads[k].prev;
+    }
+    if calls_only && (start != flow.fields.len || json_call >= 0) { return; }
+    flow.params[index] = ParamUses { seen: true, calls_only: calls_only, start: start, count: flow.fields.len - start, json_call: json_call };
+}
+
+// Follow the literal across the evaluation of later arguments. A receiver,
+// spread, alias, stack shuffle or control edge ends the proof.
+fn opt_argument_site(ir: const IrModule&, f: IrFunc, literal: i64, pos: i64, flow: ArgumentFlow&) {
+    var p = pos;
+    var depth: i64 = 0;
+    while p < f.ops_start + f.ops_len && p-pos <= 64 {
+        let op = ir.ops[p];
+        if op.code == IR_CALL && op.a > depth && op.a <= 4 && op.b > 0 && op.c == 0 {
+            flow.calls.push(ArgumentCall { literal: literal, call: p, arg: op.a-depth-1 });
+            return;
+        }
+        depth = opt_expr_depth(op, depth);
+        if depth < 0 { return; }
+        p += 1;
+    }
+}
+
+fn opt_borrow_arguments(ir: IrModule&, flow: ArgumentFlow&) {
+    for site in flow.calls {
+        let obj = ir.ops[site.literal];
+        let call = ir.ops[site.call];
+        let index = call.b*4 + site.arg;
+        if call.code != IR_CALL || call.b <= 0 || call.c != 0 || index >= flow.params.len { continue; }
+        let uses = flow.params[index];
+        if !uses.calls_only && uses.count == 0 && uses.json_call < 0 { continue; }
+        if uses.fast == -2 { flow.params[index].fast = ir_fast_arity(ir, call.b); }
+        if flow.params[index].fast < call.a { continue; }
+        if uses.calls_only {
+            if obj.code != IR_CLOSURE { continue; }
+            ir.borrow_arrows = true;
+            ir.ops[site.literal].code = IR_BORROW_ARROW;
+            ir.ops[site.call].c = CALL_BORROW_ARROW + site.arg;
+            continue;
+        }
+        if obj.code != IR_NEW_OBJ { continue; }
+        var own = true;
+        for i in uses.count {
+            let field = flow.fields[uses.start+i];
+            var found = false;
+            for j in obj.c { if ir.record_keys[obj.b+j] == field { found = true; break; } }
+            if !found { own = false; break; }
+        }
+        if !own { continue; }
+        ir.borrow_records = true;
+        ir.ops[site.literal].a = -obj.a;
+        ir.ops[site.call].c = CALL_BORROW + site.arg;
+        if uses.json_call >= 0 {
+            ir.guard_stringify = true;
+            ir.ops[uses.json_call].c = CALL_STRINGIFY;
+        }
+    }
+}
+
+// Replace a fresh literal by its used values. Keep all initializers in
+// order, including ones whose values are discarded or whose coercion throws.
+fn opt_private_record(flow: ArgumentFlow&, ir: IrModule&, f: IrFunc, pos: i64, slots: const PrivateSlot[:], reads: const LocalRead[:]) {
+    let obj = ir.ops[pos];
+    let end = f.ops_start + f.ops_len;
+    var defs: i64[16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    var locals: i64[16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    var p = pos + 1;
+    for j in obj.c {
+        locals[j] = -1;
+        var depth: i64 = 0;
+        while p < end && p - pos <= 128 {
+            let op = ir.ops[p];
+            p += 1;
+            if depth == 1 && op.code == IR_DEF_PROP && op.c == 1 && op.a == ir.record_keys[obj.b+j] {
+                defs[j] = p-1;
+                break;
+            }
+            depth = opt_expr_depth(op, depth);
+            if depth < 0 { return; }
+        }
+        if p >= end || p - pos > 128 { return; }
+    }
+    let use_op = ir.ops[p];
+    var last: i64 = -1;
+    var count: i64 = 0;
+    if use_op.code == IR_LOCAL_SET {
+        if use_op.a >= slots.len { return; }
+        let slot = slots[use_op.a];
+        if slot.shared || slot.store != p { return; }
+        last = slot.last;
+        if last >= 0 && reads[last].prev < 0 {
+            let after = opt_after_read(ir, reads[last].pos, end);
+            if after < end && ir.ops[after].code != IR_PROP_GET {
+                opt_argument_site(ir, f, pos, after, flow);
+                return;
+            }
+        }
+        var k = last;
+        while k >= 0 {
+            let read = opt_after_read(ir, reads[k].pos, end);
+            if read >= end { return; }
+            let j = opt_field(ir, obj, ir.ops[read]);
+            if j < 0 { return; }
+            if locals[j] < 0 {
+                locals[j] = if count == 0 { use_op.a } else { ir.funcs[f.id].local_count + count - 1 };
+                count += 1;
+            }
+            k = reads[k].prev;
+        }
+        if count > 1 {
+            if ir.funcs[f.id].local_count + count - 1 > GC_LOOP_LOCALS { return; }
+            ir.funcs[f.id].local_count += count - 1;
+        }
+        ir.ops[p] = IrOp {};
+    } else {
+        if use_op.code != IR_PROP_GET {
+            opt_argument_site(ir, f, pos, p, flow);
+            return;
+        }
+        let j = opt_field(ir, obj, use_op);
+        if j < 0 || ir.funcs[f.id].local_count >= GC_LOOP_LOCALS { return; }
+        locals[j] = ir.funcs[f.id].local_count;
+        ir.funcs[f.id].local_count += 1;
+        ir.ops[p] = IrOp { code: IR_LOCAL_GET, a: locals[j] };
+    }
+    ir.ops[pos] = IrOp {};
+    for j in obj.c {
+        ir.ops[defs[j]] = if locals[j] < 0 { IrOp { code: IR_POP } } else { IrOp { code: IR_LOCAL_SET, a: locals[j] } };
+    }
+    while last >= 0 {
+        let get = reads[last].pos;
+        let read = opt_after_read(ir, get, end);
+        let field = opt_field(ir, obj, ir.ops[read]);
+        ir.ops[get] = IrOp { code: IR_LOCAL_GET, a: locals[field] };
+        if read == get + 2 { ir.ops[get+1] = IrOp {}; }
+        ir.ops[read] = IrOp {};
+        last = reads[last].prev;
+    }
+}
+
+fn opt_direct_use(ir: const IrModule&, pos: i64, end: i64, arity: i64) -> i64 {
+    if pos >= end || ir.ops[pos].code != IR_UNDEF { return -1; }
+    var depth: i64 = 0;
+    var p = pos + 1;
+    while p < end && p - pos <= 64 {
+        let op = ir.ops[p];
+        if op.code == IR_CALL && op.a == depth && depth <= arity { return p; }
+        depth = opt_expr_depth(op, depth);
+        if depth < 0 { return -1; }
+        p += 1;
+    }
+    return -1;
+}
+
+// A method name only selects sites worth guarding. The runtime verifies
+// the actual builtin, realm and absence of forwarding before passing an
+// environment to the shared array algorithm. Keep the second argument
+// simple so deferring allocation cannot cross user code.
+fn opt_array_arrow(m: const Model&, ir: IrModule&, f: IrFunc, pos: i64) -> bool {
+    if pos < f.ops_start + 2 || ir.ops[pos].c != 0 || ir.ops[pos-1].code != IR_LOCAL_GET { return false; }
+    let prop = ir.ops[pos-2];
+    if prop.code != IR_PROP_GET || prop.a >= PRIVATE_KEY || prop.c != 0 { return false; }
+    let key = model_atom_bytes(m, prop.a);
+    if key != "map" && key != "filter" && key != "reduce" && key != "reduceRight" &&
+       key != "forEach" && key != "find" && key != "findIndex" && key != "some" &&
+       key != "every" && key != "findLast" && key != "findLastIndex" { return false; }
+    var call = pos + 1;
+    let c = ir.ops[call].code;
+    if (c >= IR_UNDEF && c <= IR_STR) || c == IR_LOCAL_GET || c == IR_CELL_GET || c == IR_UPVAL_GET { call += 1; }
+    if call >= f.ops_start + f.ops_len || ir.ops[call].code != IR_CALL ||
+       ir.ops[call].a != call - pos || ir.ops[call].c != 0 { return false; }
+    ir.ops[call].code = IR_ARRAY_CALL;
+    ir.ops[call].b = ir.ops[pos].a;
+    ir.ops[pos].code = IR_ARROW_ENV;
+    return true;
+}
+
+fn opt_private_arrow(flow: ArgumentFlow&, m: const Model&, ir: IrModule&, f: IrFunc, pos: i64, slots: const PrivateSlot[:], reads: const LocalRead[:]) {
+    let end = f.ops_start + f.ops_len;
+    let op = ir.ops[pos];
+    let tf = ir.funcs[op.a];
+    if pos + 1 >= end || op.b != 0 || op.c < 0 || tf.mapped_args || tf.name_atom >= 0 ||
+       (tf.flags & (FN_ARROW | FN_ASYNC | FN_GEN | FN_CONSTRUCTOR)) != FN_ARROW { return; }
+    if opt_array_arrow(m, ir, f, pos) { return; }
+    let use_op = ir.ops[pos+1];
+    if use_op.code == IR_LOCAL_SET {
+        if use_op.a >= slots.len { return; }
+        let slot = slots[use_op.a];
+        if slot.shared || slot.store != pos+1 || slot.last < 0 { return; }
+        let arity = ir_fast_arity(ir, op.a);
+        var calls: i64[>..] = [];
+        var k = slot.last;
+        while k >= 0 {
+            let call = opt_direct_use(ir, opt_after_read(ir, reads[k].pos, end), end, arity);
+            if call < 0 {
+                if k == slot.last && reads[k].prev < 0 {
+                    opt_argument_site(ir, f, pos, opt_after_read(ir, reads[k].pos, end), flow);
+                }
+                return;
+            }
+            calls.push(call);
+            k = reads[k].prev;
+        }
+        for call in calls {
+            ir.ops[call].code = IR_CALL_DIRECT;
+            ir.ops[call].b = op.a;
+        }
+    } else if use_op.code == IR_UNDEF {
+        let call = opt_direct_use(ir, pos+1, end, ir_fast_arity(ir, op.a));
+        if call < 0 { opt_argument_site(ir, f, pos, pos+1, flow); return; }
+        ir.ops[call].code = IR_CALL_DIRECT;
+        ir.ops[call].b = op.a;
+    } else {
+        opt_argument_site(ir, f, pos, pos+1, flow);
+        return;
+    }
+    ir.ops[pos].code = IR_ARROW_ENV;
+}
+
+fn opt_private_values(flow: ArgumentFlow&, m: const Model&, ir: IrModule&, fid: i64) {
+    let f = ir.funcs[fid];
+    if f.ops_len == 0 || (f.flags & (FN_ASYNC | FN_GEN)) != 0 { return; }
+    var slots: PrivateSlot[>..] = [];
+    var reads: LocalRead[>..] = [];
+    // Replacing an outer literal with its fields can introduce new
+    // temporaries. Only the original slots have use information, so
+    // leave nested records and arrows stored in new slots intact.
+    opt_local_uses(ir, f, slots, reads);
+    for i in f.ops_len {
+        let pos = f.ops_start + i;
+        let op = ir.ops[pos];
+        if op.code == IR_NEW_OBJ && op.c > 0 {
+            opt_private_record(flow, ir, f, pos, slots[..], reads[..]);
+        } else if op.code == IR_ARG_GET {
+            opt_param_uses(m, ir, f, pos, slots[..], reads[..], flow);
+        } else if op.code == IR_CLOSURE && (ir.funcs[op.a].flags & FN_ARROW) != 0 {
+            opt_private_arrow(flow, m, ir, f, pos, slots[..], reads[..]);
+        }
+    }
+}
+
+fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool, test_host: bool) {
+    // 1. Fold constants & peepholes into a fresh op stream.
+    var new_ops: IrOp[>..] = [];
+    for fid in ir.funcs.len {
+        opt_fold_func(m, ir, fid, new_ops);
+    }
+    ir.ops.clear();
+    for op in new_ops { ir.ops.push(op); }
+    var flow = ArgumentFlow {};
+    ir.init_slots.clear();
+    for fid in ir.funcs.len {
+        opt_mark_tail_calls(ir, fid);
+        opt_private_values(flow, m, ir, fid);
+    }
+    opt_borrow_arguments(ir, flow);
+
+    // 2. Compute exact runtime capability bitmask & intern static strings.
+    ir.needs = 0;
+    ir.str_atoms.clear();
+    ir.atom_to_str_idx.clear();
+    // Always reserve index 0 for empty string if any strings are used.
+    let _ = ir_intern_str_atom(ir, m, ATOM_EMPTY);
+
+    var records = false;
+    for f in ir.funcs {
+        if f.name_atom >= 0 { let _ = ir_intern_str_atom(ir, m, f.name_atom); }
+        var next = f.ops_start;
+        for i in f.ops_len {
+            let pos = f.ops_start + i;
+            opt_record_op_needs(m, ir, ir.ops[pos]);
+            if ir.ops[pos].code == IR_NEW_OBJ && ir.ops[pos].c > 0 { records = true; }
+            if pos < next || ir.ops[pos].code != IR_LOCAL_TEE { continue; }
+            next = pos;
+            while next + 10 <= f.ops_start + f.ops_len && opt_split_join(m, ir, next) { next += 10; }
+            if next > pos { opt_replacements(m, ir, pos, next, false); continue; }
+            while next + 6 <= f.ops_start + f.ops_len && opt_replace_all(m, ir, next) { next += 6; }
+            // Single calls already use byte search without a lookup table.
+            if next - pos >= 12 { opt_replacements(m, ir, pos, next, true); }
+        }
+    }
+    if !records { ir.record_keys.clear(); }
+    // Shared empty bodies are reachable only through a constructor.
+    // They alone must not force a runtime into a print-only module.
+    if ir.funcs.len > 1 && ir.empty_constructors != 1 {
+        ir.needs |= NEED_FUNC | NEED_HEAP;
+    }
+    if opt_needs_intl_globals(m, ir, embedded) {
+        ir.needs |= NEED_INTL_GLOBALS | NEED_LOCALE_METHODS | NEED_REGEX;
+    } else {
+        ir.needs |= opt_method_needs(m, ir);
+    }
+    // Transitive runtime dependencies.
+    ir.needs |= opt_global_services(m, ir);
+    opt_async_services(m, ir, embedded || test_host);
+    if (ir.needs & NEED_LOCALE_METHODS) != 0 { ir.needs |= NEED_UNICODE | NEED_NORMALIZE; }
+    if (ir.needs & NEED_REALM) != 0 {
+        ir.needs |= NEED_OBJ | NEED_ARR | NEED_FUNC | NEED_STR | NEED_HEAP | NEED_EXN | NEED_WASI_WRITE | NEED_WASI_EXIT | NEED_WASI_CLOCK;
+    }
+    if (ir.needs & NEED_EXN) != 0 {
+        ir.needs |= NEED_WASI_WRITE | NEED_WASI_EXIT | NEED_STR | NEED_HEAP;
+    }
+    if (ir.needs & NEED_FUNC) != 0 {
+        ir.needs |= NEED_OBJ | NEED_ARR | NEED_HEAP;
+    }
+    if (ir.needs & NEED_ARR) != 0 {
+        ir.needs |= NEED_OBJ | NEED_HEAP;
+    }
+    if (ir.needs & NEED_OBJ) != 0 {
+        ir.needs |= NEED_STR | NEED_HEAP;
+    }
+}

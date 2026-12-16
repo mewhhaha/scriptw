@@ -1,265 +1,243 @@
 name: CI
 
 on:
-  pull_request:
   push:
-    branches:
-      - main
+    branches: [main]
+  pull_request:
+    branches: [main]
 
 permissions:
   contents: read
 
 jobs:
-  validate:
-    name: Validate Rust workspace
+  build-and-test:
+    name: Build & Test (Goose + wtime-aot, linux-x64)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24 (differential oracle + node:wasi parity)
+        uses: actions/setup-node@v4
         with:
-          fetch-depth: 0
+          node-version: "24"
 
-      - name: Check conformance ownership registry
-        run: ./scripts/conformance_owners.py
-
-      - name: Test README status artifact guard
-        run: ./scripts/tests/check-readme-status-artifacts.sh
-
-      - name: Test Test262 shortcut scanner
-        run: ./scripts/tests/audit-test262-shortcut-scanner.sh
-
-      - name: Test module-boundary guard harness
-        run: ./scripts/tests/check-module-boundaries-harness.sh
-
-      - name: Check module boundaries
-        run: ./scripts/check-module-boundaries.sh
-
-      - name: Audit Test262 shortcuts
-        run: ./scripts/audit-test262-shortcuts.sh --check
-
-      - name: Check Test262 host ABI
-        run: ./scripts/check-test262-host-abi.sh
-
-      - name: Check conformance source pins
-        run: python3 -B scripts/check_conformance_source_pins.py
-
-      - name: Test conformance source pin guard
-        run: python3 -B -m unittest scripts.tests.test_conformance_source_pins
-
-      - name: Check retired JavaScript boundaries
-        run: ./scripts/check-no-legacy-js.sh
-
-      - name: Check canonical Scriptw identities
-        run: ./scripts/check-scriptw-identity.sh
-
-      - name: Check third-party notices
-        run: python3 -B scripts/generate-third-party-notices.py --check
-
-      - name: Check generated README Test262 chart
-        run: python3 -B scripts/generate-test-graph.py --check
-
-      - name: Check pinned Intl source identities
-        run: |
-          python3 -B scripts/intl_source_identities.py
-          python3 -m unittest discover -s scripts/tests -p test_generate_intl_keyword_aliases.py -v
-          python3 scripts/generate-intl-keyword-aliases.py --check
-          python3 scripts/generate-intl-collator-data.py --check
-
-      - name: Check generated README status edits
-        if: github.event_name == 'pull_request'
-        run: ./scripts/check-readme-status-artifacts.sh origin/${{ github.base_ref }}
-
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-
-      - name: Cache Cargo dependencies and workspace artifacts
-        id: cargo-cache
-        uses: Swatinem/rust-cache@v2
+      - name: Cache pinned goosew & wtime-aot toolchain
+        uses: actions/cache@v4
         with:
-          prefix-key: v1-rust-workspace
-          cache-workspace-crates: "true"
-          cache-on-failure: "true"
+          path: build/toolchain
+          key: scriptw-toolchain-${{ runner.os }}-goosew-v2026.6-2-wtime-v0.14.0
 
-      - name: Seed workspace cache from prior dependency cache
-        if: steps.cargo-cache.outputs.cache-hit != 'true'
-        uses: Swatinem/rust-cache@v2
-        with:
-          save-if: "false"
+      - name: Typecheck Goose compiler (goosew --check)
+        run: ./build.sh --check
 
-      - name: Check workspace
-        shell: bash
+      - name: Build dev compiler (goosew -O0 + wtime-aot --baseline)
+        run: ./build.sh --dev
+
+      - name: Build release compiler (goosew + wtime-aot)
+        run: ./build.sh
+
+      - name: Run differential, early-error, eval, and minimal-Wasm test suite
         run: |
-          set +e
-          cargo xc 2>&1 | tee "$RUNNER_TEMP/scriptw-workspace-check.log"
-          status=${PIPESTATUS[0]}
-          if [ "$status" -ne 0 ]; then
-            {
-              printf '### Workspace check failed\n\n```text\n'
-              tail -n 200 "$RUNNER_TEMP/scriptw-workspace-check.log" | cut -c1-1500
-              printf '\n```\n\n'
-              df -h / "$RUNNER_TEMP"
-            } >> "$GITHUB_STEP_SUMMARY"
-          fi
-          exit "$status"
+          python3 tests/run_tests.py
+          python3 tests/test_cli.py
 
-      - name: Check the profile-experiments verification hooks
-        run: cargo check --locked -p scriptw-cli --features profile-experiments --lib --bins --examples --tests
-
-      - name: Test AOT compiler library and discovered test targets
-        run: python3 scripts/run-ci-target.py aot-complete --release
-
-      - name: Test Test262 harness loading
+      - name: Verify native and portable embedding, isolation and collection
         run: |
-          cargo test -p scriptw-test262 --lib -- harness
-          cargo test -p scriptw-test262 --lib -- load_preludes
+          python3 tests/test_embedding.py
+          python3 tests/test_linker.py
 
-      - name: Test completed-baseline compiler and runtime regressions
+      - name: Verify finite source preparation across loops and helper calls
         run: |
-          cargo test --release --locked -p scriptw-front --test regexp_legacy_astral_ranges
-          cargo test --release --locked -p scriptw-intl --lib
-          cargo test --release --locked -p scriptw-intl --test calendar_domain -- --test-threads=1
-          cargo test --release --locked -p scriptw-ir --test scriptw_ir_integration -- ir_cases::compound_addition_flow:: ir_cases::compound_assignment_saved_value:: ir_cases::regexp_legacy_pooled_class:: ir_cases::intl_locale_getters:: ir_cases::float16_array:: ir_cases::catch_pattern_owners::
-          cargo test --release --locked -p scriptw-test262 --test wasm_aot_callable_harness -- --test-threads=2
-          cargo test --release --locked -p scriptw-engine --test aot_language --test aot_builtins --test aot_intl --test aot_realm_modules --test aot_regexp -- aot_compound_addition_flow:: aot_compound_assignment_saved_value:: aot_constant_number_condition:: aot_set_algebra_copy_phases:: aot_intl_created_realm:: aot_intl_bound_format_realm:: aot_intl_keyword_aliases:: aot_intl_locale_host_import:: aot_intl_locale_constructor:: aot_intl_locale_options:: aot_intl_locale_likely_subtags:: aot_float16_array:: aot_typed_array_byte_copy:: aot_typed_array_constructor_error_realm:: aot_regexp_legacy_pooled_class:: aot_number_to_bigint:: aot_bigint_number_conversion:: aot_catch_pattern_owners:: aot_equality_operand_effects:: aot_intrinsic_receiver_observation:: --test-threads=2
+          cases=language/comments/S7.4_A5.js,language/literals/regexp/S7.8.5_A1.4_T2.js
+          cases="$cases,staging/sm/class/methDefn.js,staging/sm/expressions/octal-literals.js"
+          cases="$cases,staging/sm/expressions/destructuring-array-default-class.js"
+          cases="$cases,staging/sm/regress/regress-610026.js,staging/sm/regress/regress-619003-1.js"
+          python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 2 --timeout 60
 
-      - name: Test module instantiation and suspension environments
+      - name: Exercise nested allocations with large live caller heaps
         run: |
-          cargo test --release --locked -p scriptw-ir --lib async_for_of_body
-          cargo test --release --locked -p scriptw-ir --test scriptw_ir_integration -- ir_cases::async_if_continuations:: ir_cases::async_for_of_continuations:: ir_cases::synchronous_resource_loops:: ir_cases::module_instantiation:: ir_cases::array_arguments_primitive:: ir_cases::module_default_export_names:: ir_cases::prepared_script_host_globals:: ir_cases::module_import_jobs:: ir_cases::graph_build_structure:: ir_cases::link_error_structure::
-          cargo test --release --locked -p scriptw-engine --lib module_prelude
-          cargo test --release --locked -p scriptw-engine --lib module_async_runtime_tests -- --test-threads=2
-          cargo test --release --locked -p scriptw-engine --test aot_realm_modules -- aot_module_async_lifecycle:: --test-threads=2
-          cargo test --release --locked -p scriptw-ir --test scriptw_ir_integration -- ir_cases::module_entry_completion::
-          cargo test --release --locked -p scriptw-engine --test aot_realm_modules --test aot_builtins -- aot_module_entry_completion:: aot_promise_rejection_policy:: --test-threads=2
-          cargo test --release --locked -p scriptw-engine --lib execution_failure::tests -- --test-threads=2
-          cargo test --release --locked -p scriptw-test262 --lib module_entry_completion -- --test-threads=2
-          cargo test --release --locked -p scriptw-test262 --lib module_materialization
-          cargo test --release --locked -p scriptw-test262 --lib module_runner
-          cargo test --release --locked -p scriptw-engine --test aot_async --test aot_generators --test aot_realm_modules --test aot_language --test aot_builtins -- aot_async_if:: aot_async_property_assignment:: aot_generator_catch_environment:: aot_module_instantiation:: aot_module_scope_isolation:: aot_public_class_fields:: aot_array_arguments_primitive:: aot_catch_pattern_owners:: aot_control_flow:: aot_prepared_script_hosts:: aot_module_import_jobs:: --test-threads=2
+          cases=built-ins/Function/prototype/toString/built-in-function-object.js
+          cases="$cases,staging/sm/Function/function-toString-builtin-name.js,staging/sm/lexical-environment/block-scoped-functions-annex-b-arguments.js,staging/sm/regress/regress-602621.js"
+          copy=built-ins/TypedArray/prototype/copyWithin
+          cases="$cases,$copy/coerced-values-end-detached-prototype.js,$copy/coerced-values-end-detached.js,$copy/coerced-values-start-detached.js"
+          cases="$cases,staging/sm/TypedArray/element-setting-converts-using-ToNumber.js"
+          python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 2 --timeout 15
 
-      - name: Test Intl date/time provider, locale methods and RegExp compilation
+      - name: Verify prepared source, eval scope, call expressions and strict mode
         run: |
-          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest scripts/tests/test_generate_intl_datetime_profile.py scripts/tests/test_intl_cldr_profile.py
-          python3 scripts/generate-intl-datetime-profile.py --output crates/scriptw-intl/src/provider/datetime/generated/profile.json --check
-          python3 scripts/generate-intl-datetime-identity.py --check
-          cargo test --release --locked -p scriptw-engine --lib intl_datetime_host::tests -- --test-threads=2
-          cargo test --release --locked -p scriptw-engine --test aot_intl --test aot_regexp -- aot_intl_datetime_provider:: aot_intl_datetime_numbering:: aot_date_locale:: aot_regexp_recompile:: --test-threads=2
-          cargo test --release --locked -p scriptw-engine --lib regexp_program_boundary_tests -- --test-threads=2
-          cargo test --release --locked -p scriptw-engine --lib runtime_regexp_compiler_tests -- --test-threads=2
-          cargo test --release --locked -p scriptw-engine --lib array_present_index_tests -- --test-threads=2
-          cargo test --release --locked -p scriptw-engine --test aot_builtins -- aot_array_index_storage:: --test-threads=2
-          cargo test --release --locked -p scriptw-engine --test aot_builtins -- aot_string_match_call:: aot_string_constructor:: --test-threads=2
-          cargo test --release --locked -p scriptw-ir --test scriptw_ir_integration -- ir_cases::throw_type_error_realm::
-          cargo test --release --locked -p scriptw-engine --test aot_realm_modules -- aot_throw_type_error_realm:: --test-threads=2
-          cargo test --release --locked -p scriptw-ir --lib regexp::program::tests
+          python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code,language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 2 --timeout 15
 
-      - name: Test pinned number formatting and primitive locale methods
+      - name: Check realm bindings and prepared calls through lists and callbacks
         run: |
-          PYTHONDONTWRITEBYTECODE=1 python3 scripts/generate-intl-numberformat-profile.py --verify-sources
-          PYTHONDONTWRITEBYTECODE=1 python3 scripts/generate-intl-numberformat-profile.py --check
-          cargo test --release --locked -p scriptw-engine --lib intl_number_host::tests -- --test-threads=2
-          cargo test --release --locked -p scriptw-engine --test aot_intl --test aot_builtins -- aot_intl_numberformat:: aot_array_to_locale_string_observable:: --test-threads=2
-          cargo test --release --locked -p scriptw-cli --test cli language_numerics::run_wasm_backend_keeps_bigint_prototype_result_policies_distinct -- --exact --test-threads=2
+          cases=intl402/FallbackSymbol,built-ins/ShadowRealm/WrappedFunction/name.js
+          cases="$cases,staging/sm/TypedArray/Tconstructor-fromTypedArray-byteLength.js,staging/sm/TypedArray/constructor-ArrayBuffer-species-wrap.js"
+          cases="$cases,staging/sm/Function/function-name-method.js,staging/sm/syntax/keyword-unescaped-requirement.js,staging/sm/misc/future-reserved-words.js"
+          cases="$cases,staging/sm/async-functions/async-contains-unicode-escape.js,staging/sm/extensions/expression-closure-syntax.js"
+          cases="$cases,staging/sm/expressions/destructuring-pattern-parenthesized.js,staging/sm/expressions/named-accessor-function.js,staging/sm/RegExp/7.8.5-01.js"
+          python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 2 --timeout 15
 
-      - name: Test pinned named time-zone data and formatting
+      - name: Check constructor grammars, large repeated source and finite combinations
         run: |
-          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest scripts/tests/test_generate_intl_named_time_zones.py scripts/tests/test_generate_intl_time_zone_names.py
-          python3 scripts/generate-intl-named-time-zones.py --check
-          python3 scripts/generate-intl-time-zone-names.py --native-image --check
-          cargo test --release --locked -p scriptw-engine --lib intl_time_zone_host::tests -- --test-threads=2
-          cargo test --release --locked -p scriptw-engine --test aot_intl -- aot_intl_named_time_zones:: --test-threads=2
+          python3 scripts/run_test262.py \
+            --paths staging/sm/String/string-upper-lower-mapping.js,staging/sm/expressions/object-literal-__proto__.js,staging/sm/async-functions/await-in-arrow-parameters.js,staging/sm/String/unicode-braced.js,staging/sm/RegExp/unicode-braced.js,staging/sm/RegExp/unicode-class-braced.js,staging/sm/Function/invalid-parameter-list.js \
+            --both-modes --jobs 2 --timeout 45
 
-      - name: Test JSON reviver property definitions
+      - name: Run bounded pinned Test262 conformance check
         run: |
-          cargo test --release --locked -p scriptw-engine --test aot_builtins -- aot_json_reviver_definitions:: --test-threads=2
+          python3 scripts/run_test262.py \
+            --paths language/literals/boolean,language/literals/null,language/types/undefined,language/types/null,language/types/boolean,built-ins/Math/abs,built-ins/Math/floor,built-ins/Math/ceil,built-ins/Array/isArray \
+            --jobs 4 --show-failures 20
 
-      - name: Test property definition Realm ownership
+      - name: Require JSON and BigInt Test262 cases in both modes
         run: |
-          cargo test --release --locked -p scriptw-engine --test aot_realm_modules --test aot_builtins -- aot_define_property_realm:: aot_legacy_accessor_definers:: reflect_descriptor_object_realm:: aot_reflect_completed_descriptors:: --test-threads=2
+          cases=$(cd test262/vendor/test262/test && find language/expressions -name 'bigint*.js' | sort | paste -sd,)
+          python3 scripts/run_test262.py --paths "built-ins/JSON,built-ins/BigInt,$cases" --both-modes --jobs 4
 
-      - name: Test Promise host completion policy
+      - name: Require class element syntax in both modes
         run: |
-          cargo test --release --locked -p scriptw-engine --test aot_builtins -- aot_promise_rejection_policy:: --test-threads=2
-          cargo test --release --locked -p scriptw-engine --lib program_cache_key_tracks_source_goal_and_configuration
-          cargo test --release --locked -p scriptw-engine --lib wasm_agent_compile_policy_preserves_root_module_authority
-          cargo test --release --locked -p scriptw-test262 --lib wasm_aot_host_tracker_preserves_sync_completion_and_async_failures -- --test-threads=2
-          cargo test --release --locked -p scriptw-test262 --lib wasm_aot_module_evaluation_rejection_remains_a_failure -- --test-threads=2
+          python3 scripts/run_test262.py \
+            --paths language/expressions/class/elements/syntax,language/statements/class/elements/syntax \
+            --both-modes --jobs 4
 
-      - name: Test Arguments indexed descriptor presence
+      - name: Check typed array index and view semantics in both modes
         run: |
-          cargo test --release --locked -p scriptw-engine --test aot_language -- aot_arguments_index_descriptors:: --test-threads=2
+          python3 scripts/run_test262.py \
+            --paths built-ins/TypedArrayConstructors/internals/Set/key-is-canonical-invalid-index-reflect-set.js,built-ins/TypedArrayConstructors/internals/Set/key-is-out-of-bounds-receiver-is-not-object.js,built-ins/TypedArray/prototype/slice/speciesctor-return-same-buffer-with-offset.js \
+            --both-modes --jobs 3
 
-      - name: Execute the pinned Test262 agent regression (non-vacuous)
-        shell: bash
+      - name: Check lazy iteration, padding and iterator cleanup in both modes
         run: |
-          set -euo pipefail
-          test_name=tests::wasm_agents_run_pinned_test262_case_with_exact_host_order
-          cargo test --locked -p scriptw-test262 --lib "$test_name" -- --exact --list | tee /tmp/agent-inventory.txt
-          grep -Fxq "$test_name: test" /tmp/agent-inventory.txt
-          cargo test --locked -p scriptw-test262 --lib "$test_name" -- --exact --nocapture | tee /tmp/agent-result.txt
-          grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored;' /tmp/agent-result.txt
+          python3 scripts/run_test262.py \
+            --paths built-ins/Iterator/prototype/flatMap/return-is-forwarded-to-mapper-result.js,built-ins/Iterator/prototype/windows/windows-allow-partial.js,built-ins/Iterator/zip/padding-iteration.js,built-ins/Iterator/zipKeyed/suspended-start-iterator-close-calls-next.js \
+            --both-modes --jobs 3
 
-      - name: Audit emitted product artifact
-        run: "cargo test -p scriptw-aot-wasm --test emission -- product_artifact::"
+      - name: Check Date limits and receiver mutation during conversion
+        run: |
+          python3 scripts/run_test262.py \
+            --paths built-ins/Date/parse/time-value-maximum-range.js,built-ins/Date/parse/year-zero.js,built-ins/Date/prototype/setUTCMinutes/date-value-read-before-tonumber-when-date-is-valid.js,built-ins/Date/prototype/setUTCMinutes/date-value-read-before-tonumber-when-date-is-invalid.js \
+            --both-modes --jobs 3
 
-      - name: Check known-failure ledger
-        run: >-
-          cargo test -p scriptw-cli --test cli -- known_failures:: --test-threads=2
+      - name: Check exact Instant conversion, rounding and formatting
+        run: |
+          python3 scripts/run_test262.py \
+            --paths built-ins/Date/prototype/toTemporalInstant/this-value-valid-date.js,built-ins/Temporal/Instant/from/argument-string.js,built-ins/Temporal/Instant/prototype/round/negative-instant.js,built-ins/Temporal/Instant/prototype/toString/year-format.js \
+            --both-modes --jobs 3
 
-      - name: Build CLI
-        run: cargo build -p scriptw-cli
+      - name: Check ISO weeks and duration arithmetic across precision boundaries
+        run: |
+          python3 scripts/run_test262.py \
+            --paths built-ins/Temporal/Duration/from/argument-string-fractional-precision.js,built-ins/Temporal/Duration/prototype/add/precision-exact-mathematical-values.js,built-ins/Temporal/Instant/prototype/subtract/argument-string.js,built-ins/Temporal/ZonedDateTime/prototype/yearOfWeek/basic.js \
+            --both-modes --jobs 3
 
-      - name: Run fake wasm-safe Test262 suite
-        run: >-
-          ./target/debug/scriptw test262 run language/wasm/pass
-          --suite-root crates/scriptw-test262/tests/fixtures/fake_test262/vendor/test262
-          --execution-backend wasm
+      - name: Check ISO calendar arithmetic and nanosecond carries
+        run: |
+          python3 scripts/run_test262.py \
+            --paths built-ins/Temporal/PlainDate/prototype/add/basic.js,built-ins/Temporal/PlainDateTime/prototype/add/argument-duration-max-plus-min-date.js,built-ins/Temporal/PlainTime/prototype/add/precision-exact-mathematical-values-1.js,built-ins/Temporal/ZonedDateTime/prototype/monthCode/no-leap-months.js \
+            --both-modes --jobs 3
 
-      - name: Run full fake Test262 suite
-        run: >-
-          ./target/debug/scriptw test262 run
-          --suite-root crates/scriptw-test262/tests/fixtures/fake_test262/vendor/test262
+      - name: Check ISO calendar conversion, rounding limits and clock values
+        run: |
+          python3 scripts/run_test262.py \
+            --paths built-ins/Temporal/PlainDate/from/calendar-temporal-object.js,built-ins/Temporal/PlainDateTime/prototype/toString/rounding-edge-of-range.js,built-ins/Temporal/PlainMonthDay/prototype/with/iso-year-used-only-for-overflow.js,built-ins/Temporal/Now/instant/return-value-value.js \
+            --both-modes --jobs 3
 
-      - name: Audit product dependency graph
-        run: ./scripts/check-no-interpreter-in-product-graph.sh
+      - name: Check calendar-relative durations and offset validation
+        run: |
+          python3 scripts/run_test262.py \
+            --paths built-ins/Temporal/Duration/prototype/round/relativeto-largestunit-smallestunit-combinations.js,built-ins/Temporal/Duration/prototype/total/relativeto-total-of-each-unit.js,built-ins/Temporal/Duration/compare/relativeto-string-wrong-offset.js,built-ins/Temporal/PlainYearMonth/prototype/until/roundingmode-half-boundary.js \
+            --both-modes --jobs 3
 
-  # Full 72h pinned Test262 release closure runs manually via
-  # conformance-closure.yaml (workflow_dispatch) until a self-hosted runner is attached.
-  native-release-build:
-    name: Native release build (${{ matrix.artifact }})
-    needs: [validate]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ${{ matrix.os }}
-    env:
-      CARGO_BUILD_JOBS: '2'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            artifact: scriptw-linux-x86_64
-            path: target/release/scriptw
-          - os: macos-latest
-            artifact: scriptw-macos
-            path: target/release/scriptw
-          - os: windows-latest
-            artifact: scriptw-windows-x86_64
-            path: target/release/scriptw.exe
-    steps:
-      - name: Preserve LF line endings for hashed repository data on Windows
-        if: runner.os == 'Windows'
-        run: git config --global core.autocrlf false
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/rust-verification
-        with:
-          shared-key: native-release-build
-      - name: Build release CLI
-        run: cargo build --locked --release -p scriptw-cli
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.artifact }}
-          path: |
-            ${{ matrix.path }}
-            LICENSE
-            THIRD-PARTY-NOTICES.md
-          if-no-files-found: error
-          retention-days: 7
+      - name: Check zoned conversion order and Promise constructor behavior
+        run: |
+          python3 scripts/run_test262.py \
+            --paths built-ins/Temporal/PlainDate/prototype/toZonedDateTime/order-of-operations.js,built-ins/Temporal/PlainDateTime/prototype/toZonedDateTime/options-read-before-algorithmic-validation.js,built-ins/Promise/try/avoids-wrap-for-subclass.js,built-ins/Promise/prototype/finally/species-constructor.js,built-ins/AggregateError/message-tostring-abrupt-symbol.js \
+            --both-modes --jobs 3
+
+      - name: Check RegExp backtracking, Unicode properties and large argument lists
+        run: |
+          python3 scripts/run_test262.py \
+            --paths built-ins/RegExp/prototype/exec/duplicate-named-indices-groups-properties.js,built-ins/RegExp/prototype/exec/regexp-builtin-exec-v-u-flag.js,built-ins/RegExp/escape/escaped-surrogates.js,built-ins/RegExp/property-escapes/generated/Script_-_Han.js,built-ins/Date/prototype/toString/format.js,built-ins/Function/prototype/bind/instance-construct-newtarget-boundtarget-bound.js \
+            --both-modes --jobs 2 --timeout 15
+
+      - name: Check calendar boundaries and RegExp lookbehind, emoji and replacement
+        run: |
+          python3 scripts/run_test262.py \
+            --paths intl402/Temporal/PlainDate/from/era-boundary-japanese.js,intl402/Temporal/PlainDate/prototype/add/basic-buddhist.js,intl402/Temporal/PlainDate/prototype/until/wrapping-at-end-of-month-gregory.js,intl402/Temporal/PlainDate/prototype/with/basic-roc.js,built-ins/RegExp/lookBehind/captures.js,built-ins/RegExp/property-escapes/generated/strings/RGI_Emoji.js,built-ins/RegExp/prototype/Symbol.replace/coerce-lastindex.js \
+            --both-modes --jobs 3 --timeout 15
+
+      - name: Check Uint8Array byte codecs
+        run: |
+          python3 scripts/run_test262.py --paths built-ins/Uint8Array --both-modes --jobs 3 --timeout 15
+
+      - name: Check class construction, private identity and accessor names
+        run: |
+          python3 scripts/run_test262.py \
+            --paths language/statements/class/elements/private-method-brand-check-multiple-evaluations-of-class.js,language/statements/class/elements/private-getter-brand-check-super-class.js,language/statements/class/definition/fn-name-accessor-get.js,language/statements/class/subclass/derived-class-return-override-finally-super-arrow.js,language/statements/class/subclass/private-class-field-on-nonextensible-return-override.js,language/statements/class/subclass-builtins/subclass-Array.js,language/statements/class/accessor-name-inst/literal-numeric-binary.js \
+            --both-modes --jobs 3 --timeout 15
+
+      - name: Check leap months, calendar boundaries and aliases
+        run: |
+          python3 scripts/run_test262.py \
+            --paths intl402/Temporal/PlainDate/prototype/with/leap-months-hebrew.js,intl402/Temporal/PlainDate/prototype/until/leap-months-chinese.js,intl402/Temporal/ZonedDateTime/prototype/until/chinese-calendar-dates.js,intl402/Temporal/PlainMonthDay/from/chinese-dangi-leap-month-with-year-from-options-bag.js,intl402/Temporal/PlainMonthDay/from/dont-calculate-month-info-for-out-of-range-year.js,intl402/Temporal/PlainDate/prototype/since/intercalary-month-coptic.js,intl402/Temporal/PlainDate/prototype/subtract/month-boundary-islamic-umalqura.js,intl402/Temporal/PlainMonthDay/from/canonicalize-calendar.js \
+            --both-modes --jobs 3 --timeout 15
+
+      - name: Check integer view validation, agent suspension and asynchronous notification
+        run: |
+          python3 scripts/run_test262.py \
+            --paths built-ins/Atomics/add/immutable-buffer.js,built-ins/Atomics/wait/cannot-suspend-throws.js,built-ins/Atomics/waitAsync/returns-result-object-value-is-promise-resolves-to-ok.js,built-ins/Atomics/notify/retrieve-length-before-index-coercion.js,built-ins/Temporal/PlainMonthDay/from/fields-string.js \
+            --both-modes --jobs 3
+
+      - name: Check reflection with original line endings and legacy string behavior
+        run: |
+          python3 scripts/run_test262.py \
+            --paths built-ins/Function/prototype/toString/line-terminator-normalisation-CR.js,built-ins/Function/prototype/toString/class-declaration-explicit-ctor.js,annexB/built-ins/String/prototype/replace/custom-replacer-emulates-undefined.js,annexB/built-ins/String/prototype/anchor/B.2.3.2.js \
+            --both-modes --jobs 2
+
+      - name: Check tagged templates, Unicode strings and property enumeration
+        run: |
+          python3 scripts/run_test262.py \
+            --paths language/expressions/tagged-template/cache-same-site.js,language/expressions/tagged-template/invalid-escape-sequences.js,built-ins/String/raw/raw.js,built-ins/String/prototype/padStart/fill-string-empty.js,intl402/String/prototype/toLocaleLowerCase/special_casing_Lithuanian.js,built-ins/String/prototype/normalize/return-normalized-string.js,language/statements/for-in/order-enumerable-shadowed.js,built-ins/String/numeric-properties.js \
+            --both-modes --jobs 2
+
+      - name: Check stack access, resource lifetimes and suppressed failures
+        run: |
+          python3 scripts/run_test262.py \
+            --paths built-ins/Error/isError/errors-other-realm.js,built-ins/Error/prototype/stack/setter-non-string-value.js,built-ins/AsyncDisposableStack/prototype/disposeAsync/explicit-await-for-null.js,built-ins/DisposableStack/prototype/dispose/throws-suppressederror-if-multiple-errors-during-disposal.js,language/statements/using/initializer-disposed-if-subsequent-initializer-throws.js,language/statements/await-using/await-using-does-not-imply-await-if-not-evaluated.js \
+            --both-modes --jobs 2
+
+      - name: Check linked modules, source objects, deferred imports and top-level await
+        run: |
+          python3 scripts/run_test262.py \
+            --paths language/module-code/top-level-await/async-module-does-not-block-sibling-modules.js,language/module-code/namespace/internals/super-set-to-tdz-binding-with-accessor.js,language/import/import-attributes/json-idempotency.js,language/import/import-bytes/bytes-from-png.js,language/import/import-defer/evaluation-triggers/trigger-exported-string-super-get.js,language/module-code/instn-star-iee-single-cycle-same-name.js,language/module-code/source-phase-import/reexport-source-binding-named-import.js,staging/source-phase-imports/module-source-prototype-chain.js \
+            --both-modes --jobs 2
+
+      - name: Check array construction, async mapping and iterator cleanup
+        run: |
+          python3 scripts/run_test262.py \
+            --paths built-ins/Array/fromAsync/async-iterable-input-does-not-await-input.js,built-ins/Array/fromAsync/mapfn-async-throws-close-sync-iterator.js,built-ins/Array/fromAsync/asyncitems-operations.js,built-ins/Array/from/Array.from_forwards-length-for-array-likes.js \
+            --both-modes --jobs 2
+
+      - name: Check IANA transitions, variable-length days and calendar aliases
+        run: |
+          python3 scripts/run_test262.py \
+            --paths intl402/Intl/supportedValuesOf/timeZones-include-non-continental.js,intl402/Temporal/ZonedDateTime/prototype/getTimeZoneTransition/transition-at-instant-boundaries.js,intl402/Temporal/ZonedDateTime/prototype/round/round-dst-boundaries.js,intl402/Temporal/ZonedDateTime/prototype/until/same-date-reverse-wallclock.js,intl402/Temporal/ZonedDateTime/from/zoneddatetime-sub-minute-offset.js,intl402/Temporal/Duration/prototype/total/dst-day-length.js,intl402/Temporal/Duration/prototype/round/dst-rounding-result.js,intl402/Temporal/PlainDate/from/canonicalize-era-codes.js \
+            --both-modes --jobs 2 --timeout 12
+
+      - name: Check label chains, arguments binding, buffer boundaries and Temporal limits
+        run: |
+          cases=annexB/language/function-code/block-decl-func-skip-arguments.js
+          cases="$cases,language/statements/continue/labeled-continue-label-set-nested.js"
+          cases="$cases,built-ins/Array/prototype/sort/precise-length-1-no-access.js"
+          cases="$cases,built-ins/Iterator/prototype/take/limit-rangeerror.js,built-ins/Iterator/prototype/drop/limit-rangeerror.js"
+          cases="$cases,built-ins/String/prototype/split/cstm-split-on-string-primitive.js,built-ins/String/prototype/match/cstm-matcher-on-number-primitive.js"
+          cases="$cases,built-ins/Promise/try/avoids-wrap.js,built-ins/Promise/try/avoids-wrap-for-subclass.js"
+          cases="$cases,built-ins/RegExp/buffer-boundaries,built-ins/RegExp/prototype/exec/u-lastindex-mid-surrogate-sticky.js"
+          cases="$cases,built-ins/DataView/prototype/byteOffset/detached-buffer.js,built-ins/DataView/prototype/byteLength/resizable-array-buffer-fixed.js"
+          typed=built-ins/TypedArrayConstructors/internals
+          cases="$cases,$typed/DefineOwnProperty/immutable-buffer.js,$typed/Set/immutable-buffer-key-is-canonical-prototype-chain-strict.js"
+          cases="$cases,built-ins/Temporal/Duration/prototype/round/relativeto-zoneddatetime-at-limits.js"
+          cases="$cases,built-ins/Temporal/ZonedDateTime/prototype/until/rounding-at-limits.js"
+          cases="$cases,built-ins/Temporal/PlainMonthDay/from/iso-year-used-only-for-overflow.js,built-ins/Temporal/Instant/from/argument-string-invalid.js"
+          cases="$cases,intl402/Temporal/PlainDate/prototype/withCalendar/calendar-instant-string.js,intl402/Locale/prototype/getNumberingSystems/selected-outputs.js"
+          python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 3 --timeout 15

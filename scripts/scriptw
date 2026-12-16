@@ -1,0 +1,247 @@
+#!/usr/bin/env bash
+# Keep the normal build path to the Goose compiler free of interpreter imports.
+set -euo pipefail
+
+usage() {
+    cat <<'HELP'
+scriptw <command> [options] <file>
+
+JavaScript-to-WebAssembly AOT compiler written in Goose (compiled via goosew + wtime-aot).
+
+Module option for run, build, precompile, check and dump-ir:
+  --preload path.mjs
+      Link a host initializer before the entry's imports. Repeat in execution order.
+      Requires a module file and grants compiler access to each initializer directory.
+
+Commands:
+  run [--module] [--baseline] [--runner wtime-aot|node] <file.js|->
+      Compile JavaScript to WASI Preview 1 Wasm and execute it natively via wtime-aot.
+  build wasi [--module] [-o PATH] <file.js|->
+      Compile JavaScript to a standalone WASI Preview 1 .wasm module.
+  build wasm [--module] [-o PATH] <file.js|->
+      Alias for build wasi (standalone WebAssembly module).
+  build embedded [--link registry.json] [--module] [-o PATH] <file.js|->
+      Compile a reusable WebAssembly instance with the Scriptw host ABI.
+  precompile [--embedded] [--link registry.json] [--module] [--baseline] [-o PATH] <file.js>
+      Build a native command or an embedded shared library via wtime-aot.
+  check [--link registry.json] [--module] <file.js|->
+      Parse, validate early errors, and resolve scopes without emitting Wasm.
+  dump-ir [--link registry.json] [--module] <file.js|->
+      Print the compiled Spec/Lowering IR for a JavaScript source file.
+  test262 [args...]
+      Run pinned Test262 cases through the Goose Scriptw compiler.
+  version
+      Print compiler version and build information.
+HELP
+}
+
+fail() {
+    printf 'scriptw: %s\n' "$1" >&2
+    exit 2
+}
+
+# The installed link and the source script both identify the project
+# directly. Resolve any other launcher (including external symlinks).
+script=$0
+[[ $script == /* ]] || script=$PWD/$script
+root=${script%/build/bin/scriptw}
+root=${root%/scripts/scriptw}
+if [[ $script == "$root" || ! $script -ef $root/scripts/scriptw || -L $root/scripts/scriptw ]]; then
+    script=$(readlink -f -- "$0")
+    root=${script%/scripts/scriptw}
+fi
+build=$root/build
+compiler=$build/scriptw-compiler
+cmd=${1:-help}
+if (( $# )); then shift; fi
+case "$cmd" in
+    help|-h|--help) usage; exit 0 ;;
+    test262) exec python3 "$root/scripts/run_test262.py" "$@" ;;
+    version) exec "$compiler" version ;;
+    build)
+        case "${1:-}" in
+            wasm|wasi|embedded) target=$1; shift ;;
+            *) fail "build: expected 'wasi', 'wasm' or 'embedded'" ;;
+        esac ;;
+    run|precompile|check|dump-ir) target=wasi ;;
+    *) fail "unknown command '$cmd'" ;;
+esac
+[[ -x $compiler ]] || fail "build/scriptw-compiler not found; run ./build.sh first"
+
+src='' out='' link='' runner=wtime-aot
+module=() baseline=() preloads=()
+while (( $# )); do
+    case "$cmd:$1" in
+        *:--preload)
+            [[ $# -ge 2 && -n $2 && -f $2 ]] || fail "--preload requires a module file"
+            preloads+=("$(realpath -- "$2")"); shift ;;
+        *:--module) module=(--module) ;;
+        build:--compact|build:--standalone) ;;
+        build:-o|build:--output|precompile:-o|precompile:--output)
+            [[ $# -ge 2 && -n $2 ]] || fail "$cmd: -o requires a path"
+            out=$2; shift ;;
+        check:--link|dump-ir:--link|precompile:--link|build:--link)
+            [[ $# -ge 2 && -n $2 && -z $link ]] || fail "--link requires one registry"
+            link=$2; shift ;;
+        precompile:--embedded) target=embedded ;;
+        precompile:--baseline|run:--baseline) baseline=(--baseline) ;;
+        run:--runner)
+            (( $# >= 2 )) || fail "run: --runner requires wtime-aot or node"
+            runner=$2; shift ;;
+        *:-?*) fail "$cmd: unknown flag $1" ;;
+        *) src=$1 ;;
+    esac
+    shift
+done
+[[ -n $src ]] || fail "$cmd: missing input file"
+[[ $src != *.mjs ]] || module=(--module)
+args=()
+input=$src
+if [[ $src != - ]]; then
+    # Keep the canonical path for module resolution and the WASI preopen.
+    # Ordinary paths need only shell builtins. Let realpath handle links
+    # and dot components, including links in parent directories.
+    [[ $input == /* ]] || input=$PWD/$input
+    path=$input
+    while [[ -n $path ]]; do
+        if [[ -L $path || $path == */. || $path == */.. || $path == */ ]]; then
+            input=$(realpath -m -- "$src")
+            break
+        fi
+        path=${path%/*}
+    done
+    dir=${input%/*}
+    args=(--allow-files "${dir:-/}")
+    for path in "${preloads[@]}"; do
+        parent=${path%/*}
+        for (( j=1; j<${#args[@]}; j+=2 )); do
+            if [[ ${args[j]} == "${parent:-/}" ]]; then continue 2; fi
+        done
+        args+=(--allow-files "${parent:-/}")
+    done
+    args+=(--)
+fi
+if (( ${#preloads[@]} )) && [[ -z ${module[*]} || $src == - ]]; then
+    fail "--preload requires a module file as entry"
+fi
+if [[ $cmd == check || $cmd == dump-ir ]]; then
+    args+=("$cmd")
+else
+    args+=(build "$target")
+fi
+if [[ -n $link ]]; then
+    [[ $target == embedded || $cmd == check || $cmd == dump-ir ]] || fail "--link requires an embedded build"
+    registry=$(python3 "$root/scripts/host_registry.py" "$link")
+    # Command substitution removes the final record delimiter.
+    args+=(--host-registry "$registry"$'\n')
+fi
+for path in "${preloads[@]}"; do
+    args+=(--preload "./$(realpath --relative-to="${dir:-/}" -- "$path")")
+done
+args+=("${module[@]}" "$input")
+if [[ $cmd == check || $cmd == dump-ir || ($cmd == build && $src == - && -z $out) ]]; then
+    exec "$compiler" "${args[@]}"
+fi
+
+ensure_parent() {
+    if [[ $1 == */* && -n ${1%/*} && ! -d ${1%/*} ]]; then mkdir -p -- "${1%/*}"; fi
+}
+stem=$src
+case "${src##*/}" in
+    ?*.?*) stem=${src%.*} ;;
+esac
+if [[ $cmd == build ]]; then
+    out=${out:-$stem.wasm}
+    ensure_parent "$out"
+    # When -o is in the source directory, the compiler already has
+    # access. It only opens the destination after compilation succeeds.
+    parent=.
+    if [[ $out == */* ]]; then parent=${out%/*}; fi
+    if [[ $src != - && ! -L $out && ( ! -e $out || -f $out ) && ${parent:-/} -ef ${dir:-/} ]]; then
+        # Report the known byte count from the compiler. No need to
+        # start wc or keep the shell around once the output is validated.
+        if [[ ${SCRIPTW_QUIET:-} != 1 ]]; then args+=(--report-build "$target: $out"); fi
+        exec "$compiler" "${args[@]}" -o "${dir}/${out##*/}"
+    else
+        # Stage other outputs to keep file access scoped to the source
+        # directory, and preserve the destination on compilation errors.
+        tmp=$(mktemp -d "${TMPDIR:-/tmp}/scriptw.XXXXXXXX")
+        trap 'rm -rf -- "$tmp"' EXIT
+        wasm=$tmp/program.wasm
+        "$compiler" "${args[@]}" >"$wasm"
+        cat "$wasm" >"$out"
+    fi
+    if [[ ${SCRIPTW_QUIET:-} != 1 ]]; then
+        printf 'built %s: %s (%s bytes)\n' "$target" "$out" "$(wc -c <"$wasm")" >&2
+    fi
+    exit 0
+fi
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/scriptw.XXXXXXXX")
+trap 'rm -rf -- "$tmp"' EXIT
+wasm=$tmp/program.wasm
+"$compiler" "${args[@]}" >"$wasm"
+
+if [[ $runner == node ]]; then
+    node --no-warnings -e '
+        const fs = require("fs"), {WASI} = require("wasi");
+        const wasi = new WASI({version:"preview1"});
+        const module = new WebAssembly.Module(fs.readFileSync(process.argv[1]));
+        process.exitCode = wasi.start(new WebAssembly.Instance(module, wasi.getImportObject()));
+    ' "$wasm"
+    exit 0
+fi
+[[ $runner == wtime-aot ]] || fail "run: unsupported runner $runner"
+
+# Read the paths as data. Build and install directories may contain spaces.
+aot=${WTIME_AOT_BIN:-}
+backend=''
+if [[ -f $build/toolchain.env ]]; then
+    while IFS='=' read -r key value; do
+        case "$key" in
+            WTIME_AOT_BIN) [[ -x $aot ]] || aot=$value ;;
+            AOT_BACKEND) backend=$value ;;
+        esac
+    done < "$build/toolchain.env"
+fi
+if [[ ! -x $aot ]]; then
+    aot=$(command -v wtime-aot || true)
+    for candidate in "$root/../wtime/tools/wtime-aot/target/release/wtime-aot" "$build/toolchain/wtime-aot-v0.14.0/wtime-aot"; do
+        [[ ! -x $aot && -x $candidate ]] && aot=$candidate
+    done
+    [[ -x $aot ]] || fail "wtime-aot not found; run ./build.sh or set WTIME_AOT_BIN"
+fi
+if [[ -z $backend ]]; then
+    case "$(uname -m)" in aarch64|arm64) backend=aarch64 ;; *) backend=x64 ;; esac
+fi
+[[ $backend == x64 ]] || baseline=()
+options=(--backend "$backend" "${baseline[@]}")
+if [[ $cmd == precompile ]]; then
+    if [[ $target == embedded ]]; then
+        options+=(--cdylib)
+        out=${out:-$stem.so}
+    else
+        out=${out:-$stem}
+    fi
+    if [[ $src != - && $src -ef $out ]]; then fail "precompile: use -o to avoid overwriting the source"; fi
+    ensure_parent "$out"
+    "$aot" "$wasm" "${options[@]}" -o "$out"
+    chmod 755 -- "$out"
+    exit 0
+fi
+
+# Publish cache entries atomically. Concurrent runs never share a writable
+# Wasm file or executable, even when they compile identical sources.
+cache=$build/run-cache
+mkdir -p -- "$cache"
+digest=$(sha256sum < "$wasm")
+tag=$backend
+if (( ${#baseline[@]} )); then tag+=-base; fi
+exe=$cache/prog-$tag-${digest:0:24}
+if [[ ! -x $exe ]]; then
+    staging=$(mktemp -d "$cache/.compile.XXXXXXXX")
+    trap 'rm -rf -- "$tmp" "$staging"' EXIT
+    "$aot" "$wasm" "${options[@]}" -o "$staging/program"
+    chmod 755 "$staging/program"
+    mv -f "$staging/program" "$exe"
+fi
+"$exe"

@@ -1,0 +1,667 @@
+"""Generate language-tag replacement tables from ICU 78 and pinned CLDR 47."""
+import ctypes as c
+from pathlib import Path
+import subprocess
+import json
+import struct
+from collections import Counter, defaultdict
+import xml.etree.ElementTree as ET
+
+
+def resource(name):
+    lib = c.CDLL("libicuuc.so.78")
+    p, integer = c.c_void_p, c.c_int32
+
+    def api(name, ret, *args):
+        f = getattr(lib, "ures_" + name + "_78")
+        f.restype, f.argtypes = ret, args
+        return f
+
+    direct = api("openDirect", p, c.c_char_p, c.c_char_p, p)
+    key = api("getKey", c.c_char_p, p)
+    size = api("getSize", integer, p)
+    child = api("getByIndex", p, p, integer, p, p)
+    kind = api("getType", integer, p)
+    string = api("getString", p, p, p, p)
+    close = api("close", None, p)
+    err = integer()
+    status = c.byref(err)
+
+    def visit(r):
+        if not r or err.value > 0:
+            raise RuntimeError(err.value)
+        try:
+            if kind(r) == 0:
+                n = integer()
+                s = string(r, c.byref(n), status)
+                return c.string_at(s, n.value * 2).decode("utf-16-le")
+            if kind(r) == 8:
+                return [visit(child(r, i, None, status)) for i in range(size(r))]
+            if kind(r) == 2:
+                entries = {}
+                for index in range(size(r)):
+                    record = child(r, index, None, status)
+                    name = key(record).decode()
+                    entries[name] = visit(record)
+                return entries
+        finally:
+            close(r)
+    return visit(direct(None, name, status))
+
+
+def extensions():
+    root = "crates/scriptw-intl/data/cldr-47-bcp47/common/bcp47/"
+    paths = subprocess.check_output(["git", "ls-tree", "-r", "--name-only", "999ae6f23", root], text=True)
+    for path in paths.splitlines():
+        if not path.endswith(".xml"):
+            continue
+        xml = ET.fromstring(subprocess.check_output(["git", "show", "999ae6f23:" + path]))
+        for key in xml.iter("key"):
+            prefix = key.get("name") + "-"
+            for kind in key.iter("type"):
+                canonical = kind.get("preferred", kind.get("name"))
+                for alias in [kind.get("name"), *kind.get("alias", "").split()]:
+                    if alias != canonical and all(3 <= len(x) <= 8 and x.isalnum() for x in alias.split("-")):
+                        yield prefix + alias.lower(), prefix + canonical
+
+
+def compress(data):
+    """Literal runs and non-overlapping copies within the last 64 KiB."""
+    from collections import deque
+    recent = defaultdict(lambda: deque(maxlen=12))
+    out = bytearray()
+    literals = bytearray()
+
+    def flush():
+        if literals:
+            out.append(len(literals) - 1)
+            out.extend(literals)
+            literals.clear()
+
+    i = 0
+    while i < len(data):
+        best = distance = 0
+        for match in reversed(recent[data[i:i+4]]):
+            gap = i - match
+            if gap > 65535:
+                break
+            limit = min(131, len(data) - i, gap)
+            if limit <= max(3, best):
+                continue
+            n = 4
+            while n < limit and data[match + n] == data[i + n]:
+                n += 1
+            if n > best:
+                best, distance = n, gap
+                if best == 131:
+                    break
+        if best:
+            flush()
+            out.extend(struct.pack("<BH", 128 + best - 4, distance))
+        else:
+            literals.append(data[i])
+            if len(literals) == 128:
+                flush()
+        end = i + max(1, best)
+        while i < end:
+            recent[data[i:i+4]].append(i)
+            i += 1
+    flush()
+    return out
+
+
+def main():
+    data = resource(b"metadata")["alias"]
+    base, region, attrs = {}, {}, dict(extensions())
+    for name, info in data["language"].items():
+        if all(len(x) > 1 for x in name.split("_")):
+            base[name.replace("_", "-").lower()] = info["replacement"].replace("_", "-").lower()
+    for name, info in data["territory"].items():
+        if len(name) == 2 or name.isdigit():
+            replacement = info["replacement"].split()
+            region[name.lower()] = replacement[0].lower()
+            if len(replacement) > 1:
+                # A historical territory spanning multiple successor states
+                # picks the language's likely region when it is a candidate.
+                for code in replacement:
+                    for lang in likely.get(code, []):
+                        base.setdefault((lang + "-" + name).lower(), (lang + "-" + code).lower())
+    for name, info in data["subdivision"].items():
+        for key in ("rg-", "sd-"):
+            attrs[key + name] = key + info["replacement"].split()[0].lower()
+    for name, info in data["variant"].items():
+        base["und-" + name.lower()] = "und-" + info["replacement"].lower()
+    import io
+    with io.StringIO() as out:
+        out.write("// Generated by scripts/generate_aliases.py from ICU 78 and CLDR 47. See THIRD-PARTY-NOTICES.md.\n")
+        groups = [base, region, attrs, *information()]
+        out.write(f"const LOCALE_GROUPS: i64 = {len(groups)};\n")
+        blob = bytearray()
+        for group, items in enumerate(groups):
+            # Two-character hash buckets keep even the largest likely-subtag
+            # table bounded to a few comparisons per lookup.
+            index = len(blob)
+            blob.extend(bytes(257 * 4))
+            buckets = defaultdict(list)
+            for key, value in sorted(items.items()):
+                if group >= 3 or key != value:
+                    buckets[(ord(key[0]) * 31 + ord(key[1])) % 256].append((key, value))
+            for bucket in range(257):
+                struct.pack_into("<I", blob, index + bucket * 4, len(blob) - index)
+                for key, value in buckets[bucket]:
+                    encoded = value if isinstance(value, bytes) else value.encode("utf-8")
+                    blob.extend(struct.pack("<BH", len(key), len(encoded)))
+                    blob.extend(key.encode("ascii") + encoded)
+            raw = bytes(blob[index:])
+            blob[index:] = struct.pack("<II", 0, len(raw)) + compress(raw)
+            out.write(f"const LOCALE_GROUP_{group}: i64 = {index};\n")
+        out.write("fn locale_data_bytes(out: u8[>..]&) {\n")
+        for i in range(0, len(blob), 384):
+            text = ''.join(chr(x) if 32 <= x <= 126 and x not in (34, 92) else f'\\x{x:02x}' for x in blob[i:i+384])
+            out.write('    out.append("' + text + '");\n')
+        out.write("}\n")
+        Path("src/locale_data.goose").write_text(out.getvalue(), encoding="utf-8")
+        print(len(blob), "bytes")
+
+
+def pinned(name):
+    return subprocess.check_output(["git", "show", "999ae6f23:crates/scriptw-intl/data/" + name])
+
+
+def information():
+    xml = ET.fromstring(pinned("datetime-cldr-47/common/supplemental/likelySubtags.xml"))
+    likely_tags = {x.get("from").replace("_", "-"): x.get("to").replace("_", "-")
+                   for x in xml.iter("likelySubtag")}
+    yield likely_tags
+    for category, field in [("calendars", "calendars"), ("hour-cycles", "cycles"), ("week", None), ("text", None)]:
+        profile = json.loads(pinned("locale-" + category + "-cldr-47/profile.json"))
+        if category == "text":
+            yield {x["script"]: x["direction"] for x in profile["scripts"] if x["direction"]}
+        elif category == "hour-cycles":
+            yield {x["selector"]: " ".join(x[field]) for x in profile["selectors"]}
+        elif category == "week":
+            yield {x["region"]: str(x["first_day"]) + chr(x["weekend_mask"]) for x in profile["regions"]}
+        else:
+            yield {x["region"]: " ".join(x[field]) for x in profile["regions"]}
+    zones = defaultdict(list)
+    for line in pinned("locale-time-zones-iana2026a/regions.tsv").decode().splitlines():
+        country, zone = line.split()
+        zones[country].append(zone)
+    yield {key: " ".join(sorted(values)) for key, values in zones.items()}
+    # Query the same ICU release used for the Unicode and calendar tables.
+    import gzip
+    profiles = json.loads(gzip.decompress(pinned("number-cldr-47/profiles.json.gz")))
+    # CLDR stores some regional profiles under the likely script, such
+    # as zh-Hant-TW. Admit the shorter name when it resolves identically.
+    for name, info in list(profiles["locales"].items()):
+        parts = name.split("-")
+        if len(parts) == 3 and len(parts[1]) == 4:
+            short = parts[0] + "-" + parts[2]
+            if likely_tags.get(short, likely_tags.get(parts[0], "")).split("-")[1:2] == parts[1:2]:
+                profiles["locales"].setdefault(short, info)
+    languages = sorted(set(profiles["locales"]) - {"root", "und"})
+    result = subprocess.check_output(["node", "-p",
+        """JSON.stringify(JSON.parse(require('fs').readFileSync(0,'utf8')).map(id=>{
+          const locale=new Intl.Locale(id);
+          const opts = {localeMatcher: 'lookup'};
+          const supported = ctor => ctor.supportedLocalesOf(id, opts).length > 0;
+          return [supported(Intl.Collator) ? locale.getCollations().sort().join(' ') : null,
+                  supported(Intl.NumberFormat) ? locale.getNumberingSystems()[0] : null];
+        }))"""], input=json.dumps(languages), text=True)
+    records = dict(zip(languages, json.loads(result), strict=True))
+    for k in range(2):
+        yield {key: row[k] for key, row in records.items() if row[k] is not None}
+
+    yield {x["name"]: x["digits"] for x in profiles["numbering_systems"]}
+    yield {k: str(v) for k, v in profiles["currency_fractions"]["overrides"] if v != 2}
+    units = profiles["sanctioned_units"]
+    pairs = sorted({(x["numerator"], x["denominator"]) for g in profiles["tables"]["unit_sets"] for x in g["pairs"]})
+    units = units + [units[i] + "-per-" + units[j] for i, j in pairs]
+    yield {k: chr(i + 1) for i, k in enumerate(units)}
+    profiles["pairs"] = pairs
+    yield from number_patterns(profiles)
+    yield from date_patterns(languages)
+    yield from list_patterns(languages)
+    yield from plural_patterns(languages)
+    yield from relative_patterns(languages)
+    yield from display_names(languages, likely_tags)
+    # Formatters need the default alone (group 10). Locale info also
+    # lists a distinct native numbering system when CLDR supplies one.
+    yield numbering_preferences(records)
+
+
+def numbering_preferences(records):
+    lib = c.CDLL("libicui18n.so.78")
+    open_system = lib.unumsys_open_78
+    open_system.argtypes = [c.c_char_p, c.POINTER(c.c_int32)]
+    open_system.restype = c.c_void_p
+    name = lib.unumsys_getName_78
+    name.argtypes, name.restype = [c.c_void_p], c.c_char_p
+    close = lib.unumsys_close_78
+    close.argtypes, close.restype = [c.c_void_p], None
+    result = {}
+    for locale, (_, default) in records.items():
+        if not default:
+            continue
+        status = c.c_int32()
+        system = open_system((locale.replace("-", "_") + "@numbers=native").encode(), c.byref(status))
+        if not system or status.value > 0:
+            raise ValueError((locale, status.value))
+        try:
+            native = name(system).decode()
+            if native != default:
+                result[locale] = default + " " + native
+        finally:
+            close(system)
+    return result
+
+
+def display_names(languages, likely_tags):
+    # Limit the language packs embedded in a standalone command. A missing
+    # locale falls through normal lookup, a missing code uses fallback.
+    locales = ["en","de","fr","es","it","pt","zh","ja","ko","ar","hi","ru"]
+    info = [tag.split("-") for tag in likely_tags.values()]
+    codes = {"region": sorted({row[2] for row in info if len(row) == 3}),
+             "script": sorted({row[1] for row in info if len(row)==3}),
+             "language": sorted(set(languages) | {k.split("-")[0] for k in languages}),
+             "dateTimeField": "era year quarter month weekOfYear weekday day dayPeriod hour minute second timeZoneName".split()}
+    rows = json.loads(subprocess.check_output(["node","-e","""
+      const [locales,codes]=JSON.parse(require("fs").readFileSync(0,"utf8"));
+      codes.calendar=Intl.supportedValuesOf("calendar");
+      codes.currency=Intl.supportedValuesOf("currency");
+      const result={};
+      for (const loc of locales) {
+        for (const [type,list] of Object.entries(codes)) {
+          const opts = {type, fallback:"none"};
+          const fmts = ["long","short","narrow"].map(style=>new Intl.DisplayNames(loc,{...opts,style}));
+          if (type==="language")
+            fmts.push(...["long","short","narrow"].map(style=>new Intl.DisplayNames(loc,{...opts,style,languageDisplay:"standard"})));
+          for(const k of list) {
+            let forms=fmts.map(f=>f.of(k)||"");
+            if(forms.every(x=>!x)) continue;
+            for(let i=forms.length-1;i>0;i--) if(forms[i]===forms[0]) forms[i]="";
+            result[k+"-"+type+"-"+loc]=forms;
+          }
+        }
+      }
+      process.stdout.write(JSON.stringify(result));
+    """],input=json.dumps([locales,codes]),text=True))
+    # Store a code once across all language packs. The first field of
+    # each six-field entry doubles as the fallback for identical styles.
+    yield {key: chr(1 + 6 * locales.index(key.split("-")[0]))
+           for key in languages if key.split("-")[0] in locales}
+    codes = defaultdict(lambda: [""] * (6 * len(locales)))
+    for key, fields in rows.items():
+        name, language = key.rsplit("-",1)
+        start = 6 * locales.index(language)
+        codes[name][start:start+len(fields)] = fields
+    yield {key: b"".join(struct.pack("B",len(s.encode())) + s.encode() for s in fields)
+           for key,fields in codes.items()}
+
+
+def relative_patterns(languages):
+    # Recover the affixes for every available plural category and direction
+    # once. Only the decimal placeholder is replaced at run time.
+    rows = json.loads(subprocess.check_output(["node", "-e", """
+        const locales = JSON.parse(require("fs").readFileSync(0,"utf8"));
+        const results = [];
+        const categories = ["zero","one","two","few","many","other"];
+        for (const id of Intl.RelativeTimeFormat.supportedLocalesOf(locales, {localeMatcher:"lookup"})) {
+          const pr = new Intl.PluralRules(id);
+          const examples = {};
+          for (const n of [...Array(201).keys(), 0.1, 1.1, 1.2, 0.01, 1.01, 1000, 1000000])
+            examples[pr.select(n)] ??= n;
+          const fields=[];
+          for (const style of ["long","short","narrow"]) {
+            const fmt = new Intl.RelativeTimeFormat(id,{style});
+            const auto = new Intl.RelativeTimeFormat(id,{style,numeric:"auto"});
+            for (const unit of ["second","minute","hour","day","week","month","quarter","year"]) {
+              const row=[];
+              for (let n=-2;n<=2;n++) {
+                const f=auto.format(n,unit);
+                row.push(f===fmt.format(n,unit) ? "" : f);
+              }
+              for(const sign of [1,-1]) {
+                for(const cat of categories) {
+                  const n = examples[cat] ?? examples.other ?? 0;
+                  const parts=fmt.formatToParts(n*sign,unit);
+                  if(parts.every(p=>p.type==="literal")) row.push(parts.map(p=>p.value).join(""),"~");
+                  else row.push(parts[0].type==="literal"?parts[0].value:"",
+                                parts.at(-1).type==="literal"?parts.at(-1).value:"");
+                }
+              }
+              fields.push(row);
+            }
+          }
+          results.push([id,fields]);
+        }
+        process.stdout.write(JSON.stringify(results));
+    """],input=json.dumps(languages),text=True))
+    def pack(fields):
+        assert all(len(f.encode()) < 128 for f in fields)
+        return "".join(chr(len(f.encode()))+f for f in fields)
+    dictionary = {}
+    profiles = {}
+    for loc, fields in rows:
+        profiles[loc] = pack([dictionary.setdefault(pack(f),"r"+str(len(dictionary))) for f in fields])
+    yield profiles
+    yield {v:k for k,v in dictionary.items()}
+
+
+def plural_patterns(languages):
+    import re
+    names = ["zero","one","two","few","many","other"]
+    data, ranges = resource(b"plurals"), resource(b"pluralRanges")
+    rules = {}
+    masks = {}
+    for key, group in data["rules"].items():
+        masks[key] = sum(1 << names.index(k) for k in group)
+        # Disjunctive normal form. Each alternative has a category and
+        # a list of required relations between operands and integer ranges.
+        blob = bytearray()
+        for cat in names[:-1]:
+            if cat not in group:
+                continue
+            for choice in group[cat].split("@")[0].strip().split(" or "):
+                terms = choice.split(" and ")
+                blob.extend([names.index(cat),len(terms)])
+                for term in terms:
+                    operand, modulus, op, rhs = re.fullmatch(
+                        r"([nivfte])(?: % ([0-9]+))? (!?=) ([0-9.,]+)",term).groups()
+                    parts = rhs.split(",")
+                    blob.extend(struct.pack("<BBBI","nivfte".index(operand)*4,op=="!=",len(parts),int(modulus or 0)))
+                    for part in parts:
+                        values = list(map(int,part.split("..")))
+                        blob.extend(struct.pack("<II",values[0],values[-1]))
+        blob.append(5)
+        rules[key] = bytes(blob)
+    locales = json.loads(subprocess.check_output(["node","-p",
+        """JSON.stringify(Intl.PluralRules.supportedLocalesOf(
+            JSON.parse(require("fs").readFileSync(0,"utf8")),{localeMatcher:"lookup"}))"""],
+        input=json.dumps(languages),text=True))
+    profiles = {}
+    for loc in locales:
+        lang = loc.split("-")[0]
+        def find(table, default):
+            return table.get(loc.replace("-","_"),table.get(lang,default))
+        cardinal = find(data["locales"],"set0")
+        ordinal = find(data["locales_ordinals"],"set0")
+        matrix = bytearray([5]*36)
+        for a,b,c in ranges["rules"].get(find(ranges["locales"],None),[]):
+            matrix[names.index(a)*6+names.index(b)] = names.index(c)
+        profiles[loc] = bytes([masks[cardinal],masks[ordinal]]) + matrix + b"".join(
+            bytes([len(k)]) + k.encode() for k in (cardinal,ordinal))
+    yield profiles
+    yield rules
+
+
+def list_patterns(languages):
+    # Extract the pair, start, middle and end literals independently,
+    # including empty separators used for some narrow lists.
+    rows = json.loads(subprocess.check_output(["node", "-e", """
+        const locales = JSON.parse(require("fs").readFileSync(0,"utf8"));
+        const results=[];
+        for(const loc of Intl.ListFormat.supportedLocalesOf(locales,{localeMatcher:"lookup"})) {
+          const values=[];
+          for(const type of ["conjunction","disjunction","unit"]) {
+            for(const style of ["long","short","narrow"]) {
+              const fmt=new Intl.ListFormat(loc,{type,style});
+              const split=a=>fmt.format(a).split(/[ABCD]/).slice(1,-1);
+              values.push(...split(["A","B"]),...split(["A","B","C","D"]));
+            }
+          }
+          results.push([loc,values]);
+        }
+        process.stdout.write(JSON.stringify(results));
+    """],input=json.dumps(languages),text=True))
+    groups={}
+    selectors={}
+    for loc, fields in rows:
+        assert len(fields)==36 and all(len(f.encode()) < 128 for f in fields)
+        packed = "".join(chr(len(f.encode()))+f for f in fields)
+        selectors[loc]=groups.setdefault(packed,"ls"+str(len(groups)))
+    yield selectors
+    yield {i: p for p,i in groups.items()}
+
+
+def date_patterns(languages):
+    # Extract calendar names and preferences through the same ICU service
+    # as numbering systems. Weekdays are indexed from Sunday.
+    rows = json.loads(subprocess.check_output(["node", "-e", """
+        const locales = JSON.parse(require("fs").readFileSync(0,"utf8"));
+        const results = [];
+        for (const id of Intl.DateTimeFormat.supportedLocalesOf(locales, {localeMatcher:"lookup"})) {
+          const opts = {timeZone:"UTC", calendar:"gregory"};
+          const fmt = o => new Intl.DateTimeFormat(id,{...opts,...o});
+          const get = (f,t,d) => f.formatToParts(d).find(p=>p.type===t)?.value ?? "";
+          const monthDay = fmt({year:"numeric",month:"numeric",day:"numeric"}).formatToParts(Date.UTC(2020,0,2));
+          const time = fmt({hour:"numeric", minute:"numeric"});
+          const row = [new Intl.DateTimeFormat(id).resolvedOptions().calendar,
+            time.resolvedOptions().hourCycle,
+            monthDay.filter(p=>["day","month","year"].includes(p.type)).map(p=>p.type[0]).join(""),
+            monthDay.find(p=>p.type==="literal")?.value||"/",
+            String(get(time,"literal",0)||":"),
+            get(fmt({hour:"numeric",hour12:true}),"dayPeriod",0),
+            get(fmt({hour:"numeric",hour12:true}),"dayPeriod",43200000),
+            fmt({hour:"numeric",hour12:true}).resolvedOptions().hourCycle,
+            fmt({hour:"numeric",hour12:false}).resolvedOptions().hourCycle];
+          const names = [];
+          for (const width of ["narrow","short","long"]) {
+            const m=fmt({month:width,day:"numeric"}),w=fmt({weekday:width,day:"numeric",month:"long"}),e=fmt({era:width,year:"numeric"});
+            for(let i=0;i<12;i++) names.push(get(m,"month",Date.UTC(2020,i,1)));
+            for(let i=0;i<7;i++) names.push(get(w,"weekday",Date.UTC(2020,0,5+i)));
+            names.push(get(e,"era",Date.UTC(-1,0,1)),get(e,"era",Date.UTC(2020,0,1)));
+          }
+          const regional = new Intl.Locale(id).maximize().region;
+          results.push([id,row,names,regional]);
+        }
+        process.stdout.write(JSON.stringify(results));
+    """],input=json.dumps(languages),text=True))
+    def pack(fields):
+        assert all(len(v.encode()) < 128 for v in fields)
+        return "".join(chr(len(v.encode())) + v for v in fields)
+    labels = {}
+    records = {}
+    # Preserve CLDR's order when more than one twelve-hour convention
+    # is available. ICU's boolean hour12 override can skip the first one.
+    selectors = json.loads(pinned("locale-hour-cycles-cldr-47/profile.json"))["selectors"]
+    cycles = {row["selector"]: row["cycles"] for row in selectors}
+    for key, fields, names, region in rows:
+        preferred = cycles.get(key, cycles.get(region, ()))
+        for j, choices in enumerate((("h11","h12"), ("h23","h24"))):
+            fields[7+j] = next((v for v in preferred if v in choices), fields[7+j])
+        index = labels.setdefault(pack(names), "d" + str(len(labels)))
+        records[key] = pack([*fields, index])
+    yield records
+    yield {index: names for names, index in labels.items()}
+
+    # Store seasonal labels by zone and offset. A historical offset with no
+    # corresponding record uses the numeric GMT fallback.
+    zones = json.loads(subprocess.check_output(["node", "-e", """
+        const names = {};
+        for (const zone of Intl.supportedValuesOf("timeZone")) {
+          const opts = { timeZone:zone, hourCycle:"h23", hour:"numeric",minute:"numeric" };
+          const formats = ["short","long","shortGeneric","longGeneric"].map(timeZoneName =>
+             new Intl.DateTimeFormat("en",{...opts,timeZoneName}));
+          for (const month of [0,6]) {
+            const ms = Date.UTC(2024,month,1);
+            const tz = new Intl.DateTimeFormat("en",{...opts,timeZoneName:"longOffset"})
+                .formatToParts(ms).find(p=>p.type==="timeZoneName").value;
+            const offset = tz === "GMT" ? 0 : (tz[3]==="-"?-1:1)*(Number(tz.slice(4,6))*60+Number(tz.slice(7)));
+            names[zone+"-"+offset] = formats.map(f=>f.formatToParts(ms).find(p=>p.type==="timeZoneName").value);
+          }
+        }
+        process.stdout.write(JSON.stringify(names));
+    """], text=True))
+    yield {key: pack(fields) for key, fields in zones.items()}
+
+    # For arithmetic calendars key month labels by the numeric month code,
+    # independent of its position in leap years.
+    names = json.loads(subprocess.check_output(["node", "-e", """
+        const names = {}, get = (f,ms,key) => f.formatToParts(ms).find(p=>p.type===key)?.value;
+        for (const calendar of ["chinese","coptic","ethiopic","indian","islamic-civil","persian"]) {
+          const fmt = month=>new Intl.DateTimeFormat("en",{calendar,month,day:"numeric",timeZone:"UTC"});
+          const n=fmt("numeric"), widths=["narrow","short","long"].map(fmt);
+          const table = Array(39).fill("");
+          for(let d=0;d<1200;d+=4) {
+            let ms=Date.UTC(2023,0,1+d), k=Number(get(n,ms,"month"))-1;
+            if (Number.isInteger(k)) widths.forEach((f,i)=>table[i*13+k]=get(f,ms,"month"));
+          }
+          if (table.filter(Boolean).length < 36) throw Error(calendar);
+          names[calendar] = table;
+        }
+        for(const loc of ["zh","en"]) {
+          const fmt = new Intl.DateTimeFormat(loc,{calendar:"chinese",year:"numeric",timeZone:"UTC"});
+          names[loc]=Array.from({length:60},(_,i)=>get(fmt,Date.UTC(1984+i,6,1),"yearName"));
+        }
+        process.stdout.write(JSON.stringify(names));
+    """], text=True))
+    yield {key: pack(fields) for key, fields in names.items()}
+
+
+def number_patterns(data):
+    tables = data["tables"]
+    strings = tables["strings"]
+
+    def pack(*fields):
+        assert all(len(v.encode()) < 128 for v in fields)
+        return "".join(chr(len(v.encode())) + v for v in fields)
+
+    currencies = [{x["code"]: pack(strings[x["symbol"]], strings[x["narrow"]]) for x in group}
+                  for group in tables["currency_sets"]]
+    codes = sorted(set.union(*(set(c) for c in currencies)))
+    default = {c: Counter(g.get(c, pack(c, c)) for g in currencies).most_common(1)[0][0] for c in codes}
+    symbols = dict(default)
+    aliases = {}
+    groups = []
+    for group in currencies:
+        overrides = tuple((c, group.get(c, pack(c, c))) for c in codes if group.get(c, pack(c, c)) != default[c])
+        group_id = str(aliases.setdefault(overrides, len(aliases)))
+        groups.append(group_id)
+        for code, value in overrides:
+            symbols[group_id + "-" + code] = value
+
+    # Narrow CLDR fallback profiles can inherit the short form even
+    # when the ICU service has a distinct symbol (for example de hours).
+    # Read each shared narrow profile once, retaining the pinned forms
+    # where a category varies or no simple affix pattern exists.
+    narrow = {}
+    for locale, info in sorted(data["locales"].items(), key=lambda p: len(p[0])):
+        if locale not in ("root","und"):
+            narrow.setdefault(tables["profiles"][info["profile"]]["units"][1], locale)
+    symbols_by_width = json.loads(subprocess.check_output(["node","-e","""
+      const [profiles,units]=JSON.parse(require("fs").readFileSync(0,"utf8"));
+      const results={};
+      for (const [id,locale] of Object.entries(profiles)) {
+        if (!Intl.NumberFormat.supportedLocalesOf(locale).length) continue;
+        results[id]=units.map(unit=>{
+          const f=new Intl.NumberFormat(locale,{style:"unit",unit,unitDisplay:"narrow"});
+          const affix=x=>{
+            const fields=["","","",""];
+            let after=false;
+            for (const {type,value} of f.formatToParts(x)) {
+              if (type==="integer") after=true;
+              else if (type==="literal" || type==="unit")
+                fields[(after?2:1)+(type==="unit"?(after?1:-1):0)]+=value;
+            }
+            return after ? fields : null;
+          };
+          const samples=[0,1,2,3,5,11].map(affix);
+          return samples.every(s=>JSON.stringify(s)===JSON.stringify(samples[0]))?samples[0]:null;
+        });
+      }
+      process.stdout.write(JSON.stringify(results));
+    """],input=json.dumps([narrow,data["sanctioned_units"]]),text=True))
+    cardinals = resource(b"plurals")["locales"]
+    records = {}
+    latn = next(i for i, a in enumerate(data["numbering_systems"]) if a["name"] == "latn")
+    for locale, info in data["locales"].items():
+        profile = tables["profiles"][info["profile"]]
+        n = tables["numbering_profiles"][profile["numbering"][latn]]
+        sym = tables["symbols"][n["symbols"]]
+        patterns = {k: tables["signed_patterns"][v] for k, v in n["patterns"].items()}
+        skeleton = patterns["decimal"]["skeleton"]
+        layout = [str(x) for x in (skeleton["primary_group"] or 3, skeleton["secondary_group"] or 3,
+                                   n["minimum_grouping"])]
+        for kind in ["currency", "percent"]:
+            pieces = tables["patterns"][patterns[kind]["positive"]]
+            names = [name for name, _ in pieces]
+            layout.append(str(int(names.index("Number") < names.index("Currency" if kind == "currency" else "PercentSign"))))
+            layout.append(str(int(any(key == "Literal" and strings[val].isspace() for key, val in pieces))))
+        fields = ["decimal", "group", "minusSign", "plusSign", "percentSign", "infinity", "nan", "exponential", "approximatelySign"]
+        separator = "".join(strings[v] for k, v in tables["patterns"][n["range_pattern"]] if k == "Literal")
+        records[locale] = pack("".join(layout), groups[profile["currencies"]], *(strings[sym[k]] for k in fields),
+                               separator, str(n["compact_short"]), str(n["compact_long"]), *map(str, profile["units"]),
+                               cardinals.get(locale.replace("-","_"),cardinals.get(locale.split("-")[0],"set0")))
+    yield records
+    yield symbols
+
+    def affixes(pattern, token):
+        fields = ["", "", "", ""]
+        after = False
+        for kind, value in pattern:
+            if kind == "Number":
+                after = True
+            elif kind in ("Literal", token):
+                fields[(2 if after else 1) + (1 if after else -1) * int(kind == token)] += strings[value]
+        return pack(*fields)
+
+    compact = {}
+    for i, group in enumerate(tables["compact_sets"]):
+        for row in group:
+            if not row["exponent"]:
+                continue
+            choices = tables["choices"][row["choices"]]["values"]
+            kinds = []
+            for plural in (5, 1):
+                choice = choices[plural] or choices[5]
+                signed = tables["signed_patterns"][choice["pattern"]]
+                kinds.append(affixes(tables["patterns"][signed["positive"]], "Compact"))
+            compact[f"{i}-{row['magnitude']}"] = pack(str(row["exponent"]), *kinds)
+    yield compact
+    # Index the recurring unit patterns separately. Each locale's width
+    # profile is a dense list of 16-bit indices into a shared dictionary.
+    unit_patterns = {}
+    unit_rows = {}
+    for i, group in enumerate(tables["unit_sets"]):
+        pairs = {(x["numerator"], x["denominator"]): x for x in group["pairs"]}
+        indices = []
+        for record in group["simple"] + [pairs.get(k) for k in data["pairs"]]:
+            if record is None:
+                indices.append(0)
+                continue
+            choices = tables["choices"][record["choices"]]["values"]
+            forms = [affixes(tables["patterns"][choices[p] or choices[5]], "Unit") for p in range(6)]
+            samples = symbols_by_width.get(str(i), [])
+            if len(indices) < len(samples) and samples[len(indices)] and len(set(forms)) == 1:
+                forms = [pack(*samples[len(indices)])] * 6
+            unique = list(dict.fromkeys(forms))
+            pattern = "".join(chr(unique.index(f)) for f in forms) + pack(*unique)
+            indices.append(unit_patterns.setdefault(pattern, len(unit_patterns) + 1))
+        unit_rows[f"u{i}"] = bytes().join(struct.pack("<H", n) for n in indices)
+    assert len(unit_patterns) < 65536
+    yield unit_rows
+    yield {f"p{i}": value for value, i in unit_patterns.items()}
+
+
+if __name__ == "__main__":
+    # Likely-language mappings for the many-to-one historic region aliases.
+    likely = {}
+    lib = c.CDLL("libicuuc.so.78")
+    count = lib.uloc_countAvailable_78
+    locale = lib.uloc_getAvailable_78
+    locale.restype = c.c_char_p
+    maximize = lib.uloc_addLikelySubtags_78
+    langs = {locale(i).decode().split("_")[0] for i in range(count())}
+    for lang in sorted(langs):
+        buf, status = c.create_string_buffer(128), c.c_int32()
+        maximize(lang.encode(), buf, len(buf), c.byref(status))
+        parts = buf.value.decode().split("_")
+        if status.value == 0 and len(parts) == 3:
+            likely.setdefault(parts[2], []).append(lang)
+            script = "und-" + parts[1]
+            maximize(script.encode(), buf, len(buf), c.byref(status))
+            region = buf.value.decode().split("_")[-1]
+            if status.value == 0:
+                likely.setdefault(region, []).append(script)
+    main()

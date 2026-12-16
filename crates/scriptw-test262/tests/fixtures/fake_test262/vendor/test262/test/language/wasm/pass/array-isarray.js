@@ -1,5 +1,0 @@
-/*---
-flags: [raw]
----*/
-
-Array.isArray([]);

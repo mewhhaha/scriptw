@@ -1,5 +1,0 @@
-/*---
-flags: [raw]
----*/
-
-print("grug");

@@ -1,0 +1,209 @@
+{
+  "runner": "wtime-aot",
+  "backend": "x64",
+  "baseline": true,
+  "paths": [
+    "."
+  ],
+  "files": 53616,
+  "executions": 102994,
+  "passed": 102940,
+  "failed": 14,
+  "unsupported": 40,
+  "pass_rate_pct": 99.95,
+  "elapsed_s": 3623.91,
+  "categories": {
+    "ok": 94181,
+    "unsupported_dynamic_eval": 40,
+    "expected_runtime_error": 66,
+    "expected_compile_error": 8693,
+    "runtime_timeout": 10,
+    "runtime_error": 4
+  },
+  "sample_failures": [
+    {
+      "test": "built-ins/Function/prototype/toString/built-in-function-object.js [sloppy]",
+      "category": "runtime_timeout",
+      "detail": "execution timeout"
+    },
+    {
+      "test": "built-ins/Function/prototype/toString/built-in-function-object.js [strict]",
+      "category": "runtime_timeout",
+      "detail": "execution timeout"
+    },
+    {
+      "test": "built-ins/TypedArray/prototype/copyWithin/coerced-values-end-detached-prototype.js [sloppy]",
+      "category": "runtime_timeout",
+      "detail": "execution timeout"
+    },
+    {
+      "test": "built-ins/TypedArray/prototype/copyWithin/coerced-values-end-detached-prototype.js [strict]",
+      "category": "runtime_timeout",
+      "detail": "execution timeout"
+    },
+    {
+      "test": "built-ins/TypedArray/prototype/copyWithin/coerced-values-end-detached.js [sloppy]",
+      "category": "runtime_timeout",
+      "detail": "execution timeout"
+    },
+    {
+      "test": "built-ins/TypedArray/prototype/copyWithin/coerced-values-end-detached.js [strict]",
+      "category": "runtime_timeout",
+      "detail": "execution timeout"
+    },
+    {
+      "test": "built-ins/TypedArray/prototype/copyWithin/coerced-values-start-detached.js [sloppy]",
+      "category": "runtime_timeout",
+      "detail": "execution timeout"
+    },
+    {
+      "test": "built-ins/TypedArray/prototype/copyWithin/coerced-values-start-detached.js [strict]",
+      "category": "runtime_timeout",
+      "detail": "execution timeout"
+    },
+    {
+      "test": "staging/sm/Function/function-toString-builtin-name.js [sloppy]",
+      "category": "runtime_error",
+      "detail": "Uncaught Test262Error: Incorrect match for [Symbol.split] Expected SameValue(\u00abundefined\u00bb, \u00ab\"[Symbol.split]\"\u00bb) to be true"
+    },
+    {
+      "test": "staging/sm/Function/function-toString-builtin-name.js [strict]",
+      "category": "runtime_error",
+      "detail": "Uncaught Test262Error: Incorrect match for [Symbol.split] Expected SameValue(\u00abundefined\u00bb, \u00ab\"[Symbol.split]\"\u00bb) to be true"
+    },
+    {
+      "test": "staging/sm/TypedArray/element-setting-converts-using-ToNumber.js [sloppy]",
+      "category": "runtime_timeout",
+      "detail": "execution timeout"
+    },
+    {
+      "test": "staging/sm/TypedArray/element-setting-converts-using-ToNumber.js [strict]",
+      "category": "runtime_timeout",
+      "detail": "execution timeout"
+    },
+    {
+      "test": "staging/sm/lexical-environment/block-scoped-functions-annex-b-arguments.js",
+      "category": "runtime_error",
+      "detail": "Uncaught Test262Error: Expected SameValue(\u00ab\"object\"\u00bb, \u00ab\"function\"\u00bb) to be true"
+    },
+    {
+      "test": "staging/sm/regress/regress-602621.js",
+      "category": "runtime_error",
+      "detail": "Uncaught Test262Error: function sub-statement must override arguments Expected SameValue(\u00ab\"function\"\u00bb, \u00ab\"object\"\u00bb) to be true"
+    }
+  ],
+  "failures": [
+    {
+      "test": "built-ins/Function/prototype/toString/built-in-function-object.js [sloppy]",
+      "category": "runtime_timeout",
+      "detail": "execution timeout"
+    },
+    {
+      "test": "built-ins/Function/prototype/toString/built-in-function-object.js [strict]",
+      "category": "runtime_timeout",
+      "detail": "execution timeout"
+    },
+    {
+      "test": "built-ins/TypedArray/prototype/copyWithin/coerced-values-end-detached-prototype.js [sloppy]",
+      "category": "runtime_timeout",
+      "detail": "execution timeout"
+    },
+    {
+      "test": "built-ins/TypedArray/prototype/copyWithin/coerced-values-end-detached-prototype.js [strict]",
+      "category": "runtime_timeout",
+      "detail": "execution timeout"
+    },
+    {
+      "test": "built-ins/TypedArray/prototype/copyWithin/coerced-values-end-detached.js [sloppy]",
+      "category": "runtime_timeout",
+      "detail": "execution timeout"
+    },
+    {
+      "test": "built-ins/TypedArray/prototype/copyWithin/coerced-values-end-detached.js [strict]",
+      "category": "runtime_timeout",
+      "detail": "execution timeout"
+    },
+    {
+      "test": "built-ins/TypedArray/prototype/copyWithin/coerced-values-start-detached.js [sloppy]",
+      "category": "runtime_timeout",
+      "detail": "execution timeout"
+    },
+    {
+      "test": "built-ins/TypedArray/prototype/copyWithin/coerced-values-start-detached.js [strict]",
+      "category": "runtime_timeout",
+      "detail": "execution timeout"
+    },
+    {
+      "test": "staging/sm/Function/function-toString-builtin-name.js [sloppy]",
+      "category": "runtime_error",
+      "detail": "Uncaught Test262Error: Incorrect match for [Symbol.split] Expected SameValue(\u00abundefined\u00bb, \u00ab\"[Symbol.split]\"\u00bb) to be true"
+    },
+    {
+      "test": "staging/sm/Function/function-toString-builtin-name.js [strict]",
+      "category": "runtime_error",
+      "detail": "Uncaught Test262Error: Incorrect match for [Symbol.split] Expected SameValue(\u00abundefined\u00bb, \u00ab\"[Symbol.split]\"\u00bb) to be true"
+    },
+    {
+      "test": "staging/sm/TypedArray/element-setting-converts-using-ToNumber.js [sloppy]",
+      "category": "runtime_timeout",
+      "detail": "execution timeout"
+    },
+    {
+      "test": "staging/sm/TypedArray/element-setting-converts-using-ToNumber.js [strict]",
+      "category": "runtime_timeout",
+      "detail": "execution timeout"
+    },
+    {
+      "test": "staging/sm/lexical-environment/block-scoped-functions-annex-b-arguments.js",
+      "category": "runtime_error",
+      "detail": "Uncaught Test262Error: Expected SameValue(\u00ab\"object\"\u00bb, \u00ab\"function\"\u00bb) to be true"
+    },
+    {
+      "test": "staging/sm/regress/regress-602621.js",
+      "category": "runtime_error",
+      "detail": "Uncaught Test262Error: function sub-statement must override arguments Expected SameValue(\u00ab\"function\"\u00bb, \u00ab\"object\"\u00bb) to be true"
+    }
+  ],
+  "unsupported_cases": [
+    "annexB/built-ins/RegExp/RegExp-leading-escape-BMP.js [sloppy]",
+    "annexB/built-ins/RegExp/RegExp-leading-escape-BMP.js [strict]",
+    "annexB/built-ins/RegExp/RegExp-trailing-escape-BMP.js [sloppy]",
+    "annexB/built-ins/RegExp/RegExp-trailing-escape-BMP.js [strict]",
+    "language/comments/S7.4_A5.js [sloppy]",
+    "language/comments/S7.4_A5.js [strict]",
+    "language/comments/S7.4_A6.js [sloppy]",
+    "language/comments/S7.4_A6.js [strict]",
+    "language/literals/regexp/S7.8.5_A1.1_T2.js [sloppy]",
+    "language/literals/regexp/S7.8.5_A1.1_T2.js [strict]",
+    "language/literals/regexp/S7.8.5_A1.4_T2.js [sloppy]",
+    "language/literals/regexp/S7.8.5_A1.4_T2.js [strict]",
+    "language/literals/regexp/S7.8.5_A2.1_T2.js [sloppy]",
+    "language/literals/regexp/S7.8.5_A2.1_T2.js [strict]",
+    "language/literals/regexp/S7.8.5_A2.4_T2.js [sloppy]",
+    "language/literals/regexp/S7.8.5_A2.4_T2.js [strict]",
+    "staging/sm/class/compPropNames.js [sloppy]",
+    "staging/sm/class/compPropNames.js [strict]",
+    "staging/sm/class/methDefn.js [sloppy]",
+    "staging/sm/class/methDefn.js [strict]",
+    "staging/sm/expressions/binary-literals.js [sloppy]",
+    "staging/sm/expressions/binary-literals.js [strict]",
+    "staging/sm/expressions/destructuring-array-default-call.js [sloppy]",
+    "staging/sm/expressions/destructuring-array-default-call.js [strict]",
+    "staging/sm/expressions/destructuring-array-default-class.js [sloppy]",
+    "staging/sm/expressions/destructuring-array-default-class.js [strict]",
+    "staging/sm/expressions/destructuring-array-default-function-nested.js [sloppy]",
+    "staging/sm/expressions/destructuring-array-default-function-nested.js [strict]",
+    "staging/sm/expressions/destructuring-array-default-function.js [sloppy]",
+    "staging/sm/expressions/destructuring-array-default-function.js [strict]",
+    "staging/sm/expressions/destructuring-array-default-simple.js [sloppy]",
+    "staging/sm/expressions/destructuring-array-default-simple.js [strict]",
+    "staging/sm/expressions/destructuring-array-default-yield.js [sloppy]",
+    "staging/sm/expressions/destructuring-array-default-yield.js [strict]",
+    "staging/sm/expressions/octal-literals.js [sloppy]",
+    "staging/sm/expressions/octal-literals.js [strict]",
+    "staging/sm/regress/regress-610026.js [sloppy]",
+    "staging/sm/regress/regress-610026.js [strict]",
+    "staging/sm/regress/regress-619003-1.js [sloppy]",
+    "staging/sm/regress/regress-619003-1.js [strict]"
+  ]
+}

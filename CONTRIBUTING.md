@@ -1,1035 +1,1793 @@
 # Contributing to Scriptw
 
-Read [AGENTS.md](AGENTS.md) for the compiler contract and
-[conformance ownership](docs/rust-rewrite/conformance-ownership.md) for the owning
-area. [Current work](docs/rust-rewrite/current-inventory.md) tracks open gates;
-[acceptance criteria](docs/rust-rewrite/conformance-acceptance.md) define completion.
+Read [AGENTS.md](AGENTS.md) for the compiler contract, runtime assumptions, and workspace boundaries.
 
-## Checkout and build
+## Prerequisites & toolchain
 
-Use the stable toolchain selected by `rust-toolchain.toml`. Keep the full checkout,
-including `.cargo/config.toml`, generated data, vendor sources and test fixtures.
-For an existing cone-mode sparse checkout:
+Scriptw is written in Goose (`src/*.goose`) and requires no Rust, Cargo, Clang, or LLVM toolchain to build.
+
+`./build.sh` resolves two prebuilt tools automatically:
+
+1. **`goosew`** (`v2026.6-2`, Goose-to-Wasm compiler + stdlib): checks `$GOOSEW_BIN`, a sibling `../goose-to-wasm/build/bin/goosew` checkout, `PATH`, or downloads the SHA-256-verified release archive into `build/toolchain/`.
+2. **`wtime-aot`** (`v0.14.0`, Wasm-to-native AOT compiler): checks `$WTIME_AOT_BIN`, a sibling `../wtime/tools/wtime-aot/target/release/wtime-aot` checkout, `PATH`, or downloads the SHA-256-verified release binary into `build/toolchain/`.
+
+The CLI (`scripts/scriptw`) uses Bash and GNU coreutils on Linux. On Linux with procfs and a host C compiler, `./build.sh` also builds an optional launcher for file-based WASI builds and precompilation. It passes the source directory to the Goose compiler and stages cross-directory and native builds in an anonymous memory file. Other commands use the shell script. Set `SCRIPTW_NO_NATIVE_LAUNCHER=1` when building to use the shell for all commands. `CC` can select an alternative C compiler. Python 3 handles build timing, JSON host registries (`scripts/host_registry.py`), the differential suite (`tests/run_tests.py`) and Test262 (`scripts/run_test262.py`). Node.js (v24+/v26+) is used as the differential oracle and portable `node:wasi` check.
+
+## Build & check
 
 ```sh
-git sparse-checkout add .cargo .github crates scripts vendor test262 docs
-cargo metadata --locked --offline --no-deps --format-version 1
+./build.sh --check   # fast Goose typecheck only (goosew --check)
+./build.sh --dev     # dev compiler build (goosew -O0 + wtime-aot --baseline)
+./build.sh           # release compiler build (goosew + wtime-aot)
 ```
 
-Offline metadata requires installed dependencies. Linux defaults require `lld`;
-`.cargo/config.toml` documents the override. `scripts/dev.sh` and ordinary Cargo
-share flags and `target/`. Avoid changing Rustflags when reusing build artifacts:
-a different fingerprint can rebuild the dependency graph.
+Build outputs land in `build/` (gitignored):
 
-Freeze production measurements from a CLI-only build (`cargo build --release
---locked -p scriptw-cli --bin scriptw`). Building the CLI and examples together
-activates dev-dependency features in the CLI. Retain Cargo JSON and compare its
-target dependency features with the baseline; runtime-image host features are a
-separate graph.
+- `build/scriptw-compiler.wasm` — compiled Goose compiler module
+- `build/scriptw-compiler` — native AOT compiler executable
+- `build/bin/scriptw` — optional Linux launcher or symlink to `scripts/scriptw`
+- `build/toolchain.env` — resolved toolchain paths & backend
 
-Situation campaigns hash host/Node/time at admission and termination, including
-failed runs, and check file metadata before each use.
+## Testing
 
-Run native builds and tests through the resource wrapper:
+### 1. Differential & conformance test suite
+
+Differential programs run through Node.js as an oracle, native `wtime-aot` and portable `node:wasi`. The suite also checks early errors, explicit unsupported dynamic `eval` reports, minimal Wasm size and CLI behavior. The signed Temporal rounding checks use fixed expected results on both Wasm runtimes because Node.js 24 does not expose Temporal by default.
 
 ```sh
-python3 -B scripts/limited_verification.py -- ./scripts/dev.sh build
-./target/debug/scriptw run crates/scriptw-cli/tests/fixtures/hello.js
+python3 tests/run_tests.py
+python3 tests/test_cli.py
+python3 tests/test_embedding.py
+python3 tests/test_linker.py
 ```
 
-The local wrapper enforces one CPU, at most 4 GiB, no swap, grouped OOM termination,
-serial Cargo/libtest and bounded retained-module caches. On a managed cloud
-machine, explicit `--cloud` uses its finite inherited cgroup budget; serial
-defaults remain. The cap is read from cgroup v2 and, on a hybrid machine, from
-the cgroup-v1 memory and CPU hierarchies. Optional cloud CPU settings never
-authorize changing a campaign's workers, deadlines or cache policy. Missing
-resource controls must fail clearly. `--cloud-cpus auto` exports the CPU count
-as the native compilation job count, which engine tests that require a one-job
-pool reject; run test binaries with `--cloud-worker-cpus auto` and an explicit
-`--test-threads` instead.
+The [embedding tests](tests/test_embedding.py) use native shared libraries and a separate Node.js host that drives the Wasm exports directly. The [linker tests](tests/test_linker.py) also require Linux x86-64 for native shared memory. See the [host interface](docs/embedding.md).
 
-Prefer persistent Cargo output directories. If filesystem pressure requires
-temporary tmpfs outputs, restore verified persistent copies before runtime tests.
-Tmpfs pages consume the producing cgroup's memory budget after compilation ends.
-
-### Dist compiler binary
-
-`scripts/build-dist.sh` builds a local `scriptw` for compilation panels, frozen
-benchmark cohorts and long local runs: the `dist` Cargo profile (release plus
-fat LTO, one codegen unit and no DWARF) with jemalloc as the global allocator
-(`--features jemalloc`). It is not the shipped binary: CI's native release
-artifacts and Test262 publication still use `cargo build --release` (glibc
-malloc, no LTO). A binary that links jemalloc must travel with
-[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md), which reproduces jemalloc's
-BSD-2-Clause notice; that file does not yet cover every Rust dependency, so
-do not publish dist binaries as release artifacts. Development and test
-builds keep their profiles and glibc malloc. `--all-features` builds now
-compile jemalloc's C code (`make` and `cc`) and run scriptw-cli's integration
-tests on jemalloc. The recipe is Linux x86_64 with lld only, and no CI job
-builds `--features jemalloc` or `--profile dist`.
-
-On Linux, release and dist builds alike link `scriptw` and the scriptw-cli
-example hosts (`compiler_precompiled_baseline` and the other benchmark hosts)
-as fixed-address, non-PIE executables: `crates/scriptw-cli/build.rs` passes
-`-no-pie` to those links only, so `readelf -h` shows `EXEC`. As a PIE, every
-process applied about 57,700 relative relocations to the executable's RELRO
-segment (`.data.rel.ro` and `.got`) and kept its 0.93 MiB private and dirty;
-the fixed link resolves them when linking, so those pages stay clean and
-shared between processes. On 2026-11-24 that cut the precompiled host's
-private dirty memory on `startup.js` from 2,852 to 1,940 KiB per process
-(the executable's own share from 956 to 44 KiB) and its marginal PSS
-between one and four held processes from about 3.0 to 2.0 MiB. The
-trade-off is executable ASLR: the executable's code, read-only data and GOT
-sit at the same addresses in every process, which helps an attacker who already holds a memory-safety bug in the host
-(for example an escape from compiled Wasm through Wasmtime or a host import).
-Shared libraries, stacks, the heap and every Wasm mapping (code, GC heap,
-linear memories) stay randomized. Code is still compiled PIC:
-`-C relocation-model=static` would rebuild every unit and only remove GOT
-indirections, so it is not used. Test binaries and
-`scriptw-precompiled-consumer` stay PIE, and the runtime image's origin proof
-admits a fixed image only at load bias 0
-([contract](docs/rust-rewrite/contracts/runtime-byte-ownership.md#native-backing-storage)).
-A build that needs executable ASLR back must drop those two lines and pay the
-private RELRO pages again.
+On 2026-12-14, the Linux x64 `wtime-aot --baseline` run below passed all 1,588 applicable executions of 1,092 files at pin `6a4268a93` with zero failures and zero unsupported cases. This tests the standalone runtime. Parallel native sharing is exercised separately by the linker tests.
 
 ```sh
-python3 -B scripts/limited_verification.py --cloud --cloud-cpus auto -- \
-  scripts/build-dist.sh plain target/dist-out
+python3 scripts/run_test262.py --paths built-ins/Atomics,built-ins/SharedArrayBuffer,language/module-code --both-modes --jobs 6 --timeout 15 --json build/host-t262.json
 ```
 
-The recipe needs `--cloud`: its fat-LTO link alone peaks at 3.8 GB RSS, which
-does not fit the 4 GiB local default. A local run needs an explicit
-`--memory-mib 6144` or more, outside the AGENTS.md local default. Cargo's job
-count follows the wrapper's `SCRIPTW_JOBS` (the CPU count with `--cloud-cpus
-auto`); `SCRIPTW_DIST_JOBS` overrides it. `scripts/build-dist.sh --check
-[plain|pgo]` validates the host, toolchain, environment and directories without
-building. A cold build takes about 25 minutes on four shared vCPUs. The binary
-lands in `target/dist-out/scriptw`, next to a copy of `THIRD-PARTY-NOTICES.md`
-and `scriptw.build-info`: the source commit and a digest of the tracked diff
-and untracked files, read before the build starts and checked again before
-publication (`source_unchanged_during_build`), the binary's own
-`scriptw compiler-identity` output, toolchain, rustflags, profile and training
-inputs, and the binary SHA-256. The out-dir must be dedicated: the script
-refuses `target/` itself, its `debug`, `release` and `dist` directories, and
-a directory holding a `scriptw` without a build-info. The dedicated target directory `target/dist-build`
-(`SCRIPTW_DIST_TARGET_DIR`, never the shared `target/`) peaks at about 3.2 GB.
-The script holds an exclusive `flock` on the target and output directories for
-the whole run, so a concurrent run fails at once instead of deleting the
-other's units or profiles. It deletes the target units after copying the
-binary but keeps the host units (build scripts and the runtime-image
-producer). It always passes `--target <host>`, so its rustflags reach only the
-target units, and it repeats the lld link argument, which they would otherwise
-replace; it refuses a pre-set `RUSTFLAGS` or `CARGO_ENCODED_RUSTFLAGS`.
+### 2. Pinned Test262 conformance runner
 
-On the inputs compared so far, dist and release binaries produced the same
-artifacts byte for byte: P and the `scriptw precompile` images of the 17 panel
-kernels, the RSC and `client.js` images and the kernels' `scriptw run` output.
-The 44 cases of one Test262 directory passed under each binary by the stdout
-summary only; their per-case outcomes were not compared. R comes from the build-time
-runtime-image producer, a host unit that gets neither LTO nor PGO, so its
-identity says nothing about the dist code. No committed command checks this
-yet; compare a new binary against release yourself before trusting its
-output elsewhere. Images embed the source fingerprint, which covers
-`Cargo.toml` and `Cargo.lock` but not Cargo features or
-`crates/scriptw-cli/Cargo.toml`: release builds with and without jemalloc
-share a fingerprint but not an `executable_sha256`, so Test262 evidence from
-one cannot be published by the other.
-
-`scripts/build-dist.sh pgo` adds Rust PGO. It needs rustup's `llvm-tools`
-component (`rustup component add llvm-tools`), whose `llvm-profdata` matches
-rustc's LLVM; the system `llvm-profdata` is older and cannot read the profiles.
-It builds an instrumented dist binary, runs `scripts/dist-pgo-train.sh`, merges
-the single online-merged `.profraw` and rebuilds with the profile; the previous
-profile stays until the new one is merged. Set
-`SCRIPTW_DIST_PGO_APPLICATION_FIXTURES` to a generated application fixture
-directory (`benchmark-react.py prepare`) to include the RSC and edge programs,
-as the measured binary did; without it the training uses only the
-in-repository kernels and Test262. The script header lists the held-out
-inputs. PGO costs two dist builds plus about four minutes of training, and the
-instrumented build's target units take 1.8 GB. On a held-out input the PGO
-binary precompiled `client.js` 22% faster than release; see the
-[measurements](docs/rust-rewrite/benchmark-archive.md#compiler-binary-build-2026-11-20)
-and the source state they came from. Retrain after changing the allocator or
-hot compiler code. A stale profile only costs speed, but rustc does not warn
-when the profile no longer matches the code. `SCRIPTW_DIST_BOLT_PREP=1` links
-the PGO binary with `--emit-relocs` and `-z keep-text-section-prefix` for a
-later BOLT pass; it is off by default because BOLT is not part of the recipe
-(LLVM 18's instrumentation pass needed more than 8 GB of RAM on this binary)
-and the relocations add about 19 MB to the executable.
-
-Freeze a dist binary, not a release one, for a new compilation or RSC
-wall-time campaign, and keep its `scriptw.build-info`. For a long Test262
-sweep prefer the plain mode: the speed of a PGO binary on a full sweep is
-unmeasured, and compiler paths the training never reaches are optimized as
-cold. A PGO build is not reproducible, because the profile depends on the
-training run, and any rebuild changes `executable_sha256`. Every
-`build-dist.sh` run deletes `target/dist-out/scriptw` first, so freeze a
-binary before a sweep: copy `scriptw`, `scriptw.build-info` and
-`THIRD-PARTY-NOTICES.md` to a directory of their own (for example
-`target/frozen/<binary_sha256>/`) and use only that copy. Resume and publish
-a dist sweep with the same frozen copy (`SCRIPTW_BIN=target/frozen/<sha>/scriptw`
-for `scripts/publish-real-status-low-ram.sh`, or that copy's own
-`test262 publish-status`); `cargo run -p scriptw-cli -- test262 publish-status`
-rejects its evidence.
-
-## Development workflow
-
-1. Start from a reproducible failure or missing invariant and choose one coherent
-   batch. Give shared files one owner; implement independent chunks concurrently
-   when that helps. Prefer existing domain boundaries over speculative abstractions.
-2. Finish the code, appropriate regressions, types and documentation before costly
-   verification. Run cheap source and structural checks before a broad native
-   build; compile early only to resolve a blocking uncertainty or risky foundation.
-3. Compile once, run focused and adjacent checks, then the required broader
-   checkpoint in sequence so Cargo reuses artifacts. After failures or test-only
-   edits, retain passing unaffected scopes with their recorded source and artifact
-   identities, rerun affected checks, then continue unfinished scopes. Report
-   commands, actual inventories, results and unverified work. Batch source changes
-   and commits around verification and measurement checkpoints: changing HEAD
-   invalidates compiler identity. A test-only correction is not a reason to
-   rebuild unchanged production code or repeat its passing scopes.
-
-Prefer compiler-enforced invariants and focused consumer contracts. Keep tests
-that protect behavior; discard exploratory harnesses and duplicate prose checks.
-Never branch on Test262 paths, source text or assertion messages to manufacture
-conformance. Update README for user-visible changes; publish status numbers only
-through the verified status workflow.
-
-## Verification
-
-Start with formatting, ownership and affected source identities:
+Run targeted directories or the default core subset against the pinned Test262 corpus in `test262/vendor/test262/`:
 
 ```sh
-cargo fmt --all -- --check
-python3 -B scripts/conformance_owners.py
-python3 -B scripts/intl_source_identities.py
+python3 scripts/run_test262.py --paths built-ins/Math/abs,built-ins/Array/isArray --jobs 4
+./build/bin/scriptw test262 --paths language/literals/boolean --jobs 4
 ```
 
-`scripts/ci-fast.sh [BASE_REF]` runs, in order, every guard step CI's `validate` job runs before it builds, including the three above, and lists the failing steps.
+Options:
 
-Before a changed backend's dependency build, source guards provide a fast diagnostic:
+- `--paths <p1,p2,...>` — comma-separated paths relative to `test262/vendor/test262/test/`
+- `--runner wtime-aot|node` — native `wtime-aot` (default) or portable `node:wasi`
+- `--both-modes` — run both sloppy and strict modes for dual-mode tests
+- `--limit N` — bound the number of files for quick checks
+- `--json <path>` — write a structured report with per-category counts, failures and unsupported cases
+
+The runner supplies a test-only host for realm creation, buffer detachment and cooperative agents. The compiler links literal worker scripts and templates with numeric expression parameters. Direct broadcast callbacks suspend on loop iterations and direct Atomics.wait calls. Agents have separate globals and job queues, with shared storage for broadcast buffers. Normal builds omit it. Any failure or unsupported case results in a nonzero exit.
+
+`src/early_errors.goose` records possible call sites and their lexical context during validation. `src/source_text.goose` reads syntax without executing expressions. `src/prepare.goose` compiles the candidate strings into functions in the same AST as their callers before scope resolution. When a program can create realms, host scripts and indirect code use the realm’s global lexical environment. The compiler retains local slots and cells for ordinary single-realm entry scripts.
+
+Known source runs through the normal parser, early-error checks, resolver, IR and Wasm emitter. A prepared call checks the realm's intrinsic before using a compiled body. Empty completions and thrown syntax errors remain observable at the call site. Direct eval captures caller bindings. Indirect eval and Function use the global scope. Sloppy eval can add deletable declarations. An unsupported runtime string raises EvalError and the Test262 host reports it even when caught.
+
+Async and generator constructors parse formal parameters separately from function bodies. The compiler checks the identity of both the method and receiver for calls through Function.prototype.call. Prepared ShadowRealm evaluation restores the caller's realm before wrapping results and translating exceptions. Host script bindings persist within a realm. A later script can shadow a configurable global property with a lexical binding.
+
+For non-simple parameter lists the pinned direct eval cases require a SyntaxError if a var declaration conflicts with the implicit arguments binding in a default initializer. Node.js v24.19.0 and v26.13.1 allowed the declaration in a local probe. Scriptw follows the pinned cases.
+
+The runner compiles the harness as a separate script. Its declarations are available to the test without changing the directive prologue or strictness of the test script. For spread calls, the first value after actual iteration controls source selection. The pinned call tests require direct eval for a bare intrinsic `eval(...iter)`. Node.js v24.19.0 used the global environment for that form in a local probe.
+
+The compiler can prepare alternatives from literal assignments, default parameters, captured arguments, regular expression sources, raw templates, fixed string replacements, array iteration and destructuring. Combinations from literal for-of lists are bounded at three names and 256 rows. Joined arguments can share up to four independent choices and 2,048 combinations. Beyond 256 combinations the compiler requires the total predicted text to fit in 1 MiB. It can trace rest arguments from literal rows through slices and joins, and predict string appends in source order. These limits bound speculative compilation. Array iteration, argument coercion and getters still execute normally. Unmatched text remains unsupported. A default constructor derived from a function constructor checks the actual superclass, argument count and string values before creating the compiled closure with the original new target.
+
+The compiler checks both methods for nested `call` and `apply` invocations. It can trace up to 16 chained bound functions. Arguments are converted in the order received by the constructor, with bound parameters first. A failed match never repeats a user conversion.
+
+A call through `bind` can combine parameter names fixed at binding time with a body supplied at invocation. The compiler checks the stored target, argument count and string values before using a prepared function. For `apply`, `Reflect.apply` and `Reflect.construct`, it snapshots the argument list once after verifying the adapter and target. Indexed getters run before constructor argument conversion. Replaced builtins still receive the original arguments.
+
+For a literal constructor body, a parameter object can supply names made from a constant prefix and a literal-initialized counter. The compiler predicts just the finite parameter list at that call. It first considers argument expressions that concatenate strings, then objects converted inside the constructor. The runtime still performs the real conversions once, in order, and checks the resulting strings before invoking the compiled body. A changed counter or method producing an unmatched name raises `EvalError`.
+
+Counted loops with a literal start, a constant upper bound and a unit increment can supply a series of up to 4,096 appends. A single pushed value can also flow through a for-of loop into a helper template. The compiler traces parameter choices together, including Boolean options that guard a local counter. Every branch, update and call still executes in the guest.
+
+For a finite set of character codes in a comment or standalone unflagged RegExp literal, the compiler can check up to 65,536 values at a site. It tokenizes the candidate strings and validates the patterns ahead of time. The emitted code checks the full prefix, suffix, UTF-16 length and membership in the prevalidated set. An empty program yields undefined. A matched RegExp literal creates a fresh object. Exceptional variants, such as a line terminator that ends a comment, go through ordinary compilation. The compiler allows at most 262,144 code-unit predictions across a program.
+
+A joined text prediction normally has a 1 MiB limit. Repetitions and self-appends too large for this limit draw from a shared 32 MiB expansion budget. The compiler reserves up to 65,535 virtual Wasm pages so the Goose regions can hold large source atoms. Physical memory grows on demand. This setting applies only to the compiler. Speculative preparation never calls user code. The run still evaluates the expressions, so a replacement method or a changed record can produce a different value. Only a value with a compiled match for that call and grammar can run. Unsupported text raises `EvalError` even if it would otherwise be valid JavaScript.
+
+Bound eval and array methods can call the intrinsic indirectly without a JavaScript call site. A realm-local table maps prepared callback text to closures over the global environment. Direct eval never uses this table. Spreads into function constructors are checked against the actual iterator output. When a loop calls more than one type of function constructor, each grammar gets a separate compiled result or deferred syntax error.
+
+In sloppy code, resolving a `var` declaration inside `with` precedes the initializer. In object binding patterns, resolving an identifier target precedes the property read. This follows the pinned binding order even where Node.js v24.19.0 selected a different object after an initializer deleted a property. A legacy function’s stack-dependent `caller` and `arguments` properties are configurable until fixed by a descriptor or integrity operation. Once non-configurable and non-writable, they retain a stable value. Node.js v24.19.0 exposed changing values through such data descriptors in a local probe.
+
+The [current FunctionDeclarationInstantiation algorithm](https://tc39.es/ecma262/multipage/ordinary-and-exotic-objects-behaviours.html#sec-functiondeclarationinstantiation) tests the formal parameter names when deciding whether to copy a sloppy block function to the enclosing variable environment. A formal parameter named `arguments` prevents that copy. The implicit binding does not. The pinned [2017 test](test262/vendor/test262/test/annexB/language/function-code/block-decl-func-skip-arguments.js) expects the older behavior, in conflict with the staging cases for [block functions](test262/vendor/test262/test/staging/sm/lexical-environment/block-scoped-functions-annex-b-arguments.js) and [direct eval](test262/vendor/test262/test/staging/sm/regress/regress-602621.js). Scriptw keeps all three enabled. See [Test262 issue 5113](https://github.com/tc39/test262/issues/5113).
+
+The pinned [native function matcher](test262/vendor/test262/harness/nativeFunctionMatcher.js) accepts bracketed computed names. Scriptw includes well-known symbol keys in native function source and omits invalid identifier spellings on legacy accessors such as `$&`. Their original `name` properties are preserved.
+
+Never branch on Test262 file paths, source comments, or assertion strings to manufacture conformance, and never count unsupported dynamic `eval` tests as passing.
+
+### 3. Comparing JSON, object and array performance
+
+Build both revisions in release mode using the same toolchain and CLI launcher. Keep the two build directories separate. On Linux, run the following commands from the new checkout.
 
 ```sh
-python3 -B scripts/limited_verification.py -- python3 -B scripts/check-source-guards.py
+python3 tests/bench_json.py --previous /path/to/previous/build/bin/scriptw --rounds 14 --json build/json-times.json
+python3 tests/bench_objects.py --previous /path/to/previous/build/bin/scriptw --rounds 20 --json build/object-times.json
 ```
 
-They compile source-only Rust harnesses, including runtime-link routing and host
-authority checks (`--target runtime_link`). Typed IR/Wasm modules remain in the full
-Cargo structural targets; guards do not replace native or semantic acceptance.
-Then run a focused target and the batch's broader checks under the same wrapper:
+Add `--cpu N` to pin timed runs to one available logical CPU. Each row reports median child CPU milliseconds for a complete native process, including startup and output. The benchmark alternates the order of the builds, discards two warmups per build and checks every output against Node. Compare columns within a row because iteration counts vary.
+
+The parse and stringify loops use integers, prices, long fractions, arrays of records, nested data, wide objects and escaped strings. The last two rows run the archived JSON API and nested-result handlers for 400 batches each, including validation, business logic and response construction. These CPU workloads exclude network I/O. Use `tests/bench_standalone.py` with the same `--previous` argument to compare compile times and artifact sizes.
+
+The object benchmark starts with the same two API handlers. It then measures computed reads, enumeration, integrity changes, descriptors, array iteration, closures and adding a property to literals of different sizes. Compare several widths because table growth costs depend on the initial capacity.
+
+## Measured conformance
+
+### Goose preview 1
+
+On 2026-12-16, the Goose compiler at `142e3df0e` passed **103,864 of 103,864 executions** across 54,056 files with zero failures, zero unsupported executions and zero timeouts. The Linux x64 `wtime-aot --baseline` runner used both applicable modes at [Test262 commit `61dc4de40`](https://github.com/tc39/test262/tree/61dc4de40b466df629a796773055b825e7a9e8fe). The [full run](test262/reports/142e3df0e.json) took 2,694.35 seconds. The vendored tree is `c97dc5329887e2afc68c590f1731c34d520c1432`. It includes the [upstream Annex B correction](https://github.com/tc39/test262/pull/5112) and new coverage, so its totals differ from the historical runs below.
+
+To reproduce the run on Linux x64, use an executable temporary directory and the release compiler. The recorded run used a local wrapper around this runner to pin one CPU per worker and log each result. It started with an empty result log.
 
 ```sh
-python3 -B scripts/limited_verification.py -- cargo check --locked --workspace --all-targets
-python3 -B scripts/limited_verification.py -- cargo test --locked -p scriptw-aot-wasm --test structure_language -- --test-threads=1
-python3 -B scripts/limited_verification.py -- cargo test --release --locked -p scriptw-cli --test cli -- --test-threads=1
-python3 -B scripts/limited_verification.py -- ./scripts/check-no-interpreter-in-product-graph.sh
+./build.sh
+python3 scripts/run_test262.py --paths . --both-modes --jobs 14 --timeout 60 --json results.json
 ```
 
-Include `-p scriptw-cli --test cli` whenever lowering, analysis, the builtin
-catalog or the global environment changes: its `inspect_reports_*` tests assert
-exact `scriptw inspect` counts (exact-context clones, resolved intrinsics,
-`global_bindings`, `builtin_globals`), so such a change moves them without any
-fixture edit. Recount with `scriptw inspect <fixture>` and record the cause in
-the assertion's comment.
+### Earlier Test262 pin
 
-The Boa differential oracle compiles only under `scriptw-spec-exec`'s `oracle`
-feature, so the default workspace runner and `ci.yaml` skip that crate's own
-library and integration tests. The differential workflow runs them; run them
-locally when the oracle or its embedding changes:
+Dates are local to Europe/Warsaw. Unless a later date is indicated, runs completed on 2026-12-13. Unless otherwise noted, the runs below used the release Goose compiler on Linux x86-64 with the previous Test262 tree `6a4268a9354a545d41c3b62efebc478ed8c521f4`. The native runner used `wtime-aot --backend x64 --baseline`. A dual-mode file contributes two executions with `--both-modes`. The selections overlap and their totals cannot be added.
+
+Set `TMPDIR` to an existing writable temporary directory that permits execution before running the commands below. The historical full runs used the compiler revisions shown below.
+
+The [archived Rust implementation at f5d970a78](https://github.com/mewhhaha/scriptw/blob/f5d970a78308067d6fc65f0e919be162d8bf5026/docs/rust-rewrite/test262-current.md) recorded 102,983 passes, five bugs and six crashes on this pin. Its 60-second deadline and [native compilation of dynamic source](https://github.com/mewhhaha/scriptw/blob/f5d970a78308067d6fc65f0e919be162d8bf5026/docs/rust-rewrite/runtime-requirements.md#dynamic-source-eval-and-function-constructors) differ from the standalone runs here. That revision also preserves the Rust size maps and edge benchmarks. Its measurement scripts depend on archived build outputs and compiler metadata.
+
+### Full run at `e1c88ec28`
+
+On 2026-12-14 the [full report](test262/reports/e1c88ec28.json) recorded **102,993 passes in 102,994 executions (99.999%)** across all 53,616 files, with one failure, zero unsupported executions, zero crashes and zero timeouts. Linux x64 `wtime-aot --baseline` ran both applicable modes at pin `6a4268a93` in 3,091.43 seconds. The command exits nonzero because the failure is included.
 
 ```sh
-python3 -B scripts/limited_verification.py -- cargo test --locked -p scriptw-spec-exec --features oracle
+ulimit -c 0
+mkdir -p "$TMPDIR/test262-e1c88ec28"
+export TMPDIR="$TMPDIR/test262-e1c88ec28"
+python3 scripts/run_test262.py --paths . --both-modes --jobs 8 --timeout 60 --json results.json >report 2>progress
+cp results.json ../test262-e1c88ec28.json
 ```
 
-Encoded R/P ABI and code-size acceptance checks belong in the external
-`emission` target when the public emission API is sufficient. It links the
-ordinary emitter library that Engine also uses; private unit checks remain in
-`--lib` qualification. For the shared internal operations:
+All 44 previous failures and unsupported executions now pass. The newly failing [implicit arguments test](test262/vendor/test262/test/annexB/language/function-code/block-decl-func-skip-arguments.js) expects a prior version of the binding rules. It also failed on the archived Rust implementation. The net gain was 43 passes over `edd912f7d` and 10 over the archived Rust report. These counts compare the same pin with different hosts. Runtime-generated code without a compiled match remains unsupported.
+
+### Finite source and binding checks at `e1c88ec28`
+
+On 2026-12-14 I replayed every failure and unsupported case from the previous full report at `edd912f7d`. All 44 executions across 23 files passed on each of Linux x64 `wtime-aot --baseline` and portable `node:wasi` with Node.js v24.19.0. Both reported zero failures and zero unsupported cases. This selection omits the conflicting Annex B case, which had passed on the older compiler. The expanded selection below includes it and passed 445 of 446 executions across 327 files on Linux x64, with one failure and zero unsupported cases.
 
 ```sh
-python3 -B scripts/limited_verification.py -- cargo test --release --locked -p scriptw-aot-wasm --test emission -- has_instance_helper:: --test-threads=1
-python3 -B scripts/limited_verification.py -- cargo test --release --locked -p scriptw-aot-wasm --test emission -- own_property_helper:: --test-threads=1
-python3 -B scripts/limited_verification.py -- cargo test --release --locked -p scriptw-aot-wasm --test emission -- own_keys_helper:: --test-threads=1
+python3 scripts/run_test262.py --paths "$(python3 -c 'import json;data=json.load(open("test262/reports/edd912f7d.json")); print(",".join(dict.fromkeys(t.split(" [")[0] for t in data["unsupported_cases"]+[f["test"] for f in data["failures"]])))')" --both-modes --jobs 4 --timeout 60 --json build/tail-report.json --show-failures 10
+python3 scripts/run_test262.py --paths "$(python3 -c 'import json;data=json.load(open("test262/reports/edd912f7d.json")); print(",".join(dict.fromkeys(t.split(" [")[0] for t in data["unsupported_cases"]+[f["test"] for f in data["failures"]])))')" --both-modes --runner node --jobs 2 --timeout 60 --json build/portable-report.json --show-failures 10
+python3 scripts/run_test262.py --paths annexB/language/function-code,staging/sm/lexical-environment,staging/sm/regress/regress-602621.js,built-ins/Function/prototype/toString,staging/sm/Function --both-modes --jobs 3 --timeout 60 --json build/arguments-report.json
 ```
 
-Select the owning target rather than copying the example for every change.
-A zero-test filter is not a passing regression check. Use
-`scripts/run_workspace_tests.py --plan-only --output <fresh-directory>` to inspect
-Cargo-selected scopes; use `--test-processes 1` for local execution. The driver
-supports source-bound receipts, focused scopes, debug/release profiles and bounded
-CLI partitions. `scripts/run_workspace_cohorts.py` bounds linking across larger
-inventories; explicitly select one test process locally. CI command groups live in
-`scripts/ci-targets.json`; `run-ci-target.py --print-command` shows their argv.
-
-For the resumable per-module CLI baseline, run `scripts/rung1c-chunks.sh` under the
-resource wrapper with fresh `RUNG1C_DONE`, `RUNG1C_COUNTS` and `RUNG1C_RESULTS` paths
-per source cohort. Preserve them on an exact-source resume. Its count sidecar
-cannot detect same-count test edits or compiler changes: invalidate affected
-chunks after either. Incomplete, killed and zero-test chunks cannot establish a
-verdict. The disjoint chunk union must cover the complete selected inventory;
-chunking does not test whole-suite ordering effects.
+[Upstream PR 5112](https://github.com/tc39/test262/pull/5112) proposes changing the 2017 expectation and testing an explicit parameter named `arguments`. I checked its unmerged version at `1f3d994e2` separately on 2026-12-14. The single non-strict execution passed on each host with no failures or unsupported cases. It is excluded from all pinned results.
 
 ```sh
-RUNG1C_DONE=target/watched/fresh-cli-done \
-RUNG1C_COUNTS=target/watched/fresh-cli-counts \
-RUNG1C_RESULTS=target/lane-notes/fresh-cli.md \
-python3 -B scripts/limited_verification.py -- ./scripts/rung1c-chunks.sh
-```
-
-Long checks use `scripts/run-watched.sh` with the scope's existing stall allowance.
-Silence alone does not establish a hang. Keep original failures and executable
-identities. Final release acceptance still requires the full default/all-feature,
-ignored, documentation, differential, robustness and conformance gates listed in
-[acceptance criteria](docs/rust-rewrite/conformance-acceptance.md).
-
-## Test262
-
-Use the built CLI, original pinned suite and an exact case or subtree first:
-
-```sh
-python3 -B scripts/limited_verification.py -- ./target/debug/scriptw --jobs 1 test262 run built-ins/Array/prototype/find --execution-backend wasm-aot --suite-root test262/vendor/test262 --threads 1 --timeout-ms 60000
-```
-
-For a subtree of more than a few cases, add `--reuse-case-workers`: each worker
-process then serves up to 64 cases, each with a fresh Engine, Realm and Store
-and its own deadline, instead of loading the runtime and recomputing the suite
-pin once per case (`built-ins/WeakMap`, 281 executions: 194 s one-shot, 11 s
-reused). On a managed cloud machine also pass `--cloud-worker-cpus auto` to the
-wrapper; without it the run is pinned to one CPU, and parallel runs share it.
-
-For a full baseline without publication, use a new snapshot family:
-
-```sh
-python3 -B scripts/limited_verification.py -- ./target/debug/scriptw --jobs 1 test262 report-all --execution-backend wasm-aot --suite-root test262/vendor/test262 --snapshot-dir target/test262-baseline --snapshot-name fresh-baseline --threads 1 --timeout-ms 60000
-```
-
-For explicit sharding use `test262 shard --shard INDEX/TOTAL [filter]`, with
-one-based indices. A positional `1/2` is a literal filter. Preserve compiler,
-suite pins, workers, original deadlines and snapshot identity before adding
-`--resume`; never run two writers for one family. `progress-status` reads saved
-progress, which does not prove a process is alive.
-
-To publish a complete verified matrix, use:
-
-```sh
-python3 -B scripts/limited_verification.py -- ./scripts/publish-real-status-low-ram.sh wasm-aot <fresh-snapshot-name>
-```
-
-The publisher owns generated README counts. The chart can then be refreshed with
-`python3 -B scripts/generate-test-graph.py --refresh-evidence --full-evidence`
-and checked with `python3 -B scripts/generate-test-graph.py --check`.
-For presentation-only changes, `python3 -B scripts/status_publication.py
---check-committed --render-readme` prints the concise block from the existing
-verified generation. This changes no counts or dates and requires no new test run.
-Fake suites and selected replays are separate evidence. `Unsupported`, timeout,
-crash and bug outcomes are non-passing; retain all four documented upstream
-disagreements as ordinary failures. A new complete publication is required to
-replace the [published full-suite result](docs/rust-rewrite/test262-current.md).
-
-## Benchmark charts
-
-The [README edge chart](docs/rust-rewrite/assets/local-20261213/edge-latency.svg)
-reads the [December 13 samples](docs/rust-rewrite/assets/local-20261213/edge-measurements.json.xz).
-To render a previous run, pass its archive path as the positional argument.
-The renderer writes `edge-latency.svg` next to that archive and executes no
-JavaScript, Wasm or native program images. Use Matplotlib 3.11.2 to reproduce
-the committed SVG. [Current benchmark details](docs/rust-rewrite/benchmarks.md)
-
-```sh
-python3 -m venv target/chart-env
-target/chart-env/bin/python -m pip install matplotlib==3.11.2
-python3 -B scripts/limited_verification.py -- target/chart-env/bin/python scripts/render-edge-latency.py
-```
-
-To verify the archived three-runtime charts, run
-`scripts/render-runtime-comparison.py --check` with the same environment.
-Omit `--check` to regenerate the report or add `--preview-dir target/chart-previews`
-for PNGs. The renderer validates the `execution_three_runtime` schedule and
-process samples in `docs/rust-rewrite/performance-gaps-20261101.json` and writes
-the corresponding archive section, `execution-current.json`, and the cards in
-`assets/benchmarks-current/`. The data records the Wasmtime host and Node/V8
-identities and timing policy. [Benchmark archive](docs/rust-rewrite/benchmark-archive.md)
-The older CI comparison retains its dated evidence and ordinary runtime
-configuration in `docs/rust-rewrite/compiler-comparison.md`.
-
-For a fresh three-runtime reference, reuse a locally built, qualified frozen
-cohort containing its producer receipts and matching native images. The driver
-checks source bytes and images before running the unchanged 17 workloads:
-
-```sh
-python3 -B scripts/limited_verification.py -- python3 scripts/benchmark-runtime-comparison.py --frozen target/qualified-cohort --output target/new-runtime-reference --time /usr/bin/time --qualification-key array_global_constants
-```
-
-Select the installed GNU time binary with `--time`; `--node` selects Node and its
-exact executable/version are recorded. `--qualification-key` selects the source-bound
-authority entry (default `private_numeric_facts`). Each actor runs in eight fresh processes
-per case, with 21 measurements and ten checked warmups per process. V8 context
-creation is captured separately from its public-entry timer.
-
-The shared host gives Scriptw and Scriptc the same Store allocation: a one-slot,
-kept-resident pool by default, or on-demand mappings for both under
-`SCRIPTW_PRECOMPILED_STORE_ALLOCATION=on-demand`. Each Wasm report records its
-`store_allocation`; the runtime-comparison preflight and both panels' publishers
-refuse a campaign whose Scriptw and Scriptc processes differ.
-
-`scripts/benchmark-store-allocation.py` reproduces the pooled against on-demand
-A/B of the benchmark details. `prepare` builds one host's images: Scriptw sources
-through `prepare-scriptw`, Scriptc 0.4.5 WASI programs through the same print
-adapter, `scriptc build` and `prepare-wasi` commands as the application panel.
-`run` alternates the two modes in fresh processes pinned to one CPU and counts
-minor faults inside the reported entry through the host's phase barriers;
-`summarize` gives per-block medians. It is an unscored diagnostic:
-
-```sh
-python3 -B scripts/limited_verification.py --cloud -- python3 -B scripts/benchmark-store-allocation.py prepare \
-  --host target/release/examples/compiler_precompiled_baseline --output target/store-ab \
-  --actor scriptw --actor scriptc --scriptc /path/to/scriptc --runtime-pack /path/to/runtime-wasm32-wasi \
-  --zig /path/to/zig-0.16.0/zig crates/scriptw-cli/tests/fixtures/edge_rendering/edge-router.js \
-  crates/scriptw-cli/tests/fixtures/v8_execution_hotpaths/integer.js
-python3 -B scripts/limited_verification.py --cloud -- python3 -B scripts/benchmark-store-allocation.py run \
-  --prepared target/store-ab --output target/store-ab/ab.jsonl --cpu 3
-python3 -B scripts/benchmark-store-allocation.py summarize target/store-ab/ab.jsonl
-```
-
-`scriptw-precompiled-consumer` only consumes images. Produce them with
-`compiler_precompiled_baseline prepare-scriptw`/`prepare-wasi` built from the same
-source; admission refuses another source fingerprint and names both. Its end-to-end
-check builds the package on its own, as feature unification requires:
-
-```sh
-python3 -B scripts/limited_verification.py -- cargo test --release --locked -p scriptw-precompiled-consumer --test end_to_end
-```
-
-For JavaScript-to-portable-Wasm compilation, select a frozen ordinary CLI
-(`scriptw`, not a precompiled execution host), Scriptc 0.4.5 and Zig 0.16.0:
-
-```sh
-python3 -B scripts/limited_verification.py -- python3 -B scripts/benchmark-compilation.py run \
-  --scriptw target/qualified-cohort/candidate-ordinary/scriptw \
-  --scriptc /path/to/scriptc/node_modules/.bin/scriptc \
-  --runtime-pack /path/to/scriptc/node_modules/@scriptc/runtime-wasm32-wasi \
-  --zig /path/to/zig-0.16.0/zig \
-  --time /path/to/gnu-time \
-  --package-lock /path/to/scriptc/package-lock.json \
-  --output target/new-compilation-reference
-python3 -B scripts/limited_verification.py -- python3 -B scripts/benchmark-compilation.py publish \
-  target/new-compilation-reference/report.json --output target/new-compilation-publication
-python3 -B scripts/limited_verification.py -- target/readme-chart-env/bin/python -B scripts/benchmark-compilation.py render \
-  target/new-compilation-publication/compilation-comparison.json \
-  --svg target/new-compilation-publication/compilation.svg --png target/new-compilation-publication/compilation.png
-python3 -B scripts/limited_verification.py -- target/readme-chart-env/bin/python -B scripts/benchmark-compilation.py render \
-  target/new-compilation-publication/compilation-comparison.json \
-  --svg target/new-compilation-publication/compilation.svg --check
-```
-
-Use Matplotlib 3.11.2 in `target/readme-chart-env`. Measurement and publication
-directories must be fresh. The fixed plan measures 136 actual CLI processes:
-four builds per compiler for each original workload, across two balanced blocks. Wall time includes
-compiler startup and output I/O; Wasm-to-native compilation and execution are
-excluded. Scriptw emits P plus its shared R sidecar; Scriptc emits standalone
-WASI Wasm with its prebuilt runtime linked in. Runtime production is excluded;
-Scriptw's R sidecar write is included on every build and retained once by digest.
-
-Each process gets fresh application caches and scratch. Scriptc also sets
-`SCRIPTC_NO_CACHE=1`; existing Zig global toolchain and OS page caches remain.
-Only Scriptc receives the pinned `print` adapter. The checked publication retains
-source/tool hashes, diagnostics, raw wall/child-peak-RSS observations and portable
-artifacts. Compilation success does not verify runtime output or conformance.
-
-### Comparison with Porffor
-
-The [December native comparison](docs/rust-rewrite/benchmarks.md#porffor-alpha-27-2026-12-12) uses [Porffor Alpha 27](https://github.com/CanadaHonk/porffor/releases/tag/alpha-27). Check `npm view porffor dist-tags.latest` and the [GitHub releases](https://github.com/CanadaHonk/porffor/releases) before reporting a new comparison. Record the exact version, platform binary, Node and Clang versions. The commands below reproduce the December protocol using the source files in the measurement archive. Run them from the repository root on Linux with Node 26.15.0 and Clang 23.1.5. Choose an available CPU for both actors.
-
-```sh
-(
-set -e
-python3 scripts/limited_verification.py -- cargo build --locked --release -p scriptw-cli --bin scriptw -p scriptw-run --bin scriptw-run
-python3 scripts/limited_verification.py -- cargo build --locked --release -p scriptw-run --bin scriptw-run
-d=$(mktemp -d target/porffor-native.XXXXXX)
-cp target/release/scriptw "$d/scriptw"
-strip --strip-all -o "$d/native-runner" target/release/scriptw-run
-npm install --prefix "$d/tools" --no-audit --no-fund --save-exact porffor@0.0.0-alpha.27
-python3 - "$d" <<'PY'
-import json, lzma, pathlib, sys
-root = pathlib.Path(sys.argv[1])
-with lzma.open("docs/rust-rewrite/assets/local-20261212/porffor.json.xz") as f:
-    data = json.load(f)
-(root / "edge").mkdir()
-for case in ("html", "json-api", "middleware", "nested-result", "query", "router"):
-    name = f"edge-{case}.stdout"
-    (root / "edge" / name).write_text(data["edge_reference"][name])
-for panel in ("porffor", "batch"):
-    (root / panel).mkdir()
-    for name in ("fixtures", "peers", "prepare", "launch", "repeat"):
-        script = f"{panel}/{name}.py"
-        (root / script).write_text(data["scripts"][script])
-for script in ("scores.py", "compile.py"):
-    (root / script).write_text(data["scripts"][script])
+gh api -H 'Accept: application/vnd.github.raw+json' 'repos/tc39/test262/contents/test/annexB/language/function-code/block-decl-func-skip-arguments.js?ref=1f3d994e2658c2934a64781ffbb7a9b3782d3310' >build/arguments-proposed.js
+PYTHONPATH=scripts python3 - <<'PY'
+from pathlib import Path
+import run_test262 as t
+src = Path("build/arguments-proposed.js").read_text()
+meta = t.parse_frontmatter(src)
+assert "noStrict" in meta["flags"]
+for runner in ("wtime-aot","node"):
+    result = t.run_one_case("proposed.js", src, meta, False, runner, t.resolve_wtime_aot(), t.default_backend(), True, 60)
+    print(runner, result)
+    assert result[0] == "pass"
 PY
-run_peer_benchmark() {
-    taskset -c 3 python3 -B scripts/limited_verification.py -- python3 -B "$@"
-}
-for panel in porffor batch
-do
-    run_peer_benchmark "$d/$panel/fixtures.py"
-    run_peer_benchmark "$d/$panel/peers.py" native
-    run_peer_benchmark "$d/$panel/prepare.py"
-    run_peer_benchmark "$d/$panel/launch.py" native
-    run_peer_benchmark "$d/$panel/repeat.py" native
-done
-run_peer_benchmark "$d/compile.py"
-python3 -B "$d/scores.py" porffor/native.json batch/native.json porffor/repeat-native.json batch/repeat-native.json
-)
 ```
 
-Use a new directory for every build. The preparation scripts reuse existing artifacts. In the score output, `batch/` rows use the original kernel names and represent 64 calls with varying inputs. Inspect all exclusions and keep the original and repeat runs separate.
+### Full run at `edd912f7d`
 
-For the [three-way comparison](docs/rust-rewrite/benchmarks.md#bounded-loops-with-runtime-inputs), prepare the reference build as above. Keep its runner, input sources, executables, expected outputs and artifact receipts together. Put the candidate's compiler and stripped standard runner in `$d/fast/compiler` and `$d/fast/runner`. The [measurement archive](docs/rust-rewrite/assets/local-20261212/porffor-optimized.json.xz) records build flags in `scripts.candidate.sh`. With `d` pointing to the reference directory, run the following from the candidate checkout.
+On 2026-12-14 Linux x64 `wtime-aot --baseline` ran 53,616 files in both applicable modes in 3,931.56 seconds. The [full report](test262/reports/edd912f7d.json) records **102,950 of 102,994 passing (99.96%)**, four staging failures, 40 explicitly unsupported executions and zero timeouts. The 60-second per-stage deadline matches the duration used in the archived Rust report. The pass count is 33 below Rust's. The two implementations support different sources, so the count difference does not identify a set of 33 individual tests.
 
 ```sh
-python3 - "$d/fast" <<'PY'
-import json, lzma, pathlib, sys
-with lzma.open("docs/rust-rewrite/assets/local-20261212/porffor-optimized.json.xz") as f:
-    scripts = json.load(f)["scripts"]
-for name in ("prepare.py", "check.py"):
-    (pathlib.Path(sys.argv[1]) / name).write_text(scripts[name])
+ulimit -c 0
+mkdir -p "$TMPDIR/test262-edd912f7d"
+export TMPDIR="$TMPDIR/test262-edd912f7d"
+python3 scripts/run_test262.py --paths . --both-modes --jobs 8 --timeout 60 --json results.json >report 2>progress
+cp results.json ../test262-edd912f7d.json
+```
+
+All four failures matched the report at `1d45dc251`, including the diagnostics. Two expect a computed name in a native function's source and two expect a block function to overwrite the implicit arguments binding. See the [earlier comparison](#full-run-at-1d45dc251). Exactly 14 constructor executions moved from unsupported to passing. At that revision the 40 unsupported executions covered eight files generating comments and regular expressions from character codes and twelve files assembling source inside loops, each in both modes. The runner includes unsupported cases in the denominator and exits nonzero.
+
+### Loop collection regression and verification
+
+The [intermediate full run](test262/reports/9614c55c9.json) on 2026-12-14 at `9614c55c9` with Linux x64 `wtime-aot --baseline` took 3,623.91 seconds for the same 53,616 files and 102,994 executions. It recorded 102,940 passes, 14 failures including ten execution timeouts, and 40 explicitly unsupported cases. The original loop checkpoint repeatedly traced large caller heaps in small inner functions. A two-worker replay of those ten executions with a 35-second deadline yielded eight passes, two timeouts and zero unsupported cases. At `edd912f7d`, the five affected files passed all ten executions in 6.33 seconds with two workers at the original 15-second deadline, zero failures and zero unsupported cases. CI runs the same selection.
+
+```sh
+ulimit -c 0
+mkdir -p "$TMPDIR/test262-9614c55c9"
+export TMPDIR="$TMPDIR/test262-9614c55c9"
+python3 scripts/run_test262.py --paths . --both-modes --jobs 12 --timeout 15 --json results.json >report 2>progress
+cp results.json ../test262-9614c55c9.json
+
+cases=built-ins/Function/prototype/toString/built-in-function-object.js
+copy=built-ins/TypedArray/prototype/copyWithin
+cases="$cases,$copy/coerced-values-end-detached-prototype.js,$copy/coerced-values-end-detached.js,$copy/coerced-values-start-detached.js"
+cases="$cases,staging/sm/TypedArray/element-setting-converts-using-ToNumber.js"
+python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 2 --timeout 35 --json retry.json
+# After switching to the corrected release build at edd912f7d
+python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 2 --timeout 15 --json build/retryT.json
+```
+
+### Numbered constructor parameters
+
+On 2026-12-14 the seven files below went from 14 explicitly unsupported executions at `80b7cdbeb` (zero passes or failures) to 14 passes at `9614c55c9` (zero failures or unsupported executions). The focused comparison used the dev compiler with the Linux x64 native runner in both modes. The arguments still undergo the actual JavaScript conversions. The differential suite also checks the conversion order and rejection of changed strings.
+
+```sh
+cases=built-ins/Function/S15.3.2.1_A2_T4.js,built-ins/Function/S15.3.2.1_A2_T5.js,built-ins/Function/S15.3.2.1_A2_T6.js
+cases="$cases,built-ins/Function/prototype/apply/S15.3.4.3_A7_T3.js,built-ins/Function/prototype/apply/S15.3.4.3_A7_T4.js"
+cases="$cases,built-ins/Function/prototype/call/S15.3.4.4_A6_T3.js,built-ins/Function/prototype/call/S15.3.4.4_A6_T4.js"
+python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 6 --timeout 15 --json build/ctcases.json
+```
+
+### Full run at `1d45dc251`
+
+On 2026-12-14, the full pinned Test262 run at `1d45dc251` passed **102,936 of 102,994 executions (99.94%)**. Four staging executions failed and 54 explicitly reported unsupported runtime-generated source. The [full report](test262/reports/1d45dc251.json) lists every outstanding case. The Linux x64 `wtime-aot --baseline` runner completed 53,616 files in 3,145.05 seconds. Both Unicode mapping executions now pass. All other outcomes match `0783c126f`. The runner counted no unexpected compile errors, validation errors or timeouts. Its 15-second timeout applies separately to compilation, native linking and execution.
+
+```sh
+ulimit -c 0
+mkdir -p "$TMPDIR/test262-1d45dc251"
+export TMPDIR="$TMPDIR/test262-1d45dc251"
+python3 scripts/run_test262.py --paths . --both-modes --jobs 8 --timeout 15 --json results.json >report 2>progress
+cp results.json ../test262-1d45dc251.json
+```
+
+The four failures span three staging files. `staging/sm/Function/function-toString-builtin-name.js` expects the optional spelling `[Symbol.split]` in both modes. At this revision Scriptw omitted the computed name. The matcher also accepts bracketed names. The other two cases, `staging/sm/lexical-environment/block-scoped-functions-annex-b-arguments.js` and `staging/sm/regress/regress-602621.js`, expect a block function to overwrite the enclosing arguments object. At this revision Scriptw preserved it as expected by `annexB/language/function-code/block-decl-func-skip-arguments.js`.
+
+The 54 unsupported executions come from 27 files, each run in two modes. Seven use mutable counters in Function argument conversions. Eight scan character codes to generate comments and regular expressions. Twelve build source in loops in the test or its helpers. These calls still report unsupported evaluation even if the script catches the error. The report is a record of results and is never read by the test runner.
+
+### Full run at `0783c126f`
+
+On 2026-12-14 the frozen compiler ran 53,616 files in 3,369.67 seconds on Linux x64 using `wtime-aot --baseline`. Of 102,994 executions, 102,934 passed (99.94%), six failed and 54 explicitly reported unsupported dynamic evaluation. The four runtime failures and all 54 unsupported executions matched the replay of `99cbc8416`. Two new compile failures came from `staging/sm/String/string-upper-lower-mapping.js`. That file contains a 65,536-row array. Source metadata was using four 64-bit fields on every expression. The Goose allocation region reserved for expressions filled up during parsing.
+
+```sh
+ulimit -c 0
+mkdir -p "$TMPDIR/test262-0783c126f"
+export TMPDIR="$TMPDIR/test262-0783c126f"
+python3 scripts/run_test262.py --paths . --both-modes --jobs 8 --timeout 15 --json results.json >report 2>progress
+cp results.json ../test262-0783c126f.json
+```
+
+At `1d45dc251`, checked 32-bit fields for the two enums, index and count reduced expression storage from 104 to 88 bytes. The compiler's maximum page count stayed at 32,768. A binary search over `var x=[1,1,...];` with a trailing comma, using `build/scriptw-compiler check -`, raised the maximum number of literal elements from 191,064 to 225,803. The six edge fixtures, Fibonacci and the sum loop produced byte-for-byte identical Wasm before and after the change.
+
+On 2026-12-14 the following pinned command on that Unicode file ran both modes with `wtime-aot --baseline`. At `0783c126f` both failed to compile (0 passed, 2 failed, 0 unsupported). At `1d45dc251` both the dev and release compiler passed each mode (2 passed, 0 failed, 0 unsupported per build). The release command below writes `unicode294.json`. The earlier and dev runs used `unicode293.json` and `devunicode294.json` respectively.
+
+```sh
+python3 scripts/run_test262.py --paths staging/sm/String/string-upper-lower-mapping.js --both-modes --jobs 2 --timeout 15 --json build/unicode294.json
+```
+
+On the same date the `1d45dc251` release compiler replayed all affected files using the [replay commands](#replaying-previously-unsupported-source) with input `test262-0783c126f.json` and both applicable modes under the same native baseline runner.
+
+| Selection | Output | Files | Executions | Passed | Failed | Unsupported |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Failures | `fail294.json` | 4 | 6 | 2 | 4 | 0 |
+| Unsupported | `us294.json` | 27 | 54 | 0 | 0 | 54 |
+
+### Full run at `99cbc8416`
+
+The full pinned Test262 run at `99cbc8416` on 2026-12-14 passed **102,864 of 102,994 executions** (99.87%), with 8 failures and 122 explicitly unsupported executions. That is 4,240 more passes than at `e0fc24513`. This run included prepared source and cooperative agents. It predates the latest source, binding and code generation changes.
+
+The Linux x64 `wtime-aot --baseline` run covered 53,616 files in 5,624.52 seconds. I increased the timeout from 10 to 15 seconds per stage because this host was running several workloads. The Rust report above used a 60-second timeout.
+
+```sh
+ulimit -c 0
+mkdir -p "$TMPDIR/test262-99cbc8416"
+export TMPDIR="$TMPDIR/test262-99cbc8416"
+python3 scripts/run_test262.py --paths . --both-modes --jobs 8 --timeout 15 --json results.json >report 2>progress
+cp results.json ../test262-99cbc8416.json
+```
+
+On 2026-12-14 at `0783c126f`, I replayed every file with a failure or unsupported execution from the `99cbc8416` run using the same native x64 baseline runner and pin. The two selections use the [replay commands](#replaying-previously-unsupported-source) with input `test262-99cbc8416.json` and both applicable modes. They include passing modes of affected files. They are separate measurements and cannot be added to the full result.
+
+| Selection | Output | Files | Executions | Passed | Failed | Unsupported |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Failures | `fail292.json` | 7 | 10 | 6 | 4 | 0 |
+| Unsupported | `us292.json` | 64 | 122 | 68 | 0 | 54 |
+
+The newer compiler passed the binding-order checks and the legacy caller and arguments descriptor tests. Four failures remained in three staging files. Two executions check the optional spelling of computed native function names. The other two expect a block function to overwrite the enclosing arguments object. Only the binding expectations conflict with another pinned test. The native syntax matcher accepts both name formats. All 54 unsupported executions generated source at runtime. The 27 files use mutable counters in conversions, character scans, or strings assembled in loops. The compiler does not execute those loops or user conversions while preparing source.
+
+### Portable eval verification
+
+On 2026-12-14 at `746420422`, the Node.js v24.19.0 WASI runner passed all 924 executions from 816 files with zero failures and zero unsupported cases. Both Node runners propagate the exit status returned by `WASI.start`. The same command at `bd65b92eb` on 2026-12-14, writing `../node286.json`, again passed 924 of 924 executions from 816 files with zero failures and zero unsupported cases. This version identifies the dedicated host diagnostic, so a user exception mentioning unsupported evaluation is reported as an ordinary exception. Both runs are separate from the native measurements.
+
+```sh
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code --runner node --both-modes --jobs 3 --timeout 15 --json ../node273.json
+```
+
+### Locale table size and compilation cost
+
+At `167ae3687` the 19 locale data groups used 1,051,236 bytes. Group compression at `5dbf00885` reduced them to 430,839 bytes. The recursive `fib(30)` Wasm module shrank from 1,845,583 to 1,224,784 bytes. The compiler expands no tables when emitting a program. Each running instance expands the groups it uses and retains those copies.
+
+Two passes of 31 alternating launches per version on Linux x64 measured median child CPU time for `build/scriptw-compiler build wasi -` (user plus system, CPU 10). Compiling `function fib(n){return n<=1?n:fib(n-1)+fib(n-2)} print(fib(30));` took 9.89 and 12.08 ms before compression, then 8.92 and 10.36 ms after. For `print(new Intl.NumberFormat("de-DE",{style:"currency",currency:"EUR"}).format(12345.6));` the medians were 10.67 and 11.87 ms before, then 9.65 and 9.98 ms after. Native output matched Node.js v24.19.0 for both programs. Execution time showed no consistent improvement.
+
+### Preparing many source strings
+
+On 2026-12-14, seven interleaved release compiler invocations on Linux x64 compared `0b82a0783` with `81dd4c6f5`. Each compiled a script containing `let x=2,s=0;`, then `let tI="x+I"; s+=eval(tI);` with each I replaced by a successive integer starting at zero, then `print(s);`. The figures are median child CPU milliseconds for `build/scriptw-compiler build wasi -`, excluding native compilation. Wasm bytes matched across versions. Each output ran through `wtime-aot --backend x64 --baseline` and returned the expected sum.
+
+| Variables | Before | Indexed | Wasm bytes | Sum |
+| ---: | ---: | ---: | ---: | ---: |
+| 16 | 14.15 | 14.55 | 1,933,198 | 152 |
+| 256 | 25.25 | 20.71 | 2,154,085 | 33,152 |
+| 1,024 | 112.06 | 48.36 | 2,861,478 | 525,824 |
+| 2,048 | 365.14 | 103.05 | 3,805,608 | 2,100,224 |
+
+Indexing declarations and assignments removes a repeated scan at each site. Small scripts saw little change. Large scripts still pay for separate parsing, scope resolution and code generation for each prepared body.
+
+A repeat on 2026-12-14 comparing `0b82a0783` with `059b9355d` measured 14.27 vs 14.24 ms at 16 variables, 23.88 vs 21.29 ms at 256, 115.19 vs 50.49 ms at 1,024 and 362.12 vs 111.13 ms at 2,048. The same seven-run protocol checked the sums on both builds. The later modules were 65 bytes larger after the realm changes.
+
+At `63a77cf02`, the README repeat used seven invocations of `build/scriptw-compiler build wasi -`, checking byte-for-byte determinism for each script. One `wtime-aot --backend x64` invocation produced each executable. Seven interleaved process launches per engine compared each result with the expected stdout. CPU time includes user and system time of the child process. The sources were as follows.
+
+```js
+function fib(n){return n<=1?n:fib(n-1)+fib(n-2)}
+print(fib(30));
+```
+
+```js
+let s=0;for(let i=0;i<10000000;i++)s+=i;print(s);
+```
+
+### Standalone edge applications
+
+On 2026-12-15, `python3 tests/bench_standalone.py --rust build/parity-times/rustmain --rounds 9 --native-rounds 7` compared release Goose `36a0fad38` with the archived Rust release built from the same tree as main `f5d970a78`. Both used the same optimized x64 `wtime-aot` on Linux. All six apps matched the archived expected output on cold launches and after each timed loop. These CPU-only batches contain 32–64 request records. They exclude network and framework overhead.
+
+| Warm batch (µs) | Rust main | Goose | Speedup |
+|---|---:|---:|---:|
+| JSON API | 246.82 | 72.48 | 3.41× |
+| Router | 171.64 | 40.97 | 4.19× |
+| Query | 516.00 | 113.58 | 4.54× |
+| Middleware | 140.87 | 29.96 | 4.70× |
+| HTML | 607.51 | 115.66 | 5.25× |
+| Nested result | 335.81 | 110.50 | 3.04× |
+| Geometric mean of medians | 292.65 | 71.09 | 4.12× |
+
+The same run measured 111.76 vs 3.90 ms for CLI compilation to Wasm, 127.07 vs 19.13 ms for native builds and 0.727 vs 0.454 ms for a fresh launch with one batch. Geometric mean size fell from 253,513 to 176,552 bytes for Wasm and from 547,418 to 360,785 bytes for native executables. Use paired measurements for comparisons between revisions because host load varies.
+
+On 2026-12-15, `ccf48a46f` reduced six-app warm elapsed time by 2.7–3.0% and CPU time by 3.1% across two paired, single-CPU comparisons with `05d075fd2`. HTML and query improved most. On the shared host with unrestricted scheduling, warm time rose 2.7% in the first run and fell 0.8% in the repeat. Compilation to Wasm was quicker in both runs. Native build and launch timings changed direction. Wasm grew 0.15% and native executables grew 0.40%. Both Goose builds used the same local `goosew` (checkout `2ac9298`) and all three variants used the same optimized x64 `wtime-aot` (checkout `6946bfe6`). The reference was the archived release compiler with the Rust tree at `f5d970a78`. All native runs matched the six fixtures in the archived portable manifest on a Linux x64 Ryzen 7 7800X3D.
+
+The first comparison ran under heavy contention. The one-minute load average started at 55.90 and ended at 36.72. Middleware took 65.6% longer and query took 24.0% less time with the new compiler.
+
+| Six archived edge apps | Rust main | Goose `05d075fd2` | Goose `ccf48a46f` |
+|---|---:|---:|---:|
+| CLI JS to Wasm (ms) | 231.88 | 13.94 | 12.27 |
+| Direct Goose compiler (ms) | — | 11.79 | 10.14 |
+| JS to native (ms) | 350.69 | 95.34 | 107.31 |
+| Wasm bytes | 253,513 | 176,257 | 176,527 |
+| Native bytes | 547,418 | 359,316 | 360,753 |
+| Fresh launch with one batch (ms) | 3.063 | 2.443 | 2.571 |
+| Warm batch (µs) | 658.83 | 213.87 | 219.64 |
+
+The repeat used the same command after the load average fell to 25.87. It ended at 18.57. HTML took 14.7% less time and query took 10.1% less, while JSON API took 28.4% longer.
+
+| Six archived edge apps | Rust main | Goose `05d075fd2` | Goose `ccf48a46f` |
+|---|---:|---:|---:|
+| CLI JS to Wasm (ms) | 141.40 | 7.12 | 5.60 |
+| Direct Goose compiler (ms) | — | 5.08 | 3.88 |
+| JS to native (ms) | 174.62 | 29.71 | 27.73 |
+| Wasm bytes | 253,513 | 176,257 | 176,527 |
+| Native bytes | 547,418 | 359,316 | 360,753 |
+| Fresh launch with one batch (ms) | 1.009 | 0.626 | 0.624 |
+| Warm batch (µs) | 384.05 | 103.16 | 102.36 |
+
+Each table shows geometric means of per-app medians from one interleaved release run. Run `python3 tests/bench_standalone.py --previous /path/to/05d075fd2/build/bin/scriptw --rust /path/to/archived/scriptw` with the default counts. After one warm-up round, each app and compiler contributed nine CLI builds, seven optimized native builds, eighteen process launches and nine warm samples. Each Goose build also had nine direct compiler timings with byte-identical Wasm. All six current Wasm modules matched the manifest under Node.js v24.19.0 WASI.
+
+Warm samples time 500 calls after 50 warm-ups using Linux socket timestamps and exclude the final serialization. A batch handles 32 requests for HTML, 48 for nested results and 64 for the others. Fresh launches include the final serialization. The first two timing columns below use the lighter-load repeat. Each cell lists Rust, previous Goose and current Goose in that order.
+
+| App | Fresh launch (ms) | Warm batch (µs) | Separate launch check (µs) |
+|---|---:|---:|---:|
+| json-api | 1.459 / 0.869 / 0.708 | 378.4 / 115.2 / 147.9 | 2555 / 1662 / 1868 |
+| router | 0.761 / 0.473 / 0.460 | 232.9 / 55.3 / 55.0 | 1556 / 1182 / 916 |
+| query | 1.211 / 0.754 / 0.859 | 659.1 / 178.6 / 160.5 | 3207 / 2235 / 1236 |
+| middleware | 0.666 / 0.419 / 0.404 | 171.8 / 39.6 / 38.4 | 1611 / 1016 / 1169 |
+| html | 1.184 / 0.622 / 0.651 | 739.4 / 173.2 / 147.7 | 3712 / 2057 / 1839 |
+| nested-result | 0.999 / 0.745 / 0.804 | 434.9 / 154.7 / 155.5 | 3210 / 1528 / 2106 |
+
+For the separate launch check, precompile each app once per compiler, rotate app and compiler order for 62 rounds and discard the first two. Verify stdout after every launch. The geometric means were 2.501, 1.553, 1.457 ms respectively. This check ran shortly after the first comparison, while the host was busy. The launch difference was much smaller in the lighter-load repeat.
+
+A separate run measured child user plus system time using `getrusage(RUSAGE_CHILDREN)` around each process. It used five measured rounds after one warm-up, three native builds and the same rotating order. Previous and current Goose consumed 8.12 and 6.51 ms for the CLI build to Wasm, 88.73 and 88.84 ms across all threads for a native build, and 165.24 and 168.20 µs per batch including startup and final output amortized over all 550 calls. Both three-way comparisons use elapsed time.
+
+For a paired comparison, pin both Goose variants to logical CPU 3, rotate the six apps and alternate compiler order on each of 18 rounds. Discard two warm-up rounds. With the same socket timing and output checks, the geometric mean fell from 152.34 to 147.83 µs (3.0% lower). CPU time across the whole process divided by 550 calls fell from 144.18 to 139.67 µs (3.1% lower). The table shows elapsed time on CPU 3.
+
+On logical CPU 6 the same procedure gave 92.37 and 89.86 µs elapsed (2.7% lower) and 94.25 and 91.36 µs CPU time (3.1% lower). Elapsed time improved most on HTML (14.3%) and query (7.8%). JSON API took 2.7% longer, router 2.8% longer, middleware 0.2% longer and nested results 1.3% longer. The differences in absolute time between CPUs illustrate how much the shared host varied.
+
+| App | Previous Goose (µs) | New Goose (µs) | Change |
+|---|---:|---:|---:|
+| json-api | 152.22 | 156.43 | +2.8% |
+| router | 86.55 | 82.33 | -4.9% |
+| query | 240.95 | 234.60 | -2.6% |
+| middleware | 59.19 | 57.30 | -3.2% |
+| html | 283.31 | 248.63 | -12.2% |
+| nested-result | 234.81 | 242.49 | +3.3% |
+
+The compiler combines literal ASCII `split` and `join` chains in reverse order so a later substitution also applies to earlier output. It keeps the original calls for changed methods and non-string receivers. Each compiled group covers at most 16 pairs, bounds newly composed data to 4 KiB and reserves a 1 KiB lookup table in linear memory. Only populated entries are serialized. JSON parsing now allocates one destination per escaped string. URI decoding copies ordinary ASCII runs and can return an unchanged input directly. Both decoders share hexadecimal and surrogate handling.
+
+The runtime reserves another 4 KiB for 256 write-once string slots. Strings of one to eight bytes can share storage after a length and byte comparison. A collision uses normal heap allocation. Instrumented builds counted calls to the allocator from the string copy, concatenation, split/join, JSON string decoding and URI helpers for one batch including the final output. These counts exclude other allocations and the size of static storage.
+
+| Application | Previous allocations | New allocations |
+|---|---:|---:|
+| JSON API | 584 | 41 |
+| Router | 407 | 154 |
+| Query | 1,176 | 323 |
+| Middleware | 226 | 58 |
+| HTML | 2,596 | 1,123 |
+| Nested results | 504 | 109 |
+
+The focused string benchmark improved in all 12 cases. CPU time dropped 30.6% for plain JSON parsing, 89.6% for escape-heavy JSON, 77.5% for the HTML replacement chain and 15.6–63.1% for URI decoding.
+
+To reproduce the separate string measurements, run `python3 tests/bench_strings.py --previous /path/to/05d075fd2/build/bin/scriptw --cpu 5`. Each row shows median child user plus system milliseconds for a whole process. The benchmark alternates the order of the two optimized native builds over 16 rounds, omits the first two and checks every output against Node.js. The cases run different iteration counts, so compare columns within each row.
+
+| Case | Previous Goose (ms) | New Goose (ms) | Change |
+|---|---:|---:|---:|
+| `plain` | 8.29 | 5.75 | -30.6% |
+| `escape` | 19.19 | 2.00 | -89.6% |
+| `tiny` | 5.53 | 3.39 | -38.7% |
+| `uni` | 13.20 | 1.99 | -84.9% |
+| `clean` | 9.45 | 4.37 | -53.7% |
+| `html` | 55.46 | 12.50 | -77.5% |
+| `cascade` | 39.61 | 16.95 | -57.2% |
+| `plainuri` | 10.43 | 3.85 | -63.1% |
+| `early` | 13.23 | 6.37 | -51.8% |
+| `late` | 12.46 | 5.88 | -52.9% |
+| `dense` | 8.01 | 5.76 | -28.1% |
+| `uniuri` | 4.79 | 4.04 | -15.6% |
+
+#### Earlier JSON streaming comparison
+
+On 2026-12-14, the Linux x64 comparison used a Ryzen 7 7800X3D, release compilers, `goosew` v2026.6-2 and the same optimized `wtime-aot` v0.15.0 x64 backend. The Rust checkout had an identical source tree to `f5d970a78`. Read the six execution entries and their expected stdout from `crates/scriptw-cli/tests/fixtures/edge_rendering/portable-manifest.json` at that revision using `git show`. All native results matched byte for byte.
+
+On 2026-12-14, `1f9f70c1a` reduced warm time by 5.5% across the six apps compared with `14bf40846`. Nested results took 26.9% less time. Query took 30.4% longer in this run, a slowdown that did not recur in either paired check. Wasm grew by 0.43% and native executables by 0.38%. Compiling to Wasm took 5.5% less elapsed time and building a native executable took 7.5% longer. The CPU measurements moved in the opposite direction for both builds, so the evidence for a compile speed change is weak.
+
+| Six archived edge apps | Rust main | Goose `14bf40846` | Goose `1f9f70c1a` |
+|---|---:|---:|---:|
+| CLI JS to Wasm (ms) | 128.18 | 4.90 | 4.63 |
+| Direct Goose compiler (ms) | — | 3.68 | 3.47 |
+| JS to native (ms) | 164.35 | 27.17 | 29.22 |
+| Wasm bytes | 253,513 | 175,501 | 176,257 |
+| Native bytes | 547,515 | 358,468 | 359,834 |
+| Fresh launch with one batch (ms) | 0.868 | 0.596 | 0.603 |
+| Warm batch (µs) | 334.15 | 97.67 | 92.26 |
+
+The table shows geometric means of per-app medians from one interleaved release run. Run `python3 tests/bench_standalone.py --previous /path/to/14bf40846/build/bin/scriptw --rust /path/to/archived/scriptw` with the default counts. After one warm-up round, each app and compiler contributed nine CLI builds, seven optimized native builds, eighteen process launches and nine warm samples. Each Goose build also had nine direct compiler timings with byte-identical Wasm. All six current Wasm modules matched the manifest under Node.js v24.19.0 WASI.
+
+Warm samples time 500 calls after 50 warm-ups using Linux socket timestamps and exclude the final serialization. A batch handles 32 requests for HTML, 48 for nested results and 64 for the others. Fresh launches include the final serialization. Each cell below lists Rust, previous Goose and current Goose in that order.
+
+| App | Fresh launch (ms) | Warm batch (µs) | Separate launch check (µs) |
+|---|---:|---:|---:|
+| json-api | 0.818 / 0.559 / 0.595 | 262.7 / 92.7 / 87.3 | 720 / 524 / 520 |
+| router | 0.626 / 0.447 / 0.453 | 191.6 / 53.3 / 48.2 | 536 / 396 / 355 |
+| query | 1.176 / 0.776 / 1.040 | 634.6 / 157.3 / 205.2 | 1093 / 625 / 564 |
+| middleware | 0.716 / 0.436 / 0.429 | 171.3 / 38.3 / 36.6 | 505 / 387 / 346 |
+| html | 1.161 / 0.678 / 0.579 | 686.4 / 167.0 / 153.2 | 1064 / 636 / 569 |
+| nested-result | 0.856 / 0.786 / 0.689 | 370.8 / 174.2 / 127.3 | 856 / 742 / 592 |
+
+For the separate launch check, precompile each app once per compiler, rotate app and compiler order for 62 rounds and discard the first two. Verify stdout after every launch. The geometric means were 0.761, 0.536, 0.479 ms respectively. The launch results changed direction between the two runs on this shared host.
+
+A second run measured child user plus system time using `getrusage(RUSAGE_CHILDREN)` around each process. It used five measured rounds after one warm-up, three native builds and the same rotating order. Previous and current Goose consumed 4.86 and 5.10 ms for the CLI build to Wasm, 89.61 and 88.42 ms across all threads for a native build, and 111.16 and 110.06 µs per batch including startup and final output amortized over all 550 calls. The main table uses elapsed time.
+
+For a separate warm check, pin the two Goose variants to Linux CPU 3, rotate the six apps and alternate compiler order on each of 18 rounds. Discard two warm-up rounds. With the same socket timing and output checks, the geometric mean fell from 92.11 to 80.88 µs (12.2%). CPU time across the full process divided by 550 calls fell from 94.52 to 84.12 µs. The table below shows elapsed time on CPU 3.
+
+Repeating on CPU 6 gave 132.43 and 124.81 µs (5.7% lower). Nested results took 25.8% less time and query took 3.3% less time on that CPU. Middleware took 5.9% longer and JSON API took 1.3% longer. The strongest repeatable improvement was in nested results.
+
+| App | Previous Goose (µs) | New Goose (µs) | Change |
+|---|---:|---:|---:|
+| json-api | 88.24 | 82.21 | -6.8% |
+| router | 50.68 | 43.41 | -14.3% |
+| query | 140.17 | 137.58 | -1.8% |
+| middleware | 34.03 | 31.22 | -8.2% |
+| html | 161.63 | 149.35 | -7.6% |
+| nested-result | 177.15 | 122.28 | -31.0% |
+
+Each `JSON.stringify` call now writes nested containers into one growable buffer. Siblings can reuse a frame, and a call from a getter or replacer gets independent storage. The serializer checks live array elements and prototype changes and runs hooks before committing a key. The string encoder copies ordinary bytes eight at a time and handles escapes and surrogate sequences individually. Counting allocation sites in instrumented builds for one nested-result batch including the final print showed 494 initial output buffers falling to 49, 435 buffer growths falling to 91 and 494 child frames falling to 220.
+
+To isolate serialization, build each case below with `scriptw precompile` and the default optimized x64 backend. Construct the input once, stringify it in a loop and print just the last result. Pin to CPU 3, alternate compiler order over ten rounds, discard the first two and compare every result with Node.js. Times are median child user plus system milliseconds for the whole process from `getrusage(RUSAGE_CHILDREN)`.
+
+| Value | Calls | Previous Goose (ms) | New Goose (ms) | Change |
+|---|---:|---:|---:|---:|
+| `{id:123,ok:true,score:42,tag:"test"}` | 70,000 | 17.97 | 13.84 | −23.0% |
+| `{x:1}` wrapped 48 times as `{next:value,k:j}` with j from 0 to 47 | 1,600 | 45.21 | 16.20 | −64.2% |
+| Array of 128 records `{id:j,name:"entry",done:false}` with j from 0 to 127 | 450 | 11.59 | 9.35 | −19.3% |
+| `{x:"abcdefghijklmnopqrstuvwxyz".repeat(12),y:"a\nb".repeat(50)}` | 15,000 | 22.99 | 18.82 | −18.1% |
+
+#### Earlier record layout comparison
+
+On 2026-12-14, `10ad12f26` reduced warm time by 3.8% across the six apps in this run. The nested-result batch improved by 18.6%. Query took 12.4% longer and JSON API took 0.9% longer. The new shape metadata and guards increased Wasm size by 1.1% and native size by 0.6%. CLI compilation to Wasm took 5.1% longer, while compilation to native took 6.1% less time. The compiler timings changed direction across runs, so there is no clear compilation speedup over the previous PR head.
+
+| Six archived edge apps | Rust main | Goose `c7a4ec68e` | Goose `10ad12f26` |
+|---|---:|---:|---:|
+| CLI JS to Wasm (ms) | 155.40 | 5.88 | 6.18 |
+| Direct Goose compiler (ms) | — | 4.58 | 4.34 |
+| JS to native (ms) | 194.70 | 37.19 | 34.91 |
+| Wasm bytes | 253,513 | 173,604 | 175,501 |
+| Native bytes | 547,515 | 356,268 | 358,468 |
+| Fresh launch with one batch (ms) | 1.289 | 1.011 | 0.895 |
+| Warm batch (µs) | 426.29 | 159.15 | 153.06 |
+
+The table shows geometric means of per-app medians from one interleaved release run. Run `python3 tests/bench_standalone.py --previous /path/to/c7a4ec68e/build/bin/scriptw --rust /path/to/archived/scriptw` with the default counts. After one warm-up round, each app and compiler contributed nine CLI builds, seven optimized native builds, eighteen process launches and nine warm samples. Each Goose build also had nine direct compiler timings with byte-identical Wasm. All six current Wasm modules matched the manifest under Node.js v24.19.0 WASI.
+
+Warm samples time 500 calls after 50 warm-ups using Linux socket timestamps and exclude the final serialization. A batch handles 32 requests for HTML, 48 for nested results and 64 for the others. Fresh launches include the final serialization. Each cell below lists Rust, previous Goose and current Goose in that order.
+
+| App | Fresh launch (ms) | Warm batch (µs) | Separate launch check (µs) |
+|---|---:|---:|---:|
+| json-api | 1.459 / 1.140 / 0.905 | 395.1 / 139.6 / 140.8 | 764 / 570 / 561 |
+| router | 1.529 / 1.564 / 1.512 | 310.4 / 94.1 / 92.6 | 564 / 420 / 407 |
+| query | 1.658 / 0.835 / 0.741 | 702.4 / 196.0 / 220.4 | 1093 / 645 / 624 |
+| middleware | 0.743 / 0.581 / 0.590 | 190.9 / 74.4 / 69.7 | 535 / 414 / 401 |
+| html | 1.411 / 1.060 / 0.706 | 803.7 / 201.6 / 187.4 | 1066 / 674 / 654 |
+| nested-result | 1.180 / 1.169 / 1.214 | 454.0 / 420.5 / 342.3 | 889 / 800 / 746 |
+
+For the separate launch check, precompile each app once per compiler, rotate app and compiler order for 62 rounds and discard the first two. Verify stdout after every launch. The geometric means were 0.788, 0.571, 0.551 ms respectively. Both 60-launch checks favored the new build on all six apps. The first check gave 0.774, 0.571 and 0.540 ms. The two full comparisons ran under variable host load with identical compiled CLI launchers for both Goose builds. In the first comparison, warm time fell from 252.88 to 228.30 µs, while CLI time to Wasm fell 14.2% and native build time rose 9.5%. The table uses the second full comparison. An initial setup with mismatched launchers was excluded.
+
+A second run measured child user plus system time using `getrusage(RUSAGE_CHILDREN)` around each process. It used five measured rounds after one warm-up, three native builds and the same rotating order. Previous and current Goose consumed 4.63 and 4.74 ms for the CLI build to Wasm, 91.49 and 92.12 ms across all threads for a native build, and 119.55 and 118.60 µs per batch including startup and final output amortized over all 550 calls. The main table uses elapsed time.
+
+For a separate warm check, pin the two Goose variants to Linux CPU 3, rotate the six apps and alternate compiler order on each of 18 rounds. Discard two warm-up rounds. With the same socket timing and output checks, the geometric mean fell from 127.51 to 119.99 µs (5.9%). CPU time across the full process divided by 550 calls fell from 129.00 to 122.24 µs. Individual results varied across runs. Nested results improved in both full comparisons and this check, while the HTML and middleware results changed direction.
+
+| App | Previous Goose (µs) | New Goose (µs) | Change |
+|---|---:|---:|---:|
+| json-api | 107.58 | 105.02 | -2.4% |
+| router | 65.00 | 52.08 | -19.9% |
+| query | 194.54 | 180.83 | -7.0% |
+| middleware | 48.21 | 53.19 | +10.3% |
+| html | 206.42 | 215.45 | +4.4% |
+| nested-result | 317.55 | 263.35 | -17.1% |
+
+The compiler shares ordered keys across ordinary object literals and emits guarded loads and stores for fields with predictable offsets. A change to a descriptor, deletion or a new property restores generic access. JSON serialization can reuse immutable keys and prequoted prefixes, while reading each value at the time it is visited. Objects with a hook, a replacer function or a changed layout still use the ordinary JavaScript operations where required.
+
+#### Earlier string and async runtime comparison
+
+On 2026-12-14, `0e28306b1` reduced CLI time to Wasm by 24.3%, time to native by 9.9% and warm batch time by 10.6% against the previous PR head in the run below. All six apps beat Rust on both fresh and warm execution. Wasm and native executables shrank by 9.8% and 10.2% against previous Goose. Router and middleware still produced larger Wasm files than Rust. All six native files were smaller than Rust’s.
+
+| Six archived edge apps | Rust main | Goose `8763534ab` | Goose `0e28306b1` |
+|---|---:|---:|---:|
+| CLI JS to Wasm (ms) | 129.13 | 6.29 | 4.76 |
+| Direct Goose compiler (ms) | — | 4.62 | 3.62 |
+| JS to native (ms) | 150.64 | 30.07 | 27.10 |
+| Wasm bytes | 253,513 | 192,443 | 173,604 |
+| Native bytes | 547,515 | 396,876 | 356,268 |
+| Fresh launch with one batch (ms) | 0.845 | 0.687 | 0.597 |
+| Warm batch (µs) | 348.23 | 118.94 | 106.34 |
+
+The table shows geometric means of per-app medians from one interleaved release run. Run `python3 tests/bench_standalone.py --previous /path/to/8763534ab/build/bin/scriptw --rust /path/to/archived/scriptw` with the default counts. After one warm-up round, each app and compiler contributed nine CLI builds, seven optimized native builds, eighteen process launches and nine warm samples. Each Goose build also had nine direct compiler timings with byte-identical Wasm. All six current Wasm modules matched the manifest under Node.js v24.19.0 WASI.
+
+Warm samples time 500 calls after 50 warm-ups using Linux socket timestamps and exclude the final serialization. A batch handles 32 requests for HTML, 48 for nested results and 64 for the others. Fresh launches include the final serialization. Each cell below lists Rust, previous Goose and current Goose in that order.
+
+| App | Fresh launch (ms) | Warm batch (µs) | Separate launch check (µs) |
+|---|---:|---:|---:|
+| json-api | 0.795 / 0.592 / 0.590 | 265.4 / 103.5 / 95.7 | 776 / 613 / 576 |
+| router | 0.552 / 0.442 / 0.423 | 185.1 / 60.3 / 52.5 | 578 / 438 / 421 |
+| query | 1.163 / 0.789 / 0.678 | 653.7 / 189.9 / 157.3 | 1086 / 788 / 664 |
+| middleware | 0.662 / 0.482 / 0.462 | 170.5 / 51.6 / 42.7 | 544 / 428 / 415 |
+| html | 1.155 / 1.196 / 0.731 | 829.8 / 217.7 / 215.5 | 1115 / 711 / 680 |
+| nested-result | 0.937 / 0.885 / 0.795 | 392.2 / 212.8 / 199.2 | 927 / 790 / 794 |
+
+For the separate launch check, precompile each app once per compiler, rotate app and compiler order for 62 rounds and discard the first two. Verify stdout after every launch. The geometric means were 0.806, 0.609, 0.575 ms respectively. Host load varied. The first, busier benchmark measured 1.648 ms for previous Goose and 1.893 ms for current Goose, followed by 0.554 and 0.526 ms in its separate launch check. We repeated the complete comparison after load fell. Both 60-launch checks showed roughly 5% lower launch times overall. In the repeat check the nested-result median increased by 4 µs. Treat small per-app differences as uncertain.
+
+A separate CPU check measured child user plus system time with `getrusage(RUSAGE_CHILDREN)` around each process. It used five measured rounds after one warm-up, three native builds and the same rotating order. Previous and current Goose consumed 6.28 and 4.55 ms for the CLI build to Wasm, 95.54 and 88.06 ms across all threads for a native build, and 118.88 and 109.60 µs per batch including startup and final output amortized over all 550 calls. This check corroborates the direction of the changes. The main table uses elapsed time.
+
+The compiler now omits async runtime code when it can rule out access. Three synthetic empty function bodies used to keep that code reachable even in synchronous apps. The ordinary empty `Function()` body remains available. The runtime can search and slice ASCII strings by byte offset and split on single-byte separators without decoding the entire input. The UTF-16 paths still handle searches and slices on non-ASCII text.
+
+#### Previous run on a quieter host
+
+On 2026-12-14, `209f3031b` reduced fresh launch time by 14.8% and warm batch time by 19.6% against the previous PR head. HTML had the largest warm improvement at 30.1%. All six apps beat both references on both measures. Compilation times changed by less than 0.5%. Wasm and native executables shrank by 0.34% and 0.96%. The JSON API accounts for most of the size advantage over Rust. Four individual Wasm files were larger than Rust’s.
+
+| Six archived edge apps | Rust main | Goose `6dd2dfdb4` | Goose `209f3031b` |
+|---|---:|---:|---:|
+| CLI JS to Wasm (ms) | 111.90 | 4.38 | 4.36 |
+| Direct Goose compiler (ms) | — | 3.30 | 3.31 |
+| JS to native (ms) | 130.53 | 23.70 | 23.66 |
+| Wasm bytes | 253,513 | 193,092 | 192,443 |
+| Native bytes | 547,515 | 400,715 | 396,876 |
+| Fresh launch with one batch (ms) | 0.731 | 0.630 | 0.537 |
+| Warm batch (µs) | 291.98 | 124.71 | 100.29 |
+
+The table shows geometric means of per-app medians from one interleaved release run. Run `python3 tests/bench_standalone.py --previous /path/to/6dd2dfdb4/build/bin/scriptw --rust /path/to/archived/scriptw` with the default counts. After one warm-up round, each app and compiler contributed nine CLI builds, seven optimized native builds, eighteen process launches and nine warm samples. Each Goose build also had nine direct compiler timings with byte-identical Wasm. All six current Wasm modules matched the manifest under Node.js v24.19.0 WASI.
+
+Warm samples time 500 calls after 50 warm-ups using Linux socket timestamps and exclude the final serialization. A batch handles 32 requests for HTML, 48 for nested results and 64 for the others. Fresh launches include the final serialization. Each cell below lists Rust, previous Goose and current Goose in that order.
+
+| App | Fresh launch (ms) | Warm batch (µs) | Separate launch check (µs) |
+|---|---:|---:|---:|
+| json-api | 0.814 / 0.581 / 0.554 | 241.2 / 103.4 / 87.2 | 685 / 573 / 526 |
+| router | 0.508 / 0.474 / 0.395 | 168.8 / 65.3 / 56.7 | 507 / 454 / 395 |
+| query | 0.976 / 0.769 / 0.673 | 516.3 / 215.5 / 172.6 | 1017 / 782 / 679 |
+| middleware | 0.495 / 0.473 / 0.396 | 142.1 / 48.6 / 37.7 | 487 / 432 / 386 |
+| html | 0.972 / 0.744 / 0.583 | 621.2 / 251.0 / 175.4 | 1043 / 831 / 669 |
+| nested-result | 0.787 / 0.841 / 0.706 | 334.1 / 212.0 / 180.7 | 812 / 802 / 727 |
+
+For the separate launch check, precompile each app once per compiler, rotate app and compiler order for 62 rounds and discard the first two. Verify stdout after every launch. The geometric means were 0.725, 0.623 and 0.546 ms respectively. The new build had the lowest median for all six apps in this check as well.
+
+The runtime reuses short JSON tokens until their parent consumes them, joins dense string arrays in one allocation and avoids creating iterator results when only the value and completion flag are observable. Holes, accessors and custom iterator methods still use ordinary JavaScript operations. Instrumented Node WASI runs showed 28–41% fewer heap allocations across the apps. Compact built-in method tables preserve per-realm identity and installation order.
+
+A separate prototype captured each app’s initialized heap and globals before user code ran. Embedding the full heap image saved 9–14 µs per launch against the compact tables in a single-core check with 60 measured launches after six warm-ups. It added 81,364–105,436 bytes per Wasm file. The release compiler keeps the compact tables and creates mutable objects at startup.
+
+#### Earlier comparisons
+
+| Geometric mean of per-app medians | Rust | Goose `19ad62d5c` | Goose with selective runtime emission |
+| --- | ---: | ---: | ---: |
+| Public CLI to Wasm | 112.02 ms | 38.25 ms | 10.03 ms |
+| JS to native executable | 128.42 ms | 112.08 ms | 31.63 ms |
+| Wasm bytes | 253,513 | 1,933,959 | 414,753 |
+| Native executable bytes | 547,515 | 2,501,567 | 726,219 |
+| Process launch including one batch | 0.79 ms | 2.19 ms | 1.53 ms |
+| Warm batch | 293.44 µs | 280.85 µs | 258.26 µs |
+
+Rotate compiler order across rounds, discard one warm-up, then take seven wall-clock samples per app for `scriptw build wasi input.js -o output.wasm` and five for `scriptw precompile input.js -o command`. Use the source directory for both outputs. For Rust, time `build wasi` plus `wtime-aot output.wasm --backend x64 -o command` to produce the equivalent executable. The Goose compiler alone took 4.38 ms using `build/scriptw-compiler --allow-files "$dir" -- build wasi "$dir/input.js" -o "$dir/output.wasm"`, down from 8.33 ms.
+
+Measure seven launches of each precompiled executable. For warm execution replace the final print with 50 warm-up calls to `run()`, then 500 calls between stdout markers. Time those markers over a pipe, divide by 500 and serialize the final result after the second marker. One call processes 32 requests for HTML, 48 for nested results and 64 for each other app. Warm results vary by workload. HTML took 899 µs on Goose and 617 µs on Rust.
+
+The optimizer checks globals and property reads across all functions before selecting runtime services. Computed keys that might name a method retain locale, normalization and regular expression support. Programs that can access the global object retain the full realm. The native backend can compile separate builtin families in parallel.
+
+On 2026-12-14 the same machine and toolchain ran three interleaved comparisons of Rust, Goose `6573b5c4d` and Goose `a42a9d603`. The table uses geometric means of the six per-app medians. All native launches and final warm results matched the manifest. The six new Wasm modules also produced the expected stdout under Node.js v24.19.0 WASI.
+
+| Six archived edge apps | Rust main | Goose `6573b5c4d` | Goose `a42a9d603` |
+|---|---:|---:|---:|
+| CLI JS to Wasm (ms) | 143.37 | 8.38 | 5.49 |
+| JS to native (ms) | 169.15 | 44.79 | 36.55 |
+| Wasm bytes | 253,513 | 279,533 | 192,845 |
+| Native bytes | 547,515 | 558,070 | 400,114 |
+| Fresh launch with one batch (ms) | 1.000 | 1.102 | 1.008 |
+| Warm batch (µs) | 382.94 | 288.84 | 204.65 |
+
+The host was busy with concurrent builds. Fresh launch rankings changed between runs. Compare columns within this experiment. Absolute times varied substantially with scheduling. In particular, the fresh measurements include startup, one batch, output serialization and process exit. Goose beat Rust on all six warm batches and two of six fresh launches. The Rust JSON API module was unusually large, so individual size comparisons differ from the aggregate.
+
+Each cell below lists Rust, previous Goose and current Goose in that order.
+
+| App | JS to Wasm (ms) | JS to native (ms) | Fresh (ms) | Warm (µs) | Wasm bytes | Native bytes |
+|---|---:|---:|---:|---:|---:|---:|
+| JSON API | 353.55 / 10.50 / 6.84 | 436.86 / 72.94 / 60.43 | 1.323 / 1.215 / 1.582 | 446.6 / 318.9 / 228.4 | 1,546,578 / 265,109 / 186,074 | 2,068,000 / 544,576 / 389,128 |
+| Router | 117.28 / 8.37 / 4.69 | 148.97 / 39.53 / 30.66 | 0.672 / 0.727 / 0.676 | 216.6 / 164.3 / 100.9 | 156,529 / 262,595 / 183,503 | 385,664 / 539,520 / 384,072 |
+| Query | 119.56 / 7.34 / 5.38 | 156.83 / 46.88 / 36.90 | 1.543 / 1.454 / 1.249 | 615.6 / 405.6 / 350.4 | 229,139 / 372,946 / 217,139 | 494,144 / 650,784 / 430,632 |
+| Middleware | 109.33 / 8.18 / 5.35 | 116.69 / 37.05 / 32.38 | 0.596 / 0.787 / 0.647 | 166.2 / 119.9 / 87.8 | 164,590 / 262,164 / 201,199 | 395,008 / 538,592 / 418,568 |
+| HTML | 114.75 / 6.94 / 4.55 | 145.93 / 36.13 / 30.06 | 1.245 / 1.228 / 0.958 | 673.3 / 455.9 / 277.0 | 167,663 / 263,892 / 184,826 | 410,400 / 538,656 / 387,304 |
+| Nested result | 139.65 / 9.43 / 6.48 | 134.76 / 44.63 / 35.82 | 0.984 / 1.441 / 1.271 | 473.1 / 499.9 / 374.0 | 173,419 / 265,611 / 186,550 | 421,648 / 544,576 / 393,256 |
+
+Run `python3 tests/bench_standalone.py` from a release checkout on Linux x64 with local history for `f5d970a78`. To compare with existing binaries, add `--previous /path/to/previous/build/bin/scriptw --rust /path/to/archived/scriptw`. The harness uses the current build’s `wtime-aot` for all three variants. It prints raw samples and a summary as JSON.
+
+The measurements rotated compiler order per app and round. Each run discarded one round, then measured nine CLI and direct Wasm builds, seven optimized native builds, eighteen process launches and nine warm samples per app and compiler. Pool the samples from all three runs before taking medians. Warm measurements use Linux kernel timestamps on a local datagram socket for the two output markers. The compiler alone took 3.85 ms on Goose, down from 5.28 ms. Its output matched the public CLI.
+
+The compiler prunes unreachable builtin families and separates Unicode case conversion from normalization. Named reads validate cached property slots on each access. Direct array appends check the receiver and its prototypes. JSON serialization snapshots keys on ordinary records and reads each value when visited, so callbacks can still change later values.
+
+#### String processing checks
+
+At `ccf48a46f`, type checking and both builds passed. All 284 suite checks passed, including 201 differential cases on native and portable WASI. All 15 CLI, embedding and linker tests passed. On 2026-12-15, Linux x64 `wtime-aot` from checkout `6946bfe6` with `--baseline` passed 1,036/1,036 JSON, split, join and URI codec executions across 518 files and 681/681 string, RegExp, proxy and array executions across 342 files. Both pinned Test262 subsets ran at `6a4268a93` in both applicable modes. Each reported zero failures, unsupported cases or timeouts.
+
+```sh
+mkdir -p build/perf9
+cases=built-ins/JSON,built-ins/String/prototype/split,built-ins/Array/prototype/join
+cases="$cases,built-ins/encodeURI,built-ins/encodeURIComponent,built-ins/decodeURI,built-ins/decodeURIComponent"
+cases="$cases,annexB/built-ins/escape,annexB/built-ins/unescape"
+python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 6 --timeout 30 --json build/perf9/strings.json
+cases=built-ins/String/prototype/slice,built-ins/String/prototype/match,built-ins/String/prototype/search
+cases="$cases,built-ins/String/prototype/replace,built-ins/String/prototype/replaceAll,built-ins/RegExp/prototype/Symbol.split"
+cases="$cases,built-ins/Proxy/get,built-ins/Proxy/revocable,built-ins/Array/isArray"
+python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 6 --timeout 30 --json build/perf9/services.json
+```
+
+#### JSON streaming checks
+
+At `1f9f70c1a`, type checking and both builds passed. All 280 suite checks passed, including 197 differential cases on native and portable WASI. All 15 CLI, embedding and linker tests passed. On 2026-12-14, Linux x64 `wtime-aot` v0.15.0 with `--baseline` passed 463/463 JSON, Array.isArray and proxy executions across 232 files and 1,756/1,756 runtime-service executions across 881 files. Both pinned Test262 subsets ran at `6a4268a93` in both applicable modes. Each reported zero failures, unsupported cases or timeouts.
+
+```sh
+mkdir -p build/perf8
+cases=built-ins/JSON,built-ins/Array/isArray,built-ins/Proxy/get,built-ins/Proxy/revocable
+python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 6 --timeout 30 --json build/perf8/json.json
+cases=intl402/Number/prototype/toLocaleString,intl402/String/prototype/localeCompare,intl402/String/prototype/toLocaleLowerCase
+cases="$cases,built-ins/String/prototype/match,built-ins/String/prototype/search,built-ins/String/prototype/split"
+cases="$cases,built-ins/String/prototype/normalize,built-ins/String/prototype/toUpperCase"
+cases="$cases,built-ins/Array/prototype/map,built-ins/Array/prototype/reduce,built-ins/Array/prototype/join"
+cases="$cases,intl402/Intl/supportedValuesOf,built-ins/Function/prototype/toString"
+python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 6 --timeout 30 --json build/perf8/services.json
+```
+
+#### Record and runtime checks
+
+At `10ad12f26`, type checking and both builds passed. All 277 suite checks passed, including 194 differential cases on native and portable WASI. All 15 CLI, embedding and linker tests passed. On 2026-12-14, Linux x64 `wtime-aot` v0.15.0 with `--baseline` passed 6,206/6,206 object and property executions across 3,155 files and 1,890/1,890 runtime-service executions across 948 files. Both pinned Test262 subsets ran at `6a4268a93` in both applicable modes. Each reported zero failures, unsupported cases or timeouts.
+
+```sh
+mkdir -p build/perf7
+cases=built-ins/Object/defineProperty,built-ins/Object/defineProperties,built-ins/Object/freeze,built-ins/Object/seal
+cases="$cases,built-ins/Reflect/set,built-ins/Reflect/deleteProperty,built-ins/Proxy/get,built-ins/Proxy/set,language/expressions/object"
+python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 6 --timeout 30 --json build/perf7/records.json
+cases=intl402/Number/prototype/toLocaleString,intl402/String/prototype/localeCompare,intl402/String/prototype/toLocaleLowerCase
+cases="$cases,built-ins/String/prototype/match,built-ins/String/prototype/search,built-ins/String/prototype/split"
+cases="$cases,built-ins/String/prototype/normalize,built-ins/String/prototype/toUpperCase"
+cases="$cases,built-ins/Array/prototype/map,built-ins/Array/prototype/reduce,built-ins/Array/prototype/join"
+cases="$cases,built-ins/JSON/stringify,intl402/Intl/supportedValuesOf,built-ins/Function/prototype/toString"
+python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 6 --timeout 30 --json build/perf7/services.json
+```
+
+#### String and runtime checks
+
+At `0e28306b1`, type checking and both builds passed. All 275 suite checks passed, including 192 differential cases on native and portable WASI. All 15 CLI, embedding and linker tests passed. On 2026-12-14, Linux x64 `wtime-aot` v0.15.0 with `--baseline` passed 1,890/1,890 runtime-service executions across 948 files and 532/532 string and Array.fromAsync executions across 268 files. Both pinned Test262 subsets ran at `6a4268a93` in both applicable modes. Each reported zero failures, unsupported cases or timeouts.
+
+```sh
+mkdir -p build/perf6
+cases=intl402/Number/prototype/toLocaleString,intl402/String/prototype/localeCompare,intl402/String/prototype/toLocaleLowerCase
+cases="$cases,built-ins/String/prototype/match,built-ins/String/prototype/search,built-ins/String/prototype/split"
+cases="$cases,built-ins/String/prototype/normalize,built-ins/String/prototype/toUpperCase"
+cases="$cases,built-ins/Array/prototype/map,built-ins/Array/prototype/reduce,built-ins/Array/prototype/join"
+cases="$cases,built-ins/JSON/stringify,intl402/Intl/supportedValuesOf,built-ins/Function/prototype/toString"
+python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 6 --timeout 30 --json build/perf6/services.json
+python3 scripts/run_test262.py --paths built-ins/String/prototype/indexOf,built-ins/String/prototype/includes,built-ins/String/prototype/slice,built-ins/String/prototype/substring,annexB/built-ins/String/prototype/substr,built-ins/Array/fromAsync --both-modes --jobs 6 --timeout 30 --json build/perf6/strings.json
+```
+
+#### Iterator and runtime checks
+
+At `209f3031b`, type checking and both builds passed. All 271 suite checks passed, including 188 differential cases on native and portable WASI. All 15 CLI, embedding and linker tests passed. On 2026-12-14, Linux x64 `wtime-aot` v0.15.0 with `--baseline` passed 1,890/1,890 runtime-service executions across 948 files and 1,664/1,664 iterator and array executions across 866 files. Both pinned Test262 subsets ran at `6a4268a93` in both applicable modes. Each reported zero failures, unsupported cases or timeouts. Run the service subset first and the iterator subset second.
+
+```sh
+mkdir -p build/perf5
+cases=intl402/Number/prototype/toLocaleString,intl402/String/prototype/localeCompare,intl402/String/prototype/toLocaleLowerCase
+cases="$cases,built-ins/String/prototype/match,built-ins/String/prototype/search,built-ins/String/prototype/split"
+cases="$cases,built-ins/String/prototype/normalize,built-ins/String/prototype/toUpperCase"
+cases="$cases,built-ins/Array/prototype/map,built-ins/Array/prototype/reduce,built-ins/Array/prototype/join"
+cases="$cases,built-ins/JSON/stringify,intl402/Intl/supportedValuesOf,built-ins/Function/prototype/toString"
+python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 6 --timeout 30 --json build/perf5/services.json
+python3 scripts/run_test262.py --paths language/statements/for-of,built-ins/ArrayIteratorPrototype,built-ins/Array/prototype/values,built-ins/Array/prototype/entries,built-ins/Array/prototype/keys,language/expressions/array --both-modes --jobs 6 --timeout 30 --json build/perf5/iterators.json
+```
+
+#### Object and runtime checks
+
+At `259812e07`, both builds and type checking passed. All 267 suite checks passed, including 184 differential cases on native and portable WASI. All 15 CLI, embedding and linker tests passed. On 2026-12-14 the two pinned Test262 subsets passed 1,890/1,890 runtime-service executions across 948 files and 2,660/2,660 object and function executions across 1,374 files. Both used Linux x64 `wtime-aot` v0.15.0 with `--baseline` and both applicable modes at `6a4268a93`. Each reported zero failures, unsupported cases or timeouts. Run the service subset first and the object and function subset second.
+
+```sh
+mkdir -p build/perf4
+cases=intl402/Number/prototype/toLocaleString,intl402/String/prototype/localeCompare,intl402/String/prototype/toLocaleLowerCase
+cases="$cases,built-ins/String/prototype/match,built-ins/String/prototype/search,built-ins/String/prototype/split"
+cases="$cases,built-ins/String/prototype/normalize,built-ins/String/prototype/toUpperCase"
+cases="$cases,built-ins/Array/prototype/map,built-ins/Array/prototype/reduce,built-ins/Array/prototype/join"
+cases="$cases,built-ins/JSON/stringify,intl402/Intl/supportedValuesOf,built-ins/Function/prototype/toString"
+python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 6 --timeout 30 --json build/perf4/services.json
+python3 scripts/run_test262.py --paths language/expressions/object,built-ins/Object/keys,built-ins/Object/getOwnPropertyNames,built-ins/Function/prototype/bind --both-modes --jobs 6 --timeout 30 --json build/perf4/objects.json
+```
+
+### Embedded workers and memory
+
+On 2026-12-14 at `646e0b6c3` I ran `python3 tests/bench_embedding.py --workers 4 --batches 48 --repeats 5` on Linux x64. This requires local Git history containing `f5d970a78`. The benchmark reads its six portable edge fixtures, exposes their serialized results as a function and checks every output against the archived manifest. Both modes start each input from the same snapshot. The first creates a new native instance per input. The second keeps one instance per worker and restores its memory and globals for each input. A restore clears any memory beyond the image. The table reports median process CPU time per batch over five alternating runs, including thread pool creation. These numbers measure total CPU consumption across threads. They do not measure elapsed latency per request.
+
+| Workload | Requests per batch | Fresh instance (µs) | Reused instance (µs) |
+| --- | ---: | ---: | ---: |
+| JSON orders | 64 | 2,321.94 | 756.71 |
+| Routing | 64 | 1,923.51 | 622.08 |
+| Query normalization | 64 | 2,877.75 | 1,210.66 |
+| Middleware | 64 | 1,807.73 | 591.16 |
+| HTML | 32 | 4,312.74 | 2,290.74 |
+| Nested results | 48 | 3,088.14 | 1,042.03 |
+
+A separate synchronous test allocated 96 successive 1 MiB Uint8Arrays, read the first and last byte of each before writing them and kept the third array alive. At return, linear memory measured 102,694,912 bytes on the development build before loop collection and 12,713,984 bytes at both `9614c55c9` and `edd912f7d`. All returned zero for the sum of initial bytes, 2 for the retained byte and 95 for the last byte. The permanent test also checks an outer frame, a weak reference and retention through a snapshot.
+
+The compiler checks allocation pressure at statement loop headers in synchronous functions containing a call, constructor or object or array allocation and at most 1,024 local slots. The current invocation must have grown the heap by at least 8 MiB. The allocation budget between partial collections is the larger of 8 MiB and half the previously used span of linear memory. Reused blocks count toward the budget. A partial collection traces the current receiver, locals, globals and all allocations older than the current invocation. This protects callers' Wasm operands at the cost of retaining some dead objects. Weak edges stay strong until a full job checkpoint. Collection reuses blocks and cannot shrink the Wasm memory.
+
+At `646e0b6c3` the Fibonacci and sum programs above compiled to 474,925 and 471,852 bytes. The compiler can omit Unicode, RegExp, time zone and locale services for a restricted instruction set across every linked function. The embedded module `let n=0;export function count(s){return (++n)+":"+s}` decreased from 1,926,684 bytes on the initial embedding build to 480,859 bytes. A module using Intl.NumberFormat retained its tables and changed from 1,927,080 to 1,927,209 bytes. Scripts that expose global properties to the embedding host retain all services.
+
+### Scalar code size and comparison branches
+
+On 2026-12-14 I compared Linux x64 release builds at `61fb2cd89` and `0783c126f` on the two scripts above. The compiler scans every body and omits the Intl services for scalar code without property reads or indirect source access. It keeps the shared runtime ABI. The two build columns give median process CPU time in milliseconds across seven `build/scriptw-compiler build wasi -` runs and three `wtime-aot --backend x64` runs per revision. I alternated the order and checked each Wasm file for determinism. The hello example remained 141 bytes. A nested call to `new Intl.NumberFormat("de-DE").format(12345)` produced identical 1,920,554-byte modules and printed `12.345` on both revisions.
+
+| Program | Wasm bytes before / after | ELF bytes before / after | JS to Wasm (ms) | Wasm to x64 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Fibonacci | 1,920,587 / 817,794 | 2,473,992 / 1,273,736 | 14.45 / 10.89 | 330.36 / 293.56 |
+| Sum | 1,917,561 / 814,728 | 2,468,064 / 1,263,640 | 15.14 / 11.12 | 333.29 / 300.05 |
+
+An intermediate build omitting Intl alone slowed the sum loop by 21% in a paired comparison. The loop still called the Boolean conversion helper twice per iteration. The final change negates the comparison result directly, preserving the behavior of comparisons with NaN. Across 24 fresh process pairs, median CPU time including launch fell from 71.41 to 38.61 ms for the sum and 23.87 to 22.88 ms for Fibonacci. Each pair used the same logical CPU, rotating over 16 CPUs with alternating launch order. Every run printed `49999995000000` or `832040` respectively.
+
+### Dispatch across prepared alternatives
+
+On 2026-12-14, Linux x64 release builds at `bd63fabba` and `7f36a3229` compiled one function with three indexed reads from a literal array of decimal strings from zero through N−1. It passed the text `return A+B+C` to `Function`, using the three selected values for A, B and C. Three nested loops visited every triple once. Each native executable printed the expected sum of 3 × N³ × (N−1) / 2. Compilation used `build/scriptw-compiler build wasi -` and `wtime-aot --backend x64 --baseline`. Each time below is the median CPU time in milliseconds of 11 fresh launches including startup.
+
+| Combinations | Linear search | Hash groups | Wasm bytes before | Wasm bytes after |
+| ---: | ---: | ---: | ---: | ---: |
+| 216 | 2.09 | 1.76 | 2,008,935 | 2,009,212 |
+| 1,728 | 20.10 | 3.99 | 2,611,097 | 2,612,207 |
+
+At sites with at least 24 guarded, single-string alternatives, the compiler groups candidates using the same hash as Map and Set. Exact equality checks still decide which body can execute. A separate attempt to raise the combination limit alone exceeded the native compiler's value pool on the three-property object test. Sharing temporary locals across mutually exclusive alternatives and reserving saved stack pointers only for active try blocks let it compile.
+
+### Archived edge examples
+
+On 2026-12-13 (commit `cd82ae20f`) and 2026-12-14 (commit `90b3a4b67`) the six execution fixtures from `crates/scriptw-cli/tests/fixtures/edge_rendering/portable-manifest.json` at `f5d970a78` produced byte-identical expected stdout under both native Wasm and Node.js v24.19.0. Compilation used `build/scriptw-compiler build wasi -` followed by `wtime-aot --backend x64`. Each value is the median CPU time in milliseconds of seven fresh launches per engine, alternating execution order. These timings include startup. The machine was under load, so wall time and the retired embedding benchmarks are not directly comparable.
+
+| Example | `cd82ae20f` | `90b3a4b67` | Node.js alongside `90b3a4b67` | Wasm bytes at `90b3a4b67` |
+| --- | ---: | ---: | ---: | ---: |
+| JSON API | 2.70 | 2.54 | 33.35 | 1,933,770 |
+| Router | 2.36 | 2.28 | 33.58 | 1,931,705 |
+| Query | 3.22 | 3.17 | 33.23 | 1,933,336 |
+| Middleware | 2.20 | 2.22 | 31.21 | 1,931,241 |
+| HTML | 4.36 | 4.52 | 34.11 | 1,931,987 |
+| Nested result | 3.26 | 3.20 | 32.97 | 1,934,695 |
+
+On 2026-12-14 at `63a77cf02` all six fixtures again matched the archived stdout on both engines. In the same order, median CPU times were 2.49, 2.16, 3.13, 2.19, 4.25 and 3.25 ms for precompiled commands and 33.34, 31.83, 31.98, 31.47, 32.10 and 31.83 ms for Node.js. The Wasm modules ranged from 1,931,642 to 1,935,096 bytes. These measurements cover fresh launches, excluding compilation and linking.
+
+At `0783c126f` on 2026-12-14, all six archived outputs matched again. Under the same seven-launch protocol, precompiled commands used 2.46, 2.20, 3.20, 2.16, 4.34 and 3.07 ms of median CPU time. Node.js used 33.13, 30.91, 31.66, 31.62, 32.84 and 31.25 ms. All six exercise object properties and retained the locale tables.
+
+### Heap and collection measurements
+
+A local Node.js v24.19.0 WASI run on Linux x64 compared `458754fce` with `c503b79e6`. Twelve successive jobs each allocated 6,000 objects, kept one object through a closure in a Map, and requested a host collection when available. The final exported memory size fell from 31,260,672 to 6,094,848 bytes. Both runs printed `72078 3000 3011`. This measures the size of Wasm memory at exit. Process RSS and peak live data were not measured.
+
+On 2026-12-13, twelve Promise jobs each allocated a 9 MiB Uint8Array, checked its first and last bytes for zero, wrote sentinels and retained a separate 512-byte view. The sum of the initial bytes was zero and the retained values summed to 78. On Node.js v24.19.0 WASI the final memory size fell from 115,212,288 bytes at `beb277273` to 11,665,408 bytes at `cafa41640`. Both release builds used automatic collection. The collector now preserves large blocks and counts reuse toward the next job's allocation threshold. Long synchronous calls still have no collection point.
+
+On a chain of 16,000 object keys, the median CPU time of three interleaved launches of precompiled x64 programs fell from 2,290.90 ms at `7c05fed33` to 10.22 ms at `88fa13416`. Node.js v24.19.0 took 48.83 ms including startup. Elapsed medians on the shared machine were 6,744.32, 73.30 and 206.76 ms respectively. The loop inserted a new object for each key in a WeakMap, retrieved the next key, then walked from the head to the first missing key. Each run counted 16,001 objects. This workload stresses identity lookup. Small collections still use linear search.
+
+### Replaying previously unsupported source
+
+On 2026-12-14 each revision ran the 2,394 files that had at least one unsupported execution in the full `5dbf00885` report. The native x64 baseline runner executed both applicable modes, for 3,779 executions per revision. Starting with `4b96b564b`, the harness runs as a separate script. The table measures the same file selection each time.
+
+| Revision | Output | Passed | Failed | Unsupported |
+| --- | --- | ---: | ---: | ---: |
+| `57507be4c` | `us232` | 3,280 | 121 | 378 |
+| `8b448eed3` | `us243` | 3,514 | 3 | 262 |
+| `4b6bc6b92` | `us250` | 3,608 | 3 | 168 |
+| `90b3a4b67` | `us253` | 3,656 | 1 | 122 |
+
+Run from the frozen build directory with the earlier full report in its parent. Replace `us250` with the corresponding output name. Passing the file list inside Python avoids the shell argument length limit.
+
+```sh
+python3 - <<'PY'
+import json,sys,runpy
+data=json.load(open('../test262-5dbf00885.json'))
+files=sorted({x.rsplit(" [",1)[0] for x in data["unsupported_cases"]})
+assert all("," not in name for name in files)
+sys.argv=["scripts/run_test262.py","--paths",",".join(files),"--both-modes","--jobs","4","--timeout","15","--json","../us250.json"]
+runpy.run_path(sys.argv[0],run_name="__main__")
 PY
-python3 -B scripts/limited_verification.py -- python3 -B "$d/fast/prepare.py"
-for tag in check repeat
-do
-    taskset -c 3 python3 -B scripts/limited_verification.py -- python3 -B "$d/fast/check.py" --tag "$tag"
-done
 ```
 
-The harness checks all three outputs and rotates launch order. Compare only programs with matching output. The optional `standalone-only` runner is a separate size and compatibility check. Build it after saving the timed runner, then check both self-contained images and the expected rejection of linked images.
+### Replaying the full run at `e0fc24513`
 
-#### Static runner for Linux x86-64
+Each row covers all files with at least one failure or at least one unsupported case in the specified input report. Both applicable modes are included even when only one failed. Selections overlap. Runs used the native x64 baseline runner and the same pinned revision as the full runs.
 
-A native Linux x86-64 GNU release build of `scriptw-run` selects static PIE with packed relative relocations when it detects the workspace’s default linker flags, glibc 2.36 or newer, lld with input remapping and the static system archives. This affects only the runner executable. It supports both linked and standalone images. The executable includes the C runtime, which increases its size and requires a rebuild to pick up C runtime updates.
+| Revision | Date | Input | Selection | Output | Files | Executions | Passed | Failed | Unsupported |
+| --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `8dadbb91b` | 2026-12-14 | `test262-e0fc24513` | failures | `fail257` | 240 | 457 | 450 | 7 | 0 |
+| `0b82a0783` | 2026-12-14 | `test262-e0fc24513` | failures | `fail258` | 240 | 457 | 454 | 3 | 0 |
+| `8dadbb91b` | 2026-12-14 | `test262-e0fc24513` | unsupported | `us257` | 2,499 | 3,922 | 3,813 | 1 | 108 |
+| `fb0829421` | 2026-12-14 | `us257` | unsupported | `smallus260` | 55 | 108 | 0 | 0 | 108 |
+| `81dd4c6f5` | 2026-12-14 | `test262-e0fc24513` | unsupported | `us259` | 2,499 | 3,922 | 3,813 | 1 | 108 |
+| `784caa0f8` | 2026-12-14 | `us257` | unsupported | `smallus261` | 55 | 108 | 11 | 0 | 97 |
+| `66fe7c40e` | 2026-12-14 | `smallus261` | unsupported | `smallus264` | 49 | 97 | 6 | 0 | 91 |
+| `5fe16e60b` | 2026-12-14 | `smallus264` | unsupported | `smallus265` | 46 | 91 | 8 | 0 | 83 |
+| `059b9355d` | 2026-12-14 | `smallus265` | unsupported | `smallus267` | 42 | 83 | 8 | 0 | 75 |
+| `021570857` | 2026-12-14 | `test262-e0fc24513` | unsupported | `us268` | 2,499 | 3,922 | 3,847 | 1 | 74 |
+| `8ade9e7bc` | 2026-12-14 | `smallus267` | unsupported | `smallus270` | 38 | 75 | 3 | 0 | 72 |
+| `746420422` | 2026-12-14 | `smallus270` | unsupported | `smallus273` | 36 | 72 | 6 | 0 | 66 |
+| `7f36a3229` | 2026-12-14 | `smallus273` | unsupported | `smallus279` | 33 | 66 | 10 | 0 | 56 |
+| `0f0675c38` | 2026-12-14 | `test262-e0fc24513` | failures | `fail280` | 240 | 457 | 454 | 3 | 0 |
+| `45d32ec5f` | 2026-12-14 | `smallus279` | unsupported | `smallus281` | 28 | 56 | 2 | 0 | 54 |
+| `bd65b92eb` | 2026-12-14 | `smallus281` | unsupported | `smallus286` | 27 | 54 | 0 | 0 | 54 |
+| `3ffd3f3dc` | 2026-12-14 | `test262-e0fc24513` | unsupported | `us285` | 2,499 | 3,922 | 3,867 | 1 | 54 |
+| `63a77cf02` | 2026-12-14 | `smallus281` | unsupported | `smallus287` | 27 | 54 | 0 | 0 | 54 |
+| `61fb2cd89` | 2026-12-14 | `smallus281` | unsupported | `smallus289` | 27 | 54 | 0 | 0 | 54 |
+| `0783c126f` | 2026-12-14 | `smallus281` | unsupported | `smallus291` | 27 | 54 | 0 | 0 | 54 |
 
-Other targets, custom linkers and builds missing prerequisites retain the toolchain’s normal link mode. Use `file target/release/scriptw-run` to check the result. To compare links, save each binary before the next build and use the same precompiled images for both.
+Use the earlier replay command with the input and output filenames from each row, adding the `.json` extension. For failures, replace the `files` line with the following expression.
 
-```sh
-SCRIPTW_RUN_DYNAMIC=1 python3 -B scripts/limited_verification.py -- cargo build --locked --release -p scriptw-run --bin scriptw-run
-cp target/release/scriptw-run target/release/scriptw-run-dynamic
-python3 -B scripts/limited_verification.py -- cargo build --locked --release -p scriptw-run --bin scriptw-run
-file target/release/scriptw-run target/release/scriptw-run-dynamic
+```python
+files=sorted({x["test"].rsplit(" [",1)[0] for x in data["failures"]})
 ```
 
-The explicit `cargo build-runner-static` alias requests static CRT linking from rustc on Linux x86-64. It requires the static libraries and a glibc that supports packed relative relocations.
+### Full run at `e0fc24513`
 
-#### Diagnosing launch costs and standalone size
-
-On Linux, build the diagnostic runner against the same source and feature set as the image producer. For a static comparison on the glibc and lld setup above, run these commands with `image` set to a trusted, matching `.swep` file.
+The full pinned Test262 run at `e0fc24513` finished on 2026-12-14. The frozen compiler ran 53,616 files in 8,980 seconds with a 10-second timeout per stage. Of 102,994 executions, **98,624 passed, 448 failed and 3,922 explicitly reported unsupported dynamic evaluation**. That is 3,315 more passes than at `5dbf00885`. Failures included 218 Atomics executions, 41 missing early errors and one runtime timeout. The unsupported count grew by 143 as more cases reached dynamic source evaluation, including 72 ShadowRealm executions and 64 eval-code executions. This run predates prepared strings, cooperative agents and subsequent class, parser and runtime changes.
 
 ```sh
-python3 -B scripts/limited_verification.py -- cargo rustc --release --locked -p scriptw-run --example launch_profile -- -C target-feature=+crt-static -C link-arg=-Wl,-z,pack-relative-relocs
-python3 -B scripts/limited_verification.py -- target/release/examples/launch_profile "$image"
+ulimit -c 0
+mkdir -p "$TMPDIR/test262-e0fc24513"
+export TMPDIR="$TMPDIR/test262-e0fc24513"
+python3 scripts/run_test262.py --paths . --both-modes --jobs 8 --timeout 10 --json results.json >report 2>progress
 ```
 
-The program keeps stdout intact and prints a tab-separated report on stderr after dropping the runtime. CPU time, minor faults, allocation calls and requested bytes are phase deltas. Live bytes and the high-water mark are process totals. These counters include the profiler's own Rust allocations and exclude memory mappings and managed Wasm objects. The first interval starts at process creation. The last ends before the report and process exit. Use the ordinary runner for end-to-end comparisons.
+### Full run at `5dbf00885`
 
-To trace standalone size, set `source_file` to the input and `aot` to the pinned wtime executable from the next section. Use a distinct output directory per invocation. The sidecar names surviving functions and records direct calls, function references, signatures and data uses. The Python tool uses GNU `readelf` to match wtime's DWARF line ranges to Wasm byte offsets.
+The frozen compiler ran 53,616 files in 6,207 seconds. Of 102,994 executions, **95,309 passed, 3,906 failed and 3,779 explicitly reported unsupported dynamic evaluation**. That is 4,616 more passes than at `75e76701c`. Failures included 41 runtime timeouts, 438 missing early errors and no Wasm validation failures. The largest groups were `intl402/DateTimeFormat` (482 failures), `language/expressions` (405) and `staging/sm` (273). This run predates subsequent locale, Math, syntax, reflection, collection, tail-call and source compilation changes.
 
 ```sh
-out=$(mktemp -d target/size-map.XXXXXX)
-SCRIPTW_WASI_MAP_PATH="$out/map.tsv" python3 -B scripts/limited_verification.py -- target/release/scriptw --jobs 1 build wasi "$source_file" -o "$out/app.wasm"
-python3 -B scripts/limited_verification.py -- "$aot" "$out/app.wasm" --backend x64 --opt-size -o "$out/app"
-python3 -B scripts/limited_verification.py -- "$aot" "$out/app.wasm" --backend x64 --opt-size --debug-info -o "$out/debug"
-python3 -B scripts/limited_verification.py -- python3 -B scripts/wasi-size-map.py "$out/app.wasm" "$out/map.tsv" --native "$out/app" "$out/debug" > "$out/map.json"
+ulimit -c 0
+export TMPDIR="$PWD/tmp"
+python3 scripts/run_test262.py --paths . --both-modes --jobs 8 --timeout 3 --json results.json >report 2>progress
 ```
 
-Omit `--native` and its arguments for a Wasm-only report. Count only the ordinary executable for deployment. Unassigned text and bytes outside text remain visible. Direct references alone cannot prove that a function is dead. Keep the module and sidecar together, since subsequent transformations such as Binaryen can change every function index.
+### Full run at `75e76701c`
 
-#### Standalone WASI launch comparison
-
-Use the same JavaScript, Node references and Porffor executables as above. Scriptw emits Wasm. The [wtime v0.15.0 AOT tool](https://github.com/mewhhaha/wtime/tree/2fe6f4850de0eab6749ca071e729f93364f92e9d/tools/wtime-aot) can precompile eligible WASI modules to standalone Linux x86-64 commands. Run the following in a checkout with the release Scriptw CLI built. For example, set `source_file` to `$d/porffor/scriptw/vary-objects/input.js`.
-
-The [December 12 launch archive](docs/rust-rewrite/assets/local-20261212/porffor-wasi.json.xz) and [December 13 edge archive](docs/rust-rewrite/assets/local-20261213/porffor-size.json.xz) used the earlier wtime revision `dd42e745d32f1d63ec9139d58401c9d80f8826b3`. To reproduce those measurements, use that commit in the checkout command and the corresponding Scriptw build from the archive. Regenerate precompiled images whenever you change the host revision.
+The frozen compiler ran 53,616 files in 4,768 seconds. Of 102,994 executions, **90,693 passed, 8,534 failed and 3,767 explicitly reported unsupported dynamic evaluation**. That is 3,573 more passes than at `1f6fe7cfb`. Failures included 17 runtime timeouts, 438 missing early errors and no Wasm validation failures. The largest groups were `intl402/Temporal` (2,788 failures), `intl402/NumberFormat` (500) and `intl402/DateTimeFormat` (488). This run predates the later class, Uint8Array, calendar, named time zone and locale changes.
 
 ```sh
-(
-set -eu
-out=$(mktemp -d target/wasi-launch.XXXXXX)
-git clone --quiet https://github.com/mewhhaha/wtime.git "$out/wtime"
-git -C "$out/wtime" checkout --quiet 2fe6f4850de0eab6749ca071e729f93364f92e9d
-tool="$out/wtime/tools/wtime-aot"
-python3 -B scripts/limited_verification.py -- cargo build --locked --release --manifest-path "$tool/Cargo.toml" --target-dir "$tool/target"
-python3 -B scripts/limited_verification.py -- ./target/release/scriptw --jobs 1 build wasi "$source_file" -o "$out/command.wasm"
-command_path=$(python3 -B scripts/limited_verification.py -- "$tool/target/release/wtime-aot" build "$out/command.wasm" --backend x64 --jobs 1 --cache "$out/cache")
-taskset -c 3 python3 -B scripts/limited_verification.py -- "$command_path"
+ulimit -c 0
+export TMPDIR="$PWD/tmp"
+python3 scripts/run_test262.py --paths . --both-modes --jobs 8 --timeout 3 --json results.json >report 2>progress
+```
+
+### Full run at `1f6fe7cfb`
+
+The frozen compiler ran 53,616 files in 3,734 seconds. Of 102,994 executions, **87,120 passed, 12,182 failed and 3,692 explicitly reported unsupported dynamic evaluation**. That is 6,703 more passes than at `b98e7057e`. Failures included 16 runtime timeouts, 615 missing early errors and no Wasm validation failures. The largest groups were `intl402/Temporal` (2,788 failures) and `language/expressions/dynamic-import` (1,181). This run predates the template, string, error, resource and module changes below.
+
+```sh
+ulimit -c 0
+export TMPDIR="$PWD/tmp"
+python3 scripts/run_test262.py --paths . --both-modes --jobs 8 --timeout 3 --json results.json >report 2>progress
+```
+
+### Full run at `b98e7057e`
+
+The frozen compiler ran 53,616 files in 2,696 seconds. Of 102,994 executions, **80,417 passed, 18,904 failed and 3,673 explicitly reported unsupported dynamic evaluation**. That is 11,721 more passes than at `6fabed4fd`. The failures include 23 runtime timeouts, 1,383 missing early errors and 0 Wasm validation failures. The largest groups were `intl402/Temporal` (3,922 failures) and `built-ins/RegExp` (3,198). This run includes the ISO Temporal, Date and Promise changes and predates the RegExp and identifier work.
+
+```sh
+ulimit -c 0
+export TMPDIR="$PWD/tmp"
+python3 scripts/run_test262.py --paths . --both-modes --jobs 8 --timeout 3 --json results.json >report 2>progress
+```
+
+### Full run at `6fabed4fd`
+
+The frozen compiler ran 53,616 files in 1,681 seconds. Of 102,994 executions, **68,696 passed, 30,627 failed and 3,671 explicitly reported unsupported dynamic evaluation**. That is 17,525 more passes than at `f854dd815`. There were 42 runtime timeouts, 1,383 missing early errors and no Wasm validation failures. The largest failure groups were Temporal (13,268 across `built-ins` and `intl402`) and `built-ins/RegExp` (3,198). The run predates the Date and Temporal implementations below.
+
+```sh
+ulimit -c 0
+export TMPDIR="$PWD/tmp"
+python3 scripts/run_test262.py --paths . --both-modes --jobs 8 --timeout 3 --json results.json >report 2>progress
+```
+
+### Full run at `f854dd815`
+
+The frozen compiler ran 53,616 files in 2,463 seconds. Of 102,994 executions, **51,171 passed, 48,182 failed and 3,641 explicitly reported unsupported dynamic evaluation**. That is 9,355 more passes than at `5948b5da9`. The failures include 81 runtime timeouts, eight Wasm validation failures and 1,412 missing early errors. Temporal accounts for 13,268 failures across `built-ins` and `intl402`.
+
+```sh
+ulimit -c 0
+export TMPDIR="$PWD/tmp"
+python3 scripts/run_test262.py --paths . --both-modes --jobs 8 --timeout 3 --json results.json >report 2>progress
+```
+
+### Targeted runs after `f854dd815`
+
+These results cover later commits. The eight validation failures all came from `yield` in computed class field names. The replay used the full report saved as `build/test262-f854dd815.json`. The `Reflect.set` tests follow the pinned receiver rules, including a case where Node.js v24.19.0 coerces a value that the pinned tests require leaving untouched. For Date setters whose arguments mutate the receiver, the compiler follows the pinned order of coercion and field access, which also differs from that Node.js version.
+
+| Revision | Completed | Selection | Files | Executions | Passed | Failed | Unsupported |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `aedf1ade2` | 2026-12-13 | Synchronous generators and yield | 703 | 1,347 | 1,301 | 0 | 46 |
+| `19d77bd12` | 2026-12-13 | Async generators | 995 | 1,944 | 1,909 | 0 | 35 |
+| `19d77bd12` | 2026-12-13 | Async functions and await | 207 | 374 | 359 | 0 | 15 |
+| `85c3b467d` | 2026-12-13 | for…of | 751 | 1,442 | 1,412 | 7 | 23 |
+| `2ac082fb5` | 2026-12-13 | for await…of | 1,234 | 2,431 | 2,431 | 0 | 0 |
+| `cc353f62f` | 2026-12-13 | Arguments and with | 444 | 642 | 618 | 2 | 22 |
+| `2bfff781c` | 2026-12-13 | Map, Set, WeakMap and WeakSet | 813 | 1,620 | 1,608 | 0 | 12 |
+| `8a684e619` | 2026-12-13 | Object and Reflect defineProperty | 1,143 | 2,274 | 2,214 | 54 | 6 |
+| `ad06dc645` | 2026-12-13 | Class element syntax | 502 | 1,004 | 1,004 | 0 | 0 |
+| `ad06dc645` | 2026-12-13 | All AOT errors at f854dd815 | 4 | 8 | 8 | 0 | 0 |
+| `a2bfc025f` | 2026-12-13 | WeakRef, BigInt views and typed array internals | 406 | 786 | 770 | 2 | 14 |
+| `a2bfc025f` | 2026-12-13 | Typed array slice and subarray | 159 | 318 | 304 | 0 | 14 |
+| `cc353f62f` | 2026-12-13 | TypedArray | 1,453 | 2,890 | 886 | 1,806 | 198 |
+| `e616987bb` | 2026-12-13 | TypedArray | 1,453 | 2,890 | 2,282 | 410 | 198 |
+| `93e937cce` | 2026-12-13 | TypedArray | 1,453 | 2,890 | 2,686 | 6 | 198 |
+| `e42baeeb7` | 2026-12-13 | TypedArray | 1,453 | 2,890 | 2,692 | 0 | 198 |
+| `e42baeeb7` | 2026-12-13 | Array.prototype | 2,812 | 5,585 | 2,365 | 3,078 | 142 |
+| `ee89643f0` | 2026-12-13 | Array.prototype | 2,812 | 5,585 | 4,706 | 737 | 142 |
+| `503c3ab8c` | 2026-12-13 | Array copying and unscopables | 274 | 547 | 521 | 14 | 12 |
+| `229ee18a6` | 2026-12-13 | Array copies, callbacks and propertyIsEnumerable | 1,056 | 2,097 | 2,055 | 0 | 42 |
+| `dc8df8818` | 2026-12-13 | Array and TypedArray sorting | 123 | 245 | 229 | 0 | 16 |
+| `dc8df8818` | 2026-12-13 | Array length, indexOf and lastIndexOf | 430 | 858 | 814 | 30 | 14 |
+| `a1869ef1a` | 2026-12-13 | Array.prototype | 2,812 | 5,585 | 5,411 | 32 | 142 |
+| `a1869ef1a` | 2026-12-13 | Array length, indexOf and lastIndexOf | 430 | 858 | 844 | 0 | 14 |
+| `a1869ef1a` | 2026-12-13 | TypedArray | 1,453 | 2,890 | 2,692 | 0 | 198 |
+| `76b9a5fc8` | 2026-12-13 | Array.prototype.flat and flatMap | 43 | 85 | 85 | 0 | 0 |
+| `76b9a5fc8` | 2026-12-13 | Object and Array string tags, unbound array methods | 53 | 106 | 76 | 28 | 2 |
+| `a960591a3` | 2026-12-13 | Object and Array string tags, unbound array methods | 53 | 106 | 104 | 0 | 2 |
+| `a960591a3` | 2026-12-13 | Array.prototype | 2,812 | 5,585 | 5,443 | 0 | 142 |
+| `a960591a3` | 2026-12-13 | Iterator | 654 | 1,308 | 36 | 1,266 | 6 |
+| `4da76260a` | 2026-12-13 | Iterator.from, constructor and prototype | 37 | 74 | 74 | 0 | 0 |
+| `4da76260a` | 2026-12-13 | Iterator.from and eager consumers | 254 | 508 | 508 | 0 | 0 |
+| `db1a16928` | 2026-12-13 | Lazy Iterator helpers and concat | 294 | 588 | 588 | 0 | 0 |
+| `6fabed4fd` | 2026-12-13 | Iterator | 654 | 1,308 | 1,302 | 0 | 6 |
+| `6fabed4fd` | 2026-12-13 | Date, including Annex B | 618 | 1,236 | 154 | 1,076 | 6 |
+| `7dddafd54` | 2026-12-13 | Date, including Annex B | 618 | 1,236 | 1,206 | 24 | 6 |
+| `b24c2d78a` | 2026-12-13 | Instant construction and conversion | 47 | 94 | 94 | 0 | 0 |
+| `b24c2d78a` | 2026-12-13 | Instant rounding, comparison, parsing and formatting | 198 | 396 | 384 | 12 | 0 |
+| `beae8011a` | 2026-12-13 | ISO zoned getters and Instant conversions | 127 | 254 | 240 | 14 | 0 |
+| `beae8011a` | 2026-12-13 | Instant rounding, comparison, parsing and formatting | 198 | 396 | 390 | 6 | 0 |
+| `beae8011a` | 2026-12-13 | Duration and Instant addition and subtraction | 595 | 1,190 | 16 | 1,174 | 0 |
+| `ef13e80e3` | 2026-12-13 | Duration and Instant addition and subtraction | 595 | 1,190 | 422 | 768 | 0 |
+| `ef13e80e3` | 2026-12-13 | Instant rounding, comparison, parsing and formatting | 198 | 396 | 394 | 2 | 0 |
+| `7ba013da0` | 2026-12-13 | Duration and Instant addition and subtraction | 595 | 1,190 | 632 | 558 | 0 |
+| `9762c8745` | 2026-12-13 | Duration and Instant addition and subtraction | 595 | 1,190 | 762 | 428 | 0 |
+| `53dfb45ab` | 2026-12-13 | Duration and Instant addition and subtraction | 595 | 1,190 | 922 | 268 | 0 |
+| `53dfb45ab` | 2026-12-13 | PlainDate, PlainDateTime and PlainTime | 1,918 | 3,836 | 36 | 3,800 | 0 |
+| `4824886b7` | 2026-12-13 | PlainDate, PlainDateTime and PlainTime | 1,918 | 3,836 | 1,544 | 2,292 | 0 |
+| `4824886b7` | 2026-12-13 | ISO zoned getters and Instant conversions | 127 | 254 | 252 | 2 | 0 |
+| `4824886b7` | 2026-12-13 | Instant rounding, comparison, parsing and formatting | 198 | 396 | 396 | 0 | 0 |
+| `4824886b7` | 2026-12-13 | Duration and Instant addition and subtraction | 595 | 1,190 | 948 | 242 | 0 |
+| `4824886b7` | 2026-12-13 | Date, including Annex B | 618 | 1,236 | 1,222 | 8 | 6 |
+| `4824886b7` | 2026-12-13 | PlainDate, PlainDateTime and PlainTime addition and subtraction | 225 | 450 | 36 | 414 | 0 |
+| `c6dd9738a` | 2026-12-13 | PlainDate, PlainDateTime and PlainTime addition and subtraction | 225 | 450 | 450 | 0 | 0 |
+| `c6dd9738a` | 2026-12-13 | ISO zoned getters and Instant conversions | 127 | 254 | 254 | 0 | 0 |
+| `a436da51d` | 2026-12-13 | Plain conversions and comparisons | 420 | 840 | 772 | 68 | 0 |
+| `a436da51d` | 2026-12-13 | Temporal since and until across five types | 857 | 1,714 | 52 | 1,662 | 0 |
+| `45563d122` | 2026-12-13 | Temporal since and until across five types | 857 | 1,714 | 1,324 | 390 | 0 |
+| `45563d122` | 2026-12-13 | Duration and Instant addition and subtraction | 595 | 1,190 | 948 | 242 | 0 |
+| `1f2748208` | 2026-12-13 | Plain conversions and comparisons | 420 | 840 | 828 | 12 | 0 |
+| `1f2748208` | 2026-12-13 | Instant rounding, comparison, parsing and formatting | 198 | 396 | 396 | 0 | 0 |
+| `fe5fd3064` | 2026-12-13 | Plain rounding and formatting | 194 | 388 | 388 | 0 | 0 |
+| `05b977066` | 2026-12-13 | Plain conversions and comparisons | 420 | 840 | 840 | 0 | 0 |
+| `05b977066` | 2026-12-13 | PlainMonthDay and PlainYearMonth | 708 | 1,416 | 902 | 514 | 0 |
+| `05b977066` | 2026-12-13 | Plain rounding and formatting | 194 | 388 | 388 | 0 | 0 |
+| `05b977066` | 2026-12-13 | PlainDate, PlainDateTime and PlainTime addition and subtraction | 225 | 450 | 450 | 0 | 0 |
+| `05b977066` | 2026-12-13 | ISO zoned getters and Instant conversions | 127 | 254 | 254 | 0 | 0 |
+| `7174e43f2` | 2026-12-13 | PlainMonthDay and PlainYearMonth | 708 | 1,416 | 1,312 | 104 | 0 |
+| `8c67ae0e6` | 2026-12-13 | Plain field, calendar and clock updates | 226 | 452 | 448 | 4 | 0 |
+| `8c67ae0e6` | 2026-12-13 | Plain conversions and comparisons | 420 | 840 | 840 | 0 | 0 |
+| `32c2e9ab1` | 2026-12-13 | Temporal.Now | 66 | 132 | 132 | 0 | 0 |
+| `32c2e9ab1` | 2026-12-13 | Plain field, calendar and clock updates | 226 | 452 | 452 | 0 | 0 |
+| `03c1b5eed` | 2026-12-13 | PlainMonthDay and PlainYearMonth | 708 | 1,416 | 1,412 | 4 | 0 |
+| `e07361cb4` | 2026-12-13 | PlainMonthDay and PlainYearMonth | 708 | 1,416 | 1,416 | 0 | 0 |
+| `e07361cb4` | 2026-12-13 | Duration and Instant addition and subtraction | 595 | 1,190 | 1,008 | 182 | 0 |
+| `3ba522680` | 2026-12-13 | Duration rounding | 126 | 252 | 224 | 28 | 0 |
+| `bb7e779e4` | 2026-12-13 | Number decimal formatting | 48 | 96 | 30 | 66 | 0 |
+| `b391e9aac` | 2026-12-13 | Number decimal formatting | 48 | 96 | 96 | 0 | 0 |
+| `b391e9aac` | 2026-12-13 | Duration and Instant addition and subtraction | 595 | 1,190 | 1,190 | 0 | 0 |
+| `b256cf602` | 2026-12-13 | Temporal differences across five types | 857 | 1,714 | 1,672 | 42 | 0 |
+| `b256cf602` | 2026-12-13 | ZonedDateTime | 901 | 1,802 | 872 | 930 | 0 |
+| `f778ac1ff` | 2026-12-13 | ZonedDateTime | 901 | 1,802 | 1,618 | 184 | 0 |
+| `69660847c` | 2026-12-13 | ZonedDateTime | 901 | 1,802 | 1,744 | 58 | 0 |
+| `69660847c` | 2026-12-13 | Temporal differences across five types | 857 | 1,714 | 1,714 | 0 | 0 |
+| `a86e0c14f` | 2026-12-13 | All built-ins/Temporal | 4,605 | 9,210 | 9,144 | 66 | 0 |
+| `d45318381` | 2026-12-13 | Promise and AggregateError | 757 | 1,508 | 1,414 | 88 | 6 |
+| `0d17edf67` | 2026-12-13 | PlainDate and PlainDateTime toZonedDateTime | 75 | 150 | 150 | 0 | 0 |
+| `0d17edf67` | 2026-12-13 | All built-ins/Temporal | 4,605 | 9,210 | 9,210 | 0 | 0 |
+| `b98e7057e` | 2026-12-13 | Promise and AggregateError | 757 | 1,508 | 1,502 | 0 | 6 |
+| `e11707259` | 2026-12-13 | RegExp metadata, test and escaping | 202 | 404 | 304 | 90 | 10 |
+| `8f30eb105` | 2026-12-13 | RegExp and String matching and search | 451 | 902 | 752 | 138 | 12 |
+| `6d13ac8fa` | 2026-12-13 | RegExp and String matching and search | 451 | 902 | 882 | 8 | 12 |
+| `6d13ac8fa` | 2026-12-13 | Date, including Annex B | 618 | 1,236 | 1,230 | 0 | 6 |
+| `963abb7d4` | 2026-12-13 | Seven Unicode property files | 7 | 14 | 0 | 14 | 0 |
+| `012e99542` | 2026-12-13 | Seven Unicode property files | 7 | 14 | 14 | 0 | 0 |
+| `012e99542` | 2026-12-13 | Function apply, bind and Reflect calls | 167 | 326 | 217 | 46 | 63 |
+| `86fa76b13` | 2026-12-13 | RegExp Unicode property escapes | 613 | 1,226 | 1,178 | 48 | 0 |
+| `098d70192` | 2026-12-13 | Function apply, bind and Reflect calls | 167 | 326 | 263 | 0 | 63 |
+| `098d70192` | 2026-12-13 | RegExp and String matching and search | 451 | 902 | 890 | 0 | 12 |
+| `ec2a57049` | 2026-12-13 | String and RegExp split and matchAll | 232 | 464 | 456 | 3 | 5 |
+| `524615852` | 2026-12-13 | String and RegExp split and matchAll | 232 | 464 | 458 | 0 | 6 |
+| `b9059151f` | 2026-12-13 | String and RegExp replacements | 170 | 336 | 81 | 251 | 4 |
+| `f16e9385a` | 2026-12-13 | RegExp Unicode property escapes | 613 | 1,226 | 1,226 | 0 | 0 |
+| `0c4ba6f56` | 2026-12-13 | String and RegExp replacements | 170 | 336 | 332 | 0 | 4 |
+| `0c4ba6f56` | 2026-12-13 | JavaScript identifiers | 268 | 535 | 521 | 14 | 0 |
+| `0c4ba6f56` | 2026-12-13 | RegExp literals, names, modifiers and Unicode sets | 460 | 920 | 442 | 432 | 46 |
+| `5af0d5c15` | 2026-12-13 | JavaScript identifiers | 268 | 535 | 535 | 0 | 0 |
+| `351741290` | 2026-12-13 | RegExp literals, names, modifiers and Unicode sets | 460 | 920 | 774 | 100 | 46 |
+| `8a6514faa` | 2026-12-13 | RegExp literals, names, modifiers and Unicode sets | 460 | 920 | 802 | 72 | 46 |
+| `ba0cdd158` | 2026-12-13 | RegExp literals, names, modifiers and Unicode sets | 460 | 920 | 806 | 68 | 46 |
+| `985166757` | 2026-12-13 | RegExp literals, names, modifiers and Unicode sets | 460 | 920 | 872 | 2 | 46 |
+| `985166757` | 2026-12-13 | Lookbehind and named captures | 18 | 36 | 0 | 36 | 0 |
+| `a763fa324` | 2026-12-13 | RegExp literals, names, modifiers and Unicode sets | 460 | 920 | 874 | 0 | 46 |
+| `a763fa324` | 2026-12-13 | Lookbehind and named captures | 18 | 36 | 36 | 0 | 0 |
+| `a763fa324` | 2026-12-13 | RegExp built-ins and literals | 2,119 | 4,236 | 4,106 | 66 | 64 |
+| `a763fa324` | 2026-12-13 | Top-level RegExp files | 488 | 976 | 904 | 66 | 6 |
+| `7c86c697d` | 2026-12-13 | Top-level RegExp files | 488 | 976 | 970 | 0 | 6 |
+| `6b37e4626` | 2026-12-13 | RegExp built-ins and literals | 2,119 | 4,236 | 4,172 | 0 | 64 |
+| `6b37e4626` | 2026-12-13 | Temporal Gregorian, Buddhist, Japanese and ROC filenames | 448 | 896 | 0 | 896 | 0 |
+| `3e6180f3c` | 2026-12-13 | Temporal Gregorian, Buddhist, Japanese and ROC filenames | 448 | 896 | 670 | 226 | 0 |
+| `056f6a84d` | 2026-12-13 | Temporal Gregorian, Buddhist, Japanese and ROC filenames | 448 | 896 | 846 | 50 | 0 |
+| `cadcd0ac1` | 2026-12-13 | Temporal Gregorian, Buddhist, Japanese and ROC filenames | 448 | 896 | 894 | 2 | 0 |
+| `264a2e831` | 2026-12-13 | Temporal Gregorian, Buddhist, Japanese and ROC filenames | 448 | 896 | 894 | 2 | 0 |
+| `264a2e831` | 2026-12-13 | All built-ins/Temporal | 4,605 | 9,210 | 9,200 | 10 | 0 |
+| `264a2e831` | 2026-12-13 | All Atomics | 389 | 778 | 0 | 778 | 0 |
+| `c415d457d` | 2026-12-13 | All Atomics | 389 | 778 | 370 | 408 | 0 |
+| `cc75b5125` | 2026-12-13 | All Atomics | 389 | 778 | 554 | 224 | 0 |
+| `cc75b5125` | 2026-12-13 | Function.prototype.toString | 80 | 160 | 14 | 136 | 10 |
+| `74ddf3693` | 2026-12-13 | All built-ins/Temporal | 4,605 | 9,210 | 9,210 | 0 | 0 |
+| `74ddf3693` | 2026-12-13 | Temporal Gregorian, Buddhist, Japanese and ROC filenames | 448 | 896 | 894 | 2 | 0 |
+| `bf43aee7e` | 2026-12-13 | Function.prototype.toString | 80 | 160 | 146 | 4 | 10 |
+| `2b01c6b66` | 2026-12-13 | Function.prototype.toString | 80 | 160 | 148 | 2 | 10 |
+| `2b01c6b66` | 2026-12-13 | Annex B String, escapes and URI codecs | 319 | 638 | 170 | 468 | 0 |
+| `406d16f69` | 2026-12-13 | Function.prototype.toString | 80 | 160 | 150 | 0 | 10 |
+| `9b757c76d` | 2026-12-13 | Annex B String, escapes and URI codecs | 319 | 638 | 416 | 222 | 0 |
+| `9b757c76d` | 2026-12-13 | String and Annex B String | 1,334 | 2,665 | 2,055 | 576 | 34 |
+| `3359da21e` | 2026-12-13 | Annex B String, escapes and URI codecs | 319 | 638 | 626 | 12 | 0 |
+| `3359da21e` | 2026-12-13 | IsHTMLDDA files | 42 | 84 | 28 | 56 | 0 |
+| `7cef0fe9d` | 2026-12-13 | IsHTMLDDA files | 42 | 84 | 76 | 6 | 2 |
+| `7cef0fe9d` | 2026-12-13 | Annex B String, escapes and URI codecs | 319 | 638 | 638 | 0 | 0 |
+| `1f6fe7cfb` | 2026-12-13 | Replay template lexer failures | 90 | 167 | 0 | 167 | 0 |
+| `d422385ad` | 2026-12-13 | Replay template lexer failures | 90 | 167 | 99 | 49 | 19 |
+| `d422385ad` | 2026-12-13 | Template literals, tagged templates and String.raw | 114 | 222 | 110 | 98 | 14 |
+| `a24e87bfb` | 2026-12-13 | Template literals, tagged templates and String.raw | 114 | 222 | 206 | 2 | 14 |
+| `2092ce81a` | 2026-12-13 | String and Annex B String | 1,334 | 2,665 | 2,465 | 166 | 34 |
+| `7c607a4e4` | 2026-12-13 | Default and localized string casing | 119 | 238 | 230 | 0 | 8 |
+| `bb1142ef5` | 2026-12-13 | For-in, Object.create, defineProperties and boxed strings | 1,073 | 2,114 | 2,041 | 44 | 29 |
+| `2fe061818` | 2026-12-13 | For-in, Object.create, defineProperties and boxed strings | 1,073 | 2,114 | 2,085 | 0 | 29 |
+| `624e14500` | 2026-12-13 | String and Annex B String | 1,334 | 2,665 | 2,631 | 0 | 34 |
+| `60d2f578d` | 2026-12-13 | Error, NativeErrors, SuppressedError and AggregateError | 234 | 468 | 438 | 6 | 24 |
+| `b20c37e36` | 2026-12-13 | Resource stacks, AsyncIteratorPrototype, SuppressedError and using declarations | 410 | 806 | 564 | 228 | 14 |
+| `a863afcac` | 2026-12-13 | Error, NativeErrors, SuppressedError and AggregateError | 234 | 468 | 444 | 0 | 24 |
+| `a863afcac` | 2026-12-13 | Resource stacks, AsyncIteratorPrototype, SuppressedError and using declarations | 410 | 806 | 787 | 5 | 14 |
+| `862fb43c4` | 2026-12-13 | Dynamic import, module code and imports | 1,733 | 2,637 | 1,033 | 1,586 | 18 |
+| `93a154540` | 2026-12-13 | Resource stacks, AsyncIteratorPrototype, SuppressedError and using declarations | 410 | 806 | 792 | 0 | 14 |
+| `16fbf1b49` | 2026-12-13 | Dynamic import, module code and imports | 1,733 | 2,637 | 2,496 | 75 | 66 |
+| `16fbf1b49` | 2026-12-13 | Deferred imports and module namespaces | 146 | 152 | 134 | 18 | 0 |
+| `025e577fc` | 2026-12-13 | Import attributes, bytes and deferred namespace objects | 50 | 71 | 71 | 0 | 0 |
+| `a13c56dc8` | 2026-12-13 | Deferred imports and module namespaces | 146 | 152 | 145 | 7 | 0 |
+| `ce83c7332` | 2026-12-13 | Top-level await, deferred imports and module namespaces | 397 | 405 | 399 | 6 | 0 |
+| `ede9de387` | 2026-12-13 | Dynamic import, module code and imports | 1,733 | 2,637 | 2,554 | 17 | 66 |
+| `0c855cb18` | 2026-12-13 | Top-level await, deferred imports and module namespaces | 397 | 405 | 405 | 0 | 0 |
+| `0c855cb18` | 2026-12-13 | Dynamic import, module code and imports | 1,733 | 2,637 | 2,559 | 12 | 66 |
+| `522de7a4e` | 2026-12-13 | Source-phase imports, source objects and ambiguous exports | 23 | 26 | 26 | 0 | 0 |
+| `522de7a4e` | 2026-12-13 | Dynamic import, module code and imports | 1,733 | 2,637 | 2,539 | 32 | 66 |
+| `00cb54a0a` | 2026-12-13 | Dynamic import, module code and imports | 1,733 | 2,637 | 2,571 | 0 | 66 |
+| `522de7a4e` | 2026-12-13 | Array.from, Array.of and Array.fromAsync | 158 | 308 | 53 | 251 | 4 |
+| `aefed37d1` | 2026-12-13 | Array.from, Array.of and Array.fromAsync | 158 | 308 | 304 | 0 | 4 |
+| `75e76701c` | 2026-12-13 | Array.from, Array.of and Array.fromAsync | 158 | 308 | 304 | 0 | 4 |
+| `75e76701c` | 2026-12-13 | Array.fromAsync | 95 | 186 | 186 | 0 | 0 |
+| `75e76701c` | 2026-12-13 | Seven non-ISO calendars | 605 | 1,210 | 0 | 1,210 | 0 |
+| `fd6ced6c3` | 2026-12-13 | Seven non-ISO calendars | 605 | 1,210 | 1,210 | 0 | 0 |
+| `25962e5da` | 2026-12-13 | Previous seven calendars and Umm al-Qura | 686 | 1,372 | 1,372 | 0 | 0 |
+| `656209fb5` | 2026-12-13 | Hebrew, Chinese and Dangi | 279 | 558 | 404 | 154 | 0 |
+| `c3b9d6baa` | 2026-12-13 | Hebrew, Chinese and Dangi | 279 | 558 | 536 | 22 | 0 |
+| `cd64a63ab` | 2026-12-13 | Intl Temporal month-day | 90 | 180 | 86 | 94 | 0 |
+| `f2d7ebfdd` | 2026-12-13 | Intl Temporal month-day | 90 | 180 | 140 | 40 | 0 |
+| `f2d7ebfdd` | 2026-12-13 | Hebrew, Chinese and Dangi | 279 | 558 | 558 | 0 | 0 |
+| `d4622abcb` | 2026-12-13 | Intl Temporal | 2,029 | 4,058 | 3,566 | 492 | 0 |
+| `d83378a7b` | 2026-12-13 | Hebrew, Chinese and Dangi | 279 | 558 | 558 | 0 | 0 |
+| `d83378a7b` | 2026-12-13 | Intl Temporal month-day | 90 | 180 | 152 | 28 | 0 |
+| `78c0171d9` | 2026-12-13 | Class definitions and subclasses | 246 | 491 | 463 | 6 | 22 |
+| `7a295139c` | 2026-12-13 | Class definitions and subclasses | 246 | 491 | 469 | 0 | 22 |
+| `18ed33113` | 2026-12-13 | Class declarations and expressions before derived constructor work | 8,426 | 16,689 | 16,007 | 257 | 425 |
+| `6357cdfdf` | 2026-12-13 | Uint8Array | 70 | 140 | 140 | 0 | 0 |
+| `f5dd24a94` | 2026-12-13 | Replay of international Temporal failures at d4622abcb | 246 | 492 | 222 | 270 | 0 |
+| `8fe96c3c9` | 2026-12-13 | Intl namespace and international ZonedDateTime | 649 | 1,298 | 1,138 | 160 | 0 |
+| `f23db3b90` | 2026-12-13 | Non-formatting failures from the f5dd24a94 replay | 49 | 98 | 98 | 0 | 0 |
+| `f23db3b90` | 2026-12-13 | Named time zone and era CI selection | 8 | 16 | 16 | 0 | 0 |
+| `f5dd24a94` | 2026-12-13 | Built-in Temporal | 4,605 | 9,210 | 9,210 | 0 | 0 |
+| `f23db3b90` | 2026-12-13 | International Temporal | 2,029 | 4,058 | 3,882 | 176 | 0 |
+| `a432e7588` | 2026-12-13 | Locale construction and canonical tag lists | 228 | 456 | 292 | 162 | 2 |
+| `e975eeec4` | 2026-12-13 | Built-in and international Temporal | 6,634 | 13,268 | 13,096 | 172 | 0 |
+| `0e7afba99` | 2026-12-13 | Locale data and canonical tag lists | 228 | 456 | 448 | 6 | 2 |
+| `07fe61a11` | 2026-12-13 | Collator and locale-aware string methods | 151 | 302 | 294 | 2 | 6 |
+| `167ae3687` | 2026-12-13 | Locale, Collator, String, NumberFormat, Number and BigInt | 581 | 1,162 | 1,152 | 4 | 6 |
+| `5dbf00885` | 2026-12-13 | Same Intl selection with compressed locale data | 581 | 1,162 | 1,152 | 4 | 6 |
+| `eddb9c1b7` | 2026-12-13 | DateTimeFormat, Date and seven Temporal locale methods | 352 | 704 | 700 | 2 | 2 |
+| `6ce6cf8df` | 2026-12-13 | Date and Temporal locale selection above with ListFormat | 433 | 866 | 862 | 0 | 4 |
+| `0e2c2a2cb` | 2026-12-13 | Intl constructors, number, date, time, duration and locale methods | 1,259 | 2,518 | 2,504 | 0 | 14 |
+| `069fb555e` | 2026-12-13 | DisplayNames | 57 | 114 | 108 | 0 | 6 |
+| `3da77db8b` | 2026-12-13 | Complete intl402 subtree with Temporal and segmentation | 3,382 | 6,764 | 6,728 | 6 | 30 |
+| `23d764fe2` | 2026-12-13 | Math including exact summation and Float16 rounding | 327 | 654 | 654 | 0 | 0 |
+| `23d764fe2` | 2026-12-13 | Literals, assignments, arrows, objects, remainder and super references | 3,506 | 6,572 | 6,430 | 0 | 142 |
+| `3c411d4db` | 2026-12-13 | Complete intl402 subtree after forwarding array locale arguments | 3,382 | 6,764 | 6,734 | 0 | 30 |
+| `fd973eae6` | 2026-12-13 | Object, Proxy, Reflect, instanceof and legacy Object and Proxy cases | 4,019 | 7,992 | 7,899 | 6 | 87 |
+| `e38053bcd` | 2026-12-13 | Annex B language, assignment targets, if, switch and comments | 1,401 | 1,944 | 1,351 | 22 | 571 |
+| `fc67ce55f` | 2026-12-13 | Legacy RegExp, optional chains, operators, block scopes, whitespace, comments and Annex B statements | 462 | 893 | 839 | 2 | 52 |
+| `458754fce` | 2026-12-13 | Function, ThrowTypeError, arguments objects and optional chaining | 824 | 1,457 | 1,138 | 2 | 317 |
+| `c503b79e6` | 2026-12-13 | FinalizationRegistry, WeakRef, host GC, object sealing, revoked prototypes, optional chains and legacy RegExp | 201 | 400 | 382 | 3 | 15 |
+| `7c05fed33` | 2026-12-13 | WeakMap, WeakSet, WeakRef and FinalizationRegistry | 302 | 603 | 593 | 0 | 10 |
+| `6ae09386c` | 2026-12-13 | Tail-call optimization and catchable recursion limits | 36 | 36 | 33 | 0 | 3 |
+| `6ae09386c` | 2026-12-13 | Map, Set, WeakMap, WeakSet and the deep weak chain | 814 | 1,622 | 1,610 | 0 | 12 |
+| `b3f616148` | 2026-12-13 | Number, parseFloat, parseInt and legacy conversion cases | 470 | 940 | 934 | 0 | 6 |
+| `b3f616148` | 2026-12-13 | Complete Atomics subtree with host clock and agent API | 389 | 778 | 560 | 218 | 0 |
+| `e0fc24513` | 2026-12-13 | ShadowRealm, top-level await, namespaces, attributes and deferred, byte and source imports | 450 | 515 | 443 | 0 | 72 |
+| `227b07a54` | 2026-12-13 | Direct and indirect non-string eval arguments | 4 | 8 | 8 | 0 | 0 |
+| `227b07a54` | 2026-12-13 | Delete, property access, labels, shifts and relational comparisons | 647 | 1,235 | 1,198 | 0 | 37 |
+| `83485cc93` | 2026-12-13 | Identifiers, function source text, array expressions and staging strings | 447 | 893 | 873 | 2 | 18 |
+| `beb277273` | 2026-12-13 | Complete Atomics subtree with cooperative agents | 389 | 778 | 778 | 0 | 0 |
+| `cafa41640` | 2026-12-13 | Global declarations, identifier resolution and new.target | 70 | 125 | 100 | 0 | 25 |
+| `cafa41640` | 2026-12-13 | Async-from-sync iterator protocol and cleanup | 38 | 76 | 76 | 0 | 0 |
+| `42c355cef` | 2026-12-13 | Class declarations and expressions, staging decorators and prototype retrieval | 8,572 | 16,980 | 16,489 | 2 | 489 |
+| `beb277273` | 2026-12-13 | Replacement templates, callbacks and staging strings | 217 | 430 | 418 | 0 | 12 |
+| `cafa41640` | 2026-12-13 | Weak collections, weak references and finalization | 302 | 603 | 593 | 0 | 10 |
+| `6505c1759` | 2026-12-13 | Function reflection, arrows, RegExp execution and staging RegExp | 1,075 | 1,963 | 1,583 | 0 | 380 |
+| `83dc9ef2b` | 2026-12-13 | Math builtins and staging precision checks | 357 | 714 | 714 | 0 | 0 |
+| `774ab5799` | 2026-12-13 | Literal source in direct and indirect eval, including Annex B | 816 | 924 | 610 | 301 | 13 |
+| `cd82ae20f` | 2026-12-13 | Selected staging, lexical declaration and loop suites | 822 | 1,606 | 1,510 | 2 | 94 |
+| `cd82ae20f` | 2026-12-13 | Typed array construction and integrity checks | 405 | 804 | 774 | 0 | 30 |
+| `774ab5799` | 2026-12-13 | Function and Annex B Function with literal source | 515 | 905 | 759 | 0 | 146 |
+| `774ab5799` | 2026-12-13 | Annex B block declarations, statements and staging lexical environments | 215 | 239 | 232 | 4 | 3 |
+| `f751403a5` | 2026-12-13 | Direct and indirect eval with caller-scope declaration instantiation | 816 | 924 | 896 | 15 | 13 |
+| `306377625` | 2026-12-13 | Selected TypedArray iterators, Array searches and out-of-bounds views | 291 | 581 | 581 | 0 | 0 |
+| `bcf83e478` | 2026-12-13 | ShadowRealm evaluation and async and generator constructors | 101 | 202 | 168 | 2 | 32 |
+| `bcf83e478` | 2026-12-13 | Direct and indirect eval after global declaration preflight | 816 | 924 | 922 | 2 | 0 |
+| `bcf83e478` | 2026-12-14 | Function and Annex B Function with cross-realm constructors | 515 | 905 | 783 | 2 | 120 |
+| `57507be4c` | 2026-12-14 | Complete language and Annex B eval-code directories | 816 | 924 | 924 | 0 | 0 |
+| `57507be4c` | 2026-12-14 | ShadowRealm evaluation and async and generator constructors | 101 | 202 | 170 | 0 | 32 |
+| `57507be4c` | 2026-12-14 | Annex B block declarations, statements and staging lexical environments | 215 | 239 | 235 | 1 | 3 |
+| `57507be4c` | 2026-12-14 | Function and Annex B Function after source coercion changes | 515 | 905 | 855 | 2 | 48 |
+| `9b5adac87` | 2026-12-14 | Staging decorators and lexical environments | 37 | 45 | 44 | 1 | 0 |
+| `9b5adac87` | 2026-12-14 | Function, async and generator constructors, ShadowRealm.evaluate and Date new target realm | 619 | 1,113 | 1,057 | 2 | 54 |
+| `9b5adac87` | 2026-12-14 | Direct and indirect eval including all of Annex B eval-code | 816 | 924 | 924 | 0 | 0 |
+| `695b77a8f` | 2026-12-14 | Complete ShadowRealm.prototype.evaluate | 37 | 74 | 74 | 0 | 0 |
+| `695b77a8f` | 2026-12-14 | Direct and indirect eval after correcting nested scope lookup | 816 | 924 | 924 | 0 | 0 |
+| `695b77a8f` | 2026-12-14 | Constructor and reflection selection with guarded literal argument lists | 619 | 1,113 | 1,097 | 2 | 14 |
+| `8b448eed3` | 2026-12-14 | Cross-realm prototype defaults and bound new targets | 78 | 156 | 156 | 0 | 0 |
+| `8b448eed3` | 2026-12-14 | All failures from the previously unsupported source replay at 57507be4c | 71 | 121 | 120 | 1 | 0 |
+| `4b96b564b` | 2026-12-14 | Strict-mode staging tests after separating the host script | 51 | 95 | 81 | 0 | 14 |
+| `4b96b564b` | 2026-12-14 | Complete ShadowRealm.prototype.evaluate | 37 | 74 | 74 | 0 | 0 |
+| `4b96b564b` | 2026-12-14 | Direct and indirect eval including Annex B after separating the host script | 816 | 924 | 924 | 0 | 0 |
+| `4b96b564b` | 2026-12-14 | Typed array change by copy, slice and subarray | 207 | 414 | 414 | 0 | 0 |
+| `4b96b564b` | 2026-12-14 | Function and generator constructors, ShadowRealm.evaluate and Date new target realm | 619 | 1,113 | 1,099 | 0 | 14 |
+| `87697be19` | 2026-12-14 | Strict-mode staging after tracing helper arguments | 51 | 95 | 95 | 0 | 0 |
+| `87697be19` | 2026-12-14 | All staging/sm directories | 1,406 | 2,631 | 2,513 | 7 | 111 |
+| `4b6bc6b92` | 2026-12-14 | Calls, tagged templates, ShadowRealm.evaluate and strict staging | 207 | 388 | 388 | 0 | 0 |
+| `4b6bc6b92` | 2026-12-14 | Cross-realm prototype defaults and bound new targets | 78 | 156 | 156 | 0 | 0 |
+| `897fe4fb8` | 2026-12-14 | Selected generator and expression syntax through literal loops | 5 | 8 | 8 | 0 | 0 |
+| `897fe4fb8` | 2026-12-14 | Eval including Annex B, call expressions, tagged templates, ShadowRealm.evaluate and strict staging | 1,023 | 1,312 | 1,312 | 0 | 0 |
+| `897fe4fb8` | 2026-12-14 | RegExp.source and expression statements before tracing assignment and pattern text | 15 | 30 | 18 | 0 | 12 |
+| `897fe4fb8` | 2026-12-14 | Function and GeneratorFunction subclasses before forwarding | 9 | 18 | 4 | 0 | 14 |
+| `c125e1534` | 2026-12-14 | RegExp.source and expression statements after tracing assignment and pattern text | 15 | 30 | 30 | 0 | 0 |
+| `c125e1534` | 2026-12-14 | Optional chaining including the staging script | 39 | 77 | 77 | 0 | 0 |
+| `c125e1534` | 2026-12-14 | Function and GeneratorFunction subclasses after forwarding | 9 | 18 | 18 | 0 | 0 |
+| `90b3a4b67` | 2026-12-14 | Staging Function and global eval plus foreign bare eval | 70 | 112 | 104 | 2 | 6 |
+| `a5faee8c9` | 2026-12-14 | Staging global eval and foreign eval after native callback registration | 17 | 25 | 25 | 0 | 0 |
+| `a5faee8c9` | 2026-12-14 | Prepared calls, strict staging, ShadowRealm.evaluate and eval after callback registration | 1,023 | 1,312 | 1,312 | 0 | 0 |
+| `99cbc8416` | 2026-12-14 | Hashbang, async and generator constructors, Function and GeneratorFunction subclasses | 102 | 181 | 181 | 0 | 0 |
+| `99cbc8416` | 2026-12-14 | Calls, tagged templates, ShadowRealm.evaluate and strict staging after constructor changes | 207 | 388 | 388 | 0 | 0 |
+| `99cbc8416` | 2026-12-14 | Selected staging closures and indexed strings before preparation | 9 | 14 | 0 | 0 | 14 |
+| `8dadbb91b` | 2026-12-14 | Selected staging closures and indexed strings after preparation | 9 | 14 | 14 | 0 | 0 |
+| `0b82a0783` | 2026-12-14 | Binding destructuring, variable statements and with | 378 | 528 | 528 | 0 | 0 |
+| `0b82a0783` | 2026-12-14 | Function caller and arguments, property invariants, seal and freeze | 156 | 308 | 308 | 0 | 0 |
+| `81dd4c6f5` | 2026-12-14 | Eval, call expressions, tagged templates, ShadowRealm.evaluate and strict staging after source indexing | 1,023 | 1,312 | 1,312 | 0 | 0 |
+| `81dd4c6f5` | 2026-12-14 | Selected staging closures and indexed strings after indexing | 9 | 14 | 14 | 0 | 0 |
+| `fb0829421` | 2026-12-14 | Eval, call expressions, tagged templates, ShadowRealm.evaluate and strict staging after joining literals | 1,023 | 1,312 | 1,312 | 0 | 0 |
+| `fb0829421` | 2026-12-14 | RegExp, raw templates, function text and constructor names before guarded conversions | 6 | 11 | 0 | 0 | 11 |
+| `784caa0f8` | 2026-12-14 | RegExp, raw templates, function text and constructor names with guarded conversions | 6 | 11 | 11 | 0 | 0 |
+| `784caa0f8` | 2026-12-14 | Selected generator and expression syntax through loops after tracing members | 5 | 8 | 8 | 0 | 0 |
+| `784caa0f8` | 2026-12-14 | Selected staging closures and indexed strings after tracing members | 9 | 14 | 14 | 0 | 0 |
+| `3401c4567` | 2026-12-14 | Prepared source, calls, tagged templates, ShadowRealm.evaluate and strict staging after alias changes | 1,023 | 1,312 | 1,312 | 0 | 0 |
+| `4d04cdc2c` | 2026-12-14 | Intl fallback symbols across realms | 2 | 4 | 4 | 0 | 0 |
+| `4d04cdc2c` | 2026-12-14 | Constructor prototype selection and bound function realms after lexical changes | 78 | 156 | 156 | 0 | 0 |
+| `66fe7c40e` | 2026-12-14 | Stored array entries used in RegExp and accessor syntax | 2 | 4 | 4 | 0 | 0 |
+| `66fe7c40e` | 2026-12-14 | Staging closures and indexed strings after adding table combinations | 9 | 14 | 14 | 0 | 0 |
+| `66fe7c40e` | 2026-12-14 | Selected generator and expression syntax through loops after table combinations | 5 | 8 | 8 | 0 | 0 |
+| `66fe7c40e` | 2026-12-14 | Captured parameters, default arguments and replacements before call tracing | 4 | 8 | 0 | 0 | 8 |
+| `0e75010c4` | 2026-12-14 | Wrapped function names, typed array constructors and spread helper syntax before list tracing | 4 | 8 | 0 | 0 | 8 |
+| `4d04cdc2c` | 2026-12-14 | Prepared source, calls, tagged templates, ShadowRealm.evaluate and strict staging after realm changes | 1,023 | 1,312 | 1,312 | 0 | 0 |
+| `5fe16e60b` | 2026-12-14 | Captured parameters, default arguments and replacements after call tracing | 4 | 8 | 8 | 0 | 0 |
+| `059b9355d` | 2026-12-14 | Reserved words forwarded from array callbacks before indexing | 1 | 1 | 0 | 0 | 1 |
+| `5fe16e60b` | 2026-12-14 | Prepared calls, tagged templates, ShadowRealm.evaluate and strict staging after call tracing | 1,023 | 1,312 | 1,312 | 0 | 0 |
+| `5fe16e60b` | 2026-12-14 | RegExp, raw templates, function text and constructor names after call tracing | 6 | 11 | 11 | 0 | 0 |
+| `059b9355d` | 2026-12-14 | Wrapped function names, typed array constructors and spread helper syntax after list tracing | 4 | 8 | 8 | 0 | 0 |
+| `059b9355d` | 2026-12-14 | Captured parameters and fixed replacements after list tracing | 4 | 8 | 8 | 0 | 0 |
+| `059b9355d` | 2026-12-14 | Selected generator and expression syntax through loops after list tracing | 5 | 8 | 8 | 0 | 0 |
+| `059b9355d` | 2026-12-14 | Prepared calls, tagged templates, ShadowRealm.evaluate and strict staging after list tracing | 1,023 | 1,312 | 1,312 | 0 | 0 |
+| `021570857` | 2026-12-14 | Reserved words forwarded from array callbacks after indexing | 1 | 1 | 1 | 0 | 0 |
+| `021570857` | 2026-12-14 | Wrapped function names and typed array constructors after callback indexing | 4 | 8 | 8 | 0 | 0 |
+| `021570857` | 2026-12-14 | Captured parameters and replacements after callback indexing | 4 | 8 | 8 | 0 | 0 |
+| `021570857` | 2026-12-14 | Intl fallback symbols across realms after callback indexing | 2 | 4 | 4 | 0 | 0 |
+| `021570857` | 2026-12-14 | Prepared calls, tagged templates, ShadowRealm.evaluate and strict staging after callback indexing | 1,023 | 1,312 | 1,312 | 0 | 0 |
+| `b6757f1fc` | 2026-12-14 | Wrapped functions, templates and addition with numeric source hints | 110 | 219 | 219 | 0 | 0 |
+| `b6757f1fc` | 2026-12-14 | Wrapped function names and typed array constructors after numeric hints | 4 | 8 | 8 | 0 | 0 |
+| `b6757f1fc` | 2026-12-14 | Prepared calls, tagged templates, ShadowRealm.evaluate and strict staging after numeric hints | 1,023 | 1,312 | 1,312 | 0 | 0 |
+| `b6757f1fc` | 2026-12-14 | Async and generator constructors, including staging runtime before prototype aliases | 65 | 130 | 128 | 0 | 2 |
+| `8ade9e7bc` | 2026-12-14 | Async and generator constructors, including staging runtime after prototype aliases | 65 | 130 | 130 | 0 | 0 |
+| `8ade9e7bc` | 2026-12-14 | Captured parameters, defaults and replacements after prototype aliases | 4 | 8 | 8 | 0 | 0 |
+| `8ade9e7bc` | 2026-12-14 | Prepared calls, tagged templates, ShadowRealm.evaluate and strict staging after prototype aliases | 1,023 | 1,312 | 1,312 | 0 | 0 |
+| `18f930453` | 2026-12-14 | Array and object binding and assignment destructuring | 651 | 1,206 | 1,206 | 0 | 0 |
+| `18f930453` | 2026-12-14 | Prepared calls, tagged templates, ShadowRealm.evaluate and strict staging after destructuring | 1,023 | 1,312 | 1,312 | 0 | 0 |
+| `18f930453` | 2026-12-14 | Staging DataView, string boundaries and sparse array join before slice support | 3 | 6 | 0 | 0 | 6 |
+| `746420422` | 2026-12-14 | Staging DataView, string boundaries and sparse array join after slice support | 3 | 6 | 6 | 0 | 0 |
+| `746420422` | 2026-12-14 | Wrapped function names and spread helpers after slice support | 4 | 8 | 8 | 0 | 0 |
+| `746420422` | 2026-12-14 | Prepared calls and strict staging after slice support | 1,023 | 1,312 | 1,312 | 0 | 0 |
+| `0361a83eb` | 2026-12-14 | Function.apply and call, Reflect.apply and construct | 116 | 216 | 208 | 0 | 8 |
+| `0361a83eb` | 2026-12-14 | Generator and async constructors after apply list handling | 65 | 130 | 130 | 0 | 0 |
+| `0361a83eb` | 2026-12-14 | Prepared calls and strict staging after stored argument lists | 1,023 | 1,312 | 1,312 | 0 | 0 |
+| `9ae4b847c` | 2026-12-14 | Function.prototype.bind with guarded bound constructor calls | 100 | 200 | 200 | 0 | 0 |
+| `9ae4b847c` | 2026-12-14 | Prepared calls and strict staging after bound constructor support | 1,023 | 1,312 | 1,312 | 0 | 0 |
+| `e0bd181c6` | 2026-12-14 | String and RegExp braced escapes with long repeated prefixes | 3 | 6 | 6 | 0 | 0 |
+| `3e92a2816` | 2026-12-14 | Ordinary and async constructor grammars from indexed records | 1 | 2 | 2 | 0 | 0 |
+| `e0bd181c6` | 2026-12-14 | Prepared calls and strict staging with repeated source text | 1,023 | 1,312 | 1,312 | 0 | 0 |
+| `3e92a2816` | 2026-12-14 | Binding and assignment destructuring after indexed record support | 651 | 1,206 | 1,206 | 0 | 0 |
+| `3e92a2816` | 2026-12-14 | Prepared calls and strict staging after indexed records | 1,023 | 1,312 | 1,312 | 0 | 0 |
+| `bd63fabba` | 2026-12-14 | Three-property object combinations after sharing realm temporaries | 1 | 2 | 2 | 0 | 0 |
+| `bd63fabba` | 2026-12-14 | Try, throw and ShadowRealm.evaluate after sharing saved stack pointers | 252 | 490 | 490 | 0 | 0 |
+| `7f36a3229` | 2026-12-14 | Constructor grammars, repeated source and combinations after hash dispatch | 5 | 10 | 10 | 0 | 0 |
+| `0f0675c38` | 2026-12-14 | Constructor grammars, repeated source and combinations with late initializers | 5 | 10 | 10 | 0 | 0 |
+| `e0bd181c6` | 2026-12-14 | RegExp builtins, RegExp literals and Annex B RegExp after compacting Unicode escapes | 2,181 | 4,360 | 4,348 | 0 | 12 |
+| `7f36a3229` | 2026-12-14 | Prepared calls and strict staging after hash grouping | 1,023 | 1,312 | 1,312 | 0 | 0 |
+| `7f36a3229` | 2026-12-14 | Async and generator constructors after hash grouping | 65 | 130 | 130 | 0 | 0 |
+| `0f0675c38` | 2026-12-14 | Prepared calls after late initializer support | 1,023 | 1,312 | 1,312 | 0 | 0 |
+| `45d32ec5f` | 2026-12-14 | Function parameter boundary checks using rest arguments | 1 | 2 | 2 | 0 | 0 |
+| `45d32ec5f` | 2026-12-14 | Constructor grammars, repeated source and combinations after rest arguments | 5 | 10 | 10 | 0 | 0 |
+| `45d32ec5f` | 2026-12-14 | Prepared calls and strict staging with rest arguments | 1,023 | 1,312 | 1,312 | 0 | 0 |
+| `0e3b7d671` | 2026-12-14 | CI selection of large literals, constructor grammars and combinations | 6 | 12 | 12 | 0 | 0 |
+| `0e3b7d671` | 2026-12-14 | Array.from, Array.fromAsync and Function.prototype.bind | 242 | 476 | 476 | 0 | 0 |
+| `0e3b7d671` | 2026-12-14 | Prepared calls and strict staging after bound eval and array factories | 1,023 | 1,312 | 1,312 | 0 | 0 |
+| `3ffd3f3dc` | 2026-12-14 | Constructor grammars, repeated source and combinations after chained binding support | 6 | 12 | 12 | 0 | 0 |
+| `63a77cf02` | 2026-12-14 | All eight files with failures or crashes in the retired compiler report, both applicable modes | 8 | 13 | 13 | 0 | 0 |
+| `3ffd3f3dc` | 2026-12-14 | Array factories, Reflect.apply and construct, call, apply and bind after chained binding support | 358 | 692 | 684 | 0 | 8 |
+| `bd65b92eb` | 2026-12-14 | Large literals, constructor grammars and combinations after host diagnostic change | 6 | 12 | 12 | 0 | 0 |
+| `63a77cf02` | 2026-12-14 | CI selection of prepared source after forwarded constructor conversions | 6 | 12 | 12 | 0 | 0 |
+| `3ffd3f3dc` | 2026-12-14 | Prepared calls and strict staging with nested and bound adapters | 1,023 | 1,312 | 1,312 | 0 | 0 |
+| `63a77cf02` | 2026-12-14 | Prepared calls and strict staging after forwarded coercions | 1,023 | 1,312 | 1,312 | 0 | 0 |
+| `63a77cf02` | 2026-12-14 | Array factories, Reflect, bind, call and apply after forwarded coercions | 358 | 692 | 684 | 0 | 8 |
+| `61fb2cd89` | 2026-12-14 | Constructor grammars, large literals and combinations after numeric and Unicode text changes | 6 | 12 | 12 | 0 | 0 |
+| `61fb2cd89` | 2026-12-14 | Prepared calls and strict staging after numeric and Unicode text changes | 1,023 | 1,312 | 1,312 | 0 | 0 |
+| `0783c126f` | 2026-12-14 | All eight comparison directories and logical negation after branch fusion | 348 | 688 | 688 | 0 | 0 |
+| `0783c126f` | 2026-12-14 | CI selection of prepared source after branch fusion | 6 | 12 | 12 | 0 | 0 |
+| `0783c126f` | 2026-12-14 | Prepared calls, tagged templates and strict staging with fused comparisons | 1,023 | 1,312 | 1,312 | 0 | 0 |
+| `1d45dc251` | 2026-12-14 | Large Unicode arrays, constructor grammars and repeated source after metadata compaction | 7 | 14 | 14 | 0 | 0 |
+| `1d45dc251` | 2026-12-14 | Prepared calls, tagged templates and strict staging with compact source metadata | 1,023 | 1,312 | 1,312 | 0 | 0 |
+
+Commands in table order, run from the corresponding checkout with a writable temporary directory and a release compiler. Each report path is relative to that checkout.
+
+```sh
+python3 scripts/run_test262.py --paths built-ins/GeneratorPrototype,built-ins/GeneratorFunction,language/expressions/generators,language/expressions/yield,language/statements/generators --both-modes --jobs 6 --json ../gen13.json
+python3 scripts/run_test262.py --paths built-ins/AsyncGeneratorPrototype,built-ins/AsyncGeneratorFunction,language/statements/async-generator,language/expressions/async-generator --both-modes --jobs 4 --json ../ag14.json
+python3 scripts/run_test262.py --paths built-ins/AsyncFunction,language/statements/async-function,language/expressions/async-function,language/expressions/await --both-modes --jobs 3 --json ../af14.json
+python3 scripts/run_test262.py --paths language/statements/for-of --both-modes --jobs 3 --json ../fo7.json
+python3 scripts/run_test262.py --paths language/statements/for-await-of --both-modes --jobs 3 --json ../fa16.json
+python3 scripts/run_test262.py --paths language/arguments-object,language/statements/with --both-modes --jobs 3 --json ../arg18.json
+python3 scripts/run_test262.py --paths built-ins/WeakMap,built-ins/WeakSet,built-ins/Map,built-ins/Set --both-modes --jobs 4 --json ../weak17.json
+python3 scripts/run_test262.py --paths built-ins/Object/defineProperty,built-ins/Reflect/defineProperty --both-modes --jobs 3 --json ../defs15.json
+python3 scripts/run_test262.py --paths language/expressions/class/elements/syntax,language/statements/class/elements/syntax --both-modes --jobs 4 --json build/cl19.json
+cases=$(python3 -c 'import json;print(",".join(sorted(set(x["test"].split(" [")[0] for x in json.load(open("build/test262-f854dd815.json"))["failures"] if x["category"]=="aot_error"))))'); python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 3 --json build/bad19.json
+python3 scripts/run_test262.py --paths built-ins/WeakRef,built-ins/TypedArrayConstructors/BigInt64Array,built-ins/TypedArrayConstructors/BigUint64Array,built-ins/TypedArrayConstructors/ctors-bigint,built-ins/TypedArrayConstructors/internals --both-modes --jobs 3 --json ../ta21.json
+python3 scripts/run_test262.py --paths built-ins/TypedArray/prototype/subarray,built-ins/TypedArray/prototype/slice --both-modes --jobs 3 --json ../sub21.json
+python3 scripts/run_test262.py --paths built-ins/TypedArray --both-modes --jobs 5 --json ../tp18.json
+python3 scripts/run_test262.py --paths built-ins/TypedArray --both-modes --jobs 5 --json ../tp23.json
+python3 scripts/run_test262.py --paths built-ins/TypedArray --both-modes --jobs 5 --json ../tp25.json
+python3 scripts/run_test262.py --paths built-ins/TypedArray --both-modes --jobs 5 --json ../tp26.json
+python3 scripts/run_test262.py --paths built-ins/Array/prototype --both-modes --jobs 5 --json ../arr26.json
+python3 scripts/run_test262.py --paths built-ins/Array/prototype --both-modes --jobs 5 --json ../arr27.json
+python3 scripts/run_test262.py --paths built-ins/Array/prototype/Symbol.unscopables,built-ins/Array/prototype/copyWithin,built-ins/Array/prototype/fill,built-ins/Array/prototype/toSpliced,built-ins/Array/prototype/toReversed,built-ins/Array/prototype/with,built-ins/Array/prototype/concat,built-ins/Array/prototype/slice --both-modes --jobs 4 --json ../copy28.json
+python3 scripts/run_test262.py --paths built-ins/Array/prototype/Symbol.unscopables,built-ins/Array/prototype/copyWithin,built-ins/Array/prototype/fill,built-ins/Array/prototype/toSpliced,built-ins/Array/prototype/toReversed,built-ins/Array/prototype/with,built-ins/Array/prototype/concat,built-ins/Array/prototype/slice,built-ins/Object/prototype/propertyIsEnumerable,built-ins/Array/prototype/map,built-ins/Array/prototype/filter,built-ins/Array/prototype/reduceRight,built-ins/Array/prototype/findLast,built-ins/Array/prototype/findLastIndex --both-modes --jobs 4 --json ../wide29.json
+python3 scripts/run_test262.py --paths built-ins/Array/prototype/sort,built-ins/Array/prototype/toSorted,built-ins/TypedArray/prototype/sort,built-ins/TypedArray/prototype/toSorted --both-modes --jobs 3 --json ../sort30b.json
+python3 scripts/run_test262.py --paths built-ins/Array/length,built-ins/Array/length.js,built-ins/Array/prototype/indexOf,built-ins/Array/prototype/lastIndexOf --both-modes --jobs 4 --json ../len30.json
+python3 scripts/run_test262.py --paths built-ins/Array/prototype --both-modes --jobs 5 --json ../arr32.json
+python3 scripts/run_test262.py --paths built-ins/Array/length,built-ins/Array/length.js,built-ins/Array/prototype/indexOf,built-ins/Array/prototype/lastIndexOf --both-modes --jobs 4 --json ../len32b.json
+python3 scripts/run_test262.py --paths built-ins/TypedArray --both-modes --jobs 5 --json ../tp32.json
+python3 scripts/run_test262.py --paths built-ins/Array/prototype/flat,built-ins/Array/prototype/flatMap --both-modes --jobs 4 --json ../flat33b.json
+python3 scripts/run_test262.py --paths built-ins/Object/prototype/toString,built-ins/Array/prototype/toString,built-ins/Array/prototype/methods-called-as-functions.js --both-modes --jobs 4 --json ../tag33.json
+python3 scripts/run_test262.py --paths built-ins/Object/prototype/toString,built-ins/Array/prototype/toString,built-ins/Array/prototype/methods-called-as-functions.js --both-modes --jobs 4 --json ../tag34b.json
+python3 scripts/run_test262.py --paths built-ins/Array/prototype --both-modes --jobs 5 --json ../arr34.json
+python3 scripts/run_test262.py --paths built-ins/Iterator --both-modes --jobs 5 --json ../it34.json
+python3 scripts/run_test262.py --paths built-ins/Iterator/from,built-ins/Iterator/prototype/constructor,built-ins/Iterator/prototype/Symbol.toStringTag,built-ins/Iterator/prototype/Symbol.dispose,built-ins/Iterator/prototype/Symbol.iterator,built-ins/Iterator/subclassable.js,built-ins/Iterator/constructor.js,built-ins/Iterator/newtarget-or-active-function-object.js --both-modes --jobs 4 --json ../base35b.json
+python3 scripts/run_test262.py --paths built-ins/Iterator/prototype/includes,built-ins/Iterator/prototype/some,built-ins/Iterator/prototype/every,built-ins/Iterator/prototype/find,built-ins/Iterator/prototype/reduce,built-ins/Iterator/prototype/forEach,built-ins/Iterator/prototype/toArray,built-ins/Iterator/prototype/join,built-ins/Iterator/from --both-modes --jobs 4 --json ../eager35b.json
+python3 scripts/run_test262.py --paths built-ins/Iterator/prototype/map,built-ins/Iterator/prototype/flatMap,built-ins/Iterator/prototype/filter,built-ins/Iterator/prototype/take,built-ins/Iterator/prototype/drop,built-ins/Iterator/prototype/windows,built-ins/Iterator/prototype/chunks,built-ins/Iterator/concat --both-modes --jobs 4 --json ../lazy36c.json
+python3 scripts/run_test262.py --paths built-ins/Iterator --both-modes --jobs 5 --json ../it37.json
+python3 scripts/run_test262.py --paths built-ins/Date,annexB/built-ins/Date --both-modes --jobs 3 --json ../dt37.json
+python3 scripts/run_test262.py --paths built-ins/Date,annexB/built-ins/Date --both-modes --jobs 3 --json ../dt38b.json
+python3 scripts/run_test262.py --paths built-ins/Date/prototype/toTemporalInstant,built-ins/Temporal/Instant/fromEpochMilliseconds,built-ins/Temporal/Instant/fromEpochNanoseconds,built-ins/Temporal/Instant/prototype/epochMilliseconds,built-ins/Temporal/Instant/prototype/epochNanoseconds,built-ins/Temporal/Instant/prototype/valueOf,built-ins/Temporal/Instant/argument.js,built-ins/Temporal/Instant/basic.js,built-ins/Temporal/Instant/constructor.js,built-ins/Temporal/Instant/large-bigint.js,built-ins/Temporal/Instant/limits.js,built-ins/Temporal/Instant/subclass.js,built-ins/Temporal/Instant/get-prototype-from-constructor-throws.js --both-modes --jobs 2 --json ../ie39b.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/Instant/prototype/toString,built-ins/Temporal/Instant/prototype/toJSON,built-ins/Temporal/Instant/prototype/round,built-ins/Temporal/Instant/from,built-ins/Temporal/Instant/compare,built-ins/Temporal/Instant/prototype/equals --both-modes --jobs 3 --json ../ifmt39b.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/Instant/prototype/toZonedDateTimeISO,built-ins/Temporal/ZonedDateTime/prototype/year,built-ins/Temporal/ZonedDateTime/prototype/month,built-ins/Temporal/ZonedDateTime/prototype/day,built-ins/Temporal/ZonedDateTime/prototype/hour,built-ins/Temporal/ZonedDateTime/prototype/minute,built-ins/Temporal/ZonedDateTime/prototype/second,built-ins/Temporal/ZonedDateTime/prototype/millisecond,built-ins/Temporal/ZonedDateTime/prototype/microsecond,built-ins/Temporal/ZonedDateTime/prototype/nanosecond,built-ins/Temporal/ZonedDateTime/prototype/monthCode,built-ins/Temporal/ZonedDateTime/prototype/dayOfWeek,built-ins/Temporal/ZonedDateTime/prototype/dayOfYear,built-ins/Temporal/ZonedDateTime/prototype/weekOfYear,built-ins/Temporal/ZonedDateTime/prototype/yearOfWeek,built-ins/Temporal/ZonedDateTime/prototype/inLeapYear,built-ins/Temporal/ZonedDateTime/prototype/daysInMonth,built-ins/Temporal/ZonedDateTime/prototype/monthsInYear,built-ins/Temporal/ZonedDateTime/prototype/daysInWeek,built-ins/Temporal/ZonedDateTime/prototype/daysInYear,built-ins/Temporal/ZonedDateTime/prototype/hoursInDay,built-ins/Temporal/ZonedDateTime/prototype/era,built-ins/Temporal/ZonedDateTime/prototype/eraYear,built-ins/Temporal/ZonedDateTime/prototype/calendarId,built-ins/Temporal/ZonedDateTime/prototype/timeZoneId,built-ins/Temporal/ZonedDateTime/prototype/offset,built-ins/Temporal/ZonedDateTime/prototype/offsetNanoseconds,built-ins/Temporal/ZonedDateTime/prototype/epochNanoseconds,built-ins/Temporal/ZonedDateTime/prototype/epochMilliseconds,built-ins/Temporal/ZonedDateTime/prototype/toInstant,built-ins/Temporal/ZonedDateTime/construction-and-properties.js,built-ins/Temporal/ZonedDateTime/limits.js --both-modes --jobs 3 --json ../zdt40b.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/Instant/prototype/toString,built-ins/Temporal/Instant/prototype/toJSON,built-ins/Temporal/Instant/prototype/round,built-ins/Temporal/Instant/from,built-ins/Temporal/Instant/compare,built-ins/Temporal/Instant/prototype/equals --both-modes --jobs 3 --json ../ifmt40b.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/Duration,built-ins/Temporal/Instant/prototype/add,built-ins/Temporal/Instant/prototype/subtract --both-modes --jobs 3 --json ../dur40.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/Duration,built-ins/Temporal/Instant/prototype/add,built-ins/Temporal/Instant/prototype/subtract --both-modes --jobs 3 --json ../dur41.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/Instant/prototype/toString,built-ins/Temporal/Instant/prototype/toJSON,built-ins/Temporal/Instant/prototype/round,built-ins/Temporal/Instant/from,built-ins/Temporal/Instant/compare,built-ins/Temporal/Instant/prototype/equals --both-modes --jobs 3 --json ../ifmt41.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/Duration,built-ins/Temporal/Instant/prototype/add,built-ins/Temporal/Instant/prototype/subtract --both-modes --jobs 3 --json ../dur42.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/Duration,built-ins/Temporal/Instant/prototype/add,built-ins/Temporal/Instant/prototype/subtract --both-modes --jobs 3 --json ../dur43.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/Duration,built-ins/Temporal/Instant/prototype/add,built-ins/Temporal/Instant/prototype/subtract --both-modes --jobs 3 --json ../dur45.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/PlainDate,built-ins/Temporal/PlainDateTime,built-ins/Temporal/PlainTime --both-modes --jobs 5 --json ../plain45.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/PlainDate,built-ins/Temporal/PlainDateTime,built-ins/Temporal/PlainTime --both-modes --jobs 5 --json ../plain46.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/Instant/prototype/toZonedDateTimeISO,built-ins/Temporal/ZonedDateTime/prototype/year,built-ins/Temporal/ZonedDateTime/prototype/month,built-ins/Temporal/ZonedDateTime/prototype/day,built-ins/Temporal/ZonedDateTime/prototype/hour,built-ins/Temporal/ZonedDateTime/prototype/minute,built-ins/Temporal/ZonedDateTime/prototype/second,built-ins/Temporal/ZonedDateTime/prototype/millisecond,built-ins/Temporal/ZonedDateTime/prototype/microsecond,built-ins/Temporal/ZonedDateTime/prototype/nanosecond,built-ins/Temporal/ZonedDateTime/prototype/monthCode,built-ins/Temporal/ZonedDateTime/prototype/dayOfWeek,built-ins/Temporal/ZonedDateTime/prototype/dayOfYear,built-ins/Temporal/ZonedDateTime/prototype/weekOfYear,built-ins/Temporal/ZonedDateTime/prototype/yearOfWeek,built-ins/Temporal/ZonedDateTime/prototype/inLeapYear,built-ins/Temporal/ZonedDateTime/prototype/daysInMonth,built-ins/Temporal/ZonedDateTime/prototype/monthsInYear,built-ins/Temporal/ZonedDateTime/prototype/daysInWeek,built-ins/Temporal/ZonedDateTime/prototype/daysInYear,built-ins/Temporal/ZonedDateTime/prototype/hoursInDay,built-ins/Temporal/ZonedDateTime/prototype/era,built-ins/Temporal/ZonedDateTime/prototype/eraYear,built-ins/Temporal/ZonedDateTime/prototype/calendarId,built-ins/Temporal/ZonedDateTime/prototype/timeZoneId,built-ins/Temporal/ZonedDateTime/prototype/offset,built-ins/Temporal/ZonedDateTime/prototype/offsetNanoseconds,built-ins/Temporal/ZonedDateTime/prototype/epochNanoseconds,built-ins/Temporal/ZonedDateTime/prototype/epochMilliseconds,built-ins/Temporal/ZonedDateTime/prototype/toInstant,built-ins/Temporal/ZonedDateTime/construction-and-properties.js,built-ins/Temporal/ZonedDateTime/limits.js --both-modes --jobs 3 --json ../zdt46.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/Instant/prototype/toString,built-ins/Temporal/Instant/prototype/toJSON,built-ins/Temporal/Instant/prototype/round,built-ins/Temporal/Instant/from,built-ins/Temporal/Instant/compare,built-ins/Temporal/Instant/prototype/equals --both-modes --jobs 3 --json ../ifmt46.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/Duration,built-ins/Temporal/Instant/prototype/add,built-ins/Temporal/Instant/prototype/subtract --both-modes --jobs 3 --json ../dur46.json
+python3 scripts/run_test262.py --paths built-ins/Date,annexB/built-ins/Date --both-modes --jobs 3 --json ../date46.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/PlainDate/prototype/add,built-ins/Temporal/PlainDate/prototype/subtract,built-ins/Temporal/PlainDateTime/prototype/add,built-ins/Temporal/PlainDateTime/prototype/subtract,built-ins/Temporal/PlainTime/prototype/add,built-ins/Temporal/PlainTime/prototype/subtract --both-modes --jobs 4 --json ../padd46.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/PlainDate/prototype/add,built-ins/Temporal/PlainDate/prototype/subtract,built-ins/Temporal/PlainDateTime/prototype/add,built-ins/Temporal/PlainDateTime/prototype/subtract,built-ins/Temporal/PlainTime/prototype/add,built-ins/Temporal/PlainTime/prototype/subtract --both-modes --jobs 4 --json ../padd47.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/Instant/prototype/toZonedDateTimeISO,built-ins/Temporal/ZonedDateTime/prototype/year,built-ins/Temporal/ZonedDateTime/prototype/month,built-ins/Temporal/ZonedDateTime/prototype/day,built-ins/Temporal/ZonedDateTime/prototype/hour,built-ins/Temporal/ZonedDateTime/prototype/minute,built-ins/Temporal/ZonedDateTime/prototype/second,built-ins/Temporal/ZonedDateTime/prototype/millisecond,built-ins/Temporal/ZonedDateTime/prototype/microsecond,built-ins/Temporal/ZonedDateTime/prototype/nanosecond,built-ins/Temporal/ZonedDateTime/prototype/monthCode,built-ins/Temporal/ZonedDateTime/prototype/dayOfWeek,built-ins/Temporal/ZonedDateTime/prototype/dayOfYear,built-ins/Temporal/ZonedDateTime/prototype/weekOfYear,built-ins/Temporal/ZonedDateTime/prototype/yearOfWeek,built-ins/Temporal/ZonedDateTime/prototype/inLeapYear,built-ins/Temporal/ZonedDateTime/prototype/daysInMonth,built-ins/Temporal/ZonedDateTime/prototype/monthsInYear,built-ins/Temporal/ZonedDateTime/prototype/daysInWeek,built-ins/Temporal/ZonedDateTime/prototype/daysInYear,built-ins/Temporal/ZonedDateTime/prototype/hoursInDay,built-ins/Temporal/ZonedDateTime/prototype/era,built-ins/Temporal/ZonedDateTime/prototype/eraYear,built-ins/Temporal/ZonedDateTime/prototype/calendarId,built-ins/Temporal/ZonedDateTime/prototype/timeZoneId,built-ins/Temporal/ZonedDateTime/prototype/offset,built-ins/Temporal/ZonedDateTime/prototype/offsetNanoseconds,built-ins/Temporal/ZonedDateTime/prototype/epochNanoseconds,built-ins/Temporal/ZonedDateTime/prototype/epochMilliseconds,built-ins/Temporal/ZonedDateTime/prototype/toInstant,built-ins/Temporal/ZonedDateTime/construction-and-properties.js,built-ins/Temporal/ZonedDateTime/limits.js --both-modes --jobs 3 --json ../zdt47.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/PlainDate/from,built-ins/Temporal/PlainDate/compare,built-ins/Temporal/PlainDateTime/from,built-ins/Temporal/PlainDateTime/compare,built-ins/Temporal/PlainTime/from,built-ins/Temporal/PlainTime/compare,built-ins/Temporal/PlainTime/prototype/equals,built-ins/Temporal/PlainDateTime/prototype/equals,built-ins/Temporal/PlainDate/prototype/equals --both-modes --jobs 4 --json ../pfrom48.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/Instant/prototype/since,built-ins/Temporal/Instant/prototype/until,built-ins/Temporal/PlainDate/prototype/since,built-ins/Temporal/PlainDate/prototype/until,built-ins/Temporal/PlainDateTime/prototype/since,built-ins/Temporal/PlainDateTime/prototype/until,built-ins/Temporal/PlainTime/prototype/since,built-ins/Temporal/PlainTime/prototype/until,built-ins/Temporal/ZonedDateTime/prototype/since,built-ins/Temporal/ZonedDateTime/prototype/until --both-modes --jobs 4 --json ../tdiff48.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/Instant/prototype/since,built-ins/Temporal/Instant/prototype/until,built-ins/Temporal/PlainDate/prototype/since,built-ins/Temporal/PlainDate/prototype/until,built-ins/Temporal/PlainDateTime/prototype/since,built-ins/Temporal/PlainDateTime/prototype/until,built-ins/Temporal/PlainTime/prototype/since,built-ins/Temporal/PlainTime/prototype/until,built-ins/Temporal/ZonedDateTime/prototype/since,built-ins/Temporal/ZonedDateTime/prototype/until --both-modes --jobs 4 --json ../tdiff49.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/Duration,built-ins/Temporal/Instant/prototype/add,built-ins/Temporal/Instant/prototype/subtract --both-modes --jobs 3 --json ../dur49.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/PlainDate/from,built-ins/Temporal/PlainDate/compare,built-ins/Temporal/PlainDateTime/from,built-ins/Temporal/PlainDateTime/compare,built-ins/Temporal/PlainTime/from,built-ins/Temporal/PlainTime/compare,built-ins/Temporal/PlainTime/prototype/equals,built-ins/Temporal/PlainDateTime/prototype/equals,built-ins/Temporal/PlainDate/prototype/equals --both-modes --jobs 4 --json ../pfrom50.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/Instant/prototype/toString,built-ins/Temporal/Instant/prototype/toJSON,built-ins/Temporal/Instant/prototype/round,built-ins/Temporal/Instant/from,built-ins/Temporal/Instant/compare,built-ins/Temporal/Instant/prototype/equals --both-modes --jobs 3 --json ../ifmt50.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/PlainDate/prototype/toString,built-ins/Temporal/PlainDateTime/prototype/toString,built-ins/Temporal/PlainTime/prototype/toString,built-ins/Temporal/PlainDateTime/prototype/round,built-ins/Temporal/PlainTime/prototype/round --both-modes --jobs 4 --json ../pclock51b.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/PlainDate/from,built-ins/Temporal/PlainDate/compare,built-ins/Temporal/PlainDateTime/from,built-ins/Temporal/PlainDateTime/compare,built-ins/Temporal/PlainTime/from,built-ins/Temporal/PlainTime/compare,built-ins/Temporal/PlainTime/prototype/equals,built-ins/Temporal/PlainDateTime/prototype/equals,built-ins/Temporal/PlainDate/prototype/equals --both-modes --jobs 4 --json ../pfrom52.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/PlainMonthDay,built-ins/Temporal/PlainYearMonth --both-modes --jobs 4 --json ../pm52.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/PlainDate/prototype/toString,built-ins/Temporal/PlainDateTime/prototype/toString,built-ins/Temporal/PlainTime/prototype/toString,built-ins/Temporal/PlainDateTime/prototype/round,built-ins/Temporal/PlainTime/prototype/round --both-modes --jobs 4 --json ../pclock52.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/PlainDate/prototype/add,built-ins/Temporal/PlainDate/prototype/subtract,built-ins/Temporal/PlainDateTime/prototype/add,built-ins/Temporal/PlainDateTime/prototype/subtract,built-ins/Temporal/PlainTime/prototype/add,built-ins/Temporal/PlainTime/prototype/subtract --both-modes --jobs 4 --json ../padd52.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/Instant/prototype/toZonedDateTimeISO,built-ins/Temporal/ZonedDateTime/prototype/year,built-ins/Temporal/ZonedDateTime/prototype/month,built-ins/Temporal/ZonedDateTime/prototype/day,built-ins/Temporal/ZonedDateTime/prototype/hour,built-ins/Temporal/ZonedDateTime/prototype/minute,built-ins/Temporal/ZonedDateTime/prototype/second,built-ins/Temporal/ZonedDateTime/prototype/millisecond,built-ins/Temporal/ZonedDateTime/prototype/microsecond,built-ins/Temporal/ZonedDateTime/prototype/nanosecond,built-ins/Temporal/ZonedDateTime/prototype/monthCode,built-ins/Temporal/ZonedDateTime/prototype/dayOfWeek,built-ins/Temporal/ZonedDateTime/prototype/dayOfYear,built-ins/Temporal/ZonedDateTime/prototype/weekOfYear,built-ins/Temporal/ZonedDateTime/prototype/yearOfWeek,built-ins/Temporal/ZonedDateTime/prototype/inLeapYear,built-ins/Temporal/ZonedDateTime/prototype/daysInMonth,built-ins/Temporal/ZonedDateTime/prototype/monthsInYear,built-ins/Temporal/ZonedDateTime/prototype/daysInWeek,built-ins/Temporal/ZonedDateTime/prototype/daysInYear,built-ins/Temporal/ZonedDateTime/prototype/hoursInDay,built-ins/Temporal/ZonedDateTime/prototype/era,built-ins/Temporal/ZonedDateTime/prototype/eraYear,built-ins/Temporal/ZonedDateTime/prototype/calendarId,built-ins/Temporal/ZonedDateTime/prototype/timeZoneId,built-ins/Temporal/ZonedDateTime/prototype/offset,built-ins/Temporal/ZonedDateTime/prototype/offsetNanoseconds,built-ins/Temporal/ZonedDateTime/prototype/epochNanoseconds,built-ins/Temporal/ZonedDateTime/prototype/epochMilliseconds,built-ins/Temporal/ZonedDateTime/prototype/toInstant,built-ins/Temporal/ZonedDateTime/construction-and-properties.js,built-ins/Temporal/ZonedDateTime/limits.js --both-modes --jobs 3 --json ../zdt52.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/PlainMonthDay,built-ins/Temporal/PlainYearMonth --both-modes --jobs 4 --json ../pm53.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/PlainDate/prototype/with,built-ins/Temporal/PlainDateTime/prototype/with,built-ins/Temporal/PlainTime/prototype/with,built-ins/Temporal/PlainMonthDay/prototype/with,built-ins/Temporal/PlainYearMonth/prototype/with,built-ins/Temporal/PlainDate/prototype/withCalendar,built-ins/Temporal/PlainDateTime/prototype/withCalendar,built-ins/Temporal/PlainDateTime/prototype/withPlainTime,built-ins/Temporal/PlainDate/prototype/toPlainDateTime --both-modes --jobs 3 --json ../pwith54.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/PlainDate/from,built-ins/Temporal/PlainDate/compare,built-ins/Temporal/PlainDateTime/from,built-ins/Temporal/PlainDateTime/compare,built-ins/Temporal/PlainTime/from,built-ins/Temporal/PlainTime/compare,built-ins/Temporal/PlainTime/prototype/equals,built-ins/Temporal/PlainDateTime/prototype/equals,built-ins/Temporal/PlainDate/prototype/equals --both-modes --jobs 4 --json ../pfrom54.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/Now --both-modes --jobs 3 --json ../now55.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/PlainDate/prototype/with,built-ins/Temporal/PlainDateTime/prototype/with,built-ins/Temporal/PlainTime/prototype/with,built-ins/Temporal/PlainMonthDay/prototype/with,built-ins/Temporal/PlainYearMonth/prototype/with,built-ins/Temporal/PlainDate/prototype/withCalendar,built-ins/Temporal/PlainDateTime/prototype/withCalendar,built-ins/Temporal/PlainDateTime/prototype/withPlainTime,built-ins/Temporal/PlainDate/prototype/toPlainDateTime --both-modes --jobs 3 --json ../pwith55.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/PlainMonthDay,built-ins/Temporal/PlainYearMonth --both-modes --jobs 4 --json ../pm56.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/PlainMonthDay,built-ins/Temporal/PlainYearMonth --both-modes --jobs 4 --json ../pm57.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/Duration,built-ins/Temporal/Instant/prototype/add,built-ins/Temporal/Instant/prototype/subtract --both-modes --jobs 3 --json ../dur57.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/Duration/prototype/round --both-modes --jobs 3 --json ../rr58.json
+python3 scripts/run_test262.py --paths built-ins/Number/prototype/toPrecision,built-ins/Number/prototype/toFixed,built-ins/Number/prototype/toExponential --both-modes --jobs 3 --json ../nums61.json
+python3 scripts/run_test262.py --paths built-ins/Number/prototype/toPrecision,built-ins/Number/prototype/toFixed,built-ins/Number/prototype/toExponential --both-modes --jobs 3 --json ../nums62.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/Duration,built-ins/Temporal/Instant/prototype/add,built-ins/Temporal/Instant/prototype/subtract --both-modes --jobs 3 --json ../dur62.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/Instant/prototype/since,built-ins/Temporal/Instant/prototype/until,built-ins/Temporal/PlainDate/prototype/since,built-ins/Temporal/PlainDate/prototype/until,built-ins/Temporal/PlainDateTime/prototype/since,built-ins/Temporal/PlainDateTime/prototype/until,built-ins/Temporal/PlainTime/prototype/since,built-ins/Temporal/PlainTime/prototype/until,built-ins/Temporal/ZonedDateTime/prototype/since,built-ins/Temporal/ZonedDateTime/prototype/until --both-modes --jobs 4 --json ../tdiff63.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/ZonedDateTime --both-modes --jobs 4 --json ../zp63.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/ZonedDateTime --both-modes --jobs 4 --json ../zp64.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/ZonedDateTime --both-modes --jobs 4 --json ../zp65.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/Instant/prototype/since,built-ins/Temporal/Instant/prototype/until,built-ins/Temporal/PlainDate/prototype/since,built-ins/Temporal/PlainDate/prototype/until,built-ins/Temporal/PlainDateTime/prototype/since,built-ins/Temporal/PlainDateTime/prototype/until,built-ins/Temporal/PlainTime/prototype/since,built-ins/Temporal/PlainTime/prototype/until,built-ins/Temporal/ZonedDateTime/prototype/since,built-ins/Temporal/ZonedDateTime/prototype/until --both-modes --jobs 4 --json ../tdiff65.json
+python3 scripts/run_test262.py --paths built-ins/Temporal --both-modes --jobs 6 --json ../temp67.json
+python3 scripts/run_test262.py --paths built-ins/Promise,built-ins/AggregateError --both-modes --jobs 4 --json ../prom68.json
+python3 scripts/run_test262.py --paths built-ins/Temporal/PlainDate/prototype/toZonedDateTime,built-ins/Temporal/PlainDateTime/prototype/toZonedDateTime --both-modes --jobs 4 --json ../tozone69.json
+python3 scripts/run_test262.py --paths built-ins/Temporal --both-modes --jobs 6 --json ../temp69.json
+python3 scripts/run_test262.py --paths built-ins/Promise,built-ins/AggregateError --both-modes --jobs 4 --json ../prom71.json
+python3 scripts/run_test262.py --paths built-ins/RegExp/prototype/dotAll,built-ins/RegExp/prototype/flags,built-ins/RegExp/prototype/global,built-ins/RegExp/prototype/hasIndices,built-ins/RegExp/prototype/ignoreCase,built-ins/RegExp/prototype/multiline,built-ins/RegExp/prototype/source,built-ins/RegExp/prototype/sticky,built-ins/RegExp/prototype/unicode,built-ins/RegExp/prototype/unicodeSets,built-ins/RegExp/prototype/test,built-ins/RegExp/prototype/toString,built-ins/RegExp/escape --both-modes --jobs 3 --json ../rmeta72.json
+python3 scripts/run_test262.py --paths built-ins/RegExp/prototype/dotAll,built-ins/RegExp/prototype/flags,built-ins/RegExp/prototype/global,built-ins/RegExp/prototype/hasIndices,built-ins/RegExp/prototype/ignoreCase,built-ins/RegExp/prototype/multiline,built-ins/RegExp/prototype/source,built-ins/RegExp/prototype/sticky,built-ins/RegExp/prototype/unicode,built-ins/RegExp/prototype/unicodeSets,built-ins/RegExp/prototype/test,built-ins/RegExp/prototype/toString,built-ins/RegExp/escape,built-ins/RegExp/prototype/exec,built-ins/RegExp/prototype/Symbol.match,built-ins/RegExp/prototype/Symbol.search,built-ins/String/prototype/match,built-ins/String/prototype/search --both-modes --jobs 3 --json ../rmatch73.json
+python3 scripts/run_test262.py --paths built-ins/RegExp/prototype/dotAll,built-ins/RegExp/prototype/flags,built-ins/RegExp/prototype/global,built-ins/RegExp/prototype/hasIndices,built-ins/RegExp/prototype/ignoreCase,built-ins/RegExp/prototype/multiline,built-ins/RegExp/prototype/source,built-ins/RegExp/prototype/sticky,built-ins/RegExp/prototype/unicode,built-ins/RegExp/prototype/unicodeSets,built-ins/RegExp/prototype/test,built-ins/RegExp/prototype/toString,built-ins/RegExp/escape,built-ins/RegExp/prototype/exec,built-ins/RegExp/prototype/Symbol.match,built-ins/RegExp/prototype/Symbol.search,built-ins/String/prototype/match,built-ins/String/prototype/search --both-modes --jobs 3 --json ../rmatch74.json
+python3 scripts/run_test262.py --paths built-ins/Date,annexB/built-ins/Date --both-modes --jobs 3 --json ../date74.json
+python3 scripts/run_test262.py --paths built-ins/RegExp/property-escapes/generated/Script_-_Han.js,built-ins/RegExp/property-escapes/generated/General_Category_-_Letter.js,built-ins/RegExp/property-escapes/generated/ASCII.js,built-ins/RegExp/property-escapes/generated/Emoji.js,built-ins/RegExp/property-escapes/generated/Script_-_Latin.js,built-ins/RegExp/property-escapes/generated/Script_Extensions_-_Greek.js,built-ins/RegExp/property-escapes/generated/Script_-_Unknown.js --both-modes --jobs 2 --timeout 15 --json ../usmall75.json
+python3 scripts/run_test262.py --paths built-ins/RegExp/property-escapes/generated/Script_-_Han.js,built-ins/RegExp/property-escapes/generated/General_Category_-_Letter.js,built-ins/RegExp/property-escapes/generated/ASCII.js,built-ins/RegExp/property-escapes/generated/Emoji.js,built-ins/RegExp/property-escapes/generated/Script_-_Latin.js,built-ins/RegExp/property-escapes/generated/Script_Extensions_-_Greek.js,built-ins/RegExp/property-escapes/generated/Script_-_Unknown.js --both-modes --jobs 2 --timeout 15 --json ../usmall76.json
+python3 scripts/run_test262.py --paths built-ins/Function/prototype/apply,built-ins/Reflect/apply,built-ins/Reflect/construct,built-ins/Function/prototype/bind --both-modes --jobs 3 --json ../apply76.json
+python3 scripts/run_test262.py --paths built-ins/RegExp/property-escapes --both-modes --jobs 3 --timeout 15 --json ../unicode77.json
+python3 scripts/run_test262.py --paths built-ins/Function/prototype/apply,built-ins/Reflect/apply,built-ins/Reflect/construct,built-ins/Function/prototype/bind --both-modes --jobs 3 --json ../apply78.json
+python3 scripts/run_test262.py --paths built-ins/RegExp/prototype/dotAll,built-ins/RegExp/prototype/flags,built-ins/RegExp/prototype/global,built-ins/RegExp/prototype/hasIndices,built-ins/RegExp/prototype/ignoreCase,built-ins/RegExp/prototype/multiline,built-ins/RegExp/prototype/source,built-ins/RegExp/prototype/sticky,built-ins/RegExp/prototype/unicode,built-ins/RegExp/prototype/unicodeSets,built-ins/RegExp/prototype/test,built-ins/RegExp/prototype/toString,built-ins/RegExp/escape,built-ins/RegExp/prototype/exec,built-ins/RegExp/prototype/Symbol.match,built-ins/RegExp/prototype/Symbol.search,built-ins/String/prototype/match,built-ins/String/prototype/search --both-modes --jobs 3 --json ../rmatch78.json
+python3 scripts/run_test262.py --paths built-ins/String/prototype/split,built-ins/String/prototype/matchAll,built-ins/RegExp/prototype/Symbol.split,built-ins/RegExp/prototype/Symbol.matchAll,built-ins/RegExpStringIteratorPrototype --both-modes --jobs 3 --json ../rsplit79.json
+python3 scripts/run_test262.py --paths built-ins/String/prototype/split,built-ins/String/prototype/matchAll,built-ins/RegExp/prototype/Symbol.split,built-ins/RegExp/prototype/Symbol.matchAll,built-ins/RegExpStringIteratorPrototype --both-modes --jobs 3 --json ../rsplit80.json
+python3 scripts/run_test262.py --paths built-ins/String/prototype/replace,built-ins/String/prototype/replaceAll,built-ins/RegExp/prototype/Symbol.replace --both-modes --jobs 3 --json ../replace80.json
+python3 scripts/run_test262.py --paths built-ins/RegExp/property-escapes --both-modes --jobs 3 --timeout 15 --json ../unicode81.json
+python3 scripts/run_test262.py --paths built-ins/String/prototype/replace,built-ins/String/prototype/replaceAll,built-ins/RegExp/prototype/Symbol.replace --both-modes --jobs 3 --json ../replace82.json
+python3 scripts/run_test262.py --paths language/identifiers --both-modes --jobs 2 --json ../ident82.json
+python3 scripts/run_test262.py --paths language/literals/regexp,built-ins/RegExp/named-groups,built-ins/RegExp/regexp-modifiers,built-ins/RegExp/unicodeSets --both-modes --jobs 3 --json ../rparse82.json
+python3 scripts/run_test262.py --paths language/identifiers --both-modes --jobs 2 --json ../ident83.json
+python3 scripts/run_test262.py --paths language/literals/regexp,built-ins/RegExp/named-groups,built-ins/RegExp/regexp-modifiers,built-ins/RegExp/unicodeSets --both-modes --jobs 3 --json ../rparse84.json
+python3 scripts/run_test262.py --paths language/literals/regexp,built-ins/RegExp/named-groups,built-ins/RegExp/regexp-modifiers,built-ins/RegExp/unicodeSets --both-modes --jobs 3 --json ../rparse86.json
+python3 scripts/run_test262.py --paths language/literals/regexp,built-ins/RegExp/named-groups,built-ins/RegExp/regexp-modifiers,built-ins/RegExp/unicodeSets --both-modes --jobs 3 --json ../rparse87.json
+python3 scripts/run_test262.py --paths language/literals/regexp,built-ins/RegExp/named-groups,built-ins/RegExp/regexp-modifiers,built-ins/RegExp/unicodeSets --both-modes --jobs 3 --json ../rparse88.json
+python3 scripts/run_test262.py --paths built-ins/RegExp/lookBehind,built-ins/RegExp/named-groups/lookbehind.js --both-modes --jobs 3 --json ../rbehind88.json
+python3 scripts/run_test262.py --paths language/literals/regexp,built-ins/RegExp/named-groups,built-ins/RegExp/regexp-modifiers,built-ins/RegExp/unicodeSets --both-modes --jobs 3 --json ../rparse89.json
+python3 scripts/run_test262.py --paths built-ins/RegExp/lookBehind,built-ins/RegExp/named-groups/lookbehind.js --both-modes --jobs 3 --json ../rbehind89.json
+python3 scripts/run_test262.py --paths built-ins/RegExp,language/literals/regexp --both-modes --jobs 6 --timeout 15 --json ../rall89.json
+python3 scripts/run_test262.py --paths "$(cd test262/vendor/test262/test && printf '%s,' built-ins/RegExp/*.js)" --both-modes --jobs 3 --json ../rroot89.json
+python3 scripts/run_test262.py --paths "$(cd test262/vendor/test262/test && printf '%s,' built-ins/RegExp/*.js)" --both-modes --jobs 3 --json ../rroot90.json
+python3 scripts/run_test262.py --paths built-ins/RegExp,language/literals/regexp --both-modes --jobs 6 --timeout 15 --json ../rall91.json
+python3 scripts/run_test262.py --paths "$(cd test262/vendor/test262/test && find intl402/Temporal -type f -name '*.js' | grep -E '(gregory|japanese|buddhist|roc)\.js$' | LC_ALL=C sort | paste -sd,)" --both-modes --jobs 3 --json ../cal491.json
+python3 scripts/run_test262.py --paths "$(cd test262/vendor/test262/test && find intl402/Temporal -type f -name '*.js' | grep -E '(gregory|japanese|buddhist|roc)\.js$' | LC_ALL=C sort | paste -sd,)" --both-modes --jobs 3 --json ../cal492.json
+python3 scripts/run_test262.py --paths "$(cd test262/vendor/test262/test && find intl402/Temporal -type f -name '*.js' | grep -E '(gregory|japanese|buddhist|roc)\.js$' | LC_ALL=C sort | paste -sd,)" --both-modes --jobs 3 --json ../cal493.json
+python3 scripts/run_test262.py --paths "$(cd test262/vendor/test262/test && find intl402/Temporal -type f -name '*.js' | grep -E '(gregory|japanese|buddhist|roc)\.js$' | LC_ALL=C sort | paste -sd,)" --both-modes --jobs 3 --json ../cal494.json
+python3 scripts/run_test262.py --paths "$(cd test262/vendor/test262/test && find intl402/Temporal -type f -name '*.js' | grep -E '(gregory|japanese|buddhist|roc)\.js$' | LC_ALL=C sort | paste -sd,)" --both-modes --jobs 3 --json ../cal495.json
+python3 scripts/run_test262.py --paths built-ins/Temporal --both-modes --jobs 6 --json ../temp95.json
+python3 scripts/run_test262.py --paths built-ins/Atomics --both-modes --jobs 3 --timeout 5 --json ../atom95.json
+python3 scripts/run_test262.py --paths built-ins/Atomics --both-modes --jobs 3 --timeout 5 --json ../atom96.json
+python3 scripts/run_test262.py --paths built-ins/Atomics --both-modes --jobs 3 --timeout 5 --json ../atom97.json
+python3 scripts/run_test262.py --paths built-ins/Function/prototype/toString --both-modes --jobs 3 --json ../fstr97.json
+python3 scripts/run_test262.py --paths built-ins/Temporal --both-modes --jobs 6 --json ../temp98.json
+python3 scripts/run_test262.py --paths "$(cd test262/vendor/test262/test && find intl402/Temporal -type f -name '*.js' | grep -E '(gregory|japanese|buddhist|roc)\.js$' | LC_ALL=C sort | paste -sd,)" --both-modes --jobs 3 --json ../cal498.json
+python3 scripts/run_test262.py --paths built-ins/Function/prototype/toString --both-modes --jobs 3 --json ../fstr99.json
+python3 scripts/run_test262.py --paths built-ins/Function/prototype/toString --both-modes --jobs 3 --json ../fstr100.json
+python3 scripts/run_test262.py --paths annexB/built-ins/String,annexB/built-ins/escape,annexB/built-ins/unescape,built-ins/encodeURI,built-ins/encodeURIComponent,built-ins/decodeURI,built-ins/decodeURIComponent --both-modes --jobs 3 --json ../strann100.json
+python3 scripts/run_test262.py --paths built-ins/Function/prototype/toString --both-modes --jobs 3 --json ../fstr101.json
+python3 scripts/run_test262.py --paths annexB/built-ins/String,annexB/built-ins/escape,annexB/built-ins/unescape,built-ins/encodeURI,built-ins/encodeURIComponent,built-ins/decodeURI,built-ins/decodeURIComponent --both-modes --jobs 3 --json ../strann102.json
+python3 scripts/run_test262.py --paths built-ins/String,annexB/built-ins/String --both-modes --jobs 4 --timeout 8 --json ../strall102.json
+python3 scripts/run_test262.py --paths annexB/built-ins/String,annexB/built-ins/escape,annexB/built-ins/unescape,built-ins/encodeURI,built-ins/encodeURIComponent,built-ins/decodeURI,built-ins/decodeURIComponent --both-modes --jobs 3 --json ../strann103.json
+python3 scripts/run_test262.py --paths "$(cd test262/vendor/test262/test && git grep -l IsHTMLDDA -- '*.js' | LC_ALL=C sort | paste -sd,)" --both-modes --jobs 2 --json ../dda103.json
+python3 scripts/run_test262.py --paths "$(cd test262/vendor/test262/test && git grep -l IsHTMLDDA -- '*.js' | LC_ALL=C sort | paste -sd,)" --both-modes --jobs 2 --json ../dda104.json
+python3 scripts/run_test262.py --paths annexB/built-ins/String,annexB/built-ins/escape,annexB/built-ins/unescape,built-ins/encodeURI,built-ins/encodeURIComponent,built-ins/decodeURI,built-ins/decodeURIComponent --both-modes --jobs 3 --json ../strann104.json
+python3 scripts/run_test262.py --paths "$(python3 -c 'import json; print(",".join(sorted(set(x["test"].split(" ")[0] for x in json.load(open("../test262-b98e7057e.json"))["failures"] if "unterminated template" in x["detail"]))))')" --both-modes --jobs 2 --json ../tpl104.json
+python3 scripts/run_test262.py --paths "$(python3 -c 'import json; print(",".join(sorted(set(x["test"].split(" ")[0] for x in json.load(open("../test262-b98e7057e.json"))["failures"] if "unterminated template" in x["detail"]))))')" --both-modes --jobs 2 --json ../tpl105.json
+python3 scripts/run_test262.py --paths built-ins/String/raw,language/expressions/template-literal,language/expressions/tagged-template --both-modes --jobs 3 --json ../template105.json
+python3 scripts/run_test262.py --paths built-ins/String/raw,language/expressions/template-literal,language/expressions/tagged-template --both-modes --jobs 3 --json ../template106.json
+python3 scripts/run_test262.py --paths built-ins/String,annexB/built-ins/String --both-modes --jobs 4 --timeout 8 --json ../strall107.json
+python3 scripts/run_test262.py --paths built-ins/String/prototype/toLowerCase,built-ins/String/prototype/toUpperCase,built-ins/String/prototype/toLocaleLowerCase,built-ins/String/prototype/toLocaleUpperCase,intl402/String/prototype/toLocaleLowerCase,intl402/String/prototype/toLocaleUpperCase --both-modes --jobs 3 --timeout 12 --json ../casing108.json
+python3 scripts/run_test262.py --paths language/statements/for-in,built-ins/Object/defineProperties,built-ins/Object/create,built-ins/String/numeric-properties.js,built-ins/String/symbol-wrapping.js --both-modes --jobs 3 --timeout 12 --json ../enum109.json
+python3 scripts/run_test262.py --paths language/statements/for-in,built-ins/Object/defineProperties,built-ins/Object/create,built-ins/String/numeric-properties.js,built-ins/String/symbol-wrapping.js --both-modes --jobs 3 --timeout 12 --json ../enum110.json
+python3 scripts/run_test262.py --paths built-ins/String,annexB/built-ins/String --both-modes --jobs 4 --timeout 8 --json ../strall110.json
+python3 scripts/run_test262.py --paths built-ins/Error,built-ins/NativeErrors,built-ins/SuppressedError,built-ins/AggregateError --both-modes --jobs 3 --timeout 12 --json ../err111.json
+python3 scripts/run_test262.py --paths built-ins/DisposableStack,built-ins/AsyncDisposableStack,built-ins/SuppressedError,built-ins/AsyncIteratorPrototype,language/statements/using,language/statements/await-using --both-modes --jobs 3 --timeout 12 --json ../resource112.json
+python3 scripts/run_test262.py --paths built-ins/Error,built-ins/NativeErrors,built-ins/SuppressedError,built-ins/AggregateError --both-modes --jobs 3 --timeout 12 --json ../err113.json
+python3 scripts/run_test262.py --paths built-ins/DisposableStack,built-ins/AsyncDisposableStack,built-ins/SuppressedError,built-ins/AsyncIteratorPrototype,language/statements/using,language/statements/await-using --both-modes --jobs 3 --timeout 12 --json ../resource113.json
+python3 scripts/run_test262.py --paths language/expressions/dynamic-import,language/module-code,language/import --both-modes --jobs 3 --timeout 12 --json ../modules114.json
+python3 scripts/run_test262.py --paths built-ins/DisposableStack,built-ins/AsyncDisposableStack,built-ins/SuppressedError,built-ins/AsyncIteratorPrototype,language/statements/using,language/statements/await-using --both-modes --jobs 3 --timeout 12 --json ../resource116.json
+python3 scripts/run_test262.py --paths language/expressions/dynamic-import,language/module-code,language/import --both-modes --jobs 3 --timeout 12 --json ../modules119.json
+python3 scripts/run_test262.py --paths language/import/import-defer,language/expressions/dynamic-import/import-defer,language/module-code/namespace --both-modes --jobs 3 --timeout 12 --json ../defer119.json
+python3 scripts/run_test262.py --paths language/import/import-attributes,language/import/import-bytes,language/expressions/dynamic-import/import-attributes,language/import/import-defer/deferred-namespace-object --both-modes --jobs 3 --timeout 12 --json ../dataimp120.json
+python3 scripts/run_test262.py --paths language/import/import-defer,language/expressions/dynamic-import/import-defer,language/module-code/namespace --both-modes --jobs 3 --timeout 12 --json ../defer121.json
+python3 scripts/run_test262.py --paths language/module-code/top-level-await,language/import/import-defer,language/expressions/dynamic-import/import-defer,language/module-code/namespace --both-modes --jobs 3 --timeout 12 --json ../tla124.json
+python3 scripts/run_test262.py --paths language/expressions/dynamic-import,language/module-code,language/import --both-modes --jobs 3 --timeout 12 --json ../modules125.json
+python3 scripts/run_test262.py --paths language/module-code/top-level-await,language/import/import-defer,language/expressions/dynamic-import/import-defer,language/module-code/namespace --both-modes --jobs 3 --timeout 12 --json ../tla126.json
+python3 scripts/run_test262.py --paths language/expressions/dynamic-import,language/module-code,language/import --both-modes --jobs 3 --timeout 12 --json ../modules126.json
+python3 scripts/run_test262.py --paths built-ins/AbstractModuleSource,language/module-code/source-phase-import,language/module-code/ambiguous-export-bindings,staging/source-phase-imports --both-modes --jobs 3 --timeout 12 --json ../sources127.json
+python3 scripts/run_test262.py --paths language/expressions/dynamic-import,language/module-code,language/import --both-modes --jobs 3 --timeout 12 --json ../modules127.json
+python3 scripts/run_test262.py --paths language/expressions/dynamic-import,language/module-code,language/import --both-modes --jobs 3 --timeout 12 --json ../modules128.json
+python3 scripts/run_test262.py --paths built-ins/Array/from,built-ins/Array/of,built-ins/Array/fromAsync --both-modes --jobs 3 --timeout 12 --json ../arrfrom127.json
+python3 scripts/run_test262.py --paths built-ins/Array/from,built-ins/Array/of,built-ins/Array/fromAsync --both-modes --jobs 3 --timeout 12 --json ../arrfrom129.json
+python3 scripts/run_test262.py --paths built-ins/Array/from,built-ins/Array/of,built-ins/Array/fromAsync --both-modes --jobs 3 --timeout 12 --json ../arrfrom130.json
+python3 scripts/run_test262.py --paths built-ins/Array/fromAsync --both-modes --jobs 3 --timeout 12 --json ../afa130.json
+python3 scripts/run_test262.py --paths "$(cd test262/vendor/test262/test && find intl402/Temporal -type f -name '*.js' | grep -E '(coptic|ethiopic|ethioaa|islamic-civil|islamic-tbla|indian|persian)\.js$' | LC_ALL=C sort | paste -sd,)" --both-modes --jobs 3 --timeout 12 --json ../cal7130.json
+python3 scripts/run_test262.py --paths "$(cd test262/vendor/test262/test && find intl402/Temporal -type f -name '*.js' | grep -E '(coptic|ethiopic|ethioaa|islamic-civil|islamic-tbla|indian|persian)\.js$' | LC_ALL=C sort | paste -sd,)" --both-modes --jobs 3 --timeout 12 --json ../cal7131.json
+python3 scripts/run_test262.py --paths "$(cd test262/vendor/test262/test && find intl402/Temporal -type f -name '*.js' | grep -E '(coptic|ethiopic|ethioaa|islamic-civil|islamic-tbla|indian|persian|islamic-umalqura)\.js$' | LC_ALL=C sort | paste -sd,)" --both-modes --jobs 3 --timeout 12 --json ../cal8132.json
+python3 scripts/run_test262.py --paths "$(cd test262/vendor/test262/test && find intl402/Temporal -type f -name '*.js' | grep -E '(chinese|dangi|hebrew)\.js$' | LC_ALL=C sort | paste -sd,)" --both-modes --jobs 3 --timeout 12 --json ../cal3133.json
+python3 scripts/run_test262.py --paths "$(cd test262/vendor/test262/test && find intl402/Temporal -type f -name '*.js' | grep -E '(chinese|dangi|hebrew)\.js$' | LC_ALL=C sort | paste -sd,)" --both-modes --jobs 3 --timeout 12 --json ../cal3134.json
+python3 scripts/run_test262.py --paths intl402/Temporal/PlainMonthDay --both-modes --jobs 3 --timeout 12 --json ../md135.json
+python3 scripts/run_test262.py --paths intl402/Temporal/PlainMonthDay --both-modes --jobs 3 --timeout 12 --json ../md136.json
+python3 scripts/run_test262.py --paths "$(cd test262/vendor/test262/test && find intl402/Temporal -type f -name '*.js' | grep -E '(chinese|dangi|hebrew)\.js$' | LC_ALL=C sort | paste -sd,)" --both-modes --jobs 3 --timeout 12 --json ../cal3136.json
+python3 scripts/run_test262.py --paths intl402/Temporal --both-modes --jobs 4 --timeout 12 --json ../itcal137.json
+python3 scripts/run_test262.py --paths "$(cd test262/vendor/test262/test && find intl402/Temporal -type f -name '*.js' | grep -E '(chinese|dangi|hebrew)\.js$' | LC_ALL=C sort | paste -sd,)" --both-modes --jobs 3 --timeout 12 --json ../cal3138.json
+python3 scripts/run_test262.py --paths intl402/Temporal/PlainMonthDay --both-modes --jobs 3 --timeout 12 --json ../md138.json
+python3 scripts/run_test262.py --paths language/statements/class/subclass,language/statements/class/subclass-builtins,language/expressions/class/subclass-builtins,language/statements/class/definition --both-modes --jobs 3 --timeout 12 --json ../subclass143.json
+python3 scripts/run_test262.py --paths language/statements/class/subclass,language/statements/class/subclass-builtins,language/expressions/class/subclass-builtins,language/statements/class/definition --both-modes --jobs 3 --timeout 12 --json ../subclass144.json
+python3 scripts/run_test262.py --paths language/statements/class,language/expressions/class --both-modes --jobs 5 --timeout 12 --json ../clboth139.json
+python3 scripts/run_test262.py --paths built-ins/Uint8Array --both-modes --jobs 3 --timeout 12 --json ../u8145.json
+python3 scripts/run_test262.py --paths "$(python3 -c 'import json; print(",".join(sorted(set(x["test"].split(" ")[0] for x in json.load(open("../itcal137.json"))["failures"]))))')" --both-modes --jobs 4 --timeout 12 --json ../tzq147.json
+python3 scripts/run_test262.py --paths intl402/Intl,intl402/Temporal/ZonedDateTime --both-modes --jobs 3 --timeout 12 --json ../intl148.json
+python3 scripts/run_test262.py --paths "$(python3 -c 'import json; print(",".join(sorted(set(x["test"].split(" ")[0] for x in json.load(open("../tzq147.json"))["failures"] if "LocaleString" not in x["test"]))))')" --both-modes --jobs 4 --timeout 12 --json ../tzdr150.json
+python3 scripts/run_test262.py --paths intl402/Intl/supportedValuesOf/timeZones-include-non-continental.js,intl402/Temporal/ZonedDateTime/prototype/getTimeZoneTransition/transition-at-instant-boundaries.js,intl402/Temporal/ZonedDateTime/prototype/round/round-dst-boundaries.js,intl402/Temporal/ZonedDateTime/prototype/until/same-date-reverse-wallclock.js,intl402/Temporal/ZonedDateTime/from/zoneddatetime-sub-minute-offset.js,intl402/Temporal/Duration/prototype/total/dst-day-length.js,intl402/Temporal/Duration/prototype/round/dst-rounding-result.js,intl402/Temporal/PlainDate/from/canonicalize-era-codes.js --both-modes --jobs 2 --timeout 12 --json ../zci150.json
+python3 scripts/run_test262.py --paths built-ins/Temporal --both-modes --jobs 5 --timeout 12 --json ../temp147.json
+python3 scripts/run_test262.py --paths intl402/Temporal --both-modes --jobs 4 --timeout 12 --json ../itcal150.json
+python3 scripts/run_test262.py --paths intl402/Intl/getCanonicalLocales,intl402/Locale --both-modes --jobs 4 --timeout 12 --json ../locale152.json
+python3 scripts/run_test262.py --paths built-ins/Temporal,intl402/Temporal --both-modes --jobs 7 --timeout 12 --json ../tall153.json
+python3 scripts/run_test262.py --paths intl402/Intl/getCanonicalLocales,intl402/Locale --both-modes --jobs 4 --timeout 12 --json ../locale155.json
+python3 scripts/run_test262.py --paths intl402/Collator,intl402/String,built-ins/String/prototype/localeCompare,built-ins/String/prototype/toLocaleLowerCase,built-ins/String/prototype/toLocaleUpperCase --both-modes --jobs 5 --timeout 12 --json ../collstr157.json
+python3 scripts/run_test262.py --paths intl402/Intl/getCanonicalLocales,intl402/Locale,intl402/Collator,intl402/String,intl402/NumberFormat,intl402/Number,intl402/BigInt --both-modes --jobs 6 --timeout 12 --json ../intl161.json
+python3 scripts/run_test262.py --paths intl402/Intl/getCanonicalLocales,intl402/Locale,intl402/Collator,intl402/String,intl402/NumberFormat,intl402/Number,intl402/BigInt --both-modes --jobs 6 --timeout 12 --json ../intl162.json
+python3 scripts/run_test262.py --paths intl402/DateTimeFormat,intl402/Date,intl402/Temporal/Instant/prototype/toLocaleString,intl402/Temporal/ZonedDateTime/prototype/toLocaleString,intl402/Temporal/PlainDateTime/prototype/toLocaleString,intl402/Temporal/PlainDate/prototype/toLocaleString,intl402/Temporal/PlainMonthDay/prototype/toLocaleString,intl402/Temporal/PlainYearMonth/prototype/toLocaleString,intl402/Temporal/PlainTime/prototype/toLocaleString --both-modes --jobs 5 --timeout 12 --json ../dt164.json
+python3 scripts/run_test262.py --paths intl402/DateTimeFormat,intl402/Date,intl402/Temporal/Instant/prototype/toLocaleString,intl402/Temporal/ZonedDateTime/prototype/toLocaleString,intl402/Temporal/PlainDateTime/prototype/toLocaleString,intl402/Temporal/PlainDate/prototype/toLocaleString,intl402/Temporal/PlainMonthDay/prototype/toLocaleString,intl402/Temporal/PlainYearMonth/prototype/toLocaleString,intl402/Temporal/PlainTime/prototype/toLocaleString,intl402/ListFormat --both-modes --jobs 5 --timeout 12 --json ../dt166.json
+python3 scripts/run_test262.py --paths intl402/Intl/getCanonicalLocales,intl402/Locale,intl402/Collator,intl402/String,intl402/NumberFormat,intl402/Number,intl402/BigInt,intl402/DateTimeFormat,intl402/Date,intl402/Temporal/Instant/prototype/toLocaleString,intl402/Temporal/ZonedDateTime/prototype/toLocaleString,intl402/Temporal/PlainDateTime/prototype/toLocaleString,intl402/Temporal/PlainDate/prototype/toLocaleString,intl402/Temporal/PlainMonthDay/prototype/toLocaleString,intl402/Temporal/PlainYearMonth/prototype/toLocaleString,intl402/Temporal/PlainTime/prototype/toLocaleString,intl402/ListFormat,intl402/PluralRules,intl402/RelativeTimeFormat,intl402/DurationFormat,intl402/Temporal/Duration/prototype/toLocaleString --both-modes --jobs 5 --timeout 12 --json ../intl171.json
+python3 scripts/run_test262.py --paths intl402/DisplayNames --both-modes --jobs 4 --timeout 12 --json build/dn173.json
+python3 scripts/run_test262.py --paths intl402 --both-modes --jobs 5 --timeout 12 --json ../allintl175.json
+python3 scripts/run_test262.py --paths built-ins/Math --both-modes --jobs 4 --timeout 12 --json ../math184.json
+python3 scripts/run_test262.py --paths language/literals,language/expressions/assignment,language/expressions/assignmenttargettype,language/expressions/arrow-function,language/expressions/object,language/expressions/async-arrow-function,language/expressions/compound-assignment,language/expressions/modulus,language/expressions/super --both-modes --jobs 5 --timeout 12 --json ../syntax184.json
+python3 scripts/run_test262.py --paths intl402 --both-modes --jobs 5 --timeout 12 --json ../allintl185.json
+python3 scripts/run_test262.py --paths built-ins/Object,built-ins/Proxy,built-ins/Reflect,built-ins/Function/prototype/Symbol.hasInstance,language/expressions/instanceof,annexB/built-ins/Object,staging/sm/object,staging/sm/Proxy --both-modes --jobs 5 --timeout 12 --json ../obj191.json
+python3 scripts/run_test262.py --paths annexB/language,language/expressions/assignmenttargettype,language/statements/if,language/statements/switch,language/comments --both-modes --jobs 3 --timeout 12 --json ../annex193.json
+python3 scripts/run_test262.py --paths annexB/built-ins/RegExp,annexB/language/literals/regexp,language/expressions/optional-chaining,language/expressions/coalesce,language/expressions/exponentiation,language/block-scope,language/white-space,language/comments,annexB/language/statements --both-modes --jobs 3 --timeout 12 --json ../rx199.json
+python3 scripts/run_test262.py --paths built-ins/Function,built-ins/ThrowTypeError,language/arguments-object,language/expressions/optional-chaining --both-modes --jobs 3 --timeout 12 --json ../func202.json
+python3 scripts/run_test262.py --paths built-ins/FinalizationRegistry,built-ins/WeakRef,built-ins/Object/seal/seal-finalizationregistry.js,language/expressions/optional-chaining,annexB/built-ins/RegExp,annexB/language/literals/regexp,staging/sm/Proxy/revoked-get-function-realm-typeerror.js,staging/sm/extensions/ArrayBuffer-slice-arguments-detaching.js,staging/sm/extensions/DataView-construct-arguments-detaching.js,staging/sm/extensions/DataView-set-arguments-detaching.js,staging/sm/extensions/dataview.js,staging/sm/extensions/recursion.js,staging/sm/extensions/regress-650753.js,staging/sm/extensions/typedarray-set-detach.js,staging/sm/extensions/weakmap.js,staging/sm/generators/gen-with-call-obj.js,staging/sm/generators/iteration.js,staging/sm/object/clear-dictionary-accessor-getset.js,staging/sm/regress/regress-1507322-deep-weakmap.js,staging/sm/regress/regress-592556-c35.js,staging/sm/regress/regress-596103.js,staging/sm/statements/for-in-with-gc-and-unvisited-deletion.js --both-modes --jobs 3 --timeout 15 --json ../combined204.json
+python3 scripts/run_test262.py --paths built-ins/WeakMap,built-ins/WeakSet,built-ins/WeakRef,built-ins/FinalizationRegistry --both-modes --jobs 3 --timeout 15 --json ../weak205.json
+python3 scripts/run_test262.py --paths built-ins/Proxy/revocable/tco-fn-realm.js,language/expressions/call/tco-call-args.js,language/expressions/call/tco-member-args.js,language/expressions/call/tco-non-eval-function-dynamic.js,language/expressions/call/tco-non-eval-function.js,language/expressions/call/tco-non-eval-global.js,language/expressions/call/tco-non-eval-with.js,language/expressions/coalesce/tco-pos-null.js,language/expressions/coalesce/tco-pos-undefined.js,language/expressions/comma/tco-final.js,language/expressions/conditional/tco-cond.js,language/expressions/conditional/tco-pos.js,language/expressions/logical-and/tco-right.js,language/expressions/logical-or/tco-right.js,language/expressions/tagged-template/tco-call.js,language/expressions/tagged-template/tco-member.js,language/expressions/tco-pos.js,language/statements/block/tco-stmt-list.js,language/statements/block/tco-stmt.js,language/statements/do-while/tco-body.js,language/statements/for/tco-const-body.js,language/statements/for/tco-let-body.js,language/statements/for/tco-lhs-body.js,language/statements/for/tco-var-body.js,language/statements/if/tco-else-body.js,language/statements/if/tco-if-body.js,language/statements/labeled/tco.js,language/statements/return/tco.js,language/statements/switch/tco-case-body-dflt.js,language/statements/switch/tco-case-body.js,language/statements/switch/tco-dftl-body.js,language/statements/try/tco-catch-finally.js,language/statements/try/tco-catch.js,language/statements/try/tco-finally.js,language/statements/while/tco-body.js,staging/sm/extensions/recursion.js --both-modes --jobs 3 --timeout 15 --json ../tco209.json
+python3 scripts/run_test262.py --paths built-ins/WeakMap,built-ins/WeakSet,built-ins/Map,built-ins/Set,staging/sm/regress/regress-1507322-deep-weakmap.js --both-modes --jobs 4 --timeout 15 --json ../col209.json
+python3 scripts/run_test262.py --paths built-ins/parseFloat,built-ins/parseInt,built-ins/Number,staging/sm/Number,staging/sm/global/parseInt-01.js --both-modes --jobs 3 --timeout 12 --json ../nums211.json
+python3 scripts/run_test262.py --paths built-ins/Atomics --both-modes --jobs 3 --timeout 12 --json ../atom211.json
+python3 scripts/run_test262.py --paths built-ins/ShadowRealm,language/module-code/top-level-await,language/module-code/namespace,language/import/import-attributes,language/import/import-bytes,language/import/import-defer/evaluation-triggers,language/module-code/source-phase-import,staging/source-phase-imports --both-modes --jobs 4 --timeout 12 --json ../realm213.json
+python3 scripts/run_test262.py --paths language/eval-code/indirect/non-string-primitive.js,language/eval-code/indirect/non-string-object.js,language/eval-code/direct/non-string-object.js,language/eval-code/direct/non-string-primitive.js --both-modes --jobs 2 --timeout 12 --json ../nonstring217.json
+python3 scripts/run_test262.py --paths language/expressions/delete,language/expressions/in,language/expressions/optional-chaining,language/expressions/new.target,language/expressions/property-accessors,language/statements/continue,language/statements/break,language/statements/labeled,language/expressions/less-than,language/expressions/greater-than,language/expressions/less-than-or-equal,language/expressions/greater-than-or-equal,language/expressions/bitwise-and,language/expressions/bitwise-or,language/expressions/bitwise-xor,language/expressions/left-shift,language/expressions/right-shift,language/expressions/unsigned-right-shift --both-modes --jobs 3 --timeout 12 --json ../ops217.json
+python3 scripts/run_test262.py --paths language/identifiers,staging/sm/String,built-ins/Function/prototype/toString,language/expressions/array --both-modes --jobs 3 --timeout 20 --json ../big219.json
+python3 scripts/run_test262.py --paths built-ins/Atomics --both-modes --jobs 3 --timeout 12 --json ../atom221.json
+python3 scripts/run_test262.py --paths language/global-code,language/identifier-resolution,language/expressions/new.target --both-modes --jobs 3 --timeout 15 --json ../global222.json
+python3 scripts/run_test262.py --paths built-ins/AsyncFromSyncIteratorPrototype --both-modes --jobs 3 --timeout 15 --json ../async222.json
+python3 scripts/run_test262.py --paths language/statements/class,language/expressions/class,staging/sm/class,staging/decorators,built-ins/Object/getPrototypeOf,built-ins/Reflect/getPrototypeOf --both-modes --jobs 4 --timeout 12 --json ../cl218.json
+python3 scripts/run_test262.py --paths staging/sm/String,built-ins/String/prototype/replace,built-ins/String/prototype/replaceAll,built-ins/RegExp/prototype/Symbol.replace --both-modes --jobs 3 --timeout 15 --json ../repl221.json
+python3 scripts/run_test262.py --paths built-ins/WeakRef,built-ins/WeakMap,built-ins/WeakSet,built-ins/FinalizationRegistry --both-modes --jobs 3 --timeout 15 --json ../gc222.json
+python3 scripts/run_test262.py --paths staging/sm/Function,built-ins/Function,language/expressions/arrow-function,staging/sm/RegExp,built-ins/RegExp/prototype/exec --both-modes --jobs 3 --timeout 15 --json ../fun223all.json
+python3 scripts/run_test262.py --paths built-ins/Math,staging/sm/Math --both-modes --jobs 3 --timeout 15 --json ../math224.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code --both-modes --jobs 3 --timeout 15 --json ../eval226.json
+python3 scripts/run_test262.py --paths staging/sm/Array,staging/sm/Date,staging/sm/TypedArray,staging/sm/Reflect,staging/sm/expressions,staging/decorators,staging/Temporal,language/statements/let,language/statements/for,staging/sm/async-functions --both-modes --jobs 3 --timeout 15 --json ../focus225.json
+python3 scripts/run_test262.py --paths built-ins/TypedArrayConstructors/ctors,built-ins/Object/seal,built-ins/Object/isSealed,built-ins/Object/preventExtensions,built-ins/Object/freeze,built-ins/Object/isFrozen,built-ins/Reflect/preventExtensions --both-modes --jobs 3 --timeout 15 --json ../tarr225.json
+python3 scripts/run_test262.py --paths built-ins/Function,annexB/built-ins/Function --both-modes --jobs 3 --timeout 15 --json ../func226.json
+python3 scripts/run_test262.py --paths annexB/language/function-code,annexB/language/statements,staging/sm/lexical-environment --both-modes --jobs 3 --timeout 15 --json ../ann226.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code --both-modes --jobs 3 --timeout 15 --json ../eval227.json
+python3 scripts/run_test262.py --paths built-ins/TypedArray/prototype/keys,built-ins/TypedArray/prototype/values,built-ins/TypedArray/prototype/entries,built-ins/Array/prototype/indexOf,built-ins/Array/prototype/includes,built-ins/TypedArray/out-of-bounds-behaves-like-detached.js --both-modes --jobs 3 --timeout 15 --json ../array228.json
+python3 scripts/run_test262.py --paths built-ins/ShadowRealm/prototype/evaluate,built-ins/AsyncGeneratorFunction,built-ins/AsyncFunction,built-ins/GeneratorFunction --both-modes --jobs 3 --timeout 15 --json ../realms230.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code --both-modes --jobs 3 --timeout 15 --json ../eval230.json
+python3 scripts/run_test262.py --paths built-ins/Function,annexB/built-ins/Function --both-modes --jobs 3 --timeout 15 --json ../ct230.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code --both-modes --jobs 3 --timeout 15 --json ../eval232.json
+python3 scripts/run_test262.py --paths built-ins/ShadowRealm/prototype/evaluate,built-ins/AsyncGeneratorFunction,built-ins/AsyncFunction,built-ins/GeneratorFunction --both-modes --jobs 3 --timeout 15 --json ../realms232.json
+python3 scripts/run_test262.py --paths annexB/language/function-code,annexB/language/statements,staging/sm/lexical-environment --both-modes --jobs 3 --timeout 15 --json ../ann232.json
+python3 scripts/run_test262.py --paths built-ins/Function,annexB/built-ins/Function --both-modes --jobs 3 --timeout 15 --json ../func232.json
+python3 scripts/run_test262.py --paths staging/decorators,staging/sm/lexical-environment --both-modes --jobs 3 --timeout 15 --json ../staging234.json
+python3 scripts/run_test262.py --paths built-ins/Function,annexB/built-ins/Function,built-ins/ShadowRealm/prototype/evaluate,built-ins/AsyncGeneratorFunction,built-ins/AsyncFunction,built-ins/GeneratorFunction,built-ins/Date/proto-from-ctor-realm-zero.js,built-ins/Date/proto-from-ctor-realm-one.js,built-ins/Date/proto-from-ctor-realm-two.js --both-modes --jobs 3 --timeout 15 --json ../construct234.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code --both-modes --jobs 3 --timeout 15 --json ../eval234.json
+python3 scripts/run_test262.py --paths built-ins/ShadowRealm/prototype/evaluate --both-modes --jobs 3 --timeout 15 --json ../shadow239.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code --both-modes --jobs 3 --timeout 15 --json ../eval239.json
+python3 scripts/run_test262.py --paths built-ins/Function,annexB/built-ins/Function,built-ins/ShadowRealm/prototype/evaluate,built-ins/AsyncGeneratorFunction,built-ins/AsyncFunction,built-ins/GeneratorFunction,built-ins/Date/proto-from-ctor-realm-zero.js,built-ins/Date/proto-from-ctor-realm-one.js,built-ins/Date/proto-from-ctor-realm-two.js --both-modes --jobs 3 --timeout 15 --json ../construct239.json
+python3 scripts/run_test262.py --paths built-ins/AggregateError/proto-from-ctor-realm.js,built-ins/Array/from/proto-from-ctor-realm.js,built-ins/Array/of/proto-from-ctor-realm.js,built-ins/Array/proto-from-ctor-realm-one.js,built-ins/Array/proto-from-ctor-realm-two.js,built-ins/Array/proto-from-ctor-realm-zero.js,built-ins/Array/prototype/concat/create-proto-from-ctor-realm-array.js,built-ins/Array/prototype/concat/create-proto-from-ctor-realm-non-array.js,built-ins/Array/prototype/filter/create-proto-from-ctor-realm-array.js,built-ins/Array/prototype/filter/create-proto-from-ctor-realm-non-array.js,built-ins/Array/prototype/map/create-proto-from-ctor-realm-array.js,built-ins/Array/prototype/map/create-proto-from-ctor-realm-non-array.js,built-ins/Array/prototype/slice/create-proto-from-ctor-realm-array.js,built-ins/Array/prototype/slice/create-proto-from-ctor-realm-non-array.js,built-ins/Array/prototype/splice/create-proto-from-ctor-realm-array.js,built-ins/Array/prototype/splice/create-proto-from-ctor-realm-non-array.js,built-ins/ArrayBuffer/proto-from-ctor-realm.js,built-ins/AsyncDisposableStack/proto-from-ctor-realm.js,built-ins/AsyncFunction/proto-from-ctor-realm.js,built-ins/AsyncGeneratorFunction/proto-from-ctor-realm-prototype.js,built-ins/AsyncGeneratorFunction/proto-from-ctor-realm.js,built-ins/Boolean/proto-from-ctor-realm.js,built-ins/DataView/proto-from-ctor-realm-sab.js,built-ins/DataView/proto-from-ctor-realm.js,built-ins/Date/proto-from-ctor-realm-one.js,built-ins/Date/proto-from-ctor-realm-two.js,built-ins/Date/proto-from-ctor-realm-zero.js,built-ins/DisposableStack/proto-from-ctor-realm.js,built-ins/Error/proto-from-ctor-realm.js,built-ins/FinalizationRegistry/proto-from-ctor-realm.js,built-ins/Function/proto-from-ctor-realm-prototype.js,built-ins/Function/proto-from-ctor-realm.js,built-ins/Function/prototype/bind/proto-from-ctor-realm.js,built-ins/GeneratorFunction/proto-from-ctor-realm-prototype.js,built-ins/GeneratorFunction/proto-from-ctor-realm.js,built-ins/Iterator/proto-from-ctor-realm.js,built-ins/Map/proto-from-ctor-realm.js,built-ins/NativeErrors/EvalError/proto-from-ctor-realm.js,built-ins/NativeErrors/RangeError/proto-from-ctor-realm.js,built-ins/NativeErrors/ReferenceError/proto-from-ctor-realm.js,built-ins/NativeErrors/SyntaxError/proto-from-ctor-realm.js,built-ins/NativeErrors/TypeError/proto-from-ctor-realm.js,built-ins/NativeErrors/URIError/proto-from-ctor-realm.js,built-ins/Number/proto-from-ctor-realm.js,built-ins/Object/proto-from-ctor-realm.js,built-ins/Promise/proto-from-ctor-realm.js,built-ins/RegExp/proto-from-ctor-realm.js,built-ins/RegExp/prototype/Symbol.split/splitter-proto-from-ctor-realm.js,built-ins/Set/proto-from-ctor-realm.js,built-ins/SharedArrayBuffer/proto-from-ctor-realm.js,built-ins/String/proto-from-ctor-realm.js,built-ins/SuppressedError/proto-from-ctor-realm.js,built-ins/TypedArrayConstructors/ctors-bigint/buffer-arg/proto-from-ctor-realm-sab.js,built-ins/TypedArrayConstructors/ctors-bigint/buffer-arg/proto-from-ctor-realm.js,built-ins/TypedArrayConstructors/ctors-bigint/length-arg/proto-from-ctor-realm.js,built-ins/TypedArrayConstructors/ctors-bigint/no-args/proto-from-ctor-realm.js,built-ins/TypedArrayConstructors/ctors-bigint/object-arg/proto-from-ctor-realm.js,built-ins/TypedArrayConstructors/ctors-bigint/typedarray-arg/proto-from-ctor-realm.js,built-ins/TypedArrayConstructors/ctors/buffer-arg/proto-from-ctor-realm-sab.js,built-ins/TypedArrayConstructors/ctors/buffer-arg/proto-from-ctor-realm.js,built-ins/TypedArrayConstructors/ctors/length-arg/proto-from-ctor-realm.js,built-ins/TypedArrayConstructors/ctors/no-args/proto-from-ctor-realm.js,built-ins/TypedArrayConstructors/ctors/object-arg/proto-from-ctor-realm.js,built-ins/TypedArrayConstructors/ctors/typedarray-arg/proto-from-ctor-realm.js,built-ins/WeakMap/proto-from-ctor-realm.js,built-ins/WeakRef/proto-from-ctor-realm.js,built-ins/WeakSet/proto-from-ctor-realm.js,intl402/Collator/proto-from-ctor-realm.js,intl402/DateTimeFormat/proto-from-ctor-realm.js,intl402/DisplayNames/proto-from-ctor-realm.js,intl402/ListFormat/constructor/constructor/proto-from-ctor-realm.js,intl402/Locale/proto-from-ctor-realm.js,intl402/NumberFormat/proto-from-ctor-realm.js,intl402/PluralRules/proto-from-ctor-realm.js,intl402/RelativeTimeFormat/constructor/constructor/proto-from-ctor-realm.js,intl402/Segmenter/constructor/constructor/proto-from-ctor-realm.js,intl402/Segmenter/proto-from-ctor-realm.js,built-ins/Function/prototype/bind/get-fn-realm.js --both-modes --jobs 3 --timeout 15 --json ../realm243.json
+python3 scripts/run_test262.py --paths annexB/language/global-code/block-decl-global-existing-global-init.js,annexB/language/global-code/if-decl-else-decl-a-global-existing-global-init.js,annexB/language/global-code/if-decl-else-decl-b-global-existing-global-init.js,annexB/language/global-code/if-decl-else-stmt-global-existing-global-init.js,annexB/language/global-code/if-decl-no-else-global-existing-global-init.js,annexB/language/global-code/if-stmt-else-decl-global-existing-global-init.js,built-ins/AggregateError/proto-from-ctor-realm.js,built-ins/ArrayBuffer/proto-from-ctor-realm.js,built-ins/DataView/proto-from-ctor-realm-sab.js,built-ins/DataView/proto-from-ctor-realm.js,built-ins/Date/proto-from-ctor-realm-one.js,built-ins/Date/proto-from-ctor-realm-two.js,built-ins/Date/proto-from-ctor-realm-zero.js,built-ins/Error/proto-from-ctor-realm.js,built-ins/Function/prototype/bind/get-fn-realm.js,built-ins/Iterator/proto-from-ctor-realm.js,built-ins/Map/proto-from-ctor-realm.js,built-ins/NativeErrors/EvalError/proto-from-ctor-realm.js,built-ins/NativeErrors/RangeError/proto-from-ctor-realm.js,built-ins/NativeErrors/ReferenceError/proto-from-ctor-realm.js,built-ins/NativeErrors/SyntaxError/proto-from-ctor-realm.js,built-ins/NativeErrors/TypeError/proto-from-ctor-realm.js,built-ins/NativeErrors/URIError/proto-from-ctor-realm.js,built-ins/Promise/proto-from-ctor-realm.js,built-ins/Set/proto-from-ctor-realm.js,built-ins/SharedArrayBuffer/proto-from-ctor-realm.js,built-ins/SuppressedError/proto-from-ctor-realm.js,built-ins/TypedArrayConstructors/ctors-bigint/buffer-arg/proto-from-ctor-realm-sab.js,built-ins/TypedArrayConstructors/ctors-bigint/buffer-arg/proto-from-ctor-realm.js,built-ins/TypedArrayConstructors/ctors-bigint/length-arg/proto-from-ctor-realm.js,built-ins/TypedArrayConstructors/ctors-bigint/no-args/proto-from-ctor-realm.js,built-ins/TypedArrayConstructors/ctors-bigint/object-arg/proto-from-ctor-realm.js,built-ins/TypedArrayConstructors/ctors-bigint/typedarray-arg/proto-from-ctor-realm.js,built-ins/TypedArrayConstructors/ctors/buffer-arg/proto-from-ctor-realm-sab.js,built-ins/TypedArrayConstructors/ctors/buffer-arg/proto-from-ctor-realm.js,built-ins/TypedArrayConstructors/ctors/length-arg/proto-from-ctor-realm.js,built-ins/TypedArrayConstructors/ctors/no-args/proto-from-ctor-realm.js,built-ins/TypedArrayConstructors/ctors/object-arg/proto-from-ctor-realm.js,built-ins/TypedArrayConstructors/ctors/typedarray-arg/proto-from-ctor-realm.js,built-ins/WeakMap/proto-from-ctor-realm.js,built-ins/WeakSet/proto-from-ctor-realm.js,intl402/Collator/proto-from-ctor-realm.js,intl402/DateTimeFormat/proto-from-ctor-realm.js,intl402/DisplayNames/proto-from-ctor-realm.js,intl402/ListFormat/constructor/constructor/proto-from-ctor-realm.js,intl402/Locale/proto-from-ctor-realm.js,intl402/NumberFormat/proto-from-ctor-realm.js,intl402/PluralRules/proto-from-ctor-realm.js,intl402/RelativeTimeFormat/constructor/constructor/proto-from-ctor-realm.js,intl402/Segmenter/constructor/constructor/proto-from-ctor-realm.js,intl402/Segmenter/proto-from-ctor-realm.js,language/expressions/assignment/S11.13.1_A6_T1.js,language/expressions/assignment/S11.13.1_A6_T2.js,language/expressions/compound-assignment/S11.13.2_A6.10_T1.js,language/expressions/compound-assignment/S11.13.2_A6.11_T1.js,language/expressions/compound-assignment/S11.13.2_A6.1_T1.js,language/expressions/compound-assignment/S11.13.2_A6.2_T1.js,language/expressions/compound-assignment/S11.13.2_A6.3_T1.js,language/expressions/compound-assignment/S11.13.2_A6.4_T1.js,language/expressions/compound-assignment/S11.13.2_A6.5_T1.js,language/expressions/compound-assignment/S11.13.2_A6.6_T1.js,language/expressions/compound-assignment/S11.13.2_A6.7_T1.js,language/expressions/compound-assignment/S11.13.2_A6.8_T1.js,language/expressions/compound-assignment/S11.13.2_A6.9_T1.js,language/expressions/tagged-template/cache-eval-inner-function.js,language/statements/try/completion-values.js,staging/sm/Array/species.js,staging/sm/extensions/function-caller-skips-eval-frames.js,staging/sm/regress/regress-602621.js,staging/sm/statements/arrow-function-in-for-statement-head.js,staging/sm/statements/try-completion.js --both-modes --jobs 3 --timeout 15 --json ../replay243.json
+python3 scripts/run_test262.py --paths staging/sm/strict --both-modes --jobs 3 --timeout 15 --json ../strict246.json
+python3 scripts/run_test262.py --paths built-ins/ShadowRealm/prototype/evaluate --both-modes --jobs 3 --timeout 15 --json ../shadow246.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code --both-modes --jobs 3 --timeout 15 --json ../eval246.json
+python3 scripts/run_test262.py --paths built-ins/TypedArray/prototype/toSorted,built-ins/TypedArray/prototype/with,built-ins/TypedArray/prototype/toReversed,built-ins/TypedArray/prototype/slice,built-ins/TypedArray/prototype/subarray --both-modes --jobs 3 --timeout 15 --json ../typed246.json
+python3 scripts/run_test262.py --paths built-ins/Function,annexB/built-ins/Function,built-ins/ShadowRealm/prototype/evaluate,built-ins/AsyncGeneratorFunction,built-ins/AsyncFunction,built-ins/GeneratorFunction,built-ins/Date/proto-from-ctor-realm-zero.js,built-ins/Date/proto-from-ctor-realm-one.js,built-ins/Date/proto-from-ctor-realm-two.js --both-modes --jobs 3 --timeout 15 --json ../construct246.json
+python3 scripts/run_test262.py --paths staging/sm/strict --both-modes --jobs 3 --timeout 15 --json ../strict248.json
+python3 scripts/run_test262.py --paths staging/sm --both-modes --jobs 3 --timeout 15 --json ../stages248.json
+python3 scripts/run_test262.py --paths language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 3 --timeout 15 --json ../source250.json
+python3 scripts/run_test262.py --paths built-ins/AggregateError/proto-from-ctor-realm.js,built-ins/Array/from/proto-from-ctor-realm.js,built-ins/Array/of/proto-from-ctor-realm.js,built-ins/Array/proto-from-ctor-realm-one.js,built-ins/Array/proto-from-ctor-realm-two.js,built-ins/Array/proto-from-ctor-realm-zero.js,built-ins/Array/prototype/concat/create-proto-from-ctor-realm-array.js,built-ins/Array/prototype/concat/create-proto-from-ctor-realm-non-array.js,built-ins/Array/prototype/filter/create-proto-from-ctor-realm-array.js,built-ins/Array/prototype/filter/create-proto-from-ctor-realm-non-array.js,built-ins/Array/prototype/map/create-proto-from-ctor-realm-array.js,built-ins/Array/prototype/map/create-proto-from-ctor-realm-non-array.js,built-ins/Array/prototype/slice/create-proto-from-ctor-realm-array.js,built-ins/Array/prototype/slice/create-proto-from-ctor-realm-non-array.js,built-ins/Array/prototype/splice/create-proto-from-ctor-realm-array.js,built-ins/Array/prototype/splice/create-proto-from-ctor-realm-non-array.js,built-ins/ArrayBuffer/proto-from-ctor-realm.js,built-ins/AsyncDisposableStack/proto-from-ctor-realm.js,built-ins/AsyncFunction/proto-from-ctor-realm.js,built-ins/AsyncGeneratorFunction/proto-from-ctor-realm-prototype.js,built-ins/AsyncGeneratorFunction/proto-from-ctor-realm.js,built-ins/Boolean/proto-from-ctor-realm.js,built-ins/DataView/proto-from-ctor-realm-sab.js,built-ins/DataView/proto-from-ctor-realm.js,built-ins/Date/proto-from-ctor-realm-one.js,built-ins/Date/proto-from-ctor-realm-two.js,built-ins/Date/proto-from-ctor-realm-zero.js,built-ins/DisposableStack/proto-from-ctor-realm.js,built-ins/Error/proto-from-ctor-realm.js,built-ins/FinalizationRegistry/proto-from-ctor-realm.js,built-ins/Function/proto-from-ctor-realm-prototype.js,built-ins/Function/proto-from-ctor-realm.js,built-ins/Function/prototype/bind/proto-from-ctor-realm.js,built-ins/GeneratorFunction/proto-from-ctor-realm-prototype.js,built-ins/GeneratorFunction/proto-from-ctor-realm.js,built-ins/Iterator/proto-from-ctor-realm.js,built-ins/Map/proto-from-ctor-realm.js,built-ins/NativeErrors/EvalError/proto-from-ctor-realm.js,built-ins/NativeErrors/RangeError/proto-from-ctor-realm.js,built-ins/NativeErrors/ReferenceError/proto-from-ctor-realm.js,built-ins/NativeErrors/SyntaxError/proto-from-ctor-realm.js,built-ins/NativeErrors/TypeError/proto-from-ctor-realm.js,built-ins/NativeErrors/URIError/proto-from-ctor-realm.js,built-ins/Number/proto-from-ctor-realm.js,built-ins/Object/proto-from-ctor-realm.js,built-ins/Promise/proto-from-ctor-realm.js,built-ins/RegExp/proto-from-ctor-realm.js,built-ins/RegExp/prototype/Symbol.split/splitter-proto-from-ctor-realm.js,built-ins/Set/proto-from-ctor-realm.js,built-ins/SharedArrayBuffer/proto-from-ctor-realm.js,built-ins/String/proto-from-ctor-realm.js,built-ins/SuppressedError/proto-from-ctor-realm.js,built-ins/TypedArrayConstructors/ctors-bigint/buffer-arg/proto-from-ctor-realm-sab.js,built-ins/TypedArrayConstructors/ctors-bigint/buffer-arg/proto-from-ctor-realm.js,built-ins/TypedArrayConstructors/ctors-bigint/length-arg/proto-from-ctor-realm.js,built-ins/TypedArrayConstructors/ctors-bigint/no-args/proto-from-ctor-realm.js,built-ins/TypedArrayConstructors/ctors-bigint/object-arg/proto-from-ctor-realm.js,built-ins/TypedArrayConstructors/ctors-bigint/typedarray-arg/proto-from-ctor-realm.js,built-ins/TypedArrayConstructors/ctors/buffer-arg/proto-from-ctor-realm-sab.js,built-ins/TypedArrayConstructors/ctors/buffer-arg/proto-from-ctor-realm.js,built-ins/TypedArrayConstructors/ctors/length-arg/proto-from-ctor-realm.js,built-ins/TypedArrayConstructors/ctors/no-args/proto-from-ctor-realm.js,built-ins/TypedArrayConstructors/ctors/object-arg/proto-from-ctor-realm.js,built-ins/TypedArrayConstructors/ctors/typedarray-arg/proto-from-ctor-realm.js,built-ins/WeakMap/proto-from-ctor-realm.js,built-ins/WeakRef/proto-from-ctor-realm.js,built-ins/WeakSet/proto-from-ctor-realm.js,intl402/Collator/proto-from-ctor-realm.js,intl402/DateTimeFormat/proto-from-ctor-realm.js,intl402/DisplayNames/proto-from-ctor-realm.js,intl402/ListFormat/constructor/constructor/proto-from-ctor-realm.js,intl402/Locale/proto-from-ctor-realm.js,intl402/NumberFormat/proto-from-ctor-realm.js,intl402/PluralRules/proto-from-ctor-realm.js,intl402/RelativeTimeFormat/constructor/constructor/proto-from-ctor-realm.js,intl402/Segmenter/constructor/constructor/proto-from-ctor-realm.js,intl402/Segmenter/proto-from-ctor-realm.js,built-ins/Function/prototype/bind/get-fn-realm.js --both-modes --jobs 3 --timeout 15 --json ../realm250.json
+python3 scripts/run_test262.py --paths staging/sm/AsyncGenerators/for-await-bad-syntax.js,staging/sm/generators/syntax.js,staging/sm/async-functions/async-property-name-error.js,staging/sm/destructuring/constant-folding.js,staging/sm/expressions/exponentiation-unparenthesised-unary.js --both-modes --jobs 3 --timeout 15 --json ../loops251.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code,language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 3 --timeout 15 --json ../combo251.json
+python3 scripts/run_test262.py --paths built-ins/RegExp/prototype/source,language/statements/expression --both-modes --jobs 3 --timeout 15 --json ../regexp251.json
+python3 scripts/run_test262.py --paths language/statements/class/subclass/builtin-objects/Function,language/statements/class/subclass/builtin-objects/GeneratorFunction --both-modes --jobs 3 --timeout 15 --json ../sub251.json
+python3 scripts/run_test262.py --paths built-ins/RegExp/prototype/source,language/statements/expression --both-modes --jobs 3 --timeout 15 --json ../regexp252.json
+python3 scripts/run_test262.py --paths language/expressions/optional-chaining,staging/sm/expressions/optional-chain.js --both-modes --jobs 3 --timeout 15 --json ../opt252.json
+python3 scripts/run_test262.py --paths language/statements/class/subclass/builtin-objects/Function,language/statements/class/subclass/builtin-objects/GeneratorFunction --both-modes --jobs 3 --timeout 15 --json ../sub252.json
+python3 scripts/run_test262.py --paths staging/sm/Function,staging/sm/global,staging/sm/extensions/cross-global-eval-is-indirect.js --both-modes --jobs 3 --timeout 15 --json ../pat253.json
+python3 scripts/run_test262.py --paths staging/sm/global,staging/sm/extensions/cross-global-eval-is-indirect.js --both-modes --jobs 3 --timeout 15 --json ../callbacks254.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code,language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 3 --timeout 15 --json ../combo254.json
+python3 scripts/run_test262.py --paths language/comments/hashbang,built-ins/AsyncGeneratorFunction,built-ins/AsyncFunction,built-ins/GeneratorFunction,language/statements/class/subclass/builtin-objects/Function,language/statements/class/subclass/builtin-objects/GeneratorFunction --both-modes --jobs 3 --timeout 15 --json ../ctors256.json
+python3 scripts/run_test262.py --paths language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 3 --timeout 15 --json ../source256.json
+python3 scripts/run_test262.py --paths staging/sm/regress/regress-554955-2.js,staging/sm/regress/regress-554955-3.js,staging/sm/regress/regress-554955-4.js,staging/sm/regress/regress-554955-5.js,staging/sm/regress/regress-699682.js,staging/sm/String/split-xregexp.js,staging/sm/statements/property-reference-self-assignment.js,staging/sm/expressions/optional-chain-first-expression.js,staging/sm/misc/unicode-escaped-keyword.js --both-modes --jobs 3 --timeout 15 --json ../factory256.json
+python3 scripts/run_test262.py --paths staging/sm/regress/regress-554955-2.js,staging/sm/regress/regress-554955-3.js,staging/sm/regress/regress-554955-4.js,staging/sm/regress/regress-554955-5.js,staging/sm/regress/regress-699682.js,staging/sm/String/split-xregexp.js,staging/sm/statements/property-reference-self-assignment.js,staging/sm/expressions/optional-chain-first-expression.js,staging/sm/misc/unicode-escaped-keyword.js --both-modes --jobs 3 --timeout 15 --json ../factory257.json
+python3 scripts/run_test262.py --paths language/destructuring/binding,language/statements/variable,language/statements/with --both-modes --jobs 3 --timeout 15 --json ../with258.json
+python3 scripts/run_test262.py --paths built-ins/Object/internals/DefineOwnProperty,built-ins/Function/prototype/caller,built-ins/Function/prototype/arguments,built-ins/Function/prototype/caller-arguments,built-ins/Object/seal,built-ins/Object/freeze --both-modes --jobs 3 --timeout 15 --json ../obj258.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code,language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 3 --timeout 15 --json ../combo259.json
+python3 scripts/run_test262.py --paths staging/sm/regress/regress-554955-2.js,staging/sm/regress/regress-554955-3.js,staging/sm/regress/regress-554955-4.js,staging/sm/regress/regress-554955-5.js,staging/sm/regress/regress-699682.js,staging/sm/String/split-xregexp.js,staging/sm/statements/property-reference-self-assignment.js,staging/sm/expressions/optional-chain-first-expression.js,staging/sm/misc/unicode-escaped-keyword.js --both-modes --jobs 3 --timeout 15 --json ../factory259.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code,language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 3 --timeout 15 --json ../combo260.json
+python3 scripts/run_test262.py --paths staging/sm/PrivateName/illegal-in-identifier-context.js,staging/sm/PrivateName/lexical-presence.js,staging/sm/RegExp/escape.js,staging/sm/class/newTargetDefaults.js,staging/sm/regress/regress-559438.js,staging/sm/ArrayBuffer/slice-species.js --both-modes --jobs 3 --timeout 15 --json ../projection260.json
+python3 scripts/run_test262.py --paths staging/sm/PrivateName/illegal-in-identifier-context.js,staging/sm/PrivateName/lexical-presence.js,staging/sm/RegExp/escape.js,staging/sm/class/newTargetDefaults.js,staging/sm/regress/regress-559438.js,staging/sm/ArrayBuffer/slice-species.js --both-modes --jobs 3 --timeout 15 --json ../projection261.json
+python3 scripts/run_test262.py --paths staging/sm/AsyncGenerators/for-await-bad-syntax.js,staging/sm/generators/syntax.js,staging/sm/async-functions/async-property-name-error.js,staging/sm/destructuring/constant-folding.js,staging/sm/expressions/exponentiation-unparenthesised-unary.js --both-modes --jobs 3 --timeout 15 --json ../loops261.json
+python3 scripts/run_test262.py --paths staging/sm/regress/regress-554955-2.js,staging/sm/regress/regress-554955-3.js,staging/sm/regress/regress-554955-4.js,staging/sm/regress/regress-554955-5.js,staging/sm/regress/regress-699682.js,staging/sm/String/split-xregexp.js,staging/sm/statements/property-reference-self-assignment.js,staging/sm/expressions/optional-chain-first-expression.js,staging/sm/misc/unicode-escaped-keyword.js --both-modes --jobs 3 --timeout 15 --json ../factory261.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code,language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 3 --timeout 15 --json ../combo262.json
+python3 scripts/run_test262.py --paths intl402/FallbackSymbol --both-modes --jobs 3 --timeout 15 --json ../intl263.json
+python3 scripts/run_test262.py --paths built-ins/AggregateError/proto-from-ctor-realm.js,built-ins/Array/from/proto-from-ctor-realm.js,built-ins/Array/of/proto-from-ctor-realm.js,built-ins/Array/proto-from-ctor-realm-one.js,built-ins/Array/proto-from-ctor-realm-two.js,built-ins/Array/proto-from-ctor-realm-zero.js,built-ins/Array/prototype/concat/create-proto-from-ctor-realm-array.js,built-ins/Array/prototype/concat/create-proto-from-ctor-realm-non-array.js,built-ins/Array/prototype/filter/create-proto-from-ctor-realm-array.js,built-ins/Array/prototype/filter/create-proto-from-ctor-realm-non-array.js,built-ins/Array/prototype/map/create-proto-from-ctor-realm-array.js,built-ins/Array/prototype/map/create-proto-from-ctor-realm-non-array.js,built-ins/Array/prototype/slice/create-proto-from-ctor-realm-array.js,built-ins/Array/prototype/slice/create-proto-from-ctor-realm-non-array.js,built-ins/Array/prototype/splice/create-proto-from-ctor-realm-array.js,built-ins/Array/prototype/splice/create-proto-from-ctor-realm-non-array.js,built-ins/ArrayBuffer/proto-from-ctor-realm.js,built-ins/AsyncDisposableStack/proto-from-ctor-realm.js,built-ins/AsyncFunction/proto-from-ctor-realm.js,built-ins/AsyncGeneratorFunction/proto-from-ctor-realm-prototype.js,built-ins/AsyncGeneratorFunction/proto-from-ctor-realm.js,built-ins/Boolean/proto-from-ctor-realm.js,built-ins/DataView/proto-from-ctor-realm-sab.js,built-ins/DataView/proto-from-ctor-realm.js,built-ins/Date/proto-from-ctor-realm-one.js,built-ins/Date/proto-from-ctor-realm-two.js,built-ins/Date/proto-from-ctor-realm-zero.js,built-ins/DisposableStack/proto-from-ctor-realm.js,built-ins/Error/proto-from-ctor-realm.js,built-ins/FinalizationRegistry/proto-from-ctor-realm.js,built-ins/Function/proto-from-ctor-realm-prototype.js,built-ins/Function/proto-from-ctor-realm.js,built-ins/Function/prototype/bind/proto-from-ctor-realm.js,built-ins/GeneratorFunction/proto-from-ctor-realm-prototype.js,built-ins/GeneratorFunction/proto-from-ctor-realm.js,built-ins/Iterator/proto-from-ctor-realm.js,built-ins/Map/proto-from-ctor-realm.js,built-ins/NativeErrors/EvalError/proto-from-ctor-realm.js,built-ins/NativeErrors/RangeError/proto-from-ctor-realm.js,built-ins/NativeErrors/ReferenceError/proto-from-ctor-realm.js,built-ins/NativeErrors/SyntaxError/proto-from-ctor-realm.js,built-ins/NativeErrors/TypeError/proto-from-ctor-realm.js,built-ins/NativeErrors/URIError/proto-from-ctor-realm.js,built-ins/Number/proto-from-ctor-realm.js,built-ins/Object/proto-from-ctor-realm.js,built-ins/Promise/proto-from-ctor-realm.js,built-ins/RegExp/proto-from-ctor-realm.js,built-ins/RegExp/prototype/Symbol.split/splitter-proto-from-ctor-realm.js,built-ins/Set/proto-from-ctor-realm.js,built-ins/SharedArrayBuffer/proto-from-ctor-realm.js,built-ins/String/proto-from-ctor-realm.js,built-ins/SuppressedError/proto-from-ctor-realm.js,built-ins/TypedArrayConstructors/ctors-bigint/buffer-arg/proto-from-ctor-realm-sab.js,built-ins/TypedArrayConstructors/ctors-bigint/buffer-arg/proto-from-ctor-realm.js,built-ins/TypedArrayConstructors/ctors-bigint/length-arg/proto-from-ctor-realm.js,built-ins/TypedArrayConstructors/ctors-bigint/no-args/proto-from-ctor-realm.js,built-ins/TypedArrayConstructors/ctors-bigint/object-arg/proto-from-ctor-realm.js,built-ins/TypedArrayConstructors/ctors-bigint/typedarray-arg/proto-from-ctor-realm.js,built-ins/TypedArrayConstructors/ctors/buffer-arg/proto-from-ctor-realm-sab.js,built-ins/TypedArrayConstructors/ctors/buffer-arg/proto-from-ctor-realm.js,built-ins/TypedArrayConstructors/ctors/length-arg/proto-from-ctor-realm.js,built-ins/TypedArrayConstructors/ctors/no-args/proto-from-ctor-realm.js,built-ins/TypedArrayConstructors/ctors/object-arg/proto-from-ctor-realm.js,built-ins/TypedArrayConstructors/ctors/typedarray-arg/proto-from-ctor-realm.js,built-ins/WeakMap/proto-from-ctor-realm.js,built-ins/WeakRef/proto-from-ctor-realm.js,built-ins/WeakSet/proto-from-ctor-realm.js,intl402/Collator/proto-from-ctor-realm.js,intl402/DateTimeFormat/proto-from-ctor-realm.js,intl402/DisplayNames/proto-from-ctor-realm.js,intl402/ListFormat/constructor/constructor/proto-from-ctor-realm.js,intl402/Locale/proto-from-ctor-realm.js,intl402/NumberFormat/proto-from-ctor-realm.js,intl402/PluralRules/proto-from-ctor-realm.js,intl402/RelativeTimeFormat/constructor/constructor/proto-from-ctor-realm.js,intl402/Segmenter/constructor/constructor/proto-from-ctor-realm.js,intl402/Segmenter/proto-from-ctor-realm.js,built-ins/Function/prototype/bind/get-fn-realm.js --both-modes --jobs 3 --timeout 15 --json ../realm263.json
+python3 scripts/run_test262.py --paths staging/sm/RegExp/7.8.5-01.js,staging/sm/expressions/named-accessor-function.js --both-modes --jobs 3 --timeout 15 --json ../index264.json
+python3 scripts/run_test262.py --paths staging/sm/regress/regress-554955-2.js,staging/sm/regress/regress-554955-3.js,staging/sm/regress/regress-554955-4.js,staging/sm/regress/regress-554955-5.js,staging/sm/regress/regress-699682.js,staging/sm/String/split-xregexp.js,staging/sm/statements/property-reference-self-assignment.js,staging/sm/expressions/optional-chain-first-expression.js,staging/sm/misc/unicode-escaped-keyword.js --both-modes --jobs 3 --timeout 15 --json ../factory264.json
+python3 scripts/run_test262.py --paths staging/sm/AsyncGenerators/for-await-bad-syntax.js,staging/sm/generators/syntax.js,staging/sm/async-functions/async-property-name-error.js,staging/sm/destructuring/constant-folding.js,staging/sm/expressions/exponentiation-unparenthesised-unary.js --both-modes --jobs 3 --timeout 15 --json ../loops264.json
+python3 scripts/run_test262.py --paths staging/sm/Function/function-name-method.js,staging/sm/async-functions/async-contains-unicode-escape.js,staging/sm/extensions/expression-closure-syntax.js,staging/sm/expressions/destructuring-pattern-parenthesized.js --both-modes --jobs 3 --timeout 15 --json ../param264.json
+python3 scripts/run_test262.py --paths built-ins/ShadowRealm/WrappedFunction/name.js,staging/sm/TypedArray/Tconstructor-fromTypedArray-byteLength.js,staging/sm/TypedArray/constructor-ArrayBuffer-species-wrap.js,staging/sm/syntax/keyword-unescaped-requirement.js --both-modes --jobs 3 --timeout 15 --json ../list266.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code,language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 3 --timeout 15 --json ../combo263.json
+python3 scripts/run_test262.py --paths staging/sm/Function/function-name-method.js,staging/sm/async-functions/async-contains-unicode-escape.js,staging/sm/extensions/expression-closure-syntax.js,staging/sm/expressions/destructuring-pattern-parenthesized.js --both-modes --jobs 3 --timeout 15 --json ../param265.json
+python3 scripts/run_test262.py --paths staging/sm/misc/future-reserved-words.js --both-modes --jobs 3 --timeout 15 --json ../cb267.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code,language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 3 --timeout 15 --json ../combo265.json
+python3 scripts/run_test262.py --paths staging/sm/PrivateName/illegal-in-identifier-context.js,staging/sm/PrivateName/lexical-presence.js,staging/sm/RegExp/escape.js,staging/sm/class/newTargetDefaults.js,staging/sm/regress/regress-559438.js,staging/sm/ArrayBuffer/slice-species.js --both-modes --jobs 3 --timeout 15 --json ../projection265.json
+python3 scripts/run_test262.py --paths built-ins/ShadowRealm/WrappedFunction/name.js,staging/sm/TypedArray/Tconstructor-fromTypedArray-byteLength.js,staging/sm/TypedArray/constructor-ArrayBuffer-species-wrap.js,staging/sm/syntax/keyword-unescaped-requirement.js --both-modes --jobs 3 --timeout 15 --json ../list267.json
+python3 scripts/run_test262.py --paths staging/sm/Function/function-name-method.js,staging/sm/async-functions/async-contains-unicode-escape.js,staging/sm/extensions/expression-closure-syntax.js,staging/sm/expressions/destructuring-pattern-parenthesized.js --both-modes --jobs 3 --timeout 15 --json ../param267.json
+python3 scripts/run_test262.py --paths staging/sm/AsyncGenerators/for-await-bad-syntax.js,staging/sm/generators/syntax.js,staging/sm/async-functions/async-property-name-error.js,staging/sm/destructuring/constant-folding.js,staging/sm/expressions/exponentiation-unparenthesised-unary.js --both-modes --jobs 3 --timeout 15 --json ../loops267.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code,language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 3 --timeout 15 --json ../combo267.json
+python3 scripts/run_test262.py --paths staging/sm/misc/future-reserved-words.js --both-modes --jobs 3 --timeout 15 --json ../cb268.json
+python3 scripts/run_test262.py --paths built-ins/ShadowRealm/WrappedFunction/name.js,staging/sm/TypedArray/Tconstructor-fromTypedArray-byteLength.js,staging/sm/TypedArray/constructor-ArrayBuffer-species-wrap.js,staging/sm/syntax/keyword-unescaped-requirement.js --both-modes --jobs 3 --timeout 15 --json ../list268.json
+python3 scripts/run_test262.py --paths staging/sm/Function/function-name-method.js,staging/sm/async-functions/async-contains-unicode-escape.js,staging/sm/extensions/expression-closure-syntax.js,staging/sm/expressions/destructuring-pattern-parenthesized.js --both-modes --jobs 3 --timeout 15 --json ../param268.json
+python3 scripts/run_test262.py --paths intl402/FallbackSymbol --both-modes --jobs 3 --timeout 15 --json ../intl268.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code,language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 3 --timeout 15 --json ../combo268.json
+python3 scripts/run_test262.py --paths built-ins/ShadowRealm/WrappedFunction,language/expressions/template-literal,language/expressions/addition --both-modes --jobs 3 --timeout 15 --json ../prim269.json
+python3 scripts/run_test262.py --paths built-ins/ShadowRealm/WrappedFunction/name.js,staging/sm/TypedArray/Tconstructor-fromTypedArray-byteLength.js,staging/sm/TypedArray/constructor-ArrayBuffer-species-wrap.js,staging/sm/syntax/keyword-unescaped-requirement.js --both-modes --jobs 3 --timeout 15 --json ../list269.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code,language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 3 --timeout 15 --json ../combo269.json
+python3 scripts/run_test262.py --paths staging/sm/generators/runtime.js,built-ins/GeneratorFunction,built-ins/AsyncGeneratorFunction,built-ins/AsyncFunction --both-modes --jobs 3 --timeout 15 --json ../gen269.json
+python3 scripts/run_test262.py --paths staging/sm/generators/runtime.js,built-ins/GeneratorFunction,built-ins/AsyncGeneratorFunction,built-ins/AsyncFunction --both-modes --jobs 3 --timeout 15 --json ../gen270.json
+python3 scripts/run_test262.py --paths staging/sm/Function/function-name-method.js,staging/sm/async-functions/async-contains-unicode-escape.js,staging/sm/extensions/expression-closure-syntax.js,staging/sm/expressions/destructuring-pattern-parenthesized.js --both-modes --jobs 3 --timeout 15 --json ../param270.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code,language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 3 --timeout 15 --json ../combo270.json
+python3 scripts/run_test262.py --paths language/expressions/assignment/dstr,language/statements/variable/dstr,language/statements/const/dstr,language/statements/let/dstr --both-modes --jobs 3 --timeout 15 --json ../des271.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code,language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 3 --timeout 15 --json ../combo271.json
+python3 scripts/run_test262.py --paths staging/sm/extensions/dataview.js,staging/sm/syntax/linefeed-at-eof-in-unterminated-string-or-template.js,staging/sm/regress/regress-563221.js --both-modes --jobs 3 --timeout 15 --json ../slice271.json
+python3 scripts/run_test262.py --paths staging/sm/extensions/dataview.js,staging/sm/syntax/linefeed-at-eof-in-unterminated-string-or-template.js,staging/sm/regress/regress-563221.js --both-modes --jobs 3 --timeout 15 --json ../slice273.json
+python3 scripts/run_test262.py --paths built-ins/ShadowRealm/WrappedFunction/name.js,staging/sm/TypedArray/Tconstructor-fromTypedArray-byteLength.js,staging/sm/TypedArray/constructor-ArrayBuffer-species-wrap.js,staging/sm/syntax/keyword-unescaped-requirement.js --both-modes --jobs 3 --timeout 15 --json ../list273.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code,language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 3 --timeout 15 --json ../combo273.json
+python3 scripts/run_test262.py --paths built-ins/Function/prototype/apply,built-ins/Reflect/apply,built-ins/Reflect/construct,built-ins/Function/prototype/call --both-modes --jobs 3 --timeout 15 --json ../apply274.json
+python3 scripts/run_test262.py --paths staging/sm/generators/runtime.js,built-ins/GeneratorFunction,built-ins/AsyncGeneratorFunction,built-ins/AsyncFunction --both-modes --jobs 3 --timeout 15 --json ../gen274.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code,language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 3 --timeout 15 --json ../combo274.json
+python3 scripts/run_test262.py --paths built-ins/Function/prototype/bind --both-modes --jobs 3 --timeout 15 --json ../bind275.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code,language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 3 --timeout 15 --json ../combo275.json
+python3 scripts/run_test262.py --paths staging/sm/String/unicode-braced.js,staging/sm/RegExp/unicode-braced.js,staging/sm/RegExp/unicode-class-braced.js --both-modes --jobs 2 --timeout 45 --json ../long276.json
+python3 scripts/run_test262.py --paths staging/sm/async-functions/await-in-arrow-parameters.js --both-modes --jobs 2 --timeout 15 --json ../context277.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code,language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 3 --timeout 15 --json ../combo276.json
+python3 scripts/run_test262.py --paths language/expressions/assignment/dstr,language/statements/variable/dstr,language/statements/const/dstr,language/statements/let/dstr --both-modes --jobs 3 --timeout 15 --json ../des277.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code,language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 3 --timeout 15 --json ../combo277.json
+python3 scripts/run_test262.py --paths staging/sm/expressions/object-literal-__proto__.js --both-modes --jobs 2 --timeout 45 --json ../obj278.json
+python3 scripts/run_test262.py --paths language/statements/try,language/statements/throw,built-ins/ShadowRealm/prototype/evaluate --both-modes --jobs 3 --timeout 15 --json ../try278.json
+python3 scripts/run_test262.py --paths staging/sm/expressions/object-literal-__proto__.js,staging/sm/async-functions/await-in-arrow-parameters.js,staging/sm/String/unicode-braced.js,staging/sm/RegExp/unicode-braced.js,staging/sm/RegExp/unicode-class-braced.js --both-modes --jobs 2 --timeout 45 --json ../v279.json
+python3 scripts/run_test262.py --paths staging/sm/expressions/object-literal-__proto__.js,staging/sm/async-functions/await-in-arrow-parameters.js,staging/sm/String/unicode-braced.js,staging/sm/RegExp/unicode-braced.js,staging/sm/RegExp/unicode-class-braced.js --both-modes --jobs 2 --timeout 45 --json ../v280.json
+python3 scripts/run_test262.py --paths built-ins/RegExp,language/literals/regexp,annexB/built-ins/RegExp --both-modes --jobs 4 --timeout 30 --json ../rx276.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code,language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 3 --timeout 15 --json ../combo279.json
+python3 scripts/run_test262.py --paths staging/sm/generators/runtime.js,built-ins/GeneratorFunction,built-ins/AsyncGeneratorFunction,built-ins/AsyncFunction --both-modes --jobs 3 --timeout 15 --json ../gen279.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code,language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 3 --timeout 15 --json ../combo280.json
+python3 scripts/run_test262.py --paths staging/sm/Function/invalid-parameter-list.js --both-modes --jobs 2 --timeout 15 --json ../rest281.json
+python3 scripts/run_test262.py --paths staging/sm/expressions/object-literal-__proto__.js,staging/sm/async-functions/await-in-arrow-parameters.js,staging/sm/String/unicode-braced.js,staging/sm/RegExp/unicode-braced.js,staging/sm/RegExp/unicode-class-braced.js --both-modes --jobs 2 --timeout 45 --json ../v281.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code,language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 3 --timeout 15 --json ../combo281.json
+python3 scripts/run_test262.py --paths staging/sm/expressions/object-literal-__proto__.js,staging/sm/async-functions/await-in-arrow-parameters.js,staging/sm/String/unicode-braced.js,staging/sm/RegExp/unicode-braced.js,staging/sm/RegExp/unicode-class-braced.js,staging/sm/Function/invalid-parameter-list.js --both-modes --jobs 2 --timeout 45 --json ../ci282.json
+python3 scripts/run_test262.py --paths built-ins/Array/from,built-ins/Array/fromAsync,built-ins/Function/prototype/bind --both-modes --jobs 3 --timeout 15 --json ../array282.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code,language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 3 --timeout 15 --json ../combo282.json
+python3 scripts/run_test262.py --paths staging/sm/expressions/object-literal-__proto__.js,staging/sm/async-functions/await-in-arrow-parameters.js,staging/sm/String/unicode-braced.js,staging/sm/RegExp/unicode-braced.js,staging/sm/RegExp/unicode-class-braced.js,staging/sm/Function/invalid-parameter-list.js --both-modes --jobs 2 --timeout 45 --json ../ci285.json
+python3 scripts/run_test262.py --paths annexB/language/function-code/block-decl-func-skip-arguments.js,intl402/Temporal/ZonedDateTime/links.js,staging/sm/lexical-environment/block-scoped-functions-annex-b-label.js,built-ins/ArrayBuffer/prototype/transferToFixedLength/from-resizable-to-larger.js,staging/sm/Function/function-name-assignment.js,staging/sm/regress/regress-1507322-deep-weakmap.js,built-ins/Array/prototype/reduceRight/15.4.4.22-9-c-i-4.js,built-ins/ArrayBuffer/prototype/transferToFixedLength/from-fixed-to-zero.js --both-modes --jobs 2 --timeout 60 --json ../rust287.json
+python3 scripts/run_test262.py --paths built-ins/Function/prototype/bind,built-ins/Function/prototype/call,built-ins/Function/prototype/apply,built-ins/Reflect/apply,built-ins/Reflect/construct,built-ins/Array/from,built-ins/Array/fromAsync --both-modes --jobs 3 --timeout 15 --json ../focus285.json
+python3 scripts/run_test262.py --paths staging/sm/expressions/object-literal-__proto__.js,staging/sm/async-functions/await-in-arrow-parameters.js,staging/sm/String/unicode-braced.js,staging/sm/RegExp/unicode-braced.js,staging/sm/RegExp/unicode-class-braced.js,staging/sm/Function/invalid-parameter-list.js --both-modes --jobs 2 --timeout 45 --json ../ci286.json
+python3 scripts/run_test262.py --paths staging/sm/expressions/object-literal-__proto__.js,staging/sm/async-functions/await-in-arrow-parameters.js,staging/sm/String/unicode-braced.js,staging/sm/RegExp/unicode-braced.js,staging/sm/RegExp/unicode-class-braced.js,staging/sm/Function/invalid-parameter-list.js --both-modes --jobs 2 --timeout 45 --json ../ci287.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code,language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 3 --timeout 15 --json ../combo285.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code,language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 3 --timeout 15 --json ../combo287.json
+python3 scripts/run_test262.py --paths built-ins/Function/prototype/bind,built-ins/Function/prototype/call,built-ins/Function/prototype/apply,built-ins/Reflect/apply,built-ins/Reflect/construct,built-ins/Array/from,built-ins/Array/fromAsync --both-modes --jobs 3 --timeout 15 --json ../focus287.json
+python3 scripts/run_test262.py --paths staging/sm/expressions/object-literal-__proto__.js,staging/sm/async-functions/await-in-arrow-parameters.js,staging/sm/String/unicode-braced.js,staging/sm/RegExp/unicode-braced.js,staging/sm/RegExp/unicode-class-braced.js,staging/sm/Function/invalid-parameter-list.js --both-modes --jobs 2 --timeout 45 --json ../ci289.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code,language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 3 --timeout 15 --json ../combo289.json
+python3 scripts/run_test262.py --paths language/expressions/does-not-equals,language/expressions/equals,language/expressions/greater-than,language/expressions/greater-than-or-equal,language/expressions/less-than,language/expressions/less-than-or-equal,language/expressions/logical-not,language/expressions/strict-does-not-equals,language/expressions/strict-equals --both-modes --jobs 4 --timeout 15 --json ../comp291.json
+python3 scripts/run_test262.py --paths staging/sm/expressions/object-literal-__proto__.js,staging/sm/async-functions/await-in-arrow-parameters.js,staging/sm/String/unicode-braced.js,staging/sm/RegExp/unicode-braced.js,staging/sm/RegExp/unicode-class-braced.js,staging/sm/Function/invalid-parameter-list.js --both-modes --jobs 2 --timeout 45 --json ../ci291.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code,language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 3 --timeout 15 --json ../combo291.json
+python3 scripts/run_test262.py --paths staging/sm/String/string-upper-lower-mapping.js,staging/sm/expressions/object-literal-__proto__.js,staging/sm/async-functions/await-in-arrow-parameters.js,staging/sm/String/unicode-braced.js,staging/sm/RegExp/unicode-braced.js,staging/sm/RegExp/unicode-class-braced.js,staging/sm/Function/invalid-parameter-list.js --both-modes --jobs 2 --timeout 45 --json ../ci294.json
+python3 scripts/run_test262.py --paths language/eval-code,annexB/language/eval-code,language/expressions/call,language/expressions/tagged-template,built-ins/ShadowRealm/prototype/evaluate,staging/sm/strict --both-modes --jobs 3 --timeout 15 --json ../combo294.json
+```
+
+### Full baseline at `5948b5da9`
+
+The frozen build ran all 53,616 files in 1,789 seconds. Of 102,994 executions, 41,816 passed, 57,874 failed and 3,304 reported unsupported dynamic evaluation. The failures include 226 timeouts, 152 AOT validation errors, 3,065 missing early errors and 4,159 incomplete async tests. Temporal accounts for 13,268 failures across `built-ins` and `intl402`. Module loading, test host coverage and runtime behavior all affect these results.
+
+```sh
+ulimit -c 0
+python3 scripts/run_test262.py --paths . --both-modes --jobs 8 --timeout 3 --json results.json >report 2>progress
+```
+
+### Targeted runs after the baseline
+
+| Revision | Selection | Files | Executions | Passed | Failed | Unsupported |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `c81c2b133` | Object, Proxy, Reflect and Array.isArray | 724 | 724 | 679 | 32 | 13 |
+| `c81c2b133` | Symbol, Reflect and Proxy.ownKeys | 278 | 552 | 550 | 0 | 2 |
+| `c81c2b133` | DataView | 561 | 1,122 | 1,118 | 0 | 4 |
+| `bac0b84b8` | Class element syntax | 502 | 1,004 | 196 | 808 | 0 |
+| `c81c2b133` | Class element syntax | 502 | 1,004 | 1,004 | 0 | 0 |
+| `c81c2b133` | JSON, BigInt and BigInt expression files | 384 | 768 | 768 | 0 | 0 |
+| `c81c2b133` | Core language and builtins | 974 | 974 | 875 | 30 | 69 |
+| `036be4517` | ArrayBuffer and SharedArrayBuffer | 325 | 650 | 504 | 142 | 4 |
+| `c81c2b133` | ArrayBuffer and SharedArrayBuffer | 325 | 650 | 646 | 0 | 4 |
+| `c81c2b133` | Array iterators and String trim methods | 238 | 468 | 450 | 0 | 18 |
+| `98a43a290` | `for…of` statements | 751 | 1,442 | 949 | 470 | 23 |
+| `4b2e656bc` | `for…of` statements | 751 | 1,442 | 1,005 | 414 | 23 |
+| `c81c2b133` | `for…of` statements | 751 | 1,442 | 1,171 | 248 | 23 |
+| `9528b5f8c` | `for…of` statements | 751 | 1,442 | 1,189 | 230 | 23 |
+
+The `for…of` selection had 10 timeouts at `98a43a290`. Lazy destructuring and iterator cleanup eliminated all ten at `4b2e656bc`. Further changes checked loop syntax, inferred function names, enforced binding initialization and evaluated assignment references before stepping iterators.
+
+Run the following commands separately from the repository root at the indicated revision after `./build.sh`.
+
+```sh
+python3 scripts/run_test262.py --paths built-ins/Array/isArray,built-ins/Object/isFrozen,built-ins/Object/isSealed,built-ins/Object/isExtensible,built-ins/Object/seal,built-ins/Object/freeze,built-ins/Object/preventExtensions,built-ins/Object/getOwnPropertyNames,built-ins/Object/getOwnPropertySymbols,built-ins/Object/getOwnPropertyDescriptors,built-ins/Proxy/get,built-ins/Proxy/set,built-ins/Proxy/has,built-ins/Proxy/deleteProperty,built-ins/Proxy/apply,built-ins/Proxy/construct,built-ins/Proxy/revocable,built-ins/Reflect --jobs 6 --show-failures 200
+
+python3 scripts/run_test262.py --paths built-ins/Symbol,built-ins/Reflect,built-ins/Proxy/ownKeys --both-modes --jobs 3
+
+python3 scripts/run_test262.py --paths built-ins/DataView --both-modes --jobs 4
+
+python3 scripts/run_test262.py --paths language/expressions/class/elements/syntax,language/statements/class/elements/syntax --both-modes --jobs 4
+
+python3 scripts/run_test262.py --paths "built-ins/JSON,built-ins/BigInt,$(cd test262/vendor/test262/test && find language/expressions -name 'bigint*.js' | sort | paste -sd,)" --both-modes --jobs 4
+
+python3 scripts/run_test262.py --paths language/literals/boolean,language/literals/null,language/types/undefined,language/types/null,language/types/boolean,language/expressions/addition,language/expressions/subtraction,language/expressions/multiplication,language/expressions/division,language/expressions/logical-not,language/expressions/conditional,language/statements/if,language/statements/while,language/statements/do-while,language/statements/switch,language/statements/try,built-ins/Math/abs,built-ins/Math/floor,built-ins/Math/ceil,built-ins/Math/max,built-ins/Math/min,built-ins/Math/sqrt,built-ins/Math/pow,built-ins/JSON,built-ins/Array/isArray --jobs 6
+
+python3 scripts/run_test262.py --paths built-ins/ArrayBuffer,built-ins/SharedArrayBuffer --both-modes --jobs 4
+
+python3 scripts/run_test262.py --paths built-ins/Array/prototype/entries,built-ins/Array/prototype/keys,built-ins/Array/prototype/values,built-ins/ArrayIteratorPrototype,built-ins/String/prototype/trim,built-ins/String/prototype/trimStart,built-ins/String/prototype/trimEnd --both-modes --jobs 4
+
+python3 scripts/run_test262.py --paths language/statements/for-of --both-modes --jobs 3 --json for-of.json
+```
+
+The 79 files with AOT validation errors at `5948b5da9` were also replayed at `bac0b84b8`. All 152 executions compiled to valid Wasm. Of these, 116 passed, 36 failed at runtime and none reported unsupported evaluation. Reproduce this diagnostic selection with the full baseline's JSON file.
+
+```sh
+cases=$(python3 - <<'PY'
+import json
+with open("results.json") as report:
+    failures = json.load(report)["failures"]
+print(",".join(sorted({case["test"].split(" [")[0] for case in failures if case["category"] == "aot_error"})))
+PY
 )
+python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 3 --json replay.json
 ```
 
-The [launch archive](docs/rust-rewrite/assets/local-20261212/porffor-wasi.json.xz) includes the exact compiler and tool build scripts, artifact hashes, measurements and harness. The measured tool linked the official CLI entry point to Cargo's existing release `wtime-aot` library. Its `x64` backend uses static executables. Count the whole executable for each program. Exclude both builds from launch timing. Capture stdout from launch through exit and check every byte, including the final newline. Only `scriptw-run` adds a completion diagnostic. Check that line separately. Keep every failure visible and compare timings only where both programs match.
-
-The archive preserves two compiler identities. `manifest` records the build used for timing, including its query trap. `confirmed` records the corrected build. The archived `bench/run.py` asserts the original qualification results. When repeating the comparison with the corrected build, determine eligibility from both programs’ outputs. The query now qualifies on Scriptw alone. Keep it outside paired statistics until both outputs match.
-
-The [six-way comparison](docs/rust-rewrite/assets/local-20261212/porffor-deployment.json.xz) records both full runner builds and the default and size-optimized wtime commands. For the latter, use the direct compiler invocation `wtime-aot command.wasm --backend x64 --opt-size -o command`. The archive contains the exact invocations in `scripts.prepare.py` and `scripts.runner.sh`. The CSV counts each image separately. Add the corresponding runner from `manifest.binaries` once for deployment totals.
-
-#### Standalone images with static builtin names
-
-For the December 13 comparison, all builtin methods in the inputs were named
-literally. See the [static pruning contract](docs/rust-rewrite/runtime-requirements.md#standalone-programs-with-static-builtin-names)
-before using this on another program. Compare both policies against ordinary
-`precompile --native-only` with the same full runner and check the complete
-output and completion of each.
-
-```sh
-for policy in speed size; do
-  python3 -B scripts/limited_verification.py -- ./target/release/scriptw --jobs 1 precompile --native-only --standalone --pruning static --policy "$policy" "$source_file" -o "target/$policy.swep"
-  python3 -B scripts/limited_verification.py -- ./target/release/scriptw-run "target/$policy.swep"
-done
-```
-
-#### Smaller standalone WASI commands
-
-For the [ABI 135 comparison](docs/rust-rewrite/assets/local-20261212/porffor-abi135.json.xz), we also tested Binaryen 133 before wtime's size build. Use a self-contained WASI command whose only external interface is the WASI host. Closed-world optimization assumes that no other code can use internal types or functions. Keep the unoptimized command for output checks. This step adds compile time and a separate tool dependency.
-
-Put `wasm-opt` and the [wtime-aot build for your comparison](#standalone-wasi-launch-comparison) on your path and set `source_file` to a JavaScript input as above. For the December 13 audited inputs, add `--pruning static` immediately after `build wasi` to reproduce the measurements.
-
-```sh
-(
-set -eu
-out=$(mktemp -d target/wasi-size.XXXXXX)
-python3 -B scripts/limited_verification.py -- ./target/release/scriptw --jobs 1 build wasi "$source_file" -o "$out/command.wasm"
-BINARYEN_CORES=1 python3 -B scripts/limited_verification.py -- wasm-opt "$out/command.wasm" --all-features --closed-world -Oz --gufa-optimizing --merge-similar-functions -Oz -o "$out/min.wasm"
-python3 -B scripts/limited_verification.py -- wtime-aot "$out/min.wasm" --backend x64 --opt-size -o "$out/command"
-chmod +x "$out/command"
-wc -c "$out/command.wasm" "$out/min.wasm" "$out/command"
-python3 -B scripts/limited_verification.py -- "$out/command"
-)
-```
-
-For the [December 13 edge comparison](docs/rust-rewrite/benchmarks.md#edge-deployment-size), replace the Binaryen command in the subshell above with the following. The quotes prevent shell expansion of the wildcard. The full panel enabled inlining and omitted the first three passes before the first `-Oz`. The [edge archive](docs/rust-rewrite/assets/local-20261213/porffor-size.json.xz) includes the exact commands in `scripts.small.sh`. Compare with both the original Porffor executable and a separate copy made with `strip --strip-all -o stripped native`.
-
-```sh
-BINARYEN_CORES=1 python3 -B scripts/limited_verification.py -- wasm-opt "$out/command.wasm" \
-  --all-features --closed-world '--no-inline=*' \
-  --merge-similar-functions --type-merging --minimize-rec-groups -Oz \
-  --gufa-optimizing --merge-similar-functions -Oz \
-  --gufa-optimizing --type-merging --merge-similar-functions -Oz \
-  --minimize-rec-groups -o "$out/min.wasm"
-```
-
-The [default runner comparison](docs/rust-rewrite/assets/local-20261212/porffor-startup.json.xz) contains `prepare.py`, `optimize.py`, `time.py` and `results.py` in `scripts`. The timing harness uses the previous dynamic runner with its own images and the previous wtime size build. It checks hashes before rotating all eight deployments. Keep the query failure in the results. Only paired successes contribute to the comparison.
-
-#### Earlier Wasm compiler
-
-`scripts/benchmark-porffor.py` compares Scriptw with the earlier Porffor 0.61.13 Wasm compiler on the original 17 kernels, measuring runtime and compilation. Install the pinned tools into one directory under `target/`, never globally, and keep its `package-lock.json`:
-
-```sh
-npm install --prefix target/wasm-peer-tools --no-audit --no-fund --ignore-scripts --save-exact porffor@0.61.13
-python3 -m venv target/wasm-peer-tools/wasmtime-env
-target/wasm-peer-tools/wasmtime-env/bin/pip install wasmtime==47.0.1
-```
-
-The driver checks both pins and Node 24.22.1. It takes a shared precompiled host
-(`compiler_precompiled_baseline`) and the `scriptw` CLI built from the same source, and
-never builds them. Give every timed command the same CPUs (here 2–3, the run stays on both;
-compilation takes the first) and unset the session's `NODE_OPTIONS`:
-
-```sh
-taskset -c 2,3 env -u NODE_OPTIONS python3 -B scripts/limited_verification.py --cloud --cloud-worker-cpus auto -- \
-  python3 -B scripts/benchmark-porffor.py prepare --cloud --output target/peer-prepared \
-  --tools target/wasm-peer-tools --wasmtime-python target/wasm-peer-tools/wasmtime-env/bin/python \
-  --host /path/to/compiler_precompiled_baseline --scriptw /path/to/scriptw \
-  --node /path/to/node-24.22.1 --time /usr/bin/time
-taskset -c 2,3 env -u NODE_OPTIONS python3 -B scripts/limited_verification.py --cloud --cloud-worker-cpus auto -- \
-  python3 -B scripts/benchmark-porffor.py run --cloud --prepared target/peer-prepared --output target/peer-run --time /usr/bin/time
-taskset -c 2,3 env -u NODE_OPTIONS python3 -B scripts/limited_verification.py --cloud -- \
-  python3 -B scripts/benchmark-porffor.py compile --cloud --prepared target/peer-prepared --output target/peer-compile --time /usr/bin/time
-python3 -B scripts/benchmark-porffor.py publish --prepared target/peer-prepared --run target/peer-run \
-  --compile target/peer-compile --output docs/rust-rewrite/wasm-peer-current.json
-python3 -B scripts/benchmark-porffor.py tables docs/rust-rewrite/wasm-peer-current.json
-target/chart-env/bin/python scripts/render-porffor-comparison.py
-```
-
-The last command redraws `docs/rust-rewrite/assets/porffor-current/runtime.svg` from the
-published data with the [chart environment](#benchmark-charts); `--check` verifies the
-committed chart.
-
-`prepare` builds Porffor Wasm (default `-O1`, Scriptc's `print` adapter) and Scriptw native
-images untimed, then runs every actor/kernel once with checked output. Compile failures,
-rejected modules, runtime failures and wrong outputs are retained as failed attempts, with
-Porffor's own runner on the same source as a cross-check, and are never timed. `run` uses the
-runtime panel's sampling (21 entries after ten checked warmups, eight fresh processes per
-actor/kernel in two reversed blocks, Williams order) for four actors: Scriptw on the shared
-Wasmtime host; Porffor's Wasm on Wasmtime through `scripts/wasm_peer_wasmtime.py` with the
-host's Cranelift settings and Store pool; the same Wasm on Node's WebAssembly engine through
-`scripts/wasm_peer_node.cjs`; and the source on Node/V8. `--smoke` and `--case` select tooling
-scopes that `publish` refuses. `compile` times four fresh `scriptw build wasm` and Porffor `wasm`
-processes per kernel on one CPU. `publish` writes the checked summary without host paths; paste
-the `tables` output into the benchmark details unedited.
-
-### Process density
-
-`scripts/benchmark-density.py` measures how many processes fit in memory, process wall time and
-per-entry runtime for Scriptw, Node 24.22.1 (default and lean flags), Node 22.23.4 and Porffor
-native on a startup program and five kernels. It reuses the Porffor tools above and needs `cc`
-(Porffor `native` compiles its C with it) and ptrace of the driver's own children. It never builds
-Scriptw. Keep the CPUs and cleared Node settings of the Porffor panel:
-
-```sh
-taskset -c 2,3 env -u NODE_OPTIONS -u NODE_EXTRA_CA_CERTS -u NODE_PATH \
-  python3 -B scripts/limited_verification.py --cloud --cloud-worker-cpus auto -- \
-  python3 -B scripts/benchmark-density.py prepare --cloud --output target/density/prepared \
-  --tools target/wasm-peer-tools --host /path/to/compiler_precompiled_baseline --scriptw /path/to/scriptw \
-  --node /path/to/node-24.22.1 --node22 /path/to/node-22.23.4 --time /usr/bin/time
-taskset -c 2,3 env -u NODE_OPTIONS -u NODE_EXTRA_CA_CERTS -u NODE_PATH \
-  python3 -B scripts/limited_verification.py --cloud --cloud-worker-cpus auto -- \
-  python3 -B scripts/benchmark-density.py run --cloud --prepared target/density/prepared --output target/density/run --time /usr/bin/time
-python3 -B scripts/benchmark-density.py publish --prepared target/density/prepared --run target/density/run \
-  --output docs/rust-rewrite/process-density-current.json
-python3 -B scripts/benchmark-density.py tables docs/rust-rewrite/process-density-current.json
-python3 -B -m unittest scripts.tests.test_benchmark_density
-```
-
-`run` holds N = 1, 8 and 32 concurrent processes per actor and program (two groups each) and admits
-a group only if its unshared RSS estimate leaves 6 GiB of `MemAvailable` free; skipped groups are
-recorded. `--smoke` (N = 1 and 4, short harness runs) checks the tooling and `publish` refuses it.
-
-## Focused performance situations
-
-Generate the checked programs for each performance hill.
-They use retained Modules with untimed `prepare(input)`
-and timed `run()`, shared by Scriptw and Node/V8:
-
-```sh
-mkdir -p target/situation-build
-python3 -B scripts/performance_situations.py --output-dir target/situation-fixtures
-python3 -B scripts/limited_verification.py -- cargo build --release --locked -p scriptw-cli --example compiler_precompiled_baseline --message-format=json-render-diagnostics > target/situation-build/cargo.jsonl
-cp target/release/examples/compiler_precompiled_baseline target/situation-build/host
-python3 -B scripts/limited_verification.py -- python3 -B scripts/benchmark-situations.py \
-  --host target/situation-build/host --producer-log target/situation-build/cargo.jsonl \
-  --fixtures target/situation-fixtures --output target/new-situation-reference \
-  --node /path/to/node-24.22.1 --time /path/to/gnu-time
-python3 -B scripts/limited_verification.py -- target/readme-chart-env/bin/python -B scripts/render-situation-benchmarks.py \
-  --report target/new-situation-reference/report.json --output-dir target/situation-charts \
-  --preview-dir target/situation-previews
-```
-
-Use fresh output directories. `--case <file.js>` selects a hill; `--policies fast`
-or `--policies speed` selects a Scriptw compilation policy. Each default cohort
-uses two balanced blocks and eight fresh processes per case/actor, with 100
-checked warmups and 21 measured calls. Normal V8 JIT and natural GC remain
-enabled; this warmup count does not prove optimized steady state. Native compilation
-precedes those processes; every Wasmtime consumer has its compiler disabled. Record preparation
-time and native-image size separately. Mutation and getter controls have their
-own scores; their differences are not allocation counts or isolated stack costs.
-Scriptc has no matched retained-Module consumer in this workflow.
-
-Check the published situation cards and the separate fixed-yield width panel together:
-
-```sh
-python3 -B scripts/limited_verification.py -- target/readme-chart-env/bin/python -B scripts/render-situation-benchmarks.py \
-  --report docs/rust-rewrite/situations-current.json \
-  --width-report docs/rust-rewrite/for-in-width-current.json \
-  --output-dir docs/rust-rewrite/assets/situations-current --check
-```
-
-The width panel keeps 1,024 yields per call across 8–256 keys, with counting and
-value reads measured separately. Its paired controls retain both compiler identities;
-charts show the current compiler and V8.
-
-After a later Cargo build replaces the original executable, a frozen host can
-use `--producer-receipt <receipt.json>`. The receipt must retain the exact Cargo
-`artifact` row, the frozen host's `sha256` and its `source_manifest_sha256`.
-The runner verifies and archives it alongside the original Cargo stream.
-
-## React and edge benchmarks
-
-Use a fresh ignored tool directory with exact `react`, `react-dom` and
-`react-server-dom-webpack` 19.3.1, esbuild 0.28.2 and Playwright 1.64.1. Keep its
-package manifest, lockfile and installed package hashes with the results. The
-fixture source lives in `crates/scriptw-cli/tests/fixtures/edge_rendering/`.
-
-```sh
-mkdir -p target/application-tools
-python3 -B scripts/limited_verification.py -- pnpm --dir target/application-tools add --save-exact --ignore-scripts \
-  react@19.3.1 react-dom@19.3.1 react-server-dom-webpack@19.3.1 \
-  esbuild@0.28.2 playwright@1.64.1
-python3 -B scripts/limited_verification.py -- python3 -B scripts/benchmark-react.py prepare \
-  --tools target/application-tools --output target/new-application-fixtures --time /path/to/gnu-time
-python3 -B scripts/limited_verification.py -- python3 -B scripts/benchmark-applications.py \
-  --fixtures target/new-application-fixtures --frozen target/qualified-cohort \
-  --scriptc /path/to/scriptc --runtime-pack /path/to/runtime-wasm32-wasi \
-  --zig /path/to/zig-0.16.0/zig --time /path/to/gnu-time --timeout 60 --output target/new-application-reference
-python3 -B scripts/limited_verification.py -- python3 -B scripts/benchmark-react.py run \
-  --tools target/application-tools --fixtures target/new-application-fixtures \
-  --frozen target/qualified-cohort --scriptc /path/to/scriptc \
-  --runtime-pack /path/to/runtime-wasm32-wasi --zig /path/to/zig-0.16.0/zig \
-  --chromium /path/to/chrome --time /path/to/gnu-time --timeout 60 --output target/new-react-reference
-```
-
-The portable cohort measures fresh Wasm public entry versus V8 `runInContext`,
-with exact response output checked on every warmup and sample. Six edge cases use
-plain request/response records; they do not implement Fetch or a deployed edge
-platform. The additional synchronous React HTML renderer is the unmodified pinned
-legacy production entry, selected explicitly during bundling.
-
-Real RSC benchmarks serialize and fully consume Flight streams. They run with
-Node's genuine Web APIs, initialize modules once per fresh process, and record
-parse/initialization separately from request execution. Client React measures
-real Chromium DOM mount, state update and hydration through commit plus forced
-layout; validation, cleanup, screenshot and initial bundle loading are outside
-that timer. Browser and server reference timings use different boundaries and
-are not cross-engine speed ratios.
-The [Server Components](https://react.dev/reference/rsc/server-components) and
-[client DOM](https://react.dev/reference/react-dom/client) APIs are separate
-scopes; synchronous HTML SSR is a third workload.
-
-RSC qualification uses the pinned React 19.3.1 sync and async fixtures, each
-checked against its exact Node Flight output. Both hosts use the same generated
-`rsc.js` and module wrapper. Timing ends after Flight serialization, complete
-stream consumption, decoding and the fixture's internal sanity checks. The
-outer result's JSON encoding and golden comparison follow the clock. Scriptw
-includes host entry and required Promise pumps; Node includes await completion
-and its Web APIs. Setup is separate. This is a fixture comparison, not full Web
-API or WHATWG Streams conformance or an engine-parity claim.
-
-The retained Scriptw probe uses the same generated inputs:
-
-```sh
-python3 -B scripts/limited_verification.py -- cargo build --release --locked -p scriptw-cli --example rsc_baseline
-python3 -B scripts/limited_verification.py -- ./target/release/examples/rsc_baseline \
-  target/new-application-fixtures/rsc.js target/new-application-fixtures/support.json \
-  target/new-retained-rsc.json 21 100 fast rsc-sync
-```
-
-Build the production CLI separately as described above. This probe reports actual
-native settings and separates setup from requests. `speed` selects the optional
-Speed/Backtracking diagnostic; keep it outside the matched Fast cohort. A single
-probe is not a complete comparison. Freeze each host before changing compiler
-source, retaining its Cargo JSON producer and source diff, then run:
-
-```sh
-python3 -B scripts/limited_verification.py -- python3 -B scripts/benchmark-rsc.py \
-  --host baseline=target/rsc-baseline/host --host candidate=target/rsc-candidate/host \
-  --producer baseline=target/rsc-baseline/cargo.jsonl \
-  --producer candidate=target/rsc-candidate/cargo.jsonl \
-  --fixtures target/new-application-fixtures --node /path/to/node --time /path/to/gnu-time \
-  --output target/new-rsc-comparison
-```
-
-On a managed cloud machine, which has no delegated 4 GiB cgroup scope, pin two
-CPUs, clear the proxy's Node settings and pass `--cloud` to the runner; the
-report records the inherited cap and the affinity as its resource scope. Every
-actor gets the same two CPUs because V8's compiler and collector threads
-otherwise preempt its main thread inside timed calls:
-
-```sh
-env -u NODE_OPTIONS -u NODE_EXTRA_CA_CERTS -u NODE_PATH taskset -c 2,3 \
-  python3 -B scripts/limited_verification.py --cloud --cloud-worker-cpus auto -- python3 -B scripts/benchmark-rsc.py --cloud \
-  --host baseline=target/rsc-baseline/host --host candidate=target/rsc-candidate/host \
-  --host candidate-speed=target/rsc-candidate/host --policy candidate-speed=speed \
-  --fixtures target/new-application-fixtures --node /path/to/node --time /usr/bin/time \
-  --samples 101 --output target/new-rsc-comparison
-```
-
-`scripts/publish-rsc-current.py --campaign target/new-rsc-comparison ...` reduces
-a complete campaign of exactly those four actors to
-`docs/rust-rewrite/rsc-current.json`, and
-`scripts/render-application-benchmarks.py --rsc-json docs/rust-rewrite/rsc-current.json`
-draws its three charts (`--check` verifies them).
-
-The other campaigns take `--cloud` under the same wrapper and build their own
-frozen cohort from the committed tree. The kernel and application renderers
-update their sections in the benchmark archive.
-
-- **Kernels:** `benchmark-runtime-comparison.py prepare-cohort --cloud --output <cohort> ...`,
-  then `benchmark-runtime-comparison.py --cloud --frozen <cohort> --qualification-key cohort ...`,
-  `benchmark-runtime-comparison.py publish <measurement>` and `render-runtime-comparison.py`.
-- **Compilation:** `benchmark-compilation.py run --cloud --scriptw <cohort>/candidate-ordinary/scriptw ...`
-  on one CPU for both compilers, then `publish`, `install` and `render`.
-- **Edge and React:** `freeze-application-cohort.py --output <cohort>`,
-  `benchmark-react.py prepare --cloud`, `benchmark-applications.py --cloud`,
-  `benchmark-react.py run --cloud`, `publish-application-benchmarks.py` and
-  `render-application-benchmarks.py`. Pass Scriptc's real binary
-  (`node_modules/scriptc/bin/scriptc.exe`), not the package manager's shim.
-- **Situations:** `benchmark-situations.py --cloud`, `publish-situations-current.py publish`,
-  `render-situation-benchmarks.py`, and `publish-situations-current.py tables` for the
-  Markdown the archive quotes. The driver and its V8 adapter pin Node 24.22.1.
-
-A cloud cohort's qualification is its freeze and its output checks; it records
-that no native test selection was run.
-
-The maintained campaign gives each case its own process and retained Realm,
-avoiding sync-to-async warmup contamination. Defaults are 100 checked warmups,
-21 samples, and eight fresh processes per actor/case in two reversed blocks.
-`--warmups`, `--samples`, `--processes-per-block` and `--case` select explicit
-scopes; warmup count does not prove optimized steady state. Reports retain all
-warmup and measured times, checked output identities, per-process means,
-medians and nearest-rank p95, process summaries, cold phases and whole-process
-high-water RSS. Request samples in one process are dependent; p95 is descriptive,
-not a confidence bound. Cargo logs are retained, not feature-graph qualified.
-Tracing, profiling and artifact-export runs are rejected as scored inputs.
-The older published seven-sample campaign retains its original runner and Node
-driver in its evidence archive; its fixed sync-then-async order is historical.
-Repeat `--host NAME=PATH` and select `--policy NAME=speed` to include an explicit
-native-policy diagnostic in the same balanced schedule. Each actor retains its
-own policy and source identity; never blend its samples with Fast.
-
-The host's `fast` and `speed` modes are the embedding API's two
-`NativeCompilationPolicy` variants; `speed` is that API's default.
-For excluded compiler-policy diagnostics, `fast-backtracking` and
-`speed-single-pass` cross optimization and register allocation independently.
-Record their actual configuration and separate process cohorts alongside the
-ordinary Fast/Speed controls.
-
-[RSC attribution](docs/rust-rewrite/react-attribution-current.json) separates
-request-window hardware counters, frame-pointer samples and exact native entry
-counts. Its [inert evidence archive](docs/rust-rewrite/rsc-attribution-evidence-2026-11-07.tar.xz)
-retains the drivers, input identities, emitted samples, same-process maps and
-known-count controls. Drivers require a qualified frozen host and its matching
-baseline JSON; rebuilding requires a new baseline identity. These diagnostics
-include caller control edges, exclude setup/output checks and never supply scored
-request timings. Binary perf data and native executables are not in the archive.
-
-Where no hardware counter is available (a virtual machine without a PMU),
-`scripts/rsc_instruction_counts.py` counts instructions per retained request
-with Callgrind instead, bounding each request at the same host barrier:
-
-```sh
-python3 -B scripts/limited_verification.py --cloud -- python3 -B scripts/rsc_instruction_counts.py \
-  count target/rsc-candidate/host target/new-application-fixtures target/new-rsc-counts --mode sync
-```
-
-It reports the median and mean over 97 requests after 100 warmups. With
-`--profile` it keeps the per-request dumps, which `symbols`, `callers
-<helper>` and `function <program.cwasm> <symbol> --listing <file>` read:
-own instructions per native body, calls and inclusive cost by caller, and the
-executed native instructions of one body with their counts. Native code is
-named through the host's perf map; `program.cwasm` is the image the host
-writes under `SCRIPTW_RSC_ARTIFACT_DIR`. These are Callgrind instruction
-references: exact and repeatable, about 0.8% above hardware user-instruction
-counts on the retained sync request, and never a time or a cycle count.
-Compare two hosts only through the same tool, and build the baseline host in
-the same Cargo target directory before or after the candidate rather than in
-a second build tree when disk is short. Copy a host out of
-`target/release/examples` before the next build replaces it.
-
-`count --cache` adds Valgrind's cache and branch simulation and reports the
-simulated instruction fetch misses, data misses and mispredicted branches
-per request; `symbols --event I1mr` attributes one of those events instead
-of instructions. A `rep stos` fill counts once per byte in Callgrind, so
-`memset` looks many times its hardware cost.
-
-To measure what an external Wasm optimiser would gain over the emitter, build
-the host with `--features module-replacement` and set
-`SCRIPTW_RSC_PORTABLE_BUNDLE` to a portable bundle that holds a rewritten P or
-R: start from the `portable.bundle` that `SCRIPTW_RSC_ARTIFACT_DIR` writes,
-replace a module and recompute its checksums and runtime key. The host admits
-it through `Engine::load_portable_bundle` and checks the exact Flight output
-as usual. A rewritten R must keep its `f<index>`/`g<index>` exports, imports
-and data segments, and it compiles from bytes instead of loading the embedded
-native R image. Such runs are diagnostics, never a scored cohort.
-
-Instructions and simulated misses judge a change; only time on a quiet
-machine compares with Node. `scripts/rsc_wall_clock_compare.py` interleaves
-fresh processes of the host and of Node `--jitless` on one CPU and reports
-the median of process medians and the mean of process means:
-
-```sh
-python3 -B scripts/limited_verification.py --cloud --cloud-worker-cpus auto -- \
-  python3 -B scripts/rsc_wall_clock_compare.py target/rsc-candidate/host \
-  target/new-application-fixtures /opt/node24/bin/node 12 2
-```
-
-Twelve processes per engine and case settle the medians on a shared virtual
-machine; eight do not, and neither does a run beside a build.
-
-On a cloud machine, build with `--cloud --cloud-cpus auto` and run test
-binaries with `--cloud --cloud-worker-cpus auto`: the first form exports
-four compilation jobs as `SCRIPTW_JOBS`, which also sets the engine's default
-pool size, and tests that configure a one-job pool then fail with "Wasm
-compilation pool already configured for 4 jobs". The second form exports
-`SCRIPTW_JOBS=1`, so a test that compiles before configuring chooses the same
-one-job pool. `cargo test -p scriptw-engine` stops at the first failing
-binary, so pass `--no-fail-fast`.
-Do not edit a source file while a build or a suite is in flight: the runtime
-image and the emitter must come from one source state, or a host stops with
-"immutable runtime receipt failed admission". A Test262 run writes
-git-ignored `test262/snapshots/latest-*` and per-case `*-case-*` files; delete
-a stale `.txt` summary together with its `.json`, because a summary left
-alone makes the next run of that subtree refuse.
-
-Each reference uses two blocks, eight fresh processes and seven measured calls
-after three checked warmups. Record Chromium and Node/V8 identities. Standalone
-Scriptw/Scriptc attempts retain compilation and execution errors explicitly.
-Scriptw's portable build and ordinary NativeHost run are separate probes,
-and the latter recompiles source rather than executing the dumped portable pair.
-The ordinary CLI selects native compilation automatically; large function bodies
-can select size-optimized compilation instead of Fast.
-Unsupported host APIs never become zero bars, wins or permanent exclusions. All
-children remain serial under the resource wrapper. No product compiler rebuild
-is needed when the recorded frozen Rust bytes still match.
-
-## Web platform runtime
-
-The standalone platform surface supports UTF-8 `TextEncoder`/`TextDecoder`, byte
-`ReadableStream` sources with default readers, `AbortController`/`AbortSignal`,
-standalone `EventTarget`/`Event`, `DOMException`, `queueMicrotask`, `setTimeout` and
-`clearTimeout`. These use the existing compiled Wasm GC object model. UTF-8 label
-aliases are accepted; other decoder encodings reject explicitly. BYOB readers,
-generic object streams, pipe/tee operations, Fetch/URL and DOM nodes are separate
-capabilities, not implied by this surface. The README records the current
-Runtime ABI. Current-source sync and async React RSC fixture output passes exact Flight checks;
-that does not establish full Web API or WHATWG Streams conformance.
-
-Microtasks drain at checkpoints. Timers use a distinct queue and monotonic
-clock; the CLI waits for their deadlines under its execution limits. Embedding
-`pump` polls ready tasks without sleeping, allowing the embedder to control its
-own event loop. Callback exceptions are reported while the checkpoint continues.
-
-## Artifact reuse
-
-Reuse requires exact source, features, dependency graph, runtime/program identities
-and resource policy; filenames alone prove nothing. Keep fresh evidence directories
-for new cohorts and preserve failed receipts. Shared immutable runtime images and
-bounded caches reduce rebuilds without sharing mutable JavaScript state.
-
-Compiler-bound caches are keyed by the build source and the running
-executable's linker build ID, read from the loaded image without hashing the
-file ([contract](docs/rust-rewrite/contracts/compiler-cache-image-identity.md)).
-An executable whose bytes were edited after linking, or one linked with a
-constant `--build-id`, must run with `SCRIPTW_COMPILER_CACHE_IMAGE_HASH=blake3`
-(or `sha256`), which hashes the whole file. Evidence (`scriptw
-compiler-identity`, Test262 and benchmark reports) hashes it, except benchmark
-host reports run with `SCRIPTW_BENCHMARK_REPORT_IDENTITY=build-source`, which
-carry a null `executable_sha256` and leave the executable check to the driver.
-
-Whole native modules compiled at run time are stored uncompressed in
-`native-modules-v1` under the cache root and mapped by later processes
-([contract](docs/rust-rewrite/contracts/runtime-byte-ownership.md#native-module-cache)).
-Never truncate or rewrite a cache entry in place: a running process may be
-executing from it. Remove entries with `scriptw cache prune` or by unlinking.
-No tier is listed when a process opens or reads it; a process that inserts
-lists the tier once and prunes it if it is over its limit. `scriptw cache
-status` reports the build-only Wasmtime module cache separately, as
-`build-module-cache`.
-
-Give an experimental source copy its own `CARGO_TARGET_DIR`, or keep the copy
-outside `target/`. Cargo identifies workspace packages by their path relative
-to the workspace root and records sources under the target directory relative
-to it. A copy under `target/` built into the shared directory therefore
-replaces the canonical units, and the canonical build then reports them fresh
-and links the copy's code even after canonical sources change. If that
-happened, remove every `target/<profile>/.fingerprint/` directory whose
-`dep-*` files name the copy, then rebuild.
-
-For footprint comparisons, record the native backing mode from the load trace
-(`SCRIPTW_WASM_TRACE=1`: `backing: executable-mapping` or `backing: copied`)
-alongside image digests. On Linux the Cargo runtime image is mapped from the
-running executable, whatever `SCRIPTW_CACHE_DIR` is; without procfs it is
-copied into anonymous memory, private to each process. A cached program
-module is mapped from its file in `SCRIPTW_CACHE_DIR`, or read into private
-memory when that directory is mounted `noexec`. An executable run from
-tmpfs keeps its pages in memory either way. Compare PSS or USS only across
-matching backing modes and executable filesystems.
-
-Keep evidence in durable workspace/archive storage; `/dev/shm` is scratch. Preserve
-outputs by digest before moving them, inspect symlink/hardlink destinations before
-a rebuild, and account for actual filesystem free space and cgroup file pages.
-Metadata-only cached-extern checks are diagnostics, not product builds or native
-acceptance. Never replace a failed original receipt with a passing diagnostic retry.
+## Compiler layout (`src/`)
+
+| File | Responsibility |
+| --- | --- |
+| `src/model.goose` | String atom interner, diagnostics, line/column mapping, compile options |
+| `src/ast.goose` | Flat-arena AST node definitions and scratch stacks |
+| `src/lexer.goose` | ECMAScript tokenizer (Unicode escapes, regex rescan, templates, BigInt, ASI) |
+| `src/parser.goose` | Recursive-descent + precedence-climbing script/module parser |
+| `src/early_errors.goose` | Static early error and strict-mode validation |
+| `src/resolve.goose` | Lexical scope analysis, hoisting, TDZ flags, flat-upvalue closure capture |
+| `src/ir.goose` | Structured Spec/Lowering IR opcodes, capability bitmask, IR pretty-printer |
+| `src/lower.goose` | AST → IR lowering (destructuring, classes, `try`/`catch`/`finally`, async/await) |
+| `src/opt.goose` | Constant folding, direct WASI print fast path, capability analysis |
+| `src/wasm_enc.goose` | WebAssembly 3.0 binary encoder (`try_table`, `call_indirect`, bulk memory) |
+| `src/rt_layout.goose` | NaN-boxed `JSVal` tags, linear-memory object/array/TypedArray ABI, `RtPlan` |
+| `src/rt_core.goose` | Raw allocation, WASI I/O, `ToPrimitive`/`ToNumber`/`ToString`, IEEE-754 math, operators |
+| `src/rt_obj.goose` | Strings, objects, prototypes, arrays, iterators, closures, calls, classes |
+| `src/rt_bigint.goose` | Variable-width BigInt arithmetic, binary64 conversion and decimal formatting |
+| `src/rt_buffer.goose` | ArrayBuffer, single-instance SharedArrayBuffer and DataView operations |
+| `src/generator.goose` | Suspension points, resume blocks and operand stack preservation |
+| `src/rt_collection.goose` | Collection storage, iterators, grouping and Set operations |
+| `src/rt_iterator.goose` | Iterator records, consumption, lazy helpers and closing multiple sources |
+| `src/rt_array.goose` | Generic array operations, species construction, copying, mutation and flattening |
+| `src/rt_sort.goose` | Stable sorting for arrays and typed arrays |
+| `src/rt_typed.goose` | Typed array view creation, element algorithms and species checks |
+| `src/rt_date.goose` | Date construction, UTC formatting and Gregorian calendar arithmetic |
+| `src/rt_instant.goose` | Nanosecond timestamps, ISO parsing and rounding |
+| `src/rt_zoned.goose` | UTC and fixed offsets, calendar fields and ISO weeks |
+| `src/rt_duration.goose` | Duration fields, ISO format and exact time arithmetic |
+| `src/rt_plain.goose` | Civil dates and times, ISO field conversion and duration arithmetic |
+| `src/rt_promise.goose` | Promise capabilities, combinators, species and cleanup reactions |
+| `src/rt_pattern.goose` | RegExp groups, alternatives, quantifiers and Unicode property matching |
+| `src/rt_regex.goose` | RegExp objects, flags, match results and symbol methods |
+| `src/rt_replace.goose` | Replacement templates, symbol dispatch and callback ordering |
+| `src/rt_string.goose` | UTF-16 string operations and legacy HTML methods |
+| `src/rt_uri.goose` | URI codecs, UTF-8 validation and legacy escapes |
+| `src/rt_atomics.goose` | Atomic Wasm instructions, waiter queues and deadline handling |
+| `src/rt_embed.goose` | Embedding calls, job checkpoints and snapshots |
+| `src/rt_foreign.goose` | Typed host imports, shared buffers and asynchronous responses |
+| `scripts/scriptw_embed.py` | Native linker, worker instances and shared wait queues |
+| `src/rt_agents.goose` | Linked test worker realms, scheduling, broadcast and FIFO reports |
+| `src/rt_decorators.goose` | Class and element decorators, replacement values and initializer callbacks |
+| `src/rt_calendar.goose` | Temporal calendar identifiers, year conversion and eras |
+| `src/rt_dispose.goose` | Resource capabilities, stack operations and async cleanup |
+| `src/rt_error.goose` | Error objects, stack accessors and causes |
+| `src/rt_unicode.goose` | Unicode mappings, contextual casing and normalization |
+| `src/modules.goose` | Compile-time dependency discovery and live binding resolution |
+| `src/rt_module.goose` | Linked module registration, evaluation and import jobs |
+| `src/rt_from.goose` | Array construction from sync and async sources |
+| `src/rt_locale.goose` | Unicode locale identifiers, canonicalization, likely subtags and regional preferences |
+| `src/rt_intl.goose` | Intl dispatch and supported identifiers |
+| `src/rt_numberformat.goose` | Intl.NumberFormat options, decimal rounding, localized parts and ranges |
+| `src/rt_collator.goose` | Intl.Collator comparison keys and bound comparison functions |
+| `src/rt_plural.goose` | Cardinal, ordinal and range categories over rounded decimal operands |
+| `src/rt_listformat.goose` | List patterns and iterable validation |
+| `src/rt_relative.goose` | Relative time phrases and numeric parts |
+| `src/rt_durationformat.goose` | Unit widths, digital times and exact subsecond values |
+| `src/rt_displaynames.goose` | Language, region, script, calendar, field and currency names |
+| `src/rt_datetimeformat.goose` | Calendar and time zone projection, component styles and interval parts |
+| `src/rt_shadow.goose` | ShadowRealm callable wrappers, primitive transfer and exception boundaries |
+| `src/rt_gc.goose` | Conservative marking between jobs, weak processing, finalization and free lists |
+| `src/rt_segmenter.goose` | Grapheme, word and sentence boundaries using Unicode root rules |
+| `src/rt_prototype.goose` | Prototype and extensibility operations with proxy invariants |
+| `src/rt_math.goose` | Binary summation, trig reduction and hyperbolic functions |
+| `src/rt_extra.goose` | `JSON.stringify`/`parse` and microtask queue |
+| `src/rt_builtins.goose` | Realm initialization (`rt_init_realm`) and builtin method dispatch |
+| `src/codegen.goose` | IR → Wasm function emission, minimal WASI fast path, `_start` entry point |
+| `src/main.goose` | `scriptw-compiler` CLI entrypoint (`build`, `check`, `dump-ir`, `version`) |

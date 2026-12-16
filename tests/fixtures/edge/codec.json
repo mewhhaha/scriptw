@@ -1,0 +1,1 @@
+{"edge:codec":{"encode":"string->bytes","decode":"bytes->string"}}
