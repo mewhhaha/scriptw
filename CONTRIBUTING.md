@@ -119,11 +119,24 @@ The object benchmark starts with the same two API handlers. It then measures com
 
 ## Measured conformance
 
-Dates are local to Europe/Warsaw. Unless a later date is indicated, runs completed on 2026-12-13. Unless otherwise noted, the runs below used the release Goose compiler on Linux x86-64 with the pinned Test262 revision `6a4268a9354a545d41c3b62efebc478ed8c521f4`. The native runner used `wtime-aot --backend x64 --baseline`. A dual-mode file contributes two executions with `--both-modes`. The selections overlap and their totals cannot be added.
+### Goose preview 1
 
-Set `TMPDIR` to an existing writable temporary directory that permits execution before running the commands below. Each of the two latest full runs used a separate build directory and a release compiler built from the revision shown.
+On 2026-12-16, the Goose compiler at `142e3df0e` passed **103,864 of 103,864 executions** across 54,056 files with zero failures, zero unsupported executions and zero timeouts. The Linux x64 `wtime-aot --baseline` runner used both applicable modes at [Test262 commit `61dc4de40`](https://github.com/tc39/test262/tree/61dc4de40b466df629a796773055b825e7a9e8fe). The [full run](test262/reports/142e3df0e.json) took 2,694.35 seconds. The vendored tree is `c97dc5329887e2afc68c590f1731c34d520c1432`. It includes the [upstream Annex B correction](https://github.com/tc39/test262/pull/5112) and new coverage, so its totals differ from the historical runs below.
 
-The Rust implementation on [main at f5d970a78](https://github.com/mewhhaha/scriptw/blob/f5d970a78308067d6fc65f0e919be162d8bf5026/docs/rust-rewrite/test262-current.md) recorded 102,983 passes, five bugs and six crashes on this pin. Its 60-second deadline and [native compilation of dynamic source](https://github.com/mewhhaha/scriptw/blob/f5d970a78308067d6fc65f0e919be162d8bf5026/docs/rust-rewrite/runtime-requirements.md#dynamic-source-eval-and-function-constructors) differ from the standalone runs here. That revision also preserves the Rust size maps and edge benchmarks. Its measurement scripts depend on archived build outputs and compiler metadata.
+To reproduce the run on Linux x64, use an executable temporary directory and the release compiler. The recorded run used a local wrapper around this runner to pin one CPU per worker and log each result. It started with an empty result log.
+
+```sh
+./build.sh
+python3 scripts/run_test262.py --paths . --both-modes --jobs 14 --timeout 60 --json results.json
+```
+
+### Earlier Test262 pin
+
+Dates are local to Europe/Warsaw. Unless a later date is indicated, runs completed on 2026-12-13. Unless otherwise noted, the runs below used the release Goose compiler on Linux x86-64 with the previous Test262 tree `6a4268a9354a545d41c3b62efebc478ed8c521f4`. The native runner used `wtime-aot --backend x64 --baseline`. A dual-mode file contributes two executions with `--both-modes`. The selections overlap and their totals cannot be added.
+
+Set `TMPDIR` to an existing writable temporary directory that permits execution before running the commands below. The historical full runs used the compiler revisions shown below.
+
+The [archived Rust implementation at f5d970a78](https://github.com/mewhhaha/scriptw/blob/f5d970a78308067d6fc65f0e919be162d8bf5026/docs/rust-rewrite/test262-current.md) recorded 102,983 passes, five bugs and six crashes on this pin. Its 60-second deadline and [native compilation of dynamic source](https://github.com/mewhhaha/scriptw/blob/f5d970a78308067d6fc65f0e919be162d8bf5026/docs/rust-rewrite/runtime-requirements.md#dynamic-source-eval-and-function-constructors) differ from the standalone runs here. That revision also preserves the Rust size maps and edge benchmarks. Its measurement scripts depend on archived build outputs and compiler metadata.
 
 ### Full run at `e1c88ec28`
 

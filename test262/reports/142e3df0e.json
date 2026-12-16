@@ -1,0 +1,23 @@
+{
+  "runner": "wtime-aot",
+  "backend": "x64",
+  "baseline": true,
+  "paths": [
+    "."
+  ],
+  "files": 54056,
+  "executions": 103864,
+  "passed": 103864,
+  "failed": 0,
+  "unsupported": 0,
+  "pass_rate_pct": 100.0,
+  "elapsed_s": 2694.35,
+  "categories": {
+    "ok": 94809,
+    "expected_runtime_error": 66,
+    "expected_compile_error": 8989
+  },
+  "sample_failures": [],
+  "failures": [],
+  "unsupported_cases": []
+}
