@@ -725,8 +725,8 @@ fn emit_literal_record(wm: WasmModule&, rt: const RtPlan&) {
     wm_set_func_body(wm, rt.fn_record_slot, 4, 0, 0, b[..]);
 
     // Reify descriptors once, preserving identity and insertion order.
-    // Literals have at most 16 fields, below PROP_INDEX_MIN. Clear the
-    // old values so they cannot retain references after a later mutation.
+    // Clear the old values so they cannot retain references after a
+    // later mutation. Local 1 reserves room for a pending insertion.
     b.clear();
     // Table growth doubles capacity. The eventual hash index masks
     // by capacity, so start at the next power of two even for odd counts.
@@ -734,8 +734,8 @@ fn emit_literal_record(wm: WasmModule&, rt: const RtPlan&) {
     w_local_get(b, 0); w_i32_const(b, 1); w_i32_const(b, 32);
     w_local_get(b, 5); w_local_get(b, 1); w_i32_add(b); w_i32_const(b, 1); w_i32_sub(b); w_i32_clz(b);
     w_i32_sub(b); w_i32_shl(b); w_i32_store(b, 16);
-    w_local_get(b, 0); w_i32_load(b, 16);
-    w_i32_const(b, PROP_ENTRY_SIZE); w_i32_mul(b); w_call(b, rt.fn_alloc); w_local_set(b, 2);
+    w_local_get(b, 0); w_i32_load(b, 16); w_local_set(b, 7);
+    w_table_storage(b, rt, 7); w_local_set(b, 2);
     w_local_get(b, 0); w_local_get(b, 2); w_i32_store(b, 8);
     w_local_get(b, 0); w_i32_load(b, 24); w_local_set(b, 3);
     w_local_get(b, 0); w_i32_load(b, 20); w_i32_const(b, OF_FROZEN); w_i32_and(b);
@@ -753,13 +753,15 @@ fn emit_literal_record(wm: WasmModule&, rt: const RtPlan&) {
         w_local_get(b, 2); w_i64_const(b, JS_UNDEF); w_i64_store(b, 16);
         w_local_get(b, 2); w_i64_const(b, JS_UNDEF); w_i64_store(b, 24);
         w_local_get(b, 2); w_local_get(b, 6); w_i32_store(b, 32);
+        w_local_get(b, 7); w_i32_const(b, PROP_INDEX_MIN); w_i32_ge_u(b);
+        w_if(b, WT_VOID); w_index_entry(b, rt, 2); w_end(b);
         big_step(b, 3, 8); big_step(b, 4, 8); big_step(b, 2, PROP_ENTRY_SIZE);
         big_step(b, 5, -1); w_br(b, 0);
     w_end(b); w_end(b);
     w_local_get(b, 0); w_local_get(b, 0); w_i32_load(b, 20);
     w_i32_const(b, ~OF_RECORD); w_i32_and(b); w_i32_store(b, 20);
     w_local_get(b, 0); w_i32_const(b, 0); w_i32_store(b, 24);
-    wm_set_func_body(wm, rt.fn_expand_record, 5, 0, 0, b[..]);
+    wm_set_func_body(wm, rt.fn_expand_record, 6, 0, 0, b[..]);
 }
 
 // Store a fresh record and its small property table in one GC allocation.
@@ -1023,9 +1025,18 @@ fn emit_rt_prop_bucket(wm: WasmModule&, rt: const RtPlan&) {
     wm_set_func_body(wm, rt.fn_prop_bucket, 6, 0, 0, b[..]);
 }
 
-fn w_index_entry(b: u8[>..]&, rt: const RtPlan&) {
-    w_local_get(b, 0); w_local_get(b, 4); w_i64_load(b, 0); w_call(b, rt.fn_prop_bucket);
-    w_local_get(b, 4); w_i32_store(b, 0);
+// Allocate the entries and, for indexed tables, two bucket pointers
+// per entry. Both growth and first materialization use this layout.
+fn w_table_storage(b: u8[>..]&, rt: const RtPlan&, capacity: i64) {
+    w_local_get(b, capacity);
+    w_i32_const(b, PROP_ENTRY_SIZE + 8); w_i32_const(b, PROP_ENTRY_SIZE);
+    w_local_get(b, capacity); w_i32_const(b, PROP_INDEX_MIN); w_i32_ge_u(b); w_select(b);
+    w_i32_mul(b); w_call(b, rt.fn_alloc);
+}
+
+fn w_index_entry(b: u8[>..]&, rt: const RtPlan&, entry: i64) {
+    w_local_get(b, 0); w_local_get(b, entry); w_i64_load(b, 0); w_call(b, rt.fn_prop_bucket);
+    w_local_get(b, entry); w_i32_store(b, 0);
 }
 
 // Deferred namespaces ignore symbols and "then". All other property
@@ -1173,8 +1184,8 @@ fn emit_rt_prop_def_raw(wm: WasmModule&, rt: const RtPlan&) {
     // can enter here directly. Keep growth and indexing shared.
     b.clear();
     if rt.fn_expand_record >= 0 {
-        // Reserve space for this insertion during expansion, without
-        // crossing the threshold for a separately indexed table.
+        // Reserve space for this insertion during expansion, including
+        // the index if the new capacity crosses PROP_INDEX_MIN.
         w_local_get(b, 0); w_i32_load(b, 20); w_i32_const(b, OF_RECORD); w_i32_and(b);
         w_if(b, WT_VOID);
             // The first new string key can reuse the spare value slot.
@@ -1185,7 +1196,6 @@ fn emit_rt_prop_def_raw(wm: WasmModule&, rt: const RtPlan&) {
                 w_has_tag_local(b, 1, TAG_STR); w_i32_eqz(b); w_br_if(b, 0);
                 w_local_get(b, 0); w_i32_load(b, 12); w_local_tee(b, 5);
                 w_local_get(b, 0); w_i32_load(b, 16); w_i32_ge_u(b); w_br_if(b, 0);
-                w_local_get(b, 5); w_i32_const(b, 16); w_i32_ge_u(b); w_br_if(b, 0);
                 w_local_get(b, 5); w_i32_const(b, 3); w_i32_shl(b); w_local_tee(b, 6);
                 w_i32_const(b, 16); w_i32_add(b); w_call(b, rt.fn_alloc); w_local_tee(b, 7);
                 w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_i32_store(b, 0);
@@ -1197,8 +1207,7 @@ fn emit_rt_prop_def_raw(wm: WasmModule&, rt: const RtPlan&) {
                 w_local_get(b, 0); w_i64_extend_i32_u(b); w_local_get(b, 2); w_call(b, rt.fn_literal_field); w_drop(b);
                 w_return(b);
             w_end(b);
-            w_local_get(b, 0); w_local_get(b, 0); w_i32_load(b, 12); w_i32_const(b, 16); w_i32_lt_u(b);
-            w_call(b, rt.fn_expand_record);
+            w_local_get(b, 0); w_i32_const(b, 1); w_call(b, rt.fn_expand_record);
         w_end(b);
     }
     w_local_get(b, 0); w_i32_load(b, 12); w_local_set(b, 5);
@@ -1213,10 +1222,7 @@ fn emit_rt_prop_def_raw(wm: WasmModule&, rt: const RtPlan&) {
             w_local_get(b, 0); w_i32_load(b, 0); w_i32_const(b, OK_FN); w_i32_eq(b); w_select(b);
         w_else(b); w_local_get(b, 6); w_i32_const(b, 2); w_i32_mul(b); w_end(b);
         w_local_set(b, 7);
-        w_local_get(b, 7);
-        w_i32_const(b, PROP_ENTRY_SIZE + 8); w_i32_const(b, PROP_ENTRY_SIZE);
-        w_local_get(b, 7); w_i32_const(b, PROP_INDEX_MIN); w_i32_ge_u(b); w_select(b);
-        w_i32_mul(b); w_call(b, rt.fn_alloc); w_local_set(b, 8);
+        w_table_storage(b, rt, 7); w_local_set(b, 8);
         w_local_get(b, 0); w_i32_load(b, 8); w_local_tee(b, 9);
         w_if(b, WT_VOID);
             w_local_get(b, 8); w_local_get(b, 9);
@@ -1242,7 +1248,7 @@ fn emit_rt_prop_def_raw(wm: WasmModule&, rt: const RtPlan&) {
                 w_local_get(b, 9); w_local_get(b, 5); w_i32_ge_u(b); w_br_if(b, 1);
                 w_local_get(b, 8); w_local_get(b, 9); w_i32_const(b, PROP_ENTRY_SIZE); w_i32_mul(b); w_i32_add(b);
                 w_local_tee(b, 4); w_i32_load(b, 32); w_i32_const(b, PDF_DELETED); w_i32_and(b); w_i32_eqz(b);
-                w_if(b, WT_VOID); w_index_entry(b, rt); w_end(b);
+                w_if(b, WT_VOID); w_index_entry(b, rt, 4); w_end(b);
                 w_local_get(b, 9); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 9); w_br(b, 0);
             w_end(b); w_end(b);
         w_end(b);
@@ -1252,7 +1258,7 @@ fn emit_rt_prop_def_raw(wm: WasmModule&, rt: const RtPlan&) {
     w_local_tee(b, 4);
     w_local_get(b, 1); w_i64_store(b, 0);
     w_local_get(b, 6); w_i32_const(b, PROP_INDEX_MIN); w_i32_ge_u(b);
-    w_if(b, WT_VOID); w_index_entry(b, rt); w_end(b);
+    w_if(b, WT_VOID); w_index_entry(b, rt, 4); w_end(b);
     w_local_get(b, 4); w_i64_const(b, JS_UNDEF); w_i64_store(b, 8);
     w_local_get(b, 4); w_i64_const(b, JS_UNDEF); w_i64_store(b, 16);
     w_local_get(b, 4); w_i64_const(b, JS_UNDEF); w_i64_store(b, 24);

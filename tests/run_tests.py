@@ -1357,6 +1357,14 @@ for (const lock of [Object.seal, Object.freeze, Object.preventExtensions]) {
     const d = Object.getOwnPropertyDescriptor(o, k);
     print(d.value, d.writable, d.enumerable, d.configurable, Object.isSealed(o), Object.isFrozen(o));
 }
+const wide = {a:0,b:1,c:2,d:3,e:4,f:5,g:6,h:7,i:8,j:9,k:10,l:11,m:12,n:13,o:14,p:15};
+wide.more = 16;
+print(Object.keys(wide).join(","), wide.more);
+Object.defineProperty(wide, "p", {get(){ return this.more + 1; }});
+delete wide.b;
+wide.b = 18;
+for (let i=0; i<35; ++i) wide["key"+i] = i;
+print(wide.a, wide.b, wide.p, wide.more, wide.key34, Object.keys(wide).length);
 const assigned = {a:1, b:2};
 assigned[["1","0"].join("")] = 3;
 print(Object.keys(assigned).join(","), JSON.stringify(assigned), JSON.stringify({a:1,b:2}));
