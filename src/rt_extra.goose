@@ -1038,8 +1038,19 @@ fn emit_json_string(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 9); w_local_tee(b, 3); w_local_get(b, 11); w_i32_sub(b); w_local_tee(b, 6); w_memory_copy(b);
     w_local_get(b, 4); w_local_get(b, 6); w_i32_add(b); w_local_set(b, 4);
 
-    w_loop(b, WT_VOID);
-        w_local_get(b, 0); w_local_get(b, 3); w_i32_add(b); w_i32_load8_u(b, 8); w_i32_const(b, 92); w_i32_eq(b);
+    // A nonzero entry decodes one of the eight simple escapes.
+    let escapes = rt.data_end;
+    rt.data_end += 256;
+    var table: u8[>..] = [];
+    table.resize(116 - 34 + 1, 0);
+    table[34 - 34] = 34; table[47 - 34] = 47; table[92 - 34] = 92;
+    table[98 - 34] = 8; table[102 - 34] = 12; table[110 - 34] = 10;
+    table[114 - 34] = 13; table[116 - 34] = 9;
+    wm_add_data(wm, escapes + 34, table[..]);
+
+    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+        w_local_get(b, 0); w_local_get(b, 3); w_i32_add(b); w_i32_load8_u(b, 8); w_local_tee(b, 5);
+        w_i32_const(b, 92); w_i32_eq(b);
         w_if(b, WT_VOID);
             // The scan always skips one byte after a backslash.
             w_local_get(b, 0); w_local_get(b, 3); w_i32_add(b); w_i32_load8_u(b, 9); w_local_tee(b, 5);
@@ -1051,24 +1062,25 @@ fn emit_json_string(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                     json_syntax_error(b, wm, rt, m);
                 w_end(b);
             w_else(b);
-                var letters: i64[8] = [34, 47, 92, 98, 102, 110, 114, 116];
-                var codes: i64[8] = [34, 47, 92, 8, 12, 10, 13, 9];
-                w_block(b, WT_VOID);
-                    for i in letters.len {
-                        w_local_get(b, 5); w_i32_const(b, letters[i]); w_i32_eq(b);
-                        if letters[i] == codes[i] { w_br_if(b, 0); }
-                        else {
-                            w_if(b, WT_VOID); w_i32_const(b, codes[i]); w_local_set(b, 5); w_br(b, 1); w_end(b);
-                        }
-                    }
-                    json_syntax_error(b, wm, rt, m);
-                w_end(b);
+                w_local_get(b, 5); w_i32_load8_u(b, escapes); w_local_tee(b, 5); w_i32_eqz(b);
+                w_if(b, WT_VOID); json_syntax_error(b, wm, rt, m); w_end(b);
                 big_step(b, 3, 2);
             w_end(b);
-        w_else(b); w_read_wtf8(b); w_end(b);
+        w_else(b);
+            // Copy raw WTF-8 bytes intact. Only an ED lead can start a
+            // low surrogate that joins a preceding escaped high surrogate.
+            w_local_get(b, 5); w_i32_const(b, 237); w_i32_ne(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 4); w_local_get(b, 5); w_i32_store8(b, 0);
+                big_step(b, 3, 1); big_step(b, 4, 1);
+                w_local_get(b, 3); w_local_get(b, 2); w_i32_lt_u(b); w_br_if(b, 2);
+                w_br(b, 3);
+            w_end(b);
+            w_read_wtf8(b);
+        w_end(b);
         w_decode_emit(b, rt);
         w_local_get(b, 3); w_local_get(b, 2); w_i32_lt_u(b); w_br_if(b, 0);
-    w_end(b);
+    w_end(b); w_end(b);
     w_decode_finish(b);
     wm_set_func_body(wm, rt.fn_json_string, 8, 2, 0, b[..]);
 }
