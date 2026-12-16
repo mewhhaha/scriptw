@@ -443,6 +443,20 @@ fn opt_method_needs(m: const Model&, ir: const IrModule&) -> i64 {
 
 // Lowering stores each method receiver in a fresh temporary. Recognize
 // literal pairs only. Keep the original calls for the guarded slow path.
+fn opt_split_first(m: const Model&, ir: const IrModule&, pos: i64) -> bool {
+    let prop = ir.ops[pos+1];
+    let receiver = ir.ops[pos+2];
+    let sep = ir.ops[pos+3];
+    let call = ir.ops[pos+4];
+    let key = ir.ops[pos+5];
+    if prop.code != IR_PROP_GET || prop.c != 0 || prop.a >= PRIVATE_KEY ||
+       receiver.code != IR_LOCAL_GET || receiver.a != ir.ops[pos].a ||
+       sep.code != IR_STR || sep.a >= PRIVATE_KEY || call.code != IR_CALL || call.a != 1 || call.b != 0 ||
+       key.code != IR_NUM || key.num != 0.0 || ir.ops[pos+6].code != IR_ELEM_GET { return false; }
+    let bytes = model_atom_bytes(m, sep.a);
+    return bytes.len == 1 && bytes[0] < 128 && model_atom_bytes(m, prop.a) == "split";
+}
+
 fn opt_split_join(m: const Model&, ir: const IrModule&, pos: i64) -> bool {
     for k in 2 {
         let p = pos + 5*k;
@@ -1261,6 +1275,13 @@ fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool, test_host: bool) {
             if ir.ops[pos].code == IR_NEW_OBJ && ir.ops[pos].c > 0 { records = true; }
             if pos < next || ir.ops[pos].code != IR_LOCAL_TEE { continue; }
             next = pos;
+            if pos + 7 <= f.ops_start + f.ops_len && opt_split_first(m, ir, pos) {
+                ir.ops[pos].b = 7;
+                ir.ops[pos].c = -1;
+                ir.needs |= NEED_SPLIT_JOIN;
+                next += 7;
+                continue;
+            }
             while next + 10 <= f.ops_start + f.ops_len && opt_split_join(m, ir, next) { next += 10; }
             if next > pos { opt_replacements(m, ir, pos, next, false); continue; }
             while next + 6 <= f.ops_start + f.ops_len && opt_replace_all(m, ir, next) { next += 6; }

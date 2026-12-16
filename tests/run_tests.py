@@ -892,6 +892,29 @@ print(0xff, 0b101010, 0o77, 1_000_000);
         False,
     ),
     (
+        "split_first_protocol",
+        """
+function first(s) {return s.split("?")[0];}
+function replace(s) {return s.split("+").join(" ");}
+for (const s of ["","?","hello","茶?foo","😀?a?b","?abc","a??"]) print(first(s));
+let calls=0;
+const sep = {[Symbol.split](s){calls++;return ["hook",s];}};
+print("abc".split(sep)[0],calls);
+const saved = Object.getOwnPropertyDescriptor(String.prototype,"split");
+Object.defineProperty(String.prototype,"split",{configurable:true,get(){
+    calls++;return function(){return {get 0(){calls++;return "yes";}};};
+}});
+print(first("abc"),calls);
+Object.defineProperty(String.prototype,"split",saved);
+const store = String.prototype.split;
+String.prototype.split = function(){return ["changed"];};
+print(first("abc"));
+String.prototype.split=store;
+print(first({split(){return {get 0(){calls++;return "yes";}};}}),calls);
+""",
+        False,
+    ),
+    (
         "guarded_loop_exits",
         """
 function sum(x,n) {

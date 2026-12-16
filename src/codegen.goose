@@ -931,12 +931,27 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         // Each successful replacement returns another primitive string.
         // No JS executes between pairs, so one guard covers the whole chain.
         if !is_gen && replacement_end < 0 && c == IR_LOCAL_TEE && op.b > 0 {
-            let guard_fn = if ir.replacements[op.c].replace_all { rt.fn_replace_all_guard } else { rt.fn_split_join_guard };
+            let guard_fn = if op.c >= 0 && ir.replacements[op.c].replace_all { rt.fn_replace_all_guard } else { rt.fn_split_join_guard };
             w_local_tee(b, T0); w_call(b, guard_fn);
             w_if(b, WT_I64);
-                w_local_get(b, T0);
-                w_i32_const(b, cg_replace_map(wm, rt, m, ir, op.c));
-                w_call(b, rt.fn_replace_map);
+                if op.c < 0 {
+                    // A literal ASCII separator cannot overlap a WTF-8 sequence.
+                    // On a miss the existing immutable input is the first field.
+                    let sep = ir.ops[f.ops_start + i + 2].a;
+                    w_local_get(b, T0); w_i32_wrap_i64(b);
+                    w_i32_const(b, rt_static_str_atom(wm, rt, m, sep));
+                    w_i32_const(b, 0); w_call(b, rt.fn_str_index_of); w_local_tee(b, S0);
+                    w_i32_const(b, -1); w_i32_eq(b);
+                    w_if(b, WT_I64); w_local_get(b, T0);
+                    w_else(b);
+                        w_local_get(b, T0); w_i32_wrap_i64(b); w_i32_const(b, 0);
+                        w_local_get(b, S0); w_call(b, rt.fn_str_slice);
+                    w_end(b);
+                } else {
+                    w_local_get(b, T0);
+                    w_i32_const(b, cg_replace_map(wm, rt, m, ir, op.c));
+                    w_call(b, rt.fn_replace_map);
+                }
                 replacement_end = i - 1 + op.b;
             w_else(b);
                 w_local_get(b, T0);
