@@ -1342,6 +1342,21 @@ fn emit_rt_typed_index(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     wm_set_func_body(wm, rt.fn_typed_index, 1, 1, 1, b[..]);
 }
 
+fn w_typed_immutable(b: u8[>..]&, ptr: i64) {
+    w_local_get(b, ptr); w_i32_load(b, 40); w_i32_load(b, 20);
+    w_i32_const(b, OF_IMMUTABLE); w_i32_and(b);
+}
+
+// Reject canonical numeric keys before value conversion or index
+// validation, including writes through an immutable prototype.
+fn w_typed_check_write(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, ptr: i64) {
+    w_typed_immutable(b, ptr);
+    w_if(b, WT_VOID);
+        w_local_get(b, 3); w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Immutable ArrayBuffer"); w_end(b);
+        w_local_get(b, 2); w_return(b);
+    w_end(b);
+}
+
 fn w_valid_typed_index(b: u8[>..]&, rt: const RtPlan&, ptr: i64, idx: i64) {
     w_local_get(b, idx); w_i32_const(b, 0); w_i32_ge_s(b);
     w_local_get(b, idx); w_local_get(b, ptr); w_call(b, rt.fn_typed_length); w_i32_lt_s(b); w_i32_and(b);
@@ -1952,6 +1967,7 @@ fn emit_rt_prop_set(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 1); w_call(b, rt.fn_typed_index);
         w_local_tee(b, 5); w_i32_const(b, -1); w_i32_ne(b);
         w_if(b, WT_VOID);
+            w_typed_check_write(b, wm, rt, m, 4);
             // Coercion can run JS and resize or detach the buffer.
             w_local_get(b, 4); w_i32_load(b, 28); w_i32_const(b, TAK_BIG_I64); w_i32_sub(b); w_i32_const(b, 1); w_i32_le_u(b);
             w_local_tee(b, 10);
@@ -1960,11 +1976,6 @@ fn emit_rt_prop_set(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_else(b); w_local_get(b, 2); w_call(b, rt.fn_to_num); w_local_set(b, 13); w_end(b);
             w_valid_typed_index(b, rt, 4, 5);
             w_if(b, WT_VOID);
-                w_local_get(b, 4); w_i32_load(b, 40); w_i32_load(b, 20); w_i32_const(b, OF_IMMUTABLE); w_i32_and(b);
-                w_if(b, WT_VOID);
-                    w_local_get(b, 3); w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Immutable ArrayBuffer"); w_end(b);
-                    w_local_get(b, 2); w_return(b);
-                w_end(b);
                 w_local_get(b, 4); w_i32_load(b, 32); w_local_set(b, 9);
                 w_local_get(b, 4); w_i32_load(b, 28); w_local_set(b, 8);
                 w_local_get(b, 10);
@@ -2037,6 +2048,7 @@ fn emit_rt_prop_set(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_if(b, WT_VOID);
             w_local_get(b, 11); w_call(b, rt.fn_typed_index); w_local_tee(b, 5); w_i32_const(b, -1); w_i32_ne(b);
             w_if(b, WT_VOID);
+                w_typed_check_write(b, wm, rt, m, 7);
                 w_valid_typed_index(b, rt, 7, 5); w_br_if(b, 3);
                 w_local_get(b, 2); w_return(b);
             w_end(b);

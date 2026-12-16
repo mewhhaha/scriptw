@@ -31,6 +31,14 @@ fn buffer_brand(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, value: i64
     w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Incompatible buffer or view"); w_end(b);
 }
 
+// A detached or out-of-bounds DataView reports zero for both size
+// getters. Element reads and writes still throw after conversion.
+fn view_bounds_error(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_local_get(b, 0); w_i32_const(b, BI_DV_GET); w_i32_lt_u(b);
+    w_if(b, WT_VOID); w_i64_const(b, 0); w_return(b); w_end(b);
+    w_type_error(b, wm, rt, m, "View outside buffer");
+}
+
 fn buffer_attached(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 9); w_i32_load(b, 20); w_i32_const(b, OF_DETACHED); w_i32_and(b);
     w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Detached ArrayBuffer"); w_end(b);
@@ -344,14 +352,15 @@ fn emit_buffer_methods(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_else(b); w_bi_arg(b, 1); w_call(b, rt.fn_to_bool); w_local_set(b, 5); w_end(b);
         w_end(b);
         // Read current capacity only after all observable conversions.
-        buffer_attached(b, wm, rt, m);
+        w_local_get(b, 9); w_i32_load(b, 20); w_i32_const(b, OF_DETACHED); w_i32_and(b);
+        w_if(b, WT_VOID); view_bounds_error(b, wm, rt, m); w_end(b);
         w_local_get(b, 10); w_i32_load(b, 28); w_local_tee(b, 7); w_local_get(b, 9); w_i32_load(b, 24); w_i32_gt_u(b);
-        w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "View outside buffer"); w_end(b);
+        w_if(b, WT_VOID); view_bounds_error(b, wm, rt, m); w_end(b);
         w_local_get(b, 9); w_i32_load(b, 24); w_local_get(b, 7); w_i32_sub(b); w_local_set(b, 8);
         w_local_get(b, 10); w_i32_load(b, 24); w_i32_const(b, -1); w_i32_ne(b);
         w_if(b, WT_VOID);
             w_local_get(b, 10); w_i32_load(b, 24); w_local_get(b, 8); w_i32_gt_u(b);
-            w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "View outside buffer"); w_end(b);
+            w_if(b, WT_VOID); view_bounds_error(b, wm, rt, m); w_end(b);
             w_local_get(b, 10); w_i32_load(b, 24); w_local_set(b, 8);
         w_end(b);
         w_bi_case(b, BI_DV_OFFSET); w_local_get(b, 7); buffer_result(b, rt); w_end(b);

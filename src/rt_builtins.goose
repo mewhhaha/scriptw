@@ -3452,6 +3452,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_if(b, WT_VOID);
                 w_valid_typed_index(b, rt, 9, 5); w_i32_eqz(b); w_descriptor_has(b, 48); w_i32_or(b);
                 w_if(b, WT_VOID); w_reject_define(b, wm, rt, m); w_end(b);
+                w_typed_immutable(b, 9); w_local_set(b, 6);
                 for i in 3 {
                     w_descriptor_has(b, if i == 2 { 8 } else { 1 << i });
                     w_if(b, WT_VOID);
@@ -3460,14 +3461,23 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                         if i == 1 { w_push_static_str(b, wm, rt, m, "configurable"); }
                         if i == 2 { w_push_static_str(b, wm, rt, m, "writable"); }
                         w_call(b, rt.fn_prop_get); w_i64_const(b, JS_FALSE); w_i64_eq(b);
+                        if i != 0 { w_local_get(b, 6); w_i32_eqz(b); w_i32_eqz(b); w_i32_xor(b); }
                         w_if(b, WT_VOID); w_reject_define(b, wm, rt, m); w_end(b);
                     w_end(b);
                 }
                 w_descriptor_has(b, 4);
                 w_if(b, WT_VOID);
-                    w_local_get(b, 15); w_local_get(b, 16);
-                    w_local_get(b, 17); w_push_static_str_atom(b, wm, rt, m, ATOM_VALUE); w_call(b, rt.fn_prop_get);
-                    w_i32_const(b, 1); w_call(b, rt.fn_prop_set); w_drop(b);
+                    w_local_get(b, 17); w_push_static_str_atom(b, wm, rt, m, ATOM_VALUE); w_call(b, rt.fn_prop_get); w_local_set(b, 18);
+                    w_local_get(b, 6);
+                    w_if(b, WT_VOID);
+                        // Redefining an immutable element may only confirm its current value.
+                        w_local_get(b, 15); w_local_get(b, 16); w_call(b, rt.fn_prop_get); w_local_set(b, 19);
+                        w_builtin_pair(b, rt, BI_OBJ_IS, 18, 19, 11); w_i64_const(b, JS_FALSE); w_i64_eq(b);
+                        w_if(b, WT_VOID); w_reject_define(b, wm, rt, m); w_end(b);
+                    w_else(b);
+                        w_local_get(b, 15); w_local_get(b, 16); w_local_get(b, 18);
+                        w_i32_const(b, 1); w_call(b, rt.fn_prop_set); w_drop(b);
+                    w_end(b);
                 w_end(b);
                 w_bi_case(b, BI_REFLECT_DEF_PROP); w_i64_const(b, JS_TRUE); w_return(b); w_end(b);
                 w_local_get(b, 15); w_return(b);
@@ -3666,7 +3676,9 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                     if i == 0 { w_push_static_str(b, wm, rt, m, "enumerable"); }
                     if i == 1 { w_push_static_str(b, wm, rt, m, "configurable"); }
                     if i == 2 { w_push_static_str(b, wm, rt, m, "writable"); }
-                    w_i64_const(b, JS_TRUE); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
+                    if i == 0 { w_i64_const(b, JS_TRUE); }
+                    else { w_i64_const(b, JS_FALSE); w_i64_const(b, JS_TRUE); w_typed_immutable(b, 9); w_select(b); }
+                    w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
                 }
                 w_local_get(b, 19); w_return(b);
             w_end(b);
@@ -5280,12 +5292,11 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_if(b, WT_VOID);
                 w_local_get(b, 16); w_call(b, rt.fn_typed_index); w_local_tee(b, 5); w_i32_const(b, -1); w_i32_ne(b);
                 w_if(b, WT_VOID);
+                    w_typed_immutable(b, 9);
+                    w_if(b, WT_VOID); w_i64_const(b, JS_FALSE); w_return(b); w_end(b);
                     w_local_get(b, 15); w_local_get(b, 20); w_i64_eq(b);
                     w_if(b, WT_VOID);
                         w_local_get(b, 15); w_local_get(b, 16); w_local_get(b, 17); w_i32_const(b, 0); w_call(b, rt.fn_prop_set); w_drop(b);
-                        w_valid_typed_index(b, rt, 9, 5);
-                        w_local_get(b, 9); w_i32_load(b, 40); w_i32_load(b, 20); w_i32_const(b, OF_IMMUTABLE); w_i32_and(b); w_i32_eqz(b); w_i32_eqz(b); w_i32_and(b);
-                        w_if(b, WT_VOID); w_i64_const(b, JS_FALSE); w_return(b); w_end(b);
                         w_i64_const(b, JS_TRUE); w_return(b);
                     w_end(b);
                     w_valid_typed_index(b, rt, 9, 5); w_i32_eqz(b);

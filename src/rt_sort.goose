@@ -72,6 +72,10 @@ fn emit_indexed_sort(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_if(b, WT_VOID);
         w_array_receiver(b, wm, rt, m);
         w_array_size_check(b, wm, rt, m, 21);
+        // In-place sorting never touches an element when length is 0 or 1.
+        w_array_method(b, BI_ARR_SORT);
+        w_local_get(b, 8); w_i32_const(b, 1); w_i32_le_u(b); w_i32_and(b);
+        w_if(b, WT_VOID); w_local_get(b, 1); w_return(b); w_end(b);
         w_array_method(b, BI_ARR_SORT);
         w_if(b, WT_I64); w_local_get(b, 1); w_else(b); w_local_get(b, 8); w_call(b, rt.fn_new_arr); w_end(b); w_local_set(b, 19);
     w_else(b);

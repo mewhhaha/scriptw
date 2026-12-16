@@ -52,7 +52,7 @@ root struct Lowerer {
     // Track whether global `print` or `console` was ever declared/assigned so we know when direct fast path is safe.
     print_shadowed: bool = false,
     console_shadowed: bool = false,
-    // Pending label atom from STMT_LABEL applied to next statement.
+    // First statement in the label chain for the next loop or switch.
     pending_label: i64 = -1,
     // Current class super expression / instance fields for constructor lowering.
     decorator_slots: i64[>..<] = [],
@@ -2708,6 +2708,16 @@ fn low_agent_turn(a: const Ast&, ir: IrModule&, ctx: const LowerCtx&) {
     }
 }
 
+// All labels immediately preceding one loop share its continue target.
+fn low_labels(lc: Lowerer&, a: const Ast&, first: i64, brk: i64, cont: i64) {
+    var id = first;
+    while id >= 0 && a.stmts[id].kind == STMT_LABEL {
+        let label = a.stmts[id];
+        lc.ctrls.push(CtrlTarget { label_atom: label.a, break_depth: brk, cont_depth: cont, is_loop: cont >= 0 });
+        id = label.b;
+    }
+}
+
 recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, sid: i64) {
     if sid < 0 { return; }
     let s = a.stmts[sid];
@@ -2742,11 +2752,12 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         return;
     }
     if s.kind == STMT_LABEL {
-        // If body is a loop or switch, attach label directly to it; otherwise wrap in a breakable block.
-        let bk = if s.b >= 0 { a.stmts[s.b].kind } else { 0 };
+        var body = s.b;
+        while body >= 0 && a.stmts[body].kind == STMT_LABEL { body = a.stmts[body].b; }
+        let bk = if body >= 0 { a.stmts[body].kind } else { 0 };
         if bk == STMT_WHILE || bk == STMT_DO_WHILE || bk == STMT_FOR || bk == STMT_FOR_IN || bk == STMT_FOR_OF || bk == STMT_SWITCH {
-            lc.pending_label = s.a;
-            low_stmt(lc, m, a, r, ir, ctx, s.b);
+            lc.pending_label = sid;
+            low_stmt(lc, m, a, r, ir, ctx, body);
         } else {
             ir_emit(ir, IR_BLOCK, 0, 0, 0);
             ctx.ctrl_depth += 1;
@@ -2843,9 +2854,7 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         low_agent_turn(a, ir, ctx);
         let cmark = lc.ctrls.len;
         lc.ctrls.push(CtrlTarget { label_atom: -1, break_depth: brk_d, cont_depth: cont_d, is_loop: true });
-        if my_label >= 0 {
-            lc.ctrls.push(CtrlTarget { label_atom: my_label, break_depth: brk_d, cont_depth: cont_d, is_loop: true });
-        }
+        low_labels(lc, a, my_label, brk_d, cont_d);
         low_stmt(lc, m, a, r, ir, ctx, s.b);
         lc.ctrls.resize(cmark, CtrlTarget {});
         ir_emit(ir, IR_BR, ctx.ctrl_depth - cont_d, 0, 0);
@@ -2869,9 +2878,7 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         low_agent_turn(a, ir, ctx);
         let cmark = lc.ctrls.len;
         lc.ctrls.push(CtrlTarget { label_atom: -1, break_depth: brk_d, cont_depth: cont_d, is_loop: true });
-        if my_label >= 0 {
-            lc.ctrls.push(CtrlTarget { label_atom: my_label, break_depth: brk_d, cont_depth: cont_d, is_loop: true });
-        }
+        low_labels(lc, a, my_label, brk_d, cont_d);
         low_stmt(lc, m, a, r, ir, ctx, s.a);
         lc.ctrls.resize(cmark, CtrlTarget {});
         ir_emit(ir, IR_END, 0, 0, 0);
@@ -2932,9 +2939,7 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         low_agent_turn(a, ir, ctx);
         let cmark = lc.ctrls.len;
         lc.ctrls.push(CtrlTarget { label_atom: -1, break_depth: brk_d, cont_depth: cont_d, is_loop: true });
-        if my_label >= 0 {
-            lc.ctrls.push(CtrlTarget { label_atom: my_label, break_depth: brk_d, cont_depth: cont_d, is_loop: true });
-        }
+        low_labels(lc, a, my_label, brk_d, cont_d);
         low_stmt(lc, m, a, r, ir, ctx, s.d);
         lc.ctrls.resize(cmark, CtrlTarget {});
         ir_emit(ir, IR_END, 0, 0, 0);
@@ -3035,9 +3040,7 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         let cont_d = ctx.ctrl_depth;
         let cmark = lc.ctrls.len;
         lc.ctrls.push(CtrlTarget { label_atom: -1, break_depth: brk_d, cont_depth: cont_d, is_loop: true });
-        if my_label >= 0 {
-            lc.ctrls.push(CtrlTarget { label_atom: my_label, break_depth: brk_d, cont_depth: cont_d, is_loop: true });
-        }
+        low_labels(lc, a, my_label, brk_d, cont_d);
         // An abrupt completion after IteratorValue must close the iterator.
         // A continue targeting this loop bypasses the cleanup entirely.
         var kind: i64 = -1;
@@ -3135,9 +3138,7 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         let brk_d = ctx.ctrl_depth;
         let cmark = lc.ctrls.len;
         lc.ctrls.push(CtrlTarget { label_atom: -1, break_depth: brk_d, cont_depth: -1, is_loop: false });
-        if my_label >= 0 {
-            lc.ctrls.push(CtrlTarget { label_atom: my_label, break_depth: brk_d, cont_depth: -1, is_loop: false });
-        }
+        low_labels(lc, a, my_label, brk_d, -1);
         for i in s.c {
             let cs = a.cases[s.b + i];
             ir_emit(ir, IR_LOCAL_GET, match_tmp, 0, 0);

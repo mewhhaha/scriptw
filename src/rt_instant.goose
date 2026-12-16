@@ -264,6 +264,20 @@ fn instant_annotations(b: u8[>..]&, plain: bool, zoned: bool) {
                     date_is(b, 58); w_if(b, WT_VOID); date_advance(b, 1); w_end(b);
                     date_read(b, 23, 2, 2, 59);
                 w_end(b);
+            w_else(b);
+                // Each slash-separated IANA component starts with a
+                // letter, dot or underscore. Digits and signs can follow.
+                w_local_get(b, 7); w_local_set(b, 5);
+                w_loop(b, WT_VOID);
+                    instant_letter(b, false); date_is(b, 46); w_i32_or(b); date_is(b, 95); w_i32_or(b);
+                    w_i32_eqz(b); date_reject(b);
+                    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                        date_advance(b, 1);
+                        date_is(b, 93); date_is(b, 47); w_i32_or(b); w_br_if(b, 1);
+                        date_is(b, 58); date_reject(b); w_br(b, 0);
+                    w_end(b); w_end(b);
+                    date_is(b, 47); w_if(b, WT_VOID); date_advance(b, 1); w_br(b, 1); w_end(b);
+                w_end(b);
             w_end(b);
         w_end(b);
         w_i32_const(b, 1); w_local_set(b, 12);

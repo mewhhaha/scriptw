@@ -17,7 +17,8 @@ const MODE_CHECK: i64 = 1;
 const MODE_DUMP_IR: i64 = 2;
 
 fn print_usage() {
-    write_stdout("scriptw-compiler 0.2.0-goose (Goose / goosew + wtime-aot)\nUsage:\n  scriptw-compiler build wasi|wasm|embedded [--module] [--preload ./host.mjs] [-o PATH] <file.js|->\n  scriptw-compiler check [--module] [--preload ./host.mjs] <file.js|->\n  scriptw-compiler dump-ir [--module] [--preload ./host.mjs] <file.js|->\n  scriptw-compiler version\n");
+    write_stdout("scriptw-compiler "); write_stdout(SCRIPTW_VERSION);
+    write_stdout(" (Goose / goosew + wtime-aot)\nUsage:\n  scriptw-compiler build wasi|wasm|embedded [--module] [--preload ./host.mjs] [-o PATH] <file.js|->\n  scriptw-compiler check [--module] [--preload ./host.mjs] <file.js|->\n  scriptw-compiler dump-ir [--module] [--preload ./host.mjs] <file.js|->\n  scriptw-compiler version\n");
 }
 
 fn compile_driver(preloads: const i64[:], mode: i64, embedded: bool, registry: const u8[:], is_module: bool, module_entry: bool, test_host: bool, can_block: bool, prelude_bytes: i64, input_path: const u8[:], source_name: const u8[:], binary_source: const u8[:], output_path: const u8[:], report: const u8[:]) -> i32 {
@@ -170,7 +171,8 @@ fn cli_main() -> i32 {
 
     let cmd = argv[1];
     if cmd == "version" || cmd == "--version" || cmd == "-V" {
-        write_stdout("scriptw 0.2.0-goose (Goose / goosew + wtime-aot)\n");
+        write_stdout("scriptw "); write_stdout(SCRIPTW_VERSION);
+        write_stdout(" (Goose / goosew + wtime-aot)\n");
         return 0;
     }
     if cmd == "help" || cmd == "--help" || cmd == "-h" {

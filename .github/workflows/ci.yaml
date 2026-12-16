@@ -223,3 +223,18 @@ jobs:
           python3 scripts/run_test262.py \
             --paths intl402/Intl/supportedValuesOf/timeZones-include-non-continental.js,intl402/Temporal/ZonedDateTime/prototype/getTimeZoneTransition/transition-at-instant-boundaries.js,intl402/Temporal/ZonedDateTime/prototype/round/round-dst-boundaries.js,intl402/Temporal/ZonedDateTime/prototype/until/same-date-reverse-wallclock.js,intl402/Temporal/ZonedDateTime/from/zoneddatetime-sub-minute-offset.js,intl402/Temporal/Duration/prototype/total/dst-day-length.js,intl402/Temporal/Duration/prototype/round/dst-rounding-result.js,intl402/Temporal/PlainDate/from/canonicalize-era-codes.js \
             --both-modes --jobs 2 --timeout 12
+
+      - name: Check label chains, arguments binding, buffer boundaries and Temporal limits
+        run: |
+          cases=annexB/language/function-code/block-decl-func-skip-arguments.js
+          cases="$cases,language/statements/continue/labeled-continue-label-set-nested.js"
+          cases="$cases,built-ins/Array/prototype/sort/precise-length-1-no-access.js"
+          cases="$cases,built-ins/RegExp/buffer-boundaries,built-ins/RegExp/prototype/exec/u-lastindex-mid-surrogate-sticky.js"
+          cases="$cases,built-ins/DataView/prototype/byteOffset/detached-buffer.js,built-ins/DataView/prototype/byteLength/resizable-array-buffer-fixed.js"
+          typed=built-ins/TypedArrayConstructors/internals
+          cases="$cases,$typed/DefineOwnProperty/immutable-buffer.js,$typed/Set/immutable-buffer-key-is-canonical-prototype-chain-strict.js"
+          cases="$cases,built-ins/Temporal/Duration/prototype/round/relativeto-zoneddatetime-at-limits.js"
+          cases="$cases,built-ins/Temporal/ZonedDateTime/prototype/until/rounding-at-limits.js"
+          cases="$cases,built-ins/Temporal/PlainMonthDay/from/iso-year-used-only-for-overflow.js,built-ins/Temporal/Instant/from/argument-string-invalid.js"
+          cases="$cases,intl402/Temporal/PlainDate/prototype/withCalendar/calendar-instant-string.js,intl402/Locale/prototype/getNumberingSystems/selected-outputs.js"
+          python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 3 --timeout 15

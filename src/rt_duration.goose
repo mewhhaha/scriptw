@@ -732,11 +732,15 @@ fn w_reference_endpoint(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_i32_or(b); w_i32_and(b);
         w_is_op(b, BI_DURATION_TOTAL); w_local_get(b, 10); w_i32_const(b, 3); w_i32_eq(b); w_i32_and(b); w_i32_or(b);
         w_if(b, WT_VOID);
-            w_local_get(b, 18); w_i32_wrap_i64(b); w_f64_load(b, 40); w_local_set(b, 21);
-            w_local_get(b, 5); w_local_get(b, 21); w_plain_midnight(b); w_f64_sub(b); w_ms_to_ns(b, rt); w_i32_wrap_i64(b);
-            w_call(b, rt.fn_big_sub); w_local_get(b, 18); w_i32_wrap_i64(b); w_i32_load(b, 24);
-            w_i64_extend_i32_u(b); w_call(b, rt.fn_bigint_from_i64); w_i32_wrap_i64(b); w_call(b, rt.fn_big_sub);
-            w_ns_scale(b, rt, 86400000000000); w_call(b, rt.fn_big_add); w_local_set(b, 6);
+            // The adjacent day lies in the direction of travel, measured
+            // from the original clock time rather than local midnight.
+            w_local_get(b, 5); w_local_get(b, 19); w_i32_wrap_i64(b); w_i32_load(b, 32);
+            w_call(b, rt.fn_big_sub); w_local_set(b, 7);
+            w_local_get(b, 5); w_local_get(b, 7); w_ns_scale(b, rt, 86400000000000);
+            w_i32_const(b, 1); w_call(b, rt.fn_big_divmod); w_call(b, rt.fn_big_sub);
+            w_ns_scale(b, rt, 86400000000000); w_local_set(b, 6);
+            big_sign(b, 7); w_if(b, WT_VOID); w_local_get(b, 6); w_call(b, rt.fn_big_neg); w_local_set(b, 6); w_end(b);
+            w_local_get(b, 6); w_call(b, rt.fn_big_add); w_local_set(b, 6); big_abs(b, rt, 6);
             w_local_get(b, 6); w_ns_scale(b, rt, 8640000000000000); w_ns_scale(b, rt, 1000000); w_call(b, rt.fn_big_mul);
             w_call(b, rt.fn_big_cmp); w_i32_const(b, 0); w_i32_gt_s(b); w_duration_range(b, wm, rt, m);
         w_end(b);
@@ -1168,11 +1172,15 @@ fn w_duration_difference(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_get(b, 9); w_i32_load(b, 28); w_call(b, rt.fn_zone_primary);
             w_local_get(b, 19); w_i32_wrap_i64(b); w_i32_load(b, 28); w_call(b, rt.fn_zone_primary);
             w_i32_ne(b); w_duration_range(b, wm, rt, m);
-            // Check the far boundary before selecting the nearer result.
-            // A whole-day increment is exact on a constant-offset timeline.
-            w_local_get(b, 10); w_i32_const(b, 3); w_i32_eq(b); big_len(b, 7); w_i32_eqz(b); w_i32_eqz(b); w_i32_and(b);
+            // Subday rounding with a date largestUnit also consults
+            // the next day. Exact nanosecond differences need no rounding.
+            w_local_get(b, 10); w_i32_const(b, 3); w_i32_eq(b);
+            w_local_get(b, 10); w_i32_const(b, 3); w_i32_gt_u(b);
+            w_local_get(b, 10); w_i32_const(b, 9); w_i32_ne(b); w_local_get(b, 32); w_f64_const(b, 1.0); w_f64_ne(b);
+            w_i32_or(b); w_i32_and(b); w_i32_or(b); big_len(b, 7); w_i32_eqz(b); w_i32_eqz(b); w_i32_and(b);
             w_if(b, WT_VOID);
-                w_local_get(b, 32); w_call(b, rt.fn_big_number); w_i32_wrap_i64(b);
+                w_local_get(b, 32); w_f64_const(b, 1.0); w_local_get(b, 10); w_i32_const(b, 3); w_i32_eq(b); w_select(b);
+                w_call(b, rt.fn_big_number); w_i32_wrap_i64(b);
                 w_ns_scale(b, rt, 86400000000000); w_call(b, rt.fn_big_mul); w_local_set(b, 6);
                 w_local_get(b, 7); w_local_set(b, 5);
                 w_bi_case(b, BI_ZONE_SINCE); w_local_get(b, 5); w_call(b, rt.fn_big_neg); w_local_set(b, 5); w_end(b);

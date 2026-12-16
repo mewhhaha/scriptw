@@ -704,6 +704,10 @@ fn ee_regex_groups(s: const u8[:], unicode: bool, sets: bool) -> bool {
             atom = esc != 'b' && esc != 'B';
             if esc == 'k' && depth == 0 { references.push(i); continue; }
             if !unicode { continue; }
+            if depth == 0 && (esc == 'A' || esc == 'Z' || esc == 'z') {
+                atom = false;
+                continue;
+            }
             if esc == 'u' {
                 let cp, end = ee_regex_scalar(s, i);
                 if cp < 0 { return false; }
@@ -1087,8 +1091,10 @@ fn ee_register_list(ec: EeChecker&, m: Model&, a: const Ast&, start: i64, count:
 }
 
 fn ee_is_loop_stmt(a: const Ast&, sid: i64) -> bool {
-    if sid < 0 { return false; }
-    let k = a.stmts[sid].kind;
+    var body = sid;
+    while body >= 0 && a.stmts[body].kind == STMT_LABEL { body = a.stmts[body].b; }
+    if body < 0 { return false; }
+    let k = a.stmts[body].kind;
     return k == STMT_WHILE || k == STMT_DO_WHILE || k == STMT_FOR || k == STMT_FOR_IN || k == STMT_FOR_OF;
 }
 

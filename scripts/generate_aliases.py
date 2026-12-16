@@ -225,6 +225,35 @@ def information():
     yield from plural_patterns(languages)
     yield from relative_patterns(languages)
     yield from display_names(languages, likely_tags)
+    # Formatters need the default alone (group 10). Locale info also
+    # lists a distinct native numbering system when CLDR supplies one.
+    yield numbering_preferences(records)
+
+
+def numbering_preferences(records):
+    lib = c.CDLL("libicui18n.so.78")
+    open_system = lib.unumsys_open_78
+    open_system.argtypes = [c.c_char_p, c.POINTER(c.c_int32)]
+    open_system.restype = c.c_void_p
+    name = lib.unumsys_getName_78
+    name.argtypes, name.restype = [c.c_void_p], c.c_char_p
+    close = lib.unumsys_close_78
+    close.argtypes, close.restype = [c.c_void_p], None
+    result = {}
+    for locale, (_, default) in records.items():
+        if not default:
+            continue
+        status = c.c_int32()
+        system = open_system((locale.replace("-", "_") + "@numbers=native").encode(), c.byref(status))
+        if not system or status.value > 0:
+            raise ValueError((locale, status.value))
+        try:
+            native = name(system).decode()
+            if native != default:
+                result[locale] = default + " " + native
+        finally:
+            close(system)
+    return result
 
 
 def display_names(languages, likely_tags):

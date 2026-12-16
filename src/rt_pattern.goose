@@ -20,6 +20,9 @@ const RX_CLASS: i64 = -9;
 const RX_BOUNDARY: i64 = -10;
 const RX_NONBOUNDARY: i64 = -11;
 const RX_REF: i64 = -12;
+const RX_BUFFER_START: i64 = -13;
+const RX_BUFFER_END: i64 = -14;
+const RX_FINAL_LINE: i64 = -15;
 const RX_DIGIT: i64 = -20;
 const RX_WORD: i64 = -22;
 const RX_SPACE: i64 = -24;
@@ -176,6 +179,7 @@ fn rx_quantifier(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_end(b);
         rx_load(b, 5, 0, 11);
         rx_eq(b, 11, RX_BEGIN); rx_eq(b, 11, RX_END); w_i32_or(b);
+        rx_between(b, 11, RX_FINAL_LINE, RX_BUFFER_START); w_i32_or(b);
         rx_eq(b, 11, RX_BOUNDARY); w_i32_or(b); rx_eq(b, 11, RX_NONBOUNDARY); w_i32_or(b);
         w_local_get(b, 5); w_i32_load(b, 40); w_i32_eqz(b); w_i32_eqz(b);
         // Lookbehind is never quantifiable, even without u or v.
@@ -412,6 +416,14 @@ fn rx_escape_atom(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, dst: i64
             w_local_get(b, 1); w_i32_const(b, 96); w_i32_and(b);
             w_if(b, WT_VOID);
                 for c in "^$\\.*+?()[]{}|/" { rx_eq(b, dst, c as i64); w_br_if(b, 1); }
+                if !in_class {
+                    let assertions: i64[3] = [RX_BUFFER_START, RX_BUFFER_END, RX_FINAL_LINE];
+                    for i in 3 {
+                        rx_eq(b, dst, "AzZ"[i] as i64); w_if(b, WT_VOID);
+                            rx_const(b, dst, assertions[i]); w_br(b, 2);
+                        w_end(b);
+                    }
+                }
                 if in_class {
                     rx_eq(b, dst, 45); w_br_if(b, 1);
                     w_local_get(b, 1); w_i32_const(b, 64); w_i32_and(b); w_if(b, WT_VOID);
@@ -1123,6 +1135,13 @@ fn emit_rx_run(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     rx_load(b, 0, 0, 4); rx_load(b, 1, 0, 21); rx_load(b, 0, 16, 23);
     w_local_get(b, 4); w_call(b, rt.fn_alloc); w_local_set(b, 3);
     w_global_get(b, rt.g_heap_ptr); w_local_set(b, 20);
+    // A Unicode lastIndex inside a surrogate pair denotes the scalar
+    // starting one unit earlier. Only adjust the initial search position.
+    w_local_get(b, 2); w_local_get(b, 21); w_i32_lt_u(b);
+    w_if(b, WT_VOID);
+        rx_at(b, 1, 2); w_i32_load(b, 4); w_i32_const(b, -2); w_i32_eq(b);
+        w_if(b, WT_VOID); rx_step(b, 2, -1); w_end(b);
+    w_end(b);
     rx_const(b, 22, 20000000);
     w_block(b, WT_VOID); w_loop(b, WT_VOID); // search positions
         w_local_get(b, 2); w_local_get(b, 21); w_i32_gt_u(b); w_br_if(b, 1);
@@ -1199,6 +1218,30 @@ fn emit_rx_run(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                     w_local_get(b, 15); w_local_get(b, 14); rx_eq(b, 9, RX_BEGIN); w_select(b); w_local_set(b, 12);
                     rx_eq(b, 12, -1); rx_line(b, 12); w_local_get(b, 10); w_i32_const(b, 4); w_i32_and(b);
                     w_i32_eqz(b); w_i32_eqz(b); w_i32_and(b); w_i32_or(b); w_i32_eqz(b); w_br_if(b, 2);
+                    rx_next(b); w_br(b, 1);
+                w_end(b);
+                // Buffer assertions are independent of multiline mode and
+                // matching direction. Only the final-line form permits
+                // a single trailing line terminator or CRLF sequence.
+                rx_between(b, 9, RX_FINAL_LINE, RX_BUFFER_START);
+                w_if(b, WT_VOID);
+                    rx_eq(b, 9, RX_BUFFER_START);
+                    w_if(b, WT_I32);
+                        w_local_get(b, 6); w_i32_eqz(b);
+                    w_else(b);
+                        w_local_get(b, 21); w_local_get(b, 6); w_i32_sub(b); w_local_tee(b, 12); w_i32_eqz(b);
+                        rx_eq(b, 9, RX_FINAL_LINE);
+                        w_if(b, WT_I32);
+                            rx_eq(b, 12, 1); rx_line(b, 14); w_i32_and(b);
+                            rx_eq(b, 12, 2); rx_eq(b, 14, 13); w_i32_and(b);
+                            w_if(b, WT_I32);
+                                rx_at(b, 1, 6); w_i32_load(b, 8); w_i32_const(b, 10); w_i32_eq(b);
+                            w_else(b); w_i32_const(b, 0); w_end(b);
+                            w_i32_or(b);
+                        w_else(b); w_i32_const(b, 0); w_end(b);
+                        w_i32_or(b);
+                    w_end(b);
+                    w_i32_eqz(b); w_br_if(b, 2);
                     rx_next(b); w_br(b, 1);
                 w_end(b);
                 rx_eq(b, 9, RX_BOUNDARY); rx_eq(b, 9, RX_NONBOUNDARY); w_i32_or(b);

@@ -130,6 +130,11 @@ fn emit_plain_parse(wm: WasmModule&, rt: const RtPlan&) {
             date_is(b, 84); date_is(b, 116); w_i32_or(b); date_is(b, 32); w_i32_or(b);
             w_if(b, WT_VOID);
                 date_advance(b, 1); instant_time(b, false);
+                // Calendar input accepts an instant. Plain dates and times
+                // still reject a UTC designator.
+                w_local_get(b, 1); w_i32_load(b, 4); w_i32_eqz(b);
+                date_is(b, 90); date_is(b, 122); w_i32_or(b); w_i32_and(b);
+                w_if(b, WT_VOID); date_advance(b, 1); w_end(b);
             w_else(b); date_sign(b); date_reject(b); w_end(b);
         w_end(b);
     w_end(b);
@@ -218,8 +223,8 @@ fn w_plain_new(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_else(b); w_global_get(b, rt.g_plain_datetime); w_local_set(b, 9); w_end(b);
     w_end(b);
     w_bi_case(b, BI_PLAIN_REFERENCE);
-        // Preserve the clock and original instant for named zones. Plain
-        // and constant-offset references can do calendar math at midnight.
+        // Keep the clock and instant for every zoned reference. Midnight
+        // at a fixed offset can fall outside the representable range.
         w_local_get(b, 20); w_i64_eqz(b);
         w_if(b, WT_VOID);
             w_i32_const(b, OK_PLAIN_DATE); w_local_set(b, 12);
@@ -239,7 +244,7 @@ fn w_plain_new(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_get(b, 34); w_f64_const(b, 0.0); w_f64_gt(b); w_i32_and(b); w_instant_check(b, wm, rt, m);
         w_end(b);
         w_local_get(b, 34); w_local_set(b, 33);
-        w_local_get(b, 20); w_i64_const(b, 2880); w_i64_le_u(b);
+        w_local_get(b, 20); w_i64_eqz(b);
         w_if(b, WT_VOID);
             w_plain_midnight(b); w_local_set(b, 21); w_f64_const(b, 0.0); w_local_set(b, 34);
         w_end(b);
@@ -578,7 +583,15 @@ fn w_plain_bag(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_tee(b, 15); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
             w_if(b, WT_VOID);
                 w_plain_number(b, wm, rt, m, 24 + k);
-                if k == 0 { cal_year(b, true); w_local_set(b, 24); }
+                if k == 0 {
+                    cal_year(b, true); w_local_set(b, 24);
+                    // An ISO month-day needs only the leap-year cycle,
+                    // even when the input year cannot fit in an i32.
+                    w_plain_kind(b, OK_MONTH_DAY); cal_is(b, CAL_ISO); w_i32_and(b);
+                    w_if(b, WT_VOID);
+                        w_local_get(b, 24); w_f64_const(b, 400.0); w_call(b, rt.fn_fmod_f64); w_local_set(b, 24);
+                    w_end(b);
+                }
                 if k == 1 { w_i32_const(b, 1); w_local_set(b, 10); }
                 if k == 1 || k == 2 {
                     w_local_get(b, 24 + k); w_f64_const(b, 1.0); w_f64_lt(b); w_instant_check(b, wm, rt, m);

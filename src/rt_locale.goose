@@ -51,7 +51,7 @@ fn emit_loc_alias(wm: WasmModule&, rt: RtPlan&) {
     let index: i64[LOCALE_GROUPS] = [LOCALE_GROUP_0, LOCALE_GROUP_1, LOCALE_GROUP_2, LOCALE_GROUP_3, LOCALE_GROUP_4,
         LOCALE_GROUP_5, LOCALE_GROUP_6, LOCALE_GROUP_7, LOCALE_GROUP_8, LOCALE_GROUP_9, LOCALE_GROUP_10,
         LOCALE_GROUP_11, LOCALE_GROUP_12, LOCALE_GROUP_13, LOCALE_GROUP_14, LOCALE_GROUP_15, LOCALE_GROUP_16, LOCALE_GROUP_17, LOCALE_GROUP_18,
-        LOCALE_GROUP_19, LOCALE_GROUP_20, LOCALE_GROUP_21, LOCALE_GROUP_22, LOCALE_GROUP_23, LOCALE_GROUP_24, LOCALE_GROUP_25, LOCALE_GROUP_26, LOCALE_GROUP_27, LOCALE_GROUP_28, LOCALE_GROUP_29, LOCALE_GROUP_30];
+        LOCALE_GROUP_19, LOCALE_GROUP_20, LOCALE_GROUP_21, LOCALE_GROUP_22, LOCALE_GROUP_23, LOCALE_GROUP_24, LOCALE_GROUP_25, LOCALE_GROUP_26, LOCALE_GROUP_27, LOCALE_GROUP_28, LOCALE_GROUP_29, LOCALE_GROUP_30, LOCALE_GROUP_31];
     let start = rt.data_end;
     locale_data_bytes(bytes);
     // Groups are independently compressed and all record offsets are
@@ -806,7 +806,13 @@ fn emit_loc_info(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_bi_case(b, if k == 0 { BI_LOCALE_COLLATIONS } else { BI_LOCALE_NUMBERS });
                 w_local_get(b, 5); w_i64_load(b, 8); w_i32_const(b, 9 + k); w_call(b, rt.fn_loc_lookup);
                 w_local_tee(b, 17); w_i64_eqz(b); w_i32_eqz(b);
-                w_if(b, WT_VOID); w_local_get(b, 17); loc_alias(b, rt, 9 + k); w_local_set(b, 17); w_end(b);
+                w_if(b, WT_VOID);
+                    if k == 1 {
+                        w_local_get(b, 17); loc_alias(b, rt, 31); w_local_tee(b, 18); w_i64_eqz(b);
+                        w_if(b, WT_VOID); w_local_get(b, 17); loc_alias(b, rt, 10); w_local_set(b, 18); w_end(b);
+                        w_local_get(b, 18); w_local_set(b, 17);
+                    } else { w_local_get(b, 17); loc_alias(b, rt, 9); w_local_set(b, 17); }
+                w_end(b);
                 w_local_get(b, 17); w_i64_eqz(b);
                 w_if(b, WT_VOID);
                     w_push_static_str(b, wm, rt, m, if k == 0 { "emoji eor" } else { "latn" }); w_local_set(b, 17);
