@@ -3165,6 +3165,35 @@ fn emit_rt_call(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 w_local_get(b, 12); w_i32_wrap_i64(b); w_local_get(b, 6);
                 w_call(b, rt.fn_uri); w_return(b);
             w_end(b);
+            if rt.collections {
+                // Short Map lookups can compare primitive strings in insertion
+                // order without a hash. Respect tombstones and the high water mark.
+                w_local_get(b, 6); w_i32_const(b, BI_MAP_GET); w_i32_eq(b);
+                w_if(b, WT_VOID);
+                    w_has_tag_local(b, 1, TAG_OBJ); w_i32_eqz(b); w_br_if(b, 0);
+                    w_local_get(b, 1); w_i32_wrap_i64(b); w_local_tee(b, 7); w_i32_load(b, 0);
+                    w_i32_const(b, OK_MAP); w_i32_ne(b); w_br_if(b, 0);
+                    w_local_get(b, 7); w_i32_load(b, 24); w_local_tee(b, 8);
+                    w_i32_const(b, 8); w_i32_gt_u(b); w_br_if(b, 0);
+                    w_local_get(b, 3); w_i32_eqz(b); w_br_if(b, 0);
+                    w_local_get(b, 2); w_i64_load(b, 0); w_local_set(b, 12);
+                    w_has_tag_local(b, 12, TAG_STR); w_i32_eqz(b); w_br_if(b, 0);
+                    w_local_get(b, 7); w_i32_load(b, 32); w_local_set(b, 9);
+                    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                        w_local_get(b, 8); w_i32_eqz(b); w_br_if(b, 1);
+                        w_local_get(b, 9); w_i32_load(b, 16);
+                        w_local_get(b, 9); w_i64_load(b, 0); w_local_set(b, 13);
+                        w_has_tag_local(b, 13, TAG_STR); w_i32_and(b);
+                        w_if(b, WT_VOID);
+                            w_local_get(b, 12); w_i32_wrap_i64(b);
+                            w_local_get(b, 13); w_i32_wrap_i64(b); w_call(b, rt.fn_str_eq);
+                            w_if(b, WT_VOID); w_local_get(b, 9); w_i64_load(b, 8); w_return(b); w_end(b);
+                        w_end(b);
+                        big_step(b, 9, 24); big_step(b, 8, -1); w_br(b, 0);
+                    w_end(b); w_end(b);
+                    w_i64_const(b, JS_UNDEF); w_return(b);
+                w_end(b);
+            }
             // Direct append for ordinary extensible arrays with the original
             // prototype chain. Reject sparse lengths, locked arrays, indexed
             // descriptors and inherited setters before writing anything.

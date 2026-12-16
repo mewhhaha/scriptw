@@ -892,6 +892,25 @@ print(0xff, 0b101010, 0o77, 1_000_000);
         False,
     ),
     (
+        "short_map_string_keys",
+        """
+const m = new Map(), boxed = new String("a");
+m.set(1, "number").set("1", "string").set("a", "old").set(boxed, "boxed");
+m.delete("a");
+print(m.get("a"),m.get(boxed),m.get(1),m.get("1"));
+m.set("a","new").set("😀",true);
+print(m.get("a"),m.get(String.fromCodePoint(128512)));
+const old = m.entries();
+m.clear();m.set("after",42);
+print(m.get("a"),m.get("after"),old.next().value.join(","));
+for (let i=0;i<12;i++) {m.set("k"+i,i);print(m.get("k"+i),m.get("absent"));}
+m.get = function(k){return k+"!";};
+print(m.get("k1"),Map.prototype.get.call(m,"k1"));
+try { Map.prototype.get.call(new Proxy(m,{}),"k1"); } catch(e) { print(e.name); }
+""",
+        False,
+    ),
+    (
         "decode_component_dispatch",
         """
 let hits = 0;
