@@ -28,6 +28,28 @@ Build outputs land in `build/` (gitignored):
 - `build/bin/scriptw` — optional Linux launcher or symlink to `scripts/scriptw`
 - `build/toolchain.env` — resolved toolchain paths & backend
 
+## Reusing native builds
+
+Pass `--cache DIR` to `precompile` to share wtime-aot work across builds. Both launchers use the same path for this option. Omit it for an ordinary one-off build.
+
+```sh
+build/bin/scriptw precompile --cache build/native-cache -o build/app app.js
+WTIME_AOT_TIMINGS=1 build/bin/scriptw precompile --cache build/native-cache -o build/other other.js
+```
+
+Use a dedicated private directory on local storage. Scriptw still compiles the JavaScript to Wasm on each invocation. The backend verifies cached native artifacts and keys them by Wasm, code generator, CPU target, output kind and code generation options. With optimized x64 builds, the timing log reports `fns` and `reused` for newly linked modules. A `warm` line indicates a complete artifact hit. The baseline backend can reuse complete outputs. The published executable or shared library is an independent copy. This directory is separate from the run cache and any embedding host cache.
+
+There is no overall disk quota. Budget for an executable per distinct build plus the backend's function cache. Check disk use with `du -sh build/native-cache`. Remove that dedicated directory between builds to reclaim its space. The next cached invocation repopulates it.
+
+On December 16, 2026 we ran `taskset -c 3 python3 tests/bench_precompile.py` on Linux x64. Medians cover five rounds starting with empty caches, rotating sources and alternating paths. Each measurement starts at CLI launch and ends after the output is published. All 190 cached executables matched their direct counterparts byte for byte and all 38 programs matched Node stdout.
+
+| Distinct sources | First direct / cached ms | Total direct / cached ms | Same input cached ms | Cache bytes |
+| --- | ---: | ---: | ---: | ---: |
+| 18 JSON | 118.10 / 116.74 | 1,996.46 / 1,122.80 | 35.48 | 7,093,256 |
+| 20 string | 116.21 / 115.53 | 2,290.60 / 1,717.27 | 38.55 | 9,995,377 |
+
+The first build showed little difference on this host. A separate edit to the numeric pair example reused 247 of 248 functions. A shared cache saves the most time when multiple inputs contain compatible runtime code.
+
 ## Testing
 
 ### 1. Differential & conformance test suite

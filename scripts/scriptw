@@ -22,8 +22,9 @@ Commands:
       Alias for build wasi (standalone WebAssembly module).
   build embedded [--link registry.json] [--module] [-o PATH] <file.js|->
       Compile a reusable WebAssembly instance with the Scriptw host ABI.
-  precompile [--embedded] [--link registry.json] [--module] [--baseline] [-o PATH] <file.js>
+  precompile [--embedded] [--link registry.json] [--module] [--baseline] [--cache DIR] [-o PATH] <file.js>
       Build a native command or an embedded shared library via wtime-aot.
+      --cache DIR reuses native builds and compatible functions across invocations.
   check [--link registry.json] [--module] <file.js|->
       Parse, validate early errors, and resolve scopes without emitting Wasm.
   dump-ir [--link registry.json] [--module] <file.js|->
@@ -68,7 +69,7 @@ case "$cmd" in
 esac
 [[ -x $compiler ]] || fail "build/scriptw-compiler not found; run ./build.sh first"
 
-src='' out='' link='' runner=wtime-aot
+src='' out='' link='' native_cache='' runner=wtime-aot
 module=() baseline=() preloads=()
 while (( $# )); do
     case "$cmd:$1" in
@@ -83,6 +84,9 @@ while (( $# )); do
         check:--link|dump-ir:--link|precompile:--link|build:--link)
             [[ $# -ge 2 && -n $2 && -z $link ]] || fail "--link requires one registry"
             link=$2; shift ;;
+        precompile:--cache)
+            [[ $# -ge 2 && -n $2 && -z $native_cache ]] || fail "--cache requires one directory"
+            native_cache=$2; shift ;;
         precompile:--embedded) target=embedded ;;
         precompile:--baseline|run:--baseline) baseline=(--baseline) ;;
         run:--runner)
@@ -224,8 +228,20 @@ if [[ $cmd == precompile ]]; then
     fi
     if [[ $src != - && $src -ef $out ]]; then fail "precompile: use -o to avoid overwriting the source"; fi
     ensure_parent "$out"
-    "$aot" "$wasm" "${options[@]}" -o "$out"
-    chmod 755 -- "$out"
+    if [[ -n $native_cache ]]; then
+        [[ ! -d $out ]] || fail "precompile: output is a directory"
+        # wtime-aot keys and verifies the artifact. Publish a private copy
+        # beside the output so replacing it never mutates the shared inode.
+        artifact=$("$aot" build "$wasm" "${options[@]}" --cache "$native_cache")
+        staged=$(mktemp -- "$out.scriptw.XXXXXXXX")
+        trap 'rm -rf -- "$tmp"; rm -f -- "$staged"' EXIT
+        cp -- "$artifact" "$staged"
+        chmod 755 -- "$staged"
+        mv -f -- "$staged" "$out"
+    else
+        "$aot" "$wasm" "${options[@]}" -o "$out"
+        chmod 755 -- "$out"
+    fi
     exit 0
 fi
 

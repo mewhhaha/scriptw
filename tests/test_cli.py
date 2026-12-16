@@ -1,6 +1,8 @@
 """Compare the installed launcher and shell CLI on real files."""
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import os
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -114,6 +116,53 @@ class CliTest(unittest.TestCase):
             result = self.invoke("build", "wasi", self.entry, "-o", path)
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(path.read_bytes(), b"keep")
+
+    def test_precompile_cache(self):
+        cache = self.root / "shared cache"
+        source = self.src / "edit.js"
+        direct = self.root / "direct"
+        dest = self.root / "cached"
+        src = "function f(x) { return x * 2; } print(f(21));"
+        source.write_text(src)
+        options = ("precompile", "--cache", cache)
+
+        def compile_with(cli, *args, output=dest):
+            result = self.invoke(*options, *args, source, "-o", output, cli=cli)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return output.read_bytes()
+
+        for flags in ((), ("--baseline",)):
+            result = self.invoke("precompile", *flags, source, "-o", direct)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            expected = direct.read_bytes()
+            self.assertEqual(compile_with(self.cli, *flags), expected)
+            dest.write_bytes(b"replaced")
+            self.assertEqual(compile_with(SHELL, *flags), expected)
+        self.assertTrue(any(cache.iterdir()))
+
+        source.write_text(src.replace("* 2", "* 3"))
+        outputs = [self.root / f"worker-{i}" for i in range(3)]
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            binaries = list(pool.map(lambda p: compile_with(self.cli, output=p), outputs))
+        self.assertTrue(all(b == binaries[0] for b in binaries))
+        self.assertEqual(self.invoke("precompile", source, "-o", direct).returncode, 0)
+        self.assertEqual(binaries[0], direct.read_bytes())
+
+        # Changing the output target must not reuse a standalone command.
+        self.assertEqual(self.invoke("precompile", "--embedded", self.entry, "-o", direct).returncode, 0)
+        result = self.invoke(*options, "--embedded", self.entry, "-o", dest)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(dest.read_bytes(), direct.read_bytes())
+
+        source.write_text("let = ;")
+        self.assertNotEqual(self.invoke(*options, source, "-o", dest).returncode, 0)
+        self.assertEqual(dest.read_bytes(), direct.read_bytes())
+        source.write_text(src)
+        self.assertNotEqual(self.invoke("precompile", "--cache", direct, source, "-o", dest).returncode, 0)
+        self.assertEqual(dest.read_bytes(), direct.read_bytes())
+        shutil.rmtree(cache)
+        for out in outputs:
+            self.assertEqual(subprocess.check_output([out], timeout=30), b"63\n")
 
     def test_precompile_permissions_and_failure(self):
         out = self.root / "my command"
