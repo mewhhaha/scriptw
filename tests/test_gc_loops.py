@@ -79,6 +79,14 @@ class LoopCollection(unittest.TestCase):
         """
         self.assertLess(self.measure(source, native=True), 1024 * 1024)
 
+    def test_escaping_record_size(self):
+        for width in (255, 256, 257, 513):
+            fields = ",".join(f"a{i}:{i}" for i in range(width))
+            with self.subTest(width=width):
+                self.measure("const obj={" + fields + "};const next={keep:42};"
+                             "print(Object.keys(obj).length,obj.a0,obj.a" + str(width-1) +
+                             ",next.keep,JSON.stringify(obj).length);", native=True)
+
     def test_wide_record_growth(self):
         for width in (17, 33, 65):
             fields = ",".join(f"a{i}:n" for i in range(width - 1))

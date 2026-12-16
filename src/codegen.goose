@@ -564,7 +564,9 @@ fn cg_record_shapes(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&
         }
         var bytes: u8[>..] = [];
         bytes.resize(8 + op.c * (if tokens { 16 } else { 8 }), 0);
-        bytes[0] = op.c as! u8;
+        // The allocator reads a little-endian u32, including for
+        // escaping shapes with more than 255 fields.
+        for j in 4 { bytes[j] = ((op.c >> (8*j)) & 255) as! u8; }
         for i in op.c {
             let atom = ir.record_keys[op.b+i];
             let key = TAG_STR | rt_static_str_atom(wm, rt, m, atom);
