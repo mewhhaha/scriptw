@@ -305,6 +305,36 @@ fn cg_call_adapter(wm: WasmModule&, rt: const RtPlan&, argc: i64, check_json: bo
     return id;
 }
 
+// Test the evaluated function, including its realm whenever a fast
+// transfer would otherwise bypass the ordinary call dispatcher.
+fn cg_fast_guard(b: u8[>..]&, rt: const RtPlan&, hint_fid: i64, T0: i64, S1: i64, S2: i64, ordinary: bool) {
+    w_i32_const(b, 0); w_local_set(b, S2);
+    w_has_tag_local(b, T0, TAG_FN);
+    w_if(b, WT_VOID);
+        w_local_get(b, T0); w_i32_wrap_i64(b); w_local_tee(b, S1);
+        w_i32_load(b, 24); w_i32_const(b, rt.js_table_slots[hint_fid]); w_i32_eq(b);
+        w_local_get(b, S1); w_i32_load(b, 20); w_i32_eqz(b); w_i32_and(b);
+        w_local_get(b, S1); w_i32_load(b, 36); w_i32_eqz(b); w_i32_and(b);
+        if ordinary {
+            w_local_get(b, S1); w_i32_load(b, 0); w_i32_const(b, OK_FN); w_i32_eq(b); w_i32_and(b);
+            w_local_get(b, S1); w_i32_load(b, 52); w_global_get(b, rt.g_realm); w_i32_eq(b); w_i32_and(b);
+        }
+        w_local_set(b, S2);
+    w_end(b);
+    w_local_get(b, S2);
+}
+
+// Pass the actual closure environment even when another instance of
+// the same function has replaced the original binding.
+fn cg_fast_arguments(b: u8[>..]&, rt: const RtPlan&, op: IrOp, ptr: i64, receiver: i64) {
+    w_local_get(b, ptr); w_i32_load(b, 28);
+    w_local_get(b, receiver);
+    for ak in rt.js_fast_arity[op.b] {
+        if ak < op.a { w_local_get(b, receiver + 1 + ak); }
+        else { cg_primitive(b, rt, JS_UNDEF); }
+    }
+}
+
 // Preserve evaluation order and the actual callee. A failed identity
 // check passes ordinary heap values to the generic dispatch path.
 fn cg_guarded_call(b: u8[>..]&, rt: const RtPlan&, ir: const IrModule&, op: IrOp, S0: i64, T0: i64, adapter: bool) {
@@ -314,21 +344,7 @@ fn cg_guarded_call(b: u8[>..]&, rt: const RtPlan&, ir: const IrModule&, op: IrOp
     let T2 = T0 + 2;
     let argc = op.a;
     let hint_fid = op.b;
-    let target_k = rt.js_fast_arity[hint_fid];
-    w_i32_const(b, 0); w_local_set(b, S2);
-    w_has_tag_local(b, T0, TAG_FN);
-    w_if(b, WT_VOID);
-        w_local_get(b, T0); w_i32_wrap_i64(b); w_local_tee(b, S1);
-        w_i32_load(b, 24); w_i32_const(b, rt.js_table_slots[hint_fid]); w_i32_eq(b);
-        w_local_get(b, S1); w_i32_load(b, 20); w_i32_eqz(b); w_i32_and(b);
-        w_local_get(b, S1); w_i32_load(b, 36); w_i32_eqz(b); w_i32_and(b);
-        if op.c >= CALL_BORROW {
-            w_local_get(b, S1); w_i32_load(b, 0); w_i32_const(b, OK_FN); w_i32_eq(b); w_i32_and(b);
-            w_local_get(b, S1); w_i32_load(b, 52); w_global_get(b, rt.g_realm); w_i32_eq(b); w_i32_and(b);
-        }
-        w_local_set(b, S2);
-    w_end(b);
-    w_local_get(b, S2);
+    cg_fast_guard(b, rt, hint_fid, T0, S1, S2, op.c >= CALL_BORROW);
     w_if(b, WT_I64);
         if !ir.funcs[hint_fid].is_strict {
             w_record_call(b, rt, S1, S2, argc, T2);
@@ -338,12 +354,7 @@ fn cg_guarded_call(b: u8[>..]&, rt: const RtPlan&, ir: const IrModule&, op: IrOp
         if op.c >= CALL_BORROW {
             w_local_get(b, arg); w_i32_wrap_i64(b); w_global_set(b, rt.g_borrowed);
         }
-        w_local_get(b, S1); w_i32_load(b, 28); // env_ptr
-        w_local_get(b, T1);                    // this_val
-        for ak in target_k {
-            if ak < argc { w_local_get(b, T2 + ak); }
-            else { cg_primitive(b, rt, JS_UNDEF); }
-        }
+        cg_fast_arguments(b, rt, op, S1, T1);
         if adapter && op.c == 0 { w_return_call(b, rt.js_fast_funcs[hint_fid]); }
         else { w_call(b, rt.js_fast_funcs[hint_fid]); }
         if op.c >= CALL_BORROW {
@@ -1877,6 +1888,18 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             } else { w_call(b, rt.js_fast_funcs[op.b]); }
         } else if (c == IR_CALL || c == IR_CALL_SPREAD) && op.c == 1 &&
                 (f.flags & (FN_GEN | FN_ASYNC | FN_CONSTRUCTOR)) == 0 && try_catch_stack.len == 0 {
+            // Budget the extra guard for recursive strict calls only.
+            // Pop the already evaluated values once. A miss reconstructs
+            // the same operand stack for the ordinary tail snapshot.
+            if c == IR_CALL && is_fast && f.is_strict && op.b == fid && op.a > 0 && op.a <= fast_k {
+                for j in op.a + 2 { w_local_set(b, T0 + op.a + 1 - j); }
+                cg_fast_guard(b, rt, fid, T0, S1, S2, true);
+                w_if(b, WT_VOID);
+                    cg_fast_arguments(b, rt, op, S1, T1);
+                    w_trace_leave(b, rt); w_return_call(b, rt.js_fast_funcs[fid]);
+                w_end(b);
+                for j in op.a + 2 { w_local_get(b, T0 + j); }
+            }
             // A tail call has no caller left to pop an argument vector.
             // Use an independent snapshot, just as for spread calls.
             if c == IR_CALL {

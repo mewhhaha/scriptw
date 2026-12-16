@@ -49,3 +49,22 @@ The pinned array subset on December 16, 2026 ran 52 files with x64 wtime-aot. It
 ```sh
 python3 -Bu scripts/run_test262.py --paths language/expressions/array --both-modes --runner wtime-aot --jobs 1 --timeout 60 --json build/opt/loops/pairs262.json
 ```
+
+## Strict recursive calls
+
+With [issue #69](https://github.com/mewhhaha/scriptw/issues/69), a recursive strict call with up to four arguments can tail-transfer the evaluated receiver, environment and arguments in Wasm locals. The guard checks the actual function object, table slot, flags, builtin state and realm. A miss reconstructs the inputs to the normal snapshot path. Spread calls, active handlers, extra arguments and functions that can observe their arguments keep that path.
+
+The same counting method on 48045452b and the new build gave these results for the strict sum example under Node WASI. Both returned 31,250,125,000 at 250,000 transfers and 500,000,500,000 at one million. Neither ran a collection.
+
+| Transfers | Allocations before | After | Final pages before | After |
+| --- | ---: | ---: | ---: | ---: |
+| 250,000 | 250,358 | 358 | 96 | 4 |
+| 1,000,000 | 1,000,358 | 358 | 372 | 4 |
+
+The guard added 102 Wasm bytes, from 121,807 to 121,909. Median child CPU for the 250,000-transfer program fell from 8.071 to 2.636 ms across 32 alternating pairs after four warmups on one x64 CPU. The measurement includes startup and printing.
+
+On December 16, 2026 this pinned subset ran 19 files on x64 wtime-aot, with 34 passed, 0 failed and 0 unsupported executions.
+
+```sh
+python3 -Bu scripts/run_test262.py --paths language/statements/return,language/expressions/call/tco-call-args.js,language/expressions/call/tco-member-args.js,language/expressions/call/tco-non-eval-function.js --both-modes --runner wtime-aot --jobs 1 --timeout 60 --json build/opt/loops/tail262.json
+```

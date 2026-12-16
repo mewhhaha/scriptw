@@ -2199,6 +2199,41 @@ print(JSON.stringify(out), parts[7 % parts.length].slice(1));
         False,
     ),
     (
+        "strict_tail_guard_evaluated_callee_and_environment",
+        """
+        "use strict";
+        function sum(n, acc) {
+            if (!n) return acc;
+            return sum(n - 1, (sum = () => 'replaced', acc + n));
+        }
+        print(sum(1, 3), sum(1, 3));
+        function make(id) {
+            function step(n, value) { return n ? step(n - 1, value + 1) : id + value; }
+            return [step, fn => step = fn];
+        }
+        const [first, change] = make('first');
+        const [second] = make('second');
+        change(second);
+        print(first(3, 10));
+        change(new Proxy(second, {apply(fn, receiver, args) {
+            print('proxy', receiver === undefined, args.join(','));
+            return Reflect.apply(fn, receiver, args);
+        }}));
+        print(first(2, 20));
+        change(second.bind(null, 0));
+        print(first(3, 4));
+        change(() => { throw new RangeError('miss'); });
+        try { first(1, 2); } catch (e) { print(e.message); }
+        function missing(n, v) { return n ? missing(n - 1) : v; }
+        function extra(n) { return n ? extra(n - 1, print('extra')) : n; }
+        function observe(n) { return n ? observe(n - 1, 13) : arguments[1]; }
+        print(missing(2, 7), extra(2), observe(2));
+        function fail(n) { if (n) return fail(n-1); throw 'done'; }
+        try { fail(10); } catch (e) { print(e); }
+        """,
+        False,
+    ),
+    (
         "scalar_recursion_and_loop",
         """
 function fib(n){return n<=1?n:fib(n-1)+fib(n-2)}
@@ -5985,11 +6020,12 @@ RangeError
             return 1 + wide(n + 1, 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15);
         }
         try { wide(0); } catch (e) { print(e.name); }
-        print(even(100000), odd(99999), catchHere());
+        function sum(n, acc) { return n ? sum(n-1, acc+n) : acc; }
+        print(even(100000), odd(99999), catchHere(), sum(250000, 0));
     """
     for runner in ("wtime-aot", "node"):
         rc, output, error = run_scriptw(recursion, False, runner)
-        if rc == 0 and output == "RangeError\nRangeError\ntrue true failure\n":
+        if rc == 0 and output == "RangeError\nRangeError\ntrue true failure 31250125000\n":
             passed += 1
             print(f"  [PASS] recursion ({runner})")
         else:
