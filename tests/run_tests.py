@@ -892,6 +892,43 @@ print(0xff, 0b101010, 0o77, 1_000_000);
         False,
     ),
     (
+        "decode_component_dispatch",
+        """
+let hits = 0;
+const original = decodeURIComponent;
+function read(x) { return decodeURIComponent(x); }
+for(const x of ["", "a+b", "茶%20%2B", "%G1", "%E0%A4%A", "%F0%9F%98%80", "%ED%A0%80",
+                undefined, 7, {toString(){++hits;return "%23";}}, Symbol("a")]) {
+    try { print(read(x)); } catch(e) { print(e.name); }
+}
+decodeURIComponent = x => "custom " + x;
+print(read("%20"), original("%2B"), original(), hits);
+decodeURIComponent = original;
+""",
+        False,
+    ),
+    (
+        "indexed_string_builtin_guards",
+        """
+for(const s of ["", "abc", "0123456789", "a茶b", "😀a😀", "a\\ud800b"]) {
+    for(const n of [-Infinity,-99,-2.5,-0,NaN,1.9,3,Infinity]) {
+        print(JSON.stringify([s.slice(n),s.slice(n,2),s.slice(1,n)]));
+    }
+    for(const x of ["", "a", "茶","😀","\\ud800","ab"]) print(s.indexOf(x),s.indexOf(x,1));
+}
+let hits = "";
+let bound = {valueOf(){hits+="b";return 2;}};
+let needle = {toString(){hits+="s";return "b";}};
+print("abc".slice(0,bound), "abc".indexOf(needle),hits);
+const orig = String.prototype.slice;
+String.prototype.slice = function(){return "user";};
+print("abc".slice(1),orig.call("abc",1,undefined));
+String.prototype.slice = orig;
+print(new String("abc").slice(1),String.prototype.indexOf.call({toString(){return "ab";}},"b"));
+""",
+        False,
+    ),
+    (
         "split_first_protocol",
         """
 function first(s) {return s.split("?")[0];}

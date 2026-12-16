@@ -3124,6 +3124,47 @@ fn emit_rt_call(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 5); w_i32_load(b, 36); w_local_tee(b, 6);
     w_if(b, WT_VOID);
         if rt.fn_call_builtin >= 0 {
+            // Fast paths only after builtin identity, proxy and realm dispatch.
+            // No arguments need coercion here. Byte offsets are UTF-16 indices
+            // on an ASCII receiver, even when the needle contains non-ASCII.
+            w_local_get(b, 6); w_i32_const(b, BI_STR_INDEX_OF); w_i32_eq(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 3); w_i32_const(b, 1); w_i32_ne(b); w_br_if(b, 0);
+                w_has_tag_local(b, 1, TAG_STR); w_i32_eqz(b); w_br_if(b, 0);
+                w_local_get(b, 2); w_i64_load(b, 0); w_local_set(b, 12);
+                w_has_tag_local(b, 12, TAG_STR); w_i32_eqz(b); w_br_if(b, 0);
+                w_local_get(b, 1); w_i32_wrap_i64(b); w_local_tee(b, 7);
+                w_call(b, rt.fn_ascii); w_i32_eqz(b); w_br_if(b, 0);
+                w_local_get(b, 7); w_local_get(b, 12); w_i32_wrap_i64(b);
+                w_i32_const(b, 0); w_call(b, rt.fn_str_index_of);
+                w_f64_convert_i32_s(b); w_i64_reinterpret_f64(b); w_return(b);
+            w_end(b);
+            w_local_get(b, 6); w_i32_const(b, BI_STR_SLICE); w_i32_eq(b);
+            w_if(b, WT_VOID);
+                w_has_tag_local(b, 1, TAG_STR); w_i32_eqz(b); w_br_if(b, 0);
+                w_local_get(b, 3); w_i32_eqz(b); w_br_if(b, 0);
+                w_local_get(b, 2); w_i64_load(b, 0); w_local_set(b, 12);
+                w_is_num_local(b, 12); w_i32_eqz(b); w_br_if(b, 0);
+                w_local_get(b, 1); w_i32_wrap_i64(b); w_local_tee(b, 7);
+                w_call(b, rt.fn_ascii); w_i32_eqz(b); w_br_if(b, 0);
+                w_local_get(b, 7); w_i32_load(b, 0); w_local_set(b, 8);
+                w_local_get(b, 3); w_i32_const(b, 1); w_i32_gt_u(b);
+                w_if(b, WT_VOID);
+                    w_local_get(b, 2); w_i64_load(b, 8); w_local_set(b, 13);
+                    w_is_num_local(b, 13); w_i32_eqz(b); w_br_if(b, 1);
+                    w_local_get(b, 13); w_f64_reinterpret_i64(b); w_i32_trunc_sat_f64_s(b); w_local_set(b, 8);
+                w_end(b);
+                w_local_get(b, 7); w_local_get(b, 12); w_f64_reinterpret_i64(b); w_i32_trunc_sat_f64_s(b);
+                w_local_get(b, 8); w_call(b, rt.fn_str_slice); w_return(b);
+            w_end(b);
+            w_local_get(b, 6); w_i32_const(b, BI_DECODE_URI_COMP); w_i32_eq(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 3); w_i32_eqz(b); w_br_if(b, 0);
+                w_local_get(b, 2); w_i64_load(b, 0); w_local_set(b, 12);
+                w_has_tag_local(b, 12, TAG_STR); w_i32_eqz(b); w_br_if(b, 0);
+                w_local_get(b, 12); w_i32_wrap_i64(b); w_local_get(b, 6);
+                w_call(b, rt.fn_uri); w_return(b);
+            w_end(b);
             // Direct append for ordinary extensible arrays with the original
             // prototype chain. Reject sparse lengths, locked arrays, indexed
             // descriptors and inherited setters before writing anything.
