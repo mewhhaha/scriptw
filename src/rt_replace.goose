@@ -145,6 +145,7 @@ fn repl_collect(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 18); w_push_static_str(b, wm, rt, m, "0"); w_call(b, rt.fn_prop_get); rx_string(b, wm, rt, m, 22);
         w_local_get(b, 22); w_i32_wrap_i64(b); w_i32_load(b, 0); w_br_if(b, 0);
         rx_last_key(b, wm, rt, m, 1); w_call(b, rt.fn_prop_get); w_call(b, rt.fn_to_num); w_local_set(b, 29);
+        rx_eq(b, 5, -1); w_if(b, WT_VOID); w_string_length(b, rt, 15); w_local_set(b, 5); w_end(b);
         w_local_get(b, 29); w_local_get(b, 5); w_f64_convert_i32_u(b); w_f64_ge(b);
         w_if(b, WT_VOID);
             rx_last_key(b, wm, rt, m, 1); w_local_get(b, 29); w_f64_floor(b); w_f64_const(b, 9007199254740991.0); w_f64_min(b);
@@ -291,10 +292,15 @@ fn emit_rt_replace(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 20); rx_string(b, wm, rt, m, 20);
         repl_literal(b, wm, rt, m);
     w_end(b);
+    w_i32_const(b, 4); w_call(b, rt.fn_new_arr); w_local_set(b, 17);
+    w_bi_case(b, BI_REGEX_REPLACE);
+        rx_const(b, 5, -1); repl_collect(b, wm, rt, m);
+        w_local_get(b, 17); w_i32_wrap_i64(b); w_i32_load(b, 24); w_i32_eqz(b);
+        w_if(b, WT_VOID); w_local_get(b, 15); w_return(b); w_end(b);
+    w_end(b);
     w_local_get(b, 15); w_i32_wrap_i64(b); w_i32_const(b, 0); w_call(b, rt.fn_rx_units); w_local_set(b, 10);
-    rx_load(b, 10, 0, 5); w_i32_const(b, 4); w_call(b, rt.fn_new_arr); w_local_set(b, 17);
-    w_bi_case(b, BI_REGEX_REPLACE); repl_collect(b, wm, rt, m);
-    w_else(b); repl_find(b, rt); w_end(b);
+    rx_load(b, 10, 0, 5);
+    w_is_op(b, BI_REGEX_REPLACE); w_i32_eqz(b); w_if(b, WT_VOID); repl_find(b, rt); w_end(b);
     w_i32_const(b, 4); w_call(b, rt.fn_new_arr); w_local_set(b, 24);
     w_block(b, WT_VOID); w_loop(b, WT_VOID);
         w_local_get(b, 9); w_local_get(b, 17); w_i32_wrap_i64(b); w_i32_load(b, 24); w_i32_ge_u(b); w_br_if(b, 1);

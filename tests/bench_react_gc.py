@@ -8,7 +8,7 @@ import statistics
 import tempfile
 import time
 
-from test_react import ROUTES, SCRIPTW, compare, prepare, run
+from test_react import ROUTES, SCRIPTW, codec_argument, compare, prepare, run
 
 
 def p95(values):
@@ -82,6 +82,13 @@ def report(result):
         print(f'  {path} p95 {p95([r["latency_ms"] for r in group]):.3f} ms, '
               f'p95 queue {p95([r["queue_ms"] for r in group]):.3f} ms, '
               f'{sum(r["render_gc"] for r in group)} in-call collections')
+        # A collection can be charged to a different route from the one
+        # that produced the garbage. Compare whole calls within each route.
+        for collected, label in ((False, "without GC"), (True, "with GC")):
+            cpu = [r["render_cpu_ms"] for r in group if bool(r["render_gc"]) == collected]
+            if cpu:
+                print(f'    {len(cpu)} calls {label}, median render CPU {statistics.median(cpu):.3f} ms, '
+                      f'p95 {p95(cpu):.3f} ms')
 
 
 def main():
@@ -96,6 +103,7 @@ def main():
     parser.add_argument("--repeat", type=int, default=2)
     parser.add_argument("--routes", choices=("mixed", "rsc", "html"), default="mixed")
     parser.add_argument("--json", type=Path)
+    codec_argument(parser)
     args = parser.parse_args()
     routes = {"mixed": ROUTES, "rsc": ROUTES[:1], "html": ROUTES[1:]}[args.routes]
     if min(args.rounds, args.depth, args.repeat) < 1 or args.rounds * len(routes) <= args.depth:
@@ -108,7 +116,7 @@ def main():
     results = []
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
-        expected, options, linker = prepare(args.dd.resolve(), bundle.resolve(), args.rounds, work, routes)
+        expected, options, linker = prepare(args.dd.resolve(), bundle.resolve(), args.rounds, work, routes, codec=args.codec)
         lib = work / "worker.so"
         run(SCRIPTW, "precompile", "--embedded", *options, "-o", lib)
         program = linker.link(lib)
@@ -117,6 +125,7 @@ def main():
                 for enabled in ([True, False] if rep % 2 else [False, True]):
                     with program.instantiate() as vm:
                         result = measure(vm, expected, routes, args.depth, gap, args.min_idle_ms / 1000, enabled)
+                    result["codec"] = args.codec
                     results.append(result)
                     report(result)
     if args.json:

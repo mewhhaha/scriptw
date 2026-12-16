@@ -76,6 +76,9 @@ const GC_BIN_MAX: i64 = 512;
 const GC_LARGE_BASE: i64 = GC_BIN_MAX / 2 + 4;
 const GC_BIN_BITS: i64 = 6;
 const GC_BIN_BYTES: i64 = GC_LARGE_BASE + 23 * (4 << GC_BIN_BITS);
+const PROP_CACHE_BITS: i64 = 8;
+const PROP_CACHE_SLOT: i64 = 24;
+const PROP_CACHE_BYTES: i64 = (1 << PROP_CACHE_BITS) * PROP_CACHE_SLOT;
 const OK_SHADOW_REALM: i64 = 55;
 const OK_REGISTRY: i64 = 54;
 const OK_WEAK_REF: i64 = 26;
@@ -456,6 +459,8 @@ const BI_REGEX_SPLIT: i64 = 903;
 const BI_REGEX_MATCH_ALL: i64 = 904;
 const BI_REGEX_NEXT: i64 = 905;
 const BI_STR_MATCH_ALL: i64 = 906;
+const BI_UTF8_ENCODE: i64 = 4094;
+const BI_UTF8_DECODE: i64 = 4095;
 const BI_HOST: i64 = 4096;
 const BI_HOST_DONE: i64 = BI_HOST + 256;
 const BI_ATOMIC_ADD: i64 = 910;
@@ -1021,6 +1026,7 @@ root struct RtPlan {
 
     // Globals.
     gc_bins: i64 = 0,
+    prop_cache: i64 = 0,
     gc_roots: i64 = 0,
     g_gc_roots_end: i64 = -1,
     g_gc_floor: i64 = -1,
@@ -1037,6 +1043,8 @@ root struct RtPlan {
     g_gc_requested: i64 = -1,
     g_gc_call_start: i64 = -1,
     g_gc_count: i64 = -1,
+    g_gc_base: i64 = -1,
+    g_gc_minors: i64 = -1,
     g_heap_ptr: i64 = -1,
     g_utf16_string: i64 = -1,
     g_utf16_bytes: i64 = -1,
@@ -1053,6 +1061,8 @@ root struct RtPlan {
     locale_methods: bool = false,
     extended_globals: bool = true,
     collections: bool = true,
+    utf8: bool = false,
+    iterator_factories: bool = true,
     math_global: bool = true,
     intl_globals: bool = true,
     g_shadow_proto: i64 = -1,
@@ -1263,6 +1273,7 @@ root struct RtPlan {
     fn_str_eq: i64 = -1,
     fn_str_cmp: i64 = -1,
     fn_ascii: i64 = -1,
+    fn_str_offset: i64 = -1,
     fn_str_slice: i64 = -1,
     fn_str_index_of: i64 = -1,
 

@@ -871,6 +871,32 @@ print("ABC".charCodeAt(0), String.fromCharCode(65, 66, 67), "abc".charAt(1), "ab
         False,
     ),
     (
+        "apply_character_codes_and_observable_arguments",
+        r"""
+const chars = String.fromCharCode;
+const bytes = [];
+for (let i = 0; i < 4096; ++i) bytes.push(i & 255);
+const result = chars.apply(null, bytes);
+print(chars.apply(null, []).length, result.length, Reflect.apply(chars, {}, bytes) === result);
+for (let i = 0; i < result.length; ++i) {
+    if (result.charCodeAt(i) !== (i & 255)) throw new Error("bad byte " + i);
+}
+print(chars.apply(null, [65.5, 256, -1, 65537]).charCodeAt(2));
+const inherited = [65, , 67];
+Object.setPrototypeOf(inherited, {get 1() { print("inherited"); return 66; }});
+print(chars.apply(null, inherited));
+const observed = [65, 66];
+Object.defineProperty(observed, 0, {get() { observed[1] = 67; return 65; }});
+print(Reflect.apply(chars, null, observed));
+const convert = [{valueOf() { convert[1] = 67; return 65; }}, 66];
+print(chars.apply(null, convert), convert[1]);
+print(chars.bind(null, 65).apply(null, [66]));
+String.fromCharCode = (a, b) => a + b;
+print(String.fromCharCode.apply(null, [65, 66]));
+""",
+        False,
+    ),
+    (
         "template_site_identity_raw_escapes_and_substitutions",
         r"""
 function tag(parts, value) {
@@ -4722,6 +4748,89 @@ let d = new Date(Date.UTC(4, -1, 32, 24));
 print(d.toISOString(), d.setUTCFullYear(2000, 1, 29));
 print(d.setUTCMinutes({valueOf() { return -1; }}), d.toISOString());
 print(new Date(NaN).setUTCFullYear(0), new Date(-0.2).valueOf());
+""",
+        False,
+    ),
+    (
+        "mixed_width_search_and_slice",
+        r"""
+const s = "abcdefghé𐐷abcd" + "\ud800" + "Z0123456789";
+for (const pos of [-Infinity, -3, 0, 8, 9, 10, 11, 12, 16, 300, Infinity]) {
+  const part = s.slice(pos, 18);
+  print(pos, s.indexOf("abc", pos), s.indexOf("", pos), s.includes("Z", pos),
+        part.length, part.charCodeAt(0), s.substring(3, pos).charCodeAt(6),
+        s.substr(9, pos).charCodeAt(0));
+}
+let calls = 0;
+print(s.indexOf("a", {valueOf(){ calls++; return 10; }}), calls);
+print(s.slice(9,10).charCodeAt(0), s.slice(10,11).charCodeAt(0),
+      s.indexOf("\udc37"), s.includes("\ud800Z"));
+""",
+        False,
+    ),
+    (
+        "regexp_required_prefix",
+        r"""
+for (const r of [/a|bc/, /a?bc/, /aa*bc/, /a+bc/, /a{2}bc/, /abc/i, /<\/script/gi,
+                 /abcdefghij/, /a\0b/, /\u{10437}/u, /abc/y, /k/iu, /(?:ab|cd)e/]) {
+  for (const text of ["bc", "aabc", "ABC", "K", "𐐷", "a\0b", "é</SCRIPT", "abcdefghij", "cde"]) {
+    r.lastIndex = 0;
+    print(r.test(text), r.lastIndex);
+  }
+}
+const frozen = Object.freeze(/absent/g);
+try { frozen.exec("foo"); } catch (e) { print(e.name); }
+let effects = 0;
+print("é".replace(/absent/g, {toString(){effects++; return "x";}}), effects);
+print("a𐐷b".replace(/(?:)/gu, "-"));
+""",
+        False,
+    ),
+    (
+        "numeric_byte_view_access",
+        """
+for (const T of [Uint8Array, Uint8ClampedArray, Int8Array]) {
+  const a = new T([9, 255, 7]).subarray(1);
+  for (const i of [-0, 1, 2, -1, 1.1, NaN, Infinity, "-0", "0"]) print(a[i]);
+  print(new Proxy(a, {get(){ return 42; }})[0]);
+  a.buffer.transfer();
+  print(a[0]);
+}
+const buf = new ArrayBuffer(4, {maxByteLength: 8});
+const v = new Uint8Array(buf, 1);
+v[2] = 77;
+print(v[2]);
+buf.resize(1);
+print(v[2]);
+buf.resize(4);
+print(v[2]);
+""",
+        False,
+    ),
+    (
+        "iterator_helpers_without_factories",
+        """
+const values = [1, 2, 3].values();
+const mapped = values.map(x => x + 1);
+print(mapped.next().value, mapped.return().done, mapped.next().done);
+print([3, 4].values().take(1).toArray().join());
+""",
+        False,
+    ),
+    (
+        "iterator_inherited_constructor",
+        """
+const factory = [1].values().constructor;
+print(factory.from("abc").drop(1).toArray().join());
+""",
+        False,
+    ),
+    (
+        "iterator_constructor_via_legacy_getter",
+        """
+const iter = [1].values();
+const factory = iter.__lookupGetter__("constructor").call(iter);
+print(factory.from(iter) === iter);
 """,
         False,
     ),

@@ -54,6 +54,14 @@ export function binary() {
   const r = mirror(b.subarray(1,4));
   return [r instanceof Uint8Array,r.join(""),b.join("")].join(",");
 }
+let retained;
+export function keep(s) {
+  const data = new Uint8Array(+s);
+  data[0] = 255;
+  retained = mirror(data);
+  return echo("é".repeat(+s));
+}
+export function readLast() { return retained[retained.length-1]; }
 export function bad() { add(2, {valueOf(){ throw "conversion"; }}); }
 export function detached() {
   const b = new Uint8Array(4);
@@ -170,6 +178,12 @@ class HostLinker(unittest.TestCase):
         self.assertEqual(self.vm.call("race"), "fast")
         self.assertEqual(self.vm.call("rejected"), "rejected")
 
+    def test_response_lifetime_across_collection(self):
+        for size in (1, 32, 33, 64, 65, 4096):
+            self.assertEqual(self.vm.call("keep", str(size)), "é" * size)
+            self.vm.collect()
+            self.assertEqual(self.vm.call("readLast"), "255")
+
     def test_shared_workers_and_snapshot_restore(self):
         self.assertEqual(self.vm.call("info"), "true,64,false")
         snap = self.vm.snapshot()
@@ -214,6 +228,7 @@ class HostLinker(unittest.TestCase):
             Linker().define("app:data", "mem", SharedBuffer(8)).link(self.lib)
         invalid = self.root / "invalid.json"
         for desc in ('{"m":{"f":"->void","f":"->number"}}', '{"m":{"f":"int->number"}}',
+                     '{"scriptw:utf8":{"encode":"string->bytes"}}',
                      '{"m":{"buf":"shared:0"}}', '{"scriptw":{"clock":"->void"}}'):
             invalid.write_text(desc)
             result = subprocess.run([SCRIPTW, "build", "embedded", "--link", invalid, "-"],

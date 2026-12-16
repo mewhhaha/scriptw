@@ -15,6 +15,7 @@ from scriptw_embed import GuestError, PendingError, Program, TrapError
 
 MODULE = """
 import { increment, current } from './state.mjs';
+import { encode, decode } from 'scriptw:utf8';
 print("init");
 export function count(s) { return increment() + ":" + s }
 export function emit(s) { print(s); return current() }
@@ -27,6 +28,37 @@ export async function reject() { throw "rejected" }
 export function broken() { throw {toString(){throw "secondary"}} }
 export function known() { return eval("6 * 7") }
 export function generated(s) { return eval(s) }
+
+const shape = {a:1, b:2, c:3, d:4, e:5, value:"first"};
+// Materialize descriptors before the first collection so the repeated
+// reads target an old, mutable property table.
+Object.defineProperty(shape, "value", {enumerable:false});
+const key = Symbol("value");
+let bytes = encode("hello");
+export function properties(action) {
+  function read() {
+    return [Reflect.get(shape, "value"), Reflect.get(shape, "extra"),
+            Reflect.get(shape, key), decode(bytes)].join("|");
+  }
+  if (action === "change") {
+    shape.extra = "new";
+    shape[key] = "symbol";
+    shape.value = "second";
+    const updated = read();
+    delete shape.value;
+    delete shape[key];
+    Object.setPrototypeOf(shape, {value:"parent"});
+    const inherited = read();
+    Object.defineProperty(shape, "value", {get() { return this.extra + "!"; }, configurable:true});
+    shape[key] = "again";
+    bytes = encode("café🏠");
+    const accessor = read();
+    Object.defineProperty(shape, "value", {value:"last"});
+    for (let i=0; i<128; ++i) shape["k"+i] = i;
+    return [updated, inherited, accessor, read()].join(";");
+  }
+  return read();
+}
 
 let saved;
 let weak;
@@ -78,6 +110,17 @@ export function retained() { return saved.buf[0] }
 
 // Retain a small object after the buffers so collection must reuse
 // interior holes rather than simply rolling back the end of the heap.
+export function smallBuffers(seed) {
+  let total = 0;
+  for (let i = 0; i < 2048; ++i) {
+    const n = 1 + (i * 13 + +seed) % 512;
+    const b = new Uint8Array(n);
+    total += b[0] + b[n-1];
+    b[0] = b[n-1] = 123;
+  }
+  saved = {buf: [total]};
+  return total;
+}
 export function buffers() {
   let total = 0;
   for (const n of [65537, 64000, 54000, 49999, 36000, 32768]) {
@@ -183,6 +226,27 @@ class Embedding(unittest.TestCase):
 
     def test_portable(self):
         subprocess.run(["node", "-e", PORTABLE, self.wasm], check=True, timeout=30)
+
+    def test_descriptor_changes_and_codec_across_snapshots(self):
+        vm = self.instance
+        vm.collect()
+        self.assertEqual(vm.call("properties"), "first|||hello")
+        snap = vm.snapshot()
+        for _ in range(2):
+            self.assertEqual(vm.call("properties", "change"),
+                             "second|new|symbol|hello;parent|new||hello;"
+                             "new!|new|again|café🏠;last|new|again|café🏠")
+            vm.collect()
+            self.assertEqual(vm.call("properties"), "last|new|again|café🏠")
+            vm.restore(snap)
+            self.assertEqual(vm.call("properties"), "first|||hello")
+
+    def test_small_buffers_after_repeated_sweeps(self):
+        for seed in range(8):
+            self.assertEqual(self.instance.call("smallBuffers", str(seed)), "0")
+            self.instance.collect()
+            self.instance.collect()
+            self.assertEqual(self.instance.call("retained"), "0")
 
     def test_arguments_and_errors(self):
         call = self.instance.call
@@ -303,6 +367,50 @@ class Embedding(unittest.TestCase):
         self.assertEqual(vm.call("allocate"), "1:0")
         with self.assertRaises(TrapError):
             self.program.instantiate(snap, max_pages=1)
+
+    def test_old_references_across_automatic_collections(self):
+        src = self.root / "generations.mjs"
+        src.write_text("""
+            const holder = {read: null}, array = [null], map = new WeakMap();
+            let weak;
+            export function update(s) {
+                const view = new Uint8Array(64).subarray(7);
+                view[0] = +s;
+                holder.read = () => view[0];
+                array[0] = {value: +s + 1};
+                map.set(holder, {value: +s + 2});
+                return new Uint8Array(9 * 1024 * 1024).length;
+            }
+            export function check() {
+                return [holder.read(), array[0].value, map.get(holder).value].join(",");
+            }
+            export function drop() {
+                weak = new WeakRef(array[0]);
+                array[0] = null;
+                return new Uint8Array(9 * 1024 * 1024).length;
+            }
+            export function gone() { return weak.deref() === undefined; }
+        """)
+        lib = src.with_suffix(".so")
+        subprocess.run([SCRIPTW, "precompile", "--embedded", "-o", lib, src], check=True)
+        with Program(lib).instantiate() as vm:
+            vm.collect()
+            for i in range(12):
+                before = vm.gc_count
+                vm.call("update", str(i))
+                self.assertEqual(vm.call("check"), f"{i},{i + 1},{i + 2}")
+                self.assertGreater(vm.gc_count, before)
+                if i == 2:
+                    snap = vm.snapshot()
+            self.assertLess(vm.memory_bytes, 32 * 1024 * 1024)
+            vm.restore(snap)
+            self.assertEqual(vm.call("check"), "2,3,4")
+            vm.call("update", "42")
+            self.assertEqual(vm.call("check"), "42,43,44")
+            vm.collect()
+            self.assertEqual(vm.call("check"), "42,43,44")
+            vm.call("drop")
+            self.assertEqual(vm.call("gone"), "true")
 
     def test_weak_slots_reached_through_weak_map_values(self):
         # No directly reachable WeakRef or registry can trigger the weak

@@ -344,6 +344,7 @@ const MODULE_JSON: i64 = 1;
 const MODULE_TEXT: i64 = 2;
 const MODULE_BYTES: i64 = 3;
 const MODULE_SOURCE: i64 = 4;
+const MODULE_UTF8: i64 = 6; // synthetic module data, a = export name
 const MODULE_HOST: i64 = 5; // synthetic module data, a = binding index
 
 struct ModuleUnit {

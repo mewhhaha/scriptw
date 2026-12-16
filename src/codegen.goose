@@ -2337,6 +2337,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
         rt.fn_dynamic_import = wm_reserve_func(wm, ty_import);
     }
     rt.gc_bins = rt.data_end; rt.data_end += GC_BIN_BYTES;
+    rt.prop_cache = rt.data_end; rt.data_end += PROP_CACHE_BYTES;
     if (ir.needs & NEED_ACTIVE_CALLS) != 0 {
         rt.frames_base = rt.data_end; rt.data_end += TRACE_FRAMES * ACTIVE_FRAME_SIZE;
         rt.fn_active_function = wm_reserve_func(wm, ty_i32_i32_i64);
@@ -2357,6 +2358,8 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
         // Numeric accounting must stay outside the traced JS globals.
         rt.g_gc_call_start = wm_add_global_i32(wm, true, -1);
         rt.g_gc_count = wm_add_global_i64(wm, true, 0);
+        rt.g_gc_base = wm_add_global_i32(wm, true, 0);
+        rt.g_gc_minors = wm_add_global_i32(wm, true, 0);
     }
     rt.g_heap_ptr = wm_add_global_i32(wm, true, 0);
     rt.g_utf16_string = wm_add_global_i32(wm, true, 0);
@@ -2579,6 +2582,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_str_cmp = wm_reserve_func(wm, rt.ty_i32_i32_i32);
     rt.fn_ascii = wm_reserve_func(wm, rt.ty_i32_i32);
     rt.fn_str_slice = wm_reserve_func(wm, rt.ty_str_slice);
+    rt.fn_str_offset = wm_reserve_func(wm, ty_i32_i32_i32_i32);
     rt.fn_str_index_of = wm_reserve_func(wm, ty_i32_i32_i32_i32);
 
     rt.fn_new_obj = wm_reserve_func(wm, ty_i32_i64);
@@ -2908,6 +2912,8 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_exp_f64(wm, rt);
     rt.extended_globals = test_host || embedded || (ir.needs & NEED_EXTENDED_GLOBALS) != 0;
     rt.collections = test_host || embedded || (ir.needs & NEED_COLLECTIONS) != 0;
+    rt.utf8 = (ir.needs & NEED_UTF8) != 0;
+    rt.iterator_factories = test_host || embedded || (ir.needs & NEED_ITERATOR_FACTORIES) != 0;
     rt.math_global = test_host || embedded || (ir.needs & NEED_MATH) != 0;
     rt.regex = (ir.needs & NEED_REGEX) != 0;
     for f in ir.funcs {
@@ -2967,6 +2973,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_str_eq(wm, rt);
     emit_rt_str_cmp(wm, rt);
     emit_ascii(wm, rt);
+    emit_str_offset(wm, rt);
     emit_rt_str_slice(wm, rt);
     emit_rt_str_index_of(wm, rt);
     emit_rt_new_obj(wm, rt);
@@ -2974,7 +2981,6 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_typed_length(wm, rt);
     emit_rt_prop_bucket(wm, rt);
     if rt.fn_active_function >= 0 { emit_rt_active_function(wm, rt, m); }
-    emit_rt_prop_find_own(wm, rt, m);
     emit_rt_prop_def_raw(wm, rt);
     if rt.fn_define_private >= 0 { emit_rt_define_private(wm, rt, m); }
     emit_create_data(wm, rt, m);
@@ -3110,6 +3116,8 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
 
     // 9. Emit `_start` last (after all static string data segments are placed!).
     if embedded { emit_embedded(wm, rt, m, ir, ty_void_i64); }
+    // Include program literals in the immutable key range.
+    emit_rt_prop_find_own(wm, rt, m);
     cg_emit_start(wm, rt, m, ir, embedded);
     emit_gc(wm, rt);
 

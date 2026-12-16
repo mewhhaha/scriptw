@@ -57,7 +57,12 @@ def report(label, samples):
     print(f"{label} median {wall * 1000:.3f} ms wall, {cpu * 1000:.3f} ms CPU")
 
 
-def prepare(dd, worker, rounds, work, routes=ROUTES):
+def codec_argument(parser):
+    parser.add_argument("--codec", choices=("wasm", "host"), default="wasm",
+                        help="Use compiled UTF-8 or link Python callbacks in the embedded worker")
+
+
+def prepare(dd, worker, rounds, work, routes=ROUTES, *, codec="wasm"):
     shutil.copyfile(worker, work / "worker.mjs")
     shutil.copyfile(FIXTURES / "request.mjs", work / "request.mjs")
     host = [FIXTURES / "host.mjs", dd / "src/dd_url.js", dd / "src/dd_web_runtime.js"]
@@ -85,6 +90,8 @@ def prepare(dd, worker, rounds, work, routes=ROUTES):
     if len(expected) != rounds * len(routes):
         raise AssertionError("Incorrect number of reference responses")
 
+    if codec == "wasm":
+        flags = ["--preload", FIXTURES / "utf8.mjs", *flags]
     for runner in ("wtime-aot", "node"):
         actual = run(SCRIPTW, "run", "--runner", runner, *flags, entry).decode().rstrip("\n").split("\n")
         if len(actual) != len(routes):
@@ -92,6 +99,9 @@ def prepare(dd, worker, rounds, work, routes=ROUTES):
         for i, response in enumerate(actual):
             compare(response, expected[i], i, routes[i])
         print(f"{runner} WASI passed " + ", ".join(routes))
+
+    if codec == "wasm":
+        return expected, [*flags, work / "request.mjs"], Linker()
 
     # Exercise optional native codecs through the regular typed host registry.
     options = ["--link", FIXTURES / "codec.json", "--preload", FIXTURES / "codec.mjs",
@@ -103,8 +113,8 @@ def prepare(dd, worker, rounds, work, routes=ROUTES):
     return expected, options, linker
 
 
-def verify(dd, worker, rounds, work, previous, build_rounds):
-    expected, options, linker = prepare(dd, worker, rounds, work)
+def verify(dd, worker, rounds, work, previous, build_rounds, codec):
+    expected, options, linker = prepare(dd, worker, rounds, work, codec=codec)
     tools = [("current", SCRIPTW)]
     if previous:
         tools.insert(0, ("previous", previous.resolve()))
@@ -156,6 +166,7 @@ if __name__ == "__main__":
     parser.add_argument("--rounds", default=8, type=int)
     parser.add_argument("--previous", type=Path, help="Also measure a compatible scriptw CLI")
     parser.add_argument("--build-rounds", default=1, type=int)
+    codec_argument(parser)
     args = parser.parse_args()
     if args.build_rounds < 1:
         parser.error("Use at least one build round")
@@ -163,4 +174,4 @@ if __name__ == "__main__":
         parser.error("Use at least two rounds to measure warm renders")
     bundle = args.worker or args.dd / "examples/vite-react-router-rsc/dist/vite-react-router-rsc/worker.js"
     with tempfile.TemporaryDirectory() as tmp:
-        verify(args.dd.resolve(), bundle.resolve(), args.rounds, Path(tmp), args.previous, args.build_rounds)
+        verify(args.dd.resolve(), bundle.resolve(), args.rounds, Path(tmp), args.previous, args.build_rounds, args.codec)

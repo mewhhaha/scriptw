@@ -34,7 +34,7 @@ fn host_declarations(m: Model&, rows: const u8[:]) -> bool {
             pos += 1;
         }
         let spec = model_atom_bytes(m, atoms[0]);
-        if spec == "scriptw" || spec == "scriptw_host" || spec == "scriptw_runtime" || spec == "scriptw_foreign" || spec == "wasi_snapshot_preview1" { return false; }
+        if spec == "scriptw:utf8" || spec == "scriptw" || spec == "scriptw_host" || spec == "scriptw_runtime" || spec == "scriptw_foreign" || spec == "wasi_snapshot_preview1" { return false; }
         for item in m.hosts { if item.spec == atoms[0] && item.name == atoms[1] { return false; } }
         let sig = model_atom_bytes(m, atoms[2]);
         var h = HostBinding { spec: atoms[0], name: atoms[1], signature: atoms[2] };
@@ -63,22 +63,39 @@ fn host_declarations(m: Model&, rows: const u8[:]) -> bool {
     return true;
 }
 
-fn module_host(m: const Model&, a: Ast&, spec: i64) {
+fn module_binding(a: Ast&, name: i64, data: i64, kind: i64) {
+    let e = ast_add_expr(a, ExprNode { kind: EXPR_MODULE_DATA, a: data, b: kind });
+    let pat = ast_add_pat(a, PatNode { kind: PAT_IDENT, a: name });
+    let decl = a.var_decls.len;
+    a.var_decls.push(VarDecl { pat: pat, init: e });
+    let s = ast_add_stmt(a, StmtNode { kind: STMT_VAR, a: decl, b: 1, flags: VK_CONST });
+    let ex = ast_add_stmt(a, StmtNode { kind: STMT_EXPORT_DECL, a: s, flags: SF_EXPORT_STMT });
+    a.ids.push(ex);
+}
+
+fn module_host(m: Model&, a: Ast&, spec: i64) {
     a.is_module = true;
     a.is_strict = true;
     a.root_start = a.ids.len;
-    for i in m.hosts.len {
-        let binding = m.hosts[i];
-        if binding.spec != spec { continue; }
-        let e = ast_add_expr(a, ExprNode { kind: EXPR_MODULE_DATA, a: i, b: MODULE_HOST });
-        let pat = ast_add_pat(a, PatNode { kind: PAT_IDENT, a: binding.name });
-        let decl = a.var_decls.len;
-        a.var_decls.push(VarDecl { pat: pat, init: e });
-        let s = ast_add_stmt(a, StmtNode { kind: STMT_VAR, a: decl, b: 1, flags: VK_CONST });
-        let ex = ast_add_stmt(a, StmtNode { kind: STMT_EXPORT_DECL, a: s, flags: SF_EXPORT_STMT });
-        a.ids.push(ex);
+    if model_atom_bytes(m, spec) == "scriptw:utf8" {
+        for key in ["encode", "decode"] {
+            let name = model_intern(m, key);
+            module_binding(a, name, name, MODULE_UTF8);
+        }
+    } else {
+        for i in m.hosts.len {
+            let binding = m.hosts[i];
+            if binding.spec == spec { module_binding(a, binding.name, i, MODULE_HOST); }
+        }
     }
     a.root_len = a.ids.len - a.root_start;
+}
+
+fn module_builtin(m: const Model&, spec: i64) -> bool {
+    if spec < 0 { return false; }
+    if model_atom_bytes(m, spec) == "scriptw:utf8" { return true; }
+    for h in m.hosts { if h.spec == spec { return true; } }
+    return false;
 }
 
 fn module_path(m: Model&, parent: i64, spec: i64) -> i64 {
@@ -115,9 +132,7 @@ fn module_path(m: Model&, parent: i64, spec: i64) -> i64 {
 fn module_request(m: Model&, a: Ast&, owner: i64, spec: i64, fmt: i64) -> i64 {
     for req in a.requests { if req.owner == owner && req.spec == spec && req.format_id == fmt { return req.target; } }
     var path = if fmt == MODULE_SOURCE && spec == a.binary_source { spec } else { module_path(m, a.units[owner].path, spec) };
-    if fmt == MODULE_JS {
-        for h in m.hosts { if h.spec == spec { path = spec; break; } }
-    }
+    if fmt == MODULE_JS && module_builtin(m, spec) { path = spec; }
     var target: i64 = -1;
     for i in a.units.len {
         if a.units[i].path == path && a.units[i].format_id == fmt && (i != 0 || a.is_module) { target = i; break; }
@@ -317,10 +332,7 @@ fn discover_modules(m: Model&, a: Ast&, source_name: const u8[:]) {
         var source: u8[>..] = [];
         let fmt = a.units[owner].format_id;
         let virtual_source = fmt == MODULE_SOURCE && path >= 0 && path == a.binary_source;
-        var host = false;
-        if fmt == MODULE_JS {
-            for h in m.hosts { if h.spec == path { host = true; break; } }
-        }
+        let host = fmt == MODULE_JS && module_builtin(m, path);
         if path < 0 || (!host && !virtual_source && !read_file(model_atom_bytes(m, path), source)) {
             a.units[owner].failure = 5;
             owner += 1;

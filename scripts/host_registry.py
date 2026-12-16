@@ -22,7 +22,7 @@ def host_registry(path: str) -> str:
     rows = []
     for spec, exports in sorted(modules.items()):
         if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9:._/-]*", spec) or spec in {
-                "scriptw", "scriptw_host", "scriptw_runtime", "scriptw_foreign", "wasi_snapshot_preview1"}:
+                "scriptw", "scriptw:utf8", "scriptw_host", "scriptw_runtime", "scriptw_foreign", "wasi_snapshot_preview1"}:
             raise ValueError(f"invalid or reserved host module {spec!r}")
         if not isinstance(exports, dict) or not exports:
             raise ValueError(f"expected exports for {spec!r}")

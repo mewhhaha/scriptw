@@ -146,6 +146,7 @@ fn opt_record_op_needs(m: const Model&, ir: IrModule&, op: IrOp) {
         ir.needs |= NEED_ACTIVE_CALLS;
     }
     if c == IR_EVAL_REGISTER { ir.needs |= NEED_EVAL_CALLBACKS | NEED_EXN | NEED_HEAP | NEED_STR; }
+    if c == IR_MODULE_DATA && op.b == MODULE_UTF8 { ir.needs |= NEED_UTF8 | NEED_EXTENDED_GLOBALS; }
     if c == IR_SCRIPT_LEXICAL { ir.needs |= NEED_SCRIPT_SCOPE; }
     if c == IR_ADD && op.a > 0 { ir.needs |= NEED_LOCAL_APPEND; }
     if c == IR_AGENT_START || c == IR_AGENT_YIELD { ir.needs |= NEED_AGENTS; }
@@ -259,7 +260,7 @@ fn opt_needs_intl_globals(m: const Model&, ir: const IrModule&, embedded: bool) 
 // declaration can leave a pre-existing global intact. Resource management
 // also reaches the stack dispatcher directly, without reading a global.
 fn opt_global_services(m: const Model&, ir: const IrModule&) -> i64 {
-    let all = NEED_EXTENDED_GLOBALS | NEED_COLLECTIONS | NEED_MATH | NEED_JSON;
+    let all = NEED_EXTENDED_GLOBALS | NEED_COLLECTIONS | NEED_MATH | NEED_JSON | NEED_ITERATOR_FACTORIES;
     if (ir.needs & NEED_INTL_GLOBALS) != 0 { return all; }
     var needs: i64 = 0;
     for op in ir.ops {
@@ -275,6 +276,7 @@ fn opt_global_services(m: const Model&, ir: const IrModule&) -> i64 {
             if name == "RegExp" { needs |= NEED_REGEX; }
             if name == "Math" { needs |= NEED_MATH; }
             if name == "JSON" { needs |= NEED_JSON; }
+            if name == "Iterator" { needs |= NEED_ITERATOR_FACTORIES; }
             if name == "Atomics" || name == "ArrayBuffer" || name == "SharedArrayBuffer" ||
                name == "DataView" || name == "WeakRef" || name == "FinalizationRegistry" ||
                name == "Proxy" || name == "DisposableStack" || name == "AsyncDisposableStack" ||
@@ -319,7 +321,7 @@ fn opt_index_key(ir: const IrModule&, f: IrFunc, pos: i64, unknown: bool[>..]&) 
 // never name the corresponding global constructor. The global analysis has
 // already ruled out Reflect, global receivers and dynamically entered realms.
 fn opt_method_needs(m: const Model&, ir: const IrModule&) -> i64 {
-    let all = NEED_LOCALE_METHODS | NEED_REGEX | NEED_UNICODE | NEED_NORMALIZE | NEED_PROMISES;
+    let all = NEED_LOCALE_METHODS | NEED_REGEX | NEED_UNICODE | NEED_NORMALIZE | NEED_PROMISES | NEED_ITERATOR_FACTORIES;
     var needs: i64 = 0;
     var record_read = false;
     var mutable = false;
@@ -344,6 +346,7 @@ fn opt_method_needs(m: const Model&, ir: const IrModule&) -> i64 {
                c == IR_DYNAMIC_IMPORT || c == IR_AGENT_START || c == IR_RESOURCE_BEGIN ||
                (c == IR_GET_ITERATOR && op.a != 0) { needs |= NEED_PROMISES; }
             if c == IR_GET_RECEIVER || c == IR_DEF_ACCESSOR || c == IR_SET_PROTO { return all; }
+            if c == IR_GET_PROTO { needs |= NEED_ITERATOR_FACTORIES; }
             if (c >= IR_GLOBAL_GET && c <= IR_GLOBAL_DEL) || c == IR_GLOBAL_HAS {
                 if model_atom_bytes(m, op.a) == "Promise" { needs |= NEED_PROMISES; }
             }
@@ -352,6 +355,11 @@ fn opt_method_needs(m: const Model&, ir: const IrModule&) -> i64 {
             }
             if c == IR_PROP_GET && op.a < PRIVATE_KEY {
                 let key = model_atom_bytes(m, op.a);
+                // %IteratorPrototype%.constructor exposes Iterator even without a
+                // global read. Preserve indirect access to its getter as well.
+                if op.a == ATOM_CONSTRUCTOR || key == "__lookupGetter__" ||
+                   key == "getPrototypeOf" || key == "setPrototypeOf" ||
+                   key == "defineProperty" || key == "defineProperties" { needs |= NEED_ITERATOR_FACTORIES; }
                 if key == "fromAsync" || key == "from" || key == "of" ||
                    key == "defineProperty" || key == "defineProperties" { needs |= NEED_PROMISES; }
                 if key == "assign" || key == "setPrototypeOf" || key == "getPrototypeOf" ||

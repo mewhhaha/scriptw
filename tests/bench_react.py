@@ -11,7 +11,7 @@ import statistics
 import tempfile
 import time
 
-from test_react import FIXTURES, ROOT, ROUTES, SCRIPTW, compare, prepare, run
+from test_react import FIXTURES, ROOT, ROUTES, SCRIPTW, codec_argument, compare, prepare, run
 
 
 # Install native codecs before DD replaces the global text codecs. Return the
@@ -73,7 +73,7 @@ def checked_samples(rows, expected):
 
 def measure(dd, worker, args, work):
     rounds = args.warmups + args.rounds
-    expected, options, linker = prepare(dd, worker, rounds, work)
+    expected, options, linker = prepare(dd, worker, rounds, work, codec=args.codec)
     (work / "timed.mjs").write_text(NODE_DRIVER)
     builds = {}
     for command, suffix in [(("build", "embedded"), ".wasm"), (("precompile", "--embedded"), ".so")]:
@@ -96,12 +96,15 @@ def measure(dd, worker, args, work):
         print(f"Trial {i + 1} matched {len(expected)} responses per host")
     inputs = [worker, dd / "src/dd_web_runtime.js", dd / "src/dd_url.js",
               *sorted(FIXTURES.glob("*.*")), ROOT / "build/scriptw-compiler"]
+    revision = run("git", "-C", ROOT, "rev-parse", "HEAD").decode().strip()
+    if run("git", "-C", ROOT, "status", "--porcelain", "--", "src", "scripts", "tests"):
+        revision += "-dirty"
     return dict(date=datetime.now(timezone.utc).date().isoformat(),
-                revision=run("git", "-C", ROOT, "rev-parse", "HEAD").decode().strip(),
+                revision=revision,
                 node=run("node", "-p", "process.versions.node").decode().strip(),
                 python=platform.python_version(), cpus=sorted(os.sched_getaffinity(0)),
                 sha256={p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs},
-                builds=builds, warmups=args.warmups, rounds=args.rounds, trials_ns=trials)
+                builds=builds, codec=args.codec, warmups=args.warmups, rounds=args.rounds, trials_ns=trials)
 
 
 def main():
@@ -112,6 +115,7 @@ def main():
     parser.add_argument("--rounds", type=int, default=64)
     parser.add_argument("--repeat", type=int, default=4)
     parser.add_argument("--json", type=Path)
+    codec_argument(parser)
     args = parser.parse_args()
     if args.warmups < 0 or min(args.rounds, args.repeat) < 1:
         parser.error("Use nonnegative warmups and positive rounds and repeats")

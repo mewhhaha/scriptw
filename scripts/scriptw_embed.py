@@ -272,6 +272,17 @@ class _Requests:
                 self.output = value.encode("utf-8", "surrogatepass")
             else:
                 raise TypeError("host result does not match declaration")
+            # Slot +24 is reserved for numbers on numeric calls. A synchronous
+            # variable-size result may instead have space in the argument vector.
+            length = len(self.output)
+            if op == 0 and length <= 64 and c.c_uint32.from_address(base + ptr + 24).value == 64:
+                if ptr + 32 + length > size:
+                    raise TrapError("invalid inline response buffer")
+                c.memmove(base + ptr + 32, self.output, length)
+                c.c_uint32.from_address(base + ptr + 20).value = length
+                c.c_uint32.from_address(base + ptr + 28).value = 1
+                self.output = None
+                return
         except HostError as exc:
             c.c_uint32.from_address(base + ptr + 16).value = 1
             self.output = str(exc).encode("utf-8", "surrogatepass")

@@ -45,6 +45,35 @@ fn foreign_value(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: const Model&, ind
     w_local_get(b, tmp);
 }
 
+// Read a Uint8Array in builtin local 15. Return view in 6 and length in 7.
+fn w_byte_view(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_has_tag_local(b, 15, TAG_OBJ);
+    w_if(b, WT_I32);
+        w_local_get(b, 15); w_i32_wrap_i64(b); w_local_tee(b, 6); w_i32_load(b, 0); w_i32_const(b, OK_TARR); w_i32_eq(b);
+        w_local_get(b, 6); w_i32_load(b, 28); w_i32_const(b, TAK_U8); w_i32_eq(b); w_i32_and(b);
+    w_else(b); w_i32_const(b, 0); w_end(b);
+    w_i32_eqz(b); w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected Uint8Array"); w_end(b);
+    w_local_get(b, 6); w_call(b, rt.fn_typed_length); w_local_tee(b, 7); w_i32_const(b, 0); w_i32_lt_s(b);
+    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Invalid Uint8Array view"); w_end(b);
+}
+
+// Wrap an owned allocation (6, 7) in fresh realm-local buffer and view objects.
+fn w_byte_result(b: u8[>..]&, rt: const RtPlan&) {
+    w_global_get(b, rt.g_abuf_proto); w_call(b, rt.fn_new_obj); w_local_tee(b, 15); w_i32_wrap_i64(b); w_local_set(b, 8);
+    w_local_get(b, 8); w_i32_const(b, OK_ABUF); w_i32_store(b, 0);
+    w_local_get(b, 8); w_local_get(b, 7); w_i32_store(b, 24);
+    w_local_get(b, 8); w_local_get(b, 6); w_i32_store(b, 28);
+    w_local_get(b, 8); w_local_get(b, 7); w_i32_store(b, 32);
+    w_global_get(b, rt.g_tarr_first + TAK_U8 - 1); w_call(b, rt.fn_new_obj);
+    w_local_tee(b, 16); w_i32_wrap_i64(b); w_local_set(b, 8);
+    w_local_get(b, 8); w_i32_const(b, OK_TARR); w_i32_store(b, 0);
+    w_local_get(b, 8); w_local_get(b, 7); w_i32_store(b, 24);
+    w_local_get(b, 8); w_i32_const(b, TAK_U8); w_i32_store(b, 28);
+    w_local_get(b, 8); w_local_get(b, 6); w_i32_store(b, 32);
+    w_local_get(b, 8); w_local_get(b, 15); w_i64_store(b, 40);
+    w_local_get(b, 16);
+}
+
 // Handler locals follow rt_call_builtin. 5=request, 6=pointer, 7=len.
 // Header: next, completion ID, promise, error flag, response size, f64.
 // Arguments follow at +32 as f64 or pairs of (data pointer, byte count).
@@ -62,30 +91,37 @@ fn foreign_arg(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, kind: u8, i
         w_local_get(b, 5); w_local_get(b, 6); w_i32_const(b, 8); w_i32_add(b); w_i32_store(b, dest);
         w_local_get(b, 5); w_local_get(b, 6); w_i32_load(b, 0); w_i32_store(b, dest+4);
     } else {
-        w_has_tag_local(b, 15, TAG_OBJ);
-        w_if(b, WT_I32);
-            w_local_get(b, 15); w_i32_wrap_i64(b); w_local_tee(b, 6); w_i32_load(b, 0); w_i32_const(b, OK_TARR); w_i32_eq(b);
-            w_local_get(b, 6); w_i32_load(b, 28); w_i32_const(b, TAK_U8); w_i32_eq(b); w_i32_and(b);
-        w_else(b); w_i32_const(b, 0); w_end(b);
-        w_i32_eqz(b); w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected Uint8Array"); w_end(b);
-        w_local_get(b, 6); w_call(b, rt.fn_typed_length); w_local_tee(b, 7); w_i32_const(b, 0); w_i32_lt_s(b);
-        w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Invalid Uint8Array view"); w_end(b);
+        w_byte_view(b, wm, rt, m);
         w_local_get(b, 5); w_local_get(b, 6); w_i32_load(b, 32); w_i32_store(b, dest);
         w_local_get(b, 5); w_local_get(b, 7); w_i32_store(b, dest+4);
     }
 }
 
-fn foreign_copy(b: u8[>..]&, rt: const RtPlan&, imp: i64) {
+// A synchronous string or byte result can reuse the argument slots
+// after the host has copied its inputs. Keep the two-call protocol for
+// larger results, errors, asynchronous requests and hosts that decline.
+const HOST_INLINE_BYTES: i64 = 64;
+
+fn foreign_copy(b: u8[>..]&, rt: const RtPlan&, imp: i64, allow_inline: bool) {
     w_local_get(b, 5); w_i32_load(b, 20); w_local_tee(b, 7); w_i32_const(b, 268435456); w_i32_gt_u(b);
     w_if(b, WT_VOID); w_unreachable(b); w_end(b);
+    if allow_inline {
+        w_local_get(b, 5); w_i32_load(b, 28);
+        w_if(b, WT_VOID);
+            w_local_get(b, 7); w_i32_const(b, HOST_INLINE_BYTES); w_i32_gt_u(b);
+            w_if(b, WT_VOID); w_unreachable(b); w_end(b);
+            w_local_get(b, 5); w_i32_const(b, 32); w_i32_add(b); w_local_set(b, 6);
+        w_else(b);
+    }
     w_local_get(b, 7); w_call(b, rt.fn_alloc); w_local_tee(b, 6); w_i64_extend_i32_u(b);
     w_i64_const(b, 4294967296); w_i64_or(b); w_call(b, imp); w_drop(b);
+    if allow_inline { w_end(b); }
 }
 
 fn foreign_result(b: u8[>..]&, rt: const RtPlan&, imp: i64, kind: u8, asynchronous: bool) {
     w_local_get(b, 5); w_i32_load(b, 16);
     w_if(b, WT_I64);
-        foreign_copy(b, rt, imp);
+        foreign_copy(b, rt, imp, false);
         if !asynchronous { w_i32_const(b, 0); }
         w_local_get(b, 6); w_local_get(b, 7); w_call(b, rt.fn_str_alloc);
         if asynchronous {
@@ -97,23 +133,11 @@ fn foreign_result(b: u8[>..]&, rt: const RtPlan&, imp: i64, kind: u8, asynchrono
         if kind == 'v' { w_i64_const(b, JS_UNDEF); }
         else if kind == 'n' { w_local_get(b, 5); w_f64_load(b, 24); w_call(b, rt.fn_box_f64); }
         else {
-            foreign_copy(b, rt, imp);
+            foreign_copy(b, rt, imp, !asynchronous);
             if kind == 's' {
                 w_local_get(b, 6); w_local_get(b, 7); w_call(b, rt.fn_str_alloc);
             } else {
-                w_global_get(b, rt.g_abuf_proto); w_call(b, rt.fn_new_obj); w_local_tee(b, 15); w_i32_wrap_i64(b); w_local_set(b, 8);
-                w_local_get(b, 8); w_i32_const(b, OK_ABUF); w_i32_store(b, 0);
-                w_local_get(b, 8); w_local_get(b, 7); w_i32_store(b, 24);
-                w_local_get(b, 8); w_local_get(b, 6); w_i32_store(b, 28);
-                w_local_get(b, 8); w_local_get(b, 7); w_i32_store(b, 32);
-                w_global_get(b, rt.g_tarr_first + TAK_U8 - 1); w_call(b, rt.fn_new_obj);
-                w_local_tee(b, 16); w_i32_wrap_i64(b); w_local_set(b, 8);
-                w_local_get(b, 8); w_i32_const(b, OK_TARR); w_i32_store(b, 0);
-                w_local_get(b, 8); w_local_get(b, 7); w_i32_store(b, 24);
-                w_local_get(b, 8); w_i32_const(b, TAK_U8); w_i32_store(b, 28);
-                w_local_get(b, 8); w_local_get(b, 6); w_i32_store(b, 32);
-                w_local_get(b, 8); w_local_get(b, 15); w_i64_store(b, 40);
-                w_local_get(b, 16);
+                w_byte_result(b, rt);
             }
         }
     w_end(b);
@@ -130,7 +154,13 @@ fn foreign_dispatch(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         let sig = model_atom_bytes(m, h.signature);
         let ret = sig[sig.len-1];
         w_bi_case(b, BI_HOST + i);
-            w_i32_const(b, 32 + h.arity*8); w_call(b, rt.fn_alloc); w_local_set(b, 5);
+            let offer = !h.asynchronous && (ret == 's' || ret == 'b');
+            var bytes = h.arity * 8;
+            if offer && bytes < HOST_INLINE_BYTES { bytes = HOST_INLINE_BYTES; }
+            w_i32_const(b, 32 + bytes); w_call(b, rt.fn_alloc); w_local_set(b, 5);
+            if offer {
+                w_local_get(b, 5); w_i32_const(b, HOST_INLINE_BYTES); w_i32_store(b, 24);
+            }
             for j in h.arity {
                 let t = model_atom_bytes(m, h.signature)[j + (if h.asynchronous { 1 } else { 0 })];
                 foreign_arg(b, wm, rt, m, t, j);

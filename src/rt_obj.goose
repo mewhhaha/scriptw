@@ -488,6 +488,18 @@ fn emit_rt_str_append(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     wm_set_func_body(wm, rt.fn_str_append, 7, 0, 0, b[..]);
 }
 
+// Combine validated high and low WTF-8 surrogate triples into a scalar.
+fn w_surrogate_pair(b: u8[>..]&, high: i64, low: i64, offset: i64) {
+    for i in 2 {
+        let ptr = if i == 0 { high } else { low };
+        let base = i * offset;
+        w_local_get(b, ptr); w_i32_load8_u(b, base + 1); w_i32_const(b, 15); w_i32_and(b); w_i32_const(b, 6); w_i32_shl(b);
+        w_local_get(b, ptr); w_i32_load8_u(b, base + 2); w_i32_const(b, 63); w_i32_and(b); w_i32_or(b);
+        if i == 0 { w_i32_const(b, 10); w_i32_shl(b); }
+    }
+    w_i32_or(b); w_i32_const(b, 65536); w_i32_add(b);
+}
+
 // Copy the second string (3, length 5) after the first (2, length 4)
 // into result 6. The first string may be the output buffer itself.
 // Locals 7 and 8 are scratch. The final length is 4 + 5.
@@ -507,12 +519,7 @@ fn w_concat_tail(b: u8[>..]&, rt: const RtPlan&) {
         }
         w_if(b, WT_VOID);
             w_local_get(b, 6); w_local_get(b, 4); w_i32_add(b); w_i32_const(b, 5); w_i32_add(b);
-            for i in 2 {
-                w_local_get(b, 7 + i); w_i32_load8_u(b, 1); w_i32_const(b, 15); w_i32_and(b); w_i32_const(b, 6); w_i32_shl(b);
-                w_local_get(b, 7 + i); w_i32_load8_u(b, 2); w_i32_const(b, 63); w_i32_and(b); w_i32_or(b);
-                if i == 0 { w_i32_const(b, 10); w_i32_shl(b); }
-            }
-            w_i32_or(b); w_i32_const(b, 65536); w_i32_add(b); w_call(b, rt.fn_encode_point); w_drop(b);
+            w_surrogate_pair(b, 7, 8, 0); w_call(b, rt.fn_encode_point); w_drop(b);
             w_local_get(b, 4); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 4);
             w_local_get(b, 3); w_i32_const(b, 3); w_i32_add(b); w_local_set(b, 3);
             w_local_get(b, 5); w_i32_const(b, 3); w_i32_sub(b); w_local_set(b, 5);
@@ -627,7 +634,7 @@ fn emit_rt_str_slice(wm: WasmModule&, rt: const RtPlan&) {
 fn emit_rt_str_index_of(wm: WasmModule&, rt: const RtPlan&) {
     var b: u8[>..] = [];
     // Byte offsets for internal strings. The public indexOf caller checks
-    // ASCII before using a byte position as a UTF-16 index.
+    // ASCII or translates the byte position to a UTF-16 index.
     // 0 haystack, 1 needle, 2 position, 3 last possible start, 4 size,
     // 5 first byte, 6 matched bytes, 7 repeated byte, 8 word/mask.
     w_local_get(b, 0); w_i32_load(b, 0); w_local_set(b, 3);
@@ -1104,22 +1111,12 @@ fn w_touch_module(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, ptr: i64
     w_end(b);
 }
 
-// Return the entry address, or zero when absent.
-fn emit_rt_prop_find_own(wm: WasmModule&, rt: RtPlan&, m: Model&) {
+fn emit_prop_scan(wm: WasmModule&, rt: const RtPlan&) -> i64 {
+    let scan = wm_reserve_func(wm, rt.ty_i32_i64_i32);
     var b: u8[>..] = [];
-    // params: 0=obj_ptr, 1=key_val; locals i32: 2=remaining, 3=entry, 4=stored key
-    w_local_get(b, 0); w_i32_eqz(b); w_if(b, WT_VOID); w_i32_const(b, 0); w_return(b); w_end(b);
-    w_touch_module(b, wm, rt, m, 0, 1);
-    w_expand_record(b, rt, 0);
     w_local_get(b, 0); w_i32_load(b, 16); w_i32_const(b, PROP_INDEX_MIN); w_i32_ge_u(b);
     w_if(b, WT_VOID);
-        w_local_get(b, 0); w_local_get(b, 1); w_call(b, rt.fn_prop_bucket); w_i32_load(b, 0); w_local_tee(b, 3);
-        w_if(b, WT_VOID);
-            w_local_get(b, 3); w_i32_load(b, 32); w_i32_const(b, PDF_DELETED); w_i32_and(b);
-            w_if(b, WT_VOID); w_i32_const(b, 0); w_return(b); w_end(b);
-            w_refresh_own_value(b, rt, 3);
-        w_end(b);
-        w_local_get(b, 3); w_return(b);
+        w_local_get(b, 0); w_local_get(b, 1); w_call(b, rt.fn_prop_bucket); w_i32_load(b, 0); w_return(b);
     w_end(b);
 
     // Small tables are contiguous. Compare the key first, touching
@@ -1139,7 +1136,6 @@ fn emit_rt_prop_find_own(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 w_i32_eqz(b); w_br_if(b, 1);
             w_end(b);
             w_local_get(b, 3); w_i32_load(b, 32); w_i32_const(b, PDF_DELETED); w_i32_and(b); w_br_if(b, 0);
-            w_refresh_own_value(b, rt, 3);
             w_local_get(b, 3); w_return(b);
         w_end(b);
         w_local_get(b, 3); w_i32_const(b, PROP_ENTRY_SIZE); w_i32_add(b); w_local_set(b, 3);
@@ -1147,7 +1143,55 @@ fn emit_rt_prop_find_own(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_br(b, 0);
     w_end(b); w_end(b);
     w_i32_const(b, 0);
-    wm_set_func_body(wm, rt.fn_prop_find_own, 2, 1, 0, b[..]);
+    wm_set_func_body(wm, scan, 2, 1, 0, b[..]);
+    return scan;
+}
+
+// Return the entry address, or zero when absent.
+fn emit_rt_prop_find_own(wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    var b: u8[>..] = [];
+    // 0 object, 1 key, 2 count, 3 descriptor, 4 cache slot, 5 table and count.
+    w_local_get(b, 0); w_i32_eqz(b); w_if(b, WT_VOID); w_i32_const(b, 0); w_return(b); w_end(b);
+    w_touch_module(b, wm, rt, m, 0, 1);
+    w_expand_record(b, rt, 0);
+    let scan = emit_prop_scan(wm, rt);
+    w_local_get(b, 0); w_i32_load(b, 12); w_local_tee(b, 2); w_i32_eqz(b);
+    w_if(b, WT_VOID); w_i32_const(b, 0); w_return(b); w_end(b);
+    // Cache the location (including absence), never a value. Entries
+    // are append-only. A new definition changes the count, growth also
+    // changes the base, and in-place deletion leaves a tombstone.
+    // Only use immutable static keys or symbol IDs, and tables below the
+    // scratch allocation range. Collection clears the weak slots.
+    w_block(b, WT_VOID);
+        w_local_get(b, 2); w_i32_const(b, 5); w_i32_ge_u(b);
+        w_local_get(b, 0); w_i64_load(b, 8); w_local_tee(b, 5); w_i32_wrap_i64(b);
+        w_global_get(b, rt.g_gc_end); w_i32_lt_u(b); w_i32_and(b);
+        w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_const(b, rt.data_end); w_i32_lt_u(b); w_i32_and(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 5); w_i32_wrap_i64(b);
+            w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_xor(b);
+            w_i32_const(b, -1640531527); w_i32_mul(b); w_i32_const(b, 32 - PROP_CACHE_BITS); w_i32_shr_u(b);
+            w_i32_const(b, PROP_CACHE_SLOT); w_i32_mul(b); w_i32_const(b, rt.prop_cache); w_i32_add(b); w_local_tee(b, 4);
+            w_i64_load(b, 0); w_local_get(b, 5); w_i64_eq(b);
+            w_local_get(b, 4); w_i64_load(b, 8); w_local_get(b, 1); w_i64_eq(b); w_i32_and(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 4); w_i32_load(b, 16); w_local_set(b, 3); w_br(b, 2);
+            w_end(b);
+            w_local_get(b, 0); w_local_get(b, 1); w_call(b, scan); w_local_set(b, 3);
+            w_local_get(b, 4); w_local_get(b, 5); w_i64_store(b, 0);
+            w_local_get(b, 4); w_local_get(b, 1); w_i64_store(b, 8);
+            w_local_get(b, 4); w_local_get(b, 3); w_i32_store(b, 16);
+        w_else(b);
+            w_local_get(b, 0); w_local_get(b, 1); w_call(b, scan); w_local_set(b, 3);
+        w_end(b);
+    w_end(b);
+    w_local_get(b, 3); w_if(b, WT_VOID);
+        w_local_get(b, 3); w_i32_load(b, 32); w_i32_const(b, PDF_DELETED); w_i32_and(b);
+        w_if(b, WT_VOID); w_i32_const(b, 0); w_return(b); w_end(b);
+        w_refresh_own_value(b, rt, 3);
+    w_end(b);
+    w_local_get(b, 3);
+    wm_set_func_body(wm, rt.fn_prop_find_own, 3, 1, 0, b[..]);
 }
 
 // CreateDataPropertyOrThrow for class fields and custom array species.
@@ -1661,6 +1705,28 @@ fn emit_cached_get(wm: WasmModule&, rt: const RtPlan&) {
     wm_set_func_body(wm, rt.fn_cached_get, 3, 0, 0, b[..]);
 }
 
+// Direct numeric reads on Uint8Array and Uint8ClampedArray. A fixed
+// buffer keeps the view's original bounds and offset until detachment.
+fn w_get_byte_element(b: u8[>..]&) {
+    w_block(b, WT_VOID);
+        w_is_num_local(b, 1); w_i32_eqz(b); w_br_if(b, 0);
+        w_has_tag_local(b, 0, TAG_OBJ); w_i32_eqz(b); w_br_if(b, 0);
+        w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 3);
+        w_i32_load(b, 0); w_i32_const(b, OK_TARR); w_i32_ne(b); w_br_if(b, 0);
+        w_local_get(b, 3); w_i32_load(b, 28); w_i32_const(b, TAK_U8); w_i32_sub(b);
+        w_i32_const(b, TAK_U8C - TAK_U8); w_i32_gt_u(b); w_br_if(b, 0);
+        w_local_get(b, 3); w_i32_load(b, 40); w_i32_load(b, 20);
+        w_i32_const(b, OF_DETACHED | OF_RESIZABLE); w_i32_and(b); w_br_if(b, 0);
+        // Round-trip excludes fractions, negatives and NaN but accepts -0.
+        w_local_get(b, 1); w_f64_reinterpret_i64(b); w_local_tee(b, 11);
+        w_i32_trunc_sat_f64_u(b); w_local_tee(b, 5); w_f64_convert_i32_u(b);
+        w_local_get(b, 11); w_f64_ne(b); w_br_if(b, 0);
+        w_local_get(b, 5); w_local_get(b, 3); w_i32_load(b, 24); w_i32_ge_u(b); w_br_if(b, 0);
+        w_local_get(b, 3); w_i32_load(b, 32); w_local_get(b, 5); w_i32_add(b);
+        w_i32_load8_u(b, 0); w_f64_convert_i32_u(b); w_i64_reinterpret_f64(b); w_return(b);
+    w_end(b);
+}
+
 fn emit_rt_prop_get(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
     w_local_get(b, 0); w_local_get(b, 1); w_local_get(b, 0); w_call(b, rt.fn_get_receiver);
@@ -1669,6 +1735,7 @@ fn emit_rt_prop_get(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     // params: 0=target, 1=key, 2=receiver
     // locals i32: 3=cur_ptr, 4=entry, 5=idx, 6=tmp, 7=kind, 8=elem_ptr
     // locals i64: 9=norm_key, 10=getter. Local f64: 11=tmp_f
+    w_get_byte_element(b);
     w_private_access(b, wm, rt, m, false);
     // Throw TypeError on null / undefined property access!
     w_local_get(b, 0); w_i64_const(b, JS_UNDEF); w_i64_eq(b);

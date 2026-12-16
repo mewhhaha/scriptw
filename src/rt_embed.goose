@@ -223,6 +223,7 @@ fn emit_embedded(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&, s
     var b: u8[>..] = [];
     embed_require_idle(b, rt, input);
     w_i64_const(b, JS_UNDEF); w_global_set(b, result);
+    w_i32_const(b, 1); w_global_set(b, rt.g_gc_requested);
     w_call(b, rt.fn_gc_collect); drain_jobs(b, rt);
     let collect = wm_reserve_func(wm, rt.ty_void_void);
     wm_set_func_body(wm, collect, 0, 0, 0, b[..]);

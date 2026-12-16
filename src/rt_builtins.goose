@@ -2,6 +2,7 @@
 import std;
 import model;
 import rt_foreign;
+import rt_utf8;
 import ir;
 import wasm_enc;
 import rt_layout;
@@ -734,10 +735,12 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 1); w_global_set(b, rt.g_iterator_proto);
     w_def_ctor(b, wm, rt, m, 0, 2, "Iterator", BI_IT_CTOR, 0, rt.g_iterator_proto);
     w_local_get(b, 2); w_global_set(b, rt.g_iterator_ctor);
-    w_def_builtin(b, wm, rt, m, 2, "from", BI_IT_FROM, 1);
-    w_def_builtin(b, wm, rt, m, 2, "concat", BI_IT_CONCAT, 0);
-    w_def_builtin(b, wm, rt, m, 2, "zip", BI_IT_ZIP, 1);
-    w_def_builtin(b, wm, rt, m, 2, "zipKeyed", BI_IT_ZIP_KEYED, 1);
+    if rt.iterator_factories {
+        w_def_builtin(b, wm, rt, m, 2, "from", BI_IT_FROM, 1);
+        w_def_builtin(b, wm, rt, m, 2, "concat", BI_IT_CONCAT, 0);
+        w_def_builtin(b, wm, rt, m, 2, "zip", BI_IT_ZIP, 1);
+        w_def_builtin(b, wm, rt, m, 2, "zipKeyed", BI_IT_ZIP_KEYED, 1);
+    }
     w_def_builtin(b, wm, rt, m, 1, "map", BI_IT_MAP, 1);
     w_def_builtin(b, wm, rt, m, 1, "filter", BI_IT_FILTER, 1);
     w_def_builtin(b, wm, rt, m, 1, "flatMap", BI_IT_FLAT_MAP, 1);
@@ -766,9 +769,11 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_DISPOSE);
     w_named_intrinsic(b, wm, rt, m, "[Symbol.dispose]", BI_IT_DISPOSE, 0);
     w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
-    w_local_get(b, 1); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_tee(b, 2); w_global_set(b, rt.g_wrap_iter_proto);
-    w_def_builtin(b, wm, rt, m, 2, "next", BI_IT_WRAP_NEXT, 0);
-    w_def_builtin(b, wm, rt, m, 2, "return", BI_IT_WRAP_RETURN, 0);
+    if rt.iterator_factories {
+        w_local_get(b, 1); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_tee(b, 2); w_global_set(b, rt.g_wrap_iter_proto);
+        w_def_builtin(b, wm, rt, m, 2, "next", BI_IT_WRAP_NEXT, 0);
+        w_def_builtin(b, wm, rt, m, 2, "return", BI_IT_WRAP_RETURN, 0);
+    }
     w_iterator_proto(b, wm, rt, m, rt.g_helper_proto, BI_IT_NEXT, "Iterator Helper");
     w_def_builtin(b, wm, rt, m, 2, "return", BI_IT_RETURN, 0);
     if rt.promises {
@@ -2387,6 +2392,13 @@ fn w_builtin_proto(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, fallbac
     w_else(b); w_global_get(b, fallback); w_end(b);
 }
 
+// A new weak reference or registry requires both generations to be
+// marked at the next checkpoint. Live weak slots then inhibit promotion.
+fn w_weak_slot(b: u8[>..]&, rt: const RtPlan&, ptr: i64, kind: i64) {
+    w_gc_kind(b, ptr, kind);
+    if rt.g_gc_minors >= 0 { w_i32_const(b, 0); w_global_set(b, rt.g_gc_minors); }
+}
+
 // CanBeHeldWeakly accepts objects and symbols outside the global registry.
 fn w_require_weak_target(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, target: i64) {
     w_has_tag_local(b, target, TAG_SYM);
@@ -2406,7 +2418,7 @@ fn w_finalization_registry(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&)
         w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Cleanup must be callable"); w_end(b);
         w_builtin_proto(b, wm, rt, m, rt.g_registry_proto); w_call(b, rt.fn_new_obj);
         w_local_tee(b, 19); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_const(b, OK_REGISTRY); w_i32_store(b, 0);
-        w_gc_kind(b, 9, GC_REGISTRY);
+        w_weak_slot(b, rt, 9, GC_REGISTRY);
         w_local_get(b, 9); w_local_get(b, 15); w_i64_store(b, 32);
         w_local_get(b, 19); w_return(b);
     w_end(b);
@@ -2422,7 +2434,7 @@ fn w_finalization_registry(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&)
         w_if(b, WT_VOID);
             w_local_get(b, 9); w_local_get(b, 10); w_i32_load(b, 0); w_i32_store(b, 28);
         w_else(b); w_i32_const(b, 32); w_call(b, rt.fn_alloc); w_local_set(b, 10); w_end(b);
-        w_gc_kind(b, 10, GC_CELL);
+        w_weak_slot(b, rt, 10, GC_CELL);
         w_local_get(b, 10); w_local_get(b, 9); w_i32_load(b, 24); w_i32_store(b, 0);
         for i in 3 { w_local_get(b, 10); w_local_get(b, 15+i); w_i64_store(b, 8+i*8); }
         w_local_get(b, 9); w_local_get(b, 10); w_i32_store(b, 24);
@@ -2618,6 +2630,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         rx_between(b, 0, BI_JSON_STRINGIFY, BI_JSON_IS_RAW);
         w_if(b, WT_VOID); w_builtin_tail(b, json); w_end(b);
     }
+    if rt.utf8 { emit_utf8_methods(b, wm, rt, m); }
     foreign_dispatch(b, wm, rt, m);
     if rt.extended_globals {
         w_local_get(b, 0); w_i32_const(b, BI_ATOMIC_ADD); w_i32_sub(b); w_i32_const(b, BI_ATOMIC_TICK - BI_ATOMIC_ADD); w_i32_le_u(b);
@@ -5034,7 +5047,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_builtin_proto(b, wm, rt, m, rt.g_weak_ref_proto);
             w_call(b, rt.fn_new_obj); w_local_tee(b, 19); w_i32_wrap_i64(b); w_local_set(b, 9);
             w_local_get(b, 9); w_i32_const(b, OK_WEAK_REF); w_i32_store(b, 0);
-            w_gc_kind(b, 9, GC_WEAK);
+            w_weak_slot(b, rt, 9, GC_WEAK);
             // As with WeakMap, no target is reclaimed until the heap collects.
             w_local_get(b, 9); w_local_get(b, 15); w_i64_store(b, 32);
             w_local_get(b, 19); w_return(b);
@@ -5470,6 +5483,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 w_bi_arg(b, 2); w_local_set(b, 16);
             w_end(b);
         w_end(b);
+        w_apply_char_bytes(b, rt);
         w_collect_arguments(b, wm, rt, m, 16, 8, 5, 19);
         w_local_get(b, 14);
         w_if(b, WT_VOID);

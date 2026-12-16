@@ -26,6 +26,11 @@ fn emit_module_op(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, op: IrOp
     if op.code == IR_MODULE_DATA {
         if op.b == MODULE_HOST {
             foreign_value(b, wm, rt, m, op.a, ptr, tmp);
+        } else if op.b == MODULE_UTF8 {
+            let bi = if model_atom_bytes(m, op.a) == "encode" { BI_UTF8_ENCODE } else { BI_UTF8_DECODE };
+            let name = rt_static_str_atom(wm, rt, m, op.a);
+            w_i32_const(b, 1); w_i32_const(b, bi); w_i32_const(b, name); w_i32_const(b, name);
+            w_call(b, rt.fn_named_intrinsic); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
         } else if op.b == MODULE_SOURCE {
             // Host binary sources are opaque, immutable byte sequences.
             let bytes = model_atom_bytes(m, op.a);

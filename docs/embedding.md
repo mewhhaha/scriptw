@@ -39,6 +39,12 @@ assert program.map(image, "count", ["x", "y"], workers=2) == ["2:x", "2:y"]
 - `app.collect()` requests a collection while idle. `app.memory_bytes` includes reusable space. Wasm memory can grow and retain pages after collection. A snapshot copies the private portion of the used address range, including static data, free blocks and mutable globals. It can contain prior request data. Treat it as private to its owning program. Capture a clean image before accepting requests. Outstanding atomic waits prevent capture.
 - `map` runs native calls on worker threads and returns results in input order. Each worker restores the same image before processing the next input. Workers share compiled code and have independent JavaScript heaps. To share data across workers, link the same `SharedBuffer` into their program. The Test262 agent scheduler remains cooperative.
 
+### Automatic collection
+
+The embedded collector keeps objects at stable addresses. After a full collection it can keep a dense region of up to 2 MiB at the start of the heap as the old generation. Up to 512 KiB of holes in that region can stay unavailable for allocation. The next seven automatic job-boundary collections can scan that region for references to younger objects and reclaim space only in the younger generation. Objects reachable solely from dead older objects can survive until the next full collection.
+
+Creating a `WeakRef` or `FinalizationRegistry` calls for a full trace at the next job-boundary collection. Live weak references and registries keep full tracing enabled. Minor collections retain weak map and weak set entries until a full trace can check their keys. Explicit `app.collect()` and successful idle maintenance always trace both generations. Snapshots preserve the generation boundary and collection counters.
+
 ### Optional idle maintenance
 
 After copying a response, a serial host can call `app.maintain()` when its queue is empty and it expects enough idle time for a full collection. It returns `True` if it collected. The host owns the scheduling decision. Leave this off while requests are queued or when a pause would delay the next arrival. The usual collection checks at reservations, job boundaries and loop checkpoints still run.
@@ -58,35 +64,32 @@ The hook considers bytes allocated since collection, including reused blocks. It
 
 Use `--preload` to install APIs from ordinary JavaScript modules without editing the application bundle. Each initializer is a side-effect import before the entry's own imports. Scriptw compiles all of them to the same Wasm module. There is no runtime source loader. Preloads run once per instance, share the application's global object and keep their own lexical bindings. The entry retains its exports. Restoring a snapshot also restores the initialized globals.
 
-For example, the following host adds a UTF-8 encoder backed by a typed host import. Put the files in an empty directory.
+Import `encode` and `decode` from `scriptw:utf8` for one-shot UTF-8 conversion. Both compile into the Wasm module on standalone and embedded targets. They require no host callbacks or `--link` declarations. Here is a preload that supplies the `encode` method of `TextEncoder`.
 
 ```sh
 mkdir -p build/edge
-cat > build/edge/host.json <<'JSON'
-{"edge:codec":{"encode":"string->bytes"}}
-JSON
 cat > build/edge/install.mjs <<'JS'
-import { encode } from "edge:codec";
+import { encode } from "scriptw:utf8";
 globalThis.TextEncoder = class TextEncoder {
-  encode(text = "") { return encode(String(text).toWellFormed()); }
+  encode(text = "") { return encode(String(text)); }
 };
 JS
 cat > build/edge/app.mjs <<'JS'
 const encoder = new TextEncoder();
 export function length(text) { return encoder.encode(text).length; }
 JS
-build/bin/scriptw precompile --embedded --link build/edge/host.json \
+build/bin/scriptw precompile --embedded \
   --preload build/edge/install.mjs build/edge/app.mjs -o build/edge/app.so
-PYTHONPATH=scripts python3 - <<'PY'
-from scriptw_embed import Linker
-linker = Linker()
-linker.define("edge:codec", "encode", lambda value: value.encode("utf-8"))
-with linker.link("build/edge/app.so").instantiate() as app:
+PYTHONPATH=scripts python3 - <<'PYTHON'
+from scriptw_embed import Program
+with Program("build/edge/app.so").instantiate() as app:
     assert app.call("length", "café") == "5"
-PY
+PYTHON
 ```
 
-This example implements only `encode`. Supply the APIs your application needs. A pure JavaScript preload without native imports also works for standalone WASI. For example, `build/bin/scriptw run --preload network.mjs --preload timers.mjs app.mjs` links two modules in order. Relative imports resolve from the importing file. Normal ES module rules apply to cycles, duplicate imports and top-level await. If one initializer depends on another asynchronous initializer, express that dependency with an import.
+`encode` accepts a primitive string and returns a fresh `Uint8Array`. It replaces lone surrogates with U+FFFD. `decode` copies the visible bytes of an attached, in-bounds `Uint8Array`, preserves a leading BOM and replaces malformed sequences with U+FFFD. Other inputs throw `TypeError`. These functions do not install globals or provide streaming or fatal decoding.
+
+Supply the APIs your application needs. A pure JavaScript preload without native imports also works for standalone WASI. For example, `build/bin/scriptw run --preload network.mjs --preload timers.mjs app.mjs` links two modules in order. Relative imports resolve from the importing file. Normal ES module rules apply to cycles, duplicate imports and top-level await. If one initializer depends on another asynchronous initializer, express that dependency with an import.
 
 Use a file entry ending in `.mjs` or pass `--module`. The same option works for `check`, `dump-ir`, `build`, `precompile` and `run`. Paths on the command line resolve against the working directory. The compiler receives filesystem access to the entry and preload directories. Use dedicated directories containing only the sources you want to make available to the build. Preloads are trusted code in the same realm as the application.
 
@@ -98,9 +101,9 @@ Use a file entry ending in `.mjs` or pass `--module`. The same option works for 
 python3 tests/test_react.py --dd ../dd --rounds 64
 ```
 
-For a paired comparison, add `--previous /path/to/other/build/bin/scriptw --build-rounds 5`. Both compilers must support the same embedding interface and preload flags. The check alternates build and request order, validates each response against Node, and reports median wall and CPU times. Repeated builds discard one warmup and renders discard the first request per route. Build CPU sums all child threads, including native compilation. Render CPU includes the in-process host callbacks.
+For a paired comparison, add `--previous /path/to/other/build/bin/scriptw --build-rounds 5`. Both compilers must support the same embedding interface and preload flags. Use `--codec host` if the other compiler lacks `scriptw:utf8`. The check alternates build and request order, validates each response against Node, and reports median wall and CPU times. Repeated builds discard one warmup and renders discard the first request per route. Build CPU sums all child threads, including native compilation. Render CPU includes any in-process host callbacks.
 
-Pass `--worker /path/to/worker.js` for a bundle built elsewhere. The test compiles the entire worker, including React, React Router and the storefront, with DD's `src/dd_url.js` and `src/dd_web_runtime.js`. It checks Flight and HTML against Node with the same host, comparing status, content type, request counter and full body except displayed elapsed milliseconds. It executes native and portable WASI and a reusable native instance with linked UTF-8 codecs. Timings cover embedded calls, including serialization, with the first call per route excluded.
+Pass `--worker /path/to/worker.js` for a bundle built elsewhere. The test compiles the entire worker, including React, React Router and the storefront, with DD's `src/dd_url.js` and `src/dd_web_runtime.js`. It checks Flight and HTML against Node with the same host, comparing status, content type, request counter and full body except displayed elapsed milliseconds. It runs native WASI, portable WASI and a reusable native instance, all with `scriptw:utf8`. The test and both React benchmarks accept `--codec host` to use Python callbacks in the embedded worker and DD’s JavaScript codecs on WASI. Timings cover embedded calls, including serialization, with the first call per route excluded.
 
 This is a serial, in-process test. It uses a fixed session, in-memory KV and Memory fixtures, and a microtask scheduler for timers and async context. It does not exercise DD's HTTP server, persistent storage, concurrent requests, WebSockets or real timer delays.
 
@@ -110,7 +113,9 @@ The [queue benchmark](../tests/bench_react_gc.py) runs the same worker with main
 python3 tests/bench_react_gc.py --dd ../dd --rounds 128 --depth 4 --gap-ms 10 --min-idle-ms 5 --json build/react-gc.json
 ```
 
-Use `--routes rsc` or `--routes html` to isolate a route. The default alternates them. The 5 ms minimum is an adjustable benchmark setting. Try `--gap-ms 0.25 --min-idle-ms 0` to measure the cost of offering insufficient idle time.
+The benchmark groups each route’s render CPU times by whether a collection ran during the call. These are whole-call times. A request can trigger collection of garbage left by earlier requests, so check both routes and the combined throughput. Use `--routes rsc` or `--routes html` to isolate a route. The default alternates them.
+
+The 5 ms minimum is an adjustable benchmark setting. Try `--gap-ms 0.25 --min-idle-ms 0` to measure the cost of offering insufficient idle time.
 
 ## Host modules
 
@@ -179,6 +184,7 @@ Two optional exports support idle maintenance. After step 4, `scriptw_maintain()
 
 - Operation 0 submits a request. At offset +32 each argument occupies eight bytes, either an f64 or a pointer and byte count as two u32s. Copy inputs before returning. For async requests, operation 2 polls the same request offset. Return 1 while pending and 0 when ready.
 - On completion write a numeric result at +24, or a u32 byte count at +20 for string and byte results. To report an error set the u32 at +16 to 1 and return the message as a string. Operation 1 supplies the destination offset for copying response bytes. The guest owns allocation. Strings use UTF-8 with surrogate pass-through.
+- For synchronous string and byte results, a u32 value of 64 at +24 offers 64 bytes of response space at +32. After copying the arguments, a host can write a successful result there, set the byte count at +20 and write 1 as a u32 at +28 to skip operation 1. Leave +28 zero for larger results, errors or a host that uses the separate copy operation.
 - Fields such as `counter|#4` reserve shared memory from byte 65536 in import order, rounded up individually to 64 KiB pages with a 256 MiB total limit. Exclude that entire range when copying or restoring snapshots. Other agents may view these bytes through the exported shared Wasm memory. The host must coordinate waits across all views. Operations 3, 4 and 5 request wait, notify and waitAsync. The record holds address (u32), width or notify count (u32), expected bits (u64) and timeout in milliseconds (f64). Operation 6 polls a queued wait by the same record offset. Return the number woken for notify. For waits return 0 for success, 1 for mismatch, 2 for timeout or 3 for queued.
 
 The protocol is specific to this compiler and uses trusted in-process images. Known source is compiled ahead of time. Unmatched runtime-generated code raises `EvalError` in both modes.

@@ -142,15 +142,24 @@ fn emit_rt_regex_exec(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     rx_last_key(b, wm, rt, m, 0); w_call(b, rt.fn_prop_get); w_call(b, rt.fn_to_num); w_i32_trunc_sat_f64_u(b);
     rx_load(b, 2, 40, 3); rx_load(b, 2, 28, 6);
     w_i32_const(b, 0); w_local_get(b, 6); w_i32_const(b, 129); w_i32_and(b); w_select(b); w_local_set(b, 7);
-    // Reuse the UTF-16 view on consecutive global matches. Input strings
-    // are immutable and the pattern owns a single cached view.
-    w_local_get(b, 14); w_i32_wrap_i64(b); w_local_get(b, 3); w_i32_load(b, 20); w_i32_ne(b);
-    w_if(b, WT_VOID);
-        w_local_get(b, 14); w_i32_wrap_i64(b); w_local_get(b, 6); w_i32_const(b, 96); w_i32_and(b);
-        w_call(b, rt.fn_rx_units); w_local_set(b, 4); rx_store(b, 3, 24, 4);
-        w_local_get(b, 3); w_local_get(b, 14); w_i32_wrap_i64(b); w_i32_store(b, 20);
-    w_else(b); rx_load(b, 3, 24, 4); w_end(b);
-    w_local_get(b, 3); w_local_get(b, 4); w_local_get(b, 7); w_call(b, rt.fn_rx_run); w_local_set(b, 5);
+    w_block(b, WT_VOID);
+        // Reuse the UTF-16 view on consecutive global matches. Input strings
+        // are immutable and the pattern owns a single cached view.
+        w_local_get(b, 14); w_i32_wrap_i64(b); w_local_get(b, 3); w_i32_load(b, 20); w_i32_ne(b);
+        w_if(b, WT_VOID);
+            // Screen new inputs before allocating a UTF-16 view. A miss
+            // still goes through the normal lastIndex update below.
+            w_local_get(b, 3); w_i32_load(b, 48);
+            w_if(b, WT_VOID);
+                w_local_get(b, 14); w_i32_wrap_i64(b); rx_add(b, 3, 48); w_i32_const(b, 0);
+                w_call(b, rt.fn_str_index_of); w_i32_const(b, -1); w_i32_eq(b); w_br_if(b, 2);
+            w_end(b);
+            w_local_get(b, 14); w_i32_wrap_i64(b); w_local_get(b, 6); w_i32_const(b, 96); w_i32_and(b);
+            w_call(b, rt.fn_rx_units); w_local_set(b, 4); rx_store(b, 3, 24, 4);
+            w_local_get(b, 3); w_local_get(b, 14); w_i32_wrap_i64(b); w_i32_store(b, 20);
+        w_else(b); rx_load(b, 3, 24, 4); w_end(b);
+        w_local_get(b, 3); w_local_get(b, 4); w_local_get(b, 7); w_call(b, rt.fn_rx_run); w_local_set(b, 5);
+    w_end(b);
     w_local_get(b, 6); w_i32_const(b, 129); w_i32_and(b);
     w_if(b, WT_VOID);
         w_local_get(b, 5); w_if(b, WT_I32); w_local_get(b, 5); w_i32_load(b, 20); w_else(b); w_i32_const(b, 0); w_end(b);

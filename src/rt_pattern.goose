@@ -797,6 +797,27 @@ fn emit_rx_compile(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_end(b); w_end(b);
         rx_load(b, 11, 52, 11); w_br(b, 0);
     w_end(b); w_end(b);
+    // Store a required ASCII prefix as a short byte string in the
+    // unused tail of the pattern header. Only a single top-level branch
+    // with mandatory literal atoms can prove a miss. Stop at variable
+    // repetition, or before letters when case folding is enabled.
+    rx_load(b, 4, 8, 11);
+    w_local_get(b, 11); w_i32_load(b, 24); w_i32_eqz(b);
+    w_if(b, WT_VOID);
+        rx_load(b, 11, 56, 11); rx_const(b, 12, 0);
+        w_block(b, WT_VOID); w_loop(b, WT_VOID);
+            rx_load(b, 11, 0, 13);
+            w_local_get(b, 13); w_i32_const(b, 127); w_i32_gt_u(b); w_br_if(b, 1);
+            w_local_get(b, 11); w_i32_load(b, 8); w_i32_eqz(b); w_br_if(b, 1);
+            w_local_get(b, 11); w_i32_load(b, 28); w_i32_const(b, 2); w_i32_and(b);
+            w_if(b, WT_VOID); w_local_get(b, 13); w_i32_const(b, 65); w_i32_ge_u(b); w_br_if(b, 2); w_end(b);
+            w_local_get(b, 4); w_local_get(b, 12); w_i32_add(b); w_local_get(b, 13); w_i32_store8(b, 56);
+            rx_step(b, 12, 1); rx_eq(b, 12, 8); w_br_if(b, 1);
+            rx_peek(b, 11, 12, 1); w_i32_eqz(b); w_br_if(b, 1);
+            rx_load(b, 11, 4, 11); w_br(b, 0);
+        w_end(b); w_end(b);
+        rx_store(b, 4, 48, 12);
+    w_end(b);
     rx_store(b, 4, 0, 7); rx_store(b, 4, 4, 8); w_local_get(b, 4);
     wm_set_func_body(wm, rt.fn_rx_compile, 32, 0, 0, b[..]);
 }

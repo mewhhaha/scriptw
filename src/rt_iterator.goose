@@ -73,6 +73,7 @@ fn emit_iterator_methods(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_if(b, WT_VOID); w_local_get(b, 15); w_call_no_args(b, rt, 1); w_drop(b); w_end(b);
         w_i64_const(b, JS_UNDEF); w_return(b);
     w_end(b);
+    if !rt.iterator_factories { return; }
     w_bi_case(b, BI_IT_FROM);
         w_bi_arg(b, 0); w_local_set(b, 17); w_direct_iterator(b, wm, rt, m, true);
         w_local_get(b, 17); w_iterator_ctor(b, rt); w_call(b, rt.fn_ordinary_instanceof); w_i64_const(b, JS_TRUE); w_i64_eq(b);
@@ -418,8 +419,10 @@ fn w_helper_next(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
 
 fn emit_lazy_iterator(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_helper_factory(b, wm, rt, m);
-    w_concat_factory(b, wm, rt, m);
-    w_zip_factory(b, wm, rt, m);
+    if rt.iterator_factories {
+        w_concat_factory(b, wm, rt, m);
+        w_zip_factory(b, wm, rt, m);
+    }
     w_is_op(b, BI_IT_NEXT); w_is_op(b, BI_IT_RETURN); w_i32_or(b);
     w_if(b, WT_VOID);
         w_collection_brand(b, wm, rt, m, OK_ITER_HELPER);
@@ -436,12 +439,14 @@ fn emit_lazy_iterator(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 9); w_i64_load(b, 16); w_local_set(b, 18);
         w_global_get(b, rt.g_arg_sp); w_local_set(b, 13);
         w_block(b, WT_I64); w_try_table_catch(b, WT_VOID, rt.tag_js_exn, 0);
-            w_local_get(b, 9); w_i32_load(b, 0); w_i32_const(b, BI_IT_ZIP); w_i32_ge_u(b);
-            w_if(b, WT_VOID);
-                w_bi_case(b, BI_IT_RETURN); w_zip_close_all(b, wm, rt, m, false);
-                w_else(b); w_zip_advance(b, wm, rt, m); w_end(b);
-                w_helper_done(b, wm, rt, m);
-            w_end(b);
+            if rt.iterator_factories {
+                w_local_get(b, 9); w_i32_load(b, 0); w_i32_const(b, BI_IT_ZIP); w_i32_ge_u(b);
+                w_if(b, WT_VOID);
+                    w_bi_case(b, BI_IT_RETURN); w_zip_close_all(b, wm, rt, m, false);
+                    w_else(b); w_zip_advance(b, wm, rt, m); w_end(b);
+                    w_helper_done(b, wm, rt, m);
+                w_end(b);
+            }
             w_bi_case(b, BI_IT_RETURN);
                 w_local_get(b, 9); w_i64_load(b, 48); w_local_tee(b, 16); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
                 w_if(b, WT_VOID);
@@ -452,8 +457,11 @@ fn emit_lazy_iterator(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 w_helper_done(b, wm, rt, m);
             w_end(b);
             w_local_get(b, 9); w_i32_load(b, 0); w_local_set(b, 0);
-            w_bi_case(b, BI_IT_CONCAT); w_concat_advance(b, wm, rt, m);
-            w_else(b); w_helper_next(b, wm, rt, m); w_end(b);
+            if rt.iterator_factories {
+                w_bi_case(b, BI_IT_CONCAT); w_concat_advance(b, wm, rt, m); w_else(b);
+            }
+            w_helper_next(b, wm, rt, m);
+            if rt.iterator_factories { w_end(b); }
             w_helper_done(b, wm, rt, m);
         w_end(b); w_unreachable(b); w_end(b);
         w_local_get(b, 13); w_global_set(b, rt.g_arg_sp);
