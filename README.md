@@ -22,7 +22,7 @@ Each build started with an empty compiler cache. Scriptw used Wasm and wtime-aot
 
 Across six apps, Scriptw used 189 kB less than Porffor as built and 54 kB less than stripped Porffor. Node used 12.7 kB of source plus a shared 152.97 MB binary.
 
-[Per-app measurements and methods](CONTRIBUTING.md#edge-apps-2026-12-16)
+[Per-app measurements and methods](CONTRIBUTING.md#edge-apps-2026-12-16) · [Fresh and warm results for all 76 workloads](docs/benchmarks/2026-12-17/peers.md)
 
 ### React Server Components
 
