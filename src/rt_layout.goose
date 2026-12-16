@@ -957,6 +957,13 @@ struct RealmMethod {
     arity: i64,
 }
 
+struct GlobalSlot {
+    reads: i64 = 0,
+    declared: bool = false,
+    cache: i64 = -1,
+    reader: i64 = -1,
+}
+
 root struct RtPlan {
     realm_methods: RealmMethod[>..] = [],
     // Imports.
@@ -1073,6 +1080,9 @@ root struct RtPlan {
     fn_stack: i64 = -1,
     g_suppressed_proto: i64 = -1,
     g_trace_depth: i64 = -1,
+    fn_trace_enter: i64 = -1,
+    g_primitive_base: i64 = -1,
+    call_adapters: i64[>..] = [],
     frames_base: i64 = 0,
     fn_active_function: i64 = -1,
     trace_base: i64 = 0,
@@ -1260,6 +1270,7 @@ root struct RtPlan {
     fn_prop_set: i64 = -1,
     fn_prop_del: i64 = -1,
     fn_copy_properties: i64 = -1,
+    fn_own_attributes: i64 = -1,
     fn_enum_begin: i64 = -1,
     fn_enum_next: i64 = -1,
     fn_iter_step: i64 = -1,
@@ -1423,7 +1434,7 @@ root struct RtPlan {
     js_fast_funcs: i64[>..] = [],
     js_fast_arity: i64[>..] = [],
     // O(1) inline cache globals (mut i32 property index on g_global_obj) indexed by atom ID (-1 if uncached).
-    atom_glob_cache: i64[>..] = [],
+    atom_glob_cache: GlobalSlot[>..] = [],
 
     // Static string memory layout (pointer to string header in linear memory, by atom ID).
     atom_ptr: i64[>..] = [],

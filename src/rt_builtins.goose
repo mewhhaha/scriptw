@@ -2467,14 +2467,17 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     let json = wm_reserve_func(wm, rt.ty_builtin);
     let buffers = wm_reserve_func(wm, rt.ty_builtin);
 
-    // Dense ID ranges can enter their family directly. Scattered IDs
-    // continue through the ordered tests, including shared typed methods.
-    rx_between(b, 0, BI_ARR_CTOR, BI_ARR_TO_STRING);
-    w_if(b, WT_VOID); w_builtin_tail(b, arrays); w_end(b);
-    rx_between(b, 0, BI_STR_CTOR, BI_STR_CONCAT);
-    w_if(b, WT_VOID); w_builtin_tail(b, strings); w_end(b);
-    rx_between(b, 0, BI_JSON_STRINGIFY, BI_JSON_IS_RAW);
-    w_if(b, WT_VOID); w_builtin_tail(b, json); w_end(b);
+    // Only the extended runtime has enough families to justify a jump table.
+    if rt.extended_globals {
+        builtin_dispatch_table(b, objects, arrays, strings, json, buffers);
+    } else {
+        rx_between(b, 0, BI_ARR_CTOR, BI_ARR_TO_STRING);
+        w_if(b, WT_VOID); w_builtin_tail(b, arrays); w_end(b);
+        rx_between(b, 0, BI_STR_CTOR, BI_STR_CONCAT);
+        w_if(b, WT_VOID); w_builtin_tail(b, strings); w_end(b);
+        rx_between(b, 0, BI_JSON_STRINGIFY, BI_JSON_IS_RAW);
+        w_if(b, WT_VOID); w_builtin_tail(b, json); w_end(b);
+    }
     foreign_dispatch(b, wm, rt, m);
     if rt.extended_globals {
         w_local_get(b, 0); w_i32_const(b, BI_ATOMIC_ADD); w_i32_sub(b); w_i32_const(b, BI_ATOMIC_TICK - BI_ATOMIC_ADD); w_i32_le_u(b);
@@ -3046,10 +3049,8 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_get(b, 5); w_local_get(b, 8); w_i32_ge_u(b); w_br_if(b, 1);
             w_dense_item(b, 18, 5); w_local_set(b, 16);
             w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5);
-            w_builtin_pair(b, rt, BI_OBJ_GET_OWN_DESC, 15, 16, 11); w_local_tee(b, 17);
-            w_i64_const(b, JS_UNDEF); w_i64_eq(b); w_br_if(b, 0);
-            w_local_get(b, 17); w_push_static_str(b, wm, rt, m, "enumerable"); w_call(b, rt.fn_prop_get);
-            w_call(b, rt.fn_to_bool); w_i32_eqz(b); w_br_if(b, 0);
+            w_local_get(b, 15); w_local_get(b, 16); w_call(b, rt.fn_own_attributes);
+            w_i32_const(b, PDF_ENUM); w_i32_and(b); w_i32_eqz(b); w_br_if(b, 0);
             w_local_get(b, 15); w_local_get(b, 16); w_call(b, rt.fn_prop_get); w_local_set(b, 20);
             w_local_get(b, 14); w_if(b, WT_VOID);
                 w_i32_const(b, 2); w_call(b, rt.fn_new_arr);
@@ -3906,10 +3907,9 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_bi_case(b, BI_OBJ_PROTO_PROP_ENUM);
         // Use [[GetOwnProperty]] for dense indices, strings and proxies.
         w_bi_arg(b, 0); w_local_set(b, 16); w_property_key(b, rt, 16);
-        w_builtin_pair(b, rt, BI_OBJ_GET_OWN_DESC, 1, 16, 11); w_local_tee(b, 15);
-        w_i64_const(b, JS_UNDEF); w_i64_eq(b);
-        w_if(b, WT_VOID); w_i64_const(b, JS_FALSE); w_return(b); w_end(b);
-        w_local_get(b, 15); w_push_static_str(b, wm, rt, m, "enumerable"); w_call(b, rt.fn_prop_get); w_return(b);
+        w_local_get(b, 1); w_local_get(b, 16); w_call(b, rt.fn_own_attributes);
+        w_i32_const(b, PDF_ENUM); w_i32_and(b);
+        w_if(b, WT_I64); w_i64_const(b, JS_TRUE); w_else(b); w_i64_const(b, JS_FALSE); w_end(b); w_return(b);
     w_end(b);
     w_typed_match(b, BI_OBJ_HAS_OWN); w_typed_match(b, BI_OBJ_PROTO_HAS_OWN); w_i32_or(b);
     w_if(b, WT_VOID);
@@ -3917,13 +3917,13 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_if(b, WT_VOID);
             w_bi_arg(b, 0); w_local_set(b, 15);
             require_receiver(b, wm, rt, m, 15);
-            w_bi_arg(b, 1); w_local_set(b, 16);
+            w_bi_arg(b, 1); w_local_set(b, 16); w_property_key(b, rt, 16);
         w_else(b);
             // hasOwnProperty converts the key before checking its receiver.
             w_local_get(b, 1); w_local_set(b, 15);
             w_bi_arg(b, 0); w_local_set(b, 16); w_property_key(b, rt, 16);
         w_end(b);
-        w_builtin_pair(b, rt, BI_OBJ_GET_OWN_DESC, 15, 16, 11); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
+        w_local_get(b, 15); w_local_get(b, 16); w_call(b, rt.fn_own_attributes);
         w_if(b, WT_I64); w_i64_const(b, JS_TRUE); w_else(b); w_i64_const(b, JS_FALSE); w_end(b); w_return(b);
     w_end(b);
     w_bi_case(b, BI_OBJ_FREEZE);
@@ -5293,9 +5293,24 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_end(b);
         w_i32_const(b, BI_OBJ_GET_OWN_NAMES); w_i64_const(b, JS_UNDEF); w_local_get(b, 2); w_local_get(b, 3); w_i64_const(b, JS_UNDEF);
         w_call(b, rt.fn_call_builtin); w_local_set(b, 19);
-        w_i32_const(b, BI_OBJ_GET_OWN_SYMS); w_i64_const(b, JS_UNDEF); w_local_get(b, 2); w_local_get(b, 3); w_i64_const(b, JS_UNDEF);
-        w_call(b, rt.fn_call_builtin); w_local_set(b, 18);
-        w_local_get(b, 19); w_local_get(b, 18); w_call(b, rt.fn_arr_spread); w_return(b);
+        // A non-proxy stores all own symbols in its property table.
+        // Append them in creation order without allocating or iterating
+        // a second array (Array.prototype may have a custom iterator).
+        w_local_get(b, 9); w_i32_load(b, 12); w_local_set(b, 8);
+        w_local_get(b, 9); w_i32_load(b, 8); w_local_set(b, 10);
+        w_block(b, WT_VOID); w_loop(b, WT_VOID);
+            w_local_get(b, 8); w_i32_eqz(b); w_br_if(b, 1);
+            w_local_get(b, 10); w_i64_load(b, 0); w_local_set(b, 18);
+            w_has_tag_local(b, 18, TAG_SYM); w_private_key(b, 18); w_i32_eqz(b); w_i32_and(b);
+            w_local_get(b, 10); w_i32_load(b, 32); w_i32_const(b, PDF_DELETED); w_i32_and(b); w_i32_eqz(b); w_i32_and(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 19); w_local_get(b, 18); w_call(b, rt.fn_arr_push); w_drop(b);
+            w_end(b);
+            w_local_get(b, 10); w_i32_const(b, PROP_ENTRY_SIZE); w_i32_add(b); w_local_set(b, 10);
+            w_local_get(b, 8); w_i32_const(b, 1); w_i32_sub(b); w_local_set(b, 8);
+            w_br(b, 0);
+        w_end(b); w_end(b);
+        w_local_get(b, 19); w_return(b);
     w_end(b);
     w_bi_case(b, BI_REFLECT_GET_DESC);
         w_bi_arg(b, 0); w_local_set(b, 15);
@@ -5443,4 +5458,33 @@ fn w_shadow_builtins(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 15); w_local_get(b, 1); w_call(b, rt.fn_prop_get); w_call(b, rt.fn_shadow_value); w_return(b);
     w_end(b);
     w_bi_case(b, BI_SHADOW_REJECT); w_type_error(b, wm, rt, m, "ShadowRealm import failed"); w_end(b);
+}
+
+fn builtin_dispatch_table(b: u8[>..]&, objects: i64, arrays: i64, strings: i64, json: i64, buffers: i64) {
+    // Branch to the first group that can handle each dense range.
+    // Unknown, sparse and host IDs keep the ordered dispatch below.
+    // Iterator factories precede the rest of the collection builtins.
+    let groups: i64[5] = [objects, arrays, strings, json, buffers];
+    for i in 6 { w_block(b, WT_VOID); }
+    w_local_get(b, 0); b.push(0x0E); wb_u32(b, BI_TARR_TAG + 1);
+    for id in BI_TARR_TAG + 1 {
+        var group: i64 = 5;
+        if (id >= BI_OBJ_CTOR && id <= BI_OBJ_GET_OWN_DESCS) || id == BI_OBJ_GET_OWN_SYMS ||
+           id == BI_REFLECT_DEF_PROP || id == BI_REFLECT_SET_PROTO || id == BI_REFLECT_PREV_EXT { group = 0; }
+        else if (id >= BI_ARR_CTOR && id <= BI_ARR_TO_STRING) || (id >= BI_ARR_VALUES && id <= BI_TARR_ENTRIES) ||
+                (id >= BI_MAP_ENTRIES && id <= BI_MAP_VALUES) || id == BI_SET_VALUES { group = 1; }
+        else if (id >= BI_STR_CTOR && id <= BI_STR_CONCAT) || (id >= BI_NUM_CTOR && id <= BI_FN_TO_STRING) ||
+                id == BI_REGEX_CTOR { group = 2; }
+        else if (id >= BI_JSON_STRINGIFY && id <= BI_JSON_IS_RAW) || (id >= BI_MAP_CTOR && id <= BI_SET_FOR_EACH) ||
+                (id >= BI_WEAK_MAP_CTOR && id <= BI_SET_DISJOINT) || (id >= BI_REGEX_TEST && id <= BI_REGEX_EXEC) ||
+                (id >= BI_PROMISE_CTOR && id <= BI_PROMISE_ALL_SETTLED) ||
+                (id >= BI_PROMISE_RESOLVE_CB && id <= BI_PROMISE_REJECT_CB) { group = 3; }
+        else if (id >= BI_TARR_CTOR_BASE && id <= BI_TARR_TAG) || (id >= BI_TARR_SLICE && id <= BI_TARR_SET) ||
+                (id >= BI_ABUF_LENGTH && id <= BI_ABUF_SLICE_IMMUTABLE) || id == BI_ABUF_CTOR ||
+                (id >= BI_PROXY_CTOR && id <= BI_REFLECT_CONSTRUCT) { group = 4; }
+        wb_u32(b, group);
+    }
+    wb_u32(b, 5);
+    for group in groups { w_end(b); w_builtin_tail(b, group); }
+    w_end(b);
 }

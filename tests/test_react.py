@@ -4,9 +4,11 @@ The same serial test host and unmodified DD web API sources run on Node and
 Scriptw. Node supplies expected results only. No renderer runs in the host.
 """
 import argparse
+from contextlib import ExitStack
 import json
 from pathlib import Path
 import re
+import resource
 import shutil
 import statistics
 import subprocess
@@ -45,7 +47,17 @@ def compare(actual, expected, index):
         raise AssertionError(f"Response {index} differs at {offset}: {a[offset:offset+100]!r} vs {b[offset:offset+100]!r}")
 
 
-def verify(dd, worker, rounds, work):
+def child_cpu():
+    usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return usage.ru_utime + usage.ru_stime
+
+
+def report(label, samples):
+    wall, cpu = map(statistics.median, zip(*samples))
+    print(f"{label} median {wall * 1000:.3f} ms wall, {cpu * 1000:.3f} ms CPU")
+
+
+def verify(dd, worker, rounds, work, previous, build_rounds):
     shutil.copyfile(worker, work / "worker.mjs")
     shutil.copyfile(FIXTURES / "request.mjs", work / "request.mjs")
     host = [FIXTURES / "host.mjs", dd / "src/dd_url.js", dd / "src/dd_web_runtime.js"]
@@ -84,29 +96,52 @@ def verify(dd, worker, rounds, work):
     # Exercise optional native codecs through the regular typed host registry.
     options = ["--link", FIXTURES / "codec.json", "--preload", FIXTURES / "codec.mjs",
                *flags, work / "request.mjs"]
-    wasm = work / "app.wasm"
-    library = work / "app.so"
-    for cmd, output in [(("build", "embedded"), wasm), (("precompile", "--embedded"), library)]:
-        start = time.perf_counter()
-        run(SCRIPTW, *cmd, *options, "-o", output)
-        print(f"{output.name} {output.stat().st_size} bytes, {(time.perf_counter()-start)*1000:.1f} ms")
+    tools = [("current", SCRIPTW)]
+    if previous:
+        tools.insert(0, ("previous", previous.resolve()))
+    builds = {}
+    # Interleave builds, excluding one warmup pair for repeated measurements.
+    warmup = int(build_rounds > 1)
+    for i in range(build_rounds + warmup):
+        for name, tool in (tools if i % 2 == 0 else reversed(tools)):
+            for cmd, ext in [(("build", "embedded"), ".wasm"), (("precompile", "--embedded"), ".so")]:
+                output = work / (name + ext)
+                cpu = child_cpu()
+                start = time.perf_counter()
+                run(tool, *cmd, *options, "-o", output)
+                wall = time.perf_counter() - start
+                if i >= warmup:
+                    builds.setdefault(output, []).append((wall, child_cpu() - cpu))
+    for output, samples in builds.items():
+        report(f"{output.name} {output.stat().st_size} bytes", samples)
+
     linker = Linker()
     linker.define("edge:codec", "encode", lambda value: value.encode("utf-16-le", "surrogatepass")
                   .decode("utf-16-le", "replace").encode())
     linker.define("edge:codec", "decode", lambda data: data.decode(errors="replace"))
-    timings = {path: [] for path in ROUTES}
-    with linker.link(library).instantiate() as instance:
+    with ExitStack() as stack:
+        instances = {name: stack.enter_context(linker.link(work / (name + ".so")).instantiate())
+                     for name, _ in tools}
+        timings = {(name, path): [] for name in instances for path in ROUTES}
         for i, reference_response in enumerate(expected):
-            path = ROUTES[i % len(ROUTES)]
-            start = time.perf_counter_ns()
-            response = instance.call("render", path)
-            elapsed = (time.perf_counter_ns() - start) / 1e6
-            compare(response, reference_response, i)
-            if i >= len(ROUTES):
-                timings[path].append(elapsed)
-        print(f"{len(expected)} embedded responses matched, {instance.memory_bytes} bytes of linear memory")
-    for path, samples in timings.items():
-        print(f"{path} warm median {statistics.median(samples):.3f} ms")
+            turn, route = divmod(i, len(ROUTES))
+            path = ROUTES[route]
+            # Both instances see the same ordered sequence of requests.
+            for name in (instances if turn % 2 == 0 else reversed(instances)):
+                instance = instances[name]
+                cpu = time.process_time()
+                start = time.perf_counter()
+                response = instance.call("render", path)
+                wall = time.perf_counter() - start
+                elapsed = time.process_time() - cpu
+                compare(response, reference_response, i)
+                if turn:
+                    timings[name, path].append((wall, elapsed))
+        for name, instance in instances.items():
+            print(f"{name} {len(expected)} embedded responses matched, "
+                  f"{instance.memory_bytes} bytes of linear memory")
+            for path in ROUTES:
+                report(f"{name} {path} warm", timings[name, path])
 
 
 if __name__ == "__main__":
@@ -114,9 +149,13 @@ if __name__ == "__main__":
     parser.add_argument("--dd", required=True, type=Path, help="DD Goose checkout")
     parser.add_argument("--worker", type=Path, help="Built Vite RSC worker.js")
     parser.add_argument("--rounds", default=8, type=int)
+    parser.add_argument("--previous", type=Path, help="Also measure a compatible scriptw CLI")
+    parser.add_argument("--build-rounds", default=1, type=int)
     args = parser.parse_args()
+    if args.build_rounds < 1:
+        parser.error("Use at least one build round")
     if args.rounds < 2:
         parser.error("Use at least two rounds to measure warm renders")
     bundle = args.worker or args.dd / "examples/vite-react-router-rsc/dist/vite-react-router-rsc/worker.js"
     with tempfile.TemporaryDirectory() as tmp:
-        verify(args.dd.resolve(), bundle.resolve(), args.rounds, Path(tmp))
+        verify(args.dd.resolve(), bundle.resolve(), args.rounds, Path(tmp), args.previous, args.build_rounds)

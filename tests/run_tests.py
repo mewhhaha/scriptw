@@ -39,6 +39,82 @@ DIFF_TESTS: list[tuple[str, str, bool]] = [
         False,
     ),
     (
+        "enumeration_descriptor_order_and_shadowing",
+        r"""
+        const sym = Symbol("visible");
+        const proto = Object.create(null);
+        proto.hidden = 1; proto.x = 2; proto.inherited = 3;
+        const obj = Object.create(proto);
+        obj.x = 4;
+        Object.defineProperty(obj, "hidden", {value: 5});
+        obj[sym] = 6;
+        obj.z = 7; obj[9] = 9; obj[2] = 2;
+        const seen = [];
+        for (const k in obj) seen.push(k);
+        print(seen.join(","), Object.hasOwn(obj, "hidden"), obj[sym]);
+        const target = { get first() { delete this.last; return 42; }, last: 2 };
+        print(JSON.stringify(Object.entries(target)));
+        const keys = Reflect.ownKeys;
+        const original = Array.prototype[Symbol.iterator];
+        let calls = 0;
+        Array.prototype[Symbol.iterator] = function() { calls++; return original.call(this); };
+        const list = keys(obj);
+        const copy = {...obj};
+        Array.prototype[Symbol.iterator] = original;
+        print(calls, list.length, list[list.length-1] === sym, copy[sym], copy.hidden);
+        const log = [];
+        const p = new Proxy({a: 1}, {
+          ownKeys() { log.push("keys"); return ["a", sym]; },
+          getOwnPropertyDescriptor(t,k) {
+            log.push(String(k)); return Reflect.getOwnPropertyDescriptor(t,k);
+          }
+        });
+        print(Object.values(p).join(","), log.join(","));
+        """,
+        False,
+    ),
+    (
+        "instanceof_proxy_and_integer_indexed_keys",
+        r"""
+        class C {}
+        let hits = 0;
+        const mid = new Proxy({}, {getPrototypeOf() { hits++; return C.prototype; }});
+        const bottom = Object.create(mid);
+        print(bottom instanceof C, hits, bottom instanceof C.bind(null), hits);
+        Object.defineProperty(C, Symbol.hasInstance, { value(x) { return x === 42; } });
+        print(bottom instanceof C, 42 instanceof C, hits);
+        const view = new Uint16Array([99, 123]);
+        const key = { [Symbol.toPrimitive](hint) { print(hint); return 1; } };
+        print(view[-0], view["-0"], view[NaN], view[Infinity], view[0.5], view[key]);
+        const proxy = new Proxy(view, {get(t,k) {print(typeof k, k); return t[k];}});
+        print(proxy[1]);
+        """,
+        False,
+    ),
+    (
+        "call_adapters_reentry_and_interleaved_captures",
+        r"""
+        function outer(a) {
+          const left = b => () => [a,b];
+          let x = "outside";
+          function right(c) {
+            let f;
+            { let x = c; f = () => [x,a]; }
+            return () => [f(),x];
+          }
+          return [left(1), right(2), left(3)];
+        }
+        const obj = {
+          fn(a,b) { if (b < 0) throw a; return this.n+a+b; }, n: 10
+        };
+        try { obj.fn(42,-1); } catch (e) { print(e); }
+        print(obj.fn(1,2), obj.fn(obj.fn(3,4),5), obj.fn(6,7));
+        const fns = outer("captured");
+        print(JSON.stringify(fns.map(fn => fn())));
+        """,
+        False,
+    ),
+    (
         "long_utf16_sequential_backward_and_repeated_reads",
         r"""
         for (const s of ["x".repeat(129), "café茶".repeat(50),

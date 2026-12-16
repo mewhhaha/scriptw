@@ -3322,8 +3322,9 @@ fn low_init_func_bindings(ir: IrModule&, r: const Res&, func_id: i64) {
     // the object. A rejected function cannot leave earlier vars behind.
     let scope = r.funcs[func_id];
     if scope.script_source {
-        for b in r.bindings {
-            if b.func_id == func_id && b.script_lexical { ir_emit(ir, IR_SCRIPT_LEXICAL, b.atom, 0, 1); }
+        for i in scope.binding_count {
+            let b = r.bindings[r.binding_ids[scope.binding_start + i]];
+            if b.script_lexical { ir_emit(ir, IR_SCRIPT_LEXICAL, b.atom, 0, 1); }
         }
     }
     for i in scope.eval_count {
@@ -3332,9 +3333,8 @@ fn low_init_func_bindings(ir: IrModule&, r: const Res&, func_id: i64) {
         ir_emit(ir, IR_REALM_GLOBAL, 0, 0, 0);
         ir_emit(ir, IR_EVAL_DECLARE, b.atom, if b.eval_function { 3 } else { 2 }, 0);
     }
-    for bid in r.bindings.len {
-        let b = r.bindings[bid];
-        if b.func_id != func_id { continue; }
+    for i in scope.binding_count {
+        let b = r.bindings[r.binding_ids[scope.binding_start + i]];
         if b.script_lexical {
             ir_emit(ir, IR_SCRIPT_LEXICAL, b.atom, if b.is_const { 1 } else { 0 }, 0);
             continue;
@@ -3447,9 +3447,10 @@ fn low_compile_func(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: I
     }
 
     if fr.param_environment {
-        for bid in r.bindings.len {
+        for i in fr.binding_count {
+            let bid = r.binding_ids[fr.binding_start + i];
             let binding = r.bindings[bid];
-            if binding.func_id != fid || binding.initial_from < 0 { continue; }
+            if binding.initial_from < 0 { continue; }
             low_emit_binding_get(ir, r, binding.initial_from, -1);
             low_emit_binding_set(ir, m, r, bid, -1, true, ctx.is_strict);
         }

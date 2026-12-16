@@ -237,13 +237,73 @@ fn cg_inline_cmp_i32(b: u8[>..]&, rt: const RtPlan&, T0: i64, T1: i64, cmp_kind:
     w_else(b);
         w_local_get(b, T0);
         w_local_get(b, T1);
-        if cmp_kind == IR_LT { w_call(b, rt.fn_lt); w_i64_const(b, JS_TRUE); w_i64_eq(b); }
-        else if cmp_kind == IR_LE { w_call(b, rt.fn_le); w_i64_const(b, JS_TRUE); w_i64_eq(b); }
-        else if cmp_kind == IR_GT { w_call(b, rt.fn_gt); w_i64_const(b, JS_TRUE); w_i64_eq(b); }
-        else if cmp_kind == IR_GE { w_call(b, rt.fn_ge); w_i64_const(b, JS_TRUE); w_i64_eq(b); }
+        if cmp_kind == IR_LT { w_call(b, rt.fn_lt); cg_primitive(b, rt, JS_TRUE); w_i64_eq(b); }
+        else if cmp_kind == IR_LE { w_call(b, rt.fn_le); cg_primitive(b, rt, JS_TRUE); w_i64_eq(b); }
+        else if cmp_kind == IR_GT { w_call(b, rt.fn_gt); cg_primitive(b, rt, JS_TRUE); w_i64_eq(b); }
+        else if cmp_kind == IR_GE { w_call(b, rt.fn_ge); cg_primitive(b, rt, JS_TRUE); w_i64_eq(b); }
         else if cmp_kind == IR_SEQ { w_call(b, rt.fn_seq); }
         else { w_call(b, rt.fn_seq); w_i32_eqz(b); }
     w_end(b);
+}
+
+// These frequently used NaN-boxed values cost nine bytes per literal.
+// Immutable globals give them two-byte references and require no GC roots.
+fn cg_primitive(b: u8[>..]&, rt: const RtPlan&, value: i64) {
+    w_global_get(b, rt.g_primitive_base + (value - JS_UNDEF));
+}
+
+// A slot is relative to the current realm's property table. Validate
+// bounds, identity and attributes again after mutation or a realm switch.
+// Misses run the ordinary lookup, including accessors and missing names.
+fn cg_global_read(b: u8[>..]&, rt: const RtPlan&, key: i64, cache: i64, entry: i64) {
+    w_block(b, WT_I64);
+        w_global_get(b, cache); w_global_get(b, rt.g_global_obj); w_i32_load(b, 12); w_i32_lt_u(b);
+        w_if(b, WT_VOID);
+            w_global_get(b, rt.g_global_obj); w_i32_load(b, 8);
+            w_global_get(b, cache); w_i32_const(b, PROP_ENTRY_SIZE); w_i32_mul(b); w_i32_add(b);
+            w_local_tee(b, entry); w_i64_load(b, 0); w_i64_const(b, key); w_i64_eq(b);
+            w_local_get(b, entry); w_i32_load(b, 32); w_i32_const(b, PDF_DELETED | PDF_ACCESSOR); w_i32_and(b); w_i32_eqz(b);
+            w_i32_and(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, entry); w_i64_load(b, 8); w_br(b, 2);
+            w_end(b);
+        w_end(b);
+        w_global_get(b, rt.g_global_obj); w_i64_const(b, key);
+        w_call(b, rt.fn_prop_find_own); w_local_tee(b, entry);
+        w_if(b, WT_VOID);
+            w_local_get(b, entry); w_i32_load(b, 32); w_i32_const(b, PDF_ACCESSOR); w_i32_and(b); w_i32_eqz(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, entry); w_global_get(b, rt.g_global_obj); w_i32_load(b, 8); w_i32_sub(b);
+                w_i32_const(b, PROP_ENTRY_SIZE); w_i32_div_u(b); w_global_set(b, cache);
+                w_local_get(b, entry); w_i64_load(b, 8); w_br(b, 2);
+            w_end(b);
+        w_end(b);
+        w_i64_const(b, key); w_call(b, rt.fn_global_get);
+    w_end(b);
+}
+
+// The operands of a generic call are already in parameter order.
+// Share the spill and restore sequence for repeated small arities.
+// Abrupt exits unwind to the same enclosing JS stack restore as inline calls.
+fn cg_call_adapter(wm: WasmModule&, rt: const RtPlan&, argc: i64) -> i64 {
+    let params: u8[6] = [WT_I64, WT_I64, WT_I64, WT_I64, WT_I64, WT_I64];
+    let result: u8[1] = [WT_I64];
+    let ty = wm_add_type(wm, params[0..argc+2], result[..]);
+    let id = wm_reserve_func(wm, ty);
+    let sp = argc + 2;
+    var b: u8[>..] = [];
+    w_global_get(b, rt.g_arg_sp); w_local_set(b, sp);
+    for i in argc {
+        w_local_get(b, sp); w_local_get(b, 2 + i); w_i64_store(b, i * 8);
+    }
+    if argc > 0 {
+        w_local_get(b, sp); w_i32_const(b, argc * 8); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
+    }
+    w_local_get(b, 0); w_local_get(b, 1); w_local_get(b, sp); w_i32_const(b, argc);
+    cg_primitive(b, rt, JS_UNDEF); w_call(b, rt.fn_call);
+    if argc > 0 { w_local_get(b, sp); w_global_set(b, rt.g_arg_sp); }
+    wm_set_func_body(wm, id, 1, 0, 0, b[..]);
+    return id;
 }
 
 // Emit generic ty_js_fn forwarding stub for a fast-entry function `fid`.
@@ -260,7 +320,7 @@ fn cg_emit_fast_stub(wm: WasmModule&, rt: const RtPlan&, fid: i64, fast_k: i64) 
             w_local_get(b, 2);
             w_i64_load(b, k * 8);
         w_else(b);
-            w_i64_const(b, JS_UNDEF);
+            cg_primitive(b, rt, JS_UNDEF);
         w_end(b);
     }
     w_return_call(b, rt.js_fast_funcs[fid]);
@@ -276,7 +336,7 @@ fn cg_bind_super(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, f: const 
         w_local_get(b, base + f.this_cell); w_i32_wrap_i64(b); w_i64_load(b, 0);
     } else if f.derived_this >= 0 { w_local_get(b, base + f.derived_this); }
     else { return; }
-    w_i64_const(b, JS_TDZ); w_i64_ne(b);
+    cg_primitive(b, rt, JS_TDZ); w_i64_ne(b);
     w_if(b, WT_VOID);
         w_i32_const(b, 2); w_push_static_str(b, wm, rt, m, "Super constructor already called"); w_call(b, rt.fn_throw_err);
     w_end(b);
@@ -468,6 +528,34 @@ fn cg_record_access(b: u8[>..]&, rt: const RtPlan&, atom: i64, receiver: i64, va
     return true;
 }
 
+fn cg_trace_enter(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, name: i64, legacy: bool, marker: i64) {
+    // Stop ordinary recursion while there is space to construct and
+    // catch a JS RangeError. Tail transfers release their frame first.
+    w_global_get(b, rt.g_trace_depth); w_i32_const(b, 1024); w_i32_ge_u(b);
+    w_if(b, WT_VOID);
+        w_i32_const(b, 3); w_push_static_str(b, wm, rt, m, "Maximum call stack size exceeded"); w_call(b, rt.fn_throw_err);
+    w_end(b);
+    // A JS frame is active only while this compiled entry is running.
+    // The outer handler restores depth on abrupt exits, including calls
+    // caught by runtime helpers rather than a JS catch statement.
+    w_global_get(b, rt.g_trace_depth); w_i32_const(b, TRACE_FRAMES); w_i32_lt_u(b);
+    w_if(b, WT_VOID);
+        w_global_get(b, rt.g_trace_depth); w_i32_const(b, 2); w_i32_shl(b);
+        if name < 0 { w_local_get(b, 0); }
+        else { w_i32_const(b, name); }
+        w_i32_store(b, rt.trace_base);
+        if !legacy && rt.fn_active_function >= 0 {
+            // Hide strict callers and resumable or synthetic frames.
+            w_global_get(b, rt.g_trace_depth); w_i32_const(b, ACTIVE_FRAME_SIZE); w_i32_mul(b);
+            // Eval is not a function call. Mark its synthetic frame so
+            // caller reflection skips it without bypassing strict code.
+            w_i32_const(b, marker);
+            w_i32_store(b, rt.frames_base);
+        }
+    w_end(b);
+    w_global_get(b, rt.g_trace_depth); w_i32_const(b, 1); w_i32_add(b); w_global_set(b, rt.g_trace_depth);
+}
+
 // Compile one IrFunc into a Wasm function body (either generic `ty_js_fn` or direct fast-entry).
 fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&, fid: i64, is_fast: bool, fast_k: i64) {
     let f = ir.funcs[fid];
@@ -542,49 +630,32 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     let F0: i64 = i64_base + num_i64_locals;
 
     let legacy = fid > 0 && !f.is_strict && (f.flags & (FN_EVAL | FN_METHOD | FN_CONSTRUCTOR | FN_GEN | FN_ASYNC | FN_ARROW)) == 0;
-    // Stop ordinary recursion while there is space to construct and
-    // catch a JS RangeError. Tail transfers release their frame first.
-    w_global_get(b, rt.g_trace_depth); w_i32_const(b, 1024); w_i32_ge_u(b);
-    w_if(b, WT_VOID);
-        w_i32_const(b, 3); w_push_static_str(b, wm, rt, m, "Maximum call stack size exceeded"); w_call(b, rt.fn_throw_err);
-    w_end(b);
-    // A JS frame is active only while this compiled entry is running.
-    // The outer handler restores depth on abrupt exits, including calls
-    // caught by runtime helpers rather than a JS catch statement.
-    w_global_get(b, rt.g_trace_depth); w_i32_const(b, TRACE_FRAMES); w_i32_lt_u(b);
-    w_if(b, WT_VOID);
-        w_global_get(b, rt.g_trace_depth); w_i32_const(b, 2); w_i32_shl(b);
-        if fid == 0 { w_i32_const(b, rt_static_str(wm, rt, m, "<script>")); }
-        else if f.name_atom > 0 { w_i32_const(b, rt_static_str_atom(wm, rt, m, f.name_atom)); }
-        else { w_i32_const(b, rt_static_str(wm, rt, m, "<anonymous>")); }
-        w_i32_store(b, rt.trace_base);
-        if !legacy && rt.fn_active_function >= 0 {
-            // Hide strict callers and resumable or synthetic frames.
-            w_global_get(b, rt.g_trace_depth); w_i32_const(b, ACTIVE_FRAME_SIZE); w_i32_mul(b);
-            // Eval is not a function call. Mark its synthetic frame so
-            // caller reflection skips it without bypassing strict code.
-            w_i32_const(b, if (f.flags & FN_EVAL) != 0 && !f.is_strict { -1 } else { 0 });
-            w_i32_store(b, rt.frames_base);
-        }
-    w_end(b);
-    w_global_get(b, rt.g_trace_depth); w_i32_const(b, 1); w_i32_add(b); w_global_set(b, rt.g_trace_depth);
+    let name = if fid == 0 { rt_static_str(wm, rt, m, "<script>") }
+               else if f.name_atom > 0 { rt_static_str_atom(wm, rt, m, f.name_atom) }
+               else { rt_static_str(wm, rt, m, "<anonymous>") };
+    let marker: i64 = if (f.flags & FN_EVAL) != 0 && !f.is_strict { -1 } else { 0 };
+    if rt.fn_trace_enter >= 0 && !is_fast && !legacy && marker == 0 {
+        w_i32_const(b, name); w_call(b, rt.fn_trace_enter);
+    } else {
+        cg_trace_enter(b, wm, rt, m, name, legacy, marker);
+    }
     w_block(b, WT_I64); w_try_table_catch(b, WT_VOID, rt.tag_js_exn, 0);
 
     if (f.flags & FN_CONSTRUCTOR) != 0 {
-        w_local_get(b, 4); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
+        w_local_get(b, 4); cg_primitive(b, rt, JS_UNDEF); w_i64_eq(b);
         w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Class constructor requires new"); w_end(b);
     }
     // Initialize JS local slots to `undefined` (skip for tiny fast functions whose slots are initialized in IR!).
     for s in f.local_count {
-        w_i64_const(b, JS_UNDEF);
+        cg_primitive(b, rt, JS_UNDEF);
         w_local_set(b, js_loc_base + s);
     }
 
     // OrdinaryCallBindThis boxes a primitive only once per sloppy call.
     // Functions that never observe this pay no cost.
     if fid > 0 && uses_this && !f.is_strict && (f.flags & FN_ARROW) == 0 {
-        w_local_get(b, 1); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
-        w_local_get(b, 1); w_i64_const(b, JS_NULL); w_i64_eq(b); w_i32_or(b);
+        w_local_get(b, 1); cg_primitive(b, rt, JS_UNDEF); w_i64_eq(b);
+        w_local_get(b, 1); cg_primitive(b, rt, JS_NULL); w_i64_eq(b); w_i32_or(b);
         w_if(b, WT_VOID);
             w_global_get(b, rt.g_global_obj); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b); w_local_set(b, 1);
         w_else(b);
@@ -636,11 +707,11 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         } else if c == IR_NOP {
             // nothing
         } else if c == IR_UNDEF {
-            w_i64_const(b, JS_UNDEF);
+            cg_primitive(b, rt, JS_UNDEF);
         } else if c == IR_NULL {
-            w_i64_const(b, JS_NULL);
+            cg_primitive(b, rt, JS_NULL);
         } else if c == IR_BOOL {
-            w_i64_const(b, if op.a != 0 { JS_TRUE } else { JS_FALSE });
+            cg_primitive(b, rt, if op.a != 0 { JS_TRUE } else { JS_FALSE });
         } else if c == IR_NUM {
             if op.num != op.num {
                 w_i64_const(b, CANON_NAN);
@@ -659,7 +730,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_push_static_str_atom(b, wm, rt, m, op.b);
             w_call(b, rt.fn_regex_new);
         } else if c == IR_TDZ_VAL {
-            w_i64_const(b, JS_TDZ);
+            cg_primitive(b, rt, JS_TDZ);
         } else if c == IR_POP {
             w_drop(b);
         } else if c == IR_SWAP {
@@ -678,7 +749,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             // The host passes a nonzero argc only when linking a new
             // realm. Create its fresh module cells without executing main.
             w_local_get(b, 3); w_if(b, WT_VOID);
-                w_trace_leave(b, rt); w_i64_const(b, JS_UNDEF); w_return(b);
+                w_trace_leave(b, rt); cg_primitive(b, rt, JS_UNDEF); w_return(b);
             w_end(b);
         } else if c >= IR_MODULE_REGISTER && c <= IR_MODULE_DATA {
             emit_module_op(b, wm, rt, m, op, S1, T0);
@@ -717,7 +788,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_i64_store(b, 0);
         } else if c == IR_CHECK_TDZ {
             w_local_tee(b, T0);
-            w_i64_const(b, JS_TDZ);
+            cg_primitive(b, rt, JS_TDZ);
             w_i64_eq(b);
             w_if(b, WT_VOID);
                 w_local_get(b, T0);
@@ -726,51 +797,19 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_end(b);
             w_local_get(b, T0);
         } else if c == IR_GLOBAL_GET {
-            let kptr = rt_static_str_atom(wm, rt, m, op.a);
-            let ktag: i64 = TAG_STR | kptr;
-            let cache_g = if op.a >= 0 && op.a < rt.atom_glob_cache.len { rt.atom_glob_cache[op.a] } else { -1 };
-            if cache_g >= 0 {
-                // O(1) inline global property slot cache!
-                w_global_get(b, cache_g); w_local_tee(b, S0);
-                w_i32_const(b, 0); w_i32_ge_s(b);
-                w_if(b, WT_I64);
-                    w_global_get(b, rt.g_global_obj); w_i32_load(b, 8);
-                    w_local_get(b, S0); w_i32_const(b, PROP_ENTRY_SIZE); w_i32_mul(b); w_i32_add(b);
-                    w_local_tee(b, S1);
-                    w_i64_load(b, 0); w_i64_const(b, ktag); w_i64_eq(b);
-                    w_local_get(b, S1); w_i32_load(b, 32); w_i32_const(b, PDF_DELETED | PDF_ACCESSOR); w_i32_and(b); w_i32_eqz(b);
-                    w_i32_and(b);
-                    w_if(b, WT_I64);
-                        w_local_get(b, S1); w_i64_load(b, 8);
-                    w_else(b);
-                        w_i32_const(b, -1); w_global_set(b, cache_g);
-                        w_i64_const(b, ktag); w_call(b, rt.fn_global_get);
-                    w_end(b);
-                w_else(b);
-                    w_global_get(b, rt.g_global_obj); w_i64_const(b, ktag);
-                    w_call(b, rt.fn_prop_find_own); w_local_tee(b, S1);
-                    w_if(b, WT_I64);
-                        w_local_get(b, S1); w_i32_load(b, 32); w_i32_const(b, PDF_DELETED | PDF_ACCESSOR); w_i32_and(b); w_i32_eqz(b);
-                        w_if(b, WT_I64);
-                            w_local_get(b, S1); w_global_get(b, rt.g_global_obj); w_i32_load(b, 8); w_i32_sub(b);
-                            w_i32_const(b, PROP_ENTRY_SIZE); w_i32_div_u(b);
-                            w_global_set(b, cache_g);
-                            w_local_get(b, S1); w_i64_load(b, 8);
-                        w_else(b);
-                            w_i64_const(b, ktag); w_call(b, rt.fn_global_get);
-                        w_end(b);
-                    w_else(b);
-                        w_i64_const(b, ktag); w_call(b, rt.fn_global_get);
-                    w_end(b);
-                w_end(b);
+            let slot = rt.atom_glob_cache[op.a];
+            if slot.reader >= 0 { w_call(b, slot.reader); }
+            else if slot.cache >= 0 {
+                let key = TAG_STR | rt_static_str_atom(wm, rt, m, op.a);
+                cg_global_read(b, rt, key, slot.cache, S1);
             } else {
-                w_i64_const(b, ktag);
+                w_push_static_str_atom(b, wm, rt, m, op.a);
                 w_call(b, rt.fn_global_get);
             }
         } else if c == IR_GLOBAL_HAS {
             if rt.g_script_scope >= 0 {
                 w_global_get(b, rt.g_script_scope); w_push_static_str_atom(b, wm, rt, m, op.a); w_call(b, rt.fn_prop_find_own);
-                w_if(b, WT_I64); w_i64_const(b, JS_TRUE); w_else(b);
+                w_if(b, WT_I64); cg_primitive(b, rt, JS_TRUE); w_else(b);
             }
             w_push_static_str_atom(b, wm, rt, m, op.a);
             w_global_get(b, rt.g_global_obj); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
@@ -793,7 +832,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         } else if c == IR_GLOBAL_DEL {
             if rt.g_script_scope >= 0 {
                 w_global_get(b, rt.g_script_scope); w_push_static_str_atom(b, wm, rt, m, op.a); w_call(b, rt.fn_prop_find_own);
-                w_if(b, WT_I64); w_i64_const(b, JS_FALSE); w_else(b);
+                w_if(b, WT_I64); cg_primitive(b, rt, JS_FALSE); w_else(b);
             }
             w_global_get(b, rt.g_global_obj);
             w_i64_extend_i32_u(b);
@@ -805,7 +844,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         } else if c == IR_THIS {
             w_local_get(b, 1);
         } else if c == IR_NEW_TARGET {
-            if is_gen { w_i64_const(b, JS_UNDEF); }
+            if is_gen { cg_primitive(b, rt, JS_UNDEF); }
             else { w_local_get(b, 4); }
         } else if c == IR_ARG_GET {
             if is_fast {
@@ -818,7 +857,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                     w_local_get(b, 2);
                     w_i64_load(b, op.a * 8);
                 w_else(b);
-                    w_i64_const(b, JS_UNDEF);
+                    cg_primitive(b, rt, JS_UNDEF);
                 w_end(b);
             }
         } else if c == IR_ARG_COUNT {
@@ -856,8 +895,8 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_end(b);
             w_local_get(b, T0);
         } else if c == IR_WITH_OBJECT {
-            w_local_tee(b, T0); w_i64_const(b, JS_NULL); w_i64_eq(b);
-            w_local_get(b, T0); w_i64_const(b, JS_UNDEF); w_i64_eq(b); w_i32_or(b);
+            w_local_tee(b, T0); cg_primitive(b, rt, JS_NULL); w_i64_eq(b);
+            w_local_get(b, T0); cg_primitive(b, rt, JS_UNDEF); w_i64_eq(b); w_i32_or(b);
             w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Invalid with receiver"); w_end(b);
             w_builtin_one(b, rt, BI_OBJ_CTOR, T0, S0);
         } else if c == IR_WITH_HAS {
@@ -865,7 +904,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             // consulting Symbol.unscopables. Both may invoke user code.
             w_local_set(b, T0);
             w_push_static_str_atom(b, wm, rt, m, op.a); w_local_get(b, T0); w_call(b, rt.fn_in);
-            w_i64_const(b, JS_TRUE); w_i64_eq(b);
+            cg_primitive(b, rt, JS_TRUE); w_i64_eq(b);
             w_if(b, WT_I32);
                 w_local_get(b, T0); w_i64_const(b, TAG_SYM | SYM_UNSCOPABLES); w_call(b, rt.fn_prop_get);
                 w_local_set(b, T1); w_is_objlike_local(b, T1);
@@ -945,7 +984,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             if i < f.ops_len && ir.ops[f.ops_start + i].code == IR_TO_BOOL {
                 i += 1;
             } else {
-                w_if(b, WT_I64); w_i64_const(b, JS_TRUE); w_else(b); w_i64_const(b, JS_FALSE); w_end(b);
+                w_if(b, WT_I64); cg_primitive(b, rt, JS_TRUE); w_else(b); cg_primitive(b, rt, JS_FALSE); w_end(b);
             }
         } else if c == IR_IN {
             w_call(b, rt.fn_in);
@@ -972,7 +1011,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_call(b, rt.fn_to_num); w_call(b, rt.fn_box_f64);
         } else if c == IR_NOT {
             w_call(b, rt.fn_to_bool);
-            w_if(b, WT_I64); w_i64_const(b, JS_FALSE); w_else(b); w_i64_const(b, JS_TRUE); w_end(b);
+            w_if(b, WT_I64); cg_primitive(b, rt, JS_FALSE); w_else(b); cg_primitive(b, rt, JS_TRUE); w_end(b);
         } else if c == IR_BITNOT {
             w_i32_const(b, 1); w_call(b, rt.fn_to_prim); w_local_set(b, T0);
             w_has_tag_local(b, T0, TAG_BIG);
@@ -993,12 +1032,12 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_call(b, rt.fn_to_bool);
         } else if c == IR_IS_NULLISH {
             w_local_tee(b, T0);
-            w_i64_const(b, JS_UNDEF); w_i64_eq(b);
+            cg_primitive(b, rt, JS_UNDEF); w_i64_eq(b);
             w_local_get(b, T0);
-            w_i64_const(b, JS_NULL); w_i64_eq(b);
+            cg_primitive(b, rt, JS_NULL); w_i64_eq(b);
             w_i32_or(b);
         } else if c == IR_IS_UNDEF {
-            w_i64_const(b, JS_UNDEF);
+            cg_primitive(b, rt, JS_UNDEF);
             w_i64_eq(b);
         } else if c == IR_TO_STR {
             rx_string(b, wm, rt, m, T0); w_local_get(b, T0);
@@ -1048,7 +1087,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                     w_i32_const(b, op.b); w_call(b, rt.fn_new_arr);
                     for k in op.b {
                         let atom = ir.template_atoms[op.a + k * 2 + part];
-                        if atom < 0 { w_i64_const(b, JS_UNDEF); }
+                        if atom < 0 { cg_primitive(b, rt, JS_UNDEF); }
                         else { w_push_static_str_atom(b, wm, rt, m, atom); }
                         w_call(b, rt.fn_arr_push);
                     }
@@ -1103,14 +1142,14 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             // A proxy or getter may have deleted the binding by now.
             w_local_set(b, T0);
             w_push_static_str_atom(b, wm, rt, m, op.a); w_local_get(b, T0); w_call(b, rt.fn_in);
-            w_i64_const(b, JS_TRUE); w_i64_eq(b);
+            cg_primitive(b, rt, JS_TRUE); w_i64_eq(b);
             w_if(b, WT_I64);
                 w_local_get(b, T0); w_push_static_str_atom(b, wm, rt, m, op.a); w_call(b, rt.fn_prop_get);
             w_else(b);
                 if f.is_strict {
                     w_i32_const(b, 2); w_push_static_str_atom(b, wm, rt, m, op.a); w_call(b, rt.fn_throw_err);
                 }
-                w_i64_const(b, JS_UNDEF);
+                cg_primitive(b, rt, JS_UNDEF);
             w_end(b);
         } else if c == IR_PROP_GET {
             let shaped = cg_record_access(b, rt, op.a, T0, T1, S0, false);
@@ -1134,7 +1173,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             if op.c != 0 {
                 cg_key(b, wm, rt, m, op.a, js_loc_base); w_local_get(b, T0); w_call(b, rt.fn_in);
                 if op.b != 0 {
-                    w_i64_const(b, JS_FALSE); w_i64_eq(b);
+                    cg_primitive(b, rt, JS_FALSE); w_i64_eq(b);
                     w_if(b, WT_VOID); w_i32_const(b, 2); cg_key(b, wm, rt, m, op.a, js_loc_base); w_call(b, rt.fn_throw_err); w_end(b);
                 } else { w_drop(b); }
             }
@@ -1148,7 +1187,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             if c == IR_PROP_DEL { w_push_static_str_atom(b, wm, rt, m, op.a); }
             w_call(b, rt.fn_prop_del);
             if ir.funcs[fid].is_strict {
-                w_local_tee(b, T0); w_i64_const(b, JS_FALSE); w_i64_eq(b);
+                w_local_tee(b, T0); cg_primitive(b, rt, JS_FALSE); w_i64_eq(b);
                 w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Cannot delete property"); w_end(b);
                 w_local_get(b, T0);
             }
@@ -1217,7 +1256,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_local_tee(b, S2);
             w_i32_eqz(b);
             w_if(b, WT_VOID);
-                w_local_get(b, S1); w_local_get(b, T1); w_i64_const(b, JS_UNDEF);
+                w_local_get(b, S1); w_local_get(b, T1); cg_primitive(b, rt, JS_UNDEF);
                 w_i32_const(b, if op.b == 2 { PDF_ACCESSOR } else if op.b == 1 { PDF_ACCESSOR | PDF_CONFIG } else { PDF_ACCESSOR | PDF_ENUM | PDF_CONFIG });
                 w_call(b, rt.fn_prop_def_raw);
                 w_local_get(b, S1); w_local_get(b, T1);
@@ -1225,7 +1264,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_local_set(b, S2);
             w_end(b);
             if op.b == 2 {
-                w_local_get(b, S2); w_i64_load(b, if op.a == 0 { 16 } else { 24 }); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
+                w_local_get(b, S2); w_i64_load(b, if op.a == 0 { 16 } else { 24 }); cg_primitive(b, rt, JS_UNDEF); w_i64_ne(b);
                 w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Duplicate private accessor"); w_end(b);
             }
             if op.b != 2 {
@@ -1233,7 +1272,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Cannot redefine accessor"); w_end(b);
                 w_local_get(b, S2); w_i32_load(b, 32); w_i32_const(b, PDF_ACCESSOR); w_i32_and(b); w_i32_eqz(b);
                 w_if(b, WT_VOID);
-                    for i in 3 { w_local_get(b, S2); w_i64_const(b, JS_UNDEF); w_i64_store(b, 8 + 8*i); }
+                    for i in 3 { w_local_get(b, S2); cg_primitive(b, rt, JS_UNDEF); w_i64_store(b, 8 + 8*i); }
                 w_end(b);
                 w_local_get(b, S2); w_i32_const(b, if op.b == 1 { PDF_ACCESSOR | PDF_CONFIG } else { PDF_ACCESSOR | PDF_ENUM | PDF_CONFIG }); w_i32_store(b, 32);
             }
@@ -1247,13 +1286,13 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             }
             w_local_get(b, T0);
         } else if c == IR_OBJ_SPREAD {
-            w_i64_const(b, JS_UNDEF); w_i32_const(b, 0); w_call(b, rt.fn_copy_properties);
+            cg_primitive(b, rt, JS_UNDEF); w_i32_const(b, 0); w_call(b, rt.fn_copy_properties);
         } else if c == IR_SET_PROTO {
             w_local_set(b, T1); // proto
             w_local_set(b, T0); // obj
             w_is_objlike_local(b, T0);
             w_if(b, WT_VOID);
-                w_local_get(b, T1); w_i64_const(b, JS_NULL); w_i64_eq(b);
+                w_local_get(b, T1); cg_primitive(b, rt, JS_NULL); w_i64_eq(b);
                 w_if(b, WT_VOID);
                     w_local_get(b, T0); w_i32_wrap_i64(b); w_i32_const(b, 0); w_i32_store(b, 4);
                 w_else(b);
@@ -1269,11 +1308,11 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         } else if c == IR_SET_RECEIVER {
             cg_spill_args(b, rt, 4, S0, T0);
             w_local_get(b, S0); w_i32_const(b, 32); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
-            w_i32_const(b, BI_REFLECT_SET); w_i64_const(b, JS_UNDEF);
-            w_local_get(b, S0); w_i32_const(b, 4); w_i64_const(b, JS_UNDEF); w_call(b, rt.fn_call_builtin);
+            w_i32_const(b, BI_REFLECT_SET); cg_primitive(b, rt, JS_UNDEF);
+            w_local_get(b, S0); w_i32_const(b, 4); cg_primitive(b, rt, JS_UNDEF); w_call(b, rt.fn_call_builtin);
             w_local_get(b, S0); w_global_set(b, rt.g_arg_sp);
             if op.a != 0 {
-                w_i64_const(b, JS_FALSE); w_i64_eq(b);
+                cg_primitive(b, rt, JS_FALSE); w_i64_eq(b);
                 w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Super property assignment rejected"); w_end(b);
             } else { w_drop(b); }
             w_local_get(b, S0); w_i64_load(b, 16);
@@ -1286,7 +1325,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_local_get(b, T0); w_i32_wrap_i64(b); w_i32_load(b, 4); w_local_set(b, S1);
                 w_prototype_value(b, S1);
             w_else(b);
-                w_i64_const(b, JS_NULL);
+                cg_primitive(b, rt, JS_NULL);
             w_end(b);
         } else if c == IR_RESOURCE_BEGIN || c == IR_RESOURCE_ADD || c == IR_RESOURCE_END {
             let count = if c == IR_RESOURCE_BEGIN { 0 } else if c == IR_RESOURCE_ADD { 1 } else { 2 };
@@ -1295,8 +1334,8 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             if count > 0 { w_local_set(b, T1); }
             w_local_get(b, S0); w_i32_const(b, count * 8); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
             w_i32_const(b, bi);
-            if count > 0 { w_local_get(b, T1); } else { w_i64_const(b, JS_UNDEF); }
-            w_local_get(b, S0); w_i32_const(b, count); w_i64_const(b, JS_UNDEF); w_call(b, rt.fn_stack);
+            if count > 0 { w_local_get(b, T1); } else { cg_primitive(b, rt, JS_UNDEF); }
+            w_local_get(b, S0); w_i32_const(b, count); cg_primitive(b, rt, JS_UNDEF); w_call(b, rt.fn_stack);
             w_local_get(b, S0); w_global_set(b, rt.g_arg_sp);
         } else if c == IR_ENUM_BEGIN {
             w_call(b, rt.fn_enum_begin);
@@ -1317,10 +1356,10 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             }
             w_has_method(b, wm, rt, m, T1);
             w_if(b, WT_I64);
-                w_local_get(b, T1); w_local_get(b, T0); w_global_get(b, rt.g_arg_sp); w_i32_const(b, 0); w_i64_const(b, JS_UNDEF);
+                w_local_get(b, T1); w_local_get(b, T0); w_global_get(b, rt.g_arg_sp); w_i32_const(b, 0); cg_primitive(b, rt, JS_UNDEF);
                 w_call(b, rt.fn_call);
             w_else(b);
-                w_type_error(b, wm, rt, m, "Value is not iterable"); w_i64_const(b, JS_UNDEF);
+                w_type_error(b, wm, rt, m, "Value is not iterable"); cg_primitive(b, rt, JS_UNDEF);
             w_end(b);
             w_local_set(b, T0); w_is_objlike_local(b, T0); w_i32_eqz(b);
             w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Iterator must be an object"); w_end(b);
@@ -1358,8 +1397,8 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 let base = js_loc_base + op.a - 1;
                 w_is_objlike_local(b, T0);
                 w_if(b, WT_VOID);
-                    w_local_get(b, base); w_i64_const(b, JS_NULL); w_i64_ne(b);
-                    w_local_get(b, base); w_i64_const(b, JS_UNDEF); w_i64_ne(b); w_i32_and(b);
+                    w_local_get(b, base); cg_primitive(b, rt, JS_NULL); w_i64_ne(b);
+                    w_local_get(b, base); cg_primitive(b, rt, JS_UNDEF); w_i64_ne(b); w_i32_and(b);
                     w_if(b, WT_VOID); w_property_key(b, rt, T0); w_end(b);
                 w_end(b);
             }
@@ -1368,7 +1407,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_global_get(b, rt.g_agent); w_if(b, WT_I64);
                 w_global_get(b, rt.g_agent); w_call(b, rt.fn_promise_new); w_local_tee(b, T0); w_i64_store(b, 32);
                 w_local_get(b, T0);
-            w_else(b); w_i64_const(b, JS_UNDEF); w_end(b);
+            w_else(b); cg_primitive(b, rt, JS_UNDEF); w_end(b);
         } else if c == IR_EVAL_ENV {
             w_i32_const(b, 0); w_call(b, rt.fn_new_obj);
             w_local_tee(b, T0); w_i32_wrap_i64(b); w_i32_const(b, OF_EVAL_ENV); w_i32_store(b, 20);
@@ -1378,7 +1417,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_has_tag_local(b, T0, TAG_OBJ);
             w_if(b, WT_VOID);
                 w_local_get(b, T0); w_i32_wrap_i64(b); w_i32_load(b, 20); w_i32_const(b, OF_EVAL_ENV); w_i32_and(b);
-                w_if(b, WT_VOID); w_i64_const(b, JS_UNDEF); w_local_set(b, T0); w_end(b);
+                w_if(b, WT_VOID); cg_primitive(b, rt, JS_UNDEF); w_local_set(b, T0); w_end(b);
             w_end(b);
             w_local_get(b, T0);
         } else if c == IR_SCRIPT_LEXICAL {
@@ -1393,7 +1432,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                     w_i32_const(b, 4); w_push_static_str(b, wm, rt, m, "Restricted global declaration"); w_call(b, rt.fn_throw_err);
                 w_end(b);
             } else {
-                w_global_get(b, rt.g_script_scope); w_push_static_str_atom(b, wm, rt, m, op.a); w_i64_const(b, JS_TDZ);
+                w_global_get(b, rt.g_script_scope); w_push_static_str_atom(b, wm, rt, m, op.a); cg_primitive(b, rt, JS_TDZ);
                 w_i32_const(b, if op.b == 1 { 0 } else { PDF_WRITABLE }); w_call(b, rt.fn_prop_def_raw);
             }
         } else if c == IR_EVAL_DECLARE {
@@ -1430,7 +1469,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 }
                 w_if(b, WT_VOID);
                     w_local_get(b, S0); w_push_static_str_atom(b, wm, rt, m, op.a);
-                    w_i64_const(b, JS_UNDEF); w_i32_const(b, if op.c == 0 { PDF_DEFAULT } else { PDF_WRITABLE | PDF_ENUM });
+                    cg_primitive(b, rt, JS_UNDEF); w_i32_const(b, if op.c == 0 { PDF_DEFAULT } else { PDF_WRITABLE | PDF_ENUM });
                     w_call(b, rt.fn_prop_def_raw);
                 w_end(b);
             }
@@ -1532,16 +1571,16 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                     w_local_get(b, S0); w_i32_load(b, 48); w_i32_load(b, 24); w_i32_const(b, op.a); w_i32_eq(b);
                     w_if(b, WT_I64);
                         w_local_get(b, S0); w_i32_load(b, 28); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
-                    w_else(b); w_i64_const(b, JS_UNDEF); w_end(b);
-                w_else(b); w_i64_const(b, JS_UNDEF); w_end(b);
-            w_else(b); w_i64_const(b, JS_UNDEF); w_end(b);
+                    w_else(b); cg_primitive(b, rt, JS_UNDEF); w_end(b);
+                w_else(b); cg_primitive(b, rt, JS_UNDEF); w_end(b);
+            w_else(b); cg_primitive(b, rt, JS_UNDEF); w_end(b);
         } else if c == IR_BOUND_ARGS {
             w_i32_wrap_i64(b); w_i32_load(b, 48); w_i64_extend_i32_u(b); w_i64_const(b, TAG_ARR); w_i64_or(b);
         } else if c == IR_SOURCE_LIST {
             w_local_set(b, T0);
             if op.a != 0 {
-                w_local_get(b, T0); w_i64_const(b, JS_NULL); w_i64_eq(b);
-                w_local_get(b, T0); w_i64_const(b, JS_UNDEF); w_i64_eq(b); w_i32_or(b);
+                w_local_get(b, T0); cg_primitive(b, rt, JS_NULL); w_i64_eq(b);
+                w_local_get(b, T0); cg_primitive(b, rt, JS_UNDEF); w_i64_eq(b); w_i32_or(b);
                 w_if(b, WT_VOID);
                     w_i32_const(b, 0); w_call(b, rt.fn_new_arr); w_local_set(b, T0);
                 w_end(b);
@@ -1576,7 +1615,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             } else {
                 w_i32_const(b, op.a); w_i32_gt_u(b);
                 w_if(b, WT_I64); w_local_get(b, S0); w_i32_load(b, 32); w_i64_load(b, op.a * 8);
-                w_else(b); w_i64_const(b, JS_UNDEF); w_end(b);
+                w_else(b); cg_primitive(b, rt, JS_UNDEF); w_end(b);
             }
         } else if c == IR_SOURCE_PROTO {
             // CreateDynamicFunction parses before reading the prototype.
@@ -1620,10 +1659,10 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_else(b); w_i32_const(b, 0); w_end(b);
             w_if(b, WT_I64);
                 w_i32_const(b, BI_AGENT_LINKED); w_local_get(b, T1);
-                w_local_get(b, S0); w_i32_const(b, count); w_i64_const(b, JS_UNDEF); w_call(b, rt.fn_call_builtin);
+                w_local_get(b, S0); w_i32_const(b, count); cg_primitive(b, rt, JS_UNDEF); w_call(b, rt.fn_call_builtin);
             w_else(b);
                 w_local_get(b, T0); w_local_get(b, T1); w_local_get(b, S0);
-                w_i32_const(b, 1); w_i64_const(b, JS_UNDEF); w_call(b, rt.fn_call);
+                w_i32_const(b, 1); cg_primitive(b, rt, JS_UNDEF); w_call(b, rt.fn_call);
             w_end(b);
             w_local_get(b, S0); w_global_set(b, rt.g_arg_sp);
         } else if c == IR_DECORATE || c == IR_INITIALIZERS {
@@ -1631,7 +1670,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             let bi = if c == IR_DECORATE { BI_DECORATE } else if op.a == 1 { BI_RUN_TRANSFORMS } else { BI_RUN_EXTRAS };
             cg_spill_args(b, rt, count, S0, T0);
             w_local_get(b, S0); w_i32_const(b, count * 8); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
-            w_i32_const(b, bi); w_i64_const(b, JS_UNDEF); w_local_get(b, S0); w_i32_const(b, count); w_i64_const(b, JS_UNDEF);
+            w_i32_const(b, bi); cg_primitive(b, rt, JS_UNDEF); w_local_get(b, S0); w_i32_const(b, count); cg_primitive(b, rt, JS_UNDEF);
             w_call(b, rt.fn_call_builtin); w_local_get(b, S0); w_global_set(b, rt.g_arg_sp);
         } else if c == IR_SET_FIELD_KEY {
             let ctor = ir.funcs[op.c];
@@ -1724,7 +1763,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_i32_wrap_i64(b); w_local_tee(b, S0); w_i32_load(b, 32);
                 w_local_get(b, S0); w_i32_load(b, 24);
             }
-            w_i64_const(b, JS_UNDEF);
+            cg_primitive(b, rt, JS_UNDEF);
             w_trace_leave(b, rt); w_return_call(b, rt.fn_call);
         } else if c == IR_CALL {
             let argc = op.a;
@@ -1757,7 +1796,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                     w_local_get(b, T1);                    // this_val
                     for ak in target_k {
                         if ak < argc { w_local_get(b, T2 + ak); }
-                        else { w_i64_const(b, JS_UNDEF); }
+                        else { cg_primitive(b, rt, JS_UNDEF); }
                     }
                     w_call(b, rt.js_fast_funcs[hint_fid]);
                 w_else(b);
@@ -1768,7 +1807,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                     if argc > 0 {
                         w_local_get(b, S0); w_i32_const(b, argc * 8); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
                     }
-                    w_local_get(b, T0); w_local_get(b, T1); w_local_get(b, S0); w_i32_const(b, argc); w_i64_const(b, JS_UNDEF);
+                    w_local_get(b, T0); w_local_get(b, T1); w_local_get(b, S0); w_i32_const(b, argc); cg_primitive(b, rt, JS_UNDEF);
                     w_call(b, rt.fn_call);
                     if argc > 0 {
                         w_local_set(b, T2);
@@ -1776,6 +1815,8 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                         w_local_get(b, T2);
                     }
                 w_end(b);
+            } else if argc < rt.call_adapters.len && rt.call_adapters[argc] >= 0 {
+                w_call(b, rt.call_adapters[argc]);
             } else {
                 cg_spill_args(b, rt, argc, S0, T0);
                 w_local_set(b, T1); // this_val
@@ -1787,7 +1828,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_local_get(b, T1);
                 w_local_get(b, S0);
                 w_i32_const(b, argc);
-                w_i64_const(b, JS_UNDEF);
+                cg_primitive(b, rt, JS_UNDEF);
                 w_call(b, rt.fn_call);
                 if argc > 0 {
                     w_local_set(b, T2);
@@ -1796,7 +1837,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 }
             }
         } else if c == IR_CALL_SPREAD {
-            w_i64_const(b, JS_UNDEF);
+            cg_primitive(b, rt, JS_UNDEF);
             w_call(b, rt.fn_call_spread);
         } else if c == IR_NEW {
             let argc = op.a;
@@ -1806,7 +1847,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_local_get(b, S0); w_i32_const(b, argc * 8); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
             }
             w_local_get(b, T0);
-            w_i64_const(b, JS_UNDEF);
+            cg_primitive(b, rt, JS_UNDEF);
             w_local_get(b, S0);
             w_i32_const(b, argc);
             w_local_get(b, T0);
@@ -1819,7 +1860,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         } else if c == IR_NEW_SPREAD {
             w_local_set(b, T1); // args_arr
             w_local_tee(b, T0); // callee
-            w_i64_const(b, JS_UNDEF);
+            cg_primitive(b, rt, JS_UNDEF);
             w_local_get(b, T1);
             w_local_get(b, T0);
             w_call(b, rt.fn_new_spread);
@@ -1834,7 +1875,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_local_get(b, S0); w_i32_const(b, argc * 8); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
             }
             w_local_get(b, T0);
-            w_i64_const(b, JS_UNDEF);
+            cg_primitive(b, rt, JS_UNDEF);
             w_local_get(b, S0);
             w_i32_const(b, argc);
             w_local_get(b, T1);
@@ -1850,7 +1891,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_local_set(b, T1); // new_target
             w_local_set(b, T0); // super_ctor
             w_local_get(b, T0);
-            w_i64_const(b, JS_UNDEF);
+            cg_primitive(b, rt, JS_UNDEF);
             w_local_get(b, T2);
             w_local_get(b, T1);
             w_call(b, rt.fn_new_spread);
@@ -1879,7 +1920,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_i32_const(b, nl_ptr + 8); w_i32_const(b, 1); w_call(b, rt.fn_write_bytes);
                 w_local_get(b, S0); w_global_set(b, rt.g_arg_sp);
             }
-            w_i64_const(b, JS_UNDEF);
+            cg_primitive(b, rt, JS_UNDEF);
         } else if c == IR_BLOCK {
             w_block(b, WT_VOID);
         } else if c == IR_LOOP {
@@ -1932,7 +1973,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_local_tee(b, T0);
                 if f.this_cell >= 0 { w_local_get(b, js_loc_base + f.this_cell); w_i32_wrap_i64(b); w_i64_load(b, 0); }
                 else { w_local_get(b, js_loc_base + f.derived_this); }
-                w_local_get(b, T0); w_i64_const(b, JS_UNDEF); w_i64_ne(b); w_select(b);
+                w_local_get(b, T0); cg_primitive(b, rt, JS_UNDEF); w_i64_ne(b); w_select(b);
             }
             w_trace_leave(b, rt); w_return(b);
         } else if c == IR_AWAIT {
@@ -1946,7 +1987,9 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     }
 
     if is_gen { w_end(b); w_end(b); }
-    w_trace_leave(b, rt); w_i64_const(b, JS_UNDEF); w_return(b);
+    if is_gen || f.ops_len == 0 || ir.ops[f.ops_start + f.ops_len - 1].code != IR_RETURN {
+        w_trace_leave(b, rt); cg_primitive(b, rt, JS_UNDEF); w_return(b);
+    }
     w_end(b); w_unreachable(b); w_end(b);
     w_trace_leave(b, rt); w_throw(b, rt.tag_js_exn);
     let target_fidx = if is_fast { rt.js_fast_funcs[fid] } else { rt.js_wasm_funcs[fid] };
@@ -2168,6 +2211,10 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.tag_js_exn = wm_add_tag(wm, rt.ty_exn_tag);
 
     // 4. Register runtime globals.
+    rt.g_primitive_base = wm.globals.len;
+    for i in JS_TDZ - JS_UNDEF + 1 {
+        wm_add_global_i64(wm, false, JS_UNDEF + i);
+    }
     if ir.unit_count > 0 {
         rt.has_defer = ir.has_defer;
         rt.g_module_active = wm_add_global_i32(wm, true, 0);
@@ -2444,6 +2491,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_collect_iter = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_iter_to_arr = wm_reserve_func(wm, rt.ty_i64_i64);
     rt.fn_arr_spread = wm_reserve_func(wm, rt.ty_i64_i64_i64);
+    rt.fn_own_attributes = wm_reserve_func(wm, rt.ty_i64_i64_i32);
     rt.fn_enum_begin = wm_reserve_func(wm, rt.ty_i64_i64);
     rt.fn_enum_next = wm_reserve_func(wm, rt.ty_i64_i64);
     rt.fn_copy_properties = wm_reserve_func(wm, rt.ty_i64_i64_i64_i32_i64);
@@ -2610,12 +2658,41 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     let ty_fast3 = wm_add_type(wm, p_fast3[..], p_i64[..]);
     let ty_fast4 = wm_add_type(wm, p_fast4[..], p_i64[..]);
 
-    // Reserve O(1) inline global property slot cache globals for all atoms read via IR_GLOBAL_GET!
-    rt.atom_glob_cache.resize(m.atoms.len, -1);
+    // Each global name shares a checked slot lookup. Only functions with
+    // a potential direct caller need a second, register-argument entry.
+    rt.atom_glob_cache.resize(m.atoms.len, GlobalSlot {});
+    var direct: bool[>..] = [];
+    direct.resize(ir.funcs.len, false);
+    var calls: i64[5] = [0, 0, 0, 0, 0];
     for op in ir.ops {
-        if rt.g_script_scope < 0 && op.code == IR_GLOBAL_GET && op.a >= 0 && op.a < rt.atom_glob_cache.len && rt.atom_glob_cache[op.a] < 0 {
-            rt.atom_glob_cache[op.a] = wm_add_global_i32(wm, true, -1);
+        if rt.g_script_scope < 0 && op.code == IR_GLOBAL_GET {
+            rt.atom_glob_cache[op.a].reads += 1;
         }
+        if op.code == IR_GLOBAL_DECL { rt.atom_glob_cache[op.a].declared = true; }
+        if op.code == IR_CALL {
+            if op.b > 0 && op.b < direct.len { direct[op.b] = true; }
+            else if op.a <= 4 { calls[op.a] += 1; }
+        }
+    }
+    for atom in rt.atom_glob_cache.len {
+        let slot = rt.atom_glob_cache[atom];
+        if slot.reads == 0 { continue; }
+        let cache = wm_add_global_i32(wm, true, -1);
+        rt.atom_glob_cache[atom].cache = cache;
+        // Keep script-local globals inline for recursive direct calls.
+        if slot.reads > 1 && !slot.declared {
+            let reader = wm_reserve_func(wm, ty_void_i64);
+            let key = TAG_STR | rt_static_str_atom(wm, rt, m, atom);
+            var body: u8[>..] = [];
+            cg_global_read(body, rt, key, cache, 0);
+            wm_set_func_body(wm, reader, 1, 0, 0, body[..]);
+            rt.atom_glob_cache[atom].reader = reader;
+        }
+    }
+    for argc in 5 {
+        var adapter: i64 = -1;
+        if calls[argc] >= 3 { adapter = cg_call_adapter(wm, rt, argc); }
+        rt.call_adapters.push(adapter);
     }
 
     for fid in ir.funcs.len {
@@ -2623,7 +2700,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
         let slot = wm_add_table_func(wm, fidx);
         rt.js_wasm_funcs.push(fidx);
         rt.js_table_slots.push(slot);
-        let fk = cg_analyze_fast_arity(ir, fid);
+        let fk = if direct[fid] { cg_analyze_fast_arity(ir, fid) } else { -1 };
         if fk >= 0 {
             let fty = if fk == 0 { ty_fast0 } else if fk == 1 { ty_fast1 } else if fk == 2 { ty_fast2 } else if fk == 3 { ty_fast3 } else { ty_fast4 };
             let ff = wm_reserve_func(wm, fty);
@@ -2636,6 +2713,15 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     }
 
     cg_function_sources(wm, rt, m, ir);
+
+    // Generic entries can share frame bookkeeping. Keep the prologue
+    // inline on direct calls and for sites with special caller semantics.
+    if ir.funcs.len > 2 {
+        rt.fn_trace_enter = wm_reserve_func(wm, ty_i32_void);
+        var trace: u8[>..] = [];
+        cg_trace_enter(trace, wm, rt, m, -1, false, 0);
+        wm_set_func_body(wm, rt.fn_trace_enter, 0, 0, 0, trace[..]);
+    }
 
     // 6. Exports.
     wm_add_export(wm, "memory", DESC_MEM, 0);

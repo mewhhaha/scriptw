@@ -67,6 +67,9 @@ struct FuncResolve {
     super_this_uv: i64 = -1,
     super_ctor: bool = false,
     local_count: i64 = 0,
+    binding_start: i64 = 0,
+    binding_count: i64 = 0,
+    upval_head: i64 = -1,
     upval_start: i64 = 0,
     upval_len: i64 = 0,
     this_binding: i64 = -1,
@@ -77,6 +80,7 @@ struct FuncResolve {
 }
 
 struct ScopeEntry {
+    previous: i64 = -1,
     atom: i64 = -1,
     binding_id: i64 = -1,
     scope_depth: i64 = 0,
@@ -119,9 +123,12 @@ root struct Res {
     class_inner: i64[>..] = [],
     class_name_binding: i64[>..] = [],
     // Resolver stack state.
+    visible: i64[>..] = [],
     env_stack: ScopeEntry[>..<] = [],
-    // Per-function upvalue workspace (upval_func_ids[i], upval_specs[i]) flattened at end.
-    uv_func: i64[>..] = [],
+    binding_ids: i64[>..] = [],
+    // A child's captures can add captures to ancestors during resolution.
+    // Link them per function, then flatten once in original slot order.
+    uv_prev: i64[>..] = [],
     uv_spec: UpvalueSpec[>..] = [],
 }
 
@@ -145,10 +152,32 @@ fn res_add_binding(r: Res&, atom: i64, kind: i64, func_id: i64, is_const: bool, 
 }
 
 fn res_push_scope_binding(r: Res&, atom: i64, bid: i64, depth: i64, func_id: i64) {
-    r.env_stack.push(ScopeEntry { atom: atom, binding_id: bid, scope_depth: depth, func_id: func_id });
+    var previous: i64 = -1;
+    if atom >= 0 {
+        if atom >= r.visible.len { r.visible.resize(atom + 1, -1); }
+        previous = r.visible[atom];
+        r.visible[atom] = r.env_stack.len;
+    }
+    r.env_stack.push(ScopeEntry { previous: previous, atom: atom, binding_id: bid, scope_depth: depth, func_id: func_id });
+}
+
+// Resolve ordinary names by atom. Keep the stack for enumeration,
+// private names and the relative positions of with environments.
+fn res_leave_scope(r: Res&, mark: i64) {
+    while r.env_stack.len > mark {
+        let item = r.env_stack[r.env_stack.len - 1];
+        if item.atom >= 0 { r.visible[item.atom] = item.previous; }
+        r.env_stack.pop();
+    }
 }
 
 fn res_lookup_in_scope(r: const Res&, atom: i64, min_depth: i64, func_id: i64) -> i64 {
+    if atom >= 0 {
+        if atom >= r.visible.len || r.visible[atom] < 0 { return -1; }
+        let e = r.env_stack[r.visible[atom]];
+        if e.func_id != func_id || e.scope_depth < min_depth { return -1; }
+        return e.binding_id;
+    }
     var i = r.env_stack.len - 1;
     while i >= 0 {
         let e = r.env_stack[i];
@@ -160,6 +189,10 @@ fn res_lookup_in_scope(r: const Res&, atom: i64, min_depth: i64, func_id: i64) -
 }
 
 fn res_lookup_any(r: const Res&, atom: i64) -> i64 {
+    if atom >= 0 {
+        if atom >= r.visible.len || r.visible[atom] < 0 { return -1; }
+        return r.env_stack[r.visible[atom]].binding_id;
+    }
     var i = r.env_stack.len - 1;
     while i >= 0 {
         if r.env_stack[i].atom == atom { return r.env_stack[i].binding_id; }
@@ -168,18 +201,26 @@ fn res_lookup_any(r: const Res&, atom: i64) -> i64 {
     return -1;
 }
 
+fn res_add_upval(r: Res&, fid: i64, spec: UpvalueSpec) -> i64 {
+    let index = r.funcs[fid].upval_len;
+    r.uv_prev.push(r.funcs[fid].upval_head);
+    r.funcs[fid].upval_head = r.uv_spec.len;
+    r.funcs[fid].upval_len += 1;
+    r.uv_spec.push(spec);
+    return index;
+}
+
 // Ensure `func_id` captures `bid` through every intervening parent function, returning upvalue index in `func_id`.
 recursive fn res_ensure_upval(r: Res&, func_id: i64, bid: i64) -> i64 {
     let owner = r.bindings[bid].func_id;
     if owner == func_id { return -1; }
     r.bindings[bid].captured = true;
-    // Check if already captured in func_id.
-    var existing_idx: i64 = 0;
-    for i in r.uv_func.len {
-        if r.uv_func[i] == func_id {
-            if r.uv_spec[i].binding_id == bid { return existing_idx; }
-            existing_idx += 1;
-        }
+    var slot = r.funcs[func_id].upval_len;
+    var link = r.funcs[func_id].upval_head;
+    while link >= 0 {
+        slot -= 1;
+        if r.uv_spec[link].binding_id == bid { return slot; }
+        link = r.uv_prev[link];
     }
     let parent = r.funcs[func_id].parent_func;
     var from_local = false;
@@ -191,9 +232,7 @@ recursive fn res_ensure_upval(r: Res&, func_id: i64, bid: i64) -> i64 {
         from_local = false;
         parent_idx = res_ensure_upval(r, parent, bid);
     }
-    r.uv_func.push(func_id);
-    r.uv_spec.push(UpvalueSpec { binding_id: bid, from_local: from_local, parent_idx: parent_idx });
-    return existing_idx;
+    return res_add_upval(r, func_id, UpvalueSpec { binding_id: bid, from_local: from_local, parent_idx: parent_idx });
 }
 
 // Only object environments inside the nearest lexical declaration can
@@ -464,7 +503,7 @@ fn res_eval_declarations(r: Res&, a: const Ast&, fid: i64, mark: i64) {
             r.bindings[bid].eval_upval = up;
         }
     }
-    r.env_stack.resize(mark, ScopeEntry {});
+    res_leave_scope(r, mark);
 }
 
 recursive fn res_func(r: Res&, a: const Ast&, ast_fid: i64, parent_func: i64) {
@@ -561,7 +600,7 @@ recursive fn res_func(r: Res&, a: const Ast&, ast_fid: i64, parent_func: i64) {
             r.bindings[bid].captured = true;
         }
     }
-    r.env_stack.resize(mark, ScopeEntry {});
+    res_leave_scope(r, mark);
 }
 
 recursive fn res_class(r: Res&, a: const Ast&, cid: i64, func_id: i64, depth: i64) {
@@ -632,7 +671,7 @@ recursive fn res_class(r: Res&, a: const Ast&, cid: i64, func_id: i64, depth: i6
         }
     }
     r.funcs[func_id].is_strict = outer_strict;
-    r.env_stack.resize(mark, ScopeEntry {});
+    res_leave_scope(r, mark);
 }
 
 fn res_capture_lexical_this(r: Res&, a: const Ast&, func_id: i64) -> i64, i64 {
@@ -667,11 +706,7 @@ recursive fn res_template_site(r: Res&, a: const Ast&, fid: i64) -> i64 {
         parent = res_template_site(r, a, r.funcs[fid].parent_func);
         if parent < 0 { return -1; }
     }
-    var index: i64 = 0;
-    for owner in r.uv_func { if owner == fid { index += 1; } }
-    r.uv_func.push(fid);
-    r.uv_spec.push(UpvalueSpec { from_local: false, parent_idx: parent });
-    return index;
+    return res_add_upval(r, fid, UpvalueSpec { from_local: false, parent_idx: parent });
 }
 
 recursive fn res_source_variants(r: Res&, a: const Ast&, e: ExprNode, func_id: i64) {
@@ -696,10 +731,14 @@ recursive fn res_source_variants(r: Res&, a: const Ast&, e: ExprNode, func_id: i
             if !a.realm_scripts && !variant.foreign && e.source_kind != SOURCE_SHADOW && !a.is_module &&
                top.func_id == 0 && top.scope_depth == 0 { break; }
             r.hidden.push(top);
-            r.env_stack.pop();
+            res_leave_scope(r, r.env_stack.len - 1);
         }
         res_func(r, a, variant.fid, func_id);
-        while r.hidden.len > mark { r.env_stack.push(r.hidden[r.hidden.len - 1]); r.hidden.pop(); }
+        while r.hidden.len > mark {
+            let item = r.hidden[r.hidden.len - 1];
+            res_push_scope_binding(r, item.atom, item.binding_id, item.scope_depth, item.func_id);
+            r.hidden.pop();
+        }
         r.with_depth = with_depth;
     }
 }
@@ -910,7 +949,7 @@ recursive fn res_stmt(r: Res&, a: const Ast&, sid: i64, func_id: i64, depth: i64
         // An empty parent still introduces a lexical boundary. The
         // stack length only measures bindings to pop on the way out.
         res_stmt_list(r, a, s.a, s.b, func_id, depth + 1);
-        r.env_stack.resize(mark, ScopeEntry {});
+        res_leave_scope(r, mark);
     } else if s.kind == STMT_EXPR || s.kind == STMT_RETURN || s.kind == STMT_THROW {
         if s.a >= 0 { res_expr(r, a, s.a, func_id); }
     } else if s.kind == STMT_VAR {
@@ -951,7 +990,7 @@ recursive fn res_stmt(r: Res&, a: const Ast&, sid: i64, func_id: i64, depth: i64
         if s.b >= 0 { res_expr(r, a, s.b, func_id); }
         if s.c >= 0 { res_expr(r, a, s.c, func_id); }
         res_stmt(r, a, s.d, func_id, nd);
-        r.env_stack.resize(mark, ScopeEntry {});
+        res_leave_scope(r, mark);
     } else if s.kind == STMT_FOR_IN || s.kind == STMT_FOR_OF {
         let mark = r.env_stack.len;
         let nd = depth + 1;
@@ -968,7 +1007,7 @@ recursive fn res_stmt(r: Res&, a: const Ast&, sid: i64, func_id: i64, depth: i64
         }
         res_expr(r, a, s.b, func_id);
         res_stmt(r, a, s.c, func_id, nd);
-        r.env_stack.resize(mark, ScopeEntry {});
+        res_leave_scope(r, mark);
     } else if s.kind == STMT_SWITCH {
         res_expr(r, a, s.a, func_id);
         let mark = r.env_stack.len;
@@ -983,7 +1022,7 @@ recursive fn res_stmt(r: Res&, a: const Ast&, sid: i64, func_id: i64, depth: i64
             if cs.test_expr >= 0 { res_expr(r, a, cs.test_expr, func_id); }
             for j in cs.stmts_len { res_stmt(r, a, a.ids[cs.stmts_start + j], func_id, nd); }
         }
-        r.env_stack.resize(mark, ScopeEntry {});
+        res_leave_scope(r, mark);
     } else if s.kind == STMT_TRY {
         res_stmt(r, a, s.a, func_id, depth);
         if s.c >= 0 {
@@ -994,7 +1033,7 @@ recursive fn res_stmt(r: Res&, a: const Ast&, sid: i64, func_id: i64, depth: i64
                 res_pat_defaults_and_assign(r, a, s.b, func_id, false);
             }
             res_stmt(r, a, s.c, func_id, nd);
-            r.env_stack.resize(mark, ScopeEntry {});
+            res_leave_scope(r, mark);
         }
         if s.d >= 0 { res_stmt(r, a, s.d, func_id, depth); }
     } else if s.kind == STMT_LABEL {
@@ -1012,7 +1051,7 @@ recursive fn res_stmt(r: Res&, a: const Ast&, sid: i64, func_id: i64, depth: i64
         r.with_depth += 1;
         res_stmt(r, a, s.b, func_id, depth + 1);
         r.with_depth -= 1;
-        r.env_stack.resize(mark, ScopeEntry {});
+        res_leave_scope(r, mark);
     } else if s.kind == STMT_EXPORT_DEFAULT {
         if (s.flags & SF_EXPORT_STMT) != 0 {
             res_stmt(r, a, s.a, func_id, depth);
@@ -1057,13 +1096,13 @@ fn resolve_program(a: const Ast&, r: Res&) {
     if a.eval_callbacks >= 0 { res_source_variants(r, a, a.exprs[a.eval_callbacks], 0); }
 
     // Module lexical environments are siblings, never nested in the entry module.
-    if a.is_module { r.env_stack.resize(0, ScopeEntry {}); }
+    if a.is_module { res_leave_scope(r, 0); }
     for unit in a.units {
         if unit.fid > 0 { res_func(r, a, unit.fid - 1, 0); }
     }
 
     if a.agent_entries.len > 0 {
-        r.env_stack.resize(0, ScopeEntry {});
+        res_leave_scope(r, 0);
         for fid in a.agent_entries {
             r.funcs[0].is_strict = false;
             res_func(r, a, fid, 0);
@@ -1075,15 +1114,30 @@ fn resolve_program(a: const Ast&, r: Res&) {
         for i in 4 { res_func(r, a, a.empty_constructors + i, 0); }
     }
 
-    // Flatten per-function upvalue specs into contiguous slices in r.upvals.
+    // Stable grouping preserves declaration and capture order even when
+    // resolution interleaves several functions. Keep binding IDs intact.
+    for binding in r.bindings { r.funcs[binding.func_id].binding_count += 1; }
+    r.binding_ids.resize(r.bindings.len, 0);
+    r.upvals.resize(r.uv_spec.len, UpvalueSpec {});
+    var bindings: i64 = 0;
+    var captures: i64 = 0;
     for fid in r.funcs.len {
-        let start = r.upvals.len;
-        for i in r.uv_func.len {
-            if r.uv_func[i] == fid {
-                r.upvals.push(r.uv_spec[i]);
-            }
+        let f = r.funcs[fid];
+        r.funcs[fid].binding_start = bindings;
+        bindings += f.binding_count;
+        r.funcs[fid].binding_count = 0;
+        r.funcs[fid].upval_start = captures;
+        captures += f.upval_len;
+        var link = f.upval_head;
+        for i in f.upval_len {
+            r.upvals[captures - 1 - i] = r.uv_spec[link];
+            link = r.uv_prev[link];
         }
-        r.funcs[fid].upval_start = start;
-        r.funcs[fid].upval_len = r.upvals.len - start;
+    }
+    for bid in r.bindings.len {
+        let fid = r.bindings[bid].func_id;
+        let f = r.funcs[fid];
+        r.binding_ids[f.binding_start + f.binding_count] = bid;
+        r.funcs[fid].binding_count += 1;
     }
 }

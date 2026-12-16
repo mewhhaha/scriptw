@@ -83,6 +83,8 @@ Use a file entry ending in `.mjs` or pass `--module`. The same option works for 
 python3 tests/test_react.py --dd ../dd --rounds 64
 ```
 
+For a paired comparison, add `--previous /path/to/other/build/bin/scriptw --build-rounds 5`. Both compilers must support the same embedding interface and preload flags. The check alternates build and request order, validates each response against Node, and reports median wall and CPU times. Repeated builds discard one warmup and renders discard the first request per route. Build CPU sums all child threads, including native compilation. Render CPU includes the in-process host callbacks.
+
 Pass `--worker /path/to/worker.js` for a bundle built elsewhere. The test compiles the entire worker, including React, React Router and the storefront, with DD's `src/dd_url.js` and `src/dd_web_runtime.js`. It checks Flight and HTML against Node with the same host, comparing status, content type, request counter and full body except displayed elapsed milliseconds. It executes native and portable WASI and a reusable native instance with linked UTF-8 codecs. Timings cover embedded calls, including serialization, with the first call per route excluded.
 
 This is a serial, in-process test. It uses a fixed session, in-memory KV and Memory fixtures, and a microtask scheduler for timers and async context. It does not exercise DD's HTTP server, persistent storage, concurrent requests, WebSockets or real timer delays.

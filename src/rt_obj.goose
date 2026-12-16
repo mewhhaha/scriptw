@@ -958,54 +958,46 @@ fn w_touch_module(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, ptr: i64
 // Return the entry address, or zero when absent.
 fn emit_rt_prop_find_own(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
-    // params: 0=obj_ptr, 1=key_val; locals i32: 2=props, 3=len, 4=i, 5=entry
+    // params: 0=obj_ptr, 1=key_val; locals i32: 2=remaining, 3=entry, 4=stored key
     w_local_get(b, 0); w_i32_eqz(b); w_if(b, WT_VOID); w_i32_const(b, 0); w_return(b); w_end(b);
     w_touch_module(b, wm, rt, m, 0, 1);
     w_local_get(b, 0); w_i32_load(b, 16); w_i32_const(b, PROP_INDEX_MIN); w_i32_ge_u(b);
     w_if(b, WT_VOID);
-        w_local_get(b, 0); w_local_get(b, 1); w_call(b, rt.fn_prop_bucket); w_i32_load(b, 0); w_local_tee(b, 5);
+        w_local_get(b, 0); w_local_get(b, 1); w_call(b, rt.fn_prop_bucket); w_i32_load(b, 0); w_local_tee(b, 3);
         w_if(b, WT_VOID);
-            w_local_get(b, 5); w_i32_load(b, 32); w_i32_const(b, PDF_DELETED); w_i32_and(b);
+            w_local_get(b, 3); w_i32_load(b, 32); w_i32_const(b, PDF_DELETED); w_i32_and(b);
             w_if(b, WT_VOID); w_i32_const(b, 0); w_return(b); w_end(b);
-            w_refresh_own_value(b, rt, 5);
+            w_refresh_own_value(b, rt, 3);
         w_end(b);
-        w_local_get(b, 5); w_return(b);
+        w_local_get(b, 3); w_return(b);
     w_end(b);
-    w_local_get(b, 0); w_i32_load(b, 8); w_local_set(b, 2);
-    w_local_get(b, 0); w_i32_load(b, 12); w_local_set(b, 3);
-    w_i32_const(b, 0); w_local_set(b, 4);
-    w_block(b, WT_VOID);
-    w_loop(b, WT_VOID);
-        w_local_get(b, 4); w_local_get(b, 3); w_i32_ge_u(b); w_br_if(b, 1);
-        w_local_get(b, 2); w_local_get(b, 4); w_i32_const(b, PROP_ENTRY_SIZE); w_i32_mul(b); w_i32_add(b);
-        w_local_tee(b, 5);
-        w_i32_load(b, 32); w_i32_const(b, PDF_DELETED); w_i32_and(b); w_i32_eqz(b);
-        w_if(b, WT_VOID);
-            // Own keys are normalized strings or symbols. Identity covers
-            // symbols and interned names. Only compare bytes for equal
-            // length strings, including keys constructed at runtime.
-            w_local_get(b, 5); w_i64_load(b, 0); w_local_tee(b, 6); w_local_get(b, 1); w_i64_eq(b);
-            w_if(b, WT_I32); w_i32_const(b, 1);
-            w_else(b);
-                w_has_tag_local(b, 6, TAG_STR); w_has_tag_local(b, 1, TAG_STR); w_i32_and(b);
-                w_if(b, WT_I32);
-                    w_local_get(b, 6); w_i32_wrap_i64(b); w_i32_load(b, 0);
-                    w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_eq(b);
-                    w_if(b, WT_I32);
-                        w_local_get(b, 6); w_i32_wrap_i64(b); w_local_get(b, 1); w_i32_wrap_i64(b); w_call(b, rt.fn_str_eq);
-                    w_else(b); w_i32_const(b, 0); w_end(b);
-                w_else(b); w_i32_const(b, 0); w_end(b);
-            w_end(b);
+
+    // Small tables are contiguous. Compare the key first, touching
+    // descriptor metadata only for a match. Deleted entries can precede
+    // a newer definition of the same name.
+    w_local_get(b, 0); w_i32_load(b, 8); w_local_set(b, 3);
+    w_local_get(b, 0); w_i32_load(b, 12); w_local_set(b, 2);
+    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+        w_local_get(b, 2); w_i32_eqz(b); w_br_if(b, 1);
+        w_block(b, WT_VOID);
+            w_local_get(b, 3); w_i64_load(b, 0); w_local_tee(b, 4); w_local_get(b, 1); w_i64_ne(b);
             w_if(b, WT_VOID);
-                w_refresh_own_value(b, rt, 5);
-                w_local_get(b, 5); w_return(b);
+                w_has_tag_local(b, 4, TAG_STR); w_has_tag_local(b, 1, TAG_STR); w_i32_and(b); w_i32_eqz(b); w_br_if(b, 1);
+                w_local_get(b, 4); w_i32_wrap_i64(b); w_i32_load(b, 0);
+                w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_ne(b); w_br_if(b, 1);
+                w_local_get(b, 4); w_i32_wrap_i64(b); w_local_get(b, 1); w_i32_wrap_i64(b); w_call(b, rt.fn_str_eq);
+                w_i32_eqz(b); w_br_if(b, 1);
             w_end(b);
+            w_local_get(b, 3); w_i32_load(b, 32); w_i32_const(b, PDF_DELETED); w_i32_and(b); w_br_if(b, 0);
+            w_refresh_own_value(b, rt, 3);
+            w_local_get(b, 3); w_return(b);
         w_end(b);
-        w_local_get(b, 4); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 4);
+        w_local_get(b, 3); w_i32_const(b, PROP_ENTRY_SIZE); w_i32_add(b); w_local_set(b, 3);
+        w_local_get(b, 2); w_i32_const(b, 1); w_i32_sub(b); w_local_set(b, 2);
         w_br(b, 0);
     w_end(b); w_end(b);
     w_i32_const(b, 0);
-    wm_set_func_body(wm, rt.fn_prop_find_own, 4, 1, 0, b[..]);
+    wm_set_func_body(wm, rt.fn_prop_find_own, 2, 1, 0, b[..]);
 }
 
 // CreateDataPropertyOrThrow for class fields and custom array species.
@@ -1588,8 +1580,14 @@ fn emit_rt_prop_get(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_end(b);
     w_end(b);
 
-    // Normalize key to string (unless Symbol).
+    // Numeric keys on integer-indexed exotics are already canonical.
+    // Avoid allocating a decimal string and parsing it back for each
+    // element. Proxies and ordinary objects still receive property keys.
     w_has_tag_local(b, 1, TAG_STR); w_has_tag_local(b, 1, TAG_SYM); w_i32_or(b);
+    w_is_num_local(b, 1);
+    w_if(b, WT_I32);
+        w_local_get(b, 3); w_i32_load(b, 0); w_i32_const(b, OK_TARR); w_i32_eq(b);
+    w_else(b); w_i32_const(b, 0); w_end(b); w_i32_or(b);
     w_if(b, WT_I64); w_local_get(b, 1);
     w_else(b); w_local_get(b, 1); w_call(b, rt.fn_to_str);
     w_end(b);
@@ -2247,25 +2245,58 @@ fn emit_rt_arr_spread(wm: WasmModule&, rt: const RtPlan&) {
     wm_set_func_body(wm, rt.fn_arr_spread, 3, 1, 0, b[..]);
 }
 
+// [[GetOwnProperty]] when only presence and enumerability are observable.
+// A zero result means absent, 1 means non-enumerable and 1|PDF_ENUM
+// means enumerable. The caller has already performed ToPropertyKey.
+fn emit_own_attributes(wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    var b: u8[>..] = [];
+    // 0 object, 1 key, 2 pointer / argument stack, 3 descriptor
+    w_has_tag_local(b, 0, TAG_OBJ);
+    w_if(b, WT_VOID);
+        w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 2); w_i32_load(b, 0); w_i32_eqz(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 2); w_local_get(b, 1); w_call(b, rt.fn_prop_find_own); w_local_tee(b, 2);
+            w_if(b, WT_VOID);
+                w_local_get(b, 2); w_i32_load(b, 32); w_i32_const(b, PDF_ENUM); w_i32_and(b);
+                w_i32_const(b, 1); w_i32_or(b); w_return(b);
+            w_end(b);
+            w_i32_const(b, 0); w_return(b);
+        w_end(b);
+    w_end(b);
+    // Dense indices, strings, namespaces and proxies have their own
+    // descriptor rules. Keep the trap and its errors at the point of use.
+    w_builtin_pair(b, rt, BI_OBJ_GET_OWN_DESC, 0, 1, 2); w_local_tee(b, 3);
+    w_i64_const(b, JS_UNDEF); w_i64_eq(b);
+    w_if(b, WT_VOID); w_i32_const(b, 0); w_return(b); w_end(b);
+    w_local_get(b, 3); w_push_static_str(b, wm, rt, m, "enumerable"); w_call(b, rt.fn_prop_get);
+    w_call(b, rt.fn_to_bool); w_i32_const(b, PDF_ENUM); w_i32_mul(b); w_i32_const(b, 1); w_i32_or(b);
+    wm_set_func_body(wm, rt.fn_own_attributes, 1, 1, 0, b[..]);
+}
+
 // for-in keeps the current object, its own keys, a cursor and a private
 // set of visited strings. Advance only after the previous body completed.
 // A non-enumerable own property still shadows the same inherited key.
 fn emit_rt_enumeration(wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    emit_own_attributes(wm, rt, m);
     {
         var b: u8[>..] = [];
         w_local_get(b, 0); w_i64_const(b, JS_NULL); w_i64_eq(b);
         w_local_get(b, 0); w_i64_const(b, JS_UNDEF); w_i64_eq(b); w_i32_or(b);
         w_if(b, WT_VOID); w_i64_const(b, 0); w_return(b); w_end(b);
-        w_i32_const(b, 24); w_call(b, rt.fn_alloc); w_local_set(b, 1);
-        w_local_get(b, 1); w_builtin_one(b, rt, BI_OBJ_CTOR, 0, 2); w_i64_store(b, 0);
-        w_local_get(b, 1); w_i32_const(b, 0); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_i32_store(b, 20);
+        w_i32_const(b, 32); w_call(b, rt.fn_alloc); w_local_set(b, 1);
+        w_local_get(b, 1); w_is_objlike_local(b, 0);
+        w_if(b, WT_I64); w_local_get(b, 0);
+        w_else(b); w_builtin_one(b, rt, BI_OBJ_CTOR, 0, 2); w_end(b);
+        w_i64_store(b, 0);
         w_local_get(b, 1); w_i64_extend_i32_u(b);
         wm_set_func_body(wm, rt.fn_enum_begin, 2, 0, 0, b[..]);
     }
     {
         var b: u8[>..] = [];
+        // State contains object (+0), keys (+8), cursor (+16), visited
+        // table (+20) and first key list until a second level (+24).
         // 1 state, 2 visited, 3 cursor, 4 argument stack,
-        // 5 current object, 6 keys, 7 key, 8 descriptor
+        // 5 current object, 6 keys, 7 key
         w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 1); w_i32_eqz(b);
         w_if(b, WT_VOID); w_i64_const(b, JS_UNDEF); w_return(b); w_end(b);
         w_local_get(b, 1); w_i32_load(b, 20); w_local_set(b, 2);
@@ -2273,27 +2304,85 @@ fn emit_rt_enumeration(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_get(b, 1); w_i64_load(b, 0); w_local_tee(b, 5); w_i64_const(b, JS_NULL); w_i64_eq(b); w_br_if(b, 1);
             w_local_get(b, 1); w_i64_load(b, 8); w_local_tee(b, 6); w_i64_eqz(b);
             w_if(b, WT_VOID);
-                w_local_get(b, 1); w_builtin_one(b, rt, BI_REFLECT_OWN_KEYS, 5, 4); w_local_tee(b, 6); w_i64_store(b, 8);
+                // At the end of the chain, non-enumerable properties
+                // cannot shadow anything. An ordinary terminal object
+                // with none to yield needs no keys or visited entries.
+                // Recheck on arrival, after any mutations in the loop.
+                w_block(b, WT_VOID);
+                    w_local_get(b, 5); w_i32_wrap_i64(b); w_local_tee(b, 3); w_i32_load(b, 0); w_br_if(b, 0);
+                    w_local_get(b, 3); w_i32_load(b, 4); w_br_if(b, 0);
+                    w_local_get(b, 3); w_i32_load(b, 12); w_local_set(b, 4);
+                    w_local_get(b, 3); w_i32_load(b, 8); w_local_set(b, 3);
+                    w_loop(b, WT_VOID);
+                        w_local_get(b, 4); w_i32_eqz(b);
+                        w_if(b, WT_VOID); w_i64_const(b, JS_UNDEF); w_return(b); w_end(b);
+                        w_local_get(b, 3); w_i32_load(b, 32); w_i32_const(b, PDF_ENUM); w_i32_and(b); w_br_if(b, 1);
+                        w_local_get(b, 3); w_i32_const(b, PROP_ENTRY_SIZE); w_i32_add(b); w_local_set(b, 3);
+                        w_local_get(b, 4); w_i32_const(b, 1); w_i32_sub(b); w_local_set(b, 4);
+                        w_br(b, 0);
+                    w_end(b);
+                w_end(b);
+                // The first key list is already unique. Materialize a
+                // visited set only if we actually enumerate a prototype.
+                // Keep non-enumerable keys, but ignore entries that were
+                // missing when their descriptor was checked.
+                w_local_get(b, 1); w_i64_load(b, 24); w_local_tee(b, 6); w_i32_wrap_i64(b);
+                w_if(b, WT_VOID);
+                    w_local_get(b, 1); w_i32_const(b, 0); w_call(b, rt.fn_new_obj);
+                    w_i32_wrap_i64(b); w_local_tee(b, 2); w_i32_store(b, 20);
+                    w_local_get(b, 6); w_i32_wrap_i64(b); w_i32_load(b, 24); w_local_set(b, 4);
+                    w_i32_const(b, 0); w_local_set(b, 3);
+                    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                        w_local_get(b, 3); w_local_get(b, 4); w_i32_ge_u(b); w_br_if(b, 1);
+                        w_dense_item(b, 6, 3); w_local_set(b, 7);
+                        w_has_tag_local(b, 7, TAG_STR);
+                        w_if(b, WT_VOID);
+                            w_local_get(b, 2); w_local_get(b, 7); w_i64_const(b, JS_TRUE); w_i32_const(b, 0);
+                            w_call(b, rt.fn_prop_def_raw);
+                        w_end(b);
+                        w_local_get(b, 3); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 3); w_br(b, 0);
+                    w_end(b); w_end(b);
+                    w_local_get(b, 1); w_i64_const(b, 0); w_i64_store(b, 24);
+                w_end(b);
+                w_local_get(b, 1); w_builtin_one(b, rt, BI_OBJ_GET_OWN_NAMES, 5, 4); w_local_tee(b, 6); w_i64_store(b, 8);
                 w_local_get(b, 1); w_i32_const(b, 0); w_i32_store(b, 16);
             w_end(b);
             w_local_get(b, 1); w_i32_load(b, 16); w_local_tee(b, 3);
             w_local_get(b, 6); w_i32_wrap_i64(b); w_i32_load(b, 24); w_i32_ge_u(b);
             w_if(b, WT_VOID);
-                w_local_get(b, 1); w_builtin_one(b, rt, BI_REFLECT_GET_PROTO, 5, 4); w_i64_store(b, 0);
+                w_local_get(b, 1);
+                w_local_get(b, 5); w_i32_wrap_i64(b); w_local_tee(b, 3); w_i32_load(b, 0);
+                w_i32_const(b, OK_PROXY); w_i32_eq(b);
+                w_if(b, WT_I64); w_builtin_one(b, rt, BI_REFLECT_GET_PROTO, 5, 4);
+                w_else(b);
+                    w_local_get(b, 3); w_i32_load(b, 4); w_local_set(b, 3); w_prototype_value(b, 3);
+                w_end(b);
+                w_i64_store(b, 0);
+                w_local_get(b, 2); w_i32_eqz(b);
+                w_if(b, WT_VOID); w_local_get(b, 1); w_local_get(b, 6); w_i64_store(b, 24); w_end(b);
                 w_local_get(b, 1); w_i64_const(b, 0); w_i64_store(b, 8); w_br(b, 1);
             w_end(b);
             w_dense_item(b, 6, 3); w_local_set(b, 7);
             w_local_get(b, 1); w_local_get(b, 3); w_i32_const(b, 1); w_i32_add(b); w_i32_store(b, 16);
-            w_has_tag_local(b, 7, TAG_STR); w_i32_eqz(b); w_br_if(b, 0);
-            w_local_get(b, 2); w_local_get(b, 7); w_call(b, rt.fn_prop_find_own); w_br_if(b, 0);
-            w_builtin_pair(b, rt, BI_OBJ_GET_OWN_DESC, 5, 7, 4); w_local_tee(b, 8);
-            w_i64_const(b, JS_UNDEF); w_i64_eq(b); w_br_if(b, 0);
-            w_local_get(b, 2); w_local_get(b, 7); w_i64_const(b, JS_TRUE); w_i32_const(b, 0); w_call(b, rt.fn_prop_def_raw);
-            w_local_get(b, 8); w_push_static_str(b, wm, rt, m, "enumerable"); w_call(b, rt.fn_prop_get);
-            w_call(b, rt.fn_to_bool); w_i32_eqz(b); w_br_if(b, 0);
+            w_local_get(b, 2);
+            w_if(b, WT_VOID);
+                w_local_get(b, 2); w_local_get(b, 7); w_call(b, rt.fn_prop_find_own); w_br_if(b, 1);
+                w_local_get(b, 5); w_local_get(b, 7); w_call(b, rt.fn_own_attributes); w_local_tee(b, 3);
+                w_i32_eqz(b); w_br_if(b, 1);
+                w_local_get(b, 2); w_local_get(b, 7); w_i64_const(b, JS_TRUE); w_i32_const(b, 0); w_call(b, rt.fn_prop_def_raw);
+            w_else(b);
+                w_local_get(b, 5); w_local_get(b, 7); w_call(b, rt.fn_own_attributes); w_local_tee(b, 4); w_i32_eqz(b);
+                w_if(b, WT_VOID);
+                    w_local_get(b, 6); w_i32_wrap_i64(b); w_i32_load(b, 32);
+                    w_local_get(b, 3); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b);
+                    w_i64_const(b, JS_UNDEF); w_i64_store(b, 0); w_br(b, 2);
+                w_end(b);
+                w_local_get(b, 4); w_local_set(b, 3);
+            w_end(b);
+            w_local_get(b, 3); w_i32_const(b, PDF_ENUM); w_i32_and(b); w_i32_eqz(b); w_br_if(b, 0);
             w_local_get(b, 7); w_return(b);
         w_end(b); w_end(b); w_i64_const(b, JS_UNDEF);
-        wm_set_func_body(wm, rt.fn_enum_next, 4, 4, 0, b[..]);
+        wm_set_func_body(wm, rt.fn_enum_next, 4, 3, 0, b[..]);
     }
 }
 
@@ -2303,7 +2392,7 @@ fn emit_rt_enumeration(wm: WasmModule&, rt: RtPlan&, m: Model&) {
 fn emit_rt_copy_properties(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
     // i32: 4=sp, 5=index, 6=key count, 7=exclusion index, 8=exclusion count
-    // i64: 9=keys, 10=key, 11=descriptor
+    // i64: 9=keys, 10=key, 11=value
     w_local_get(b, 1); w_i64_const(b, JS_NULL); w_i64_eq(b);
     w_local_get(b, 1); w_i64_const(b, JS_UNDEF); w_i64_eq(b); w_i32_or(b);
     w_if(b, WT_VOID); w_local_get(b, 0); w_return(b); w_end(b);
@@ -2322,10 +2411,8 @@ fn emit_rt_copy_properties(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_dense_item(b, 2, 7); w_local_get(b, 10); w_call(b, rt.fn_seq); w_br_if(b, 2);
             w_local_get(b, 7); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 7); w_br(b, 0);
         w_end(b); w_end(b);
-        w_builtin_pair(b, rt, BI_OBJ_GET_OWN_DESC, 1, 10, 4); w_local_tee(b, 11);
-        w_i64_const(b, JS_UNDEF); w_i64_eq(b); w_br_if(b, 0);
-        w_local_get(b, 11); w_push_static_str(b, wm, rt, m, "enumerable"); w_call(b, rt.fn_prop_get);
-        w_call(b, rt.fn_to_bool); w_i32_eqz(b); w_br_if(b, 0);
+        w_local_get(b, 1); w_local_get(b, 10); w_call(b, rt.fn_own_attributes);
+        w_i32_const(b, PDF_ENUM); w_i32_and(b); w_i32_eqz(b); w_br_if(b, 0);
         w_local_get(b, 1); w_local_get(b, 10); w_call(b, rt.fn_prop_get); w_local_set(b, 11);
         w_local_get(b, 3);
         w_if(b, WT_VOID);
@@ -2460,6 +2547,18 @@ fn emit_rt_instanceof(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected an object after instanceof"); w_end(b);
     w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_HAS_INSTANCE); w_call(b, rt.fn_prop_get); w_local_set(b, 3);
     w_has_method(b, wm, rt, m, 3); w_if(b, WT_VOID);
+        // A replaced method, bound function, foreign realm or callable
+        // proxy still goes through Call. Only bypass our own intrinsic.
+        w_local_get(b, 3); w_i32_wrap_i64(b); w_local_tee(b, 2); w_i32_load(b, 0);
+        w_i32_const(b, OK_FN); w_i32_eq(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 2); w_i32_load(b, 36); w_i32_const(b, BI_HAS_INSTANCE); w_i32_eq(b);
+            w_local_get(b, 2); w_i32_load(b, 20); w_i32_const(b, OF_BOUND); w_i32_and(b); w_i32_eqz(b); w_i32_and(b);
+            w_local_get(b, 2); w_i32_load(b, 52); w_global_get(b, rt.g_realm); w_i32_eq(b); w_i32_and(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 0); w_local_get(b, 1); w_call(b, rt.fn_ordinary_instanceof); w_return(b);
+            w_end(b);
+        w_end(b);
         w_global_get(b, rt.g_arg_sp); w_local_tee(b, 2); w_local_get(b, 0); w_i64_store(b, 0);
         w_local_get(b, 2); w_i32_const(b, 8); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
         w_local_get(b, 3); w_local_get(b, 1); w_local_get(b, 2); w_i32_const(b, 1); w_i64_const(b, JS_UNDEF);
@@ -2486,11 +2585,21 @@ fn emit_rt_instanceof(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_call(b, rt.fn_prop_get); w_local_set(b, 4);
     w_is_objlike_local(b, 4); w_i32_eqz(b);
     w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Constructor prototype is not an object"); w_end(b);
+    // Walk object identities directly. Only proxies have an observable
+    // [[GetPrototypeOf]] here, including when encountered mid-chain.
+    w_local_get(b, 0); w_i32_wrap_i64(b); w_local_set(b, 2);
     w_loop(b, WT_VOID);
-        w_builtin_one(b, rt, BI_OBJ_GET_PROTO, 0, 3); w_local_tee(b, 0);
-        w_i64_const(b, JS_NULL); w_i64_eq(b);
+        w_local_get(b, 2); w_i32_load(b, 0); w_i32_const(b, OK_PROXY); w_i32_eq(b);
+        w_if(b, WT_I32);
+            w_prototype_value(b, 2); w_local_set(b, 0);
+            w_builtin_one(b, rt, BI_OBJ_GET_PROTO, 0, 3); w_local_tee(b, 0);
+            w_i64_const(b, JS_NULL); w_i64_eq(b);
+            w_if(b, WT_VOID); w_i64_const(b, JS_FALSE); w_return(b); w_end(b);
+            w_local_get(b, 0); w_i32_wrap_i64(b);
+        w_else(b); w_local_get(b, 2); w_i32_load(b, 4); w_end(b);
+        w_local_tee(b, 2); w_i32_eqz(b);
         w_if(b, WT_VOID); w_i64_const(b, JS_FALSE); w_return(b); w_end(b);
-        w_local_get(b, 0); w_local_get(b, 4); w_i64_ne(b); w_br_if(b, 0);
+        w_local_get(b, 2); w_local_get(b, 4); w_i32_wrap_i64(b); w_i32_ne(b); w_br_if(b, 0);
     w_end(b);
     w_i64_const(b, JS_TRUE);
     wm_set_func_body(wm, rt.fn_ordinary_instanceof, 2, 1, 0, b[..]);
