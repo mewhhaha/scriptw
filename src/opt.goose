@@ -763,6 +763,7 @@ fn opt_private_record(flow: ArgumentFlow&, ir: IrModule&, f: IrFunc, pos: i64, s
     var last: i64 = -1;
     var count: i64 = 0;
     if use_op.code == IR_LOCAL_SET {
+        if use_op.a >= slots.len { return; }
         let slot = slots[use_op.a];
         if slot.shared || slot.store != p { return; }
         last = slot.last;
@@ -862,6 +863,7 @@ fn opt_private_arrow(flow: ArgumentFlow&, m: const Model&, ir: IrModule&, f: IrF
     if opt_array_arrow(m, ir, f, pos) { return; }
     let use_op = ir.ops[pos+1];
     if use_op.code == IR_LOCAL_SET {
+        if use_op.a >= slots.len { return; }
         let slot = slots[use_op.a];
         if slot.shared || slot.store != pos+1 || slot.last < 0 { return; }
         let arity = ir_fast_arity(ir, op.a);
@@ -899,6 +901,9 @@ fn opt_private_values(flow: ArgumentFlow&, m: const Model&, ir: IrModule&, fid: 
     if f.ops_len == 0 || (f.flags & (FN_ASYNC | FN_GEN)) != 0 { return; }
     var slots: PrivateSlot[>..] = [];
     var reads: LocalRead[>..] = [];
+    // Replacing an outer literal with its fields can introduce new
+    // temporaries. Only the original slots have use information, so
+    // leave nested records and arrows stored in new slots intact.
     opt_local_uses(ir, f, slots, reads);
     for i in f.ops_len {
         let pos = f.ops_start + i;

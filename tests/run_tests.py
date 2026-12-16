@@ -2128,6 +2128,16 @@ print(list.map(f=>f()).join(","));
         False,
     ),
     (
+        "nested_literal_temporaries",
+        """
+print(({a: {b: 42}}).a.b);
+print(({a: {b: undefined}}).a.b?.()?.());
+const f = ({a: () => 42}).a;
+print(f());
+""",
+        False,
+    ),
+    (
         "private_record_order_and_escape",
         """
 const log = [];
