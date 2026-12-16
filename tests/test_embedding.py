@@ -304,6 +304,31 @@ class Embedding(unittest.TestCase):
         with self.assertRaises(TrapError):
             self.program.instantiate(snap, max_pages=1)
 
+    def test_weak_slots_reached_through_weak_map_values(self):
+        # No directly reachable WeakRef or registry can trigger the weak
+        # slot pass. Both refs appear only after following two live keys.
+        src = self.root / "weak-chain.mjs"
+        src.write_text("""
+            const root = {}, map = new WeakMap();
+            export function setup() {
+                const link = {}, target = {};
+                map.set(link, [new WeakRef(target), new WeakRef(root)]);
+                map.set(root, link);
+                return map.get(link)[0].deref() === target;
+            }
+            export function check() {
+                const refs = map.get(map.get(root));
+                return refs[0].deref() === undefined && refs[1].deref() === root;
+            }
+        """)
+        lib = src.with_suffix(".so")
+        subprocess.run([SCRIPTW, "precompile", "--embedded", "-o", lib, src], check=True)
+        with Program(lib).instantiate() as vm:
+            vm.collect()
+            self.assertEqual(vm.call("setup"), "true")
+            vm.collect()
+            self.assertEqual(vm.call("check"), "true")
+
     def test_reuse_mixed_buffer_sizes(self):
         vm = self.instance
         total = str(sum((65537, 64000, 54000, 49999, 36000, 32768)) * 20)

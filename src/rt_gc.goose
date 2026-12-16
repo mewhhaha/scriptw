@@ -78,23 +78,25 @@ fn emit_gc_alloc(wm: WasmModule&, rt: const RtPlan&) {
 // intersecting each 256-byte region, bounding the local search.
 fn emit_gc_mark(wm: WasmModule&, rt: const RtPlan&) {
     var b: u8[>..] = [];
-    w_local_get(b, 0); w_i32_const(b, rt.heap_start); w_i32_lt_u(b);
-    w_local_get(b, 0); w_global_get(b, rt.g_gc_end); w_i32_ge_u(b); w_i32_or(b);
+    // Local 2 holds the heap offset, then the end of the current block.
+    w_local_get(b, 0); w_i32_const(b, rt.heap_start); w_i32_sub(b); w_local_tee(b, 2);
+    w_global_get(b, rt.g_gc_end); w_i32_const(b, rt.heap_start); w_i32_sub(b); w_i32_ge_u(b);
     w_if(b, WT_VOID); w_return(b); w_end(b);
-    w_global_get(b, rt.g_gc_end); gc_add(b, 0, -rt.heap_start);
-    w_i32_const(b, 8); w_i32_shr_u(b); w_i32_const(b, 2); w_i32_shl(b); w_i32_add(b);
+    w_global_get(b, rt.g_gc_end);
+    w_local_get(b, 2); w_i32_const(b, 8); w_i32_shr_u(b); w_i32_const(b, 2); w_i32_shl(b); w_i32_add(b);
     w_i32_load(b, 0); w_local_set(b, 1);
     w_block(b, WT_VOID); w_loop(b, WT_VOID);
-        w_local_get(b, 1); gc_size(b, 1); w_i32_add(b); w_local_tee(b, 2);
+        w_local_get(b, 1); w_local_get(b, 1); w_i32_load(b, 0); w_local_tee(b, 3);
+        w_i32_const(b, -8); w_i32_and(b); w_i32_add(b); w_local_tee(b, 2);
         w_local_get(b, 0); w_i32_gt_u(b); w_br_if(b, 1);
         w_local_get(b, 2); w_local_set(b, 1); w_br(b, 0);
     w_end(b); w_end(b);
     w_local_get(b, 1); w_i32_load(b, 4);
-    w_local_get(b, 1); w_i32_load(b, 0); w_i32_const(b, 7); w_i32_and(b); w_i32_const(b, GC_FREE); w_i32_eq(b); w_i32_or(b);
+    w_local_get(b, 3); w_i32_const(b, 7); w_i32_and(b); w_i32_const(b, GC_FREE); w_i32_eq(b); w_i32_or(b);
     w_if(b, WT_VOID); w_return(b); w_end(b);
     w_local_get(b, 1); w_global_get(b, rt.g_gc_work); w_i32_store(b, 4);
     w_local_get(b, 1); w_global_set(b, rt.g_gc_work);
-    wm_set_func_body(wm, rt.fn_gc_mark, 2, 0, 0, b[..]);
+    wm_set_func_body(wm, rt.fn_gc_mark, 3, 0, 0, b[..]);
 }
 
 // Only the current frame can have live locals newer than its entry
@@ -128,23 +130,56 @@ fn w_gc_checkpoint(b: u8[>..]&, rt: const RtPlan&, floor: i64, base: i64, count:
     w_end(b);
 }
 
+// Collector locals that survive across blocks or phases. During indexing
+// the limit is the absolute heap end, during tracing it is the heap span.
+const GC_LIMIT: i64 = 9;
+const GC_HAS_WEAK_SLOTS: i64 = 10;
+const GC_WORD: i64 = 11;
+
 fn gc_index(b: u8[>..]&, rt: const RtPlan&) {
-    w_global_get(b, rt.g_heap_ptr); w_global_set(b, rt.g_gc_end);
-    w_global_get(b, rt.g_gc_end); w_i32_const(b, 255 - rt.heap_start); w_i32_add(b);
+    w_global_get(b, rt.g_heap_ptr); w_local_tee(b, 3); w_global_set(b, rt.g_gc_end);
+    // Use scratch space at the heap end until sweeping. Nothing allocates
+    // during indexing or tracing and each entry is written before use.
+    // Track these bytes so a later WASI allocation will clear them.
+    w_local_get(b, 3); w_i32_const(b, 255 - rt.heap_start); w_i32_add(b);
     w_i32_const(b, 8); w_i32_shr_u(b); w_i32_const(b, 2); w_i32_shl(b);
-    w_call(b, rt.fn_alloc_raw); w_local_set(b, 3);
-    // Local 5 tracks the live end. Cached blocks are marked here and
-    // never queued, so record their ends separately from the worklist.
+    w_local_get(b, 3); w_i32_add(b); w_local_tee(b, 1);
+    w_local_get(b, 3); w_i32_lt_u(b); w_if(b, WT_VOID); w_unreachable(b); w_end(b);
+    // Compare page counts so a full 4 GiB memory cannot wrap to zero.
+    gc_add(b, 1, -1); w_i32_const(b, 16); w_i32_shr_u(b);
+    w_i32_const(b, 1); w_i32_add(b); w_local_tee(b, 2);
+    w_memory_size(b); w_i32_gt_u(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 2); w_memory_size(b); w_i32_sub(b); w_memory_grow(b);
+        w_i32_const(b, -1); w_i32_eq(b); w_if(b, WT_VOID); w_unreachable(b); w_end(b);
+    w_end(b);
+    if rt.g_heap_high >= 0 {
+        w_local_get(b, 1); w_global_get(b, rt.g_heap_high); w_i32_gt_u(b);
+        w_if(b, WT_VOID); w_local_get(b, 1); w_global_set(b, rt.g_heap_high); w_end(b);
+    }
+    // Local 5 tracks the live end, including cached zone and locale data.
+    w_local_get(b, 3); w_local_set(b, GC_LIMIT);
     w_i32_const(b, rt.heap_start); w_local_set(b, 5);
     w_i32_const(b, rt.heap_start); w_local_tee(b, 0); w_local_set(b, 2);
     w_block(b, WT_VOID); w_loop(b, WT_VOID);
-        w_local_get(b, 0); w_global_get(b, rt.g_gc_end); w_i32_ge_u(b); w_br_if(b, 1);
-        // The zone and locale caches contain binary data and no heap
-        // references. They are referenced by static compressed records.
-        w_local_get(b, 0); w_local_get(b, 0); w_i32_load(b, 0); w_i32_const(b, 7); w_i32_and(b);
-        w_i32_const(b, GC_CACHED); w_i32_eq(b); w_local_tee(b, 4); w_i32_store(b, 4);
-        w_local_get(b, 0); gc_size(b, 0); w_i32_add(b); w_local_set(b, 1);
-        w_local_get(b, 4); w_if(b, WT_VOID); w_local_get(b, 1); w_local_set(b, 5); w_end(b);
+        w_local_get(b, 0); w_local_get(b, GC_LIMIT); w_i32_ge_u(b); w_br_if(b, 1);
+        w_local_get(b, 0); w_i32_load(b, 0); w_local_tee(b, 4);
+        w_local_get(b, 0); w_local_get(b, 4); w_i32_const(b, -8); w_i32_and(b); w_i32_add(b); w_local_set(b, 1);
+        // Allocation and sweep clear the mark word on ordinary blocks.
+        // Clear free-list links and premark pointer-free cache blocks.
+        w_i32_const(b, 7); w_i32_and(b); w_local_tee(b, 4);
+        w_if(b, WT_VOID);
+            w_local_get(b, 4); w_i32_const(b, GC_FREE); w_i32_eq(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 0); w_i32_const(b, 0); w_i32_store(b, 4);
+            w_else(b);
+                w_local_get(b, 4); w_i32_const(b, GC_CACHED); w_i32_eq(b);
+                w_if(b, WT_VOID);
+                    w_local_get(b, 0); w_i32_const(b, 1); w_i32_store(b, 4);
+                    w_local_get(b, 1); w_local_set(b, 5);
+                w_end(b);
+            w_end(b);
+        w_end(b);
         w_block(b, WT_VOID); w_loop(b, WT_VOID);
             w_local_get(b, 2); w_local_get(b, 1); w_i32_ge_u(b); w_br_if(b, 1);
             w_local_get(b, 3); w_local_get(b, 0); w_i32_store(b, 0);
@@ -171,10 +206,10 @@ fn gc_ephemerons(b: u8[>..]&, rt: const RtPlan&, compact: bool) {
         w_block(b, WT_VOID); w_loop(b, WT_VOID);
             w_local_get(b, 1); w_local_get(b, 2); w_i32_ge_u(b); w_br_if(b, 1);
             w_local_get(b, 1); w_i32_load(b, 16); w_if(b, WT_VOID);
-                w_local_get(b, 1); w_i64_load(b, 0); w_local_set(b, 9);
-                w_has_tag_local(b, 9, TAG_SYM); w_if(b, WT_I32); w_i32_const(b, 1);
+                w_local_get(b, 1); w_i64_load(b, 0); w_local_set(b, GC_WORD);
+                w_has_tag_local(b, GC_WORD, TAG_SYM); w_if(b, WT_I32); w_i32_const(b, 1);
                 w_else(b);
-                    w_local_get(b, 9); w_i32_wrap_i64(b); w_i32_const(b, 4); w_i32_sub(b); w_i32_load(b, 0);
+                    w_local_get(b, GC_WORD); w_i32_wrap_i64(b); w_i32_const(b, 4); w_i32_sub(b); w_i32_load(b, 0);
                 w_end(b);
                 w_if(b, WT_VOID);
                     if compact {
@@ -211,6 +246,14 @@ fn gc_trace_kind(b: u8[>..]&, rt: const RtPlan&) {
     w_local_set(b, 3);
 }
 
+// Reject non-pointers before the hot call. Roots and ephemerons call
+// fn_gc_mark directly, so that function still checks its own inputs.
+fn gc_mark_candidate(b: u8[>..]&, rt: const RtPlan&) {
+    w_local_tee(b, 4); w_i32_const(b, rt.heap_start); w_i32_sub(b);
+    w_local_get(b, GC_LIMIT); w_i32_lt_u(b);
+    w_if(b, WT_VOID); w_local_get(b, 4); w_call(b, rt.fn_gc_mark); w_end(b);
+}
+
 fn gc_trace(b: u8[>..]&, wm: const WasmModule&, rt: const RtPlan&) {
     if rt.gc_roots != 0 {
         w_global_get(b, rt.g_gc_floor); w_if(b, WT_VOID);
@@ -239,6 +282,7 @@ fn gc_trace(b: u8[>..]&, wm: const WasmModule&, rt: const RtPlan&) {
             w_call(b, rt.fn_gc_mark);
         }
     }
+    w_global_get(b, rt.g_gc_end); w_i32_const(b, rt.heap_start); w_i32_sub(b); w_local_set(b, GC_LIMIT);
     w_loop(b, WT_VOID);
     w_block(b, WT_VOID); w_loop(b, WT_VOID);
         w_global_get(b, rt.g_gc_work); w_local_tee(b, 0); w_i32_const(b, 1); w_i32_eq(b); w_br_if(b, 1);
@@ -248,26 +292,47 @@ fn gc_trace(b: u8[>..]&, wm: const WasmModule&, rt: const RtPlan&) {
         w_if(b, WT_VOID); w_local_get(b, 1); w_local_set(b, 5); w_end(b);
         gc_trace_kind(b, rt);
         w_local_get(b, 3); w_i32_const(b, GC_WEAK_TABLE); w_i32_eq(b); w_br_if(b, 0);
-        w_local_get(b, 3); w_i32_const(b, GC_WEAK_COLLECTION); w_i32_eq(b);
+        w_local_get(b, 3);
         w_if(b, WT_VOID);
-            w_local_get(b, 0); w_local_get(b, 8); w_i32_store(b, 48);
-            gc_add(b, 0, 8); w_local_set(b, 8);
+            w_local_get(b, 3); w_i32_const(b, GC_WEAK_COLLECTION); w_i32_eq(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 0); w_local_get(b, 8); w_i32_store(b, 48);
+                gc_add(b, 0, 8); w_local_set(b, 8);
+            w_else(b);
+                // GC_WEAK, GC_CELL and GC_REGISTRY are contiguous. Keep
+                // this flag across all rounds of ephemeron processing.
+                w_local_get(b, 3); w_i32_const(b, GC_WEAK); w_i32_sub(b);
+                w_i32_const(b, GC_REGISTRY - GC_WEAK); w_i32_le_u(b);
+                w_if(b, WT_VOID); w_i32_const(b, 1); w_local_set(b, GC_HAS_WEAK_SLOTS); w_end(b);
+            w_end(b);
         w_end(b);
         gc_add(b, 0, 8); w_local_set(b, 2);
-        w_block(b, WT_VOID); w_loop(b, WT_VOID);
-            w_local_get(b, 2); w_local_get(b, 1); w_i32_ge_u(b); w_br_if(b, 1);
-            w_local_get(b, 3); w_if(b, WT_VOID);
+        w_local_get(b, 3); w_i32_const(b, GC_WEAK); w_i32_eq(b);
+        w_local_get(b, 3); w_i32_const(b, GC_CELL); w_i32_eq(b); w_i32_or(b);
+        w_if(b, WT_VOID);
+            w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                w_local_get(b, 2); w_local_get(b, 1); w_i32_ge_u(b); w_br_if(b, 1);
                 w_local_get(b, 2); w_local_get(b, 0); w_i32_sub(b); w_local_set(b, 4);
                 w_local_get(b, 3); w_i32_const(b, GC_WEAK); w_i32_eq(b);
                 w_local_get(b, 4); w_i32_const(b, 40); w_i32_eq(b); w_i32_and(b);
                 w_local_get(b, 3); w_i32_const(b, GC_CELL); w_i32_eq(b);
                 w_local_get(b, 4); w_i32_const(b, 16); w_i32_eq(b);
                 w_local_get(b, 4); w_i32_const(b, 32); w_i32_eq(b); w_i32_or(b); w_i32_and(b); w_i32_or(b);
-                w_if(b, WT_VOID); gc_add(b, 2, 8); w_local_set(b, 2); w_br(b, 2); w_end(b);
-            w_end(b);
-            w_local_get(b, 2); w_i32_load(b, 0); w_call(b, rt.fn_gc_mark);
-            gc_add(b, 2, 4); w_local_set(b, 2); w_br(b, 0);
-        w_end(b); w_end(b);
+                w_if(b, WT_VOID); gc_add(b, 2, 8); w_local_set(b, 2); w_br(b, 1); w_end(b);
+                w_local_get(b, 2); w_i32_load(b, 0); gc_mark_candidate(b, rt);
+                gc_add(b, 2, 4); w_local_set(b, 2); w_br(b, 0);
+            w_end(b); w_end(b);
+        w_else(b);
+            // Every payload is a multiple of eight bytes. Either half
+            // can hold a pointer, including one into a backing buffer.
+            w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                w_local_get(b, 2); w_local_get(b, 1); w_i32_ge_u(b); w_br_if(b, 1);
+                w_local_get(b, 2); w_i64_load(b, 0); w_local_tee(b, GC_WORD);
+                w_i32_wrap_i64(b); gc_mark_candidate(b, rt);
+                w_local_get(b, GC_WORD); w_i64_const(b, 32); w_i64_shr_u(b); w_i32_wrap_i64(b); gc_mark_candidate(b, rt);
+                gc_add(b, 2, 8); w_local_set(b, 2); w_br(b, 0);
+            w_end(b); w_end(b);
+        w_end(b);
         w_br(b, 0);
     w_end(b); w_end(b);
     gc_ephemerons(b, rt, false);
@@ -279,9 +344,9 @@ fn gc_trace(b: u8[>..]&, wm: const WasmModule&, rt: const RtPlan&) {
 // Weak slots contain tagged JS values. Object and function pointers
 // point to allocation starts. Symbols remain live in the symbol tables.
 fn gc_clear_slot(b: u8[>..]&, offset: i64) {
-    w_local_get(b, 0); w_i64_load(b, offset); w_local_set(b, 9);
-    w_is_objlike_local(b, 9); w_if(b, WT_VOID);
-        w_local_get(b, 9); w_i32_wrap_i64(b); w_i32_const(b, 4); w_i32_sub(b); w_i32_load(b, 0); w_i32_eqz(b);
+    w_local_get(b, 0); w_i64_load(b, offset); w_local_set(b, GC_WORD);
+    w_is_objlike_local(b, GC_WORD); w_if(b, WT_VOID);
+        w_local_get(b, GC_WORD); w_i32_wrap_i64(b); w_i32_const(b, 4); w_i32_sub(b); w_i32_load(b, 0); w_i32_eqz(b);
         w_if(b, WT_VOID); w_local_get(b, 0); w_i64_const(b, JS_UNDEF); w_i64_store(b, offset); w_end(b);
     w_end(b);
 }
@@ -384,9 +449,9 @@ fn emit_gc(wm: WasmModule&, rt: const RtPlan&) {
     }
     gc_index(b, rt);
     gc_trace(b, wm, rt);
-    // Loop checkpoints already traced weak edges strongly. The live
-    // end is known, so only a full collection needs the weak slot pass.
-    w_global_get(b, rt.g_gc_floor); w_i32_eqz(b);
+    // Loop checkpoints already traced weak edges strongly. Skip the
+    // heap walk if no reachable block needs clearing or finalization.
+    w_global_get(b, rt.g_gc_floor); w_i32_eqz(b); w_local_get(b, GC_HAS_WEAK_SLOTS); w_i32_and(b);
     w_if(b, WT_VOID); gc_process_weak(b, rt); w_end(b);
     gc_sweep(b, rt);
     w_i32_const(b, 0); w_global_set(b, rt.g_gc_reused);
@@ -397,5 +462,5 @@ fn emit_gc(wm: WasmModule&, rt: const RtPlan&) {
         w_return(b);
     w_end(b); w_unreachable(b); w_end(b);
     w_i32_const(b, 0); w_global_set(b, rt.g_gc_running); w_throw(b, rt.tag_js_exn);
-    wm_set_func_body(wm, rt.fn_gc_collect, 9, 1, 0, b[..]);
+    wm_set_func_body(wm, rt.fn_gc_collect, GC_WORD, 1, 0, b[..]);
 }
