@@ -369,6 +369,10 @@ fn emit_gc(wm: WasmModule&, rt: const RtPlan&) {
     // A partial collection never satisfies a full collection request.
     w_global_get(b, rt.g_gc_floor); w_i32_const(b, 0); w_i32_ne(b); w_global_set(b, rt.g_gc_requested);
     w_i32_const(b, 0); w_global_set(b, rt.g_utf16_string);
+    // Clear weak JSON key pointers before any allocation can be recycled.
+    if rt.fn_json_string >= 0 {
+        w_i32_const(b, MEM_JSON_KEYS); w_i32_const(b, 0); w_i32_const(b, JSON_KEY_CACHE_BYTES); w_memory_fill(b);
+    }
     // Discard the weak cache before tracing or recycling heap addresses.
     w_publish_argument(b, rt);
     for cache in [rt.g_spare_record, rt.g_spare_arrow] {

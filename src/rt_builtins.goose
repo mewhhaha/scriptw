@@ -2530,17 +2530,26 @@ fn emit_json_builtins(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 0); w_i32_const(b, BI_JSON_PARSE); w_i32_eq(b);
     w_local_get(b, 0); w_i32_const(b, BI_JSON_RAW); w_i32_eq(b); w_i32_or(b);
     w_if(b, WT_VOID);
-        w_bi_arg(b, 0); w_i32_const(b, 2); w_call(b, rt.fn_to_prim); w_local_set(b, 16);
-        w_has_tag_local(b, 16, TAG_SYM);
+        w_bi_arg(b, 0); w_local_set(b, 16);
+        w_has_tag_local(b, 16, TAG_STR); w_i32_eqz(b);
         w_if(b, WT_VOID);
-            w_i32_const(b, 1); w_push_static_str(b, wm, rt, m, "Cannot convert Symbol to JSON text"); w_call(b, rt.fn_throw_err);
+            w_local_get(b, 16); w_i32_const(b, 2); w_call(b, rt.fn_to_prim); w_local_set(b, 16);
+            w_has_tag_local(b, 16, TAG_SYM);
+            w_if(b, WT_VOID);
+                w_i32_const(b, 1); w_push_static_str(b, wm, rt, m, "Cannot convert Symbol to JSON text"); w_call(b, rt.fn_throw_err);
+            w_end(b);
+            w_local_get(b, 16); w_call(b, rt.fn_to_str); w_local_set(b, 16);
         w_end(b);
-        w_local_get(b, 16); w_call(b, rt.fn_to_str); w_local_tee(b, 16); w_i32_wrap_i64(b);
-        w_local_tee(b, 9); w_i32_load(b, 0); w_local_set(b, 8);
-        w_i32_const(b, 24); w_call(b, rt.fn_alloc); w_local_set(b, 11);
+        w_local_get(b, 16); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 0); w_local_set(b, 8);
         w_bi_arg(b, 1); w_local_set(b, 15);
-        w_local_get(b, 11); w_has_tag_local(b, 15, TAG_FN); w_i32_store(b, 4);
-        w_local_get(b, 9); w_local_get(b, 11); w_call(b, rt.fn_json_parse); w_local_set(b, 18);
+        w_local_get(b, 0); w_i32_const(b, BI_JSON_PARSE); w_i32_eq(b);
+        w_has_tag_local(b, 15, TAG_FN); w_i32_and(b); w_local_set(b, 12);
+        // Reset the reusable static cursor after ToString completes. No user JS
+        // runs during parsing, and revivers copy out the root record before callbacks.
+        w_i32_const(b, MEM_JSON_CURSOR); w_local_tee(b, 11); w_i32_const(b, 0); w_i32_store(b, 0);
+        w_local_get(b, 11); w_i64_const(b, 0); w_i64_store(b, 8);
+        w_local_get(b, 11); w_i64_const(b, 0); w_i64_store(b, 16);
+        json_parse_value(b, rt, 9, 11, 12); w_local_set(b, 18);
         w_bi_case(b, BI_JSON_RAW);
             w_is_objlike_local(b, 18);
             w_local_get(b, 11); w_i32_load(b, 0); w_local_get(b, 8); w_i32_ne(b); w_i32_or(b);
@@ -2571,13 +2580,15 @@ fn emit_json_builtins(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_i32_const(b, 4); w_push_static_str(b, wm, rt, m, "Unexpected non-whitespace character after JSON data");
             w_call(b, rt.fn_throw_err);
         w_end(b);
-        w_bi_arg(b, 1); w_local_set(b, 15);
-        w_has_tag_local(b, 15, TAG_FN);
+        w_local_get(b, 12);
         w_if(b, WT_VOID);
             w_i32_const(b, 48); w_call(b, rt.fn_alloc); w_local_tee(b, 10); w_local_get(b, 15); w_i64_store(b, 16);
             w_local_get(b, 10); w_local_get(b, 11); w_i32_load(b, 8); w_i32_store(b, 4);
+            w_local_get(b, 11); w_i64_const(b, 0); w_i64_store(b, 8);
+            w_local_get(b, 11); w_i64_const(b, 0); w_i64_store(b, 16);
             json_revive_root(b, wm, rt, m);
         w_end(b);
+        w_local_get(b, 11); w_i64_const(b, 0); w_i64_store(b, 16);
         w_local_get(b, 18); w_return(b);
     w_end(b);
 }

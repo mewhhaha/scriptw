@@ -198,7 +198,13 @@ const MEM_NWRITTEN: i64 = 8;
 const MEM_CLOCK_OUT: i64 = 16;      // u64 nanoseconds
 const MEM_NUM_BUF: i64 = 64;        // 128-byte dtoa/formatting scratch
 const MEM_TMP_BUF: i64 = 256;       // 256-byte general scratch
+const MEM_JSON_CURSOR: i64 = 512;   // 24-byte JSON.parse / JSON.rawJSON cursor
+const MEM_JSON_KEYS: i64 = 536;     // weak pointers to immutable JSON keys
 const MEM_DATA_START: i64 = 1024;   // start of static string data
+
+// The weak key table occupies 128 bytes after the JSON cursor.
+const JSON_KEY_CACHE_BITS: i64 = 5;
+const JSON_KEY_CACHE_BYTES: i64 = 4 << JSON_KEY_CACHE_BITS;
 
 // Well-known symbol IDs.
 const SYM_HAS_INSTANCE: i64 = 5;

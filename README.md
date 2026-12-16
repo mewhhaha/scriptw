@@ -46,7 +46,7 @@ For `Array.from({ length: 10000 }, (x, i) => i + 1)`, writing directly into fres
 
 ## Correctness
 
-On 2026-12-16, `python3 tests/run_tests.py` passed **308 of 308 checks**, including 225 programs compared against Node.js v24.19.0 on native `wtime-aot` and portable `node:wasi`. Four CLI tests and thirteen embedding and linker tests passed on Linux x64.
+On 2026-12-16, `python3 tests/run_tests.py` passed **310 of 310 checks**, including 227 programs compared against Node.js v24.19.0 on native `wtime-aot` and portable `node:wasi`. Four CLI tests and thirteen embedding and linker tests passed on Linux x64.
 
 On 2026-12-14 the `language/eval-code` and `annexB/language/eval-code` directories passed **924 of 924 executions** on each of native `wtime-aot` at `4b96b564b` and portable `node:wasi` at `bd65b92eb` (816 files per run, both applicable modes, zero failures or unsupported executions).
 

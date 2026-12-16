@@ -1021,6 +1021,53 @@ for (const token of ["01", "00.1", "1.", "-.5", "-", "2e", "1e+", "1.e-3", "1.0x
         False,
     ),
     (
+        "json_array_growth_and_key_reuse",
+        r"""
+const keys = ["", "a", "1234567", "12345678", "123456789",
+              "abcde☃x", "abcde☃y", "x".repeat(17), "x".repeat(128)];
+for (const k of keys) {
+  const alt = "Y" + k.slice(1);
+  const a = JSON.stringify(k);
+  const b = JSON.stringify(alt);
+  const values = JSON.parse('[{'+a+':1,"next":2},{'+a+':3,"next":4},'+
+    '{'+b+':5,'+a+':6,'+b+':7},{'+a+':8,'+a+':9}]');
+  print(JSON.stringify(values), values[0][k], values[2][alt], values[3][k]);
+}
+// Equal suffixes compete for the same key slot across independent parses.
+for (const prefix of ["a", "b", "ab", "b", "a"]) {
+  const name = prefix + "sharedSuffix";
+  const obj = JSON.parse('{"' + name + '":true}');
+  print(Object.keys(obj)[0], obj[name]);
+}
+const escaped = '[{"abcdefghijkl":1},{"abcdefghij\\u006bl":2,"abcdefghijkl":3}]';
+print(JSON.stringify(JSON.parse(escaped, (k,v,c) => c.source || v)));
+function input(n) { return " [ " + new Array(n).fill('{"k":true}').join(",") + " ]"; }
+const saved = [];
+for (const n of [0,1,4,5,16,17,31,32,33,513,513,513,1025,0,9,10,9]) {
+  const doc = input(n);
+  const a = JSON.parse(doc);
+  const b = JSON.parse(doc);
+  if (n) a[0].k = false;
+  b.push("last");
+  saved.push([n,a.length,b.length,b[0],b[n]]);
+}
+print(JSON.stringify(saved));
+for (const bad of ['tru', 'trUe', 'fals', 'falsE', 'nul', 'nuLl', '[1,2,3,4,]', '[1,2,3,4 5]', '[true,', '[1]0',
+                   '[{"abcdefghi":1},{"abcdefghi":2,}]']) {
+  try { print(JSON.stringify(JSON.parse(bad))); } catch (e) { print(e.name); }
+}
+const seen = [];
+const rows = JSON.parse('[1.00,-0,3e-1,4,5,6,7,8,9,10]', function (k,v,c) {
+  if (k === "0") this[2] = 9;
+  if (k === "1") JSON.parse(input(17));
+  seen.push([k,c.source]);
+  return k === "4" ? undefined : v;
+});
+print(JSON.stringify(rows), 4 in rows, JSON.stringify(seen));
+""",
+        False,
+    ),
+    (
         "json_compact_keys_descriptors_and_expansion",
         r"""
 const rows = JSON.parse(`[
@@ -1239,6 +1286,99 @@ for (const token of ['"\\x21"', '"\\u0x00"', '"\\u123"', '"abc\\', '"\\u0022', '
 }
 const long = JSON.parse('"' + 'ab\\n\\u1234'.repeat(4096) + '"');
 print(long.length, long.charCodeAt(long.length-1));
+""",
+        False,
+    ),
+    (
+        "json_parse_cursor_reuse_reentry_and_raw",
+        r"""
+// String inputs, boxed strings, Symbols and reentrant coercion.
+const log = [];
+print(JSON.stringify(JSON.parse('{"a":1,"b":2}')), JSON.parse(123), JSON.parse(null), JSON.parse(true), JSON.parse(false));
+print(JSON.parse(new String('{"boxed":7}')).boxed, JSON.parse('{"n":1}', null).n, JSON.parse('{"n":2}', {}).n);
+for (const badArg of [undefined, Symbol("s")]) {
+  try { JSON.parse(badArg); } catch (e) { log.push("p:" + e.name); }
+  try { JSON.rawJSON(badArg); } catch (e) { log.push("r:" + e.name); }
+}
+
+const coercer = {
+  [Symbol.toPrimitive](hint) {
+    log.push("hint:" + hint);
+    const a = JSON.parse('{"inner":9,"k":10}');
+    const b = JSON.parse('{"rev":1e2}', (k, v, ctx) => {
+      if (k === "rev") log.push("innerRev:" + ctx.source);
+      return v;
+    });
+    try { JSON.parse('{"dead":{"k1":1,"k2":2},"bad":oops}'); } catch (e) { log.push("innerBad:" + e.name); }
+    log.push("innerRaw:" + JSON.rawJSON("42").rawJSON);
+    return '{"outer":' + (a.inner + b.rev) + ',"ok":true}';
+  }
+};
+print(JSON.stringify(JSON.parse(coercer)));
+
+const rawCoercer = {
+  toString() {
+    JSON.parse('{"prev":1}');
+    try { JSON.parse('{"x":1} trailing'); } catch (e) { log.push("rawBad:" + e.name); }
+    return "7.50";
+  }
+};
+const r1 = JSON.rawJSON(rawCoercer, () => { log.push("WRONG_RAW_REVIVER"); });
+print(JSON.isRawJSON(r1), r1.rawJSON, JSON.stringify({ r1 }));
+
+// Reentrant parses, malformed parses, rawJSON, and GC pressure inside a reviver.
+const revived = JSON.parse('{"a":1.00,"b":[2e1,"hi"],"c":true}', (k, v, ctx) => {
+  if (k === "a") {
+    log.push("a:" + ctx.source);
+    const r2 = JSON.parse('{"n":3.50}', (nk, nv, nctx) => {
+      if (nk === "n") log.push("nested:" + nctx.source);
+      return nv;
+    });
+    try { JSON.parse('{"stale":{"u":1,"v":2}, broken'); } catch (e) { log.push("revBad:" + e.name); }
+    let trash = [];
+    for (let i = 0; i < 4000; i++) trash.push({ i, s: "pad-" + i });
+    log.push("revInner:" + r2.n + ":" + JSON.rawJSON("99").rawJSON + ":" + trash.length);
+    return v + 10;
+  }
+  if (k === "0") log.push("b0:" + ctx.source);
+  if (k === "c") log.push("c:" + ctx.source);
+  return v;
+});
+print(JSON.stringify(revived));
+
+// Root primitive reviver source + callable Proxy reviver.
+const negZero = JSON.parse("  -0.0  ", (k, v, ctx) => {
+  log.push("root:" + k + ":" + ctx.source + ":" + Object.is(v, -0));
+  return v;
+});
+print(Object.is(negZero, -0));
+const proxyReviver = new Proxy((k, v, ctx) => {
+  if (k === "p") log.push("proxy:" + ctx.source);
+  return k === "p" ? v * 2 : v;
+}, {});
+print(JSON.stringify(JSON.parse('{"p":4.0}', proxyReviver)));
+
+// Throwing reviver and malformed inputs with completed sub-objects followed by GC and valid parses.
+try {
+  JSON.parse('{"k1":1,"k2":2}', (k, v) => { if (k === "k1") throw new RangeError("stop"); return v; });
+} catch (e) { log.push("revThrow:" + e.name); }
+for (const bad of [
+  '{"a":{"k1":1,"k2":2},"b":broken}',
+  '[{"x":1,"y":2},{"x":3,"y":4}] trailing',
+  '{broken',
+  '',
+  '   ',
+  '123 extra',
+]) {
+  try { JSON.parse(bad); } catch (e) { log.push("bad:" + e.name); }
+}
+for (const badRaw of ['', ' 1', '\t1', '1 ', '1\n', '{}', '[]', '{"a":1}', 'undefined']) {
+  try { JSON.rawJSON(badRaw); } catch (e) { log.push("badRaw:" + e.name); }
+}
+let churn = [];
+for (let i = 0; i < 6000; i++) churn.push([i, { a: i, b: "x" + i }]);
+print(churn.length, JSON.stringify(JSON.parse('{"k1":10,"k2":20}')), JSON.stringify(JSON.parse('{"z":99}')), JSON.rawJSON("-0").rawJSON);
+print(log.join("|"));
 """,
         False,
     ),
