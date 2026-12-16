@@ -6,6 +6,8 @@ Scriptw is written in [Goose](https://github.com/mewhhaha/goose-to-wasm). It emi
 
 ## Benchmarks
 
+### Standalone edge apps
+
 On December 16, 2026, Scriptw, V8 in Node 26.15.0 and [Porffor Alpha 28](https://github.com/CanadaHonk/porffor/releases/tag/alpha-28) produced identical output on six edge apps. We measured each on one logical CPU of a busy Linux host. Times are geometric means of per-app medians.
 
 ![Runtime from process launch through exit for Scriptw, Porffor and Node](docs/benchmarks/2026-12-16/runtime.svg)
@@ -21,6 +23,16 @@ Each build started with an empty compiler cache. Scriptw used Wasm and wtime-aot
 Across six apps, Scriptw used 113 kB less than Porffor as built and 22 kB more than stripped Porffor. Node used 12.7 kB of source plus a shared 152.97 MB binary.
 
 [Per-app measurements and methods](CONTRIBUTING.md#edge-apps-2026-12-16)
+
+### React Server Components
+
+We ran the same production build of a React Router storefront on a reused Scriptw instance and in Node 26. The Flight route returns the component data for a product page. The HTML route renders the page and embeds the Flight data for hydration.
+
+![Warm median renders for Scriptw and Node respectively, 4.07 and 0.71 ms for Flight, 24.09 and 3.22 ms for HTML](docs/benchmarks/2026-12-16/react.svg)
+
+Node was faster on both routes. In a separate load test with four requests outstanding, one serial Scriptw instance served **52–74 requests per second**. Both tests used in-memory storage and excluded network time.
+
+Scriptw precompiled the 490 kB worker bundle and DD web APIs into an **11.56 MB** native library in **1.69 s**. [Build sizes, p95 latency and reproduction steps](CONTRIBUTING.md#react-server-components-2026-12-16)
 
 ## Embedding Scriptw in a workerd-like server
 

@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="264" viewBox="0 0 880 264" role="img" aria-labelledby="title desc">
+<title id="title">React Server Components</title>
+<desc id="desc">Median warm render · 256 requests per route and host · Lower is faster. 2026-12-16. Flight · Scriptw 4.07 ms, Flight · Node 26 0.71 ms, HTML · Scriptw 24.09 ms, HTML · Node 26 3.22 ms.</desc>
+<rect width="880" height="264" rx="16" fill="#101629"/>
+<g font-family="DejaVu Sans, sans-serif" fill="#f7f9ff">
+<text x="26" y="37" font-size="24" font-weight="bold">React Server Components</text>
+<text x="854" y="35" text-anchor="end" font-size="15" fill="#c1cce4">2026-12-16</text>
+<text x="26" y="63" font-size="16" fill="#c1cce4">Median warm render · 256 requests per route and host · Lower is faster</text>
+<text x="26" y="101" font-size="18">Flight · Scriptw</text>
+<rect x="232" y="84" width="485" height="22" rx="4" fill="#252e46"/>
+<rect x="232" y="84" width="81.981" height="22" rx="4" fill="#33efbc"/>
+<text x="854" y="101" text-anchor="end" font-size="18" font-weight="bold">4.07 ms</text>
+<text x="26" y="143" font-size="18">Flight · Node 26</text>
+<rect x="232" y="126" width="485" height="22" rx="4" fill="#252e46"/>
+<rect x="232" y="126" width="14.220" height="22" rx="4" fill="#ffdc56"/>
+<text x="854" y="143" text-anchor="end" font-size="18" font-weight="bold">0.71 ms</text>
+<text x="26" y="185" font-size="18">HTML · Scriptw</text>
+<rect x="232" y="168" width="485" height="22" rx="4" fill="#252e46"/>
+<rect x="232" y="168" width="485.000" height="22" rx="4" fill="#33efbc"/>
+<text x="854" y="185" text-anchor="end" font-size="18" font-weight="bold">24.09 ms</text>
+<text x="26" y="227" font-size="18">HTML · Node 26</text>
+<rect x="232" y="210" width="485" height="22" rx="4" fill="#252e46"/>
+<rect x="232" y="210" width="64.831" height="22" rx="4" fill="#ffdc56"/>
+<text x="854" y="227" text-anchor="end" font-size="18" font-weight="bold">3.22 ms</text>
+</g>
+</svg>

@@ -374,6 +374,36 @@ Both timing tables report geometric means of the app medians in the last row. We
 
 Regenerate the README charts with `python3 scripts/render_edge_comparison.py`. The [measurement archive](docs/benchmarks/2026-12-16/comparison.json.xz) contains raw samples, tool and artifact hashes, and the launcher and measurement sources. The renderer reads the data without executing the archived code.
 
+### React Server Components (2026-12-16)
+
+We ran the production Vite build of [DD’s React Router storefront](https://github.com/mewhhaha/dd/tree/e211adcd6cc96781ac50a3e5d03aaf938c4733b6/examples/vite-react-router-rsc) on Scriptw `5895cf51b` and Node 26.15.0. The build used React 19.3.0, React Router 8.5.3 and Vite 8.4.1. Both hosts ran the same worker, DD web APIs and [request handler](tests/fixtures/edge/request.mjs). The loader reads an in-memory product record and increments a session counter. The HTML response includes the Flight payload.
+
+| Warm response | Scriptw median | Scriptw p95 | Node median | Node p95 |
+| --- | ---: | ---: | ---: | ---: |
+| `/projects/runtime.rsc` | 4.07 ms | 6.62 ms | 0.71 ms | 4.12 ms |
+| `/projects/runtime` | 24.09 ms | 34.75 ms | 3.22 ms | 16.91 ms |
+
+The [benchmark](tests/bench_react.py) ran four trials on logical CPU 3 of a shared Linux x86-64 Ryzen 7 7800X3D, alternating host order. Each trial started a new Scriptw instance and a new Node process. For each host we alternated Flight and HTML, discarding 32 warmup pairs and measuring 64 pairs. The table pools 256 samples per route and host and uses the nearest rank for p95. [Raw render and build timings](docs/benchmarks/2026-12-16/react.json)
+
+The timer covers the handler, body consumption, serialization and transfer of the result to the host. Scriptw uses the Python embedding API and linked UTF-8 codecs. Node uses native text codecs and materializes the response in a Buffer. Instance creation, process startup, validation and stdout are outside the timer. The serial [test host](docs/embedding.md#react-router-integration-check) schedules timers as microtasks and uses in-memory storage. These measurements exclude real timer delays, the HTTP server, network and persistent storage.
+
+All 768 responses per host, including warmups, matched a separate Node reference for status, content type, request counter and full body after normalizing displayed elapsed milliseconds. We also checked both routes on native WASI and Node’s WASI runner before timing.
+
+**Build cost.** Starting with the 489,647-byte Vite bundle, Scriptw compiled the application, DD web APIs and test entry to a 5,759,098-byte embedded Wasm module in 318 ms. Precompiling from the same sources to an 11,555,480-byte native library took 1.692 s. Both are medians of three builds and exclude Vite. The library imports the host codecs.
+
+**Sustained load.** The [queue benchmark](tests/bench_react_gc.py) kept four requests outstanding on one serial Scriptw instance, replacing each completed request immediately. Across four runs of 128 alternating requests, throughput ranged from 52.1 to 74.2 requests/s and per-run p95 latency including queueing ranged from 70.5 to 120.7 ms. The two maintenance settings had no idle gaps in these runs. The [queue samples](docs/benchmarks/2026-12-16/react-queue.json.xz) also include four separate runs with 10 ms gaps between bursts, excluded from these ranges.
+
+**Reproduction.** Use the [DD checkout](https://github.com/mewhhaha/dd/tree/e211adcd6cc96781ac50a3e5d03aaf938c4733b6) at `e211adcd6` in a sibling directory, with Node 26.15.0 and pnpm 12.8.1. From the Scriptw root on Linux, select an available logical CPU for both commands.
+
+```sh
+(cd ../dd && pnpm install --frozen-lockfile --ignore-scripts --filter dd-vite-react-router-rsc-example... &&
+  pnpm --filter dd-vite-react-router-rsc-example build)
+./build.sh --jobs 1
+taskset -c 3 python3 tests/bench_react.py --dd ../dd --json build/react.json
+taskset -c 3 python3 tests/bench_react_gc.py --dd ../dd --rounds 64 --depth 4 --repeat 2 \
+  --gap-ms 10 --min-idle-ms 5 --json build/react-queue.json
+```
+
 ### Standalone edge applications
 
 On 2026-12-15, `python3 tests/bench_standalone.py --rust build/parity-times/rustmain --rounds 9 --native-rounds 7` compared release Goose `36a0fad38` with the archived Rust release built from the same tree as main `f5d970a78`. Both used the same optimized x64 `wtime-aot` on Linux. All six apps matched the archived expected output on cold launches and after each timed loop. These CPU-only batches contain 32–64 request records. They exclude network and framework overhead.

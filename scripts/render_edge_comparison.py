@@ -1,4 +1,4 @@
-"""Render the three README charts from the checked edge comparison, without running any programs."""
+"""Render the README charts from checked edge measurements without running any programs."""
 
 import json
 import lzma
@@ -15,11 +15,11 @@ SERIES = {
 }
 
 
-def chart(name, title, caption, date, rows):
+def chart(name, title, caption, date, rows, series=SERIES):
     """Draw zero-based horizontal bars on a common linear scale within each file."""
     width, height = 880, 96 + 42 * len(rows)
     maximum = max(value for _, value, _ in rows)
-    labels = [f"{SERIES[key][0]} {label}" for key, _, label in rows]
+    labels = [f"{series[key][0]} {label}" for key, _, label in rows]
     svg = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
         f'viewBox="0 0 {width} {height}" role="img" aria-labelledby="title desc">',
@@ -32,7 +32,7 @@ def chart(name, title, caption, date, rows):
         f'<text x="26" y="63" font-size="16" fill="#c1cce4">{escape(caption)}</text>',
     ]
     for i, (key, value, label) in enumerate(rows):
-        text, color = SERIES[key]
+        text, color = series[key]
         y = 84 + 42 * i
         svg.extend([
             f'<text x="26" y="{y + 17}" font-size="18">{text}</text>',
@@ -77,6 +77,24 @@ def render(data):
           date, size)
 
 
+def render_react(data):
+    rows, series = [], {}
+    count = data["rounds"] * len(data["trials_ns"])
+    for route, label in (("/projects/runtime.rsc", "Flight"), ("/projects/runtime", "HTML")):
+        for host, engine in (("scriptw", "Scriptw"), ("node", "Node 26")):
+            samples = [ns for trial in data["trials_ns"] for ns in trial[host][route][data["warmups"]:]]
+            if len(samples) != count:
+                raise ValueError(f"Incomplete {engine} measurements for {route}")
+            ms = median(samples) / 1e6
+            key = (route, host)
+            series[key] = (f"{label} · {engine}", SERIES[host][1])
+            rows.append((key, ms, f"{ms:.2f} ms"))
+    chart("react", "React Server Components",
+          f"Median warm render · {count} requests per route and host · Lower is faster",
+          data["date"], rows, series)
+
+
 if __name__ == "__main__":
     with lzma.open(ASSETS / "comparison.json.xz") as source:
         render(json.load(source))
+    render_react(json.loads((ASSETS / "react.json").read_text()))
