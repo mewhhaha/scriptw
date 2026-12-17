@@ -2466,6 +2466,25 @@ fn cg_effect_symbols(rt: const RtPlan&, ir: const IrModule&) {
     format(out, ",\"json_parse_inner\":", rt.fn_json_parse_inner, ",\"json_parse\":", rt.fn_json_parse);
     format(out, ",\"rx_slice\":", rt.fn_rx_slice, ",\"promise_drain\":", rt.fn_promise_drain);
     format(out, ",\"await\":", rt.fn_await, ",\"call_builtin\":", rt.fn_call_builtin);
+    format(out, ",\"arg_window\":", rt.fn_arg_window, ",\"trace_enter\":", rt.fn_trace_enter);
+    format(out, ",\"short_decimal\":", rt.fn_short_decimal, ",\"fmod\":", rt.fn_fmod_f64);
+    format(out, ",\"seq\":", rt.fn_seq, ",\"ascii\":", rt.fn_ascii);
+    format(out, ",\"borrow_literal\":", rt.fn_borrow_literal, ",\"literal_field\":", rt.fn_literal_field);
+    format(out, ",\"record_slot\":", rt.fn_record_slot, ",\"cached_get\":", rt.fn_cached_get);
+    format(out, ",\"get_receiver\":", rt.fn_get_receiver, ",\"utf16_at\":", rt.fn_utf16_at);
+    format(out, ",\"arr_set\":", rt.fn_arr_set, ",\"arr_push\":", rt.fn_arr_push);
+    format(out, ",\"index_read\":", rt.fn_index_read, ",\"iter_step\":", rt.fn_iter_step);
+    format(out, ",\"regex_methods\":", rt.fn_regex_methods, ",\"checked_stringify\":", rt.fn_checked_stringify);
+    for argc in rt.call_adapters.len {
+        if rt.call_adapters[argc] >= 0 { format(out, ",\"call_adapter.", argc, "\":", rt.call_adapters[argc]); }
+    }
+    // Use the same function IDs as dump-ir. A fast entry, generic entry
+    // and shared call guard can all have separate native address ranges.
+    for i in ir.funcs.len {
+        format(out, ",\"js.", i, "\":", rt.js_wasm_funcs[i]);
+        if rt.js_fast_funcs[i] >= 0 { format(out, ",\"js_fast.", i, "\":", rt.js_fast_funcs[i]); }
+        if rt.guards[i].id >= 0 { format(out, ",\"guard.", i, "\":", rt.guards[i].id); }
+    }
     out.append("},\"resumable\":[");
     var comma = false;
     for i in ir.funcs.len {
