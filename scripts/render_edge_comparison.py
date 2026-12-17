@@ -171,6 +171,22 @@ def render_chunk_calls(data):
           data["date"], rows, series, WARM)
 
 
+def render_cold(data):
+    trials = data["http"]["candidate"]["samples"]["direct"]
+    colors = {"previous": "#ff7889", "split": "#33efbc", "bundled": "#ffdc56"}
+    labels = {"previous": "Before", "split": "Preview 3", "bundled": "Bundled"}
+    rows, series = [], {}
+    for i, stage in enumerate(["Flight", "HTML"]):
+        for variant in labels:
+            key = stage + variant
+            series[key] = (f"{stage} · {labels[variant]}", colors[variant])
+            ms = median(t[variant][i][0] for t in trials) / 1e6
+            rows.append((key, ms, f"{ms:.1f} ms"))
+    chart("cold", "Cold React Worker in local workerd",
+          "Median HTTP time · Flight includes process startup · HTML follows Flight in the same process",
+          data["date"], rows, series, WARM)
+
+
 if __name__ == "__main__":
     with lzma.open(ASSETS / "comparison.json.xz") as source:
         render(json.load(source))
@@ -183,3 +199,5 @@ if __name__ == "__main__":
         render_split(json.load(source)["launch"])
     with lzma.open(WARM / "chunk-calls.json.xz") as source:
         render_chunk_calls(json.load(source))
+    with lzma.open(WARM / "cold.json.xz") as source:
+        render_cold(json.load(source))

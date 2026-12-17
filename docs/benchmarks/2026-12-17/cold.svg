@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="348" viewBox="0 0 880 348" role="img" aria-labelledby="title desc">
+<title id="title">Cold React Worker in local workerd</title>
+<desc id="desc">Median HTTP time · Flight includes process startup · HTML follows Flight in the same process. 2026-12-17. Flight · Before 335.8 ms, Flight · Preview 3 325.3 ms, Flight · Bundled 322.5 ms, HTML · Before 170.8 ms, HTML · Preview 3 177.7 ms, HTML · Bundled 158.0 ms.</desc>
+<rect width="880" height="348" rx="16" fill="#101629"/>
+<g font-family="DejaVu Sans, sans-serif" fill="#f7f9ff">
+<text x="26" y="37" font-size="24" font-weight="bold">Cold React Worker in local workerd</text>
+<text x="854" y="35" text-anchor="end" font-size="15" fill="#c1cce4">2026-12-17</text>
+<text x="26" y="63" font-size="16" fill="#c1cce4">Median HTTP time · Flight includes process startup · HTML follows Flight in the same process</text>
+<text x="26" y="101" font-size="18">Flight · Before</text>
+<rect x="232" y="84" width="485" height="22" rx="4" fill="#252e46"/>
+<rect x="232" y="84" width="485.000" height="22" rx="4" fill="#ff7889"/>
+<text x="854" y="101" text-anchor="end" font-size="18" font-weight="bold">335.8 ms</text>
+<text x="26" y="143" font-size="18">Flight · Preview 3</text>
+<rect x="232" y="126" width="485" height="22" rx="4" fill="#252e46"/>
+<rect x="232" y="126" width="469.831" height="22" rx="4" fill="#33efbc"/>
+<text x="854" y="143" text-anchor="end" font-size="18" font-weight="bold">325.3 ms</text>
+<text x="26" y="185" font-size="18">Flight · Bundled</text>
+<rect x="232" y="168" width="485" height="22" rx="4" fill="#252e46"/>
+<rect x="232" y="168" width="465.863" height="22" rx="4" fill="#ffdc56"/>
+<text x="854" y="185" text-anchor="end" font-size="18" font-weight="bold">322.5 ms</text>
+<text x="26" y="227" font-size="18">HTML · Before</text>
+<rect x="232" y="210" width="485" height="22" rx="4" fill="#252e46"/>
+<rect x="232" y="210" width="246.706" height="22" rx="4" fill="#ff7889"/>
+<text x="854" y="227" text-anchor="end" font-size="18" font-weight="bold">170.8 ms</text>
+<text x="26" y="269" font-size="18">HTML · Preview 3</text>
+<rect x="232" y="252" width="485" height="22" rx="4" fill="#252e46"/>
+<rect x="232" y="252" width="256.637" height="22" rx="4" fill="#33efbc"/>
+<text x="854" y="269" text-anchor="end" font-size="18" font-weight="bold">177.7 ms</text>
+<text x="26" y="311" font-size="18">HTML · Bundled</text>
+<rect x="232" y="294" width="485" height="22" rx="4" fill="#252e46"/>
+<rect x="232" y="294" width="228.218" height="22" rx="4" fill="#ffdc56"/>
+<text x="854" y="311" text-anchor="end" font-size="18" font-weight="bold">158.0 ms</text>
+</g>
+</svg>

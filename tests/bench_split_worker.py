@@ -104,6 +104,7 @@ def summarize(report):
         phases = {"launch": slice(0, 1)}
         if offset:
             phases["first RSC"] = slice(1, 2)
+        phases["first HTML"] = slice(offset + 1, offset + 2)
         start = offset + 2 * report["warmups"]
         phases.update({"warm RSC": slice(start, None, 2), "warm HTML": slice(start+1, None, 2)})
         for phase, selection in phases.items():
@@ -140,6 +141,7 @@ def main():
     reference.add_argument("--previous-split", type=Path, help="Earlier compiler for a split reference")
     parser.add_argument("--intermediate-split", type=Path, help="Additional split compiler for an ablation")
     parser.add_argument("--json", type=Path, required=True)
+    parser.add_argument("--keep-builds", type=Path, help="Copy each Worker build for separate profiling")
     parser.add_argument("--trials", type=int, default=18)
     starts = parser.add_mutually_exclusive_group()
     starts.add_argument("--direct-only", action="store_true", help="Skip health-first starts")
@@ -181,6 +183,8 @@ def main():
             raise AssertionError("Incomplete Node reference")
         for key, compiler in compilers.items():
             report["builds"][key] = build(work, key, compiler, sources)
+            if args.keep_builds:
+                shutil.copytree(work / key, args.keep_builds / key)
         for i in range(args.trials):
             keys = list(compilers)
             shift = i % len(keys)

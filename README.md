@@ -1,6 +1,6 @@
 # Scriptw
 
-**Scriptw compiles JavaScript to WebAssembly ahead of time.** Compile a worker once, then start new instances without parsing JavaScript or warming up a JIT.
+**Scriptw compiles JavaScript to WebAssembly ahead of time.** Compile a worker once and start new instances without parsing JavaScript. Native builds also avoid JIT warmup.
 
 Scriptw is written in [Goose](https://github.com/mewhhaha/goose-to-wasm). It emits Wasm functions for your program without bundling a JavaScript interpreter. Build a standalone WASI Preview 1 command or [embed a module](docs/embedding.md) in your own server. [wtime-aot](https://github.com/mewhhaha/wtime) compiles either form to native code.
 
@@ -40,7 +40,7 @@ Node was faster on both routes. Each of three trials matched all 176 responses p
 
 Scriptw precompiled the 490 kB worker bundle and DD web APIs into an **11.67 MB** native library in **964 ms**. [Build sizes, p95 latency and reproduction steps](docs/benchmarks/2026-12-17/arrays.md#react-server-components)
 
-In [local workerd over HTTP](docs/benchmarks/2026-12-17/chunk-calls.md), splitting reduced the Wasm entry from 5.80 MB to 2.90 MB and increased total Wasm by 3.0%. The first Flight request after a health check took 108 ms split and 107 ms bundled. The difference was inconclusive.
+In [local workerd over HTTP](docs/benchmarks/2026-12-17/cold.md), preview 3 reduced the split storefront from 5.97 MB to 5.51 MB of Wasm. Launch through the first Flight response used 3.3% less process CPU. The wall-time difference was inconclusive.
 
 ## Embedding Scriptw in a workerd-like server
 
