@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="486" viewBox="0 0 920 486" role="img" aria-labelledby="t d">
+<title id="t">Shared UTF-8 decoding in the React Worker</title>
+<desc id="d">CPU microseconds per replay and allocations per HTML response. Three bars compare the original, range and direct view adapters. Scales differ by row.</desc>
+<rect width="920" height="486" rx="18" fill="#101629"/><g fill="#f7f9ff" font-family="DejaVu Sans,sans-serif">
+<text x="24.00" y="37" fill="#f7f9ff" font-size="24">Shared UTF-8 decoding in the React Worker</text>
+<text x="24.00" y="65" fill="#c1cce4" font-size="16">142 calls per HTML response   ·   Lower is better   ·   Separate scale per row</text>
+<rect x="24" y="86" width="17.00" height="17" rx="4" fill="#fa819b"/>
+<text x="49.00" y="101" fill="#f7f9ff" font-size="16">Original adapter</text>
+<rect x="280" y="86" width="17.00" height="17" rx="4" fill="#ffc338"/>
+<text x="305.00" y="101" fill="#f7f9ff" font-size="16">Buffer range</text>
+<rect x="556" y="86" width="17.00" height="17" rx="4" fill="#3eefc4"/>
+<text x="581.00" y="101" fill="#f7f9ff" font-size="16">Existing view</text>
+<text x="24.00" y="169" fill="#f7f9ff" font-size="17">Workerd replay</text>
+<text x="24.00" y="194" fill="#c1cce4" font-size="14">CPU, microseconds</text>
+<rect x="230" y="135" width="550.00" height="20" rx="4" fill="#fa819b"/>
+<text x="790.00" y="151" fill="#f7f9ff" font-size="16">181.5</text>
+<rect x="230" y="163" width="507.01" height="20" rx="4" fill="#ffc338"/>
+<text x="747.01" y="179" fill="#f7f9ff" font-size="16">167.3</text>
+<rect x="230" y="191" width="457.55" height="20" rx="4" fill="#3eefc4"/>
+<text x="697.55" y="207" fill="#f7f9ff" font-size="16">151.0</text>
+<text x="24.00" y="283" fill="#f7f9ff" font-size="17">Native replay</text>
+<text x="24.00" y="308" fill="#c1cce4" font-size="14">CPU, microseconds</text>
+<rect x="230" y="249" width="550.00" height="20" rx="4" fill="#fa819b"/>
+<text x="790.00" y="265" fill="#f7f9ff" font-size="16">119.1</text>
+<rect x="230" y="277" width="458.76" height="20" rx="4" fill="#ffc338"/>
+<text x="698.76" y="293" fill="#f7f9ff" font-size="16">99.4</text>
+<rect x="230" y="305" width="373.50" height="20" rx="4" fill="#3eefc4"/>
+<text x="613.50" y="321" fill="#f7f9ff" font-size="16">80.9</text>
+<text x="24.00" y="397" fill="#f7f9ff" font-size="17">HTML allocations</text>
+<text x="24.00" y="422" fill="#c1cce4" font-size="14">Calls to alloc</text>
+<rect x="230" y="363" width="550.00" height="20" rx="4" fill="#fa819b"/>
+<text x="790.00" y="379" fill="#f7f9ff" font-size="16">25695.5</text>
+<rect x="230" y="391" width="543.92" height="20" rx="4" fill="#ffc338"/>
+<text x="783.92" y="407" fill="#f7f9ff" font-size="16">25411.5</text>
+<rect x="230" y="419" width="543.92" height="20" rx="4" fill="#3eefc4"/>
+<text x="783.92" y="435" fill="#f7f9ff" font-size="16">25411.5</text>
+</g></svg>

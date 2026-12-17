@@ -4,6 +4,8 @@
 
 ![Three-way comparison of focused CPU per decode](strict.svg)
 
+The [shared decoder profile](views.md) follows the 142 ordinary decodes per HTML response and measures the cost of rebuilding typed views.
+
 ## What changed
 
 The [previous optimization](bulk.md) sped up byte conversion after DD had scanned every byte in JavaScript. At about 17 KB of ASCII per HTML response, we estimated that removing the remaining scan could save 1–2% of HTML CPU. A separate [instrumented run](strict-measurements.json.xz) counted six strict calls per HTML response, zero for Flight and 142 ordinary replacement decodes per HTML response. The experiment leaves those 142 calls alone.
