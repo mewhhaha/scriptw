@@ -2,6 +2,8 @@
 
 Router used **7.1% less process CPU** per 64 requests and middleware used **4.0% less**. Each batch allocated about 1 KiB less. We compared 273ab210f and 49094a621 on December 17, 2026 on a shared Linux x64 Ryzen 7 7800X3D. The [raw measurements](request-batches.json.xz) include both compiler hashes and the source and output checksums. The measurements started before the compiler commit.
 
+The [follow-up profile](callback-fields.md) separates callback dispatch from request field access.
+
 ## What the profile showed
 
 Moving all request preparation outside the timed loop saved 24% of router CPU time and 20% of middleware CPU time on the original build. That control also eliminated input selection, record initialization and string construction. Interleaving handler calls with request construction was slower in both cases. It can also change the order of effects and exceptions.
