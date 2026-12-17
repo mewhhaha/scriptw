@@ -1771,7 +1771,10 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 // Store only a slot number. Never retain a JS heap pointer.
                 let slot = (rt.data_end + 3) & (~3);
                 rt.data_end = slot + 4;
-                w_i32_const(b, slot); w_call(b, rt.fn_cached_get);
+                w_i32_const(b, slot);
+                if rt.fn_byte_length_get >= 0 && model_atom_bytes(m, op.a) == "byteLength" {
+                    w_call(b, rt.fn_byte_length_get);
+                } else { w_call(b, rt.fn_cached_get); }
             } else { w_call(b, rt.fn_prop_get); }
             if shaped { w_end(b); }
         } else if c == IR_PROP_SET {
@@ -2904,6 +2907,7 @@ fn cg_effect_symbols(rt: const RtPlan&, ir: const IrModule&) {
     format(out, ",\"seq\":", rt.fn_seq, ",\"ascii\":", rt.fn_ascii);
     format(out, ",\"borrow_literal\":", rt.fn_borrow_literal, ",\"literal_field\":", rt.fn_literal_field);
     format(out, ",\"record_slot\":", rt.fn_record_slot, ",\"cached_get\":", rt.fn_cached_get);
+    format(out, ",\"byte_length_get\":", rt.fn_byte_length_get);
     format(out, ",\"get_receiver\":", rt.fn_get_receiver, ",\"utf16_at\":", rt.fn_utf16_at);
     format(out, ",\"arr_set\":", rt.fn_arr_set, ",\"arr_push\":", rt.fn_arr_push);
     format(out, ",\"iter_guard\":", rt.fn_iter_guard);
@@ -3584,6 +3588,12 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
             if op.b != 0 { rt.direct_capture[op.a] = false; }
             widths[cg_capture_width(rt, ir.funcs[op.a], op)] += 1;
         }
+        if op.code == IR_PROP_GET && rt.extended_globals && rt.fn_byte_length_get < 0 &&
+           op.a < PRIVATE_KEY && model_atom_bytes(m, op.a) == "byteLength" {
+            rt.fn_byte_length_get = wm_reserve_func(wm, wm_add_type(wm, p_i64_i64_i32[..], p_i64[..]));
+            rt.g_u8_keys = wm_add_global_i32(wm, true, 0);
+            rt.g_byte_length_offset = wm_add_global_i32(wm, true, 0);
+        }
         if op.code == IR_ARRAY_CALL && rt.fn_callback_call < 0 {
             var args: u8[7] = [WT_I64, WT_I64, WT_I64, WT_I64, WT_I32, WT_I32, WT_I32];
             rt.fn_callback_call = wm_reserve_func(wm, wm_add_type(wm, args[..], p_i64[..]));
@@ -3773,6 +3783,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_typed_index(wm, rt, m);
     emit_rt_order_keys(wm, rt);
     emit_cached_get(wm, rt);
+    if rt.fn_byte_length_get >= 0 { emit_byte_length_get(wm, rt); }
     emit_rt_prop_get(wm, rt, m);
     emit_rt_proxy_check(wm, rt, m);
     emit_rt_prop_set(wm, rt, m);

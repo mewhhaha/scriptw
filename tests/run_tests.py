@@ -5814,6 +5814,55 @@ print(log.join(","));
         False,
     ),
     (
+        "byte_length_live_getter_chain",
+        """
+function read(v) { return v.byteLength; }
+const proto = Uint8Array.prototype, base = Object.getPrototypeOf(proto);
+const saved = Object.getOwnPropertyDescriptor(base, "byteLength");
+const buf = new ArrayBuffer(8, {maxByteLength: 16});
+const v = new Uint8Array(buf, 2), fixed = new Uint8Array(buf, 2, 4);
+print(read(v), read(fixed), read(new Uint16Array(3)), read({byteLength: 42}));
+buf.resize(3);
+print(read(v), read(fixed));
+buf.resize(12);
+print(read(v), read(fixed));
+Object.defineProperty(fixed, "byteLength", {value: 23, configurable: true});
+print(read(fixed), read(v));
+const detached = new Uint8Array(4);
+detached.buffer.transfer();
+print(read(detached), read(new Uint8Array(new SharedArrayBuffer(7))));
+Object.setPrototypeOf(proto, {byteLength: 19});
+print(read(v));
+Object.setPrototypeOf(proto, base);
+print(read(v), read(new Proxy(v, {get() { return 29; }})));
+for (let i = 0; i < 100; i++) base["extra" + i] = i;
+print(read(v));
+Object.defineProperty(base, "byteLength", {get: saved.get.bind(new Uint8Array(13))});
+print(read(v));
+Object.defineProperty(base, "byteLength", {get() { return this === v ? 17 : 18; }});
+print(read(v));
+delete base.byteLength;
+print(read(v));
+Object.defineProperty(base, "byteLength", saved);
+print(read(v));
+""",
+        False,
+    ),
+    (
+        "byte_length_intermediate_shadow",
+        """
+function read(v) { return v.byteLength; }
+const proto = Uint8Array.prototype, v = new Uint8Array(8);
+print(read(v));
+delete proto.toHex;
+Object.defineProperty(proto, "byteLength", {get() { return this === v ? 31 : 32; }, configurable: true});
+print(read(v), read(new Uint8Array(1)));
+delete proto.byteLength;
+print(read(v));
+""",
+        False,
+    ),
+    (
         "byte_index_of_bounds_and_conversion",
         """
 const v = new Uint8Array([9, 0, 255, 7, 0, 9]).subarray(1, 5);

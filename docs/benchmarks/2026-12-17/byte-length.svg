@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="370" viewBox="0 0 920 370" role="img" aria-labelledby="t d">
+<title id="t">Where HTML byteLength fallbacks occur</title>
+<desc id="d">Of 5,905 fallbacks per HTML response, j accounts for 4,658 and Ra for 944. All receivers are Uint8Array views.</desc>
+<rect width="920" height="370" rx="18" fill="#101629"/><g fill="#f7f9ff" font-family="DejaVu Sans,sans-serif">
+<text x="30" y="46" font-size="25" font-weight="bold">Where HTML byteLength fallbacks occur</text>
+<text x="30" y="77" font-size="16" fill="#bfcde5">5,905 reads per response  ·  15 static sites  ·  All receivers were Uint8Array views</text>
+<text x="30" y="127" font-size="17" >j</text>
+<rect x="169" y="107" width="570.00" height="27" rx="3" fill="#2ae2f6"/>
+<text x="815" y="127" font-size="17" text-anchor="end" font-weight="bold">4,658</text>
+<text x="894" y="127" font-size="16" text-anchor="end" fill="#bfcde5">78.9%</text>
+<text x="30" y="176" font-size="17" >Ra</text>
+<rect x="169" y="156" width="115.52" height="27" rx="3" fill="#ffbe38"/>
+<text x="815" y="176" font-size="17" text-anchor="end" font-weight="bold">944</text>
+<text x="894" y="176" font-size="16" text-anchor="end" fill="#bfcde5">16.0%</text>
+<text x="30" y="225" font-size="17" >utf8Decode</text>
+<rect x="169" y="205" width="17.38" height="27" rx="3" fill="#f97beb"/>
+<text x="815" y="225" font-size="17" text-anchor="end" font-weight="bold">142</text>
+<text x="894" y="225" font-size="16" text-anchor="end" fill="#bfcde5">2.4%</text>
+<text x="30" y="274" font-size="17" >E</text>
+<rect x="169" y="254" width="15.66" height="27" rx="3" fill="#70f6a4"/>
+<text x="815" y="274" font-size="17" text-anchor="end" font-weight="bold">128</text>
+<text x="894" y="274" font-size="16" text-anchor="end" fill="#bfcde5">2.2%</text>
+<text x="30" y="323" font-size="17" >Other callers</text>
+<rect x="169" y="303" width="4.04" height="27" rx="3" fill="#ab96ff"/>
+<text x="815" y="323" font-size="17" text-anchor="end" font-weight="bold">33</text>
+<text x="894" y="323" font-size="16" text-anchor="end" fill="#bfcde5">0.6%</text>
+</g></svg>

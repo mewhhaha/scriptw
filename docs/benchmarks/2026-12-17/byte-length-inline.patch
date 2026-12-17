@@ -1,0 +1,50 @@
+--- a/src/codegen.goose
++++ b/src/codegen.goose
+@@ -3774,3 +3774,3 @@
+     emit_rt_order_keys(wm, rt);
+-    emit_cached_get(wm, rt);
++    emit_cached_get(wm, rt, m);
+     emit_rt_prop_get(wm, rt, m);
+--- a/src/rt_obj.goose
++++ b/src/rt_obj.goose
+@@ -1711,3 +1711,3 @@
+ // deletion, prototype changes, and GC never require invalidation.
+-fn emit_cached_get(wm: WasmModule&, rt: const RtPlan&) {
++fn emit_cached_get(wm: WasmModule&, rt: RtPlan&, m: Model&) {
+     var b: u8[>..] = [];
+@@ -1718,3 +1718,29 @@
+         w_if(b, WT_VOID);
+-            w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 3); w_i32_load(b, 0); w_br_if(b, 1);
++            w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 3); w_i32_load(b, 0);
++            if rt.extended_globals {
++                w_local_tee(b, 4); w_if(b, WT_VOID);
++                    // A Uint8Array with no own properties can read its live
++                    // length directly only through the original getter chain.
++                    w_local_get(b, 4); w_i32_const(b, OK_TARR); w_i32_ne(b); w_br_if(b, 2);
++                    w_local_get(b, 1); w_push_static_str(b, wm, rt, m, "byteLength"); w_i64_ne(b); w_br_if(b, 2);
++                    w_local_get(b, 3); w_i32_load(b, 28); w_i32_const(b, TAK_U8); w_i32_ne(b); w_br_if(b, 2);
++                    w_local_get(b, 3); w_i32_load(b, 12); w_br_if(b, 2);
++                    w_local_get(b, 3); w_i32_load(b, 4); w_local_tee(b, 4);
++                    w_global_get(b, rt.g_tarr_first + TAK_U8 - 1); w_i32_ne(b); w_br_if(b, 2);
++                    w_local_get(b, 4); w_i32_load(b, 4); w_global_get(b, rt.g_tarr_proto); w_i32_ne(b); w_br_if(b, 2);
++                    w_local_get(b, 4); w_local_get(b, 1); w_call(b, rt.fn_prop_find_own); w_br_if(b, 2);
++                    w_global_get(b, rt.g_tarr_proto); w_local_get(b, 1); w_call(b, rt.fn_prop_find_own);
++                    w_local_tee(b, 5); w_i32_eqz(b); w_br_if(b, 2);
++                    w_local_get(b, 5); w_i32_load(b, 32); w_i32_const(b, PDF_ACCESSOR); w_i32_and(b); w_i32_eqz(b); w_br_if(b, 2);
++                    w_block(b, WT_VOID);
++                        w_local_get(b, 5); w_i64_load(b, 16); w_local_set(b, 6);
++                        w_intrinsic_guard(b, rt, 6, 4, BI_TARR_BYTES);
++                        w_local_get(b, 3); w_call(b, rt.fn_typed_length); w_local_tee(b, 4);
++                        w_i32_const(b, 0); w_i32_lt_s(b);
++                        w_if(b, WT_VOID); w_i64_const(b, 0); w_return(b); w_end(b);
++                        w_local_get(b, 4); buffer_result(b, rt);
++                    w_end(b);
++                    w_br(b, 2);
++                w_end(b);
++            } else { w_br_if(b, 1); }
+         w_else(b);
+@@ -1754,3 +1780,3 @@
+     w_local_get(b, 0); w_local_get(b, 1); w_call(b, rt.fn_prop_get);
+-    wm_set_func_body(wm, rt.fn_cached_get, 3, 0, 0, b[..]);
++    wm_set_func_body(wm, rt.fn_cached_get, 3, if rt.extended_globals { 1 } else { 0 }, 0, b[..]);
+ }

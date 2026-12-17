@@ -34,7 +34,7 @@ The chart groups **exclusive** Wasm samples. Each sample contributes to one leaf
 - **String indexing** took 4.49% on HTML. Of the 501 samples in `str_offset`, 498 led back to `Lc` (IR 2118), which finds and rearranges script blocks. Separately, regex execution (`rx_run`) took 3.76% inclusive. The HTML escaping helper `z` (IR 1239) accounted for 597 of those samples.
 - **UTF-8 encoding** averaged 428 calls on HTML, including 381 inputs of at most 64 bytes. There were 203 repeated byte strings per response, but repeats accounted for just 2,333 of 82,199 input bytes. The Wasm encoder itself took 0.16% of samples. DD’s `utf8Encode` wrapper (IR 149) took 3.13% including descendants. A byte cache would still need to return independent mutable results.
 
-**Short term**, benchmark a guarded typed-array length read in the output writer. The 634 samples above put the observed path at about 3.1% of HTML Wasm execution. Only part of that is recoverable. Preserve shadowing, prototype changes, detachment and resizable bounds. **Longer term**, attribute array growth and property table allocation to JavaScript creation sites and test capacity hints. The three allocation helpers above account for 36% of HTML allocation bytes. Savings depend on retained capacity and collection frequency. Neither estimate is a measured speedup.
+The [byteLength experiment](byte-length.md) traces all 5,905 HTML misses to their JavaScript call sites and compares two guards on full sessions. **Longer term**, attribute array growth and property table allocation to JavaScript creation sites and test capacity hints. The three allocation helpers above account for 36% of HTML allocation bytes. Savings depend on retained capacity and collection frequency.
 
 ## Reproduction and limits
 

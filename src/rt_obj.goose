@@ -1755,6 +1755,36 @@ fn emit_cached_get(wm: WasmModule&, rt: const RtPlan&) {
     wm_set_func_body(wm, rt.fn_cached_get, 3, 0, 0, b[..]);
 }
 
+// Static byteLength sites share the ordinary cache on a miss. Only a
+// Uint8Array with the original prototype chain can skip property dispatch.
+fn emit_byte_length_get(wm: WasmModule&, rt: const RtPlan&) {
+    var b: u8[>..] = [];
+    // 0 receiver, 1 key, 2 cache address, 3 view, 4 prototype, 5 entry, 6 getter.
+    w_block(b, WT_VOID);
+        w_has_tag_local(b, 0, TAG_OBJ); w_i32_eqz(b); w_br_if(b, 0);
+        w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 3); w_i32_load(b, 0);
+        w_i32_const(b, OK_TARR); w_i32_ne(b); w_br_if(b, 0);
+        w_local_get(b, 3); w_i32_load(b, 28); w_i32_const(b, TAK_U8); w_i32_ne(b); w_br_if(b, 0);
+        w_local_get(b, 3); w_i32_load(b, 12); w_br_if(b, 0);
+        w_local_get(b, 3); w_i32_load(b, 4); w_local_tee(b, 4);
+        w_global_get(b, rt.g_tarr_first + TAK_U8 - 1); w_i32_ne(b); w_br_if(b, 0);
+        w_local_get(b, 4); w_i32_load(b, 12); w_global_get(b, rt.g_u8_keys); w_i32_ne(b); w_br_if(b, 0);
+        w_local_get(b, 4); w_i32_load(b, 4); w_global_get(b, rt.g_tarr_proto); w_i32_ne(b); w_br_if(b, 0);
+        // Reload the descriptor after growth and reject deletions and replacements.
+        w_global_get(b, rt.g_tarr_proto); w_i32_load(b, 8); w_global_get(b, rt.g_byte_length_offset); w_i32_add(b);
+        w_local_tee(b, 5); w_i32_load(b, 32); w_i32_const(b, PDF_ACCESSOR | PDF_DELETED); w_i32_and(b);
+        w_i32_const(b, PDF_ACCESSOR); w_i32_ne(b); w_br_if(b, 0);
+        w_local_get(b, 5); w_i64_load(b, 16); w_local_set(b, 6);
+        w_intrinsic_guard(b, rt, 6, 4, BI_TARR_BYTES);
+        // One byte per element. Detached and out-of-bounds views report zero.
+        w_local_get(b, 3); w_call(b, rt.fn_typed_length); w_local_tee(b, 4); w_i32_const(b, 0); w_i32_lt_s(b);
+        w_if(b, WT_VOID); w_i64_const(b, 0); w_return(b); w_end(b);
+        w_local_get(b, 4); buffer_result(b, rt);
+    w_end(b);
+    w_local_get(b, 0); w_local_get(b, 1); w_local_get(b, 2); w_call(b, rt.fn_cached_get);
+    wm_set_func_body(wm, rt.fn_byte_length_get, 3, 1, 0, b[..]);
+}
+
 // Both property dispatch and the loop reader arrive with the validated
 // index in local 5, element kind in 6 and offset-adjusted data in 8.
 // Floating point results must pass through the NaN canonicalizer.
