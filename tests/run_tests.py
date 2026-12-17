@@ -3370,6 +3370,40 @@ print(log.join("|"));
         False,
     ),
     (
+        "nested_cleanup_jump_targets",
+        """
+function run(mode) {
+    const log = [];
+    outer: for (let i = 0; i < 2; i++) {
+        try {
+            for (const n of [1, 2]) {
+                inner: {
+                    try {
+                        log.push(i + ":" + n);
+                        if (mode === 0) break inner;
+                        if (mode === 1) continue outer;
+                        if (mode === 2) break outer;
+                        if (n === 1) continue;
+                        break outer;
+                    } finally {
+                        log.push("inner");
+                        if (mode === 2 && i === 0) continue outer;
+                    }
+                }
+                log.push("after");
+            }
+        } finally {
+            log.push("outer");
+        }
+        log.push("next");
+    }
+    return log.join(",");
+}
+print(run(0), run(1), run(2), run(3));
+""",
+        False,
+    ),
+    (
         "for_in_for_of_and_custom_iterator",
         """
 const o = { x: 1, y: 2, z: 3 };

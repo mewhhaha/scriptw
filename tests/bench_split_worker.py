@@ -71,6 +71,14 @@ def reference_requests(work, worker, sources, rounds, routes):
 
 def trial(workerd, dest, chunks, expected, health, routes, html_chunk=None, *,
           config="config.capnp", threads=False, stdout=subprocess.DEVNULL, stderr=None):
+    return list(response_steps(workerd, dest, chunks, expected, health, routes, html_chunk,
+                               config=config, threads=threads, stdout=stdout, stderr=stderr))
+
+
+def response_steps(workerd, dest, chunks, expected, health, routes, html_chunk=None, *,
+                   config="config.capnp", threads=False, stdout=subprocess.DEVNULL, stderr=None,
+                   interleave=False):
+    """Yield one clock sample per response. Exhaust to validate, close on error."""
     # Queue the first request on an inherited socket, without polling readiness.
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -87,26 +95,30 @@ def trial(workerd, dest, chunks, expected, health, routes, html_chunk=None, *,
         if threads:
             # Linux per-task run time in ns. Process CPU also includes exited threads.
             sched = Path(f"/proc/{proc.pid}/task/{proc.pid}/schedstat")
-        rows = []
         responses = []
         # Consecutive deltas sum to launch through the last response, including
         # background CPU between requests. Validate outside the timed sequence.
         for i in range(-int(health), len(expected)):
             route = "/healthz" if i < 0 else routes[i % len(routes)]
+            if interleave and i > 0:
+                # Exclude time waiting for the other processes from wall
+                # latency. Process CPU still includes background compilation.
+                start = time.perf_counter_ns()
             conn.request("GET", route)
             response = conn.getresponse()
             body = response.read()
             end = time.perf_counter_ns()
             used = time.clock_gettime_ns(clock)
-            rows.append([end - start, used - cpu])
+            row = [end - start, used - cpu]
             if threads:
                 current = int(sched.read_text().split()[0])
                 if current <= 0 or current < main:
                     raise RuntimeError("Missing or invalid main-thread runtime in /proc")
-                rows[-1].append(current - main)
+                row.append(current - main)
                 main = current
             start, cpu = end, used
             responses.append((i, route, response, body))
+            yield row
     finally:
         conn.close()
         proc.terminate()
@@ -127,7 +139,6 @@ def trial(workerd, dest, chunks, expected, health, routes, html_chunk=None, *,
             result = [response.status, response.getheader("content-type"),
                       response.getheader("x-memory-count"), body.decode()]
             compare(json.dumps(result, ensure_ascii=False, separators=(",", ":")), expected[i], i, route)
-    return rows
 
 
 def summarize(report):

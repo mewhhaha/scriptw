@@ -12,12 +12,18 @@ struct CtrlTarget {
     is_loop: bool = false,
 }
 
+struct FinallyJump {
+    code: i64,
+    previous: i64,
+}
+
 struct FinallyFrame {
     kind_local: i64 = -1,
     val_local: i64 = -1,
     exit_depth: i64 = 0,     // ctrl_depth of block exiting into finally
     ctrl_base: i64 = 0,      // ctrls.len when entering try
     continue_depth: i64 = -1, // continue in this for-of stays inside its iterator
+    jumps: i64 = -1,          // head of the break/continue codes written to kind_local
 }
 
 struct LowerCtx {
@@ -50,7 +56,7 @@ root struct Lowerer {
     // Scratch for `for (let)` captured binding slots.
     for_let_slots: i64[>..<] = [],
     // Scratch for jump target recording across finally.
-    fin_jumps: i64[>..<] = [],
+    fin_jumps: FinallyJump[>..] = [],
     // Track whether global `print` or `console` was ever declared/assigned so we know when direct fast path is safe.
     print_shadowed: bool = false,
     console_shadowed: bool = false,
@@ -270,6 +276,16 @@ fn low_branch_to(lc: Lowerer&, ir: IrModule&, ctx: LowerCtx&, target_idx: i64, i
         if target_idx < f.ctrl_base && (is_break || target_depth != f.continue_depth) {
             // Encode jump target index: 10 + target_idx*2 + (is_break ? 0 : 1).
             let code = 10 + target_idx * 2 + (if is_break { 0 } else { 1 });
+            // A nested cleanup can resume into this frame while it is
+            // still being lowered. Record only transfers that cross it.
+            var jump = f.jumps;
+            while jump >= 0 && lc.fin_jumps[jump].code != code {
+                jump = lc.fin_jumps[jump].previous;
+            }
+            if jump < 0 {
+                lc.fins[lc.fins.len-1].jumps = lc.fin_jumps.len;
+                lc.fin_jumps.push(FinallyJump { code: code, previous: f.jumps });
+            }
             ir_emit_num(ir, code as! f64);
             ir_emit(ir, IR_LOCAL_SET, f.kind_local, 0, 0);
             ir_emit(ir, IR_BR, ctx.ctrl_depth - f.exit_depth, 0, 0);
@@ -280,8 +296,9 @@ fn low_branch_to(lc: Lowerer&, ir: IrModule&, ctx: LowerCtx&, target_idx: i64, i
 }
 
 // Re-dispatch through any enclosing finally or iterator cleanup.
-fn low_resume_completion(lc: Lowerer&, ir: IrModule&, ctx: LowerCtx&, fin_kind: i64, fin_val: i64) {
-    // Resume any pending abrupt completion!
+fn low_resume_completion(lc: Lowerer&, ir: IrModule&, ctx: LowerCtx&, frame: FinallyFrame) {
+    let fin_kind = frame.kind_local;
+    let fin_val = frame.val_local;
     // kind == 1 -> return fin_val
     ir_emit(ir, IR_LOCAL_GET, fin_kind, 0, 0);
     ir_emit_num(ir, 1.0);
@@ -306,31 +323,22 @@ fn low_resume_completion(lc: Lowerer&, ir: IrModule&, ctx: LowerCtx&, fin_kind: 
     ir_emit(ir, IR_END, 0, 0, 0);
     ctx.ctrl_depth -= 1;
 
-    // kind >= 10 -> re-dispatch break/continue to enclosing loop/switch!
-    for ti in lc.ctrls.len {
-        let brk_code = 10 + ti * 2;
+    // Emitting every enclosing target would create impossible exits
+    // from otherwise self-contained switch cases. Snapshot the node
+    // before low_branch_to can append a jump for an outer cleanup.
+    var jump = frame.jumps;
+    while jump >= 0 {
+        let entry = lc.fin_jumps[jump];
         ir_emit(ir, IR_LOCAL_GET, fin_kind, 0, 0);
-        ir_emit_num(ir, brk_code as! f64);
+        ir_emit_num(ir, entry.code as! f64);
         ir_emit(ir, IR_SEQ, 0, 0, 0);
         ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
         ir_emit(ir, IR_IF, 0, 0, 0);
         ctx.ctrl_depth += 1;
-        low_branch_to(lc, ir, ctx, ti, true);
+        low_branch_to(lc, ir, ctx, (entry.code-10)/2, (entry.code & 1) == 0);
         ir_emit(ir, IR_END, 0, 0, 0);
         ctx.ctrl_depth -= 1;
-
-        if lc.ctrls[ti].cont_depth >= 0 {
-            let cnt_code = 10 + ti * 2 + 1;
-            ir_emit(ir, IR_LOCAL_GET, fin_kind, 0, 0);
-            ir_emit_num(ir, cnt_code as! f64);
-            ir_emit(ir, IR_SEQ, 0, 0, 0);
-            ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
-            ir_emit(ir, IR_IF, 0, 0, 0);
-            ctx.ctrl_depth += 1;
-            low_branch_to(lc, ir, ctx, ti, false);
-            ir_emit(ir, IR_END, 0, 0, 0);
-            ctx.ctrl_depth -= 1;
-        }
+        jump = entry.previous;
     }
 }
 
@@ -2662,7 +2670,7 @@ fn low_close_resources(lc: Lowerer&, ir: IrModule&, ctx: LowerCtx&, scope: Resou
         ir_emit(ir, IR_END, 0, 0, 0);
     } else { ir_emit(ir, IR_POP, 0, 0, 0); }
     ctx.resource_stack = scope.previous;
-    low_resume_completion(lc, ir, ctx, frame.kind_local, frame.val_local);
+    low_resume_completion(lc, ir, ctx, frame);
 }
 
 fn low_wait_module(ir: IrModule&, ctx: const LowerCtx&, target: i64) {
@@ -3093,13 +3101,14 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
             ir_emit(ir, IR_TRY_END, 0, 0, 0);
             ir_emit(ir, IR_END, 0, 0, 0);
             ctx.ctrl_depth -= 2;
+            let frame = lc.fins[lc.fins.len-1];
             lc.fins.pop();
             ir_emit(ir, IR_LOCAL_GET, kind, 0, 0);
             ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
             ir_emit(ir, IR_IF, 0, 0, 0);
             ctx.ctrl_depth += 1;
             low_iterator_close(m, ir, ctx, source, false, is_async_loop);
-            low_resume_completion(lc, ir, ctx, kind, val);
+            low_resume_completion(lc, ir, ctx, frame);
             ir_emit(ir, IR_END, 0, 0, 0);
             ctx.ctrl_depth -= 1;
         }
@@ -3276,6 +3285,7 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         ir_emit(ir, IR_TRY_END, 0, 0, 0);
         ctx.ctrl_depth -= 1;
 
+        let frame = lc.fins[fmark];
         lc.fins.resize(fmark, FinallyFrame {});
         ir_emit(ir, IR_END, 0, 0, 0); // end $fin_exit
         ctx.ctrl_depth -= 1;
@@ -3298,7 +3308,7 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
             ir_emit(ir, IR_LOCAL_SET, ctx.completion, 0, 0);
         }
 
-        low_resume_completion(lc, ir, ctx, fin_kind, fin_val);
+        low_resume_completion(lc, ir, ctx, frame);
         return;
     }
     if s.kind == STMT_EXPORT_DEFAULT {
@@ -3419,6 +3429,7 @@ fn low_init_func_bindings(ir: IrModule&, r: const Res&, func_id: i64) {
 fn low_compile_func(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, fid: i64) {
     if lc.func_lowered[fid] { return; }
     lc.func_lowered[fid] = true;
+    lc.fin_jumps.clear();
 
     let fr = r.funcs[fid];
     let ast_fid = fid - 1;

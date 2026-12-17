@@ -148,6 +148,30 @@ def chart(path, groups, data, args):
                     "\n".join(elements) + "\n</g></svg>\n")
 
 
+def compilation_report(data, reference, function):
+    traces = data.get("compilations")
+    if not traces or not reference.endswith("/default"):
+        raise ValueError("Use --compile-trials and a default-mode reference for per-function comparisons")
+    if not any(function in events for t in traces for events in t.values()):
+        raise ValueError(f"No optimization events for {function}")
+    print(f"{function} · {len(traces)} matched default-mode traces · verify the same index in each build")
+    print("Median optimization duration and machine bytes per trace, including zero for absent events")
+    durations = {}
+    sizes = {}
+    for build in data["builds"]:
+        rows = [t[build].get(function, []) for t in traces]
+        durations[build] = [sum(us for us, _ in row) for row in rows]
+        sizes[build] = [sum(n for _, n in row) for row in rows]
+    ref = reference.split("/")[0]
+    for build, values in durations.items():
+        line = (f"  {build:16} {sum(v > 0 for v in values):3}/{len(traces)} observed"
+                f"  {median(values)/1000:8.2f} ms  {median(sizes[build]):8g} bytes")
+        if build != ref and all(durations[ref]):
+            change, low, high = paired(values, durations[ref])
+            line += f"  {change:+6.1f}% [{low:+6.1f}, {high:+6.1f}]"
+        print(line)
+
+
 def report(data, args):
     names = list(data["trace"])
     ref = args.reference
@@ -161,6 +185,10 @@ def report(data, args):
         trace = data["trace"][name]
         miss = "  bootstrap cache miss in timed run" if data["bootstrap_miss"][name] else ""
         print(f"  {name:22} {trace['Liftoff']:5} / {trace['TurboFan']:4}{miss}")
+    if data.get("interleave"):
+        print("Workers rotated after each pair. Wall times exclude other Workers. Bootstrap cache unmeasured.")
+    if args.function:
+        compilation_report(data, ref, args.function)
     print(f"Median totals in ms, paired % change vs {ref} [95% bootstrap interval]")
     print(f"Skip {args.skip_pairs} pairs. Health is separate. Direct starts include launch in first Flight.")
     extra = "     main    other" if "main" in data["columns_ns"] else ""
@@ -193,6 +221,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("data", type=Path, help="bench_worker_tiers JSON or JSON.xz")
     parser.add_argument("--reference", default="split/default", help="build/mode for paired comparisons")
+    parser.add_argument("--function", help="Compare matched compilation traces for MODULE#INDEX")
     parser.add_argument("--svg", type=Path, help="Draw median CPU bars for each window")
     parser.add_argument("--route", choices=("both", "flight", "html"), default="both")
     parser.add_argument("--skip-pairs", type=int, default=0, help="Exclude this many initial pairs")

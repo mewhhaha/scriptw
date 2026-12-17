@@ -12,6 +12,11 @@ from bench_split_worker import build, reference_requests, trial
 from test_react import FIXTURES, ROUTES, SCRIPTW, run
 
 
+def body_sizes(paths):
+    return {k: {int(i): int(n) for i, n in re.findall(rb"func\[(\d+)\] size=(\d+)",
+             run("wasm-objdump", "-x", "-j", "code", path))} for k, path in paths.items()}
+
+
 def trace_rows(output, sizes):
     # A V8 module pointer is process-local. Resolve it from the entire set of
     # (function index, body size) observations, including baseline compilations.
@@ -41,20 +46,62 @@ def trace_rows(output, sizes):
     return results
 
 
-def instrument(path, indices):
+def exit_counters(wat, index, prefix, counter, sites):
+    """Count transfers in a single function, using WABT's flat instruction form."""
+    start = wat.index("\n", wat.index(f"  (func (;{index};)")) + 1
+    end = wat.find("\n  (", start)
+    if end == -1:
+        end = wat.rindex(")")
+    lines = wat[start:end].splitlines()
+    blocks = []
+    for line_no, line in enumerate(lines, 1):
+        words = line.strip().split()
+        op = words[0].rstrip(")")
+        if op in ("block", "loop", "if", "try_table"):
+            blocks.append(line_no)
+        elif op == "end":
+            blocks.pop()
+        if op not in ("if", "else", "return", "throw", "br", "br_if"):
+            continue
+        key = f"{prefix}.{line_no}"
+        site = dict(name=key, op=op, scopes=blocks.copy())
+        if op in ("br", "br_if"):
+            depth = int(words[1].rstrip(")"))
+            site["target"] = blocks[-1-depth] if depth < len(blocks) else 0
+        sites.append(site)
+        hit = counter(key)
+        if op in ("if", "else"):
+            lines[line_no-1] = line + "\n" + hit
+        elif op == "br_if":
+            # Consume and restore the condition, leaving any label arguments below it.
+            lines[line_no-1] = f"if (result i32) {hit} i32.const 1 else i32.const 0 end\n" + line
+        else:
+            lines[line_no-1] = hit + "\n" + line
+    return wat[:start] + "\n".join(lines) + wat[end:]
+
+
+def instrument(path, indices, exits, sites):
     # WABT leaves function and global indices intact when appending globals.
     wat = run("wasm2wat", path).decode()
     defined = set()
     declarations = []
+
+    def counter(key):
+        name = f"hit_{key}"
+        declarations.append(f'(global ${name} (export "{name}") (mut i64) (i64.const 0))')
+        return f"global.get ${name} i64.const 1 i64.add global.set ${name}"
+
+    for i in indices:
+        prefix = f"{path.stem}#{i}"
+        if prefix == exits:
+            wat = exit_counters(wat, i, prefix, counter, sites)
 
     def insert(match):
         i = int(match[1])
         if i not in indices:
             return match[0]
         defined.add(i)
-        name = f"hit_{path.stem}#{i}"
-        declarations.append(f'(global ${name} (export "{name}") (mut i64) (i64.const 0))')
-        return match[0] + f"\n    global.get ${name} i64.const 1 i64.add global.set ${name}"
+        return match[0] + "\n    " + counter(f"{path.stem}#{i}")
 
     wat = re.sub(r"^  \(func \(;(\d+);\)[^\n]*(?:\n    \(local [^\n]*)?", insert, wat, flags=re.M)
     if defined != indices:
@@ -66,11 +113,11 @@ def instrument(path, indices):
     run("wat2wasm", out, "-o", path)
 
 
-def counters(dest, workerd, chunks, expected, paths, targets):
+def counters(dest, workerd, chunks, expected, paths, targets, exits, sites):
     for name, path in paths.items():
         indices = {i for mod, i in targets if mod == name}
         if indices:
-            instrument(path, indices)
+            instrument(path, indices, exits, sites)
     host = dest / "host.mjs"
     src = host.read_text()
     for before, after in [
@@ -120,8 +167,7 @@ def profile(args, work):
     dest = work / "split"
     paths = {f.stem: f for f in dest.rglob("*.wasm")}
     chunks = {int(k) for k in paths if k != "app"}
-    sizes = {k: {int(i): int(n) for i, n in re.findall(rb"func\[(\d+)\] size=(\d+)",
-             run("wasm-objdump", "-x", "-j", "code", path))} for k, path in paths.items()}
+    sizes = body_sizes(paths)
     config = (dest / "config.capnp").read_text()
     (dest / "trace.capnp").write_text(config.replace(
         "services =", 'v8Flags = ["--trace-wasm-compilation-times"], services ='))
@@ -154,7 +200,15 @@ def profile(args, work):
             if index in related and (mod != "app" or index not in definitions):
                 definitions[index] = (mod, i)
     targets = optimized.union(definitions.values())
-    rows = counters(dest, workerd, chunks, expected, paths, targets)
+    sites = []
+    if args.exits:
+        mod, _, i = args.exits.partition("#")
+        if not i.isdecimal() or str(int(i)) != i or int(i) not in sizes.get(mod, {}):
+            raise ValueError(f"Unknown function {args.exits}")
+        targets.add((mod, int(i)))
+    rows = counters(dest, workerd, chunks, expected, paths, targets, args.exits, sites)
+    for site in sites:
+        site["calls"] = [r.get(site["name"], 0) for r in rows]
     functions = []
     unoptimized = []
     for mod, i in sorted(targets):
@@ -178,7 +232,7 @@ def profile(args, work):
     return dict(files=files, compiler=run(compiler, "version").decode().strip(),
                 workerd=run(workerd, "--version").decode().strip(), cpus=sorted(os.sched_getaffinity(0)),
                 pairs=args.pairs, early=args.early, trials=args.trials, functions=functions,
-                unoptimized=unoptimized)
+                unoptimized=unoptimized, exits=sites)
 
 
 if __name__ == "__main__":
@@ -188,6 +242,7 @@ if __name__ == "__main__":
     parser.add_argument("--compiler", type=Path, default=SCRIPTW)
     parser.add_argument("--early", type=int, default=5, help="Pairs per compilation trace")
     parser.add_argument("--pairs", type=int, default=60, help="Pairs in the counter run")
+    parser.add_argument("--exits", help="Count if/else entries, br, br_if, return and throw sites in MODULE#INDEX")
     parser.add_argument("--trials", type=int, default=5)
     parser.add_argument("--json", type=Path, required=True)
     args = parser.parse_args()

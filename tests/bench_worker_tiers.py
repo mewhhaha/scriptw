@@ -1,5 +1,6 @@
 """Measure the cost and payback of Wasm tiering in the split React Router Worker."""
 import argparse
+from contextlib import ExitStack, closing
 from datetime import datetime, timezone
 import json
 import os
@@ -8,11 +9,12 @@ import platform
 import re
 import tempfile
 
-from bench_split_worker import build, reference_requests, sha, trial
+from bench_split_worker import build, reference_requests, response_steps, sha, trial
+from profile_worker_functions import body_sizes, trace_rows
 from test_react import FIXTURES, ROOT, ROUTES, SCRIPTW, run
 
 
-def session(workerd, dest, chunks, expected, flags, health, *, trace=False, threads=False):
+def session(workerd, dest, chunks, expected, flags, health, *, trace=False, threads=False, sizes=None):
     # Leave the default config untouched. Some flags invalidate workerd's
     # bootstrap cache, so retain that fact separately from Wasm tier counts.
     config = "config.capnp"
@@ -42,7 +44,41 @@ def session(workerd, dest, chunks, expected, flags, health, *, trace=False, thre
               for tier in ("Liftoff", "TurboFan")}
     if not counts["Liftoff"] or ("--liftoff-only" in flags and counts["TurboFan"]):
         raise ValueError(f"Unexpected V8 trace for {flags}: {counts}")
+    if sizes is not None:
+        return {f"{mod}#{i}": events for (mod, i), events in trace_rows(data.decode(), sizes).items()}
     return counts
+
+
+def orders(names, trials):
+    # Rotate all cases through every position. Reverse after a full cycle.
+    for i in range(trials):
+        shift = i % len(names)
+        order = names[shift:] + names[:shift]
+        if (i // len(names)) % 2:
+            order.reverse()
+        yield order
+
+
+def interleave(workerd, cases, order, expected):
+    # Rotate live instances between pairs so nearby renders see comparable
+    # machine load. Each Worker retains its own heap and connection.
+    sample = {name: [] for name in order}
+    with ExitStack() as stack:
+        streams = {}
+        for name in order:
+            dest, chunks, flags = cases[name]
+            if flags:
+                raise ValueError("Interleaving requires default engine settings")
+            stream = response_steps(workerd, dest, chunks, expected, False, ROUTES, interleave=True)
+            streams[name] = stack.enter_context(closing(stream))
+        for turn in orders(order, len(expected) // len(ROUTES)):
+            for name in turn:
+                for _ in ROUTES:
+                    sample[name].append(next(streams[name]))
+        for stream in streams.values():
+            if next(stream, None) is not None:
+                raise ValueError("Unexpected extra response")
+    return sample
 
 
 def measure(args, work):
@@ -52,10 +88,12 @@ def measure(args, work):
                dd / "src/dd_web_runtime.js"]
     expected = reference_requests(work, worker, sources, args.pairs, ROUTES)
     workerd = args.workerd.resolve()
-    modes = {"default": [], "liftoff": ["--liftoff-only"]}
+    modes = {"default": []}
+    if not args.default_only:
+        modes["liftoff"] = ["--liftoff-only"]
     for budget in args.budget:
         modes[str(budget)] = [f"--wasm-tiering-budget={budget}"]
-    trace_pairs = min(5, args.pairs)
+    trace_pairs = args.trace_pairs if args.trace_pairs is not None else min(5, args.pairs)
     report = dict(started=datetime.now(timezone.utc).isoformat(), system=platform.platform(),
                   revision=run("git", "-C", ROOT, "rev-parse", "HEAD").decode().strip()
                   if (ROOT / ".git").exists() else None,
@@ -70,6 +108,8 @@ def measure(args, work):
     compilers = {"split": args.compiler}
     if args.previous:
         compilers["previous"] = args.previous
+    if args.intermediate:
+        compilers["intermediate"] = args.intermediate
     cases = {}
     for key, compiler in compilers.items():
         compiler = compiler.resolve()
@@ -81,20 +121,31 @@ def measure(args, work):
             cases[name] = (work / key, chunks, flags)
             report["trace"][name] = session(workerd, work / key, chunks, expected[:2*trace_pairs],
                                              flags, args.health, trace=True)
-    names = list(cases)
-    for i in range(args.trials):
-        # Rotate all cases through every position. Reverse after a full cycle.
-        shift = i % len(names)
-        order = names[shift:] + names[:shift]
-        if (i // len(names)) % 2:
-            order.reverse()
+    if args.compile_trials:
+        # Keep compilation traces out of timed sessions. Match module-local
+        # indices independently for each build, including any new helpers.
+        sizes = {k: body_sizes({p.stem: p for p in (work / k).rglob("*.wasm")}) for k in compilers}
+        report["compilations"] = []
+        for order in orders(list(compilers), args.compile_trials):
+            events = {}
+            for key in order:
+                dest, chunks, flags = cases[f"{key}/default"]
+                events[key] = session(workerd, dest, chunks, expected[:2*trace_pairs], flags,
+                                      args.health, trace=True, sizes=sizes[key])
+            report["compilations"].append(events)
+    report["interleave"] = args.interleave
+    for i, order in enumerate(orders(list(cases), args.trials)):
         sample = {}
-        for name in order:
-            dest, chunks, flags = cases[name]
-            sample[name], miss = session(workerd, dest, chunks, expected, flags, args.health,
-                                         threads=args.threads)
-            if report["bootstrap_miss"].setdefault(name, miss) != miss:
-                raise RuntimeError(f"Inconsistent workerd bootstrap behavior for {name}")
+        if args.interleave:
+            sample = interleave(workerd, cases, order, expected)
+            report["bootstrap_miss"] = dict.fromkeys(order, None)
+        else:
+            for name in order:
+                dest, chunks, flags = cases[name]
+                sample[name], miss = session(workerd, dest, chunks, expected, flags, args.health,
+                                             threads=args.threads)
+                if report["bootstrap_miss"].setdefault(name, miss) != miss:
+                    raise RuntimeError(f"Inconsistent workerd bootstrap behavior for {name}")
         report["samples"].append(sample)
         args.json.write_text(json.dumps(report) + "\n")
         print(f"Checked trial {i+1}/{args.trials}", flush=True)
@@ -106,6 +157,12 @@ def main():
     parser.add_argument("--workerd", required=True, type=Path)
     parser.add_argument("--compiler", type=Path, default=SCRIPTW)
     parser.add_argument("--previous", type=Path, help="Second split compiler for matched trials")
+    parser.add_argument("--intermediate", type=Path, help="Additional split compiler for an isolated change")
+    parser.add_argument("--default-only", action="store_true", help="Omit the baseline-only engine control")
+    parser.add_argument("--interleave", action="store_true", help="Rotate live default-mode Workers after each pair")
+    parser.add_argument("--compile-trials", type=int, default=0,
+                        help="Additional matched default-mode traces with per-function timings")
+    parser.add_argument("--trace-pairs", type=int, help="Pairs per trace (default up to five)")
     parser.add_argument("--budget", type=int, action="append", default=[],
                         help="Additional V8 Wasm tiering budget to test (repeatable)")
     parser.add_argument("--health", action="store_true", help="Request /healthz before Flight")
@@ -115,7 +172,11 @@ def main():
     parser.add_argument("--trials", type=int, default=12)
     parser.add_argument("--json", type=Path, required=True)
     args = parser.parse_args()
-    if min(args.trials, args.pairs) < 1 or any(not 0 < b < 2**31 for b in args.budget):
+    if args.trace_pairs is not None and not 0 < args.trace_pairs <= args.pairs:
+        parser.error("--trace-pairs must be positive and no greater than --pairs")
+    if args.interleave and (not args.default_only or args.budget or args.health or args.threads):
+        parser.error("--interleave requires --default-only --no-threads without --health or --budget")
+    if args.compile_trials < 0 or min(args.trials, args.pairs) < 1 or any(not 0 < b < 2**31 for b in args.budget):
         parser.error("Use positive counts and signed 32-bit positive budgets")
     with tempfile.TemporaryDirectory() as tmp:
         measure(args, Path(tmp))
