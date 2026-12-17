@@ -714,8 +714,9 @@ fn cg_record_access(b: u8[>..]&, rt: const RtPlan&, ir: const IrModule&, op: IrO
     if atom < 0 || atom >= rt.field_shapes.len { return false; }
     var shape = rt.field_shapes[atom];
     var offset = rt.field_offsets[atom];
-    if !write && op.b >= PROP_RECORD && shape < 0 {
-        let literal = ir.ops[op.b - PROP_RECORD];
+    let hint = if write { -op.c } else { op.b };
+    if hint >= PROP_RECORD && shape < 0 {
+        let literal = ir.ops[hint - PROP_RECORD];
         for i in literal.c {
             if ir.record_keys[literal.b+i] != atom { continue; }
             shape = rt.record_shapes[literal.b];
@@ -1754,6 +1755,14 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 }
                 cg_primitive(b, rt, JS_UNDEF);
             w_end(b);
+        } else if c == IR_PROP_GET && op.a == ATOM_LENGTH {
+            if op.b == PROP_ARRAY {
+                w_i32_wrap_i64(b); w_local_set(b, S0); w_array_length(b, S0);
+                w_f64_convert_i32_u(b); w_i64_reinterpret_f64(b);
+            } else if op.b == PROP_STRING {
+                w_local_set(b, T0); w_string_length(b, rt, T0);
+                w_f64_convert_i32_u(b); w_i64_reinterpret_f64(b);
+            } else { w_call(b, rt.fn_length_get); }
         } else if c == IR_PROP_GET && rt.fn_get_push >= 0 && op.a < PRIVATE_KEY && model_atom_bytes(m, op.a) == "push" {
             if op.b == 1 {
                 w_local_set(b, T0);
@@ -1788,8 +1797,8 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         } else if c == IR_PROP_SET {
             w_local_set(b, T1);
             w_local_set(b, T0);
-            let shaped = op.c == 0 && cg_record_access(b, rt, ir, op, T0, T1, S0, true);
-            if op.c != 0 {
+            let shaped = op.c <= 0 && cg_record_access(b, rt, ir, op, T0, T1, S0, true);
+            if op.c > 0 {
                 cg_key(b, wm, rt, m, f, op.a, js_loc_base); w_local_get(b, T0); w_call(b, rt.fn_in);
                 if op.b != 0 {
                     cg_primitive(b, rt, JS_FALSE); w_i64_eq(b);
@@ -2915,6 +2924,7 @@ fn cg_effect_symbols(rt: const RtPlan&, ir: const IrModule&) {
     format(out, ",\"seq\":", rt.fn_seq, ",\"ascii\":", rt.fn_ascii);
     format(out, ",\"borrow_literal\":", rt.fn_borrow_literal, ",\"literal_field\":", rt.fn_literal_field);
     format(out, ",\"record_slot\":", rt.fn_record_slot, ",\"cached_get\":", rt.fn_cached_get);
+    format(out, ",\"length_get\":", rt.fn_length_get);
     format(out, ",\"byte_length_get\":", rt.fn_byte_length_get);
     format(out, ",\"get_receiver\":", rt.fn_get_receiver, ",\"utf16_at\":", rt.fn_utf16_at);
     format(out, ",\"arr_set\":", rt.fn_arr_set, ",\"arr_push\":", rt.fn_arr_push);
@@ -3602,6 +3612,9 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
             rt.u8_set_key = rt_static_str_atom(wm, rt, m, ATOM_SET_KW);
             if rt.g_u8_keys < 0 { rt.g_u8_keys = wm_add_global_i32(wm, true, 0); }
         }
+        if op.code == IR_PROP_GET && op.a == ATOM_LENGTH && op.c == 0 && op.b >= 0 && rt.fn_length_get < 0 {
+            rt.fn_length_get = wm_reserve_func(wm, rt.ty_i64_i64);
+        }
         if op.code == IR_PROP_GET && rt.extended_globals && rt.fn_byte_length_get < 0 &&
            op.a < PRIVATE_KEY && model_atom_bytes(m, op.a) == "byteLength" {
             rt.fn_byte_length_get = wm_reserve_func(wm, wm_add_type(wm, p_i64_i64_i32[..], p_i64[..]));
@@ -3795,6 +3808,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_typed_index(wm, rt, m);
     emit_rt_order_keys(wm, rt);
     emit_cached_get(wm, rt);
+    if rt.fn_length_get >= 0 { emit_length_get(wm, rt, m); }
     if rt.fn_byte_length_get >= 0 { emit_byte_length_get(wm, rt); }
     emit_rt_prop_get(wm, rt, m);
     emit_rt_proxy_check(wm, rt, m);

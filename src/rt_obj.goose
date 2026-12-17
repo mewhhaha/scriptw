@@ -1819,6 +1819,25 @@ fn emit_cached_get(wm: WasmModule&, rt: const RtPlan&) {
     wm_set_func_body(wm, rt.fn_cached_get, 3, 0, 0, b[..]);
 }
 
+// Only primitive strings and real arrays have intrinsic length semantics
+// here. Proxies, boxed strings, typed views and user objects need Get.
+fn emit_length_get(wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    var b: u8[>..] = [];
+    w_has_tag_local(b, 0, TAG_STR);
+    w_if(b, WT_VOID);
+        w_string_length(b, rt, 0); w_f64_convert_i32_u(b); w_i64_reinterpret_f64(b); w_return(b);
+    w_end(b);
+    w_has_tag_local(b, 0, TAG_ARR);
+    w_if(b, WT_VOID);
+        w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 1); w_i32_load(b, 0); w_i32_const(b, OK_ARR); w_i32_eq(b);
+        w_if(b, WT_VOID);
+            w_array_length(b, 1); w_f64_convert_i32_u(b); w_i64_reinterpret_f64(b); w_return(b);
+        w_end(b);
+    w_end(b);
+    w_local_get(b, 0); w_push_static_str_atom(b, wm, rt, m, ATOM_LENGTH); w_call(b, rt.fn_prop_get);
+    wm_set_func_body(wm, rt.fn_length_get, 1, 0, 0, b[..]);
+}
+
 // Static byteLength sites share the ordinary cache on a miss. Only a
 // Uint8Array with the original prototype chain can skip property dispatch.
 fn emit_byte_length_get(wm: WasmModule&, rt: const RtPlan&) {
@@ -3089,11 +3108,45 @@ fn emit_rt_instanceof(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     // object and before the ordinary prototype lookup.
     w_is_objlike_local(b, 1); w_i32_eqz(b);
     w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected an object after instanceof"); w_end(b);
-    w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_HAS_INSTANCE); w_call(b, rt.fn_prop_get); w_local_set(b, 3);
-    w_has_method(b, wm, rt, m, 3); w_if(b, WT_VOID);
+    // Function.prototype owns a non-writable, non-configurable
+    // @@hasInstance. Check the intervening functions for shadows, including
+    // the shared %TypedArray% constructor. A symbol needs only identity.
+    w_block(b, WT_I64); w_block(b, WT_VOID);
+        w_has_tag_local(b, 1, TAG_FN); w_i32_eqz(b); w_br_if(b, 0);
+        w_local_get(b, 1); w_i32_wrap_i64(b); w_local_set(b, 2);
+        w_loop(b, WT_VOID);
+            w_local_get(b, 2); w_global_get(b, rt.g_fn_proto); w_i32_eq(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 0); w_local_get(b, 1); w_call(b, rt.fn_ordinary_instanceof); w_return(b);
+            w_end(b);
+            w_local_get(b, 2); w_i32_eqz(b); w_br_if(b, 1);
+            w_local_get(b, 2); w_i32_load(b, 0); w_i32_const(b, OK_FN); w_i32_ne(b); w_br_if(b, 1);
+            w_local_get(b, 2); w_i32_load(b, 12); w_local_tee(b, 3); w_i32_const(b, 12); w_i32_gt_u(b); w_br_if(b, 1);
+            w_local_get(b, 2); w_i32_load(b, 8); w_local_set(b, 4);
+            w_block(b, WT_VOID);
+                w_local_get(b, 3); w_i32_eqz(b); w_br_if(b, 0);
+                w_loop(b, WT_VOID);
+                    w_local_get(b, 4); w_i64_load(b, 0); w_i64_const(b, TAG_SYM | SYM_HAS_INSTANCE); w_i64_eq(b);
+                    w_if(b, WT_VOID);
+                        // A shadowing data method is already resolved. Only
+                        // accessors and tombstones need the full getter.
+                        w_local_get(b, 4); w_i32_load(b, 32);
+                        w_i32_const(b, PDF_ACCESSOR | PDF_DELETED); w_i32_and(b); w_br_if(b, 4);
+                        w_local_get(b, 4); w_i64_load(b, 8); w_br(b, 5);
+                    w_end(b);
+                    w_local_get(b, 4); w_i32_const(b, PROP_ENTRY_SIZE); w_i32_add(b); w_local_set(b, 4);
+                    w_local_get(b, 3); w_i32_const(b, 1); w_i32_sub(b); w_local_tee(b, 3); w_br_if(b, 0);
+                w_end(b);
+            w_end(b);
+            w_local_get(b, 2); w_i32_load(b, 4); w_local_set(b, 2); w_br(b, 0);
+        w_end(b);
+    w_end(b);
+        w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_HAS_INSTANCE); w_call(b, rt.fn_prop_get);
+    w_end(b); w_local_set(b, 5);
+    w_has_method(b, wm, rt, m, 5); w_if(b, WT_VOID);
         // A replaced method, bound function, foreign realm or callable
         // proxy still goes through Call. Only bypass our own intrinsic.
-        w_local_get(b, 3); w_i32_wrap_i64(b); w_local_tee(b, 2); w_i32_load(b, 0);
+        w_local_get(b, 5); w_i32_wrap_i64(b); w_local_tee(b, 2); w_i32_load(b, 0);
         w_i32_const(b, OK_FN); w_i32_eq(b);
         w_if(b, WT_VOID);
             w_local_get(b, 2); w_i32_load(b, 36); w_i32_const(b, BI_HAS_INSTANCE); w_i32_eq(b);
@@ -3105,7 +3158,7 @@ fn emit_rt_instanceof(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_end(b);
         w_global_get(b, rt.g_arg_sp); w_local_tee(b, 2); w_local_get(b, 0); w_i64_store(b, 0);
         w_local_get(b, 2); w_i32_const(b, 8); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
-        w_local_get(b, 3); w_local_get(b, 1); w_local_get(b, 2); w_i32_const(b, 1); w_i64_const(b, JS_UNDEF);
+        w_local_get(b, 5); w_local_get(b, 1); w_local_get(b, 2); w_i32_const(b, 1); w_i64_const(b, JS_UNDEF);
         w_call(b, rt.fn_call); w_local_get(b, 2); w_global_set(b, rt.g_arg_sp);
         w_call(b, rt.fn_to_bool);
         w_if(b, WT_I64); w_i64_const(b, JS_TRUE); w_else(b); w_i64_const(b, JS_FALSE); w_end(b); w_return(b);
@@ -3113,7 +3166,7 @@ fn emit_rt_instanceof(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_has_tag_local(b, 1, TAG_FN); w_i32_eqz(b);
     w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Right-hand side of instanceof is not callable"); w_end(b);
     w_local_get(b, 0); w_local_get(b, 1); w_call(b, rt.fn_ordinary_instanceof);
-    wm_set_func_body(wm, rt.fn_instanceof, 1, 1, 0, b[..]);
+    wm_set_func_body(wm, rt.fn_instanceof, 3, 1, 0, b[..]);
 
     b.clear();
     w_has_tag_local(b, 1, TAG_FN); w_i32_eqz(b);
@@ -3125,8 +3178,19 @@ fn emit_rt_instanceof(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_end(b);
     w_is_objlike_local(b, 0); w_i32_eqz(b);
     w_if(b, WT_VOID); w_i64_const(b, JS_FALSE); w_return(b); w_end(b);
-    w_local_get(b, 1); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE);
-    w_call(b, rt.fn_prop_get); w_local_set(b, 4);
+    // Constructors commonly install length, name, prototype in order.
+    // Read the live data descriptor, including a reassigned prototype.
+    w_block(b, WT_I64); w_block(b, WT_VOID);
+        w_local_get(b, 2); w_i32_load(b, 0); w_i32_const(b, OK_FN); w_i32_ne(b); w_br_if(b, 0);
+        w_local_get(b, 2); w_i32_load(b, 12); w_i32_const(b, 3); w_i32_lt_u(b); w_br_if(b, 0);
+        w_local_get(b, 2); w_i32_load(b, 8); w_local_tee(b, 3); w_i64_load(b, 2 * PROP_ENTRY_SIZE);
+        w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_i64_ne(b); w_br_if(b, 0);
+        w_local_get(b, 3); w_i32_load(b, 2 * PROP_ENTRY_SIZE + 32);
+        w_i32_const(b, PDF_ACCESSOR | PDF_DELETED); w_i32_and(b); w_br_if(b, 0);
+        w_local_get(b, 3); w_i64_load(b, 2 * PROP_ENTRY_SIZE + 8); w_br(b, 1);
+    w_end(b);
+        w_local_get(b, 1); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get);
+    w_end(b); w_local_set(b, 4);
     w_is_objlike_local(b, 4); w_i32_eqz(b);
     w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Constructor prototype is not an object"); w_end(b);
     // Walk object identities directly. Only proxies have an observable

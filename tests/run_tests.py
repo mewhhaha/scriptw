@@ -169,6 +169,83 @@ DIFF_TESTS: list[tuple[str, str, bool]] = [
         False,
     ),
     (
+        "instanceof_live_shadow_chain",
+        r"""
+        function Parent() {}
+        function Child() {}
+        Object.setPrototypeOf(Child, Parent);
+        const first = new Child();
+        print(first instanceof Child, first instanceof Child.bind(null));
+        Child.prototype = {};
+        print(first instanceof Child, new Child() instanceof Child);
+        const log = [];
+        Object.defineProperty(Parent, Symbol.hasInstance, {
+          configurable: true,
+          get() {
+            log.push(this === Child);
+            return function (value) { return this === Child && value === 41; };
+          }
+        });
+        print(first instanceof Child, 41 instanceof Child, log.join(","));
+        Object.defineProperty(Parent, Symbol.hasInstance, {
+          configurable: true, value(x) { return this === Child && x === 42; }
+        });
+        print(first instanceof Child, 42 instanceof Child);
+        Object.defineProperty(Parent, Symbol.hasInstance, { value: 1 });
+        try { print(42 instanceof Child); } catch (e) { print(e.name); }
+        delete Parent[Symbol.hasInstance];
+        print(new Child() instanceof Child);
+        const proxied = new Proxy(Child, {
+          get(t, k, receiver) {
+            log.push(String(k));
+            return Reflect.get(t, k, receiver);
+          }
+        });
+        print(new Child() instanceof proxied, log.join(","));
+        Child.prototype = 0;
+        print(42 instanceof Child);
+        try { print(first instanceof Child); } catch (e) { print(e.name); }
+        """,
+        False,
+    ),
+    (
+        "receiver_layout_alias_and_mutation",
+        r"""
+        function access(row, change) {
+          "use strict";
+          const alias = row;
+          const before = row.marker;
+          alias.value = change(row);
+          return [before, row.value, alias.other].join(",");
+        }
+        const left = {marker:1, value:2, other:3}, right = {other:4, value:6, second:5};
+        const different = {value:7, other:8};
+        for (const row of [left, right, different]) print(access(row, () => 10));
+        print(access(left, o => {
+          Object.defineProperty(o, "value", {
+            get() { return this.other; }, set(v) { this.other = v + 1; }
+          });
+          return 20;
+        }));
+        try { access(right, o => { Object.freeze(o); return 30; }); }
+        catch (e) { print(e.name, right.value); }
+        function lengths(swap) {
+          const a = [1,,3], b = a;
+          b.length = 100000;
+          let x = "a🚀\ud800";
+          print(a.length, x.length);
+          if (swap) x = new Proxy([], {get(t,k){ print(k); return 9; }});
+          print(x.length);
+        }
+        lengths(true);
+        lengths(false);
+        for (const x of [new String("🚀"), {get length(){return 5;}}, new Uint8Array(3), null]) {
+          try { print(x.length); } catch (e) { print(e.name); }
+        }
+        """,
+        False,
+    ),
+    (
         "instanceof_proxy_and_integer_indexed_keys",
         r"""
         class C {}

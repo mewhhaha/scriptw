@@ -1838,6 +1838,109 @@ fn opt_record_pair(ir: IrModule&, fid: i64, pos: i64, end: i64) {
     for j in inner.c { ir.ops[fields[outer.c+j]].b = -1-j; }
 }
 
+// A field unique to one small literal layout can identify other
+// fields on the same parameter, even when its caller is unknown.
+// Zero means unseen, -1 means conflicting layouts. Bound comparisons
+// for wide literals, which continue to use the ordinary slot cache.
+fn opt_field_origins(ir: const IrModule&, origins: i64[>..]&) {
+    for pos in ir.ops.len {
+        let obj = ir.ops[pos];
+        if obj.code != IR_NEW_OBJ || obj.c == 0 { continue; }
+        for i in obj.c {
+            let atom = ir.record_keys[obj.b+i];
+            let prev = origins[atom];
+            if obj.c > 32 { origins[atom] = -1; continue; }
+            if prev == 0 { origins[atom] = PROP_RECORD + pos; continue; }
+            if prev < 0 { continue; }
+            let other = ir.ops[prev - PROP_RECORD];
+            if other.c != obj.c { origins[atom] = -1; continue; }
+            for j in obj.c {
+                if ir.record_keys[obj.b+j] != ir.record_keys[other.b+j] { origins[atom] = -1; break; }
+            }
+        }
+    }
+}
+
+// Follow literals through the operand stack and straight-line local
+// aliases. Array and primitive string identity survives mutation. Record
+// layouts can change even across a single property access, so these are
+// only candidates for the backend's live shape check.
+fn opt_receiver_layouts(ir: IrModule&, f: IrFunc, origins: const i64[:]) {
+    var candidates: i64[>..] = [];
+    candidates.resize(f.local_count, 0);
+    if origins.len > 0 {
+        let end = f.ops_start + f.ops_len;
+        for i in f.ops_len {
+            let pos = f.ops_start + i;
+            let load = ir.ops[pos];
+            if load.code != IR_LOCAL_GET { continue; }
+            let read = opt_after_read(ir, pos, end);
+            if read >= end { continue; }
+            let op = ir.ops[read];
+            if op.code != IR_PROP_GET || op.c != 0 || op.a >= origins.len { continue; }
+            let origin = origins[op.a];
+            if origin <= 0 { continue; }
+            if candidates[load.a] == 0 { candidates[load.a] = origin; }
+            else if candidates[load.a] != origin { candidates[load.a] = -1; }
+        }
+    }
+    var stack: i64[>..] = [];
+    var layouts: i64[>..] = [];
+    var stores: i64[>..] = [];
+    layouts.resize(f.local_count, 0);
+    stores.resize(f.local_count, -1);
+    var start = f.ops_start;
+    for i in f.ops_len {
+        let pos = f.ops_start + i;
+        let op = ir.ops[pos];
+        let c = op.code;
+        let n = stack.len;
+        if c == IR_NOP { continue; }
+        if c == IR_LOCAL_GET {
+            let layout = if stores[op.a] >= start { layouts[op.a] } else { 0 };
+            stack.push(if layout == 0 && candidates[op.a] > 0 { candidates[op.a] } else { layout });
+            continue;
+        }
+        if c == IR_LOCAL_SET || (c == IR_LOCAL_TEE && op.b == 0) {
+            layouts[op.a] = if n > 0 { stack[n-1] } else { 0 };
+            stores[op.a] = pos;
+            if c == IR_LOCAL_SET && n > 0 { stack.pop(); }
+            continue;
+        }
+        if c == IR_POP && n > 0 { stack.pop(); continue; }
+        if c == IR_DUP && n > 0 { let top = stack[n-1]; stack.push(top); continue; }
+        if c == IR_CHECK_TDZ || c == IR_ARR_HOLE { continue; }
+        if c == IR_NEW_OBJ && op.c > 0 { stack.push(PROP_RECORD + pos); continue; }
+        if c == IR_NEW_ARR && op.b <= 0 { stack.push(PROP_ARRAY); continue; }
+        if c == IR_STR && op.a < PRIVATE_KEY { stack.push(PROP_STRING); continue; }
+        if c == IR_PROP_GET && n > 0 && op.b == 0 && op.c == 0 {
+            let layout = stack[n-1];
+            if layout >= PROP_RECORD || op.a == ATOM_LENGTH { ir.ops[pos].b = layout; }
+            stack[n-1] = 0;
+            continue;
+        }
+        if c == IR_PROP_SET && n >= 2 && op.c == 0 {
+            if stack[n-2] >= PROP_RECORD { ir.ops[pos].c = -stack[n-2]; }
+            stack[n-2] = stack[n-1];
+            stack.pop();
+            continue;
+        }
+        if (c == IR_ARR_PUSH || (c == IR_DEF_PROP && op.c == 1 && op.b == 0)) && n >= 2 {
+            stack.pop();
+            continue;
+        }
+        let depth = opt_expr_depth(op, n);
+        if depth <= 0 || c == IR_LOCAL_TEE || (c == IR_ADD && op.a > 0) {
+            // Control joins, implicit local writes and unknown stack effects.
+            start = pos + 1;
+            stack.clear();
+        } else {
+            stack.resize(depth, 0);
+            stack[depth-1] = if c == IR_TO_STR || c == IR_TYPEOF { PROP_STRING } else { 0 };
+        }
+    }
+}
+
 fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool, test_host: bool) {
     // 1. Fold constants & peepholes into a fresh op stream.
     var new_ops: IrOp[>..] = [];
@@ -1872,6 +1975,11 @@ fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool, test_host: bool) {
     // Always reserve index 0 for empty string if any strings are used.
     let _ = ir_intern_str_atom(ir, m, ATOM_EMPTY);
 
+    var origins: i64[>..] = [];
+    if ir.record_keys.len > 0 {
+        origins.resize(m.atoms.len, 0);
+        opt_field_origins(ir, origins);
+    }
     var records = false;
     ir.gc_root_count = 0;
     for f in ir.funcs {
@@ -1904,6 +2012,7 @@ fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool, test_host: bool) {
             // Single calls already use byte search without a lookup table.
             if next - pos >= 12 { opt_replacements(m, ir, pos, next, true); }
         }
+        opt_receiver_layouts(ir, f, origins[..]);
         if has_loop {
             opt_loop_effects(ir, f);
             for j in f.ops_len {

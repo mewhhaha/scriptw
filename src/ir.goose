@@ -102,8 +102,12 @@ const IR_ARR_HOLE: i64 = 83;    // [arr] -> [arr]
 const IR_ARR_SPREAD: i64 = 84;  // [arr, iter] -> [arr]
 // PROP_GET b=1 checks a private batch push slot before the initializer.
 // PROP_GET/SET c=1 accesses an already resolved object environment binding.
-// b < 0 selects a split result, 1 selects private push, >= 2 hints a record layout.
-const PROP_RECORD: i64 = 2;     // PROP_RECORD + literal op index
+// GET b < 0 selects a split result, 1 selects private push. Higher
+// values identify the receiver. SET keeps strictness in b and uses
+// negative c for a guarded record hint.
+const PROP_STRING: i64 = 2;
+const PROP_ARRAY: i64 = 3;
+const PROP_RECORD: i64 = 4;     // PROP_RECORD + literal op index
 const IR_PROP_GET: i64 = 85;    // a = atom; [obj] -> [val]
 const IR_PROP_SET: i64 = 86;    // a = atom, b = strict; [obj, val] -> [val]
 const IR_PROP_DEL: i64 = 87;    // a = atom; [obj] -> [bool]

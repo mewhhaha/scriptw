@@ -1354,6 +1354,7 @@ root struct RtPlan {
     fn_get_receiver: i64 = -1,
     fn_proxy_check: i64 = -1,
     fn_cached_get: i64 = -1,
+    fn_length_get: i64 = -1,
     fn_byte_length_get: i64 = -1,
     g_u8_keys: i64 = -1,
     u8_set_key: i64 = 0,

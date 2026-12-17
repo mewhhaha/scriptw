@@ -1,0 +1,80 @@
+"""Measure matched React renders on warm native instances of two or three builds."""
+
+import argparse
+from contextlib import ExitStack
+import hashlib
+import json
+import os
+from pathlib import Path
+import tempfile
+import time
+
+from test_react import ROUTES, SCRIPTW, compare, prepare, run
+from report_worker_tiers import paired
+
+
+def measure(args, work):
+    worker = args.dd / "examples/vite-react-router-rsc/dist/vite-react-router-rsc/worker.js"
+    expected, options, linker = prepare(args.dd, worker, args.warmups + args.pairs, work)
+    compilers = {"previous": args.previous, "current": args.compiler}
+    if args.intermediate:
+        compilers["intermediate"] = args.intermediate
+    programs, builds = {}, {}
+    for name, cli in compilers.items():
+        library = work / (name + ".so")
+        run(cli, "precompile", "--embedded", *options, "-o", library)
+        builds[name] = dict(bytes=library.stat().st_size,
+                            sha256=hashlib.sha256(library.read_bytes()).hexdigest())
+        programs[name] = linker.link(library)
+
+    trials = []
+    for trial in range(args.trials):
+        names = list(programs)
+        cycle, offset = divmod(trial, len(names))
+        order = names[offset:] + names[:offset]
+        if cycle % 2:
+            order.reverse()
+        rows = {name: {route: [] for route in ROUTES} for name in names}
+        with ExitStack() as stack:
+            apps = {name: stack.enter_context(programs[name].instantiate()) for name in order}
+            for i in range(args.warmups + args.pairs):
+                for name in order if i % 2 == 0 else reversed(order):
+                    app = apps[name]
+                    for j, route in enumerate(ROUTES):
+                        start = time.thread_time_ns()
+                        response = app.call("render", route)
+                        elapsed = time.thread_time_ns() - start
+                        index = i * len(ROUTES) + j
+                        compare(response, expected[index], index, route)
+                        rows[name][route].append(elapsed)
+        trials.append(rows)
+        print(f"Checked trial {trial + 1}/{args.trials}", flush=True)
+
+    for window in (ROUTES[:1], ROUTES[1:], ROUTES):
+        totals = {name: [sum(sum(row[name][route][args.warmups:]) for route in window)
+                         for row in trials] for name in programs}
+        for ref in programs:
+            if ref != "current":
+                mid, low, high = paired(totals["current"], totals[ref])
+                print(f"{'+'.join(window)} vs {ref} {mid:+.2f}% [{low:+.2f}, {high:+.2f}]")
+    return dict(cpus=sorted(os.sched_getaffinity(0)), builds=builds, warmups=args.warmups,
+                pairs=args.pairs, thread_cpu_ns=trials)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dd", required=True, type=Path)
+    parser.add_argument("--previous", required=True, type=Path)
+    parser.add_argument("--compiler", type=Path, default=SCRIPTW)
+    parser.add_argument("--intermediate", type=Path)
+    parser.add_argument("--warmups", type=int, default=24)
+    parser.add_argument("--pairs", type=int, default=64)
+    parser.add_argument("--trials", type=int, default=12)
+    parser.add_argument("--json", type=Path, required=True)
+    args = parser.parse_args()
+    if args.warmups < 0 or min(args.pairs, args.trials) < 1:
+        parser.error("Use nonnegative warmups and positive pairs and trials")
+    args.dd = args.dd.resolve()
+    with tempfile.TemporaryDirectory() as tmp:
+        result = measure(args, Path(tmp))
+        args.json.write_text(json.dumps(result) + "\n")

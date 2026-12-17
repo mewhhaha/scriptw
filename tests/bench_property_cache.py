@@ -7,6 +7,33 @@ from bench_strings import benchmark
 def programs():
     for name, setup, body in [
         (
+            "instanceof-typed",
+            "const a=new Uint8Array(8);",
+            "s+=(a instanceof Int16Array)+(a instanceof Uint8Array);",
+        ),
+        (
+            "instanceof-shadow",
+            "class C { static [Symbol.hasInstance](x) { return x===42; } }",
+            "s+=(i&63) instanceof C;",
+        ),
+        (
+            "length-array-string",
+            'const a=[1,,3], text="a🚀b";',
+            "s+=a.length+text.length;",
+        ),
+        (
+            "layout-argument",
+            "function read(x){return x.marker+x.value+x.id;}"
+            "const a={marker:1,value:2,id:3},b={id:4,value:5};",
+            "s+=read(a)+b.id;",
+        ),
+        (
+            "layout-mixed",
+            "function read(x){return x.marker+x.value+x.id;}"
+            "const a={marker:1,value:2,id:3},b={id:4,value:5,marker:6};",
+            "s+=read(i%2?a:b);",
+        ),
+        (
             "typed-set-read",
             "const a=new Uint8Array(8), set=a.set;",
             "s+=a.set===set;",
