@@ -7,6 +7,26 @@ from bench_strings import benchmark
 def programs():
     for name, setup, body in [
         (
+            "typed-set-read",
+            "const a=new Uint8Array(8), set=a.set;",
+            "s+=a.set===set;",
+        ),
+        (
+            "typed-set-copy",
+            "const a=new Uint8Array(32), b=new Uint8Array([5,6,7,8]);",
+            "a.set(b,i&15);s+=a[(i&15)+1];",
+        ),
+        (
+            "mixed-set",
+            "const a=new Uint8Array(8), b=new Map(), first=a.set;",
+            "const target=i%2?a:b;s+=target.set===first;",
+        ),
+        (
+            "own-set",
+            "const a=new Uint8Array(8);a.set=3;",
+            "s+=a.set;",
+        ),
+        (
             "weak-map",
             "const m=new WeakMap(), k={};m.set(k,3);",
             "s+=m.get(k)+m.has(k);",

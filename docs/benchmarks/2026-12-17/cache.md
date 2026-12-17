@@ -68,7 +68,7 @@ The [focused benchmark](../../../tests/bench_property_cache.py) checks stdout ag
 
 The [same profiling method](preview5.md#reproduction) puts lookup at 22.9% of Flight and 18.7% of HTML Wasm samples with the new cache. Collection takes 17.6% and 16.0% respectively. These shares describe the new build. The paired session timings above measure the gain.
 
-Expanded objects and frequently reordered keys are limits of this optimization. A low-effort follow-up would measure whether typed array method reads justify another prototype guard. The HTML counter still sees 1,208 typed array `set` fallbacks. Longer term, a two-slot cache could help alternating layouts, at the cost of more static memory and a second check. Test it against stable sites as well. Neither follow-up has a measured CPU benefit yet.
+The [follow-up benchmarks](set.md) measured the 1,208 typed array `set` fallbacks per HTML response and tested two cache slots on stable and alternating layouts.
 
 ## Reproduction
 

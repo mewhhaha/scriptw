@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 648" role="img">
+<title>Native CPU relative to each paired baseline</title>
+<rect width="900" height="100%" rx="14" fill="#101629"/>
+<g font-family="system-ui,sans-serif" fill="#f3f6ff">
+<text x="20" y="33" font-size="21" font-weight="bold">Native CPU by workload</text>
+<text x="20" y="59" font-size="15">Shorter is faster · Dashed line marks baseline · Labels show median paired change</text>
+<text x="20" y="90" font-size="16" font-weight="bold">typed-set-copy</text>
+<text x="20" y="114" font-size="15">Shared set</text>
+<rect x="202" y="101" width="214.79" height="15" fill="#43f2c8" rx="3"/>
+<text x="744" y="114" font-size="15">-54.56%</text>
+<text x="20" y="138" font-size="15">Two slots</text>
+<rect x="202" y="125" width="496.56" height="15" fill="#ff75ac" rx="3"/>
+<text x="744" y="138" font-size="15">+5.04%</text>
+<text x="20" y="162" font-size="15">Both</text>
+<rect x="202" y="149" width="213.26" height="15" fill="#ffe34a" rx="3"/>
+<text x="744" y="162" font-size="15">-54.89%</text>
+<text x="20" y="186" font-size="15">Dedicated set</text>
+<rect x="202" y="173" width="213.53" height="15" fill="#67bcff" rx="3"/>
+<text x="744" y="186" font-size="15">-54.83%</text>
+<path d="M674.73 99 V191" stroke="#fff" stroke-dasharray="3 3"/>
+<text x="20" y="230" font-size="16" font-weight="bold">mixed-set</text>
+<text x="20" y="254" font-size="15">Shared set</text>
+<rect x="202" y="241" width="399.61" height="15" fill="#43f2c8" rx="3"/>
+<text x="744" y="254" font-size="15">-15.47%</text>
+<text x="20" y="278" font-size="15">Two slots</text>
+<rect x="202" y="265" width="478.29" height="15" fill="#ff75ac" rx="3"/>
+<text x="744" y="278" font-size="15">+1.18%</text>
+<text x="20" y="302" font-size="15">Both</text>
+<rect x="202" y="289" width="236.47" height="15" fill="#ffe34a" rx="3"/>
+<text x="744" y="302" font-size="15">-49.98%</text>
+<text x="20" y="326" font-size="15">Dedicated set</text>
+<rect x="202" y="313" width="226.00" height="15" fill="#67bcff" rx="3"/>
+<text x="744" y="326" font-size="15">-52.19%</text>
+<path d="M674.73 239 V331" stroke="#fff" stroke-dasharray="3 3"/>
+<text x="20" y="370" font-size="16" font-weight="bold">reordered</text>
+<text x="20" y="394" font-size="15">Shared set</text>
+<rect x="202" y="381" width="472.60" height="15" fill="#43f2c8" rx="3"/>
+<text x="744" y="394" font-size="15">-0.03%</text>
+<text x="20" y="418" font-size="15">Two slots</text>
+<rect x="202" y="405" width="280.10" height="15" fill="#ff75ac" rx="3"/>
+<text x="744" y="418" font-size="15">-40.75%</text>
+<text x="20" y="442" font-size="15">Both</text>
+<rect x="202" y="429" width="289.02" height="15" fill="#ffe34a" rx="3"/>
+<text x="744" y="442" font-size="15">-38.86%</text>
+<text x="20" y="466" font-size="15">Dedicated set</text>
+<rect x="202" y="453" width="455.97" height="15" fill="#67bcff" rx="3"/>
+<text x="744" y="466" font-size="15">-3.54%</text>
+<path d="M674.73 379 V471" stroke="#fff" stroke-dasharray="3 3"/>
+<text x="20" y="510" font-size="16" font-weight="bold">parsed-record</text>
+<text x="20" y="534" font-size="15">Shared set</text>
+<rect x="202" y="521" width="477.24" height="15" fill="#43f2c8" rx="3"/>
+<text x="744" y="534" font-size="15">+0.95%</text>
+<text x="20" y="558" font-size="15">Two slots</text>
+<rect x="202" y="545" width="491.61" height="15" fill="#ff75ac" rx="3"/>
+<text x="744" y="558" font-size="15">+3.99%</text>
+<text x="20" y="582" font-size="15">Both</text>
+<rect x="202" y="569" width="498.18" height="15" fill="#ffe34a" rx="3"/>
+<text x="744" y="582" font-size="15">+5.38%</text>
+<text x="20" y="606" font-size="15">Dedicated set</text>
+<rect x="202" y="593" width="472.13" height="15" fill="#67bcff" rx="3"/>
+<text x="744" y="606" font-size="15">-0.13%</text>
+<path d="M674.73 519 V611" stroke="#fff" stroke-dasharray="3 3"/>
+</g></svg>
