@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="329" viewBox="0 0 900 329" role="img">
+<title>React Router process CPU in milliseconds</title>
+<rect width="900" height="329" rx="16" fill="#101629"/>
+<g font-family="DejaVu Sans, sans-serif">
+<text x="26" y="36" font-size="23" fill="#f4f7ff">React Router · median process CPU by session length</text>
+<text x="26" y="63" font-size="15" fill="#c1cce4">Direct start · 0 warmup pairs · ms · separate scale per group</text>
+<text x="630" y="63" font-size="15" fill="#39eaba">Main thread</text>
+<text x="754" y="63" font-size="15" fill="#ff9289">Other threads</text>
+<text x="26" y="99" font-size="17" fill="#9ec3ff">10 alternating responses</text>
+<text x="26" y="124" font-size="15" fill="#f4f7ff">Preview 5</text>
+<rect x="225.00" y="109" width="256.51" height="17" fill="#39eaba"/>
+<rect x="481.51" y="109" width="260.53" height="17" fill="#ff9289"/>
+<text x="752" y="124" font-size="15" fill="#f4f7ff">424.36</text>
+<text x="26" y="151" font-size="15" fill="#f4f7ff">WeakMap only</text>
+<rect x="225.00" y="136" width="254.27" height="17" fill="#39eaba"/>
+<rect x="479.27" y="136" width="265.73" height="17" fill="#ff9289"/>
+<text x="755" y="151" font-size="15" fill="#f4f7ff">426.78</text>
+<text x="26" y="178" font-size="15" fill="#f4f7ff">Shared cache</text>
+<rect x="225.00" y="163" width="252.00" height="17" fill="#39eaba"/>
+<rect x="477.00" y="163" width="260.87" height="17" fill="#ff9289"/>
+<text x="748" y="178" font-size="15" fill="#f4f7ff">420.93</text>
+<text x="26" y="217" font-size="17" fill="#9ec3ff">320 alternating responses</text>
+<text x="26" y="242" font-size="15" fill="#f4f7ff">Preview 5</text>
+<rect x="225.00" y="227" width="413.82" height="17" fill="#39eaba"/>
+<rect x="638.82" y="227" width="106.18" height="17" fill="#ff9289"/>
+<text x="755" y="242" font-size="15" fill="#f4f7ff">3,342.03</text>
+<text x="26" y="269" font-size="15" fill="#f4f7ff">WeakMap only</text>
+<rect x="225.00" y="254" width="413.66" height="17" fill="#39eaba"/>
+<rect x="638.66" y="254" width="103.44" height="17" fill="#ff9289"/>
+<text x="752" y="269" font-size="15" fill="#f4f7ff">3,323.39</text>
+<text x="26" y="296" font-size="15" fill="#f4f7ff">Shared cache</text>
+<rect x="225.00" y="281" width="409.11" height="17" fill="#39eaba"/>
+<rect x="634.11" y="281" width="104.66" height="17" fill="#ff9289"/>
+<text x="749" y="296" font-size="15" fill="#f4f7ff">3,301.99</text>
+</g></svg>

@@ -1,0 +1,19 @@
+diff --git a/src/rt_obj.goose b/src/rt_obj.goose
+index ffb1bcc97..2bc3792f7 100644
+--- a/src/rt_obj.goose
++++ b/src/rt_obj.goose
+@@ -1716,7 +1716,13 @@ fn emit_cached_get(wm: WasmModule&, rt: const RtPlan&) {
+     w_block(b, WT_VOID);
+         w_has_tag_local(b, 0, TAG_OBJ);
+         w_if(b, WT_VOID);
+-            w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 3); w_i32_load(b, 0); w_br_if(b, 1);
++            w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 3); w_i32_load(b, 0); w_local_tee(b, 4);
++            w_if(b, WT_VOID);
++                // No own descriptors can shadow the original prototype.
++                w_local_get(b, 4); w_i32_const(b, OK_WEAK_MAP); w_i32_ne(b); w_br_if(b, 2);
++                w_local_get(b, 3); w_i32_load(b, 12); w_br_if(b, 2);
++                w_local_get(b, 3); w_i32_load(b, 4); w_local_tee(b, 3); w_global_get(b, rt.g_weak_map_proto); w_i32_ne(b); w_br_if(b, 2);
++            w_end(b);
+         w_else(b);
+             w_has_tag_local(b, 0, TAG_STR);
+             w_if(b, WT_VOID); w_global_get(b, rt.g_str_proto); w_local_set(b, 3);

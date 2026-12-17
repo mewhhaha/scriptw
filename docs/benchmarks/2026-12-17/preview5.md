@@ -1,6 +1,6 @@
 # Preview 5 performance baseline
 
-[Preview 5](https://github.com/mewhhaha/scriptw/releases/tag/v0.2.0-preview.5) used **13.1% less process CPU** than preview 4 over a 320-response React Router session. Property lookup, garbage collection and generic calls each took at least 3% of the Wasm samples in all eight workloads. The first experiment I would run is a guarded cache for inherited WeakMap methods.
+[Preview 5](https://github.com/mewhhaha/scriptw/releases/tag/v0.2.0-preview.5) used **13.1% less process CPU** than preview 4 over a 320-response React Router session. Property lookup, garbage collection and generic calls each took at least 3% of the Wasm samples in all eight workloads. The [follow-up experiment](cache.md) measured guarded WeakMap reads and a shared cache for inherited methods and compact records.
 
 ![Six native handlers and two React routes with shares for six groups of Wasm helpers](preview5.svg)
 
