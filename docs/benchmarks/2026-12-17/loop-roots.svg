@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="418" viewBox="0 0 900 418" role="img" aria-labelledby="t d">
+<title id="t">React Worker · GC roots in smaller functions</title>
+<desc id="d">Paired bars compare the previous compiler with reduced loop checkpoint code. Each group uses its own scale.</desc>
+<rect width="900" height="418" rx="18" fill="#101629"/><g fill="#f7f9ff" font-family="DejaVu Sans,sans-serif">
+<text x="24.00" y="37" fill="#f7f9ff" font-size="24">React Worker · smaller functions with multiple loops</text>
+<text x="24.00" y="65" fill="#c1cce4" font-size="16">Local workerd · separate scale per group</text>
+<rect x="24" y="86" width="17.00" height="17" rx="4" fill="#fa819b"/>
+<text x="49.00" y="101" fill="#f7f9ff" font-size="16">Before</text>
+<rect x="188" y="86" width="17.00" height="17" rx="4" fill="#3eefc4"/>
+<text x="213.00" y="101" fill="#f7f9ff" font-size="16">Pruned local saves</text>
+<text x="24.00" y="155" fill="#f7f9ff" font-size="17">Local saves</text>
+<text x="24.00" y="177" fill="#c1cce4" font-size="14">60 functions</text>
+<rect x="235" y="132" width="535.00" height="20" rx="4" fill="#fa819b"/>
+<text x="780.00" y="148" fill="#f7f9ff" font-size="16">9,232</text>
+<rect x="235" y="160" width="231.51" height="20" rx="4" fill="#3eefc4"/>
+<text x="476.51" y="176" fill="#f7f9ff" font-size="16">3,995</text>
+<text x="24.00" y="244" fill="#f7f9ff" font-size="17">Machine code</text>
+<text x="24.00" y="266" fill="#c1cce4" font-size="14">bytes · 16 functions</text>
+<rect x="235" y="221" width="535.00" height="20" rx="4" fill="#fa819b"/>
+<text x="780.00" y="237" fill="#f7f9ff" font-size="16">235,320</text>
+<rect x="235" y="249" width="493.19" height="20" rx="4" fill="#3eefc4"/>
+<text x="738.19" y="265" fill="#f7f9ff" font-size="16">216,928</text>
+<text x="24.00" y="333" fill="#f7f9ff" font-size="17">Optimization</text>
+<text x="24.00" y="355" fill="#c1cce4" font-size="14">ms · 16 functions</text>
+<rect x="235" y="310" width="535.00" height="20" rx="4" fill="#fa819b"/>
+<text x="780.00" y="326" fill="#f7f9ff" font-size="16">166.26</text>
+<rect x="235" y="338" width="478.35" height="20" rx="4" fill="#3eefc4"/>
+<text x="723.35" y="354" fill="#f7f9ff" font-size="16">148.65</text>
+</g></svg>

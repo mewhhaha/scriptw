@@ -49,7 +49,7 @@ A [regression test](../../../tests/test_gc_loops.py) allocates twenty 512 KiB bu
 
 ## Next steps
 
-Keep the [compiler change](https://github.com/mewhhaha/scriptw/commit/b8c04d9bc) for the measured size and compilation savings. A low-effort follow-up is to measure the same analysis on smaller functions with many loops. It could save more bytes but adds a scan during JavaScript compilation. For `Qa`, just 226 static root saves remain. A larger project would compute liveness across suspension, exception and resume edges in the IR to shrink the frames of async functions such as `Kr`. That would cover more code but requires validating every way a suspended function can resume. Both follow-up gains are unmeasured.
+Keep the [compiler change](https://github.com/mewhhaha/scriptw/commit/b8c04d9bc) for the measured size and compilation savings. The [follow-up on smaller functions](loop-roots.md) measured the additional savings and compiler cost. For `Qa`, just 226 static root saves remain. A larger project would compute liveness across suspension, exception and resume edges in the IR to shrink the frames of async functions such as `Kr`. That would cover more code but requires validating every way a suspended function can resume. The gain from analyzing suspended frames is unmeasured.
 
 ## Reproduction
 
