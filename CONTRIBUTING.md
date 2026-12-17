@@ -401,6 +401,16 @@ Both timing tables report geometric means of the app medians in the last row. We
 
 Regenerate the README charts with `python3 scripts/render_edge_comparison.py`. The [measurement archive](docs/benchmarks/2026-12-16/comparison.json.xz) contains raw samples, tool and artifact hashes, and the launcher and measurement sources. The renderer reads the data without executing the archived code.
 
+### Measuring V8 tiering in local workerd
+
+Use the [Worker CPU guide](docs/benchmarks/2026-12-17/tiers.md) to compare split compilers, vary V8 tiering budgets and see when optimization pays back. Run this offline example to compare the first ten and 120 responses on the archived release builds.
+
+```sh
+mkdir -p build
+python3 scripts/report_worker_tiers.py docs/benchmarks/2026-12-17/tiers-direct.json.xz \
+  --reference previous/default --at 10 120 --svg build/tiers.svg
+```
+
 ### React Server Components (2026-12-16)
 
 We ran the production Vite build of [DD’s React Router storefront](https://github.com/mewhhaha/dd/tree/e211adcd6cc96781ac50a3e5d03aaf938c4733b6/examples/vite-react-router-rsc) on Scriptw and Node 26.15.0. The release compiler came from the working tree based on `cb962733e` with the UTF-8 module and property cache. Its SHA-256 starts with `c71b08d9e9ee`. The build used React 19.3.0, React Router 8.5.3 and Vite 8.4.1. Both hosts ran the same worker, DD web APIs and [request handler](tests/fixtures/edge/request.mjs). The loader reads an in-memory product record and increments a session counter. The HTML response includes the Flight payload.

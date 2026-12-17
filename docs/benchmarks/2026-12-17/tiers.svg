@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="690" viewBox="0 0 900 690" role="img">
+<title>React Router process CPU in milliseconds</title>
+<rect width="900" height="690" rx="16" fill="#101629"/>
+<g font-family="DejaVu Sans, sans-serif">
+<text x="26" y="36" font-size="23" fill="#f4f7ff">React Router · median process CPU by session length</text>
+<text x="26" y="63" font-size="15" fill="#c1cce4">Health separate · 0 warmup pairs · ms · separate scale per group</text>
+<text x="630" y="63" font-size="15" fill="#39eaba">Main thread</text>
+<text x="754" y="63" font-size="15" fill="#ff9289">Other threads</text>
+<text x="26" y="99" font-size="17" fill="#9ec3ff">health</text>
+<text x="26" y="124" font-size="15" fill="#f4f7ff">V8 default</text>
+<rect x="225.00" y="109" width="432.68" height="17" fill="#39eaba"/>
+<rect x="657.68" y="109" width="71.73" height="17" fill="#ff9289"/>
+<text x="739" y="124" font-size="15" fill="#f4f7ff">39.05</text>
+<text x="26" y="151" font-size="15" fill="#f4f7ff">Liftoff only</text>
+<rect x="225.00" y="136" width="434.88" height="17" fill="#39eaba"/>
+<rect x="659.88" y="136" width="72.06" height="17" fill="#ff9289"/>
+<text x="742" y="151" font-size="15" fill="#f4f7ff">39.25</text>
+<text x="26" y="178" font-size="15" fill="#f4f7ff">Budget 52M</text>
+<rect x="225.00" y="163" width="435.29" height="17" fill="#39eaba"/>
+<rect x="660.29" y="163" width="73.07" height="17" fill="#ff9289"/>
+<text x="743" y="178" font-size="15" fill="#f4f7ff">39.36</text>
+<text x="26" y="205" font-size="15" fill="#f4f7ff">Budget 104M</text>
+<rect x="225.00" y="190" width="457.25" height="17" fill="#39eaba"/>
+<rect x="682.25" y="190" width="62.75" height="17" fill="#ff9289"/>
+<text x="755" y="205" font-size="15" fill="#f4f7ff">40.26</text>
+<text x="26" y="232" font-size="15" fill="#f4f7ff">Budget 208M</text>
+<rect x="225.00" y="217" width="425.92" height="17" fill="#39eaba"/>
+<rect x="650.92" y="217" width="74.81" height="17" fill="#ff9289"/>
+<text x="736" y="232" font-size="15" fill="#f4f7ff">38.77</text>
+<text x="26" y="259" font-size="15" fill="#f4f7ff">Budget 416M</text>
+<rect x="225.00" y="244" width="442.53" height="17" fill="#39eaba"/>
+<rect x="667.53" y="244" width="68.30" height="17" fill="#ff9289"/>
+<text x="746" y="259" font-size="15" fill="#f4f7ff">39.55</text>
+<text x="26" y="298" font-size="17" fill="#9ec3ff">10 alternating responses</text>
+<text x="26" y="323" font-size="15" fill="#f4f7ff">V8 default</text>
+<rect x="225.00" y="308" width="152.60" height="17" fill="#39eaba"/>
+<rect x="377.60" y="308" width="367.40" height="17" fill="#ff9289"/>
+<text x="755" y="323" font-size="15" fill="#f4f7ff">310.50</text>
+<text x="26" y="350" font-size="15" fill="#f4f7ff">Liftoff only</text>
+<rect x="225.00" y="335" width="201.33" height="17" fill="#39eaba"/>
+<rect x="426.33" y="335" width="0.56" height="17" fill="#ff9289"/>
+<text x="437" y="350" font-size="15" fill="#f4f7ff">120.55</text>
+<text x="26" y="377" font-size="15" fill="#f4f7ff">Budget 52M</text>
+<rect x="225.00" y="362" width="159.17" height="17" fill="#39eaba"/>
+<rect x="384.17" y="362" width="278.93" height="17" fill="#ff9289"/>
+<text x="673" y="377" font-size="15" fill="#f4f7ff">261.60</text>
+<text x="26" y="404" font-size="15" fill="#f4f7ff">Budget 104M</text>
+<rect x="225.00" y="389" width="166.17" height="17" fill="#39eaba"/>
+<rect x="391.17" y="389" width="175.88" height="17" fill="#ff9289"/>
+<text x="577" y="404" font-size="15" fill="#f4f7ff">204.25</text>
+<text x="26" y="431" font-size="15" fill="#f4f7ff">Budget 208M</text>
+<rect x="225.00" y="416" width="168.79" height="17" fill="#39eaba"/>
+<rect x="393.79" y="416" width="128.69" height="17" fill="#ff9289"/>
+<text x="532" y="431" font-size="15" fill="#f4f7ff">177.63</text>
+<text x="26" y="458" font-size="15" fill="#f4f7ff">Budget 416M</text>
+<rect x="225.00" y="443" width="180.73" height="17" fill="#39eaba"/>
+<rect x="405.73" y="443" width="103.05" height="17" fill="#ff9289"/>
+<text x="519" y="458" font-size="15" fill="#f4f7ff">169.45</text>
+<text x="26" y="497" font-size="17" fill="#9ec3ff">200 alternating responses</text>
+<text x="26" y="522" font-size="15" fill="#f4f7ff">V8 default</text>
+<rect x="225.00" y="507" width="276.40" height="17" fill="#39eaba"/>
+<rect x="501.40" y="507" width="142.32" height="17" fill="#ff9289"/>
+<text x="654" y="522" font-size="15" fill="#f4f7ff">1,297.71</text>
+<text x="26" y="549" font-size="15" fill="#f4f7ff">Liftoff only</text>
+<rect x="225.00" y="534" width="519.79" height="17" fill="#39eaba"/>
+<rect x="744.79" y="534" width="0.21" height="17" fill="#ff9289"/>
+<text x="755" y="549" font-size="15" fill="#f4f7ff">1,611.61</text>
+<text x="26" y="576" font-size="15" fill="#f4f7ff">Budget 52M</text>
+<rect x="225.00" y="561" width="281.85" height="17" fill="#39eaba"/>
+<rect x="506.85" y="561" width="108.49" height="17" fill="#ff9289"/>
+<text x="625" y="576" font-size="15" fill="#f4f7ff">1,209.78</text>
+<text x="26" y="603" font-size="15" fill="#f4f7ff">Budget 104M</text>
+<rect x="225.00" y="588" width="279.87" height="17" fill="#39eaba"/>
+<rect x="504.87" y="588" width="89.68" height="17" fill="#ff9289"/>
+<text x="605" y="603" font-size="15" fill="#f4f7ff">1,145.35</text>
+<text x="26" y="630" font-size="15" fill="#f4f7ff">Budget 208M</text>
+<rect x="225.00" y="615" width="286.03" height="17" fill="#39eaba"/>
+<rect x="511.03" y="615" width="77.21" height="17" fill="#ff9289"/>
+<text x="598" y="630" font-size="15" fill="#f4f7ff">1,125.77</text>
+<text x="26" y="657" font-size="15" fill="#f4f7ff">Budget 416M</text>
+<rect x="225.00" y="642" width="299.48" height="17" fill="#39eaba"/>
+<rect x="524.48" y="642" width="65.78" height="17" fill="#ff9289"/>
+<text x="600" y="657" font-size="15" fill="#f4f7ff">1,132.03</text>
+</g></svg>
