@@ -1271,6 +1271,7 @@ root struct RtPlan {
     fn_utf16_at: i64 = -1,
     hex_digits: i64 = 0,
     fn_encode_point: i64 = -1,
+    fn_split_offsets: i64 = -1,
     fn_split_join_guard: i64 = -1,
     fn_replace_all_guard: i64 = -1,
     fn_replace_map: i64 = -1,

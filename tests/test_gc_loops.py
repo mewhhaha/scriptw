@@ -119,6 +119,18 @@ class LoopCollection(unittest.TestCase):
         # Keep a reference beyond the previous fixed 1024-local spill area.
         padding = ", ".join(f"x{i} = {i}" for i in range(1030))
         for name, source in [
+            ("nested-records", """
+                function make(i) { return {id:i, headers:{value:i+1}}; }
+                function run() {
+                    const first = make(1);
+                    const child = make(2).headers;
+                    delete first.headers;
+                    let last;
+                    for (let i = 0; i < 250000; ++i) last = make(i);
+                    print(first.id, child.value, last.id, last.headers.value);
+                }
+                run();
+            """),
             ("wide", """
                 function wide(n) {
                     let %s;

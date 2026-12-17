@@ -384,6 +384,43 @@ fn emit_rt_replacement_map(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         wm_set_func_body(wm, guard_fn, 1, 0, 0, b[..]);
     }
 
+    // Three 16-bit field ends and the total count in one non-pointer
+    // word. Longer inputs take the original split. Indexing uses byte
+    // offsets since an ASCII delimiter cannot bisect a WTF-8 sequence.
+    if rt.fn_split_offsets >= 0 {
+        b.clear();
+        // 0 source, 1 separator, 2 highest index, 3 length, 4 cursor,
+        // 5 field, 6 packed ends.
+        w_local_get(b, 0); w_i32_load(b, 0); w_local_tee(b, 3);
+        w_i32_const(b, 32766); w_i32_gt_u(b);
+        w_if(b, WT_VOID); w_i64_const(b, 0); w_return(b); w_end(b);
+        w_block(b, WT_VOID); w_loop(b, WT_VOID);
+            w_local_get(b, 4); w_local_get(b, 3); w_i32_eq(b);
+            w_if(b, WT_I32); w_i32_const(b, 1);
+            w_else(b);
+                w_local_get(b, 0); w_local_get(b, 4); w_i32_add(b); w_i32_load8_u(b, 8);
+                w_local_get(b, 1); w_i32_eq(b);
+            w_end(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 5); w_i32_const(b, 3); w_i32_lt_u(b);
+                w_if(b, WT_VOID);
+                    w_local_get(b, 6); w_local_get(b, 4); w_i64_extend_i32_u(b);
+                    w_local_get(b, 5); w_i32_const(b, 4); w_i32_shl(b); w_i64_extend_i32_u(b);
+                    w_i64_shl(b); w_i64_or(b); w_local_set(b, 6);
+                w_end(b);
+                w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5);
+                w_local_get(b, 4); w_local_get(b, 3); w_i32_eq(b); w_br_if(b, 2);
+            w_end(b);
+            w_local_get(b, 4); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 4);
+            w_br(b, 0);
+        w_end(b); w_end(b);
+        w_local_get(b, 5); w_local_get(b, 2); w_i32_le_u(b);
+        w_if(b, WT_VOID); w_i64_const(b, 0); w_return(b); w_end(b);
+        w_local_get(b, 5); w_i64_extend_i32_u(b); w_i64_const(b, 48); w_i64_shl(b);
+        w_local_get(b, 6); w_i64_or(b);
+        wm_set_func_body(wm, rt.fn_split_offsets, 3, 1, 0, b[..]);
+    }
+
     // ASCII substitutions are nonempty and cannot create surrogate
     // pairs at their boundaries. Accumulate expansion in i64 before
     // allocating, then fill the result once. A miss returns the input.

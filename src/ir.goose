@@ -22,7 +22,7 @@ const IR_DUP: i64 = 11;
 // For LOCAL_GET and LOCAL_SET, b = 1 brackets a discarded local += statement.
 const IR_LOCAL_GET: i64 = 15;   // a = local slot
 const IR_LOCAL_SET: i64 = 16;   // a = local slot (consumes value)
-const IR_LOCAL_TEE: i64 = 17;   // a = local slot (leaves value), b = instruction count of guarded replacements, c = replacement table offset
+const IR_LOCAL_TEE: i64 = 17;   // a = local slot (leaves value), b = instruction count of guarded replacements, c = replacement table offset, -1 first split, -2-index private split
 const IR_CELL_NEW: i64 = 18;    // b = private group size or 0 for one cell, consumes init val -> pushes i64(cell_ptr)
 const IR_CELL_GET: i64 = 19;    // a = local slot holding cell ptr -> pushes JSVal
 const IR_CELL_SET: i64 = 20;    // a = local slot holding cell ptr, consumes val
@@ -82,6 +82,10 @@ const IR_INC_VAL: i64 = 72;     // JSVal -> ToNumber(v) + 1
 const IR_DEC_VAL: i64 = 73;     // JSVal -> ToNumber(v) - 1
 
 // Objects, arrays, properties, iteration.
+// A pair reserves two independently collectible objects in one allocation.
+// a = field count of the other record, b/c = this record's key range.
+const IR_RECORD_PAIR: i64 = 200;
+const IR_RECORD_CHILD: i64 = 201;
 const IR_NEW_OBJ: i64 = 80;     // a = capacity (negative for a borrowed argument), b/c = ordered record key range (zero count for generic objects)
 const IR_TEMPLATE: i64 = 150; // a = cooked/raw atom pairs, b = segment count, c = cache upvalue + 1 or 0 for static
 const IR_NEW_ARR: i64 = 81;     // a = initial capacity hint
@@ -96,7 +100,7 @@ const IR_ELEM_GET: i64 = 88;    // [obj, key] -> [val], a=1 for a confined const
 const IR_ELEM_SET: i64 = 89;    // b = strict; [obj, key, val] -> [val]
 const IR_ELEM_DEL: i64 = 90;    // [obj, key] -> [bool]
 // For property, element and accessor definitions, b = 1 marks a non-enumerable class method.
-const IR_DEF_PROP: i64 = 91;    // a = atom, c = 1 for a fresh record field; [obj, val] -> [obj]
+const IR_DEF_PROP: i64 = 91;    // a = atom, c = 1 for a fresh record field, b = -1-index for paired stores; [obj, val] -> [obj]
 const IR_DEF_ELEM: i64 = 92;    // [obj, key, val] -> [obj]
 const IR_DEF_ACCESSOR: i64 = 93;// a = kind (0=get, 1=set); [obj, key, fn] -> [obj]
 const IR_OBJ_SPREAD: i64 = 94;  // [dst, src] -> [dst]
@@ -318,6 +322,11 @@ struct IrLiteral {
     num: f64 = 0.0,
 }
 
+struct IrSplit {
+    local: i64 = 0,
+    last: i64 = 0,
+}
+
 struct IrReplacement {
     replace_all: bool = false,
     byte: i64 = 0,
@@ -345,6 +354,7 @@ root struct IrModule {
     borrow_records: bool = false,
     guard_stringify: bool = false,
     init_slots: i64[>..] = [],
+    splits: IrSplit[>..] = [],
     replacements: IrReplacement[>..] = [],
     empty_constructors: i64 = -1,
     record_keys: i64[>..] = [],
@@ -500,6 +510,8 @@ fn ir_op_name(code: i64) -> const u8[:] {
     if code == IR_TO_STR { return "to_str"; }
     if code == IR_INC_VAL { return "inc"; }
     if code == IR_DEC_VAL { return "dec"; }
+    if code == IR_RECORD_PAIR { return "record.pair"; }
+    if code == IR_RECORD_CHILD { return "record.child"; }
     if code == IR_NEW_OBJ { return "new_obj"; }
     if code == IR_TEMPLATE { return "template"; }
     if code == IR_NEW_ARR { return "new_arr"; }

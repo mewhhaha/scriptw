@@ -344,7 +344,7 @@ fn cg_guarded_call(b: u8[>..]&, rt: const RtPlan&, ir: const IrModule&, op: IrOp
     let T2 = T0 + 2;
     let argc = op.a;
     let hint_fid = op.b;
-    cg_fast_guard(b, rt, hint_fid, T0, S1, S2, op.c >= CALL_BORROW);
+    cg_fast_guard(b, rt, hint_fid, T0, S1, S2, true);
     w_if(b, WT_I64);
         if !ir.funcs[hint_fid].is_strict {
             w_record_call(b, rt, S1, S2, argc, T2);
@@ -534,7 +534,7 @@ fn cg_record_shapes(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&
     buckets.resize(size, -1);
     for pos in ir.ops.len {
         let op = ir.ops[pos];
-        if op.code != IR_NEW_OBJ || op.c == 0 { continue; }
+        if (op.code != IR_NEW_OBJ && op.code != IR_RECORD_PAIR && op.code != IR_RECORD_CHILD) || op.c == 0 { continue; }
         var hash = op.c;
         for i in op.c { hash = (hash * 31 + ir.record_keys[op.b+i]) & (size - 1); }
         while buckets[hash] >= 0 {
@@ -782,6 +782,16 @@ fn cg_loop_report(p: NumberLoop, func: i64, offset: i64, size: i64, reason: i64)
     write_stderr(out[..]);
 }
 
+fn cg_literal_size(fields: i64) -> i64 {
+    return RECORD_VALUE_OFFSET + (if fields > 0 { 8*(fields+1) } else { 0 });
+}
+
+fn cg_split_end(b: u8[>..]&, offsets: i64, index: i64) {
+    w_local_get(b, offsets);
+    if index > 0 { w_i64_const(b, index*16); w_i64_shr_u(b); }
+    w_i32_wrap_i64(b); w_i32_const(b, 65535); w_i32_and(b);
+}
+
 fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&, fid: i64, is_fast: bool, fast_k: i64) {
     let f = ir.funcs[fid];
     var b: u8[>..] = [];
@@ -906,6 +916,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     var try_catch_stack: i64[>..] = [];
 
     var replacement_end: i64 = -1;
+    var split_local: i64 = -1;
     var i: i64 = 0;
     while i < f.ops_len {
         let op = ir.ops[f.ops_start + i];
@@ -933,8 +944,20 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         if !is_gen && replacement_end < 0 && c == IR_LOCAL_TEE && op.b > 0 {
             let guard_fn = if op.c >= 0 && ir.replacements[op.c].replace_all { rt.fn_replace_all_guard } else { rt.fn_split_join_guard };
             w_local_tee(b, T0); w_call(b, guard_fn);
+            if op.c < -1 {
+                let plan = ir.splits[-2-op.c];
+                split_local = js_loc_base + plan.local;
+                w_if(b, WT_I64);
+                    w_local_get(b, T0); w_i32_wrap_i64(b);
+                    w_i32_const(b, model_atom_bytes(m, ir.ops[f.ops_start+i+2].a)[0]);
+                    w_i32_const(b, plan.last); w_call(b, rt.fn_split_offsets);
+                w_else(b); w_i64_const(b, 0); w_end(b);
+                w_local_tee(b, T1); w_i64_const(b, 0); w_i64_ne(b);
+            }
             w_if(b, WT_I64);
-                if op.c < 0 {
+                if op.c < -1 {
+                    w_local_get(b, T1); w_local_set(b, split_local); w_local_get(b, T0);
+                } else if op.c < 0 {
                     // A literal ASCII separator cannot overlap a WTF-8 sequence.
                     // On a miss the existing immutable input is the first field.
                     let sep = ir.ops[f.ops_start + i + 2].a;
@@ -1324,6 +1347,21 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                     w_call(b, rt.fn_box_f64);
                 w_end(b);
             w_end(b);
+        } else if c == IR_RECORD_PAIR || c == IR_RECORD_CHILD {
+            if c == IR_RECORD_PAIR {
+                w_alloc_pair(b, rt, cg_literal_size(op.c), cg_literal_size(op.a), S0);
+            } else {
+                w_local_tee(b, T0); w_local_get(b, T0); w_i32_wrap_i64(b);
+                w_i32_const(b, cg_literal_size(op.a)+8); w_i32_add(b); w_local_set(b, S0);
+            }
+            w_local_get(b, S0); w_global_get(b, rt.g_obj_proto); w_i32_store(b, 4);
+            if op.c > 0 {
+                w_local_get(b, S0); w_i32_const(b, op.c); w_i32_store(b, 12);
+                w_local_get(b, S0); w_i32_const(b, op.c+1); w_i32_store(b, 16);
+                w_local_get(b, S0); w_i32_const(b, OF_RECORD); w_i32_store(b, 20);
+                w_local_get(b, S0); w_i32_const(b, rt.record_shapes[op.b]); w_i32_store(b, 24);
+            }
+            w_local_get(b, S0); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
         } else if c == IR_NEW_OBJ {
             if op.a == 0 { w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); }
             else {
@@ -1396,6 +1434,31 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_call(b, rt.fn_arr_push);
         } else if c == IR_ARR_SPREAD {
             w_call(b, rt.fn_arr_spread);
+        } else if (c == IR_PROP_GET && op.b < 0) || (c == IR_ELEM_GET && op.c < 0) {
+            let length = c == IR_PROP_GET;
+            let offsets = js_loc_base - 1 - (if length { op.b } else { op.c });
+            if !length { w_local_set(b, T1); }
+            w_local_set(b, T0);
+            w_local_get(b, offsets); w_i64_eqz(b);
+            w_if(b, WT_I64);
+                w_local_get(b, T0);
+                if length { cg_key(b, wm, rt, m, f, op.a, js_loc_base); }
+                else { w_local_get(b, T1); }
+                w_call(b, rt.fn_prop_get);
+            w_else(b);
+                if length {
+                    w_local_get(b, offsets); w_i64_const(b, 48); w_i64_shr_u(b);
+                    w_i32_wrap_i64(b); w_f64_convert_i32_u(b); w_i64_reinterpret_f64(b);
+                } else {
+                    w_local_get(b, T0); w_i32_wrap_i64(b);
+                    if op.a == 0 { w_i32_const(b, 0); }
+                    else {
+                        cg_split_end(b, offsets, op.a-1);
+                        w_i32_const(b, 1); w_i32_add(b);
+                    }
+                    cg_split_end(b, offsets, op.a); w_call(b, rt.fn_str_slice);
+                }
+            w_end(b);
         } else if c == IR_PROP_GET && op.c != 0 {
             // GetBindingValue checks HasProperty again after unscopables.
             // A proxy or getter may have deleted the binding by now.
@@ -1467,6 +1530,10 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_local_get(b, T1);
             w_i32_const(b, if op.b == 1 { PDF_PRIVATE_METHOD } else { 0 });
             w_call(b, rt.fn_define_private);
+        } else if c == IR_DEF_PROP && op.c == 1 && op.b < 0 {
+            w_local_set(b, T1); w_local_tee(b, T0); w_i32_wrap_i64(b);
+            w_local_get(b, T1); w_i64_store(b, RECORD_VALUE_OFFSET+8*(-1-op.b));
+            w_local_get(b, T0);
         } else if c == IR_DEF_PROP && op.c == 1 {
             w_call(b, rt.fn_literal_field);
         } else if c == IR_DEF_PROP {
@@ -2272,7 +2339,13 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         } else if c == IR_PROMISE_REJECT {
             w_call(b, rt.fn_promise_reject_val);
         }
-        if i == replacement_end { w_end(b); replacement_end = -1; }
+        if i == replacement_end {
+            // Clear only after a successful slow call. A caught exception
+            // leaves both the previous local and its offsets untouched.
+            if split_local >= 0 { w_i64_const(b, 0); w_local_set(b, split_local); split_local = -1; }
+            w_end(b);
+            replacement_end = -1;
+        }
     }
 
     if is_gen { w_end(b); w_end(b); }
@@ -2825,6 +2898,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_utf16_at = wm_reserve_func(wm, rt.ty_i32_i32_i32);
     rt.fn_encode_point = wm_reserve_func(wm, rt.ty_i32_i32_i32);
     if (ir.needs & NEED_SPLIT_JOIN) != 0 {
+        if ir.splits.len > 0 { rt.fn_split_offsets = wm_reserve_func(wm, rt.ty_str_slice); }
         rt.fn_split_join_guard = wm_reserve_func(wm, rt.ty_i64_i32);
     }
     if (ir.needs & NEED_REPLACE_ALL) != 0 {

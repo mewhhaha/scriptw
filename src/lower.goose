@@ -3633,6 +3633,30 @@ fn lower_program(m: Model&, a: const Ast&, r: const Res&, ir: IrModule&) {
         }
     }
 
+    // A named function passed to another named function supplies a hint
+    // for direct calls through that parameter. The runtime still tests the
+    // actual callee and loads its own environment on every call.
+    for e in a.exprs {
+        if e.kind != EXPR_CALL || e.a < 0 || e.c == 0 { continue; }
+        let target = low_call_hint(lc, a, r, e.a);
+        if target <= 0 { continue; }
+        let f = a.funcs[target-1];
+        for i in e.c {
+            if i >= f.params_len { break; }
+            let arg = a.ids[e.b+i];
+            if arg < 0 || a.exprs[arg].kind == EXPR_SPREAD { break; }
+            let fid = low_call_hint(lc, a, r, arg);
+            if fid <= 0 { continue; }
+            let pid = a.ids[f.params_start+i];
+            if pid < 0 || a.pats[pid].kind != PAT_IDENT { continue; }
+            let bid = r.pat_binding[pid];
+            if bid < 0 { continue; }
+            let prev = lc.binding_to_fid[bid];
+            if prev == 0 { lc.binding_to_fid[bid] = fid; }
+            else if prev != fid { lc.binding_to_fid[bid] = -1; }
+        }
+    }
+
     // Check if `print` or `console` is ever declared or assigned anywhere in the program.
     for b in r.bindings {
         if b.atom == ATOM_PRINT { lc.print_shadowed = true; }

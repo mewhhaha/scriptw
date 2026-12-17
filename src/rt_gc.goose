@@ -67,6 +67,17 @@ fn gc_link_free(b: u8[>..]&, rt: const RtPlan&, ptr: i64, size: i64, bin: i64, s
     w_local_get(b, bin); w_local_get(b, ptr); w_i32_store(b, 0);
 }
 
+// Split one reservation into ordinary GC blocks before either object
+// can be observed. Bin zero can give the last block an extra word.
+fn w_alloc_pair(b: u8[>..]&, rt: const RtPlan&, first: i64, second: i64, ptr: i64) {
+    w_i32_const(b, first+8+second); w_call(b, rt.fn_alloc); w_local_set(b, ptr);
+    w_local_get(b, ptr);
+    w_local_get(b, ptr); w_i32_const(b, 8); w_i32_sub(b); w_i32_load(b, 0);
+    w_i32_const(b, first+8); w_i32_sub(b); w_i32_store(b, first);
+    w_local_get(b, ptr); w_i32_const(b, 8); w_i32_sub(b);
+    w_i32_const(b, first+8); w_i32_store(b, 0);
+}
+
 fn emit_gc_alloc(wm: WasmModule&, rt: const RtPlan&) {
     var b: u8[>..] = [];
     // 0 bytes, 1 bin, 2 header. Reserve at least one word for empty buffers.

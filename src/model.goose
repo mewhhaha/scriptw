@@ -1,7 +1,7 @@
 // Shared compiler model: interned strings (atoms), source diagnostics, and options.
 import std;
 
-const SCRIPTW_VERSION: const u8[:] = "0.2.0-preview.1";
+const SCRIPTW_VERSION: const u8[:] = "0.2.0-preview.2";
 
 const DIAG_SYNTAX: i64 = 1;
 const DIAG_EARLY: i64 = 2;

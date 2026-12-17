@@ -948,6 +948,40 @@ print(new String("abc").slice(1),String.prototype.indexOf.call({toString(){retur
         False,
     ),
     (
+        "private_split_offsets_and_fallback",
+        r"""
+function parts(input) {
+    const fields = input.split("/");
+    if (fields.length < 2) return fields[0];
+    return [fields.length, fields[0], fields[1], fields[2], fields[1]].join("|");
+}
+for (const s of ["", "/", "a/b", "//", "a//b/", "茶/😀/x", "\ud800/a/\udc00", "a/b/c/d/e"])
+    print(JSON.stringify(parts(s)));
+print(parts("x".repeat(32767) + "/y/z").length);
+const original = String.prototype.split;
+String.prototype.split = function () { return "xyz"; };
+print(parts("a/b/c"));
+String.prototype.split = original;
+let calls = 0;
+const custom = {split(){calls++; return {length:3, get 1(){return ++calls;}};}};
+print(parts(custom), calls);
+function short(s) {
+    const a = s.split("/");
+    return a[2] + ":" + a.length;
+}
+Object.defineProperty(Array.prototype, "2", {configurable:true, get(){
+    this.length = 5;
+    return "inherited";
+}});
+const inherited = short("a/b");
+delete Array.prototype[2];
+print(inherited);
+function alias(s) { const a = s.split("/"); const b = a; b[1] = "changed"; return a[1]; }
+print(alias("a/b/c"));
+""",
+        False,
+    ),
+    (
         "split_first_protocol",
         """
 function first(s) {return s.split("?")[0];}
@@ -2513,6 +2547,27 @@ Object.prototype.toJSON = function () { return this.a; };
 print(pair("tea", 3));
 delete Object.prototype.toJSON;
 print(pair("tea", 3));
+""",
+        False,
+    ),
+    (
+        "callback_argument_escape_and_nested_identity",
+        """
+function send(fn, i) { return fn({id:i, headers:{value:i+1}}); }
+function read(r) { if (r.id) return r.headers; return r.id; }
+const a = send(read, 1);
+const b = send(read, 2);
+print(a !== b, a.value, b.value, send(read, 0));
+let kept;
+const retain = r => { kept = r; return r.id; };
+print(send(retain, 3), send(read, 4).value, kept.id, kept.headers.value);
+function make(i) { return {id:i, headers:{value:i+1}, end:i+2}; }
+const x = make(8), y = make(9);
+const h = x.headers;
+delete x.headers;
+h.extra = 42;
+Object.freeze(y.headers);
+print(h !== y.headers, h.value, h.extra, x.end, JSON.stringify(y));
 """,
         False,
     ),

@@ -189,7 +189,7 @@ fn opt_record_op_needs(m: const Model&, ir: IrModule&, op: IrOp) {
         ir.needs |= NEED_STR | NEED_HEAP;
     } else if c == IR_CELL_NEW || c == IR_CELL_GET || c == IR_CELL_SET {
         ir.needs |= NEED_HEAP;
-    } else if c == IR_NEW_OBJ || c == IR_ELEM_GET || c == IR_ELEM_SET || c == IR_ELEM_DEL || c == IR_DEF_ELEM || c == IR_DEF_ACCESSOR || c == IR_OBJ_SPREAD || c == IR_SET_PROTO || c == IR_GET_PROTO || c == IR_ENUM_BEGIN || c == IR_ENUM_NEXT || c == IR_PROPERTY_KEY || c == IR_OBJ_REST || c == IR_IN || c == IR_INSTANCEOF {
+    } else if c == IR_NEW_OBJ || c == IR_RECORD_PAIR || c == IR_ELEM_GET || c == IR_ELEM_SET || c == IR_ELEM_DEL || c == IR_DEF_ELEM || c == IR_DEF_ACCESSOR || c == IR_OBJ_SPREAD || c == IR_SET_PROTO || c == IR_GET_PROTO || c == IR_ENUM_BEGIN || c == IR_ENUM_NEXT || c == IR_PROPERTY_KEY || c == IR_OBJ_REST || c == IR_IN || c == IR_INSTANCEOF {
         ir.needs |= NEED_OBJ | NEED_ARR | NEED_STR | NEED_HEAP | NEED_REALM | NEED_EXN;
     } else if c == IR_TEMPLATE || c == IR_NEW_ARR || c == IR_LITERAL_ARRAY || c == IR_ARR_PUSH || c == IR_ARR_HOLE || c == IR_ARR_SPREAD || c == IR_ITER_TO_ARR || c == IR_GET_ITERATOR || c == IR_REQUIRE_OBJECT || c == IR_ARR_SLICE || c == IR_REST_ARR || c == IR_ARGUMENTS_OBJ {
         ir.needs |= NEED_ARR | NEED_OBJ | NEED_STR | NEED_HEAP | NEED_REALM | NEED_EXN;
@@ -443,16 +443,14 @@ fn opt_method_needs(m: const Model&, ir: const IrModule&) -> i64 {
 
 // Lowering stores each method receiver in a fresh temporary. Recognize
 // literal pairs only. Keep the original calls for the guarded slow path.
-fn opt_split_first(m: const Model&, ir: const IrModule&, pos: i64) -> bool {
+fn opt_split_literal(m: const Model&, ir: const IrModule&, pos: i64) -> bool {
     let prop = ir.ops[pos+1];
     let receiver = ir.ops[pos+2];
     let sep = ir.ops[pos+3];
     let call = ir.ops[pos+4];
-    let key = ir.ops[pos+5];
     if prop.code != IR_PROP_GET || prop.c != 0 || prop.a >= PRIVATE_KEY ||
        receiver.code != IR_LOCAL_GET || receiver.a != ir.ops[pos].a ||
-       sep.code != IR_STR || sep.a >= PRIVATE_KEY || call.code != IR_CALL || call.a != 1 || call.b != 0 ||
-       key.code != IR_NUM || key.num != 0.0 || ir.ops[pos+6].code != IR_ELEM_GET { return false; }
+       sep.code != IR_STR || sep.a >= PRIVATE_KEY || call.code != IR_CALL || call.a != 1 || call.b != 0 { return false; }
     let bytes = model_atom_bytes(m, sep.a);
     return bytes.len == 1 && bytes[0] < 128 && model_atom_bytes(m, prop.a) == "split";
 }
@@ -587,6 +585,7 @@ struct PrivateSlot {
     store: i64 = -1,
     last: i64 = -1,
     shared: bool = false,
+    crosses_block: bool = false,
 }
 struct LocalRead {
     pos: i64 = 0,
@@ -617,7 +616,8 @@ fn opt_local_uses(ir: IrModule&, f: IrFunc, slots: PrivateSlot[>..]&, reads: Loc
         }
         if c == IR_LOCAL_GET {
             if slots[op.a].defined < start { slots[op.a].needs_init = true; }
-            if slots[op.a].store < start || op.b != 0 { slots[op.a].shared = true; }
+            if slots[op.a].store < start { slots[op.a].crosses_block = true; }
+            if slots[op.a].store < 0 || op.b != 0 { slots[op.a].shared = true; }
             if !slots[op.a].shared {
                 reads.push(LocalRead { pos: pos, prev: slots[op.a].last });
                 slots[op.a].last = reads.len - 1;
@@ -662,7 +662,7 @@ fn opt_local_uses(ir: IrModule&, f: IrFunc, slots: PrivateSlot[>..]&, reads: Loc
         if slot.needs_init { ir.init_slots.push(i); }
         // Every use follows the real store. The preceding undefined or
         // TDZ value cannot be observed, even by a nested function.
-        if !slot.shared && slot.initial >= 0 && slot.store > slot.initial {
+        if !slot.shared && !slot.crosses_block && slot.initial >= 0 && slot.store > slot.initial {
             ir.ops[slot.initial-1] = IrOp {};
             ir.ops[slot.initial] = IrOp {};
         }
@@ -722,7 +722,7 @@ fn opt_append(ir: const IrModule&, slot: i64, pos: i64, end: i64, slots: const P
     let temp = ir.ops[store];
     if temp.code != IR_LOCAL_SET || temp.a >= slots.len { return -1, -1; }
     let use = slots[temp.a];
-    if use.shared || use.store != store || use.last < 0 || reads[use.last].prev >= 0 ||
+    if use.shared || use.crosses_block || use.store != store || use.last < 0 || reads[use.last].prev >= 0 ||
        reads[use.last].pos != store + 1 { return -1, -1; }
     let rhs = store + 2;
     let value = ir.ops[rhs];
@@ -912,7 +912,7 @@ fn opt_private_literal(flow: ArgumentFlow&, ir: IrModule&, f: IrFunc, pos: i64, 
     if use_op.code == IR_LOCAL_SET {
         if use_op.a >= slots.len { return; }
         let slot = slots[use_op.a];
-        if slot.shared || slot.store != p { return; }
+        if slot.shared || slot.crosses_block || slot.store != p { return; }
         last = slot.last;
         if f.id == 0 && !array && flow.plain_prototype {
             let value, set = opt_append(ir, use_op.a, p + 1, end, slots, reads);
@@ -1035,7 +1035,7 @@ fn opt_private_arrow(flow: ArgumentFlow&, m: const Model&, ir: IrModule&, f: IrF
     if use_op.code == IR_LOCAL_SET {
         if use_op.a >= slots.len { return; }
         let slot = slots[use_op.a];
-        if slot.shared || slot.store != pos+1 || slot.last < 0 { return; }
+        if slot.shared || slot.crosses_block || slot.store != pos+1 || slot.last < 0 { return; }
         let arity = ir_fast_arity(ir, op.a);
         var calls: i64[>..] = [];
         var k = slot.last;
@@ -1066,6 +1066,43 @@ fn opt_private_arrow(flow: ArgumentFlow&, m: const Model&, ir: IrModule&, f: IrF
     ir.ops[pos].code = IR_ARROW_ENV;
 }
 
+// Keep the source string and byte offsets for reads of a private split.
+// Unlike scalar replacement, the original store and TDZ checks survive
+// control edges. A missing element must still consult the array prototype.
+fn opt_split_local(ir: IrModule&, f: IrFunc, pos: i64, slots: const PrivateSlot[:], reads: const LocalRead[:]) {
+    let dst = ir.ops[pos+5].a;
+    if dst >= slots.len || ir.funcs[f.id].local_count >= MAX_RECORD_LOCALS { return; }
+    let slot = slots[dst];
+    if slot.shared || slot.store != pos+5 || slot.last < 0 { return; }
+    let end = f.ops_start + f.ops_len;
+    let local = ir.funcs[f.id].local_count;
+    var last: i64 = 0;
+    for pass in 2 {
+        var k = slot.last;
+        while k >= 0 {
+            let p = opt_after_read(ir, reads[k].pos, end);
+            if p >= end { return; }
+            let op = ir.ops[p];
+            if op.code == IR_PROP_GET && op.a == ATOM_LENGTH && op.c == 0 {
+                if pass == 1 { ir.ops[p].b = -1-local; }
+            } else {
+                let index = opt_field(ir, IrOp { code: IR_NEW_ARR, a: 3 }, p, end, -1);
+                if index < 0 { return; }
+                if index > last { last = index; }
+                if pass == 1 {
+                    ir.ops[p+1].a = index;
+                    ir.ops[p+1].c = -1-local;
+                }
+            }
+            k = reads[k].prev;
+        }
+    }
+    ir.funcs[f.id].local_count += 1;
+    ir.ops[pos].b = 5;
+    ir.ops[pos].c = -2-ir.splits.len;
+    ir.splits.push(IrSplit { local: local, last: last });
+}
+
 fn opt_private_values(flow: ArgumentFlow&, m: const Model&, ir: IrModule&, fid: i64) {
     let f = ir.funcs[fid];
     if f.ops_len == 0 || (f.flags & (FN_ASYNC | FN_GEN)) != 0 { return; }
@@ -1080,6 +1117,9 @@ fn opt_private_values(flow: ArgumentFlow&, m: const Model&, ir: IrModule&, fid: 
         let op = ir.ops[pos];
         if (op.code == IR_NEW_OBJ && op.c > 0) || (op.code == IR_NEW_ARR && op.a > 0 && op.a <= 4) {
             opt_private_literal(flow, ir, f, pos, slots[..], reads[..]);
+        } else if op.code == IR_LOCAL_TEE && pos+7 <= f.ops_start + f.ops_len &&
+                  ir.ops[pos+5].code == IR_LOCAL_SET && opt_split_literal(m, ir, pos) {
+            opt_split_local(ir, f, pos, slots[..], reads[..]);
         } else if op.code == IR_ARG_GET {
             opt_param_uses(m, ir, f, pos, slots[..], reads[..], flow);
         } else if op.code == IR_CLOSURE && (ir.funcs[op.a].flags & FN_ARROW) != 0 {
@@ -1239,6 +1279,67 @@ fn opt_number_loop(ir: const IrModule&, f: IrFunc, at: i64, p: NumberLoop&) {
     p.latch = i;
 }
 
+// A field initializer must leave exactly one value without touching the
+// unfinished object below it. Stop at control flow and nested literals.
+fn opt_record_def(ir: const IrModule&, start: i64, end: i64, key: i64) -> i64 {
+    var depth: i64 = 0;
+    var p = start;
+    while p < end {
+        let op = ir.ops[p];
+        if op.code == IR_NEW_OBJ { return -1; }
+        if op.code == IR_DEF_PROP {
+            if depth == 1 && op.c == 1 && op.a == key { return p; }
+            return -1;
+        }
+        depth = opt_expr_depth(op, depth);
+        if depth < 0 { return -1; }
+        p += 1;
+    }
+    return -1;
+}
+
+// After scalar replacement and borrowing, group a literal and a direct
+// nested field that still need distinct identities. Bound both the walk
+// and generated code for wide records.
+fn opt_record_pair(ir: IrModule&, pos: i64, end: i64) {
+    let outer = ir.ops[pos];
+    if outer.a <= 0 || outer.c > 8 { return; }
+    var child: i64 = -1;
+    var fields: i64[16] = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+    let limit = min(end, pos+97);
+    var p = pos + 1;
+    for j in outer.c {
+        if p >= limit { return; }
+        let key = ir.record_keys[outer.b+j];
+        let inner = ir.ops[p];
+        if inner.code == IR_NEW_OBJ {
+            if child >= 0 || inner.a < 0 || inner.c > 8 { return; }
+            child = p;
+            p += 1;
+            for k in inner.c {
+                p = opt_record_def(ir, p, limit, ir.record_keys[inner.b+k]);
+                if p < 0 { return; }
+                fields[outer.c+k] = p;
+                p += 1;
+            }
+            if p >= limit || ir.ops[p].code != IR_DEF_PROP || ir.ops[p].c != 1 || ir.ops[p].a != key { return; }
+        } else {
+            p = opt_record_def(ir, p, limit, key);
+            if p < 0 { return; }
+        }
+        fields[j] = p;
+        p += 1;
+    }
+    if child < 0 { return; }
+    let inner = ir.ops[child];
+    ir.ops[pos].code = IR_RECORD_PAIR;
+    ir.ops[pos].a = inner.c;
+    ir.ops[child].code = IR_RECORD_CHILD;
+    ir.ops[child].a = outer.c;
+    for j in outer.c { ir.ops[fields[j]].b = -1-j; }
+    for j in inner.c { ir.ops[fields[outer.c+j]].b = -1-j; }
+}
+
 fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool, test_host: bool) {
     // 1. Fold constants & peepholes into a fresh op stream.
     var new_ops: IrOp[>..] = [];
@@ -1254,6 +1355,13 @@ fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool, test_host: bool) {
         opt_private_values(flow, m, ir, fid);
     }
     opt_borrow_arguments(ir, flow);
+    for f in ir.funcs {
+        if (f.flags & (FN_ASYNC | FN_GEN)) != 0 { continue; }
+        for i in f.ops_len {
+            let pos = f.ops_start + i;
+            if ir.ops[pos].code == IR_NEW_OBJ { opt_record_pair(ir, pos, f.ops_start + f.ops_len); }
+        }
+    }
 
     // 2. Compute exact runtime capability bitmask & intern static strings.
     ir.needs = 0;
@@ -1272,10 +1380,16 @@ fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool, test_host: bool) {
             let pos = f.ops_start + i;
             opt_record_op_needs(m, ir, ir.ops[pos]);
             if ir.ops[pos].code == IR_LOOP && ir.ops[pos].a == 1 { has_loop = true; }
-            if ir.ops[pos].code == IR_NEW_OBJ && ir.ops[pos].c > 0 { records = true; }
+            if (ir.ops[pos].code == IR_NEW_OBJ && ir.ops[pos].c > 0) || ir.ops[pos].code == IR_RECORD_PAIR { records = true; }
             if pos < next || ir.ops[pos].code != IR_LOCAL_TEE { continue; }
             next = pos;
-            if pos + 7 <= f.ops_start + f.ops_len && opt_split_first(m, ir, pos) {
+            if ir.ops[pos].c < -1 {
+                ir.needs |= NEED_SPLIT_JOIN;
+                next += 5;
+                continue;
+            }
+            if pos + 7 <= f.ops_start + f.ops_len && ir.ops[pos+5].code == IR_NUM && ir.ops[pos+5].num == 0.0 &&
+               ir.ops[pos+6].code == IR_ELEM_GET && opt_split_literal(m, ir, pos) {
                 ir.ops[pos].b = 7;
                 ir.ops[pos].c = -1;
                 ir.needs |= NEED_SPLIT_JOIN;
