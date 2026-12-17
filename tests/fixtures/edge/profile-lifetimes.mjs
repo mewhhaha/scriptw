@@ -124,11 +124,17 @@ function regions(c, words, width) {
   const total = Math.max(0, end - first);
   const pinned = new Uint8Array(total);
   const headers = new Uint32Array(total);
+  const large = new Uint8Array(total);
   for (let p = c.base; p < c.liveEnd;) {
     const start = Math.floor(p / width);
     const stop = p + (words[p/4] & ~7);
     if (stop <= p || stop > c.liveEnd) throw new Error("Invalid sweep boundary");
-    if (start >= first && start < end) headers[start-first]++;
+    if (start >= first && start < end) {
+      headers[start-first]++;
+      // gc_small_block also accepts large free runs with the coalescing marker.
+      const run = (words[p/4] & 7) === 4 && words[p/4+2] === 1;
+      if (stop - p > 512 && !run) large[start-first] = 1;
+    }
     if (words[p/4+1]) {
       for (let i = Math.max(first, start); i < end && i*width < stop; i++) {
         pinned[i-first] = 1;
@@ -136,12 +142,13 @@ function regions(c, words, width) {
     }
     p = stop;
   }
-  let empty = 0, emptyHeaders = 0;
+  let empty = 0, emptyHeaders = 0, smallHeaders = 0;
   for (let i = 0; i < total; i++) {
     if (!pinned[i]) {
       empty++;
       emptyHeaders += headers[i];
+      if (!large[i]) smallHeaders += headers[i];
     }
   }
-  return {total, empty, emptyHeaders};
+  return {total, empty, emptyHeaders, smallHeaders};
 }

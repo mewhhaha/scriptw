@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="447" viewBox="0 0 900 447" role="img">
+<title>React Router process CPU in milliseconds</title>
+<rect width="900" height="447" rx="16" fill="#101629"/>
+<g font-family="DejaVu Sans, sans-serif">
+<text x="26" y="36" font-size="23" fill="#f4f7ff">React Router · median process CPU by session length</text>
+<text x="26" y="63" font-size="15" fill="#c1cce4">Direct start · 0 warmup pairs · ms · separate scale per group</text>
+<text x="630" y="63" font-size="15" fill="#39eaba">Main thread</text>
+<text x="754" y="63" font-size="15" fill="#ff9289">Other threads</text>
+<text x="26" y="99" font-size="17" fill="#9ec3ff">10 alternating responses</text>
+<text x="26" y="124" font-size="15" fill="#f4f7ff">Baseline</text>
+<rect x="225.00" y="109" width="245.66" height="17" fill="#39eaba"/>
+<rect x="470.66" y="109" width="271.59" height="17" fill="#ff9289"/>
+<text x="752" y="124" font-size="15" fill="#f4f7ff">350.72</text>
+<text x="26" y="151" font-size="15" fill="#f4f7ff">Regions</text>
+<rect x="225.00" y="136" width="249.61" height="17" fill="#39eaba"/>
+<rect x="474.61" y="136" width="256.81" height="17" fill="#ff9289"/>
+<text x="741" y="151" font-size="15" fill="#f4f7ff">343.37</text>
+<text x="26" y="178" font-size="15" fill="#f4f7ff">Compact</text>
+<rect x="225.00" y="163" width="260.38" height="17" fill="#39eaba"/>
+<rect x="485.38" y="163" width="259.62" height="17" fill="#ff9289"/>
+<text x="755" y="178" font-size="15" fill="#f4f7ff">352.58</text>
+<text x="26" y="217" font-size="17" fill="#9ec3ff">80 alternating responses</text>
+<text x="26" y="242" font-size="15" fill="#f4f7ff">Baseline</text>
+<rect x="225.00" y="227" width="318.34" height="17" fill="#39eaba"/>
+<rect x="543.34" y="227" width="201.66" height="17" fill="#ff9289"/>
+<text x="755" y="242" font-size="15" fill="#f4f7ff">1,025.04</text>
+<text x="26" y="269" font-size="15" fill="#f4f7ff">Regions</text>
+<rect x="225.00" y="254" width="319.43" height="17" fill="#39eaba"/>
+<rect x="544.43" y="254" width="188.11" height="17" fill="#ff9289"/>
+<text x="743" y="269" font-size="15" fill="#f4f7ff">1,000.47</text>
+<text x="26" y="296" font-size="15" fill="#f4f7ff">Compact</text>
+<rect x="225.00" y="281" width="311.45" height="17" fill="#39eaba"/>
+<rect x="536.45" y="281" width="195.06" height="17" fill="#ff9289"/>
+<text x="742" y="296" font-size="15" fill="#f4f7ff">998.46</text>
+<text x="26" y="335" font-size="17" fill="#9ec3ff">320 alternating responses</text>
+<text x="26" y="360" font-size="15" fill="#f4f7ff">Baseline</text>
+<rect x="225.00" y="345" width="400.57" height="17" fill="#39eaba"/>
+<rect x="625.57" y="345" width="116.15" height="17" fill="#ff9289"/>
+<text x="752" y="360" font-size="15" fill="#f4f7ff">2,501.08</text>
+<text x="26" y="387" font-size="15" fill="#f4f7ff">Regions</text>
+<rect x="225.00" y="372" width="401.05" height="17" fill="#39eaba"/>
+<rect x="626.05" y="372" width="118.33" height="17" fill="#ff9289"/>
+<text x="754" y="387" font-size="15" fill="#f4f7ff">2,513.94</text>
+<text x="26" y="414" font-size="15" fill="#f4f7ff">Compact</text>
+<rect x="225.00" y="399" width="409.01" height="17" fill="#39eaba"/>
+<rect x="634.01" y="399" width="110.99" height="17" fill="#ff9289"/>
+<text x="755" y="414" font-size="15" fill="#f4f7ff">2,516.96</text>
+</g></svg>

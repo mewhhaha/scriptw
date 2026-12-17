@@ -99,11 +99,20 @@ def report(trace):
         )
     swept = sum(c["swept"] for c in collections)
     if swept:
+        if all("headerReads" in c for c in collections):
+            reads = sum(c["headerReads"] for c in collections)
+            print(
+                f"{reads:,} sweep header reads across {swept:,} blocks below live ends"
+            )
         for width in collections[0]["regions"]:
             bins = sum((Counter(c["regions"][width]) for c in collections), Counter())
             print(
                 f"{int(width):,} B regions   {bins['empty']:,}/{bins['total']:,} contain no marks   {bins['emptyHeaders']:,}/{swept:,} swept headers ({bins['emptyHeaders'] / swept:.2%})"
             )
+            if "smallHeaders" in bins:
+                print(
+                    f"  {bins['smallHeaders']:,} headers in empty regions with only coalescible blocks ({bins['smallHeaders'] / swept:.2%})"
+                )
     print("Four-slot arrays at first trace", dict(arrays))
     for capacity in (16, 64):
         hits = regex[f"hits{capacity}"]

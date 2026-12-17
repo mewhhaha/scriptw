@@ -1,0 +1,147 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 1488" role="img">
+<title>Native CPU relative to each paired baseline</title>
+<rect width="900" height="100%" rx="14" fill="#101629"/>
+<g font-family="system-ui,sans-serif" fill="#f3f6ff">
+<text x="20" y="33" font-size="21" font-weight="bold">Native CPU by workload</text>
+<text x="20" y="59" font-size="15">Shorter is faster · Dashed line marks baseline · Labels show median paired change</text>
+<text x="20" y="90" font-size="16" font-weight="bold">stride-1</text>
+<text x="20" y="114" font-size="15">Regions</text>
+<rect x="202" y="101" width="467.32" height="15" fill="#43f2c8" rx="3"/>
+<text x="744" y="114" font-size="15">-1.14%</text>
+<text x="20" y="138" font-size="15">Regions repeat</text>
+<rect x="202" y="125" width="460.59" height="15" fill="#ff75ac" rx="3"/>
+<text x="744" y="138" font-size="15">-2.57%</text>
+<text x="20" y="162" font-size="15">Compact</text>
+<rect x="202" y="149" width="464.01" height="15" fill="#ffe34a" rx="3"/>
+<text x="744" y="162" font-size="15">-1.84%</text>
+<text x="20" y="186" font-size="15">Compact repeat</text>
+<rect x="202" y="173" width="461.41" height="15" fill="#67bcff" rx="3"/>
+<text x="744" y="186" font-size="15">-2.39%</text>
+<path d="M674.73 99 V191" stroke="#fff" stroke-dasharray="3 3"/>
+<text x="20" y="230" font-size="16" font-weight="bold">stride-16</text>
+<text x="20" y="254" font-size="15">Regions</text>
+<rect x="202" y="241" width="434.52" height="15" fill="#43f2c8" rx="3"/>
+<text x="744" y="254" font-size="15">-8.08%</text>
+<text x="20" y="278" font-size="15">Regions repeat</text>
+<rect x="202" y="265" width="480.43" height="15" fill="#ff75ac" rx="3"/>
+<text x="744" y="278" font-size="15">+1.63%</text>
+<text x="20" y="302" font-size="15">Compact</text>
+<rect x="202" y="289" width="476.30" height="15" fill="#ffe34a" rx="3"/>
+<text x="744" y="302" font-size="15">+0.76%</text>
+<text x="20" y="326" font-size="15">Compact repeat</text>
+<rect x="202" y="313" width="475.30" height="15" fill="#67bcff" rx="3"/>
+<text x="744" y="326" font-size="15">+0.54%</text>
+<path d="M674.73 239 V331" stroke="#fff" stroke-dasharray="3 3"/>
+<text x="20" y="370" font-size="16" font-weight="bold">stride-128</text>
+<text x="20" y="394" font-size="15">Regions</text>
+<rect x="202" y="381" width="477.63" height="15" fill="#43f2c8" rx="3"/>
+<text x="744" y="394" font-size="15">+1.04%</text>
+<text x="20" y="418" font-size="15">Regions repeat</text>
+<rect x="202" y="405" width="475.36" height="15" fill="#ff75ac" rx="3"/>
+<text x="744" y="418" font-size="15">+0.56%</text>
+<text x="20" y="442" font-size="15">Compact</text>
+<rect x="202" y="429" width="470.29" height="15" fill="#ffe34a" rx="3"/>
+<text x="744" y="442" font-size="15">-0.52%</text>
+<text x="20" y="466" font-size="15">Compact repeat</text>
+<rect x="202" y="453" width="478.94" height="15" fill="#67bcff" rx="3"/>
+<text x="744" y="466" font-size="15">+1.31%</text>
+<path d="M674.73 379 V471" stroke="#fff" stroke-dasharray="3 3"/>
+<text x="20" y="510" font-size="16" font-weight="bold">stride-1024</text>
+<text x="20" y="534" font-size="15">Regions</text>
+<rect x="202" y="521" width="467.21" height="15" fill="#43f2c8" rx="3"/>
+<text x="744" y="534" font-size="15">-1.17%</text>
+<text x="20" y="558" font-size="15">Regions repeat</text>
+<rect x="202" y="545" width="465.17" height="15" fill="#ff75ac" rx="3"/>
+<text x="744" y="558" font-size="15">-1.60%</text>
+<text x="20" y="582" font-size="15">Compact</text>
+<rect x="202" y="569" width="467.68" height="15" fill="#ffe34a" rx="3"/>
+<text x="744" y="582" font-size="15">-1.07%</text>
+<text x="20" y="606" font-size="15">Compact repeat</text>
+<rect x="202" y="593" width="467.48" height="15" fill="#67bcff" rx="3"/>
+<text x="744" y="606" font-size="15">-1.11%</text>
+<path d="M674.73 519 V611" stroke="#fff" stroke-dasharray="3 3"/>
+<text x="20" y="650" font-size="16" font-weight="bold">warm-edge-json-api</text>
+<text x="20" y="674" font-size="15">Regions</text>
+<rect x="202" y="661" width="468.84" height="15" fill="#43f2c8" rx="3"/>
+<text x="744" y="674" font-size="15">-0.82%</text>
+<text x="20" y="698" font-size="15">Regions repeat</text>
+<rect x="202" y="685" width="479.61" height="15" fill="#ff75ac" rx="3"/>
+<text x="744" y="698" font-size="15">+1.46%</text>
+<text x="20" y="722" font-size="15">Compact</text>
+<rect x="202" y="709" width="468.65" height="15" fill="#ffe34a" rx="3"/>
+<text x="744" y="722" font-size="15">-0.86%</text>
+<text x="20" y="746" font-size="15">Compact repeat</text>
+<rect x="202" y="733" width="472.18" height="15" fill="#67bcff" rx="3"/>
+<text x="744" y="746" font-size="15">-0.12%</text>
+<path d="M674.73 659 V751" stroke="#fff" stroke-dasharray="3 3"/>
+<text x="20" y="790" font-size="16" font-weight="bold">warm-edge-router</text>
+<text x="20" y="814" font-size="15">Regions</text>
+<rect x="202" y="801" width="467.99" height="15" fill="#43f2c8" rx="3"/>
+<text x="744" y="814" font-size="15">-1.00%</text>
+<text x="20" y="838" font-size="15">Regions repeat</text>
+<rect x="202" y="825" width="453.38" height="15" fill="#ff75ac" rx="3"/>
+<text x="744" y="838" font-size="15">-4.09%</text>
+<text x="20" y="862" font-size="15">Compact</text>
+<rect x="202" y="849" width="432.73" height="15" fill="#ffe34a" rx="3"/>
+<text x="744" y="862" font-size="15">-8.46%</text>
+<text x="20" y="886" font-size="15">Compact repeat</text>
+<rect x="202" y="873" width="460.24" height="15" fill="#67bcff" rx="3"/>
+<text x="744" y="886" font-size="15">-2.64%</text>
+<path d="M674.73 799 V891" stroke="#fff" stroke-dasharray="3 3"/>
+<text x="20" y="930" font-size="16" font-weight="bold">warm-edge-query</text>
+<text x="20" y="954" font-size="15">Regions</text>
+<rect x="202" y="941" width="441.65" height="15" fill="#43f2c8" rx="3"/>
+<text x="744" y="954" font-size="15">-6.57%</text>
+<text x="20" y="978" font-size="15">Regions repeat</text>
+<rect x="202" y="965" width="461.98" height="15" fill="#ff75ac" rx="3"/>
+<text x="744" y="978" font-size="15">-2.27%</text>
+<text x="20" y="1002" font-size="15">Compact</text>
+<rect x="202" y="989" width="462.42" height="15" fill="#ffe34a" rx="3"/>
+<text x="744" y="1002" font-size="15">-2.18%</text>
+<text x="20" y="1026" font-size="15">Compact repeat</text>
+<rect x="202" y="1013" width="464.88" height="15" fill="#67bcff" rx="3"/>
+<text x="744" y="1026" font-size="15">-1.66%</text>
+<path d="M674.73 939 V1031" stroke="#fff" stroke-dasharray="3 3"/>
+<text x="20" y="1070" font-size="16" font-weight="bold">warm-edge-middleware</text>
+<text x="20" y="1094" font-size="15">Regions</text>
+<rect x="202" y="1081" width="478.39" height="15" fill="#43f2c8" rx="3"/>
+<text x="744" y="1094" font-size="15">+1.20%</text>
+<text x="20" y="1118" font-size="15">Regions repeat</text>
+<rect x="202" y="1105" width="421.90" height="15" fill="#ff75ac" rx="3"/>
+<text x="744" y="1118" font-size="15">-10.75%</text>
+<text x="20" y="1142" font-size="15">Compact</text>
+<rect x="202" y="1129" width="445.66" height="15" fill="#ffe34a" rx="3"/>
+<text x="744" y="1142" font-size="15">-5.73%</text>
+<text x="20" y="1166" font-size="15">Compact repeat</text>
+<rect x="202" y="1153" width="463.97" height="15" fill="#67bcff" rx="3"/>
+<text x="744" y="1166" font-size="15">-1.85%</text>
+<path d="M674.73 1079 V1171" stroke="#fff" stroke-dasharray="3 3"/>
+<text x="20" y="1210" font-size="16" font-weight="bold">warm-edge-html</text>
+<text x="20" y="1234" font-size="15">Regions</text>
+<rect x="202" y="1221" width="461.88" height="15" fill="#43f2c8" rx="3"/>
+<text x="744" y="1234" font-size="15">-2.29%</text>
+<text x="20" y="1258" font-size="15">Regions repeat</text>
+<rect x="202" y="1245" width="438.26" height="15" fill="#ff75ac" rx="3"/>
+<text x="744" y="1258" font-size="15">-7.29%</text>
+<text x="20" y="1282" font-size="15">Compact</text>
+<rect x="202" y="1269" width="474.59" height="15" fill="#ffe34a" rx="3"/>
+<text x="744" y="1282" font-size="15">+0.40%</text>
+<text x="20" y="1306" font-size="15">Compact repeat</text>
+<rect x="202" y="1293" width="466.24" height="15" fill="#67bcff" rx="3"/>
+<text x="744" y="1306" font-size="15">-1.37%</text>
+<path d="M674.73 1219 V1311" stroke="#fff" stroke-dasharray="3 3"/>
+<text x="20" y="1350" font-size="16" font-weight="bold">warm-edge-nested-result</text>
+<text x="20" y="1374" font-size="15">Regions</text>
+<rect x="202" y="1361" width="476.13" height="15" fill="#43f2c8" rx="3"/>
+<text x="744" y="1374" font-size="15">+0.72%</text>
+<text x="20" y="1398" font-size="15">Regions repeat</text>
+<rect x="202" y="1385" width="468.91" height="15" fill="#ff75ac" rx="3"/>
+<text x="744" y="1398" font-size="15">-0.81%</text>
+<text x="20" y="1422" font-size="15">Compact</text>
+<rect x="202" y="1409" width="510.92" height="15" fill="#ffe34a" rx="3"/>
+<text x="744" y="1422" font-size="15">+8.08%</text>
+<text x="20" y="1446" font-size="15">Compact repeat</text>
+<rect x="202" y="1433" width="482.16" height="15" fill="#67bcff" rx="3"/>
+<text x="744" y="1446" font-size="15">+2.00%</text>
+<path d="M674.73 1359 V1451" stroke="#fff" stroke-dasharray="3 3"/>
+</g></svg>

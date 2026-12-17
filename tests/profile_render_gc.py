@@ -18,6 +18,7 @@ let stats;
 function record(x) {
   if (!stats) return 0n;
   const type = Number(x >> 32n), n = Number(x & 0xffffffffn);
+  if (type === 40) { stats.collections.at(-1).headerReads = n; return 0n; }
   if (stats.allocations && (type <= 3 || type >= 8)) allocation(type,n);
   if (type >= 8) return 0n;
   if (type >= 1 && type <= 3) {
@@ -49,13 +50,22 @@ function record(x) {
         // into blocks larger than one region. The index lives at heap end.
         let count = 0;
         while (boundary < p + size) {
-          if (words[c.end/4+c.entries] !== p) throw new Error("Incorrect GC index");
+          const entry = words[c.end/4+c.entries];
+          const mask = taggedIndex && c.entries % 16 === 0 ? 1 : 0;
+          if (((entry & ~mask) >>> 0) !== p)
+            throw new Error("Incorrect GC index");
+          if (entry & 1) c.pinned = (c.pinned || 0) + 1;
           c.entries++;
           count++;
           boundary += 256;
         }
         if (!count) c.provisional++;
         if (count > 1) c.multi++;
+        // The tagged index protects block starts and resumes at the
+        // whole block intersecting the next pinned boundary.
+        const group = (p-c.base) >>> 12;
+        if (taggedIndex && (words[p/4+1] || size > 512) && !(words[c.end/4+16*group] & 1))
+          throw new Error("Unprotected block header");
         c.blocks++;
         if (p < n) c.swept++;
         if ((word & 7) === 4) c.freeBytes += size;
@@ -168,7 +178,25 @@ def instrument(path, symbols, lifetimes=False):
                 + probe(6, f"global.get {floor}")
                 + probe(7, "local.get 5")
             )
-            body = body.replace(target, prefix + target)
+            # Count physical header probes separately from the logical
+            # number of blocks below the live end (including skipped runs).
+            before, sweep = body.split(target)
+            probe_header = "global.get $reads i32.const 1 i32.add global.set $reads "
+            sweep, hits = re.subn(
+                r"i64\.load(?=\s+local\.(?:tee|set) 12\b)",
+                probe_header + "i64.load",
+                sweep,
+            )
+            if hits != 2:
+                raise ValueError("Unexpected GC header reads")
+            sweep, hits = re.subn(
+                rf"global.set {end}\b",
+                lambda m: m[0] + " " + probe(40, "global.get $reads"),
+                sweep,
+            )
+            if hits != 1:
+                raise ValueError("Missing GC sweep end")
+            body = before + prefix + "i32.const 0 global.set $reads " + target + sweep
         wat = wat[:a] + body + wat[z:]
     if lifetimes:
         # w_heap_rewind discards temporary allocations before collection.
@@ -185,7 +213,9 @@ def instrument(path, symbols, lifetimes=False):
     out = path.with_suffix(".wat")
     extra = "(global $fresh (mut i32) (i32.const 0))" if lifetimes else ""
     out.write_text(
-        wat[: wat.rindex(")")] + extra + "(global $size (mut i32) (i32.const 0)))\n"
+        wat[: wat.rindex(")")]
+        + extra
+        + "(global $reads (mut i32) (i32.const 0))(global $size (mut i32) (i32.const 0)))\n"
     )
     run("wat2wasm", out, "-o", path)
     return heap
@@ -197,6 +227,11 @@ def main():
     parser.add_argument("--workerd", type=Path, required=True)
     parser.add_argument("--compiler", type=Path, default=SCRIPTW)
     parser.add_argument("--json", type=Path, required=True)
+    parser.add_argument(
+        "--untagged-index",
+        action="store_true",
+        help="Check plain index pointers when profiling builds before region sweeping",
+    )
     parser.add_argument(
         "--lifetimes",
         action="store_true",
@@ -236,7 +271,7 @@ def main():
         src = host.read_text()
         if start not in src or "stderr: x => x >> 32n" not in src:
             raise ValueError("Unexpected Worker fixture")
-        hook = HOOK
+        hook = f"const taggedIndex = {json.dumps(not args.untagged_index)};\n" + HOOK
         reset = "stats={growth:[],collections:[],sizes:[{},{},{}]}; "
         if args.lifetimes:
             reset = "stats={growth:[],collections:[],sizes:[{},{},{}],allocations:{},samples:[]}; "

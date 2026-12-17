@@ -94,6 +94,8 @@ Start with 4 KiB regions. A collector could track regions during marking and rec
 
 The generated `respond` site reserves 152 bytes for a response record and its nested headers together. It runs 56 times per router batch and 64 times per middleware or query batch. The fixture retains the responses in an array. Any attempt to remove those allocations must preserve distinct observable objects.
 
+The [region sweep follow-up](regions.md) cut header reads by 53.66% and improved several native workloads. Full-session React Worker CPU was effectively unchanged.
+
 ## Reproduction
 
 Measured December 17, 2026 on a shared Ryzen 7 7800X3D, Linux x64, goosew v2026.6-2, wtime-aot v0.14.0, Node 26.15.0, workerd 2026-12-16 and WABT. Follow the [storefront setup](split.md#reproduction). Use the release compiler from the linked revision with the profiling scripts from this report. Each Worker CPU run warms 80 pairs and samples four blocks of 300 requests at one of three intervals. All probes check outputs against Node. Probe timings are excluded.

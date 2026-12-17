@@ -63,6 +63,8 @@ The [RegExp implementation](../../../src/rt_regex.goose) previously stored the l
 
 For now the bounded table captures most repeated compilation. Longer term, preparing constant literal programs at build time could avoid hashing and cold misses. That would add Wasm data and require preserving error timing. The remaining 1.89 MB of direct compiler requests is only 0.35% of this session's total, so the [collector's sweep work](heap.md#two-experiments-worth-pursuing) merits investigation first.
 
+The [region sweep follow-up](regions.md) cut header reads by 53.66% and improved several native workloads. Full-session React Worker CPU was effectively unchanged.
+
 ## Reproduction
 
 Measured December 17, 2026 on a shared Ryzen 7 7800X3D, Linux x64, goosew v2026.6-2, wtime-aot v0.14.0, Node 26.15.0 and workerd 2026-12-16. Follow the [storefront setup](split.md#reproduction). Build three separate checkouts with `./build.sh --check && ./build.sh --jobs 1`. Set `prev`, `lru` and `hashed` to absolute `build/bin/scriptw` paths for the baseline, the [LRU patch](rx-lru.patch.xz) applied to the baseline with `xz -dc FILE | git apply -`, and the retained build.
