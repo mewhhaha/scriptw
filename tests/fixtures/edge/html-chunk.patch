@@ -1,0 +1,31 @@
+--- a/examples/vite-react-router-rsc/vite.config.ts
++++ b/examples/vite-react-router-rsc/vite.config.ts
+@@ -4,7 +4,27 @@
+
+ export default defineConfig({
+   plugins: [
+-    ddReactRouterRsc(),
++    ddReactRouterRsc({
++      deploymentConfig: { entrypoint: "worker.mjs" },
++      viteEnvironment: {
++        options: {
++          build: {
++            rollupOptions: {
++              output: {
++                codeSplitting: {
++                  includeDependenciesRecursively: false,
++                  groups: [
++                    { name: "html", test: /\/__ssr_build\// },
++                    { name: "worker", test: /.*/ },
++                  ],
++                },
++                chunkFileNames: "[name].mjs",
++              },
++            },
++          },
++        },
++      },
++    }),
+     tailwindcss(),
+   ],
+ });

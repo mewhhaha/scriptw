@@ -53,7 +53,7 @@ const config :Workerd.Config = (
     return {f.name: dict(bytes=f.stat().st_size, sha256=sha(f)) for f in [output, *chunks]}
 
 
-def trial(workerd, dest, nchunks, expected, health, routes):
+def trial(workerd, dest, chunks, expected, health, routes, html_chunk=None):
     # Queue the first request on an inherited socket, without polling readiness.
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -68,8 +68,12 @@ def trial(workerd, dest, nchunks, expected, health, routes):
         clock = ((~proc.pid) << 3) | 2
         cpu = 0
         rows = []
+        required = set()
         for i in range(-int(health), len(expected)):
             route = "/healthz" if i < 0 else routes[i % len(routes)]
+            if i >= 0:
+                # Once HTML has been served its chunk stays installed.
+                required.update(chunks - {html_chunk} if route.endswith(".rsc") else chunks)
             if rows:
                 cpu = time.clock_gettime_ns(clock)
                 start = time.perf_counter_ns()
@@ -78,9 +82,9 @@ def trial(workerd, dest, nchunks, expected, health, routes):
             body = response.read()
             wall = time.perf_counter_ns() - start
             used = time.clock_gettime_ns(clock) - cpu
-            loaded = int(response.getheader("x-chunks", "-1"))
-            if response.status != 200 or loaded != (0 if i < 0 else nchunks):
-                raise AssertionError((route, response.status, loaded, body[:200]))
+            loaded = json.loads(response.getheader("x-chunks", "null"))
+            if response.status != 200 or loaded is None or sorted(loaded) != sorted(required):
+                raise AssertionError((route, response.status, loaded, required, body[:200]))
             if i < 0:
                 if body != b"ok":
                     raise AssertionError(body)
@@ -150,6 +154,8 @@ def main():
     reference.add_argument("--previous-split", type=Path, help="Earlier compiler for a split reference")
     reference.add_argument("--candidate-worker", type=Path,
                            help="Compare two Workers using the same split compiler and original Node reference")
+    parser.add_argument("--html-chunk", action="store_true",
+                        help="Include the candidate's sibling html.mjs and require lazy HTML installation")
     parser.add_argument("--routes", nargs="+", choices=("flight", "html"), default=["flight", "html"],
                         help="Request order per round, e.g. --routes flight for Flight only")
     parser.add_argument("--intermediate-split", type=Path, help="Additional split compiler for an ablation")
@@ -169,6 +175,8 @@ def main():
     routes = [ROUTES[0 if name == "flight" else 1] for name in args.routes]
     if args.candidate_worker and args.intermediate_split:
         parser.error("A Worker comparison uses only the current compiler")
+    if args.html_chunk and not args.candidate_worker:
+        parser.error("--html-chunk requires --candidate-worker")
     dd = args.dd.resolve()
     worker = dd / "examples/vite-react-router-rsc/dist/vite-react-router-rsc/worker.js"
     sources = [FIXTURES / "utf8.mjs", FIXTURES / "host.mjs", dd / "src/dd_url.js",
@@ -206,11 +214,25 @@ def main():
         expected = [v for _, v in node_requests(work, args.warmups + args.rounds, routes)]
         if len(expected) != len(routes) * (args.warmups + args.rounds):
             raise AssertionError("Incomplete Node reference")
+        chunks = {}
         for key, compiler in compilers.items():
             if key == "split" and args.candidate_worker:
                 shutil.copyfile(args.candidate_worker, work / "worker.mjs")
                 report["inputs"]["candidate-worker.js"] = sha(work / "worker.mjs")
+                if args.html_chunk:
+                    shutil.copyfile(args.candidate_worker.with_name("html.mjs"), work / "html.mjs")
+                    report["inputs"]["html.mjs"] = sha(work / "html.mjs")
             report["builds"][key] = build(work, key, compiler, sources)
+            files = sorted((work / key / "app.wasm.chunks").glob("*.wasm"))
+            chunks[key] = {int(f.stem) for f in files}
+            if key == "split" and args.html_chunk:
+                # Each chunk carries its module source for Function.prototype.toString.
+                # Identify the renderer independently of the compiler's unit numbering.
+                source = (work / "html.mjs").read_bytes()
+                matches = [int(f.stem) for f in files if source in f.read_bytes()]
+                if not source or len(matches) != 1 or len(chunks[key]) != len(chunks["previous"]) + 1:
+                    raise AssertionError(f"Expected a separate HTML chunk, got {matches} in {chunks}")
+                report["html_chunk"] = matches[0]
             if args.keep_builds:
                 shutil.copytree(work / key, args.keep_builds / key)
         for i in range(args.trials):
@@ -224,8 +246,8 @@ def main():
             scenarios = list(report["samples"])
             for scenario in (scenarios if i % 2 else reversed(scenarios)):
                 report["samples"][scenario].append({
-                    k: trial(workerd, work / k, len(report["builds"][k]) - 1,
-                             expected, scenario == "health", routes)
+                    k: trial(workerd, work / k, chunks[k], expected, scenario == "health",
+                             routes, report.get("html_chunk") if k == "split" else None)
                     for k in keys})
             args.json.write_text(json.dumps(report) + "\n")
             print("Completed", i + 1, flush=True)

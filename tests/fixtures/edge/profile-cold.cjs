@@ -2,9 +2,10 @@
 const fs = require("node:fs");
 const assert = require("node:assert/strict");
 const file = process.argv[2];
+const onDemand = process.argv.includes("--on-demand");
 const chunks = new Map();
 const bytes = fs.readFileSync(file);
-if (fs.existsSync(file + ".chunks")) {
+if (!onDemand && fs.existsSync(file + ".chunks")) {
   for (const f of fs.readdirSync(file + ".chunks").sort()) {
     if (f.endsWith(".wasm")) chunks.set(parseInt(f), fs.readFileSync(file + ".chunks/" + f));
   }
@@ -31,6 +32,12 @@ for (const prefix of ["cold.", "reuse."]) {
     scriptw: { stdout: output, stderr: output, clock: () => BigInt(Date.now()) * 1000000n },
     "scriptw:chunks": {
       load(id) {
+        // A filesystem host can defer reading and compiling the module too.
+        // Reuse compiled code across instances, never the instance's imports.
+        if (onDemand && !chunks.has(id)) {
+          const data = measure(prefix + "read." + id, () => fs.readFileSync(file + ".chunks/" + id + ".wasm"));
+          chunks.set(id, measure(prefix + "compile." + id, () => new WebAssembly.Module(data)));
+        }
         measure(prefix + "install." + id, () => new WebAssembly.Instance(chunks.get(id), {entry: e}));
         return 1;
       }

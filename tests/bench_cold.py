@@ -11,12 +11,15 @@ import subprocess
 DRIVER = Path(__file__).parent / "fixtures/edge/profile-cold.cjs"
 
 
-def probe(file, *options, trace=False):
+def probe(file, *options, trace=False, on_demand=False):
     env = os.environ.copy()
     env.pop("TRACE_PHASE", None)
     if trace:
         env["TRACE_PHASE"] = "1"
-    output = subprocess.check_output(["node", *options, DRIVER, file], env=env, text=True, timeout=60)
+    command = ["node", *options, DRIVER, file]
+    if on_demand:
+        command.append("--on-demand")
+    output = subprocess.check_output(command, env=env, text=True, timeout=60)
     if not trace:
         return json.loads(output)
     phases = {}
@@ -37,6 +40,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--json", type=Path, required=True)
     parser.add_argument("--trials", type=int, default=12)
+    parser.add_argument("--on-demand", action="store_true",
+                        help="Also compare reading and compiling chunks on their first load")
     parser.add_argument("modules", nargs="+", help="Pairs of name=path/to/app.wasm")
     args = parser.parse_args()
     if args.trials < 1:
@@ -47,7 +52,7 @@ def main():
     if len(modules) != len(args.modules):
         parser.error("Each module needs a unique name")
     report = dict(node=subprocess.check_output(["node", "-v"], text=True).strip(),
-                  cpus=sorted(os.sched_getaffinity(0)), builds={})
+                  cpus=sorted(os.sched_getaffinity(0)), control="--liftoff-only", builds={})
     for key, file in modules.items():
         files = [file, *sorted(Path(str(file) + ".chunks").glob("*.wasm"))]
         report["builds"][key] = dict(sha256={p.name: hashlib.sha256(p.read_bytes()).hexdigest()
@@ -58,12 +63,16 @@ def main():
         for key in names[offset:] + names[:offset]:
             file = modules[key]
             build = report["builds"][key]
-            build["default"].append(probe(file))
+            modes = ["default", "on_demand"] if args.on_demand else ["default"]
+            for mode in (reversed(modes) if i % 2 else modes):
+                build.setdefault(mode, []).append(probe(file, on_demand=mode == "on_demand"))
             for mode in (["lazy", "eager"] if i % 2 else ["eager", "lazy"]):
                 flag = "--wasm-lazy-compilation" if mode == "lazy" else "--no-wasm-lazy-compilation"
-                build[mode].append(probe(file, "--no-wasm-tier-up", flag))
+                # Node 26 can still run background TurboFan jobs with
+                # --no-wasm-tier-up, interleaving their output with phase markers.
+                build[mode].append(probe(file, report["control"], flag))
             if not i:
-                build["trace"] = probe(file, "--no-wasm-tier-up", "--trace-wasm-compilation-times", trace=True)
+                build["trace"] = probe(file, report["control"], "--trace-wasm-compilation-times", trace=True)
         args.json.write_text(json.dumps(report) + "\n")
         print("Completed", i + 1, flush=True)
     summarize(report)
@@ -71,11 +80,14 @@ def main():
 
 def summarize(report):
     for name, build in report["builds"].items():
-        for mode in ("default", "lazy", "eager"):
+        for mode in ("default", "on_demand", "lazy", "eager"):
+            if mode not in build:
+                continue
             stats = {}
             for row in build[mode]:
                 values = {key: pair[1] for key, pair in row.items()}
-                # The Flight timer already includes the nested load callbacks.
+                # Only upfront construction uses the "module" prefix. On-demand
+                # reads, compilation and installation are inside request timers.
                 values["modules"] = sum(v for k, v in values.items() if k.startswith("module"))
                 values["install"] = sum(v for k, v in values.items() if k.startswith("cold.install."))
                 values["throughFlight"] = sum(values[k] for k in (

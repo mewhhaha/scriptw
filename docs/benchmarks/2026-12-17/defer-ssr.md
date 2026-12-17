@@ -13,6 +13,8 @@ The [function map](flight-functions.md) identified the legacy and edge React DOM
 | Flight | 676 | 625 | 2,876,104 | 2,323,912 |
 | HTML after Flight | 606 | 659 | 2,419,744 | 2,975,276 |
 
+The [separate HTML chunk prototype](html-chunk.md) builds on this patch and defers installing the renderer too.
+
 ## HTTP measurements
 
 On December 17, 2026 both Workers ran with the preview 3 split compiler on local workerd 2026-12-16, CPU 3 of a shared Linux x64 Ryzen 7 7800X3D. Each trial alternated the order of two fresh processes. Timings include loopback HTTP. Launch starts before process creation. The first two columns of times are medians across processes. The ratio is the median of deferred/original **within each trial** with a 95% bootstrap interval over 5,000 resamples. These estimates can differ from dividing the displayed medians.

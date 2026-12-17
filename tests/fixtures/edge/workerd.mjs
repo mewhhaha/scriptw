@@ -2,12 +2,12 @@ import app from "./app.wasm";
 import chunks from "./chunks.mjs";
 
 const encoder = new TextEncoder(), decoder = new TextDecoder();
-let loaded = 0;
+const loaded = [];
 const e = new WebAssembly.Instance(app, {
   scriptw: {stdout: x => x >> 32n, stderr: x => x >> 32n, clock: () => BigInt(Date.now()) * 1000000n},
   "scriptw:chunks": {load(id) {
     new WebAssembly.Instance(chunks.get(id), {entry:e});
-    loaded++;
+    loaded.push(id);
     return 1;
   }}
 }).exports;
@@ -21,7 +21,7 @@ export default {
     const status = e.scriptw_call(6);
     const x = e.scriptw_result();
     const text = decoder.decode(new Uint8Array(e.memory.buffer, Number(x & 0xffffffffn), Number(x >> 32n)));
-    const headers = {"x-chunks": String(loaded)};
+    const headers = {"x-chunks": JSON.stringify(loaded)};
     if (status) return new Response(text,{status:500,headers});
     if (path === "/healthz") return new Response(text,{headers});
     const [code,mime,n,body] = JSON.parse(text);
