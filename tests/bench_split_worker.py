@@ -161,7 +161,11 @@ def main():
     if args.intermediate_split:
         compilers["intermediate"] = args.intermediate_split.resolve()
     compilers.update(bundled=SCRIPTW, split=SCRIPTW)
-    report = dict(revision=run("git", "-C", ROOT, "rev-parse", "HEAD").decode().strip(),
+    # A release archive can be unpacked inside an unrelated checkout.
+    revision = None
+    if (ROOT / ".git").exists():
+        revision = run("git", "-C", ROOT, "rev-parse", "HEAD").decode().strip()
+    report = dict(revision=revision,
                   node=run("node", "-v").decode().strip(),
                   workerd=run(workerd, "--version").decode().strip(),
                   cpus=sorted(os.sched_getaffinity(0)), warmups=args.warmups, rounds=args.rounds,

@@ -21,7 +21,7 @@ On December 17, 2026 we compared the split build at `0a0aa5045` with split and b
 
 The split entry shrank from 2,902,613 to 2,851,834 bytes. Total uncompressed Wasm fell from 5,974,008 to 5,510,196 bytes, still 3.2% larger than the 5,338,245-byte bundle. The host received every module up front. The health check installed zero chunks and the first render installed two.
 
-The final cold comparison checked 648 responses over 144 fresh processes. Each render matched the Node reference for status, content type, request count and body after normalizing loader time. On direct starts the second HTML response took 120.87 vs 106.59 ms wall (ratio interval 1.005–1.206), while its CPU interval included parity. This second request is still in warmup.
+The final cold comparison checked 648 responses over 144 fresh processes. Each render matched the Node reference for status, content type, request count and body after normalizing loader time. On direct starts the second HTML response took 120.87 vs 106.59 ms wall (ratio interval 1.005–1.206), while its CPU interval included parity. This second request is still in warmup. A follow-up across 12 fresh starts per build checked 4,320 responses and measured 24 pairs after 36 warmup pairs per process. The HTML slowdown did not persist conclusively. Median warm HTML wall time was 33.47 vs 37.25 ms (0.728–1.183), with CPU of 14.40 vs 15.04 ms (0.922–1.004).
 
 ## Cold loading
 
@@ -68,5 +68,7 @@ taskset -c 4 python3 -Bu tests/bench_cold.py --json "$bench/phases.json" \
   previous="$bench/artifacts/previous/app.wasm" split="$bench/artifacts/split/app.wasm" \
   bundled="$bench/artifacts/bundled/app.wasm"
 ```
+
+For the sustained check, omit `--keep-builds`, use a fresh JSON output path and replace the trial options with `--direct-only --trials 12 --warmups 36 --rounds 24`.
 
 The HTTP runner rotates the order of three builds and reverses it on alternate trials. Each trial starts a fresh workerd process per build per scenario using an inherited loopback socket. It measures from before process launch through the full first response and then uses the same connection. The first HTML request always follows Flight. Both scenarios include a second pair of responses for correctness. The intervals use 2,000 paired bootstrap resamples of the ratio of medians. Each phase probe used 12 trials, with separate Node processes for default settings, lazy and eager compilation. Trace rows contain the function index, compiler time in microseconds, body bytes and machine-code bytes. Timed runs disable tracing.
