@@ -83,3 +83,5 @@ taskset -c 2,5,6,7,10,13 python3 -Bu scripts/run_test262.py \
   --paths language/expressions/function,language/statements/function,language/expressions/arrow-function,built-ins/Function \
   --both-modes --runner wtime-aot --jobs 6 --timeout 60 --json build/opt/escape/262.json
 ```
+
+The [capture-by-value benchmark](cells.md) measures removing cells for bindings that remain stable after initialization.
