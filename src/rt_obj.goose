@@ -1712,6 +1712,17 @@ fn w_private_access(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, write:
     w_end(b);
 }
 
+// Local 3 is a typed view, local 4 is scratch. The receiver and the
+// intermediate prototype must not shadow the shared typed array property.
+fn w_u8_prototype_guard(b: u8[>..]&, rt: const RtPlan&, miss: i64) {
+    w_local_get(b, 3); w_i32_load(b, 28); w_i32_const(b, TAK_U8); w_i32_ne(b); w_br_if(b, miss);
+    w_local_get(b, 3); w_i32_load(b, 12); w_br_if(b, miss);
+    w_local_get(b, 3); w_i32_load(b, 4); w_local_tee(b, 4);
+    w_global_get(b, rt.g_tarr_first + TAK_U8 - 1); w_i32_ne(b); w_br_if(b, miss);
+    w_local_get(b, 4); w_i32_load(b, 12); w_global_get(b, rt.g_u8_keys); w_i32_ne(b); w_br_if(b, miss);
+    w_local_get(b, 4); w_i32_load(b, 4); w_global_get(b, rt.g_tarr_proto); w_i32_ne(b); w_br_if(b, miss);
+}
+
 // A named read can reuse a slot across records with the same key order.
 // Check the current table, key and descriptor on every hit so growth,
 // deletion, prototype changes, and GC never require invalidation.
@@ -1725,6 +1736,16 @@ fn emit_cached_get(wm: WasmModule&, rt: const RtPlan&) {
             w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 3); w_i32_load(b, 0); w_local_tee(b, 4);
             w_local_get(b, 3); w_i32_load(b, 12); w_i32_eqz(b); w_i32_or(b);
             w_if(b, WT_VOID);
+                if rt.u8_set_key != 0 {
+                    w_local_get(b, 4); w_i32_const(b, OK_TARR); w_i32_eq(b);
+                    w_if(b, WT_VOID);
+                        w_local_get(b, 1); w_i64_const(b, TAG_STR | rt.u8_set_key); w_i64_ne(b); w_br_if(b, 3);
+                        w_u8_prototype_guard(b, rt, 3);
+                        // Probe the live descriptor below. Accessors still
+                        // receive the view, and replacements remain visible.
+                        w_global_get(b, rt.g_tarr_proto); w_local_set(b, 3); w_br(b, 1);
+                    w_end(b);
+                }
                 // Only ordinary named property semantics. A zero descriptor
                 // count proves there is no own property to shadow the read.
                 let kinds = (1 << OK_ORD) | (1 << OK_MAP) | (1 << OK_SET) | (1 << OK_WEAK_MAP) | (1 << OK_WEAK_SET) |
@@ -1807,12 +1828,7 @@ fn emit_byte_length_get(wm: WasmModule&, rt: const RtPlan&) {
         w_has_tag_local(b, 0, TAG_OBJ); w_i32_eqz(b); w_br_if(b, 0);
         w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 3); w_i32_load(b, 0);
         w_i32_const(b, OK_TARR); w_i32_ne(b); w_br_if(b, 0);
-        w_local_get(b, 3); w_i32_load(b, 28); w_i32_const(b, TAK_U8); w_i32_ne(b); w_br_if(b, 0);
-        w_local_get(b, 3); w_i32_load(b, 12); w_br_if(b, 0);
-        w_local_get(b, 3); w_i32_load(b, 4); w_local_tee(b, 4);
-        w_global_get(b, rt.g_tarr_first + TAK_U8 - 1); w_i32_ne(b); w_br_if(b, 0);
-        w_local_get(b, 4); w_i32_load(b, 12); w_global_get(b, rt.g_u8_keys); w_i32_ne(b); w_br_if(b, 0);
-        w_local_get(b, 4); w_i32_load(b, 4); w_global_get(b, rt.g_tarr_proto); w_i32_ne(b); w_br_if(b, 0);
+        w_u8_prototype_guard(b, rt, 0);
         // Reload the descriptor after growth and reject deletions and replacements.
         w_global_get(b, rt.g_tarr_proto); w_i32_load(b, 8); w_global_get(b, rt.g_byte_length_offset); w_i32_add(b);
         w_local_tee(b, 5); w_i32_load(b, 32); w_i32_const(b, PDF_ACCESSOR | PDF_DELETED); w_i32_and(b);

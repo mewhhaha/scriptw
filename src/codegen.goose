@@ -3552,6 +3552,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_date = wm_reserve_func(wm, rt.ty_builtin);
     rt.fn_call_builtin = wm_reserve_func(wm, rt.ty_builtin);
 
+    rt.extended_globals = test_host || embedded || (ir.needs & NEED_EXTENDED_GLOBALS) != 0;
     // Reserve compiled JS functions and register all in the funcref table (ensuring table 0 is non-empty!).
     var p_fast0: u8[2] = [WT_I32, WT_I64];
     var p_fast1: u8[3] = [WT_I32, WT_I64, WT_I64];
@@ -3596,10 +3597,14 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
             if op.b != 0 { rt.direct_capture[op.a] = false; }
             widths[cg_capture_width(rt, ir.funcs[op.a], op)] += 1;
         }
+        if op.code == IR_PROP_GET && rt.extended_globals && op.a == ATOM_SET_KW && rt.u8_set_key == 0 {
+            rt.u8_set_key = rt_static_str_atom(wm, rt, m, ATOM_SET_KW);
+            if rt.g_u8_keys < 0 { rt.g_u8_keys = wm_add_global_i32(wm, true, 0); }
+        }
         if op.code == IR_PROP_GET && rt.extended_globals && rt.fn_byte_length_get < 0 &&
            op.a < PRIVATE_KEY && model_atom_bytes(m, op.a) == "byteLength" {
             rt.fn_byte_length_get = wm_reserve_func(wm, wm_add_type(wm, p_i64_i64_i32[..], p_i64[..]));
-            rt.g_u8_keys = wm_add_global_i32(wm, true, 0);
+            if rt.g_u8_keys < 0 { rt.g_u8_keys = wm_add_global_i32(wm, true, 0); }
             rt.g_byte_length_offset = wm_add_global_i32(wm, true, 0);
         }
         if op.code == IR_ARRAY_CALL && rt.fn_callback_call < 0 {
@@ -3709,7 +3714,6 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_typeof(wm, rt, m);
     emit_rt_fmod_f64(wm, rt);
     emit_rt_exp_f64(wm, rt);
-    rt.extended_globals = test_host || embedded || (ir.needs & NEED_EXTENDED_GLOBALS) != 0;
     rt.collections = test_host || embedded || (ir.needs & NEED_COLLECTIONS) != 0;
     rt.utf8 = (ir.needs & NEED_UTF8) != 0;
     rt.iterator_factories = test_host || embedded || (ir.needs & NEED_ITERATOR_FACTORIES) != 0;

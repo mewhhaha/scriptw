@@ -1611,10 +1611,12 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_global_set(b, if k == 0 { rt.g_split_offset } else { rt.g_join_offset });
         }
     }
-    if rt.fn_byte_length_get >= 0 {
-        // Append-only property tables make absence on Uint8Array.prototype
-        // stable until the count changes. Store only a relative getter slot.
+    if rt.g_u8_keys >= 0 {
+        // The intermediate prototype has neither set nor byteLength.
+        // Appending a shadow changes the count even after a deletion.
         w_global_get(b, rt.g_tarr_first + TAK_U8 - 1); w_i32_load(b, 12); w_global_set(b, rt.g_u8_keys);
+    }
+    if rt.fn_byte_length_get >= 0 {
         w_global_get(b, rt.g_tarr_proto); w_push_static_str(b, wm, rt, m, "byteLength");
         w_call(b, rt.fn_prop_find_own); w_global_get(b, rt.g_tarr_proto); w_i32_load(b, 8); w_i32_sub(b);
         w_global_set(b, rt.g_byte_length_offset);

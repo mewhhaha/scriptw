@@ -1352,6 +1352,7 @@ root struct RtPlan {
     fn_cached_get: i64 = -1,
     fn_byte_length_get: i64 = -1,
     g_u8_keys: i64 = -1,
+    u8_set_key: i64 = 0,
     g_byte_length_offset: i64 = -1,
     fn_prop_get: i64 = -1,
     fn_index_read: i64 = -1,

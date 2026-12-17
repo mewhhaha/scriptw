@@ -2394,6 +2394,41 @@ print(JSON.stringify(value, function(k,v) {
         False,
     ),
     (
+        "typed_set_live_descriptor_and_shadowing",
+        """
+function read(view) { return view.set; }
+function copy(view, source) { view.set(source, 1); return view[1]; }
+const proto = Object.getPrototypeOf(Uint8Array.prototype);
+const original = proto.set;
+const bytes = new Uint8Array(4), words = new Uint16Array(4);
+const map = new Map(), source = new Uint8Array([9, 8]);
+for (const receiver of [bytes, map, words, bytes, map, bytes])
+    print(read(receiver) === (receiver === map ? Map.prototype.set : original));
+print(copy(bytes, source), copy(words, source));
+for (let i=0; i<50; i++) proto["field"+i] = i;
+print(read(bytes) === original);
+proto.set = function(src, offset) { this[offset] = src[1]; };
+print(copy(bytes, source));
+Object.defineProperty(proto, "set", {configurable:true, get(){ return this === bytes ? 17 : 18; }});
+print(read(bytes), read(words));
+delete proto.set;
+print(read(bytes));
+Object.defineProperty(proto, "set", {value:original, writable:true, configurable:true});
+print(copy(bytes, source));
+bytes.set = 19;
+print(read(bytes));
+const other = new Uint8Array(4);
+Object.setPrototypeOf(other, {get set(){return this === other ? 20 : -1;}});
+print(read(other));
+const clean = new Uint8Array(4);
+Object.defineProperty(Uint8Array.prototype, "set", {configurable:true, get(){return this === clean ? 21 : -1;}});
+print(read(clean));
+delete Uint8Array.prototype.set;
+print(read(clean) === original);
+""",
+        False,
+    ),
+    (
         "cached_named_reads_across_descriptors_and_records",
         r"""
 function read(o) { return o.get; }
