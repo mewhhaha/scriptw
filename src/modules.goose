@@ -7,6 +7,7 @@ import model;
 import ast;
 import parser;
 import prepare;
+import source_text;
 import resolve;
 
 // The driver supplies validated, normalized rows. Recheck all lengths,
@@ -159,30 +160,101 @@ recursive fn module_export_pat(a: Ast&, owner: i64, pid: i64) {
     }
 }
 
-// A candidate only adds a possible edge to the graph. The original
-// expression still runs, including assignments, coercions and tag calls.
-recursive fn module_path_parts(m: const Model&, a: const Ast&, unit: ModuleUnit, eid: i64, buf: u8[>..]&) -> bool {
-    let e = a.exprs[eid];
-    if (e.kind == EXPR_BINARY && e.op == BOP_ADD) ||
-       (e.kind == EXPR_ASSIGN && e.op == AOP_ADD && (e.flags & EF_PAT_TARGET) == 0) {
-        return module_path_parts(m, a, unit, e.a, buf) && module_path_parts(m, a, unit, e.b, buf);
-    }
-    if e.kind == EXPR_STR { buf.append(model_atom_bytes(m, e.a)); return true; }
-    if e.kind == EXPR_TEMPLATE && e.b == 1 { buf.append(model_atom_bytes(m, a.ids[e.a])); return true; }
-    if e.kind != EXPR_IDENT { return false; }
-    for i in unit.count {
-        let s = a.stmts[a.ids[unit.first+i]];
-        if s.kind != STMT_VAR { continue; }
-        for j in s.b {
-            let d = a.var_decls[s.a+j];
-            let p = a.pats[d.pat];
-            if p.kind == PAT_IDENT && p.a == e.a && d.init >= 0 && a.exprs[d.init].kind == EXPR_STR {
-                buf.append(model_atom_bytes(m, a.exprs[d.init].a));
-                return true;
-            }
+// Discover a bounded set of possible specifiers, without folding the
+// expression itself. Only the runtime value can select a linked request.
+struct PathBudget {
+    steps: i64 = 4096,
+    bytes: i64 = 1048576,
+}
+
+fn module_join(m: Model&, out: i64[>..]&, start: i64, mid: i64, budget: PathBudget&) -> bool {
+    let left = out[start..mid];
+    let right = out[mid..];
+    if start + left.len * right.len > 128 { return false; }
+    var joined: i64[>..] = [];
+    var text: u8[>..] = [];
+    for x in left {
+        for y in right {
+            let size = model_atom_bytes(m, x).len + model_atom_bytes(m, y).len;
+            budget.bytes -= size;
+            if budget.bytes < 0 { return false; }
+            text.clear();
+            text.append(model_atom_bytes(m, x));
+            text.append(model_atom_bytes(m, y));
+            joined.push(model_intern(m, text[..]));
         }
     }
-    return false;
+    out.resize(start, 0);
+    out.append(joined[..]);
+    return true;
+}
+
+recursive fn module_paths(m: Model&, a: const Ast&, first: i64, id: i64, depth: i64,
+                          budget: PathBudget&, out: i64[>..]&) -> bool {
+    budget.steps -= 1;
+    if id < 0 || depth > 32 || budget.steps < 0 || out.len >= 128 { return false; }
+    let e = a.exprs[id];
+    if e.kind == EXPR_STR { out.push(e.a); return true; }
+    if e.kind == EXPR_COND {
+        let yes = module_paths(m, a, first, e.b, depth+1, budget, out);
+        let no = module_paths(m, a, first, e.c, depth+1, budget, out);
+        return yes && no;
+    }
+    if e.kind == EXPR_IDENT {
+        // Scope resolution follows discovery. Same-name bindings can add
+        // candidates, but can never substitute a value at the import site.
+        let start = out.len;
+        for i in a.var_decls.len - first {
+            let d = a.var_decls[first+i];
+            let p = a.pats[d.pat];
+            if p.kind == PAT_IDENT && p.a == e.a && d.init >= 0 && d.init != id {
+                if !module_paths(m, a, first, d.init, depth+1, budget, out) { return false; }
+            }
+        }
+        return out.len > start;
+    }
+    let start = out.len;
+    if (e.kind == EXPR_BINARY && e.op == BOP_ADD) ||
+       (e.kind == EXPR_ASSIGN && e.op == AOP_ADD && (e.flags & EF_PAT_TARGET) == 0) {
+        if !module_paths(m, a, first, e.a, depth+1, budget, out) { out.resize(start, 0); return false; }
+        let mid = out.len;
+        if !module_paths(m, a, first, e.b, depth+1, budget, out) ||
+           !module_join(m, out, start, mid, budget) { out.resize(start, 0); return false; }
+    } else if e.kind == EXPR_TEMPLATE && e.c < 0 {
+        out.push(a.ids[e.a]);
+        var j: i64 = 1;
+        while j < e.b {
+            let mid = out.len;
+            if !module_paths(m, a, first, a.ids[e.a+j], depth+1, budget, out) ||
+               !module_join(m, out, start, mid, budget) { out.resize(start, 0); return false; }
+            out.push(a.ids[e.a+j+1]);
+            if !module_join(m, out, start, out.len-1, budget) { out.resize(start, 0); return false; }
+            j += 2;
+        }
+    } else {
+        var text: u8[>..] = [];
+        if !ee_primitive_text(m, e, text) { return false; }
+        out.push(model_intern(m, text[..]));
+        return true;
+    }
+    return true;
+}
+
+// Additional files are selected by the build. Compute the specifier from
+// the importing file, so subdirectories share the same module identity.
+fn module_relative(m: Model&, parent: i64, file: i64) -> i64 {
+    let source = model_atom_bytes(m, parent);
+    let path = model_atom_bytes(m, file);
+    var common: i64 = 0;
+    for i in min(source.len, path.len) {
+        if source[i] != path[i] { break; }
+        if path[i] == '/' { common = i+1; }
+    }
+    var spec: u8[>..] = [];
+    for c in source[common..] { if c == '/' { spec.append("../"); } }
+    if spec.len == 0 { spec.append("./"); }
+    spec.append(path[common..]);
+    return model_intern(m, spec[..]);
 }
 
 // As with import(), only statically discoverable files can be linked.
@@ -193,7 +265,7 @@ fn module_import_value(m: const Model&, a: const Ast&, e: ExprNode) -> bool {
         model_atom_bytes(m, callee.b) == "importValue";
 }
 
-fn module_collect(m: Model&, a: Ast&, owner: i64, expr_start: i64) {
+fn module_collect(m: Model&, a: Ast&, owner: i64, expr_start: i64, decl_start: i64) {
     let unit = a.units[owner];
     for i in unit.count {
         let sid = a.ids[unit.first+i];
@@ -240,16 +312,27 @@ fn module_collect(m: Model&, a: Ast&, owner: i64, expr_start: i64) {
         }
         if e.kind == EXPR_IMPORT && e.op == 2 { a.has_defer = true; }
         if e.kind == EXPR_META || e.kind == EXPR_IMPORT { a.exprs[id].c = owner; }
-        if e.kind == EXPR_IMPORT && e.a >= 0 && a.exprs[e.a].kind == EXPR_STR {
-            let spec = a.exprs[e.a].a;
+        if e.kind != EXPR_IMPORT || e.a < 0 { continue; }
+        var paths: i64[>..] = [];
+        var budget = PathBudget {};
+        let complete = module_paths(m, a, decl_start, e.a, 0, budget, paths);
+        for spec in paths {
             let _target = module_request(m, a, owner, spec, if e.op == 1 { MODULE_SOURCE } else { MODULE_JS });
             if e.b >= 0 && e.op != 1 {
                 // A getter or proxy can select the format at runtime.
                 for k in 3 { let _unit = module_request(m, a, owner, spec, k + 1); }
             }
-        } else if e.kind == EXPR_IMPORT {
+        }
+        if e.op != 1 && unit.path >= 0 && a.exprs[e.a].kind != EXPR_STR { computed_js = true; }
+        if !complete || a.exprs[e.a].kind == EXPR_IDENT {
             computed = true;
-            if e.op == 1 { computed_source = true; } else { computed_js = true; }
+            if e.op == 1 { computed_source = true; }
+        }
+    }
+    if computed_js && unit.path >= 0 {
+        for file in a.additional_modules {
+            let spec = module_relative(m, unit.path, file);
+            let _target = module_request(m, a, owner, spec, MODULE_JS);
         }
     }
     if computed {
@@ -261,10 +344,6 @@ fn module_collect(m: Model&, a: Ast&, owner: i64, expr_start: i64) {
             var spec: i64 = -1;
             if e.kind == EXPR_STR { spec = e.a; }
             if e.kind == EXPR_TEMPLATE && e.b == 1 { spec = a.ids[e.a]; }
-            if e.kind == EXPR_IMPORT && e.a >= 0 {
-                var parts: u8[>..] = [];
-                if module_path_parts(m, a, unit, e.a, parts) { spec = model_intern(m, parts[..]); }
-            }
             if spec < 0 { continue; }
             let path = model_atom_bytes(m, spec);
             let js = path.len >= 5 && path[0] == '.' && (path[path.len-3..] == ".js" || path[path.len-4..] == ".mjs");
@@ -319,12 +398,12 @@ fn discover_modules(m: Model&, a: Ast&, source_name: const u8[:]) {
         let body = ast_add_stmt(a, StmtNode { kind: STMT_BLOCK, a: a.root_start, b: a.root_len });
         a.funcs.push(FuncNode { body_stmt: body, flags: FN_STRICT, source_end: m.src.len });
         a.units.push(ModuleUnit { has_await: a.entry_await, path: entry, first: a.root_start, count: a.root_len, fid: a.funcs.len });
-        module_collect(m, a, 1, 0);
+        module_collect(m, a, 1, 0, 0);
         owner = 2;
     } else {
         a.units.push(ModuleUnit { path: if a.entry_unit == 0 { entry } else { -1 }, first: a.root_start, count: a.root_len });
         if a.entry_unit > 0 { a.units.push(ModuleUnit { path: entry }); }
-        module_collect(m, a, 0, 0);
+        module_collect(m, a, 0, 0, 0);
     }
     if m.has_error { return; }
     while owner < a.units.len {
@@ -372,7 +451,7 @@ fn discover_modules(m: Model&, a: Ast&, source_name: const u8[:]) {
             a.units[owner].first = a.root_start;
             a.units[owner].count = a.root_len;
             a.is_module = module;
-            module_collect(m, a, owner, first);
+            module_collect(m, a, owner, first, start.decls);
         }
         if m.has_error {
             if owner == a.entry_unit { return; }
@@ -389,6 +468,7 @@ fn discover_modules(m: Model&, a: Ast&, source_name: const u8[:]) {
         } else {
             let body = ast_add_stmt(a, StmtNode { kind: STMT_BLOCK, a: a.root_start, b: a.root_len });
             a.funcs.push(FuncNode { body_stmt: body, flags: FN_STRICT, pos: offset, source_start: offset, source_end: m.src.len });
+            a.units[owner].first_fid = funcs + 1;
             a.units[owner].fid = a.funcs.len;
         }
         owner += 1;

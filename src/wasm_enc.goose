@@ -30,6 +30,7 @@ const DESC_FUNC: u8 = 0x00;
 const DESC_TABLE: u8 = 0x01;
 const DESC_MEM: u8 = 0x02;
 const DESC_GLOBAL: u8 = 0x03;
+const DESC_TAG: u8 = 0x04;
 
 fn wb_u32(out: u8[>..]&, val: i64) {
     var v: u64 = (val as! u32);
@@ -282,6 +283,7 @@ root struct WasmModule {
     // Import section entries (all function imports).
     import_bytes: u8[>..] = [],
     imports: WasmSpan[>..] = [],
+    import_types: i64[>..] = [],
     // Defined functions: type index & encoded body bytes.
     func_types: i64[>..] = [],
     code_bytes: u8[>..] = [],
@@ -292,6 +294,7 @@ root struct WasmModule {
     tag_types: i64[>..] = [],
     // Indirect call table function indices (active elem at offset 0).
     table_funcs: i64[>..] = [],
+    table_extra: i64 = 0, // Null slots populated by lazy code chunks.
     // Exports.
     export_names: u8[>..] = [],
     exports: WasmExportDef[>..] = [],
@@ -326,6 +329,7 @@ fn wm_add_type(wm: WasmModule&, params: const u8[:], results: const u8[:]) -> i6
 
 fn wm_add_import_func(wm: WasmModule&, mod_name: const u8[:], field_name: const u8[:], type_idx: i64) -> i64 {
     let idx = wm.imports.len;
+    wm.import_types.push(type_idx);
     let start = wm.import_bytes.len;
     wb_name(wm.import_bytes, mod_name);
     wb_name(wm.import_bytes, field_name);
@@ -450,7 +454,7 @@ fn wm_emit(wm: const WasmModule&, out: u8[>..]&) {
         wb_u32(sec, 1);
         sec.push(WT_FUNCREF);
         sec.push(0x00); // min only
-        wb_u32(sec, wm.table_funcs.len);
+        wb_u32(sec, wm.table_funcs.len + wm.table_extra);
         wb_sec(out, SEC_TABLE, sec[..]);
     }
     // 5. Memory section.

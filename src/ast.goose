@@ -348,6 +348,7 @@ const MODULE_UTF8: i64 = 6; // synthetic module data, a = export name
 const MODULE_HOST: i64 = 5; // synthetic module data, a = binding index
 
 struct ModuleUnit {
+    first_fid: i64 = 0,
     async_graph: bool = false,
     has_await: bool = false,
     format_id: i64 = 0,
@@ -374,6 +375,7 @@ struct ModuleExport {
 }
 
 root struct Ast {
+    additional_modules: i64[>..] = [],
     eval_callbacks: i64 = -1, // indirect source entries for native callbacks
     empty_constructors: i64 = -1, // first of four shared empty source bodies
     prepared: PreparedSource[>..] = [],

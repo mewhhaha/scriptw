@@ -88,6 +88,76 @@ class CliTest(unittest.TestCase):
         self.assertIn(b"stop before entry", result.stderr)
         self.assertEqual(result.stdout, b"")
 
+    def test_split_imports(self):
+        self.entry.write_text("""
+            import { n } from "./helper.mjs";
+            const prefix = './';
+            let calls = 0;
+            function go() {
+                const name = ++calls ? "one" : "two";
+                const file = prefix + name;
+                return import(`${file}.mjs`);
+            }
+            print("entry", n);
+            try {
+                const [a,b] = await Promise.all([go(),go()]);
+                print(calls, a === b, a.next(), b.next(), a.next.toString().includes("source marker"));
+                try { a.fail(); } catch(e) { print(e.message); }
+                print((await a.later()).answer);
+            } catch(e) { print("load", e.name); }
+        """)
+        (self.src / "one.mjs").write_text("""
+            import {n} from './helper.mjs';
+            await Promise.resolve();
+            print("one");
+            let i = n;
+            export function next() { /* source marker */ return ++i; }
+            export function fail() { throw Error("across"); }
+            export async function later() { return await import('./nested.mjs'); }
+        """)
+        (self.src / "two.mjs").write_text("/* unused marker */ throw Error('unused');")
+        (self.src / "nested.mjs").write_text("export const answer = 7;")
+        expected = b"entry 42\none\n2 true 43 44 true\nacross\n7\n"
+        for options in [("--runner", "node"), ("--runner", "wtime-aot"), ("--split",)]:
+            run = self.invoke("run", *options, self.entry)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertEqual(run.stdout, expected)
+        out = self.root / "dist" / "entry.wasm"
+        built = self.invoke("build", "wasi", "--split", self.entry, "-o", out)
+        self.assertEqual(built.returncode, 0, built.stderr)
+        self.assertFalse(b"/* source marker */" in out.read_bytes())
+        chunks = list(Path(str(out) + ".chunks").glob("*.wasm"))
+        self.assertEqual(len(chunks), 3)
+        # No source files or unused chunk are available to the loader.
+        shutil.rmtree(self.src)
+        next(f for f in chunks if b"unused marker" in f.read_bytes()).unlink()
+        self.assertEqual(self.invoke("run", "--split", out).stdout, expected)
+        next(f for f in chunks if f.exists() and b"source marker" in f.read_bytes()).unlink()
+        self.assertEqual(self.invoke("run", "--split", out).stdout, b"entry 42\nload TypeError\n")
+
+    def test_additional_module_scope(self):
+        lang = self.src / "lang"
+        lang.mkdir()
+        (lang / "en.mjs").write_text('export const label = "English";')
+        (self.src / "other.mjs").write_text('export const label = "outside";')
+        (self.src / "sub").mkdir()
+        (self.src / "sub" / "load.mjs").write_text("""
+            export async function load(name) {
+                try { return (await import(`../${name}.mjs`)).label; }
+                catch (e) { return e.name; }
+            }
+        """)
+        self.entry.write_text("""
+            import {load} from "./sub/load.mjs";
+            print(await load("lang/en"), await load("other"));
+        """)
+        for options in [("--runner", "node"), ("--runner", "wtime-aot"), ("--split",)]:
+            run = self.invoke("run", *options, "--additional-module", "lang/**/*.mjs", self.entry)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertEqual(run.stdout, b"English TypeError\n")
+        for bad in ["../*.mjs", "missing/*.mjs"]:
+            self.assertNotEqual(self.invoke("check", "--additional-module", bad, self.entry).returncode, 0)
+
     def test_module_paths_and_diagnostics(self):
         alias = self.root / "alias.mjs"
         alias.symlink_to(self.entry)

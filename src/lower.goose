@@ -3627,7 +3627,37 @@ fn low_record_bindings(lc: Lowerer&, m: const Model&, a: const Ast&, r: const Re
     }
 }
 
-fn lower_program(m: Model&, a: const Ast&, r: const Res&, ir: IrModule&) {
+// Keep the transitive static graph in the entry. Each remaining source
+// owns one contiguous range of functions, ending with its initializer.
+// A dependency shared by several lazy importers gets just one chunk.
+fn low_chunks(a: const Ast&, ir: IrModule&) {
+    if a.units.len == 0 { return; }
+    var eager: bool[>..] = [];
+    eager.resize(a.units.len, false);
+    var work: i64[>..] = [];
+    work.push(a.entry_unit);
+    eager[a.entry_unit] = true;
+    var index: i64 = 0;
+    while index < work.len {
+        let unit = a.units[work[index]];
+        index += 1;
+        for i in unit.count {
+            let s = a.stmts[a.ids[unit.first+i]];
+            if (s.kind == STMT_IMPORT || s.kind == STMT_EXPORT_NAMED) && s.d >= 0 && !eager[s.d] {
+                eager[s.d] = true;
+                work.push(s.d);
+            }
+        }
+    }
+    for i in a.units.len {
+        let unit = a.units[i];
+        if !eager[i] && unit.first_fid > 0 && unit.failure == 0 && unit.format_id == MODULE_JS {
+            ir.chunks.push(IrChunk { unit: i, first: unit.first_fid, last: unit.fid });
+        }
+    }
+}
+
+fn lower_program(m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, split: bool) {
     ir.is_module = a.is_module;
     var lc = Lowerer {};
     lc.func_lowered.resize(a.funcs.len + 1, false);
@@ -3718,6 +3748,7 @@ fn lower_program(m: Model&, a: const Ast&, r: const Res&, ir: IrModule&) {
     let ops0_start = ir.ops.len;
     ir.has_defer = a.has_defer;
     if a.has_defer { low_deferred_dependencies(a, ir); }
+    if split { low_chunks(a, ir); }
     ir.entry_unit = a.entry_unit;
     ir.unit_count = a.units.len;
     ir.module_slots = r.module_slots;

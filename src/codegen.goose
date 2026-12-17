@@ -9,6 +9,7 @@ import model;
 import resolve;
 import ir;
 import wasm_enc;
+import chunks;
 import rt_layout;
 import rt_core;
 import rt_gc;
@@ -2691,7 +2692,7 @@ fn cg_emit_start(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&, e
 // A table slot identifies a source range even when many closures share
 // that slot. Keep nested function and class text only once, omit unrelated
 // top-level code, and allocate a JS string lazily on reflection.
-fn cg_function_sources(wm: WasmModule&, rt: RtPlan&, m: const Model&, ir: const IrModule&) {
+fn cg_function_sources(wm: WasmModule&, rt: RtPlan&, m: const Model&, ir: const IrModule&, sources: WasmDataSeg[>..]&) {
     if ir.funcs.len <= 1 { return; }
     // Sort only reflected ranges. A per-source-byte offset table costs
     // eight times the input, even for files with just one function.
@@ -2740,7 +2741,24 @@ fn cg_function_sources(wm: WasmModule&, rt: RtPlan&, m: const Model&, ir: const 
             bytes[base + 4 + i] = (((f.source_end - f.source_start) >> (8 * i)) & 255) as! u8;
         }
     }
-    wm_add_data(wm, rt.function_sources, bytes[..]);
+    // Module initializers span their original source. Leave these bytes
+    // reserved in the entry and install them with the lazy functions.
+    var cursor: i64 = 0;
+    for chunk in ir.chunks {
+        let f = ir.funcs[chunk.last];
+        let base = rt.js_table_slots[chunk.last] * 8;
+        var addr: i64 = 0;
+        for i in 4 { addr |= (bytes[base+i] as i64) << (8*i); }
+        let count = f.source_end - f.source_start;
+        if count <= 0 || addr < rt.function_sources + cursor {
+            sources.push(WasmDataSeg {});
+            continue;
+        }
+        wm_add_data(wm, rt.function_sources+cursor, bytes[cursor..addr-rt.function_sources]);
+        sources.push(WasmDataSeg { offset: addr, start: f.source_start, len: count });
+        cursor = addr - rt.function_sources + count;
+    }
+    wm_add_data(wm, rt.function_sources+cursor, bytes[cursor..]);
     rt.data_end = rt_align8(rt.function_sources + bytes.len);
 }
 
@@ -2813,7 +2831,7 @@ fn cg_effect_symbols(rt: const RtPlan&, ir: const IrModule&) {
     write_stderr(out[..]);
 }
 
-fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool, can_block: bool, embedded: bool) {
+fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool, can_block: bool, embedded: bool, chunk_dir: const u8[:]) {
     if !embedded && cg_is_minimal_wasi(ir) {
         if ir.explain { write_stderr("{\"scope\":\"minimal-wasi\"}\n"); }
         cg_emit_minimal_wasi(m, ir, out);
@@ -2884,6 +2902,8 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.ty_call = wm_add_type(wm, p_call[..], p_i64[..]);
 
     // 2. Register WASI Preview 1 imports.
+    var loader: i64 = -1;
+    if ir.chunks.len > 0 { loader = wm_add_import_func(wm, "scriptw:chunks", "load", rt.ty_i32_i32); }
     if embedded {
         embed_imports(wm, rt, m, ty_fd_write, ty_i32_void, ty_clock);
     } else {
@@ -3473,7 +3493,8 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
         }
     }
 
-    cg_function_sources(wm, rt, m, ir);
+    var chunk_sources: WasmDataSeg[>..] = [];
+    cg_function_sources(wm, rt, m, ir, chunk_sources);
 
     // Generic entries can share frame bookkeeping. Keep the prologue
     // inline on direct calls and for sites with special caller semantics.
@@ -3713,10 +3734,16 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     if embedded { emit_embedded(wm, rt, m, ir, ty_void_i64); }
     // Include program literals in the immutable key range.
     emit_rt_prop_find_own(wm, rt, m);
+    var load_error: i64 = 0;
+    if loader >= 0 { load_error = TAG_STR | rt_static_str(wm, rt, m, "Module chunk was not loaded"); }
     cg_emit_start(wm, rt, m, ir, embedded);
     emit_gc(wm, rt);
 
     if ir.explain { cg_effect_symbols(rt, ir); }
+    if loader >= 0 && !emit_chunks(wm, rt, ir, m, chunk_dir, chunk_sources[..], loader, load_error) {
+        model_error(m, DIAG_INTERNAL, 0, "could not write module chunk");
+        return;
+    }
     // 10. Serialize final WebAssembly binary!
     wm_emit(wm, out);
 }

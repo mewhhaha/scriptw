@@ -60,6 +60,64 @@ A collection runs synchronously and may run cleanup callbacks and their jobs. Me
 
 The hook considers bytes allocated since collection, including reused blocks. It collects at the usual 8 MiB limit or when pressure reaches 6 MiB and the last request added at least 2 MiB without an intervening collection. It skips outstanding atomic waits. Use `app.gc_count` to count full and partial collections, including forced collections. Restoring a snapshot also restores the counter. Rebuild older embedded modules before using either new operation.
 
+## Dynamic imports and code splitting
+
+Scriptw compiles all candidate modules ahead of time. A normal build produces one Wasm file. A dynamic import evaluates its module on demand and returns a promise. Static imports, re-exports and dynamic imports of the same linked module share live bindings and evaluation state.
+
+The compiler can discover relative string literals, variable initializers, string concatenation, untagged templates and conditional alternatives. For example, both languages below are linked, and only the selected module runs. The condition, specifier and import options still execute in JavaScript order.
+
+```js
+export async function greet(locale) {
+  const language = locale === "sv" ? "sv" : "en";
+  const messages = await import(`./lang/${language}.mjs`);
+  return messages.hello;
+}
+```
+
+Discovery is conservative. Same-name bindings and relative literals in a file with computed imports can add candidates. Expansion is bounded to 128 alternatives per expression with nesting and work limits. For runtime values such as a request parameter, use a repeatable, quoted `--additional-module` pattern to select JavaScript files under the entry directory. This also works for imports from nested modules. Files outside that directory and unmatched patterns are rejected. Only a linked request can resolve. Other specifiers reject with a `TypeError`, even if matching source files exist at runtime.
+
+```sh
+# One native artifact with lazy evaluation
+build/bin/scriptw precompile --embedded --additional-module 'lang/**/*.mjs' worker.mjs
+
+# Portable worker with lazy code loading
+build/bin/scriptw build embedded --split --additional-module 'lang/**/*.mjs' worker.mjs -o dist/worker.wasm
+
+# Standalone example using the bundled Node host for split files
+build/bin/scriptw build wasi --split app.mjs -o dist/app.wasm
+build/bin/scriptw run --split dist/app.wasm
+```
+
+Like [Wrangler's partial bundling](https://developers.cloudflare.com/workers/wrangler/bundling/), the split build ships additional code beside an entry point. Scriptw uses its own Wasm format and CLI. `--split` keeps the transitive static dependencies of the entry together. Each JavaScript module reachable only through dynamic imports gets one file under `<output>.chunks/<id>.wasm`, including dependencies shared by several lazy modules. A script that imports the same module statically and dynamically keeps it in the entry. Data modules, shared literals, namespace records and the runtime stay in the entry. Small modules may cost more total bytes after splitting.
+
+Deploy the entry and its chunks together from one build. The host can cache compiled Wasm modules across requests. Instantiate each chunk against the requesting instance, since memory, globals, exception tags and the function table belong to that instance. Only load trusted chunks from the matching deployment. The loader receives an integer from compiled code. Never use a request string as a filesystem path.
+
+A split entry with lazy modules imports `scriptw:chunks.load(i32) -> i32`. The loader synchronously installs the requested module by instantiating it with the entry exports under `entry`. Its active segments populate the reserved table slots and source ranges for reflection. The entry checks the slot before dispatch, so returning without installing the chunk produces a catchable load error. Return zero on failure instead of throwing a host exception. For example, a host with precompiled chunks can use the following adapter.
+
+```js
+function instantiateWorker(module, imports, chunks) {
+  const app = new WebAssembly.Instance(module, {
+    ...imports,
+    "scriptw:chunks": {
+      load(id) {
+        const chunk = chunks.get(id);
+        if (!chunk) return 0;
+        try {
+          new WebAssembly.Instance(chunk, { entry: app.exports });
+          return 1;
+        } catch {
+          return 0;
+        }
+      }
+    }
+  });
+  app.exports._initialize();
+  return app;
+}
+```
+
+The [portable worker test](../tests/test_embedding.py) demonstrates loading on the first request and isolation across instances. Native wtime-aot executables and shared libraries use the default single-file graph. A split WASI build requires a chunk-aware host such as `scriptw run --split`.
+
 ## Adding web and edge APIs
 
 Use `--preload` to install APIs from ordinary JavaScript modules without editing the application bundle. Each initializer is a side-effect import before the entry's own imports. Scriptw compiles all of them to the same Wasm module. There is no runtime source loader. Preloads run once per instance, share the application's global object and keep their own lexical bindings. The entry retains its exports. Restoring a snapshot also restores the initialized globals.

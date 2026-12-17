@@ -140,13 +140,13 @@ PORTABLE_HOST = """
 const assert = require("node:assert/strict");
 const mod = new WebAssembly.Module(require("fs").readFileSync(process.argv[1]));
 let log = "";
-function make(snapshot) {
+function make(snapshot, load) {
   let e;
   function output(x) {
     log += read(e, x);
     return x >> 32n;
   }
-  e = new WebAssembly.Instance(mod, {scriptw: {
+  e = new WebAssembly.Instance(mod, {"scriptw:chunks": {load: id => load(e, id)}, scriptw: {
     stdout: output, stderr: output, clock: () => 123456000000n
   }}).exports;
   if (snapshot) {
@@ -229,6 +229,44 @@ class Embedding(unittest.TestCase):
 
     def test_portable(self):
         subprocess.run(["node", "-e", PORTABLE, self.wasm], check=True, timeout=30)
+
+    def test_split_worker(self):
+        src = self.root / "split.mjs"
+        src.write_text("""
+            export async function request(name) {
+                const service = await import(`./services/${name}.mjs`);
+                return service.next();
+            }
+        """)
+        services = self.root / "services"
+        services.mkdir()
+        for name in ("red", "blue"):
+            (services / (name + ".mjs")).write_text(
+                f'let n=0; export function next() {{return "{name}" + ++n;}}')
+        subprocess.run([SCRIPTW, "build", "embedded", "--split", "--additional-module",
+                        "services/*.mjs", src], check=True)
+        check = """
+            const seen = [];
+            function load(entry, id) {
+                seen.push(id);
+                const bytes = require("node:fs").readFileSync(process.argv[1] + ".chunks/" + id + ".wasm");
+                new WebAssembly.Instance(new WebAssembly.Module(bytes), {entry});
+                return 1;
+            }
+            const a = make(null, load);
+            assert.equal(seen.length, 0);
+            assert.deepEqual(call(a, "request", "red"), [0, "red1"]);
+            assert.deepEqual(call(a, "request", "red"), [0, "red2"]);
+            assert.equal(seen.length, 1);
+            assert.deepEqual(call(a, "request", "blue"), [0, "blue1"]);
+            assert.equal(new Set(seen).size, 2);
+            const b = make(null, load);
+            assert.deepEqual(call(b, "request", "red"), [0, "red1"]);
+            assert.equal(seen.length, 3);
+            assert.deepEqual(call(a, "request", "red"), [0, "red3"]);
+        """
+        subprocess.run(["node", "-e", PORTABLE_HOST + check, src.with_suffix(".wasm")],
+                       check=True, timeout=30)
 
     def test_clock_and_static_globals(self):
         # Compile separately so a dynamic lookup cannot mask missing services

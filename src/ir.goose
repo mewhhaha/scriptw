@@ -375,7 +375,14 @@ struct NumberLoop {
     blocker: i64 = -1,
 }
 
+struct IrChunk {
+    unit: i64 = 0,
+    first: i64 = 0,
+    last: i64 = 0,
+}
+
 root struct IrModule {
+    chunks: IrChunk[>..] = [],
     number_loops: NumberLoop[>..] = [],
     explain: bool = false,
     gc_root_count: i64 = 0,

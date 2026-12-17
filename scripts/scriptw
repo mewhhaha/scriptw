@@ -12,6 +12,12 @@ Module option for run, build, precompile, check and dump-ir:
   --preload path.mjs
       Link a host initializer before the entry's imports. Repeat in execution order.
       Requires a module file and grants compiler access to each initializer directory.
+  --additional-module 'lang/**/*.mjs'
+      Include matching JavaScript modules for computed imports. Repeat as needed.
+      Patterns are relative to the entry directory.
+  --split
+      Build lazy Wasm chunks beside the entry, or run with the Node host.
+      Use run --split entry.wasm to execute a previously split WASI build.
 
 Build option --explain emits JSON lines about guarded numeric loops to stderr.
 
@@ -71,11 +77,15 @@ case "$cmd" in
 esac
 [[ -x $compiler ]] || fail "build/scriptw-compiler not found; run ./build.sh first"
 
-src='' out='' link='' native_cache='' runner=wtime-aot
-explain=0
-module=() baseline=() preloads=()
+src='' out='' link='' native_cache='' runner=''
+explain=0 split=0
+module=() baseline=() preloads=() patterns=()
 while (( $# )); do
     case "$cmd:$1" in
+        *:--additional-module)
+            [[ $# -ge 2 && -n $2 && $2 != /* && /$2/ != */../* ]] || fail "expected an entry-relative module pattern"
+            patterns+=("$2"); shift ;;
+        build:--split|run:--split) split=1 ;;
         *:--preload)
             [[ $# -ge 2 && -n $2 && -f $2 ]] || fail "--preload requires a module file"
             preloads+=("$(realpath -- "$2")"); shift ;;
@@ -102,6 +112,14 @@ while (( $# )); do
     shift
 done
 [[ -n $src ]] || fail "$cmd: missing input file"
+if (( split )); then
+    [[ $cmd != run || ( ${runner:-node} == node && ${#baseline[@]} == 0 ) ]] || fail "--split requires the Node host for run"
+    runner=node
+fi
+runner=${runner:-wtime-aot}
+if (( split || ${#patterns[@]} )); then
+    [[ $src != - ]] || fail "module discovery requires an entry file"
+fi
 [[ $src != *.mjs ]] || module=(--module)
 args=()
 input=$src
@@ -127,6 +145,12 @@ if [[ $src != - ]]; then
         done
         args+=(--allow-files "${parent:-/}")
     done
+    if (( split )); then
+        tmp=$(mktemp -d "${TMPDIR:-/tmp}/scriptw.XXXXXXXX")
+        trap 'rm -rf -- "$tmp"' EXIT
+        mkdir "$tmp/program.wasm.chunks"
+        args+=(--allow-files "$tmp")
+    fi
     args+=(--)
 fi
 if (( ${#preloads[@]} )) && [[ -z ${module[*]} || $src == - ]]; then
@@ -144,6 +168,24 @@ if [[ -n $link ]]; then
     # Command substitution removes the final record delimiter.
     args+=(--host-registry "$registry"$'\n')
 fi
+if (( split )); then args+=(--split-dir "$tmp/program.wasm.chunks"); fi
+add_modules() {
+    local IFS='' LC_ALL=C pattern file resolved
+    local -a matches
+    shopt -s globstar nullglob
+    for pattern in "${patterns[@]}"; do
+        # Expand only the caller's pattern, with field splitting disabled.
+        matches=("${dir}/"$pattern)
+        (( ${#matches[@]} )) || fail "no modules matched $pattern"
+        for file in "${matches[@]}"; do
+            resolved=$(realpath -- "$file")
+            [[ $resolved == "$dir/"* && -f $resolved && ( $resolved == *.mjs || $resolved == *.js ) ]] ||
+                fail "expected a JavaScript file within the entry directory: $file"
+            args+=(--additional-module "$resolved")
+        done
+    done
+}
+if (( ${#patterns[@]} )); then add_modules; fi
 for path in "${preloads[@]}"; do
     args+=(--preload "./$(realpath --relative-to="${dir:-/}" -- "$path")")
 done
@@ -162,6 +204,17 @@ esac
 if [[ $cmd == build ]]; then
     out=${out:-$stem.wasm}
     ensure_parent "$out"
+    if (( split )); then
+        "$compiler" "${args[@]}" >"$tmp/program.wasm"
+        for chunk in "$tmp/program.wasm.chunks/"*.wasm; do
+            [[ -f $chunk ]] || continue
+            mkdir -p -- "$out.chunks"
+            mv -f -- "$chunk" "$out.chunks/"
+        done
+        mv -f -- "$tmp/program.wasm" "$out"
+        if [[ $explain == 0 && ${SCRIPTW_QUIET:-} != 1 ]]; then printf 'built %s: %s\n' "$target" "$out" >&2; fi
+        exit 0
+    fi
     # When -o is in the source directory, the compiler already has
     # access. It only opens the destination after compilation succeeds.
     parent=.
@@ -185,18 +238,35 @@ if [[ $cmd == build ]]; then
     fi
     exit 0
 fi
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/scriptw.XXXXXXXX")
-trap 'rm -rf -- "$tmp"' EXIT
+if (( !split )); then
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/scriptw.XXXXXXXX")
+    trap 'rm -rf -- "$tmp"' EXIT
+fi
 wasm=$tmp/program.wasm
-"$compiler" "${args[@]}" >"$wasm"
+if (( split )) && [[ $src == *.wasm ]]; then
+    wasm=$input
+else
+    "$compiler" "${args[@]}" >"$wasm"
+fi
 
 if [[ $runner == node ]]; then
     node --no-warnings -e '
         const fs = require("fs"), {WASI} = require("wasi");
         const wasi = new WASI({version:"preview1"});
         const module = new WebAssembly.Module(fs.readFileSync(process.argv[1]));
-        process.exitCode = wasi.start(new WebAssembly.Instance(module, wasi.getImportObject()));
-    ' "$wasm"
+        const imports = wasi.getImportObject();
+        if (process.argv[2] === "1") {
+            imports["scriptw:chunks"] = { load(id) {
+                try {
+                    const bytes = fs.readFileSync(process.argv[1] + ".chunks/" + id + ".wasm");
+                    new WebAssembly.Instance(new WebAssembly.Module(bytes), {entry: app.exports});
+                    return 1;
+                } catch { return 0; }
+            }};
+        }
+        const app = new WebAssembly.Instance(module, imports);
+        process.exitCode = wasi.start(app);
+    ' "$wasm" "$split"
     exit 0
 fi
 [[ $runner == wtime-aot ]] || fail "run: unsupported runner $runner"

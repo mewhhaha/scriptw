@@ -72,7 +72,7 @@ The table counts files in the pinned suite. A file can run in both strict and no
 | Area | Caveat |
 | --- | --- |
 | Dynamic source | `eval` and function constructors can use source prepared at compile time. Unmatched strings raise `EvalError`. |
-| Modules | Computed imports must resolve to known requests. Deferred evaluation and async cycles have limited coverage. |
+| Modules | [Dynamic imports and optional Wasm chunks](docs/embedding.md#dynamic-imports-and-code-splitting) require build-time candidates. Async cycles have limited coverage. |
 | Language and built-ins | Generators, async iteration, explicit resource management, proxies and typed arrays have gaps. RegExp support is incomplete for multi-code-point lookbehind. |
 | Intl and Temporal | Dictionary segmentation, locale-specific formatting and some calendar calculations are incomplete. Local time for `Date` uses UTC. |
 | Memory and concurrency | Wasm memory can grow but cannot shrink. The Test262 host schedules agents cooperatively. The [native linker](docs/embedding.md#host-modules) supports parallel instances with fixed-size shared buffers on Linux x86-64. |
