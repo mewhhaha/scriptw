@@ -403,7 +403,7 @@ Regenerate the README charts with `python3 scripts/render_edge_comparison.py`. T
 
 ### Measuring V8 tiering in local workerd
 
-Use the [Worker CPU guide](docs/benchmarks/2026-12-17/tiers.md) to compare split compilers, vary V8 tiering budgets and see when optimization pays back. Run this offline example to compare the first ten and 120 responses on the archived release builds.
+The [per-function profiler](docs/benchmarks/2026-12-17/dispatch-worker.md) pairs Wasm compilation traces with later Flight and HTML call counts. Use the [Worker CPU guide](docs/benchmarks/2026-12-17/tiers.md) to compare split compilers, vary V8 tiering budgets and see when optimization pays back. Run this offline example to compare the first ten and 120 responses on the archived release builds.
 
 ```sh
 mkdir -p build

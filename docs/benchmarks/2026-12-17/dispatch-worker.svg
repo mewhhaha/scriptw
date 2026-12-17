@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="420" viewBox="0 0 900 420" role="img" aria-labelledby="t d">
+<title id="t">Worker process CPU before and after splitting builtin dispatch</title>
+<desc id="d">First Flight, ten responses and 120 responses, in milliseconds. Each pair uses a separate scale.</desc>
+<rect width="900" height="420" rx="16" fill="#101629"/>
+<g font-family="DejaVu Sans, sans-serif" fill="#f7f9ff">
+<text x="26" y="39" font-size="24" font-weight="bold">React Router · Worker process CPU</text>
+<text x="26" y="67" font-size="16" fill="#c1cce4">Default workerd · median of 16 starts · milliseconds · separate scale per pair</text>
+<rect x="26" y="90" width="16" height="16" rx="3" fill="#ff899f"/><text x="51" y="104" font-size="16">Preview 4</text>
+<rect x="193" y="90" width="16" height="16" rx="3" fill="#39eaba"/><text x="218" y="104" font-size="16">Smaller builtin functions</text>
+<text x="26" y="169" font-weight="bold" font-size="17">First Flight</text>
+<rect x="198" y="139" width="538.00" height="21" rx="4" fill="#ff899f"/><text x="748.00" y="156" font-size="17">228.91</text>
+<rect x="198" y="168" width="337.33" height="21" rx="4" fill="#39eaba"/><text x="547.33" y="185" font-size="17">143.53</text>
+<text x="26" y="259" font-weight="bold" font-size="17">10 responses</text>
+<rect x="198" y="229" width="538.00" height="21" rx="4" fill="#ff899f"/><text x="748.00" y="246" font-size="17">668.43</text>
+<rect x="198" y="258" width="489.69" height="21" rx="4" fill="#39eaba"/><text x="699.69" y="275" font-size="17">608.41</text>
+<text x="26" y="349" font-weight="bold" font-size="17">120 responses</text>
+<rect x="198" y="319" width="538.00" height="21" rx="4" fill="#ff899f"/><text x="748.00" y="336" font-size="17">1,969.18</text>
+<rect x="198" y="348" width="511.94" height="21" rx="4" fill="#39eaba"/><text x="721.94" y="365" font-size="17">1,873.78</text>
+</g></svg>
