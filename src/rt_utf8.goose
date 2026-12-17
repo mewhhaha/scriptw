@@ -8,6 +8,7 @@ import rt_core;
 import rt_obj;
 import rt_bigint;
 import rt_foreign;
+import rt_buffer;
 
 // Skip complete ASCII words even in mixed text. Keep the final partial
 // word and all multi-byte sequences on the scalar path.
@@ -174,6 +175,17 @@ fn emit_utf8_decode(wm: WasmModule&, rt: RtPlan&, m: Model&, step: i64) -> i64 {
     return func;
 }
 
+// Require an exact unsigned byte index. No user coercions can detach
+// or resize the backing buffer between the checks and the copy.
+fn utf8_index(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, arg: i64, dest: i64) {
+    w_bi_arg(b, arg); w_local_set(b, 16);
+    w_is_num_local(b, 16); w_i32_eqz(b);
+    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected a numeric byte index"); w_end(b);
+    w_local_get(b, 16); w_f64_reinterpret_i64(b); w_local_tee(b, 21);
+    w_i32_trunc_sat_f64_u(b); w_local_tee(b, dest); w_f64_convert_i32_u(b); w_local_get(b, 21); w_f64_ne(b);
+    w_if(b, WT_VOID); buffer_range_error(b, wm, rt, m); w_end(b);
+}
+
 fn emit_utf8_methods(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     let encode = emit_utf8_encode(wm, rt);
     let step = emit_utf8_step(wm, rt);
@@ -188,6 +200,17 @@ fn emit_utf8_methods(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 6); w_i32_load(b, 0); w_call(b, rt.fn_alloc); w_local_tee(b, 6);
         w_call(b, encode); w_local_set(b, 7);
         w_byte_result(b, rt); w_return(b);
+    w_end(b);
+    w_bi_case(b, BI_UTF8_RANGE);
+        w_bi_arg(b, 0); w_local_set(b, 15);
+        buffer_brand(b, wm, rt, m, 15, 9, OK_ABUF); buffer_attached(b, wm, rt, m);
+        utf8_index(b, wm, rt, m, 1, 6); utf8_index(b, wm, rt, m, 2, 7);
+        // Compare by subtraction so a wrapped offset + length cannot pass.
+        w_local_get(b, 6); w_local_get(b, 9); w_i32_load(b, 24); w_local_tee(b, 8); w_i32_gt_u(b);
+        w_local_get(b, 7); w_local_get(b, 8); w_local_get(b, 6); w_i32_sub(b); w_i32_gt_u(b); w_i32_or(b);
+        w_if(b, WT_VOID); buffer_range_error(b, wm, rt, m); w_end(b);
+        w_local_get(b, 9); w_i32_load(b, 28); w_local_get(b, 6); w_i32_add(b); w_local_get(b, 7); w_call(b, decode);
+        w_i64_extend_i32_u(b); w_i64_const(b, TAG_STR); w_i64_or(b); w_return(b);
     w_end(b);
     for bi in [BI_UTF8_DECODE, BI_UTF8_STRICT] {
         w_bi_case(b, bi);

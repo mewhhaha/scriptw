@@ -121,7 +121,7 @@ def counters(dest, workerd, chunks, expected, paths, targets, exits, sites):
     return read_counters(dest, workerd, chunks, expected)
 
 
-def read_counters(dest, workerd, chunks, expected):
+def read_counters(dest, workerd, chunks, expected, *, snapshot_fields=""):
     host = dest / "host.mjs"
     src = host.read_text()
     for before, after in [
@@ -133,7 +133,8 @@ def read_counters(dest, workerd, chunks, expected):
         if src.count(before) != 1:
             raise ValueError("Unexpected Worker fixture")
         src = src.replace(before, after)
-    host.write_text((FIXTURES / "profile-functions.mjs").read_text() + src)
+    hooks = (FIXTURES / "profile-functions.mjs").read_text()
+    host.write_text(hooks.replace("const calls = {};", "const calls = {" + snapshot_fields + "};") + src)
     with tempfile.TemporaryFile() as log:
         trial(workerd, dest, chunks, expected, False, ROUTES, stdout=log, stderr=log)
         log.seek(0)

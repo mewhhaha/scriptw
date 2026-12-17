@@ -14,13 +14,24 @@ from profile_worker_functions import body_sizes, trace_rows
 from test_react import FIXTURES, ROOT, ROUTES, SCRIPTW, run
 
 
-def strict_sources(work, sources, *, enabled=None):
-    """Enable a fatal decode hook in a temporary copy of DD, leaving the oracle unchanged."""
+def view_sources(work, sources):
+    """Pass DD's normalized view directly to the ordinary Wasm decoder."""
+    return decoder_sources(work, sources, FIXTURES / "utf8-view.mjs",
+                           "if (!fatal && $ && $.utf8DecodeView) return $.utf8DecodeView(u8);")
+
+
+def decoder_sources(work, sources, adapter, hook):
+    """Install a test hook in a temporary DD copy, leaving the oracle unchanged."""
     runtime = sources[-1].read_text()
     anchor = "    if (!fatal && $ && $.utf8Decode) return $.utf8Decode(u8.buffer, u8.byteOffset, u8.byteLength);"
     if runtime.count(anchor) != 1:
         raise ValueError("Unexpected DD UTF-8 decoder")
     patched = work / "strict_dd_web_runtime.js"
+    patched.write_text(runtime.replace(anchor, "    " + hook + "\n" + anchor))
+    return [sources[0], adapter, *sources[1:-1], patched]
+
+
+def strict_sources(work, sources, *, enabled=None):
     adapter = FIXTURES / "strict-utf8.mjs"
     guard = "fatal && $ && $.utf8DecodeStrict"
     if enabled is not None:
@@ -30,9 +41,7 @@ def strict_sources(work, sources, *, enabled=None):
         adapter = work / f"strict-{int(enabled)}.mjs"
         adapter.write_text(source + f"globalThis.__dd_typed.useStrict = {2 + int(enabled)};\n")
         guard += " && $.useStrict === 3"
-    call = f"    if ({guard}) return $.utf8DecodeStrict(u8);\n"
-    patched.write_text(runtime.replace(anchor, call + anchor))
-    return [sources[0], adapter, *sources[1:-1], patched]
+    return decoder_sources(work, sources, adapter, f"if ({guard}) return $.utf8DecodeStrict(u8);")
 
 
 def session(workerd, dest, chunks, expected, flags, health, *, trace=False, threads=False, sizes=None):
@@ -143,8 +152,17 @@ def measure(args, work):
         if strict or args.strict_control:
             preloads = strict_sources(work, preloads, enabled=strict if args.strict_control else None)
             report["inputs"].update({s.name: sha(s) for s in preloads})
+        if args.utf8_range and key == "split":
+            preloads = [FIXTURES / "utf8-range.mjs", *sources[1:]]
+            report["inputs"][preloads[0].name] = sha(preloads[0])
+        if (args.utf8_view and key == "split") or (args.utf8_range and key == "intermediate"):
+            preloads = view_sources(work, preloads)
+            report["inputs"].update({s.name: sha(s) for s in preloads})
         files = build(work, key, compiler, preloads)
         report["builds"][key] = dict(version=run(compiler, "version").decode().strip(), files=files)
+        if args.utf8_view or args.utf8_range:
+            report["builds"][key]["utf8_view"] = FIXTURES / "utf8-view.mjs" in preloads
+            report["builds"][key]["utf8_range"] = FIXTURES / "utf8-range.mjs" in preloads
         if args.latin1 or args.strict_utf8:
             report["builds"][key]["latin1"] = enable
         if args.strict_utf8:
@@ -202,6 +220,10 @@ def main():
     parser.add_argument("--previous", type=Path, help="Second split compiler for matched trials")
     parser.add_argument("--intermediate", type=Path, help="Additional split compiler for an isolated change")
     hooks = parser.add_mutually_exclusive_group()
+    hooks.add_argument("--utf8-range", action="store_true",
+                       help="Use buffer ranges on split and pass views directly on intermediate")
+    hooks.add_argument("--utf8-view", action="store_true",
+                       help="Pass DD views directly to the regular decoder on split")
     hooks.add_argument("--strict-utf8", action="store_true",
                        help="Use Latin-1 throughout and strict Wasm decoding except on previous")
     hooks.add_argument("--latin1", action="store_true",

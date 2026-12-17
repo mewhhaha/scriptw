@@ -210,7 +210,7 @@ export function render(path) {
 
 
 @contextmanager
-def serve(dest, exe, expected):
+def serve(dest, exe, expected, *, check=None):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         sock.listen()
@@ -225,16 +225,18 @@ def serve(dest, exe, expected):
     try:
         clock = ((~proc.pid) << 3) | 2
 
-        def step():
+        def step(path="/warm", body=expected):
             before = time.clock_gettime_ns(clock)
-            conn.request("GET", "/warm")
+            conn.request("GET", path)
             response = conn.getresponse()
             data = response.read()
             cpu = time.clock_gettime_ns(clock) - before
-            if response.status != 200 or data != expected:
+            if response.status != 200 or data != body:
                 raise ValueError((response.status, data[:100]))
             return cpu
 
+        if check is not None:
+            step("/check", check)
         yield step
     finally:
         conn.close()

@@ -28,9 +28,13 @@ fn emit_module_op(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, op: IrOp
             foreign_value(b, wm, rt, m, op.a, ptr, tmp);
         } else if op.b == MODULE_UTF8 {
             let key = model_atom_bytes(m, op.a);
-            let bi = if key == "encode" { BI_UTF8_ENCODE } else if key == "decodeStrict" { BI_UTF8_STRICT } else { BI_UTF8_DECODE };
+            let bi = if key == "encode" { BI_UTF8_ENCODE }
+                else if key == "decodeStrict" { BI_UTF8_STRICT }
+                else if key == "decodeRange" { BI_UTF8_RANGE }
+                else { BI_UTF8_DECODE };
             let name = rt_static_str_atom(wm, rt, m, op.a);
-            w_i32_const(b, 1); w_i32_const(b, bi); w_i32_const(b, name); w_i32_const(b, name);
+            w_i32_const(b, if bi == BI_UTF8_RANGE { 3 } else { 1 }); w_i32_const(b, bi);
+            w_i32_const(b, name); w_i32_const(b, name);
             w_call(b, rt.fn_named_intrinsic); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
         } else if op.b == MODULE_SOURCE {
             // Host binary sources are opaque, immutable byte sequences.

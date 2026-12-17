@@ -13,6 +13,7 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", {ignoreBOM: true});
 const encode = s => encoder.encode(s);
 const decode = b => decoder.decode(b);
+const decodeRange = (buf, off, len) => decoder.decode(new Uint8Array(buf, off, len));
 const strict = new TextDecoder("utf-8", {ignoreBOM: true, fatal: true});
 const decodeStrict = b => strict.decode(b);
 const print = console.log;
@@ -47,8 +48,9 @@ for (const bytes of [[], [239,187,191,65], [192,128], [224,159,191], [237,160,12
     const view = new Uint8Array([33, ...bytes, 33]).subarray(1, bytes.length + 1);
     checkStrict(view);
     const text = decode(view);
+    const slice = decodeRange(view.buffer, view.byteOffset, view.byteLength);
     view.fill(0);
-    print(JSON.stringify(text));
+    print(JSON.stringify(text), JSON.stringify(slice));
 }
 const data = new Uint8Array(12);
 data.fill(65);
@@ -68,8 +70,15 @@ print(decode(shared));
 const snapshot = new Uint8Array(new SharedArrayBuffer(18)).fill(65);
 snapshot.set([195,169], 16);
 const strictText = decodeStrict(snapshot);
+const sharedText = decodeRange(snapshot.buffer, 7, 11);
 snapshot.fill(0);
-print(strictText);
+print(strictText, sharedText);
+const growing = new ArrayBuffer(8, {maxByteLength: 16});
+growing.resize(12);
+new Uint8Array(growing).set([65, 66, 67, 68], 8);
+print(decodeRange(growing, 8, 4), JSON.stringify(decodeRange(growing, 12, 0)));
+growing.resize(8);
+try { decodeRange(growing, 8, 4); } catch (e) { print(e.name); }
 const a = encode("hello"), b = encode("hello");
 a[1] = 97;
 print(decode(a), decode(b));
@@ -78,12 +87,21 @@ print(decode(a), decode(b));
 CONTRACT = """
 import * as utf8 from "scriptw:utf8";
 print(encode === utf8.encode, encode.name, decode.name, encode.length, decode.length,
-      decodeStrict === utf8.decodeStrict, decodeStrict.name, decodeStrict.length);
+      decodeStrict === utf8.decodeStrict, decodeStrict.name, decodeStrict.length,
+      decodeRange === utf8.decodeRange, decodeRange.name, decodeRange.length);
 const detached = new Uint8Array(8);
 detached.buffer.transfer();
 const small = new ArrayBuffer(8, {maxByteLength: 16});
 const fixed = new Uint8Array(small, 2, 4);
 small.resize(3);
+for (const [buf, off, len] of [[detached.buffer, 0, 0], [fixed, 0, 0], [small, "1", 1],
+                              [small, 0, {valueOf() { print("coerced"); return 0; }}],
+                              [small, 4, 0], [small, 2, 2], [small, -1, 0], [small, 0, 1.5],
+                              [small, 0, Infinity], [small, NaN, 0], [small, 2, 4294967295],
+                              [small, 4294967296, 0]]) {
+    try { decodeRange(buf, off, len); print("unexpected success"); }
+    catch (e) { print(e.name); }
+}
 for (const f of [() => encode(42), () => encode(new String("abc")),
                  () => decode(new Uint8ClampedArray(1)), () => decode(new Uint16Array(1)),
                  () => decode(detached), () => decode(fixed), () => new encode("x"),
@@ -129,8 +147,9 @@ try { chars.apply(null, throwing); } catch (e) { print(e.name); }
             src = Path(directory) / "codec.mjs"
             src.write_text(REFERENCE + CASES)
             expected = subprocess.check_output(["node", src], timeout=30)
-            expected += b"true encode decode 1 1 true decodeStrict 1\n" + b"TypeError\n" * 11
-            src.write_text('import {encode, decode, decodeStrict} from "scriptw:utf8";\n' + CASES + CONTRACT)
+            expected += b"true encode decode 1 1 true decodeStrict 1 true decodeRange 3\n"
+            expected += b"TypeError\n" * 4 + b"RangeError\n" * 8 + b"TypeError\n" * 11
+            src.write_text('import {encode, decode, decodeStrict, decodeRange} from "scriptw:utf8";\n' + CASES + CONTRACT)
             for runner in ("wtime-aot", "node"):
                 with self.subTest(runner=runner):
                     result = subprocess.check_output([SCRIPTW, "run", "--runner", runner, src], timeout=60)
