@@ -27,6 +27,29 @@ fn rx_snapshot(b: u8[>..]&, pattern: i64, flags: i64, ptr: i64) {
     w_end(b);
 }
 
+// Only share compiled programs. Entries are weak and cleared before each
+// collection. Locals in regex_new: 3 entry, 4 program, 5 source, 6 candidate.
+fn w_rx_program(b: u8[>..]&, rt: const RtPlan&) {
+    w_local_get(b, 9); w_i32_wrap_i64(b); w_local_set(b, 5);
+    // Bound the miss cost to one candidate. Hash collisions simply replace
+    // a slot after checking both the flag mask and the entire source.
+    w_local_get(b, 9); w_call(b, rt.fn_collection_hash); w_local_get(b, 7); w_i32_xor(b);
+    w_i32_const(b, RX_CACHE_SLOTS - 1); w_i32_and(b); w_i32_const(b, RX_CACHE_ENTRY); w_i32_mul(b);
+    w_i32_const(b, rt.rx_cache); w_i32_add(b); w_local_set(b, 3);
+    w_block(b, WT_I32);
+        w_block(b, WT_VOID);
+            w_local_get(b, 3); w_i32_load(b, 0); w_local_tee(b, 6); w_i32_eqz(b); w_br_if(b, 0);
+            w_local_get(b, 3); w_i32_load(b, 4); w_local_get(b, 7); w_i32_ne(b); w_br_if(b, 0);
+            w_local_get(b, 5); w_local_get(b, 6); w_call(b, rt.fn_str_eq); w_i32_eqz(b); w_br_if(b, 0);
+            w_local_get(b, 3); w_i32_load(b, 8); w_br(b, 1);
+        w_end(b);
+        // A syntax error must leave the previous entry untouched.
+        w_local_get(b, 5); w_local_get(b, 7); w_call(b, rt.fn_rx_compile); w_local_set(b, 4);
+        rx_store(b, 3, 0, 5); rx_store(b, 3, 4, 7); rx_store(b, 3, 8, 4);
+        w_local_get(b, 4);
+    w_end(b);
+}
+
 // rt_regex_new(pat_val: i64, flags_val: i64) -> i64 (TAG_OBJ kind=OK_REGEXP)
 fn emit_rt_regex_new(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
@@ -60,15 +83,17 @@ fn emit_rt_regex_new(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5);
         w_br(b, 0);
     w_end(b); w_end(b);
-    w_global_get(b, rt.g_regex_proto); w_call(b, rt.fn_new_obj); w_local_tee(b, 8);
-    w_i32_wrap_i64(b); w_local_set(b, 2);
+    // Keep the input and decoded view at 48 and 52 on this instance.
+    w_i32_const(b, 56); w_call(b, rt.fn_alloc); w_local_tee(b, 2);
+    w_global_get(b, rt.g_regex_proto); w_i32_store(b, 4);
+    w_local_get(b, 2); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b); w_local_set(b, 8);
     w_local_get(b, 2); w_i32_const(b, OK_REGEXP); w_i32_store(b, 0);
     w_local_get(b, 2); w_global_get(b, rt.g_regex_ctor); w_i32_store(b, 44);
     w_local_get(b, 2); w_local_get(b, 9); w_i32_wrap_i64(b); w_i32_store(b, 24);
     w_local_get(b, 2); w_local_get(b, 7); w_i32_store(b, 28);
     w_local_get(b, 2); w_i32_const(b, 0); w_i32_store(b, 32);
     w_local_get(b, 2); w_local_get(b, 10); w_i32_wrap_i64(b); w_i32_store(b, 36);
-    w_local_get(b, 2); w_local_get(b, 9); w_i32_wrap_i64(b); w_local_get(b, 7); w_call(b, rt.fn_rx_compile); w_i32_store(b, 40);
+    w_local_get(b, 2); w_rx_program(b, rt); w_i32_store(b, 40);
     w_local_get(b, 2); w_push_static_str(b, wm, rt, m, "lastIndex");
     w_i64_const(b, 0); w_i32_const(b, PDF_WRITABLE); w_call(b, rt.fn_prop_def_raw);
     w_local_get(b, 8);
@@ -144,8 +169,8 @@ fn emit_rt_regex_exec(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_i32_const(b, 0); w_local_get(b, 6); w_i32_const(b, 129); w_i32_and(b); w_select(b); w_local_set(b, 7);
     w_block(b, WT_VOID);
         // Reuse the UTF-16 view on consecutive global matches. Input strings
-        // are immutable and the pattern owns a single cached view.
-        w_local_get(b, 14); w_i32_wrap_i64(b); w_local_get(b, 3); w_i32_load(b, 20); w_i32_ne(b);
+        // are immutable and each RegExp owns a single cached view.
+        w_local_get(b, 14); w_i32_wrap_i64(b); w_local_get(b, 2); w_i32_load(b, 48); w_i32_ne(b);
         w_if(b, WT_VOID);
             // Screen new inputs before allocating a UTF-16 view. A miss
             // still goes through the normal lastIndex update below.
@@ -155,9 +180,9 @@ fn emit_rt_regex_exec(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 w_call(b, rt.fn_str_index_of); w_i32_const(b, -1); w_i32_eq(b); w_br_if(b, 2);
             w_end(b);
             w_local_get(b, 14); w_i32_wrap_i64(b); w_local_get(b, 6); w_i32_const(b, 96); w_i32_and(b);
-            w_call(b, rt.fn_rx_units); w_local_set(b, 4); rx_store(b, 3, 24, 4);
-            w_local_get(b, 3); w_local_get(b, 14); w_i32_wrap_i64(b); w_i32_store(b, 20);
-        w_else(b); rx_load(b, 3, 24, 4); w_end(b);
+            w_call(b, rt.fn_rx_units); w_local_set(b, 4); rx_store(b, 2, 52, 4);
+            w_local_get(b, 2); w_local_get(b, 14); w_i32_wrap_i64(b); w_i32_store(b, 48);
+        w_else(b); rx_load(b, 2, 52, 4); w_end(b);
         w_local_get(b, 3); w_local_get(b, 4); w_local_get(b, 7); w_call(b, rt.fn_rx_run); w_local_set(b, 5);
     w_end(b);
     w_local_get(b, 6); w_i32_const(b, 129); w_i32_and(b);
@@ -760,7 +785,7 @@ fn rx_legacy(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         // pattern installed, whereas a parsing error leaves the old one.
         rx_add(b, 9, 24);
         w_local_get(b, 15); w_local_get(b, 16); w_call(b, rt.fn_regex_new); w_i32_wrap_i64(b);
-        w_i32_const(b, 24); w_i32_add(b); w_i32_const(b, 20); w_memory_copy(b);
+        w_i32_const(b, 24); w_i32_add(b); w_i32_const(b, 32); w_memory_copy(b);
         rx_set_index(b, wm, rt, m, 1, -1); w_local_get(b, 1); w_return(b);
     w_end(b);
     rx_between(b, 0, BI_REGEX_STAT, BI_REGEX_STAT + 14);

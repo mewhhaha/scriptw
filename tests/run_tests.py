@@ -425,6 +425,39 @@ try { print(strict.caller); } catch (e) { print(e.name); }
         False,
     ),
     (
+        "regexp_program_reuse_and_eviction",
+        r"""
+function make(source, flags) { return new RegExp(source, flags); }
+const a = make("(?<word>tea|cake)", "dg");
+const b = make(["(?<word>tea", "cake)"].join("|"), "gd");
+print(a !== b, a.exec("tea cake").groups.word, b.lastIndex);
+print(b.exec("cake tea").indices.groups.word.join(","), a.lastIndex);
+print(a.exec("tea cake").index, b.exec("cake tea").index);
+const u = make(".", "gu"), plain = make(".", "g");
+print(u.exec("🦆")[0].length, plain.exec("🦆")[0].length);
+plain.compile(".", "gu");
+print(plain.exec("🦆")[0].length, u.lastIndex);
+const keep = make("tea", "gy");
+let conversions = 0;
+const source = { toString() { conversions++; return "tea"; } };
+print(make(source,"gy").test("tea"), make(source,"gy").test("tea"), conversions);
+for (const flags of ["ii","uv","z"]) {
+    try { make("tea", flags); } catch (e) { print(e.name); }
+}
+for (let i=0; i<2; ++i) {
+    try { make("(", "g"); } catch (e) { print(e.name); }
+}
+let hits = 0;
+for (let i=0; i<12000; i++) {
+    const n = i % 97;
+    hits += make("^route"+n+"$", "i").test("ROUTE"+n);
+    hits += make("tea","gy").test("tea");
+}
+print(hits, keep.lastIndex, keep.exec("tea")[0], a.lastIndex, b.lastIndex);
+        """,
+        False,
+    ),
+    (
         "regexp_legacy_captures_and_compile",
         r"""
 const re = /(a)(b)?/;
