@@ -1,6 +1,6 @@
 # Array fast paths and private request records
 
-Compared with v0.2.0-preview.2, router used **8.6% less CPU** per 64-request batch and middleware used **8.8% less**. Both avoided 128 generic calls and about 66 allocations per batch. These workloads still build an array of requests before invoking the handler.
+Compared with v0.2.0-preview.2, router used **8.6% less CPU** per 64-request batch and middleware used **8.8% less**. Both avoided 128 generic calls and about 66 allocations per batch. A [follow-up profile](request-batches.md) measures the effect of eliminating the private request array.
 
 ## Where the time went
 
