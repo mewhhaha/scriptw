@@ -490,6 +490,43 @@ fn cg_emit_fast_stub(wm: WasmModule&, rt: const RtPlan&, fid: i64, fast_k: i64) 
     wm_set_func_body(wm, rt.js_wasm_funcs[fid], 0, 0, 0, b[..]);
 }
 
+// A cell holds one JS value. Its address is stored in an i64 JS local.
+fn cg_new_cell(wm: WasmModule&, rt: const RtPlan&) -> i64 {
+    let id = wm_reserve_func(wm, rt.ty_i64_i64);
+    var b: u8[>..] = [];
+    w_i32_const(b, 8); w_call(b, rt.fn_alloc); w_local_tee(b, 1);
+    w_local_get(b, 0); w_i64_store(b, 0);
+    w_local_get(b, 1); w_i64_extend_i32_u(b);
+    wm_set_func_body(wm, id, 1, 0, 0, b[..]);
+    return id;
+}
+
+// Share allocation and stores across sites of the same width. Pass cell
+// addresses, never their contents. Each invocation gets a fresh vector.
+const CAPTURE_LIMIT: i64 = 12;
+
+fn cg_capture_helper(wm: WasmModule&, rt: const RtPlan&, count: i64) -> i64 {
+    var params: u8[>..] = [];
+    params.resize(count, WT_I32);
+    let result: u8[1] = [WT_I32];
+    let id = wm_reserve_func(wm, wm_add_type(wm, params[..], result[..]));
+    var b: u8[>..] = [];
+    w_i32_const(b, count * 4); w_call(b, rt.fn_alloc); w_local_set(b, count);
+    for j in count {
+        w_local_get(b, count); w_local_get(b, j); w_i32_store(b, j * 4);
+    }
+    w_local_get(b, count);
+    wm_set_func_body(wm, id, 1, 0, 0, b[..]);
+    return id;
+}
+
+fn cg_capture_width(tf: const IrFunc&, op: IrOp) -> i64 {
+    if op.b != 0 || tf.mapped_args || tf.field_key_count != 0 ||
+       ((tf.flags & FN_EXPR) != 0 && tf.name_atom >= 0) ||
+       tf.upval_len < 2 || tf.upval_len > CAPTURE_LIMIT { return 0; }
+    return tf.upval_len;
+}
+
 // A closure with a single capture and no private metadata can use
 // the shared cell itself as its environment. This also applies when
 // forwarding that cell to a nested closure.
@@ -1210,6 +1247,8 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_end(b);
         } else if c >= IR_MODULE_REGISTER && c <= IR_MODULE_DATA {
             emit_module_op(b, wm, rt, m, op, S1, T0);
+        } else if c == IR_CELL_NEW && op.a == 0 && op.b == 0 && rt.fn_new_cell >= 0 {
+            w_call(b, rt.fn_new_cell);
         } else if c == IR_CELL_NEW {
             w_local_set(b, T0);
             if op.a > 0 {
@@ -2255,16 +2294,18 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             let self_binding = (tf.flags & FN_EXPR) != 0 && tf.name_atom >= 0;
             let extra = if tf.mapped_args { 16 } else if op.b == 0 && !self_binding { 0 } else { 8 };
             let has_env = tf.upval_len != 0 || extra != 0;
+            if c != IR_ARROW_ENV { w_i32_const(b, rt.js_table_slots[op.a]); }
             if has_env {
-                let direct = rt.direct_cell[op.a];
-                if !direct {
+                let helper = rt.capture_helpers[cg_capture_width(tf, op)];
+                let inline_vector = !rt.direct_cell[op.a] && helper < 0;
+                if inline_vector {
                     w_i32_const(b, tf.upval_len * 4 + extra + tf.field_key_count * 8);
                     w_call(b, rt.fn_alloc);
                     w_local_set(b, S2);
                 }
                 for u in tf.upval_len {
                     let uv = ir.upvals[tf.upval_start + u];
-                    if !direct { w_local_get(b, S2); }
+                    if inline_vector { w_local_get(b, S2); }
                     if uv.parent_idx < 0 {
                         w_i32_const(b, 8); w_call(b, rt.fn_alloc); w_local_tee(b, S0);
                         w_i64_const(b, 0); w_i64_store(b, 0); w_local_get(b, S0);
@@ -2274,17 +2315,17 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                     } else {
                         cg_upval_cell(b, rt, f, uv.parent_idx);
                     }
-                    if direct { w_local_set(b, S2); }
-                    else { w_i32_store(b, u * 4); }
+                    if inline_vector { w_i32_store(b, u * 4); }
                 }
+                if inline_vector { w_local_get(b, S2); }
+                else if helper >= 0 { w_call(b, helper); }
+                // A direct cell is already on the stack.
             }
             if c == IR_ARROW_ENV {
-                if has_env { w_local_get(b, S2); w_i64_extend_i32_u(b); }
-                else { w_i64_const(b, 0); }
+                if has_env { w_i64_extend_i32_u(b); } else { w_i64_const(b, 0); }
                 continue;
             }
-            w_i32_const(b, rt.js_table_slots[op.a]);
-            if has_env { w_local_get(b, S2); } else { w_i32_const(b, 0); }
+            if !has_env { w_i32_const(b, 0); }
             w_i32_const(b, tf.arity);
             let simple = (tf.flags & (FN_GEN | FN_ASYNC | FN_CONSTRUCTOR)) == 0;
             let method = simple && (tf.flags & (FN_METHOD | FN_ARROW)) != 0;
@@ -3440,13 +3481,20 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
         let self_binding = (f.flags & FN_EXPR) != 0 && f.name_atom >= 0;
         rt.direct_cell.push(f.upval_len == 1 && !f.mapped_args && !self_binding && f.field_key_count == 0);
     }
+    var cells: i64 = 0;
+    var widths: i64[>..] = [];
+    widths.resize(CAPTURE_LIMIT + 1, 0);
     var calls: i64[5] = [0, 0, 0, 0, 0];
     for op in ir.ops {
         if rt.g_script_scope < 0 && op.code == IR_GLOBAL_GET {
             rt.atom_glob_cache[op.a].reads += 1;
         }
         if op.code == IR_GLOBAL_DECL { rt.atom_glob_cache[op.a].declared = true; }
-        if op.code == IR_CLOSURE && op.b != 0 { rt.direct_cell[op.a] = false; }
+        if op.code == IR_CELL_NEW && op.a == 0 && op.b == 0 { cells += 1; }
+        if op.code == IR_CLOSURE || op.code == IR_ARROW_ENV || op.code == IR_BORROW_ARROW {
+            if op.b != 0 { rt.direct_cell[op.a] = false; }
+            widths[cg_capture_width(ir.funcs[op.a], op)] += 1;
+        }
         if op.code == IR_ARRAY_CALL && rt.fn_callback_call < 0 {
             var args: u8[7] = [WT_I64, WT_I64, WT_I64, WT_I64, WT_I32, WT_I32, WT_I32];
             rt.fn_callback_call = wm_reserve_func(wm, wm_add_type(wm, args[..], p_i64[..]));
@@ -3468,6 +3516,14 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
             } else if op.c == CALL_PUSH {
                 if rt.fn_checked_push < 0 { rt.fn_checked_push = cg_call_adapter(wm, rt, 1, CALL_PUSH); }
             } else if op.a <= 4 && op.c != CALL_STRINGIFY { calls[op.a] += 1; }
+        }
+    }
+    // Amortize each helper body and signature across repeated sites.
+    if cells >= 3 { rt.fn_new_cell = cg_new_cell(wm, rt); }
+    rt.capture_helpers.resize(widths.len, -1);
+    for width in widths.len {
+        if width >= 2 && widths[width] >= 4 {
+            rt.capture_helpers[width] = cg_capture_helper(wm, rt, width);
         }
     }
     for atom in rt.atom_glob_cache.len {

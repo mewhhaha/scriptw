@@ -1510,6 +1510,8 @@ root struct RtPlan {
     js_table_slots: i64[>..] = [],
     // Direct register-arg fast-entry Wasm function index (-1 if ineligible) & arity (0..4).
     direct_cell: bool[>..] = [],
+    fn_new_cell: i64 = -1,
+    capture_helpers: i64[>..] = [],
     js_fast_funcs: i64[>..] = [],
     js_fast_arity: i64[>..] = [],
     // O(1) inline cache globals (mut i32 property index on g_global_obj) indexed by atom ID (-1 if uncached).
