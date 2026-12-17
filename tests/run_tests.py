@@ -2018,10 +2018,15 @@ function read(r) {
     trace += "r" + r.id;
     if (mode === 3 && r.id === 0) {
         saved = consume.arguments[0];
-        saved[1] = {id:7, meta:{n:70}};
+        saved[1] = {meta:{other:1, n:70}, id:7};
         saved.length = 2;
     }
     if (mode === 4) throw Error("body");
+    if (mode === 6 && r.id === 0) {
+        const current = read.arguments[0];
+        Object.defineProperty(current, "id", {get() { trace += "g"; return 8; }});
+        current.meta = {other:2, n:80};
+    }
     return r.id + r.meta.n;
 }
 function consume(items, cb) {
@@ -2034,7 +2039,7 @@ function run(n) {
     for (let i=0; i<n; i++) items.push({id:init(i), meta:{n:i*10}});
     return consume(items, read);
 }
-for (const test of [0,1,2,3,4,5]) {
+for (const test of [0,1,2,3,4,5,6]) {
     const proto = Object.getPrototypeOf([].values());
     mode = test;
     if (test === 4) proto.return = function() { saved = this; return {}; };
@@ -2054,6 +2059,11 @@ print(run(3));
 consume = original;
 run(8); run(9);
 print(saved.length, saved[1].meta.n);
+const invoke = consume;
+print(JSON.stringify(invoke([{meta:{n:12},id:9}], read)));
+print(JSON.stringify(invoke([1,2], new Proxy(read, {apply(_, receiver, args) {return args[0]*2;}}))));
+print(invoke([], null).length);
+try { invoke([1], null); } catch (e) { print(e.name); }
 """,
         False,
     ),

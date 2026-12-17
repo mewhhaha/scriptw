@@ -373,14 +373,17 @@ fn cg_fast_arguments(b: u8[>..]&, rt: const RtPlan&, op: IrOp, ptr: i64, receive
 
 // Preserve evaluation order and the actual callee. A failed identity
 // check passes ordinary heap values to the generic dispatch path.
-fn cg_guarded_call(b: u8[>..]&, rt: const RtPlan&, ir: const IrModule&, op: IrOp, S0: i64, T0: i64, adapter: bool) {
+fn cg_guarded_call(b: u8[>..]&, rt: const RtPlan&, ir: const IrModule&, op: IrOp, S0: i64, T0: i64, adapter: bool, checked: i64) {
     let S1 = S0 + 1;
     let S2 = S0 + 2;
     let T1 = T0 + 1;
     let T2 = T0 + 2;
     let argc = op.a;
     let hint_fid = op.b;
-    cg_fast_guard(b, rt, hint_fid, T0, S1, S2, true);
+    if checked >= 0 {
+        w_local_get(b, T0); w_i32_wrap_i64(b); w_local_set(b, S1);
+        w_local_get(b, checked);
+    } else { cg_fast_guard(b, rt, hint_fid, T0, S1, S2, true); }
     w_if(b, WT_I64);
         if !ir.funcs[hint_fid].is_strict {
             w_record_call(b, rt, S1, S2, argc, T2);
@@ -459,7 +462,7 @@ fn cg_guarded_adapter(wm: WasmModule&, rt: RtPlan&, ir: const IrModule&, op: IrO
     let ty = wm_add_type(wm, params[0..op.a+2], result[..]);
     let id = wm_reserve_func(wm, ty);
     var b: u8[>..] = [];
-    cg_guarded_call(b, rt, ir, op, op.a+2, 0, true);
+    cg_guarded_call(b, rt, ir, op, op.a+2, 0, true, -1);
     wm_set_func_body(wm, id, 3, 0, 0, b[..]);
     rt.guards[op.b].id = id;
     return id;
@@ -668,20 +671,33 @@ fn cg_record_shapes(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&
 // Open a result block for a guarded load or store. The caller emits
 // the generic operation on a miss and closes the block. The exact flag
 // check excludes frozen and sealed objects, including after RHS evaluation.
-fn cg_record_access(b: u8[>..]&, rt: const RtPlan&, atom: i64, receiver: i64, value: i64, ptr: i64, write: bool) -> bool {
-    if atom < 0 || atom >= rt.field_shapes.len || rt.field_offsets[atom] == 0 { return false; }
+fn cg_record_access(b: u8[>..]&, rt: const RtPlan&, ir: const IrModule&, op: IrOp, receiver: i64, value: i64, ptr: i64, write: bool) -> bool {
+    let atom = op.a;
+    if atom < 0 || atom >= rt.field_shapes.len { return false; }
+    var shape = rt.field_shapes[atom];
+    var offset = rt.field_offsets[atom];
+    if !write && op.b >= PROP_RECORD && shape < 0 {
+        let literal = ir.ops[op.b - PROP_RECORD];
+        for i in literal.c {
+            if ir.record_keys[literal.b+i] != atom { continue; }
+            shape = rt.record_shapes[literal.b];
+            offset = RECORD_VALUE_OFFSET + i * 8;
+            break;
+        }
+    }
+    if offset == 0 { return false; }
     if !write { w_local_set(b, receiver); }
     w_block(b, WT_I64); w_block(b, WT_VOID);
         w_has_tag_local(b, receiver, TAG_OBJ); w_i32_eqz(b); w_br_if(b, 0);
         w_local_get(b, receiver); w_i32_wrap_i64(b); w_local_tee(b, ptr);
-        if rt.field_shapes[atom] > 0 {
+        if shape > 0 {
             w_i64_load(b, 20);
-            w_i64_const(b, (rt.field_shapes[atom] << 32) | OF_RECORD); w_i64_ne(b); w_br_if(b, 0);
+            w_i64_const(b, (shape << 32) | OF_RECORD); w_i64_ne(b); w_br_if(b, 0);
         } else {
             // Different shapes agree on this offset. Check the actual
             // slot since an unrelated record may reach the same site.
             w_i32_load(b, 20); w_i32_const(b, OF_RECORD); w_i32_ne(b); w_br_if(b, 0);
-            let slot = (rt.field_offsets[atom] - RECORD_VALUE_OFFSET) / 8;
+            let slot = (offset - RECORD_VALUE_OFFSET) / 8;
             if slot > 0 {
                 w_local_get(b, ptr); w_i32_load(b, 12); w_i32_const(b, slot); w_i32_le_u(b); w_br_if(b, 0);
             }
@@ -690,8 +706,8 @@ fn cg_record_access(b: u8[>..]&, rt: const RtPlan&, atom: i64, receiver: i64, va
         }
         w_local_get(b, ptr);
         if write {
-            w_local_get(b, value); w_i64_store(b, rt.field_offsets[atom]); w_local_get(b, value);
-        } else { w_i64_load(b, rt.field_offsets[atom]); }
+            w_local_get(b, value); w_i64_store(b, offset); w_local_get(b, value);
+        } else { w_i64_load(b, offset); }
         w_br(b, 1);
     w_end(b);
     if !write { w_local_get(b, receiver); }
@@ -960,6 +976,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     // Each accumulator gets a private ownership bit in this activation.
     // Suspended frames use ordinary addition so no bit needs spilling.
     var owners: i64[>..] = [];
+    var callback_site: i64 = -1;
     var owner_count: i64 = 0;
     var ints: i64 = 0;
     var floats: i64 = 0;
@@ -967,6 +984,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     for i in f.ops_len {
         let op = ir.ops[f.ops_start + i];
         let c = op.code;
+        if c == IR_ITER_GUARD && op.b > 0 { callback_site = op.b; }
         if c == IR_LOOP && op.b != 0 { checkpoint = true; }
         if c == IR_LOOP && op.c > 0 {
             let p = ir.number_loops[op.c-1];
@@ -1004,7 +1022,8 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     let try_sp_base: i64 = param_count + 6;
     let floor = if is_gen { GEN_SP + 1 } else { try_sp_base + try_count };
     let owner_base = floor + (if checkpoint { 1 } else { 0 });
-    let num_i32_locals = owner_base + owner_count + ints - param_count;
+    let callback_ok = owner_base + owner_count + ints;
+    let num_i32_locals = callback_ok + (if callback_site >= 0 { 1 } else { 0 }) - param_count;
     if checkpoint {
         if rt.gc_roots == 0 {
             rt.gc_roots = rt_align8(rt.data_end);
@@ -1679,7 +1698,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_end(b);
             } else { w_call(b, rt.fn_get_push); }
         } else if c == IR_PROP_GET {
-            let shaped = cg_record_access(b, rt, op.a, T0, T1, S0, false);
+            let shaped = cg_record_access(b, rt, ir, op, T0, T1, S0, false);
             cg_key(b, wm, rt, m, f, op.a, js_loc_base);
             var cached = false;
             if op.a < PRIVATE_KEY && op.a != ATOM_LENGTH {
@@ -1696,7 +1715,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         } else if c == IR_PROP_SET {
             w_local_set(b, T1);
             w_local_set(b, T0);
-            let shaped = op.c == 0 && cg_record_access(b, rt, op.a, T0, T1, S0, true);
+            let shaped = op.c == 0 && cg_record_access(b, rt, ir, op, T0, T1, S0, true);
             if op.c != 0 {
                 cg_key(b, wm, rt, m, f, op.a, js_loc_base); w_local_get(b, T0); w_call(b, rt.fn_in);
                 if op.b != 0 {
@@ -1874,6 +1893,12 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_call(b, rt.fn_enum_next);
         } else if c == IR_ITER_GUARD {
             w_call(b, rt.fn_iter_guard); w_i64_extend_i32_u(b);
+            if op.b > 0 {
+                // Cache only eligibility. The call still takes its environment
+                // from the actual closure and records arguments on each entry.
+                cg_fast_guard(b, rt, ir.ops[op.b].b, js_loc_base + op.a, S1, S2, true);
+                w_local_set(b, callback_ok);
+            }
         } else if c == IR_ITER_STEP {
             cg_iter_step(b, rt, op, js_loc_base, S0, T0);
         } else if c == IR_GET_ITERATOR {
@@ -2349,7 +2374,8 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             let argc = op.a;
             let hint_fid = op.b;
             if hint_fid > 0 && hint_fid < rt.js_fast_funcs.len && rt.js_fast_funcs[hint_fid] >= 0 && argc <= rt.js_fast_arity[hint_fid] {
-                let shared = if fid != hint_fid { cg_guarded_adapter(wm, rt, ir, op) } else { -1 };
+                let checked = if f.ops_start + i - 1 == callback_site { callback_ok } else { -1 };
+                let shared = if checked < 0 && fid != hint_fid { cg_guarded_adapter(wm, rt, ir, op) } else { -1 };
                 if shared >= 0 { w_call(b, shared); }
                 else {
                     var k: i64 = argc;
@@ -2359,7 +2385,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                     }
                     w_local_set(b, T1); // this_val
                     w_local_set(b, T0); // callee
-                    cg_guarded_call(b, rt, ir, op, S0, T0, false);
+                    cg_guarded_call(b, rt, ir, op, S0, T0, false, checked);
                 }
             } else if op.c == CALL_LINK {
                 w_call(b, rt.fn_batch_append);

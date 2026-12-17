@@ -101,6 +101,8 @@ const IR_ARR_HOLE: i64 = 83;    // [arr] -> [arr]
 const IR_ARR_SPREAD: i64 = 84;  // [arr, iter] -> [arr]
 // PROP_GET b=1 checks a private batch push slot before the initializer.
 // PROP_GET/SET c=1 accesses an already resolved object environment binding.
+// b < 0 selects a split result, 1 selects private push, >= 2 hints a record layout.
+const PROP_RECORD: i64 = 2;     // PROP_RECORD + literal op index
 const IR_PROP_GET: i64 = 85;    // a = atom; [obj] -> [val]
 const IR_PROP_SET: i64 = 86;    // a = atom, b = strict; [obj, val] -> [val]
 const IR_PROP_DEL: i64 = 87;    // a = atom; [obj] -> [bool]
@@ -126,6 +128,7 @@ const IR_INITIALIZERS: i64 = 165; // [value, receiver, list] -> value (a=1 for t
 const IR_EVAL_REGISTER: i64 = 182; // a = text atom, stack: [closure or null for SyntaxError] -> []
 const IR_EVAL_UNMATCHED: i64 = 183; // reject unmatched source, a = first eval argument local or -1 for a constructor
 const IR_SOURCE_UNIT: i64 = 190; // string -> i32 match against prefix, suffix and code-unit bitmap
+// Optional invariant callback check: a = local, b = guarded IR_CALL position.
 const IR_ITER_GUARD: i64 = 202; // [next, iterator] -> [i64 ordinary source pointer or zero]
 const IR_ITER_STEP: i64 = 192; // [next, iterator] -> [i32 done], a = value local, b = guard local, c = private batch candidate
 const IR_SOURCE_REGEX: i64 = 191; // checked literal source -> new RegExp

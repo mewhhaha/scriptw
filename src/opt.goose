@@ -776,6 +776,9 @@ struct BatchSite {
 }
 struct BatchConsumer {
     callback: i64 = 0,
+    callback_local: i64 = 0,
+    call: i64 = 0,
+    iter_guard: i64 = 0,
     input: i64 = 0,
     step: i64 = 0,
     close: i64 = 0,
@@ -1207,7 +1210,8 @@ fn opt_batch_consumer(ir: const IrModule&, f: IrFunc, slots: const PrivateSlot[:
         let read = if ir.ops[target-4].code == IR_CHECK_TDZ { target-5 } else { target-4 };
         if ir.ops[read].code == IR_LOCAL_GET && ir.ops[read].a == ir.ops[start-2].a { output = start-3; }
     }
-    return BatchConsumer { callback: ir.ops[call].b, input: input, step: step, close: body, output: output };
+    return BatchConsumer { callback: ir.ops[call].b, callback_local: cb, call: call, iter_guard: start+6,
+                           input: input, step: step, close: body, output: output };
 }
 
 // The only two uses of the fresh list must be a single push site and
@@ -1273,6 +1277,18 @@ fn opt_batch(ir: IrModule&, flow: ArgumentFlow&, site: BatchSite) {
             if read+1 >= ir.ops.len || opt_field(ir, ir.ops[child], read+1, read+2, -1) < 0 { return; }
         }
     }
+    // A name can occupy different slots on the producer and other
+    // literals. Prefer the first verified layout at each read. A callback
+    // may also be called independently, so every load still needs a guard.
+    for i in uses.count {
+        let read = flow.fields[uses.start+i];
+        if ir.ops[read].b == 0 { ir.ops[read].b = PROP_RECORD + site.pair; }
+        if ir.ops[read].a == nested_key && ir.ops[read+1].b == 0 { ir.ops[read+1].b = PROP_RECORD + child; }
+    }
+    // The callback parameter is unaliased and assigned once. Check its
+    // target once at iterator setup, including on ordinary iterable calls.
+    ir.ops[consumer.iter_guard].a = consumer.callback_local;
+    ir.ops[consumer.iter_guard].b = consumer.call;
     ir.ops[consumer.step].c = 1;
     ir.ops[consumer.close].c = consumer.input+1;
     if consumer.output >= 0 { ir.ops[consumer.output].c = consumer.input+1; }
