@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 508" role="img">
+<title>Native CPU relative to each paired baseline</title>
+<rect width="900" height="100%" rx="14" fill="#101629"/>
+<g font-family="system-ui,sans-serif" fill="#f3f6ff">
+<text x="20" y="33" font-size="21" font-weight="bold">Native CPU by workload</text>
+<text x="20" y="59" font-size="15">Shorter is faster · Dashed line marks baseline · Labels show median paired change</text>
+<text x="20" y="90" font-size="16" font-weight="bold">caller-32</text>
+<text x="20" y="114" font-size="15">Direct</text>
+<rect x="202" y="101" width="479.61" height="15" fill="#43f2c8" rx="3"/>
+<text x="744" y="114" font-size="15">+1.46%</text>
+<text x="20" y="138" font-size="15">Direct repeat</text>
+<rect x="202" y="125" width="482.30" height="15" fill="#ff75ac" rx="3"/>
+<text x="744" y="138" font-size="15">+2.02%</text>
+<text x="20" y="162" font-size="15">Local head</text>
+<rect x="202" y="149" width="474.16" height="15" fill="#ffe34a" rx="3"/>
+<text x="744" y="162" font-size="15">+0.30%</text>
+<text x="20" y="186" font-size="15">Local head repeat</text>
+<rect x="202" y="173" width="472.26" height="15" fill="#67bcff" rx="3"/>
+<text x="744" y="186" font-size="15">-0.10%</text>
+<path d="M674.73 99 V191" stroke="#fff" stroke-dasharray="3 3"/>
+<text x="20" y="230" font-size="16" font-weight="bold">caller-4096</text>
+<text x="20" y="254" font-size="15">Direct</text>
+<rect x="202" y="241" width="474.84" height="15" fill="#43f2c8" rx="3"/>
+<text x="744" y="254" font-size="15">+0.45%</text>
+<text x="20" y="278" font-size="15">Direct repeat</text>
+<rect x="202" y="265" width="476.50" height="15" fill="#ff75ac" rx="3"/>
+<text x="744" y="278" font-size="15">+0.80%</text>
+<text x="20" y="302" font-size="15">Local head</text>
+<rect x="202" y="289" width="462.70" height="15" fill="#ffe34a" rx="3"/>
+<text x="744" y="302" font-size="15">-2.12%</text>
+<text x="20" y="326" font-size="15">Local head repeat</text>
+<rect x="202" y="313" width="466.55" height="15" fill="#67bcff" rx="3"/>
+<text x="744" y="326" font-size="15">-1.31%</text>
+<path d="M674.73 239 V331" stroke="#fff" stroke-dasharray="3 3"/>
+<text x="20" y="370" font-size="16" font-weight="bold">caller-16384</text>
+<text x="20" y="394" font-size="15">Direct</text>
+<rect x="202" y="381" width="469.04" height="15" fill="#43f2c8" rx="3"/>
+<text x="744" y="394" font-size="15">-0.78%</text>
+<text x="20" y="418" font-size="15">Direct repeat</text>
+<rect x="202" y="405" width="471.53" height="15" fill="#ff75ac" rx="3"/>
+<text x="744" y="418" font-size="15">-0.25%</text>
+<text x="20" y="442" font-size="15">Local head</text>
+<rect x="202" y="429" width="459.43" height="15" fill="#ffe34a" rx="3"/>
+<text x="744" y="442" font-size="15">-2.81%</text>
+<text x="20" y="466" font-size="15">Local head repeat</text>
+<rect x="202" y="453" width="461.21" height="15" fill="#67bcff" rx="3"/>
+<text x="744" y="466" font-size="15">-2.44%</text>
+<path d="M674.73 379 V471" stroke="#fff" stroke-dasharray="3 3"/>
+</g></svg>

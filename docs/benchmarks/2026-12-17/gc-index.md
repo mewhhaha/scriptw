@@ -56,6 +56,8 @@ We repeated the [native region workloads](regions.md#native-x64) on x64. The gua
 * **Small experiment** — Count how often successive mark candidates resolve to the same block. A one-entry cache would be cheap to prototype. Its opportunity is some fraction of the 2.97 million owner-search reads. Extra comparisons on one million lookups could outweigh savings if candidates rarely repeat.
 * **Larger change** — Separate known allocation starts from interior pointers when tracing compiler-proven roots. Direct marking could bypass the index for those roots while conservative words still need owner resolution. This needs a compiler and runtime audit of every pointer source and tests covering views, split reservations and weak references. Measure the share of proven starts before changing the root format.
 
+The [pointer lookup study](pointers.md) tested both ideas and measured preview 6 against preview 5.
+
 ## Reproduction
 
 Measured December 17, 2026 on shared Linux x64, Ryzen 7 7800X3D, goosew v2026.6-2, wtime-aot v0.14.0, Node 26.15.0 and workerd 2026-12-16. Changes use the median of paired ratios and 95% bootstrap intervals over 5,000 resamples, seed 42. Pooled results combine pairs before resampling. Compare within pairs because host load varied.
