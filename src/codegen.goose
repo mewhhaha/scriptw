@@ -570,7 +570,7 @@ fn cg_record_shapes(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&
     buckets.resize(size, -1);
     for pos in ir.ops.len {
         let op = ir.ops[pos];
-        if (op.code != IR_NEW_OBJ && op.code != IR_RECORD_PAIR && op.code != IR_RECORD_CHILD) || op.c == 0 { continue; }
+        if (op.code != IR_NEW_OBJ && op.code != IR_RECORD_PAIR && op.code != IR_RECORD_CHILD && op.code != IR_PROJECT_OBJ) || op.c == 0 { continue; }
         var hash = op.c;
         for i in op.c { hash = (hash * 31 + ir.record_keys[op.b+i]) & (size - 1); }
         while buckets[hash] >= 0 {
@@ -1382,6 +1382,34 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                     w_f64_add(b);
                     w_call(b, rt.fn_box_f64);
                 w_end(b);
+            w_end(b);
+        } else if c == IR_PROJECT_OBJ {
+            // The initializer stores its fields in private locals.
+        } else if c == IR_PROJECT_CALL {
+            let plan = ir.projections[op.c];
+            w_local_set(b, T1); w_local_set(b, T0);
+            cg_fast_guard(b, rt, op.b, T0, S1, S2, true);
+            w_global_get(b, rt.g_trace_depth); w_i32_const(b, 1024); w_i32_lt_u(b); w_i32_and(b);
+            w_if(b, WT_I64);
+                w_local_get(b, js_loc_base + plan.result);
+            w_else(b);
+                w_local_get(b, T0); w_local_get(b, T1);
+                let outer = ir.ops[plan.outer];
+                w_i32_const(b, rt.record_shapes[outer.b]); w_call(b, rt.fn_new_literal);
+                for j in outer.c {
+                    if j == plan.child_slot {
+                        let child = ir.ops[plan.child];
+                        if child.c == 0 { w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); }
+                        else {
+                            w_i32_const(b, rt.record_shapes[child.b]); w_call(b, rt.fn_new_literal);
+                            for k in child.c {
+                                w_local_get(b, js_loc_base + plan.base+outer.c+k); w_call(b, rt.fn_literal_field);
+                            }
+                        }
+                    } else { w_local_get(b, js_loc_base + plan.base+j); }
+                    w_call(b, rt.fn_literal_field);
+                }
+                w_call(b, rt.call_adapters[1]);
             w_end(b);
         } else if c == IR_RECORD_PAIR || c == IR_RECORD_CHILD {
             if c == IR_RECORD_PAIR && op.a < 0 {
@@ -3278,7 +3306,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     if ir.guard_stringify { rt.fn_checked_stringify = cg_call_adapter(wm, rt, 1, CALL_STRINGIFY); }
     for argc in 5 {
         var adapter: i64 = -1;
-        if calls[argc] >= 3 { adapter = cg_call_adapter(wm, rt, argc, 0); }
+        if calls[argc] >= 3 || (argc == 1 && ir.projections.len > 0) { adapter = cg_call_adapter(wm, rt, argc, 0); }
         rt.call_adapters.push(adapter);
     }
 

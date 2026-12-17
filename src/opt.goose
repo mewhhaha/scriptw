@@ -189,13 +189,13 @@ fn opt_record_op_needs(m: const Model&, ir: IrModule&, op: IrOp) {
         ir.needs |= NEED_STR | NEED_HEAP;
     } else if c == IR_CELL_NEW || c == IR_CELL_GET || c == IR_CELL_SET {
         ir.needs |= NEED_HEAP;
-    } else if c == IR_NEW_OBJ || c == IR_RECORD_PAIR || c == IR_ELEM_GET || c == IR_ELEM_SET || c == IR_ELEM_DEL || c == IR_DEF_ELEM || c == IR_DEF_ACCESSOR || c == IR_OBJ_SPREAD || c == IR_SET_PROTO || c == IR_GET_PROTO || c == IR_ENUM_BEGIN || c == IR_ENUM_NEXT || c == IR_PROPERTY_KEY || c == IR_OBJ_REST || c == IR_IN || c == IR_INSTANCEOF {
+    } else if c == IR_NEW_OBJ || c == IR_RECORD_PAIR || c == IR_PROJECT_OBJ || c == IR_ELEM_GET || c == IR_ELEM_SET || c == IR_ELEM_DEL || c == IR_DEF_ELEM || c == IR_DEF_ACCESSOR || c == IR_OBJ_SPREAD || c == IR_SET_PROTO || c == IR_GET_PROTO || c == IR_ENUM_BEGIN || c == IR_ENUM_NEXT || c == IR_PROPERTY_KEY || c == IR_OBJ_REST || c == IR_IN || c == IR_INSTANCEOF {
         ir.needs |= NEED_OBJ | NEED_ARR | NEED_STR | NEED_HEAP | NEED_REALM | NEED_EXN;
     } else if c == IR_TEMPLATE || c == IR_NEW_ARR || c == IR_LITERAL_ARRAY || c == IR_ARR_PUSH || c == IR_ARR_HOLE || c == IR_ARR_SPREAD || c == IR_ITER_TO_ARR || c == IR_GET_ITERATOR || c == IR_REQUIRE_OBJECT || c == IR_ARR_SLICE || c == IR_REST_ARR || c == IR_ARGUMENTS_OBJ {
         ir.needs |= NEED_ARR | NEED_OBJ | NEED_STR | NEED_HEAP | NEED_REALM | NEED_EXN;
     } else if c >= IR_MODULE_REGISTER && c <= IR_DYNAMIC_IMPORT {
         ir.needs |= NEED_FUNC | NEED_OBJ | NEED_ARR | NEED_STR | NEED_HEAP | NEED_REALM | NEED_EXN;
-    } else if c == IR_SET_RECEIVER || c == IR_RESOURCE_BEGIN || c == IR_RESOURCE_ADD || c == IR_RESOURCE_END || c == IR_SOURCE_LIST || c == IR_CLOSURE || c == IR_BORROW_ARROW || c == IR_ARROW_ENV || c == IR_CALL_DIRECT || c == IR_ARRAY_CALL || c == IR_ITER_STEP || c == IR_CALL || c == IR_CALL_SPREAD || c == IR_NEW || c == IR_NEW_SPREAD || c == IR_CLASS_INIT || c == IR_SUPER_CALL || c == IR_SUPER_CALL_SPREAD {
+    } else if c == IR_SET_RECEIVER || c == IR_RESOURCE_BEGIN || c == IR_RESOURCE_ADD || c == IR_RESOURCE_END || c == IR_SOURCE_LIST || c == IR_CLOSURE || c == IR_BORROW_ARROW || c == IR_ARROW_ENV || c == IR_CALL_DIRECT || c == IR_ARRAY_CALL || c == IR_ITER_STEP || c == IR_CALL || c == IR_PROJECT_CALL || c == IR_CALL_SPREAD || c == IR_NEW || c == IR_NEW_SPREAD || c == IR_CLASS_INIT || c == IR_SUPER_CALL || c == IR_SUPER_CALL_SPREAD {
         ir.needs |= NEED_FUNC | NEED_OBJ | NEED_ARR | NEED_STR | NEED_HEAP | NEED_REALM | NEED_EXN;
     } else if c == IR_TRY_BEGIN || c == IR_THROW || c == IR_CHECK_TDZ {
         ir.needs |= NEED_EXN | NEED_WASI_WRITE | NEED_WASI_EXIT | NEED_STR | NEED_HEAP;
@@ -1460,12 +1460,53 @@ fn opt_record_def(ir: const IrModule&, start: i64, end: i64, key: i64) -> i64 {
     return -1;
 }
 
+// Inline a callback whose entire body is a read of one or two own
+// fields. Evaluate each initializer exactly once into a Wasm local.
+// Retain the shapes so a different callee can receive fresh objects.
+fn opt_project_call(ir: IrModule&, fid: i64, pos: i64, child: i64, child_slot: i64, fields: const i64[:], site: i64) {
+    let call = ir.ops[site];
+    if call.code != IR_CALL || call.a != 1 || call.c != CALL_BORROW || call.b <= 0 { return; }
+    let f = ir.funcs[call.b];
+    if f.arity != 1 || f.ops_len > 24 { return; }
+    var p = f.ops_start;
+    let end = p+f.ops_len;
+    while p < end && ir.ops[p].code == IR_NOP { p += 1; }
+    if p+4 >= end || ir.ops[p].code != IR_ARG_GET || ir.ops[p].a != 0 ||
+       ir.ops[p+1].code != IR_LOCAL_SET || ir.ops[p+2].code != IR_LOCAL_GET ||
+       ir.ops[p+1].a != ir.ops[p+2].a { return; }
+    let outer = ir.ops[pos];
+    var result = opt_field(ir, outer, p+3, end, -1);
+    if result < 0 { return; }
+    p += 4;
+    if result == child_slot {
+        if p+1 >= end { return; }
+        let inner = opt_field(ir, ir.ops[child], p, end, -1);
+        if inner < 0 { return; }
+        result = outer.c + inner;
+        p += 1;
+    }
+    if ir.ops[p].code != IR_RETURN { return; }
+    let base = ir.funcs[fid].local_count;
+    let count = outer.c + (if child >= 0 { ir.ops[child].c } else { 0 });
+    if base+count > MAX_RECORD_LOCALS { return; }
+    ir.funcs[fid].local_count += count;
+    ir.ops[site].code = IR_PROJECT_CALL;
+    ir.ops[site].c = ir.projections.len;
+    ir.projections.push(IrProjection { outer: pos, child: child, child_slot: child_slot, base: base, result: base+result });
+    ir.ops[pos].code = IR_PROJECT_OBJ;
+    if child >= 0 { ir.ops[child].code = IR_PROJECT_OBJ; }
+    for i in count {
+        ir.ops[fields[i]] = if i == child_slot { IrOp {} } else { IrOp { code: IR_LOCAL_SET, a: base+i } };
+    }
+}
+
 // After scalar replacement and borrowing, group a literal and a direct
 // nested field that still need distinct identities. Bound both the walk
 // and generated code for wide records.
-fn opt_record_pair(ir: IrModule&, pos: i64, end: i64) {
+fn opt_record_pair(ir: IrModule&, fid: i64, pos: i64, end: i64) {
     let outer = ir.ops[pos];
-    if outer.a <= 0 || outer.c > 8 { return; }
+    if outer.a == 0 || outer.c > 8 { return; }
+    var child_slot: i64 = -1;
     var child: i64 = -1;
     var fields: i64[16] = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
     let limit = min(end, pos+97);
@@ -1477,6 +1518,7 @@ fn opt_record_pair(ir: IrModule&, pos: i64, end: i64) {
         if inner.code == IR_NEW_OBJ {
             if child >= 0 || inner.a < 0 || inner.c > 8 { return; }
             child = p;
+            child_slot = j;
             p += 1;
             for k in inner.c {
                 p = opt_record_def(ir, p, limit, ir.record_keys[inner.b+k]);
@@ -1491,6 +1533,10 @@ fn opt_record_pair(ir: IrModule&, pos: i64, end: i64) {
         }
         fields[j] = p;
         p += 1;
+    }
+    if outer.a < 0 {
+        if p < end { opt_project_call(ir, fid, pos, child, child_slot, fields[..], p); }
+        return;
     }
     if child < 0 { return; }
     let inner = ir.ops[child];
@@ -1521,7 +1567,7 @@ fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool, test_host: bool) {
         if (f.flags & (FN_ASYNC | FN_GEN)) != 0 { continue; }
         for i in f.ops_len {
             let pos = f.ops_start + i;
-            if ir.ops[pos].code == IR_NEW_OBJ { opt_record_pair(ir, pos, f.ops_start + f.ops_len); }
+            if ir.ops[pos].code == IR_NEW_OBJ { opt_record_pair(ir, f.id, pos, f.ops_start + f.ops_len); }
         }
     }
 
@@ -1544,7 +1590,7 @@ fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool, test_host: bool) {
             let pos = f.ops_start + i;
             opt_record_op_needs(m, ir, ir.ops[pos]);
             if ir.ops[pos].code == IR_LOOP && ir.ops[pos].a == 1 { has_loop = true; }
-            if (ir.ops[pos].code == IR_NEW_OBJ && ir.ops[pos].c > 0) || ir.ops[pos].code == IR_RECORD_PAIR { records = true; }
+            if (ir.ops[pos].code == IR_NEW_OBJ && ir.ops[pos].c > 0) || ir.ops[pos].code == IR_RECORD_PAIR || ir.ops[pos].code == IR_PROJECT_OBJ { records = true; }
             if pos < next || ir.ops[pos].code != IR_LOCAL_TEE { continue; }
             next = pos;
             if ir.ops[pos].c < -1 {

@@ -1898,6 +1898,36 @@ print(append(proxy, () => 8), proxy[0], log);
         False,
     ),
     (
+        "callback_field_projection_and_materialization",
+        """
+let trace = "";
+function mark(x) { trace += x; return x; }
+function field(record) { return record.inner.id; }
+function apply(fn, n) {
+    return fn({before:mark(n), inner:{id:mark(n+1), extra:mark(n+2)}, after:mark(n+3)});
+}
+print(apply(field, 1), trace);
+const keep = r => r;
+const a = apply(keep, 5);
+const b = apply(keep, 9);
+print(trace, JSON.stringify(a), JSON.stringify(b), a !== b, a.inner !== b.inner);
+const proxy = new Proxy(field, {apply(fn, receiver, args) {
+    print("trapped", args[0].before, args[0].after);
+    return fn(args[0]);
+}});
+print(apply(proxy, 2), trace);
+try { apply(null, 3); } catch (e) { print(e.name, trace); }
+function direct(o) { return o.x; }
+function send(fn, value) { return fn({x:value, y:mark(0)}); }
+print(send(direct, 9), JSON.stringify(send(keep, 10)), trace);
+function inner(o) { return o.inner; }
+function escape(v) { return inner({inner:{v}}); }
+const first = escape(15);
+print(first !== escape(16), first.v);
+""",
+        False,
+    ),
+    (
         "private_batches_reentry_aliases_and_fallbacks",
         """
 let saved, mode = 0;

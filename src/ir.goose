@@ -82,13 +82,16 @@ const IR_INC_VAL: i64 = 72;     // JSVal -> ToNumber(v) + 1
 const IR_DEC_VAL: i64 = 73;     // JSVal -> ToNumber(v) - 1
 
 // Objects, arrays, properties, iteration.
+const IR_PROJECT_OBJ: i64 = 203; // shape for a guard miss, no operand
+const IR_PROJECT_CALL: i64 = 204; // [callee, receiver] -> [field], b = target, c = projection
 // A pair reserves two independently collectible objects in one allocation.
 // a = field count of the other record, b/c = this record's key range.
+// Negative pair a encodes -1 minus the private batch plan index.
 const IR_RECORD_PAIR: i64 = 200;
 const IR_RECORD_CHILD: i64 = 201;
 const IR_NEW_OBJ: i64 = 80;     // a = capacity (negative for a borrowed argument), b/c = ordered record key range (zero count for generic objects)
 const IR_TEMPLATE: i64 = 150; // a = cooked/raw atom pairs, b = segment count, c = cache upvalue + 1 or 0 for static
-const IR_NEW_ARR: i64 = 81;     // a = initial capacity hint
+const IR_NEW_ARR: i64 = 81;     // a = initial capacity hint, b = 1 plus the private batch plan index or zero
 const IR_ARR_PUSH: i64 = 82;    // [arr, val] -> [arr]
 const IR_ARR_HOLE: i64 = 83;    // [arr] -> [arr]
 const IR_ARR_SPREAD: i64 = 84;  // [arr, iter] -> [arr]
@@ -325,6 +328,14 @@ struct IrLiteral {
     num: f64 = 0.0,
 }
 
+struct IrProjection {
+    outer: i64 = 0,
+    child: i64 = -1,
+    child_slot: i64 = -1,
+    base: i64 = 0,
+    result: i64 = 0,
+}
+
 struct IrBatch {
     array: i64 = 0,
     nested: i64 = 0,
@@ -363,6 +374,7 @@ root struct IrModule {
     borrow_records: bool = false,
     guard_stringify: bool = false,
     init_slots: i64[>..] = [],
+    projections: IrProjection[>..] = [],
     batches: IrBatch[>..] = [],
     splits: IrSplit[>..] = [],
     replacements: IrReplacement[>..] = [],
@@ -520,6 +532,8 @@ fn ir_op_name(code: i64) -> const u8[:] {
     if code == IR_TO_STR { return "to_str"; }
     if code == IR_INC_VAL { return "inc"; }
     if code == IR_DEC_VAL { return "dec"; }
+    if code == IR_PROJECT_OBJ { return "record.shape"; }
+    if code == IR_PROJECT_CALL { return "call.project"; }
     if code == IR_RECORD_PAIR { return "record.pair"; }
     if code == IR_RECORD_CHILD { return "record.child"; }
     if code == IR_NEW_OBJ { return "new_obj"; }
