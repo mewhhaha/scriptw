@@ -59,7 +59,7 @@ def orders(names, trials):
         yield order
 
 
-def interleave(workerd, cases, order, expected):
+def interleave(workerd, cases, order, expected, threads):
     # Rotate live instances between pairs so nearby renders see comparable
     # machine load. Each Worker retains its own heap and connection.
     sample = {name: [] for name in order}
@@ -69,7 +69,8 @@ def interleave(workerd, cases, order, expected):
             dest, chunks, flags = cases[name]
             if flags:
                 raise ValueError("Interleaving requires default engine settings")
-            stream = response_steps(workerd, dest, chunks, expected, False, ROUTES, interleave=True)
+            stream = response_steps(workerd, dest, chunks, expected, False, ROUTES,
+                                    threads=threads, interleave=True)
             streams[name] = stack.enter_context(closing(stream))
         for turn in orders(order, len(expected) // len(ROUTES)):
             for name in turn:
@@ -137,7 +138,7 @@ def measure(args, work):
     for i, order in enumerate(orders(list(cases), args.trials)):
         sample = {}
         if args.interleave:
-            sample = interleave(workerd, cases, order, expected)
+            sample = interleave(workerd, cases, order, expected, args.threads)
             report["bootstrap_miss"] = dict.fromkeys(order, None)
         else:
             for name in order:
@@ -174,8 +175,8 @@ def main():
     args = parser.parse_args()
     if args.trace_pairs is not None and not 0 < args.trace_pairs <= args.pairs:
         parser.error("--trace-pairs must be positive and no greater than --pairs")
-    if args.interleave and (not args.default_only or args.budget or args.health or args.threads):
-        parser.error("--interleave requires --default-only --no-threads without --health or --budget")
+    if args.interleave and (not args.default_only or args.budget or args.health):
+        parser.error("--interleave requires --default-only without --health or --budget")
     if args.compile_trials < 0 or min(args.trials, args.pairs) < 1 or any(not 0 < b < 2**31 for b in args.budget):
         parser.error("Use positive counts and signed 32-bit positive budgets")
     with tempfile.TemporaryDirectory() as tmp:

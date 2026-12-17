@@ -1059,8 +1059,9 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     let S1: i64 = param_count + 1;
     let S2: i64 = param_count + 2;
     let S3: i64 = param_count + 3;
-    let try_sp_base: i64 = param_count + 6;
-    let floor = if is_gen { GEN_SP + 1 } else { try_sp_base + try_count };
+    // Structured catches in a resumable body must not overwrite GEN_SP.
+    let try_sp_base: i64 = if is_gen { GEN_SP + 1 } else { param_count + 6 };
+    let floor = try_sp_base + try_count;
     let owner_base = floor + (if checkpoint { 1 } else { 0 });
     let callback_ok = owner_base + owner_count + ints;
     let num_i32_locals = callback_ok + (if callback_site >= 0 { 1 } else { 0 }) - param_count;
@@ -1145,7 +1146,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                     w_gc_checkpoint(b, rt, floor, js_loc_base, f.local_count, GEN_FRAME);
                 }
             }
-            if gen_boundary(c) {
+            if pt.dispatch {
                 gen_terminate(b, wm, rt, m, plan, ir, f, i - 1, js_loc_base);
                 continue;
             }
@@ -2600,10 +2601,10 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 }
             }
             w_loop(b, WT_VOID);
-            if op.b != 0 {
+            if op.b != 0 && (!is_gen || plan.points[i-1].depth == 0) {
                 let start = b.len;
-                w_gc_checkpoint(b, rt, floor, js_loc_base, f.local_count, -1);
-                spills.push(WasmSpan { start: start, len: b.len-start });
+                w_gc_checkpoint(b, rt, floor, js_loc_base, f.local_count, if is_gen { GEN_FRAME } else { -1 });
+                if !is_gen { spills.push(WasmSpan { start: start, len: b.len-start }); }
             }
         } else if c == IR_IF {
             w_if(b, WT_VOID);

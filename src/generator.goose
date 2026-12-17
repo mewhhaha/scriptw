@@ -1,5 +1,5 @@
-// Plan resumable control flow at compile time. Each basic block becomes a
-// Wasm branch target. No IR or source code is shipped in the module.
+// Plan resumable control flow at compile time. Only control flow crossing
+// a suspension or leaving a structured region needs the resume dispatcher.
 import std;
 import model;
 import ast;
@@ -15,6 +15,9 @@ struct GenPoint {
     opener: i64 = -1,
     alternate: i64 = -1,
     end: i64 = -1,
+    // Earliest label targeted in this region, or -1 for a suspension.
+    earliest: i64 = -1,
+    dispatch: bool = false,
 }
 
 root struct GenPlan {
@@ -62,28 +65,29 @@ fn gen_plan(g: GenPlan&, ir: const IrModule&, f: IrFunc) {
     var labels: i64[>..] = [];
     var handler: i64 = -1;
     var depth: i64 = 0;
-    var start = true;
     g.points.resize(f.ops_len + 1, GenPoint {});
     for i in f.ops_len {
         let op = ir.ops[f.ops_start + i];
         let c = op.code;
-        if start {
-            g.points[i].block_id = g.count;
-            g.count += 1;
-        }
         g.points[i].depth = depth;
         g.points[i].handler = handler;
         if depth > g.max_depth { g.max_depth = depth; }
-        start = gen_boundary(c);
         depth += gen_stack_delta(op);
         if c == IR_BLOCK || c == IR_LOOP || c == IR_IF || c == IR_IF_VAL {
+            g.points[i].earliest = i;
             labels.push(i);
         } else if c == IR_TRY_BEGIN {
             // Structured lowering counts two blocks and a try_table.
+            g.points[i].earliest = i;
             labels.push(i); labels.push(i); labels.push(i);
             handler = i;
+        } else if c == IR_YIELD || c == IR_GEN_START {
+            if labels.len > 0 { g.points[labels[labels.len-1]].earliest = -1; }
         } else if c == IR_BR || c == IR_BR_IF {
-            g.points[i].opener = labels[labels.len - 1 - op.a];
+            let target = labels[labels.len - 1 - op.a];
+            g.points[i].opener = target;
+            let inner = labels[labels.len-1];
+            g.points[inner].earliest = min(g.points[inner].earliest, target);
         } else if c == IR_ELSE || c == IR_TRY_CATCH {
             let outer = labels[labels.len - 1];
             g.points[i].opener = outer;
@@ -97,9 +101,28 @@ fn gen_plan(g: GenPlan&, ir: const IrModule&, f: IrFunc) {
             let outer = labels[labels.len - 1];
             labels.pop();
             g.points[outer].end = i + 1;
+            if labels.len > 0 {
+                let parent = labels[labels.len-1];
+                g.points[parent].earliest = min(g.points[parent].earliest, g.points[outer].earliest);
+            }
             depth = g.points[outer].depth;
             if ir.ops[f.ops_start + outer].code == IR_IF { depth -= 1; }
         }
+    }
+    // A whole region can use ordinary Wasm labels when every jump
+    // stays inside it. A nested arm may then freely break to its parent.
+    // Keep an enclosing resumable try active across that ordinary code.
+    var direct_end: i64 = 0;
+    var start = true;
+    for i in f.ops_len {
+        let pt = g.points[i];
+        if start {
+            g.points[i].block_id = g.count;
+            g.count += 1;
+        }
+        if i >= direct_end && pt.earliest == i { direct_end = pt.end; }
+        start = i >= direct_end && gen_boundary(ir.ops[f.ops_start+i].code);
+        g.points[i].dispatch = start;
     }
     g.points[f.ops_len].block_id = g.count;
 }

@@ -5251,6 +5251,42 @@ try { new range(); } catch(e) { print(e.name); }
         False,
     ),
     (
+        "structured_regions_in_resumable_try",
+        """
+function* work() {
+    let log = "";
+    try {
+        outer: for (let n = 0; n < 3; n++) {
+            const mode = yield log + n;
+            if (mode === "skip") continue outer;
+            if (mode === "stop") break outer;
+            inner: for (const x of [1, 2, 3]) {
+                try {
+                    if (x === 1) continue inner;
+                    if (mode === "fail") throw new Error("failed");
+                    if (x === 3) break inner;
+                    log += x;
+                } catch (e) {
+                    log += e.message;
+                    throw log;
+                } finally { log += "."; }
+            }
+        }
+    } catch (e) {
+        yield "caught:" + e;
+    } finally { yield "cleanup:" + log; }
+    return "done:" + log;
+}
+for (const mode of ["stop", "fail", "return"]) {
+    const it = work();
+    print(it.next().value, it.next("skip").value, it.next("run").value);
+    print((mode === "return" ? it.return(42) : it.next(mode)).value);
+    print(it.next().value, it.next().value);
+}
+""",
+        False,
+    ),
+    (
         "generator_delegation_and_closure",
         """
 function* inner() { try { const reply = yield 1; return reply * 2; } finally { yield "clean"; } }
