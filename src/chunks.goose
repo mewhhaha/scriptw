@@ -133,8 +133,7 @@ fn chunk_header(wm: WasmModule&, refs: const ChunkRefs&, exported: bool[>..]&, o
     wb_sec(out, SEC_IMPORT, sec[..]);
 }
 
-// Existing closures and direct calls still reach this typed stub. The
-// active element segment installs all entries of a chunk together.
+// The first call and direct calls from other modules reach this typed stub.
 fn chunk_stub(wm: WasmModule&, rt: const RtPlan&, index: i64, slot: i64, unit: i64, loader: i64, message: i64) {
     let ty = wm.func_types[index-wm.imports.len];
     // JS entry types have at most six arguments (one-byte LEB arity).
@@ -197,9 +196,17 @@ fn emit_chunks(wm: WasmModule&, rt: const RtPlan&, ir: const IrModule&, m: const
         sec.clear(); wb_u32(sec, count);
         for i in count { wb_u32(sec, wm.func_types[first+i-wm.imports.len]); }
         wb_sec(out, SEC_FUNCTION, sec[..]);
-        sec.clear(); wb_u32(sec, 1); sec.push(0);
+        sec.clear(); wb_u32(sec, 2); sec.push(0);
         w_i32_const(sec, slot); w_end(sec); wb_u32(sec, count);
         for i in count { wb_u32(sec, refs.func_ids.len + i); }
+        // Existing closures store a stable table slot. Install the generic
+        // definitions in those slots too, bypassing the stub after loading.
+        sec.push(0);
+        w_i32_const(sec, rt.js_table_slots[chunk.first]); w_end(sec);
+        wb_u32(sec, chunk.last-chunk.first+1);
+        for i in chunk.last-chunk.first+1 {
+            wb_u32(sec, refs.func_ids.len + rt.js_wasm_funcs[chunk.first+i] - first);
+        }
         wb_sec(out, SEC_ELEMENT, sec[..]);
         wb_sec(out, SEC_CODE, code[..]);
         let source = sources[k];
