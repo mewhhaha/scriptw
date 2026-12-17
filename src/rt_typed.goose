@@ -1,5 +1,6 @@
 // TypedArray algorithms sharing the builtin dispatcher's locals.
 import std;
+import binary;
 import model;
 import wasm_enc;
 import rt_layout;
@@ -226,6 +227,29 @@ fn emit_typed_callbacks(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_end(b);
 }
 
+// The caller has converted fromIndex. Check detachment after that
+// observable conversion. Keep shared and resizable views on the generic path.
+fn w_byte_index_of(b: u8[>..]&, rt: const RtPlan&) {
+    w_block(b, WT_VOID);
+        w_local_get(b, 0); w_i32_const(b, BI_TARR_INDEX_OF); w_i32_ne(b); w_br_if(b, 0);
+        w_local_get(b, 12); w_i32_const(b, TAK_U8); w_i32_ne(b); w_br_if(b, 0);
+        w_local_get(b, 9); w_i32_load(b, 40); w_i32_load(b, 20);
+        w_i32_const(b, OF_DETACHED | OF_RESIZABLE | OF_SHARED); w_i32_and(b); w_br_if(b, 0);
+        w_is_num_local(b, 15); w_i32_eqz(b); w_br_if(b, 0);
+        w_local_get(b, 15); w_f64_reinterpret_i64(b); w_local_tee(b, 21);
+        w_i32_trunc_sat_f64_u(b); w_local_tee(b, 10); w_f64_convert_i32_u(b); w_local_get(b, 21); w_f64_ne(b); w_br_if(b, 0);
+        w_local_get(b, 9); w_i32_load(b, 32); w_local_set(b, 11);
+        w_block(b, WT_VOID); w_loop(b, WT_VOID);
+            w_local_get(b, 5); w_local_get(b, 8); w_i32_ge_u(b); w_br_if(b, 1);
+            w_local_get(b, 11); w_local_get(b, 5); w_i32_add(b); w_i32_load8_u(b, 0);
+            w_local_get(b, 10); w_i32_eq(b);
+            w_if(b, WT_VOID); w_local_get(b, 5); buffer_result(b, rt); w_end(b);
+            w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5); w_br(b, 0);
+        w_end(b); w_end(b);
+        w_i64_const(b, binary::bits_of_f64(-1.0) as! i64); w_return(b);
+    w_end(b);
+}
+
 fn emit_typed_search(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_typed_range(b, BI_TARR_AT, BI_TARR_LAST_INDEX_OF);
     w_typed_validate(b, wm, rt, m);
@@ -252,6 +276,7 @@ fn emit_typed_search(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_if(b, WT_VOID); w_i32_const(b, 0); w_local_set(b, 5); w_end(b);
             w_i32_const(b, 1); w_local_set(b, 6);
         w_end(b);
+        w_byte_index_of(b, rt);
         w_block(b, WT_VOID); w_loop(b, WT_VOID);
             w_local_get(b, 5); w_local_get(b, 8); w_i32_ge_u(b); w_br_if(b, 1);
             w_typed_read(b, rt, 5); w_local_tee(b, 20); w_local_get(b, 15); w_call(b, rt.fn_seq);

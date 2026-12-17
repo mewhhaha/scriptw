@@ -5814,6 +5814,24 @@ print(log.join(","));
         False,
     ),
     (
+        "byte_index_of_bounds_and_conversion",
+        """
+const v = new Uint8Array([9, 0, 255, 7, 0, 9]).subarray(1, 5);
+for (const key of [9, -0, 255, 256, 7.5, -1, NaN, "7", 7n, {valueOf(){ throw 1; }}])
+    print(v.indexOf(key), v.indexOf(key, -2), v.indexOf(key, 1.8));
+print(v.indexOf(5, {valueOf(){ v[2] = 5; return 2; }}));
+const shared = new Uint8Array(new SharedArrayBuffer(2));
+shared[1] = 123;
+print(shared.indexOf(123));
+const shrinking = new ArrayBuffer(4, {maxByteLength: 8});
+const bytes = new Uint8Array(shrinking);
+bytes[3] = 123;
+print(bytes.indexOf(123, {valueOf(){ shrinking.resize(1); return 0; }}));
+print(v.indexOf(255, {valueOf(){ v.buffer.transfer(); return 0; }}));
+""",
+        False,
+    ),
+    (
         "typed_array_species_and_shared_views",
         """
 const a = new Uint16Array([10,20,30,40,50,60]);
