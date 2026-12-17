@@ -577,15 +577,28 @@ recursive fn low_array_pattern(lc: Lowerer&, m: Model&, a: const Ast&, r: const 
             let rest = low_alloc_temp(ctx);
             ir_emit(ir, IR_NEW_ARR, 0, 0, 0);
             ir_emit(ir, IR_LOCAL_SET, rest, 0, 0);
+            // The rest loop consumes every result internally. Cache
+            // eligibility once, after any earlier defaults and targets.
+            let fast = low_alloc_temp(ctx);
             ir_emit(ir, IR_BLOCK, 0, 0, 0);
+            ir_emit(ir, IR_LOCAL_GET, done, 0, 0);
+            ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
+            ir_emit(ir, IR_BR_IF, 0, 0, 0);
+            ir_emit(ir, IR_LOCAL_GET, next, 0, 0);
+            ir_emit(ir, IR_LOCAL_GET, source, 0, 0);
+            ir_emit(ir, IR_ITER_GUARD, 0, 0, 0);
+            ir_emit(ir, IR_LOCAL_SET, fast, 0, 0);
             ir_emit(ir, IR_LOOP, 0, 0, 0);
-            ir_emit(ir, IR_LOCAL_GET, done, 0, 0);
-            ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
+            // A throwing step skips close. After a successful step,
+            // an abrupt completion while appending still closes.
+            ir_emit(ir, IR_BOOL, 1, 0, 0);
+            ir_emit(ir, IR_LOCAL_SET, done, 0, 0);
+            ir_emit(ir, IR_LOCAL_GET, next, 0, 0);
+            ir_emit(ir, IR_LOCAL_GET, source, 0, 0);
+            ir_emit(ir, IR_ITER_STEP, value, fast, 0);
             ir_emit(ir, IR_BR_IF, 1, 0, 0);
-            low_pattern_step(ir, source, next, done, step, value, false);
-            ir_emit(ir, IR_LOCAL_GET, done, 0, 0);
-            ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
-            ir_emit(ir, IR_BR_IF, 1, 0, 0);
+            ir_emit(ir, IR_BOOL, 0, 0, 0);
+            ir_emit(ir, IR_LOCAL_SET, done, 0, 0);
             ir_emit(ir, IR_LOCAL_GET, rest, 0, 0);
             ir_emit(ir, IR_LOCAL_GET, value, 0, 0);
             ir_emit(ir, IR_ARR_PUSH, 0, 0, 0);

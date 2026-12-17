@@ -1,0 +1,29 @@
+{
+  "runner": "wtime-aot",
+  "backend": "x64",
+  "baseline": true,
+  "paths": [
+    "language/destructuring",
+    "language/statements/let/dstr",
+    "language/expressions/assignment/dstr",
+    "built-ins/MapIteratorPrototype",
+    "built-ins/SetIteratorPrototype",
+    "built-ins/Map/prototype/entries",
+    "built-ins/Set/prototype/entries",
+    "language/statements/for-of"
+  ],
+  "files": 1280,
+  "executions": 2403,
+  "passed": 2403,
+  "failed": 0,
+  "unsupported": 0,
+  "pass_rate_pct": 100.0,
+  "elapsed_s": 155.68,
+  "categories": {
+    "ok": 2095,
+    "expected_compile_error": 308
+  },
+  "sample_failures": [],
+  "failures": [],
+  "unsupported_cases": []
+}

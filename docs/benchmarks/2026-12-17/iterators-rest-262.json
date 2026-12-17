@@ -1,0 +1,23 @@
+{
+  "runner": "wtime-aot",
+  "backend": "x64",
+  "baseline": true,
+  "paths": [
+    "language/destructuring",
+    "language/statements/let/dstr"
+  ],
+  "files": 112,
+  "executions": 223,
+  "passed": 223,
+  "failed": 0,
+  "unsupported": 0,
+  "pass_rate_pct": 100.0,
+  "elapsed_s": 27.14,
+  "categories": {
+    "ok": 211,
+    "expected_compile_error": 12
+  },
+  "sample_failures": [],
+  "failures": [],
+  "unsupported_cases": []
+}

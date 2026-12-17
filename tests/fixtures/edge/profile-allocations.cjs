@@ -4,12 +4,22 @@ const assert = require("node:assert/strict");
 const names = JSON.parse(fs.readFileSync(process.argv[3]));
 const routes = JSON.parse(process.argv[4]);
 Error.stackTraceLimit = 20;
-let hits;
+let hits, producer;
 function record(size) {
   if (!hits) return 0n;
+  if (size >> 32n) {
+    assert.equal(producer, undefined);
+    producer = Number(size >> 32n);
+    return 0n;
+  }
   // Skip the allocator and retain the nearest compiled JS caller.
   const frames = Array.from(new Error().stack.matchAll(/wasm-function\[(\d+)\]/g),
     m => names[m[1]] ?? m[1]).slice(1);
+  if (producer !== undefined) {
+    assert.equal(frames[0], "new_record");
+    frames[1] += "." + producer;
+    producer = undefined;
+  }
   const caller = frames.findIndex(name => /^(js|js_fast)\./.test(name));
   const key = frames.slice(0, caller < 0 ? 5 : caller + 1).join(" ");
   const counts = (hits[key] ??= [0, 0]);
@@ -30,6 +40,7 @@ for (let i = 0; i < 4; ++i) {
     new Uint8Array(e.memory.buffer, ptr, input.length).set(input);
     if (i === 3) hits = Object.create(null);
     assert.equal(e.scriptw_call(6), 0);
+    assert.equal(producer, undefined);
     const counts = hits;
     hits = undefined;
     const out = e.scriptw_result();

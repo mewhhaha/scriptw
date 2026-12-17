@@ -2250,6 +2250,89 @@ print(cursor.next().done);
         False,
     ),
     (
+        "iterator_step_observability",
+        r"""
+const trace = [];
+const custom = {
+  [Symbol.iterator]() { return this; },
+  get next() {
+    trace.push("next");
+    let i = 0;
+    return () => {
+      const n = ++i;
+      return {get done(){ trace.push("d"+n); return n === 3; },
+              get value(){ trace.push("v"+n); return n; }};
+    };
+  },
+  return() { trace.push("return"); return {}; }
+};
+const [,x,...xs] = custom;
+print(x, xs.length, trace.join());
+const [only] = custom;
+print(only, trace.join());
+const a = [undefined, 2, 3];
+const it = a.values();
+it.return = () => { trace.push("unexpected close"); return {}; };
+function change() {
+  it.next = () => { throw Error("not cached"); };
+  Object.defineProperty(a, 1, {get(){ trace.push("access"); return 8; }});
+  return 7;
+}
+const [first=change(), ...tail] = it;
+print(first, tail.join(), trace.join());
+const [empty=9, ...afterDone] = [];
+print(empty, afterDone.length);
+const bad = { [Symbol.iterator]() { return this; },
+  next() { return {get done(){return false;}, get value(){throw Error("value");}}; },
+  return() { print("unexpected close"); return {}; }
+};
+try { const [...rest] = bad; } catch (e) { print(e.message); }
+const closing = [1,2].values();
+closing.return = function(){ print("close", this.next().value); return {}; };
+try { new Map(closing); } catch(e) { print(e.name); }
+""",
+        False,
+    ),
+    (
+        "collection_result_escape",
+        r"""
+const m = new Map([[1,undefined],[2,3]]);
+const it = m.entries();
+const saved = [];
+for (const pair of it) {
+  saved.push(pair);
+  if (pair[0] === 1) { m.delete(2); m.set(3,4); }
+}
+m.set(5,6);
+print(JSON.stringify(saved), saved[0] !== saved[1], it.next().done);
+const s = new Set([undefined, 9]);
+const entries = [...s.entries()];
+print(entries.length, entries[0] !== entries[1], entries[1].join());
+const plain = s.values();
+const one = plain.next(), two = plain.next(), end = plain.next();
+print(one !== two, end !== plain.next(), one.done, one.value, Object.keys(end).join());
+const values = new Map([[0,undefined],[1,1],[2,2]]).values();
+const [initial, ...others] = values;
+print(initial, others.join(), values.next().done);
+const growing = new Set([1,2,3]);
+for (const v of growing) {
+  print(v);
+  if (v === 1) { growing.clear(); growing.add(4); }
+}
+const borrowed = m.keys();
+borrowed.next = borrowed.next.bind(new Map([[6,7]]).values());
+print([...borrowed].join());
+const wrong = s.values();
+wrong.next = m.keys().next;
+try { const [...rest] = wrong; } catch(e) { print(e.name); }
+const retained = {done:false, value:8};
+const producer = { [Symbol.iterator](){return this;}, next(){return retained;} };
+function* delegate() { yield* producer; }
+print(delegate().next() === retained);
+""",
+        False,
+    ),
+    (
         "array_values_iterator_live_cursor_and_close",
         """
 const a = [undefined, 2, 3];

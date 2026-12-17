@@ -20,7 +20,19 @@ def instrument(wasm, symbols):
                       wat, re.MULTILINE).end()
     source = wasm.with_suffix(".wat")
     probe = f"\n    local.get 0 i64.extend_i32_u call {err} drop"
-    source.write_text(wat[:start] + probe + wat[start:])
+    wat = wat[:start] + probe + wat[start:]
+    # The iterator dispatchers build results with new_record(2). Tag the
+    # next allocation with the active builtin ID to distinguish producers
+    # even when next was cached or called through a shared adapter.
+    for name in ("builtin.iterators", "builtin.generators"):
+        if symbols.get(name, -1) < 0:
+            continue
+        a = wat.index(f"  (func (;{symbols[name]};)")
+        b = wat.index("\n  (", a + 1)
+        marker = f"local.get 0 i64.extend_i32_u i64.const 32 i64.shl call {err} drop "
+        body = re.sub(rf"(?m)^( +)(call {symbols['new_record']})$", rf"\g<1>{marker}\g<2>", wat[a:b])
+        wat = wat[:a] + body + wat[b:]
+    source.write_text(wat)
     run("wat2wasm", source, "-o", wasm)
 
 

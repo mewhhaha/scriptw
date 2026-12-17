@@ -15,7 +15,12 @@ from report_worker_tiers import paired
 
 def measure(args, work):
     worker = args.dd / "examples/vite-react-router-rsc/dist/vite-react-router-rsc/worker.js"
-    expected, options, linker = prepare(args.dd, worker, args.warmups + args.pairs, work)
+    routes = {"mixed": ROUTES, "flight": ROUTES[:1], "html": ROUTES[1:]}[args.mix]
+    # Keep the same request count in each run, including warmup.
+    factor = len(ROUTES) // len(routes)
+    warmups = args.warmups * factor
+    rounds = (args.warmups + args.pairs) * factor
+    expected, options, linker = prepare(args.dd, worker, rounds, work, routes)
     compilers = {"previous": args.previous, "current": args.compiler}
     if args.intermediate:
         compilers["intermediate"] = args.intermediate
@@ -34,34 +39,35 @@ def measure(args, work):
         order = names[offset:] + names[:offset]
         if cycle % 2:
             order.reverse()
-        rows = {name: {route: [] for route in ROUTES} for name in names}
-        counts = {name: {route: [] for route in ROUTES} for name in names}
+        rows = {name: {route: [] for route in routes} for name in names}
+        counts = {name: {route: [] for route in routes} for name in names}
         with ExitStack() as stack:
             apps = {name: stack.enter_context(programs[name].instantiate()) for name in order}
-            for i in range(args.warmups + args.pairs):
+            for i in range(rounds):
                 for name in order if i % 2 == 0 else reversed(order):
                     app = apps[name]
-                    for j, route in enumerate(ROUTES):
+                    for j, route in enumerate(routes):
                         before = app.gc_count
                         start = time.thread_time_ns()
                         response = app.call("render", route)
                         elapsed = time.thread_time_ns() - start
                         counts[name][route].append(app.gc_count - before)
-                        index = i * len(ROUTES) + j
+                        index = i * len(routes) + j
                         compare(response, expected[index], index, route)
                         rows[name][route].append(elapsed)
         trials.append(rows)
         collections.append(counts)
         print(f"Checked trial {trial + 1}/{args.trials}", flush=True)
 
-    for window in (ROUTES[:1], ROUTES[1:], ROUTES):
-        totals = {name: [sum(sum(row[name][route][args.warmups:]) for route in window)
+    windows = (routes[:1], routes[1:], routes) if len(routes) == 2 else (routes,)
+    for window in windows:
+        totals = {name: [sum(sum(row[name][route][warmups:]) for route in window)
                          for row in trials] for name in programs}
         for ref in programs:
             if ref != "current":
                 mid, low, high = paired(totals["current"], totals[ref])
                 print(f"{'+'.join(window)} vs {ref} {mid:+.2f}% [{low:+.2f}, {high:+.2f}]")
-    return dict(cpus=sorted(os.sched_getaffinity(0)), builds=builds, warmups=args.warmups,
+    return dict(cpus=sorted(os.sched_getaffinity(0)), builds=builds, warmups=warmups, routes=routes,
                 pairs=args.pairs, thread_cpu_ns=trials, collections=collections)
 
 
@@ -71,6 +77,7 @@ if __name__ == "__main__":
     parser.add_argument("--previous", required=True, type=Path)
     parser.add_argument("--compiler", type=Path, default=SCRIPTW)
     parser.add_argument("--intermediate", type=Path)
+    parser.add_argument("--mix", choices=("mixed", "flight", "html"), default="mixed")
     parser.add_argument("--warmups", type=int, default=24)
     parser.add_argument("--pairs", type=int, default=64)
     parser.add_argument("--trials", type=int, default=12)
