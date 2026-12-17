@@ -8,11 +8,20 @@ import ir;
 import wasm_enc;
 import rt_layout;
 
+struct ChunkReloc {
+    start: i64,
+    end: i64,
+    // Imported indices are final. Encode a local function ordinal as
+    // -1-ordinal until we know how many imports precede the definitions.
+    index: i64,
+}
+
 root struct ChunkRefs {
     funcs: i64[>..] = [],
     globals: i64[>..] = [],
     func_ids: i64[>..] = [],
     global_ids: i64[>..] = [],
+    relocs: ChunkReloc[>..] = [],
 }
 
 fn chunk_index(map: i64[>..]&, ids: i64[>..]&, index: i64) -> i64 {
@@ -35,22 +44,23 @@ fn chunk_leb(code: const u8[:], pos: i64&) -> i64 {
     return value;
 }
 
-// Only function and global indices change. Both direct and tail calls
-// go through the entry, including calls to sibling chunks.
-fn chunk_body(code: const u8[:], refs: ChunkRefs&, out: u8[>..]&) -> bool {
+// A caller already running in this chunk can call any of its definitions
+// directly. Other chunks still need the entry's lazy dispatch.
+fn chunk_scan(code: const u8[:], refs: ChunkRefs&, first: i64, last: i64) -> bool {
     var pos: i64 = 0;
     let groups = chunk_leb(code, pos);
     for _ in groups { let _n = chunk_leb(code, pos); pos += 1; }
-    var start: i64 = 0;
     while pos < code.len {
         let op = code[pos];
         pos += 1;
         if op == 0x10 || op == 0x12 || op == 0x23 || op == 0x24 {
-            out.append(code[start..pos]);
+            let start = pos;
             let index = chunk_leb(code, pos);
-            if op < 0x20 { wb_u32(out, chunk_index(refs.funcs, refs.func_ids, index)); }
-            else { wb_u32(out, chunk_index(refs.globals, refs.global_ids, index)); }
-            start = pos;
+            var target: i64 = 0;
+            if op >= 0x20 { target = chunk_index(refs.globals, refs.global_ids, index); }
+            else if index >= first && index <= last { target = -1-(index-first); }
+            else { target = chunk_index(refs.funcs, refs.func_ids, index); }
+            refs.relocs.push(ChunkReloc { start: start, end: pos, index: target });
         } else if (op >= 2 && op <= 4) || op == 8 || op == 12 || op == 13 ||
                   (op >= 0x20 && op <= 0x22) || (op >= 0x3f && op <= 0x42) {
             let _arg = chunk_leb(code, pos);
@@ -73,8 +83,17 @@ fn chunk_body(code: const u8[:], refs: ChunkRefs&, out: u8[>..]&) -> bool {
         } else if op != 0 && op != 1 && op != 5 && op != 11 && op != 15 &&
                   op != 0x1a && op != 0x1b && (op < 0x45 || op > 0xc4) { return false; }
     }
-    out.append(code[start..]);
     return pos == code.len;
+}
+
+fn chunk_body(code: const u8[:], relocs: const ChunkReloc[:], imports: i64, out: u8[>..]&) {
+    var start: i64 = 0;
+    for r in relocs {
+        out.append(code[start..r.start]);
+        wb_u32(out, if r.index < 0 { imports-1-r.index } else { r.index });
+        start = r.end;
+    }
+    out.append(code[start..]);
 }
 
 fn chunk_import(imports: u8[>..]&, name: const u8[:], kind: u8) {
@@ -143,6 +162,7 @@ fn emit_chunks(wm: WasmModule&, rt: const RtPlan&, ir: const IrModule&, m: const
     refs.globals.resize(wm.globals.len, -1);
     var exported: bool[>..] = [];
     exported.resize(refs.funcs.len + refs.globals.len, false);
+    var offsets: i64[>..] = [];
     var code: u8[>..] = [];
     var body: u8[>..] = [];
     var out: u8[>..] = [];
@@ -158,11 +178,18 @@ fn emit_chunks(wm: WasmModule&, rt: const RtPlan&, ir: const IrModule&, m: const
         for i in refs.func_ids { refs.funcs[i] = -1; }
         for i in refs.global_ids { refs.globals[i] = -1; }
         refs.func_ids.clear(); refs.global_ids.clear();
+        refs.relocs.clear();
+        offsets.clear(); offsets.push(0);
+        for i in count {
+            let sp = wm.code_spans[first+i-wm.imports.len];
+            if !chunk_scan(wm.code_bytes[sp.start..sp.start+sp.len], refs, first, last) { return false; }
+            offsets.push(refs.relocs.len);
+        }
         code.clear(); wb_u32(code, count);
         for i in count {
             let sp = wm.code_spans[first+i-wm.imports.len];
             body.clear();
-            if !chunk_body(wm.code_bytes[sp.start..sp.start+sp.len], refs, body) { return false; }
+            chunk_body(wm.code_bytes[sp.start..sp.start+sp.len], refs.relocs[offsets[i]..offsets[i+1]], refs.func_ids.len, body);
             wb_u32(code, body.len); code.append(body[..]);
             chunk_stub(wm, rt, first+i, slot+i, chunk.unit, loader, message);
         }

@@ -135,6 +135,30 @@ class CliTest(unittest.TestCase):
         next(f for f in chunks if f.exists() and b"source marker" in f.read_bytes()).unlink()
         self.assertEqual(self.invoke("run", "--split", out).stdout, b"entry 42\nload TypeError\n")
 
+    def test_split_recursive_calls_and_replaced_closure(self):
+        # Forward references span the one-byte Wasm function index boundary.
+        # A closure retained by the entry must also observe later rebinding.
+        self.entry.write_text("""
+            const m = await import("./tree.mjs");
+            const check = m.make(2);
+            print(check(6), check(7));
+            const other = await import("./replacement.mjs");
+            m.replace(other.check);
+            print(check(6), check(7));
+        """)
+        chain = "".join(f"function f{i}(n) {{ return f{i+1}(n); }}\n" for i in range(130))
+        (self.src / "tree.mjs").write_text(chain + """
+            function f130(n) { return n ? odd(n - 1) : 1; }
+            function odd(n) { return n ? f130(n - 1) : 0; }
+            let current = f0;
+            export function make(x) { return n => x + current(n); }
+            export function replace(fn) { current = fn; }
+        """)
+        (self.src / "replacement.mjs").write_text("export function check(n) { return n * 3; }")
+        result = self.invoke("run", "--split", self.entry)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, b"3 2\n20 23\n")
+
     def test_additional_module_scope(self):
         lang = self.src / "lang"
         lang.mkdir()
