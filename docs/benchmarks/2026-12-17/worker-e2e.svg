@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="458" viewBox="0 0 880 458" role="img" aria-labelledby="title desc">
+<title id="title">React Router Worker · time from launch</title>
+<desc id="desc">Median wall time from process launch. First Flight — Original 221.9 ms, Deferred SSR 210.1 ms, Lazy HTML chunk 199.7 ms. First pair — Original 359.4 ms, Deferred SSR 362.1 ms, Lazy HTML chunk 352.1 ms. All 10 requests — Original 636.6 ms, Deferred SSR 619.2 ms, Lazy HTML chunk 618.7 ms.</desc>
+<rect width="880" height="458" rx="16" fill="#101629"/>
+<g font-family="DejaVu Sans, sans-serif" fill="#f7f9ff">
+<text x="26" y="39" font-size="24" font-weight="bold">React Router Worker · time from launch</text>
+<text x="854" y="37" text-anchor="end" font-size="15" fill="#c1cce4">2026-12-17</text>
+<text x="26" y="67" font-size="16" fill="#c1cce4">Median wall time · 48 starts per build in local workerd · lower is faster</text>
+<rect x="26" y="91" width="15" height="15" rx="3" fill="#ff889a"/><text x="51" y="104" font-size="16">Original</text>
+<rect x="197" y="91" width="15" height="15" rx="3" fill="#3fe3c0"/><text x="222" y="104" font-size="16">Deferred SSR</text>
+<rect x="404" y="91" width="15" height="15" rx="3" fill="#90aeff"/><text x="429" y="104" font-size="16">Lazy HTML chunk</text>
+<text x="26" y="181" font-weight="bold" font-size="17">First Flight</text>
+<rect x="200" y="137" width="510" height="20" rx="4" fill="#252e46"/>
+<rect x="200" y="137" width="177.757" height="20" rx="4" fill="#ff889a"/>
+<text x="854" y="153" text-anchor="end" font-size="17" font-weight="bold">221.9 ms</text>
+<rect x="200" y="164" width="510" height="20" rx="4" fill="#252e46"/>
+<rect x="200" y="164" width="168.310" height="20" rx="4" fill="#3fe3c0"/>
+<text x="854" y="180" text-anchor="end" font-size="17" font-weight="bold">210.1 ms</text>
+<rect x="200" y="191" width="510" height="20" rx="4" fill="#252e46"/>
+<rect x="200" y="191" width="160.006" height="20" rx="4" fill="#90aeff"/>
+<text x="854" y="207" text-anchor="end" font-size="17" font-weight="bold">199.7 ms</text>
+<text x="26" y="289" font-weight="bold" font-size="17">First pair</text>
+<rect x="200" y="245" width="510" height="20" rx="4" fill="#252e46"/>
+<rect x="200" y="245" width="287.985" height="20" rx="4" fill="#ff889a"/>
+<text x="854" y="261" text-anchor="end" font-size="17" font-weight="bold">359.4 ms</text>
+<rect x="200" y="272" width="510" height="20" rx="4" fill="#252e46"/>
+<rect x="200" y="272" width="290.128" height="20" rx="4" fill="#3fe3c0"/>
+<text x="854" y="288" text-anchor="end" font-size="17" font-weight="bold">362.1 ms</text>
+<rect x="200" y="299" width="510" height="20" rx="4" fill="#252e46"/>
+<rect x="200" y="299" width="282.099" height="20" rx="4" fill="#90aeff"/>
+<text x="854" y="315" text-anchor="end" font-size="17" font-weight="bold">352.1 ms</text>
+<text x="26" y="397" font-weight="bold" font-size="17">All 10 requests</text>
+<rect x="200" y="353" width="510" height="20" rx="4" fill="#252e46"/>
+<rect x="200" y="353" width="510.000" height="20" rx="4" fill="#ff889a"/>
+<text x="854" y="369" text-anchor="end" font-size="17" font-weight="bold">636.6 ms</text>
+<rect x="200" y="380" width="510" height="20" rx="4" fill="#252e46"/>
+<rect x="200" y="380" width="496.100" height="20" rx="4" fill="#3fe3c0"/>
+<text x="854" y="396" text-anchor="end" font-size="17" font-weight="bold">619.2 ms</text>
+<rect x="200" y="407" width="510" height="20" rx="4" fill="#252e46"/>
+<rect x="200" y="407" width="495.692" height="20" rx="4" fill="#90aeff"/>
+<text x="854" y="423" text-anchor="end" font-size="17" font-weight="bold">618.7 ms</text>
+</g></svg>

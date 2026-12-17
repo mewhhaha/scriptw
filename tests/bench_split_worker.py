@@ -24,7 +24,7 @@ def sha(path):
 def build(work, name, compiler, sources):
     dest = work / name
     dest.mkdir()
-    split = name in ("split", "previous", "intermediate")
+    split = name in ("split", "previous", "intermediate", "deferred")
     flags = ["--split"] if split else []
     for source in sources:
         flags.extend(["--preload", source])
@@ -68,36 +68,40 @@ def trial(workerd, dest, chunks, expected, health, routes, html_chunk=None):
         clock = ((~proc.pid) << 3) | 2
         cpu = 0
         rows = []
-        required = set()
+        responses = []
+        # Consecutive deltas sum to launch through the last response, including
+        # background CPU between requests. Validate outside the timed sequence.
         for i in range(-int(health), len(expected)):
             route = "/healthz" if i < 0 else routes[i % len(routes)]
-            if i >= 0:
-                # Once HTML has been served its chunk stays installed.
-                required.update(chunks - {html_chunk} if route.endswith(".rsc") else chunks)
-            if rows:
-                cpu = time.clock_gettime_ns(clock)
-                start = time.perf_counter_ns()
             conn.request("GET", route)
             response = conn.getresponse()
             body = response.read()
-            wall = time.perf_counter_ns() - start
-            used = time.clock_gettime_ns(clock) - cpu
-            loaded = json.loads(response.getheader("x-chunks", "null"))
-            if response.status != 200 or loaded is None or sorted(loaded) != sorted(required):
-                raise AssertionError((route, response.status, loaded, required, body[:200]))
-            if i < 0:
-                if body != b"ok":
-                    raise AssertionError(body)
-            else:
-                result = [response.status, response.getheader("content-type"),
-                          response.getheader("x-memory-count"), body.decode()]
-                compare(json.dumps(result, ensure_ascii=False, separators=(",", ":")), expected[i], i, route)
-            rows.append([wall, used])
-        return rows
+            end = time.perf_counter_ns()
+            used = time.clock_gettime_ns(clock)
+            rows.append([end - start, used - cpu])
+            start, cpu = end, used
+            responses.append((i, route, response, body))
     finally:
         conn.close()
         proc.terminate()
         proc.wait(timeout=15)
+
+    required = set()
+    for i, route, response, body in responses:
+        if i >= 0:
+            # Once HTML has been served its chunk stays installed.
+            required.update(chunks - {html_chunk} if route.endswith(".rsc") else chunks)
+        loaded = json.loads(response.getheader("x-chunks", "null"))
+        if response.status != 200 or loaded is None or sorted(loaded) != sorted(required):
+            raise AssertionError((route, response.status, loaded, required, body[:200]))
+        if i < 0:
+            if body != b"ok":
+                raise AssertionError(body)
+        else:
+            result = [response.status, response.getheader("content-type"),
+                      response.getheader("x-memory-count"), body.decode()]
+            compare(json.dumps(result, ensure_ascii=False, separators=(",", ":")), expected[i], i, route)
+    return rows
 
 
 def summarize(report):
@@ -109,6 +113,8 @@ def summarize(report):
     if "intermediate" in report["builds"]:
         comparisons = [("intermediate", control), ("split", control),
                        ("split", "intermediate"), ("split", "bundled")]
+    elif "deferred" in report["builds"]:
+        comparisons = [("deferred", control), ("split", control), ("split", "deferred")]
     elif worker_comparison:
         comparisons = [("split", control)]
     for scenario, trials in report["samples"].items():
@@ -119,9 +125,12 @@ def summarize(report):
             name = "RSC" if route.endswith(".rsc") else "HTML"
             if offset + i:
                 phases.append((f"first {name}", slice(offset + i, offset + i + 1), statistics.median))
-            phases.append((f"warm {name}", slice(start + i, None, len(routes)), statistics.median))
+            label = "later" if "deferred" in report["builds"] else "warm"
+            phases.append((f"{label} {name}", slice(start + i, None, len(routes)), statistics.median))
         if worker_comparison and len(routes) > 1:
             phases.append(("launch through both", slice(0, offset + len(routes)), sum))
+        if worker_comparison:
+            phases.append(("launch through last response", slice(None), sum))
         for phase, selection, aggregate in phases:
             for idx, metric in enumerate(["wall", "cpu"]):
                 times = {key: [aggregate(r[idx] for r in t[key][selection])/1e6
@@ -154,6 +163,8 @@ def main():
     reference.add_argument("--previous-split", type=Path, help="Earlier compiler for a split reference")
     reference.add_argument("--candidate-worker", type=Path,
                            help="Compare two Workers using the same split compiler and original Node reference")
+    parser.add_argument("--deferred-worker", type=Path,
+                        help="Include the deferred SSR Worker in a three-way comparison with --html-chunk")
     parser.add_argument("--html-chunk", action="store_true",
                         help="Include the candidate's sibling html.mjs and require lazy HTML installation")
     parser.add_argument("--routes", nargs="+", choices=("flight", "html"), default=["flight", "html"],
@@ -177,13 +188,18 @@ def main():
         parser.error("A Worker comparison uses only the current compiler")
     if args.html_chunk and not args.candidate_worker:
         parser.error("--html-chunk requires --candidate-worker")
+    if args.deferred_worker and not args.html_chunk:
+        parser.error("--deferred-worker requires --html-chunk and --candidate-worker")
     dd = args.dd.resolve()
     worker = dd / "examples/vite-react-router-rsc/dist/vite-react-router-rsc/worker.js"
     sources = [FIXTURES / "utf8.mjs", FIXTURES / "host.mjs", dd / "src/dd_url.js",
                dd / "src/dd_web_runtime.js"]
     workerd = args.workerd.resolve()
     if args.candidate_worker:
-        compilers = dict(previous=SCRIPTW, split=SCRIPTW)
+        compilers = dict(previous=SCRIPTW)
+        if args.deferred_worker:
+            compilers["deferred"] = SCRIPTW
+        compilers["split"] = SCRIPTW
     else:
         compilers = (dict(previous=args.previous_split.resolve()) if args.previous_split
                      else dict(published=args.published.resolve()))
@@ -216,6 +232,9 @@ def main():
             raise AssertionError("Incomplete Node reference")
         chunks = {}
         for key, compiler in compilers.items():
+            if key == "deferred":
+                shutil.copyfile(args.deferred_worker, work / "worker.mjs")
+                report["inputs"]["deferred-worker.js"] = sha(work / "worker.mjs")
             if key == "split" and args.candidate_worker:
                 shutil.copyfile(args.candidate_worker, work / "worker.mjs")
                 report["inputs"]["candidate-worker.js"] = sha(work / "worker.mjs")

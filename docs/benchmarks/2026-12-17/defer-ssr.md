@@ -33,6 +33,8 @@ The first row pools identical direct launches from the mixed and two Flight-only
 
 The [samples](defer-ssr.json.xz) include both builds' hashes, per-request wall and CPU nanoseconds, one trace per build and extra response checks. All 8,240 HTTP responses passed the harness checks. Renders matched the unmodified Node reference for status, content type, request counter and body after normalizing loader time. An additional six-request sequence compared all application response headers and normalized bodies across original and patched JavaScript and embedded Wasm. It covered a missing product (404), a second product, query strings including an HTML request with `.rsc` only in the query, and switching between Flight and HTML. The host uses serial in-memory bindings. Concurrent traffic, form submissions and production isolates remain unmeasured.
 
+The [three-way benchmark](worker-e2e.md) compares the original Worker and both prototypes from launch through ten HTTP responses in one run.
+
 ## Reproduction
 
 Use the [DD checkout and workerd setup](split.md#reproduction) with the original Worker already built. The following Bash commands keep the patched example in a temporary copy. Set `w` to the directory containing the workerd install. In the [harness](../../../tests/bench_split_worker.py), `previous` is the original Worker and `split` is the patched Worker. Both use the same compiler.

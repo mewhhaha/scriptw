@@ -43,6 +43,8 @@ In a separate Liftoff trace, Flight compiled 625 vs 618 functions, producing 2,2
 
 For a host that can fetch modules on demand, the split saves an HTML read on Flight-only instances. For workerd, the next larger opportunity is reducing the code compiled on first Flight, especially the remaining Worker initializer. This requires compiler work and its benefit is unmeasured.
 
+The [three-way benchmark](worker-e2e.md) compares the original Worker and both prototypes from launch through ten HTTP responses in one run.
+
 ## Reproduction
 
 Follow the [deferred SSR setup](defer-ssr.md#reproduction) through the Vite build. Keep that copy as the reference. In the same Bash shell run the following from the Scriptw root.
