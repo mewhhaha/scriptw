@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 from bench_peers import counters, ROOT
+from profile_allocations import measure
 sys.path.insert(0, str(ROOT / "scripts"))
 from wasm_effects import compile_graph
 
@@ -22,6 +23,26 @@ class Effects(unittest.TestCase):
     def graph(self, source, target="wasi"):
         self.source.write_text(source)
         return compile_graph(ROOT / "build/bin/scriptw", target, self.source, self.output)
+
+    def test_allocator_entries_match_direct_call_sites(self):
+        # Keep many live values across a loop so the module uses GC spill helpers.
+        source = """
+        function make(i) {
+            const a=[i], b=[i], c=[i], d=[i], e=[i], f=[i], g=[i], h=[i], j=[i];
+            for (let k=0; k<2; ++k) a.push(k);
+            return [a,b,c,d,e,f,g,h,j];
+        }
+        let result;
+        for (let n=0; n<3000; ++n) result=make(n);
+        print(1);
+        print(result[8][0]);
+        """
+        graph = self.graph(source)
+        cost = counters(self.output, "node", b"2999\n", 1, graph.symbols)
+        sites, gc = measure(ROOT / "build/bin/scriptw", "node", source, self.source.parent)
+        self.assertEqual(cost["collections"], gc)
+        self.assertEqual(cost["allocations"], sum(n for n, _ in sites.values()))
+        self.assertEqual(cost["requested_bytes"], sum(b for _, b in sites.values()))
 
     def test_artifact_and_region_have_different_bounds(self):
         minimal = self.graph('print("done");').report()
@@ -46,7 +67,7 @@ class Effects(unittest.TestCase):
             self.assertTrue(js[region["start"]:region["end"]].startswith("for("))
             with self.assertRaises(ValueError):
                 graph.verify_region(dict(region, bytes=region["bytes"] + 1))
-            cost = counters(self.output, "node", b"done\n", 0)
+            cost = counters(self.output, "node", b"done\n", 0, graph.symbols)
             costs.append(cost["allocations"])
             self.assertEqual(cost["collections"], 0)
         self.assertEqual(costs[0], costs[1])

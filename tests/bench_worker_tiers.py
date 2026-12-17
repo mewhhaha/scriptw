@@ -53,7 +53,7 @@ def strict_sources(work, sources, *, enabled=None):
     return decoder_sources(work, sources, adapter, f"if ({guard}) return $.utf8DecodeStrict(u8);")
 
 
-def session(workerd, dest, chunks, expected, flags, health, *, trace=False, threads=False, sizes=None):
+def session(workerd, dest, chunks, expected, flags, health, *, trace=False, threads=False, sizes=None, routes=ROUTES):
     # Leave the default config untouched. Some flags invalidate workerd's
     # bootstrap cache, so retain that fact separately from Wasm tier counts.
     config = "config.capnp"
@@ -67,7 +67,7 @@ def session(workerd, dest, chunks, expected, flags, health, *, trace=False, thre
             "services =", f"v8Flags = {json.dumps(options)}, services ="))
     with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
         try:
-            rows = trial(workerd, dest, chunks, expected, health, ROUTES, config=config,
+            rows = trial(workerd, dest, chunks, expected, health, routes, config=config,
                          threads=threads, stdout=output, stderr=errors)
         finally:
             errors.seek(0)
@@ -98,7 +98,7 @@ def orders(names, trials):
         yield order
 
 
-def interleave(workerd, cases, order, expected, threads):
+def interleave(workerd, cases, order, expected, threads, routes=ROUTES):
     # Rotate live instances between pairs so nearby renders see comparable
     # machine load. Each Worker retains its own heap and connection.
     sample = {name: [] for name in order}
@@ -108,12 +108,12 @@ def interleave(workerd, cases, order, expected, threads):
             dest, chunks, flags = cases[name]
             if flags:
                 raise ValueError("Interleaving requires default engine settings")
-            stream = response_steps(workerd, dest, chunks, expected, False, ROUTES,
+            stream = response_steps(workerd, dest, chunks, expected, False, routes,
                                     threads=threads, interleave=True)
             streams[name] = stack.enter_context(closing(stream))
-        for turn in orders(order, len(expected) // len(ROUTES)):
+        for turn in orders(order, len(expected) // len(routes)):
             for name in turn:
-                for _ in ROUTES:
+                for _ in routes:
                     sample[name].append(next(streams[name]))
         for stream in streams.values():
             if next(stream, None) is not None:
@@ -126,7 +126,9 @@ def measure(args, work):
     worker = dd / "examples/vite-react-router-rsc/dist/vite-react-router-rsc/worker.js"
     sources = [FIXTURES / "utf8.mjs", FIXTURES / "host.mjs", dd / "src/dd_url.js",
                dd / "src/dd_web_runtime.js"]
-    expected = reference_requests(work, worker, sources, args.pairs, ROUTES)
+    # Keep two responses per turn for both mixed and isolated controls.
+    routes = {"mixed": ROUTES, "flight": [ROUTES[0]] * 2, "html": [ROUTES[1]] * 2}[args.mix]
+    expected = reference_requests(work, worker, sources, args.pairs, routes)
     workerd = args.workerd.resolve()
     modes = {"default": []}
     if not args.default_only:
@@ -141,7 +143,7 @@ def measure(args, work):
                   workerd=run(workerd, "--version").decode().strip(), workerd_sha256=sha(workerd),
                   inputs={s.name: sha(s) for s in [worker, *sources, FIXTURES / "request.mjs",
                           FIXTURES / "lazy.mjs", FIXTURES / "workerd.mjs"]},
-                  routes=ROUTES, health=args.health, pairs=args.pairs, trials=args.trials,
+                  routes=routes, health=args.health, pairs=args.pairs, trials=args.trials,
                   columns_ns=["wall", "cpu"] + (["main"] if args.threads else []),
                   modes=modes, builds={},
                   trace_pairs=trace_pairs, trace={}, bootstrap_miss={}, samples=[])
@@ -188,7 +190,7 @@ def measure(args, work):
             name = f"{key}/{mode}"
             cases[name] = (work / key, chunks, flags)
             report["trace"][name] = session(workerd, work / key, chunks, expected[:2*trace_pairs],
-                                             flags, args.health, trace=True)
+                                             flags, args.health, trace=True, routes=routes)
     if args.strict_control:
         # Check sizes and count changed bytes, including preload metadata.
         differences = 0
@@ -208,19 +210,19 @@ def measure(args, work):
             for key in order:
                 dest, chunks, flags = cases[f"{key}/default"]
                 events[key] = session(workerd, dest, chunks, expected[:2*trace_pairs], flags,
-                                      args.health, trace=True, sizes=sizes[key])
+                                      args.health, trace=True, sizes=sizes[key], routes=routes)
             report["compilations"].append(events)
     report["interleave"] = args.interleave
     for i, order in enumerate(orders(list(cases), args.trials)):
         sample = {}
         if args.interleave:
-            sample = interleave(workerd, cases, order, expected, args.threads)
+            sample = interleave(workerd, cases, order, expected, args.threads, routes)
             report["bootstrap_miss"] = dict.fromkeys(order, None)
         else:
             for name in order:
                 dest, chunks, flags = cases[name]
                 sample[name], miss = session(workerd, dest, chunks, expected, flags, args.health,
-                                             threads=args.threads)
+                                             threads=args.threads, routes=routes)
                 if report["bootstrap_miss"].setdefault(name, miss) != miss:
                     raise RuntimeError(f"Inconsistent workerd bootstrap behavior for {name}")
         report["samples"].append(sample)
@@ -248,6 +250,8 @@ def main():
                        help="Enable DD's byte-string hook for split and intermediate, leaving previous unchanged")
     parser.add_argument("--strict-control", action="store_true",
                         help="With --strict-utf8, toggle the hook on the same compiler in both arms")
+    parser.add_argument("--mix", choices=("mixed", "flight", "html"), default="mixed",
+                        help="Each pair serves Flight then HTML, or two requests for the selected route")
     parser.add_argument("--default-only", action="store_true", help="Omit the baseline-only engine control")
     parser.add_argument("--interleave", action="store_true", help="Rotate live default-mode Workers after each pair")
     parser.add_argument("--compile-trials", type=int, default=0,

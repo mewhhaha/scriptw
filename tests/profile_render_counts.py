@@ -70,11 +70,19 @@ def modify(path, symbols):
         target = f"call {symbols['prop_get']}"
         if wat[a:end].count(target) != 1:
             raise ValueError("Unexpected cached lookup")
+        # Tag 3 is a primitive receiver. For objects, arrays and functions,
+        # record 4 + the header kind before the generic getter can run.
+        receiver = (
+            "local.get 0 i64.const 48 i64.shr_u i32.wrap_i64 i32.const 65530 i32.sub "
+            "i32.const 2 i32.le_u if (result i64) "
+            "local.get 0 i32.wrap_i64 i64.load32_u i64.const 4 i64.add "
+            "else i64.const 3 end i64.const 32 i64.shl "
+        )
         wat = (
             wat[:a]
             + wat[a:end].replace(
                 target,
-                f"local.get 1 i64.const 4294967295 i64.and i64.const 12884901888 i64.or call {err} drop "
+                receiver + f"local.get 1 i64.const 4294967295 i64.and i64.or call {err} drop "
                 + target,
             )
             + wat[end:]
@@ -150,6 +158,10 @@ function record(x) {
     const k=n<=64 ? new TextDecoder().decode(bytes.subarray(p+8,p+8+n)) : "(long)";
     const keys=tag===2 ? stats.reads:stats.fallback;
     keys[k]=(keys[k]||0)+1;
+    if(tag>=3) {
+      const byKey=stats.receivers[tag-4]??=Object.create(null);
+      byKey[k]=(byKey[k]||0)+1;
+    }
   }
   return 0n;
 }
@@ -158,7 +170,7 @@ function record(x) {
         .replace("stderr: x => x >> 32n", "stderr: record")
         .replace(
             "const status = e.scriptw_call(6);",
-            """stats={reads:Object.create(null),fallback:Object.create(null),bytes:0,small:0,repeats:0,repeatedBytes:0};values=new Set();
+            """stats={receivers:Object.create(null),reads:Object.create(null),fallback:Object.create(null),bytes:0,small:0,repeats:0,repeatedBytes:0};values=new Set();
     const status = e.scriptw_call(6);""",
         )
     )

@@ -55,15 +55,23 @@ def windows(data, args):
         raise ValueError("The warmup would leave no responses")
     start = health + args.skip_pairs * 2
     remaining = count - args.skip_pairs * 2
-    if args.route != "both":
+    routes = data["routes"]
+    single = len(set(routes)) == 1
+    selected = args.route
+    if single:
+        selected = "flight" if routes[0].endswith(".rsc") else "html"
+        if args.route not in ("both", selected):
+            raise ValueError(f"This run contains only {selected} responses")
+    step = 1
+    if not single and args.route != "both":
         start += int(args.route == "html")
         remaining //= 2
-    step = 1 if args.route == "both" else 2
+        step = 2
     points = args.at or sorted({x for x in (1, 2, 10, 40, 80, 120, remaining) if x <= remaining})
     for n in points:
         if n < 1 or n > remaining:
             raise ValueError(f"Choose between 1 and {remaining} responses for this window")
-        route = {"both": "mixed", "flight": "Flight", "html": "HTML"}[args.route]
+        route = {"both": "mixed", "flight": "Flight", "html": "HTML"}[selected]
         yield f"{n} {route}", slice(start, start + n * step, step)
 
 
@@ -190,7 +198,7 @@ def report(data, args):
     if args.function:
         compilation_report(data, ref, args.function)
     print(f"Median totals in ms, paired % change vs {ref} [95% bootstrap interval]")
-    print(f"Skip {args.skip_pairs} pairs. Health is separate. Direct starts include launch in first Flight.")
+    print(f"Skip {args.skip_pairs} pairs. Health is separate. Direct starts include launch in the first response.")
     extra = "     main    other" if "main" in data["columns_ns"] else ""
     print(f"window      build/mode                 wall      cpu{extra}    "
           "wall change                cpu change")

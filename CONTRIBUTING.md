@@ -140,6 +140,8 @@ The parse and stringify loops use integers, prices, long fractions, arrays of re
 
 The object benchmark starts with the same two API handlers. It then measures computed reads, enumeration, integrity changes, descriptors, array iteration, closures and adding a property to literals of different sizes. Compare several widths because table growth costs depend on the initial capacity.
 
+The [cross-workload profiler](docs/benchmarks/2026-12-17/preview5.md) ranks shared Wasm helpers across six native edge handlers and two React Worker routes. It also reports builtin dispatch, property fallbacks by receiver and allocation counts.
+
 ### 4. Inspecting generated Wasm
 
 Use the [effect audit](docs/benchmarks/2026-12-17/numeric.md#independent-artifact-audit) to inspect guarded loop ranges and call paths to allocation, collection and host calls. The [optional runtime linker](docs/benchmarks/2026-12-17/runtime-library.md) measures the size and build-time tradeoff of removing unreachable helpers. Both tools require WABT.

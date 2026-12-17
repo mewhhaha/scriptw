@@ -16,6 +16,7 @@ import bench_json
 import bench_objects
 import bench_strings
 from bench_embedding import BASE, ROOT, fixture
+from wasm_effects import compile_wasm
 
 ENGINES = ("scriptw", "node", "porffor")
 NODE = "globalThis.print=(...args)=>console.log(...args.map(String));\n"
@@ -30,7 +31,7 @@ const mod=new WebAssembly.Module(require('fs').readFileSync(process.argv[1]));
 const i=new WebAssembly.Instance(mod,w.getImportObject());
 process.exitCode=w.start(i);
 const e=i.exports;
-console.error(JSON.stringify([e.calls.value,e.payload.value,e.collections.value,e.memory.buffer.byteLength]));
+console.error(JSON.stringify([Number(e.calls.value),Number(e.payload.value),Number(e.collections.value),e.memory.buffer.byteLength]));
 """
 
 
@@ -73,18 +74,17 @@ print(JSON.stringify(result));
             yield group + "-" + name, src, None, 0
 
 
-def counters(wasm, node, expected, batches):
-    # Diagnostic build only. Check both signatures before relying on the
-    # compiler's fixed runtime reservation order following fn_start.
+def counters(wasm, node, expected, batches, symbols):
+    # Optional GC spill helpers can shift the allocator's function index.
+    # An argument-window reservation also has the same Wasm signature.
     wat = sp.check_output(["wasm2wat", wasm], text=True)
-    start = int(re.search(r'\(export "_start" \(func (\d+)\)\)', wat)[1])
-    for offset, signature, code in [
-        (3, "", "global.get $collections i32.const 1 i32.add global.set $collections"),
-        (5, " (param i32) (result i32)",
-         "global.get $calls i32.const 1 i32.add global.set $calls "
-         "global.get $payload local.get 0 i32.add global.set $payload")
+    for symbol, signature, code in [
+        ("gc_collect", "", "global.get $collections i64.const 1 i64.add global.set $collections"),
+        ("alloc", " (param i32) (result i32)",
+         "global.get $calls i64.const 1 i64.add global.set $calls "
+         "global.get $payload local.get 0 i64.extend_i32_u i64.add global.set $payload")
     ]:
-        pos = wat.index(f"  (func (;{start+offset};)")
+        pos = wat.index(f"  (func (;{symbols[symbol]};)")
         end = wat.index("\n", pos)
         if wat[pos:end].split(")", 2)[-1] != signature:
             raise ValueError("unexpected runtime signature")
@@ -92,7 +92,7 @@ def counters(wasm, node, expected, batches):
             end = wat.index("\n", end+1)
         wat = wat[:end] + "\n    " + code + wat[end:]
     pos = wat.index('  (export "memory"')
-    extra = ''.join(f'(global ${k} (export "{k}") (mut i32) (i32.const 0))\n'
+    extra = ''.join(f'(global ${k} (export "{k}") (mut i64) (i64.const 0))\n'
                     for k in ("calls", "payload", "collections"))
     path = wasm.with_suffix(".wat")
     path.write_text(wat[:pos] + extra + wat[pos:])
@@ -151,11 +151,15 @@ def compare(args, directory, name, src, oracle, batches):
         except (RuntimeError, FileNotFoundError) as error:
             stats["unsupported"] = str(error)[:250]
     if "scriptw" in commands:
-        run(launcher, [args.cli, "build", "wasi", "-o", wasm, js])
+        if args.counters:
+            info = compile_wasm(args.cli, "wasi", js, wasm)
+        else:
+            run(launcher, [args.cli, "build", "wasi", "-o", wasm, js])
         row.update(wasm_bytes=wasm.stat().st_size, wasm_sha256=digest(wasm.read_bytes()))
         if args.counters:
             try:
-                row.update(counters(wasm, args.node, ref, batches))
+                runtime, = [rec for rec in info if rec["scope"] == "runtime"]
+                row.update(counters(wasm, args.node, ref, batches, runtime["symbols"]))
             except (ValueError, sp.SubprocessError) as error:
                 row["counter_error"] = str(error)[:250]
     rounds = args.rounds or (9 if batches else 15 if name.startswith("edge-") else 7)
