@@ -493,15 +493,29 @@ fn gc_scan_words(b: u8[>..]&, rt: const RtPlan&) {
 fn gc_trace(b: u8[>..]&, wm: const WasmModule&, rt: const RtPlan&) {
     if rt.gc_roots != 0 {
         w_global_get(b, rt.g_gc_floor); w_if(b, WT_VOID);
-            // Old objects may have acquired references to young objects.
-            // Trace them, including any allocations in recycled holes.
+            // The compiler saves the caller's heap limit on frame entry.
+            // A checkpoint starts a full trace, so walking by block size
+            // from heap_start gives exact headers even in recycled holes.
+            // Keep the worklist head local until all caller blocks are linked.
+            w_global_get(b, rt.g_gc_work); w_local_set(b, 2);
+            w_global_get(b, rt.g_gc_floor); w_global_get(b, rt.g_gc_end);
+            w_global_get(b, rt.g_gc_floor); w_global_get(b, rt.g_gc_end); w_i32_lt_u(b);
+            w_select(b); w_local_set(b, 3);
             w_i32_const(b, rt.heap_start); w_local_set(b, 0);
             w_block(b, WT_VOID); w_loop(b, WT_VOID);
-                w_local_get(b, 0); w_global_get(b, rt.g_gc_floor); w_i32_ge_u(b); w_br_if(b, 1);
-                w_local_get(b, 0); w_global_get(b, rt.g_gc_end); w_i32_ge_u(b); w_br_if(b, 1);
-                w_local_get(b, 0); w_call(b, rt.fn_gc_mark);
-                w_local_get(b, 0); gc_size(b, 0); w_i32_add(b); w_local_set(b, 0); w_br(b, 0);
+                w_local_get(b, 0); w_local_get(b, 3); w_i32_ge_u(b); w_br_if(b, 1);
+                // Only cached blocks are premarked at this point. Tags
+                // GC_FREE and GC_CACHED differ in just the low bit.
+                w_local_get(b, 0); w_i32_load(b, 0); w_local_tee(b, 1);
+                w_i32_const(b, 6); w_i32_and(b); w_i32_const(b, GC_FREE); w_i32_ne(b);
+                w_if(b, WT_VOID);
+                    w_local_get(b, 0); w_local_get(b, 2); w_i32_store(b, 4);
+                    w_local_get(b, 0); w_local_set(b, 2);
+                w_end(b);
+                w_local_get(b, 0); w_local_get(b, 1); w_i32_const(b, -8); w_i32_and(b);
+                w_i32_add(b); w_local_set(b, 0); w_br(b, 0);
             w_end(b); w_end(b);
+            w_local_get(b, 2); w_global_set(b, rt.g_gc_work);
             w_i32_const(b, rt.gc_roots); w_local_set(b, 0);
             w_loop(b, WT_VOID);
                 w_local_get(b, 0); w_i32_load(b, 0); w_call(b, rt.fn_gc_mark);

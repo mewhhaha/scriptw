@@ -17,7 +17,42 @@ HOOK = r"""
 let stats;
 // Compare the complete owner maps by address. Equal pointers alone
 // cannot prove that the headers between boundaries are unchanged.
-let lastIndex, lookups = 0;
+let lastIndex, lookups = 0, source;
+const kinds = [null, "caller", "spills", "globals", "old", "heap", "ephemerons"];
+// Replay accepted offsets while the heap still has exactly the layout
+// used by the marker. Never infer pointer provenance from alignment.
+const offsets = [], sources = [];
+function pointerActivity(c, words, entries) {
+  const totals = {};
+  const recent = new Set(), cache = new Uint32Array(64);
+  let last = -1, prev = -1;
+  for (let i=0; i<offsets.length; i++) {
+    const off = offsets[i], ptr = c.base + off;
+    if (!sources[i] || off >= c.end - c.base) throw new Error("Invalid mark lookup");
+    const t = totals[sources[i]] ??= {calls:0, reads:0, starts:0, startReads:0,
+      headers:0, same:0, sameReads:0, exact:0, repeats:0, hits64:0, hitReads64:0};
+    t.calls++;
+    let p = entries[Math.floor(off/slotBytes)], reads = 1;
+    while (p + (words[p/4] & ~7) <= ptr) {
+      p += words[p/4] & ~7;
+      reads++;
+    }
+    t.reads += reads;
+    if (ptr === p) t.headers++;
+    if (ptr === p+8) { t.starts++; t.startReads += reads; }
+    if (ptr === prev) t.exact++;
+    if (p === last) { t.same++; t.sameReads += reads; }
+    if (recent.has(p)) t.repeats++;
+    const slot = ((ptr >>> 3) ^ (ptr >>> 9)) & 63;
+    if (cache[slot] === ptr) { t.hits64++; t.hitReads64 += reads; }
+    cache[slot] = ptr;
+    recent.add(p);
+    last = p;
+    prev = ptr;
+  }
+  offsets.length = sources.length = 0;
+  return totals;
+}
 const groupSlots = 4096 / slotBytes;
 const touched = new Set();
 function indexActivity(c, words, entries) {
@@ -48,6 +83,7 @@ function indexActivity(c, words, entries) {
       start += 4096;
     }
   }
+  c.pointers = pointerActivity(c, words, entries);
   lastIndex = {base:c.base, entries};
   touched.clear();
   lookups = 0;
@@ -56,7 +92,14 @@ function record(x) {
   if (!stats) return 0n;
   const type = Number(x >> 32n), n = Number(x & 0xffffffffn);
   if (type === 43) { stats.collections.at(-1).index.headerReads = n; return 0n; }
-  if (type === 42) { lookups++; touched.add(Math.floor(n/slotBytes)); return 0n; }
+  if (type === 44) { source = kinds[n]; return 0n; }
+  if (type === 42) {
+    offsets.push(n);
+    sources.push(source);
+    lookups++;
+    touched.add(Math.floor(n/slotBytes));
+    return 0n;
+  }
   if (type === 41) {
     const c = stats.collections.at(-1);
     c.pinStores = n;
@@ -170,6 +213,32 @@ def trace_allocator(body, raw, probe):
     return body
 
 
+def trace_mark_sources(body, mark, probe):
+    # Both the old prefix and traced objects use gc_scan_words. The
+    # worklist pop separates their call sites in the generated collector.
+    pop = re.search(r"global\.get \d+\s+local\.tee 0\s+i32\.const 1\s+i32\.eq\b", body)
+    if not pop:
+        raise ValueError("Missing GC worklist pop")
+
+    def origin(match):
+        prev = body[max(0, match.start() - 100) : match.start()].rstrip()
+        if prev.endswith("local.get 0"):
+            kind = 1
+        elif prev.endswith("i32.load"):
+            kind = 2
+        elif re.search(r"global\.get \d+(?:\s+i32\.wrap_i64)?$", prev):
+            kind = 3
+        elif prev.endswith("local.get 4"):
+            kind = 4 if match.start() < pop.start() else 5
+        elif prev.endswith("i32.load offset=8"):
+            kind = 6
+        else:
+            raise ValueError("Unknown GC mark source")
+        return probe(44, f"i32.const {kind}") + match[0]
+
+    return re.sub(rf"\bcall {mark}\b", origin, body)
+
+
 def instrument(path, symbols, lifetimes=False, index=False, tagged=True):
     wat = run("wasm2wat", path).decode()
     err = int(re.search(r'\(import "scriptw" "stderr" \(func \(;(\d+);\)', wat)[1])
@@ -269,6 +338,7 @@ def instrument(path, symbols, lifetimes=False, index=False, tagged=True):
                     probe(41, "global.get $pins") + "i32.const 0 global.set $pins "
                 )
             if index:
+                before = trace_mark_sources(before, symbols["gc_mark"], probe)
                 prefix += (
                     probe(43, "global.get $scans") + "i32.const 0 global.set $scans "
                 )
@@ -323,7 +393,7 @@ def main():
     parser.add_argument(
         "--index",
         action="store_true",
-        help="Track mark lookups and compare consecutive GC indexes",
+        help="Profile pointer sources, repeats and consecutive GC indexes",
     )
     parser.add_argument(
         "--index-step",

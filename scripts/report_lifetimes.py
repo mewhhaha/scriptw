@@ -31,6 +31,31 @@ def check(trace, control, worker):
             raise ValueError("Independent allocation counters disagree")
 
 
+def report_pointers(collections):
+    sources = defaultdict(Counter)
+    for c in collections:
+        rows = c["pointers"]
+        if sum(t["calls"] for t in rows.values()) != c["index"]["lookups"]:
+            raise ValueError("Pointer replay disagrees with mark lookup count")
+        for name, counts in rows.items():
+            sources[name].update(counts)
+    total = sum(sources.values(), Counter())
+    print(
+        "Index source     Lookups   Search reads    Headers    Payload starts   Other"
+    )
+    for name, row in [*sorted(sources.items()), ("All", total)]:
+        other = row["calls"] - row["headers"] - row["starts"]
+        print(
+            f"{name:12} {row['calls']:11,} {row['reads']:14,} {row['headers']:10,} {row['starts']:17,} {other:9,}"
+        )
+    print(
+        f"{total['repeats']:,} repeated owners within a collection   {total['same']:,} consecutive   {total['exact']:,} identical consecutive pointers"
+    )
+    print(
+        f"Simulated 64-slot cache   {total['hits64']:,} exact hits   {total['hitReads64']:,} search reads avoided"
+    )
+
+
 def report(trace):
     rows = [r["stats"] for r in trace["rows"]]
     if len(rows) < 3 or len(rows) % 2 != 1:
@@ -121,6 +146,8 @@ def report(trace):
         print(
             f"{index['stableGroups']:,}/{index['groups']:,} full 4 KiB groups had identical index pointers   {index['stableBlocks']:,}/{blocks:,} block starts in those groups"
         )
+    if collections and all("pointers" in c for c in collections):
+        report_pointers(collections)
     swept = sum(c["swept"] for c in collections)
     if swept:
         if all("headerReads" in c for c in collections):
