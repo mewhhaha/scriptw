@@ -2891,10 +2891,19 @@ fn cg_effect_symbols(rt: const RtPlan&, ir: const IrModule&) {
     for argc in rt.call_adapters.len {
         if rt.call_adapters[argc] >= 0 { format(out, ",\"call_adapter.", argc, "\":", rt.call_adapters[argc]); }
     }
-    let families: const u8[:][5] = ["objects", "arrays", "strings", "json", "buffers"];
-    for i in rt.builtin_groups.len {
-        format(out, ",\"builtin.", families[i], "\":", rt.builtin_groups[i]);
-    }
+    out.append(rt.builtin_symbols[..]);
+    format(out, ",\"box_f64\":", rt.fn_box_f64, ",\"typeof\":", rt.fn_typeof);
+    format(out, ",\"eq\":", rt.fn_eq, ",\"in\":", rt.fn_in);
+    format(out, ",\"instanceof\":", rt.fn_instanceof, ",\"ordinary_instanceof\":", rt.fn_ordinary_instanceof);
+    format(out, ",\"collection_hash\":", rt.fn_collection_hash, ",\"encode_point\":", rt.fn_encode_point);
+    format(out, ",\"utf8_encode\":", rt.fn_utf8_encode, ",\"utf8_decode\":", rt.fn_utf8_decode);
+    format(out, ",\"typed_index\":", rt.fn_typed_index, ",\"typed_length\":", rt.fn_typed_length);
+    format(out, ",\"own_attributes\":", rt.fn_own_attributes, ",\"index_key\":", rt.fn_index_key);
+    format(out, ",\"enum_next\":", rt.fn_enum_next, ",\"prop_scan\":", rt.fn_prop_scan);
+    format(out, ",\"new\":", rt.fn_new, ",\"promise_static\":", rt.fn_promise_static);
+    format(out, ",\"rx_units\":", rt.fn_rx_units, ",\"rx_compile\":", rt.fn_rx_compile);
+    format(out, ",\"rx_atom\":", rt.fn_rx_atom, ",\"rx_run\":", rt.fn_rx_run);
+    format(out, ",\"regex_replace\":", rt.fn_regex_replace, ",\"regex_exec\":", rt.fn_regex_exec);
     // Use the same function IDs as dump-ir. A fast entry, generic entry
     // and shared call guard can all have separate native address ranges.
     for i in ir.funcs.len {
@@ -3830,7 +3839,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
         emit_collator(wm, rt, m);
         emit_number_format(wm, rt, m);
     }
-    emit_rt_call_builtin(wm, rt, m);
+    emit_rt_call_builtin(wm, rt, m, ir.explain);
 
     cg_record_shapes(wm, rt, m, ir);
     // 8. Emit all compiled JavaScript functions (fast-entry + generic wrapper when eligible).

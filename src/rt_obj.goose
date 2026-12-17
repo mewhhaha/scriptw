@@ -1199,6 +1199,7 @@ fn emit_rt_prop_find_own(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_touch_module(b, wm, rt, m, 0, 1);
     w_expand_record(b, rt, 0);
     let scan = emit_prop_scan(wm, rt);
+    rt.fn_prop_scan = scan;
     w_local_get(b, 0); w_i32_load(b, 12); w_local_tee(b, 2); w_i32_eqz(b);
     w_if(b, WT_VOID); w_i32_const(b, 0); w_return(b); w_end(b);
     // Cache the location (including absence), never a value. Entries

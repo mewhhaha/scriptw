@@ -92,6 +92,18 @@ def counters(dest, workerd, chunks, expected, paths, targets):
     return rows
 
 
+def function_names(compiler, sources, entry, symbols):
+    # Lowering assigns IDs before codegen partitions the Wasm definitions.
+    flags = [item for source in sources for item in ("--preload", source)]
+    dump = run(compiler, "dump-ir", *flags, entry)
+    names = {int(i): name.decode(errors="replace") for name, i in
+             re.findall(rb"^func \$(.*?) \(id=(\d+) arity=", dump, re.M)}
+    ids = {int(k[3:]) for k in symbols if k.startswith("js.")}
+    if set(names) != ids:
+        raise ValueError("IR function IDs do not match the compiled program")
+    return names
+
+
 def profile(args, work):
     dd = args.dd.resolve()
     worker = dd / "examples/vite-react-router-rsc/dist/vite-react-router-rsc/worker.js"
@@ -104,6 +116,7 @@ def profile(args, work):
     runtime, = [r for line in explain.read_text().splitlines()
                 if (r := json.loads(line))["scope"] == "runtime"]
     symbols = {i: k for k, i in runtime["symbols"].items() if i >= 0}
+    names = function_names(compiler, sources, work / "lazy.mjs", runtime["symbols"])
     dest = work / "split"
     paths = {f.stem: f for f in dest.rglob("*.wasm")}
     chunks = {int(k) for k in paths if k != "app"}
@@ -126,18 +139,21 @@ def profile(args, work):
     for mod, i in sorted(targets):
         name = f"{mod}#{i}"
         index = i if mod == "app" else runtime["chunk_first"][mod] + i - min(sizes[mod])
+        symbol = symbols.get(index)
+        js = re.fullmatch(r"(?:js|js_fast|guard)\.(\d+)", symbol or "")
+        source = names[int(js[1])] if js else None
         calls = [r.get(name, 0) for r in rows]
         events = [t.get((mod, i), []) for t in traces]
         times = [sum(us for us, _ in trial) for trial in events]
-        functions.append(dict(name=name, symbol=symbols.get(index), bytes=sizes[mod][i],
+        functions.append(dict(name=name, symbol=symbol, source=source, bytes=sizes[mod][i],
                               events=events, median_us=median(times), calls=calls))
     functions.sort(key=lambda f: -f["median_us"])
-    print("module#id  symbol                   median us   bytes    init   early  later Flight   later HTML")
+    print("module#id  symbol                   median us   bytes    init   early  later Flight   later HTML  JS name")
     for f in functions[:20]:
         calls = f["calls"]
         later = calls[1+2*args.early:]
         print(f"{f['name']:10} {f['symbol'] or '-':24} {f['median_us']:9g} {f['bytes']:7} "
-              f"{calls[0]:7} {sum(calls[1:1+2*args.early]):7} {sum(later[::2]):13} {sum(later[1::2]):12}")
+              f"{calls[0]:7} {sum(calls[1:1+2*args.early]):7} {sum(later[::2]):13} {sum(later[1::2]):12}  {f['source'] or ''}")
     return dict(files=files, compiler=run(compiler, "version").decode().strip(),
                 workerd=run(workerd, "--version").decode().strip(), cpus=sorted(os.sched_getaffinity(0)),
                 pairs=args.pairs, early=args.early, trials=args.trials, functions=functions)

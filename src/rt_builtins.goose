@@ -2055,7 +2055,7 @@ fn emit_array_iterator_methods(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Mod
         w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Invalid typed array"); w_end(b);
         w_local_get(b, 0); w_i32_const(b, BI_TARR_VALUES - BI_ARR_VALUES); w_i32_sub(b); w_local_set(b, 0);
     w_end(b);
-    emit_iterator_methods(b, wm, rt, m);
+    if !rt.extended_globals { emit_iterator_methods(b, wm, rt, m); }
     w_bi_case(b, BI_ITER_SELF); w_local_get(b, 1); w_return(b); w_end(b);
     w_local_get(b, 0); w_i32_const(b, BI_ARR_VALUES); w_i32_sub(b); w_i32_const(b, 2); w_i32_le_u(b);
     w_if(b, WT_VOID);
@@ -2521,10 +2521,35 @@ fn w_builtin_tail(b: u8[>..]&, target: i64) {
     w_return_call(b, target);
 }
 
-fn finish_builtin_group(b: u8[>..]&, wm: WasmModule&, current: i64, next: i64) {
-    w_builtin_tail(b, next);
-    wm_set_func_body(wm, current, 10, 6, 3, b[..]);
-    b.clear();
+// A group is a sequence of complete cases. Start a new body only at
+// boundaries with no live locals. Unlisted IDs enter the first body and
+// retain the original ordered search, including optional and host builtins.
+root struct BuiltinDispatch {
+    functions: i64[>..] = [],
+    compact: i64[>..] = [],
+    routes: i64[>..] = [],
+    explain: bool = false,
+}
+
+fn builtin_group(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, plan: BuiltinDispatch&, name: const u8[:]) {
+    let next = if rt.extended_globals { wm_reserve_func(wm, rt.ty_builtin) }
+               else { plan.compact[plan.functions.len] };
+    if plan.functions.len > 0 {
+        w_builtin_tail(b, next);
+        wm_set_func_body(wm, plan.functions[plan.functions.len-1], 10, 6, 3, b[..]);
+        b.clear();
+    }
+    plan.functions.push(next);
+    if plan.explain && next != rt.fn_call_builtin { format(rt.builtin_symbols, ",\"builtin.", name, "\":", next); }
+}
+
+fn builtin_id(plan: BuiltinDispatch&, id: i64) {
+    if plan.routes.len > 0 { plan.routes[id] = plan.functions.len-1; }
+}
+
+fn builtin_range(plan: BuiltinDispatch&, first: i64, last: i64) {
+    if plan.routes.len == 0 { return; }
+    for i in last-first+1 { plan.routes[first+i] = plan.functions.len-1; }
 }
 
 // A compact record contains only enumerable string keys. Return a
@@ -2637,7 +2662,7 @@ fn emit_json_builtins(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_end(b);
 }
 
-fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
+fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&, explain: bool) {
     emit_array_helpers(wm, rt, m);
     var b: u8[>..] = [];
     // params: 0=bi, 1=this_val, 2=argv, 3=argc, 4=new_target
@@ -2645,27 +2670,24 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     // locals i64: 15=v0, 16=v1, 17=v2, 18=acc, 19=out, 20=item
     // locals f64: 21=x, 22=y, 23=z
 
-    let objects = wm_reserve_func(wm, rt.ty_builtin);
-    let arrays = wm_reserve_func(wm, rt.ty_builtin);
-    let strings = wm_reserve_func(wm, rt.ty_builtin);
-    let json = wm_reserve_func(wm, rt.ty_builtin);
-    let buffers = wm_reserve_func(wm, rt.ty_builtin);
-
-    rt.builtin_groups.push(objects); rt.builtin_groups.push(arrays);
-    rt.builtin_groups.push(strings); rt.builtin_groups.push(json); rt.builtin_groups.push(buffers);
-
-    // Only the extended runtime has enough families to justify a jump table.
+    var plan = BuiltinDispatch { explain: explain };
     if rt.extended_globals {
-        builtin_dispatch_table(b, objects, arrays, strings, json, buffers);
+        plan.routes.resize(BI_MODULE_TAG + 1, 0);
     } else {
+        // Keep the compact runtime's five tail targets and inline the
+        // three common range checks in its first body.
+        plan.compact.push(rt.fn_call_builtin);
+        for _ in 5 { plan.compact.push(wm_reserve_func(wm, rt.ty_builtin)); }
         rx_between(b, 0, BI_ARR_CTOR, BI_ARR_TO_STRING);
-        w_if(b, WT_VOID); w_builtin_tail(b, arrays); w_end(b);
+        w_if(b, WT_VOID); w_builtin_tail(b, plan.compact[2]); w_end(b);
         rx_between(b, 0, BI_STR_CTOR, BI_STR_CONCAT);
-        w_if(b, WT_VOID); w_builtin_tail(b, strings); w_end(b);
+        w_if(b, WT_VOID); w_builtin_tail(b, plan.compact[3]); w_end(b);
         rx_between(b, 0, BI_JSON_STRINGIFY, BI_JSON_IS_RAW);
-        w_if(b, WT_VOID); w_builtin_tail(b, json); w_end(b);
+        w_if(b, WT_VOID); w_builtin_tail(b, plan.compact[4]); w_end(b);
     }
+    builtin_group(b, wm, rt, plan, "globals");
     if rt.utf8 { emit_utf8_methods(b, wm, rt, m); }
+    if rt.extended_globals && rt.utf8 { builtin_group(b, wm, rt, plan, "host"); }
     foreign_dispatch(b, wm, rt, m);
     if rt.extended_globals {
         w_local_get(b, 0); w_i32_const(b, BI_ATOMIC_ADD); w_i32_sub(b); w_i32_const(b, BI_ATOMIC_TICK - BI_ATOMIC_ADD); w_i32_le_u(b);
@@ -2802,6 +2824,12 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_i64_const(b, JS_UNDEF); w_return(b);
     w_end(b);
 
+    if rt.extended_globals {
+        builtin_group(b, wm, rt, plan, "numbers");
+        builtin_range(plan, BI_IS_NAN, BI_IS_FINITE);
+        builtin_id(plan, BI_PARSE_FLOAT);
+        builtin_id(plan, BI_PARSE_INT);
+    }
     // ---- Global numeric helpers: isNaN, isFinite, parseInt, parseFloat ----
     w_bi_case(b, BI_IS_NAN);
         w_bi_arg(b, 0); w_call(b, rt.fn_to_num); w_local_tee(b, 21); w_local_get(b, 21); w_f64_ne(b);
@@ -2945,6 +2973,12 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_call(b, rt.fn_box_f64); w_return(b);
     w_end(b);
 
+    if rt.extended_globals {
+        builtin_group(b, wm, rt, plan, "math");
+        builtin_range(plan, BI_MATH_ABS, BI_MATH_SQRT);
+        builtin_id(plan, BI_MATH_POW);
+        builtin_range(plan, BI_MATH_SIN, BI_MATH_HYPOT);
+    }
     if rt.math_global {
         // ---- Math methods ----
         math_sum(b, wm, rt, m);
@@ -3055,6 +3089,11 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_else(b); w_local_get(b, 21); w_f64_sqrt(b); w_local_get(b, 23); w_f64_mul(b); w_end(b);
             math_return(b, rt);
         w_end(b);
+        if rt.extended_globals {
+            builtin_group(b, wm, rt, plan, "math_scalar");
+            builtin_range(plan, BI_MATH_MIN, BI_MATH_FROUND);
+            builtin_id(plan, BI_MATH_RANDOM);
+        }
         w_bi_case(b, BI_MATH_MIN);
             w_f64_const(b, 1.0 / 0.0); w_local_set(b, 21);
             w_i32_const(b, 0); w_local_set(b, 5);
@@ -3111,7 +3150,11 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_end(b);
     }
 
-    finish_builtin_group(b, wm, rt.fn_call_builtin, objects);
+    builtin_group(b, wm, rt, plan, "objects");
+    builtin_range(plan, BI_OBJ_CTOR, BI_OBJ_CREATE);
+    builtin_id(plan, BI_OBJ_GET_PROTO);
+    builtin_id(plan, BI_OBJ_SET_PROTO);
+    builtin_id(plan, BI_REFLECT_SET_PROTO);
     // ---- Object static & prototype methods ----
     w_bi_case(b, BI_OBJ_CTOR);
         w_has_tag_local(b, 4, TAG_FN);
@@ -3422,6 +3465,13 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_end(b);
         w_i64_const(b, JS_TRUE); w_local_get(b, 15); w_local_get(b, 14); w_select(b); w_return(b);
     w_end(b);
+
+    if rt.extended_globals {
+        builtin_group(b, wm, rt, plan, "define");
+        builtin_id(plan, BI_OBJ_DEFINE_PROP);
+        builtin_id(plan, BI_OBJ_DEFINE_PROPS);
+        builtin_id(plan, BI_REFLECT_DEF_PROP);
+    }
     w_local_get(b, 0); w_i32_const(b, BI_OBJ_DEFINE_PROP); w_i32_eq(b);
     w_local_get(b, 0); w_i32_const(b, BI_REFLECT_DEF_PROP); w_i32_eq(b); w_i32_or(b);
     w_if(b, WT_VOID);
@@ -3671,6 +3721,13 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_end(b); w_end(b);
         w_local_get(b, 15); w_return(b);
     w_end(b);
+
+    if rt.extended_globals {
+        builtin_group(b, wm, rt, plan, "descriptors");
+        builtin_range(plan, BI_OBJ_GET_OWN_DESC, BI_OBJ_GET_OWN_NAMES);
+        builtin_id(plan, BI_OBJ_GET_OWN_DESCS);
+        builtin_id(plan, BI_OBJ_GET_OWN_SYMS);
+    }
     w_bi_case(b, BI_OBJ_GET_OWN_DESC);
         w_bi_arg(b, 0); w_local_set(b, 15);
         w_bi_arg(b, 1); w_local_set(b, 16);
@@ -3966,6 +4023,12 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 12); w_if(b, WT_VOID); w_local_get(b, 19); w_call(b, rt.fn_order_keys); w_return(b); w_end(b);
         w_local_get(b, 19); w_return(b);
     w_end(b);
+
+    if rt.extended_globals {
+        builtin_group(b, wm, rt, plan, "integrity");
+        builtin_range(plan, BI_OBJ_SEAL, BI_OBJ_IS_EXTENSIBLE);
+        builtin_id(plan, BI_REFLECT_PREV_EXT);
+    }
     w_bi_case(b, BI_OBJ_SEAL);
         w_bi_arg(b, 0); w_local_set(b, 15);
         w_is_objlike_local(b, 15);
@@ -4127,6 +4190,11 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_i32_const(b, PDF_ENUM); w_i32_and(b);
         w_if(b, WT_I64); w_i64_const(b, JS_TRUE); w_else(b); w_i64_const(b, JS_FALSE); w_end(b); w_return(b);
     w_end(b);
+
+    if rt.extended_globals {
+        builtin_group(b, wm, rt, plan, "own");
+        builtin_range(plan, BI_OBJ_HAS_OWN, BI_OBJ_PROTO_VALUE_OF);
+    }
     w_typed_match(b, BI_OBJ_HAS_OWN); w_typed_match(b, BI_OBJ_PROTO_HAS_OWN); w_i32_or(b);
     w_if(b, WT_VOID);
         w_typed_match(b, BI_OBJ_HAS_OWN);
@@ -4242,19 +4310,38 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_builtin_one(b, rt, BI_OBJ_CTOR, 1, 11); w_return(b);
     w_end(b);
 
-    finish_builtin_group(b, wm, objects, arrays);
+    builtin_group(b, wm, rt, plan, "generators");
+    builtin_range(plan, BI_GEN_NEXT, BI_GEN_THROW);
+    builtin_range(plan, BI_ASYNC_GEN_NEXT, BI_ASYNC_START);
     // ---- Array constructors & prototype methods ----
     if rt.generators {
         emit_generator_methods(b, wm, rt, m);
         emit_async_generator_methods(b, wm, rt, m);
     }
     emit_async_from_sync(b, wm, rt, m);
+    if rt.extended_globals {
+        builtin_group(b, wm, rt, plan, "iterator_helpers");
+        builtin_range(plan, BI_IT_CTOR, BI_IT_ZIP_KEYED);
+    }
+    if rt.extended_globals { emit_iterator_methods(b, wm, rt, m); }
+    if rt.extended_globals {
+        builtin_group(b, wm, rt, plan, "iterators");
+        builtin_range(plan, BI_ARR_VALUES, BI_TARR_ENTRIES);
+        builtin_range(plan, BI_MAP_ENTRIES, BI_MAP_VALUES);
+        builtin_id(plan, BI_SET_VALUES);
+        builtin_range(plan, BI_MAP_ITER_NEXT, BI_SET_ENTRIES);
+    }
     emit_array_iterator_methods(b, wm, rt, m);
     if rt.collections {
         emit_collection_iterator(b, wm, rt, m, false);
         emit_collection_iterator(b, wm, rt, m, true);
     }
     emit_string_iterator(b, wm, rt, m);
+
+    if rt.extended_globals {
+        builtin_group(b, wm, rt, plan, "arrays");
+        builtin_range(plan, BI_ARR_CTOR, BI_ARR_OF);
+    }
     w_bi_case(b, BI_ARR_CTOR);
         w_builtin_proto(b, wm, rt, m, rt.g_arr_proto); w_local_set(b, 10);
         w_local_get(b, 3); w_i32_const(b, 1); w_i32_eq(b);
@@ -4327,9 +4414,22 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_call(b, rt.fn_from); w_return(b);
         w_end(b);
     }
+
+    if rt.extended_globals {
+        builtin_group(b, wm, rt, plan, "mutation");
+        builtin_range(plan, BI_ARR_PUSH, BI_ARR_CONCAT);
+        builtin_range(plan, BI_ARR_WITH, BI_ARR_TO_SPLICED);
+    }
     emit_array_mutations(b, wm, rt, m);
     emit_array_copy(b, wm, rt, m);
     emit_array_concat(b, wm, rt, m);
+
+    if rt.extended_globals {
+        builtin_group(b, wm, rt, plan, "join");
+        builtin_id(plan, BI_ARR_JOIN);
+        builtin_id(plan, BI_ARR_TO_STRING);
+        builtin_range(plan, BI_TARR_JOIN, BI_OBJ_LOCALE);
+    }
     w_typed_match(b, BI_ARR_JOIN); w_typed_match(b, BI_ARR_LOCALE); w_i32_or(b);
     w_typed_match(b, BI_TARR_JOIN); w_typed_match(b, BI_TARR_LOCALE); w_i32_or(b); w_local_tee(b, 13); w_i32_or(b);
     w_if(b, WT_VOID);
@@ -4394,14 +4494,38 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_i32_const(b, BI_OBJ_PROTO_TO_STRING); w_local_get(b, 1); w_local_get(b, 2); w_i32_const(b, 0);
         w_i64_const(b, JS_UNDEF); w_call(b, rt.fn_call_builtin); w_return(b);
     w_end(b);
+
+    if rt.extended_globals {
+        builtin_group(b, wm, rt, plan, "search");
+        builtin_range(plan, BI_ARR_INDEX_OF, BI_ARR_REVERSE);
+        builtin_id(plan, BI_ARR_AT);
+    }
     emit_array_search(b, wm, rt, m);
     emit_array_reverse(b, wm, rt, m);
+
+    if rt.extended_globals {
+        builtin_group(b, wm, rt, plan, "sort");
+        builtin_range(plan, BI_ARR_SORT, BI_ARR_FILL);
+        builtin_id(plan, BI_ARR_COPY_WITHIN);
+        builtin_id(plan, BI_ARR_TO_SORTED);
+        builtin_range(plan, BI_TARR_SORT, BI_TARR_TO_SORTED);
+    }
     emit_indexed_sort(b, wm, rt, m);
     emit_array_move(b, wm, rt, m);
+
+    if rt.extended_globals {
+        builtin_group(b, wm, rt, plan, "callbacks");
+        builtin_range(plan, BI_ARR_MAP, BI_ARR_FLAT_MAP);
+        builtin_range(plan, BI_ARR_FIND_LAST, BI_ARR_FIND_LAST_INDEX);
+    }
     emit_array_callbacks(b, wm, rt, m);
     emit_array_flatten(b, wm, rt, m);
 
-    finish_builtin_group(b, wm, arrays, strings);
+    builtin_group(b, wm, rt, plan, "strings");
+    builtin_range(plan, BI_STR_CTOR, BI_STR_CHAR_CODE_AT);
+    builtin_id(plan, BI_STR_AT);
+    builtin_id(plan, BI_STR_TO_STRING);
+    builtin_id(plan, BI_STR_CODE_POINT_AT);
     // ---- String constructors & prototype methods ----
     w_bi_case(b, BI_STR_TO_STRING);
         w_has_tag_local(b, 1, TAG_STR);
@@ -4504,6 +4628,14 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_if(b, WT_VOID); w_unit_string(b, rt, 13); w_return(b); w_end(b);
         w_local_get(b, 13); w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64); w_return(b);
     w_end(b);
+
+    if rt.extended_globals {
+        builtin_group(b, wm, rt, plan, "text");
+        builtin_range(plan, BI_STR_SLICE, BI_STR_SEARCH);
+        builtin_id(plan, BI_STR_CONCAT);
+        builtin_id(plan, BI_REGEX_CTOR);
+        builtin_range(plan, BI_REGEX_SPLIT, BI_REGEX_REPLACE);
+    }
     string_raw(b, wm, rt, m);
     string_well_formed(b, wm, rt, m);
     string_slices(b, wm, rt, m);
@@ -4552,6 +4684,11 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 18); w_return(b);
     w_end(b);
 
+    if rt.extended_globals {
+        builtin_group(b, wm, rt, plan, "conversion");
+        builtin_range(plan, BI_NUM_CTOR, BI_NUM_TO_EXPONENTIAL);
+        builtin_id(plan, BI_NUM_LOCALE);
+    }
     // ---- Number / Boolean / Function / Error ----
     w_bi_case(b, BI_NUM_CTOR);
         w_local_get(b, 3); w_i32_eqz(b);
@@ -4688,6 +4825,12 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_end(b);
 
     // Function.prototype.call / apply / bind / toString
+
+    if rt.extended_globals {
+        builtin_group(b, wm, rt, plan, "functions");
+        builtin_range(plan, BI_FN_CALL, BI_FN_TO_STRING);
+        builtin_range(plan, BI_MODULE_JOB, BI_MODULE_TAG);
+    }
     w_bi_case(b, BI_FN_CALL);
         w_bi_arg(b, 0); w_local_set(b, 15); // thisArg
         w_local_get(b, 1); w_local_get(b, 15);
@@ -4803,11 +4946,22 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_get(b, 1); w_i32_wrap_i64(b); w_i64_load(b, 0); w_return(b);
         w_end(b);
     }
+    if rt.extended_globals {
+        builtin_group(b, wm, rt, plan, "errors");
+        builtin_range(plan, BI_ERR_CTOR, BI_ERR_TO_STRING);
+    }
     error_builtins(b, wm, rt, m);
 
-    finish_builtin_group(b, wm, strings, json);
+    builtin_group(b, wm, rt, plan, "json");
+    builtin_range(plan, BI_JSON_STRINGIFY, BI_JSON_IS_RAW);
     if rt.fn_json_parse >= 0 { emit_json_builtins(b, wm, rt, m); }
 
+    if rt.extended_globals {
+        builtin_group(b, wm, rt, plan, "collections");
+        builtin_range(plan, BI_MAP_CTOR, BI_MAP_FOR_EACH);
+        builtin_range(plan, BI_SET_CTOR, BI_SET_FOR_EACH);
+        builtin_range(plan, BI_WEAK_MAP_CTOR, BI_SET_DISJOINT);
+    }
     emit_group_by(b, wm, rt, m);
     emit_collection_hash(wm, rt);
     if rt.collections {
@@ -4816,6 +4970,14 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         emit_collection_methods(b, wm, rt, m);
     }
 
+    if rt.extended_globals {
+        builtin_group(b, wm, rt, plan, "symbols");
+        builtin_id(plan, BI_SPECIES);
+        builtin_range(plan, BI_SYM_CTOR, BI_SYM_FOR);
+        builtin_id(plan, BI_BIGINT_CTOR);
+        builtin_range(plan, BI_BIGINT_AS_INT, BI_BIGINT_LOCALE);
+        builtin_range(plan, BI_SYM_KEY_FOR, BI_SYM_DESC);
+    }
     // ---- Symbol & BigInt & RegExp ----
     w_bi_case(b, BI_SPECIES); w_local_get(b, 1); w_return(b); w_end(b);
     w_bi_case(b, BI_SYM_CTOR);
@@ -4926,6 +5088,13 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_end(b);
         w_big_ptr(b, 15); w_local_get(b, 12); w_call(b, rt.fn_bigint_to_str); w_return(b);
     w_end(b);
+
+    if rt.extended_globals {
+        builtin_group(b, wm, rt, plan, "regex");
+        builtin_range(plan, BI_REGEX_TEST, BI_REGEX_EXEC);
+        builtin_range(plan, BI_REGEX_FLAGS, BI_REGEX_SEARCH);
+        builtin_id(plan, BI_REGEX_TO_STR);
+    }
     if rt.regex {
         rx_between(b, 0, BI_REGEX_FLAGS, BI_REGEX_FLAG + 7);
         w_if(b, WT_VOID); w_regex_accessors(b, wm, rt, m); w_end(b);
@@ -4948,6 +5117,14 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_if(b, WT_VOID); w_regex_match_search(b, wm, rt, m); w_end(b);
     }
 
+    if rt.extended_globals {
+        builtin_group(b, wm, rt, plan, "promises");
+        builtin_range(plan, BI_PROMISE_CTOR, BI_PROMISE_ALL_SETTLED);
+        builtin_range(plan, BI_PROMISE_RESOLVE_CB, BI_PROMISE_REJECT_CB);
+        builtin_id(plan, BI_PROMISE_THENABLE);
+        builtin_range(plan, BI_PROMISE_ANY, BI_FINALLY_THROW);
+        builtin_id(plan, BI_DATE_NOW);
+    }
     if rt.promises {
         // ---- Promise ----
         w_local_get(b, 0); w_i32_const(b, BI_PROMISE_RESOLVE); w_i32_sub(b);
@@ -5068,8 +5245,10 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_call(b, rt.fn_date); w_return(b);
         w_end(b);
     }
-    finish_builtin_group(b, wm, json, buffers);
 
+    builtin_group(b, wm, rt, plan, "buffers");
+    builtin_id(plan, BI_ABUF_CTOR);
+    builtin_range(plan, BI_ABUF_LENGTH, BI_ABUF_SLICE_IMMUTABLE);
     if rt.extended_globals {
         // ---- ArrayBuffer & TypedArrays ----
         emit_buffer_methods(b, wm, rt, m);
@@ -5091,6 +5270,8 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_collection_brand(b, wm, rt, m, OK_WEAK_REF);
             w_local_get(b, 9); w_i64_load(b, 32); w_return(b);
         w_end(b);
+        builtin_group(b, wm, rt, plan, "typed_ctor");
+        builtin_range(plan, BI_TARR_CTOR_BASE, BI_TARR_TAG);
         w_bi_case(b, BI_TARR_ABSTRACT); w_type_error(b, wm, rt, m, "TypedArray is abstract"); w_end(b);
         w_bi_case(b, BI_TARR_TAG);
             w_has_tag_local(b, 1, TAG_OBJ);
@@ -5202,6 +5383,8 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_end(b);
             w_local_get(b, 19); w_return(b);
         w_end(b);
+        builtin_group(b, wm, rt, plan, "views");
+        builtin_range(plan, BI_TARR_LENGTH, BI_TARR_BUFFER);
         w_local_get(b, 0); w_i32_const(b, BI_TARR_LENGTH); w_i32_sub(b); w_i32_const(b, 3); w_i32_le_u(b);
         w_if(b, WT_VOID);
             buffer_brand(b, wm, rt, m, 1, 9, OK_TARR);
@@ -5215,11 +5398,20 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_end(b);
             w_local_get(b, 8); buffer_result(b, rt);
         w_end(b);
+        builtin_group(b, wm, rt, plan, "writes");
+        builtin_range(plan, BI_TARR_FILL, BI_TARR_SET);
         emit_typed_writes(b, wm, rt, m);
+        builtin_group(b, wm, rt, plan, "typed");
+        builtin_id(plan, BI_TARR_SLICE);
+        builtin_id(plan, BI_TARR_SUBARRAY);
+        builtin_range(plan, BI_TARR_FROM, BI_TARR_TO_REVERSED);
+        builtin_range(plan, BI_TARR_MAP, BI_TARR_REDUCE_RIGHT);
         emit_typed_slice(b, wm, rt, m);
         emit_typed_factories(b, wm, rt, m);
         emit_typed_copy(b, wm, rt, m);
         emit_typed_callbacks(b, wm, rt, m);
+        builtin_group(b, wm, rt, plan, "typed_search");
+        builtin_range(plan, BI_TARR_AT, BI_TARR_REVERSE);
         emit_typed_search(b, wm, rt, m);
         emit_typed_reorder(b, wm, rt, m);
     }
@@ -5231,6 +5423,14 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 15); w_i32_wrap_i64(b); w_local_get(b, 0); w_call(b, rt.fn_uri); w_return(b);
     w_end(b);
 
+    if rt.extended_globals {
+        builtin_group(b, wm, rt, plan, "reflect");
+        builtin_range(plan, BI_PROXY_CTOR, BI_REFLECT_GET_DESC);
+        builtin_id(plan, BI_REFLECT_GET_PROTO);
+        builtin_id(plan, BI_REFLECT_IS_EXT);
+        builtin_range(plan, BI_REFLECT_APPLY, BI_REFLECT_CONSTRUCT);
+        builtin_id(plan, BI_FN_APPLY);
+    }
     if rt.extended_globals {
         // ---- Proxy & Reflect ----
         w_bi_case(b, BI_PROXY_CTOR);
@@ -5530,7 +5730,16 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_end(b);
 
     w_i64_const(b, JS_UNDEF);
-    wm_set_func_body(wm, buffers, 10, 6, 3, b[..]);
+    wm_set_func_body(wm, plan.functions[plan.functions.len-1], 10, 6, 3, b[..]);
+    b.clear();
+    if rt.extended_globals {
+        for _ in plan.functions.len { w_block(b, WT_VOID); }
+        w_local_get(b, 0); b.push(0x0E); wb_u32(b, plan.routes.len);
+        for group in plan.routes { wb_u32(b, group); }
+        wb_u32(b, 0);
+        for target in plan.functions { w_end(b); w_builtin_tail(b, target); }
+        wm_set_func_body(wm, rt.fn_call_builtin, 0, 0, 0, b[..]);
+    }
 }
 
 // Wrap the input as a fresh own data property, bypassing inherited setters.
@@ -5613,33 +5822,4 @@ fn w_shadow_builtins(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 15); w_local_get(b, 1); w_call(b, rt.fn_prop_get); w_call(b, rt.fn_shadow_value); w_return(b);
     w_end(b);
     w_bi_case(b, BI_SHADOW_REJECT); w_type_error(b, wm, rt, m, "ShadowRealm import failed"); w_end(b);
-}
-
-fn builtin_dispatch_table(b: u8[>..]&, objects: i64, arrays: i64, strings: i64, json: i64, buffers: i64) {
-    // Branch to the first group that can handle each dense range.
-    // Unknown, sparse and host IDs keep the ordered dispatch below.
-    // Iterator factories precede the rest of the collection builtins.
-    let groups: i64[5] = [objects, arrays, strings, json, buffers];
-    for i in 6 { w_block(b, WT_VOID); }
-    w_local_get(b, 0); b.push(0x0E); wb_u32(b, BI_TARR_TAG + 1);
-    for id in BI_TARR_TAG + 1 {
-        var group: i64 = 5;
-        if (id >= BI_OBJ_CTOR && id <= BI_OBJ_GET_OWN_DESCS) || id == BI_OBJ_GET_OWN_SYMS ||
-           id == BI_REFLECT_DEF_PROP || id == BI_REFLECT_SET_PROTO || id == BI_REFLECT_PREV_EXT { group = 0; }
-        else if (id >= BI_ARR_CTOR && id <= BI_ARR_TO_STRING) || (id >= BI_ARR_VALUES && id <= BI_TARR_ENTRIES) ||
-                (id >= BI_MAP_ENTRIES && id <= BI_MAP_VALUES) || id == BI_SET_VALUES { group = 1; }
-        else if (id >= BI_STR_CTOR && id <= BI_STR_CONCAT) || (id >= BI_NUM_CTOR && id <= BI_FN_TO_STRING) ||
-                id == BI_REGEX_CTOR { group = 2; }
-        else if (id >= BI_JSON_STRINGIFY && id <= BI_JSON_IS_RAW) || (id >= BI_MAP_CTOR && id <= BI_SET_FOR_EACH) ||
-                (id >= BI_WEAK_MAP_CTOR && id <= BI_SET_DISJOINT) || (id >= BI_REGEX_TEST && id <= BI_REGEX_EXEC) ||
-                (id >= BI_PROMISE_CTOR && id <= BI_PROMISE_ALL_SETTLED) ||
-                (id >= BI_PROMISE_RESOLVE_CB && id <= BI_PROMISE_REJECT_CB) { group = 3; }
-        else if (id >= BI_TARR_CTOR_BASE && id <= BI_TARR_TAG) || (id >= BI_TARR_SLICE && id <= BI_TARR_SET) ||
-                (id >= BI_ABUF_LENGTH && id <= BI_ABUF_SLICE_IMMUTABLE) || id == BI_ABUF_CTOR ||
-                (id >= BI_PROXY_CTOR && id <= BI_REFLECT_CONSTRUCT) { group = 4; }
-        wb_u32(b, group);
-    }
-    wb_u32(b, 5);
-    for group in groups { w_end(b); w_builtin_tail(b, group); }
-    w_end(b);
 }

@@ -153,6 +153,7 @@ fn emit_utf8_decode(wm: WasmModule&, rt: RtPlan&, m: Model&) -> i64 {
 fn emit_utf8_methods(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     let encode = emit_utf8_encode(wm, rt);
     let decode = emit_utf8_decode(wm, rt, m);
+    rt.fn_utf8_encode = encode; rt.fn_utf8_decode = decode;
     w_bi_case(b, BI_UTF8_ENCODE);
         w_bi_arg(b, 0); w_local_set(b, 15);
         w_has_tag_local(b, 15, TAG_STR); w_i32_eqz(b);

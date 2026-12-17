@@ -1280,6 +1280,8 @@ root struct RtPlan {
     fn_uc_compose: i64 = -1,
     fn_normalize: i64 = -1,
     fn_uri: i64 = -1,
+    fn_utf8_encode: i64 = -1,
+    fn_utf8_decode: i64 = -1,
     fn_utf16_at: i64 = -1,
     hex_digits: i64 = 0,
     fn_encode_point: i64 = -1,
@@ -1325,6 +1327,7 @@ root struct RtPlan {
     fn_typed_index: i64 = -1,
     fn_typed_length: i64 = -1,
     fn_prop_bucket: i64 = -1,
+    fn_prop_scan: i64 = -1,
     fn_prop_find_own: i64 = -1,
     fn_byte_encode: i64 = -1,
     fn_byte_decode: i64 = -1,
@@ -1503,7 +1506,7 @@ root struct RtPlan {
     fn_date_parse: i64 = -1,
     fn_date: i64 = -1,
     fn_call_builtin: i64 = -1,
-    builtin_groups: i64[>..] = [],
+    builtin_symbols: u8[>..] = [],
 
     // Compiled JS function Wasm indices & table slots (indexed by IrFunc ID).
     js_wasm_funcs: i64[>..] = [],
