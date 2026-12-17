@@ -37,7 +37,7 @@ KINDS = {
 # any single operation or attribute its callees to it.
 GROUPS = {
     "Property lookup": "get_receiver prop_get cached_get prop_find_own prop_scan prop_bucket record_slot index_read",
-    "Collection": "gc_collect gc_mark",
+    "Collection": "gc_collect gc_mark gc_index gc_sweep",
     "Allocation": "alloc alloc_raw",
     "Generic call": "call",
     "JSON": "builtin.json checked_stringify",

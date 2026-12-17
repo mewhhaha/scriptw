@@ -53,6 +53,8 @@ Each trial interleaved three processes, rotated their starting order and served 
 
 The shared guard used less CPU in 24 of 40 trials. Pooling matched pairs across all three runs gives −0.25% for full sessions, +0.30% [−1.07, +2.41] for the first 10 responses, +0.05% [−1.24, +0.32] for warm Flight and −0.43% [−1.20, +0.25] for warm HTML. Warm totals exclude the first 60 pairs. Estimates use the median of paired ratios and 95% bootstrap intervals over 5,000 resamples. These are exploratory comparisons on a shared machine.
 
+The [allocation and GC profile](heap.md) uses these same trials to compare warm request positions with and without a collection in a separate probe.
+
 ## Reproduction
 
 Measured December 17, 2026 on a Ryzen 7 7800X3D, Linux x64, goosew v2026.6-2, wtime-aot v0.14.0, Node 26.15.0 and workerd 2026-12-16. Follow the [storefront setup](split.md#reproduction). Build each revision separately with `./build.sh --check && ./build.sh --jobs 1`. Set `base` to the [baseline](https://github.com/mewhhaha/scriptw/commit/ae3878a4bfac3b94848e29b81dc4041489ea3145) compiler and `shared` to the retained build above. Set `dual`, `both` and `direct` to compilers built by applying the [two-slot](set-dual.patch.xz), [combined](set-both.patch.xz) and [dedicated](set-direct.patch.xz) patches separately on the baseline with `xz -dc FILE | git apply -`. Each variable points to the respective absolute `build/bin/scriptw` path.

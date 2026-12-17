@@ -1,0 +1,165 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1122 408" role="img">
+<title>Median share of exclusive Wasm samples per workload</title>
+<rect width="100%" height="100%" fill="#101629" rx="14"/>
+<g font-family="system-ui,sans-serif" fill="#f3f6ff">
+<text x="20" y="34" font-size="21" font-weight="bold">Where warm Wasm spends time</text>
+<text x="20" y="60" font-size="15">Median share of Wasm samples per process · Bars show 0–30% · Native x64 for the first six workloads, workerd for the last two</text>
+<text x="178" y="98" font-size="15" font-weight="bold">JSON API</text>
+<text x="295" y="98" font-size="15" font-weight="bold">Router</text>
+<text x="412" y="98" font-size="15" font-weight="bold">Query</text>
+<text x="529" y="98" font-size="15" font-weight="bold">Middleware</text>
+<text x="646" y="98" font-size="15" font-weight="bold">Edge HTML</text>
+<text x="763" y="98" font-size="15" font-weight="bold">Nested</text>
+<text x="880" y="98" font-size="15" font-weight="bold">Flight</text>
+<text x="997" y="98" font-size="15" font-weight="bold">SSR</text>
+<text x="20" y="140" font-size="16" fill="#43f2c8">Property lookup</text>
+<text x="178" y="134" font-size="15">19.7%</text>
+<rect x="178" y="141" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="178" y="141" width="65.68" height="9" rx="3" fill="#43f2c8"/>
+<text x="295" y="134" font-size="15">10.1%</text>
+<rect x="295" y="141" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="295" y="141" width="33.70" height="9" rx="3" fill="#43f2c8"/>
+<text x="412" y="134" font-size="15">11.2%</text>
+<rect x="412" y="141" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="412" y="141" width="37.37" height="9" rx="3" fill="#43f2c8"/>
+<text x="529" y="134" font-size="15">16.3%</text>
+<rect x="529" y="141" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="529" y="141" width="54.24" height="9" rx="3" fill="#43f2c8"/>
+<text x="646" y="134" font-size="15">7.1%</text>
+<rect x="646" y="141" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="646" y="141" width="23.78" height="9" rx="3" fill="#43f2c8"/>
+<text x="763" y="134" font-size="15">15.8%</text>
+<rect x="763" y="141" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="763" y="141" width="52.83" height="9" rx="3" fill="#43f2c8"/>
+<text x="880" y="134" font-size="15">24.0%</text>
+<rect x="880" y="141" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="880" y="141" width="80.05" height="9" rx="3" fill="#43f2c8"/>
+<text x="997" y="134" font-size="15">19.3%</text>
+<rect x="997" y="141" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="997" y="141" width="64.32" height="9" rx="3" fill="#43f2c8"/>
+<text x="20" y="188" font-size="16" fill="#ff75ac">Collection</text>
+<text x="178" y="182" font-size="15">6.1%</text>
+<rect x="178" y="189" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="178" y="189" width="20.48" height="9" rx="3" fill="#ff75ac"/>
+<text x="295" y="182" font-size="15">8.0%</text>
+<rect x="295" y="189" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="295" y="189" width="26.56" height="9" rx="3" fill="#ff75ac"/>
+<text x="412" y="182" font-size="15">5.1%</text>
+<rect x="412" y="189" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="412" y="189" width="17.06" height="9" rx="3" fill="#ff75ac"/>
+<text x="529" y="182" font-size="15">9.4%</text>
+<rect x="529" y="189" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="529" y="189" width="31.27" height="9" rx="3" fill="#ff75ac"/>
+<text x="646" y="182" font-size="15">10.6%</text>
+<rect x="646" y="189" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="646" y="189" width="35.22" height="9" rx="3" fill="#ff75ac"/>
+<text x="763" y="182" font-size="15">9.5%</text>
+<rect x="763" y="189" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="763" y="189" width="31.76" height="9" rx="3" fill="#ff75ac"/>
+<text x="880" y="182" font-size="15">18.6%</text>
+<rect x="880" y="189" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="880" y="189" width="62.10" height="9" rx="3" fill="#ff75ac"/>
+<text x="997" y="182" font-size="15">16.1%</text>
+<rect x="997" y="189" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="997" y="189" width="53.66" height="9" rx="3" fill="#ff75ac"/>
+<text x="20" y="236" font-size="16" fill="#ffe34a">Generic call</text>
+<text x="178" y="230" font-size="15">7.6%</text>
+<rect x="178" y="237" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="178" y="237" width="25.42" height="9" rx="3" fill="#ffe34a"/>
+<text x="295" y="230" font-size="15">6.8%</text>
+<rect x="295" y="237" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="295" y="237" width="22.83" height="9" rx="3" fill="#ffe34a"/>
+<text x="412" y="230" font-size="15">13.4%</text>
+<rect x="412" y="237" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="412" y="237" width="44.73" height="9" rx="3" fill="#ffe34a"/>
+<text x="529" y="230" font-size="15">6.7%</text>
+<rect x="529" y="237" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="529" y="237" width="22.25" height="9" rx="3" fill="#ffe34a"/>
+<text x="646" y="230" font-size="15">6.8%</text>
+<rect x="646" y="237" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="646" y="237" width="22.71" height="9" rx="3" fill="#ffe34a"/>
+<text x="763" y="230" font-size="15">3.0%</text>
+<rect x="763" y="237" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="763" y="237" width="10.01" height="9" rx="3" fill="#ffe34a"/>
+<text x="880" y="230" font-size="15">3.4%</text>
+<rect x="880" y="237" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="880" y="237" width="11.28" height="9" rx="3" fill="#ffe34a"/>
+<text x="997" y="230" font-size="15">3.4%</text>
+<rect x="997" y="237" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="997" y="237" width="11.45" height="9" rx="3" fill="#ffe34a"/>
+<text x="20" y="284" font-size="16" fill="#67bcff">Allocation</text>
+<text x="178" y="278" font-size="15">2.7%</text>
+<rect x="178" y="285" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="178" y="285" width="9.02" height="9" rx="3" fill="#67bcff"/>
+<text x="295" y="278" font-size="15">3.6%</text>
+<rect x="295" y="285" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="295" y="285" width="11.91" height="9" rx="3" fill="#67bcff"/>
+<text x="412" y="278" font-size="15">3.7%</text>
+<rect x="412" y="285" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="412" y="285" width="12.50" height="9" rx="3" fill="#67bcff"/>
+<text x="529" y="278" font-size="15">3.7%</text>
+<rect x="529" y="285" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="529" y="285" width="12.22" height="9" rx="3" fill="#67bcff"/>
+<text x="646" y="278" font-size="15">6.5%</text>
+<rect x="646" y="285" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="646" y="285" width="21.76" height="9" rx="3" fill="#67bcff"/>
+<text x="763" y="278" font-size="15">4.2%</text>
+<rect x="763" y="285" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="763" y="285" width="13.88" height="9" rx="3" fill="#67bcff"/>
+<text x="880" y="278" font-size="15">3.6%</text>
+<rect x="880" y="285" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="880" y="285" width="11.86" height="9" rx="3" fill="#67bcff"/>
+<text x="997" y="278" font-size="15">3.7%</text>
+<rect x="997" y="285" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="997" y="285" width="12.22" height="9" rx="3" fill="#67bcff"/>
+<text x="20" y="332" font-size="16" fill="#ce98ff">JSON</text>
+<text x="178" y="326" font-size="15">21.1%</text>
+<rect x="178" y="333" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="178" y="333" width="70.22" height="9" rx="3" fill="#ce98ff"/>
+<text x="295" y="326" font-size="15">11.5%</text>
+<rect x="295" y="333" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="295" y="333" width="38.22" height="9" rx="3" fill="#ce98ff"/>
+<text x="412" y="326" font-size="15">5.7%</text>
+<rect x="412" y="333" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="412" y="333" width="18.84" height="9" rx="3" fill="#ce98ff"/>
+<text x="529" y="326" font-size="15">6.4%</text>
+<rect x="529" y="333" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="529" y="333" width="21.47" height="9" rx="3" fill="#ce98ff"/>
+<text x="646" y="326" font-size="15">23.5%</text>
+<rect x="646" y="333" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="646" y="333" width="78.36" height="9" rx="3" fill="#ce98ff"/>
+<text x="763" y="326" font-size="15">27.6%</text>
+<rect x="763" y="333" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="763" y="333" width="91.88" height="9" rx="3" fill="#ce98ff"/>
+<text x="880" y="326" font-size="15">2.9%</text>
+<rect x="880" y="333" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="880" y="333" width="9.75" height="9" rx="3" fill="#ce98ff"/>
+<text x="997" y="326" font-size="15">2.5%</text>
+<rect x="997" y="333" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="997" y="333" width="8.18" height="9" rx="3" fill="#ce98ff"/>
+<text x="20" y="380" font-size="16" fill="#ff9958">String access</text>
+<text x="178" y="374" font-size="15">0.9%</text>
+<rect x="178" y="381" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="178" y="381" width="3.10" height="9" rx="3" fill="#ff9958"/>
+<text x="295" y="374" font-size="15">8.5%</text>
+<rect x="295" y="381" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="295" y="381" width="28.26" height="9" rx="3" fill="#ff9958"/>
+<text x="412" y="374" font-size="15">4.1%</text>
+<rect x="412" y="381" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="412" y="381" width="13.66" height="9" rx="3" fill="#ff9958"/>
+<text x="529" y="374" font-size="15">0.2%</text>
+<rect x="529" y="381" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="529" y="381" width="0.66" height="9" rx="3" fill="#ff9958"/>
+<text x="646" y="374" font-size="15">0.4%</text>
+<rect x="646" y="381" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="646" y="381" width="1.30" height="9" rx="3" fill="#ff9958"/>
+<text x="763" y="374" font-size="15">1.2%</text>
+<rect x="763" y="381" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="763" y="381" width="4.12" height="9" rx="3" fill="#ff9958"/>
+<text x="880" y="374" font-size="15">4.2%</text>
+<rect x="880" y="381" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="880" y="381" width="14.11" height="9" rx="3" fill="#ff9958"/>
+<text x="997" y="374" font-size="15">5.3%</text>
+<rect x="997" y="381" width="100.00" height="9" rx="3" fill="#303a53"/>
+<rect x="997" y="381" width="17.73" height="9" rx="3" fill="#ff9958"/>
+</g></svg>
