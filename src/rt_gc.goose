@@ -340,12 +340,17 @@ const GC_WORD: i64 = 12;
 // Each group of 16 index entries spans 4 KiB relative to the trace base.
 // The low bit of its first aligned pointer flags a group containing a live
 // header or a large block that must keep its own free-list entry.
-fn gc_pin_region(b: u8[>..]&, rt: const RtPlan&, scratch: i64) {
+// The flag stays set until the next index build. Reuse the loaded
+// pointer for the first store and leave an already pinned group alone.
+fn gc_pin_region(b: u8[>..]&, rt: const RtPlan&, scratch: i64, entry: i64) {
     w_global_get(b, rt.g_gc_end);
     w_local_get(b, 0); gc_base(b, rt); w_i32_sub(b);
     w_i32_const(b, 12); w_i32_shr_u(b); w_i32_const(b, 6); w_i32_shl(b);
-    w_i32_add(b); w_local_tee(b, scratch); w_local_get(b, scratch); w_i32_load(b, 0);
-    w_i32_const(b, 1); w_i32_or(b); w_i32_store(b, 0);
+    w_i32_add(b); w_local_tee(b, scratch); w_i32_load(b, 0); w_local_tee(b, entry);
+    w_i32_const(b, 1); w_i32_and(b); w_i32_eqz(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, scratch); w_local_get(b, entry); w_i32_const(b, 1); w_i32_or(b); w_i32_store(b, 0);
+    w_end(b);
 }
 
 fn gc_index(b: u8[>..]&, rt: const RtPlan&) {
@@ -384,10 +389,11 @@ fn gc_index(b: u8[>..]&, rt: const RtPlan&) {
         w_end(b); w_end(b);
         // A region's first index entry is now initialized. Keep the
         // common path for ordinary blocks below 512 bytes branch-light.
+        // GC_BASE is scratch here until gc_trace saves the sweep base.
         w_i32_const(b, ~(GC_BIN_MAX - 8)); w_i32_and(b);
         w_if(b, WT_VOID);
             w_local_get(b, 4); w_i32_const(b, GC_BIN_MAX + 8); w_i32_ge_u(b);
-            w_if(b, WT_VOID); gc_pin_region(b, rt, 7); w_end(b);
+            w_if(b, WT_VOID); gc_pin_region(b, rt, 7, GC_BASE); w_end(b);
             w_local_get(b, 4); w_i32_const(b, 7); w_i32_and(b); w_local_tee(b, 4);
             w_i32_const(b, GC_FREE); w_i32_eq(b);
             w_if(b, WT_VOID);
@@ -395,7 +401,7 @@ fn gc_index(b: u8[>..]&, rt: const RtPlan&) {
             w_else(b);
                 w_local_get(b, 4); w_i32_const(b, GC_CACHED); w_i32_eq(b);
                 w_if(b, WT_VOID);
-                    gc_pin_region(b, rt, 7);
+                    gc_pin_region(b, rt, 7, GC_BASE);
                     w_local_get(b, 0); w_i32_const(b, 1); w_i32_store(b, 4);
                     w_local_get(b, 1); w_local_set(b, 5);
                 w_end(b);
@@ -527,7 +533,7 @@ fn gc_trace(b: u8[>..]&, wm: const WasmModule&, rt: const RtPlan&) {
         w_local_get(b, 0); gc_size(b, 0); w_i32_add(b); w_local_set(b, 1);
         w_local_get(b, 1); w_local_get(b, 5); w_i32_gt_u(b);
         w_if(b, WT_VOID); w_local_get(b, 1); w_local_set(b, 5); w_end(b);
-        gc_pin_region(b, rt, 2);
+        gc_pin_region(b, rt, 2, 3);
         gc_trace_kind(b, rt);
         w_local_get(b, 3); w_i32_const(b, GC_WEAK_TABLE); w_i32_eq(b); w_br_if(b, 0);
         w_local_get(b, 3);
