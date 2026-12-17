@@ -2394,6 +2394,51 @@ print(JSON.stringify(value, function(k,v) {
         False,
     ),
     (
+        "cached_named_reads_across_descriptors_and_records",
+        r"""
+function read(o) { return o.get; }
+const key = {}, weak = new WeakMap(), strong = new Map();
+weak.set(key, 1);
+strong.set(key, 2);
+for (const m of [weak, strong, weak]) print(read(m).call(m, key));
+const proto = WeakMap.prototype, saved = proto.get;
+for (let i=0; i<40; ++i) proto["extra" + i] = i;
+proto.get = 3;
+print(read(weak));
+delete proto.get;
+print(read(weak));
+Object.defineProperty(proto, "get", {configurable:true, get(){ return this === weak ? 4 : -1; }});
+print(read(weak));
+Object.defineProperty(proto, "get", {configurable:true, writable:true, value:saved});
+Object.defineProperty(weak, "get", {configurable:true, value:5});
+print(read(weak));
+delete weak.get;
+print(read(weak).call(weak, key));
+const other = new WeakMap();
+Object.setPrototypeOf(other, {a:1, get:6});
+print(read(other));
+Object.setPrototypeOf(other, new Proxy({}, {get(t, k, receiver){ return receiver === other ? 7 : -1; }}));
+print(read(other));
+Object.setPrototypeOf(other, null);
+print(read(other));
+function callOf(f) { return f.call; }
+function f() {}
+print(callOf(f) === Function.prototype.call);
+f.call = 8;
+print(callOf(f));
+delete f.call;
+Object.setPrototypeOf(f, {get call() { return this === f ? 9 : -1; }});
+print(callOf(f), callOf(new Proxy(f, {get(){return 10;}})));
+const row = JSON.parse('{"a":1,"g\\u0065t":2,"get":11}');
+for (const r of [row, {get:12}, row, {a:0, bad:13}, {b:0, get:14}]) print(read(r));
+row.get = 15;
+print(read(row), JSON.stringify(row));
+Object.defineProperty(row, "get", {get(){return this.a + 15;}});
+print(read(row));
+""",
+        False,
+    ),
+    (
         "named_read_after_shape_and_prototype_changes",
         """
 function read(o) { return o.x; }

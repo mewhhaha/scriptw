@@ -3776,7 +3776,6 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_str_slice(wm, rt, m);
     emit_rt_str_index_of(wm, rt);
     emit_rt_new_obj(wm, rt);
-    emit_rt_record(wm, rt);
     emit_rt_typed_length(wm, rt);
     emit_rt_prop_bucket(wm, rt);
     if rt.fn_active_function >= 0 { emit_rt_active_function(wm, rt, m); }
@@ -3917,6 +3916,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     // 9. Emit `_start` last (after all static string data segments are placed!).
     if embedded { emit_embedded(wm, rt, m, ir, ty_void_i64); }
     // Include program literals in the immutable key range.
+    emit_rt_record(wm, rt);
     emit_rt_prop_find_own(wm, rt, m);
     var load_error: i64 = 0;
     if loader >= 0 { load_error = TAG_STR | rt_static_str(wm, rt, m, "Module chunk was not loaded"); }

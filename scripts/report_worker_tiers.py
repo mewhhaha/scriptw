@@ -106,6 +106,11 @@ def chart(path, groups, data, args):
     # Each session length has its own scale. Split the median total using
     # the main-thread share of the same observations at the median.
     threads = "main" in data["columns_ns"]
+    labels = dict(args.label)
+    unknown = labels.keys() - data["trace"].keys()
+    if unknown:
+        raise ValueError(f"Unknown chart series {sorted(unknown)}")
+    order = list(dict.fromkeys([*labels, *data["trace"]]))
     y = 93
     elements = []
 
@@ -124,7 +129,8 @@ def chart(path, groups, data, args):
         label(26, y + 6, title.replace("mixed", "alternating responses"), 17, "#9ec3ff")
         y += 16
         scale = 520 / max(median(row[1] for row in rows) for rows in cases.values())
-        for name, rows in cases.items():
+        for name in order:
+            rows = cases[name]
             ordered = sorted(rows, key=lambda row: row[1])
             n = len(rows)
             middle = ordered[(n-1)//2:n//2+1]
@@ -137,8 +143,9 @@ def chart(path, groups, data, args):
             else:
                 display = "V8 default" if mode == "default" else "Liftoff only"
             if len(data["builds"]) > 1:
-                display = ("Prior" if build == "previous" else "New") + " · " + display
-            label(26, y + 15, display)
+                role = {"previous": "Prior", "intermediate": "Middle", "split": "New"}
+                display = role.get(build, build) + " · " + display
+            label(26, y + 15, labels.get(name, display))
             x = 225
             for value, color in [(main, "#39eaba"), (cpu - main, "#ff9289")]:
                 width = max(0, value * scale)
@@ -231,6 +238,8 @@ def main():
     parser.add_argument("--reference", default="split/default", help="build/mode for paired comparisons")
     parser.add_argument("--function", help="Compare matched compilation traces for MODULE#INDEX")
     parser.add_argument("--svg", type=Path, help="Draw median CPU bars for each window")
+    parser.add_argument("--label", nargs=2, action="append", default=[], metavar=("BUILD/MODE", "TEXT"),
+                        help="Name an SVG series. Repeated labels set the display order.")
     parser.add_argument("--route", choices=("both", "flight", "html"), default="both")
     parser.add_argument("--skip-pairs", type=int, default=0, help="Exclude this many initial pairs")
     parser.add_argument("--at", type=int, nargs="+", help="Cumulative response counts after filtering")

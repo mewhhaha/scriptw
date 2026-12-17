@@ -802,6 +802,12 @@ fn emit_packed_fields(wm: WasmModule&, rt: const RtPlan&) {
             w_if(b, WT_VOID);
                 w_local_get(b, 5); w_i32_load(b, 0); w_local_get(b, 4); w_i32_ne(b); w_br_if(b, 1);
                 w_local_get(b, 5); w_local_get(b, 1); w_i32_wrap_i64(b); w_call(b, rt.fn_str_eq); w_i32_eqz(b); w_br_if(b, 1);
+                // A parsed key and a static name can have equal bytes but
+                // distinct addresses. Keep the immortal name in the heap
+                // snapshot so later reads can compare the key directly.
+                w_local_get(b, 2); w_i32_const(b, rt.data_end); w_i32_ge_u(b);
+                w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_const(b, rt.data_end); w_i32_lt_u(b); w_i32_and(b);
+                w_if(b, WT_VOID); w_local_get(b, 2); w_local_get(b, 1); w_i64_store(b, 8); w_end(b);
             w_end(b);
             w_local_get(b, 0); w_i32_const(b, RECORD_VALUE_OFFSET); w_i32_add(b); w_return(b);
         w_end(b);
@@ -1716,22 +1722,59 @@ fn emit_cached_get(wm: WasmModule&, rt: const RtPlan&) {
     w_block(b, WT_VOID);
         w_has_tag_local(b, 0, TAG_OBJ);
         w_if(b, WT_VOID);
-            w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 3); w_i32_load(b, 0); w_br_if(b, 1);
+            w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 3); w_i32_load(b, 0); w_local_tee(b, 4);
+            w_local_get(b, 3); w_i32_load(b, 12); w_i32_eqz(b); w_i32_or(b);
+            w_if(b, WT_VOID);
+                // Only ordinary named property semantics. A zero descriptor
+                // count proves there is no own property to shadow the read.
+                let kinds = (1 << OK_ORD) | (1 << OK_MAP) | (1 << OK_SET) | (1 << OK_WEAK_MAP) | (1 << OK_WEAK_SET) |
+                            (1 << OK_PROMISE) | (1 << OK_DATE) | (1 << OK_ARRAY_ITER) | (1 << OK_MAP_ITER) | (1 << OK_SET_ITER);
+                w_local_get(b, 4); w_i32_const(b, 32); w_i32_ge_u(b); w_br_if(b, 2);
+                w_i32_const(b, kinds); w_local_get(b, 4); w_i32_shr_u(b); w_i32_const(b, 1); w_i32_and(b); w_i32_eqz(b); w_br_if(b, 2);
+                w_local_get(b, 3); w_i32_load(b, 12); w_br_if(b, 2);
+                w_local_get(b, 3); w_i32_load(b, 4); w_local_tee(b, 3); w_i32_eqz(b); w_br_if(b, 2);
+                w_local_get(b, 3); w_i32_load(b, 0); w_br_if(b, 2);
+            w_end(b);
         w_else(b);
             w_has_tag_local(b, 0, TAG_STR);
             w_if(b, WT_VOID); w_global_get(b, rt.g_str_proto); w_local_set(b, 3);
             w_else(b);
-                w_has_tag_local(b, 0, TAG_ARR); w_i32_eqz(b); w_br_if(b, 2);
-                w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 3); w_i32_load(b, 0);
-                w_i32_const(b, OK_ARR); w_i32_ne(b); w_br_if(b, 2);
-                w_local_get(b, 3); w_i32_load(b, 12); w_br_if(b, 2);
-                w_local_get(b, 3); w_i32_load(b, 4); w_local_tee(b, 3); w_global_get(b, rt.g_arr_proto); w_i32_ne(b); w_br_if(b, 2);
+                w_local_get(b, 0); w_i32_wrap_i64(b); w_local_set(b, 3);
+                w_has_tag_local(b, 0, TAG_FN);
+                w_if(b, WT_VOID);
+                    // Functions normally have own name and length descriptors.
+                    // Check for shadows before probing Function.prototype.
+                    w_local_get(b, 3); w_i32_load(b, 0); w_i32_const(b, OK_FN); w_i32_ne(b); w_br_if(b, 3);
+                    w_local_get(b, 3); w_local_get(b, 1); w_call(b, rt.fn_prop_find_own); w_local_tee(b, 5);
+                    w_if(b, WT_VOID);
+                        w_local_get(b, 5); w_i32_load(b, 32); w_i32_const(b, PDF_ACCESSOR); w_i32_and(b); w_br_if(b, 4);
+                        w_local_get(b, 5); w_i64_load(b, 8); w_return(b);
+                    w_end(b);
+                    w_local_get(b, 3); w_i32_load(b, 4); w_local_tee(b, 3); w_global_get(b, rt.g_fn_proto); w_i32_ne(b); w_br_if(b, 3);
+                w_else(b);
+                    w_has_tag_local(b, 0, TAG_ARR); w_i32_eqz(b); w_br_if(b, 3);
+                    w_local_get(b, 3); w_i32_load(b, 0); w_i32_const(b, OK_ARR); w_i32_ne(b); w_br_if(b, 3);
+                    w_local_get(b, 3); w_i32_load(b, 12); w_br_if(b, 3);
+                    w_local_get(b, 3); w_i32_load(b, 4); w_local_tee(b, 3); w_global_get(b, rt.g_arr_proto); w_i32_ne(b); w_br_if(b, 3);
+                w_end(b);
             w_end(b);
         w_end(b);
         if rt.fn_record_slot >= 0 {
             w_local_get(b, 3); w_i32_load(b, 20); w_i32_const(b, OF_RECORD); w_i32_and(b);
             w_if(b, WT_VOID);
+                // Reuse the same field index for compact records. Check the
+                // live snapshot and initialized prefix before reading a value.
+                w_local_get(b, 2); w_i32_load(b, 0); w_local_tee(b, 4); w_local_get(b, 3); w_i32_load(b, 12); w_i32_lt_u(b);
+                w_if(b, WT_VOID);
+                    w_local_get(b, 3); w_i32_load(b, 24); w_local_get(b, 4); w_i32_const(b, 3); w_i32_shl(b); w_local_tee(b, 5);
+                    w_i32_add(b); w_i64_load(b, 8); w_local_get(b, 1); w_i64_eq(b);
+                    w_if(b, WT_VOID);
+                        w_local_get(b, 3); w_local_get(b, 5); w_i32_add(b); w_i64_load(b, RECORD_VALUE_OFFSET); w_return(b);
+                    w_end(b);
+                w_end(b);
                 w_local_get(b, 3); w_local_get(b, 1); w_call(b, rt.fn_record_slot); w_local_tee(b, 5); w_i32_eqz(b); w_br_if(b, 1);
+                w_local_get(b, 2); w_local_get(b, 5); w_local_get(b, 3); w_i32_sub(b); w_i32_const(b, RECORD_VALUE_OFFSET); w_i32_sub(b);
+                w_i32_const(b, 3); w_i32_shr_u(b); w_i32_store(b, 0);
                 w_local_get(b, 5); w_i64_load(b, 0); w_return(b);
             w_end(b);
         }
