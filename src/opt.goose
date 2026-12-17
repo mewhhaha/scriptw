@@ -1125,6 +1125,101 @@ fn opt_direct_declarations(ir: IrModule&) {
     }
 }
 
+struct CapturePlan {
+    creation: i64 = -1,
+    mode: i64 = CAP_CELL,
+    shared: bool = false,
+    read_before_init: bool = false,
+}
+
+// A captured binding may be read from any descendant, including after the
+// owner returns. Require one entry-block assignment before every capture.
+// Mutations in descendants invalidate the plan even if lowered first.
+fn opt_capture_values(ir: IrModule&) {
+    if ir.upvals.len == 0 { return; }
+    var count: i64 = 0;
+    for uv in ir.upvals { count = max(count, uv.binding_id+1); }
+    var plans: CapturePlan[>..] = [];
+    plans.resize(count, CapturePlan {});
+    var slots: i64[>..] = [];
+    for f in ir.funcs {
+        slots.clear();
+        slots.resize(f.local_count, -1);
+        var entry = (f.flags & (FN_ASYNC | FN_GEN)) == 0;
+        for j in f.ops_len {
+            let pos = f.ops_start + j;
+            let op = ir.ops[pos];
+            let c = op.code;
+            if c >= IR_BLOCK && c <= IR_RETURN { entry = false; }
+            if c == IR_CELL_NEW && op.c > 0 && op.c <= count && entry && j+1 < f.ops_len {
+                let set = ir.ops[pos+1];
+                if set.code != IR_LOCAL_SET || j == 0 ||
+                   (ir.ops[pos-1].code != IR_UNDEF && ir.ops[pos-1].code != IR_TDZ_VAL) { continue; }
+                let bid = op.c-1;
+                slots[set.a] = bid;
+                plans[bid].creation = pos;
+            } else if c == IR_UPVAL_SET {
+                let bid = ir.upvals[f.upval_start+op.a].binding_id;
+                if bid >= 0 { plans[bid].shared = true; }
+            } else if c == IR_CLOSURE || c == IR_CLOSURE_ENV || c == IR_BORROW_ARROW {
+                let target = ir.funcs[op.a];
+                for u in target.upval_len {
+                    let uv = ir.upvals[target.upval_start+u];
+                    if uv.from_local && uv.binding_id >= 0 && plans[uv.binding_id].mode == CAP_CELL {
+                        // Includes self-recursion and forward references.
+                        plans[uv.binding_id].shared = true;
+                    }
+                }
+            } else if c == IR_CELL_SET || c == IR_CELL_GET || c == IR_LOCAL_GET ||
+                      c == IR_LOCAL_SET || c == IR_LOCAL_TEE || c == IR_MAP_ARG {
+                let bid = slots[if c == IR_MAP_ARG { op.b } else { op.a }];
+                if bid < 0 { continue; }
+                if c == IR_LOCAL_SET && pos == plans[bid].creation+1 { continue; }
+                if c == IR_CELL_GET {
+                    if plans[bid].mode == CAP_CELL { plans[bid].read_before_init = true; }
+                } else if c == IR_CELL_SET && entry && plans[bid].mode == CAP_CELL {
+                    let prev = ir.ops[pos-1].code;
+                    if prev == IR_CLOSURE_ENV { plans[bid].mode = CAP_ENV; }
+                    else if prev == IR_CLOSURE { plans[bid].mode = CAP_FUNCTION; }
+                    else { plans[bid].shared = true; }
+                } else {
+                    // Includes mapped arguments and per-iteration cell replacement.
+                    plans[bid].shared = true;
+                }
+            }
+        }
+    }
+
+    for uv in ir.upvals {
+        let bid = uv.binding_id;
+        ir.capture_modes.push(if bid < 0 || plans[bid].shared { CAP_CELL } else { plans[bid].mode });
+    }
+    for f in ir.funcs {
+        slots.clear();
+        slots.resize(f.local_count, -1);
+        for j in f.ops_len {
+            let pos = f.ops_start + j;
+            let op = ir.ops[pos];
+            if op.code == IR_CELL_NEW && op.c > 0 && op.c <= count {
+                let plan = plans[op.c-1];
+                if plan.creation != pos || plan.shared || plan.mode == CAP_CELL { continue; }
+                slots[ir.ops[pos+1].a] = op.c-1;
+                ir.ops[pos] = IrOp {};
+                // Only discard the initial undefined or TDZ when no read
+                // can observe it before the single assignment.
+                if !plan.read_before_init {
+                    ir.ops[pos-1] = IrOp {};
+                    ir.ops[pos+1] = IrOp {};
+                }
+            } else if op.code == IR_CELL_GET && slots[op.a] >= 0 {
+                ir.ops[pos].code = IR_LOCAL_GET;
+            } else if op.code == IR_CELL_SET && slots[op.a] >= 0 {
+                ir.ops[pos].code = IR_LOCAL_SET;
+            }
+        }
+    }
+}
+
 // A method name only selects sites worth guarding. The runtime verifies
 // the actual builtin, realm and absence of forwarding before passing an
 // environment to the shared array algorithm. Keep the second argument
@@ -1723,6 +1818,7 @@ fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool, test_host: bool) {
 
     for site in flow.batches { opt_batch(ir, flow, site); }
     opt_direct_declarations(ir);
+    opt_capture_values(ir);
 
     // 2. Compute exact runtime capability bitmask & intern static strings.
     ir.needs = 0;

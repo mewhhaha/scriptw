@@ -23,7 +23,7 @@ const IR_DUP: i64 = 11;
 const IR_LOCAL_GET: i64 = 15;   // a = local slot
 const IR_LOCAL_SET: i64 = 16;   // a = local slot (consumes value)
 const IR_LOCAL_TEE: i64 = 17;   // a = local slot (leaves value), b = instruction count of guarded replacements, c = replacement table offset, -1 first split, -2-index private split
-const IR_CELL_NEW: i64 = 18;    // b = private group size or 0 for one cell, consumes init val -> pushes i64(cell_ptr)
+const IR_CELL_NEW: i64 = 18;    // a = module slot + 1, b = private group size, c = local binding + 1 when eligible for capture analysis
 const IR_CELL_GET: i64 = 19;    // a = local slot holding cell ptr -> pushes JSVal
 const IR_CELL_SET: i64 = 20;    // a = local slot holding cell ptr, consumes val
 const IR_UPVAL_GET: i64 = 21;   // a = upval idx -> pushes JSVal
@@ -391,7 +391,13 @@ struct IrDeclaration {
     captured: bool = false,
 }
 
+// Every forwarding hop uses the same representation for a binding.
+const CAP_CELL: i64 = 0;
+const CAP_ENV: i64 = 1;
+const CAP_FUNCTION: i64 = 2;
+
 root struct IrModule {
+    capture_modes: i64[>..] = [],
     declarations: IrDeclaration[>..] = [],
     chunks: IrChunk[>..] = [],
     number_loops: NumberLoop[>..] = [],
@@ -666,7 +672,8 @@ fn ir_dump(m: const Model&, ir: const IrModule&, out: u8[>..]&) {
                 if indent > 1 { indent -= 1; }
             }
             for _ in indent { out.append("  "); }
-            if op.code == IR_NEW_OBJ && op.a < 0 { out.append("record.borrow"); }
+            if op.code == IR_UPVAL_GET && ir.capture_modes[f.upval_start+op.a] != CAP_CELL { out.append("capture.get"); }
+            else if op.code == IR_NEW_OBJ && op.a < 0 { out.append("record.borrow"); }
             else if op.code == IR_CALL && op.c <= CALL_BATCH { out.append("call.batch"); }
             else if op.code == IR_NEW_ARR && op.b > 0 { out.append("batch.start"); }
             else if op.code == IR_CALL && op.c == CALL_LINK { out.append("batch.append"); }

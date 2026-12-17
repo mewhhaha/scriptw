@@ -527,19 +527,18 @@ fn cg_capture_width(tf: const IrFunc&, op: IrOp) -> i64 {
     return tf.upval_len;
 }
 
-// A closure with a single capture and no private metadata can use
-// the shared cell itself as its environment. This also applies when
-// forwarding that cell to a nested closure.
-fn cg_upval_cell(b: u8[>..]&, rt: const RtPlan&, f: const IrFunc&, index: i64) {
+// A single cell, function or environment pointer can serve as the
+// environment itself. Forward the same word through nested closures.
+fn cg_capture_word(b: u8[>..]&, rt: const RtPlan&, f: const IrFunc&, index: i64) {
     w_local_get(b, 0);
-    if !rt.direct_cell[f.id] { w_i32_load(b, index * 4); }
+    if !rt.direct_capture[f.id] { w_i32_load(b, index * 4); }
 }
 
 // Bind this after Construct returns, before running instance fields.
 // A second super still invokes the base constructor before failing.
 fn cg_bind_super(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, f: const IrFunc&, base: i64, tmp: i64) {
     if f.super_this_uv >= 0 {
-        cg_upval_cell(b, rt, f, f.super_this_uv); w_i64_load(b, 0);
+        cg_capture_word(b, rt, f, f.super_this_uv); w_i64_load(b, 0);
     } else if f.this_cell >= 0 {
         w_local_get(b, base + f.this_cell); w_i32_wrap_i64(b); w_i64_load(b, 0);
     } else if f.derived_this >= 0 { w_local_get(b, base + f.derived_this); }
@@ -550,7 +549,7 @@ fn cg_bind_super(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, f: const 
     w_end(b);
     if f.super_this_uv >= 0 || f.this_cell >= 0 {
         w_local_tee(b, tmp);
-        if f.super_this_uv >= 0 { cg_upval_cell(b, rt, f, f.super_this_uv); }
+        if f.super_this_uv >= 0 { cg_capture_word(b, rt, f, f.super_this_uv); }
         else { w_local_get(b, base + f.this_cell); w_i32_wrap_i64(b); }
         w_local_get(b, tmp); w_i64_store(b, 0);
     }
@@ -579,7 +578,7 @@ fn cg_key(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: const Model&, f: const I
     if key < PRIVATE_KEY { w_push_static_str_atom(b, wm, rt, m, key); return; }
     let index = (key & (PRIVATE_KEY - 1)) >> 1;
     if (key & 1) != 0 {
-        cg_upval_cell(b, rt, f, index); w_i64_extend_i32_u(b);
+        cg_capture_word(b, rt, f, index); w_i64_extend_i32_u(b);
     } else { w_local_get(b, base + index); }
     let offset = (key >> 33) * 8;
     if offset > 0 { w_i64_const(b, offset); w_i64_add(b); }
@@ -1273,11 +1272,19 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_local_get(b, T0);
             w_i64_store(b, 0);
         } else if c == IR_UPVAL_GET {
-            cg_upval_cell(b, rt, f, op.a);
-            w_i64_load(b, 0);
+            let mode = ir.capture_modes[f.upval_start+op.a];
+            cg_capture_word(b, rt, f, op.a);
+            if mode == CAP_CELL { w_i64_load(b, 0); }
+            else {
+                w_i64_extend_i32_u(b);
+                if mode == CAP_FUNCTION {
+                    if rt.g_function_tag < 0 { rt.g_function_tag = wm_add_global_i64(wm, false, TAG_FN); }
+                    w_global_get(b, rt.g_function_tag); w_i64_or(b);
+                }
+            }
         } else if c == IR_UPVAL_SET {
             w_local_set(b, T0);
-            cg_upval_cell(b, rt, f, op.a);
+            cg_capture_word(b, rt, f, op.a);
             w_local_get(b, T0);
             w_i64_store(b, 0);
         } else if c == IR_CHECK_TDZ {
@@ -1622,7 +1629,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 site = wm_add_global_i64(wm, true, 0);
                 w_global_get(b, site);
             } else {
-                cg_upval_cell(b, rt, f, op.c - 1); w_i64_load(b, 0);
+                cg_capture_word(b, rt, f, op.c - 1); w_i64_load(b, 0);
             }
             w_local_tee(b, T0); w_i64_eqz(b);
             w_if(b, WT_VOID);
@@ -1644,7 +1651,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 }
                 if op.c == 0 { w_local_get(b, T0); w_global_set(b, site); }
                 else {
-                    cg_upval_cell(b, rt, f, op.c - 1);
+                    cg_capture_word(b, rt, f, op.c - 1);
                     w_local_get(b, T0); w_i64_store(b, 0);
                 }
             w_end(b);
@@ -2297,7 +2304,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             if c != IR_CLOSURE_ENV { w_i32_const(b, rt.js_table_slots[op.a]); }
             if has_env {
                 let helper = rt.capture_helpers[cg_capture_width(tf, op)];
-                let inline_vector = !rt.direct_cell[op.a] && helper < 0;
+                let inline_vector = !rt.direct_capture[op.a] && helper < 0;
                 if inline_vector {
                     w_i32_const(b, tf.upval_len * 4 + extra + tf.field_key_count * 8);
                     w_call(b, rt.fn_alloc);
@@ -2313,7 +2320,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                         w_local_get(b, js_loc_base + uv.parent_idx);
                         w_i32_wrap_i64(b);
                     } else {
-                        cg_upval_cell(b, rt, f, uv.parent_idx);
+                        cg_capture_word(b, rt, f, uv.parent_idx);
                     }
                     if inline_vector { w_i32_store(b, u * 4); }
                 }
@@ -2321,11 +2328,13 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 else if helper >= 0 { w_call(b, helper); }
                 // A direct cell is already on the stack.
             }
+            if !has_env { w_i32_const(b, 0); }
             if c == IR_CLOSURE_ENV {
-                if has_env { w_i64_extend_i32_u(b); } else { w_i64_const(b, 0); }
+                // Extend even the null pointer. An i64 literal in a local
+                // makes Liftoff spill it again at each exception edge.
+                w_i64_extend_i32_u(b);
                 continue;
             }
-            if !has_env { w_i32_const(b, 0); }
             w_i32_const(b, tf.arity);
             let simple = (tf.flags & (FN_GEN | FN_ASYNC | FN_CONSTRUCTOR)) == 0;
             let method = simple && (tf.flags & (FN_METHOD | FN_ARROW)) != 0;
@@ -3479,7 +3488,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.guards.resize(ir.funcs.len, GuardedCall {});
     for f in ir.funcs {
         let self_binding = (f.flags & FN_EXPR) != 0 && f.name_atom >= 0;
-        rt.direct_cell.push(f.upval_len == 1 && !f.mapped_args && !self_binding && f.field_key_count == 0);
+        rt.direct_capture.push(f.upval_len == 1 && !f.mapped_args && !self_binding && f.field_key_count == 0);
     }
     var cells: i64 = 0;
     var widths: i64[>..] = [];
@@ -3492,7 +3501,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
         if op.code == IR_GLOBAL_DECL { rt.atom_glob_cache[op.a].declared = true; }
         if op.code == IR_CELL_NEW && op.a == 0 && op.b == 0 { cells += 1; }
         if op.code == IR_CLOSURE || op.code == IR_CLOSURE_ENV || op.code == IR_BORROW_ARROW {
-            if op.b != 0 { rt.direct_cell[op.a] = false; }
+            if op.b != 0 { rt.direct_capture[op.a] = false; }
             widths[cg_capture_width(ir.funcs[op.a], op)] += 1;
         }
         if op.code == IR_ARRAY_CALL && rt.fn_callback_call < 0 {

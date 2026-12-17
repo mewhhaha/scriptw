@@ -1134,6 +1134,7 @@ root struct RtPlan {
     g_trace_depth: i64 = -1,
     fn_trace_enter: i64 = -1,
     g_primitive_base: i64 = -1,
+    g_function_tag: i64 = -1,
     call_adapters: i64[>..] = [],
     frames_base: i64 = 0,
     fn_active_function: i64 = -1,
@@ -1509,7 +1510,7 @@ root struct RtPlan {
     empty_constructors: i64 = -1,
     js_table_slots: i64[>..] = [],
     // Direct register-arg fast-entry Wasm function index (-1 if ineligible) & arity (0..4).
-    direct_cell: bool[>..] = [],
+    direct_capture: bool[>..] = [],
     fn_new_cell: i64 = -1,
     capture_helpers: i64[>..] = [],
     js_fast_funcs: i64[>..] = [],

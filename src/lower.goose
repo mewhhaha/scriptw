@@ -3406,7 +3406,11 @@ fn low_init_func_bindings(ir: IrModule&, r: const Res&, func_id: i64) {
             ir_emit(ir, IR_UNDEF, 0, 0, 0);
         }
         if b.captured {
-            ir_emit(ir, IR_CELL_NEW, b.module_slot + 1, 0, 0);
+            // Ordinary lexical bindings have explicit reads and writes.
+            // Keep module, private, receiver and other implicit cells opaque.
+            let local = b.module_slot < 0 && (b.kind == BK_FUNC || b.kind == BK_PARAM ||
+                        b.kind == BK_VAR || b.kind == BK_LET || b.kind == BK_CONST);
+            ir_emit(ir, IR_CELL_NEW, b.module_slot + 1, 0, if local { r.binding_ids[scope.binding_start+i]+1 } else { 0 });
         }
         ir_emit(ir, IR_LOCAL_SET, b.slot, 0, 0);
     }
