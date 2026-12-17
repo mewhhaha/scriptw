@@ -24,13 +24,14 @@ def sha(path):
 def build(work, name, compiler, sources):
     dest = work / name
     dest.mkdir()
-    flags = ["--split"] if name == "split" else []
+    split = name in ("split", "previous", "intermediate")
+    flags = ["--split"] if split else []
     for source in sources:
         flags.extend(["--preload", source])
     output = dest / "app.wasm"
     run(compiler, "build", "embedded", *flags, work / "lazy.mjs", "-o", output)
     chunks = sorted((dest / "app.wasm.chunks").glob("*.wasm"))
-    if bool(chunks) != (name == "split"):
+    if bool(chunks) != split:
         raise ValueError(f"Unexpected chunks for {name}")
     imports = [f'import c{f.stem} from "./{f.name}";' for f in chunks]
     pairs = [f'[{f.stem}, c{f.stem}]' for f in chunks]
@@ -97,6 +98,7 @@ def trial(workerd, dest, nchunks, expected, health):
 
 def summarize(report):
     rng = random.Random(42)
+    control = "previous" if "previous" in report["builds"] else "bundled"
     for scenario, trials in report["samples"].items():
         offset = int(scenario == "health")
         phases = {"launch": slice(0, 1)}
@@ -112,22 +114,36 @@ def summarize(report):
                 def ratio(ids):
                     def med(key):
                         return statistics.median(times[key][i] for i in ids)
-                    return med("split") / med("bundled")
+                    return med("split") / med(control)
 
                 n = len(trials)
                 boot = sorted(ratio(rng.choices(range(n), k=n)) for _ in range(2000))
                 print(scenario, phase, metric, *(f"{k}={statistics.median(v):.3f}" for k, v in times.items()),
-                      f"split/bundled={ratio(range(n)):.3f} [{boot[50]:.3f}, {boot[1949]:.3f}]")
+                      f"split/{control}={ratio(range(n)):.3f} [{boot[50]:.3f}, {boot[1949]:.3f}]")
+                if "intermediate" in times:
+                    # Check sensitivity to changes in host load across trials.
+                    for candidate, reference in [("intermediate", control), ("split", control),
+                                                 ("split", "intermediate"), ("split", "bundled")]:
+                        pairs = [x / y for x, y in zip(times[candidate], times[reference])]
+                        sampler = random.Random(42)
+                        bounds = sorted(statistics.median(sampler.choices(pairs, k=n)) for _ in range(5000))
+                        print(f"  paired {candidate}/{reference}={statistics.median(pairs):.3f} "
+                              f"[{bounds[125]:.3f}, {bounds[4874]:.3f}]")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dd", type=Path, required=True)
     parser.add_argument("--workerd", type=Path, required=True)
-    parser.add_argument("--published", type=Path, required=True)
+    reference = parser.add_mutually_exclusive_group(required=True)
+    reference.add_argument("--published", type=Path, help="Released compiler for a bundled reference")
+    reference.add_argument("--previous-split", type=Path, help="Earlier compiler for a split reference")
+    parser.add_argument("--intermediate-split", type=Path, help="Additional split compiler for an ablation")
     parser.add_argument("--json", type=Path, required=True)
     parser.add_argument("--trials", type=int, default=18)
-    parser.add_argument("--direct-only", action="store_true", help="Skip health-first starts")
+    starts = parser.add_mutually_exclusive_group()
+    starts.add_argument("--direct-only", action="store_true", help="Skip health-first starts")
+    starts.add_argument("--health-only", action="store_true", help="Start each process with a health check")
     parser.add_argument("--warmups", type=int, default=3)
     parser.add_argument("--rounds", type=int, default=6)
     args = parser.parse_args()
@@ -138,14 +154,22 @@ def main():
     sources = [FIXTURES / "utf8.mjs", FIXTURES / "host.mjs", dd / "src/dd_url.js",
                dd / "src/dd_web_runtime.js"]
     workerd = args.workerd.resolve()
-    compilers = dict(published=args.published.resolve(), bundled=SCRIPTW, split=SCRIPTW)
+    compilers = (dict(previous=args.previous_split.resolve()) if args.previous_split
+                 else dict(published=args.published.resolve()))
+    if args.intermediate_split:
+        compilers["intermediate"] = args.intermediate_split.resolve()
+    compilers.update(bundled=SCRIPTW, split=SCRIPTW)
     report = dict(revision=run("git", "-C", ROOT, "rev-parse", "HEAD").decode().strip(),
                   node=run("node", "-v").decode().strip(),
                   workerd=run(workerd, "--version").decode().strip(),
                   cpus=sorted(os.sched_getaffinity(0)), warmups=args.warmups, rounds=args.rounds,
                   inputs={s.name: sha(s) for s in [worker, *sources, FIXTURES / "request.mjs",
                                                   FIXTURES / "lazy.mjs", FIXTURES / "workerd.mjs"]},
-                  builds={}, samples={"direct": []} if args.direct_only else {"health": [], "direct": []})
+                  builds={}, samples={})
+    if not args.direct_only:
+        report["samples"]["health"] = []
+    if not args.health_only:
+        report["samples"]["direct"] = []
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         for src in [worker, *sources, FIXTURES / "request.mjs", FIXTURES / "lazy.mjs"]:
@@ -159,8 +183,11 @@ def main():
             report["builds"][key] = build(work, key, compiler, sources)
         for i in range(args.trials):
             keys = list(compilers)
-            keys = keys[i % 3:] + keys[:i % 3]
-            if i % 2:
+            shift = i % len(keys)
+            keys = keys[shift:] + keys[:shift]
+            # With four builds, reversing alternate rotations would put
+            # each build in only two positions. Reverse after a full cycle.
+            if (i if len(keys) % 2 else i // len(keys)) % 2:
                 keys.reverse()
             scenarios = list(report["samples"])
             for scenario in (scenarios if i % 2 else reversed(scenarios)):

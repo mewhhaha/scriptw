@@ -1,6 +1,8 @@
 # Split loading in workerd
 
-**Keep this storefront bundled for latency.** Splitting halved its entry size, but the first Flight response after a health check took 11.06 ms longer. The local host received all three WebAssembly modules up front. Loading on demand deferred instantiation of the route code.
+The [follow-up benchmark](chunk-calls.md) measures the newer compiler with local calls and direct closure dispatch.
+
+**Original split implementation.** Splitting halved its entry size, but the first Flight response after a health check took 11.06 ms longer. The local host received all three WebAssembly modules up front. Loading on demand deferred instantiation of the route code.
 
 ![Median time to serve the first Flight response after a health check](split.svg)
 

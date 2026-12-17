@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="348" viewBox="0 0 880 348" role="img" aria-labelledby="title desc">
+<title id="title">Lazy function stubs reached per warm request</title>
+<desc id="desc">React Router storefront · Both = local calls + direct closure dispatch. 2026-12-17. Flight · Original 4,825, Flight · Local calls 4,026, Flight · Both 560, HTML · Original 17,112, HTML · Local calls 13,162, HTML · Both 5,931.</desc>
+<rect width="880" height="348" rx="16" fill="#101629"/>
+<g font-family="DejaVu Sans, sans-serif" fill="#f7f9ff">
+<text x="26" y="37" font-size="24" font-weight="bold">Lazy function stubs reached per warm request</text>
+<text x="854" y="35" text-anchor="end" font-size="15" fill="#c1cce4">2026-12-17</text>
+<text x="26" y="63" font-size="16" fill="#c1cce4">React Router storefront · Both = local calls + direct closure dispatch</text>
+<text x="26" y="101" font-size="18">Flight · Original</text>
+<rect x="232" y="84" width="485" height="22" rx="4" fill="#252e46"/>
+<rect x="232" y="84" width="136.753" height="22" rx="4" fill="#ff7889"/>
+<text x="854" y="101" text-anchor="end" font-size="18" font-weight="bold">4,825</text>
+<text x="26" y="143" font-size="18">Flight · Local calls</text>
+<rect x="232" y="126" width="485" height="22" rx="4" fill="#252e46"/>
+<rect x="232" y="126" width="114.108" height="22" rx="4" fill="#ffdc56"/>
+<text x="854" y="143" text-anchor="end" font-size="18" font-weight="bold">4,026</text>
+<text x="26" y="185" font-size="18">Flight · Both</text>
+<rect x="232" y="168" width="485" height="22" rx="4" fill="#252e46"/>
+<rect x="232" y="168" width="15.872" height="22" rx="4" fill="#33efbc"/>
+<text x="854" y="185" text-anchor="end" font-size="18" font-weight="bold">560</text>
+<text x="26" y="227" font-size="18">HTML · Original</text>
+<rect x="232" y="210" width="485" height="22" rx="4" fill="#252e46"/>
+<rect x="232" y="210" width="485.000" height="22" rx="4" fill="#ff7889"/>
+<text x="854" y="227" text-anchor="end" font-size="18" font-weight="bold">17,112</text>
+<text x="26" y="269" font-size="18">HTML · Local calls</text>
+<rect x="232" y="252" width="485" height="22" rx="4" fill="#252e46"/>
+<rect x="232" y="252" width="373.046" height="22" rx="4" fill="#ffdc56"/>
+<text x="854" y="269" text-anchor="end" font-size="18" font-weight="bold">13,162</text>
+<text x="26" y="311" font-size="18">HTML · Both</text>
+<rect x="232" y="294" width="485" height="22" rx="4" fill="#252e46"/>
+<rect x="232" y="294" width="168.100" height="22" rx="4" fill="#33efbc"/>
+<text x="854" y="311" text-anchor="end" font-size="18" font-weight="bold">5,931</text>
+</g>
+</svg>

@@ -152,6 +152,25 @@ def render_split(data):
           data["date"], rows, series, WARM)
 
 
+def render_chunk_calls(data):
+    rows, series = [], {}
+    for i, route in enumerate(["Flight", "HTML"]):
+        for variant, name, color in [("previous", "Original", "#ff7889"),
+                                     ("intermediate", "Local calls", "#ffdc56"),
+                                     ("split", "Both", "#33efbc")]:
+            key = route + variant
+            series[key] = (f"{route} · {name}", color)
+            samples = data["counts"][variant]["samples"][4+i::2]
+            counts = {sum(row["hits"].values()) for row in samples}
+            if len(counts) != 1:
+                raise ValueError(f"Inconsistent warm stub counts for {key}")
+            value = counts.pop()
+            rows.append((key, value, f"{value:,}"))
+    chart("chunk-calls", "Lazy function stubs reached per warm request",
+          "React Router storefront · Both = local calls + direct closure dispatch",
+          data["date"], rows, series, WARM)
+
+
 if __name__ == "__main__":
     with lzma.open(ASSETS / "comparison.json.xz") as source:
         render(json.load(source))
@@ -162,3 +181,5 @@ if __name__ == "__main__":
     render_react(latest["react"], WARM)
     with lzma.open(WARM / "split.json.xz") as source:
         render_split(json.load(source)["launch"])
+    with lzma.open(WARM / "chunk-calls.json.xz") as source:
+        render_chunk_calls(json.load(source))
