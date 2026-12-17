@@ -2204,7 +2204,8 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                     w_i32_const(b, 0); w_call(b, rt.fn_new_arr); w_local_set(b, T0);
                 w_end(b);
             }
-            w_collect_arguments(b, wm, rt, m, T0, S0, S1, T1);
+            w_argument_length(b, wm, rt, m, T0, S0);
+            w_collect_arguments(b, rt, T0, S0, S1, T1);
             w_local_get(b, T1);
         } else if c == IR_SOURCE_STRINGS {
             w_local_tee(b, T1); w_i32_wrap_i64(b); w_i32_load(b, 24); w_local_set(b, S0);

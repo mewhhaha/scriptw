@@ -2496,13 +2496,16 @@ fn w_finalization_registry(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&)
     w_end(b);
 }
 
-fn w_collect_arguments(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, source: i64, length: i64, index: i64, result: i64) {
+fn w_argument_length(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, source: i64, length: i64) {
     // CreateListFromArrayLike reads length once, then Get for each index.
     w_is_objlike_local(b, source); w_i32_eqz(b);
     w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected an array-like object"); w_end(b);
     w_arraylike_length(b, wm, rt, m, source); w_local_set(b, length);
     w_local_get(b, length); w_i32_const(b, 1048576); w_i32_gt_u(b);
     w_if(b, WT_VOID); w_i32_const(b, 3); w_push_static_str(b, wm, rt, m, "Too many arguments"); w_call(b, rt.fn_throw_err); w_end(b);
+}
+
+fn w_collect_arguments(b: u8[>..]&, rt: const RtPlan&, source: i64, length: i64, index: i64, result: i64) {
     w_local_get(b, length); w_call(b, rt.fn_new_arr); w_local_set(b, result);
     w_i32_const(b, 0); w_local_set(b, index);
     w_block(b, WT_VOID); w_loop(b, WT_VOID);
@@ -5718,8 +5721,9 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&, explain: bool) 
                 w_bi_arg(b, 2); w_local_set(b, 16);
             w_end(b);
         w_end(b);
+        w_argument_length(b, wm, rt, m, 16, 8);
         w_apply_char_bytes(b, rt);
-        w_collect_arguments(b, wm, rt, m, 16, 8, 5, 19);
+        w_collect_arguments(b, rt, 16, 8, 5, 19);
         w_local_get(b, 14);
         w_if(b, WT_VOID);
             w_local_get(b, 15); w_i64_const(b, JS_UNDEF); w_local_get(b, 19); w_local_get(b, 17);

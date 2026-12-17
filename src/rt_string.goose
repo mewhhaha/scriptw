@@ -373,6 +373,31 @@ fn string_well_formed(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_end(b);
 }
 
+// Snapshot the validated Uint8Array exactly once, including shared buffers.
+// ASCII bytes already have the string encoding. Locals 6 and 8 hold the
+// view and the argument count, capped at 2^20 by w_argument_length.
+fn w_apply_byte_view(b: u8[>..]&, rt: const RtPlan&) {
+    w_local_get(b, 8); w_i32_const(b, 8); w_i32_add(b); w_call(b, rt.fn_alloc);
+    w_local_tee(b, 12); w_local_get(b, 8); w_i32_store(b, 0);
+    w_local_get(b, 12); w_i32_const(b, 8); w_i32_add(b); w_local_tee(b, 7);
+    w_local_get(b, 6); w_i32_load(b, 32); w_local_get(b, 8); w_memory_copy(b);
+    w_local_get(b, 12); w_call(b, rt.fn_ascii); w_i32_eqz(b);
+    w_if(b, WT_VOID);
+        // fromCharCode maps high bytes to U+0080..U+00FF, even if they
+        // form valid UTF-8. Each byte expands to at most two bytes.
+        w_local_get(b, 8); w_i32_const(b, 2); w_i32_mul(b); w_i32_const(b, 8); w_i32_add(b);
+        w_call(b, rt.fn_alloc); w_local_tee(b, 12); w_i32_const(b, 8); w_i32_add(b); w_local_set(b, 10);
+        w_local_get(b, 7); w_local_get(b, 8); w_i32_add(b); w_local_set(b, 9);
+        w_loop(b, WT_VOID);
+            w_local_get(b, 10); w_local_get(b, 7); w_i32_load8_u(b, 0); w_call(b, rt.fn_encode_point); w_local_set(b, 10);
+            big_step(b, 7, 1); w_local_get(b, 7); w_local_get(b, 9); w_i32_lt_u(b); w_br_if(b, 0);
+        w_end(b);
+        w_local_get(b, 12); w_local_get(b, 10); w_local_get(b, 12); w_i32_sub(b);
+        w_i32_const(b, 8); w_i32_sub(b); w_i32_store(b, 0);
+    w_end(b);
+    w_local_get(b, 12); w_i64_extend_i32_u(b); w_i64_const(b, TAG_STR); w_i64_or(b); w_return(b);
+}
+
 // Function.apply and Reflect.apply normally need a private argument list
 // before conversion can run user code. A dense array of numeric bytes can
 // instead be read twice without any observable operations. Locals 15 and
@@ -380,17 +405,25 @@ fn string_well_formed(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
 fn w_apply_char_bytes(b: u8[>..]&, rt: const RtPlan&) {
     w_block(b, WT_VOID);
         w_local_get(b, 14); w_br_if(b, 0);
-        w_has_tag_local(b, 16, TAG_ARR); w_i32_eqz(b); w_br_if(b, 0);
         w_local_get(b, 15); w_i32_wrap_i64(b); w_local_tee(b, 6);
         w_i32_load(b, 0); w_i32_const(b, OK_FN); w_i32_ne(b); w_br_if(b, 0);
         w_local_get(b, 6); w_i32_load(b, 36); w_i32_const(b, BI_STR_FROM_CHAR_CODE); w_i32_ne(b); w_br_if(b, 0);
         w_local_get(b, 6); w_i32_load(b, 20); w_i32_const(b, OF_BOUND); w_i32_and(b); w_br_if(b, 0);
         w_local_get(b, 6); w_i32_load(b, 52); w_global_get(b, rt.g_realm); w_i32_ne(b); w_br_if(b, 0);
-        w_local_get(b, 16); w_i32_wrap_i64(b); w_local_tee(b, 6);
-        w_i32_load(b, 0); w_i32_const(b, OK_ARR); w_i32_ne(b); w_br_if(b, 0);
+        w_local_get(b, 16); w_i32_wrap_i64(b); w_local_set(b, 6);
+        // Recheck the view after the single observable length lookup.
+        // On a miss the generic indexed reads reuse that same count.
+        w_has_tag_local(b, 16, TAG_OBJ);
+        w_if(b, WT_VOID);
+            w_local_get(b, 6); w_i32_load(b, 0); w_i32_const(b, OK_TARR); w_i32_ne(b); w_br_if(b, 1);
+            w_local_get(b, 6); w_i32_load(b, 28); w_i32_const(b, TAK_U8); w_i32_ne(b); w_br_if(b, 1);
+            w_local_get(b, 6); w_call(b, rt.fn_typed_length); w_local_get(b, 8); w_i32_ne(b); w_br_if(b, 1);
+            w_apply_byte_view(b, rt);
+        w_end(b);
+        w_has_tag_local(b, 16, TAG_ARR); w_i32_eqz(b); w_br_if(b, 0);
+        w_local_get(b, 6); w_i32_load(b, 0); w_i32_const(b, OK_ARR); w_i32_ne(b); w_br_if(b, 0);
         w_local_get(b, 6); w_i32_load(b, 12); w_br_if(b, 0);
-        w_local_get(b, 6); w_i32_load(b, 24); w_local_tee(b, 8);
-        w_i32_const(b, 1048576); w_i32_gt_u(b); w_br_if(b, 0);
+        w_local_get(b, 6); w_i32_load(b, 24); w_local_get(b, 8); w_i32_ne(b); w_br_if(b, 0);
         w_local_get(b, 6); w_i32_load(b, 28); w_local_get(b, 8); w_i32_lt_u(b); w_br_if(b, 0);
         w_local_get(b, 8); w_local_set(b, 9);
         // All non-number values, including holes, are NaN-boxed and

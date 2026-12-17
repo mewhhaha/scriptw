@@ -1096,6 +1096,35 @@ print(String.fromCharCode.apply(null, [65, 66]));
         False,
     ),
     (
+        "apply_character_codes_from_typed_byte_views",
+        r"""
+const chars = String.fromCharCode;
+const bytes = new Uint8Array(4098);
+for (let i=0; i<4096; ++i) bytes[i+1] = i & 255;
+const view = bytes.subarray(1, 4097);
+const text = Reflect.apply(chars, null, view);
+print(text.length, chars.apply(null, view) === text, chars.apply(null, new Uint8Array()).length);
+view.fill(65);
+for (let i=0; i<4096; ++i) if (text.charCodeAt(i) !== (i & 255)) throw new Error("bad byte " + i);
+const ascii = chars.apply(null, view);
+view[0] = 66;
+print(ascii.length, ascii[0], ascii[4095]);
+const shared = new Uint8Array(new SharedArrayBuffer(2));
+shared.set([195, 169]);
+const binary = chars.apply(null, shared);
+print(binary.length, binary.charCodeAt(0), binary.charCodeAt(1));
+const buf = new ArrayBuffer(4, {maxByteLength: 8});
+const fixed = new Uint8Array(buf, 1, 2);
+buf.resize(1);
+print(chars.apply(null, fixed).length);
+print(chars.apply(null, new Uint16Array([256])).charCodeAt(0));
+print(chars.bind(null, 65).apply(null, new Uint8Array([66])));
+String.fromCharCode = (a,b) => a+b;
+print(String.fromCharCode.apply(null, new Uint8Array([65, 66])));
+""",
+        False,
+    ),
+    (
         "template_site_identity_raw_escapes_and_substitutions",
         r"""
 function tag(parts, value) {

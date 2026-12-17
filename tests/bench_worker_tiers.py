@@ -111,11 +111,17 @@ def measure(args, work):
         compilers["previous"] = args.previous
     if args.intermediate:
         compilers["intermediate"] = args.intermediate
+    if args.latin1:
+        report["inputs"]["latin1.mjs"] = sha(FIXTURES / "latin1.mjs")
     cases = {}
     for key, compiler in compilers.items():
         compiler = compiler.resolve()
-        files = build(work, key, compiler, sources)
+        enable = args.latin1 and key != "previous"
+        preloads = [sources[0], FIXTURES / "latin1.mjs", *sources[1:]] if enable else sources
+        files = build(work, key, compiler, preloads)
         report["builds"][key] = dict(version=run(compiler, "version").decode().strip(), files=files)
+        if args.latin1:
+            report["builds"][key]["latin1"] = enable
         chunks = {int(Path(f).stem) for f in files if f != "app.wasm"}
         for mode, flags in modes.items():
             name = f"{key}/{mode}"
@@ -159,6 +165,8 @@ def main():
     parser.add_argument("--compiler", type=Path, default=SCRIPTW)
     parser.add_argument("--previous", type=Path, help="Second split compiler for matched trials")
     parser.add_argument("--intermediate", type=Path, help="Additional split compiler for an isolated change")
+    parser.add_argument("--latin1", action="store_true",
+                        help="Enable DD's byte-string hook for split and intermediate, leaving previous unchanged")
     parser.add_argument("--default-only", action="store_true", help="Omit the baseline-only engine control")
     parser.add_argument("--interleave", action="store_true", help="Rotate live default-mode Workers after each pair")
     parser.add_argument("--compile-trials", type=int, default=0,

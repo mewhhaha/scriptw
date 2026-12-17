@@ -253,7 +253,7 @@ def native_case(stack, path, aot):
     return instance
 
 
-def focused(args, sources, work, stack):
+def build_decoder(args, sources, work, compiler):
     native = args.mode == "native"
     entry = work / ("focus.mjs" if native else "lazy.mjs")
     entry.write_text(FOCUS)
@@ -263,12 +263,12 @@ def focused(args, sources, work, stack):
         with explain.open("wb") as stream:
             flags = [x for s in sources for x in ("--preload", s)]
             subprocess.run(
-                [SCRIPTW, "build", "embedded", *flags, entry, "--explain", "-o", base],
+                [compiler, "build", "embedded", *flags, entry, "--explain", "-o", base],
                 check=True,
                 stderr=stream,
             )
     else:
-        build(work, "bundled", SCRIPTW, sources, explain=explain)
+        build(work, "bundled", compiler, sources, explain=explain)
         base = work / "bundled/app.wasm"
         # The focused entry returns the decoded text directly, without the
         # storefront status, headers or loader timestamps.
@@ -281,8 +281,20 @@ def focused(args, sources, work, stack):
             + "    return new Response(text);\n  }\n};\n"
         )
 
-    ids = find_ids(SCRIPTW, sources, entry, explain)
-    variants = Variants(base, ids)
+    return base, find_ids(compiler, sources, entry, explain)
+
+
+def focused(args, sources, work, stack):
+    native = args.mode == "native"
+    if args.latin1_previous:
+        # Use the same typed view on both compilers to isolate the guarded
+        # conversion from the effect of replacing the byte-by-byte copy.
+        labels = ["previous", "intermediate", "split", "unmodified"]
+        ids = {}
+    else:
+        base, ids = build_decoder(args, sources, work, SCRIPTW)
+        variants = Variants(base, ids)
+        labels = ["1", "8", "64", "256", "0", *[f"{n}-{name}" for n in (64, 0) for name in TARGETS]]
     cases = {}
     batch = 100 if native else 12
     warmup = 4 if native else 8
@@ -293,16 +305,24 @@ def focused(args, sources, work, stack):
         "hashes": {},
         "batch": batch,
     }
-    labels = ["1", "8", "64", "256", "0", *[f"{n}-{name}" for n in (64, 0) for name in TARGETS]]
     for label in labels:
-        interval, _, only = label.partition("-")
         dest = work / label
-        if native:
+        if args.latin1_previous:
             dest.mkdir()
+            compiler = args.latin1_previous if label in ("previous", "intermediate") else SCRIPTW
+            preloads = sources
+            if label in ("intermediate", "split"):
+                preloads = [sources[0], FIXTURES / "latin1.mjs", *sources[1:]]
+            path, ids[label] = build_decoder(args, preloads, dest, compiler)
+            dest = path.parent
         else:
-            shutil.copytree(base.parent, dest)
-        path = dest / "app.wasm"
-        path.write_bytes(variants.make(dest, int(interval), only))
+            interval, _, only = label.partition("-")
+            if native:
+                dest.mkdir()
+            else:
+                shutil.copytree(base.parent, dest)
+            path = dest / "app.wasm"
+            path.write_bytes(variants.make(dest, int(interval), only))
         results["hashes"][label] = sha(path)
         cases[label] = (
             native_case(stack, path, args.aot) if native else stack.enter_context(serve(dest, args.workerd))
@@ -349,9 +369,16 @@ if __name__ == "__main__":
         default=[1, 8, 64, 256, 0],
         help="Worker intervals, 0 omits the two guards",
     )
+    parser.add_argument(
+        "--latin1-previous",
+        type=Path,
+        help="Compare the byte-string hook on both compilers in focused and native modes",
+    )
     parser.add_argument("--trials", type=int, required=True)
     parser.add_argument("--json", type=Path, required=True)
     args = parser.parse_args()
+    if args.latin1_previous and args.mode == "worker":
+        parser.error("Use bench_worker_tiers.py --latin1 for full Worker comparisons")
     if args.trials < 1 or args.pairs < 1:
         parser.error("Use positive trial and pair counts")
     if len(set(args.intervals)) != len(args.intervals) or any(

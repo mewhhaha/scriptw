@@ -70,6 +70,34 @@ for (const f of [() => encode(42), () => encode(new String("abc")),
 
 
 class Utf8(unittest.TestCase):
+    def test_apply_gets_length_once_before_reading_typed_bytes(self):
+        # CreateListFromArrayLike must observe the getter, including its
+        # mutations and detachment, even if it reports the intrinsic length.
+        source = r"""
+const chars = String.fromCharCode;
+let calls = 0;
+const observed = new Uint8Array([65, 66]);
+Object.defineProperty(observed, "length", {get() { ++calls; observed[0]++; return 1; }});
+print(chars.apply(null, observed), calls);
+const changed = new Uint8Array([65, 66]);
+Object.defineProperty(changed, "length", {get() { ++calls; changed[1]++; return 2; }});
+print(Reflect.apply(chars, null, changed), calls);
+const detached = new Uint8Array([65, 66]);
+Object.defineProperty(detached, "length", {get() { ++calls; detached.buffer.transfer(); return 2; }});
+print(JSON.stringify(chars.apply(null, detached)), calls);
+const throwing = new Uint8Array([99]);
+Object.defineProperty(throwing, "length", {get() { throw new RangeError(); }});
+try { chars.apply(null, throwing); } catch (e) { print(e.name); }
+"""
+        expected = [b"B 1", b"AC 2", br'"\u0000\u0000" 3', b"RangeError"]
+        with tempfile.TemporaryDirectory(dir=ROOT / "build") as directory:
+            src = Path(directory) / "typed-apply.js"
+            src.write_text(source)
+            for runner in ("wtime-aot", "node"):
+                with self.subTest(runner=runner):
+                    result = subprocess.check_output([SCRIPTW, "run", "--runner", runner, src], timeout=60)
+                    self.assertEqual(result.splitlines(), expected)
+
     def test_native_and_portable(self):
         with tempfile.TemporaryDirectory(dir=ROOT / "build") as directory:
             src = Path(directory) / "codec.mjs"
