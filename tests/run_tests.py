@@ -1075,6 +1075,26 @@ print(String.raw`a\n${[1, 2].map(n => `b${n}`).join(":")}\t`);
         False,
     ),
     (
+        "string_prefix_suffix_boundaries_and_fallbacks",
+        r"""
+const text = "ab💡茶\ud800/z";
+for (const part of ["", "ab", "/z", "z/", "ab\ud83d", "\ud800/z", "ab💡茶\ud800/z!", "abcdefghijkl"]) {
+    print(text.startsWith(part), text.endsWith(part));
+}
+print(text.startsWith("/", 6), text.endsWith("ab", 2), text.endsWith("/z", undefined));
+print("".startsWith(""), "".endsWith("x"), "/a//".split("/").join("|"));
+const search = {
+    get [Symbol.match]() { print("match"); return false; },
+    toString() { print("needle"); return "/z"; }
+};
+print(text.endsWith(search));
+print(String.prototype.startsWith.call({ toString() { print("receiver"); return text; } }, "ab"));
+String.prototype.endsWith = function (part) { return part + "!"; };
+print(text.endsWith("/z"));
+""",
+        False,
+    ),
+    (
         "string_unicode_context_normalization_and_code_units",
         r"""
 print("Straße ΏΣ ΆΣΤΡΟ İ".toLowerCase(), "ßﬂΐ".toUpperCase());

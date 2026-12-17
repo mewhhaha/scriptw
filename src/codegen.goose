@@ -3215,7 +3215,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_str_cmp(wm, rt);
     emit_ascii(wm, rt);
     emit_str_offset(wm, rt);
-    emit_rt_str_slice(wm, rt);
+    emit_rt_str_slice(wm, rt, m);
     emit_rt_str_index_of(wm, rt);
     emit_rt_new_obj(wm, rt);
     emit_rt_record(wm, rt);
