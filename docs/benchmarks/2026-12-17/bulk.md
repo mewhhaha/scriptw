@@ -4,6 +4,8 @@
 
 ![Median CPU times for the decoder, warm HTML and the full session](bulk.svg)
 
+The [strict UTF-8 follow-up](strict.md) compares validation and copying in Wasm with the guarded byte conversion measured here.
+
 ## Separating the two changes
 
 The [GC experiment](decoder-gc.md) found little benefit from checking less often. This experiment keeps every check and removes the byte-by-byte copy. The DD storefront and web runtime sources were unchanged.

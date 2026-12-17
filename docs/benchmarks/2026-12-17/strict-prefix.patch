@@ -1,0 +1,27 @@
+--- a/src/rt_utf8.goose
++++ b/src/rt_utf8.goose
+@@ -112,5 +112,16 @@
+     var b: u8[>..] = [];
+     utf8_output(b, wm, rt, m);
+-    w_local_get(b, 0); w_local_get(b, 1); w_memory_copy(b);
++    w_drop(b);
++    // Validate and copy complete ASCII words in a single pass. Store
++    // exactly the word we checked, even when reading shared views.
++    w_block(b, WT_VOID); w_loop(b, WT_VOID);
++        w_local_get(b, 1); w_i32_const(b, 8); w_i32_lt_u(b); w_br_if(b, 1);
++        w_local_get(b, 0); w_i64_load(b, 0); w_local_tee(b, 11);
++        w_i64_const(b, -9187201950435737472); w_i64_and(b); w_i64_eqz(b); w_i32_eqz(b); w_br_if(b, 1);
++        w_local_get(b, 2); w_local_get(b, 11); w_i64_store(b, 0);
++        big_step(b, 0, 8); big_step(b, 2, 8); big_step(b, 1, -8); w_br(b, 0);
++    w_end(b); w_end(b);
++    // Validate the remaining bytes on a private snapshot.
++    w_local_get(b, 2); w_local_get(b, 0); w_local_get(b, 1); w_memory_copy(b);
+     w_local_get(b, 2); w_local_get(b, 1); w_i32_add(b); w_local_set(b, 8);
+     w_block(b, WT_VOID); w_loop(b, WT_VOID);
+@@ -123,5 +134,5 @@
+     w_end(b); w_end(b);
+     w_local_get(b, 10);
+-    wm_set_func_body(wm, func, 9, 0, 0, b[..]);
++    wm_set_func_body(wm, func, 9, 1, 0, b[..]);
+     return func;
+ }

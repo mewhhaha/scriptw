@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="486" viewBox="0 0 920 486" role="img" aria-labelledby="t d">
+<title id="t">Strict UTF-8 decoding in Wasm</title>
+<desc id="d">Median CPU in microseconds. Three bars per workload compare DD with the byte hook, copy then validate and fused words. Scales differ by row.</desc>
+<rect width="920" height="486" rx="18" fill="#101629"/><g fill="#f7f9ff" font-family="DejaVu Sans,sans-serif">
+<text x="24.00" y="37" fill="#f7f9ff" font-size="24">Strict UTF-8 decoding in Wasm</text>
+<text x="24.00" y="65" fill="#c1cce4" font-size="16">Median CPU per decode in microseconds   ·   17,152 bytes   ·   Separate scale per row</text>
+<rect x="24" y="86" width="17.00" height="17" rx="4" fill="#fa819b"/>
+<text x="49.00" y="101" fill="#f7f9ff" font-size="16">DD + bulk</text>
+<rect x="280" y="86" width="17.00" height="17" rx="4" fill="#ffc338"/>
+<text x="305.00" y="101" fill="#f7f9ff" font-size="16">Copy then validate</text>
+<rect x="556" y="86" width="17.00" height="17" rx="4" fill="#3eefc4"/>
+<text x="581.00" y="101" fill="#f7f9ff" font-size="16">Fused words</text>
+<text x="24.00" y="169" fill="#f7f9ff" font-size="17">ASCII</text>
+<text x="24.00" y="194" fill="#c1cce4" font-size="14">workerd</text>
+<rect x="230" y="135" width="568.00" height="20" rx="4" fill="#fa819b"/>
+<text x="808.00" y="151" fill="#f7f9ff" font-size="16">210.9</text>
+<rect x="230" y="163" width="258.87" height="20" rx="4" fill="#ffc338"/>
+<text x="498.87" y="179" fill="#f7f9ff" font-size="16">96.1</text>
+<rect x="230" y="191" width="257.89" height="20" rx="4" fill="#3eefc4"/>
+<text x="497.89" y="207" fill="#f7f9ff" font-size="16">95.8</text>
+<text x="24.00" y="283" fill="#f7f9ff" font-size="17">Mixed UTF-8</text>
+<text x="24.00" y="308" fill="#c1cce4" font-size="14">workerd</text>
+<rect x="230" y="249" width="568.00" height="20" rx="4" fill="#fa819b"/>
+<text x="808.00" y="265" fill="#f7f9ff" font-size="16">584.4</text>
+<rect x="230" y="277" width="185.41" height="20" rx="4" fill="#ffc338"/>
+<text x="425.41" y="293" fill="#f7f9ff" font-size="16">190.7</text>
+<rect x="230" y="305" width="174.56" height="20" rx="4" fill="#3eefc4"/>
+<text x="414.56" y="321" fill="#f7f9ff" font-size="16">179.6</text>
+<text x="24.00" y="397" fill="#f7f9ff" font-size="17">ASCII</text>
+<text x="24.00" y="422" fill="#c1cce4" font-size="14">Native x64</text>
+<rect x="230" y="363" width="568.00" height="20" rx="4" fill="#fa819b"/>
+<text x="808.00" y="379" fill="#f7f9ff" font-size="16">117.3</text>
+<rect x="230" y="391" width="49.90" height="20" rx="4" fill="#ffc338"/>
+<text x="289.90" y="407" fill="#f7f9ff" font-size="16">10.3</text>
+<rect x="230" y="419" width="53.15" height="20" rx="4" fill="#3eefc4"/>
+<text x="293.15" y="435" fill="#f7f9ff" font-size="16">11.0</text>
+</g></svg>

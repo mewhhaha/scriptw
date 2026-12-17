@@ -1,0 +1,43 @@
+--- a/src/rt_utf8.goose
++++ b/src/rt_utf8.goose
+@@ -112,9 +112,31 @@
+     var b: u8[>..] = [];
+     utf8_output(b, wm, rt, m);
+-    w_local_get(b, 0); w_local_get(b, 1); w_memory_copy(b);
++    w_drop(b);
++    // Copy and validate a word at a time. For mixed words, stop at a
++    // scalar boundary once fewer than four bytes remain. The next load
++    // can overlap only unvalidated bytes, including for shared buffers.
++    w_block(b, WT_VOID); w_loop(b, WT_VOID);
++        w_local_get(b, 1); w_i32_const(b, 8); w_i32_lt_u(b); w_br_if(b, 1);
++        w_local_get(b, 2); w_local_get(b, 0); w_i64_load(b, 0); w_local_tee(b, 11); w_i64_store(b, 0);
++        w_local_get(b, 11); w_i64_const(b, -9187201950435737472); w_i64_and(b); w_i64_eqz(b);
++        w_if(b, WT_VOID);
++            big_step(b, 0, 8); big_step(b, 2, 8); big_step(b, 1, -8); w_br(b, 1);
++        w_end(b);
++        w_local_get(b, 2); w_i32_const(b, 8); w_i32_add(b); w_local_set(b, 8);
++        w_loop(b, WT_VOID);
++            w_local_get(b, 2); w_local_get(b, 8); w_local_get(b, 2); w_i32_sub(b); w_call(b, step);
++            w_local_tee(b, 3); w_i32_const(b, 0); w_i32_lt_s(b);
++            w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Invalid UTF-8 sequence"); w_end(b);
++            w_local_get(b, 0); w_local_get(b, 3); w_i32_add(b); w_local_set(b, 0);
++            w_local_get(b, 1); w_local_get(b, 3); w_i32_sub(b); w_local_set(b, 1);
++            w_local_get(b, 2); w_local_get(b, 3); w_i32_add(b); w_local_set(b, 2);
++            w_local_get(b, 8); w_local_get(b, 2); w_i32_sub(b); w_i32_const(b, 4); w_i32_ge_u(b); w_br_if(b, 0);
++        w_end(b); w_br(b, 0);
++    w_end(b); w_end(b);
++    // Validate the remaining bytes on a private snapshot.
++    w_local_get(b, 2); w_local_get(b, 0); w_local_get(b, 1); w_memory_copy(b);
+     w_local_get(b, 2); w_local_get(b, 1); w_i32_add(b); w_local_set(b, 8);
+     w_block(b, WT_VOID); w_loop(b, WT_VOID);
+         w_local_get(b, 2); w_local_get(b, 8); w_i32_ge_u(b); w_br_if(b, 1);
+-        utf8_skip_ascii(b);
+         w_local_get(b, 2); w_local_get(b, 8); w_local_get(b, 2); w_i32_sub(b); w_call(b, step);
+         w_local_tee(b, 3); w_i32_const(b, 0); w_i32_lt_s(b);
+@@ -123,5 +145,5 @@
+     w_end(b); w_end(b);
+     w_local_get(b, 10);
+-    wm_set_func_body(wm, func, 9, 0, 0, b[..]);
++    wm_set_func_body(wm, func, 9, 1, 0, b[..]);
+     return func;
+ }
