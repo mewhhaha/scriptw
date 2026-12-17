@@ -53,7 +53,19 @@ const config :Workerd.Config = (
     return {f.name: dict(bytes=f.stat().st_size, sha256=sha(f)) for f in [output, *chunks]}
 
 
-def trial(workerd, dest, chunks, expected, health, routes, html_chunk=None):
+def reference_requests(work, worker, sources, rounds, routes):
+    for src in [worker, *sources, FIXTURES / "request.mjs", FIXTURES / "lazy.mjs"]:
+        shutil.copyfile(src, work / (src.stem + ".mjs"))
+    (work / "reference.mjs").write_text("delete globalThis.crypto; globalThis.print = console.log;")
+    (work / "timed.mjs").write_text(NODE_DRIVER)
+    expected = [v for _, v in node_requests(work, rounds, routes)]
+    if len(expected) != len(routes) * rounds:
+        raise AssertionError("Incomplete Node reference")
+    return expected
+
+
+def trial(workerd, dest, chunks, expected, health, routes, html_chunk=None, *,
+          config="config.capnp", threads=False, stdout=subprocess.DEVNULL, stderr=None):
     # Queue the first request on an inherited socket, without polling readiness.
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -61,12 +73,15 @@ def trial(workerd, dest, chunks, expected, health, routes, html_chunk=None):
         conn = HTTPConnection(*sock.getsockname(), timeout=45)
         fd = sock.fileno()
         start = time.perf_counter_ns()
-        proc = subprocess.Popen([workerd, "serve", "config.capnp", "-S", f"http={fd}"],
-                                cwd=dest, pass_fds=(fd,), stdout=subprocess.DEVNULL)
+        proc = subprocess.Popen([workerd, "serve", config, "-S", f"http={fd}"],
+                                cwd=dest, pass_fds=(fd,), stdout=stdout, stderr=stderr)
     try:
         # Linux process CPU clock includes V8's background compiler threads.
         clock = ((~proc.pid) << 3) | 2
-        cpu = 0
+        cpu = main = 0
+        if threads:
+            # Linux per-task run time in ns. Process CPU also includes exited threads.
+            sched = Path(f"/proc/{proc.pid}/task/{proc.pid}/schedstat")
         rows = []
         responses = []
         # Consecutive deltas sum to launch through the last response, including
@@ -79,6 +94,12 @@ def trial(workerd, dest, chunks, expected, health, routes, html_chunk=None):
             end = time.perf_counter_ns()
             used = time.clock_gettime_ns(clock)
             rows.append([end - start, used - cpu])
+            if threads:
+                current = int(sched.read_text().split()[0])
+                if current <= 0 or current < main:
+                    raise RuntimeError("Missing or invalid main-thread runtime in /proc")
+                rows[-1].append(current - main)
+                main = current
             start, cpu = end, used
             responses.append((i, route, response, body))
     finally:
@@ -223,13 +244,7 @@ def main():
         report["samples"]["direct"] = []
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
-        for src in [worker, *sources, FIXTURES / "request.mjs", FIXTURES / "lazy.mjs"]:
-            shutil.copyfile(src, work / (src.stem + ".mjs"))
-        (work / "reference.mjs").write_text("delete globalThis.crypto; globalThis.print = console.log;")
-        (work / "timed.mjs").write_text(NODE_DRIVER)
-        expected = [v for _, v in node_requests(work, args.warmups + args.rounds, routes)]
-        if len(expected) != len(routes) * (args.warmups + args.rounds):
-            raise AssertionError("Incomplete Node reference")
+        expected = reference_requests(work, worker, sources, args.warmups + args.rounds, routes)
         chunks = {}
         for key, compiler in compilers.items():
             if key == "deferred":
