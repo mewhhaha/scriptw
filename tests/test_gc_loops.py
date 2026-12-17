@@ -1,5 +1,6 @@
 """Loop collection under allocation pressure, including implicit JS calls."""
 
+import json
 from pathlib import Path
 import subprocess
 import tempfile
@@ -19,14 +20,19 @@ console.error(instance.exports.memory.buffer.byteLength);
 
 
 class LoopCollection(unittest.TestCase):
-    def measure(self, source, native=False):
+    def measure(self, source, native=False, outlined=False):
         with tempfile.TemporaryDirectory(dir=ROOT / "build") as directory:
             src = Path(directory) / "loop.js"
             wasm = src.with_suffix(".wasm")
             src.write_text(source)
             expected = subprocess.check_output(
                 ["node", "-e", "globalThis.print = console.log;\n" + source], timeout=30)
-            subprocess.run([SCRIPTW, "build", "wasi", "-o", wasm, src], check=True, timeout=30)
+            flags = ["--explain"] if outlined else []
+            build = subprocess.run([SCRIPTW, "build", "wasi", *flags, "-o", wasm, src],
+                                   check=True, timeout=30, stderr=subprocess.PIPE if outlined else None)
+            if outlined:
+                runtime, = (r for r in map(json.loads, build.stderr.splitlines()) if r["scope"] == "runtime")
+                self.assertTrue(any(name.startswith("arm.") for name in runtime["symbols"]))
             run = subprocess.run(["node", "--no-warnings", "-e", WASI, wasm],
                                  capture_output=True, check=True, timeout=30)
             self.assertEqual(run.stdout, expected)
@@ -283,6 +289,54 @@ class LoopCollection(unittest.TestCase):
         ]:
             with self.subTest(name=name):
                 self.assertLess(self.measure(source, native=True), 8 * 1024 * 1024)
+
+    def test_outlined_switch_arms(self):
+        # Large enough to split. Exercise a live input, a value allocated
+        # inside an arm, a nested catch and an exception crossing the call.
+        # The break and outer catch must still see writes in the parent.
+        padding = "box.n += 1;\n" * 60
+        source = """
+            function dispatch(kind, box) {
+                let saved = {value: box.n};
+                switch (kind) {
+                case 0:
+                    PAD
+                    if (box.stop) { saved.value = 91; break; }
+                    return 8;
+                case 1:
+                    PAD
+                    let keep = {value: box.n};
+                    let last;
+                    for (let i=0; i<180000; ++i) last = 'temporary string' + i;
+                    try { throw last; } catch (e) {
+                        last = [saved.value, keep.value, e].join(',');
+                    }
+                    return last;
+                case 2:
+                    PAD
+                    if (box.stop) throw new Error('through helper');
+                    return saved.value;
+                case 3:
+                    try {
+                        if (box.stop) {
+                            PAD
+                            saved = {value: 44};
+                            throw 1;
+                        }
+                    } catch (e) { return saved.value + e; }
+                    return 0;
+                default:
+                    PAD
+                    return saved.value + box.n;
+                }
+                return saved.value;
+            }
+            for (const kind of [0, 1, 2, 3, 4]) {
+                try { print(dispatch(kind, {stop:true, n:17})); }
+                catch (err) { print(err.message); }
+            }
+        """.replace("PAD", padding)
+        self.assertLess(self.measure(source, native=True, outlined=True), 8 * 1024 * 1024)
 
     def test_per_loop_selection(self):
         src = """

@@ -554,3 +554,48 @@ fn wm_emit(wm: const WasmModule&, out: u8[>..]&) {
         }
     }
 }
+
+// Input is the encoder's own instruction stream, never an external Wasm
+// binary. For an i64 constant only the end of the LEB is needed.
+fn wb_leb(code: const u8[:], pos: i64&) -> i64 {
+    var value: i64 = 0;
+    var shift: i64 = 0;
+    while pos < code.len {
+        let byte = code[pos];
+        pos += 1;
+        if shift < 32 { value |= ((byte & 127) as i64) << shift; }
+        if byte < 128 { break; }
+        shift += 7;
+    }
+    return value;
+}
+
+// Read one instruction from an encoder-owned body. Return the immediate
+// for single-operand instructions, or the catch depth for try_table.
+// Bail out on any instruction outside the emitted subset.
+fn wb_next(code: const u8[:], pos: i64&) -> i64 {
+    let op = code[pos];
+    pos += 1;
+    if op == 0x10 || op == 0x12 || (op >= 0x20 && op <= 0x24) ||
+       (op >= 2 && op <= 4) || op == 8 || op == 12 || op == 13 || (op >= 0x3f && op <= 0x42) {
+        return wb_leb(code, pos);
+    } else if op == 0x11 || op == 0x13 || (op >= 0x28 && op <= 0x3e) {
+        let _a = wb_leb(code, pos); let _b = wb_leb(code, pos);
+    } else if op == 0x0e {
+        let count = wb_leb(code, pos);
+        for _ in count+1 { let _label = wb_leb(code, pos); }
+    } else if op == 0x1f {
+        // w_try_table_catch emits one typed catch.
+        let _block = wb_leb(code, pos);
+        if wb_leb(code, pos) != 1 || wb_leb(code, pos) != 0 { return -1; }
+        let _tag = wb_leb(code, pos); return wb_leb(code, pos);
+    } else if op == 0x44 { pos += 8; }
+    else if op == 0xfc {
+        let sub = wb_leb(code, pos);
+        if sub == 10 { pos += 2; }
+        else if sub == 11 { pos += 1; }
+        else if sub > 7 { return -1; }
+    } else if op != 0 && op != 1 && op != 5 && op != 11 && op != 15 &&
+              op != 0x1a && op != 0x1b && (op < 0x45 || op > 0xc4) { return -1; }
+    return 0;
+}

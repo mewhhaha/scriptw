@@ -997,7 +997,14 @@ struct GuardedCall {
     id: i64 = -1,
 }
 
+struct OutlinedArm {
+    fid: i64,
+    offset: i64,
+    index: i64,
+}
+
 root struct RtPlan {
+    outlines: OutlinedArm[>..] = [],
     guards: GuardedCall[>..] = [],
     realm_methods: RealmMethod[>..] = [],
     // Imports.

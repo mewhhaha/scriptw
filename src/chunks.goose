@@ -29,59 +29,25 @@ fn chunk_index(map: i64[>..]&, ids: i64[>..]&, index: i64) -> i64 {
     return map[index];
 }
 
-// Input is the encoder's own instruction stream, never an external Wasm
-// binary. For an i64 constant only the end of the LEB is needed.
-fn chunk_leb(code: const u8[:], pos: i64&) -> i64 {
-    var value: i64 = 0;
-    var shift: i64 = 0;
-    while pos < code.len {
-        let byte = code[pos];
-        pos += 1;
-        if shift < 32 { value |= ((byte & 127) as i64) << shift; }
-        if byte < 128 { break; }
-        shift += 7;
-    }
-    return value;
-}
-
 // A caller already running in this chunk can call any of its definitions
 // directly. Other chunks still need the entry's lazy dispatch.
 fn chunk_scan(code: const u8[:], refs: ChunkRefs&, first: i64, last: i64) -> bool {
     var pos: i64 = 0;
-    let groups = chunk_leb(code, pos);
-    for _ in groups { let _n = chunk_leb(code, pos); pos += 1; }
+    let groups = wb_leb(code, pos);
+    for _ in groups { let _n = wb_leb(code, pos); pos += 1; }
     while pos < code.len {
         let op = code[pos];
-        pos += 1;
+        let start = pos + 1;
+        let index = wb_next(code, pos);
+        if index < 0 { return false; }
         if op == 0x10 || op == 0x12 || op == 0x23 || op == 0x24 {
-            let start = pos;
-            let index = chunk_leb(code, pos);
             var target: i64 = 0;
             if op >= 0x20 { target = chunk_index(refs.globals, refs.global_ids, index); }
             else if index >= first && index <= last { target = -1-(index-first); }
+            else if refs.funcs[index] < -1 { target = refs.funcs[index]; }
             else { target = chunk_index(refs.funcs, refs.func_ids, index); }
             refs.relocs.push(ChunkReloc { start: start, end: pos, index: target });
-        } else if (op >= 2 && op <= 4) || op == 8 || op == 12 || op == 13 ||
-                  (op >= 0x20 && op <= 0x22) || (op >= 0x3f && op <= 0x42) {
-            let _arg = chunk_leb(code, pos);
-        } else if op == 0x11 || op == 0x13 || (op >= 0x28 && op <= 0x3e) {
-            let _a = chunk_leb(code, pos); let _b = chunk_leb(code, pos);
-        } else if op == 0x0e {
-            let count = chunk_leb(code, pos);
-            for _ in count+1 { let _label = chunk_leb(code, pos); }
-        } else if op == 0x1f {
-            // w_try_table_catch emits one typed catch.
-            let _block = chunk_leb(code, pos);
-            if chunk_leb(code, pos) != 1 || chunk_leb(code, pos) != 0 { return false; }
-            let _tag = chunk_leb(code, pos); let _label = chunk_leb(code, pos);
-        } else if op == 0x44 { pos += 8; }
-        else if op == 0xfc {
-            let sub = chunk_leb(code, pos);
-            if sub == 10 { pos += 2; }
-            else if sub == 11 { pos += 1; }
-            else if sub > 7 { return false; }
-        } else if op != 0 && op != 1 && op != 5 && op != 11 && op != 15 &&
-                  op != 0x1a && op != 0x1b && (op < 0x45 || op > 0xc4) { return false; }
+        }
     }
     return pos == code.len;
 }
@@ -161,6 +127,7 @@ fn emit_chunks(wm: WasmModule&, rt: const RtPlan&, ir: const IrModule&, m: const
     refs.globals.resize(wm.globals.len, -1);
     var exported: bool[>..] = [];
     exported.resize(refs.funcs.len + refs.globals.len, false);
+    var definitions: i64[>..] = [];
     var offsets: i64[>..] = [];
     var code: u8[>..] = [];
     var body: u8[>..] = [];
@@ -178,23 +145,37 @@ fn emit_chunks(wm: WasmModule&, rt: const RtPlan&, ir: const IrModule&, m: const
         for i in refs.global_ids { refs.globals[i] = -1; }
         refs.func_ids.clear(); refs.global_ids.clear();
         refs.relocs.clear();
+        // Private arms live only in their parent's module. They have
+        // no table slot, export, or lazy dispatch stub.
+        definitions.clear();
+        for i in count { definitions.push(first+i); }
+        for arm in rt.outlines {
+            if arm.fid >= chunk.first && arm.fid <= chunk.last {
+                refs.funcs[arm.index] = -1-definitions.len;
+                definitions.push(arm.index);
+            }
+        }
         offsets.clear(); offsets.push(0);
-        for i in count {
-            let sp = wm.code_spans[first+i-wm.imports.len];
+        for i in definitions.len {
+            let sp = wm.code_spans[definitions[i]-wm.imports.len];
             if !chunk_scan(wm.code_bytes[sp.start..sp.start+sp.len], refs, first, last) { return false; }
             offsets.push(refs.relocs.len);
         }
-        code.clear(); wb_u32(code, count);
-        for i in count {
-            let sp = wm.code_spans[first+i-wm.imports.len];
+        code.clear(); wb_u32(code, definitions.len);
+        for i in definitions.len {
+            let sp = wm.code_spans[definitions[i]-wm.imports.len];
             body.clear();
             chunk_body(wm.code_bytes[sp.start..sp.start+sp.len], refs.relocs[offsets[i]..offsets[i+1]], refs.func_ids.len, body);
             wb_u32(code, body.len); code.append(body[..]);
-            chunk_stub(wm, rt, first+i, slot+i, chunk.unit, loader, message);
+            if i < count { chunk_stub(wm, rt, first+i, slot+i, chunk.unit, loader, message); }
+            else {
+                refs.funcs[definitions[i]] = -1;
+                wm_set_func_body(wm, definitions[i], 0, 0, 0, "\x00");
+            }
         }
         out.clear(); chunk_header(wm, refs, exported, out);
-        sec.clear(); wb_u32(sec, count);
-        for i in count { wb_u32(sec, wm.func_types[first+i-wm.imports.len]); }
+        sec.clear(); wb_u32(sec, definitions.len);
+        for index in definitions { wb_u32(sec, wm.func_types[index-wm.imports.len]); }
         wb_sec(out, SEC_FUNCTION, sec[..]);
         sec.clear(); wb_u32(sec, 2); sec.push(0);
         w_i32_const(sec, slot); w_end(sec); wb_u32(sec, count);

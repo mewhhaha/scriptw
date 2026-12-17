@@ -10,6 +10,7 @@ import resolve;
 import ir;
 import wasm_enc;
 import chunks;
+import outline;
 import rt_layout;
 import rt_core;
 import rt_gc;
@@ -1010,6 +1011,8 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     var try_count: i64 = 0;
     var uses_this = false;
     var checkpoint = false;
+    var spills: WasmSpan[>..] = [];
+    var has_region = false;
     // Each accumulator gets a private ownership bit in this activation.
     // Suspended frames use ordinary addition so no bit needs spilling.
     var owners: i64[>..] = [];
@@ -2591,13 +2594,16 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                     else if !cg_scalar_only(b[start..]) { reason = -5; b.resize(start, 0); }
                     budget -= b.len - start;
                 }
+                if b.len > start { has_region = true; }
                 if ir.explain {
                     cg_loop_report(p, if is_fast { rt.js_fast_funcs[fid] } else { rt.js_wasm_funcs[fid] }, start, b.len-start, reason);
                 }
             }
             w_loop(b, WT_VOID);
             if op.b != 0 {
+                let start = b.len;
                 w_gc_checkpoint(b, rt, floor, js_loc_base, f.local_count, -1);
+                spills.push(WasmSpan { start: start, len: b.len-start });
             }
         } else if c == IR_IF {
             w_if(b, WT_VOID);
@@ -2673,6 +2679,14 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     w_end(b); w_unreachable(b); w_end(b);
     w_trace_leave(b, rt); w_throw(b, rt.tag_js_exn);
     let target_fidx = if is_fast { rt.js_fast_funcs[fid] } else { rt.js_wasm_funcs[fid] };
+    // Certified scalar loops have already published exact byte offsets.
+    if !is_gen && !has_region && b.len >= 16384 {
+        let layout = ArmLayout {
+            fid: fid, target: target_fidx, params: param_count, i64_base: i64_base,
+            roots: js_loc_base, floats: F0, total: F0+1+floats, floor: floor,
+        };
+        outline_returns(wm, rt, layout, b, spills[..]);
+    }
     wm_set_func_body(wm, target_fidx, num_i32_locals, num_i64_locals, 1 + floats, b[..]);
 }
 
@@ -2911,12 +2925,29 @@ fn cg_effect_symbols(rt: const RtPlan&, ir: const IrModule&) {
         if rt.js_fast_funcs[i] >= 0 { format(out, ",\"js_fast.", i, "\":", rt.js_fast_funcs[i]); }
         if rt.guards[i].id >= 0 { format(out, ",\"guard.", i, "\":", rt.guards[i].id); }
     }
+    for arm in rt.outlines {
+        format(out, ",\"arm.", arm.fid, ".", arm.offset, "\":", arm.index);
+    }
     // Chunk definitions preserve contiguous order after their imported functions.
     out.append("},\"chunk_first\":{");
     for i in ir.chunks.len {
         if i > 0 { out.append(","); }
         let chunk = ir.chunks[i];
         format(out, "\"", chunk.unit, "\":", rt.js_wasm_funcs[chunk.first]);
+    }
+    out.append("},\"chunk_arms\":{");
+    for i in ir.chunks.len {
+        if i > 0 { out.append(","); }
+        let chunk = ir.chunks[i];
+        format(out, "\"", chunk.unit, "\":[");
+        var first = true;
+        for arm in rt.outlines {
+            if arm.fid < chunk.first || arm.fid > chunk.last { continue; }
+            if !first { out.push(44); }
+            first = false;
+            format(out, arm.index);
+        }
+        out.push(93);
     }
     out.append("},\"resumable\":[");
     var comma = false;

@@ -133,20 +133,41 @@ def profile(args, work):
                   config="trace.capnp", stdout=log)
             log.seek(0)
             traces.append(trace_rows(log.read().decode(), sizes))
-    targets = set().union(*traces)
+    optimized = set().union(*traces)
+    # Keep zero-hit arms in the profile. A successful split can also
+    # leave the original function below the optimization threshold.
+    parents = {k.split(".")[1] for k in symbols.values() if k.startswith("arm.")}
+    related = {i for i, k in symbols.items() if k.startswith("arm.") or
+               (k.startswith(("js.", "js_fast.")) and k.split(".")[1] in parents)}
+    labels = {}
+    definitions = {}
+    for mod, table in sizes.items():
+        # Private arms follow the regular chunk definitions. Their entry
+        # indices are allocated after the full set of JS functions.
+        shift = 0 if mod == "app" else runtime["chunk_first"][mod] - min(table)
+        arms = runtime.get("chunk_arms", {}).get(mod, [])
+        first_arm = max(table) + 1 - len(arms)
+        for i in table:
+            index = arms[i - first_arm] if i >= first_arm else i + shift
+            labels[mod, i] = symbols.get(index)
+            # Prefer the implementation to its entry-module stub.
+            if index in related and (mod != "app" or index not in definitions):
+                definitions[index] = (mod, i)
+    targets = optimized.union(definitions.values())
     rows = counters(dest, workerd, chunks, expected, paths, targets)
     functions = []
+    unoptimized = []
     for mod, i in sorted(targets):
         name = f"{mod}#{i}"
-        index = i if mod == "app" else runtime["chunk_first"][mod] + i - min(sizes[mod])
-        symbol = symbols.get(index)
-        js = re.fullmatch(r"(?:js|js_fast|guard)\.(\d+)", symbol or "")
+        symbol = labels[mod, i]
+        js = re.fullmatch(r"(?:js|js_fast|guard|arm)\.(\d+)(?:\.\d+)?", symbol or "")
         source = names[int(js[1])] if js else None
         calls = [r.get(name, 0) for r in rows]
         events = [t.get((mod, i), []) for t in traces]
         times = [sum(us for us, _ in trial) for trial in events]
-        functions.append(dict(name=name, symbol=symbol, source=source, bytes=sizes[mod][i],
-                              events=events, median_us=median(times), calls=calls))
+        group = functions if (mod, i) in optimized else unoptimized
+        group.append(dict(name=name, symbol=symbol, source=source, bytes=sizes[mod][i],
+                          events=events, median_us=median(times), calls=calls))
     functions.sort(key=lambda f: -f["median_us"])
     print("module#id  symbol                   median us   bytes    init   early  later Flight   later HTML  JS name")
     for f in functions[:20]:
@@ -156,7 +177,8 @@ def profile(args, work):
               f"{calls[0]:7} {sum(calls[1:1+2*args.early]):7} {sum(later[::2]):13} {sum(later[1::2]):12}  {f['source'] or ''}")
     return dict(files=files, compiler=run(compiler, "version").decode().strip(),
                 workerd=run(workerd, "--version").decode().strip(), cpus=sorted(os.sched_getaffinity(0)),
-                pairs=args.pairs, early=args.early, trials=args.trials, functions=functions)
+                pairs=args.pairs, early=args.early, trials=args.trials, functions=functions,
+                unoptimized=unoptimized)
 
 
 if __name__ == "__main__":
