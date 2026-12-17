@@ -2651,6 +2651,9 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     let json = wm_reserve_func(wm, rt.ty_builtin);
     let buffers = wm_reserve_func(wm, rt.ty_builtin);
 
+    rt.builtin_groups.push(objects); rt.builtin_groups.push(arrays);
+    rt.builtin_groups.push(strings); rt.builtin_groups.push(json); rt.builtin_groups.push(buffers);
+
     // Only the extended runtime has enough families to justify a jump table.
     if rt.extended_globals {
         builtin_dispatch_table(b, objects, arrays, strings, json, buffers);

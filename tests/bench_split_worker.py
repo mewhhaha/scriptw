@@ -21,7 +21,7 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def build(work, name, compiler, sources):
+def build(work, name, compiler, sources, *, explain=None):
     dest = work / name
     dest.mkdir()
     split = name in ("split", "previous", "intermediate", "deferred")
@@ -29,7 +29,12 @@ def build(work, name, compiler, sources):
     for source in sources:
         flags.extend(["--preload", source])
     output = dest / "app.wasm"
-    run(compiler, "build", "embedded", *flags, work / "lazy.mjs", "-o", output)
+    command = [compiler, "build", "embedded", *flags, work / "lazy.mjs", "-o", output]
+    if explain is None:
+        run(*command)
+    else:
+        with explain.open("wb") as stream:
+            subprocess.run([*command, "--explain"], stderr=stream, timeout=120, check=True)
     chunks = sorted((dest / "app.wasm.chunks").glob("*.wasm"))
     if bool(chunks) != split:
         raise ValueError(f"Unexpected chunks for {name}")

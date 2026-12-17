@@ -2891,12 +2891,23 @@ fn cg_effect_symbols(rt: const RtPlan&, ir: const IrModule&) {
     for argc in rt.call_adapters.len {
         if rt.call_adapters[argc] >= 0 { format(out, ",\"call_adapter.", argc, "\":", rt.call_adapters[argc]); }
     }
+    let families: const u8[:][5] = ["objects", "arrays", "strings", "json", "buffers"];
+    for i in rt.builtin_groups.len {
+        format(out, ",\"builtin.", families[i], "\":", rt.builtin_groups[i]);
+    }
     // Use the same function IDs as dump-ir. A fast entry, generic entry
     // and shared call guard can all have separate native address ranges.
     for i in ir.funcs.len {
         format(out, ",\"js.", i, "\":", rt.js_wasm_funcs[i]);
         if rt.js_fast_funcs[i] >= 0 { format(out, ",\"js_fast.", i, "\":", rt.js_fast_funcs[i]); }
         if rt.guards[i].id >= 0 { format(out, ",\"guard.", i, "\":", rt.guards[i].id); }
+    }
+    // Chunk definitions preserve contiguous order after their imported functions.
+    out.append("},\"chunk_first\":{");
+    for i in ir.chunks.len {
+        if i > 0 { out.append(","); }
+        let chunk = ir.chunks[i];
+        format(out, "\"", chunk.unit, "\":", rt.js_wasm_funcs[chunk.first]);
     }
     out.append("},\"resumable\":[");
     var comma = false;

@@ -1,0 +1,159 @@
+"""Join workerd optimization traces with per-response Wasm call counts from a separate run."""
+import argparse
+from collections import defaultdict
+import json
+import os
+from pathlib import Path
+import re
+from statistics import median
+import tempfile
+
+from bench_split_worker import build, reference_requests, trial
+from test_react import FIXTURES, ROUTES, SCRIPTW, run
+
+
+def trace_rows(output, sizes):
+    # A V8 module pointer is process-local. Resolve it from the entire set of
+    # (function index, body size) observations, including baseline compilations.
+    modules = defaultdict(list)
+    for line in output.splitlines():
+        if not line.startswith("Compiled function "):
+            continue
+        match = re.match(r"Compiled function (\w+)#(\d+) using (\w+), took (\d+) .*"
+                         r"bodysize (\d+) codesize (\d+)", line)
+        if not match:
+            raise ValueError(f"Unknown compilation record: {line[:160]}")
+        ptr, index, tier, us, body, machine = match.groups()
+        modules[ptr].append((int(index), int(body), tier, int(us), int(machine)))
+    results = {}
+    for events in modules.values():
+        if not any(tier == "TurboFan" for _, _, tier, *_ in events):
+            continue
+        matches = [key for key, table in sizes.items()
+                   if all(table.get(i) == n for i, n, *_ in events)]
+        if len(matches) != 1:
+            raise ValueError(f"Ambiguous module in trace: {matches}")
+        for i, _, tier, us, machine in events:
+            if tier == "TurboFan":
+                results.setdefault((matches[0], i), []).append([us, machine])
+    if not results:
+        raise ValueError("No TurboFan records, check workerd flags and request count")
+    return results
+
+
+def instrument(path, indices):
+    # WABT leaves function and global indices intact when appending globals.
+    wat = run("wasm2wat", path).decode()
+    defined = set()
+    declarations = []
+
+    def insert(match):
+        i = int(match[1])
+        if i not in indices:
+            return match[0]
+        defined.add(i)
+        name = f"hit_{path.stem}#{i}"
+        declarations.append(f'(global ${name} (export "{name}") (mut i64) (i64.const 0))')
+        return match[0] + f"\n    global.get ${name} i64.const 1 i64.add global.set ${name}"
+
+    wat = re.sub(r"^  \(func \(;(\d+);\)[^\n]*(?:\n    \(local [^\n]*)?", insert, wat, flags=re.M)
+    if defined != indices:
+        raise ValueError(f"Could not instrument {indices - defined}")
+    # Append before the closing module parenthesis, including in chunks
+    # that have no globals or exports of their own.
+    out = path.with_suffix(".wat")
+    out.write_text(wat[:wat.rindex(")")] + "\n".join(declarations) + ")\n")
+    run("wat2wasm", out, "-o", path)
+
+
+def counters(dest, workerd, chunks, expected, paths, targets):
+    for name, path in paths.items():
+        indices = {i for mod, i in targets if mod == name}
+        if indices:
+            instrument(path, indices)
+    host = dest / "host.mjs"
+    src = host.read_text()
+    for before, after in [
+        ("new WebAssembly.Instance(chunks.get(id), {entry:e});",
+         "track(new WebAssembly.Instance(chunks.get(id), {entry:e}).exports);"),
+        ("e._initialize();", "track(e); e._initialize(); snapshot();"),
+        ("const status = e.scriptw_call(6);", "const status = e.scriptw_call(6); snapshot();"),
+    ]:
+        if src.count(before) != 1:
+            raise ValueError("Unexpected Worker fixture")
+        src = src.replace(before, after)
+    host.write_text((FIXTURES / "profile-functions.mjs").read_text() + src)
+    with tempfile.TemporaryFile() as log:
+        trial(workerd, dest, chunks, expected, False, ROUTES, stdout=log, stderr=log)
+        log.seek(0)
+        rows = [json.loads(line.split(b"scriptw-calls ", 1)[1]) for line in log if b"scriptw-calls " in line]
+    if len(rows) != len(expected) + 1:
+        raise ValueError(f"Missing counter snapshots, got {len(rows)}")
+    return rows
+
+
+def profile(args, work):
+    dd = args.dd.resolve()
+    worker = dd / "examples/vite-react-router-rsc/dist/vite-react-router-rsc/worker.js"
+    sources = [FIXTURES / "utf8.mjs", FIXTURES / "host.mjs", dd / "src/dd_url.js",
+               dd / "src/dd_web_runtime.js"]
+    expected = reference_requests(work, worker, sources, args.pairs, ROUTES)
+    explain = work / "explain"
+    compiler = args.compiler.resolve()
+    files = build(work, "split", compiler, sources, explain=explain)
+    runtime, = [r for line in explain.read_text().splitlines()
+                if (r := json.loads(line))["scope"] == "runtime"]
+    symbols = {i: k for k, i in runtime["symbols"].items() if i >= 0}
+    dest = work / "split"
+    paths = {f.stem: f for f in dest.rglob("*.wasm")}
+    chunks = {int(k) for k in paths if k != "app"}
+    sizes = {k: {int(i): int(n) for i, n in re.findall(rb"func\[(\d+)\] size=(\d+)",
+             run("wasm-objdump", "-x", "-j", "code", path))} for k, path in paths.items()}
+    config = (dest / "config.capnp").read_text()
+    (dest / "trace.capnp").write_text(config.replace(
+        "services =", 'v8Flags = ["--trace-wasm-compilation-times"], services ='))
+    traces = []
+    workerd = args.workerd.resolve()
+    for _ in range(args.trials):
+        with tempfile.TemporaryFile() as log:
+            trial(workerd, dest, chunks, expected[:2*args.early], False, ROUTES,
+                  config="trace.capnp", stdout=log)
+            log.seek(0)
+            traces.append(trace_rows(log.read().decode(), sizes))
+    targets = set().union(*traces)
+    rows = counters(dest, workerd, chunks, expected, paths, targets)
+    functions = []
+    for mod, i in sorted(targets):
+        name = f"{mod}#{i}"
+        index = i if mod == "app" else runtime["chunk_first"][mod] + i - min(sizes[mod])
+        calls = [r.get(name, 0) for r in rows]
+        events = [t.get((mod, i), []) for t in traces]
+        times = [sum(us for us, _ in trial) for trial in events]
+        functions.append(dict(name=name, symbol=symbols.get(index), bytes=sizes[mod][i],
+                              events=events, median_us=median(times), calls=calls))
+    functions.sort(key=lambda f: -f["median_us"])
+    print("module#id  symbol                   median us   bytes    init   early  later Flight   later HTML")
+    for f in functions[:20]:
+        calls = f["calls"]
+        later = calls[1+2*args.early:]
+        print(f"{f['name']:10} {f['symbol'] or '-':24} {f['median_us']:9g} {f['bytes']:7} "
+              f"{calls[0]:7} {sum(calls[1:1+2*args.early]):7} {sum(later[::2]):13} {sum(later[1::2]):12}")
+    return dict(files=files, compiler=run(compiler, "version").decode().strip(),
+                workerd=run(workerd, "--version").decode().strip(), cpus=sorted(os.sched_getaffinity(0)),
+                pairs=args.pairs, early=args.early, trials=args.trials, functions=functions)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dd", required=True, type=Path)
+    parser.add_argument("--workerd", required=True, type=Path)
+    parser.add_argument("--compiler", type=Path, default=SCRIPTW)
+    parser.add_argument("--early", type=int, default=5, help="Pairs per compilation trace")
+    parser.add_argument("--pairs", type=int, default=60, help="Pairs in the counter run")
+    parser.add_argument("--trials", type=int, default=5)
+    parser.add_argument("--json", type=Path, required=True)
+    args = parser.parse_args()
+    if not 0 < args.early < args.pairs or args.trials < 1:
+        parser.error("Use positive counts and leave at least one pair after the early window")
+    with tempfile.TemporaryDirectory() as tmp:
+        args.json.write_text(json.dumps(profile(args, Path(tmp))) + "\n")

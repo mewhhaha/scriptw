@@ -1503,6 +1503,7 @@ root struct RtPlan {
     fn_date_parse: i64 = -1,
     fn_date: i64 = -1,
     fn_call_builtin: i64 = -1,
+    builtin_groups: i64[>..] = [],
 
     // Compiled JS function Wasm indices & table slots (indexed by IrFunc ID).
     js_wasm_funcs: i64[>..] = [],
