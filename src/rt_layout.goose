@@ -1293,6 +1293,7 @@ root struct RtPlan {
     fn_uc_compose: i64 = -1,
     fn_normalize: i64 = -1,
     fn_uri: i64 = -1,
+    fn_encode_buffer: i64 = -1,
     fn_utf8_encode: i64 = -1,
     fn_utf8_decode: i64 = -1,
     fn_utf8_strict: i64 = -1,

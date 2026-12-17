@@ -169,6 +169,36 @@ DIFF_TESTS: list[tuple[str, str, bool]] = [
         False,
     ),
     (
+        "literal_alias_lifetime",
+        r"""
+        function fields(x) {
+          const log = [];
+          function mark(v) { log.push(v); return v; }
+          const root = {left:mark(x), unused:mark(2), right:mark(x+2)};
+          const first = root, second = first, third = root;
+          const pair = [second.left, third.right], alias = pair;
+          if (x > 0) print(alias[1], pair[0], log.join());
+          return first.right + root.left;
+        }
+        print(fields(1), fields(0));
+        function escapes(x) {
+          const root = {x}, a = root, b = a;
+          Object.defineProperty(b, "x", {get() { return x + 1; }});
+          return [() => a.x, root, b];
+        }
+        const value = escapes(42);
+        print(value[0](), value[1] === value[2]);
+        function reassigned() {
+          const root = {x: 1};
+          let dest = root;
+          dest = {x: 2};
+          return root.x + dest.x;
+        }
+        print(reassigned());
+        """,
+        False,
+    ),
+    (
         "instanceof_live_shadow_chain",
         r"""
         function Parent() {}

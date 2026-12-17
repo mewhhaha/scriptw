@@ -82,6 +82,24 @@ try { decodeRange(growing, 8, 4); } catch (e) { print(e.name); }
 const a = encode("hello"), b = encode("hello");
 a[1] = 97;
 print(decode(a), decode(b));
+function takeBuffer(fn, value) { return fn(value).buffer; }
+for (const sample of ["", "abc", "\ufeffé🙂", "\ud800"]) {
+    const buf = takeBuffer(encode, sample);
+    print(buf !== takeBuffer(encode, sample), buf.byteLength, JSON.stringify(decode(new Uint8Array(buf))));
+}
+print(takeBuffer(s => ({get buffer() { return s + "!"; }}), "custom"));
+print(takeBuffer(encode.bind(null, "bound"), "x").byteLength);
+const proto = Object.getPrototypeOf(Uint8Array.prototype);
+const original = Object.getOwnPropertyDescriptor(proto, "buffer");
+let retained;
+Object.defineProperty(proto, "buffer", {configurable: true, get() { retained = this; return 42; }});
+const observed = takeBuffer(encode, "shared");
+Object.defineProperty(proto, "buffer", original);
+print(observed, decode(retained));
+Object.defineProperty(Uint8Array.prototype, "buffer", {configurable: true, get() { return this; }});
+const shadow = takeBuffer(encode, "shadow");
+delete Uint8Array.prototype.buffer;
+print(shadow instanceof Uint8Array, decode(shadow));
 """
 
 CONTRACT = """

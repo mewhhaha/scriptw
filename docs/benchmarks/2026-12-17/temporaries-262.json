@@ -1,0 +1,25 @@
+{
+  "runner": "wtime-aot",
+  "backend": "x64",
+  "baseline": true,
+  "paths": [
+    "language/expressions/call",
+    "language/expressions/object",
+    "language/expressions/array",
+    "built-ins/TypedArray/prototype/buffer"
+  ],
+  "files": 1342,
+  "executions": 2583,
+  "passed": 2583,
+  "failed": 0,
+  "unsupported": 0,
+  "pass_rate_pct": 100.0,
+  "elapsed_s": 169.18,
+  "categories": {
+    "ok": 2249,
+    "expected_compile_error": 334
+  },
+  "sample_failures": [],
+  "failures": [],
+  "unsupported_cases": []
+}

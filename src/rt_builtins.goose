@@ -1612,7 +1612,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         }
     }
     if rt.g_u8_keys >= 0 {
-        // The intermediate prototype has neither set nor byteLength.
+        // The intermediate prototype has no set, buffer or byteLength property.
         // Appending a shadow changes the count even after a deletion.
         w_global_get(b, rt.g_tarr_first + TAK_U8 - 1); w_i32_load(b, 12); w_global_set(b, rt.g_u8_keys);
     }

@@ -186,6 +186,32 @@ fn utf8_index(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, arg: i64, de
     w_if(b, WT_VOID); buffer_range_error(b, wm, rt, m); w_end(b);
 }
 
+// (callee, receiver, argument) -> buffer. The intrinsic accepts only a
+// primitive string, so no user code can run between the guards and Get.
+// A replaced getter may expose the view itself and must see a real view.
+fn emit_encode_buffer(wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    var b: u8[>..] = [];
+    w_block(b, WT_VOID);
+        w_intrinsic_guard(b, rt, 0, 3, BI_UTF8_ENCODE);
+        w_has_tag_local(b, 2, TAG_STR); w_i32_eqz(b); w_br_if(b, 0);
+        w_global_get(b, rt.g_tarr_first + TAK_U8 - 1); w_local_tee(b, 3);
+        w_i32_load(b, 12); w_global_get(b, rt.g_u8_keys); w_i32_ne(b); w_br_if(b, 0);
+        w_local_get(b, 3); w_i32_load(b, 4); w_global_get(b, rt.g_tarr_proto); w_i32_ne(b); w_br_if(b, 0);
+        w_global_get(b, rt.g_tarr_proto); w_push_static_str(b, wm, rt, m, "buffer");
+        w_call(b, rt.fn_prop_find_own); w_local_tee(b, 3); w_i32_eqz(b); w_br_if(b, 0);
+        w_local_get(b, 3); w_i32_load(b, 32); w_i32_const(b, PDF_ACCESSOR); w_i32_and(b); w_i32_eqz(b); w_br_if(b, 0);
+        w_local_get(b, 3); w_i64_load(b, 16); w_local_set(b, 8);
+        w_intrinsic_guard(b, rt, 8, 3, BI_TARR_BUFFER);
+        w_local_get(b, 2); w_i32_wrap_i64(b); w_local_tee(b, 3);
+        w_local_get(b, 3); w_i32_load(b, 0); w_call(b, rt.fn_alloc); w_local_tee(b, 6);
+        w_call(b, rt.fn_utf8_encode); w_local_set(b, 7);
+        w_owned_buffer(b, rt, 8, 3); w_local_get(b, 8); w_return(b);
+    w_end(b);
+    w_local_get(b, 0); w_local_get(b, 1); w_local_get(b, 2); w_call(b, rt.call_adapters[1]);
+    w_push_static_str(b, wm, rt, m, "buffer"); w_call(b, rt.fn_prop_get);
+    wm_set_func_body(wm, rt.fn_encode_buffer, 5, 1, 0, b[..]);
+}
+
 fn emit_utf8_methods(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     let encode = emit_utf8_encode(wm, rt);
     let step = emit_utf8_step(wm, rt);

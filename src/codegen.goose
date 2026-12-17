@@ -28,6 +28,7 @@ import rt_unicode;
 import rt_replace;
 import rt_pattern;
 import rt_builtins;
+import rt_utf8;
 import rt_date;
 import rt_calendar;
 import rt_instant;
@@ -2491,6 +2492,8 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                     w_local_set(b, T0); // callee
                     cg_guarded_call(b, rt, ir, op, S0, T0, false, checked);
                 }
+            } else if op.c == CALL_BUFFER {
+                w_call(b, rt.fn_encode_buffer);
             } else if op.c == CALL_LINK {
                 w_call(b, rt.fn_batch_append);
             } else if op.c == CALL_PUSH {
@@ -2942,6 +2945,7 @@ fn cg_effect_symbols(rt: const RtPlan&, ir: const IrModule&) {
     format(out, ",\"eq\":", rt.fn_eq, ",\"in\":", rt.fn_in);
     format(out, ",\"instanceof\":", rt.fn_instanceof, ",\"ordinary_instanceof\":", rt.fn_ordinary_instanceof);
     format(out, ",\"collection_hash\":", rt.fn_collection_hash, ",\"encode_point\":", rt.fn_encode_point);
+    format(out, ",\"encode_buffer\":", rt.fn_encode_buffer);
     format(out, ",\"utf8_encode\":", rt.fn_utf8_encode, ",\"utf8_decode\":", rt.fn_utf8_decode);
     format(out, ",\"utf8_strict\":", rt.fn_utf8_strict);
     format(out, ",\"typed_index\":", rt.fn_typed_index, ",\"typed_length\":", rt.fn_typed_length);
@@ -3637,6 +3641,11 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
                         rt.guards[op.b].count += 1;
                     }
                 }
+            } else if op.c == CALL_BUFFER {
+                if rt.fn_encode_buffer < 0 {
+                    rt.fn_encode_buffer = wm_reserve_func(wm, wm_add_type(wm, p_i64_i64_i64[..], p_i64[..]));
+                    if rt.g_u8_keys < 0 { rt.g_u8_keys = wm_add_global_i32(wm, true, 0); }
+                }
             } else if op.c == CALL_LINK {
                 if rt.fn_batch_append < 0 { rt.fn_batch_append = cg_call_adapter(wm, rt, 1, CALL_LINK); }
             } else if op.c == CALL_PUSH {
@@ -3674,7 +3683,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     if ir.guard_stringify { rt.fn_checked_stringify = cg_call_adapter(wm, rt, 1, CALL_STRINGIFY); }
     for argc in 5 {
         var adapter: i64 = -1;
-        if calls[argc] >= 3 || (argc == 1 && ir.projections.len > 0) { adapter = cg_call_adapter(wm, rt, argc, 0); }
+        if calls[argc] >= 3 || (argc == 1 && (ir.projections.len > 0 || rt.fn_encode_buffer >= 0)) { adapter = cg_call_adapter(wm, rt, argc, 0); }
         rt.call_adapters.push(adapter);
     }
 
@@ -3919,6 +3928,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
         emit_number_format(wm, rt, m);
     }
     emit_rt_call_builtin(wm, rt, m, ir.explain);
+    if rt.fn_encode_buffer >= 0 { emit_encode_buffer(wm, rt, m); }
 
     cg_record_shapes(wm, rt, m, ir);
     // 8. Emit all compiled JavaScript functions (fast-entry + generic wrapper when eligible).

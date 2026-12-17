@@ -27,7 +27,7 @@ def measure(args, work):
                             sha256=hashlib.sha256(library.read_bytes()).hexdigest())
         programs[name] = linker.link(library)
 
-    trials = []
+    trials, collections = [], []
     for trial in range(args.trials):
         names = list(programs)
         cycle, offset = divmod(trial, len(names))
@@ -35,19 +35,23 @@ def measure(args, work):
         if cycle % 2:
             order.reverse()
         rows = {name: {route: [] for route in ROUTES} for name in names}
+        counts = {name: {route: [] for route in ROUTES} for name in names}
         with ExitStack() as stack:
             apps = {name: stack.enter_context(programs[name].instantiate()) for name in order}
             for i in range(args.warmups + args.pairs):
                 for name in order if i % 2 == 0 else reversed(order):
                     app = apps[name]
                     for j, route in enumerate(ROUTES):
+                        before = app.gc_count
                         start = time.thread_time_ns()
                         response = app.call("render", route)
                         elapsed = time.thread_time_ns() - start
+                        counts[name][route].append(app.gc_count - before)
                         index = i * len(ROUTES) + j
                         compare(response, expected[index], index, route)
                         rows[name][route].append(elapsed)
         trials.append(rows)
+        collections.append(counts)
         print(f"Checked trial {trial + 1}/{args.trials}", flush=True)
 
     for window in (ROUTES[:1], ROUTES[1:], ROUTES):
@@ -58,7 +62,7 @@ def measure(args, work):
                 mid, low, high = paired(totals["current"], totals[ref])
                 print(f"{'+'.join(window)} vs {ref} {mid:+.2f}% [{low:+.2f}, {high:+.2f}]")
     return dict(cpus=sorted(os.sched_getaffinity(0)), builds=builds, warmups=args.warmups,
-                pairs=args.pairs, thread_cpu_ns=trials)
+                pairs=args.pairs, thread_cpu_ns=trials, collections=collections)
 
 
 if __name__ == "__main__":

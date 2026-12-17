@@ -10,6 +10,9 @@ def programs():
     record = "let r={x:i,y:i+2,z:i-3};"
     for name, count, body in [
         ("records", 70000, record + "s+=r.x+r.z;"),
+        ("record-alias", 70000, record + "const a=r,b=a,c=r;s+=b.x+c.z;"),
+        ("array-alias", 70000, "const r=[i,i+2,i-3],a=r,b=a;s+=b[0]+a[2];"),
+        ("alias-mutation", 70000, record + "const a=r,b=a;b.x++;s+=r.x+a.z;"),
         ("computed-key", 70000, record + "s+=r[keys[i%3]];"),
         ("enumerate", 16000, record + "s+=Object.keys(r).length;"),
         ("freeze", 16000, record + "Object.freeze(r);s+=r.x;"),
@@ -22,6 +25,11 @@ def programs():
     ]:
         setup = 'let s=0;const items=[1,2,3,4,5,6,7,8,9,10],keys=["x","y","z"];'
         yield name, setup + f"for(let i=0;i<{count};i++){{{body}}}print(s);"
+
+    yield "branch-alias", (
+        "function select(i){const r={x:i,y:i+2},a=r; if(i%2)return a.x;return r.y;}"
+        "let s=0;for(let i=0;i<70000;i++)s+=select(i);print(s);"
+    )
 
     # Exercise parameters in different positions and keep an escaping
     # result as a control. Each helper can still be replaced by JS.

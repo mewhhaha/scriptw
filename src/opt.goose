@@ -575,9 +575,9 @@ fn opt_async_services(m: const Model&, ir: IrModule&, host: bool) {
     }
 }
 
-// A local is eligible only when its sole definition dominates every use
-// in the same straight-line region. A captured or implicitly used slot is
-// never a private temporary, even if it has no explicit local.get.
+// A private local needs a single store dominating every read. An entry
+// store can also dominate reads in later blocks. Implicit use or capture
+// disqualifies a slot even if it has no explicit local.get.
 struct PrivateSlot {
     initial: i64 = -1,
     defined: i64 = -1,
@@ -586,6 +586,7 @@ struct PrivateSlot {
     last: i64 = -1,
     shared: bool = false,
     crosses_block: bool = false,
+    entry_store: bool = false,
 }
 struct LocalRead {
     pos: i64 = 0,
@@ -626,6 +627,7 @@ fn opt_local_uses(ir: IrModule&, f: IrFunc, slots: PrivateSlot[>..]&, reads: Loc
             if slots[op.a].store >= 0 || op.b != 0 { slots[op.a].shared = true; }
             if i == 0 || (ir.ops[pos-1].code != IR_TDZ_VAL && ir.ops[pos-1].code != IR_UNDEF) {
                 slots[op.a].store = pos;
+                slots[op.a].entry_store = start == f.ops_start;
             } else {
                 slots[op.a].initial = pos;
             }
@@ -788,6 +790,7 @@ root struct ArgumentFlow {
     batches: BatchSite[>..] = [],
     consumers: BatchConsumer[>..] = [],
     plain_prototype: bool = false,
+    accesses: i64[>..] = [],
     defs: i64[>..] = [],
     locals: i64[>..] = [],
     params: ParamUses[>..] = [],
@@ -913,6 +916,8 @@ fn opt_private_literal(flow: ArgumentFlow&, ir: IrModule&, f: IrFunc, pos: i64, 
         while p < end && p - pos <= 8192 {
             let op = ir.ops[p];
             p += 1;
+            // An earlier replacement may have removed field reads.
+            if op.code == IR_NOP { continue; }
             if depth == 1 && (if array { op.code == IR_ARR_PUSH }
                               else { op.code == IR_DEF_PROP && op.c == 1 && op.a == ir.record_keys[obj.b+j] }) {
                 flow.defs[j] = p-1;
@@ -924,14 +929,14 @@ fn opt_private_literal(flow: ArgumentFlow&, ir: IrModule&, f: IrFunc, pos: i64, 
         if p >= end || p - pos > 8192 { return; }
     }
     let use_op = ir.ops[p];
-    var last: i64 = -1;
+    flow.accesses.clear();
     var count: i64 = 0;
     if use_op.code == IR_LOCAL_SET {
         if use_op.a >= slots.len { return; }
         let slot = slots[use_op.a];
-        if slot.shared || slot.crosses_block || slot.store != p { return; }
-        last = slot.last;
-        if f.id == 0 && !array && flow.plain_prototype {
+        if slot.shared || (slot.crosses_block && !slot.entry_store) || slot.store != p { return; }
+        let last = slot.last;
+        if !slot.crosses_block && f.id == 0 && !array && flow.plain_prototype {
             let value, set = opt_append(ir, use_op.a, p + 1, end, slots, reads);
             if set >= 0 {
                 added = ir.ops[set].a;
@@ -941,28 +946,46 @@ fn opt_private_literal(flow: ArgumentFlow&, ir: IrModule&, f: IrFunc, pos: i64, 
                 flow.locals[fields] = -1;
             }
         }
-        if !array && last >= 0 && reads[last].prev < 0 {
+        if !array && !slot.crosses_block && last >= 0 && reads[last].prev < 0 {
             let after = opt_after_read(ir, reads[last].pos, end);
-            if after < end && ir.ops[after].code != IR_PROP_GET {
+            if after < end && ir.ops[after].code != IR_PROP_GET && ir.ops[after].code != IR_LOCAL_SET {
                 opt_argument_site(ir, f, pos, after, flow);
                 return;
             }
         }
+        // A unique dominating store makes copies into other private
+        // slots a tree. Walk all branches before rewriting any of them.
+        // An unknown use of even one alias keeps the entire literal.
         var k = last;
+        var next: i64 = 0;
         var budget: i64 = 16384;
-        while k >= 0 {
-            if write >= 0 && reads[k].pos == p + 1 { k = reads[k].prev; continue; }
-            budget -= fields;
-            if budget < 0 { return; }
-            let read = opt_after_read(ir, reads[k].pos, end);
+        while true {
+            while k >= 0 {
+                let get = reads[k].pos;
+                k = reads[k].prev;
+                if write >= 0 && get == p + 1 { continue; }
+                budget -= fields;
+                if budget < 0 { return; }
+                flow.accesses.push(get);
+            }
+            if next == flow.accesses.len { break; }
+            let read = opt_after_read(ir, flow.accesses[next], end);
+            next += 1;
             if read >= end { return; }
+            let use = ir.ops[read];
+            if use.code == IR_LOCAL_SET {
+                if write >= 0 || use.a >= slots.len { return; }
+                let alias = slots[use.a];
+                if alias.shared || (alias.crosses_block && !alias.entry_store) || alias.store != read { return; }
+                k = alias.last;
+                continue;
+            }
             let j = opt_field(ir, obj, read, end, added);
             if j < 0 { return; }
             if flow.locals[j] < 0 {
                 flow.locals[j] = if count == 0 { use_op.a } else { ir.funcs[f.id].local_count + count - 1 };
                 count += 1;
             }
-            k = reads[k].prev;
         }
         if count > 1 {
             if ir.funcs[f.id].local_count + count - 1 > MAX_RECORD_LOCALS { return; }
@@ -991,16 +1014,17 @@ fn opt_private_literal(flow: ArgumentFlow&, ir: IrModule&, f: IrFunc, pos: i64, 
     for j in fields {
         ir.ops[flow.defs[j]] = if flow.locals[j] < 0 { IrOp { code: IR_POP } } else { IrOp { code: IR_LOCAL_SET, a: flow.locals[j] } };
     }
-    while last >= 0 {
-        let get = reads[last].pos;
-        if write >= 0 && get == p + 1 { break; }
+    for get in flow.accesses {
         let read = opt_after_read(ir, get, end);
-        let field = opt_field(ir, obj, read, end, added);
-        ir.ops[get] = IrOp { code: IR_LOCAL_GET, a: flow.locals[field] };
+        if ir.ops[read].code == IR_LOCAL_SET {
+            ir.ops[get] = IrOp {};
+        } else {
+            let field = opt_field(ir, obj, read, end, added);
+            ir.ops[get] = IrOp { code: IR_LOCAL_GET, a: flow.locals[field] };
+            if array { ir.ops[read+1] = IrOp {}; }
+        }
         if read == get + 2 { ir.ops[get+1] = IrOp {}; }
         ir.ops[read] = IrOp {};
-        if array { ir.ops[read+1] = IrOp {}; }
-        last = reads[last].prev;
     }
 }
 
@@ -2040,6 +2064,22 @@ fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool, test_host: bool) {
         ir.needs |= NEED_LOCALE_METHODS | NEED_REGEX;
     } else {
         ir.needs |= opt_method_needs(m, ir);
+    }
+    if (ir.needs & NEED_UTF8) != 0 {
+        // The intermediate result has exactly one use and cannot be
+        // observed before Get. The runtime verifies both operations.
+        for f in ir.funcs {
+            for i in f.ops_len {
+                let pos = f.ops_start + i;
+                let call = ir.ops[pos];
+                if call.code != IR_CALL || call.a != 1 || call.b != 0 || call.c != 0 || i+1 == f.ops_len { continue; }
+                let get = ir.ops[pos+1];
+                if get.code != IR_PROP_GET || get.c != 0 || get.b != 0 || get.a >= PRIVATE_KEY ||
+                   model_atom_bytes(m, get.a) != "buffer" { continue; }
+                ir.ops[pos].c = CALL_BUFFER;
+                ir.ops[pos+1] = IrOp {};
+            }
+        }
     }
     // Transitive runtime dependencies.
     ir.needs |= opt_global_services(m, ir);

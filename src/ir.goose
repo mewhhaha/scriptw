@@ -175,7 +175,8 @@ const IR_OBJ_REST: i64 = 100;   // [src, excluded_arr] -> [rest_obj]
 // Functions, closures, calls, classes.
 const IR_CLOSURE: i64 = 105;    // a = fid, b = 0 (plain), -1 (class constructor), or home local + 1, c = atom + 1, 0 for function name or -(local + 1) for computed key
 const CALL_LINK: i64 = -3; // append a record to an unobservable batch
-const CALL_BATCH: i64 = -4; // CALL_BATCH - plan index, guarded consumer
+const CALL_BUFFER: i64 = -4; // consume an unaliased result's buffer property
+const CALL_BATCH: i64 = -5; // CALL_BATCH - plan index, guarded consumer
 const CALL_PUSH: i64 = -2; // direct single-element push candidate
 const CALL_STRINGIFY: i64 = -1; // verify the consumer before passing a private record
 const CALL_BORROW: i64 = 2; // 2..5, record argument 0..3
@@ -680,6 +681,7 @@ fn ir_dump(m: const Model&, ir: const IrModule&, out: u8[>..]&) {
             for _ in indent { out.append("  "); }
             if op.code == IR_UPVAL_GET && ir.capture_modes[f.upval_start+op.a] != CAP_CELL { out.append("capture.get"); }
             else if op.code == IR_NEW_OBJ && op.a < 0 { out.append("record.borrow"); }
+            else if op.code == IR_CALL && op.c == CALL_BUFFER { out.append("call.buffer"); }
             else if op.code == IR_CALL && op.c <= CALL_BATCH { out.append("call.batch"); }
             else if op.code == IR_NEW_ARR && op.b < 0 { out.append("new_arr.range"); }
             else if op.code == IR_NEW_ARR && op.b > 0 { out.append("batch.start"); }

@@ -68,6 +68,24 @@ class LoopCollection(unittest.TestCase):
             run();
         """, native=True)
 
+    def test_alias_fields_survive_collection(self):
+        # The second field is live only on an exceptional exit. Both
+        # objects must remain roots after their container disappears.
+        self.measure("""
+            function hold(n) { return {value: n}; }
+            function run(n) {
+                const row = {left: hold(n), right: hold(n + 1)};
+                const a = row, b = a;
+                let last;
+                try {
+                    for (let i = 0; i < 180000; ++i) last = hold(i);
+                    if (n) throw last;
+                } catch (e) { print(b.right.value, e.value); }
+                print(a.left.value);
+            }
+            run(7);
+        """, native=True)
+
     def test_strict_function_and_prototype_survive_independently(self):
         # Break both original links and grow the two inline property tables.
         # The retained prototype must not rely on the function staying live.

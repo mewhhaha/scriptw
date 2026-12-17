@@ -57,13 +57,17 @@ fn w_byte_view(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Invalid Uint8Array view"); w_end(b);
 }
 
-// Wrap an owned allocation (6, 7) in fresh realm-local buffer and view objects.
+// Wrap an owned allocation (6, 7) in a fresh realm-local buffer.
+fn w_owned_buffer(b: u8[>..]&, rt: const RtPlan&, buffer: i64, ptr: i64) {
+    w_global_get(b, rt.g_abuf_proto); w_call(b, rt.fn_new_obj); w_local_tee(b, buffer); w_i32_wrap_i64(b); w_local_set(b, ptr);
+    w_local_get(b, ptr); w_i32_const(b, OK_ABUF); w_i32_store(b, 0);
+    w_local_get(b, ptr); w_local_get(b, 7); w_i32_store(b, 24);
+    w_local_get(b, ptr); w_local_get(b, 6); w_i32_store(b, 28);
+    w_local_get(b, ptr); w_local_get(b, 7); w_i32_store(b, 32);
+}
+
 fn w_byte_result(b: u8[>..]&, rt: const RtPlan&) {
-    w_global_get(b, rt.g_abuf_proto); w_call(b, rt.fn_new_obj); w_local_tee(b, 15); w_i32_wrap_i64(b); w_local_set(b, 8);
-    w_local_get(b, 8); w_i32_const(b, OK_ABUF); w_i32_store(b, 0);
-    w_local_get(b, 8); w_local_get(b, 7); w_i32_store(b, 24);
-    w_local_get(b, 8); w_local_get(b, 6); w_i32_store(b, 28);
-    w_local_get(b, 8); w_local_get(b, 7); w_i32_store(b, 32);
+    w_owned_buffer(b, rt, 15, 8);
     w_global_get(b, rt.g_tarr_first + TAK_U8 - 1); w_call(b, rt.fn_new_obj);
     w_local_tee(b, 16); w_i32_wrap_i64(b); w_local_set(b, 8);
     w_local_get(b, 8); w_i32_const(b, OK_TARR); w_i32_store(b, 0);
