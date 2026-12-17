@@ -1,0 +1,51 @@
+--- a/examples/vite-react-router-rsc/app/default-rsc-entry.d.ts
++++ b/examples/vite-react-router-rsc/app/default-rsc-entry.d.ts
+@@ -1,6 +1,11 @@
+ declare module "@react-router/dev/config/default-rsc-entries/entry.rsc" {
+   import type { RouterContextProvider } from "react-router";
+
++  export function fetchServer(
++    request: Request,
++    requestContext?: RouterContextProvider,
++  ): Promise<Response>;
++
+   const entry: {
+     fetch(request: Request, requestContext?: RouterContextProvider): Promise<Response>;
+   };
+--- a/examples/vite-react-router-rsc/app/entry.rsc.ts
++++ b/examples/vite-react-router-rsc/app/entry.rsc.ts
+@@ -1,4 +1,4 @@
+-import defaultEntry from "@react-router/dev/config/default-rsc-entries/entry.rsc";
++import defaultEntry, { fetchServer } from "@react-router/dev/config/default-rsc-entries/entry.rsc";
+ import { RouterContextProvider } from "react-router";
+ import {
+   createDdRequestContext,
+@@ -76,17 +76,26 @@
+   });
+ }
+
++// React Router returns Flight responses unchanged. Avoid loading the
++// HTML renderer until a request takes the default SSR path.
++function fetchRoute(request: Request, context?: RouterContextProvider) {
++  if (new URL(request.url).pathname.endsWith(".rsc")) {
++    return fetchServer(request, context);
++  }
++  return defaultEntry.fetch(request, context);
++}
++
+ export default {
+   async fetch(request: Request, env?: Env): Promise<Response> {
+     if (!env) {
+-      return repairHtmlFlightPayload(await defaultEntry.fetch(request));
++      return repairHtmlFlightPayload(await fetchRoute(request));
+     }
+
+     const dd = createDdRequestContext(env, "vite-react-router-rsc", request);
+     const context = new RouterContextProvider();
+     context.set(ddRequestContext, dd);
+     return await runWithDdRequestContext(dd, async () => {
+-      const response = await defaultEntry.fetch(request, context);
++      const response = await fetchRoute(request, context);
+       return withDdHeaders(await repairHtmlFlightPayload(response), dd);
+     });
+   },

@@ -94,10 +94,10 @@ The original single trace had **two different top 20s**. Sorting by time capture
 
 </details>
 
-## What to try next
+## Follow-up
 
-* **Worker experiment, low effort.** Test an early `.rsc` return before importing SSR in the generated entry. The two renderer initializers alone represent 247,832 native bytes (8.6%). Verify response headers, errors and side effects, then measure direct Flight and the next HTML response. This could shift work to HTML. Changing import order needs an explicit application guarantee.
-* **Compiler experiment, higher effort.** Profile the instructions that create closures and initialize captured values in these wrappers. Try eliminating redundant stores where data flow proves the values cannot be observed. This could help both routes without changing import order, but needs checks for cycles, exceptions and escaping closures. Neither experiment has a measured speedup yet.
+* **Worker prototype.** [Deferring SSR for Flight](defer-ssr.md) reduced launch through Flight by 10.3% in paired local trials. It moved work to the first HTML request.
+* **Compiler experiment, higher effort.** Profile the instructions that create closures and initialize captured values in these wrappers. Try eliminating redundant stores where data flow proves the values cannot be observed. This could help both routes without changing import order, but needs checks for cycles, exceptions and escaping closures. The benefit is unmeasured.
 
 ## Verifying the map
 

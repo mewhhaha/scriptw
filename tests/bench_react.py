@@ -54,9 +54,9 @@ def scriptw_requests(program, rounds):
     return rows
 
 
-def node_requests(work, rounds):
+def node_requests(work, rounds, routes=ROUTES):
     output = run("node", "--import", work / "reference.mjs", work / "timed.mjs",
-                 json.dumps(ROUTES), str(rounds))
+                 json.dumps(routes), str(rounds))
     return [json.loads(row) for row in output.splitlines()]
 
 

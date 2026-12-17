@@ -53,7 +53,7 @@ const config :Workerd.Config = (
     return {f.name: dict(bytes=f.stat().st_size, sha256=sha(f)) for f in [output, *chunks]}
 
 
-def trial(workerd, dest, nchunks, expected, health):
+def trial(workerd, dest, nchunks, expected, health, routes):
     # Queue the first request on an inherited socket, without polling readiness.
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -69,7 +69,7 @@ def trial(workerd, dest, nchunks, expected, health):
         cpu = 0
         rows = []
         for i in range(-int(health), len(expected)):
-            route = "/healthz" if i < 0 else ROUTES[i % 2]
+            route = "/healthz" if i < 0 else routes[i % len(routes)]
             if rows:
                 cpu = time.clock_gettime_ns(clock)
                 start = time.perf_counter_ns()
@@ -99,17 +99,28 @@ def trial(workerd, dest, nchunks, expected, health):
 def summarize(report):
     rng = random.Random(42)
     control = "previous" if "previous" in report["builds"] else "bundled"
+    routes = report.get("routes", ROUTES)
+    worker_comparison = "candidate-worker.js" in report["inputs"]
+    comparisons = []
+    if "intermediate" in report["builds"]:
+        comparisons = [("intermediate", control), ("split", control),
+                       ("split", "intermediate"), ("split", "bundled")]
+    elif worker_comparison:
+        comparisons = [("split", control)]
     for scenario, trials in report["samples"].items():
         offset = int(scenario == "health")
-        phases = {"launch": slice(0, 1)}
-        if offset:
-            phases["first RSC"] = slice(1, 2)
-        phases["first HTML"] = slice(offset + 1, offset + 2)
-        start = offset + 2 * report["warmups"]
-        phases.update({"warm RSC": slice(start, None, 2), "warm HTML": slice(start+1, None, 2)})
-        for phase, selection in phases.items():
+        phases = [("launch", slice(0, 1), statistics.median)]
+        start = offset + len(routes) * report["warmups"]
+        for i, route in enumerate(routes):
+            name = "RSC" if route.endswith(".rsc") else "HTML"
+            if offset + i:
+                phases.append((f"first {name}", slice(offset + i, offset + i + 1), statistics.median))
+            phases.append((f"warm {name}", slice(start + i, None, len(routes)), statistics.median))
+        if worker_comparison and len(routes) > 1:
+            phases.append(("launch through both", slice(0, offset + len(routes)), sum))
+        for phase, selection, aggregate in phases:
             for idx, metric in enumerate(["wall", "cpu"]):
-                times = {key: [statistics.median(r[idx] for r in t[key][selection])/1e6
+                times = {key: [aggregate(r[idx] for r in t[key][selection])/1e6
                                for t in trials] for key in report["builds"]}
 
                 def ratio(ids):
@@ -121,15 +132,13 @@ def summarize(report):
                 boot = sorted(ratio(rng.choices(range(n), k=n)) for _ in range(2000))
                 print(scenario, phase, metric, *(f"{k}={statistics.median(v):.3f}" for k, v in times.items()),
                       f"split/{control}={ratio(range(n)):.3f} [{boot[50]:.3f}, {boot[1949]:.3f}]")
-                if "intermediate" in times:
-                    # Check sensitivity to changes in host load across trials.
-                    for candidate, reference in [("intermediate", control), ("split", control),
-                                                 ("split", "intermediate"), ("split", "bundled")]:
-                        pairs = [x / y for x, y in zip(times[candidate], times[reference])]
-                        sampler = random.Random(42)
-                        bounds = sorted(statistics.median(sampler.choices(pairs, k=n)) for _ in range(5000))
-                        print(f"  paired {candidate}/{reference}={statistics.median(pairs):.3f} "
-                              f"[{bounds[125]:.3f}, {bounds[4874]:.3f}]")
+                # Check sensitivity to changes in host load across trials.
+                for candidate, reference in comparisons:
+                    pairs = [x / y for x, y in zip(times[candidate], times[reference])]
+                    sampler = random.Random(42)
+                    bounds = sorted(statistics.median(sampler.choices(pairs, k=n)) for _ in range(5000))
+                    print(f"  paired {candidate}/{reference}={statistics.median(pairs):.3f} "
+                          f"[{bounds[125]:.3f}, {bounds[4874]:.3f}]")
 
 
 def main():
@@ -139,6 +148,10 @@ def main():
     reference = parser.add_mutually_exclusive_group(required=True)
     reference.add_argument("--published", type=Path, help="Released compiler for a bundled reference")
     reference.add_argument("--previous-split", type=Path, help="Earlier compiler for a split reference")
+    reference.add_argument("--candidate-worker", type=Path,
+                           help="Compare two Workers using the same split compiler and original Node reference")
+    parser.add_argument("--routes", nargs="+", choices=("flight", "html"), default=["flight", "html"],
+                        help="Request order per round, e.g. --routes flight for Flight only")
     parser.add_argument("--intermediate-split", type=Path, help="Additional split compiler for an ablation")
     parser.add_argument("--json", type=Path, required=True)
     parser.add_argument("--keep-builds", type=Path, help="Copy each Worker build for separate profiling")
@@ -151,21 +164,29 @@ def main():
     args = parser.parse_args()
     if min(args.trials, args.warmups, args.rounds) < 1:
         parser.error("trials, warmups and rounds must be positive")
+    if len(set(args.routes)) != len(args.routes):
+        parser.error("Specify each route once per round")
+    routes = [ROUTES[0 if name == "flight" else 1] for name in args.routes]
+    if args.candidate_worker and args.intermediate_split:
+        parser.error("A Worker comparison uses only the current compiler")
     dd = args.dd.resolve()
     worker = dd / "examples/vite-react-router-rsc/dist/vite-react-router-rsc/worker.js"
     sources = [FIXTURES / "utf8.mjs", FIXTURES / "host.mjs", dd / "src/dd_url.js",
                dd / "src/dd_web_runtime.js"]
     workerd = args.workerd.resolve()
-    compilers = (dict(previous=args.previous_split.resolve()) if args.previous_split
-                 else dict(published=args.published.resolve()))
-    if args.intermediate_split:
-        compilers["intermediate"] = args.intermediate_split.resolve()
-    compilers.update(bundled=SCRIPTW, split=SCRIPTW)
+    if args.candidate_worker:
+        compilers = dict(previous=SCRIPTW, split=SCRIPTW)
+    else:
+        compilers = (dict(previous=args.previous_split.resolve()) if args.previous_split
+                     else dict(published=args.published.resolve()))
+        if args.intermediate_split:
+            compilers["intermediate"] = args.intermediate_split.resolve()
+        compilers.update(bundled=SCRIPTW, split=SCRIPTW)
     # A release archive can be unpacked inside an unrelated checkout.
     revision = None
     if (ROOT / ".git").exists():
         revision = run("git", "-C", ROOT, "rev-parse", "HEAD").decode().strip()
-    report = dict(revision=revision,
+    report = dict(revision=revision, routes=routes,
                   node=run("node", "-v").decode().strip(),
                   workerd=run(workerd, "--version").decode().strip(),
                   cpus=sorted(os.sched_getaffinity(0)), warmups=args.warmups, rounds=args.rounds,
@@ -182,10 +203,13 @@ def main():
             shutil.copyfile(src, work / (src.stem + ".mjs"))
         (work / "reference.mjs").write_text("delete globalThis.crypto; globalThis.print = console.log;")
         (work / "timed.mjs").write_text(NODE_DRIVER)
-        expected = [v for _, v in node_requests(work, args.warmups + args.rounds)]
-        if len(expected) != 2 * (args.warmups + args.rounds):
+        expected = [v for _, v in node_requests(work, args.warmups + args.rounds, routes)]
+        if len(expected) != len(routes) * (args.warmups + args.rounds):
             raise AssertionError("Incomplete Node reference")
         for key, compiler in compilers.items():
+            if key == "split" and args.candidate_worker:
+                shutil.copyfile(args.candidate_worker, work / "worker.mjs")
+                report["inputs"]["candidate-worker.js"] = sha(work / "worker.mjs")
             report["builds"][key] = build(work, key, compiler, sources)
             if args.keep_builds:
                 shutil.copytree(work / key, args.keep_builds / key)
@@ -201,7 +225,7 @@ def main():
             for scenario in (scenarios if i % 2 else reversed(scenarios)):
                 report["samples"][scenario].append({
                     k: trial(workerd, work / k, len(report["builds"][k]) - 1,
-                             expected, scenario == "health")
+                             expected, scenario == "health", routes)
                     for k in keys})
             args.json.write_text(json.dumps(report) + "\n")
             print("Completed", i + 1, flush=True)
