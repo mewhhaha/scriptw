@@ -7,6 +7,7 @@ import ir;
 import wasm_enc;
 import rt_layout;
 import rt_core;
+import rt_gc;
 import rt_math;
 import rt_obj;
 import rt_decorators;
@@ -89,6 +90,58 @@ fn w_well_known_symbol(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, id:
     w_push_static_str(b, wm, rt, m, desc[..]); w_i32_const(b, 0); w_call(b, rt.fn_prop_def_raw);
 }
 
+// Fresh functions in local 4 own an inline property table at +64.
+// Set length and name in creation order, before exposing the function.
+fn w_function_descriptors(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, arity: i64, name: i64) {
+    for i in 2 {
+        let offset = 64 + i * PROP_ENTRY_SIZE;
+        w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, if i == 0 { ATOM_LENGTH } else { ATOM_NAME }); w_i64_store(b, offset);
+        w_local_get(b, 4);
+        if i == 0 {
+            w_local_get(b, arity); w_f64_convert_i32_u(b); w_i64_reinterpret_f64(b);
+        } else {
+            w_local_get(b, name); w_i64_extend_i32_u(b); w_i64_const(b, TAG_STR); w_i64_or(b);
+        }
+        w_i64_store(b, offset + 8);
+        w_local_get(b, 4); w_i64_const(b, JS_UNDEF); w_i64_store(b, offset + 16);
+        w_local_get(b, 4); w_i64_const(b, JS_UNDEF); w_i64_store(b, offset + 24);
+        w_local_get(b, 4); w_i32_const(b, PDF_CONFIG); w_i32_store(b, offset + 32);
+    }
+}
+
+// Strict ordinary functions have three known own properties. Reserve the
+// function and prototype together, with separate headers so either can
+// survive replacement of the links between them.
+fn emit_new_ordinary(wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    var b: u8[>..] = [];
+    // table index, environment, arity, name address; locals 4=fn, 5=prototype
+    let size = 64 + 3 * PROP_ENTRY_SIZE;
+    w_alloc_pair(b, rt, size, 48 + PROP_ENTRY_SIZE, 4);
+    w_local_get(b, 4); w_i32_const(b, size + 8); w_i32_add(b); w_local_set(b, 5);
+    w_local_get(b, 4); w_i32_const(b, OK_FN); w_i32_store(b, 0);
+    w_local_get(b, 4); w_global_get(b, rt.g_fn_proto); w_i32_store(b, 4);
+    w_local_get(b, 4); w_local_get(b, 4); w_i32_const(b, 64); w_i32_add(b); w_i32_store(b, 8);
+    w_local_get(b, 4); w_i32_const(b, 2); w_i32_store(b, 12);
+    w_local_get(b, 4); w_i32_const(b, 3); w_i32_store(b, 16);
+    w_local_get(b, 4); w_local_get(b, 0); w_i32_store(b, 24);
+    w_local_get(b, 4); w_local_get(b, 1); w_i32_store(b, 28);
+    w_local_get(b, 4); w_local_get(b, 2); w_i32_store(b, 32);
+    w_local_get(b, 4); w_global_get(b, rt.g_realm); w_i32_store(b, 52);
+    w_function_descriptors(b, wm, rt, m, 2, 3);
+
+    w_local_get(b, 5); w_global_get(b, rt.g_obj_proto); w_i32_store(b, 4);
+    w_local_get(b, 5); w_local_get(b, 5); w_i32_const(b, 48); w_i32_add(b); w_i32_store(b, 8);
+    w_local_get(b, 5); w_i32_const(b, 1); w_i32_store(b, 16);
+    w_local_get(b, 5); w_push_static_str_atom(b, wm, rt, m, ATOM_CONSTRUCTOR);
+    w_local_get(b, 4); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
+    w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_append);
+    w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE);
+    w_local_get(b, 5); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
+    w_i32_const(b, PDF_WRITABLE); w_call(b, rt.fn_prop_append);
+    w_local_get(b, 4); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
+    wm_set_func_body(wm, rt.fn_new_ordinary, 2, 0, 0, b[..]);
+}
+
 // Hundreds of realm methods share this initializer. Emit it once, passing
 // static string addresses for the display name and printable source name.
 fn emit_named_intrinsic(wm: WasmModule&, rt: RtPlan&, m: Model&) {
@@ -107,20 +160,7 @@ fn emit_named_intrinsic(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 4); w_local_get(b, 1); w_i32_store(b, 36);
     w_local_get(b, 4); w_global_get(b, rt.g_realm); w_i32_store(b, 52);
     w_local_get(b, 4); w_local_get(b, 3); w_i64_extend_i32_u(b); w_i64_const(b, TAG_STR); w_i64_or(b); w_i64_store(b, 56);
-    for i in 2 {
-        let offset = 64 + i * PROP_ENTRY_SIZE;
-        w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, if i == 0 { ATOM_LENGTH } else { ATOM_NAME }); w_i64_store(b, offset);
-        w_local_get(b, 4);
-        if i == 0 {
-            w_local_get(b, 0); w_f64_convert_i32_u(b); w_i64_reinterpret_f64(b);
-        } else {
-            w_local_get(b, 2); w_i64_extend_i32_u(b); w_i64_const(b, TAG_STR); w_i64_or(b);
-        }
-        w_i64_store(b, offset + 8);
-        w_local_get(b, 4); w_i64_const(b, JS_UNDEF); w_i64_store(b, offset + 16);
-        w_local_get(b, 4); w_i64_const(b, JS_UNDEF); w_i64_store(b, offset + 24);
-        w_local_get(b, 4); w_i32_const(b, PDF_CONFIG); w_i32_store(b, offset + 32);
-    }
+    w_function_descriptors(b, wm, rt, m, 0, 2);
     w_local_get(b, 4);
     wm_set_func_body(wm, rt.fn_named_intrinsic, 1, 0, 0, b[..]);
 

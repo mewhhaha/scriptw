@@ -35,6 +35,35 @@ class LoopCollection(unittest.TestCase):
                     [SCRIPTW, "run", "--runner", "wtime-aot", src], timeout=60), expected)
             return int(run.stderr)
 
+    def test_strict_function_and_prototype_survive_independently(self):
+        # Break both original links and grow the two inline property tables.
+        # The retained prototype must not rely on the function staying live.
+        self.measure("""
+            function make(value) {
+                "use strict";
+                return function read(arg) { return value + arg; };
+            }
+            function detached() {
+                const proto = make(1).prototype;
+                delete proto.constructor;
+                proto.marker = {value: 42};
+                return proto;
+            }
+            function run() {
+                const fn = make(7), proto = detached();
+                print(Reflect.ownKeys(fn).join(","), fn.name, fn.length,
+                      fn.prototype.constructor === fn, fn.prototype !== make(7).prototype);
+                fn.prototype = {replacement: true};
+                for (let i = 0; i < 80; ++i) fn["key" + i] = i;
+                for (let i = 0; i < 80000; ++i) {
+                    const next = make(i);
+                    if (next(1) !== i + 1) throw Error("lost capture");
+                }
+                print(proto.marker.value, fn(3), fn.key79, new fn().replacement);
+            }
+            run();
+        """, native=True)
+
     def test_wide_frame_survives_collection(self):
         # All of these objects are newer than run's entry watermark.
         # No container keeps them alive during the allocation loop.

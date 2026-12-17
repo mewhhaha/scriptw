@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="320" viewBox="0 0 880 320" role="img" aria-labelledby="title desc">
+<title id="title">Creating and using 250,000 strict closures</title>
+<desc id="desc">Median loop time. Native 111.5 to 83 milliseconds. Node WASI 114.5 to 66 milliseconds. This measures a focused loop, excluding startup.</desc>
+<rect width="880" height="320" rx="16" fill="#101629"/>
+<g font-family="DejaVu Sans, sans-serif" fill="#f7f9ff">
+<text x="26" y="39" font-size="24" font-weight="bold">Creating and using 250,000 strict closures</text>
+<text x="854" y="37" text-anchor="end" font-size="15" fill="#c1cce4">2026-12-17</text>
+<text x="26" y="67" font-size="16" fill="#c1cce4">Median loop time · 24 paired trials per host · excludes startup · lower is faster</text>
+<rect x="26" y="91" width="15" height="15" rx="3" fill="#ff889a"/><text x="51" y="104" font-size="16">Baseline</text>
+<rect x="180" y="91" width="15" height="15" rx="3" fill="#3fe3c0"/><text x="205" y="104" font-size="16">Shared initializer</text>
+<text x="26" y="166" font-weight="bold" font-size="17">wtime-aot</text>
+<rect x="180" y="133" width="540" height="23" rx="4" fill="#252e46"/>
+<rect x="180" y="133" width="501.75" height="23" rx="4" fill="#ff889a"/>
+<text x="854" y="151" text-anchor="end" font-size="17" font-weight="bold">111.5 ms</text>
+<rect x="180" y="163" width="540" height="23" rx="4" fill="#252e46"/>
+<rect x="180" y="163" width="373.5" height="23" rx="4" fill="#3fe3c0"/>
+<text x="854" y="181" text-anchor="end" font-size="17" font-weight="bold">83.0 ms</text>
+<text x="26" y="254" font-weight="bold" font-size="17">Node WASI</text>
+<rect x="180" y="221" width="540" height="23" rx="4" fill="#252e46"/>
+<rect x="180" y="221" width="515.25" height="23" rx="4" fill="#ff889a"/>
+<text x="854" y="239" text-anchor="end" font-size="17" font-weight="bold">114.5 ms</text>
+<rect x="180" y="251" width="540" height="23" rx="4" fill="#252e46"/>
+<rect x="180" y="251" width="297" height="23" rx="4" fill="#3fe3c0"/>
+<text x="854" y="269" text-anchor="end" font-size="17" font-weight="bold">66.0 ms</text>
+</g>
+</svg>

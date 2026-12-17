@@ -2254,10 +2254,8 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             // never also have a method home object.
             let self_binding = (tf.flags & FN_EXPR) != 0 && tf.name_atom >= 0;
             let extra = if tf.mapped_args { 16 } else if op.b == 0 && !self_binding { 0 } else { 8 };
-            if tf.upval_len == 0 && extra == 0 {
-                w_i32_const(b, 0);
-                w_local_set(b, S2);
-            } else {
+            let has_env = tf.upval_len != 0 || extra != 0;
+            if has_env {
                 let direct = rt.direct_cell[op.a];
                 if !direct {
                     w_i32_const(b, tf.upval_len * 4 + extra + tf.field_key_count * 8);
@@ -2281,17 +2279,28 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 }
             }
             if c == IR_ARROW_ENV {
-                w_local_get(b, S2); w_i64_extend_i32_u(b);
+                if has_env { w_local_get(b, S2); w_i64_extend_i32_u(b); }
+                else { w_i64_const(b, 0); }
                 continue;
             }
             w_i32_const(b, rt.js_table_slots[op.a]);
-            w_local_get(b, S2);
+            if has_env { w_local_get(b, S2); } else { w_i32_const(b, 0); }
             w_i32_const(b, tf.arity);
-            let method = (tf.flags & (FN_METHOD | FN_ARROW)) != 0 && (tf.flags & (FN_GEN | FN_ASYNC | FN_CONSTRUCTOR)) == 0;
+            let simple = (tf.flags & (FN_GEN | FN_ASYNC | FN_CONSTRUCTOR)) == 0;
+            let method = simple && (tf.flags & (FN_METHOD | FN_ARROW)) != 0;
+            let ordinary = simple && !method && tf.is_strict;
             let name = if op.c > 0 { op.c - 1 } else if tf.name_atom >= 0 { tf.name_atom } else { ATOM_EMPTY };
-            if method {
+            if method || ordinary {
                 w_i32_const(b, rt_static_str_atom(wm, rt, m, if op.c < 0 { ATOM_EMPTY } else { name }));
-                w_call(b, if c == IR_BORROW_ARROW { rt.fn_borrow_arrow } else { rt.fn_new_method });
+                if ordinary {
+                    if rt.fn_new_ordinary < 0 {
+                        rt.fn_new_ordinary = wm_reserve_func(wm, rt.ty_new_fn);
+                        emit_new_ordinary(wm, rt, m);
+                    }
+                    w_call(b, rt.fn_new_ordinary);
+                } else {
+                    w_call(b, if c == IR_BORROW_ARROW { rt.fn_borrow_arrow } else { rt.fn_new_method });
+                }
             } else {
                 if (tf.flags & FN_GEN) != 0 {
                     w_i32_const(b, if (tf.flags & FN_ASYNC) != 0 { -2 } else { -1 });
@@ -2315,7 +2324,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_local_set(b, T0);
                 cg_method_name(b, wm, rt, m, js_loc_base - op.c - 1, T0, T1, "");
                 w_local_get(b, T0);
-            } else if !method && name != ATOM_EMPTY {
+            } else if !method && !ordinary && name != ATOM_EMPTY {
                 w_local_tee(b, T0); w_i32_wrap_i64(b);
                 w_push_static_str_atom(b, wm, rt, m, ATOM_NAME);
                 w_push_static_str_atom(b, wm, rt, m, name);
@@ -2795,6 +2804,7 @@ fn cg_effect_symbols(rt: const RtPlan&, ir: const IrModule&) {
     format(out, ",\"prop_def_raw\":", rt.fn_prop_def_raw, ",\"prop_get\":", rt.fn_prop_get);
     format(out, ",\"prop_set\":", rt.fn_prop_set, ",\"prop_del\":", rt.fn_prop_del);
     format(out, ",\"new_method\":", rt.fn_new_method, ",\"new_fn\":", rt.fn_new_fn);
+    format(out, ",\"new_ordinary\":", rt.fn_new_ordinary);
     format(out, ",\"call\":", rt.fn_call, ",\"new_spread\":", rt.fn_new_spread);
     format(out, ",\"json_grow\":", rt.fn_json_grow, ",\"json_write_str\":", rt.fn_json_write_str);
     format(out, ",\"json_check_record\":", rt.fn_json_check_record, ",\"json_append\":", rt.fn_json_append);

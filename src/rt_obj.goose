@@ -814,8 +814,8 @@ fn emit_packed_fields(wm: WasmModule&, rt: const RtPlan&) {
     // Clear the old values so they cannot retain references after a
     // later mutation. Local 1 reserves room for a pending insertion.
     b.clear();
-    // Table growth doubles capacity. The eventual hash index masks
-    // by capacity, so start at the next power of two even for odd counts.
+    // The eventual hash index masks by capacity, so start at the next
+    // power of two even for odd counts.
     w_local_get(b, 0); w_i32_load(b, 12); w_local_set(b, 5);
     w_local_get(b, 0); w_i32_const(b, 1); w_i32_const(b, 32);
     w_local_get(b, 5); w_local_get(b, 1); w_i32_add(b); w_i32_const(b, 1); w_i32_sub(b); w_i32_clz(b);
@@ -1353,7 +1353,12 @@ fn emit_rt_prop_def_raw(wm: WasmModule&, rt: const RtPlan&) {
         w_if(b, WT_I32);
             w_i32_const(b, 2); w_i32_const(b, 4);
             w_local_get(b, 0); w_i32_load(b, 0); w_i32_const(b, OK_FN); w_i32_eq(b); w_select(b);
-        w_else(b); w_local_get(b, 6); w_i32_const(b, 2); w_i32_mul(b); w_end(b);
+        w_else(b);
+            // Double power-of-two capacities. A strict function's three
+            // inline slots grow to four before the table can be indexed.
+            w_i32_const(b, 1); w_i32_const(b, 32); w_local_get(b, 6); w_i32_clz(b);
+            w_i32_sub(b); w_i32_shl(b);
+        w_end(b);
         w_local_set(b, 7);
         w_table_storage(b, rt, 7); w_local_set(b, 8);
         w_local_get(b, 0); w_i32_load(b, 8); w_local_tee(b, 9);

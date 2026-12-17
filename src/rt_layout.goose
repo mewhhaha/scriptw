@@ -1349,6 +1349,7 @@ root struct RtPlan {
     fn_collect_iter: i64 = -1,
     fn_iter_to_arr: i64 = -1,
     fn_new_method: i64 = -1,
+    fn_new_ordinary: i64 = -1,
     fn_new_fn: i64 = -1,
     fn_install_methods: i64 = -1,
     fn_install_method: i64 = -1,

@@ -137,3 +137,5 @@ assert hashlib.sha256(span).hexdigest() == r["sha256"]
 print(span.decode())
 PYTHON
 ```
+
+See the [closure initialization benchmark](closures.md) for a compiler change targeting the cost of creating functions in these initializers.
