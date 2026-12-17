@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="447" viewBox="0 0 900 447" role="img">
+<title>React Router process CPU in milliseconds</title>
+<rect width="900" height="447" rx="16" fill="#101629"/>
+<g font-family="DejaVu Sans, sans-serif">
+<text x="26" y="36" font-size="23" fill="#f4f7ff">React Router · median process CPU by session length</text>
+<text x="26" y="63" font-size="15" fill="#c1cce4">Direct start · 0 warmup pairs · ms · separate scale per group</text>
+<text x="630" y="63" font-size="15" fill="#39eaba">Main thread</text>
+<text x="754" y="63" font-size="15" fill="#ff9289">Other threads</text>
+<text x="26" y="99" font-size="17" fill="#9ec3ff">10 alternating responses</text>
+<text x="26" y="124" font-size="15" fill="#f4f7ff">Baseline</text>
+<rect x="225.00" y="109" width="254.20" height="17" fill="#39eaba"/>
+<rect x="479.20" y="109" width="265.80" height="17" fill="#ff9289"/>
+<text x="755" y="124" font-size="15" fill="#f4f7ff">286.95</text>
+<text x="26" y="151" font-size="15" fill="#f4f7ff">Guard</text>
+<rect x="225.00" y="136" width="253.89" height="17" fill="#39eaba"/>
+<rect x="478.89" y="136" width="259.62" height="17" fill="#ff9289"/>
+<text x="749" y="151" font-size="15" fill="#f4f7ff">283.37</text>
+<text x="26" y="178" font-size="15" fill="#f4f7ff">On demand</text>
+<rect x="225.00" y="163" width="255.07" height="17" fill="#39eaba"/>
+<rect x="480.07" y="163" width="263.79" height="17" fill="#ff9289"/>
+<text x="754" y="178" font-size="15" fill="#f4f7ff">286.33</text>
+<text x="26" y="217" font-size="17" fill="#9ec3ff">80 alternating responses</text>
+<text x="26" y="242" font-size="15" fill="#f4f7ff">Baseline</text>
+<rect x="225.00" y="227" width="312.60" height="17" fill="#39eaba"/>
+<rect x="537.60" y="227" width="207.40" height="17" fill="#ff9289"/>
+<text x="755" y="242" font-size="15" fill="#f4f7ff">794.87</text>
+<text x="26" y="269" font-size="15" fill="#f4f7ff">Guard</text>
+<rect x="225.00" y="254" width="313.70" height="17" fill="#39eaba"/>
+<rect x="538.70" y="254" width="205.33" height="17" fill="#ff9289"/>
+<text x="754" y="269" font-size="15" fill="#f4f7ff">793.39</text>
+<text x="26" y="296" font-size="15" fill="#f4f7ff">On demand</text>
+<rect x="225.00" y="281" width="310.77" height="17" fill="#39eaba"/>
+<rect x="535.77" y="281" width="208.55" height="17" fill="#ff9289"/>
+<text x="754" y="296" font-size="15" fill="#f4f7ff">793.83</text>
+<text x="26" y="335" font-size="17" fill="#9ec3ff">320 alternating responses</text>
+<text x="26" y="360" font-size="15" fill="#f4f7ff">Baseline</text>
+<rect x="225.00" y="345" width="399.30" height="17" fill="#39eaba"/>
+<rect x="624.30" y="345" width="115.58" height="17" fill="#ff9289"/>
+<text x="750" y="360" font-size="15" fill="#f4f7ff">2,022.91</text>
+<text x="26" y="387" font-size="15" fill="#f4f7ff">Guard</text>
+<rect x="225.00" y="372" width="404.87" height="17" fill="#39eaba"/>
+<rect x="629.87" y="372" width="113.45" height="17" fill="#ff9289"/>
+<text x="753" y="387" font-size="15" fill="#f4f7ff">2,036.40</text>
+<text x="26" y="414" font-size="15" fill="#f4f7ff">On demand</text>
+<rect x="225.00" y="399" width="404.76" height="17" fill="#39eaba"/>
+<rect x="629.76" y="399" width="115.24" height="17" fill="#ff9289"/>
+<text x="755" y="414" font-size="15" fill="#f4f7ff">2,043.01</text>
+</g></svg>

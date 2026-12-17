@@ -97,6 +97,30 @@ def report(trace):
         print(
             f"{rewound:,} rewound bytes   {all_alloc['reserved'] - total['bytes'] - rewound:,} bytes awaiting first trace"
         )
+    if collections and all("pinStores" in c for c in collections):
+        stores = sum(c["pinStores"] for c in collections)
+        pinned = sum(c.get("pinned", 0) for c in collections)
+        print(
+            f"{stores:,} region flag stores   {pinned:,} distinct flags   {stores - pinned:,} redundant stores"
+        )
+    if collections and all("index" in c for c in collections):
+        index = Counter()
+        for c in collections:
+            index.update(c["index"])
+        entries = sum(c["entries"] for c in collections)
+        blocks = sum(c["blocks"] for c in collections)
+        print(
+            f"{trace['indexSlotBytes']} B slots   {index['eager']:,} eager entries   {index['filled']:,} filled on demand"
+        )
+        print(
+            f"{index['lookups']:,} mark lookups   {index['touched']:,}/{entries:,} slots used   {index['headerReads']:,} block headers read"
+        )
+        print(
+            f"{index['same']:,}/{index['comparable']:,} comparable slots had the same owner address   {index['reused']:,} of those were used"
+        )
+        print(
+            f"{index['stableGroups']:,}/{index['groups']:,} full 4 KiB groups had identical index pointers   {index['stableBlocks']:,}/{blocks:,} block starts in those groups"
+        )
     swept = sum(c["swept"] for c in collections)
     if swept:
         if all("headerReads" in c for c in collections):

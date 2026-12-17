@@ -15,9 +15,54 @@ from test_react import FIXTURES, ROUTES, SCRIPTW, run
 # The host reads the heap synchronously and records region bounds and counts.
 HOOK = r"""
 let stats;
+// Compare the complete owner maps by address. Equal pointers alone
+// cannot prove that the headers between boundaries are unchanged.
+let lastIndex, lookups = 0;
+const groupSlots = 4096 / slotBytes;
+const touched = new Set();
+function indexActivity(c, words, entries) {
+  const delta = lastIndex ? (c.base - lastIndex.base) / slotBytes : NaN;
+  const aligned = Number.isInteger(delta);
+  const a = c.index = {lookups, touched:touched.size, reused:0, same:0,
+    eager:Math.ceil(c.entries / step), filled:0,
+    comparable:0, groups:0, stableGroups:0, stableBlocks:0};
+  let stable = true, start = c.base;
+  for (let i = 0; i < entries.length; i++) {
+    const p = entries[i];
+    if (i % step && touched.has(i)) a.filled++;
+    const old = aligned ? lastIndex.entries[i+delta] : undefined;
+    if (old !== undefined) a.comparable++;
+    if (p === old) {
+      a.same++;
+      if (touched.has(i)) a.reused++;
+    } else stable = false;
+    if ((i+1) % groupSlots === 0 && start + 4096 <= c.end) {
+      a.groups++;
+      if (stable) {
+        a.stableGroups++;
+        // Count block starts, excluding the previous group's crossing block.
+        for (let h = entries[i+1-groupSlots]; h < start+4096; h += words[h/4] & ~7)
+          if (h >= start) a.stableBlocks++;
+      }
+      stable = true;
+      start += 4096;
+    }
+  }
+  lastIndex = {base:c.base, entries};
+  touched.clear();
+  lookups = 0;
+}
 function record(x) {
   if (!stats) return 0n;
   const type = Number(x >> 32n), n = Number(x & 0xffffffffn);
+  if (type === 43) { stats.collections.at(-1).index.headerReads = n; return 0n; }
+  if (type === 42) { lookups++; touched.add(Math.floor(n/slotBytes)); return 0n; }
+  if (type === 41) {
+    const c = stats.collections.at(-1);
+    c.pinStores = n;
+    if (n < (c.pinned || 0)) throw new Error("Missing GC flag stores");
+    return 0n;
+  }
   if (type === 40) { stats.collections.at(-1).headerReads = n; return 0n; }
   if (stats.allocations && (type <= 3 || type >= 8)) allocation(type,n);
   if (type >= 8) return 0n;
@@ -41,6 +86,7 @@ function record(x) {
       c.blocks = c.marked = c.liveBytes = c.swept = c.freeBytes = 0;
       const words = new Uint32Array(e.memory.buffer);
       if (stats.allocations) firstTrace(c, words);
+      const owners = trackIndex ? new Uint32Array(Math.ceil((c.end-c.base)/slotBytes)) : null;
       let p = c.base, boundary = p;
       c.entries = c.provisional = c.multi = 0;
       while (p < c.end) {
@@ -51,20 +97,22 @@ function record(x) {
         let count = 0;
         while (boundary < p + size) {
           const entry = words[c.end/4+c.entries];
-          const mask = taggedIndex && c.entries % 16 === 0 ? 1 : 0;
-          if (((entry & ~mask) >>> 0) !== p)
+          const mask = taggedIndex && c.entries % groupSlots === 0 ? 1 : 0;
+          if (owners) owners[c.entries] = p;
+          const expected = c.entries % step && !touched.has(c.entries) ? 0 : p;
+          if (((entry & ~mask) >>> 0) !== expected)
             throw new Error("Incorrect GC index");
           if (entry & 1) c.pinned = (c.pinned || 0) + 1;
           c.entries++;
           count++;
-          boundary += 256;
+          boundary += slotBytes;
         }
         if (!count) c.provisional++;
         if (count > 1) c.multi++;
         // The tagged index protects block starts and resumes at the
         // whole block intersecting the next pinned boundary.
         const group = (p-c.base) >>> 12;
-        if (taggedIndex && (words[p/4+1] || size > 512) && !(words[c.end/4+16*group] & 1))
+        if (taggedIndex && (words[p/4+1] || size > 512) && !(words[c.end/4+groupSlots*group] & 1))
           throw new Error("Unprotected block header");
         c.blocks++;
         if (p < n) c.swept++;
@@ -72,6 +120,7 @@ function record(x) {
         if (words[p/4+1]) { c.marked++; c.liveBytes += size; }
         p += size;
       }
+      if (trackIndex) indexActivity(c, words, owners);
     }
   }
   return 0n;
@@ -121,7 +170,7 @@ def trace_allocator(body, raw, probe):
     return body
 
 
-def instrument(path, symbols, lifetimes=False):
+def instrument(path, symbols, lifetimes=False, index=False, tagged=True):
     wat = run("wasm2wat", path).decode()
     err = int(re.search(r'\(import "scriptw" "stderr" \(func \(;(\d+);\)', wat)[1])
 
@@ -129,6 +178,29 @@ def instrument(path, symbols, lifetimes=False):
         return f"{op} i64.extend_i32_u i64.const {kind << 32} i64.or call {err} drop "
 
     sites = {k: v for k, v in SITES.items() if k and (k <= 3 or lifetimes)}
+    slot_bytes = 256
+    if index:
+        # Local 2 is a checked byte offset just before the index lookup.
+        a = wat.index(f"  (func (;{symbols['gc_mark']};)")
+        z = wat.index("\n  (", a)
+        body = wat[a:z]
+        lookup = re.search(r"local\.get 2\s+i32\.const ([89])\s+i32\.shr_u", body)
+        if not lookup:
+            raise ValueError("Unexpected GC index lookup")
+        slot_bytes = 1 << int(lookup[1])
+        body = (
+            body[: lookup.start()] + probe(42, "local.get 2") + body[lookup.start() :]
+        )
+        # Count both the owner search on lazy misses and the ordinary
+        # scan from the indexed boundary to the pointer candidate.
+        body, hits = re.subn(
+            r"local\.get 1\s+i32\.load(?=\n)",
+            lambda m: "global.get $scans i32.const 1 i32.add global.set $scans " + m[0],
+            body,
+        )
+        if hits not in (1, 2):
+            raise ValueError(f"Unexpected mark header reads ({hits})")
+        wat = wat[:a] + body + wat[z:]
     sites[4] = "gc_collect"
     if lifetimes:
         sites[32] = "alloc"
@@ -181,6 +253,25 @@ def instrument(path, symbols, lifetimes=False):
             # Count physical header probes separately from the logical
             # number of blocks below the live end (including skipped runs).
             before, sweep = body.split(target)
+            # Count stores at the two index sites and the mark worklist site,
+            # inside any guards. No host calls in the per-block loop.
+            if tagged:
+                before, hits = re.subn(
+                    r"i32\.const 1\s+i32\.or\s+i32\.store\b(?! offset)",
+                    lambda m: (
+                        m[0] + " global.get $pins i32.const 1 i32.add global.set $pins"
+                    ),
+                    before,
+                )
+                if hits != 3:
+                    raise ValueError(f"Unexpected region pin sites ({hits})")
+                prefix += (
+                    probe(41, "global.get $pins") + "i32.const 0 global.set $pins "
+                )
+            if index:
+                prefix += (
+                    probe(43, "global.get $scans") + "i32.const 0 global.set $scans "
+                )
             probe_header = "global.get $reads i32.const 1 i32.add global.set $reads "
             sweep, hits = re.subn(
                 r"i64\.load(?=\s+local\.(?:tee|set) 12\b)",
@@ -215,10 +306,12 @@ def instrument(path, symbols, lifetimes=False):
     out.write_text(
         wat[: wat.rindex(")")]
         + extra
+        + "(global $scans (mut i32) (i32.const 0))"
+        + "(global $pins (mut i32) (i32.const 0))"
         + "(global $reads (mut i32) (i32.const 0))(global $size (mut i32) (i32.const 0)))\n"
     )
     run("wat2wasm", out, "-o", path)
-    return heap
+    return heap, slot_bytes
 
 
 def main():
@@ -227,6 +320,18 @@ def main():
     parser.add_argument("--workerd", type=Path, required=True)
     parser.add_argument("--compiler", type=Path, default=SCRIPTW)
     parser.add_argument("--json", type=Path, required=True)
+    parser.add_argument(
+        "--index",
+        action="store_true",
+        help="Track mark lookups and compare consecutive GC indexes",
+    )
+    parser.add_argument(
+        "--index-step",
+        type=int,
+        choices=[1, 2, 4, 8, 16],
+        default=1,
+        help="Number of 256-byte slots per eager anchor for lazy index experiments",
+    )
     parser.add_argument(
         "--untagged-index",
         action="store_true",
@@ -239,6 +344,8 @@ def main():
     )
     parser.add_argument("--pairs", type=int, default=160)
     args = parser.parse_args()
+    if args.index_step > 1 and not args.index:
+        parser.error("--index-step requires --index")
     if args.pairs < 1:
         parser.error("Use a positive pair count")
     dd = args.dd.resolve()
@@ -265,13 +372,22 @@ def main():
             args.compiler.resolve(), sources, work / "lazy.mjs", runtime["symbols"]
         )
         mapping = labels(runtime, names, body_sizes(paths))
-        heap = instrument(dest / "app.wasm", runtime["symbols"], args.lifetimes)
+        heap, slot_bytes = instrument(
+            dest / "app.wasm",
+            runtime["symbols"],
+            args.lifetimes,
+            args.index,
+            not args.untagged_index,
+        )
         host = dest / "host.mjs"
         start = "const ptr = e.scriptw_reserve(bytes.length);"
         src = host.read_text()
         if start not in src or "stderr: x => x >> 32n" not in src:
             raise ValueError("Unexpected Worker fixture")
-        hook = f"const taggedIndex = {json.dumps(not args.untagged_index)};\n" + HOOK
+        hook = (
+            f"const taggedIndex = {json.dumps(not args.untagged_index)}, trackIndex = {json.dumps(args.index)}, step = {args.index_step}, slotBytes = {slot_bytes};\n"
+            + HOOK
+        )
         reset = "stats={growth:[],collections:[],sizes:[{},{},{}]}; "
         if args.lifetimes:
             reset = "stats={growth:[],collections:[],sizes:[{},{},{}],allocations:{},samples:[]}; "
@@ -307,6 +423,7 @@ def main():
         report = {
             "files": files,
             "heap": heap,
+            "indexSlotBytes": slot_bytes,
             "allocators": ["prop_append", "arr_set", "new_arr"],
             "rows": rows,
         }

@@ -69,6 +69,8 @@ Separate sampling runs attributed 6.09% of Flight and 3.60% of HTML Wasm samples
 * **Near term** — Count duplicate flag stores and try suppressing them within a group. This is a small experiment with a limited ceiling. The 549,501 marks touched at most 95,044 flagged groups, but a branch or extra load can cost more than a cached store.
 * **Longer term** — Maintain the interior-pointer index across collections and rebuild only changed ranges. This could remove part of a phase responsible for roughly 5–7% of sampled Wasm work. It requires tracking splits, reused holes, coalescing, rewinds and moving trace bases. Measure the extra allocation cost before adopting it.
 
+The [indexing follow-up](gc-index.md) eliminated the duplicate flag stores and tested how much of the index can be reused or built on demand.
+
 ## Reproduction
 
 Measured December 17, 2026 on shared Linux x64, Ryzen 7 7800X3D, goosew v2026.6-2, wtime-aot v0.14.0, Node 26.15.0 and workerd 2026-12-16. Checks and other jobs overlapped some runs. Compare within each pair. Changes use the median of paired ratios and a 95% bootstrap interval over 5,000 resamples with seed 42. For pooled estimates concatenate the pairs before resampling. Intervals are per workload.
