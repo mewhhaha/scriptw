@@ -277,7 +277,22 @@ fn cg_call_adapter(wm: WasmModule&, rt: const RtPlan&, argc: i64, mode: i64) -> 
     let id = wm_reserve_func(wm, ty);
     let sp = argc + 2;
     var b: u8[>..] = [];
-    if mode == CALL_PUSH {
+    if mode == CALL_LINK {
+        // The record is already in its final location. A cache hit
+        // advances the tail without storing a second copy in a vector.
+        w_block(b, WT_VOID);
+            w_intrinsic_guard(b, rt, 0, sp, BI_ARR_PUSH);
+            w_local_get(b, 1); w_i32_wrap_i64(b); w_local_tee(b, sp);
+            w_i32_load(b, 0); w_i32_const(b, OK_BATCH); w_i32_ne(b); w_br_if(b, 0);
+            w_push_prototype_guard(b, rt);
+            w_local_get(b, sp); w_local_get(b, 2); w_i32_wrap_i64(b); w_i32_store(b, 28);
+            w_local_get(b, sp); w_local_get(b, sp); w_i32_load(b, 24);
+            w_i32_const(b, 1); w_i32_add(b); w_local_tee(b, sp+1); w_i32_store(b, 24);
+            w_local_get(b, sp+1); w_f64_convert_i32_u(b); w_i64_reinterpret_f64(b); w_return(b);
+        w_end(b);
+        w_local_get(b, 1); w_call(b, rt.fn_batch_publish);
+        w_local_get(b, 2); w_i32_wrap_i64(b); w_i32_const(b, 0); w_i32_store(b, BATCH_LINK);
+    } else if mode == CALL_PUSH {
         // Keep all three evaluated operands in registers. Revalidate
         // after the argument, which may have changed the receiver.
         w_block(b, WT_VOID);
@@ -322,7 +337,7 @@ fn cg_call_adapter(wm: WasmModule&, rt: const RtPlan&, argc: i64, mode: i64) -> 
     w_local_get(b, 0); w_local_get(b, 1); w_local_get(b, sp); w_i32_const(b, argc);
     cg_primitive(b, rt, JS_UNDEF); w_call(b, rt.fn_call);
     if argc > 0 { w_local_get(b, sp); w_global_set(b, rt.g_arg_sp); }
-    wm_set_func_body(wm, id, if mode == CALL_PUSH { 2 } else { 1 }, 0, 0, b[..]);
+    wm_set_func_body(wm, id, if mode == CALL_PUSH || mode == CALL_LINK { 2 } else { 1 }, 0, 0, b[..]);
     return id;
 }
 
@@ -372,9 +387,16 @@ fn cg_guarded_call(b: u8[>..]&, rt: const RtPlan&, ir: const IrModule&, op: IrOp
         }
         if op.c <= CALL_BATCH {
             let plan = ir.batches[CALL_BATCH-op.c];
+            // A shorter invocation must not retain an unused suffix.
+            w_local_get(b, T2); w_i32_wrap_i64(b); w_local_tee(b, S0); w_i32_load(b, 0);
+            w_i32_const(b, OK_BATCH); w_i32_eq(b); w_if(b, WT_VOID);
+                w_local_get(b, S0); w_i32_load(b, 28); w_i32_const(b, 0); w_i32_store(b, BATCH_LINK);
+            w_end(b);
             cg_fast_guard(b, rt, plan.callback, T2+1, S0, S2, true);
             w_local_get(b, T2); w_call(b, rt.fn_batch_iterator); w_i32_and(b);
-            w_i32_eqz(b); w_if(b, WT_VOID); w_cancel_batch(b, rt); w_end(b);
+            w_i32_eqz(b); w_if(b, WT_VOID);
+                w_local_get(b, T2); w_call(b, rt.fn_batch_publish);
+            w_end(b);
         }
         let arrow = op.c >= CALL_BORROW_ARROW;
         let arg = T2 + op.c - (if arrow { CALL_BORROW_ARROW } else { CALL_BORROW });
@@ -391,6 +413,10 @@ fn cg_guarded_call(b: u8[>..]&, rt: const RtPlan&, ir: const IrModule&, op: IrOp
             w_if(b, WT_VOID);
                 w_local_get(b, T2); w_i32_wrap_i64(b); w_global_set(b, rt.g_batch_spare);
                 w_i32_const(b, 2*(CALL_BATCH-op.c)+1); w_global_set(b, rt.g_batch_owner);
+            w_else(b);
+                // A legacy callback argument may have published a single
+                // record. Remove the private links before leaving the call.
+                w_local_get(b, T2); w_call(b, rt.fn_batch_publish);
             w_end(b);
         }
         if op.c >= CALL_BORROW {
@@ -404,6 +430,7 @@ fn cg_guarded_call(b: u8[>..]&, rt: const RtPlan&, ir: const IrModule&, op: IrOp
             w_end(b);
         }
     w_else(b);
+        if op.c <= CALL_BATCH { w_local_get(b, T2); w_call(b, rt.fn_batch_publish); }
         cg_arg_window(b, rt, argc); w_local_set(b, S0);
         for ak in argc {
             w_local_get(b, S0); w_local_get(b, T2 + ak); w_i64_store(b, ak * 8);
@@ -820,6 +847,95 @@ fn cg_loop_report(p: NumberLoop, func: i64, offset: i64, size: i64, reason: i64)
 
 fn cg_literal_size(fields: i64) -> i64 {
     return RECORD_VALUE_OFFSET + (if fields > 0 { 8*(fields+1) } else { 0 });
+}
+
+fn cg_init_record(b: u8[>..]&, rt: const RtPlan&, op: IrOp, ptr: i64) {
+    w_local_get(b, ptr); w_global_get(b, rt.g_obj_proto); w_i32_store(b, 4);
+    if op.c > 0 {
+        w_local_get(b, ptr); w_i32_const(b, op.c); w_i32_store(b, 12);
+        w_local_get(b, ptr); w_i32_const(b, op.c+1); w_i32_store(b, 16);
+        w_local_get(b, ptr); w_i32_const(b, OF_RECORD); w_i32_store(b, 20);
+        w_local_get(b, ptr); w_i32_const(b, rt.record_shapes[op.b]); w_i32_store(b, 24);
+    }
+}
+
+fn cg_batch_start(b: u8[>..]&, rt: const RtPlan&, op: IrOp, S0: i64) {
+    // Only an idle checkout of this exact site has matching
+    // record shapes. Reentry gets an independent sentinel.
+    w_block(b, WT_VOID);
+        w_global_get(b, rt.g_batch_owner); w_i32_const(b, 2*op.b-1); w_i32_eq(b);
+        w_if(b, WT_VOID);
+            w_global_get(b, rt.g_batch_spare); w_local_tee(b, S0);
+            w_i32_load(b, 4); w_global_get(b, rt.g_arr_proto); w_i32_eq(b); w_br_if(b, 1);
+        w_end(b);
+        w_i32_const(b, 48); w_call(b, rt.fn_alloc); w_local_set(b, S0);
+        w_local_get(b, S0); w_i32_const(b, OK_BATCH); w_i32_store(b, 0);
+        w_local_get(b, S0); w_global_get(b, rt.g_arr_proto); w_i32_store(b, 4);
+    w_end(b);
+    w_local_get(b, S0); w_global_set(b, rt.g_batch_owner);
+    w_i32_const(b, 0); w_global_set(b, rt.g_batch_spare);
+    w_local_get(b, S0); w_i32_const(b, 0); w_i32_store(b, 24);
+    w_local_get(b, S0); w_local_get(b, S0); w_i32_store(b, 28);
+    w_local_get(b, S0); w_i64_extend_i32_u(b); w_i64_const(b, TAG_ARR); w_i64_or(b);
+}
+
+// Reuse a pair only while its batch is private. After publication every
+// iteration allocates independent records for the ordinary call.
+fn cg_batch_pair(b: u8[>..]&, rt: const RtPlan&, ir: const IrModule&, op: IrOp, js_loc_base: i64,
+                 S0: i64, S1: i64, S2: i64) {
+    let batch = ir.batches[-1-op.a];
+    w_block(b, WT_VOID); w_block(b, WT_VOID);
+        w_local_get(b, js_loc_base + batch.array); w_i32_wrap_i64(b); w_local_tee(b, S1);
+        w_i32_load(b, 0); w_i32_const(b, OK_BATCH); w_i32_ne(b); w_br_if(b, 0);
+        w_local_get(b, S1); w_i32_load(b, 28); w_i32_load(b, BATCH_LINK);
+        w_local_tee(b, S0); w_br_if(b, 1);
+    w_end(b);
+        // The initializer overwrites every field. The shape
+        // and prototype are invariant across private checkouts.
+        let child = ir.ops[batch.child];
+        w_alloc_pair(b, rt, cg_literal_size(op.c), cg_literal_size(child.c), S0);
+        cg_init_record(b, rt, op, S0);
+        w_local_get(b, S0); w_i32_const(b, cg_literal_size(op.c)+8); w_i32_add(b); w_local_set(b, S2);
+        cg_init_record(b, rt, child, S2);
+        // Link a new node before initialization. Only the
+        // subsequent successful push commits it to the count.
+        w_local_get(b, S1); w_i32_load(b, 0); w_i32_const(b, OK_BATCH); w_i32_eq(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, S1); w_i32_load(b, 28); w_local_get(b, S0); w_i32_store(b, BATCH_LINK);
+        w_end(b);
+    w_end(b);
+}
+
+// A published batch continues through ordinary IteratorStepValue at the
+// next index. Keep the actual iterator live for abrupt completion.
+fn cg_iter_step(b: u8[>..]&, rt: const RtPlan&, op: IrOp, js_loc_base: i64, S0: i64, T0: i64) {
+    let T1 = T0+1;
+    let S1 = S0+1;
+    let S2 = S0+2;
+    if op.c == 1 {
+        w_local_set(b, T1); w_local_set(b, T0);
+        w_block(b, WT_I32); w_block(b, WT_VOID);
+            w_local_get(b, js_loc_base + op.b); w_i32_wrap_i64(b); w_local_tee(b, S0); w_i32_eqz(b); w_br_if(b, 0);
+            w_local_get(b, S0); w_i32_load(b, 0); w_i32_const(b, OK_BATCH); w_i32_ne(b); w_br_if(b, 0);
+            w_local_get(b, T1); w_i32_wrap_i64(b); w_local_tee(b, S1);
+            w_i32_load(b, 24); w_local_tee(b, S2); w_local_get(b, S0); w_i32_load(b, 24); w_i32_ge_u(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, S1); w_i64_const(b, JS_UNDEF); w_i64_store(b, 32);
+                w_i32_const(b, 1); w_br(b, 2);
+            w_end(b);
+            w_local_get(b, S1); w_local_get(b, S2); w_i32_const(b, 1); w_i32_add(b); w_i32_store(b, 24);
+            w_local_get(b, S0); w_local_get(b, S0); w_i32_load(b, 28);
+            w_i32_load(b, BATCH_LINK); w_local_tee(b, S1); w_i32_store(b, 28);
+            w_local_get(b, S1); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
+            w_local_set(b, js_loc_base + op.a);
+            w_i32_const(b, 0); w_br(b, 1);
+        w_end(b);
+        w_local_get(b, T0); w_local_get(b, T1);
+    }
+    w_local_get(b, js_loc_base + op.b); w_i32_wrap_i64(b);
+    w_call(b, rt.fn_iter_step); w_local_tee(b, js_loc_base + op.a);
+    w_i64_const(b, JS_HOLE); w_i64_eq(b);
+    if op.c == 1 { w_end(b); }
 }
 
 fn cg_split_end(b: u8[>..]&, offsets: i64, index: i64) {
@@ -1413,30 +1529,15 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_end(b);
         } else if c == IR_RECORD_PAIR || c == IR_RECORD_CHILD {
             if c == IR_RECORD_PAIR && op.a < 0 {
-                let batch = ir.batches[-1-op.a];
-                w_block(b, WT_VOID); w_block(b, WT_VOID);
-                    w_global_get(b, rt.g_batch_spare); w_local_tee(b, S1); w_i32_eqz(b); w_br_if(b, 0);
-                    w_local_get(b, js_loc_base + batch.array); w_i32_wrap_i64(b); w_local_tee(b, S0);
-                    w_global_get(b, rt.g_batch_owner); w_i32_ne(b); w_br_if(b, 0);
-                    w_local_get(b, S0); w_i32_load(b, 24); w_local_tee(b, S2);
-                    w_local_get(b, S1); w_i32_load(b, 24); w_i32_ge_u(b); w_br_if(b, 0);
-                    w_local_get(b, S1); w_i32_load(b, 32); w_local_get(b, S2); w_i32_const(b, 3); w_i32_shl(b);
-                    w_i32_add(b); w_i32_load(b, 0); w_local_set(b, S0); w_br(b, 1);
-                w_end(b);
-                    w_alloc_pair(b, rt, cg_literal_size(op.c), cg_literal_size(batch.nested), S0);
-                w_end(b);
+                cg_batch_pair(b, rt, ir, op, js_loc_base, S0, S1, S2);
             } else if c == IR_RECORD_PAIR {
                 w_alloc_pair(b, rt, cg_literal_size(op.c), cg_literal_size(op.a), S0);
+                cg_init_record(b, rt, op, S0);
             } else {
+                let fields = if op.a < 0 { -1-op.a } else { op.a };
                 w_local_tee(b, T0); w_local_get(b, T0); w_i32_wrap_i64(b);
-                w_i32_const(b, cg_literal_size(op.a)+8); w_i32_add(b); w_local_set(b, S0);
-            }
-            w_local_get(b, S0); w_global_get(b, rt.g_obj_proto); w_i32_store(b, 4);
-            if op.c > 0 {
-                w_local_get(b, S0); w_i32_const(b, op.c); w_i32_store(b, 12);
-                w_local_get(b, S0); w_i32_const(b, op.c+1); w_i32_store(b, 16);
-                w_local_get(b, S0); w_i32_const(b, OF_RECORD); w_i32_store(b, 20);
-                w_local_get(b, S0); w_i32_const(b, rt.record_shapes[op.b]); w_i32_store(b, 24);
+                w_i32_const(b, cg_literal_size(fields)+8); w_i32_add(b); w_local_set(b, S0);
+                if op.a >= 0 { cg_init_record(b, rt, op, S0); }
             }
             w_local_get(b, S0); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
         } else if c == IR_NEW_OBJ {
@@ -1503,21 +1604,20 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_local_get(b, T0);
         } else if c == IR_NEW_ARR {
             if op.b > 0 {
-                // Odd owners identify idle sites. An aligned owner is
-                // the fresh array holding the exclusive checkout.
-                w_global_get(b, rt.g_batch_owner); w_i32_const(b, 2*op.b-1); w_i32_eq(b);
-                w_if(b, WT_I32);
-                    // Bound speculative capacity for variable batch sizes.
-                    w_global_get(b, rt.g_batch_spare); w_i32_load(b, 24); w_local_tee(b, S0);
+                cg_batch_start(b, rt, op, S0);
+            } else if op.c > 0 {
+                let input = js_loc_base + op.c-1;
+                w_block(b, WT_I32); w_block(b, WT_VOID);
+                    w_has_tag_local(b, input, TAG_ARR); w_i32_eqz(b); w_br_if(b, 0);
+                    w_local_get(b, input); w_i32_wrap_i64(b); w_local_tee(b, S0);
+                    w_i32_load(b, 0); w_i32_const(b, OK_BATCH); w_i32_ne(b); w_br_if(b, 0);
+                    w_local_get(b, S0); w_i32_load(b, 24); w_local_tee(b, S0);
                     w_i32_const(b, 256); w_local_get(b, S0); w_i32_const(b, 256); w_i32_lt_u(b); w_select(b);
-                w_else(b);
-                    w_i32_const(b, 0); w_global_set(b, rt.g_batch_spare); w_i32_const(b, 0);
-                w_end(b);
-            } else { w_i32_const(b, op.a); }
-            w_call(b, rt.fn_new_arr);
-            if op.b > 0 {
-                w_local_tee(b, T0);
-                w_local_get(b, T0); w_i32_wrap_i64(b); w_global_set(b, rt.g_batch_owner);
+                    w_br(b, 1);
+                w_end(b); w_i32_const(b, 0); w_end(b);
+                w_call(b, rt.fn_new_arr);
+            } else {
+                w_i32_const(b, op.a); w_call(b, rt.fn_new_arr);
             }
         } else if c == IR_ARR_PUSH {
             w_call(b, rt.fn_arr_push);
@@ -1566,7 +1666,18 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 cg_primitive(b, rt, JS_UNDEF);
             w_end(b);
         } else if c == IR_PROP_GET && rt.fn_get_push >= 0 && op.a < PRIVATE_KEY && model_atom_bytes(m, op.a) == "push" {
-            w_call(b, rt.fn_get_push);
+            if op.b == 1 {
+                w_local_set(b, T0);
+                w_block(b, WT_I64); w_block(b, WT_VOID);
+                    w_local_get(b, T0); w_i32_wrap_i64(b); w_i32_load(b, 0);
+                    w_i32_const(b, OK_BATCH); w_i32_ne(b); w_br_if(b, 0);
+                    w_global_get(b, rt.g_arr_proto); w_i32_load(b, 8); w_global_get(b, rt.g_push_offset); w_i32_add(b);
+                    w_local_tee(b, S0); w_i32_load(b, 32); w_i32_const(b, PDF_ACCESSOR | PDF_DELETED); w_i32_and(b); w_br_if(b, 0);
+                    w_local_get(b, S0); w_i64_load(b, 8); w_br(b, 1);
+                w_end(b);
+                    w_local_get(b, T0); w_call(b, rt.fn_get_push);
+                w_end(b);
+            } else { w_call(b, rt.fn_get_push); }
         } else if c == IR_PROP_GET {
             let shaped = cg_record_access(b, rt, op.a, T0, T1, S0, false);
             cg_key(b, wm, rt, m, f, op.a, js_loc_base);
@@ -1764,9 +1875,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         } else if c == IR_ITER_GUARD {
             w_call(b, rt.fn_iter_guard); w_i64_extend_i32_u(b);
         } else if c == IR_ITER_STEP {
-            w_local_get(b, js_loc_base + op.b); w_i32_wrap_i64(b);
-            w_call(b, rt.fn_iter_step); w_local_tee(b, js_loc_base + op.a);
-            w_i64_const(b, JS_HOLE); w_i64_eq(b);
+            cg_iter_step(b, rt, op, js_loc_base, S0, T0);
         } else if c == IR_GET_ITERATOR {
             if op.a != 0 {
                 w_local_tee(b, T0); w_i64_const(b, TAG_SYM | SYM_ASYNC_ITERATOR); w_call(b, rt.fn_prop_get); w_local_set(b, T1);
@@ -2252,6 +2361,8 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                     w_local_set(b, T0); // callee
                     cg_guarded_call(b, rt, ir, op, S0, T0, false);
                 }
+            } else if op.c == CALL_LINK {
+                w_call(b, rt.fn_batch_append);
             } else if op.c == CALL_PUSH {
                 w_call(b, rt.fn_checked_push);
             } else if op.c == CALL_STRINGIFY {
@@ -2413,6 +2524,9 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_local_set(b, js_loc_base + catch_local);
             w_local_get(b, sp_loc);
             w_global_set(b, rt.g_arg_sp);
+            // IteratorClose can expose the iterator to a return getter.
+            // Publish before the lookup, keeping its current index.
+            if op.c > 0 { w_local_get(b, js_loc_base + op.c-1); w_call(b, rt.fn_batch_publish); }
         } else if c == IR_TRY_END {
             w_end(b); // end outer block
         } else if c == IR_THROW {
@@ -2648,6 +2762,7 @@ fn cg_effect_symbols(rt: const RtPlan&, ir: const IrModule&) {
     format(out, ",\"iter_guard\":", rt.fn_iter_guard);
     format(out, ",\"index_read\":", rt.fn_index_read, ",\"iter_step\":", rt.fn_iter_step);
     format(out, ",\"get_push\":", rt.fn_get_push);
+    format(out, ",\"batch_append\":", rt.fn_batch_append, ",\"batch_publish\":", rt.fn_batch_publish);
     format(out, ",\"checked_push\":", rt.fn_checked_push);
     format(out, ",\"regex_methods\":", rt.fn_regex_methods, ",\"checked_stringify\":", rt.fn_checked_stringify);
     for argc in rt.call_adapters.len {
@@ -3064,7 +3179,10 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_arr_set = wm_reserve_func(wm, ty_i32_i32_i64_void);
     rt.fn_arr_push = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_arr_slice = wm_reserve_func(wm, ty_i64_i32_i64);
-    if ir.batches.len > 0 { rt.fn_batch_iterator = wm_reserve_func(wm, rt.ty_i64_i32); }
+    if ir.batches.len > 0 {
+        rt.fn_batch_iterator = wm_reserve_func(wm, rt.ty_i64_i32);
+        rt.fn_batch_publish = wm_reserve_func(wm, ty_i64_void);
+    }
     rt.fn_iter_guard = wm_reserve_func(wm, rt.ty_i64_i64_i32);
     rt.fn_iter_step = wm_reserve_func(wm, wm_add_type(wm, p_i64_i64_i32[..], p_i64[..]));
     rt.fn_collect_iter = wm_reserve_func(wm, rt.ty_i64_i64_i64);
@@ -3279,6 +3397,8 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
                         rt.guards[op.b].count += 1;
                     }
                 }
+            } else if op.c == CALL_LINK {
+                if rt.fn_batch_append < 0 { rt.fn_batch_append = cg_call_adapter(wm, rt, 1, CALL_LINK); }
             } else if op.c == CALL_PUSH {
                 if rt.fn_checked_push < 0 { rt.fn_checked_push = cg_call_adapter(wm, rt, 1, CALL_PUSH); }
             } else if op.a <= 4 && op.c != CALL_STRINGIFY { calls[op.a] += 1; }
@@ -3299,7 +3419,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
             rt.atom_glob_cache[atom].reader = reader;
         }
     }
-    if rt.fn_checked_push >= 0 {
+    if rt.fn_checked_push >= 0 || rt.fn_batch_append >= 0 {
         rt.g_push_offset = wm_add_global_i32(wm, true, 0);
         rt.fn_get_push = wm_reserve_func(wm, rt.ty_i64_i64);
     }

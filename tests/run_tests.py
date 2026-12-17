@@ -1991,6 +1991,73 @@ print(JSON.stringify(saved));
         False,
     ),
     (
+        "batch_partial_construction_mutation_and_iterator_close",
+        """
+let mode = 0, saved, trace = "";
+const push = Array.prototype.push;
+function init(i) {
+    trace += "i" + i;
+    if (i === 1 && mode === 1) Array.prototype.push = function(item) {
+        Array.prototype.push = push;
+        saved = this;
+        trace += "p" + this.length;
+        return push.call(this, item);
+    };
+    if (i === 1 && mode === 2) throw Error("init");
+    if (i === 1 && mode === 5) Object.defineProperty(Array.prototype, "1", {
+        configurable:true, set(item) {
+            delete Array.prototype[1];
+            saved = this;
+            trace += "s" + this.length;
+            this[1] = item;
+        }
+    });
+    return i;
+}
+function read(r) {
+    trace += "r" + r.id;
+    if (mode === 3 && r.id === 0) {
+        saved = consume.arguments[0];
+        saved[1] = {id:7, meta:{n:70}};
+        saved.length = 2;
+    }
+    if (mode === 4) throw Error("body");
+    return r.id + r.meta.n;
+}
+function consume(items, cb) {
+    const out = [];
+    for (const item of items) out.push(cb(item));
+    return {n:items.length, out};
+}
+function run(n) {
+    const items = [];
+    for (let i=0; i<n; i++) items.push({id:init(i), meta:{n:i*10}});
+    return consume(items, read);
+}
+for (const test of [0,1,2,3,4,5]) {
+    const proto = Object.getPrototypeOf([].values());
+    mode = test;
+    if (test === 4) proto.return = function() { saved = this; return {}; };
+    trace = "";
+    try { print(JSON.stringify(run(4))); } catch (e) { print(e.message); }
+    print(trace);
+    mode = 0;
+    run(6); run(5);
+    if (test === 4) {
+        delete proto.return;
+        for (const record of saved) print(record.id);
+    } else if (test === 1 || test === 3 || test === 5) print(Array.isArray(saved), JSON.stringify(saved));
+}
+const original = consume;
+consume = function(items, cb) { saved = items; return cb(items.pop()); };
+print(run(3));
+consume = original;
+run(8); run(9);
+print(saved.length, saved[1].meta.n);
+""",
+        False,
+    ),
+    (
         "array_iterator_exhausted_during_body",
         """
 const source = [1,2,3];

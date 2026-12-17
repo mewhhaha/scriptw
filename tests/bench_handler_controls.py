@@ -11,7 +11,7 @@ import tempfile
 from bench_peers import ROOT, NODE, cases, digest, run, split
 
 
-def variants(source, router):
+def variants(source, router, request_path=False):
     yield "original", source
     # The fixture has eight cyclic input orders. Reusing these objects is
     # valid only because the two handlers leave the request records untouched.
@@ -21,6 +21,17 @@ def variants(source, router):
               "const pool = []; for (let i=0; i<8; i++) pool.push(prepare(i));\n"
               + source[:start] + "  const requests = pool[seed % 8];\n" + source[end:])
     yield "prebuilt_requests", cached
+    if request_path:
+        # These fixtures always produce 64 requests. Interleaving their
+        # handlers with the initializers is a diagnostic only. Arbitrary JS
+        # can observe the changed order and exception timing.
+        close = " });\n  }\n  return summarize(requests, handle);"
+        if source.count(close) != 1 or source.count("requests.push({") != 1:
+            raise ValueError("Unexpected request producer")
+        fused = source.replace("const requests = [];", "const responses = [];")
+        fused = fused.replace("requests.push({", "responses.push(handle({")
+        yield "fused", fused.replace(close, " }));\n  }\n  return {requests:64,responses};")
+        return
     if router:
         body = '"茶 & <cake> " + i'
         yield "index_text", ('const digits=[]; for (let i=0;i<64;i++) digits.push(String(i));\n'
@@ -78,7 +89,8 @@ def measure(args, work, name, source):
     row = {"times": {}}
     jobs = {}
     oracle = None
-    inputs = [("original", source)] if args.baseline_cli else variants(source, name.endswith("router"))
+    inputs = ([("original", source)] if args.baseline_cli else
+              variants(source, name.endswith("router"), args.request_path))
     for key, text in inputs:
         check = text[:text.index("let result, checksum")] + "for(let i=0;i<8;i++) print(JSON.stringify(run(i)));"
         validation = commands(args, work, "validate", check)
@@ -123,8 +135,11 @@ def measure(args, work, name, source):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", type=Path, default=ROOT / "build/bin/scriptw")
-    parser.add_argument("--baseline-cli", type=Path,
-                        help="compare two compilers on all six original handlers without source edits")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--baseline-cli", type=Path,
+                      help="compare two compilers on all six original handlers without source edits")
+    mode.add_argument("--request-path", action="store_true",
+                      help="compare the original, prebuilt and interleaved request loops")
     parser.add_argument("--node", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--rounds", type=int, default=17)

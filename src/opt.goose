@@ -774,9 +774,16 @@ struct BatchSite {
     pair: i64 = 0,
     call: i64 = 0,
 }
+struct BatchConsumer {
+    callback: i64 = 0,
+    input: i64 = 0,
+    step: i64 = 0,
+    close: i64 = 0,
+    output: i64 = -1,
+}
 root struct ArgumentFlow {
     batches: BatchSite[>..] = [],
-    consumers: i64[>..] = [],
+    consumers: BatchConsumer[>..] = [],
     plain_prototype: bool = false,
     defs: i64[>..] = [],
     locals: i64[>..] = [],
@@ -1121,8 +1128,8 @@ fn opt_sole_read(slots: const PrivateSlot[:], reads: const LocalRead[:], local: 
 // Prove that a synchronous consumer only reads the input length and
 // forwards each element to its callback. No user code may precede the
 // iterator lookup, and a normal return must exhaust the iterator.
-fn opt_batch_consumer(ir: const IrModule&, f: IrFunc, slots: const PrivateSlot[:], reads: const LocalRead[:]) -> i64 {
-    if f.arity != 2 || f.mapped_args || f.ops_len > 512 || ir_fast_arity(ir, f.id) != 2 { return 0; }
+fn opt_batch_consumer(ir: const IrModule&, f: IrFunc, slots: const PrivateSlot[:], reads: const LocalRead[:]) -> BatchConsumer {
+    if f.arity != 2 || f.mapped_args || f.ops_len > 512 || ir_fast_arity(ir, f.id) != 2 { return BatchConsumer {}; }
     let end = f.ops_start + f.ops_len;
     var input: i64 = -1;
     var cb: i64 = -1;
@@ -1133,61 +1140,74 @@ fn opt_batch_consumer(ir: const IrModule&, f: IrFunc, slots: const PrivateSlot[:
         let c = op.code;
         if c == IR_GET_ITERATOR && op.a == 0 { start = p; break; }
         if c == IR_ARG_GET {
-            if p+1 >= end || ir.ops[p+1].code != IR_LOCAL_SET { return 0; }
+            if p+1 >= end || ir.ops[p+1].code != IR_LOCAL_SET { return BatchConsumer {}; }
             let local = ir.ops[p+1].a;
-            if slots[local].shared || slots[local].store != p+1 { return 0; }
+            if slots[local].shared || slots[local].store != p+1 { return BatchConsumer {}; }
             if op.a == 0 && input < 0 { input = local; }
             else if op.a == 1 && cb < 0 { cb = local; }
-            else { return 0; }
+            else { return BatchConsumer {}; }
         } else if c != IR_UNDEF && c != IR_TDZ_VAL && c != IR_LOCAL_SET && c != IR_LOCAL_GET &&
-                  c != IR_NOP && c != IR_NEW_ARR && c != IR_CHECK_TDZ { return 0; }
+                  c != IR_NOP && c != IR_NEW_ARR && c != IR_CHECK_TDZ { return BatchConsumer {}; }
     }
-    if start < 0 || input < 0 || cb < 0 { return 0; }
+    if start < 0 || input < 0 || cb < 0 { return BatchConsumer {}; }
     var iterated = false;
     var k = slots[input].last;
     while k >= 0 {
         let p = opt_after_read(ir, reads[k].pos, end);
         if p == start { iterated = true; }
-        else if p >= end || ir.ops[p].code != IR_PROP_GET || ir.ops[p].a != ATOM_LENGTH || ir.ops[p].c != 0 { return 0; }
+        else if p >= end || ir.ops[p].code != IR_PROP_GET || ir.ops[p].a != ATOM_LENGTH || ir.ops[p].c != 0 { return BatchConsumer {}; }
         k = reads[k].prev;
     }
-    if !iterated { return 0; }
+    if !iterated { return BatchConsumer {}; }
     let target = opt_sole_read(slots, reads, cb);
-    if target <= start { return 0; }
+    if target <= start { return BatchConsumer {}; }
     // Match the complete synchronous for-of prologue. A destructuring
     // pattern can acquire a different iterator before the actual loop.
     let prologue: i64[15] = [IR_GET_ITERATOR, IR_LOCAL_TEE, IR_PROP_GET, IR_LOCAL_SET,
         IR_LOCAL_GET, IR_LOCAL_GET, IR_ITER_GUARD, IR_LOCAL_SET, IR_BLOCK, IR_LOOP,
         IR_LOCAL_GET, IR_LOCAL_GET, IR_ITER_STEP, IR_BR_IF, IR_LOCAL_GET];
-    if start+prologue.len >= target { return 0; }
-    for i in prologue.len { if ir.ops[start+i].code != prologue[i] { return 0; } }
+    if start+prologue.len >= target { return BatchConsumer {}; }
+    for i in prologue.len { if ir.ops[start+i].code != prologue[i] { return BatchConsumer {}; } }
     let step = start+12;
     if ir.ops[start+2].a != ATOM_NEXT || ir.ops[start+1].a != ir.ops[step-1].a ||
-       ir.ops[start+3].a != ir.ops[step-2].a || ir.ops[step+2].a != ir.ops[step].a { return 0; }
+       ir.ops[start+3].a != ir.ops[step-2].a || ir.ops[step+2].a != ir.ops[step].a { return BatchConsumer {}; }
     // The loop lowering moves the value through a temporary before
     // entering the protected binding initialization.
     var p = step+3;
     while p < target && ir.ops[p].code == IR_LOCAL_SET {
         let local = ir.ops[p].a;
-        if slots[local].store != p { return 0; }
+        if slots[local].store != p { return BatchConsumer {}; }
         let use = opt_sole_read(slots, reads, local);
-        if use <= p { return 0; }
+        if use <= p { return BatchConsumer {}; }
         p = use+1;
     }
-    if p != target+3 || ir.ops[target+1].code != IR_UNDEF { return 0; }
+    if p != target+3 || ir.ops[target+1].code != IR_UNDEF { return BatchConsumer {}; }
     let call = opt_after_read(ir, p-1, end);
-    if call >= end || ir.ops[call].code != IR_CALL || ir.ops[call].a != 1 || ir.ops[call].b <= 0 { return 0; }
+    if call >= end || ir.ops[call].code != IR_CALL || ir.ops[call].a != 1 || ir.ops[call].b <= 0 { return BatchConsumer {}; }
     var body = step+3;
     while body < end && ir.ops[body].code != IR_TRY_BEGIN { body += 1; }
-    if body >= target { return 0; }
+    if body >= target { return BatchConsumer {}; }
     body += 1;
     while body < end && ir.ops[body].code != IR_TRY_CATCH {
         let c = ir.ops[body].code;
-        if (c >= IR_BLOCK && c <= IR_RETURN) || c == IR_ARG_GET { return 0; }
+        if (c >= IR_BLOCK && c <= IR_RETURN) || c == IR_ARG_GET { return BatchConsumer {}; }
         body += 1;
     }
-    if body <= call || body >= end { return 0; }
-    return ir.ops[call].b;
+    if body <= call || body >= end { return BatchConsumer {}; }
+    // If the consumer pushes the callback result into a fresh output,
+    // use the private count as a bounded capacity hint. Ordinary iterable
+    // arguments must never acquire an extra length lookup.
+    var output: i64 = -1;
+    if start >= f.ops_start+3 && ir.ops[start-3].code == IR_NEW_ARR && ir.ops[start-3].a == 0 &&
+       ir.ops[start-2].code == IR_LOCAL_SET && ir.ops[start-1].code == IR_LOCAL_GET &&
+       ir.ops[start-1].a == input && target >= start+5 && ir.ops[target-3].code == IR_LOCAL_TEE &&
+       ir.ops[target-2].code == IR_PROP_GET && ir.ops[target-1].code == IR_LOCAL_GET &&
+       ir.ops[target-1].a == ir.ops[target-3].a && ir.ops[call+1].code == IR_CALL &&
+       ir.ops[call+1].c == CALL_PUSH {
+        let read = if ir.ops[target-4].code == IR_CHECK_TDZ { target-5 } else { target-4 };
+        if ir.ops[read].code == IR_LOCAL_GET && ir.ops[read].a == ir.ops[start-2].a { output = start-3; }
+    }
+    return BatchConsumer { callback: ir.ops[call].b, input: input, step: step, close: body, output: output };
 }
 
 // The only two uses of the fresh list must be a single push site and
@@ -1201,7 +1221,7 @@ fn opt_batch_site(flow: ArgumentFlow&, ir: const IrModule&, f: IrFunc, pos: i64,
     if first < 0 || reads[first].prev >= 0 { return; }
     let push = opt_after_read(ir, reads[first].pos, end);
     if push+3 >= end || ir.ops[push].code != IR_LOCAL_TEE || ir.ops[push+1].code != IR_PROP_GET ||
-       ir.ops[push+2].code != IR_LOCAL_GET || ir.ops[push+2].a != ir.ops[push].a ||
+       ir.ops[push+1].b != 0 || ir.ops[push+1].c != 0 || ir.ops[push+2].code != IR_LOCAL_GET || ir.ops[push+2].a != ir.ops[push].a ||
        ir.ops[push+3].code != IR_NEW_OBJ { return; }
     let use = reads[slot.last].pos;
     let call = opt_after_read(ir, use, end)+1;
@@ -1222,7 +1242,8 @@ fn opt_batch(ir: IrModule&, flow: ArgumentFlow&, site: BatchSite) {
     let outer = ir.ops[site.pair];
     let call = ir.ops[site.call];
     if outer.code != IR_RECORD_PAIR || call.c != 0 || call.b >= flow.consumers.len { return; }
-    let callback = flow.consumers[call.b];
+    let consumer = flow.consumers[call.b];
+    let callback = consumer.callback;
     if callback <= 0 || callback*4 >= flow.params.len { return; }
     let uses = flow.params[callback*4];
     if uses.count == 0 || uses.json_call >= 0 { return; }
@@ -1252,10 +1273,16 @@ fn opt_batch(ir: IrModule&, flow: ArgumentFlow&, site: BatchSite) {
             if read+1 >= ir.ops.len || opt_field(ir, ir.ops[child], read+1, read+2, -1) < 0 { return; }
         }
     }
+    ir.ops[consumer.step].c = 1;
+    ir.ops[consumer.close].c = consumer.input+1;
+    if consumer.output >= 0 { ir.ops[consumer.output].c = consumer.input+1; }
     let index = ir.batches.len;
-    ir.batches.push(IrBatch { array: ir.ops[site.array+1].a, nested: outer.a, callback: callback });
+    ir.batches.push(IrBatch { array: ir.ops[site.array+1].a, child: child, callback: callback });
     ir.ops[site.array].b = index+1;
     ir.ops[site.pair].a = -1-index;
+    ir.ops[child].a = -1-outer.c;
+    ir.ops[site.pair-2].b = 1;
+    ir.ops[p+1].c = CALL_LINK;
     ir.ops[site.call].c = CALL_BATCH-index;
 }
 
@@ -1269,7 +1296,7 @@ fn opt_private_values(flow: ArgumentFlow&, m: const Model&, ir: IrModule&, fid: 
     // leave nested records and arrows stored in new slots intact.
     opt_local_uses(ir, f, slots, reads);
     if f.arity == 2 {
-        if flow.consumers.len == 0 { flow.consumers.resize(ir.funcs.len, 0); }
+        if flow.consumers.len == 0 { flow.consumers.resize(ir.funcs.len, BatchConsumer {}); }
         flow.consumers[fid] = opt_batch_consumer(ir, f, slots[..], reads[..]);
     }
     for i in f.ops_len {

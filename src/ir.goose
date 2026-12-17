@@ -87,14 +87,19 @@ const IR_PROJECT_CALL: i64 = 204; // [callee, receiver] -> [field], b = target, 
 // A pair reserves two independently collectible objects in one allocation.
 // a = field count of the other record, b/c = this record's key range.
 // Negative pair a encodes -1 minus the private batch plan index.
+// Negative child a encodes -1 minus the outer field count when the
+// batch allocation site has already initialized the child header.
 const IR_RECORD_PAIR: i64 = 200;
 const IR_RECORD_CHILD: i64 = 201;
 const IR_NEW_OBJ: i64 = 80;     // a = capacity (negative for a borrowed argument), b/c = ordered record key range (zero count for generic objects)
 const IR_TEMPLATE: i64 = 150; // a = cooked/raw atom pairs, b = segment count, c = cache upvalue + 1 or 0 for static
-const IR_NEW_ARR: i64 = 81;     // a = initial capacity hint, b = 1 plus the private batch plan index or zero
+// a = capacity hint, b = batch plan + 1, c = private input local + 1
+// for a result capacity hint. Zero denotes an absent batch operand.
+const IR_NEW_ARR: i64 = 81;
 const IR_ARR_PUSH: i64 = 82;    // [arr, val] -> [arr]
 const IR_ARR_HOLE: i64 = 83;    // [arr] -> [arr]
 const IR_ARR_SPREAD: i64 = 84;  // [arr, iter] -> [arr]
+// PROP_GET b=1 checks a private batch push slot before the initializer.
 // PROP_GET/SET c=1 accesses an already resolved object environment binding.
 const IR_PROP_GET: i64 = 85;    // a = atom; [obj] -> [val]
 const IR_PROP_SET: i64 = 86;    // a = atom, b = strict; [obj, val] -> [val]
@@ -122,7 +127,7 @@ const IR_EVAL_REGISTER: i64 = 182; // a = text atom, stack: [closure or null for
 const IR_EVAL_UNMATCHED: i64 = 183; // reject unmatched source, a = first eval argument local or -1 for a constructor
 const IR_SOURCE_UNIT: i64 = 190; // string -> i32 match against prefix, suffix and code-unit bitmap
 const IR_ITER_GUARD: i64 = 202; // [next, iterator] -> [i64 ordinary source pointer or zero]
-const IR_ITER_STEP: i64 = 192; // [next, iterator] -> [i32 done], a = value local, b = guard local
+const IR_ITER_STEP: i64 = 192; // [next, iterator] -> [i32 done], a = value local, b = guard local, c = private batch candidate
 const IR_SOURCE_REGEX: i64 = 191; // checked literal source -> new RegExp
 const IR_SOURCE_HASH: i64 = 187; // value -> masked i64 hash, a = mask
 const IR_SOURCE_BUCKET: i64 = 188; // masked hash -> i32 test against bucket a
@@ -161,7 +166,8 @@ const IR_OBJ_REST: i64 = 100;   // [src, excluded_arr] -> [rest_obj]
 
 // Functions, closures, calls, classes.
 const IR_CLOSURE: i64 = 105;    // a = fid, b = 0 (plain), -1 (class constructor), or home local + 1, c = atom + 1, 0 for function name or -(local + 1) for computed key
-const CALL_BATCH: i64 = -3; // CALL_BATCH - plan index, guarded consumer
+const CALL_LINK: i64 = -3; // append a record to an unobservable batch
+const CALL_BATCH: i64 = -4; // CALL_BATCH - plan index, guarded consumer
 const CALL_PUSH: i64 = -2; // direct single-element push candidate
 const CALL_STRINGIFY: i64 = -1; // verify the consumer before passing a private record
 const CALL_BORROW: i64 = 2; // 2..5, record argument 0..3
@@ -192,7 +198,7 @@ const IR_END: i64 = 125;
 const IR_BR: i64 = 126;         // a = relative depth
 const IR_BR_IF: i64 = 127;      // a = relative depth; consumes i32 cond
 const IR_TRY_BEGIN: i64 = 128;  // a = local slot to store caught JSVal
-const IR_TRY_CATCH: i64 = 129;  // transitions from try body to catch body
+const IR_TRY_CATCH: i64 = 129;  // c = batch input local + 1 for a guarded IteratorClose
 const IR_TRY_END: i64 = 130;
 const IR_THROW: i64 = 131;      // consumes JSVal, throws Wasm tag $js_exn
 const IR_THROW_ERR: i64 = 132; // a = msg atom, b = runtime error kind
@@ -338,7 +344,7 @@ struct IrProjection {
 
 struct IrBatch {
     array: i64 = 0,
-    nested: i64 = 0,
+    child: i64 = 0,
     callback: i64 = 0,
 }
 
@@ -641,6 +647,8 @@ fn ir_dump(m: const Model&, ir: const IrModule&, out: u8[>..]&) {
             for _ in indent { out.append("  "); }
             if op.code == IR_NEW_OBJ && op.a < 0 { out.append("record.borrow"); }
             else if op.code == IR_CALL && op.c <= CALL_BATCH { out.append("call.batch"); }
+            else if op.code == IR_NEW_ARR && op.b > 0 { out.append("batch.start"); }
+            else if op.code == IR_CALL && op.c == CALL_LINK { out.append("batch.append"); }
             else if op.code == IR_CALL && op.c == CALL_PUSH { out.append("call.push"); }
             else if op.code == IR_CALL && op.c == CALL_STRINGIFY { out.append("call.stringify"); }
             else { out.append(ir_op_name(op.code)); }

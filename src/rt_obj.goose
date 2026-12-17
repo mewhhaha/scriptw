@@ -1041,6 +1041,12 @@ fn emit_rt_active_function(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_end(b);
     w_local_get(b, 2); w_i32_load(b, 4); w_local_set(b, 5);
     w_local_get(b, 2); w_i32_load(b, 8); w_local_set(b, 4);
+    // Only the consumer's first argument can refer to an unmaterialized batch.
+    if rt.fn_batch_publish >= 0 {
+        w_local_get(b, 5); w_if(b, WT_VOID);
+            w_local_get(b, 4); w_i64_load(b, 0); w_call(b, rt.fn_batch_publish);
+        w_end(b);
+    }
     w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_local_tee(b, 7); w_i32_wrap_i64(b); w_local_tee(b, 3);
     w_i32_const(b, OK_ARGS); w_i32_store(b, 0);
     w_local_get(b, 3); w_push_static_str(b, wm, rt, m, "callee");
@@ -2516,6 +2522,36 @@ fn emit_rt_arr_slice(wm: WasmModule&, rt: const RtPlan&) {
     wm_set_func_body(wm, rt.fn_arr_slice, 3, 1, 0, b[..]);
 }
 
+// A guard miss must expose the same identities and the completed prefix,
+// including when the current argument has already been evaluated. The
+// sentinel becomes the array in place so live locals and iterators agree.
+fn emit_batch_publish(wm: WasmModule&, rt: const RtPlan&) {
+    var b: u8[>..] = [];
+    // 0 value, 1 sentinel, 2 cursor, 3 output, 4 remaining, 5 record
+    w_has_tag_local(b, 0, TAG_ARR); w_i32_eqz(b);
+    w_if(b, WT_VOID); w_return(b); w_end(b);
+    w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 1);
+    w_i32_load(b, 0); w_i32_const(b, OK_BATCH); w_i32_ne(b);
+    w_if(b, WT_VOID); w_return(b); w_end(b);
+    w_cancel_batch(b, rt);
+    w_local_get(b, 1); w_i32_const(b, OK_ARR); w_i32_store(b, 0);
+    w_local_get(b, 1); w_local_get(b, 1); w_i32_load(b, 24); w_local_tee(b, 4); w_i32_store(b, 28);
+    w_local_get(b, 1); w_local_get(b, 4); w_i32_const(b, 3); w_i32_shl(b);
+    w_call(b, rt.fn_alloc); w_local_tee(b, 3); w_i32_store(b, 32);
+    w_local_get(b, 1); w_local_set(b, 2);
+    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+        w_local_get(b, 2); w_i32_load(b, BATCH_LINK); w_local_set(b, 5);
+        w_local_get(b, 2); w_i32_const(b, 0); w_i32_store(b, BATCH_LINK);
+        w_local_get(b, 4); w_i32_eqz(b); w_br_if(b, 1);
+        w_local_get(b, 3); w_local_get(b, 5); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b); w_i64_store(b, 0);
+        w_local_get(b, 3); w_i32_const(b, 8); w_i32_add(b); w_local_set(b, 3);
+        w_local_get(b, 5); w_local_set(b, 2);
+        w_local_get(b, 4); w_i32_const(b, 1); w_i32_sub(b); w_local_set(b, 4);
+        w_br(b, 0);
+    w_end(b); w_end(b);
+    wm_set_func_body(wm, rt.fn_batch_publish, 5, 0, 0, b[..]);
+}
+
 // A synchronous for-of consumes the result without exposing it. Only
 // scalar-replace next() for an intrinsic values iterator over an ordinary
 // dense element. Recheck the live length and storage on every iteration.
@@ -2524,6 +2560,7 @@ fn emit_rt_iter_step(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     // The consumer prefix has no observable operations up to GetIterator.
     // Test live descriptors without invoking getters or repeating effects.
     if rt.fn_batch_iterator >= 0 {
+        emit_batch_publish(wm, rt);
         w_block(b, WT_VOID);
             for k in 2 {
                 w_global_get(b, if k == 0 { rt.g_arr_proto } else { rt.g_array_iter_proto });
@@ -2550,6 +2587,15 @@ fn emit_rt_iter_step(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 2); w_i64_load(b, 32); w_local_set(b, 0);
         w_has_tag_local(b, 0, TAG_ARR); w_i32_eqz(b); w_br_if(b, 0);
         w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 2);
+        if rt.fn_batch_publish >= 0 {
+            w_i32_load(b, 0); w_i32_const(b, OK_BATCH); w_i32_eq(b);
+            w_if(b, WT_VOID);
+                // The only consumer has one iterator. Start at the sentinel.
+                w_local_get(b, 2); w_local_get(b, 2); w_i32_store(b, 28);
+                w_local_get(b, 2); w_return(b);
+            w_end(b);
+            w_local_get(b, 2);
+        }
         w_i32_load(b, 0); w_i32_const(b, OK_ARR); w_i32_ne(b); w_br_if(b, 0);
         w_local_get(b, 2); w_return(b);
     w_end(b);
@@ -3127,6 +3173,10 @@ fn w_dense_push_guard(b: u8[>..]&, rt: const RtPlan&, receiver: i64, ptr: i64) {
         w_local_get(b, ptr); w_i32_load(b, offset); w_br_if(b, 0);
     }
     w_local_get(b, ptr); w_i32_load(b, 4); w_global_get(b, rt.g_arr_proto); w_i32_ne(b); w_br_if(b, 0);
+    w_push_prototype_guard(b, rt);
+}
+
+fn w_push_prototype_guard(b: u8[>..]&, rt: const RtPlan&) {
     w_global_get(b, rt.g_arr_proto); w_i32_load(b, 4); w_global_get(b, rt.g_obj_proto); w_i32_ne(b); w_br_if(b, 0);
     w_global_get(b, rt.g_obj_proto); w_i32_load(b, 4); w_br_if(b, 0);
     w_global_get(b, rt.g_arr_proto); w_i32_load(b, 24); w_br_if(b, 0);
@@ -3162,6 +3212,7 @@ fn emit_rt_call(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_get(b, 1); w_i64_load(b, 8); w_return(b);
         w_end(b);
         // An accessor can retain the array before the argument exists.
+        if rt.fn_batch_publish >= 0 { w_local_get(b, 0); w_call(b, rt.fn_batch_publish); }
         w_cancel_batch(b, rt);
         w_local_get(b, 0); w_push_static_str(b, wm, rt, m, "push"); w_call(b, rt.fn_prop_get);
         wm_set_func_body(wm, rt.fn_get_push, 1, 0, 0, b[..]);

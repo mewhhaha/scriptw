@@ -146,6 +146,11 @@ const BI_ASYNC_VALUE: i64 = 370;
 const BI_ASYNC_DONE: i64 = 371;
 const BI_ASYNC_CLOSE: i64 = 372;
 const OK_ARRAY_ITER: i64 = 16;
+// A private batch uses a sentinel with count at +24 and tail at +28.
+// The sentinel and each ordinary literal have a free word at +40.
+// This link is traced by the collector and never stores a JS property.
+const OK_BATCH: i64 = 56;
+const BATCH_LINK: i64 = 40;
 const OK_DVIEW: i64 = 15;
 const OK_RAW_JSON: i64 = 14;
 
@@ -1046,6 +1051,8 @@ root struct RtPlan {
     g_batch_owner: i64 = -1,
     g_batch_spare: i64 = -1,
     fn_batch_iterator: i64 = -1,
+    fn_batch_append: i64 = -1,
+    fn_batch_publish: i64 = -1,
     g_spare_record: i64 = -1,
     g_gc_reused: i64 = -1,
     g_gc_work: i64 = -1,
