@@ -2686,7 +2686,12 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             fid: fid, target: target_fidx, params: param_count, i64_base: i64_base,
             roots: js_loc_base, floats: F0, total: F0+1+floats, floor: floor,
         };
+        let arms = rt.outlines.len;
         outline_returns(wm, rt, layout, b, spills[..]);
+        // Outlining replaces byte ranges and generates its own compact spills.
+        if arms == rt.outlines.len && spills.len > 1 {
+            gc_trim_spills(b, rt, floor, js_loc_base, f.local_count, spills[..]);
+        }
     }
     wm_set_func_body(wm, target_fidx, num_i32_locals, num_i64_locals, 1 + floats, b[..]);
 }

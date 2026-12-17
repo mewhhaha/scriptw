@@ -210,6 +210,18 @@ fn emit_gc_spill(wm: WasmModule&, rt: RtPlan&) {
 // watermark. Spill their address words and the (possibly boxed) receiver.
 // No JavaScript runs during this collection, including cleanup callbacks.
 fn w_gc_checkpoint(b: u8[>..]&, rt: const RtPlan&, floor: i64, base: i64, count: i64, frame: i64) {
+    let all: i64[0] = [];
+    w_gc_checkpoint_slots(b, rt, floor, base, count, frame, all[..]);
+}
+
+fn gc_root_slot(base: i64, slots: const i64[:], index: i64) -> i64 {
+    if index == 0 { return 1; } // receiver
+    if slots.len > 0 { return slots[index-1]; }
+    return base + index - 1;
+}
+
+// An empty selection uses the first count contiguous slots.
+fn w_gc_checkpoint_slots(b: u8[>..]&, rt: const RtPlan&, floor: i64, base: i64, count: i64, frame: i64, slots: const i64[:]) {
     // A partial collection may have to trace the entire caller heap.
     // Charge at least half the previous heap span between passes so
     // repeated calls on a growing heap cannot cause quadratic scanning.
@@ -229,14 +241,14 @@ fn w_gc_checkpoint(b: u8[>..]&, rt: const RtPlan&, floor: i64, base: i64, count:
         while i + GC_SPILL_WIDTH <= count + 1 {
             w_i32_const(b, rt.gc_roots + i * 4);
             for j in GC_SPILL_WIDTH {
-                w_local_get(b, if i + j == 0 { 1 } else { base + i + j - 1 });
+                w_local_get(b, gc_root_slot(base, slots, i + j));
             }
             w_call(b, rt.fn_gc_spill);
             i += GC_SPILL_WIDTH;
         }
         while i <= count {
             w_i32_const(b, rt.gc_roots);
-            w_local_get(b, if i == 0 { 1 } else { base + i - 1 });
+            w_local_get(b, gc_root_slot(base, slots, i));
             w_i32_wrap_i64(b); w_i32_store(b, i * 4);
             i += 1;
         }
@@ -250,6 +262,72 @@ fn w_gc_checkpoint(b: u8[>..]&, rt: const RtPlan&, floor: i64, base: i64, count:
         w_i32_const(b, 0); w_global_set(b, rt.g_gc_floor);
         w_i32_const(b, 0); w_global_set(b, rt.g_gc_roots_end);
     w_end(b);
+}
+
+// A Wasm branch can only go backwards to an enclosing loop. Treat
+// each outermost loop (including all nested loops) as one position:
+// writes late in one iteration can reach reads early in the next.
+// Forward jumps and exception handlers can only widen these intervals.
+// Scan the final instructions to include implicit uses and temporaries,
+// skipping the checkpoint reads themselves.
+fn gc_trim_spills(code: u8[>..]&, rt: const RtPlan&, floor: i64, base: i64, count: i64, spills: const WasmSpan[:]) {
+    var first: i64[>..] = [];
+    var last: i64[>..] = [];
+    var loops: i64[>..] = [];
+    first.resize(count, code.len);
+    last.resize(count, -1);
+    var pos: i64 = 0;
+    var depth: i64 = 0;
+    var outer: i64 = -1;
+    var primitive = false;
+    while pos < code.len {
+        if loops.len < spills.len && pos == spills[loops.len].start {
+            if outer < 0 { return; }
+            pos += spills[loops.len].len;
+            primitive = false;
+            loops.push(outer);
+            continue;
+        }
+        let at = pos;
+        let op = code[pos];
+        let arg = wb_next(code[..], pos);
+        if arg < 0 { return; }
+        if (op >= 2 && op <= 4) || op == 0x1f {
+            if op == 3 && outer < 0 { outer = at; }
+            if outer >= 0 { depth += 1; }
+        } else if op == 11 && outer >= 0 {
+            depth -= 1;
+            if depth == 0 { outer = -1; }
+        } else if op >= 0x20 && op <= 0x22 && arg >= base && arg < base + count {
+            let slot = arg - base;
+            let point = if outer >= 0 { outer } else { at };
+            if op == 0x20 { last[slot] = point; }
+            else if !primitive && first[slot] == code.len { first[slot] = point; }
+        }
+        // A store directly from the immutable primitive globals (especially
+        // undefined at function entry) cannot introduce a heap reference.
+        primitive = op == 0x23 && arg >= rt.g_primitive_base && arg <= rt.g_primitive_base + (JS_TDZ - JS_UNDEF);
+    }
+    if loops.len != spills.len { return; }
+
+    var body: u8[>..] = [];
+    var live: i64[>..] = [];
+    pos = 0;
+    for i in spills.len {
+        live.clear();
+        for j in count {
+            if first[j] <= loops[i] && last[j] >= loops[i] { live.push(base+j); }
+        }
+        let span = spills[i];
+        body.append(code[pos..span.start]);
+        w_gc_checkpoint_slots(body, rt, floor, base, live.len, -1, live[..]);
+        pos = span.start + span.len;
+    }
+    body.append(code[pos..]);
+    if body.len < code.len {
+        code.clear();
+        code.append(body[..]);
+    }
 }
 
 // Collector locals that survive across blocks or phases. During indexing

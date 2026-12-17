@@ -113,6 +113,37 @@ class LoopCollection(unittest.TestCase):
         """
         self.assertLess(self.measure(source, native=True), 8 * 1024 * 1024)
 
+    def test_roots_across_nested_loops_and_handlers(self):
+        # The buffers die before the next checkpoint. The carried object
+        # crosses both inner loops and is read only via the outer backedge.
+        # Two other objects are used exclusively on exceptional exits.
+        buffers = "\n".join(f"""
+            const bytes{i} = new Uint8Array(524288);
+            bytes{i}[0] = seed + {i};
+            total += bytes{i}[0];
+            for (let j = 0; j < 30000; ++j) last = {{value: j}};
+            total += last.value;
+        """ for i in range(20))
+        source = """
+            function work(seed) {
+                let total = 0, last, carried;
+                const caught = {value: seed + 100}, cleanup = {value: seed + 200};
+                try {
+                    BUFFERS
+                    for (let n = 0; n < 3; ++n) {
+                        for (let i = 0; i < 180000; ++i) last = {value: i};
+                        if (n) print(carried.value, last.value);
+                        carried = {value: seed + n};
+                        for (let i = 0; i < 180000; ++i) last = {value: i + n};
+                    }
+                    throw last;
+                } catch (e) { print(caught.value, e.value); }
+                finally { print(cleanup.value, total); }
+            }
+            work(31);
+        """.replace("BUFFERS", buffers)
+        self.assertLess(self.measure(source, native=True), 8 * 1024 * 1024)
+
     def test_implicit_allocation(self):
         for name, setup, body in [
             ("projected", "", """
