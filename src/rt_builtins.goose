@@ -4960,6 +4960,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&, explain: bool) 
     if rt.extended_globals {
         builtin_group(b, wm, rt, plan, "errors");
         builtin_range(plan, BI_ERR_CTOR, BI_ERR_TO_STRING);
+        builtin_id(plan, BI_AGGREGATE_ERROR);
     }
     error_builtins(b, wm, rt, m);
 
@@ -5133,7 +5134,9 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&, explain: bool) 
         builtin_range(plan, BI_PROMISE_CTOR, BI_PROMISE_ALL_SETTLED);
         builtin_range(plan, BI_PROMISE_RESOLVE_CB, BI_PROMISE_REJECT_CB);
         builtin_id(plan, BI_PROMISE_THENABLE);
-        builtin_range(plan, BI_PROMISE_ANY, BI_FINALLY_THROW);
+        // AggregateError sits between the public methods and internal callbacks.
+        builtin_range(plan, BI_PROMISE_ANY, BI_PROMISE_WITH_RESOLVERS);
+        builtin_range(plan, BI_CAPABILITY_EXECUTOR, BI_FINALLY_THROW);
         builtin_id(plan, BI_DATE_NOW);
     }
     if rt.promises {
