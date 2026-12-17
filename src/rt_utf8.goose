@@ -97,19 +97,43 @@ fn utf8_span(b: u8[>..]&) {
     w_local_get(b, 7); w_local_get(b, 9); w_i32_add(b); w_local_set(b, 7);
 }
 
-fn emit_utf8_decode(wm: WasmModule&, rt: RtPlan&, m: Model&) -> i64 {
-    let step = emit_utf8_step(wm, rt);
+// Allocate a private result for the visible byte range. Leave the data
+// address on the stack and in local 2, and the string header in local 10.
+fn utf8_output(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_local_get(b, 1); w_i32_const(b, 0x7fffffff); w_i32_gt_u(b);
+    w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "String too large"); w_end(b);
+    w_local_get(b, 1); w_i32_const(b, 8); w_i32_add(b); w_call(b, rt.fn_alloc); w_local_tee(b, 10);
+    w_local_get(b, 1); w_i32_store(b, 0);
+    w_local_get(b, 10); w_i32_const(b, 8); w_i32_add(b); w_local_tee(b, 2);
+}
+
+fn emit_utf8_strict(wm: WasmModule&, rt: RtPlan&, m: Model&, step: i64) -> i64 {
+    let func = wm_reserve_func(wm, rt.ty_i32_i32_i32);
+    var b: u8[>..] = [];
+    utf8_output(b, wm, rt, m);
+    w_local_get(b, 0); w_local_get(b, 1); w_memory_copy(b);
+    w_local_get(b, 2); w_local_get(b, 1); w_i32_add(b); w_local_set(b, 8);
+    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+        w_local_get(b, 2); w_local_get(b, 8); w_i32_ge_u(b); w_br_if(b, 1);
+        utf8_skip_ascii(b);
+        w_local_get(b, 2); w_local_get(b, 8); w_local_get(b, 2); w_i32_sub(b); w_call(b, step);
+        w_local_tee(b, 3); w_i32_const(b, 0); w_i32_lt_s(b);
+        w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Invalid UTF-8 sequence"); w_end(b);
+        w_local_get(b, 2); w_local_get(b, 3); w_i32_add(b); w_local_set(b, 2); w_br(b, 0);
+    w_end(b); w_end(b);
+    w_local_get(b, 10);
+    wm_set_func_body(wm, func, 9, 0, 0, b[..]);
+    return func;
+}
+
+fn emit_utf8_decode(wm: WasmModule&, rt: RtPlan&, m: Model&, step: i64) -> i64 {
     let func = wm_reserve_func(wm, rt.ty_i32_i32_i32);
     var b: u8[>..] = [];
     // 0 data, 1 length, 2 cursor, 3 width, 4 span, 5 output length,
     // 6 output, 7 write cursor, 8 end, 9 span length, 10 original.
     // Copy once before validation, even for shared views. Valid UTF-8
     // including a leading BOM can be published as a string immediately.
-    w_local_get(b, 1); w_i32_const(b, 0x7fffffff); w_i32_gt_u(b);
-    w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "String too large"); w_end(b);
-    w_local_get(b, 1); w_i32_const(b, 8); w_i32_add(b); w_call(b, rt.fn_alloc); w_local_tee(b, 10);
-    w_local_get(b, 1); w_i32_store(b, 0);
-    w_local_get(b, 10); w_i32_const(b, 8); w_i32_add(b); w_local_tee(b, 2);
+    utf8_output(b, wm, rt, m);
     w_local_get(b, 0); w_local_get(b, 1); w_memory_copy(b);
     w_local_get(b, 2); w_local_set(b, 0);
     w_local_get(b, 2); w_local_get(b, 1); w_i32_add(b); w_local_set(b, 8);
@@ -152,7 +176,9 @@ fn emit_utf8_decode(wm: WasmModule&, rt: RtPlan&, m: Model&) -> i64 {
 
 fn emit_utf8_methods(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     let encode = emit_utf8_encode(wm, rt);
-    let decode = emit_utf8_decode(wm, rt, m);
+    let step = emit_utf8_step(wm, rt);
+    let decode = emit_utf8_decode(wm, rt, m, step);
+    rt.fn_utf8_strict = emit_utf8_strict(wm, rt, m, step);
     rt.fn_utf8_encode = encode; rt.fn_utf8_decode = decode;
     w_bi_case(b, BI_UTF8_ENCODE);
         w_bi_arg(b, 0); w_local_set(b, 15);
@@ -163,9 +189,12 @@ fn emit_utf8_methods(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_call(b, encode); w_local_set(b, 7);
         w_byte_result(b, rt); w_return(b);
     w_end(b);
-    w_bi_case(b, BI_UTF8_DECODE);
-        w_bi_arg(b, 0); w_local_set(b, 15); w_byte_view(b, wm, rt, m);
-        w_local_get(b, 6); w_i32_load(b, 32); w_local_get(b, 7); w_call(b, decode);
-        w_i64_extend_i32_u(b); w_i64_const(b, TAG_STR); w_i64_or(b); w_return(b);
-    w_end(b);
+    for bi in [BI_UTF8_DECODE, BI_UTF8_STRICT] {
+        w_bi_case(b, bi);
+            w_bi_arg(b, 0); w_local_set(b, 15); w_byte_view(b, wm, rt, m);
+            w_local_get(b, 6); w_i32_load(b, 32); w_local_get(b, 7);
+            w_call(b, if bi == BI_UTF8_STRICT { rt.fn_utf8_strict } else { decode });
+            w_i64_extend_i32_u(b); w_i64_const(b, TAG_STR); w_i64_or(b); w_return(b);
+        w_end(b);
+    }
 }

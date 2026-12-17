@@ -79,7 +79,7 @@ fn module_host(m: Model&, a: Ast&, spec: i64) {
     a.is_strict = true;
     a.root_start = a.ids.len;
     if model_atom_bytes(m, spec) == "scriptw:utf8" {
-        for key in ["encode", "decode"] {
+        for key in ["encode", "decode", "decodeStrict"] {
             let name = model_intern(m, key);
             module_binding(a, name, name, MODULE_UTF8);
         }

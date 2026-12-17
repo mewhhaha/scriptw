@@ -122,7 +122,7 @@ The [portable worker test](../tests/test_embedding.py) demonstrates loading on t
 
 Use `--preload` to install APIs from ordinary JavaScript modules without editing the application bundle. Each initializer is a side-effect import before the entry's own imports. Scriptw compiles all of them to the same Wasm module. There is no runtime source loader. Preloads run once per instance, share the application's global object and keep their own lexical bindings. The entry retains its exports. Restoring a snapshot also restores the initialized globals.
 
-Import `encode` and `decode` from `scriptw:utf8` for one-shot UTF-8 conversion. Both compile into the Wasm module on standalone and embedded targets. They require no host callbacks or `--link` declarations. Here is a preload that supplies the `encode` method of `TextEncoder`.
+Import `encode`, `decode` and `decodeStrict` from `scriptw:utf8` for one-shot UTF-8 conversion. All three compile into the Wasm module on standalone and embedded targets. They require no host callbacks or `--link` declarations. Here is a preload that supplies the `encode` method of `TextEncoder`.
 
 ```sh
 mkdir -p build/edge
@@ -145,7 +145,7 @@ with Program("build/edge/app.so").instantiate() as app:
 PYTHON
 ```
 
-`encode` accepts a primitive string and returns a fresh `Uint8Array`. It replaces lone surrogates with U+FFFD. `decode` copies the visible bytes of an attached, in-bounds `Uint8Array`, preserves a leading BOM and replaces malformed sequences with U+FFFD. Other inputs throw `TypeError`. These functions do not install globals or provide streaming or fatal decoding.
+`encode` accepts a primitive string and returns a fresh `Uint8Array`. It replaces lone surrogates with U+FFFD. `decode` copies the visible bytes of an attached, in-bounds `Uint8Array`, preserves a leading BOM and replaces malformed sequences with U+FFFD. `decodeStrict` accepts the same views and preserves the BOM, but throws `TypeError` on malformed UTF-8, including encoded surrogates and incomplete sequences. Both decoders validate a private copy, including for shared buffers. Other inputs throw `TypeError`. Applications provide any streaming state, BOM removal or global API wrappers.
 
 Supply the APIs your application needs. A pure JavaScript preload without native imports also works for standalone WASI. For example, `build/bin/scriptw run --preload network.mjs --preload timers.mjs app.mjs` links two modules in order. Relative imports resolve from the importing file. Normal ES module rules apply to cycles, duplicate imports and top-level await. If one initializer depends on another asynchronous initializer, express that dependency with an import.
 

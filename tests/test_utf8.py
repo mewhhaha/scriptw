@@ -13,10 +13,26 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", {ignoreBOM: true});
 const encode = s => encoder.encode(s);
 const decode = b => decoder.decode(b);
+const strict = new TextDecoder("utf-8", {ignoreBOM: true, fatal: true});
+const decodeStrict = b => strict.decode(b);
 const print = console.log;
 """
 
 CASES = r"""
+function checkStrict(view) {
+    try { print(JSON.stringify(decodeStrict(view))); }
+    catch (e) { print(e.name); }
+}
+for (const n of [0, 1, 6, 7, 8, 9, 15, 16, 4095, 4096]) {
+    for (const tail of [[], [0], [195,169], [224,160,128], [237,159,191], [237,160,128],
+                        [240,144,128,128], [244,143,191,191], [244,144,128,128],
+                        [226,130], [128], [192,128], [240,144,128,65]]) {
+        const buf = new Uint8Array(n + tail.length + 2).fill(65);
+        buf.set(tail, n + 1);
+        buf[buf.length - 1] = 128;
+        checkStrict(buf.subarray(1, buf.length - 1));
+    }
+}
 for (const s of ["", "a\0b", "\ufeff", "\u007f\u0080\u07ff\u0800\ud7ff\ue000\uffff",
                  "🏠\u{10ffff}", "\ud800", "\udfff", "a\ud800x\udc00",
                  "\ud800\ud800\udc00\udc00", "1234567\udbff" + "\udfff",
@@ -29,6 +45,7 @@ for (const bytes of [[], [239,187,191,65], [192,128], [224,159,191], [237,160,12
                      [240,143,191,191], [244,144,128,128], [241,128,128,65],
                      [226,130], [226,130,194,163], [240,144,128], [244,143,191,191]]) {
     const view = new Uint8Array([33, ...bytes, 33]).subarray(1, bytes.length + 1);
+    checkStrict(view);
     const text = decode(view);
     view.fill(0);
     print(JSON.stringify(text));
@@ -41,12 +58,18 @@ for (let lead = 0; lead < 256; ++lead) {
         data[9] = second;
         data[10] = 128;
         data[11] = 191;
+        checkStrict(data);
         print(JSON.stringify(decode(data)));
     }
 }
 const shared = new Uint8Array(new SharedArrayBuffer(2));
 shared.set([195, 169]);
 print(decode(shared));
+const snapshot = new Uint8Array(new SharedArrayBuffer(18)).fill(65);
+snapshot.set([195,169], 16);
+const strictText = decodeStrict(snapshot);
+snapshot.fill(0);
+print(strictText);
 const a = encode("hello"), b = encode("hello");
 a[1] = 97;
 print(decode(a), decode(b));
@@ -54,7 +77,8 @@ print(decode(a), decode(b));
 
 CONTRACT = """
 import * as utf8 from "scriptw:utf8";
-print(encode === utf8.encode, encode.name, decode.name, encode.length, decode.length);
+print(encode === utf8.encode, encode.name, decode.name, encode.length, decode.length,
+      decodeStrict === utf8.decodeStrict, decodeStrict.name, decodeStrict.length);
 const detached = new Uint8Array(8);
 detached.buffer.transfer();
 const small = new ArrayBuffer(8, {maxByteLength: 16});
@@ -62,7 +86,9 @@ const fixed = new Uint8Array(small, 2, 4);
 small.resize(3);
 for (const f of [() => encode(42), () => encode(new String("abc")),
                  () => decode(new Uint8ClampedArray(1)), () => decode(new Uint16Array(1)),
-                 () => decode(detached), () => decode(fixed), () => new encode("x")]) {
+                 () => decode(detached), () => decode(fixed), () => new encode("x"),
+                 () => decodeStrict(detached), () => decodeStrict(fixed),
+                 () => decodeStrict(new Uint8ClampedArray(1)), () => decodeStrict(new Uint16Array(1))]) {
     try { f(); print("unexpected success"); }
     catch (e) { print(e.name); }
 }
@@ -103,8 +129,8 @@ try { chars.apply(null, throwing); } catch (e) { print(e.name); }
             src = Path(directory) / "codec.mjs"
             src.write_text(REFERENCE + CASES)
             expected = subprocess.check_output(["node", src], timeout=30)
-            expected += b"true encode decode 1 1\n" + b"TypeError\n" * 7
-            src.write_text('import {encode, decode} from "scriptw:utf8";\n' + CASES + CONTRACT)
+            expected += b"true encode decode 1 1 true decodeStrict 1\n" + b"TypeError\n" * 11
+            src.write_text('import {encode, decode, decodeStrict} from "scriptw:utf8";\n' + CASES + CONTRACT)
             for runner in ("wtime-aot", "node"):
                 with self.subTest(runner=runner):
                     result = subprocess.check_output([SCRIPTW, "run", "--runner", runner, src], timeout=60)

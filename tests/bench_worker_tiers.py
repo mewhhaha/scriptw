@@ -14,6 +14,27 @@ from profile_worker_functions import body_sizes, trace_rows
 from test_react import FIXTURES, ROOT, ROUTES, SCRIPTW, run
 
 
+def strict_sources(work, sources, *, enabled=None):
+    """Enable a fatal decode hook in a temporary copy of DD, leaving the oracle unchanged."""
+    runtime = sources[-1].read_text()
+    anchor = "    if (!fatal && $ && $.utf8Decode) return $.utf8Decode(u8.buffer, u8.byteOffset, u8.byteLength);"
+    if runtime.count(anchor) != 1:
+        raise ValueError("Unexpected DD UTF-8 decoder")
+    patched = work / "strict_dd_web_runtime.js"
+    adapter = FIXTURES / "strict-utf8.mjs"
+    guard = "fatal && $ && $.utf8DecodeStrict"
+    if enabled is not None:
+        # The boxed constants 2 and 3 use the same number of Wasm bytes.
+        # Zero would change instruction lengths and move subsequent code.
+        source = adapter.read_text()
+        adapter = work / f"strict-{int(enabled)}.mjs"
+        adapter.write_text(source + f"globalThis.__dd_typed.useStrict = {2 + int(enabled)};\n")
+        guard += " && $.useStrict === 3"
+    call = f"    if ({guard}) return $.utf8DecodeStrict(u8);\n"
+    patched.write_text(runtime.replace(anchor, call + anchor))
+    return [sources[0], adapter, *sources[1:-1], patched]
+
+
 def session(workerd, dest, chunks, expected, flags, health, *, trace=False, threads=False, sizes=None):
     # Leave the default config untouched. Some flags invalidate workerd's
     # bootstrap cache, so retain that fact separately from Wasm tier counts.
@@ -111,23 +132,38 @@ def measure(args, work):
         compilers["previous"] = args.previous
     if args.intermediate:
         compilers["intermediate"] = args.intermediate
-    if args.latin1:
+    if args.latin1 or args.strict_utf8:
         report["inputs"]["latin1.mjs"] = sha(FIXTURES / "latin1.mjs")
     cases = {}
     for key, compiler in compilers.items():
         compiler = compiler.resolve()
-        enable = args.latin1 and key != "previous"
+        enable = args.strict_utf8 or (args.latin1 and key != "previous")
         preloads = [sources[0], FIXTURES / "latin1.mjs", *sources[1:]] if enable else sources
+        strict = args.strict_utf8 and key != "previous"
+        if strict or args.strict_control:
+            preloads = strict_sources(work, preloads, enabled=strict if args.strict_control else None)
+            report["inputs"].update({s.name: sha(s) for s in preloads})
         files = build(work, key, compiler, preloads)
         report["builds"][key] = dict(version=run(compiler, "version").decode().strip(), files=files)
-        if args.latin1:
+        if args.latin1 or args.strict_utf8:
             report["builds"][key]["latin1"] = enable
+        if args.strict_utf8:
+            report["builds"][key]["strict_utf8"] = strict
         chunks = {int(Path(f).stem) for f in files if f != "app.wasm"}
         for mode, flags in modes.items():
             name = f"{key}/{mode}"
             cases[name] = (work / key, chunks, flags)
             report["trace"][name] = session(workerd, work / key, chunks, expected[:2*trace_pairs],
                                              flags, args.health, trace=True)
+    if args.strict_control:
+        # Check sizes and count changed bytes, including preload metadata.
+        differences = 0
+        for path in (work / "split").rglob("*.wasm"):
+            control = work / "previous" / path.relative_to(work / "split")
+            differences += sum(a != b for a, b in zip(path.read_bytes(), control.read_bytes(), strict=True))
+        report["strict_control_changed_bytes"] = differences
+        if not differences:
+            raise ValueError("Hook flag missing from control build")
     if args.compile_trials:
         # Keep compilation traces out of timed sessions. Match module-local
         # indices independently for each build, including any new helpers.
@@ -165,8 +201,13 @@ def main():
     parser.add_argument("--compiler", type=Path, default=SCRIPTW)
     parser.add_argument("--previous", type=Path, help="Second split compiler for matched trials")
     parser.add_argument("--intermediate", type=Path, help="Additional split compiler for an isolated change")
-    parser.add_argument("--latin1", action="store_true",
-                        help="Enable DD's byte-string hook for split and intermediate, leaving previous unchanged")
+    hooks = parser.add_mutually_exclusive_group()
+    hooks.add_argument("--strict-utf8", action="store_true",
+                       help="Use Latin-1 throughout and strict Wasm decoding except on previous")
+    hooks.add_argument("--latin1", action="store_true",
+                       help="Enable DD's byte-string hook for split and intermediate, leaving previous unchanged")
+    parser.add_argument("--strict-control", action="store_true",
+                        help="With --strict-utf8, toggle the hook on the same compiler in both arms")
     parser.add_argument("--default-only", action="store_true", help="Omit the baseline-only engine control")
     parser.add_argument("--interleave", action="store_true", help="Rotate live default-mode Workers after each pair")
     parser.add_argument("--compile-trials", type=int, default=0,
@@ -181,6 +222,10 @@ def main():
     parser.add_argument("--trials", type=int, default=12)
     parser.add_argument("--json", type=Path, required=True)
     args = parser.parse_args()
+    if args.strict_control:
+        if not args.strict_utf8 or args.previous or args.intermediate:
+            parser.error("--strict-control requires --strict-utf8 and a single compiler")
+        args.previous = args.compiler
     if args.trace_pairs is not None and not 0 < args.trace_pairs <= args.pairs:
         parser.error("--trace-pairs must be positive and no greater than --pairs")
     if args.interleave and (not args.default_only or args.budget or args.health):

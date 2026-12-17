@@ -2921,6 +2921,7 @@ fn cg_effect_symbols(rt: const RtPlan&, ir: const IrModule&) {
     format(out, ",\"instanceof\":", rt.fn_instanceof, ",\"ordinary_instanceof\":", rt.fn_ordinary_instanceof);
     format(out, ",\"collection_hash\":", rt.fn_collection_hash, ",\"encode_point\":", rt.fn_encode_point);
     format(out, ",\"utf8_encode\":", rt.fn_utf8_encode, ",\"utf8_decode\":", rt.fn_utf8_decode);
+    format(out, ",\"utf8_strict\":", rt.fn_utf8_strict);
     format(out, ",\"typed_index\":", rt.fn_typed_index, ",\"typed_length\":", rt.fn_typed_length);
     format(out, ",\"own_attributes\":", rt.fn_own_attributes, ",\"index_key\":", rt.fn_index_key);
     format(out, ",\"enum_next\":", rt.fn_enum_next, ",\"prop_scan\":", rt.fn_prop_scan);

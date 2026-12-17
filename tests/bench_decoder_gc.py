@@ -18,7 +18,7 @@ from http.client import HTTPConnection
 from pathlib import Path
 
 from bench_split_worker import build, reference_requests, sha
-from bench_worker_tiers import interleave, orders
+from bench_worker_tiers import interleave, orders, strict_sources
 from profile_worker_functions import body_sizes, function_names, read_counters
 from profile_worker_roots import checkpoints
 from scriptw_embed import Linker
@@ -210,7 +210,7 @@ export function render(path) {
 
 
 @contextmanager
-def serve(dest, exe):
+def serve(dest, exe, expected):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         sock.listen()
@@ -231,7 +231,7 @@ def serve(dest, exe):
             response = conn.getresponse()
             data = response.read()
             cpu = time.clock_gettime_ns(clock) - before
-            if response.status != 200 or data != b"A" * 17152:
+            if response.status != 200 or data != expected:
                 raise ValueError((response.status, data[:100]))
             return cpu
 
@@ -256,7 +256,8 @@ def native_case(stack, path, aot):
 def build_decoder(args, sources, work, compiler):
     native = args.mode == "native"
     entry = work / ("focus.mjs" if native else "lazy.mjs")
-    entry.write_text(FOCUS)
+    mix = "for(let i=0;i<bytes.length;i+=8){bytes[i]=195;bytes[i+1]=169;}" if args.mixed else ""
+    entry.write_text(FOCUS.replace("bytes.fill(65);", "bytes.fill(65);" + mix))
     explain = work / "explain"
     if native:
         base = work / "test.wasm"
@@ -286,7 +287,12 @@ def build_decoder(args, sources, work, compiler):
 
 def focused(args, sources, work, stack):
     native = args.mode == "native"
-    if args.latin1_previous:
+    if args.strict_previous:
+        labels = ["previous", "split"]
+        if args.strict_intermediate:
+            labels.insert(1, "intermediate")
+        ids = {}
+    elif args.latin1_previous:
         # Use the same typed view on both compilers to isolate the guarded
         # conversion from the effect of replacing the byte-by-byte copy.
         labels = ["previous", "intermediate", "split", "unmodified"]
@@ -305,9 +311,20 @@ def focused(args, sources, work, stack):
         "hashes": {},
         "batch": batch,
     }
+    expected = "éAAAAAA" * 2144 if args.mixed else "A" * 17152
+    results["mixed"] = args.mixed
     for label in labels:
         dest = work / label
-        if args.latin1_previous:
+        if args.strict_previous:
+            dest.mkdir()
+            compiler = {"previous": args.strict_previous, "intermediate": args.strict_intermediate,
+                        "split": SCRIPTW}[label]
+            preloads = [sources[0], FIXTURES / "latin1.mjs", *sources[1:]]
+            if label != "previous":
+                preloads = strict_sources(dest, preloads)
+            path, ids[label] = build_decoder(args, preloads, dest, compiler)
+            dest = path.parent
+        elif args.latin1_previous:
             dest.mkdir()
             compiler = args.latin1_previous if label in ("previous", "intermediate") else SCRIPTW
             preloads = sources
@@ -325,10 +342,10 @@ def focused(args, sources, work, stack):
             path.write_bytes(variants.make(dest, int(interval), only))
         results["hashes"][label] = sha(path)
         cases[label] = (
-            native_case(stack, path, args.aot) if native else stack.enter_context(serve(dest, args.workerd))
+            native_case(stack, path, args.aot)
+            if native else stack.enter_context(serve(dest, args.workerd, expected.encode()))
         )
 
-    expected = "A" * 17152
     for i, order in enumerate(orders(labels, args.trials + warmup)):
         sample = {}
         for name in order:
@@ -374,9 +391,18 @@ if __name__ == "__main__":
         type=Path,
         help="Compare the byte-string hook on both compilers in focused and native modes",
     )
+    parser.add_argument("--strict-previous", type=Path, help="Compare strict decoding with DD plus Latin-1")
+    parser.add_argument("--strict-intermediate", type=Path, help="Additional strict decoder compiler")
+    parser.add_argument("--mixed", action="store_true", help="Include a two-byte character every eight bytes")
     parser.add_argument("--trials", type=int, required=True)
     parser.add_argument("--json", type=Path, required=True)
     args = parser.parse_args()
+    if args.strict_intermediate and not args.strict_previous:
+        parser.error("--strict-intermediate needs --strict-previous")
+    if args.strict_previous and args.latin1_previous:
+        parser.error("Choose one previous decoder")
+    if (args.strict_previous or args.mixed) and args.mode == "worker":
+        parser.error("Use focused or native mode for strict decoder inputs")
     if args.latin1_previous and args.mode == "worker":
         parser.error("Use bench_worker_tiers.py --latin1 for full Worker comparisons")
     if args.trials < 1 or args.pairs < 1:

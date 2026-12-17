@@ -469,6 +469,7 @@ const BI_REGEX_SPLIT: i64 = 903;
 const BI_REGEX_MATCH_ALL: i64 = 904;
 const BI_REGEX_NEXT: i64 = 905;
 const BI_STR_MATCH_ALL: i64 = 906;
+const BI_UTF8_STRICT: i64 = 4093;
 const BI_UTF8_ENCODE: i64 = 4094;
 const BI_UTF8_DECODE: i64 = 4095;
 const BI_HOST: i64 = 4096;
@@ -1289,6 +1290,7 @@ root struct RtPlan {
     fn_uri: i64 = -1,
     fn_utf8_encode: i64 = -1,
     fn_utf8_decode: i64 = -1,
+    fn_utf8_strict: i64 = -1,
     fn_utf16_at: i64 = -1,
     hex_digits: i64 = 0,
     fn_encode_point: i64 = -1,
