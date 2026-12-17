@@ -43,7 +43,7 @@ The native wtime-aot cross-check matched all 480 embedded responses. Across five
 
 ## What to measure next
 
-The [compiler change](https://github.com/mewhhaha/scriptw/commit/9ffbd318e) is worth keeping for the reduction in early CPU and total work over the tested sessions. For longer sessions, `Qa` (chunk 8, function 1554) had the largest median optimization duration in the candidate's 120-response traces. Counting its branches is a low-cost next experiment. A larger compiler project could reduce the number of locals saved across suspensions. `Kr` still has 551 static `i64.store` instructions, including frame saves. That approach requires proving which values survive every resume and exception path. The potential gain is unmeasured.
+The [compiler change](https://github.com/mewhhaha/scriptw/commit/9ffbd318e) is worth keeping for the reduction in early CPU and total work over the tested sessions. For longer sessions, `Qa` (chunk 8, function 1554) had the largest median optimization duration in the candidate's 120-response traces. The [follow-up profile](qa.md) traces the cost to repeated GC root saves inside its loops. A larger compiler project could reduce the number of locals saved across suspensions. `Kr` still has 551 static `i64.store` instructions, including frame saves. That approach requires proving which values survive every resume and exception path. The potential gain is unmeasured.
 
 ## Verification and reproduction
 
