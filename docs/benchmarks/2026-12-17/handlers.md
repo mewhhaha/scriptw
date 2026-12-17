@@ -23,6 +23,8 @@ Router improved 12% and middleware 16% against the previous build. The larger HT
 
 ## Where the allocations went
 
+See the [router and middleware CPU profiles](handler-profile.md) for native cycle samples and experiments isolating request setup, path processing and Map operations.
+
 We counted direct allocator requests in portable Wasm on Node 26.15.0, subtracting an eight-batch control from 1,008 measured batches. Bytes are requested payload per batch. Collections cover the 1,000-batch difference. Instrumentation ran separately from the native timers.
 
 | Workload | Calls before → after | Bytes before → after | Collections before → after |
