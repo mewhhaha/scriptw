@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="452" viewBox="0 0 880 452" role="img" aria-labelledby="title desc">
+<title id="title">React Router · first Flight after health</title>
+<desc id="desc">The combined build reduces strict function creation from 1,174 to 644, allocator calls from 17,078 to 15,945 and compiled Wasm body bytes from 617,851 to 556,658.</desc>
+<rect width="880" height="452" rx="16" fill="#101629"/>
+<g font-family="DejaVu Sans, sans-serif" fill="#f7f9ff">
+<text x="26" y="39" font-size="24" font-weight="bold">React Router · first Flight after health</text>
+<text x="854" y="37" text-anchor="end" font-size="15" fill="#c1cce4">2026-12-17</text>
+<text x="26" y="67" font-size="16" fill="#c1cce4">Node embedded host diagnostics · each group uses its own baseline · lower is better</text>
+<rect x="26" y="91" width="15" height="15" rx="3" fill="#ff889a"/><text x="51" y="104" font-size="16">Baseline</text>
+<rect x="196" y="91" width="15" height="15" rx="3" fill="#90aeff"/><text x="221" y="104" font-size="16">Shared captures</text>
+<rect x="430" y="91" width="15" height="15" rx="3" fill="#3fe3c0"/><text x="455" y="104" font-size="16">Both changes</text>
+<text x="26" y="176" font-weight="bold" font-size="17">Strict functions</text>
+<rect x="219" y="133" width="500" height="20" rx="4" fill="#252e46"/>
+<rect x="219" y="133" width="500.00" height="20" rx="4" fill="#ff889a"/>
+<text x="854" y="149" text-anchor="end" font-size="17" font-weight="bold">1,174</text>
+<rect x="219" y="160" width="500" height="20" rx="4" fill="#252e46"/>
+<rect x="219" y="160" width="500.00" height="20" rx="4" fill="#90aeff"/>
+<text x="854" y="176" text-anchor="end" font-size="17" font-weight="bold">1,174</text>
+<rect x="219" y="187" width="500" height="20" rx="4" fill="#252e46"/>
+<rect x="219" y="187" width="274.28" height="20" rx="4" fill="#3fe3c0"/>
+<text x="854" y="203" text-anchor="end" font-size="17" font-weight="bold">644</text>
+<text x="26" y="280" font-weight="bold" font-size="17">Allocator calls</text>
+<rect x="219" y="237" width="500" height="20" rx="4" fill="#252e46"/>
+<rect x="219" y="237" width="500.00" height="20" rx="4" fill="#ff889a"/>
+<text x="854" y="253" text-anchor="end" font-size="17" font-weight="bold">17,078</text>
+<rect x="219" y="264" width="500" height="20" rx="4" fill="#252e46"/>
+<rect x="219" y="264" width="500.00" height="20" rx="4" fill="#90aeff"/>
+<text x="854" y="280" text-anchor="end" font-size="17" font-weight="bold">17,078</text>
+<rect x="219" y="291" width="500" height="20" rx="4" fill="#252e46"/>
+<rect x="219" y="291" width="466.83" height="20" rx="4" fill="#3fe3c0"/>
+<text x="854" y="307" text-anchor="end" font-size="17" font-weight="bold">15,945</text>
+<text x="26" y="384" font-weight="bold" font-size="17">Wasm body bytes</text>
+<rect x="219" y="341" width="500" height="20" rx="4" fill="#252e46"/>
+<rect x="219" y="341" width="500.00" height="20" rx="4" fill="#ff889a"/>
+<text x="854" y="357" text-anchor="end" font-size="17" font-weight="bold">617,851</text>
+<rect x="219" y="368" width="500" height="20" rx="4" fill="#252e46"/>
+<rect x="219" y="368" width="463.03" height="20" rx="4" fill="#90aeff"/>
+<text x="854" y="384" text-anchor="end" font-size="17" font-weight="bold">572,171</text>
+<rect x="219" y="395" width="500" height="20" rx="4" fill="#252e46"/>
+<rect x="219" y="395" width="450.48" height="20" rx="4" fill="#3fe3c0"/>
+<text x="854" y="411" text-anchor="end" font-size="17" font-weight="bold">556,658</text>
+</g>
+</svg>

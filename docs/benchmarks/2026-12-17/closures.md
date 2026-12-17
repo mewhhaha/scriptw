@@ -78,3 +78,5 @@ taskset -c 2,5,6,7,10,13 python3 -Bu scripts/run_test262.py \
   --paths language/expressions/function,language/statements/function,language/expressions/arrow-function,built-ins/Function \
   --both-modes --runner wtime-aot --jobs 6 --timeout 60 --json build/opt/closures/final-262.json
 ```
+
+The [follow-up benchmark](escape.md) measures shared capture setup and cross-scope escape analysis separately and together.
