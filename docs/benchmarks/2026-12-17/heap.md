@@ -68,7 +68,7 @@ The diagnostic host simulated least-recently-used caches keyed by exact source b
 | 16 | 34,754 | 30,955,704 | 5.39% |
 | 64 | 36,949 | 33,005,424 | 5.75% |
 
-Start with 16 entries. The extra 48 buy only 0.36 percentage points of potential allocation savings. This is a bounded runtime change, but it requires checking program immutability, keeping object identity and `lastIndex` independent, preserving errors and clearing weak pointers before recycling. Compilation itself appeared on 1.04% of Flight and 0.55% of HTML Wasm stacks. Neither the hit rate nor those sample shares predict the net CPU gain. Measure full sessions with lookup overhead included.
+The [follow-up benchmark](rx.md) tested a 16-entry LRU and a 64-entry direct-mapped cache. It measured actual compilations, GC and session CPU with lookup costs included.
 
 **Longer term — skip per-block work in dead regions.** We checked each complete aligned region in the actual sweep range, excluding the suffix already returned to the bump allocator. A marked block pins every region it overlaps. The counts include repeated visits across collections.
 

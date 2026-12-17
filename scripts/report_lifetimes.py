@@ -109,7 +109,7 @@ def report(trace):
         hits = regex[f"hits{capacity}"]
         size = regex[f"bytes{capacity}"]
         print(
-            f"RegExp LRU {capacity} (simulated)   {hits:,}/{regex['calls']:,} hits   {size:,} requested bytes on hits ({size / all_alloc['requested']:.2%})"
+            f"RegExp LRU {capacity} (simulated over rx_compile calls only)   {hits:,}/{regex['calls']:,} hits   {size:,} requested bytes on hits ({size / all_alloc['requested']:.2%})"
         )
 
 

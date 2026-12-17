@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="447" viewBox="0 0 900 447" role="img">
+<title>React Router process CPU in milliseconds</title>
+<rect width="900" height="447" rx="16" fill="#101629"/>
+<g font-family="DejaVu Sans, sans-serif">
+<text x="26" y="36" font-size="23" fill="#f4f7ff">React Router · median process CPU by session length</text>
+<text x="26" y="63" font-size="15" fill="#c1cce4">Direct start · 0 warmup pairs · ms · separate scale per group</text>
+<text x="630" y="63" font-size="15" fill="#39eaba">Main thread</text>
+<text x="754" y="63" font-size="15" fill="#ff9289">Other threads</text>
+<text x="26" y="99" font-size="17" fill="#9ec3ff">10 alternating responses</text>
+<text x="26" y="124" font-size="15" fill="#f4f7ff">Baseline</text>
+<rect x="225.00" y="109" width="256.19" height="17" fill="#39eaba"/>
+<rect x="481.19" y="109" width="263.81" height="17" fill="#ff9289"/>
+<text x="755" y="124" font-size="15" fill="#f4f7ff">384.36</text>
+<text x="26" y="151" font-size="15" fill="#f4f7ff">16-entry LRU</text>
+<rect x="225.00" y="136" width="251.64" height="17" fill="#39eaba"/>
+<rect x="476.64" y="136" width="260.49" height="17" fill="#ff9289"/>
+<text x="747" y="151" font-size="15" fill="#f4f7ff">378.55</text>
+<text x="26" y="178" font-size="15" fill="#f4f7ff">64-entry hash</text>
+<rect x="225.00" y="163" width="250.23" height="17" fill="#39eaba"/>
+<rect x="475.23" y="163" width="266.92" height="17" fill="#ff9289"/>
+<text x="752" y="178" font-size="15" fill="#f4f7ff">382.25</text>
+<text x="26" y="217" font-size="17" fill="#9ec3ff">80 alternating responses</text>
+<text x="26" y="242" font-size="15" fill="#f4f7ff">Baseline</text>
+<rect x="225.00" y="227" width="324.62" height="17" fill="#39eaba"/>
+<rect x="549.62" y="227" width="195.38" height="17" fill="#ff9289"/>
+<text x="755" y="242" font-size="15" fill="#f4f7ff">1,084.60</text>
+<text x="26" y="269" font-size="15" fill="#f4f7ff">16-entry LRU</text>
+<rect x="225.00" y="254" width="315.52" height="17" fill="#39eaba"/>
+<rect x="540.52" y="254" width="201.81" height="17" fill="#ff9289"/>
+<text x="752" y="269" font-size="15" fill="#f4f7ff">1,079.05</text>
+<text x="26" y="296" font-size="15" fill="#f4f7ff">64-entry hash</text>
+<rect x="225.00" y="281" width="317.72" height="17" fill="#39eaba"/>
+<rect x="542.72" y="281" width="200.12" height="17" fill="#ff9289"/>
+<text x="753" y="296" font-size="15" fill="#f4f7ff">1,080.09</text>
+<text x="26" y="335" font-size="17" fill="#9ec3ff">320 alternating responses</text>
+<text x="26" y="360" font-size="15" fill="#f4f7ff">Baseline</text>
+<rect x="225.00" y="345" width="417.26" height="17" fill="#39eaba"/>
+<rect x="642.26" y="345" width="102.74" height="17" fill="#ff9289"/>
+<text x="755" y="360" font-size="15" fill="#f4f7ff">2,855.59</text>
+<text x="26" y="387" font-size="15" fill="#f4f7ff">16-entry LRU</text>
+<rect x="225.00" y="372" width="402.90" height="17" fill="#39eaba"/>
+<rect x="627.90" y="372" width="101.08" height="17" fill="#ff9289"/>
+<text x="739" y="387" font-size="15" fill="#f4f7ff">2,767.66</text>
+<text x="26" y="414" font-size="15" fill="#f4f7ff">64-entry hash</text>
+<rect x="225.00" y="399" width="402.55" height="17" fill="#39eaba"/>
+<rect x="627.55" y="399" width="101.88" height="17" fill="#ff9289"/>
+<text x="739" y="414" font-size="15" fill="#f4f7ff">2,770.09</text>
+</g></svg>

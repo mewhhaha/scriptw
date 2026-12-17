@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 900" role="img">
+<title>Native CPU relative to each paired baseline</title>
+<rect width="900" height="100%" rx="14" fill="#101629"/>
+<g font-family="system-ui,sans-serif" fill="#f3f6ff">
+<text x="20" y="33" font-size="21" font-weight="bold">Native CPU by workload</text>
+<text x="20" y="59" font-size="15">Shorter is faster · Dashed line marks baseline · Labels show median paired change</text>
+<text x="20" y="90" font-size="16" font-weight="bold">literal</text>
+<text x="20" y="114" font-size="15">16-entry LRU</text>
+<rect x="202" y="101" width="292.31" height="15" fill="#43f2c8" rx="3"/>
+<text x="744" y="114" font-size="15">-32.54%</text>
+<text x="20" y="138" font-size="15">64-entry hash</text>
+<rect x="202" y="125" width="297.83" height="15" fill="#ff75ac" rx="3"/>
+<text x="744" y="138" font-size="15">-31.27%</text>
+<text x="20" y="162" font-size="15">Hash repeat</text>
+<rect x="202" y="149" width="296.78" height="15" fill="#ffe34a" rx="3"/>
+<text x="744" y="162" font-size="15">-31.51%</text>
+<path d="M635.33 99 V167" stroke="#fff" stroke-dasharray="3 3"/>
+<text x="20" y="206" font-size="16" font-weight="bold">constructor</text>
+<text x="20" y="230" font-size="15">16-entry LRU</text>
+<rect x="202" y="217" width="233.85" height="15" fill="#43f2c8" rx="3"/>
+<text x="744" y="230" font-size="15">-46.04%</text>
+<text x="20" y="254" font-size="15">64-entry hash</text>
+<rect x="202" y="241" width="243.87" height="15" fill="#ff75ac" rx="3"/>
+<text x="744" y="254" font-size="15">-43.72%</text>
+<text x="20" y="278" font-size="15">Hash repeat</text>
+<rect x="202" y="265" width="240.10" height="15" fill="#ffe34a" rx="3"/>
+<text x="744" y="278" font-size="15">-44.59%</text>
+<path d="M635.33 215 V283" stroke="#fff" stroke-dasharray="3 3"/>
+<text x="20" y="322" font-size="16" font-weight="bold">dynamic-hit</text>
+<text x="20" y="346" font-size="15">16-entry LRU</text>
+<rect x="202" y="333" width="366.99" height="15" fill="#43f2c8" rx="3"/>
+<text x="744" y="346" font-size="15">-15.31%</text>
+<text x="20" y="370" font-size="15">64-entry hash</text>
+<rect x="202" y="357" width="349.90" height="15" fill="#ff75ac" rx="3"/>
+<text x="744" y="370" font-size="15">-19.25%</text>
+<text x="20" y="394" font-size="15">Hash repeat</text>
+<rect x="202" y="381" width="346.13" height="15" fill="#ffe34a" rx="3"/>
+<text x="744" y="394" font-size="15">-20.12%</text>
+<path d="M635.33 331 V399" stroke="#fff" stroke-dasharray="3 3"/>
+<text x="20" y="438" font-size="16" font-weight="bold">working-set-16</text>
+<text x="20" y="462" font-size="15">16-entry LRU</text>
+<rect x="202" y="449" width="331.48" height="15" fill="#43f2c8" rx="3"/>
+<text x="744" y="462" font-size="15">-23.50%</text>
+<text x="20" y="486" font-size="15">64-entry hash</text>
+<rect x="202" y="473" width="360.30" height="15" fill="#ff75ac" rx="3"/>
+<text x="744" y="486" font-size="15">-16.85%</text>
+<text x="20" y="510" font-size="15">Hash repeat</text>
+<rect x="202" y="497" width="379.62" height="15" fill="#ffe34a" rx="3"/>
+<text x="744" y="510" font-size="15">-12.40%</text>
+<path d="M635.33 447 V515" stroke="#fff" stroke-dasharray="3 3"/>
+<text x="20" y="554" font-size="16" font-weight="bold">working-set-17</text>
+<text x="20" y="578" font-size="15">16-entry LRU</text>
+<rect x="202" y="565" width="454.43" height="15" fill="#43f2c8" rx="3"/>
+<text x="744" y="578" font-size="15">+4.87%</text>
+<text x="20" y="602" font-size="15">64-entry hash</text>
+<rect x="202" y="589" width="353.39" height="15" fill="#ff75ac" rx="3"/>
+<text x="744" y="602" font-size="15">-18.45%</text>
+<text x="20" y="626" font-size="15">Hash repeat</text>
+<rect x="202" y="613" width="364.02" height="15" fill="#ffe34a" rx="3"/>
+<text x="744" y="626" font-size="15">-16.00%</text>
+<path d="M635.33 563 V631" stroke="#fff" stroke-dasharray="3 3"/>
+<text x="20" y="670" font-size="16" font-weight="bold">unique</text>
+<text x="20" y="694" font-size="15">16-entry LRU</text>
+<rect x="202" y="681" width="504.44" height="15" fill="#43f2c8" rx="3"/>
+<text x="744" y="694" font-size="15">+16.41%</text>
+<text x="20" y="718" font-size="15">64-entry hash</text>
+<rect x="202" y="705" width="461.19" height="15" fill="#ff75ac" rx="3"/>
+<text x="744" y="718" font-size="15">+6.43%</text>
+<text x="20" y="742" font-size="15">Hash repeat</text>
+<rect x="202" y="729" width="412.28" height="15" fill="#ffe34a" rx="3"/>
+<text x="744" y="742" font-size="15">-4.86%</text>
+<path d="M635.33 679 V747" stroke="#fff" stroke-dasharray="3 3"/>
+<text x="20" y="786" font-size="16" font-weight="bold">reuse-object</text>
+<text x="20" y="810" font-size="15">16-entry LRU</text>
+<rect x="202" y="797" width="403.91" height="15" fill="#43f2c8" rx="3"/>
+<text x="744" y="810" font-size="15">-6.79%</text>
+<text x="20" y="834" font-size="15">64-entry hash</text>
+<rect x="202" y="821" width="452.13" height="15" fill="#ff75ac" rx="3"/>
+<text x="744" y="834" font-size="15">+4.34%</text>
+<text x="20" y="858" font-size="15">Hash repeat</text>
+<rect x="202" y="845" width="431.69" height="15" fill="#ffe34a" rx="3"/>
+<text x="744" y="858" font-size="15">-0.38%</text>
+<path d="M635.33 795 V863" stroke="#fff" stroke-dasharray="3 3"/>
+</g></svg>
