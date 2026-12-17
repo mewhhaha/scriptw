@@ -45,7 +45,7 @@ The [profiler](../../../tests/profile_worker_roots.py) operates on temporary WAB
 
 A smaller [nested loop test](../../../tests/test_gc_loops.py) retained objects across backedges, catch and finally on both WASI hosts. With eight temporary buffers, portable linear memory fell from 9,175,040 to 2,949,120 bytes. All 350 differential checks passed with the Node 24.19.0 oracle, along with GC, CLI, embedding, linker, UTF-8, runtime library and Wasm effects checks.
 
-**Next, measure the guard itself.** Two byte conversion functions account for 83% of visits. A low-effort experiment could measure the CPU ceiling for checking less often in those loops. Fewer checks can increase peak memory, so compare under allocation pressure. A larger compiler project could share liveness analysis across outlining and GC, enabling pruning in `rr` and `ya`. That requires tracking rewritten local indices and exception edges. Neither follow-up has measured gains yet.
+The [follow-up benchmark](decoder-gc.md) measured less frequent checks in the two byte conversion functions responsible for 83% of visits. A larger compiler project could share liveness analysis across outlining and GC, enabling pruning in `rr` and `ya`. That requires tracking rewritten local indices and exception edges. The potential gain is unmeasured.
 
 ## Reproduction
 

@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="424" viewBox="0 0 920 424" role="img" aria-labelledby="title description">
+<title id="title">CPU change from checking the GC budget less often</title>
+<desc id="description">Changes against checking every visit. Bars show paired medians and lines show 95% bootstrap intervals. The focused decoder benefits at 8 and 64 visits. Every storefront interval crosses zero.</desc>
+<rect width="920" height="424" rx="18" fill="#101629"/><g fill="#f7f9ff" font-family="DejaVu Sans,sans-serif">
+<text x="24.0" y="38" text-anchor="start" fill="#f7f9ff" font-size="24">Checking the GC budget less often</text>
+<text x="24.0" y="68" text-anchor="start" fill="#c1cce4" font-size="15">Paired CPU change from checking every visit   ·   Whiskers show 95% intervals   ·   Lower is better</text>
+<path d="M24.0 101 L45.0 101" stroke="#3eefc4" stroke-width="14"/>
+<text x="55.0" y="107" text-anchor="start" fill="#f7f9ff" font-size="16">ASCII decode</text>
+<path d="M228.0 101 L249.0 101" stroke="#ff83b7" stroke-width="14"/>
+<text x="259.0" y="107" text-anchor="start" fill="#f7f9ff" font-size="16">Warm storefront HTML</text>
+<path d="M210.0 140 L210.0 391" stroke="#374560" stroke-width="1"/>
+<text x="210.0" y="411" text-anchor="middle" fill="#c1cce4" font-size="14">-10%</text>
+<path d="M302.0 140 L302.0 391" stroke="#374560" stroke-width="1"/>
+<text x="302.0" y="411" text-anchor="middle" fill="#c1cce4" font-size="14">-8%</text>
+<path d="M394.0 140 L394.0 391" stroke="#374560" stroke-width="1"/>
+<text x="394.0" y="411" text-anchor="middle" fill="#c1cce4" font-size="14">-6%</text>
+<path d="M486.0 140 L486.0 391" stroke="#374560" stroke-width="1"/>
+<text x="486.0" y="411" text-anchor="middle" fill="#c1cce4" font-size="14">-4%</text>
+<path d="M578.0 140 L578.0 391" stroke="#374560" stroke-width="1"/>
+<text x="578.0" y="411" text-anchor="middle" fill="#c1cce4" font-size="14">-2%</text>
+<path d="M670.0 140 L670.0 391" stroke="#e6ecff" stroke-width="1"/>
+<text x="670.0" y="411" text-anchor="middle" fill="#c1cce4" font-size="14">0%</text>
+<path d="M762.0 140 L762.0 391" stroke="#374560" stroke-width="1"/>
+<text x="762.0" y="411" text-anchor="middle" fill="#c1cce4" font-size="14">2%</text>
+<text x="24.0" y="173" text-anchor="start" fill="#f7f9ff" font-size="16">Every 8</text>
+<path d="M670.0 157 L494.9 157" stroke="#3eefc4" stroke-width="15"/>
+<path d="M417.9 157 L605.4 157" stroke="#ffffff" stroke-width="1.7"/>
+<path d="M417.9 152 L417.9 162" stroke="#ffffff" stroke-width="1.7"/>
+<path d="M605.4 152 L605.4 162" stroke="#ffffff" stroke-width="1.7"/>
+<text x="889.0" y="162" text-anchor="end" fill="#3eefc4" font-size="15">-3.8%</text>
+<path d="M670.0 179 L638.6 179" stroke="#ff83b7" stroke-width="15"/>
+<path d="M550.7 179 L740.5 179" stroke="#ffffff" stroke-width="1.7"/>
+<path d="M550.7 174 L550.7 184" stroke="#ffffff" stroke-width="1.7"/>
+<path d="M740.5 174 L740.5 184" stroke="#ffffff" stroke-width="1.7"/>
+<text x="889.0" y="184" text-anchor="end" fill="#ff83b7" font-size="15">-0.7%</text>
+<text x="24.0" y="236" text-anchor="start" fill="#f7f9ff" font-size="16">Every 64</text>
+<path d="M670.0 220 L484.9 220" stroke="#3eefc4" stroke-width="15"/>
+<path d="M431.0 220 L572.8 220" stroke="#ffffff" stroke-width="1.7"/>
+<path d="M431.0 215 L431.0 225" stroke="#ffffff" stroke-width="1.7"/>
+<path d="M572.8 215 L572.8 225" stroke="#ffffff" stroke-width="1.7"/>
+<text x="889.0" y="225" text-anchor="end" fill="#3eefc4" font-size="15">-4.0%</text>
+<path d="M670.0 242 L680.0 242" stroke="#ff83b7" stroke-width="15"/>
+<path d="M576.0 242 L748.8 242" stroke="#ffffff" stroke-width="1.7"/>
+<path d="M576.0 237 L576.0 247" stroke="#ffffff" stroke-width="1.7"/>
+<path d="M748.8 237 L748.8 247" stroke="#ffffff" stroke-width="1.7"/>
+<text x="889.0" y="247" text-anchor="end" fill="#ff83b7" font-size="15">+0.2%</text>
+<text x="24.0" y="299" text-anchor="start" fill="#f7f9ff" font-size="16">Every 256</text>
+<path d="M670.0 283 L494.1 283" stroke="#3eefc4" stroke-width="15"/>
+<path d="M359.8 283 L697.1 283" stroke="#ffffff" stroke-width="1.7"/>
+<path d="M359.8 278 L359.8 288" stroke="#ffffff" stroke-width="1.7"/>
+<path d="M697.1 278 L697.1 288" stroke="#ffffff" stroke-width="1.7"/>
+<text x="889.0" y="288" text-anchor="end" fill="#3eefc4" font-size="15">-3.8%</text>
+<path d="M670.0 305 L608.4 305" stroke="#ff83b7" stroke-width="15"/>
+<path d="M579.4 305 L730.3 305" stroke="#ffffff" stroke-width="1.7"/>
+<path d="M579.4 300 L579.4 310" stroke="#ffffff" stroke-width="1.7"/>
+<path d="M730.3 300 L730.3 310" stroke="#ffffff" stroke-width="1.7"/>
+<text x="889.0" y="310" text-anchor="end" fill="#ff83b7" font-size="15">-1.3%</text>
+<text x="24.0" y="362" text-anchor="start" fill="#f7f9ff" font-size="16">Checks omitted</text>
+<path d="M670.0 346 L348.1 346" stroke="#3eefc4" stroke-width="15"/>
+<path d="M236.8 346 L414.0 346" stroke="#ffffff" stroke-width="1.7"/>
+<path d="M236.8 341 L236.8 351" stroke="#ffffff" stroke-width="1.7"/>
+<path d="M414.0 341 L414.0 351" stroke="#ffffff" stroke-width="1.7"/>
+<text x="889.0" y="351" text-anchor="end" fill="#3eefc4" font-size="15">-7.0%</text>
+<path d="M670.0 368 L639.8 368" stroke="#ff83b7" stroke-width="15"/>
+<path d="M584.4 368 L757.1 368" stroke="#ffffff" stroke-width="1.7"/>
+<path d="M584.4 363 L584.4 373" stroke="#ffffff" stroke-width="1.7"/>
+<path d="M757.1 363 L757.1 373" stroke="#ffffff" stroke-width="1.7"/>
+<text x="889.0" y="373" text-anchor="end" fill="#ff83b7" font-size="15">-0.7%</text>
+</g></svg>
