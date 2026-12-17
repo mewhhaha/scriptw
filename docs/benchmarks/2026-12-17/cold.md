@@ -25,6 +25,8 @@ The final cold comparison checked 648 responses over 144 fresh processes. Each r
 
 ## Cold loading
 
+The [first Flight function map](flight-functions.md) traces the most expensive Liftoff compilations to their JavaScript sources and compares the original trace with 25 fresh processes.
+
 The [phase probe](../../../tests/bench_cold.py) uses Node 26.15.0 to time WebAssembly operations that workerd normally handles internally. Each sample starts a fresh process. We read all files before timing, construct each module synchronously, instantiate the entry and run its initializer. A health check precedes the first Flight and HTML responses. A second fresh instance uses the same compiled modules. Reuse includes any code V8 compiled while serving the first instance. These timings exclude file I/O, Node startup and HTTP.
 
 | Median process CPU ms, default V8 settings | Before split optimizations | Preview 3 split | Preview 3 bundled |
