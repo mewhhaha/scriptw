@@ -642,13 +642,29 @@ fn emit_rt_num_to_str(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
     w_local_get(b, 0); w_f64_const(b, 0.0); w_f64_eq(b);
     w_if(b, WT_VOID); w_push_static_str(b, wm, rt, m, "0"); w_return(b); w_end(b);
+    // Memoize only results from the immutable short string pool. A
+    // collision there returns a heap string that GC or rewind may recycle.
+    // The full binary64 key must match. Both signs of zero returned above.
+    let cache = rt_align8(rt.data_end);
+    let slots: i64 = 128;
+    rt.data_end = cache + slots * 16;
+    w_local_get(b, 0); w_i64_reinterpret_f64(b); w_local_tee(b, 3);
+    w_i64_const(b, 0x517cc1b727220a95); w_i64_mul(b); w_i64_const(b, 53); w_i64_shr_u(b);
+    w_i32_wrap_i64(b); w_i32_const(b, (slots - 1) * 16); w_i32_and(b); w_i32_const(b, cache); w_i32_add(b);
+    w_local_tee(b, 2); w_i64_load(b, 0); w_local_get(b, 3); w_i64_eq(b);
+    w_if(b, WT_VOID); w_local_get(b, 2); w_i64_load(b, 8); w_return(b); w_end(b);
     w_local_get(b, 0); w_i32_const(b, MEM_NUM_BUF + 64); w_call(b, rt.fn_short_decimal); w_local_tee(b, 1);
     w_if(b, WT_VOID);
         w_local_get(b, 1); w_i32_const(b, MEM_NUM_BUF + 64); w_local_get(b, 1); w_i32_sub(b);
-        w_call(b, rt.fn_str_alloc); w_return(b);
+        w_call(b, rt.fn_str_alloc); w_local_tee(b, 4); w_i32_wrap_i64(b); w_i32_const(b, cache); w_i32_lt_u(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 2); w_local_get(b, 3); w_i64_store(b, 0);
+            w_local_get(b, 2); w_local_get(b, 4); w_i64_store(b, 8);
+        w_end(b);
+        w_local_get(b, 4); w_return(b);
     w_end(b);
     w_local_get(b, 0); w_i32_const(b, 0); w_i32_const(b, 0); w_call(b, rt.fn_num_format);
-    wm_set_func_body(wm, rt.fn_num_to_str, 1, 0, 0, b[..]);
+    wm_set_func_body(wm, rt.fn_num_to_str, 2, 2, 0, b[..]);
     b.clear();
     // 0 value, 1 precision (0 shortest, positive significant digits,
     // negative -(fraction digits+1)), 2 force exponential notation.

@@ -81,6 +81,27 @@ class LoopCollection(unittest.TestCase):
             print(total, first, body(403));
         """, native=True)
 
+    def test_decimal_strings_across_collections(self):
+        # Retain short strings while other numbers compete for the same
+        # slots. Longer results must survive reuse of unrelated heap blocks.
+        self.measure("""
+            const values = [0, -0, -1, 0.125, -0.125, 99999999, 100000000,
+                            1234567890123, 1e-7, 1e21, Infinity, -Infinity, NaN];
+            const saved = [];
+            for (let i=0; i<512; i++) saved.push(String(i));
+            let total = 0;
+            for (let i=0; i<160000; i++) {
+                total += ("temporary allocation " + i).length;
+                if (i % 1024 === 0) {
+                    for (let j=0; j<512; j++) {
+                        if (String(j) !== saved[j]) throw Error("changed decimal");
+                    }
+                    for (const n of values) total += String(n).length;
+                }
+            }
+            print(total, saved.join(","), values.map(String).join(","));
+        """, native=True)
+
     def test_private_numeric_pair(self):
         # Materializing this pair every iteration crosses the loop budget
         # several times, even when collection keeps up with allocation.

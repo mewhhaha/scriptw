@@ -487,11 +487,17 @@ fn gc_process_weak(b: u8[>..]&, rt: const RtPlan&) {
 
 // A leftover run is still available for small allocations after
 // another collection. Only free runs carry a marker at payload offset 0.
-fn gc_small_block(b: u8[>..]&, ptr: i64, size: i64) {
-    w_local_get(b, size); w_i32_const(b, GC_BIN_MAX); w_i32_le_u(b);
-    w_local_get(b, ptr); w_i32_load(b, 0); w_i32_const(b, 7); w_i32_and(b); w_i32_const(b, GC_FREE); w_i32_eq(b);
-    w_local_get(b, ptr); w_i32_load(b, 8); w_i32_const(b, 1); w_i32_eq(b);
-    w_i32_and(b); w_i32_or(b);
+// A header combines the mark word (high) and tagged size (low).
+// Accept any dead small block in one comparison. For a larger block,
+// only an unmarked free run with the coalescing marker may join.
+fn gc_small_block(b: u8[>..]&, ptr: i64) {
+    w_local_get(b, GC_WORD); w_i64_const(b, GC_BIN_MAX + 8); w_i64_lt_u(b);
+    w_if(b, WT_I32); w_i32_const(b, 1);
+    w_else(b);
+        w_local_get(b, GC_WORD); w_i64_const(b, ~0xfffffff8); w_i64_and(b);
+        w_i64_const(b, GC_FREE); w_i64_eq(b);
+        w_local_get(b, ptr); w_i32_load(b, 8); w_i32_const(b, 1); w_i32_eq(b); w_i32_and(b);
+    w_end(b);
 }
 
 // A full trace identifies a dense prefix to keep across the next few
@@ -534,16 +540,18 @@ fn gc_sweep(b: u8[>..]&, rt: const RtPlan&) {
     w_local_get(b, GC_BASE); w_local_set(b, 0);
     w_block(b, WT_VOID); w_loop(b, WT_VOID);
         w_local_get(b, 0); w_local_get(b, 5); w_i32_ge_u(b); w_br_if(b, 1);
-        gc_size(b, 0); w_local_set(b, 1);
-        w_local_get(b, 0); w_i32_load(b, 4); w_i32_eqz(b);
+        w_local_get(b, 0); w_i64_load(b, 0); w_local_tee(b, GC_WORD);
+        w_i32_wrap_i64(b); w_i32_const(b, -8); w_i32_and(b); w_local_set(b, 1);
+        w_local_get(b, GC_WORD); w_i64_const(b, 32); w_i64_shr_u(b); w_i64_eqz(b);
         w_if(b, WT_VOID);
-            gc_small_block(b, 0, 1); w_local_tee(b, 7);
+            gc_small_block(b, 0); w_local_tee(b, 7);
             w_if(b, WT_VOID);
                 w_block(b, WT_VOID); w_loop(b, WT_VOID);
                     w_local_get(b, 0); w_local_get(b, 1); w_i32_add(b); w_local_tee(b, 3);
                     w_local_get(b, 5); w_i32_ge_u(b); w_br_if(b, 1);
-                    w_local_get(b, 3); w_i32_load(b, 4); w_br_if(b, 1);
-                    gc_size(b, 3); w_local_set(b, 4); gc_small_block(b, 3, 4); w_i32_eqz(b); w_br_if(b, 1);
+                    w_local_get(b, 3); w_i64_load(b, 0); w_local_set(b, GC_WORD);
+                    gc_small_block(b, 3); w_i32_eqz(b); w_br_if(b, 1);
+                    w_local_get(b, GC_WORD); w_i32_wrap_i64(b); w_i32_const(b, -8); w_i32_and(b); w_local_set(b, 4);
                     w_local_get(b, 1); w_local_get(b, 4); w_i32_add(b); w_local_set(b, 1); w_br(b, 0);
                 w_end(b); w_end(b);
             w_end(b);

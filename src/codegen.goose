@@ -3498,6 +3498,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_space_width(wm, rt);
     emit_rt_str_to_num(wm, rt);
     emit_rt_to_num(wm, rt, m);
+    emit_rt_str_alloc(wm, rt);
     emit_rt_num_to_str(wm, rt, m);
     emit_rt_to_str(wm, rt, m);
     emit_rt_print_val(wm, rt);
@@ -3549,7 +3550,6 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_check_tdz(wm, rt, m);
 
     if rt.fn_replace_map >= 0 { emit_rt_replacement_map(wm, rt, m); }
-    emit_rt_str_alloc(wm, rt);
     rt.intl_globals = (ir.needs & NEED_INTL_GLOBALS) != 0;
     rt.date_now = rt.intl_globals || (ir.needs & NEED_DATE_NOW) != 0;
     rt.locale_methods = (ir.needs & NEED_LOCALE_METHODS) != 0;
