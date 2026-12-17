@@ -35,6 +35,22 @@ class LoopCollection(unittest.TestCase):
                     [SCRIPTW, "run", "--runner", "wtime-aot", src], timeout=60), expected)
             return int(run.stderr)
 
+    def test_wide_frame_survives_collection(self):
+        # All of these objects are newer than run's entry watermark.
+        # No container keeps them alive during the allocation loop.
+        bindings = "\n".join(f"const v{i} = {{value: seed + {i}}};" for i in range(83))
+        values = ",".join(f"v{i}.value" for i in range(83))
+        source = f"""
+            function run(seed) {{
+                {bindings}
+                let last;
+                for (let i = 0; i < 180000; ++i) last = {{value: i}};
+                return [{values},last.value].join(",");
+            }}
+            print(run(31));
+        """
+        self.assertLess(self.measure(source, native=True), 8 * 1024 * 1024)
+
     def test_implicit_allocation(self):
         for name, setup, body in [
             ("projected", "", """

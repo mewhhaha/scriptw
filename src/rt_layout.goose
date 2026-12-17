@@ -1044,6 +1044,7 @@ root struct RtPlan {
     g_gc_running: i64 = -1,
     fn_gc_mark: i64 = -1,
     fn_gc_collect: i64 = -1,
+    fn_gc_spill: i64 = -1,
     fn_alloc_raw: i64 = -1,
     g_gc_end: i64 = -1,
     g_borrowed: i64 = -1,

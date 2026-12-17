@@ -1428,6 +1428,15 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             if c == IR_EQ || c == IR_NE {
                 w_call(b, rt.fn_eq);
                 if c == IR_NE { w_i32_eqz(b); }
+            } else if c == IR_SEQ || c == IR_SNE {
+                // A literal non-number rules out the inline numeric path.
+                // String equality still compares contents across allocations.
+                let rhs = ir.ops[f.ops_start + i - 2].code;
+                if rhs == IR_STR || rhs == IR_BOOL || rhs == IR_NULL || rhs == IR_UNDEF {
+                    if rhs == IR_STR { w_call(b, rt.fn_seq); }
+                    else { w_i64_eq(b); }
+                    if c == IR_SNE { w_i32_eqz(b); }
+                } else { cg_inline_cmp_i32(b, rt, T0, T1, c); }
             } else {
                 cg_inline_cmp_i32(b, rt, T0, T1, c);
             }
@@ -3100,6 +3109,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_alloc_raw = wm_reserve_func(wm, rt.ty_i32_i32);
     rt.fn_gc_mark = wm_reserve_func(wm, ty_i32_void);
     rt.fn_gc_collect = wm_reserve_func(wm, rt.ty_void_void);
+    if ir.gc_root_count >= GC_SPILL_WIDTH { emit_gc_spill(wm, rt); }
     rt.fn_arg_window = wm_reserve_func(wm, rt.ty_i32_i32);
     rt.fn_alloc = wm_reserve_func(wm, rt.ty_i32_i32);
     rt.fn_write_bytes = wm_reserve_func(wm, rt.ty_i32_i32_void);

@@ -188,6 +188,24 @@ fn emit_gc_mark(wm: WasmModule&, rt: const RtPlan&) {
     wm_set_func_body(wm, rt.fn_gc_mark, 3, 0, 0, b[..]);
 }
 
+// Large frames can have hundreds of roots at each loop. Share their
+// stores across checkpoints. This helper must never allocate or collect.
+const GC_SPILL_WIDTH: i64 = 8;
+
+fn emit_gc_spill(wm: WasmModule&, rt: RtPlan&) {
+    var params: u8[>..] = [];
+    params.resize(GC_SPILL_WIDTH + 1, WT_I64);
+    params[0] = WT_I32;
+    var empty: u8[0] = [];
+    rt.fn_gc_spill = wm_reserve_func(wm, wm_add_type(wm, params[..], empty[..]));
+    var b: u8[>..] = [];
+    for i in GC_SPILL_WIDTH {
+        w_local_get(b, 0); w_local_get(b, 1 + i);
+        w_i32_wrap_i64(b); w_i32_store(b, i * 4);
+    }
+    wm_set_func_body(wm, rt.fn_gc_spill, 0, 0, 0, b[..]);
+}
+
 // Only the current frame can have live locals newer than its entry
 // watermark. Spill their address words and the (possibly boxed) receiver.
 // No JavaScript runs during this collection, including cleanup callbacks.
@@ -207,10 +225,20 @@ fn w_gc_checkpoint(b: u8[>..]&, rt: const RtPlan&, floor: i64, base: i64, count:
     w_i64_const(b, GC_LOOP_BUDGET); w_i64_ge_s(b); w_i32_and(b);
     w_if(b, WT_VOID);
         w_local_get(b, floor); w_global_set(b, rt.g_gc_floor);
-        for i in count + 1 {
+        var i: i64 = 0;
+        while i + GC_SPILL_WIDTH <= count + 1 {
+            w_i32_const(b, rt.gc_roots + i * 4);
+            for j in GC_SPILL_WIDTH {
+                w_local_get(b, if i + j == 0 { 1 } else { base + i + j - 1 });
+            }
+            w_call(b, rt.fn_gc_spill);
+            i += GC_SPILL_WIDTH;
+        }
+        while i <= count {
             w_i32_const(b, rt.gc_roots);
             w_local_get(b, if i == 0 { 1 } else { base + i - 1 });
             w_i32_wrap_i64(b); w_i32_store(b, i * 4);
+            i += 1;
         }
         var end = rt.gc_roots + (count + 1) * 4;
         if frame >= 0 {
