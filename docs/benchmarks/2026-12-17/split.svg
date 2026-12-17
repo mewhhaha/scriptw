@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="222" viewBox="0 0 880 222" role="img" aria-labelledby="title desc">
+<title id="title">First React Server Components request</title>
+<desc id="desc">Local workerd after a health check · Median of 18 HTTP requests · Lower is faster. 2026-12-17. Preview 2 174.02 ms, Main bundled 168.95 ms, Main split 180.01 ms.</desc>
+<rect width="880" height="222" rx="16" fill="#101629"/>
+<g font-family="DejaVu Sans, sans-serif" fill="#f7f9ff">
+<text x="26" y="37" font-size="24" font-weight="bold">First React Server Components request</text>
+<text x="854" y="35" text-anchor="end" font-size="15" fill="#c1cce4">2026-12-17</text>
+<text x="26" y="63" font-size="16" fill="#c1cce4">Local workerd after a health check · Median of 18 HTTP requests · Lower is faster</text>
+<text x="26" y="101" font-size="18">Preview 2</text>
+<rect x="232" y="84" width="485" height="22" rx="4" fill="#252e46"/>
+<rect x="232" y="84" width="468.867" height="22" rx="4" fill="#ffdc56"/>
+<text x="854" y="101" text-anchor="end" font-size="18" font-weight="bold">174.02 ms</text>
+<text x="26" y="143" font-size="18">Main bundled</text>
+<rect x="232" y="126" width="485" height="22" rx="4" fill="#252e46"/>
+<rect x="232" y="126" width="455.205" height="22" rx="4" fill="#33efbc"/>
+<text x="854" y="143" text-anchor="end" font-size="18" font-weight="bold">168.95 ms</text>
+<text x="26" y="185" font-size="18">Main split</text>
+<rect x="232" y="168" width="485" height="22" rx="4" fill="#252e46"/>
+<rect x="232" y="168" width="485.000" height="22" rx="4" fill="#ff7889"/>
+<text x="854" y="185" text-anchor="end" font-size="18" font-weight="bold">180.01 ms</text>
+</g>
+</svg>

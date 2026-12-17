@@ -40,6 +40,8 @@ Node was faster on both routes. Each of three trials matched all 176 responses p
 
 Scriptw precompiled the 490 kB worker bundle and DD web APIs into an **11.67 MB** native library in **964 ms**. [Build sizes, p95 latency and reproduction steps](docs/benchmarks/2026-12-17/arrays.md#react-server-components)
 
+In [local workerd over HTTP](docs/benchmarks/2026-12-17/split.md), splitting the storefront reduced the Wasm entry from 5.80 MB to 2.91 MB. Total Wasm grew 3.3%, and the first Flight response after a health check took 180 ms split versus 169 ms bundled.
+
 ## Embedding Scriptw in a workerd-like server
 
 Scriptw runs the JavaScript handler. Your host routes HTTP requests, supplies Web APIs and manages I/O.

@@ -1,0 +1,177 @@
+"""Benchmark a production React Router Worker over loopback HTTP in local workerd."""
+import argparse
+import hashlib
+from http.client import HTTPConnection
+import json
+import os
+from pathlib import Path
+import random
+import shutil
+import socket
+import statistics
+import subprocess
+import tempfile
+import time
+
+from bench_react import NODE_DRIVER, node_requests
+from test_react import FIXTURES, ROOT, ROUTES, SCRIPTW, compare, run
+
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def build(work, name, compiler, sources):
+    dest = work / name
+    dest.mkdir()
+    flags = ["--split"] if name == "split" else []
+    for source in sources:
+        flags.extend(["--preload", source])
+    output = dest / "app.wasm"
+    run(compiler, "build", "embedded", *flags, work / "lazy.mjs", "-o", output)
+    chunks = sorted((dest / "app.wasm.chunks").glob("*.wasm"))
+    if bool(chunks) != (name == "split"):
+        raise ValueError(f"Unexpected chunks for {name}")
+    imports = [f'import c{f.stem} from "./{f.name}";' for f in chunks]
+    pairs = [f'[{f.stem}, c{f.stem}]' for f in chunks]
+    (dest / "chunks.mjs").write_text("\n".join(imports + [
+        'export default new Map([' + ','.join(pairs) + ']);']))
+    shutil.copyfile(FIXTURES / "workerd.mjs", dest / "host.mjs")
+    modules = ['(name = "host.mjs", esModule = embed "host.mjs")',
+               '(name = "chunks.mjs", esModule = embed "chunks.mjs")']
+    for f in [output, *chunks]:
+        modules.append(f'(name = "{f.name}", wasm = embed "{f.relative_to(dest)}")')
+    (dest / "config.capnp").write_text(f"""
+using Workerd = import "/workerd/workerd.capnp";
+const config :Workerd.Config = (
+  services = [(name = "app", worker = (compatibilityDate = "2026-12-01",
+    modules = [{','.join(modules)}]))],
+  sockets = [(name = "http", http = (), service = "app")]
+);
+""")
+    return {f.name: dict(bytes=f.stat().st_size, sha256=sha(f)) for f in [output, *chunks]}
+
+
+def trial(workerd, dest, nchunks, expected, health):
+    # Queue the first request on an inherited socket, without polling readiness.
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen()
+        conn = HTTPConnection(*sock.getsockname(), timeout=45)
+        fd = sock.fileno()
+        start = time.perf_counter_ns()
+        proc = subprocess.Popen([workerd, "serve", "config.capnp", "-S", f"http={fd}"],
+                                cwd=dest, pass_fds=(fd,), stdout=subprocess.DEVNULL)
+    try:
+        # Linux process CPU clock includes V8's background compiler threads.
+        clock = ((~proc.pid) << 3) | 2
+        cpu = 0
+        rows = []
+        for i in range(-int(health), len(expected)):
+            route = "/healthz" if i < 0 else ROUTES[i % 2]
+            if rows:
+                cpu = time.clock_gettime_ns(clock)
+                start = time.perf_counter_ns()
+            conn.request("GET", route)
+            response = conn.getresponse()
+            body = response.read()
+            wall = time.perf_counter_ns() - start
+            used = time.clock_gettime_ns(clock) - cpu
+            loaded = int(response.getheader("x-chunks", "-1"))
+            if response.status != 200 or loaded != (0 if i < 0 else nchunks):
+                raise AssertionError((route, response.status, loaded, body[:200]))
+            if i < 0:
+                if body != b"ok":
+                    raise AssertionError(body)
+            else:
+                result = [response.status, response.getheader("content-type"),
+                          response.getheader("x-memory-count"), body.decode()]
+                compare(json.dumps(result, ensure_ascii=False, separators=(",", ":")), expected[i], i, route)
+            rows.append([wall, used])
+        return rows
+    finally:
+        conn.close()
+        proc.terminate()
+        proc.wait(timeout=15)
+
+
+def summarize(report):
+    rng = random.Random(42)
+    for scenario, trials in report["samples"].items():
+        offset = int(scenario == "health")
+        phases = {"launch": slice(0, 1)}
+        if offset:
+            phases["first RSC"] = slice(1, 2)
+        start = offset + 2 * report["warmups"]
+        phases.update({"warm RSC": slice(start, None, 2), "warm HTML": slice(start+1, None, 2)})
+        for phase, selection in phases.items():
+            for idx, metric in enumerate(["wall", "cpu"]):
+                times = {key: [statistics.median(r[idx] for r in t[key][selection])/1e6
+                               for t in trials] for key in report["builds"]}
+
+                def ratio(ids):
+                    def med(key):
+                        return statistics.median(times[key][i] for i in ids)
+                    return med("split") / med("bundled")
+
+                n = len(trials)
+                boot = sorted(ratio(rng.choices(range(n), k=n)) for _ in range(2000))
+                print(scenario, phase, metric, *(f"{k}={statistics.median(v):.3f}" for k, v in times.items()),
+                      f"split/bundled={ratio(range(n)):.3f} [{boot[50]:.3f}, {boot[1949]:.3f}]")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dd", type=Path, required=True)
+    parser.add_argument("--workerd", type=Path, required=True)
+    parser.add_argument("--published", type=Path, required=True)
+    parser.add_argument("--json", type=Path, required=True)
+    parser.add_argument("--trials", type=int, default=18)
+    parser.add_argument("--direct-only", action="store_true", help="Skip health-first starts")
+    parser.add_argument("--warmups", type=int, default=3)
+    parser.add_argument("--rounds", type=int, default=6)
+    args = parser.parse_args()
+    if min(args.trials, args.warmups, args.rounds) < 1:
+        parser.error("trials, warmups and rounds must be positive")
+    dd = args.dd.resolve()
+    worker = dd / "examples/vite-react-router-rsc/dist/vite-react-router-rsc/worker.js"
+    sources = [FIXTURES / "utf8.mjs", FIXTURES / "host.mjs", dd / "src/dd_url.js",
+               dd / "src/dd_web_runtime.js"]
+    workerd = args.workerd.resolve()
+    compilers = dict(published=args.published.resolve(), bundled=SCRIPTW, split=SCRIPTW)
+    report = dict(revision=run("git", "-C", ROOT, "rev-parse", "HEAD").decode().strip(),
+                  node=run("node", "-v").decode().strip(),
+                  workerd=run(workerd, "--version").decode().strip(),
+                  cpus=sorted(os.sched_getaffinity(0)), warmups=args.warmups, rounds=args.rounds,
+                  inputs={s.name: sha(s) for s in [worker, *sources, FIXTURES / "request.mjs",
+                                                  FIXTURES / "lazy.mjs", FIXTURES / "workerd.mjs"]},
+                  builds={}, samples={"direct": []} if args.direct_only else {"health": [], "direct": []})
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        for src in [worker, *sources, FIXTURES / "request.mjs", FIXTURES / "lazy.mjs"]:
+            shutil.copyfile(src, work / (src.stem + ".mjs"))
+        (work / "reference.mjs").write_text("delete globalThis.crypto; globalThis.print = console.log;")
+        (work / "timed.mjs").write_text(NODE_DRIVER)
+        expected = [v for _, v in node_requests(work, args.warmups + args.rounds)]
+        if len(expected) != 2 * (args.warmups + args.rounds):
+            raise AssertionError("Incomplete Node reference")
+        for key, compiler in compilers.items():
+            report["builds"][key] = build(work, key, compiler, sources)
+        for i in range(args.trials):
+            keys = list(compilers)
+            keys = keys[i % 3:] + keys[:i % 3]
+            if i % 2:
+                keys.reverse()
+            scenarios = list(report["samples"])
+            for scenario in (scenarios if i % 2 else reversed(scenarios)):
+                report["samples"][scenario].append({
+                    k: trial(workerd, work / k, len(report["builds"][k]) - 1,
+                             expected, scenario == "health")
+                    for k in keys})
+            args.json.write_text(json.dumps(report) + "\n")
+            print("Completed", i + 1, flush=True)
+    summarize(report)
+
+
+if __name__ == "__main__":
+    main()

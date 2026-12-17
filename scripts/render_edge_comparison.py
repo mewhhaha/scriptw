@@ -139,6 +139,19 @@ def render_handlers(data):
     (WARM / "warm.svg").write_text("\n".join(svg + ["</g>", "</svg>", ""]))
 
 
+def render_split(data):
+    trials = data["samples"]["health"]
+    series = {"published": ("Preview 2", "#ffdc56"), "bundled": ("Main bundled", "#33efbc"),
+              "split": ("Main split", "#ff7889")}
+    rows = []
+    for key in series:
+        ms = median(trial[key][1][0] for trial in trials) / 1e6
+        rows.append((key, ms, f"{ms:.2f} ms"))
+    chart("split", "First React Server Components request",
+          f"Local workerd after a health check · Median of {len(trials)} HTTP requests · Lower is faster",
+          data["date"], rows, series, WARM)
+
+
 if __name__ == "__main__":
     with lzma.open(ASSETS / "comparison.json.xz") as source:
         render(json.load(source))
@@ -147,3 +160,5 @@ if __name__ == "__main__":
         latest = json.load(source)
     render_handlers(latest)
     render_react(latest["react"], WARM)
+    with lzma.open(WARM / "split.json.xz") as source:
+        render_split(json.load(source)["launch"])
