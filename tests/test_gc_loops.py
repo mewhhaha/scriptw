@@ -63,6 +63,24 @@ class LoopCollection(unittest.TestCase):
                 self.assertLess(sizes[1] - sizes[0], 4 * 1024 * 1024)
                 self.assertLessEqual(sizes[2] - sizes[1], 1024 * 1024)
 
+    def test_json_results_across_collections(self):
+        # Alternate a stable shape with enough unrelated garbage to recycle
+        # its last result. Keep an older returned string alive independently.
+        self.measure("""
+            function serialize(record) { return JSON.stringify(record); }
+            function body(status) { return serialize({status, error: "policy"}); }
+            const first = body(401);
+            let total = 0;
+            for (let i = 0; i < 180000; i++) {
+                const text = "unrelated temporary string " + i;
+                total += text.length;
+                if (i % 257 === 0 && body(403) !== '{"status":403,"error":"policy"}') {
+                    throw Error("changed response");
+                }
+            }
+            print(total, first, body(403));
+        """, native=True)
+
     def test_private_numeric_pair(self):
         # Materializing this pair every iteration crosses the loop budget
         # several times, even when collection keeps up with allocation.

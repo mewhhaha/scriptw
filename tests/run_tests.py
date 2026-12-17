@@ -2494,6 +2494,29 @@ print(duplicate(2) !== before, before.i);
         False,
     ),
     (
+        "json_repeated_records_track_values_and_hooks",
+        r"""
+function serialize(record) { return JSON.stringify(record); }
+function pair(a, b) { return serialize({a, b}); }
+print(pair("tea", 3), pair("tea", 3), pair("tea", 4), pair("cake", 4));
+print(pair(undefined, null), pair(NaN, Infinity), pair(-0, true), pair("茶", "\ud800"));
+const record = {a:"tea", b:3};
+print(serialize(record));
+record.b = 4;
+print(serialize(record));
+Object.defineProperty(record, "a", {get() { print("read"); return "tea"; }});
+print(serialize(record), serialize(record));
+const child = {n:0, toJSON() { return ++this.n; }};
+print(pair("tea", child), pair("tea", child));
+print(pair("tea", 3));
+Object.prototype.toJSON = function () { return this.a; };
+print(pair("tea", 3));
+delete Object.prototype.toJSON;
+print(pair("tea", 3));
+""",
+        False,
+    ),
+    (
         "borrowed_json_reentry_and_hooks",
         """
 const saved = [];

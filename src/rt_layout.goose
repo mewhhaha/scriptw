@@ -79,6 +79,11 @@ const GC_BIN_BYTES: i64 = GC_LARGE_BASE + 23 * (4 << GC_BIN_BITS);
 const PROP_CACHE_BITS: i64 = 8;
 const PROP_CACHE_SLOT: i64 = 24;
 const PROP_CACHE_BYTES: i64 = (1 << PROP_CACHE_BITS) * PROP_CACHE_SLOT;
+// Weak JSON entries contain the shape hint address, result pointer and
+// two raw JS values. A direct-mapped table needs a power of two slots.
+const JSON_RESULT_BITS: i64 = 5;
+const JSON_RESULT_SLOTS: i64 = 1 << JSON_RESULT_BITS;
+const JSON_RESULT_SIZE: i64 = 24;
 const OK_SHADOW_REALM: i64 = 55;
 const OK_REGISTRY: i64 = 54;
 const OK_WEAK_REF: i64 = 26;
@@ -1027,6 +1032,7 @@ root struct RtPlan {
     // Globals.
     gc_bins: i64 = 0,
     prop_cache: i64 = 0,
+    json_results: i64 = 0,
     gc_roots: i64 = 0,
     g_gc_roots_end: i64 = -1,
     g_gc_floor: i64 = -1,

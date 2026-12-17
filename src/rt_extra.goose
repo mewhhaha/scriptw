@@ -803,6 +803,35 @@ fn emit_json_plain(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     wm_set_func_body(wm, rt.fn_json_plain, 11, 2, 1, b[..]);
 }
 
+// The address of the size hint (13) identifies a static shape, including
+// field order and arity. Compare only numbers, immediate values and strings
+// by bits. On a miss, leave the slot (5) and values (16, 18) for the plain
+// serializer. Branch to the end of the hint block on any failed guard.
+fn json_match_result(b: u8[>..]&, rt: const RtPlan&) {
+    w_local_get(b, 15); w_i32_wrap_i64(b); w_local_tee(b, 6);
+    w_i32_load(b, 0); w_br_if(b, 0);
+    w_local_get(b, 6); w_i32_load(b, 4); w_global_get(b, rt.g_obj_proto); w_i32_ne(b); w_br_if(b, 0);
+    w_local_get(b, 6); w_i32_load(b, 12); w_local_tee(b, 7);
+    w_local_get(b, 13); w_i32_load(b, 4); w_i32_ne(b); w_br_if(b, 0);
+    w_local_get(b, 7); w_i32_const(b, 1); w_i32_sub(b); w_i32_const(b, 1); w_i32_gt_u(b); w_br_if(b, 0);
+    w_local_get(b, 6); w_i64_load(b, RECORD_VALUE_OFFSET); w_local_tee(b, 16);
+    w_i64_const(b, TAG_OBJ); w_i64_ge_u(b); w_br_if(b, 0);
+    w_local_get(b, 7); w_i32_const(b, 2); w_i32_eq(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 6); w_i64_load(b, RECORD_VALUE_OFFSET + 8); w_local_tee(b, 18);
+        w_i64_const(b, TAG_OBJ); w_i64_ge_u(b); w_br_if(b, 1);
+    w_end(b);
+    // Mix in the first field so alternating values with the same keys
+    // can coexist. Collisions still compare the complete record.
+    w_local_get(b, 13); w_local_get(b, 16); w_i32_wrap_i64(b); w_i32_xor(b);
+    w_i32_const(b, -1640531535); w_i32_mul(b); w_i32_const(b, 32 - JSON_RESULT_BITS); w_i32_shr_u(b);
+    w_i32_const(b, JSON_RESULT_SIZE); w_i32_mul(b); w_i32_const(b, rt.json_results); w_i32_add(b);
+    w_local_tee(b, 5); w_i32_load(b, 0); w_local_get(b, 13); w_i32_ne(b); w_br_if(b, 0);
+    w_local_get(b, 5); w_i64_load(b, 8); w_local_get(b, 16); w_i64_ne(b); w_br_if(b, 0);
+    w_local_get(b, 5); w_i64_load(b, 16); w_local_get(b, 18); w_i64_ne(b); w_br_if(b, 0);
+    w_local_get(b, 5); w_i32_load(b, 4); w_i64_extend_i32_u(b); w_i64_const(b, TAG_STR); w_i64_or(b); w_return(b);
+}
+
 fn json_try_plain(b: u8[>..]&, rt: const RtPlan&) {
     w_block(b, WT_VOID);
         w_local_get(b, 3); w_i32_const(b, 1); w_i32_ne(b); w_br_if(b, 0);
@@ -816,6 +845,8 @@ fn json_try_plain(b: u8[>..]&, rt: const RtPlan&) {
         w_i32_const(b, 64); w_local_set(b, 12);
         w_i32_const(b, 0); w_local_set(b, 13);
         if rt.fn_checked_stringify >= 0 {
+            w_i32_const(b, 0); w_local_set(b, 5);
+            w_i64_const(b, 0); w_local_set(b, 18);
             // Start near the previous successful length for this shape.
             // A token pointer above 3 certifies compiler-owned storage.
             // A checked shape without tokens has no preceding size hint.
@@ -827,6 +858,7 @@ fn json_try_plain(b: u8[>..]&, rt: const RtPlan&) {
                 w_i32_load(b, 4); w_i32_const(b, JSON_KEYS_CLEAN); w_i32_le_u(b); w_br_if(b, 0);
                 w_local_get(b, 14); w_i32_const(b, 4); w_i32_sub(b); w_local_tee(b, 13); w_i32_load(b, 0);
                 w_local_tee(b, 14); w_if(b, WT_VOID); w_local_get(b, 14); w_local_set(b, 12); w_end(b);
+                json_match_result(b, rt);
             w_end(b);
         }
         w_local_get(b, 13); w_i32_eqz(b);
@@ -871,6 +903,12 @@ fn json_try_plain(b: u8[>..]&, rt: const RtPlan&) {
         w_call(b, rt.fn_json_plain); w_local_tee(b, 17); w_i64_eqz(b); w_br_if(b, 0);
         if rt.fn_checked_stringify >= 0 {
             w_local_get(b, 13); w_if(b, WT_VOID);
+                w_local_get(b, 5); w_if(b, WT_VOID);
+                    w_local_get(b, 5); w_local_get(b, 13); w_i32_store(b, 0);
+                    w_local_get(b, 5); w_local_get(b, 17); w_i32_wrap_i64(b); w_i32_store(b, 4);
+                    w_local_get(b, 5); w_local_get(b, 16); w_i64_store(b, 8);
+                    w_local_get(b, 5); w_local_get(b, 18); w_i64_store(b, 16);
+                w_end(b);
                 // Round up with room for variation, cap speculative storage
                 // and decay the high-water mark after a smaller result.
                 w_local_get(b, 17); w_i32_wrap_i64(b); w_i32_load(b, 0);

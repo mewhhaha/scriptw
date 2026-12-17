@@ -2578,6 +2578,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     }
     rt.gc_bins = rt.data_end; rt.data_end += GC_BIN_BYTES;
     rt.prop_cache = rt.data_end; rt.data_end += PROP_CACHE_BYTES;
+    if ir.guard_stringify { rt.json_results = rt.data_end; rt.data_end += JSON_RESULT_SLOTS * JSON_RESULT_SIZE; }
     if (ir.needs & NEED_ACTIVE_CALLS) != 0 {
         rt.frames_base = rt.data_end; rt.data_end += TRACE_FRAMES * ACTIVE_FRAME_SIZE;
         rt.fn_active_function = wm_reserve_func(wm, ty_i32_i32_i64);

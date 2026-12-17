@@ -604,6 +604,9 @@ fn emit_gc(wm: WasmModule&, rt: const RtPlan&) {
     if rt.fn_json_string >= 0 {
         w_i32_const(b, MEM_JSON_KEYS); w_i32_const(b, 0); w_i32_const(b, JSON_KEY_CACHE_BYTES); w_memory_fill(b);
     }
+    if rt.json_results != 0 {
+        w_i32_const(b, rt.json_results); w_i32_const(b, 0); w_i32_const(b, JSON_RESULT_SLOTS * JSON_RESULT_SIZE); w_memory_fill(b);
+    }
     // Discard the weak cache before tracing or recycling heap addresses.
     w_publish_argument(b, rt);
     for cache in [rt.g_spare_record, rt.g_spare_arrow] {
