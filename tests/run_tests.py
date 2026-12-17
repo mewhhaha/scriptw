@@ -2823,6 +2823,56 @@ for (const n of [24,200,6000,1,123,3400,37]) {
         False,
     ),
     (
+        "capture_initialization_and_aliases",
+        """
+function mixed(a, b) {
+    "use strict";
+    let count = 0;
+    return function self() {
+        return [a, ++count, b, self.name, this.marker].join(",");
+    };
+}
+const first = mixed("left", 2.5), second = mixed(1.25, "right");
+print(first.call({marker: 17}), second.call({marker: 19}), first.call({marker: 20}));
+function mapped(x, y) {
+    const read = () => x + y;
+    arguments[0] = 9;
+    return read;
+}
+print(mapped(1, 2)());
+function early(x) {
+    "use strict";
+    function before() { return later() + x; }
+    function later() { return value; }
+    try { print(before()); } catch (e) { print(e.name); }
+    let value = 5;
+    return before;
+}
+print(early(3)());
+function changed(x, y) {
+    "use strict";
+    const read = () => x + y;
+    const write = () => () => { x += 2; };
+    const mutate = write();
+    mutate();
+    return read;
+}
+print(changed(3, 5)());
+function home(a, b) {
+    class Base { get value() { return 7; } }
+    return class extends Base {
+        #n = 2;
+        [a + b] = 4;
+        constructor() { super(); this.sum = a + b; }
+        read() { return this.#n + super.value + a + b; }
+    };
+}
+const C = home(10, 20), instance = new C();
+print(instance.sum, instance[30], instance.read());
+""",
+        False,
+    ),
+    (
         "strict_declarations_across_scopes",
         """
 function make(seed, step) {

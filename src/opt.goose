@@ -1128,6 +1128,8 @@ fn opt_direct_declarations(ir: IrModule&) {
 struct CapturePlan {
     creation: i64 = -1,
     mode: i64 = CAP_CELL,
+    copies: i64 = 0,
+    single: bool = false,
     shared: bool = false,
     read_before_init: bool = false,
 }
@@ -1145,6 +1147,12 @@ fn opt_capture_values(ir: IrModule&) {
     for f in ir.funcs {
         slots.clear();
         slots.resize(f.local_count, -1);
+        for u in f.upval_len {
+            let bid = ir.upvals[f.upval_start+u].binding_id;
+            if bid < 0 { continue; }
+            plans[bid].copies += 1;
+            if f.upval_len == 1 { plans[bid].single = true; }
+        }
         var entry = (f.flags & (FN_ASYNC | FN_GEN)) == 0;
         for j in f.ops_len {
             let pos = f.ops_start + j;
@@ -1181,7 +1189,7 @@ fn opt_capture_values(ir: IrModule&) {
                     let prev = ir.ops[pos-1].code;
                     if prev == IR_CLOSURE_ENV { plans[bid].mode = CAP_ENV; }
                     else if prev == IR_CLOSURE { plans[bid].mode = CAP_FUNCTION; }
-                    else { plans[bid].shared = true; }
+                    else { plans[bid].mode = CAP_VALUE; }
                 } else {
                     // Includes mapped arguments and per-iteration cell replacement.
                     plans[bid].shared = true;
@@ -1190,6 +1198,14 @@ fn opt_capture_values(ir: IrModule&) {
         }
     }
 
+    // A full value costs four more bytes per vector than a pointer.
+    // Avoid duplicating more than the eight-byte cell, or forcing a
+    // vector allocation when a single pointer would otherwise suffice.
+    for i in count {
+        if plans[i].mode == CAP_VALUE && (plans[i].single || plans[i].copies > 2) {
+            plans[i].shared = true;
+        }
+    }
     for uv in ir.upvals {
         let bid = uv.binding_id;
         ir.capture_modes.push(if bid < 0 || plans[bid].shared { CAP_CELL } else { plans[bid].mode });

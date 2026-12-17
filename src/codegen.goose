@@ -520,10 +520,10 @@ fn cg_capture_helper(wm: WasmModule&, rt: const RtPlan&, count: i64) -> i64 {
     return id;
 }
 
-fn cg_capture_width(tf: const IrFunc&, op: IrOp) -> i64 {
+fn cg_capture_width(rt: const RtPlan&, tf: const IrFunc&, op: IrOp) -> i64 {
     if op.b != 0 || tf.mapped_args || tf.field_key_count != 0 ||
        ((tf.flags & FN_EXPR) != 0 && tf.name_atom >= 0) ||
-       tf.upval_len < 2 || tf.upval_len > CAPTURE_LIMIT { return 0; }
+       tf.upval_len < 2 || tf.upval_len > CAPTURE_LIMIT || rt.capture_bytes[tf.id] != tf.upval_len * 4 { return 0; }
     return tf.upval_len;
 }
 
@@ -531,7 +531,7 @@ fn cg_capture_width(tf: const IrFunc&, op: IrOp) -> i64 {
 // environment itself. Forward the same word through nested closures.
 fn cg_capture_word(b: u8[>..]&, rt: const RtPlan&, f: const IrFunc&, index: i64) {
     w_local_get(b, 0);
-    if !rt.direct_capture[f.id] { w_i32_load(b, index * 4); }
+    if !rt.direct_capture[f.id] { w_i32_load(b, rt.capture_offsets[f.upval_start+index]); }
 }
 
 // Bind this after Construct returns, before running instance fields.
@@ -1273,9 +1273,11 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_i64_store(b, 0);
         } else if c == IR_UPVAL_GET {
             let mode = ir.capture_modes[f.upval_start+op.a];
-            cg_capture_word(b, rt, f, op.a);
+            if mode == CAP_VALUE {
+                w_local_get(b, 0); w_i64_load(b, rt.capture_offsets[f.upval_start+op.a]);
+            } else { cg_capture_word(b, rt, f, op.a); }
             if mode == CAP_CELL { w_i64_load(b, 0); }
-            else {
+            else if mode != CAP_VALUE {
                 w_i64_extend_i32_u(b);
                 if mode == CAP_FUNCTION {
                     if rt.g_function_tag < 0 { rt.g_function_tag = wm_add_global_i64(wm, false, TAG_FN); }
@@ -1433,7 +1435,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_i32_const(b, OK_ARGS); w_i32_store(b, 0);
             if f.mapped_args {
                 w_local_get(b, S1); w_push_static_str(b, wm, rt, m, "callee");
-                w_local_get(b, 0); w_i64_load(b, f.upval_len * 4 + 8);
+                w_local_get(b, 0); w_i64_load(b, rt.capture_bytes[f.id] + 8);
                 w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
             } else {
                 for j in 2 {
@@ -1910,7 +1912,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_end(b);
             w_local_get(b, T0);
         } else if c == IR_HOME_OBJECT || c == IR_CALLEE {
-            w_local_get(b, 0); w_i64_load(b, f.upval_len * 4);
+            w_local_get(b, 0); w_i64_load(b, rt.capture_bytes[f.id]);
         } else if c == IR_SET_RECEIVER {
             cg_spill_args(b, rt, 4, S0, T0);
             w_local_get(b, S0); w_i32_const(b, 32); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
@@ -2289,9 +2291,9 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             let ctor = ir.funcs[op.c];
             w_local_set(b, T0);
             w_local_get(b, js_loc_base + op.b); w_i32_wrap_i64(b); w_i32_load(b, 28);
-            w_local_get(b, T0); w_i64_store(b, field_key_offset(ctor, op.a));
+            w_local_get(b, T0); w_i64_store(b, field_key_offset(rt, ctor, op.a));
         } else if c == IR_FIELD_KEY {
-            w_local_get(b, 0); w_i64_load(b, field_key_offset(f, op.a));
+            w_local_get(b, 0); w_i64_load(b, field_key_offset(rt, f, op.a));
         } else if c == IR_CLOSURE || c == IR_BORROW_ARROW || c == IR_CLOSURE_ENV {
             let tf = ir.funcs[op.a];
             // The slot after the upvalues records the class home object.
@@ -2303,16 +2305,24 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             let has_env = tf.upval_len != 0 || extra != 0;
             if c != IR_CLOSURE_ENV { w_i32_const(b, rt.js_table_slots[op.a]); }
             if has_env {
-                let helper = rt.capture_helpers[cg_capture_width(tf, op)];
+                let helper = rt.capture_helpers[cg_capture_width(rt, tf, op)];
                 let inline_vector = !rt.direct_capture[op.a] && helper < 0;
                 if inline_vector {
-                    w_i32_const(b, tf.upval_len * 4 + extra + tf.field_key_count * 8);
+                    w_i32_const(b, rt.capture_bytes[tf.id] + extra + tf.field_key_count * 8);
                     w_call(b, rt.fn_alloc);
                     w_local_set(b, S2);
                 }
                 for u in tf.upval_len {
                     let uv = ir.upvals[tf.upval_start + u];
                     if inline_vector { w_local_get(b, S2); }
+                    if ir.capture_modes[tf.upval_start+u] == CAP_VALUE {
+                        if uv.from_local { w_local_get(b, js_loc_base + uv.parent_idx); }
+                        else {
+                            w_local_get(b, 0); w_i64_load(b, rt.capture_offsets[f.upval_start+uv.parent_idx]);
+                        }
+                        w_i64_store(b, rt.capture_offsets[tf.upval_start+u]);
+                        continue;
+                    }
                     if uv.parent_idx < 0 {
                         w_i32_const(b, 8); w_call(b, rt.fn_alloc); w_local_tee(b, S0);
                         w_i64_const(b, 0); w_i64_store(b, 0); w_local_get(b, S0);
@@ -2322,7 +2332,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                     } else {
                         cg_capture_word(b, rt, f, uv.parent_idx);
                     }
-                    if inline_vector { w_i32_store(b, u * 4); }
+                    if inline_vector { w_i32_store(b, rt.capture_offsets[tf.upval_start+u]); }
                 }
                 if inline_vector { w_local_get(b, S2); }
                 else if helper >= 0 { w_call(b, helper); }
@@ -2364,9 +2374,9 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_local_get(b, S2);
                 if op.b <= 0 { w_local_get(b, T0); }
                 else { w_local_get(b, js_loc_base + op.b - 1); }
-                w_i64_store(b, tf.upval_len * 4);
+                w_i64_store(b, rt.capture_bytes[tf.id]);
                 if tf.mapped_args {
-                    w_local_get(b, S2); w_local_get(b, T0); w_i64_store(b, tf.upval_len * 4 + 8);
+                    w_local_get(b, S2); w_local_get(b, T0); w_i64_store(b, rt.capture_bytes[tf.id] + 8);
                 }
                 w_local_get(b, T0);
             }
@@ -3486,9 +3496,17 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     var direct: bool[>..] = [];
     direct.resize(ir.funcs.len, false);
     rt.guards.resize(ir.funcs.len, GuardedCall {});
+    rt.capture_offsets.resize(ir.upvals.len, 0);
     for f in ir.funcs {
+        var size: i64 = 0;
+        for u in f.upval_len {
+            let i = f.upval_start + u;
+            rt.capture_offsets[i] = size;
+            size += if ir.capture_modes[i] == CAP_VALUE { 8 } else { 4 };
+        }
+        rt.capture_bytes.push(size);
         let self_binding = (f.flags & FN_EXPR) != 0 && f.name_atom >= 0;
-        rt.direct_capture.push(f.upval_len == 1 && !f.mapped_args && !self_binding && f.field_key_count == 0);
+        rt.direct_capture.push(size == 4 && !f.mapped_args && !self_binding && f.field_key_count == 0);
     }
     var cells: i64 = 0;
     var widths: i64[>..] = [];
@@ -3502,7 +3520,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
         if op.code == IR_CELL_NEW && op.a == 0 && op.b == 0 { cells += 1; }
         if op.code == IR_CLOSURE || op.code == IR_CLOSURE_ENV || op.code == IR_BORROW_ARROW {
             if op.b != 0 { rt.direct_capture[op.a] = false; }
-            widths[cg_capture_width(ir.funcs[op.a], op)] += 1;
+            widths[cg_capture_width(rt, ir.funcs[op.a], op)] += 1;
         }
         if op.code == IR_ARRAY_CALL && rt.fn_callback_call < 0 {
             var args: u8[7] = [WT_I64, WT_I64, WT_I64, WT_I64, WT_I32, WT_I32, WT_I32];
@@ -3834,6 +3852,6 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
 }
 
 // Constructors keep computed field keys after the home object and optional callee.
-fn field_key_offset(ctor: IrFunc, slot: i64) -> i64 {
-    return ctor.upval_len * 4 + (if ctor.mapped_args { 16 } else { 8 }) + slot * 8;
+fn field_key_offset(rt: const RtPlan&, ctor: IrFunc, slot: i64) -> i64 {
+    return rt.capture_bytes[ctor.id] + (if ctor.mapped_args { 16 } else { 8 }) + slot * 8;
 }

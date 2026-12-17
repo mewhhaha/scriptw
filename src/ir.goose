@@ -395,6 +395,7 @@ struct IrDeclaration {
 const CAP_CELL: i64 = 0;
 const CAP_ENV: i64 = 1;
 const CAP_FUNCTION: i64 = 2;
+const CAP_VALUE: i64 = 3;
 
 root struct IrModule {
     capture_modes: i64[>..] = [],

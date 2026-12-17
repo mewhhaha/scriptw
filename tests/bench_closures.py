@@ -40,6 +40,23 @@ function run(count) {
 }
 """
 
+VALUES = """\
+"use strict";
+function make(seed, step) {
+    let count = 0;
+    return function () { return seed + (++count) * step; };
+}
+function run(count) {
+    let sum = 0, last;
+    for (let i = 0; i < count; ++i) {
+        const next = make(i, 2);
+        sum += next() + next();
+        last = next;
+    }
+    return sum + last();
+}
+"""
+
 TIMER = """\
 print(run(10000));
 const start = Date.now();
@@ -49,9 +66,15 @@ print(result);
 """
 
 
-def measure(command):
+def measure(command, cpu=False):
+    if cpu:
+        import resource
+        before = resource.getrusage(resource.RUSAGE_CHILDREN)
     run = subprocess.run(command, capture_output=True, check=True, timeout=60)
     warm, elapsed, result = map(int, run.stdout.split())
+    if cpu:
+        after = resource.getrusage(resource.RUSAGE_CHILDREN)
+        elapsed = (after.ru_utime - before.ru_utime + after.ru_stime - before.ru_stime) * 1000
     return (warm, result), elapsed
 
 
@@ -59,13 +82,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--previous", required=True, type=Path)
     parser.add_argument("--intermediate", type=Path)
-    parser.add_argument("--direct", action="store_true", help="Exercise nested call-only declarations")
+    cases = parser.add_mutually_exclusive_group()
+    cases.add_argument("--direct", action="store_true", help="Exercise nested call-only declarations")
+    cases.add_argument("--values", action="store_true", help="Capture stable parameters and a mutable counter")
+    parser.add_argument("--cpu", action="store_true", help="Measure whole-process CPU time including startup on Unix")
     parser.add_argument("--trials", default=24, type=int)
     parser.add_argument("--json", required=True, type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         src = Path(tmp) / "micro.js"
-        src.write_text((DIRECT if args.direct else REFLECTION) + TIMER)
+        program = DIRECT if args.direct else VALUES if args.values else REFLECTION
+        src.write_text(program + TIMER)
         expected, _ = measure(["node", "-e", "globalThis.print=console.log; require(process.argv[1])", src])
         commands = {"native": {}, "node": {}}
         compilers = {"base": args.previous}
@@ -90,7 +117,7 @@ def main():
                 if len(order) == 3 and i % 2:
                     order.reverse()
                 for name in order:
-                    actual, elapsed = measure(builds[name])
+                    actual, elapsed = measure(builds[name], args.cpu)
                     if actual != expected:
                         raise AssertionError((host, name, actual, expected))
                     trial[name] = elapsed

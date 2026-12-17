@@ -35,6 +35,33 @@ class LoopCollection(unittest.TestCase):
                     [SCRIPTW, "run", "--runner", "wtime-aot", src], timeout=60), expected)
             return int(run.stderr)
 
+    def test_forwarded_captures_survive_collection(self):
+        # A returned closure is the last root for the two captured objects,
+        # the mutable counter, and a function with its own environment.
+        self.measure("""
+            function make(left, right) {
+                "use strict";
+                let count = 0;
+                function read(x) { return x.value + count; }
+                return function forward() {
+                    return function next() {
+                        ++count;
+                        return [left.value, count, right.value, read(left), read.name];
+                    };
+                };
+            }
+            function run() {
+                const next = make({value: 41}, {value: 17})();
+                print(next().join(","));
+                for (let i = 0; i < 80000; ++i) {
+                    const tmp = make({value: i}, {value: -i})();
+                    if (tmp()[3] !== i + 1) throw Error("bad capture");
+                }
+                print(next().join(","));
+            }
+            run();
+        """, native=True)
+
     def test_strict_function_and_prototype_survive_independently(self):
         # Break both original links and grow the two inline property tables.
         # The retained prototype must not rely on the function staying live.

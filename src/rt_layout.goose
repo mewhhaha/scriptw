@@ -1509,10 +1509,13 @@ root struct RtPlan {
     function_sources: i64 = 0,
     empty_constructors: i64 = -1,
     js_table_slots: i64[>..] = [],
-    // Direct register-arg fast-entry Wasm function index (-1 if ineligible) & arity (0..4).
+    // Byte offsets by upvalue and total capture bytes by function.
+    capture_offsets: i64[>..] = [],
+    capture_bytes: i64[>..] = [],
     direct_capture: bool[>..] = [],
     fn_new_cell: i64 = -1,
     capture_helpers: i64[>..] = [],
+    // Direct register-arg fast-entry Wasm function index (-1 if ineligible) & arity (0..4).
     js_fast_funcs: i64[>..] = [],
     js_fast_arity: i64[>..] = [],
     // O(1) inline cache globals (mut i32 property index on g_global_obj) indexed by atom ID (-1 if uncached).
