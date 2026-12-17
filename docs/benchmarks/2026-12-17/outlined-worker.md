@@ -38,7 +38,7 @@ The compiler uses size and control flow. It needs no function names or training 
 
 We also tried extracting branches that fall through to a final return of undefined. This reduced the `ya` parent to 12,753 bytes and added 110 calls per HTML response. Over ten paired trials of 24 responses against the explicit-return version, CPU changed by −0.7% (−3.2 to +4.5%) and wall time rose 11.4% (+1.8 to +25.1%). We dropped that version.
 
-A low-effort next step is to count the same branches on more HTML routes to see how often the extra calls matter. A larger compiler change could track which values are needed after a switch exit. That could allow splitting more of `ya`, where one large case branches outside the proposed helper. It would also require preserving every observable local on those exits. The gain is unmeasured.
+The [follow-up profile of `ya`](exits.md) traced the apparent exits to redundant checks after cleanup and measured the effect of outlining the Suspense case.
 
 ## Native cross-check
 
