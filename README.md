@@ -40,7 +40,7 @@ Node was faster on both routes. Each of three trials matched all 176 responses p
 
 Scriptw precompiled the 490 kB worker bundle and DD web APIs into an **11.67 MB** native library in **964 ms**. [Build sizes, p95 latency and reproduction steps](docs/benchmarks/2026-12-17/arrays.md#react-server-components)
 
-In [local workerd over HTTP](docs/benchmarks/2026-12-17/cold.md), preview 3 reduced the split storefront from 5.97 MB to 5.51 MB of Wasm. Launch through the first Flight response used 3.3% less process CPU. The wall-time difference was inconclusive.
+In [local workerd over HTTP](docs/benchmarks/2026-12-17/outlined-worker.md), splitting large generated JavaScript functions into smaller Wasm functions cut process CPU by **21.3% over the first ten responses** and **5.3% over 120** compared with the preceding build. The split storefront shrank from 5.33 MB to 5.27 MB. Warm rendering results were inconclusive.
 
 ## Embedding Scriptw in a workerd-like server
 
