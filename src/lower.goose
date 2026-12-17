@@ -3326,6 +3326,13 @@ recursive fn low_hoist_funcs(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
         lc.pending_funcs.push(fid);
         let bid = r.func_name_binding[s.a];
         if bid >= 0 {
+            let b = r.bindings[bid];
+            if b.kind == BK_FUNC && b.func_id == ctx.func_id && !b.is_global && !b.script_lexical &&
+               !b.eval_decl && b.module_slot < 0 && lc.binding_to_fid[bid] == fid {
+                ir.declarations.push(IrDeclaration {
+                    binding: bid, owner: ctx.func_id, slot: b.slot, target: fid, captured: b.captured,
+                });
+            }
             ir_emit(ir, IR_CLOSURE, fid, 0, 0);
             low_emit_binding_set(ir, m, r, bid, -1, true, ctx.is_strict);
         }

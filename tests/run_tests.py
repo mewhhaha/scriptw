@@ -2823,6 +2823,78 @@ for (const n of [24,200,6000,1,123,3400,37]) {
         False,
     ),
     (
+        "strict_declarations_across_scopes",
+        """
+function make(seed, step) {
+    "use strict";
+    function add(x) { seed += step; return x + seed; }
+    function twice(x) { return add(add(x)); }
+    function odd(n) { return n ? even(n - 1) : false; }
+    function even(n) { return n ? odd(n - 1) : true; }
+    function forward() {
+        return function read(x) { return even(x) ? twice(x) : add(x); };
+    }
+    return forward();
+}
+const a = make(1, 3), b = make(10, -1);
+print(a(2), b(3), a(1), b(4));
+function capture(x, y) {
+    "use strict";
+    function sum() { return x + y; }
+    function sub() { return x - y; }
+    function mul() { return x * y; }
+    function swap() { const z = x; x = y; y = z; }
+    swap();
+    return [sum, sub, mul, swap];
+}
+const [sum, sub, mul, swap] = capture(3, 5);
+print(sum(), sub(), mul());
+swap();
+print(sum(), sub(), mul());
+""",
+        False,
+    ),
+    (
+        "strict_declaration_escape_and_reassignment",
+        """
+function factory(n) {
+    "use strict";
+    function read() { return n; }
+    function change(next) { read = next; }
+    function invoke() { return read(); }
+    function reflect() { return read; }
+    function construct() { this.x = n; }
+    function instance() { return new construct(); }
+    return {change, invoke, reflect, instance};
+}
+const a = factory(3), b = factory(5);
+const f = a.reflect();
+print(a.invoke(), b.invoke(), a.instance().x, f === a.reflect(), f !== b.reflect());
+print(f.name, f.prototype.constructor === f, f.length);
+a.change(() => 7);
+print(a.invoke(), f(), b.invoke());
+function mutate() {
+    "use strict";
+    function one() { return 1; }
+    function call() { return one(); }
+    function replace() { one = () => 2; }
+    print(call());
+    replace();
+    print(call());
+}
+mutate();
+function late() {
+    "use strict";
+    function invoke() { return saved(); }
+    let saved;
+    { function local() { return 42; } saved = local; }
+    return invoke();
+}
+print(late());
+""",
+        False,
+    ),
+    (
         "borrowed_arrow_captures_and_identity",
         """
 const held = [];

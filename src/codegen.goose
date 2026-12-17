@@ -74,7 +74,7 @@ fn cg_closed_scalars(m: const Model&, ir: const IrModule&, embedded: bool) -> bo
         if (c >= IR_NOP && c <= IR_BIGINT) || c == IR_TDZ_VAL || c == IR_POP || c == IR_DUP ||
            (c >= IR_LOCAL_GET && c <= IR_CHECK_TDZ) || c == IR_ARG_GET || c == IR_ARG_COUNT ||
            (c >= IR_ADD && c <= IR_GE) || (c >= IR_NEG && c <= IR_DEC_VAL) ||
-           c == IR_CLOSURE || c == IR_BORROW_ARROW || c == IR_ARROW_ENV || c == IR_CALL_DIRECT || (c == IR_CALL && op.b > 0) || c == IR_CALLEE || c == IR_GEN_START ||
+           c == IR_CLOSURE || c == IR_BORROW_ARROW || c == IR_CLOSURE_ENV || c == IR_CALL_DIRECT || (c == IR_CALL && op.b > 0) || c == IR_CALLEE || c == IR_GEN_START ||
            c == IR_PRINT_STR_LIT || c == IR_PRINT_ARGS || (c >= IR_BLOCK && c <= IR_RETURN) { continue; }
         return false;
     }
@@ -2285,7 +2285,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_local_get(b, T0); w_i64_store(b, field_key_offset(ctor, op.a));
         } else if c == IR_FIELD_KEY {
             w_local_get(b, 0); w_i64_load(b, field_key_offset(f, op.a));
-        } else if c == IR_CLOSURE || c == IR_BORROW_ARROW || c == IR_ARROW_ENV {
+        } else if c == IR_CLOSURE || c == IR_BORROW_ARROW || c == IR_CLOSURE_ENV {
             let tf = ir.funcs[op.a];
             // The slot after the upvalues records the class home object.
             // new.target may be a further subclass and cannot stand in for it.
@@ -2294,7 +2294,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             let self_binding = (tf.flags & FN_EXPR) != 0 && tf.name_atom >= 0;
             let extra = if tf.mapped_args { 16 } else if op.b == 0 && !self_binding { 0 } else { 8 };
             let has_env = tf.upval_len != 0 || extra != 0;
-            if c != IR_ARROW_ENV { w_i32_const(b, rt.js_table_slots[op.a]); }
+            if c != IR_CLOSURE_ENV { w_i32_const(b, rt.js_table_slots[op.a]); }
             if has_env {
                 let helper = rt.capture_helpers[cg_capture_width(tf, op)];
                 let inline_vector = !rt.direct_cell[op.a] && helper < 0;
@@ -2321,7 +2321,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 else if helper >= 0 { w_call(b, helper); }
                 // A direct cell is already on the stack.
             }
-            if c == IR_ARROW_ENV {
+            if c == IR_CLOSURE_ENV {
                 if has_env { w_i64_extend_i32_u(b); } else { w_i64_const(b, 0); }
                 continue;
             }
@@ -3491,7 +3491,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
         }
         if op.code == IR_GLOBAL_DECL { rt.atom_glob_cache[op.a].declared = true; }
         if op.code == IR_CELL_NEW && op.a == 0 && op.b == 0 { cells += 1; }
-        if op.code == IR_CLOSURE || op.code == IR_ARROW_ENV || op.code == IR_BORROW_ARROW {
+        if op.code == IR_CLOSURE || op.code == IR_CLOSURE_ENV || op.code == IR_BORROW_ARROW {
             if op.b != 0 { rt.direct_cell[op.a] = false; }
             widths[cg_capture_width(ir.funcs[op.a], op)] += 1;
         }

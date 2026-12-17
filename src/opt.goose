@@ -195,7 +195,7 @@ fn opt_record_op_needs(m: const Model&, ir: IrModule&, op: IrOp) {
         ir.needs |= NEED_ARR | NEED_OBJ | NEED_STR | NEED_HEAP | NEED_REALM | NEED_EXN;
     } else if c >= IR_MODULE_REGISTER && c <= IR_DYNAMIC_IMPORT {
         ir.needs |= NEED_FUNC | NEED_OBJ | NEED_ARR | NEED_STR | NEED_HEAP | NEED_REALM | NEED_EXN;
-    } else if c == IR_SET_RECEIVER || c == IR_RESOURCE_BEGIN || c == IR_RESOURCE_ADD || c == IR_RESOURCE_END || c == IR_SOURCE_LIST || c == IR_CLOSURE || c == IR_BORROW_ARROW || c == IR_ARROW_ENV || c == IR_CALL_DIRECT || c == IR_ARRAY_CALL || c == IR_ITER_STEP || c == IR_CALL || c == IR_PROJECT_CALL || c == IR_CALL_SPREAD || c == IR_NEW || c == IR_NEW_SPREAD || c == IR_CLASS_INIT || c == IR_SUPER_CALL || c == IR_SUPER_CALL_SPREAD {
+    } else if c == IR_SET_RECEIVER || c == IR_RESOURCE_BEGIN || c == IR_RESOURCE_ADD || c == IR_RESOURCE_END || c == IR_SOURCE_LIST || c == IR_CLOSURE || c == IR_BORROW_ARROW || c == IR_CLOSURE_ENV || c == IR_CALL_DIRECT || c == IR_ARRAY_CALL || c == IR_ITER_STEP || c == IR_CALL || c == IR_PROJECT_CALL || c == IR_CALL_SPREAD || c == IR_NEW || c == IR_NEW_SPREAD || c == IR_CLASS_INIT || c == IR_SUPER_CALL || c == IR_SUPER_CALL_SPREAD {
         ir.needs |= NEED_FUNC | NEED_OBJ | NEED_ARR | NEED_STR | NEED_HEAP | NEED_REALM | NEED_EXN;
     } else if c == IR_TRY_BEGIN || c == IR_THROW || c == IR_CHECK_TDZ {
         ir.needs |= NEED_EXN | NEED_WASI_WRITE | NEED_WASI_EXIT | NEED_STR | NEED_HEAP;
@@ -677,7 +677,7 @@ fn opt_expr_depth(op: IrOp, depth: i64) -> i64 {
     let c = op.code;
     if (c >= IR_UNDEF && c <= IR_REGEX) || c == IR_LOCAL_GET || c == IR_UPVAL_GET ||
        c == IR_CELL_GET || c == IR_GLOBAL_GET || c == IR_THIS || c == IR_ARG_GET ||
-       c == IR_CLOSURE || c == IR_ARROW_ENV || c == IR_NEW_OBJ || c == IR_NEW_ARR { return depth + 1; }
+       c == IR_CLOSURE || c == IR_CLOSURE_ENV || c == IR_NEW_OBJ || c == IR_NEW_ARR { return depth + 1; }
     if depth < 1 { return -1; }
     if c == IR_CHECK_TDZ || c == IR_PROP_GET || c == IR_LOCAL_TEE ||
        (c >= IR_NEG && c <= IR_DEC_VAL) { return depth; }
@@ -1018,6 +1018,113 @@ fn opt_direct_use(ir: const IrModule&, pos: i64, end: i64, arity: i64) -> i64 {
     return -1;
 }
 
+// A strict declaration can be represented by its environment if all reads
+// are direct calls. The owner and every nested scope must agree before we
+// rewrite any instruction. A call hint alone cannot prove immutability.
+struct DirectCallSite {
+    pos: i64 = 0,
+    declaration: i64 = 0,
+}
+
+struct DirectDeclaration {
+    site: i64 = -1,
+    arity: i64 = -1,
+    cell: bool = false,
+    escaped: bool = false,
+}
+
+fn opt_direct_declarations(ir: IrModule&) {
+    if ir.declarations.len == 0 { return; }
+    var bases: i64[>..] = [];
+    var count: i64 = 0;
+    for f in ir.funcs {
+        bases.push(count);
+        count += f.local_count;
+    }
+    var locals: i64[>..] = [];
+    locals.resize(count, -1);
+    var bindings: i64[>..] = [];
+    var plans: DirectDeclaration[>..] = [];
+    plans.resize(ir.declarations.len, DirectDeclaration {});
+    for i in ir.declarations.len {
+        let d = ir.declarations[i];
+        let f = ir.funcs[d.owner];
+        let tf = ir.funcs[d.target];
+        if !f.is_strict || !tf.is_strict || (f.flags & (FN_ASYNC | FN_GEN | FN_EVAL | FN_SCRIPT_SOURCE)) != 0 ||
+           (tf.flags & (FN_EXPR | FN_METHOD | FN_ARROW | FN_CONSTRUCTOR | FN_GEN | FN_ASYNC)) != 0 ||
+           tf.mapped_args { continue; }
+        let arity = ir_fast_arity(ir, d.target);
+        if arity < 0 { continue; }
+        if bindings.len <= d.binding { bindings.resize(d.binding+1, -1); }
+        bindings[d.binding] = i;
+        locals[bases[d.owner]+d.slot] = i;
+        plans[i].arity = arity;
+    }
+
+    var calls: DirectCallSite[>..] = [];
+    for f in ir.funcs {
+        // Only accept hoists before any branch, reentry or observable
+        // access. Sibling closures can capture each other's cells here
+        // but cannot run until every accepted declaration has its value.
+        var entry = true;
+        let end = f.ops_start + f.ops_len;
+        for j in f.ops_len {
+            let pos = f.ops_start + j;
+            let op = ir.ops[pos];
+            let c = op.code;
+            if c != IR_NOP && c != IR_UNDEF && c != IR_TDZ_VAL && c != IR_ARG_GET &&
+               c != IR_LOCAL_SET && c != IR_CELL_NEW && c != IR_CELL_SET &&
+               !(c == IR_CLOSURE && op.b == 0 && op.c >= 0) { entry = false; }
+            var i: i64 = -1;
+            if c == IR_UPVAL_GET || c == IR_UPVAL_SET {
+                let bid = ir.upvals[f.upval_start+op.a].binding_id;
+                if bid >= 0 && bid < bindings.len { i = bindings[bid]; }
+            } else if c == IR_LOCAL_GET || c == IR_LOCAL_SET || c == IR_LOCAL_TEE ||
+                      c == IR_CELL_GET || c == IR_CELL_SET {
+                i = locals[bases[f.id] + op.a];
+            } else if c == IR_MAP_ARG {
+                i = locals[bases[f.id] + op.b];
+            }
+            if i < 0 || plans[i].escaped { continue; }
+            let d = ir.declarations[i];
+            if c == IR_LOCAL_SET && d.captured && entry && j > 0 && !plans[i].cell {
+                let prev = ir.ops[pos-1];
+                if prev.code == IR_CELL_NEW && prev.a == 0 && prev.b == 0 {
+                    plans[i].cell = true;
+                    continue;
+                }
+            }
+            if entry && j > 0 && plans[i].site < 0 &&
+               c == (if d.captured { IR_CELL_SET } else { IR_LOCAL_SET }) {
+                let prev = ir.ops[pos-1];
+                if !d.captured && prev.code == IR_UNDEF { continue; }
+                if prev.code == IR_CLOSURE && prev.a == d.target && (!d.captured || plans[i].cell) {
+                    plans[i].site = pos-1;
+                    continue;
+                }
+            }
+            if (c == IR_UPVAL_GET || c == (if d.captured { IR_CELL_GET } else { IR_LOCAL_GET })) &&
+               (f.flags & (FN_ASYNC | FN_GEN)) == 0 && op.b == 0 {
+                let call = opt_direct_use(ir, opt_after_read(ir, pos, end), end, plans[i].arity);
+                if call >= 0 && ir.ops[call].b == d.target && (ir.ops[call].c == 0 || ir.ops[call].c == 1) {
+                    calls.push(DirectCallSite { pos: call, declaration: i });
+                    continue;
+                }
+            }
+            // Includes reassignment from nested scopes, aliases, property
+            // reads, construction, and calls with unproven stack effects.
+            plans[i].escaped = true;
+        }
+    }
+    for p in plans {
+        if p.site >= 0 && !p.escaped { ir.ops[p.site].code = IR_CLOSURE_ENV; }
+    }
+    for call in calls {
+        let p = plans[call.declaration];
+        if p.site >= 0 && !p.escaped { ir.ops[call.pos].code = IR_CALL_DIRECT; }
+    }
+}
+
 // A method name only selects sites worth guarding. The runtime verifies
 // the actual builtin, realm and absence of forwarding before passing an
 // environment to the shared array algorithm. Keep the second argument
@@ -1037,7 +1144,7 @@ fn opt_array_arrow(m: const Model&, ir: IrModule&, f: IrFunc, pos: i64) -> bool 
        ir.ops[call].a != call - pos || ir.ops[call].c != 0 { return false; }
     ir.ops[call].code = IR_ARRAY_CALL;
     ir.ops[call].b = ir.ops[pos].a;
-    ir.ops[pos].code = IR_ARROW_ENV;
+    ir.ops[pos].code = IR_CLOSURE_ENV;
     return true;
 }
 
@@ -1080,7 +1187,7 @@ fn opt_private_arrow(flow: ArgumentFlow&, m: const Model&, ir: IrModule&, f: IrF
         opt_argument_site(ir, f, pos, pos+1, flow);
         return;
     }
-    ir.ops[pos].code = IR_ARROW_ENV;
+    ir.ops[pos].code = IR_CLOSURE_ENV;
 }
 
 // Keep the source string and byte offsets for reads of a private split.
@@ -1615,6 +1722,7 @@ fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool, test_host: bool) {
     }
 
     for site in flow.batches { opt_batch(ir, flow, site); }
+    opt_direct_declarations(ir);
 
     // 2. Compute exact runtime capability bitmask & intern static strings.
     ir.needs = 0;

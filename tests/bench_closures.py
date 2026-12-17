@@ -8,7 +8,7 @@ import tempfile
 
 from test_gc_loops import SCRIPTW, WASI
 
-PROGRAM = """\
+REFLECTION = """\
 "use strict";
 function run(count) {
     let sum = 0, last;
@@ -21,6 +21,26 @@ function run(count) {
     }
     return sum + last(2);
 }
+"""
+
+DIRECT = """\
+"use strict";
+function apply(seed, step) {
+    function add(x) { return x + seed + step; }
+    function sub(x) { return x - seed - step; }
+    function advance() { seed += step; }
+    function combine(x) { return add(x) + sub(x); }
+    advance();
+    return combine(1) + add(2);
+}
+function run(count) {
+    let sum = 0;
+    for (let i = 0; i < count; ++i) sum += apply(i, 2);
+    return sum;
+}
+"""
+
+TIMER = """\
 print(run(10000));
 const start = Date.now();
 const result = run(250000);
@@ -38,15 +58,21 @@ def measure(command):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--previous", required=True, type=Path)
+    parser.add_argument("--intermediate", type=Path)
+    parser.add_argument("--direct", action="store_true", help="Exercise nested call-only declarations")
     parser.add_argument("--trials", default=24, type=int)
     parser.add_argument("--json", required=True, type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         src = Path(tmp) / "micro.js"
-        src.write_text(PROGRAM)
+        src.write_text((DIRECT if args.direct else REFLECTION) + TIMER)
         expected, _ = measure(["node", "-e", "globalThis.print=console.log; require(process.argv[1])", src])
         commands = {"native": {}, "node": {}}
-        for name, compiler in [("base", args.previous), ("current", SCRIPTW)]:
+        compilers = {"base": args.previous}
+        if args.intermediate:
+            compilers["intermediate"] = args.intermediate
+        compilers["current"] = SCRIPTW
+        for name, compiler in compilers.items():
             exe = Path(tmp) / name
             wasm = exe.with_suffix(".wasm")
             subprocess.run([compiler, "precompile", src, "-o", exe], check=True)
@@ -58,7 +84,12 @@ def main():
             trials = []
             for i in range(args.trials):
                 trial = {}
-                for name in (reversed(builds) if i % 2 else builds):
+                order = list(builds)
+                shift = i % len(order)
+                order = order[shift:] + order[:shift]
+                if len(order) == 3 and i % 2:
+                    order.reverse()
+                for name in order:
                     actual, elapsed = measure(builds[name])
                     if actual != expected:
                         raise AssertionError((host, name, actual, expected))

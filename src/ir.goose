@@ -177,7 +177,7 @@ const CALL_BORROW: i64 = 2; // 2..5, record argument 0..3
 const CALL_BORROW_ARROW: i64 = 6; // 6..9, arrow argument 0..3
 const IR_BORROW_ARROW: i64 = 196; // same operands as IR_CLOSURE, private to a guarded call
 const IR_CALL: i64 = 106;       // a = argc, b = target hint, c = 1 for tail position or a CALL_* mode; stack: [callee, this_val, arg0..argN-1] -> [res]
-const IR_ARROW_ENV: i64 = 193; // a = arrow fid, produces just the private environment
+const IR_CLOSURE_ENV: i64 = 193; // a = function id, produces only the private environment
 const IR_CALL_DIRECT: i64 = 194; // IR_CALL with a proven environment and exact fid in b
 const IR_ARRAY_CALL: i64 = 195; // guarded method call with callback environment, b = arrow fid
 const IR_CALL_SPREAD: i64 = 107;// stack: [callee, this_val, args_arr] -> [res]
@@ -381,7 +381,18 @@ struct IrChunk {
     last: i64 = 0,
 }
 
+// Binding identity survives forwarding through arbitrarily many scopes.
+// These slots belong to lexical functions, never module exports or globals.
+struct IrDeclaration {
+    binding: i64 = 0,
+    owner: i64 = 0,
+    slot: i64 = 0,
+    target: i64 = 0,
+    captured: bool = false,
+}
+
 root struct IrModule {
+    declarations: IrDeclaration[>..] = [],
     chunks: IrChunk[>..] = [],
     number_loops: NumberLoop[>..] = [],
     explain: bool = false,
@@ -603,7 +614,7 @@ fn ir_op_name(code: i64) -> const u8[:] {
     if code == IR_OBJ_REST { return "obj.rest"; }
     if code == IR_CLOSURE { return "closure"; }
     if code == IR_BORROW_ARROW { return "arrow.borrow"; }
-    if code == IR_ARROW_ENV { return "arrow.env"; }
+    if code == IR_CLOSURE_ENV { return "closure.env"; }
     if code == IR_CALL_DIRECT { return "call.direct"; }
     if code == IR_ARRAY_CALL { return "call.array"; }
     if code == IR_CALL { return "call"; }
