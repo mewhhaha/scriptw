@@ -2681,13 +2681,16 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     w_trace_leave(b, rt); w_throw(b, rt.tag_js_exn);
     let target_fidx = if is_fast { rt.js_fast_funcs[fid] } else { rt.js_wasm_funcs[fid] };
     // Certified scalar loops have already published exact byte offsets.
-    if !is_gen && !has_region && b.len >= 16384 {
-        let layout = ArmLayout {
-            fid: fid, target: target_fidx, params: param_count, i64_base: i64_base,
-            roots: js_loc_base, floats: F0, total: F0+1+floats, floor: floor,
-        };
+    if !is_gen && !has_region {
         let arms = rt.outlines.len;
-        outline_returns(wm, rt, layout, b, spills[..]);
+        if b.len >= 16384 {
+            let layout = ArmLayout {
+                fid: fid, target: target_fidx, params: param_count, i64_base: i64_base,
+                roots: js_loc_base, floats: F0, total: F0+1+floats, floor: floor,
+            };
+            outline_returns(wm, rt, layout, b, spills[..]);
+        }
+        // Repeated checkpoints duplicate root saves even in small bodies.
         // Outlining replaces byte ranges and generates its own compact spills.
         if arms == rt.outlines.len && spills.len > 1 {
             gc_trim_spills(b, rt, floor, js_loc_base, f.local_count, spills[..]);

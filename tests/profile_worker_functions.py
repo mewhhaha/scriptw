@@ -118,6 +118,10 @@ def counters(dest, workerd, chunks, expected, paths, targets, exits, sites):
         indices = {i for mod, i in targets if mod == name}
         if indices:
             instrument(path, indices, exits, sites)
+    return read_counters(dest, workerd, chunks, expected)
+
+
+def read_counters(dest, workerd, chunks, expected):
     host = dest / "host.mjs"
     src = host.read_text()
     for before, after in [

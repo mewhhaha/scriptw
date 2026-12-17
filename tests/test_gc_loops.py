@@ -117,13 +117,13 @@ class LoopCollection(unittest.TestCase):
         # The buffers die before the next checkpoint. The carried object
         # crosses both inner loops and is read only via the outer backedge.
         # Two other objects are used exclusively on exceptional exits.
-        buffers = "\n".join(f"""
+        buffers = [f"""
             const bytes{i} = new Uint8Array(524288);
             bytes{i}[0] = seed + {i};
             total += bytes{i}[0];
             for (let j = 0; j < 30000; ++j) last = {{value: j}};
             total += last.value;
-        """ for i in range(20))
+        """ for i in range(20)]
         source = """
             function work(seed) {
                 let total = 0, last, carried;
@@ -141,8 +141,12 @@ class LoopCollection(unittest.TestCase):
                 finally { print(cleanup.value, total); }
             }
             work(31);
-        """.replace("BUFFERS", buffers)
-        self.assertLess(self.measure(source, native=True), 8 * 1024 * 1024)
+        """
+        # Exercise bodies below and above the 16 KiB outlining threshold.
+        for count in (8, 20):
+            with self.subTest(buffers=count):
+                program = source.replace("BUFFERS", "\n".join(buffers[:count]))
+                self.assertLess(self.measure(program, native=True), 8 * 1024 * 1024)
 
     def test_implicit_allocation(self):
         for name, setup, body in [
