@@ -132,14 +132,18 @@ def compare(args, directory, name, src, oracle, batches):
     ref = split(run(launcher, commands["node"])[1], batches)[1]
     if oracle is not None and oracle != ref:
         raise ValueError("Node differs from pinned manifest for " + name)
+    engines = ENGINES if not args.baseline_cli else ("node", "baseline", "scriptw", "porffor")
     row = dict(name=name, batches=batches, source=digest(js.read_bytes()), stdout=digest(ref),
-               engines={k:dict(samples=[], wall_ms=[], rss_kib=[]) for k in ENGINES})
-    for key in ("scriptw", "porffor"):
+               engines={k:dict(samples=[], wall_ms=[], rss_kib=[]) for k in engines})
+    for key in engines:
+        if key == "node":
+            continue
         stats = row["engines"][key]
         dest = directory / key
         dest.unlink(missing_ok=True)
-        cmd = ([args.cli, "precompile", js, "-o", dest] if key=="scriptw" else
-               [args.porf, "native", "-j1", "-O3", peer, "-o", dest])
+        cli = args.baseline_cli if key == "baseline" else args.cli
+        cmd = ([args.porf, "native", "-j1", "-O3", peer, "-o", dest] if key == "porffor" else
+               [cli, "precompile", js, "-o", dest])
         try:
             stats["build_ms"], _, stats["build_rss_kib"] = run(launcher, cmd)
             stats.update(native_bytes=dest.stat().st_size, sha256=digest(dest.read_bytes()))
@@ -156,9 +160,9 @@ def compare(args, directory, name, src, oracle, batches):
                 row["counter_error"] = str(error)[:250]
     rounds = args.rounds or (9 if batches else 15 if name.startswith("edge-") else 7)
     for i in range(-2, rounds):
-        k = i % 3
-        order = ENGINES[k:]+ENGINES[:k]
-        for engine in reversed(order) if i//3 % 2 else order:
+        cycle, k = divmod(i, len(engines))
+        order = engines[k:]+engines[:k]
+        for engine in reversed(order) if cycle % 2 else order:
             if engine not in commands:
                 continue
             stats = row["engines"][engine]
@@ -182,6 +186,7 @@ def compare(args, directory, name, src, oracle, batches):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", type=Path, default=ROOT/"build/bin/scriptw")
+    parser.add_argument("--baseline-cli", type=Path, help="rotate a second Scriptw build through the same trials")
     parser.add_argument("--node", required=True, type=Path)
     parser.add_argument("--porf", required=True, type=Path)
     parser.add_argument("--out", type=Path, required=True)
@@ -199,6 +204,8 @@ def main():
         tools[key] = dict(version=sp.check_output([path, "--version"], text=True).splitlines()[0],
                           sha256=digest(path.read_bytes()))
     tools["scriptw"] = dict(sha256=digest((args.cli.parent.parent/"scriptw-compiler").read_bytes()))
+    if args.baseline_cli:
+        tools["baseline"] = dict(sha256=digest((args.baseline_cli.parent.parent/"scriptw-compiler").read_bytes()))
     toolchain = dict(line.split("=", 1) for line in (args.cli.parent.parent/"toolchain.env").read_text().splitlines() if "=" in line)
     tools["wtime-aot"] = dict(sha256=digest(Path(toolchain["WTIME_AOT_BIN"]).read_bytes()),backend=toolchain["AOT_BACKEND"])
     data = dict(cpu=next(iter(os.sched_getaffinity(0))), kernel=platform.release(),

@@ -7,6 +7,7 @@ from pathlib import Path
 from statistics import geometric_mean, median
 
 ASSETS = Path(__file__).resolve().parents[1] / "docs/benchmarks/2026-12-16"
+WARM = ASSETS.with_name("2026-12-17")
 SERIES = {
     "scriptw": ("Scriptw WASI", "#33efbc"),
     "porffor": ("Porffor α28", "#ff7889"),
@@ -15,7 +16,7 @@ SERIES = {
 }
 
 
-def chart(name, title, caption, date, rows, series=SERIES):
+def chart(name, title, caption, date, rows, series=SERIES, directory=ASSETS):
     """Draw zero-based horizontal bars on a common linear scale within each file."""
     width, height = 880, 96 + 42 * len(rows)
     maximum = max(value for _, value, _ in rows)
@@ -41,7 +42,7 @@ def chart(name, title, caption, date, rows, series=SERIES):
             f'<text x="854" y="{y + 17}" text-anchor="end" font-size="18" font-weight="bold">{label}</text>',
         ])
     svg.extend(["</g>", "</svg>", ""])
-    (ASSETS / f"{name}.svg").write_text("\n".join(svg))
+    (directory / f"{name}.svg").write_text("\n".join(svg))
 
 
 def render(data):
@@ -77,7 +78,7 @@ def render(data):
           date, size)
 
 
-def render_react(data):
+def render_react(data, directory=ASSETS):
     rows, series = [], {}
     count = data["rounds"] * len(data["trials_ns"])
     for route, label in (("/projects/runtime.rsc", "Flight"), ("/projects/runtime", "HTML")):
@@ -91,10 +92,58 @@ def render_react(data):
             rows.append((key, ms, f"{ms:.2f} ms"))
     chart("react", "React Server Components",
           f"Median warm render · {count} requests per route and host · Lower is faster",
-          data["date"], rows, series)
+          data["date"], rows, series, directory)
+
+
+def render_handlers(data):
+    labels = {"json-api": "JSON API", "router": "Router", "query": "Query",
+              "middleware": "Middleware", "html": "HTML", "nested-result": "Nested result"}
+    engines = {"scriptw": "Scriptw", "node": "Node 26", "porffor": "Porffor"}
+    rows = {}
+    for case in data["handlers"]["cases"]:
+        label = labels[case["name"].removeprefix("warm-edge-")]
+        for key in engines:
+            result = case["engines"][key]
+            if "mismatch" in result or "unsupported" in result or len(result["samples"]) != data["rounds"]:
+                raise ValueError(f"Incomplete {key} results for {label}")
+            rows.setdefault(label, {})[key] = median(result["samples"])
+    if len(rows) != len(labels):
+        raise ValueError("Missing warm workloads")
+    maximum = max(max(row.values()) for row in rows.values())
+    desc = ". ".join(label + " " + ", ".join(f"{engines[k]} {v:.1f}" for k, v in row.items())
+                     for label, row in rows.items())
+    svg = [
+        '<svg xmlns="http://www.w3.org/2000/svg" width="880" height="448" viewBox="0 0 880 448" '
+        'role="img" aria-labelledby="title desc">',
+        '<title id="title">Warm edge handlers</title>',
+        f'<desc id="desc">Median microseconds per batch. {escape(desc)}.</desc>',
+        '<rect width="880" height="448" rx="16" fill="#101629"/>',
+        '<g font-family="DejaVu Sans, sans-serif" fill="#f7f9ff">',
+        '<text x="26" y="37" font-size="24" font-weight="bold">Warm edge handlers</text>',
+        f'<text x="854" y="35" text-anchor="end" font-size="15" fill="#c1cce4">{data["date"]}</text>',
+        '<text x="26" y="68" font-size="16" fill="#c1cce4">Median µs per batch · Lower is faster</text>',
+    ]
+    for i, (key, name) in enumerate(engines.items()):
+        x, color = 646 + 104 * i, SERIES[key][1]
+        svg.append(f'<text x="{x}" y="68" text-anchor="end" font-size="17" fill="{color}">{name}</text>')
+        for j, (label, row) in enumerate(rows.items()):
+            y = 90 + j * 58
+            if i == 0:
+                svg.append(f'<text x="26" y="{y + 23}" font-size="18">{label}</text>')
+                svg.append(f'<rect x="176" y="{y}" width="380" height="36" rx="4" fill="#252e46"/>')
+            value = row[key]
+            svg.append(f'<rect x="176" y="{y + i * 13}" width="{380 * value / maximum:.3f}" '
+                       f'height="10" rx="2" fill="{color}"/>')
+            svg.append(f'<text x="{x}" y="{y + 23}" text-anchor="end" font-size="18" '
+                       f'font-weight="bold" fill="{color}">{value:.1f}</text>')
+    (WARM / "warm.svg").write_text("\n".join(svg + ["</g>", "</svg>", ""]))
 
 
 if __name__ == "__main__":
     with lzma.open(ASSETS / "comparison.json.xz") as source:
         render(json.load(source))
     render_react(json.loads((ASSETS / "react.json").read_text()))
+    with lzma.open(WARM / "warm.json.xz") as source:
+        latest = json.load(source)
+    render_handlers(latest)
+    render_react(latest["react"], WARM)

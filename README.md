@@ -26,17 +26,19 @@ Across six apps, Scriptw used 189 kB less than Porffor as built and 54 kB less t
 
 ### Warm edge handlers
 
-[Repeated batches](docs/benchmarks/2026-12-17/handlers.md) favored Scriptw over both engines on JSON API, query and HTML. Node led on routing and middleware. The nested response was too close to call against Node.
+![Median microseconds per warm batch for Scriptw, Node 26 and Porffor across six edge handlers](docs/benchmarks/2026-12-17/warm.svg)
+
+Scriptw led Porffor on all six handlers and Node on JSON API, query and HTML. Node led on routing and middleware. The nested response was too close to call against Node. [Timings, allocations and confidence intervals](docs/benchmarks/2026-12-17/handlers.md)
 
 ### React Server Components
 
 We ran the same production build of a React Router storefront on a reused Scriptw instance and in Node 26. The Flight route returns the component data for a product page. The HTML route renders the page and embeds the Flight data for hydration.
 
-![Warm median renders for Scriptw and Node respectively, 2.30 and 0.63 ms for Flight, 10.12 and 2.47 ms for HTML](docs/benchmarks/2026-12-17/react.svg)
+![Warm median renders for Scriptw and Node respectively, 1.51 and 0.45 ms for Flight, 6.30 and 1.84 ms for HTML](docs/benchmarks/2026-12-17/react.svg)
 
 Node was faster on both routes. In a separate [load test](CONTRIBUTING.md#react-server-components-2026-12-16) with four requests outstanding, one serial Scriptw instance served **134–176 requests per second**. Both tests used in-memory storage and excluded network time.
 
-Scriptw precompiled the 490 kB worker bundle and DD web APIs into an **11.67 MB** native library in **1.38 s**. [Build sizes, p95 latency and reproduction steps](docs/benchmarks/2026-12-17/handlers.md#react-server-components)
+Scriptw precompiled the 490 kB worker bundle and DD web APIs into an **11.67 MB** native library in **0.99 s**. [Build sizes, p95 latency and reproduction steps](docs/benchmarks/2026-12-17/handlers.md#react-server-components)
 
 ## Embedding Scriptw in a workerd-like server
 
