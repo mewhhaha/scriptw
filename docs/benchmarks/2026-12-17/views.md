@@ -4,6 +4,8 @@
 
 ![Median CPU per replay and median allocation calls per HTML response](views.svg)
 
+The [normalization and BOM profile](normalization.md) measures the two checks that remain before decoding.
+
 ## Profile
 
 The [strict UTF-8 investigation](strict.md) found six fatal decodes per HTML response. This experiment targets the ordinary replacement decoder used by both Flight and HTML. In 20 measured pairs, each HTML response made **142 calls** totaling 134,834–134,858 bytes. Of those calls, 89 had at most 64 bytes, 108 had an address unaligned to eight bytes, and three contained non-ASCII text. None took the malformed-input recovery path. Flight used the ordinary decoder once per response.

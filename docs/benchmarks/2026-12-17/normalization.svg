@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="422" viewBox="0 0 920 422" role="img" aria-labelledby="t d">
+<title id="t">Cost of normalization and BOM detection in the original DD adapter</title>
+<desc id="d">Paired CPU reduction in a single Wasm instance replaying 142 BOM-free decodes. Each host compares omitting repeat normalization, BOM detection and both.</desc>
+<rect width="920" height="422" rx="18" fill="#101629"/><g fill="#f7f9ff" font-family="DejaVu Sans,sans-serif">
+<text x="24.00" y="37" fill="#f7f9ff" font-size="24">How much CPU did each check cost?</text>
+<text x="24.00" y="65" fill="#c1cce4" font-size="16">CPU saved when omitted   ·   142 BOM-free inputs   ·   Original adapter   ·   One Wasm instance</text>
+<rect x="24" y="86" width="17.00" height="17" rx="4" fill="#fa819b"/>
+<text x="49.00" y="101" fill="#f7f9ff" font-size="16">Repeat normalization</text>
+<rect x="340" y="86" width="17.00" height="17" rx="4" fill="#ffc338"/>
+<text x="365.00" y="101" fill="#f7f9ff" font-size="16">BOM detection</text>
+<rect x="624" y="86" width="17.00" height="17" rx="4" fill="#3eefc4"/>
+<text x="649.00" y="101" fill="#f7f9ff" font-size="16">Both checks</text>
+<text x="24.00" y="187" fill="#f7f9ff" font-size="18">workerd</text>
+<rect x="188" y="132" width="124.45" height="26" rx="4" fill="#fa819b"/>
+<text x="324.45" y="151" fill="#f7f9ff" font-size="16">3.32%</text>
+<rect x="188" y="169" width="143.06" height="26" rx="4" fill="#ffc338"/>
+<text x="343.06" y="188" fill="#f7f9ff" font-size="16">3.81%</text>
+<rect x="188" y="206" width="263.52" height="26" rx="4" fill="#3eefc4"/>
+<text x="463.52" y="225" fill="#f7f9ff" font-size="16">7.03%</text>
+<text x="24.00" y="325" fill="#f7f9ff" font-size="18">Native x64</text>
+<rect x="188" y="270" width="265.45" height="26" rx="4" fill="#fa819b"/>
+<text x="465.45" y="289" fill="#f7f9ff" font-size="16">7.08%</text>
+<rect x="188" y="307" width="227.08" height="26" rx="4" fill="#ffc338"/>
+<text x="427.08" y="326" fill="#f7f9ff" font-size="16">6.06%</text>
+<rect x="188" y="344" width="565.47" height="26" rx="4" fill="#3eefc4"/>
+<text x="765.47" y="363" fill="#f7f9ff" font-size="16">15.08%</text>
+</g></svg>

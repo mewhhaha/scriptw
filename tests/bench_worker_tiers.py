@@ -1,15 +1,16 @@
 """Measure the cost and payback of Wasm tiering in the split React Router Worker."""
 import argparse
-from contextlib import ExitStack, closing
-from datetime import datetime, timezone
 import json
 import os
-from pathlib import Path
 import platform
 import re
 import tempfile
+from contextlib import ExitStack, closing
+from datetime import datetime, timezone
+from pathlib import Path
 
 from bench_split_worker import build, reference_requests, response_steps, sha, trial
+from profile_decoder_inputs import variant as decoder_variant
 from profile_worker_functions import body_sizes, trace_rows
 from test_react import FIXTURES, ROOT, ROUTES, SCRIPTW, run
 
@@ -29,6 +30,14 @@ def decoder_sources(work, sources, adapter, hook):
     patched = work / "strict_dd_web_runtime.js"
     patched.write_text(runtime.replace(anchor, "    " + hook + "\n" + anchor))
     return [sources[0], adapter, *sources[1:-1], patched]
+
+
+def input_sources(work, sources, adapter, mode):
+    if adapter == "view":
+        sources = view_sources(work, sources)
+    elif adapter == "range":
+        sources = [FIXTURES / "utf8-range.mjs", *sources[1:]]
+    return decoder_variant(work, sources, mode)
 
 
 def strict_sources(work, sources, *, enabled=None):
@@ -158,8 +167,15 @@ def measure(args, work):
         if (args.utf8_view and key == "split") or (args.utf8_range and key == "intermediate"):
             preloads = view_sources(work, preloads)
             report["inputs"].update({s.name: sha(s) for s in preloads})
+        if args.decoder_inputs:
+            preloads = input_sources(work, sources, args.decoder_inputs, key)
+            report["inputs"].update({s.name: sha(s) for s in preloads})
         files = build(work, key, compiler, preloads)
         report["builds"][key] = dict(version=run(compiler, "version").decode().strip(), files=files)
+        if args.decoder_inputs:
+            report["builds"][key]["adapter"] = args.decoder_inputs
+            report["builds"][key]["diagnostic"] = {"previous": "original", "intermediate": "normalize once",
+                                                   "split": "omit BOM check"}[key]
         if args.utf8_view or args.utf8_range:
             report["builds"][key]["utf8_view"] = FIXTURES / "utf8-view.mjs" in preloads
             report["builds"][key]["utf8_range"] = FIXTURES / "utf8-range.mjs" in preloads
@@ -220,6 +236,8 @@ def main():
     parser.add_argument("--previous", type=Path, help="Second split compiler for matched trials")
     parser.add_argument("--intermediate", type=Path, help="Additional split compiler for an isolated change")
     hooks = parser.add_mutually_exclusive_group()
+    hooks.add_argument("--decoder-inputs", choices=["original", "view", "range"],
+                       help="Diagnostic only: compare single normalization and skipping BOM detection on BOM-free data")
     hooks.add_argument("--utf8-range", action="store_true",
                        help="Use buffer ranges on split and pass views directly on intermediate")
     hooks.add_argument("--utf8-view", action="store_true",
@@ -244,6 +262,10 @@ def main():
     parser.add_argument("--trials", type=int, default=12)
     parser.add_argument("--json", type=Path, required=True)
     args = parser.parse_args()
+    if args.decoder_inputs:
+        if args.previous or args.intermediate:
+            parser.error("--decoder-inputs uses one compiler for all variants")
+        args.previous = args.intermediate = args.compiler
     if args.strict_control:
         if not args.strict_utf8 or args.previous or args.intermediate:
             parser.error("--strict-control requires --strict-utf8 and a single compiler")
