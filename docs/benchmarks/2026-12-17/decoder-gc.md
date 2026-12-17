@@ -32,7 +32,7 @@ The [native x64 test](decoder-gc-native.json.xz) used 36 rotating batches of 100
 
 ## What to try next
 
-A low-cost next experiment is to count temporary array growth and bulk character conversion in the 4,096-byte copy loop. It could identify work that matters more than the guard. A longer project could compile a guarded bulk byte-to-string operation for verified typed arrays, avoiding the temporary array and argument expansion. That needs a fallback for replaced builtins, detached buffers and observable calls. Neither proposal has a measured speedup.
+The [follow-up benchmark](bulk.md) replaced the temporary arrays with typed views and measured guarded bulk conversion in Wasm. It kept the GC checks unchanged.
 
 ## Reproduction
 
