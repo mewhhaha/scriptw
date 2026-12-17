@@ -1,6 +1,6 @@
 # Warm React Worker hotspots
 
-**The largest verified opportunity was the Flight row parser’s byte search during HTML rendering.** Direct Wasm byte loads reduced warm HTML process CPU by 5.93% and full-session CPU by 3.54%. The next targets are property access and garbage collection.
+**The largest verified opportunity was the Flight row parser’s byte search during HTML rendering.** Direct Wasm byte loads reduced warm HTML process CPU by 5.93% and full-session CPU by 3.54%. Follow-ups measured [property access](byte-length.md) and [allocation and garbage collection](render-gc.md).
 
 ![Exclusive shares of warm Wasm samples after the byte scan change](render.svg)
 

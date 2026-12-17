@@ -158,6 +158,58 @@ def sample(dest, exe, expected, warm, blocks, interval, symbols):
     return result
 
 
+def split_gc_phases(path, collect, symbols):
+    """Expose indexing and sweeping separately to the sampling profiler."""
+    wat = run("wasm2wat", path).decode()
+    start = wat.index(f"  (func (;{collect};)")
+    end = wat.index("\n  (", start)
+    body = wat[start:end]
+    # The embedded collector indexes after clearing caches, traces from
+    # roots, then resets the bins before sweeping. Keep its local numbering.
+    a = re.search(
+        r"^    global.get \d+\n    local.tee 3\n    global.set \d+", body, re.MULTILINE
+    ).start()
+    b = re.search(r"^    global.get \d+\n    if ", body[a:], re.MULTILINE).start() + a
+    i = re.search(
+        r"^    i32.const \d+\n    i32.const 0\n    i32.const \d+\n    memory.fill\n    local.get 11",
+        body,
+        re.MULTILINE,
+    ).start()
+    j = (
+        re.search(
+            r"^    i32.const 0\n    global.set \d+\n    block \(result i64",
+            body[i:],
+            re.MULTILINE,
+        ).start()
+        + i
+    )
+    last = max(int(k) for k in re.findall(r"^  \(func \(;(\d+);", wat, re.MULTILINE))
+    # Index returns the initial live end. Sweep takes live end and trace base.
+    helpers = (
+        "(func $gc_index (result i32) (local i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i64)\n"
+        + body[a:b]
+        + " local.get 5)\n"
+    )
+    helpers += (
+        "(func $gc_sweep (param i32 i32) (local i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i64) local.get 0 local.set 5 local.get 1 local.set 11\n"
+        + body[i:j]
+        + ")\n"
+    )
+    symbols[f"app#{last + 1}"] = "gc_index"
+    symbols[f"app#{last + 2}"] = "gc_sweep"
+    body = (
+        body[:a]
+        + "    call $gc_index local.set 5\n"
+        + body[b:i]
+        + "    local.get 5 local.get 11 call $gc_sweep\n"
+        + body[j:]
+    )
+    wat = wat[:start] + body + wat[end:]
+    out = path.with_suffix(".wat")
+    out.write_text(wat[: wat.rindex(")")] + helpers + ")")
+    run("wat2wasm", out, "-o", path)
+
+
 def profile(args, work):
     dd = args.dd.resolve()
     exe = args.workerd.resolve()
@@ -181,6 +233,8 @@ def profile(args, work):
     dest = work / "split"
     paths = {f.stem: f for f in dest.rglob("*.wasm")}
     symbols = labels(runtime, names, body_sizes(paths))
+    if args.gc_phases:
+        split_gc_phases(paths["app"], runtime["symbols"]["gc_collect"], symbols)
     runs = []
     warm = list(ROUTES) * args.warmups
     for trial, interval in enumerate(args.intervals):
@@ -217,6 +271,11 @@ if __name__ == "__main__":
     parser.add_argument("--compiler", type=Path, default=SCRIPTW)
     parser.add_argument("--workerd", type=Path, required=True)
     parser.add_argument("--dd", type=Path, required=True)
+    parser.add_argument(
+        "--gc-phases",
+        action="store_true",
+        help="Sample GC index and sweep helpers separately in a temporary module",
+    )
     parser.add_argument("--warmups", type=int, default=80)
     parser.add_argument("--requests", type=int, default=300)
     parser.add_argument("--intervals", type=int, nargs="+", default=[93, 137, 211])

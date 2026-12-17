@@ -1686,6 +1686,14 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         } else if c == IR_NEW_ARR {
             if op.b > 0 {
                 cg_batch_start(b, rt, op, S0);
+            } else if op.b < 0 {
+                // Tagged non-numbers are NaNs. Saturating conversion never
+                // coerces objects, and excessive estimates use normal growth.
+                w_local_get(b, js_loc_base + op.c); w_f64_reinterpret_i64(b);
+                w_local_get(b, js_loc_base - 1 - op.b); w_f64_reinterpret_i64(b);
+                w_f64_sub(b); w_i32_trunc_sat_f64_u(b); w_local_tee(b, S0);
+                w_i32_const(b, 0); w_local_get(b, S0); w_i32_const(b, 4096); w_i32_le_u(b); w_select(b);
+                w_call(b, rt.fn_new_arr);
             } else if op.c > 0 {
                 let input = js_loc_base + op.c-1;
                 w_block(b, WT_I32); w_block(b, WT_VOID);

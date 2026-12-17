@@ -1551,6 +1551,35 @@ fn opt_private_values(flow: ArgumentFlow&, m: const Model&, ir: IrModule&, fid: 
     }
 }
 
+// For a fresh array followed by a counted copy, reserve the estimated
+// trip count. This is only a capacity hint. Reads, push and the loop
+// condition still run even if a getter changes the bounds or the array.
+fn opt_copy_capacity(ir: IrModule&, pos: i64, end: i64) {
+    let op = ir.ops[pos];
+    if op.a != 0 || op.b != 0 || op.c != 0 { return; }
+    let pattern: i64[32] = [
+        IR_LOCAL_SET, IR_LOCAL_GET, IR_LOCAL_SET, IR_BLOCK, IR_LOOP,
+        IR_LOCAL_GET, IR_LOCAL_GET, IR_LT, IR_NOT, IR_TO_BOOL, IR_BR_IF, IR_BLOCK,
+        IR_LOCAL_GET, IR_LOCAL_TEE, IR_PROP_GET, IR_LOCAL_GET, IR_LOCAL_GET,
+        IR_LOCAL_GET, IR_ELEM_GET, IR_CALL, IR_POP, IR_END,
+        IR_LOCAL_GET, IR_TO_NUM, IR_LOCAL_TEE, IR_INC_VAL, IR_LOCAL_TEE,
+        IR_LOCAL_SET, IR_LOCAL_GET, IR_POP, IR_BR, IR_END];
+    var matches: i64[32] = [0; 32];
+    var p = pos + 1;
+    for i in pattern.len {
+        if p >= end || ir.ops[p].code != pattern[i] { return; }
+        matches[i] = p;
+        p = opt_after_read(ir, p, end);
+    }
+    let index = ir.ops[matches[2]].a;
+    let call = ir.ops[matches[19]];
+    if call.c != CALL_PUSH || call.a != 1 || ir.ops[matches[0]].a != ir.ops[matches[12]].a ||
+       ir.ops[matches[5]].a != index || ir.ops[matches[17]].a != index ||
+       ir.ops[matches[22]].a != index || ir.ops[matches[27]].a != index { return; }
+    ir.ops[pos].b = -1 - ir.ops[matches[1]].a;
+    ir.ops[pos].c = ir.ops[matches[6]].a;
+}
+
 // A loop may allocate even after all its literal objects disappear. Prove
 // the cheap case instead: arithmetic on numbers, booleans and nullish
 // primitives cannot concatenate strings, produce BigInts or invoke user code.
@@ -1880,6 +1909,9 @@ fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool, test_host: bool) {
             for j in f.ops_len {
                 let pos = f.ops_start + j;
                 let op = ir.ops[pos];
+                if op.code == IR_NEW_ARR && (f.flags & (FN_GEN | FN_ASYNC)) == 0 {
+                    opt_copy_capacity(ir, pos, f.ops_start + f.ops_len);
+                }
                 if op.code == IR_LOOP && op.c > 0 {
                     var p = ir.number_loops[op.c - 1];
                     opt_number_loop(ir, f, pos, p);

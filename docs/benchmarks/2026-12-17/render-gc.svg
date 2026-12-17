@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="404" viewBox="0 0 920 404" role="img" aria-labelledby="t d">
+<title id="t">Array allocation per HTML response</title>
+<desc id="d">Reserving array capacity increases initial allocation but removes much of the later growth. Combined requests drop from 669,059 to 490,147 bytes.</desc>
+<rect width="920" height="404" rx="18" fill="#101629"/><g fill="#f7f9ff" font-family="DejaVu Sans,sans-serif">
+<text x="28" y="45" font-size="25" font-weight="bold">Array allocations per HTML response</text>
+<text x="28" y="76" font-size="16" fill="#bfcde5">Mean requested bytes   ·   160 HTML responses per build</text>
+<rect x="531" y="61" width="17.00" height="17" rx="4" fill="#ffbb39"/>
+<text x="557" y="76" font-size="16" >Baseline</text>
+<rect x="679" y="61" width="17.00" height="17" rx="4" fill="#24e6c6"/>
+<text x="705" y="76" font-size="16" >Capacity hint</text>
+<text x="28" y="146" font-size="17" >Initial storage</text>
+<rect x="189" y="112" width="247.08" height="23" rx="4" fill="#ffbb39"/>
+<text x="861" y="130" font-size="17" text-anchor="end" font-weight="bold">307,846 B</text>
+<rect x="189" y="143" width="357.04" height="23" rx="4" fill="#24e6c6"/>
+<text x="861" y="161" font-size="17" text-anchor="end" font-weight="bold">444,838 B</text>
+<text x="28" y="238" font-size="17" >Later growth</text>
+<rect x="189" y="204" width="289.92" height="23" rx="4" fill="#ffbb39"/>
+<text x="861" y="222" font-size="17" text-anchor="end" font-weight="bold">361,212 B</text>
+<rect x="189" y="235" width="36.37" height="23" rx="4" fill="#24e6c6"/>
+<text x="861" y="253" font-size="17" text-anchor="end" font-weight="bold">45,308 B</text>
+<text x="28" y="330" font-size="17" >Combined</text>
+<rect x="189" y="296" width="537.00" height="23" rx="4" fill="#ffbb39"/>
+<text x="861" y="314" font-size="17" text-anchor="end" font-weight="bold">669,059 B</text>
+<rect x="189" y="327" width="393.40" height="23" rx="4" fill="#24e6c6"/>
+<text x="861" y="345" font-size="17" text-anchor="end" font-weight="bold">490,147 B</text>
+</g></svg>

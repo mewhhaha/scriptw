@@ -95,6 +95,7 @@ const IR_NEW_OBJ: i64 = 80;     // a = capacity (negative for a borrowed argumen
 const IR_TEMPLATE: i64 = 150; // a = cooked/raw atom pairs, b = segment count, c = cache upvalue + 1 or 0 for static
 // a = capacity hint, b = batch plan + 1, c = private input local + 1
 // for a result capacity hint. Zero denotes an absent batch operand.
+// For a counted copy, negative b encodes -(start local + 1) and c is the end local.
 const IR_NEW_ARR: i64 = 81;
 const IR_ARR_PUSH: i64 = 82;    // [arr, val] -> [arr]
 const IR_ARR_HOLE: i64 = 83;    // [arr] -> [arr]
@@ -676,12 +677,15 @@ fn ir_dump(m: const Model&, ir: const IrModule&, out: u8[>..]&) {
             if op.code == IR_UPVAL_GET && ir.capture_modes[f.upval_start+op.a] != CAP_CELL { out.append("capture.get"); }
             else if op.code == IR_NEW_OBJ && op.a < 0 { out.append("record.borrow"); }
             else if op.code == IR_CALL && op.c <= CALL_BATCH { out.append("call.batch"); }
+            else if op.code == IR_NEW_ARR && op.b < 0 { out.append("new_arr.range"); }
             else if op.code == IR_NEW_ARR && op.b > 0 { out.append("batch.start"); }
             else if op.code == IR_CALL && op.c == CALL_LINK { out.append("batch.append"); }
             else if op.code == IR_CALL && op.c == CALL_PUSH { out.append("call.push"); }
             else if op.code == IR_CALL && op.c == CALL_STRINGIFY { out.append("call.stringify"); }
             else { out.append(ir_op_name(op.code)); }
-            if op.code == IR_NUM {
+            if op.code == IR_NEW_ARR && op.b < 0 {
+                format(out, " ", -op.b-1, " ", op.c);
+            } else if op.code == IR_NUM {
                 format(out, " ", op.num);
             } else if op.a >= PRIVATE_KEY && (op.code == IR_STR || op.code == IR_PROP_GET || op.code == IR_PROP_SET || op.code == IR_DEF_PROP) {
                 format(out, if (op.a & 1) != 0 { " private.upval " } else { " private.local " }, (op.a & (PRIVATE_KEY - 1)) >> 1, " index ", op.a >> 33);

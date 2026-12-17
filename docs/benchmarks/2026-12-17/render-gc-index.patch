@@ -1,0 +1,39 @@
+diff --git a/src/rt_gc.goose b/src/rt_gc.goose
+index fac337c8c..9698d40e7 100644
+--- a/src/rt_gc.goose
++++ b/src/rt_gc.goose
+@@ -342,7 +342,9 @@ fn gc_index(b: u8[>..]&, rt: const RtPlan&) {
+     // Use scratch space at the heap end until sweeping. Nothing allocates
+     // during indexing or tracing and each entry is written before use.
+     // Track these bytes so a later WASI allocation will clear them.
+-    w_local_get(b, 3); gc_base(b, rt); w_i32_sub(b); w_i32_const(b, 255); w_i32_add(b);
++    w_local_get(b, 3); gc_base(b, rt); w_i32_sub(b);
++    // Include one provisional slot beyond the last region.
++    w_i32_const(b, 511); w_i32_add(b);
+     w_i32_const(b, 8); w_i32_shr_u(b); w_i32_const(b, 2); w_i32_shl(b);
+     w_local_get(b, 3); w_i32_add(b); w_local_tee(b, 1);
+     w_local_get(b, 3); w_i32_lt_u(b); w_if(b, WT_VOID); w_unreachable(b); w_end(b);
+@@ -380,12 +382,17 @@ fn gc_index(b: u8[>..]&, rt: const RtPlan&) {
+                 w_end(b);
+             w_end(b);
+         w_end(b);
+-        w_block(b, WT_VOID); w_loop(b, WT_VOID);
+-            w_local_get(b, 2); w_local_get(b, 1); w_i32_ge_u(b); w_br_if(b, 1);
+-            w_local_get(b, 3); w_local_get(b, 0); w_i32_store(b, 0);
+-            gc_add(b, 3, 4); w_local_set(b, 3);
+-            gc_add(b, 2, 256); w_local_set(b, 2); w_br(b, 0);
+-        w_end(b); w_end(b);
++        // Each block writes the next region boundary, even if it falls
++        // short. Later blocks overwrite a provisional entry until one
++        // covers the boundary. Only multi-region blocks need a backedge.
++        w_local_get(b, 0); w_local_get(b, 2); w_i32_sub(b); w_i32_const(b, 255); w_i32_add(b);
++        w_i32_const(b, -256); w_i32_and(b); w_local_set(b, 4);
++        w_loop(b, WT_VOID);
++            w_local_get(b, 3); w_local_get(b, 4); w_i32_const(b, 6); w_i32_shr_u(b); w_i32_add(b);
++            w_local_get(b, 0); w_i32_store(b, 0);
++            gc_add(b, 4, 256); w_local_tee(b, 4);
++            w_local_get(b, 1); w_local_get(b, 2); w_i32_sub(b); w_i32_lt_u(b); w_br_if(b, 0);
++        w_end(b);
+         w_local_get(b, 1); w_local_set(b, 0); w_br(b, 0);
+     w_end(b); w_end(b);
+     w_i32_const(b, 1); w_global_set(b, rt.g_gc_work);

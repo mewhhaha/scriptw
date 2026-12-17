@@ -5814,6 +5814,34 @@ print(log.join(","));
         False,
     ),
     (
+        "counted_copy_observable_bounds_and_push",
+        """
+function copy(input, start, end) {
+    const out = [];
+    for (let i = start; i < end; i++) out.push(input[i]);
+    return out;
+}
+const bytes = new Uint8Array(5000);
+bytes[15] = 63;
+for (const n of [0, 1, 16, 17, 256, 4096, 4097, Infinity * 0]) {
+    const out = copy(bytes, 14, n + 14);
+    print(out.length, out[1], out[n]);
+}
+let checks = 0;
+const end = {valueOf() { return ++checks <= 3 ? 5 : 0; }};
+print(copy([7, 8, 9], 0, end).join(","), checks);
+const push = Array.prototype.push;
+const input = {get 0() {
+    Array.prototype.push = function(x) { return push.call(this, x * 2); };
+    return 3;
+}, 1: 5};
+const result = copy(input, 0, 2);
+Array.prototype.push = push;
+print(result.join(","), copy(bytes, 7, 3).length);
+""",
+        False,
+    ),
+    (
         "byte_length_live_getter_chain",
         """
 function read(v) { return v.byteLength; }
