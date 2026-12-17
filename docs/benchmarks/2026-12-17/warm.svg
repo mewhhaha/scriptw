@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="880" height="448" viewBox="0 0 880 448" role="img" aria-labelledby="title desc">
 <title id="title">Warm edge handlers</title>
-<desc id="desc">Median microseconds per batch. JSON API Scriptw 109.0, Node 26 167.0, Porffor 146.8. Router Scriptw 61.6, Node 26 73.2, Porffor 86.2. Query Scriptw 264.8, Node 26 269.8, Porffor 246.8. Middleware Scriptw 35.8, Node 26 23.6, Porffor 57.0. HTML Scriptw 270.4, Node 26 954.2, Porffor 825.2. Nested result Scriptw 133.4, Node 26 151.2, Porffor 235.4.</desc>
+<desc id="desc">Median microseconds per batch. JSON API Scriptw 33.4, Node 26 46.0, Porffor 45.6. Router Scriptw 16.4, Node 26 13.2, Porffor 22.4. Query Scriptw 62.4, Node 26 81.6, Porffor 76.2. Middleware Scriptw 10.8, Node 26 8.4, Porffor 18.4. HTML Scriptw 75.0, Node 26 250.8, Porffor 239.4. Nested result Scriptw 51.0, Node 26 52.2, Porffor 82.8.</desc>
 <rect width="880" height="448" rx="16" fill="#101629"/>
 <g font-family="DejaVu Sans, sans-serif" fill="#f7f9ff">
 <text x="26" y="37" font-size="24" font-weight="bold">Warm edge handlers</text>
@@ -9,53 +9,53 @@
 <text x="646" y="68" text-anchor="end" font-size="17" fill="#33efbc">Scriptw</text>
 <text x="26" y="113" font-size="18">JSON API</text>
 <rect x="176" y="90" width="380" height="36" rx="4" fill="#252e46"/>
-<rect x="176" y="90" width="43.408" height="10" rx="2" fill="#33efbc"/>
-<text x="646" y="113" text-anchor="end" font-size="18" font-weight="bold" fill="#33efbc">109.0</text>
+<rect x="176" y="90" width="50.606" height="10" rx="2" fill="#33efbc"/>
+<text x="646" y="113" text-anchor="end" font-size="18" font-weight="bold" fill="#33efbc">33.4</text>
 <text x="26" y="171" font-size="18">Router</text>
 <rect x="176" y="148" width="380" height="36" rx="4" fill="#252e46"/>
-<rect x="176" y="148" width="24.532" height="10" rx="2" fill="#33efbc"/>
-<text x="646" y="171" text-anchor="end" font-size="18" font-weight="bold" fill="#33efbc">61.6</text>
+<rect x="176" y="148" width="24.848" height="10" rx="2" fill="#33efbc"/>
+<text x="646" y="171" text-anchor="end" font-size="18" font-weight="bold" fill="#33efbc">16.4</text>
 <text x="26" y="229" font-size="18">Query</text>
 <rect x="176" y="206" width="380" height="36" rx="4" fill="#252e46"/>
-<rect x="176" y="206" width="105.454" height="10" rx="2" fill="#33efbc"/>
-<text x="646" y="229" text-anchor="end" font-size="18" font-weight="bold" fill="#33efbc">264.8</text>
+<rect x="176" y="206" width="94.545" height="10" rx="2" fill="#33efbc"/>
+<text x="646" y="229" text-anchor="end" font-size="18" font-weight="bold" fill="#33efbc">62.4</text>
 <text x="26" y="287" font-size="18">Middleware</text>
 <rect x="176" y="264" width="380" height="36" rx="4" fill="#252e46"/>
-<rect x="176" y="264" width="14.257" height="10" rx="2" fill="#33efbc"/>
-<text x="646" y="287" text-anchor="end" font-size="18" font-weight="bold" fill="#33efbc">35.8</text>
+<rect x="176" y="264" width="16.364" height="10" rx="2" fill="#33efbc"/>
+<text x="646" y="287" text-anchor="end" font-size="18" font-weight="bold" fill="#33efbc">10.8</text>
 <text x="26" y="345" font-size="18">HTML</text>
 <rect x="176" y="322" width="380" height="36" rx="4" fill="#252e46"/>
-<rect x="176" y="322" width="107.684" height="10" rx="2" fill="#33efbc"/>
-<text x="646" y="345" text-anchor="end" font-size="18" font-weight="bold" fill="#33efbc">270.4</text>
+<rect x="176" y="322" width="113.636" height="10" rx="2" fill="#33efbc"/>
+<text x="646" y="345" text-anchor="end" font-size="18" font-weight="bold" fill="#33efbc">75.0</text>
 <text x="26" y="403" font-size="18">Nested result</text>
 <rect x="176" y="380" width="380" height="36" rx="4" fill="#252e46"/>
-<rect x="176" y="380" width="53.125" height="10" rx="2" fill="#33efbc"/>
-<text x="646" y="403" text-anchor="end" font-size="18" font-weight="bold" fill="#33efbc">133.4</text>
+<rect x="176" y="380" width="77.273" height="10" rx="2" fill="#33efbc"/>
+<text x="646" y="403" text-anchor="end" font-size="18" font-weight="bold" fill="#33efbc">51.0</text>
 <text x="750" y="68" text-anchor="end" font-size="17" fill="#ffdc56">Node 26</text>
-<rect x="176" y="103" width="66.506" height="10" rx="2" fill="#ffdc56"/>
-<text x="750" y="113" text-anchor="end" font-size="18" font-weight="bold" fill="#ffdc56">167.0</text>
-<rect x="176" y="161" width="29.151" height="10" rx="2" fill="#ffdc56"/>
-<text x="750" y="171" text-anchor="end" font-size="18" font-weight="bold" fill="#ffdc56">73.2</text>
-<rect x="176" y="219" width="107.445" height="10" rx="2" fill="#ffdc56"/>
-<text x="750" y="229" text-anchor="end" font-size="18" font-weight="bold" fill="#ffdc56">269.8</text>
-<rect x="176" y="277" width="9.398" height="10" rx="2" fill="#ffdc56"/>
-<text x="750" y="287" text-anchor="end" font-size="18" font-weight="bold" fill="#ffdc56">23.6</text>
+<rect x="176" y="103" width="69.697" height="10" rx="2" fill="#ffdc56"/>
+<text x="750" y="113" text-anchor="end" font-size="18" font-weight="bold" fill="#ffdc56">46.0</text>
+<rect x="176" y="161" width="20.000" height="10" rx="2" fill="#ffdc56"/>
+<text x="750" y="171" text-anchor="end" font-size="18" font-weight="bold" fill="#ffdc56">13.2</text>
+<rect x="176" y="219" width="123.636" height="10" rx="2" fill="#ffdc56"/>
+<text x="750" y="229" text-anchor="end" font-size="18" font-weight="bold" fill="#ffdc56">81.6</text>
+<rect x="176" y="277" width="12.727" height="10" rx="2" fill="#ffdc56"/>
+<text x="750" y="287" text-anchor="end" font-size="18" font-weight="bold" fill="#ffdc56">8.4</text>
 <rect x="176" y="335" width="380.000" height="10" rx="2" fill="#ffdc56"/>
-<text x="750" y="345" text-anchor="end" font-size="18" font-weight="bold" fill="#ffdc56">954.2</text>
-<rect x="176" y="393" width="60.214" height="10" rx="2" fill="#ffdc56"/>
-<text x="750" y="403" text-anchor="end" font-size="18" font-weight="bold" fill="#ffdc56">151.2</text>
+<text x="750" y="345" text-anchor="end" font-size="18" font-weight="bold" fill="#ffdc56">250.8</text>
+<rect x="176" y="393" width="79.091" height="10" rx="2" fill="#ffdc56"/>
+<text x="750" y="403" text-anchor="end" font-size="18" font-weight="bold" fill="#ffdc56">52.2</text>
 <text x="854" y="68" text-anchor="end" font-size="17" fill="#ff7889">Porffor</text>
-<rect x="176" y="116" width="58.462" height="10" rx="2" fill="#ff7889"/>
-<text x="854" y="113" text-anchor="end" font-size="18" font-weight="bold" fill="#ff7889">146.8</text>
-<rect x="176" y="174" width="34.328" height="10" rx="2" fill="#ff7889"/>
-<text x="854" y="171" text-anchor="end" font-size="18" font-weight="bold" fill="#ff7889">86.2</text>
-<rect x="176" y="232" width="98.285" height="10" rx="2" fill="#ff7889"/>
-<text x="854" y="229" text-anchor="end" font-size="18" font-weight="bold" fill="#ff7889">246.8</text>
-<rect x="176" y="290" width="22.700" height="10" rx="2" fill="#ff7889"/>
-<text x="854" y="287" text-anchor="end" font-size="18" font-weight="bold" fill="#ff7889">57.0</text>
-<rect x="176" y="348" width="328.627" height="10" rx="2" fill="#ff7889"/>
-<text x="854" y="345" text-anchor="end" font-size="18" font-weight="bold" fill="#ff7889">825.2</text>
-<rect x="176" y="406" width="93.746" height="10" rx="2" fill="#ff7889"/>
-<text x="854" y="403" text-anchor="end" font-size="18" font-weight="bold" fill="#ff7889">235.4</text>
+<rect x="176" y="116" width="69.091" height="10" rx="2" fill="#ff7889"/>
+<text x="854" y="113" text-anchor="end" font-size="18" font-weight="bold" fill="#ff7889">45.6</text>
+<rect x="176" y="174" width="33.939" height="10" rx="2" fill="#ff7889"/>
+<text x="854" y="171" text-anchor="end" font-size="18" font-weight="bold" fill="#ff7889">22.4</text>
+<rect x="176" y="232" width="115.455" height="10" rx="2" fill="#ff7889"/>
+<text x="854" y="229" text-anchor="end" font-size="18" font-weight="bold" fill="#ff7889">76.2</text>
+<rect x="176" y="290" width="27.879" height="10" rx="2" fill="#ff7889"/>
+<text x="854" y="287" text-anchor="end" font-size="18" font-weight="bold" fill="#ff7889">18.4</text>
+<rect x="176" y="348" width="362.727" height="10" rx="2" fill="#ff7889"/>
+<text x="854" y="345" text-anchor="end" font-size="18" font-weight="bold" fill="#ff7889">239.4</text>
+<rect x="176" y="406" width="125.455" height="10" rx="2" fill="#ff7889"/>
+<text x="854" y="403" text-anchor="end" font-size="18" font-weight="bold" fill="#ff7889">82.8</text>
 </g>
 </svg>

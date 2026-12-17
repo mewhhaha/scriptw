@@ -28,17 +28,17 @@ Across six apps, Scriptw used 189 kB less than Porffor as built and 54 kB less t
 
 ![Median microseconds per warm batch for Scriptw, Node 26 and Porffor across six edge handlers](docs/benchmarks/2026-12-17/warm.svg)
 
-Router used **10.3% less CPU** per batch and middleware used **7.8% less** than the preceding build. The chart shows warm wall time on a heavily loaded host. Scriptw led both peers on HTML. Node led on middleware. Routing was inconclusive. [All six comparisons, confidence intervals and allocator counts](docs/benchmarks/2026-12-17/preview-2.md)
+Scriptw led Porffor on all six handlers and Node on JSON API, query and HTML. Node led on router and middleware. The nested result was inconclusive against Node. Compared with preview 2, router used **8.6% less CPU** per batch and middleware used **8.8% less**. [Profiles, confidence intervals and allocator counts](docs/benchmarks/2026-12-17/arrays.md)
 
 ### React Server Components
 
 We ran the same production build of a React Router storefront on a reused Scriptw instance and in Node 26. The Flight route returns the component data for a product page. The HTML route renders the page and embeds the Flight data for hydration.
 
-![Median Flight renders took 3.30 ms in Scriptw and 0.86 ms in Node. HTML took 17.09 ms and 3.83 ms respectively.](docs/benchmarks/2026-12-17/react.svg)
+![Median Flight renders took 1.49 ms in Scriptw and 0.48 ms in Node. HTML took 5.88 ms and 1.82 ms respectively.](docs/benchmarks/2026-12-17/react.svg)
 
 Node was faster on both routes. Each of three trials matched all 176 responses per host. Both hosts used in-memory storage and excluded network time.
 
-Scriptw precompiled the 490 kB worker bundle and DD web APIs into an **11.72 MB** native library in **2.72 s** on the same busy host. [Build sizes, p95 latency and reproduction steps](docs/benchmarks/2026-12-17/preview-2.md#react-server-components)
+Scriptw precompiled the 490 kB worker bundle and DD web APIs into an **11.67 MB** native library in **964 ms**. [Build sizes, p95 latency and reproduction steps](docs/benchmarks/2026-12-17/arrays.md#react-server-components)
 
 ## Embedding Scriptw in a workerd-like server
 

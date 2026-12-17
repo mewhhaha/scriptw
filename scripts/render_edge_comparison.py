@@ -143,7 +143,7 @@ if __name__ == "__main__":
     with lzma.open(ASSETS / "comparison.json.xz") as source:
         render(json.load(source))
     render_react(json.loads((ASSETS / "react.json").read_text()))
-    with lzma.open(WARM / "preview-2.json.xz") as source:
+    with lzma.open(WARM / "arrays.json.xz") as source:
         latest = json.load(source)
     render_handlers(latest)
     render_react(latest["react"], WARM)

@@ -2,7 +2,7 @@
 
 Preparing request records was the largest shared cost we could isolate. For routing, normalizing the path and splitting it into segments together cost about as much as preparing the requests. Both Node and Scriptw benefited when we moved that work outside the loop. Middleware showed no clear improvement from replacing the Map with two counters after precomputing the keys.
 
-These are diagnostics for [#73](https://github.com/mewhhaha/scriptw/issues/73). The [six-handler comparison](preview-2.md) remains the reference for competitive timings. The controls below rely on these specific inputs and would change the behavior of arbitrary JavaScript.
+These are diagnostics for [#73](https://github.com/mewhhaha/scriptw/issues/73). The [six-handler comparison](arrays.md) remains the reference for competitive timings. The controls below rely on these specific inputs and would change the behavior of arbitrary JavaScript.
 
 ## Native samples
 
