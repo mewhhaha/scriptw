@@ -46,7 +46,7 @@ We repeated the comparison by rotating live Workers after every Flight/HTML pair
 | [Storefront on CPU 6](exits-repeat-normal.json.xz) | −0.02% (−2.07 to +0.88%) | +0.93% (−0.35 to +2.35%) |
 | [32 boundaries on CPU 3](exits-warm-resolved.json.xz) | −0.21% (−2.13 to +0.47%) | −0.66% (−2.17 to +0.85%) |
 
-The larger regression did not repeat. A small warm cost relative to the inline control remains possible. All 33,120 timed HTTP responses passed the Node reference checks. The change is worth keeping for lower compilation cost. The next inexpensive check is a wider route mix. A general mechanism for outlining genuine outward branches would require identifying and restoring live locals on each exit. These results provide no estimate of the benefit of that larger change.
+The larger regression did not repeat. A small warm cost relative to the inline control remains possible. All 33,120 timed HTTP responses passed the Node reference checks. The change is worth keeping for lower compilation cost. The [next profile](resume.md) identified the async React Router handler as the largest remaining early compilation cost. A general mechanism for outlining genuine outward branches would require identifying and restoring live locals on each exit. These results provide no estimate of the benefit of that larger change.
 
 The [profiles and native summary](exits-profiles.json.xz) include the independent wtime-aot check. All 960 embedded responses matched. On the original route, median warm HTML CPU went from 9.311 to 9.180 ms and Flight from 2.534 to 2.575 ms. Median CPU over three builds went from 212.8 to 212.4 ms for JavaScript to Wasm and from 1,104.8 to 1,103.5 ms including native precompilation. These are cross-checks on one host.
 
