@@ -61,7 +61,12 @@ def commands(args, work, name, source):
     cjs.write_text(NODE + source)
     exe = work / name
     sp.run([args.cli, "precompile", js, "-o", exe], check=True)
-    return {"scriptw": [exe], "node": [args.node, cjs]}
+    jobs = {"scriptw": [exe], "node": [args.node, cjs]}
+    if args.baseline_cli:
+        baseline = work / (name + "-baseline")
+        sp.run([args.baseline_cli, "precompile", js, "-o", baseline], check=True)
+        jobs["baseline"] = [baseline]
+    return jobs
 
 
 def child_seconds():
@@ -73,7 +78,8 @@ def measure(args, work, name, source):
     row = {"times": {}}
     jobs = {}
     oracle = None
-    for key, text in variants(source, name.endswith("router")):
+    inputs = [("original", source)] if args.baseline_cli else variants(source, name.endswith("router"))
+    for key, text in inputs:
         check = text[:text.index("let result, checksum")] + "for(let i=0;i<8;i++) print(JSON.stringify(run(i)));"
         validation = commands(args, work, "validate", check)
         if oracle is None:
@@ -117,6 +123,8 @@ def measure(args, work, name, source):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", type=Path, default=ROOT / "build/bin/scriptw")
+    parser.add_argument("--baseline-cli", type=Path,
+                        help="compare two compilers on all six original handlers without source edits")
     parser.add_argument("--node", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--rounds", type=int, default=17)
@@ -136,7 +144,8 @@ def main():
         if not args.native_cpu:
             sp.run(["cc", "-O2", Path(__file__).with_name("bench_launch.c"), "-o", work / "launch"], check=True)
         for name, src, _, _ in cases(args.batches):
-            if name in ("warm-edge-router", "warm-edge-middleware"):
+            if (name.startswith("warm-edge-") if args.baseline_cli else
+                    name in ("warm-edge-router", "warm-edge-middleware")):
                 row = measure(args, work, name, src)
                 report["cases"][name] = row
                 for key, times in row["times"].items():
