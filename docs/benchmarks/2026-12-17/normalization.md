@@ -4,6 +4,8 @@
 
 ![Paired CPU reduction when skipping checks in one Wasm instance](normalization.svg)
 
+The [whole-Worker profile](render.md) ranks the remaining CPU and allocation costs and measures a faster byte search in the Flight row parser.
+
 ## What ran
 
 The [branch profiler](../../../tests/profile_decoder_inputs.py) instruments a temporary copy of DD’s web runtime. It counts calls in generated Wasm during a separate, untimed run. Three initialization calls verify that it can detect a stripped BOM, an ignored BOM and conversion from a backing buffer. The [profile](normalization-profile.json.xz) stores initialization separately. Counts were identical across 20 Flight and HTML pairs.

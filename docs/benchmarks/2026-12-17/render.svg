@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="535" viewBox="0 0 920 535" role="img" aria-labelledby="t d">
+<title id="t">Remaining warm render costs in workerd</title>
+<desc id="d">Exclusive shares of sampled Wasm frames for Flight and HTML after the byte search optimization. Five groups are shown. Property reads and garbage collection dominate.</desc>
+<rect width="920" height="535" rx="18" fill="#101629"/><g fill="#f7f9ff" font-family="DejaVu Sans,sans-serif">
+<text x="24.00" y="37" fill="#f7f9ff" font-size="23">Where the React Worker spends time after the byte scan change</text>
+<text x="24.00" y="65" fill="#c1cce4" font-size="16">Share of warm Wasm samples   ·   Self time by group   ·   Same scale for both routes</text>
+<rect x="24" y="86" width="17.00" height="17" rx="4" fill="#fa819b"/>
+<text x="49.00" y="101" fill="#f7f9ff" font-size="16">Flight   ·   5,115 samples</text>
+<rect x="324" y="86" width="17.00" height="17" rx="4" fill="#3eefc4"/>
+<text x="349.00" y="101" fill="#f7f9ff" font-size="16">HTML   ·   20,333 samples</text>
+<text x="24.00" y="163" fill="#f7f9ff" font-size="17">Property reads</text>
+<rect x="224" y="132" width="549.44" height="20" rx="4" fill="#fa819b"/>
+<text x="784.44" y="148" fill="#f7f9ff" font-size="16">22.89%</text>
+<rect x="224" y="160" width="456.79" height="20" rx="4" fill="#3eefc4"/>
+<text x="691.79" y="176" fill="#f7f9ff" font-size="16">19.03%</text>
+<text x="24.00" y="242" fill="#f7f9ff" font-size="17">Garbage collection</text>
+<rect x="224" y="211" width="458.42" height="20" rx="4" fill="#fa819b"/>
+<text x="693.42" y="227" fill="#f7f9ff" font-size="16">19.10%</text>
+<rect x="224" y="239" width="409.34" height="20" rx="4" fill="#3eefc4"/>
+<text x="644.34" y="255" fill="#f7f9ff" font-size="16">17.06%</text>
+<text x="24.00" y="321" fill="#f7f9ff" font-size="17">Allocation</text>
+<rect x="224" y="290" width="95.72" height="20" rx="4" fill="#fa819b"/>
+<text x="330.72" y="306" fill="#f7f9ff" font-size="16">3.99%</text>
+<rect x="224" y="318" width="89.82" height="20" rx="4" fill="#3eefc4"/>
+<text x="324.82" y="334" fill="#f7f9ff" font-size="16">3.74%</text>
+<text x="24.00" y="400" fill="#f7f9ff" font-size="17">Call dispatch</text>
+<rect x="224" y="369" width="82.11" height="20" rx="4" fill="#fa819b"/>
+<text x="317.11" y="385" fill="#f7f9ff" font-size="16">3.42%</text>
+<rect x="224" y="397" width="86.99" height="20" rx="4" fill="#3eefc4"/>
+<text x="321.99" y="413" fill="#f7f9ff" font-size="16">3.62%</text>
+<text x="24.00" y="479" fill="#f7f9ff" font-size="17">String indexing</text>
+<rect x="224" y="448" width="88.68" height="20" rx="4" fill="#fa819b"/>
+<text x="323.68" y="464" fill="#f7f9ff" font-size="16">3.70%</text>
+<rect x="224" y="476" width="107.77" height="20" rx="4" fill="#3eefc4"/>
+<text x="342.77" y="492" fill="#f7f9ff" font-size="16">4.49%</text>
+</g></svg>
