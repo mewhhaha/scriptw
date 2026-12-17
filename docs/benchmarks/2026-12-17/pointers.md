@@ -6,7 +6,7 @@
 
 ![Process CPU for preview 5 and preview 6](pointers-worker.svg)
 
-[Preview 6 vs preview 5](pointers-release.json.xz) used **4.08% less process CPU** [−4.82, −3.71] over 320 responses and won all 16 pairs. Medians were 2,745 and 2,599 ms respectively. The first ten responses changed by +0.71% [−2.22, +4.27]. After discarding 60 warmup pairs, Flight changed by −10.77% [−13.27, −9.36] and HTML by −3.19% [−3.98, −1.77]. Split Wasm grew from 5,152,687 to 5,153,350 bytes.
+[Preview 6 vs preview 5](pointers-release.json.xz) used **4.08% less process CPU** [−4.82, −3.71] over 320 responses and won all 16 pairs. Median process CPU time fell from 2,745 ms in preview 5 to 2,599 ms in preview 6. The first ten responses changed by +0.71% [−2.22, +4.27]. After discarding 60 warmup pairs, Flight changed by −10.77% [−13.27, −9.36] and HTML by −3.19% [−3.98, −1.77]. Split Wasm grew from 5,152,687 to 5,153,350 bytes.
 
 The release comparison includes [property caches](cache.md), [typed array reads](set.md), [RegExp reuse](rx.md), [region sweeping](regions.md), [flag guards](gc-index.md) and direct marking. The isolated comparisons below use the [build immediately before direct marking](https://github.com/mewhhaha/scriptw/commit/371142d9308d4fe67ba0df4b49bb567e81d669b0).
 

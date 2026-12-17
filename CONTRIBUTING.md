@@ -401,7 +401,7 @@ Both timing tables report geometric means of the app medians in the last row. We
 | Nested result | 313,376 | 360,640 | 338,448 |
 | Overall | 1,911,264 | 2,100,080 | 1,965,128 |
 
-Regenerate the README charts with `python3 scripts/render_edge_comparison.py`. The [measurement archive](docs/benchmarks/2026-12-16/comparison.json.xz) contains raw samples, tool and artifact hashes, and the launcher and measurement sources. The renderer reads the data without executing the archived code.
+Regenerate the README charts with `python3 scripts/render_edge_comparison.py`. See the [preview 6 measurements and commands](docs/benchmarks/2026-12-17/preview6/README.md) for the current charts. The [December 16 archive](docs/benchmarks/2026-12-16/comparison.json.xz) contains raw samples, tool and artifact hashes, and the launcher and measurement sources. The renderer reads the data without executing the archived code.
 
 ### Measuring V8 tiering in local workerd
 

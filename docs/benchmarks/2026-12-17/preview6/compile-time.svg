@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="180" viewBox="0 0 880 180" role="img" aria-labelledby="title desc">
+<title id="title">Compile time</title>
+<desc id="desc">JavaScript to native executable · Six edge apps · Lower is faster. 2026-12-17. Scriptw WASI 0.097 s, Porffor α28 5.162 s.</desc>
+<rect width="880" height="180" rx="16" fill="#101629"/>
+<g font-family="DejaVu Sans, sans-serif" fill="#f7f9ff">
+<text x="26" y="37" font-size="24" font-weight="bold">Compile time</text>
+<text x="854" y="35" text-anchor="end" font-size="15" fill="#c1cce4">2026-12-17</text>
+<text x="26" y="63" font-size="16" fill="#c1cce4">JavaScript to native executable · Six edge apps · Lower is faster</text>
+<text x="26" y="101" font-size="18">Scriptw WASI</text>
+<rect x="232" y="84" width="485" height="22" rx="4" fill="#252e46"/>
+<rect x="232" y="84" width="9.151" height="22" rx="4" fill="#33efbc"/>
+<text x="854" y="101" text-anchor="end" font-size="18" font-weight="bold">0.097 s</text>
+<text x="26" y="143" font-size="18">Porffor α28</text>
+<rect x="232" y="126" width="485" height="22" rx="4" fill="#252e46"/>
+<rect x="232" y="126" width="485.000" height="22" rx="4" fill="#ff7889"/>
+<text x="854" y="143" text-anchor="end" font-size="18" font-weight="bold">5.162 s</text>
+</g>
+</svg>

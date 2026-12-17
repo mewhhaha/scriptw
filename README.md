@@ -8,39 +8,39 @@ Scriptw is written in [Goose](https://github.com/mewhhaha/goose-to-wasm). It emi
 
 ### Standalone edge apps
 
-On December 16, 2026, Scriptw, V8 in Node 26.15.0 and [Porffor Alpha 28](https://github.com/CanadaHonk/porffor/releases/tag/alpha-28) produced identical output on six edge apps. We measured each on one logical CPU of a busy Linux host. Times are geometric means of per-app medians.
+[Scriptw v0.2.0-preview.6](https://github.com/mewhhaha/scriptw/releases/tag/v0.2.0-preview.6), Node 26.15.0 (V8) and [Porffor Alpha 28](https://github.com/CanadaHonk/porffor/releases/tag/alpha-28) produced identical output on six edge apps. On December 17, 2026, we ran all three engines on one logical CPU of a shared Linux host. Times are geometric means of per-app medians.
 
-![Runtime from process launch through exit for Scriptw, Porffor and Node](docs/benchmarks/2026-12-16/runtime.svg)
+![Launch through exit took 0.56 ms for Scriptw, 1.33 ms for Porffor and 29.82 ms for Node.](docs/benchmarks/2026-12-17/preview6/runtime.svg)
 
-Each process handled one batch of request records and printed the responses. Scriptw and Porffor ran precompiled executables. Node started from source with its disk compile cache disabled. These timings include startup and output. The apps ran without HTTP.
+Each process handled one batch of request records and printed the responses. Scriptw and Porffor ran precompiled executables. Node started from source with its disk compile cache disabled. Timings include startup and output. The apps ran without HTTP.
 
-![Fresh compilation from JavaScript to native executables for Scriptw and Porffor](docs/benchmarks/2026-12-16/compile-time.svg)
+![Compiling JavaScript to a native executable took 0.097 s for Scriptw and 5.162 s for Porffor.](docs/benchmarks/2026-12-17/preview6/compile-time.svg)
 
-Each build started with an empty compiler cache. Scriptw used Wasm and wtime-aot. Porffor used C and Clang. Node had no separate build step because V8 compiled during execution.
+Each build started with an empty compiler cache. Scriptw used Wasm and wtime-aot. Porffor used C and Clang. V8 compiled during execution, so Node had no separate build step.
 
-![Total size of six Scriptw and Porffor executables, including stripped Porffor](docs/benchmarks/2026-12-16/size.svg)
+![Six executables totaled 1.955 MB for Scriptw, 2.100 MB for Porffor and 1.965 MB for stripped Porffor.](docs/benchmarks/2026-12-17/preview6/size.svg)
 
-Across six apps, Scriptw used 189 kB less than Porffor as built and 54 kB less than stripped Porffor. Node used 12.7 kB of source plus a shared 152.97 MB binary.
+Scriptw’s six executables totaled **1.955 MB**, 145 kB less than Porffor as built and 9.8 kB less than stripped Porffor. Node used 12.7 kB of source plus a shared 152.97 MB binary.
 
-[Per-app measurements and methods](CONTRIBUTING.md#edge-apps-2026-12-16) · [Fresh and warm results for all 76 workloads](docs/benchmarks/2026-12-17/peers.md)
+[Per-app measurements and reproduction steps](docs/benchmarks/2026-12-17/preview6/README.md)
 
 ### Warm edge handlers
 
-![Median microseconds per warm batch for Scriptw, Node 26 and Porffor across six edge handlers](docs/benchmarks/2026-12-17/warm.svg)
+![Median microseconds per warm batch for Scriptw, Node 26 and Porffor across six edge handlers](docs/benchmarks/2026-12-17/preview6/warm.svg)
 
-Scriptw led Porffor on all six handlers and Node on JSON API, query and HTML. Node led on router and middleware. The nested result was inconclusive against Node. Compared with preview 2, router used **8.6% less CPU** per batch and middleware used **8.8% less**. [Profiles, confidence intervals and allocator counts](docs/benchmarks/2026-12-17/arrays.md)
+Scriptw was faster than Porffor on all six handlers. Against Node, Scriptw led on JSON API, query and HTML. Node led on router and middleware. The [confidence interval for nested results](docs/benchmarks/2026-12-17/preview6/README.md#warm-edge-handlers) was too wide to call a winner.
 
 ### React Server Components
 
 We ran the same production build of a React Router storefront on a reused Scriptw instance and in Node 26. The Flight route returns the component data for a product page. The HTML route renders the page and embeds the Flight data for hydration.
 
-![Median Flight renders took 1.49 ms in Scriptw and 0.48 ms in Node. HTML took 5.88 ms and 1.82 ms respectively.](docs/benchmarks/2026-12-17/react.svg)
+![Median Flight renders took 1.47 ms in Scriptw and 0.61 ms in Node. HTML took 6.37 ms and 2.37 ms respectively.](docs/benchmarks/2026-12-17/preview6/react.svg)
 
-Node was faster on both routes. Each of three trials matched all 176 responses per host. Both hosts used in-memory storage and excluded network time.
+Node was faster on both routes. Each host matched all 528 responses across three trials, including warmups. Both used in-memory storage and excluded network time.
 
-Scriptw precompiled the 490 kB worker bundle and DD web APIs into an **11.67 MB** native library in **964 ms**. [Build sizes, p95 latency and reproduction steps](docs/benchmarks/2026-12-17/arrays.md#react-server-components)
+Scriptw precompiled the 490 kB worker bundle and DD web APIs into a **10.29 MB** native library in **1.072 s**. [Build sizes and p95 latency](docs/benchmarks/2026-12-17/preview6/README.md#react-server-components)
 
-In [local workerd over HTTP](docs/benchmarks/2026-12-17/outlined-worker.md), splitting large generated JavaScript functions into smaller Wasm functions cut process CPU by **21.3% over the first ten responses** and **5.3% over 120** compared with the preceding build. The split storefront shrank from 5.33 MB to 5.27 MB. Warm rendering results were inconclusive.
+In a separate [local workerd benchmark over HTTP](docs/benchmarks/2026-12-17/pointers.md#release-comparison), preview 6 used **4.08% less process CPU** than preview 5 across 320 alternating Flight and HTML responses. It used less CPU in all 16 paired trials. The split Wasm files totaled 5.153 MB.
 
 ## Embedding Scriptw in a workerd-like server
 

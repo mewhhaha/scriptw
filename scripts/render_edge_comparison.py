@@ -8,6 +8,7 @@ from statistics import geometric_mean, median
 
 ASSETS = Path(__file__).resolve().parents[1] / "docs/benchmarks/2026-12-16"
 WARM = ASSETS.with_name("2026-12-17")
+README = WARM / "preview6"
 SERIES = {
     "scriptw": ("Scriptw WASI", "#33efbc"),
     "porffor": ("Porffor α28", "#ff7889"),
@@ -45,7 +46,7 @@ def chart(name, title, caption, date, rows, series=SERIES, directory=ASSETS):
     (directory / f"{name}.svg").write_text("\n".join(svg))
 
 
-def render(data):
+def render(data, directory=ASSETS):
     cases = list(data["cases"].values())
     if len(cases) != 6 or not data.get("end"):
         raise ValueError("These charts require a complete six-app run")
@@ -71,11 +72,11 @@ def render(data):
         size.append((key, total, f"{total / 1e6:.3f} MB"))
     stripped = sum(case["porffor"]["stripped"]["bytes"] for case in cases)
     size.append(("stripped", stripped, f"{stripped / 1e6:.3f} MB"))
-    chart("runtime", "Runtime", "Process launch through exit · Six edge apps · Lower is faster", date, runtime)
+    chart("runtime", "Runtime", "Process launch through exit · Six edge apps · Lower is faster", date, runtime, directory=directory)
     chart("compile-time", "Compile time", "JavaScript to native executable · Six edge apps · Lower is faster",
-          date, compile_time)
+          date, compile_time, directory=directory)
     chart("size", "Standalone executable size", "Total for six edge apps · Excludes shared system libraries",
-          date, size)
+          date, size, directory=directory)
 
 
 def render_react(data, directory=ASSETS):
@@ -95,7 +96,7 @@ def render_react(data, directory=ASSETS):
           data["date"], rows, series, directory)
 
 
-def render_handlers(data):
+def render_handlers(data, directory=WARM):
     labels = {"json-api": "JSON API", "router": "Router", "query": "Query",
               "middleware": "Middleware", "html": "HTML", "nested-result": "Nested result"}
     engines = {"scriptw": "Scriptw", "node": "Node 26", "porffor": "Porffor"}
@@ -136,7 +137,7 @@ def render_handlers(data):
                        f'height="10" rx="2" fill="{color}"/>')
             svg.append(f'<text x="{x}" y="{y + 23}" text-anchor="end" font-size="18" '
                        f'font-weight="bold" fill="{color}">{value:.1f}</text>')
-    (WARM / "warm.svg").write_text("\n".join(svg + ["</g>", "</svg>", ""]))
+    (directory / "warm.svg").write_text("\n".join(svg + ["</g>", "</svg>", ""]))
 
 
 def render_split(data):
@@ -187,7 +188,29 @@ def render_cold(data):
           data["date"], rows, series, WARM)
 
 
+def render_readme():
+    with lzma.open(README / "measurements.json.xz") as source:
+        data = json.load(source)
+    cold = data["standalone"]
+    warm = data["handlers"]
+    react = data["react"]
+    if not cold["revision"] == warm["revision"] == react["revision"]:
+        raise ValueError("Mismatched Scriptw revisions")
+    for tool in ("scriptw", "node", "porffor"):
+        artifact = "compiler" if tool == "scriptw" else tool
+        if cold["tools"][artifact]["sha256"] != warm["tools"][tool]["sha256"]:
+            raise ValueError(f"Mismatched {tool} builds")
+    if cold["tools"]["compiler"]["sha256"] != react["sha256"]["scriptw-compiler"]:
+        raise ValueError("Mismatched React compiler")
+    if cold["versions"]["node"] != "v" + react["node"]:
+        raise ValueError("Mismatched Node versions")
+    render(cold, README)
+    render_handlers(data, README)
+    render_react(react, README)
+
+
 if __name__ == "__main__":
+    render_readme()
     with lzma.open(ASSETS / "comparison.json.xz") as source:
         render(json.load(source))
     render_react(json.loads((ASSETS / "react.json").read_text()))
