@@ -173,7 +173,7 @@ fn emit_gc_mark(wm: WasmModule&, rt: const RtPlan&) {
     w_if(b, WT_VOID); w_return(b); w_end(b);
     w_global_get(b, rt.g_gc_end);
     w_local_get(b, 2); w_i32_const(b, 8); w_i32_shr_u(b); w_i32_const(b, 2); w_i32_shl(b); w_i32_add(b);
-    w_i32_load(b, 0); w_local_set(b, 1);
+    w_i32_load(b, 0); w_i32_const(b, -8); w_i32_and(b); w_local_set(b, 1);
     w_block(b, WT_VOID); w_loop(b, WT_VOID);
         w_local_get(b, 1); w_local_get(b, 1); w_i32_load(b, 0); w_local_tee(b, 3);
         w_i32_const(b, -8); w_i32_and(b); w_i32_add(b); w_local_tee(b, 2);
@@ -337,6 +337,17 @@ const GC_HAS_WEAK_SLOTS: i64 = 10;
 const GC_BASE: i64 = 11;
 const GC_WORD: i64 = 12;
 
+// Each group of 16 index entries spans 4 KiB relative to the trace base.
+// The low bit of its first aligned pointer flags a group containing a live
+// header or a large block that must keep its own free-list entry.
+fn gc_pin_region(b: u8[>..]&, rt: const RtPlan&, scratch: i64) {
+    w_global_get(b, rt.g_gc_end);
+    w_local_get(b, 0); gc_base(b, rt); w_i32_sub(b);
+    w_i32_const(b, 12); w_i32_shr_u(b); w_i32_const(b, 6); w_i32_shl(b);
+    w_i32_add(b); w_local_tee(b, scratch); w_local_get(b, scratch); w_i32_load(b, 0);
+    w_i32_const(b, 1); w_i32_or(b); w_i32_store(b, 0);
+}
+
 fn gc_index(b: u8[>..]&, rt: const RtPlan&) {
     w_global_get(b, rt.g_heap_ptr); w_local_tee(b, 3); w_global_set(b, rt.g_gc_end);
     // Use scratch space at the heap end until sweeping. Nothing allocates
@@ -365,27 +376,31 @@ fn gc_index(b: u8[>..]&, rt: const RtPlan&) {
         w_local_get(b, 0); w_local_get(b, GC_LIMIT); w_i32_ge_u(b); w_br_if(b, 1);
         w_local_get(b, 0); w_i32_load(b, 0); w_local_tee(b, 4);
         w_local_get(b, 0); w_local_get(b, 4); w_i32_const(b, -8); w_i32_and(b); w_i32_add(b); w_local_set(b, 1);
-        // Allocation and sweep clear the mark word on ordinary blocks.
-        // Clear free-list links and premark pointer-free cache blocks.
-        w_i32_const(b, 7); w_i32_and(b); w_local_tee(b, 4);
-        w_if(b, WT_VOID);
-            w_local_get(b, 4); w_i32_const(b, GC_FREE); w_i32_eq(b);
-            w_if(b, WT_VOID);
-                w_local_get(b, 0); w_i32_const(b, 0); w_i32_store(b, 4);
-            w_else(b);
-                w_local_get(b, 4); w_i32_const(b, GC_CACHED); w_i32_eq(b);
-                w_if(b, WT_VOID);
-                    w_local_get(b, 0); w_i32_const(b, 1); w_i32_store(b, 4);
-                    w_local_get(b, 1); w_local_set(b, 5);
-                w_end(b);
-            w_end(b);
-        w_end(b);
         w_block(b, WT_VOID); w_loop(b, WT_VOID);
             w_local_get(b, 2); w_local_get(b, 1); w_i32_ge_u(b); w_br_if(b, 1);
             w_local_get(b, 3); w_local_get(b, 0); w_i32_store(b, 0);
             gc_add(b, 3, 4); w_local_set(b, 3);
             gc_add(b, 2, 256); w_local_set(b, 2); w_br(b, 0);
         w_end(b); w_end(b);
+        // A region's first index entry is now initialized. Keep the
+        // common path for ordinary blocks below 512 bytes branch-light.
+        w_i32_const(b, ~(GC_BIN_MAX - 8)); w_i32_and(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 4); w_i32_const(b, GC_BIN_MAX + 8); w_i32_ge_u(b);
+            w_if(b, WT_VOID); gc_pin_region(b, rt, 7); w_end(b);
+            w_local_get(b, 4); w_i32_const(b, 7); w_i32_and(b); w_local_tee(b, 4);
+            w_i32_const(b, GC_FREE); w_i32_eq(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 0); w_i32_const(b, 0); w_i32_store(b, 4);
+            w_else(b);
+                w_local_get(b, 4); w_i32_const(b, GC_CACHED); w_i32_eq(b);
+                w_if(b, WT_VOID);
+                    gc_pin_region(b, rt, 7);
+                    w_local_get(b, 0); w_i32_const(b, 1); w_i32_store(b, 4);
+                    w_local_get(b, 1); w_local_set(b, 5);
+                w_end(b);
+            w_end(b);
+        w_end(b);
         w_local_get(b, 1); w_local_set(b, 0); w_br(b, 0);
     w_end(b); w_end(b);
     w_i32_const(b, 1); w_global_set(b, rt.g_gc_work);
@@ -512,6 +527,7 @@ fn gc_trace(b: u8[>..]&, wm: const WasmModule&, rt: const RtPlan&) {
         w_local_get(b, 0); gc_size(b, 0); w_i32_add(b); w_local_set(b, 1);
         w_local_get(b, 1); w_local_get(b, 5); w_i32_gt_u(b);
         w_if(b, WT_VOID); w_local_get(b, 1); w_local_set(b, 5); w_end(b);
+        gc_pin_region(b, rt, 2);
         gc_trace_kind(b, rt);
         w_local_get(b, 3); w_i32_const(b, GC_WEAK_TABLE); w_i32_eq(b); w_br_if(b, 0);
         w_local_get(b, 3);
@@ -639,11 +655,35 @@ fn gc_promote(b: u8[>..]&, rt: const RtPlan&) {
     w_end(b);
 }
 
+// Local 3 is the next whole block in a dead small run. Seek the next
+// pinned region via the existing index. Resume at the block intersecting
+// its boundary so a crossing block is still processed in full. The last
+// live block pins its own group and bounds this scan.
+fn gc_skip_regions(b: u8[>..]&, rt: const RtPlan&) {
+    w_local_get(b, 3); w_local_get(b, GC_LIMIT); w_i32_ge_u(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 3); w_local_get(b, GC_BASE); w_i32_sub(b);
+        w_i32_const(b, 12); w_i32_shr_u(b); w_local_set(b, 4);
+        w_block(b, WT_VOID); w_loop(b, WT_VOID);
+            w_global_get(b, rt.g_gc_end); w_local_get(b, 4); w_i32_const(b, 6); w_i32_shl(b); w_i32_add(b);
+            w_i32_load(b, 0); w_local_tee(b, 2); w_i32_const(b, 1); w_i32_and(b); w_br_if(b, 1);
+            gc_add(b, 4, 1); w_local_set(b, 4); w_br(b, 0);
+        w_end(b); w_end(b);
+        gc_add(b, 4, 1); w_i32_const(b, 12); w_i32_shl(b); w_local_get(b, GC_BASE); w_i32_add(b); w_local_set(b, GC_LIMIT);
+        w_local_get(b, 2); w_i32_const(b, -8); w_i32_and(b); w_local_tee(b, 2);
+        w_local_get(b, 3); w_i32_gt_u(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 2); w_local_tee(b, 3); w_local_get(b, 0); w_i32_sub(b); w_local_set(b, 1);
+        w_end(b);
+    w_end(b);
+}
+
 fn gc_sweep(b: u8[>..]&, rt: const RtPlan&) {
     // Return the unused suffix to the bump allocator. Rebuild the bins
     // from scratch, keeping large buffer allocations reusable.
     w_i32_const(b, rt.gc_bins); w_i32_const(b, 0); w_i32_const(b, GC_BIN_BYTES); w_memory_fill(b);
     w_local_get(b, GC_BASE); w_local_set(b, 0);
+    w_local_get(b, GC_BASE); w_local_set(b, GC_LIMIT);
     w_block(b, WT_VOID); w_loop(b, WT_VOID);
         w_local_get(b, 0); w_local_get(b, 5); w_i32_ge_u(b); w_br_if(b, 1);
         w_local_get(b, 0); w_i64_load(b, 0); w_local_tee(b, GC_WORD);
@@ -655,6 +695,7 @@ fn gc_sweep(b: u8[>..]&, rt: const RtPlan&) {
                 w_block(b, WT_VOID); w_loop(b, WT_VOID);
                     w_local_get(b, 0); w_local_get(b, 1); w_i32_add(b); w_local_tee(b, 3);
                     w_local_get(b, 5); w_i32_ge_u(b); w_br_if(b, 1);
+                    gc_skip_regions(b, rt);
                     w_local_get(b, 3); w_i64_load(b, 0); w_local_set(b, GC_WORD);
                     gc_small_block(b, 3); w_i32_eqz(b); w_br_if(b, 1);
                     w_local_get(b, GC_WORD); w_i32_wrap_i64(b); w_i32_const(b, -8); w_i32_and(b); w_local_set(b, 4);

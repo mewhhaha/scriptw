@@ -275,6 +275,37 @@ class LoopCollection(unittest.TestCase):
                               literal + "s+=obj.more+obj.a0;} print(s);")
                     self.assertLess(self.measure(source, native=True), 1024 * 1024)
 
+    def test_sparse_views_across_collections(self):
+        # Keep only interior views of large buffers among tiny records.
+        # Rotate the surviving ranges as reclaimed storage is overwritten.
+        memory_bytes = self.measure("""
+            const keep = [];
+            let sum = 0;
+            for (let i = 0; i < 240000; i++) {
+                const item = {left:i, right:i+1};
+                if (i % 251 === 0) {
+                    const bytes = new Uint8Array(12291 + i % 127);
+                    const view = bytes.subarray(4093 + i % 7, bytes.length - 1);
+                    view[0] = i;
+                    view[4096] = i >> 4;
+                    view[view.length-1] = i >> 8;
+                    keep[(i / 251) % 31] = {view, item};
+                }
+                if (i % 31 === 0) {
+                    const scratch = new Uint8Array(496 + i % 33);
+                    sum += scratch[i % 496];
+                    scratch.fill(255);
+                }
+                sum += item.left;
+            }
+            for (const pair of keep) {
+                const v = pair.view;
+                print(pair.item.right, v[0], v[4096], v[v.length-1]);
+            }
+            print(sum);
+        """, native=True)
+        self.assertLess(memory_bytes, 16 * 1024 * 1024)
+
     def test_live_roots(self):
         # Keep a reference beyond the previous fixed 1024-local spill area.
         padding = ", ".join(f"x{i} = {i}" for i in range(1030))
