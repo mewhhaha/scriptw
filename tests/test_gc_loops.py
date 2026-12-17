@@ -97,6 +97,32 @@ class LoopCollection(unittest.TestCase):
         """
         self.assertLess(self.measure(source, native=True), 1024 * 1024)
 
+    def test_batch_ownership_across_collections(self):
+        source = """
+            let saved;
+            function read(row) { return row.i + row.meta.offset; }
+            function consume(rows, cb) {
+                const out = [];
+                for (const row of rows) out.push(cb(row));
+                return out;
+            }
+            function run(n) {
+                const rows = [];
+                for (let i=0; i<n%32+1; i++) rows.push({i,meta:{offset:n}});
+                return consume(rows, read);
+            }
+            const original = read;
+            let checksum = 0;
+            for (let i=0; i<50000; ++i) {
+                if (i===123) read = r => { saved=r; return r.i; };
+                const result = run(i);
+                checksum += result[result.length-1];
+                read = original;
+            }
+            print(checksum, saved.i, saved.meta.offset);
+        """
+        self.assertLess(self.measure(source, native=True), 8 * 1024 * 1024)
+
     def test_escaping_record_size(self):
         for width in (255, 256, 257, 513):
             fields = ",".join(f"a{i}:{i}" for i in range(width))

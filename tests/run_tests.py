@@ -1864,6 +1864,116 @@ convert("from" + "Async").then(xs => print(xs.join(",")));
         False,
     ),
     (
+        "guarded_push_evaluation_and_lookup",
+        """
+function append(a, value) { const result = a.push(value()); return result; }
+const a = [];
+for (let i=0; i<10; i++) print(append(a, () => i), a[i]);
+const original = Array.prototype.push;
+print(append(a, () => { a.push = () => 99; return 10; }), a[10]);
+print(append(a, () => 11));
+delete a.push;
+const b = [];
+let log = "";
+Object.defineProperty(Array.prototype, "push", {configurable:true, get(){
+    log += "get";
+    return function(x){ log += this === b ? x : "?"; return 42; };
+}});
+const value = append(b, () => {log += "arg"; return 3;});
+Object.defineProperty(Array.prototype, "push", {configurable:true, writable:true, value:original});
+print(value, log, b.length);
+print(append(b, () => {
+    const p = Object.create(Array.prototype);
+    Object.defineProperty(p, "0", {set(x){ log += x; }});
+    Object.setPrototypeOf(b, p);
+    return 17;
+}), log, b.length, Object.hasOwn(b, 0));
+const locked = [];
+try { append(locked, () => {Object.freeze(locked); return 5;}); } catch(e) {print(e.name);}
+const other = [];
+print(append({push:original.bind(other)}, () => 7), other[0]);
+const proxy = new Proxy([], {get(t,k,r){ if(k==="push") log += "proxy"; return Reflect.get(t,k,r); }});
+print(append(proxy, () => 8), proxy[0], log);
+""",
+        False,
+    ),
+    (
+        "private_batches_reentry_aliases_and_fallbacks",
+        """
+let saved, mode = 0;
+function read(r) {
+    if (mode === 1) saved = read.arguments[0];
+    if (mode === 2) saved = consume.arguments[0];
+    if (mode === 3) { mode = 0; print(run(70, 2).join(",")); }
+    if (mode === 4) throw Error("stop");
+    return r.id + r.meta.value;
+}
+function consume(items, cb) {
+    const out = [];
+    for (const item of items) out.push(cb(item));
+    return out;
+}
+function run(seed, n) {
+    const items = [];
+    for (let i=0; i<n; i++) items.push({id:seed+i,meta:{value:seed-i}});
+    return consume(items, read);
+}
+for (const n of [3,0,9,1,6]) print(run(n,n).join(","));
+for (mode of [1,2,3,4]) {
+    try { print(run(5,2).join(",")); } catch(e) { print(e.message); }
+    mode = 0;
+    run(10,2); run(20,2);
+    print(JSON.stringify(saved));
+}
+const original = read;
+read = r => { saved = r.meta; return r.id; };
+run(30,3);
+read = original;
+run(31,3); run(32,3);
+print(saved.value);
+const push = Array.prototype.push;
+Object.defineProperty(Array.prototype, "push", {configurable:true, get(){
+    if (!this.length && !saved) saved = this;
+    return push;
+}});
+saved = null;
+run(40,2);
+Object.defineProperty(Array.prototype, "push", {configurable:true, writable:true, value:push});
+run(41,2); run(42,2);
+print(JSON.stringify(saved));
+const values = Array.prototype[Symbol.iterator];
+Array.prototype[Symbol.iterator] = function() { saved = this; return values.call(this); };
+run(50,2);
+Array.prototype[Symbol.iterator] = values;
+run(51,2); run(52,2);
+print(JSON.stringify(saved));
+const proto = Object.getPrototypeOf([].values()), next = proto.next;
+proto.next = function() {
+    const result = next.call(this);
+    if (!result.done) saved = result.value;
+    return result;
+};
+run(60,2);
+proto.next = next;
+run(61,2); run(62,2);
+print(JSON.stringify(saved));
+""",
+        False,
+    ),
+    (
+        "array_iterator_exhausted_during_body",
+        """
+const source = [1,2,3];
+const cursor = source.values();
+for (const n of cursor) {
+    print(n, cursor.next().value, cursor.next().value, cursor.next().done);
+    source.push(4);
+}
+print(cursor.next().done);
+""",
+        False,
+    ),
+    (
         "array_values_iterator_live_cursor_and_close",
         """
 const a = [undefined, 2, 3];

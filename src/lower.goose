@@ -1252,6 +1252,12 @@ recursive fn low_class_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
     }
 }
 
+fn low_method_hint(m: const Model&, callee: ExprNode, argc: i64) -> i64 {
+    if argc == 1 && callee.kind == EXPR_MEMBER && (callee.flags & (EF_PRIVATE | EF_COMPUTED)) == 0 &&
+       model_atom_bytes(m, callee.b) == "push" { return CALL_PUSH; }
+    return 0;
+}
+
 fn low_call_hint(lc: const Lowerer&, a: const Ast&, r: const Res&, callee: i64) -> i64 {
     if a.exprs[callee].kind != EXPR_IDENT || r.expr_with[callee].len > 0 { return 0; }
     let bid = r.expr_binding[callee];
@@ -1340,7 +1346,7 @@ recursive fn low_chain_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
         } else {
             let hint_fid = low_call_hint(lc, a, r, e.a);
             for i in e.c { low_expr(lc, m, a, r, ir, ctx, a.ids[e.b + i]); }
-            ir_emit(ir, IR_CALL, e.c, hint_fid, 0);
+            ir_emit(ir, IR_CALL, e.c, hint_fid, low_method_hint(m, ce, e.c));
         }
         return;
     }
@@ -2174,7 +2180,7 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
         } else {
             let hint_fid = low_call_hint(lc, a, r, e.a);
             for i in e.c { low_expr(lc, m, a, r, ir, ctx, a.ids[e.b + i]); }
-            ir_emit(ir, IR_CALL, e.c, hint_fid, 0);
+            ir_emit(ir, IR_CALL, e.c, hint_fid, low_method_hint(m, ce, e.c));
         }
         if ctx.func_id > 0 && (a.funcs[ctx.func_id - 1].flags & FN_AGENT_CALLBACK) != 0 &&
            ce.kind == EXPR_MEMBER && (ce.flags & EF_COMPUTED) == 0 && model_atom_bytes(m, ce.b) == "wait" &&
@@ -2993,6 +2999,14 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
             ir_emit(ir, IR_PROP_GET, ATOM_NEXT, 0, 0);
         }
         ir_emit(ir, IR_LOCAL_SET, cursor, 0, 0);
+        var fast: i64 = -1;
+        if s.kind == STMT_FOR_OF && !is_async_loop {
+            fast = low_alloc_temp(ctx);
+            ir_emit(ir, IR_LOCAL_GET, cursor, 0, 0);
+            ir_emit(ir, IR_LOCAL_GET, source, 0, 0);
+            ir_emit(ir, IR_ITER_GUARD, 0, 0, 0);
+            ir_emit(ir, IR_LOCAL_SET, fast, 0, 0);
+        }
 
         let vk = s.flags & 3;
         let cap_mark = lc.for_let_slots.len;
@@ -3013,7 +3027,7 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
             ir_emit(ir, IR_IS_UNDEF, 0, 0, 0);
         } else if !is_async_loop {
             ir_emit(ir, IR_LOCAL_GET, source, 0, 0);
-            ir_emit(ir, IR_ITER_STEP, state, 0, 0);
+            ir_emit(ir, IR_ITER_STEP, state, fast, 0);
         } else {
             ir_emit(ir, IR_LOCAL_GET, source, 0, 0);
             ir_emit(ir, IR_CALL, 0, 0, 0);

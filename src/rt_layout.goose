@@ -1043,6 +1043,9 @@ root struct RtPlan {
     g_gc_end: i64 = -1,
     g_borrowed: i64 = -1,
     g_spare_arrow: i64 = -1,
+    g_batch_owner: i64 = -1,
+    g_batch_spare: i64 = -1,
+    fn_batch_iterator: i64 = -1,
     g_spare_record: i64 = -1,
     g_gc_reused: i64 = -1,
     g_gc_work: i64 = -1,
@@ -1289,6 +1292,9 @@ root struct RtPlan {
     fn_new_obj: i64 = -1,
     fn_borrow_arrow: i64 = -1,
     fn_borrow_literal: i64 = -1,
+    fn_get_push: i64 = -1,
+    g_push_offset: i64 = -1,
+    fn_checked_push: i64 = -1,
     fn_checked_stringify: i64 = -1,
     fn_new_literal: i64 = -1,
     fn_literal_field: i64 = -1,
@@ -1330,6 +1336,7 @@ root struct RtPlan {
     fn_own_attributes: i64 = -1,
     fn_enum_begin: i64 = -1,
     fn_enum_next: i64 = -1,
+    fn_iter_guard: i64 = -1,
     fn_iter_step: i64 = -1,
     fn_collect_iter: i64 = -1,
     fn_iter_to_arr: i64 = -1,
@@ -1632,8 +1639,16 @@ fn w_gc_due(b: u8[>..]&, rt: const RtPlan&) {
 // Depth counts all frames so unwinding through the limit is balanced.
 const TRACE_FRAMES: i64 = 64;
 
-// Any observation of a private argument permanently cancels reuse for
-// that invocation. Nested calls may also replace the candidate.
+// These weak references are valid only until the next collection.
+// Nested checkouts, an observable dispatch or legacy arguments access
+// prevent the suspended caller from releasing its records again.
+fn w_cancel_batch(b: u8[>..]&, rt: const RtPlan&) {
+    if rt.g_batch_owner >= 0 {
+        w_i32_const(b, 0); w_global_set(b, rt.g_batch_owner);
+        w_i32_const(b, 0); w_global_set(b, rt.g_batch_spare);
+    }
+}
+
 fn w_publish_argument(b: u8[>..]&, rt: const RtPlan&) {
     if rt.g_borrowed >= 0 { w_i32_const(b, 0); w_global_set(b, rt.g_borrowed); }
 }

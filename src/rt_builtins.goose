@@ -1571,6 +1571,11 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_global_set(b, if k == 0 { rt.g_split_offset } else { rt.g_join_offset });
         }
     }
+    if rt.g_push_offset >= 0 {
+        w_global_get(b, rt.g_arr_proto); w_push_static_str(b, wm, rt, m, "push");
+        w_call(b, rt.fn_prop_find_own); w_global_get(b, rt.g_arr_proto); w_i32_load(b, 8); w_i32_sub(b);
+        w_global_set(b, rt.g_push_offset);
+    }
     // Neither prototype starts with indexed properties. Property tables
     // append new entries and tombstone deletions, so a change in count
     // conservatively disables the direct append path.

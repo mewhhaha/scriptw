@@ -118,7 +118,8 @@ const IR_INITIALIZERS: i64 = 165; // [value, receiver, list] -> value (a=1 for t
 const IR_EVAL_REGISTER: i64 = 182; // a = text atom, stack: [closure or null for SyntaxError] -> []
 const IR_EVAL_UNMATCHED: i64 = 183; // reject unmatched source, a = first eval argument local or -1 for a constructor
 const IR_SOURCE_UNIT: i64 = 190; // string -> i32 match against prefix, suffix and code-unit bitmap
-const IR_ITER_STEP: i64 = 192; // [next, iterator] -> [i32 done], a = value local
+const IR_ITER_GUARD: i64 = 202; // [next, iterator] -> [i64 ordinary source pointer or zero]
+const IR_ITER_STEP: i64 = 192; // [next, iterator] -> [i32 done], a = value local, b = guard local
 const IR_SOURCE_REGEX: i64 = 191; // checked literal source -> new RegExp
 const IR_SOURCE_HASH: i64 = 187; // value -> masked i64 hash, a = mask
 const IR_SOURCE_BUCKET: i64 = 188; // masked hash -> i32 test against bucket a
@@ -157,6 +158,8 @@ const IR_OBJ_REST: i64 = 100;   // [src, excluded_arr] -> [rest_obj]
 
 // Functions, closures, calls, classes.
 const IR_CLOSURE: i64 = 105;    // a = fid, b = 0 (plain), -1 (class constructor), or home local + 1, c = atom + 1, 0 for function name or -(local + 1) for computed key
+const CALL_BATCH: i64 = -3; // CALL_BATCH - plan index, guarded consumer
+const CALL_PUSH: i64 = -2; // direct single-element push candidate
 const CALL_STRINGIFY: i64 = -1; // verify the consumer before passing a private record
 const CALL_BORROW: i64 = 2; // 2..5, record argument 0..3
 const CALL_BORROW_ARROW: i64 = 6; // 6..9, arrow argument 0..3
@@ -322,6 +325,12 @@ struct IrLiteral {
     num: f64 = 0.0,
 }
 
+struct IrBatch {
+    array: i64 = 0,
+    nested: i64 = 0,
+    callback: i64 = 0,
+}
+
 struct IrSplit {
     local: i64 = 0,
     last: i64 = 0,
@@ -354,6 +363,7 @@ root struct IrModule {
     borrow_records: bool = false,
     guard_stringify: bool = false,
     init_slots: i64[>..] = [],
+    batches: IrBatch[>..] = [],
     splits: IrSplit[>..] = [],
     replacements: IrReplacement[>..] = [],
     empty_constructors: i64 = -1,
@@ -552,6 +562,7 @@ fn ir_op_name(code: i64) -> const u8[:] {
     if code == IR_RESOURCE_BEGIN { return "resource_begin"; }
     if code == IR_RESOURCE_ADD { return "resource_add"; }
     if code == IR_RESOURCE_END { return "resource_end"; }
+    if code == IR_ITER_GUARD { return "iter_guard"; }
     if code == IR_ITER_STEP { return "iter_step"; }
     if code == IR_ENUM_NEXT { return "enum_next"; }
     if code == IR_ITER_TO_ARR { return "iter_to_arr"; }
@@ -615,6 +626,8 @@ fn ir_dump(m: const Model&, ir: const IrModule&, out: u8[>..]&) {
             }
             for _ in indent { out.append("  "); }
             if op.code == IR_NEW_OBJ && op.a < 0 { out.append("record.borrow"); }
+            else if op.code == IR_CALL && op.c <= CALL_BATCH { out.append("call.batch"); }
+            else if op.code == IR_CALL && op.c == CALL_PUSH { out.append("call.push"); }
             else if op.code == IR_CALL && op.c == CALL_STRINGIFY { out.append("call.stringify"); }
             else { out.append(ir_op_name(op.code)); }
             if op.code == IR_NUM {
