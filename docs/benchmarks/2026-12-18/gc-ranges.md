@@ -60,11 +60,9 @@ Separately, main passed 365 differential checks. On December 18, 2026 the follow
 taskset -c 6 python3 scripts/run_test262.py --paths built-ins/Array/prototype/push,built-ins/Reflect/deleteProperty --runner wtime-aot --jobs 1 --json build/opt/gc-ranges/test262.json
 ```
 
-## Next steps
+## Follow-up
 
-**Short term.** Separate Flight requests with collector work from those with background compilation, using thread CPU and existing collection counters. This is a small profiling change that could identify which requests account for the regression. It adds measurement overhead and has no direct CPU benefit.
-
-**Longer term.** Track destination identity and initialization in lowering so the compiler can prove more writes target fresh storage before it groups the remaining ranges. This would require lifetime analysis across calls and a conservative fallback at unknown effects. The fixed pass saved about two percentage points in workerd. The remaining three-point gap to main includes other costs, so the potential additional saving is smaller and unmeasured.
+The [Flight tail and allocation lifetime study](gc-lifetime.md) separates guest GC work from background compilation events and measures fresh allocation tracking before range formation.
 
 ## Reproduction
 

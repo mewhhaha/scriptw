@@ -10,6 +10,33 @@ from statistics import median
 from report_worker_tiers import paired
 
 
+def tail_events(data, skip):
+    """Rank within each trial so a busy trial cannot dominate the tail."""
+    trials = data["samples"]
+    if len(trials) != data["trials"] or not trials:
+        raise ValueError("Incomplete diagnostic trials")
+    columns = data["columns"]
+    cpu, main, gc, resume, opt = (columns.index(name) for name in
+                                  ("cpu_ns", "main_ns", "collections", "resumes", "turbofan"))
+    for name in sorted(trials[0]):
+        print(name)
+        for i, route in enumerate(data["routes"]):
+            rows, tail = [], []
+            for trial in trials:
+                if len(trial[name]) != 2 * data["pairs"]:
+                    raise ValueError(f"Incomplete responses for {name}")
+                window = trial[name][2 * skip + i::2]
+                rows.extend(window)
+                tail.extend(sorted(window, key=lambda row: -row[cpu])[:ceil(len(window) / 20)])
+            for label, sample in (("all", rows), ("top 5%", tail)):
+                collected = sum(bool(r[gc] or r[resume]) for r in sample)
+                compiled = sum(r[opt] > 0 for r in sample) if name.endswith("/trace") else "n/a"
+                residual = median(r[cpu] - r[main] for r in sample)
+                print(f"{route} {label} n={len(sample)} GC={collected} optimizing={compiled} "
+                      f"median CPU={median(r[cpu] for r in sample)/1e6:.3f} "
+                      f"main={median(r[main] for r in sample)/1e6:.3f} other={residual/1e6:.3f} ms")
+
+
 def counters(data, skip):
     rows = data["rows"][2 * skip:]
     columns = data["columns"]
@@ -210,7 +237,9 @@ if __name__ == "__main__":
         length = len(data["rows"]) // 2 if "rows" in data else data["pairs"] + data.get("warmups", 0)
         if not 0 <= skip < length:
             parser.error("Skip fewer pairs than the run contains")
-        if "rows" in data and "events" not in data:
+        if "turbofan" in data.get("columns", []):
+            tail_events(data, skip)
+        elif "rows" in data and "events" not in data:
             counters(data, skip)
         elif "rows" in data:
             phases(data, skip)

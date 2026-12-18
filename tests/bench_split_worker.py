@@ -77,7 +77,7 @@ def trial(workerd, dest, chunks, expected, health, routes, html_chunk=None, *,
 
 def response_steps(workerd, dest, chunks, expected, health, routes, html_chunk=None, *,
                    config="config.capnp", threads=False, stdout=subprocess.DEVNULL, stderr=None,
-                   interleave=False):
+                   interleave=False, observe=None, line_buffered=False):
     """Yield one clock sample per response. Exhaust to validate, close on error."""
     # Queue the first request on an inherited socket, without polling readiness.
     with socket.socket() as sock:
@@ -86,7 +86,10 @@ def response_steps(workerd, dest, chunks, expected, health, routes, html_chunk=N
         conn = HTTPConnection(*sock.getsockname(), timeout=45)
         fd = sock.fileno()
         start = time.perf_counter_ns()
-        proc = subprocess.Popen([workerd, "serve", config, "-S", f"http={fd}"],
+        command = [workerd, "serve", config, "-S", f"http={fd}"]
+        if line_buffered:
+            command = ["stdbuf", "-oL", *command]
+        proc = subprocess.Popen(command,
                                 cwd=dest, pass_fds=(fd,), stdout=stdout, stderr=stderr)
     try:
         # Linux process CPU clock includes V8's background compiler threads.
@@ -118,6 +121,8 @@ def response_steps(workerd, dest, chunks, expected, health, routes, html_chunk=N
                 main = current
             start, cpu = end, used
             responses.append((i, route, response, body))
+            if observe is not None:
+                row.extend(observe(response))
             yield row
     finally:
         conn.close()
