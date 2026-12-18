@@ -50,6 +50,10 @@ def measure(args, work):
                         before = app.gc_count
                         start = time.thread_time_ns()
                         response = app.call("render", route)
+                        if args.maintain:
+                            # Include the synchronous maintenance cost on the
+                            # response that offered the idle opportunity.
+                            app.maintain()
                         elapsed = time.thread_time_ns() - start
                         counts[name][route].append(app.gc_count - before)
                         index = i * len(routes) + j
@@ -68,7 +72,7 @@ def measure(args, work):
                 mid, low, high = paired(totals["current"], totals[ref])
                 print(f"{'+'.join(window)} vs {ref} {mid:+.2f}% [{low:+.2f}, {high:+.2f}]")
     return dict(cpus=sorted(os.sched_getaffinity(0)), builds=builds, warmups=warmups, routes=routes,
-                pairs=args.pairs, thread_cpu_ns=trials, collections=collections)
+                pairs=args.pairs, maintain=args.maintain, thread_cpu_ns=trials, collections=collections)
 
 
 if __name__ == "__main__":
@@ -77,6 +81,8 @@ if __name__ == "__main__":
     parser.add_argument("--previous", required=True, type=Path)
     parser.add_argument("--compiler", type=Path, default=SCRIPTW)
     parser.add_argument("--intermediate", type=Path)
+    parser.add_argument("--maintain", action="store_true",
+                        help="Offer idle maintenance after each render and include its CPU")
     parser.add_argument("--mix", choices=("mixed", "flight", "html"), default="mixed")
     parser.add_argument("--warmups", type=int, default=24)
     parser.add_argument("--pairs", type=int, default=64)

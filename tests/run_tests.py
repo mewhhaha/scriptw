@@ -2250,6 +2250,74 @@ print(cursor.next().done);
         False,
     ),
     (
+        "array_pair_iterator_guards",
+        r"""
+function read(source) {
+    const [x,y] = source;
+    print(x, y);
+}
+read([1, 2]);
+read([1]);
+read([undefined, 2]);
+const proto = Object.getPrototypeOf([].values());
+const parent = Object.getPrototypeOf(proto);
+Object.defineProperty(parent, "return", {configurable:true, get() {
+    print("get return", this.next().value);
+    return function(){ print("close", this.next().done); return {}; };
+}});
+read([3,4,5]);
+delete parent.return;
+const next = proto.next;
+Object.defineProperty(proto, "next", {configurable:true, get() {
+    print("get next");
+    return function(){const step = next.call(this); step.value *= 2; return step;};
+}});
+read([4,5]);
+Object.defineProperty(proto, "next", {configurable:true, writable:true, value:next});
+const values = Array.prototype[Symbol.iterator];
+Array.prototype[Symbol.iterator] = values.bind([6,7]);
+read([1,2]);
+Array.prototype[Symbol.iterator] = values;
+const array = [8,9];
+Object.defineProperty(array, 0, {get(){array[1] = 11; return 10;}});
+read(array);
+const sparse = [, 13];
+Object.defineProperty(Array.prototype, 0, {configurable:true, value:12, writable:true});
+read(sparse);
+delete Array.prototype[0];
+const own = [0,0];
+own[Symbol.iterator] = () => [14,15].values();
+read(own);
+read([16,17]);
+""",
+        False,
+    ),
+    (
+        "destructuring_cached_results",
+        r"""
+function bind(source) {
+    let [a,b] = source;
+    print(a,b);
+}
+let n = 0;
+const it = { [Symbol.iterator](){return this;},
+    next(){return ++n%2 ? first : second;}, return(){print("close");return {};} };
+const first = {done:false,value:1}, second = {value:2,done:false};
+bind(it);
+bind([3,4]);
+Object.defineProperty(second,"value",{get(){ print("getter"); return 6; }});
+bind(it);
+Object.defineProperty(first,"done",{get(){ print("done"); return true; }});
+bind(it);
+const source = [7,8];
+let target;
+const obj = {set x(v){ print("set",v); source[1] = 9; }};
+[obj.x,target] = source;
+print(target);
+""",
+        False,
+    ),
+    (
         "iterator_step_observability",
         r"""
 const trace = [];
