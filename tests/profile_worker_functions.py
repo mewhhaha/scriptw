@@ -17,11 +17,11 @@ def body_sizes(paths):
              run("wasm-objdump", "-x", "-j", "code", path))} for k, path in paths.items()}
 
 
-def trace_rows(output, sizes):
+def optimization_events(output, sizes):
     # A V8 module pointer is process-local. Resolve it from the entire set of
     # (function index, body size) observations, including baseline compilations.
     modules = defaultdict(list)
-    for line in output.splitlines():
+    for line_no, line in enumerate(output.splitlines()):
         if not line.startswith("Compiled function "):
             continue
         match = re.match(r"Compiled function (\w+)#(\d+) using (\w+), took (\d+) .*"
@@ -29,8 +29,8 @@ def trace_rows(output, sizes):
         if not match:
             raise ValueError(f"Unknown compilation record: {line[:160]}")
         ptr, index, tier, us, body, machine = match.groups()
-        modules[ptr].append((int(index), int(body), tier, int(us), int(machine)))
-    results = {}
+        modules[ptr].append((int(index), int(body), tier, int(us), int(machine), line_no))
+    results = []
     for events in modules.values():
         if not any(tier == "TurboFan" for _, _, tier, *_ in events):
             continue
@@ -38,11 +38,18 @@ def trace_rows(output, sizes):
                    if all(table.get(i) == n for i, n, *_ in events)]
         if len(matches) != 1:
             raise ValueError(f"Ambiguous module in trace: {matches}")
-        for i, _, tier, us, machine in events:
+        for i, _, tier, us, machine, line_no in events:
             if tier == "TurboFan":
-                results.setdefault((matches[0], i), []).append([us, machine])
+                results.append((line_no, matches[0], i, us, machine))
     if not results:
         raise ValueError("No TurboFan records, check workerd flags and request count")
+    return sorted(results)
+
+
+def trace_rows(output, sizes):
+    results = {}
+    for _, mod, i, us, machine in optimization_events(output, sizes):
+        results.setdefault((mod, i), []).append([us, machine])
     return results
 
 
@@ -156,6 +163,33 @@ def function_names(compiler, sources, entry, symbols):
     return names
 
 
+def source_name(label, names):
+    match = re.fullmatch(r"(?:js|js_fast|guard|arm)\.(\d+)(?:\.\d+)?", label or "")
+    return names[int(match[1])] if match else None
+
+
+def function_labels(runtime, sizes):
+    symbols = {i: k for k, i in runtime["symbols"].items() if i >= 0}
+    parents = {k.split(".")[1] for k in symbols.values() if k.startswith("arm.")}
+    related = {i for i, k in symbols.items() if k.startswith("arm.") or
+               (k.startswith(("js.", "js_fast.")) and k.split(".")[1] in parents)}
+    labels = {}
+    definitions = {}
+    for mod, table in sizes.items():
+        # Private arms follow the regular chunk definitions. Their entry
+        # indices are allocated after the full set of JS functions.
+        shift = 0 if mod == "app" else runtime["chunk_first"][mod] - min(table)
+        arms = runtime.get("chunk_arms", {}).get(mod, [])
+        first_arm = max(table) + 1 - len(arms)
+        for i in table:
+            index = arms[i - first_arm] if i >= first_arm else i + shift
+            labels[mod, i] = symbols.get(index)
+            # Prefer the implementation to its entry-module stub.
+            if index in related and (mod != "app" or index not in definitions):
+                definitions[index] = (mod, i)
+    return labels, definitions
+
+
 def profile(args, work):
     dd = args.dd.resolve()
     worker = dd / "examples/vite-react-router-rsc/dist/vite-react-router-rsc/worker.js"
@@ -167,7 +201,6 @@ def profile(args, work):
     files = build(work, "split", compiler, sources, explain=explain)
     runtime, = [r for line in explain.read_text().splitlines()
                 if (r := json.loads(line))["scope"] == "runtime"]
-    symbols = {i: k for k, i in runtime["symbols"].items() if i >= 0}
     names = function_names(compiler, sources, work / "lazy.mjs", runtime["symbols"])
     dest = work / "split"
     paths = {f.stem: f for f in dest.rglob("*.wasm")}
@@ -187,23 +220,7 @@ def profile(args, work):
     optimized = set().union(*traces)
     # Keep zero-hit arms in the profile. A successful split can also
     # leave the original function below the optimization threshold.
-    parents = {k.split(".")[1] for k in symbols.values() if k.startswith("arm.")}
-    related = {i for i, k in symbols.items() if k.startswith("arm.") or
-               (k.startswith(("js.", "js_fast.")) and k.split(".")[1] in parents)}
-    labels = {}
-    definitions = {}
-    for mod, table in sizes.items():
-        # Private arms follow the regular chunk definitions. Their entry
-        # indices are allocated after the full set of JS functions.
-        shift = 0 if mod == "app" else runtime["chunk_first"][mod] - min(table)
-        arms = runtime.get("chunk_arms", {}).get(mod, [])
-        first_arm = max(table) + 1 - len(arms)
-        for i in table:
-            index = arms[i - first_arm] if i >= first_arm else i + shift
-            labels[mod, i] = symbols.get(index)
-            # Prefer the implementation to its entry-module stub.
-            if index in related and (mod != "app" or index not in definitions):
-                definitions[index] = (mod, i)
+    labels, definitions = function_labels(runtime, sizes)
     targets = optimized.union(definitions.values())
     sites = []
     if args.exits:
@@ -219,8 +236,7 @@ def profile(args, work):
     for mod, i in sorted(targets):
         name = f"{mod}#{i}"
         symbol = labels[mod, i]
-        js = re.fullmatch(r"(?:js|js_fast|guard|arm)\.(\d+)(?:\.\d+)?", symbol or "")
-        source = names[int(js[1])] if js else None
+        source = source_name(symbol, names)
         calls = [r.get(name, 0) for r in rows]
         events = [t.get((mod, i), []) for t in traces]
         times = [sum(us for us, _ in trial) for trial in events]

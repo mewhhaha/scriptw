@@ -176,6 +176,10 @@ def measure(args, work):
             report["inputs"].update({s.name: sha(s) for s in preloads})
         files = build(work, key, compiler, preloads)
         report["builds"][key] = dict(version=run(compiler, "version").decode().strip(), files=files)
+        if args.cold_arms and key in ("split", "intermediate"):
+            from outline_cold_arms import outline
+            minimum = args.cold_minimum if key == "split" else args.intermediate_minimum
+            report["builds"][key]["outline"] = outline(work / key, files, args.cold_arms, minimum)
         if args.decoder_inputs:
             report["builds"][key]["adapter"] = args.decoder_inputs
             report["builds"][key]["diagnostic"] = {"previous": "original", "intermediate": "normalize once",
@@ -236,6 +240,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dd", required=True, type=Path)
     parser.add_argument("--workerd", required=True, type=Path)
+    parser.add_argument("--cold-arms", type=Path, help="Outline measured cold arms in split and intermediate")
+    parser.add_argument("--cold-minimum", type=int, default=60)
+    parser.add_argument("--intermediate-minimum", type=int, default=180)
     parser.add_argument("--compiler", type=Path, default=SCRIPTW)
     parser.add_argument("--control", type=Path, help="Fourth build for a two-factor comparison")
     parser.add_argument("--previous", type=Path, help="Second split compiler for matched trials")

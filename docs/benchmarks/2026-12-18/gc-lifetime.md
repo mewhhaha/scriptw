@@ -53,11 +53,9 @@ The combined inline build still used 2.62% more workerd session CPU than main [1
 
 The shared helper added 103 bytes on main. The initial 1.24% saving did not repeat in the two-build comparison, which measured +0.15% [−2.07, +0.97]. Across the 16 paired trials the change was −0.73% [−1.64, +0.17]. Keep the compiler changes experimental.
 
-## What to try next
+## Follow-up
 
-**Short term.** Rank the Wasm functions whose optimizing compilations finish in high-CPU Flight intervals. The existing per-function trace reader makes this a small profiling change. It can identify repeated compilation costs but cannot recover exact start times from completion events.
-
-**Longer term.** Use those measurements to test splitting cold branches out of frequently optimized functions. That requires more compiler work and can add call overhead. The 3.57 ms median off-thread CPU during the highest-cost Flight intervals can include work unrelated to Wasm compilation. The saving over a whole session remains unknown.
+[Mapping compilation completions to Flight and splitting cold branches](gc-cold.md) identified React’s HTML flush function `Qa` as the largest recurring completion. Moving its three largest unused branches reduced compilation work in isolation. Twenty paired trials on main showed no clear improvement in Flight p95 or session CPU.
 
 ## Verification
 
