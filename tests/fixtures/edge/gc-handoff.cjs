@@ -14,14 +14,26 @@ function invoke(name, argument = "") {
   assert.equal(status, 0, result);
   return result;
 }
+function save() {
+  const size = Number(e.scriptw_save());
+  assert.ok(size);
+  return Buffer.from(new Uint8Array(e.memory.buffer, 0, size));
+}
+function restore(snapshot, active) {
+  const selections = e.probe_selections?.value;
+  new Uint8Array(e.memory.buffer).set(snapshot);
+  e.scriptw_restore();
+  assert.equal(Boolean(e.active.value), active);
+  if (selections !== undefined) assert.equal(e.probe_selections.value, selections + 1);
+}
 const suffix = process.argv[4] || "";
 e._initialize();
 e.scriptw_collect();
+const idle = save();
 assert.equal(invoke("seed" + suffix, "123"), "3");
 assert.equal(invoke("move" + suffix), "moved");
-const size = Number(e.scriptw_save());
 assert.ok(e.active.value);
-const snapshot = Buffer.from(new Uint8Array(e.memory.buffer, 0, size));
+const snapshot = save();
 const before = e.probe_shaded.value;
 const result = invoke("read");
 if (process.argv[3] === "disabled") {
@@ -31,9 +43,14 @@ if (process.argv[3] === "disabled") {
 } else {
   assert.ok(before > 0);
   assert.equal(result, "kept:123/124");
-  new Uint8Array(e.memory.buffer).set(snapshot);
-  e.scriptw_restore();
-  assert.ok(e.active.value);
+  // Switch in both directions. The idle heap must be usable immediately,
+  // even when a suspended trace was active just before the restore.
+  restore(snapshot, true);
+  restore(idle, false);
+  assert.equal(invoke("seed" + suffix, "456"), "3");
+  assert.equal(invoke("move" + suffix), "moved");
+  assert.equal(invoke("read"), "kept:456/457");
+  restore(snapshot, true);
   e.scriptw_collect();
   assert.equal(e.active.value, 0);
   assert.equal(invoke("read"), "kept:123/124");

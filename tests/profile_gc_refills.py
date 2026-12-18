@@ -22,7 +22,7 @@ def instrument(wasm, symbols):
 
     def edit(name, transform):
         nonlocal wat
-        start, end = function_span(wat, symbols[name])
+        start, end = function_span(wat, symbols[name] if isinstance(name, str) else name)
         wat = wat[:start] + transform(wat[start:end]) + wat[end:]
 
     def increment(key, value="i32.const 1"):
@@ -75,11 +75,27 @@ def instrument(wasm, symbols):
 
         live = live_global(wat, symbols)
         edit("gc_collect", collect)
-        # Each of the scalar and bulk store wrappers has the same guard.
-        guard = rf"(global.get {live}\n    if[^\n]*\n(?:      [^\n]*\n){{2,5}}      call {symbols['gc_barrier']}\b)"
-        wat, n = re.subn(guard, increment("stores") + r"\1", wat)
-        if n != 11:
-            raise ValueError(f"Expected 11 guarded store helpers, found {n}")
+        if symbols.get("gc_inline", -1) >= 0:
+            # Typed branches take the original store operands as parameters.
+            guard = rf"(global.get {live}\n +if \(param i32 (?:i32 i32|i32|i64|f32|f64)\))"
+            wat, n = re.subn(guard, increment("stores") + r"\1", wat)
+            if not n:
+                raise ValueError("Missing inline guards")
+        elif symbols.get("gc_stores", -1) >= 0:
+            # The first eleven slots are plain stores and the second eleven
+            # preserve overwritten words. Check every dispatch in the probe.
+            edit("gc_select", lambda body: at_entry(body, increment("selections")))
+            count = increment("stores")
+            for index in range(22):
+                mismatch = f"global.get {live} " + ("i32.eqz " if index >= 11 else "")
+                check = count + mismatch + "if unreachable end "
+                edit(symbols["gc_stores"] + index, lambda body: at_entry(body, check))
+        else:
+            # Each of the scalar and bulk store wrappers has the same guard.
+            guard = rf"(global.get {live}\n    if[^\n]*\n(?:      [^\n]*\n){{2,5}}      call {symbols['gc_barrier']}\b)"
+            wat, n = re.subn(guard, increment("stores") + r"\1", wat)
+            if n != 11:
+                raise ValueError(f"Expected 11 guarded store helpers, found {n}")
 
     def allocate(body):
         target = f"call {symbols['alloc_raw']}"

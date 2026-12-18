@@ -81,7 +81,10 @@ def compare(data, reference, skip):
     def window(trial, name, i, column):
         if worker:
             rows = trial[name + "/default"]
-            selected = rows if i is None else rows[2 * skip + i::2]
+            if isinstance(i, slice):
+                selected = rows[i]
+            else:
+                selected = rows if i is None else rows[2 * skip + i::2]
             return [r[column] for r in selected]
         routes = data["routes"] if i is None else [data["routes"][i]]
         return [v for r in routes for v in trial[name][r][skip:]]
@@ -90,9 +93,17 @@ def compare(data, reference, skip):
         return sorted(values)[ceil(len(values) * 0.95) - 1]
 
     print("Median milliseconds and paired change vs", reference)
-    for i, label in [(0, "Flight"), (1, "HTML"), (None, "Session")]:
+    windows = [(0, "Flight"), (1, "HTML")]
+    if worker:
+        # Row zero includes launch. The first pair loads both renderers.
+        windows.append((slice(0, 2), "First"))
+        if skip > 1:
+            windows.append((slice(2, 2 * skip), "Early"))
+        windows.append((slice(2 * skip, None), "Warm"))
+    windows.append((None, "Session"))
+    for i, label in windows:
         metrics = [("CPU", 1, sum)]
-        if i is not None:
+        if isinstance(i, int):
             metrics.append(("p95 CPU", 1, percentile95))
             if worker:
                 metrics.append(("p95 wall", 0, percentile95))

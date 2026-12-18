@@ -42,11 +42,9 @@ An initial comparison using the real guest clock diverged on response 10. Cumula
 
 Each optimized compiler passed all 16 embedding tests. The [handoff probe](../../../tests/probe_gc_handoff.py) moves the only reference from an object property or an array into a new array during marking. It verifies normal resumption and forced collection after snapshot restore. Turning off the barrier in a temporary module lost the child in both cases on all four builds. These workload checks cannot establish correctness for all programs.
 
-## Next experiments
+## Follow-up
 
-**Short term.** Audit frame writes within generic calls. This is a small emitter change. Even removing every check in that helper would cover at most 13% of remaining checks and a smaller fraction of total CPU. Expect diminishing returns.
-
-**Longer term.** Test selecting guarded code once per job so inactive periods avoid per-store checks. This requires proving that a trace cannot start inside an unguarded region, including callbacks and loop checkpoints. Duplicating code may increase cold compilation and module size. The remaining 6.42% workerd gap includes collection and memory costs, so the potential CPU gain from changing dispatch alone is uncertain.
+The [frame and job selection study](gc-jobs.md) tests static call-frame exemptions, changing the store path at marking transitions and branching directly at each store.
 
 ## Reproduction
 
