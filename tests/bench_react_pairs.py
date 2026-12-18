@@ -1,4 +1,4 @@
-"""Measure matched React renders on warm native instances of two or three builds."""
+"""Measure matched React renders on warm native instances of two to four builds."""
 
 import argparse
 from contextlib import ExitStack
@@ -24,6 +24,8 @@ def measure(args, work):
     compilers = {"previous": args.previous, "current": args.compiler}
     if args.intermediate:
         compilers["intermediate"] = args.intermediate
+    if args.control:
+        compilers["control"] = args.control
     programs, builds = {}, {}
     for name, cli in compilers.items():
         library = work / (name + ".so")
@@ -32,7 +34,7 @@ def measure(args, work):
                             sha256=hashlib.sha256(library.read_bytes()).hexdigest())
         programs[name] = linker.link(library)
 
-    trials, collections = [], []
+    trials, collections, memory = [], [], []
     for trial in range(args.trials):
         names = list(programs)
         cycle, offset = divmod(trial, len(names))
@@ -59,6 +61,8 @@ def measure(args, work):
                         index = i * len(routes) + j
                         compare(response, expected[index], index, route)
                         rows[name][route].append(elapsed)
+            # Linear memory only grows. Read the high water mark outside timing.
+            memory.append({name: app.memory_bytes for name, app in apps.items()})
         trials.append(rows)
         collections.append(counts)
         print(f"Checked trial {trial + 1}/{args.trials}", flush=True)
@@ -72,7 +76,8 @@ def measure(args, work):
                 mid, low, high = paired(totals["current"], totals[ref])
                 print(f"{'+'.join(window)} vs {ref} {mid:+.2f}% [{low:+.2f}, {high:+.2f}]")
     return dict(cpus=sorted(os.sched_getaffinity(0)), builds=builds, warmups=warmups, routes=routes,
-                pairs=args.pairs, maintain=args.maintain, thread_cpu_ns=trials, collections=collections)
+                pairs=args.pairs, maintain=args.maintain, thread_cpu_ns=trials, collections=collections,
+                linear_bytes=memory)
 
 
 if __name__ == "__main__":
@@ -81,6 +86,7 @@ if __name__ == "__main__":
     parser.add_argument("--previous", required=True, type=Path)
     parser.add_argument("--compiler", type=Path, default=SCRIPTW)
     parser.add_argument("--intermediate", type=Path)
+    parser.add_argument("--control", type=Path, help="Fourth build for a two-factor comparison")
     parser.add_argument("--maintain", action="store_true",
                         help="Offer idle maintenance after each render and include its CPU")
     parser.add_argument("--mix", choices=("mixed", "flight", "html"), default="mixed")

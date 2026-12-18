@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="336" viewBox="0 0 900 336" role="img" aria-labelledby="title desc">
+<title id="title">Flight requests that paid for garbage collection</title>
+<desc id="desc">Out of 256 Flight requests. Purple starts a collection. Orange resumes a sweep without a new collection.</desc>
+<rect width="900" height="336" fill="#10182a" rx="14"/>
+<g fill="#f3f6ff" font-family="system-ui,sans-serif" font-size="16">
+<text x="24" y="36" font-size="23">Flight requests with GC work</text>
+<text x="635" y="34" font-size="16">256 Flight + 256 HTML</text>
+<rect x="24" y="56" width="16" height="16" rx="3" fill="#aa8aff"/>
+<text x="48" y="70" font-size="15">Collection started</text>
+<rect x="235" y="56" width="16" height="16" rx="3" fill="#ffac49"/>
+<text x="259" y="70" font-size="15">Sweep resumed without a new collection</text>
+<text x="24" y="116" font-size="16">Current compiler</text>
+<rect x="222" y="98" width="576" height="24" rx="3" fill="#283551"/>
+<rect x="222" y="98" width="11.25" height="24" fill="#aa8aff"/>
+<text x="815" y="116" font-size="16">5</text>
+<text x="24" y="163" font-size="16">Pair optimization</text>
+<rect x="222" y="145" width="576" height="24" rx="3" fill="#283551"/>
+<rect x="222" y="145" width="85.5" height="24" fill="#aa8aff"/>
+<text x="264.75" y="162" text-anchor="middle" fill="#10182a" font-size="14" font-weight="bold">38</text>
+<text x="815" y="163" font-size="16">38</text>
+<text x="24" y="210" font-size="16">Pair + 4 MiB slices</text>
+<rect x="222" y="192" width="576" height="24" rx="3" fill="#283551"/>
+<rect x="222" y="192" width="85.5" height="24" fill="#aa8aff"/>
+<text x="264.75" y="209" text-anchor="middle" fill="#10182a" font-size="14" font-weight="bold">38</text>
+<rect x="307.5" y="192" width="254.25" height="24" fill="#ffac49"/>
+<text x="434.625" y="209" text-anchor="middle" fill="#10182a" font-size="14" font-weight="bold">113</text>
+<text x="815" y="210" font-size="16">151</text>
+<text x="24" y="257" font-size="16">Pair + charged slices</text>
+<rect x="222" y="239" width="576" height="24" rx="3" fill="#283551"/>
+<rect x="222" y="239" width="85.5" height="24" fill="#aa8aff"/>
+<text x="264.75" y="256" text-anchor="middle" fill="#10182a" font-size="14" font-weight="bold">38</text>
+<rect x="307.5" y="239" width="101.25" height="24" fill="#ffac49"/>
+<text x="358.125" y="256" text-anchor="middle" fill="#10182a" font-size="14" font-weight="bold">45</text>
+<text x="815" y="257" font-size="16">83</text>
+<text x="24" y="304" font-size="16">Pair + job scheduling</text>
+<rect x="222" y="286" width="576" height="24" rx="3" fill="#283551"/>
+<rect x="222" y="286" width="45.0" height="24" fill="#aa8aff"/>
+<text x="244.5" y="303" text-anchor="middle" fill="#10182a" font-size="14" font-weight="bold">20</text>
+<text x="815" y="304" font-size="16">20</text>
+</g>
+</svg>

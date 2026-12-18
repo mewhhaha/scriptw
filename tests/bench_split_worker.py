@@ -24,7 +24,7 @@ def sha(path):
 def build(work, name, compiler, sources, *, explain=None):
     dest = work / name
     dest.mkdir()
-    split = name in ("split", "previous", "intermediate", "deferred")
+    split = name in ("split", "previous", "intermediate", "control", "deferred")
     flags = ["--split"] if split else []
     for source in sources:
         flags.extend(["--preload", source])

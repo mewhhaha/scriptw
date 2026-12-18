@@ -152,6 +152,8 @@ def measure(args, work):
         compilers["previous"] = args.previous
     if args.intermediate:
         compilers["intermediate"] = args.intermediate
+    if args.control:
+        compilers["control"] = args.control
     if args.latin1 or args.strict_utf8:
         report["inputs"]["latin1.mjs"] = sha(FIXTURES / "latin1.mjs")
     cases = {}
@@ -235,6 +237,7 @@ def main():
     parser.add_argument("--dd", required=True, type=Path)
     parser.add_argument("--workerd", required=True, type=Path)
     parser.add_argument("--compiler", type=Path, default=SCRIPTW)
+    parser.add_argument("--control", type=Path, help="Fourth build for a two-factor comparison")
     parser.add_argument("--previous", type=Path, help="Second split compiler for matched trials")
     parser.add_argument("--intermediate", type=Path, help="Additional split compiler for an isolated change")
     hooks = parser.add_mutually_exclusive_group()
@@ -267,11 +270,11 @@ def main():
     parser.add_argument("--json", type=Path, required=True)
     args = parser.parse_args()
     if args.decoder_inputs:
-        if args.previous or args.intermediate:
+        if args.previous or args.intermediate or args.control:
             parser.error("--decoder-inputs uses one compiler for all variants")
         args.previous = args.intermediate = args.compiler
     if args.strict_control:
-        if not args.strict_utf8 or args.previous or args.intermediate:
+        if not args.strict_utf8 or args.previous or args.intermediate or args.control:
             parser.error("--strict-control requires --strict-utf8 and a single compiler")
         args.previous = args.compiler
     if args.trace_pairs is not None and not 0 < args.trace_pairs <= args.pairs:
