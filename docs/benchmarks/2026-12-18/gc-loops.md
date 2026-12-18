@@ -45,11 +45,9 @@ Separately, the unchanged production compiler passed the pinned String.fromCharC
 python3 scripts/run_test262.py --paths built-ins/String/fromCharCode,built-ins/Reflect/apply --runner wtime-aot --jobs 3 --json build/opt/mutation-loops/test262.json
 ```
 
-## Next steps
+## Follow-up
 
-**Short term.** Measure the cost of the remaining array push path with separate counters for unused slots and reused slots after truncation. This is a small experiment. Expect limited session savings from eliminating another subset of checks. A reused slot can still contain the last reference to an object.
-
-**Longer term.** Repeat the [synchronous cost isolation experiment](gc-resume.md) with the frame exemptions. If the remaining barriers still explain most of the gap, try one pre-write scan for a whole contiguous range. This could amortize helper calls without duplicating loop bodies. It requires the compiler to prove the range and exclude callbacks and collector transitions before the final write. Scanning extra slots could increase marking pauses. The CPU impact is unknown.
+The [array slot and range scan study](gc-ranges.md) measures slot reuse, isolates the remaining barrier cost and tests one scan per contiguous group of writes.
 
 ## Reproduction
 

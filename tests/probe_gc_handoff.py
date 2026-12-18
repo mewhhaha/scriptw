@@ -23,6 +23,16 @@ def check(compiler, work):
     active = live_global(wat, symbols)
     pos = wat.index('  (export "memory"')
     wat = wat[:pos] + f'  (export "active" (global {active}))\n' + wat[pos:]
+    records = symbols.get("gc_records", -1)
+    if records >= 0:
+        # Deliberately omit the last slot of the record in a temporary
+        # module. Leave every other barrier enabled.
+        start, end = function_span(wat, records)
+        call = f"call {symbols['gc_barrier']}"
+        pos = wat.index(call, start, end)
+        source.write_text(wat[:pos] + "i32.const 8 i32.sub " + wat[pos:])
+        run("wat2wasm", source, "-o", wasm)
+        subprocess.run(["node", FIXTURES / "gc-handoff.cjs", wasm, "short", "Record"], check=True, timeout=30)
     for mode in ("guarded", "disabled"):
         if mode == "disabled":
             # Negative control in the temporary module only. The same
@@ -32,7 +42,7 @@ def check(compiler, work):
             wat = wat[:pos] + " return" + wat[pos:]
         source.write_text(wat)
         run("wat2wasm", source, "-o", wasm)
-        for suffix in ("", "Array"):
+        for suffix in (("", "Array", "Record") if records >= 0 else ("", "Array")):
             subprocess.run(["node", FIXTURES / "gc-handoff.cjs", wasm, mode, suffix], check=True, timeout=30)
 
 

@@ -108,6 +108,22 @@ def instrument(wasm, symbols):
                 check = increment("active_stores") + f"global.get {live} i32.eqz if unreachable end "
                 for index in range(11):
                     edit(symbols["gc_loops"] + index, lambda body: at_entry(body, check))
+            if symbols.get("gc_slots", -1) >= 0:
+                # Count the decision even when a zero slot bypasses the scan.
+                guard = rf"(global.get {live}\s+if[^\n]*\n +local.get \d+\s+i64.load\s+i64.eqz\s+i32.eqz)"
+                count = (increment("slot_checks") + f"global.get {live} if "
+                         + increment("active_slots") + "end ")
+                wat, n = re.subn(guard, count + r"\1", wat)
+                if not n:
+                    raise ValueError("Missing dense slot checks")
+            if symbols.get("gc_range", -1) >= 0:
+                count = (increment("ranges") + increment("range_bytes", "local.get 1")
+                         + f"global.get {live} if " + increment("active_ranges") + "end ")
+                edit("gc_range", lambda body: at_entry(body, count))
+            if symbols.get("gc_records", -1) >= 0:
+                count = (increment("records") + increment("record_slots", "local.get 0 i32.load offset=12")
+                         + f"global.get {live} if " + increment("active_records") + "end ")
+                edit("gc_records", lambda body: at_entry(body, count))
 
     def allocate(body):
         target = f"call {symbols['alloc_raw']}"

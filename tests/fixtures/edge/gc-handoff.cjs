@@ -29,8 +29,10 @@ function restore(snapshot, active) {
 const suffix = process.argv[4] || "";
 function move() {
   const active = e.probe_active_entries?.value;
-  assert.equal(invoke("move" + suffix), suffix ? "café" : "moved");
-  if (suffix && active !== undefined) assert.ok(e.probe_active_entries.value > active);
+  const records = e.probe_active_records?.value;
+  assert.equal(invoke("move" + suffix), suffix === "Array" ? "café" : "moved");
+  if (suffix === "Array" && active !== undefined) assert.ok(e.probe_active_entries.value > active);
+  if (suffix === "Record") assert.ok(e.probe_active_records.value > records);
 }
 e._initialize();
 e.scriptw_collect();
@@ -41,8 +43,8 @@ assert.ok(e.active.value);
 const snapshot = save();
 const before = e.probe_shaded.value;
 const result = invoke("read");
-if (process.argv[3] === "disabled") {
-  assert.equal(before, 0);
+if (process.argv[3] === "disabled" || process.argv[3] === "short") {
+  if (process.argv[3] === "disabled") assert.equal(before, 0);
   assert.equal(result, "undefined/undefined");
   console.log("The negative control lost the child");
 } else {

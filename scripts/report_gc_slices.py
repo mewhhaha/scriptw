@@ -40,8 +40,9 @@ def counters(data, skip):
             print("peak linear bytes", max(values))
         else:
             print(name, sum(values))
-    if "loop_entries" in totals:
-        print("total decisions", totals["stores"] + totals["loop_entries"])
+    extra = ("loop_entries", "slot_checks", "ranges", "records")
+    if "stores" in totals and any(name in totals for name in extra):
+        print("total decisions", totals["stores"] + sum(totals.get(name, 0) for name in extra))
 
 
 def phases(data, skip):
@@ -80,13 +81,43 @@ def phases(data, skip):
     print("Peak linear bytes", max(row[1] for row in data["rows"]))
 
 
-def compare(data, reference, skip):
+def pool(reports):
+    """Keep only identical builds, preserving each trial's original pairs."""
+    first = reports[0]
+    worker = "samples" in first
+    fields = ("routes", "pairs", "cpus", "warmups", "maintain", "health", "interleave",
+              "modes", "columns_ns", "workerd_sha256", "inputs", "system", "node")
+    if "builds" not in first or any("builds" not in row or ("samples" in row) != worker or
+                                    any(row.get(k) != first.get(k) for k in fields) for row in reports):
+        raise ValueError("Pool only matching timing configurations")
+    names = {}
+    for label, build in first["builds"].items():
+        matches = [[k for k, v in row["builds"].items() if v == build] for row in reports]
+        if all(len(keys) == 1 for keys in matches):
+            names[label] = [keys[0] for keys in matches]
+    if len(names) < 2:
+        raise ValueError("Need at least two unambiguous builds common to every report")
+    result = dict(first, builds={name: first["builds"][name] for name in names})
+    suffixes = ["/" + mode for mode in first["modes"]] if worker else [""]
+    for field in (("samples",) if worker else ("thread_cpu_ns", "linear_bytes", "collections")):
+        result[field] = [{name + suffix: trial[keys[i] + suffix]
+                          for name, keys in names.items() for suffix in suffixes}
+                         for i, row in enumerate(reports) for trial in row[field]]
+    result["trials"] = len(result["samples" if worker else "thread_cpu_ns"])
+    print("Pooled trials", result["trials"], "using first report labels", names)
+    return result
+
+
+def compare(data, reference, skip, mode="default"):
     worker = "samples" in data
     trials = data["samples"] if worker else data["thread_cpu_ns"]
     if worker:
-        if data["health"] or set(data["modes"]) != {"default"}:
-            raise ValueError("Use default-only alternating trials without health checks")
+        if data["health"] or mode not in data["modes"]:
+            raise ValueError("Use an available mode and alternating trials without health checks")
+        print("workerd mode", mode)
     else:
+        if mode != "default":
+            raise ValueError("Mode selection requires workerd trials")
         for name in data["builds"]:
             print(name, "peak linear bytes", max(t[name] for t in data["linear_bytes"]))
     if reference not in data["builds"]:
@@ -94,7 +125,7 @@ def compare(data, reference, skip):
 
     def window(trial, name, i, column):
         if worker:
-            rows = trial[name + "/default"]
+            rows = trial[name + "/" + mode]
             if isinstance(i, slice):
                 selected = rows[i]
             else:
@@ -121,6 +152,8 @@ def compare(data, reference, skip):
             metrics.append(("p95 CPU", 1, percentile95))
             if worker:
                 metrics.append(("p95 wall", 0, percentile95))
+                if "main" in data["columns_ns"]:
+                    metrics.append(("p95 main", data["columns_ns"].index("main"), percentile95))
         for metric, col, func in metrics:
             values = {name: [func(window(t, name, i, col)) for t in trials] for name in data["builds"]}
             for name, row in values.items():
@@ -135,12 +168,17 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reports", type=Path, nargs="+")
     parser.add_argument("--reference", default="previous")
+    parser.add_argument("--mode", default="default", help="workerd mode within each timing report")
+    parser.add_argument("--pool", action="store_true", help="Pool paired trials for matching Wasm hashes")
     parser.add_argument("--skip-pairs", type=int, help="Override warmup for route statistics")
     parser.add_argument("--check-queue", action="store_true",
                         help="Require identical ordered barrier additions per response, including warmup")
     args = parser.parse_args()
     if args.check_queue and len(args.reports) < 2:
         parser.error("Provide at least two queue traces")
+    if args.pool and (args.check_queue or len(args.reports) < 2):
+        parser.error("Pooling requires at least two timing reports")
+    reports = []
     reference = None
     for path in args.reports:
         with (lzma.open if path.suffix == ".xz" else open)(path, "rt") as file:
@@ -148,6 +186,11 @@ if __name__ == "__main__":
         if len(data["routes"]) != 2 or not data["routes"][0].endswith(".rsc"):
             parser.error("Expected alternating Flight and HTML responses")
         print(path)
+        if args.pool:
+            reports.append(data)
+            if len(reports) < len(args.reports):
+                continue
+            data = pool(reports)
         if args.check_queue:
             trace = data.get("queued_blocks")
             if trace is None or len(trace) != len(data["rows"]):
@@ -172,4 +215,4 @@ if __name__ == "__main__":
         elif "rows" in data:
             phases(data, skip)
         else:
-            compare(data, args.reference, skip)
+            compare(data, args.reference, skip, args.mode)
