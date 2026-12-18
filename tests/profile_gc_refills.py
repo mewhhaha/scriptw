@@ -43,6 +43,8 @@ def instrument(wasm, symbols):
         edit("gc_slice", slices)
 
     if symbols.get("gc_resume", -1) >= 0:
+        stderr = re.search(r'\(import "scriptw" "stderr" \(func \(;(\d+);\)', wat)[1]
+
         def resume(body):
             return at_entry(body, increment("resumes") + "local.get 0 i32.const -1 i32.eq if "
                             + increment("forced") + "end ")
@@ -52,7 +54,8 @@ def instrument(wasm, symbols):
             # the saved head below the candidate on the operand stack.
             target = f"local.get 0\n      i32.load\n      call {symbols['gc_mark']}"
             code = (increment("overwritten_words") + f"global.get {work} {target} "
-                    + f"global.get {work} i32.ne if " + increment("shaded") + "end ")
+                    + f"global.get {work} i32.ne if " + increment("shaded")
+                    + f"global.get {work} i64.extend_i32_u call {stderr} drop end ")
             body, n = re.subn(rf"\b{target}\b", code, body)
             if n != 1:
                 raise ValueError("Unexpected deletion barrier")

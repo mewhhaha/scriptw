@@ -14,10 +14,11 @@ function invoke(name, argument = "") {
   assert.equal(status, 0, result);
   return result;
 }
+const suffix = process.argv[4] || "";
 e._initialize();
 e.scriptw_collect();
-assert.equal(invoke("seed", "123"), "3");
-assert.equal(invoke("move"), "moved");
+assert.equal(invoke("seed" + suffix, "123"), "3");
+assert.equal(invoke("move" + suffix), "moved");
 const size = Number(e.scriptw_save());
 assert.ok(e.active.value);
 const snapshot = Buffer.from(new Uint8Array(e.memory.buffer, 0, size));

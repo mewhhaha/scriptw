@@ -49,7 +49,7 @@ A [separate workerd comparison](gc-resume-worker-cost.json.xz) kept the main Jav
 
 For this comparison previous is main, intermediate is [synchronous without store wrappers](gc-resume-plain.patch.xz), control is [synchronous with wrappers](gc-resume-idle.patch.xz) and split is incremental marking on main. Relative to main their session CPU changes were +0.27%, +11.73% and +13.09% respectively. Each patch applies independently.
 
-**Next steps, estimated.** A small allocator experiment could count misses by size class and reserve assists for classes that frequently yield a usable block. It might limit wasted scanning, though the current results give little reason to expect a large session win. The larger opportunity is to have the compiler identify stores into fresh blocks and non-reference storage. Skipping those guards could recover part of the measured 12.20% cost. That requires proof across runtime helpers, aliases and bulk writes. The handoff test demonstrates how missing one necessary barrier can lose live data.
+**Follow-up.** The [compiler barrier elimination study](gc-elision.md) measures the effect of removing checks on private storage, fresh allocations and first writes to unused slots. It also compares the ordered blocks added to the marking queue on each response.
 
 ## Correctness and reproduction
 

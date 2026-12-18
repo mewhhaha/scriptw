@@ -1,4 +1,4 @@
-"""Summarize GC phase markers and paired native or workerd response costs."""
+"""Summarize GC phases, store checks and paired native or workerd response costs."""
 
 import argparse
 import json
@@ -12,7 +12,18 @@ from report_worker_tiers import paired
 
 def counters(data, skip):
     rows = data["rows"][2 * skip:]
-    for name, values in zip(data["columns"], zip(*rows, strict=True), strict=True):
+    columns = data["columns"]
+    if len(columns) > 2 and all(name.startswith("f") and name[1:].partition("_")[0].isdigit()
+                                for name in columns[2:]):
+        totals = dict(zip(columns, map(sum, zip(*rows, strict=True)), strict=True))
+        stores = [(totals[name], name) for name in columns[2:]]
+        total = sum(v for v, _ in stores)
+        print("store checks", total)
+        for count, name in sorted(stores, reverse=True)[:20]:
+            if count:
+                print(f"{count:11} {count / total:7.2%} {name}")
+        return
+    for name, values in zip(columns, zip(*rows, strict=True), strict=True):
         if name == "linear_bytes":
             print("peak linear bytes", max(values))
         else:
@@ -100,13 +111,31 @@ if __name__ == "__main__":
     parser.add_argument("reports", type=Path, nargs="+")
     parser.add_argument("--reference", default="previous")
     parser.add_argument("--skip-pairs", type=int, help="Override warmup for route statistics")
+    parser.add_argument("--check-queue", action="store_true",
+                        help="Require identical ordered barrier additions per response, including warmup")
     args = parser.parse_args()
+    if args.check_queue and len(args.reports) < 2:
+        parser.error("Provide at least two queue traces")
+    reference = None
     for path in args.reports:
         with (lzma.open if path.suffix == ".xz" else open)(path, "rt") as file:
             data = json.load(file)
         if len(data["routes"]) != 2 or not data["routes"][0].endswith(".rsc"):
             parser.error("Expected alternating Flight and HTML responses")
         print(path)
+        if args.check_queue:
+            trace = data.get("queued_blocks")
+            if trace is None or len(trace) != len(data["rows"]):
+                parser.error(f"Missing barrier trace in {path}")
+            if reference is None:
+                reference = data
+            elif data["routes"] != reference["routes"] or len(trace) != len(reference["rows"]):
+                parser.error("Expected matching routes and response counts")
+            else:
+                for index, (blocks, expected) in enumerate(zip(trace, reference["queued_blocks"], strict=True)):
+                    if blocks != expected:
+                        parser.error(f"Barrier additions differ on response {index} in {path}")
+                print("Matching barrier additions on", len(trace), "responses")
         skip = args.skip_pairs
         if skip is None:
             skip = 60 if "samples" in data else data.get("warmups", 24)

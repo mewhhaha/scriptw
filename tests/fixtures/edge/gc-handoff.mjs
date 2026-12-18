@@ -1,6 +1,13 @@
 let from, to, retained;
 export function seed(s) {
   from = {child: {text: "kept:" + s, code: +s + 1}};
+  return pressure();
+}
+export function seedArray(s) {
+  from = [{text: "kept:" + s, code: +s + 1}];
+  return pressure();
+}
+function pressure() {
   // Cross the automatic threshold and keep the queue nonempty for
   // several slices while the child moves to a newly allocated array.
   const bytes = 3 * 1024 * 1024;
@@ -10,6 +17,13 @@ export function seed(s) {
 export function move() {
   to = [from.child];
   from.child = null;
+  return "moved";
+}
+export function moveArray() {
+  to = [from[0]];
+  // A push can reuse an existing backing slot after a length change.
+  from.length = 0;
+  from.push(null);
   return "moved";
 }
 export function read() {

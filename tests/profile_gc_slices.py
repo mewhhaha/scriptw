@@ -65,12 +65,18 @@ def profile(args, work, probe=instrument):
     output = run("node", FIXTURES / "profile-gc-slices.cjs", wasm, json.dumps(ROUTES), str(args.pairs),
                  json.dumps(counters))
     rows = []
+    queued = []
     for i, (line, reference) in enumerate(zip(output.splitlines(), expected, strict=True)):
-        response, count, size, events = json.loads(line)
+        response, count, size, events, *extra = json.loads(line)
         compare(response, reference, i, ROUTES[i % len(ROUTES)])
         if counters:
             if len(events) != len(counters):
                 raise ValueError(f"Incomplete counters on render {i}")
+            if "shaded" in counters:
+                addresses = extra[0] if extra else []
+                if len(addresses) != events[counters.index("shaded")]:
+                    raise ValueError(f"Incomplete barrier trace on render {i}")
+                queued.append(addresses)
             rows.append([count, size, *events])
             continue
         # A resumed slice can precede a collection. The initial slice
@@ -80,7 +86,10 @@ def profile(args, work, probe=instrument):
             raise ValueError(f"Incomplete collection on render {i}")
         rows.append([count, size, events])
     if counters:
-        return dict(wasm=digest, routes=ROUTES, columns=["collections", "linear_bytes", *counters], rows=rows)
+        data = dict(wasm=digest, routes=ROUTES, columns=["collections", "linear_bytes", *counters], rows=rows)
+        if queued:
+            data["queued_blocks"] = queued
+        return data
     return dict(wasm=digest, routes=ROUTES, columns=["collections", "linear_bytes", "events"],
                 events=["phase", "bytes", "elapsed_ns"], phases=["index", "trace", "sweep", "end", "slice_budget", "slice_bytes"],
                 rows=rows)

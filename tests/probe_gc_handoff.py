@@ -32,7 +32,8 @@ def check(compiler, work):
             wat = wat[:pos] + " return" + wat[pos:]
         source.write_text(wat)
         run("wat2wasm", source, "-o", wasm)
-        subprocess.run(["node", FIXTURES / "gc-handoff.cjs", wasm, mode], check=True, timeout=30)
+        for suffix in ("", "Array"):
+            subprocess.run(["node", FIXTURES / "gc-handoff.cjs", wasm, mode, suffix], check=True, timeout=30)
 
 
 if __name__ == "__main__":
