@@ -48,7 +48,7 @@ A [smaller allocation experiment](background-resume.patch.xz) saved 7.53% of com
 
 We isolated the effect by skipping the empty initial save and comparing two allocations with the same local selection. Reducing the allocation again gave 35 Flight collections and increased native Flight p95 by 98.42%. Preserving the allocation restored the 5/105 split in all 20 trials. This is why the compiler keeps the original allocation and argument offset while eliminating the redundant loads and stores.
 
-**Next steps.** A small follow-up could measure groups of suspension points with identical saved locals and share their copy sequences. This may help large async bodies, with extra calls as the main risk. A longer project would compute liveness per suspension across loops and exception edges and evaluate smaller frames alongside GC scheduling. That could reduce memory use, but the measured shift in collection timing makes request-level checks essential.
+**Follow-up.** The [suspension study](suspension.md) measures repeated save sequences, liveness at each continuation and the cost of restoring locals.
 
 ## Builds and raw measurements
 
