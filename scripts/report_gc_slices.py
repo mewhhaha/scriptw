@@ -13,9 +13,21 @@ from report_worker_tiers import paired
 def counters(data, skip):
     rows = data["rows"][2 * skip:]
     columns = data["columns"]
+    totals = dict(zip(columns, map(sum, zip(*rows, strict=True)), strict=True))
+    if "outside" in totals:
+        loops = [(value, totals[name.removesuffix("_stores") + "_entries"], name.removesuffix("_stores"))
+                 for name, value in totals.items() if name.endswith("_stores")]
+        print("outside loops", totals["outside"], "inside loops", sum(row[0] for row in loops))
+        for kind in ("leaf", "calls", "nested"):
+            group = [row for row in loops if row[2].endswith("_" + kind)]
+            print(kind, len(group), "loops,", sum(row[0] for row in group), "checks,",
+                  sum(row[1] for row in group), "entries")
+        print("     checks     entries  loop")
+        for checks, entries, name in sorted(loops, reverse=True)[:20]:
+            print(f"{checks:11} {entries:11}  {name}")
+        return
     if len(columns) > 2 and all(name.startswith("f") and name[1:].partition("_")[0].isdigit()
                                 for name in columns[2:]):
-        totals = dict(zip(columns, map(sum, zip(*rows, strict=True)), strict=True))
         stores = [(totals[name], name) for name in columns[2:]]
         total = sum(v for v, _ in stores)
         print("store checks", total)
@@ -28,6 +40,8 @@ def counters(data, skip):
             print("peak linear bytes", max(values))
         else:
             print(name, sum(values))
+    if "loop_entries" in totals:
+        print("total decisions", totals["stores"] + totals["loop_entries"])
 
 
 def phases(data, skip):

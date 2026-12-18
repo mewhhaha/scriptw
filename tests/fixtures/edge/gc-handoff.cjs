@@ -27,11 +27,16 @@ function restore(snapshot, active) {
   if (selections !== undefined) assert.equal(e.probe_selections.value, selections + 1);
 }
 const suffix = process.argv[4] || "";
+function move() {
+  const active = e.probe_active_entries?.value;
+  assert.equal(invoke("move" + suffix), suffix ? "café" : "moved");
+  if (suffix && active !== undefined) assert.ok(e.probe_active_entries.value > active);
+}
 e._initialize();
 e.scriptw_collect();
 const idle = save();
 assert.equal(invoke("seed" + suffix, "123"), "3");
-assert.equal(invoke("move" + suffix), "moved");
+move();
 assert.ok(e.active.value);
 const snapshot = save();
 const before = e.probe_shaded.value;
@@ -48,7 +53,7 @@ if (process.argv[3] === "disabled") {
   restore(snapshot, true);
   restore(idle, false);
   assert.equal(invoke("seed" + suffix, "456"), "3");
-  assert.equal(invoke("move" + suffix), "moved");
+  move();
   assert.equal(invoke("read"), "kept:456/457");
   restore(snapshot, true);
   e.scriptw_collect();

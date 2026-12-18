@@ -24,7 +24,8 @@ export function moveArray() {
   // A push can reuse an existing backing slot after a length change.
   from.length = 0;
   from.push(null);
-  return "moved";
+  // Exercise the ASCII store and multibyte encoder during a suspended trace.
+  return Reflect.apply(String.fromCharCode, null, [99, 97, 102, 233]);
 }
 export function read() {
   return to[0].text + "/" + to[0].code;

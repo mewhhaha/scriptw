@@ -96,6 +96,18 @@ def instrument(wasm, symbols):
             wat, n = re.subn(guard, increment("stores") + r"\1", wat)
             if n != 11:
                 raise ValueError(f"Expected 11 guarded store helpers, found {n}")
+            if symbols.get("gc_loops", -1) >= 0 or symbols.get("gc_single", -1) >= 0:
+                # Count the decision before the loop, never on a backedge.
+                guard = rf"(global.get {live}\n +if[^\n]*\n +loop\b)"
+                count = (increment("loop_entries") + f"global.get {live} if "
+                         + increment("active_entries") + "end ")
+                wat, n = re.subn(guard, count + r"\1", wat)
+                if not n:
+                    raise ValueError("Missing versioned loops")
+            if symbols.get("gc_loops", -1) >= 0:
+                check = increment("active_stores") + f"global.get {live} i32.eqz if unreachable end "
+                for index in range(11):
+                    edit(symbols["gc_loops"] + index, lambda body: at_entry(body, check))
 
     def allocate(body):
         target = f"call {symbols['alloc_raw']}"

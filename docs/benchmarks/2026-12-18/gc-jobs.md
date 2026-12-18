@@ -48,7 +48,7 @@ The [handoff probe](../../../tests/probe_gc_handoff.py) moves the last reference
 
 **Short term.** Audit the remaining checked push and Reflect stores, together 20.8% of the remaining checks. Distinguish unused storage from a reused array slot. This is a small investigation with limited CPU upside given the 1.21% saving from the last 21.9% reduction.
 
-**Longer term.** Specialize entire mutation loops with one entry guard and a direct body for inactive marking. Start with loops where the compiler can exclude callbacks and collector transitions. This requires more compiler analysis and can increase Wasm size. The inline trial suggests limiting duplication to measured hot loops. The effect on session CPU is unmeasured.
+**Follow-up.** The [mutation loop experiment](gc-loops.md) tests one guard per loop, measures how often the guard runs and compares against eliminating the hottest byte-store check entirely.
 
 ## Reproduction
 
