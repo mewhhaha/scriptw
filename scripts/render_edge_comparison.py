@@ -8,7 +8,7 @@ from statistics import geometric_mean, median
 
 ASSETS = Path(__file__).resolve().parents[1] / "docs/benchmarks/2026-12-16"
 WARM = ASSETS.with_name("2026-12-17")
-README = WARM / "preview6"
+README = ASSETS.with_name("2026-12-18") / "preview7"
 SERIES = {
     "scriptw": ("Scriptw WASI", "#33efbc"),
     "porffor": ("Porffor α28", "#ff7889"),
