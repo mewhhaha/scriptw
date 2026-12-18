@@ -24,6 +24,9 @@ root struct GenPlan {
     points: GenPoint[>..] = [],
     count: i64 = 0,
     max_depth: i64 = 0,
+    empty_start: bool = false,
+    has_yield: bool = false,
+    resume_loop: bool = false,
 }
 
 fn gen_boundary(c: i64) -> bool {
@@ -69,6 +72,8 @@ fn gen_plan(g: GenPlan&, ir: const IrModule&, f: IrFunc) {
     for i in f.ops_len {
         let op = ir.ops[f.ops_start + i];
         let c = op.code;
+        if i == 0 && c == IR_GEN_START { g.empty_start = true; }
+        if c == IR_YIELD { g.has_yield = true; }
         g.points[i].depth = depth;
         g.points[i].handler = handler;
         if depth > g.max_depth { g.max_depth = depth; }
@@ -123,6 +128,7 @@ fn gen_plan(g: GenPlan&, ir: const IrModule&, f: IrFunc) {
         if i >= direct_end && pt.earliest == i { direct_end = pt.end; }
         start = i >= direct_end && gen_boundary(ir.ops[f.ops_start+i].code);
         g.points[i].dispatch = start;
+        if start && ir.ops[f.ops_start+i].code == IR_LOOP { g.resume_loop = true; }
     }
     g.points[f.ops_len].block_id = g.count;
 }
@@ -134,8 +140,70 @@ const GEN_FRAME: i64 = 9;
 const GEN_PC: i64 = 10;
 const GEN_SP: i64 = 11;
 
-fn gen_prologue(b: u8[>..]&, rt: const RtPlan&, g: const GenPlan&, base: i64, n: i64) {
-    let size = 24 + n * 8;
+struct GenSave {
+    offset: i64 = 0,
+    depth: i64 = 0,
+}
+
+// Scan after emitting the body so implicit uses (including captures,
+// exception handlers and GC roots) participate. Locals start as undefined
+// on every invocation. Only values written before a suspension and read
+// later need to persist. A dispatch loop can carry a late write to an
+// earlier read, so retain every slot if such a loop exists. Ordinary Wasm
+// loops never contain a suspension. Operand stack values are always saved.
+fn gen_frame_layout(code: u8[>..]&, rt: const RtPlan&, g: const GenPlan&, base: i64, count: i64, start: i64, saves: const GenSave[:]) {
+    var written: i64[>..] = [];
+    var needed: bool[>..] = [];
+    written.resize(count, code.len);
+    needed.resize(count, false);
+    var keep_all = g.resume_loop;
+    var pos = start;
+    var next: i64 = 0;
+    var boundary: i64 = -1;
+    var depth: i64 = 0;
+    for i in saves.len { depth = max(depth, saves[i].depth); }
+    while !keep_all && pos < code.len {
+        if next < saves.len && saves[next].offset == pos {
+            boundary = pos;
+            next += 1;
+        }
+        let at = pos;
+        let op = code[pos];
+        let arg = wb_next(code[..], pos);
+        if arg < 0 { keep_all = true; }
+        else if op >= 0x20 && op <= 0x22 && arg >= base && arg < base + count {
+            let slot = arg - base;
+            if op == 0x20 {
+                if written[slot] < boundary { needed[slot] = true; }
+            } else if at < written[slot] { written[slot] = at; }
+        }
+    }
+    var slots: i64[>..] = [];
+    for j in count {
+        if keep_all || next != saves.len || needed[j] { slots.push(j); }
+    }
+    var body: u8[>..] = [];
+    body.append(code[0..start]);
+    gen_prologue(body, rt, g, base, count, slots[..], depth);
+    pos = start;
+    for i in saves.len {
+        let save = saves[i];
+        body.append(code[pos..save.offset]);
+        for j in slots.len + save.depth {
+            let slot = if j < slots.len { slots[j] } else { count + j - slots.len };
+            w_local_get(body, GEN_FRAME); w_local_get(body, base + slot); w_i64_store(body, 24 + j * 8);
+        }
+        pos = save.offset;
+    }
+    body.append(code[pos..]);
+    code.clear();
+    code.append(body[..]);
+}
+
+fn gen_prologue(b: u8[>..]&, rt: const RtPlan&, g: const GenPlan&, base: i64, count: i64, slots: const i64[:], depth: i64) {
+    // Keep the frame allocation and argument offset stable. Shrinking
+    // allocations also changes which requests pay for collection.
+    let size = 24 + (count + g.max_depth) * 8;
     w_has_tag_local(b, 4, TAG_FN);
     w_if(b, WT_VOID);
         // Keep the original argument list for arguments and rest references.
@@ -150,8 +218,18 @@ fn gen_prologue(b: u8[>..]&, rt: const RtPlan&, g: const GenPlan&, base: i64, n:
     w_else(b);
         w_local_get(b, 4); w_i32_wrap_i64(b); w_i32_load(b, 28); w_local_tee(b, GEN_FRAME);
         w_i32_load(b, 0); w_local_set(b, GEN_PC);
-        for j in n {
-            w_local_get(b, GEN_FRAME); w_i64_load(b, 24 + j * 8); w_local_set(b, base + j);
+        // A leading GEN_START suspends before any JS local or operand
+        // is written. The first resume already has fresh entry locals.
+        if !g.empty_start || g.has_yield {
+            if g.empty_start {
+                w_local_get(b, GEN_PC); w_i32_const(b, g.points[1].block_id); w_i32_ne(b);
+                w_if(b, WT_VOID);
+            }
+            for j in slots.len + depth {
+                let slot = if j < slots.len { slots[j] } else { count + j - slots.len };
+                w_local_get(b, GEN_FRAME); w_i64_load(b, 24 + j * 8); w_local_set(b, base + slot);
+            }
+            if g.empty_start { w_end(b); }
         }
     w_end(b);
     w_global_get(b, rt.g_arg_sp); w_local_set(b, GEN_SP);
@@ -173,7 +251,7 @@ fn gen_enter_block(b: u8[>..]&, rt: const RtPlan&, pt: GenPoint, stack: i64) {
     for j in pt.depth { w_local_get(b, stack + j); }
 }
 
-fn gen_terminate(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, g: const GenPlan&, ir: const IrModule&, f: IrFunc, i: i64, base: i64) {
+fn gen_terminate(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, g: const GenPlan&, ir: const IrModule&, f: IrFunc, i: i64, base: i64, saves: GenSave[>..]&) {
     let pt = g.points[i];
     let op = ir.ops[f.ops_start + i];
     let c = op.code;
@@ -201,8 +279,8 @@ fn gen_terminate(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, g: const 
         w_local_set(b, GEN_PC);
         if c == IR_GEN_START || c == IR_YIELD {
             w_local_get(b, GEN_FRAME); w_local_get(b, GEN_PC); w_i32_store(b, 0);
-            for j in (f.local_count + count) {
-                w_local_get(b, GEN_FRAME); w_local_get(b, base + j); w_i64_store(b, 24 + j * 8);
+            if i != 0 || !g.empty_start {
+                saves.push(GenSave { offset: b.len, depth: count });
             }
             if c == IR_GEN_START {
                 let task = (f.flags & FN_GEN) == 0;

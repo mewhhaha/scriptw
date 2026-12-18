@@ -1126,7 +1126,8 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_if(b, WT_VOID); w_builtin_one(b, rt, BI_OBJ_CTOR, 1, S0); w_local_set(b, 1); w_end(b);
         w_end(b);
     }
-    if is_gen { gen_prologue(b, rt, plan, js_loc_base, f.local_count + plan.max_depth); }
+    let resume_start = b.len;
+    var saves: GenSave[>..] = [];
     var try_catch_stack: i64[>..] = [];
 
     var replacement_end: i64 = -1;
@@ -1149,7 +1150,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 }
             }
             if pt.dispatch {
-                gen_terminate(b, wm, rt, m, plan, ir, f, i - 1, js_loc_base);
+                gen_terminate(b, wm, rt, m, plan, ir, f, i - 1, js_loc_base, saves);
                 continue;
             }
         }
@@ -2705,7 +2706,9 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     w_trace_leave(b, rt); w_throw(b, rt.tag_js_exn);
     let target_fidx = if is_fast { rt.js_fast_funcs[fid] } else { rt.js_wasm_funcs[fid] };
     // Certified scalar loops have already published exact byte offsets.
-    if !is_gen && !has_region {
+    if is_gen {
+        gen_frame_layout(b, rt, plan, js_loc_base, f.local_count, resume_start, saves[..]);
+    } else if !has_region {
         let arms = rt.outlines.len;
         if b.len >= 16384 {
             let layout = ArmLayout {

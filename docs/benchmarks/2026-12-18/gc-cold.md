@@ -62,9 +62,9 @@ In the default, untraced Worker, the narrow split’s session gain in the first 
 | [One Worker at a time, 12 trials](gc-cold-solo.json.xz) | Narrow | −1.66% [−12.98, +4.88] | +2.47% [−22.03, +14.05] |
 | Same | Broad | −3.54% [−11.93, +5.47] | −10.79% [−17.31, +12.43] |
 
-**Short term.** Keep the tracing tools and measure the CPU consumed by background compiler threads across the entire optimization window. This is a small profiling change. A single completion in 100 warm Flight intervals has limited leverage on p95. Even saving 5 ms once would cover about 0.24% of a 2.06 s session.
+## Follow-up
 
-**Longer term.** Before implementing outlining in the compiler, test a profile covering several routes and rank groups of functions by combined compilation CPU. This requires stable branch identifiers and live-local analysis. The potential gain scales with the number of costly compilations avoided, while extra calls on unprofiled routes and larger chunks are real costs. The current data supports keeping this experimental.
+[Direct CPU sampling and suspension frames](background.md) attributed over half of the CPU in the five most expensive warm Flight intervals to background optimization. Pruning local saves across async functions lowered Worker session CPU by 1.24% across 20 paired trials.
 
 ## Reproduction and verification
 

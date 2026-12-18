@@ -5579,6 +5579,46 @@ defaults().catch(e => print(e.name));
         False,
     ),
     (
+        "suspension_locals_and_pending_operands",
+        """
+async function values(seed) {
+  let v = seed;
+  const read = () => v;
+  const pair = [read(), 10 + await Promise.resolve(seed + 1)];
+  v += await Promise.resolve(2);
+  try {
+    await Promise.reject("caught");
+  } catch (reason) {
+    return [reason, ...pair, read(), arguments[0]].join(",");
+  }
+}
+values(4).then(print);
+function* cycle(first = 3) {
+  let value = first;
+  try {
+    for (let i = 0; i < 2; i++) {
+      const next = value + (yield i);
+      value = next;
+    }
+  } finally {
+    yield value;
+  }
+  return value;
+}
+const it = cycle();
+print(it.next().value, it.next(5).value, it.next(8).value, it.next().value);
+function* partial(x) {
+  let a = x + 1;
+  const b = (yield 1) + (yield a);
+  const c = (yield 2) + b;
+  return [a, b, c].join(",");
+}
+const p = partial(3);
+print(p.next().value, p.next(5).value, p.next(6).value, p.next(7).value);
+""",
+        False,
+    ),
+    (
         "async_generator_queue",
         """
 const events = [];

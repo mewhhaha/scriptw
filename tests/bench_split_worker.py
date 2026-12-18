@@ -77,7 +77,7 @@ def trial(workerd, dest, chunks, expected, health, routes, html_chunk=None, *,
 
 def response_steps(workerd, dest, chunks, expected, health, routes, html_chunk=None, *,
                    config="config.capnp", threads=False, stdout=subprocess.DEVNULL, stderr=None,
-                   interleave=False, observe=None, line_buffered=False):
+                   interleave=False, observe=None, line_buffered=False, perfetto=None):
     """Yield one clock sample per response. Exhaust to validate, close on error."""
     # Queue the first request on an inherited socket, without polling readiness.
     with socket.socket() as sock:
@@ -87,6 +87,8 @@ def response_steps(workerd, dest, chunks, expected, health, routes, html_chunk=N
         fd = sock.fileno()
         start = time.perf_counter_ns()
         command = [workerd, "serve", config, "-S", f"http={fd}"]
+        if perfetto is not None:
+            command.append(f"--perfetto-trace={perfetto}")
         if line_buffered:
             command = ["stdbuf", "-oL", *command]
         proc = subprocess.Popen(command,
