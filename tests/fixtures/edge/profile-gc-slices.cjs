@@ -15,10 +15,12 @@ const e = new WebAssembly.Instance(mod, {
   scriptw: { clock: () => BigInt(Date.now()) * 1000000n, stdout: x => x >> 32n, stderr: mark }
 }).exports;
 e._initialize();
+const counters = JSON.parse(process.argv[5] || "[]").map(key => e["probe_" + key]);
 for (let i = 0; i < pairs; ++i) {
   for (const route of routes) {
     const input = Buffer.from("render" + route);
     events = [];
+    for (const counter of counters) counter.value = 0;
     const count = e.scriptw_gc_count();
     const start = process.hrtime.bigint();
     const ptr = e.scriptw_reserve(input.length);
@@ -26,7 +28,7 @@ for (let i = 0; i < pairs; ++i) {
     assert.equal(e.scriptw_call(6), 0);
     const out = e.scriptw_result();
     const response = Buffer.from(e.memory.buffer, Number(out & 0xffffffffn), Number(out >> 32n)).toString();
-    const trace = events.map(([phase, value, time]) => [phase, value, Number(time - start)]);
+    const trace = counters.length ? counters.map(c => c.value >>> 0) : events.map(([phase, value, time]) => [phase, value, Number(time - start)]);
     console.log(JSON.stringify([response, Number(e.scriptw_gc_count() - count), e.memory.buffer.byteLength, trace]));
   }
 }

@@ -10,6 +10,15 @@ from statistics import median
 from report_worker_tiers import paired
 
 
+def counters(data, skip):
+    rows = data["rows"][2 * skip:]
+    for name, values in zip(data["columns"], zip(*rows, strict=True), strict=True):
+        if name == "linear_bytes":
+            print("peak linear bytes", max(values))
+        else:
+            print(name, sum(values))
+
+
 def phases(data, skip):
     for i, route in enumerate(data["routes"]):
         rows = data["rows"][2 * skip + i::2]
@@ -104,7 +113,9 @@ if __name__ == "__main__":
         length = len(data["rows"]) // 2 if "rows" in data else data["pairs"] + data.get("warmups", 0)
         if not 0 <= skip < length:
             parser.error("Skip fewer pairs than the run contains")
-        if "rows" in data:
+        if "rows" in data and "events" not in data:
+            counters(data, skip)
+        elif "rows" in data:
             phases(data, skip)
         else:
             compare(data, args.reference, skip)

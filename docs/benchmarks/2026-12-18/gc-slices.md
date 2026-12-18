@@ -47,7 +47,7 @@ The [first attempt](gc-slices-delay.patch.xz) allowed two additional MiB at requ
 
 The [corrected version](gc-slices-jobs.patch.xz) preserves the 8 MiB reservation check and uses the contribution rule only between jobs. Explicit collection requests still take priority. It recorded [20 Flight and 86 HTML collections](gc-slices-jobpair-phases.json.xz) with the pair optimization, and [zero Flight and 110 HTML](gc-slices-jobmain-phases.json.xz) without it. It passed the embedding checks. The cost moved between routes, with no clear full-session benefit.
 
-**Next experiment.** Instrument the bytes requested from the bump allocator while an unfinished sweep still holds dead blocks. A small experiment could resume on a bin miss and measure whether earlier reuse offsets the extra allocator checks. Longer term, incremental marking addresses a larger share of the pause. It requires barriers for mutations of already scanned objects, explicit root handling and correct weak processing. The measured 49.2% trace share is an upper bound on the portion of a Flight pause this could distribute.
+**Follow-up.** The [sweep assist and incremental marking study](gc-resume.md) measures allocation misses, the cost of store checks and a live reference moved during a suspended trace.
 
 ## Reproduction
 

@@ -52,7 +52,7 @@ def instrument(wasm, symbols):
     run("wat2wasm", source, "-o", wasm)
 
 
-def profile(args, work):
+def profile(args, work, probe=instrument):
     dd = args.dd.resolve()
     worker = dd / "examples/vite-react-router-rsc/dist/vite-react-router-rsc/worker.js"
     expected, options, _ = prepare(dd, worker, args.pairs, work)
@@ -61,25 +61,33 @@ def profile(args, work):
                             check=True, stderr=subprocess.PIPE, text=True)
     symbols = next(json.loads(line)["symbols"] for line in result.stderr.splitlines() if '"symbols"' in line)
     digest = hashlib.sha256(wasm.read_bytes()).hexdigest()
-    instrument(wasm, symbols)
-    output = run("node", FIXTURES / "profile-gc-slices.cjs", wasm, json.dumps(ROUTES), str(args.pairs))
+    counters = probe(wasm, symbols) or []
+    output = run("node", FIXTURES / "profile-gc-slices.cjs", wasm, json.dumps(ROUTES), str(args.pairs),
+                 json.dumps(counters))
     rows = []
     for i, (line, reference) in enumerate(zip(output.splitlines(), expected, strict=True)):
         response, count, size, events = json.loads(line)
         compare(response, reference, i, ROUTES[i % len(ROUTES)])
+        if counters:
+            if len(events) != len(counters):
+                raise ValueError(f"Incomplete counters on render {i}")
+            rows.append([count, size, *events])
+            continue
         # A resumed slice can precede a collection. The initial slice
         # sits between sweep start and end, including on the last job.
         ids = "".join(str(e[0]) for e in events)
         if ids.count("1") != count or not re.fullmatch(r"(?:56|123(?:56)?4)*", ids):
             raise ValueError(f"Incomplete collection on render {i}")
         rows.append([count, size, events])
+    if counters:
+        return dict(wasm=digest, routes=ROUTES, columns=["collections", "linear_bytes", *counters], rows=rows)
     return dict(wasm=digest, routes=ROUTES, columns=["collections", "linear_bytes", "events"],
                 events=["phase", "bytes", "elapsed_ns"], phases=["index", "trace", "sweep", "end", "slice_budget", "slice_bytes"],
                 rows=rows)
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(description, probe):
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--dd", type=Path, required=True)
     parser.add_argument("--compiler", type=Path, default=SCRIPTW)
     parser.add_argument("--pairs", type=int, default=280)
@@ -88,4 +96,8 @@ if __name__ == "__main__":
     if args.pairs < 1:
         parser.error("Use a positive pair count")
     with tempfile.TemporaryDirectory() as tmp:
-        args.json.write_text(json.dumps(profile(args, Path(tmp))) + "\n")
+        args.json.write_text(json.dumps(profile(args, Path(tmp), probe)) + "\n")
+
+
+if __name__ == "__main__":
+    main(__doc__, instrument)
