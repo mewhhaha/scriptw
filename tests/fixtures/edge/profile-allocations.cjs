@@ -4,9 +4,18 @@ const assert = require("node:assert/strict");
 const names = JSON.parse(fs.readFileSync(process.argv[3]));
 const routes = JSON.parse(process.argv[4]);
 Error.stackTraceLimit = 20;
-let hits, producer;
+let hits, producer, dispatch, frame;
 function record(size) {
   if (!hits) return 0n;
+  if (size === -4294967296n) {
+    frame = true;
+    return 0n;
+  }
+  if (size < 0n) {
+    const key = size === -1n ? "jobs" : "js." + (-2n - size);
+    dispatch[key] = (dispatch[key] ?? 0) + 1;
+    return 0n;
+  }
   if (size >> 32n) {
     assert.equal(producer, undefined);
     producer = Number(size >> 32n);
@@ -21,7 +30,8 @@ function record(size) {
     producer = undefined;
   }
   const caller = frames.findIndex(name => /^(js|js_fast)\./.test(name));
-  const key = frames.slice(0, caller < 0 ? 5 : caller + 1).join(" ");
+  const key = (frame ? "frame " : "") + frames.slice(0, caller < 0 ? 5 : caller + 1).join(" ");
+  frame = false;
   const counts = (hits[key] ??= [0, 0]);
   counts[0]++;
   counts[1] += Number(size);
@@ -39,13 +49,14 @@ for (let i = 0; i < 4; ++i) {
     const ptr = e.scriptw_reserve(input.length);
     new Uint8Array(e.memory.buffer, ptr, input.length).set(input);
     if (i === 3) hits = Object.create(null);
+    dispatch = Object.create(null);
     assert.equal(e.scriptw_call(6), 0);
     assert.equal(producer, undefined);
     const counts = hits;
     hits = undefined;
     const out = e.scriptw_result();
     const text = Buffer.from(e.memory.buffer, Number(out & 0xffffffffn), Number(out >> 32n)).toString();
-    rows.push([text, counts]);
+    rows.push([text, counts, dispatch]);
   }
 }
 console.log(JSON.stringify(rows));

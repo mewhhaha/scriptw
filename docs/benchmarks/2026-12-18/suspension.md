@@ -47,9 +47,7 @@ Excluding GC spills and specializing saves improved Worker HTML p95 CPU by 3.44%
 
 ## Recommendation
 
-Keep the existing compiler and the new counters. For a low-effort follow-up, measure the allocations and promise jobs behind `entries` and `pipeTo` before changing their lowering. Those functions account for 61% of baseline saves. The measurements suggest limited session gains from further copy reduction alone.
-
-A larger project could reuse continuation liveness to pack non-overlapping locals into the same frame slots and describe the live roots at each resume PC. This could reduce allocation and scanning, which this experiment kept fixed. It would require validating exceptional control flow, retained references in dead slots and the [effect of allocation size on collection timing](background.md). The CPU impact is unknown.
+The [follow-up study](frames.md) profiles allocations and promise jobs in `entries` and `pipeTo`, tests packed frames and measures how the resulting allocation changes affect collection timing.
 
 ## Raw runs and reproduction
 

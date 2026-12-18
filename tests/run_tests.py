@@ -5619,6 +5619,76 @@ print(p.next().value, p.next(5).value, p.next(6).value, p.next(7).value);
         False,
     ),
     (
+        "suspension_specific_liveness",
+        """
+function* branches(flag, seed = 4) {
+  let total = seed, old = 11, kept = 17;
+  try {
+    for (let i = 0; i < 3; ++i) {
+      const n = yield total;
+      if (flag && i === 1) { kept = n; continue; }
+      total += n;
+    }
+    old = yield total + kept;
+    return old;
+  } catch (e) {
+    yield [e, old, kept, total].join();
+  } finally {
+    yield kept;
+  }
+}
+let a = branches(true);
+print(a.next().value, a.next(2).value, a.next(8).value, a.next(5).value,
+      a.throw("failure").value, a.next().value, a.next().done);
+let b = branches(false);
+print(b.next().value, b.next(3).value, b.return(29).value, b.next().value);
+async function paths(cond) {
+  let v = 2, prior = 13;
+  try {
+    if (cond) v = await 7;
+    const result = v + (await 3);
+    prior = await Promise.reject(result);
+  } catch (err) {
+    const next = await 1;
+    return [v, prior, err, next].join();
+  }
+}
+Promise.all([paths(true), paths(false)]).then(values => print(values.join("/")));
+""",
+        False,
+    ),
+    (
+        "await_reentrant_head_and_pending_order",
+        """
+const log = [];
+let settle;
+const pending = new Promise(resolve => { settle = resolve; });
+async function* steps() {
+  const x = await pending;
+  try { yield [x, await 4].join("/"); }
+  finally { log.push("closed"); }
+}
+const stream = steps();
+const first = stream.next();
+const second = stream.return({then(resolve) {
+  log.push("return");
+  stream.next().then(x => log.push("queued:" + x.done));
+  resolve(8);
+}});
+pending.then(x => log.push("observer:" + x));
+first.then(x => log.push("first:" + x.value));
+second.then(x => log.push("second:" + x.value));
+settle(3);
+async function shared() {
+  try { await Promise.reject("err"); }
+  catch (x) { log.push(x); }
+  return (await pending) + (await pending);
+}
+Promise.all([first, second, shared()]).then(values => print(values[2], log.join(",")));
+""",
+        False,
+    ),
+    (
         "async_generator_queue",
         """
 const events = [];
