@@ -422,6 +422,47 @@ class LoopCollection(unittest.TestCase):
         """.replace("PAD", padding)
         self.assertLess(self.measure(source, native=True, outlined=True), 8 * 1024 * 1024)
 
+    def test_cyclic_read_selection(self):
+        source = """
+            var rows, keys;
+            function masked() {
+                var sum = 0;
+                for (var i = 0; i < 8192; i++) sum += rows[i & 63][keys[i & 3]];
+                return sum;
+            }
+            function remainder() {
+                var sum = 0;
+                for (var i = 0; i <= 8191; i++) sum += rows[i % 64][keys[i % 4]];
+                return sum;
+            }
+            function lexical(rows, keys) {
+                let sum = 0;
+                for (let i = 0; i < 128; ++i) { sum += rows[i & 1][keys[i % 4]]; }
+                return sum;
+            }
+            function effectful() {
+                var sum = 0;
+                for (var i = 0; i < 8192; i++) sum += rows[i & 63][keys[i & 3]]++;
+                return sum;
+            }
+            function irregular() {
+                var sum = 0;
+                for (var i = 0; i < 8192; i++) sum += rows[i % 63][keys[i % 4]];
+                return sum;
+            }
+            print(masked(), remainder(), lexical(rows, keys), effectful(), irregular());
+        """
+        with tempfile.TemporaryDirectory(dir=ROOT / "build") as directory:
+            wasm = Path(directory) / "reads.wasm"
+            build = subprocess.run(
+                [SCRIPTW, "build", "wasi", "--module", "--explain", "-o", wasm, "-"],
+                input=source, text=True, capture_output=True, check=True, timeout=30)
+        admitted = {r["start"] for r in map(json.loads, build.stderr.splitlines())
+                    if r["scope"] == "cyclic-read" and r["bytes"] > 0}
+        expected = {source.index("for (", source.index("function " + name))
+                    for name in ("masked", "remainder", "lexical")}
+        self.assertEqual(admitted, expected)
+
     def test_per_loop_selection(self):
         src = """
             function work(x) {

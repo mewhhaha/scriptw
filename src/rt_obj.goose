@@ -1161,7 +1161,8 @@ fn w_touch_module(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, ptr: i64
     w_end(b);
 }
 
-fn emit_prop_scan(wm: WasmModule&, rt: const RtPlan&) -> i64 {
+fn emit_prop_scan(wm: WasmModule&, rt: RtPlan&) -> i64 {
+    if rt.fn_prop_scan >= 0 { return rt.fn_prop_scan; }
     let scan = wm_reserve_func(wm, rt.ty_i32_i64_i32);
     var b: u8[>..] = [];
     w_local_get(b, 0); w_i32_load(b, 16); w_i32_const(b, PROP_INDEX_MIN); w_i32_ge_u(b);
@@ -1194,6 +1195,7 @@ fn emit_prop_scan(wm: WasmModule&, rt: const RtPlan&) -> i64 {
     w_end(b); w_end(b);
     w_i32_const(b, 0);
     wm_set_func_body(wm, scan, 2, 1, 0, b[..]);
+    rt.fn_prop_scan = scan;
     return scan;
 }
 
@@ -1205,7 +1207,6 @@ fn emit_rt_prop_find_own(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_touch_module(b, wm, rt, m, 0, 1);
     w_expand_record(b, rt, 0);
     let scan = emit_prop_scan(wm, rt);
-    rt.fn_prop_scan = scan;
     w_local_get(b, 0); w_i32_load(b, 12); w_local_tee(b, 2); w_i32_eqz(b);
     w_if(b, WT_VOID); w_i32_const(b, 0); w_return(b); w_end(b);
     // Cache the location (including absence), never a value. Entries
@@ -1883,6 +1884,49 @@ fn w_typed_number_load(b: u8[>..]&, rt: const RtPlan&) {
     w_local_get(b, 6); w_i32_const(b, TAK_F32); w_i32_eq(b);
     w_if(b, WT_VOID); w_local_get(b, 8); w_local_get(b, 5); w_i32_const(b, 2); w_i32_shl(b); w_i32_add(b); w_f32_load(b, 0); w_f64_promote_f32(b); w_call(b, rt.fn_box_f64); w_return(b); w_end(b);
     w_local_get(b, 8); w_local_get(b, 5); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_f64_load(b, 0); w_call(b, rt.fn_box_f64); w_return(b);
+}
+
+// The element tag check also rejects holes, including indexed accessors
+// stored in the descriptor table instead of the dense backing store.
+fn w_project_element(b: u8[>..]&, arr: i64, index: i64, mask: i64, tag: i64, ptr: i64, value: i64) {
+    w_has_tag_local(b, arr, TAG_ARR); w_i32_eqz(b); w_br_if(b, 1);
+    w_local_get(b, arr); w_i32_wrap_i64(b); w_local_tee(b, ptr); w_i32_load(b, 0);
+    w_i32_const(b, OK_ARR); w_i32_ne(b); w_br_if(b, 1);
+    w_local_get(b, ptr); w_i32_load(b, 24); w_i32_const(b, mask); w_i32_le_u(b); w_br_if(b, 1);
+    w_local_get(b, index); w_i32_const(b, mask); w_i32_and(b); w_local_set(b, ptr);
+    w_dense_item(b, arr, ptr); w_local_set(b, value);
+    w_has_tag_local(b, value, tag); w_i32_eqz(b); w_br_if(b, 1);
+}
+
+// Probe rows[index & row_mask][keys[index & key_mask]] without calling JS
+// or allocating. A miss exits the probe loop and its enclosing block.
+fn w_project_read(b: u8[>..]&, rt: const RtPlan&, rows: i64, keys: i64, index: i64,
+                  row_mask: i64, key_mask: i64, obj: i64, key: i64, slot: i64) {
+    w_project_element(b, rows, index, row_mask, TAG_OBJ, slot, key);
+    w_local_get(b, key); w_i32_wrap_i64(b); w_local_tee(b, obj); w_i32_load(b, 0);
+    w_i32_const(b, OK_ORD); w_i32_ne(b); w_br_if(b, 1);
+    w_project_element(b, keys, index, key_mask, TAG_STR, slot, key);
+
+    // Use the raw table scan to avoid expanding a packed record or
+    // refreshing a live binding. Only ordinary own data is eligible.
+    w_local_get(b, obj); w_i32_load(b, 20); w_i32_const(b, OF_RECORD); w_i32_and(b);
+    w_if(b, WT_I32);
+        if rt.fn_record_slot >= 0 {
+            w_local_get(b, obj); w_local_get(b, key); w_call(b, rt.fn_record_slot);
+        } else {
+            w_i32_const(b, 0);
+        }
+    w_else(b);
+        w_local_get(b, obj); w_local_get(b, key); w_call(b, rt.fn_prop_scan);
+        w_local_tee(b, slot); w_i32_eqz(b); w_br_if(b, 2);
+        w_local_get(b, slot); w_i32_load(b, 32); w_i32_const(b, ~PDF_DEFAULT); w_i32_and(b); w_br_if(b, 2);
+        w_local_get(b, slot); w_i32_load(b, PROP_ARG_CELL); w_br_if(b, 2);
+        w_local_get(b, slot); w_i32_const(b, 8); w_i32_add(b);
+    w_end(b);
+    w_local_tee(b, slot); w_i32_eqz(b); w_br_if(b, 1);
+    w_local_get(b, slot); w_i64_load(b, 0); w_local_set(b, key);
+    w_is_num_local(b, key); w_i32_eqz(b); w_br_if(b, 1);
+    w_local_get(b, key);
 }
 
 // One shared reader per module with indexed reads in loops. Recheck

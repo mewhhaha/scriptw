@@ -1726,6 +1726,86 @@ fn opt_number_segment(ir: const IrModule&, p: NumberLoop&, start: i64, end: i64,
     return depth == (if condition { 2 } else { 0 });
 }
 
+// For nonnegative counters, i % 2^k and i & (2^k - 1) have the same
+// cycle. Two such indices repeat together at the longer period.
+fn opt_cycle_mask(ir: const IrModule&, f: IrFunc, at: i64, counter: i64, sum: i64, next: i64&) -> i64 {
+    let end = f.ops_start + f.ops_len;
+    if at >= end { return -1; }
+    let source = ir.ops[at];
+    if source.code == IR_LOCAL_GET {
+        if source.a == counter || source.a == sum { return -1; }
+    } else if source.code == IR_UPVAL_GET {
+        let mode = ir.capture_modes[f.upval_start+source.a];
+        if mode != CAP_VALUE && mode != CAP_CELL { return -1; }
+    } else { return -1; }
+    let index = opt_after_read(ir, at, end);
+    if index >= end || ir.ops[index].code != IR_LOCAL_GET || ir.ops[index].a != counter { return -1; }
+    let pos = opt_after_read(ir, index, end);
+    if pos+2 >= end { return -1; }
+    let n = ir.ops[pos];
+    let c = ir.ops[pos+1].code;
+    let read = ir.ops[pos+2];
+    if n.code != IR_NUM || !(n.num >= 0.0 && n.num <= MAX_CYCLE as! f64) ||
+       read.code != IR_ELEM_GET || read.a != 0 || read.c != 0 { return -1; }
+    var mask = n.num as! i64;
+    if mask as! f64 != n.num { return -1; }
+    if c == IR_MOD { mask -= 1; }
+    else if c != IR_BAND { return -1; }
+    if mask < 0 || (mask & (mask+1)) != 0 { return -1; }
+    next = pos+3;
+    return mask;
+}
+
+// Prove the entire body is sum += rows[index][keys[index]], followed
+// solely by i++ or ++i. Runtime Number and array guards reject uninitialized
+// bindings, so a failed TDZ check still runs in the original loop.
+fn opt_cyclic_read(ir: const IrModule&, f: IrFunc, at: i64, p: NumberLoop&) {
+    let end = f.ops_start + f.ops_len;
+    let test = ir.ops[p.test].code;
+    let bound = ir.ops[p.test-1];
+    let body = p.test+5;
+    if body >= end || ir.ops[at+1].code != IR_LOCAL_GET || opt_after_read(ir, at+1, end) != p.test-1 ||
+       bound.code != IR_NUM || !(bound.num >= 1.0 && bound.num < 2147483647.0) ||
+       (test != IR_LT && test != IR_LE) || ir.ops[body].code != IR_LOCAL_GET { return; }
+    let counter = ir.ops[at+1].a;
+    let sum = ir.ops[body].a;
+    if counter == sum { return; }
+    let rows = opt_after_read(ir, body, end);
+    var keys: i64 = 0;
+    var read: i64 = 0;
+    let row_mask = opt_cycle_mask(ir, f, rows, counter, sum, keys);
+    if row_mask < 0 { return; }
+    let key_mask = opt_cycle_mask(ir, f, keys, counter, sum, read);
+    if key_mask < 0 || read+4 >= end { return; }
+    let prop = ir.ops[read];
+    if prop.code != IR_ELEM_GET || prop.a != 0 || prop.c != 0 || ir.ops[read+1].code != IR_ADD ||
+       ir.ops[read+2].code != IR_LOCAL_SET || ir.ops[read+2].a != sum || ir.ops[read+3].code != IR_END ||
+       ir.ops[read+4].code != IR_LOCAL_GET || ir.ops[read+4].a != counter { return; }
+    let update = opt_after_read(ir, read+4, end);
+    let suffix: i64[10] = [
+        IR_TO_NUM, IR_LOCAL_TEE, IR_INC_VAL, IR_LOCAL_TEE, IR_LOCAL_SET,
+        IR_LOCAL_GET, IR_POP, IR_BR, IR_END, IR_END];
+    if update+suffix.len > end { return; }
+    for j in suffix.len {
+        if ir.ops[update+j].code != suffix[j] { return; }
+    }
+    // Both increment temporaries are private to the discarded expression.
+    let old = ir.ops[update+1];
+    let value = ir.ops[update+3];
+    let discarded = ir.ops[update+5].a;
+    if old.b != 0 || value.b != 0 || ir.ops[update+4].a != counter ||
+       (discarded != old.a && discarded != value.a) || ir.ops[update+7].a != 0 { return; }
+    var trips = bound.num as! i64;
+    if trips as! f64 != bound.num { return; }
+    if test == IR_LE { trips += 1; }
+    if trips < 2 * (max(row_mask, key_mask)+1) { return; }
+    p.trips = trips;
+    p.rows = rows;
+    p.keys = keys;
+    p.row_mask = row_mask;
+    p.key_mask = key_mask;
+}
+
 fn opt_number_loop(ir: const IrModule&, f: IrFunc, at: i64, p: NumberLoop&) {
     if (f.flags & (FN_GEN | FN_ASYNC)) != 0 { p.blocker = -3; return; }
     let limit = min(f.ops_start + f.ops_len, at + 96);
@@ -1735,6 +1815,8 @@ fn opt_number_loop(ir: const IrModule&, f: IrFunc, at: i64, p: NumberLoop&) {
        ir.ops[i-2].code != IR_NOT || ir.ops[i-3].code < IR_LT || ir.ops[i-3].code > IR_GE ||
        ir.ops[i+1].code != IR_BLOCK { return; }
     p.test = i - 3;
+    opt_cyclic_read(ir, f, at, p);
+    if p.trips > 0 { return; }
     if !opt_number_segment(ir, p, at+1, p.test, true, false) { return; }
     i += 2;
     var bits = false;

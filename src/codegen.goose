@@ -881,9 +881,72 @@ fn cg_number_loop(b: u8[>..]&, ir: const IrModule&, at: i64, p: NumberLoop, js: 
     w_end(b);
 }
 
+fn cg_cyclic_read(b: u8[>..]&, rt: RtPlan&, ir: const IrModule&, f: IrFunc, at: i64, p: NumberLoop,
+                  js: i64, index: i64, rows: i64, acc: i64, owner_base: i64, owners: const i64[:]) {
+    let counter = ir.ops[at+1].a;
+    let sum = ir.ops[p.test+5].a;
+    let period = max(p.row_mask, p.key_mask)+1;
+    w_block(b, WT_VOID);
+    w_local_get(b, js+counter); w_i64_const(b, 0); w_i64_ne(b); w_br_if(b, 0);
+    w_is_num_local(b, js+sum); w_i32_eqz(b); w_br_if(b, 0);
+    let sources: i64[2] = [p.rows, p.keys];
+    for j in sources.len {
+        let op = ir.ops[sources[j]];
+        if op.code == IR_LOCAL_GET { w_local_get(b, js+op.a); }
+        else if ir.capture_modes[f.upval_start+op.a] == CAP_VALUE {
+            w_local_get(b, 0); w_i64_load(b, rt.capture_offsets[f.upval_start+op.a]);
+        } else {
+            cg_capture_word(b, rt, f, op.a); w_i64_load(b, 0);
+        }
+        w_local_set(b, rows+j);
+    }
+
+    // Only Numbers enter this per-instance buffer. No probe allocates or
+    // reenters JS, so all sites can share it. A miss leaves JS locals intact.
+    if rt.cyclic_scratch == 0 {
+        rt.cyclic_scratch = rt_align8(rt.data_end);
+        rt.data_end = rt.cyclic_scratch + MAX_CYCLE*8;
+    }
+    w_i32_const(b, 0); w_local_set(b, index);
+    w_loop(b, WT_VOID);
+        w_local_get(b, index); w_i32_const(b, 3); w_i32_shl(b);
+        w_project_read(b, rt, rows, rows+1, index, p.row_mask, p.key_mask, index+1, rows+2, index+2);
+        w_i64_store(b, rt.cyclic_scratch);
+        w_local_get(b, index); w_i32_const(b, 1); w_i32_add(b); w_local_tee(b, index);
+        w_i32_const(b, period); w_i32_lt_u(b); w_br_if(b, 0);
+    w_end(b);
+
+    // Replay each addition in source order, including the last partial
+    // cycle. Summing a cycle once and multiplying would change rounding.
+    w_local_get(b, js+sum); w_f64_reinterpret_i64(b); w_local_set(b, acc);
+    w_i32_const(b, p.trips / period); w_local_set(b, index);
+    w_loop(b, WT_VOID);
+        w_local_get(b, acc);
+        for j in period {
+            w_i32_const(b, 0); w_f64_load(b, rt.cyclic_scratch+8*j); w_f64_add(b);
+        }
+        w_local_set(b, acc);
+        w_local_get(b, index); w_i32_const(b, 1); w_i32_sub(b); w_local_tee(b, index); w_br_if(b, 0);
+    w_end(b);
+    w_local_get(b, acc);
+    for j in p.trips % period {
+        w_i32_const(b, 0); w_f64_load(b, rt.cyclic_scratch+8*j); w_f64_add(b);
+    }
+    cg_inline_box_f64(b, acc); w_local_set(b, js+sum);
+    w_f64_const(b, p.trips as! f64); w_i64_reinterpret_f64(b); w_local_set(b, js+counter);
+    if owners.len > 0 {
+        for slot in [sum, counter] {
+            if owners[slot] >= 0 { w_i32_const(b, 0); w_local_set(b, owner_base+owners[slot]); }
+        }
+    }
+    w_br(b, 1);
+    w_end(b);
+}
+
 fn cg_loop_report(p: NumberLoop, func: i64, offset: i64, size: i64, reason: i64) {
     var out: u8[>..] = [];
-    format(out, "{\"scope\":\"guarded-for\",\"start\":", p.start, ",\"end\":", p.end);
+    let scope = if p.trips > 0 { "cyclic-read" } else { "guarded-for" };
+    format(out, "{\"scope\":\"", scope, "\",\"start\":", p.start, ",\"end\":", p.end);
     format(out, ",\"function\":", func, ",\"offset\":", offset, ",\"bytes\":", size);
     if size > 0 {
         out.append(",\"allocation\":\"none\",\"collection\":\"none\",\"fallback\":\"generic\"");
@@ -1036,7 +1099,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                     if (p.bits & (1 << j)) != 0 { ints = max(ints, j+1); }
                     else { floats = max(floats, j+1); }
                 }
-            } else if ir.explain {
+            } else if p.trips == 0 && ir.explain {
                 cg_loop_report(p, if is_fast { rt.js_fast_funcs[fid] } else { rt.js_wasm_funcs[fid] }, -1, 0, p.blocker);
             }
         }
@@ -2610,14 +2673,20 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         } else if c == IR_BLOCK {
             w_block(b, WT_VOID);
         } else if c == IR_LOOP {
-            if op.c > 0 && ir.number_loops[op.c-1].latch > 0 {
+            if op.c > 0 && (ir.number_loops[op.c-1].latch > 0 || ir.number_loops[op.c-1].trips > 0) {
                 let p = ir.number_loops[op.c-1];
                 let start = b.len;
                 var reason: i64 = -4;
                 if budget > 0 {
-                    cg_number_loop(b, ir, f.ops_start + i - 1, p, js_loc_base, owner_base + owner_count, F0+1, owner_base, owners[..]);
-                    if b.len - start > min(budget, 512) { b.resize(start, 0); }
-                    else if !cg_scalar_only(b[start..]) { reason = -5; b.resize(start, 0); }
+                    if p.trips > 0 {
+                        emit_prop_scan(wm, rt);
+                        cg_cyclic_read(b, rt, ir, f, f.ops_start+i-1, p, js_loc_base, S0, T0, F0, owner_base, owners[..]);
+                        if b.len - start > budget { b.resize(start, 0); }
+                    } else {
+                        cg_number_loop(b, ir, f.ops_start + i - 1, p, js_loc_base, owner_base + owner_count, F0+1, owner_base, owners[..]);
+                        if b.len - start > min(budget, 512) { b.resize(start, 0); }
+                        else if !cg_scalar_only(b[start..]) { reason = -5; b.resize(start, 0); }
+                    }
                     budget -= b.len - start;
                 }
                 if b.len > start { has_region = true; }

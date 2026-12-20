@@ -15,6 +15,10 @@ i32.and i32.or i32.xor i32.shl i32.shr_s i32.shr_u f64.neg f64.add f64.sub
 f64.mul f64.div f64.convert_i32_s i64.reinterpret_f64 f64.reinterpret_i64
 i32.trunc_sat_f64_s
 """.split())
+CYCLIC_READ = SCALARS | set("""
+i32.load i64.load i64.store f64.load i32.wrap_i64 i32.ne i32.le_u i32.lt_u
+i32.add i32.sub i64.shr_s i64.eq call
+""".split())
 
 
 def closure(edges, seeds):
@@ -107,11 +111,22 @@ class Graph:
         ops = self.ops[record["function"]]
         start = ops[0][0] + record["offset"]
         stop = start + record["bytes"]
-        region = [op for addr, op, *_ in ops if start <= addr < stop]
+        instructions = [row for row in ops if start <= row[0] < stop]
+        region = [row[1] for row in instructions]
+        allowed = SCALARS
+        if record["scope"] == "cyclic-read":
+            allowed = CYCLIC_READ
+            calls = {int(row[2]) for row in instructions if row[1] == "call"}
+            if not calls <= {self.symbols.get(k) for k in ("prop_scan", "record_slot")}:
+                raise ValueError(f"unexpected cyclic read helper {record}")
+            reachable = closure(self.edges, calls)
+            for effect, seeds in self.seeds.items():
+                if effect != "may_retain" and seeds.intersection(reachable):
+                    raise ValueError(f"cyclic read helper may {effect} {record}")
         boundaries = {row[0] for row in ops}
         if (start not in boundaries or stop not in boundaries or not region or
                 region[0] != "block" or region[-1] != "end" or "loop" not in region or
-                not set(region) <= SCALARS):
+                not set(region) <= allowed):
             raise ValueError(f"unverified code range {record}")
 
     def report(self):

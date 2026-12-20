@@ -94,4 +94,6 @@ printf 'print("Hello Wasm");\n' > hello.js
 ./hello
 ```
 
+Use `./build/bin/scriptw build wasi --explain app.mjs -o app.wasm` to inspect loop optimizations. A `cyclic-read` entry with positive `bytes` means the compiler can reuse repeated numeric property reads such as `sum += rows[i & 63][keys[i & 3]]`. It checks the inputs on each invocation and preserves the order of addition. Getters, proxies and missing properties take the original loop.
+
 [Development and testing](CONTRIBUTING.md) · [Embedding guide](docs/embedding.md) · [Compiler contract](AGENTS.md) · [Third-party notices](THIRD-PARTY-NOTICES.md)

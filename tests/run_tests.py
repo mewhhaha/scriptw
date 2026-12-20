@@ -2998,6 +2998,67 @@ print(JSON.stringify(out), parts[7 % parts.length].slice(1));
         False,
     ),
     (
+        "cyclic_read_guards",
+        """
+        var rows = [{x: 1}, {y: 2}, {x: 3}, {y: 4}];
+        var keys = ["x", "y"];
+        function read() {
+            var sum = 0;
+            for (var i = 0; i < 67; i++) sum += rows[i & 3][keys[i & 1]];
+            return [sum, i].join(",");
+        }
+        function remainder() {
+            var sum = 0;
+            for (var i = 0; i <= 66; i++) sum += rows[i % 4][keys[i % 2]];
+            return sum;
+        }
+        print(read(), remainder());
+        function local(rows, keys, start, initial) {
+            var sum = initial;
+            for (var i = start; i < 11; ++i) sum += rows[i & 1][keys[i % 4]];
+            return [sum, i].join(",");
+        }
+        var pairs = [{x: 1, y: 3}, {x: 2, y: 4}];
+        var names = ["x", "y", "y", "x"];
+        print(local(pairs, names, 0, 0.5), local(pairs, names, 3, 0), local(pairs, names, 0, ""));
+        print(local(pairs, names, 11, 42), local(pairs, names, 13, -1));
+        function lexical() {
+            let sum = 0;
+            for (let i = 0; i < 19; ++i) sum += pairs[i & 1][names[i & 3]];
+            return sum;
+        }
+        print(lexical());
+        function uninitialized() {
+            let sum = 0;
+            for (let i = 0; i < 19; ++i) sum += pairs[i & 1][late[i & 3]];
+            let late = names;
+        }
+        try { uninitialized(); } catch (e) { print(e.name); }
+        rows[0].x = 1e16;
+        rows[1].y = 1;
+        rows[2].x = -1e16;
+        rows[3].y = 1;
+        print(read(), remainder());
+
+        var hits = 0;
+        rows = [{x: 1}, {y: 2}, {x: 3}, {get y() { rows[0].x++; return ++hits; }}];
+        print(read(), hits, rows[0].x);
+        rows[3] = new Proxy({y: 5}, {get(t, k) { hits++; return t[k]; }});
+        print(remainder(), hits);
+        delete rows[3];
+        Object.setPrototypeOf(rows, {get 3() { return {y: ++hits}; }});
+        print(read(), hits);
+        Object.setPrototypeOf(rows, Array.prototype);
+        rows[3] = {y: 4};
+        keys[1] = {toString() { hits++; return "y"; }};
+        print(read(), hits);
+        keys[1] = "y";
+        rows[2] = {get x() { throw ++hits; }};
+        try { read(); } catch (e) { print(e, hits); }
+        """,
+        True,
+    ),
+    (
         "indexed_loop_reads_and_invalidation",
         """
         const keys = [-0, 0, 1, 2, 3, 5, 6, 1000000, -1, 0.1, NaN, Infinity, -Infinity, 4294967295,

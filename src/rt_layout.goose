@@ -1052,6 +1052,7 @@ root struct RtPlan {
     rx_cache: i64 = 0,
     json_results: i64 = 0,
     gc_roots: i64 = 0,
+    cyclic_scratch: i64 = 0,
     g_gc_roots_end: i64 = -1,
     g_gc_floor: i64 = -1,
     g_gc_running: i64 = -1,

@@ -72,6 +72,24 @@ class Effects(unittest.TestCase):
             self.assertEqual(cost["collections"], 0)
         self.assertEqual(costs[0], costs[1])
 
+    def test_cyclic_read_helpers(self):
+        graph = self.graph("""
+            function read(rows, keys) {
+                var sum = 0;
+                for (var i = 0; i < 128; i++) sum += rows[i & 1][keys[i & 1]];
+                return sum;
+            }
+            print(read([{x:1}, {y:2}], ["x", "y"]));
+        """)
+        region, = graph.report()["regions"]
+        self.assertEqual(region["scope"], "cyclic-read")
+        self.assertGreater(region["bytes"], 0)
+        with self.assertRaises(ValueError):
+            graph.verify_region(dict(region, scope="guarded-for"))
+        graph.seeds["allocate"].add(graph.symbols["prop_scan"])
+        with self.assertRaises(ValueError):
+            graph.verify_region(region)
+
     def test_unknown_and_observable_effects(self):
         for body in ('x += "a"', 'throw x', 'x += cb()', 'x += cb.value'):
             report = self.graph("function f(cb){let x=0;for(let i=0;i<5;++i){" +

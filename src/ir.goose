@@ -368,6 +368,8 @@ struct IrReplacement {
     atom: i64 = 0,
 }
 
+const MAX_CYCLE: i64 = 64;
+
 struct NumberLoop {
     start: i64 = 0,
     end: i64 = 0,
@@ -378,6 +380,11 @@ struct NumberLoop {
     inputs: i64 = 0,
     writes: i64 = 0,
     bits: i64 = 0,
+    trips: i64 = 0, // positive for a guarded cyclic read
+    rows: i64 = 0,
+    keys: i64 = 0,
+    row_mask: i64 = 0,
+    key_mask: i64 = 0,
     blocker: i64 = -1,
 }
 

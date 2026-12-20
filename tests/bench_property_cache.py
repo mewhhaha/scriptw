@@ -5,6 +5,19 @@ from bench_strings import benchmark
 
 
 def programs():
+    for name, row, key in [("masked", "i & 63", "i & 3"), ("remainder", "i % 64", "i % 4")]:
+        yield "cyclic-" + name, f"""
+            function read(rows, keys) {{
+                let sum = 0;
+                for (let i = 0; i < 8192; ++i) sum += rows[{row}][keys[{key}]];
+                return sum;
+            }}
+            const rows = [], keys = ["x", "y", "prefix-x".slice(7), String.fromCharCode(121)];
+            for (let i = 0; i < 64; ++i) rows.push({{x: i+3, y: 2*i+9}});
+            let result = 0;
+            for (let n = 0; n < 128; ++n) result += read(rows, keys);
+            print(result);
+        """
     for name, setup, body in [
         (
             "instanceof-typed",
