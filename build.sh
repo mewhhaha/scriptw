@@ -178,8 +178,8 @@ resolve_wtime_aot() {
   fi
   local sibling_root
   if sibling_root="$(find_sibling_root wtime)"; then
-    if [[ -x "$sibling_root/tools/wtime-aot/target/release/wtime-aot" ]]; then
-      printf '%s\n' "$sibling_root/tools/wtime-aot/target/release/wtime-aot"
+    if [[ -x "$sibling_root/build/wtime-aot" ]]; then
+      printf '%s\n' "$sibling_root/build/wtime-aot"
       return 0
     fi
   fi

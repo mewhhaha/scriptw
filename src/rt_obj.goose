@@ -218,6 +218,14 @@ fn emit_rt_utf16_at(wm: WasmModule&, rt: const RtPlan&) {
             w_local_get(b, 1); w_i32_const(b, -1); w_i32_eq(b);
             w_global_get(b, rt.g_utf16_length); w_i32_const(b, -1); w_i32_ne(b); w_i32_and(b);
             w_if(b, WT_VOID); w_global_get(b, rt.g_utf16_length); w_return(b); w_end(b);
+            // A UTF-8 byte per UTF-16 unit proves ASCII. The cached
+            // length survives backwards and nonsequential reads.
+            w_global_get(b, rt.g_utf16_length); w_local_get(b, 2); w_i32_eq(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 1); w_local_get(b, 2); w_i32_ge_u(b);
+                w_if(b, WT_VOID); w_i32_const(b, -1); w_return(b); w_end(b);
+                w_local_get(b, 0); w_local_get(b, 1); w_i32_add(b); w_i32_load8_u(b, 8); w_return(b);
+            w_end(b);
             w_local_get(b, 1); w_global_get(b, rt.g_utf16_index); w_i32_ge_u(b);
             w_if(b, WT_VOID);
                 w_global_get(b, rt.g_utf16_offset); w_local_set(b, 3);
@@ -1929,6 +1937,14 @@ fn w_project_read(b: u8[>..]&, rt: const RtPlan&, rows: i64, keys: i64, index: i
     w_local_get(b, key);
 }
 
+// An exact uint32 round trip from key 1 to index 5 rejects NaN-boxed
+// tags, fractions and negative keys while accepting numeric -0.
+fn w_numeric_index_guard(b: u8[>..]&) {
+    w_local_get(b, 1); w_f64_reinterpret_i64(b); w_i32_trunc_sat_f64_u(b);
+    w_local_tee(b, 5); w_f64_convert_i32_u(b);
+    w_local_get(b, 1); w_f64_reinterpret_i64(b); w_f64_ne(b); w_br_if(b, 0);
+}
+
 // One shared reader per module with indexed reads in loops. Recheck
 // bounds and buffer state on every access, including after callbacks.
 fn cg_index_reader(wm: WasmModule&, rt: RtPlan&) -> i64 {
@@ -1937,11 +1953,7 @@ fn cg_index_reader(wm: WasmModule&, rt: RtPlan&) -> i64 {
     var b: u8[>..] = [];
     w_block(b, WT_VOID);
         w_has_tag_local(b, 0, TAG_OBJ); w_has_tag_local(b, 0, TAG_ARR); w_i32_or(b); w_i32_eqz(b); w_br_if(b, 0);
-        // Tags are NaNs. An exact uint32 round trip rejects them, fractions
-        // and negative keys while preserving numeric negative zero.
-        w_local_get(b, 1); w_f64_reinterpret_i64(b); w_i32_trunc_sat_f64_u(b);
-        w_local_tee(b, 5); w_f64_convert_i32_u(b);
-        w_local_get(b, 1); w_f64_reinterpret_i64(b); w_f64_ne(b); w_br_if(b, 0);
+        w_numeric_index_guard(b);
         w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 3); w_i32_load(b, 0); w_local_tee(b, 2);
         w_i32_const(b, OK_ARR); w_i32_eq(b);
         w_if(b, WT_VOID);
@@ -1976,10 +1988,7 @@ fn w_get_byte_element(b: u8[>..]&) {
         w_i32_const(b, TAK_U8C - TAK_U8); w_i32_gt_u(b); w_br_if(b, 0);
         w_local_get(b, 3); w_i32_load(b, 40); w_i32_load(b, 20);
         w_i32_const(b, OF_DETACHED | OF_RESIZABLE); w_i32_and(b); w_br_if(b, 0);
-        // Round-trip excludes fractions, negatives and NaN but accepts -0.
-        w_local_get(b, 1); w_f64_reinterpret_i64(b); w_local_tee(b, 11);
-        w_i32_trunc_sat_f64_u(b); w_local_tee(b, 5); w_f64_convert_i32_u(b);
-        w_local_get(b, 11); w_f64_ne(b); w_br_if(b, 0);
+        w_numeric_index_guard(b);
         w_local_get(b, 5); w_local_get(b, 3); w_i32_load(b, 24); w_i32_ge_u(b); w_br_if(b, 0);
         w_local_get(b, 3); w_i32_load(b, 32); w_local_get(b, 5); w_i32_add(b);
         w_i32_load8_u(b, 0); w_f64_convert_i32_u(b); w_i64_reinterpret_f64(b); w_return(b);
@@ -2181,9 +2190,62 @@ fn emit_rt_prop_get(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     wm_set_func_body(wm, rt.fn_get_receiver, 6, 2, 1, b[..]);
 }
 
+// Both paths have validated index 5, element kind 8 and view data 9.
+// Direct stores use the guarded numeric RHS. Generic stores use the
+// converted value in 13 after handling BigInt, Float16 and clamped views.
+fn w_typed_number_store(b: u8[>..]&, rt: const RtPlan&, direct: bool) {
+    let kinds: i64[5] = [TAK_I8, TAK_I16, TAK_I32, TAK_F32, TAK_F64];
+    let shifts: i64[5] = [0, 1, 2, 2, 3];
+    for i in kinds.len {
+        w_local_get(b, 8); w_i32_const(b, kinds[i]);
+        // Signed and unsigned integer kinds share a store width.
+        if i < 3 { w_i32_sub(b); w_i32_const(b, 1); w_i32_le_u(b); }
+        else { w_i32_eq(b); }
+        w_if(b, WT_VOID);
+            w_local_get(b, 9); w_local_get(b, 5);
+            if shifts[i] > 0 { w_i32_const(b, shifts[i]); w_i32_shl(b); }
+            w_i32_add(b);
+            if direct {
+                if i < 3 { w_bit_operand(b, 2); }
+                else { w_local_get(b, 2); w_f64_reinterpret_i64(b); }
+            } else {
+                w_local_get(b, 13);
+                if i < 3 { w_f64_to_i32_es(b, rt); }
+            }
+            if i == 0 { w_i32_store8(b, 0); }
+            else if i == 1 { w_i32_store16(b, 0); }
+            else if i == 2 { w_i32_store(b, 0); }
+            else if i == 3 { w_f32_demote_f64(b); w_f32_store(b, 0); }
+            else { w_f64_store(b, 0); }
+            w_local_get(b, 2); w_return(b);
+        w_end(b);
+    }
+}
+
+// Fixed writable views can skip key formatting and value coercion.
+// A miss falls through to ordinary property assignment before any write.
+fn w_set_typed_element(b: u8[>..]&, rt: const RtPlan&) {
+    w_block(b, WT_VOID);
+        w_is_num_local(b, 1); w_i32_eqz(b); w_br_if(b, 0);
+        w_has_tag_local(b, 0, TAG_OBJ); w_i32_eqz(b); w_br_if(b, 0);
+        w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 4); w_i32_load(b, 0);
+        w_i32_const(b, OK_TARR); w_i32_ne(b); w_br_if(b, 0);
+        w_numeric_index_guard(b);
+        w_local_get(b, 4); w_i32_load(b, 40); w_i32_load(b, 20);
+        w_i32_const(b, OF_DETACHED | OF_RESIZABLE | OF_SHARED | OF_IMMUTABLE); w_i32_and(b); w_br_if(b, 0);
+        w_local_get(b, 5); w_local_get(b, 4); w_i32_load(b, 24); w_i32_ge_u(b); w_br_if(b, 0);
+        // Reject tags and numbers outside the signed truncation range.
+        w_bit_guard(b, 2); w_i32_eqz(b); w_br_if(b, 0);
+        w_local_get(b, 4); w_i32_load(b, 32); w_local_set(b, 9);
+        w_local_get(b, 4); w_i32_load(b, 28); w_local_set(b, 8);
+        w_typed_number_store(b, rt, true);
+    w_end(b);
+}
+
 // rt_prop_set(obj_val: i64, key_val: i64, val: i64, strict: i32) -> i64 (returns val)
 fn emit_rt_prop_set(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
+    w_set_typed_element(b, rt);
     w_private_access(b, wm, rt, m, true);
     // params: 0=obj_val, 1=key_val, 2=val, 3=strict
     // locals i32: 4=ptr, 5=idx, 6=entry, 7=cur, 8=tmp, 9=data_ptr, 10=sp
@@ -2283,7 +2345,7 @@ fn emit_rt_prop_set(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_end(b);
     w_end(b);
 
-    // TypedArray indexed write!
+    // Generic TypedArray indexed write, including observable conversions.
     w_local_get(b, 4); w_i32_load(b, 0); w_i32_const(b, OK_TARR); w_i32_eq(b);
     w_if(b, WT_VOID);
         w_property_key(b, rt, 1);
@@ -2316,23 +2378,12 @@ fn emit_rt_prop_set(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                     w_local_get(b, 9); w_local_get(b, 5); w_i32_const(b, 1); w_i32_shl(b); w_i32_add(b);
                     w_pack_half(b, 13, 14); w_i32_store16(b, 0); w_local_get(b, 2); w_return(b);
                 w_end(b);
-                w_local_get(b, 8); w_i32_const(b, TAK_I8); w_i32_eq(b);
-                w_local_get(b, 8); w_i32_const(b, TAK_U8); w_i32_eq(b); w_i32_or(b);
-                w_if(b, WT_VOID); w_local_get(b, 9); w_local_get(b, 5); w_i32_add(b); w_local_get(b, 13); w_f64_to_i32_es(b, rt); w_i32_store8(b, 0); w_local_get(b, 2); w_return(b); w_end(b);
                 w_local_get(b, 8); w_i32_const(b, TAK_U8C); w_i32_eq(b);
                 w_if(b, WT_VOID);
                     w_local_get(b, 13); w_f64_const(b, 0.0); w_f64_max(b); w_f64_const(b, 255.0); w_f64_min(b); w_f64_nearest(b); w_i32_trunc_sat_f64_u(b); w_local_set(b, 7);
                     w_local_get(b, 9); w_local_get(b, 5); w_i32_add(b); w_local_get(b, 7); w_i32_store8(b, 0); w_local_get(b, 2); w_return(b);
                 w_end(b);
-                w_local_get(b, 8); w_i32_const(b, TAK_I16); w_i32_eq(b);
-                w_local_get(b, 8); w_i32_const(b, TAK_U16); w_i32_eq(b); w_i32_or(b);
-                w_if(b, WT_VOID); w_local_get(b, 9); w_local_get(b, 5); w_i32_const(b, 1); w_i32_shl(b); w_i32_add(b); w_local_get(b, 13); w_f64_to_i32_es(b, rt); w_i32_store16(b, 0); w_local_get(b, 2); w_return(b); w_end(b);
-                w_local_get(b, 8); w_i32_const(b, TAK_I32); w_i32_eq(b);
-                w_local_get(b, 8); w_i32_const(b, TAK_U32); w_i32_eq(b); w_i32_or(b);
-                w_if(b, WT_VOID); w_local_get(b, 9); w_local_get(b, 5); w_i32_const(b, 2); w_i32_shl(b); w_i32_add(b); w_local_get(b, 13); w_f64_to_i32_es(b, rt); w_i32_store(b, 0); w_local_get(b, 2); w_return(b); w_end(b);
-                w_local_get(b, 8); w_i32_const(b, TAK_F32); w_i32_eq(b);
-                w_if(b, WT_VOID); w_local_get(b, 9); w_local_get(b, 5); w_i32_const(b, 2); w_i32_shl(b); w_i32_add(b); w_local_get(b, 13); w_f32_demote_f64(b); w_f32_store(b, 0); w_local_get(b, 2); w_return(b); w_end(b);
-                w_local_get(b, 9); w_local_get(b, 5); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_local_get(b, 13); w_f64_store(b, 0);
+                w_typed_number_store(b, rt, false);
             w_end(b);
             w_local_get(b, 2); w_return(b);
         w_end(b);

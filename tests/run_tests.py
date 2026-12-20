@@ -319,13 +319,16 @@ DIFF_TESTS: list[tuple[str, str, bool]] = [
     (
         "long_utf16_sequential_backward_and_repeated_reads",
         r"""
-        for (const s of ["x".repeat(129), "café茶".repeat(50),
+        for (const s of ["x".repeat(129), "AZ09".repeat(32), "café茶".repeat(50),
                          "a\ud800b\udfff💡".repeat(50), "💡".repeat(90)]) {
           let sum=0;
           for (let i=0; i<s.length; ++i) {
             sum+=s.charCodeAt(i)+s.codePointAt(i)+s[i].charCodeAt(0);
           }
           print(sum, s.length, s.at(-1).charCodeAt(0), s.charCodeAt(s.length));
+          let reversed = 0;
+          for (let i=s.length-1; i>=0; --i) reversed = (reversed*31 + s.charCodeAt(i)) | 0;
+          print(reversed, s.charCodeAt(-1), s.charAt(s.length).length);
           for (const i of [63, 64, 65, 1, 0, 127, 128, 99, 99]) {
             print(s.codePointAt(i), s.charAt(i).charCodeAt(0), s.length);
           }
@@ -6270,6 +6273,33 @@ print(Reflect.defineProperty(z, "length", {value: 0}), z.length, z[1], z[2]);
         False,
     ),
     (
+        "array_search_numeric_guards",
+        """
+const a = [0, -0, "1", false, {}, NaN, Infinity, -2.25, 1, 1];
+for (const v of [0, -0, 1, -2.25, Infinity, 42, NaN, "1", a[4]]) {
+    print(a.indexOf(v), a.lastIndexOf(v), a.includes(v));
+    for (const k of [1.9, -1.3, -Infinity, Infinity, NaN, 2**32])
+        print(a.indexOf(v,k), a.lastIndexOf(v,k), a.includes(v,k));
+}
+let calls = 0;
+const b = [1,2,,4];
+const proto = Object.create(Array.prototype);
+Object.defineProperty(proto, 2, {get(){ ++calls; return 3; }});
+Object.setPrototypeOf(b,proto);
+print(b.indexOf(3), b.lastIndexOf(3), b.includes(3), calls);
+Object.defineProperty(b, 2, {get(){ ++calls; return 77; }});
+print(b.indexOf(77), b.lastIndexOf(77), b.includes(77), calls);
+const c = [1,2,3];
+print(c.indexOf(3, {valueOf(){ ++calls; c.length=1; return 0; }}), calls);
+print(c.includes(3, {valueOf(){ ++calls; c.push(3); return 0; }}), calls);
+const d = new Proxy([9,8,7], {
+    get(t,k){ ++calls; return t[k]; }, has(t,k){ ++calls; return k in t; }
+});
+print(d.indexOf(7), d.lastIndexOf(9), d.includes(8), calls);
+""",
+        False,
+    ),
+    (
         "generic_array_callbacks_and_holes",
         """
 const proto = {1: 9};
@@ -6487,6 +6517,43 @@ print(new Int32Array([Infinity])[0], Math.imul(2 ** 64 + 4096, 2));
             Atomics.add(view, 1, { valueOf() { resize.resize(2); return 42; } });
         } catch (e) { print(e.name); }
         """,
+        False,
+    ),
+    (
+        "typed_array_indexed_store_guards",
+        """
+function set(a,k,v) { return a[k] = v; }
+for (const C of [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array,
+                 Int32Array, Uint32Array, Float32Array, Float64Array]) {
+    const full = new C(5);
+    const a = full.subarray(1,4);
+    full[0] = 45;
+    full[4] = 87;
+    for (const v of [-1.5, 2.5, -0, 2**32+45, -(2**50+9), 2**63, NaN, Infinity]) {
+        const result = set(a,-0,v);
+        print(Object.is(result,v), a[0], Object.is(a[0],-0));
+    }
+    let value = 10;
+    for (const k of [1, 2, 1.5, 3, -1, 2**32, NaN, "-0", "00", "1"]) {
+        set(a,k,++value);
+        print(a[k],full.join(","));
+    }
+}
+let calls = 0;
+const target = new Uint8Array(2);
+const p = new Proxy(target, {set(t,k,v){ ++calls; t[k]=v; return true; }});
+print(set(p,1,7), target[1], calls);
+const buffer = new ArrayBuffer(16, {maxByteLength:32});
+const view = new Uint8Array(buffer);
+set(view,6,{valueOf(){ ++calls; buffer.resize(4); return 9; }});
+print(view[6], view.length, calls);
+buffer.resize(26);
+set(view,21,54);
+print(view[6], view[21]);
+buffer.transfer();
+print(set(view,0,34), view[0]);
+try { set(new BigInt64Array(1),0,1); } catch (e) { print(e.name); }
+""",
         False,
     ),
     (

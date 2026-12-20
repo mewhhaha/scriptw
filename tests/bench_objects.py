@@ -52,6 +52,28 @@ def programs():
             "obj.more=n;s+=obj.more+obj.a0}print(s);"
         )
 
+    # Mix hits and misses at different offsets in a dense permutation.
+    for method in ("indexOf", "lastIndexOf", "includes"):
+        yield f"dense-{method}", f"""
+            const values = [];
+            for (let i=0; i<4096; ++i) values.push((i*37) & 4095);
+            let checksum = 0;
+            for (let j=0; j<512; ++j) checksum += values.{method}((j*109) & 8191);
+            print(checksum);
+        """
+
+    for kind in ("Uint8Array", "Uint32Array", "Float64Array"):
+        yield f"store-{kind}", f"""
+            const a = new {kind}(32768);
+            let sum = 0;
+            for (let j=0; j<12; ++j) {{
+                for (let i=0; i<32768; ++i) a[i]=i+j;
+                sum += a[j*997];
+            }}
+            for (let i=0; i<32768; ++i) sum += a[i];
+            print(sum);
+        """
+
 
 if __name__ == "__main__":
     benchmark(programs(), __doc__)

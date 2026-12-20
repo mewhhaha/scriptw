@@ -71,6 +71,16 @@ def programs():
             "print(s,JSON.stringify(last));"
         )
 
+    # Each traversal visits the same 4096 characters in a different order.
+    for name, index in [("forward", "i"), ("reverse", "mask-i"), ("random", "(i*179)&mask")]:
+        yield f"ascii-{name}", f"""
+            const text = "item=938&qty=05;".repeat(256);
+            const mask = text.length-1;
+            let sum = 0;
+            for (let i=0; i<=mask; ++i) sum += text.charCodeAt({index});
+            print(sum);
+        """
+
 
 def compare(folder, args, name, src):
     expected = subprocess.check_output(["node", "-e", "const print=console.log;" + src], timeout=30)

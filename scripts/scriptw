@@ -284,7 +284,7 @@ if [[ -f $build/toolchain.env ]]; then
 fi
 if [[ ! -x $aot ]]; then
     aot=$(command -v wtime-aot || true)
-    for candidate in "$root/../wtime/tools/wtime-aot/target/release/wtime-aot" "$build/toolchain/wtime-aot-v0.14.0/wtime-aot"; do
+    for candidate in "$root/../wtime/build/wtime-aot" "$build/toolchain/wtime-aot-v0.14.0/wtime-aot"; do
         [[ ! -x $aot && -x $candidate ]] && aot=$candidate
     done
     [[ -x $aot ]] || fail "wtime-aot not found; run ./build.sh or set WTIME_AOT_BIN"

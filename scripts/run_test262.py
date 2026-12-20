@@ -48,7 +48,7 @@ def resolve_wtime_aot() -> str:
     if found:
         return found
     for cand in (
-        ROOT.parent / "wtime/tools/wtime-aot/target/release/wtime-aot",
+        ROOT.parent / "wtime/build/wtime-aot",
         ROOT / "build/toolchain/wtime-aot-v0.14.0/wtime-aot",
     ):
         if cand.is_file() and os.access(cand, os.X_OK):

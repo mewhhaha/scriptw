@@ -74,6 +74,42 @@ fn w_array_method(b: u8[>..]&, id: i64) {
     w_local_get(b, 0); w_i32_const(b, id); w_i32_eq(b);
 }
 
+// After fromIndex coercion, scan only an ordinary array's dense prefix.
+// All tags are NaNs, so f64 equality skips non-numeric elements and
+// matches both zero signs. At a hole, resume the ordinary algorithm
+// at that index so it can observe descriptors or inherited getters.
+fn w_dense_number_search(b: u8[>..]&) {
+    w_block(b, WT_VOID);
+        // Reject tags and NaN needles (includes uses SameValueZero).
+        for _ in 2 { w_local_get(b, 15); w_f64_reinterpret_i64(b); }
+        w_f64_ne(b); w_br_if(b, 0);
+        w_has_tag_local(b, 1, TAG_ARR); w_i32_eqz(b); w_br_if(b, 0);
+        w_local_get(b, 1); w_i32_wrap_i64(b); w_local_tee(b, 6);
+        w_i32_load(b, 0); w_i32_const(b, OK_ARR); w_i32_ne(b); w_br_if(b, 0);
+        w_local_get(b, 6); w_i32_load(b, 24); w_local_get(b, 8); w_i32_lt_u(b); w_br_if(b, 0);
+        w_local_get(b, 6); w_i32_load(b, 32); w_local_set(b, 6);
+        w_local_get(b, 22); w_f64_const(b, 0.0); w_f64_lt(b); w_br_if(b, 1);
+        w_local_get(b, 22); w_i32_trunc_sat_f64_u(b); w_local_set(b, 5);
+        w_local_get(b, 23); w_i32_trunc_sat_f64_s(b); w_local_set(b, 7);
+        w_loop(b, WT_VOID);
+            // The unsigned bound also stops a reverse scan after index 0.
+            w_local_get(b, 5); w_local_get(b, 8); w_i32_ge_u(b); w_br_if(b, 2);
+            w_local_get(b, 6); w_local_get(b, 5); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b);
+            w_i64_load(b, 0); w_local_tee(b, 20); w_i64_const(b, JS_HOLE); w_i64_eq(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 5); w_f64_convert_i32_u(b); w_local_set(b, 22); w_br(b, 2);
+            w_end(b);
+            w_local_get(b, 20); w_f64_reinterpret_i64(b);
+            w_local_get(b, 15); w_f64_reinterpret_i64(b); w_f64_eq(b);
+            w_if(b, WT_VOID);
+                w_bi_case(b, BI_ARR_INCLUDES); w_i64_const(b, JS_TRUE); w_return(b); w_end(b);
+                w_local_get(b, 5); w_f64_convert_i32_u(b); w_i64_reinterpret_f64(b); w_return(b);
+            w_end(b);
+            w_local_get(b, 5); w_local_get(b, 7); w_i32_add(b); w_local_set(b, 5); w_br(b, 0);
+        w_end(b);
+    w_end(b);
+}
+
 fn emit_array_search(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 0); w_i32_const(b, BI_ARR_INDEX_OF); w_i32_sub(b); w_i32_const(b, 2); w_i32_le_u(b);
     w_array_method(b, BI_ARR_AT); w_i32_or(b);
@@ -103,6 +139,7 @@ fn emit_array_search(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_get(b, 22); w_f64_const(b, 0.0); w_f64_max(b); w_local_set(b, 22);
             w_f64_const(b, 1.0); w_local_set(b, 23);
         w_end(b);
+        w_dense_number_search(b);
         w_loop(b, WT_VOID);
             w_local_get(b, 22); w_f64_const(b, 0.0); w_f64_lt(b); w_br_if(b, 1);
             w_local_get(b, 22); w_local_get(b, 21); w_f64_ge(b); w_br_if(b, 1);

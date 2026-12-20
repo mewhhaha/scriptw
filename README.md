@@ -6,6 +6,12 @@ Scriptw is written in [Goose](https://github.com/mewhhaha/goose-to-wasm). It emi
 
 ## Benchmarks
 
+### Preview 8 · 2026-12-20
+
+With the automatic wtime v0.14.0 download, preview 8 sped up repeated numeric property reads **44–53×**, dense numeric searches **13–27×**, typed array writes **5.8–6.1×** and reverse ASCII reads **24×** over preview 7. The six edge apps were essentially unchanged.
+
+With both projects updated, the same apps ran **1.62× faster** than preview 7 with wtime `6ec5c8cb`. The pinned download still ran them **2.02× faster** than [wtime `b1203ddc`](https://github.com/mewhhaha/wtime/tree/b1203ddce773190e29bd3fc38abfa3d838166b22). These are geometric means of speedups from eight alternating runs per build on Linux x64, using median process CPU time. [Preview 8 measurements](https://github.com/mewhhaha/scriptw/releases/tag/v0.2.0-preview.8)
+
 ### Standalone edge apps
 
 [Scriptw v0.2.0-preview.7](https://github.com/mewhhaha/scriptw/releases/tag/v0.2.0-preview.7), Node 26.15.0 (V8) and [Porffor Alpha 28](https://github.com/CanadaHonk/porffor/releases/tag/alpha-28) produced identical output on six edge apps. On December 18, 2026, we ran all three engines on one logical CPU of a shared Linux host. Times are geometric means of per-app medians.
