@@ -211,6 +211,21 @@ class CliTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(path.read_bytes(), b"keep")
 
+    def test_run_cache_respects_compiler_override(self):
+        source = self.src / "cached.js"
+        source.write_text("print(42);")
+        first = self.invoke("run", source)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(first.stdout, b"42\n")
+
+        # Identical Wasm must still reach a newly selected compiler.
+        other = self.root / "other wtime-aot"
+        other.write_text("#!/bin/sh\nexit 37\n")
+        other.chmod(0o755)
+        second = subprocess.run([self.cli, "run", source], capture_output=True, timeout=30,
+                                env=dict(os.environ, WTIME_AOT_BIN=str(other)))
+        self.assertEqual(second.returncode, 37, second.stderr)
+
     def test_precompile_cache(self):
         cache = self.root / "shared cache"
         source = self.src / "edit.js"

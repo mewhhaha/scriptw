@@ -194,6 +194,26 @@ class LoopCollection(unittest.TestCase):
                 self.assertLess(sizes[1] - sizes[0], 4 * 1024 * 1024)
                 self.assertLessEqual(sizes[2] - sizes[1], 1024 * 1024)
 
+    def test_promise_queue_reuses_consumed_slots(self):
+        # Two jobs keep each other queued throughout one drain. Reusing the
+        # consumed prefix must preserve the order of the remaining jobs.
+        source = """
+            const jobs = [Promise.resolve(0), Promise.resolve(1)];
+            const limit = %d;
+            let done = 0, ordered = true;
+            function step(id) {
+                if (id !== (done & 1)) ordered = false;
+                ++done;
+                if (done <= limit) jobs[id].then(step);
+                if (done === limit + jobs.length) print(done, ordered);
+            }
+            jobs[0].then(step);
+            jobs[1].then(step);
+        """
+        short = self.measure(source % 60000)
+        long = self.measure(source % 300000, native=True)
+        self.assertLessEqual(long - short, 1024 * 1024)
+
     def test_json_results_across_collections(self):
         # Alternate a stable shape with enough unrelated garbage to recycle
         # its last result. Keep an older returned string alive independently.

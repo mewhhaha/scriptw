@@ -1952,8 +1952,8 @@ fn emit_rt_promises(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     // rt_promise_drain() -> void: drains all queued promise microtasks until empty!
     {
         var b: u8[>..] = [];
-        // locals i32: 0=qptr, 1=idx, 2=rptr, 3=pp, 4=st, 5=np, 6=sp, 7=hp, 8=hlen, 9=hi
-        // locals i64: 10=rec, 11=prom, 12=on_f, 13=on_r, 14=next_p, 15=val, 16=cb
+        // locals i32: 0=qptr, 1=head, 2=rptr, 3=pp, 4=st, 5=np, 6=sp, 7=data/hp, 8=length, 9=slot
+        // local i32: 10=bytes. locals i64: 11=prom, 12=on_f, 13=on_r, 14=next_p, 15=val, 16=cb
         w_global_get(b, rt.g_microtasks); w_local_tee(b, 0); w_i32_eqz(b);
         w_if(b, WT_VOID); w_return(b); w_end(b);
         w_block(b, WT_VOID);
@@ -1973,14 +1973,27 @@ fn emit_rt_promises(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 w_global_get(b, rt.g_arg_sp); w_i32_const(b, 0); w_i64_const(b, JS_UNDEF);
                 w_call(b, rt.fn_call_builtin); w_drop(b);
             w_end(b);
-            // Read persistent queue head from qptr + 20 so re-entrant drains (e.g. await inside .then) never re-run tasks!
+            // Publish the next head before calling JS. A nested drain can
+            // consume more jobs, so read the head again on each iteration.
             w_local_get(b, 0); w_i32_load(b, 20); w_local_tee(b, 1);
-            w_local_get(b, 0); w_i32_load(b, 24); w_i32_ge_u(b); w_br_if(b, 1);
-            w_local_get(b, 0); w_local_get(b, 1); w_i32_const(b, 1); w_i32_add(b); w_i32_store(b, 20);
-            w_local_get(b, 0); w_i32_load(b, 32); w_local_get(b, 1); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b);
-            w_i64_load(b, 0); w_local_tee(b, 10); w_i32_wrap_i64(b); w_local_set(b, 2);
-            w_local_get(b, 0); w_i32_load(b, 32); w_local_get(b, 1); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b);
-            w_i64_const(b, JS_UNDEF); w_i64_store(b, 0);
+            w_local_get(b, 0); w_i32_load(b, 24); w_local_tee(b, 8); w_i32_ge_u(b); w_br_if(b, 1);
+            w_local_get(b, 0); w_i32_load(b, 32); w_local_tee(b, 7);
+            w_local_get(b, 1); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_local_tee(b, 9);
+            w_i32_load(b, 0); w_local_set(b, 2);
+            w_local_get(b, 9); w_i64_const(b, JS_UNDEF); w_i64_store(b, 0);
+            w_local_get(b, 1); w_i32_const(b, 1); w_i32_add(b); w_local_tee(b, 1);
+            // A self-replenishing queue may never empty. After consuming
+            // half its capacity, move the pending jobs into the free prefix.
+            // The GC scans the whole buffer, so clear the old copies too.
+            w_i32_const(b, 1); w_i32_shl(b); w_local_get(b, 0); w_i32_load(b, 28); w_i32_ge_u(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 0); w_local_get(b, 8); w_local_get(b, 1); w_i32_sub(b); w_local_tee(b, 8); w_i32_store(b, 24);
+                w_local_get(b, 7); w_local_get(b, 9); w_i32_const(b, 8); w_i32_add(b); w_local_tee(b, 9);
+                w_local_get(b, 8); w_i32_const(b, 3); w_i32_shl(b); w_local_tee(b, 10); w_memory_copy(b);
+                w_local_get(b, 9); w_i32_const(b, 0); w_local_get(b, 10); w_memory_fill(b);
+                w_i32_const(b, 0); w_local_set(b, 1);
+            w_end(b);
+            w_local_get(b, 0); w_local_get(b, 1); w_i32_store(b, 20);
 
             w_local_get(b, 2); w_i32_load(b, 32); w_i64_load(b, 0); w_local_set(b, 11);
             w_local_get(b, 2); w_i32_load(b, 32); w_i64_load(b, 8); w_local_set(b, 12);
@@ -2072,7 +2085,7 @@ fn emit_rt_promises(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_end(b); w_end(b);
         w_local_get(b, 0); w_i32_const(b, 0); w_i32_store(b, 20);
         w_local_get(b, 0); w_i32_const(b, 0); w_i32_store(b, 24);
-        wm_set_func_body(wm, rt.fn_promise_drain, 10, 7, 0, b[..]);
+        wm_set_func_body(wm, rt.fn_promise_drain, 11, 6, 0, b[..]);
     }
     // rt_await(v: i64) -> i64: drains microtasks; if Promise, returns fulfilled value or throws rejection!
     {

@@ -92,8 +92,7 @@ fn chunk_header(wm: WasmModule&, refs: const ChunkRefs&, exported: bool[>..]&, o
     chunk_import(sec, "exception", DESC_TAG);
     sec.push(0); wb_u32(sec, wm.tag_types[0]);
     chunk_import(sec, "memory", DESC_MEM);
-    sec.push(if wm.shared { 3 } else { 0 }); wb_u32(sec, wm.min_pages);
-    if wm.shared { wb_u32(sec, 65536); }
+    wb_memory_type(sec, wm);
     chunk_import(sec, "table", DESC_TABLE);
     sec.push(WT_FUNCREF); sec.push(0); wb_u32(sec, wm.table_funcs.len);
     wb_sec(out, SEC_IMPORT, sec[..]);

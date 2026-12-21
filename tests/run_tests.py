@@ -6021,6 +6021,17 @@ print(Number(padded), BigInt(padded), padded.trim(), Number.isNaN(Number("\u0000
         False,
     ),
     (
+        "arraybuffer_growth_past_64_mib",
+        """
+const last = 64 * 1024 * 1024;
+const bytes = new Uint8Array(new ArrayBuffer(last + 1));
+bytes[0] = 17;
+bytes[last] = 42;
+print(bytes.byteLength, bytes[0], bytes[last]);
+""",
+        False,
+    ),
+    (
         "dataview_shared_bytes_and_resize",
         """
 const ab = new ArrayBuffer(24, { maxByteLength: 48 });

@@ -26,7 +26,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build/toolchain
-          key: scriptw-toolchain-${{ runner.os }}-goosew-v2026.6-2-wtime-v0.14.0
+          key: scriptw-toolchain-${{ runner.os }}-goosew-v2026.6-2-wtime-v0.18.20
 
       - name: Typecheck Goose compiler (goosew --check)
         run: ./build.sh --check

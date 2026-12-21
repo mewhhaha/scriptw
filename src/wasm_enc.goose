@@ -306,6 +306,14 @@ root struct WasmModule {
     min_pages: i64 = 1,
 }
 
+// State the Wasm32 ceiling explicitly. Without a maximum, standalone
+// wtime can stop memory.grow at 64 MiB even on a larger host.
+fn wb_memory_type(out: u8[>..]&, wm: const WasmModule&) {
+    out.push(if wm.shared { 0x03 } else { 0x01 });
+    wb_u32(out, wm.min_pages);
+    wb_u32(out, 65536);
+}
+
 fn wm_add_type(wm: WasmModule&, params: const u8[:], results: const u8[:]) -> i64 {
     var tmp: u8[>..] = [];
     tmp.push(0x60);
@@ -460,9 +468,7 @@ fn wm_emit(wm: const WasmModule&, out: u8[>..]&) {
     // 5. Memory section.
     sec.clear();
     wb_u32(sec, 1);
-    sec.push(if wm.shared { 0x03 } else { 0x00 });
-    wb_u32(sec, wm.min_pages);
-    if wm.shared { wb_u32(sec, 65536); }
+    wb_memory_type(sec, wm);
     wb_sec(out, SEC_MEMORY, sec[..]);
 
     // 13. Tag section (must appear before Global/Export/Code in Wasm binary order: between Memory and Global!).

@@ -284,7 +284,7 @@ if [[ -f $build/toolchain.env ]]; then
 fi
 if [[ ! -x $aot ]]; then
     aot=$(command -v wtime-aot || true)
-    for candidate in "$root/../wtime/build/wtime-aot" "$build/toolchain/wtime-aot-v0.14.0/wtime-aot"; do
+    for candidate in "$root/../wtime/build/wtime-aot" "$build/toolchain/wtime-aot-v0.18.20/wtime-aot"; do
         [[ ! -x $aot && -x $candidate ]] && aot=$candidate
     done
     [[ -x $aot ]] || fail "wtime-aot not found; run ./build.sh or set WTIME_AOT_BIN"
@@ -320,19 +320,6 @@ if [[ $cmd == precompile ]]; then
     exit 0
 fi
 
-# Publish cache entries atomically. Concurrent runs never share a writable
-# Wasm file or executable, even when they compile identical sources.
-cache=$build/run-cache
-mkdir -p -- "$cache"
-digest=$(sha256sum < "$wasm")
-tag=$backend
-if (( ${#baseline[@]} )); then tag+=-base; fi
-exe=$cache/prog-$tag-${digest:0:24}
-if [[ ! -x $exe ]]; then
-    staging=$(mktemp -d "$cache/.compile.XXXXXXXX")
-    trap 'rm -rf -- "$tmp" "$staging"' EXIT
-    "$aot" "$wasm" "${options[@]}" -o "$staging/program"
-    chmod 755 "$staging/program"
-    mv -f "$staging/program" "$exe"
-fi
+# Let wtime key and verify the executable using its version, target and Wasm.
+exe=$("$aot" build "$wasm" "${options[@]}" --cache "$build/run-cache")
 "$exe"
