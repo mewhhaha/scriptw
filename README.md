@@ -6,6 +6,12 @@ Scriptw is written in [Goose](https://github.com/mewhhaha/goose-to-wasm). It emi
 
 ## Benchmarks
 
+### Preview 10 · 2026-12-21
+
+With Direct-TLAB streaming, alloc-time GC block indexing, scalarized short arrays, `i32` local unboxing, flat JSON/query views, and SWAR string/URI fast paths, preview 10 ran the six warm edge apps **10.46× faster in hardware cycles** (**90.4% fewer cycles**, **89.2% fewer retired instructions**, **9.35× faster** in process CPU time) than preview 9 on **wtime v0.18.20**. Per-app cycle speedups ranged from **4.56×** (router) to **61.95×** (HTML), with geometric mean batch latency dropping from **39.7 µs** to **4.0 µs**.
+
+These are geometric means across 16 alternating rounds on one logical Linux x64 CPU (5,000 batches per launch), with every output verified against Node 26. [Preview 10 measurements](https://github.com/mewhhaha/scriptw/releases/tag/v0.2.0-preview.10)
+
 ### Preview 9 · 2026-12-21
 
 With the new default **wtime v0.18.20**, preview 9 ran the six warm edge apps **1.39× faster** (**28.0% less CPU time**, **24.1% fewer retired instructions**) than preview 8 with wtime v0.14.0, and **1.33× faster** (**24.9% less CPU time**) than preview 8 on wtime v0.18.20. Per-app speedups over preview 8 with v0.14.0 ranged from **1.29×** (middleware) to **1.56×** (nested result), with geometric mean batch latency dropping from **76.8 µs** to **55.2 µs**.
