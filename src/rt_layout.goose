@@ -74,6 +74,7 @@ const GC_LOOP_BUDGET: i64 = 4194304;
 // String header word at +4 holds compile-time / verified property flags (0 = unknown).
 const STR_FLAG_ASCII: i64 = 1;
 const STR_FLAG_JSON_CLEAN: i64 = 2;
+const STR_FLAG_UTF16_LEN: i64 = 4; // bits 3..31 pack exact unsigned UTF-16 length (< 2^29)
 
 const GC_BIN_MAX: i64 = 1024;
 const GC_IDX_SPAN: i64 = 16777216;
@@ -1484,6 +1485,8 @@ root struct RtPlan {
     fn_json_stream_val: i64 = -1,
     fn_sb_write_u32: i64 = -1,
     fn_json_str_utf16_len: i64 = -1,
+    fn_json_trim_str_utf16_len: i64 = -1,
+    fn_str_trim_utf16_len: i64 = -1,
     fn_json_keys: i64 = -1,
     fn_json_scalar: i64 = -1,
     fn_json_options: i64 = -1,
@@ -1650,10 +1653,16 @@ fn rt_static_str_atom(wm: WasmModule&, rt: RtPlan&, m: const Model&, atom: i64) 
     let bytes = model_atom_bytes(m, atom);
     let ptr = rt_align8(rt.data_end);
     var flags: i64 = STR_FLAG_ASCII | STR_FLAG_JSON_CLEAN;
+    var u16_len: i64 = 0;
     for b in bytes {
         if b >= 128 { flags &= ~STR_FLAG_ASCII; }
         if b < 32 || b == 34 || b == 92 || b == 237 { flags &= ~STR_FLAG_JSON_CLEAN; }
+        if (b & 192) != 128 {
+            u16_len += 1;
+            if (b & 248) == 240 { u16_len += 1; }
+        }
     }
+    if u16_len < 536870912 { flags |= STR_FLAG_UTF16_LEN | (u16_len << 3); }
     wm_add_string(wm, ptr, flags as u64, bytes, bytes.len < 4096);
     if bytes.len >= 4096 {
         // Keep long runs out of the Wasm data section. Reconstruct the

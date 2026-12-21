@@ -21,10 +21,11 @@ fn string_receiver(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
 // first and never probe past the end of the string. Zero inner `w_if`!
 fn emit_ascii(wm: WasmModule&, rt: const RtPlan&) {
     var b: u8[>..] = [];
-    // 0 ptr, 1 len, 2 acc
+    // 0 ptr, 1 len, 2 acc, 3 orig_ptr, 4 orig_len
     w_local_get(b, 0); w_i32_load(b, 4); w_i32_const(b, STR_FLAG_ASCII); w_i32_and(b);
     w_if(b, WT_VOID); w_i32_const(b, 1); w_return(b); w_end(b);
-    w_local_get(b, 0); w_i32_load(b, 0); w_local_set(b, 1);
+    w_local_get(b, 0); w_local_set(b, 3);
+    w_local_get(b, 0); w_i32_load(b, 0); w_local_tee(b, 1); w_local_set(b, 4);
     w_block(b, WT_VOID); // br 0 -> non-ASCII
         w_block(b, WT_VOID); w_loop(b, WT_VOID);
             w_local_get(b, 1); w_i32_const(b, 8); w_i32_lt_u(b); w_br_if(b, 1);
@@ -46,10 +47,23 @@ fn emit_ascii(wm: WasmModule&, rt: const RtPlan&) {
             w_local_get(b, 2); w_i32_or(b); w_local_set(b, 2);
             w_br(b, 0);
         w_end(b); w_end(b);
-        w_local_get(b, 2); w_i32_const(b, 128); w_i32_lt_u(b); w_return(b);
+        w_local_get(b, 2); w_i32_const(b, 128); w_i32_lt_u(b);
+        w_if(b, WT_VOID);
+            // Memoize STR_FLAG_ASCII (+ packed UTF-16 length) directly into string header [orig_ptr + 4]!
+            w_local_get(b, 3);
+            w_local_get(b, 3); w_i32_load(b, 4); w_i32_const(b, 3); w_i32_and(b);
+            w_i32_const(b, STR_FLAG_ASCII); w_i32_or(b);
+            w_local_get(b, 4); w_i32_const(b, 536870912); w_i32_lt_u(b);
+            w_if(b, WT_I32);
+                w_local_get(b, 4); w_i32_const(b, 3); w_i32_shl(b);
+                w_i32_const(b, STR_FLAG_UTF16_LEN); w_i32_or(b);
+            w_else(b); w_i32_const(b, 0); w_end(b);
+            w_i32_or(b); w_i32_store(b, 4);
+            w_i32_const(b, 1); w_return(b);
+        w_end(b);
     w_end(b);
     w_i32_const(b, 0);
-    wm_set_func_body(wm, rt.fn_ascii, 2, 0, 0, b[..]);
+    wm_set_func_body(wm, rt.fn_ascii, 4, 0, 0, b[..]);
 }
 
 // Translate a UTF-16 position to a byte offset, or count units up to

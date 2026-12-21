@@ -893,10 +893,16 @@ fn emit_json_str_utf16_len(wm: WasmModule&, rt: const RtPlan&) {
     var b: u8[>..] = [];
     // i32 locals: 1=slen, 2=i, 3=out, 4=ch
     w_local_get(b, 0); w_i32_load(b, 0); w_local_set(b, 1);
-    w_local_get(b, 0); w_i32_load(b, 4); w_i32_const(b, STR_FLAG_ASCII | STR_FLAG_JSON_CLEAN); w_i32_and(b);
+    w_local_get(b, 0); w_i32_load(b, 4); w_local_tee(b, 4);
+    w_i32_const(b, STR_FLAG_ASCII | STR_FLAG_JSON_CLEAN); w_i32_and(b);
     w_i32_const(b, STR_FLAG_ASCII | STR_FLAG_JSON_CLEAN); w_i32_eq(b);
     w_if(b, WT_VOID);
         w_local_get(b, 1); w_i32_const(b, 2); w_i32_add(b); w_return(b);
+    w_end(b);
+    w_local_get(b, 4); w_i32_const(b, STR_FLAG_UTF16_LEN | STR_FLAG_JSON_CLEAN); w_i32_and(b);
+    w_i32_const(b, STR_FLAG_UTF16_LEN | STR_FLAG_JSON_CLEAN); w_i32_eq(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 4); w_i32_const(b, 3); w_i32_shr_u(b); w_i32_const(b, 2); w_i32_add(b); w_return(b);
     w_end(b);
     w_i32_const(b, 2); w_local_set(b, 3);
     w_i32_const(b, 0); w_local_set(b, 2);

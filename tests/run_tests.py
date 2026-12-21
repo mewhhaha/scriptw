@@ -7146,6 +7146,152 @@ Array.prototype.filter = origF;
 """,
         False,
     ),
+    (
+        "wave4_and_astra_adversarial_soundness",
+        r"""
+// 1. Wave 4A: STR_FLAG_UTF16_LEN header cache + fn_fast_str_trim must never copy untrimmed length onto trimmed child!
+for (const raw of ["  Zoë  ", "  & <苑> ", "  😀🦊  ", "\tAda\n", "  \ud800  ", "   ", ""]) {
+    const ulen = raw.length;
+    const t = raw.trim();
+    print("trimLen", ulen, t.length, JSON.stringify(t).length);
+}
+
+// 2. Wave 4B: Hoisted ASCII + single-pass WTF-8 charCodeAt/imul loops (BMP, astral, lone surrogates, break/continue, live i, non-string, overrides).
+function hashStr(s) {
+    let h = 2166136261 | 0;
+    for (let i = 0; i < s.length; i++) {
+        h = Math.imul(h ^ s.charCodeAt(i), 16777619) | 0;
+    }
+    return h >>> 0;
+}
+function hashWithCtrl(s) {
+    let h = 17 | 0;
+    let i = 0;
+    for (i = 0; i < s.length; i++) {
+        const c = s.charCodeAt(i);
+        if (c === 32) continue;
+        if (c === 33) break;
+        h = Math.imul(h ^ c, 31) | 0;
+    }
+    return h + ":" + i;
+}
+for (const s of ["", "abc", "Zoë", "茶苑", "😀🦊", "a\ud800b\udfffc", "a b!c", "Zo ë!x", "😀 🦊!z"]) {
+    print("h", hashStr(s), hashWithCtrl(s));
+}
+const fakeStr = { length: 3, charCodeAt(i) { return 65 + i * 2; } };
+print("hFake", hashStr(fakeStr), hashWithCtrl(fakeStr));
+const origCC = String.prototype.charCodeAt;
+const origImul = Math.imul;
+String.prototype.charCodeAt = function(i) { return 700 + i; };
+print("hOvCC", hashStr("abc"));
+String.prototype.charCodeAt = origCC;
+Math.imul = function(a, b) { return (a + b) | 0; };
+print("hOvImul", hashStr("abc"));
+Math.imul = origImul;
+
+// 3. Wave 4C: Deferred trim & String() in length-only JSON/SB, discarded String(x), unrolled literal filter().length.
+// 3a. Custom trim() returning spaced string must NEVER be double-trimmed!
+function deferredTrimAndStr(c, seed) {
+    const rec = {
+        status: 200,
+        headers: { a: String(seed), b: String(c) },
+        body: JSON.stringify({ customer: c.trim(), idx: 1 + seed })
+    };
+    const html = ["<li>", c.trim(), ":", String(1 + seed), "</li>"].join("");
+    return rec.status + rec.body.length + html.length;
+}
+print("def1", deferredTrimAndStr("  Zoë  ", 42));
+print("def2", deferredTrimAndStr("\u00a0hi\ufeff", 999));
+print("def3", deferredTrimAndStr("\u2000a\u2028", -123456));
+print("defCustom", deferredTrimAndStr({ trim() { return "  keep  "; }, toString() { return "obj"; } }, 5));
+
+// 3b. Exception order: throwing c.trim() MUST throw before later expressions; mid-expr overrides must preserve prior evaluation!
+let ord = [];
+function orderCheck(c, seed) {
+    const body = JSON.stringify({ a: c.trim(), b: 1 + seed }).length;
+    return body;
+}
+try {
+    orderCheck({ trim() { ord.push("trimThrow"); throw new TypeError("E_TRIM"); } }, { valueOf() { ord.push("seedVal"); throw new RangeError("E_SEED"); } });
+} catch (e) {
+    print("ord1", e.message, ord.join(","));
+}
+
+// Mid-expr override of String.prototype.trim and JSON.stringify AFTER c.trim() evaluated on clean TAG_STR:
+const origTrim = String.prototype.trim;
+const origJson = JSON.stringify;
+const mutSeed = { valueOf() { String.prototype.trim = () => "HACKED"; JSON.stringify = (o) => "J:" + o.a; return 7; } };
+print("midOvJson", orderCheck("  ok  ", mutSeed));
+String.prototype.trim = origTrim;
+JSON.stringify = origJson;
+
+// Mid-expr override of globalThis.String inside String(i + seed) in length-only join:
+const origStr = globalThis.String;
+function strMidOv(seed) {
+    const s = ["[", String(2 + seed), "]"].join("");
+    return s.length;
+}
+const mutStrSeed = { valueOf() { globalThis.String = () => "HIJACKED_LONG"; return 3; } };
+const midStrRes = strMidOv(mutStrSeed);
+globalThis.String = origStr;
+print("midOvStr", midStrRes);
+
+// String(undefined / null / Symbol / BigInt / float) in length-only join (distinct from raw join!):
+function strEdgeJoin(v) {
+    const s = ["<", String(v), ">"].join("");
+    return s.length;
+}
+for (const v of [undefined, null, true, false, 0, -0, 1.5, NaN, Infinity, Symbol("sym"), 123456789012345678901n]) {
+    print("strEdge", strEdgeJoin(v));
+}
+
+// Discarded String(x) must still invoke toString/Symbol.toPrimitive and throw on objects, while skipping primitive allocs:
+let discLog = [];
+function discStr(x) {
+    const o = { a: 1, dead: String(x) };
+    return o.a;
+}
+print("discPrim", discStr(12345), discStr(Symbol("ok")), discStr(99n));
+try { discStr({ toString() { discLog.push("hit"); throw new Error("D_ERR"); } }); }
+catch (e) { print("discObj", e.message, discLog.join(",")); }
+
+// Literal [e0..e5].filter(p).length: throwing element, mid-eval override, (x, idx) predicate, negative/object seed.
+let flLog = [];
+function litFilt(seed) {
+    const arr = ["a", "b", "c", "d", "e", "f"];
+    const v = arr[(1 * 3 + seed) % arr.length];
+    const n = [seed, seed + 1, seed + 2, seed + 3].filter((x, idx) => ((x + idx) & 1) === 0).length;
+    return v + ":" + n;
+}
+print("litFilt", litFilt(0), litFilt(-2), litFilt({ valueOf() { flLog.push("sv"); return 5; } }), flLog.join(","));
+try {
+    const r = [1, (() => { flLog.push("e1"); throw new Error("F_BOOM"); })(), 3].filter(x => x > 0).length;
+    print("NO_BOOM", r);
+} catch (e) {
+    print("litFiltErr", e.message, flLog.join(","));
+}
+
+// 4. Key Astra 6.3 audit regressions: JSON Symbol bailout, consumer continue, float precision, outer loop break/return, TDZ.
+print("jsonSym", JSON.stringify(Symbol("x")), JSON.stringify({ a: Symbol("x"), b: 1 }));
+function consumerContinue() {
+    let out = 0;
+    const xs = [1, 2, 3, 4];
+    for (let i = 0; i < xs.length; i++) {
+        if (xs[i] === 2) continue;
+        out += xs[i];
+    }
+    return out;
+}
+print("cc", consumerContinue());
+try {
+    (function() { const dead = String(later); const later = 1; return dead; })();
+    print("NO_TDZ2");
+} catch (e) {
+    print("tdzStr", e.name);
+}
+""",
+        False,
+    ),
 ]
 
 

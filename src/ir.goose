@@ -233,6 +233,9 @@ const IR_CONST_TBL_GET: i64 = 234;   // a = const_table idx, b = 0 (1D JSVal) / 
 const IR_CONST_ROW_GET: i64 = 235;   // a = const_table idx, b = col idx, c = row local; pushes JSVal
 const IR_JSON_FLAT_ARR_LEN: i64 = 236; // a = arr_ptr_loc; pushes length i32/f64
 const IR_JSON_FLAT_ARR_GET: i64 = 237; // a = arr_ptr_loc, b = idx_loc, c = (fidx<<4)|kcnt; pushes JSVal
+const IR_ASCII_STR_LEN: i64 = 238;     // a = s_loc (proven ASCII TAG_STR); pushes byte_len
+const IR_ASCII_BYTE_AT: i64 = 239;     // a = s_loc, b = idx_loc, c = 1 (in-bounds) / 0 (checked); pushes byte code unit
+const IR_WTF8_STEP: i64 = 240;         // a = s_loc (proven TAG_STR), b = bpos_loc, c = pend_loc; advances & pushes next UTF-16 code unit (or -1 at EOF)
 
 const INTR_MATH_FLOOR: i64 = 1;
 const INTR_MATH_MIN: i64 = 2;
@@ -257,6 +260,8 @@ const INTR_MAP_SET: i64 = 20;
 const INTR_STR_HAS_NON_WS: i64 = 21;
 const INTR_STR_CHAR_CODE_AT: i64 = 22;
 const INTR_MATH_IMUL: i64 = 23;
+const INTR_STR_TRIM_LEN: i64 = 24;
+const INTR_JSON_STRINGIFY: i64 = 25;
 
 const EFF_TOTAL: i64 = 0;        // pure, deterministic, proven terminating, never throws (under clean guard)
 const EFF_ALLOC_THROW: i64 = 1;  // pure w.r.t. external state, may throw
@@ -446,6 +451,8 @@ struct IrJsonLit {
     raw_mask: i64 = 0,    // bit k set -> leaf k is an i64 SB pointer with pre-serialized raw JSON bytes
     raw_len_mask: i64 = 0,// bit k set -> raw leaf k is an i64 UTF-16 length counter (len-only SB)
     sarr_mask: i64 = 0,   // bit k set -> leaf k is a 5-slot scalarized Array base local
+    trim_mask: i64 = 0,   // bit k set -> leaf k may be a deferred untrimmed TAG_STR (flag in trim_flags_start+k)
+    trim_flags_start: i64 = -1,
 }
 
 struct IrJsonFlat {
@@ -846,6 +853,9 @@ fn ir_op_name(code: i64) -> const u8[:] {
     if code == IR_CONST_ROW_GET { return "const_row.get"; }
     if code == IR_JSON_FLAT_ARR_LEN { return "json_flat_arr.len"; }
     if code == IR_JSON_FLAT_ARR_GET { return "json_flat_arr.get"; }
+    if code == IR_ASCII_STR_LEN { return "ascii_str.len"; }
+    if code == IR_ASCII_BYTE_AT { return "ascii_byte.at"; }
+    if code == IR_WTF8_STEP { return "wtf8.step"; }
     return "unknown";
 }
 

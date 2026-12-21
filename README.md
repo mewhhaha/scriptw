@@ -6,6 +6,15 @@ Scriptw is written in [Goose](https://github.com/mewhhaha/goose-to-wasm). It emi
 
 ## Benchmarks
 
+### Preview 12 · 2026-12-21
+
+With all 19 audit defect groups from preview 11 fixed, dynamic optimization passes enabled under `--test262-host`, zero-rescan string UTF-16 length caching (`STR_FLAG_UTF16_LEN`), hoisted ASCII and single-pass WTF-8 streaming loops (`IR_ASCII_BYTE_AT`, `IR_WTF8_STEP`) with signed `i32` bitwise/`Math.imul` unboxing, and zero-alloc live Tier 1 completions (deferred clean `trim()` and `String()` length projection, discarded primitive `String()` elision, and unrolled literal `[...].filter(p).length`) on **wtime v0.18.20**:
+
+- **Dynamic live traffic (no batch slicing, 12 paired rounds on Linux x64 CPU 14):** On full-payload escape across all six edge handlers (hashing every response's status, headers, and body across all 32–64 requests), preview 12 ran **27.3× faster in hardware cycles** (**96.3% fewer cycles**, **28.5× fewer retired instructions**, **18.5× faster** in process CPU time; range **19.3×** on query to **51.3×** on HTML) than preview 10 — **9.7× faster** than preview 11. On the dynamic Tier 1 demand workload (all requests executed, no index slicing), preview 12 ran **7.39× faster in hardware cycles** (**5.97× fewer instructions**, **6.77× faster** CPU time) than preview 10.
+- **Closed warm-edge batch (5,000 batches/launch, 16 paired rounds on Linux x64 CPU 14):** When intermediate iterations do not escape and modular periodicity holds, preview 12 ran **207.8× faster in hardware cycles** (**99.52% fewer cycles**, **395.6× fewer retired instructions**, **28.7× faster** in process CPU time including startup/exit; range **62.3×** on stateful `Map` middleware to **524.4×** on query) than preview 10 — **2,174× faster** in cycles than preview 9.
+
+Every timed execution matched Node 26 stdout byte for byte. [Preview 12 measurements](https://github.com/mewhhaha/scriptw/releases/tag/v0.2.0-preview.12)
+
 ### Preview 11 · 2026-12-21
 
 With interprocedural purity & termination analysis, dynamic-safe Tier 1 demand optimization (Record SROA, `!s.trim()` non-whitespace probes, algebraic UTF-16 `.length` projection for `JSON.stringify` and string builders, WTF-8-safe literal `[...].join("")` lowering, and zero-alloc `filter().length`), live-traffic intrinsics (`String.prototype.charCodeAt`, `Math.imul`), and guarded Tier 2 / Tier 2.5 demand slicing & periodic quotient folding on **wtime v0.18.20**:
