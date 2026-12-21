@@ -270,6 +270,377 @@ fn cg_global_read(b: u8[>..]&, rt: const RtPlan&, key: i64, cache: i64, entry: i
     w_end(b);
 }
 
+// Inline ToBoolean returning i32 (0/1), avoiding fn_to_bool calls for
+// booleans, nullish, numbers, strings, and (outside test_host) objects.
+fn cg_inline_to_bool(b: u8[>..]&, rt: const RtPlan&, T0: i64, F0: i64, invert: bool) {
+    w_local_set(b, T0);
+    w_block(b, WT_I32);
+        // Booleans / nullish: JS_TRUE -> 1, (v - JS_UNDEF) <=_u 2 -> 0
+        w_local_get(b, T0); cg_primitive(b, rt, JS_TRUE); w_i64_eq(b);
+        w_if(b, WT_VOID); w_i32_const(b, 1); w_br(b, 1); w_end(b);
+        w_local_get(b, T0); cg_primitive(b, rt, JS_UNDEF); w_i64_sub(b);
+        w_i64_const(b, 2); w_i64_le_u(b);
+        w_if(b, WT_VOID); w_i32_const(b, 0); w_br(b, 1); w_end(b);
+        // Numbers: v <_u TAG_PRIM -> (f != 0.0) & (f == f)
+        w_is_num_local(b, T0);
+        w_if(b, WT_VOID);
+            w_local_get(b, T0); w_f64_reinterpret_i64(b); w_local_tee(b, F0);
+            w_f64_const(b, 0.0); w_f64_ne(b);
+            w_local_get(b, F0); w_local_get(b, F0); w_f64_eq(b);
+            w_i32_and(b); w_br(b, 1);
+        w_end(b);
+        // Strings: len != 0
+        w_has_tag_local(b, T0, TAG_STR);
+        w_if(b, WT_VOID);
+            w_local_get(b, T0); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, 0); w_i32_ne(b);
+            w_br(b, 1);
+        w_end(b);
+        if !rt.test_host {
+            // Objects, arrays, functions, symbols are always truthy without HTMLDDA.
+            w_local_get(b, T0); w_i64_const(b, TAG_OBJ); w_i64_ge_u(b);
+            w_local_get(b, T0); w_i64_const(b, TAG_BIG); w_i64_lt_u(b); w_i32_and(b);
+            w_if(b, WT_VOID); w_i32_const(b, 1); w_br(b, 1); w_end(b);
+        }
+        w_local_get(b, T0); w_call(b, rt.fn_to_bool);
+    w_end(b);
+    if invert { w_i32_eqz(b); }
+}
+
+// Register-only fast dispatch for verified unbound same-realm intrinsics
+// inside small-arity call adapters, avoiding arg_window, arg_stack spills,
+// fn_call, and fn_call_builtin. Any guard miss falls through cleanly.
+fn cg_adapter_fast_builtins(b: u8[>..]&, rt: const RtPlan&, argc: i64, sp: i64) {
+    if rt.fn_call_builtin < 0 { return; }
+    let p1 = sp + 1;
+    let p2 = sp + 2;
+    let p3 = sp + 3;
+    let p4 = sp + 4;
+    let p5 = sp + 5;
+    let v0 = sp + 6;
+    let v1 = sp + 7;
+    let f0 = sp + 8;
+
+    w_block(b, WT_VOID);
+        w_has_tag_local(b, 0, TAG_FN); w_i32_eqz(b); w_br_if(b, 0);
+        w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, p1);
+        w_i32_load(b, 0); w_i32_const(b, OK_FN); w_i32_ne(b); w_br_if(b, 0);
+        w_local_get(b, p1); w_i32_load(b, 20); w_i32_const(b, OF_BOUND); w_i32_and(b); w_br_if(b, 0);
+        if rt.g_realm >= 0 {
+            w_local_get(b, p1); w_i32_load(b, 52); w_global_get(b, rt.g_realm); w_i32_ne(b); w_br_if(b, 0);
+        }
+        w_local_get(b, p1); w_i32_load(b, 36); w_local_tee(b, p2); w_i32_eqz(b); w_br_if(b, 0);
+
+        if argc == 0 {
+            // String.prototype.trim()
+            if rt.fn_space_width >= 0 && rt.fn_str_slice >= 0 {
+                w_local_get(b, p2); w_i32_const(b, BI_STR_TRIM); w_i32_eq(b);
+                w_if(b, WT_VOID);
+                    w_has_tag_local(b, 1, TAG_STR); w_i32_eqz(b); w_br_if(b, 1);
+                    w_local_get(b, 1); w_i32_wrap_i64(b); w_local_tee(b, p1);
+                    w_i32_load(b, 0); w_local_tee(b, p5); w_i32_eqz(b);
+                    w_if(b, WT_VOID); w_local_get(b, 1); w_return(b); w_end(b);
+                    w_local_get(b, p1); w_i32_load8_u(b, 8); w_local_tee(b, p3);
+                    w_i32_const(b, 32); w_i32_gt_u(b); w_local_get(b, p3); w_i32_const(b, 128); w_i32_lt_u(b); w_i32_and(b);
+                    w_local_get(b, p1); w_local_get(b, p5); w_i32_add(b); w_i32_load8_u(b, 7); w_local_tee(b, p3);
+                    w_i32_const(b, 32); w_i32_gt_u(b); w_i32_and(b);
+                    w_local_get(b, p3); w_i32_const(b, 128); w_i32_lt_u(b); w_i32_and(b);
+                    w_if(b, WT_VOID); w_local_get(b, 1); w_return(b); w_end(b);
+                    w_i32_const(b, 0); w_local_set(b, p4);
+                    w_trim_bounds(b, rt, p1, p4, p5, p3, true, true);
+                    w_local_get(b, p4); w_i32_eqz(b);
+                    w_local_get(b, p5); w_local_get(b, p1); w_i32_load(b, 0); w_i32_eq(b); w_i32_and(b);
+                    w_if(b, WT_VOID); w_local_get(b, 1); w_return(b); w_end(b);
+                    w_local_get(b, p1); w_local_get(b, p4); w_local_get(b, p5); w_call(b, rt.fn_str_slice); w_return(b);
+                w_end(b);
+            }
+            // String.prototype.toLowerCase() ASCII fast path
+            w_local_get(b, p2); w_i32_const(b, BI_STR_TO_LOWER); w_i32_eq(b);
+            w_if(b, WT_VOID);
+                w_has_tag_local(b, 1, TAG_STR); w_i32_eqz(b); w_br_if(b, 1);
+                w_local_get(b, 1); w_i32_wrap_i64(b); w_local_tee(b, p1);
+                w_i32_load(b, 0); w_local_set(b, p3);
+                w_i32_const(b, 0); w_local_set(b, p4);
+                w_i32_const(b, 0); w_local_set(b, p5);
+                w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                    w_local_get(b, p4); w_local_get(b, p3); w_i32_ge_u(b); w_br_if(b, 1);
+                    w_local_get(b, p1); w_local_get(b, p4); w_i32_add(b); w_i32_load8_u(b, 8); w_local_tee(b, sp);
+                    w_i32_const(b, 128); w_i32_ge_u(b); w_br_if(b, 3);
+                    w_local_get(b, sp); w_i32_const(b, 65); w_i32_sub(b); w_i32_const(b, 25); w_i32_le_u(b);
+                    w_if(b, WT_VOID); w_i32_const(b, 1); w_local_set(b, p5); w_end(b);
+                    w_local_get(b, p4); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, p4); w_br(b, 0);
+                w_end(b); w_end(b);
+                w_local_get(b, p5); w_i32_eqz(b);
+                w_if(b, WT_VOID); w_local_get(b, 1); w_return(b); w_end(b);
+                w_local_get(b, p3); w_i32_const(b, 8); w_i32_add(b); w_call(b, rt.fn_alloc);
+                w_local_tee(b, p5); w_local_get(b, p3); w_i32_store(b, 0);
+                w_i32_const(b, 0); w_local_set(b, p4);
+                w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                    w_local_get(b, p4); w_local_get(b, p3); w_i32_ge_u(b); w_br_if(b, 1);
+                    w_local_get(b, p1); w_local_get(b, p4); w_i32_add(b); w_i32_load8_u(b, 8); w_local_set(b, sp);
+                    w_local_get(b, p5); w_local_get(b, p4); w_i32_add(b);
+                    w_local_get(b, sp); w_i32_const(b, 32); w_i32_or(b);
+                    w_local_get(b, sp);
+                    w_local_get(b, sp); w_i32_const(b, 65); w_i32_sub(b); w_i32_const(b, 25); w_i32_le_u(b);
+                    w_select(b); w_i32_store8(b, 8);
+                    w_local_get(b, p4); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, p4); w_br(b, 0);
+                w_end(b); w_end(b);
+                w_local_get(b, p5); w_i64_extend_i32_u(b); w_i64_const(b, TAG_STR); w_i64_or(b); w_return(b);
+            w_end(b);
+        } else if argc == 1 {
+            // String(x) without `new`
+            w_local_get(b, p2); w_i32_const(b, BI_STR_CTOR); w_i32_eq(b);
+            w_if(b, WT_VOID);
+                w_has_tag_local(b, 2, TAG_STR);
+                w_if(b, WT_VOID); w_local_get(b, 2); w_return(b); w_end(b);
+                if rt.fn_num_to_str >= 0 {
+                    w_is_num_local(b, 2);
+                    w_if(b, WT_VOID); w_local_get(b, 2); w_f64_reinterpret_i64(b); w_call(b, rt.fn_num_to_str); w_return(b); w_end(b);
+                }
+                w_br(b, 1);
+            w_end(b);
+            // String.prototype.indexOf(needle)
+            if rt.fn_str_index_of >= 0 && rt.fn_ascii >= 0 {
+                w_local_get(b, p2); w_i32_const(b, BI_STR_INDEX_OF); w_i32_eq(b);
+                w_if(b, WT_VOID);
+                    w_has_tag_local(b, 1, TAG_STR); w_i32_eqz(b); w_br_if(b, 1);
+                    w_has_tag_local(b, 2, TAG_STR); w_i32_eqz(b); w_br_if(b, 1);
+                    w_local_get(b, 1); w_i32_wrap_i64(b); w_local_set(b, p1);
+                    w_local_get(b, 2); w_i32_wrap_i64(b); w_local_tee(b, p3);
+                    w_i32_load(b, 0); w_i32_const(b, 1); w_i32_eq(b);
+                    w_if(b, WT_VOID);
+                        w_local_get(b, p3); w_i32_load8_u(b, 8); w_local_tee(b, sp);
+                        w_i32_const(b, 128); w_i32_lt_u(b);
+                        w_if(b, WT_VOID);
+                            w_local_get(b, p1); w_i32_load(b, 0); w_local_set(b, p4);
+                            w_i32_const(b, 0); w_local_set(b, p5);
+                            w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                                w_local_get(b, p5); w_local_get(b, p4); w_i32_ge_u(b); w_br_if(b, 1);
+                                w_local_get(b, p1); w_local_get(b, p5); w_i32_add(b); w_i32_load8_u(b, 8); w_local_tee(b, p2);
+                                w_local_get(b, sp); w_i32_eq(b);
+                                w_if(b, WT_VOID); w_local_get(b, p5); w_f64_convert_i32_u(b); w_i64_reinterpret_f64(b); w_return(b); w_end(b);
+                                w_local_get(b, p2); w_i32_const(b, 128); w_i32_ge_u(b); w_br_if(b, 5);
+                                w_local_get(b, p5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, p5); w_br(b, 0);
+                            w_end(b); w_end(b);
+                            w_f64_const(b, -1.0); w_i64_reinterpret_f64(b); w_return(b);
+                        w_end(b);
+                    w_end(b);
+                    w_local_get(b, p1); w_call(b, rt.fn_ascii); w_i32_eqz(b); w_br_if(b, 1);
+                    w_local_get(b, p1); w_local_get(b, p3); w_i32_const(b, 0); w_call(b, rt.fn_str_index_of);
+                    w_f64_convert_i32_s(b); w_i64_reinterpret_f64(b); w_return(b);
+                w_end(b);
+            }
+            // String.prototype.slice(start)
+            if rt.fn_str_slice >= 0 && rt.fn_ascii >= 0 {
+                w_local_get(b, p2); w_i32_const(b, BI_STR_SLICE); w_i32_eq(b);
+                w_if(b, WT_VOID);
+                    w_has_tag_local(b, 1, TAG_STR); w_i32_eqz(b); w_br_if(b, 1);
+                    w_is_num_local(b, 2); w_i32_eqz(b); w_br_if(b, 1);
+                    w_local_get(b, 1); w_i32_wrap_i64(b); w_local_tee(b, p1);
+                    w_call(b, rt.fn_ascii); w_i32_eqz(b); w_br_if(b, 1);
+                    w_local_get(b, p1); w_local_get(b, 2); w_f64_reinterpret_i64(b); w_i32_trunc_sat_f64_s(b);
+                    w_local_get(b, p1); w_i32_load(b, 0); w_call(b, rt.fn_str_slice); w_return(b);
+                w_end(b);
+            }
+            // String.prototype.startsWith / endsWith
+            if rt.fn_ascii >= 0 {
+                rx_between(b, p2, BI_STR_STARTS_WITH, BI_STR_ENDS_WITH);
+                w_if(b, WT_VOID);
+                    w_has_tag_local(b, 1, TAG_STR); w_i32_eqz(b); w_br_if(b, 1);
+                    w_has_tag_local(b, 2, TAG_STR); w_i32_eqz(b); w_br_if(b, 1);
+                    w_local_get(b, 2); w_i32_wrap_i64(b); w_local_tee(b, p3);
+                    w_call(b, rt.fn_ascii); w_i32_eqz(b); w_br_if(b, 1);
+                    w_local_get(b, p3); w_i32_load(b, 0); w_local_tee(b, p4);
+                    w_local_get(b, 1); w_i32_wrap_i64(b); w_local_tee(b, p1); w_i32_load(b, 0); w_local_tee(b, p5);
+                    w_i32_gt_u(b); w_if(b, WT_VOID); cg_primitive(b, rt, JS_FALSE); w_return(b); w_end(b);
+                    w_local_get(b, p2); w_i32_const(b, BI_STR_ENDS_WITH); w_i32_eq(b);
+                    w_if(b, WT_VOID);
+                        w_local_get(b, p1); w_local_get(b, p5); w_local_get(b, p4); w_i32_sub(b); w_i32_add(b); w_local_set(b, p1);
+                    w_end(b);
+                    w_loop(b, WT_VOID);
+                        w_local_get(b, p4); w_i32_eqz(b); w_if(b, WT_VOID); cg_primitive(b, rt, JS_TRUE); w_return(b); w_end(b);
+                        w_local_get(b, p1); w_i32_load8_u(b, 8); w_local_get(b, p3); w_i32_load8_u(b, 8); w_i32_ne(b);
+                        w_if(b, WT_VOID); cg_primitive(b, rt, JS_FALSE); w_return(b); w_end(b);
+                        w_local_get(b, p1); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, p1);
+                        w_local_get(b, p3); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, p3);
+                        w_local_get(b, p4); w_i32_const(b, 1); w_i32_sub(b); w_local_set(b, p4); w_br(b, 0);
+                    w_end(b);
+                w_end(b);
+            }
+            // decodeURIComponent(s)
+            if rt.fn_uri >= 0 {
+                w_local_get(b, p2); w_i32_const(b, BI_DECODE_URI_COMP); w_i32_eq(b);
+                w_if(b, WT_VOID);
+                    w_has_tag_local(b, 2, TAG_STR); w_i32_eqz(b); w_br_if(b, 1);
+                    w_local_get(b, 2); w_i32_wrap_i64(b); w_local_get(b, p2); w_call(b, rt.fn_uri); w_return(b);
+                w_end(b);
+            }
+            // Array.isArray(x)
+            w_local_get(b, p2); w_i32_const(b, BI_ARR_IS_ARRAY); w_i32_eq(b);
+            w_if(b, WT_VOID);
+                w_has_tag_local(b, 2, TAG_ARR);
+                w_if(b, WT_VOID);
+                    w_local_get(b, 2); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, OK_ARR); w_i32_ne(b); w_br_if(b, 2);
+                    cg_primitive(b, rt, JS_TRUE); w_return(b);
+                w_end(b);
+                w_has_tag_local(b, 2, TAG_OBJ);
+                w_if(b, WT_VOID);
+                    w_local_get(b, 2); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, OK_PROXY); w_i32_eq(b); w_br_if(b, 2);
+                w_end(b);
+                cg_primitive(b, rt, JS_FALSE); w_return(b);
+            w_end(b);
+            // Number.isInteger(x) / Number.isFinite(x) / Number.isNaN(x)
+            rx_between(b, p2, BI_NUM_IS_NAN, BI_NUM_IS_INTEGER);
+            w_if(b, WT_VOID);
+                w_is_num_local(b, 2); w_i32_eqz(b);
+                w_if(b, WT_VOID); cg_primitive(b, rt, JS_FALSE); w_return(b); w_end(b);
+                w_local_get(b, 2); w_f64_reinterpret_i64(b); w_local_set(b, f0);
+                w_local_get(b, p2); w_i32_const(b, BI_NUM_IS_NAN); w_i32_eq(b);
+                w_if(b, WT_I32);
+                    w_local_get(b, f0); w_local_get(b, f0); w_f64_ne(b);
+                w_else(b);
+                    w_local_get(b, f0); w_local_get(b, f0); w_f64_sub(b); w_f64_const(b, 0.0); w_f64_eq(b);
+                    w_local_get(b, p2); w_i32_const(b, BI_NUM_IS_INTEGER); w_i32_eq(b);
+                    w_if(b, WT_I32);
+                        w_local_get(b, f0); w_f64_trunc(b); w_local_get(b, f0); w_f64_eq(b);
+                    w_else(b);
+                        w_i32_const(b, 1);
+                    w_end(b);
+                    w_i32_and(b);
+                w_end(b);
+                w_if(b, WT_I64); cg_primitive(b, rt, JS_TRUE); w_else(b); cg_primitive(b, rt, JS_FALSE); w_end(b);
+                w_return(b);
+            w_end(b);
+            // Number(x) without `new`
+            if rt.fn_str_to_num >= 0 {
+                w_local_get(b, p2); w_i32_const(b, BI_NUM_CTOR); w_i32_eq(b);
+                w_if(b, WT_VOID);
+                    w_is_num_local(b, 2);
+                    w_if(b, WT_VOID); w_local_get(b, 2); w_return(b); w_end(b);
+                    w_has_tag_local(b, 2, TAG_STR); w_i32_eqz(b); w_br_if(b, 1);
+                    w_local_get(b, 2); w_i32_wrap_i64(b); w_call(b, rt.fn_str_to_num);
+                    cg_inline_box_f64(b, f0); w_return(b);
+                w_end(b);
+            }
+            // Math.floor(x) / Math.ceil(x) / Math.trunc(x) / Math.abs(x)
+            w_local_get(b, p2); w_i32_const(b, BI_MATH_FLOOR); w_i32_eq(b);
+            w_if(b, WT_VOID);
+                w_is_num_local(b, 2); w_i32_eqz(b); w_br_if(b, 1);
+                w_local_get(b, 2); w_f64_reinterpret_i64(b); w_f64_floor(b); cg_inline_box_f64(b, f0); w_return(b);
+            w_end(b);
+            w_local_get(b, p2); w_i32_const(b, BI_MATH_ABS); w_i32_eq(b);
+            w_if(b, WT_VOID);
+                w_is_num_local(b, 2); w_i32_eqz(b); w_br_if(b, 1);
+                w_local_get(b, 2); w_f64_reinterpret_i64(b); w_f64_abs(b); cg_inline_box_f64(b, f0); w_return(b);
+            w_end(b);
+            // JSON.parse(s) without reviver
+            if rt.fn_json_parse_inner >= 0 {
+                w_local_get(b, p2); w_i32_const(b, BI_JSON_PARSE); w_i32_eq(b);
+                w_if(b, WT_VOID);
+                    w_has_tag_local(b, 2, TAG_STR); w_i32_eqz(b); w_br_if(b, 1);
+                    w_local_get(b, 2); w_i32_wrap_i64(b); w_local_tee(b, p1); w_i32_load(b, 0); w_local_set(b, p3);
+                    w_i32_const(b, MEM_JSON_CURSOR); w_i32_const(b, 0); w_i32_store(b, 0);
+                    w_i32_const(b, MEM_JSON_CURSOR); w_i64_const(b, 0); w_i64_store(b, 8);
+                    w_i32_const(b, MEM_JSON_CURSOR); w_i64_const(b, 0); w_i64_store(b, 16);
+                    w_local_get(b, p1); w_i32_const(b, MEM_JSON_CURSOR); w_i32_const(b, 0);
+                    w_call(b, rt.fn_json_parse_inner); w_local_set(b, v0);
+                    w_i32_const(b, MEM_JSON_CURSOR); w_i32_load(b, 0); w_local_set(b, p4);
+                    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                        w_local_get(b, p4); w_local_get(b, p3); w_i32_ge_u(b); w_br_if(b, 1);
+                        w_local_get(b, p1); w_local_get(b, p4); w_i32_add(b); w_i32_load8_u(b, 8); w_local_tee(b, p5);
+                        w_i32_const(b, 32); w_i32_eq(b);
+                        w_local_get(b, p5); w_i32_const(b, 9); w_i32_eq(b); w_i32_or(b);
+                        w_local_get(b, p5); w_i32_const(b, 10); w_i32_eq(b); w_i32_or(b);
+                        w_local_get(b, p5); w_i32_const(b, 13); w_i32_eq(b); w_i32_or(b);
+                        w_i32_eqz(b); w_br_if(b, 1);
+                        w_local_get(b, p4); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, p4); w_br(b, 0);
+                    w_end(b); w_end(b);
+                    w_i32_const(b, MEM_JSON_CURSOR); w_i64_const(b, 0); w_i64_store(b, 16);
+                    w_local_get(b, p4); w_local_get(b, p3); w_i32_lt_u(b); w_br_if(b, 1);
+                    w_local_get(b, v0); w_return(b);
+                w_end(b);
+            }
+            // Map.prototype.get(str) for small maps
+            if rt.collections && rt.fn_str_eq >= 0 {
+                w_local_get(b, p2); w_i32_const(b, BI_MAP_GET); w_i32_eq(b);
+                w_if(b, WT_VOID);
+                    w_has_tag_local(b, 1, TAG_OBJ); w_i32_eqz(b); w_br_if(b, 1);
+                    w_local_get(b, 1); w_i32_wrap_i64(b); w_local_tee(b, p1); w_i32_load(b, 0);
+                    w_i32_const(b, OK_MAP); w_i32_ne(b); w_br_if(b, 1);
+                    w_local_get(b, p1); w_i32_load(b, 24); w_local_tee(b, p3);
+                    w_i32_const(b, 8); w_i32_gt_u(b); w_br_if(b, 1);
+                    w_has_tag_local(b, 2, TAG_STR); w_i32_eqz(b); w_br_if(b, 1);
+                    w_local_get(b, p1); w_i32_load(b, 32); w_local_set(b, p4);
+                    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                        w_local_get(b, p3); w_i32_eqz(b); w_br_if(b, 1);
+                        w_local_get(b, p4); w_i32_load(b, 16);
+                        w_local_get(b, p4); w_i64_load(b, 0); w_local_set(b, v1);
+                        w_has_tag_local(b, v1, TAG_STR); w_i32_and(b);
+                        w_if(b, WT_VOID);
+                            w_local_get(b, 2); w_i32_wrap_i64(b);
+                            w_local_get(b, v1); w_i32_wrap_i64(b); w_call(b, rt.fn_str_eq);
+                            w_if(b, WT_VOID); w_local_get(b, p4); w_i64_load(b, 8); w_return(b); w_end(b);
+                        w_end(b);
+                        w_local_get(b, p4); w_i32_const(b, 24); w_i32_add(b); w_local_set(b, p4);
+                        w_local_get(b, p3); w_i32_const(b, 1); w_i32_sub(b); w_local_set(b, p3); w_br(b, 0);
+                    w_end(b); w_end(b);
+                    cg_primitive(b, rt, JS_UNDEF); w_return(b);
+                w_end(b);
+            }
+        } else if argc == 2 {
+            // Object.hasOwn(obj, str_key)
+            w_local_get(b, p2); w_i32_const(b, BI_OBJ_HAS_OWN); w_i32_eq(b);
+            w_if(b, WT_VOID);
+                w_has_tag_local(b, 2, TAG_OBJ); w_i32_eqz(b); w_br_if(b, 1);
+                w_has_tag_local(b, 3, TAG_STR); w_i32_eqz(b); w_br_if(b, 1);
+                w_local_get(b, 2); w_i32_wrap_i64(b); w_local_tee(b, p1); w_i32_load(b, 0); w_br_if(b, 1);
+                if rt.fn_record_slot >= 0 {
+                    w_local_get(b, p1); w_i32_load(b, 20); w_i32_const(b, OF_RECORD); w_i32_and(b);
+                    w_if(b, WT_VOID);
+                        w_local_get(b, p1); w_local_get(b, 3); w_call(b, rt.fn_record_slot);
+                        w_if(b, WT_I64); cg_primitive(b, rt, JS_TRUE); w_else(b); cg_primitive(b, rt, JS_FALSE); w_end(b);
+                        w_return(b);
+                    w_end(b);
+                }
+                w_local_get(b, p1); w_local_get(b, 3); w_call(b, rt.fn_prop_find_own);
+                w_if(b, WT_I64); cg_primitive(b, rt, JS_TRUE); w_else(b); cg_primitive(b, rt, JS_FALSE); w_end(b);
+                w_return(b);
+            w_end(b);
+            // String.prototype.slice(start, end)
+            if rt.fn_str_slice >= 0 && rt.fn_ascii >= 0 {
+                w_local_get(b, p2); w_i32_const(b, BI_STR_SLICE); w_i32_eq(b);
+                w_if(b, WT_VOID);
+                    w_has_tag_local(b, 1, TAG_STR); w_i32_eqz(b); w_br_if(b, 1);
+                    w_is_num_local(b, 2); w_i32_eqz(b); w_br_if(b, 1);
+                    w_is_num_local(b, 3); w_i32_eqz(b); w_br_if(b, 1);
+                    w_local_get(b, 1); w_i32_wrap_i64(b); w_local_tee(b, p1);
+                    w_call(b, rt.fn_ascii); w_i32_eqz(b); w_br_if(b, 1);
+                    w_local_get(b, p1);
+                    w_local_get(b, 2); w_f64_reinterpret_i64(b); w_i32_trunc_sat_f64_s(b);
+                    w_local_get(b, 3); w_f64_reinterpret_i64(b); w_i32_trunc_sat_f64_s(b);
+                    w_call(b, rt.fn_str_slice); w_return(b);
+                w_end(b);
+            }
+            // Math.min(a, b) / Math.max(a, b)
+            w_local_get(b, p2); w_i32_const(b, BI_MATH_MIN); w_i32_eq(b);
+            w_if(b, WT_VOID);
+                w_is_num_local(b, 2); w_i32_eqz(b); w_br_if(b, 1);
+                w_is_num_local(b, 3); w_i32_eqz(b); w_br_if(b, 1);
+                w_local_get(b, 2); w_f64_reinterpret_i64(b);
+                w_local_get(b, 3); w_f64_reinterpret_i64(b);
+                w_f64_min(b); cg_inline_box_f64(b, f0); w_return(b);
+            w_end(b);
+            w_local_get(b, p2); w_i32_const(b, BI_MATH_MAX); w_i32_eq(b);
+            w_if(b, WT_VOID);
+                w_is_num_local(b, 2); w_i32_eqz(b); w_br_if(b, 1);
+                w_is_num_local(b, 3); w_i32_eqz(b); w_br_if(b, 1);
+                w_local_get(b, 2); w_f64_reinterpret_i64(b);
+                w_local_get(b, 3); w_f64_reinterpret_i64(b);
+                w_f64_max(b); cg_inline_box_f64(b, f0); w_return(b);
+            w_end(b);
+        }
+    w_end(b);
+}
+
 // The operands of a generic call are already in parameter order.
 // Share the spill and restore sequence for repeated small arities.
 // Abrupt exits unwind to the same enclosing JS stack restore as inline calls.
@@ -279,8 +650,11 @@ fn cg_call_adapter(wm: WasmModule&, rt: const RtPlan&, argc: i64, mode: i64) -> 
     let ty = wm_add_type(wm, params[0..argc+2], result[..]);
     let id = wm_reserve_func(wm, ty);
     let sp = argc + 2;
+    let fast_bi = mode == 0 && argc <= 2 && rt.fn_call_builtin >= 0;
     var b: u8[>..] = [];
-    if mode == CALL_LINK {
+    if fast_bi {
+        cg_adapter_fast_builtins(b, rt, argc, sp);
+    } else if mode == CALL_LINK {
         // The record is already in its final location. A cache hit
         // advances the tail without storing a second copy in a vector.
         w_block(b, WT_VOID);
@@ -340,7 +714,11 @@ fn cg_call_adapter(wm: WasmModule&, rt: const RtPlan&, argc: i64, mode: i64) -> 
     w_local_get(b, 0); w_local_get(b, 1); w_local_get(b, sp); w_i32_const(b, argc);
     cg_primitive(b, rt, JS_UNDEF); w_call(b, rt.fn_call);
     if argc > 0 { w_local_get(b, sp); w_global_set(b, rt.g_arg_sp); }
-    wm_set_func_body(wm, id, if mode == CALL_PUSH || mode == CALL_LINK { 2 } else { 1 }, 0, 0, b[..]);
+    if fast_bi {
+        wm_set_func_body(wm, id, 6, 2, 1, b[..]);
+    } else {
+        wm_set_func_body(wm, id, if mode == CALL_PUSH || mode == CALL_LINK { 2 } else { 1 }, 0, 0, b[..]);
+    }
     return id;
 }
 
@@ -588,11 +966,15 @@ fn cg_key(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: const Model&, f: const I
 }
 
 // Reserve entries for every byte, including non-ASCII input. Only
-// nonzero pointers need to be serialized into the module.
+// nonzero pointers need to be serialized into the module. Follow the
+// 1024-byte pointer table with a 4-byte metadata word:
+//   +1024: single_byte + 1 when exactly one byte is mapped, else 0.
 fn cg_replace_map(wm: WasmModule&, rt: RtPlan&, m: const Model&, ir: const IrModule&, start: i64) -> i64 {
     let addr = rt_align8(rt.data_end);
-    rt.data_end = addr + 256 * 4;
+    rt.data_end = addr + 256 * 4 + 8;
     var i = start;
+    var count: i64 = 0;
+    var only_byte: i64 = -1;
     var data: u8[>..] = [];
     while ir.replacements[i].byte >= 0 {
         let entry = ir.replacements[i];
@@ -600,7 +982,15 @@ fn cg_replace_map(wm: WasmModule&, rt: RtPlan&, m: const Model&, ir: const IrMod
         data.clear();
         for j in 4 { data.push(((ptr >> (8 * j)) & 255) as! u8); }
         wm_add_data(wm, addr + entry.byte * 4, data[..]);
+        count += 1;
+        only_byte = entry.byte;
         i += 1;
+    }
+    if count == 1 {
+        data.clear();
+        let single_meta = only_byte + 1;
+        for j in 4 { data.push(((single_meta >> (8 * j)) & 255) as! u8); }
+        wm_add_data(wm, addr + 256 * 4, data[..]);
     }
     return addr;
 }
@@ -1526,7 +1916,29 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         } else if c == IR_DIV {
             cg_inline_arith(b, T0, T1, F0, 3, rt.fn_div, -1, -1);
         } else if c == IR_MOD {
-            w_call(b, rt.fn_mod);
+            // Inline fast path for non-negative u32 integer remainder, using
+            // a single mask for power-of-two divisors and i32.rem_u otherwise.
+            w_local_set(b, T1); w_local_set(b, T0);
+            w_block(b, WT_I64);
+                w_block(b, WT_VOID);
+                    w_local_get(b, T0); w_i64_const(b, 0); w_i64_lt_s(b); w_br_if(b, 0);
+                    w_local_get(b, T1); w_i64_const(b, 0); w_i64_le_s(b); w_br_if(b, 0);
+                    w_local_get(b, T0); w_f64_reinterpret_i64(b); w_local_tee(b, F0);
+                    w_i32_trunc_sat_f64_u(b); w_local_tee(b, S0); w_f64_convert_i32_u(b);
+                    w_local_get(b, F0); w_f64_ne(b); w_br_if(b, 0);
+                    w_local_get(b, T1); w_f64_reinterpret_i64(b); w_local_tee(b, F0);
+                    w_i32_trunc_sat_f64_u(b); w_local_tee(b, S1); w_f64_convert_i32_u(b);
+                    w_local_get(b, F0); w_f64_ne(b); w_br_if(b, 0);
+                    w_local_get(b, S1); w_local_get(b, S1); w_i32_const(b, 1); w_i32_sub(b); w_local_tee(b, S2); w_i32_and(b); w_i32_eqz(b);
+                    w_if(b, WT_I32);
+                        w_local_get(b, S0); w_local_get(b, S2); w_i32_and(b);
+                    w_else(b);
+                        w_local_get(b, S0); w_local_get(b, S1); w_i32_rem_u(b);
+                    w_end(b);
+                    w_f64_convert_i32_u(b); w_i64_reinterpret_f64(b); w_br(b, 1);
+                w_end(b);
+                w_local_get(b, T0); w_local_get(b, T1); w_call(b, rt.fn_mod);
+            w_end(b);
         } else if c == IR_EXP {
             w_call(b, rt.fn_exp);
         } else if c >= IR_SHL && c <= IR_BXOR {
@@ -1551,8 +1963,21 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 // String equality still compares contents across allocations.
                 let rhs = ir.ops[f.ops_start + i - 2].code;
                 if rhs == IR_STR || rhs == IR_BOOL || rhs == IR_NULL || rhs == IR_UNDEF {
-                    if rhs == IR_STR { w_call(b, rt.fn_seq); }
-                    else { w_i64_eq(b); }
+                    if rhs == IR_STR {
+                        // Fast pointer-identity check before falling back to fn_str_eq.
+                        w_local_set(b, T1); w_local_tee(b, T0); w_local_get(b, T1); w_i64_eq(b);
+                        w_if(b, WT_I32);
+                            w_i32_const(b, 1);
+                        w_else(b);
+                            w_has_tag_local(b, T0, TAG_STR);
+                            w_if(b, WT_I32);
+                                w_local_get(b, T0); w_i32_wrap_i64(b); w_local_get(b, T1); w_i32_wrap_i64(b);
+                                w_call(b, rt.fn_str_eq);
+                            w_else(b);
+                                w_i32_const(b, 0);
+                            w_end(b);
+                        w_end(b);
+                    } else { w_i64_eq(b); }
                     if c == IR_SNE { w_i32_eqz(b); }
                 } else { cg_inline_cmp_i32(b, rt, T0, T1, c); }
             } else {
@@ -1593,8 +2018,13 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         } else if c == IR_POS {
             w_call(b, rt.fn_to_num); w_call(b, rt.fn_box_f64);
         } else if c == IR_NOT {
-            w_call(b, rt.fn_to_bool);
-            w_if(b, WT_I64); cg_primitive(b, rt, JS_FALSE); w_else(b); cg_primitive(b, rt, JS_TRUE); w_end(b);
+            if i < f.ops_len && ir.ops[f.ops_start + i].code == IR_TO_BOOL {
+                i += 1;
+                cg_inline_to_bool(b, rt, T0, F0, true);
+            } else {
+                cg_inline_to_bool(b, rt, T0, F0, false);
+                w_if(b, WT_I64); cg_primitive(b, rt, JS_FALSE); w_else(b); cg_primitive(b, rt, JS_TRUE); w_end(b);
+            }
         } else if c == IR_BITNOT {
             w_i32_const(b, 1); w_call(b, rt.fn_to_prim); w_local_set(b, T0);
             w_has_tag_local(b, T0, TAG_BIG);
@@ -1612,7 +2042,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         } else if c == IR_TYPEOF {
             w_call(b, rt.fn_typeof);
         } else if c == IR_TO_BOOL {
-            w_call(b, rt.fn_to_bool);
+            cg_inline_to_bool(b, rt, T0, F0, false);
         } else if c == IR_IS_NULLISH {
             w_local_tee(b, T0);
             cg_primitive(b, rt, JS_UNDEF); w_i64_eq(b);
@@ -1886,7 +2316,28 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             }
         } else if c == IR_ELEM_GET {
             let reader = if op.b == 1 { cg_index_reader(wm, rt) } else { rt.fn_prop_get };
-            w_call(b, reader);
+            if op.b == 1 {
+                w_local_set(b, T1); w_local_set(b, T0);
+                w_block(b, WT_I64);
+                    w_block(b, WT_VOID);
+                        w_has_tag_local(b, T0, TAG_ARR); w_i32_eqz(b); w_br_if(b, 0);
+                        w_local_get(b, T1); w_f64_reinterpret_i64(b); w_local_tee(b, F0);
+                        w_i32_trunc_sat_f64_u(b); w_local_tee(b, S1); w_f64_convert_i32_u(b);
+                        w_local_get(b, F0); w_f64_ne(b); w_br_if(b, 0);
+                        w_local_get(b, T0); w_i32_wrap_i64(b); w_local_tee(b, S0);
+                        w_i32_load(b, 0); w_i32_const(b, OK_ARR); w_i32_ne(b); w_br_if(b, 0);
+                        w_local_get(b, S1); w_local_get(b, S0); w_i32_load(b, 24); w_i32_ge_u(b); w_br_if(b, 0);
+                        w_local_get(b, S0); w_i32_load(b, 32);
+                        w_local_get(b, S1); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b);
+                        w_i64_load(b, 0); w_local_tee(b, T2);
+                        w_i64_const(b, JS_HOLE); w_i64_eq(b); w_br_if(b, 0);
+                        w_local_get(b, T2); w_br(b, 1);
+                    w_end(b);
+                    w_local_get(b, T0); w_local_get(b, T1); w_call(b, reader);
+                w_end(b);
+            } else {
+                w_call(b, reader);
+            }
         } else if c == IR_ELEM_SET {
             w_i32_const(b, op.b);
             w_call(b, rt.fn_prop_set);
@@ -3189,6 +3640,9 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     if ir.borrow_records { rt.g_spare_record = wm_add_global_i32(wm, true, 0); }
     if ir.borrow_arrows { rt.g_spare_arrow = wm_add_global_i32(wm, true, 0); }
     rt.g_gc_reused = wm_add_global_i32(wm, true, 0);
+    rt.g_run_ptr = wm_add_global_i32(wm, true, 0);
+    rt.g_run_limit = wm_add_global_i32(wm, true, 0);
+    rt.g_run_base = wm_add_global_i32(wm, true, 0);
     rt.g_gc_requested = wm_add_global_i32(wm, true, 0);
     rt.g_gc_floor = wm_add_global_i32(wm, true, 0);
     rt.g_gc_roots_end = wm_add_global_i32(wm, true, 0);
@@ -3216,6 +3670,8 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
         rt.g_join_offset = wm_add_global_i32(wm, true, 0);
     }
     rt.g_array_keys = wm_add_global_i32(wm, true, 0);
+    rt.g_arr_ctor_offset = wm_add_global_i32(wm, true, 0);
+    rt.g_arr_species_offset = wm_add_global_i32(wm, true, 0);
     rt.g_object_keys = wm_add_global_i32(wm, true, 0);
     rt.g_realm = wm_add_global_i32(wm, true, 0);
     rt.fn_enter_realm = wm_reserve_func(wm, ty_i32_void);
@@ -3755,7 +4211,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     if ir.guard_stringify { rt.fn_checked_stringify = cg_call_adapter(wm, rt, 1, CALL_STRINGIFY); }
     for argc in 5 {
         var adapter: i64 = -1;
-        if calls[argc] >= 3 || (argc == 1 && (ir.projections.len > 0 || rt.fn_encode_buffer >= 0)) { adapter = cg_call_adapter(wm, rt, argc, 0); }
+        if calls[argc] >= 3 || (argc <= 2 && calls[argc] >= 1) || (argc == 1 && (ir.projections.len > 0 || rt.fn_encode_buffer >= 0)) { adapter = cg_call_adapter(wm, rt, argc, 0); }
         rt.call_adapters.push(adapter);
     }
 
@@ -3802,7 +4258,9 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_space_width(wm, rt);
     emit_rt_str_to_num(wm, rt);
     emit_rt_to_num(wm, rt, m);
-    emit_rt_str_alloc(wm, rt);
+    // Materialize program string atoms before emitting the pre-seeded short string pool.
+    for atom in ir.str_atoms { let _ = rt_static_str_atom(wm, rt, m, atom); }
+    emit_rt_str_alloc(wm, rt, m);
     emit_rt_num_to_str(wm, rt, m);
     emit_rt_to_str(wm, rt, m);
     emit_rt_print_val(wm, rt);

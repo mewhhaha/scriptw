@@ -1630,6 +1630,14 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     // append new entries and tombstone deletions, so a change in count
     // conservatively disables the direct append path.
     w_global_get(b, rt.g_arr_proto); w_i32_load(b, 12); w_global_set(b, rt.g_array_keys);
+    w_global_get(b, rt.g_arr_proto); w_push_static_str_atom(b, wm, rt, m, ATOM_CONSTRUCTOR);
+    w_call(b, rt.fn_prop_find_own); w_local_tee(b, 1);
+    w_global_get(b, rt.g_arr_proto); w_i32_load(b, 8); w_i32_sub(b);
+    w_global_set(b, rt.g_arr_ctor_offset);
+    w_local_get(b, 1); w_i64_load(b, 8); w_i32_wrap_i64(b); w_local_tee(b, 2);
+    w_i64_const(b, TAG_SYM | SYM_SPECIES); w_call(b, rt.fn_prop_find_own);
+    w_local_get(b, 2); w_i32_load(b, 8); w_i32_sub(b);
+    w_global_set(b, rt.g_arr_species_offset);
     w_global_get(b, rt.g_obj_proto); w_i32_load(b, 12); w_global_set(b, rt.g_object_keys);
     finish_realm(wm, rt, b[..]);
 }

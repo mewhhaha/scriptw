@@ -1070,6 +1070,9 @@ root struct RtPlan {
     fn_batch_publish: i64 = -1,
     g_spare_record: i64 = -1,
     g_gc_reused: i64 = -1,
+    g_run_ptr: i64 = -1,
+    g_run_limit: i64 = -1,
+    g_run_base: i64 = -1,
     g_gc_work: i64 = -1,
     g_gc_requested: i64 = -1,
     g_gc_call_start: i64 = -1,
@@ -1104,6 +1107,8 @@ root struct RtPlan {
     g_split_offset: i64 = -1,
     g_join_offset: i64 = -1,
     g_array_keys: i64 = -1,
+    g_arr_ctor_offset: i64 = -1,
+    g_arr_species_offset: i64 = -1,
     g_object_keys: i64 = -1,
     g_realm: i64 = -1,
     fn_enter_realm: i64 = -1,
@@ -1668,6 +1673,7 @@ fn w_heap_rewind(b: u8[>..]&, rt: const RtPlan&) {
 fn w_gc_charge(b: u8[>..]&, rt: const RtPlan&) {
     w_global_get(b, rt.g_heap_ptr); w_global_get(b, rt.g_gc_end); w_i32_sub(b);
     w_global_get(b, rt.g_gc_reused); w_i32_add(b);
+    w_global_get(b, rt.g_run_ptr); w_global_get(b, rt.g_run_base); w_i32_sub(b); w_i32_add(b);
 }
 
 fn w_gc_due(b: u8[>..]&, rt: const RtPlan&) {

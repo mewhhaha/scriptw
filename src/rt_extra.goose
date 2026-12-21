@@ -574,7 +574,7 @@ fn emit_json_plain(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     // 0 container, 1 private buffer, 2 depth budget
     // i32: 3 object then key cursor, 4 array, 5 count, 6 cursor, 7 index,
     // 8 key mode or static token cursor,
-    // 9 buf, 10 used, 11 cap, 12 tmp, 13 tmp2. i64: 14 value, 15 key. f64: 16 num.
+    // 9 buf, 10 used, 11 cap, 12 tmp, 13 tmp2. i64: 14 value, 15 key/word, 16 scratch. f64: 17 num.
     w_block(b, WT_VOID);
         w_local_get(b, 2); w_i32_eqz(b); w_br_if(b, 0);
         w_local_get(b, 0); w_i32_wrap_i64(b); w_local_set(b, 3);
@@ -707,18 +707,18 @@ fn emit_json_plain(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             // Serialize the child value directly into the private buffer.
             w_is_num_local(b, 14);
             w_if(b, WT_VOID);
-                w_local_get(b, 14); w_f64_reinterpret_i64(b); w_local_tee(b, 16);
-                w_i32_trunc_sat_f64_s(b); w_local_tee(b, 12); w_f64_convert_i32_s(b); w_local_get(b, 16); w_f64_eq(b);
+                w_local_get(b, 14); w_f64_reinterpret_i64(b); w_local_tee(b, 17);
+                w_i32_trunc_sat_f64_s(b); w_local_tee(b, 12); w_f64_convert_i32_s(b); w_local_get(b, 17); w_f64_eq(b);
                 w_if(b, WT_VOID);
                     json_plain_integer(b, rt, digits2);
                 w_else(b);
-                    w_local_get(b, 16); w_local_get(b, 16); w_f64_sub(b); w_f64_const(b, 0.0); w_f64_ne(b);
+                    w_local_get(b, 17); w_local_get(b, 17); w_f64_sub(b); w_f64_const(b, 0.0); w_f64_ne(b);
                     w_if(b, WT_VOID);
                         json_plain_ensure_const(b, rt, 4);
                         w_local_get(b, 9); w_local_get(b, 10); w_i32_add(b); w_i32_const(b, 0x6c6c756e); w_i32_store(b, 8);
                         big_step(b, 10, 4);
                     w_else(b);
-                        w_local_get(b, 16); w_i32_const(b, MEM_NUM_BUF + 64); w_call(b, rt.fn_short_decimal); w_local_tee(b, 12);
+                        w_local_get(b, 17); w_i32_const(b, MEM_NUM_BUF + 64); w_call(b, rt.fn_short_decimal); w_local_tee(b, 12);
                         w_if(b, WT_VOID);
                             w_i32_const(b, MEM_NUM_BUF + 64); w_local_get(b, 12); w_i32_sub(b); w_local_set(b, 13);
                             w_local_get(b, 10); w_local_get(b, 13); w_i32_add(b); w_local_get(b, 11); w_i32_gt_u(b);
@@ -740,7 +740,7 @@ fn emit_json_plain(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                         w_else(b);
                             w_local_get(b, 9); w_local_get(b, 10); w_i32_store(b, 0);
                             w_local_get(b, 9); w_i64_extend_i32_u(b);
-                            w_local_get(b, 16); w_i32_const(b, 0); w_i32_const(b, 0); w_call(b, rt.fn_num_format);
+                            w_local_get(b, 17); w_i32_const(b, 0); w_i32_const(b, 0); w_call(b, rt.fn_num_format);
                             w_call(b, rt.fn_json_append); w_i32_wrap_i64(b); w_local_tee(b, 9);
                             w_i32_load(b, 0); w_local_set(b, 10);
                             w_local_get(b, 9); w_i32_load(b, 4); w_local_set(b, 11);
@@ -750,11 +750,36 @@ fn emit_json_plain(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_else(b);
                 w_has_tag_local(b, 14, TAG_STR);
                 w_if(b, WT_VOID);
-                    w_local_get(b, 9); w_local_get(b, 10); w_i32_store(b, 0);
-                    w_local_get(b, 9); w_local_get(b, 14); w_i32_wrap_i64(b); w_i32_const(b, 0);
-                    w_call(b, rt.fn_json_write_str); w_local_tee(b, 9);
-                    w_i32_load(b, 0); w_local_set(b, 10);
-                    w_local_get(b, 9); w_i32_load(b, 4); w_local_set(b, 11);
+                    // Inline short clean string fast path (0..8 bytes) to avoid
+                    // fn_json_write_str calls and buf header spills on common values.
+                    w_block(b, WT_VOID);
+                        w_local_get(b, 14); w_i32_wrap_i64(b); w_local_tee(b, 12);
+                        w_i32_load(b, 0); w_local_tee(b, 13); w_i32_eqz(b);
+                        w_if(b, WT_VOID);
+                            json_plain_ensure_const(b, rt, 2);
+                            w_local_get(b, 9); w_local_get(b, 10); w_i32_add(b); w_i32_const(b, 0x2222); w_i32_store16(b, 8);
+                            big_step(b, 10, 2); w_br(b, 1);
+                        w_end(b);
+                        w_local_get(b, 13); w_i32_const(b, 8); w_i32_le_u(b);
+                        w_if(b, WT_VOID);
+                            w_local_get(b, 12); w_i64_load(b, 8); w_local_set(b, 15);
+                            json_word_prefix(b, 15, 16, true); w_local_get(b, 13); w_i32_ge_u(b);
+                            w_if(b, WT_VOID);
+                                json_plain_ensure_const(b, rt, 10);
+                                w_local_get(b, 9); w_local_get(b, 10); w_i32_add(b); w_local_tee(b, 12);
+                                w_i32_const(b, 34); w_i32_store8(b, 8);
+                                w_local_get(b, 12); w_local_get(b, 15); w_i64_store(b, 9);
+                                w_local_get(b, 12); w_local_get(b, 13); w_i32_add(b); w_i32_const(b, 34); w_i32_store8(b, 9);
+                                w_local_get(b, 10); w_local_get(b, 13); w_i32_add(b); w_i32_const(b, 2); w_i32_add(b); w_local_set(b, 10);
+                                w_br(b, 2);
+                            w_end(b);
+                        w_end(b);
+                        w_local_get(b, 9); w_local_get(b, 10); w_i32_store(b, 0);
+                        w_local_get(b, 9); w_local_get(b, 12); w_i32_const(b, 0);
+                        w_call(b, rt.fn_json_write_str); w_local_tee(b, 9);
+                        w_i32_load(b, 0); w_local_set(b, 10);
+                        w_local_get(b, 9); w_i32_load(b, 4); w_local_set(b, 11);
+                    w_end(b);
                 w_else(b);
                     w_is_objlike_local(b, 14);
                     w_if(b, WT_VOID);
@@ -800,7 +825,7 @@ fn emit_json_plain(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 9); w_i64_extend_i32_u(b); w_return(b);
     w_end(b);
     w_i64_const(b, 0);
-    wm_set_func_body(wm, rt.fn_json_plain, 11, 2, 1, b[..]);
+    wm_set_func_body(wm, rt.fn_json_plain, 11, 3, 1, b[..]);
 }
 
 // The address of the size hint (13) identifies a static shape, including
@@ -1503,20 +1528,50 @@ fn emit_json_string(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_br(b, 0);
     w_end(b); w_end(b);
     w_local_get(b, 1); w_local_get(b, 3); w_i32_const(b, 1); w_i32_add(b); w_i32_store(b, 0);
+    // Pre-seed a 64-slot immutable table of static strings (> 8 bytes) keyed
+    // by their final 8 bytes so parsed long keys match compile-time static
+    // pointers even across GC cycles that clear MEM_JSON_KEYS.
+    let static_long_keys = rt_align8(rt.data_end);
+    rt.data_end = static_long_keys + 64 * 4;
+    var long_used: bool[>..] = [];
+    long_used.resize(64, false);
+    var lbuf: u8[>..] = [];
+    for atom in rt.atom_ptr.len {
+        let ptr = rt.atom_ptr[atom];
+        if ptr == 0 { continue; }
+        let s = model_atom_bytes(m, atom);
+        if s.len <= 8 || s.len > 64 { continue; }
+        var tail: u64 = 0;
+        let off = s.len - 8;
+        for k in 8 { tail |= (s[off + k] as u64) << ((8 * k) as u64); }
+        let slot = ((tail * 0x9e3779b97f4a7c15) >> 58) as! i64;
+        if long_used[slot] { continue; }
+        long_used[slot] = true;
+        lbuf.clear();
+        for k in 4 { lbuf.push(((ptr >> (8 * k)) & 255) as! u8); }
+        wm_add_data(wm, static_long_keys + slot * 4, lbuf[..]);
+    }
+
     w_local_get(b, 9); w_i32_eqz(b);
     w_if(b, WT_VOID);
         // For unpredicted object keys longer than the short string pool,
-        // try a weak pointer selected by the final word. Always check the
-        // entire key. Values pass -1 and never populate this table.
+        // check compile-time static keys and a weak pointer table selected
+        // by the final word. Always verify the entire key before reusing it.
         w_local_get(b, 10); w_i32_const(b, -1); w_i32_ne(b);
         w_if(b, WT_VOID);
             w_local_get(b, 10); w_i32_eqz(b);
             w_local_get(b, 3); w_local_get(b, 11); w_i32_sub(b); w_i32_const(b, 8); w_i32_gt_u(b); w_i32_and(b);
             w_if(b, WT_VOID);
                 w_local_get(b, 0); w_local_get(b, 3); w_i32_add(b); w_i64_load(b, 0);
-                w_i64_const(b, -7046029254386353131); w_i64_mul(b); w_i64_const(b, 64 - JSON_KEY_CACHE_BITS - 2); w_i64_shr_u(b); w_i32_wrap_i64(b);
+                w_i64_const(b, -7046029254386353131); w_i64_mul(b); w_local_tee(b, 12);
+                w_i64_const(b, 64 - JSON_KEY_CACHE_BITS - 2); w_i64_shr_u(b); w_i32_wrap_i64(b);
                 w_i32_const(b, JSON_KEY_CACHE_BYTES - 4); w_i32_and(b); w_i32_const(b, MEM_JSON_KEYS); w_i32_add(b);
-                w_local_tee(b, 8); w_i32_load(b, 0); w_local_set(b, 10);
+                w_local_tee(b, 8); w_i32_load(b, 0); w_local_tee(b, 10); w_i32_eqz(b);
+                w_if(b, WT_VOID);
+                    w_local_get(b, 12); w_i64_const(b, 56); w_i64_shr_u(b); w_i32_wrap_i64(b);
+                    w_i32_const(b, 252); w_i32_and(b); w_i32_const(b, static_long_keys); w_i32_add(b);
+                    w_i32_load(b, 0); w_local_set(b, 10);
+                w_end(b);
             w_end(b);
             // A match is safe only after validating the entire unescaped key.
             // Compare from the end. On a partial word the eight-byte string

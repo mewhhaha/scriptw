@@ -1000,8 +1000,15 @@ fn emit_rt_fmod_f64(wm: WasmModule&, rt: const RtPlan&) {
         w_local_get(b, 2 + j); w_f64_trunc(b); w_local_get(b, 2 + j); w_f64_eq(b); w_i32_and(b);
     }
     w_if(b, WT_F64);
-        w_local_get(b, 2); w_i64_trunc_sat_f64_u(b); w_local_get(b, 3); w_i64_trunc_sat_f64_u(b);
-        w_i64_rem_u(b); w_f64_convert_i64_u(b);
+        w_local_get(b, 2); w_f64_const(b, 4294967296.0); w_f64_lt(b);
+        w_if(b, WT_F64);
+            w_local_get(b, 2); w_i32_trunc_sat_f64_u(b);
+            w_local_get(b, 3); w_i32_trunc_sat_f64_u(b);
+            w_i32_rem_u(b); w_f64_convert_i32_u(b);
+        w_else(b);
+            w_local_get(b, 2); w_i64_trunc_sat_f64_u(b); w_local_get(b, 3); w_i64_trunc_sat_f64_u(b);
+            w_i64_rem_u(b); w_f64_convert_i64_u(b);
+        w_end(b);
     w_else(b);
         // Binary long division keeps each subtraction exact. Computing
         // trunc(x/y)*y would lose low bits or overflow for tiny divisors.
