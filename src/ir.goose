@@ -397,6 +397,7 @@ struct IrFunc {
     terminates: bool = false,
     clean_pure: bool = false,
     pure_prim_args: bool = false,
+    ret_orig: i64 = 0,
     field_key_count: i64 = 0,
     id: i64 = 0,
     name_atom: i64 = -1,

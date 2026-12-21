@@ -5432,7 +5432,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                                 if next_i < f.ops_len && ir.ops[f.ops_start + next_i].code == IR_CONST_TBL_GET {
                                     let top = ir.ops[f.ops_start + next_i];
                                     let tbl = ir.const_tables[top.a];
-                                    w_local_get(b, param_u30_loc); w_local_get(b, i32_l); w_i32_const(b, 0); w_i32_ge_s(b); w_i32_and(b);
+                                    w_local_get(b, param_u30_loc); w_local_get(b, i32_l); w_i32_const(b, 1073741824); w_i32_lt_u(b); w_i32_and(b);
                                     w_if(b, WT_I64);
                                         w_local_get(b, i32_l); w_local_get(b, param_i32_loc); w_i32_add(b);
                                         if (mv & (mv - 1)) == 0 { w_i32_const(b, mv - 1); w_i32_and(b); }
@@ -5464,7 +5464,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                                     did_i32 = true;
                                 } else if next_i < f.ops_len && ir.ops[f.ops_start + next_i].code == IR_ELEM_GET && ir.ops[f.ops_start + next_i].b == 1 {
                                     w_local_set(b, T0);
-                                    w_local_get(b, param_u30_loc); w_local_get(b, i32_l); w_i32_const(b, 0); w_i32_ge_s(b); w_i32_and(b);
+                                    w_local_get(b, param_u30_loc); w_local_get(b, i32_l); w_i32_const(b, 1073741824); w_i32_lt_u(b); w_i32_and(b);
                                     w_if(b, WT_I64);
                                         w_local_get(b, i32_l); w_local_get(b, param_i32_loc); w_i32_add(b);
                                         if (mv & (mv - 1)) == 0 { w_i32_const(b, mv - 1); w_i32_and(b); }
@@ -5489,7 +5489,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                                           ((ir.ops[f.ops_start + next_i].num as! i64) as f64) == ir.ops[f.ops_start + next_i].num {
                                     // `(i + seed) % M === K` (e.g. json-api `(i+seed) % 8 === 5`)!
                                     let kv_num = ir.ops[f.ops_start + next_i].num as! i64;
-                                    w_local_get(b, param_u30_loc); w_local_get(b, i32_l); w_i32_const(b, 0); w_i32_ge_s(b); w_i32_and(b);
+                                    w_local_get(b, param_u30_loc); w_local_get(b, i32_l); w_i32_const(b, 1073741824); w_i32_lt_u(b); w_i32_and(b);
                                     w_if(b, WT_I32);
                                         w_local_get(b, i32_l); w_local_get(b, param_i32_loc); w_i32_add(b);
                                         if (mv & (mv - 1)) == 0 { w_i32_const(b, mv - 1); w_i32_and(b); }
@@ -5511,8 +5511,8 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                                 }
                             }
                             if !did_i32 {
-                                // 7c. `i + seed` -> direct `i32.add` when `param_u30_loc && i >= 0` (avoids `fn_add` call)!
-                                w_local_get(b, param_u30_loc); w_local_get(b, i32_l); w_i32_const(b, 0); w_i32_ge_s(b); w_i32_and(b);
+                                // 7c. `i + seed` -> direct `i32.add` when `param_u30_loc && 0 <= i < 2^30` (avoids `fn_add` call and signed overflow)!
+                                w_local_get(b, param_u30_loc); w_local_get(b, i32_l); w_i32_const(b, 1073741824); w_i32_lt_u(b); w_i32_and(b);
                                 w_if(b, WT_I64);
                                     w_local_get(b, i32_l); w_local_get(b, param_i32_loc); w_i32_add(b);
                                     w_f64_convert_i32_s(b); w_i64_reinterpret_f64(b);

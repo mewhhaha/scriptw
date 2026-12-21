@@ -7292,6 +7292,201 @@ try {
 """,
         False,
     ),
+    (
+        "neon_xhigh_audit_13_fixes",
+        r"""
+// 1. opt_unbox_i32 proven_bit must never corrupt BigInt bitwise operations.
+(function() {
+    let a = 1n;
+    for (let i = 0; i < 3; i++) { a = a | 2n; }
+    let b = 0n;
+    for (let i = 0; i < 4; i++) { b = (b ^ BigInt(i)) | 1n; }
+    print("b1", typeof a, String(a + 5n), typeof b, String(b));
+})();
+
+// 2. opt_hoist_ascii_str_loops must preserve unrewritten alias reads and escapes.
+(function() {
+    function f2a(s) {
+        let sum = 0;
+        for (let i = 0; i < s.length; i++) sum += s.charCodeAt(i) + s.charCodeAt(0);
+        return sum;
+    }
+    function f2b(s) {
+        let out = "", sum = 0;
+        for (let i = 0; i < s.length; i++) {
+            var t = s;
+            sum += t.charCodeAt(i);
+            if (i === 1) out = t;
+        }
+        return sum + ":" + out;
+    }
+    print("b2", f2a("abcd"), f2b("abcd"));
+})();
+
+// 3. opt_hoist_ascii_str_loops must never treat conditional alias writes as s_loc.
+(function() {
+    function f3(s) {
+        let sum = 0;
+        for (let i = 0; i < s.length; i++) {
+            var t = null;
+            if (i === 99) var t = s;
+            sum += s.charCodeAt(i) + t.length;
+        }
+        return sum;
+    }
+    try { print("b3_BAD", f3("abcd")); } catch (e) { print("b3", e.name); }
+})();
+
+// 4. opt_hoist_ascii_str_loops must reject non-primitive operands that could run valueOf mid-loop.
+(function() {
+    const origCC = String.prototype.charCodeAt;
+    function f4a(s, p) {
+        let h = 2166136261;
+        for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), p);
+        return h;
+    }
+    function f4b(s, p) {
+        let h = 0;
+        for (let i = 0; i < s.length; i++) h = (h + s.charCodeAt(i) + p) | 0;
+        return h;
+    }
+    const p1 = { valueOf() { String.prototype.charCodeAt = function() { return 99; }; return 16777619; } };
+    const r4a = f4a("abcd", p1);
+    String.prototype.charCodeAt = origCC;
+    const p2 = { valueOf() { String.prototype.charCodeAt = function() { return 7; }; return 1; } };
+    const r4b = f4b("a\u20acb\ud83d\ude00", p2);
+    String.prototype.charCodeAt = origCC;
+    print("b4", r4a, r4b);
+})();
+
+// 5. opt_bounded_loop_info must not skip intervening if/try mutations of the counter.
+(function() {
+    let ticks = 0;
+    function f5a() { let j = 0; if (1) j = -3; for (; j < 1; j++) ticks++; return j; }
+    function f5b() { let j = 0; try { j = -2; } catch (e) {} for (; j < 1; j++) ticks++; return j; }
+    for (let k = 0; k < 2; k++) { f5a(); f5b(); }
+    print("b5", ticks);
+})();
+
+// 6. Pattern 7/7c and opt_unbox_i32 in_db must never signed-overflow i + seed at 2^30.
+(function() {
+    function f6(seed) {
+        let i = 1073741823;
+        for (let j = 0; j < 2; j++) i = i + 1;
+        return i + seed;
+    }
+    function g6(seed) {
+        let i = 1073741823, s = 0;
+        for (let j = 0; j < 2; j++) { i = i + 1; s += (i + seed) % 8; }
+        return s + ":" + (i + seed);
+    }
+    print("b6", f6(1073741823), g6(1073741823));
+})();
+
+// 7. opt_purity_analysis must propagate V_IMPURE through callee returns (toJSON).
+(function() {
+    let log = [];
+    function g7() { return { toJSON() { log.push("T"); return 1; } }; }
+    function h7a() { const o = g7(); return JSON.stringify(o); }
+    function h7b() { const o = g7(); return JSON.stringify({ a: o }); }
+    for (let i = 0; i < 3; i++) { h7a(); h7b(); }
+    print("b7", log.length);
+})();
+
+// 8. De Morgan or_pair and typeof === rhs must reject mutations in RHS.
+(function() {
+    function f8a(a) { if (!a || ((a = null), false)) return 0; return a.x; }
+    function f8b(a) { if (typeof a === ((a = null), "string")) return a.length; return 0; }
+    let t = 0;
+    for (let i = 0; i < 3; i++) {
+        try { f8a({ x: 1 }); } catch (e) { t++; }
+        try { f8b("hi"); } catch (e) { t++; }
+    }
+    print("b8", t);
+})();
+
+// 9. Loop back-edge, local.set prop_nar, if-branch kills, and try/catch narrowing invalidation.
+(function() {
+    function f9a() { let a = "ok"; for (let j = 0; j < 2; j++) { a.length; a = null; } return 1; }
+    function f9b() {
+        let item = { sku: "ok", sub: {} };
+        if (typeof item.sku !== "string") return 0;
+        item = { sku: null, sub: {} };
+        return item.sku.length;
+    }
+    function f9c(c) { let a = "ok"; if (c) a = null; return a.length; }
+    function f9d() { let a = null; try { JSON.parse("{"); a = "ok"; } catch (e) { return a.length; } return 0; }
+    let t = 0;
+    for (let i = 0; i < 2; i++) {
+        try { f9a(); } catch (e) { t++; }
+        try { f9b(); } catch (e) { t++; }
+        try { f9c(true); } catch (e) { t++; }
+        try { f9d(); } catch (e) { t++; }
+    }
+    print("b9", t);
+})();
+
+// 10. Higher-order array callbacks must not erase throwing derefs, upval mutations, or valueOf coercions.
+(function() {
+    let t = 0, mut = 0;
+    function f10a() { return [null].map(x => x.a); }
+    function f10b() { [1, 2, 3].map(x => (mut += x)); return 0; }
+    function f10c() { return [{ a: { valueOf() { mut += 100; return 1; } } }].map(x => x.a + 1); }
+    for (let i = 0; i < 2; i++) {
+        try { f10a(); } catch (e) { t++; }
+        f10b();
+        f10c();
+    }
+    print("b10", t, mut);
+})();
+
+// 11. opt_demand_slice 3A res_dead must not scan past throwing calls.
+(function() {
+    function f11(i) { return i + 1; }
+    function boom11() { throw new Error("boom"); }
+    let x = 0;
+    try {
+        for (let i = 0; i < 3; i++) x = f11(i);
+        for (let i = 0; i < 2; i++) x = boom11();
+    } catch (e) {
+        print("b11", x);
+    }
+})();
+
+// 12. opt_demand_slice 3B must not lose r = f(j) when projected e.<field>.length or ToPrimitive throws.
+(function() {
+    function f12a(j) {
+        const arr = [];
+        for (let i = 0; i < 4; i++) arr.push({ a: 1, b: null });
+        return { n: arr.length, arr };
+    }
+    function f12b(j) {
+        const arr = [];
+        for (let i = 0; i < 4; i++) arr.push({ a: { toString: null }, b: "ok" });
+        return { n: arr.length, arr };
+    }
+    let r1 = null, acc1 = 0;
+    try {
+        for (let j = 0; j < 4; j++) { r1 = f12a(j); const e = r1.arr[j % r1.n]; acc1 += e.a + e.b.length; }
+    } catch (e) { print("b12a", r1 !== null, acc1); }
+    let r2 = null, acc2 = 0;
+    try {
+        for (let j = 0; j < 4; j++) { r2 = f12b(j); const e = r2.arr[j % r2.n]; acc2 += e.a + e.b.length; }
+    } catch (e) { print("b12b", r2 !== null, acc2); }
+})();
+
+// 13. opt_stream_map_json must not double-evaluate side-effecting getters on JSON_TRY bailout.
+(function() {
+    let reads = 0;
+    const obj = { get v() { reads++; return 1; } };
+    function f13(arr) { return JSON.stringify(arr.map(x => ({ x: x, v: obj.v }))); }
+    const orig = JSON.stringify;
+    JSON.stringify = orig;
+    print("b13", f13([1, 2]), reads);
+})();
+""",
+        False,
+    ),
 ]
 
 
