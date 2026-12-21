@@ -18,26 +18,38 @@ fn string_receiver(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
 }
 
 // Only ASCII has one byte per UTF-16 code unit. Read complete words
-// first and never probe past the end of the string.
+// first and never probe past the end of the string. Zero inner `w_if`!
 fn emit_ascii(wm: WasmModule&, rt: const RtPlan&) {
     var b: u8[>..] = [];
+    // 0 ptr, 1 len, 2 acc
+    w_local_get(b, 0); w_i32_load(b, 4); w_i32_const(b, STR_FLAG_ASCII); w_i32_and(b);
+    w_if(b, WT_VOID); w_i32_const(b, 1); w_return(b); w_end(b);
     w_local_get(b, 0); w_i32_load(b, 0); w_local_set(b, 1);
-    w_block(b, WT_VOID); w_loop(b, WT_VOID);
-        w_local_get(b, 1); w_i32_const(b, 8); w_i32_lt_u(b); w_br_if(b, 1);
-        w_local_get(b, 0); w_i64_load(b, 8); w_i64_const(b, -9187201950435737472); w_i64_and(b);
-        w_i64_eqz(b); w_i32_eqz(b); w_if(b, WT_VOID); w_i32_const(b, 0); w_return(b); w_end(b);
-        w_local_get(b, 0); w_i32_const(b, 8); w_i32_add(b); w_local_set(b, 0);
-        w_local_get(b, 1); w_i32_const(b, 8); w_i32_sub(b); w_local_set(b, 1); w_br(b, 0);
-    w_end(b); w_end(b);
-    w_block(b, WT_VOID); w_loop(b, WT_VOID);
-        w_local_get(b, 1); w_i32_eqz(b); w_br_if(b, 1);
-        w_local_get(b, 1); w_i32_const(b, 1); w_i32_sub(b); w_local_tee(b, 1);
-        w_local_get(b, 0); w_i32_add(b); w_i32_load8_u(b, 8); w_i32_const(b, 128); w_i32_ge_u(b);
-        w_if(b, WT_VOID); w_i32_const(b, 0); w_return(b); w_end(b);
-        w_br(b, 0);
-    w_end(b); w_end(b);
-    w_i32_const(b, 1);
-    wm_set_func_body(wm, rt.fn_ascii, 1, 0, 0, b[..]);
+    w_block(b, WT_VOID); // br 0 -> non-ASCII
+        w_block(b, WT_VOID); w_loop(b, WT_VOID);
+            w_local_get(b, 1); w_i32_const(b, 8); w_i32_lt_u(b); w_br_if(b, 1);
+            w_local_get(b, 0); w_i64_load(b, 8); w_i64_const(b, -9187201950435737472); w_i64_and(b);
+            w_i64_const(b, 0); w_i64_ne(b); w_br_if(b, 2);
+            w_local_get(b, 0); w_i32_const(b, 8); w_i32_add(b); w_local_set(b, 0);
+            w_local_get(b, 1); w_i32_const(b, 8); w_i32_sub(b); w_local_set(b, 1); w_br(b, 0);
+        w_end(b); w_end(b);
+        w_local_get(b, 1); w_i32_const(b, 4); w_i32_ge_u(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 0); w_i32_load(b, 8); w_i32_const(b, -2139062144); w_i32_and(b); w_br_if(b, 1);
+            w_local_get(b, 0); w_i32_const(b, 4); w_i32_add(b); w_local_set(b, 0);
+            w_local_get(b, 1); w_i32_const(b, 4); w_i32_sub(b); w_local_set(b, 1);
+        w_end(b);
+        w_block(b, WT_VOID); w_loop(b, WT_VOID);
+            w_local_get(b, 1); w_i32_eqz(b); w_br_if(b, 1);
+            w_local_get(b, 1); w_i32_const(b, 1); w_i32_sub(b); w_local_tee(b, 1);
+            w_local_get(b, 0); w_i32_add(b); w_i32_load8_u(b, 8);
+            w_local_get(b, 2); w_i32_or(b); w_local_set(b, 2);
+            w_br(b, 0);
+        w_end(b); w_end(b);
+        w_local_get(b, 2); w_i32_const(b, 128); w_i32_lt_u(b); w_return(b);
+    w_end(b);
+    w_i32_const(b, 0);
+    wm_set_func_body(wm, rt.fn_ascii, 2, 0, 0, b[..]);
 }
 
 // Translate a UTF-16 position to a byte offset, or count units up to

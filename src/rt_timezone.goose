@@ -68,6 +68,7 @@ fn emit_zone_table(wm: WasmModule&, rt: const RtPlan&, base: i64) {
     w_local_get(b, 0); w_local_get(b, 1); w_i32_const(b, 3); w_i32_shl(b); w_call(b, rt.fn_alloc);
     w_local_tee(b, 2); w_i32_store(b, 0);
     w_gc_kind(b, 2, GC_CACHED);
+    if rt.g_gc_idx_dirty >= 0 { w_i32_const(b, 1); w_global_set(b, rt.g_gc_idx_dirty); }
     w_local_get(b, 2); w_local_set(b, 3);
     w_local_get(b, 0); w_i32_const(b, 4); w_i32_add(b); w_local_set(b, 0);
     w_loop(b, WT_VOID);

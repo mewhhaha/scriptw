@@ -94,6 +94,61 @@ fn wb_sec(out: u8[>..]&, sid: u8, body: const u8[:]) {
     out.append(body);
 }
 
+fn wb_op_u32(out: u8[>..]&, op: u8, val: i64) {
+    out.push(op);
+    var v: u64 = (val as! u32);
+    while true {
+        var b: u8 = (v & 0x7F) as! u8;
+        v = v >> 7;
+        if v != 0 { b |= 0x80; }
+        out.push(b);
+        if v == 0 { break; }
+    }
+}
+
+fn wb_op_mem(out: u8[>..]&, op: u8, align: u8, offset: i64) {
+    out.push(op);
+    out.push(align);
+    var v: u64 = (offset as! u32);
+    while true {
+        var b: u8 = (v & 0x7F) as! u8;
+        v = v >> 7;
+        if v != 0 { b |= 0x80; }
+        out.push(b);
+        if v == 0 { break; }
+    }
+}
+
+fn wb_op_s32(out: u8[>..]&, op: u8, val: i64) {
+    out.push(op);
+    var v: i64 = (val as! i32);
+    while true {
+        let b: u8 = (v & 0x7F) as! u8;
+        v = v >> 7;
+        let done = (v == 0 && (b & 0x40) == 0) || (v == -1 && (b & 0x40) != 0);
+        if done {
+            out.push(b);
+            break;
+        }
+        out.push(b | 0x80);
+    }
+}
+
+fn wb_op_s64(out: u8[>..]&, op: u8, val: i64) {
+    out.push(op);
+    var v = val;
+    while true {
+        let b: u8 = (v & 0x7F) as! u8;
+        v = v >> 7;
+        let done = (v == 0 && (b & 0x40) == 0) || (v == -1 && (b & 0x40) != 0);
+        if done {
+            out.push(b);
+            break;
+        }
+        out.push(b | 0x80);
+    }
+}
+
 // Instruction emitters.
 fn w_unreachable(b: u8[>..]&) { b.push(0x00); }
 fn w_nop(b: u8[>..]&) { b.push(0x01); }
@@ -101,18 +156,18 @@ fn w_block(b: u8[>..]&, bt: u8) { b.push(0x02); b.push(bt); }
 fn w_loop(b: u8[>..]&, bt: u8) { b.push(0x03); b.push(bt); }
 fn w_if(b: u8[>..]&, bt: u8) { b.push(0x04); b.push(bt); }
 fn w_else(b: u8[>..]&) { b.push(0x05); }
-fn w_throw(b: u8[>..]&, tag_idx: i64) { b.push(0x08); wb_u32(b, tag_idx); }
+fn w_throw(b: u8[>..]&, tag_idx: i64) { wb_op_u32(b, 0x08, tag_idx); }
 fn w_end(b: u8[>..]&) { b.push(0x0B); }
-fn w_br(b: u8[>..]&, depth: i64) { b.push(0x0C); wb_u32(b, depth); }
-fn w_br_if(b: u8[>..]&, depth: i64) { b.push(0x0D); wb_u32(b, depth); }
+fn w_br(b: u8[>..]&, depth: i64) { wb_op_u32(b, 0x0C, depth); }
+fn w_br_if(b: u8[>..]&, depth: i64) { wb_op_u32(b, 0x0D, depth); }
 fn w_return(b: u8[>..]&) { b.push(0x0F); }
-fn w_call(b: u8[>..]&, func_idx: i64) { b.push(0x10); wb_u32(b, func_idx); }
+fn w_call(b: u8[>..]&, func_idx: i64) { wb_op_u32(b, 0x10, func_idx); }
 fn w_call_indirect(b: u8[>..]&, type_idx: i64, table_idx: i64) {
-    b.push(0x11); wb_u32(b, type_idx); wb_u32(b, table_idx);
+    wb_op_u32(b, 0x11, type_idx); wb_u32(b, table_idx);
 }
-fn w_return_call(b: u8[>..]&, func_idx: i64) { b.push(0x12); wb_u32(b, func_idx); }
+fn w_return_call(b: u8[>..]&, func_idx: i64) { wb_op_u32(b, 0x12, func_idx); }
 fn w_return_call_indirect(b: u8[>..]&, type_idx: i64, table_idx: i64) {
-    b.push(0x13); wb_u32(b, type_idx); wb_u32(b, table_idx);
+    wb_op_u32(b, 0x13, type_idx); wb_u32(b, table_idx);
 }
 fn w_try_table_catch(b: u8[>..]&, bt: u8, tag_idx: i64, label_depth: i64) {
     b.push(0x1F);
@@ -125,33 +180,33 @@ fn w_try_table_catch(b: u8[>..]&, bt: u8, tag_idx: i64, label_depth: i64) {
 fn w_drop(b: u8[>..]&) { b.push(0x1A); }
 fn w_select(b: u8[>..]&) { b.push(0x1B); }
 
-fn w_local_get(b: u8[>..]&, idx: i64) { b.push(0x20); wb_u32(b, idx); }
-fn w_local_set(b: u8[>..]&, idx: i64) { b.push(0x21); wb_u32(b, idx); }
-fn w_local_tee(b: u8[>..]&, idx: i64) { b.push(0x22); wb_u32(b, idx); }
-fn w_global_get(b: u8[>..]&, idx: i64) { b.push(0x23); wb_u32(b, idx); }
-fn w_global_set(b: u8[>..]&, idx: i64) { b.push(0x24); wb_u32(b, idx); }
+fn w_local_get(b: u8[>..]&, idx: i64) { wb_op_u32(b, 0x20, idx); }
+fn w_local_set(b: u8[>..]&, idx: i64) { wb_op_u32(b, 0x21, idx); }
+fn w_local_tee(b: u8[>..]&, idx: i64) { wb_op_u32(b, 0x22, idx); }
+fn w_global_get(b: u8[>..]&, idx: i64) { wb_op_u32(b, 0x23, idx); }
+fn w_global_set(b: u8[>..]&, idx: i64) { wb_op_u32(b, 0x24, idx); }
 
-fn w_i32_load(b: u8[>..]&, offset: i64) { b.push(0x28); b.push(2); wb_u32(b, offset); }
-fn w_i64_load(b: u8[>..]&, offset: i64) { b.push(0x29); b.push(3); wb_u32(b, offset); }
-fn w_f32_load(b: u8[>..]&, offset: i64) { b.push(0x2A); b.push(2); wb_u32(b, offset); }
-fn w_f64_load(b: u8[>..]&, offset: i64) { b.push(0x2B); b.push(3); wb_u32(b, offset); }
-fn w_i32_load8_s(b: u8[>..]&, offset: i64) { b.push(0x2C); b.push(0); wb_u32(b, offset); }
-fn w_i32_load8_u(b: u8[>..]&, offset: i64) { b.push(0x2D); b.push(0); wb_u32(b, offset); }
-fn w_i32_load16_s(b: u8[>..]&, offset: i64) { b.push(0x2E); b.push(1); wb_u32(b, offset); }
-fn w_i32_load16_u(b: u8[>..]&, offset: i64) { b.push(0x2F); b.push(1); wb_u32(b, offset); }
-fn w_i32_store(b: u8[>..]&, offset: i64) { b.push(0x36); b.push(2); wb_u32(b, offset); }
-fn w_i64_store(b: u8[>..]&, offset: i64) { b.push(0x37); b.push(3); wb_u32(b, offset); }
-fn w_f32_store(b: u8[>..]&, offset: i64) { b.push(0x38); b.push(2); wb_u32(b, offset); }
-fn w_f64_store(b: u8[>..]&, offset: i64) { b.push(0x39); b.push(3); wb_u32(b, offset); }
-fn w_i32_store8(b: u8[>..]&, offset: i64) { b.push(0x3A); b.push(0); wb_u32(b, offset); }
-fn w_i32_store16(b: u8[>..]&, offset: i64) { b.push(0x3B); b.push(1); wb_u32(b, offset); }
+fn w_i32_load(b: u8[>..]&, offset: i64) { wb_op_mem(b, 0x28, 2, offset); }
+fn w_i64_load(b: u8[>..]&, offset: i64) { wb_op_mem(b, 0x29, 3, offset); }
+fn w_f32_load(b: u8[>..]&, offset: i64) { wb_op_mem(b, 0x2A, 2, offset); }
+fn w_f64_load(b: u8[>..]&, offset: i64) { wb_op_mem(b, 0x2B, 3, offset); }
+fn w_i32_load8_s(b: u8[>..]&, offset: i64) { wb_op_mem(b, 0x2C, 0, offset); }
+fn w_i32_load8_u(b: u8[>..]&, offset: i64) { wb_op_mem(b, 0x2D, 0, offset); }
+fn w_i32_load16_s(b: u8[>..]&, offset: i64) { wb_op_mem(b, 0x2E, 1, offset); }
+fn w_i32_load16_u(b: u8[>..]&, offset: i64) { wb_op_mem(b, 0x2F, 1, offset); }
+fn w_i32_store(b: u8[>..]&, offset: i64) { wb_op_mem(b, 0x36, 2, offset); }
+fn w_i64_store(b: u8[>..]&, offset: i64) { wb_op_mem(b, 0x37, 3, offset); }
+fn w_f32_store(b: u8[>..]&, offset: i64) { wb_op_mem(b, 0x38, 2, offset); }
+fn w_f64_store(b: u8[>..]&, offset: i64) { wb_op_mem(b, 0x39, 3, offset); }
+fn w_i32_store8(b: u8[>..]&, offset: i64) { wb_op_mem(b, 0x3A, 0, offset); }
+fn w_i32_store16(b: u8[>..]&, offset: i64) { wb_op_mem(b, 0x3B, 1, offset); }
 fn w_memory_size(b: u8[>..]&) { b.push(0x3F); b.push(0x00); }
 fn w_memory_grow(b: u8[>..]&) { b.push(0x40); b.push(0x00); }
 fn w_memory_copy(b: u8[>..]&) { b.push(0xFC); b.push(10); b.push(0x00); b.push(0x00); }
 fn w_memory_fill(b: u8[>..]&) { b.push(0xFC); b.push(11); b.push(0x00); }
 
-fn w_i32_const(b: u8[>..]&, v: i64) { b.push(0x41); wb_s32(b, v); }
-fn w_i64_const(b: u8[>..]&, v: i64) { b.push(0x42); wb_s64(b, v); }
+fn w_i32_const(b: u8[>..]&, v: i64) { wb_op_s32(b, 0x41, v); }
+fn w_i64_const(b: u8[>..]&, v: i64) { wb_op_s64(b, 0x42, v); }
 fn w_f64_const(b: u8[>..]&, v: f64) { b.push(0x44); wb_f64(b, v); }
 
 // i32 comparisons & arithmetic.

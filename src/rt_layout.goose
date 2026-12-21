@@ -70,12 +70,20 @@ const GC_BUDGET: i64 = 8388608;
 // Idle hosts can reclaim a large request's garbage a quarter-budget early.
 const GC_IDLE_MARGIN: i64 = GC_BUDGET / 4;
 // Recycle loop temporaries sooner. Job boundaries retain their own budget.
-const GC_LOOP_BUDGET: i64 = 2097152;
-const GC_BIN_MAX: i64 = 512;
-// Exact sizes through 512 bytes, then 64 classes per binary magnitude.
+const GC_LOOP_BUDGET: i64 = 4194304;
+// String header word at +4 holds compile-time / verified property flags (0 = unknown).
+const STR_FLAG_ASCII: i64 = 1;
+const STR_FLAG_JSON_CLEAN: i64 = 2;
+
+const GC_BIN_MAX: i64 = 1024;
+const GC_IDX_SPAN: i64 = 16777216;
+const GC_IDX_BUCKETS: i64 = GC_IDX_SPAN >> 8;
+const GC_PIN_BYTES: i64 = GC_IDX_SPAN >> 12;
+const TLAB_BYTES: i64 = 32768;
+// Exact sizes through 1024 bytes, then 64 classes per binary magnitude.
 const GC_LARGE_BASE: i64 = GC_BIN_MAX / 2 + 4;
 const GC_BIN_BITS: i64 = 6;
-const GC_BIN_BYTES: i64 = GC_LARGE_BASE + 23 * (4 << GC_BIN_BITS);
+const GC_BIN_BYTES: i64 = GC_LARGE_BASE + 22 * (4 << GC_BIN_BITS);
 const PROP_CACHE_BITS: i64 = 8;
 const PROP_CACHE_SLOT: i64 = 24;
 const PROP_CACHE_BYTES: i64 = (1 << PROP_CACHE_BITS) * PROP_CACHE_SLOT;
@@ -87,12 +95,22 @@ const RX_CACHE_BYTES: i64 = RX_CACHE_SLOTS * RX_CACHE_ENTRY;
 const JSON_RESULT_BITS: i64 = 5;
 const JSON_RESULT_SLOTS: i64 = 1 << JSON_RESULT_BITS;
 const JSON_RESULT_SIZE: i64 = 24;
+const JSON_SHAPE_BUCKETS: i64 = 32;
+const JSON_SHAPE_BYTES: i64 = JSON_SHAPE_BUCKETS * 16;
+const JSON_SHAPE_MRU_TOP: i64 = JSON_SHAPE_BYTES;
+const JSON_SHAPE_MRU_ELEM: i64 = JSON_SHAPE_BYTES + 4;
+const JSON_SHAPE_TOTAL: i64 = JSON_SHAPE_BYTES + 8;
+const IC_ENTRY_SIZE: i64 = 16;
+const JSON_SCRATCH_BYTES: i64 = 16384;
+const STR_SCRATCH_BYTES: i64 = 32768;
+const TMP_ARENA_BYTES: i64 = 65536;
 const OK_SHADOW_REALM: i64 = 55;
 const OK_REGISTRY: i64 = 54;
 const OK_WEAK_REF: i64 = 26;
 // An ordinary record carries a key snapshot at +24 while this bit is
 // set. Literals share a static snapshot. A first extension can replace
 // it with a private heap snapshot. Both use the same field order.
+const OF_INTRINSIC: i64 = 65536;
 const OF_RECORD: i64 = 32768;
 const OF_EVAL_ENV: i64 = 16384;
 const OF_DERIVED: i64 = 8192;
@@ -191,6 +209,7 @@ const PDF_PRIVATE_METHOD: i64 = 32;
 const PDF_DELETED: i64 = 16;
 const PDF_CALLER: i64 = 64;
 const PDF_ARGUMENTS: i64 = 128;
+const PDF_INTRINSIC: i64 = 256;
 const ACTIVE_FRAME_SIZE: i64 = 48;
 const PDF_DEFAULT: i64 = 7; // writable | enumerable | configurable
 
@@ -1048,16 +1067,30 @@ root struct RtPlan {
 
     // Globals.
     gc_bins: i64 = 0,
+    gc_idx: i64 = 0,
+    gc_live_pins: i64 = 0,
+    gc_large_pins: i64 = 0,
     prop_cache: i64 = 0,
     rx_cache: i64 = 0,
     json_results: i64 = 0,
+    json_shapes: i64 = 0,
+    json_scratch: i64 = 0,
+    str_scratch: i64 = 0,
+    tmp_arena: i64 = 0,
+    small_int_strs: i64 = 0,
+    null_proto_obj: i64 = 0,
+    ic_base: i64 = 0,
+    ic_bytes: i64 = 0,
+    ic_next: i64 = 0,
     gc_roots: i64 = 0,
     cyclic_scratch: i64 = 0,
+    outline_spill: i64 = 0,
     g_gc_roots_end: i64 = -1,
     g_gc_floor: i64 = -1,
     g_gc_running: i64 = -1,
     fn_gc_mark: i64 = -1,
     fn_gc_collect: i64 = -1,
+    fn_gc_cleanup: i64 = -1,
     fn_gc_spill: i64 = -1,
     fn_alloc_raw: i64 = -1,
     g_gc_end: i64 = -1,
@@ -1073,6 +1106,17 @@ root struct RtPlan {
     g_run_ptr: i64 = -1,
     g_run_limit: i64 = -1,
     g_run_base: i64 = -1,
+    g_run_raw: i64 = -1,
+    g_run_dirty: i64 = -1,
+    g_gc_idx_dirty: i64 = -1,
+    g_gc_fast_idx: i64 = -1,
+    g_gc_trip: i64 = -1,
+    g_tmp_ptr: i64 = -1,
+    g_tmp_arena_on: i64 = -1,
+    g_intrinsic_dirty: i64 = -1,
+    g_catch_silent: i64 = -1,
+    g_sb_busy: i64 = -1,
+    g_realm_inited: i64 = -1,
     g_gc_work: i64 = -1,
     g_gc_requested: i64 = -1,
     g_gc_call_start: i64 = -1,
@@ -1215,6 +1259,7 @@ root struct RtPlan {
     g_sym_desc: i64 = -1,
     g_next_sym_id: i64 = -1,
     g_rng_state: i64 = -1,
+    g_try_exn: i64 = -1,
     can_block: bool = true,
     g_agent: i64 = -1,
     g_agents: i64 = -1,
@@ -1319,6 +1364,18 @@ root struct RtPlan {
     fn_str_offset: i64 = -1,
     fn_str_slice: i64 = -1,
     fn_str_index_of: i64 = -1,
+    fn_fast_str_trim: i64 = -1,
+    fn_fast_str_lower: i64 = -1,
+    fn_fast_decode_uri: i64 = -1,
+    fn_decode_uri_range: i64 = -1,
+    fn_trim_lower_range: i64 = -1,
+    fn_sb_init: i64 = -1,
+    fn_sb_grow: i64 = -1,
+    fn_sb_push_bytes: i64 = -1,
+    fn_sb_push_val: i64 = -1,
+    fn_sb_push_replace: i64 = -1,
+    fn_sb_finish: i64 = -1,
+    const_lit_globals: i64[>..] = [],
 
     // Object, Array, Function, Class, Iteration helpers.
     fn_new_obj: i64 = -1,
@@ -1361,6 +1418,7 @@ root struct RtPlan {
     fn_get_receiver: i64 = -1,
     fn_proxy_check: i64 = -1,
     fn_cached_get: i64 = -1,
+    fn_ic_get: i64 = -1,
     fn_length_get: i64 = -1,
     fn_byte_length_get: i64 = -1,
     g_u8_keys: i64 = -1,
@@ -1423,6 +1481,8 @@ root struct RtPlan {
     fn_json_check_record: i64 = -1,
     fn_json_append: i64 = -1,
     fn_json_plain: i64 = -1,
+    fn_json_stream_val: i64 = -1,
+    fn_sb_write_u32: i64 = -1,
     fn_json_keys: i64 = -1,
     fn_json_scalar: i64 = -1,
     fn_json_options: i64 = -1,
@@ -1430,6 +1490,11 @@ root struct RtPlan {
     fn_json_prepare: i64 = -1,
     fn_json_stringify: i64 = -1,
     fn_json_string: i64 = -1,
+    fn_json_parse_shape: i64 = -1,
+    fn_json_parse_val_fast: i64 = -1,
+    fn_json_parse_arr_fast: i64 = -1,
+    fn_json_parse_try: i64 = -1,
+    fn_json_save_shape: i64 = -1,
     fn_json_parse_inner: i64 = -1,
     fn_json_parse: i64 = -1,
     fn_regex_escape: i64 = -1,
@@ -1553,6 +1618,7 @@ root struct RtPlan {
 
     // Static string memory layout (pointer to string header in linear memory, by atom ID).
     atom_ptr: i64[>..] = [],
+    const_table_ptr: i64[>..] = [],
     record_shapes: i64[>..] = [],
     field_shapes: i64[>..] = [],
     field_offsets: i64[>..] = [],
@@ -1582,7 +1648,12 @@ fn rt_static_str_atom(wm: WasmModule&, rt: RtPlan&, m: const Model&, atom: i64) 
     if rt.atom_ptr[atom] != 0 { return rt.atom_ptr[atom]; }
     let bytes = model_atom_bytes(m, atom);
     let ptr = rt_align8(rt.data_end);
-    wm_add_string(wm, ptr, m.atoms[atom].hash, bytes, bytes.len < 4096);
+    var flags: i64 = STR_FLAG_ASCII | STR_FLAG_JSON_CLEAN;
+    for b in bytes {
+        if b >= 128 { flags &= ~STR_FLAG_ASCII; }
+        if b < 32 || b == 34 || b == 92 || b == 237 { flags &= ~STR_FLAG_JSON_CLEAN; }
+    }
+    wm_add_string(wm, ptr, flags as u64, bytes, bytes.len < 4096);
     if bytes.len >= 4096 {
         // Keep long runs out of the Wasm data section. Reconstruct the
         // exact bytes in the original address range before realm setup.
@@ -1666,19 +1737,148 @@ fn w_bi_case(b: u8[>..]&, id: i64) {
 // A weak string cursor must never survive reuse of its allocation.
 fn w_heap_rewind(b: u8[>..]&, rt: const RtPlan&) {
     w_global_set(b, rt.g_heap_ptr);
+    if rt.g_run_raw >= 0 {
+        w_global_get(b, rt.g_run_ptr); w_global_get(b, rt.g_heap_ptr); w_i32_ge_u(b);
+        w_if(b, WT_VOID);
+            w_i32_const(b, 0); w_global_set(b, rt.g_run_ptr);
+            w_i32_const(b, 0); w_global_set(b, rt.g_run_limit);
+            w_i32_const(b, 0); w_global_set(b, rt.g_run_base);
+            w_i32_const(b, 0); w_global_set(b, rt.g_run_raw);
+            w_i32_const(b, 0); w_global_set(b, rt.g_run_dirty);
+        w_end(b);
+    }
     w_global_get(b, rt.g_utf16_string); w_global_get(b, rt.g_heap_ptr); w_i32_ge_u(b);
     w_if(b, WT_VOID); w_i32_const(b, 0); w_global_set(b, rt.g_utf16_string); w_end(b);
+}
+
+// Maintain the 256-byte alloc-time block index for any constant block size <= 512.
+// Uses only one scratch local `tmp` and leaves `hdr` untouched.
+fn w_gc_idx_const(b: u8[>..]&, rt: const RtPlan&, hdr: i64, size_const: i64, tmp: i64) {
+    if rt.gc_idx == 0 { return; }
+    if size_const <= 256 {
+        // A <=256B block touches a 256B boundary iff ((hdr - 1) & 255) + size_const >= 256.
+        w_local_get(b, hdr); w_i32_const(b, 1); w_i32_sub(b); w_i32_const(b, 255); w_i32_and(b);
+        w_i32_const(b, size_const); w_i32_add(b); w_i32_const(b, 256); w_i32_ge_u(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, hdr); w_i32_const(b, 255); w_i32_add(b); w_i32_const(b, 8); w_i32_shr_u(b); w_local_tee(b, tmp);
+            w_i32_const(b, GC_IDX_BUCKETS); w_i32_lt_u(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, tmp); w_i32_const(b, 2); w_i32_shl(b);
+                w_local_get(b, hdr); w_i32_store(b, rt.gc_idx);
+            w_end(b);
+        w_end(b);
+        return;
+    }
+    w_local_get(b, hdr); w_i32_const(b, 255); w_i32_add(b); w_i32_const(b, 8); w_i32_shr_u(b); w_local_tee(b, tmp);
+    w_local_get(b, hdr); w_i32_const(b, size_const - 1); w_i32_add(b); w_i32_const(b, 8); w_i32_shr_u(b);
+    w_i32_le_u(b);
+    w_local_get(b, tmp); w_i32_const(b, GC_IDX_BUCKETS); w_i32_lt_u(b); w_i32_and(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, tmp); w_i32_const(b, 2); w_i32_shl(b);
+        w_local_get(b, hdr); w_i32_store(b, rt.gc_idx);
+        w_local_get(b, tmp); w_i32_const(b, 1); w_i32_add(b); w_local_tee(b, tmp);
+        w_local_get(b, hdr); w_i32_const(b, size_const - 1); w_i32_add(b); w_i32_const(b, 8); w_i32_shr_u(b);
+        w_i32_le_u(b);
+        w_local_get(b, tmp); w_i32_const(b, GC_IDX_BUCKETS); w_i32_lt_u(b); w_i32_and(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, tmp); w_i32_const(b, 2); w_i32_shl(b);
+            w_local_get(b, hdr); w_i32_store(b, rt.gc_idx);
+        w_end(b);
+    w_end(b);
+}
+
+// Loop-free 256-byte block index update for any dynamic bin block (`size_loc <= 512`).
+// A <=512B block can cover at most 2 bucket boundaries (b1 and b2), so no loop is needed.
+fn w_gc_idx_bin(b: u8[>..]&, rt: const RtPlan&, hdr: i64, size_loc: i64, tmp1: i64, tmp2: i64) {
+    if rt.gc_idx == 0 { return; }
+    w_local_get(b, hdr); w_i32_const(b, 255); w_i32_add(b); w_i32_const(b, 8); w_i32_shr_u(b); w_local_tee(b, tmp1);
+    w_local_get(b, hdr); w_local_get(b, size_loc); w_i32_add(b); w_i32_const(b, 1); w_i32_sub(b);
+    w_i32_const(b, 8); w_i32_shr_u(b); w_local_tee(b, tmp2);
+    w_i32_le_u(b);
+    w_local_get(b, tmp1); w_i32_const(b, GC_IDX_BUCKETS); w_i32_lt_u(b); w_i32_and(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, tmp1); w_i32_const(b, 2); w_i32_shl(b);
+        w_local_get(b, hdr); w_i32_store(b, rt.gc_idx);
+        w_local_get(b, tmp1); w_local_get(b, tmp2); w_i32_lt_u(b);
+        w_local_get(b, tmp2); w_i32_const(b, GC_IDX_BUCKETS); w_i32_lt_u(b); w_i32_and(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, tmp2); w_i32_const(b, 2); w_i32_shl(b);
+            w_local_get(b, hdr); w_i32_store(b, rt.gc_idx);
+        w_end(b);
+    w_end(b);
+}
+
+// Maintain the 256-byte alloc-time block index for any dynamic block [hdr .. hdr + size_loc).
+// Zero stores when the block stays inside one 256-byte bucket. Preserves `hdr` and `size_loc`.
+fn w_gc_idx_range(b: u8[>..]&, rt: const RtPlan&, hdr: i64, size_loc: i64, tmp1: i64, tmp2: i64) {
+    if rt.gc_idx == 0 { return; }
+    w_local_get(b, hdr); w_i32_const(b, 255); w_i32_add(b); w_i32_const(b, 8); w_i32_shr_u(b); w_local_tee(b, tmp1);
+    w_local_get(b, hdr); w_local_get(b, size_loc); w_i32_add(b); w_i32_const(b, 1); w_i32_sub(b);
+    w_i32_const(b, 8); w_i32_shr_u(b); w_local_tee(b, tmp2);
+    w_i32_le_u(b);
+    w_local_get(b, tmp1); w_i32_const(b, GC_IDX_BUCKETS); w_i32_lt_u(b); w_i32_and(b);
+    w_if(b, WT_VOID);
+        w_i32_const(b, GC_IDX_BUCKETS - 1); w_local_get(b, tmp2);
+        w_local_get(b, tmp2); w_i32_const(b, GC_IDX_BUCKETS - 1); w_i32_gt_u(b); w_select(b); w_local_set(b, tmp2);
+        w_loop(b, WT_VOID);
+            w_local_get(b, tmp1); w_i32_const(b, 2); w_i32_shl(b);
+            w_local_get(b, hdr); w_i32_store(b, rt.gc_idx);
+            w_local_get(b, tmp1); w_i32_const(b, 1); w_i32_add(b); w_local_tee(b, tmp1);
+            w_local_get(b, tmp2); w_i32_le_u(b); w_br_if(b, 0);
+        w_end(b);
+    w_end(b);
 }
 
 fn w_gc_charge(b: u8[>..]&, rt: const RtPlan&) {
     w_global_get(b, rt.g_heap_ptr); w_global_get(b, rt.g_gc_end); w_i32_sub(b);
     w_global_get(b, rt.g_gc_reused); w_i32_add(b);
-    w_global_get(b, rt.g_run_ptr); w_global_get(b, rt.g_run_base); w_i32_sub(b); w_i32_add(b);
+    if rt.g_run_raw >= 0 {
+        w_i32_const(b, 0);
+        w_global_get(b, rt.g_run_ptr); w_global_get(b, rt.g_run_base); w_i32_sub(b);
+        w_global_get(b, rt.g_run_raw); w_select(b);
+        w_i32_add(b);
+    } else {
+        w_global_get(b, rt.g_run_ptr); w_global_get(b, rt.g_run_base); w_i32_sub(b); w_i32_add(b);
+    }
 }
 
 fn w_gc_due(b: u8[>..]&, rt: const RtPlan&) {
     w_gc_charge(b, rt);
     w_i32_const(b, GC_BUDGET); w_i32_ge_u(b);
+}
+
+// Recompute exact `g_run_ptr` threshold `g_gc_trip` at which loop GC becomes due.
+// Called only on slow allocation paths (TLAB refill / run switch / raw alloc), turning
+// every hot loop GC checkpoint into a single `g_run_ptr >= g_gc_trip` compare!
+fn w_gc_update_trip(b: u8[>..]&, rt: const RtPlan&, tmp1: i64, tmp2: i64) {
+    if rt.g_gc_trip < 0 { return; }
+    // tmp1 = limit = max(g_gc_end >> 1, GC_LOOP_BUDGET)
+    w_global_get(b, rt.g_gc_end); w_i32_const(b, 1); w_i32_shr_u(b);
+    w_i32_const(b, GC_LOOP_BUDGET);
+    w_global_get(b, rt.g_gc_end); w_i32_const(b, GC_LOOP_BUDGET * 2); w_i32_gt_u(b);
+    w_select(b); w_local_set(b, tmp1);
+    // tmp2 = base_charge = (g_heap_ptr - g_gc_end) + g_gc_reused
+    w_global_get(b, rt.g_heap_ptr); w_global_get(b, rt.g_gc_end); w_i32_sub(b);
+    w_global_get(b, rt.g_gc_reused); w_i32_add(b); w_local_tee(b, tmp2);
+    w_local_get(b, tmp1); w_i32_ge_u(b);
+    w_if(b, WT_VOID);
+        w_i32_const(b, 0); w_global_set(b, rt.g_gc_trip);
+    w_else(b);
+        w_global_get(b, rt.g_run_ptr); w_i32_const(b, 0); w_i32_ne(b);
+        if rt.g_run_raw >= 0 {
+            w_global_get(b, rt.g_run_raw); w_i32_eqz(b); w_i32_and(b);
+        }
+        w_if(b, WT_VOID);
+            // Active recycled run: trip = g_run_base + (limit - base_charge), clamped on u32 wrap.
+            w_local_get(b, tmp1); w_local_get(b, tmp2); w_i32_sub(b);
+            w_global_get(b, rt.g_run_base); w_i32_add(b); w_local_tee(b, tmp1);
+            w_global_get(b, rt.g_run_base); w_i32_lt_u(b);
+            w_if(b, WT_I32); w_i32_const(b, -1); w_else(b); w_local_get(b, tmp1); w_end(b);
+            w_global_set(b, rt.g_gc_trip);
+        w_else(b);
+            w_i32_const(b, -1); w_global_set(b, rt.g_gc_trip);
+        w_end(b);
+    w_end(b);
 }
 
 // Keep names for a bounded prefix of the synchronous JS call stack.
@@ -1719,4 +1919,20 @@ fn w_error_data(b: u8[>..]&, rt: const RtPlan&, obj: i64) {
 fn w_gc_kind(b: u8[>..]&, ptr: i64, kind: i64) {
     for i in 2 { w_local_get(b, ptr); w_i32_const(b, 8); w_i32_sub(b); }
     w_i32_load(b, 0); w_i32_const(b, kind); w_i32_or(b); w_i32_store(b, 0);
+}
+
+fn w_touch_intrinsic(b: u8[>..]&, rt: const RtPlan&, obj: i64) {
+    if rt.g_intrinsic_dirty >= 0 {
+        w_local_get(b, obj); w_i32_load(b, 20); w_i32_const(b, OF_INTRINSIC); w_i32_and(b);
+        w_if(b, WT_VOID); w_i32_const(b, 1); w_global_set(b, rt.g_intrinsic_dirty); w_end(b);
+    }
+}
+
+fn w_touch_intrinsic_entry(b: u8[>..]&, rt: const RtPlan&, obj: i64, entry: i64) {
+    if rt.g_intrinsic_dirty >= 0 {
+        w_local_get(b, obj); w_i32_load(b, 20); w_i32_const(b, OF_INTRINSIC); w_i32_and(b);
+        w_local_get(b, entry); w_i32_load(b, 32); w_i32_const(b, PDF_INTRINSIC); w_i32_and(b);
+        w_i32_or(b);
+        w_if(b, WT_VOID); w_i32_const(b, 1); w_global_set(b, rt.g_intrinsic_dirty); w_end(b);
+    }
 }

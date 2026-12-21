@@ -202,6 +202,65 @@ const IR_BLOCK: i64 = 120;      // void block
 const IR_LOOP: i64 = 121;       // void loop, a=1 at an empty statement boundary, b=1 checks GC pressure
 const IR_IF: i64 = 122;         // consumes i32 cond (void block)
 const IR_IF_VAL: i64 = 123;     // consumes i32 cond (result i64)
+const IR_IF_CLEAN: i64 = 205;   // branch on g_intrinsic_dirty == 0; a=0 (result i64), a=1 (void); b=recv check kind (0=none,1=str,2=map,3=arr), c=local
+const IR_JSON_TRY: i64 = 206;   // a = json_lit idx; opens result i64 block streaming literal to json_scratch, falls through to slow path before IR_END
+const IR_INTRINSIC: i64 = 207;  // a = INTR_* kind, b = extra (e.g. ascii byte / plus flag), c = atom for slow prop lookup when standalone
+const IR_DENSE_LEN: i64 = 208;  // a = arr_local, b = optional lim_local + 1 (0 = full len) -> pushes JS Number bound
+const IR_DENSE_STEP: i64 = 209; // a = arr_local, b = idx_local, c = out_local -> pushes i32 (1=present, 0=hole/oob)
+const IR_SPLIT_INIT: i64 = 210; // a = split_loop idx; initializes split cursor, opens void `if` for slow fallback closed by IR_END
+const IR_CONST_LIT: i64 = 211;  // a = const_lit slot; opens result i64 if (cached) else <build>
+const IR_CONST_LIT_END: i64 = 212; // a = const_lit slot; caches top i64 if clean and closes IR_CONST_LIT
+const IR_SB_INIT: i64 = 213;    // a = sb_local; initializes string builder into sb_local
+const IR_SB_PUSH_STR: i64 = 214; // a = sb_local, b = str atom; appends static string to sb_local
+const IR_SB_PUSH_VAL: i64 = 215; // a = sb_local, b = mode (0=join, 1=add, 2=replace), c = replace_idx; pops i64 val
+const IR_SB_FINISH: i64 = 216;  // a = sb_local; finishes string builder and pushes TAG_STR i64
+const IR_SPLIT_KV_INIT: i64 = 217; // a = split_kv idx; initializes cursor, opens void `if` for slow fallback closed by IR_END
+const IR_SPLIT_KV_STEP: i64 = 218; // a = split_kv idx; scans sep/eq & decodes key/val into locals, pushes i32 (1=done, 0=step)
+const IR_TMP_MARK: i64 = 221;      // a = local slot saving g_tmp_ptr
+const IR_TMP_REWIND: i64 = 222;    // a = local slot restoring g_tmp_ptr
+const IR_SMAP_INIT: i64 = 223;     // a = base local of 9-slot scalarized Map (k0..3, v0..3, overflow)
+const IR_SMAP_GET: i64 = 224;      // a = base local; pops key, pushes value
+const IR_SMAP_SET: i64 = 225;      // a = base local; pops key, val, pushes undef
+const IR_JSON_FLAT_PARSE: i64 = 226; // a = flat_idx; pops str JSVal, parses compact object into scalar locals (or obj_loc)
+const IR_JSON_FLAT_GET: i64 = 227;   // a = obj_loc, b = val_loc, c = key_atom; pushes field JSVal
+const IR_JSON_FLAT_BOOL: i64 = 228;  // a = obj_loc, b = negate (0/1); pushes i32 cond
+const IR_JSON_FLAT_MAT: i64 = 229;   // a = flat_idx; materializes obj_loc from saved str if still JS_HOLE
+const IR_SARR_INIT: i64 = 230;       // a = base local of 5-slot scalarized Array (s0..3, len_or_arr)
+const IR_SARR_PUSH: i64 = 231;       // a = base local; pops val, pushes into sarr
+const IR_SARR_SORT0: i64 = 232;      // a = base local; default lexicographical sort
+const IR_SARR_TO_VAL: i64 = 233;     // a = base local; materializes real TAG_ARR JSVal onto stack
+const IR_CONST_TBL_GET: i64 = 234;   // a = const_table idx, b = 0 (1D JSVal) / 1 (2D row ptr); pops idx
+const IR_CONST_ROW_GET: i64 = 235;   // a = const_table idx, b = col idx, c = row local; pushes JSVal
+const IR_JSON_FLAT_ARR_LEN: i64 = 236; // a = arr_ptr_loc; pushes length i32/f64
+const IR_JSON_FLAT_ARR_GET: i64 = 237; // a = arr_ptr_loc, b = idx_loc, c = (fidx<<4)|kcnt; pushes JSVal
+
+const INTR_MATH_FLOOR: i64 = 1;
+const INTR_MATH_MIN: i64 = 2;
+const INTR_MATH_MAX: i64 = 3;
+const INTR_NUM_IS_FINITE: i64 = 4;
+const INTR_NUM_IS_INT: i64 = 5;
+const INTR_ARR_IS_ARRAY: i64 = 6;
+const INTR_NUM_CTOR: i64 = 7;
+const INTR_STR_CTOR: i64 = 8;
+const INTR_OBJ_HAS_OWN: i64 = 9;
+const INTR_JSON_PARSE: i64 = 10;
+const INTR_DECODE_URI: i64 = 11;
+const INTR_STR_INDEX_OF_BYTE: i64 = 12;
+const INTR_STR_ENDS_WITH_BYTE: i64 = 13;
+const INTR_STR_SLICE1: i64 = 14;
+const INTR_STR_SLICE2: i64 = 15;
+const INTR_STR_TRIM: i64 = 16;
+const INTR_STR_TO_LOWER: i64 = 17;
+const INTR_ARR_SORT0: i64 = 18;
+const INTR_MAP_GET: i64 = 19;
+const INTR_MAP_SET: i64 = 20;
+
+fn ir_intrinsic_arity(kind: i64) -> i64 {
+    if kind == INTR_MATH_MIN || kind == INTR_MATH_MAX || kind == INTR_OBJ_HAS_OWN ||
+       kind == INTR_STR_SLICE1 || kind == INTR_MAP_GET { return 2; }
+    if kind == INTR_STR_SLICE2 || kind == INTR_MAP_SET { return 3; }
+    return 1;
+}
 const IR_ELSE: i64 = 124;
 const IR_END: i64 = 125;
 const IR_BR: i64 = 126;         // a = relative depth
@@ -316,6 +375,10 @@ struct IrFunc {
     this_cell: i64 = -1,
     super_this_uv: i64 = -1,
     mapped_args: bool = false,
+    uses_tmp_arena: bool = false,
+    i32_locals_start: i64 = 0,
+    i32_locals_count: i64 = 0,
+    i32_param_loc: i64 = -1,
     field_key_count: i64 = 0,
     id: i64 = 0,
     name_atom: i64 = -1,
@@ -360,6 +423,56 @@ struct IrBatch {
 struct IrSplit {
     local: i64 = 0,
     last: i64 = 0,
+}
+
+struct IrJsonLit {
+    chunk_start: i64 = 0, // count + 1 static string atoms in ir.json_chunks
+    count: i64 = 0,
+    local_base: i64 = 0,
+    leaf_start: i64 = -1, // optional explicit local indices in ir.json_leaf_locs
+    raw_mask: i64 = 0,    // bit k set -> leaf k is an i64 SB pointer with pre-serialized raw JSON bytes
+    sarr_mask: i64 = 0,   // bit k set -> leaf k is a 5-slot scalarized Array base local
+}
+
+struct IrJsonFlat {
+    obj_loc: i64 = 0,
+    val_base: i64 = 0,    // count scalar field locals + 1 saved input string local at val_base+count
+    key_start: i64 = 0,
+    count: i64 = 0,
+    use_tmp: i64 = 0,
+    arr_field: i64 = -1,
+    arr_ptr_loc: i64 = -1,
+    arr_kstart: i64 = 0,
+    arr_kcount: i64 = 0,
+}
+
+struct IrHoGuard {
+    arr_loc: i64 = -1,
+    inner_loc: i64 = -1,
+    lim_loc: i64 = -1,
+}
+
+struct IrSplitLoop {
+    sep: i64 = 0,
+    str_loc: i64 = -1,
+    start_loc: i64 = -1,
+    iter_loc: i64 = -1,
+    next_loc: i64 = -1,
+    guard_loc: i64 = -1,
+}
+
+struct IrSplitKv {
+    sep: i64 = 0,
+    eq_byte: i64 = 0,
+    plus_k: i64 = 0,
+    plus_v: i64 = 0,
+    str_loc: i64 = -1,
+    start_loc: i64 = -1,
+    cur_loc: i64 = -1,
+    key_loc: i64 = -1,
+    val_loc: i64 = -1,
+    key_view: bool = false,
+    val_view: bool = false,
 }
 
 struct IrReplacement {
@@ -410,11 +523,20 @@ const CAP_ENV: i64 = 1;
 const CAP_FUNCTION: i64 = 2;
 const CAP_VALUE: i64 = 3;
 
+struct IrConstTable {
+    val_start: i64 = 0,
+    rows: i64 = 0,
+    cols: i64 = 0,
+}
+
 root struct IrModule {
     capture_modes: i64[>..] = [],
     declarations: IrDeclaration[>..] = [],
     chunks: IrChunk[>..] = [],
     number_loops: NumberLoop[>..] = [],
+    i32_locals: i64[>..] = [],
+    const_tables: IrConstTable[>..] = [],
+    const_table_vals: IrOp[>..] = [],
     explain: bool = false,
     gc_root_count: i64 = 0,
     borrow_arrows: bool = false,
@@ -424,6 +546,17 @@ root struct IrModule {
     projections: IrProjection[>..] = [],
     batches: IrBatch[>..] = [],
     splits: IrSplit[>..] = [],
+    json_lits: IrJsonLit[>..] = [],
+    json_chunks: i64[>..] = [],
+    json_leaf_locs: i64[>..] = [],
+    json_flats: IrJsonFlat[>..] = [],
+    json_flat_keys: i64[>..] = [],
+    ho_guards: IrHoGuard[>..] = [],
+    split_loops: IrSplitLoop[>..] = [],
+    split_kvs: IrSplitKv[>..] = [],
+    const_lit_count: i64 = 0,
+    has_silent_try: bool = false,
+    has_sb: bool = false,
     replacements: IrReplacement[>..] = [],
     empty_constructors: i64 = -1,
     record_keys: i64[>..] = [],
@@ -650,6 +783,12 @@ fn ir_op_name(code: i64) -> const u8[:] {
     if code == IR_LOOP { return "loop"; }
     if code == IR_IF { return "if"; }
     if code == IR_IF_VAL { return "if.val"; }
+    if code == IR_IF_CLEAN { return "if.clean"; }
+    if code == IR_JSON_TRY { return "json.try"; }
+    if code == IR_INTRINSIC { return "intrinsic"; }
+    if code == IR_DENSE_LEN { return "dense.len"; }
+    if code == IR_DENSE_STEP { return "dense.step"; }
+    if code == IR_SPLIT_INIT { return "split.init"; }
     if code == IR_ELSE { return "else"; }
     if code == IR_END { return "end"; }
     if code == IR_BR { return "br"; }
@@ -668,6 +807,31 @@ fn ir_op_name(code: i64) -> const u8[:] {
     if code == IR_AWAIT { return "await"; }
     if code == IR_PROMISE_RESOLVE { return "promise.resolve"; }
     if code == IR_PROMISE_REJECT { return "promise.reject"; }
+    if code == IR_CONST_LIT { return "const_lit"; }
+    if code == IR_CONST_LIT_END { return "const_lit.end"; }
+    if code == IR_SB_INIT { return "sb.init"; }
+    if code == IR_SB_PUSH_STR { return "sb.push_str"; }
+    if code == IR_SB_PUSH_VAL { return "sb.push_val"; }
+    if code == IR_SB_FINISH { return "sb.finish"; }
+    if code == IR_SPLIT_KV_INIT { return "split_kv.init"; }
+    if code == IR_SPLIT_KV_STEP { return "split_kv.step"; }
+    if code == IR_TMP_MARK { return "tmp.mark"; }
+    if code == IR_TMP_REWIND { return "tmp.rewind"; }
+    if code == IR_SMAP_INIT { return "smap.init"; }
+    if code == IR_SMAP_GET { return "smap.get"; }
+    if code == IR_SMAP_SET { return "smap.set"; }
+    if code == IR_JSON_FLAT_PARSE { return "json_flat.parse"; }
+    if code == IR_JSON_FLAT_GET { return "json_flat.get"; }
+    if code == IR_JSON_FLAT_BOOL { return "json_flat.bool"; }
+    if code == IR_JSON_FLAT_MAT { return "json_flat.mat"; }
+    if code == IR_SARR_INIT { return "sarr.init"; }
+    if code == IR_SARR_PUSH { return "sarr.push"; }
+    if code == IR_SARR_SORT0 { return "sarr.sort0"; }
+    if code == IR_SARR_TO_VAL { return "sarr.to_val"; }
+    if code == IR_CONST_TBL_GET { return "const_tbl.get"; }
+    if code == IR_CONST_ROW_GET { return "const_row.get"; }
+    if code == IR_JSON_FLAT_ARR_LEN { return "json_flat_arr.len"; }
+    if code == IR_JSON_FLAT_ARR_GET { return "json_flat_arr.get"; }
     return "unknown";
 }
 
@@ -682,7 +846,7 @@ fn ir_dump(m: const Model&, ir: const IrModule&, out: u8[>..]&) {
         var indent: i64 = 1;
         for i in f.ops_len {
             let op = ir.ops[f.ops_start + i];
-            if op.code == IR_END || op.code == IR_ELSE || op.code == IR_TRY_CATCH || op.code == IR_TRY_END {
+            if op.code == IR_END || op.code == IR_ELSE || op.code == IR_TRY_CATCH || op.code == IR_TRY_END || op.code == IR_CONST_LIT_END {
                 if indent > 1 { indent -= 1; }
             }
             for _ in indent { out.append("  "); }
@@ -715,7 +879,7 @@ fn ir_dump(m: const Model&, ir: const IrModule&, out: u8[>..]&) {
                 }
             }
             out.push('\n');
-            if op.code == IR_BLOCK || op.code == IR_LOOP || op.code == IR_IF || op.code == IR_IF_VAL || op.code == IR_ELSE || op.code == IR_TRY_BEGIN || op.code == IR_TRY_CATCH {
+            if op.code == IR_BLOCK || op.code == IR_LOOP || op.code == IR_IF || op.code == IR_IF_VAL || op.code == IR_IF_CLEAN || op.code == IR_JSON_TRY || op.code == IR_SPLIT_INIT || op.code == IR_SPLIT_KV_INIT || op.code == IR_CONST_LIT || op.code == IR_ELSE || op.code == IR_TRY_BEGIN || op.code == IR_TRY_CATCH {
                 indent += 1;
             }
         }

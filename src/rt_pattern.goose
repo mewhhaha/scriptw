@@ -1018,6 +1018,7 @@ fn rx_save(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, mode: i64) {
     // Backtrack frames must be contiguous. Keep a valid heap header
     // even if an exception unwinds the matcher before a normal pop.
     rx_add(b, 4, 8); w_call(b, rt.fn_alloc_raw); w_local_tee(b, 13);
+    if rt.g_gc_idx_dirty >= 0 { w_i32_const(b, 1); w_global_set(b, rt.g_gc_idx_dirty); }
     rx_add(b, 4, 8); w_i32_store(b, 0);
     rx_add(b, 13, 8); w_local_tee(b, 13);
     w_local_get(b, 3); w_local_get(b, 4); w_memory_copy(b);

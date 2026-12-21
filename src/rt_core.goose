@@ -60,6 +60,7 @@ fn emit_rt_alloc(wm: WasmModule&, rt: const RtPlan&) {
         w_if(b, WT_VOID); w_unreachable(b); w_end(b);
     w_end(b);
     w_local_get(b, 2); w_global_set(b, rt.g_heap_ptr);
+    w_gc_update_trip(b, rt, 3, 4);
     // Fresh Wasm memory is already zeroed. Track the furthest raw
     // allocation across scratch rewinds and GC sweeps. Embedded hosts
     // can restore an older snapshot over used pages, so always clear there.
@@ -1536,6 +1537,18 @@ fn emit_rt_relop(wm: WasmModule&, rt: const RtPlan&, fidx: i64, op_kind: i64) {
 fn emit_rt_throw_err(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
     // param 0: err_kind, param 1: msg_val; local 2 (i32): proto_ptr; local 3 (i64): obj_val
+    if rt.g_tmp_arena_on >= 0 {
+        w_i32_const(b, 0); w_global_set(b, rt.g_tmp_arena_on);
+    }
+    if rt.g_catch_silent >= 0 && rt.g_intrinsic_dirty >= 0 {
+        w_global_get(b, rt.g_catch_silent);
+        w_global_get(b, rt.g_intrinsic_dirty); w_i32_eqz(b); w_i32_and(b);
+        w_local_get(b, 0); w_i32_const(b, 6); w_i32_ne(b); w_i32_and(b);
+        w_if(b, WT_VOID);
+            w_i64_const(b, JS_UNDEF);
+            w_throw(b, rt.tag_js_exn);
+        w_end(b);
+    }
     if rt.fn_new_obj >= 0 {
         // Select prototype based on err_kind.
         w_global_get(b, rt.g_err_proto); w_local_set(b, 2);

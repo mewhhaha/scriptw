@@ -116,7 +116,7 @@ fn emit_new_ordinary(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
     // table index, environment, arity, name address; locals 4=fn, 5=prototype
     let size = 64 + 3 * PROP_ENTRY_SIZE;
-    w_alloc_pair(b, rt, size, 48 + PROP_ENTRY_SIZE, 4);
+    w_alloc_pair(b, rt, size, 48 + PROP_ENTRY_SIZE, 4, 6, 7, 0);
     w_local_get(b, 4); w_i32_const(b, size + 8); w_i32_add(b); w_local_set(b, 5);
     w_local_get(b, 4); w_i32_const(b, OK_FN); w_i32_store(b, 0);
     w_local_get(b, 4); w_global_get(b, rt.g_fn_proto); w_i32_store(b, 4);
@@ -139,7 +139,7 @@ fn emit_new_ordinary(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 5); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
     w_i32_const(b, PDF_WRITABLE); w_call(b, rt.fn_prop_append);
     w_local_get(b, 4); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
-    wm_set_func_body(wm, rt.fn_new_ordinary, 2, 0, 0, b[..]);
+    wm_set_func_body(wm, rt.fn_new_ordinary, 4, 0, 0, b[..]);
 }
 
 // Hundreds of realm methods share this initializer. Emit it once, passing
@@ -1639,6 +1639,49 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 2); w_i32_load(b, 8); w_i32_sub(b);
     w_global_set(b, rt.g_arr_species_offset);
     w_global_get(b, rt.g_obj_proto); w_i32_load(b, 12); w_global_set(b, rt.g_object_keys);
+    // Tag builtin prototypes, namespaces, and initial global entries so any
+    // subsequent mutation flips g_intrinsic_dirty. Multi-realm modules stay dirty.
+    if rt.g_intrinsic_dirty >= 0 {
+        w_global_get(b, rt.g_realm_inited);
+        w_if(b, WT_VOID);
+            w_i32_const(b, 1); w_global_set(b, rt.g_intrinsic_dirty);
+        w_else(b);
+            for pg in [rt.g_obj_proto, rt.g_arr_proto, rt.g_str_proto, rt.g_fn_proto, rt.g_num_proto, rt.g_bool_proto, rt.g_map_proto, rt.g_regex_proto] {
+                if pg >= 0 {
+                    w_global_get(b, pg); w_local_tee(b, 1);
+                    w_if(b, WT_VOID);
+                        w_local_get(b, 1); w_local_get(b, 1); w_i32_load(b, 20);
+                        w_i32_const(b, OF_INTRINSIC); w_i32_or(b); w_i32_store(b, 20);
+                    w_end(b);
+                }
+            }
+            // Mark every initial global property entry and any object/fn value it holds
+            // (excluding globalThis itself so adding user globals keeps g_intrinsic_dirty == 0).
+            w_global_get(b, rt.g_global_obj); w_i32_load(b, 8); w_local_set(b, 1);
+            w_global_get(b, rt.g_global_obj); w_i32_load(b, 12); w_local_set(b, 2);
+            w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                w_local_get(b, 2); w_i32_eqz(b); w_br_if(b, 1);
+                w_local_get(b, 1); w_local_get(b, 1); w_i32_load(b, 32);
+                w_i32_const(b, PDF_INTRINSIC); w_i32_or(b); w_i32_store(b, 32);
+                w_local_get(b, 1); w_i64_load(b, 8); w_i64_const(b, 48); w_i64_shr_s(b);
+                w_i64_const(b, TAG_OBJ >> 48); w_i64_sub(b);
+                w_i64_const(b, (TAG_FN - TAG_OBJ) >> 48); w_i64_le_u(b);
+                w_if(b, WT_VOID);
+                    w_local_get(b, 1); w_i32_load(b, 8); w_local_tee(b, 3);
+                    w_global_get(b, rt.g_global_obj); w_i32_ne(b);
+                    w_if(b, WT_VOID);
+                        w_local_get(b, 3); w_local_get(b, 3); w_i32_load(b, 20);
+                        w_i32_const(b, OF_INTRINSIC); w_i32_or(b); w_i32_store(b, 20);
+                    w_end(b);
+                w_end(b);
+                w_local_get(b, 1); w_i32_const(b, PROP_ENTRY_SIZE); w_i32_add(b); w_local_set(b, 1);
+                w_local_get(b, 2); w_i32_const(b, 1); w_i32_sub(b); w_local_set(b, 2);
+                w_br(b, 0);
+            w_end(b); w_end(b);
+            w_i32_const(b, 1); w_global_set(b, rt.g_realm_inited);
+            w_i32_const(b, 0); w_global_set(b, rt.g_intrinsic_dirty);
+        w_end(b);
+    }
     finish_realm(wm, rt, b[..]);
 }
 
@@ -3463,6 +3506,11 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&, explain: bool) 
                     w_local_get(b, 9); w_i32_load(b, 4); w_local_set(b, 9); w_br(b, 0);
                 w_end(b); w_end(b);
             w_end(b);
+            w_touch_intrinsic(b, rt, 10);
+            if rt.g_intrinsic_dirty >= 0 {
+                w_local_get(b, 10); w_global_get(b, rt.g_global_obj); w_i32_eq(b);
+                w_if(b, WT_VOID); w_i32_const(b, 1); w_global_set(b, rt.g_intrinsic_dirty); w_end(b);
+            }
             w_local_get(b, 10);
             w_is_objlike_local(b, 16);
             w_if(b, WT_I32); w_local_get(b, 16); w_i32_wrap_i64(b); w_else(b); w_i32_const(b, 0); w_end(b);
@@ -5760,6 +5808,7 @@ fn json_revive_root(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
 
 fn emit_rt_enter_realm(wm: WasmModule&, rt: const RtPlan&) {
     var b: u8[>..] = [];
+    if rt.g_intrinsic_dirty >= 0 { w_i32_const(b, 1); w_global_set(b, rt.g_intrinsic_dirty); }
     w_local_get(b, 0); w_global_set(b, rt.g_realm);
     for i in (rt.g_tarr_proto - rt.g_global_obj + 1) {
         w_local_get(b, 0); w_i32_load(b, i * 4); w_global_set(b, rt.g_global_obj + i);
