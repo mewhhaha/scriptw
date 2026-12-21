@@ -1483,6 +1483,7 @@ root struct RtPlan {
     fn_json_plain: i64 = -1,
     fn_json_stream_val: i64 = -1,
     fn_sb_write_u32: i64 = -1,
+    fn_json_str_utf16_len: i64 = -1,
     fn_json_keys: i64 = -1,
     fn_json_scalar: i64 = -1,
     fn_json_options: i64 = -1,

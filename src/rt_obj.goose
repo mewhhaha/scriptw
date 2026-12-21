@@ -1892,6 +1892,14 @@ fn emit_sb_helpers(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 w_local_get(b, 1); w_i32_const(b, 0); w_call(b, rt.fn_to_prim); w_local_set(b, 1);
             w_end(b);
         w_end(b);
+        // Both Array.prototype.join (mode 0) and string '+' concatenation (mode 1) use abstract ToString,
+        // which throws TypeError on Symbol values (unlike String(sym)).
+        w_has_tag_local(b, 1, TAG_SYM);
+        w_if(b, WT_VOID);
+            w_local_get(b, 0); w_i32_const(b, rt.str_scratch); w_i32_eq(b);
+            w_if(b, WT_VOID); w_i32_const(b, 0); w_global_set(b, rt.g_sb_busy); w_end(b);
+            w_type_error(b, wm, rt, m, "Cannot convert a Symbol value to a string");
+        w_end(b);
         w_local_get(b, 1); w_call(b, rt.fn_to_str); w_i32_wrap_i64(b); w_local_set(b, 5);
         w_local_get(b, 0); w_local_get(b, 5); w_i32_const(b, 8); w_i32_add(b);
         w_local_get(b, 5); w_i32_load(b, 0);

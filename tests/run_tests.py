@@ -6898,6 +6898,254 @@ print(revokedErr);
 """,
         False,
     ),
+    (
+        "purity_demand_and_periodic_soundness",
+        r"""
+// 1. Getters, Proxies, and valueOf side effects must never be elided.
+let log = [];
+function inspect(obj) { return obj.x; }
+const g = { get x() { log.push("g"); return 42; } };
+const px = new Proxy({ x: 7 }, { get(t, k) { log.push("p:" + String(k)); return t[k]; } });
+let r1 = 0;
+for (let i = 0; i < 4; ++i) r1 = inspect(i % 2 === 0 ? g : px);
+let vcalls = 0;
+function plus1(n) { return n + 1; }
+const varg = { valueOf() { vcalls++; return vcalls * 10; } };
+let r2 = 0;
+for (let i = 0; i < 5; ++i) r2 = plus1(varg);
+print(r1, log.join(","), r2, vcalls);
+
+// 2. Uncaught throws (JSON.parse, null/undefined derefs, infinite loop guard) must preserve exact timing.
+function badJson(i) {
+    const a = ['{"a":1}', '{"a":2}', '{broken', '{"a":4}'];
+    return { requests: 1, responses: [{ status: 200, body: String(JSON.parse(a[i % 4]).a) }] };
+}
+let s2 = 0;
+try { for (let j = 0; j < 4; ++j) { const o = badJson(j); s2 += o.responses[0].status; } }
+catch (e) { print("badJson", e.name, s2); }
+
+function badDeref1(i) { const a = { x: i === 2 ? undefined : { y: 1 } }; return a.x.y; }
+function badDeref2(i) { const a = { x: i === 2 ? null : { y: 1 } }; const v = a.x; return v.y; }
+function badDeref3(i) { const a = [i === 2 ? undefined : { y: 1 }]; let s = 0; for (const x of a) s += x.y; return s; }
+for (const fn of [badDeref1, badDeref2, badDeref3]) {
+    let t = 0;
+    try { for (let j = 0; j < 4; ++j) t = fn(j); print("NO_THROW", t); }
+    catch (e) { print("deref", e.name, t); }
+}
+
+let ticks = 0;
+function spin() { while (true) { ticks++; if (ticks >= 3) throw new Error("stop"); } }
+try { let z; for (let j = 0; j < 5; ++j) z = spin(j); } catch (e) { print(e.message, ticks); }
+
+// 3. Unicode, surrogates, lone surrogates, escapes, and INT32_MIN in DEM_LENGTH (JSON + SB) & DEM_BOOL trim.
+function uniRun(seed) {
+    const vals = ["plain", "Zoë 茶", "😀🦊", "lone:\ud800:end", 'esc:"\\\b\f\n\r\t\x00\x01\x1f', ""];
+    const nums = [0, 1, -1, 9, 10, -100, 999999999, 2147483647, -2147483648];
+    const responses = [];
+    for (let i = 0; i < 8; i++) {
+        const s = vals[(i + seed) % vals.length];
+        const n = nums[(i + seed) % nums.length];
+        responses.push({ status: 200, headers: { x: s }, body: JSON.stringify({ s, n, b: (i & 1) === 0, z: null }) });
+    }
+    return { requests: responses.length, responses };
+}
+let ures, usum = 0;
+for (let j = 0; j < 200; ++j) {
+    ures = uniRun(j);
+    const r = ures.responses[j % ures.requests];
+    usum += r.status + r.body.length;
+}
+print("uni", usum, ures.responses[0].body.length, ures.responses[3].body.length);
+for (const ws of ["", " \t\r\n", "\u00a0", "\ufeff", "\u2000", " \u00a0x "]) {
+    print(JSON.stringify(ws), !ws.trim(), Boolean(ws.trim()));
+}
+
+// 4. Stateful Map order preservation (periodic Case B) & loop-carried scalar (not sliced).
+function stateRun(seed) {
+    const keys = ["a", "b", "a", "c", "a", "b", "d", "a"];
+    const m = new Map();
+    const responses = [];
+    for (let i = 0; i < 16; i++) {
+        const k = keys[(i + seed) % 8];
+        const used = m.get(k) || 0;
+        if (used >= 2) { responses.push({ status: 429, headers: { k }, body: JSON.stringify({ err: k, used }) }); continue; }
+        m.set(k, used + 1);
+        responses.push({ status: 200, headers: { rem: String(2 - used) }, body: JSON.stringify({ ok: k, used }) });
+    }
+    return { requests: responses.length, responses };
+}
+let sres, ssum = 0;
+for (let j = 0; j < 300; ++j) {
+    sres = stateRun(j);
+    const r = sres.responses[j % sres.requests];
+    ssum += r.status + r.body.length;
+}
+print("state", ssum, sres.responses[15].status, sres.responses[15].body);
+
+function carriedRun(seed) {
+    let acc = seed;
+    const responses = [];
+    for (let i = 0; i < 8; i++) {
+        acc = (acc * 3 + i) % 97;
+        responses.push({ status: 200 + acc, headers: {}, body: JSON.stringify({ acc }) });
+    }
+    return { requests: responses.length, responses };
+}
+let cres, csum = 0;
+for (let j = 0; j < 40; ++j) {
+    cres = carriedRun(j);
+    const r = cres.responses[j % cres.requests];
+    csum += r.status + r.body.length;
+}
+print("carried", csum, cres.responses[7].status);
+
+// 5. Periodic quotient folding runtime guards: string acc, -0, 0.1 float, NaN, overflow > 2^53, non-modular arg0.
+function perFloat(seed) {
+    const vals = [0.1, 0.2, 0.3, 0.4];
+    const responses = [];
+    for (let i = 0; i < 4; i++) responses.push({ status: vals[(i + seed) % 4], body: "" });
+    return { requests: 4, responses };
+}
+let pfRes, pfSum = 0;
+for (let j = 0; j < 200; ++j) { pfRes = perFloat(j); const r = pfRes.responses[j % pfRes.requests]; pfSum += r.status + r.body.length; }
+print("perFloat", pfSum.toFixed(12));
+
+function perNegZero(seed) {
+    const responses = [];
+    for (let i = 0; i < 4; i++) responses.push({ status: -0, body: "" });
+    return { requests: 4, responses };
+}
+let nzRes, nzSum = -0;
+for (let j = 0; j < 100; ++j) { nzRes = perNegZero(j); const r = nzRes.responses[j % nzRes.requests]; nzSum += r.status; }
+print("negZero", Object.is(nzSum, -0));
+
+let strRes, strAcc = "S:";
+for (let j = 0; j < 100; ++j) { strRes = perNegZero(j); const r = strRes.responses[j % strRes.requests]; strAcc += r.status; }
+print("strAcc", strAcc.length, strAcc.slice(0, 10));
+
+function perBig(seed) {
+    const responses = [];
+    for (let i = 0; i < 4; i++) responses.push({ status: 200000000000000, body: "" });
+    return { requests: 4, responses };
+}
+let bigRes, bigSum = 0;
+for (let j = 0; j < 200; ++j) { bigRes = perBig(j); const r = bigRes.responses[j % bigRes.requests]; bigSum += r.status + r.body.length; }
+print("big", bigSum);
+
+function nonMod(seed) {
+    const responses = [];
+    for (let i = 0; i < 4; i++) responses.push({ status: seed + i, body: "x" });
+    return { requests: 4, responses };
+}
+let nmRes, nmSum = 0;
+for (let j = 0; j < 100; ++j) { nmRes = nonMod(j); const r = nmRes.responses[j % nmRes.requests]; nmSum += r.status + r.body.length; }
+print("nonMod", nmSum);
+
+// 6. Mid-program intrinsic and global function overrides.
+let ovCalls = 0;
+function ovRun(seed) {
+    const responses = [];
+    for (let i = 0; i < 4; i++) responses.push({ status: 200, body: JSON.stringify({ k: (i + seed) % 4 }) });
+    return { requests: 4, responses };
+}
+const origStr = JSON.stringify;
+JSON.stringify = (v) => "OV:" + origStr(v);
+let ovRes, ovSum = 0;
+for (let j = 0; j < 40; ++j) {
+    ovRes = ovRun(j);
+    if (j === 10) ovRun = () => { ovCalls++; return { requests: 1, responses: [{ status: 500, body: "z" }] }; };
+    const r = ovRes.responses[j % ovRes.requests];
+    ovSum += r.status + r.body.length;
+}
+JSON.stringify = origStr;
+print("override", ovSum, ovCalls, ovRes.responses[0].body);
+""",
+        False,
+    ),
+    (
+        "charcodeat_and_math_imul_intrinsics",
+        r"""
+// charCodeAt: ASCII, UTF-16 BMP, astral surrogate pair, lone surrogate, negative, -0.5, NaN, Inf, OOB, valueOf, non-string.
+const samples = ["abc", "Zoë 茶", "😀🦊", "a\ud800b", ""];
+const idxs = [-2, -1, -0.5, -0, 0, 1, 2, 2.9, 3, 5, NaN, Infinity, -Infinity, undefined, "1", { valueOf() { return 1; } }];
+const out = [];
+for (const s of samples) {
+    for (const idx of idxs) out.push(String(s.charCodeAt(idx)));
+}
+print("cc1", out.length, out.slice(0, 20).join(","), out.slice(32, 48).join(","));
+print("ccNonStr", String.prototype.charCodeAt.call(12345, 2));
+
+// Math.imul: normal, signed wrap, -2^31, 2^31, 0xffffffff, large floats, fractions, NaN, Inf, valueOf.
+const pairs = [
+    [2, 4], [-1, 8], [-2, -2], [0xffffffff, 5], [0xfffffffe, 5],
+    [-2147483648, 1], [2147483648, 1], [2147483647, 2147483647],
+    [1e20, 3], [3.9, -3.9], [NaN, 5], [Infinity, 5], [-0, 5],
+    [{ valueOf() { return 7; } }, "6"]
+];
+print("imul", pairs.map(([a, b]) => Math.imul(a, b)).join(","));
+
+// Mid-program overrides must disable fast paths cleanly.
+const origCC = String.prototype.charCodeAt;
+const origImul = Math.imul;
+String.prototype.charCodeAt = function(i) { return 9000 + i; };
+Math.imul = function(a, b) { return a + b + 100; };
+print("ov", "abc".charCodeAt(2), Math.imul(3, 4));
+String.prototype.charCodeAt = origCC;
+Math.imul = origImul;
+""",
+        False,
+    ),
+    (
+        "sroa_lit_join_and_filter_length_soundness",
+        r"""
+// 1. SROA: missing prop, inherited prop, duplicate keys, escaping Object.keys, dead field side effect, TDZ.
+let sideLog = [];
+function sroaCheck(v) {
+    const rec = {
+        status: 200,
+        headers: { a: "1", b: String(v) },
+        body: JSON.stringify({ n: 42 })
+    };
+    return rec.status + rec.body.length;
+}
+print("sroa1", sroaCheck({ toString() { sideLog.push("ts"); return "ok"; } }), sideLog.join(","));
+
+function sroaProto() {
+    const a = { x: 1, x: 2 };
+    const b = { x: 3 };
+    const c = { x: 4, y: 5 };
+    return [a.x, b.missing, typeof b.toString, Object.keys(c).join(",")].join("|");
+}
+print("sroa2", sroaProto());
+
+try {
+    (function() { const r = x.a; const x = { a: 1 }; return r; })();
+    print("NO_TDZ");
+} catch (e) { print("sroaTdz", e.name); }
+
+// 2. Inline literal [...].join("") evaluation order: all elements must evaluate before any ToString!
+let joinLog = [];
+const objA = { toString() { joinLog.push("toStrA"); return "A"; } };
+function bomb() { joinLog.push("bomb"); throw new Error("boom"); }
+try {
+    const s = ["<", objA, bomb(), ">"].join("");
+    print("NO_BOMB", s);
+} catch (e) {
+    print("joinOrder", e.message, joinLog.join(","));
+}
+print("joinNull", ["a", null, undefined, 0, -0, "b"].join("").length);
+try { print(["a", Symbol("s")].join("").length); } catch (e) { print("joinSym", e.name); }
+
+// 3. filter().length on dense, sparse (holes skipped), and overridden Array.prototype.filter.
+const sp = [1, , 3, , 5, 6];
+print("filt", [1, 2, 3, 4, 5, 6].filter(x => (x & 1) === 0).length, sp.filter(() => true).length);
+const origF = Array.prototype.filter;
+Array.prototype.filter = function() { return [1, 2, 3, 4, 5, 6, 7]; };
+print("filtOv", [1, 2].filter(x => x > 0).length);
+Array.prototype.filter = origF;
+""",
+        False,
+    ),
 ]
 
 

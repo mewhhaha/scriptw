@@ -882,6 +882,80 @@ fn emit_json_plain(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     if rt.fn_sb_write_u32 >= 0 {
         emit_sb_write_u32(wm, rt, digits2);
     }
+    if rt.fn_json_str_utf16_len >= 0 {
+        emit_json_str_utf16_len(wm, rt);
+    }
+}
+
+// Compute exact UTF-16 code-unit length of JSON.stringify(str_ptr) with zero heap allocation.
+// param: 0=str_ptr(i32) -> i32 (quoted UTF-16 length including surrounding quotes).
+fn emit_json_str_utf16_len(wm: WasmModule&, rt: const RtPlan&) {
+    var b: u8[>..] = [];
+    // i32 locals: 1=slen, 2=i, 3=out, 4=ch
+    w_local_get(b, 0); w_i32_load(b, 0); w_local_set(b, 1);
+    w_local_get(b, 0); w_i32_load(b, 4); w_i32_const(b, STR_FLAG_ASCII | STR_FLAG_JSON_CLEAN); w_i32_and(b);
+    w_i32_const(b, STR_FLAG_ASCII | STR_FLAG_JSON_CLEAN); w_i32_eq(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 1); w_i32_const(b, 2); w_i32_add(b); w_return(b);
+    w_end(b);
+    w_i32_const(b, 2); w_local_set(b, 3);
+    w_i32_const(b, 0); w_local_set(b, 2);
+    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+        w_local_get(b, 2); w_local_get(b, 1); w_i32_ge_u(b); w_br_if(b, 1);
+        w_local_get(b, 0); w_local_get(b, 2); w_i32_add(b); w_i32_load8_u(b, 8); w_local_tee(b, 4);
+        w_i32_const(b, 128); w_i32_lt_u(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 4); w_i32_const(b, 32); w_i32_ge_u(b);
+            w_local_get(b, 4); w_i32_const(b, 34); w_i32_ne(b); w_i32_and(b);
+            w_local_get(b, 4); w_i32_const(b, 92); w_i32_ne(b); w_i32_and(b);
+            w_if(b, WT_VOID);
+                big_step(b, 3, 1);
+            w_else(b);
+                w_local_get(b, 4); w_i32_const(b, 34); w_i32_eq(b);
+                w_local_get(b, 4); w_i32_const(b, 92); w_i32_eq(b); w_i32_or(b);
+                w_local_get(b, 4); w_i32_const(b, 8); w_i32_eq(b); w_i32_or(b);
+                w_local_get(b, 4); w_i32_const(b, 9); w_i32_eq(b); w_i32_or(b);
+                w_local_get(b, 4); w_i32_const(b, 10); w_i32_eq(b); w_i32_or(b);
+                w_local_get(b, 4); w_i32_const(b, 12); w_i32_eq(b); w_i32_or(b);
+                w_local_get(b, 4); w_i32_const(b, 13); w_i32_eq(b); w_i32_or(b);
+                w_if(b, WT_VOID);
+                    big_step(b, 3, 2);
+                w_else(b);
+                    big_step(b, 3, 6);
+                w_end(b);
+            w_end(b);
+            big_step(b, 2, 1);
+        w_else(b);
+            w_local_get(b, 4); w_i32_const(b, 224); w_i32_lt_u(b);
+            w_if(b, WT_VOID);
+                big_step(b, 3, 1); big_step(b, 2, 2);
+            w_else(b);
+                w_local_get(b, 4); w_i32_const(b, 240); w_i32_lt_u(b);
+                w_if(b, WT_VOID);
+                    // Lone WTF-8 surrogate (0xED 0xA0..0xBF 0x80..0xBF) escapes as `\udXXX` (6 UTF-16 units).
+                    w_local_get(b, 4); w_i32_const(b, 237); w_i32_eq(b);
+                    w_local_get(b, 2); w_i32_const(b, 2); w_i32_add(b); w_local_get(b, 1); w_i32_lt_u(b); w_i32_and(b);
+                    w_if(b, WT_VOID);
+                        w_local_get(b, 0); w_local_get(b, 2); w_i32_add(b); w_i32_load8_u(b, 9);
+                        w_i32_const(b, 160); w_i32_ge_u(b);
+                        w_if(b, WT_VOID);
+                            big_step(b, 3, 6);
+                        w_else(b);
+                            big_step(b, 3, 1);
+                        w_end(b);
+                    w_else(b);
+                        big_step(b, 3, 1);
+                    w_end(b);
+                    big_step(b, 2, 3);
+                w_else(b);
+                    big_step(b, 3, 2); big_step(b, 2, 4);
+                w_end(b);
+            w_end(b);
+        w_end(b);
+        w_br(b, 0);
+    w_end(b); w_end(b);
+    w_local_get(b, 3);
+    wm_set_func_body(wm, rt.fn_json_str_utf16_len, 4, 0, 0, b[..]);
 }
 
 // Compact leaf helper: append any signed i32 (used for unsigned >= 100 or general i32) into a JSON/SB buffer.

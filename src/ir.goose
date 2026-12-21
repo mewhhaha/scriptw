@@ -254,10 +254,19 @@ const INTR_STR_TO_LOWER: i64 = 17;
 const INTR_ARR_SORT0: i64 = 18;
 const INTR_MAP_GET: i64 = 19;
 const INTR_MAP_SET: i64 = 20;
+const INTR_STR_HAS_NON_WS: i64 = 21;
+const INTR_STR_CHAR_CODE_AT: i64 = 22;
+const INTR_MATH_IMUL: i64 = 23;
+
+const EFF_TOTAL: i64 = 0;        // pure, deterministic, proven terminating, never throws (under clean guard)
+const EFF_ALLOC_THROW: i64 = 1;  // pure w.r.t. external state, may throw
+const EFF_LOCAL_STATE: i64 = 2;  // mutates only encapsulated local/region state
+const EFF_IMPURE: i64 = 3;       // writes global/upval/escaped heap, I/O, unknown calls, or non-terminating
 
 fn ir_intrinsic_arity(kind: i64) -> i64 {
     if kind == INTR_MATH_MIN || kind == INTR_MATH_MAX || kind == INTR_OBJ_HAS_OWN ||
-       kind == INTR_STR_SLICE1 || kind == INTR_MAP_GET { return 2; }
+       kind == INTR_STR_SLICE1 || kind == INTR_MAP_GET ||
+       kind == INTR_STR_CHAR_CODE_AT || kind == INTR_MATH_IMUL { return 2; }
     if kind == INTR_STR_SLICE2 || kind == INTR_MAP_SET { return 3; }
     return 1;
 }
@@ -379,6 +388,10 @@ struct IrFunc {
     i32_locals_start: i64 = 0,
     i32_locals_count: i64 = 0,
     i32_param_loc: i64 = -1,
+    effect: i64 = EFF_IMPURE,
+    terminates: bool = false,
+    clean_pure: bool = false,
+    pure_prim_args: bool = false,
     field_key_count: i64 = 0,
     id: i64 = 0,
     name_atom: i64 = -1,
@@ -431,6 +444,7 @@ struct IrJsonLit {
     local_base: i64 = 0,
     leaf_start: i64 = -1, // optional explicit local indices in ir.json_leaf_locs
     raw_mask: i64 = 0,    // bit k set -> leaf k is an i64 SB pointer with pre-serialized raw JSON bytes
+    raw_len_mask: i64 = 0,// bit k set -> raw leaf k is an i64 UTF-16 length counter (len-only SB)
     sarr_mask: i64 = 0,   // bit k set -> leaf k is a 5-slot scalarized Array base local
 }
 
