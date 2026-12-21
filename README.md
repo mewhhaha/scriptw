@@ -6,6 +6,12 @@ Scriptw is written in [Goose](https://github.com/mewhhaha/goose-to-wasm). It emi
 
 ## Benchmarks
 
+### Preview 9 · 2026-12-21
+
+With the new default **wtime v0.18.20**, preview 9 ran the six warm edge apps **1.39× faster** (**28.0% less CPU time**, **24.1% fewer retired instructions**) than preview 8 with wtime v0.14.0, and **1.33× faster** (**24.9% less CPU time**) than preview 8 on wtime v0.18.20. Per-app speedups over preview 8 with v0.14.0 ranged from **1.29×** (middleware) to **1.56×** (nested result), with geometric mean batch latency dropping from **76.8 µs** to **55.2 µs**.
+
+These are geometric means across 16 alternating rounds on one logical Linux x64 CPU (5,000 batches per launch), using median process CPU time. [Preview 9 measurements](https://github.com/mewhhaha/scriptw/releases/tag/v0.2.0-preview.9)
+
 ### Preview 8 · 2026-12-20
 
 With wtime v0.14.0, preview 8 sped up repeated numeric property reads **44–53×**, dense numeric searches **13–27×**, typed array writes **5.8–6.1×** and reverse ASCII reads **24×** over preview 7. The six edge apps were essentially unchanged.
