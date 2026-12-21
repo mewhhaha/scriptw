@@ -5186,7 +5186,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                         let mv = ir.ops[f.ops_start + q + 2].num as! i64;
                         w_local_get(b, i32_l);
                         if k1 != 0 { w_i32_const(b, k1); w_i32_add(b); }
-                        w_local_set(b, S1);
+                        w_local_tee(b, S0); w_local_set(b, S1);
                         if mv == 3 {
                             // Fast exact `x % 3` without `idiv` for `0 <= x < 16384`.
                             w_local_get(b, S1); w_i32_const(b, 16384); w_i32_lt_u(b);
@@ -5210,11 +5210,13 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                         w_local_set(b, S1);
                         i = q + 4;
                         var k2: i64 = 0;
+                        var had_k2 = false;
                         if i + 1 < f.ops_len && ir.ops[f.ops_start + i].code == IR_NUM &&
                            ir.ops[f.ops_start + i + 1].code == IR_ADD &&
                            ir.ops[f.ops_start + i].num >= -1000.0 && ir.ops[f.ops_start + i].num <= 1000.0 &&
                            ((ir.ops[f.ops_start + i].num as! i64) as f64) == ir.ops[f.ops_start + i].num {
                             k2 = ir.ops[f.ops_start + i].num as! i64;
+                            had_k2 = true;
                             if k2 != 0 {
                                 w_local_get(b, S1); w_i32_const(b, k2); w_i32_add(b); w_local_set(b, S1);
                             }
@@ -5246,6 +5248,16 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                             w_local_set(b, T0);
                             cg_emit_i32_elem_get(b, wm, rt, T0, T2, S0, S1);
                             i += 1;
+                        } else if !had_k2 {
+                            // Preserve ECMAScript -0.0 when dividend < 0 and remainder == 0.
+                            w_local_get(b, S1); w_i32_eqz(b);
+                            w_local_get(b, S0); w_i32_const(b, 0); w_i32_lt_s(b);
+                            w_i32_and(b);
+                            w_if(b, WT_I64);
+                                w_i64_const(b, -9223372036854775808);
+                            w_else(b);
+                                w_local_get(b, S1); w_f64_convert_i32_s(b); w_i64_reinterpret_f64(b);
+                            w_end(b);
                         } else {
                             w_local_get(b, S1); w_f64_convert_i32_s(b); w_i64_reinterpret_f64(b);
                         }
@@ -5383,7 +5395,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                                   ((ir.ops[f.ops_start + q2 + 1].num as! i64) as f64) == ir.ops[f.ops_start + q2 + 1].num {
                             // 6. `(l + l2) % M [+ K] [-> sb.push_val 1 | elem.get]` (e.g. `(i + j) % 3 + 1` in html!)
                             let mv = ir.ops[f.ops_start + q2 + 1].num as! i64;
-                            w_local_get(b, i32_l); w_local_get(b, i32_loc_map[rhs_l]); w_i32_add(b); w_local_tee(b, S1);
+                            w_local_get(b, i32_l); w_local_get(b, i32_loc_map[rhs_l]); w_i32_add(b); w_local_tee(b, S0); w_local_tee(b, S1);
                             w_i32_const(b, 0); w_i32_ge_s(b);
                             w_if(b, WT_I32);
                                 w_local_get(b, S1);
@@ -5394,10 +5406,12 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                             w_end(b);
                             w_local_set(b, S1);
                             i = q2 + 3;
+                            var had_k2 = false;
                             if i + 1 < f.ops_len && ir.ops[f.ops_start + i].code == IR_NUM &&
                                ir.ops[f.ops_start + i + 1].code == IR_ADD &&
                                ir.ops[f.ops_start + i].num >= -1000.0 && ir.ops[f.ops_start + i].num <= 1000.0 &&
                                ((ir.ops[f.ops_start + i].num as! i64) as f64) == ir.ops[f.ops_start + i].num {
+                                had_k2 = true;
                                 w_local_get(b, S1); w_i32_const(b, ir.ops[f.ops_start + i].num as! i64); w_i32_add(b); w_local_set(b, S1);
                                 i += 2;
                             }
@@ -5412,6 +5426,16 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                                 let top = ir.ops[f.ops_start + i];
                                 cg_emit_const_tbl_i32(b, wm, rt, m, ir, top.a, top.b != 0, S1, false);
                                 i += 1;
+                            } else if !had_k2 {
+                                // Preserve ECMAScript -0.0 when dividend < 0 and remainder == 0.
+                                w_local_get(b, S1); w_i32_eqz(b);
+                                w_local_get(b, S0); w_i32_const(b, 0); w_i32_lt_s(b);
+                                w_i32_and(b);
+                                w_if(b, WT_I64);
+                                    w_i64_const(b, -9223372036854775808);
+                                w_else(b);
+                                    w_local_get(b, S1); w_f64_convert_i32_s(b); w_i64_reinterpret_f64(b);
+                                w_end(b);
                             } else {
                                 w_local_get(b, S1); w_f64_convert_i32_s(b); w_i64_reinterpret_f64(b);
                             }

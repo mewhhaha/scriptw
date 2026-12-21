@@ -7487,6 +7487,264 @@ try {
 """,
         False,
     ),
+    (
+        "neon_xhigh_reaudit_11_fixes",
+        r"""
+// 1. opt_hoist_ascii_str_loops is_s_alias must reject labeled-break inner IR_BLOCK writes.
+(function() {
+    function f1a(s) {
+        var t = null;
+        let sum = 0;
+        for (let i = 0; i < s.length; i++) {
+            L: { if (i === 0) break L; var t = s; }
+            sum += s.charCodeAt(i) + t.length;
+        }
+        return sum;
+    }
+    function f1b(s) {
+        var t = "ZZZZZZZZZZ";
+        let sum = 0;
+        for (let i = 0; i < s.length; i++) {
+            L: { if (i === 0) break L; var t = s; }
+            sum += s.charCodeAt(i) + t.length;
+        }
+        return sum;
+    }
+    let e1 = "BAD";
+    try { f1a("abcd"); } catch (e) { e1 = e.name; }
+    print("r1", e1, f1b("abcd"));
+})();
+
+// 2. opt_hoist_ascii_str_loops prim_loc must require IR_IF_CLEAN b == 0 (ASCII & WTF-8).
+(function() {
+    const origCC = String.prototype.charCodeAt;
+    function f2(s, fake) {
+        let p = fake.charCodeAt(0);
+        let h = 0;
+        for (let i = 0; i < s.length; i++) h = (h + s.charCodeAt(i) + p) | 0;
+        return h;
+    }
+    const evil = { valueOf() { String.prototype.charCodeAt = function() { return 777; }; return 1; } };
+    const a = f2("abcd", { charCodeAt() { return evil; } });
+    String.prototype.charCodeAt = origCC;
+    const b = f2("a\u20acbc", { charCodeAt() { return evil; } });
+    String.prototype.charCodeAt = origCC;
+    print("r2", a, b);
+})();
+
+// 3. opt_hoist_ascii_str_loops prim_loc must reject BigInt-producing arithmetic & bitwise ops.
+(function() {
+    function f3a(s) {
+        let p = 1n + 2n;
+        let h = 0, i = 0;
+        try {
+            for (i = 0; i < s.length; i++) {
+                h = (h + s.charCodeAt(i)) | 0;
+                if (i === 2) h = h + p;
+            }
+        } catch (e) { return e.name + ":" + i + ":" + h; }
+        return "NOERR:" + i;
+    }
+    function f3b(s) {
+        let p = 1n | 2n;
+        let h = 0, i = 0;
+        try {
+            for (i = 0; i < s.length; i++) {
+                h = (h + s.charCodeAt(i)) | 0;
+                if (i === 2) h = h + p;
+            }
+        } catch (e) { return e.name + ":" + i + ":" + h; }
+        return "NOERR:" + i;
+    }
+    print("r3", f3a("abcdef"), f3a("a\u20acbcdef"), f3b("abcdef"));
+})();
+
+// 4. opt_bounded_loop_info must scan full function [fstart..fend) for writes to lloc.
+(function() {
+    function f4a(x) {
+        let lim = 1;
+        for (let k = 0; k < 2; k++) {
+            for (let j = 0; j < lim; j++) { if (j === 3) throw new RangeError("hit"); }
+            lim = 5;
+        }
+        return 42 + x;
+    }
+    function f4b(x) {
+        return [1].map(() => {
+            let lim = 1;
+            for (let k = 0; k < 2; k++) {
+                for (let j = 0; j < lim; j++) { if (j === 3) throw new RangeError("hit"); }
+                lim = 5;
+            }
+            return 1;
+        }).length + x;
+    }
+    let e4a = "NO", e4b = "NO";
+    try { for (let i = 0; i < 3; i++) f4a(i); } catch (e) { e4a = e.name; }
+    try { for (let i = 0; i < 3; i++) f4b(i); } catch (e) { e4b = e.name; }
+    print("r4", e4a, e4b);
+})();
+
+// 5. opt_unbox_i32 in_db must check full-function max_init and dominating reset_here.
+(function() {
+    function f5a(arr) {
+        let x = 0, y = 1073741823, out = "";
+        for (let k = 0; k < 2; k++) {
+            for (let j = 0; j < 2; j++) { if (arr[0]) x = x + 1; }
+            out = ((x + y) % 3) + ":" + ((x + y) % 8);
+            x = 1073741823;
+        }
+        return out;
+    }
+    function f5b(arr, flag) {
+        let x = 1073741823, y = 1073741823;
+        for (let j = 0; j < 2; j++) {
+            if (flag) x = 0;
+            if (arr[0]) x = x + 1;
+        }
+        return ((x + y) % 3) + ":" + ((x + y) % 8);
+    }
+    print("r5", f5a([1]), f5b([1], false));
+})();
+
+// 6. opt_purity_analysis must keep V_NUM_BOOL distinct from V_STR and protect const_prim_map.
+(function() {
+    function h6a(c) { const z = c ? 1 : "ok"; return z.trim(); }
+    function id6(x) {
+        let a = 1; a += 2; a += 3; a += 4; a += 5; a += 6; a += 7; a += 8;
+        if (a === 9999) return 0; if (a === 8888) return 1; if (a === 7777) return 2;
+        return x;
+    }
+    function h6b(x) { const y = id6(x); if (y) { const z = y; return z.trim(); } return ""; }
+    function h6c(x) {
+        const w = { a: 1, b: 2, c: 3, d: 4 };
+        const arr = [{ k: "__proto__" }, { k: "a" }, { k: "b" }, { k: "c" }];
+        const m = arr.map(o => ({ v: w[o.k] }));
+        const e = m[0];
+        if (e) { const y = e.v; if (y) { const z = y; return z.trim(); } }
+        return "" + x;
+    }
+    function h6d() { return (0, "a".trim)(); }
+    function h6e() { return ({}).toString.caller; }
+    function h6f() { return Map.prototype.size; }
+    function h6g() { return JSON.stringify(undefined).trim(); }
+    function h6h(seed) { const vals = ["a", "b"]; return vals[seed].trim(); }
+    function h6i(c) { const a = c ? [1] : null; return a.length; }
+    const fns = [() => h6a(1), () => h6b(1), () => h6c(0), h6d, h6e, h6f, h6g, () => h6h(3), () => h6i(0)];
+    const res = [];
+    for (const fn of fns) {
+        let tag = "NO";
+        try { for (let i = 0; i < 3; i++) fn(); } catch (e) { tag = e.name; }
+        res.push(tag);
+    }
+    print("r6", res.join(","));
+})();
+
+// 7 & 8. opt_purity_analysis IR_TRY_* narrowing unwinds and IR_IF thard labeled break.
+(function() {
+    function f7a(x) { let a = null; try {} catch (e) { a = "ok"; } return a.length + x; }
+    function f7b(x) { let a = null; try { if (!a) throw 1; } catch (e) { return a.x; } return x; }
+    function f7c(x) { let a = "ok"; L: { try { throw 1; } catch (e) { a = null; break L; } } return a.length + x; }
+    function f8(x) { let s = "ok"; L: if (1) { s = null; if (1) break L; return 0; } return s.length + x; }
+    const out = [];
+    for (const fn of [f7a, f7b, f7c, f8]) {
+        let tag = "NO";
+        try { for (let i = 0; i < 3; i++) fn(i); } catch (e) { tag = e.name; }
+        out.push(tag);
+    }
+    print("r78", out.join(","));
+})();
+
+// 9. opt_expr_safe_proj_kind must prove IR_CONST_TBL_GET / IR_CONST_ROW_GET in-bounds.
+(function() {
+    function runRequests(requests, handle) {
+        const responses = [];
+        for (const req of requests) responses.push(handle(req));
+        return { requests: requests.length, responses };
+    }
+    function handle(req) { return { status: 200, body: req.s }; }
+    function f9a(seed) {
+        const vals = ["aa", "bb", "cc", "dd"];
+        const requests = [];
+        for (let i = 0; i < 8; i++) requests.push({ s: vals[(i + seed) % 8] });
+        return runRequests(requests, handle);
+    }
+    function f9b(seed) {
+        const vals = ["aa", "bb", "cc", "dd"];
+        const requests = [];
+        for (let i = 0; i < 8; i++) requests.push({ s: vals[i + seed] });
+        return runRequests(requests, handle);
+    }
+    function f9c(seed) {
+        const rows = [["a", "b"], ["c", "d"]];
+        return rows[seed][0].trim();
+    }
+    let u1 = null, s1 = 0, e1 = "NO";
+    try { for (let j = 0; j < 20; ++j) { u1 = f9a(j); const r = u1.responses[j % u1.requests]; s1 += r.status + r.body.length; } } catch (e) { e1 = e.name; }
+    let u2 = null, s2 = 0, e2 = "NO";
+    try { for (let j = 0; j < 20; ++j) { u2 = f9b(j); const r = u2.responses[j % u2.requests]; s2 += r.status + r.body.length; } } catch (e) { e2 = e.name; }
+    let e3 = "NO";
+    try { for (let j = 0; j < 4; ++j) f9c(j); } catch (e) { e3 = e.name; }
+    print("r9", e1, u1 !== null, s1, e2, u2 !== null, s2, e3);
+})();
+
+// 10. opt_stream_map_json plain-ness, pure predicate/record checks, and post-inline 3B bailout/liveness.
+(function() {
+    function respond(status, payload) { return { status, body: JSON.stringify(payload) }; }
+    function f10a(raw, log, bailObj) {
+        var arr = JSON.parse(raw);
+        var obj = JSON.parse("{}");
+        Object.defineProperty(obj, "v", { get() { log.n++; return 7; } });
+        var mapped = arr.map(x => ({ x: x.a, k: x.b }));
+        var total = mapped.reduce((a, b) => a + b.k, 0);
+        return respond(200, { items: mapped, total, v: obj.v, bail: bailObj });
+    }
+    function f10b(raw, log, bailObj) {
+        var arr = JSON.parse(raw);
+        var obj = JSON.parse("{}");
+        obj = new Proxy({}, { get() { log.n++; return 7; } });
+        var mapped = arr.map(x => ({ x: x.a, k: x.b }));
+        var total = mapped.reduce((a, b) => a + b.k, 0);
+        return respond(200, { items: mapped, total, v: obj.v, bail: bailObj });
+    }
+    function f10c(raw, lim, log, bailObj) {
+        var arr = JSON.parse(raw);
+        var px = new Proxy({}, { get() { log.n++; return 5; } });
+        var visible = arr.filter(x => px.v > 0);
+        var tasks = visible.slice(0, lim).map(x => ({ a: x.a, v: px.v }));
+        return respond(200, { total: visible.length, returned: tasks.length, tasks, bail: bailObj });
+    }
+    function f10d() {
+        const tasks0 = [{ id: "t1", done: false }, { id: "t2", done: true }];
+        let visible = null;
+        const out = [];
+        for (let i = 0; i < 2; i++) {
+            if (i === 1) out.push("prev:" + (visible ? visible.length : "null"));
+            visible = tasks0.filter(t => !t.done);
+            const tasks = visible.slice(0, 1).map(t => ({ id: t.id }));
+            out.push(respond(200, { total: visible.length, returned: tasks.length, tasks }).body);
+        }
+        return out.join("|");
+    }
+    const l1 = { n: 0 }, l2 = { n: 0 }, l3 = { n: 0 };
+    const bail = { toJSON() { return 9; } };
+    const r1 = f10a('[{"a":1,"b":2},{"a":3,"b":4}]', l1, bail);
+    const r2 = f10b('[{"a":1,"b":2},{"a":3,"b":4}]', l2, bail);
+    const r3 = f10c('[{"a":1},{"a":2}]', 2, l3, bail);
+    print("r10", r1.body, l1.n, r2.body, l2.n, r3.body, l3.n, f10d());
+})();
+
+// 11. codegen Pattern 4b / Pattern 6 must preserve -0 on negative even dividend % M.
+(function() {
+    function f11() {
+        let x = -1, y = -1;
+        return (1 / ((x + y) % 2)) + " " + (1 / ((x + -1) % 2)) + " " + (1 / (((x + y) % 2) + 0));
+    }
+    print("r11", f11());
+})();
+""",
+        False,
+    ),
 ]
 
 
