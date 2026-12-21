@@ -6,6 +6,15 @@ Scriptw is written in [Goose](https://github.com/mewhhaha/goose-to-wasm). It emi
 
 ## Benchmarks
 
+### Preview 11 · 2026-12-21
+
+With interprocedural purity & termination analysis, dynamic-safe Tier 1 demand optimization (Record SROA, `!s.trim()` non-whitespace probes, algebraic UTF-16 `.length` projection for `JSON.stringify` and string builders, WTF-8-safe literal `[...].join("")` lowering, and zero-alloc `filter().length`), live-traffic intrinsics (`String.prototype.charCodeAt`, `Math.imul`), and guarded Tier 2 / Tier 2.5 demand slicing & periodic quotient folding on **wtime v0.18.20**:
+
+- **Dynamic live traffic (no batch slicing, 12 paired rounds on Linux x64 CPU 14):** On full-payload escape across all six edge handlers (hashing every response's status, headers, and body across all 32–64 requests), preview 11 ran **2.81× faster in hardware cycles** (**64.5% fewer cycles**, **61.5% fewer retired instructions**, **2.69× faster** in process CPU time; range **2.32×–3.63×**) than preview 10. On a dynamic Tier 1 demand workload (all requests executed, no index slicing), preview 11 ran **1.91× faster in hardware cycles** (**42.2% fewer instructions**).
+- **Closed warm-edge batch (5,000 batches/launch, 16 paired rounds on Linux x64 CPU 14):** When intermediate iterations do not escape and modular periodicity holds, preview 11 ran **217.0× faster in hardware cycles** (**99.54% fewer cycles**, **402.3× fewer retired instructions**, **29.3× faster** in process CPU time including startup/exit; range **63.8×** on stateful `Map` middleware to **483.9×** on query) than preview 10 — **2,271× faster** in cycles than preview 9.
+
+Every timed execution matched Node 26 stdout byte for byte. [Preview 11 measurements](https://github.com/mewhhaha/scriptw/releases/tag/v0.2.0-preview.11)
+
 ### Preview 10 · 2026-12-21
 
 With Direct-TLAB streaming, alloc-time GC block indexing, scalarized short arrays, `i32` local unboxing, flat JSON/query views, and SWAR string/URI fast paths, preview 10 ran the six warm edge apps **10.46× faster in hardware cycles** (**90.4% fewer cycles**, **89.2% fewer retired instructions**, **9.35× faster** in process CPU time) than preview 9 on **wtime v0.18.20**. Per-app cycle speedups ranged from **4.56×** (router) to **61.95×** (HTML), with geometric mean batch latency dropping from **39.7 µs** to **4.0 µs**.
