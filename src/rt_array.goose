@@ -232,9 +232,7 @@ fn emit_array_helpers(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_i32_const(b, PDF_ACCESSOR); w_i32_ne(b); w_br_if(b, 0);
         w_local_get(b, 5); w_i64_load(b, 16); w_local_set(b, 7);
         w_intrinsic_guard(b, rt, 7, 4, BI_SPECIES);
-        // Verified unmodified intrinsic Array species: allocate directly without property lookups.
-        w_local_get(b, 1); w_f64_const(b, 268435455.0); w_f64_gt(b);
-        w_if(b, WT_VOID); w_i32_const(b, 3); w_push_static_str(b, wm, rt, m, "Invalid array length"); w_call(b, rt.fn_throw_err); w_end(b);
+        // A uint32 round trip below validates the full Array length range.
         w_local_get(b, 1); w_f64_const(b, 0.0); w_f64_eq(b);
         w_if(b, WT_VOID);
             w_i32_const(b, 0); w_call(b, rt.fn_new_arr); w_i32_const(b, 0); w_return(b);
@@ -306,8 +304,7 @@ fn emit_array_helpers(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_call(b, rt.fn_new); w_local_set(b, 8);
         w_local_get(b, 2); w_global_set(b, rt.g_arg_sp);
     w_else(b);
-        w_local_get(b, 1); w_f64_const(b, 268435455.0); w_f64_gt(b);
-        w_if(b, WT_VOID); w_i32_const(b, 3); w_push_static_str(b, wm, rt, m, "Invalid array length"); w_call(b, rt.fn_throw_err); w_end(b);
+        // The Array constructor validates the length and uses sparse storage.
         w_local_get(b, 1); w_f64_const(b, 0.0); w_f64_eq(b);
         w_if(b, WT_I64);
             w_i32_const(b, 0); w_call(b, rt.fn_new_arr);
@@ -329,7 +326,14 @@ fn w_array_species(b: u8[>..]&, rt: const RtPlan&) {
 }
 
 fn w_array_result_item(b: u8[>..]&, rt: const RtPlan&, index: i64, val: i64) {
+    // A distant index on a fresh sparse result must not grow the dense
+    // buffer across the gap. Define an own property just as for custom species.
     w_local_get(b, 12);
+    w_if(b, WT_I32); w_i32_const(b, 1);
+    w_else(b);
+        w_local_get(b, index); w_local_get(b, 19); w_i32_wrap_i64(b); w_i32_load(b, 24);
+        w_i32_const(b, 4096); w_i32_add(b); w_i32_ge_u(b);
+    w_end(b);
     w_if(b, WT_VOID);
         w_local_get(b, 19); w_local_get(b, index); w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64);
         w_local_get(b, val); w_call(b, rt.fn_create_data); w_drop(b);

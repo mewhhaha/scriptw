@@ -39,6 +39,7 @@ struct Binding {
     captured: bool = false,
     is_const: bool = false,
     is_tdz: bool = false,
+    scope_local: bool = false,
     is_global: bool = false,
 }
 
@@ -97,7 +98,13 @@ struct WithRef {
     upval: i64 = -1,
 }
 
+struct ScopeBindings {
+    first: i64 = 0,
+    count: i64 = 0,
+}
+
 root struct Res {
+    stmt_bindings: ScopeBindings[>..] = [],
     eval_bindings: i64[>..] = [],
     hidden: ScopeEntry[>..<] = [],
     restricted_global: bool = false,
@@ -287,7 +294,7 @@ recursive fn res_bind_pat(r: Res&, a: const Ast&, pid: i64, kind: i64, func_id: 
         }
         let is_global = func_id == 0 && kind == BK_VAR && !a.is_module;
         let is_const = kind == BK_CONST;
-        let is_tdz = kind == BK_LET || kind == BK_CONST || kind == BK_CLASS;
+        let is_tdz = kind == BK_LET || kind == BK_CONST || kind == BK_CLASS || kind == BK_CATCH;
         let bid = res_add_binding(r, p.a, kind, func_id, is_const, is_tdz, is_global);
         res_push_scope_binding(r, p.a, bid, depth, func_id);
         r.pat_binding[pid] = bid;
@@ -583,7 +590,7 @@ recursive fn res_func(r: Res&, a: const Ast&, ast_fid: i64, parent_func: i64) {
                 }
                 res_eval_declarations(r, a, fid, before);
             }
-            res_stmt_list(r, a, blk.a, blk.b, fid, body_depth);
+            res_stmt_list(r, a, blk.a, blk.b, fid, body_depth, -1);
         } else {
             res_hoist_stmt(r, a, f.body_stmt, fid, body_depth);
             res_stmt(r, a, f.body_stmt, fid, body_depth);
@@ -896,9 +903,18 @@ fn res_declare_list(r: Res&, a: const Ast&, start: i64, count: i64, func_id: i64
     }
 }
 
-recursive fn res_stmt_list(r: Res&, a: const Ast&, start: i64, count: i64, func_id: i64, depth: i64) {
+// Record just the declarations made before resolving any initializers
+// or child statements. Each entry into this scope creates fresh bindings.
+fn res_scope_bindings(r: Res&, sid: i64, first: i64) {
+    let count = r.bindings.len - first;
+    r.stmt_bindings[sid] = ScopeBindings { first: first, count: count };
+    for i in count { r.bindings[first + i].scope_local = true; }
+}
+
+recursive fn res_stmt_list(r: Res&, a: const Ast&, start: i64, count: i64, func_id: i64, depth: i64, sid: i64) {
     let first = r.bindings.len;
     res_declare_list(r, a, start, count, func_id, depth);
+    if sid >= 0 { res_scope_bindings(r, sid, first); }
     if r.funcs[func_id].script_source && r.funcs[func_id].body_depth == depth {
         // Script lexical declarations persist across host script entries,
         // separately from properties of the global object.
@@ -948,7 +964,7 @@ recursive fn res_stmt(r: Res&, a: const Ast&, sid: i64, func_id: i64, depth: i64
         let mark = r.env_stack.len;
         // An empty parent still introduces a lexical boundary. The
         // stack length only measures bindings to pop on the way out.
-        res_stmt_list(r, a, s.a, s.b, func_id, depth + 1);
+        res_stmt_list(r, a, s.a, s.b, func_id, depth + 1, sid);
         res_leave_scope(r, mark);
     } else if s.kind == STMT_EXPR || s.kind == STMT_RETURN || s.kind == STMT_THROW {
         if s.a >= 0 { res_expr(r, a, s.a, func_id); }
@@ -980,9 +996,11 @@ recursive fn res_stmt(r: Res&, a: const Ast&, sid: i64, func_id: i64, depth: i64
                 let init_s = a.stmts[s.a];
                 if init_s.kind == STMT_VAR && (init_s.flags == VK_LET || init_s.flags == VK_CONST) {
                     let bk = if init_s.flags == VK_CONST { BK_CONST } else { BK_LET };
+                    let first = r.bindings.len;
                     for j in init_s.b {
                         res_bind_pat(r, a, a.var_decls[init_s.a + j].pat, bk, func_id, nd, false);
                     }
+                    res_scope_bindings(r, sid, first);
                 }
                 res_stmt(r, a, s.a, func_id, nd);
             }
@@ -997,7 +1015,9 @@ recursive fn res_stmt(r: Res&, a: const Ast&, sid: i64, func_id: i64, depth: i64
         let vk = s.flags & 3;
         if vk == VK_LET || vk == VK_CONST {
             let bk = if vk == VK_CONST { BK_CONST } else { BK_LET };
+            let first = r.bindings.len;
             res_bind_pat(r, a, s.a, bk, func_id, nd, false);
+            res_scope_bindings(r, sid, first);
             res_pat_defaults_and_assign(r, a, s.a, func_id, false);
         } else if vk == VK_VAR {
             if s.d >= 0 { res_expr(r, a, s.d, func_id); }
@@ -1013,10 +1033,12 @@ recursive fn res_stmt(r: Res&, a: const Ast&, sid: i64, func_id: i64, depth: i64
         let mark = r.env_stack.len;
         let nd = depth + 1;
         // All cases share a lexical scope, including the selectors.
+        let first = r.bindings.len;
         for i in s.c {
             let cs = a.cases[s.b + i];
             res_declare_list(r, a, cs.stmts_start, cs.stmts_len, func_id, nd);
         }
+        res_scope_bindings(r, sid, first);
         for i in s.c {
             let cs = a.cases[s.b + i];
             if cs.test_expr >= 0 { res_expr(r, a, cs.test_expr, func_id); }
@@ -1029,7 +1051,9 @@ recursive fn res_stmt(r: Res&, a: const Ast&, sid: i64, func_id: i64, depth: i64
             let mark = r.env_stack.len;
             let nd = depth + 1;
             if s.b >= 0 {
+                let first = r.bindings.len;
                 res_bind_pat(r, a, s.b, BK_CATCH, func_id, nd, false);
+                res_scope_bindings(r, sid, first);
                 res_pat_defaults_and_assign(r, a, s.b, func_id, false);
             }
             res_stmt(r, a, s.c, func_id, nd);
@@ -1068,6 +1092,7 @@ fn resolve_program(a: const Ast&, r: Res&) {
     r.expr_with.resize(a.exprs.len, WithPath {});
     r.pat_with.resize(a.pats.len, WithPath {});
     r.stmt_with.resize(a.stmts.len, -1);
+    r.stmt_bindings.resize(a.stmts.len, ScopeBindings {});
     r.expr_binding.resize(a.exprs.len, -1);
     r.expr_upval.resize(a.exprs.len, -1);
     r.pat_binding.resize(a.pats.len, -1);
@@ -1092,7 +1117,7 @@ fn resolve_program(a: const Ast&, r: Res&) {
     for i in a.root_len {
         res_hoist_stmt(r, a, a.ids[a.root_start + i], 0, 0);
     }
-    res_stmt_list(r, a, a.root_start, a.root_len, 0, 0);
+    res_stmt_list(r, a, a.root_start, a.root_len, 0, 0, -1);
     if a.eval_callbacks >= 0 { res_source_variants(r, a, a.exprs[a.eval_callbacks], 0); }
 
     // Module lexical environments are siblings, never nested in the entry module.

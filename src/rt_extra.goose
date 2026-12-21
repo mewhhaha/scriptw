@@ -1359,6 +1359,24 @@ fn json_save_child(b: u8[>..]&, rt: const RtPlan&, array: bool) {
     w_end(b);
 }
 
+// Both JSON.parse dispatch paths have already built the root value.
+// Reject extra tokens here without re-entering the parser.
+fn json_check_end(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, input: i64, len: i64, pos: i64, ch: i64) {
+    w_i32_const(b, MEM_JSON_CURSOR); w_i32_load(b, 0); w_local_set(b, pos);
+    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+        w_local_get(b, pos); w_local_get(b, len); w_i32_ge_u(b); w_br_if(b, 1);
+        w_local_get(b, input); w_local_get(b, pos); w_i32_add(b); w_i32_load8_u(b, 8); w_local_tee(b, ch);
+        w_i32_const(b, 32); w_i32_eq(b);
+        w_local_get(b, ch); w_i32_const(b, 9); w_i32_sub(b); w_i32_const(b, 1); w_i32_le_u(b); w_i32_or(b);
+        w_local_get(b, ch); w_i32_const(b, 13); w_i32_eq(b); w_i32_or(b);
+        w_i32_eqz(b); w_if(b, WT_VOID);
+            w_i32_const(b, 4); w_push_static_str(b, wm, rt, m, "Unexpected non-whitespace character after JSON data");
+            w_call(b, rt.fn_throw_err);
+        w_end(b);
+        big_step(b, pos, 1); w_br(b, 0);
+    w_end(b); w_end(b);
+}
+
 fn json_syntax_error(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_i32_const(b, 4); w_push_static_str(b, wm, rt, m, "Invalid JSON token"); w_call(b, rt.fn_throw_err);
 }

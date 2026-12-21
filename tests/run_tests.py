@@ -39,6 +39,114 @@ DIFF_TESTS: list[tuple[str, str, bool]] = [
         False,
     ),
     (
+        "is_array_revoked_callable_proxy",
+        """
+        for (const target of [() => {}, {}, []]) {
+            const {proxy, revoke} = Proxy.revocable(target, {});
+            const outer = new Proxy(proxy, {});
+            print(Array.isArray(proxy));
+            revoke();
+            for (const value of [proxy, outer]) {
+                try { print(Array.isArray(value)); } catch (e) { print(e.name); }
+            }
+        }
+        """,
+        False,
+    ),
+    (
+        "json_parse_trailing_tokens",
+        r"""
+        for (const suffix of ["", " \t\r\n", " x", "\v", "[]", "\0"]) {
+            try { print(JSON.parse("[1]" + suffix)[0]); } catch (e) { print(e.name); }
+        }
+        print(JSON.parse("42"));
+        """,
+        False,
+    ),
+    (
+        "lexical_scope_reentry_tdz",
+        """
+        function read() {
+            for (let i = 0; i < 2; i++) {
+                if (i) return x;
+                let x = 7;
+            }
+        }
+        try { print(read()); } catch (e) { print(e.name); }
+        const saved = [];
+        outer: for (let i = 0; i < 3; i++) {
+            try {
+                label: {
+                    if (i === 2) break label;
+                    if (i === 1) print(typeof x);
+                    const x = i;
+                    continue outer;
+                }
+            } catch (e) { print(e.name); }
+            finally {
+                function capture() { return y; }
+                saved.push(capture);
+                let y = i;
+            }
+        }
+        print(saved.map(f => f()).join());
+        for (let i = 0; i < 3; i++) {
+            try {
+                switch (i) {
+                    case 0: let v = 1; continue;
+                    case 1: print(v); break;
+                    case v: break;
+                }
+            } catch (e) { print(e.name); }
+        }
+        for (let i = 0; i < 2; i++) {
+            try { for (let x = i && x; false;) {} } catch (e) { print(e.name); }
+        }
+        try {
+            for (const [a = b, b] of [[1, 2], []]) print(a, b);
+        } catch (e) { print(e.name); }
+        """,
+        False,
+    ),
+    (
+        "catch_destructuring_tdz",
+        """
+        for (const obj of [{a: 1}, {}]) {
+            try {
+                try { throw obj; } catch ({a = b, b = 2}) { print(a, b); }
+                finally { print("finally"); }
+            } catch (e) { print(e.name); }
+        }
+        try {
+            try { throw []; } catch ([a = a]) { print(a); }
+        } catch (e) { print(e.name); }
+        try { throw {}; } catch ({a = 3, b = a}) { print(b); }
+        """,
+        False,
+    ),
+    (
+        "sparse_array_species_length",
+        """
+        for (const size of [268435456, 4294967295]) {
+            const a = Array(size);
+            a[0] = 1;
+            try { a.map(() => { throw "map"; }); } catch (e) { print(e.name || e); }
+            a.constructor = undefined;
+            try { a.map(() => { throw "fallback"; }); } catch (e) { print(e.name || e); }
+            Object.defineProperty(a, 0, {get() { throw "slice"; }});
+            try { a.slice(); } catch (e) { print(e.name || e); }
+        }
+        const huge = {length: 4294967296, get 0() { throw "unexpected"; }};
+        try { Array.prototype.map.call(huge, x => x); } catch (e) { print(e.name || e); }
+        try { Array.prototype.slice.call(huge); } catch (e) { print(e.name || e); }
+        const sparse = Array(65537);
+        sparse[65536] = 42;
+        const copy = sparse.map(x => x);
+        print(copy.length, 0 in copy, copy[65536]);
+        """,
+        False,
+    ),
+    (
         "symbol_coercion_and_observable_order",
         r"""
         const sym = Symbol("value");

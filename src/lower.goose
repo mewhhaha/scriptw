@@ -53,8 +53,6 @@ root struct Lowerer {
     pending_funcs: i64[>..] = [],
     func_lowered: bool[>..] = [],
     // For each AST class: super_ctor local in enclosing scope, plus ctor IrFunc ID.
-    // Scratch for `for (let)` captured binding slots.
-    for_let_slots: i64[>..<] = [],
     // Scratch for jump target recording across finally.
     fin_jumps: FinallyJump[>..] = [],
     // Track whether global `print` or `console` was ever declared/assigned so we know when direct fast path is safe.
@@ -2614,21 +2612,29 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
     ir_emit(ir, IR_UNDEF, 0, 0, 0);
 }
 
-// Collect captured `let` binding slots inside a pattern (for per-iteration `for (let)` cell cloning).
-recursive fn low_collect_captured_pat(lc: Lowerer&, a: const Ast&, r: const Res&, pid: i64) {
-    if pid < 0 { return; }
-    let p = a.pats[pid];
-    if p.kind == PAT_IDENT {
-        let bid = r.pat_binding[pid];
-        if bid >= 0 && r.bindings[bid].captured {
-            lc.for_let_slots.push(r.bindings[bid].slot);
-        }
-    } else if p.kind == PAT_ASSIGN || p.kind == PAT_REST {
-        low_collect_captured_pat(lc, a, r, p.a);
-    } else if p.kind == PAT_ARRAY {
-        for i in p.b { low_collect_captured_pat(lc, a, r, a.ids[p.a + i]); }
-    } else if p.kind == PAT_OBJECT {
-        for i in p.b { low_collect_captured_pat(lc, a, r, a.pat_props[p.a + i].pat); }
+// Allocate captured cells before hoisting any functions that close over
+// them. Uncaptured bindings reuse their slot but lose the previous value.
+fn low_enter_scope(ir: IrModule&, r: const Res&, sid: i64) {
+    let scope = r.stmt_bindings[sid];
+    for i in scope.count {
+        let binding = r.bindings[scope.first + i];
+        if binding.is_tdz { ir_emit(ir, IR_TDZ_VAL, 0, 0, 0); }
+        else { ir_emit(ir, IR_UNDEF, 0, 0, 0); }
+        if binding.captured { ir_emit(ir, IR_CELL_NEW, 0, 0, 0); }
+        ir_emit(ir, IR_LOCAL_SET, binding.slot, 0, 0);
+    }
+}
+
+// A classic for loop copies the previous iteration's let values, unlike
+// for-in and for-of which initialize a fresh pattern from each item.
+fn low_clone_loop_cells(ir: IrModule&, r: const Res&, sid: i64) {
+    let scope = r.stmt_bindings[sid];
+    for i in scope.count {
+        let binding = r.bindings[scope.first + i];
+        if binding.kind != BK_LET || !binding.captured { continue; }
+        ir_emit(ir, IR_CELL_GET, binding.slot, 0, 0);
+        ir_emit(ir, IR_CELL_NEW, 0, 0, 0);
+        ir_emit(ir, IR_LOCAL_SET, binding.slot, 0, 0);
     }
 }
 
@@ -2803,6 +2809,7 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         return;
     }
     if s.kind == STMT_BLOCK {
+        low_enter_scope(ir, r, sid);
         low_statement_list(lc, m, a, r, ir, ctx, s.a, s.b);
         return;
     }
@@ -2927,32 +2934,19 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
     if s.kind == STMT_FOR {
         let hint = if s.a >= 0 && (s.flags & SF_INIT_EXPR) == 0 { a.stmts[s.a].resource } else { 0 };
         let scope = low_open_resources(lc, ir, ctx, hint);
-        let cap_mark = lc.for_let_slots.len;
+        low_enter_scope(ir, r, sid);
         if s.a >= 0 {
             if (s.flags & SF_INIT_EXPR) != 0 {
                 low_expr(lc, m, a, r, ir, ctx, s.a);
                 ir_emit(ir, IR_POP, 0, 0, 0);
             } else {
-                let init_s = a.stmts[s.a];
                 low_stmt(lc, m, a, r, ir, ctx, s.a);
-                if init_s.kind == STMT_VAR && init_s.flags == VK_LET {
-                    for j in init_s.b {
-                        low_collect_captured_pat(lc, a, r, a.var_decls[init_s.a + j].pat);
-                    }
-                }
             }
         }
         // Create the first iteration's cells before the first test.
         // Subsequent copies occur before the update expression so its
         // bindings are shared with the following test and body.
-        var ci = cap_mark;
-        while ci < lc.for_let_slots.len {
-            let slot = lc.for_let_slots[ci];
-            ir_emit(ir, IR_CELL_GET, slot, 0, 0);
-            ir_emit(ir, IR_CELL_NEW, 0, 0, 0);
-            ir_emit(ir, IR_LOCAL_SET, slot, 0, 0);
-            ci += 1;
-        }
+        low_clone_loop_cells(ir, r, sid);
         ir_emit(ir, IR_BLOCK, 0, 0, 0);
         ctx.ctrl_depth += 1;
         let brk_d = ctx.ctrl_depth;
@@ -2978,14 +2972,7 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         ir_emit(ir, IR_END, 0, 0, 0);
         ctx.ctrl_depth -= 1;
         // Clone cells again before update so closures captured in body keep body's value.
-        ci = cap_mark;
-        while ci < lc.for_let_slots.len {
-            let slot = lc.for_let_slots[ci];
-            ir_emit(ir, IR_CELL_GET, slot, 0, 0);
-            ir_emit(ir, IR_CELL_NEW, 0, 0, 0);
-            ir_emit(ir, IR_LOCAL_SET, slot, 0, 0);
-            ci += 1;
-        }
+        low_clone_loop_cells(ir, r, sid);
         if s.c >= 0 {
             low_expr(lc, m, a, r, ir, ctx, s.c);
             ir_emit(ir, IR_POP, 0, 0, 0);
@@ -2996,10 +2983,10 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         ir_emit(ir, IR_END, 0, 0, 0);
         ctx.ctrl_depth -= 1;
         low_close_resources(lc, ir, ctx, scope);
-        lc.for_let_slots.resize(cap_mark, 0);
         return;
     }
     if s.kind == STMT_FOR_IN || s.kind == STMT_FOR_OF {
+        low_enter_scope(ir, r, sid);
         let is_async_loop = (s.flags & SF_AWAIT) != 0;
         let source = low_alloc_temp(ctx);
         let cursor = low_alloc_temp(ctx);
@@ -3029,12 +3016,6 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
             ir_emit(ir, IR_LOCAL_SET, fast, 0, 0);
         }
 
-        let vk = s.flags & 3;
-        let cap_mark = lc.for_let_slots.len;
-        if vk == VK_LET || vk == VK_CONST {
-            low_collect_captured_pat(lc, a, r, s.a);
-        }
-
         ir_emit(ir, IR_BLOCK, 0, 0, 0);
         ctx.ctrl_depth += 1;
         let brk_d = ctx.ctrl_depth;
@@ -3060,13 +3041,11 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         }
         ir_emit(ir, IR_BR_IF, ctx.ctrl_depth - brk_d, 0, 0);
 
-        // Fresh capture cells for per-iteration lexical bindings.
-        var ci = cap_mark;
-        while ci < lc.for_let_slots.len {
-            ir_emit(ir, IR_UNDEF, 0, 0, 0);
-            ir_emit(ir, IR_CELL_NEW, 0, 0, 0);
-            ir_emit(ir, IR_LOCAL_SET, lc.for_let_slots[ci], 0, 0);
-            ci += 1;
+        // Destructuring defaults can observe a later uninitialized name.
+        // A simple uncaptured identifier is overwritten before any read.
+        let bindings = r.stmt_bindings[sid];
+        if bindings.count > 0 && (a.pats[s.a].kind != PAT_IDENT || r.bindings[bindings.first].captured) {
+            low_enter_scope(ir, r, sid);
         }
 
         ir_emit(ir, IR_LOCAL_GET, state, 0, 0);
@@ -3102,7 +3081,7 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         let base = low_pattern_reference(lc, m, a, r, ir, ctx, s.a);
         ir_emit(ir, IR_LOCAL_GET, item, 0, 0);
         if s.resource != 0 { ir_emit(ir, IR_RESOURCE_ADD, s.resource, 0, 0); }
-        low_put_pattern(lc, m, a, r, ir, ctx, s.a, vk != VK_NONE, base);
+        low_put_pattern(lc, m, a, r, ir, ctx, s.a, (s.flags & 3) != VK_NONE, base);
         low_stmt(lc, m, a, r, ir, ctx, s.c);
         low_close_resources(lc, ir, ctx, scope);
         if s.kind == STMT_FOR_OF {
@@ -3134,7 +3113,6 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         ctx.ctrl_depth -= 1;
         ir_emit(ir, IR_END, 0, 0, 0);
         ctx.ctrl_depth -= 1;
-        lc.for_let_slots.resize(cap_mark, 0);
         return;
     }
     if s.kind == STMT_SWITCH {
@@ -3143,6 +3121,7 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         let match_tmp = low_alloc_temp(ctx);
         low_expr(lc, m, a, r, ir, ctx, s.a);
         ir_emit(ir, IR_LOCAL_SET, disc_tmp, 0, 0);
+        low_enter_scope(ir, r, sid);
         var def_idx: i64 = s.c; // default = past end if no default clause
         for i in s.c {
             let cs = a.cases[s.b + i];
@@ -3232,6 +3211,7 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
             ir_emit(ir, IR_TRY_CATCH, 0, 0, 0);
             ctx.ctrl_depth -= 2;
             if s.b >= 0 {
+                low_enter_scope(ir, r, sid);
                 ir_emit(ir, IR_LOCAL_GET, catch_tmp, 0, 0);
                 low_pat_assign(lc, m, a, r, ir, ctx, s.b, true);
             }
@@ -3276,6 +3256,7 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
             ir_emit(ir, IR_TRY_CATCH, 0, 0, 0);
             ctx.ctrl_depth -= 2;
             if s.b >= 0 {
+                low_enter_scope(ir, r, sid);
                 ir_emit(ir, IR_LOCAL_GET, inner_catch, 0, 0);
                 low_pat_assign(lc, m, a, r, ir, ctx, s.b, true);
             }
@@ -3404,7 +3385,7 @@ fn low_init_func_bindings(ir: IrModule&, r: const Res&, func_id: i64) {
             ir_emit(ir, IR_GLOBAL_DECL, b.atom, 0, 0);
             continue;
         }
-        if b.kind == BK_PRIVATE || b.kind == BK_INITIALIZER { continue; }
+        if b.scope_local || b.kind == BK_PRIVATE || b.kind == BK_INITIALIZER { continue; }
         if b.kind == BK_THIS {
             if b.captured {
                 ir_emit(ir, IR_THIS, 0, 0, 0);

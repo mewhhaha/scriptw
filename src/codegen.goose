@@ -309,7 +309,7 @@ fn cg_inline_to_bool(b: u8[>..]&, rt: const RtPlan&, T0: i64, F0: i64, invert: b
 // Register-only fast dispatch for verified unbound same-realm intrinsics
 // inside small-arity call adapters, avoiding arg_window, arg_stack spills,
 // fn_call, and fn_call_builtin. Any guard miss falls through cleanly.
-fn cg_adapter_fast_builtins(b: u8[>..]&, rt: const RtPlan&, argc: i64, sp: i64) {
+fn cg_adapter_fast_builtins(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, argc: i64, sp: i64) {
     if rt.fn_call_builtin < 0 { return; }
     let p1 = sp + 1;
     let p2 = sp + 2;
@@ -482,7 +482,8 @@ fn cg_adapter_fast_builtins(b: u8[>..]&, rt: const RtPlan&, argc: i64, sp: i64) 
                     w_local_get(b, 2); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, OK_ARR); w_i32_ne(b); w_br_if(b, 2);
                     cg_primitive(b, rt, JS_TRUE); w_return(b);
                 w_end(b);
-                w_has_tag_local(b, 2, TAG_OBJ);
+                // Callable proxies also require the ordinary revocation check.
+                w_is_objlike_local(b, 2);
                 w_if(b, WT_VOID);
                     w_local_get(b, 2); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, OK_PROXY); w_i32_eq(b); w_br_if(b, 2);
                 w_end(b);
@@ -543,19 +544,8 @@ fn cg_adapter_fast_builtins(b: u8[>..]&, rt: const RtPlan&, argc: i64, sp: i64) 
                     w_i32_const(b, MEM_JSON_CURSOR); w_i64_const(b, 0); w_i64_store(b, 16);
                     w_local_get(b, p1); w_i32_const(b, MEM_JSON_CURSOR); w_i32_const(b, 0);
                     w_call(b, rt.fn_json_parse_inner); w_local_set(b, v0);
-                    w_i32_const(b, MEM_JSON_CURSOR); w_i32_load(b, 0); w_local_set(b, p4);
-                    w_block(b, WT_VOID); w_loop(b, WT_VOID);
-                        w_local_get(b, p4); w_local_get(b, p3); w_i32_ge_u(b); w_br_if(b, 1);
-                        w_local_get(b, p1); w_local_get(b, p4); w_i32_add(b); w_i32_load8_u(b, 8); w_local_tee(b, p5);
-                        w_i32_const(b, 32); w_i32_eq(b);
-                        w_local_get(b, p5); w_i32_const(b, 9); w_i32_eq(b); w_i32_or(b);
-                        w_local_get(b, p5); w_i32_const(b, 10); w_i32_eq(b); w_i32_or(b);
-                        w_local_get(b, p5); w_i32_const(b, 13); w_i32_eq(b); w_i32_or(b);
-                        w_i32_eqz(b); w_br_if(b, 1);
-                        w_local_get(b, p4); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, p4); w_br(b, 0);
-                    w_end(b); w_end(b);
+                    json_check_end(b, wm, rt, m, p1, p3, p4, p5);
                     w_i32_const(b, MEM_JSON_CURSOR); w_i64_const(b, 0); w_i64_store(b, 16);
-                    w_local_get(b, p4); w_local_get(b, p3); w_i32_lt_u(b); w_br_if(b, 1);
                     w_local_get(b, v0); w_return(b);
                 w_end(b);
             }
@@ -644,7 +634,7 @@ fn cg_adapter_fast_builtins(b: u8[>..]&, rt: const RtPlan&, argc: i64, sp: i64) 
 // The operands of a generic call are already in parameter order.
 // Share the spill and restore sequence for repeated small arities.
 // Abrupt exits unwind to the same enclosing JS stack restore as inline calls.
-fn cg_call_adapter(wm: WasmModule&, rt: const RtPlan&, argc: i64, mode: i64) -> i64 {
+fn cg_call_adapter(wm: WasmModule&, rt: RtPlan&, m: Model&, argc: i64, mode: i64) -> i64 {
     let params: u8[6] = [WT_I64, WT_I64, WT_I64, WT_I64, WT_I64, WT_I64];
     let result: u8[1] = [WT_I64];
     let ty = wm_add_type(wm, params[0..argc+2], result[..]);
@@ -653,7 +643,7 @@ fn cg_call_adapter(wm: WasmModule&, rt: const RtPlan&, argc: i64, mode: i64) -> 
     let fast_bi = mode == 0 && argc <= 2 && rt.fn_call_builtin >= 0;
     var b: u8[>..] = [];
     if fast_bi {
-        cg_adapter_fast_builtins(b, rt, argc, sp);
+        cg_adapter_fast_builtins(b, wm, rt, m, argc, sp);
     } else if mode == CALL_LINK {
         // The record is already in its final location. A cache hit
         // advances the tail without storing a second copy in a vector.
@@ -4175,9 +4165,9 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
                     if rt.g_u8_keys < 0 { rt.g_u8_keys = wm_add_global_i32(wm, true, 0); }
                 }
             } else if op.c == CALL_LINK {
-                if rt.fn_batch_append < 0 { rt.fn_batch_append = cg_call_adapter(wm, rt, 1, CALL_LINK); }
+                if rt.fn_batch_append < 0 { rt.fn_batch_append = cg_call_adapter(wm, rt, m, 1, CALL_LINK); }
             } else if op.c == CALL_PUSH {
-                if rt.fn_checked_push < 0 { rt.fn_checked_push = cg_call_adapter(wm, rt, 1, CALL_PUSH); }
+                if rt.fn_checked_push < 0 { rt.fn_checked_push = cg_call_adapter(wm, rt, m, 1, CALL_PUSH); }
             } else if op.a <= 4 && op.c != CALL_STRINGIFY { calls[op.a] += 1; }
         }
     }
@@ -4208,10 +4198,10 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
         rt.g_push_offset = wm_add_global_i32(wm, true, 0);
         rt.fn_get_push = wm_reserve_func(wm, rt.ty_i64_i64);
     }
-    if ir.guard_stringify { rt.fn_checked_stringify = cg_call_adapter(wm, rt, 1, CALL_STRINGIFY); }
+    if ir.guard_stringify { rt.fn_checked_stringify = cg_call_adapter(wm, rt, m, 1, CALL_STRINGIFY); }
     for argc in 5 {
         var adapter: i64 = -1;
-        if calls[argc] >= 3 || (argc <= 2 && calls[argc] >= 1) || (argc == 1 && (ir.projections.len > 0 || rt.fn_encode_buffer >= 0)) { adapter = cg_call_adapter(wm, rt, argc, 0); }
+        if calls[argc] >= 3 || (argc <= 2 && calls[argc] >= 1) || (argc == 1 && (ir.projections.len > 0 || rt.fn_encode_buffer >= 0)) { adapter = cg_call_adapter(wm, rt, m, argc, 0); }
         rt.call_adapters.push(adapter);
     }
 

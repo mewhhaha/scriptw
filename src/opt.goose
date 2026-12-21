@@ -2047,150 +2047,76 @@ fn opt_receiver_layouts(ir: IrModule&, f: IrFunc, origins: const i64[:]) {
     }
 }
 
-// Remove IR_CHECK_TDZ immediately following IR_LOCAL_GET when every path
-// from function entry to that read has executed a non-TDZ store to the
-// local without an intervening IR_TDZ_VAL reset.
+// Only use stores that dominate a checked local read. A store in an
+// enclosing arm is visible in its children, never across an arm boundary.
+// Discard facts on exit instead of copying every local at every branch.
 fn opt_strip_tdz(ir: IrModule&) {
+    var indices: i64[>..] = [];
     var last_reset: i64[>..] = [];
-    var init: bool[>..] = [];
-    var ctrl_kind: i64[>..] = [];
-    var ctrl_has_else: bool[>..] = [];
-    var ctrl_catch: i64[>..] = [];
-    var ctrl_entry: bool[>..] = [];
-    var ctrl_then: bool[>..] = [];
-
-    for fid in ir.funcs.len {
-        let f = ir.funcs[fid];
-        let n = f.local_count;
-        if f.ops_len == 0 || n == 0 || (f.flags & (FN_GEN | FN_ASYNC | FN_EVAL | FN_SCRIPT_SOURCE)) != 0 { continue; }
-
-        var has_tdz_check = false;
-        last_reset.clear();
-        last_reset.resize(n, -1);
-        var prev_code: i64 = IR_NOP;
+    var initialized: bool[>..] = [];
+    var changes: i64[>..<] = [];
+    var marks: i64[>..<] = [];
+    for f in ir.funcs {
+        if f.local_count == 0 || (f.flags & (FN_GEN | FN_ASYNC | FN_EVAL | FN_SCRIPT_SOURCE)) != 0 { continue; }
+        indices.clear();
+        indices.resize(f.local_count, -1);
+        var count: i64 = 0;
+        var prev = IrOp {};
         for i in f.ops_len {
-            let pos = f.ops_start + i;
-            let op = ir.ops[pos];
+            let op = ir.ops[f.ops_start + i];
             if op.code == IR_NOP { continue; }
-            if op.code == IR_CHECK_TDZ { has_tdz_check = true; }
-            if op.code == IR_LOCAL_SET && prev_code == IR_TDZ_VAL && op.a >= 0 && op.a < n {
-                last_reset[op.a] = pos;
+            if op.code == IR_CHECK_TDZ && prev.code == IR_LOCAL_GET && indices[prev.a] < 0 {
+                indices[prev.a] = count;
+                count += 1;
             }
-            prev_code = op.code;
+            prev = op;
         }
-        if !has_tdz_check { continue; }
+        if count == 0 { continue; }
 
-        init.clear();
-        init.resize(n, false);
-        ctrl_kind.clear();
-        ctrl_has_else.clear();
-        ctrl_catch.clear();
-        ctrl_entry.clear();
-        ctrl_then.clear();
+        // Even a later reset can reach a read via a loop backedge. Only
+        // trust stores after the last reset in the entire function.
+        last_reset.clear();
+        last_reset.resize(count, -1);
+        prev = IrOp {};
+        for i in f.ops_len {
+            let op = ir.ops[f.ops_start + i];
+            if op.code == IR_NOP { continue; }
+            if prev.code == IR_TDZ_VAL && (op.code == IR_LOCAL_SET || op.code == IR_LOCAL_TEE) {
+                let idx = indices[op.a];
+                if idx >= 0 { last_reset[idx] = i; }
+            }
+            prev = op;
+        }
 
-        var dead = false;
-        prev_code = IR_NOP;
-        var prev_local: i64 = -1;
+        initialized.clear();
+        initialized.resize(count, false);
+        changes.clear();
+        marks.clear();
+        prev = IrOp {};
         for i in f.ops_len {
             let pos = f.ops_start + i;
             let op = ir.ops[pos];
             let c = op.code;
             if c == IR_NOP { continue; }
-
-            if c == IR_CHECK_TDZ {
-                if !dead && prev_code == IR_LOCAL_GET && prev_local >= 0 && prev_local < n && init[prev_local] {
-                    ir.ops[pos] = IrOp {};
-                    continue;
-                }
-                prev_code = c;
-                continue;
-            }
-
             if c == IR_BLOCK || c == IR_LOOP || c == IR_IF || c == IR_IF_VAL || c == IR_TRY_BEGIN {
-                if c == IR_LOOP && !dead {
-                    for j in n {
-                        if last_reset[j] >= pos { init[j] = false; }
-                    }
+                marks.push(changes.len);
+            } else if c == IR_ELSE || c == IR_TRY_CATCH || c == IR_END || c == IR_TRY_END {
+                let mark = marks[marks.len - 1];
+                while changes.len > mark {
+                    initialized[changes[changes.len - 1]] = false;
+                    changes.pop();
                 }
-                let kind: i64 = if c == IR_BLOCK { 0 } else if c == IR_LOOP { 2 } else if c == IR_TRY_BEGIN { 3 } else { 1 };
-                ctrl_kind.push(kind);
-                ctrl_has_else.push(false);
-                ctrl_catch.push(if c == IR_TRY_BEGIN { op.a } else { -1 });
-                for j in n { ctrl_entry.push(init[j]); }
-                for j in n { ctrl_then.push(false); }
-            } else if c == IR_ELSE {
-                let d = ctrl_kind.len - 1;
-                let base = d * n;
-                ctrl_has_else[d] = true;
-                for j in n {
-                    ctrl_then[base + j] = if dead { true } else { init[j] };
-                    init[j] = ctrl_entry[base + j];
+                if c == IR_END || c == IR_TRY_END { marks.pop(); }
+            } else if c == IR_LOCAL_SET || c == IR_LOCAL_TEE {
+                let idx = indices[op.a];
+                if idx >= 0 && i > last_reset[idx] && !initialized[idx] {
+                    initialized[idx] = true;
+                    changes.push(idx);
                 }
-                dead = false;
-            } else if c == IR_TRY_CATCH {
-                let d = ctrl_kind.len - 1;
-                let base = d * n;
-                for j in n {
-                    ctrl_then[base + j] = if dead { true } else { init[j] };
-                    init[j] = ctrl_entry[base + j];
-                }
-                let cl = ctrl_catch[d];
-                if cl >= 0 && cl < n { init[cl] = true; }
-                dead = false;
-            } else if c == IR_END || c == IR_TRY_END {
-                let d = ctrl_kind.len - 1;
-                let base = d * n;
-                let kind = ctrl_kind[d];
-                if kind == 1 {
-                    if ctrl_has_else[d] {
-                        for j in n {
-                            let b_val = if dead { true } else { init[j] };
-                            init[j] = ctrl_then[base + j] && b_val;
-                        }
-                    } else {
-                        for j in n {
-                            let t_val = if dead { true } else { init[j] };
-                            init[j] = ctrl_entry[base + j] && t_val;
-                        }
-                    }
-                } else if kind == 3 {
-                    for j in n {
-                        let c_val = if dead { true } else { init[j] };
-                        init[j] = ctrl_then[base + j] && c_val;
-                    }
-                } else {
-                    // BLOCK or LOOP: conservative join with entry state (handles early br).
-                    for j in n {
-                        let end_val = if dead { true } else { init[j] };
-                        init[j] = ctrl_entry[base + j] && end_val;
-                    }
-                }
-                ctrl_kind.pop();
-                ctrl_has_else.pop();
-                ctrl_catch.pop();
-                ctrl_entry.resize(base, false);
-                ctrl_then.resize(base, false);
-                dead = false;
-            } else if !dead {
-                if c == IR_LOCAL_SET || c == IR_LOCAL_TEE {
-                    if op.a >= 0 && op.a < n {
-                        if prev_code == IR_TDZ_VAL && c == IR_LOCAL_SET {
-                            init[op.a] = false;
-                            for d in ctrl_kind.len { ctrl_entry[d * n + op.a] = false; }
-                        } else {
-                            init[op.a] = true;
-                        }
-                    }
-                } else if c == IR_ITER_STEP {
-                    if op.a >= 0 && op.a < n { init[op.a] = true; }
-                } else if c == IR_RETURN || c == IR_THROW || c == IR_BR {
-                    dead = true;
-                }
+            } else if c == IR_CHECK_TDZ && prev.code == IR_LOCAL_GET {
+                if initialized[indices[prev.a]] { ir.ops[pos] = IrOp {}; }
             }
-
-            if c == IR_LOCAL_GET { prev_local = op.a; }
-            else { prev_local = -1; }
-            prev_code = c;
+            prev = op;
         }
     }
 }

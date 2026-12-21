@@ -412,6 +412,22 @@ class Embedding(unittest.TestCase):
         self.assertEqual(vm.gc_count, start + 2)
         self.assertFalse(vm.maintain())
 
+    def test_trailing_json_fits_single_parse_budget(self):
+        src = self.root / "parse.mjs"
+        src.write_text("""
+            export function parse(s) {
+                try { return String(JSON.parse(s).length); }
+                catch (e) { return e.name; }
+            }
+        """)
+        subprocess.run([SCRIPTW, "precompile", "--embedded", src], check=True)
+        program = Program(src.with_suffix(".so"))
+        text = "[" + "0," * 50000 + "0]"
+        # A second parse of the array would exhaust this 2 MiB instance.
+        for suffix, expected in [("", "50001"), ("x", "SyntaxError")]:
+            with program.instantiate(max_pages=32) as vm:
+                self.assertEqual(vm.call("parse", text + suffix), expected)
+
     def test_memory_and_collection(self):
         vm = self.instance
         initial = vm.snapshot()
