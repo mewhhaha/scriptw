@@ -5213,6 +5213,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                         var had_k2 = false;
                         if i + 1 < f.ops_len && ir.ops[f.ops_start + i].code == IR_NUM &&
                            ir.ops[f.ops_start + i + 1].code == IR_ADD &&
+                           binary::bits_of_f64(ir.ops[f.ops_start + i].num) != 0x8000000000000000 &&
                            ir.ops[f.ops_start + i].num >= -1000.0 && ir.ops[f.ops_start + i].num <= 1000.0 &&
                            ((ir.ops[f.ops_start + i].num as! i64) as f64) == ir.ops[f.ops_start + i].num {
                             k2 = ir.ops[f.ops_start + i].num as! i64;
@@ -5409,6 +5410,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                             var had_k2 = false;
                             if i + 1 < f.ops_len && ir.ops[f.ops_start + i].code == IR_NUM &&
                                ir.ops[f.ops_start + i + 1].code == IR_ADD &&
+                               binary::bits_of_f64(ir.ops[f.ops_start + i].num) != 0x8000000000000000 &&
                                ir.ops[f.ops_start + i].num >= -1000.0 && ir.ops[f.ops_start + i].num <= 1000.0 &&
                                ((ir.ops[f.ops_start + i].num as! i64) as f64) == ir.ops[f.ops_start + i].num {
                                 had_k2 = true;

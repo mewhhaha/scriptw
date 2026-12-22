@@ -7745,6 +7745,205 @@ try {
 """,
         False,
     ),
+    (
+        "neon_xhigh_final_audit_12_fixes",
+        r"""
+// 1. opt_hoist_ascii_str_loops idx_live_after must check backward reads in enclosing loops.
+(function() {
+    function f1(s) {
+        var i = 0;
+        const out = [];
+        for (let r = 0; r < 2; r++) {
+            out.push(i);
+            for (var i = 0; i < s.length; i++) {
+                if (s.charCodeAt(i) === 99) break;
+            }
+        }
+        return out.join(",");
+    }
+    print("f1", f1("abcd"), f1("a\u20accd"));
+})();
+
+// 2. opt_bounded_loop_info must track exact Wasm depth across IR_TRY_* for `try { continue; }`.
+(function() {
+    function f2(x) {
+        let i = 0, n = 0;
+        while (i < 3) {
+            try { if (n++ < 2) continue; if (n === 3) throw new RangeError("hit"); } catch (e) { if (e instanceof RangeError) throw e; }
+            i++;
+        }
+        return x;
+    }
+    let tag = "NO";
+    try { for (let k = 0; k < 3; k++) f2(k); } catch (e) { tag = e.name; }
+    print("f2", tag);
+})();
+
+// 3. opt_unbox_i32 self-index increments must enforce lp_idx_ok[li].
+(function() {
+    function f3() {
+        let i = 1073741822, j = 1073741823;
+        for (; i < 1073741823; i++) {
+            if (1) i++;
+            if (1) i++;
+        }
+        return ((i + j) % 3) + ":" + ((i + j) % 8) + ":" + i;
+    }
+    print("f3", f3());
+})();
+
+// 4 & 5. nonneg_ctr_loc must not cross IR_ELSE; pure_nonneg_args must require argc >= arity & op.a < arity.
+(function() {
+    function runRequests(requests, handle) {
+        const responses = [];
+        for (const req of requests) responses.push(handle(req));
+        return { requests: requests.length, responses };
+    }
+    function handle4(req) {
+        const vals = ["aa", "bb", "cc", "dd"];
+        var i = -5;
+        if (req.c) { var i = 0; } else { for (; i < 4; i++) vals[i % 4].trim(); }
+        return { status: 200, body: req.s };
+    }
+    function f4(c) {
+        const vals = ["aa", "bb", "cc", "dd"];
+        const requests = [];
+        for (let k = 0; k < 4; k++) requests.push({ s: vals[k % 4], c });
+        return runRequests(requests, handle4);
+    }
+    function handle5(req) { return { status: 200, body: req.s.trim() }; }
+    function g5a(a, b) {
+        const vals = ["aa", "bb", "cc", "dd"];
+        const requests = [];
+        for (let i = 0; i < 4; i++) requests.push({ s: vals[(a + b) % 4] });
+        return runRequests(requests, handle5);
+    }
+    function g5b(a = 0, b) {
+        const vals = ["aa", "bb", "cc", "dd"];
+        const requests = [];
+        for (let i = 0; i < 4; i++) requests.push({ s: vals[(a + b) % 4] });
+        return runRequests(requests, handle5);
+    }
+    let e4 = "NO", e5a = "NO", e5b = "NO";
+    try { for (let k = 0; k < 4; k++) f4(0); } catch (e) { e4 = e.name; }
+    try { for (let j = 0; j < 4; j++) g5a(j); } catch (e) { e5a = e.name; }
+    try { for (let j = 0; j < 4; j++) g5b(j); } catch (e) { e5b = e.name; }
+    print("f45", e4, e5a, e5b);
+})();
+
+// 6. JSON.stringify must include V_NULLISH for V_COERCIBLE_OBJ (fn) and V_PARAM (undefined).
+(function() {
+    function f6a(x) {
+        const w = { a: 1, b: 2 };
+        const v = w["toString"];
+        if (!v) return "";
+        return JSON.stringify(v).trim() + x;
+    }
+    function f6b(x) {
+        let a = 1; a += 2; a += 3; a += 4; a += 5; a += 6; a += 7; a += 8;
+        if (a === 9999) return ""; if (a === 8888) return ""; if (a === 7777) return "";
+        return JSON.stringify(x).trim();
+    }
+    let e6a = "NO", e6b = "NO";
+    try { for (let j = 0; j < 4; j++) f6a(j); } catch (e) { e6a = e.name; }
+    try { for (let j = 0; j < 4; j++) f6b(undefined); } catch (e) { e6b = e.name; }
+    print("f6", e6a, e6b);
+})();
+
+// 7, 8, 9, 10. opt_stream_map_json plain literal fields, nested/multi-hop bad_plain, reachable else & JSON_TRY toJSON, and 3B slice-limit purity.
+(function() {
+    function respond(status, payload) { return { status, body: JSON.stringify(payload) }; }
+    const bail = { toJSON() { return 9; } };
+
+    function f7(raw, px, bailObj) {
+        var arr = JSON.parse(raw);
+        var o = { sub: px };
+        var s = o.sub;
+        var mapped = arr.map(x => ({ x: x.a, k: x.b }));
+        var total = mapped.reduce((a, b) => a + b.k, 0);
+        return respond(200, { items: mapped, total, v: s.v, bail: bailObj });
+    }
+    function f8a(raw, log, bailObj) {
+        var arr = JSON.parse(raw);
+        var obj = JSON.parse('{"x":{}}');
+        Object.defineProperty(obj.x, "v", { get() { log.n++; return 7; } });
+        var sub = obj.x;
+        var mapped = arr.map(x => ({ x: x.a, k: x.b }));
+        var total = mapped.reduce((a, b) => a + b.k, 0);
+        return respond(200, { items: mapped, total, v: sub.v, bail: bailObj });
+    }
+    function f8b(raw, log, bailObj) {
+        var arr = JSON.parse(raw);
+        var a0 = JSON.parse('{}');
+        var a1 = a0; var a2 = a1; var a3 = a2; var a4 = a3; var a5 = a4;
+        Object.defineProperty(a5, "v", { get() { log.n++; return 7; } });
+        var mapped = arr.map(x => ({ x: x.a, k: x.b }));
+        var total = mapped.reduce((a, b) => a + b.k, 0);
+        return respond(200, { items: mapped, total, v: a0.v, bail: bailObj });
+    }
+    function f9a(raw, fake, bailObj) {
+        var arr = JSON.parse(raw);
+        var obj = JSON.parse('{}');
+        fake.slice(obj);
+        var mapped = arr.map(x => ({ x: x.a, k: x.b }));
+        var total = mapped.reduce((a, b) => a + b.k, 0);
+        return respond(200, { items: mapped, total, v: obj.v, bail: bailObj });
+    }
+    function f9b(raw, log, bailObj) {
+        var arr = JSON.parse(raw);
+        var obj = JSON.parse('{}');
+        var helper = { toJSON() { Object.defineProperty(this.a, "v", { get() { log.n++; return 7; } }); return 1; } };
+        JSON.stringify({ a: obj, toJSON: helper.toJSON });
+        var mapped = arr.map(x => ({ x: x.a, k: x.b }));
+        var total = mapped.reduce((a, b) => a + b.k, 0);
+        return respond(200, { items: mapped, total, v: obj.v, bail: bailObj });
+    }
+    function f9c(raw, fake, bailObj) {
+        var arr = JSON.parse(raw);
+        var obj = JSON.parse('{}');
+        var unused = fake.find(() => obj);
+        var mapped = arr.map(x => ({ x: x.a, k: x.b }));
+        var total = mapped.reduce((a, b) => a + b.k, 0);
+        return respond(200, { items: mapped, total, v: obj.v, bail: bailObj });
+    }
+    function f10a(raw, limObj) {
+        var arr = JSON.parse(raw);
+        var visible = arr.filter(x => x.a > 0);
+        var tasks = visible.slice(0, limObj.n).map(x => ({ ok: 1 }));
+        return respond(200, { total: visible.length, returned: tasks.length, tasks });
+    }
+    function f10b(raw, limObj) {
+        var arr = JSON.parse(raw);
+        var visible = arr.filter(x => x.a.b > 0);
+        var tasks = visible.slice(0, limObj.n).map(x => ({ ok: 1 }));
+        return respond(200, { total: visible.length, returned: tasks.length, tasks });
+    }
+
+    const l7 = { n: 0 }, l8a = { n: 0 }, l8b = { n: 0 }, l9a = { n: 0 }, l9b = { n: 0 }, l9c = { n: 0 }, l10a = { n: 0 }, l10b = { n: 0 };
+    const px = new Proxy({}, { get() { l7.n++; return 7; } });
+    f7('[{"a":1,"b":2}]', px, bail);
+    f8a('[{"a":1,"b":2}]', l8a, bail);
+    f8b('[{"a":1,"b":2}]', l8b, bail);
+    f9a('[{"a":1,"b":2}]', { slice(o) { Object.defineProperty(o, "v", { get() { l9a.n++; return 7; } }); return []; } }, bail);
+    f9b('[{"a":1,"b":2}]', l9b, bail);
+    f9c('[{"a":1,"b":2}]', { find(cb) { const o = cb(); Object.defineProperty(o, "v", { get() { l9c.n++; return 7; } }); return null; } }, bail);
+    const r10a = f10a('[{"a":1},{"a":2}]', { get n() { l10a.n++; return -1; } });
+    let e10b = "NO";
+    try { f10b('[{"a":null}]', { get n() { l10b.n++; return 1; } }); } catch (e) { e10b = e.name; }
+    print("f7_10", l7.n, l8a.n, l8b.n, l9a.n, l9b.n, l9c.n, r10a.body, l10a.n, e10b, l10b.n);
+})();
+
+// 12. codegen Pattern 4b / Pattern 6 must preserve -0 when k2 === -0.0.
+(function() {
+    function f12() {
+        let x = -1, y = -1;
+        return [1 / (((x + y) % 2) + (-0)), 1 / (((x + -1) % 2) + (-0))].join(",");
+    }
+    print("f12", f12());
+})();
+""",
+        False,
+    ),
 ]
 
 
