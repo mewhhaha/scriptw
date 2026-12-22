@@ -665,6 +665,9 @@ fn opt_op_other_writes_loc(ir: const IrModule&, op: IrOp, loc: i64) -> bool {
     if c == IR_DENSE_STEP {
         return op.b == loc || op.c == loc;
     }
+    if c == IR_WTF8_STEP {
+        return op.a == loc || op.b == loc || op.c == loc;
+    }
     if c == IR_SPLIT_INIT && op.a >= 0 && op.a < ir.split_loops.len {
         let sl = ir.split_loops[op.a];
         return sl.iter_loc == loc || sl.next_loc == loc || sl.guard_loc == loc || sl.start_loc == loc;
@@ -676,6 +679,9 @@ fn opt_op_other_writes_loc(ir: const IrModule&, op: IrOp, loc: i64) -> bool {
     if c == IR_JSON_FLAT_PARSE && op.a >= 0 && op.a < ir.json_flats.len {
         let fl = ir.json_flats[op.a];
         return fl.obj_loc == loc || (loc >= fl.val_base && loc <= fl.val_base + fl.count) || fl.arr_ptr_loc == loc;
+    }
+    if c == IR_JSON_FLAT_MAT && op.a >= 0 && op.a < ir.json_flats.len {
+        return ir.json_flats[op.a].obj_loc == loc;
     }
     if c == IR_SMAP_INIT || c == IR_SMAP_GET || c == IR_SMAP_SET {
         return loc >= op.a && loc < op.a + 9;
@@ -7095,7 +7101,7 @@ fn opt_hoist_const_literals(m: Model&, ir: IrModule&) {
                     if end_op > kstart {
                         let is_has_own = ir.ops[end_op].code == IR_INTRINSIC;
                         var ke = end_op;
-                        while ke > kstart + 1 && (ir.ops[ke - 1].code == IR_NOP || ir.ops[ke - 1].code == IR_CHECK_TDZ) { ke -= 1; }
+                        while ke > kstart + 1 && ir.ops[ke - 1].code == IR_NOP { ke -= 1; }
                         var kloc: i64 = -1;
                         let direct_kloc = ke == kstart + 1 && ir.ops[kstart].code == IR_LOCAL_GET;
                         if direct_kloc {
@@ -9479,6 +9485,185 @@ fn opt_fuse_remap_op(ir: IrModule&, hf: IrFunc, loc_off: i64, is_local_closure: 
     out_ops.push(op);
 }
 
+// Verify producer loop `[loop_blk_pos .. loop_end_pos)` cannot invoke arbitrary user JS,
+// coercions (`+evil`, `evil + 1`), getters, or mutate `g_intrinsic_dirty` before/between fused iterations!
+// Allows at most one read-only numeric/bool parameter (`prod_num_param`), guarded by `IR_IF_CLEAN(1, 34, p)`.
+fn opt_fuse_prod_loop_pure(ir: const IrModule&, local_count: i64, loop_blk_pos: i64, loop_end_pos: i64,
+                           push_pos: i64, lit_pos: i64, push_end_pos: i64,
+                           jrt_field: i64, jrt_rows_init: i64, jrt_rows_loop_end: i64,
+                           jrt_fv_s: i64, jrt_fv_e: i64,
+                           prim_tag: const i64[:], const_locs: const bool[:],
+                           arg_locs: const bool[:], lwrites: const i64[:], has_tdz: const bool[:],
+                           prod_num_param: i64&) -> bool {
+    var prod_prim: bool[>..] = [];
+    var prod_row: bool[>..] = [];
+    prod_prim.resize(local_count, false);
+    prod_row.resize(local_count, false);
+    for l in local_count {
+        if prim_tag[l] > 0 { prod_prim[l] = true; }
+    }
+    // Detect any single read-only parameter used inside a coercing expression in the producer loop.
+    var p_coerced: i64 = prod_num_param;
+    var scan_p = loop_blk_pos;
+    while scan_p < loop_end_pos {
+        if jrt_field >= 0 && scan_p == jrt_rows_init { scan_p = jrt_rows_loop_end; continue; }
+        if jrt_field >= 0 && scan_p == jrt_fv_s { scan_p = jrt_fv_e; continue; }
+        let sop = ir.ops[scan_p];
+        if sop.code == IR_LOCAL_GET && sop.a >= 0 && sop.a < arg_locs.len &&
+           arg_locs[sop.a] && lwrites[sop.a] == 1 && !has_tdz[sop.a] {
+            var nx = scan_p + 1;
+            while nx < loop_end_pos && (ir.ops[nx].code == IR_NOP || ir.ops[nx].code == IR_CHECK_TDZ) { nx += 1; }
+            let direct_copy = nx < loop_end_pos && (ir.ops[nx].code == IR_DEF_PROP || ir.ops[nx].code == IR_LOCAL_SET);
+            if !direct_copy {
+                if p_coerced < 0 { p_coerced = sop.a; }
+                else if p_coerced != sop.a { return false; }
+            }
+        }
+        scan_p += 1;
+    }
+    if p_coerced >= 0 {
+        prod_num_param = p_coerced;
+        prod_prim[p_coerced] = true;
+    }
+    // Abstract stack purity walk across `[loop_blk_pos .. loop_end_pos)`:
+    //   stk: 0 = arbitrary/unverified value (may be copied directly into fields, NEVER coerced!),
+    //        1 = proven primitive (number/string/bool/null/undef — coercions are pure!),
+    //        2 = immutable IR_CONST_LIT array/row (safe for `.length` and `[prim]` reads!).
+    var stk: i64[>..] = [];
+    var blk_has_val: bool[>..] = [];
+    var blk_base: i64[>..] = [];
+    var blk_tag: i64[>..] = [];
+    scan_p = loop_blk_pos;
+    while scan_p < loop_end_pos {
+        if jrt_field >= 0 && scan_p == jrt_rows_init { scan_p = jrt_rows_loop_end; continue; }
+        if jrt_field >= 0 && scan_p == jrt_fv_s { stk.push(1); scan_p = jrt_fv_e; continue; }
+        if scan_p == push_pos { scan_p = lit_pos; continue; }
+        if scan_p == push_end_pos - 2 {
+            if stk.len > 0 { stk.pop(); }
+            scan_p = push_end_pos; continue;
+        }
+        let sop = ir.ops[scan_p];
+        let sc = sop.code;
+        if sc == IR_NOP || sc == IR_CHECK_TDZ || sc == IR_SB_INIT || sc == IR_SB_PUSH_STR ||
+           sc == IR_TMP_MARK || sc == IR_TMP_REWIND || sc == IR_BR {
+            scan_p += 1; continue;
+        }
+        if sc == IR_BR_IF {
+            if stk.len > 0 { stk.pop(); }
+            scan_p += 1; continue;
+        }
+        if sc == IR_BLOCK || sc == IR_LOOP || sc == IR_IF || sc == IR_IF_VAL || sc == IR_IF_CLEAN {
+            if sc == IR_IF || sc == IR_IF_VAL { if stk.len > 0 { stk.pop(); } }
+            let hv = sc == IR_IF_VAL || (sc == IR_IF_CLEAN && sop.a == 0);
+            blk_has_val.push(hv);
+            blk_base.push(stk.len);
+            blk_tag.push(1);
+            scan_p += 1; continue;
+        }
+        if sc == IR_ELSE {
+            if blk_has_val.len > 0 && blk_has_val[blk_has_val.len - 1] {
+                let base = blk_base[blk_base.len - 1];
+                blk_tag[blk_tag.len - 1] = if stk.len > base { stk[stk.len - 1] } else { 0 };
+                while stk.len > base { stk.pop(); }
+            }
+            scan_p += 1; continue;
+        }
+        if sc == IR_END {
+            if blk_has_val.len > 0 {
+                let hv = blk_has_val[blk_has_val.len - 1];
+                let base = blk_base[blk_base.len - 1];
+                let tt = blk_tag[blk_tag.len - 1];
+                blk_has_val.pop(); blk_base.pop(); blk_tag.pop();
+                if hv {
+                    let et = if stk.len > base { stk[stk.len - 1] } else { 0 };
+                    while stk.len > base { stk.pop(); }
+                    stk.push(if tt == 1 && et == 1 { 1 } else { 0 });
+                }
+            }
+            scan_p += 1; continue;
+        }
+        if sc == IR_UNDEF || sc == IR_NULL || sc == IR_BOOL || sc == IR_NUM || sc == IR_STR ||
+           sc == IR_TDZ_VAL || sc == IR_SB_FINISH || sc == IR_DENSE_LEN {
+            stk.push(1);
+        } else if sc == IR_NEW_OBJ || sc == IR_NEW_ARR || sc == IR_RECORD_PAIR || sc == IR_RECORD_CHILD {
+            stk.push(0);
+        } else if sc == IR_LOCAL_GET {
+            let l = sop.a;
+            if l >= 0 && l < const_locs.len && (const_locs[l] || prod_row[l]) { stk.push(2); }
+            else if l >= 0 && l < prod_prim.len && prod_prim[l] { stk.push(1); }
+            else { stk.push(0); }
+        } else if sc == IR_LOCAL_SET {
+            let vt = if stk.len > 0 { stk[stk.len - 1] } else { 0 };
+            if stk.len > 0 { stk.pop(); }
+            if sop.a >= 0 && sop.a < local_count && lwrites[sop.a] == 1 && vt == 2 {
+                prod_row[sop.a] = true;
+            }
+        } else if sc == IR_LOCAL_TEE {
+            let vt = if stk.len > 0 { stk[stk.len - 1] } else { 0 };
+            if sop.a >= 0 && sop.a < local_count && lwrites[sop.a] == 1 && vt == 2 {
+                prod_row[sop.a] = true;
+            }
+        } else if sc == IR_DUP {
+            stk.push(if stk.len > 0 { stk[stk.len - 1] } else { 0 });
+        } else if sc == IR_POP {
+            if stk.len > 0 { stk.pop(); }
+        } else if sc == IR_DEF_PROP {
+            if stk.len < 2 { return false; }
+            stk.pop();
+        } else if sc == IR_ARR_PUSH {
+            if stk.len < 2 { return false; }
+            stk.pop();
+        } else if sc == IR_PROP_GET {
+            if stk.len < 1 { return false; }
+            let ot = stk[stk.len - 1];
+            if ot == 2 && sop.c == 0 && sop.a == ATOM_LENGTH {
+                stk[stk.len - 1] = 1;
+            } else {
+                return false;
+            }
+        } else if sc == IR_ELEM_GET {
+            if stk.len < 2 { return false; }
+            let it = stk[stk.len - 1];
+            let ot = stk[stk.len - 2];
+            stk.pop();
+            if ot != 2 || it != 1 { return false; }
+            stk[stk.len - 1] = 2;
+        } else if sc == IR_SB_PUSH_VAL {
+            if stk.len < 1 || (stk[stk.len - 1] != 1 && stk[stk.len - 1] != 2) { return false; }
+            stk.pop();
+        } else if sc == IR_TYPEOF || sc == IR_TO_BOOL || sc == IR_NOT || sc == IR_IS_NULLISH || sc == IR_IS_UNDEF {
+            if stk.len < 1 { return false; }
+            stk[stk.len - 1] = 1;
+        } else if sc == IR_SEQ || sc == IR_SNE {
+            if stk.len < 2 { return false; }
+            stk.pop(); stk[stk.len - 1] = 1;
+        } else if sc == IR_TO_STR || sc == IR_NEG || sc == IR_POS || sc == IR_BITNOT ||
+                  sc == IR_TO_NUM || sc == IR_INC_VAL || sc == IR_DEC_VAL {
+            if stk.len < 1 || stk[stk.len - 1] != 1 { return false; }
+            stk[stk.len - 1] = 1;
+        } else if sc >= IR_ADD && sc <= IR_GE {
+            if stk.len < 2 || stk[stk.len - 1] != 1 || stk[stk.len - 2] != 1 { return false; }
+            stk.pop(); stk[stk.len - 1] = 1;
+        } else if sc == IR_INTRINSIC {
+            let ar = ir_intrinsic_arity(sop.a);
+            if stk.len < ar { return false; }
+            var a_ok = true;
+            for _ in ar {
+                if stk[stk.len - 1] != 1 { a_ok = false; }
+                stk.pop();
+            }
+            if !a_ok && sop.a != INTR_ARR_IS_ARRAY && sop.a != INTR_NUM_IS_FINITE && sop.a != INTR_NUM_IS_INT {
+                return false;
+            }
+            stk.push(1);
+        } else {
+            return false;
+        }
+        scan_p += 1;
+    }
+    return true;
+}
+
 // Fuse producer-consumer request/record batch pipelines:
 //   const arr = []; for (...) { arr.push({ ... }); } return consumer(arr, handler);
 // Scalar-replaces record literals (including 1-level nested objects), drops dead pure fields,
@@ -10479,6 +10664,14 @@ fn opt_fuse_producer_consumer(m: Model&, ir: IrModule&, sealed: const i64[:]) {
                     }
                 }
 
+                var prod_num_param = jrt_num_param;
+                let jrt_fvs = if jrt_field >= 0 { fvstart[jrt_field] } else { -1 };
+                let jrt_fve = if jrt_field >= 0 { fvend[jrt_field] } else { -1 };
+                let prod_ok = opt_fuse_prod_loop_pure(ir, f.local_count, loop_blk_pos, loop_end_pos,
+                    push_pos, lit_pos, push_end_pos, jrt_field, jrt_rows_init, jrt_rows_loop_end,
+                    jrt_fvs, jrt_fve, prim_tag[..], const_locs[..], arg_locs[..], lwrites[..], has_tdz[..],
+                    prod_num_param);
+                if prod_ok {
                 // === Demote hf cells that are ONLY captured by dead fallback closures (e.g. `query` in nested-result, `prices` in json-api) ===
                 var h_cell_demote: bool[>..] = [];
                 var h_cell_used_live: bool[>..] = [];
@@ -10596,9 +10789,9 @@ fn opt_fuse_producer_consumer(m: Model&, ir: IrModule&, sealed: const i64[:]) {
                     p += 1;
                 }
 
-                // 2. Open `IR_IF_CLEAN (a=1, void)` for the fused fast path (with `b=34` numeric param guard if JRT uses one)!
-                if jrt_num_param >= 0 {
-                    new_ops.push(IrOp { code: IR_IF_CLEAN, a: 1, b: 34, c: jrt_num_param });
+                // 2. Open `IR_IF_CLEAN (a=1, void)` for the fused fast path (with `b=34` numeric param guard if producer/JRT coerces a param)!
+                if prod_num_param >= 0 {
+                    new_ops.push(IrOp { code: IR_IF_CLEAN, a: 1, b: 34, c: prod_num_param });
                 } else {
                     new_ops.push(IrOp { code: IR_IF_CLEAN, a: 1, b: 0, c: 0 });
                 }
@@ -10878,8 +11071,9 @@ fn opt_fuse_producer_consumer(m: Model&, ir: IrModule&, sealed: const i64[:]) {
                                 continue;
                             }
                         }
-                        // Prune redundant `IR_IF_CLEAN (b == 0)` (keep then-branch, skip `else .. end`)!
-                        if hc == IR_IF_CLEAN && hop.b == 0 {
+                        // Prune redundant `IR_IF_CLEAN (b == 0)` ONLY when module intrinsics are proven immutable
+                        // (otherwise a user coercion like `+req.evil` inside `hf` could mutate builtins mid-handler!).
+                        if hc == IR_IF_CLEAN && hop.b == 0 && opt_module_intrinsics_immutable(m, ir) {
                             sbk.push(1);
                             hi += 1; continue;
                         }
@@ -11043,6 +11237,7 @@ fn opt_fuse_producer_consumer(m: Model&, ir: IrModule&, sealed: const i64[:]) {
                 p = cons_end_pos;
                 while p < fend { new_ops.push(ir.ops[p]); p += 1; }
                 fused = true;
+                }
             }
         }
 
@@ -12061,7 +12256,7 @@ fn opt_stream_map_json(m: Model&, ir: IrModule&) {
                 if mc == IR_IF_CLEAN {
                     let mend = opt_find_matching_end(ir, mp, fend);
                     let melse = if mend > mp { opt_find_matching_else(ir, mp, mend) } else { -1 };
-                    if melse > mp && mop.b == 0 { msk_e.push(melse); msk_end.push(mend); }
+                    if melse > mp && (mop.b == 0 || (mop.a == 1 && mop.b == 34 && ir.ops[melse - 1].code == IR_RETURN)) { msk_e.push(melse); msk_end.push(mend); }
                     mmarks.push(mstk.len); mval.push(mop.a == 0); mthen_s.push(-1); mthen_tj.push(false);
                     mb3_rcv.push(if mop.a == 0 && mop.b == 3 { mop.c } else { -1 });
                     mb3_else.push(false);
@@ -12505,10 +12700,10 @@ fn opt_stream_map_json(m: Model&, ir: IrModule&) {
                 for si in csk_e.len { if csk_e[si] == cp { cp = csk_end[si] + 1; did_sk = true; break; } }
                 if did_sk { continue; }
                 let cop = ir.ops[cp];
-                if cop.code == IR_IF_CLEAN && cop.b == 0 {
+                if cop.code == IR_IF_CLEAN && (cop.b == 0 || (cop.a == 1 && cop.b == 34)) {
                     let mend = opt_find_matching_end(ir, cp, fend);
                     let melse = if mend > cp { opt_find_matching_else(ir, cp, mend) } else { -1 };
-                    if melse > cp { csk_e.push(melse); csk_end.push(mend); }
+                    if melse > cp && (cop.b == 0 || ir.ops[melse - 1].code == IR_RETURN) { csk_e.push(melse); csk_end.push(mend); }
                 } else if (cop.code == IR_LOCAL_SET || cop.code == IR_LOCAL_TEE || cop.code == IR_CELL_SET) &&
                           cop.a >= 0 && cop.a < clean_wcnt.len {
                     let is_init = cop.code == IR_LOCAL_SET && cp > f.ops_start &&
@@ -12537,10 +12732,10 @@ fn opt_stream_map_json(m: Model&, ir: IrModule&) {
                     for si in csk2_e.len { if csk2_e[si] == wp { wp = csk2_end[si] + 1; did_sk = true; break; } }
                     if did_sk { continue; }
                     let wop = ir.ops[wp];
-                    if wop.code == IR_IF_CLEAN && (wop.b == 0 || (wop.b == 3 && wop.c >= 0 && wop.c < const_arr_loc.len && const_arr_loc[wop.c])) {
+                    if wop.code == IR_IF_CLEAN && (wop.b == 0 || (wop.a == 1 && wop.b == 34) || (wop.b == 3 && wop.c >= 0 && wop.c < const_arr_loc.len && const_arr_loc[wop.c])) {
                         let mend = opt_find_matching_end(ir, wp, fend);
                         let melse = if mend > wp { opt_find_matching_else(ir, wp, mend) } else { -1 };
-                        if melse > wp { csk2_e.push(melse); csk2_end.push(mend); }
+                        if melse > wp && (wop.b != 34 || ir.ops[melse - 1].code == IR_RETURN) { csk2_e.push(melse); csk2_end.push(mend); }
                     }
                     if wop.code == IR_LOCAL_SET && wop.a >= 0 && wop.a < f.local_count && !arr_mutated[wop.a] && clean_wcnt[wop.a] == 1 {
                         var pv = wp - 1;
@@ -12713,7 +12908,8 @@ fn opt_stream_map_json(m: Model&, ir: IrModule&) {
                     let mend = opt_find_matching_end(ir, ep, fend);
                     let melse = if mend > ep { opt_find_matching_else(ir, ep, mend) } else { -1 };
                     let is_dense3 = eop.b == 3 && eop.c >= 0 && eop.c < const_arr_loc.len && const_arr_loc[eop.c] && !bad_plain[eop.c];
-                    if melse > ep && (eop.b == 0 || is_dense3) {
+                    let is_ret34 = eop.a == 1 && eop.b == 34 && melse > ep && ir.ops[melse - 1].code == IR_RETURN;
+                    if melse > ep && (eop.b == 0 || is_dense3 || is_ret34) {
                         skip_e.push(melse); skip_end.push(mend);
                     }
                     let in_dense = eclean_arr.len > 0 && eclean_arr[eclean_arr.len - 1];
@@ -13293,7 +13489,8 @@ fn opt_stream_map_json(m: Model&, ir: IrModule&) {
                     let mend = opt_find_matching_end(ir, wp, fend);
                     let melse = if mend > wp { opt_find_matching_else(ir, wp, mend) } else { -1 };
                     let is_dense3 = op.b == 3 && op.c >= 0 && op.c < const_arr_loc.len && const_arr_loc[op.c] && !bad_plain[op.c];
-                    if melse > wp && (op.b == 0 || is_dense3) {
+                    let is_ret34 = op.a == 1 && op.b == 34 && melse > wp && ir.ops[melse - 1].code == IR_RETURN;
+                    if melse > wp && (op.b == 0 || is_dense3 || is_ret34) {
                         sk_e.push(melse); sk_end.push(mend);
                     }
                     wp += 1; continue;
@@ -13552,10 +13749,27 @@ fn opt_stream_map_json(m: Model&, ir: IrModule&) {
         }
 
         // Helper: clone `plan_idx` applying optional `raw_leaf_k` AND folding any static const_lit JSON leaves!
+        var b34_else: i64 = -1;
+        var b34_end: i64 = -1;
         var i: i64 = 0;
         while i < f.ops_len {
             let pos = f.ops_start + i;
             let op = ir.ops[pos];
+            // Copy `else` fallback of a returning `IR_IF_CLEAN(1, 34)` verbatim (it was excluded from analysis!).
+            if b34_else >= 0 && pos == b34_else && b34_end > b34_else {
+                var cp = b34_else;
+                while cp < b34_end { new_ops.push(ir.ops[cp]); cp += 1; }
+                i = b34_end - f.ops_start;
+                b34_else = -1; b34_end = -1;
+                continue;
+            }
+            if op.code == IR_IF_CLEAN && op.a == 1 && op.b == 34 && b34_else < 0 {
+                let ep = opt_find_else(ir, pos, fend);
+                let en = opt_skip_block(ir, pos, fend);
+                if ep > pos && en > ep && ir.ops[ep - 1].code == IR_RETURN {
+                    b34_else = ep; b34_end = en;
+                }
+            }
 
             // Never double-fuse an already-emitted Pass 1 fast path (`IR_IF_CLEAN(1, 3, c) { ... IR_SB_INIT ... } IR_END`
             // immediately followed by its untouched fallback `IR_IF_CLEAN(0, 3, c)`)!
@@ -14842,75 +15056,288 @@ fn opt_cb_leaf_mode(ir: const IrModule&, fid: i64) -> i64 {
     return if ret_tainted { 1 } else { 0 };
 }
 
+// Resolve upvalue `uv_idx` of `fid` to its owner `(cur_f, target_l)` and check whether it is an immutable
+// single-write `IR_CONST_LIT` (`req_arr == true` requires `IR_NEW_ARR`; `false` allows `IR_NEW_ARR` or `IR_NEW_OBJ`).
+fn opt_upval_is_const_lit(ir: const IrModule&, fid: i64, uv_idx: i64, req_arr: bool) -> bool {
+    let f = ir.funcs[fid];
+    if uv_idx < 0 || uv_idx >= f.upval_len { return false; }
+    var cur_f = opt_ho_find_parent_fid(ir, fid);
+    var uv = ir.upvals[f.upval_start + uv_idx];
+    var steps: i64 = 0;
+    while !uv.from_local {
+        steps += 1;
+        if steps > 16 || cur_f < 0 { return false; }
+        let cff = ir.funcs[cur_f];
+        for k in cff.ops_len {
+            if ir.ops[cff.ops_start + k].code == IR_UPVAL_SET && ir.ops[cff.ops_start + k].a == uv.parent_idx {
+                return false;
+            }
+        }
+        if uv.parent_idx < 0 || uv.parent_idx >= cff.upval_len { return false; }
+        uv = ir.upvals[cff.upval_start + uv.parent_idx];
+        cur_f = opt_ho_find_parent_fid(ir, cur_f);
+    }
+    if cur_f < 0 { return false; }
+    let of = ir.funcs[cur_f];
+    let raw_owner_loc = uv.parent_idx;
+    if of.mapped_args || (of.flags & (FN_GEN | FN_ASYNC | FN_EVAL | FN_SCRIPT_SOURCE | FN_GLOBAL_SOURCE)) != 0 ||
+       raw_owner_loc < 0 || raw_owner_loc >= of.local_count { return false; }
+    var target_l = raw_owner_loc;
+    {
+        var cell_w_cnt: i64 = 0;
+        var cell_src: i64 = -1;
+        var cell_unwrap_ok = true;
+        for k in of.ops_len {
+            let qp = of.ops_start + k;
+            let qo = ir.ops[qp];
+            if qo.code == IR_CELL_SET && qo.a == raw_owner_loc { cell_unwrap_ok = false; break; }
+            if (qo.code == IR_LOCAL_SET || qo.code == IR_LOCAL_TEE) && qo.a == raw_owner_loc {
+                let is_ini = qo.code == IR_LOCAL_SET && k > 0 &&
+                    (ir.ops[qp - 1].code == IR_TDZ_VAL || ir.ops[qp - 1].code == IR_UNDEF);
+                if !is_ini {
+                    cell_w_cnt += 1;
+                    if qo.code == IR_LOCAL_SET && k >= 2 && ir.ops[qp - 1].code == IR_CELL_NEW && ir.ops[qp - 2].code == IR_LOCAL_GET {
+                        if cell_src < 0 { cell_src = ir.ops[qp - 2].a; }
+                        else if cell_src != ir.ops[qp - 2].a { cell_unwrap_ok = false; break; }
+                    } else {
+                        cell_unwrap_ok = false; break;
+                    }
+                }
+            } else if opt_op_other_writes_loc(ir, qo, raw_owner_loc) {
+                cell_unwrap_ok = false; break;
+            }
+        }
+        if cell_unwrap_ok && cell_w_cnt >= 1 && cell_src >= 0 && cell_src < of.local_count {
+            target_l = cell_src;
+        }
+    }
+    for f2 in ir.funcs.len {
+        let ff = ir.funcs[f2];
+        for k in ff.ops_len {
+            let qop = ir.ops[ff.ops_start + k];
+            if qop.code == IR_UPVAL_SET && qop.a >= 0 && qop.a < ff.upval_len {
+                var wf = opt_ho_find_parent_fid(ir, f2);
+                var wu = ir.upvals[ff.upval_start + qop.a];
+                var wd: i64 = 0;
+                while !wu.from_local && wf >= 0 && wd < 16 {
+                    wd += 1;
+                    let wff = ir.funcs[wf];
+                    if wu.parent_idx < 0 || wu.parent_idx >= wff.upval_len { wf = -1; break; }
+                    wu = ir.upvals[wff.upval_start + wu.parent_idx];
+                    wf = opt_ho_find_parent_fid(ir, wf);
+                }
+                if wf == cur_f && wu.from_local && (wu.parent_idx == raw_owner_loc || wu.parent_idx == target_l) {
+                    return false;
+                }
+            }
+        }
+    }
+    var tw_cnt: i64 = 0;
+    var tw_const = false;
+    for k in of.ops_len {
+        let qp = of.ops_start + k;
+        let qo = ir.ops[qp];
+        if (qo.code == IR_LOCAL_SET || qo.code == IR_LOCAL_TEE || qo.code == IR_CELL_SET) && qo.a == target_l {
+            let is_ini = qo.code == IR_LOCAL_SET && k > 0 &&
+                (ir.ops[qp - 1].code == IR_TDZ_VAL || ir.ops[qp - 1].code == IR_UNDEF || ir.ops[qp - 1].code == IR_CELL_NEW);
+            if !is_ini {
+                tw_cnt += 1;
+                if k >= 3 && ir.ops[qp - 1].code == IR_CONST_LIT_END {
+                    var clp = qp - 2;
+                    while clp >= of.ops_start && ir.ops[clp].code != IR_CONST_LIT { clp -= 1; }
+                    if clp >= of.ops_start && clp + 1 < qp {
+                        let c1 = ir.ops[clp + 1].code;
+                        if c1 == IR_NEW_ARR || (!req_arr && c1 == IR_NEW_OBJ) { tw_const = true; }
+                    }
+                }
+            }
+        } else if opt_op_other_writes_loc(ir, qo, target_l) {
+            return false;
+        }
+    }
+    return tw_cnt == 1 && tw_const;
+}
+
 // Classify a pure local arrow callback for `opt_tmp_arena_json`:
-// returns 0 (never escapes & returns primitive/string), 1 (never escapes, result may carry tainted fields), -1 (unsafe).
-fn opt_cb_taint_mode(m: const Model&, ir: const IrModule&, fid: i64) -> i64 {
+// returns -1 (unsafe — escapes or coerces non-pj value), or bitmask `(ret_tainted ? 1 : 0) | (ret_pj2 ? 2 : 0)`.
+fn opt_cb_taint_mode(m: const Model&, ir: const IrModule&, fid: i64, arg_pj: i64) -> i64 {
     if fid <= 0 || fid >= ir.funcs.len { return -1; }
     let f = ir.funcs[fid];
     if (f.flags & (FN_ASYNC | FN_GEN)) != 0 || f.mapped_args { return -1; }
     var st: bool[>..] = [];
+    var spj: i64[>..] = [];
     var blk_val: bool[>..] = [];
     var vbd: i64[>..] = [];
     var vbt: bool[>..] = [];
+    var vbpj: i64[>..] = [];
     var tloc: bool[>..] = [];
+    var lpj: i64[>..] = [];
+    var cell_ext_w: bool[>..] = [];
     tloc.resize(f.local_count, false);
+    lpj.resize(f.local_count, 2);
+    cell_ext_w.resize(f.local_count, false);
+    // Check if any nested closure mutates a local cell of `fid` via `IR_UPVAL_SET`.
+    for f2 in ir.funcs.len {
+        let ff = ir.funcs[f2];
+        for k in ff.ops_len {
+            let qop = ir.ops[ff.ops_start + k];
+            if qop.code == IR_UPVAL_SET && qop.a >= 0 && qop.a < ff.upval_len {
+                var wf = opt_ho_find_parent_fid(ir, f2);
+                var wu = ir.upvals[ff.upval_start + qop.a];
+                var wd: i64 = 0;
+                while !wu.from_local && wf >= 0 && wd < 16 {
+                    wd += 1;
+                    let wff = ir.funcs[wf];
+                    if wu.parent_idx < 0 || wu.parent_idx >= wff.upval_len { wf = -1; break; }
+                    wu = ir.upvals[wff.upval_start + wu.parent_idx];
+                    wf = opt_ho_find_parent_fid(ir, wf);
+                }
+                if wf == fid && wu.from_local && wu.parent_idx >= 0 && wu.parent_idx < cell_ext_w.len {
+                    cell_ext_w[wu.parent_idx] = true;
+                }
+            }
+        }
+    }
     var ret_tainted = false;
+    var ret_pj: i64 = 2;
     var ok = true;
     for _ in 3 {
-        st.clear(); blk_val.clear(); vbd.clear(); vbt.clear();
+        st.clear(); spj.clear(); blk_val.clear(); vbd.clear(); vbt.clear(); vbpj.clear();
         for i in f.ops_len {
             let op = ir.ops[f.ops_start + i];
             let c = op.code;
             if c == IR_NOP || c == IR_CHECK_TDZ { continue; }
             if c == IR_UNDEF || c == IR_NULL || c == IR_BOOL || c == IR_NUM || c == IR_STR || c == IR_TDZ_VAL ||
-               c == IR_NEW_OBJ || c == IR_NEW_ARR || c == IR_RECORD_PAIR || c == IR_RECORD_CHILD ||
-               c == IR_DENSE_LEN || c == IR_CLOSURE_ENV || c == IR_CLOSURE || c == IR_BORROW_ARROW {
-                st.push(false);
-            } else if c == IR_ARG_GET || c == IR_UPVAL_GET {
-                st.push(true);
-            } else if c == IR_LOCAL_GET || c == IR_CELL_GET {
+               c == IR_NEW_OBJ || c == IR_NEW_ARR || c == IR_RECORD_PAIR || c == IR_RECORD_CHILD || c == IR_DENSE_LEN {
+                st.push(false); spj.push(2);
+            } else if c == IR_CLOSURE_ENV || c == IR_CLOSURE || c == IR_BORROW_ARROW {
+                var cap_t = false;
+                if op.a >= 0 && op.a < ir.funcs.len {
+                    let cf = ir.funcs[op.a];
+                    for u in cf.upval_len {
+                        let uv = ir.upvals[cf.upval_start + u];
+                        if uv.from_local && uv.parent_idx >= 0 && uv.parent_idx < tloc.len && tloc[uv.parent_idx] {
+                            cap_t = true; break;
+                        }
+                    }
+                }
+                st.push(cap_t); spj.push(0);
+            } else if c == IR_ARG_GET {
+                st.push(true); spj.push(arg_pj);
+            } else if c == IR_UPVAL_GET {
+                let is_cl = opt_upval_is_const_lit(ir, fid, op.a, false);
+                st.push(!is_cl); spj.push(if is_cl { 2 } else { 0 });
+            } else if c == IR_LOCAL_GET {
                 st.push(op.a >= 0 && op.a < tloc.len && tloc[op.a]);
+                spj.push(if op.a >= 0 && op.a < lpj.len { lpj[op.a] } else { 0 });
+            } else if c == IR_CELL_GET {
+                st.push(op.a >= 0 && op.a < tloc.len && tloc[op.a]);
+                spj.push(if op.a >= 0 && op.a < lpj.len && !cell_ext_w[op.a] { lpj[op.a] } else { 0 });
             } else if c == IR_LOCAL_SET || c == IR_CELL_SET {
                 let v = if st.len > 0 { st[st.len - 1] } else { true };
-                if st.len > 0 { st.pop(); }
+                let vp = if spj.len > 0 { spj[spj.len - 1] } else { 0 };
+                if st.len > 0 { st.pop(); spj.pop(); }
                 if v && op.a >= 0 && op.a < tloc.len { tloc[op.a] = true; }
+                if op.a >= 0 && op.a < lpj.len && vp < lpj[op.a] { lpj[op.a] = vp; }
             } else if c == IR_LOCAL_TEE {
                 let v = if st.len > 0 { st[st.len - 1] } else { true };
+                let vp = if spj.len > 0 { spj[spj.len - 1] } else { 0 };
                 if v && op.a >= 0 && op.a < tloc.len { tloc[op.a] = true; }
+                if op.a >= 0 && op.a < lpj.len && vp < lpj[op.a] { lpj[op.a] = vp; }
             } else if c == IR_CELL_NEW {
-                // preserves top-of-stack taint
+                let next_cell_safe = i + 1 < f.ops_len && ir.ops[f.ops_start + i + 1].code == IR_LOCAL_SET &&
+                    ir.ops[f.ops_start + i + 1].a >= 0 && ir.ops[f.ops_start + i + 1].a < cell_ext_w.len &&
+                    !cell_ext_w[ir.ops[f.ops_start + i + 1].a];
+                if !next_cell_safe && spj.len > 0 { spj[spj.len - 1] = 0; }
             } else if c == IR_DENSE_STEP {
                 if op.a >= 0 && op.a < tloc.len && tloc[op.a] && op.c >= 0 && op.c < tloc.len { tloc[op.c] = true; }
-                st.push(false);
+                let ep = if op.a >= 0 && op.a < lpj.len && lpj[op.a] == 2 { 2 } else { 0 };
+                if op.c >= 0 && op.c < lpj.len && ep < lpj[op.c] { lpj[op.c] = ep; }
+                st.push(false); spj.push(2);
             } else if c == IR_DUP {
                 st.push(if st.len > 0 { st[st.len - 1] } else { false });
+                spj.push(if spj.len > 0 { spj[spj.len - 1] } else { 0 });
             } else if c == IR_POP {
-                if st.len > 0 { st.pop(); }
+                if st.len > 0 { st.pop(); spj.pop(); }
             } else if c == IR_PROP_GET {
-                if st.len > 0 { st[st.len - 1] = st[st.len - 1]; }
+                if st.len > 0 {
+                    var safe_k = op.a >= 0 && op.a < PRIVATE_KEY;
+                    if safe_k {
+                        let kn = model_atom_bytes(m, op.a);
+                        if kn == "constructor" || kn == "__proto__" || kn == "prototype" { safe_k = false; }
+                    }
+                    if !(safe_k && spj[spj.len - 1] == 2) { spj[spj.len - 1] = 0; }
+                }
             } else if c == IR_ELEM_GET {
-                if st.len >= 2 { let obj = st[st.len - 2]; st.pop(); st[st.len - 1] = obj; }
-                else { ok = false; break; }
+                if st.len >= 2 {
+                    let kp = spj[spj.len - 1];
+                    let opj = spj[spj.len - 2];
+                    let obj = st[st.len - 2];
+                    if kp < 2 { ok = false; break; }
+                    st.pop(); spj.pop();
+                    st[st.len - 1] = obj; spj[spj.len - 1] = if opj == 2 { 2 } else { 0 };
+                } else { ok = false; break; }
             } else if c == IR_DEF_PROP {
-                if st.len >= 2 { let v = st[st.len - 1]; st.pop(); if v { st[st.len - 1] = true; } }
-                else { ok = false; break; }
+                if st.len >= 2 {
+                    let v = st[st.len - 1];
+                    let vp = spj[spj.len - 1];
+                    st.pop(); spj.pop();
+                    if v { st[st.len - 1] = true; }
+                    var safe_k = op.a >= 0 && op.a < PRIVATE_KEY;
+                    if safe_k {
+                        let kn = model_atom_bytes(m, op.a);
+                        if kn == "constructor" || kn == "__proto__" || kn == "prototype" ||
+                           kn == "valueOf" || kn == "toString" || kn == "toJSON" ||
+                           kn == "map" || kn == "filter" || kn == "find" || kn == "reduce" || kn == "slice" {
+                            safe_k = false;
+                        }
+                    }
+                    if !safe_k || vp < 2 { spj[spj.len - 1] = 0; }
+                } else { ok = false; break; }
             } else if c == IR_TO_STR {
-                // preserves top-of-stack arena string taint
-            } else if c == IR_TYPEOF || c == IR_TO_BOOL || c == IR_NOT || c == IR_NEG || c == IR_POS || c == IR_BITNOT || c == IR_TO_NUM || c == IR_INC_VAL || c == IR_DEC_VAL || c == IR_IS_NULLISH || c == IR_IS_UNDEF {
-                if st.len > 0 { st[st.len - 1] = false; }
+                if st.len < 1 || spj[spj.len - 1] < 2 { ok = false; break; }
+                spj[spj.len - 1] = 2;
+            } else if c == IR_TYPEOF || c == IR_TO_BOOL || c == IR_NOT || c == IR_IS_NULLISH || c == IR_IS_UNDEF {
+                if st.len > 0 { st[st.len - 1] = false; spj[spj.len - 1] = 2; }
+            } else if c == IR_NEG || c == IR_POS || c == IR_BITNOT || c == IR_TO_NUM || c == IR_INC_VAL || c == IR_DEC_VAL {
+                if st.len < 1 || spj[spj.len - 1] < 2 { ok = false; break; }
+                st[st.len - 1] = false; spj[spj.len - 1] = 2;
+            } else if c == IR_SEQ || c == IR_SNE {
+                if st.len >= 2 { st.pop(); spj.pop(); st[st.len - 1] = false; spj[spj.len - 1] = 2; }
+                else { ok = false; break; }
             } else if c == IR_ADD {
-                if st.len >= 2 { let rt = st[st.len - 1] || st[st.len - 2]; st.pop(); st[st.len - 1] = rt; }
-                else { ok = false; break; }
+                if st.len >= 2 {
+                    if spj[spj.len - 1] < 2 || spj[spj.len - 2] < 2 { ok = false; break; }
+                    let rt = st[st.len - 1] || st[st.len - 2];
+                    st.pop(); spj.pop();
+                    st[st.len - 1] = rt; spj[spj.len - 1] = 2;
+                } else { ok = false; break; }
             } else if c > IR_ADD && c <= IR_GE {
-                if st.len >= 2 { st.pop(); st[st.len - 1] = false; }
-                else { ok = false; break; }
+                if st.len >= 2 {
+                    if spj[spj.len - 1] < 2 || spj[spj.len - 2] < 2 { ok = false; break; }
+                    st.pop(); spj.pop();
+                    st[st.len - 1] = false; spj[spj.len - 1] = 2;
+                } else { ok = false; break; }
             } else if c == IR_ARRAY_CALL {
                 let total = op.a + 2;
                 if st.len < total { ok = false; break; }
-                for _ in total { st.pop(); }
+                let rp = spj[spj.len - op.a - 1];
+                for _ in total { st.pop(); spj.pop(); }
+                if rp < 2 { ok = false; break; }
                 let sub = opt_cb_leaf_mode(ir, op.b);
                 if sub < 0 { ok = false; break; }
-                st.push(sub == 1);
+                var is_find_filt = false;
+                var q_ac = f.ops_start + i - 1;
+                let q_lim = if f.ops_start + i - 12 > f.ops_start { f.ops_start + i - 12 } else { f.ops_start };
+                while q_ac >= q_lim {
+                    if ir.ops[q_ac].code == IR_PROP_GET && ir.ops[q_ac].a < PRIVATE_KEY {
+                        let mn = model_atom_bytes(m, ir.ops[q_ac].a);
+                        if mn == "find" || mn == "filter" { is_find_filt = true; }
+                        break;
+                    }
+                    q_ac -= 1;
+                }
+                st.push(sub == 1); spj.push(if is_find_filt { 2 } else { 0 });
             } else if c == IR_CALL && op.a == 1 && i >= 5 &&
                       (ir.ops[f.ops_start + i - 1].code == IR_CLOSURE || ir.ops[f.ops_start + i - 1].code == IR_CLOSURE_ENV) {
                 // Only allow `const_lit_arr_upval.find(leaf_arrow)` (NEVER arbitrary `evil.custom(cb)`!).
@@ -14948,164 +15375,38 @@ fn opt_cb_taint_mode(m: const Model&, ir: const IrModule&, fid: i64) -> i64 {
                                         lw_ok = false; break;
                                     }
                                 }
-                            } else if (qo.code == IR_TRY_BEGIN || qo.code == IR_ITER_STEP) && qo.a == ll {
-                                lw_ok = false; break;
-                            } else if qo.code == IR_DENSE_STEP && qo.c == ll {
+                            } else if opt_op_other_writes_loc(ir, qo, ll) {
                                 lw_ok = false; break;
                             }
                         }
                         if lw_ok && lw_cnt == 1 && lw_uv >= 0 { uv_idx = lw_uv; }
                     }
-                    if uv_idx >= 0 && uv_idx < f.upval_len {
-                        // Resolve upvalue to owner `(cur_f, target_l)` and verify immutable single-write `IR_CONST_LIT` `IR_NEW_ARR`!
-                        var cur_f = opt_ho_find_parent_fid(ir, fid);
-                        var uv = ir.upvals[f.upval_start + uv_idx];
-                        var steps: i64 = 0;
-                        var chain_ok = cur_f >= 0;
-                        while chain_ok && !uv.from_local {
-                            steps += 1;
-                            if steps > 16 { chain_ok = false; break; }
-                            let cff = ir.funcs[cur_f];
-                            for k in cff.ops_len {
-                                if ir.ops[cff.ops_start + k].code == IR_UPVAL_SET && ir.ops[cff.ops_start + k].a == uv.parent_idx {
-                                    chain_ok = false; break;
-                                }
-                            }
-                            if !chain_ok || uv.parent_idx < 0 || uv.parent_idx >= cff.upval_len { chain_ok = false; break; }
-                            uv = ir.upvals[cff.upval_start + uv.parent_idx];
-                            cur_f = opt_ho_find_parent_fid(ir, cur_f);
-                            if cur_f < 0 { chain_ok = false; break; }
-                        }
-                        find_ok = false;
-                        if chain_ok && cur_f >= 0 && uv.from_local {
-                            let of = ir.funcs[cur_f];
-                            let raw_owner_loc = uv.parent_idx;
-                            var owner_ok = !of.mapped_args &&
-                                (of.flags & (FN_GEN | FN_ASYNC | FN_EVAL | FN_SCRIPT_SOURCE | FN_GLOBAL_SOURCE)) == 0 &&
-                                raw_owner_loc >= 0 && raw_owner_loc < of.local_count;
-                            // Unwrap 1-step `local.get src; cell.new; local.set raw_owner_loc` inserted by `opt_unbox_cells`
-                            // ONLY if EVERY non-init write to `raw_owner_loc` is that exact same `src` (and zero `IR_CELL_SET`)!
-                            var target_l = raw_owner_loc;
-                            if owner_ok {
-                                var cell_w_cnt: i64 = 0;
-                                var cell_src: i64 = -1;
-                                var cell_unwrap_ok = true;
-                                for k in of.ops_len {
-                                    let qp = of.ops_start + k;
-                                    let qo = ir.ops[qp];
-                                    if qo.code == IR_CELL_SET && qo.a == raw_owner_loc { cell_unwrap_ok = false; break; }
-                                    if (qo.code == IR_LOCAL_SET || qo.code == IR_LOCAL_TEE) && qo.a == raw_owner_loc {
-                                        let is_ini = qo.code == IR_LOCAL_SET && k > 0 &&
-                                            (ir.ops[qp - 1].code == IR_TDZ_VAL || ir.ops[qp - 1].code == IR_UNDEF);
-                                        if !is_ini {
-                                            cell_w_cnt += 1;
-                                            if qo.code == IR_LOCAL_SET && k >= 2 && ir.ops[qp - 1].code == IR_CELL_NEW && ir.ops[qp - 2].code == IR_LOCAL_GET {
-                                                if cell_src < 0 { cell_src = ir.ops[qp - 2].a; }
-                                                else if cell_src != ir.ops[qp - 2].a { cell_unwrap_ok = false; break; }
-                                            } else {
-                                                cell_unwrap_ok = false; break;
-                                            }
-                                        }
-                                    } else if (qo.code == IR_TRY_BEGIN || qo.code == IR_ITER_STEP) && qo.a == raw_owner_loc {
-                                        cell_unwrap_ok = false; break;
-                                    } else if qo.code == IR_DENSE_STEP && qo.c == raw_owner_loc {
-                                        cell_unwrap_ok = false; break;
-                                    }
-                                }
-                                if cell_unwrap_ok && cell_w_cnt >= 1 && cell_src >= 0 && cell_src < of.local_count {
-                                    target_l = cell_src;
-                                }
-                            }
-                            // Verify NO closure executes `IR_UPVAL_SET` targeting `(cur_f, raw_owner_loc)` or `(cur_f, target_l)`.
-                            if owner_ok {
-                                for f2 in ir.funcs.len {
-                                    let ff = ir.funcs[f2];
-                                    for k in ff.ops_len {
-                                        let qop = ir.ops[ff.ops_start + k];
-                                        if qop.code == IR_UPVAL_SET && qop.a >= 0 && qop.a < ff.upval_len {
-                                            var wf = opt_ho_find_parent_fid(ir, f2);
-                                            var wu = ir.upvals[ff.upval_start + qop.a];
-                                            var wd: i64 = 0;
-                                            while !wu.from_local && wf >= 0 && wd < 16 {
-                                                wd += 1;
-                                                let wff = ir.funcs[wf];
-                                                if wu.parent_idx < 0 || wu.parent_idx >= wff.upval_len { wf = -1; break; }
-                                                wu = ir.upvals[wff.upval_start + wu.parent_idx];
-                                                wf = opt_ho_find_parent_fid(ir, wf);
-                                            }
-                                            if wf == cur_f && wu.from_local && (wu.parent_idx == raw_owner_loc || wu.parent_idx == target_l) {
-                                                owner_ok = false; break;
-                                            }
-                                        }
-                                    }
-                                    if !owner_ok { break; }
-                                }
-                            }
-                            if owner_ok {
-                                var tw_cnt: i64 = 0;
-                                var tw_const_arr = false;
-                                var tw_ok = true;
-                                var ldep: i64 = 0;
-                                var lop: i64[>..] = [];
-                                for k in of.ops_len {
-                                    let qp = of.ops_start + k;
-                                    let qo = ir.ops[qp];
-                                    if qo.code == IR_LOOP { lop.push(1); ldep += 1; continue; }
-                                    if opt_is_block_opener(qo.code) { lop.push(0); continue; }
-                                    if qo.code == IR_END || qo.code == IR_CONST_LIT_END {
-                                        if lop.len > 0 { if lop[lop.len - 1] == 1 { ldep -= 1; } lop.pop(); }
-                                        continue;
-                                    }
-                                    if (qo.code == IR_LOCAL_SET || qo.code == IR_LOCAL_TEE || qo.code == IR_CELL_SET) && qo.a == target_l {
-                                        let is_ini = qo.code == IR_LOCAL_SET && k > 0 &&
-                                            (ir.ops[qp - 1].code == IR_TDZ_VAL || ir.ops[qp - 1].code == IR_UNDEF || ir.ops[qp - 1].code == IR_CELL_NEW);
-                                        if !is_ini {
-                                            if ldep > 0 { tw_ok = false; break; }
-                                            tw_cnt += 1;
-                                            if k >= 3 && ir.ops[qp - 1].code == IR_CONST_LIT_END {
-                                                var clp = qp - 2;
-                                                while clp >= of.ops_start && ir.ops[clp].code != IR_CONST_LIT { clp -= 1; }
-                                                if clp >= of.ops_start && clp + 1 < qp && ir.ops[clp + 1].code == IR_NEW_ARR {
-                                                    tw_const_arr = true;
-                                                }
-                                            }
-                                        }
-                                    } else if (qo.code == IR_TRY_BEGIN || qo.code == IR_ITER_STEP) && qo.a == target_l {
-                                        tw_ok = false; break;
-                                    } else if qo.code == IR_DENSE_STEP && qo.c == target_l {
-                                        tw_ok = false; break;
-                                    }
-                                }
-                                find_ok = tw_ok && tw_cnt == 1 && tw_const_arr;
-                            }
-                        }
-                    } else {
-                        find_ok = false;
-                    }
+                    find_ok = uv_idx >= 0 && opt_upval_is_const_lit(ir, fid, uv_idx, true);
                 }
                 if !find_ok || st.len < 3 { ok = false; break; }
-                for _ in 3 { st.pop(); }
+                for _ in 3 { st.pop(); spj.pop(); }
                 let sub = opt_cb_leaf_mode(ir, ir.ops[f.ops_start + i - 1].a);
                 if sub < 0 { ok = false; break; }
-                st.push(sub == 1);
+                st.push(sub == 1); spj.push(2);
             } else if c == IR_IF_VAL {
-                if st.len > 0 { st.pop(); }
-                blk_val.push(true); vbd.push(st.len); vbt.push(false);
+                if st.len > 0 { st.pop(); spj.pop(); }
+                blk_val.push(true); vbd.push(st.len); vbt.push(false); vbpj.push(2);
             } else if c == IR_IF_CLEAN {
-                if op.a == 0 { blk_val.push(true); vbd.push(st.len); vbt.push(false); }
+                if op.a == 0 { blk_val.push(true); vbd.push(st.len); vbt.push(false); vbpj.push(2); }
                 else { blk_val.push(false); }
             } else if c == IR_IF {
-                if st.len > 0 { st.pop(); }
+                if st.len > 0 { st.pop(); spj.pop(); }
                 blk_val.push(false);
             } else if c == IR_BLOCK || c == IR_LOOP {
                 blk_val.push(false);
             } else if c == IR_BR_IF {
-                if st.len > 0 { st.pop(); }
+                if st.len > 0 { st.pop(); spj.pop(); }
             } else if c == IR_ELSE {
                 if blk_val.len > 0 && blk_val[blk_val.len - 1] && vbd.len > 0 {
                     let base = vbd[vbd.len - 1];
                     if st.len > base && st[st.len - 1] { vbt[vbt.len - 1] = true; }
-                    while st.len > base { st.pop(); }
+                    vbpj[vbpj.len - 1] = if st.len > base { spj[spj.len - 1] } else { 0 };
+                    while st.len > base { st.pop(); spj.pop(); }
                 }
             } else if c == IR_END {
                 if blk_val.len > 0 {
@@ -15114,24 +15415,29 @@ fn opt_cb_taint_mode(m: const Model&, ir: const IrModule&, fid: i64) -> i64 {
                     if iv && vbd.len > 0 {
                         let base = vbd[vbd.len - 1];
                         let bt = (st.len > base && st[st.len - 1]) || vbt[vbt.len - 1];
-                        while st.len > base { st.pop(); }
-                        st.push(bt);
-                        vbd.pop(); vbt.pop();
+                        let ep = if st.len > base { spj[spj.len - 1] } else { 0 };
+                        let tp = vbpj[vbpj.len - 1];
+                        let bp = if ep < tp { ep } else { tp };
+                        while st.len > base { st.pop(); spj.pop(); }
+                        st.push(bt); spj.push(bp);
+                        vbd.pop(); vbt.pop(); vbpj.pop();
                     }
                 }
             } else if c == IR_BR {
                 // pure structured branching inside callback
             } else if c == IR_RETURN {
                 let v = if st.len > 0 { st[st.len - 1] } else { false };
-                if st.len > 0 { st.pop(); }
+                let vp = if spj.len > 0 { spj[spj.len - 1] } else { 2 };
+                if st.len > 0 { st.pop(); spj.pop(); }
                 if v { ret_tainted = true; }
+                if vp < ret_pj { ret_pj = vp; }
             } else {
                 ok = false; break;
             }
         }
         if !ok { return -1; }
     }
-    return if ret_tainted { 1 } else { 0 };
+    return (if ret_tainted { 1 } else { 0 }) | (if ret_pj == 2 { 2 } else { 0 });
 }
 
 fn opt_tmp_loop_rewind_ok(ir: const IrModule&, f: IrFunc, tloc: const bool[:], lpos: i64, lend: i64) -> bool {
@@ -15152,8 +15458,15 @@ fn opt_tmp_loop_rewind_ok(ir: const IrModule&, f: IrFunc, tloc: const bool[:], l
     while qp < lend - 1 {
         let qop = ir.ops[qp];
         let qc = qop.code;
-        if qc == IR_BLOCK || qc == IR_LOOP || qc == IR_IF || qc == IR_IF_VAL || qc == IR_IF_CLEAN ||
-           qc == IR_JSON_TRY || qc == IR_SPLIT_INIT || qc == IR_SPLIT_KV_INIT || qc == IR_CONST_LIT || qc == IR_TRY_BEGIN {
+        if qc == IR_JSON_TRY {
+            let plan = ir.json_lits[qop.a];
+            for j in plan.count {
+                let ll = if plan.leaf_start >= 0 { ir.json_leaf_locs[plan.leaf_start + j] } else { plan.local_base + j };
+                if ll >= 0 && ll < tloc.len && tloc[ll] && !written[ll] { return false; }
+            }
+            wmarks.push(wchanges.len);
+        } else if qc == IR_BLOCK || qc == IR_LOOP || qc == IR_IF || qc == IR_IF_VAL || qc == IR_IF_CLEAN ||
+           qc == IR_SPLIT_INIT || qc == IR_SPLIT_KV_INIT || qc == IR_CONST_LIT || qc == IR_TRY_BEGIN {
             wmarks.push(wchanges.len);
         } else if qc == IR_ELSE || qc == IR_TRY_CATCH || qc == IR_END || qc == IR_CONST_LIT_END || qc == IR_TRY_END {
             if wmarks.len > 0 {
@@ -15174,12 +15487,6 @@ fn opt_tmp_loop_rewind_ok(ir: const IrModule&, f: IrFunc, tloc: const bool[:], l
         } else if qc == IR_ITER_STEP {
             if qop.b >= 0 && qop.b < tloc.len && tloc[qop.b] && !written[qop.b] { return false; }
             if qop.a >= 0 && qop.a < written.len && !written[qop.a] { written[qop.a] = true; wchanges.push(qop.a); }
-        } else if qc == IR_JSON_TRY {
-            let plan = ir.json_lits[qop.a];
-            for j in plan.count {
-                let ll = if plan.leaf_start >= 0 { ir.json_leaf_locs[plan.leaf_start + j] } else { plan.local_base + j };
-                if ll >= 0 && ll < tloc.len && tloc[ll] && !written[ll] { return false; }
-            }
         }
         qp += 1;
     }
@@ -15225,16 +15532,17 @@ fn opt_tmp_arena_json(m: const Model&, ir: IrModule&) {
                 let pop_op = ir.ops[parse_pos];
                 if pop_op.code != IR_INTRINSIC || pop_op.a != INTR_JSON_PARSE { continue; }
 
-                // Determine analysis region: outermost enclosing `IR_IF_CLEAN(b == 0)` then-branch ending in `IR_RETURN`, else whole function.
+                // Determine analysis region: outermost enclosing `IR_IF_CLEAN(b == 0 | 34)` then-branch ending in `IR_RETURN`, else whole function.
                 var rstart = fstart;
                 var rend = fend;
+                var guarded_num_loc: i64 = -1;
                 {
                     var bk_pos: i64[>..] = [];
-                    var bk_clean: i64[>..] = []; // 1=if_clean(b==0)_then, 2=if_clean(b==0)_else, 0=other
+                    var bk_clean: i64[>..] = []; // 1=if_clean(b==0|34)_then, 2=if_clean_else, 0=other
                     for k in i {
                         let p = fstart + k;
                         let c = ir.ops[p].code;
-                        if c == IR_IF_CLEAN { bk_pos.push(p); bk_clean.push(if ir.ops[p].b == 0 { 1 } else { 0 }); }
+                        if c == IR_IF_CLEAN { bk_pos.push(p); bk_clean.push(if ir.ops[p].b == 0 || ir.ops[p].b == 34 { 1 } else { 0 }); }
                         else if c == IR_BLOCK || c == IR_LOOP || c == IR_IF || c == IR_IF_VAL || c == IR_JSON_TRY ||
                                 c == IR_SPLIT_INIT || c == IR_SPLIT_KV_INIT || c == IR_CONST_LIT || c == IR_TRY_BEGIN {
                             bk_pos.push(p); bk_clean.push(0);
@@ -15250,6 +15558,7 @@ fn opt_tmp_arena_json(m: const Model&, ir: IrModule&) {
                             if ep > parse_pos && ir.ops[ep - 1].code == IR_RETURN {
                                 rstart = bk_pos[b] + 1;
                                 rend = ep;
+                                if ir.ops[bk_pos[b]].b == 34 { guarded_num_loc = ir.ops[bk_pos[b]].c; }
                                 break;
                             }
                         }
@@ -15265,24 +15574,22 @@ fn opt_tmp_arena_json(m: const Model&, ir: IrModule&) {
                 var loc_pj: i64[>..] = [];
                 tloc.resize(f.local_count, false);
                 loc_pj.resize(f.local_count, 2);
-                // Any local written BEFORE `rstart` with anything other than a primitive literal or `IR_CONST_LIT(IR_NEW_ARR)`
-                // must start with `loc_pj = 0` so pre-loop custom objects (e.g. `{ map(cb) { ... } }`) are never trusted!
+                // Any local written BEFORE `rstart` with anything other than a primitive literal or `IR_CONST_LIT`
+                // (except `guarded_num_loc` verified Number/Boolean by `IR_IF_CLEAN(b == 34)`) must start with `loc_pj = 0`!
                 if rstart > fstart {
                     var pp = fstart;
                     while pp < rstart {
                         let po = ir.ops[pp];
                         let pc = po.code;
                         if pc == IR_CONST_LIT {
-                            let is_arr_lit = pp + 1 < rstart && ir.ops[pp + 1].code == IR_NEW_ARR;
                             let ce = opt_skip_block(ir, pp, rstart);
                             if ce > pp && ce < rstart && ir.ops[ce].code == IR_LOCAL_SET {
-                                if !is_arr_lit && ir.ops[ce].a >= 0 && ir.ops[ce].a < loc_pj.len { loc_pj[ir.ops[ce].a] = 0; }
                                 pp = ce + 1; continue;
                             }
                             if ce > pp { pp = ce; continue; }
                         } else if (pc == IR_LOCAL_SET || pc == IR_LOCAL_TEE || pc == IR_CELL_SET) && po.a >= 0 && po.a < loc_pj.len {
-                            var safe_pre = false;
-                            if pc == IR_LOCAL_SET && pp > fstart {
+                            var safe_pre = po.a == guarded_num_loc;
+                            if !safe_pre && pc == IR_LOCAL_SET && pp > fstart {
                                 let pv = ir.ops[pp - 1].code;
                                 if pv == IR_UNDEF || pv == IR_NULL || pv == IR_BOOL || pv == IR_NUM || pv == IR_STR || pv == IR_TDZ_VAL {
                                     safe_pre = true;
@@ -15331,16 +15638,25 @@ fn opt_tmp_arena_json(m: const Model&, ir: IrModule&) {
                             fail_r = 1; safe = false; break;
                         }
                         if c == IR_JSON_TRY {
+                            // Verify every non-raw leaf of `IR_JSON_TRY` has `loc_pj == 2` so `toJSON`/getters cannot run and escape tmp_arena!
+                            if op.a >= 0 && op.a < ir.json_lits.len {
+                                let plan = ir.json_lits[op.a];
+                                for lk in plan.count {
+                                    if (plan.raw_mask & (1 << lk)) != 0 || (plan.sarr_mask & (1 << lk)) != 0 { continue; }
+                                    let ll = if plan.leaf_start >= 0 { ir.json_leaf_locs[plan.leaf_start + lk] } else { plan.local_base + lk };
+                                    if ll < 0 || ll >= loc_pj.len || loc_pj[ll] < 2 { safe = false; break; }
+                                }
+                                if !safe { break; }
+                            } else { safe = false; break; }
                             p = opt_skip_block(ir, p, rend);
                             if p < 0 { safe = false; break; }
                             st.push(false); spj.push(2); sloc.push(-1);
                             continue;
                         }
                         if c == IR_CONST_LIT {
-                            let is_arr_lit = p + 1 < rend && ir.ops[p + 1].code == IR_NEW_ARR;
                             p = opt_skip_block(ir, p, rend);
                             if p < 0 { safe = false; break; }
-                            st.push(false); spj.push(if is_arr_lit { 2 } else { 0 }); sloc.push(-1);
+                            st.push(false); spj.push(2); sloc.push(-1);
                             continue;
                         }
                         if c == IR_IF_CLEAN {
@@ -15400,10 +15716,11 @@ fn opt_tmp_arena_json(m: const Model&, ir: IrModule&) {
 
                         if c == IR_UNDEF || c == IR_NULL || c == IR_BOOL || c == IR_NUM || c == IR_STR || c == IR_BIGINT ||
                            c == IR_TDZ_VAL || c == IR_NEW_ARR || c == IR_LITERAL_ARRAY ||
+                           c == IR_NEW_OBJ || c == IR_RECORD_PAIR || c == IR_RECORD_CHILD ||
                            c == IR_DENSE_LEN || c == IR_SB_FINISH || c == IR_SPLIT_KV_STEP {
                             st.push(false); spj.push(2); sloc.push(-1);
                         } else if c == IR_REGEX || c == IR_THIS || c == IR_ARG_GET || c == IR_GLOBAL_GET ||
-                           c == IR_UPVAL_GET || c == IR_NEW_OBJ || c == IR_RECORD_PAIR || c == IR_RECORD_CHILD {
+                           c == IR_UPVAL_GET {
                             st.push(false); spj.push(0); sloc.push(-1);
                         } else if c == IR_CLOSURE || c == IR_CLOSURE_ENV || c == IR_BORROW_ARROW {
                             // Propagate taint onto any closure capturing a tainted local/cell so it can NEVER escape!
@@ -15443,9 +15760,9 @@ fn opt_tmp_arena_json(m: const Model&, ir: IrModule&) {
                             if st.len > 0 { st.pop(); spj.pop(); sloc.pop(); }
                             if v { safe = false; break; }
                         } else if c == IR_CELL_NEW {
-                            var in_clean_else = false;
-                            for cs in clean_stack { if cs == 2 || cs == 4 { in_clean_else = true; break; } }
-                            if !in_clean_else && st.len > 0 && st[st.len - 1] { safe = false; break; }
+                            // Preserve top-of-stack taint on the boxed cell so `IR_LOCAL_SET` -> `tloc` -> `IR_CLOSURE` `cap_t`
+                            // tracks it through fixed-point (allowing non-escaping shape-fallback closures like `nested-result`
+                            // while rejecting any escaping closure or `IR_CELL_SET` of tainted values).
                             if spj.len > 0 { spj[spj.len - 1] = 0; }
                             if sloc.len > 0 { sloc[sloc.len - 1] = -1; }
                         } else if c == IR_ARR_HOLE || c == IR_REQUIRE_OBJECT {
@@ -15470,22 +15787,36 @@ fn opt_tmp_arena_json(m: const Model&, ir: IrModule&) {
                             }
                         } else if c == IR_ELEM_GET {
                             if st.len >= 2 {
+                                let kpj = spj[spj.len - 1];
                                 let ot = st[st.len - 2];
                                 let opj = spj[spj.len - 2];
+                                if kpj < 2 { safe = false; break; }
                                 st.pop(); spj.pop(); sloc.pop();
                                 st[st.len - 1] = ot; spj[spj.len - 1] = if opj == 2 { 2 } else { 0 }; sloc[sloc.len - 1] = -1;
                             } else { safe = false; break; }
                         } else if c == IR_DEF_PROP {
                             if st.len >= 2 {
                                 let vt = st[st.len - 1];
+                                let vpj = spj[spj.len - 1];
                                 st.pop(); spj.pop(); sloc.pop();
                                 let ol = sloc[sloc.len - 1];
                                 if vt {
                                     st[st.len - 1] = true;
                                     if ol >= 0 && ol < tloc.len && !tloc[ol] { tloc[ol] = true; changed = true; }
                                 }
-                                spj[spj.len - 1] = 0;
-                                if ol >= 0 && ol < loc_pj.len && loc_pj[ol] > 0 { loc_pj[ol] = 0; changed = true; }
+                                var safe_k = op.a >= 0 && op.a < PRIVATE_KEY;
+                                if safe_k {
+                                    let kn = model_atom_bytes(m, op.a);
+                                    if kn == "constructor" || kn == "__proto__" || kn == "prototype" ||
+                                       kn == "valueOf" || kn == "toString" || kn == "toJSON" ||
+                                       kn == "map" || kn == "filter" || kn == "find" || kn == "reduce" || kn == "slice" {
+                                        safe_k = false;
+                                    }
+                                }
+                                if !safe_k || vpj < 2 {
+                                    spj[spj.len - 1] = 0;
+                                    if ol >= 0 && ol < loc_pj.len && loc_pj[ol] > 0 { loc_pj[ol] = 0; changed = true; }
+                                }
                             } else { safe = false; break; }
                         } else if c == IR_ARR_PUSH {
                             if st.len >= 2 {
@@ -15529,48 +15860,70 @@ fn opt_tmp_arena_json(m: const Model&, ir: IrModule&) {
                         } else if c == IR_SB_INIT || c == IR_SB_PUSH_STR || c == IR_TMP_MARK || c == IR_TMP_REWIND {
                             // no stack effect
                         } else if c == IR_SB_PUSH_VAL {
-                            if st.len > 0 { st.pop(); spj.pop(); sloc.pop(); }
+                            if st.len < 1 || spj[spj.len - 1] < 2 { safe = false; break; }
+                            st.pop(); spj.pop(); sloc.pop();
                         } else if c == IR_TO_STR {
-                            if st.len > 0 { spj[spj.len - 1] = 2; sloc[sloc.len - 1] = -1; }
-                        } else if c == IR_TYPEOF || c == IR_TO_BOOL || c == IR_NOT || c == IR_NEG || c == IR_POS ||
-                                  c == IR_BITNOT || c == IR_TO_NUM || c == IR_INC_VAL || c == IR_DEC_VAL ||
-                                  c == IR_IS_NULLISH || c == IR_IS_UNDEF {
+                            if st.len < 1 || spj[spj.len - 1] < 2 { safe = false; break; }
+                            spj[spj.len - 1] = 2; sloc[sloc.len - 1] = -1;
+                        } else if c == IR_TYPEOF || c == IR_TO_BOOL || c == IR_NOT || c == IR_IS_NULLISH || c == IR_IS_UNDEF {
                             if st.len > 0 { st[st.len - 1] = false; spj[spj.len - 1] = 2; sloc[sloc.len - 1] = -1; }
+                        } else if c == IR_NEG || c == IR_POS || c == IR_BITNOT || c == IR_TO_NUM || c == IR_INC_VAL || c == IR_DEC_VAL {
+                            if st.len < 1 || spj[spj.len - 1] < 2 { safe = false; break; }
+                            st[st.len - 1] = false; spj[spj.len - 1] = 2; sloc[sloc.len - 1] = -1;
+                        } else if c == IR_SEQ || c == IR_SNE {
+                            if st.len >= 2 { st.pop(); spj.pop(); sloc.pop(); st[st.len - 1] = false; spj[spj.len - 1] = 2; sloc[sloc.len - 1] = -1; }
+                            else { safe = false; break; }
                         } else if c == IR_ADD {
                             // `"" + s` and `s + ""` return the original string pointer unchanged without allocating!
                             if st.len >= 2 {
+                                if spj[spj.len - 1] < 2 || spj[spj.len - 2] < 2 { safe = false; break; }
                                 let rt = st[st.len - 1] || st[st.len - 2];
                                 st.pop(); spj.pop(); sloc.pop();
                                 st[st.len - 1] = rt; spj[spj.len - 1] = 2; sloc[sloc.len - 1] = -1;
                             } else { safe = false; break; }
                         } else if c > IR_ADD && c <= IR_GE {
-                            if st.len >= 2 { st.pop(); spj.pop(); sloc.pop(); st[st.len - 1] = false; spj[spj.len - 1] = 2; sloc[sloc.len - 1] = -1; }
-                            else { safe = false; break; }
+                            if st.len >= 2 {
+                                if spj[spj.len - 1] < 2 || spj[spj.len - 2] < 2 { safe = false; break; }
+                                st.pop(); spj.pop(); sloc.pop(); st[st.len - 1] = false; spj[spj.len - 1] = 2; sloc[sloc.len - 1] = -1;
+                            } else { safe = false; break; }
                         } else if c == IR_INTRINSIC {
                             let ar = ir_intrinsic_arity(op.a);
                             if st.len < ar { safe = false; break; }
                             let recv_pj_i = if ar > 0 { spj[st.len - ar] } else { 2 };
                             var any_t = false;
-                            for _ in ar {
-                                if st[st.len - 1] { any_t = true; }
+                            var all_pj2 = true;
+                            var non_recv_pj2 = true;
+                            for ak in ar {
+                                let idx_s = st.len - 1;
+                                if st[idx_s] { any_t = true; }
+                                if spj[idx_s] < 2 {
+                                    all_pj2 = false;
+                                    if ak < ar - 1 { non_recv_pj2 = false; }
+                                }
                                 st.pop(); spj.pop(); sloc.pop();
                             }
                             if op.a == INTR_JSON_PARSE {
+                                if p != parse_pos && !all_pj2 { safe = false; break; }
                                 st.push(p == parse_pos); spj.push(2); sloc.push(-1);
                             } else if op.a == INTR_MAP_SET || op.a == INTR_ARR_SORT0 || op.a == INTR_ARR_REDUCE2 {
-                                if any_t || op.a == INTR_ARR_REDUCE2 { safe = false; break; }
+                                if any_t || op.a == INTR_ARR_REDUCE2 || !all_pj2 { safe = false; break; }
                                 st.push(false); spj.push(2); sloc.push(-1);
                             } else if op.a == INTR_MAP_GET {
                                 // Map values can be arbitrary user objects with custom methods/getters.
                                 st.push(false); spj.push(0); sloc.push(-1);
                             } else if op.a == INTR_ARR_SLICE2 {
-                                // Array slice preserves elements (and `pj` level) of the receiver array.
+                                // Array slice coerces start/end (`non_recv_pj2` required) and preserves receiver's `pj`.
+                                if !non_recv_pj2 || recv_pj_i < 1 { safe = false; break; }
                                 st.push(any_t); spj.push(recv_pj_i); sloc.push(-1);
+                            } else if op.a == INTR_ARR_IS_ARRAY || op.a == INTR_NUM_IS_FINITE || op.a == INTR_NUM_IS_INT {
+                                st.push(false); spj.push(2); sloc.push(-1);
                             } else if op.a == INTR_STR_CTOR || op.a == INTR_DECODE_URI || op.a == INTR_STR_SLICE1 ||
                                       op.a == INTR_STR_SLICE2 || op.a == INTR_STR_TRIM || op.a == INTR_STR_TO_LOWER {
+                                if !all_pj2 { safe = false; break; }
                                 // String transforms always return strings (`pj = 2`), possibly pointing into arena.
                                 st.push(any_t); spj.push(2); sloc.push(-1);
                             } else {
+                                if !all_pj2 { safe = false; break; }
                                 // Numeric/boolean/predicate intrinsics never return arena pointers.
                                 st.push(false); spj.push(2); sloc.push(-1);
                             }
@@ -15591,13 +15944,17 @@ fn opt_tmp_arena_json(m: const Model&, ir: IrModule&) {
                             if st.len < total { fail_r = 3; safe = false; break; }
                             let recv_t = st[st.len - op.a - 1];
                             let recv_pj = spj[spj.len - op.a - 1];
+                            let last_arg_pj = if op.a >= 1 { spj[spj.len - 1] } else { 2 };
                             for _ in total { st.pop(); spj.pop(); sloc.pop(); }
                             // Inside live shape fallback (`b == 3|4` else), receiver MUST have `recv_pj >= 1`
                             // (plain JS Array or pure JSON — NEVER a user object like `{ v: o.name, map: customMap }`)!
                             if !in_dead_else && recv_pj < 1 { fail_r = 4; safe = false; break; }
+                            let el_pj = if recv_pj == 2 { 2 } else { 0 };
                             if c == IR_ARRAY_CALL {
-                                let cm = opt_cb_taint_mode(m, ir, op.b);
+                                let cm = opt_cb_taint_mode(m, ir, op.b, el_pj);
                                 if cm < 0 { fail_r = 5; safe = false; break; }
+                                let cm_t = (cm & 1) != 0;
+                                let cm_pj2 = (cm & 2) != 0;
                                 var mkind: i64 = 0; // 1=filter, 2=find, 3=map, 4=reduce
                                 var q = p - 1;
                                 var qlim = if p - 24 > rstart { p - 24 } else { rstart };
@@ -15614,17 +15971,19 @@ fn opt_tmp_arena_json(m: const Model&, ir: IrModule&) {
                                 if mkind == 1 {
                                     st.push(recv_t); spj.push(recv_pj); sloc.push(-1);
                                 } else if mkind == 2 {
-                                    st.push(recv_t); spj.push(if recv_pj == 2 { 2 } else { 0 }); sloc.push(-1);
+                                    st.push(recv_t); spj.push(el_pj); sloc.push(-1);
                                 } else if mkind == 3 {
-                                    st.push(cm == 1); spj.push(if recv_pj >= 1 { 1 } else { 0 }); sloc.push(-1);
+                                    st.push(cm_t); spj.push(if recv_pj >= 1 { (if cm_pj2 { 2 } else { 1 }) } else { 0 }); sloc.push(-1);
                                 } else if mkind == 4 {
-                                    st.push(cm == 1); spj.push(0); sloc.push(-1);
+                                    st.push(cm_t); spj.push(if cm_pj2 { 2 } else { 0 }); sloc.push(-1);
                                 } else {
-                                    st.push(recv_t || cm == 1); spj.push(0); sloc.push(-1);
+                                    st.push(recv_t || cm_t); spj.push(0); sloc.push(-1);
                                 }
                             } else if op.a == 1 && p > rstart && ir.ops[p - 1].code == IR_CLOSURE {
-                                let cm = opt_cb_taint_mode(m, ir, ir.ops[p - 1].a);
+                                let cm = opt_cb_taint_mode(m, ir, ir.ops[p - 1].a, el_pj);
                                 if cm < 0 { fail_r = 6; fail_a = ir.ops[p - 1].a; safe = false; break; }
+                                let cm_t = (cm & 1) != 0;
+                                let cm_pj2 = (cm & 2) != 0;
                                 var mkind: i64 = 0; // 1=filter, 2=find, 3=map, 4=reduce
                                 var q = p - 1;
                                 var qlim = if p - 24 > rstart { p - 24 } else { rstart };
@@ -15642,15 +16001,20 @@ fn opt_tmp_arena_json(m: const Model&, ir: IrModule&) {
                                 if mkind == 1 {
                                     st.push(recv_t); spj.push(recv_pj); sloc.push(-1);
                                 } else if mkind == 2 {
-                                    st.push(recv_t); spj.push(if recv_pj == 2 { 2 } else { 0 }); sloc.push(-1);
+                                    st.push(recv_t); spj.push(el_pj); sloc.push(-1);
                                 } else if mkind == 3 {
-                                    st.push(cm == 1); spj.push(if recv_pj >= 1 { 1 } else { 0 }); sloc.push(-1);
+                                    st.push(cm_t); spj.push(if recv_pj >= 1 { (if cm_pj2 { 2 } else { 1 }) } else { 0 }); sloc.push(-1);
+                                } else if mkind == 4 {
+                                    st.push(cm_t); spj.push(if cm_pj2 { 2 } else { 0 }); sloc.push(-1);
                                 } else {
-                                    st.push(cm == 1); spj.push(0); sloc.push(-1);
+                                    st.push(cm_t); spj.push(0); sloc.push(-1);
                                 }
                             } else if op.a == 2 && p >= rstart + 2 && ir.ops[p - 2].code == IR_CLOSURE {
-                                let cm = opt_cb_taint_mode(m, ir, ir.ops[p - 2].a);
+                                let red_arg_pj = if el_pj < last_arg_pj { el_pj } else { last_arg_pj };
+                                let cm = opt_cb_taint_mode(m, ir, ir.ops[p - 2].a, red_arg_pj);
                                 if cm < 0 { safe = false; break; }
+                                let cm_t = (cm & 1) != 0;
+                                let cm_pj2 = (cm & 2) != 0;
                                 var is_reduce = false;
                                 var q = p - 2;
                                 var qlim = if p - 24 > rstart { p - 24 } else { rstart };
@@ -15660,7 +16024,7 @@ fn opt_tmp_arena_json(m: const Model&, ir: IrModule&) {
                                     q -= 1;
                                 }
                                 if !in_dead_else && !is_reduce { safe = false; break; }
-                                st.push(cm == 1); spj.push(0); sloc.push(-1);
+                                st.push(cm_t); spj.push(if cm_pj2 && last_arg_pj == 2 { 2 } else { 0 }); sloc.push(-1);
                             } else if op.a == 2 && !recv_t {
                                 var is_slice = false;
                                 var q = p - 3;
@@ -17140,7 +17504,7 @@ fn opt_fold_const_json_leaves(m: Model&, ir: IrModule&) {
         for i in f.ops_len {
             let op = ir.ops[fstart + i];
             let c = op.code;
-            if c == IR_IF_CLEAN && op.a == 1 && op.b == 0 { bkind.push(1); continue; }
+            if c == IR_IF_CLEAN && op.a == 1 && (op.b == 0 || op.b == 34) { bkind.push(1); continue; }
             if c == IR_JSON_TRY { bkind.push(3); in_jfb += 1; continue; }
             if c == IR_BLOCK || c == IR_LOOP || c == IR_IF || c == IR_IF_VAL || c == IR_IF_CLEAN ||
                c == IR_SPLIT_INIT || c == IR_SPLIT_KV_INIT || c == IR_CONST_LIT {
@@ -17183,7 +17547,7 @@ fn opt_fold_const_json_leaves(m: Model&, ir: IrModule&) {
                 let pos = fstart + i;
                 let op = ir.ops[pos];
                 let c = op.code;
-                if td == 0 && c == IR_IF_CLEAN && op.a == 1 && op.b == 0 {
+                if td == 0 && c == IR_IF_CLEAN && op.a == 1 && (op.b == 0 || op.b == 34) {
                     let cep = opt_find_else(ir, pos, fend);
                     if cep > pos + 2 && ir.ops[cep - 1].code == IR_RETURN {
                         top_clean_s = pos + 1;
@@ -17206,7 +17570,7 @@ fn opt_fold_const_json_leaves(m: Model&, ir: IrModule&) {
             let pos = fstart + i;
             let op = ir.ops[pos];
             let c = op.code;
-            if c == IR_IF_CLEAN && op.a == 1 && op.b == 0 { bkind.push(1); continue; }
+            if c == IR_IF_CLEAN && op.a == 1 && (op.b == 0 || op.b == 34) { bkind.push(1); continue; }
             if c == IR_JSON_TRY { bkind.push(3); in_jfb += 1; continue; }
             if c == IR_BLOCK || c == IR_LOOP || c == IR_IF || c == IR_IF_VAL || c == IR_IF_CLEAN ||
                c == IR_SPLIT_INIT || c == IR_SPLIT_KV_INIT || c == IR_CONST_LIT || c == IR_TRY_BEGIN { bkind.push(0); continue; }
@@ -17311,7 +17675,7 @@ fn opt_fold_const_json_leaves(m: Model&, ir: IrModule&) {
             let pos = fstart + i;
             let op = ir.ops[pos];
             let c = op.code;
-            if c == IR_IF_CLEAN && op.a == 1 && op.b == 0 { bkind.push(1); continue; }
+            if c == IR_IF_CLEAN && op.a == 1 && (op.b == 0 || op.b == 34) { bkind.push(1); continue; }
             if c == IR_JSON_TRY { bkind.push(3); in_jfb += 1; continue; }
             if c == IR_BLOCK || c == IR_LOOP || c == IR_IF || c == IR_IF_VAL || c == IR_IF_CLEAN ||
                c == IR_SPLIT_INIT || c == IR_SPLIT_KV_INIT || c == IR_CONST_LIT || c == IR_TRY_BEGIN { bkind.push(0); continue; }
@@ -17353,7 +17717,7 @@ fn opt_fold_const_json_leaves(m: Model&, ir: IrModule&) {
             let pos = fstart + i;
             let op = ir.ops[pos];
             let c = op.code;
-            if c == IR_IF_CLEAN && op.a == 1 && op.b == 0 { bkind.push(1); continue; }
+            if c == IR_IF_CLEAN && op.a == 1 && (op.b == 0 || op.b == 34) { bkind.push(1); continue; }
             if c == IR_JSON_TRY { bkind.push(3); in_jfb += 1; continue; }
             if c == IR_BLOCK || c == IR_LOOP || c == IR_IF || c == IR_IF_VAL || c == IR_IF_CLEAN ||
                c == IR_SPLIT_INIT || c == IR_SPLIT_KV_INIT || c == IR_CONST_LIT || c == IR_TRY_BEGIN { bkind.push(0); continue; }
@@ -17394,6 +17758,7 @@ fn opt_fold_const_json_leaves(m: Model&, ir: IrModule&) {
             let jpos = fstart + i;
             let op = ir.ops[jpos];
             if op.code != IR_JSON_TRY { continue; }
+            if top_clean_s >= 0 && !(jpos >= top_clean_s && jpos < top_clean_e) { continue; }
             var plan = ir.json_lits[op.a];
             let dom_end = if top_clean_s >= 0 && jpos >= top_clean_s && jpos < top_clean_e { top_clean_e } else { fend };
             var fold_cnt: i64 = 0;
@@ -17615,7 +17980,7 @@ fn opt_fold_record_child_set(m: const Model&, ir: IrModule&) {
             let pos = fstart + i;
             let op = ir.ops[pos];
             if op.code == IR_IF_CLEAN {
-                if op.b == 0 { c_stk.push(1); in_clean_b0 += 1; } else { c_stk.push(0); }
+                if (op.b == 0 || op.b == 34) && opt_module_intrinsics_immutable(m, ir) { c_stk.push(1); in_clean_b0 += 1; } else { c_stk.push(0); }
                 new_ops.push(op); i += 1; continue;
             }
             if op.code == IR_BLOCK || op.code == IR_LOOP || op.code == IR_IF || op.code == IR_IF_VAL ||
@@ -17951,7 +18316,7 @@ fn opt_scalarize_local_map(m: const Model&, ir: IrModule&) {
         while j + 3 < f.ops_len {
             let pos = fstart + j;
             let op = ir.ops[pos];
-            if op.code == IR_IF_CLEAN && op.a == 1 && op.b == 0 {
+            if op.code == IR_IF_CLEAN && op.a == 1 && (op.b == 0 || op.b == 34) {
                 let ce = opt_find_else(ir, pos, fend);
                 let cend = opt_skip_block(ir, pos, fend);
                 if ce > pos + 5 && cend > ce + 2 && ir.ops[ce - 1].code == IR_RETURN && ir.ops[cend - 2].code == IR_RETURN {
@@ -18139,12 +18504,20 @@ fn opt_scalarize_local_map(m: const Model&, ir: IrModule&) {
                             } else { base_ok = false; break; }
                         } else if (qop.code == IR_CELL_SET || qop.code == IR_TRY_BEGIN || qop.code == IR_ITER_STEP) && qop.a == base_loc {
                             base_ok = false; break;
-                        } else if qop.code == IR_DENSE_STEP && qop.c == base_loc {
+                        } else if (qop.code == IR_DENSE_STEP && qop.c == base_loc) || opt_op_other_writes_loc(ir, qop, base_loc) {
                             base_ok = false; break;
                         }
                         q += 1;
                     }
-                    if base_ok && saw_str_store { suffix_strip_pos = kdef - 2; }
+                    if base_ok && saw_str_store {
+                        var k_dom_all = true;
+                        for st in sites {
+                            if !opt_single_def_dom_use(ir, clean_pos + 1, clean_else, shared_key_loc, kdef, st.start, false) {
+                                k_dom_all = false; break;
+                            }
+                        }
+                        if k_dom_all { suffix_strip_pos = kdef - 2; }
+                    }
                 }
             }
         }
@@ -18592,11 +18965,13 @@ fn opt_scalarize_json_parse(m: const Model&, ir: IrModule&) {
                         if !f_ok || len_cnt < 1 || step_cnt < 1 || idx_loc < 0 || e_loc < 0 || e_loc >= f.local_count {
                             f_ok = false; break;
                         }
-                        // Track `e_loc` and aliases where EVERY non-init write in `[ip+1 .. iep)` copies an alias!
+                        // Track `e_loc` and strictly-dominated single-copy aliases inside `[ip+1 .. iep)`!
                         var is_alias: bool[>..] = [];
                         var awrites: i64[>..] = [];
+                        var acopy_pos: i64[>..] = [];
                         is_alias.resize(f.local_count, false);
                         awrites.resize(f.local_count, 0);
+                        acopy_pos.resize(f.local_count, -1);
                         is_alias[e_loc] = true;
                         q = ip + 1;
                         while q < iep {
@@ -18611,26 +18986,52 @@ fn opt_scalarize_json_parse(m: const Model&, ir: IrModule&) {
                         for _ in 3 {
                             var acopies: i64[>..] = [];
                             acopies.resize(f.local_count, 0);
+                            var alast: i64[>..] = [];
+                            alast.resize(f.local_count, -1);
                             q = ip + 1;
                             while q + 1 < iep {
                                 if ir.ops[q].code == IR_LOCAL_GET && ir.ops[q].a < f.local_count && is_alias[ir.ops[q].a] &&
                                    ir.ops[q + 1].code == IR_LOCAL_SET && ir.ops[q + 1].a < f.local_count {
                                     acopies[ir.ops[q + 1].a] += 1;
+                                    alast[ir.ops[q + 1].a] = q + 1;
                                 }
                                 q += 1;
                             }
                             for al in f.local_count {
-                                if !is_alias[al] && awrites[al] > 0 && acopies[al] == awrites[al] {
+                                if !is_alias[al] && awrites[al] == 1 && acopies[al] == 1 && alast[al] >= 0 {
+                                    let cpos = alast[al];
                                     var esc = false;
-                                    var qr = clean_pos + 1;
+                                    // Verify `cpos` strictly dominates EVERY read of `al` inside `[ip+1 .. iep)`!
+                                    var qr = ip + 1;
+                                    while qr < iep {
+                                        let qop = ir.ops[qr];
+                                        if qop.code == IR_LOCAL_GET && qop.a == al {
+                                            if !opt_single_def_dom_use(ir, ip + 1, iep, al, cpos, qr, false) {
+                                                esc = true; break;
+                                            }
+                                        }
+                                        qr += 1;
+                                    }
+                                    // Verify `al` has no cell/other writes or escaping reads outside `[ip .. ien)`!
+                                    qr = clean_pos + 1;
                                     var dead_after = false;
-                                    while qr < clean_else {
+                                    while qr < clean_else && !esc {
                                         if qr >= ip && qr < ien { qr = ien; continue; }
                                         let qop = ir.ops[qr];
                                         if (qop.code == IR_CELL_GET || qop.code == IR_CELL_SET) && qop.a == al {
                                             esc = true; break;
                                         }
-                                        if qr >= ien && ((qop.code == IR_LOCAL_SET && qop.a == al) || (qop.code == IR_DENSE_STEP && qop.c == al)) {
+                                        if opt_op_other_writes_loc(ir, qop, al) && qr < ip { esc = true; break; }
+                                        if (qop.code == IR_LOCAL_SET || qop.code == IR_LOCAL_TEE) && qop.a == al {
+                                            if qr < ip {
+                                                let is_ini = qop.code == IR_LOCAL_SET && qr > clean_pos + 1 &&
+                                                    (ir.ops[qr - 1].code == IR_UNDEF || ir.ops[qr - 1].code == IR_TDZ_VAL);
+                                                if !is_ini { esc = true; break; }
+                                            } else {
+                                                dead_after = true;
+                                            }
+                                        }
+                                        if qr >= ien && qop.code == IR_DENSE_STEP && qop.c == al {
                                             dead_after = true;
                                         }
                                         if qop.code == IR_LOCAL_GET && qop.a == al {
@@ -18638,7 +19039,7 @@ fn opt_scalarize_json_parse(m: const Model&, ir: IrModule&) {
                                         }
                                         qr += 1;
                                     }
-                                    if !esc { is_alias[al] = true; }
+                                    if !esc { is_alias[al] = true; acopy_pos[al] = cpos; }
                                 }
                             }
                         }
@@ -18819,17 +19220,50 @@ fn opt_scalarize_json_parse(m: const Model&, ir: IrModule&) {
                     for _ in 3 {
                         var acopies: i64[>..] = [];
                         acopies.resize(f.local_count, 0);
+                        var alast: i64[>..] = [];
+                        alast.resize(f.local_count, -1);
                         q = au.if_pos + 1;
                         while q + 1 < au.if_else {
                             if ir.ops[q].code == IR_LOCAL_GET && ir.ops[q].a < f.local_count && is_alias[ir.ops[q].a] &&
                                ir.ops[q + 1].code == IR_LOCAL_SET && ir.ops[q + 1].a < f.local_count {
                                 acopies[ir.ops[q + 1].a] += 1;
+                                alast[ir.ops[q + 1].a] = q + 1;
                             }
                             q += 1;
                         }
                         for al in f.local_count {
-                            if !is_alias[al] && awrites[al] > 0 && acopies[al] == awrites[al] {
-                                is_alias[al] = true;
+                            if !is_alias[al] && awrites[al] == 1 && acopies[al] == 1 && alast[al] >= 0 {
+                                let cpos = alast[al];
+                                var esc = false;
+                                var qr = au.if_pos + 1;
+                                while qr < au.if_else {
+                                    if ir.ops[qr].code == IR_LOCAL_GET && ir.ops[qr].a == al &&
+                                       !opt_single_def_dom_use(ir, au.if_pos + 1, au.if_else, al, cpos, qr, false) {
+                                        esc = true; break;
+                                    }
+                                    qr += 1;
+                                }
+                                qr = clean_pos + 1;
+                                var dead_after = false;
+                                while qr < clean_else && !esc {
+                                    if qr >= au.if_pos && qr < au.end { qr = au.end; continue; }
+                                    let qop = ir.ops[qr];
+                                    if (qop.code == IR_CELL_GET || qop.code == IR_CELL_SET) && qop.a == al { esc = true; break; }
+                                    if opt_op_other_writes_loc(ir, qop, al) && qr < au.if_pos { esc = true; break; }
+                                    if (qop.code == IR_LOCAL_SET || qop.code == IR_LOCAL_TEE) && qop.a == al {
+                                        if qr < au.if_pos {
+                                            let is_ini = qop.code == IR_LOCAL_SET && qr > clean_pos + 1 &&
+                                                (ir.ops[qr - 1].code == IR_UNDEF || ir.ops[qr - 1].code == IR_TDZ_VAL);
+                                            if !is_ini { esc = true; break; }
+                                        } else {
+                                            dead_after = true;
+                                        }
+                                    }
+                                    if qr >= au.end && qop.code == IR_DENSE_STEP && qop.c == al { dead_after = true; }
+                                    if qop.code == IR_LOCAL_GET && qop.a == al && (qr < au.if_pos || !dead_after) { esc = true; break; }
+                                    qr += 1;
+                                }
+                                if !esc { is_alias[al] = true; }
                             }
                         }
                     }
@@ -19477,7 +19911,7 @@ struct CleanCseEntry {
     depth: i64 = 0,
 }
 
-fn opt_clean_cse(ir: IrModule&) {
+fn opt_clean_cse(m: const Model&, ir: IrModule&) {
     if opt_has_dynamic_scope(ir) { return; }
     var new_ops: IrOp[>..] = [];
     var new_starts: i64[>..] = [];
@@ -19578,7 +20012,7 @@ fn opt_clean_cse(ir: IrModule&) {
         while p < fend {
             let op = ir.ops[p];
             let c = op.code;
-            if c == IR_IF_CLEAN && op.a == 1 && op.b == 0 && clean_depth < 0 {
+            if c == IR_IF_CLEAN && op.a == 1 && (op.b == 0 || op.b == 34) && clean_depth < 0 {
                 let ep = opt_find_else(ir, p, fend);
                 depth += 1;
                 clean_depth = depth;
@@ -19610,21 +20044,41 @@ fn opt_clean_cse(ir: IrModule&) {
             }
 
             if clean_depth > 0 && p < clean_else {
-                if c == IR_CALL || c == IR_CALL_DIRECT || c == IR_ARRAY_CALL || c == IR_CALL_SPREAD ||
+                // Strict non-coercing allowlist: ANY other op (including coercions like `+evil`, `evil + 1`,
+                // calls, property/element mutations, `IR_ELEM_GET`, `IR_SB_PUSH_VAL`, coercing intrinsics)
+                // can invoke user code (`valueOf`/`toString`/getters) that mutates `Object.prototype`!
+                let is_cse_pure = c == IR_NOP || c == IR_CHECK_TDZ ||
+                    c == IR_UNDEF || c == IR_NULL || c == IR_BOOL || c == IR_NUM || c == IR_STR || c == IR_BIGINT || c == IR_TDZ_VAL ||
+                    c == IR_LOCAL_GET || c == IR_LOCAL_SET || c == IR_LOCAL_TEE || c == IR_DUP || c == IR_POP ||
+                    c == IR_TYPEOF || c == IR_NOT || c == IR_TO_BOOL || c == IR_IS_UNDEF || c == IR_IS_NULLISH ||
+                    c == IR_SEQ || c == IR_SNE ||
+                    c == IR_DENSE_LEN || c == IR_DENSE_STEP || c == IR_JSON_FLAT_PARSE || c == IR_JSON_FLAT_MAT ||
+                    c == IR_JSON_FLAT_GET || c == IR_JSON_FLAT_BOOL || c == IR_JSON_FLAT_ARR_LEN || c == IR_JSON_FLAT_ARR_GET ||
+                    c == IR_ASCII_STR_LEN || c == IR_ASCII_BYTE_AT || c == IR_SB_INIT || c == IR_SB_PUSH_STR || c == IR_SB_FINISH ||
+                    c == IR_TMP_MARK || c == IR_TMP_REWIND || c == IR_CONST_TBL_GET || c == IR_CONST_ROW_GET ||
+                    c == IR_NEW_OBJ || c == IR_NEW_ARR || (c == IR_DEF_PROP && op.c == 1) || c == IR_ARR_PUSH ||
+                    c == IR_BR || c == IR_BR_IF || c == IR_RETURN ||
+                    (c == IR_INTRINSIC && (op.a == INTR_ARR_IS_ARRAY || op.a == INTR_NUM_IS_FINITE || op.a == INTR_NUM_IS_INT)) ||
+                    (c == IR_PROP_GET && op.c == 0 && p > fstart && ir.ops[p - 1].code == IR_LOCAL_GET &&
+                     ir.ops[p - 1].a < json_elem.len && json_elem[ir.ops[p - 1].a]);
+                let is_hard_mut = c == IR_CALL || c == IR_CALL_DIRECT || c == IR_ARRAY_CALL || c == IR_CALL_SPREAD ||
                    c == IR_NEW || c == IR_NEW_SPREAD || c == IR_SUPER_CALL || c == IR_SUPER_CALL_SPREAD ||
                    c == IR_PROP_SET || c == IR_ELEM_SET || c == IR_PROP_DEL || c == IR_ELEM_DEL ||
-                   c == IR_DEF_ACCESSOR || c == IR_OBJ_SPREAD || c == IR_SET_PROTO {
+                   c == IR_DEF_ACCESSOR || c == IR_OBJ_SPREAD || c == IR_SET_PROTO;
+                if !is_cse_pure {
                     var w: i64 = 0;
                     for ei in entries.len {
                         if entries[ei].kind == 1 { entries[w] = entries[ei]; w += 1; }
                     }
                     entries.resize(w, CleanCseEntry {});
-                    new_ops.push(op);
-                    for me in memo_entries {
-                        new_ops.push(IrOp { code: IR_UNDEF });
-                        new_ops.push(IrOp { code: IR_LOCAL_SET, a: me.cached });
+                    if is_hard_mut || !opt_module_intrinsics_immutable(m, ir) {
+                        new_ops.push(op);
+                        for me in memo_entries {
+                            new_ops.push(IrOp { code: IR_UNDEF });
+                            new_ops.push(IrOp { code: IR_LOCAL_SET, a: me.cached });
+                        }
+                        p += 1; continue;
                     }
-                    p += 1; continue;
                 }
                 if c == IR_LOCAL_SET || c == IR_LOCAL_TEE {
                     var w: i64 = 0;
@@ -19744,16 +20198,25 @@ fn opt_clean_cse(ir: IrModule&) {
                                 if sd == 0 { break; }
                             } else if (sc_c == IR_LOCAL_SET || sc_c == IR_LOCAL_TEE) && ir.ops[sc].a == op.a {
                                 break;
-                            } else if sc_c == IR_CALL || sc_c == IR_CALL_DIRECT || sc_c == IR_ARRAY_CALL ||
-                                      sc_c == IR_CALL_SPREAD || sc_c == IR_NEW || sc_c == IR_NEW_SPREAD ||
-                                      sc_c == IR_SUPER_CALL || sc_c == IR_SUPER_CALL_SPREAD ||
-                                      sc_c == IR_PROP_SET || sc_c == IR_ELEM_SET || sc_c == IR_PROP_DEL ||
-                                      sc_c == IR_ELEM_DEL || sc_c == IR_DEF_ACCESSOR || sc_c == IR_OBJ_SPREAD ||
-                                      sc_c == IR_SET_PROTO {
-                                break;
                             } else if sc_c == IR_LOCAL_GET && ir.ops[sc].a == op.a &&
                                       ir.ops[sc + 1].code == IR_PROP_GET && ir.ops[sc + 1].c == 0 && ir.ops[sc + 1].a == atom {
                                 has_later = true; break;
+                            } else {
+                                let sc_op = ir.ops[sc];
+                                let sc_pure = sc_c == IR_NOP || sc_c == IR_CHECK_TDZ ||
+                                    sc_c == IR_UNDEF || sc_c == IR_NULL || sc_c == IR_BOOL || sc_c == IR_NUM || sc_c == IR_STR || sc_c == IR_BIGINT || sc_c == IR_TDZ_VAL ||
+                                    sc_c == IR_LOCAL_GET || sc_c == IR_LOCAL_SET || sc_c == IR_LOCAL_TEE || sc_c == IR_DUP || sc_c == IR_POP ||
+                                    sc_c == IR_TYPEOF || sc_c == IR_NOT || sc_c == IR_TO_BOOL || sc_c == IR_IS_UNDEF || sc_c == IR_IS_NULLISH ||
+                                    sc_c == IR_SEQ || sc_c == IR_SNE ||
+                                    sc_c == IR_DENSE_LEN || sc_c == IR_DENSE_STEP || sc_c == IR_JSON_FLAT_GET || sc_c == IR_JSON_FLAT_BOOL ||
+                                    sc_c == IR_JSON_FLAT_ARR_LEN || sc_c == IR_JSON_FLAT_ARR_GET || sc_c == IR_ASCII_STR_LEN || sc_c == IR_ASCII_BYTE_AT ||
+                                    sc_c == IR_SB_INIT || sc_c == IR_SB_PUSH_STR || sc_c == IR_SB_FINISH || sc_c == IR_TMP_MARK || sc_c == IR_TMP_REWIND ||
+                                    sc_c == IR_CONST_TBL_GET || sc_c == IR_CONST_ROW_GET || sc_c == IR_NEW_OBJ || sc_c == IR_NEW_ARR ||
+                                    (sc_c == IR_DEF_PROP && sc_op.c == 1) || sc_c == IR_ARR_PUSH || sc_c == IR_BR || sc_c == IR_BR_IF || sc_c == IR_RETURN ||
+                                    (sc_c == IR_INTRINSIC && (sc_op.a == INTR_ARR_IS_ARRAY || sc_op.a == INTR_NUM_IS_FINITE || sc_op.a == INTR_NUM_IS_INT)) ||
+                                    (sc_c == IR_PROP_GET && sc_op.c == 0 && sc > fstart && ir.ops[sc - 1].code == IR_LOCAL_GET &&
+                                     ir.ops[sc - 1].a < json_elem.len && json_elem[ir.ops[sc - 1].a]);
+                                if !sc_pure { break; }
                             }
                             sc += 1;
                         }
@@ -19829,15 +20292,17 @@ fn opt_prop_split_views(m: const Model&, ir: IrModule&) {
         v_lazy.resize(f.local_count, false);
         var depth: i64 = 0;
         var clean_depth: i64 = -1;
+        var clean_start: i64 = -1;
         var clean_else: i64 = -1;
         var p = fstart;
         while p < fend {
             let op = ir.ops[p];
             let c = op.code;
-            if c == IR_IF_CLEAN && op.a == 1 && op.b == 0 && clean_depth < 0 {
+            if c == IR_IF_CLEAN && op.a == 1 && (op.b == 0 || op.b == 34) && clean_depth < 0 {
                 let cep = opt_find_else(ir, p, fend);
                 depth += 1;
                 clean_depth = depth;
+                clean_start = p + 1;
                 clean_else = if cep > p && ir.ops[cep - 1].code == IR_RETURN { cep } else { -1 };
                 new_ops.push(op); p += 1; continue;
             }
@@ -19899,7 +20364,13 @@ fn opt_prop_split_views(m: const Model&, ir: IrModule&) {
                                       sc_c == IR_SPLIT_KV_INIT || sc_c == IR_CONST_LIT || sc_c == IR_TRY_BEGIN {
                                 sd += 1;
                                 if sc_c == IR_LOOP && loop_d == 0 { loop_d = sd; }
-                                if sc_c == IR_IF_CLEAN && ir.ops[sc].a == 0 && ir.ops[sc].b == 1 && ir.ops[sc].c == dst {
+                                if sc_c == IR_JSON_TRY {
+                                    let plan = ir.json_lits[ir.ops[sc].a];
+                                    for jk in plan.count {
+                                        let ll = if plan.leaf_start >= 0 { ir.json_leaf_locs[plan.leaf_start + jk] } else { plan.local_base + jk };
+                                        if ll == dst { can_defer = false; break; }
+                                    }
+                                } else if sc_c == IR_IF_CLEAN && ir.ops[sc].a == 0 && ir.ops[sc].b == 1 && ir.ops[sc].c == dst {
                                     // Handled zero-alloc via IR_IF_CLEAN(0, 5+k, off_loc)!
                                 } else if sc_c == IR_IF_CLEAN && ((ir.ops[sc].b > 0 && ir.ops[sc].b != 4 && ir.ops[sc].b != 30 && ir.ops[sc].c == dst) ||
                                           (ir.ops[sc].b == 30 && (ir.json_flats[ir.ops[sc].c].obj_loc == dst || ir.json_flats[ir.ops[sc].c].arr_ptr_loc == dst))) {
@@ -19926,19 +20397,35 @@ fn opt_prop_split_views(m: const Model&, ir: IrModule&) {
                                 }
                             } else if (sc_c == IR_CELL_GET || sc_c == IR_CELL_SET) && ir.ops[sc].a == dst {
                                 can_defer = false;
-                            } else if sc_c == IR_JSON_TRY {
-                                let plan = ir.json_lits[ir.ops[sc].a];
-                                for jk in plan.count {
-                                    let ll = if plan.leaf_start >= 0 { ir.json_leaf_locs[plan.leaf_start + jk] } else { plan.local_base + jk };
-                                    if ll == dst { can_defer = false; break; }
-                                }
                             }
                             sc += 1;
                         }
                         if can_defer && any_lit_cmp {
+                            // Reject deferral if `dst` is read BEFORE `p` (e.g. loop-carried backward read from prior iteration!)
+                            // or read after the current block inside the enclosing region.
+                            let pre_s = if clean_depth > 0 && clean_start >= fstart && clean_start <= p { clean_start } else { fstart };
+                            var pre_q = pre_s;
+                            while pre_q < p {
+                                let po = ir.ops[pre_q];
+                                let pc = po.code;
+                                if (pc == IR_LOCAL_GET || pc == IR_CELL_GET) && po.a == dst { can_defer = false; break; }
+                                if pc == IR_IF_CLEAN && ((po.b > 0 && po.b != 4 && po.b != 30 && po.c == dst) ||
+                                   (po.b == 30 && (ir.json_flats[po.c].obj_loc == dst || ir.json_flats[po.c].arr_ptr_loc == dst))) {
+                                    can_defer = false; break;
+                                }
+                                if pc == IR_JSON_TRY {
+                                    let plan = ir.json_lits[po.a];
+                                    for jk in plan.count {
+                                        let ll = if plan.leaf_start >= 0 { ir.json_leaf_locs[plan.leaf_start + jk] } else { plan.local_base + jk };
+                                        if ll == dst { can_defer = false; break; }
+                                    }
+                                    if !can_defer { break; }
+                                }
+                                pre_q += 1;
+                            }
                             let sc2_lim = if clean_depth > 0 && clean_else > sc { clean_else } else { fend };
                             var sc2 = sc;
-                            while sc2 < sc2_lim {
+                            while sc2 < sc2_lim && can_defer {
                                 if (ir.ops[sc2].code == IR_LOCAL_GET || ir.ops[sc2].code == IR_CELL_GET) && ir.ops[sc2].a == dst {
                                     can_defer = false; break;
                                 }
@@ -20390,20 +20877,25 @@ fn opt_const_array_tables(m: const Model&, ir: IrModule&) {
                                     repl[eg - fstart] = IrOp { code: IR_CONST_TBL_GET, a: tid, b: 0, c: if idx_in_b { 1 } else { 0 } };
                                     fn_changed = true;
                                 } else if eg + 1 < cep && ir.ops[eg + 1].code == IR_LOCAL_SET && ir.ops[eg + 1].a < f.local_count {
-                                    // 2D static table row: verify `row` has 1 write in `[scan+1..cep)` and only `row[k]` reads!
+                                    // 2D static table row: verify `row` has NO non-init writes outside `eg + 1` across `[fstart .. cep)`
+                                    // and `eg + 1` strictly dominates every `row[k]` read!
                                     let rloc = ir.ops[eg + 1].a;
                                     var r_ok = true;
                                     var r_reads: i64 = 0;
-                                    var rp = scan + 1;
+                                    var rp = fstart;
                                     while rp < cep {
                                         let rop = ir.ops[rp];
                                         if (rop.code == IR_CELL_GET || rop.code == IR_CELL_SET) && rop.a == rloc { r_ok = false; break; }
+                                        if opt_op_other_writes_loc(ir, rop, rloc) { r_ok = false; break; }
                                         if (rop.code == IR_LOCAL_SET || rop.code == IR_LOCAL_TEE) && rop.a == rloc && rp != eg + 1 {
-                                            let is_init = rop.code == IR_LOCAL_SET && rp > scan + 1 &&
+                                            let is_init = rop.code == IR_LOCAL_SET && rp > fstart &&
                                                 (ir.ops[rp - 1].code == IR_TDZ_VAL || ir.ops[rp - 1].code == IR_UNDEF);
                                             if !is_init { r_ok = false; break; }
                                         }
                                         if rop.code == IR_LOCAL_GET && rop.a == rloc {
+                                            if rp <= scan || !opt_single_def_dom_use(ir, fstart, cep, rloc, eg + 1, rp, false) {
+                                                r_ok = false; break;
+                                            }
                                             var rx = rp + 1;
                                             while rx < cep && ir.ops[rx].code == IR_NOP { rx += 1; }
                                             if rx + 1 < cep && ir.ops[rx].code == IR_NUM &&
@@ -20522,12 +21014,20 @@ fn opt_const_array_tables(m: const Model&, ir: IrModule&) {
                         }
                         sp += 1;
                     }
+                    let mod_clean_tbl = opt_module_intrinsics_immutable(m, ir);
                     sp = scan + 1;
                     while sp < cep {
                         if action[sp - fstart] == 0 && ir.ops[sp].code == IR_IF_CLEAN && ir.ops[sp].b == 1 &&
                            ir.ops[sp].c >= 0 && ir.ops[sp].c < f.local_count && is_str[ir.ops[sp].c] &&
                            str_def_pos[ir.ops[sp].c] >= 0 &&
                            opt_single_def_dom_use(ir, scan + 1, cep, ir.ops[sp].c, str_def_pos[ir.ops[sp].c], sp, false) {
+                            if !mod_clean_tbl {
+                                // Intrinsics may be mutated dynamically: drop redundant TAG_STR check but keep `g_intrinsic_dirty == 0`!
+                                action[sp - fstart] = 2;
+                                repl[sp - fstart] = IrOp { code: IR_IF_CLEAN, a: ir.ops[sp].a, b: 0, c: 0 };
+                                fn_changed = true;
+                                sp += 1; continue;
+                            }
                             let iep = opt_find_else(ir, sp, cep);
                             let ien = opt_skip_block(ir, sp, cep);
                             if iep > sp && ien > iep && ien <= cep {
@@ -26002,11 +26502,6 @@ fn opt_expr_is_droppable(ir: const IrModule&, start: i64, end: i64) -> bool {
     while p < end {
         let op = ir.ops[p];
         let c = op.code;
-        if c == IR_JSON_TRY {
-            let mend = opt_find_matching_end(ir, p, end);
-            if mend < 0 { return false; }
-            p = mend + 1; continue;
-        }
         let ok = c == IR_NOP || (c >= IR_UNDEF && c <= IR_STR) || c == IR_TDZ_VAL ||
                  c == IR_LOCAL_GET || c == IR_DUP || c == IR_POP ||
                  c == IR_NEW_OBJ || c == IR_DEF_PROP || c == IR_NEW_ARR || c == IR_ARR_PUSH ||
@@ -30195,7 +30690,7 @@ fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool, test_host: bool) {
         opt_bool_shortcircuit(ir);
         opt_scalarize_json_parse(m, ir);
         opt_scalarize_local_arr(ir);
-        opt_clean_cse(ir);
+        opt_clean_cse(m, ir);
         opt_fold_const_sb_map(m, ir);
         opt_fold_const_json_leaves(m, ir);
         opt_unroll_const_sb_loops(m, ir);

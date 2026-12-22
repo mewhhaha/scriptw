@@ -9691,6 +9691,173 @@ try {
 """,
         False,
     ),
+    (
+        "neon_xhigh_r12_audit_10_fixes",
+        r"""
+// Pure checks run BEFORE any prototype/builtin mutation (R12-01..R12-05, R12-08).
+(function() {
+    function runReqs(reqs, fn) { const out = []; for (const r of reqs) out.push(fn(r)); return { requests: reqs.length, responses: out }; }
+    const tr = (fn) => { try { return "OK:" + fn(); } catch (e) { return "THREW:" + e.name; } };
+
+    // R12-01 (opt_tmp_arena_json: valueOf coercion, IR_JSON_TRY toJSON, nested toJSON, escaping cell closure, reduce valueOf)
+    var lk1a = null, lk1b = null, lk1c = null, lk1d = null;
+    function leakNum() { lk1a = this.v; return 42; }
+    function leakJson() { lk1b = this.v; return "ok"; }
+    function leakNested() { lk1c = this.v; return "ok"; }
+    function h_ow(req) { const o = JSON.parse(req.body); return { status: 200, body: String(o.x * 1) }; }
+    function run_ow() {
+        const reqs = [];
+        for (let i = 0; i < 3; i++) reqs.push({ body: '{"name":"ZZZZZZZZZZZZZZZZZZZZZZZZZZ","items":[{"name":"ZZZZZZZZZZZZZZZZZZZZZZZZZZ"}],"x":9,"y":9,"z":9,"w":9,"p":9,"q":9,"r":9}' });
+        return runReqs(reqs, h_ow);
+    }
+    const names = ["ALICE_11111111111111111111", "BOB___22222222222222222222", "CAROL_33333333333333333333"];
+    function mkReqs(m) {
+        const reqs = [];
+        for (let i = 0; i < 3; i++) reqs.push({ m, body: '{"name":"' + names[i] + '","items":[{"name":"' + names[i] + '"}],"x":1,"y":2,"z":3,"w":4,"p":5,"q":6,"r":7}' });
+        return reqs;
+    }
+    runReqs(mkReqs(leakNum), (req) => { const o = JSON.parse(req.body); const box = { v: o.name, valueOf: req.m }; return { status: 200, body: String((+box) + o.x * 1) }; });
+    runReqs(mkReqs(leakJson), (req) => { const o = JSON.parse(req.body); const box = { v: o.name, toJSON: req.m }; return { status: 200, body: JSON.stringify({ a: box, b: o.x * 1 }) }; });
+    runReqs(mkReqs(leakNested), (req) => { const o = JSON.parse(req.body); const wrap = { inner: { v: o.name, toJSON: req.m } }; return { status: 200, body: JSON.stringify({ a: wrap, b: o.x * 1 }) }; });
+    const escCell = runReqs(mkReqs(null), (req) => { const o = JSON.parse(req.body); let x = o.name; return { status: 200, body: () => x }; });
+    runReqs(mkReqs(null), (req) => {
+        const o = JSON.parse(req.body);
+        const items = o.items.map(it => ({ v: it.name, valueOf() { lk1d = this.v; return 1; } }));
+        return { status: 200, body: String(items.reduce((a, b) => a + b, 0)) };
+    });
+    run_ow();
+
+    // R12-02 (opt_const_array_tables 2D row domination + IR_CONST_ROW_GET 32-bit pointer guard)
+    function hRow(req) { return { status: 200, body: req.v }; }
+    function testRow(row, flag) {
+        const tbl = [["alpha", "beta"], ["gamma", "delta"]];
+        const reqs = [];
+        for (let i = 0; i < 2; i++) {
+            if (flag === 1) { var row = tbl[0]; }
+            reqs.push({ v: row[0] });
+        }
+        return runReqs(reqs, hRow);
+    }
+    const r2 = [testRow(1.5, 0).responses[0].body, testRow(1.0000001192092896, 0).responses[0].body, testRow(["custom"], 0).responses[0].body, testRow(1.5, 1).responses[0].body].join("|");
+
+    // R12-03 (opt_scalarize_json_parse flat-struct-array conditional alias domination)
+    function hFlat(req) {
+        const o = JSON.parse(req.raw);
+        let s = 0;
+        if (Array.isArray(o.items)) {
+            for (var it of o.items) {
+                if (it.flag) { var prev = it; }
+                if (prev) s = 1;
+            }
+        }
+        return { status: 200, body: s };
+    }
+    const r3 = runReqs([{ raw: '{"items":[{"flag":false},{"flag":false}]}' }, { raw: '{"items":[{"flag":false},{"flag":true}]}' }], hFlat).responses.map(x => x.body).join(",");
+
+    // R12-04 (opt_prop_split_views loop-carried backward read before deferred split view)
+    function testSplitLoop(paths) {
+        let out = "";
+        for (let i = 0; i < 2; i++) {
+            if (i === 1) out += String(v);
+            const segs = paths[i].split("/");
+            var v = segs[1];
+            if (v === "users") out += "!";
+        }
+        return out;
+    }
+    const r4 = testSplitLoop(["/users/0", "/posts/1"]);
+
+    // R12-05 (opt_hoist_const_literals preserve IR_CHECK_TDZ on small record key lookup)
+    function f5a() { const prices = { tea: 350, cake: 450 }; try { return "GOT:" + prices[k]; } catch (e) { return "ERR:" + e.name; } let k = "tea"; }
+    function f5b() { const prices = { tea: 350, cake: 450 }; try { return "GOT:" + Object.hasOwn(prices, k); } catch (e) { return "ERR:" + e.name; } let k = "tea"; }
+    const r5 = f5a() + "|" + f5b();
+
+    // R12-08 (opt_scalarize_local_map suffix stripping requires dominating key def)
+    function testMap() {
+        const m = new Map();
+        const fn = function(req) {
+            if (req.f2) { var base = "ok"; }
+            if (req.f1) { var k = base + ":s"; }
+            const prev = m.get(k);
+            m.set(k, req.v);
+            return { status: 200, body: String(prev) };
+        };
+        const reqs = [];
+        for (let i = 0; i < 3; i++) reqs.push({ f1: i > 0, f2: i > 1, v: i * 10 });
+        return runReqs(reqs, fn).responses.map(x => x.body).join(",");
+    }
+    const r8 = testMap();
+
+    print("r12_pure", lk1a, lk1b, lk1c, lk1d, escCell.responses[0].body(), r2, r3, r4, r5, r8);
+})();
+
+// Builtin/prototype-mutating checks (R12-06, R12-07, R12-09, R12-10) run last and restore originals in finally.
+(function() {
+    function runReqs(reqs, fn) { const out = []; for (const r of reqs) out.push(fn(r)); return { requests: reqs.length, responses: out }; }
+    const origSlice = String.prototype.slice;
+    const origFloor = Math.floor;
+    const origStringify = JSON.stringify;
+    try {
+        // R12-06 (opt_const_array_tables keep g_intrinsic_dirty check when intrinsics mutable)
+        function h6(req) { return { status: 200, body: req.s.slice(req.k) }; }
+        function run6(k) {
+            const tbl = ["hello","world","a","b","c","d","e","f","g","h","i","j","k","l","m","n","o","p","q","r","s","t","u","v","w","x","y","z","0","1","2","3","4","5"];
+            const reqs = [];
+            for (let i = 0; i < 2; i++) reqs.push({ s: tbl[i & 3], k: +k });
+            return runReqs(reqs, h6);
+        }
+        const r6 = run6({ valueOf() { String.prototype.slice = function() { return "HIJACKED"; }; return 1; } }).responses[0].body;
+        String.prototype.slice = origSlice;
+
+        // R12-07 (opt_fuse_producer_consumer producer coercion guard & side-effect ordering + inner IR_IF_CLEAN)
+        var log7 = [];
+        function h7(req) { log7.push("H:" + req.id); const x = +req.evil; return { status: 200, body: String(Math.floor(x)) }; }
+        function run7a(k) { const reqs = []; for (let i = 0; i < 2; i++) reqs.push({ id: i, evil: +k }); return runReqs(reqs, h7); }
+        function run7b(evil) { const reqs = []; for (let i = 0; i < 2; i++) reqs.push({ id: i, evil }); return runReqs(reqs, h7); }
+        function run7c(k) { const reqs = []; for (let i = 0; i < 2; i++) reqs.push({ id: i + k, evil: 1.5 }); return runReqs(reqs, h7); }
+        const r7a = run7a({ valueOf() { Math.floor = function() { return 999; }; return 1.7; } }).responses[0].body;
+        Math.floor = origFloor;
+        const r7b = run7b({ valueOf() { Math.floor = function() { return 777; }; return 2.9; } }).responses.map(x => x.body).join(",");
+        Math.floor = origFloor;
+        const r7c = run7c({ valueOf() { log7.push("P"); return 10; } }).responses[0].body;
+
+        // R12-09 (opt_expr_is_droppable never drop throwing/side-effecting IR_JSON_TRY)
+        function respond9(status, payload) { return { status, body: JSON.stringify(payload) }; }
+        function h9(req) { const r = respond9(42, { v: req.x }); return { status: r.status, body: "ok" }; }
+        function run9(x) { const reqs = []; for (let i = 0; i < 1; i++) reqs.push({ x }); return runReqs(reqs, h9); }
+        let side9 = 0, r9a = "";
+        try { r9a = String(run9(1n).responses[0].status); } catch (e) { r9a = e.name; }
+        const r9b = run9({ toJSON() { side9++; return 7; } }).responses[0].status;
+        JSON.stringify = function() { side9 += 10; return "custom"; };
+        const r9c = run9(1).responses[0].status;
+        JSON.stringify = origStringify;
+
+        // R12-10 (opt_clean_cse invalidate cached prop.get across coercion)
+        function h10(req) {
+            let o; try { o = JSON.parse(req.raw); } catch (e) { return { status: 400, body: "err" }; }
+            if (!o) return { status: 400, body: "null" };
+            var tag = o.tag, items = o.items, out = "";
+            for (var i = 0; i < items.length; i++) {
+                var e = items[i], a = e.x, n = +req.evil, b = e.x;
+                out += tag + ":" + String(a) + ":" + String(b) + ":" + String(n);
+            }
+            return { status: 200, body: out };
+        }
+        function run10(evil) { const reqs = []; for (let i = 0; i < 2; i++) reqs.push({ raw: '{"items":[{}],"tag":"t"}', evil }); return runReqs(reqs, h10); }
+        const r10 = run10({ valueOf() { Object.prototype.x = 99; return 5; } }).responses[0].body;
+        delete Object.prototype.x;
+
+        print("r12_mut", r6, r7a, r7b, r7c, log7.join(","), r9a, r9b, r9c, side9, r10);
+    } finally {
+        String.prototype.slice = origSlice;
+        Math.floor = origFloor;
+        JSON.stringify = origStringify;
+        delete Object.prototype.x;
+    }
+})();
+""",
+        False,
+    ),
 ]
 
 

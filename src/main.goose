@@ -21,27 +21,7 @@ fn print_usage() {
     write_stdout(" (Goose / goosew + wtime-aot)\nUsage:\n  scriptw-compiler build wasi|wasm|embedded [--module] [--preload ./host.mjs] [--additional-module ABSOLUTE_PATH] [--split-dir DIR] [-o PATH] <file.js|->\n  scriptw-compiler check [--module] [--preload ./host.mjs] <file.js|->\n  scriptw-compiler dump-ir [--module] [--preload ./host.mjs] <file.js|->\n  scriptw-compiler version\n");
 }
 
-fn compile_driver(explain: bool, preloads: const i64[:], additional: const i64[:], chunk_dir: const u8[:], mode: i64, embedded: bool, registry: const u8[:], is_module: bool, module_entry: bool, test_host: bool, can_block: bool, prelude_bytes: i64, input_path: const u8[:], source_name: const u8[:], binary_source: const u8[:], output_path: const u8[:], report: const u8[:]) -> i32 {
-    var m = Model {};
-    model_init(m);
-    if registry.len > 0 && ((mode == MODE_BUILD && !embedded) || !host_declarations(m, registry)) {
-        write_stderr("scriptw: invalid host registry or non-embedded target\n");
-        return 2;
-    }
-
-    if input_path == "-" {
-        read_stdin(m.src);
-    } else {
-        if !read_file(input_path, m.src) {
-            var err: u8[>..] = [];
-            err.append("scriptw: cannot read input file '");
-            err.append(input_path);
-            err.append("'\n");
-            write_stderr(err[..]);
-            return 1;
-        }
-    }
-
+fn compile_frontend(m: Model&, ir_mod: IrModule&, preloads: const i64[:], additional: const i64[:], chunk_dir: const u8[:], mode: i64, is_module: bool, module_entry: bool, test_host: bool, prelude_bytes: i64, input_path: const u8[:], source_name: const u8[:], binary_source: const u8[:]) -> i32 {
     var opts = CompileOptions { is_module: is_module, compact: false };
     var a = Ast {};
     if additional.len > 0 {
@@ -117,13 +97,41 @@ fn compile_driver(explain: bool, preloads: const i64[:], additional: const i64[:
         return 0;
     }
 
-    var ir_mod = IrModule { explain: explain };
     lower_program(m, a, r, ir_mod, chunk_dir.len > 0);
     if m.has_error {
         var diag_out: u8[>..] = [];
         model_format_diags(m, diag_out);
         write_stderr(diag_out[..]);
         return 1;
+    }
+    return 0;
+}
+
+fn compile_driver(explain: bool, preloads: const i64[:], additional: const i64[:], chunk_dir: const u8[:], mode: i64, embedded: bool, registry: const u8[:], is_module: bool, module_entry: bool, test_host: bool, can_block: bool, prelude_bytes: i64, input_path: const u8[:], source_name: const u8[:], binary_source: const u8[:], output_path: const u8[:], report: const u8[:]) -> i32 {
+    var m = Model {};
+    model_init(m);
+    if registry.len > 0 && ((mode == MODE_BUILD && !embedded) || !host_declarations(m, registry)) {
+        write_stderr("scriptw: invalid host registry or non-embedded target\n");
+        return 2;
+    }
+
+    if input_path == "-" {
+        read_stdin(m.src);
+    } else {
+        if !read_file(input_path, m.src) {
+            var err: u8[>..] = [];
+            err.append("scriptw: cannot read input file '");
+            err.append(input_path);
+            err.append("'\n");
+            write_stderr(err[..]);
+            return 1;
+        }
+    }
+
+    var ir_mod = IrModule { explain: explain };
+    let fe_rc = compile_frontend(m, ir_mod, preloads, additional, chunk_dir, mode, is_module, module_entry, test_host, prelude_bytes, input_path, source_name, binary_source);
+    if fe_rc != 0 || mode == MODE_CHECK {
+        return fe_rc;
     }
     optimize_ir(m, ir_mod, embedded, test_host);
 

@@ -8569,7 +8569,8 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 if op.b != 0 { w_i64_const(b, 0); } else { cg_primitive(b, rt, JS_UNDEF); }
             w_end(b);
         } else if c == IR_CONST_ROW_GET {
-            w_local_get(b, js_loc_base + op.c); w_i64_const(b, 0); w_i64_gt_s(b);
+            w_local_get(b, js_loc_base + op.c); w_i64_const(b, 1); w_i64_sub(b);
+            w_i64_const(b, 4294967294); w_i64_le_u(b);
             w_if(b, WT_I64);
                 w_local_get(b, js_loc_base + op.c); w_i32_wrap_i64(b); w_i64_load(b, op.b * 8);
             w_else(b);
