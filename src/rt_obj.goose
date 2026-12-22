@@ -2004,7 +2004,7 @@ fn emit_sb_helpers(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     // 3. fn_sb_push_bytes(0: sb i32, 1: src i32, 2: slen i32) -> i32
     {
         var b: u8[>..] = [];
-        // i32 locals: 3=len, 4=dst
+        // i32 locals: 3=len, 4=dst, 5=b1, 6=b2, 7=cp
         w_local_get(b, 2); w_i32_eqz(b);
         w_if(b, WT_VOID); w_local_get(b, 0); w_return(b); w_end(b);
         w_local_get(b, 0); w_i32_load(b, 0); w_local_tee(b, 3);
@@ -2015,10 +2015,49 @@ fn emit_sb_helpers(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_get(b, 0); w_local_get(b, 2); w_call(b, rt.fn_sb_grow); w_local_set(b, 0);
         w_end(b);
         w_local_get(b, 0); w_i32_const(b, 8); w_i32_add(b); w_local_get(b, 3); w_i32_add(b); w_local_set(b, 4);
+        // WTF-8 boundary merge: trailing high surrogate (ED A0..AF xx) + leading low surrogate (ED B0..BF xx) -> 4-byte UTF-8!
+        w_local_get(b, 3); w_i32_const(b, 3); w_i32_ge_u(b);
+        w_local_get(b, 2); w_i32_const(b, 3); w_i32_ge_u(b); w_i32_and(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 1); w_i32_load8_u(b, 0); w_i32_const(b, 0xED); w_i32_eq(b);
+            w_local_get(b, 4); w_i32_const(b, 3); w_i32_sub(b); w_i32_load8_u(b, 0); w_i32_const(b, 0xED); w_i32_eq(b);
+            w_i32_and(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 4); w_i32_const(b, 2); w_i32_sub(b); w_i32_load8_u(b, 0); w_local_tee(b, 5);
+                w_i32_const(b, 0xF0); w_i32_and(b); w_i32_const(b, 0xA0); w_i32_eq(b);
+                w_local_get(b, 1); w_i32_load8_u(b, 1); w_local_tee(b, 6);
+                w_i32_const(b, 0xF0); w_i32_and(b); w_i32_const(b, 0xB0); w_i32_eq(b);
+                w_i32_and(b);
+                w_if(b, WT_VOID);
+                    // cp = 0x10000 + ((((b1 & 0x0F) << 6) | (sb[len-1] & 0x3F)) << 10) + (((s1 & 0x0F) << 6) | (src[2] & 0x3F))
+                    w_i32_const(b, 0x10000);
+                    w_local_get(b, 5); w_i32_const(b, 0x0F); w_i32_and(b); w_i32_const(b, 6); w_i32_shl(b);
+                    w_local_get(b, 4); w_i32_const(b, 1); w_i32_sub(b); w_i32_load8_u(b, 0); w_i32_const(b, 0x3F); w_i32_and(b);
+                    w_i32_or(b); w_i32_const(b, 10); w_i32_shl(b); w_i32_add(b);
+                    w_local_get(b, 6); w_i32_const(b, 0x0F); w_i32_and(b); w_i32_const(b, 6); w_i32_shl(b);
+                    w_local_get(b, 1); w_i32_load8_u(b, 2); w_i32_const(b, 0x3F); w_i32_and(b);
+                    w_i32_or(b); w_i32_add(b); w_local_set(b, 7);
+                    // Overwrite 3-byte high surrogate at [dst-3..dst] with 4-byte UTF-8 at [dst-3..dst+1]!
+                    w_local_get(b, 4); w_i32_const(b, 3); w_i32_sub(b); w_local_set(b, 4);
+                    w_local_get(b, 4); w_i32_const(b, 0xF0); w_local_get(b, 7); w_i32_const(b, 18); w_i32_shr_u(b); w_i32_or(b); w_i32_store8(b, 0);
+                    w_local_get(b, 4); w_i32_const(b, 0x80); w_local_get(b, 7); w_i32_const(b, 12); w_i32_shr_u(b); w_i32_const(b, 0x3F); w_i32_and(b); w_i32_or(b); w_i32_store8(b, 1);
+                    w_local_get(b, 4); w_i32_const(b, 0x80); w_local_get(b, 7); w_i32_const(b, 6); w_i32_shr_u(b); w_i32_const(b, 0x3F); w_i32_and(b); w_i32_or(b); w_i32_store8(b, 2);
+                    w_local_get(b, 4); w_i32_const(b, 0x80); w_local_get(b, 7); w_i32_const(b, 0x3F); w_i32_and(b); w_i32_or(b); w_i32_store8(b, 3);
+                    w_local_get(b, 2); w_i32_const(b, 3); w_i32_sub(b); w_local_tee(b, 2);
+                    w_if(b, WT_VOID);
+                        w_local_get(b, 4); w_i32_const(b, 4); w_i32_add(b); w_local_set(b, 4);
+                        w_local_get(b, 1); w_i32_const(b, 3); w_i32_add(b); w_local_set(b, 1);
+                        w_copy_bytes(b, 4, 1, 2);
+                    w_end(b);
+                    w_local_get(b, 0); w_local_get(b, 3); w_i32_const(b, 1); w_i32_add(b); w_local_get(b, 2); w_i32_add(b); w_i32_store(b, 0);
+                    w_local_get(b, 0); w_return(b);
+                w_end(b);
+            w_end(b);
+        w_end(b);
         w_copy_bytes(b, 4, 1, 2);
         w_local_get(b, 0); w_local_get(b, 3); w_local_get(b, 2); w_i32_add(b); w_i32_store(b, 0);
         w_local_get(b, 0);
-        wm_set_func_body(wm, rt.fn_sb_push_bytes, 2, 0, 0, b[..]);
+        wm_set_func_body(wm, rt.fn_sb_push_bytes, 5, 0, 0, b[..]);
     }
     // 4. fn_sb_push_val(0: sb i32, 1: val i64, 2: mode i32) -> i32
     // mode 0 = Array.join (null/undefined -> empty), mode 1 = '+' concat (obj -> to_prim default)

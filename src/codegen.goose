@@ -3512,9 +3512,11 @@ fn cg_emit_sb_push_val(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, ir:
             w_if(b, WT_VOID);
                 w_local_get(b, T0); w_i32_wrap_i64(b); w_local_tee(b, S1); w_i32_load(b, 0); w_local_tee(b, S2);
                 w_if(b, WT_VOID);
+                    // Leading 0xED can be a low surrogate needing WTF-8 merge: delegate to fn_sb_push_val -> fn_sb_push_bytes!
+                    w_local_get(b, S1); w_i32_load8_u(b, 8); w_i32_const(b, 0xED); w_i32_ne(b);
                     w_local_get(b, S0); w_i32_load(b, 0); w_local_tee(b, S3);
                     w_local_get(b, S2); w_i32_const(b, 7); w_i32_add(b); w_i32_const(b, -8); w_i32_and(b);
-                    w_i32_add(b); w_local_get(b, S0); w_i32_load(b, 4); w_i32_le_u(b);
+                    w_i32_add(b); w_local_get(b, S0); w_i32_load(b, 4); w_i32_le_u(b); w_i32_and(b);
                     w_if(b, WT_VOID);
                         w_local_get(b, S0); w_local_get(b, S3); w_local_get(b, S2); w_i32_add(b); w_i32_store(b, 0);
                         w_local_get(b, S0); w_i32_const(b, 8); w_i32_add(b); w_local_get(b, S3); w_i32_add(b); w_local_set(b, S0);
@@ -7371,6 +7373,12 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                     } else {
                         w_drop(b); w_i32_const(b, 0);
                     }
+                } else if op.b == 34 {
+                    // Clean intrinsics AND `local[op.c]` is a JS Number or Boolean (exact match for V_NUM_BOOL).
+                    w_is_num_local(b, js_loc_base + op.c);
+                    w_local_get(b, js_loc_base + op.c); w_i64_const(b, JS_FALSE); w_i64_xor(b);
+                    w_i64_const(b, 1); w_i64_le_u(b); w_i32_or(b);
+                    w_i32_and(b);
                 } else if op.b >= 5 {
                     let k_idx = op.b - 5;
                     w_local_get(b, js_loc_base + op.c); w_i64_const(b, 48); w_i64_shr_u(b);
@@ -7542,23 +7550,45 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         } else if c == IR_DENSE_STEP {
             w_local_get(b, js_loc_base + op.a); w_i32_wrap_i64(b); w_local_set(b, S0);
             if i32_opt_count > 0 && op.b < i32_loc_map.len && i32_loc_map[op.b] >= 0 {
-                w_local_get(b, i32_loc_map[op.b]); w_local_tee(b, S1);
+                w_local_get(b, i32_loc_map[op.b]); w_local_set(b, S1);
             } else {
-                w_local_get(b, js_loc_base + op.b); w_f64_reinterpret_i64(b); w_i32_trunc_sat_f64_u(b); w_local_tee(b, S1);
+                w_local_get(b, js_loc_base + op.b); w_f64_reinterpret_i64(b); w_i32_trunc_sat_f64_u(b); w_local_set(b, S1);
             }
-            w_local_get(b, S0); w_i32_load(b, 24); w_i32_lt_u(b);
-            w_if(b, WT_I32);
-                w_local_get(b, S0); w_i32_load(b, 32);
-                w_local_get(b, S1); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b);
-                w_i64_load(b, 0); w_local_tee(b, T0);
-                w_i64_const(b, JS_HOLE); w_i64_ne(b);
-                w_if(b, WT_I32);
-                    w_local_get(b, T0); w_local_set(b, js_loc_base + op.c); w_i32_const(b, 1);
-                w_else(b);
-                    cg_primitive(b, rt, JS_UNDEF); w_local_set(b, js_loc_base + op.c); w_i32_const(b, 0);
+            w_block(b, WT_I32);
+                w_local_get(b, S1); w_local_get(b, S0); w_i32_load(b, 24); w_i32_lt_u(b);
+                w_if(b, WT_VOID);
+                    w_local_get(b, S0); w_i32_load(b, 32);
+                    w_local_get(b, S1); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b);
+                    w_i64_load(b, 0); w_local_tee(b, T0);
+                    w_i64_const(b, JS_HOLE); w_i64_ne(b);
+                    w_if(b, WT_VOID);
+                        w_local_get(b, T0); w_local_set(b, js_loc_base + op.c);
+                        w_i32_const(b, 1); w_br(b, 2);
+                    w_end(b);
                 w_end(b);
-            w_else(b);
-                cg_primitive(b, rt, JS_UNDEF); w_local_set(b, js_loc_base + op.c); w_i32_const(b, 0);
+                // Cold fallback: if array gained own props/accessors or prototype chain became dirty mid-loop,
+                // consult full ECMAScript HasProperty (`fn_in`) + Get (`cg_index_reader`)!
+                w_local_get(b, S0); w_i32_load(b, 12);
+                if rt.g_intrinsic_dirty >= 0 { w_global_get(b, rt.g_intrinsic_dirty); w_i32_or(b); }
+                w_if(b, WT_I32);
+                    w_local_get(b, S1); w_f64_convert_i32_u(b); w_i64_reinterpret_f64(b); w_local_tee(b, T1);
+                    w_local_get(b, js_loc_base + op.a);
+                    w_call(b, rt.fn_in);
+                    w_i64_const(b, JS_TRUE); w_i64_eq(b);
+                    w_if(b, WT_I32);
+                        w_local_get(b, js_loc_base + op.a);
+                        w_local_get(b, T1);
+                        w_call(b, cg_index_reader(wm, rt));
+                        w_local_set(b, js_loc_base + op.c);
+                        w_i32_const(b, 1);
+                    w_else(b);
+                        cg_primitive(b, rt, JS_UNDEF); w_local_set(b, js_loc_base + op.c);
+                        w_i32_const(b, 0);
+                    w_end(b);
+                w_else(b);
+                    cg_primitive(b, rt, JS_UNDEF); w_local_set(b, js_loc_base + op.c);
+                    w_i32_const(b, 0);
+                w_end(b);
             w_end(b);
         } else if c == IR_SPLIT_INIT {
             ir_block_try.push(try_catch_stack.len);
@@ -7685,7 +7715,9 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                     if scan >= f.ops_len { break; }
                     let sop = ir.ops[f.ops_start + scan];
                     if sop.code == IR_SB_PUSH_STR && sop.a == sb_loc && sop.c == 0 {
-                        let slen = model_atom_bytes(m, sop.b).len;
+                        let sbytes = model_atom_bytes(m, sop.b);
+                        if sbytes.len >= 3 && sbytes[0] == 0xED && (sbytes[1] & 0xF0) == 0xB0 { break; }
+                        let slen = sbytes.len;
                         if total_max + slen > 480 { break; }
                         bkinds.push(0); ba.push(sop.b); bb.push(0); bc.push(0); bd.push(0);
                         total_max += slen;
@@ -7871,6 +7903,16 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 if op.c != 0 {
                     w_local_get(b, js_loc_base + op.a); cg_primitive(b, rt, JS_UNDEF); w_i64_ne(b);
                     w_if(b, WT_VOID);
+                }
+                if bytes.len >= 3 && bytes[0] == 0xED && (bytes[1] & 0xF0) == 0xB0 {
+                    // Leading low surrogate: route through fn_sb_push_bytes so WTF-8 surrogate pairs merge!
+                    w_local_get(b, js_loc_base + op.a); w_i32_wrap_i64(b);
+                    w_i32_const(b, rt_static_str_atom(wm, rt, m, op.b) + 8);
+                    w_i32_const(b, bytes.len);
+                    w_call(b, rt.fn_sb_push_bytes);
+                    w_i64_extend_i32_u(b); w_local_set(b, js_loc_base + op.a);
+                    if op.c != 0 { w_end(b); }
+                    continue;
                 }
                 w_local_get(b, js_loc_base + op.a); w_i32_wrap_i64(b); w_local_tee(b, S0);
                 w_i32_load(b, 0); w_local_tee(b, S1);
