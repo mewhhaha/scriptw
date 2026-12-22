@@ -3194,6 +3194,7 @@ fn w_length_locked(b: u8[>..]&, ptr: i64) {
 fn emit_rt_arr_resize(wm: WasmModule&, rt: const RtPlan&) {
     var b: u8[>..] = [];
     // 0 ptr, 1 requested, 2 final, 3 cursor, 4 entry, 5 index, 6 flags.
+    w_touch_intrinsic(b, rt, 0);
     w_local_get(b, 1); w_local_set(b, 2);
     w_local_get(b, 1); w_array_length(b, 0); w_i32_lt_u(b);
     w_if(b, WT_VOID);

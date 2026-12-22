@@ -10030,6 +10030,191 @@ try {
 """,
         False,
     ),
+    (
+        "neon_xhigh_r14_audit_11_fixes",
+        r"""
+function runReqs(reqs, fn) {
+    const out = [];
+    for (const r of reqs) out.push(fn(r));
+    return { requests: reqs.length, responses: out };
+}
+
+// R14-01: opt_fuse_producer_consumer var-redeclaration undef init inside loop.
+function r14_01() {
+    const routes = [["GET", "/a"], ["POST", "/b"]];
+    const h = (req) => { if (req.m === "GET") throw "FROM_HANDLER"; return { status: 200, m: req.m }; };
+    const reqs = [];
+    for (let i = 0; i < 3; i++) {
+        var r = routes[i % routes.length];
+        if (i === 1) { var r = undefined; }
+        reqs.push({ m: r[0] });
+    }
+    return runReqs(reqs, h);
+}
+try { r14_01(); print("r14_01:NO"); } catch (e) { print("r14_01:" + (typeof e === "string" ? e : e.name)); }
+
+// R14-02: opt_fuse_producer_consumer pre-use counter increment before push.
+function r14_02() {
+    const tbl = ["aa", "bbb"];
+    const h = (req) => { if (req.n === 3) throw "FROM_HANDLER"; return { status: 200, n: req.n }; };
+    const reqs = [];
+    for (let i = 0; i < 2; ) {
+        i++;
+        reqs.push({ n: tbl[i].length });
+    }
+    return runReqs(reqs, h);
+}
+try { r14_02(); print("r14_02:NO"); } catch (e) { print("r14_02:" + (typeof e === "string" ? e : e.name)); }
+
+// R14-03: opt_purity_analysis Array.isArray narrowing preserves V_ARR_SPARSE & V_IMPURE.
+function r14_03a(n) {
+    const a = [{ x: 1 }, , { x: 2 }];
+    if (!Array.isArray(a)) return 0;
+    return a.map(e => ({ x: e.x })).find(e => e.x === n);
+}
+try { for (let i = 0; i < 5; i++) r14_03a(i); print("r14_03a:NO"); } catch (e) { print("r14_03a:" + e.name); }
+
+var r14_hits = 0;
+function r14_03b(n) {
+    const x = [{ toString() { r14_hits++; return "a"; } }];
+    if (!Array.isArray(x)) return "";
+    return x.join(",");
+}
+function r14_03c(n) {
+    const x = [{ toString() { r14_hits++; return "b"; } }];
+    if (Array.isArray(x)) return x.join(",");
+    return "";
+}
+for (let i = 0; i < 5; i++) { r14_03b(i); r14_03c(i); }
+print("r14_03bc:" + r14_hits);
+
+// R14-04: opt_scalarize_local_map var m = undefined after new Map().
+function r14_04() {
+    var m = new Map();
+    var m = undefined;
+    const h = (req) => {
+        const prev = m.get("k");
+        m.set("k", req.n);
+        return { status: 200, body: "" + prev };
+    };
+    const reqs = [];
+    for (let i = 0; i < 2; i++) reqs.push({ n: i });
+    return runReqs(reqs, h);
+}
+try { print("r14_04:OK:" + r14_04().responses[1].body); } catch (e) { print("r14_04:" + e.name); }
+
+// R14-05: opt_scalarize_json_parse Object.prototype inheritance on flat JSON & flat struct-arrays.
+function h05a(req) {
+    const o = JSON.parse(req.raw);
+    return { status: 200, body: o.x + ":" + typeof o.toString + ":" + typeof o.valueOf + ":" + typeof o.hasOwnProperty };
+}
+function r14_05a() {
+    const reqs = [];
+    for (let i = 0; i < 2; i++) reqs.push({ raw: '{"x":1}' });
+    return runReqs(reqs, h05a);
+}
+function h05b(req) {
+    const o = JSON.parse(req.raw);
+    let s = 0;
+    if (Array.isArray(o.items)) {
+        for (const it of o.items) { if (typeof it.toString === "function" && it.x === 3) s = 1; }
+    }
+    return { status: 200, body: s };
+}
+function r14_05b() {
+    const reqs = [];
+    for (let i = 0; i < 2; i++) reqs.push({ raw: '{"items":[{"x":2,"toString":7},{"x":3}]}' });
+    return runReqs(reqs, h05b);
+}
+print("r14_05:", r14_05a().responses[0].body, r14_05b().responses[0].body);
+
+// R14-06: opt_string_builder var parts = undefined after array literal.
+function r14_06(c) {
+    var parts = ["a"];
+    if (c) { var parts = undefined; }
+    parts.push("b");
+    return parts.join("");
+}
+try { print("r14_06:OK:" + r14_06(true)); } catch (e) { print("r14_06:" + e.name); }
+
+// R14-07: opt_arg0_readonly_nonescaping & opt_fuse_producer_consumer var req = undefined.
+function h07(req) {
+    if (req.k === 1) { var req = undefined; }
+    return { status: 200, body: String(req.k) };
+}
+function r14_07() {
+    const reqs = [];
+    for (let i = 0; i < 2; i++) reqs.push({ k: i });
+    return runReqs(reqs, h07);
+}
+try { print("r14_07:OK:" + r14_07().responses.map(r => r.body).join(",")); } catch (e) { print("r14_07:" + e.name); }
+
+// R14-08: opt_prop_split_views deferred split view across IR_LOOP (no raw TAG_TDZ leak).
+function h08a(req) {
+    const segs = req.p.split("/");
+    const v = segs[0];
+    const isA = (v === "a");
+    let s = "";
+    for (let i = 0; i < 2; i++) s += "x";
+    return { status: 200, body: isA + "|" + typeof v + "|" + String(v) + "|" + v.length + "|" + s };
+}
+function h08b(req) {
+    const segs = req.p.split("/");
+    const v = segs[0];
+    let n = 0;
+    for (let i = 0; i < 2; i++) { if (v === "a") n++; }
+    return { status: 200, body: String(n) };
+}
+function r14_08a() { const reqs = []; for (let i = 0; i < 2; i++) reqs.push({ p: "a/b/c" }); return runReqs(reqs, h08a); }
+function r14_08b() { const reqs = []; for (let i = 0; i < 2; i++) reqs.push({ p: "a/b/c" }); return runReqs(reqs, h08b); }
+print("r14_08:", r14_08a().responses[0].body, r14_08b().responses[0].body);
+
+// R14-09: opt_fuse_remap_op remaps IR_ADD string-ownership local slot (no aliased string mutation).
+function h09(req) {
+    let s = "";
+    for (let k = 0; k < 20; k++) s += "a";
+    const snap = s;
+    s += "ZZZZ";
+    return { status: 200, body: snap + "|" + s };
+}
+function r14_09() { const reqs = []; for (let i = 0; i < 2; i++) reqs.push({ p: i }); return runReqs(reqs, h09); }
+print("r14_09:", r14_09().responses[0].body);
+
+// R14-10: cloned IR_LOOP gets unique ir.number_loops slot (no compiler OOB or runtime slot corruption).
+function h10a(req) {
+    let acc = 0;
+    for (let i = 0; i < 5; i++) acc += i;
+    return { status: 200, body: String(acc) };
+}
+function r14_10a() { const reqs = []; for (let i = 0; i < 2; i++) reqs.push({ p: i }); return runReqs(reqs, h10a); }
+function h10b(req) {
+    let a = 0;
+    for (let i = 0; i < 3; i++) { a = a + i; }
+    return { status: 200, body: String(a) };
+}
+function r14_10b() { const reqs = []; for (let i = 0; i < 2; i++) reqs.push({ p: "a" }); return runReqs(reqs, h10b); }
+print("r14_10:", r14_10a().responses[0].body, h10b({ p: 0 }).body, JSON.stringify(r14_10b()));
+
+// R14-11: opt_number_loop runs strictly after opt_hoist_ascii_str_loops (no shifted NumberLoop indices).
+function r14_11_scan(s) {
+    let acc = 0;
+    for (let i = 0; i < s.length; i++) acc = (acc + s.charCodeAt(i)) | 0;
+    return acc;
+}
+function r14_11_num() {
+    let x = 0;
+    x += 1; x += 1; x += 1; x += 1; x += 1;
+    x += 1; x += 1; x += 1; x += 1; x += 1;
+    x += 1; x += 1; x += 1; x += 1; x += 1;
+    x += 1; x += 1; x += 1; x += 1; x += 1;
+    let s = 0;
+    for (let i = 0; i < 10; i++) s += i;
+    return s + x;
+}
+print("r14_11:", r14_11_scan("abcdef"), r14_11_num());
+""",
+        False,
+    ),
 ]
 
 

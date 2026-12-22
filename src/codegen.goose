@@ -1812,7 +1812,7 @@ fn cg_number_loop(b: u8[>..]&, ir: const IrModule&, at: i64, p: NumberLoop, js: 
             w_local_get(b, floats+j); cg_inline_box_f64(b, floats-1);
         }
         w_local_set(b, js+j);
-        if owners.len > 0 && owners[j] >= 0 {
+        if j < owners.len && owners[j] >= 0 {
             w_i32_const(b, 0); w_local_set(b, owner_base + owners[j]);
         }
     }
