@@ -20,6 +20,7 @@ const TAG_ARR: i64 = -1407374883553280;         // 0xFFFB_0000_0000_0000
 const TAG_FN: i64 = -1125899906842624;          // 0xFFFC_0000_0000_0000
 const TAG_SYM: i64 = -844424930131968;          // 0xFFFD_0000_0000_0000
 const TAG_BIG: i64 = -562949953421312;          // 0xFFFE_0000_0000_0000
+const TAG_ROW: i64 = -281474976710656;          // 0xFFFF_0000_0000_0000 (internal 2D static const-table row pointer)
 
 // Object kinds stored at header offset 0.
 const OK_ORD: i64 = 0;
@@ -105,6 +106,7 @@ const IC_ENTRY_SIZE: i64 = 16;
 const JSON_SCRATCH_BYTES: i64 = 16384;
 const STR_SCRATCH_BYTES: i64 = 32768;
 const TMP_ARENA_BYTES: i64 = 65536;
+const JOIN_STACK_MAX: i64 = 768;
 const OK_SHADOW_REALM: i64 = 55;
 const OK_REGISTRY: i64 = 54;
 const OK_WEAK_REF: i64 = 26;
@@ -1086,6 +1088,7 @@ root struct RtPlan {
     gc_roots: i64 = 0,
     cyclic_scratch: i64 = 0,
     outline_spill: i64 = 0,
+    join_stack: i64 = 0,
     g_gc_roots_end: i64 = -1,
     g_gc_floor: i64 = -1,
     g_gc_running: i64 = -1,
@@ -1132,6 +1135,7 @@ root struct RtPlan {
     g_utf16_offset: i64 = -1,
     g_heap_high: i64 = -1,
     g_arg_sp: i64 = -1,
+    g_join_sp: i64 = -1,
     decorators: bool = false,
     test_host: bool = false,
     regex: bool = true,

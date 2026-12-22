@@ -9858,6 +9858,178 @@ try {
 """,
         False,
     ),
+    (
+        "neon_xhigh_r13_audit_9_fixes",
+        r"""
+// Pure checks run BEFORE any prototype/builtin mutation (R13-02, R13-03, R13-06, R13-07, R13-09).
+(function() {
+    function runReqs(reqs, fn) { const out = []; for (const r of reqs) out.push(fn(r)); return { requests: reqs.length, responses: out }; }
+
+    // R13-02: producer OOB tbl[i].length and negative/fractional seed 2D route[0] must throw before handler.
+    function run2a() {
+        const tbl = ["aa", "bbb"];
+        const h = (req) => { if (req.n === 2) throw "FROM_HANDLER"; return { status: 200, n: req.n }; };
+        const reqs = [];
+        for (let i = 0; i < 3; i++) reqs.push({ n: tbl[i].length });
+        return runReqs(reqs, h);
+    }
+    function run2b(seed) {
+        const routes = [["GET", "/a"], ["POST", "/b"]];
+        const h = (req) => { if (req.method === "GET") throw "FROM_HANDLER"; return { status: 200, m: req.method }; };
+        const reqs = [];
+        for (let i = 0; i < 3; i++) {
+            const r = routes[(i + seed) % routes.length];
+            reqs.push({ method: r[0], path: r[1] });
+        }
+        return runReqs(reqs, h);
+    }
+    let r2 = [];
+    try { run2a(); r2.push("NO"); } catch (e) { r2.push(typeof e === "string" ? e : e.name); }
+    for (const s of [-1, 1.5, NaN, Infinity, 4503599627370496]) {
+        try { run2b(s); r2.push("OK"); } catch (e) { r2.push(typeof e === "string" ? e : e.name); }
+    }
+
+    // R13-03: conditional post-loop overwrite must not elide live alias copy in flat-array JSON loop.
+    function h3(req) {
+        const o = JSON.parse(req.raw);
+        let s = 0;
+        if (Array.isArray(o.items)) {
+            for (var it of o.items) {
+                var prev = it;
+                if (it.flag) s = 1;
+            }
+        }
+        if (s > 10) { var prev = 1; }
+        return { status: 200, body: s * 10 + (prev ? 1 : 0) };
+    }
+    function run3() {
+        const reqs = [];
+        for (let i = 0; i < 2; i++) reqs.push({ raw: '{"items":[{"flag":false},{"flag":true}]}' });
+        return runReqs(reqs, h3);
+    }
+    const r3 = run3().responses[0].body;
+
+    // R13-06: sparse array holes propagate through copies, slice(), map(), ternaries, and anonymous literals.
+    function badCopy(n) { const a = [{ x: 1 }, , { x: 2 }]; const b = a; return b.find(e => e.x === n); }
+    function badSlice(n) { const a = [{ x: 1 }, , { x: 2 }]; return a.slice(0).find(e => e.x === n); }
+    function badMap(n) { const a = [{ x: 1 }, , { x: 2 }]; return a.map(e => ({ x: e.x })).find(e => e.x === n); }
+    function badAnon(n) { return [{ x: 1 }, , { x: 2 }].find(e => e.x === n); }
+    let r6 = [];
+    for (const fn of [badCopy, badSlice, badMap, badAnon]) {
+        try { for (let i = 0; i < 5; i++) fn(i); r6.push("NO"); } catch (e) { r6.push(e.name); }
+    }
+
+    // R13-07: cyclic Array.prototype.join / toLocaleString / literal-array SB join / unwind on throw.
+    const cyc = []; cyc.push(cyc);
+    const litJoin = (x) => [x, "ok"].join("");
+    const cyc2 = [1]; cyc2.push(cyc2); cyc2.push(2);
+    let jlog = [];
+    const reent = [];
+    Object.defineProperty(reent, 0, {
+        configurable: true,
+        get() { jlog.push("g"); return reent.join({ toString() { jlog.push("s2"); return "|"; } }); }
+    });
+    reent.length = 1;
+    const r7d = reent.join({ toString() { jlog.push("s1"); return ","; } });
+    const thrArr = [];
+    Object.defineProperty(thrArr, 0, { configurable: true, get() { throw new Error("boom"); } });
+    thrArr.length = 1;
+    let r7e = "";
+    try { thrArr.join(","); } catch (e) { r7e = e.message; }
+    Object.defineProperty(thrArr, 0, { value: "ok", configurable: true });
+    r7e += ":" + thrArr.join(",");
+
+    // R13-09: raw_mask SB UTF-16 length must not mutate sb.cap or cache stale g_utf16_string across Unicode payloads.
+    function respondLen(status, data) { return { status, len: JSON.stringify(data).length }; }
+    function f9(raw) {
+        var arr = JSON.parse(raw);
+        var mapped = arr.map(x => ({ name: x.name, v: x.v }));
+        var total = mapped.reduce((a, b) => a + b.v, 0);
+        return respondLen(200, { total, items: mapped });
+    }
+    const u1 = '[{"name":"\\u00e9\\u00e9\\u00e9","v":1},{"name":"abcdef","v":2}]';
+    const u2 = '[{"name":"\\u6f22\\u6f22","v":1},{"name":"abcdef","v":2}]';
+    const u3 = '[{"name":"\\ud83d\\ude00ab","v":1},{"name":"abcdef","v":2}]';
+    const u4 = '[{"name":"abcdef","v":1},{"name":"abcdef","v":2}]';
+
+    print("r13_pure", r2.join(","), r3, r6.join(","),
+          JSON.stringify(cyc.join("")), litJoin(cyc), cyc2.join("|"), cyc2.toLocaleString(),
+          JSON.stringify(r7d), jlog.join(","), r7e,
+          f9(u1).len, f9(u2).len, f9(u3).len, f9(u4).len, f9(u1).len);
+})();
+
+// Prototype/builtin-mutating checks run LAST and restore everything in finally (R13-01, R13-04, R13-05, R13-08).
+(function() {
+    const origPush = Array.prototype.push;
+    const origGet = Map.prototype.get;
+    const origSet = Map.prototype.set;
+    const origSort = Array.prototype.sort;
+    function runReqs(reqs, fn) { const out = []; for (const r of reqs) out.push(fn(r)); return { requests: reqs.length, responses: out }; }
+    try {
+        // R13-01A & R13-01B: mid-handler Array.prototype.push hijack on consumer out.push and handler tmp.push.
+        let p1 = "";
+        function h1a(req) { const x = +req.evil; return { status: 200, body: String(x) }; }
+        function run1a(evil) { const reqs = []; for (let i = 0; i < 2; i++) reqs.push({ evil }); return runReqs(reqs, h1a); }
+        const r1a = run1a({ valueOf() { Array.prototype.push = function(v) { p1 += (p1 ? "," : "") + v.body; return 0; }; return 7; } });
+        Array.prototype.push = origPush;
+
+        let p2 = "";
+        function h1b(req) { const tmp = []; const x = +req.evil; tmp.push(x); return { status: 200, body: String(tmp.length) }; }
+        function run1b(evil) { const reqs = []; for (let i = 0; i < 2; i++) reqs.push({ evil }); return runReqs(reqs, h1b); }
+        const r1b = run1b({ valueOf() { Array.prototype.push = function(v) { p2 += (p2 ? "," : "") + String(v); return 0; }; return 7; } });
+        Array.prototype.push = origPush;
+
+        // R13-04: mid-handler Map.prototype.get/set hijack.
+        let mlog = "";
+        function run4(evil) {
+            const m = new Map();
+            const h = (req) => { const prev = m.get(req.k); const x = +req.evil; m.set(req.k, req.n); return { status: 200, body: String(prev) + ":" + x }; };
+            const reqs = [];
+            for (let i = 0; i < 2; i++) reqs.push({ k: "a", n: i * 10, evil });
+            return runReqs(reqs, h);
+        }
+        const r4 = run4({ valueOf() {
+            Map.prototype.get = function(k) { mlog += "G:" + k + ";"; return "HIJACKED"; };
+            Map.prototype.set = function(k, v) { mlog += "S:" + k + "=" + v + ";"; return this; };
+            return 7;
+        } });
+        Map.prototype.get = origGet; Map.prototype.set = origSet;
+
+        // R13-05: dynamic Array.prototype[40] mutation on OOB IR_LITERAL_ARRAY read.
+        function h5(req) {
+            const tbl = ["a","b","c","d","e","f","g","h","i","j","k","l","m","n","o","p",
+                         "q","r","s","t","u","v","w","x","y","z","0","1","2","3","4","5"];
+            const x = +req.evil;
+            return { status: 200, body: String(tbl[40]) + ":" + x };
+        }
+        function run5(evil) { const reqs = []; for (let i = 0; i < 2; i++) reqs.push({ evil }); return runReqs(reqs, h5); }
+        const r5 = run5({ valueOf() { Array.prototype[40] = "HIJACKED"; return 1; } });
+        delete Array.prototype[40];
+
+        // R13-08: mid-handler Array.prototype.sort hijack on scalarized local array.
+        function h8(req) {
+            const x = +req.evil;
+            const tags = []; tags.push("b"); tags.push("a"); tags.sort();
+            return { body: JSON.stringify({ tags, x }) };
+        }
+        function run8(evil) { const reqs = []; for (let i = 0; i < 2; i++) reqs.push({ evil }); return runReqs(reqs, h8); }
+        const r8 = run8({ valueOf() { Array.prototype.sort = function() { this[0] = "HIJACK"; return this; }; return 7; } });
+        Array.prototype.sort = origSort;
+
+        print("r13_mut", r1a.responses.length, p1, r1b.responses.map(x => x.body).join(","), p2,
+              r4.responses.map(x => x.body).join(","), mlog,
+              r5.responses.map(x => x.body).join(","), r8.responses.map(x => x.body).join(" "));
+    } finally {
+        Array.prototype.push = origPush;
+        Map.prototype.get = origGet;
+        Map.prototype.set = origSet;
+        Array.prototype.sort = origSort;
+        delete Array.prototype[40];
+    }
+})();
+""",
+        False,
+    ),
 ]
 
 

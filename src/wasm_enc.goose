@@ -258,6 +258,7 @@ fn w_i32_shr_s(b: u8[>..]&) { b.push(0x75); }
 fn w_i32_shr_u(b: u8[>..]&) { b.push(0x76); }
 
 fn w_i64_ctz(b: u8[>..]&) { b.push(0x7A); }
+fn w_i64_popcnt(b: u8[>..]&) { b.push(0x7B); }
 fn w_i64_add(b: u8[>..]&) { b.push(0x7C); }
 fn w_i64_sub(b: u8[>..]&) { b.push(0x7D); }
 fn w_i64_mul(b: u8[>..]&) { b.push(0x7E); }

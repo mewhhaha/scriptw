@@ -4534,6 +4534,21 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&, explain: bool) 
             w_has_tag_local(b, 15, TAG_SYM); w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Symbol separator"); w_end(b);
             w_local_get(b, 15); w_call(b, rt.fn_to_str);
         w_end(b); w_local_set(b, 15);
+        // Cycle detection (ECMAScript Array.prototype.join / toLocaleString): return "" on re-entry.
+        if rt.g_join_sp >= 0 && rt.join_stack > 0 {
+            w_global_get(b, rt.g_join_sp); w_local_tee(b, 9);
+            w_if(b, WT_VOID);
+                w_local_get(b, 1); w_i32_wrap_i64(b); w_local_set(b, 10);
+                w_i32_const(b, 0); w_local_set(b, 6);
+                w_loop(b, WT_VOID);
+                    w_local_get(b, 6); w_i32_const(b, 2); w_i32_shl(b);
+                    w_i32_load(b, rt.join_stack); w_local_get(b, 10); w_i32_eq(b);
+                    w_if(b, WT_VOID); w_push_static_str(b, wm, rt, m, ""); w_return(b); w_end(b);
+                    w_local_get(b, 6); w_i32_const(b, 1); w_i32_add(b); w_local_tee(b, 6);
+                    w_local_get(b, 9); w_i32_lt_u(b); w_br_if(b, 0);
+                w_end(b);
+            w_end(b);
+        }
         w_join_strings(b, rt);
         // Preserve the order of getters and conversions. Keep each result
         // once and flatten after the last conversion, including WTF-8 pairs
@@ -4541,35 +4556,54 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&, explain: bool) 
         // user-supplied lengths, which can exceed the available heap.
         w_local_get(b, 8); w_i32_eqz(b);
         w_if(b, WT_VOID); w_push_static_str(b, wm, rt, m, ""); w_return(b); w_end(b);
-        w_local_get(b, 8); w_i32_const(b, 4096); w_i32_le_u(b);
-        w_if(b, WT_I32); w_local_get(b, 8); w_i32_const(b, 1); w_i32_shl(b);
-        w_else(b); w_i32_const(b, 64); w_end(b);
-        w_call(b, rt.fn_new_arr); w_local_set(b, 18);
-        w_i32_const(b, 0); w_local_set(b, 5);
-        w_block(b, WT_VOID); w_loop(b, WT_VOID);
-            w_local_get(b, 5); w_local_get(b, 8); w_i32_ge_u(b); w_br_if(b, 1);
-            w_local_get(b, 5); w_i32_const(b, 0); w_i32_gt_u(b);
-            w_if(b, WT_VOID); w_local_get(b, 18); w_local_get(b, 15); w_call(b, rt.fn_arr_push); w_drop(b); w_end(b);
-            w_local_get(b, 1); w_local_get(b, 5); w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64); w_call(b, rt.fn_prop_get);
-            w_local_tee(b, 20); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
-            w_local_get(b, 20); w_i64_const(b, JS_NULL); w_i64_ne(b); w_i32_and(b);
-            w_local_get(b, 20); w_i64_const(b, JS_HOLE); w_i64_ne(b); w_i32_and(b);
+        if rt.g_join_sp >= 0 && rt.join_stack > 0 {
+            w_global_get(b, rt.g_join_sp); w_local_tee(b, 9);
+            w_i32_const(b, JOIN_STACK_MAX); w_i32_ge_u(b);
             w_if(b, WT_VOID);
-                w_local_get(b, 14); w_if(b, WT_VOID);
-                    w_local_get(b, 20); w_push_static_str(b, wm, rt, m, "toLocaleString"); w_call(b, rt.fn_prop_get);
-                    // ECMA-402 always passes exactly locales and options.
-                    w_global_get(b, rt.g_arg_sp); w_local_set(b, 11);
-                    for i in 2 { w_local_get(b, 11); w_bi_arg(b, i); w_i64_store(b, 8 * i); }
-                    w_local_get(b, 11); w_i32_const(b, 16); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
-                    w_local_get(b, 20); w_local_get(b, 11); w_i32_const(b, 2); w_i64_const(b, JS_UNDEF);
-                    w_call(b, rt.fn_call); w_local_set(b, 20);
-                    w_local_get(b, 11); w_global_set(b, rt.g_arg_sp);
-                w_end(b);
-                w_has_tag_local(b, 20, TAG_SYM); w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Cannot stringify symbol"); w_end(b);
-                w_local_get(b, 18); w_local_get(b, 20); w_call(b, rt.fn_to_str); w_call(b, rt.fn_arr_push); w_drop(b);
+                w_i32_const(b, 3); w_push_static_str(b, wm, rt, m, "Maximum call stack size exceeded"); w_call(b, rt.fn_throw_err);
             w_end(b);
-            w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5); w_br(b, 0);
-        w_end(b); w_end(b);
+            w_local_get(b, 9); w_i32_const(b, 2); w_i32_shl(b);
+            w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_store(b, rt.join_stack);
+            w_local_get(b, 9); w_i32_const(b, 1); w_i32_add(b); w_global_set(b, rt.g_join_sp);
+        }
+        w_global_get(b, rt.g_arg_sp); w_local_set(b, 12);
+        w_block(b, WT_VOID);
+            w_block(b, WT_I64); w_try_table_catch(b, WT_VOID, rt.tag_js_exn, 0);
+                w_local_get(b, 8); w_i32_const(b, 4096); w_i32_le_u(b);
+                w_if(b, WT_I32); w_local_get(b, 8); w_i32_const(b, 1); w_i32_shl(b);
+                w_else(b); w_i32_const(b, 64); w_end(b);
+                w_call(b, rt.fn_new_arr); w_local_set(b, 18);
+                w_i32_const(b, 0); w_local_set(b, 5);
+                w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                    w_local_get(b, 5); w_local_get(b, 8); w_i32_ge_u(b); w_br_if(b, 1);
+                    w_local_get(b, 5); w_i32_const(b, 0); w_i32_gt_u(b);
+                    w_if(b, WT_VOID); w_local_get(b, 18); w_local_get(b, 15); w_call(b, rt.fn_arr_push); w_drop(b); w_end(b);
+                    w_local_get(b, 1); w_local_get(b, 5); w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64); w_call(b, rt.fn_prop_get);
+                    w_local_tee(b, 20); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
+                    w_local_get(b, 20); w_i64_const(b, JS_NULL); w_i64_ne(b); w_i32_and(b);
+                    w_local_get(b, 20); w_i64_const(b, JS_HOLE); w_i64_ne(b); w_i32_and(b);
+                    w_if(b, WT_VOID);
+                        w_local_get(b, 14); w_if(b, WT_VOID);
+                            w_local_get(b, 20); w_push_static_str(b, wm, rt, m, "toLocaleString"); w_call(b, rt.fn_prop_get);
+                            // ECMA-402 always passes exactly locales and options.
+                            w_global_get(b, rt.g_arg_sp); w_local_set(b, 11);
+                            for i in 2 { w_local_get(b, 11); w_bi_arg(b, i); w_i64_store(b, 8 * i); }
+                            w_local_get(b, 11); w_i32_const(b, 16); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
+                            w_local_get(b, 20); w_local_get(b, 11); w_i32_const(b, 2); w_i64_const(b, JS_UNDEF);
+                            w_call(b, rt.fn_call); w_local_set(b, 20);
+                            w_local_get(b, 11); w_global_set(b, rt.g_arg_sp);
+                        w_end(b);
+                        w_has_tag_local(b, 20, TAG_SYM); w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Cannot stringify symbol"); w_end(b);
+                        w_local_get(b, 18); w_local_get(b, 20); w_call(b, rt.fn_to_str); w_call(b, rt.fn_arr_push); w_drop(b);
+                    w_end(b);
+                    w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5); w_br(b, 0);
+                w_end(b); w_end(b);
+            w_end(b); w_br(b, 1); w_end(b);
+            if rt.g_join_sp >= 0 && rt.join_stack > 0 { w_local_get(b, 9); w_global_set(b, rt.g_join_sp); }
+            w_local_get(b, 12); w_global_set(b, rt.g_arg_sp);
+            w_throw(b, rt.tag_js_exn);
+        w_end(b);
+        if rt.g_join_sp >= 0 && rt.join_stack > 0 { w_local_get(b, 9); w_global_set(b, rt.g_join_sp); }
         w_local_get(b, 18); w_call(b, rt.fn_join_fragments); w_return(b);
     w_end(b);
     w_bi_case(b, BI_OBJ_LOCALE);

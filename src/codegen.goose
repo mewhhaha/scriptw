@@ -1050,14 +1050,14 @@ fn cg_emit_const_tbl_i32(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, i
         else if stride == 32 { w_i32_const(b, 5); w_i32_shl(b); }
         else { w_i32_const(b, stride); w_i32_mul(b); }
         w_i32_const(b, addr); w_i32_add(b);
-        w_i64_extend_i32_u(b);
+        w_i64_extend_i32_u(b); w_i64_const(b, TAG_ROW); w_i64_or(b);
     } else {
         w_local_get(b, idx_loc); w_i32_const(b, 3); w_i32_shl(b);
         w_i64_load(b, addr);
     }
     if !guaranteed_in_bounds {
         w_else(b);
-            if is_2d { w_i64_const(b, 0); } else { cg_primitive(b, rt, JS_UNDEF); }
+            cg_primitive(b, rt, JS_UNDEF);
         w_end(b);
     }
 }
@@ -2682,11 +2682,52 @@ fn cg_emit_json_try_len(b: u8[>..]&, rt: const RtPlan&, m: const Model&, ir: con
                         w_local_get(b, js_loc_base + lloc); w_i64_const(b, JS_UNDEF); w_i64_ge_u(b); w_br_if(b, 0);
                         w_local_get(b, S0); w_local_get(b, js_loc_base + lloc); w_i32_wrap_i64(b); w_i32_add(b); w_local_set(b, S0);
                     } else if (plan.raw_mask & (1 << j)) != 0 {
-                        // Raw SB buffer: bail out if JS_UNDEF, else compute UTF-16 length of buffer.
+                        // Raw SB buffer (may alias mutable `rt.str_scratch`!): bail out if JS_UNDEF,
+                        // else compute exact UTF-16 length read-only via branchless 8-byte SWAR
+                        // without mutating `[sb+4]` (`sb.cap`) or populating `g_utf16_string`!
                         w_local_get(b, js_loc_base + lloc); cg_primitive(b, rt, JS_UNDEF); w_i64_eq(b); w_br_if(b, 0);
                         w_local_get(b, js_loc_base + lloc); w_i32_wrap_i64(b); w_local_tee(b, S1);
-                        w_i32_const(b, -1); w_call(b, rt.fn_utf16_at);
-                        w_local_get(b, S0); w_i32_add(b); w_local_set(b, S0);
+                        w_i32_load(b, 0); w_local_tee(b, S2);
+                        w_if(b, WT_VOID);
+                            w_local_get(b, S1); w_i32_const(b, 8); w_i32_add(b); w_local_tee(b, S1);
+                            w_local_get(b, S2); w_i32_add(b); w_local_set(b, S2);
+                            // 8-byte SWAR loop (handles both all-ASCII and arbitrary mixed WTF-8 at 8 bytes/iter).
+                            w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                                w_local_get(b, S1); w_i32_const(b, 8); w_i32_add(b); w_local_get(b, S2); w_i32_gt_u(b); w_br_if(b, 1);
+                                w_local_get(b, S1); w_i64_load(b, 0); w_local_tee(b, T0);
+                                w_i64_const(b, -9187201950435737472); w_i64_and(b); w_i64_eqz(b);
+                                w_if(b, WT_VOID);
+                                    w_local_get(b, S0); w_i32_const(b, 8); w_i32_add(b); w_local_set(b, S0);
+                                w_else(b);
+                                    // u16(8B) = 8 - popcnt(w & ~(w<<1) & 0x80...) + popcnt((w&(w<<1)) & ((w&(w<<1))<<2) & 0x80...)
+                                    w_local_get(b, S0); w_i32_const(b, 8); w_i32_add(b);
+                                    w_local_get(b, T0); w_local_get(b, T0); w_i64_const(b, 1); w_i64_shl(b);
+                                    w_i64_const(b, -1); w_i64_xor(b); w_i64_and(b);
+                                    w_i64_const(b, -9187201950435737472); w_i64_and(b);
+                                    w_i64_popcnt(b); w_i32_wrap_i64(b); w_i32_sub(b);
+                                    w_local_get(b, T0); w_local_get(b, T0); w_i64_const(b, 1); w_i64_shl(b);
+                                    w_i64_and(b); w_local_tee(b, T0);
+                                    w_local_get(b, T0); w_i64_const(b, 2); w_i64_shl(b); w_i64_and(b);
+                                    w_i64_const(b, -9187201950435737472); w_i64_and(b);
+                                    w_i64_popcnt(b); w_i32_wrap_i64(b); w_i32_add(b);
+                                    w_local_set(b, S0);
+                                w_end(b);
+                                w_local_get(b, S1); w_i32_const(b, 8); w_i32_add(b); w_local_set(b, S1);
+                                w_br(b, 0);
+                            w_end(b); w_end(b);
+                            w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                                w_local_get(b, S1); w_local_get(b, S2); w_i32_ge_u(b); w_br_if(b, 1);
+                                w_local_get(b, S1); w_i32_load8_u(b, 0); w_local_tee(b, S3);
+                                w_i32_const(b, 192); w_i32_and(b); w_i32_const(b, 128); w_i32_ne(b);
+                                w_if(b, WT_VOID);
+                                    w_local_get(b, S0); w_i32_const(b, 1); w_i32_add(b);
+                                    w_local_get(b, S3); w_i32_const(b, 240); w_i32_ge_u(b); w_i32_add(b);
+                                    w_local_set(b, S0);
+                                w_end(b);
+                                w_local_get(b, S1); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, S1);
+                                w_br(b, 0);
+                            w_end(b); w_end(b);
+                        w_end(b);
                     } else if (plan.sarr_mask & (1 << j)) != 0 {
                         let sbase = js_loc_base + lloc;
                         w_has_tag_local(b, sbase + 4, TAG_ARR); w_br_if(b, 0);
@@ -7393,6 +7434,18 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                     w_local_get(b, js_loc_base + op.c); w_i64_const(b, JS_FALSE); w_i64_xor(b);
                     w_i64_const(b, 1); w_i64_le_u(b); w_i32_or(b);
                     w_i32_and(b);
+                } else if op.b == 35 {
+                    // Clean intrinsics AND `local[op.c]` is a non-negative safe integer (`0 <= x < 2^51`, `trunc(x) == x`).
+                    w_is_num_local(b, js_loc_base + op.c);
+                    w_if(b, WT_I32);
+                        w_local_get(b, js_loc_base + op.c); w_f64_reinterpret_i64(b); w_local_tee(b, F0);
+                        w_f64_const(b, 0.0); w_f64_ge(b);
+                        w_local_get(b, F0); w_f64_const(b, 2251799813685248.0); w_f64_lt(b); w_i32_and(b);
+                        w_local_get(b, F0); w_f64_trunc(b); w_local_get(b, F0); w_f64_eq(b); w_i32_and(b);
+                    w_else(b);
+                        w_i32_const(b, 0);
+                    w_end(b);
+                    w_i32_and(b);
                 } else if op.b >= 5 {
                     let k_idx = op.b - 5;
                     w_local_get(b, js_loc_base + op.c); w_i64_const(b, 48); w_i64_shr_u(b);
@@ -8563,14 +8616,13 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_if(b, WT_I64);
                     cg_emit_const_tbl_i32(b, wm, rt, m, ir, op.a, op.b != 0, S1, false);
                 w_else(b);
-                    if op.b != 0 { w_i64_const(b, 0); } else { cg_primitive(b, rt, JS_UNDEF); }
+                    cg_primitive(b, rt, JS_UNDEF);
                 w_end(b);
             w_else(b);
-                if op.b != 0 { w_i64_const(b, 0); } else { cg_primitive(b, rt, JS_UNDEF); }
+                cg_primitive(b, rt, JS_UNDEF);
             w_end(b);
         } else if c == IR_CONST_ROW_GET {
-            w_local_get(b, js_loc_base + op.c); w_i64_const(b, 1); w_i64_sub(b);
-            w_i64_const(b, 4294967294); w_i64_le_u(b);
+            w_has_tag_local(b, js_loc_base + op.c, TAG_ROW);
             w_if(b, WT_I64);
                 w_local_get(b, js_loc_base + op.c); w_i32_wrap_i64(b); w_i64_load(b, op.b * 8);
             w_else(b);
@@ -8659,7 +8711,7 @@ fn cg_emit_start(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&, e
     let overflow_ptr = rt_static_str(wm, rt, m, "Maximum call stack size exceeded");
     rt.arg_stack_base = rt_align16(rt.data_end + 1024);
     // Align heap_start to 4096 bytes so absolute 256B bucket and 4 KiB region indices never underflow.
-    rt.heap_start = (rt.arg_stack_base + 65536 + 4095) & (-4096);
+    rt.heap_start = (rt.arg_stack_base + 61440 + 4095) & (-4096);
 
     // Keep headroom for builtin scratch arguments and exception creation.
     var window: u8[>..] = [];
@@ -9029,6 +9081,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     }
     rt.gc_bins = rt.data_end; rt.data_end += GC_BIN_BYTES;
     rt.outline_spill = rt_align8(rt.data_end); rt.data_end = rt.outline_spill + 520;
+    rt.join_stack = rt_align8(rt.data_end); rt.data_end = rt.join_stack + 4096;
     if !embedded {
         rt.gc_idx = rt_align8(rt.data_end); rt.data_end = rt.gc_idx + GC_IDX_BUCKETS * 4;
         rt.gc_live_pins = rt.data_end; rt.data_end += GC_PIN_BYTES;
@@ -9096,6 +9149,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.g_utf16_offset = wm_add_global_i32(wm, true, 0);
     if !embedded { rt.g_heap_high = wm_add_global_i32(wm, true, 0); }
     rt.g_arg_sp = wm_add_global_i32(wm, true, 0);
+    rt.g_join_sp = wm_add_global_i32(wm, true, 0);
     rt.decorators = (ir.needs & NEED_DECORATORS) != 0;
     rt.test_host = test_host;
     if (ir.needs & NEED_SPLIT_JOIN) != 0 {
