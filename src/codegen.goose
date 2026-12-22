@@ -7325,6 +7325,12 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             if op.b == 33 {
                 // Pure primitive (non-objlike) guard inside an already-clean outer guard.
                 w_is_objlike_local(b, js_loc_base + op.c); w_i32_eqz(b);
+            } else if op.b >= 25 && op.b <= 29 {
+                // Pure split-view bounds check `(offsets >> 48) > k`, independent of `g_intrinsic_dirty`
+                // since `offsets` is only non-zero when computed cleanly on immutable `src`.
+                let k_idx = op.b - 25;
+                w_local_get(b, js_loc_base + op.c); w_i64_const(b, 48); w_i64_shr_u(b);
+                w_i32_wrap_i64(b); w_i32_const(b, k_idx); w_i32_gt_u(b);
             } else if rt.g_intrinsic_dirty >= 0 {
                 w_global_get(b, rt.g_intrinsic_dirty); w_i32_eqz(b);
                 if op.b == 1 {
@@ -8563,9 +8569,9 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 if op.b != 0 { w_i64_const(b, 0); } else { cg_primitive(b, rt, JS_UNDEF); }
             w_end(b);
         } else if c == IR_CONST_ROW_GET {
-            w_local_get(b, js_loc_base + op.c); w_i32_wrap_i64(b); w_local_tee(b, S0);
+            w_local_get(b, js_loc_base + op.c); w_i64_const(b, 0); w_i64_gt_s(b);
             w_if(b, WT_I64);
-                w_local_get(b, S0); w_i64_load(b, op.b * 8);
+                w_local_get(b, js_loc_base + op.c); w_i32_wrap_i64(b); w_i64_load(b, op.b * 8);
             w_else(b);
                 cg_primitive(b, rt, JS_UNDEF);
                 let kbits: u64 = binary::bits_of_f64(op.b as f64);
