@@ -2506,6 +2506,8 @@ fn cg_emit_intrinsic(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, op: I
         else if k == INTR_DECODE_URI { cg_builtin_fallback(b, rt, BI_DECODE_URI_COMP, -1, T0, -1, 1, S0, T3); }
         else if k == INTR_STR_SLICE1 { cg_builtin_fallback(b, rt, BI_STR_SLICE, T0, T1, -1, 1, S0, T3); }
         else if k == INTR_STR_SLICE2 { cg_builtin_fallback(b, rt, BI_STR_SLICE, T0, T1, T2, 2, S0, T3); }
+        else if k == INTR_ARR_SLICE2 { cg_builtin_fallback(b, rt, BI_ARR_SLICE, T0, T1, T2, 2, S0, T3); }
+        else if k == INTR_ARR_REDUCE2 { cg_builtin_fallback(b, rt, BI_ARR_REDUCE, T0, T1, T2, 2, S0, T3); }
         else if k == INTR_MAP_GET { cg_builtin_fallback(b, rt, BI_MAP_GET, T0, T1, -1, 1, S0, T3); }
         else if k == INTR_MAP_SET { cg_builtin_fallback(b, rt, BI_MAP_SET, T0, T1, T2, 2, S0, T3); }
         else if k == INTR_STR_TRIM && op.b != 0 {
@@ -7345,6 +7347,9 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                     w_i32_and(b);
                 } else if op.b == 4 {
                     let g = ir.ho_guards[op.c];
+                    if g.fresh_loc >= 0 {
+                        w_local_get(b, js_loc_base + g.fresh_loc); w_i64_const(b, JS_TRUE); w_i64_eq(b); w_i32_and(b);
+                    }
                     if g.arr_loc >= 0 { cg_is_dense_arr(b, rt, js_loc_base + g.arr_loc, S0); w_i32_and(b); }
                     if g.inner_loc >= 0 { cg_is_dense_arr(b, rt, js_loc_base + g.inner_loc, S0); w_i32_and(b); }
                     if g.lim_loc >= 0 {
@@ -7533,7 +7538,9 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 cg_emit_intrinsic(b, wm, rt, m, op, T0, T1, T2, T3, S0, S1, S2, S3, F0);
             }
         } else if c == IR_DENSE_LEN {
-            w_local_get(b, js_loc_base + op.a); w_i32_wrap_i64(b); w_i32_load(b, 24);
+            w_local_get(b, js_loc_base + op.a); w_i32_wrap_i64(b); w_local_set(b, S2);
+            // Logical array length is max(dense_len [+24], sparse_len [+36]).
+            w_array_length(b, S2);
             if op.b > 0 {
                 w_local_tee(b, S0);
                 w_local_get(b, js_loc_base + op.b - 1); w_f64_reinterpret_i64(b);
@@ -7566,9 +7573,12 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                         w_i32_const(b, 1); w_br(b, 2);
                     w_end(b);
                 w_end(b);
-                // Cold fallback: if array gained own props/accessors or prototype chain became dirty mid-loop,
+                // Cold fallback: if array gained own props/accessors, changed prototype, or globals became dirty mid-loop,
                 // consult full ECMAScript HasProperty (`fn_in`) + Get (`cg_index_reader`)!
                 w_local_get(b, S0); w_i32_load(b, 12);
+                if rt.g_arr_proto >= 0 {
+                    w_local_get(b, S0); w_i32_load(b, 4); w_global_get(b, rt.g_arr_proto); w_i32_ne(b); w_i32_or(b);
+                }
                 if rt.g_intrinsic_dirty >= 0 { w_global_get(b, rt.g_intrinsic_dirty); w_i32_or(b); }
                 w_if(b, WT_I32);
                     w_local_get(b, S1); w_f64_convert_i32_u(b); w_i64_reinterpret_f64(b); w_local_tee(b, T1);

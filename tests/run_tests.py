@@ -8800,6 +8800,263 @@ try {
 """,
         False,
     ),
+    (
+        "neon_xhigh_r8_audit_18_fixes",
+        r"""
+// Pure (non-prototype-mutating) checks run first under clean g_intrinsic_dirty == 0.
+// R8-01: inlined_fresh_arr must check runtime fresh flag before deforesting .slice(0, lim).
+(function() {
+    const shared1 = [{ valueOf() { shared1[1] = 999; return 10; } }, 20, 30];
+    const shared2 = [{ valueOf() { shared2[1] = 999; return 10; } }, 20, 30];
+    function f1(tasks) { const v = tasks.filter(x => x > 0); return v.slice(0, 2).map(x => x + 1); }
+    function f2(tasks) { const v = tasks.map(x => x); return v.slice(0, 2).map(x => x + 1); }
+    const fake1 = [1, 2]; fake1.filter = () => shared1;
+    const fake2 = [1, 2]; fake2.map = () => shared2;
+    print("r8_01", f1(fake1).join(","), f2(fake2).join(","));
+})();
+
+// R8-03, R8-04, R8-05, R8-06: inner .find mutable upval, setPrototypeOf on hole, for..of coercion/length.
+(function() {
+    function f3() {
+        let inner = [{ id: 1, v: "OLD1" }, { id: 2, v: "OLD2" }];
+        const arr = [{ get id() { inner = [{ id: 1, v: "NEW1" }, { id: 2, v: "NEW2" }]; return 1; } }, { id: 2 }];
+        return arr.map(x => inner.find(y => y.id === x.id).v);
+    }
+    function fMap(arr) { return arr.map(x => x + 1); }
+    function fForOf(arr) { let s = 0; for (const x of arr) s += x; return s; }
+    const a1 = [{ valueOf() { Object.setPrototypeOf(a1, { 1: 999 }); return 1; } }, , 3];
+    const a2 = [{ valueOf() { Object.setPrototypeOf(a2, { 1: 999 }); return 1; } }, , 3];
+    function fP(a) { let n = 0; for (const x of a) if (x < 10) n = 1; return n; }
+    function fS(a) { let l = -1; for (const x of a) l = x < 10 ? 1 : 2; return l; }
+    const b1 = [{ valueOf() { b1.push(5); return 20; } }];
+    const b2 = [{ valueOf() { b2.length = 1; return 5; } }, 20];
+    function fG(a) { let c = false; for (const x of a) if (x.ok) c = true; return c; }
+    const b3 = [{ get ok() { b3.length = 1; return false; } }, { ok: true }];
+    const dict = { a: 1, b: 2 };
+    function fE(a) { let s = 0; for (const x of a) s = dict[x]; return s; }
+    const b4 = [{ toString() { b4.push("b"); return "a"; } }];
+    function fI(a) { let s = ""; for (const x of a) s = String(x); return s; }
+    const b5 = [{ toString() { b5.length = 1; return "FIRST"; } }, "SECOND"];
+    function fLen(arr) { let n = 0; for (const x of arr) { x + 0; n++; } return n; }
+    const b6 = [{ valueOf() { b6.length = 5; return 1; } }, 2];
+    print("r8_0306", f3().join(","), fMap(a1).join(","), fForOf(a2), fP(b1), fS(b2), fG(b3), fE(b4), fI(b5), fLen(b6));
+})();
+
+// R8-10a, R8-12b, R8-14, R8-15, R8-16, R8-17: split_kv single eval, SB plain mutation, JRT str key, prim_locs 5-hop, BigInt tbl, stream_map proto/spread.
+(function() {
+    function f10a(q, getIdx) {
+        let out = "";
+        for (const part of q.slice(getIdx()).split("&")) {
+            const eq = part.indexOf("="); let k = part, v = "";
+            if (eq !== -1) { k = part.slice(0, eq); v = part.slice(eq + 1); }
+            k = decodeURIComponent(k); v = decodeURIComponent(v);
+            out += k + ":" + v + ";";
+        }
+        return out;
+    }
+    let c1 = 0, c2 = 0;
+    const r10a1 = f10a("éa=1&b=2", () => { c1++; return 1; });
+    const r10a2 = f10a("?a=1&b=2", () => { c2++; return "1"; });
+
+    function f12g(raw, e1, e2) {
+        let p1 = JSON.parse(raw), p2 = JSON.parse(raw);
+        p1 = e1; p2 = e2;
+        const parts = [p1]; parts.push(p2.x); return parts.join("");
+    }
+    let log12 = [];
+    const r12a = f12g('{"x":"1"}', { toString() { log12.push("toStr"); return "E1"; } }, { get x() { log12.push("getter"); return "E2"; } });
+    let e12b = "NO";
+    try { f12g('{"x":"1"}', Symbol("s"), { get x() { throw new RangeError("boom"); } }); } catch (e) { e12b = e.name + ":" + e.message; }
+    function f12m(raw, evil) { const p = JSON.parse(raw); p.a = evil; const parts = ["A"]; parts.push(p.a); return parts.join(""); }
+    let e12m = "NO";
+    try { f12m('{"a":"1"}', Symbol("s")); } catch (e) { e12m = e.name; }
+
+    function esc(v) { return String(v).split("&").join("&amp;").split("<").join("&lt;"); }
+    function hJrt(req) {
+        const page = JSON.parse(req.body);
+        const html = ["<h1>", esc(page.title), "</h1>"];
+        for (const r of page.rows) html.push("<td>", esc(r.name), "</td>");
+        return { status: 200, body: html.join("") };
+    }
+    function runReqs(reqs, fn) { const out = []; for (const r of reqs) out.push(fn(r)); return { requests: reqs.length, responses: out }; }
+    function run14() {
+        const titles = ["T0", "T1"], names = ["N0"], key = "join", reqs = [];
+        for (let i = 0; i < 2; i++) {
+            const rows = []; for (let j = 0; j < names.length; j++) rows.push({ id: "r" + i + j, name: names[key], quantity: (i + j) % 3 + 1 });
+            reqs.push({ method: "GET", path: "/m", headers: {}, body: JSON.stringify({ title: titles[key], rows }) });
+        }
+        return runReqs(reqs, hJrt);
+    }
+
+    function h15(req) { return { status: 200, body: req.a }; }
+    function r15(param) {
+        var x0 = 0, x1 = 0, x2 = 0, x3 = 0, x4 = 0;
+        const reqs = [];
+        for (let i = 0; i < 6; i++) {
+            var x4 = x3; var x3 = x2; var x2 = x1; var x1 = x0; var x0 = param;
+            reqs.push({ a: "ok", dead: x4 + 1 });
+        }
+        return runReqs(reqs, h15);
+    }
+    let log15 = []; r15({ valueOf() { log15.push("ran"); return 1; } });
+    let e15 = "NO"; try { r15(Symbol("s")); } catch (e) { e15 = e.name; }
+
+    function h16(req) { return { status: 200, body: String(req.a) + "|" + String(req.b) }; }
+    function run16a(k) { const tbl = ["A", "B", "C"], reqs = []; for (let i = 0; i < 1; i++) reqs.push({ a: tbl[k - 0n], b: tbl[k % 3n] }); return runReqs(reqs, h16); }
+    function run16b(k) { const rows = [["a0", "b0"], ["a1", "b1"]], reqs = []; for (let i = 0; i < 1; i++) { const r = rows[k - 0n]; reqs.push({ a: r[0], b: r[1] }); } return runReqs(reqs, h16); }
+
+    function respond(status, payload) { return { status, body: JSON.stringify(payload) }; }
+    function f17(raw, proto, bailObj) {
+        var arr = JSON.parse(raw), box = { __proto__: proto, p: arr }, x = +box;
+        var mapped = arr.map(o => ({ x: o.a, k: o.b })), total = mapped.reduce((a, b) => a + b.k, 0);
+        return respond(200, { items: mapped, total, bail: bailObj, x });
+    }
+    var n17 = 0, o17 = f17('[{"a":1,"b":2}]', { valueOf() { Object.defineProperty(this.p[0], "a", { get() { n17++; return 42; } }); return 1; } }, { toJSON() { return 9; } });
+
+    print("r8_pure", r10a1, c1, r10a2, c2, r12a, log12.join(","), e12b, e12m,
+          run14().responses[0].body, log15.join(","), e15,
+          run16a(0n).responses[0].body, run16a(1n).responses[0].body, run16b(0n).responses[0].body,
+          n17, o17.body);
+})();
+
+// Prototype/global-mutating checks run last and restore every mutation in finally.
+(function() {
+    const origReduce = Array.prototype.reduce;
+    const origArrSlice = Array.prototype.slice;
+    const origJoin = Array.prototype.join;
+    const origStrSlice = String.prototype.slice;
+    const origDec = globalThis.decodeURIComponent;
+    const origMap = globalThis.Map;
+    const aip = Object.getPrototypeOf([][Symbol.iterator]());
+    try {
+        // R8-02a/b
+        function f2a(arr, getInit) { return arr.reduce((a, x) => a + x, getInit()); }
+        const r2a = f2a([1, 2, 3], () => { Array.prototype.reduce = () => "HIJACKED"; return 10; });
+        Array.prototype.reduce = origReduce;
+        function f2b(getLim) { const v = [1, 2, 3]; return v.slice(0, getLim()).map(x => x + 1); }
+        const r2b = f2b(() => { Array.prototype.slice = () => [999]; return 2; }).join(",");
+        Array.prototype.slice = origArrSlice;
+
+        // R8-07 + SA-1..4 (for..of early return IteratorClose on plain JSON aliases/mutations/loops)
+        let c7 = 0;
+        function f7(arr) { for (const x of arr) { if (x.stop) return "STOP"; } return "DONE"; }
+        const a7 = [{ get stop() { aip.return = () => { c7++; return { done: true }; }; return true; } }, { stop: false }];
+        const r7 = f7(a7); delete aip.return;
+        function fSa1(raw) {
+            const order = JSON.parse(raw); const items = order.items;
+            items[0] = { get sku() { aip.return = () => { c7 += 10; return { done: true }; }; return "bad"; } };
+            for (const item of order.items) { if (item.sku === "bad") return "BAD1"; }
+            return "OK";
+        }
+        const rSa1 = fSa1('{"items":[{"sku":"tea"}]}'); delete aip.return;
+        function fSa2(raw) {
+            const order = JSON.parse(raw);
+            order.items.push({ get sku() { aip.return = () => { c7 += 100; return { done: true }; }; return "bad"; } });
+            for (const item of order.items) { if (item.sku === "bad") return "BAD2"; }
+            return "OK";
+        }
+        const rSa2 = fSa2('{"items":[]}'); delete aip.return;
+        function fSa3(cond, raw) {
+            const order = cond ? { items: [{ get sku() { aip.return = () => { c7 += 1000; return { done: true }; }; return "bad"; } }] } : JSON.parse(raw);
+            for (const item of order.items) { if (item.sku === "bad") return "BAD3"; }
+            return "OK";
+        }
+        const rSa3 = fSa3(true, '{"items":[]}'); delete aip.return;
+
+        // R8-08 + SA-5..6 (for..of split IteratorClose)
+        let c8 = 0;
+        function inst8() { aip.return = () => { c8++; return { done: true }; }; }
+        function f8a(s) { for (const p of s.split("&")) { inst8(); break; } }
+        const trig8 = { get x() { aip.return = () => { c8 += 10; return { done: true }; }; return 1; } };
+        function f8b(s) { for (const p of s.split("&")) { trig8.x; break; } }
+        function f8c(s) {
+            const tags = [];
+            for (let k = 0; k < 2; k++) {
+                for (const p of s.split("&")) { tags.push(p); break; }
+                tags.push = () => { aip.return = () => { c8 += 100; return { done: true }; }; };
+            }
+        }
+        function f8d(s) {
+            const y = "a&b".split("&");
+            y.slice = () => { aip.return = () => { c8 += 1000; return { done: true }; }; return ""; };
+            for (const p of s.split("&")) { y.slice(0); break; }
+        }
+        f8a("a&b&c"); delete aip.return;
+        f8b("a&b&c"); delete aip.return;
+        f8c("a&b"); delete aip.return;
+        f8d("a&b"); delete aip.return;
+
+        // R8-09 & R8-10b
+        function hij9() { globalThis.decodeURIComponent = () => "HIJACK"; }
+        function f9(q) {
+            let out = "";
+            for (const part of q.split("&")) {
+                const eq = part.indexOf("="); let k = part, v = "";
+                if (eq !== -1) { k = part.slice(0, eq); v = part.slice(eq + 1); }
+                k = decodeURIComponent(k); v = decodeURIComponent(v);
+                if (k === "a") hij9();
+                out += k + ":" + v + ";";
+            }
+            return out;
+        }
+        const r9 = f9("a=1&b=2");
+        globalThis.decodeURIComponent = origDec;
+        function f10b(q, getIdx) {
+            let out = "";
+            for (const part of q.slice(getIdx()).split("&")) {
+                const eq = part.indexOf("="); let k = part, v = "";
+                if (eq !== -1) { k = part.slice(0, eq); v = part.slice(eq + 1); }
+                k = decodeURIComponent(k); v = decodeURIComponent(v);
+                out += k + ":" + v + ";";
+            }
+            return out;
+        }
+        const r10b = f10b("?a=1&b=2", () => { String.prototype.slice = () => "HIJACK_SLICE"; return 1; });
+        String.prototype.slice = origStrSlice;
+
+        // R8-11, R8-12a, R8-13
+        function hij11() { Array.prototype.join = () => "HIJACK_PUSH"; }
+        function f11(raw) { const p = JSON.parse(raw); const parts = ["A"]; parts.push((p, hij11(), p).a); return parts.join(""); }
+        const r11 = f11('{"a":"1"}'); Array.prototype.join = origJoin;
+        function f12a(raw, evil) { let p = JSON.parse(raw); p = evil; const parts = ["A"]; parts.push(p.a); return parts.join(""); }
+        const r12a = f12a('{"a":"1"}', { get a() { Array.prototype.join = () => "HIJACK_G"; return "Z"; } });
+        Array.prototype.join = origJoin;
+        function hij13() { Array.prototype.join = () => "HIJACK_K"; }
+        function f13a(flag, cond) { var k = flag; const parts = ["A"]; if (k) { hij13(); } if (cond) { var k = 0; } parts.push("B"); return parts.join(""); }
+        function f13b(flag, cond, x) { var k = flag; let p = JSON.parse('{"a":"1"}'); p = x; const parts = [p]; if (k) { return "EARLY"; } if (cond) { var k = 0; } parts.push("B"); return parts.join(""); }
+        const r13b = f13b(1, false, Symbol("s"));
+        const r13a = f13a(1, false); Array.prototype.join = origJoin;
+
+        // R8-18a/b: opt_scalarize_local_map must not move `new Map()` past intervening getters/Map mutation.
+        function runR18(requests, handler) { const r = []; for (const q of requests) r.push(handler(q)); return { requests: requests.length, responses: r }; }
+        function run18(o) {
+            const buckets = new Map(), dummy = o.t;
+            const handler = (req) => { const k = req.user + ":1", u = buckets.get(k) || 0; buckets.set(k, u + 1); return { status: 200, body: String(u + 1) }; };
+            const reqs = []; for (let i = 0; i < 4; i++) reqs.push({ user: "ada" });
+            return runR18(reqs, handler);
+        }
+        let log18 = [], r18a = "";
+        globalThis.Map = function() { throw new Error("MAP_BOOM"); };
+        try { run18({ get t() { log18.push("READ_T"); return 1; } }); } catch (e) { r18a = e.message + "|" + log18.join(","); }
+        globalThis.Map = origMap;
+        let r18b = "";
+        try { r18b = run18({ get t() { globalThis.Map = function() { throw new Error("FAKE_MAP"); }; return 1; } }).responses.map(r => r.body).join(","); } catch (e) { r18b = "ERR:" + e.message; }
+        globalThis.Map = origMap;
+
+        print("r8_dirty", r2a, r2b, r7, rSa1, rSa2, rSa3, c7, c8, r9, r10b, r11, r12a, r13a, r13b, r18a, r18b);
+    } finally {
+        Array.prototype.reduce = origReduce;
+        Array.prototype.slice = origArrSlice;
+        Array.prototype.join = origJoin;
+        String.prototype.slice = origStrSlice;
+        globalThis.decodeURIComponent = origDec;
+        globalThis.Map = origMap;
+        delete aip.return;
+    }
+})();
+""",
+        False,
+    ),
 ]
 
 

@@ -262,6 +262,8 @@ const INTR_STR_CHAR_CODE_AT: i64 = 22;
 const INTR_MATH_IMUL: i64 = 23;
 const INTR_STR_TRIM_LEN: i64 = 24;
 const INTR_JSON_STRINGIFY: i64 = 25;
+const INTR_ARR_SLICE2: i64 = 26;
+const INTR_ARR_REDUCE2: i64 = 27;
 
 const EFF_TOTAL: i64 = 0;        // pure, deterministic, proven terminating, never throws (under clean guard)
 const EFF_ALLOC_THROW: i64 = 1;  // pure w.r.t. external state, may throw
@@ -272,7 +274,8 @@ fn ir_intrinsic_arity(kind: i64) -> i64 {
     if kind == INTR_MATH_MIN || kind == INTR_MATH_MAX || kind == INTR_OBJ_HAS_OWN ||
        kind == INTR_STR_SLICE1 || kind == INTR_MAP_GET ||
        kind == INTR_STR_CHAR_CODE_AT || kind == INTR_MATH_IMUL { return 2; }
-    if kind == INTR_STR_SLICE2 || kind == INTR_MAP_SET { return 3; }
+    if kind == INTR_STR_SLICE2 || kind == INTR_MAP_SET ||
+       kind == INTR_ARR_SLICE2 || kind == INTR_ARR_REDUCE2 { return 3; }
     return 1;
 }
 const IR_ELSE: i64 = 124;
@@ -473,6 +476,7 @@ struct IrHoGuard {
     arr_loc: i64 = -1,
     inner_loc: i64 = -1,
     lim_loc: i64 = -1,
+    fresh_loc: i64 = -1,
 }
 
 struct IrSplitLoop {
