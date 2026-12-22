@@ -7361,7 +7361,10 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                         w_i32_and(b);
                     }
                 } else if op.b == 30 {
-                    w_local_get(b, js_loc_base + op.c); w_i64_const(b, 0); w_i64_ne(b); w_i32_and(b);
+                    let fl = ir.json_flats[op.c];
+                    w_local_get(b, js_loc_base + fl.obj_loc); w_i64_const(b, JS_HOLE); w_i64_eq(b);
+                    w_local_get(b, js_loc_base + fl.arr_ptr_loc); w_i64_const(b, 0); w_i64_ne(b);
+                    w_i32_and(b); w_i32_and(b);
                 } else if op.b == 31 {
                     if rt.fn_ascii >= 0 {
                         w_has_tag_local(b, js_loc_base + op.c, TAG_STR);
@@ -8118,6 +8121,9 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_local_set(b, js_loc_base + catch_local);
                 w_local_get(b, sp_loc);
                 w_global_set(b, rt.g_arg_sp);
+                if rt.g_run_dirty >= 0 {
+                    w_i32_const(b, 1); w_global_set(b, rt.g_run_dirty);
+                }
                 if rt.g_catch_silent >= 0 {
                     w_local_get(b, try_silent_base + td); w_global_set(b, rt.g_catch_silent);
                 }

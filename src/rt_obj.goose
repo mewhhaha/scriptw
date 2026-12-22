@@ -4509,6 +4509,8 @@ fn emit_rt_iter_step(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 1); w_i32_wrap_i64(b); w_local_tee(b, 3);
         w_i32_load(b, 32); w_local_get(b, 2); w_i32_ne(b); w_br_if(b, 0);
         w_local_get(b, 2); w_i32_load(b, 12); w_br_if(b, 0);
+        // If sparse tail (+36) exceeds dense prefix (+24), fall back to full ArrayIterator.prototype.next.
+        w_local_get(b, 2); w_i32_load(b, 24); w_local_get(b, 2); w_i32_load(b, 36); w_i32_lt_u(b); w_br_if(b, 0);
         w_local_get(b, 3); w_i32_load(b, 24); w_local_tee(b, 4);
         w_local_get(b, 2); w_i32_load(b, 24); w_i32_ge_u(b);
         w_if(b, WT_VOID);
