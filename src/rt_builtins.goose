@@ -1652,6 +1652,38 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                     w_if(b, WT_VOID);
                         w_local_get(b, 1); w_local_get(b, 1); w_i32_load(b, 20);
                         w_i32_const(b, OF_INTRINSIC); w_i32_or(b); w_i32_store(b, 20);
+                        // Also tag every method/accessor function stored on this builtin prototype with OF_INTRINSIC
+                        // so defining own properties/hooks on e.g. `Object.prototype.toString` or `"".concat` flips g_intrinsic_dirty!
+                        w_local_get(b, 1); w_i32_load(b, 12); w_local_set(b, 2);
+                        w_local_get(b, 1); w_i32_load(b, 8); w_local_set(b, 1);
+                        w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                            w_local_get(b, 2); w_i32_eqz(b); w_br_if(b, 1);
+                            w_local_get(b, 1); w_i64_load(b, 8); w_i64_const(b, 48); w_i64_shr_s(b);
+                            w_i64_const(b, TAG_OBJ >> 48); w_i64_sub(b);
+                            w_i64_const(b, (TAG_FN - TAG_OBJ) >> 48); w_i64_le_u(b);
+                            w_if(b, WT_VOID);
+                                w_local_get(b, 1); w_i32_load(b, 8); w_local_tee(b, 3);
+                                w_global_get(b, rt.g_global_obj); w_i32_ne(b);
+                                w_if(b, WT_VOID);
+                                    w_local_get(b, 3); w_local_get(b, 3); w_i32_load(b, 20);
+                                    w_i32_const(b, OF_INTRINSIC); w_i32_or(b); w_i32_store(b, 20);
+                                w_end(b);
+                            w_end(b);
+                            w_local_get(b, 1); w_i32_load(b, 32); w_i32_const(b, PDF_ACCESSOR); w_i32_and(b);
+                            w_if(b, WT_VOID);
+                                w_local_get(b, 1); w_i64_load(b, 16); w_i64_const(b, 48); w_i64_shr_s(b);
+                                w_i64_const(b, TAG_OBJ >> 48); w_i64_sub(b);
+                                w_i64_const(b, (TAG_FN - TAG_OBJ) >> 48); w_i64_le_u(b);
+                                w_if(b, WT_VOID);
+                                    w_local_get(b, 1); w_i32_load(b, 16); w_local_tee(b, 3);
+                                    w_local_get(b, 3); w_i32_load(b, 20);
+                                    w_i32_const(b, OF_INTRINSIC); w_i32_or(b); w_i32_store(b, 20);
+                                w_end(b);
+                            w_end(b);
+                            w_local_get(b, 1); w_i32_const(b, PROP_ENTRY_SIZE); w_i32_add(b); w_local_set(b, 1);
+                            w_local_get(b, 2); w_i32_const(b, 1); w_i32_sub(b); w_local_set(b, 2);
+                            w_br(b, 0);
+                        w_end(b); w_end(b);
                     w_end(b);
                 }
             }

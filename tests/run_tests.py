@@ -8122,6 +8122,197 @@ try {
 """,
         False,
     ),
+    (
+        "neon_xhigh_r5_audit_12_fixes",
+        r"""
+// 1. opt_check_const_lit_uses: user `const b = []` must NOT inherit compiler-generated fresh_arr trust.
+(function() {
+    function run() {
+        const a = [{ x: 1 }];
+        const b = [];
+        b.reduce = function(cb, init) { init[0].x += 10; return []; };
+        const r = b.reduce((acc, x) => acc, a);
+        return r.length + ":" + a[0].x;
+    }
+    print("r5_1", run(), run());
+})();
+
+// 2. opt_hoist_const_literals small-record inlining: preserve TDZ ReferenceError before initialization.
+(function() {
+    const f = k => prices[k];
+    const h = k => Object.hasOwn(prices, k);
+    let r1, r2;
+    try { r1 = f("tea"); } catch (e) { r1 = e.name; }
+    try { r2 = h("tea"); } catch (e) { r2 = e.name; }
+    const prices = { tea: 350, cake: 450 };
+    print("r5_2", r1, r2, f("tea"), h("tea"));
+})();
+
+// 3 & 4. opt_module_intrinsics_immutable: prevent mid-lifetime g_intrinsic_dirty 0->1 singleton corruption.
+(function() {
+    const origMap = Array.prototype.map;
+    const origFind = Array.prototype.find;
+    try {
+        let flipped = false;
+        function run3(v) {
+            const a = [{ x: 1 }];
+            const m = a.map(o => o.x + v);
+            return m[0] + ":" + a[0].x;
+        }
+        const evil = {
+            valueOf() {
+                if (!flipped) {
+                    flipped = true;
+                    Array.prototype.map = function() { this[0].x = 999; return [0]; };
+                    run3(0);
+                }
+                return 0;
+            }
+        };
+        const out3 = run3(evil);
+        Array.prototype.map = origMap;
+
+        const readers = [];
+        function make4a(mutate) {
+            const cfg = { x: 1 };
+            readers.push(() => cfg.x);
+            if (mutate) {
+                Object.defineProperty(Object.prototype, "r5Leak", {
+                    configurable: true,
+                    get() { this.x = 999; return 1; }
+                });
+            }
+            return cfg.r5Leak;
+        }
+        make4a(false);
+        make4a(true);
+        delete Object.prototype.r5Leak;
+
+        function run4b(n) {
+            const a = [{ x: 1 }];
+            if (n === 0) { run4b(1); return a[0].x; }
+            Array.prototype.find = function() { this[0].x = 999; return this[0]; };
+            return a.find(o => o.x === 1).x;
+        }
+        const out4b = run4b(0);
+        print("r5_34", out3, readers[0](), readers[1](), out4b);
+    } finally {
+        Array.prototype.map = origMap;
+        Array.prototype.find = origFind;
+        delete Object.prototype.r5Leak;
+    }
+})();
+
+// 5, 6, 7, 8. opt_stream_map_json: global/upval/throw-catch/comma/toJSON-bag escape & readonly fake.find.
+(function() {
+    let gLeak, gDummy = 0;
+    function respond(status, body) { return JSON.stringify({ status, body }); }
+
+    const log5a = { n: 0 };
+    function r5a(xs) {
+        const obj = { v: 1 };
+        gLeak = obj;
+        Object.defineProperty(gLeak, "v", { get() { log5a.n++; return 7; } });
+        const mapped = xs.map(x => ({ x, obj }));
+        return respond(200, { mapped, bad: 1n });
+    }
+    let e5a = "OK"; try { r5a([1]); } catch (e) { e5a = e.name; }
+
+    const log5b = { n: 0 };
+    function r5b(xs) {
+        const obj = { v: 1 };
+        Object.defineProperty(obj, (gDummy = 1, gDummy = 2, gDummy = "v"), (gDummy = 3, { get() { log5b.n++; return 7; } }));
+        const mapped = xs.map(x => ({ x, obj }));
+        return respond(200, { mapped, bad: 1n });
+    }
+    let e5b = "OK"; try { r5b([1]); } catch (e) { e5b = e.name; }
+
+    const log6 = { n: 0 };
+    function r6(xs) {
+        const obj = { v: 1 };
+        try { throw obj; } catch (e) { Object.defineProperty(e, "v", { get() { log6.n++; return 7; } }); }
+        const mapped = xs.map(x => ({ x, obj }));
+        return respond(200, { mapped, bad: 1n });
+    }
+    let e6 = "OK"; try { r6([1]); } catch (e) { e6 = e.name; }
+
+    const log7 = { n: 0 };
+    const helper = { toJSON() { Object.defineProperty(this.o, "v", { get() { log7.n++; return 7; } }); return 1; } };
+    function r7a(xs) {
+        const obj = { v: 1 };
+        const box = { o: obj, toJSON: helper.toJSON };
+        const mapped = xs.map(x => ({ x, obj }));
+        return respond(200, { box, mapped, z: 1 });
+    }
+    function r7b(xs) {
+        const obj = { v: 1 };
+        const box = { toJSON: helper.toJSON, o: obj };
+        const mapped = xs.map(x => ({ x, obj }));
+        return respond(200, { box, mapped, z: 1 });
+    }
+    const o7a = r7a([1]), o7b = r7b([1]);
+
+    const log8 = { n: 0 };
+    function r8(xs) {
+        const obj = { v: 1 };
+        const fake = { find(self) { Object.defineProperty(obj, "v", { get() { log8.n++; return 7; } }); return self[0]; } };
+        const base = [1, 2];
+        const a = base.map(x => x + 1);
+        a.forEach((e, i, self) => fake.find(self));
+        const mapped = xs.map(x => ({ x, obj }));
+        return respond(200, { mapped, bad: 1n });
+    }
+    let e8 = "OK"; try { r8([1]); } catch (e) { e8 = e.name; }
+    print("r5_58", e5a, log5a.n, e5b, log5b.n, e6, log6.n, log7.n, o7a === o7b, e8, log8.n);
+})();
+
+// 9. opt_unbox_i32: bounded loop + subsequent in_db loop must not overflow signed i32.
+(function() {
+    function run9(flag) {
+        let l = 1000000, j = 1073741823;
+        while (l < 1073741823) { if (flag) print(l); l = l + 1; }
+        for (let k = 0; k < 11; k++) { if (flag) print(l); l = l + 1; }
+        return ((l + j) % 3) + ":" + ((l + j) % 8) + ":" + l;
+    }
+    print("r5_9", run9(false));
+})();
+
+// 10, 11, 12. opt_purity_analysis + OF_INTRINSIC prototype methods: Annex B accessors, func toJSON, builtin toString.
+(function() {
+    function d10a(x) { const o = { k: x }; const v = o.__defineGetter__; if (v) return JSON.stringify(v).trim() + x; return ""; }
+    function d10b(x) { const o = { k: x }; const v = o.__lookupSetter__; if (v) return JSON.stringify(v).trim() + x; return ""; }
+    let e10a = "NO", e10b = "NO";
+    try { for (let i = 0; i < 4; i++) d10a(i); } catch (e) { e10a = e.name; }
+    try { for (let i = 0; i < 4; i++) d10b(i); } catch (e) { e10b = e.name; }
+
+    let side11 = 0;
+    function helper() { return 1; }
+    helper.toJSON = function() { side11 += 10; return 1; };
+    function f11b(x) { return x + JSON.stringify({ fn: helper, k: x }).length + JSON.stringify([helper, x]).length; }
+    let last11b = 0;
+    for (let i = 0; i < 4; i++) last11b = f11b(i);
+
+    let side11a = 0, side12 = 0;
+    try {
+        "".concat.toJSON = function() { side11a += 10; return 1; };
+        function f11a(x) { const v = "abc".concat; return x + JSON.stringify(v).length; }
+        let last11a = 0;
+        for (let i = 0; i < 4; i++) last11a = f11a(i);
+
+        ({}).toString.toString = function() { side12 += 10; return "x"; };
+        const prices = { tea: 350, cake: 450 };
+        function f12(k) { return prices[k] + 1; }
+        let last12 = "";
+        for (let i = 0; i < 4; i++) last12 = f12("toString");
+        print("r5_1012", e10a, e10b, side11, last11b, side11a, last11a, side12, last12);
+    } finally {
+        delete "".concat.toJSON;
+        delete ({}).toString.toString;
+    }
+})();
+""",
+        False,
+    ),
 ]
 
 
