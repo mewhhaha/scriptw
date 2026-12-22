@@ -1646,7 +1646,12 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_if(b, WT_VOID);
             w_i32_const(b, 1); w_global_set(b, rt.g_intrinsic_dirty);
         w_else(b);
-            for pg in [rt.g_obj_proto, rt.g_arr_proto, rt.g_str_proto, rt.g_fn_proto, rt.g_num_proto, rt.g_bool_proto, rt.g_map_proto, rt.g_regex_proto] {
+            for pg in [rt.g_obj_proto, rt.g_arr_proto, rt.g_str_proto, rt.g_fn_proto, rt.g_num_proto, rt.g_bool_proto,
+                       rt.g_map_proto, rt.g_regex_proto, rt.g_set_proto, rt.g_date_proto, rt.g_err_proto,
+                       rt.g_type_err_proto, rt.g_ref_err_proto, rt.g_range_err_proto, rt.g_syntax_err_proto,
+                       rt.g_uri_err_proto, rt.g_eval_err_proto, rt.g_promise_proto, rt.g_sym_proto, rt.g_big_proto,
+                       rt.g_tarr_proto, rt.g_iterator_proto, rt.g_array_iter_proto, rt.g_string_iter_proto,
+                       rt.g_map_iter_proto, rt.g_set_iter_proto, rt.g_regex_iter_proto] {
                 if pg >= 0 {
                     w_global_get(b, pg); w_local_tee(b, 1);
                     w_if(b, WT_VOID);

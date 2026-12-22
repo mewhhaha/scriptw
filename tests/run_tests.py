@@ -8313,6 +8313,228 @@ try {
 """,
         False,
     ),
+    (
+        "neon_xhigh_r6_audit_13_fixes",
+        r"""
+// 1 & 2. opt_module_intrinsics_immutable: unbounded fixed-point propagation & indirect caller-param arg tainting.
+(function() {
+    function f9(fn, t, k, d) { let r = fn(t, k, d); return r; }
+    function f8(fn, t, k, d) { return f9(fn, t, k, d); }
+    function f7(fn, t, k, d) { return f8(fn, t, k, d); }
+    function f6(fn, t, k, d) { return f7(fn, t, k, d); }
+    function f5(fn, t, k, d) { return f6(fn, t, k, d); }
+    function f4(fn, t, k, d) { return f5(fn, t, k, d); }
+    function f3(fn, t, k, d) { return f4(fn, t, k, d); }
+    function f2(fn, t, k, d) { return f3(fn, t, k, d); }
+    function f1(fn, t, k, d) { return f2(fn, t, k, d); }
+    function run1(n, kCtor, kDef, kProto) {
+        const a = [{ x: 1 }, { x: 2 }];
+        if (n === 0) { run1(1, kCtor, kDef, kProto); return a.map(o => o.x)[0]; }
+        const defProp = ({})[kCtor][kDef];
+        const arrProto = ([])[kProto];
+        const origMap = arrProto["map"];
+        f1(defProp, arrProto, "map", { value: arrProto["reverse"], configurable: true, writable: true });
+        a.map(o => o.x);
+        f1(defProp, arrProto, "map", { value: origMap, configurable: true, writable: true });
+        return 0;
+    }
+    function leaf(fn, t, k, d) { if (k === "__never__") return 0; return fn(t, k, d); }
+    function caller(f, g, t, k, d) { if (k === "__never__") return 0; return f(g, t, k, d); }
+    function run2(n, kCtor, kDef, kProto) {
+        const a = [{ x: 1 }, { x: 2 }];
+        if (n === 0) { run2(1, kCtor, kDef, kProto); return a.map(o => o.x)[0]; }
+        const defProp = ({})[kCtor][kDef];
+        const arrProto = ([])[kProto];
+        const origMap = arrProto["map"];
+        caller(leaf, defProp, arrProto, "map", { value: arrProto["reverse"], configurable: true, writable: true });
+        a.map(o => o.x);
+        caller(leaf, defProp, arrProto, "map", { value: origMap, configurable: true, writable: true });
+        return 0;
+    }
+    print("r6_12", run1(0, "constructor", "defineProperty", "__proto__"), run2(0, "constructor", "defineProperty", "__proto__"));
+})();
+
+// 4. Direct-TLAB SB must not trigger when reading deferred lazy split_kv views.
+(function() {
+    function parseQ(q) {
+        let out = "";
+        for (const part of q.split("&")) {
+            const eq = part.indexOf("=");
+            let k = part, v = "";
+            if (eq !== -1) { k = part.slice(0, eq); v = part.slice(eq + 1); }
+            k = decodeURIComponent(k);
+            v = decodeURIComponent(v);
+            out += k + ":" + v + ";";
+        }
+        return out;
+    }
+    print("r6_4", parseQ("a=1&b=2"), parseQ("key1=1234567890&key2=abcdefghij"));
+})();
+
+// 5. opt_check_const_lit_uses: exact stack tracking for IR_DEF_PROP -> IR_ARR_PUSH.
+(function() {
+    function run5(k, dummy) {
+        const a = { x: 1, y: 2 };
+        const t = dummy[{}];
+        const leaked = { p: a };
+        const arr = [1];
+        const before = a.x;
+        leaked.p[k] = 999;
+        return before + (!t ? 0 : 0) + arr.length * 0;
+    }
+    print("r6_5", run5("x", {}), run5("x", {}));
+})();
+
+// 6. opt_stream_map_json: taint IR_INSTANCEOF (Symbol.hasInstance) in both arr_mutated & bad_plain.
+(function() {
+    function respond(status, payload) { return { status, body: JSON.stringify(payload) }; }
+    function f6a(raw, trap, bailObj) {
+        var arr = JSON.parse(raw), obj = JSON.parse("{}");
+        var ok = obj instanceof trap;
+        var mapped = arr.map(x => ({ x: x.a, k: x.b }));
+        var total = mapped.reduce((a, b) => a + b.k, 0);
+        return respond(200, { items: mapped, total, v: obj.v, bail: bailObj, ok });
+    }
+    function f6b(raw, mutTrap, bailObj) {
+        var arr = JSON.parse(raw);
+        var ok = arr instanceof mutTrap;
+        var mapped = arr.map(x => ({ x: x.a, k: x.b }));
+        var total = mapped.reduce((a, b) => a + b.k, 0);
+        return respond(200, { items: mapped, total, bail: bailObj, ok });
+    }
+    var bail = { toJSON() { return 9; } };
+    var log6a = { n: 0 }, trap6a = { [Symbol.hasInstance](x) { Object.defineProperty(x, "v", { get() { log6a.n++; return 7; } }); return true; } };
+    var log6b = { n: 0 }, trap6b = { [Symbol.hasInstance](a) { Object.defineProperty(a[0], "a", { get() { log6b.n++; return 42; } }); return true; } };
+    f6a('[{"a":1,"b":2}]', trap6a, bail);
+    f6b('[{"a":1,"b":2}]', trap6b, bail);
+    print("r6_6", log6a.n, log6b.n);
+})();
+
+// 7. opt_string_builder: multi-op push arguments must split at exact final stack depths.
+(function() {
+    function f7(x) {
+        const parts = [];
+        for (let i = 0; i < 3; i++) parts.push(x + i, ":", (x + 1) * (i + 2), ";");
+        return parts.join("");
+    }
+    print("r6_7", f7(1), f7(5));
+})();
+
+// 8 & 9. SB batching proven_bit INT32_MAX overflow & JRT fusion NaN/Infinity/string roundtrip.
+(function() {
+    function runRequests(requests, handle) {
+        const responses = [];
+        for (const req of requests) responses.push(handle(req));
+        return { requests: requests.length, responses };
+    }
+    function escapeHtml(s) {
+        return String(s).split("&").join("&amp;").split("<").join("&lt;").split(">").join("&gt;");
+    }
+    function handle(req) {
+        const page = JSON.parse(req.body);
+        const out = ["<h1>", escapeHtml(page.title), "</h1>"];
+        for (const row of page.rows) out.push("<td>", escapeHtml(row.score), "</td>");
+        return { status: 200, body: out.join("") };
+    }
+    function run8(x) {
+        const h = x | 0;
+        const titles = ["T0", "T1"];
+        const reqs = [];
+        for (let i = 0; i < 1; i++) {
+            const rows = [];
+            for (let j = 0; j < 2; j++) rows.push({ score: (h + j) % 3 + 1 });
+            reqs.push({ body: JSON.stringify({ title: titles[i], rows }) });
+        }
+        return runRequests(reqs, handle);
+    }
+    function run9(x) {
+        const titles = ["T0", "T1"];
+        const reqs = [];
+        for (let i = 0; i < 1; i++) {
+            const rows = [];
+            for (let j = 0; j < 2; j++) rows.push({ score: (x + j) % 3 + 1 });
+            reqs.push({ body: JSON.stringify({ title: titles[i], rows }) });
+        }
+        return runRequests(reqs, handle);
+    }
+    print("r6_89", run8(2147483647).responses[0].body, run8(-2147483648).responses[0].body, run9(NaN).responses[0].body, run9(Infinity).responses[0].body);
+})();
+
+// 10, 11, 12, 13. Purity elem.get str/split0, demand dead String(1-x), smap suffix strip, hasOwn nullish.
+(function() {
+    function f10a(i) { const k = i === 1 ? "length" : "0"; const v = "a,b".split(",")[k]; if (v) return v.trim().length + i; return 0; }
+    function f10b(i) { const arr = ["hello", "world"]; const k = i === 1 ? "push" : "0"; const v = arr[k]; if (v) return v.trim().length + i; return 0; }
+    function f10s0(i) { const lim = i === 1 ? 0 : 2; const v = "a,b".split(",", lim)[0]; return v.trim().length + i; }
+    let e10 = [];
+    for (const fn of [f10a, f10b, f10s0]) {
+        let err = "NO";
+        try { for (let i = 0; i < 4; i++) fn(i); } catch (e) { err = e.name; }
+        e10.push(err);
+    }
+
+    function runRequests(requests, handle) {
+        const responses = [];
+        for (const req of requests) responses.push(handle(req));
+        return { requests: requests.length, responses };
+    }
+    function h11(req) { const x = req.x; const dead = String(1 - x); return { status: 200, body: "ok" }; }
+    function run11(v) { const reqs = []; for (let i = 0; i < 1; i++) reqs.push({ x: v }); return runRequests(reqs, h11); }
+    let side11 = 0, e11b = "NO", e11s = "NO";
+    run11({ valueOf() { side11++; return 5; } });
+    try { run11(1n); } catch (e) { e11b = e.name; }
+    try { run11(Symbol("s")); } catch (e) { e11s = e.name; }
+
+    function run12(base) {
+        const m = new Map();
+        const handle = (req) => { const k = req.b + ":suf"; const cur = m.get(k); m.set(k, req.x); return { status: 200, v: cur }; };
+        const reqs = [];
+        for (let i = 0; i < 2; i++) reqs.push({ x: i + 1, b: base });
+        return runRequests(reqs, handle);
+    }
+    let log12 = 0, e12 = "NO";
+    try { run12(Symbol("s")); } catch (e) { e12 = e.name; }
+    const r12 = run12({ toString() { log12++; return "key"; } });
+
+    function f13a(i) { const x = i === 1 ? null : {}; return Object.hasOwn(x, "a") ? 1 : i; }
+    function f13b(i) { const x = i === 1 ? undefined : {}; return Object.hasOwn(x, "a") ? 1 : i; }
+    let e13a = "NO", e13b = "NO";
+    try { for (let i = 0; i < 4; i++) f13a(i); } catch (e) { e13a = e.name; }
+    try { for (let i = 0; i < 4; i++) f13b(i); } catch (e) { e13b = e.name; }
+
+    print("r6_1013", e10.join(","), side11, e11b, e11s, e12, log12, r12.responses[1].v, e13a, e13b);
+})();
+
+// 3. %ArrayIteratorPrototype% & %IteratorPrototype% OF_INTRINSIC tagging (run last and restore).
+(function() {
+    const aip = Object.getPrototypeOf([][Symbol.iterator]());
+    const ip = Object.getPrototypeOf(aip);
+    const orig = aip.next;
+    let callsA = 0, callsB = 0;
+    try {
+        aip.next = function() {
+            callsA++;
+            const r = orig.call(this);
+            return r.done ? r : { value: r.value * 10, done: false };
+        };
+        function sumArr(a) { let s = 0; for (const x of a) s += x; return s; }
+        function splitCount(q) { let out = ""; for (const p of q.split("&")) out += p + ";"; return out; }
+        const s1 = sumArr([1, 2, 3]), s2 = splitCount("a&b");
+        delete aip.next;
+        ip.next = function() {
+            callsB++;
+            const r = orig.call(this);
+            return r.done ? r : { value: r.value + 10, done: false };
+        };
+        const s3 = sumArr([1, 2, 3]);
+        print("r6_3", s1, s2, callsA, s3, callsB);
+    } finally {
+        delete ip.next;
+        aip.next = orig;
+    }
+})();
+""",
+        False,
+    ),
 ]
 
 

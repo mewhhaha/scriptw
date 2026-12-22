@@ -7690,7 +7690,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                         bkinds.push(0); ba.push(sop.b); bb.push(0); bc.push(0); bd.push(0);
                         total_max += slen;
                         scan += 1;
-                    } else if sop.code == IR_LOCAL_GET && sop.a < i32_loc_map.len && i32_loc_map[sop.a] >= 0 {
+                    } else if sop.code == IR_LOCAL_GET && sop.a < i32_loc_map.len && i32_loc_map[sop.a] >= 0 && !i32_is_bit[sop.a] {
                         let i32_l = i32_loc_map[sop.a];
                         var q = scan + 1;
                         while q < f.ops_len && ir.ops[f.ops_start + q].code == IR_NOP { q += 1; }
