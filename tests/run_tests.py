@@ -9057,6 +9057,238 @@ try {
 """,
         False,
     ),
+    (
+        "neon_xhigh_r9_audit_17_fixes",
+        r"""
+// Pure (non-prototype-mutating) checks run first under clean g_intrinsic_dirty == 0.
+// R9-01, R9-02, R9-03 (+ inner .find sparse len): opt_ho_uv_immutable & IR_DENSE_LEN i32 unboxing.
+(function() {
+    function outer1(inner) {
+        const args = arguments;
+        const arr = [{ get id() { args[0] = [{ id: 1, v: "NEW1" }, { id: 2, v: "NEW2" }]; return 1; } }, { id: 2 }];
+        return arr.map(x => inner.find(y => y.id === x.id).v);
+    }
+    const r1 = outer1([{ id: 1, v: "OLD1" }, { id: 2, v: "OLD2" }]).join(",");
+    function* gen2() {
+        let inner;
+        function run(arr) { return arr.map(x => inner.find(y => y.id === x.id).v); }
+        const vals = [[{ id: 1, v: "OLD1" }, { id: 2, v: "OLD2" }], [{ id: 1, v: "NEW1" }, { id: 2, v: "NEW2" }]];
+        for (let k = 0; k < 2; k++) { inner = vals[k]; yield run; }
+    }
+    const g2 = gen2(), run2 = g2.next().value;
+    const r2 = run2([{ get id() { g2.next(); return 1; } }, { id: 2 }]).join(",");
+    function fLen3(arr) { let n = 0; for (const x of arr) { x + 0; n++; } return n; }
+    const a3 = [{ valueOf() { a3.length = 0x80000000; return 1; } }, { valueOf() { a3.length = 0; return 2; } }];
+    function fInner3() {
+        const inner = [{ id: 1, v: "A" }];
+        const arr = [{ get id() { inner.length = 0x80000000; return 1; } }, { id: 1 }];
+        return arr.map(x => inner.find(y => y.id === x.id).v);
+    }
+    print("r9_0103", r1, r2, fLen3(a3), fInner3().join(","));
+})();
+
+// R9-07a/b, R9-09, R9-10, R9-11 (UAF), R9-12, R9-14 (+ defineProperty), R9-15, R9-16, R9-17a/b.
+(function() {
+    function f7a(q) {
+        let out = "";
+        for (var part of q.split("&")) {
+            var eq = part.indexOf("=");
+            let k = part, v = "";
+            if (eq !== -1) { k = part.slice(0, eq); v = part.slice(eq + 1); }
+            k = decodeURIComponent(k); v = decodeURIComponent(v);
+            out += k + ":" + v + ";";
+        }
+        return out + "|part=" + part + "|eq=" + eq;
+    }
+    function f7b(q) {
+        var out = "";
+        try {
+            for (const part of q.split("&")) {
+                const eq = part.indexOf("=");
+                var k = part, v = "";
+                if (eq !== -1) { var k = part.slice(0, eq); var v = part.slice(eq + 1); }
+                var k = decodeURIComponent(k); var v = decodeURIComponent(v);
+                out += k + ":" + v + ";";
+            }
+        } catch (e) { return e.name + "|k=" + k + "|v=" + v; }
+        return out;
+    }
+    function f9(raw) {
+        let log = [];
+        const p = JSON.parse(raw);
+        p.rows.push({ x: { toString() { log.push("toStr"); return "X"; } }, get y() { log.push("getY"); return "Y"; } });
+        const parts = ["A"];
+        for (const r of p.rows) { parts.push(r.x); parts.push(r.y); }
+        return parts.join("") + "|" + log.join(",");
+    }
+    function respond(status, payload) { return { status, body: JSON.stringify(payload) }; }
+    var n10 = 0;
+    function f10(raw, cond, bailObj) {
+        var arr = JSON.parse(raw), alias = cond ? arr : null;
+        Object.defineProperty(alias[0], "a", { get() { n10++; return 42; } });
+        var mapped = arr.map(o => ({ x: o.a, k: o.b })), total = mapped.reduce((a, b) => a + b.k, 0);
+        return respond(200, { items: mapped, total, bail: bailObj });
+    }
+    const o10 = f10('[{"a":1,"b":2}]', true, { toJSON() { return 9; } });
+
+    function runReqs(reqs, fn) { const out = []; for (const r of reqs) out.push(fn(r)); return { requests: reqs.length, responses: out }; }
+    function h11(req) { const o = JSON.parse(req.body); return { status: 200, body: "" + o.name }; }
+    function run11() {
+        const names = ["ALICE_1111111111", "BOB___2222222222", "CAROL_3333333333", "DAVE__4444444444"], reqs = [];
+        for (let i = 0; i < 4; i++) reqs.push({ body: '{"name":"' + names[i] + '","pad":' + i + '}' });
+        return runReqs(reqs, h11);
+    }
+
+    let log12 = [];
+    function t12(name, v) { log12.push(name); return v; }
+    function f12() {
+        const r = { a: t12("a", 1), headers: { x: t12("inner", 2) }, b: t12("b", 3) };
+        r.headers["y"] = t12("val", 4);
+        return r.a + "," + r.headers.x + "," + r.headers.y + "," + r.b + "|" + log12.join(",");
+    }
+
+    function h14a(req) {
+        var order = JSON.parse(req.body), items = order.items, idx = 0, e = items[idx];
+        if (req.swap) e = req.evil;
+        var a = e.x, b = e.x;
+        return { status: 200, body: a + ":" + b };
+    }
+    function run14a() {
+        let n = 0; const evil = { get x() { n++; return n; } }, reqs = [];
+        for (let i = 0; i < 2; i++) reqs.push({ swap: i === 1, evil, body: '{"items":[{"x":10}]}' });
+        return runReqs(reqs, h14a);
+    }
+    function h14b(req) {
+        const order = JSON.parse(req.body), items = order.items, idx = 0, e = items[idx];
+        let n = 0; Object.defineProperty(e, "x", { get() { n++; return n; } });
+        const a = e.x, b = e.x;
+        return { status: 200, body: a + ":" + b };
+    }
+    function run14b() {
+        const reqs = []; for (let i = 0; i < 2; i++) reqs.push({ body: '{"items":[{"x":10}]}' });
+        return runReqs(reqs, h14b);
+    }
+
+    function f15(q) {
+        var out = "";
+        for (let iter = 0; iter < 2; iter++) {
+            if (iter === 1) out += "|prev=" + k + ":" + v + "|";
+            for (const part of q.split("&")) {
+                const eq = part.indexOf("=");
+                var k = part, v = "";
+                if (eq !== -1) { var k = part.slice(0, eq); var v = part.slice(eq + 1); }
+                var k = decodeURIComponent(k); var v = decodeURIComponent(v);
+                if (k === "a") out += v + ";";
+            }
+        }
+        return out;
+    }
+
+    function f16(cond) {
+        let s = "pre" + cond + "post";
+        if (cond) return s + a[0];
+        const a = ["X", "Y"];
+        return s + a[1];
+    }
+    let e16 = "NO"; try { e16 = f16(true); } catch (e) { e16 = e.name; }
+
+    function h17a(req) { if (req.flag) return { status: 200, body: String(tbl[0]) }; const tbl = ["A", "B", "C"]; return { status: 200, body: String(tbl[1]) }; }
+    function h17b(req) { if (req.flag) return { status: 200, body: String(tbl.length) }; const tbl = ["A", "B", "C"]; return { status: 200, body: String(tbl[1]) }; }
+    function run17(fn) { const reqs = []; for (let i = 0; i < 2; i++) reqs.push({ flag: i === 0 }); return runReqs(reqs, fn); }
+    let e17a = "NO", e17b = "NO";
+    try { e17a = run17(h17a).responses.map(x => x.body).join(","); } catch (e) { e17a = e.name; }
+    try { e17b = run17(h17b).responses.map(x => x.body).join(","); } catch (e) { e17b = e.name; }
+
+    print("r9_pure", f7a("a=1&b=2"), f7b("a=1&b=%ZZ"), f7b("%ZZ=2"), f9('{"rows":[]}'),
+          n10, o10.body, run11().responses.map(x => x.body).join("|"), f12(),
+          run14a().responses.map(x => x.body).join("|"), run14b().responses.map(x => x.body).join("|"),
+          f15("a=1&b=2"), e16, f16(false), e17a, e17b);
+})();
+
+// Prototype/global-mutating checks run last and restore every mutation in finally.
+(function() {
+    const origJoin = Array.prototype.join;
+    const origDec = globalThis.decodeURIComponent;
+    const aip = Object.getPrototypeOf([][Symbol.iterator]());
+    try {
+        // R9-04
+        let c4 = 0;
+        function f4(raw, evilKey) {
+            const prices = { tea: 350 }, order = JSON.parse(raw);
+            var k = evilKey;
+            for (const item of order.items) {
+                if (item.flag) { var k = item.sku; }
+                if (!Object.hasOwn(prices, k)) return "BAD";
+            }
+            return "OK";
+        }
+        const r4 = f4('{"items":[{"sku":"tea","flag":false},{"sku":"tea","flag":true}]}', {
+            toString() { aip.return = () => { c4++; return { done: true }; }; return "missing"; }
+        });
+        delete aip.return;
+
+        // R9-05a/b & R9-06
+        let c5 = 0;
+        function f5a(s, cond, evil) { const x = cond ? evil : "safe"; for (const p of s.split("&")) { x.length; break; } }
+        f5a("a&b&c", true, { get length() { aip.return = () => { c5++; return { done: true }; }; return 1; } });
+        delete aip.return;
+        function f5b(q, cond, evil) {
+            const x = cond ? evil : "safe"; let out = "";
+            for (const part of q.split("&")) {
+                const eq = part.indexOf("="); let k = part, v = "";
+                if (eq !== -1) { k = part.slice(0, eq); v = part.slice(eq + 1); }
+                k = decodeURIComponent(k); v = decodeURIComponent(v);
+                if (k === "a") x.length;
+                out += k + ":" + v + ";";
+            }
+            return out;
+        }
+        const r5b = f5b("a=1&b=2", true, { get length() { globalThis.decodeURIComponent = () => "HIJACKED"; return 1; } });
+        globalThis.decodeURIComponent = origDec;
+        let c6 = 0;
+        function f6(s) {
+            let arr = "init";
+            for (let outer = 0; outer < 2; outer++) {
+                for (const p of s.split("&")) { if (outer === 0) arr = p.split("="); else { arr.slice(0); break; } }
+                arr.slice = () => { aip.return = () => { c6++; return { done: true }; }; return ""; };
+            }
+        }
+        f6("a=1&b=2"); delete aip.return;
+
+        // R9-08
+        function hij8() { Array.prototype.join = () => "HIJACKED"; }
+        function f8(raw) { const p = JSON.parse(raw), parts = ["A"]; parts.push((p.a, hij8(), p).a); return parts.join(""); }
+        const r8 = f8('{"a":"1"}'); Array.prototype.join = origJoin;
+
+        // R9-13a/b + SA9-1 (setter installed mid-val)
+        let calls13 = [];
+        Object.defineProperty(Object.prototype, "y_r9", { configurable: true, set(v) { calls13.push(v); }, get() { return "FROM_PROTO"; } });
+        function f13a(v) { const r = { status: 200, headers: { x: "1" }, body: "ok" }; r.headers["y_r9"] = v; return Object.hasOwn(r.headers, "y_r9") + "|" + r.headers.y_r9 + "|" + calls13.join(","); }
+        const r13a = f13a("HELLO"); delete Object.prototype.y_r9;
+
+        Object.defineProperty(Object.prototype, "ro_r9", { configurable: true, writable: false, value: "LOCKED" });
+        function f13b(v) { "use strict"; const r = { status: 200, headers: { x: "1" }, body: "ok" }; r.headers["ro_r9"] = v; return r.headers.ro_r9; }
+        let r13b = "NO"; try { r13b = f13b("HACK"); } catch (e) { r13b = e.name; }
+        delete Object.prototype.ro_r9;
+
+        let callsSa = [];
+        function fSa(evil) { const u = evil || 0, r = { status: 200, headers: { x: "1" }, body: "ok" }; r.headers["y_sa9"] = String(1 - u); return Object.hasOwn(r.headers, "y_sa9") + "|" + callsSa.join(","); }
+        const rSa = fSa({ valueOf() { Object.defineProperty(Object.prototype, "y_sa9", { configurable: true, set(v) { callsSa.push(v); } }); return 0; } });
+        delete Object.prototype.y_sa9;
+
+        print("r9_dirty", r4, c4, c5, r5b, c6, r8, r13a, r13b, rSa);
+    } finally {
+        Array.prototype.join = origJoin;
+        globalThis.decodeURIComponent = origDec;
+        delete aip.return;
+        delete Object.prototype.y_r9;
+        delete Object.prototype.ro_r9;
+        delete Object.prototype.y_sa9;
+    }
+})();
+""",
+        False,
+    ),
 ]
 
 
