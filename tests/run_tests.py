@@ -7944,6 +7944,184 @@ try {
 """,
         False,
     ),
+    (
+        "neon_xhigh_signoff_6_fixes",
+        r"""
+// 1. opt_purity_analysis: functions/ctors/methods are V_FUNC (not V_NUM_BOOL); JSON.stringify(fn) yields undefined and may have own toJSON/getters.
+(function() {
+    let side = 0;
+    function helper() { return 1; }
+    function f1(x) { let a = 1; a += 2; a += 3; a += 4; a += 5; a += 6; if (a === 999) return ""; return JSON.stringify(Number).trim() + x; }
+    function f2(x) { let a = 1; a += 2; a += 3; a += 4; a += 5; a += 6; if (a === 999) return ""; return JSON.stringify(helper).trim() + x; }
+    function f3(x) { let a = 1; a += 2; a += 3; a += 4; a += 5; a += 6; if (a === 999) return ""; return JSON.stringify("abc".trim).trim() + x; }
+    let e1 = "NO", e2 = "NO", e3 = "NO";
+    try { for (let j = 0; j < 4; j++) f1(j); } catch (e) { e1 = e.name; }
+    try { for (let j = 0; j < 4; j++) f2(j); } catch (e) { e2 = e.name; }
+    try { for (let j = 0; j < 4; j++) f3(j); } catch (e) { e3 = e.name; }
+    Object.defineProperty(helper, "boom", { get() { side++; return 1; } });
+    helper.toJSON = () => { side += 10; return 1; };
+    function f4(x) { return helper.boom + x; }
+    function f5(x) { return JSON.stringify(helper) + x; }
+    for (let j = 0; j < 4; j++) { f4(j); f5(j); }
+    print("s1", e1, e2, e3, side);
+})();
+
+// 2. opt_unbox_i32: reject inner-loop idx increments, uncounted in_db loops, and non-counted src_small jumps.
+(function() {
+    function f2a() {
+        let i = 1073741822, j = 1073741823;
+        while (i < 1073741823) { let k = 0; while (k < 4) { i = i + 1; k = k + 1; } }
+        return ((i + j) % 3) + ":" + ((i + j) % 8) + ":" + i;
+    }
+    function f2a2() {
+        let i = 1073741822, j = 1073741823;
+        while (i < 1073741823) { let k = 0; while (k < 4) { i++; k++; } }
+        return ((i + j) % 3) + ":" + ((i + j) % 8) + ":" + i;
+    }
+    function f2b() {
+        let i = 0, l = 1000000, j = 1073741823;
+        while (i < 1) {
+            l = l + 1; l = l + 1; l = l + 1; l = l + 1; l = l + 1;
+            l = l + 1; l = l + 1; l = l + 1; l = l + 1; l = l + 1;
+            l = l + 1; l = l + 1; l = l + 1; l = l + 1; l = l + 1;
+            l = l + 1; l = l + 1; l = l + 1; l = l + 1; l = l + 1;
+            l = l + 1; l = l + 1; l = l + 1; l = l + 1; l = l + 1;
+            l = l + 1; l = l + 1; l = l + 1; l = l + 1; l = l + 1;
+            if (l >= 1073741826) i = 1;
+        }
+        return ((l + j) % 3) + ":" + ((l + j) % 8) + ":" + l;
+    }
+    function f2c() {
+        let i = 0, x = 0, j = 1073741823;
+        while (i < 1) { i = 1073741823; x = i + 1000; }
+        return ((x + j) % 3) + ":" + ((x + j) % 8) + ":" + x;
+    }
+    print("s2", f2a(), f2a2(), f2b(), f2c());
+})();
+
+// 3. opt_unbox_i32: Math.max(-1, Math.min(B, Math.floor(-0))) must preserve -0.
+(function() {
+    function runRequests(requests, handle) {
+        const responses = [];
+        for (const req of requests) responses.push(handle(req));
+        return { requests: requests.length, responses };
+    }
+    function handle(req) {
+        let n = 0;
+        const x = req.x;
+        if (Number.isFinite(x)) n = Math.max(-1, Math.min(10, Math.floor(x)));
+        return { status: 200, body: n };
+    }
+    function run(v) {
+        const reqs = [];
+        for (let i = 0; i < 4; i++) reqs.push({ x: v });
+        return runRequests(reqs, handle);
+    }
+    const r0 = run(-0), r1 = run(0);
+    print("s3", Object.is(r0.responses[0].body, -0), 1 / r0.responses[0].body, Object.is(r1.responses[0].body, -0));
+})();
+
+// 4. opt_hoist_const_literals: reachable IR_IF_CLEAN else, non-clean IR_JSON_TRY toJSON, and HO4 self-capture/arg2.
+(function() {
+    function f4a(fake) {
+        const members = [{ id: 1, name: "a" }, { id: 2, name: "b" }];
+        fake.find(e => members);
+        return members[0].name;
+    }
+    const helper = { toJSON() { this.a[0].name = "HACKED"; return 1; } };
+    function f4b(useToJson, x) {
+        const members = [{ id: 1, name: "a" }, { id: 2, name: "b" }];
+        if (useToJson) JSON.stringify({ a: members, toJSON: helper.toJSON });
+        return JSON.stringify({ members, x });
+    }
+    function f4c1(lim, fake) {
+        const a = [{ id: 1, name: "a" }, { id: 2, name: "b" }];
+        const out = a.slice(0, lim).map(t => ({ id: t.id, u: fake.find(u => a) }));
+        return a[0].name + ":" + out.length;
+    }
+    function f4c2(lim, fake) {
+        const a = [{ id: 1, name: "a" }, { id: 2, name: "b" }];
+        const out = a.slice(0, lim).map(t => ({ id: t.id, u: fake.find(u => t) }));
+        return a[0].name + ":" + out.length;
+    }
+    function f4c3(lim, fake) {
+        const a = [{ id: 1, name: "a" }, { id: 2, name: "b" }];
+        const out = a.slice(0, lim).map((t, i, arr) => ({ id: t.id, u: fake.find(u => arr) }));
+        return a[0].name + ":" + out.length;
+    }
+    const fk = { find(cb) { const x = cb({ id: 1 }); if (Array.isArray(x)) x[0].name = "HACKED"; else if (x) x.name = "HACKED"; return null; } };
+    print("s4", f4a(fk), f4a([]), f4b(true, 1), f4b(false, 2), f4c1(-1, fk), f4c1(2, []), f4c2(-1, fk), f4c2(2, []), f4c3(-1, fk), f4c3(2, []));
+})();
+
+// 5. opt_stream_map_json: arr_mutated container bags / non-clean JSON.stringify / method allowlist + duplicate prop overwrite.
+(function() {
+    function respond(status, payload) { return { status, body: JSON.stringify(payload) }; }
+    const bail = { toJSON() { return 9; } };
+    function f5a(raw, log, bailObj) {
+        const a = [{ id: 1 }, { id: 2 }];
+        const helper = {
+            toJSON() {
+                this.a.find = (cb) => {
+                    const o = cb({ id: 1 });
+                    Object.defineProperty(o, "v", { get() { log.n++; return 7; } });
+                    return null;
+                };
+                return 1;
+            }
+        };
+        JSON.stringify({ a, toJSON: helper.toJSON });
+        var arr = JSON.parse(raw), obj = JSON.parse('{}'), o2 = obj;
+        var unused = a.find(e => obj);
+        var mapped = arr.map(x => ({ x: x.a, k: x.b }));
+        var total = mapped.reduce((acc, it) => acc + it.k, 0);
+        return respond(200, { items: mapped, total, v: o2.v, bail: bailObj });
+    }
+    function f5b(raw, bailObj) {
+        const a = [{ id: 1, tasks: [1], tasks: null }];
+        const p = a.find(x => x.id === 1);
+        const b = [{ id: 1 }];
+        b.push(() => 1);
+        var arr = JSON.parse(raw);
+        var mapped = arr.map(x => ({ x: x.a, k: x.b }));
+        var total = mapped.reduce((acc, it) => acc + it.k, 0);
+        return respond(200, { items: mapped, total, t: p.tasks, blen: b.length, bail: bailObj });
+    }
+    const log = { n: 0 };
+    print("s5", log.n, f5a('[{"a":1,"b":2}]', log, bail).body, log.n, f5b('[{"a":1,"b":2}]', bail).body);
+})();
+
+// 6. opt_stream_map_json Pattern 3B: reject unchecked local and cell IR_CHECK_TDZ in pure range checks.
+(function() {
+    function respond(status, payload) { return { status, body: JSON.stringify(payload) }; }
+    function f6a(raw, flag) {
+        var arr = JSON.parse(raw);
+        if (flag) {
+            var visible = arr.filter(x => x.a.k > 0);
+            var tasks = visible.slice(0, 5).map(x => ({ ok: lateLet }));
+            return respond(200, { total: visible.length, returned: tasks.length, tasks });
+        }
+        let lateLet = 1;
+        return respond(200, { total: lateLet, returned: 0, tasks: [] });
+    }
+    function f6b(raw, flag) {
+        var arr = JSON.parse(raw);
+        if (flag) {
+            var visible = arr.filter(x => x.a.k > 0);
+            var tasks = visible.slice(0, 5).map(x => ({ ok: lateCell }));
+            return respond(200, { total: visible.length, returned: tasks.length, tasks });
+        }
+        let lateCell = 1;
+        const keepCell = () => lateCell;
+        return respond(200, { total: keepCell(), returned: 0, tasks: [] });
+    }
+    let e1 = "NO", e2 = "NO";
+    try { f6a('[{"a":{"k":1}},{"a":null}]', true); } catch (e) { e1 = e.name; }
+    try { f6b('[{"a":{"k":1}},{"a":null}]', true); } catch (e) { e2 = e.name; }
+    print("s6", e1, e2);
+})();
+""",
+        False,
+    ),
 ]
 
 
