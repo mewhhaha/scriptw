@@ -10374,6 +10374,169 @@ print("r15_06:", r15_06_res);
 """,
         False,
     ),
+    (
+        "neon_xhigh_r16_audit_pure_fixes",
+        r"""
+function runReqs(reqs, fn) {
+    const out = [];
+    for (const r of reqs) out.push(fn(r));
+    return { requests: reqs.length, responses: out };
+}
+
+// R16-01: emit_rt_str_append clears cached header flags (STR_FLAG_ASCII/UTF16_LEN/JSON_CLEAN) on in-place append.
+function r16_01a() {
+    var s = "hello";
+    s += "world";
+    var h = 0;
+    for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
+    s += "😀";
+    return [h, s.length, s.charCodeAt(10), s.charCodeAt(11), s].join("|");
+}
+function r16_01b() {
+    var s = "hello";
+    s += "world";
+    var j1 = JSON.stringify(s);
+    s += '"\\\n';
+    var j2 = JSON.stringify(s);
+    return j1 + "|" + j2 + "|" + s.length;
+}
+print("r16_01:", r16_01a(), r16_01b());
+
+// R16-03: opt_const_json_shape rejects keys shadowing Object.prototype/coercion hooks (including escaped & mixed with malformed rows).
+function r16_03a() {
+    const TABLE = [
+        '{broken',
+        '{"x":1,"a":[{"toString":123,"valueOf":456},{"toString":123,"valueOf":456}]}',
+        '{"x":2,"a":[{"toString":123,"valueOf":456},{"toString":123,"valueOf":456}]}',
+    ];
+    const h = (req) => {
+        const arr = [];
+        let o;
+        try { o = JSON.parse(req.body); } catch { return { status: 400, body: 0 }; }
+        if (!o) return { status: 400, body: 0 };
+        const a = o.a;
+        if (!Array.isArray(a)) return { status: 400, body: 0 };
+        for (let j = 0; j < 2; j++) { const e = a[j]; if (e) arr.push(e); }
+        arr.sort();
+        return { status: 200, body: arr.length };
+    };
+    const reqs = [];
+    for (let i = 0; i < 6; i++) reqs.push({ body: TABLE[i % TABLE.length] });
+    return runReqs(reqs, h);
+}
+function r16_03b() {
+    const TABLE = [
+        '{"x":1,"a":[{"\\u0074oString":123,"valueOf":456},{"\\u0074oString":123,"valueOf":456}]}',
+        '{"x":2,"a":[{"\\u0074oString":123,"valueOf":456},{"\\u0074oString":123,"valueOf":456}]}',
+    ];
+    const h = (req) => {
+        const arr = [];
+        let o;
+        try { o = JSON.parse(req.body); } catch { return { status: 400, body: "" }; }
+        if (!o) return { status: 400, body: "" };
+        const a = o.a;
+        if (!Array.isArray(a)) return { status: 400, body: "" };
+        for (let j = 0; j < 2; j++) { const e = a[j]; if (e) arr.push(e); }
+        arr.sort();
+        return { status: 200, body: JSON.stringify({ items: arr }) };
+    };
+    const reqs = [];
+    for (let i = 0; i < 4; i++) reqs.push({ body: TABLE[i % TABLE.length] });
+    return runReqs(reqs, h);
+}
+const r16_03_out = [];
+for (const fn of [r16_03a, r16_03b]) {
+    let tag = "NO";
+    try { for (let k = 0; k < 10; k++) fn(k); } catch (e) { tag = e.name; }
+    r16_03_out.push(tag);
+}
+print("r16_03:", r16_03_out.join(","));
+
+// R16-04: opt_cb_is_pure_on_records excludes legacy Object.prototype accessor methods.
+function r16_04_lg() {
+    const arr = [1, 2].map(x => ({ a: 1 }));
+    const k = arr.length > 0 ? "caller" : "other";
+    const a2 = arr.map(e => ({ x: e.__lookupGetter__ }), 0);
+    const o = a2.find(e => true, 0);
+    if (o) { const fn = o.x; if (fn) return fn[k]; }
+    return 0;
+}
+function r16_04_ls() {
+    const arr = [1, 2].map(x => ({ a: 1 }));
+    const k = arr.length > 0 ? "arguments" : "other";
+    const a2 = arr.map(e => ({ x: e.__lookupSetter__ }), 0);
+    const o = a2.find(e => true, 0);
+    if (o) { const fn = o.x; if (fn) return fn[k]; }
+    return 0;
+}
+function r16_04_dg() {
+    const arr = [1, 2].map(x => ({ a: 1 }));
+    const k = arr.length > 0 ? "caller" : "other";
+    const a2 = arr.map(e => ({ x: e.__defineGetter__ }), 0);
+    const o = a2.find(e => true, 0);
+    if (o) { const fn = o.x; if (fn) return fn[k]; }
+    return 0;
+}
+function r16_04_ds() {
+    const arr = [1, 2].map(x => ({ a: 1 }));
+    const k = arr.length > 0 ? "arguments" : "other";
+    const a2 = arr.map(e => ({ x: e.__defineSetter__ }), 0);
+    const o = a2.find(e => true, 0);
+    if (o) { const fn = o.x; if (fn) return fn[k]; }
+    return 0;
+}
+const r16_04_out = [];
+for (const fn of [r16_04_lg, r16_04_ls, r16_04_dg, r16_04_ds]) {
+    let tag = "NO";
+    try { for (let k = 0; k < 10; k++) fn(k); } catch (e) { tag = e.name; }
+    r16_04_out.push(tag);
+}
+print("r16_04:", r16_04_out.join(","));
+""",
+        False,
+    ),
+    (
+        "neon_xhigh_r16_audit_sb_hijacks",
+        r"""
+// R16-02: opt_string_builder strict allowlist prevents mid-span Array.prototype.join hijacks.
+const origJoin = Array.prototype.join;
+const results = [];
+function runCase(fn) {
+    try {
+        results.push(fn());
+    } finally {
+        Array.prototype.join = origJoin;
+    }
+}
+const evilAdd = { toString() { Array.prototype.join = () => "HIJACKED_ADD"; return "!"; } };
+runCase(() => { const parts = ["hello"]; const t = "" + evilAdd; parts.push("world"); return parts.join(""); });
+
+const evilElem = { get x() { Array.prototype.join = () => "HIJACKED_ELEM"; return 1; } };
+runCase(() => { const k = "x"; const parts = ["hello"]; const t = evilElem[k]; parts.push("world"); return parts.join(""); });
+
+const evilSpread = { get a() { Array.prototype.join = () => "HIJACKED_SPREAD"; return 1; } };
+runCase(() => { const parts = ["hello"]; const o = { ...evilSpread }; parts.push("world"); return parts.join(""); });
+
+const evilArrSpread = { [Symbol.iterator]() { Array.prototype.join = () => "HIJACKED_ARR_SPREAD"; return { next() { return { done: true }; } }; } };
+runCase(() => { const parts = ["hello"]; const a = [...evilArrSpread]; parts.push("world"); return parts.join(""); });
+
+const evilIn = { toString() { Array.prototype.join = () => "HIJACKED_IN"; return "a"; } };
+runCase(() => { const parts = ["a"]; const b = evilIn in { a: 1 }; parts.push("b"); return parts.join(""); });
+
+Object.defineProperty(globalThis, "r16_evil_global", {
+    get() { Array.prototype.join = () => "HIJACKED_GLOBAL"; return 1; },
+    configurable: true,
+});
+runCase(() => { const parts = ["a"]; const t = r16_evil_global; parts.push("b"); return parts.join(""); });
+delete globalThis.r16_evil_global;
+
+const evilForOf = { [Symbol.iterator]() { Array.prototype.join = () => "HIJACKED_FOROF"; return { next() { return { done: true }; } }; } };
+runCase(() => { const parts = ["a"]; for (const x of evilForOf) {} parts.push("b"); return parts.join(""); });
+
+print("r16_02:", results.join("|"));
+""",
+        False,
+    ),
 ]
 
 

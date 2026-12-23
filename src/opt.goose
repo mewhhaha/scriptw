@@ -7911,30 +7911,13 @@ fn opt_string_builder(m: Model&, ir: IrModule&) {
                 if jumped_push { continue; }
                 let qop = ir.ops[q];
                 let qc = qop.code;
-                if qc == IR_GET_ITERATOR && q + 1 < cut &&
-                   (ir.ops[q + 1].code == IR_LOCAL_TEE || ir.ops[q + 1].code == IR_LOCAL_SET) &&
-                   ir.ops[q + 1].a >= 0 && ir.ops[q + 1].a < iter_locs.len {
-                    // Only mark iterator temp if iterated object is a proven plain-data local or `plain[l].prop`!
-                    var iprev = q - 1;
-                    while iprev >= p && (ir.ops[iprev].code == IR_NOP || ir.ops[iprev].code == IR_CHECK_TDZ) { iprev -= 1; }
-                    var iter_plain = false;
-                    if iprev >= p && ir.ops[iprev].code == IR_LOCAL_GET && ir.ops[iprev].a >= 0 &&
-                       ir.ops[iprev].a < plain.len && plain[ir.ops[iprev].a] {
-                        iter_plain = true;
-                    } else if iprev >= p + 1 && ir.ops[iprev].code == IR_PROP_GET && ir.ops[iprev].c == 0 {
-                        var ip2 = iprev - 1;
-                        while ip2 >= p && (ir.ops[ip2].code == IR_NOP || ir.ops[ip2].code == IR_CHECK_TDZ) { ip2 -= 1; }
-                        if ip2 >= p && ir.ops[ip2].code == IR_LOCAL_GET && ir.ops[ip2].a >= 0 &&
-                           ir.ops[ip2].a < plain.len && plain[ir.ops[ip2].a] {
-                            iter_plain = true;
-                        }
-                    }
-                    if iter_plain { iter_locs[ir.ops[q + 1].a] = true; }
-                }
                 if qc == IR_IF_CLEAN { bks.push(1); bd += 1; q += 1; continue; }
                 if qc == IR_JSON_TRY { bks.push(2); fb += 1; bd += 1; q += 1; continue; }
                 if qc == IR_BLOCK || qc == IR_LOOP || qc == IR_IF || qc == IR_IF_VAL || qc == IR_SPLIT_INIT || qc == IR_SPLIT_KV_INIT || qc == IR_CONST_LIT { bks.push(0); bd += 1; q += 1; continue; }
-                if qc == IR_TRY_BEGIN { bks.push(4); bd += 1; q += 1; continue; }
+                if qc == IR_TRY_BEGIN {
+                    if qop.a >= 0 && qop.a < iter_locs.len { iter_locs[qop.a] = false; }
+                    bks.push(4); bd += 1; q += 1; continue;
+                }
                 if qc == IR_TRY_CATCH { if bks.len > 0 && bks[bks.len - 1] == 4 { bks[bks.len - 1] = 5; in_catch += 1; } q += 1; continue; }
                 if qc == IR_TRY_END {
                     if bks.len > 0 { let k = bks[bks.len - 1]; bks.pop(); if k == 5 { in_catch -= 1; } }
@@ -7974,20 +7957,57 @@ fn opt_string_builder(m: Model&, ir: IrModule&) {
                         if ke > q + 2 { q = ke; continue; }
                     }
                 }
-                if qc == IR_RETURN || qc == IR_GLOBAL_SET || qc == IR_PROP_SET || qc == IR_ELEM_SET ||
-                   qc == IR_PROP_DEL || qc == IR_ELEM_DEL || qc == IR_SET_PROTO || qc == IR_DEF_ACCESSOR ||
-                   qc == IR_NEW || qc == IR_NEW_SPREAD || qc == IR_CALL_SPREAD || qc == IR_CALL_DIRECT ||
-                   qc == IR_ARRAY_CALL || qc == IR_SUPER_CALL || qc == IR_SUPER_CALL_SPREAD {
-                    span_ok = false; break;
+                // Strict allowlist for every non-push op inside `[p + 1 .. cut)` so NO user JS,
+                // getter, coercion (`IR_ADD`/`IR_IN`), Proxy trap, spread, or globalThis getter can run
+                // mid-span and mutate `Array.prototype.join` after the hoisted `IR_IF_CLEAN` guard!
+                if qc == IR_GET_ITERATOR {
+                    var iter_plain = false;
+                    if qop.a == 0 && q + 1 < cut &&
+                       (ir.ops[q + 1].code == IR_LOCAL_TEE || ir.ops[q + 1].code == IR_LOCAL_SET) &&
+                       ir.ops[q + 1].a >= 0 && ir.ops[q + 1].a < iter_locs.len {
+                        var iprev = q - 1;
+                        while iprev >= p && (ir.ops[iprev].code == IR_NOP || ir.ops[iprev].code == IR_CHECK_TDZ) { iprev -= 1; }
+                        if iprev >= p && ir.ops[iprev].code == IR_LOCAL_GET && ir.ops[iprev].a >= 0 &&
+                           ir.ops[iprev].a < plain.len && plain[ir.ops[iprev].a] {
+                            iter_plain = true;
+                        } else if iprev >= p + 1 && ir.ops[iprev].code == IR_PROP_GET && ir.ops[iprev].c == 0 {
+                            var ip2 = iprev - 1;
+                            while ip2 >= p && (ir.ops[ip2].code == IR_NOP || ir.ops[ip2].code == IR_CHECK_TDZ) { ip2 -= 1; }
+                            if ip2 >= p && ir.ops[ip2].code == IR_LOCAL_GET && ir.ops[ip2].a >= 0 &&
+                               ir.ops[ip2].a < plain.len && plain[ir.ops[ip2].a] {
+                                iter_plain = true;
+                            }
+                        }
+                    }
+                    if !iter_plain { span_ok = false; break; }
+                    iter_locs[ir.ops[q + 1].a] = true;
+                    q += 2; continue;
                 }
-                if qc == IR_THROW && in_catch == 0 { span_ok = false; break; }
+                if qc == IR_ITER_STEP {
+                    let is_safe_step = q >= p + 2 &&
+                        ir.ops[q - 1].code == IR_LOCAL_GET && ir.ops[q - 1].a >= 0 &&
+                        ir.ops[q - 1].a < iter_locs.len && iter_locs[ir.ops[q - 1].a];
+                    if !is_safe_step { span_ok = false; break; }
+                    if qop.a >= 0 && qop.a < iter_locs.len { iter_locs[qop.a] = false; }
+                    if qop.b >= 0 && qop.b < iter_locs.len { iter_locs[qop.b] = false; }
+                    q += 1; continue;
+                }
                 if qc == IR_CALL {
-                    // Only allow 0-arg `iter.return()` inside `for..of` IteratorClose!
-                    let is_iter_close = qop.a == 0 && q >= p + 3 && ir.ops[q - 1].code == IR_LOCAL_GET && ir.ops[q - 2].code == IR_LOCAL_GET &&
-                        ((q + 1 < cut && (ir.ops[q + 1].code == IR_REQUIRE_OBJECT || ir.ops[q + 1].code == IR_POP)));
+                    // Only allow compiler-emitted 0-arg `iter.return()` inside `for..of` IteratorClose on a proven `iter_locs` temp!
+                    let is_iter_close = qop.a == 0 && qop.c == 0 && q >= p + 8 &&
+                        ir.ops[q - 1].code == IR_LOCAL_GET && ir.ops[q - 1].a >= 0 &&
+                        ir.ops[q - 1].a < iter_locs.len && iter_locs[ir.ops[q - 1].a] &&
+                        ir.ops[q - 2].code == IR_LOCAL_GET &&
+                        ir.ops[q - 6].code == IR_LOCAL_TEE && ir.ops[q - 6].a == ir.ops[q - 2].a &&
+                        ir.ops[q - 7].code == IR_PROP_GET && ir.ops[q - 7].c == 0 && ir.ops[q - 7].a < PRIVATE_KEY &&
+                        model_atom_bytes(m, ir.ops[q - 7].a) == "return" &&
+                        ir.ops[q - 8].code == IR_LOCAL_GET && ir.ops[q - 8].a == ir.ops[q - 1].a &&
+                        q + 1 < cut && (ir.ops[q + 1].code == IR_REQUIRE_OBJECT || ir.ops[q + 1].code == IR_POP);
                     if !is_iter_close { span_ok = false; break; }
+                    q += 1; continue;
                 }
-                if qc == IR_PROP_GET && qop.a < PRIVATE_KEY {
+                if qc == IR_PROP_GET {
+                    if qop.c != 0 || qop.a < 0 || qop.a >= PRIVATE_KEY { span_ok = false; break; }
                     let pn = model_atom_bytes(m, qop.a);
                     var prev = q - 1;
                     while prev >= p && (ir.ops[prev].code == IR_NOP || ir.ops[prev].code == IR_CHECK_TDZ) { prev -= 1; }
@@ -7996,10 +8016,38 @@ fn opt_string_builder(m: Model&, ir: IrModule&) {
                     let is_iter_meth = (pn == "next" || pn == "return") && prev >= p &&
                         (ir.ops[prev].code == IR_LOCAL_GET || ir.ops[prev].code == IR_LOCAL_TEE) &&
                         ir.ops[prev].a >= 0 && ir.ops[prev].a < iter_locs.len && iter_locs[ir.ops[prev].a];
-                    if !is_plain_recv && !is_iter_meth {
-                        span_ok = false; break;
-                    }
+                    if !is_plain_recv && !is_iter_meth { span_ok = false; break; }
+                    q += 1; continue;
                 }
+                if qc == IR_THROW {
+                    if in_catch == 0 { span_ok = false; break; }
+                    q += 1; continue;
+                }
+                if qc == IR_LOCAL_SET || qc == IR_LOCAL_TEE {
+                    if qop.a >= 0 && qop.a < iter_locs.len { iter_locs[qop.a] = false; }
+                    q += 1; continue;
+                }
+                if qc == IR_DENSE_STEP {
+                    if qop.b >= 0 && qop.b < iter_locs.len { iter_locs[qop.b] = false; }
+                    if qop.c >= 0 && qop.c < iter_locs.len { iter_locs[qop.c] = false; }
+                    q += 1; continue;
+                }
+                let safe_span_op = qc == IR_NOP || qc == IR_CHECK_TDZ ||
+                    qc == IR_DUP || qc == IR_POP || qc == IR_SWAP ||
+                    (qc >= IR_UNDEF && qc <= IR_TDZ_VAL) ||
+                    qc == IR_LOCAL_GET || qc == IR_CELL_GET || qc == IR_UPVAL_GET ||
+                    qc == IR_TO_BOOL || qc == IR_NOT || qc == IR_IS_UNDEF || qc == IR_IS_NULLISH ||
+                    qc == IR_TYPEOF || qc == IR_SEQ || qc == IR_SNE ||
+                    qc == IR_BR || qc == IR_BR_IF ||
+                    qc == IR_NEW_ARR || qc == IR_NEW_OBJ || qc == IR_ARR_PUSH || (qc == IR_DEF_PROP && qop.c == 1) ||
+                    qc == IR_ITER_GUARD || qc == IR_DENSE_LEN || qc == IR_REQUIRE_OBJECT ||
+                    qc == IR_JSON_FLAT_GET || qc == IR_JSON_FLAT_BOOL ||
+                    qc == IR_JSON_FLAT_ARR_LEN || qc == IR_JSON_FLAT_ARR_GET ||
+                    qc == IR_CONST_TBL_GET || qc == IR_CONST_ROW_GET ||
+                    qc == IR_ASCII_STR_LEN || qc == IR_ASCII_BYTE_AT || qc == IR_SPLIT_KV_STEP ||
+                    qc == IR_SARR_INIT || qc == IR_SARR_PUSH || qc == IR_SARR_TO_VAL ||
+                    qc == IR_SB_INIT || qc == IR_SB_PUSH_STR || qc == IR_SB_FINISH;
+                if !safe_span_op { span_ok = false; break; }
                 q += 1;
             }
             if !span_ok || bd != 0 { continue; }
@@ -19737,7 +19785,7 @@ fn opt_scalarize_json_parse(m: const Model&, ir: IrModule&) {
                 let tc = ir.ops[tb].code;
                 if tc == IR_TRY_BEGIN { try_begin_pos = tb; break; }
                 if tc == IR_LOCAL_GET || tc == IR_NOP || tc == IR_STR || tc == IR_NUM ||
-                   tc == IR_UNDEF || tc == IR_NULL || tc == IR_BOOL || tc == IR_JSON_FLAT_GET {
+                   tc == IR_UNDEF || tc == IR_NULL || tc == IR_BOOL {
                     tb -= 1;
                 } else { break; }
             }
@@ -24220,58 +24268,103 @@ fn opt_const_json_shape(m: const Model&, ir: const IrModule&, tid: i64, col: i64
     if tbl.rows <= 0 { return 0; }
     var all_flat_obj = true;
     var all_arr_objs = true;
+    var saw_arr = false;
     for ri in tbl.rows {
         let idx = tbl.val_start + (if col >= 0 { ri * tbl.cols + col } else { ri });
         if idx < 0 || idx >= ir.const_table_vals.len { return 0; }
         let v = ir.const_table_vals[idx];
         if v.code != IR_STR || v.a < 0 || v.a >= PRIVATE_KEY { return 0; }
         let sb = model_atom_bytes(m, v.a);
-        var in_str = false;
-        var esc = false;
         var obj_d: i64 = 0;
         var in_arr: i64 = 0;
         var in_arr_obj: i64 = 0;
-        var saw_obj_root = false;
-        for ch in sb {
-            if in_str {
-                if esc { esc = false; }
-                else if ch == 92 { esc = true; }
-                else if ch == 34 { in_str = false; }
-            } else if ch == 34 {
-                if obj_d == 0 && in_arr == 0 { all_flat_obj = false; }
-                if in_arr > 0 && in_arr_obj == 0 { all_arr_objs = false; }
-                in_str = true;
+        var row_flat_obj = true;
+        var row_arr_objs = true;
+        var row_saw_arr = false;
+        var row_saw_obj_root = false;
+        var row_bad_shape = false;
+        var row_malformed = false;
+        var si: i64 = 0;
+        while si < sb.len {
+            let ch = sb[si];
+            if ch == 34 {
+                if obj_d == 0 && in_arr == 0 { row_flat_obj = false; }
+                if in_arr > 0 && in_arr_obj == 0 { row_arr_objs = false; }
+                let str_start = si + 1;
+                var has_esc = false;
+                si += 1;
+                while si < sb.len {
+                    let c2 = sb[si];
+                    if c2 == 92 {
+                        has_esc = true;
+                        si += 2;
+                        continue;
+                    }
+                    if c2 == 34 { break; }
+                    si += 1;
+                }
+                if si >= sb.len { row_malformed = true; break; }
+                let str_end = si;
+                // Check whether this string token is a JSON object key (followed by optional whitespace + ':').
+                var pk = si + 1;
+                while pk < sb.len && (sb[pk] == 32 || sb[pk] == 9 || sb[pk] == 10 || sb[pk] == 13) { pk += 1; }
+                if pk < sb.len && sb[pk] == 58 {
+                    // Reject escaped keys or keys shadowing Object.prototype / coercion / JSON hooks
+                    // (e.g. `{"toString":123,"valueOf":456}` throws TypeError in `.join()` / `.sort()`!).
+                    if has_esc { row_bad_shape = true; }
+                    else {
+                        let kn = sb[str_start..str_end];
+                        if opt_is_obj_proto_prop(kn) || kn == "toJSON" || kn == "join" || kn == "trim" {
+                            row_bad_shape = true;
+                        }
+                    }
+                }
+                si += 1;
+                continue;
             } else if ch == 91 { // '['
-                all_flat_obj = false;
-                if in_arr > 0 { return 0; }
+                row_saw_arr = true;
+                row_flat_obj = false;
+                if in_arr > 0 { row_bad_shape = true; }
                 in_arr += 1;
             } else if ch == 93 { // ']'
-                if in_arr > 0 { in_arr -= 1; }
+                if in_arr == 0 { row_malformed = true; break; }
+                in_arr -= 1;
             } else if ch == 123 { // '{'
-                if obj_d == 0 && in_arr == 0 { saw_obj_root = true; }
+                if obj_d == 0 && in_arr == 0 { row_saw_obj_root = true; }
                 obj_d += 1;
-                if obj_d > 1 { all_flat_obj = false; }
+                if obj_d > 1 {
+                    row_flat_obj = false;
+                    if in_arr == 0 { row_bad_shape = true; }
+                }
                 if in_arr > 0 {
-                    if in_arr_obj > 0 { return 0; }
+                    if in_arr_obj > 0 { row_bad_shape = true; }
                     in_arr_obj += 1;
                 }
             } else if ch == 125 { // '}'
-                if obj_d > 0 { obj_d -= 1; }
+                if obj_d == 0 { row_malformed = true; break; }
+                obj_d -= 1;
                 if in_arr_obj > 0 { in_arr_obj -= 1; }
             } else {
                 if obj_d == 0 && in_arr == 0 && ch != 32 && ch != 9 && ch != 10 && ch != 13 {
-                    all_flat_obj = false;
+                    row_flat_obj = false;
                 }
                 if in_arr > 0 && in_arr_obj == 0 && ch != 44 && ch != 32 && ch != 9 && ch != 10 && ch != 13 {
                     // Non-object token (e.g. null, number, bool) directly inside `[...]`!
-                    all_arr_objs = false;
+                    row_arr_objs = false;
                 }
             }
+            si += 1;
         }
-        if !saw_obj_root { all_flat_obj = false; }
+        // Unbalanced/unterminated JSON strings always throw SyntaxError in JSON.parse and produce no object.
+        if row_malformed || obj_d != 0 || in_arr != 0 || in_arr_obj != 0 { continue; }
+        if row_bad_shape { return 0; }
+        if !row_saw_obj_root { row_flat_obj = false; }
+        if !row_flat_obj { all_flat_obj = false; }
+        if !row_arr_objs { all_arr_objs = false; }
+        if row_saw_arr { saw_arr = true; }
     }
     if all_flat_obj { return 2; }
-    return if all_arr_objs { 3 } else { 1 };
+    return if all_arr_objs && saw_arr { 3 } else { 1 };
 }
 
 fn opt_is_neg_nar_tag(id: i64) -> bool {
@@ -27230,8 +27323,7 @@ fn opt_cb_is_pure_on_records(m: const Model&, ir: const IrModule&, cb_fid: i64, 
                 if an == "caller" || an == "arguments" || an == "prototype" { return false; }
                 var pk: i64 = 0;
                 if rk == 2 || rk == 5 {
-                    if an != "toString" && an != "valueOf" && an != "constructor" && an != "hasOwnProperty" &&
-                       an != "isPrototypeOf" && an != "propertyIsEnumerable" && an != "toLocaleString" && an != "__proto__" {
+                    if !opt_is_obj_proto_prop(an) {
                         pk = 1;
                     }
                 } else if rk == 4 && an == "length" {

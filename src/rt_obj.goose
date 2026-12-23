@@ -909,6 +909,9 @@ fn emit_rt_str_append(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 2); w_i32_const(b, 8); w_i32_add(b); w_local_get(b, 4); w_memory_copy(b);
     w_end(b);
     w_local_get(b, 6); w_local_get(b, 9); w_i32_store(b, 0);
+    // Invalidate cached header flags (STR_FLAG_ASCII / STR_FLAG_UTF16_LEN / STR_FLAG_JSON_CLEAN)
+    // whenever mutating a prefix buffer in place!
+    w_local_get(b, 6); w_i32_const(b, 0); w_i32_store(b, 4);
     w_concat_tail(b, rt);
     w_local_get(b, 6); w_i64_extend_i32_u(b); w_i64_const(b, TAG_STR); w_i64_or(b);
     wm_set_func_body(wm, rt.fn_str_append, 7, 0, 0, b[..]);
