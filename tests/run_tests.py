@@ -10874,6 +10874,187 @@ print("r19_03_e:", r19_03_errs.join(","));
 """,
         False,
     ),
+    (
+        "neon_xhigh_r20_audit_4_fixes",
+        r"""
+// R20-01: true monotone fixpoint in opt_purity_analysis & opt_cb_is_pure_on_records (multi-hop loop shifts).
+let r20_side = 0;
+function r20_01_shift_se(k) {
+    let a = "ok", b = "ok", c = "ok";
+    for (let i = 0; i < 3; i++) {
+        c = i >= 0 ? b : "ok";
+        b = i >= 0 ? a : "ok";
+        if (k === 2) a = { toString: () => { r20_side++; return "oops"; } };
+    }
+    return "" + c;
+}
+for (let k = 0; k < 4; k++) r20_01_shift_se(k);
+function r20_01_shift_trim(k) {
+    let x = "ok", y = "ok", z = "ok";
+    for (let i = 0; i < 3; i++) { z = y; y = x; if (k === 2) x = 42; }
+    return z.trim();
+}
+function r20_01_cb_shift(k) {
+    const arr = "a,b,c".split(",");
+    if (k === 2) {
+        const found = arr.find(s => {
+            let x = { a: 1 }, y = { a: 1 }, z = { a: 1 };
+            for (let i = 0; i < 3; i++) { z = y; y = x; x = null; }
+            return z.a === 1;
+        });
+        return found ? 1 : 0;
+    }
+    return 0;
+}
+function r20_01_5hop(k) {
+    let v0 = "ok", v1 = "ok", v2 = "ok", v3 = "ok", v4 = "ok";
+    for (let i = 0; i < 5; i++) { v4 = v3; v3 = v2; v2 = v1; v1 = v0; if (k === 2) v0 = 99; }
+    return v4.trim();
+}
+const r20_01_tags = [];
+for (const fn of [r20_01_shift_trim, r20_01_cb_shift, r20_01_5hop]) {
+    let tag = "NO_THROW";
+    try { for (let k = 0; k < 4; k++) fn(k); } catch (e) { tag = e.name; }
+    r20_01_tags.push(tag);
+}
+print("r20_01:", r20_side, r20_01_tags.join(","));
+
+// R20-02: monotone obj_f_val & arr_elem_f_loc joining/pruning inside loops.
+function r20_02_null(k) {
+    let inner = { a: 1 }, out = 0;
+    for (let i = 0; i < 2; i++) {
+        const o = { x: inner };
+        out = o.x.a;
+        if (k === 2) inner = null;
+    }
+    return out;
+}
+function r20_02_trim(k) {
+    let s = "hi", out = "";
+    for (let i = 0; i < 2; i++) {
+        const o = { d: {}, x: s };
+        out = o.x.trim();
+        if (k === 2) s = 42;
+    }
+    return out;
+}
+function r20_02_nested(k) {
+    let inner = { a: 1 }, out = 0;
+    for (let i = 0; i < 2; i++) {
+        const o1 = { x: inner };
+        const o2 = { y: o1.x };
+        out = o2.y.a;
+        if (k === 2) inner = null;
+    }
+    return out;
+}
+function r20_02_find_prune(k) {
+    const arr = [];
+    arr.push({ s: "hi", t: 1 });
+    let out = "";
+    for (let i = 0; i < 2; i++) {
+        const found = arr.find(it => it.t === 1);
+        if (found) out = found.s.trim();
+        if (k === 2) arr.push({ t: 1 });
+    }
+    return out;
+}
+const r20_02_tags = [];
+for (const fn of [r20_02_null, r20_02_trim, r20_02_nested, r20_02_find_prune]) {
+    let tag = "NO_THROW";
+    try { for (let k = 0; k < 4; k++) fn(k); } catch (e) { tag = e.name; }
+    r20_02_tags.push(tag);
+}
+print("r20_02:", r20_02_tags.join(","));
+
+// R20-03: opt_scalarize_local_map rejects nested map_loc references inside get/set arguments.
+function r20_run_reqs(requests, handle) {
+    const responses = [];
+    for (const req of requests) responses.push(handle(req));
+    return { requests: requests.length, responses };
+}
+function r20_03_size(k) {
+    const m = new Map();
+    function handle(req) {
+        m.set(req.key, m.size + 1);
+        return { status: m.get(req.key), body: req.key };
+    }
+    const reqs = [];
+    for (let i = 0; i < 4; i++) reqs.push({ key: "k" + ((k + i) % 3) });
+    return r20_run_reqs(reqs, handle);
+}
+function r20_03_nested_get(k) {
+    const m = new Map();
+    function handle(req) {
+        m.set(req.key, "k0");
+        const v = m.get(m.get(req.key));
+        return { status: v, body: req.key };
+    }
+    const reqs = [];
+    for (let i = 0; i < 4; i++) reqs.push({ key: "k" + ((k + i) % 3) });
+    return r20_run_reqs(reqs, handle);
+}
+function r20_03_self_val(k) {
+    const m = new Map();
+    function handle(req) {
+        m.set(req.key, m);
+        const v = m.get(req.key);
+        return { status: v instanceof Map ? 1 : 0, body: String(v) };
+    }
+    const reqs = [];
+    for (let i = 0; i < 4; i++) reqs.push({ key: "k" + ((k + i) % 3) });
+    return r20_run_reqs(reqs, handle);
+}
+print("r20_03:",
+    r20_03_size(0).responses.map(r => r.status).join(","),
+    r20_03_nested_get(0).responses.map(r => r.status).join(","),
+    r20_03_self_val(0).responses.map(r => r.status + ":" + r.body).join(","));
+
+// R20-04: opt_fold_record_child_set preserves r_loc assignment before throwing RHS inside try.
+function r20_04_prop(bad) {
+    try {
+        var r = { status: 200, headers: { a: 1 }, body: "ok" };
+        r.headers.b = bad.z;
+        return "ok:" + r.headers.b;
+    } catch (e) {
+        return "caught:" + (r ? r.status + ":" + r.headers.a : "UNDEF");
+    }
+}
+function r20_04_big(x) {
+    try {
+        var r = { status: 200, headers: { a: 1 }, body: "ok" };
+        r.headers["b"] = 1n + x;
+        return "ok:" + r.headers.b;
+    } catch (e) {
+        return "caught:" + (r ? r.status + ":" + r.headers.a : "UNDEF");
+    }
+}
+function r20_04_nested_try(bad) {
+    var r;
+    try {
+        try { throw 1; } catch (_) {
+            r = { status: 201, headers: { a: 7 }, body: "ok" };
+            r.headers.b = bad.z;
+        }
+        return "ok";
+    } catch (e) {
+        return "outer:" + (r ? r.status + ":" + r.headers.a : "UNDEF");
+    }
+}
+function r20_04_tdz() {
+    try {
+        var r = { status: 202, headers: { a: 9 }, body: "ok" };
+        r.headers.b = tdz_v;
+        let tdz_v = 1;
+        return "ok:" + tdz_v;
+    } catch (e) {
+        return "tdz:" + e.name + ":" + (r ? r.status + ":" + r.headers.a : "UNDEF");
+    }
+}
+print("r20_04:", r20_04_prop(null), r20_04_big(1), r20_04_nested_try(null), r20_04_tdz());
+""",
+        False,
+    ),
 ]
 
 
