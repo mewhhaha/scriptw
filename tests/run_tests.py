@@ -10537,6 +10537,146 @@ print("r16_02:", results.join("|"));
 """,
         False,
     ),
+    (
+        "neon_xhigh_r17_audit_pure_fixes",
+        r"""
+function runReqs(reqs, fn) {
+    const out = [];
+    for (const r of reqs) out.push(fn(r));
+    return { requests: reqs.length, responses: out };
+}
+
+// R17-01: fn_decode_uri_range marks g_run_dirty before throwing URIError after speculative TLAB writes.
+function r17_01_parseQuery(qs) {
+    let out = "";
+    for (const part of qs.split("&")) {
+        const eq = part.indexOf("=");
+        let key = part, val = "";
+        if (eq !== -1) { key = part.slice(0, eq); val = part.slice(eq + 1); }
+        key = decodeURIComponent(key);
+        val = decodeURIComponent(val);
+        out += key + ":" + val;
+    }
+    return out;
+}
+let r17_01_err = "NO";
+try { r17_01_parseQuery("k=" + "A".repeat(120) + "%ZZ"); } catch (e) { r17_01_err = e.name + ":" + e.message; }
+const r17_01_allocs = [];
+for (let i = 0; i < 40; i++) r17_01_allocs.push({ a: i, b: "x" + i });
+print("r17_01:", r17_01_err, r17_01_allocs[39].a, r17_01_allocs[39].b);
+
+// R17-02: opt_string_builder hoist_cut preserves exact operand stack depth 0 (valid Wasm).
+function r17_02a(x) {
+    const parts = ["a"];
+    parts.push("b");
+    return { a: !x, b: 1, c: parts.join("") };
+}
+function r17_02b(x) {
+    const parts = ["a"];
+    parts.push("b");
+    return [x + 1, { b: 1, c: parts.join("") }];
+}
+print("r17_02:", JSON.stringify(r17_02a(0)), JSON.stringify(r17_02a(1)), JSON.stringify(r17_02b(5)));
+
+// R17-04: opt_serialize_const_lit bails on lone surrogates (0xED) for ES2019 well-formed JSON.
+function r17_04_resp(status, payload) { return { status, body: JSON.stringify(payload) }; }
+function r17_04(id, lim) {
+    const members = [{ id: 1, name: "\uD800" }, { id: 2, name: "\uDFFF" }];
+    const tasks0 = [{ id: 10, mid: 1 }, { id: 20, mid: 2 }];
+    const visible = tasks0.filter(t => t.mid === id);
+    const tasks = visible.slice(0, lim).map(t => ({
+        id: t.id,
+        who: members.find(m => m.id === t.mid),
+    }));
+    return r17_04_resp(200, { total: visible.length, returned: tasks.length, members, tasks });
+}
+const r17_04_s = r17_04(1, 2).body;
+print("r17_04:", r17_04_s.length, r17_04_s.indexOf("\uD800"), r17_04_s.indexOf("\\ud800") >= 0);
+
+// R17-05a/b: opt_for_of_dense does not skip IR_JSON_TRY (toJSON shrinking/growing iterated array).
+function r17_05_loop(arr) {
+    let last = "";
+    for (const x of arr) { last = JSON.stringify({ v: x }); }
+    return last;
+}
+const r17_05_a = [{ toJSON() { r17_05_a.length = 1; return 1; } }, { toJSON() { return 2; } }];
+const r17_05_b = [{ toJSON() { r17_05_b.push(99); return 1; } }];
+print("r17_05ab:", r17_05_loop(r17_05_a), r17_05_loop(r17_05_b));
+
+// R17-06: opt_purity_analysis tracks V_NULLISH on IR_JSON_FLAT_PARSE and throws on unguarded IR_JSON_FLAT_GET.
+function r17_06a() {
+    const TABLE = ['{"a":1,"b":2}', 'null'];
+    const h = (req) => {
+        let o;
+        try { o = JSON.parse(req.body); } catch { return { status: 400, body: 0 }; }
+        return { status: 200, body: o.a };
+    };
+    const reqs = [];
+    for (let i = 0; i < 4; i++) reqs.push({ body: TABLE[i % TABLE.length] });
+    return runReqs(reqs, h);
+}
+function r17_06b() {
+    const TABLE = ['{"a":1,"b":2}', 'null'];
+    const h = (req) => {
+        let o;
+        try { o = JSON.parse(req.body); } catch { return { status: 400, body: 0 }; }
+        if (o) return { status: 200, body: o.a };
+        return { status: 200, body: o.a };
+    };
+    const reqs = [];
+    for (let i = 0; i < 4; i++) reqs.push({ body: TABLE[i % TABLE.length] });
+    return runReqs(reqs, h);
+}
+const r17_06_out = [];
+for (const fn of [r17_06a, r17_06b]) {
+    let tag = "NO";
+    try { for (let k = 0; k < 10; k++) fn(k); } catch (e) { tag = e.name; }
+    r17_06_out.push(tag);
+}
+print("r17_06:", r17_06_out.join(","));
+""",
+        False,
+    ),
+    (
+        "neon_xhigh_r17_audit_proto_hijacks",
+        r"""
+// R17-03: opt_string_builder rejects IR_JSON_TRY (toJSON/getter hijacking Array.prototype.join mid-span).
+const origJoin = Array.prototype.join;
+const r17_03_res = [];
+function r17_03_run(v) {
+    const parts = ["hello"];
+    const j = JSON.stringify({ x: v });
+    parts.push("world");
+    return parts.join("");
+}
+const r17_03_f = r17_03_run;
+for (const evil of [
+    { toJSON() { Array.prototype.join = () => "HIJACKED_TOJSON"; return 1; } },
+    { get k() { Array.prototype.join = () => "HIJACKED_GETTER"; return 1; } },
+]) {
+    try { r17_03_res.push(r17_03_f(evil)); } finally { Array.prototype.join = origJoin; }
+}
+
+// R17-05c: opt_for_of_dense preserves IteratorClose on early return after toJSON installs %ArrayIteratorPrototype%.return.
+let r17_05_closed = 0;
+function r17_05c(arr) {
+    let last = "";
+    for (const x of arr) { last = JSON.stringify({ v: x }); return last; }
+    return last;
+}
+const iterProto = Object.getPrototypeOf([][Symbol.iterator]());
+const origRet = iterProto.return;
+let r17_05c_out = "";
+try {
+    const arr = [{ toJSON() { iterProto.return = () => { r17_05_closed++; return { done: true }; }; return 1; } }, 2];
+    r17_05c_out = r17_05c(arr);
+} finally {
+    if (origRet === undefined) delete iterProto.return; else iterProto.return = origRet;
+}
+print("r17_03:", r17_03_res.join("|"), "r17_05c:", r17_05c_out, r17_05_closed);
+""",
+        False,
+    ),
 ]
 
 

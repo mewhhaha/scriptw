@@ -1644,7 +1644,8 @@ fn emit_fast_str_helpers(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                         w_local_get(b, 13); w_i32_const(b, 24); w_i32_add(b); w_global_set(b, rt.g_run_ptr);
                         w_local_get(b, 13); w_i64_const(b, 24); w_i64_store(b, 0);
                         w_local_get(b, 13); w_local_get(b, 2); w_i64_extend_i32_u(b);
-                        w_i64_const(b, STR_FLAG_ASCII << 32); w_i64_or(b); w_i64_store(b, 8);
+                        w_local_get(b, 0); w_i32_load(b, 4); w_i32_const(b, STR_FLAG_ASCII); w_i32_and(b);
+                        w_i64_extend_i32_u(b); w_i64_const(b, 32); w_i64_shl(b); w_i64_or(b); w_i64_store(b, 8);
                         w_local_get(b, 13);
                         w_local_get(b, 15);
                         w_local_get(b, 16); w_i64_const(b, 7); w_i64_shr_u(b); w_i64_const(b, 11); w_i64_mul(b);
@@ -1695,7 +1696,8 @@ fn emit_fast_str_helpers(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                             w_local_get(b, 13); w_i32_const(b, 32); w_i32_add(b); w_global_set(b, rt.g_run_ptr);
                             w_local_get(b, 13); w_i64_const(b, 32); w_i64_store(b, 0);
                             w_local_get(b, 13); w_local_get(b, 2); w_i64_extend_i32_u(b);
-                            w_i64_const(b, STR_FLAG_ASCII << 32); w_i64_or(b); w_i64_store(b, 8);
+                            w_local_get(b, 0); w_i32_load(b, 4); w_i32_const(b, STR_FLAG_ASCII); w_i32_and(b);
+                            w_i64_extend_i32_u(b); w_i64_const(b, 32); w_i64_shl(b); w_i64_or(b); w_i64_store(b, 8);
                             w_local_get(b, 13); w_local_get(b, 15); w_i64_store(b, 16);
                             w_local_get(b, 13); w_local_get(b, 16); w_i64_store(b, 24);
                             w_gc_idx_const(b, rt, 13, 32, 9);
@@ -1844,6 +1846,10 @@ fn emit_fast_str_helpers(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_i32_const(b, MEM_TMP_BUF); w_local_get(b, 6); w_i32_const(b, MEM_TMP_BUF); w_i32_sub(b);
             w_call(b, rt.fn_str_alloc); w_return(b);
         w_end(b);
+        if rt.gc_idx > 0 && rt.g_run_dirty >= 0 {
+            w_local_get(b, 13);
+            w_if(b, WT_VOID); w_i32_const(b, 1); w_global_set(b, rt.g_run_dirty); w_end(b);
+        }
         w_i32_const(b, 5); w_push_static_str(b, wm, rt, m, "URI malformed"); w_call(b, rt.fn_throw_err);
         w_i64_const(b, JS_UNDEF);
         wm_set_func_body(wm, rt.fn_decode_uri_range, 11, 3, 0, b[..]);

@@ -1540,6 +1540,9 @@ fn emit_rt_throw_err(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     if rt.g_tmp_arena_on >= 0 {
         w_i32_const(b, 0); w_global_set(b, rt.g_tmp_arena_on);
     }
+    if rt.g_run_dirty >= 0 {
+        w_i32_const(b, 1); w_global_set(b, rt.g_run_dirty);
+    }
     if rt.g_catch_silent >= 0 && rt.g_intrinsic_dirty >= 0 {
         w_global_get(b, rt.g_catch_silent);
         w_global_get(b, rt.g_intrinsic_dirty); w_i32_eqz(b); w_i32_and(b);

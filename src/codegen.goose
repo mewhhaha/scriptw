@@ -9993,6 +9993,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
                 w_unreachable(jb);
             w_end(jb);
             w_global_set(jb, rt.g_try_exn);
+            if rt.g_run_dirty >= 0 { w_i32_const(jb, 1); w_global_set(jb, rt.g_run_dirty); }
             if rt.g_tmp_arena_on >= 0 { w_i32_const(jb, 0); w_global_set(jb, rt.g_tmp_arena_on); }
             w_local_get(jb, 3); w_global_set(jb, rt.g_arg_sp);
             if rt.g_catch_silent >= 0 { w_local_get(jb, 4); w_global_set(jb, rt.g_catch_silent); }
