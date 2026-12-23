@@ -5169,6 +5169,23 @@ fn emit_rt_call(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     // params: 0=callee, 1=this_val, 2=argv, 3=argc, 4=new_target
     // locals i32: 5=ptr, 6=bi, 7=bargs, 8=blen, 9=new_argv, 10=i, 11=saved_sp
     // locals i64: 12=target_fn, 13=res
+    // Never allow dead-catch `g_catch_silent = 1` to leak into any JS call, getter, Proxy trap,
+    // or runtime `w_try_table_catch` (e.g. `new Promise`, `async`, `DisposableStack`).
+    if rt.g_catch_silent >= 0 {
+        w_global_get(b, rt.g_catch_silent);
+        w_if(b, WT_VOID);
+            w_i32_const(b, 0); w_global_set(b, rt.g_catch_silent);
+            w_local_get(b, 0); w_local_get(b, 1); w_local_get(b, 2); w_local_get(b, 3); w_local_get(b, 4);
+            w_call(b, rt.fn_call); w_local_set(b, 13);
+            if rt.g_intrinsic_dirty >= 0 {
+                w_global_get(b, rt.g_intrinsic_dirty); w_i32_eqz(b);
+            } else {
+                w_i32_const(b, 1);
+            }
+            w_global_set(b, rt.g_catch_silent);
+            w_local_get(b, 13); w_return(b);
+        w_end(b);
+    }
     w_has_tag_local(b, 0, TAG_FN); w_i32_eqz(b);
     w_if(b, WT_VOID);
         w_i32_const(b, 1); w_push_static_str(b, wm, rt, m, "Value is not a function");

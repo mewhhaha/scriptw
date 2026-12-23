@@ -1875,7 +1875,7 @@ fn cg_cyclic_read(b: u8[>..]&, rt: RtPlan&, ir: const IrModule&, f: IrFunc, at: 
     w_f64_const(b, p.trips as! f64); w_i64_reinterpret_f64(b); w_local_set(b, js+counter);
     if owners.len > 0 {
         for slot in [sum, counter] {
-            if owners[slot] >= 0 { w_i32_const(b, 0); w_local_set(b, owner_base+owners[slot]); }
+            if slot < owners.len && owners[slot] >= 0 { w_i32_const(b, 0); w_local_set(b, owner_base+owners[slot]); }
         }
     }
     w_br(b, 1);

@@ -10215,6 +10215,165 @@ print("r14_11:", r14_11_scan("abcdef"), r14_11_num());
 """,
         False,
     ),
+    (
+        "neon_xhigh_r15_audit_6_pure_fixes",
+        r"""
+function runReqs(reqs, fn) {
+    const out = [];
+    for (const r of reqs) out.push(fn(r));
+    return { requests: reqs.length, responses: out };
+}
+
+// R15-01: opt_fuse_producer_consumer post-increment OOB read in producer loop.
+function r15_01() {
+    const tbl = ["aa", "bbb"];
+    const h = (req) => { if (req.n === 2) throw "FROM_HANDLER"; return { status: 200, n: req.n }; };
+    const reqs = [];
+    for (let i = 0; i < 2; ) {
+        reqs.push({ n: tbl[i].length });
+        i++;
+        const z = tbl[i].length;
+    }
+    return runReqs(reqs, h);
+}
+try { r15_01(); print("r15_01:NO"); } catch (e) { print("r15_01:" + (typeof e === "string" ? e : e.name)); }
+
+// R15-02: opt_purity_analysis loop-tainted container invalidation (join, sort, toJSON, alias, sparse).
+let r15_02_hits = 0;
+function r15_02a() {
+    const a = [];
+    for (let i = 0; i < 1; i++) a.push({ toString() { r15_02_hits++; return "x"; } });
+    return a.join(",");
+}
+function r15_02b() {
+    const a = [];
+    for (let i = 0; i < 2; i++) a.push({ toString() { r15_02_hits += 10; return String(2 - i); } });
+    return a.sort().length;
+}
+function r15_02c() {
+    const a = [];
+    for (let i = 0; i < 1; i++) a.push({ toJSON() { r15_02_hits += 100; return 7; } });
+    return JSON.stringify(a);
+}
+function r15_02d() {
+    const a = [];
+    const b = a;
+    for (let i = 0; i < 1; i++) b.push({ toString() { r15_02_hits += 1000; return "y"; } });
+    return a.join(",");
+}
+function r15_02e() {
+    const a = [];
+    for (let i = 0; i < 1; i++) a.push({ toString() { throw new TypeError("r15_02e"); } });
+    return a.join(",");
+}
+function r15_02f() {
+    const a = [{ x: 1 }, , { x: 2 }];
+    return a.map(e => ({ x: e.x })).find(e => e.x === 2).x;
+}
+for (let k = 0; k < 3; k++) { r15_02a(); r15_02b(); r15_02c(); r15_02d(); }
+let r15_02e_res = "NO";
+try { for (let k = 0; k < 3; k++) r15_02e(); } catch (e) { r15_02e_res = e.name + ":" + e.message; }
+let r15_02f_res = "NO";
+try { for (let k = 0; k < 3; k++) r15_02f(); } catch (e) { r15_02f_res = e.name; }
+print("r15_02:", r15_02_hits, r15_02e_res, r15_02f_res);
+
+// R15-03: opt_purity_analysis JSON.parse array elements with throwing toString/valueOf.
+function r15_03a() { return JSON.parse('[{"toString":123,"valueOf":456}]').join(","); }
+function r15_03b() { return JSON.parse('[{"toString":123,"valueOf":456},{"toString":123,"valueOf":456}]').sort().length; }
+function r15_03c() { return JSON.parse('{"a":[{"toString":123,"valueOf":456}]}').a.join(","); }
+const r15_03_out = [];
+for (const fn of [r15_03a, r15_03b, r15_03c]) {
+    let tag = "NO";
+    try { for (let k = 0; k < 3; k++) fn(); } catch (e) { tag = e.name; }
+    r15_03_out.push(tag);
+}
+print("r15_03:", r15_03_out.join(","));
+
+// R15-04: opt_unbox_i32 forbids unboxing locals rewritten by cg_cyclic_read.
+function r15_04() {
+    const rows = [
+        { k: 1 }, { k: 2 }, { k: 3 }, { k: 4 },
+        { k: 5 }, { k: 6 }, { k: 7 }, { k: 8 },
+    ];
+    let sum = 0;
+    for (let i = 0; i < 40; i++) sum += rows[i % rows.length].k;
+    return sum;
+}
+print("r15_04:", r15_04());
+
+// R15-05: opt_clone_demand_slice preserves labeled break L skipping loop-carried updates.
+function r15_05() {
+    let x = 0;
+    let out = 0;
+    for (let i = 0; i < 10000; i++) {
+        L: {
+            if (i === 9999) break L;
+            x = 100;
+        }
+        out = x;
+    }
+    return out;
+}
+print("r15_05:", r15_05());
+
+// R15-07: opt_dead_catch + emit_rt_call never leak g_catch_silent into Promise/async/DisposableStack.
+let r15_07_p1 = null, r15_07_p2 = null, r15_07_p3 = null, r15_07_ds = "none";
+let r15_07_gp = null, r15_07_tp = null;
+try {
+    r15_07_p1 = new Promise(() => { null.x; });
+    const f = async () => { null.x; };
+    r15_07_p2 = f();
+    r15_07_p3 = Promise.all(123);
+    const s = new DisposableStack();
+    s.defer(() => { null.x; });
+    s.defer(() => { ({})[Symbol.iterator](); });
+    try { s.dispose(); } catch (e) { r15_07_ds = e.name + ":" + (e.error && e.error.name) + ":" + (e.suppressed && e.suppressed.name); }
+} catch {}
+try {
+    const evil = { get body() { r15_07_gp = new Promise(() => { null.x; }); return "{bad"; } };
+    JSON.parse(evil.body);
+} catch {}
+try {
+    const evil = { toString() { r15_07_tp = new Promise(() => { null.x; }); return "%E0%A4%A"; } };
+    decodeURIComponent(evil);
+} catch {}
+Promise.all([
+    r15_07_p1.catch(e => e.name),
+    r15_07_p2.catch(e => e.name),
+    r15_07_p3.catch(e => e.name),
+    r15_07_gp.catch(e => e.name),
+    r15_07_tp.catch(e => e.name),
+]).then(res => print("r15_07:", res.join(","), r15_07_ds));
+""",
+        False,
+    ),
+    (
+        "neon_xhigh_r15_audit_sb_hijack",
+        r"""
+// R15-06: opt_string_builder must not ignore getters on non-plain .split/.join/.push/.next/.return receivers.
+const origJoin = Array.prototype.join;
+let r15_06_res = "";
+try {
+    const evil = {
+        get split() {
+            Array.prototype.join = function () { return "HIJACKED"; };
+            return () => ["a", "b"];
+        },
+    };
+    function r15_06() {
+        const parts = ["hello"];
+        const xs = evil.split(",");
+        parts.push(xs[0]);
+        return parts.join("");
+    }
+    r15_06_res = r15_06();
+} finally {
+    Array.prototype.join = origJoin;
+}
+print("r15_06:", r15_06_res);
+""",
+        False,
+    ),
 ]
 
 
