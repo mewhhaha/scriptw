@@ -1067,9 +1067,13 @@ fn w_swar_eq(b: u8[>..]&, word_loc: i64, byte_val: i64, tmp_loc: i64) {
     w_local_get(b, word_loc);
     if pat != 0 { w_i64_const(b, pat); w_i64_xor(b); }
     w_local_tee(b, tmp_loc);
-    w_i64_const(b, 72340172838076673); w_i64_sub(b);
-    w_local_get(b, tmp_loc); w_i64_const(b, -1); w_i64_xor(b); w_i64_and(b);
-    w_i64_const(b, -9187201950435737472); w_i64_and(b);
+    // Carry/borrow-free per-lane HasZero: ~(((t & 0x7F..7F) + 0x7F..7F) | t | 0x7F..7F).
+    // Yields 0x80 iff t[k] == 0x00 and 0x00 otherwise with zero inter-lane borrow.
+    w_i64_const(b, 9187201950435737471); w_i64_and(b);
+    w_i64_const(b, 9187201950435737471); w_i64_add(b);
+    w_local_get(b, tmp_loc); w_i64_or(b);
+    w_i64_const(b, 9187201950435737471); w_i64_or(b);
+    w_i64_const(b, -1); w_i64_xor(b);
 }
 
 fn w_load_swar_word(b: u8[>..]&, str_loc: i64, pos_loc: i64, end_loc: i64, word_loc: i64, mask_loc: i64) {

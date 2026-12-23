@@ -10677,6 +10677,92 @@ print("r17_03:", r17_03_res.join("|"), "r17_05c:", r17_05c_out, r17_05_closed);
 """,
         False,
     ),
+    (
+        "neon_xhigh_r18_audit_3_fixes",
+        r"""
+function serve(reqs, fn) {
+    const out = [];
+    for (const r of reqs) out.push(fn(r));
+    return { count: reqs.length, items: out };
+}
+
+// R18-01: borrow-free SWAR equality mask in w_swar_eq, fn_split_offsets, and fn_decode_uri_range.
+function r18_01_slash(s) { const p = s.split("/"); return [p[0], p[1], p[2]].join("|"); }
+function r18_01_comma(s) { const p = s.split(","); return [p[0], p[1], p[2]].join("|"); }
+function r18_01_space(s) { const p = s.split(" "); return [p[0], p[1], p[2]].join("|"); }
+function r18_01_colon(s) { const p = s.split(":"); return [p[0], p[1], p[2]].join("|"); }
+function r18_01_q(s) { return decodeURIComponent(s.split("+").join(" ")); }
+const r18_01_align = [];
+for (let pad = 0; pad < 10; pad++) r18_01_align.push(r18_01_slash("x".repeat(pad) + "/.../a/.env/b"));
+print(
+    "r18_01:",
+    r18_01_slash("/.env/foo"),
+    r18_01_slash("/../x"),
+    r18_01_comma("a,-1,2"),
+    r18_01_space("hi !there ok"),
+    r18_01_colon("a:;b:c"),
+    r18_01_q("+*+*+*+*+*+*"),
+    r18_01_align.join("#")
+);
+
+// R18-02: opt_fuse_producer_consumer disqualifies h_fresh_arr when handler mutates own push/__proto__ or aliases.
+function r18_02_h1(req) { const a = []; a["push"] = 1; a.push(req.id); return { ok: true, len: a.length }; }
+function r18_02_h2(req) { const a = []; a["__proto__"] = null; a.push(req.id); return { ok: true, len: a.length }; }
+function r18_02_h3(req) { const a = []; const b = a; b["push"] = 1; a.push(req.id); return { ok: true, len: a.length }; }
+function r18_02_run(h) {
+    const reqs = [];
+    for (let i = 0; i < 2; i++) reqs.push({ id: i });
+    return serve(reqs, h);
+}
+const r18_02_out = [];
+for (const h of [r18_02_h1, r18_02_h2, r18_02_h3]) {
+    let tag = "OK";
+    try { r18_02_run(h); } catch (e) { tag = e.name; }
+    r18_02_out.push(tag);
+}
+print("r18_02:", r18_02_out.join(","));
+
+// R18-03: opt_purity_analysis catches circular arrays (self, mutual, 3-node ternary, cross-function) in JSON.stringify.
+function r18_03_h1(req) {
+    const a = [];
+    if (req.id === 1 && req.seed === 0) a.push(a);
+    return { status: 200, body: JSON.stringify({ a }) };
+}
+function r18_03_h2(req) {
+    const a = [];
+    const b = { x: a };
+    if (req.id === 1 && req.seed === 0) a.push(b);
+    return { status: 200, body: JSON.stringify({ b }) };
+}
+function r18_03_h3(req) {
+    const a = [];
+    const b = req.id === 1 ? [a] : [];
+    const c = { y: b };
+    if (req.id === 1 && req.seed === 0) a.push(c);
+    return { status: 200, body: JSON.stringify({ b }) };
+}
+function r18_03_r1(seed) { const reqs = []; for (let i = 0; i < 4; i++) reqs.push({ id: i, seed }); return serve(reqs, r18_03_h1); }
+function r18_03_r2(seed) { const reqs = []; for (let i = 0; i < 4; i++) reqs.push({ id: i, seed }); return serve(reqs, r18_03_h2); }
+function r18_03_r3(seed) { const reqs = []; for (let i = 0; i < 4; i++) reqs.push({ id: i, seed }); return serve(reqs, r18_03_h3); }
+function r18_03_mk(n) { const a = []; if (n === 1) a.push(a); return a; }
+function r18_03_r4(k) { return JSON.stringify(r18_03_mk(k)); }
+const r18_03_out = [];
+for (const fn of [r18_03_r1, r18_03_r3, r18_03_r4]) {
+    let tag = "NO_THROW";
+    try { for (let k = 0; k < 5; k++) fn(k); } catch (e) { tag = e.name; }
+    r18_03_out.push(tag);
+}
+let r18_03_slice_tag = "NO_THROW";
+try {
+    let acc = 0, last = null;
+    for (let k = 0; k < 5; k++) { last = r18_03_r2(k); acc += last.items[k % last.count].status; }
+    r18_03_slice_tag = "OK:" + acc;
+} catch (e) { r18_03_slice_tag = e.name; }
+r18_03_out.push(r18_03_slice_tag);
+print("r18_03:", r18_03_out.join(","));
+""",
+        False,
+    ),
 ]
 
 
