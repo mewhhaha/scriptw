@@ -10763,6 +10763,117 @@ print("r18_03:", r18_03_out.join(","));
 """,
         False,
     ),
+    (
+        "neon_xhigh_r19_audit_3_fixes",
+        r"""
+// R19-01: array-alias bidirectional propagation in opt_purity_analysis (cycles, .find, .join, obj-field refs).
+function r19_serve(reqs, fn) {
+    const out = [];
+    for (const r of reqs) out.push(fn(r));
+    return { count: reqs.length, items: out };
+}
+function r19_01_cycle_obj(req) {
+    const a = [];
+    a.push(1);
+    const b = a;
+    if (req.id === 1 && req.seed === 0) a.push(a);
+    return { status: 200, body: JSON.stringify({ b }) };
+}
+function r19_01_cycle_trans(k) {
+    const a = [];
+    a.push(1);
+    const b = a;
+    const c = b;
+    if (k === 2) a.push(a);
+    return JSON.stringify(c);
+}
+function r19_01_cycle_rev(k) {
+    const a = [];
+    a.push(1);
+    const b = a;
+    if (k === 2) b.push(b);
+    return JSON.stringify(a);
+}
+function r19_01_find_alias(k) {
+    const a = [];
+    a.push({ s: "hi" });
+    const b = a;
+    if (k === 2) a.push(null);
+    return b.find(it => it.s === "z");
+}
+function r19_01_find_objfield(k) {
+    const a = [{ s: "hi" }];
+    const o = { x: a };
+    if (k === 2) a.push(null);
+    return o.x.find(it => it.s === "z");
+}
+function r19_01_find_missing(k) {
+    const a = [{ s: "hi" }];
+    const b = a;
+    if (k === 2) a.push({ t: 1 });
+    return b.find(it => it.s.trim() === "z");
+}
+function r19_01_batch(seed) {
+    const reqs = [];
+    for (let i = 0; i < 4; i++) reqs.push({ id: i, seed });
+    return r19_serve(reqs, r19_01_cycle_obj);
+}
+const r19_01_res = [];
+for (const fn of [r19_01_batch, r19_01_cycle_trans, r19_01_cycle_rev, r19_01_find_alias, r19_01_find_objfield, r19_01_find_missing]) {
+    let tag = "NO_THROW";
+    try { for (let k = 0; k < 4; k++) fn(k); } catch (e) { tag = e.name; }
+    r19_01_res.push(tag);
+}
+print("r19_01:", r19_01_res.join(","));
+
+// R19-02: untracked array literals & non-array objects invalidate stale arr_elem_orig / IR_ELEM_GET.
+function r19_02_arr_trim(k) {
+    let x = "a,b".split(",");
+    if (k === 1) x = [42];
+    const v = x[0];
+    if (v) return v.trim();
+    return "";
+}
+function r19_02_arr_find(k) {
+    let x = "a,b".split(",");
+    if (k === 1) x = [null];
+    return x.find(s => s.length === 1);
+}
+function r19_02_json_obj(k) {
+    let x = "a,b".split(",");
+    if (k === 1) x = JSON.parse('{"0":42}');
+    const v = x[0];
+    if (v) return v.trim();
+    return "";
+}
+function r19_02_lit_obj(k) {
+    let x = "a,b".split(",");
+    if (k === 1) x = { 0: 42 };
+    const v = x[0];
+    if (v) return v.trim();
+    return "";
+}
+const r19_02_res = [];
+for (const fn of [r19_02_arr_trim, r19_02_arr_find, r19_02_json_obj, r19_02_lit_obj]) {
+    let tag = "NO_THROW";
+    try { for (let k = 0; k < 3; k++) fn(k); } catch (e) { tag = e.name; }
+    r19_02_res.push(tag);
+}
+print("r19_02:", r19_02_res.join(","));
+
+// R19-03: Number.prototype.toString(radix) for fractional, subnormal, large floats, and radix validation.
+print("r19_03_a:", (0.5).toString(2), (1.5).toString(16), (-10.625).toString(8), (0.1).toString(2), (1e21).toString(36));
+print("r19_03_b:", (-0).toString(2), (0.9999999999999999).toString(2), (15.999999999999998).toString(16), new Number(0.5).toString(2));
+print("r19_03_c:", (5e-324).toString(2).length, (-5e-324).toString(2).length, (Number.MAX_VALUE).toString(2).length, (-Number.MAX_VALUE).toString(2).length);
+print("r19_03_d:", (5e-324).toString(36), (Number.MAX_VALUE).toString(36), (1e20).toString(21), (1e21).toString(17));
+const r19_03_errs = [];
+for (const bad of [0, 1, 37, -1, NaN, Infinity, -Infinity, 1.9]) {
+    try { (1).toString(bad); r19_03_errs.push("OK"); } catch (e) { r19_03_errs.push(e.name); }
+}
+print("r19_03_e:", r19_03_errs.join(","));
+""",
+        False,
+    ),
 ]
 
 

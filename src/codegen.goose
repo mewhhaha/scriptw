@@ -9310,6 +9310,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     let ty_decimal_digits = wm_add_type(wm, p_decimal_digits[..], p_i64[..]);
     rt.fn_short_decimal = wm_reserve_func(wm, wm_add_type(wm, p_num_format[0..2], p_i32[..]));
     rt.fn_num_format = wm_reserve_func(wm, ty_num_format);
+    rt.fn_num_to_radix = wm_reserve_func(wm, wm_add_type(wm, p_num_format[0..2], p_i64[..]));
     rt.fn_decimal_digits = wm_reserve_func(wm, ty_decimal_digits);
     rt.fn_decimal_double = wm_reserve_func(wm, wm_add_type(wm, p_i32_i32[..], p_f64[..]));
     rt.fn_to_str = wm_reserve_func(wm, rt.ty_i64_i64);

@@ -10865,29 +10865,46 @@ fn opt_fuse_producer_consumer(m: Model&, ir: IrModule&, sealed: const i64[:]) {
                             }
                         }
                         if !call_safe && hc == IR_CALL && hop.a == 1 && (hop.c == 0 || hop.c == CALL_PUSH) {
-                            // Check `local.get arr; tee t; prop "push"; local.get t; <arg>; call 1` OR `tee t; prop "split"; local.get t; str lit; call 1`.
+                            // Check `local.get arr; [tdz]; tee/get t; prop "push"; local.get t; <arg>; call 1` OR `tee/get t; prop "split"; local.get t; str lit; call 1`.
                             if hp >= hstart + 4 && ir.ops[hp - 1].code == IR_STR &&
+                               ir.ops[hp - 2].code == IR_LOCAL_GET &&
                                ir.ops[hp - 3].code == IR_PROP_GET && ir.ops[hp - 3].a < PRIVATE_KEY &&
-                               model_atom_bytes(m, ir.ops[hp - 3].a) == "split" {
+                               model_atom_bytes(m, ir.ops[hp - 3].a) == "split" &&
+                               (ir.ops[hp - 4].code == IR_LOCAL_TEE || ir.ops[hp - 4].code == IR_LOCAL_GET) &&
+                               ir.ops[hp - 4].a == ir.ops[hp - 2].a {
                                 call_safe = true;
                             } else {
-                                // Scan back up to 16 ops for `local.get fresh_arr; [tdz]; tee; prop "push"`.
+                                // Scan back up to 20 ops for `local.get fresh_arr; [tdz]; tee/get t; prop "push"; local.get t; <pure arg>; call 1`.
                                 var back = hp - 1;
                                 let blo = max(hstart, hp - 20);
+                                var inner_bad = false;
                                 while back >= blo {
-                                    if ir.ops[back].code == IR_PROP_GET && ir.ops[back].a < PRIVATE_KEY &&
-                                       model_atom_bytes(m, ir.ops[back].a) == "push" && back >= hstart + 2 &&
-                                       ir.ops[back - 1].code == IR_LOCAL_TEE {
-                                        var b2 = back - 2;
-                                        while b2 >= hstart && (ir.ops[b2].code == IR_NOP || ir.ops[b2].code == IR_CHECK_TDZ) { b2 -= 1; }
-                                        if b2 >= hstart && ir.ops[b2].code == IR_LOCAL_GET &&
-                                           ir.ops[b2].a < h_fresh_arr.len && h_fresh_arr[ir.ops[b2].a] {
-                                            call_safe = true;
+                                    let bc = ir.ops[back].code;
+                                    if bc == IR_CALL || bc == IR_CALL_DIRECT || bc == IR_PROP_SET || bc == IR_ELEM_SET {
+                                        inner_bad = true; break;
+                                    }
+                                    if bc == IR_PROP_GET && ir.ops[back].a < PRIVATE_KEY &&
+                                       model_atom_bytes(m, ir.ops[back].a) == "push" && back >= hstart + 1 &&
+                                       back + 1 < hp &&
+                                       (ir.ops[back - 1].code == IR_LOCAL_TEE || ir.ops[back - 1].code == IR_LOCAL_GET) &&
+                                       ir.ops[back + 1].code == IR_LOCAL_GET && ir.ops[back + 1].a == ir.ops[back - 1].a {
+                                        if ir.ops[back - 1].code == IR_LOCAL_GET {
+                                            if ir.ops[back - 1].a < h_fresh_arr.len && h_fresh_arr[ir.ops[back - 1].a] {
+                                                call_safe = true;
+                                            }
+                                        } else if back >= hstart + 2 {
+                                            var b2 = back - 2;
+                                            while b2 >= hstart && (ir.ops[b2].code == IR_NOP || ir.ops[b2].code == IR_CHECK_TDZ) { b2 -= 1; }
+                                            if b2 >= hstart && ir.ops[b2].code == IR_LOCAL_GET &&
+                                               ir.ops[b2].a < h_fresh_arr.len && h_fresh_arr[ir.ops[b2].a] {
+                                                call_safe = true;
+                                            }
                                         }
                                         break;
                                     }
                                     back -= 1;
                                 }
+                                if inner_bad { call_safe = false; }
                             }
                         }
                         if !call_safe { h_ok = false; break; }
@@ -15376,9 +15393,12 @@ fn opt_is_chainable_str_if(ir: const IrModule&, bs: i64, be: i64, key_loc: i64) 
         let c = op.code;
         if nest == 0 && c == IR_ELSE { return false; }
         if (c == IR_LOCAL_SET || c == IR_LOCAL_TEE || c == IR_CELL_SET) && op.a == key_loc { return false; }
+        if opt_op_other_writes_loc(ir, op, key_loc) { return false; }
         if (c == IR_BR || c == IR_BR_IF) && op.a >= nest { return false; }
         if c == IR_BLOCK || c == IR_LOOP || c == IR_IF || c == IR_IF_VAL || c == IR_IF_CLEAN ||
-           c == IR_JSON_TRY || c == IR_SPLIT_INIT || c == IR_SPLIT_KV_INIT || c == IR_CONST_LIT || c == IR_TRY_BEGIN { nest += 1; }
+           c == IR_JSON_TRY || c == IR_SPLIT_INIT || c == IR_SPLIT_KV_INIT || c == IR_CONST_LIT { nest += 1; }
+        else if c == IR_TRY_BEGIN { nest += if op.c == 1 { 2 } else { 3 }; }
+        else if c == IR_TRY_CATCH { nest -= if op.b == 1 { 1 } else { 2 }; }
         else if c == IR_END || c == IR_CONST_LIT_END || c == IR_TRY_END { nest -= 1; }
         p += 1;
     }
@@ -24805,6 +24825,7 @@ fn opt_purity_analysis(m: const Model&, ir: IrModule&, sealed: const i64[:]) {
     let V_FUNC: i64 = 4096;   // Sealed function, builtin method, or global builtin namespace/ctor (NOT JSON scalar; may have own `toJSON`/getters!)
     let V_ARR_SPARSE: i64 = 8192; // Array that may contain holes (`IR_ARR_HOLE`, propagated across copies/`.slice()`/`.map()`/`if.val`)!
     let V_NONPRIM: i64 = V_ARR | V_ARR_SCALAR_OBJ | V_ARR_SPARSE | V_OBJ | V_SCALAR_OBJ | V_MAP | V_IMPURE | V_G_JSON | V_FUNC;
+    let V_UNK_PURE_ELEM: i64 = V_NUM_BOOL | V_STR | V_ARR | V_OBJ | V_NULLISH;
     let V_ANY_IMPURE: i64 = V_NUM_BOOL | V_STR | V_ARR | V_OBJ | V_NULLISH | V_IMPURE | V_FUNC;
 
     for fid in ir.funcs.len {
@@ -24837,6 +24858,14 @@ fn opt_purity_analysis(m: const Model&, ir: IrModule&, sealed: const i64[:]) {
             var const_prim_map: bool[>..] = [];
             var arr_push_cnt: i64[>..] = [];
             var arr_has_hole: bool[>..] = [];
+            var arr_elem_f_bad: bool[>..] = [];
+            var arr_lost_scalar: bool[>..] = [];
+            var arr_saw_new_arr: bool[>..] = [];
+            var arr_has_nonfresh_write: bool[>..] = [];
+            var alias_dst: i64[>..] = [];
+            var alias_src: i64[>..] = [];
+            var slice_dst: i64[>..] = [];
+            var slice_src: i64[>..] = [];
             var cell_val_orig: i64[>..] = [];
             var cell_src_loc: i64[>..] = [];
             orig.resize(f.local_count, 0);
@@ -24847,6 +24876,10 @@ fn opt_purity_analysis(m: const Model&, ir: IrModule&, sealed: const i64[:]) {
             const_prim_map.resize(f.local_count, false);
             arr_push_cnt.resize(f.local_count, 0);
             arr_has_hole.resize(f.local_count, false);
+            arr_elem_f_bad.resize(f.local_count, false);
+            arr_lost_scalar.resize(f.local_count, false);
+            arr_saw_new_arr.resize(f.local_count, false);
+            arr_has_nonfresh_write.resize(f.local_count, false);
             cell_val_orig.resize(f.local_count, 0);
             cell_src_loc.resize(f.local_count, -1);
             // Flat map of known own field origins for fresh single-write `IR_NEW_OBJ` locals (`req = { method, path }`).
@@ -24969,6 +25002,7 @@ fn opt_purity_analysis(m: const Model&, ir: IrModule&, sealed: const i64[:]) {
                 }
             }
             var has_cycle_push = false;
+            var had_scalar_arr_mut = false;
             var param_used = false;
             var needs_nonneg_args = false;
             var eff = EFF_TOTAL;
@@ -26090,8 +26124,8 @@ fn opt_purity_analysis(m: const Model&, ir: IrModule&, sealed: const i64[:]) {
                         } else if op.a >= 0 && op.a < nonnull_here.len && nonnull_here[op.a] {
                             lv = lv & ~V_NULLISH;
                         }
-                        if op.a >= 0 && op.a < arr_elem_orig.len && arr_elem_orig[op.a] == V_SCALAR_OBJ &&
-                           !arr_has_hole[op.a] && (lv & V_ARR_SPARSE) == 0 &&
+                        if pass == 1 && op.a >= 0 && op.a < arr_elem_orig.len && arr_elem_orig[op.a] == V_SCALAR_OBJ &&
+                           !arr_has_hole[op.a] && !arr_lost_scalar[op.a] && (lv & V_ARR_SPARSE) == 0 &&
                            (lv & V_ARR) != 0 && (lv & (V_OBJ | V_SCALAR_OBJ | V_MAP | V_NULLISH | V_PARAM | V_IMPURE)) == 0 {
                             lv |= V_ARR_SCALAR_OBJ;
                         }
@@ -26105,12 +26139,31 @@ fn opt_purity_analysis(m: const Model&, ir: IrModule&, sealed: const i64[:]) {
                             if c == IR_LOCAL_SET { s_val.pop(); s_id.pop(); }
                         }
                         if op.a >= 0 && op.a < orig.len {
+                            // Skip tainting with dead prologue `undef; local.set L` or `tdz_val; local.set L`.
+                            var is_prologue = c == IR_LOCAL_SET && p > fstart && ir.ops[p - 1].code == IR_TDZ_VAL;
+                            if c == IR_LOCAL_SET && p > fstart && ir.ops[p - 1].code == IR_UNDEF {
+                                var np = p + 1;
+                                let nlim = min(fend, p + 256);
+                                while np < nlim {
+                                    let nc = ir.ops[np].code;
+                                    if nc == IR_LOCAL_SET && ir.ops[np].a == op.a { is_prologue = true; break; }
+                                    if nc == IR_LOCAL_GET && ir.ops[np].a == op.a { break; }
+                                    if !(opt_is_noop(nc) || nc == IR_UNDEF || nc == IR_TDZ_VAL || nc == IR_ARG_GET || nc == IR_LOCAL_GET || nc == IR_LOCAL_SET) { break; }
+                                    np += 1;
+                                }
+                            }
+                            let is_new_arr_init = c == IR_LOCAL_SET && p > fstart && ir.ops[p - 1].code == IR_NEW_ARR;
+                            var tracked_arr = is_new_arr_init;
+                            if pass == 0 && !is_prologue {
+                                if is_new_arr_init { arr_saw_new_arr[op.a] = true; }
+                                else { arr_has_nonfresh_write[op.a] = true; }
+                            }
                             // If a fresh `IR_NEW_OBJ` (or `.find()` on an object array) was just stored into single-write local `op.a`,
                             // record its exact own `(key_atom, val_origin)` table!
                             if (vid == -900001 || vid == -900002) && cur_obj_marks.len > 0 {
                                 let cm = cur_obj_marks[cur_obj_marks.len - 1];
                                 if c == IR_LOCAL_SET { cur_obj_marks.pop(); }
-                                if pass == 0 && loc_writes[op.a] == 1 {
+                                if pass == 0 && !is_prologue && loc_writes[op.a] == 1 {
                                     var ci = cm;
                                     while ci < cur_obj_keys.len {
                                         obj_f_loc.push(op.a);
@@ -26126,38 +26179,48 @@ fn opt_purity_analysis(m: const Model&, ir: IrModule&, sealed: const i64[:]) {
                                 // `const_lit` array of plain objects with common own-field table!
                                 let cm = cur_obj_marks[cur_obj_marks.len - 1];
                                 if c == IR_LOCAL_SET { cur_obj_marks.pop(); }
-                                if pass == 0 && loc_writes[op.a] == 1 {
+                                if pass == 0 && !is_prologue {
                                     arr_elem_orig[op.a] |= V_OBJ;
-                                    var ci = cm;
-                                    while ci < cur_obj_keys.len {
-                                        arr_elem_f_loc.push(op.a);
-                                        arr_elem_f_key.push(cur_obj_keys[ci]);
-                                        arr_elem_f_val.push(cur_obj_vals[ci]);
-                                        ci += 1;
+                                    tracked_arr = true;
+                                    if loc_writes[op.a] == 1 {
+                                        var ci = cm;
+                                        while ci < cur_obj_keys.len {
+                                            arr_elem_f_loc.push(op.a);
+                                            arr_elem_f_key.push(cur_obj_keys[ci]);
+                                            arr_elem_f_val.push(cur_obj_vals[ci]);
+                                            ci += 1;
+                                        }
                                     }
                                 }
                                 if c == IR_LOCAL_SET {
                                     while cur_obj_keys.len > cm { cur_obj_keys.pop(); cur_obj_vals.pop(); }
                                 }
-                            } else if pass == 0 && vid >= 0 && vid < loc_writes.len && loc_writes[vid] == 1 && loc_writes[op.a] == 1 {
-                                // Copy known own field origins & array-element field origins across single-write local copies!
-                                let ncur = obj_f_loc.len;
-                                for fi in ncur {
-                                    if obj_f_loc[fi] == vid {
-                                        obj_f_loc.push(op.a);
-                                        obj_f_key.push(obj_f_key[fi]);
-                                        obj_f_val.push(obj_f_val[fi]);
+                            } else if pass == 0 && !is_prologue && vid >= 0 && vid < loc_writes.len {
+                                tracked_arr = true;
+                                if op.a != vid {
+                                    alias_dst.push(op.a);
+                                    alias_src.push(vid);
+                                }
+                                if loc_writes[vid] == 1 && loc_writes[op.a] == 1 {
+                                    // Copy known own field origins & array-element field origins across single-write local copies!
+                                    let ncur = obj_f_loc.len;
+                                    for fi in ncur {
+                                        if obj_f_loc[fi] == vid {
+                                            obj_f_loc.push(op.a);
+                                            obj_f_key.push(obj_f_key[fi]);
+                                            obj_f_val.push(obj_f_val[fi]);
+                                        }
+                                    }
+                                    let ncur_af = arr_elem_f_loc.len;
+                                    for fi in ncur_af {
+                                        if arr_elem_f_loc[fi] == vid {
+                                            arr_elem_f_loc.push(op.a);
+                                            arr_elem_f_key.push(arr_elem_f_key[fi]);
+                                            arr_elem_f_val.push(arr_elem_f_val[fi]);
+                                        }
                                     }
                                 }
-                                let ncur_af = arr_elem_f_loc.len;
-                                for fi in ncur_af {
-                                    if arr_elem_f_loc[fi] == vid {
-                                        arr_elem_f_loc.push(op.a);
-                                        arr_elem_f_key.push(arr_elem_f_key[fi]);
-                                        arr_elem_f_val.push(arr_elem_f_val[fi]);
-                                    }
-                                }
-                            } else if pass == 0 && vid <= -925000 && vid > -930000 && loc_writes[op.a] == 1 {
+                            } else if pass == 0 && !is_prologue && vid <= -925000 && vid > -930000 && loc_writes[op.a] == 1 {
                                 // Element read from array local `src_arr` (e.g. unrolled `projects.find`): copy `arr_elem_f` -> `obj_f`!
                                 let src_arr = -(vid + 925000);
                                 for fi in arr_elem_f_loc.len {
@@ -26167,33 +26230,41 @@ fn opt_purity_analysis(m: const Model&, ir: IrModule&, sealed: const i64[:]) {
                                         obj_f_val.push(arr_elem_f_val[fi]);
                                     }
                                 }
-                            } else if pass == 0 && vid == -910001 {
+                            } else if pass == 0 && !is_prologue && (vid == -910001 || vid == -910002) {
                                 // `String.prototype.split(...)` array has strictly `V_STR` elements!
                                 arr_elem_orig[op.a] |= V_STR;
-                            } else if pass == 0 && vid == -940001 && loc_writes[op.a] == 1 {
+                                tracked_arr = true;
+                            } else if pass == 0 && !is_prologue && vid == -940001 && loc_writes[op.a] == 1 {
                                 // `const_lit` plain object whose own property values are all literal non-string primitives.
                                 // Do NOT set `arr_elem_orig` (dynamic `w["__proto__"]` returns `Object.prototype`);
                                 // `const_prim_map` safely tracks callback coercions via `rk == 5` / `K_COERCIBLE`.
                                 const_prim_map[op.a] = true;
-                            } else if pass == 0 && vid == -940002 {
+                            } else if pass == 0 && !is_prologue && vid == -940002 {
                                 // `const_lit` / `.map()` array whose elements are strictly `V_SCALAR_OBJ`!
                                 arr_elem_orig[op.a] |= V_SCALAR_OBJ;
-                            } else if pass == 0 && vid == -940004 {
+                                tracked_arr = true;
+                            } else if pass == 0 && !is_prologue && vid == -940004 {
                                 // `const_lit` array whose elements are strictly `V_STR`!
                                 arr_elem_orig[op.a] |= V_STR;
-                            } else if pass == 0 && vid == -940006 {
+                                tracked_arr = true;
+                            } else if pass == 0 && !is_prologue && vid == -940006 {
                                 // `const_lit` array whose elements are strictly `V_NUM_BOOL`!
                                 arr_elem_orig[op.a] |= V_NUM_BOOL;
-                            } else if pass == 0 && vid == -940005 {
+                                tracked_arr = true;
+                            } else if pass == 0 && !is_prologue && vid == -940005 {
                                 // `const_lit` array whose elements are mixed non-nullish primitives!
                                 arr_elem_orig[op.a] |= V_NUM_BOOL | V_STR;
+                                tracked_arr = true;
                             } else if vid == -940010 {
                                 // Proven in-bounds 2D const_tbl row pointer!
                                 inbounds_row[op.a] = true;
-                            } else if pass == 0 && vid <= -920000 && vid > -930000 {
+                            } else if pass == 0 && !is_prologue && vid <= -920000 && vid > -925000 {
                                 // `.slice()` / `.filter()` preserving source array's `arr_elem_orig` & `arr_elem_f_*`!
                                 let src_arr = -(vid + 920000);
                                 if src_arr >= 0 && src_arr < arr_elem_orig.len {
+                                    tracked_arr = true;
+                                    slice_dst.push(op.a);
+                                    slice_src.push(src_arr);
                                     arr_elem_orig[op.a] |= arr_elem_orig[src_arr];
                                     if loc_writes[op.a] == 1 {
                                         let naf = arr_elem_f_loc.len;
@@ -26206,7 +26277,7 @@ fn opt_purity_analysis(m: const Model&, ir: IrModule&, sealed: const i64[:]) {
                                         }
                                     }
                                 }
-                            } else if pass == 0 && vid <= -970000 && vid > -980000 {
+                            } else if pass == 0 && !is_prologue && vid <= -970000 && vid > -980000 {
                                 // `IR_CELL_NEW; local.set cell_loc`: preserve the wrapped value's origin & source local for closure upvals!
                                 let ci = -(vid + 970000);
                                 if ci >= 0 && ci < cell_tmp_v.len {
@@ -26214,34 +26285,36 @@ fn opt_purity_analysis(m: const Model&, ir: IrModule&, sealed: const i64[:]) {
                                     if loc_writes[op.a] == 1 { cell_src_loc[op.a] = cell_tmp_src[ci]; }
                                     else if cell_src_loc[op.a] != cell_tmp_src[ci] { cell_src_loc[op.a] = -1; }
                                 }
-                            } else if pass == 0 && vid <= -950000 && vid > -999999 {
+                            } else if pass == 0 && !is_prologue && vid <= -950000 && vid > -999999 {
                                 let fi = -(vid + 950000);
                                 if fi >= 0 && fi < flat_g_fl.len && flat_g_fl[fi] >= 0 &&
                                    flat_g_fl[fi] < flat_json_kind.len && flat_json_kind[flat_g_fl[fi]] >= 1 {
                                     let ek = if flat_json_kind[flat_g_fl[fi]] == 3 { V_SCALAR_OBJ } else { V_NUM_BOOL | V_STR | V_SCALAR_OBJ | V_NULLISH };
                                     arr_elem_orig[op.a] |= ek;
+                                    tracked_arr = true;
                                 }
-                            } else if pass == 0 && (vid == -930001 || vid == -930002 || vid == -930003) && loc_writes[op.a] == 1 {
+                            } else if pass == 0 && !is_prologue && (vid == -930001 || vid == -930002 || vid == -930003) && loc_writes[op.a] == 1 {
                                 const_json_kind[op.a] = -(vid + 930000);
                             }
-                            if pass == 0 && vid >= 0 && vid < arr_elem_orig.len && arr_elem_orig[vid] != 0 {
-                                arr_elem_orig[op.a] |= arr_elem_orig[vid];
-                            }
-                            if pass == 0 && ((vv & V_ARR_SPARSE) != 0 || (vid >= 0 && vid < arr_has_hole.len && arr_has_hole[vid])) {
-                                arr_has_hole[op.a] = true;
-                                orig[op.a] |= V_ARR_SPARSE;
-                            }
-                            // Skip tainting with dead prologue `undef; local.set L` or `tdz_val; local.set L`.
-                            var is_prologue = c == IR_LOCAL_SET && p > fstart && ir.ops[p - 1].code == IR_TDZ_VAL;
-                            if c == IR_LOCAL_SET && p > fstart && ir.ops[p - 1].code == IR_UNDEF {
-                                var np = p + 1;
-                                let nlim = min(fend, p + 256);
-                                while np < nlim {
-                                    let nc = ir.ops[np].code;
-                                    if nc == IR_LOCAL_SET && ir.ops[np].a == op.a { is_prologue = true; break; }
-                                    if nc == IR_LOCAL_GET && ir.ops[np].a == op.a { break; }
-                                    if !(opt_is_noop(nc) || nc == IR_UNDEF || nc == IR_TDZ_VAL || nc == IR_ARG_GET || nc == IR_LOCAL_GET || nc == IR_LOCAL_SET) { break; }
-                                    np += 1;
+                            if pass == 0 && !is_prologue {
+                                if vid >= 0 && vid < arr_elem_orig.len && arr_elem_orig[vid] != 0 {
+                                    arr_elem_orig[op.a] |= arr_elem_orig[vid];
+                                }
+                                // `R19-02`: any untracked write that could hold an array MUST poison `arr_elem_orig[op.a]`
+                                // and mark `arr_elem_f_bad[op.a]` so an earlier `.split()`/`const_lit` element type never stays stale!
+                                if !tracked_arr && (vv & V_ARR_SCALAR_OBJ) != 0 && (vv & ~(V_ARR | V_ARR_SCALAR_OBJ)) == 0 {
+                                    arr_elem_orig[op.a] |= V_SCALAR_OBJ;
+                                    tracked_arr = true;
+                                }
+                                if !tracked_arr && (vv & (V_ARR | V_ARR_SCALAR_OBJ | V_PARAM | V_IMPURE)) != 0 {
+                                    arr_elem_orig[op.a] |= if (vv & (V_IMPURE | V_PARAM | V_FUNC)) != 0 { V_ANY_IMPURE } else { V_UNK_PURE_ELEM };
+                                    orig[op.a] &= ~V_ARR_SCALAR_OBJ;
+                                    arr_elem_f_bad[op.a] = true;
+                                    arr_lost_scalar[op.a] = true;
+                                }
+                                if (vv & V_ARR_SPARSE) != 0 || (vid >= 0 && vid < arr_has_hole.len && arr_has_hole[vid]) {
+                                    arr_has_hole[op.a] = true;
+                                    orig[op.a] |= V_ARR_SPARSE;
                                 }
                             }
                             if !is_prologue {
@@ -26359,17 +26432,21 @@ fn opt_purity_analysis(m: const Model&, ir: IrModule&, sealed: const i64[:]) {
                         p += 1; continue;
                     }
                     if c == IR_NEW_ARR || c == IR_SARR_TO_VAL {
-                        s_val.push(V_ARR); s_id.push(-1); p += 1; continue;
+                        let sarr_id = if c == IR_SARR_TO_VAL && op.a >= 0 && op.a < f.local_count { op.a } else { -1 };
+                        s_val.push(V_ARR); s_id.push(sarr_id); p += 1; continue;
                     }
                     if c == IR_ARR_HOLE {
-                        if s_val.len > 0 { s_val[s_val.len - 1] |= V_ARR_SPARSE; }
+                        if s_val.len > 0 { s_val[s_val.len - 1] = (s_val[s_val.len - 1] & ~V_ARR_SCALAR_OBJ) | V_ARR_SPARSE; }
                         if s_id.len > 0 {
                             let aid = s_id[s_id.len - 1];
                             if aid >= 0 && aid < arr_has_hole.len {
                                 // `arr.hole` creates an empty slot: skipped by `dense.step`/`.map`/`.filter`/`.reduce`,
                                 // only yields `undefined` on `.find` (tracked via `V_ARR_SPARSE` + `arr_has_hole`!).
                                 arr_has_hole[aid] = true;
-                                orig[aid] |= V_ARR_SPARSE;
+                                arr_elem_f_bad[aid] = true;
+                                arr_lost_scalar[aid] = true;
+                                if (orig[aid] & V_ARR_SCALAR_OBJ) != 0 { had_scalar_arr_mut = true; }
+                                orig[aid] = (orig[aid] & ~V_ARR_SCALAR_OBJ) | V_ARR_SPARSE;
                                 if narrowed_here[aid] != 0 {
                                     nar_undo_loc.push(aid); nar_undo_old.push(narrowed_here[aid]);
                                     narrowed_here[aid] = 0;
@@ -26391,8 +26468,14 @@ fn opt_purity_analysis(m: const Model&, ir: IrModule&, sealed: const i64[:]) {
                             let aid = s_id[s_id.len - 1];
                             let ev_bad = (ev & (V_IMPURE | V_FUNC)) != 0;
                             if ev_bad { s_val[s_val.len - 1] |= V_IMPURE; }
+                            if ev != V_SCALAR_OBJ { s_val[s_val.len - 1] &= ~V_ARR_SCALAR_OBJ; }
                             if aid >= 0 && aid < arr_elem_orig.len {
                                 arr_elem_orig[aid] |= ev;
+                                if ev != V_SCALAR_OBJ {
+                                    if (orig[aid] & V_ARR_SCALAR_OBJ) != 0 { had_scalar_arr_mut = true; }
+                                    orig[aid] &= ~V_ARR_SCALAR_OBJ;
+                                    arr_lost_scalar[aid] = true;
+                                }
                                 if (ev & (V_ARR | V_OBJ | V_PARAM | V_MAP | V_IMPURE)) != 0 {
                                     var push_lim = p;
                                     let adef = arr_def_pos[aid];
@@ -26414,7 +26497,8 @@ fn opt_purity_analysis(m: const Model&, ir: IrModule&, sealed: const i64[:]) {
                                     if killed_locs.len < 2048 { killed_locs.push(aid); }
                                 }
                                 if pass == 0 {
-                                    if evid == -900001 && cm >= 0 && (ev & V_IMPURE) == 0 {
+                                    if evid == -900001 && cm >= 0 && (ev & V_IMPURE) == 0 &&
+                                       arr_saw_new_arr[aid] && !arr_has_nonfresh_write[aid] && !arr_elem_f_bad[aid] {
                                         if arr_push_cnt[aid] == 0 {
                                             var ci = cm;
                                             while ci < cur_obj_keys.len {
@@ -26437,6 +26521,7 @@ fn opt_purity_analysis(m: const Model&, ir: IrModule&, sealed: const i64[:]) {
                                             }
                                         }
                                     } else {
+                                        arr_elem_f_bad[aid] = true;
                                         for fi in arr_elem_f_loc.len { if arr_elem_f_loc[fi] == aid { arr_elem_f_loc[fi] = -1; } }
                                     }
                                     arr_push_cnt[aid] += 1;
@@ -26600,7 +26685,10 @@ fn opt_purity_analysis(m: const Model&, ir: IrModule&, sealed: const i64[:]) {
                         s_val.push(col_mask); s_id.push(sc_id); p += 1; continue;
                     }
                     if c == IR_SB_INIT || c == IR_SB_PUSH_STR || c == IR_SARR_INIT || c == IR_SARR_SORT0 {
-                        if c == IR_SARR_INIT && op.a >= 0 && op.a < orig.len { orig[op.a] |= V_ARR; }
+                        if c == IR_SARR_INIT && op.a >= 0 && op.a < orig.len {
+                            orig[op.a] |= V_ARR;
+                            if pass == 0 { arr_saw_new_arr[op.a] = true; }
+                        }
                         if c == IR_SARR_SORT0 && op.a >= 0 && op.a < arr_elem_orig.len {
                             let eo = arr_elem_orig[op.a];
                             if (eo & (V_OBJ | V_ARR | V_MAP | V_IMPURE | V_PARAM | V_FUNC | V_COERCIBLE_OBJ)) != 0 {
@@ -26622,6 +26710,7 @@ fn opt_purity_analysis(m: const Model&, ir: IrModule&, sealed: const i64[:]) {
                         var vv: i64 = V_IMPURE;
                         if s_val.len > 0 { vv = s_val[s_val.len - 1]; s_val.pop(); s_id.pop(); }
                         if op.a >= 0 && op.a < arr_elem_orig.len { arr_elem_orig[op.a] |= vv; }
+                        if vv != V_SCALAR_OBJ && op.a >= 0 && op.a < orig.len { orig[op.a] &= ~V_ARR_SCALAR_OBJ; }
                         if (vv & (V_ARR | V_OBJ | V_PARAM | V_MAP | V_IMPURE)) != 0 { has_cycle_push = true; }
                         if (vv & (V_IMPURE | V_FUNC)) != 0 && op.a >= 0 && op.a < orig.len {
                             orig[op.a] |= V_IMPURE;
@@ -26889,7 +26978,9 @@ fn opt_purity_analysis(m: const Model&, ir: IrModule&, sealed: const i64[:]) {
                             // `const_lit` primitive-valued map: yields own prim, undefined, or clean Object.prototype/builtin fn
                             // (pure for arithmetic/coercion, NEVER V_STR or V_SCALAR_OBJ field!).
                             ev = V_NUM_BOOL | V_NULLISH | V_COERCIBLE_OBJ;
-                        } else if idxv == V_NUM_BOOL && rid >= 0 && rid < arr_elem_orig.len && arr_elem_orig[rid] != 0 {
+                        } else if idxv == V_NUM_BOOL && (rcv & V_ARR) != 0 &&
+                                  (rcv & ~(V_ARR | V_ARR_SCALAR_OBJ | V_ARR_SPARSE)) == 0 &&
+                                  rid >= 0 && rid < arr_elem_orig.len && arr_elem_orig[rid] != 0 {
                             ev = arr_elem_orig[rid] | V_NULLISH;
                             for fi in arr_elem_f_loc.len {
                                 if arr_elem_f_loc[fi] == rid { eid_out = -(925000 + rid); break; }
@@ -27071,7 +27162,8 @@ fn opt_purity_analysis(m: const Model&, ir: IrModule&, sealed: const i64[:]) {
                             if argc != 1 || (cargs_v[0] & (V_IMPURE | V_FUNC | V_COERCIBLE_OBJ)) != 0 { eff = EFF_IMPURE; break; }
                             if has_cycle_push && (cargs_v[0] & (V_ARR | V_OBJ | V_PARAM | V_MAP)) != 0 {
                                 let arg_acyclic_arr = (cargs_v[0] & (V_OBJ | V_PARAM | V_MAP | V_IMPURE)) == 0 &&
-                                    cargs_id[0] >= 0 && cargs_id[0] < arr_elem_orig.len && !arr_has_hole[cargs_id[0]] &&
+                                    cargs_id[0] >= 0 && cargs_id[0] < arr_elem_orig.len &&
+                                    !arr_has_hole[cargs_id[0]] &&
                                     arr_elem_orig[cargs_id[0]] != 0 &&
                                     (arr_elem_orig[cargs_id[0]] & ~(V_NUM_BOOL | V_STR | V_NULLISH | V_SCALAR_OBJ)) == 0;
                                 if !arg_acyclic_arr && try_depth == 0 && eff < EFF_ALLOC_THROW {
@@ -27277,6 +27369,71 @@ fn opt_purity_analysis(m: const Model&, ir: IrModule&, sealed: const i64[:]) {
                         eff = EFF_IMPURE; break;
                     }
                     eff = EFF_IMPURE; break;
+                }
+                if pass == 0 {
+                    // `R19-01` / `R19-02`: finalize exact array element origins across aliases and `.slice()`/`.filter()`
+                    // copies before Pass 1 so later pushes/holes/untracked writes cannot leave aliased locals stale!
+                    for _phase in 2 {
+                        for _ai in 8 {
+                            var a_chg = false;
+                            for k in alias_dst.len {
+                                let d = alias_dst[k];
+                                let s = alias_src[k];
+                                let merged_eo = arr_elem_orig[d] | arr_elem_orig[s];
+                                if merged_eo != arr_elem_orig[d] { arr_elem_orig[d] = merged_eo; a_chg = true; }
+                                if merged_eo != arr_elem_orig[s] { arr_elem_orig[s] = merged_eo; a_chg = true; }
+                                if arr_has_hole[d] || arr_has_hole[s] {
+                                    if !arr_has_hole[d] { arr_has_hole[d] = true; orig[d] = (orig[d] & ~V_ARR_SCALAR_OBJ) | V_ARR_SPARSE; a_chg = true; }
+                                    if !arr_has_hole[s] { arr_has_hole[s] = true; orig[s] = (orig[s] & ~V_ARR_SCALAR_OBJ) | V_ARR_SPARSE; a_chg = true; }
+                                }
+                                if arr_elem_f_bad[d] || arr_elem_f_bad[s] {
+                                    if !arr_elem_f_bad[d] { arr_elem_f_bad[d] = true; a_chg = true; }
+                                    if !arr_elem_f_bad[s] { arr_elem_f_bad[s] = true; a_chg = true; }
+                                }
+                                if arr_lost_scalar[d] || arr_lost_scalar[s] {
+                                    if !arr_lost_scalar[d] { arr_lost_scalar[d] = true; a_chg = true; }
+                                    if !arr_lost_scalar[s] { arr_lost_scalar[s] = true; a_chg = true; }
+                                }
+                                if ((orig[d] | orig[s]) & V_IMPURE) != 0 {
+                                    if (orig[d] & V_IMPURE) == 0 { orig[d] |= V_IMPURE; a_chg = true; }
+                                    if (orig[s] & V_IMPURE) == 0 { orig[s] |= V_IMPURE; a_chg = true; }
+                                }
+                            }
+                            for k in slice_dst.len {
+                                let d = slice_dst[k];
+                                let s = slice_src[k];
+                                let merged_eo = arr_elem_orig[d] | arr_elem_orig[s];
+                                if merged_eo != arr_elem_orig[d] { arr_elem_orig[d] = merged_eo; a_chg = true; }
+                                if arr_elem_f_bad[s] && !arr_elem_f_bad[d] { arr_elem_f_bad[d] = true; a_chg = true; }
+                                if arr_lost_scalar[s] && !arr_lost_scalar[d] { arr_lost_scalar[d] = true; a_chg = true; }
+                            }
+                            if !a_chg { break; }
+                        }
+                        if _phase == 0 {
+                            for l in f.local_count {
+                                if arr_elem_orig[l] == 0 && (!arr_saw_new_arr[l] || arr_has_nonfresh_write[l]) &&
+                                   (orig[l] & (V_ARR | V_ARR_SCALAR_OBJ | V_PARAM | V_IMPURE)) != 0 {
+                                    arr_elem_orig[l] = if (orig[l] & (V_IMPURE | V_PARAM | V_FUNC)) != 0 { V_ANY_IMPURE } else { V_UNK_PURE_ELEM };
+                                    orig[l] &= ~V_ARR_SCALAR_OBJ;
+                                    arr_elem_f_bad[l] = true;
+                                }
+                            }
+                        }
+                    }
+                    var any_lost_sc = had_scalar_arr_mut;
+                    for l in f.local_count {
+                        if arr_elem_f_bad[l] || arr_has_hole[l] {
+                            for fi in arr_elem_f_loc.len { if arr_elem_f_loc[fi] == l { arr_elem_f_loc[fi] = -1; } }
+                        }
+                        if arr_lost_scalar[l] || arr_has_hole[l] || (arr_elem_orig[l] != 0 && arr_elem_orig[l] != V_SCALAR_OBJ) {
+                            if (orig[l] & V_ARR_SCALAR_OBJ) != 0 { any_lost_sc = true; }
+                            orig[l] &= ~V_ARR_SCALAR_OBJ;
+                        }
+                    }
+                    if any_lost_sc {
+                        for fi in obj_f_val.len { obj_f_val[fi] &= ~V_ARR_SCALAR_OBJ; }
+                        for fi in arr_elem_f_val.len { arr_elem_f_val[fi] &= ~V_ARR_SCALAR_OBJ; }
+                    }
                 }
             }
 

@@ -4906,8 +4906,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&, explain: bool) 
         w_local_get(b, 1); w_f64_reinterpret_i64(b); w_local_tee(b, 21); w_f64_abs(b);
         w_f64_const(b, 1.0 / 0.0); w_f64_lt(b); w_i32_eqz(b);
         w_if(b, WT_VOID); w_local_get(b, 21); w_call(b, rt.fn_num_to_str); w_return(b); w_end(b);
-        w_local_get(b, 21); w_f64_trunc(b); w_call(b, rt.fn_big_number); w_i32_wrap_i64(b);
-        w_local_get(b, 12); w_call(b, rt.fn_bigint_to_str); w_return(b);
+        w_local_get(b, 21); w_local_get(b, 12); w_call(b, rt.fn_num_to_radix); w_return(b);
     w_end(b);
     w_is_op(b, BI_NUM_TO_FIXED); w_is_op(b, BI_NUM_TO_PRECISION); w_i32_or(b); w_is_op(b, BI_NUM_TO_EXPONENTIAL); w_i32_or(b);
     w_if(b, WT_VOID);

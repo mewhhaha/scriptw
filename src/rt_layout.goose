@@ -1293,6 +1293,7 @@ root struct RtPlan {
     fn_num_to_str: i64 = -1,
     fn_short_decimal: i64 = -1,
     fn_num_format: i64 = -1,
+    fn_num_to_radix: i64 = -1,
     fn_decimal_digits: i64 = -1,
     fn_decimal_double: i64 = -1,
     fn_space_width: i64 = -1,

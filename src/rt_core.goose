@@ -884,6 +884,125 @@ fn emit_rt_num_to_str(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 1); w_i32_const(b, MEM_NUM_BUF); w_i32_sub(b);
     w_call(b, rt.fn_str_alloc);
     wm_set_func_body(wm, rt.fn_num_format, 5, 2, 2, b[..]);
+
+    // rt_num_to_radix(val: f64, radix: i32) -> i64 (TAG_STR) for finite non-base-10 radix in [2..36].
+    // Uses static BSS scratch (2304 B, 0 bytes in Wasm, immune to GC) so base-2 outputs up to 1077 B
+    // (e.g. -5e-324, Number.MAX_VALUE) never overflow MEM_NUM_BUF and match V8 DoubleToRadixCString!
+    let rbuf = rt_align8(rt.data_end);
+    let rmid = rbuf + 1152;
+    rt.data_end = rbuf + 2304;
+    b.clear();
+    // params: 0=val(f64), 1=radix(i32)
+    // extra i32 (6): 2=neg, 3=int_ptr, 4=frac_ptr, 5=digit, 6=max_char, 7=tmp_i32
+    // extra i64 (1): 8=bits
+    // extra f64 (5): 9=integer, 10=fraction, 11=delta, 12=fradix, 13=rem
+    w_local_get(b, 0); w_f64_const(b, 0.0); w_f64_eq(b);
+    w_if(b, WT_VOID); w_push_static_str(b, wm, rt, m, "0"); w_return(b); w_end(b);
+    w_local_get(b, 0); w_f64_const(b, 0.0); w_f64_lt(b);
+    w_if(b, WT_VOID);
+        w_i32_const(b, 1); w_local_set(b, 2);
+        w_local_get(b, 0); w_f64_neg(b); w_local_set(b, 0);
+    w_end(b);
+    w_local_get(b, 1); w_f64_convert_i32_u(b); w_local_set(b, 12);
+    w_local_get(b, 0); w_f64_floor(b); w_local_tee(b, 9);
+    w_local_get(b, 0); w_local_get(b, 9); w_f64_sub(b); w_local_set(b, 10);
+    w_drop(b);
+    // delta = max(5e-324, 0.5 * (nextDouble(val) - val))
+    w_local_get(b, 0); w_i64_reinterpret_f64(b); w_i64_const(b, 1); w_i64_add(b); w_f64_reinterpret_i64(b);
+    w_local_get(b, 0); w_f64_sub(b); w_f64_const(b, 0.5); w_f64_mul(b); w_local_tee(b, 11);
+    w_i64_const(b, 1); w_f64_reinterpret_i64(b); w_f64_lt(b);
+    w_if(b, WT_VOID); w_i64_const(b, 1); w_f64_reinterpret_i64(b); w_local_set(b, 11); w_end(b);
+    w_i32_const(b, rmid); w_local_tee(b, 3); w_local_set(b, 4);
+    w_local_get(b, 1); w_i32_const(b, 10); w_i32_le_u(b);
+    w_if(b, WT_I32); w_local_get(b, 1); w_i32_const(b, 47); w_i32_add(b);
+    w_else(b); w_local_get(b, 1); w_i32_const(b, 86); w_i32_add(b); w_end(b);
+    w_local_set(b, 6);
+    // Fractional part (forwards from rmid: '.' at rmid, digits at rmid+1..frac_ptr).
+    w_local_get(b, 10); w_local_get(b, 11); w_f64_ge(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 4); w_i32_const(b, 46); w_i32_store8(b, 0);
+        w_local_get(b, 4); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 4);
+        w_block(b, WT_VOID); w_loop(b, WT_VOID);
+            w_local_get(b, 10); w_local_get(b, 12); w_f64_mul(b); w_local_tee(b, 10);
+            w_i32_trunc_sat_f64_u(b); w_local_set(b, 5);
+            w_local_get(b, 11); w_local_get(b, 12); w_f64_mul(b); w_local_set(b, 11);
+            w_local_get(b, 4);
+            w_local_get(b, 5); w_local_get(b, 5); w_i32_const(b, 10); w_i32_lt_u(b);
+            w_if(b, WT_I32); w_i32_const(b, 48); w_else(b); w_i32_const(b, 87); w_end(b);
+            w_i32_add(b); w_i32_store8(b, 0);
+            w_local_get(b, 4); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 4);
+            w_local_get(b, 10); w_local_get(b, 5); w_f64_convert_i32_u(b); w_f64_sub(b); w_local_set(b, 10);
+            // Round half-to-even when fraction + delta > 1.0
+            w_local_get(b, 10); w_f64_const(b, 0.5); w_f64_gt(b);
+            w_local_get(b, 10); w_f64_const(b, 0.5); w_f64_eq(b);
+            w_local_get(b, 5); w_i32_const(b, 1); w_i32_and(b); w_i32_and(b);
+            w_i32_or(b);
+            w_local_get(b, 10); w_local_get(b, 11); w_f64_add(b); w_f64_const(b, 1.0); w_f64_gt(b);
+            w_i32_and(b);
+            w_if(b, WT_VOID);
+                w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                    w_local_get(b, 4); w_i32_const(b, 1); w_i32_sub(b); w_local_tee(b, 4);
+                    w_i32_const(b, rmid); w_i32_eq(b);
+                    w_if(b, WT_VOID);
+                        w_local_get(b, 9); w_f64_const(b, 1.0); w_f64_add(b); w_local_set(b, 9);
+                        w_br(b, 2);
+                    w_end(b);
+                    w_local_get(b, 4); w_i32_load8_u(b, 0); w_local_tee(b, 7);
+                    w_local_get(b, 6); w_i32_ne(b);
+                    w_if(b, WT_VOID);
+                        w_local_get(b, 4);
+                        w_local_get(b, 7); w_i32_const(b, 57); w_i32_eq(b);
+                        w_if(b, WT_I32); w_i32_const(b, 97);
+                        w_else(b); w_local_get(b, 7); w_i32_const(b, 1); w_i32_add(b); w_end(b);
+                        w_i32_store8(b, 0);
+                        w_local_get(b, 4); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 4);
+                        w_br(b, 2);
+                    w_end(b);
+                    w_br(b, 0);
+                w_end(b); w_end(b);
+                w_br(b, 2);
+            w_end(b);
+            w_local_get(b, 10); w_local_get(b, 11); w_f64_lt(b);
+            w_local_get(b, 4); w_i32_const(b, rbuf + 2300); w_i32_ge_u(b); w_i32_or(b);
+            w_br_if(b, 1);
+            w_br(b, 0);
+        w_end(b); w_end(b);
+    w_end(b);
+    // Integer part (backwards from rmid): trailing '0's while integer/radix >= 2^53, then exact fmod.
+    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+        w_local_get(b, 9); w_local_get(b, 12); w_f64_div(b); w_local_tee(b, 13);
+        w_f64_const(b, 9007199254740992.0); w_f64_ge(b); w_i32_eqz(b); w_br_if(b, 1);
+        w_local_get(b, 13); w_local_set(b, 9);
+        w_local_get(b, 3); w_i32_const(b, rbuf + 8); w_i32_gt_u(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 3); w_i32_const(b, 1); w_i32_sub(b); w_local_tee(b, 3);
+            w_i32_const(b, 48); w_i32_store8(b, 0);
+        w_end(b);
+        w_br(b, 0);
+    w_end(b); w_end(b);
+    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+        w_local_get(b, 9); w_local_get(b, 12); w_call(b, rt.fn_fmod_f64); w_local_tee(b, 13);
+        w_i32_trunc_sat_f64_u(b); w_local_set(b, 5);
+        w_local_get(b, 3); w_i32_const(b, rbuf + 8); w_i32_gt_u(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 3); w_i32_const(b, 1); w_i32_sub(b); w_local_tee(b, 3);
+            w_local_get(b, 5); w_local_get(b, 5); w_i32_const(b, 10); w_i32_lt_u(b);
+            w_if(b, WT_I32); w_i32_const(b, 48); w_else(b); w_i32_const(b, 87); w_end(b);
+            w_i32_add(b); w_i32_store8(b, 0);
+        w_end(b);
+        w_local_get(b, 9); w_local_get(b, 13); w_f64_sub(b); w_local_get(b, 12); w_f64_div(b); w_local_tee(b, 9);
+        w_f64_const(b, 0.0); w_f64_gt(b); w_i32_eqz(b); w_br_if(b, 1);
+        w_br(b, 0);
+    w_end(b); w_end(b);
+    w_local_get(b, 2);
+    w_if(b, WT_VOID);
+        w_local_get(b, 3); w_i32_const(b, 1); w_i32_sub(b); w_local_tee(b, 3);
+        w_i32_const(b, 45); w_i32_store8(b, 0);
+    w_end(b);
+    w_local_get(b, 3);
+    w_local_get(b, 4); w_local_get(b, 3); w_i32_sub(b);
+    w_call(b, rt.fn_str_alloc);
+    wm_set_func_body(wm, rt.fn_num_to_radix, 6, 1, 5, b[..]);
 }
 
 // rt_to_str(v: i64) -> i64 (TAG_STR).
