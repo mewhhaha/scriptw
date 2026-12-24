@@ -14,8 +14,8 @@ BUILD_DIR="$ROOT/build"
 CACHE_DIR="$BUILD_DIR/cache"
 TOOLCHAIN_DIR="$BUILD_DIR/toolchain"
 
-GOOSEW_VERSION="${GOOSEW_VERSION:-v2026.6-2}"
-WTIME_VERSION="${WTIME_VERSION:-v0.18.20}"
+GOOSEW_VERSION="${GOOSEW_VERSION:-v2026.6-24}"
+WTIME_VERSION="${WTIME_VERSION:-v0.18.48}"
 
 MODE="release"
 CHECK_ONLY=0
@@ -111,15 +111,15 @@ resolve_goosew() {
   case "$os:$arch" in
     Linux:x86_64|Linux:amd64)
       asset="goose-to-wasm-${GOOSEW_VERSION}-linux-x64.tar.gz"
-      [[ "$GOOSEW_VERSION" == "v2026.6-2" ]] && sha="657e8b1a0c5cda9d3ee6511df7162bd46efd991dbfda9a17d563f0ebea4c1228"
+      [[ "$GOOSEW_VERSION" == "v2026.6-24" ]] && sha="f7b77b426273f05e1e5e1770f23d1cf6910ba47cdbbda015a4072328cbe762d3"
       ;;
     Darwin:arm64|Darwin:aarch64)
       asset="goose-to-wasm-${GOOSEW_VERSION}-macos-arm64.tar.gz"
-      [[ "$GOOSEW_VERSION" == "v2026.6-2" ]] && sha="a45c01647b89ef334bd75f75e4093bee0709ccb7885fd72ebf96ce1a9d649af9"
+      [[ "$GOOSEW_VERSION" == "v2026.6-24" ]] && sha="348687c3068623c759d2a571d9ddc003658d80d0e01acc61fc845ef61506035e"
       ;;
     Darwin:x86_64)
       asset="goose-to-wasm-${GOOSEW_VERSION}-macos-x64.tar.gz"
-      [[ "$GOOSEW_VERSION" == "v2026.6-2" ]] && sha="16163ad83c9cfea5de7ecdb17412c950f6ca42202255ecd4464369462d474af8"
+      [[ "$GOOSEW_VERSION" == "v2026.6-24" ]] && sha="77f7cf5b2896fbdf0416dea76734689021f260ab179464344ea4f16722a5a377"
       ;;
     *)
       echo "build.sh: unsupported platform for prebuilt goosew: $os/$arch (set GOOSEW_BIN)" >&2
@@ -200,15 +200,15 @@ resolve_wtime_aot() {
   case "$os:$arch" in
     Linux:x86_64|Linux:amd64)
       asset="wtime-aot-${WTIME_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
-      [[ "$WTIME_VERSION" == "v0.18.20" ]] && sha="48bca51b6e75266699e2c6ecba107c4a1ade8a2b171413b484776de8d81ac676"
+      [[ "$WTIME_VERSION" == "v0.18.48" ]] && sha="b04d8a053ab6a18cbed4049c69792f535a6c6da3633d1044148a8b2d0275e9df"
       ;;
     Linux:aarch64|Linux:arm64)
       asset="wtime-aot-${WTIME_VERSION}-aarch64-unknown-linux-gnu.tar.gz"
-      [[ "$WTIME_VERSION" == "v0.18.20" ]] && sha="c732b6beae433a2ac61f89db029bb7e16fa3c88991a2e4571bfdc9b7e5294c91"
+      [[ "$WTIME_VERSION" == "v0.18.48" ]] && sha="e00b62cea62c5476d9d4c92703dd039100631c27ae3072068d2f1a0d510e0653"
       ;;
     Darwin:arm64|Darwin:aarch64)
       asset="wtime-aot-${WTIME_VERSION}-aarch64-apple-darwin.tar.gz"
-      [[ "$WTIME_VERSION" == "v0.18.20" ]] && sha="325bd12f5809c9f1651e016cd4b6492e931345faed82105a5f22f15099b94009"
+      [[ "$WTIME_VERSION" == "v0.18.48" ]] && sha="26247231d3f970c4fc9e4a268bbe941e8b2255d97681377dc8a39c0d650707ac"
       ;;
     *)
       echo "build.sh: unsupported platform for prebuilt wtime-aot: $os/$arch (set WTIME_AOT_BIN)" >&2
@@ -257,7 +257,9 @@ GOOSE_ARGS=(
   --target wasm-direct
   --wasm-bundled-host
   # Goose divides this virtual address space among compiler data regions.
-  # Memory grows on demand, independently of generated JS modules.
+  # Memory grows on demand, independently of generated JS modules. The default
+  # layout gives large sources less room and reports "data region exhausted".
+  --wasm-fixed-regions
   --wasm-max-pages 65535
   --cache-dir "$CACHE_DIR"
   "$OPT_FLAG"
