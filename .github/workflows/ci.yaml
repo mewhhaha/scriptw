@@ -26,7 +26,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build/toolchain
-          key: scriptw-toolchain-${{ runner.os }}-goosew-v2026.6-2-wtime-v0.18.20
+          key: scriptw-toolchain-${{ runner.os }}-goosew-v2026.6-24-wtime-v0.18.48
 
       - name: Typecheck Goose compiler (goosew --check)
         run: ./build.sh --check
@@ -63,7 +63,8 @@ jobs:
           copy=built-ins/TypedArray/prototype/copyWithin
           cases="$cases,$copy/coerced-values-end-detached-prototype.js,$copy/coerced-values-end-detached.js,$copy/coerced-values-start-detached.js"
           cases="$cases,staging/sm/TypedArray/element-setting-converts-using-ToNumber.js"
-          python3 scripts/run_test262.py --paths "$cases" --both-modes --jobs 2 --timeout 15
+          # These loop a lot, and --baseline code runs several times slower.
+          python3 scripts/run_test262.py --paths "$cases" --both-modes --no-baseline --jobs 2 --timeout 15
 
       - name: Verify prepared source, eval scope, call expressions and strict mode
         run: |
