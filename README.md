@@ -119,7 +119,7 @@ The table counts files in the pinned suite. A file can run in both strict and no
 
 ## Get started
 
-Run these commands from a full checkout. [The build script](CONTRIBUTING.md#prerequisites--toolchain) uses local tools or downloads verified releases of `goosew` and `wtime-aot` v0.18.48.
+Run these commands from a full checkout. [The build script](CONTRIBUTING.md#prerequisites--toolchain) uses local tools or downloads verified releases of `goosew` and `wtime-aot` v0.18.52.
 
 ```sh
 ./build.sh

@@ -14,8 +14,8 @@ BUILD_DIR="$ROOT/build"
 CACHE_DIR="$BUILD_DIR/cache"
 TOOLCHAIN_DIR="$BUILD_DIR/toolchain"
 
-GOOSEW_VERSION="${GOOSEW_VERSION:-v2026.6-24}"
-WTIME_VERSION="${WTIME_VERSION:-v0.18.48}"
+GOOSEW_VERSION="${GOOSEW_VERSION:-v2026.6-25}"
+WTIME_VERSION="${WTIME_VERSION:-v0.18.52}"
 
 MODE="release"
 CHECK_ONLY=0
@@ -111,15 +111,15 @@ resolve_goosew() {
   case "$os:$arch" in
     Linux:x86_64|Linux:amd64)
       asset="goose-to-wasm-${GOOSEW_VERSION}-linux-x64.tar.gz"
-      [[ "$GOOSEW_VERSION" == "v2026.6-24" ]] && sha="f7b77b426273f05e1e5e1770f23d1cf6910ba47cdbbda015a4072328cbe762d3"
+      [[ "$GOOSEW_VERSION" == "v2026.6-25" ]] && sha="ba5cd0b5590651c7c8708f4aad5e3de1ab466642d9e9b05a7cb65f87812c4d77"
       ;;
     Darwin:arm64|Darwin:aarch64)
       asset="goose-to-wasm-${GOOSEW_VERSION}-macos-arm64.tar.gz"
-      [[ "$GOOSEW_VERSION" == "v2026.6-24" ]] && sha="348687c3068623c759d2a571d9ddc003658d80d0e01acc61fc845ef61506035e"
+      [[ "$GOOSEW_VERSION" == "v2026.6-25" ]] && sha="d4ee83678967c5e7ed58597e8f1ca238966778c588dc7e6411cec78636e6e991"
       ;;
     Darwin:x86_64)
       asset="goose-to-wasm-${GOOSEW_VERSION}-macos-x64.tar.gz"
-      [[ "$GOOSEW_VERSION" == "v2026.6-24" ]] && sha="77f7cf5b2896fbdf0416dea76734689021f260ab179464344ea4f16722a5a377"
+      [[ "$GOOSEW_VERSION" == "v2026.6-25" ]] && sha="785acec156a90a0360a27957760529909150327016b3f6cc050b06d6513a44f1"
       ;;
     *)
       echo "build.sh: unsupported platform for prebuilt goosew: $os/$arch (set GOOSEW_BIN)" >&2
@@ -200,15 +200,15 @@ resolve_wtime_aot() {
   case "$os:$arch" in
     Linux:x86_64|Linux:amd64)
       asset="wtime-aot-${WTIME_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
-      [[ "$WTIME_VERSION" == "v0.18.48" ]] && sha="b04d8a053ab6a18cbed4049c69792f535a6c6da3633d1044148a8b2d0275e9df"
+      [[ "$WTIME_VERSION" == "v0.18.52" ]] && sha="6c2a5669b9160bdf1ce2d47b8738cf2a0e42525a3524289a272e729ba62fcd28"
       ;;
     Linux:aarch64|Linux:arm64)
       asset="wtime-aot-${WTIME_VERSION}-aarch64-unknown-linux-gnu.tar.gz"
-      [[ "$WTIME_VERSION" == "v0.18.48" ]] && sha="e00b62cea62c5476d9d4c92703dd039100631c27ae3072068d2f1a0d510e0653"
+      [[ "$WTIME_VERSION" == "v0.18.52" ]] && sha="06b29c2896be24942432ea159b652443cfd1c1ae6a11be5f896289de9198c170"
       ;;
     Darwin:arm64|Darwin:aarch64)
       asset="wtime-aot-${WTIME_VERSION}-aarch64-apple-darwin.tar.gz"
-      [[ "$WTIME_VERSION" == "v0.18.48" ]] && sha="26247231d3f970c4fc9e4a268bbe941e8b2255d97681377dc8a39c0d650707ac"
+      [[ "$WTIME_VERSION" == "v0.18.52" ]] && sha="7227fb3e1c4777cef00d1b771c3d269af89c5e15f0cc204a0cf6bea4e9866228"
       ;;
     *)
       echo "build.sh: unsupported platform for prebuilt wtime-aot: $os/$arch (set WTIME_AOT_BIN)" >&2
