@@ -49,9 +49,7 @@ fn w_function_entry(b: u8[>..]&, table: i64, value: i64, slot: i64, key: i64, fl
     let at = slot * PROP_ENTRY_SIZE;
     w_local_get(b, table); w_i64_const(b, TAG_STR | key); w_i64_store(b, at);
     w_local_get(b, table); w_local_get(b, value); w_i64_store(b, at + 8);
-    w_local_get(b, table); w_i64_const(b, JS_UNDEF); w_i64_store(b, at + 16);
-    w_local_get(b, table); w_i64_const(b, JS_UNDEF); w_i64_store(b, at + 24);
-    w_local_get(b, table); w_i32_const(b, flags); w_i32_store(b, at + 32);
+    w_local_get(b, table); w_i64_const(b, flags); w_i64_store(b, at + PROP_FLAGS);
 }
 
 fn emit_lazy_functions(wm: WasmModule&, rt: RtPlan&, m: Model&) {
@@ -266,6 +264,6 @@ fn emit_named_intrinsic(wm: WasmModule&, rt: RtPlan&) {
         w_local_get(b, 3); w_i32_const(b, OF_LAZY_FN | OF_NO_CTOR | OF_INTRINSIC); w_i32_store(b, 20);
     }
     w_local_get(b, 0); w_local_get(b, 3); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b); w_i64_store(b, 8);
-    w_local_get(b, 0); w_local_get(b, 0); w_i32_load(b, 32); w_i32_const(b, ~PDF_LAZY); w_i32_and(b); w_i32_store(b, 32);
+    w_local_get(b, 0); w_local_get(b, 0); w_i32_load(b, PROP_FLAGS); w_i32_const(b, ~PDF_LAZY); w_i32_and(b); w_i32_store(b, PROP_FLAGS);
     wm_set_func_body(wm, rt.fn_lazy_method, 3, 0, 0, b[..]);
 }

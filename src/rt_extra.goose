@@ -505,7 +505,7 @@ fn emit_json_keys(wm: WasmModule&, rt: const RtPlan&) {
         w_local_get(b, 4); w_local_set(b, 5);
         w_block(b, WT_VOID); w_loop(b, WT_VOID);
             w_local_get(b, 3); w_i32_eqz(b); w_br_if(b, 1);
-            w_local_get(b, 2); w_i32_load(b, 32); w_i32_const(b, PDF_DEFAULT); w_i32_ne(b); w_br_if(b, 2);
+            w_local_get(b, 2); w_i32_load(b, PROP_FLAGS); w_i32_const(b, PDF_DEFAULT); w_i32_ne(b); w_br_if(b, 2);
             w_local_get(b, 2); w_i64_load(b, 0); w_local_set(b, 6);
             w_has_tag_local(b, 6, TAG_STR); w_i32_eqz(b); w_br_if(b, 2);
             w_local_get(b, 6); w_i32_wrap_i64(b); w_i32_load(b, 0);
@@ -731,8 +731,7 @@ fn emit_json_plain(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                             w_local_get(b, 3); w_i32_load(b, 8); w_local_set(b, 12); big_step(b, 3, 8);
                             w_local_get(b, 6); w_i64_load(b, 0); w_local_set(b, 14); big_step(b, 6, 8);
                         w_else(b);
-                            w_local_get(b, 6); w_i32_load(b, 32); w_i32_const(b, PDF_DEFAULT); w_i32_ne(b);
-                            w_local_get(b, 6); w_i32_load(b, PROP_ARG_CELL); w_i32_or(b);
+                            w_local_get(b, 6); w_i32_load(b, PROP_FLAGS); w_i32_const(b, PDF_DEFAULT); w_i32_ne(b);
                             w_if(b, WT_VOID); w_i64_const(b, 0); w_return(b); w_end(b);
                             w_local_get(b, 6); w_i64_load(b, 0); w_local_set(b, 15);
                             w_has_tag_local(b, 15, TAG_STR); w_i32_eqz(b);
@@ -1658,7 +1657,7 @@ fn emit_json_walk(wm: WasmModule&, rt: RtPlan&, m: Model&, revive: bool) {
                 // earlier callback has made this property non-configurable.
                 w_local_get(b, 10); w_i32_wrap_i64(b); w_local_get(b, 13); w_call(b, rt.fn_prop_find_own); w_local_tee(b, 3);
                 w_if(b, WT_VOID);
-                    w_local_get(b, 3); w_i32_load(b, 32); w_i32_const(b, PDF_CONFIG); w_i32_and(b); w_i32_eqz(b); w_br_if(b, 1);
+                    w_local_get(b, 3); w_i32_load(b, PROP_FLAGS); w_i32_const(b, PDF_CONFIG); w_i32_and(b); w_i32_eqz(b); w_br_if(b, 1);
                 w_end(b);
             }
             w_local_get(b, 14); w_i64_const(b, JS_UNDEF); w_i64_eq(b);

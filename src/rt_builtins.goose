@@ -604,7 +604,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 3); w_i32_const(b, OF_LAZY_FN | OF_NO_CTOR | OF_NO_EXT | OF_FROZEN | OF_SEALED); w_i32_store(b, 20);
     for atom in 2 {
         w_local_get(b, 3); w_push_static_str_atom(b, wm, rt, m, if atom == 0 { ATOM_NAME } else { ATOM_LENGTH });
-        w_call(b, rt.fn_prop_find_own); w_i32_const(b, 0); w_i32_store(b, 32);
+        w_call(b, rt.fn_prop_find_own); w_i32_const(b, 0); w_i32_store(b, PROP_FLAGS);
     }
     for i in 2 {
         for j in 2 {
@@ -1542,17 +1542,6 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                                     w_i32_const(b, OF_INTRINSIC); w_i32_or(b); w_i32_store(b, 20);
                                 w_end(b);
                             w_end(b);
-                            w_local_get(b, 1); w_i32_load(b, 32); w_i32_const(b, PDF_ACCESSOR); w_i32_and(b);
-                            w_if(b, WT_VOID);
-                                w_local_get(b, 1); w_i64_load(b, 16); w_i64_const(b, 48); w_i64_shr_s(b);
-                                w_i64_const(b, TAG_OBJ >> 48); w_i64_sub(b);
-                                w_i64_const(b, (TAG_FN - TAG_OBJ) >> 48); w_i64_le_u(b);
-                                w_if(b, WT_VOID);
-                                    w_local_get(b, 1); w_i32_load(b, 16); w_local_tee(b, 3);
-                                    w_local_get(b, 3); w_i32_load(b, 20);
-                                    w_i32_const(b, OF_INTRINSIC); w_i32_or(b); w_i32_store(b, 20);
-                                w_end(b);
-                            w_end(b);
                             w_local_get(b, 1); w_i32_const(b, PROP_ENTRY_SIZE); w_i32_add(b); w_local_set(b, 1);
                             w_local_get(b, 2); w_i32_const(b, 1); w_i32_sub(b); w_local_set(b, 2);
                             w_br(b, 0);
@@ -1566,8 +1555,8 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_global_get(b, rt.g_global_obj); w_i32_load(b, 12); w_local_set(b, 2);
             w_block(b, WT_VOID); w_loop(b, WT_VOID);
                 w_local_get(b, 2); w_i32_eqz(b); w_br_if(b, 1);
-                w_local_get(b, 1); w_local_get(b, 1); w_i32_load(b, 32);
-                w_i32_const(b, PDF_INTRINSIC); w_i32_or(b); w_i32_store(b, 32);
+                w_local_get(b, 1); w_local_get(b, 1); w_i32_load(b, PROP_FLAGS);
+                w_i32_const(b, PDF_INTRINSIC); w_i32_or(b); w_i32_store(b, PROP_FLAGS);
                 w_local_get(b, 1); w_i64_load(b, 8); w_i64_const(b, 48); w_i64_shr_s(b);
                 w_i64_const(b, TAG_OBJ >> 48); w_i64_sub(b);
                 w_i64_const(b, (TAG_FN - TAG_OBJ) >> 48); w_i64_le_u(b);
@@ -1841,12 +1830,12 @@ fn w_apply_descriptor(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 w_call(b, rt.fn_prop_get); w_local_set(b, 18 + i);
                 w_local_get(b, 6);
                 w_if(b, WT_VOID);
-                    w_local_get(b, 10); w_i64_load(b, 16 + 8 * i); w_local_get(b, 18 + i); w_i64_ne(b);
+                    w_load_accessor(b, 10, i); w_local_get(b, 18 + i); w_i64_ne(b);
                     w_if(b, WT_VOID); w_reject_define(b, wm, rt, m); w_end(b);
                 w_end(b);
             w_else(b);
                 w_local_get(b, 7);
-                w_if(b, WT_I64); w_local_get(b, 10); w_i64_load(b, 16 + 8 * i); w_else(b); w_i64_const(b, JS_UNDEF); w_end(b);
+                w_if(b, WT_I64); w_load_accessor(b, 10, i); w_else(b); w_i64_const(b, JS_UNDEF); w_end(b);
                 w_local_set(b, 18 + i);
             w_end(b);
         }
@@ -3215,8 +3204,8 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&, explain: bool) 
             w_block(b, WT_VOID); w_loop(b, WT_VOID);
                 w_local_get(b, 5); w_local_get(b, 8); w_i32_ge_u(b); w_br_if(b, 1);
                 w_local_get(b, 10); w_local_get(b, 5); w_i32_const(b, PROP_ENTRY_SIZE); w_i32_mul(b); w_i32_add(b);
-                w_local_tee(b, 13); w_i32_load(b, 32); w_i32_const(b, PDF_DELETED); w_i32_and(b); w_i32_eqz(b);
-                w_local_get(b, 13); w_i32_load(b, 32); w_i32_const(b, PDF_ENUM); w_i32_and(b); w_i32_const(b, 0); w_i32_ne(b);
+                w_local_tee(b, 13); w_i32_load(b, PROP_FLAGS); w_i32_const(b, PDF_DELETED); w_i32_and(b); w_i32_eqz(b);
+                w_local_get(b, 13); w_i32_load(b, PROP_FLAGS); w_i32_const(b, PDF_ENUM); w_i32_and(b); w_i32_const(b, 0); w_i32_ne(b);
                 w_i32_and(b);
                 w_if(b, WT_VOID);
                     w_local_get(b, 13); w_i64_load(b, 0); w_local_set(b, 20);
@@ -3620,7 +3609,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&, explain: bool) 
             w_call(b, rt.fn_throw_err);
         w_end(b);
         w_local_get(b, 10);
-        w_if(b, WT_I32); w_local_get(b, 10); w_i32_load(b, 32); w_else(b); w_i32_const(b, 0); w_end(b);
+        w_if(b, WT_I32); w_local_get(b, 10); w_i32_load(b, PROP_FLAGS); w_else(b); w_i32_const(b, 0); w_end(b);
         w_local_set(b, 13);
         w_apply_descriptor(b, wm, rt, m);
         w_has_tag_local(b, 15, TAG_ARR);
@@ -3829,11 +3818,11 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&, explain: bool) 
             w_local_get(b, 9); w_i64_load(b, 8); w_call(b, rt.fn_check_tdz); w_drop(b);
         }
         w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_local_tee(b, 19); w_i32_wrap_i64(b); w_local_set(b, 10);
-        w_local_get(b, 9); w_i32_load(b, 32); w_local_set(b, 12);
+        w_local_get(b, 9); w_i32_load(b, PROP_FLAGS); w_local_set(b, 12);
         w_local_get(b, 12); w_i32_const(b, PDF_ACCESSOR); w_i32_and(b);
         w_if(b, WT_VOID);
-            w_local_get(b, 10); w_push_static_str(b, wm, rt, m, "get"); w_local_get(b, 9); w_i64_load(b, 16); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
-            w_local_get(b, 10); w_push_static_str(b, wm, rt, m, "set"); w_local_get(b, 9); w_i64_load(b, 24); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
+            w_local_get(b, 10); w_push_static_str(b, wm, rt, m, "get"); w_load_accessor(b, 9, 0); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
+            w_local_get(b, 10); w_push_static_str(b, wm, rt, m, "set"); w_load_accessor(b, 9, 1); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
         w_else(b);
             w_local_get(b, 10); w_push_static_str_atom(b, wm, rt, m, ATOM_VALUE); w_local_get(b, 9); w_i64_load(b, 8); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
             w_local_get(b, 10); w_push_static_str(b, wm, rt, m, "writable"); w_local_get(b, 12); w_i32_const(b, PDF_WRITABLE); w_i32_and(b); w_if(b, WT_I64); w_i64_const(b, JS_TRUE); w_else(b); w_i64_const(b, JS_FALSE); w_end(b); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
@@ -3970,7 +3959,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&, explain: bool) 
             w_block(b, WT_VOID); w_loop(b, WT_VOID);
                 w_local_get(b, 5); w_local_get(b, 8); w_i32_ge_u(b); w_br_if(b, 1);
                 w_local_get(b, 9); w_i32_load(b, 8); w_local_get(b, 5); w_i32_const(b, PROP_ENTRY_SIZE); w_i32_mul(b); w_i32_add(b); w_local_tee(b, 10);
-                w_i32_load(b, 32); w_i32_const(b, PDF_DELETED); w_i32_and(b); w_i32_eqz(b);
+                w_i32_load(b, PROP_FLAGS); w_i32_const(b, PDF_DELETED); w_i32_and(b); w_i32_eqz(b);
                 w_if(b, WT_VOID);
                     w_local_get(b, 10); w_i64_load(b, 0); w_local_set(b, 18);
                     w_has_tag_local(b, 18, TAG_STR); w_local_get(b, 12); w_i32_eq(b);
@@ -4007,7 +3996,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&, explain: bool) 
                 w_local_get(b, 5); w_local_get(b, 8); w_i32_ge_u(b); w_br_if(b, 1);
                 w_local_get(b, 9); w_i32_load(b, 8); w_local_get(b, 5); w_i32_const(b, PROP_ENTRY_SIZE); w_i32_mul(b); w_i32_add(b); w_local_tee(b, 10);
                 w_refresh_legacy_value(b, rt, 10, 9);
-                w_local_get(b, 10); w_i32_load(b, 32); w_i32_const(b, ~(PDF_CONFIG | PDF_CALLER | PDF_ARGUMENTS)); w_i32_and(b); w_i32_store(b, 32);
+                w_local_get(b, 10); w_i32_load(b, PROP_FLAGS); w_i32_const(b, ~(PDF_CONFIG | PDF_CALLER | PDF_ARGUMENTS)); w_i32_and(b); w_i32_store(b, PROP_FLAGS);
                 w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5); w_br(b, 0);
             w_end(b); w_end(b);
         w_end(b);
@@ -4024,7 +4013,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&, explain: bool) 
         w_i32_const(b, 0); w_local_set(b, 5);
         w_block(b, WT_VOID); w_loop(b, WT_VOID);
             w_local_get(b, 5); w_local_get(b, 8); w_i32_ge_u(b); w_br_if(b, 1);
-            w_local_get(b, 9); w_i32_load(b, 8); w_local_get(b, 5); w_i32_const(b, PROP_ENTRY_SIZE); w_i32_mul(b); w_i32_add(b); w_i32_load(b, 32); w_local_tee(b, 12);
+            w_local_get(b, 9); w_i32_load(b, 8); w_local_get(b, 5); w_i32_const(b, PROP_ENTRY_SIZE); w_i32_mul(b); w_i32_add(b); w_i32_load(b, PROP_FLAGS); w_local_tee(b, 12);
             w_i32_const(b, PDF_DELETED); w_i32_and(b); w_i32_eqz(b);
             w_local_get(b, 12); w_i32_const(b, PDF_CONFIG); w_i32_and(b); w_i32_const(b, 0); w_i32_ne(b); w_i32_and(b);
             w_if(b, WT_VOID); w_i64_const(b, JS_FALSE); w_return(b); w_end(b);
@@ -4043,7 +4032,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&, explain: bool) 
         w_i32_const(b, 0); w_local_set(b, 5);
         w_block(b, WT_VOID); w_loop(b, WT_VOID);
             w_local_get(b, 5); w_local_get(b, 8); w_i32_ge_u(b); w_br_if(b, 1);
-            w_local_get(b, 9); w_i32_load(b, 8); w_local_get(b, 5); w_i32_const(b, PROP_ENTRY_SIZE); w_i32_mul(b); w_i32_add(b); w_i32_load(b, 32); w_local_tee(b, 12);
+            w_local_get(b, 9); w_i32_load(b, 8); w_local_get(b, 5); w_i32_const(b, PROP_ENTRY_SIZE); w_i32_mul(b); w_i32_add(b); w_i32_load(b, PROP_FLAGS); w_local_tee(b, 12);
             w_i32_const(b, PDF_DELETED); w_i32_and(b); w_i32_eqz(b);
             w_if(b, WT_VOID);
                 w_local_get(b, 12); w_i32_const(b, PDF_CONFIG); w_i32_and(b);
@@ -4195,9 +4184,8 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&, explain: bool) 
                 w_local_get(b, 5); w_local_get(b, 8); w_i32_ge_u(b); w_br_if(b, 1);
                 w_local_get(b, 9); w_i32_load(b, 8); w_local_get(b, 5); w_i32_const(b, PROP_ENTRY_SIZE); w_i32_mul(b); w_i32_add(b); w_local_tee(b, 10);
                 w_refresh_argument(b, 10);
-                w_local_get(b, 10); w_i32_const(b, 0); w_i32_store(b, PROP_ARG_CELL);
                 w_refresh_legacy_value(b, rt, 10, 9);
-                w_local_get(b, 10); w_i32_load(b, 32); w_i32_const(b, ~(PDF_CONFIG | PDF_CALLER | PDF_ARGUMENTS | PDF_WRITABLE)); w_i32_and(b); w_i32_store(b, 32);
+                w_local_get(b, 10); w_i32_load(b, PROP_FLAGS); w_i32_const(b, ~(PDF_CONFIG | PDF_CALLER | PDF_ARGUMENTS | PDF_WRITABLE | PDF_MAPPED)); w_i32_and(b); w_i32_store(b, PROP_FLAGS);
                 w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 5); w_br(b, 0);
             w_end(b); w_end(b);
         w_end(b);
@@ -5660,7 +5648,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&, explain: bool) 
             w_local_get(b, 8); w_i32_eqz(b); w_br_if(b, 1);
             w_local_get(b, 10); w_i64_load(b, 0); w_local_set(b, 18);
             w_has_tag_local(b, 18, TAG_SYM); w_private_key(b, 18); w_i32_eqz(b); w_i32_and(b);
-            w_local_get(b, 10); w_i32_load(b, 32); w_i32_const(b, PDF_DELETED); w_i32_and(b); w_i32_eqz(b); w_i32_and(b);
+            w_local_get(b, 10); w_i32_load(b, PROP_FLAGS); w_i32_const(b, PDF_DELETED); w_i32_and(b); w_i32_eqz(b); w_i32_and(b);
             w_if(b, WT_VOID);
                 w_local_get(b, 19); w_local_get(b, 18); w_call(b, rt.fn_arr_push); w_drop(b);
             w_end(b);

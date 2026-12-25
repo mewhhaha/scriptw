@@ -2805,6 +2805,39 @@ print(c.onlyHere);
         False,
     ),
     (
+        "property_entry_halves_and_mapped_cells",
+        r"""
+const D=(o,k)=>{const d=Object.getOwnPropertyDescriptor(o,k);if(!d)return "none";return ["value" in d?"v="+String(typeof d.value=="function"?d.value.name:d.value):"g="+(d.get&&d.get.name)+" s="+(d.set&&d.set.name),d.writable,d.enumerable,d.configurable].join(" ")};
+const o={};let log=[];
+Object.defineProperty(o,"a",{set:function S(v){log.push("S"+v)},configurable:true});print(D(o,"a"),o.a);o.a=3;
+Object.defineProperty(o,"a",{get:function G(){return 7}});print(D(o,"a"),o.a);o.a=4;
+Object.defineProperty(o,"a",{set:undefined});print(D(o,"a"));try{(function(){"use strict";o.a=5})()}catch(e){print(e.name)}
+Object.defineProperty(o,"a",{value:9});print(D(o,"a"),o.a);
+Object.defineProperty(o,"a",{get:undefined});print(D(o,"a"),o.a);
+Object.defineProperty(o,"a",{set:new Proxy(function P(v){log.push("P"+v)},{})});o.a=6;print(typeof Object.getOwnPropertyDescriptor(o,"a").set);
+Object.defineProperty(o,"a",{value:1,writable:true});o.a=2;print(o.a,log.join());
+class C{#x=1;get #p(){return this.#x}set #p(v){this.#x=v*2}get q(){return this.#p}set q(v){this.#p=v} static set only(v){log.push("O"+v)}}
+const c=new C;c.q=4;print(c.q,D(C.prototype,"q"),D(C,"only"));C.only=1;
+const l={get z(){return 1},z:5,get y(){return 2},set y(v){log.push("y"+v)}};l.y=3;print(D(l,"z"),D(l,"y"),JSON.stringify(l));
+function m(a,b,c){arguments[0]=10;b=20;const r=[a,arguments[1]];
+Object.defineProperty(arguments,"0",{writable:false});a=11;r.push(arguments[0]);
+Object.defineProperty(arguments,"1",{get(){return "G"},configurable:true});b=5;r.push(arguments[1],b);
+Object.defineProperty(arguments,"1",{value:"D",writable:true});b=6;r.push(arguments[1]);arguments[1]=8;r.push(b);
+Object.defineProperty(arguments,"2",{value:33});r.push(c);c=34;r.push(arguments[2],D(arguments,"2"),JSON.stringify(arguments));
+Object.defineProperty(arguments,"2",{enumerable:false});c=35;r.push(arguments[2]);delete arguments[2];c=1;r.push(arguments[2]);arguments[2]=4;r.push(c);return r}
+print(m(1,2,3).join());
+function f2(a){Object.freeze(arguments);a=2;return arguments[0]+D(arguments,"0")}print(f2(1));
+function f3(a){Object.seal(arguments);a=2;return arguments[0]+D(arguments,"0")}print(f3(1));
+const big={};for(let i=0;i<100;i++)Object.defineProperty(big,"k"+i,i%3?{value:i,enumerable:true}:{get(){return -i},set(v){log.push(i+v)},enumerable:true});big.k33=.5;print(JSON.stringify(big).length,big.k33,Object.freeze(big)&&Object.isFrozen(big));big.k36=1;
+print(D(Object.prototype,"__proto__"),D(Map.prototype,"size"),D(Array,Symbol.species),D(RegExp.prototype,"flags"));
+class S2 extends Array{static get [Symbol.species](){return Array}}print(new S2(1,2).map(x=>x) instanceof S2);
+print(log.join());
+Object.defineProperty(globalThis,"gg",{get(){return 5},set(v){log.push("gg")},configurable:true});gg=1;print(gg,log.length);
+print(o.__lookupSetter__("a"),c.__lookupSetter__("q").name,Object.assign({},l).y,{...l}.z);
+""",
+        False,
+    ),
+    (
         "record_json_layout_and_live_hooks",
         r"""
 const inner = {v:3};

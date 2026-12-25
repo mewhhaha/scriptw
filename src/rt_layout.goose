@@ -196,14 +196,17 @@ const OF_BOUND: i64 = 16;
 const OF_NO_CTOR: i64 = 32;
 const OF_PROXY_REVOKED: i64 = 64;
 
-// Property descriptor flags at entry offset 32 (40-byte entries).
-// +36 is zero except for mapped argument properties, which share a
-// parameter cell until deletion, accessor conversion or loss of writability.
-const PROP_ARG_CELL: i64 = 36;
+// A property entry is 24 bytes: key +0, value or getter +8, flags +16.
+// The word at +20 is the setter of an accessor (zero when absent), or the
+// parameter cell of a mapped argument property (PDF_MAPPED). The mapping
+// lasts until deletion, accessor conversion or loss of writability.
+const PROP_FLAGS: i64 = 16;
+const PROP_SETTER: i64 = 20;
+const PROP_ARG_CELL: i64 = 20;
 // At 32 slots, append an open-addressed index after the ordered entries.
 // Two four-byte buckets per slot keep the load factor at or below 1/2.
 const PROP_INDEX_MIN: i64 = 32;
-const PROP_ENTRY_SIZE: i64 = 40;
+const PROP_ENTRY_SIZE: i64 = 24;
 // OF_RECORD points at a key snapshot via +24. Literals share static
 // snapshots. Parsed objects store theirs after the inline values in
 // the same allocation. The count at +12 tracks initialized fields.
@@ -220,6 +223,8 @@ const PDF_ARGUMENTS: i64 = 128;
 const PDF_INTRINSIC: i64 = 256;
 // The value holds a method record and its realm until the first lookup.
 const PDF_LAZY: i64 = 512;
+// The entry shares the cell at PROP_ARG_CELL with a variable.
+const PDF_MAPPED: i64 = 1024;
 const ACTIVE_FRAME_SIZE: i64 = 48;
 const PDF_DEFAULT: i64 = 7; // writable | enumerable | configurable
 
@@ -2031,7 +2036,7 @@ fn w_touch_intrinsic(b: u8[>..]&, rt: const RtPlan&, obj: i64) {
 fn w_touch_intrinsic_entry(b: u8[>..]&, rt: const RtPlan&, obj: i64, entry: i64) {
     if rt.g_intrinsic_dirty >= 0 {
         w_local_get(b, obj); w_i32_load(b, 20); w_i32_const(b, OF_INTRINSIC); w_i32_and(b);
-        w_local_get(b, entry); w_i32_load(b, 32); w_i32_const(b, PDF_INTRINSIC); w_i32_and(b);
+        w_local_get(b, entry); w_i32_load(b, PROP_FLAGS); w_i32_const(b, PDF_INTRINSIC); w_i32_and(b);
         w_i32_or(b);
         w_if(b, WT_VOID); w_i32_const(b, 1); w_global_set(b, rt.g_intrinsic_dirty); w_end(b);
     }

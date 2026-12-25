@@ -262,14 +262,14 @@ fn emit_set_cache(wm: WasmModule&, rt: const RtPlan&) {
 fn emit_method_cache(wm: WasmModule&, rt: const RtPlan&) {
     var b: u8[>..] = [];
     // 3 object, 4 entry, 5 shape
-    let special = PDF_ACCESSOR | PDF_DELETED | PDF_ARGUMENTS | PDF_CALLER | PDF_LAZY;
+    let special = PDF_ACCESSOR | PDF_DELETED | PDF_ARGUMENTS | PDF_CALLER | PDF_LAZY | PDF_MAPPED;
     w_block(b, WT_VOID);
         w_has_tag_local(b, 0, TAG_OBJ); w_i32_eqz(b); w_br_if(b, 0);
         w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 3); w_i64_load(b, 20);
         w_local_get(b, 2); w_i64_load(b, 0); w_i64_const(b, OF_RECORD); w_i64_or(b); w_i64_ne(b); w_br_if(b, 0);
         w_local_get(b, 3); w_i32_load(b, 4); w_local_get(b, 2); w_i32_load(b, 16); w_i32_ne(b);
         w_local_get(b, 2); w_i32_load(b, 20); w_i32_const(b, rt.shape_state); w_i32_load(b, 4); w_i32_ne(b); w_i32_or(b); w_br_if(b, 0);
-        w_local_get(b, 2); w_i32_load(b, 8); w_local_tee(b, 4); w_i32_load(b, 32); w_i32_const(b, special); w_i32_and(b); w_br_if(b, 0);
+        w_local_get(b, 2); w_i32_load(b, 8); w_local_tee(b, 4); w_i32_load(b, PROP_FLAGS); w_i32_const(b, special); w_i32_and(b); w_br_if(b, 0);
         w_local_get(b, 4); w_i64_load(b, 8); w_return(b);
     w_end(b);
     w_local_get(b, 0); w_local_get(b, 1); w_local_get(b, 2); w_return_call(b, rt.fn_method_miss);
@@ -284,8 +284,7 @@ fn emit_method_cache(wm: WasmModule&, rt: const RtPlan&) {
         w_local_get(b, 3); w_local_get(b, 1); w_call(b, rt.fn_record_slot); w_br_if(b, 0);
         w_local_get(b, 3); w_i32_load(b, 4); w_local_get(b, 1); w_call(b, rt.fn_chain_lookup); w_local_tee(b, 4);
         w_i32_const(b, 1); w_i32_le_u(b); w_br_if(b, 0);
-        w_local_get(b, 4); w_i32_load(b, 32); w_i32_const(b, special); w_i32_and(b);
-        w_local_get(b, 4); w_i32_load(b, PROP_ARG_CELL); w_i32_or(b); w_br_if(b, 0);
+        w_local_get(b, 4); w_i32_load(b, PROP_FLAGS); w_i32_const(b, special); w_i32_and(b); w_br_if(b, 0);
         w_local_get(b, 2); w_expected_shape(b, 5); w_i64_store(b, 0);
         w_local_get(b, 2); w_local_get(b, 4); w_i32_store(b, 8);
         w_local_get(b, 2); w_local_get(b, 3); w_i32_load(b, 4); w_i32_store(b, 16);

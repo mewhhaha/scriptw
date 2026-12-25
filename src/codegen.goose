@@ -252,7 +252,7 @@ fn cg_global_read(b: u8[>..]&, rt: const RtPlan&, key: i64, cache: i64, entry: i
             w_global_get(b, rt.g_global_obj); w_i32_load(b, 8);
             w_global_get(b, cache); w_i32_const(b, PROP_ENTRY_SIZE); w_i32_mul(b); w_i32_add(b);
             w_local_tee(b, entry); w_i64_load(b, 0); w_i64_const(b, key); w_i64_eq(b);
-            w_local_get(b, entry); w_i32_load(b, 32); w_i32_const(b, PDF_DELETED | PDF_ACCESSOR | PDF_LAZY); w_i32_and(b); w_i32_eqz(b);
+            w_local_get(b, entry); w_i32_load(b, PROP_FLAGS); w_i32_const(b, PDF_DELETED | PDF_ACCESSOR | PDF_LAZY); w_i32_and(b); w_i32_eqz(b);
             w_i32_and(b);
             w_if(b, WT_VOID);
                 w_local_get(b, entry); w_i64_load(b, 8); w_br(b, 2);
@@ -261,7 +261,7 @@ fn cg_global_read(b: u8[>..]&, rt: const RtPlan&, key: i64, cache: i64, entry: i
         w_global_get(b, rt.g_global_obj); w_i64_const(b, key);
         w_call(b, rt.fn_prop_find_own); w_local_tee(b, entry);
         w_if(b, WT_VOID);
-            w_local_get(b, entry); w_i32_load(b, 32); w_i32_const(b, PDF_ACCESSOR); w_i32_and(b); w_i32_eqz(b);
+            w_local_get(b, entry); w_i32_load(b, PROP_FLAGS); w_i32_const(b, PDF_ACCESSOR); w_i32_and(b); w_i32_eqz(b);
             w_if(b, WT_VOID);
                 w_local_get(b, entry); w_global_get(b, rt.g_global_obj); w_i32_load(b, 8); w_i32_sub(b);
                 w_i32_const(b, PROP_ENTRY_SIZE); w_i32_div_u(b); w_global_set(b, cache);
@@ -5770,8 +5770,8 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_global_get(b, rt.g_global_obj); w_push_static_str_atom(b, wm, rt, m, op.a);
                 w_call(b, rt.fn_prop_find_own); w_local_tee(b, S0);
                 w_if(b, WT_VOID);
-                    w_local_get(b, S0); w_local_get(b, S0); w_i32_load(b, 32);
-                    w_i32_const(b, PDF_INTRINSIC); w_i32_or(b); w_i32_store(b, 32);
+                    w_local_get(b, S0); w_local_get(b, S0); w_i32_load(b, PROP_FLAGS);
+                    w_i32_const(b, PDF_INTRINSIC); w_i32_or(b); w_i32_store(b, PROP_FLAGS);
                 w_end(b);
             }
         } else if c == IR_GLOBAL_DECL {
@@ -5872,8 +5872,9 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_if(b, WT_VOID);
                 w_local_get(b, T0); w_i32_wrap_i64(b);
                 w_f64_const(b, op.a as! f64); w_call(b, rt.fn_num_to_str);
-                w_call(b, rt.fn_prop_find_own);
+                w_call(b, rt.fn_prop_find_own); w_local_tee(b, S0);
                 w_local_get(b, js_loc_base + op.b); w_i32_wrap_i64(b); w_i32_store(b, PROP_ARG_CELL);
+                w_mark_mapped(b, S0);
             w_end(b);
         } else if c == IR_ARGUMENTS_OBJ {
             // Arguments exotic object: TAG_OBJ with kind=OK_ARGS (not an Array!) + indexed props + length.
@@ -6468,7 +6469,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                     w_local_get(b, T0); w_i32_wrap_i64(b); w_i32_load(b, 0);
                     w_i32_const(b, OK_BATCH); w_i32_ne(b); w_br_if(b, 0);
                     w_global_get(b, rt.g_arr_proto); w_i32_load(b, 8); w_global_get(b, rt.g_push_offset); w_i32_add(b);
-                    w_local_tee(b, S0); w_i32_load(b, 32); w_i32_const(b, PDF_ACCESSOR | PDF_DELETED); w_i32_and(b); w_br_if(b, 0);
+                    w_local_tee(b, S0); w_i32_load(b, PROP_FLAGS); w_i32_const(b, PDF_ACCESSOR | PDF_DELETED); w_i32_and(b); w_br_if(b, 0);
                     w_local_get(b, S0); w_i64_load(b, 8); w_br(b, 1);
                 w_end(b);
                     w_local_get(b, T0); w_call(b, rt.fn_get_push);
@@ -6626,7 +6627,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             if op.b == 1 {
                 w_local_get(b, T0); w_i32_wrap_i64(b); w_local_get(b, T1); w_call(b, rt.fn_prop_find_own); w_local_tee(b, S2);
                 w_if(b, WT_VOID);
-                    w_local_get(b, S2); w_i32_load(b, 32); w_i32_const(b, PDF_CONFIG); w_i32_and(b); w_i32_eqz(b);
+                    w_local_get(b, S2); w_i32_load(b, PROP_FLAGS); w_i32_const(b, PDF_CONFIG); w_i32_and(b); w_i32_eqz(b);
                     w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Cannot redefine method"); w_end(b);
                 w_end(b);
             }
@@ -6662,26 +6663,22 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_local_set(b, S2);
             w_end(b);
             if op.b == 2 {
-                w_local_get(b, S2); w_i64_load(b, if op.a == 0 { 16 } else { 24 }); cg_primitive(b, rt, JS_UNDEF); w_i64_ne(b);
+                w_local_get(b, S2);
+                if op.a == 0 { w_i64_load(b, 8); cg_primitive(b, rt, JS_UNDEF); w_i64_ne(b); } else { w_i32_load(b, PROP_SETTER); }
                 w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Duplicate private accessor"); w_end(b);
             }
             if op.b != 2 {
-                w_local_get(b, S2); w_i32_load(b, 32); w_i32_const(b, PDF_CONFIG); w_i32_and(b); w_i32_eqz(b);
+                w_local_get(b, S2); w_i32_load(b, PROP_FLAGS); w_i32_const(b, PDF_CONFIG); w_i32_and(b); w_i32_eqz(b);
                 w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Cannot redefine accessor"); w_end(b);
-                w_local_get(b, S2); w_i32_load(b, 32); w_i32_const(b, PDF_ACCESSOR); w_i32_and(b); w_i32_eqz(b);
+                w_local_get(b, S2); w_i32_load(b, PROP_FLAGS); w_i32_const(b, PDF_ACCESSOR); w_i32_and(b); w_i32_eqz(b);
                 w_if(b, WT_VOID);
-                    for i in 3 { w_local_get(b, S2); cg_primitive(b, rt, JS_UNDEF); w_i64_store(b, 8 + 8*i); }
+                    w_local_get(b, S2); cg_primitive(b, rt, JS_UNDEF); w_i64_store(b, 8);
+                    w_local_get(b, S2); w_i32_const(b, 0); w_i32_store(b, PROP_SETTER);
                 w_end(b);
-                w_local_get(b, S2); w_i32_const(b, if op.b == 1 { PDF_ACCESSOR | PDF_CONFIG } else { PDF_ACCESSOR | PDF_ENUM | PDF_CONFIG }); w_i32_store(b, 32);
+                w_local_get(b, S2); w_i32_const(b, if op.b == 1 { PDF_ACCESSOR | PDF_CONFIG } else { PDF_ACCESSOR | PDF_ENUM | PDF_CONFIG }); w_i32_store(b, PROP_FLAGS);
             }
-            // Store getter (offset 16) or setter (offset 24).
-            w_local_get(b, S2);
-            w_local_get(b, T2);
-            if op.a == 0 {
-                w_i64_store(b, 16);
-            } else {
-                w_i64_store(b, 24);
-            }
+            if op.a == 0 { w_local_get(b, S2); w_local_get(b, T2); w_i64_store(b, 8); }
+            else { w_store_setter(b, S2, T2); }
             w_local_get(b, T0);
         } else if c == IR_OBJ_SPREAD {
             cg_primitive(b, rt, JS_UNDEF); w_i32_const(b, 0); w_call(b, rt.fn_copy_properties);
@@ -6830,7 +6827,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_global_get(b, rt.g_script_scope); w_push_static_str_atom(b, wm, rt, m, op.a); w_call(b, rt.fn_prop_find_own);
                 w_global_get(b, rt.g_global_obj); w_push_static_str_atom(b, wm, rt, m, op.a); w_call(b, rt.fn_prop_find_own);
                 w_local_tee(b, S0); w_if(b, WT_I32);
-                    w_local_get(b, S0); w_i32_load(b, 32); w_i32_const(b, PDF_CONFIG); w_i32_and(b); w_i32_eqz(b);
+                    w_local_get(b, S0); w_i32_load(b, PROP_FLAGS); w_i32_const(b, PDF_CONFIG); w_i32_and(b); w_i32_eqz(b);
                 w_else(b); w_i32_const(b, 0); w_end(b);
                 w_i32_or(b);
                 w_if(b, WT_VOID);
@@ -6862,7 +6859,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_else(b);
                     // Non-configurable functions require an enumerable,
                     // writable data descriptor. Do not invoke accessors.
-                    w_local_get(b, S1); w_i32_load(b, 32); w_local_tee(b, S2); w_i32_const(b, PDF_CONFIG); w_i32_and(b); w_i32_eqz(b);
+                    w_local_get(b, S1); w_i32_load(b, PROP_FLAGS); w_local_tee(b, S2); w_i32_const(b, PDF_CONFIG); w_i32_and(b); w_i32_eqz(b);
                     w_local_get(b, S2); w_i32_const(b, PDF_WRITABLE | PDF_ENUM | PDF_ACCESSOR); w_i32_and(b);
                     w_i32_const(b, PDF_WRITABLE | PDF_ENUM); w_i32_ne(b); w_i32_and(b);
                     w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Cannot declare global function"); w_end(b);
@@ -6872,7 +6869,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_local_get(b, S1); w_i32_eqz(b);
                 if (op.b & 1) != 0 {
                     w_local_get(b, S1); w_if(b, WT_I32);
-                        w_local_get(b, S1); w_i32_load(b, 32); w_i32_const(b, PDF_CONFIG); w_i32_and(b);
+                        w_local_get(b, S1); w_i32_load(b, PROP_FLAGS); w_i32_const(b, PDF_CONFIG); w_i32_and(b);
                     w_else(b); w_i32_const(b, 0); w_end(b);
                     w_i32_or(b);
                 }
