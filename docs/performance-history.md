@@ -1,6 +1,27 @@
 # Scriptw performance measurements
 
-These results from [PR #57](https://github.com/mewhhaha/scriptw/pull/57) describe specific compiler revisions. Each section gives its own baseline and workload. Machine load and measurement methods vary across runs.
+These results, the older ones from [PR #57](https://github.com/mewhhaha/scriptw/pull/57), describe specific compiler revisions. Each section gives its own baseline and workload. Machine load and measurement methods vary across runs.
+
+## Size, memory and collections at `00c617c12`
+
+Large tables and function source text are copied into memory on first use. Programs with classes keep only the runtime services they can reach, and instances share object shapes. Built-in functions and function properties are made on first use. Loops start a collection after one to four MiB of new data, depending on how much is alive, or after half the heap when that is more. A property table entry takes 24 bytes instead of 40.
+
+Compared with `d0372d2c`. Times are for a whole native process on a shared four-core Linux x64 machine. Each cell takes the lowest value from three interleaved rounds of five runs: the best median, then the fastest run. Memory is the peak resident size of the process.
+
+| Program | Wasm bytes | Median, ms | Fastest, ms | Peak memory, KB |
+|---|---:|---:|---:|---:|
+| tree (class instances) | 1,874,930 → 148,710 | 654 → 138 | 612 → 123 | 16,296 → 7,312 |
+| num (number loops) | 777,270 → 144,175 | 65.2 → 67.2 | 58.7 → 59.1 | 3,176 → 1,668 |
+| async (promises) | 158,904 → 158,681 | 46.5 → 32.4 | 35.2 → 31.4 | 8,608 → 2,336 |
+| dyn (computed properties) | 150,668 → 153,363 | 182 → 138 | 133 → 134 | 4,496 → 1,500 |
+| strs (strings and a Map) | 177,389 → 180,129 | 73.6 → 72.4 | 64.9 → 70.9 | 7,600 → 7,220 |
+| live (200,000 live records) | 792,965 → 161,511 | 363 → 378 | 302 → 349 | 62,724 → 60,448 |
+| edge-html | 832,442 → 201,043 | 0.98 → 0.62 | 0.92 → 0.50 | 1,744 → 1,368 |
+| edge-json-api | 258,924 → 258,487 | 0.58 → 0.58 | 0.35 → 0.38 | 1,372 → 1,372 |
+
+The `live` program is slower because its collections fall at other moments. In a separate comparison of the collection limit alone, seven record counts from 120,000 to 300,000 gave a faster median at five of them (2% to 12%) and a slower one at 180,000 and 200,000 (15% to 23%). `strs` may be a few percent slower.
+
+An embedded instance of a minimal program takes 162 KB of resident memory instead of 258 KB. For a program with a class, linear memory falls from 1,966,080 to 327,680 bytes and instantiation from 670 to 201 µs. A program that uses `Date` still contains all of Intl and Temporal (1,877,979 bytes of Wasm), but its linear memory falls from 1,966,080 to 393,216 bytes.
 
 ## Objects and collections at `be1bd3178`
 
