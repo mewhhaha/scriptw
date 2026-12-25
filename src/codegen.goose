@@ -9168,6 +9168,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     if ir.borrow_records { rt.g_spare_record = wm_add_global_i32(wm, true, 0); }
     if ir.borrow_arrows { rt.g_spare_arrow = wm_add_global_i32(wm, true, 0); }
     rt.g_gc_reused = wm_add_global_i32(wm, true, 0);
+    rt.g_gc_limit = wm_add_global_i32(wm, true, GC_LOOP_MIN);
     rt.g_run_ptr = wm_add_global_i32(wm, true, 0);
     rt.g_run_limit = wm_add_global_i32(wm, true, 0);
     rt.g_run_base = wm_add_global_i32(wm, true, 0);

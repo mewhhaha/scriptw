@@ -433,8 +433,8 @@ fn gc_flush_run(b: u8[>..]&, rt: const RtPlan&) {
 
 // Bound both the amount scanned for old-to-young pointers and the
 // unused space reserved between old objects.
-const GC_OLD_LIMIT: i64 = GC_BUDGET / 4;
-const GC_OLD_HOLES: i64 = GC_BUDGET / 16;
+const GC_OLD_LIMIT: i64 = GC_JOB_MAX / 4;
+const GC_OLD_HOLES: i64 = GC_JOB_MAX / 16;
 const GC_MINOR_LIMIT: i64 = 7;
 
 // The index and sweep cover the same suffix of the heap.
@@ -516,7 +516,7 @@ fn gc_root_slot(base: i64, slots: const i64[:], index: i64) -> i64 {
 // An empty selection uses the first count contiguous slots.
 fn w_gc_checkpoint_slots(b: u8[>..]&, rt: const RtPlan&, floor: i64, base: i64, count: i64, frame: i64, slots: const i64[:]) {
     // Fast 1-compare gate: g_gc_trip holds the exact g_run_ptr threshold where
-    // w_gc_charge reaches max(g_gc_end >> 1, GC_LOOP_BUDGET).
+    // w_gc_charge reaches g_gc_limit.
     if rt.g_gc_trip >= 0 {
         w_global_get(b, rt.g_run_ptr); w_global_get(b, rt.g_gc_trip); w_i32_ge_u(b);
         w_if(b, WT_VOID);
@@ -524,16 +524,12 @@ fn w_gc_checkpoint_slots(b: u8[>..]&, rt: const RtPlan&, floor: i64, base: i64, 
     // A partial collection may have to trace the entire caller heap.
     // Charge at least half the previous heap span between passes so
     // repeated calls on a growing heap cannot cause quadratic scanning.
-    w_gc_charge(b, rt);
-    w_global_get(b, rt.g_gc_end); w_i32_const(b, 1); w_i32_shr_u(b);
-    w_i32_const(b, GC_LOOP_BUDGET);
-    w_global_get(b, rt.g_gc_end); w_i32_const(b, GC_LOOP_BUDGET * 2); w_i32_gt_u(b);
-    w_select(b); w_i32_ge_u(b);
+    w_gc_charge(b, rt); w_global_get(b, rt.g_gc_limit); w_i32_ge_u(b);
     // A small helper cannot reclaim the caller's allocations. Defer to
     // an enclosing loop unless this frame grew the heap substantially.
     w_global_get(b, rt.g_heap_ptr); w_i64_extend_i32_u(b);
     w_local_get(b, floor); w_i64_extend_i32_u(b); w_i64_sub(b);
-    w_i64_const(b, GC_LOOP_BUDGET); w_i64_ge_s(b); w_i32_and(b);
+    w_global_get(b, rt.g_gc_limit); w_i64_extend_i32_u(b); w_i64_ge_s(b); w_i32_and(b);
     w_if(b, WT_VOID);
         w_local_get(b, floor); w_global_set(b, rt.g_gc_floor);
         var i: i64 = 0;
@@ -1077,6 +1073,7 @@ fn gc_sweep(b: u8[>..]&, rt: const RtPlan&) {
     // Return the unused suffix to the bump allocator. Rebuild the bins
     // from scratch, keeping large buffer allocations reusable.
     w_i32_const(b, rt.gc_bins); w_i32_const(b, 0); w_i32_const(b, GC_BIN_BYTES); w_memory_fill(b);
+    w_i32_const(b, 0); w_global_set(b, rt.g_gc_limit);
     w_local_get(b, GC_BASE); w_local_set(b, 0);
     w_local_get(b, GC_BASE); w_local_set(b, GC_LIMIT);
     w_block(b, WT_VOID); w_loop(b, WT_VOID);
@@ -1099,6 +1096,7 @@ fn gc_sweep(b: u8[>..]&, rt: const RtPlan&) {
                     w_local_get(b, 1); w_local_get(b, 4); w_i32_add(b); w_local_set(b, 1); w_br(b, 0);
                 w_end(b); w_end(b);
             w_end(b);
+            w_global_get(b, rt.g_gc_limit); w_local_get(b, 1); w_i32_add(b); w_global_set(b, rt.g_gc_limit);
             gc_release(b, rt, 0, 1, 2, 7);
         w_else(b);
             w_local_get(b, 0); w_i32_const(b, 0); w_i32_store(b, 4);
@@ -1271,6 +1269,7 @@ fn emit_gc(wm: WasmModule&, rt: const RtPlan&) {
     if rt.g_gc_minors >= 0 { gc_promote(b, rt); }
     gc_sweep(b, rt);
     w_i32_const(b, 0); w_global_set(b, rt.g_gc_reused);
+    w_gc_update_limit(b, rt, 0, 1);
     if rt.g_gc_trip >= 0 { w_i32_const(b, -1); w_global_set(b, rt.g_gc_trip); }
     // Keep fn_gc_collect free of try_table so x64 AOT keeps full virtual-stack register allocation.
     if rt.fn_gc_cleanup >= 0 {

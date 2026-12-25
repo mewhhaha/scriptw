@@ -199,15 +199,16 @@ fn embed_maintenance(wm: WasmModule&, rt: const RtPlan&, input: i64, result: i64
     if rt.host_async { w_global_get(b, rt.g_host_head); w_i32_or(b); }
     w_if(b, WT_VOID); w_i32_const(b, 0); w_return(b); w_end(b);
 
+    // Idle hosts reclaim a large request's garbage a quarter early.
     w_gc_charge(b, rt); w_local_tee(b, 0);
-    w_i32_const(b, GC_BUDGET - GC_IDLE_MARGIN); w_i32_lt_u(b);
+    w_gc_job_limit(b, rt); w_gc_job_limit(b, rt); w_i32_const(b, 2); w_i32_shr_u(b); w_i32_sub(b); w_i32_lt_u(b);
     w_if(b, WT_VOID); w_i32_const(b, 0); w_return(b); w_end(b);
     // At the normal limit any call qualifies. Below it, require a large
     // increase since reserve. Subtract from the checked charge so a reset
     // (-1 as unsigned) can never look like a large allocation.
-    w_local_get(b, 0); w_i32_const(b, GC_BUDGET); w_i32_ge_u(b);
+    w_local_get(b, 0); w_gc_job_limit(b, rt); w_i32_ge_u(b);
     w_global_get(b, rt.g_gc_call_start);
-    w_local_get(b, 0); w_i32_const(b, GC_IDLE_MARGIN); w_i32_sub(b); w_i32_le_u(b); w_i32_or(b);
+    w_local_get(b, 0); w_gc_job_limit(b, rt); w_i32_const(b, 2); w_i32_shr_u(b); w_i32_sub(b); w_i32_le_u(b); w_i32_or(b);
     w_if(b, WT_I32); w_call(b, collect); w_i32_const(b, 1);
     w_else(b); w_i32_const(b, 0); w_end(b);
     var empty: u8[0] = [];

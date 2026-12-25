@@ -67,11 +67,13 @@ const GC_FREE: i64 = 4;
 const GC_CACHED: i64 = 5;
 const GC_WEAK_TABLE: i64 = 6;
 const GC_WEAK_COLLECTION: i64 = 7;
-const GC_BUDGET: i64 = 8388608;
-// Idle hosts can reclaim a large request's garbage a quarter-budget early.
-const GC_IDLE_MARGIN: i64 = GC_BUDGET / 4;
-// Recycle loop temporaries sooner. Job boundaries retain their own budget.
-const GC_LOOP_BUDGET: i64 = 4194304;
+// Bytes that loops may allocate between collections: twice the live bytes
+// within these bounds, so a small program keeps to a small part of memory,
+// and at least half the span of a larger heap. Jobs wait for twice as many
+// bytes, up to GC_JOB_MAX.
+const GC_LOOP_MIN: i64 = 1048576;
+const GC_LOOP_MAX: i64 = 4194304;
+const GC_JOB_MAX: i64 = 8388608;
 // String header word at +4 holds compile-time / verified property flags (0 = unknown).
 const STR_FLAG_ASCII: i64 = 1;
 const STR_FLAG_JSON_CLEAN: i64 = 2;
@@ -1134,6 +1136,7 @@ root struct RtPlan {
     g_gc_idx_dirty: i64 = -1,
     g_gc_fast_idx: i64 = -1,
     g_gc_trip: i64 = -1,
+    g_gc_limit: i64 = -1,
     g_tmp_ptr: i64 = -1,
     g_tmp_arena_on: i64 = -1,
     g_intrinsic_dirty: i64 = -1,
@@ -1888,8 +1891,23 @@ fn w_gc_charge(b: u8[>..]&, rt: const RtPlan&) {
 }
 
 fn w_gc_due(b: u8[>..]&, rt: const RtPlan&) {
-    w_gc_charge(b, rt);
-    w_i32_const(b, GC_BUDGET); w_i32_ge_u(b);
+    w_gc_charge(b, rt); w_gc_job_limit(b, rt); w_i32_ge_u(b);
+}
+
+fn w_gc_job_limit(b: u8[>..]&, rt: const RtPlan&) {
+    w_global_get(b, rt.g_gc_limit); w_i32_const(b, 1); w_i32_shl(b); w_i32_const(b, GC_JOB_MAX);
+    w_global_get(b, rt.g_gc_limit); w_i32_const(b, GC_JOB_MAX / 2); w_i32_lt_u(b); w_select(b);
+}
+
+// Choose the next limit once the collector knows what is alive. The sweep
+// has left the number of free bytes below the heap end in g_gc_limit.
+fn w_gc_update_limit(b: u8[>..]&, rt: const RtPlan&, span: i64, limit: i64) {
+    w_global_get(b, rt.g_gc_end); w_i32_const(b, rt.heap_start); w_i32_sub(b); w_local_tee(b, span);
+    w_global_get(b, rt.g_gc_limit); w_i32_sub(b); w_i32_const(b, 1); w_i32_shl(b); w_local_set(b, limit);
+    w_i32_const(b, GC_LOOP_MIN); w_local_get(b, limit); w_local_get(b, limit); w_i32_const(b, GC_LOOP_MIN); w_i32_lt_u(b); w_select(b); w_local_set(b, limit);
+    w_i32_const(b, GC_LOOP_MAX); w_local_get(b, limit); w_local_get(b, limit); w_i32_const(b, GC_LOOP_MAX); w_i32_gt_u(b); w_select(b); w_local_set(b, limit);
+    w_local_get(b, span); w_i32_const(b, 1); w_i32_shr_u(b); w_local_tee(b, span); w_local_get(b, limit);
+    w_local_get(b, span); w_local_get(b, limit); w_i32_gt_u(b); w_select(b); w_global_set(b, rt.g_gc_limit);
 }
 
 // Recompute exact `g_run_ptr` threshold `g_gc_trip` at which loop GC becomes due.
@@ -1897,11 +1915,7 @@ fn w_gc_due(b: u8[>..]&, rt: const RtPlan&) {
 // every hot loop GC checkpoint into a single `g_run_ptr >= g_gc_trip` compare!
 fn w_gc_update_trip(b: u8[>..]&, rt: const RtPlan&, tmp1: i64, tmp2: i64) {
     if rt.g_gc_trip < 0 { return; }
-    // tmp1 = limit = max(g_gc_end >> 1, GC_LOOP_BUDGET)
-    w_global_get(b, rt.g_gc_end); w_i32_const(b, 1); w_i32_shr_u(b);
-    w_i32_const(b, GC_LOOP_BUDGET);
-    w_global_get(b, rt.g_gc_end); w_i32_const(b, GC_LOOP_BUDGET * 2); w_i32_gt_u(b);
-    w_select(b); w_local_set(b, tmp1);
+    w_global_get(b, rt.g_gc_limit); w_local_set(b, tmp1);
     // tmp2 = base_charge = (g_heap_ptr - g_gc_end) + g_gc_reused
     w_global_get(b, rt.g_heap_ptr); w_global_get(b, rt.g_gc_end); w_i32_sub(b);
     w_global_get(b, rt.g_gc_reused); w_i32_add(b); w_local_tee(b, tmp2);
