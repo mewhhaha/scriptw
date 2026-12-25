@@ -7,6 +7,7 @@ import ir;
 import wasm_enc;
 import rt_layout;
 import rt_shape;
+import rt_function;
 import rt_core;
 import rt_gc;
 import rt_math;
@@ -31,15 +32,22 @@ import rt_instant;
 import rt_intl;
 import rt_locale;
 
-// Record the insertion point in the realm initializer. Any intervening
-// instructions (especially alias captures from local 3) end the run.
+// Record the insertion point in the realm initializer. The function itself
+// is made on the first lookup of its property.
 fn w_def_builtin(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, obj_loc: i64, name: const u8[:], bi: i64, arity: i64) {
     let ptr = rt_static_str(wm, rt, m, name);
     rt.realm_methods.push(RealmMethod { position: b.len, owner: obj_loc, name: ptr, builtin: bi, arity: arity });
 }
 
-// Pack runs of fresh methods as (name address, arity, builtin id). Keep
-// individual calls for short runs where the table would cost more bytes.
+// Make the function now and leave its address in local 3, for aliases and
+// for globals that name an intrinsic.
+fn w_def_builtin_now(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, obj_loc: i64, name: const u8[:], bi: i64, arity: i64) {
+    let ptr = rt_static_str(wm, rt, m, name);
+    w_local_get(b, obj_loc); w_i32_const(b, ptr); w_i32_const(b, arity); w_i32_const(b, bi);
+    w_call(b, rt.fn_install_method); w_local_set(b, 3);
+}
+
+// Pack runs of fresh methods as (name address, arity, builtin id).
 fn finish_realm(wm: WasmModule&, rt: RtPlan&, body: const u8[:]) {
     var b: u8[>..] = [];
     var data: u8[>..] = [];
@@ -50,30 +58,16 @@ fn finish_realm(wm: WasmModule&, rt: RtPlan&, body: const u8[:]) {
         let first = rt.realm_methods[i];
         b.append(body[pos..first.position]);
         pos = first.position;
-        var end = i + 1;
-        while end < rt.realm_methods.len && rt.realm_methods[end].position == pos && rt.realm_methods[end].owner == first.owner {
-            end += 1;
+        w_local_get(b, first.owner); w_i32_const(b, base + data.len);
+        while i < rt.realm_methods.len && rt.realm_methods[i].position == pos && rt.realm_methods[i].owner == first.owner {
+            let item = rt.realm_methods[i];
+            for j in 4 { data.push(((item.name >> (8 * j)) & 255) as! u8); }
+            data.push(item.arity as! u8);
+            for j in 3 { data.push(((item.builtin >> (8 * j)) & 255) as! u8); }
+            i += 1;
         }
-        if end - i < 3 {
-            while i < end {
-                let item = rt.realm_methods[i];
-                w_local_get(b, item.owner); w_i32_const(b, item.name);
-                w_i32_const(b, item.arity); w_i32_const(b, item.builtin);
-                w_call(b, rt.fn_install_method); w_local_set(b, 3);
-                i += 1;
-            }
-        } else {
-            w_local_get(b, first.owner); w_i32_const(b, base + data.len);
-            while i < end {
-                let item = rt.realm_methods[i];
-                for j in 4 { data.push(((item.name >> (8 * j)) & 255) as! u8); }
-                data.push(item.arity as! u8);
-                for j in 3 { data.push(((item.builtin >> (8 * j)) & 255) as! u8); }
-                i += 1;
-            }
-            w_i32_const(b, base + data.len);
-            w_call(b, rt.fn_install_methods); w_local_set(b, 3);
-        }
+        w_i32_const(b, base + data.len);
+        w_call(b, rt.fn_install_methods);
     }
     b.append(body[pos..]);
     wm_add_data(wm, base, data[..]);
@@ -89,133 +83,6 @@ fn w_well_known_symbol(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, id:
     desc.append("Symbol."); desc.append(name);
     w_global_get(b, rt.g_sym_desc); w_i64_const(b, TAG_SYM | id);
     w_push_static_str(b, wm, rt, m, desc[..]); w_i32_const(b, 0); w_call(b, rt.fn_prop_def_raw);
-}
-
-// Fresh functions in local 4 own an inline property table at +64.
-// Set length and name in creation order, before exposing the function.
-fn w_function_descriptors(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, arity: i64, name: i64) {
-    for i in 2 {
-        let offset = 64 + i * PROP_ENTRY_SIZE;
-        w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, if i == 0 { ATOM_LENGTH } else { ATOM_NAME }); w_i64_store(b, offset);
-        w_local_get(b, 4);
-        if i == 0 {
-            w_local_get(b, arity); w_f64_convert_i32_u(b); w_i64_reinterpret_f64(b);
-        } else {
-            w_local_get(b, name); w_i64_extend_i32_u(b); w_i64_const(b, TAG_STR); w_i64_or(b);
-        }
-        w_i64_store(b, offset + 8);
-        w_local_get(b, 4); w_i64_const(b, JS_UNDEF); w_i64_store(b, offset + 16);
-        w_local_get(b, 4); w_i64_const(b, JS_UNDEF); w_i64_store(b, offset + 24);
-        w_local_get(b, 4); w_i32_const(b, PDF_CONFIG); w_i32_store(b, offset + 32);
-    }
-}
-
-// Strict ordinary functions have three known own properties. Reserve the
-// function and prototype together, with separate headers so either can
-// survive replacement of the links between them.
-fn emit_new_ordinary(wm: WasmModule&, rt: RtPlan&, m: Model&) {
-    var b: u8[>..] = [];
-    // table index, environment, arity, name address; locals 4=fn, 5=prototype
-    let size = 64 + 3 * PROP_ENTRY_SIZE;
-    w_alloc_pair(b, rt, size, 48 + PROP_ENTRY_SIZE, 4, 6, 7, 0);
-    w_local_get(b, 4); w_i32_const(b, size + 8); w_i32_add(b); w_local_set(b, 5);
-    w_local_get(b, 4); w_i32_const(b, OK_FN); w_i32_store(b, 0);
-    w_local_get(b, 4); w_global_get(b, rt.g_fn_proto); w_i32_store(b, 4);
-    w_local_get(b, 4); w_local_get(b, 4); w_i32_const(b, 64); w_i32_add(b); w_i32_store(b, 8);
-    w_local_get(b, 4); w_i32_const(b, 2); w_i32_store(b, 12);
-    w_local_get(b, 4); w_i32_const(b, 3); w_i32_store(b, 16);
-    w_local_get(b, 4); w_local_get(b, 0); w_i32_store(b, 24);
-    w_local_get(b, 4); w_local_get(b, 1); w_i32_store(b, 28);
-    w_local_get(b, 4); w_local_get(b, 2); w_i32_store(b, 32);
-    w_local_get(b, 4); w_global_get(b, rt.g_realm); w_i32_store(b, 52);
-    w_function_descriptors(b, wm, rt, m, 2, 3);
-
-    w_local_get(b, 5); w_global_get(b, rt.g_obj_proto); w_i32_store(b, 4);
-    w_local_get(b, 5); w_local_get(b, 5); w_i32_const(b, 48); w_i32_add(b); w_i32_store(b, 8);
-    w_local_get(b, 5); w_i32_const(b, 1); w_i32_store(b, 16);
-    w_local_get(b, 5); w_push_static_str_atom(b, wm, rt, m, ATOM_CONSTRUCTOR);
-    w_local_get(b, 4); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
-    w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_append);
-    w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE);
-    w_local_get(b, 5); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
-    w_i32_const(b, PDF_WRITABLE); w_call(b, rt.fn_prop_append);
-    w_local_get(b, 4); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
-    wm_set_func_body(wm, rt.fn_new_ordinary, 4, 0, 0, b[..]);
-}
-
-// Hundreds of realm methods share this initializer. Emit it once, passing
-// static string addresses for the display name and printable source name.
-fn emit_named_intrinsic(wm: WasmModule&, rt: RtPlan&, m: Model&) {
-    var b: u8[>..] = [];
-    // Precompute the two own descriptors in creation order. Each realm
-    // gets its own mutable function and property table in one allocation.
-    // The allocator zeroes the unused header fields and argument cells.
-    w_i32_const(b, 64 + 2 * PROP_ENTRY_SIZE); w_call(b, rt.fn_alloc); w_local_tee(b, 4);
-    w_i32_const(b, OK_FN); w_i32_store(b, 0);
-    w_local_get(b, 4); w_global_get(b, rt.g_fn_proto); w_i32_store(b, 4);
-    w_local_get(b, 4); w_local_get(b, 4); w_i32_const(b, 64); w_i32_add(b); w_i32_store(b, 8);
-    w_local_get(b, 4); w_i32_const(b, 2); w_i32_store(b, 12);
-    w_local_get(b, 4); w_i32_const(b, 2); w_i32_store(b, 16);
-    w_local_get(b, 4); w_i32_const(b, OF_NO_CTOR); w_i32_store(b, 20);
-    w_local_get(b, 4); w_local_get(b, 0); w_i32_store(b, 32);
-    w_local_get(b, 4); w_local_get(b, 1); w_i32_store(b, 36);
-    w_local_get(b, 4); w_global_get(b, rt.g_realm); w_i32_store(b, 52);
-    w_local_get(b, 4); w_local_get(b, 3); w_i64_extend_i32_u(b); w_i64_const(b, TAG_STR); w_i64_or(b); w_i64_store(b, 56);
-    w_function_descriptors(b, wm, rt, m, 0, 2);
-    w_local_get(b, 4);
-    wm_set_func_body(wm, rt.fn_named_intrinsic, 1, 0, 0, b[..]);
-
-    // Compiled arrows and methods start with the same two configurable
-    // descriptors and no prototype. A zero builtin id selects table
-    // dispatch and leaves Function.prototype.toString on the JS path.
-    b.clear();
-    w_local_get(b, 2); w_i32_const(b, 0); w_local_get(b, 3); w_local_get(b, 3);
-    w_call(b, rt.fn_named_intrinsic); w_local_tee(b, 4); w_local_get(b, 0); w_i32_store(b, 24);
-    w_local_get(b, 4); w_local_get(b, 1); w_i32_store(b, 28);
-    w_local_get(b, 4); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
-    wm_set_func_body(wm, rt.fn_new_method, 1, 0, 0, b[..]);
-
-    if rt.fn_borrow_arrow >= 0 {
-        // Keep only an unobserved function from the same source and realm.
-        // Its captures belong to the new evaluation, including loop cells.
-        b.clear();
-        w_block(b, WT_VOID);
-            w_global_get(b, rt.g_spare_arrow); w_local_tee(b, 4); w_i32_eqz(b); w_br_if(b, 0);
-            w_local_get(b, 4); w_i32_load(b, 24); w_local_get(b, 0); w_i32_ne(b); w_br_if(b, 0);
-            w_local_get(b, 4); w_i32_load(b, 52); w_global_get(b, rt.g_realm); w_i32_ne(b); w_br_if(b, 0);
-            w_i32_const(b, 0); w_global_set(b, rt.g_spare_arrow);
-            w_local_get(b, 4); w_local_get(b, 1); w_i32_store(b, 28);
-            w_local_get(b, 4); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b); w_return(b);
-        w_end(b);
-        for i in 4 { w_local_get(b, i); }
-        w_return_call(b, rt.fn_new_method);
-        wm_set_func_body(wm, rt.fn_borrow_arrow, 1, 0, 0, b[..]);
-    }
-
-    // Ordinary methods use a single identifier for the key, display name
-    // and source name. Return the function pointer for intrinsic aliases.
-    b.clear();
-    w_local_get(b, 0); w_local_get(b, 1); w_i64_extend_i32_u(b); w_i64_const(b, TAG_STR); w_i64_or(b);
-    w_local_get(b, 2); w_local_get(b, 3); w_local_get(b, 1); w_local_get(b, 1);
-    w_call(b, rt.fn_named_intrinsic); w_local_tee(b, 4); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
-    w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_append);
-    w_local_get(b, 4);
-    wm_set_func_body(wm, rt.fn_install_method, 1, 0, 0, b[..]);
-
-    // Consecutive methods on a fresh intrinsic have distinct keys.
-    // Allocate each function in its own realm and retain the last
-    // pointer for aliases such as the global eval binding.
-    b.clear();
-    w_loop(b, WT_VOID);
-        w_local_get(b, 0); w_local_get(b, 1); w_i32_load(b, 0);
-        w_local_get(b, 1); w_i32_load8_u(b, 4);
-        w_local_get(b, 1); w_i32_load(b, 4); w_i32_const(b, 8); w_i32_shr_u(b);
-        w_call(b, rt.fn_install_method); w_local_set(b, 3);
-        w_local_get(b, 1); w_i32_const(b, 8); w_i32_add(b); w_local_tee(b, 1);
-        w_local_get(b, 2); w_i32_lt_u(b); w_br_if(b, 0);
-    w_end(b);
-    w_local_get(b, 3);
-    wm_set_func_body(wm, rt.fn_install_methods, 1, 0, 0, b[..]);
 }
 
 fn w_named_intrinsic(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, name: const u8[:], bi: i64, arity: i64) {
@@ -398,7 +265,7 @@ fn w_init_date_prototype(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_builtin(b, wm, rt, m, 1, "toLocaleString", BI_DATE_LOCALE, 0);
     w_def_builtin(b, wm, rt, m, 1, "toLocaleDateString", BI_DATE_LOCALE_DATE, 0);
     w_def_builtin(b, wm, rt, m, 1, "toLocaleTimeString", BI_DATE_LOCALE_TIME, 0);
-    w_def_builtin(b, wm, rt, m, 1, "toUTCString", BI_DATE_UTC_STR, 0);
+    w_def_builtin_now(b, wm, rt, m, 1, "toUTCString", BI_DATE_UTC_STR, 0);
     w_local_get(b, 1); w_push_static_str(b, wm, rt, m, "toGMTString"); w_intrinsic_alias(b, rt);
     w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_PRIMITIVE);
     w_named_intrinsic(b, wm, rt, m, "[Symbol.toPrimitive]", BI_DATE_PRIMITIVE, 1);
@@ -720,9 +587,9 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
 
     // 3. Function.prototype methods
     w_global_get(b, rt.g_fn_proto); w_local_set(b, 1);
-    w_def_builtin(b, wm, rt, m, 1, "call", BI_FN_CALL, 1);
+    w_def_builtin_now(b, wm, rt, m, 1, "call", BI_FN_CALL, 1);
     w_local_get(b, 3); w_global_set(b, rt.g_intrinsic_call);
-    w_def_builtin(b, wm, rt, m, 1, "apply", BI_FN_APPLY, 2);
+    w_def_builtin_now(b, wm, rt, m, 1, "apply", BI_FN_APPLY, 2);
     w_local_get(b, 3); w_global_set(b, rt.g_intrinsic_apply);
     w_def_builtin(b, wm, rt, m, 1, "bind", BI_FN_BIND, 1);
     w_def_builtin(b, wm, rt, m, 1, "toString", BI_FN_TO_STRING, 0);
@@ -734,7 +601,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     // Function.prototype has a single poison pill shared by both accessors.
     w_named_intrinsic(b, wm, rt, m, "", BI_THROW_TYPE_ERROR, 0); w_drop(b);
     w_local_get(b, 3); w_global_set(b, rt.g_throw_type_error);
-    w_local_get(b, 3); w_i32_const(b, OF_NO_CTOR | OF_NO_EXT | OF_FROZEN | OF_SEALED); w_i32_store(b, 20);
+    w_local_get(b, 3); w_i32_const(b, OF_LAZY_FN | OF_NO_CTOR | OF_NO_EXT | OF_FROZEN | OF_SEALED); w_i32_store(b, 20);
     for atom in 2 {
         w_local_get(b, 3); w_push_static_str_atom(b, wm, rt, m, if atom == 0 { ATOM_NAME } else { ATOM_LENGTH });
         w_call(b, rt.fn_prop_find_own); w_i32_const(b, 0); w_i32_store(b, 32);
@@ -813,7 +680,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 1); w_i32_const(b, 0); w_i32_store(b, 24);
     w_def_builtin(b, wm, rt, m, 1, "keys", BI_ARR_KEYS, 0);
     w_def_builtin(b, wm, rt, m, 1, "entries", BI_ARR_ENTRIES, 0);
-    w_def_builtin(b, wm, rt, m, 1, "values", BI_ARR_VALUES, 0);
+    w_def_builtin_now(b, wm, rt, m, 1, "values", BI_ARR_VALUES, 0);
     w_local_get(b, 3); w_global_set(b, rt.g_array_values);
     w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_ITERATOR);
     w_local_get(b, 3); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
@@ -893,9 +760,9 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_builtin(b, wm, rt, m, 1, "endsWith", BI_STR_ENDS_WITH, 1);
     w_def_builtin(b, wm, rt, m, 1, "split", BI_STR_SPLIT, 2);
     w_def_builtin(b, wm, rt, m, 1, "trim", BI_STR_TRIM, 0);
-    w_def_builtin(b, wm, rt, m, 1, "trimStart", BI_STR_TRIM_START, 0);
+    w_def_builtin_now(b, wm, rt, m, 1, "trimStart", BI_STR_TRIM_START, 0);
     w_local_get(b, 1); w_push_static_str(b, wm, rt, m, "trimLeft"); w_intrinsic_alias(b, rt);
-    w_def_builtin(b, wm, rt, m, 1, "trimEnd", BI_STR_TRIM_END, 0);
+    w_def_builtin_now(b, wm, rt, m, 1, "trimEnd", BI_STR_TRIM_END, 0);
     w_local_get(b, 1); w_push_static_str(b, wm, rt, m, "trimRight"); w_intrinsic_alias(b, rt);
     w_def_builtin(b, wm, rt, m, 1, "normalize", BI_STR_NORMALIZE, 0);
     w_def_builtin(b, wm, rt, m, 1, "localeCompare", BI_STR_LOCALE_COMPARE, 1);
@@ -969,7 +836,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_def_builtin(b, wm, rt, m, 1, "delete", BI_MAP_DELETE, 1);
         w_def_builtin(b, wm, rt, m, 1, "clear", BI_MAP_CLEAR, 0);
         w_def_builtin(b, wm, rt, m, 1, "forEach", BI_MAP_FOR_EACH, 1);
-        w_def_builtin(b, wm, rt, m, 1, "entries", BI_MAP_ENTRIES, 0);
+        w_def_builtin_now(b, wm, rt, m, 1, "entries", BI_MAP_ENTRIES, 0);
         w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_ITERATOR); w_intrinsic_alias(b, rt);
         w_def_builtin(b, wm, rt, m, 1, "keys", BI_MAP_KEYS, 0);
         w_def_builtin(b, wm, rt, m, 1, "values", BI_MAP_VALUES, 0);
@@ -985,7 +852,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_def_builtin(b, wm, rt, m, 1, "delete", BI_SET_DELETE, 1);
         w_def_builtin(b, wm, rt, m, 1, "clear", BI_SET_CLEAR, 0);
         w_def_builtin(b, wm, rt, m, 1, "forEach", BI_SET_FOR_EACH, 1);
-        w_def_builtin(b, wm, rt, m, 1, "values", BI_SET_VALUES, 0);
+        w_def_builtin_now(b, wm, rt, m, 1, "values", BI_SET_VALUES, 0);
         w_local_get(b, 1); w_push_static_str(b, wm, rt, m, "keys"); w_intrinsic_alias(b, rt);
         w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_ITERATOR); w_intrinsic_alias(b, rt);
         w_def_builtin(b, wm, rt, m, 1, "entries", BI_SET_ENTRIES, 0);
@@ -1034,7 +901,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_global_get(b, rt.g_tarr_proto); w_local_set(b, 1);
         w_def_builtin(b, wm, rt, m, 1, "keys", BI_TARR_KEYS, 0);
         w_def_builtin(b, wm, rt, m, 1, "entries", BI_TARR_ENTRIES, 0);
-        w_def_builtin(b, wm, rt, m, 1, "values", BI_TARR_VALUES, 0);
+        w_def_builtin_now(b, wm, rt, m, 1, "values", BI_TARR_VALUES, 0);
         w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_ITERATOR);
         w_local_get(b, 3); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
         w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
@@ -1117,9 +984,9 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_builtin(b, wm, rt, m, 2, "isFinite", BI_NUM_IS_FINITE, 1);
     w_def_builtin(b, wm, rt, m, 2, "isInteger", BI_NUM_IS_INTEGER, 1);
     w_def_builtin(b, wm, rt, m, 2, "isSafeInteger", BI_NUM_IS_SAFE_INT, 1);
-    w_def_builtin(b, wm, rt, m, 2, "parseInt", BI_PARSE_INT, 2);
+    w_def_builtin_now(b, wm, rt, m, 2, "parseInt", BI_PARSE_INT, 2);
     w_local_get(b, 0); w_push_static_str(b, wm, rt, m, "parseInt"); w_intrinsic_alias(b, rt);
-    w_def_builtin(b, wm, rt, m, 2, "parseFloat", BI_PARSE_FLOAT, 1);
+    w_def_builtin_now(b, wm, rt, m, 2, "parseFloat", BI_PARSE_FLOAT, 1);
     w_local_get(b, 0); w_push_static_str(b, wm, rt, m, "parseFloat"); w_intrinsic_alias(b, rt);
     w_def_num_prop(b, wm, rt, m, 2, "MAX_SAFE_INTEGER", 9007199254740991.0);
     w_def_num_prop(b, wm, rt, m, 2, "MIN_SAFE_INTEGER", -9007199254740991.0);
@@ -1142,7 +1009,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_named_intrinsic(b, wm, rt, m, "AsyncFunction", BI_SOURCE_ASYNC, 1);
         w_local_get(b, 3); w_global_set(b, rt.g_intrinsic_async);
         w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
-        w_local_get(b, 3); w_i32_const(b, 0); w_i32_store(b, 20);
+        w_local_get(b, 3); w_i32_const(b, OF_LAZY_FN); w_i32_store(b, 20);
         w_local_get(b, 3); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE);
         w_local_get(b, 1); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
         w_i32_const(b, 0); w_call(b, rt.fn_prop_def_raw);
@@ -1184,7 +1051,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_def_builtin(b, wm, rt, m, 1, "adopt", BI_STACK_ADOPT + base, 2);
             w_def_builtin(b, wm, rt, m, 1, "defer", BI_STACK_DEFER + base, 1);
             w_def_builtin(b, wm, rt, m, 1, "move", BI_STACK_MOVE + base, 0);
-            w_def_builtin(b, wm, rt, m, 1, method, BI_STACK_DISPOSE + base, 0);
+            w_def_builtin_now(b, wm, rt, m, 1, method, BI_STACK_DISPOSE + base, 0);
             w_local_get(b, 1); w_i64_const(b, TAG_SYM | (SYM_DISPOSE + k));
             w_local_get(b, 3); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
             w_i32_const(b, PDF_CONFIG | PDF_WRITABLE); w_call(b, rt.fn_prop_def_raw);
@@ -1502,9 +1369,9 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_def_builtin(b, wm, rt, m, 2, "setPrototypeOf", BI_REFLECT_SET_PROTO, 2);
         w_def_builtin(b, wm, rt, m, 2, "isExtensible", BI_REFLECT_IS_EXT, 1);
         w_def_builtin(b, wm, rt, m, 2, "preventExtensions", BI_REFLECT_PREV_EXT, 1);
-        w_def_builtin(b, wm, rt, m, 2, "apply", BI_REFLECT_APPLY, 3);
+        w_def_builtin_now(b, wm, rt, m, 2, "apply", BI_REFLECT_APPLY, 3);
         w_local_get(b, 3); w_global_set(b, rt.g_intrinsic_reflect_apply);
-        w_def_builtin(b, wm, rt, m, 2, "construct", BI_REFLECT_CONSTRUCT, 2);
+        w_def_builtin_now(b, wm, rt, m, 2, "construct", BI_REFLECT_CONSTRUCT, 2);
         w_local_get(b, 3); w_global_set(b, rt.g_intrinsic_construct);
         w_local_get(b, 2); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG); w_push_static_str(b, wm, rt, m, "Reflect"); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
         w_local_get(b, 0); w_push_static_str(b, wm, rt, m, "Reflect"); w_local_get(b, 2); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b); w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
@@ -1532,7 +1399,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_def_builtin(b, wm, rt, m, 0, "decodeURI", BI_DECODE_URI, 1);
     w_def_builtin(b, wm, rt, m, 0, "escape", BI_ESCAPE, 1);
     w_def_builtin(b, wm, rt, m, 0, "unescape", BI_UNESCAPE, 1);
-    w_def_builtin(b, wm, rt, m, 0, "eval", BI_EVAL, 1);
+    w_def_builtin_now(b, wm, rt, m, 0, "eval", BI_EVAL, 1);
     w_local_get(b, 3); w_global_set(b, rt.g_intrinsic_eval);
     w_local_get(b, 0); w_push_static_str(b, wm, rt, m, "globalThis"); w_local_get(b, 0); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b); w_i32_const(b, PDF_WRITABLE | PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
     w_local_get(b, 0); w_push_static_str(b, wm, rt, m, "undefined"); w_i64_const(b, JS_UNDEF); w_i32_const(b, 0); w_call(b, rt.fn_prop_def_raw);
@@ -1542,7 +1409,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     if rt.extended_globals {
         w_global_get(b, rt.g_obj_proto); w_call(b, rt.fn_new_obj); w_i32_wrap_i64(b); w_local_tee(b, 1); w_global_set(b, rt.g_shadow_proto);
         w_def_ctor(b, wm, rt, m, 0, 2, "ShadowRealm", BI_SHADOW_CTOR, 0, rt.g_shadow_proto);
-        w_def_builtin(b, wm, rt, m, 1, "evaluate", BI_SHADOW_EVAL, 1);
+        w_def_builtin_now(b, wm, rt, m, 1, "evaluate", BI_SHADOW_EVAL, 1);
         w_local_get(b, 3); w_global_set(b, rt.g_intrinsic_evaluate);
         w_def_builtin(b, wm, rt, m, 1, "importValue", BI_SHADOW_IMPORT, 2);
         w_local_get(b, 1); w_i64_const(b, TAG_SYM | SYM_TO_STRING_TAG);
@@ -1589,7 +1456,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 2); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
         w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
         w_def_builtin(b, wm, rt, m, 1, "IsHTMLDDA", BI_HTML_DDA, 0);
-        w_def_builtin(b, wm, rt, m, 1, "evalScript", BI_UNSUPPORTED_EVAL, 1);
+        w_def_builtin_now(b, wm, rt, m, 1, "evalScript", BI_UNSUPPORTED_EVAL, 1);
         w_local_get(b, 3); w_global_set(b, rt.g_intrinsic_script);
         // Host functions are created after the realm snapshot.
         w_global_get(b, rt.g_realm); w_local_get(b, 3); w_i32_store(b, (rt.g_intrinsic_script - rt.g_global_obj) * 4);
@@ -2252,7 +2119,7 @@ fn emit_generator_prototypes(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model
     w_named_intrinsic(b, wm, rt, m, if is_async { "AsyncGeneratorFunction" } else { "GeneratorFunction" }, if is_async { BI_SOURCE_ASYNC_GENERATOR } else { BI_SOURCE_GENERATOR }, 1);
     w_local_get(b, 3); w_global_set(b, if is_async { rt.g_intrinsic_async_gen } else { rt.g_intrinsic_gen });
     w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
-    w_local_get(b, 3); w_i32_const(b, 0); w_i32_store(b, 20);
+    w_local_get(b, 3); w_i32_const(b, OF_LAZY_FN); w_i32_store(b, 20);
     w_local_get(b, 3); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE);
     w_local_get(b, 2); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b);
     w_i32_const(b, 0); w_call(b, rt.fn_prop_def_raw);
@@ -4097,7 +3964,8 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&, explain: bool) 
         w_end(b);
         w_is_objlike_local(b, 15);
         w_if(b, WT_VOID);
-            w_local_get(b, 15); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 12); w_local_set(b, 8);
+            w_local_get(b, 15); w_i32_wrap_i64(b); w_local_set(b, 9); w_expand_function(b, rt, 9);
+            w_local_get(b, 9); w_i32_load(b, 12); w_local_set(b, 8);
             w_i32_const(b, 0); w_local_set(b, 5);
             w_block(b, WT_VOID); w_loop(b, WT_VOID);
                 w_local_get(b, 5); w_local_get(b, 8); w_i32_ge_u(b); w_br_if(b, 1);
@@ -4132,6 +4000,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&, explain: bool) 
             // Uniform descriptors inherit the integrity bits until expansion.
             w_local_get(b, 9); w_i32_load(b, 20); w_i32_const(b, OF_RECORD); w_i32_and(b);
             w_if(b, WT_VOID); w_local_get(b, 15); w_return(b); w_end(b);
+            w_expand_function(b, rt, 9);
             w_local_get(b, 9); w_i32_load(b, 12); w_local_set(b, 8);
             w_i32_const(b, 0); w_local_set(b, 5);
             w_block(b, WT_VOID); w_loop(b, WT_VOID);
@@ -4319,6 +4188,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&, explain: bool) 
             // Uniform descriptors inherit the integrity bits until expansion.
             w_local_get(b, 9); w_i32_load(b, 20); w_i32_const(b, OF_RECORD); w_i32_and(b);
             w_if(b, WT_VOID); w_local_get(b, 15); w_return(b); w_end(b);
+            w_expand_function(b, rt, 9);
             w_local_get(b, 9); w_i32_load(b, 12); w_local_set(b, 8);
             w_i32_const(b, 0); w_local_set(b, 5);
             w_block(b, WT_VOID); w_loop(b, WT_VOID);
@@ -5309,7 +5179,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&, explain: bool) 
                 w_i32_const(b, 0); w_i32_const(b, 0); w_i32_const(b, 1);
                 w_i32_const(b, if i == 0 { BI_PROMISE_RESOLVE_CB } else { BI_PROMISE_REJECT_CB });
                 w_call(b, rt.fn_new_fn); w_local_tee(b, 16 + i); w_i32_wrap_i64(b); w_local_set(b, 9);
-                w_local_get(b, 9); w_i32_const(b, OF_NO_CTOR); w_i32_store(b, 20);
+                w_local_get(b, 9); w_i32_const(b, OF_LAZY_FN | OF_NO_CTOR); w_i32_store(b, 20);
                 w_local_get(b, 9); w_local_get(b, 20); w_i64_store(b, 40);
                 w_local_get(b, 9); w_push_static_str_atom(b, wm, rt, m, ATOM_NAME);
                 w_push_static_str_atom(b, wm, rt, m, ATOM_EMPTY); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
@@ -5939,7 +5809,7 @@ fn w_shadow_builtins(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 w_i32_const(b, 0); w_i32_const(b, 0); w_i32_const(b, 1);
                 w_i32_const(b, if k == 0 { BI_SHADOW_EXPORT } else { BI_SHADOW_REJECT });
                 w_call(b, rt.fn_new_fn); w_local_tee(b, 17); w_i32_wrap_i64(b); w_local_tee(b, 10);
-                w_i32_const(b, OF_NO_CTOR); w_i32_store(b, 20);
+                w_i32_const(b, OF_LAZY_FN | OF_NO_CTOR); w_i32_store(b, 20);
                 w_local_get(b, 10); w_local_get(b, 16); w_i64_store(b, 40);
                 w_local_get(b, 17);
             }

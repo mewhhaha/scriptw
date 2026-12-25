@@ -16,7 +16,7 @@ fn decorator_property(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, name
 fn decorator_callback(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, obj: i64, name: const u8[:], bi: i64) {
     w_i32_const(b, 0); w_i32_const(b, 0); w_i32_const(b, if bi == BI_ACCESS_SET { 2 } else { 1 });
     w_i32_const(b, bi); w_call(b, rt.fn_new_fn); w_local_tee(b, 17); w_i32_wrap_i64(b); w_local_set(b, 10);
-    w_local_get(b, 10); w_i32_const(b, OF_NO_CTOR); w_i32_store(b, 20);
+    w_local_get(b, 10); w_i32_const(b, OF_LAZY_FN | OF_NO_CTOR); w_i32_store(b, 20);
     w_local_get(b, 10); w_bi_arg(b, if bi == BI_ADD_INITIALIZER { 8 } else { 5 }); w_i64_store(b, 40);
     w_local_get(b, 10); w_push_static_str_atom(b, wm, rt, m, ATOM_NAME);
     w_push_static_str(b, wm, rt, m, name); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);

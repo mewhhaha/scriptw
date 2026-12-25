@@ -18,7 +18,7 @@ fn emit_shadow_value(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_block(b, WT_I64); w_try_table_catch(b, WT_VOID, rt.tag_js_exn, 0);
         w_i32_const(b, 0); w_i32_const(b, 0); w_i32_const(b, 0); w_i32_const(b, BI_SHADOW_WRAP);
         w_call(b, rt.fn_new_fn); w_local_tee(b, 3); w_i32_wrap_i64(b); w_local_set(b, 1);
-        w_local_get(b, 1); w_i32_const(b, OF_NO_CTOR); w_i32_store(b, 20);
+        w_local_get(b, 1); w_i32_const(b, OF_LAZY_FN | OF_NO_CTOR); w_i32_store(b, 20);
         w_local_get(b, 1); w_local_get(b, 0); w_i64_store(b, 40);
         // CopyNameAndLength checks ownership before Get. With a callable
         // proxy both steps are observable and can fail independently.

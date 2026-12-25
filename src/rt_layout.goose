@@ -114,6 +114,7 @@ const OK_WEAK_REF: i64 = 26;
 // set. Literals share a static snapshot. A first extension can replace
 // it with a private heap snapshot. Both use the same field order.
 // A cached lookup passed through this object. See rt_shape.goose.
+const OF_LAZY_FN: i64 = 262144;
 const OF_CHAIN: i64 = 131072;
 const OF_INTRINSIC: i64 = 65536;
 const OF_RECORD: i64 = 32768;
@@ -215,6 +216,8 @@ const PDF_DELETED: i64 = 16;
 const PDF_CALLER: i64 = 64;
 const PDF_ARGUMENTS: i64 = 128;
 const PDF_INTRINSIC: i64 = 256;
+// The value holds a method record and its realm until the first lookup.
+const PDF_LAZY: i64 = 512;
 const ACTIVE_FRAME_SIZE: i64 = 48;
 const PDF_DEFAULT: i64 = 7; // writable | enumerable | configurable
 
@@ -1467,6 +1470,9 @@ root struct RtPlan {
     fn_new_ordinary: i64 = -1,
     fn_new_fn: i64 = -1,
     fn_install_methods: i64 = -1,
+    fn_lazy_method: i64 = -1,
+    fn_lazy_own: i64 = -1,
+    fn_expand_function: i64 = -1,
     fn_install_method: i64 = -1,
     fn_named_intrinsic: i64 = -1,
     fn_call: i64 = -1,

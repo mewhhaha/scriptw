@@ -19,6 +19,7 @@ import rt_embed;
 import rt_math;
 import rt_obj;
 import rt_shape;
+import rt_function;
 import rt_shadow;
 import rt_bytes;
 import rt_bigint;
@@ -251,7 +252,7 @@ fn cg_global_read(b: u8[>..]&, rt: const RtPlan&, key: i64, cache: i64, entry: i
             w_global_get(b, rt.g_global_obj); w_i32_load(b, 8);
             w_global_get(b, cache); w_i32_const(b, PROP_ENTRY_SIZE); w_i32_mul(b); w_i32_add(b);
             w_local_tee(b, entry); w_i64_load(b, 0); w_i64_const(b, key); w_i64_eq(b);
-            w_local_get(b, entry); w_i32_load(b, 32); w_i32_const(b, PDF_DELETED | PDF_ACCESSOR); w_i32_and(b); w_i32_eqz(b);
+            w_local_get(b, entry); w_i32_load(b, 32); w_i32_const(b, PDF_DELETED | PDF_ACCESSOR | PDF_LAZY); w_i32_and(b); w_i32_eqz(b);
             w_i32_and(b);
             w_if(b, WT_VOID);
                 w_local_get(b, entry); w_i64_load(b, 8); w_br(b, 2);
@@ -721,7 +722,7 @@ fn cg_fast_guard(b: u8[>..]&, rt: const RtPlan&, hint_fid: i64, T0: i64, S1: i64
     w_if(b, WT_VOID);
         w_local_get(b, T0); w_i32_wrap_i64(b); w_local_tee(b, S1);
         w_i32_load(b, 24); w_i32_const(b, rt.js_table_slots[hint_fid]); w_i32_eq(b);
-        w_local_get(b, S1); w_i32_load(b, 20); w_i32_eqz(b); w_i32_and(b);
+        w_local_get(b, S1); w_i32_load(b, 20); w_i32_const(b, ~OF_LAZY_FN); w_i32_and(b); w_i32_eqz(b); w_i32_and(b);
         w_local_get(b, S1); w_i32_load(b, 36); w_i32_eqz(b); w_i32_and(b);
         if ordinary {
             w_local_get(b, S1); w_i32_load(b, 0); w_i32_const(b, OK_FN); w_i32_eq(b); w_i32_and(b);
@@ -7149,7 +7150,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 if ordinary {
                     if rt.fn_new_ordinary < 0 {
                         rt.fn_new_ordinary = wm_reserve_func(wm, rt.ty_new_fn);
-                        emit_new_ordinary(wm, rt, m);
+                        emit_new_closure(wm, rt, rt.fn_new_ordinary, LAZY_ORDINARY, 0);
                     }
                     w_call(b, rt.fn_new_ordinary);
                 } else {
@@ -9098,6 +9099,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     let ty_i32_i32_i64_void = wm_add_type(wm, p_i32_i32_i64[..], empty[..]);
     let ty_i64_i64_i32_void = wm_add_type(wm, p_i64_i64_i32[..], empty[..]);
     let ty_i64_i64_i64_i64 = wm_add_type(wm, p_i64_i64_i64[..], p_i64[..]);
+    let ty_i32_i32_i32_void = wm_add_type(wm, p_i32_i32_i32[..], empty[..]);
     let ty_i32_i32_i32_i32 = wm_add_type(wm, p_i32_i32_i32[..], p_i32[..]);
     rt.ty_str_slice = wm_add_type(wm, p_i32_i32_i32[..], p_i64[..]);
     let ty_fd_write = wm_add_type(wm, p_i32x4[..], p_i32[..]);
@@ -9518,7 +9520,10 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     if ir.borrow_arrows { rt.fn_borrow_arrow = wm_reserve_func(wm, rt.ty_new_fn); }
     rt.fn_new_method = wm_reserve_func(wm, rt.ty_new_fn);
     rt.fn_new_fn = wm_reserve_func(wm, rt.ty_new_fn);
-    rt.fn_install_methods = wm_reserve_func(wm, ty_i32_i32_i32_i32);
+    rt.fn_install_methods = wm_reserve_func(wm, ty_i32_i32_i32_void);
+    rt.fn_lazy_method = wm_reserve_func(wm, ty_i32_void);
+    rt.fn_expand_function = wm_reserve_func(wm, ty_i32_void);
+    rt.fn_lazy_own = wm_reserve_func(wm, rt.ty_i32_i64_i32);
     rt.fn_install_method = wm_reserve_func(wm, wm_add_type(wm, p_i32x4[..], p_i32[..]));
     rt.fn_named_intrinsic = wm_reserve_func(wm, wm_add_type(wm, p_i32x4[..], p_i32[..]));
     rt.fn_shadow_value = wm_reserve_func(wm, rt.ty_i64_i64);
@@ -10001,7 +10006,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_typed_length(wm, rt);
     emit_rt_prop_bucket(wm, rt);
     if rt.fn_active_function >= 0 { emit_rt_active_function(wm, rt, m); }
-    emit_rt_prop_def_raw(wm, rt);
+    emit_rt_prop_def_raw(wm, rt, m);
     if rt.fn_define_private >= 0 { emit_rt_define_private(wm, rt, m); }
     emit_create_data(wm, rt, m);
     if rt.extended_globals {
@@ -10124,7 +10129,8 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     else { cg_unused_services(wm, rt.fn_stack, rt.fn_stack); }
     if ir.unit_count > 0 { emit_modules(wm, rt, m, ir); }
     emit_rt_enter_realm(wm, rt);
-    emit_named_intrinsic(wm, rt, m);
+    emit_named_intrinsic(wm, rt);
+    emit_lazy_functions(wm, rt, m);
     emit_rt_init_realm(wm, rt, m);
     if rt.intl_globals {
         emit_calendar(wm, rt, m);

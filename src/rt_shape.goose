@@ -262,7 +262,7 @@ fn emit_set_cache(wm: WasmModule&, rt: const RtPlan&) {
 fn emit_method_cache(wm: WasmModule&, rt: const RtPlan&) {
     var b: u8[>..] = [];
     // 3 object, 4 entry, 5 shape
-    let special = PDF_ACCESSOR | PDF_DELETED | PDF_ARGUMENTS | PDF_CALLER;
+    let special = PDF_ACCESSOR | PDF_DELETED | PDF_ARGUMENTS | PDF_CALLER | PDF_LAZY;
     w_block(b, WT_VOID);
         w_has_tag_local(b, 0, TAG_OBJ); w_i32_eqz(b); w_br_if(b, 0);
         w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 3); w_i64_load(b, 20);
