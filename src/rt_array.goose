@@ -223,14 +223,14 @@ fn emit_array_helpers(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 2); w_i32_load(b, 4); w_global_get(b, rt.g_arr_proto); w_i32_ne(b); w_br_if(b, 0);
         // Check Array.prototype.constructor is still an unmodified data prop -> BI_ARR_CTOR in g_realm.
         w_global_get(b, rt.g_arr_proto); w_i32_load(b, 8); w_global_get(b, rt.g_arr_ctor_offset); w_i32_add(b);
-        w_local_tee(b, 5); w_i32_load(b, 32); w_i32_const(b, PDF_ACCESSOR | PDF_DELETED); w_i32_and(b); w_br_if(b, 0);
+        w_local_tee(b, 5); w_i32_load(b, PROP_FLAGS); w_i32_const(b, PDF_ACCESSOR | PDF_DELETED); w_i32_and(b); w_br_if(b, 0);
         w_local_get(b, 5); w_i64_load(b, 8); w_local_set(b, 7);
         w_intrinsic_guard(b, rt, 7, 4, BI_ARR_CTOR);
         // Check Array[Symbol.species] is still the unmodified intrinsic getter (BI_SPECIES) in g_realm.
         w_local_get(b, 4); w_i32_load(b, 8); w_global_get(b, rt.g_arr_species_offset); w_i32_add(b);
-        w_local_tee(b, 5); w_i32_load(b, 32); w_i32_const(b, PDF_ACCESSOR | PDF_DELETED); w_i32_and(b);
+        w_local_tee(b, 5); w_i32_load(b, PROP_FLAGS); w_i32_const(b, PDF_ACCESSOR | PDF_DELETED); w_i32_and(b);
         w_i32_const(b, PDF_ACCESSOR); w_i32_ne(b); w_br_if(b, 0);
-        w_local_get(b, 5); w_i64_load(b, 16); w_local_set(b, 7);
+        w_local_get(b, 5); w_i64_load(b, 8); w_local_set(b, 7);
         w_intrinsic_guard(b, rt, 7, 4, BI_SPECIES);
         // A uint32 round trip below validates the full Array length range.
         w_local_get(b, 1); w_f64_const(b, 0.0); w_f64_eq(b);

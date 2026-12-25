@@ -67,11 +67,13 @@ const GC_FREE: i64 = 4;
 const GC_CACHED: i64 = 5;
 const GC_WEAK_TABLE: i64 = 6;
 const GC_WEAK_COLLECTION: i64 = 7;
-const GC_BUDGET: i64 = 8388608;
-// Idle hosts can reclaim a large request's garbage a quarter-budget early.
-const GC_IDLE_MARGIN: i64 = GC_BUDGET / 4;
-// Recycle loop temporaries sooner. Job boundaries retain their own budget.
-const GC_LOOP_BUDGET: i64 = 4194304;
+// Bytes that loops may allocate between collections: twice the live bytes
+// within these bounds, so a small program keeps to a small part of memory,
+// and at least half the span of a larger heap. Jobs wait for twice as many
+// bytes, up to GC_JOB_MAX.
+const GC_LOOP_MIN: i64 = 1048576;
+const GC_LOOP_MAX: i64 = 4194304;
+const GC_JOB_MAX: i64 = 8388608;
 // String header word at +4 holds compile-time / verified property flags (0 = unknown).
 const STR_FLAG_ASCII: i64 = 1;
 const STR_FLAG_JSON_CLEAN: i64 = 2;
@@ -113,6 +115,9 @@ const OK_WEAK_REF: i64 = 26;
 // An ordinary record carries a key snapshot at +24 while this bit is
 // set. Literals share a static snapshot. A first extension can replace
 // it with a private heap snapshot. Both use the same field order.
+// A cached lookup passed through this object. See rt_shape.goose.
+const OF_LAZY_FN: i64 = 262144;
+const OF_CHAIN: i64 = 131072;
 const OF_INTRINSIC: i64 = 65536;
 const OF_RECORD: i64 = 32768;
 const OF_EVAL_ENV: i64 = 16384;
@@ -191,14 +196,17 @@ const OF_BOUND: i64 = 16;
 const OF_NO_CTOR: i64 = 32;
 const OF_PROXY_REVOKED: i64 = 64;
 
-// Property descriptor flags at entry offset 32 (40-byte entries).
-// +36 is zero except for mapped argument properties, which share a
-// parameter cell until deletion, accessor conversion or loss of writability.
-const PROP_ARG_CELL: i64 = 36;
+// A property entry is 24 bytes: key +0, value or getter +8, flags +16.
+// The word at +20 is the setter of an accessor (zero when absent), or the
+// parameter cell of a mapped argument property (PDF_MAPPED). The mapping
+// lasts until deletion, accessor conversion or loss of writability.
+const PROP_FLAGS: i64 = 16;
+const PROP_SETTER: i64 = 20;
+const PROP_ARG_CELL: i64 = 20;
 // At 32 slots, append an open-addressed index after the ordered entries.
 // Two four-byte buckets per slot keep the load factor at or below 1/2.
 const PROP_INDEX_MIN: i64 = 32;
-const PROP_ENTRY_SIZE: i64 = 40;
+const PROP_ENTRY_SIZE: i64 = 24;
 // OF_RECORD points at a key snapshot via +24. Literals share static
 // snapshots. Parsed objects store theirs after the inline values in
 // the same allocation. The count at +12 tracks initialized fields.
@@ -213,6 +221,10 @@ const PDF_DELETED: i64 = 16;
 const PDF_CALLER: i64 = 64;
 const PDF_ARGUMENTS: i64 = 128;
 const PDF_INTRINSIC: i64 = 256;
+// The value holds a method record and its realm until the first lookup.
+const PDF_LAZY: i64 = 512;
+// The entry shares the cell at PROP_ARG_CELL with a variable.
+const PDF_MAPPED: i64 = 1024;
 const ACTIVE_FRAME_SIZE: i64 = 48;
 const PDF_DEFAULT: i64 = 7; // writable | enumerable | configurable
 
@@ -1085,6 +1097,19 @@ root struct RtPlan {
     ic_base: i64 = 0,
     ic_bytes: i64 = 0,
     ic_next: i64 = 0,
+    shape_state: i64 = 0,
+    shape_arena: i64 = 0,
+    // One root per compiled function, indexed by table slot.
+    shape_roots: i64 = 0,
+    shape_root_slot: i64 = 0,
+    shape_root_count: i64 = 0,
+    fn_new_shaped: i64 = -1,
+    fn_shape_append: i64 = -1,
+    fn_chain_lookup: i64 = -1,
+    fn_set_cached: i64 = -1,
+    fn_set_miss: i64 = -1,
+    fn_method_get: i64 = -1,
+    fn_method_miss: i64 = -1,
     gc_roots: i64 = 0,
     cyclic_scratch: i64 = 0,
     outline_spill: i64 = 0,
@@ -1097,6 +1122,7 @@ root struct RtPlan {
     fn_gc_cleanup: i64 = -1,
     fn_gc_spill: i64 = -1,
     fn_alloc_raw: i64 = -1,
+    fn_lazy_table: i64 = -1,
     g_gc_end: i64 = -1,
     g_borrowed: i64 = -1,
     g_spare_arrow: i64 = -1,
@@ -1115,6 +1141,7 @@ root struct RtPlan {
     g_gc_idx_dirty: i64 = -1,
     g_gc_fast_idx: i64 = -1,
     g_gc_trip: i64 = -1,
+    g_gc_limit: i64 = -1,
     g_tmp_ptr: i64 = -1,
     g_tmp_arena_on: i64 = -1,
     g_intrinsic_dirty: i64 = -1,
@@ -1337,6 +1364,11 @@ root struct RtPlan {
     fn_check_tdz: i64 = -1,
 
     // String helpers.
+    calendar_table: i64 = 0,
+    // Lazy case and normalization tables. The uc_ fields are offsets
+    // into one of them.
+    case_table: i64 = 0,
+    normal_table: i64 = 0,
     uc_context: i64 = 0,
     uc_lower: i64 = 0,
     uc_upper: i64 = 0,
@@ -1446,6 +1478,9 @@ root struct RtPlan {
     fn_new_ordinary: i64 = -1,
     fn_new_fn: i64 = -1,
     fn_install_methods: i64 = -1,
+    fn_lazy_method: i64 = -1,
+    fn_lazy_own: i64 = -1,
+    fn_expand_function: i64 = -1,
     fn_install_method: i64 = -1,
     fn_named_intrinsic: i64 = -1,
     fn_call: i64 = -1,
@@ -1611,6 +1646,9 @@ root struct RtPlan {
     // Compiled JS function Wasm indices & table slots (indexed by IrFunc ID).
     js_wasm_funcs: i64[>..] = [],
     function_sources: i64 = 0,
+    // Source text sits in the passive segment, except in split builds,
+    // whose chunks install their own text.
+    passive_sources: bool = false,
     empty_constructors: i64 = -1,
     js_table_slots: i64[>..] = [],
     // Byte offsets by upvalue and total capture bytes by function.
@@ -1858,8 +1896,23 @@ fn w_gc_charge(b: u8[>..]&, rt: const RtPlan&) {
 }
 
 fn w_gc_due(b: u8[>..]&, rt: const RtPlan&) {
-    w_gc_charge(b, rt);
-    w_i32_const(b, GC_BUDGET); w_i32_ge_u(b);
+    w_gc_charge(b, rt); w_gc_job_limit(b, rt); w_i32_ge_u(b);
+}
+
+fn w_gc_job_limit(b: u8[>..]&, rt: const RtPlan&) {
+    w_global_get(b, rt.g_gc_limit); w_i32_const(b, 1); w_i32_shl(b); w_i32_const(b, GC_JOB_MAX);
+    w_global_get(b, rt.g_gc_limit); w_i32_const(b, GC_JOB_MAX / 2); w_i32_lt_u(b); w_select(b);
+}
+
+// Choose the next limit once the collector knows what is alive. The sweep
+// has left the number of free bytes below the heap end in g_gc_limit.
+fn w_gc_update_limit(b: u8[>..]&, rt: const RtPlan&, span: i64, limit: i64) {
+    w_global_get(b, rt.g_gc_end); w_i32_const(b, rt.heap_start); w_i32_sub(b); w_local_tee(b, span);
+    w_global_get(b, rt.g_gc_limit); w_i32_sub(b); w_i32_const(b, 1); w_i32_shl(b); w_local_set(b, limit);
+    w_i32_const(b, GC_LOOP_MIN); w_local_get(b, limit); w_local_get(b, limit); w_i32_const(b, GC_LOOP_MIN); w_i32_lt_u(b); w_select(b); w_local_set(b, limit);
+    w_i32_const(b, GC_LOOP_MAX); w_local_get(b, limit); w_local_get(b, limit); w_i32_const(b, GC_LOOP_MAX); w_i32_gt_u(b); w_select(b); w_local_set(b, limit);
+    w_local_get(b, span); w_i32_const(b, 1); w_i32_shr_u(b); w_local_tee(b, span); w_local_get(b, limit);
+    w_local_get(b, span); w_local_get(b, limit); w_i32_gt_u(b); w_select(b); w_global_set(b, rt.g_gc_limit);
 }
 
 // Recompute exact `g_run_ptr` threshold `g_gc_trip` at which loop GC becomes due.
@@ -1867,11 +1920,7 @@ fn w_gc_due(b: u8[>..]&, rt: const RtPlan&) {
 // every hot loop GC checkpoint into a single `g_run_ptr >= g_gc_trip` compare!
 fn w_gc_update_trip(b: u8[>..]&, rt: const RtPlan&, tmp1: i64, tmp2: i64) {
     if rt.g_gc_trip < 0 { return; }
-    // tmp1 = limit = max(g_gc_end >> 1, GC_LOOP_BUDGET)
-    w_global_get(b, rt.g_gc_end); w_i32_const(b, 1); w_i32_shr_u(b);
-    w_i32_const(b, GC_LOOP_BUDGET);
-    w_global_get(b, rt.g_gc_end); w_i32_const(b, GC_LOOP_BUDGET * 2); w_i32_gt_u(b);
-    w_select(b); w_local_set(b, tmp1);
+    w_global_get(b, rt.g_gc_limit); w_local_set(b, tmp1);
     // tmp2 = base_charge = (g_heap_ptr - g_gc_end) + g_gc_reused
     w_global_get(b, rt.g_heap_ptr); w_global_get(b, rt.g_gc_end); w_i32_sub(b);
     w_global_get(b, rt.g_gc_reused); w_i32_add(b); w_local_tee(b, tmp2);
@@ -1936,6 +1985,47 @@ fn w_gc_kind(b: u8[>..]&, ptr: i64, kind: i64) {
     w_i32_load(b, 0); w_i32_const(b, kind); w_i32_or(b); w_i32_store(b, 0);
 }
 
+// Tables that most instances never read stay in the passive segment. The
+// first use copies one into a cached heap block, so an idle instance and
+// its snapshot do not carry it. Returns the address of a static record:
+// +0 heap copy or zero, +4 offset in the segment, +8 byte count.
+fn rt_lazy_table(wm: WasmModule&, rt: RtPlan&, bytes: const u8[:]) -> i64 {
+    let cell = rt_align8(rt.data_end);
+    var record: u8[>..] = [];
+    for v in [wm.passive_bytes.len, bytes.len] {
+        for i in 4 { record.push(((v >> (8 * i)) & 255) as! u8); }
+    }
+    wm_add_data(wm, cell + 4, record[..]);
+    rt.data_end = cell + 16;
+    wm.passive_bytes.append(bytes);
+    return cell;
+}
+
+fn emit_lazy_table(wm: WasmModule&, rt: const RtPlan&) {
+    var b: u8[>..] = [];
+    if wm.passive_bytes.len == 0 {
+        // Nothing calls this, and memory.init needs a segment to validate.
+        w_unreachable(b);
+        wm_set_func_body(wm, rt.fn_lazy_table, 0, 0, 0, b[..]);
+        return;
+    }
+    w_local_get(b, 0); w_i32_load(b, 0); w_local_tee(b, 1);
+    w_if(b, WT_VOID); w_local_get(b, 1); w_return(b); w_end(b);
+    w_local_get(b, 0); w_i32_load(b, 8); w_call(b, rt.fn_alloc); w_local_tee(b, 1);
+    w_local_get(b, 0); w_i32_load(b, 4); w_local_get(b, 0); w_i32_load(b, 8); w_memory_init(b);
+    w_gc_kind(b, 1, GC_CACHED);
+    if rt.g_gc_idx_dirty >= 0 { w_i32_const(b, 1); w_global_set(b, rt.g_gc_idx_dirty); }
+    w_local_get(b, 0); w_local_get(b, 1); w_i32_store(b, 0);
+    w_local_get(b, 1);
+    wm_set_func_body(wm, rt.fn_lazy_table, 1, 0, 0, b[..]);
+}
+
+// Push the address of a byte in a lazy table. This may allocate.
+fn w_lazy_table(b: u8[>..]&, rt: const RtPlan&, cell: i64, offset: i64) {
+    w_i32_const(b, cell); w_call(b, rt.fn_lazy_table);
+    if offset != 0 { w_i32_const(b, offset); w_i32_add(b); }
+}
+
 fn w_touch_intrinsic(b: u8[>..]&, rt: const RtPlan&, obj: i64) {
     if rt.g_intrinsic_dirty >= 0 {
         w_local_get(b, obj); w_i32_load(b, 20); w_i32_const(b, OF_INTRINSIC); w_i32_and(b);
@@ -1946,7 +2036,7 @@ fn w_touch_intrinsic(b: u8[>..]&, rt: const RtPlan&, obj: i64) {
 fn w_touch_intrinsic_entry(b: u8[>..]&, rt: const RtPlan&, obj: i64, entry: i64) {
     if rt.g_intrinsic_dirty >= 0 {
         w_local_get(b, obj); w_i32_load(b, 20); w_i32_const(b, OF_INTRINSIC); w_i32_and(b);
-        w_local_get(b, entry); w_i32_load(b, 32); w_i32_const(b, PDF_INTRINSIC); w_i32_and(b);
+        w_local_get(b, entry); w_i32_load(b, PROP_FLAGS); w_i32_const(b, PDF_INTRINSIC); w_i32_and(b);
         w_i32_or(b);
         w_if(b, WT_VOID); w_i32_const(b, 1); w_global_set(b, rt.g_intrinsic_dirty); w_end(b);
     }

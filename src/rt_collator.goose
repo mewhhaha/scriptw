@@ -190,7 +190,7 @@ fn emit_coll_key(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                     rx_between(b, 6, 123, 126); w_i32_or(b); rx_between(b, 6, 0x2000, 0x206f); w_i32_or(b);
                     w_br_if(b, 1);
                 w_end(b);
-                w_local_get(b, 6); w_i32_const(b, rt.uc_context); w_call(b, rt.fn_unicode_lookup);
+                w_local_get(b, 6); w_lazy_table(b, rt, rt.case_table, rt.uc_context); w_call(b, rt.fn_unicode_lookup);
                 w_i32_const(b, 8); w_i32_shr_u(b); w_local_set(b, 7);
                 if level == 1 {
                     w_local_get(b, 4); rx_add(b, 6, 3); w_i32_const(b, 2); w_local_get(b, 7); w_select(b);
@@ -204,7 +204,7 @@ fn emit_coll_key(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                         w_end(b);
                     }
                     w_local_get(b, 7); w_br_if(b, 0);
-                    w_local_get(b, 6); w_i32_const(b, rt.uc_lower); w_call(b, rt.fn_unicode_lookup); w_local_tee(b, 8);
+                    w_local_get(b, 6); w_lazy_table(b, rt, rt.case_table, rt.uc_lower); w_call(b, rt.fn_unicode_lookup); w_local_tee(b, 8);
                     w_i32_const(b, 0x110000); w_i32_ge_s(b); w_if(b, WT_VOID); rx_const(b, 8, 0); w_end(b);
                     w_local_get(b, 6); w_local_get(b, 8); w_i32_add(b); w_local_set(b, 9);
                     if level == 0 {

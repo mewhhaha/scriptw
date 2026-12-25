@@ -321,6 +321,42 @@ fn opt_direct_new(ir: const IrModule&, pos: i64) -> bool {
     return false;
 }
 
+// Data properties of the ordinary global object whose values do not lead
+// to calendar or time-zone services.
+fn opt_plain_global(name: const u8[:]) -> bool {
+    let names: const u8[:][] = [
+        "Array", "BigInt", "Boolean", "JSON", "Math", "Number", "Object", "RegExp", "String", "Symbol",
+        "Function", "Promise", "Proxy", "Iterator", "WeakRef", "FinalizationRegistry",
+        "ArrayBuffer", "SharedArrayBuffer", "DataView", "print", "isNaN", "isFinite",
+        "encodeURI", "encodeURIComponent", "decodeURI", "decodeURIComponent",
+        "parseInt", "parseFloat", "undefined", "NaN", "Infinity",
+    ];
+    for known in names { if known == name { return true; } }
+    return ir_ctor_needs(name) >= 0;
+}
+
+// An accessor on Object.prototype would run with the global object as its
+// receiver when an unknown name is read. Installing one takes a reflective
+// method, which has to be named or found through a computed key.
+fn opt_can_install_accessor(m: const Model&, ir: const IrModule&) -> bool {
+    for f in ir.funcs {
+        var unknown: bool[>..] = [];
+        for i in f.ops_len {
+            let pos = f.ops_start + i;
+            let op = ir.ops[pos];
+            if op.code == IR_ELEM_GET && op.a != 1 && !opt_index_key(ir, f, pos, unknown) { return true; }
+            var key = op.a;
+            if op.code == IR_GET_RECEIVER { key = opt_receiver_key(ir, f, pos); if key < 0 { return true; } }
+            else if op.code != IR_PROP_GET { continue; }
+            if key >= PRIVATE_KEY { continue; }
+            let name = model_atom_bytes(m, key);
+            if name == "defineProperty" || name == "defineProperties" ||
+               name == "__defineGetter__" || name == "__defineSetter__" { return true; }
+        }
+    }
+    return false;
+}
+
 // Calendar and time-zone services are rooted at Date, Temporal and Intl.
 // Look through every function, including linked modules and prepared source.
 // Unknown global reads may invoke an inherited accessor on the global object.
@@ -329,10 +365,20 @@ fn opt_realm_needs(m: const Model&, ir: const IrModule&, embedded: bool) -> i64 
     if embedded && !ir.is_module { return NEED_INTL_GLOBALS; }
     var declared: bool[>..] = [];
     var needs: i64 = 0;
+    let accessors = opt_can_install_accessor(m, ir);
+    // Only a sloppy function or a script body can see the global object as
+    // its receiver.
+    for fid in ir.funcs.len {
+        let f = ir.funcs[fid];
+        if f.is_strict && (fid != 0 || ir.is_module) { continue; }
+        for i in f.ops_len {
+            if ir.ops[f.ops_start + i].code == IR_THIS { return NEED_INTL_GLOBALS; }
+        }
+    }
     for i in ir.ops.len {
         let op = ir.ops[i];
         let c = op.code;
-        if c == IR_THIS || c == IR_REALM_GLOBAL || c == IR_WITH_OBJECT || c == IR_SOURCE_ENTER ||
+        if c == IR_REALM_GLOBAL || c == IR_WITH_OBJECT || c == IR_SOURCE_ENTER ||
            c == IR_EVAL_REGISTER || c == IR_ENV_THIS || c == IR_AGENT_START { return NEED_INTL_GLOBALS; }
         if (c >= IR_GLOBAL_GET && c <= IR_GLOBAL_DEL) || c == IR_GLOBAL_HAS {
             let name = model_atom_bytes(m, op.a);
@@ -365,13 +411,9 @@ fn opt_realm_needs(m: const Model&, ir: const IrModule&, embedded: bool) -> i64 
                 if declared.len == 0 { declared.resize(m.atoms.len, false); }
                 declared[op.a] = true;
             } else if op.a >= declared.len || !declared[op.a] {
-                if c != IR_GLOBAL_GET && c != IR_GLOBAL_TYPEOF { return NEED_INTL_GLOBALS; }
-                if name != "Array" && name != "BigInt" && name != "Boolean" && name != "JSON" &&
-                   name != "Map" && name != "Math" && name != "Number" && name != "Object" &&
-                   name != "RegExp" && name != "Set" && name != "String" && name != "Symbol" &&
-                   name != "encodeURI" && name != "encodeURIComponent" && name != "decodeURI" &&
-                   name != "decodeURIComponent" && name != "parseInt" && name != "parseFloat" &&
-                   name != "undefined" && name != "NaN" && name != "Infinity" { return NEED_INTL_GLOBALS; }
+                if accessors && ((c != IR_GLOBAL_GET && c != IR_GLOBAL_TYPEOF) || !opt_plain_global(name)) {
+                    return NEED_INTL_GLOBALS;
+                }
             }
         }
     }
@@ -412,16 +454,19 @@ fn opt_global_services(m: const Model&, ir: const IrModule&) -> i64 {
 // Check every write to a candidate local, including catch bindings. Initial
 // undefined and the TDZ sentinel cannot supply a method name either.
 fn opt_index_result(c: i64) -> bool {
-    return c == IR_NUM || c == IR_BIGINT || c == IR_MOD || c == IR_INC_VAL || c == IR_DEC_VAL ||
+    return c == IR_NUM || c == IR_BIGINT || (c >= IR_SUB && c <= IR_BXOR) || c == IR_NEG || c == IR_POS ||
+           c == IR_BITNOT || c == IR_INC_VAL || c == IR_DEC_VAL ||
            c == IR_TO_NUM || c == IR_TDZ_VAL || c == IR_UNDEF;
 }
 
-fn opt_index_key(ir: const IrModule&, f: IrFunc, pos: i64, unknown: bool[>..]&) -> bool {
+recursive fn opt_index_key(ir: const IrModule&, f: IrFunc, pos: i64, unknown: bool[>..]&) -> bool {
     var i = pos;
-    if i > f.ops_start && ir.ops[i - 1].code == IR_CHECK_TDZ { i -= 1; }
+    while i > f.ops_start && (ir.ops[i - 1].code == IR_CHECK_TDZ || ir.ops[i - 1].code == IR_NOP) { i -= 1; }
     if i == f.ops_start { return false; }
     let producer = ir.ops[i - 1];
     if opt_index_result(producer.code) { return true; }
+    // A concatenation that ends in an index cannot spell a method either.
+    if producer.code == IR_ADD { return opt_index_key(ir, f, i - 1, unknown); }
     if producer.code != IR_LOCAL_GET { return false; }
     if unknown.len == 0 {
         unknown.resize(f.local_count, false);
@@ -433,10 +478,16 @@ fn opt_index_key(ir: const IrModule&, f: IrFunc, pos: i64, unknown: bool[>..]&) 
             } else if op.code == IR_TRY_BEGIN {
                 unknown[op.a] = true;
             }
-            if op.code != IR_LOCAL_TEE { numeric = opt_index_result(op.code); }
+            if op.code != IR_LOCAL_TEE && op.code != IR_NOP && (op.code != IR_ADD || !numeric) { numeric = opt_index_result(op.code); }
         }
     }
     return !unknown[producer.a];
+}
+
+// The atom of a property read through super, or -1 for a computed key.
+fn opt_receiver_key(ir: const IrModule&, f: IrFunc, pos: i64) -> i64 {
+    if pos < f.ops_start + 2 || ir.ops[pos - 1].code != IR_LOCAL_GET || ir.ops[pos - 2].code != IR_STR { return -1; }
+    return ir.ops[pos - 2].a;
 }
 
 // Include services reachable through prototypes, even for programs which
@@ -460,14 +511,13 @@ fn opt_method_needs(m: const Model&, ir: const IrModule&) -> i64 {
             // none of the specialized primitive services. Reject writes and
             // indirect ways to replace Object.hasOwn or install a prototype.
             if c == IR_PROP_SET || c == IR_ELEM_SET || c == IR_SET_RECEIVER ||
-               c == IR_PROP_DEL || c == IR_ELEM_DEL || c == IR_GET_PROTO ||
+               c == IR_PROP_DEL || c == IR_ELEM_DEL || c == IR_GET_PROTO || c == IR_SET_PROTO ||
                (c == IR_GLOBAL_DECL && model_atom_bytes(m, op.a) == "Object") { mutable = true; }
             // Array.fromAsync creates promises even without a global
             // Promise read. The three Array factories share one dispatcher.
             if c == IR_AWAIT || c == IR_PROMISE_RESOLVE || c == IR_PROMISE_REJECT ||
                c == IR_DYNAMIC_IMPORT || c == IR_AGENT_START || c == IR_RESOURCE_BEGIN ||
                (c == IR_GET_ITERATOR && op.a != 0) { needs |= NEED_PROMISES; }
-            if c == IR_GET_RECEIVER || c == IR_DEF_ACCESSOR || c == IR_SET_PROTO { return all; }
             if c == IR_GET_PROTO { needs |= NEED_ITERATOR_FACTORIES; }
             if (c >= IR_GLOBAL_GET && c <= IR_GLOBAL_DEL) || c == IR_GLOBAL_HAS {
                 if model_atom_bytes(m, op.a) == "Promise" { needs |= NEED_PROMISES; }
@@ -475,11 +525,18 @@ fn opt_method_needs(m: const Model&, ir: const IrModule&) -> i64 {
             if (c == IR_GLOBAL_GET || c == IR_GLOBAL_DECL) && model_atom_bytes(m, op.a) == "RegExp" {
                 needs |= NEED_REGEX;
             }
-            if c == IR_PROP_GET && op.a < PRIVATE_KEY {
-                let key = model_atom_bytes(m, op.a);
+            // Names reach a pruned service only through one of the reads
+            // below, whichever object they start from.
+            var atom = op.a;
+            if c == IR_GET_RECEIVER {
+                atom = opt_receiver_key(ir, f, f.ops_start + i);
+                if atom < 0 { return all; }
+            }
+            if (c == IR_PROP_GET || c == IR_GET_RECEIVER) && atom < PRIVATE_KEY {
+                let key = model_atom_bytes(m, atom);
                 // %IteratorPrototype%.constructor exposes Iterator even without a
                 // global read. Preserve indirect access to its getter as well.
-                if op.a == ATOM_CONSTRUCTOR || key == "__lookupGetter__" ||
+                if atom == ATOM_CONSTRUCTOR || key == "__lookupGetter__" ||
                    key == "getPrototypeOf" || key == "setPrototypeOf" ||
                    key == "defineProperty" || key == "defineProperties" { needs |= NEED_ITERATOR_FACTORIES; }
                 if key == "fromAsync" || key == "from" || key == "of" ||
@@ -488,7 +545,7 @@ fn opt_method_needs(m: const Model&, ir: const IrModule&) -> i64 {
                    key == "defineProperty" || key == "defineProperties" || key == "__defineGetter__" ||
                    key == "__defineSetter__" || key == "__lookupSetter__" { mutable = true; }
                 if key == "getOwnPropertyDescriptor" || key == "getOwnPropertyDescriptors" ||
-                   key == "prototype" || key == "__proto__" { return all; }
+                   key == "__proto__" { return all; }
                 if key == "toLocaleString" || key == "localeCompare" || key == "toLocaleLowerCase" ||
                    key == "toLocaleUpperCase" { needs |= NEED_LOCALE_METHODS; }
                 if key == "toLowerCase" || key == "toUpperCase" { needs |= NEED_UNICODE; }

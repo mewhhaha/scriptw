@@ -58,7 +58,7 @@ if not pending_requests and expected_idle_ms > pause_budget_ms:
 
 A collection runs synchronously and may run cleanup callbacks and their jobs. Measure pauses with your own heap and allow headroom. Once started, collection cannot be interrupted. A later call can still trigger automatic collection, especially when several requests arrive in a burst.
 
-The hook considers bytes allocated since collection, including reused blocks. It collects at the usual 8 MiB limit or when pressure reaches 6 MiB and the last request added at least 2 MiB without an intervening collection. It skips outstanding atomic waits. Use `app.gc_count` to count full and partial collections, including forced collections. Restoring a snapshot also restores the counter. Rebuild older embedded modules before using either new operation.
+The hook considers bytes allocated since collection, including reused blocks. The limit follows the live heap: four times the bytes that survived the last collection, but at least 2 MiB and at most 8 MiB. A large heap waits for its own size up to 8 MiB. The hook collects at that limit, or at three quarters of it when the last request added at least a quarter without an intervening collection. It skips outstanding atomic waits. Use `app.gc_count` to count full and partial collections, including forced collections. Restoring a snapshot also restores the counter. Rebuild older embedded modules before using either new operation.
 
 ## Dynamic imports and code splitting
 

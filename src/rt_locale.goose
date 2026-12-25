@@ -17,17 +17,23 @@ fn loc_step(b: u8[>..]&, k: i64, n: i64) {
     w_local_get(b, k); w_i32_const(b, n); w_i32_add(b); w_local_set(b, k);
 }
 
-// Expand each group once, on its first lookup. The generated header
-// reserves a cache pointer followed by the uncompressed length. The
+// Expand each group once, on its first lookup. A static record holds its
+// cache pointer, segment offset and compressed size. The generated header
+// reserves a word followed by the uncompressed length. The
 // generator guarantees non-overlapping copies, including repeated runs.
 fn loc_expand(b: u8[>..]&, rt: const RtPlan&) {
     w_local_get(b, 2); w_i32_load(b, 0); w_local_tee(b, 8); w_i32_eqz(b);
     w_if(b, WT_VOID);
+        // The compressed bytes are garbage after this call.
+        w_local_get(b, 2); w_local_set(b, 7);
+        w_local_get(b, 2); w_i32_load(b, 8); w_call(b, rt.fn_alloc); w_local_tee(b, 6);
+        w_local_get(b, 2); w_i32_load(b, 4); w_local_get(b, 2); w_i32_load(b, 8); w_memory_init(b);
+        w_local_get(b, 6); w_local_set(b, 2);
         w_local_get(b, 2); w_i32_load(b, 4); w_local_tee(b, 3); w_call(b, rt.fn_alloc);
         w_local_tee(b, 8); w_local_tee(b, 4); w_local_get(b, 3); w_i32_add(b); w_local_set(b, 3);
         w_gc_kind(b, 8, GC_CACHED);
         if rt.g_gc_idx_dirty >= 0 { w_i32_const(b, 1); w_global_set(b, rt.g_gc_idx_dirty); }
-        w_local_get(b, 2); w_local_get(b, 8); w_i32_store(b, 0); loc_step(b, 2, 8);
+        w_local_get(b, 7); w_local_get(b, 8); w_i32_store(b, 0); loc_step(b, 2, 8);
         w_loop(b, WT_VOID);
             w_local_get(b, 2); w_i32_load8_u(b, 0); w_local_set(b, 5); loc_step(b, 2, 1);
             w_local_get(b, 5); w_i32_const(b, 128); w_i32_and(b);
@@ -53,22 +59,23 @@ fn emit_loc_alias(wm: WasmModule&, rt: RtPlan&) {
         LOCALE_GROUP_5, LOCALE_GROUP_6, LOCALE_GROUP_7, LOCALE_GROUP_8, LOCALE_GROUP_9, LOCALE_GROUP_10,
         LOCALE_GROUP_11, LOCALE_GROUP_12, LOCALE_GROUP_13, LOCALE_GROUP_14, LOCALE_GROUP_15, LOCALE_GROUP_16, LOCALE_GROUP_17, LOCALE_GROUP_18,
         LOCALE_GROUP_19, LOCALE_GROUP_20, LOCALE_GROUP_21, LOCALE_GROUP_22, LOCALE_GROUP_23, LOCALE_GROUP_24, LOCALE_GROUP_25, LOCALE_GROUP_26, LOCALE_GROUP_27, LOCALE_GROUP_28, LOCALE_GROUP_29, LOCALE_GROUP_30, LOCALE_GROUP_31];
-    let start = rt.data_end;
+    let start = rt_align8(rt.data_end);
+    var records: u8[>..] = [];
     locale_data_bytes(bytes);
     // Groups are independently compressed and all record offsets are
     // group-relative. Primitive methods need language aliases (0..2),
     // collation (9), number formatting (10..18) and plural rules (26).
-    var offset = start;
     for k in LOCALE_GROUPS {
-        if !rt.intl_globals && k > 2 && (k < 9 || k > 18) && k != 26 { continue; }
+        let kept = rt.intl_globals || k <= 2 || (k >= 9 && k <= 18) || k == 26;
         let end = if k + 1 < LOCALE_GROUPS { index[k + 1] } else { bytes.len };
-        w_local_get(b, 1); w_i32_const(b, k); w_i32_eq(b);
-        w_if(b, WT_VOID); w_i32_const(b, offset); w_local_set(b, 2); w_end(b);
-        if !rt.intl_globals { wm_add_data(wm, offset, bytes[index[k]..end]); }
-        offset += end - index[k];
+        for v in [0, wm.passive_bytes.len, if kept { end - index[k] } else { 0 }] {
+            for i in 4 { records.push(((v >> (8 * i)) & 255) as! u8); }
+        }
+        if kept { wm.passive_bytes.append(bytes[index[k]..end]); }
     }
-    if rt.intl_globals { wm_add_data(wm, start, bytes[..]); }
-    rt.data_end = rt_align8(offset);
+    wm_add_data(wm, start, records[..]);
+    rt.data_end = rt_align8(start + records.len);
+    w_local_get(b, 1); w_i32_const(b, 12); w_i32_mul(b); w_i32_const(b, start); w_i32_add(b); w_local_set(b, 2);
     loc_expand(b, rt);
     w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 4); w_i32_load(b, 0); w_local_set(b, 5);
     w_local_get(b, 2); w_local_get(b, 4); w_i32_load8_u(b, 8); w_i32_const(b, 31); w_i32_mul(b);

@@ -37,7 +37,7 @@ fn foreign_value(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: const Model&, ind
     } else {
         w_i32_const(b, 0); w_i32_const(b, 0); w_i32_const(b, h.arity); w_i32_const(b, BI_HOST + index);
         w_call(b, rt.fn_new_fn); w_local_tee(b, tmp); w_i32_wrap_i64(b); w_local_set(b, ptr);
-        w_local_get(b, ptr); w_i32_const(b, OF_NO_CTOR); w_i32_store(b, 20);
+        w_local_get(b, ptr); w_i32_const(b, OF_LAZY_FN | OF_NO_CTOR); w_i32_store(b, 20);
         w_local_get(b, ptr); w_push_static_str_atom(b, wm, rt, m, h.name); w_i64_store(b, 56);
         w_local_get(b, ptr); w_push_static_str_atom(b, wm, rt, m, ATOM_NAME);
         w_push_static_str_atom(b, wm, rt, m, h.name); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);

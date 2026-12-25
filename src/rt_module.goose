@@ -106,8 +106,9 @@ fn emit_module_op(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, op: IrOp
                 if op.a != 0 {
                     w_module_ptr(b, rt, cell); w_i64_const(b, JS_TDZ); w_i64_store(b, 0);
                 }
-                w_local_get(b, ptr); w_push_static_str_atom(b, wm, rt, m, op.b); w_call(b, rt.fn_prop_find_own);
+                w_local_get(b, ptr); w_push_static_str_atom(b, wm, rt, m, op.b); w_call(b, rt.fn_prop_find_own); w_local_tee(b, ptr);
                 w_module_ptr(b, rt, cell); w_i32_store(b, PROP_ARG_CELL);
+                w_mark_mapped(b, ptr);
             }
         }
     } else if op.code == IR_MODULE_ARM {

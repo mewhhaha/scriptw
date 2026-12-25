@@ -199,8 +199,8 @@ fn emit_encode_buffer(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 3); w_i32_load(b, 4); w_global_get(b, rt.g_tarr_proto); w_i32_ne(b); w_br_if(b, 0);
         w_global_get(b, rt.g_tarr_proto); w_push_static_str(b, wm, rt, m, "buffer");
         w_call(b, rt.fn_prop_find_own); w_local_tee(b, 3); w_i32_eqz(b); w_br_if(b, 0);
-        w_local_get(b, 3); w_i32_load(b, 32); w_i32_const(b, PDF_ACCESSOR); w_i32_and(b); w_i32_eqz(b); w_br_if(b, 0);
-        w_local_get(b, 3); w_i64_load(b, 16); w_local_set(b, 8);
+        w_local_get(b, 3); w_i32_load(b, PROP_FLAGS); w_i32_const(b, PDF_ACCESSOR); w_i32_and(b); w_i32_eqz(b); w_br_if(b, 0);
+        w_local_get(b, 3); w_i64_load(b, 8); w_local_set(b, 8);
         w_intrinsic_guard(b, rt, 8, 3, BI_TARR_BUFFER);
         w_local_get(b, 2); w_i32_wrap_i64(b); w_local_tee(b, 3);
         w_local_get(b, 3); w_i32_load(b, 0); w_call(b, rt.fn_alloc); w_local_tee(b, 6);

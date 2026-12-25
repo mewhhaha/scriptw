@@ -398,12 +398,12 @@ class Embedding(unittest.TestCase):
         vm.collect()
         start = vm.gc_count
         # A small request crossing the early threshold doesn't own the debt.
-        vm.call("pressure", "5632")
+        vm.call("pressure", "1408")
         self.assertFalse(vm.maintain())
-        vm.call("pressure", "1024")
+        vm.call("pressure", "256")
         self.assertFalse(vm.maintain())
         self.assertEqual(vm.gc_count, start)
-        vm.call("pressure", "2048")
+        vm.call("pressure", "512")
         self.assertTrue(vm.maintain())
         self.assertEqual(vm.gc_count, start + 1)
         # When the queue is busy, leave collection to the next reservation.

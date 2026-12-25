@@ -186,7 +186,7 @@ fn intl_bound(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, op: i64, ari
     w_if(b, WT_VOID);
         w_i32_const(b, 0); w_i32_const(b, 0); w_i32_const(b, arity); w_i32_const(b, op);
         w_call(b, rt.fn_new_fn); w_local_tee(b, 19); w_i32_wrap_i64(b); w_local_tee(b, 10);
-        w_i32_const(b, OF_NO_CTOR); w_i32_store(b, 20);
+        w_i32_const(b, OF_LAZY_FN | OF_NO_CTOR); w_i32_store(b, 20);
         w_local_get(b, 10); w_local_get(b, 1); w_i64_store(b, 40);
         w_local_get(b, 10); w_push_static_str_atom(b, wm, rt, m, ATOM_NAME);
         w_push_static_str_atom(b, wm, rt, m, ATOM_EMPTY); w_i32_const(b, PDF_CONFIG); w_call(b, rt.fn_prop_def_raw);
