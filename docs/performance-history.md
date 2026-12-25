@@ -2,6 +2,27 @@
 
 These results, the older ones from [PR #57](https://github.com/mewhhaha/scriptw/pull/57), describe specific compiler revisions. Each section gives its own baseline and workload. Machine load and measurement methods vary across runs.
 
+## `Date` and old data in large heaps after `97296febf`
+
+A program that uses `Date` now contains Intl or Temporal only when it can reach them. The compiler follows each date value and keeps both when one flows into code it cannot see through, or when a locale method is called. `print(new Date(0).toISOString())` shrinks from 1,872,598 to 155,567 bytes of Wasm and from 2,328,930 to 264,654 bytes as a native program. Its compile time falls from 166 to 52 ms and its run time from 0.36 to 0.24 ms.
+
+Native programs keep the dense start of a large heap between full collections. A collection scans that part for pointers into the rest, 16 bytes at a time, instead of tracing it. A full collection runs once the heap has doubled.
+
+CPU time (user and system) of a native process in ms, median and lowest of 15 interleaved runs on a shared four-core Linux x64 machine:
+
+| Program | `d0372d2c` | `97296febf` | This version |
+|---|---:|---:|---:|
+| 180,000 live records | 260 / 210 | 270 / 250 | 220 / 180 |
+| 200,000 live records | 280 / 220 | 290 / 240 | 250 / 220 |
+| 230,000 live records | 340 / 270 | 350 / 280 | 340 / 280 |
+| 300,000 live records | 460 / 420 | 420 / 380 | 380 / 290 |
+| records and strings | 220 / 140 | 210 / 170 | 220 / 150 |
+| grid of arrays | 910 / 870 | 940 / 890 | 960 / 900 |
+| counts in a `Map` | 350 / 320 | 350 / 320 | 360 / 330 |
+| text replacement | 270 / 240 | 270 / 220 | 260 / 240 |
+
+Peak memory stays within a few percent, except for text replacement (29 to 38 or 42 MB). CPU time is counted in steps of 10 ms.
+
 ## Size, memory and collections at `00c617c12`
 
 Large tables and function source text are copied into memory on first use. Programs with classes keep only the runtime services they can reach, and instances share object shapes. Built-in functions and function properties are made on first use. Loops start a collection after one to four MiB of new data, depending on how much is alive, or after half the heap when that is more. A property table entry takes 24 bytes instead of 40.
@@ -21,7 +42,7 @@ Compared with `d0372d2c`. Times are for a whole native process on a shared four-
 
 The `live` program is slower because its collections fall at other moments. In a separate comparison of the collection limit alone, seven record counts from 120,000 to 300,000 gave a faster median at five of them (2% to 12%) and a slower one at 180,000 and 200,000 (15% to 23%). `strs` may be a few percent slower.
 
-An embedded instance of a minimal program takes 162 KB of resident memory instead of 258 KB. For a program with a class, linear memory falls from 1,966,080 to 327,680 bytes and instantiation from 670 to 201 µs. A program that uses `Date` still contains all of Intl and Temporal (1,877,979 bytes of Wasm), but its linear memory falls from 1,966,080 to 393,216 bytes.
+An embedded instance of a minimal program takes 162 KB of resident memory instead of 258 KB. For a program with a class, linear memory falls from 1,966,080 to 327,680 bytes and instantiation from 670 to 201 µs. At that commit, a program that uses `Date` still contains all of Intl and Temporal (1,877,979 bytes of Wasm), but its linear memory falls from 1,966,080 to 393,216 bytes.
 
 ## Objects and collections at `be1bd3178`
 
