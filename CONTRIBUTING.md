@@ -9,7 +9,7 @@ Scriptw is written in Goose (`src/*.goose`) and requires no Rust, Cargo, Clang, 
 `./build.sh` resolves two prebuilt tools automatically:
 
 1. **`goosew`** (`v2026.6-25`, Goose-to-Wasm compiler + stdlib): checks `$GOOSEW_BIN`, a sibling `../goose-to-wasm/build/bin/goosew` checkout, `PATH`, or downloads the SHA-256-verified release archive into `build/toolchain/`.
-2. **`wtime-aot`** (`v0.18.52`, Wasm-to-native AOT compiler): checks `$WTIME_AOT_BIN`, a sibling `../wtime/build/wtime-aot` checkout, `PATH`, or downloads the SHA-256-verified release binary into `build/toolchain/`.
+2. **`wtime-aot`** (`v0.18.53`, Wasm-to-native AOT compiler): checks `$WTIME_AOT_BIN`, a sibling `../wtime/build/wtime-aot` checkout, `PATH`, or downloads the SHA-256-verified release binary into `build/toolchain/`.
 
 The CLI (`scripts/scriptw`) uses Bash and GNU coreutils on Linux. On Linux with procfs and a host C compiler, `./build.sh` also builds an optional launcher for file-based WASI builds and precompilation. It passes the source directory to the Goose compiler and stages cross-directory and native builds in an anonymous memory file. Other commands use the shell script. Set `SCRIPTW_NO_NATIVE_LAUNCHER=1` when building to use the shell for all commands. `CC` can select an alternative C compiler. Python 3 handles build timing, JSON host registries (`scripts/host_registry.py`), the differential suite (`tests/run_tests.py`) and Test262 (`scripts/run_test262.py`). Node.js (v24+/v26+) is used as the differential oracle and portable `node:wasi` check.
 

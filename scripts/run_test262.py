@@ -49,7 +49,7 @@ def resolve_wtime_aot() -> str:
         return found
     for cand in (
         ROOT.parent / "wtime/build/wtime-aot",
-        ROOT / "build/toolchain/wtime-aot-v0.18.52/wtime-aot",
+        ROOT / "build/toolchain/wtime-aot-v0.18.53/wtime-aot",
     ):
         if cand.is_file() and os.access(cand, os.X_OK):
             return str(cand)
