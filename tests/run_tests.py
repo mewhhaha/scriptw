@@ -2805,6 +2805,28 @@ print(c.onlyHere);
         False,
     ),
     (
+        "dates_without_locale_services",
+        r"""
+const o={a:1,b:2};let sum=0;for(const k in o)sum+=o[k];
+const d=new Date(1700000000123);let e=new Date(d.getTime()+5);
+print(sum,d.toISOString(),e-d,`${e}`,new Date(+d).getUTCDay(),e>d,typeof d,o instanceof Date);
+e.setUTCHours(new Date(3.6e6*5).getUTCHours(),1);print(e.toUTCString(),e.toJSON(),typeof Date.now(),Date.parse("2020"));
+try{new Date(NaN).toISOString()}catch(x){print(x.name,x.message)}
+""",
+        False,
+    ),
+    (
+        "dates_reach_locale_services_by_computed_keys",
+        r"""
+const key=(a,b)=>a+b,show=(d,k)=>typeof d[k];
+Object.prototype.self=function(){return this};
+const d=new Date(0);print(d.self()[key("toLocaleDate","String")]("en-US",{timeZone:"UTC"}));
+print(show(new Date(5),key("toLocale","String")),[new Date(5)][0][key("toLocaleTime","String")]("en-US",{timeZone:"UTC"}));
+class E extends Date{}print(new E(0)[key("toLocaleDate","String")]("de-DE",{timeZone:"UTC"}));
+""",
+        False,
+    ),
+    (
         "property_entry_halves_and_mapped_cells",
         r"""
 const D=(o,k)=>{const d=Object.getOwnPropertyDescriptor(o,k);if(!d)return "none";return ["value" in d?"v="+String(typeof d.value=="function"?d.value.name:d.value):"g="+(d.get&&d.get.name)+" s="+(d.set&&d.set.name),d.writable,d.enumerable,d.configurable].join(" ")};

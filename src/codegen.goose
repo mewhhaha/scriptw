@@ -9978,7 +9978,8 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
 
     if rt.fn_replace_map >= 0 { emit_rt_replacement_map(wm, rt, m); }
     rt.intl_globals = (ir.needs & NEED_INTL_GLOBALS) != 0;
-    rt.date_now = rt.intl_globals || (ir.needs & NEED_DATE_NOW) != 0;
+    rt.dates = rt.intl_globals || (ir.needs & NEED_DATE) != 0;
+    rt.date_now = rt.dates || (ir.needs & NEED_DATE_NOW) != 0;
     rt.locale_methods = (ir.needs & NEED_LOCALE_METHODS) != 0;
     rt.promises = (ir.needs & NEED_PROMISES) != 0;
     if (ir.needs & NEED_UNICODE) == 0 { cg_unused_services(wm, rt.fn_unicode_lookup, rt.fn_case_context); }
@@ -10132,7 +10133,6 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_init_realm(wm, rt, m);
     if rt.intl_globals {
         emit_calendar(wm, rt, m);
-        emit_rt_date(wm, rt, m);
         emit_instant_parse(wm, rt, false);
         emit_instant_parse(wm, rt, true);
         emit_timezone(wm, rt);
@@ -10149,8 +10149,10 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
         emit_instant_format(wm, rt, m);
     } else {
         cg_unused_services(wm, rt.fn_zoned, rt.fn_plain);
-        cg_unused_services(wm, rt.fn_zone_table, rt.fn_date);
+        cg_unused_services(wm, rt.fn_zone_table, rt.fn_cal_decode);
     }
+    if rt.dates { emit_rt_date(wm, rt, m); }
+    else { cg_unused_services(wm, rt.fn_date_parse, rt.fn_date); }
     if !rt.locale_methods {
         cg_unused_services(wm, rt.fn_loc_max, rt.fn_loc_list);
     } else {
