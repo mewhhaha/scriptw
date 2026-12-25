@@ -6,6 +6,7 @@ import rt_utf8;
 import ir;
 import wasm_enc;
 import rt_layout;
+import rt_shape;
 import rt_core;
 import rt_gc;
 import rt_math;
@@ -3552,6 +3553,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&, explain: bool) 
             w_is_objlike_local(b, 16);
             w_if(b, WT_I32); w_local_get(b, 16); w_i32_wrap_i64(b); w_else(b); w_i32_const(b, 0); w_end(b);
             w_i32_store(b, 4);
+            if rt.fn_shape_append >= 0 { w_shape_epoch(b, rt); }
         w_end(b);
         w_i64_const(b, JS_TRUE); w_local_get(b, 15); w_local_get(b, 14); w_select(b); w_return(b);
     w_end(b);

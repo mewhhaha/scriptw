@@ -113,6 +113,8 @@ const OK_WEAK_REF: i64 = 26;
 // An ordinary record carries a key snapshot at +24 while this bit is
 // set. Literals share a static snapshot. A first extension can replace
 // it with a private heap snapshot. Both use the same field order.
+// A cached lookup passed through this object. See rt_shape.goose.
+const OF_CHAIN: i64 = 131072;
 const OF_INTRINSIC: i64 = 65536;
 const OF_RECORD: i64 = 32768;
 const OF_EVAL_ENV: i64 = 16384;
@@ -1085,6 +1087,19 @@ root struct RtPlan {
     ic_base: i64 = 0,
     ic_bytes: i64 = 0,
     ic_next: i64 = 0,
+    shape_state: i64 = 0,
+    shape_arena: i64 = 0,
+    // One root per compiled function, indexed by table slot.
+    shape_roots: i64 = 0,
+    shape_root_slot: i64 = 0,
+    shape_root_count: i64 = 0,
+    fn_new_shaped: i64 = -1,
+    fn_shape_append: i64 = -1,
+    fn_chain_lookup: i64 = -1,
+    fn_set_cached: i64 = -1,
+    fn_set_miss: i64 = -1,
+    fn_method_get: i64 = -1,
+    fn_method_miss: i64 = -1,
     gc_roots: i64 = 0,
     cyclic_scratch: i64 = 0,
     outline_spill: i64 = 0,

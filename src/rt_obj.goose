@@ -4,6 +4,7 @@ import model;
 import ir;
 import wasm_enc;
 import rt_layout;
+import rt_shape;
 import rt_core;
 import rt_bigint;
 
@@ -2881,7 +2882,14 @@ fn emit_create_data(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 3); w_i32_load(b, 20); w_i32_const(b, OF_NO_EXT); w_i32_and(b); w_i32_eqz(b); w_i32_and(b);
     w_if(b, WT_VOID);
         w_property_key(b, rt, 1);
-        w_local_get(b, 3); w_local_get(b, 1); w_call(b, rt.fn_prop_find_own); w_i32_eqz(b);
+        if rt.fn_shape_append >= 0 {
+            w_local_get(b, 3); w_i32_load(b, 20); w_i32_const(b, OF_RECORD); w_i32_and(b);
+            w_if(b, WT_I32); w_local_get(b, 3); w_local_get(b, 1); w_call(b, rt.fn_record_slot);
+            w_else(b);
+        }
+        w_local_get(b, 3); w_local_get(b, 1); w_call(b, rt.fn_prop_find_own);
+        if rt.fn_shape_append >= 0 { w_end(b); }
+        w_i32_eqz(b);
         w_if(b, WT_VOID);
             w_local_get(b, 3); w_local_get(b, 1); w_local_get(b, 2); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
             w_local_get(b, 0); w_return(b);
@@ -2913,6 +2921,17 @@ fn emit_rt_prop_def_raw(wm: WasmModule&, rt: const RtPlan&) {
     w_has_tag_local(b, 1, TAG_STR); w_has_tag_local(b, 1, TAG_SYM); w_i32_or(b); w_i32_eqz(b);
     w_if(b, WT_VOID); w_local_get(b, 1); w_call(b, rt.fn_to_str); w_local_set(b, 1); w_end(b);
 
+    if rt.fn_shape_append >= 0 {
+        // An absent key needs no descriptors.
+        w_local_get(b, 0); w_i32_load(b, 20); w_i32_const(b, OF_RECORD); w_i32_and(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 0); w_local_get(b, 1); w_call(b, rt.fn_record_slot); w_i32_eqz(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 0); w_local_get(b, 1); w_local_get(b, 2); w_local_get(b, 3);
+                w_return_call(b, rt.fn_prop_append);
+            w_end(b);
+        w_end(b);
+    }
     w_local_get(b, 0); w_local_get(b, 1); w_call(b, rt.fn_prop_find_own); w_local_tee(b, 4);
     w_if(b, WT_VOID);
         w_touch_intrinsic_entry(b, rt, 0, 4);
@@ -2952,6 +2971,10 @@ fn emit_rt_prop_def_raw(wm: WasmModule&, rt: const RtPlan&) {
     // can enter here directly. Keep growth and indexing shared.
     b.clear();
     w_touch_intrinsic(b, rt, 0);
+    if rt.fn_shape_append >= 0 {
+        w_local_get(b, 0); w_i32_load(b, 20); w_i32_const(b, OF_CHAIN); w_i32_and(b);
+        w_if(b, WT_VOID); w_shape_epoch(b, rt); w_end(b);
+    }
     if rt.fn_expand_record >= 0 {
         // Reserve space for this insertion during expansion, including
         // the index if the new capacity crosses PROP_INDEX_MIN.
@@ -2962,9 +2985,20 @@ fn emit_rt_prop_def_raw(wm: WasmModule&, rt: const RtPlan&) {
             // The new snapshot is traced through the object's shape field.
             w_block(b, WT_VOID);
                 w_local_get(b, 3); w_i32_const(b, PDF_DEFAULT); w_i32_ne(b); w_br_if(b, 0);
+                if rt.fn_shape_append >= 0 {
+                    w_local_get(b, 0); w_local_get(b, 1); w_local_get(b, 2); w_call(b, rt.fn_shape_append);
+                    w_if(b, WT_VOID); w_return(b); w_end(b);
+                }
                 w_has_tag_local(b, 1, TAG_STR); w_i32_eqz(b); w_br_if(b, 0);
                 w_local_get(b, 0); w_i32_load(b, 12); w_local_tee(b, 5);
                 w_local_get(b, 0); w_i32_load(b, 16); w_i32_ge_u(b); w_br_if(b, 0);
+                if rt.fn_shape_append >= 0 {
+                    // An object that outgrows the shared shapes is likely
+                    // a dictionary. Copying its keys each time would not pay.
+                    w_local_get(b, 5); w_i32_eqz(b);
+                    w_local_get(b, 0); w_i32_load(b, 24); w_i32_const(b, rt.shape_arena); w_i32_sub(b);
+                    w_i32_const(b, SHAPE_ARENA_BYTES); w_i32_lt_u(b); w_i32_or(b); w_br_if(b, 0);
+                }
                 w_local_get(b, 5); w_i32_const(b, 3); w_i32_shl(b); w_local_tee(b, 6);
                 w_i32_const(b, 16); w_i32_add(b); w_call(b, rt.fn_alloc); w_local_tee(b, 7);
                 w_local_get(b, 5); w_i32_const(b, 1); w_i32_add(b); w_i32_store(b, 0);
@@ -5585,15 +5619,42 @@ fn emit_rt_new(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Invalid derived constructor return"); w_end(b);
         w_local_get(b, 9); w_return(b);
     w_end(b);
-    // Determine the prototype in the new target’s realm.
-    w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE);
-    w_call(b, rt.fn_prop_get); w_local_set(b, 7);
+    // Determine the prototype in the new target’s realm. An ordinary
+    // function starts with length, name and prototype, in this order.
+    w_block(b, WT_VOID);
+        if rt.fn_new_shaped >= 0 {
+            w_block(b, WT_VOID);
+                w_has_tag_local(b, 4, TAG_FN); w_i32_eqz(b); w_br_if(b, 0);
+                w_local_get(b, 4); w_i32_wrap_i64(b); w_local_tee(b, 5); w_i32_load(b, 0); w_i32_const(b, OK_FN); w_i32_ne(b); w_br_if(b, 0);
+                w_local_get(b, 5); w_i32_load(b, 12); w_i32_const(b, 3); w_i32_lt_u(b); w_br_if(b, 0);
+                w_local_get(b, 5); w_i32_load(b, 8); w_local_tee(b, 6); w_i64_load(b, 2 * PROP_ENTRY_SIZE);
+                w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_i64_ne(b); w_br_if(b, 0);
+                w_local_get(b, 6); w_i32_load(b, 2 * PROP_ENTRY_SIZE + 32); w_i32_const(b, PDF_ACCESSOR | PDF_DELETED); w_i32_and(b); w_br_if(b, 0);
+                w_local_get(b, 6); w_i64_load(b, 2 * PROP_ENTRY_SIZE + 8); w_local_set(b, 7); w_br(b, 1);
+            w_end(b);
+        }
+        w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE);
+        w_call(b, rt.fn_prop_get); w_local_set(b, 7);
+    w_end(b);
     w_is_objlike_local(b, 7);
     w_if(b, WT_I32); w_local_get(b, 7); w_i32_wrap_i64(b);
     w_else(b); w_default_prototype(b, rt, 4, rt.g_obj_proto);
     w_end(b);
     w_local_set(b, 5);
-    w_local_get(b, 5); w_call(b, rt.fn_new_obj); w_local_set(b, 8);
+    w_block(b, WT_VOID);
+        if rt.shape_root_count > 0 {
+            w_block(b, WT_VOID);
+                w_has_tag_local(b, 4, TAG_FN); w_i32_eqz(b); w_br_if(b, 0);
+                w_local_get(b, 4); w_i32_wrap_i64(b); w_local_tee(b, 6); w_i32_load(b, 0); w_i32_const(b, OK_FN); w_i32_ne(b);
+                w_local_get(b, 6); w_i32_load(b, 36); w_i32_or(b); w_br_if(b, 0);
+                w_local_get(b, 6); w_i32_load(b, 24); w_i32_const(b, rt.shape_root_slot); w_i32_sub(b); w_local_tee(b, 6);
+                w_i32_const(b, rt.shape_root_count); w_i32_ge_u(b); w_br_if(b, 0);
+                w_local_get(b, 5); w_local_get(b, 6); w_i32_const(b, SHAPE_ROOT_BYTES); w_i32_mul(b);
+                w_i32_const(b, rt.shape_roots); w_i32_add(b); w_call(b, rt.fn_new_shaped); w_local_set(b, 8); w_br(b, 1);
+            w_end(b);
+        }
+        w_local_get(b, 5); w_call(b, rt.fn_new_obj); w_local_set(b, 8);
+    w_end(b);
     w_local_get(b, 0); w_local_get(b, 8); w_local_get(b, 2); w_local_get(b, 3); w_local_get(b, 4);
     w_call(b, rt.fn_call); w_local_set(b, 9);
     w_is_objlike_local(b, 9);

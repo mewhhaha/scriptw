@@ -39,6 +39,65 @@ DIFF_TESTS: list[tuple[str, str, bool]] = [
         False,
     ),
     (
+        "shared_shapes",
+        r"""
+        class A{x=1;constructor(k){if(k)this.p=1;else this.q=2;this.r=3;} get g(){return 5} set s(v){this._s=v} m(){return this.r}}
+        class B extends A{constructor(k){super(k);this.b=9} m(){return super.m()+1}}
+        for(let i=0;i<4;i++){const a=new A(i&1),b=new B(i&1);a.s=i;b.g2=1;try{(function(){"use strict";a.g=1})()}catch(e){print(e.name)}
+         print(JSON.stringify(a),JSON.stringify(b),a.m(),b.m(),Object.keys(b).join(),"x" in b,"zz" in a,delete a.x,Object.keys(a).join());}
+        function P(n){this.n=n} P.prototype.t=function(){return this.n};
+        const ps=[];for(let i=0;i<5;i++){const p=new P(i);if(i==3)P.prototype.t=function(){return -this.n};if(i==4)Object.defineProperty(P.prototype,"n2",{set(v){this.k=v},get(){return "acc"}});p.n2=7;ps.push(p.t(),p.n2,Object.keys(p).join("|"));}
+        print(ps.join());
+        const o={};for(let i=0;i<40;i++)o["k"+i]=i;o.a=1;o.b=2;print(Object.keys(o).length,o.k39,o.b);
+        for(let i=0;i<4;i++){const e={};e.one=1;e.two=2;e.three=3;e["f"+i]=4;e.one=5;print(JSON.stringify(e));for(const k in e)print(k)}
+        const f={};f.a=1;Object.freeze(f);f.a=2;f.b=3;print(f.a,f.b,Object.isFrozen(f));
+        const g={};g.a=1;Object.preventExtensions(g);g.b=3;g.a=9;print(g.a,g.b);
+        function mk(i){const r={};r.a=i;r.b=i;return r}
+        for(let i=0;i<5;i++){if(i==3)Object.defineProperty(Object.prototype,"b",{set(v){print("set",v)},configurable:true});if(i==4)delete Object.prototype.b;print(JSON.stringify(mk(i)))}
+        const q=mk(1);Object.setPrototypeOf(q,{b:1,get c(){return "c"},d(){return "d"}});for(let i=0;i<3;i++){print(q.c,q.d());if(i==0)q.d=()=>"own";if(i==1)delete q.d}
+        const h={};h[1]=1;h.z=1;h[0]=0;print(Object.keys(h).join());
+        class C2{};const cc=new C2();cc.v=1;print({...cc}.v,structuredCloneish(cc));function structuredCloneish(o){return Object.entries(o).join()}
+        let u=new P(1);u.constructor=5;print(u.constructor);class E2 extends Error{constructor(){super("m");this.code=1}}print(new E2().code,new E2().message);
+        class M2 extends Map{constructor(){super();this.w=1}};const mm=new M2();mm.set(1,2);print(mm.get(1),mm.w,mm.size);
+        const sy=Symbol("s");const w={};w[sy]=1;w.a=2;print(w[sy],Object.getOwnPropertySymbols(w).length,w.a);
+        print(JSON.stringify(Object.getOwnPropertyDescriptor(new P(3),"n")),new P(2).hasOwnProperty("n"),new P(2) instanceof P);
+        """,
+        False,
+    ),
+    (
+        "services_through_classes",
+        """
+        "use strict";
+        // names via super, prototype and accessors
+        class L extends Array { f(n){ return super.toLocaleString.call([n]) } get up(){ return "straße".toLocaleUpperCase() } }
+        print(new L().f(1234.5), new L().up);
+        class S extends String { cmp(o){ return super.localeCompare(o) } m(){ return super["norm"+"alize"]("NFD").length } }
+        print(new S("a").cmp("b"), new S("é").m());
+        print(String.prototype.localeCompare.call("a","B"), Number.prototype.toLocaleString.call(1e6));
+        const o = { __proto__: String.prototype, get x(){ return "x".normalize("NFC") } }; print(o.x);
+        function F(){ this.a = typeof missing; } F.prototype.g = function(){ return this.a }; print(new F().g());
+        try { missing2 } catch (e) { print(e instanceof ReferenceError) }
+        let i = 0; i += 1; let s = "ab"; print(s[i], s[i*0], ["q","r"][i-0]);
+        """,
+        False,
+    ),
+    (
+        "global_receiver_accessor",
+        """
+        Object.defineProperty(Object.prototype,"boo",{get(){"use strict";return this},configurable:true});
+        print(new boo.Date(0).toISOString()); print(new (boo["In"+"tl"].NumberFormat)("de").format(1234.5));
+        """,
+        False,
+    ),
+    (
+        "global_receiver_define_getter",
+        """
+        ({}).constructor.prototype.__defineGetter__("boo",function(){"use strict";return this});
+        print(new boo.Date(0).toISOString());
+        """,
+        False,
+    ),
+    (
         "is_array_revoked_callable_proxy",
         """
         for (const target of [() => {}, {}, []]) {

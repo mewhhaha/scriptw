@@ -48,6 +48,7 @@ class CliTest(unittest.TestCase):
             ('new Error("ok").message', b"Error"),
             ('new WeakMap().has({})', b"WeakMap"),
             ('new Uint8Array(4).length', b"Uint8Array"),
+            ('(x => x)(Error).name', b"Error"),
         ]:
             with self.subTest(expression=expression):
                 wasm = build(expression)
@@ -60,7 +61,7 @@ class CliTest(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(result.stdout, expected)
 
-        for expression in ['(x => x)(Error).name', 'globalThis[globalThis.key]',
+        for expression in ['(x => x)(this).name', 'globalThis[globalThis.key]',
                            '({})[Math.random() ? "x" : "y"]']:
             with self.subTest(expression=expression):
                 marker = b"DateTimeFormat" if "Math.random" not in expression else b"normalize"
