@@ -683,3 +683,104 @@ fn wb_next(code: const u8[:], pos: i64&) -> i64 {
               op != 0x1a && op != 0x1b && (op < 0x45 || op > 0xc4) { return -1; }
     return 0;
 }
+
+struct StackLabel {
+    height: i64 = 0,
+    results: i64 = 0,
+}
+
+// Operand count change of one instruction without control flow.
+fn wm_stack_delta(wm: const WasmModule&, op: u8, arg: i64) -> i64 {
+    if op == 0x10 {
+        let ty = if arg < wm.imports.len { wm.import_types[arg] } else { wm.func_types[arg - wm.imports.len] };
+        return wm_type_delta(wm, ty);
+    }
+    if op == 0x20 || op == 0x23 || op == 0x3f || (op >= 0x41 && op <= 0x44) { return 1; }
+    if op == 0x21 || op == 0x24 || op == 0x1a || op == 0x0d { return -1; }
+    if op == 0x1b || (op >= 0x36 && op <= 0x3e) { return -2; }
+    // Comparisons and binary arithmetic. The gaps are unary.
+    if (op >= 0x46 && op <= 0x4f) || (op >= 0x51 && op <= 0x66) ||
+       (op >= 0x6a && op <= 0x78) || (op >= 0x7c && op <= 0x8a) ||
+       (op >= 0x92 && op <= 0x98) || (op >= 0xa0 && op <= 0xa6) { return -1; }
+    return 0;
+}
+
+fn wm_type_delta(wm: const WasmModule&, ty: i64) -> i64 {
+    var pos = wm.types[ty].start + 1;
+    let params = wb_leb(wm.type_bytes[..], pos);
+    pos += params;
+    return wb_leb(wm.type_bytes[..], pos) - params;
+}
+
+// Report for each span whether the operand stack is empty where it starts.
+// Spans must be in order and leave the stack as they found it. An unknown
+// instruction leaves the rest unproven.
+fn wm_empty_stack(wm: const WasmModule&, code: const u8[:], spans: const WasmSpan[:], empty: bool[>..]&) {
+    empty.clear();
+    empty.resize(spans.len, false);
+    var labels: StackLabel[>..] = [];
+    var height: i64 = 0;
+    var next: i64 = 0;
+    var pos: i64 = 0;
+    while next < spans.len && pos < code.len {
+        if pos == spans[next].start {
+            empty[next] = height == 0;
+            pos += spans[next].len;
+            next += 1;
+            continue;
+        }
+        let at = pos;
+        let op = code[pos];
+        let arg = wb_next(code, pos);
+        if arg < 0 { return; }
+        if (op >= 2 && op <= 4) || op == 0x1f {
+            if op == 4 { height -= 1; }
+            // Encoder-owned blocks have no parameters and at most one result.
+            let bt = code[at + 1] as! i64;
+            if bt < 0x40 { return; }
+            labels.push(StackLabel { height: height, results: if bt == WT_VOID { 0 } else { 1 } });
+        } else if op == 5 {
+            if labels.len == 0 { return; }
+            height = labels[labels.len - 1].height;
+        } else if op == 11 {
+            // A resumable body gets its outermost void blocks later.
+            if labels.len == 0 { height = 0; continue; }
+            height = labels[labels.len - 1].height + labels[labels.len - 1].results;
+            labels.pop();
+        } else if op == 0x11 {
+            var imm = at + 1;
+            height += wm_type_delta(wm, wb_leb(code, imm)) - 1;
+        } else if op == 0xfc {
+            // Only the saturating conversions keep their operand count.
+            if code[at + 1] >= 8 { height -= 3; }
+        } else {
+            // Code after a jump is unreachable up to the next label end,
+            // which sets the height again.
+            height += wm_stack_delta(wm, op, arg);
+        }
+    }
+}
+
+// Remove the marked spans. With `keep_size`, only blank them, because
+// other tables already refer to offsets in this body.
+fn wb_drop_spans(code: u8[>..]&, spans: WasmSpan[>..]&, keep: const bool[:], keep_size: bool) {
+    var out: u8[>..] = [];
+    var left: WasmSpan[>..] = [];
+    var pos: i64 = 0;
+    for i in spans.len {
+        let span = spans[i];
+        out.append(code[pos..span.start]);
+        if keep[i] {
+            left.push(WasmSpan { start: out.len, len: span.len });
+            out.append(code[span.start..span.start + span.len]);
+        } else if keep_size {
+            for _ in span.len { w_nop(out); }
+        }
+        pos = span.start + span.len;
+    }
+    out.append(code[pos..]);
+    code.clear();
+    code.append(out[..]);
+    spans.clear();
+    spans.append(left[..]);
+}

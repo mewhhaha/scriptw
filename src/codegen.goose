@@ -7402,7 +7402,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             if op.b != 0 && (!is_gen || plan.points[i-1].depth == 0) {
                 let start = b.len;
                 w_gc_checkpoint(b, rt, floor, js_loc_base, f.local_count, if is_gen { GEN_FRAME } else { -1 });
-                if !is_gen { spills.push(WasmSpan { start: start, len: b.len-start }); }
+                spills.push(WasmSpan { start: start, len: b.len-start });
             }
         } else if c == IR_IF {
             ir_block_try.push(try_catch_stack.len);
@@ -8724,6 +8724,15 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     }
     w_trace_leave(b, rt); w_throw(b, rt.tag_js_exn);
     let target_fidx = if is_fast { rt.js_fast_funcs[fid] } else { rt.js_wasm_funcs[fid] };
+    // Collection sees locals only. A loop inlined into an expression runs
+    // while earlier operands wait on the Wasm stack, so it must not collect.
+    if spills.len > 0 {
+        var empty: bool[>..] = [];
+        wm_empty_stack(wm, b[..], spills[..], empty);
+        var hidden = false;
+        for ok in empty { if !ok { hidden = true; } }
+        if hidden { wb_drop_spans(b, spills, empty[..], has_region || is_gen); }
+    }
     // Certified scalar loops have already published exact byte offsets.
     if is_gen {
         gen_frame_layout(b, rt, plan, js_loc_base, f.local_count, resume_start, saves[..]);

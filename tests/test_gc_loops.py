@@ -68,6 +68,39 @@ class LoopCollection(unittest.TestCase):
             run();
         """, native=True)
 
+    def test_pending_operands_survive_collection(self):
+        # An inlined map or filter runs its loop while the earlier operands
+        # of the same expression are held only by the Wasm stack.
+        self.measure("""
+            const rows = [];
+            for (let i = 0; i < 60000; i++) rows.push("k" + i);
+            function check(round) {
+                const seen = [];
+                const literal = ["head-" + round, rows.map(k => k + "-" + round + "-" + k).length];
+                seen.push("call-" + round, rows.filter(k => (k + "+" + round).length > 3).length);
+                const text = ("text-" + round) + rows.map(k => k + "/" + round).length;
+                const noise = [];
+                for (let i = 0; i < 20; i++) noise.push("noise" + i + round);
+                return literal[0] === "head-" + round && seen[0] === "call-" + round &&
+                       text === "text-" + round + "60000";
+            }
+            function* steps() {
+                for (let round = 0; ; round++) {
+                    const literal = ["head-" + round, rows.map(k => k + "-" + round + "-" + k).length];
+                    const noise = [];
+                    for (let i = 0; i < 20; i++) noise.push("noise" + i + round);
+                    yield literal[0] === "head-" + round;
+                }
+            }
+            let bad = 0;
+            const step = steps();
+            for (let round = 0; round < 12; round++) {
+                if (!check(round)) bad++;
+                if (!step.next().value) bad++;
+            }
+            print("bad", bad);
+        """, native=True)
+
     def test_alias_fields_survive_collection(self):
         # The second field is live only on an exceptional exit. Both
         # objects must remain roots after their container disappears.
