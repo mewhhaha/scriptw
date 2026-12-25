@@ -41,7 +41,7 @@ assert program.map(image, "count", ["x", "y"], workers=2) == ["2:x", "2:y"]
 
 ### Automatic collection
 
-The embedded collector keeps objects at stable addresses. After a full collection it can keep a dense region of up to 2 MiB at the start of the heap as the old generation. Up to 512 KiB of holes in that region can stay unavailable for allocation. The next seven automatic job-boundary collections can scan that region for references to younger objects and reclaim space only in the younger generation. Objects reachable solely from dead older objects can survive until the next full collection.
+The embedded collector keeps objects at stable addresses. After a full collection it keeps the dense start of the heap as the old generation, unless that holds less than half of the live data. Holes in that region, up to an eighth of the live range, can stay unavailable for allocation. The next collections between jobs scan the region for references to younger objects and reclaim space only in the younger generation. Objects reachable solely from dead older objects can survive until the next full collection. That one follows after 15 such collections, or once the live data has grown by half.
 
 Creating a `WeakRef` or `FinalizationRegistry` calls for a full trace at the next job-boundary collection. Live weak references and registries keep full tracing enabled. Minor collections retain weak map and weak set entries until a full trace can check their keys. Explicit `app.collect()` and successful idle maintenance always trace both generations. Snapshots preserve the generation boundary and collection counters.
 

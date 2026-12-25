@@ -7402,7 +7402,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             if op.b != 0 && (!is_gen || plan.points[i-1].depth == 0) {
                 let start = b.len;
                 w_gc_checkpoint(b, rt, floor, js_loc_base, f.local_count, if is_gen { GEN_FRAME } else { -1 });
-                if !is_gen { spills.push(WasmSpan { start: start, len: b.len-start }); }
+                spills.push(WasmSpan { start: start, len: b.len-start });
             }
         } else if c == IR_IF {
             ir_block_try.push(try_catch_stack.len);
@@ -8724,6 +8724,15 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     }
     w_trace_leave(b, rt); w_throw(b, rt.tag_js_exn);
     let target_fidx = if is_fast { rt.js_fast_funcs[fid] } else { rt.js_wasm_funcs[fid] };
+    // Collection sees locals only. A loop inlined into an expression runs
+    // while earlier operands wait on the Wasm stack, so it must not collect.
+    if spills.len > 0 {
+        var empty: bool[>..] = [];
+        wm_empty_stack(wm, b[..], spills[..], empty);
+        var hidden = false;
+        for ok in empty { if !ok { hidden = true; } }
+        if hidden { wb_drop_spans(b, spills, empty[..], has_region || is_gen); }
+    }
     // Certified scalar loops have already published exact byte offsets.
     if is_gen {
         gen_frame_layout(b, rt, plan, js_loc_base, f.local_count, resume_start, saves[..]);
@@ -9200,8 +9209,9 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
         // Numeric accounting must stay outside the traced JS globals.
         rt.g_gc_call_start = wm_add_global_i32(wm, true, -1);
         rt.g_gc_count = wm_add_global_i64(wm, true, 0);
-        rt.g_gc_minors = wm_add_global_i32(wm, true, 0);
     }
+    rt.g_gc_minors = wm_add_global_i32(wm, true, 0);
+    rt.g_gc_full = wm_add_global_i32(wm, true, 0);
     rt.g_heap_ptr = wm_add_global_i32(wm, true, 0);
     rt.g_utf16_string = wm_add_global_i32(wm, true, 0);
     rt.g_utf16_bytes = wm_add_global_i32(wm, true, 0);
@@ -9978,7 +9988,8 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
 
     if rt.fn_replace_map >= 0 { emit_rt_replacement_map(wm, rt, m); }
     rt.intl_globals = (ir.needs & NEED_INTL_GLOBALS) != 0;
-    rt.date_now = rt.intl_globals || (ir.needs & NEED_DATE_NOW) != 0;
+    rt.dates = rt.intl_globals || (ir.needs & NEED_DATE) != 0;
+    rt.date_now = rt.dates || (ir.needs & NEED_DATE_NOW) != 0;
     rt.locale_methods = (ir.needs & NEED_LOCALE_METHODS) != 0;
     rt.promises = (ir.needs & NEED_PROMISES) != 0;
     if (ir.needs & NEED_UNICODE) == 0 { cg_unused_services(wm, rt.fn_unicode_lookup, rt.fn_case_context); }
@@ -10132,7 +10143,6 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_init_realm(wm, rt, m);
     if rt.intl_globals {
         emit_calendar(wm, rt, m);
-        emit_rt_date(wm, rt, m);
         emit_instant_parse(wm, rt, false);
         emit_instant_parse(wm, rt, true);
         emit_timezone(wm, rt);
@@ -10149,8 +10159,10 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
         emit_instant_format(wm, rt, m);
     } else {
         cg_unused_services(wm, rt.fn_zoned, rt.fn_plain);
-        cg_unused_services(wm, rt.fn_zone_table, rt.fn_date);
+        cg_unused_services(wm, rt.fn_zone_table, rt.fn_cal_decode);
     }
+    if rt.dates { emit_rt_date(wm, rt, m); }
+    else { cg_unused_services(wm, rt.fn_date_parse, rt.fn_date); }
     if !rt.locale_methods {
         cg_unused_services(wm, rt.fn_loc_max, rt.fn_loc_list);
     } else {

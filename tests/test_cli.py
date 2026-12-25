@@ -49,6 +49,8 @@ class CliTest(unittest.TestCase):
             ('new WeakMap().has({})', b"WeakMap"),
             ('new Uint8Array(4).length', b"Uint8Array"),
             ('(x => x)(Error).name', b"Error"),
+            ('new Date(0).toISOString()', b"Date"),
+            ('new Date(5) - new Date(3)', b"Date"),
         ]:
             with self.subTest(expression=expression):
                 wasm = build(expression)

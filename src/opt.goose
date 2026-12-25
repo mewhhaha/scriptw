@@ -327,7 +327,7 @@ fn opt_plain_global(name: const u8[:]) -> bool {
     let names: const u8[:][] = [
         "Array", "BigInt", "Boolean", "JSON", "Math", "Number", "Object", "RegExp", "String", "Symbol",
         "Function", "Promise", "Proxy", "Iterator", "WeakRef", "FinalizationRegistry",
-        "ArrayBuffer", "SharedArrayBuffer", "DataView", "print", "isNaN", "isFinite",
+        "Date", "ArrayBuffer", "SharedArrayBuffer", "DataView", "print", "isNaN", "isFinite",
         "encodeURI", "encodeURIComponent", "decodeURI", "decodeURIComponent",
         "parseInt", "parseFloat", "undefined", "NaN", "Infinity",
     ];
@@ -355,6 +355,138 @@ fn opt_can_install_accessor(m: const Model&, ir: const IrModule&) -> bool {
         }
     }
     return false;
+}
+
+// Methods that Date.prototype defines itself. They keep their receiver to
+// themselves and return a primitive.
+fn opt_date_method(name: const u8[:]) -> bool {
+    let names: const u8[:][] = [
+        "toISOString", "toJSON", "toString", "toUTCString", "toGMTString", "toDateString", "toTimeString", "valueOf",
+        "getTime", "setTime", "getTimezoneOffset", "getYear", "setYear", "getDay", "getUTCDay",
+    ];
+    for known in names { if known == name { return true; } }
+    if name.len < 6 || (name[0] != 'g' && name[0] != 's') || name[1] != 'e' || name[2] != 't' { return false; }
+    var field = name[3..];
+    if field.len > 3 && field[..3] == "UTC" { field = field[3..]; }
+    return field == "FullYear" || field == "Month" || field == "Date" || field == "Hours" ||
+           field == "Minutes" || field == "Seconds" || field == "Milliseconds";
+}
+
+fn opt_skip_checks(ir: const IrModule&, pos: i64) -> i64 {
+    var p = pos;
+    while p < ir.ops.len && (ir.ops[p].code == IR_CHECK_TDZ || ir.ops[p].code == IR_NOP) { p += 1; }
+    return p;
+}
+
+fn opt_call_depth(op: IrOp, depth: i64) -> i64 {
+    if op.code == IR_NEW && depth > op.a { return depth - op.a; }
+    return opt_expr_depth(op, depth);
+}
+
+// Whether the receiver read at pos, above its method, belongs to a call.
+fn opt_receiver_call(ir: const IrModule&, pos: i64, end: i64) -> bool {
+    var depth: i64 = 0;
+    var p = pos + 1;
+    while p < end {
+        let op = ir.ops[p];
+        if op.code == IR_CALL && op.a == depth { return true; }
+        depth = opt_call_depth(op, depth);
+        if depth < 0 { return false; }
+        p += 1;
+    }
+    return false;
+}
+
+// Follow a date, or the constructor itself, from the operation at pos that
+// leaves it on the stack. Report whether everything that receives it reduces
+// it to a primitive or keeps it in a local, which is added to slots.
+fn opt_date_flow(m: const Model&, ir: const IrModule&, f: IrFunc, pos: i64, constructor: bool, slots: i64[>..]&) -> bool {
+    let end = f.ops_start + f.ops_len;
+    var made = !constructor;
+    var above: i64 = 0;
+    var p = pos + 1;
+    while p < end {
+        let op = ir.ops[p];
+        let c = op.code;
+        if c == IR_NOP || c == IR_CHECK_TDZ { p += 1; continue; }
+        if above == 0 {
+            if c == IR_POP || c == IR_TYPEOF || (!made && c == IR_INSTANCEOF) { return true; }
+            if c == IR_LOCAL_TEE {
+                // A method call reads the method first, then its receiver.
+                let method = ir.ops[p + 1];
+                let receiver = opt_skip_checks(ir, p + 2);
+                if receiver >= end || method.code != IR_PROP_GET || method.c != 0 || method.a >= PRIVATE_KEY ||
+                   ir.ops[receiver].code != IR_LOCAL_GET || ir.ops[receiver].a != op.a ||
+                   !opt_receiver_call(ir, receiver, end) { return false; }
+                let name = model_atom_bytes(m, method.a);
+                if made { if !opt_date_method(name) { return false; } }
+                else if name != "now" && name != "parse" && name != "UTC" { return false; }
+                slots.push(op.a);
+                return true;
+            }
+            if made {
+                if c == IR_LOCAL_SET { slots.push(op.a); return true; }
+                if (c >= IR_NEG && c <= IR_BITNOT) || (c >= IR_TO_BOOL && c <= IR_DEC_VAL) { return true; }
+            }
+        }
+        if made && above <= 1 && c >= IR_ADD && c <= IR_GE { return true; }
+        if !made && c == IR_NEW && op.a == above { made = true; above = 0; p += 1; continue; }
+        above = opt_call_depth(op, above);
+        if above < 0 { return false; }
+        p += 1;
+    }
+    return false;
+}
+
+// Prove that no date object and no reference to Date or its prototype can
+// reach a computed read, a call or the heap. The program then finds methods
+// of dates only by the names it spells out.
+fn opt_dates_contained(m: const Model&, ir: const IrModule&) -> bool {
+    for f in ir.funcs {
+        var slots: i64[>..] = [];
+        let end = f.ops_start + f.ops_len;
+        for i in f.ops_len {
+            let pos = f.ops_start + i;
+            let op = ir.ops[pos];
+            let c = op.code;
+            if (c < IR_GLOBAL_GET || c > IR_GLOBAL_DEL) && c != IR_GLOBAL_HAS { continue; }
+            let name = model_atom_bytes(m, op.a);
+            if name == "globalThis" { return false; }
+            if name != "Date" || c == IR_GLOBAL_TYPEOF { continue; }
+            if c != IR_GLOBAL_GET || !opt_date_flow(m, ir, f, pos, true, slots) { return false; }
+        }
+        // Receivers sit in temporaries, whose reads are part of the call.
+        var done: i64 = 0;
+        while done < slots.len {
+            let slot = slots[done];
+            done += 1;
+            var seen = false;
+            for j in done - 1 { if slots[j] == slot { seen = true; } }
+            if seen { continue; }
+            if f.this_cell == slot || f.derived_this == slot { return false; }
+            var receiver: i64 = -1;
+            for i in f.ops_len {
+                let pos = f.ops_start + i;
+                let op = ir.ops[pos];
+                let c = op.code;
+                if c == IR_LOCAL_TEE && op.a == slot && ir.ops[pos + 1].code == IR_PROP_GET {
+                    receiver = opt_skip_checks(ir, pos + 2);
+                } else if c == IR_LOCAL_GET && op.a == slot && pos != receiver {
+                    if op.b != 0 || slots.len > 256 || !opt_date_flow(m, ir, f, pos, false, slots) { return false; }
+                } else if c == IR_CLOSURE {
+                    if op.b - 1 == slot || -op.c - 1 == slot { return false; }
+                    let target = ir.funcs[op.a];
+                    for j in target.upval_len {
+                        let uv = ir.upvals[target.upval_start + j];
+                        if uv.from_local && uv.parent_idx == slot { return false; }
+                    }
+                } else if c == IR_ITER_STEP || c == IR_MAP_ARG || c == IR_SET_FIELD_KEY || c == IR_PROPERTY_KEY || c == IR_CLOSURE_ENV {
+                    if op.a == slot || op.a - 1 == slot || op.b == slot || op.c == slot || -1 - op.c == slot { return false; }
+                }
+            }
+        }
+    }
+    return true;
 }
 
 // Calendar and time-zone services are rooted at Date, Temporal and Intl.
@@ -402,10 +534,12 @@ fn opt_realm_needs(m: const Model&, ir: const IrModule&, embedded: bool) -> i64 
                             needs |= NEED_DATE_NOW;
                             continue;
                         }
+                        if key == "Date" { needs |= NEED_DATE; continue; }
                     }
                 }
             }
-            if name == "Intl" || name == "Temporal" || name == "Date" || name == "globalThis" ||
+            if name == "Date" { needs |= NEED_DATE; }
+            if name == "Intl" || name == "Temporal" || name == "globalThis" ||
                name == "Reflect" || name == "$262" || name == "ShadowRealm" || name == "__proto__" { return NEED_INTL_GLOBALS; }
             if c == IR_GLOBAL_DECL {
                 if declared.len == 0 { declared.resize(m.atoms.len, false); }
@@ -547,7 +681,8 @@ fn opt_method_needs(m: const Model&, ir: const IrModule&) -> i64 {
                 if key == "getOwnPropertyDescriptor" || key == "getOwnPropertyDescriptors" ||
                    key == "__proto__" { return all; }
                 if key == "toLocaleString" || key == "localeCompare" || key == "toLocaleLowerCase" ||
-                   key == "toLocaleUpperCase" { needs |= NEED_LOCALE_METHODS; }
+                   key == "toLocaleUpperCase" || key == "toLocaleDateString" || key == "toLocaleTimeString" ||
+                   key == "toTemporalInstant" { needs |= NEED_LOCALE_METHODS; }
                 if key == "toLowerCase" || key == "toUpperCase" { needs |= NEED_UNICODE; }
                 if key == "normalize" { needs |= NEED_UNICODE | NEED_NORMALIZE; }
                 if key == "match" || key == "matchAll" || key == "search" { needs |= NEED_REGEX; }
@@ -32279,6 +32414,7 @@ fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool, test_host: bool) {
     }
     ir.ops.clear();
     for op in new_ops { ir.ops.push(op); }
+    let dates_contained = opt_dates_contained(m, ir);
     var sealed: i64[>..] = [];
     if !embedded && !test_host {
         opt_seal_global_funcs(m, ir, sealed);
@@ -32420,6 +32556,11 @@ fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool, test_host: bool) {
         ir.needs |= NEED_LOCALE_METHODS | NEED_REGEX;
     } else {
         ir.needs |= opt_method_needs(m, ir);
+        // Locale methods of dates and toTemporalInstant lead to every
+        // calendar and time-zone service.
+        if !dates_contained && (ir.needs & NEED_DATE) != 0 && (ir.needs & NEED_LOCALE_METHODS) != 0 {
+            ir.needs |= NEED_INTL_GLOBALS | NEED_REGEX;
+        }
     }
     if (ir.needs & NEED_UTF8) != 0 {
         // The intermediate result has exactly one use and cannot be

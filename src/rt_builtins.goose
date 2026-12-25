@@ -895,7 +895,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_def_builtin(b, wm, rt, m, 1, "finally", BI_PROMISE_FINALLY, 1);
     }
 
-    if rt.intl_globals { w_init_date_prototype(b, wm, rt, m); }
+    if rt.dates { w_init_date_prototype(b, wm, rt, m); }
 
     if rt.extended_globals {
         w_global_get(b, rt.g_tarr_proto); w_local_set(b, 1);
@@ -1084,7 +1084,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     }
     if rt.date_now {
         w_def_ctor(b, wm, rt, m, 0, 2, "Date", BI_DATE_CTOR, 7, rt.g_date_proto);
-        if rt.intl_globals {
+        if rt.dates {
             w_def_builtin(b, wm, rt, m, 2, "UTC", BI_DATE_UTC, 7);
             w_def_builtin(b, wm, rt, m, 2, "parse", BI_DATE_PARSE, 1);
         }
@@ -5228,7 +5228,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&, explain: bool) 
         w_i32_const(b, MEM_CLOCK_OUT); w_i64_load(b, 0); w_f64_convert_i64_u(b); w_f64_const(b, 1e-6); w_f64_mul(b);
         w_call(b, rt.fn_box_f64); w_return(b);
     w_end(b);
-    if rt.intl_globals {
+    if rt.dates {
         w_is_op(b, BI_DATE_CTOR); w_is_op(b, BI_DATE_GET_TIME); w_i32_or(b);
         w_local_get(b, 0); w_i32_const(b, BI_DATE_GET_YEAR); w_i32_sub(b);
         w_i32_const(b, BI_DATE_LOCALE_TIME - BI_DATE_GET_YEAR); w_i32_le_u(b); w_i32_or(b);

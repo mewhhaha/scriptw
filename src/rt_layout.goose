@@ -80,7 +80,7 @@ const STR_FLAG_JSON_CLEAN: i64 = 2;
 const STR_FLAG_UTF16_LEN: i64 = 4; // bits 3..31 pack exact unsigned UTF-16 length (< 2^29)
 
 const GC_BIN_MAX: i64 = 1024;
-const GC_IDX_SPAN: i64 = 16777216;
+const GC_IDX_SPAN: i64 = 33554432;
 const GC_IDX_BUCKETS: i64 = GC_IDX_SPAN >> 8;
 const GC_PIN_BYTES: i64 = GC_IDX_SPAN >> 12;
 const TLAB_BYTES: i64 = 32768;
@@ -1154,6 +1154,7 @@ root struct RtPlan {
     g_gc_count: i64 = -1,
     g_gc_base: i64 = -1,
     g_gc_minors: i64 = -1,
+    g_gc_full: i64 = -1,
     g_heap_ptr: i64 = -1,
     g_utf16_string: i64 = -1,
     g_utf16_bytes: i64 = -1,
@@ -1175,6 +1176,7 @@ root struct RtPlan {
     iterator_factories: bool = true,
     math_global: bool = true,
     date_now: bool = false,
+    dates: bool = false,
     intl_globals: bool = true,
     g_shadow_proto: i64 = -1,
     fn_shadow_value: i64 = -1,
