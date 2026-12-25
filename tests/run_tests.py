@@ -2805,6 +2805,18 @@ print(c.onlyHere);
         False,
     ),
     (
+        "json_literals_with_consumed_containers",
+        r"""
+function go(i,s){
+  print(JSON.stringify({k:i,a:[i,2].join("-"),b:3}));
+  print(JSON.stringify({k:i,a:{q:i}.q}),JSON.stringify([s,[[i,{x:s}],i].length,{y:[s]}]));
+  print(JSON.stringify({a:{b:{c:i,d:s}.d,e:[i]}.e,f:([i,s],null)}));
+}
+go(7,"s");go(8,"t");
+""",
+        False,
+    ),
+    (
         "dates_without_locale_services",
         r"""
 const o={a:1,b:2};let sum=0;for(const k in o)sum+=o[k];
