@@ -3242,7 +3242,12 @@ recursive fn opt_parse_json_val(m: Model&, ir: const IrModule&, vstart: i64, ven
         let saved_leaves = leaf_starts.len;
         let sub_end = opt_parse_json_lit(m, ir, s, e, cur_chunk, chunks, leaf_starts, leaf_ends);
         if sub_end == e { return true; }
-        cur_chunk.resize(saved_chunk, 0);
+        if chunks.len > saved_chunks {
+            // The first new chunk took the saved text along.
+            let saved = model_atom_bytes(m, chunks[saved_chunks]);
+            cur_chunk.clear();
+            cur_chunk.append(saved[..saved_chunk]);
+        } else { cur_chunk.resize(saved_chunk, 0); }
         chunks.resize(saved_chunks, 0);
         leaf_starts.resize(saved_leaves, 0);
         leaf_ends.resize(saved_leaves, 0);
