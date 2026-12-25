@@ -204,6 +204,7 @@ fn w_i32_store16(b: u8[>..]&, offset: i64) { wb_op_mem(b, 0x3B, 1, offset); }
 fn w_memory_size(b: u8[>..]&) { b.push(0x3F); b.push(0x00); }
 fn w_memory_grow(b: u8[>..]&) { b.push(0x40); b.push(0x00); }
 fn w_memory_copy(b: u8[>..]&) { b.push(0xFC); b.push(10); b.push(0x00); b.push(0x00); }
+fn w_simd(b: u8[>..]&, op: i64) { b.push(0xFD); wb_u32(b, op); }
 fn w_memory_fill(b: u8[>..]&) { b.push(0xFC); b.push(11); b.push(0x00); }
 
 // Copy from passive segment zero: (address, segment offset, size).
