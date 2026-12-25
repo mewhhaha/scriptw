@@ -5033,8 +5033,14 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&, explain: bool) 
                 w_if(b, WT_VOID);
                     w_local_get(b, 5); w_i32_const(b, 3); w_i32_shl(b); w_local_tee(b, 5); w_i32_load(b, rt.function_sources);
                     w_local_tee(b, 6); w_if(b, WT_VOID);
-                        w_local_get(b, 6); w_local_get(b, 5); w_i32_load(b, rt.function_sources + 4);
-                        w_call(b, rt.fn_str_alloc); w_return(b);
+                        w_local_get(b, 5); w_i32_load(b, rt.function_sources + 4); w_local_set(b, 5);
+                        if rt.passive_sources {
+                            w_local_get(b, 5); w_i32_const(b, 8); w_i32_add(b); w_call(b, rt.fn_alloc); w_local_tee(b, 9);
+                            w_local_get(b, 5); w_i32_store(b, 0);
+                            w_local_get(b, 9); w_i32_const(b, 8); w_i32_add(b);
+                            w_local_get(b, 6); w_i32_const(b, 1); w_i32_sub(b); w_local_get(b, 5); w_memory_init(b);
+                            w_local_get(b, 9); w_i64_extend_i32_u(b); w_i64_const(b, TAG_STR); w_i64_or(b); w_return(b);
+                        } else { w_local_get(b, 6); w_local_get(b, 5); w_call(b, rt.fn_str_alloc); w_return(b); }
                     w_end(b);
                 w_end(b);
             w_end(b);

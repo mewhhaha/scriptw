@@ -1097,6 +1097,7 @@ root struct RtPlan {
     fn_gc_cleanup: i64 = -1,
     fn_gc_spill: i64 = -1,
     fn_alloc_raw: i64 = -1,
+    fn_lazy_table: i64 = -1,
     g_gc_end: i64 = -1,
     g_borrowed: i64 = -1,
     g_spare_arrow: i64 = -1,
@@ -1337,6 +1338,11 @@ root struct RtPlan {
     fn_check_tdz: i64 = -1,
 
     // String helpers.
+    calendar_table: i64 = 0,
+    // Lazy case and normalization tables. The uc_ fields are offsets
+    // into one of them.
+    case_table: i64 = 0,
+    normal_table: i64 = 0,
     uc_context: i64 = 0,
     uc_lower: i64 = 0,
     uc_upper: i64 = 0,
@@ -1611,6 +1617,9 @@ root struct RtPlan {
     // Compiled JS function Wasm indices & table slots (indexed by IrFunc ID).
     js_wasm_funcs: i64[>..] = [],
     function_sources: i64 = 0,
+    // Source text sits in the passive segment, except in split builds,
+    // whose chunks install their own text.
+    passive_sources: bool = false,
     empty_constructors: i64 = -1,
     js_table_slots: i64[>..] = [],
     // Byte offsets by upvalue and total capture bytes by function.
@@ -1934,6 +1943,47 @@ fn w_error_data(b: u8[>..]&, rt: const RtPlan&, obj: i64) {
 fn w_gc_kind(b: u8[>..]&, ptr: i64, kind: i64) {
     for i in 2 { w_local_get(b, ptr); w_i32_const(b, 8); w_i32_sub(b); }
     w_i32_load(b, 0); w_i32_const(b, kind); w_i32_or(b); w_i32_store(b, 0);
+}
+
+// Tables that most instances never read stay in the passive segment. The
+// first use copies one into a cached heap block, so an idle instance and
+// its snapshot do not carry it. Returns the address of a static record:
+// +0 heap copy or zero, +4 offset in the segment, +8 byte count.
+fn rt_lazy_table(wm: WasmModule&, rt: RtPlan&, bytes: const u8[:]) -> i64 {
+    let cell = rt_align8(rt.data_end);
+    var record: u8[>..] = [];
+    for v in [wm.passive_bytes.len, bytes.len] {
+        for i in 4 { record.push(((v >> (8 * i)) & 255) as! u8); }
+    }
+    wm_add_data(wm, cell + 4, record[..]);
+    rt.data_end = cell + 16;
+    wm.passive_bytes.append(bytes);
+    return cell;
+}
+
+fn emit_lazy_table(wm: WasmModule&, rt: const RtPlan&) {
+    var b: u8[>..] = [];
+    if wm.passive_bytes.len == 0 {
+        // Nothing calls this, and memory.init needs a segment to validate.
+        w_unreachable(b);
+        wm_set_func_body(wm, rt.fn_lazy_table, 0, 0, 0, b[..]);
+        return;
+    }
+    w_local_get(b, 0); w_i32_load(b, 0); w_local_tee(b, 1);
+    w_if(b, WT_VOID); w_local_get(b, 1); w_return(b); w_end(b);
+    w_local_get(b, 0); w_i32_load(b, 8); w_call(b, rt.fn_alloc); w_local_tee(b, 1);
+    w_local_get(b, 0); w_i32_load(b, 4); w_local_get(b, 0); w_i32_load(b, 8); w_memory_init(b);
+    w_gc_kind(b, 1, GC_CACHED);
+    if rt.g_gc_idx_dirty >= 0 { w_i32_const(b, 1); w_global_set(b, rt.g_gc_idx_dirty); }
+    w_local_get(b, 0); w_local_get(b, 1); w_i32_store(b, 0);
+    w_local_get(b, 1);
+    wm_set_func_body(wm, rt.fn_lazy_table, 1, 0, 0, b[..]);
+}
+
+// Push the address of a byte in a lazy table. This may allocate.
+fn w_lazy_table(b: u8[>..]&, rt: const RtPlan&, cell: i64, offset: i64) {
+    w_i32_const(b, cell); w_call(b, rt.fn_lazy_table);
+    if offset != 0 { w_i32_const(b, offset); w_i32_add(b); }
 }
 
 fn w_touch_intrinsic(b: u8[>..]&, rt: const RtPlan&, obj: i64) {

@@ -218,9 +218,9 @@ fn cal_epoch(b: u8[>..]&, epoch: i64, year_length: i64) {
     w_local_get(b, 1); w_i32_const(b, year_length); w_i32_mul(b); w_i32_add(b);
 }
 
-fn cal_table_start(b: u8[>..]&, base: i64, first: i64) {
+fn cal_table_start(b: u8[>..]&, rt: const RtPlan&, base: i64, first: i64) {
     // At +4 bit n records a 30-day month, with 29 days otherwise.
-    w_i32_const(b, base - first * 8); w_local_get(b, 1); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_local_tee(b, 3);
+    w_lazy_table(b, rt, rt.calendar_table, base - first * 8); w_local_get(b, 1); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_local_tee(b, 3);
     w_i32_load(b, 0); w_local_get(b, 2); w_i32_const(b, 29); w_i32_mul(b); w_i32_add(b);
     w_local_get(b, 3); w_i32_load(b, 4);
     w_i32_const(b, 1); w_local_get(b, 2); w_i32_shl(b); w_i32_const(b, 1); w_i32_sub(b); w_i32_and(b);
@@ -342,8 +342,8 @@ fn cal_east_asian(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, bases: c
             w_if(b, WT_VOID);
                 if info {
                     w_local_get(b, 1); w_i32_const(b, 1600); w_i32_sub(b); w_i32_const(b, 3); w_i32_shl(b);
-                    w_i32_load(b, bases[i] + 4); w_return(b);
-                } else { cal_table_start(b, bases[i], 1600); }
+                    w_lazy_table(b, rt, rt.calendar_table, bases[i]); w_i32_add(b); w_i32_load(b, 4); w_return(b);
+                } else { cal_table_start(b, rt, bases[i], 1600); }
             w_end(b);
         }
     w_end(b);
@@ -351,13 +351,13 @@ fn cal_east_asian(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, bases: c
 
 fn emit_calendar(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var bytes: u8[>..] = [];
-    let corrections = rt.data_end; calendar_persian(bytes);
-    let uma = rt.data_end + bytes.len; calendar_umalqura(bytes);
+    let corrections: i64 = 0; calendar_persian(bytes);
+    let uma = bytes.len; calendar_umalqura(bytes);
     emit_hebrew(wm, rt);
-    let chinese = rt.data_end + bytes.len; calendar_chinese(bytes);
-    let dangi = rt.data_end + bytes.len; calendar_dangi(bytes);
+    let chinese = bytes.len; calendar_chinese(bytes);
+    let dangi = bytes.len; calendar_dangi(bytes);
     let bases: i64[2] = [chinese, dangi];
-    wm_add_data(wm, rt.data_end, bytes[..]); rt.data_end = rt_align8(rt.data_end + bytes.len);
+    rt.calendar_table = rt_lazy_table(wm, rt, bytes[..]);
     var b: u8[>..] = [];
     emit_pingqi(wm, rt);
     // cal_info returns the packed month lengths and leap ordinal.
@@ -417,7 +417,7 @@ fn emit_calendar(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 0); w_i32_const(b, CAL_UMALQURA); w_i32_eq(b);
     w_if(b, WT_VOID);
         w_local_get(b, 1); w_i32_const(b, 1300); w_i32_sub(b); w_i32_const(b, 300); w_i32_le_u(b);
-        w_if(b, WT_VOID); cal_table_start(b, uma, 1300); w_end(b);
+        w_if(b, WT_VOID); cal_table_start(b, rt, uma, 1300); w_end(b);
         // ICU uses the tabular civil rule outside its published range.
         w_i32_const(b, CAL_CIVIL); w_local_set(b, 0);
     w_end(b);
@@ -454,7 +454,8 @@ fn emit_calendar(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     cal_floor_div(b, 33); w_i32_add(b);
     w_local_get(b, 1); w_i32_const(b, 4096); w_i32_lt_u(b);
     w_if(b, WT_I32);
-        w_local_get(b, 1); w_i32_const(b, 3); w_i32_shr_u(b); w_i32_load8_u(b, corrections);
+        w_local_get(b, 1); w_i32_const(b, 3); w_i32_shr_u(b);
+        w_lazy_table(b, rt, rt.calendar_table, corrections); w_i32_add(b); w_i32_load8_u(b, 0);
         w_local_get(b, 1); w_i32_const(b, 7); w_i32_and(b); w_i32_shr_u(b); w_i32_const(b, 1); w_i32_and(b);
     w_else(b); w_i32_const(b, 0); w_end(b); w_i32_sub(b);
     w_local_get(b, 2); w_i32_const(b, 30); w_i32_mul(b); w_i32_add(b);

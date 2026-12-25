@@ -8835,12 +8835,16 @@ fn cg_function_sources(wm: WasmModule&, rt: RtPlan&, m: const Model&, ir: const 
     }
     var bytes: u8[>..] = [];
     rt.function_sources = rt_align8(rt.data_end);
-    bytes.resize(wm.table_funcs.len * 8, 0);
+    rt.passive_sources = ir.chunks.len == 0;
+    let entries = wm.table_funcs.len * 8;
+    // Passive addresses count from one, so zero still means no source.
+    let origin = if rt.passive_sources { 1 + wm.passive_bytes.len - entries } else { rt.function_sources };
+    bytes.resize(entries, 0);
     var end: i64 = 0;
     for fid in ids {
         let f = ir.funcs[fid];
         if end < f.source_start { end = f.source_start; }
-        let addr = rt.function_sources + bytes.len - (end - f.source_start);
+        let addr = origin + bytes.len - (end - f.source_start);
         if end < f.source_end {
             bytes.append(m.src[end..f.source_end]);
             end = f.source_end;
@@ -8850,6 +8854,12 @@ fn cg_function_sources(wm: WasmModule&, rt: RtPlan&, m: const Model&, ir: const 
             bytes[base + i] = ((addr >> (8 * i)) & 255) as! u8;
             bytes[base + 4 + i] = (((f.source_end - f.source_start) >> (8 * i)) & 255) as! u8;
         }
+    }
+    if rt.passive_sources {
+        wm_add_data(wm, rt.function_sources, bytes[..entries]);
+        wm.passive_bytes.append(bytes[entries..]);
+        rt.data_end = rt.function_sources + entries;
+        return;
     }
     // Module initializers span their original source. Leave these bytes
     // reserved in the entry and install them with the lazy functions.
@@ -9289,6 +9299,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     // 5. Reserve all runtime & compiled JS functions.
     rt.fn_start = wm_reserve_func(wm, rt.ty_void_void);
     rt.fn_alloc_raw = wm_reserve_func(wm, rt.ty_i32_i32);
+    rt.fn_lazy_table = wm_reserve_func(wm, rt.ty_i32_i32);
     rt.fn_gc_mark = wm_reserve_func(wm, ty_i32_void);
     rt.fn_gc_collect = wm_reserve_func(wm, rt.ty_void_void);
     rt.fn_gc_cleanup = wm_reserve_func(wm, ty_i32_void);
@@ -10123,6 +10134,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     if loader >= 0 { load_error = TAG_STR | rt_static_str(wm, rt, m, "Module chunk was not loaded"); }
     cg_emit_start(wm, rt, m, ir, embedded);
     emit_gc(wm, rt);
+    emit_lazy_table(wm, rt);
 
     if ir.explain { cg_effect_symbols(rt, ir); }
     if loader >= 0 && !emit_chunks(wm, rt, ir, m, chunk_dir, chunk_sources[..], loader, load_error) {

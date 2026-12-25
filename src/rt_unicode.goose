@@ -50,7 +50,7 @@ fn emit_case_context(wm: WasmModule&, rt: const RtPlan&) {
         w_local_get(b, 0); w_i32_load(b, 0); w_i32_ge_u(b); w_br_if(b, 1);
         rx_at(b, 0, 1); w_i32_load(b, 4); w_local_set(b, 4);
         rx_eq(b, 4, -2); w_br_if(b, 0);
-        w_local_get(b, 4); w_i32_const(b, rt.uc_context); w_call(b, rt.fn_unicode_lookup); w_local_set(b, 5);
+        w_local_get(b, 4); w_lazy_table(b, rt, rt.case_table, rt.uc_context); w_call(b, rt.fn_unicode_lookup); w_local_set(b, 5);
         w_local_get(b, 2); w_i32_const(b, UC_NEXT_CASED); w_i32_le_u(b);
         w_if(b, WT_VOID);
             w_local_get(b, 5); w_i32_const(b, 2); w_i32_and(b); w_br_if(b, 1);
@@ -72,17 +72,19 @@ fn emit_case_context(wm: WasmModule&, rt: const RtPlan&) {
 
 fn emit_unicode_tables(wm: WasmModule&, rt: RtPlan&, m: Model&, normalize: bool) {
     var bytes: u8[>..] = [];
-    rt.uc_context = rt.data_end; unicode_context(bytes);
-    rt.uc_lower = rt.data_end + bytes.len; unicode_lower(bytes);
-    rt.uc_upper = rt.data_end + bytes.len; unicode_upper(bytes);
-    rt.uc_expansions = rt.data_end + bytes.len; unicode_expansions(bytes);
+    rt.uc_context = 0; unicode_context(bytes);
+    rt.uc_lower = bytes.len; unicode_lower(bytes);
+    rt.uc_upper = bytes.len; unicode_upper(bytes);
+    rt.uc_expansions = bytes.len; unicode_expansions(bytes);
+    rt.case_table = rt_lazy_table(wm, rt, bytes[..]);
     if normalize {
-        rt.uc_canonical = rt.data_end + bytes.len; unicode_canonical(bytes);
-        rt.uc_compatibility = rt.data_end + bytes.len; unicode_compatibility(bytes);
-        rt.uc_sequences = rt.data_end + bytes.len; unicode_decompositions(bytes);
-        rt.uc_pairs = rt.data_end + bytes.len; unicode_pairs(bytes);
+        bytes.clear();
+        rt.uc_canonical = 0; unicode_canonical(bytes);
+        rt.uc_compatibility = bytes.len; unicode_compatibility(bytes);
+        rt.uc_sequences = bytes.len; unicode_decompositions(bytes);
+        rt.uc_pairs = bytes.len; unicode_pairs(bytes);
+        rt.normal_table = rt_lazy_table(wm, rt, bytes[..]);
     }
-    wm_add_data(wm, rt.data_end, bytes[..]); rt.data_end = rt_align8(rt.data_end + bytes.len);
     emit_unicode_lookup(wm, rt); emit_case_context(wm, rt);
     if normalize { emit_uc_compose(wm, rt); emit_normalize(wm, rt, m); }
 }
@@ -177,13 +179,15 @@ fn string_case(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_block(b, WT_VOID);
                 rx_eq(b, 6, -2); w_br_if(b, 0);
                 case_special(b, rt);
-                w_local_get(b, 6); w_i32_const(b, rt.uc_upper); w_i32_const(b, rt.uc_lower); case_upper(b); w_select(b);
+                w_local_get(b, 6); w_lazy_table(b, rt, rt.case_table, 0);
+                w_i32_const(b, rt.uc_upper); w_i32_const(b, rt.uc_lower); case_upper(b); w_select(b); w_i32_add(b);
                 w_call(b, rt.fn_unicode_lookup); w_local_tee(b, 7); w_i32_const(b, 0x110000); w_i32_lt_s(b);
                 w_if(b, WT_VOID);
                     w_local_get(b, 10); w_local_get(b, 6); w_local_get(b, 7); w_i32_add(b);
                     w_call(b, rt.fn_encode_point); w_local_set(b, 10);
                 w_else(b);
-                    rx_step(b, 7, rt.uc_expansions - 0x110000); rx_load(b, 7, 0, 13);
+                    rx_step(b, 7, rt.uc_expansions - 0x110000);
+                    w_lazy_table(b, rt, rt.case_table, 0); w_local_get(b, 7); w_i32_add(b); w_local_set(b, 7); rx_load(b, 7, 0, 13);
                     rx_const(b, 14, 0); big_loop(b, 14, 13);
                         w_local_get(b, 10); rx_at(b, 7, 14); w_i32_load(b, 4); w_call(b, rt.fn_encode_point); w_local_set(b, 10);
                     big_next(b, 14);
@@ -209,10 +213,10 @@ fn emit_uc_compose(wm: WasmModule&, rt: const RtPlan&) {
         rx_add(b, 0, -0xac00); w_i32_const(b, 28); w_i32_rem_u(b); w_i32_eqz(b);
         w_if(b, WT_VOID); w_local_get(b, 0); rx_add(b, 1, -0x11a7); w_i32_add(b); w_return(b); w_end(b);
     w_end(b);
-    w_i32_const(b, rt.uc_pairs); w_i32_load(b, 0); w_local_set(b, 3);
+    w_lazy_table(b, rt, rt.normal_table, rt.uc_pairs); w_i32_load(b, 0); w_local_set(b, 3);
     big_loop(b, 2, 3);
         w_local_get(b, 2); w_local_get(b, 3); w_i32_add(b); w_i32_const(b, 1); w_i32_shr_u(b); w_local_tee(b, 4);
-        w_i32_const(b, 12); w_i32_mul(b); w_i32_const(b, rt.uc_pairs + 4); w_i32_add(b); w_local_set(b, 5);
+        w_i32_const(b, 12); w_i32_mul(b); w_lazy_table(b, rt, rt.normal_table, rt.uc_pairs + 4); w_i32_add(b); w_local_set(b, 5);
         for k in 2 {
             rx_load(b, 5, k * 4, 6);
             w_local_get(b, 6); w_local_get(b, k); w_i32_gt_u(b);
@@ -228,7 +232,7 @@ fn emit_uc_compose(wm: WasmModule&, rt: const RtPlan&) {
 // Append scalar 6 to [8,9), with its combining class in the high byte.
 // Insertion is stable within a sequence and never crosses a starter.
 fn uc_append(b: u8[>..]&, rt: const RtPlan&) {
-    w_local_get(b, 6); w_i32_const(b, rt.uc_context); w_call(b, rt.fn_unicode_lookup);
+    w_local_get(b, 6); w_lazy_table(b, rt, rt.case_table, rt.uc_context); w_call(b, rt.fn_unicode_lookup);
     w_i32_const(b, 8); w_i32_shr_u(b); w_local_set(b, 10);
     w_local_get(b, 9); w_local_set(b, 11);
     w_local_get(b, 10); w_if(b, WT_VOID);
@@ -267,16 +271,16 @@ fn emit_normalize(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             rx_const(b, 6, 0);
             w_local_get(b, 1); w_i32_const(b, 2); w_i32_and(b);
             w_if(b, WT_VOID);
-                w_local_get(b, 5); w_i32_const(b, rt.uc_compatibility); w_call(b, rt.fn_unicode_lookup); w_local_set(b, 6);
+                w_local_get(b, 5); w_lazy_table(b, rt, rt.normal_table, rt.uc_compatibility); w_call(b, rt.fn_unicode_lookup); w_local_set(b, 6);
             w_end(b);
             rx_eq(b, 6, 0); w_if(b, WT_VOID);
-                w_local_get(b, 5); w_i32_const(b, rt.uc_canonical); w_call(b, rt.fn_unicode_lookup); w_local_set(b, 6);
+                w_local_get(b, 5); w_lazy_table(b, rt, rt.normal_table, rt.uc_canonical); w_call(b, rt.fn_unicode_lookup); w_local_set(b, 6);
             w_end(b);
             rx_eq(b, 6, 0); w_if(b, WT_VOID); rx_step(b, 7, 1); w_br(b, 1); w_end(b);
             rx_step(b, 6, -1); rx_at(b, 2, 4); w_local_get(b, 6); w_i32_store(b, 4);
             w_local_get(b, 7); w_local_get(b, 6); w_i32_const(b, 0x110000); w_i32_lt_u(b);
             w_if(b, WT_I32); w_i32_const(b, 1);
-            w_else(b); rx_add(b, 6, rt.uc_sequences - 0x110000); w_i32_load(b, 0); w_end(b);
+            w_else(b); w_lazy_table(b, rt, rt.normal_table, 0); rx_add(b, 6, rt.uc_sequences - 0x110000); w_i32_add(b); w_i32_load(b, 0); w_end(b);
             w_i32_add(b); w_local_set(b, 7);
         w_end(b);
         w_local_get(b, 7); w_i32_const(b, 268435440); w_i32_gt_u(b);
@@ -298,7 +302,8 @@ fn emit_normalize(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_get(b, 5); w_i32_const(b, 0x110000); w_i32_lt_u(b);
             w_if(b, WT_VOID); w_local_get(b, 5); w_local_set(b, 6); uc_append(b, rt);
             w_else(b);
-                rx_step(b, 5, rt.uc_sequences - 0x110000); rx_load(b, 5, 0, 7);
+                rx_step(b, 5, rt.uc_sequences - 0x110000);
+                w_lazy_table(b, rt, rt.normal_table, 0); w_local_get(b, 5); w_i32_add(b); w_local_set(b, 5); rx_load(b, 5, 0, 7);
                 rx_const(b, 13, 0); big_loop(b, 13, 7);
                     rx_at(b, 5, 13); w_i32_load(b, 4); w_local_set(b, 6); uc_append(b, rt);
                 big_next(b, 13);

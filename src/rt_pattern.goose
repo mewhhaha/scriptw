@@ -1336,13 +1336,11 @@ fn emit_rx_property(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
     var bytes: u8[>..] = [];
     unicode_aliases(bytes);
-    let directory = rt_align8(rt.data_end);
-    let ranges = directory + bytes.len;
+    let ranges = bytes.len;
     unicode_ranges(bytes);
-    wm_add_data(wm, directory, bytes[..]);
-    rt.data_end = rt_align8(directory + bytes.len);
+    let table = rt_lazy_table(wm, rt, bytes[..]);
     // 0..1 point to the first and one-past-last code unit of the name.
-    rx_const(b, 2, directory);
+    w_lazy_table(b, rt, table, 0); w_local_set(b, 2);
     w_local_get(b, 1); w_local_get(b, 0); w_i32_sub(b); w_i32_const(b, 2); w_i32_shr_u(b); w_local_set(b, 1);
     w_block(b, WT_VOID); w_loop(b, WT_VOID);
         w_local_get(b, 2); w_i32_load8_u(b, 0); w_local_set(b, 3); rx_step(b, 2, 1);
@@ -1361,7 +1359,7 @@ fn emit_rx_property(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         rx_add(b, 2, 4); w_local_get(b, 3); w_i32_add(b); w_local_set(b, 2); w_br(b, 0);
     w_end(b); w_end(b);
     w_local_get(b, 2); w_local_get(b, 3); w_i32_add(b); w_i32_load(b, 0); w_local_set(b, 12);
-    w_local_get(b, 12); w_i32_const(b, 16777215); w_i32_and(b); w_i32_const(b, ranges); w_i32_add(b); w_local_set(b, 2);
+    w_local_get(b, 12); w_i32_const(b, 16777215); w_i32_and(b); w_lazy_table(b, rt, table, ranges); w_i32_add(b); w_local_set(b, 2);
     w_local_get(b, 2); w_i32_load16_u(b, 0); w_local_set(b, 3); rx_step(b, 2, 2);
     w_local_get(b, 3); w_i32_const(b, 3); w_i32_shl(b); w_i32_const(b, 8); w_i32_add(b);
     w_call(b, rt.fn_alloc); w_local_set(b, 5); rx_store(b, 5, 0, 3); rx_add(b, 5, 8); w_local_set(b, 6);

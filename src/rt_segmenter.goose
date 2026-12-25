@@ -18,12 +18,12 @@ import break_data;
 // (scalar buffer, starting UTF-16 index, granularity) -> end * 2 + word flag
 fn seg_step(wm: WasmModule&, rt: RtPlan&) {
     var data: u8[>..] = [];
-    let base = rt.data_end;
-    break_data_bytes(data); wm_add_data(wm, base, data[..]); rt.data_end = rt_align8(base + data.len);
+    break_data_bytes(data);
+    let table = rt_lazy_table(wm, rt, data[..]);
     var b: u8[>..] = [];
     let offsets: i64[3] = [BREAK_TABLE_0,BREAK_TABLE_1,BREAK_TABLE_2];
     for k in 3 {
-        rx_eq(b, 2, k); w_if(b, WT_VOID); rx_const(b, 3, base + offsets[k]); w_end(b);
+        rx_eq(b, 2, k); w_if(b, WT_VOID); w_lazy_table(b, rt, table, offsets[k]); w_local_set(b, 3); w_end(b);
     }
     w_local_get(b, 3); w_i32_load8_u(b, 0); w_local_set(b, 4);
     w_local_get(b, 3); w_i32_load8_u(b, 1); w_local_set(b, 5);
@@ -39,7 +39,7 @@ fn seg_step(wm: WasmModule&, rt: RtPlan&) {
                 w_local_get(b, 14); w_br_if(b, 3); rx_const(b, 14, 1); rx_const(b, 9, 1);
             w_else(b);
                 rx_at(b, 0, 7); w_i32_load(b, 4); w_local_tee(b, 10);
-                w_i32_const(b, base); w_call(b, rt.fn_unicode_lookup);
+                w_lazy_table(b, rt, table, 0); w_call(b, rt.fn_unicode_lookup);
                 w_local_get(b, 2); w_i32_shr_u(b); w_i32_const(b, 31); w_i32_and(b); w_local_set(b, 9);
                 w_local_get(b, 7); w_local_get(b, 10); w_i32_const(b, 65535); w_i32_gt_u(b);
                 w_i32_add(b); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 7);

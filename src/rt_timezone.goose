@@ -4,9 +4,10 @@ import wasm_enc;
 import rt_layout;
 import zone_data;
 
-fn zone_record(b: u8[>..]&, base: i64, code: i64) {
+// Here base is the static record of the lazy zone table.
+fn zone_record(b: u8[>..]&, rt: const RtPlan&, base: i64, code: i64) {
     w_local_get(b, code); w_i32_const(b, 5); w_i32_shl(b);
-    w_i32_const(b, base - 1440 * 32); w_i32_add(b);
+    w_lazy_table(b, rt, base, -1440 * 32); w_i32_add(b);
 }
 
 fn emit_zone_names(wm: WasmModule&, rt: const RtPlan&, base: i64) {
@@ -14,16 +15,16 @@ fn emit_zone_names(wm: WasmModule&, rt: const RtPlan&, base: i64) {
     // Match [start,end) with ASCII case folding, retaining the spelling
     // of aliases. Only equality uses the primary identifier.
     w_local_get(b, 1); w_local_get(b, 0); w_i32_sub(b); w_local_set(b, 1);
-    w_i32_const(b, base); w_local_set(b, 2);
+    w_lazy_table(b, rt, base, 0); w_local_set(b, 2);
     w_block(b, WT_VOID); w_loop(b, WT_VOID);
         w_local_get(b, 2); w_i32_load(b, 4); w_local_get(b, 1); w_i32_eq(b);
         w_if(b, WT_VOID);
-            w_local_get(b, 2); w_i32_load(b, 0); w_i32_const(b, base); w_i32_add(b); w_local_set(b, 3);
+            w_local_get(b, 2); w_i32_load(b, 0); w_lazy_table(b, rt, base, 0); w_i32_add(b); w_local_set(b, 3);
             w_i32_const(b, 0); w_local_set(b, 4);
             w_loop(b, WT_VOID);
                 w_local_get(b, 4); w_local_get(b, 1); w_i32_eq(b);
                 w_if(b, WT_VOID);
-                    w_local_get(b, 2); w_i32_const(b, base); w_i32_sub(b); w_i32_const(b, 5); w_i32_shr_u(b);
+                    w_local_get(b, 2); w_lazy_table(b, rt, base, 0); w_i32_sub(b); w_i32_const(b, 5); w_i32_shr_u(b);
                     w_i32_const(b, 1440); w_i32_add(b); w_return(b);
                 w_end(b);
                 for k in 2 {
@@ -36,19 +37,19 @@ fn emit_zone_names(wm: WasmModule&, rt: const RtPlan&, base: i64) {
             w_end(b);
         w_end(b);
         w_local_get(b, 2); w_i32_const(b, 32); w_i32_add(b); w_local_tee(b, 2);
-        w_i32_const(b, base + ZONE_COUNT * 32); w_i32_lt_u(b); w_br_if(b, 0);
+        w_lazy_table(b, rt, base, ZONE_COUNT * 32); w_i32_lt_u(b); w_br_if(b, 0);
     w_end(b); w_end(b);
     w_i32_const(b, 0); wm_set_func_body(wm, rt.fn_zone_lookup, 4, 0, 0, b[..]);
 
     var name: u8[>..] = [];
-    zone_record(name, base, 0); w_local_tee(name, 0); w_i32_load(name, 0); w_i32_const(name, base); w_i32_add(name);
+    zone_record(name, rt, base, 0); w_local_tee(name, 0); w_i32_load(name, 0); w_lazy_table(name, rt, base, 0); w_i32_add(name);
     w_local_get(name, 0); w_i32_load(name, 4); w_call(name, rt.fn_str_alloc);
     wm_set_func_body(wm, rt.fn_zone_name, 0, 0, 0, name[..]);
 
     var primary: u8[>..] = [];
     w_local_get(primary, 0); w_i32_const(primary, 1440); w_i32_lt_s(primary);
     w_if(primary, WT_I32); w_local_get(primary, 0);
-    w_else(primary); zone_record(primary, base, 0); w_i32_load(primary, 8); w_end(primary);
+    w_else(primary); zone_record(primary, rt, base, 0); w_i32_load(primary, 8); w_end(primary);
     wm_set_func_body(wm, rt.fn_zone_primary, 0, 0, 0, primary[..]);
 }
 
@@ -78,7 +79,7 @@ fn emit_zone_table(wm: WasmModule&, rt: const RtPlan&, base: i64) {
             w_local_get(b, 0); w_i32_const(b, 8); w_i32_add(b); w_local_set(b, 0);
         w_else(b);
             w_local_get(b, 5); w_local_get(b, 4); w_i32_const(b, 3); w_i32_shl(b);
-            w_i64_load(b, base + ZONE_DICTIONARY); w_i64_add(b); w_local_set(b, 5);
+            w_lazy_table(b, rt, base, ZONE_DICTIONARY); w_i32_add(b); w_i64_load(b, 0); w_i64_add(b); w_local_set(b, 5);
         w_end(b);
         w_local_get(b, 3); w_local_get(b, 5); w_i64_store(b, 0);
         w_local_get(b, 3); w_i32_const(b, 8); w_i32_add(b); w_local_set(b, 3);
@@ -89,7 +90,7 @@ fn emit_zone_table(wm: WasmModule&, rt: const RtPlan&, base: i64) {
 }
 
 fn zone_table(b: u8[>..]&, rt: const RtPlan&, base: i64, field: i64) {
-    w_local_get(b, 3); w_i32_load(b, field); w_i32_const(b, base); w_i32_add(b);
+    w_local_get(b, 3); w_i32_load(b, field); w_lazy_table(b, rt, base, 0); w_i32_add(b);
     w_local_get(b, 3); w_i32_load(b, field + 4); w_call(b, rt.fn_zone_table); w_local_tee(b, 4);
     w_local_get(b, 3); w_i32_load(b, field + 4); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_local_set(b, 5);
 }
@@ -104,7 +105,7 @@ fn emit_zone_query(wm: WasmModule&, rt: const RtPlan&, base: i64) {
         w_i32_const(b, 0); w_local_get(b, 0); w_local_get(b, 0); w_i32_const(b, 1440); w_i32_eq(b); w_select(b);
         w_f64_convert_i32_s(b); w_f64_const(b, 60.0); w_f64_mul(b); w_return(b);
     w_end(b);
-    zone_record(b, base, 0); w_local_set(b, 3);
+    zone_record(b, rt, base, 0); w_local_set(b, 3);
     w_local_get(b, 2); w_i32_const(b, 0); w_i32_lt_s(b);
     w_if(b, WT_VOID); w_local_get(b, 1); w_f64_const(b, 1.0); w_f64_sub(b); w_local_set(b, 1); w_end(b);
     w_local_get(b, 1); w_f64_const(b, 4102444800000.0); w_f64_ge(b);
@@ -199,7 +200,6 @@ fn emit_zone_wall(wm: WasmModule&, rt: const RtPlan&) {
 fn emit_timezone(wm: WasmModule&, rt: RtPlan&) {
     var bytes: u8[>..] = [];
     zone_data(bytes);
-    let base = rt.data_end;
-    wm_add_data(wm, base, bytes[..]); rt.data_end = rt_align8(base + bytes.len);
+    let base = rt_lazy_table(wm, rt, bytes[..]);
     emit_zone_table(wm, rt, base); emit_zone_names(wm, rt, base); emit_zone_query(wm, rt, base); emit_zone_wall(wm, rt);
 }

@@ -23,6 +23,7 @@ const SEC_START: u8 = 8;
 const SEC_ELEMENT: u8 = 9;
 const SEC_CODE: u8 = 10;
 const SEC_DATA: u8 = 11;
+const SEC_DATA_COUNT: u8 = 12;
 const SEC_TAG: u8 = 13;
 
 // Export / import descriptor kinds.
@@ -205,6 +206,9 @@ fn w_memory_grow(b: u8[>..]&) { b.push(0x40); b.push(0x00); }
 fn w_memory_copy(b: u8[>..]&) { b.push(0xFC); b.push(10); b.push(0x00); b.push(0x00); }
 fn w_memory_fill(b: u8[>..]&) { b.push(0xFC); b.push(11); b.push(0x00); }
 
+// Copy from passive segment zero: (address, segment offset, size).
+fn w_memory_init(b: u8[>..]&) { b.push(0xFC); b.push(8); b.push(0x00); b.push(0x00); }
+
 fn w_i32_const(b: u8[>..]&, v: i64) { wb_op_s32(b, 0x41, v); }
 fn w_i64_const(b: u8[>..]&, v: i64) { wb_op_s64(b, 0x42, v); }
 fn w_f64_const(b: u8[>..]&, v: f64) { b.push(0x44); wb_f64(b, v); }
@@ -357,6 +361,9 @@ root struct WasmModule {
     // Data segments.
     data_bytes: u8[>..] = [],
     data_segs: WasmDataSeg[>..] = [],
+    // One passive segment at index zero holds every table that is only
+    // copied into memory on demand. Offsets into it are stable.
+    passive_bytes: u8[>..] = [],
     // Memory initial pages.
     shared: bool = false,
     min_pages: i64 = 1,
@@ -579,6 +586,14 @@ fn wm_emit(wm: const WasmModule&, out: u8[>..]&) {
         wb_sec(out, SEC_ELEMENT, sec[..]);
     }
 
+    // memory.init needs the segment count before the code section.
+    let passive = if wm.passive_bytes.len > 0 { 1 } else { 0 };
+    if passive > 0 {
+        sec.clear();
+        wb_u32(sec, wm.data_segs.len + 1);
+        wb_sec(out, SEC_DATA_COUNT, sec[..]);
+    }
+
     // Function bodies dominate large bundles. Measure their prefixes
     // first so we can write directly into the final module.
     if wm.code_spans.len > 0 {
@@ -596,8 +611,9 @@ fn wm_emit(wm: const WasmModule&, out: u8[>..]&) {
     // Measure active segments so the payload only travels from data_bytes
     // to the output. The signed LEB width of an i32 offset equals the
     // unsigned width after folding its sign into the low bit.
-    if wm.data_segs.len > 0 {
-        var size = wb_u32_size(wm.data_segs.len);
+    if wm.data_segs.len + passive > 0 {
+        var size = wb_u32_size(wm.data_segs.len + passive);
+        if passive > 0 { size += 1 + wb_u32_size(wm.passive_bytes.len) + wm.passive_bytes.len; }
         for ds in wm.data_segs {
             let offset: i64 = ds.offset as! i32;
             let folded = if offset < 0 { -2 * offset - 1 } else { 2 * offset };
@@ -606,7 +622,12 @@ fn wm_emit(wm: const WasmModule&, out: u8[>..]&) {
         }
         out.push(SEC_DATA);
         wb_u32(out, size);
-        wb_u32(out, wm.data_segs.len);
+        wb_u32(out, wm.data_segs.len + passive);
+        if passive > 0 {
+            out.push(0x01);
+            wb_u32(out, wm.passive_bytes.len);
+            out.append(wm.passive_bytes[..]);
+        }
         for ds in wm.data_segs {
             out.push(0x00); // active memory 0
             w_i32_const(out, ds.offset);
@@ -654,7 +675,7 @@ fn wb_next(code: const u8[:], pos: i64&) -> i64 {
     } else if op == 0x44 { pos += 8; }
     else if op == 0xfc {
         let sub = wb_leb(code, pos);
-        if sub == 10 { pos += 2; }
+        if sub == 8 || sub == 10 { pos += 2; }
         else if sub == 11 { pos += 1; }
         else if sub > 7 { return -1; }
     } else if op != 0 && op != 1 && op != 5 && op != 11 && op != 15 &&
