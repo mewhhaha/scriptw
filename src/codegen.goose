@@ -9211,7 +9211,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
         rt.g_gc_count = wm_add_global_i64(wm, true, 0);
     }
     rt.g_gc_minors = wm_add_global_i32(wm, true, 0);
-    if !embedded { rt.g_gc_full = wm_add_global_i32(wm, true, 0); }
+    rt.g_gc_full = wm_add_global_i32(wm, true, 0);
     rt.g_heap_ptr = wm_add_global_i32(wm, true, 0);
     rt.g_utf16_string = wm_add_global_i32(wm, true, 0);
     rt.g_utf16_bytes = wm_add_global_i32(wm, true, 0);

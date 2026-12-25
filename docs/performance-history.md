@@ -23,6 +23,17 @@ CPU time (user and system) of a native process in ms, median and lowest of 15 in
 
 Peak memory stays within a few percent, except for text replacement (29 to 38 or 42 MB). CPU time is counted in steps of 10 ms.
 
+An embedded instance now does the same. Before, its old generation ended at 2 MiB. This worker keeps records between requests and builds about 1.5 KB of HTML and JSON per request from 60 of them. 6,000 requests each, times in µs:
+
+| Records kept | Memory, MB | Median request | Median pause | Time in collections |
+|---|---:|---:|---:|---:|
+| 0 | 2.4 → 2.4 | 147 → 144 | 430 → 420 | 5.4% → 5.4% |
+| 2,000 | 5.1 → 5.9 | 152 → 165 | 2,420 → 2,060 | 13.7% → 11.0% |
+| 20,000 | 14.1 → 15.2 | 174 → 173 | 9,540 → 6,120 | 22.1% → 15.1% |
+| 100,000 | 35.0 → 36.4 | 182 → 173 | 50,090 → 14,700 | 58.3% → 31.5% |
+
+Every sixteenth collection is still a full one and takes as long as before.
+
 ## Size, memory and collections at `00c617c12`
 
 Large tables and function source text are copied into memory on first use. Programs with classes keep only the runtime services they can reach, and instances share object shapes. Built-in functions and function properties are made on first use. Loops start a collection after one to four MiB of new data, depending on how much is alive, or after half the heap when that is more. A property table entry takes 24 bytes instead of 40.

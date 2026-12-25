@@ -431,11 +431,11 @@ fn gc_flush_run(b: u8[>..]&, rt: const RtPlan&) {
     w_end(b);
 }
 
-// Bound both the amount scanned for old-to-young pointers and the
-// unused space reserved between old objects.
+// Smallest standalone heap with an old generation, a size that matters even
+// in small long-lived instances and collections between full traces.
 const GC_OLD_LIMIT: i64 = GC_JOB_MAX / 4;
-const GC_OLD_HOLES: i64 = GC_JOB_MAX / 16;
-const GC_MINOR_LIMIT: i64 = 7;
+const GC_OLD_SLACK: i64 = GC_JOB_MAX / 16;
+const GC_MINOR_LIMIT: i64 = 15;
 
 // The index and sweep cover the same suffix of the heap.
 fn gc_base(b: u8[>..]&, rt: const RtPlan&) {
@@ -906,15 +906,13 @@ fn gc_trace(b: u8[>..]&, wm: const WasmModule&, rt: const RtPlan&) {
         // in address order, following only edges into the young suffix.
         w_i32_const(b, rt.heap_start); w_local_set(b, 2);
         gc_base(b, rt); w_local_set(b, 1);
-        if rt.g_gc_full >= 0 {
-            // Most words of old objects are numbers or lead to other old
-            // objects. Skip 32 bytes at a time while nothing is young.
-            w_block(b, WT_VOID); w_loop(b, WT_VOID);
-                gc_skip_old(b);
-                w_local_get(b, 2); w_i32_const(b, 32); w_i32_add(b); w_local_get(b, 1); w_i32_gt_u(b); w_br_if(b, 1);
-                gc_scan_pair(b, rt); w_br(b, 0);
-            w_end(b); w_end(b);
-        }
+        // Most words of old objects are numbers or lead to other old
+        // objects. Skip 32 bytes at a time while nothing is young.
+        w_block(b, WT_VOID); w_loop(b, WT_VOID);
+            gc_skip_old(b);
+            w_local_get(b, 2); w_i32_const(b, 32); w_i32_add(b); w_local_get(b, 1); w_i32_gt_u(b); w_br_if(b, 1);
+            gc_scan_pair(b, rt); w_br(b, 0);
+        w_end(b); w_end(b);
         gc_scan_words(b, rt);
     }
     if rt.tmp_arena > 0 {
@@ -1029,39 +1027,6 @@ fn gc_small_block(b: u8[>..]&, ptr: i64) {
     w_end(b);
 }
 
-// A full trace identifies a dense prefix to keep across the next few
-// collections. End on a live block so sweep never coalesces across the
-// boundary. GC_BASE stays at the current sweep start. The global holds
-// the next trace start and is saved with the rest of the instance.
-fn gc_promote(b: u8[>..]&, rt: const RtPlan&) {
-    w_block(b, WT_VOID);
-        w_local_get(b, GC_BASE); w_i32_const(b, rt.heap_start); w_i32_ne(b); w_br_if(b, 0);
-        w_i32_const(b, 0); w_global_set(b, rt.g_gc_minors);
-        w_global_get(b, rt.g_gc_floor); w_br_if(b, 0);
-        w_local_get(b, GC_HAS_WEAK_SLOTS); w_br_if(b, 0);
-        w_i32_const(b, rt.heap_start); w_local_tee(b, 0); w_local_set(b, 2);
-        w_i32_const(b, 0); w_local_set(b, 3);
-        w_block(b, WT_VOID); w_loop(b, WT_VOID);
-            w_local_get(b, 0); w_local_get(b, 5); w_i32_ge_u(b); w_br_if(b, 1);
-            gc_size(b, 0); w_local_tee(b, 1); w_local_get(b, 0); w_i32_add(b); w_local_tee(b, 4);
-            w_i32_const(b, rt.heap_start + GC_OLD_LIMIT); w_i32_gt_u(b); w_br_if(b, 1);
-            w_local_get(b, 0); w_i32_load(b, 4);
-            w_if(b, WT_VOID);
-                w_local_get(b, 4); w_local_set(b, 2);
-            w_else(b);
-                w_local_get(b, 3); w_local_get(b, 1); w_i32_add(b); w_local_tee(b, 1);
-                w_i32_const(b, GC_OLD_HOLES); w_i32_gt_u(b); w_br_if(b, 2);
-                w_local_get(b, 1); w_local_set(b, 3);
-            w_end(b);
-            w_local_get(b, 4); w_local_set(b, 0); w_br(b, 0);
-        w_end(b); w_end(b);
-        w_local_get(b, 2); w_i32_const(b, rt.heap_start); w_i32_sub(b);
-        w_local_get(b, 3); w_i32_const(b, 2); w_i32_mul(b); w_i32_le_u(b); w_br_if(b, 0);
-        w_local_get(b, 2); w_global_set(b, rt.g_gc_base);
-        w_i32_const(b, GC_MINOR_LIMIT); w_global_set(b, rt.g_gc_minors);
-    w_end(b);
-}
-
 // Local 3 is the next whole block in a dead small run. Seek the next
 // pinned region via the existing index. Resume at the block intersecting
 // its boundary so a crossing block is still processed in full. The last
@@ -1104,22 +1069,45 @@ fn gc_skip_regions(b: u8[>..]&, rt: const RtPlan&) {
     w_end(b);
 }
 
-// Standalone programs keep the dense prefix of a larger heap for the next
-// few collections, at loop checkpoints too. Its remaining holes stay on the
-// free lists: whatever moves in counts as old. Minor collections extend the
-// prefix past their survivors.
+// Keep the dense prefix of the heap for the next few collections, at loop
+// checkpoints too. Its remaining holes stay on the free lists: whatever moves
+// in counts as old. Standalone programs extend the prefix past the survivors
+// of these collections.
 fn gc_keep_prefix(b: u8[>..]&, rt: const RtPlan&) {
     w_block(b, WT_VOID);
         w_global_get(b, rt.g_gc_minors);
         w_if(b, WT_VOID);
             w_global_get(b, rt.g_gc_minors); w_i32_const(b, 1); w_i32_sub(b); w_global_set(b, rt.g_gc_minors);
+            if rt.gc_idx == 0 {
+                // A buffer in use between two jobs may be garbage soon. Only
+                // a full trace adds to the generation of a long-lived
+                // instance. It is due once live data has grown by half.
+                w_local_get(b, 5); w_i32_const(b, rt.heap_start); w_i32_sub(b);
+                w_global_get(b, rt.g_gc_limit); w_i32_sub(b); w_i32_const(b, 1); w_i32_shr_u(b);
+                w_global_get(b, rt.g_gc_full); w_i32_const(b, 1); w_i32_shr_u(b);
+                w_global_get(b, rt.g_gc_full); w_i32_const(b, 2); w_i32_shr_u(b); w_i32_add(b);
+                w_i32_const(b, GC_OLD_SLACK / 2); w_i32_add(b);
+                w_i32_gt_u(b);
+                w_if(b, WT_VOID); w_i32_const(b, 0); w_global_set(b, rt.g_gc_minors); w_end(b);
+                w_br(b, 1);
+            }
         w_else(b);
             w_local_get(b, GC_HAS_WEAK_SLOTS); w_br_if(b, 1);
-            w_local_get(b, 5); w_i32_const(b, rt.heap_start + GC_OLD_LIMIT); w_i32_lt_u(b); w_br_if(b, 1);
-            w_i32_const(b, GC_MINOR_LIMIT); w_global_set(b, rt.g_gc_minors);
+            if rt.gc_idx > 0 {
+                // Tracing a small heap is cheaper than hiding its garbage.
+                w_local_get(b, 5); w_i32_const(b, rt.heap_start + GC_OLD_LIMIT); w_i32_lt_u(b); w_br_if(b, 1);
+            }
             // The sweep has added up the free bytes below the live end.
             w_local_get(b, 5); w_i32_const(b, rt.heap_start); w_i32_sub(b);
             w_global_get(b, rt.g_gc_limit); w_i32_sub(b); w_global_set(b, rt.g_gc_full);
+            // A small prefix saves little work. A dead object in it could
+            // still hold on to large buffers.
+            w_local_get(b, GC_OLD_END);
+            w_if(b, WT_VOID);
+                w_local_get(b, GC_OLD_END); w_i32_const(b, rt.heap_start); w_i32_sub(b);
+                w_global_get(b, rt.g_gc_full); w_i32_const(b, 1); w_i32_shr_u(b); w_i32_lt_u(b); w_br_if(b, 2);
+            w_end(b);
+            w_i32_const(b, GC_MINOR_LIMIT); w_global_set(b, rt.g_gc_minors);
         w_end(b);
         w_local_get(b, GC_OLD_END); w_local_get(b, 5); w_local_get(b, GC_OLD_END); w_select(b);
         w_global_set(b, rt.g_gc_base);
@@ -1133,10 +1121,8 @@ fn gc_sweep(b: u8[>..]&, rt: const RtPlan&) {
     w_i32_const(b, 0); w_global_set(b, rt.g_gc_limit);
     w_local_get(b, GC_BASE); w_local_set(b, 0);
     w_local_get(b, GC_BASE); w_local_set(b, GC_LIMIT);
-    if rt.g_gc_full >= 0 {
-        w_i32_const(b, 0); w_local_set(b, GC_OLD_END);
-        w_local_get(b, 5); w_local_get(b, GC_BASE); w_i32_sub(b); w_i32_const(b, 3); w_i32_shr_u(b); w_local_set(b, GC_OLD_ROOM);
-    }
+    w_i32_const(b, 0); w_local_set(b, GC_OLD_END);
+    w_local_get(b, 5); w_local_get(b, GC_BASE); w_i32_sub(b); w_i32_const(b, 3); w_i32_shr_u(b); w_local_set(b, GC_OLD_ROOM);
     w_block(b, WT_VOID); w_loop(b, WT_VOID);
         w_local_get(b, 0); w_local_get(b, 5); w_i32_ge_u(b); w_br_if(b, 1);
         w_local_get(b, 0); w_i64_load(b, 0); w_local_tee(b, GC_WORD);
@@ -1158,20 +1144,27 @@ fn gc_sweep(b: u8[>..]&, rt: const RtPlan&) {
                 w_end(b); w_end(b);
             w_end(b);
             w_global_get(b, rt.g_gc_limit); w_local_get(b, 1); w_i32_add(b); w_global_set(b, rt.g_gc_limit);
-            if rt.g_gc_full >= 0 {
-                // The first hole that exceeds the room ends the dense prefix.
-                w_local_get(b, GC_OLD_END); w_i32_eqz(b);
-                w_local_get(b, GC_OLD_ROOM); w_local_get(b, 1); w_i32_lt_u(b); w_i32_and(b);
-                w_if(b, WT_VOID); w_local_get(b, 0); w_local_set(b, GC_OLD_END); w_end(b);
-                w_local_get(b, GC_OLD_ROOM); w_local_get(b, 1); w_i32_sub(b); w_local_set(b, GC_OLD_ROOM);
-            }
+            // The first hole that exceeds the room ends the dense prefix.
+            w_local_get(b, GC_OLD_END); w_i32_eqz(b);
+            w_local_get(b, GC_OLD_ROOM); w_local_get(b, 1); w_i32_lt_u(b); w_i32_and(b);
+            w_if(b, WT_VOID); w_local_get(b, 0); w_local_set(b, GC_OLD_END); w_end(b);
+            w_local_get(b, GC_OLD_ROOM); w_local_get(b, 1); w_i32_sub(b); w_local_set(b, GC_OLD_ROOM);
             gc_release(b, rt, 0, 1, 2, 7);
         w_else(b);
             w_local_get(b, 0); w_i32_const(b, 0); w_i32_store(b, 4);
+            // A single block with much of the heap is often a buffer in
+            // use for a moment. It ends the prefix too.
+            w_local_get(b, 1); w_i32_const(b, GC_OLD_SLACK); w_i32_gt_u(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, GC_OLD_END); w_i32_eqz(b);
+                w_local_get(b, 5); w_local_get(b, GC_BASE); w_i32_sub(b); w_i32_const(b, 3); w_i32_shr_u(b);
+                w_local_get(b, 1); w_i32_lt_u(b); w_i32_and(b);
+                w_if(b, WT_VOID); w_local_get(b, 0); w_local_set(b, GC_OLD_END); w_end(b);
+            w_end(b);
         w_end(b);
         w_local_get(b, 0); w_local_get(b, 1); w_i32_add(b); w_local_set(b, 0); w_br(b, 0);
     w_end(b); w_end(b);
-    if rt.g_gc_full >= 0 { gc_keep_prefix(b, rt); }
+    gc_keep_prefix(b, rt);
     w_local_get(b, 5); w_global_set(b, rt.g_heap_ptr);
     w_local_get(b, 5); w_global_set(b, rt.g_gc_end);
     if rt.gc_idx > 0 {
@@ -1249,21 +1242,9 @@ fn emit_gc(wm: WasmModule&, rt: const RtPlan&) {
         w_i32_const(b, -1); w_global_set(b, rt.g_gc_call_start);
         w_global_get(b, rt.g_gc_count); w_i64_const(b, 1); w_i64_add(b); w_global_set(b, rt.g_gc_count);
     }
-    if rt.g_gc_full < 0 {
-        // Only automatic job-boundary collections may reuse a generation.
-        w_global_get(b, rt.g_gc_requested); w_global_get(b, rt.g_gc_floor); w_i32_or(b);
-        w_global_get(b, rt.g_gc_minors); w_i32_eqz(b); w_i32_or(b);
-        w_if(b, WT_VOID);
-            w_i32_const(b, rt.heap_start); w_global_set(b, rt.g_gc_base);
-        w_else(b);
-            w_global_get(b, rt.g_gc_minors); w_i32_const(b, 1); w_i32_sub(b); w_global_set(b, rt.g_gc_minors);
-        w_end(b);
-    }
-    if rt.g_gc_full >= 0 {
-        // Local 10 is still free here. Requests count only between jobs.
-        w_global_get(b, rt.g_gc_requested); w_global_get(b, rt.g_gc_floor); w_i32_eqz(b); w_i32_and(b);
-        w_local_set(b, GC_HAS_WEAK_SLOTS);
-    }
+    // Local 10 is still free here. Requests count only between jobs.
+    w_global_get(b, rt.g_gc_requested); w_global_get(b, rt.g_gc_floor); w_i32_eqz(b); w_i32_and(b);
+    w_local_set(b, GC_HAS_WEAK_SLOTS);
     // A partial collection never satisfies a full collection request.
     w_global_get(b, rt.g_gc_floor); w_i32_const(b, 0); w_i32_ne(b); w_global_set(b, rt.g_gc_requested);
     w_i32_const(b, 0); w_global_set(b, rt.g_utf16_string);
@@ -1296,38 +1277,44 @@ fn emit_gc(wm: WasmModule&, rt: const RtPlan&) {
         w_global_get(b, rt.g_gc_idx_dirty); w_i32_eqz(b);
         w_global_get(b, rt.g_heap_ptr); w_i32_const(b, GC_IDX_SPAN); w_i32_le_u(b);
         w_i32_and(b); w_global_set(b, rt.g_gc_fast_idx);
-        // Reuse the old generation while the heap spans less than twice the
-        // bytes alive at the last full trace. This bounds hidden garbage. A
-        // loop checkpoint needs everything below its floor to be old.
-        w_global_get(b, rt.g_gc_minors);
+    }
+    // Reuse the old generation while a standalone heap spans less than twice
+    // the bytes alive at the last full trace. This bounds hidden garbage. A
+    // loop checkpoint needs everything below its floor to be old.
+    w_global_get(b, rt.g_gc_minors); w_i32_const(b, 0); w_i32_ne(b);
+    if rt.gc_idx > 0 {
         w_global_get(b, rt.g_heap_ptr); w_i32_const(b, rt.heap_start); w_i32_sub(b); w_i32_const(b, 1); w_i32_shr_u(b);
-        w_global_get(b, rt.g_gc_full); w_i32_lt_u(b);
-        w_i32_const(b, 0); w_select(b);
-        w_global_get(b, rt.g_gc_base); w_global_get(b, rt.g_gc_floor); w_i32_ge_u(b); w_i32_and(b);
-        w_local_get(b, GC_HAS_WEAK_SLOTS); w_i32_eqz(b); w_i32_and(b);
-        w_i32_eqz(b);
-        w_if(b, WT_VOID);
+        w_global_get(b, rt.g_gc_full);
+        w_i32_lt_u(b); w_i32_and(b);
+    }
+    w_global_get(b, rt.g_gc_base); w_global_get(b, rt.g_gc_floor); w_i32_ge_u(b); w_i32_and(b);
+    w_local_get(b, GC_HAS_WEAK_SLOTS); w_i32_eqz(b); w_i32_and(b);
+    w_i32_eqz(b);
+    w_if(b, WT_VOID);
         w_i32_const(b, 0); w_global_set(b, rt.g_gc_minors);
         w_i32_const(b, rt.heap_start); w_global_set(b, rt.g_gc_base);
-        // Standalone loop checkpoints can treat [heap_start .. g_gc_floor) as a fixed old generation
-        // once verified as an exact block boundary via rt.gc_idx.
-        w_global_get(b, rt.g_gc_fast_idx);
-        w_global_get(b, rt.g_gc_floor); w_i32_const(b, rt.heap_start); w_i32_gt_u(b); w_i32_and(b);
-        w_global_get(b, rt.g_gc_floor); w_global_get(b, rt.g_heap_ptr); w_i32_lt_u(b); w_i32_and(b);
-        w_global_get(b, rt.g_gc_floor); w_i32_const(b, rt.heap_start + GC_OLD_LIMIT); w_i32_le_u(b); w_i32_and(b);
-        w_if(b, WT_VOID);
-            w_global_get(b, rt.g_gc_floor); w_local_tee(b, 1);
-            w_i32_const(b, 8); w_i32_shr_u(b); w_i32_const(b, 2); w_i32_shl(b);
-            w_i32_load(b, rt.gc_idx); w_local_set(b, 0);
-            w_block(b, WT_VOID); w_loop(b, WT_VOID);
-                w_local_get(b, 0); w_local_get(b, 1); w_i32_ge_u(b); w_br_if(b, 1);
-                w_local_get(b, 0); gc_size(b, 0); w_i32_add(b); w_local_set(b, 0); w_br(b, 0);
-            w_end(b); w_end(b);
-            w_local_get(b, 0); w_local_get(b, 1); w_i32_eq(b);
-            w_if(b, WT_VOID); w_local_get(b, 1); w_global_set(b, rt.g_gc_base); w_end(b);
-        w_end(b);
-        w_end(b);
-        w_i32_const(b, 0); w_local_set(b, GC_HAS_WEAK_SLOTS);
+        if rt.gc_idx > 0 {
+            // Standalone loop checkpoints can treat [heap_start .. g_gc_floor) as a fixed old generation
+            // once verified as an exact block boundary via rt.gc_idx.
+            w_global_get(b, rt.g_gc_fast_idx);
+            w_global_get(b, rt.g_gc_floor); w_i32_const(b, rt.heap_start); w_i32_gt_u(b); w_i32_and(b);
+            w_global_get(b, rt.g_gc_floor); w_global_get(b, rt.g_heap_ptr); w_i32_lt_u(b); w_i32_and(b);
+            w_global_get(b, rt.g_gc_floor); w_i32_const(b, rt.heap_start + GC_OLD_LIMIT); w_i32_le_u(b); w_i32_and(b);
+            w_if(b, WT_VOID);
+                w_global_get(b, rt.g_gc_floor); w_local_tee(b, 1);
+                w_i32_const(b, 8); w_i32_shr_u(b); w_i32_const(b, 2); w_i32_shl(b);
+                w_i32_load(b, rt.gc_idx); w_local_set(b, 0);
+                w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                    w_local_get(b, 0); w_local_get(b, 1); w_i32_ge_u(b); w_br_if(b, 1);
+                    w_local_get(b, 0); gc_size(b, 0); w_i32_add(b); w_local_set(b, 0); w_br(b, 0);
+                w_end(b); w_end(b);
+                w_local_get(b, 0); w_local_get(b, 1); w_i32_eq(b);
+                w_if(b, WT_VOID); w_local_get(b, 1); w_global_set(b, rt.g_gc_base); w_end(b);
+            w_end(b);
+        }
+    w_end(b);
+    w_i32_const(b, 0); w_local_set(b, GC_HAS_WEAK_SLOTS);
+    if rt.gc_idx > 0 {
         w_global_get(b, rt.g_gc_fast_idx);
         w_if(b, WT_VOID);
             w_global_get(b, rt.g_heap_ptr); w_local_tee(b, 3); w_global_set(b, rt.g_gc_end);
@@ -1354,7 +1341,6 @@ fn emit_gc(wm: WasmModule&, rt: const RtPlan&) {
     // heap walk if no reachable block needs clearing or finalization.
     w_global_get(b, rt.g_gc_floor); w_i32_eqz(b); w_local_get(b, GC_HAS_WEAK_SLOTS); w_i32_and(b);
     w_if(b, WT_VOID); gc_process_weak(b, rt); w_end(b);
-    if rt.g_gc_full < 0 { gc_promote(b, rt); }
     gc_sweep(b, rt);
     w_i32_const(b, 0); w_global_set(b, rt.g_gc_reused);
     w_gc_update_limit(b, rt, 0, 1);
