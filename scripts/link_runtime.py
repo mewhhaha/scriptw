@@ -169,7 +169,7 @@ def link(graph, raw, library):
     while at < len(raw):
         kind = raw[at]
         size, start = read(raw, at+1)
-        if kind in sections or kind not in (1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 13):
+        if kind in sections or kind not in (1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13):
             raise ValueError(f"unexpected Scriptw section {kind}")
         at = start+size
         sections[kind] = (start, raw[start:at])
@@ -219,19 +219,24 @@ def link(graph, raw, library):
         updates[9] = bytes(new_elem)
     # The current ABI exposes absolute memory addresses. Keep all active
     # segments as initialization roots, even if a constant is only reached
-    # through a pointer loaded from another segment.
+    # through a pointer loaded from another segment. The passive segment
+    # keeps its index and layout, since records hold offsets into it.
     data_units = []
     if 11 in sections:
         data = sections[11][1]
         n, at = read(data, 0)
         new_data = bytearray(data[:at])
         for _ in range(n):
-            if data[at:at+2] != b"\x00\x41":
-                raise ValueError("unexpected data segment")
-            address, stop = read(data, at+2)
-            if data[stop] != 11:
-                raise ValueError("unexpected initializer")
-            size, start = read(data, stop+1)
+            if data[at] == 1:
+                address = None
+                size, start = read(data, at+1)
+            else:
+                if data[at:at+2] != b"\x00\x41":
+                    raise ValueError("unexpected data segment")
+                address, stop = read(data, at+2)
+                if data[stop] != 11:
+                    raise ValueError("unexpected initializer")
+                size, start = read(data, stop+1)
             payload = data[start:start+size]
             # Tiny constants cost more to index than to keep inline.
             key = None
@@ -239,7 +244,8 @@ def link(graph, raw, library):
                 payload, key = library.unit("data", payload)
             new_data.extend(data[at:start])
             new_data.extend(payload)
-            data_units.append(dict(offset=address, bytes=size, unit=key, retained_by="initialization"))
+            data_units.append(dict(offset=address, bytes=size, unit=key,
+                                   retained_by="initialization" if address is not None else "memory.init"))
             at = start+size
         if at != len(data):
             raise ValueError("unexpected data payload")
