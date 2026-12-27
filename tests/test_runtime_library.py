@@ -33,6 +33,7 @@ class LibraryTest(unittest.TestCase):
             'print("hello");',
             'print(JSON.stringify({x:"a,b".split(",")}));',
             'try { JSON.parse("{"); } catch(e) { print(e.name); }',
+            'print("\u00c9\u01d5".normalize("NFD").length, "stra\u00dfe".toUpperCase());',
             'const f=Reflect.get(JSON,"stringify");print(f([1,2],(k,v)=>k==="1"?4:v));',
         ]
         for i, src in enumerate(programs):

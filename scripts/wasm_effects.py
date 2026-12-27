@@ -71,7 +71,7 @@ class Graph:
                 self.seeds["suspend"].update(record["resumable"])
             elif record["scope"] == "minimal-wasi":
                 self.minimal = True
-            else:
+            elif record["scope"] != "tmp_arena":  # An optimizer note without a code range.
                 self.regions.append(record)
         if not self.exports or (not self.minimal and "alloc" not in self.symbols):
             raise ValueError("missing Scriptw roots or allocator metadata")
@@ -100,7 +100,7 @@ class Graph:
                     self.seeds["throw"].add(i)
                 elif op == "memory.grow":
                     self.seeds["allocate"].add(i)
-                elif ".store" in op or op in ("global.set", "memory.copy", "memory.fill"):
+                elif ".store" in op or op in ("global.set", "memory.copy", "memory.fill", "memory.init"):
                     self.seeds["may_retain"].add(i)
         if any(t not in self.ops and t not in self.imports for s in self.edges.values() for t in s):
             raise ValueError("unresolved call")
