@@ -14,7 +14,7 @@ BUILD_DIR="$ROOT/build"
 CACHE_DIR="$BUILD_DIR/cache"
 TOOLCHAIN_DIR="$BUILD_DIR/toolchain"
 
-GOOSEW_VERSION="${GOOSEW_VERSION:-v2026.6-34}"
+GOOSEW_VERSION="${GOOSEW_VERSION:-v2026.6-35}"
 WTIME_VERSION="${WTIME_VERSION:-v0.18.59}"
 
 MODE="release"
@@ -111,15 +111,15 @@ resolve_goosew() {
   case "$os:$arch" in
     Linux:x86_64|Linux:amd64)
       asset="goose-to-wasm-${GOOSEW_VERSION}-linux-x64.tar.gz"
-      [[ "$GOOSEW_VERSION" == "v2026.6-34" ]] && sha="9abc61139cf2efe3eeb2a1800fade9225e68623037ec4792c837dda31b7f15a9"
+      [[ "$GOOSEW_VERSION" == "v2026.6-35" ]] && sha="3031d5fd6b13976c18bf4c27ea1fca973a9f5c173fd15617305a548939081695"
       ;;
     Darwin:arm64|Darwin:aarch64)
       asset="goose-to-wasm-${GOOSEW_VERSION}-macos-arm64.tar.gz"
-      [[ "$GOOSEW_VERSION" == "v2026.6-34" ]] && sha="77febc73372f62f84c413398c36a806bda97d76297372a2ec33e5e86907be588"
+      [[ "$GOOSEW_VERSION" == "v2026.6-35" ]] && sha="f0a0de3d68004b0d360c4bc2b0d7171d356c20feeffffd41a5a14dfa77f30451"
       ;;
     Darwin:x86_64)
       asset="goose-to-wasm-${GOOSEW_VERSION}-macos-x64.tar.gz"
-      [[ "$GOOSEW_VERSION" == "v2026.6-34" ]] && sha="4cdd8f3a362131832b45af0ebf96b26787e1ad018241891b4f72562fbd3cb450"
+      [[ "$GOOSEW_VERSION" == "v2026.6-35" ]] && sha="bb3a9f1bd4214aed5d53dac96fffc17c159c6974a8dcd8b27ecfad8255beb240"
       ;;
     *)
       echo "build.sh: unsupported platform for prebuilt goosew: $os/$arch (set GOOSEW_BIN)" >&2
