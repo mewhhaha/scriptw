@@ -28,6 +28,7 @@ const RX_WORD: i64 = -22;
 const RX_SPACE: i64 = -24;
 const RX_NODE: i64 = 64;
 const RX_BACKWARD: i64 = 256; // Internal direction bit, scoped like an inline modifier.
+const RX_MAX_INPUT_BYTES: i64 = 268435440;
 
 fn rx_eq(b: u8[>..]&, loc: i64, v: i64) {
     w_local_get(b, loc); w_i32_const(b, v); w_i32_eq(b);
@@ -74,7 +75,7 @@ fn emit_rx_units(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
     // 0 string, 1 full Unicode, 2..7 WTF-8 decoder, 8 buffer
     rx_load(b, 0, 0, 2);
-    w_local_get(b, 2); w_i32_const(b, 268435440); w_i32_gt_u(b);
+    w_local_get(b, 2); w_i32_const(b, RX_MAX_INPUT_BYTES); w_i32_gt_u(b);
     w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "RegExp input too large"); w_end(b);
     rx_add(b, 2, 8); w_i32_const(b, 2); w_i32_shl(b); w_call(b, rt.fn_alloc); w_local_tee(b, 8);
     w_i32_const(b, 4); w_i32_add(b); w_local_set(b, 4);

@@ -612,32 +612,47 @@ fn rx_split_full(b: u8[>..]&) {
     w_if(b, WT_VOID); w_local_get(b, 19); w_return(b); w_end(b);
 }
 
-fn rx_append_slice(b: u8[>..]&, rt: const RtPlan&, start: i64, end: i64) {
-    w_local_get(b, 19); w_local_get(b, 10); w_local_get(b, start); w_local_get(b, end);
-    w_call(b, rt.fn_rx_slice); w_call(b, rt.fn_arr_push); w_drop(b); rx_split_full(b);
+// Append [start, end) using byte offsets or UTF-16 units as appropriate.
+fn rx_append_slice(b: u8[>..]&, rt: const RtPlan&, slice_fn: i64, end: i64) {
+    w_local_get(b, 19); w_local_get(b, 10); w_local_get(b, 8); w_local_get(b, end);
+    w_call(b, slice_fn); w_call(b, rt.fn_arr_push); w_drop(b); rx_split_full(b);
 }
 
-// A one-byte separator never occurs inside a multibyte WTF-8 sequence.
-// Slice the original bytes directly, including empty and trailing fields.
-fn rx_split_byte(b: u8[>..]&, rt: const RtPlan&) {
-    w_local_get(b, 16); w_i32_wrap_i64(b); w_local_tee(b, 13); w_i32_load(b, 0);
-    w_i32_const(b, 1); w_i32_eq(b);
+// A nonempty ASCII separator matches only at complete WTF-8 boundaries.
+// Search from the end of the last match and slice the original bytes.
+// Leave oversized inputs to rx_units for the existing RangeError.
+fn rx_split_bytes(b: u8[>..]&, rt: const RtPlan&) {
+    w_local_get(b, 16); w_i32_wrap_i64(b); w_local_tee(b, 13); w_i32_load(b, 0); w_local_set(b, 11);
+    rx_between(b, 11, 1, RX_MAX_INPUT_BYTES);
     w_if(b, WT_VOID);
         rx_split_full(b);
-        w_local_get(b, 13); w_i32_load8_u(b, 8); w_local_set(b, 11);
         w_local_get(b, 15); w_i32_wrap_i64(b); w_local_tee(b, 10); w_i32_load(b, 0); w_local_set(b, 5);
-        rx_const(b, 7, 0); rx_const(b, 8, 0);
-        w_block(b, WT_VOID); w_loop(b, WT_VOID);
-            w_local_get(b, 7); w_local_get(b, 5); w_i32_ge_u(b); w_br_if(b, 1);
-            w_local_get(b, 10); w_local_get(b, 7); w_i32_add(b); w_i32_load8_u(b, 8);
-            w_local_get(b, 11); w_i32_eq(b);
-            w_if(b, WT_VOID);
-                w_local_get(b, 19); w_local_get(b, 10); w_local_get(b, 8); w_local_get(b, 7);
-                w_call(b, rt.fn_str_slice); w_call(b, rt.fn_arr_push); w_drop(b); rx_split_full(b);
-                rx_add(b, 7, 1); w_local_set(b, 8);
-            w_end(b);
-            rx_step(b, 7, 1); w_br(b, 0);
-        w_end(b); w_end(b);
+        rx_const(b, 8, 0);
+        rx_eq(b, 11, 1);
+        w_if(b, WT_VOID);
+            // Avoid a search call per field for dense one-byte delimiters.
+            w_local_get(b, 13); w_i32_load8_u(b, 8); w_local_set(b, 11);
+            rx_const(b, 7, 0);
+            w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                w_local_get(b, 7); w_local_get(b, 5); w_i32_ge_u(b); w_br_if(b, 1);
+                w_local_get(b, 10); w_local_get(b, 7); w_i32_add(b); w_i32_load8_u(b, 8);
+                w_local_get(b, 11); w_i32_eq(b);
+                w_if(b, WT_VOID);
+                    rx_append_slice(b, rt, rt.fn_str_slice, 7);
+                    rx_add(b, 7, 1); w_local_set(b, 8);
+                w_end(b);
+                rx_step(b, 7, 1); w_br(b, 0);
+            w_end(b); w_end(b);
+        w_else(b);
+            w_local_get(b, 5); w_i32_const(b, RX_MAX_INPUT_BYTES); w_i32_gt_u(b); w_br_if(b, 1);
+            w_local_get(b, 13); w_call(b, rt.fn_ascii); w_i32_eqz(b); w_br_if(b, 1);
+            w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                w_local_get(b, 10); w_local_get(b, 13); w_local_get(b, 8);
+                w_call(b, rt.fn_str_index_of); w_local_tee(b, 7); w_i32_const(b, -1); w_i32_eq(b); w_br_if(b, 1);
+                rx_append_slice(b, rt, rt.fn_str_slice, 7);
+                w_local_get(b, 7); w_local_get(b, 11); w_i32_add(b); w_local_set(b, 8); w_br(b, 0);
+            w_end(b); w_end(b);
+        w_end(b);
         w_local_get(b, 19);
         w_local_get(b, 8); w_if(b, WT_I64);
             w_local_get(b, 10); w_local_get(b, 8); w_local_get(b, 5); w_call(b, rt.fn_str_slice);
@@ -646,15 +661,15 @@ fn rx_split_byte(b: u8[>..]&, rt: const RtPlan&) {
     w_end(b);
 }
 
-// The input and plain separator are UTF-16 arrays. RegExp split uses
-// the same output cursor, but advances by code point for u or v flags.
+// Empty and non-ASCII separators can split a surrogate pair. Search
+// them as UTF-16 units. RegExp split advances by code point for u or v.
 fn rx_split(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     rx_split_limit(b, rt);
     w_bi_case(b, BI_STR_SPLIT);
         w_local_get(b, 16); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
         w_if(b, WT_VOID); rx_split_full(b); w_local_get(b, 19); w_local_get(b, 15); w_call(b, rt.fn_arr_push); w_return(b); w_end(b);
         w_local_get(b, 16); rx_string(b, wm, rt, m, 16);
-        rx_split_byte(b, rt);
+        rx_split_bytes(b, rt);
         w_local_get(b, 16); w_i32_wrap_i64(b); w_i32_const(b, 0); w_call(b, rt.fn_rx_units); w_local_set(b, 13);
         rx_load(b, 13, 0, 11);
     w_end(b);
@@ -693,7 +708,7 @@ fn rx_split(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 w_end(b); w_end(b);
             w_end(b);
             w_local_get(b, 9); w_local_get(b, 8); w_i32_eq(b); w_br_if(b, 0);
-            rx_append_slice(b, rt, 8, 7);
+            rx_append_slice(b, rt, rt.fn_rx_slice, 7);
             w_local_get(b, 9); w_local_set(b, 8);
             w_bi_case(b, BI_REGEX_SPLIT);
                 w_arraylike_length(b, wm, rt, m, 18); w_local_set(b, 11); rx_const(b, 14, 1);
@@ -708,7 +723,7 @@ fn rx_split(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_end(b);
         rx_advance(b, rt, 15, 7, 12, 14); w_br(b, 0);
     w_end(b); w_end(b);
-    rx_append_slice(b, rt, 8, 5); w_local_get(b, 19); w_return(b);
+    rx_append_slice(b, rt, rt.fn_rx_slice, 5); w_local_get(b, 19); w_return(b);
 }
 
 fn emit_rt_regex_methods(wm: WasmModule&, rt: RtPlan&, m: Model&) {
