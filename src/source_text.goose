@@ -117,7 +117,7 @@ fn ee_number_text(value: f64, out: u8[>..]&) {
     if binary::bits_of_f64(n) == 0x7ff0000000000000 { out.append("Infinity"); return; }
     if n <= 9007199254740991.0 {
         let integer = n as i64;
-        if integer as f64 == n { format(out, integer); return; }
+        if integer == n { format(out, integer); return; }
     }
     var raw: u8[>..] = [];
     format(raw, n);
@@ -127,7 +127,7 @@ fn ee_number_text(value: f64, out: u8[>..]&) {
     var power: i64 = 0;
     for i in raw.len - exp - 1 {
         let ch = raw[exp + 1 + i];
-        if ch >= 48 && ch <= 57 { power = power * 10 + (ch as i64) - 48; }
+        if ch >= 48 && ch <= 57 { power = power * 10 + ch - 48; }
     }
     if raw[exp + 1] == 45 { power = -power; }
     if power < -6 || power >= 21 {
@@ -180,7 +180,7 @@ recursive fn ee_numeric_hint(m: const Model&, a: const Ast&, id: i64, depth: i64
         if e.op == UOP_NEG { return -n, known; }
         if e.op == UOP_BITNOT {
             let word, ok = ee_word_hint(n);
-            return (word ^ -1) as! f64, known && ok;
+            return (word ^ -1), known && ok;
         }
         return n, known;
     }
@@ -212,12 +212,12 @@ recursive fn ee_numeric_hint(m: const Model&, a: const Ast&, id: i64, depth: i64
     let y, y_ok = ee_word_hint(rhs);
     if !x_ok || !y_ok { return 0.0, false; }
     let shift = y & 31;
-    if e.op == BOP_SHL { return ((x << shift) as! i32) as! f64, true; }
-    if e.op == BOP_SAR { return (x >> shift) as! f64, true; }
-    if e.op == BOP_SHR { return ((x & 0xffffffff) >> shift) as! f64, true; }
-    if e.op == BOP_BAND { return (x & y) as! f64, true; }
-    if e.op == BOP_BOR { return (x | y) as! f64, true; }
-    if e.op == BOP_BXOR { return (x ^ y) as! f64, true; }
+    if e.op == BOP_SHL { return ((x << shift) as! i32), true; }
+    if e.op == BOP_SAR { return (x >> shift), true; }
+    if e.op == BOP_SHR { return ((x & 0xffffffff) >> shift), true; }
+    if e.op == BOP_BAND { return (x & y), true; }
+    if e.op == BOP_BOR { return (x | y), true; }
+    if e.op == BOP_BXOR { return (x ^ y), true; }
     return 0.0, false;
 }
 
@@ -242,7 +242,7 @@ fn ee_size_hint(m: const Model&, a: const Ast&, id: i64) -> f64, bool {
     } else { return ee_numeric_hint(m, a, id, 0); }
     let x, lhs = ee_numeric_hint(m, a, left, 0);
     let y, rhs = ee_numeric_hint(m, a, right, 0);
-    if !lhs || !rhs || !(y >= 0.0 && y <= 64.0) || (y as i64) as! f64 != y { return 0.0, false; }
+    if !lhs || !rhs || !(y >= 0.0 && y <= 64.0) || (y as i64) != y { return 0.0, false; }
     var n: f64 = 1.0;
     for i in y as i64 { n *= x; }
     return n, true;
@@ -583,7 +583,7 @@ fn ee_code_units(m: const Model&, a: const Ast&, e: ExprNode, out: u8[>..]&) -> 
         let code, ok = ee_word_hint(n);
         if !known || !ok { return false; }
         if name == "fromCodePoint" {
-            if n < 0.0 || n > 0x10ffff as f64 || code as! f64 != n { return false; }
+            if n < 0.0 || n > 0x10ffff || code != n { return false; }
             lex_push_utf8(out, code);
         } else {
             lex_push_utf8(out, code & 65535);
@@ -598,9 +598,9 @@ fn ee_table_entry(a: const Ast&, id: i64, key: i64, computed: bool) -> i64 {
     var name = key;
     if computed {
         let e = a.exprs[key];
-        if e.kind == EXPR_NUM && table.kind == EXPR_ARRAY && e.num >= 0.0 && e.num < table.b as f64 {
+        if e.kind == EXPR_NUM && table.kind == EXPR_ARRAY && e.num >= 0.0 && e.num < table.b {
             let index = e.num as i64;
-            return if index as f64 == e.num { a.ids[table.a + index] } else { -1 };
+            return if index == e.num { a.ids[table.a + index] } else { -1 };
         }
         if e.kind != EXPR_STR { return -1; }
         name = e.a;

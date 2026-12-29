@@ -284,7 +284,7 @@ fn low_branch_to(lc: Lowerer&, ir: IrModule&, ctx: LowerCtx&, target_idx: i64, i
                 lc.fins[lc.fins.len-1].jumps = lc.fin_jumps.len;
                 lc.fin_jumps.push(FinallyJump { code: code, previous: f.jumps });
             }
-            ir_emit_num(ir, code as! f64);
+            ir_emit_num(ir, code);
             ir_emit(ir, IR_LOCAL_SET, f.kind_local, 0, 0);
             ir_emit(ir, IR_BR, ctx.ctrl_depth - f.exit_depth, 0, 0);
             return;
@@ -328,7 +328,7 @@ fn low_resume_completion(lc: Lowerer&, ir: IrModule&, ctx: LowerCtx&, frame: Fin
     while jump >= 0 {
         let entry = lc.fin_jumps[jump];
         ir_emit(ir, IR_LOCAL_GET, fin_kind, 0, 0);
-        ir_emit_num(ir, entry.code as! f64);
+        ir_emit_num(ir, entry.code);
         ir_emit(ir, IR_SEQ, 0, 0, 0);
         ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
         ir_emit(ir, IR_IF, 0, 0, 0);
@@ -1408,9 +1408,9 @@ fn low_source_buckets(m: const Model&, a: const Ast&, e: ExprNode, order: i64[>.
         if v.count != 1 { return 0; }
         var h: u32 = 2166136261;
         for byte in model_atom_bytes(m, a.source_args[v.first]) {
-            h = ((h ^ (byte as! u32)) * 16777619) as! u32;
+            h = (h ^ byte) * 16777619;
         }
-        let bucket = (h as! i64) & (size - 1);
+        let bucket = h & (size - 1);
         buckets.push(bucket);
         offsets[bucket] += 1;
     }
@@ -1627,7 +1627,7 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
                     ir_emit(ir, IR_LOCAL_GET, list, 0, 0);
                     ir_emit(ir, IR_LIST_ARG, -1, 0, 0);
                 }
-                ir_emit_num(ir, stored as! f64);
+                ir_emit_num(ir, stored);
                 ir_emit(ir, IR_SNE, 0, 0, 0);
                 ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
                 ir_emit(ir, IR_BR_IF, 0, 0, 0);
@@ -3128,7 +3128,7 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
             if cs.test_expr < 0 { def_idx = i; }
             for j in cs.stmts_len { low_hoist_funcs(lc, m, a, r, ir, ctx, a.ids[cs.stmts_start + j]); }
         }
-        ir_emit_num(ir, def_idx as! f64);
+        ir_emit_num(ir, def_idx);
         ir_emit(ir, IR_LOCAL_SET, match_tmp, 0, 0);
 
         // Find first matching case (breaks out of dispatch block on first === match).
@@ -3144,7 +3144,7 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
             ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
             ir_emit(ir, IR_IF, 0, 0, 0);
             ctx.ctrl_depth += 1;
-            ir_emit_num(ir, i as! f64);
+            ir_emit_num(ir, i);
             ir_emit(ir, IR_LOCAL_SET, match_tmp, 0, 0);
             ir_emit(ir, IR_BR, ctx.ctrl_depth - disp_d, 0, 0);
             ir_emit(ir, IR_END, 0, 0, 0);
@@ -3163,7 +3163,7 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         for i in s.c {
             let cs = a.cases[s.b + i];
             ir_emit(ir, IR_LOCAL_GET, match_tmp, 0, 0);
-            ir_emit_num(ir, i as! f64);
+            ir_emit_num(ir, i);
             ir_emit(ir, IR_LE, 0, 0, 0);
             ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
             ir_emit(ir, IR_IF, 0, 0, 0);

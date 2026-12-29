@@ -141,7 +141,7 @@ fn fnv1a_bytes(s: const u8[:]) -> u64 {
     var h: u64 = 14695981039346656037;
     for b in s {
         h ^= b;
-        h = (h * 1099511628211) as! u64;
+        h = h * 1099511628211;
     }
     if h == 0 { h = 1; }
     return h;

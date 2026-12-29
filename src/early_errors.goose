@@ -492,7 +492,7 @@ fn ee_unicode_property(ec: EeChecker&, key: const u8[:]) -> i64 {
         let n = ec.unicode_keys[off] as i64;
         if n == 0 { break; }
         off += 1;
-        if key.len == n && key == ec.unicode_keys[off..off + n] { return ec.unicode_keys[off + n + 3] as i64; }
+        if key.len == n && key == ec.unicode_keys[off..off + n] { return ec.unicode_keys[off + n + 3]; }
         off += n + 4;
     }
     return -1;
@@ -717,7 +717,7 @@ fn ee_regex_groups(s: const u8[:], unicode: bool, sets: bool) -> bool {
                 var index = (esc as i64) - 48;
                 while i < s.len && s[i] >= '0' && s[i] <= '9' {
                     if index > s.len { return false; }
-                    index = index * 10 + (s[i] as i64) - 48;
+                    index = index * 10 + s[i] - 48;
                     i += 1;
                 }
                 if index > largest { largest = index; }

@@ -51,7 +51,7 @@ fn calendar_input_id(index: i64) -> i64 {
 }
 
 fn cal_is(b: u8[>..]&, id: i64) {
-    w_local_get(b, 37); w_f64_const(b, id as f64); w_f64_eq(b);
+    w_local_get(b, 37); w_f64_const(b, id); w_f64_eq(b);
 }
 
 fn cal_read(b: u8[>..]&, ptr: i64) {
@@ -72,7 +72,7 @@ fn cal_lookup(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, value: i64) 
     for index in CAL_COUNT + 2 {
         let id = calendar_input_id(index);
         w_local_get(b, value); w_push_static_str(b, wm, rt, m, calendar_input_name(index)); w_call(b, rt.fn_seq);
-        w_if(b, WT_VOID); w_f64_const(b, id as f64); w_local_set(b, 37); w_br(b, 1); w_end(b);
+        w_if(b, WT_VOID); w_f64_const(b, id); w_local_set(b, 37); w_br(b, 1); w_end(b);
     }
     w_end(b);
 }
@@ -103,7 +103,7 @@ fn cal_era(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, label: const u8
     w_bi_case(b, BI_ZONE_ERA); w_push_static_str(b, wm, rt, m, label); w_return(b); w_end(b);
     if before { w_f64_const(b, 1.0); }
     cal_year(b, false);
-    if base != 0 { w_f64_const(b, base as f64); w_f64_sub(b); }
+    if base != 0 { w_f64_const(b, base); w_f64_sub(b); }
     if before { w_f64_sub(b); }
     w_call(b, rt.fn_box_f64); w_return(b);
 }
@@ -177,16 +177,16 @@ fn cal_fields(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
 // years before each calendar's epoch. The zero-based month may equal
 // the number of months in the year when computing the last month's length.
 fn cal_floor_div(b: u8[>..]&, divisor: i64) {
-    w_f64_convert_i32_s(b); w_f64_const(b, divisor as f64); w_f64_div(b); w_f64_floor(b); w_i32_trunc_sat_f64_s(b);
+    w_f64_convert_i32_s(b); w_f64_const(b, divisor); w_f64_div(b); w_f64_floor(b); w_i32_trunc_sat_f64_s(b);
 }
 
 fn cal_thirteen(b: u8[>..]&, id: i64) {
-    w_local_get(b, id); w_f64_const(b, CAL_COPTIC as f64); w_f64_sub(b); w_i32_trunc_sat_f64_s(b);
+    w_local_get(b, id); w_f64_const(b, CAL_COPTIC); w_f64_sub(b); w_i32_trunc_sat_f64_s(b);
     w_i32_const(b, 3); w_i32_lt_u(b);
 }
 
 fn cal_lunar(b: u8[>..]&, id: i64) {
-    w_local_get(b, id); w_f64_const(b, CAL_HEBREW as f64); w_f64_ge(b);
+    w_local_get(b, id); w_f64_const(b, CAL_HEBREW); w_f64_ge(b);
 }
 
 fn cal_leap_ordinal(b: u8[>..]&) {
@@ -209,7 +209,7 @@ fn cal_months(b: u8[>..]&, rt: const RtPlan&, id: i64) {
 }
 
 fn cal_arithmetic(b: u8[>..]&, id: i64) {
-    w_local_get(b, id); w_f64_const(b, CAL_COPTIC as f64); w_f64_ge(b);
+    w_local_get(b, id); w_f64_const(b, CAL_COPTIC); w_f64_ge(b);
 }
 
 // Year 1, month 1 in the Unix day scale, plus completed years.

@@ -1899,7 +1899,7 @@ fn json_short_number(b: u8[>..]&) {
 }
 
 fn json_keyword(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, word: const u8[:], value: i64) {
-    w_local_get(b, 4); w_i32_const(b, word[0] as! i64); w_i32_eq(b);
+    w_local_get(b, 4); w_i32_const(b, word[0]); w_i32_eq(b);
     w_if(b, WT_VOID);
         // true, null and false have a four-byte prefix and at most one suffix byte.
         var prefix: i64 = 0;
@@ -1910,7 +1910,7 @@ fn json_keyword(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, word: cons
         w_i32_const(b, prefix); w_i32_ne(b);
         if word.len == 5 {
             w_local_get(b, 0); w_local_get(b, 3); w_i32_add(b); w_i32_load8_u(b, 12);
-            w_i32_const(b, word[4] as! i64); w_i32_ne(b); w_i32_or(b);
+            w_i32_const(b, word[4]); w_i32_ne(b); w_i32_or(b);
         }
         w_if(b, WT_VOID); json_syntax_error(b, wm, rt, m); w_end(b);
         big_step(b, 3, word.len);

@@ -71,7 +71,7 @@ fn emit_rt_regex_new(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_block(b, WT_VOID);
             let flags: const u8[:] = "dgimsuvy";
             for k in 8 {
-                rx_eq(b, 6, flags[k] as i64); w_if(b, WT_VOID);
+                rx_eq(b, 6, flags[k]); w_if(b, WT_VOID);
                     let mask = rx_flag_mask(k);
                     w_local_get(b, 7); w_i32_const(b, if k == 5 || k == 6 { 96 } else { mask }); w_i32_and(b);
                     w_if(b, WT_VOID); big_error(b, wm, rt, m, 4, "Duplicate or incompatible RegExp flag"); w_end(b);

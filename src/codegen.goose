@@ -1158,13 +1158,13 @@ fn w_json_key_eq(b: u8[>..]&, kb: const u8[:], base_loc: i64, base_off: i64) {
     let klen = kb.len;
     w_local_get(b, base_loc); w_i32_load16_u(b, base_off + klen); w_i32_const(b, 0x3a22); w_i32_eq(b);
     if klen == 1 {
-        w_local_get(b, base_loc); w_i32_load8_u(b, base_off); w_i32_const(b, kb[0] as! i64); w_i32_eq(b); w_i32_and(b);
+        w_local_get(b, base_loc); w_i32_load8_u(b, base_off); w_i32_const(b, kb[0]); w_i32_eq(b); w_i32_and(b);
     } else if klen == 2 {
-        let w16: i64 = (kb[0] as! i64) | ((kb[1] as! i64) << 8);
+        let w16: i64 = kb[0] | ((kb[1] as! i64) << 8);
         w_local_get(b, base_loc); w_i32_load16_u(b, base_off); w_i32_const(b, w16); w_i32_eq(b); w_i32_and(b);
     } else if klen == 3 {
-        let w16: i64 = (kb[1] as! i64) | ((kb[2] as! i64) << 8);
-        w_local_get(b, base_loc); w_i32_load8_u(b, base_off); w_i32_const(b, kb[0] as! i64); w_i32_eq(b); w_i32_and(b);
+        let w16: i64 = kb[1] | ((kb[2] as! i64) << 8);
+        w_local_get(b, base_loc); w_i32_load8_u(b, base_off); w_i32_const(b, kb[0]); w_i32_eq(b); w_i32_and(b);
         w_local_get(b, base_loc); w_i32_load16_u(b, base_off + 1); w_i32_const(b, w16); w_i32_eq(b); w_i32_and(b);
     } else if klen == 4 {
         var w32: i64 = 0; for bi in 4 { w32 |= (kb[bi] as! i64) << (bi * 8); }
@@ -1508,7 +1508,7 @@ fn w_json_parse_flat_arr(b: u8[>..]&, rt: const RtPlan&, m: const Model&, ir: co
                         for ek in kcnt {
                             let kb = model_atom_bytes(m, ir.json_flat_keys[fl.arr_kstart + ek]);
                             let klen = kb.len;
-                            w_local_get(b, T3); w_i64_const(b, kb[0] as! i64); w_i64_eq(b);
+                            w_local_get(b, T3); w_i64_const(b, kb[0]); w_i64_eq(b);
                             w_local_get(b, S2); w_i32_const(b, klen + 3); w_i32_add(b);
                             w_local_get(b, S1); w_i32_lt_u(b); w_i32_and(b);
                             w_if(b, WT_VOID); // +6
@@ -1904,7 +1904,7 @@ fn cg_cyclic_read(b: u8[>..]&, rt: RtPlan&, ir: const IrModule&, f: IrFunc, at: 
         w_i32_const(b, 0); w_f64_load(b, rt.cyclic_scratch+8*j); w_f64_add(b);
     }
     cg_inline_box_f64(b, acc); w_local_set(b, js+sum);
-    w_f64_const(b, p.trips as! f64); w_i64_reinterpret_f64(b); w_local_set(b, js+counter);
+    w_f64_const(b, p.trips); w_i64_reinterpret_f64(b); w_local_set(b, js+counter);
     if owners.len > 0 {
         for slot in [sum, counter] {
             if slot < owners.len && owners[slot] >= 0 { w_i32_const(b, 0); w_local_set(b, owner_base+owners[slot]); }
@@ -2894,12 +2894,12 @@ fn cg_emit_json_try(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, ir: co
                             off += 4;
                         }
                         while off + 2 <= bytes.len {
-                            let w: i64 = (bytes[off] as! i64) | ((bytes[off + 1] as! i64) << 8);
+                            let w: i64 = bytes[off] | ((bytes[off + 1] as! i64) << 8);
                             w_local_get(b, S1); w_i32_const(b, w); w_i32_store16(b, 8 + off);
                             off += 2;
                         }
                         while off < bytes.len {
-                            w_local_get(b, S1); w_i32_const(b, bytes[off] as! i64); w_i32_store8(b, 8 + off);
+                            w_local_get(b, S1); w_i32_const(b, bytes[off]); w_i32_store8(b, 8 + off);
                             off += 1;
                         }
                         w_local_get(b, S0); w_local_get(b, S2); w_i32_store(b, 0);
@@ -4192,7 +4192,7 @@ fn cg_emit_json_flat_parse(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&,
                             for fk in fl.count {
                                 let kb = model_atom_bytes(m, ir.json_flat_keys[fl.key_start + fk]);
                                 let klen = kb.len;
-                                w_local_get(b, S4); w_i32_const(b, kb[0] as! i64); w_i32_eq(b);
+                                w_local_get(b, S4); w_i32_const(b, kb[0]); w_i32_eq(b);
                                 w_local_get(b, S2); w_i32_const(b, klen + 3); w_i32_add(b);
                                 w_local_get(b, S1); w_i32_lt_u(b); w_i32_and(b);
                                 w_if(b, WT_VOID);
@@ -4742,7 +4742,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                ir.ops[f.ops_start + i + 2].code == IR_LOCAL_SET &&
                ir.ops[f.ops_start + i + 2].a < i32_loc_map.len && i32_loc_map[ir.ops[f.ops_start + i + 2].a] >= 0 &&
                op.num == op.num && op.num >= -4503599627370496.0 && op.num <= 4503599627370496.0 &&
-               ((op.num as! i64) as f64) == op.num {
+               (op.num as! i64) == op.num {
                 // `num K; num 0.0; bor; local.set i32_dst` -> compile-time exact `ToInt32(K)`!
                 let u32v = (op.num as! i64) & 4294967295;
                 let s32v = if u32v >= 2147483648 { u32v - 4294967296 } else { u32v };
@@ -4816,7 +4816,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                     w_end(b);
                 }
             } else if i < f.ops_len && ir.ops[f.ops_start + i].code == IR_ELEM_GET && ir.ops[f.ops_start + i].c >= 0 &&
-                      op.num >= 0.0 && op.num <= 1048575.0 && ((op.num as! i64) as f64) == op.num {
+                      op.num >= 0.0 && op.num <= 1048575.0 && (op.num as! i64) == op.num {
                 // Direct constant-index dense array load (zero f64/trunc_sat/ucomisd overhead!).
                 let k_idx = op.num as! i64;
                 let eop = ir.ops[f.ops_start + i];
@@ -4888,7 +4888,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                       ir.ops[f.ops_start + i + cnt * 4 - 1].code == IR_LOCAL_GET &&
                       ir.ops[f.ops_start + i + cnt * 4 - 1].a == op.a &&
                       ir.ops[f.ops_start + i + cnt * 4].code == IR_NUM &&
-                      ir.ops[f.ops_start + i + cnt * 4].num == (cnt as f64) &&
+                      ir.ops[f.ops_start + i + cnt * 4].num == cnt &&
                       ir.ops[f.ops_start + i + cnt * 4 + 1].code == IR_ELEM_GET &&
                       ir.ops[f.ops_start + i + cnt * 4 + 1].c >= 0 &&
                       ir.ops[f.ops_start + i + cnt * 4 + 2].code == IR_LOCAL_SET &&
@@ -4926,7 +4926,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                         let eop = ir.ops[f.ops_start + i + dk * 4 + 1];
                         let dloc = ir.ops[f.ops_start + i + dk * 4 + 2].a;
                         let reader = if eop.b == 1 { cg_index_reader(wm, rt) } else { rt.fn_prop_get };
-                        let bits: u64 = binary::bits_of_f64(dk as f64);
+                        let bits: u64 = binary::bits_of_f64(dk);
                         w_local_get(b, arr_w); w_i64_const(b, bits as! i64); w_call(b, reader);
                         w_local_set(b, js_loc_base + dloc);
                     }
@@ -5138,7 +5138,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                            ir.ops[f.ops_start + nq + 1].a == INTR_MATH_IMUL && ir.ops[f.ops_start + nq + 1].b != 0 &&
                            ir.ops[f.ops_start + nq].num == ir.ops[f.ops_start + nq].num &&
                            ir.ops[f.ops_start + nq].num >= -4503599627370496.0 && ir.ops[f.ops_start + nq].num <= 4503599627370496.0 &&
-                           ((ir.ops[f.ops_start + nq].num as! i64) as f64) == ir.ops[f.ops_start + nq].num {
+                           (ir.ops[f.ops_start + nq].num as! i64) == ir.ops[f.ops_start + nq].num {
                             let ku = (ir.ops[f.ops_start + nq].num as! i64) & 4294967295;
                             let ks = if ku >= 2147483648 { ku - 4294967296 } else { ku };
                             w_i32_const(b, ks); w_i32_mul(b);
@@ -5165,7 +5165,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                                ir.ops[f.ops_start + q + 1].code == IR_SHL || ir.ops[f.ops_start + q + 1].code == IR_SAR) &&
                               ir.ops[f.ops_start + q].num == ir.ops[f.ops_start + q].num &&
                               ir.ops[f.ops_start + q].num >= -4503599627370496.0 && ir.ops[f.ops_start + q].num <= 4503599627370496.0 &&
-                              ((ir.ops[f.ops_start + q].num as! i64) as f64) == ir.ops[f.ops_start + q].num {
+                              (ir.ops[f.ops_start + q].num as! i64) == ir.ops[f.ops_start + q].num {
                         // 0b. Raw i32 bitwise op with constant: `x >>> K`, `(x & K) === 0`, `x | K`, `x ^ K`, `x << K`, `x >> K`!
                         let bop = ir.ops[f.ops_start + q + 1].code;
                         let ku = (ir.ops[f.ops_start + q].num as! i64) & 4294967295;
@@ -5214,7 +5214,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                         did_i32 = true;
                     } else if !is_bit && q + 2 < f.ops_len && ir.ops[f.ops_start + q].code == IR_NUM &&
                               ir.ops[f.ops_start + q].num >= 0.0 && ir.ops[f.ops_start + q].num <= 1000.0 &&
-                              ((ir.ops[f.ops_start + q].num as! i64) as f64) == ir.ops[f.ops_start + q].num &&
+                              (ir.ops[f.ops_start + q].num as! i64) == ir.ops[f.ops_start + q].num &&
                               ir.ops[f.ops_start + q + 1].code == IR_ADD && ir.ops[f.ops_start + q + 2].code == IR_LOCAL_SET &&
                               ir.ops[f.ops_start + q + 2].a < i32_loc_map.len && i32_loc_map[ir.ops[f.ops_start + q + 2].a] >= 0 &&
                               !i32_is_bit[ir.ops[f.ops_start + q + 2].a] {
@@ -5235,7 +5235,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                     } else if q + 1 < f.ops_len && ir.ops[f.ops_start + q].code == IR_NUM &&
                               ir.ops[f.ops_start + q + 1].code >= IR_SEQ && ir.ops[f.ops_start + q + 1].code <= IR_GE &&
                               ir.ops[f.ops_start + q].num >= -1073741824.0 && ir.ops[f.ops_start + q].num <= 1073741823.0 &&
-                              ((ir.ops[f.ops_start + q].num as! i64) as f64) == ir.ops[f.ops_start + q].num {
+                              (ir.ops[f.ops_start + q].num as! i64) == ir.ops[f.ops_start + q].num {
                         // 4. `l <cmp> K`
                         let cmp_c = ir.ops[f.ops_start + q + 1].code;
                         w_local_get(b, i32_l); w_i32_const(b, ir.ops[f.ops_start + q].num as! i64);
@@ -5255,9 +5255,9 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                               ir.ops[f.ops_start + q + 2].code == IR_NUM &&
                               ir.ops[f.ops_start + q + 3].code == IR_MOD &&
                               ir.ops[f.ops_start + q].num >= -1000.0 && ir.ops[f.ops_start + q].num <= 1000.0 &&
-                              ((ir.ops[f.ops_start + q].num as! i64) as f64) == ir.ops[f.ops_start + q].num &&
+                              (ir.ops[f.ops_start + q].num as! i64) == ir.ops[f.ops_start + q].num &&
                               ir.ops[f.ops_start + q + 2].num >= 2.0 && ir.ops[f.ops_start + q + 2].num <= 1024.0 &&
-                              ((ir.ops[f.ops_start + q + 2].num as! i64) as f64) == ir.ops[f.ops_start + q + 2].num {
+                              (ir.ops[f.ops_start + q + 2].num as! i64) == ir.ops[f.ops_start + q + 2].num {
                         // 4b. `(l + K1) % M [+ K2] [-> sb.push_val 1 | elem.get]` (e.g. unrolled `(i + k) % 3 + 1`!)
                         let k1 = ir.ops[f.ops_start + q].num as! i64;
                         let mv = ir.ops[f.ops_start + q + 2].num as! i64;
@@ -5292,7 +5292,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                            ir.ops[f.ops_start + i + 1].code == IR_ADD &&
                            binary::bits_of_f64(ir.ops[f.ops_start + i].num) != 0x8000000000000000 &&
                            ir.ops[f.ops_start + i].num >= -1000.0 && ir.ops[f.ops_start + i].num <= 1000.0 &&
-                           ((ir.ops[f.ops_start + i].num as! i64) as f64) == ir.ops[f.ops_start + i].num {
+                           (ir.ops[f.ops_start + i].num as! i64) == ir.ops[f.ops_start + i].num {
                             k2 = ir.ops[f.ops_start + i].num as! i64;
                             had_k2 = true;
                             if k2 != 0 {
@@ -5345,7 +5345,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                               ir.ops[f.ops_start + q + 2].code == IR_LOCAL_GET && ir.ops[f.ops_start + q + 2].a == f.i32_param_loc &&
                               ir.ops[f.ops_start + q + 3].code == IR_ADD &&
                               ir.ops[f.ops_start + q].num >= 2.0 && ir.ops[f.ops_start + q].num <= 16.0 &&
-                              ((ir.ops[f.ops_start + q].num as! i64) as f64) == ir.ops[f.ops_start + q].num {
+                              (ir.ops[f.ops_start + q].num as! i64) == ir.ops[f.ops_start + q].num {
                         // 4c. `arr[(i * K + seed) % M]` -> direct i32 index & dense array load (skipping NOPs)!
                         var qm_num = q + 4;
                         while qm_num < f.ops_len && ir.ops[f.ops_start + qm_num].code == IR_NOP { qm_num += 1; }
@@ -5357,7 +5357,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                            ir.ops[f.ops_start + qm_mod].code == IR_MOD &&
                            ir.ops[f.ops_start + qm_get].code == IR_ELEM_GET && ir.ops[f.ops_start + qm_get].b == 1 &&
                            ir.ops[f.ops_start + qm_num].num >= 2.0 && ir.ops[f.ops_start + qm_num].num <= 1024.0 &&
-                           ((ir.ops[f.ops_start + qm_num].num as! i64) as f64) == ir.ops[f.ops_start + qm_num].num {
+                           (ir.ops[f.ops_start + qm_num].num as! i64) == ir.ops[f.ops_start + qm_num].num {
                             let kv = ir.ops[f.ops_start + q].num as! i64;
                             let mv = ir.ops[f.ops_start + qm_num].num as! i64;
                             w_local_set(b, T0);
@@ -5373,10 +5373,10 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                             w_else(b);
                                 w_local_get(b, T0);
                                 w_local_get(b, i32_l); w_f64_convert_i32_s(b); w_i64_reinterpret_f64(b);
-                                let kbits: u64 = binary::bits_of_f64(kv as f64);
+                                let kbits: u64 = binary::bits_of_f64(kv);
                                 w_i64_const(b, kbits as! i64); w_call(b, rt.fn_mul);
                                 w_local_get(b, js_loc_base + f.i32_param_loc); w_call(b, rt.fn_add);
-                                let mbits: u64 = binary::bits_of_f64(mv as f64);
+                                let mbits: u64 = binary::bits_of_f64(mv);
                                 w_i64_const(b, mbits as! i64); w_call(b, rt.fn_mod);
                                 w_call(b, cg_index_reader(wm, rt));
                             w_end(b);
@@ -5403,7 +5403,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                                ir.ops[f.ops_start + nq + 1].a == INTR_MATH_IMUL && ir.ops[f.ops_start + nq + 1].b != 0 &&
                                ir.ops[f.ops_start + nq].num == ir.ops[f.ops_start + nq].num &&
                                ir.ops[f.ops_start + nq].num >= -4503599627370496.0 && ir.ops[f.ops_start + nq].num <= 4503599627370496.0 &&
-                               ((ir.ops[f.ops_start + nq].num as! i64) as f64) == ir.ops[f.ops_start + nq].num {
+                               (ir.ops[f.ops_start + nq].num as! i64) == ir.ops[f.ops_start + nq].num {
                                 let ku = (ir.ops[f.ops_start + nq].num as! i64) & 4294967295;
                                 let ks = if ku >= 2147483648 { ku - 4294967296 } else { ku };
                                 w_i32_const(b, ks); w_i32_mul(b);
@@ -5470,7 +5470,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                                   ir.ops[f.ops_start + q2].code == IR_ADD && ir.ops[f.ops_start + q2 + 1].code == IR_NUM &&
                                   ir.ops[f.ops_start + q2 + 2].code == IR_MOD &&
                                   ir.ops[f.ops_start + q2 + 1].num >= 2.0 && ir.ops[f.ops_start + q2 + 1].num <= 1024.0 &&
-                                  ((ir.ops[f.ops_start + q2 + 1].num as! i64) as f64) == ir.ops[f.ops_start + q2 + 1].num {
+                                  (ir.ops[f.ops_start + q2 + 1].num as! i64) == ir.ops[f.ops_start + q2 + 1].num {
                             // 6. `(l + l2) % M [+ K] [-> sb.push_val 1 | elem.get]` (e.g. `(i + j) % 3 + 1` in html!)
                             let mv = ir.ops[f.ops_start + q2 + 1].num as! i64;
                             w_local_get(b, i32_l); w_local_get(b, i32_loc_map[rhs_l]); w_i32_add(b); w_local_tee(b, S0); w_local_tee(b, S1);
@@ -5489,7 +5489,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                                ir.ops[f.ops_start + i + 1].code == IR_ADD &&
                                binary::bits_of_f64(ir.ops[f.ops_start + i].num) != 0x8000000000000000 &&
                                ir.ops[f.ops_start + i].num >= -1000.0 && ir.ops[f.ops_start + i].num <= 1000.0 &&
-                               ((ir.ops[f.ops_start + i].num as! i64) as f64) == ir.ops[f.ops_start + i].num {
+                               (ir.ops[f.ops_start + i].num as! i64) == ir.ops[f.ops_start + i].num {
                                 had_k2 = true;
                                 w_local_get(b, S1); w_i32_const(b, ir.ops[f.ops_start + i].num as! i64); w_i32_add(b); w_local_set(b, S1);
                                 i += 2;
@@ -5528,7 +5528,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                             while qm < f.ops_len && ir.ops[f.ops_start + qm].code == IR_NOP { qm += 1; }
                             if qm < f.ops_len && ir.ops[f.ops_start + qn].code == IR_NUM && ir.ops[f.ops_start + qm].code == IR_MOD &&
                                ir.ops[f.ops_start + qn].num >= 2.0 && ir.ops[f.ops_start + qn].num <= 1024.0 &&
-                               ((ir.ops[f.ops_start + qn].num as! i64) as f64) == ir.ops[f.ops_start + qn].num {
+                               (ir.ops[f.ops_start + qn].num as! i64) == ir.ops[f.ops_start + qn].num {
                                 let mv = ir.ops[f.ops_start + qn].num as! i64;
                                 var next_i = qm + 1;
                                 while next_i < f.ops_len && ir.ops[f.ops_start + next_i].code == IR_NOP { next_i += 1; }
@@ -5546,7 +5546,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                                         w_local_get(b, i32_l); w_f64_convert_i32_s(b); w_i64_reinterpret_f64(b);
                                         w_local_get(b, js_loc_base + rhs_l);
                                         w_call(b, rt.fn_add);
-                                        let mbits: u64 = binary::bits_of_f64(mv as f64);
+                                        let mbits: u64 = binary::bits_of_f64(mv);
                                         w_i64_const(b, mbits as! i64);
                                         w_call(b, rt.fn_mod); w_local_set(b, T0);
                                         w_is_num_local(b, T0);
@@ -5579,7 +5579,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                                         w_local_get(b, i32_l); w_f64_convert_i32_s(b); w_i64_reinterpret_f64(b);
                                         w_local_get(b, js_loc_base + rhs_l);
                                         w_call(b, rt.fn_add);
-                                        let mbits: u64 = binary::bits_of_f64(mv as f64);
+                                        let mbits: u64 = binary::bits_of_f64(mv);
                                         w_i64_const(b, mbits as! i64);
                                         w_call(b, rt.fn_mod);
                                         w_call(b, cg_index_reader(wm, rt));
@@ -5588,8 +5588,8 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                                     did_i32 = true;
                                 } else if next_i + 1 < f.ops_len && ir.ops[f.ops_start + next_i].code == IR_NUM &&
                                           ir.ops[f.ops_start + next_i + 1].code == IR_SEQ &&
-                                          ir.ops[f.ops_start + next_i].num >= 0.0 && ir.ops[f.ops_start + next_i].num < (mv as f64) &&
-                                          ((ir.ops[f.ops_start + next_i].num as! i64) as f64) == ir.ops[f.ops_start + next_i].num {
+                                          ir.ops[f.ops_start + next_i].num >= 0.0 && ir.ops[f.ops_start + next_i].num < mv &&
+                                          (ir.ops[f.ops_start + next_i].num as! i64) == ir.ops[f.ops_start + next_i].num {
                                     // `(i + seed) % M === K` (e.g. json-api `(i+seed) % 8 === 5`)!
                                     let kv_num = ir.ops[f.ops_start + next_i].num as! i64;
                                     w_local_get(b, param_u30_loc); w_local_get(b, i32_l); w_i32_const(b, 1073741824); w_i32_lt_u(b); w_i32_and(b);
@@ -5601,9 +5601,9 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                                     w_else(b);
                                         w_local_get(b, i32_l); w_f64_convert_i32_s(b); w_i64_reinterpret_f64(b);
                                         w_local_get(b, js_loc_base + rhs_l); w_call(b, rt.fn_add);
-                                        let mbits: u64 = binary::bits_of_f64(mv as f64);
+                                        let mbits: u64 = binary::bits_of_f64(mv);
                                         w_i64_const(b, mbits as! i64); w_call(b, rt.fn_mod);
-                                        let kbits: u64 = binary::bits_of_f64(kv_num as f64);
+                                        let kbits: u64 = binary::bits_of_f64(kv_num);
                                         w_i64_const(b, kbits as! i64); w_call(b, rt.fn_seq);
                                     w_end(b);
                                     i = next_i + 2;
@@ -5871,7 +5871,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_local_get(b, 3); w_i32_const(b, op.a); w_i32_gt_u(b);
             w_if(b, WT_VOID);
                 w_local_get(b, T0); w_i32_wrap_i64(b);
-                w_f64_const(b, op.a as! f64); w_call(b, rt.fn_num_to_str);
+                w_f64_const(b, op.a); w_call(b, rt.fn_num_to_str);
                 w_call(b, rt.fn_prop_find_own); w_local_tee(b, S0);
                 w_local_get(b, js_loc_base + op.b); w_i32_wrap_i64(b); w_i32_store(b, PROP_ARG_CELL);
                 w_mark_mapped(b, S0);
@@ -6320,7 +6320,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             } else if length && i + 1 < f.ops_len && ir.ops[f.ops_start + i].code == IR_NUM &&
                       (ir.ops[f.ops_start + i + 1].code == IR_SEQ || ir.ops[f.ops_start + i + 1].code == IR_SNE) &&
                       ir.ops[f.ops_start + i].num >= 0.0 && ir.ops[f.ops_start + i].num <= 65535.0 &&
-                      ((ir.ops[f.ops_start + i].num as! i64) as f64) == ir.ops[f.ops_start + i].num {
+                      (ir.ops[f.ops_start + i].num as! i64) == ir.ops[f.ops_start + i].num {
                 // Direct i32 compare for `segments.length === K` / `!== K` (avoids f64 convert + ucomisd)!
                 let k_val = ir.ops[f.ops_start + i].num as! i64;
                 let is_sne = ir.ops[f.ops_start + i + 1].code == IR_SNE;
@@ -6330,7 +6330,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_if(b, WT_I32);
                     w_local_get(b, T0); cg_key(b, wm, rt, m, f, op.a, js_loc_base);
                     w_call(b, rt.fn_prop_get);
-                    w_f64_const(b, k_val as f64); w_i64_reinterpret_f64(b);
+                    w_f64_const(b, k_val); w_i64_reinterpret_f64(b);
                     w_call(b, rt.fn_seq);
                 w_else(b);
                     w_local_get(b, offsets); w_i64_const(b, 48); w_i64_shr_u(b); w_i32_wrap_i64(b);
@@ -7864,9 +7864,9 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                                   ir.ops[f.ops_start + q + 2].code == IR_NUM &&
                                   ir.ops[f.ops_start + q + 3].code == IR_MOD &&
                                   ir.ops[f.ops_start + q].num >= 0.0 && ir.ops[f.ops_start + q].num <= 1000.0 &&
-                                  ((ir.ops[f.ops_start + q].num as! i64) as f64) == ir.ops[f.ops_start + q].num &&
+                                  (ir.ops[f.ops_start + q].num as! i64) == ir.ops[f.ops_start + q].num &&
                                   ir.ops[f.ops_start + q + 2].num >= 2.0 && ir.ops[f.ops_start + q + 2].num <= 10.0 &&
-                                  ((ir.ops[f.ops_start + q + 2].num as! i64) as f64) == ir.ops[f.ops_start + q + 2].num {
+                                  (ir.ops[f.ops_start + q + 2].num as! i64) == ir.ops[f.ops_start + q + 2].num {
                             let k1 = ir.ops[f.ops_start + q].num as! i64;
                             let mv = ir.ops[f.ops_start + q + 2].num as! i64;
                             var k2: i64 = 0;
@@ -7874,7 +7874,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                             if after + 1 < f.ops_len && ir.ops[f.ops_start + after].code == IR_NUM &&
                                ir.ops[f.ops_start + after + 1].code == IR_ADD &&
                                ir.ops[f.ops_start + after].num >= 0.0 && ir.ops[f.ops_start + after].num <= 9.0 &&
-                               ((ir.ops[f.ops_start + after].num as! i64) as f64) == ir.ops[f.ops_start + after].num {
+                               (ir.ops[f.ops_start + after].num as! i64) == ir.ops[f.ops_start + after].num {
                                 k2 = ir.ops[f.ops_start + after].num as! i64;
                                 after += 2;
                             }
@@ -7934,12 +7934,12 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                                         off += 4;
                                     }
                                     while off + 2 <= bytes.len {
-                                        let w: i64 = (bytes[off] as! i64) | ((bytes[off + 1] as! i64) << 8);
+                                        let w: i64 = bytes[off] | ((bytes[off + 1] as! i64) << 8);
                                         w_local_get(b, S1); w_i32_const(b, w); w_i32_store16(b, 8 + off);
                                         off += 2;
                                     }
                                     while off < bytes.len {
-                                        w_local_get(b, S1); w_i32_const(b, bytes[off] as! i64); w_i32_store8(b, 8 + off);
+                                        w_local_get(b, S1); w_i32_const(b, bytes[off]); w_i32_store8(b, 8 + off);
                                         off += 1;
                                     }
                                 } else {
@@ -8059,12 +8059,12 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                         off += 4;
                     }
                     while off + 2 <= bytes.len {
-                        let w: i64 = (bytes[off] as! i64) | ((bytes[off + 1] as! i64) << 8);
+                        let w: i64 = bytes[off] | ((bytes[off + 1] as! i64) << 8);
                         w_local_get(b, S1); w_i32_const(b, w); w_i32_store16(b, 8 + off);
                         off += 2;
                     }
                     while off < bytes.len {
-                        w_local_get(b, S1); w_i32_const(b, bytes[off] as! i64); w_i32_store8(b, 8 + off);
+                        w_local_get(b, S1); w_i32_const(b, bytes[off]); w_i32_store8(b, 8 + off);
                         off += 1;
                     }
                 } else {
@@ -8676,7 +8676,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_local_get(b, js_loc_base + op.c); w_i32_wrap_i64(b); w_i64_load(b, op.b * 8);
             w_else(b);
                 cg_primitive(b, rt, JS_UNDEF);
-                let kbits: u64 = binary::bits_of_f64(op.b as f64);
+                let kbits: u64 = binary::bits_of_f64(op.b);
                 w_i64_const(b, kbits as! i64);
                 w_call(b, cg_index_reader(wm, rt));
             w_end(b);

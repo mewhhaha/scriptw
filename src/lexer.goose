@@ -181,7 +181,7 @@ fn lex_scalar(s: const u8[:], pos: i64) -> i64, i64 {
 }
 
 fn lex_scalar_bound(data: const u8[:], i: i64) -> i64 {
-    return (data[i] as i64) | ((data[i+1] as i64) << 8) | ((data[i+2] as i64) << 16);
+    return data[i] | ((data[i+1] as i64) << 8) | ((data[i+2] as i64) << 16);
 }
 
 fn lex_identifier_scalar(cp: i64, first: bool) -> bool {
@@ -674,7 +674,7 @@ fn lex_scan_number(l: Lexer&, m: Model&, start: i64, nl: bool) -> Token {
     var val: f64 = 0.0;
     if base != 10 {
         let first: i64 = if flags == 0 { 2 } else { 0 };
-        for c in l.buf[first..] { val = val * (base as! f64) + (lex_hex_val(c) as! f64); }
+        for c in l.buf[first..] { val = val * base + (lex_hex_val(c) as! f64); }
     } else {
         let num, ok = parse_flt(l.buf[..]);
         if !ok { model_error(m, DIAG_SYNTAX, start, "invalid numeric literal"); }

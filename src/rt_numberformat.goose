@@ -25,7 +25,7 @@ fn nf_undefined(b: u8[>..]&, value: i64) {
 }
 
 fn nf_set_int(b: u8[>..]&, dst: i64, v: i64) {
-    w_f64_const(b, v as f64); w_i64_reinterpret_f64(b); w_local_set(b, dst);
+    w_f64_const(b, v); w_i64_reinterpret_f64(b); w_local_set(b, dst);
 }
 
 fn nf_choice(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, dst: i64, choices: const u8[:][:], fallback: i64) {
@@ -38,8 +38,8 @@ fn nf_choice(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, dst: i64, cho
 fn nf_integer(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, dst: i64, lo: i64, hi: i64) {
     nf_undefined(b, dst); w_i32_eqz(b);
     w_if(b, WT_VOID);
-        w_local_get(b, dst); w_call(b, rt.fn_to_num); w_local_tee(b, 50); w_f64_const(b, lo as f64); w_f64_ge(b);
-        w_local_get(b, 50); w_f64_const(b, hi as f64); w_f64_le(b); w_i32_and(b); w_i32_eqz(b);
+        w_local_get(b, dst); w_call(b, rt.fn_to_num); w_local_tee(b, 50); w_f64_const(b, lo); w_f64_ge(b);
+        w_local_get(b, 50); w_f64_const(b, hi); w_f64_le(b); w_i32_and(b); w_i32_eqz(b);
         w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Number format option out of range"); w_end(b);
         w_local_get(b, 50); w_f64_floor(b); w_i64_reinterpret_f64(b); w_local_set(b, dst);
     w_end(b);
@@ -151,7 +151,7 @@ fn nf_digits(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         let inc: i64[15] = [1,2,5,10,20,25,50,100,200,250,500,1000,2000,2500,5000];
         w_block(b, WT_VOID);
         for n in inc {
-            w_local_get(b, 36); w_f64_reinterpret_i64(b); w_f64_const(b, n as f64); w_f64_eq(b); w_br_if(b, 0);
+            w_local_get(b, 36); w_f64_reinterpret_i64(b); w_f64_const(b, n); w_f64_eq(b); w_br_if(b, 0);
         }
         big_error(b, wm, rt, m, 3, "Invalid rounding increment"); w_end(b);
     w_else(b); nf_set_int(b, 36, 1); w_end(b);
