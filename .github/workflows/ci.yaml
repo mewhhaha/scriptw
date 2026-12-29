@@ -39,6 +39,7 @@ jobs:
 
       - name: Run differential, early-error, eval, and minimal-Wasm test suite
         run: |
+          python3 tests/test_runner.py
           python3 tests/run_tests.py
           python3 tests/test_cli.py
 

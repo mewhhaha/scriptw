@@ -66,6 +66,16 @@ python3 tests/test_utf8.py
 python3 tests/test_linker.py
 ```
 
+For a quick edit and test loop, list fixture names and pass one or more exact names to the same runner. A selected differential fixture still checks Node, native and portable output. Unknown names fail before any execution.
+
+```sh
+python3 tests/run_tests.py --list | grep json
+python3 tests/run_tests.py json_parse_trailing_tokens reviver_descriptors_and_utf16_spacing
+python3 tests/run_tests.py --jobs 1  # full suite, serial execution
+```
+
+By default up to two checks run concurrently and results print in declaration order. On a busy machine, use `--jobs 1` to avoid competing for CPU during timed checks. Run `python3 tests/run_tests.py` without fixture names for the full gate. The pinned Test262 runner below is separate.
+
 The [embedding tests](tests/test_embedding.py) use native shared libraries and a separate Node.js host that drives the Wasm exports directly. The [linker tests](tests/test_linker.py) also require Linux x86-64 for native shared memory. See the [host interface](docs/embedding.md).
 
 On 2026-12-14, the Linux x64 `wtime-aot --baseline` run below passed all 1,588 applicable executions of 1,092 files at pin `6a4268a93` with zero failures and zero unsupported cases. This tests the standalone runtime. Parallel native sharing is exercised separately by the linker tests.
