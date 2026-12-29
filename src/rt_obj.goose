@@ -2919,20 +2919,28 @@ fn emit_create_data(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_get(b, 0); w_return(b);
         w_end(b);
     w_end(b);
-    w_i32_const(b, 0); w_call(b, rt.fn_new_obj); w_local_tee(b, 5); w_i32_wrap_i64(b); w_local_set(b, 3);
+    w_define_own_data(b, wm, rt, m, BI_OBJ_DEFINE_PROP, 0, 1, 2, 5, 4);
+    wm_set_func_body(wm, rt.fn_create_data, 2, 1, 0, b[..]);
+}
+
+// Define an enumerable, writable and configurable data property. The caller
+// selects the throwing Object or boolean Reflect operation. Use a private
+// null-prototype descriptor so inherited accessors cannot affect conversion.
+fn w_define_own_data(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&,
+                     builtin: i64, target: i64, key: i64, value: i64, desc: i64, sp: i64) {
+    w_i32_const(b, 0); w_call(b, rt.fn_new_obj); w_local_tee(b, desc); w_i32_wrap_i64(b); w_local_set(b, sp);
     let names: const u8[:][4] = ["value", "enumerable", "writable", "configurable"];
     for i in 4 {
-        w_local_get(b, 3); w_push_static_str(b, wm, rt, m, names[i]);
-        if i == 0 { w_local_get(b, 2); } else { w_i64_const(b, JS_TRUE); }
+        w_local_get(b, sp); w_push_static_str(b, wm, rt, m, names[i]);
+        if i == 0 { w_local_get(b, value); } else { w_i64_const(b, JS_TRUE); }
         w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
     }
-    w_global_get(b, rt.g_arg_sp); w_local_tee(b, 4); w_local_get(b, 0); w_i64_store(b, 0);
-    w_local_get(b, 4); w_local_get(b, 1); w_i64_store(b, 8);
-    w_local_get(b, 4); w_local_get(b, 5); w_i64_store(b, 16);
-    w_local_get(b, 4); w_i32_const(b, 24); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
-    w_i32_const(b, BI_OBJ_DEFINE_PROP); w_i64_const(b, JS_UNDEF); w_local_get(b, 4); w_i32_const(b, 3); w_i64_const(b, JS_UNDEF);
-    w_call(b, rt.fn_call_builtin); w_local_get(b, 4); w_global_set(b, rt.g_arg_sp);
-    wm_set_func_body(wm, rt.fn_create_data, 2, 1, 0, b[..]);
+    w_global_get(b, rt.g_arg_sp); w_local_tee(b, sp); w_local_get(b, target); w_i64_store(b, 0);
+    w_local_get(b, sp); w_local_get(b, key); w_i64_store(b, 8);
+    w_local_get(b, sp); w_local_get(b, desc); w_i64_store(b, 16);
+    w_local_get(b, sp); w_i32_const(b, 24); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
+    w_i32_const(b, builtin); w_i64_const(b, JS_UNDEF); w_local_get(b, sp); w_i32_const(b, 3); w_i64_const(b, JS_UNDEF);
+    w_call(b, rt.fn_call_builtin); w_local_get(b, sp); w_global_set(b, rt.g_arg_sp);
 }
 
 // rt_prop_def_raw(obj_ptr: i32, key_val: i64, val: i64, pflags: i32) -> void
