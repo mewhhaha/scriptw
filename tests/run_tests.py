@@ -2264,6 +2264,47 @@ convert("from" + "Async").then(xs => print(xs.join(",")));
         False,
     ),
     (
+        "guarded_indexed_append",
+        """
+function put(a, key, value) { "use strict"; return a[key] = value; }
+const a = [];
+let sum = 0;
+for (let i=0; i<130; i++) sum += put(a, i, 2*i);
+print(sum, a.length, a[0], a[129], JSON.stringify(Object.getOwnPropertyDescriptor(a, "129")));
+a.length = 0;
+put(a, -0, 7);
+put(a, "1", 8);
+put(a, "02", 9);
+put(a, "-0", 10);
+put(a, 4, 11);
+delete a[1];
+print(a.length, 1 in a, 2 in a, a["-0"], a["02"], put(a, 1, 12), JSON.stringify(a));
+const locked = [];
+Object.defineProperty(locked, "length", {writable:false});
+for (const b of [locked, Object.seal([]), Object.freeze([]), Object.preventExtensions([])]) {
+  try { put(b, 0, 1); } catch (e) { print(e.name, b.length); }
+}
+const b = [];
+let log = "";
+function record(v) { log += (this === b) + "/" + this.length + "/" + v + ";"; }
+const d = [];
+const key = { toString() {
+  Object.setPrototypeOf(d, {set 0(v) {log += this === d ? "set" + v : "receiver";}});
+  return "0";
+}};
+print(put(d, key, 16), log, d.length);
+Object.defineProperty(Array.prototype, "0", {configurable:true, set:record});
+const result = put(b, 0, 13);
+delete Array.prototype[0];
+put(b, 0, 14);
+Object.defineProperty(Object.prototype, "1", {configurable:true, set:record});
+put(b, 1, 15);
+delete Object.prototype[1];
+print(result, log, b.length, b[0]);
+""",
+        False,
+    ),
+    (
         "guarded_push_evaluation_and_lookup",
         """
 function append(a, value) { const result = a.push(value()); return result; }

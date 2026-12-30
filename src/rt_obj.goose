@@ -4074,6 +4074,15 @@ fn emit_rt_prop_set(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                     w_local_get(b, 4); w_local_get(b, 5); w_local_get(b, 2);
                     w_call(b, rt.fn_arr_set); w_local_get(b, 2); w_return(b);
                 w_end(b);
+            w_else(b);
+                // Appending at the dense end has the same prototype and
+                // writability requirements as a direct Array#push.
+                w_block(b, WT_VOID);
+                    w_local_get(b, 5); w_local_get(b, 4); w_i32_load(b, 24); w_i32_ne(b); w_br_if(b, 0);
+                    w_dense_push_guard(b, rt, 0, 4);
+                    w_local_get(b, 4); w_local_get(b, 5); w_local_get(b, 2);
+                    w_call(b, rt.fn_arr_set); w_local_get(b, 2); w_return(b);
+                w_end(b);
             w_end(b);
         w_end(b);
         w_has_tag_local(b, 1, TAG_STR);
