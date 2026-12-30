@@ -2212,6 +2212,28 @@ print("axxx".indexOf(needle, pos), "axx".includes(needle, pos), log);
         False,
     ),
     (
+        "split_literal_boundaries_and_limits",
+        r"""
+for (const [s, sep] of [
+    ["", "::"], ["::::", "::"], ["aaaaa", "aa"], ["ababa", "aba"],
+    ["1234567\r\n茶\r\n💡\r\n", "\r\n"], ["a\0b\0\0b", "\0b"],
+    ["a\ud800::\udc00::b:", "::"], ["💡x💡", "\udca1"],
+    ["💡x💡", "\ud83d"], ["💡x💡", "💡"], ["💡", ""]
+]) {
+    for (const limit of [0, 1, 2, 8]) print(JSON.stringify(s.split(sep, limit)));
+}
+let log = "";
+const receiver = {toString() { log += "r"; return "a::b"; }};
+const separator = {
+    get [Symbol.split]() { log += "g"; return undefined; },
+    toString() { log += "s"; return "::"; }
+};
+const limit = {valueOf() { log += "l"; return 0; }};
+print(JSON.stringify(String.prototype.split.call(receiver, separator, limit)), log);
+""",
+        False,
+    ),
+    (
         "synchronous_empty_function_constructor",
         """
 const factory = (() => 42).constructor;
