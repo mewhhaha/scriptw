@@ -114,7 +114,7 @@ fn emit_math_deltas(wm: WasmModule&, rt: const RtPlan&) {
         w_if(b, WT_F64);
             w_f64_const(b, 1.0);
             for j in 15 {
-                w_local_get(b, 0); w_f64_mul(b); w_f64_const(b, (16 - j) as! f64); w_f64_div(b);
+                w_local_get(b, 0); w_f64_mul(b); w_f64_const(b, 16 - j); w_f64_div(b);
                 w_f64_const(b, 1.0); w_f64_add(b);
             }
             w_local_get(b, 0); w_f64_mul(b);
@@ -133,7 +133,7 @@ fn emit_math_deltas(wm: WasmModule&, rt: const RtPlan&) {
             w_f64_const(b, 1.0 / 32.0);
             for j in 30 {
                 w_local_get(b, 0); w_f64_neg(b); w_f64_mul(b);
-                w_f64_const(b, 1.0 / ((31-j) as! f64)); w_f64_add(b);
+                w_f64_const(b, 1.0 / (31-j)); w_f64_add(b);
             }
             w_f64_mul(b); w_f64_sub(b); w_return(b);
         w_end(b);
@@ -160,11 +160,11 @@ fn math_tanh_small(b: u8[>..]&, rt: const RtPlan&, inverse: bool) {
         w_local_get(b, 21); w_local_get(b, 21); w_f64_mul(b); w_local_set(b, 23);
         w_local_get(b, 21); w_local_get(b, 21); w_local_get(b, 23);
         let levels: i64 = if inverse { 16 } else { 10 };
-        w_f64_const(b, (2*levels + 1) as! f64); w_local_set(b, 22);
+        w_f64_const(b, 2*levels + 1); w_local_set(b, 22);
         for j in levels - 1 {
             let k = levels - j;
-            w_f64_const(b, (2*k - 1) as! f64); w_local_get(b, 23);
-            if inverse { w_f64_const(b, (k*k) as! f64); w_f64_mul(b); }
+            w_f64_const(b, 2*k - 1); w_local_get(b, 23);
+            if inverse { w_f64_const(b, k*k); w_f64_mul(b); }
             w_local_get(b, 22); w_f64_div(b);
             if inverse { w_f64_sub(b); } else { w_f64_add(b); }
             w_local_set(b, 22);
@@ -204,7 +204,7 @@ fn math_extended(b: u8[>..]&, rt: const RtPlan&) {
                         w_local_get(b, 21); w_local_get(b, 21); w_f64_const(b, 1.0);
                         for k in 9 {
                             let n = 19 - k*2;
-                            w_local_get(b, 23); w_f64_mul(b); w_f64_const(b, (n*(n-1)) as! f64); w_f64_div(b);
+                            w_local_get(b, 23); w_f64_mul(b); w_f64_const(b, n*(n-1)); w_f64_div(b);
                             if n > 3 { w_f64_const(b, 1.0); w_f64_add(b); }
                         }
                         w_f64_mul(b); w_f64_add(b); math_return(b, rt);
@@ -357,7 +357,7 @@ fn emit_math_trig(wm: WasmModule&, rt: RtPlan&) {
         w_f64_const(b, 1.0);
         for i in 9 {
             let n = 18 + j - i * 2;
-            w_local_get(b, 15); w_f64_mul(b); w_f64_const(b, (n * (n - 1)) as! f64); w_f64_div(b);
+            w_local_get(b, 15); w_f64_mul(b); w_f64_const(b, n * (n - 1)); w_f64_div(b);
             w_f64_const(b, 1.0); w_f64_add(b);
         }
         if j == 1 { w_local_get(b, 14); w_f64_mul(b); }

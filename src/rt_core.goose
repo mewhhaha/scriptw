@@ -1172,7 +1172,7 @@ fn emit_rt_exp_f64(wm: WasmModule&, rt: const RtPlan&) {
     w_local_get(b, 5); w_f64_sub(b);
     w_f64_const(b, 1.0);
     for j in 12 {
-        w_local_get(b, 2); w_f64_mul(b); w_f64_const(b, (14 - j) as! f64); w_f64_div(b);
+        w_local_get(b, 2); w_f64_mul(b); w_f64_const(b, 14 - j); w_f64_div(b);
         w_f64_const(b, 1.0); w_f64_add(b);
     }
     w_local_get(b, 2); w_local_get(b, 2); w_f64_mul(b); w_f64_mul(b);
@@ -1235,7 +1235,7 @@ fn emit_rt_log_f64(wm: WasmModule&, rt: const RtPlan&, base: i64, fid: i64) {
     w_local_get(b, 4); w_local_get(b, 6);
     w_f64_const(b, 2.0 / 23.0);
     for j in 10 {
-        w_local_get(b, 5); w_f64_mul(b); w_f64_const(b, 2.0 / ((21 - j*2) as! f64)); w_f64_add(b);
+        w_local_get(b, 5); w_f64_mul(b); w_f64_const(b, 2.0 / (21 - j*2)); w_f64_add(b);
     }
     w_local_get(b, 5); w_f64_mul(b); w_f64_sub(b); w_f64_mul(b); w_f64_sub(b);
     if base == 2 {
@@ -1349,7 +1349,7 @@ fn emit_rt_atan_f64(wm: WasmModule&, rt: const RtPlan&) {
     var k: i64 = 3;
     while k <= 41 {
         w_local_get(b, 6); w_local_get(b, 5); w_f64_mul(b); w_f64_neg(b); w_local_tee(b, 6);
-        w_f64_const(b, k as! f64); w_f64_div(b);
+        w_f64_const(b, k); w_f64_div(b);
         w_local_get(b, 7); w_f64_add(b); w_local_set(b, 7);
         k += 2;
     }

@@ -28,7 +28,7 @@ fn emit_byte_decode(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     table.resize(768, 255);
     for kind in 3 {
         let alphabet = bytes_alphabet(kind);
-        for i in alphabet.len { table[kind * 256 + (alphabet[i] as i64)] = i as u8; }
+        for i in alphabet.len { table[kind * 256 + alphabet[i]] = i as u8; }
         if kind == 0 {
             for i in 6 { table[65 + i] = (10 + i) as u8; }
         } else {

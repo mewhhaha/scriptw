@@ -233,7 +233,7 @@ fn instant_annotations(b: u8[>..]&, plain: bool, zoned: bool) {
                                 for j in name.len {
                                     w_local_get(b, 5); w_i32_load8_u(b, j + 1);
                                     if name[j] >= 'a' { w_i32_const(b, 32); w_i32_or(b); }
-                                    w_i32_const(b, name[j] as i64); w_i32_ne(b); w_br_if(b, 0);
+                                    w_i32_const(b, name[j]); w_i32_ne(b); w_br_if(b, 0);
                                 }
                                 w_local_get(b, 5); w_i32_load8_u(b, name.len + 1); w_i32_const(b, 93); w_i32_ne(b); w_br_if(b, 0);
                                 w_local_get(b, 1); w_i32_const(b, id); w_i32_store(b, 20); w_br(b, 1);

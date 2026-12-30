@@ -159,7 +159,7 @@ fn w_zoned_options(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, disambi
                 let choices: const u8[:][4] = ["compatible", "earlier", "later", "reject"];
                 for k in 4 {
                     instant_is(b, wm, rt, m, choices[k]);
-                    w_if(b, WT_VOID); w_f64_const(b, k as f64); w_local_set(b, 45); w_br(b, 1); w_end(b);
+                    w_if(b, WT_VOID); w_f64_const(b, k); w_local_set(b, 45); w_br(b, 1); w_end(b);
                 }
                 big_error(b, wm, rt, m, 3, "Invalid disambiguation");
             w_end(b);

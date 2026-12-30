@@ -283,10 +283,10 @@ fn w_plain_join(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 13); w_i32_eqz(b);
         w_if(b, WT_VOID);
             w_local_get(b, 25 + j); w_f64_const(b, if j < 2 { 1.0 } else { 0.0 }); w_f64_max(b);
-            if j == 0 { cal_months(b, rt, 37); } else { w_f64_const(b, limits[j] as f64); } w_f64_min(b); w_local_set(b, 25 + j);
+            if j == 0 { cal_months(b, rt, 37); } else { w_f64_const(b, limits[j]); } w_f64_min(b); w_local_set(b, 25 + j);
         w_end(b);
         w_local_get(b, 25 + j); w_f64_const(b, if j < 2 { 1.0 } else { 0.0 }); w_f64_lt(b);
-        w_local_get(b, 25 + j); if j == 0 { cal_months(b, rt, 37); } else { w_f64_const(b, limits[j] as f64); } w_f64_gt(b); w_i32_or(b);
+        w_local_get(b, 25 + j); if j == 0 { cal_months(b, rt, 37); } else { w_f64_const(b, limits[j]); } w_f64_gt(b); w_i32_or(b);
         w_instant_check(b, wm, rt, m);
     }
     w_local_get(b, 25); w_f64_const(b, 1.0); w_f64_sub(b); w_local_set(b, 25);
@@ -486,7 +486,7 @@ fn w_plain_era_fields(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 instant_is(b, wm, rt, m, name);
                 if k < 2 { instant_is(b, wm, rt, m, if k == 0 { "ad" } else { "bc" }); w_i32_or(b); }
                 w_i32_and(b);
-                w_if(b, WT_VOID); w_f64_const(b, (k + 1) as f64); w_local_set(b, 38); w_end(b);
+                w_if(b, WT_VOID); w_f64_const(b, k + 1); w_local_set(b, 38); w_end(b);
             }
             let extra: const u8[:][6] = ["am", "aa", "ah", "bh", "shaka", "ap"];
             for k in 6 {
@@ -495,7 +495,7 @@ fn w_plain_era_fields(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 else if k < 4 { cal_is(b, CAL_CIVIL); cal_is(b, CAL_TBLA); w_i32_or(b); cal_is(b, CAL_UMALQURA); w_i32_or(b); }
                 else { cal_is(b, if k == 4 { CAL_INDIAN } else { CAL_PERSIAN }); }
                 instant_is(b, wm, rt, m, extra[k]); w_i32_and(b);
-                w_if(b, WT_VOID); w_f64_const(b, (k + 11) as f64); w_local_set(b, 38); w_end(b);
+                w_if(b, WT_VOID); w_f64_const(b, k + 11); w_local_set(b, 38); w_end(b);
             }
         w_end(b);
         w_local_get(b, 16); w_push_static_str(b, wm, rt, m, "eraYear"); w_call(b, rt.fn_prop_get);
@@ -521,7 +521,7 @@ fn w_plain_resolve_era(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_if(b, WT_F64); w_f64_const(b, 1.0); w_local_get(b, 39); w_f64_sub(b);
         w_else(b); w_local_get(b, 39); w_end(b); w_local_set(b, 24);
         for k in 5 {
-            w_local_get(b, 38); w_f64_const(b, (k + 6) as f64); w_f64_eq(b);
+            w_local_get(b, 38); w_f64_const(b, k + 6); w_f64_eq(b);
             w_if(b, WT_VOID);
                 w_local_get(b, 24); w_f64_const(b, cal_japanese_base(k) as f64); w_f64_add(b); w_local_set(b, 24);
             w_end(b);

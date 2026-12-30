@@ -745,7 +745,7 @@ fn ee_index_range(ec: EeChecker&, a: const Ast&, sid: i64) {
     if !(start >= 0.0 && start <= bound.num && bound.num <= 2147483647.0) { return; }
     let first = start as i64;
     let last = bound.num as i64;
-    if first as f64 != start || last as f64 != bound.num { return; }
+    if first != start || last != bound.num { return; }
     let count = last - first + (if test.op == BOP_LE { 1 } else { 0 });
     if count < 1 || count > 65536 { return; }
     ec.ranges.push(SourceRange { sid: sid, name: lhs.a, first: first, count: count });
@@ -761,7 +761,7 @@ fn ee_in_range(a: const Ast&, r: SourceRange, pos: i64) -> bool {
 recursive fn ee_range_piece(m: const Model&, a: const Ast&, id: i64, name: i64, n: i64, depth: i64, out: u8[>..]&) -> bool {
     if depth > 16 || id < 0 || out.len > SOURCE_TEXT_LIMIT { return false; }
     let e = a.exprs[id];
-    if e.kind == EXPR_IDENT && e.a == name { ee_number_text(n as f64, out); return true; }
+    if e.kind == EXPR_IDENT && e.a == name { ee_number_text(n, out); return true; }
     if e.kind == EXPR_BINARY && e.op == BOP_ADD {
         return ee_range_piece(m, a, e.a, name, n, depth + 1, out) &&
                ee_range_piece(m, a, e.b, name, n, depth + 1, out);
@@ -1283,7 +1283,7 @@ recursive fn ee_join_text(ec: const EeChecker&, m: const Model&, a: const Ast&, 
                 if r.name == e.a && ee_in_range(a, r, e.pos) {
                     let choice = ee_path_choice(path, a.stmts[r.sid].c, r.count);
                     if choice < 0 { return false; }
-                    ee_number_text((r.first + choice) as f64, out);
+                    ee_number_text(r.first + choice, out);
                     return true;
                 }
             }
@@ -1305,7 +1305,7 @@ recursive fn ee_join_text(ec: const EeChecker&, m: const Model&, a: const Ast&, 
             if owner.source_start <= init.pos && init.pos < e.pos && e.pos < owner.source_end {
                 var counter = SourceCounter { name: e.a, start: init.pos, end: e.pos };
                 ee_count_updates(ec, m, a, site, owner.body_stmt, counter, path);
-                ee_number_text(init.num + counter.delta as f64, out);
+                ee_number_text(init.num + counter.delta, out);
                 return true;
             }
         }
@@ -1442,7 +1442,7 @@ recursive fn ee_join_text(ec: const EeChecker&, m: const Model&, a: const Ast&, 
                 let length = a.exprs[key.a];
                 let tail = a.exprs[key.b];
                 if length.kind == EXPR_MEMBER && length.b == ATOM_LENGTH && (length.flags & EF_COMPUTED) == 0 &&
-                   tail.kind == EXPR_NUM && tail.num >= 1.0 && tail.num <= table.b as f64 {
+                   tail.kind == EXPR_NUM && tail.num >= 1.0 && tail.num <= table.b {
                     let item = a.ids[table.a + table.b - (tail.num as i64)];
                     return ee_join_text(ec, m, a, site, item, path, depth + 1, out);
                 }

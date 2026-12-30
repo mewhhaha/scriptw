@@ -389,7 +389,7 @@ fn rx_escape_atom(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, dst: i64
             let esc: const u8[:] = "dDwWsSbBfnrtv0";
             let values: i64[14] = [RX_DIGIT,RX_DIGIT-1,RX_WORD,RX_WORD-1,RX_SPACE,RX_SPACE-1,RX_BOUNDARY,RX_NONBOUNDARY,12,10,13,9,11,0];
             for k in 14 {
-                rx_eq(b, dst, esc[k] as i64); w_if(b, WT_VOID);
+                rx_eq(b, dst, esc[k]); w_if(b, WT_VOID);
                     rx_const(b, dst, if in_class && k == 6 { 8 } else if in_class && k == 7 { 66 } else { values[k] }); w_br(b, 1);
                 w_end(b);
             }
@@ -416,11 +416,11 @@ fn rx_escape_atom(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, dst: i64
             w_end(b);
             w_local_get(b, 1); w_i32_const(b, 96); w_i32_and(b);
             w_if(b, WT_VOID);
-                for c in "^$\\.*+?()[]{}|/" { rx_eq(b, dst, c as i64); w_br_if(b, 1); }
+                for c in "^$\\.*+?()[]{}|/" { rx_eq(b, dst, c); w_br_if(b, 1); }
                 if !in_class {
                     let assertions: i64[3] = [RX_BUFFER_START, RX_BUFFER_END, RX_FINAL_LINE];
                     for i in 3 {
-                        rx_eq(b, dst, "AzZ"[i] as i64); w_if(b, WT_VOID);
+                        rx_eq(b, dst, "AzZ"[i]); w_if(b, WT_VOID);
                             rx_const(b, dst, assertions[i]); w_br(b, 2);
                         w_end(b);
                     }
@@ -428,7 +428,7 @@ fn rx_escape_atom(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, dst: i64
                 if in_class {
                     rx_eq(b, dst, 45); w_br_if(b, 1);
                     w_local_get(b, 1); w_i32_const(b, 64); w_i32_and(b); w_if(b, WT_VOID);
-                        for c in "&!#%,:;<=>@\x60~" { rx_eq(b, dst, c as i64); w_br_if(b, 2); }
+                        for c in "&!#%,:;<=>@\x60~" { rx_eq(b, dst, c); w_br_if(b, 2); }
                     w_end(b);
                 }
                 big_error(b, wm, rt, m, 4, "Invalid Unicode identity escape");
@@ -612,7 +612,7 @@ fn rx_open_group(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 w_end(b);
                 let modifiers: const u8[:] = "ims";
                 for k in 3 {
-                    rx_peek(b, 3, 0, modifiers[k] as i64);
+                    rx_peek(b, 3, 0, modifiers[k]);
                     w_if(b, WT_VOID);
                         let mask = 2 << k;
                         w_local_get(b, 14); w_i32_const(b, mask); w_i32_and(b);

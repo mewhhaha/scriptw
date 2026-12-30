@@ -1722,7 +1722,7 @@ fn rt_static_str_atom(wm: WasmModule&, rt: RtPlan&, m: const Model&, atom: i64) 
             if pos - from < 4096 { continue; }
             wm_add_data(wm, ptr + 8 + start, bytes[start..from]);
             w_i32_const(rt.static_fills, ptr + 8 + from);
-            w_i32_const(rt.static_fills, value as! i64);
+            w_i32_const(rt.static_fills, value);
             w_i32_const(rt.static_fills, pos - from);
             w_memory_fill(rt.static_fills);
             start = pos;
