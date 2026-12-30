@@ -11,8 +11,14 @@ and minimal Wasm output size checks.
 
 from __future__ import annotations
 
+import argparse
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from functools import partial
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -22,6 +28,7 @@ import time
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTW = ROOT / "build" / "bin" / "scriptw"
 COMPILER = ROOT / "build" / "scriptw-compiler"
+sys.path.insert(0, str(ROOT / "scripts"))
 
 # Shim `print` in Node using ECMAScript String() conversion (matching Scriptw's print/console.log output).
 NODE_PRINT_SHIM = 'globalThis.print = (...a) => process.stdout.write(a.map(v => String(v)).join(" ") + "\\n");\n'
@@ -11448,13 +11455,25 @@ def run_node_oracle(src: str, is_module: bool) -> tuple[int, str, str]:
     return proc.returncode, proc.stdout, proc.stderr
 
 
+def run_guest(cmd: list[str], src: str | None = None):
+    # The CLI starts a separate Wasm runner. Killing just the shell on a
+    # timeout would leave the guest consuming CPU during the remaining tests.
+    with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          text=src is not None, start_new_session=True) as proc:
+        try:
+            out, err = proc.communicate(src, timeout=20)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            raise
+        return proc.returncode, out, err
+
+
 def run_scriptw(src: str, is_module: bool, runner: str) -> tuple[int, str, str]:
     cmd = [str(SCRIPTW), "run", "--runner", runner]
     if is_module:
         cmd.append("--module")
     cmd.append("-")
-    proc = subprocess.run(cmd, input=src, capture_output=True, text=True, timeout=20)
-    return proc.returncode, proc.stdout, proc.stderr
+    return run_guest(cmd, src)
 
 
 # Real file paths exercise relative resolution, aliasing and graph identity.
@@ -11582,7 +11601,17 @@ MODULE_TESTS = {
 }
 
 
-def run_module_case(files: dict[str, str]) -> bool:
+RUNNERS = ("wtime-aot", "node")
+
+
+@dataclass(frozen=True)
+class Check:
+    name: str
+    run: Callable[[], tuple[bool, str]]
+    runner: str = ""
+
+
+def run_module_case(files: dict[str, str]) -> tuple[bool, str]:
     with tempfile.TemporaryDirectory() as td:
         entry = Path(td) / "entry.mjs"
         for name, src in files.items():
@@ -11591,106 +11620,65 @@ def run_module_case(files: dict[str, str]) -> bool:
         flags = ["--harmony-shadow-realm"] if "new ShadowRealm(" in files[entry.name] else []
         oracle = subprocess.run(["node", *flags, str(entry)], cwd=entry.parent, capture_output=True, timeout=15)
         entry.write_text(files[entry.name])
-        for runner in ("wtime-aot", "node"):
-            result = subprocess.run([str(SCRIPTW), "run", "--runner", runner, str(entry)],
-                                    capture_output=True, timeout=20)
-            if oracle.returncode or result.returncode or result.stdout != oracle.stdout:
-                print(f"    {runner} got {result.stdout!r} {result.stderr!r}, expected {oracle.stdout!r} {oracle.stderr!r}")
-                return False
-    return True
+        for runner in RUNNERS:
+            rc, out, err = run_guest([str(SCRIPTW), "run", "--runner", runner, str(entry)])
+            if oracle.returncode or rc or out != oracle.stdout:
+                return False, (f"{runner} rc={rc} got {out!r} {err!r}, "
+                               f"expected node rc={oracle.returncode} {oracle.stdout!r} {oracle.stderr!r}")
+    return True, ""
 
 
-def main() -> int:
-    if not SCRIPTW.exists() or not COMPILER.exists():
-        print("ERROR: build/bin/scriptw or build/scriptw-compiler missing; run ./build.sh first", file=sys.stderr)
-        return 1
+def differential(src: str, is_module: bool) -> tuple[bool, str]:
+    rc, expected, err = run_node_oracle(src, is_module)
+    if rc:
+        return False, f"[ORACLE ERROR] node rc={rc} stderr={err.strip()}"
+    errors = []
+    for runner in RUNNERS:
+        rc, output, err = run_scriptw(src, is_module, runner)
+        if rc or output != expected:
+            label = "node:wasi" if runner == "node" else runner
+            errors.append(f"    {label} rc={rc} err={err.strip()!r}\n"
+                          f"    expected: {expected!r}\n    got:      {output!r}")
+    return not errors, "\n".join(errors)
 
-    t0 = time.monotonic()
-    passed = 0
-    failed = 0
 
-    print("=== 1. Differential tests (Scriptw wtime-aot + Scriptw node:wasi vs Node.js) ===")
-    for name, files in MODULE_TESTS.items():
-        if run_module_case(files):
-            print(f"  [PASS] {name}")
-            passed += 1
+def early_error(src: str, is_module: bool) -> tuple[bool, str]:
+    cmd = [str(SCRIPTW), "check"]
+    if is_module:
+        cmd.append("--module")
+    proc = subprocess.run([*cmd, "-"], input=src, capture_output=True, text=True, timeout=10)
+    if proc.returncode == 1 and proc.stderr.startswith("SyntaxError ("):
+        return True, ""
+    return False, f"expected SyntaxError, got rc={proc.returncode} stderr={proc.stderr!r}"
+
+
+def unsupported_eval(src: str, caught: bool) -> tuple[bool, str]:
+    for runner in RUNNERS:
+        rc, out, err = run_scriptw(src, False, runner)
+        if caught:
+            ok = rc == 0 and out.strip() == "EvalError true"
         else:
-            print(f"  [FAIL] {name}")
-            failed += 1
-    for name, src, is_mod in DIFF_TESTS:
-        n_rc, n_out, n_err = run_node_oracle(src, is_mod)
-        if n_rc != 0:
-            print(f"  [ORACLE ERROR] {name}: node rc={n_rc} stderr={n_err.strip()}")
-            failed += 1
-            continue
+            ok = rc == 1 and "unsupported" in err.lower()
+        if not ok:
+            return False, f"{runner} rc={rc} out={out!r} err={err!r}"
+    return True, ""
 
-        a_rc, a_out, a_err = run_scriptw(src, is_mod, "wtime-aot")
-        w_rc, w_out, w_err = run_scriptw(src, is_mod, "node")
 
-        ok_aot = (a_rc == 0 and a_out == n_out)
-        ok_wasi = (w_rc == 0 and w_out == n_out)
-        if ok_aot and ok_wasi:
-            passed += 1
-            print(f"  [PASS] {name}")
-        else:
-            failed += 1
-            print(f"  [FAIL] {name}")
-            if not ok_aot:
-                print(f"    wtime-aot rc={a_rc} err={a_err.strip()!r}")
-                print(f"    expected: {n_out!r}")
-                print(f"    got:      {a_out!r}")
-            if not ok_wasi:
-                print(f"    node:wasi rc={w_rc} err={w_err.strip()!r}")
-                print(f"    expected: {n_out!r}")
-                print(f"    got:      {w_out!r}")
-
-    print("\n=== 2. Compile-time early error rejection tests ===")
-    for name, src, is_mod in EARLY_ERROR_TESTS:
-        cmd = [str(SCRIPTW), "check"]
-        if is_mod:
-            cmd.append("--module")
-        cmd.append("-")
-        proc = subprocess.run(cmd, input=src, capture_output=True, text=True, timeout=10)
-        if proc.returncode != 0 and ("SyntaxError" in proc.stderr or "Error" in proc.stderr):
-            passed += 1
-            print(f"  [PASS] {name}")
-        else:
-            failed += 1
-            print(f"  [FAIL] {name}: expected non-zero check, got rc={proc.returncode} stderr={proc.stderr!r}")
-
-    print("\n=== 3. Explicit unsupported dynamic eval tests ===")
-    for name, src in UNSUPPORTED_EVAL_TESTS:
-        for runner in ("wtime-aot", "node"):
-            rc, out, err = run_scriptw(src, False, runner)
-            if name.startswith("caught_"):
-                ok = rc == 0 and out.strip() == "EvalError true"
-            else:
-                ok = rc == 1 and "unsupported" in err.lower()
-            if not ok:
-                failed += 1
-                print(f"  [FAIL] {name} ({runner}): rc={rc} out={out!r} err={err!r}")
-                break
-        else:
-            passed += 1
-            print(f"  [PASS] {name}")
-
-    print("\n=== 4. Minimal Wasm output & CLI checks ===")
+def minimal_wasi() -> tuple[bool, str]:
     proc = subprocess.run([str(SCRIPTW), "build", "wasi", "-"], input=b'print("Hello Wasm");\n', capture_output=True, timeout=10)
     if proc.returncode == 0 and proc.stdout[:4] == b"\x00asm" and len(proc.stdout) < 512:
-        passed += 1
-        print(f"  [PASS] minimal_wasi_binary_size ({len(proc.stdout)} bytes)")
-    else:
-        failed += 1
-        print(f"  [FAIL] minimal_wasi_binary_size: rc={proc.returncode} len={len(proc.stdout)}")
+        return True, f"({len(proc.stdout)} bytes)"
+    return False, f"rc={proc.returncode} len={len(proc.stdout)} stderr={proc.stderr!r}"
 
-    proc_ir = subprocess.run([str(SCRIPTW), "dump-ir", "-"], input="let x = 1 + 2; print(x);\n", capture_output=True, text=True, timeout=10)
-    if proc_ir.returncode == 0 and "func $__script_main" in proc_ir.stdout:
-        passed += 1
-        print("  [PASS] dump_ir_cli")
-    else:
-        failed += 1
-        print(f"  [FAIL] dump_ir_cli: rc={proc_ir.returncode}")
 
+def dump_ir() -> tuple[bool, str]:
+    proc = subprocess.run([str(SCRIPTW), "dump-ir", "-"], input="let x = 1 + 2; print(x);\n", capture_output=True, text=True, timeout=10)
+    if proc.returncode == 0 and "func $__script_main" in proc.stdout:
+        return True, ""
+    return False, f"rc={proc.returncode} stderr={proc.stderr!r}"
+
+
+def cli_module_output() -> tuple[bool, str]:
     # Verify both direct and staged output, including failure preservation.
     with tempfile.TemporaryDirectory(prefix="scriptw cli ") as tmp:
         base = Path(tmp)
@@ -11720,12 +11708,24 @@ def main() -> int:
             proc = subprocess.run([SCRIPTW, "build", "wasi", entry, "-o", path],
                                   capture_output=True, timeout=10)
             ok &= proc.returncode != 0 and path.is_file() and path.read_bytes() == original
-        if ok:
-            passed += 1
-            print("  [PASS] cli_module_output_and_error_preservation")
-        else:
-            failed += 1
-            print("  [FAIL] cli_module_output_and_error_preservation")
+        return ok, "" if ok else "module output, diagnostics or error preservation mismatch"
+
+
+def fixed_output(name: str, source: str, expected: str, normalize=lambda s: s) -> Iterator[Check]:
+    def check(runner: str) -> tuple[bool, str]:
+        rc, output, error = run_scriptw(source, False, runner)
+        if rc == 0 and normalize(output) == normalize(expected):
+            return True, ""
+        return False, f"rc={rc} expected={expected!r} out={output!r} error={error!r}"
+
+    for runner in RUNNERS:
+        yield Check(name, partial(check, runner), runner)
+
+
+def cli_checks() -> Iterator[Check]:
+    yield Check("minimal_wasi_binary_size", minimal_wasi)
+    yield Check("dump_ir_cli", dump_ir)
+    yield Check("cli_module_output_and_error_preservation", cli_module_output)
 
     # The pinned syntax cases use decorators without asserting the order
     # or values they produce. Node 24 cannot parse decorator syntax.
@@ -11782,18 +11782,12 @@ TypeError
 true Example
 1
 TypeError"""
-    for runner in ("wtime-aot", "node"):
-        rc, output, error = run_scriptw(decorators, False, runner)
-        if rc == 0 and output.strip() == expected:
-            passed += 1
-            print(f"  [PASS] decorator_order_replacement_and_access ({runner})")
-        else:
-            failed += 1
-            print(f"  [FAIL] decorator_order_replacement_and_access ({runner}) rc={rc} out={output!r} error={error!r}")
+    yield from fixed_output("decorator_order_replacement_and_access", decorators, expected, str.strip)
 
+
+def runtime_checks() -> Iterator[Check]:
     # The Node.js 24 oracle does not expose Temporal by default. Check
     # positive and negative ties against the exact expected values directly.
-    print("\n=== 5. Temporal rounding and calendar boundaries on both Wasm runtimes ===")
     rounding = """
         for (const n of [-2500, -1500, -1, 1, 1500, 2500]) {
             const d = Temporal.Duration.from({ milliseconds: n });
@@ -11812,14 +11806,7 @@ TypeError"""
         }
     """
     expected = "-3 -2 -3 -2 -2  -2 -1 -2 -1 -2  -1 0 0 0 0  0 1 0 0 0  1 2 1 2 2  2 3 2 3 2  4000.0000000000005  1.5 1 P3DT8H P3DT16H"
-    for runner in ("wtime-aot", "node"):
-        rc, output, error = run_scriptw(rounding, False, runner)
-        if rc == 0 and output.split() == expected.split():
-            passed += 1
-            print(f"  [PASS] duration_rounding ({runner})")
-        else:
-            failed += 1
-            print(f"  [FAIL] duration_rounding ({runner}) rc={rc} out={output!r} error={error!r}")
+    yield from fixed_output("duration_rounding", rounding, expected, str.split)
 
     codecs = """
         const bytes = Uint8Array.fromHex("00aBff7e");
@@ -11837,14 +11824,7 @@ TypeError"""
 SyntaxError 00fe6263
 SyntaxError
 """
-    for runner in ("wtime-aot", "node"):
-        rc, output, error = run_scriptw(codecs, False, runner)
-        if rc == 0 and output == expected:
-            passed += 1
-            print(f"  [PASS] uint8array_codecs ({runner})")
-        else:
-            failed += 1
-            print(f"  [FAIL] uint8array_codecs ({runner}) rc={rc} out={output!r} error={error!r}")
+    yield from fixed_output("uint8array_codecs", codecs, expected)
 
     zones = """
         const Z = Temporal.ZonedDateTime;
@@ -11868,14 +11848,7 @@ SyntaxError
 +02:00
 RangeError
 """
-    for runner in ("wtime-aot", "node"):
-        rc, output, error = run_scriptw(zones, False, runner)
-        if rc == 0 and output == expected:
-            passed += 1
-            print(f"  [PASS] temporal_zones ({runner})")
-        else:
-            failed += 1
-            print(f"  [FAIL] temporal_zones ({runner}) rc={rc} out={output!r} error={error!r}")
+    yield from fixed_output("temporal_zones", zones, expected)
 
     # Node 24 has no Iterator.prototype.join. A missing method also
     # throws TypeError, so verify that conversion actually ran.
@@ -11884,14 +11857,7 @@ RangeError
         try { [item].values().join(); } catch (e) { print(e.name); }
         try { [1].values().join(item); } catch (e) { print(e.name); }
     """
-    for runner in ("wtime-aot", "node"):
-        rc, output, error = run_scriptw(iterator_join, False, runner)
-        if rc == 0 and output == "string\nTypeError\n" * 2:
-            passed += 1
-            print(f"  [PASS] iterator_join_conversion ({runner})")
-        else:
-            failed += 1
-            print(f"  [FAIL] iterator_join_conversion ({runner}) rc={rc} out={output!r} error={error!r}")
+    yield from fixed_output("iterator_join_conversion", iterator_join, "string\nTypeError\n" * 2)
 
     # Node does not implement proper tail calls. Exercise the same
     # compiled control flow on the native and portable Wasm runtimes.
@@ -11910,19 +11876,10 @@ RangeError
         function sum(n, acc) { return n ? sum(n-1, acc+n) : acc; }
         print(even(100000), odd(99999), catchHere(), sum(250000, 0));
     """
-    for runner in ("wtime-aot", "node"):
-        rc, output, error = run_scriptw(recursion, False, runner)
-        if rc == 0 and output == "RangeError\nRangeError\ntrue true failure 31250125000\n":
-            passed += 1
-            print(f"  [PASS] recursion ({runner})")
-        else:
-            failed += 1
-            print(f"  [FAIL] recursion ({runner}) rc={rc} out={output!r} error={error!r}")
+    yield from fixed_output("recursion", recursion, "RangeError\nRangeError\ntrue true failure 31250125000\n")
 
     # Exercise the actual test host in both runners. The worker must see
     # only its own globals, resume after a spin, and wake on a shared word.
-    sys.path.insert(0, str(ROOT / "scripts"))
-    import run_test262 as host
     worker = """
         const NUM = 10;
         const sab = new SharedArrayBuffer(8);
@@ -11963,18 +11920,22 @@ RangeError
         assert.sameValue(foreign.global.binding, "object");
         assert.sameValue(binding, "outer");
     """
-    for runner in ("wtime-aot", "node"):
+
+    def host_check(filename, src, runner, outcome, prefix=""):
+        import run_test262 as host
+
+        result = host.run_one_case(filename, src, host.parse_frontmatter(src), False,
+                                   runner, host.resolve_wtime_aot(), host.default_backend(), True, 15)
+        if result[:len(outcome)] == outcome and result[2].startswith(prefix):
+            return True, ""
+        return False, repr(result)
+
+    for runner in RUNNERS:
         # WASI.start returns the guest exit code. Losing it turns an
         # uncaught exception into a false positive in the portable runner.
         thrown = 'throw new TypeError("exit status");'
-        result = host.run_one_case("throw.js", thrown, host.parse_frontmatter(thrown), False,
-                                   runner, host.resolve_wtime_aot(), host.default_backend(), True, 15)
-        if result[:2] == ("fail", "runtime_error") and result[2].startswith("Uncaught TypeError"):
-            passed += 1
-            print(f"  [PASS] uncaught_exit_status ({runner})")
-        else:
-            failed += 1
-            print(f"  [FAIL] uncaught_exit_status ({runner}) {result}")
+        yield Check("uncaught_exit_status", partial(host_check, "throw.js", thrown, runner,
+                                                   ("fail", "runtime_error"), "Uncaught TypeError"), runner)
         # A caught runtime-generated string is still unsupported. A
         # hand-thrown error with the same message is an ordinary failure.
         for label, src, outcome in (
@@ -11988,30 +11949,9 @@ RangeError
             ("caught_dynamic_source", "try { eval(String(Date.now())); } catch (e) {}", ("unsupported", "unsupported_dynamic_eval")),
             ("user_eval_error", 'throw new EvalError("UnsupportedError: dynamic source evaluation is unsupported in standalone Wasm");', ("fail", "runtime_error")),
         ):
-            result = host.run_one_case(label + ".js", src, host.parse_frontmatter(src), False,
-                                       runner, host.resolve_wtime_aot(), host.default_backend(), True, 15)
-            if result[:2] == outcome:
-                passed += 1
-                print(f"  [PASS] {label} ({runner})")
-            else:
-                failed += 1
-                print(f"  [FAIL] {label} ({runner}) {result}")
-        result = host.run_one_case("realm.js", realm_source, host.parse_frontmatter(realm_source), False,
-                                   runner, host.resolve_wtime_aot(), host.default_backend(), True, 15)
-        if result[0] == "pass":
-            passed += 1
-            print(f"  [PASS] realm_lexical_scope ({runner})")
-        else:
-            failed += 1
-            print(f"  [FAIL] realm_lexical_scope ({runner}) {result}")
-        result = host.run_one_case("agent.js", worker, host.parse_frontmatter(worker), False,
-                                   runner, host.resolve_wtime_aot(), host.default_backend(), True, 15)
-        if result[0] == "pass":
-            passed += 1
-            print(f"  [PASS] agent_shared_wait ({runner})")
-        else:
-            failed += 1
-            print(f"  [FAIL] agent_shared_wait ({runner}) {result}")
+            yield Check(label, partial(host_check, label + ".js", src, runner, outcome), runner)
+        yield Check("realm_lexical_scope", partial(host_check, "realm.js", realm_source, runner, ("pass",)), runner)
+        yield Check("agent_shared_wait", partial(host_check, "agent.js", worker, runner, ("pass",)), runner)
 
     # Allocate enough between jobs to cross the automatic threshold.
     # A host may choose when to collect, so use the Scriptw checkpoint
@@ -12079,14 +12019,7 @@ true 22
 0 0
 51 63 0
 """
-    for runner in ("wtime-aot", "node"):
-        rc, output, error = run_scriptw(gc_jobs, False, runner)
-        if rc == 0 and output == expected:
-            passed += 1
-            print(f"  [PASS] gc_jobs ({runner})")
-        else:
-            failed += 1
-            print(f"  [FAIL] gc_jobs ({runner}) rc={rc} out={output!r} error={error!r}")
+    yield from fixed_output("gc_jobs", gc_jobs, expected)
 
     calendars = """
         const d = Temporal.PlainDate.from("2019-04-30[u-ca=japanese]");
@@ -12119,14 +12052,76 @@ RangeError
 1601 1 1600 true
 2599 1 2598 true
 """
-    for runner in ("wtime-aot", "node"):
-        rc, output, error = run_scriptw(calendars, False, runner)
-        if rc == 0 and output == expected:
-            passed += 1
-            print(f"  [PASS] temporal_calendars ({runner})")
-        else:
-            failed += 1
-            print(f"  [FAIL] temporal_calendars ({runner}) rc={rc} out={output!r} error={error!r}")
+    yield from fixed_output("temporal_calendars", calendars, expected)
+
+
+def suites():
+    return [
+        ("Differential tests (Scriptw wtime-aot + Scriptw node:wasi vs Node.js)",
+         [Check(name, partial(run_module_case, files)) for name, files in MODULE_TESTS.items()]
+         + [Check(name, partial(differential, src, mod)) for name, src, mod in DIFF_TESTS]),
+        ("Compile-time early error rejection tests",
+         [Check(name, partial(early_error, src, mod)) for name, src, mod in EARLY_ERROR_TESTS]),
+        ("Explicit unsupported dynamic eval tests",
+         [Check(name, partial(unsupported_eval, src, name.startswith("caught_"))) for name, src in UNSUPPORTED_EVAL_TESTS]),
+        ("Minimal Wasm output & CLI checks", list(cli_checks())),
+        ("Runtime checks on both Wasm runtimes", list(runtime_checks())),
+    ]
+
+
+def run_check(check: Check) -> tuple[bool, str]:
+    try:
+        return check.run()
+    except subprocess.TimeoutExpired as exc:
+        command = " ".join(exc.cmd[:4]) if "--runner" in exc.cmd else str(exc.cmd[0])
+        return False, f"{command} timed out after {exc.timeout}s"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("cases", nargs="*", help="exact fixture names (default: all)")
+    parser.add_argument("--list", action="store_true", help="list fixture names without running them")
+    cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
+    parser.add_argument("--jobs", "-j", type=int, default=min(2, cpus or 1),
+                        help="concurrent fixtures (default: %(default)s)")
+    args = parser.parse_args(argv)
+    if args.jobs < 1:
+        parser.error("--jobs must be positive")
+
+    groups = suites()
+    names = dict.fromkeys(c.name for _, checks in groups for c in checks)
+    selected = set(args.cases) if args.cases else set(names)
+    unknown = selected.difference(names)
+    if unknown:
+        parser.error(f"unknown fixture(s): {', '.join(sorted(unknown))}. Use --list to see names.")
+    if args.list:
+        for name in names:
+            if name in selected:
+                print(name)
+        return 0
+    if not SCRIPTW.exists() or not COMPILER.exists():
+        print("ERROR: build/bin/scriptw or build/scriptw-compiler missing; run ./build.sh first", file=sys.stderr)
+        return 1
+
+    t0 = time.monotonic()
+    passed = failed = 0
+    if args.cases:
+        print(f"Selected {len(selected)} of {len(names)} fixtures")
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        for i, (title, checks) in enumerate(groups, 1):
+            checks = [c for c in checks if c.name in selected]
+            if not checks:
+                continue
+            print(f"\n=== {i}. {title} ===")
+            # Workers never print. Keep diagnostics together in declaration order.
+            for check, (ok, detail) in zip(checks, pool.map(run_check, checks)):
+                name = check.name + (f" ({check.runner})" if check.runner else "")
+                if ok:
+                    passed += 1
+                    print(f"  [PASS] {name}" + (f" {detail}" if detail else ""))
+                else:
+                    failed += 1
+                    print(f"  [FAIL] {name}\n{detail}")
 
     elapsed = time.monotonic() - t0
     print(f"\nSummary: {passed} passed, {failed} failed ({elapsed:.2f}s)")
