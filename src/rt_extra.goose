@@ -1486,6 +1486,35 @@ fn json_try_scalar(b: u8[>..]&, rt: const RtPlan&, tokens: i64) {
     w_call(b, rt.fn_json_scalar); w_br(b, 1);
 }
 
+// InternalizeJSONProperty uses CreateDataProperty even when the reviver
+// changed the holder. Only an existing default data slot can be overwritten
+// in place. Local 7 is the current array index, 9 the live slot address.
+fn json_create_data(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_block(b, WT_VOID);
+        w_block(b, WT_VOID);
+            w_local_get(b, 10); w_i32_wrap_i64(b); w_local_tee(b, 3); w_i32_load(b, 0); w_i32_eqz(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 3); w_local_get(b, 13); w_call(b, rt.fn_prop_find_own); w_local_tee(b, 9);
+                w_i32_eqz(b); w_br_if(b, 1);
+                w_local_get(b, 9); w_i32_load(b, PROP_FLAGS); w_i32_const(b, PDF_DEFAULT); w_i32_ne(b); w_br_if(b, 1);
+                big_step(b, 9, 8);
+            w_else(b);
+                w_local_get(b, 3); w_i32_load(b, 0); w_i32_const(b, OK_ARR); w_i32_ne(b); w_br_if(b, 1);
+                // A sealed array rejects a configurable definition even for a writable index.
+                w_local_get(b, 3); w_i32_load(b, 20); w_i32_const(b, OF_SEALED); w_i32_and(b); w_br_if(b, 2);
+                w_local_get(b, 7); w_local_get(b, 3); w_i32_load(b, 24); w_i32_ge_u(b); w_br_if(b, 1);
+                w_local_get(b, 3); w_i32_load(b, 32); w_local_get(b, 7); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b);
+                w_local_tee(b, 9); w_i64_load(b, 0); w_i64_const(b, JS_HOLE); w_i64_eq(b); w_br_if(b, 1);
+            w_end(b);
+            w_touch_intrinsic(b, rt, 3);
+            w_local_get(b, 9); w_local_get(b, 14); w_i64_store(b, 0);
+            w_br(b, 1);
+        w_end(b);
+        // Ignore a rejected definition, but propagate exceptions from traps.
+        w_define_own_data(b, wm, rt, m, BI_REFLECT_DEF_PROP, 10, 13, 14, 16, 3); w_drop(b);
+    w_end(b);
+}
+
 // Emit separate pre-order serialization and post-order internalization walks.
 // Snapshot keys (or array length) before visiting children. Read each value
 // when reached so an earlier callback can modify later siblings.
@@ -1651,55 +1680,17 @@ fn emit_json_walk(wm: WasmModule&, rt: RtPlan&, m: Model&, revive: bool) {
             w_call(b, if revive { fid } else { rt.fn_json_prepare });
             if !revive { w_end(b); }
             w_local_set(b, 14);
-            w_local_get(b, 7); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 7);
             if revive {
-                // Both deletion and CreateDataProperty fail silently when an
-                // earlier callback has made this property non-configurable.
-                w_local_get(b, 10); w_i32_wrap_i64(b); w_local_get(b, 13); w_call(b, rt.fn_prop_find_own); w_local_tee(b, 3);
-                w_if(b, WT_VOID);
-                    w_local_get(b, 3); w_i32_load(b, PROP_FLAGS); w_i32_const(b, PDF_CONFIG); w_i32_and(b); w_i32_eqz(b); w_br_if(b, 1);
-                w_end(b);
-            }
-            w_local_get(b, 14); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
-            if revive {
+                w_local_get(b, 14); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
                 w_if(b, WT_VOID);
                     w_local_get(b, 10); w_local_get(b, 13); w_call(b, rt.fn_prop_del); w_drop(b);
                 w_else(b);
-                    // Proxies and reconfigured array elements must use
-                    // [[DefineOwnProperty]]. Assignment can call a setter
-                    // installed by an earlier reviver callback.
-                    w_local_get(b, 10); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, OK_PROXY); w_i32_eq(b);
-                    w_local_get(b, 5); w_local_get(b, 3); w_i32_eqz(b); w_i32_eqz(b); w_i32_and(b); w_i32_or(b);
-                    w_if(b, WT_VOID);
-                        w_i32_const(b, 0); w_call(b, rt.fn_new_obj); w_local_set(b, 16);
-                        w_local_get(b, 16); w_i32_wrap_i64(b); w_push_static_str_atom(b, wm, rt, m, ATOM_VALUE);
-                        w_local_get(b, 14); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
-                        for k in 3 {
-                            w_local_get(b, 16); w_i32_wrap_i64(b);
-                            if k == 0 { w_push_static_str(b, wm, rt, m, "writable"); }
-                            else if k == 1 { w_push_static_str(b, wm, rt, m, "enumerable"); }
-                            else { w_push_static_str(b, wm, rt, m, "configurable"); }
-                            w_i64_const(b, JS_TRUE); w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
-                        }
-                        w_global_get(b, rt.g_arg_sp); w_local_tee(b, 3); w_local_get(b, 10); w_i64_store(b, 0);
-                        w_local_get(b, 3); w_local_get(b, 13); w_i64_store(b, 8);
-                        w_local_get(b, 3); w_local_get(b, 16); w_i64_store(b, 16);
-                        w_local_get(b, 3); w_i32_const(b, 24); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
-                        w_i32_const(b, BI_REFLECT_DEF_PROP); w_i64_const(b, JS_UNDEF); w_local_get(b, 3); w_i32_const(b, 3);
-                        w_i64_const(b, JS_UNDEF); w_call(b, rt.fn_call_builtin); w_drop(b);
-                        w_local_get(b, 3); w_global_set(b, rt.g_arg_sp);
-                        w_br(b, 2);
-                    w_end(b);
-                    w_local_get(b, 5);
-                    w_if(b, WT_VOID);
-                        w_local_get(b, 10); w_local_get(b, 13); w_local_get(b, 14); w_i32_const(b, 0);
-                        w_call(b, rt.fn_prop_set); w_drop(b);
-                    w_else(b);
-                        w_local_get(b, 10); w_i32_wrap_i64(b); w_local_get(b, 13); w_local_get(b, 14);
-                        w_i32_const(b, PDF_DEFAULT); w_call(b, rt.fn_prop_def_raw);
-                    w_end(b);
+                    json_create_data(b, wm, rt, m);
                 w_end(b);
-            } else {
+            }
+            big_step(b, 7, 1);
+            if !revive {
+                w_local_get(b, 14); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
                 w_if(b, WT_VOID);
                     w_local_get(b, 5); w_i32_eqz(b); w_br_if(b, 1);
                     w_push_static_str(b, wm, rt, m, "null"); w_local_set(b, 14);

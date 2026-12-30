@@ -252,6 +252,38 @@ DIFF_TESTS: list[tuple[str, str, bool]] = [
         False,
     ),
     (
+        "json_reviver_create_data_property",
+        r"""
+        for (const json of ['[1,2]', '{"0":1,"1":2}']) {
+            // The first callback can change a later descriptor after the keys were saved.
+            for (const mode of ["seal", "keep", "remove", "inherit"]) {
+                let calls = 0;
+                const result = JSON.parse(json, function(k, v) {
+                    if (k === "0") {
+                        if (mode === "remove" || mode === "inherit") delete this[1];
+                        if (mode === "inherit") {
+                            Object.setPrototypeOf(this, {
+                                get 1() { return 7; }, set 1(x) { calls++; }
+                            });
+                        } else if (mode === "seal") Object.seal(this);
+                        else Object.preventExtensions(this);
+                    }
+                    return k === "1" ? (v ?? 0) + 3 : v;
+                });
+                print(mode, calls, result[1], Object.hasOwn(result, 1));
+            }
+        }
+        // A callback can also replace a later subtree with an exotic object.
+        const bytes = new Uint8Array([5, 6]);
+        JSON.parse('{"a":1,"b":null}', function(k, v) {
+            if (k === "a") this.b = bytes;
+            return this === bytes ? v + 257 : v;
+        });
+        print(bytes[0], bytes[1]);
+        """,
+        False,
+    ),
+    (
         "reviver_descriptors_and_utf16_spacing",
         r"""
         let calls = 0;
