@@ -431,6 +431,8 @@ fn gc_flush_run(b: u8[>..]&, rt: const RtPlan&) {
     w_end(b);
 }
 
+// Bytes between the heap walk and the loads that prepare it.
+const GC_AHEAD: i64 = 1536;
 // Smallest standalone heap with an old generation, a size that matters even
 // in small long-lived instances and collections between full traces.
 const GC_OLD_LIMIT: i64 = GC_JOB_MAX / 4;
@@ -671,8 +673,9 @@ fn gc_index(b: u8[>..]&, rt: const RtPlan&) {
     w_i32_const(b, 8); w_i32_shr_u(b); w_i32_const(b, 2); w_i32_shl(b);
     w_local_get(b, 3); w_i32_add(b); w_local_tee(b, 1);
     w_local_get(b, 3); w_i32_lt_u(b); w_if(b, WT_VOID); w_unreachable(b); w_end(b);
-    // Compare page counts so a full 4 GiB memory cannot wrap to zero.
-    gc_add(b, 1, -1); w_i32_const(b, 16); w_i32_shr_u(b);
+    // Compare page counts so a full 4 GiB memory cannot wrap to zero. Leave
+    // room for the loads that run ahead of the walk below.
+    gc_add(b, 1, GC_AHEAD + 255); w_i32_const(b, 16); w_i32_shr_u(b);
     w_i32_const(b, 1); w_i32_add(b); w_local_tee(b, 2);
     w_memory_size(b); w_i32_gt_u(b);
     w_if(b, WT_VOID);
@@ -693,6 +696,9 @@ fn gc_index(b: u8[>..]&, rt: const RtPlan&) {
         w_block(b, WT_VOID); w_loop(b, WT_VOID);
             w_local_get(b, 2); w_local_get(b, 1); w_i32_ge_u(b); w_br_if(b, 1);
             w_local_get(b, 3); w_local_get(b, 0); w_i32_store(b, 0);
+            // The walk goes from header to header, so the processor cannot load
+            // the next one early. Touch a later region to have it in cache.
+            for i in 4 { w_local_get(b, 2); w_i32_load(b, GC_AHEAD + i * 64); w_drop(b); }
             gc_add(b, 3, 4); w_local_set(b, 3);
             gc_add(b, 2, 256); w_local_set(b, 2); w_br(b, 0);
         w_end(b); w_end(b);

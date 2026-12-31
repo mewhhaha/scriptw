@@ -2570,13 +2570,17 @@ fn w_unpack_half_bits(b: u8[>..]&) {
 // A typed array stores the declared count (-1 for tracking), kind, data,
 // byte offset and tagged backing buffer at +24/+28/+32/+36/+40.
 fn w_typed_size(b: u8[>..]&, kind: i64) {
+    w_i32_const(b, 1); w_typed_shift(b, kind); w_i32_shl(b);
+}
+
+// The binary logarithm of an element's size.
+fn w_typed_shift(b: u8[>..]&, kind: i64) {
     w_local_get(b, kind); w_i32_const(b, TAK_F16); w_i32_eq(b);
-    w_if(b, WT_I32); w_i32_const(b, 2); w_else(b);
-    w_i32_const(b, 1);
+    w_if(b, WT_I32); w_i32_const(b, 1); w_else(b);
     w_local_get(b, kind); w_i32_const(b, TAK_I16); w_i32_ge_u(b);
     w_local_get(b, kind); w_i32_const(b, TAK_I32); w_i32_ge_u(b); w_i32_add(b);
     w_local_get(b, kind); w_i32_const(b, TAK_F64); w_i32_ge_u(b); w_i32_add(b);
-    w_i32_shl(b); w_end(b);
+    w_end(b);
 }
 
 // Return -1 for detached or out-of-bounds views, distinguishing valid empty views.
@@ -2587,7 +2591,7 @@ fn emit_rt_typed_length(wm: WasmModule&, rt: const RtPlan&) {
     w_i32_const(b, 0); w_i32_lt_s(b); w_i32_or(b);
     w_if(b, WT_VOID); w_i32_const(b, -1); w_return(b); w_end(b);
     w_local_get(b, 0); w_i32_load(b, 28); w_local_set(b, 3);
-    w_local_get(b, 2); w_typed_size(b, 3); w_i32_div_u(b); w_local_set(b, 2);
+    w_local_get(b, 2); w_typed_shift(b, 3); w_i32_shr_u(b); w_local_set(b, 2);
     w_local_get(b, 0); w_i32_load(b, 24); w_local_tee(b, 3); w_i32_const(b, -1); w_i32_eq(b);
     w_if(b, WT_VOID); w_local_get(b, 2); w_return(b); w_end(b);
     w_local_get(b, 3); w_i32_const(b, -1); w_local_get(b, 3); w_local_get(b, 2); w_i32_le_u(b); w_select(b);
