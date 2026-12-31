@@ -9648,6 +9648,8 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     let ty_set = wm_add_type(wm, p_set[..], p_i32[..]);
     rt.fn_rx_set = wm_reserve_func(wm, ty_set);
     rt.fn_rx_atom = wm_reserve_func(wm, ty_i32_i32_i32_i32);
+    rt.fn_rx_members = wm_reserve_func(wm, ty_i32_void);
+    rt.fn_rx_first = wm_reserve_func(wm, ty_i32_i32_i32_i32);
     rt.fn_rx_run = wm_reserve_func(wm, ty_i32_i32_i32_i32);
     rt.fn_rx_member = wm_reserve_func(wm, rt.ty_i32_i32_i32);
     rt.fn_rx_property = wm_reserve_func(wm, rt.ty_i32_i32_i32);
@@ -10117,6 +10119,8 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
             emit_rx_case(wm, rt);
             emit_rx_atom(wm, rt);
             emit_rx_set(wm, rt);
+            emit_rx_members(wm, rt);
+            emit_rx_first(wm, rt);
             emit_rx_run(wm, rt, m);
         } else {
             cg_unused_services(wm, rt.fn_regex_escape, rt.fn_regex_dispatch);
