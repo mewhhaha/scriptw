@@ -93,6 +93,16 @@ fn emit_rx_units(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     rx_add(b, 2, 8); w_i32_const(b, 2); w_i32_shl(b); w_call(b, rt.fn_alloc); w_local_tee(b, 8);
     w_i32_const(b, 4); w_i32_add(b); w_local_set(b, 4);
     w_block(b, WT_VOID); w_loop(b, WT_VOID);
+        // Copy eight plain characters at a time.
+        w_local_get(b, 3); w_i32_const(b, 8); w_i32_add(b); w_local_get(b, 2); w_i32_le_u(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 0); w_local_get(b, 3); w_i32_add(b); w_i64_load(b, 8); w_i64_const(b, 0x8080808080808080 as! i64); w_i64_and(b); w_i64_eqz(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 0); w_local_get(b, 3); w_i32_add(b); w_local_set(b, 5);
+                for i in 8 { w_local_get(b, 4); w_local_get(b, 5); w_i32_load8_u(b, 8 + i); w_i32_store(b, i * 4); }
+                rx_step(b, 4, 32); rx_step(b, 3, 8); w_br(b, 2);
+            w_end(b);
+        w_end(b);
         w_local_get(b, 3); w_local_get(b, 2); w_i32_ge_u(b); w_br_if(b, 1);
         w_local_get(b, 0); w_local_get(b, 3); w_i32_add(b); w_i32_load8_u(b, 8); w_local_tee(b, 5);
         w_i32_const(b, 128); w_i32_lt_u(b);

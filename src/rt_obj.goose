@@ -2740,6 +2740,12 @@ fn w_write_argument(b: u8[>..]&, entry: i64, value: i64) {
     w_end(b);
 }
 
+// Multiply the word on the stack and fold its high half into the low one.
+fn w_mix_word(b: u8[>..]&, hash: i64) {
+    w_i64_const(b, -7046029254386353131); w_i64_mul(b); w_local_tee(b, hash);
+    w_local_get(b, hash); w_i64_const(b, 32); w_i64_shr_u(b); w_i64_xor(b); w_local_set(b, hash);
+}
+
 // Return the address of the matching bucket or the first empty bucket.
 // Entries remain in insertion order. A deleted entry stays in its probe
 // chain until growth, with the flag checked by lookup.
@@ -2752,15 +2758,22 @@ fn emit_rt_prop_bucket(wm: WasmModule&, rt: const RtPlan&) {
     w_local_get(b, 2); w_i32_const(b, 2); w_i32_mul(b); w_i32_const(b, 1); w_i32_sub(b); w_local_set(b, 2);
     w_has_tag_local(b, 1, TAG_STR);
     w_if(b, WT_VOID);
-        // FNV-1a on the same bytes compared by String equality.
-        w_local_get(b, 1); w_i32_wrap_i64(b); w_local_tee(b, 5); w_i32_load(b, 0); w_local_set(b, 7);
-        w_i32_const(b, -2128831035); w_local_set(b, 4);
+        // Hash whole words of the bytes compared by String equality. Strings
+        // are padded to a word, so only the last one needs a mask.
+        w_local_get(b, 1); w_i32_wrap_i64(b); w_local_tee(b, 5); w_i32_load(b, 0); w_local_tee(b, 7);
+        w_i64_extend_i32_u(b); w_local_set(b, 8);
         w_block(b, WT_VOID); w_loop(b, WT_VOID);
-            w_local_get(b, 6); w_local_get(b, 7); w_i32_ge_u(b); w_br_if(b, 1);
-            w_local_get(b, 4); w_local_get(b, 5); w_local_get(b, 6); w_i32_add(b); w_i32_load8_u(b, 8); w_i32_xor(b);
-            w_i32_const(b, 16777619); w_i32_mul(b); w_local_set(b, 4);
-            w_local_get(b, 6); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 6); w_br(b, 0);
+            w_local_get(b, 7); w_i32_const(b, 8); w_i32_lt_u(b); w_br_if(b, 1);
+            w_local_get(b, 8); w_local_get(b, 5); w_i64_load(b, 8); w_i64_xor(b); w_mix_word(b, 8);
+            big_step(b, 5, 8); big_step(b, 7, -8); w_br(b, 0);
         w_end(b); w_end(b);
+        w_local_get(b, 7);
+        w_if(b, WT_VOID);
+            w_local_get(b, 8); w_local_get(b, 5); w_i64_load(b, 8);
+            w_i64_const(b, -1); w_i32_const(b, 64); w_local_get(b, 7); w_i32_const(b, 3); w_i32_shl(b); w_i32_sub(b);
+            w_i64_extend_i32_u(b); w_i64_shr_u(b); w_i64_and(b); w_i64_xor(b); w_mix_word(b, 8);
+        w_end(b);
+        w_local_get(b, 8); w_i32_wrap_i64(b); w_local_set(b, 4);
     w_else(b);
         w_local_get(b, 1); w_i32_wrap_i64(b); w_local_set(b, 4);
     w_end(b);
@@ -2769,11 +2782,13 @@ fn emit_rt_prop_bucket(wm: WasmModule&, rt: const RtPlan&) {
         w_i32_const(b, 2); w_i32_shl(b); w_i32_add(b); w_local_tee(b, 6);
         w_i32_load(b, 0); w_local_tee(b, 7); w_i32_eqz(b);
         w_if(b, WT_VOID); w_local_get(b, 6); w_return(b); w_end(b);
+        w_local_get(b, 7); w_i64_load(b, 0); w_local_get(b, 1); w_i64_eq(b);
+        w_if(b, WT_VOID); w_local_get(b, 6); w_return(b); w_end(b);
         w_local_get(b, 7); w_i64_load(b, 0); w_local_get(b, 1); w_call(b, rt.fn_seq);
         w_if(b, WT_VOID); w_local_get(b, 6); w_return(b); w_end(b);
         w_local_get(b, 4); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, 4); w_br(b, 0);
     w_end(b); w_unreachable(b);
-    wm_set_func_body(wm, rt.fn_prop_bucket, 6, 0, 0, b[..]);
+    wm_set_func_body(wm, rt.fn_prop_bucket, 6, 1, 0, b[..]);
 }
 
 // Allocate the entries and, for indexed tables, two bucket pointers

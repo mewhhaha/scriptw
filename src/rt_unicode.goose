@@ -361,6 +361,14 @@ fn string_normalize(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_bi_case(b, BI_STR_LOCALE_COMPARE);
         string_receiver(b, wm, rt, m); w_bi_arg(b, 0); rx_string(b, wm, rt, m, 16);
         w_bi_arg(b, 1); w_local_set(b, 17); w_bi_arg(b, 2); w_local_set(b, 18);
+        w_local_get(b, 17); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
+        w_local_get(b, 18); w_i64_const(b, JS_UNDEF); w_i64_eq(b); w_i32_and(b);
+        w_if(b, WT_VOID);
+            // The default locale has no options of its own.
+            for k in 2 { w_local_get(b, 15 + k); w_i32_wrap_i64(b); }
+            w_i32_const(b, COLL_ACCENT | COLL_CASE); w_call(b, rt.fn_collator_cmp);
+            w_f64_convert_i32_s(b); w_call(b, rt.fn_box_f64); w_return(b);
+        w_end(b);
         w_builtin_pair(b, rt, BI_COLLATOR_CTOR, 17, 18, 5); w_i32_wrap_i64(b); w_i32_load(b, 24); w_local_set(b, 5);
         for k in 2 { w_local_get(b, 15 + k); w_i32_wrap_i64(b); }
         w_local_get(b, 5); w_i32_load(b, 56); w_call(b, rt.fn_collator_cmp);

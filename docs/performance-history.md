@@ -2,6 +2,23 @@
 
 These results, the older ones from [PR #57](https://github.com/mewhhaha/scriptw/pull/57), describe specific compiler revisions. Each section gives its own baseline and workload. Machine load and measurement methods vary across runs.
 
+## Regular expressions, dictionaries and sorting after `82269f139`
+
+Found by running a shop, a social site, a chat, a blog and page view analytics as workers in dd. Best of seven runs per operation in µs, on a shared four-core Linux x64 machine:
+
+| Operation | `82269f139` | This version |
+|---|---:|---:|
+| Sort 50 names with `localeCompare` | 1,277 | 33 |
+| Escape 780 characters of HTML with `replace` and a callback | 93 | 23 |
+| Three Markdown replacements with groups in 1,220 characters | 92 | 37 |
+| Parse 60 JSON dictionaries of 40 keys | 240 | 103 |
+| Find a browser in a user agent with `exec` | 1.2 | 0.8 |
+| Reject a user agent with `/bot\|crawl\|spider/i` | 1.7 | 1.4 |
+
+- `exec`, `test` and `replace` with an unchanged `RegExp` search and build their result without going through the observable steps of the specification. Legacy properties such as `RegExp.$1` are computed when a program reads them.
+- An object after a JSON dictionary starts with room and an index for as many keys as the last one had. The table of known keys has 1,024 places instead of 32, and property names are hashed a word at a time.
+- `localeCompare` without locales or options compares directly, and ASCII text needs no sort keys.
+
 ## `Date` and old data in large heaps after `97296febf`
 
 A program that uses `Date` now contains Intl or Temporal only when it can reach them. The compiler follows each date value and keeps both when one flows into code it cannot see through, or when a locale method is called. `print(new Date(0).toISOString())` shrinks from 1,872,598 to 155,567 bytes of Wasm and from 2,328,930 to 264,654 bytes as a native program. Its compile time falls from 166 to 52 ms and its run time from 0.36 to 0.24 ms.
