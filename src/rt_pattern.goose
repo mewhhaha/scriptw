@@ -27,6 +27,19 @@ const RX_DIGIT: i64 = -20;
 const RX_WORD: i64 = -22;
 const RX_SPACE: i64 = -24;
 const RX_NODE: i64 = 64;
+// The pattern header is followed by the first-scalar screen: its state at
+// +64 and one bit per ASCII scalar at +72. The nodes start after it.
+const RX_SCREEN: i64 = 64;
+const RX_SCREEN_BITS: i64 = 72;
+const RX_HEADER: i64 = 96;
+const RX_SCREEN_READY: i64 = 1;
+const RX_SCREEN_SET: i64 = 2;      // a match must start with a listed scalar
+const RX_SCREEN_WIDE: i64 = 4;     // non-ASCII scalars are listed as well
+const RX_SCREEN_START: i64 = 8;    // a match must start at index zero
+// A class node has no group fields. It keeps its ASCII members there,
+// filled in by the first match that reaches it.
+const RX_CLASS_READY: i64 = 20;
+const RX_CLASS_BITS: i64 = 40;
 const RX_BACKWARD: i64 = 256; // Internal direction bit, scoped like an inline modifier.
 const RX_MAX_INPUT_BYTES: i64 = 268435440;
 
@@ -81,6 +94,11 @@ fn emit_rx_units(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_i32_const(b, 4); w_i32_add(b); w_local_set(b, 4);
     w_block(b, WT_VOID); w_loop(b, WT_VOID);
         w_local_get(b, 3); w_local_get(b, 2); w_i32_ge_u(b); w_br_if(b, 1);
+        w_local_get(b, 0); w_local_get(b, 3); w_i32_add(b); w_i32_load8_u(b, 8); w_local_tee(b, 5);
+        w_i32_const(b, 128); w_i32_lt_u(b);
+        w_if(b, WT_VOID);
+            rx_store(b, 4, 0, 5); rx_step(b, 4, 4); rx_step(b, 3, 1); w_br(b, 1);
+        w_end(b);
         w_read_wtf8(b);
         w_local_get(b, 5); w_i32_const(b, 65536); w_i32_ge_u(b);
         w_if(b, WT_VOID);
@@ -118,6 +136,8 @@ fn emit_rx_slice(wm: WasmModule&, rt: const RtPlan&) {
     w_block(b, WT_VOID); w_loop(b, WT_VOID);
         w_local_get(b, 1); w_local_get(b, 2); w_i32_ge_u(b); w_br_if(b, 1);
         rx_at(b, 0, 1); w_i32_load(b, 4); w_local_set(b, 5); rx_step(b, 1, 1);
+        w_local_get(b, 5); w_i32_const(b, 128); w_i32_lt_u(b);
+        w_if(b, WT_VOID); w_local_get(b, 4); w_local_get(b, 5); w_i32_store8(b, 0); rx_step(b, 4, 1); w_br(b, 1); w_end(b);
         rx_eq(b, 5, -2); w_br_if(b, 0);
         rx_between(b, 5, 0xd800, 0xdbff); w_local_get(b, 1); w_local_get(b, 2); w_i32_lt_u(b); w_i32_and(b);
         w_if(b, WT_VOID);
@@ -701,7 +721,7 @@ fn emit_rx_compile(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     rx_compact_escapes(b);
     w_local_get(b, 2); w_i32_load(b, 0); w_i32_const(b, 4194304); w_i32_gt_u(b);
     w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "RegExp pattern too large"); w_end(b);
-    w_local_get(b, 2); w_i32_load(b, 0); w_i32_const(b, 4); w_i32_add(b);
+    w_local_get(b, 2); w_i32_load(b, 0); w_i32_const(b, 5); w_i32_add(b);
     w_i32_const(b, RX_NODE); w_i32_mul(b); w_call(b, rt.fn_alloc); w_local_set(b, 4);
     // Local 32 counts captures, including forward references. It
     // disambiguates decimal references from legacy octal escapes.
@@ -727,7 +747,7 @@ fn emit_rx_compile(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_end(b);
         rx_step(b, 11, 4); w_br(b, 0);
     w_end(b); w_end(b);
-    rx_add(b, 4, RX_NODE); w_local_set(b, 6); rx_store(b, 4, 8, 6); rx_store(b, 4, 16, 1);
+    rx_add(b, 4, RX_HEADER); w_local_set(b, 6); rx_store(b, 4, 8, 6); rx_store(b, 4, 16, 1);
     rx_init(b, 6, 0, RX_OPEN); rx_store(b, 6, 4, 6); rx_init(b, 6, 20, 16);
     rx_init(b, 6, 8, 1); rx_init(b, 6, 12, 1); rx_const(b, 7, 32);
     rx_add(b, 6, RX_NODE); w_local_set(b, 5);
@@ -1004,6 +1024,140 @@ fn emit_rx_atom(wm: WasmModule&, rt: const RtPlan&) {
     wm_set_func_body(wm, rt.fn_rx_atom, 8, 0, 0, b[..]);
 }
 
+// Test one bit of a 128-bit ASCII set. The scalar must be below 128.
+fn rx_bit(b: u8[>..]&, ptr: i64, off: i64, scalar: i64) {
+    w_local_get(b, ptr); w_local_get(b, scalar); w_i32_const(b, 3); w_i32_shr_u(b); w_i32_add(b); w_i32_load8_u(b, off);
+    w_local_get(b, scalar); w_i32_const(b, 7); w_i32_and(b); w_i32_shr_u(b); w_i32_const(b, 1); w_i32_and(b);
+}
+
+fn rx_set_bit(b: u8[>..]&, ptr: i64, off: i64, scalar: i64) {
+    w_local_get(b, ptr); w_local_get(b, scalar); w_i32_const(b, 3); w_i32_shr_u(b); w_i32_add(b);
+    w_local_get(b, ptr); w_local_get(b, scalar); w_i32_const(b, 3); w_i32_shr_u(b); w_i32_add(b); w_i32_load8_u(b, off);
+    w_i32_const(b, 1); w_local_get(b, scalar); w_i32_const(b, 7); w_i32_and(b); w_i32_shl(b); w_i32_or(b); w_i32_store8(b, off);
+}
+
+// Record which ASCII scalars a class node contains.
+fn emit_rx_members(wm: WasmModule&, rt: const RtPlan&) {
+    var b: u8[>..] = [];
+    // 0 node, 1 scalar, 2 flags
+    for k in 4 { rx_init(b, 0, RX_CLASS_BITS + 4 * k, 0); }
+    rx_load(b, 0, 28, 2);
+    w_loop(b, WT_VOID);
+        w_local_get(b, 0); w_local_get(b, 1); w_local_get(b, 2); w_call(b, rt.fn_rx_atom);
+        w_if(b, WT_VOID); rx_set_bit(b, 0, RX_CLASS_BITS, 1); w_end(b);
+        rx_step(b, 1, 1); rx_eq(b, 1, 128); w_i32_eqz(b); w_br_if(b, 0);
+    w_end(b);
+    rx_init(b, 0, RX_CLASS_READY, 1);
+    wm_set_func_body(wm, rt.fn_rx_members, 2, 0, 0, b[..]);
+}
+
+// Collect the scalars that can start a group, over all its branches. The
+// set may be too large but never too small, so assertions add nothing and
+// optional terms add to the terms after them. The result is false when a
+// branch can match without reading a scalar, or is not understood here.
+fn emit_rx_first(wm: WasmModule&, rt: const RtPlan&) {
+    var b: u8[>..] = [];
+    // 0 pattern, 1 branch, 2 depth, 3 node, 4 kind, 5 flags, 6 scalar, 7 operand
+    w_local_get(b, 2); w_i32_const(b, 32); w_i32_gt_u(b);
+    w_if(b, WT_VOID); w_i32_const(b, 0); w_return(b); w_end(b);
+    w_loop(b, WT_VOID); // branches
+        rx_load(b, 1, 56, 3);
+        w_block(b, WT_VOID); w_loop(b, WT_VOID); // terms
+            rx_load(b, 3, 0, 4); rx_load(b, 3, 28, 5);
+            w_block(b, WT_VOID); // skipped terms
+                rx_eq(b, 4, RX_OPEN);
+                w_if(b, WT_VOID);
+                    w_local_get(b, 3); w_i32_load(b, 40); w_br_if(b, 1);
+                    w_local_get(b, 0); w_local_get(b, 3); rx_add(b, 2, 1); w_call(b, rt.fn_rx_first);
+                    w_i32_eqz(b); w_if(b, WT_VOID); w_i32_const(b, 0); w_return(b); w_end(b);
+                w_else(b);
+                    rx_between(b, 4, RX_FINAL_LINE, RX_BUFFER_START); rx_between(b, 4, RX_NONBOUNDARY, RX_BOUNDARY); w_i32_or(b);
+                    rx_between(b, 4, RX_END, RX_BEGIN); w_i32_or(b); w_br_if(b, 1);
+                    rx_eq(b, 4, RX_REF); rx_between(b, 4, RX_ALT, RX_CLOSE); w_i32_or(b);
+                    w_local_get(b, 3); w_i32_load(b, 36); w_i32_or(b);
+                    w_if(b, WT_VOID); w_i32_const(b, 0); w_return(b); w_end(b);
+                    w_block(b, WT_VOID); // non-ASCII members
+                        w_block(b, WT_VOID);
+                            w_local_get(b, 5); w_i32_const(b, 2); w_i32_and(b); w_br_if(b, 0);
+                            w_local_get(b, 4); w_i32_const(b, 128); w_i32_lt_u(b); w_br_if(b, 1);
+                            rx_eq(b, 4, RX_CLASS); w_i32_eqz(b); w_br_if(b, 0);
+                            w_local_get(b, 3); w_i32_load(b, 60); w_br_if(b, 0);
+                            rx_load(b, 3, 56, 7);
+                            w_loop(b, WT_VOID);
+                                w_local_get(b, 7); w_i32_eqz(b); w_br_if(b, 2);
+                                w_local_get(b, 7); w_i32_load(b, 12); w_local_get(b, 7); w_i32_load(b, 16); w_i32_or(b);
+                                w_local_get(b, 7); w_i32_load(b, 20); w_i32_or(b); w_br_if(b, 1);
+                                rx_load(b, 7, 4, 6); w_local_get(b, 6); w_i32_const(b, 128); w_i32_lt_u(b);
+                                rx_eq(b, 6, RX_DIGIT); w_i32_or(b); rx_eq(b, 6, RX_WORD); w_i32_or(b); w_i32_eqz(b); w_br_if(b, 1);
+                                rx_load(b, 7, 8, 7); w_br(b, 0);
+                            w_end(b);
+                        w_end(b);
+                        w_local_get(b, 0); w_local_get(b, 0); w_i32_load(b, RX_SCREEN); w_i32_const(b, RX_SCREEN_WIDE); w_i32_or(b); w_i32_store(b, RX_SCREEN);
+                    w_end(b);
+                    rx_const(b, 6, 0);
+                    w_loop(b, WT_VOID);
+                        w_local_get(b, 3); w_local_get(b, 6); w_local_get(b, 5); w_call(b, rt.fn_rx_atom);
+                        w_if(b, WT_VOID); rx_set_bit(b, 0, RX_SCREEN_BITS, 6); w_end(b);
+                        rx_step(b, 6, 1); rx_eq(b, 6, 128); w_i32_eqz(b); w_br_if(b, 0);
+                    w_end(b);
+                w_end(b);
+                w_local_get(b, 3); w_i32_load(b, 8); w_br_if(b, 2);
+            w_end(b);
+            rx_load(b, 3, 4, 3); w_br(b, 0);
+        w_end(b); w_end(b);
+        rx_load(b, 1, 24, 1); w_local_get(b, 1); w_br_if(b, 0);
+    w_end(b);
+    w_i32_const(b, 1);
+    wm_set_func_body(wm, rt.fn_rx_first, 5, 0, 0, b[..]);
+}
+
+// Leave the state of the first-scalar screen of a pattern in dst. It is
+// computed by the first match, because most patterns of a program that
+// starts up are never used.
+fn rx_screen(b: u8[>..]&, rt: const RtPlan&, pattern: i64, dst: i64, tmp: i64) {
+    rx_load(b, pattern, RX_SCREEN, dst);
+    w_local_get(b, dst); w_i32_eqz(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, pattern);
+        w_local_get(b, pattern); w_local_get(b, pattern); w_i32_load(b, 8); w_i32_const(b, 0); w_call(b, rt.fn_rx_first);
+        w_i32_const(b, 1); w_i32_shl(b); // RX_SCREEN_SET
+        w_local_get(b, pattern); w_i32_load(b, RX_SCREEN); w_i32_or(b); w_i32_const(b, RX_SCREEN_READY); w_i32_or(b);
+        // Every branch starts with an assertion for the start of the input.
+        w_i32_const(b, RX_SCREEN_START);
+        rx_load(b, pattern, 8, dst);
+        w_loop(b, WT_VOID);
+            rx_load(b, dst, 56, tmp); rx_peek(b, tmp, 0, RX_BEGIN);
+            w_local_get(b, tmp); w_i32_load(b, 28); w_i32_const(b, 4); w_i32_and(b); w_i32_eqz(b); w_i32_and(b);
+            w_if(b, WT_VOID);
+                rx_load(b, dst, 24, dst); w_local_get(b, dst); w_br_if(b, 1);
+                rx_const(b, tmp, 0);
+            w_end(b);
+        w_end(b);
+        w_i32_const(b, 0); w_local_get(b, tmp); w_i32_eqz(b); w_select(b);
+        w_i32_or(b); w_i32_store(b, RX_SCREEN);
+        rx_load(b, pattern, RX_SCREEN, dst);
+    w_end(b);
+}
+
+// Whether the term in `node` must read a scalar and cannot read this one.
+// A saved choice that resumes there would fail at once.
+fn rx_blocked(b: u8[>..]&, node: i64, scalar: i64, kind: i64) {
+    rx_load(b, node, 0, kind);
+    w_local_get(b, node); w_i32_load(b, 8); w_i32_eqz(b);
+    w_local_get(b, node); w_i32_load(b, 28); w_i32_const(b, 2 | RX_BACKWARD); w_i32_and(b); w_i32_or(b);
+    w_if(b, WT_I32); w_i32_const(b, 0);
+    w_else(b);
+        w_local_get(b, kind); w_i32_const(b, 0); w_i32_ge_s(b);
+        w_if(b, WT_I32); w_local_get(b, kind); w_local_get(b, scalar); w_i32_ne(b);
+        w_else(b);
+            rx_eq(b, kind, RX_CLASS); w_local_get(b, scalar); w_i32_const(b, 128); w_i32_lt_u(b); w_i32_and(b);
+            w_if(b, WT_I32);
+                w_local_get(b, node); w_i32_load(b, RX_CLASS_READY); rx_bit(b, node, RX_CLASS_BITS, scalar); w_i32_gt_u(b);
+            w_else(b); w_i32_const(b, 0); w_end(b);
+        w_end(b);
+    w_end(b);
+}
+
 // The matcher invokes no JS while choices are live. Each choice snapshots
 // one fixed-size state record in the existing bump allocator. Popping it
 // restores captures and releases that record, including abandoned paths.
@@ -1011,7 +1165,8 @@ fn emit_rx_atom(wm: WasmModule&, rt: const RtPlan&) {
 // then 16 bytes per group (start, end, outer repeats, assertion mark).
 // Locals: 0 pattern, 1 input, 2 start, 3 state, 4 size, 5 node, 6 pos,
 // 7 count, 8 resume mode, 9 kind, 10 flags, 11 slot, 12 temporary,
-// 13 choice, 14..19 scratch, 20 choice base, 21 length, 22 step budget.
+// 13 choice, 14..19 scratch, 20 choice base, 21 length, 22 step budget,
+// 32 first-scalar screen, 33 scratch.
 fn rx_save(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, mode: i64) {
     w_global_get(b, rt.g_heap_ptr); w_local_get(b, 20); w_i32_sub(b);
     w_i32_const(b, 67108864); w_i32_ge_u(b);
@@ -1166,8 +1321,24 @@ fn emit_rx_run(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_if(b, WT_VOID); rx_step(b, 2, -1); w_end(b);
     w_end(b);
     rx_const(b, 22, 20000000);
+    rx_screen(b, rt, 0, 32, 12);
     w_block(b, WT_VOID); w_loop(b, WT_VOID); // search positions
         w_local_get(b, 2); w_local_get(b, 21); w_i32_gt_u(b); w_br_if(b, 1);
+        w_local_get(b, 32); w_i32_const(b, RX_SCREEN_START); w_i32_and(b); w_i32_const(b, 0); w_local_get(b, 2); w_select(b); w_br_if(b, 1);
+        w_local_get(b, 32); w_i32_const(b, RX_SCREEN_SET); w_i32_and(b);
+        w_if(b, WT_VOID);
+            w_loop(b, WT_VOID);
+                w_local_get(b, 2); w_local_get(b, 21); w_i32_ge_u(b); w_br_if(b, 3);
+                rx_at(b, 1, 2); w_i32_load(b, 4); w_local_tee(b, 14); w_i32_const(b, 128); w_i32_lt_u(b);
+                w_if(b, WT_I32); rx_bit(b, 0, RX_SCREEN_BITS, 14);
+                w_else(b); w_local_get(b, 32); w_i32_const(b, RX_SCREEN_WIDE); w_i32_and(b); w_end(b);
+                w_i32_eqz(b);
+                w_if(b, WT_VOID);
+                    w_local_get(b, 23); w_i32_const(b, 128); w_i32_and(b); w_br_if(b, 4);
+                    rx_step(b, 2, 1); w_br(b, 1);
+                w_end(b);
+            w_end(b);
+        w_end(b);
         rx_at(b, 1, 2); w_i32_load(b, 4); w_i32_const(b, -2); w_i32_eq(b);
         w_if(b, WT_VOID); rx_step(b, 2, 1); w_br(b, 1); w_end(b);
         rx_load(b, 0, 8, 5); w_local_get(b, 2); w_local_set(b, 6);
@@ -1207,19 +1378,23 @@ fn emit_rx_run(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 w_local_get(b, 7); w_local_get(b, 5); w_i32_load(b, 8); w_i32_ge_u(b);
                 w_local_get(b, 8); w_i32_eqz(b); w_i32_and(b);
                 w_if(b, WT_VOID);
+                    w_block(b, WT_VOID); // the next term cannot match here
+                    rx_load(b, 5, 4, 12);
+                    rx_at(b, 1, 6); w_i32_load(b, 4); w_local_set(b, 14);
+                    rx_blocked(b, 12, 14, 33); w_br_if(b, 0);
                     w_local_get(b, 5); w_i32_load(b, 16);
-                    w_if(b, WT_VOID); rx_save(b, wm, rt, m, 1); rx_next(b); w_br(b, 2); w_end(b);
+                    w_if(b, WT_VOID); rx_save(b, wm, rt, m, 1); rx_next(b); w_br(b, 3); w_end(b);
                     // A consuming scalar followed by an absolute end
                     // assertion has exactly one viable stopping position.
                     // Avoid copying every capture for every input point.
-                    rx_load(b, 5, 4, 12);
                     rx_peek(b, 12, 0, RX_END);
                     w_local_get(b, 12); w_i32_load(b, 28); w_i32_const(b, 4); w_i32_and(b); w_i32_eqz(b); w_i32_and(b);
                     rx_eq(b, 9, RX_OPEN); rx_eq(b, 9, RX_REF); w_i32_or(b); w_i32_eqz(b); w_i32_and(b);
                     w_if(b, WT_VOID);
                         w_local_get(b, 6); w_local_get(b, 21); w_i32_eq(b);
-                        w_if(b, WT_VOID); rx_next(b); w_br(b, 3); w_end(b);
+                        w_if(b, WT_VOID); rx_next(b); w_br(b, 4); w_end(b);
                     w_else(b); rx_save(b, wm, rt, m, 0); w_end(b);
+                    w_end(b);
                 w_end(b);
                 rx_const(b, 8, 0);
                 rx_eq(b, 9, RX_OPEN);
@@ -1293,7 +1468,16 @@ fn emit_rx_run(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                         w_i32_eqz(b); w_br_if(b, 3); rx_step(b, 7, 1); w_br(b, 2);
                     w_end(b);
                     w_local_get(b, 6); w_local_get(b, 21); w_i32_ge_u(b); w_br_if(b, 2);
-                    w_local_get(b, 5); w_local_get(b, 14); w_local_get(b, 10); w_call(b, rt.fn_rx_atom);
+                    w_local_get(b, 9); w_i32_const(b, 0); w_i32_ge_s(b); w_local_get(b, 10); w_i32_const(b, 2); w_i32_and(b); w_i32_eqz(b); w_i32_and(b);
+                    w_if(b, WT_I32); w_local_get(b, 9); w_local_get(b, 14); w_i32_eq(b);
+                    w_else(b);
+                        rx_eq(b, 9, RX_CLASS); w_local_get(b, 14); w_i32_const(b, 128); w_i32_lt_u(b); w_i32_and(b);
+                        w_if(b, WT_I32);
+                            w_local_get(b, 5); w_i32_load(b, RX_CLASS_READY); w_i32_eqz(b);
+                            w_if(b, WT_VOID); w_local_get(b, 5); w_call(b, rt.fn_rx_members); w_end(b);
+                            rx_bit(b, 5, RX_CLASS_BITS, 14);
+                        w_else(b); w_local_get(b, 5); w_local_get(b, 14); w_local_get(b, 10); w_call(b, rt.fn_rx_atom); w_end(b);
+                    w_end(b);
                     w_if(b, WT_I32);
                         rx_add(b, 6, 1); w_local_get(b, 14); w_i32_const(b, 65536); w_i32_ge_u(b); w_i32_add(b);
                     w_else(b); w_i32_const(b, 0); w_end(b);
@@ -1317,7 +1501,7 @@ fn emit_rx_run(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         rx_step(b, 2, 1); w_br(b, 0);
     w_end(b); w_end(b);
     w_i32_const(b, 0);
-    wm_set_func_body(wm, rt.fn_rx_run, 29, 0, 0, b[..]);
+    wm_set_func_body(wm, rt.fn_rx_run, 31, 0, 0, b[..]);
 }
 
 // A property table starts with a range count, followed by unsigned LEB

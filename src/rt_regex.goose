@@ -154,6 +154,31 @@ fn rx_captures(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, indices: bo
     rx_field(b, wm, rt, m, dst, "groups", 17);
 }
 
+// Look for a byte that can start a match. Without one the input needs no
+// UTF-16 view. Leaves the enclosing block two levels up on a miss.
+fn rx_reject(b: u8[>..]&, rt: const RtPlan&) {
+    // 3 pattern, 7 index, 8 screen, 9 cursor, 10 end, 11 byte, 14 string
+    rx_screen(b, rt, 3, 8, 9);
+    w_local_get(b, 14); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 0); w_local_set(b, 10);
+    w_local_get(b, 8); w_i32_const(b, RX_SCREEN_START); w_i32_and(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 7); w_br_if(b, 2);
+        w_local_get(b, 10); w_i32_eqz(b); w_i32_eqz(b); w_local_set(b, 10);
+    w_end(b);
+    w_local_get(b, 8); w_i32_const(b, RX_SCREEN_SET); w_i32_and(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 10); w_local_get(b, 9); w_i32_add(b); w_local_set(b, 10);
+        w_block(b, WT_VOID); w_loop(b, WT_VOID);
+            w_local_get(b, 9); w_local_get(b, 10); w_i32_ge_u(b); w_br_if(b, 4);
+            w_local_get(b, 9); w_i32_load8_u(b, 8); w_local_tee(b, 11); w_i32_const(b, 128); w_i32_lt_u(b);
+            w_if(b, WT_I32); rx_bit(b, 3, RX_SCREEN_BITS, 11);
+            w_else(b); w_local_get(b, 8); w_i32_const(b, RX_SCREEN_WIDE); w_i32_and(b); w_end(b);
+            w_br_if(b, 1);
+            rx_step(b, 9, 1); w_br(b, 0);
+        w_end(b); w_end(b);
+    w_end(b);
+}
+
 fn emit_rt_regex_exec(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
     // 0 receiver, 1 argument, 2 object, 3 pattern, 4 input, 5 state,
@@ -179,6 +204,7 @@ fn emit_rt_regex_exec(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 w_local_get(b, 14); w_i32_wrap_i64(b); rx_add(b, 3, 48); w_i32_const(b, 0);
                 w_call(b, rt.fn_str_index_of); w_i32_const(b, -1); w_i32_eq(b); w_br_if(b, 2);
             w_end(b);
+            rx_reject(b, rt);
             w_local_get(b, 14); w_i32_wrap_i64(b); w_local_get(b, 6); w_i32_const(b, 96); w_i32_and(b);
             w_call(b, rt.fn_rx_units); w_local_set(b, 4); rx_store(b, 2, 52, 4);
             w_local_get(b, 2); w_local_get(b, 14); w_i32_wrap_i64(b); w_i32_store(b, 48);

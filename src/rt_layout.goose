@@ -1551,6 +1551,8 @@ root struct RtPlan {
     fn_rx_case: i64 = -1,
     fn_rx_set: i64 = -1,
     fn_rx_atom: i64 = -1,
+    fn_rx_members: i64 = -1,
+    fn_rx_first: i64 = -1,
     fn_rx_run: i64 = -1,
     fn_rx_member: i64 = -1,
     fn_rx_property: i64 = -1,

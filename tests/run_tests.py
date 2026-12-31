@@ -6501,6 +6501,37 @@ print("a𐐷b".replace(/(?:)/gu, "-"));
         False,
     ),
     (
+        "regexp_first_scalar",
+        r"""
+// A search skips every position that cannot start a match. The set of first
+// scalars must never leave out one that can.
+const inputs = ["", "a", "b", "A", "-", "\n", "xa", "ab", "aab", "ba\nab", "Kelvin \u212a", "\u017f", "\u00e9a", "\u00e9", "\u2028a", "\ud83d\ude00a", "\ud83d", "a\ude00", "12-34", " \t\u00a0x", "straße", "ÉA"];
+const patterns = [
+  /a/, /a/i, /a/iu, /k/i, /k/iu, /s/iu, /[a-c]+/, /[^a]/, /[^a]/u, /[^\n]/, /./, /./s, /./u, /\s/, /\S/, /\d+/, /\D/, /\w/iu, /\W/iu, /[\w-]+/,
+  /a*/, /a*b/, /a?b?/, /a*?b/, /(?:a|b)/, /(?:|b)/, /(a|)b/, /(a)?\1b/, /\1(a)/, /a|^b/, /^a|^b/, /^a/m, /^a|b/, /^/, /$/, /$/m, /\ba/, /\Ba/, /(?=a)/, /(?=a)./, /(?!a)./, /(?<=a)b/, /(?<!a)b/, /(?:^a)+/, /(?:^)a/,
+  /[é]/, /é|a/, /[^\x00-\x7f]/, /\ud83d/, /\ude00/, /\ude00/u, /😀/u, /[😀a]/u, /[^😀]/u, /\u{1f600}|b/u, /\p{L}/u, /[\p{L}--[a-z]]/v, /(?i:A)b/, /(?-i:a)b/i, /(?:a{0}b)/, /(?:a{0,2}b)/, /[]/, /[^]/, /(?:[]|a)/, /ß/i, /É/i, /É/iu, /(?:(?:a)|(?:b(?:c|)))/, /[a-c]*c?a/, /\w+\d/, /[^b]*b$/, /(\w+)\s*\n?a/,
+];
+let row = 0;
+for (const pattern of patterns) for (const flags of ["", "g", "y"]) {
+  const regex = new RegExp(pattern, pattern.flags + flags);
+  const found = inputs.map(input => {
+    const out = [];
+    for (const start of [0, 1, 2]) {
+      regex.lastIndex = start;
+      const match = regex.exec(input);
+      out.push(match ? match.index + ":" + JSON.stringify([...match]) + regex.lastIndex : "-" + regex.lastIndex);
+    }
+    return out.join(" ") + " " + input.search(regex) + JSON.stringify(input.split(regex));
+  });
+  print(row++, String(regex), found.join("|"));
+}
+// The members of a class are collected once and used by later matches.
+const words = /[a-z]+(?:-[a-z]+)*/g;
+for (const text of ["one-two three", "ONE", "éone-twoé", "x".repeat(300) + "-y"]) print((text.match(words) ?? []).join("/").length);
+""",
+        False,
+    ),
+    (
         "numeric_byte_view_access",
         """
 for (const T of [Uint8Array, Uint8ClampedArray, Int8Array]) {
