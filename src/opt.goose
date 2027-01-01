@@ -1310,6 +1310,7 @@ fn opt_expr_depth(op: IrOp, depth: i64) -> i64 {
     if depth < 1 { return -1; }
     if c == IR_DUP { return depth + 1; }
     if c == IR_POP || c == IR_SB_PUSH_VAL { return depth - 1; }
+    if c == IR_LEAD { return depth + 1; }
     if c == IR_CHECK_TDZ || c == IR_PROP_GET || c == IR_LOCAL_TEE ||
        (c >= IR_NEG && c <= IR_DEC_VAL) { return depth; }
     if depth >= 2 && ((c >= IR_ADD && c <= IR_INSTANCEOF) || c == IR_ELEM_GET ||
@@ -1896,6 +1897,10 @@ fn opt_inline_body(ir: const IrModule&, fid: i64) -> InlineBody {
                   c == IR_GLOBAL_GET || c == IR_CALL_DIRECT || c == IR_CALL && op.c <= 1 || c == IR_IN || c == IR_INSTANCEOF {
             if c == IR_CALL_DIRECT && op.b == fid { return r; }
             frame = true;
+        } else if c == IR_SB_INIT || c == IR_SB_PUSH_STR || c == IR_SB_FINISH || c == IR_SB_PUSH_VAL && op.b <= 1 && op.c == 0 {
+            // Converts objects, which may throw.
+            if c == IR_SB_PUSH_VAL { frame = true; }
+            if written & (1 << op.a) != 0 && c == IR_SB_INIT { return r; }
         } else if c != IR_UNDEF && c != IR_NULL && c != IR_NUM && c != IR_STR && c != IR_BOOL &&
                   c != IR_POP && c != IR_DUP && !(c == IR_ADD && op.a == 0) && !(c >= IR_SUB && c <= IR_GE) &&
                   !(c >= IR_NEG && c <= IR_DEC_VAL) && c != IR_BR && c != IR_BR_IF && c != IR_INTRINSIC {
@@ -1999,7 +2004,7 @@ fn opt_inline_direct(ir: IrModule&, calls: const DirectCallSite[:]) {
                 if c == IR_NOP { continue; }
                 if c == IR_BLOCK || c == IR_IF || c == IR_IF_VAL { depth += 1; }
                 else if c == IR_END { depth -= 1; }
-                else if c == IR_LOCAL_GET { o.a = map[o.a]; }
+                else if c == IR_LOCAL_GET || c == IR_SB_INIT || c == IR_SB_PUSH_STR || c == IR_SB_PUSH_VAL || c == IR_SB_FINISH { o.a = map[o.a]; }
                 else if c == IR_LOCAL_SET || c == IR_LOCAL_TEE {
                     if c == IR_LOCAL_SET && map[o.a] >= args { continue; }
                     o.a = map[o.a];
@@ -2045,6 +2050,133 @@ fn opt_inline_params(ir: const IrModule&, tf: IrFunc, end: i64, args: i64, map: 
             }
         }
         if writes == 1 && from >= 0 { map[s] = args + from; }
+    }
+}
+
+// Could the operation read this local? Writes alone don't count.
+fn opt_names_local(op: IrOp, local: i64) -> bool {
+    let c = op.code;
+    if c == IR_LOCAL_SET || c == IR_LOCAL_TEE && op.b == 0 || c == IR_NUM || c == IR_STR || c == IR_NOP || c == IR_BR || c == IR_BR_IF ||
+       c == IR_BLOCK || c == IR_LOOP || c == IR_IF || c == IR_IF_VAL || c == IR_ELSE || c == IR_END || c == IR_PROP_GET || c == IR_PROP_SET ||
+       c == IR_CALL || c == IR_INTRINSIC || c == IR_ELEM_GET || c == IR_ELEM_SET || c == IR_UPVAL_GET || c == IR_UPVAL_SET ||
+       c == IR_ADD && op.b == 0 { return false; }
+    return op.a == local || op.b == local || op.c == local || op.c == local + 1;
+}
+
+// `text = row(text, x)` and the accumulator of `reduce` copy the text into
+// the parameter of a function that stands in place of its call. Where that
+// only adds to it, add to the variable itself, which then grows in place.
+struct GrownLocal {
+    first: i64 = -1,   // the read of the variable
+    copy: i64 = -1,    // the write of the parameter
+    read: i64 = -1,    // its read as the left operand
+    lead: bool = false,
+    add: i64 = -1,     // the last addition
+    last: i64 = -1,    // the write of the variable
+}
+
+fn opt_grown_local(ir: const IrModule&, f: IrFunc, at: i64) -> GrownLocal {
+    let start = f.ops_start;
+    let text = ir.ops[start + at].a;
+    var r = GrownLocal { first: at };
+    var above = 0;
+    var param: i64 = -1;
+    var pieces = 0;
+    var words = false;
+    var i = at;
+    while i + 1 < f.ops_len && i < at + 96 {
+        i += 1;
+        let op = ir.ops[start + i];
+        let c = op.code;
+        if c == IR_NOP || c == IR_FRAME { continue; }
+        if (c == IR_LOCAL_SET || c == IR_LOCAL_TEE) && op.b != 0 { return GrownLocal {}; }
+        if c == IR_LOCAL_TEE && (op.a == text || op.a == param) { return GrownLocal {}; }
+        if c == IR_LOCAL_SET {
+            if r.copy < 0 && above == 0 {
+                if op.a == text { return GrownLocal {}; }
+                param = op.a; r.copy = i;
+                continue;
+            }
+            if r.read >= 0 && above == 0 {
+                if op.a != text || pieces == 0 { return GrownLocal {}; }
+                r.last = i;
+                break;
+            }
+            if op.a == text || op.a == param || above < 1 { return GrownLocal {}; }
+            above -= 1;
+            continue;
+        }
+        if r.copy >= 0 && r.read < 0 && above == 0 && c == IR_LOCAL_GET && op.a == param && op.b == 0 {
+            r.read = i;
+            // A text that is put together from its first part on.
+            var n = i + 1;
+            while n < f.ops_len && ir.ops[start + n].code == IR_NOP { n += 1; }
+            if n < f.ops_len && ir.ops[start + n].code == IR_SB_PUSH_VAL {
+                let sb = ir.ops[start + n];
+                if sb.b != 1 { return GrownLocal {}; }
+                r.lead = true;
+                pieces = 1;
+                i = n;
+                while i + 1 < f.ops_len {
+                    i += 1;
+                    let o = ir.ops[start + i];
+                    if o.code == IR_SB_FINISH && o.a == sb.a && above == 0 { break; }
+                    if o.code == IR_NOP { continue; }
+                    if o.code == IR_LOCAL_TEE && (o.b != 0 || o.a == text || o.a == param) || o.code == IR_LOCAL_SET { return GrownLocal {}; }
+                    above = opt_expr_depth(o, above);
+                    if above < 0 { return GrownLocal {}; }
+                }
+            }
+            continue;
+        }
+        if r.read >= 0 && above == 1 && c == IR_ADD && op.a == 0 && op.b == 0 { pieces += 1; above = 0; r.add = i; continue; }
+        if c == IR_STR || c == IR_SB_FINISH { words = true; }
+        above = opt_expr_depth(op, above);
+        if above < 0 { return GrownLocal {}; }
+    }
+    if r.last < 0 || pieces > 1 && !words { return GrownLocal {}; }
+    if pieces > 1 { r.lead = true; }
+    for k in f.ops_len {
+        let op = ir.ops[start + k];
+        if k > at && k <= r.last { continue; }
+        if op.code == IR_LOCAL_GET && op.a == param || opt_names_local(op, param) { return GrownLocal {}; }
+    }
+    // Other reads of the parameter become reads of the variable.
+    for k in r.last - at {
+        let op = ir.ops[start + at + 1 + k];
+        if op.code != IR_LOCAL_GET && opt_names_local(op, param) || op.code == IR_LOCAL_GET && op.a == param && op.b != 0 { return GrownLocal {}; }
+    }
+    return r;
+}
+
+fn opt_grown_locals(ir: IrModule&) {
+    var ops: IrOp[>..] = [];
+    for f in ir.funcs {
+        if (f.flags & (FN_ASYNC | FN_GEN | FN_EVAL | FN_SCRIPT_SOURCE)) != 0 { continue; }
+        var next: i64 = 0;
+        for i in f.ops_len {
+            if i < next || ir.ops[f.ops_start + i].code != IR_LOCAL_GET || ir.ops[f.ops_start + i].b != 0 { continue; }
+            let g = opt_grown_local(ir, f, i);
+            if g.last < 0 { continue; }
+            next = g.last + 1;
+            ir.needs |= NEED_LOCAL_APPEND;
+            // The copy makes room for the two operations to come.
+            let param = ir.ops[f.ops_start + g.copy].a;
+            let text = ir.ops[f.ops_start + g.first].a;
+            ops.clear();
+            for k in next - i {
+                let at = i + k;
+                var op = ir.ops[f.ops_start + at];
+                if at == g.first || at == g.copy { continue; }
+                if op.code == IR_LOCAL_GET && op.a == param { op.a = text; }
+                if at == g.read { op.b = 1; }
+                if at == g.last { op.b = 1; ops.push(if g.lead { IrOp { code: IR_ADD, a: text + 1 } } else { IrOp {} }); }
+                if at == g.add && !g.lead { op.a = text + 1; }
+                ops.push(op);
+                if at == g.read { ops.push(if g.lead { IrOp { code: IR_LEAD } } else { IrOp {} }); }
+            }
+            for k in ops.len { ir.ops[f.ops_start + i + k] = ops[k]; }
+        }
     }
 }
 
@@ -21188,6 +21320,12 @@ fn opt_scalarize_local_arr(m: const Model&, ir: IrModule&) {
     }
 }
 
+// Negate the value on the stack, of which only the truth matters.
+fn opt_push_not(ops: IrOp[>..]&, start: i64) {
+    if ops.len > start && ops[ops.len - 1].code == IR_NOT { ops.pop(); }
+    else { ops.push(IrOp { code: IR_NOT }); }
+}
+
 fn opt_bool_shortcircuit(ir: IrModule&) {
     var new_ops: IrOp[>..] = [];
     var new_starts: i64[>..] = [];
@@ -21232,9 +21370,12 @@ fn opt_bool_shortcircuit(ir: IrModule&) {
                     let if_pos = p + 2;
                     let else_pos = opt_find_else(ir, if_pos, fend);
                     let end_pos = opt_skip_block(ir, if_pos, fend); // one past IR_END
+                    // `!(A && B)` asks for `!A || !B`, and the other way around.
+                    let negated = end_pos + 1 < fend && ir.ops[end_pos].code == IR_NOT && ir.ops[end_pos + 1].code == IR_TO_BOOL;
+                    let tested = negated || end_pos < fend && ir.ops[end_pos].code == IR_TO_BOOL;
                     // Verify `t_loc` is only read inside its single short-circuit arm and never observed after `end_pos` (even across cloned sibling branches).
                     var t_ok = lreads[t_loc] == 1 && lwrites[t_loc] == 1;
-                    if !t_ok && else_pos > if_pos + 1 && end_pos > else_pos + 1 && end_pos < fend && ir.ops[end_pos].code == IR_TO_BOOL {
+                    if !t_ok && else_pos > if_pos + 1 && end_pos > else_pos + 1 && tested {
                         t_ok = true;
                         var in_reads: i64 = 0;
                         var k = if_pos + 1;
@@ -21261,31 +21402,23 @@ fn opt_bool_shortcircuit(ir: IrModule&) {
                             if after_reads > 0 { t_ok = false; }
                         }
                     }
-                    if t_ok && else_pos > if_pos + 1 && end_pos > else_pos + 1 && end_pos < fend && ir.ops[end_pos].code == IR_TO_BOOL {
-                        // Case 1: `A || B`: then is `local.get T`, else is `<B>`.
-                        if else_pos == if_pos + 2 && ir.ops[if_pos + 1].code == IR_LOCAL_GET && ir.ops[if_pos + 1].a == t_loc {
+                    if t_ok && else_pos > if_pos + 1 && end_pos > else_pos + 1 && tested {
+                        // `A || B` keeps A in its first arm, `A && B` in its second.
+                        let either = else_pos == if_pos + 2 && ir.ops[if_pos + 1].code == IR_LOCAL_GET && ir.ops[if_pos + 1].a == t_loc;
+                        let both = !either && end_pos == else_pos + 3 && ir.ops[else_pos + 1].code == IR_LOCAL_GET && ir.ops[else_pos + 1].a == t_loc;
+                        if either || both {
+                            if negated { opt_push_not(new_ops, out_start); }
                             new_ops.push(IrOp { code: IR_TO_BOOL });
                             new_ops.push(IrOp { code: IR_IF_VAL, a: 1 });
-                            new_ops.push(IrOp { code: IR_BOOL, a: 1, b: 1 });
-                            new_ops.push(IrOp { code: IR_ELSE });
-                            var k = else_pos + 1;
-                            while k < end_pos - 1 { new_ops.push(ir.ops[k]); k += 1; }
+                            if either != negated { new_ops.push(IrOp { code: IR_BOOL, a: 1, b: 1 }); new_ops.push(IrOp { code: IR_ELSE }); }
+                            var k = if either { else_pos + 1 } else { if_pos + 1 };
+                            let last = if either { end_pos - 1 } else { else_pos };
+                            while k < last { new_ops.push(ir.ops[k]); k += 1; }
+                            if negated { opt_push_not(new_ops, out_start); }
                             new_ops.push(IrOp { code: IR_TO_BOOL });
+                            if either == negated { new_ops.push(IrOp { code: IR_ELSE }); new_ops.push(IrOp { code: IR_BOOL, a: 0, b: 1 }); }
                             new_ops.push(IrOp { code: IR_END });
-                            p = end_pos + 1; // consumed trailing `to_bool`
-                            done = true;
-                            any_changed = true;
-                        } else if end_pos == else_pos + 3 && ir.ops[else_pos + 1].code == IR_LOCAL_GET && ir.ops[else_pos + 1].a == t_loc {
-                            // Case 2: `A && B`: then is `<B>`, else is `local.get T`.
-                            new_ops.push(IrOp { code: IR_TO_BOOL });
-                            new_ops.push(IrOp { code: IR_IF_VAL, a: 1 });
-                            var k = if_pos + 1;
-                            while k < else_pos { new_ops.push(ir.ops[k]); k += 1; }
-                            new_ops.push(IrOp { code: IR_TO_BOOL });
-                            new_ops.push(IrOp { code: IR_ELSE });
-                            new_ops.push(IrOp { code: IR_BOOL, a: 0, b: 1 });
-                            new_ops.push(IrOp { code: IR_END });
-                            p = end_pos + 1; // consumed trailing `to_bool`
+                            p = end_pos + (if negated { 2 } else { 1 });
                             done = true;
                             any_changed = true;
                         }
@@ -32802,7 +32935,8 @@ fn opt_left_reads(ir: const IrModule&, f: IrFunc, reads: i64[>..]&) {
         let pos = f.ops_start+j;
         let op = ir.ops[pos];
         let c = op.code;
-        if c == IR_NOP || c == IR_CHECK_TDZ { continue; }
+        // A text stays the same text in `${text}`.
+        if c == IR_NOP || c == IR_CHECK_TDZ || c == IR_TO_STR { continue; }
         if c == IR_ADD && op.a == 0 && stack.len >= 2 {
             stack.pop();
             reads[j] = stack[stack.len-1];
@@ -32829,7 +32963,10 @@ fn opt_left_reads(ir: const IrModule&, f: IrFunc, reads: i64[>..]&) {
             if c == IR_END { marks.pop(); }
             continue;
         }
-        if (c == IR_CELL_SET || c == IR_UPVAL_SET || c == IR_LOCAL_SET || c == IR_BR_IF) && stack.len > 0 { stack.pop(); continue; }
+        // A text that is put together on the side, as in `text += x + ","`.
+        if c == IR_SB_INIT || c == IR_SB_PUSH_STR || c == IR_TMP_MARK || c == IR_TMP_REWIND { continue; }
+        if c == IR_LEAD { stack.push(-1); continue; }
+        if (c == IR_CELL_SET || c == IR_UPVAL_SET || c == IR_LOCAL_SET || c == IR_BR_IF || c == IR_POP || c == IR_SB_PUSH_VAL) && stack.len > 0 { stack.pop(); continue; }
         if c == IR_PROP_SET && op.c <= 0 && stack.len >= 2 { stack.pop(); stack[stack.len-1] = -1; continue; }
         let depth = opt_expr_depth(op, stack.len);
         if depth < 0 || c == IR_BR {
@@ -33198,6 +33335,7 @@ fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool, test_host: bool) {
         }
     }
     opt_strip_tdz(ir);
+    opt_grown_locals(ir);
     // Re-index every IR_LOOP with `op.c > 0` uniquely (preserving source span `start`/`end`) and
     // compute `NumberLoop` plans strictly AFTER all passes that rebuild `ir.ops`!
     var old_nloops: NumberLoop[>..] = [];

@@ -53,7 +53,8 @@ fn buffer_require_unshared(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&)
     w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected ArrayBuffer"); w_end(b);
 }
 
-fn buffer_detach(b: u8[>..]&) {
+fn buffer_detach(b: u8[>..]&, rt: const RtPlan&) {
+    w_global_get(b, rt.g_detached); w_i32_const(b, 1); w_i32_add(b); w_global_set(b, rt.g_detached);
     w_local_get(b, 9); w_local_get(b, 9); w_i32_load(b, 20); w_i32_const(b, OF_DETACHED); w_i32_or(b); w_i32_store(b, 20);
     w_local_get(b, 9); w_i32_const(b, 0); w_i32_store(b, 24);
     w_local_get(b, 9); w_i32_const(b, 0); w_i32_store(b, 32);
@@ -210,7 +211,7 @@ fn emit_buffer_methods(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_bi_arg(b, 0); w_local_set(b, 15);
             buffer_brand(b, wm, rt, m, 15, 9, OK_ABUF);
             buffer_require_unshared(b, wm, rt, m);
-            buffer_detach(b);
+            buffer_detach(b, rt);
             w_i64_const(b, JS_UNDEF); w_return(b);
         w_end(b);
     }
@@ -245,7 +246,7 @@ fn emit_buffer_methods(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 10); w_i32_load(b, 28); w_local_get(b, 9); w_i32_load(b, 28);
         w_local_get(b, 8); w_local_get(b, 9); w_i32_load(b, 24); w_local_tee(b, 6);
         w_local_get(b, 8); w_local_get(b, 6); w_i32_lt_u(b); w_select(b); w_memory_copy(b);
-        buffer_detach(b);
+        buffer_detach(b, rt);
         w_local_get(b, 19); w_return(b);
     w_end(b);
     w_local_get(b, 0); w_i32_const(b, BI_SAB_LENGTH); w_i32_sub(b); w_i32_const(b, 3); w_i32_le_u(b);

@@ -685,6 +685,231 @@ Object.defineProperty(RegExp,Symbol.species,{get(){ L("species"); return RegExp 
         True,
     ),
     (
+        "positions_in_texts_with_wide_characters",
+        r"""
+        // reads by position, forwards, backwards and at random, of texts that
+        // also grow, against a plain array of their units
+        const hash=(h,x)=>{x=String(x);for(let i=0;i<x.length&&i<40;i++)h=(h*31+x.charCodeAt(i))|0;return (h*31+x.length)|0};
+        const build=(parts,n)=>{let t="";const u=[];for(let i=0;i<n;i++){const p=parts[i%parts.length];t+=p;for(let k=0;k<p.length;k++)u.push(p.charCodeAt(k))}return [t,u]};
+        const sets=[["é"],["a","é","日本"],["😀"],["😀","b","Ж"],["\ud83d","x"],["\ude00","\ud83d"],["plain text, ","é"],["q"],["abcdefg","\u{10FFFF}"]];
+        for(const parts of sets)for(const n of [3,70,2500]){
+            const [t,u]=build(parts,n);let bad=t.length!==u.length?1:0;
+            for(let i=0;i<u.length;i++)if(t.charCodeAt(i)!==u[i])bad++;
+            for(let i=u.length-1;i>=0;i--)if(t.charCodeAt(i)!==u[i])bad++;
+            for(let i=0;i<u.length;i++){const k=i*7919%u.length;if(t[k].charCodeAt(0)!==u[k])bad++}
+            for(let i=0;i<60;i++){
+                const a=i*911%(u.length+3),b=a+i%7*(i%3?1:90),s=t.slice(a,b);
+                if(s.length!==Math.max(0,Math.min(b,u.length)-Math.min(a,u.length)))bad++;
+                for(let k=0;k<s.length;k++)if(s.charCodeAt(k)!==u[a+k])bad++;
+                const c=t.codePointAt(a),w=u[a]>=0xd800&&u[a]<0xdc00&&u[a+1]>=0xdc00&&u[a+1]<0xe000?(u[a]-0xd800)*1024+u[a+1]-0xdc00+65536:u[a];
+                if(c!==w)bad++;
+            }
+            print(n,t.length,bad,t.charCodeAt(t.length),t[t.length],t.at(-1).charCodeAt(0));
+        }
+        // more texts at a time than keep marks, and one more round
+        const many=[];for(let i=0;i<7;i++)many.push("é日😀".repeat(50+i)+i);
+        let h=7;for(let i=0;i<260;i++)for(const t of many)h=hash(h,t.charCodeAt((i*i)%t.length)+t[i%t.length]);print(h);
+        // texts that grow while their positions are read, also by half a pair
+        let t="",u="é".repeat(30);const halves=["\ud83d","\ude00","é","z"];
+        for(let i=0;i<4000;i++){t+=halves[i*i%4];u=i%50?u+halves[i%4]:u.slice(-40);h=hash(h,t.charCodeAt(t.length-1)+","+t.charCodeAt(i>>1)+u.codePointAt(i%u.length)+u.length+t.length)}
+        print(h,t.length,[...t].length);
+        // searches: needles that start or end with half a pair too
+        const hay="é😀b,".repeat(40)+"\ud83d,\ude00,x"+"日".repeat(30)+"end";const at=[undefined,-1,0,1,2,7,99,205,1e9,NaN];
+        for(const n of ["é","b,","😀","\ud83d","\ude00","\ude00b","é\ud83d","","end","zz","日日","\ud83d,\ude00"])
+            print(at.map(p=>[hay.indexOf(n,p),hay.lastIndexOf(n,p),+hay.includes(n,p),+hay.startsWith(n,p),+hay.endsWith(n,p)].join()).join(" "),hay.endsWith(n),hay.lastIndexOf(n));
+        for(const n of ["a","/","b/c","","zz"])print("a/b/c/b".lastIndexOf(n),"a/b/c/b".lastIndexOf(n,3),"a/b/c/b".startsWith(n,2),"a/b/c/b".endsWith(n,5),"".lastIndexOf(n),"".endsWith(n));
+        // repeat and padding
+        const codes=s=>s.length+":"+[...s.slice(0,9)].map(c=>c.codePointAt(0).toString(16)).join(".");
+        for(const s of ["ab","é","😀z","\ude00\ud83d","\ud83d","\ude00",""])print(codes(s.repeat(0)),codes(s.repeat(1)),codes(s.repeat(5)),codes(s.padStart(8,"xyz")),codes(s.padEnd(9,"é😀")),codes(s.padStart(4,"\ud83d")),codes(s.padEnd(3,"")),codes("7".padEnd(6,s)),s.repeat(3)===s+s+s);
+        for(const f of [()=>"a".repeat(-1),()=>"ab".repeat(2**30),()=>"é".repeat(Infinity)])try{f();print("no")}catch(e){print(e.name)}
+        """,
+        True,
+    ),
+    (
+        "texts_read_while_they_grow",
+        r"""
+        function f(n){let t="",c=0,held=[];for(let i=0;i<n;i++){t+="x"+i;if(t.length%3===0)c++;if(t[t.length-1]==="5")c++;if(t.endsWith("7"))c++;if(t.charCodeAt(i)===120)c++;
+            if(t.indexOf("x9",i)>0)c++;if(t>"x1")c++;if(!t)c+=99;if(i%40===7)held.push(t);if(i%50===9){const u=t;c+=u.charCodeAt(0);t+="!";held.push(u)}}return [c,t.length,held.map(s=>s.length+s.slice(-3)).join()]}
+        print(f(300));
+        // the key or the argument changes the text
+        function g(){let t="";for(let i=0;i<5;i++)t+="ab"+i;const a=t[(t+="cd",3)],b=t.charCodeAt((t+="ef",t.length-1)),c=t.at(-1)+(t+="g").length;return [a,b,c,t]}
+        print(g());
+        function k(){const o={};let t="";for(let i=0;i<4;i++){t+="k"+i;o[t]=i;if(t===("k0k1"))o.hit=t}return JSON.stringify(o)+Object.keys(o)}
+        print(k());
+        // texts that grow through functions
+        function row(s,i){return s+"<td>"+i+"</td>"}
+        const arrow=(s,x)=>s+x+1;
+        function twice(s,x){return s+x+s.length+","}
+        function front(s,x){return x+s}
+        function pick(s,x){return x%3?s+"-"+x:s}
+        function keep(s,x){const q=s;s=s+x;return q.length%2?s:q+"|"}
+        const log=[];const ob=n=>({toString(){log.push("s"+n);return "o"+n},valueOf(){log.push("v"+n);return n}});
+        for(const s of ["",0,1.5,null,undefined,[1],ob(4)]){
+            const out=[];
+            for(const fn of [()=>{let t=s;for(let i=0;i<9;i++)t=row(t,i);return t},()=>{let t=s;for(let i=0;i<9;i++)t=arrow(t,i);return t},()=>{let t=s;for(let i=0;i<9;i++)t=twice(t,i);return t},
+                ()=>{let t=s;for(let i=0;i<9;i++)t=front(t,i);return t},()=>{let t=s;for(let i=0;i<9;i++)t=pick(t,i);return t},()=>{let t=s;for(let i=0;i<9;i++)t=keep(t,i);return t},
+                ()=>{let t=s,u="";for(let i=0;i<9;i++){u=t;t=row(t,ob(i));if(i===5)t=u}return t+u.length},()=>{let t=s;for(let i=0;i<5;i++)t=row(row(t,i),t);return t}])
+                try{const r=fn();out.push(typeof r+r)}catch(e){out.push(e.name)}
+            print(out.join(" "));print(log.join(""));log.length=0;
+        }
+        const nums=[1,2,3,4],words=["a","é","b"];
+        print(nums.reduce((s,x)=>s+x,0),nums.reduce((s,x)=>s+x+",",""),words.reduce((s,x)=>s+x+1,0),words.reduce((s,x,i)=>s+`<${x}>`+i,""),nums.reduce((s,x)=>s+x+x*2,10),words.reduce((s,x)=>s+x),[].reduce((s,x)=>s+x+"!","z"),nums.reduce((s,x)=>s+s+x,"q"));
+        const big=[];for(let i=0;i<30000;i++)big.push(i);const t=big.reduce((s,x)=>s+x+",","");print(t.length,t.slice(-12));
+        let r="";for(const x of big)r=row(r,x);print(r.length,r.slice(-20));
+        """,
+        True,
+    ),
+    (
+        "hashes_kept_as_whole_numbers",
+        r"""
+        const bytes=new Uint8Array(20).map((x,i)=>i*37),mixed=[1,-1,2147483648,4294967295,"7","x",null,undefined,1.5,NaN,-0,1e300,{valueOf(){return 3}},[5],true,2**53];
+        function hash(a){let h=2166136261;for(let i=0;i<a.length;i++)h=(h^a[i])*16777619>>>0;return h}
+        function signs(a){let h=5381,g=0;for(let i=0;i<a.length;i++){h=(h^a[i])>>>0;g=a[i]-h>>0;h=(g<<5)+h+a[i]>>>0}return [h,g,1/g]}
+        function inner(a){let h=1,n=0;for(let i=0;i<a.length;i++){h=(h^(h=a[i]>>>1,a[i]))>>>0;n=(n++ + a[n&15])>>>0;h=h*a[(h=h+1>>>0)&15]>>>0}return [h,n]}
+        print(hash(bytes),hash(mixed),signs(bytes),signs(mixed),inner(bytes),inner(mixed));
+        function big(a){let h=7,last=-1;try{for(let i=0;i<a.length;i++){last=i;h=(a[i]^h)>>>0}}catch(e){return [h,last,e.name]}return h}
+        print(big([1,2,5n,3]),big([4294967295,-1]),hash([0x80000000,1]));
+        """,
+        True,
+    ),
+    (
+        "arrays_with_a_given_length",
+        r"""
+        for(const n of [0,5,4096,5000,70000]){const a=new Array(n);let miss=0;for(let i=0;i<n;i++)if(i in a)miss++;for(let i=0;i<n;i+=2)a[i]=i;print(n,a.length,miss,Object.keys(a).length,a.indexOf(undefined),a[1]);
+            for(let i=0;i<n;i++)a[i]=i;print(a.length,a.reduce((x,y)=>x+y,0));a[n]=1;a[n+2]=3;print(a.length,n+1 in a)}
+        const far=new Array(4294967295);far[3]=1;print(far.length,far.indexOf(1),Object.keys(far).join());
+        const long=new Array(5000000);long[0]=1;long[1]=2;long[4999999]=3;print(long.length,Object.keys(long).join());long.push(4);print(long.length);
+        const tail=[1,2];tail.length=9000;tail[2]=3;tail[3]=4;tail[5]=6;print(tail.length,Object.keys(tail).join());tail.length=4;tail[4]=5;print(tail.length,tail.join());
+        const frozen=Object.freeze(new Array(3));try{(()=>{"use strict";frozen[1]=1})()}catch(e){print(e.name)}print(1 in frozen);
+        const fixed=new Array(3);Object.defineProperty(fixed,"length",{writable:false});fixed[1]=7;fixed[3]=8;print(fixed.length,fixed[1],3 in fixed);
+        const seen=[];Object.defineProperty(Array.prototype,2,{set(v){seen.push(v)},get(){return "p"},configurable:true});
+        const a=new Array(4);a[1]=1;a[2]=2;a[3]=3;const e=[0,1];e[2]=5;print(seen.join(),2 in Object.keys(a),Object.keys(a).join(),a[2],e.length);delete Array.prototype[2];a[2]=9;print(a.join());
+        """,
+        False,
+    ),
+    (
+        "text_added_to_its_own_variable",
+        r"""
+        // assignments that add to their own target
+        const P=(...a)=>print(a.map(x=>typeof x==="string"?JSON.stringify(x):Object.is(x,-0)?"-0":typeof x==="object"&&x?JSON.stringify(x):String(x)).join(" "));
+        const log=[];const ob=n=>({toString(){log.push("s"+n);return "o"+n},valueOf(){log.push("v"+n);return n}});
+        function loc(t,a,b){t=t+a;let u=t;t=t+a+",";let v=t;t=t+a+b+"!";t=t+"<"+a+">"+`${b}`;return [u,v,t]}
+        const starts=["","x",0,1.5,-0,NaN,null,undefined,true,[1,2],{a:1}];
+        for(const s of starts)for(const a of ["q",3,null,[7]])P(loc(s,a,2));
+        function cell(t,a){const read=()=>t;t=t+a;const u=read();t=t+a+";";const v=read();t=t+a+1+";"+a;return [u,v,read(),t]}
+        for(const s of starts)for(const a of ["q",3,undefined])P(cell(s,a));
+        function field(s,a){const o={h:s};o.h=o.h+a;const u=o.h;o.h=o.h+a+";";const v=o.h;o.h=o.h+a+1+";"+a;return [u,v,o.h]}
+        for(const s of starts)for(const a of ["q",3,true])P(field(s,a));
+        class C{#p="";q=1;add(x){this.#p=this.#p+x+"|";this.q=this.q+x+"|";return this}get r(){return this.#p+this.q}}
+        P(new C().add(1).add("b").add(ob(3)).r,log);log.length=0;
+        // order of conversions and evaluation, and errors on the way
+        {let t="s";t=t+ob(1)+ob(2)+"x";P(t,log);log.length=0;let n=5;n=n+ob(1)+(log.push("e"),ob(2))+"x";P(n,log);log.length=0;
+         let o=ob(4);o=o+(log.push("f"),1)+"y";P(o,log);log.length=0;
+         let k="keep";try{k=k+"a"+(()=>{throw 1})()+"b"}catch{}P(k);try{k=k+"a"+Symbol()+"b"}catch(e){P(e.name)}P(k);
+         let y=Symbol("z");try{y=y+(log.push("no"),"")+"b"}catch(e){P(e.name,log)}log.length=0;let big=5n;big=big+2n+"n";P(big);try{let c=5n;c=c+1+"n"}catch(e){P(e.name)}}
+        // the target changes while its parts are evaluated
+        {let t="a";t=t+(t="b")+"c";P(t);const f=()=>{t=t+"!";return "f"};t=t+f()+"c"+f();P(t);const o={h:"a",g(){this.h=this.h+"g";return "G"}};o.h=o.h+o.g()+","+o.g();P(o.h);
+         let p={h:"1"},q=p;p.h=p.h+(p={h:"2"},"z")+".";P(p,q)}
+        {let keep=[];let t="";const o={h:""};for(let i=0;i<5;i++){t=t+i+",";o.h=o.h+i+";";keep.push(t,o.h)}P(keep)}
+        // getters, setters, missing and null objects, constants, early reads
+        {const g={get h(){log.push("get");return "h"},set h(v){log.push("set "+v)}};g.h=g.h+1+"x";P(log);log.length=0;const e={};e.h=e.h+1+"x";P(e);let n=null;try{n.h=n.h+(log.push("no"),1)+"x"}catch(x){P(x.name,log)}
+         const c="c";try{c=c+(log.push("yes"),1)+"x"}catch(x){P(x.name,log)}log.length=0;try{d=d+(log.push("no"),1)+"x";let d}catch(x){P(x.name,log)}
+         const z=Object.freeze({h:"f"});try{z.h=z.h+1+"x"}catch(x){P(x.name)}}
+        {let t="a";const r=t=t+1+"b";P(r,t);const o={h:1};const s=(o.h=o.h+1+"b")+"!";P(s,o);let a=[1,"2"];a=a+1+"b";P(a);let v;v=v+1+"b";P(v);var w=w+1+"b";P(w)}
+        function args(a,b){a=a+b+"x";arguments[0]=arguments[0]+"y";return [a,arguments[0]]}P(args("p",1));
+        function*gen(t){t=t+(yield t)+",";t=t+(yield t)+",";return t}{const g=gen("g");P(g.next().value,g.next(1).value,g.next(2).value)}
+        function tp(t,a){const read=()=>t;t=`${t}<${a}>`;const u=read();t=`${t}${a}`;t=`${t}!`;const o={h:u};o.h=`${o.h}-${a}-`;o.h=`${o.h}${o.h}.`;let l=a;l=`${l}x${l}y`;l=`${l}x${t}`;l=`${l}`;return [u,t,o.h,l]}
+        for(const s of starts)for(const a of ["q",3,undefined,[1,2]])P(tp(s,a));
+        {let t=ob(1);t=`${t}a${ob(2)}`;P(t,log);log.length=0;let y=Symbol();try{y=`${y}a${log.push("no")}`}catch(e){P(e.name,log)}let k="k";try{k=`${k}a${Symbol()}`}catch(e){P(e.name,k)}k=`${k}${k="z"}${k}`;P(k)}
+        """,
+        True,
+    ),
+    (
+        "arrays_and_texts_by_counters",
+        r"""
+        // views of typed arrays and texts in loops
+        function sum(a){let s=0;for(let i=0;i<a.length;i++)s+=a[i];return s}
+        function join(a){let s='';for(let i=0;i<a.length+2;i++)s+=a[i]+',';return s}
+        function neg(a){let s='';for(let i=3;i>=-2;i--)s+=a[i]+',';return s}
+        function fill(a,f){for(let i=0;i<a.length;i++)a[i]=f(i);return a}
+        function put(a,v){for(let i=0;i<a.length+1;i++)a[i]=v;return a}
+        function copy(a,b){for(let i=0;i<a.length;i++)b[i]=a[i];return b}
+        function post(a){let i=0,s=0;while(i<a.length)s+=a[i++];return s}
+        function postput(a){let i=0;while(i<a.length)a[i++]=i;return a}
+        function rev(a){for(let i=0,j=a.length-1;i<j;i++,j--){const t=a[i];a[i]=a[j];a[j]=t}return a}
+        const kinds=[Int8Array,Uint8Array,Uint8ClampedArray,Int16Array,Uint16Array,Int32Array,Uint32Array,Float32Array,Float64Array];
+        for(const K of kinds){
+          const a=new K([1,2.5,-3,300,70000,4294967295,NaN]);
+          print(K.name,sum(a),join(a),neg(a));
+          for(const v of [0,-1,1.5,255,256,-129,65536,2147483648,-2147483649,4294967296.5,1e300,NaN,Infinity,-0,undefined,null,true,'12','x',{valueOf(){return 7}}])
+            print(join(put(new K(3),v)),Object.is(put(new K(1),v)[0],-0));
+          print(join(fill(new K(5),i=>i*1.7-2)),join(copy([1,2,3],new K(2))),join(copy(new K([9,8]),[])),post(a),join(postput(new K(4))),join(rev(new K([1,2,3,4,5]))));
+        }
+        const big=new BigInt64Array([1n,2n]);print(join(big));
+        try{put(big,1)}catch(e){print(e.name)}
+        try{put(new Uint8Array(2),1n)}catch(e){print(e.name)}
+        for(const t of ['','abc','héé','日本語a',new String('xyz')])print(join(t),neg(t));
+        print(join([1,,3]),neg([1,2]),join({length:2,0:'a',1:'b'}));
+        try{join(null)}catch(e){print(e.name)}
+        // strict stores on texts
+        try{put('abc',1)}catch(e){print(e.name)}
+        // Detaching inside the loop
+        function det(a){let s='';for(let i=0;i<a.length;i++){s+=a[i]+';';if(i==1)structuredClone(a.buffer,{transfer:[a.buffer]});}return s+a.length}
+        function det2(a){let s='';for(let i=0;i<4;i++){s+=a[i]+';';if(i==1)a.buffer.transfer();a[i]=5;}return s+a.length}
+        print(det2(new Uint8Array([1,2,3,4])));
+        // Lengths that change
+        function shadow(a){let n=0;for(let i=0;i<a.length;i++){n++;if(i==2)Object.defineProperty(a,'length',{value:5,configurable:true});}return n}
+        print(shadow(new Uint8Array(10)));
+        function shproto(a){let n=0;for(let i=0;i<a.length;i++){n++;if(i==2)Object.setPrototypeOf(a,{length:4});}return n}
+        print(shproto(new Uint8Array(10)));
+        function resz(a,b){let n='';for(let i=0;i<a.length;i++){n+=a[i];if(i==2)b.resize(20);if(i==12)b.resize(4)}return n}
+        {const b=new ArrayBuffer(8,{maxByteLength:32});print(resz(new Uint8Array(b),b));}
+        function grow(a){let n=0;for(let i=0;i<a.length;i++){n+=a[i];if(a.length<9)a.push(i);a[i]=n}return n+join(a)}
+        print(grow([1,2,3]));
+        function frz(a){'use strict';for(let i=0;i<a.length;i++)a[i]=1}
+        try{frz(Object.freeze([2,3]))}catch(e){print(e.name)}
+        const sub=new Uint8Array(new Uint8Array([1,2,3,4,5,6]).buffer,2,3);print(join(sub),join(postput(sub)));
+        class My extends Uint8Array{get length(){return 2}};print(sum(new My([1,2,3])));
+        try{const o=Object.create(new Uint16Array(4));print(join(o))}catch(e){print(e.name)}
+        // different kinds through one loop, with nested loops
+        function mat(m){let s=0;for(let i=0;i<m.length;i++){const r=m[i];for(let j=0;j<r.length;j++)s+=+r[j];}return s}
+        print(mat([new Uint8Array([1,2]),[3,4],'56',new Float64Array([.5])]));
+        function nest(a,b){for(let k=0;k<3;k++)for(let i=0;i<a.length;i++){a[i]=a[i]+b[i%b.length];b[k]=a[i]&7}return join(a)+join(b)}
+        print(nest(new Uint8Array(6).fill(250),new Int32Array([1,2,3])),nest(new Float64Array(3),[1,2,3]));
+        const tp=Object.getPrototypeOf(Uint8Array.prototype),len=Object.getOwnPropertyDescriptor(tp,'length');Object.defineProperty(tp,'length',{get(){return 1},configurable:true});
+        const one=sum(new Uint8Array([4,5]));Object.defineProperty(tp,'length',len);print(one);
+        """,
+        True,
+    ),
+    (
+        "push_and_changed_prototypes",
+        r"""
+        function run(n){const a=[];for(let i=0;i<n;i++)a.push(i);return a.length+":"+a.slice(-2)}
+        print(run(5));
+        function late(a,f){try{return a.push(f())+":"+a}catch(e){return e.name}}
+        const A=[1];print(late(A,()=>{Object.setPrototypeOf(A,null);return 2}),A.length);
+        const B=[1];print(late(B,()=>{B.push=()=>"own";return 2}),B.length,late(B,()=>3));
+        const C=[1];print(late(C,()=>{Object.freeze(C);return 2}),C.length);
+        const D=[1];print(late(D,()=>{Object.defineProperty(D,"length",{writable:false});return 2}),D.length);
+        print(late(null,()=>1),late("abc",()=>1),late({push:x=>x},()=>7),late(new Proxy([],{}),()=>1));
+        let hits=0;Object.defineProperty(Array.prototype,7,{set(v){hits++},get(){return "p"},configurable:true});
+        print(run(9),hits);delete Array.prototype[7];
+        const E1=[1];const push=Array.prototype.push;print(late(E1,()=>{Array.prototype.push=function(){return "new"};return 5}),late(E1,()=>1),E1.length);
+        Array.prototype.push=push;print(run(6));
+        delete Array.prototype.push;print(late(E1,()=>1));Array.prototype.push=push;print(late(E1,()=>1));
+        """,
+        True,
+    ),
+    (
+        "array_prototype_with_elements",
+        r"""
+        function run(n){const a=[];for(let i=0;i<n;i++)a.push(i);return a.length+":"+a.slice(-2)}
+        print(run(5));Array.prototype[6]="x";print(run(9));let h=0;
+        Object.defineProperty(Object.prototype,"8",{set(v){h++},configurable:true});print(run(10),h);
+        """,
+        True,
+    ),
+    (
         "arguments_passed_on",
         r"""
         const P=(...a)=>{print(a.map(x=>typeof x==="object"&&x?JSON.stringify(x):String(x)).join(" "))};

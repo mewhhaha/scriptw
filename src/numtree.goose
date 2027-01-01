@@ -13,6 +13,7 @@ import ir;
 import wasm_enc;
 import rt_layout;
 import rt_core;
+import whole;
 
 const NUM_I32: i64 = 0;
 const NUM_U32: i64 = 1;
@@ -29,6 +30,7 @@ struct NumNode {
     left: i64 = -1,
     right: i64 = -1,
     ilocal: i64 = -1,   // i32 local with the value
+    count: i64 = -1,    // i64 local with the value, a whole number
     temp: i64 = -1,     // index of the temporary with the value
     tdz: bool = false,
     known: bool = false, // a number, or an operator that gives one or throws
@@ -59,15 +61,38 @@ fn num_starts(c: i64) -> bool {
 }
 fn num_unary(k: i64) -> bool { return k == INTR_MATH_FLOOR || k >= INTR_MATH_SQRT && k <= INTR_MATH_ROUND; }
 
-// Values below the operands of this run, top first.
-fn num_input(t: NumTree&) -> i64 {
-    t.nodes.push(NumNode { code: -1, temp: t.inputs });
+// Values below the operands of this run, top first. One that was just read
+// from a local with a whole number is still there as an integer.
+fn num_input(t: NumTree&, ir: const IrModule&, f: IrFunc, at: i64, i32_map: const i64[:], i32_bit: const bool[:], counts: const i64[:]) -> i64 {
+    var n = NumNode { code: -1, temp: t.inputs };
     t.inputs += 1;
+    let start = f.ops_start;
+    var end = start + at;
+    if i32_map.len > 0 || counts.len > 0 {
+        for k in t.inputs - 1 { if end >= start { end = expression_start(ir, start, end); } }
+        while end > start && ir.ops[end - 1].code == IR_NOP { end -= 1; }
+        let from = if end > start { expression_start(ir, start, end) } else { -1 };
+        if from >= 0 && from == end - 1 && ir.ops[from].code == IR_LOCAL_GET {
+            let l = ir.ops[from].a;
+            var kept = true;
+            for p in start + at - end {
+                let op = ir.ops[end + p];
+                if (op.code == IR_LOCAL_SET || op.code == IR_LOCAL_TEE) && op.a == l { kept = false; }
+            }
+            if kept { num_whole_local(n, l, i32_map, i32_bit, counts); }
+        }
+    }
+    t.nodes.push(n);
     return t.nodes.len - 1;
 }
 
+fn num_whole_local(n: NumNode&, l: i64, i32_map: const i64[:], i32_bit: const bool[:], counts: const i64[:]) {
+    if l < counts.len && counts[l] >= 0 { n.count = counts[l]; n.known = true; }
+    if l < i32_map.len && i32_map[l] >= 0 { n.ilocal = i32_map[l]; n.known = true; n.max = if i32_bit[l] { 2147483648.0 } else { 1073741824.0 }; }
+}
+
 // Plan the longest expression that starts at `at` and leaves one value.
-fn num_plan(t: NumTree&, ir: const IrModule&, f: IrFunc, at: i64, end: i64, i32_map: const i64[:], i32_bit: const bool[:], owners: const i64[:]) -> bool {
+fn num_plan(t: NumTree&, ir: const IrModule&, f: IrFunc, at: i64, end: i64, i32_map: const i64[:], i32_bit: const bool[:], counts: const i64[:], owners: const i64[:]) -> bool {
     t.nodes.clear(); t.stack.clear();
     t.inputs = 0; t.temps = 0; t.guarded = false; t.root_node = -1;
     var ops: i64 = 0;
@@ -82,9 +107,10 @@ fn num_plan(t: NumTree&, ir: const IrModule&, f: IrFunc, at: i64, end: i64, i32_
         j += 1;
         if c == IR_NOP { continue; }
         if c == IR_LOCAL_GET {
-            if op.b != 0 || owners.len > 0 && owners[op.a] >= 0 { break; }
+            let count = if op.a < counts.len { counts[op.a] } else { -1 };
+            if count < 0 && (op.b != 0 || owners.len > 0 && owners[op.a] >= 0) { break; }
             var n = NumNode { code: c, a: op.a };
-            if op.a < i32_map.len && i32_map[op.a] >= 0 { n.ilocal = i32_map[op.a]; n.known = true; n.max = if i32_bit[op.a] { 2147483648.0 } else { 1073741824.0 }; }
+            num_whole_local(n, op.a, i32_map, i32_bit, counts);
             t.nodes.push(n); t.stack.push(t.nodes.len - 1);
         } else if c == IR_CELL_GET {
             if op.b != 0 { break; }
@@ -96,7 +122,7 @@ fn num_plan(t: NumTree&, ir: const IrModule&, f: IrFunc, at: i64, end: i64, i32_
         } else if c == IR_CHECK_TDZ {
             if t.stack.len == 0 { break; }
             let top = t.stack[t.stack.len - 1];
-            if t.nodes[top].code == IR_NUM || !num_is_leaf(t.nodes[top].code) || t.nodes[top].ilocal >= 0 { break; }
+            if t.nodes[top].known || !num_is_leaf(t.nodes[top].code) { break; }
             t.nodes[top].tdz = true;
         } else if c == IR_NUM {
             if op.num != op.num { break; }
@@ -115,9 +141,9 @@ fn num_plan(t: NumTree&, ir: const IrModule&, f: IrFunc, at: i64, end: i64, i32_
             var right: i64 = -1;
             var left: i64 = -1;
             if two {
-                if t.stack.len > 0 { right = t.stack[t.stack.len - 1]; t.stack.pop(); } else { right = num_input(t); }
+                if t.stack.len > 0 { right = t.stack[t.stack.len - 1]; t.stack.pop(); } else { right = num_input(t, ir, f, at, i32_map, i32_bit, counts); }
             }
-            if t.stack.len > 0 { left = t.stack[t.stack.len - 1]; t.stack.pop(); } else { left = num_input(t); }
+            if t.stack.len > 0 { left = t.stack[t.stack.len - 1]; t.stack.pop(); } else { left = num_input(t, ir, f, at, i32_map, i32_bit, counts); }
             let node = NumNode { code: c, a: op.a, left: left, right: right, known: true };
             if num_is_bit(node) { has_bits = true; }
             t.nodes.push(node); t.stack.push(t.nodes.len - 1);
@@ -143,7 +169,7 @@ fn num_plan(t: NumTree&, ir: const IrModule&, f: IrFunc, at: i64, end: i64, i32_
         if node.code != -1 && node.left >= 0 {
             let bits = node.bits || num_is_bit(node);
             if bits { t.nodes[node.left].bits = true; if node.right >= 0 { t.nodes[node.right].bits = true; } }
-        } else if node.bits && num_is_leaf(node.code) && node.code != IR_NUM && node.ilocal < 0 {
+        } else if node.bits && num_is_leaf(node.code) && !node.known {
             t.guarded = true;
             if node.code == IR_CELL_GET || node.code == IR_UPVAL_GET { t.nodes[n].temp = t.temps; t.temps += 1; }
         }
@@ -166,6 +192,7 @@ fn num_range(t: NumTree&, k: i64) {
                 if n.num >= -2147483648.0 && n.num <= 2147483647.0 && (n.num != 0.0 || n.positive) { n.kind = NUM_I32; }
             }
         } else if n.ilocal >= 0 { n.kind = NUM_I32; n.whole = true; }
+        else if n.count >= 0 { n.whole = true; n.max = 4503599627370496.0; }
         else if n.bits { n.max = NUM_EXACT; }
         t.nodes[k] = n;
         return;

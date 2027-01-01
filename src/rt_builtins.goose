@@ -1491,7 +1491,8 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     }
     if rt.g_push_offset >= 0 {
         w_global_get(b, rt.g_arr_proto); w_push_static_str(b, wm, rt, m, "push");
-        w_call(b, rt.fn_prop_find_own); w_global_get(b, rt.g_arr_proto); w_i32_load(b, 8); w_i32_sub(b);
+        w_call(b, rt.fn_prop_find_own); w_local_tee(b, 1); w_i64_load(b, 8); w_global_set(b, rt.g_push_fn);
+        w_local_get(b, 1); w_global_get(b, rt.g_arr_proto); w_i32_load(b, 8); w_i32_sub(b);
         w_global_set(b, rt.g_push_offset);
     }
     // Neither prototype starts with indexed properties. Property tables
@@ -4386,7 +4387,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&, explain: bool) 
                 w_local_get(b, 15); w_f64_reinterpret_i64(b); w_i32_trunc_sat_f64_u(b); w_local_tee(b, 8);
                 w_f64_convert_i32_u(b); w_local_get(b, 15); w_f64_reinterpret_i64(b); w_f64_ne(b);
                 w_if(b, WT_VOID); w_i32_const(b, 3); w_push_static_str(b, wm, rt, m, "Invalid array length"); w_call(b, rt.fn_throw_err); w_end(b);
-                w_local_get(b, 8); w_i32_const(b, 4096); w_i32_gt_u(b);
+                w_local_get(b, 8); w_i32_const(b, DENSE_LENGTH_MAX); w_i32_gt_u(b);
                 w_if(b, WT_VOID);
                     w_i32_const(b, 4); w_call(b, rt.fn_new_arr); w_local_tee(b, 19); w_i32_wrap_i64(b);
                     w_local_get(b, 8); w_i32_store(b, 36); w_local_get(b, 19); w_i32_wrap_i64(b); w_local_get(b, 10); w_i32_store(b, 4); w_local_get(b, 19); w_return(b);
