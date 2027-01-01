@@ -248,7 +248,7 @@ fn emit_array_helpers(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 w_i32_wrap_i64(b); w_local_get(b, 5); w_i32_store(b, 24);
                 w_local_get(b, 9); w_i32_const(b, 0); w_return(b);
             w_end(b);
-            w_local_get(b, 5); w_i32_const(b, 4096); w_i32_gt_u(b);
+            w_local_get(b, 5); w_i32_const(b, DENSE_LENGTH_MAX); w_i32_gt_u(b);
             w_if(b, WT_VOID);
                 w_i32_const(b, 4); w_call(b, rt.fn_new_arr); w_local_tee(b, 9);
                 w_i32_wrap_i64(b); w_local_get(b, 5); w_i32_store(b, 36);

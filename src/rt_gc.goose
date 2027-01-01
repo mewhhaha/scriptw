@@ -659,7 +659,7 @@ fn w_gc_checkpoint_slots(b: u8[>..]&, rt: const RtPlan&, floor: i64, base: i64, 
 // Forward jumps and exception handlers can only widen these intervals.
 // Scan the final instructions to include implicit uses and temporaries,
 // skipping the checkpoint reads themselves.
-fn gc_trim_spills(code: u8[>..]&, rt: const RtPlan&, floor: i64, base: i64, count: i64, spills: const WasmSpan[:]) {
+fn gc_trim_spills(code: u8[>..]&, rt: const RtPlan&, floor: i64, base: i64, count: i64, numbers: const bool[:], spills: const WasmSpan[:]) {
     var first: i64[>..] = [];
     var last: i64[>..] = [];
     var loops: i64[>..] = [];
@@ -705,6 +705,7 @@ fn gc_trim_spills(code: u8[>..]&, rt: const RtPlan&, floor: i64, base: i64, coun
     for i in spills.len {
         live.clear();
         for j in count {
+            if numbers.len > j && numbers[j] { continue; }
             if first[j] <= loops[i] && last[j] >= loops[i] { live.push(base+j); }
         }
         let span = spills[i];

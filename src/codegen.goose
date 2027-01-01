@@ -9,6 +9,9 @@ import model;
 import resolve;
 import ir;
 import numtree;
+import whole;
+import textread;
+import branch;
 import wasm_enc;
 import chunks;
 import outline;
@@ -30,6 +33,7 @@ import rt_uri;
 import rt_unicode;
 import rt_replace;
 import rt_pattern;
+import rt_text;
 import rt_builtins;
 import rt_utf8;
 import rt_date;
@@ -271,14 +275,294 @@ fn cg_inline_cmp_i32(b: u8[>..]&, rt: const RtPlan&, T0: i64, T1: i64, cmp_kind:
         w_if(b, WT_I32);
             w_i32_const(b, 0);
         w_else(b);
-            w_local_get(b, T0);
-            w_local_get(b, T1);
-            if cmp_kind == IR_LT { w_call(b, rt.fn_lt); }
-            else if cmp_kind == IR_LE { w_call(b, rt.fn_le); }
-            else if cmp_kind == IR_GT { w_call(b, rt.fn_gt); }
-            else { w_call(b, rt.fn_ge); }
-            cg_primitive(b, rt, JS_TRUE); w_i64_eq(b);
+            cg_order_any(b, rt, T0, T1, cmp_kind);
         w_end(b);
+    w_end(b);
+}
+
+// i32: an ordering of values of any type.
+fn cg_order_any(b: u8[>..]&, rt: const RtPlan&, T0: i64, T1: i64, kind: i64) {
+    w_local_get(b, T0);
+    w_local_get(b, T1);
+    if kind == IR_LT { w_call(b, rt.fn_lt); }
+    else if kind == IR_LE { w_call(b, rt.fn_le); }
+    else if kind == IR_GT { w_call(b, rt.fn_gt); }
+    else { w_call(b, rt.fn_ge); }
+    cg_primitive(b, rt, JS_TRUE); w_i64_eq(b);
+}
+
+fn w_order(b: u8[>..]&, kind: i64) {
+    if kind == IR_LT { w_f64_lt(b); } else if kind == IR_LE { w_f64_le(b); } else if kind == IR_GT { w_f64_gt(b); } else { w_f64_ge(b); }
+}
+
+fn cg_order_f64(b: u8[>..]&, T0: i64, T1: i64, kind: i64) {
+    w_local_get(b, T0); w_f64_reinterpret_i64(b);
+    w_local_get(b, T1); w_f64_reinterpret_i64(b);
+    w_order(b, kind);
+}
+
+// Wasm blocks between here and the end of a label of the program.
+fn cg_label_depth(arms: const bool[:], label: i64) -> i64 {
+    var depth = label;
+    for k in label + 1 { if k < arms.len && arms[arms.len - 1 - k] { depth += 1; } }
+    return depth;
+}
+
+// Does the comparison before `at` only decide a jump, and have a short form?
+fn cg_compare_leaf(ir: const IrModule&, f: IrFunc, p: const BranchPlan&, at: i64) -> bool {
+    let k = if at < f.ops_len && ir.ops[f.ops_start + at].code == IR_NOT { at + 1 } else { at };
+    if k >= f.ops_len || p.leaf_at[k] < 0 { return false; }
+    return branch_short(ir, f.ops_start + at - 1);
+}
+
+// Typed arrays that the program names get their own way in loops.
+fn cg_view_kinds(m: const Model&, ir: const IrModule&) -> i64 {
+    var kinds: i64 = 0;
+    for op in ir.ops {
+        if op.code != IR_GLOBAL_GET || op.a < 0 || op.a >= PRIVATE_KEY { continue; }
+        let name = model_atom_bytes(m, op.a);
+        if name == "Uint8Array" || name == "TextEncoder" { kinds |= 1 << TAK_U8; }
+        else if name == "Uint8ClampedArray" { kinds |= 1 << TAK_U8C; }
+        else if name == "Int8Array" { kinds |= 1 << TAK_I8; }
+        else if name == "Uint16Array" { kinds |= 1 << TAK_U16; }
+        else if name == "Int16Array" { kinds |= 1 << TAK_I16; }
+        else if name == "Uint32Array" { kinds |= 1 << TAK_U32; }
+        else if name == "Int32Array" { kinds |= 1 << TAK_I32; }
+        else if name == "Float32Array" { kinds |= 1 << TAK_F32; }
+        else if name == "Float64Array" { kinds |= 1 << TAK_F64; }
+    }
+    return kinds;
+}
+
+fn cg_item_view(items: const ItemView[:], at: i64, local: i64) -> i64 {
+    for k in items.len { if items[k].local == local && items[k].from < at && at < items[k].end { return k; } }
+    return -1;
+}
+
+// Look at an indexed value before a loop.
+fn cg_view_items(b: u8[>..]&, rt: const RtPlan&, v: ItemView, value: i64, S0: i64, S1: i64) {
+    w_i64_const(b, 0); w_local_set(b, v.length);
+    w_block(b, WT_VOID);
+        w_has_tag_local(b, value, TAG_ARR); w_br_if(b, 0);
+        w_local_get(b, value); w_i32_wrap_i64(b); w_local_set(b, S0);
+        w_has_tag_local(b, value, TAG_STR);
+        w_if(b, WT_VOID);
+            w_local_get(b, S0); w_i32_load(b, 4); w_i32_const(b, STR_FLAG_ASCII); w_i32_and(b); w_i32_eqz(b); w_br_if(b, 1);
+            w_local_get(b, S0); w_i32_const(b, 8); w_i32_add(b); w_local_set(b, v.words + VIEW_BASE);
+            w_i32_const(b, VIEW_TEXT); w_local_set(b, v.words + VIEW_KIND);
+            w_i32_const(b, rt.no_object); w_local_set(b, v.words + VIEW_OWNER);
+            w_i32_const(b, 0); w_local_set(b, v.words + VIEW_PROTO);
+            w_local_get(b, S0); w_i32_load(b, 0); w_i64_extend_i32_u(b); w_local_set(b, v.length);
+        w_else(b);
+            w_has_tag_local(b, value, TAG_OBJ); w_i32_eqz(b); w_br_if(b, 1);
+            w_local_get(b, S0); w_i32_load(b, 0); w_i32_const(b, OK_TARR); w_i32_ne(b); w_br_if(b, 1);
+            w_local_get(b, S0); w_i32_load(b, 12); w_br_if(b, 1);
+            w_local_get(b, S0); w_i32_load(b, 4); w_local_tee(b, v.words + VIEW_PROTO); w_i32_eqz(b); w_br_if(b, 1);
+            w_local_get(b, v.words + VIEW_PROTO); w_i32_load(b, 20); w_i32_const(b, OF_VIEW_PROTO); w_i32_and(b); w_i32_eqz(b); w_br_if(b, 1);
+            w_local_get(b, S0); w_i32_load(b, 40); w_i32_load(b, 20);
+            w_i32_const(b, OF_DETACHED | OF_RESIZABLE | OF_SHARED | OF_IMMUTABLE); w_i32_and(b); w_br_if(b, 1);
+            w_local_get(b, S0); w_i32_load(b, 32); w_local_set(b, v.words + VIEW_BASE);
+            w_local_get(b, S0); w_i32_load(b, 28); w_local_set(b, v.words + VIEW_KIND);
+            w_local_get(b, S0); w_local_set(b, v.words + VIEW_OWNER);
+            w_local_get(b, S0); w_i32_load(b, 24); w_i64_extend_i32_u(b); w_local_set(b, v.length);
+        w_end(b);
+        w_global_get(b, rt.g_detached); w_local_set(b, v.words + VIEW_STAMP);
+    w_end(b);
+}
+
+// Push the address of the counted item of a view, or jump out.
+fn w_view_guard(b: u8[>..]&, rt: const RtPlan&, v: ItemView, count: i64) {
+    w_local_get(b, count); w_local_get(b, v.length); w_i64_ge_u(b); w_br_if(b, 0);
+    w_global_get(b, rt.g_detached); w_local_get(b, v.words + VIEW_STAMP); w_i32_ne(b); w_br_if(b, 0);
+}
+
+fn view_shift(kind: i64) -> i64 {
+    return if kind <= TAK_U8C { 0 } else if kind <= TAK_U16 { 1 } else if kind <= TAK_F32 { 2 } else { 3 };
+}
+
+fn w_view_address(b: u8[>..]&, v: ItemView, count: i64, shift: i64) {
+    w_local_get(b, v.words + VIEW_BASE); w_local_get(b, count); w_i32_wrap_i64(b);
+    if shift > 0 { w_i32_const(b, shift); w_i32_shl(b); }
+    w_i32_add(b);
+}
+
+// Leave the counted item and jump one block out, or jump to the end of this one.
+fn cg_view_read(b: u8[>..]&, rt: const RtPlan&, v: ItemView, count: i64, F0: i64, S0: i64, S1: i64) {
+    w_view_guard(b, rt, v, count);
+    for kind in TAK_F64 + 1 {
+        if (rt.view_kinds & (1 << kind)) == 0 { continue; }
+        w_local_get(b, v.words + VIEW_KIND); w_i32_const(b, kind); w_i32_eq(b);
+        w_if(b, WT_VOID);
+            w_view_address(b, v, count, view_shift(kind));
+            if kind == TAK_I8 { w_i32_load8_s(b, 0); }
+            else if kind == TAK_U8 || kind == TAK_U8C { w_i32_load8_u(b, 0); }
+            else if kind == TAK_I16 { w_i32_load16_s(b, 0); }
+            else if kind == TAK_U16 { w_i32_load16_u(b, 0); }
+            else if kind == TAK_I32 || kind == TAK_U32 { w_i32_load(b, 0); }
+            else if kind == TAK_F32 { w_f32_load(b, 0); w_f64_promote_f32(b); }
+            else { w_f64_load(b, 0); }
+            if kind == TAK_U32 { w_f64_convert_i32_u(b); } else if kind < TAK_F32 { w_f64_convert_i32_s(b); }
+            else { w_local_tee(b, F0); w_local_get(b, F0); w_f64_ne(b); w_br_if(b, 1); w_local_get(b, F0); }
+            w_i64_reinterpret_f64(b); w_br(b, 2);
+        w_end(b);
+    }
+    w_local_get(b, v.words + VIEW_KIND); w_i32_const(b, VIEW_TEXT); w_i32_ne(b); w_br_if(b, 0);
+    w_view_address(b, v, count, 0); w_i32_load8_u(b, 0); w_local_set(b, S1);
+    w_char_str(b, rt, S1, S0); w_br(b, 1);
+}
+
+// The same for a store of the value in `value`.
+fn cg_view_write(b: u8[>..]&, rt: const RtPlan&, v: ItemView, count: i64, value: i64) {
+    w_view_guard(b, rt, v, count);
+    w_bit_guard(b, value); w_i32_eqz(b); w_br_if(b, 0);
+    for kind in TAK_F64 + 1 {
+        if (rt.view_kinds & (1 << kind)) == 0 || kind == TAK_U8C { continue; }
+        w_local_get(b, v.words + VIEW_KIND); w_i32_const(b, kind); w_i32_eq(b);
+        w_if(b, WT_VOID);
+            let shift = view_shift(kind);
+            w_view_address(b, v, count, shift);
+            if kind < TAK_F32 { w_bit_operand(b, value); } else { w_local_get(b, value); w_f64_reinterpret_i64(b); }
+            if shift == 0 { w_i32_store8(b, 0); } else if shift == 1 { w_i32_store16(b, 0); }
+            else if kind < TAK_F32 { w_i32_store(b, 0); }
+            else if kind == TAK_F32 { w_f32_demote_f64(b); w_f32_store(b, 0); }
+            else { w_f64_store(b, 0); }
+            w_local_get(b, value); w_br(b, 2);
+        w_end(b);
+    }
+}
+
+fn w_count_value(b: u8[>..]&, count: i64) { w_local_get(b, count); w_f64_convert_i64_s(b); w_i64_reinterpret_f64(b); }
+
+// A store that keeps the value of a counter next to its count, for the code
+// that reads values only. It goes again if there is no such code.
+struct Mirror {
+    start: i64 = 0,
+    len: i64 = 0,
+    local: i64 = 0,
+}
+
+fn w_mirror(b: u8[>..]&, mirrors: Mirror[>..]&, count: i64, js: i64, l: i64) {
+    let start = b.len;
+    w_count_value(b, count); w_local_set(b, js + l);
+    mirrors.push(Mirror { start: start, len: b.len - start, local: l });
+}
+
+// Drop the stores that nothing reads. Checkpoints do not save counters.
+fn cg_drop_mirrors(b: u8[>..]&, mirrors: const Mirror[:], spills: WasmSpan[>..]&, js: i64, locals: i64) {
+    var read: bool[>..] = [];
+    read.resize(locals, false);
+    var pos: i64 = 0;
+    while pos < b.len {
+        let op = b[pos];
+        let arg = wb_next(b[..], pos);
+        if arg < 0 { return; }
+        if op == 0x20 && arg >= js && arg < js + locals { read[arg - js] = true; }
+    }
+    var out: u8[>..] = [];
+    var from: i64 = 0;
+    var next: i64 = 0;
+    for m in mirrors {
+        if read[m.local] { continue; }
+        while next < spills.len && spills[next].start < m.start { spills[next].start = out.len + spills[next].start - from; next += 1; }
+        out.append(b[from..m.start]);
+        from = m.start + m.len;
+    }
+    while next < spills.len { spills[next].start = out.len + spills[next].start - from; next += 1; }
+    out.append(b[from..]);
+    b.clear();
+    b.append(out[..]);
+}
+
+// Steps of a counter whose count is on the stack.
+fn cg_count_steps(b: u8[>..]&, mirrors: Mirror[>..]&, ir: const IrModule&, f: const IrFunc&, from: i64, end: i64, counts: const i64[:], js: i64) {
+    var i = from;
+    while i < end {
+        let step = ir.ops[f.ops_start + i];
+        i += 1;
+        if step.code == IR_INC_VAL { w_i64_const(b, 1); w_i64_add(b); }
+        else if step.code == IR_DEC_VAL { w_i64_const(b, 1); w_i64_sub(b); }
+        else if step.code == IR_NUM {
+            w_i64_const(b, step.num as! i64);
+            if ir.ops[f.ops_start + i].code == IR_ADD { w_i64_add(b); } else { w_i64_sub(b); }
+            i += 1;
+        } else if step.code == IR_LOCAL_TEE || step.code == IR_LOCAL_SET {
+            w_local_set(b, counts[step.a]);
+            w_mirror(b, mirrors, counts[step.a], js, step.a);
+            if step.code == IR_LOCAL_TEE { w_local_get(b, counts[step.a]); }
+        }
+    }
+}
+
+// Compare a count with the length of the value in `v`, like cg_compare_jump.
+// `text` is the local of a text view, or -1.
+fn cg_count_length(b: u8[>..]&, rt: const RtPlan&, count: i64, v: i64, text: i64, items: const ItemView[:], item: i64, kind: i64, want: bool, depth: i64, T0: i64, T1: i64, S0: i64, S1: i64) {
+    w_block(b, WT_VOID);
+        if text >= 0 && kind == IR_LT {
+            // Inside the text. The rest happens once.
+            w_local_get(b, count); w_local_get(b, text); w_i64_lt_u(b); w_br_if(b, if want { depth + 1 } else { 0 });
+        } else if item >= 0 && kind == IR_LT {
+            // The same, as long as `length` is the one that arrays inherit.
+            let v = items[item];
+            w_block(b, WT_VOID);
+                w_local_get(b, count); w_local_get(b, v.length); w_i64_ge_u(b); w_br_if(b, 0);
+                w_global_get(b, rt.g_detached); w_local_get(b, v.words + VIEW_STAMP); w_i32_xor(b);
+                w_global_get(b, rt.g_intrinsic_dirty); w_i32_or(b);
+                w_local_get(b, v.words + VIEW_OWNER); w_i32_load(b, 12); w_i32_or(b);
+                w_local_get(b, v.words + VIEW_OWNER); w_i32_load(b, 4); w_local_get(b, v.words + VIEW_PROTO); w_i32_xor(b); w_i32_or(b);
+                w_i32_eqz(b); w_br_if(b, if want { depth + 2 } else { 1 });
+            w_end(b);
+        }
+        w_block(b, WT_VOID);
+            w_local_get(b, v); w_i32_wrap_i64(b); w_local_set(b, S0);
+            w_has_tag_local(b, v, TAG_ARR);
+            w_if(b, WT_VOID);
+                w_local_get(b, S0); w_i32_load(b, 0); w_i32_const(b, OK_ARR); w_i32_ne(b); w_br_if(b, 1);
+                w_local_get(b, S0); w_i32_load(b, 24); w_local_tee(b, S1);
+                w_local_get(b, S0); w_i32_load(b, 36); w_i32_lt_u(b); w_br_if(b, 1);
+            w_else(b);
+                w_has_tag_local(b, v, TAG_STR); w_i32_eqz(b); w_br_if(b, 1);
+                w_local_get(b, S0); w_i32_load(b, 4); w_i32_const(b, STR_FLAG_ASCII); w_i32_and(b); w_i32_eqz(b); w_br_if(b, 1);
+                w_local_get(b, S0); w_i32_load(b, 0); w_local_set(b, S1);
+            w_end(b);
+            w_local_get(b, count); w_local_get(b, S1); w_i64_extend_i32_u(b);
+            if kind == IR_LT { w_i64_lt_s(b); } else if kind == IR_LE { w_i64_le_s(b); } else if kind == IR_GT { w_i64_gt_s(b); } else { w_i64_ge_s(b); }
+            if want { w_br_if(b, depth + 2); w_br(b, 1); } else { w_br_if(b, 1); w_br(b, depth + 2); }
+        w_end(b);
+        w_local_get(b, v); w_call(b, rt.fn_length_get); w_local_set(b, T1);
+        w_local_get(b, count); w_f64_convert_i64_s(b); w_i64_reinterpret_f64(b); w_local_set(b, T0);
+        cg_compare_jump(b, rt, T0, T1, kind, want, depth + 1);
+    w_end(b);
+}
+
+fn cg_open_blocks(b: u8[>..]&, leaf: BranchLeaf) {
+    for k in leaf.opens { w_block(b, if k > 0 || leaf.typed < 0 { WT_VOID } else if leaf.typed == 1 { WT_I32 } else { WT_I64 }); }
+}
+
+// Compare T0 with T1 and jump `depth` blocks out if the result is `want`.
+fn cg_compare_jump(b: u8[>..]&, rt: const RtPlan&, T0: i64, T1: i64, kind: i64, want: bool, depth: i64) {
+    if kind == IR_SEQ {
+        w_block(b, WT_VOID);
+            w_local_get(b, T0); w_f64_reinterpret_i64(b); w_local_get(b, T1); w_f64_reinterpret_i64(b); w_f64_eq(b);
+            w_br_if(b, if want { depth + 1 } else { 0 });
+            // One number here, and the two differ.
+            w_is_num_local(b, T0); w_is_num_local(b, T1); w_i32_or(b);
+            w_br_if(b, if want { 0 } else { depth + 1 });
+            w_local_get(b, T0); w_local_get(b, T1); w_call(b, rt.fn_seq);
+            if !want { w_i32_eqz(b); }
+            w_br_if(b, depth + 1);
+        w_end(b);
+        return;
+    }
+    // Two values of which neither this comparison nor its opposite holds are
+    // not both numbers, or one is NaN.
+    let opposite = if kind == IR_LT { IR_GE } else if kind == IR_LE { IR_GT } else if kind == IR_GT { IR_LE } else { IR_LT };
+    if want { cg_order_f64(b, T0, T1, kind); w_br_if(b, depth); }
+    w_block(b, WT_VOID);
+        if !want { cg_order_f64(b, T0, T1, kind); w_br_if(b, 0); }
+        cg_order_f64(b, T0, T1, opposite); w_br_if(b, if want { 0 } else { depth + 1 });
+        cg_order_any(b, rt, T0, T1, kind);
+        if !want { w_i32_eqz(b); }
+        w_br_if(b, depth + 1);
     w_end(b);
 }
 
@@ -721,8 +1005,15 @@ fn cg_call_adapter(wm: WasmModule&, rt: RtPlan&, m: Model&, argc: i64, mode: i64
         // Keep all three evaluated operands in registers. Revalidate
         // after the argument, which may have changed the receiver.
         w_block(b, WT_VOID);
-            w_intrinsic_guard(b, rt, 0, sp, BI_ARR_PUSH);
-            w_dense_push_guard(b, rt, 1, sp);
+            w_block(b, WT_VOID);
+                w_block(b, WT_VOID);
+                    w_block(b, WT_VOID); w_clean_push_guard(b, rt, 0, 1, sp); w_br(b, 2); w_end(b);
+                    w_intrinsic_guard(b, rt, 0, sp, BI_ARR_PUSH);
+                    w_dense_push_guard(b, rt, 1, sp);
+                    w_br(b, 1);
+                w_end(b);
+                w_br(b, 1);
+            w_end(b);
             w_local_get(b, sp); w_i32_load(b, 24); w_local_tee(b, sp+1);
             w_local_get(b, sp); w_i32_load(b, 28); w_i32_lt_u(b);
             w_if(b, WT_VOID);
@@ -1936,6 +2227,7 @@ fn cg_num_leaf(b: u8[>..]&, rt: const RtPlan&, ir: const IrModule&, f: const IrF
     if n.temp >= 0 { w_local_get(b, z.temps + n.temp); }
     else if n.code == IR_NUM { w_i64_const(b, binary::bits_of_f64(n.num) as! i64); }
     else if n.ilocal >= 0 { w_local_get(b, n.ilocal); w_f64_convert_i32_s(b); w_i64_reinterpret_f64(b); }
+    else if n.count >= 0 { w_count_value(b, n.count); }
     else if n.code == IR_LOCAL_GET { w_local_get(b, z.js + n.a); }
     else if n.code == IR_CELL_GET { w_local_get(b, z.js + n.a); w_i32_wrap_i64(b); w_i64_load(b, 0); }
     else if ir.capture_modes[f.upval_start+n.a] == CAP_VALUE { w_local_get(b, 0); w_i64_load(b, rt.capture_offsets[f.upval_start+n.a]); }
@@ -1949,6 +2241,7 @@ recursive fn cg_num_i32(b: u8[>..]&, rt: const RtPlan&, ir: const IrModule&, f: 
     let n = t.nodes[k];
     let c = n.code;
     if n.ilocal >= 0 { w_local_get(b, n.ilocal); return; }
+    if n.count >= 0 { w_local_get(b, n.count); w_i32_wrap_i64(b); return; }
     if c == IR_POS { cg_num_i32(b, rt, ir, f, t, n.left, z); return; }
     if c == IR_NUM && n.whole {
         let low = (n.num as! i64) & 4294967295;
@@ -1991,8 +2284,10 @@ recursive fn cg_num_f64(b: u8[>..]&, rt: const RtPlan&, ir: const IrModule&, f: 
     let n = t.nodes[k];
     let c = n.code;
     if c == IR_NUM { w_f64_const(b, n.num); return; }
+    if c == -1 { w_local_get(b, z.temps + n.temp); w_f64_reinterpret_i64(b); return; }
     if n.kind == NUM_I32 { cg_num_i32(b, rt, ir, f, t, k, z); w_f64_convert_i32_s(b); return; }
     if n.kind == NUM_U32 { cg_num_i32(b, rt, ir, f, t, k, z); w_f64_convert_i32_u(b); return; }
+    if n.count >= 0 { w_local_get(b, n.count); w_f64_convert_i64_s(b); return; }
     if num_is_leaf(c) { cg_num_leaf(b, rt, ir, f, n, z); w_f64_reinterpret_i64(b); return; }
     cg_num_f64(b, rt, ir, f, t, n.left, z);
     if c == IR_NEG { w_f64_neg(b); return; }
@@ -2023,7 +2318,7 @@ recursive fn cg_num_general(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, ir: const
     let c = n.code;
     if num_is_leaf(c) {
         // A temporary may hold an operand that another operand's conversion changes.
-        cg_num_leaf(b, rt, ir, f, if c == -1 { n } else { NumNode { code: c, a: n.a, num: n.num, ilocal: n.ilocal } }, z);
+        cg_num_leaf(b, rt, ir, f, if c == -1 { n } else { NumNode { code: c, a: n.a, num: n.num, ilocal: n.ilocal, count: n.count } }, z);
         if n.tdz { w_call(b, rt.fn_check_tdz); }
         return;
     }
@@ -2075,7 +2370,7 @@ fn cg_num_unary(wm: WasmModule&, rt: RtPlan&, c: i64) -> i64 {
 }
 
 // Emit a planned expression. The result is a JavaScript value, or an i32 for a
-// local that keeps one.
+// local that keeps a whole number. That one has no sign if the kind is NUM_U32.
 fn cg_num_tree(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, ir: const IrModule&, f: const IrFunc&, t: const NumTree&, z: NumLocals, as_i32: bool) {
     let root = t.nodes[t.root_node];
     let result = if as_i32 { WT_I32 } else { WT_I64 };
@@ -2085,7 +2380,7 @@ fn cg_num_tree(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, ir: const IrModule&, f
         var any = false;
         for k in t.root_node + 1 {
             let n = t.nodes[k];
-            if !n.bits || !num_is_leaf(n.code) || n.code == IR_NUM || n.ilocal >= 0 { continue; }
+            if !n.bits || !num_is_leaf(n.code) || n.known { continue; }
             if n.code == IR_LOCAL_GET {
                 var again = false;
                 for q in k { if t.nodes[q].code == IR_LOCAL_GET && t.nodes[q].a == n.a && t.nodes[q].bits { again = true; } }
@@ -2108,7 +2403,7 @@ fn cg_num_tree(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, ir: const IrModule&, f
         w_if(b, result);
             w_local_get(b, z.F0);
             if as_i32 { w_i32_trunc_sat_f64_s(b); } else { w_i64_reinterpret_f64(b); }
-    } else if as_i32 && root.kind == NUM_I32 { cg_num_i32(b, rt, ir, f, t, t.root_node, z); }
+    } else if as_i32 && root.kind != NUM_F64 { cg_num_i32(b, rt, ir, f, t, t.root_node, z); }
     else {
         cg_num_f64(b, rt, ir, f, t, t.root_node, z);
         if as_i32 { w_i32_trunc_sat_f64_s(b); } else { w_i64_reinterpret_f64(b); }
@@ -2116,7 +2411,7 @@ fn cg_num_tree(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, ir: const IrModule&, f
     if t.guarded || may_fail {
         w_else(b);
             cg_num_general(b, wm, rt, ir, f, t, t.root_node, z);
-            if as_i32 { w_f64_reinterpret_i64(b); w_i32_trunc_sat_f64_s(b); }
+            if as_i32 { w_f64_reinterpret_i64(b); if root.kind == NUM_U32 { w_i32_trunc_sat_f64_u(b); } else { w_i32_trunc_sat_f64_s(b); } }
         w_end(b);
     }
 }
@@ -4706,7 +5001,20 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     var has_frames = false;
     for j in f.ops_len { if ir.ops[f.ops_start + j].code == IR_FRAME { has_frames = true; break; } }
     let frame_mark = if has_frames { param_i32_loc + (if has_param_i32 { 2 } else { 0 }) } else { -1 };
-    let num_i32_locals = param_i32_loc + (if has_param_i32 { 2 } else { 0 }) + (if has_frames { 1 } else { 0 }) - param_count;
+    // Counters have a second local with the count as an i64. The maps are
+    // needed before its place is known.
+    var counts: i64[>..] = [];
+    var whole: bool[>..] = [];
+    if !is_gen { whole_locals(ir, f, i32_loc_map[..], whole); }
+    for w in whole { if w { counts.resize(f.local_count, 0); break; } }
+    for l in counts.len { if !whole[l] { counts[l] = -1; } }
+    var items: ItemView[>..] = [];
+    var stores: i64[>..] = [];  // for the first operation of a counted key, the store that takes it
+    if counts.len > 0 { item_views(ir, f, whole[..], stores, items); }
+    if rt.view_kinds == 0 { items.clear(); }
+    let item_words = param_i32_loc + (if has_param_i32 { 2 } else { 0 }) + (if has_frames { 1 } else { 0 });
+    for k in items.len { items[k].words = item_words + k * VIEW_WORDS; }
+    let num_i32_locals = item_words + items.len * VIEW_WORDS - param_count;
     if has_tmp_mark {
         w_global_get(b, rt.g_tmp_ptr); w_local_set(b, func_tmp_mark);
     }
@@ -4733,12 +5041,25 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     var num_temps: i64 = 0;
     if !is_gen {
         for at in f.ops_len {
-            if num_starts(ir.ops[f.ops_start + at].code) && num_plan(tree, ir, f, at, f.ops_len, i32_loc_map[..], i32_is_bit[..], owners[..]) &&
+            if num_starts(ir.ops[f.ops_start + at].code) && num_plan(tree, ir, f, at, f.ops_len, i32_loc_map[..], i32_is_bit[..], counts[..], owners[..]) &&
                tree.temps > num_temps { num_temps = tree.temps; }
         }
     }
     let num_temp_base = js_loc_base + f.local_count + plan.max_depth;
-    let num_i64_locals: i64 = 6 + f.local_count + plan.max_depth + num_temps;
+    var num_i64_locals: i64 = 6 + f.local_count + plan.max_depth + num_temps;
+    for l in counts.len { if whole[l] { counts[l] = i64_base + num_i64_locals; num_i64_locals += 1; } }
+    let COUNT: i64 = i64_base + 4;
+    var mirrors: Mirror[>..] = [];
+    var views: TextView[>..] = [];
+    if counts.len > 0 { text_views(ir, f, whole[..], views); }
+    // Checkpoints save the other locals.
+    var kept: i64[>..] = [];
+    for l in counts.len { if counts[l] < 0 { kept.push(js_loc_base + l); } }
+    for k in views.len { views[k].length = i64_base + num_i64_locals; num_i64_locals += 1; }
+    for k in items.len { items[k].length = i64_base + num_i64_locals; num_i64_locals += 1; }
+    var item: i64 = -1;     // index of the view of the counted operation
+    var counted: i64 = -1;  // offset of the operation whose key is in COUNT
+    var viewed: i64 = -1;   // the length of the text that it reads, if known
     let F0: i64 = i64_base + num_i64_locals;
 
     let legacy = fid > 0 && opt_is_legacy(f);
@@ -4783,6 +5104,10 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     var saves: GenSave[>..] = [];
     var try_catch_stack: i64[>..] = [];
     var ir_block_try: i64[>..] = [];
+    var branches = BranchPlan {};
+    if !is_gen { branch_plan(branches, ir, f); }
+    var jumps: i64 = 0;         // operands of conditions so far
+    var arms: bool[>..] = [];   // for each open label, whether a block for its `else` is open
 
     var replacement_end: i64 = -1;
     var split_local: i64 = -1;
@@ -4794,6 +5119,27 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         let c = op.code;
         i += 1;
 
+        if i > 1 && branches.roles.len > 0 && branches.leaf_at[i - 2] >= 0 {
+            let leaf = branches.leaves[branches.leaf_at[i - 2]];
+            jumps += 1;
+            if leaf.opens > 0 && branches.roles[i - 1] == BRANCH_IF {
+                // The only operand, and it had no short form: a plain `if`.
+                branches.roles[i - 1] = 0;
+                let other = opt_find_else(ir, f.ops_start + i - 1, f.ops_start + f.ops_len);
+                if other >= 0 { branches.roles[other - f.ops_start] = 0; }
+            } else {
+                if leaf.opens > 0 { w_local_set(b, S0); cg_open_blocks(b, leaf); w_local_get(b, S0); }
+                if !leaf.jump_if { w_i32_eqz(b); }
+                w_br_if(b, leaf.depth + (if leaf.outer >= 0 { cg_label_depth(arms[..], leaf.outer) } else { 0 }));
+                for _ in leaf.closes { w_end(b); }
+            }
+        }
+        if branches.roles.len > 0 && branches.roles[i - 1] != 0 && branches.roles[i - 1] != BRANCH_LEAVES {
+            let role = branches.roles[i - 1];
+            if role == BRANCH_IF { ir_block_try.push(try_catch_stack.len); arms.push(opt_find_else(ir, f.ops_start + i - 1, f.ops_start + f.ops_len) >= 0); }
+            else if role == BRANCH_ELSE { w_br(b, 1); w_end(b); arms[arms.len - 1] = false; }
+            continue;
+        }
         if is_gen {
             let pt = plan.points[i - 1];
             if pt.block_id >= 0 { gen_enter_block(b, rt, pt, js_loc_base + f.local_count); }
@@ -5030,23 +5376,84 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_else(b);
                 w_local_get(b, T0);
         }
+        if counts.len > 0 && kv_view_idx < 0 && replacement_end < 0 && (c == IR_LOCAL_GET || c == IR_NUM) {
+            let run = whole_run(ir, f, i - 1, whole[..]);
+            let next = if run.end >= 0 && run.end < f.ops_len { ir.ops[f.ops_start + run.end] } else { IrOp {} };
+            let stored = if run.end >= 0 && stores.len > 0 { stores[i - 1] } else { -1 };
+            let keyed = !run.store && (stored >= 0 || next.code == IR_ELEM_GET && next.a == 0 && next.c >= 0 && next.b == 1 || next.code == IR_INTRINSIC && next.a == INTR_STR_CHAR_CODE_AT);
+            let at = i - 1;
+            // A count next to a length, of which only the order matters.
+            let close = run.end + 1;
+            if run.end >= 0 && !run.store && append_end < i && run.end + 3 < f.ops_len && next.code == IR_LOCAL_GET && (next.a >= counts.len || counts[next.a] < 0) &&
+               (i32_opt_count == 0 || i32_loc_map[next.a] < 0) &&
+               ir.ops[f.ops_start + close].code == IR_PROP_GET && ir.ops[f.ops_start + close].a == ATOM_LENGTH && ir.ops[f.ops_start + close].c == 0 && ir.ops[f.ops_start + close].b >= 0 &&
+               ir.ops[f.ops_start + close + 1].code >= IR_LT && ir.ops[f.ops_start + close + 1].code <= IR_GE && branches.roles.len > 0 && cg_compare_leaf(ir, f, branches, close + 2) {
+                if c == IR_NUM { w_i64_const(b, op.num as! i64); } else { w_local_get(b, counts[op.a]); }
+                cg_count_steps(b, mirrors, ir, f, i, run.end, counts[..], js_loc_base);
+                w_local_set(b, COUNT);
+                let kind = ir.ops[f.ops_start + close + 1].code;
+                let negated = ir.ops[f.ops_start + close + 2].code == IR_NOT;
+                i = close + (if negated { 4 } else { 3 });
+                let leaf = branches.leaves[branches.leaf_at[i - 1]];
+                branches.leaf_at[i - 1] = -1;
+                jumps += 1;
+                cg_open_blocks(b, leaf);
+                let depth = leaf.depth + (if leaf.outer >= 0 { cg_label_depth(arms[..], leaf.outer) } else { 0 });
+                var text: i64 = -1;
+                for v in views { if v.text == next.a && v.from < at && at < v.end { text = v.length; } }
+                cg_count_length(b, rt, COUNT, js_loc_base + next.a, text, items[..], cg_item_view(items[..], at, next.a), kind, leaf.jump_if != negated, depth, T0, T1, S0, S1);
+                for _ in leaf.closes { w_end(b); }
+                continue;
+            }
+            if run.end >= 0 && (append_end < i || run.end <= append_end) && (run.store || keyed) {
+                if c == IR_NUM { w_i64_const(b, op.num as! i64); } else { w_local_get(b, counts[op.a]); }
+                cg_count_steps(b, mirrors, ir, f, i, run.end, counts[..], js_loc_base);
+                i = run.end;
+                if !run.store {
+                    // The value itself is only made where the short way ends.
+                    if stored >= 0 {
+                        stores[stored] = -3 - cg_item_view(items[..], at, view_receiver(ir, f, at, whole[..]));
+                        continue;
+                    }
+                    w_local_set(b, COUNT);
+                    counted = run.end; viewed = -1; item = -1;
+                    if items.len > 0 && next.code == IR_ELEM_GET { item = cg_item_view(items[..], at, view_receiver(ir, f, at, whole[..])); }
+                    if views.len > 0 && next.code == IR_INTRINSIC {
+                        let text = view_receiver(ir, f, at, whole[..]);
+                        for v in views { if v.text == text && v.from < at && at < v.end { viewed = v.length; } }
+                    }
+                }
+                continue;
+            }
+        }
         if !is_gen && kv_view_idx < 0 && replacement_end < 0 && num_starts(c) &&
-           num_plan(tree, ir, f, i - 1, if append_end > i { append_end } else { f.ops_len }, i32_loc_map[..], i32_is_bit[..], owners[..]) &&
+           num_plan(tree, ir, f, i - 1, if append_end > i { append_end } else { f.ops_len }, i32_loc_map[..], i32_is_bit[..], counts[..], owners[..]) &&
            tree.temps <= num_temps {
             i = tree.end;
             var next = i;
             while next < f.ops_len && ir.ops[f.ops_start + next].code == IR_NOP { next += 1; }
             let set = if next < f.ops_len && next != append_end { ir.ops[f.ops_start + next] } else { IrOp {} };
             let as_i32 = set.code == IR_LOCAL_SET && set.a < i32_loc_map.len && i32_loc_map[set.a] >= 0;
-            cg_num_tree(b, wm, rt, ir, f, tree, NumLocals { js: js_loc_base, temps: num_temp_base, F0: F0, T0: T0, T1: T1, T3: T3, S0: S0 }, as_i32);
+            let as_count = set.code == IR_LOCAL_SET && set.a < counts.len && counts[set.a] >= 0 && tree.nodes[tree.root_node].kind != NUM_F64;
+            cg_num_tree(b, wm, rt, ir, f, tree, NumLocals { js: js_loc_base, temps: num_temp_base, F0: F0, T0: T0, T1: T1, T3: T3, S0: S0 }, as_i32 || as_count);
             if as_i32 { w_local_set(b, i32_loc_map[set.a]); i = next + 1; }
+            else if as_count {
+                if tree.nodes[tree.root_node].kind == NUM_U32 { w_i64_extend_i32_u(b); } else { w_i64_extend_i32_s(b); }
+                w_local_set(b, counts[set.a]);
+                w_mirror(b, mirrors, counts[set.a], js_loc_base, set.a);
+                i = next + 1;
+            }
             continue;
         }
         // An ordinary read may publish a prefix. A write may install an
         // aliased value. This also handles reads and writes inside the RHS.
         if owners.len > 0 && ((c == IR_LOCAL_GET || c == IR_LOCAL_SET) && op.b == 0 ||
            c == IR_LOCAL_TEE) && owners[op.a] >= 0 {
-            w_i32_const(b, 0); w_local_set(b, owner_base + owners[op.a]);
+            let kind = if c == IR_LOCAL_GET { text_read_kind(m, ir, f, i - 1) } else { 0 };
+            if kind == TEXT_READ_IF_CLEAN {
+                w_local_get(b, owner_base + owners[op.a]); w_global_get(b, rt.g_intrinsic_dirty); w_i32_eqz(b); w_i32_and(b);
+                w_local_set(b, owner_base + owners[op.a]);
+            } else if kind == 0 { w_i32_const(b, 0); w_local_set(b, owner_base + owners[op.a]); }
         }
         if c == IR_RESUME_KIND {
             w_local_get(b, 4); w_i32_wrap_i64(b); w_i32_load(b, 32); w_i32_const(b, op.a); w_i32_eq(b);
@@ -5983,6 +6390,8 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                     if !did_i32 {
                         w_local_get(b, i32_l); w_f64_convert_i32_s(b); w_i64_reinterpret_f64(b);
                     }
+                } else if op.a < counts.len && counts[op.a] >= 0 {
+                    if i < f.ops_len && ir.ops[f.ops_start + i].code == IR_POP { i += 1; } else { w_count_value(b, counts[op.a]); }
                 } else {
                     w_local_get(b, js_loc_base + op.a);
                 }
@@ -5991,7 +6400,11 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             if i32_opt_count > 0 && op.a < i32_loc_map.len && i32_loc_map[op.a] >= 0 {
                 w_f64_reinterpret_i64(b); w_i32_trunc_sat_f64_s(b); w_local_set(b, i32_loc_map[op.a]);
             } else {
-                w_local_set(b, js_loc_base + op.a);
+                let before = ir.ops[f.ops_start + max(i - 2, 0)].code;
+                if op.a < counts.len && counts[op.a] >= 0 && before != IR_UNDEF && before != IR_TDZ_VAL {
+                    w_f64_reinterpret_i64(b); w_i64_trunc_sat_f64_s(b); w_local_set(b, counts[op.a]);
+                    w_mirror(b, mirrors, counts[op.a], js_loc_base, op.a);
+                } else { w_local_set(b, js_loc_base + op.a); }
                 if has_param_i32 && op.a == f.i32_param_loc {
                     w_is_num_local(b, js_loc_base + op.a);
                     w_if(b, WT_I32);
@@ -6005,7 +6418,11 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 }
             }
         } else if c == IR_LOCAL_TEE {
-            w_local_tee(b, js_loc_base + op.a);
+            if op.a < counts.len && counts[op.a] >= 0 {
+                w_f64_reinterpret_i64(b); w_i64_trunc_sat_f64_s(b); w_local_set(b, counts[op.a]);
+                w_mirror(b, mirrors, counts[op.a], js_loc_base, op.a);
+                w_count_value(b, counts[op.a]);
+            } else { w_local_tee(b, js_loc_base + op.a); }
         } else if c == IR_MODULE_READY {
             // The host passes a nonzero argc only when linking a new
             // realm. Create its fresh module cells without executing main.
@@ -6272,6 +6689,39 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_else(b);
                 w_local_get(b, T0); w_local_get(b, T1); w_call(b, helpers[kind]);
             w_end(b);
+        } else if c >= IR_SEQ && c <= IR_GE && branches.roles.len > 0 && cg_compare_leaf(ir, f, branches, i) {
+            let rhs = ir.ops[f.ops_start + i - 2];
+            let negated = ir.ops[f.ops_start + i].code == IR_NOT;
+            i += if negated { 2 } else { 1 };
+            let leaf = branches.leaves[branches.leaf_at[i - 1]];
+            branches.leaf_at[i - 1] = -1;
+            jumps += 1;
+            w_local_set(b, T1); w_local_set(b, T0);
+            cg_open_blocks(b, leaf);
+            let depth = leaf.depth + (if leaf.outer >= 0 { cg_label_depth(arms[..], leaf.outer) } else { 0 });
+            let want = leaf.jump_if != negated;
+            if c == IR_SEQ || c == IR_SNE {
+                let equal = want == (c == IR_SEQ);
+                if rhs.code == IR_NUM {
+                    // Anything but this number has other bits.
+                    w_local_get(b, T0);
+                    if rhs.num == 0.0 { w_f64_reinterpret_i64(b); w_f64_const(b, 0.0); if equal { w_f64_eq(b); } else { w_f64_ne(b); } }
+                    else { w_i64_const(b, binary::bits_of_f64(rhs.num) as! i64); if equal { w_i64_eq(b); } else { w_i64_ne(b); } }
+                    w_br_if(b, depth);
+                } else { cg_compare_jump(b, rt, T0, T1, IR_SEQ, equal, depth); }
+            } else if rhs.code == IR_NUM && rhs.num == rhs.num {
+                // If the first answer is no, it stands for any number.
+                if !want { w_block(b, WT_VOID); }
+                w_local_get(b, T0); w_f64_reinterpret_i64(b); w_local_tee(b, F0); w_f64_const(b, rhs.num); w_order(b, c);
+                w_br_if(b, if want { depth } else { 0 });
+                if want { w_block(b, WT_VOID); }
+                    w_local_get(b, F0); w_local_get(b, F0); w_f64_eq(b); w_br_if(b, if want { 0 } else { depth + 1 });
+                    cg_order_any(b, rt, T0, T1, c);
+                    if !want { w_i32_eqz(b); }
+                    w_br_if(b, depth + 1);
+                w_end(b);
+            } else { cg_compare_jump(b, rt, T0, T1, c, want, depth); }
+            for _ in leaf.closes { w_end(b); }
         } else if c >= IR_EQ && c <= IR_GE {
             let text = ir.ops[f.ops_start + i - 2].code == IR_STR;
             if (c == IR_EQ || c == IR_NE) && !text {
@@ -6970,29 +7420,68 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         } else if c == IR_ELEM_GET {
             let reader = cg_index_reader(wm, rt);
             if op.b == 1 {
-                w_local_set(b, T1); w_local_set(b, T0);
+                if counted != i - 1 { w_local_set(b, T1); }
+                w_local_set(b, T0);
                 w_block(b, WT_I64);
                     w_block(b, WT_VOID);
-                        w_has_tag_local(b, T0, TAG_ARR); w_i32_eqz(b); w_br_if(b, 0);
-                        w_local_get(b, T1); w_f64_reinterpret_i64(b); w_local_tee(b, F0);
-                        w_i32_trunc_sat_f64_u(b); w_local_tee(b, S1); w_f64_convert_i32_u(b);
-                        w_local_get(b, F0); w_f64_ne(b); w_br_if(b, 0);
+                        let view = if counted == i - 1 { item } else { -1 };
+                        if view >= 0 {
+                            w_has_tag_local(b, T0, TAG_ARR); w_i32_eqz(b);
+                            w_if(b, WT_VOID);
+                                w_block(b, WT_I64); w_block(b, WT_VOID); cg_view_read(b, rt, items[view], COUNT, F0, S0, S1); w_end(b); w_br(b, 2); w_end(b);
+                                w_br(b, 2);
+                            w_end(b);
+                        } else { w_has_tag_local(b, T0, TAG_ARR); w_i32_eqz(b); w_br_if(b, 0); }
+                        if counted != i - 1 {
+                            w_local_get(b, T1); w_f64_reinterpret_i64(b); w_local_tee(b, F0);
+                            w_i32_trunc_sat_f64_u(b); w_local_tee(b, S1); w_f64_convert_i32_u(b);
+                            w_local_get(b, F0); w_f64_ne(b); w_br_if(b, 0);
+                        }
                         w_local_get(b, T0); w_i32_wrap_i64(b); w_local_tee(b, S0);
                         w_i32_load(b, 0); w_i32_const(b, OK_ARR); w_i32_ne(b); w_br_if(b, 0);
-                        w_local_get(b, S1); w_local_get(b, S0); w_i32_load(b, 24); w_i32_ge_u(b); w_br_if(b, 0);
+                        if counted == i - 1 {
+                            w_local_get(b, COUNT); w_local_get(b, S0); w_i32_load(b, 24); w_i64_extend_i32_u(b); w_i64_ge_u(b); w_br_if(b, 0);
+                            w_local_get(b, COUNT); w_i32_wrap_i64(b); w_local_set(b, S1);
+                        } else { w_local_get(b, S1); w_local_get(b, S0); w_i32_load(b, 24); w_i32_ge_u(b); w_br_if(b, 0); }
                         w_local_get(b, S0); w_i32_load(b, 32);
                         w_local_get(b, S1); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b);
                         w_i64_load(b, 0); w_local_tee(b, T2);
                         w_i64_const(b, JS_HOLE); w_i64_eq(b); w_br_if(b, 0);
                         w_local_get(b, T2); w_br(b, 1);
                     w_end(b);
-                    w_local_get(b, T0); w_local_get(b, T1); w_call(b, reader);
+                    w_local_get(b, T0);
+                    if counted == i - 1 { w_count_value(b, COUNT); } else { w_local_get(b, T1); }
+                    w_call(b, reader);
                 w_end(b);
             } else {
                 w_call(b, reader);
             }
         } else if c == IR_ELEM_SET {
-            if op.c == 1 {
+            if op.c == 1 && stores.len > 0 && stores[i - 1] <= -2 {
+                let view = -3 - stores[i - 1];
+                w_local_set(b, T2); w_local_set(b, COUNT); w_local_set(b, T0);
+                w_block(b, WT_I64);
+                    w_block(b, WT_VOID);
+                        w_has_tag_local(b, T0, TAG_ARR); w_i32_eqz(b);
+                        if view >= 0 {
+                            w_if(b, WT_VOID);
+                                w_block(b, WT_I64); w_block(b, WT_VOID); cg_view_write(b, rt, items[view], COUNT, T2); w_end(b); w_br(b, 2); w_end(b);
+                                w_br(b, 2);
+                            w_end(b);
+                        } else { w_br_if(b, 0); }
+                        w_local_get(b, T0); w_i32_wrap_i64(b); w_local_tee(b, S0); w_i32_load(b, 0); w_i32_const(b, OK_ARR); w_i32_ne(b); w_br_if(b, 0);
+                        // Neither named properties nor any restriction or intrinsic mark.
+                        w_local_get(b, S0); w_i32_load(b, 12); w_local_get(b, S0); w_i32_load(b, 20); w_i32_or(b); w_br_if(b, 0);
+                        w_local_get(b, COUNT); w_local_get(b, S0); w_i32_load(b, 24); w_i64_extend_i32_u(b); w_i64_ge_u(b); w_br_if(b, 0);
+                        w_local_get(b, S0); w_i32_load(b, 32); w_local_get(b, COUNT); w_i32_wrap_i64(b); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b);
+                        w_local_tee(b, S0); w_i64_load(b, 0); w_i64_const(b, JS_HOLE); w_i64_eq(b); w_br_if(b, 0);
+                        w_local_get(b, S0); w_local_get(b, T2); w_i64_store(b, 0);
+                        w_local_get(b, T2); w_br(b, 1);
+                    w_end(b);
+                    w_local_get(b, T0); w_count_value(b, COUNT); w_local_get(b, T2); w_i32_const(b, op.b);
+                    w_call(b, cg_index_writer(wm, rt));
+                w_end(b);
+            } else if op.c == 1 {
                 w_local_set(b, T2); w_local_set(b, T1); w_local_set(b, T0);
                 w_block(b, WT_I64);
                     w_block(b, WT_VOID);
@@ -7595,6 +8084,11 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_i32_const(b, ir.funcs[op.b].arity);
             w_i32_const(b, op.a);
             w_call(b, rt.fn_callback_call);
+        } else if c == IR_LEAD {
+            w_local_set(b, T0);
+            w_has_tag_local(b, T0, TAG_STR); w_local_set(b, S0);
+            w_local_get(b, T0); w_i64_const(b, JS_HOLE); w_local_get(b, S0); w_select(b);
+            w_push_static_str(b, wm, rt, m, ""); w_local_get(b, T0); w_local_get(b, S0); w_select(b);
         } else if c == IR_FRAME {
             if op.b != 0 { w_trace_leave(b, rt); continue; }
             let atom = ir.funcs[op.a].name_atom;
@@ -7784,10 +8278,10 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             }
             cg_primitive(b, rt, JS_UNDEF);
         } else if c == IR_BLOCK {
-            ir_block_try.push(try_catch_stack.len);
+            ir_block_try.push(try_catch_stack.len); arms.push(false);
             w_block(b, WT_VOID);
         } else if c == IR_LOOP {
-            ir_block_try.push(try_catch_stack.len);
+            ir_block_try.push(try_catch_stack.len); arms.push(false);
             if op.c > 0 && (ir.number_loops[op.c-1].latch > 0 || ir.number_loops[op.c-1].trips > 0) {
                 let p = ir.number_loops[op.c-1];
                 let start = b.len;
@@ -7809,20 +8303,35 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                     cg_loop_report(p, if is_fast { rt.js_fast_funcs[fid] } else { rt.js_wasm_funcs[fid] }, start, b.len-start, reason);
                 }
             }
+            for v in items { if v.from == i - 1 { cg_view_items(b, rt, v, js_loc_base + v.local, S0, S1); } }
+            for v in views {
+                if v.from != i - 1 { continue; }
+                w_i64_const(b, 0); w_local_set(b, v.length);
+                w_has_tag_local(b, js_loc_base + v.text, TAG_STR);
+                w_if(b, WT_VOID);
+                    w_local_get(b, js_loc_base + v.text); w_i32_wrap_i64(b); w_local_tee(b, S0);
+                    w_i32_load(b, 4); w_i32_const(b, STR_FLAG_ASCII | STR_FLAG_UTF16_LEN); w_i32_and(b); w_i32_eqz(b);
+                    // Measuring a text finds out about its characters.
+                    w_if(b, WT_VOID); w_local_get(b, js_loc_base + v.text); w_call(b, rt.fn_length_get); w_drop(b); w_end(b);
+                    w_local_get(b, S0); w_i32_load(b, 4); w_i32_const(b, STR_FLAG_ASCII); w_i32_and(b);
+                    w_if(b, WT_VOID); w_local_get(b, S0); w_i32_load(b, 0); w_i64_extend_i32_u(b); w_local_set(b, v.length); w_end(b);
+                w_end(b);
+            }
             w_loop(b, WT_VOID);
             if op.b != 0 && (!is_gen || plan.points[i-1].depth == 0) {
                 let start = b.len;
-                w_gc_checkpoint(b, rt, floor, js_loc_base, f.local_count, if is_gen { GEN_FRAME } else { -1 });
+                if counts.len == 0 { w_gc_checkpoint(b, rt, floor, js_loc_base, f.local_count, if is_gen { GEN_FRAME } else { -1 }); }
+                else { w_gc_checkpoint_slots(b, rt, floor, js_loc_base, kept.len, -1, kept[..]); }
                 spills.push(WasmSpan { start: start, len: b.len-start });
             }
         } else if c == IR_IF {
-            ir_block_try.push(try_catch_stack.len);
+            ir_block_try.push(try_catch_stack.len); arms.push(false);
             w_if(b, WT_VOID);
         } else if c == IR_IF_VAL {
-            ir_block_try.push(try_catch_stack.len);
+            ir_block_try.push(try_catch_stack.len); arms.push(false);
             w_if(b, if op.a != 0 { WT_I32 } else { WT_I64 });
         } else if c == IR_IF_CLEAN {
-            ir_block_try.push(try_catch_stack.len | (1 << 20));
+            ir_block_try.push(try_catch_stack.len | (1 << 20)); arms.push(false);
             if op.b == 33 {
                 // Pure primitive (non-objlike) guard inside an already-clean outer guard.
                 w_is_objlike_local(b, js_loc_base + op.c); w_i32_eqz(b);
@@ -7833,10 +8342,13 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_local_get(b, js_loc_base + op.c); w_i64_const(b, 48); w_i64_shr_u(b);
                 w_i32_wrap_i64(b); w_i32_const(b, k_idx); w_i32_gt_u(b);
             } else if rt.g_intrinsic_dirty >= 0 {
-                w_global_get(b, rt.g_intrinsic_dirty); w_i32_eqz(b);
+                w_global_get(b, rt.g_intrinsic_dirty);
                 if op.b == 1 {
-                    w_has_tag_local(b, js_loc_base + op.c, TAG_STR); w_i32_and(b);
-                } else if op.b == 2 {
+                    w_local_get(b, js_loc_base + op.c); w_i64_const(b, 48); w_i64_shr_u(b); w_i32_wrap_i64(b);
+                    w_i32_const(b, (TAG_STR >> 48) & 65535); w_i32_sub(b); w_i32_or(b);
+                }
+                w_i32_eqz(b);
+                if op.b == 2 {
                     if rt.g_map_proto >= 0 {
                         w_has_tag_local(b, js_loc_base + op.c, TAG_OBJ);
                         w_if(b, WT_I32);
@@ -8056,6 +8568,25 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                     w_f64_reinterpret_i64(b); w_i32_trunc_sat_f64_s(b);
                 w_end(b);
                 w_local_set(b, dst_i32);
+            } else if counted == i - 1 && op.a == INTR_STR_CHAR_CODE_AT {
+                w_local_set(b, T0);
+                w_block(b, WT_I64);
+                    w_block(b, WT_VOID);
+                        if viewed >= 0 {
+                            w_local_get(b, COUNT); w_local_get(b, viewed); w_i64_ge_u(b); w_br_if(b, 0);
+                            w_local_get(b, T0); w_i32_wrap_i64(b); w_local_set(b, S0);
+                        } else {
+                            w_has_tag_local(b, T0, TAG_STR); w_i32_eqz(b); w_br_if(b, 0);
+                            w_local_get(b, T0); w_i32_wrap_i64(b); w_local_tee(b, S0);
+                            w_i32_load(b, 4); w_i32_const(b, STR_FLAG_ASCII); w_i32_and(b); w_i32_eqz(b); w_br_if(b, 0);
+                            w_local_get(b, COUNT); w_local_get(b, S0); w_i32_load(b, 0); w_i64_extend_i32_u(b); w_i64_ge_u(b); w_br_if(b, 0);
+                        }
+                        w_local_get(b, S0); w_local_get(b, COUNT); w_i32_wrap_i64(b); w_i32_add(b); w_i32_load8_u(b, 8);
+                        w_f64_convert_i32_u(b); w_i64_reinterpret_f64(b); w_br(b, 1);
+                    w_end(b);
+                    w_local_get(b, T0); w_count_value(b, COUNT);
+                    cg_emit_intrinsic(b, wm, rt, m, op, T0, T1, T2, T3, S0, S1, S2, S3, F0);
+                w_end(b);
             } else {
                 cg_emit_intrinsic(b, wm, rt, m, op, T0, T1, T2, T3, S0, S1, S2, S3, F0);
             }
@@ -8123,7 +8654,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_end(b);
             w_end(b);
         } else if c == IR_SPLIT_INIT {
-            ir_block_try.push(try_catch_stack.len);
+            ir_block_try.push(try_catch_stack.len); arms.push(false);
             let sl = ir.split_loops[op.a];
             w_i32_const(b, 1); w_local_set(b, S3); // 1 = need slow path
             if rt.g_intrinsic_dirty >= 0 && rt.fn_ascii >= 0 && rt.null_proto_obj > 0 {
@@ -8162,10 +8693,10 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             }
             w_local_get(b, S3); w_if(b, WT_VOID);
         } else if c == IR_JSON_TRY {
-            ir_block_try.push(try_catch_stack.len);
+            ir_block_try.push(try_catch_stack.len); arms.push(false);
             cg_emit_json_try(b, wm, rt, m, ir, op, is_gen, js_loc_base, i32_opt_count, i32_loc_map[..], T0, T1, T2, S0, S1, S2, S3, S4, F0);
         } else if c == IR_CONST_LIT {
-            ir_block_try.push(try_catch_stack.len);
+            ir_block_try.push(try_catch_stack.len); arms.push(false);
             if rt.g_intrinsic_dirty >= 0 && op.a < rt.const_lit_globals.len {
                 let g = rt.const_lit_globals[op.a];
                 w_global_get(b, rt.g_intrinsic_dirty); w_i32_eqz(b);
@@ -8177,7 +8708,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_i32_const(b, 0); w_if(b, WT_I64); cg_primitive(b, rt, JS_UNDEF); w_else(b);
             }
         } else if c == IR_CONST_LIT_END {
-            if ir_block_try.len > 0 { ir_block_try.pop(); }
+            if ir_block_try.len > 0 { ir_block_try.pop(); arms.pop(); }
             if rt.g_intrinsic_dirty >= 0 && op.a < rt.const_lit_globals.len {
                 let g = rt.const_lit_globals[op.a];
                 w_local_tee(b, T0);
@@ -8520,7 +9051,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_call(b, rt.fn_sb_finish);
             }
         } else if c == IR_SPLIT_KV_INIT {
-            ir_block_try.push(try_catch_stack.len | (1 << 20));
+            ir_block_try.push(try_catch_stack.len | (1 << 20)); arms.push(false);
             let kv = ir.split_kvs[op.a];
             w_i32_const(b, 1); w_local_set(b, S3); // 1 = need slow path
             if rt.g_intrinsic_dirty >= 0 && rt.fn_ascii >= 0 && rt.fn_decode_uri_range >= 0 {
@@ -8564,7 +9095,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_else(b);
             if ir_block_try.len > 0 && (ir_block_try[ir_block_try.len - 1] & (1 << 20)) != 0 { b.push(1); }
         } else if c == IR_END {
-            if ir_block_try.len > 0 { ir_block_try.pop(); }
+            if ir_block_try.len > 0 { ir_block_try.pop(); arms.pop(); }
             w_end(b);
         } else if c == IR_BR {
             if rt.g_catch_silent >= 0 && try_catch_stack.len > 0 && op.a < ir_block_try.len {
@@ -8573,7 +9104,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                     w_local_get(b, try_silent_base + target_td); w_global_set(b, rt.g_catch_silent);
                 }
             }
-            w_br(b, op.a);
+            w_br(b, cg_label_depth(arms[..], op.a));
         } else if c == IR_BR_IF {
             var restored = false;
             if rt.g_catch_silent >= 0 && try_catch_stack.len > 0 && op.a < ir_block_try.len {
@@ -8581,26 +9112,26 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 if target_td < try_catch_stack.len {
                     w_if(b, WT_VOID);
                         w_local_get(b, try_silent_base + target_td); w_global_set(b, rt.g_catch_silent);
-                        w_br(b, op.a + 1);
+                        w_br(b, cg_label_depth(arms[..], op.a) + 1);
                     w_end(b);
                     restored = true;
                 }
             }
-            if !restored { w_br_if(b, op.a); }
+            if !restored { w_br_if(b, cg_label_depth(arms[..], op.a)); }
         } else if c == IR_TRY_BEGIN {
             let td = try_catch_stack.len;
             if op.c == 1 && rt.fn_json_parse_try >= 0 && rt.g_try_exn >= 0 {
                 // Sentinel try (no try_table!): body contains only pure loads + IR_JSON_FLAT_PARSE (b=1).
-                ir_block_try.push(td);
-                ir_block_try.push(td);
+                ir_block_try.push(td); arms.push(false);
+                ir_block_try.push(td); arms.push(false);
                 try_catch_stack.push(op.a | (if op.b != 0 { 1 << 30 } else { 0 }));
                 w_block(b, WT_VOID);
                 w_block(b, WT_VOID);
             } else {
                 let sp_loc = try_sp_base + td;
-                ir_block_try.push(td);
-                ir_block_try.push(td);
-                ir_block_try.push(td);
+                ir_block_try.push(td); arms.push(false);
+                ir_block_try.push(td); arms.push(false);
+                ir_block_try.push(td); arms.push(false);
                 try_catch_stack.push(op.a);
                 w_global_get(b, rt.g_arg_sp);
                 w_local_set(b, sp_loc);
@@ -8622,7 +9153,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             try_catch_stack.pop();
             let td = try_catch_stack.len;
             if op.b == 1 && rt.fn_json_parse_try >= 0 && rt.g_try_exn >= 0 {
-                if ir_block_try.len >= 1 { ir_block_try.pop(); }
+                if ir_block_try.len >= 1 { ir_block_try.pop(); arms.pop(); }
                 w_br(b, 1); // skip catch -> jump to end of outer block
                 w_end(b);   // end catch block (entered via br_if 1 from IR_JSON_FLAT_PARSE on throw)
                 w_global_get(b, rt.g_try_exn);
@@ -8630,7 +9161,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 cg_primitive(b, rt, JS_UNDEF); w_global_set(b, rt.g_try_exn);
             } else {
                 let sp_loc = try_sp_base + td;
-                if ir_block_try.len >= 2 { ir_block_try.pop(); ir_block_try.pop(); }
+                if ir_block_try.len >= 2 { ir_block_try.pop(); arms.pop(); ir_block_try.pop(); arms.pop(); }
                 w_end(b); // end try_table
                 if rt.g_catch_silent >= 0 {
                     w_local_get(b, try_silent_base + td); w_global_set(b, rt.g_catch_silent);
@@ -8652,7 +9183,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 if op.c > 0 { w_local_get(b, js_loc_base + op.c-1); w_call(b, rt.fn_batch_publish); }
             }
         } else if c == IR_TRY_END {
-            if ir_block_try.len > 0 { ir_block_try.pop(); }
+            if ir_block_try.len > 0 { ir_block_try.pop(); arms.pop(); }
             w_end(b); // end outer block
         } else if c == IR_THROW {
             w_throw(b, rt.tag_js_exn);
@@ -9140,6 +9671,8 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     let target_fidx = if is_fast { rt.js_fast_funcs[fid] } else { rt.js_wasm_funcs[fid] };
     // Collection sees locals only. A loop inlined into an expression runs
     // while earlier operands wait on the Wasm stack, so it must not collect.
+    if jumps != branches.leaves.len { model_error(m, 0, 0, "a condition was compiled twice"); }
+    if mirrors.len > 0 && !has_region { cg_drop_mirrors(b, mirrors[..], spills, js_loc_base, f.local_count); }
     if spills.len > 0 {
         var empty: bool[>..] = [];
         wm_empty_stack(wm, b[..], spills[..], empty);
@@ -9164,7 +9697,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         // Outlining replaces byte ranges and generates its own compact spills.
         if arms == rt.outlines.len {
             if spills.len > 1 {
-                gc_trim_spills(b, rt, floor, js_loc_base, f.local_count, spills[..]);
+                gc_trim_spills(b, rt, floor, js_loc_base, f.local_count, whole[..], spills[..]);
             } else if b.len >= 4096 {
                 outline_cold_else(wm, rt, layout, b, spills[..]);
             }
@@ -9393,6 +9926,7 @@ fn cg_effect_symbols(rt: const RtPlan&, ir: const IrModule&) {
     format(out, ",\"length_get\":", rt.fn_length_get);
     format(out, ",\"byte_length_get\":", rt.fn_byte_length_get);
     format(out, ",\"get_receiver\":", rt.fn_get_receiver, ",\"utf16_at\":", rt.fn_utf16_at);
+    format(out, ",\"text_marks\":", rt.fn_text_marks, ",\"text_seek\":", rt.fn_text_seek, ",\"text_units\":", rt.fn_text_units, ",\"text_at\":", rt.fn_text_at);
     format(out, ",\"arr_set\":", rt.fn_arr_set, ",\"arr_push\":", rt.fn_arr_push);
     format(out, ",\"iter_guard\":", rt.fn_iter_guard);
     format(out, ",\"index_read\":", rt.fn_index_read, ",\"iter_step\":", rt.fn_iter_step);
@@ -9615,6 +10149,10 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
         }
     }
     rt.g_intrinsic_dirty = wm_add_global_i32(wm, true, 1);
+    rt.g_detached = wm_add_global_i32(wm, true, 0);
+    rt.view_kinds = cg_view_kinds(m, ir);
+    rt.no_object = rt_align8(rt.data_end);
+    rt.data_end = rt.no_object + 16;
     if ir.has_silent_try { rt.g_catch_silent = wm_add_global_i32(wm, true, 0); }
     if ir.has_sb { rt.g_sb_busy = wm_add_global_i32(wm, true, 0); }
     rt.g_realm_inited = wm_add_global_i32(wm, true, 0);
@@ -9634,10 +10172,8 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     if !embedded { rt.g_gc_live = wm_add_global_i32(wm, true, 0); }
     rt.g_heap_ptr = wm_add_global_i32(wm, true, 0);
     rt.g_utf16_string = wm_add_global_i32(wm, true, 0);
-    rt.g_utf16_bytes = wm_add_global_i32(wm, true, 0);
-    rt.g_utf16_length = wm_add_global_i32(wm, true, 0);
-    rt.g_utf16_index = wm_add_global_i32(wm, true, 0);
-    rt.g_utf16_offset = wm_add_global_i32(wm, true, 0);
+    rt.g_text_last = wm_add_global_i32(wm, true, 0);
+    rt.g_text_units = wm_add_global_i32(wm, true, 0);
     if !embedded { rt.g_heap_high = wm_add_global_i32(wm, true, 0); }
     rt.g_arg_sp = wm_add_global_i32(wm, true, 0);
     rt.g_join_sp = wm_add_global_i32(wm, true, 0);
@@ -9856,6 +10392,10 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_case_context = wm_reserve_func(wm, ty_i32_i32_i32_i32);
     rt.fn_uri = wm_reserve_func(wm, ty_i32_i32_i64);
     rt.fn_utf16_at = wm_reserve_func(wm, rt.ty_i32_i32_i32);
+    rt.fn_text_marks = wm_reserve_func(wm, ty_i32_i32_i32_i32);
+    rt.fn_text_seek = wm_reserve_func(wm, rt.ty_i32_i32_i32);
+    rt.fn_text_units = wm_reserve_func(wm, rt.ty_i32_i32_i32);
+    rt.fn_text_at = wm_reserve_func(wm, ty_i32_i32_i32_i32);
     rt.fn_encode_point = wm_reserve_func(wm, rt.ty_i32_i32_i32);
     if (ir.needs & NEED_SPLIT_JOIN) != 0 {
         if ir.splits.len > 0 { rt.fn_split_offsets = wm_reserve_func(wm, rt.ty_str_slice); }
@@ -10324,7 +10864,10 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
             } else if op.c == CALL_LINK {
                 if rt.fn_batch_append < 0 { rt.fn_batch_append = cg_call_adapter(wm, rt, m, 1, CALL_LINK); }
             } else if op.c == CALL_PUSH {
-                if rt.fn_checked_push < 0 { rt.fn_checked_push = cg_call_adapter(wm, rt, m, 1, CALL_PUSH); }
+                if rt.fn_checked_push < 0 {
+                    rt.g_push_fn = wm_add_global_i64(wm, true, 0);
+                    rt.fn_checked_push = cg_call_adapter(wm, rt, m, 1, CALL_PUSH);
+                }
             } else if op.a <= 4 && op.c != CALL_STRINGIFY { calls[op.a] += 1; }
         }
     }
@@ -10353,6 +10896,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     }
     if rt.fn_checked_push >= 0 || rt.fn_batch_append >= 0 {
         rt.g_push_offset = wm_add_global_i32(wm, true, 0);
+        if rt.g_push_fn < 0 { rt.g_push_fn = wm_add_global_i64(wm, true, 0); }
         rt.fn_get_push = wm_reserve_func(wm, rt.ty_i64_i64);
     }
     if ir.guard_stringify { rt.fn_checked_stringify = cg_call_adapter(wm, rt, m, 1, CALL_STRINGIFY); }
@@ -10475,6 +11019,10 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
         if !normalize { cg_unused_services(wm, rt.fn_uc_compose, rt.fn_normalize); }
     }
     emit_rt_uri(wm, rt, m);
+    emit_text_marks(wm, rt);
+    emit_text_seek(wm, rt);
+    emit_text_units(wm, rt);
+    emit_text_at(wm, rt);
     emit_rt_utf16_at(wm, rt);
     emit_rt_encode_point(wm, rt);
     emit_rt_str_concat(wm, rt);

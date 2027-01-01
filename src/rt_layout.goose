@@ -79,6 +79,9 @@ const GC_JOB_MAX: i64 = 8388608;
 // may write behind it. They never leave the cell.
 const STR_OWNED: i64 = 1 << 32;
 const STR_LENT: i64 = 2 << 32;
+// `new Array(n)` sets up to this many holes. Longer arrays start out empty
+// and only know their length.
+const DENSE_LENGTH_MAX: i64 = 4194304;
 const STR_FLAG_ASCII: i64 = 1;
 const STR_FLAG_JSON_CLEAN: i64 = 2;
 const STR_FLAG_UTF16_LEN: i64 = 4; // bits 3..31 pack exact unsigned UTF-16 length (< 2^29)
@@ -1180,6 +1183,9 @@ root struct RtPlan {
     g_gc_limit: i64 = -1,
     g_tmp_ptr: i64 = -1,
     g_tmp_arena_on: i64 = -1,
+    g_detached: i64 = -1,   // buffers detached so far
+    no_object: i64 = 0,     // 16 zero bytes
+    view_kinds: i64 = 0,    // kinds of typed arrays that the program names
     g_intrinsic_dirty: i64 = -1,
     g_catch_silent: i64 = -1,
     g_sb_busy: i64 = -1,
@@ -1194,11 +1200,9 @@ root struct RtPlan {
     // Bytes in use after the last collection, for hosts that start one.
     g_gc_live: i64 = -1,
     g_heap_ptr: i64 = -1,
-    g_utf16_string: i64 = -1,
-    g_utf16_bytes: i64 = -1,
-    g_utf16_length: i64 = -1,
-    g_utf16_index: i64 = -1,
-    g_utf16_offset: i64 = -1,
+    g_utf16_string: i64 = -1, // the highest text with marks (src/rt_text.goose), 0 drops them all
+    g_text_last: i64 = -1,
+    g_text_units: i64 = -1,
     g_heap_high: i64 = -1,
     g_arg_sp: i64 = -1,
     g_join_sp: i64 = -1,
@@ -1438,6 +1442,11 @@ root struct RtPlan {
     fn_utf8_decode: i64 = -1,
     fn_utf8_strict: i64 = -1,
     fn_utf16_at: i64 = -1,
+    fn_text_marks: i64 = -1,
+    fn_text_seek: i64 = -1,
+    fn_text_units: i64 = -1,
+    fn_text_at: i64 = -1,
+    text_marks: i64 = 0,
     hex_digits: i64 = 0,
     fn_encode_point: i64 = -1,
     fn_split_offsets: i64 = -1,
@@ -1473,6 +1482,7 @@ root struct RtPlan {
     fn_borrow_literal: i64 = -1,
     fn_get_push: i64 = -1,
     g_push_offset: i64 = -1,
+    g_push_fn: i64 = -1,
     fn_checked_push: i64 = -1,
     fn_checked_stringify: i64 = -1,
     fn_new_literal: i64 = -1,

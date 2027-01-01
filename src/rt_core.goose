@@ -1380,6 +1380,9 @@ fn emit_rt_add(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 1); w_f64_reinterpret_i64(b);
         w_f64_add(b); w_call(b, rt.fn_box_f64); w_return(b);
     w_end(b);
+    // Nothing but IR_LEAD passes a hole.
+    w_local_get(b, 0); w_i64_const(b, JS_HOLE); w_i64_eq(b);
+    w_if(b, WT_VOID); w_local_get(b, 1); w_return(b); w_end(b);
     // ECMAScript §13.15.3: ToPrimitive(lhs, default) then ToPrimitive(rhs, default)!
     w_is_objlike_local(b, 0);
     w_if(b, WT_VOID); w_local_get(b, 0); w_i32_const(b, 0); w_call(b, rt.fn_to_prim); w_local_set(b, 0); w_end(b);

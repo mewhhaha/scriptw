@@ -1751,6 +1751,80 @@ recursive fn low_source_call(lc: Lowerer&, m: Model&, a: const Ast&, r: const Re
 }
 
 // Lower expression leaving exactly one JSVal (i64) on the stack.
+// How many values `target = target + a + b` adds to its target, or 0 for
+// other assignments. It then is the same as `target += a`, and a text
+// can grow in place. Sums of more values have to show that they are texts.
+// The result is -1 for a template that starts with the target.
+fn low_grows(m: const Model&, a: const Ast&, r: const Res&, e: Expr) -> i64 {
+    if e.kind != EXPR_ASSIGN || e.op != AOP_EQ || (e.flags & EF_PAT_TARGET) != 0 { return 0; }
+    let tgt = a.exprs[e.a];
+    if tgt.kind == EXPR_MEMBER {
+        if (tgt.flags & EF_COMPUTED) != 0 || !low_steady(a, r, tgt.a) && a.exprs[tgt.a].kind != EXPR_THIS { return 0; }
+    } else if !low_steady(a, r, e.a) { return 0; }
+    var count: i64 = 0;
+    var text = false;
+    var k = e.b;
+    while a.exprs[k].kind == EXPR_BINARY && a.exprs[k].op == BOP_ADD {
+        let value = a.exprs[a.exprs[k].b].kind;
+        if value == EXPR_STR || value == EXPR_TEMPLATE { text = true; }
+        count += 1;
+        k = a.exprs[k].a;
+    }
+    let whole = a.exprs[e.b];
+    if whole.kind == EXPR_TEMPLATE && whole.c < 0 && whole.b >= 3 && model_atom_bytes(m, a.ids[whole.a]).len == 0 {
+        k = a.ids[whole.a + 1];
+        count = -1;
+    } else if count == 0 || count > 1 && !text { return 0; }
+    let first = a.exprs[k];
+    if first.kind != tgt.kind { return 0; }
+    if tgt.kind == EXPR_IDENT { return if r.expr_binding[k] == r.expr_binding[e.a] && low_steady(a, r, k) { count } else { 0 }; }
+    let object = a.exprs[tgt.a];
+    if first.b != tgt.b || first.flags != tgt.flags || a.exprs[first.a].kind != object.kind { return 0; }
+    if object.kind == EXPR_IDENT && (r.expr_binding[first.a] != r.expr_binding[tgt.a] || !low_steady(a, r, first.a)) { return 0; }
+    return count;
+}
+
+// A name that always means the same variable.
+fn low_steady(a: const Ast&, r: const Res&, id: i64) -> bool {
+    if a.exprs[id].kind != EXPR_IDENT || r.expr_binding[id] < 0 || r.expr_with[id].len != 0 { return false; }
+    let b = r.bindings[r.expr_binding[id]];
+    return !b.is_global && !b.eval_decl && !b.script_lexical && b.kind != BK_IMPORT && b.kind != BK_SELF;
+}
+
+// Put the texts and values of a template together.
+recursive fn low_template(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, first: i64, count: i64) {
+    ir_emit(ir, IR_STR, a.ids[first], 0, 0);
+    var i: i64 = 1;
+    while i < count {
+        low_named_expr(lc, m, a, r, ir, ctx, a.ids[first + i], -1);
+        ir_emit(ir, IR_TO_STR, 0, 0, 0);
+        ir_emit(ir, IR_ADD, 0, 0, 0);
+        let next_str = a.ids[first + i + 1];
+        if model_atom_bytes(m, next_str).len > 0 {
+            ir_emit(ir, IR_STR, next_str, 0, 0);
+            ir_emit(ir, IR_ADD, 0, 0, 0);
+        }
+        i += 2;
+    }
+}
+
+// Push the values that an assignment adds to the target on the stack.
+recursive fn low_grown(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, id: i64, count: i64) {
+    if count == 0 { low_named_expr(lc, m, a, r, ir, ctx, id, -1); return; }
+    if count < 0 {
+        ir_emit(ir, IR_TO_STR, 0, 0, 0);
+        low_template(lc, m, a, r, ir, ctx, a.exprs[id].a + 2, a.exprs[id].b - 2);
+        return;
+    }
+    if count > 1 { ir_emit(ir, IR_LEAD, 0, 0, 0); }
+    for i in count {
+        var k = id;
+        for skip in count - 1 - i { k = a.exprs[k].a; }
+        low_named_expr(lc, m, a, r, ir, ctx, a.exprs[k].b, -1);
+        if count > 1 { ir_emit(ir, IR_ADD, 0, 0, 0); }
+    }
+}
+
 recursive fn low_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, eid: i64) {
     low_named_expr(lc, m, a, r, ir, ctx, eid, -1);
 }
@@ -2103,19 +2177,7 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
             return;
         }
         // Untagged template literal: concatenate strings and expressions.
-        ir_emit(ir, IR_STR, a.ids[e.a], 0, 0);
-        var i: i64 = 1;
-        while i < e.b {
-            low_expr(lc, m, a, r, ir, ctx, a.ids[e.a + i]);
-            ir_emit(ir, IR_TO_STR, 0, 0, 0);
-            ir_emit(ir, IR_ADD, 0, 0, 0);
-            let next_str = a.ids[e.a + i + 1];
-            if model_atom_bytes(m, next_str).len > 0 {
-                ir_emit(ir, IR_STR, next_str, 0, 0);
-                ir_emit(ir, IR_ADD, 0, 0, 0);
-            }
-            i += 2;
-        }
+        low_template(lc, m, a, r, ir, ctx, e.a, e.b);
         return;
     }
 
@@ -2462,12 +2524,14 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
             low_super_store(lc, m, a, r, ir, ctx, e, tgt);
             return;
         }
+        let grows = low_grows(m, a, r, e);
+        let aop = if grows != 0 { AOP_ADD } else { e.op };
         let is_log = e.op == AOP_AND || e.op == AOP_OR || e.op == AOP_NULLISH;
         if tgt.kind == EXPR_IDENT {
             let base = low_with_receiver(ir, r, ctx, r.expr_with[e.a], tgt.a);
             let bid = r.expr_binding[e.a];
             let inferred = if (tgt.flags & EF_PAREN) == 0 { tgt.a } else { -1 };
-            if e.op == AOP_EQ {
+            if aop == AOP_EQ {
                 let tmp = low_alloc_temp(ctx);
                 // ResolveBinding precedes RHS evaluation, but PutValue
                 // throws only afterwards. The RHS may create this name.
@@ -2508,8 +2572,8 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
                 ir_emit(ir, IR_LOCAL_GET, tmp, 0, 0);
                 return;
             }
-            low_expr(lc, m, a, r, ir, ctx, e.b);
-            ir_emit(ir, low_aop_to_ir(e.op), 0, 0, 0);
+            low_grown(lc, m, a, r, ir, ctx, e.b, grows);
+            ir_emit(ir, low_aop_to_ir(aop), 0, 0, 0);
             ir_emit(ir, IR_LOCAL_TEE, tmp, 0, 0);
             low_ident_write(ir, m, r, ctx, tgt.a, bid, r.expr_upval[e.a], base, false, false);
             ir_emit(ir, IR_LOCAL_GET, tmp, 0, 0);
@@ -2524,9 +2588,9 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
                 low_expr(lc, m, a, r, ir, ctx, tgt.b);
                 // PutValue of a simple assignment converts after the RHS.
                 // A read-modify-write retains the key converted by GetValue.
-                if e.op != AOP_EQ { ir_emit(ir, IR_PROPERTY_KEY, obj_tmp + 1, 0, 0); }
+                if aop != AOP_EQ { ir_emit(ir, IR_PROPERTY_KEY, obj_tmp + 1, 0, 0); }
                 ir_emit(ir, IR_LOCAL_SET, key_tmp, 0, 0);
-                if e.op == AOP_EQ {
+                if aop == AOP_EQ {
                     ir_emit(ir, IR_LOCAL_GET, obj_tmp, 0, 0);
                     ir_emit(ir, IR_LOCAL_GET, key_tmp, 0, 0);
                     low_expr(lc, m, a, r, ir, ctx, e.b);
@@ -2555,7 +2619,7 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
                     return;
                 }
                 low_expr(lc, m, a, r, ir, ctx, e.b);
-                ir_emit(ir, low_aop_to_ir(e.op), 0, 0, 0);
+                ir_emit(ir, low_aop_to_ir(aop), 0, 0, 0);
                 ir_emit(ir, IR_LOCAL_SET, val_tmp, 0, 0);
                 ir_emit(ir, IR_LOCAL_GET, obj_tmp, 0, 0);
                 ir_emit(ir, IR_LOCAL_GET, key_tmp, 0, 0);
@@ -2564,7 +2628,7 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
                 return;
             }
             let prop = if (tgt.flags & EF_PRIVATE) != 0 { low_private_ref(r, e.a) } else { tgt.b };
-            if e.op == AOP_EQ {
+            if aop == AOP_EQ {
                 ir_emit(ir, IR_LOCAL_GET, obj_tmp, 0, 0);
                 low_expr(lc, m, a, r, ir, ctx, e.b);
                 ir_emit(ir, IR_PROP_SET, prop, if ctx.is_strict { 1 } else { 0 }, 0);
@@ -2589,8 +2653,8 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
                 ir_emit(ir, IR_LOCAL_GET, val_tmp, 0, 0);
                 return;
             }
-            low_expr(lc, m, a, r, ir, ctx, e.b);
-            ir_emit(ir, low_aop_to_ir(e.op), 0, 0, 0);
+            low_grown(lc, m, a, r, ir, ctx, e.b, grows);
+            ir_emit(ir, low_aop_to_ir(aop), 0, 0, 0);
             ir_emit(ir, IR_LOCAL_SET, val_tmp, 0, 0);
             ir_emit(ir, IR_LOCAL_GET, obj_tmp, 0, 0);
             ir_emit(ir, IR_LOCAL_GET, val_tmp, 0, 0);
@@ -2846,7 +2910,8 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         // Only a discarded compound assignment may keep the new string
         // private. The normal read still checks the TDZ before the RHS.
         let e = a.exprs[s.a];
-        if ctx.completion < 0 && e.kind == EXPR_ASSIGN && e.op == AOP_ADD &&
+        let grows = low_grows(m, a, r, e);
+        if ctx.completion < 0 && e.kind == EXPR_ASSIGN && (e.op == AOP_ADD || grows != 0) &&
            (e.flags & EF_PAT_TARGET) == 0 && a.exprs[e.a].kind == EXPR_IDENT &&
            r.expr_with[e.a].len == 0 && r.expr_upval[e.a] < 0 && r.expr_binding[e.a] >= 0 {
             let binding = r.bindings[r.expr_binding[e.a]];
@@ -2854,7 +2919,7 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
                !binding.captured && !binding.is_const && !binding.eval_decl {
                 ir_emit(ir, IR_LOCAL_GET, binding.slot, 1, 0);
                 if binding.is_tdz { ir_emit(ir, IR_CHECK_TDZ, 0, 0, 0); }
-                low_expr(lc, m, a, r, ir, ctx, e.b);
+                low_grown(lc, m, a, r, ir, ctx, e.b, grows);
                 ir_emit(ir, IR_ADD, binding.slot + 1, 0, 0);
                 ir_emit(ir, IR_LOCAL_SET, binding.slot, 1, 0);
                 return;
@@ -2862,7 +2927,7 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         }
         // A cell shared with closures needs the plain shape as well, so
         // opt_cell_appends can prove that nothing else sees the new string.
-        if ctx.completion < 0 && e.kind == EXPR_ASSIGN && e.op == AOP_ADD &&
+        if ctx.completion < 0 && e.kind == EXPR_ASSIGN && (e.op == AOP_ADD || grows != 0) &&
            (e.flags & EF_PAT_TARGET) == 0 && a.exprs[e.a].kind == EXPR_IDENT &&
            r.expr_with[e.a].len == 0 && r.expr_binding[e.a] >= 0 {
             let bid = r.expr_binding[e.a];
@@ -2871,7 +2936,7 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
             if (binding.kind == BK_LET || binding.kind == BK_VAR || binding.kind == BK_PARAM) && !binding.is_global &&
                !binding.is_const && !binding.eval_decl && (upval >= 0 || binding.captured) {
                 low_emit_binding_get(ir, r, bid, upval);
-                low_expr(lc, m, a, r, ir, ctx, e.b);
+                low_grown(lc, m, a, r, ir, ctx, e.b, grows);
                 ir_emit(ir, IR_ADD, 0, 0, 0);
                 low_emit_binding_set(ir, m, r, bid, upval, false, ctx.is_strict);
                 return;

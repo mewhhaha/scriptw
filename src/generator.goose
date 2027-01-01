@@ -50,7 +50,7 @@ fn gen_stack_delta(op: IrOp) -> i64 {
     if c == IR_SET_RECEIVER { return -3; }
     if c == IR_MODULE_DATA { return 1; }
     if c == IR_MODULE_GET { return 1; }
-    if c == IR_FIELD_KEY || c == IR_RESOURCE_BEGIN { return 1; }
+    if c == IR_FIELD_KEY || c == IR_RESOURCE_BEGIN || c == IR_LEAD { return 1; }
     if c == IR_RESOURCE_ADD { return -1; }
     if c == IR_RESOURCE_END { return -2; }
     if c == IR_SET_FIELD_KEY || c == IR_POP || c == IR_MAP_ARG || c == IR_LOCAL_SET || c == IR_CELL_SET || c == IR_UPVAL_SET || c == IR_GLOBAL_SET || (c >= IR_ADD && c <= IR_INSTANCEOF) { return -1; }

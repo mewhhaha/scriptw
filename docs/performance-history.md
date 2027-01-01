@@ -2,6 +2,41 @@
 
 These results, the older ones from [PR #57](https://github.com/mewhhaha/scriptw/pull/57), describe specific compiler revisions. Each section gives its own baseline and workload. Machine load and measurement methods vary across runs.
 
+## Counters, growing texts and wide characters after `03c5e19ce`
+
+Instructions of a whole native run in millions, counted with Callgrind, as in the section below. Times are the best of several rounds in µs on a shared four-core Linux x64 machine, next to Node 24 and to Node 24 with its optimizing compilers off. Both versions use `wtime-aot` v0.18.62:
+
+| Program | Instructions | Time | Node | Node, baseline code |
+|---|---:|---:|---:|---:|
+| Build HTML on a property | 63.5 → 16.6 | 1,748 → 458 | 108 | 516 |
+| Typed arrays | 18.5 → 11.4 | 363 → 226 | 34 | 953 |
+| `%` in a loop | 6.6 → 5.0 | 312 → 305 | 77 | 201 |
+| `switch` on numbers | 2.5 → 1.9 | 49 → 42 | 8 | 133 |
+| `switch` on characters | 3.0 → 2.5 | 111 → 91 | 26 | 223 |
+| Arrays of numbers | 17.0 → 14.7 | 574 → 436 | 128 | 1,168 |
+| Richards | 518 → 497 | 12,857 → 12,327 | 1,297 | 26,481 |
+
+Of 92 programs in the set, 13 take at least 5% fewer instructions. The largest loss is 3.6%, in a program that joins short texts. One React Router render stays level (6,241,000 → 6,245,000 instructions), and so does the React Server Components page. Every program carries about 2 KB more Wasm.
+
+Some common code took time that grew with the square of the input. Times in ms for 64,000 steps:
+
+| Code | Before | After | Node |
+|---|---:|---:|---:|
+| `t += x; if (t.length > n)` with wide characters, 16,000 steps | 2,101 | 1.2 | 0.9 |
+| `charCodeAt` in two texts with wide characters by turns | 13,063 | 2.3 | 0.4 |
+| `t = row(t, i)` with a function that appends | 11,881 | 3.5 | 6.6 |
+| `t += x; t[t.length - 1]` | 431 | 0.9 | 262 |
+| `list.reduce((s, x) => s + x + ",", "")` | out of memory | 4.8 | 3.2 |
+
+- Locals that hold only whole numbers, such as loop counters, are kept as integers. Comparisons, indexes and bit operators use them without a conversion or a check.
+- The operands of `&&` and `||` in a condition jump to where the statement goes on. They no longer compute a value that is tested again.
+- Before a loop that reads `t.charCodeAt(i)` or `a[i]`, the compiled code looks at the text or typed array once. Detached buffers and changed prototypes end that view.
+- Texts with wide characters remember the place of every 512th unit for the four texts used last, and joined texts add their known lengths.
+- A text that a local variable holds alone grows in place also when it is read in between, passed to a small function or returned by it.
+- `array.push(x)`, stores behind the last element and into holes, and `new Array(n)` of up to 4 million elements stay on the direct path.
+- Texts that grow inside array elements, dictionaries and maps are still copied at each step: 64,000 steps take 1 to 4 s, 4,000 take 4 to 10 ms.
+- [wtime #177](https://github.com/mewhhaha/wtime/pull/177) makes conversions from integers to doubles independent of earlier work. With it `%` in a loop takes 43% less time, arrays of numbers 25% and hashes of bytes 23%.
+
 ## Small functions, typed arrays and async functions after `2e4b0bbf0`
 
 Instructions of a whole native run in millions, counted with Callgrind, as in the section below. Times are the best of several rounds in µs on a shared four-core Linux x64 machine, next to Node 24 and to Node 24 with its optimizing compilers off. Both versions use `wtime-aot` v0.18.62 for the times:

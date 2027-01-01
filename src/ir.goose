@@ -288,6 +288,7 @@ fn ir_intrinsic_arity(kind: i64) -> i64 {
        kind == INTR_ARR_SLICE2 || kind == INTR_ARR_REDUCE2 { return 3; }
     return 1;
 }
+const IR_LEAD: i64 = 242;  // text: text, ""; other values: a mark, value. The mark plus x is x (see low_grown)
 const IR_FRAME: i64 = 241; // trace frame of an inlined function, a = fid, b = 1 to leave it
 const IR_ELSE: i64 = 124;
 const IR_END: i64 = 125;
@@ -819,6 +820,7 @@ fn ir_op_name(code: i64) -> const u8[:] {
     if code == IR_BORROW_ARROW { return "arrow.borrow"; }
     if code == IR_CLOSURE_ENV { return "closure.env"; }
     if code == IR_FRAME { return "frame"; }
+    if code == IR_LEAD { return "lead"; }
     if code == IR_CALL_DIRECT { return "call.direct"; }
     if code == IR_ARRAY_CALL { return "call.array"; }
     if code == IR_CALL { return "call"; }
