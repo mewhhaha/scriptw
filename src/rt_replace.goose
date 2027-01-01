@@ -41,7 +41,7 @@ fn emit_join_fragments(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_if(b, WT_VOID);
         w_i32_const(b, 3); w_push_static_str(b, wm, rt, m, "Invalid combined string length"); w_call(b, rt.fn_throw_err);
     w_end(b);
-    w_local_get(b, 10); w_i32_wrap_i64(b); w_i32_const(b, 8); w_i32_add(b); w_call(b, rt.fn_alloc);
+    w_local_get(b, 10); w_i32_wrap_i64(b); w_i32_const(b, 8); w_i32_add(b); w_call(b, rt.fn_alloc_text);
     w_local_tee(b, 6); w_local_set(b, 2);
     rx_const(b, 9, 0);
     w_block(b, WT_VOID); w_loop(b, WT_VOID);
@@ -568,7 +568,7 @@ fn emit_rx_replace(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_end(b);
             w_local_get(b, 30); w_i64_const(b, 2147483639); w_i64_gt_u(b);
             w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "Invalid string length"); w_end(b);
-            w_local_get(b, 30); w_i32_wrap_i64(b); w_i32_const(b, 8); w_i32_add(b); w_call(b, rt.fn_alloc); w_local_tee(b, 25);
+            w_local_get(b, 30); w_i32_wrap_i64(b); w_i32_const(b, 8); w_i32_add(b); w_call(b, rt.fn_alloc_text); w_local_tee(b, 25);
             w_local_get(b, 30); w_i32_wrap_i64(b); w_i32_store(b, 0);
             rx_add(b, 25, 8); w_local_set(b, 16);
             rx_const(b, 26, 0);

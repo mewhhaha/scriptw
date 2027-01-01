@@ -42,7 +42,7 @@ fn w_join_strings(b: u8[>..]&, rt: const RtPlan&) {
             w_local_get(b, 5); w_i32_const(b, 8); w_i32_add(b); w_local_tee(b, 5); w_local_get(b, 12); w_i32_lt_u(b); w_br_if(b, 0);
         w_end(b);
         w_local_get(b, 18); w_i64_const(b, 2147483639); w_i64_gt_u(b); w_br_if(b, 0);
-        w_local_get(b, 18); w_i32_wrap_i64(b); w_i32_const(b, 8); w_i32_add(b); w_call(b, rt.fn_alloc);
+        w_local_get(b, 18); w_i32_wrap_i64(b); w_i32_const(b, 8); w_i32_add(b); w_call(b, rt.fn_alloc_text);
         w_local_tee(b, 6); w_local_get(b, 18); w_i32_wrap_i64(b); w_i32_store(b, 0);
         // Save end_ptr of arr.data in local 8 (no longer needed if we return),
         // dst in local 12, cursor in local 5, sep_src in local 7.

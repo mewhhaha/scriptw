@@ -152,7 +152,7 @@ fn emit_latin_case(wm: WasmModule&, rt: const RtPlan&) {
 fn latin_case_output(b: u8[>..]&, rt: const RtPlan&) {
     w_local_get(b, 5); w_i32_eqz(b); w_i32_and(b);
     w_if(b, WT_VOID);
-        w_local_get(b, 3); w_i32_const(b, 8); w_i32_add(b); w_call(b, rt.fn_alloc); w_local_tee(b, 5); w_i32_const(b, 8); w_i32_add(b);
+        w_local_get(b, 3); w_i32_const(b, 8); w_i32_add(b); w_call(b, rt.fn_alloc_text); w_local_tee(b, 5); w_i32_const(b, 8); w_i32_add(b);
         w_local_get(b, 2); w_i32_const(b, 8); w_i32_add(b); w_local_get(b, 4); w_memory_copy(b);
     w_end(b);
 }
@@ -250,7 +250,7 @@ fn html_attribute(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 8); w_local_set(b, 7);
     for pass in 2 {
         if pass == 1 {
-            w_local_get(b, 7); w_i32_const(b, 8); w_i32_add(b); w_call(b, rt.fn_alloc); w_local_tee(b, 10);
+            w_local_get(b, 7); w_i32_const(b, 8); w_i32_add(b); w_call(b, rt.fn_alloc_text); w_local_tee(b, 10);
             w_local_get(b, 7); w_i32_store(b, 0);
             w_local_get(b, 10); w_i32_const(b, 8); w_i32_add(b); w_local_set(b, 6);
         }
@@ -498,7 +498,7 @@ fn string_well_formed(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
 // ASCII bytes already have the string encoding. Locals 6 and 8 hold the
 // view and the argument count, capped at 2^20 by w_argument_length.
 fn w_apply_byte_view(b: u8[>..]&, rt: const RtPlan&) {
-    w_local_get(b, 8); w_i32_const(b, 8); w_i32_add(b); w_call(b, rt.fn_alloc);
+    w_local_get(b, 8); w_i32_const(b, 8); w_i32_add(b); w_call(b, rt.fn_alloc_text);
     w_local_tee(b, 12); w_local_get(b, 8); w_i32_store(b, 0);
     w_local_get(b, 12); w_i32_const(b, 8); w_i32_add(b); w_local_tee(b, 7);
     w_local_get(b, 6); w_i32_load(b, 32); w_local_get(b, 8); w_memory_copy(b);
@@ -507,7 +507,7 @@ fn w_apply_byte_view(b: u8[>..]&, rt: const RtPlan&) {
         // fromCharCode maps high bytes to U+0080..U+00FF, even if they
         // form valid UTF-8. Each byte expands to at most two bytes.
         w_local_get(b, 8); w_i32_const(b, 2); w_i32_mul(b); w_i32_const(b, 8); w_i32_add(b);
-        w_call(b, rt.fn_alloc); w_local_tee(b, 12); w_i32_const(b, 8); w_i32_add(b); w_local_set(b, 10);
+        w_call(b, rt.fn_alloc_text); w_local_tee(b, 12); w_i32_const(b, 8); w_i32_add(b); w_local_set(b, 10);
         w_local_get(b, 7); w_local_get(b, 8); w_i32_add(b); w_local_set(b, 9);
         w_loop(b, WT_VOID);
             w_local_get(b, 10); w_local_get(b, 7); w_i32_load8_u(b, 0); w_call(b, rt.fn_encode_point); w_local_set(b, 10);
@@ -571,7 +571,7 @@ fn w_apply_char_bytes(b: u8[>..]&, rt: const RtPlan&) {
                 big_step(b, 7, 8); big_step(b, 5, 1); w_br(b, 0);
             w_end(b); w_end(b);
             if pass == 0 {
-                w_local_get(b, 9); w_i32_const(b, 8); w_i32_add(b); w_call(b, rt.fn_alloc);
+                w_local_get(b, 9); w_i32_const(b, 8); w_i32_add(b); w_call(b, rt.fn_alloc_text);
                 w_local_tee(b, 12); w_local_get(b, 9); w_i32_store(b, 0);
                 w_local_get(b, 12); w_i32_const(b, 8); w_i32_add(b); w_local_set(b, 10);
             }

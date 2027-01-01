@@ -394,7 +394,9 @@ fn w_read_fill(b: u8[>..]&, rt: const RtPlan&, ptr: i64, slot: i64, layout: i64)
 
 // Write through the cache entry at local 5 and return. Leave the block when
 // it describes another object. 4 object, 6 new shape, 7 value offset.
-fn w_set_through(b: u8[>..]&, rt: const RtPlan&) {
+// `site` is the address of the entry to fill with one that came from the shared
+// table, when the code of the site reads it without a call.
+fn w_set_through(b: u8[>..]&, rt: const RtPlan&, site: i64) {
     // An empty entry must not match an object without a shape.
     w_local_get(b, 4); w_i64_load(b, 20);
     w_local_get(b, 5); w_i64_load(b, 0); w_i64_const(b, OF_RECORD); w_i64_or(b); w_i64_ne(b); w_br_if(b, 0);
@@ -407,6 +409,11 @@ fn w_set_through(b: u8[>..]&, rt: const RtPlan&) {
         w_i32_const(b, RECORD_VALUE_OFFSET); w_i32_add(b); w_i32_ge_u(b); w_i32_or(b); w_br_if(b, 1);
         w_local_get(b, 4); w_local_get(b, 6); w_i32_store(b, 24);
         w_local_get(b, 4); w_local_get(b, 6); w_i32_load(b, 0); w_i32_store(b, 12);
+    if site >= 0 {
+        w_else(b);
+            w_local_get(b, site); w_i32_const(b, -2); w_i32_and(b); w_local_tee(b, 6); w_local_get(b, 5); w_i64_load(b, 0); w_i64_store(b, 0);
+            w_local_get(b, 6); w_local_get(b, 5); w_i64_load(b, 8); w_i64_store(b, 8);
+    }
     w_end(b);
     w_local_get(b, 4); w_local_get(b, 7); w_i32_add(b); w_local_get(b, 2); w_i64_store(b, 0);
     w_local_get(b, 2); w_return(b);
@@ -445,13 +452,13 @@ fn emit_set_cache(wm: WasmModule&, rt: const RtPlan&) {
     w_block(b, WT_VOID);
         w_has_tag_local(b, 0, TAG_OBJ); w_i32_eqz(b); w_br_if(b, 0);
         w_local_get(b, 0); w_i32_wrap_i64(b); w_local_set(b, 4);
-        w_block(b, WT_VOID); w_set_through(b, rt); w_end(b);
+        w_block(b, WT_VOID); w_set_through(b, rt, -1); w_end(b);
         // Sites that see several shapes find each of them in the shared table.
         w_local_get(b, 4); w_i32_load(b, 20); w_i32_const(b, OF_RECORD); w_i32_ne(b); w_br_if(b, 0);
         w_local_get(b, 4); w_i32_load(b, 24); w_local_set(b, 7);
         w_set_slot(b, rt, 7); w_local_tee(b, 5); w_i32_load(b, 24);
         w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_ne(b); w_br_if(b, 0);
-        w_set_through(b, rt);
+        w_set_through(b, rt, 3);
     w_end(b);
     w_local_get(b, 0); w_local_get(b, 1); w_local_get(b, 2); w_local_get(b, 3); w_return_call(b, rt.fn_set_miss);
     wm_set_func_body(wm, rt.fn_set_cached, 4, 0, 0, b[..]);

@@ -60,9 +60,9 @@ const OK_ASYNC_TASK: i64 = 24;
 const OK_ASYNC_FROM_SYNC: i64 = 25;
 const OK_ITER_WRAP: i64 = 27;
 const OK_ITER_HELPER: i64 = 28;
-const GC_WEAK: i64 = 1;
+const GC_WEAK: i64 = 1; // WeakRef, or a registry to clean up
 const GC_CELL: i64 = 2;
-const GC_REGISTRY: i64 = 3;
+const GC_TEXT: i64 = 3; // bytes without addresses, never traced
 const GC_FREE: i64 = 4;
 const GC_CACHED: i64 = 5;
 const GC_WEAK_TABLE: i64 = 6;
@@ -138,6 +138,7 @@ const OK_WEAK_REF: i64 = 26;
 // set. Literals share a static snapshot. A first extension can replace
 // it with a private heap snapshot. Both use the same field order.
 // A cached lookup passed through this object. See rt_shape.goose.
+const OF_VIEW_PROTO: i64 = 524288; // Int8Array.prototype and the like
 const OF_LAZY_FN: i64 = 262144;
 const OF_CHAIN: i64 = 131072;
 const OF_INTRINSIC: i64 = 65536;
@@ -1166,6 +1167,7 @@ root struct RtPlan {
     fn_batch_publish: i64 = -1,
     g_spare_record: i64 = -1,
     g_gc_reused: i64 = -1,
+    g_gc_texts: i64 = -1, // not zero once a block is a GC_TEXT
     g_run_ptr: i64 = -1,
     g_run_limit: i64 = -1,
     g_run_base: i64 = -1,
@@ -1353,6 +1355,7 @@ root struct RtPlan {
     fn_start: i64 = -1,
     fn_arg_window: i64 = -1,
     fn_alloc: i64 = -1,
+    fn_alloc_text: i64 = -1, // for bytes that hold no addresses
     fn_alloc_slow: i64 = -1, // fn_alloc once the current run is used up
     fn_write_bytes: i64 = -1,
     fn_write_stderr: i64 = -1,
@@ -2024,7 +2027,8 @@ fn w_gc_update_trip(b: u8[>..]&, rt: const RtPlan&, tmp1: i64, tmp2: i64) {
 
 // Keep names for a bounded prefix of the synchronous JS call stack.
 // Depth counts all frames so unwinding through the limit is balanced.
-const TRACE_FRAMES: i64 = 64;
+const TRACE_FRAMES: i64 = 64; // that an error keeps
+const TRACE_DEPTH: i64 = 1024; // of calls
 
 // These weak references are valid only until the next collection.
 // Nested checkouts, an observable dispatch or legacy arguments access

@@ -2,6 +2,36 @@
 
 These results, the older ones from [PR #57](https://github.com/mewhhaha/scriptw/pull/57), describe specific compiler revisions. Each section gives its own baseline and workload. Machine load and measurement methods vary across runs.
 
+## Small functions, typed arrays and async functions after `2e4b0bbf0`
+
+Instructions of a whole native run in millions, counted with Callgrind, as in the section below. Times are the best of several rounds in µs on a shared four-core Linux x64 machine, next to Node 24 and to Node 24 with its optimizing compilers off. Both versions use `wtime-aot` v0.18.62 for the times:
+
+| Program | Instructions | Time | Node | Node, baseline code |
+|---|---:|---:|---:|---:|
+| Hash of numbers with a small `rotl` | 18.0 → 5.3 | 1,468 → 449 | 75 | 2,336 |
+| `f.call(...)` | 47.5 → 16.6 | 1,209 → 420 | 98 | 504 |
+| Small arrow functions | 18.8 → 10.4 | 718 → 424 | 95 | 1,130 |
+| Typed arrays | 31.5 → 18.5 | 759 → 451 | 27 | 1,207 |
+| `Uint8Array` and `DataView` | 38.1 → 24.0 | 926 → 619 | 119 | 1,310 |
+| `switch` on characters | 3.8 → 2.5 | 92 → 62 | 8 | 132 |
+| Async functions | 9.5 → 6.5 | 307 → 217 | 86 | 166 |
+| `object.count += 1` | 3.6 → 2.8 | 82 → 61 | 3 | 146 |
+| Richards | 575 → 518 | 13,044 → 12,410 | 1,026 | 26,083 |
+| Build HTML on a property | 72.8 → 63.5 | 1,819 → 1,756 | 99 | 435 |
+
+Of 92 programs in the set, 25 take at least 5% fewer instructions, and one takes 12% more because it happens to collect once more. The rest stay within 3%.
+
+React pages do not gain. One React Router render takes 1.6% fewer instructions, and as workers in dd the pages serve as many requests as before, within the noise of 3%. Of the handler programs in [#73](https://github.com/mewhhaha/scriptw/issues/73), middleware still takes 1.4 times as long as on Node 26. Router is level, and query takes 0.36 times as long.
+
+- A call through a `const` or a declared function that nobody reassigns builds small bodies in place, up to 24 operations. Errors thrown there still name the inner function in their stack.
+- `f.call(...)` goes straight to the function without the builtin in between.
+- Elements and lengths of typed arrays are read in the compiled code. `text[i]` on plain ASCII text uses the shared one-letter texts.
+- Long texts are marked for the collector as memory without pointers, so it does not look through them.
+- `object.count += 1` and similar updates use one cache entry for the read and the write.
+- `await` and `yield` jump to the place where the function stopped, and a promise that gets a plain value has a short path.
+- The pinned `wtime-aot` is v0.18.62. Programs compiled with v0.18.61 stopped with "Trap: out of bounds" after 262,144 caught errors.
+- Small programs grow by 0.3 to 1.7 KB of Wasm, the React page by 27 KB of 3.8 MB.
+
 ## Small programs, generators and built-in methods after `4960586f8`
 
 Programs of a kind each, next to the React page. Instructions of a whole native run in millions, counted with Callgrind. Times are the best of several rounds in ms on a shared four-core Linux x64 machine, next to Node 24 and to Node 24 with its optimizing compilers off:

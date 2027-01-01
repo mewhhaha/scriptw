@@ -128,7 +128,7 @@ fn emit_buffer_slice(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 10); w_i32_const(b, OK_ABUF); w_i32_store(b, 0);
         w_local_get(b, 10); w_local_get(b, 13); w_i32_store(b, 20);
         w_local_get(b, 10); w_local_get(b, 12); w_i32_store(b, 24);
-        w_local_get(b, 10); w_local_get(b, 12); w_call(b, rt.fn_alloc); w_i32_store(b, 28);
+        w_local_get(b, 10); w_local_get(b, 12); w_call(b, rt.fn_alloc_text); w_i32_store(b, 28);
         w_local_get(b, 10); w_local_get(b, 12); w_i32_store(b, 32);
     w_else(b);
         w_global_get(b, rt.g_arg_sp); w_local_tee(b, 11);
@@ -188,7 +188,7 @@ fn emit_buffer_methods(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 9); w_i32_const(b, OK_ABUF); w_i32_store(b, 0);
         w_local_get(b, 9); w_local_get(b, 13); w_i32_store(b, 20);
         w_local_get(b, 9); w_local_get(b, 8); w_i32_store(b, 24);
-        w_local_get(b, 9); w_local_get(b, 12); w_call(b, rt.fn_alloc); w_i32_store(b, 28);
+        w_local_get(b, 9); w_local_get(b, 12); w_call(b, rt.fn_alloc_text); w_i32_store(b, 28);
         w_local_get(b, 9); w_local_get(b, 12); w_i32_store(b, 32);
         w_local_get(b, 19); w_return(b);
     w_end(b);
@@ -240,7 +240,7 @@ fn emit_buffer_methods(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 10); w_i32_const(b, OK_ABUF); w_i32_store(b, 0);
         w_local_get(b, 10); w_local_get(b, 13); w_i32_store(b, 20);
         w_local_get(b, 10); w_local_get(b, 8); w_i32_store(b, 24);
-        w_local_get(b, 10); w_local_get(b, 12); w_call(b, rt.fn_alloc); w_i32_store(b, 28);
+        w_local_get(b, 10); w_local_get(b, 12); w_call(b, rt.fn_alloc_text); w_i32_store(b, 28);
         w_local_get(b, 10); w_local_get(b, 12); w_i32_store(b, 32);
         w_local_get(b, 10); w_i32_load(b, 28); w_local_get(b, 9); w_i32_load(b, 28);
         w_local_get(b, 8); w_local_get(b, 9); w_i32_load(b, 24); w_local_tee(b, 6);
