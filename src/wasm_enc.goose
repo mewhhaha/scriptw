@@ -160,6 +160,12 @@ fn w_else(b: u8[>..]&) { b.push(0x05); }
 fn w_throw(b: u8[>..]&, tag_idx: i64) { wb_op_u32(b, 0x08, tag_idx); }
 fn w_end(b: u8[>..]&) { b.push(0x0B); }
 fn w_br(b: u8[>..]&, depth: i64) { wb_op_u32(b, 0x0C, depth); }
+fn w_br_table(b: u8[>..]&, labels: const i64[:], other: i64) {
+    b.push(0x0E);
+    wb_u32(b, labels.len);
+    for label in labels { wb_u32(b, label); }
+    wb_u32(b, other);
+}
 fn w_br_if(b: u8[>..]&, depth: i64) { wb_op_u32(b, 0x0D, depth); }
 fn w_return(b: u8[>..]&) { b.push(0x0F); }
 fn w_call(b: u8[>..]&, func_idx: i64) { wb_op_u32(b, 0x10, func_idx); }
@@ -189,6 +195,7 @@ fn w_global_set(b: u8[>..]&, idx: i64) { wb_op_u32(b, 0x24, idx); }
 
 fn w_i32_load(b: u8[>..]&, offset: i64) { wb_op_mem(b, 0x28, 2, offset); }
 fn w_i64_load(b: u8[>..]&, offset: i64) { wb_op_mem(b, 0x29, 3, offset); }
+fn w_i64_load32_u(b: u8[>..]&, offset: i64) { wb_op_mem(b, 0x35, 2, offset); }
 fn w_f32_load(b: u8[>..]&, offset: i64) { wb_op_mem(b, 0x2A, 2, offset); }
 fn w_f64_load(b: u8[>..]&, offset: i64) { wb_op_mem(b, 0x2B, 3, offset); }
 fn w_i32_load8_s(b: u8[>..]&, offset: i64) { wb_op_mem(b, 0x2C, 0, offset); }
@@ -655,7 +662,8 @@ fn wb_leb(code: const u8[:], pos: i64&) -> i64 {
 }
 
 // Read one instruction from an encoder-owned body. Return the immediate
-// for single-operand instructions, or the catch depth for try_table.
+// for single-operand instructions, the catch depth for try_table, or the
+// outermost label of a br_table.
 // Bail out on any instruction outside the emitted subset.
 fn wb_next(code: const u8[:], pos: i64&) -> i64 {
     let op = code[pos];
@@ -667,7 +675,9 @@ fn wb_next(code: const u8[:], pos: i64&) -> i64 {
         let _a = wb_leb(code, pos); let _b = wb_leb(code, pos);
     } else if op == 0x0e {
         let count = wb_leb(code, pos);
-        for _ in count+1 { let _label = wb_leb(code, pos); }
+        var furthest: i64 = 0;
+        for _ in count+1 { furthest = max(furthest, wb_leb(code, pos)); }
+        return furthest;
     } else if op == 0x1f {
         // w_try_table_catch emits one typed catch.
         let _block = wb_leb(code, pos);

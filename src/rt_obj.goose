@@ -8,6 +8,7 @@ import rt_shape;
 import rt_function;
 import rt_core;
 import rt_bigint;
+import invoke;
 
 // Prototype links only retain a raw pointer. A callable proxy gets its
 // function tag from the target, including after revocation.
@@ -5944,6 +5945,7 @@ fn emit_rt_call(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_end(b);
 
     w_record_call(b, rt, 5, 7, -1, 0);
+    w_invoke(b, wm, rt, m, 5, 6);
     // Compiled JS function direct table dispatch (`call_indirect`)!
     w_local_get(b, 5); w_i32_load(b, 28); // env_ptr
     w_local_get(b, 1); // this_val
@@ -5966,6 +5968,7 @@ fn emit_rt_call(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_get(b, 6); w_i32_eqz(b);
             w_if(b, WT_VOID);
                 w_record_call(b, rt, 5, 7, -1, 0);
+                w_invoke(b, wm, rt, m, 5, 6);
                 w_local_get(b, 5); w_i32_load(b, 28);
                 for i in 3 { w_local_get(b, i + 1); }
                 w_local_get(b, 0); w_local_get(b, 4);
@@ -6120,7 +6123,8 @@ fn emit_rt_new(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     // point at which the new target's prototype may be observed.
     w_local_get(b, 5); w_i32_load(b, 20); w_i32_const(b, OF_DERIVED); w_i32_and(b);
     w_if(b, WT_VOID);
-        w_local_get(b, 0); w_i64_const(b, JS_TDZ); w_local_get(b, 2); w_local_get(b, 3); w_local_get(b, 4);
+        // Their code finds the new target in the place of the receiver.
+        w_local_get(b, 0); w_local_get(b, 4); w_local_get(b, 2); w_local_get(b, 3); w_local_get(b, 4);
         w_call(b, rt.fn_call); w_call(b, rt.fn_check_tdz); w_local_set(b, 9);
         w_is_objlike_local(b, 9); w_i32_eqz(b);
         w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Invalid derived constructor return"); w_end(b);
@@ -6191,7 +6195,7 @@ fn emit_rt_class_init(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_call(b, rt.fn_prop_find_own); w_i32_const(b, 0); w_i32_store(b, PROP_FLAGS);
     w_local_get(b, 1); w_i64_const(b, JS_TDZ); w_i64_eq(b);
     w_if(b, WT_VOID); w_local_get(b, 0); w_return(b); w_end(b);
-    w_local_get(b, 0); w_i32_wrap_i64(b); w_i32_const(b, OF_DERIVED); w_i32_store(b, 20);
+    w_local_get(b, 0); w_i32_wrap_i64(b); w_local_get(b, 0); w_i32_wrap_i64(b); w_i32_load(b, 20); w_i32_const(b, OF_DERIVED); w_i32_or(b); w_i32_store(b, 20);
     w_local_get(b, 0); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get); w_local_set(b, 2);
     w_local_get(b, 1); w_i64_const(b, JS_NULL); w_i64_eq(b);
     w_if(b, WT_VOID); w_i64_const(b, JS_NULL); w_local_set(b, 3);
@@ -6356,15 +6360,53 @@ fn emit_rt_order_keys(wm: WasmModule&, rt: const RtPlan&) {
 // Call fn 17 with receiver 16, item 20, index 5 (typed) or 23 and object 1.
 // Reductions (13) prepend accumulator 18. Return value in 15.
 fn w_indexed_callback(b: u8[>..]&, rt: const RtPlan&, typed: bool, direct: bool) {
+    w_block(b, WT_VOID);
+    // Only arrow functions come in directly, and nobody asks for their frames.
+    let recorded = rt.fn_active_function >= 0;
+    if rt.entries && (direct || !recorded) {
+        // Compiled code of this realm takes the arguments as they are.
+        // Environment in 11, slot and entry kind in 14.
+        w_block(b, WT_VOID);
+            let fail = if direct { 1 } else { 0 };
+            if direct {
+                w_local_get(b, 4); w_i64_eqz(b);
+                w_if(b, WT_VOID);
+            }
+            if recorded { w_br(b, fail); }
+            else {
+                w_has_tag_local(b, 17, TAG_FN); w_i32_eqz(b); w_br_if(b, fail);
+                w_local_get(b, 17); w_i32_wrap_i64(b); w_local_tee(b, 11); w_i32_load8_u(b, FN_ENTRY); w_local_tee(b, 14);
+                w_i32_const(b, 1); w_i32_sub(b); w_i32_const(b, ENTRY_ARITIES); w_i32_ge_u(b); w_br_if(b, fail);
+                w_entry_guard(b, rt, 11, fail);
+                w_local_get(b, 14); w_local_get(b, 11); w_i32_load(b, 24); w_i32_const(b, 8); w_i32_shl(b); w_i32_or(b); w_local_set(b, 14);
+                w_local_get(b, 11); w_i32_load(b, 28); w_local_set(b, 11);
+            }
+            if direct {
+                w_else(b);
+                    w_local_get(b, 4); w_i32_wrap_i64(b); w_local_tee(b, 14); w_i32_const(b, 255); w_i32_and(b); w_i32_eqz(b); w_br_if(b, 1);
+                    w_local_get(b, 17); w_i32_wrap_i64(b); w_local_set(b, 11);
+                w_end(b);
+            }
+            for arity in ENTRY_ARITIES {
+                w_local_get(b, 14); w_i32_const(b, 255); w_i32_and(b); w_i32_const(b, arity + 1); w_i32_eq(b);
+                w_if(b, WT_VOID);
+                    w_local_get(b, 11); w_local_get(b, 16);
+                    if arity > 0 { w_local_get(b, 18); w_local_get(b, 20); w_local_get(b, 13); w_select(b); }
+                    if arity > 1 { w_local_get(b, 20); w_indexed_key(b, typed); w_local_get(b, 13); w_select(b); }
+                    if arity > 2 { w_indexed_key(b, typed); w_local_get(b, 1); w_local_get(b, 13); w_select(b); }
+                    w_local_get(b, 14); w_i32_const(b, 8); w_i32_shr_u(b); w_call_indirect(b, rt.ty_entries[arity], 0);
+                    w_local_set(b, 15); w_br(b, 2);
+                w_end(b);
+            }
+        w_end(b);
+    }
     w_global_get(b, rt.g_arg_sp); w_local_tee(b, 11); w_local_set(b, 14);
     w_local_get(b, 13); w_if(b, WT_VOID);
         w_local_get(b, 11); w_local_get(b, 18); w_i64_store(b, 0);
         w_local_get(b, 11); w_i32_const(b, 8); w_i32_add(b); w_local_set(b, 14);
     w_end(b);
     w_local_get(b, 14); w_local_get(b, 20); w_i64_store(b, 0);
-    w_local_get(b, 14);
-    if typed { w_local_get(b, 5); w_f64_convert_i32_u(b); } else { w_local_get(b, 23); }
-    w_i64_reinterpret_f64(b); w_i64_store(b, 8);
+    w_local_get(b, 14); w_indexed_key(b, typed); w_i64_store(b, 8);
     w_local_get(b, 14); w_local_get(b, 1); w_i64_store(b, 16);
     w_local_get(b, 14); w_i32_const(b, 24); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
     if direct {
@@ -6376,9 +6418,15 @@ fn w_indexed_callback(b: u8[>..]&, rt: const RtPlan&, typed: bool, direct: bool)
         w_else(b);
             w_local_get(b, 17); w_i32_wrap_i64(b); w_local_get(b, 16); w_local_get(b, 11);
             w_local_get(b, 13); w_i32_const(b, 3); w_i32_add(b); w_i64_const(b, JS_UNDEF);
-            w_local_get(b, 4); w_i32_wrap_i64(b); w_call_indirect(b, rt.ty_js_fn, 0);
+            w_local_get(b, 4); w_i32_wrap_i64(b); w_i32_const(b, 8); w_i32_shr_u(b); w_call_indirect(b, rt.ty_js_fn, 0);
         w_end(b);
     }
     w_local_set(b, 15);
     w_local_get(b, 11); w_global_set(b, rt.g_arg_sp);
+    w_end(b);
+}
+
+fn w_indexed_key(b: u8[>..]&, typed: bool) {
+    if typed { w_local_get(b, 5); w_f64_convert_i32_u(b); } else { w_local_get(b, 23); }
+    w_i64_reinterpret_f64(b);
 }

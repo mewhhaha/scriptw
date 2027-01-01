@@ -1094,7 +1094,8 @@ recursive fn low_class_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
         // Distinguish an absent heritage clause from extends undefined.
         ir_emit(ir, IR_TDZ_VAL, 0, 0, 0);
     }
-    ir_emit(ir, IR_CLASS_INIT, 0, 0, 0);
+    let passes = super_local >= 0 && (a.funcs[c.ctor].flags & FN_DEFAULT_CTOR) != 0 && init_bid < 0;
+    ir_emit(ir, IR_CLASS_INIT, 0, if passes { 1 } else { 0 }, 0);
     ir_emit(ir, IR_LOCAL_TEE, ctor_local, 0, 0);
     ir_emit(ir, IR_PROP_GET, ATOM_PROTOTYPE, 0, 0);
     ir_emit(ir, IR_LOCAL_SET, proto_local, 0, 0);
@@ -3231,25 +3232,27 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         return;
     }
     if s.kind == STMT_SWITCH {
-        // Evaluate discriminant, find matching case index (respecting default), then run from matched index with fallthrough!
+        // Every case ends a block of its own. The first match leaves the blocks
+        // of the cases before it, and bodies then run on into the next one.
+        // A function that suspends would go through its dispatcher for each of
+        // these jumps. There one block finds the match and each body tests it.
+        let suspends = ctx.func_id > 0 && (a.funcs[ctx.func_id - 1].flags & (FN_GEN | FN_ASYNC)) != 0;
         let disc_tmp = low_alloc_temp(ctx);
-        let match_tmp = low_alloc_temp(ctx);
+        let match_tmp = if suspends { low_alloc_temp(ctx) } else { -1 };
         low_expr(lc, m, a, r, ir, ctx, s.a);
         ir_emit(ir, IR_LOCAL_SET, disc_tmp, 0, 0);
         low_enter_scope(ir, r, sid);
-        var def_idx: i64 = s.c; // default = past end if no default clause
+        var def_idx: i64 = s.c; // past the last case if there is no default clause
         for i in s.c {
             let cs = a.cases[s.b + i];
             if cs.test_expr < 0 { def_idx = i; }
             for j in cs.stmts_len { low_hoist_funcs(lc, m, a, r, ir, ctx, a.ids[cs.stmts_start + j]); }
         }
-        ir_emit_num(ir, def_idx);
-        ir_emit(ir, IR_LOCAL_SET, match_tmp, 0, 0);
-
-        // Find first matching case (breaks out of dispatch block on first === match).
-        ir_emit(ir, IR_BLOCK, 0, 0, 0);
-        ctx.ctrl_depth += 1;
-        let disp_d = ctx.ctrl_depth;
+        let brk_d = ctx.ctrl_depth + 1;
+        let blocks = if suspends { 2 } else { s.c + 1 };
+        if suspends { ir_emit_num(ir, def_idx); ir_emit(ir, IR_LOCAL_SET, match_tmp, 0, 0); }
+        for i in blocks { ir_emit(ir, IR_BLOCK, 0, 0, 0); }
+        ctx.ctrl_depth += blocks;
         for i in s.c {
             let cs = a.cases[s.b + i];
             if cs.test_expr < 0 { continue; }
@@ -3257,37 +3260,32 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
             low_expr(lc, m, a, r, ir, ctx, cs.test_expr);
             ir_emit(ir, IR_SEQ, 0, 0, 0);
             ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
-            ir_emit(ir, IR_IF, 0, 0, 0);
-            ctx.ctrl_depth += 1;
-            ir_emit_num(ir, i);
-            ir_emit(ir, IR_LOCAL_SET, match_tmp, 0, 0);
-            ir_emit(ir, IR_BR, ctx.ctrl_depth - disp_d, 0, 0);
-            ir_emit(ir, IR_END, 0, 0, 0);
-            ctx.ctrl_depth -= 1;
+            if suspends {
+                ir_emit(ir, IR_IF, 0, 0, 0);
+                ir_emit_num(ir, i);
+                ir_emit(ir, IR_LOCAL_SET, match_tmp, 0, 0);
+                ir_emit(ir, IR_BR, 1, 0, 0);
+                ir_emit(ir, IR_END, 0, 0, 0);
+            } else { ir_emit(ir, IR_BR_IF, i, 0, 0); }
         }
-        ir_emit(ir, IR_END, 0, 0, 0);
-        ctx.ctrl_depth -= 1;
+        if suspends { ir_emit(ir, IR_END, 0, 0, 0); ctx.ctrl_depth -= 1; }
+        else { ir_emit(ir, IR_BR, def_idx, 0, 0); }
 
-        // Execute cases starting at match_tmp with natural fallthrough!
-        ir_emit(ir, IR_BLOCK, 0, 0, 0);
-        ctx.ctrl_depth += 1;
-        let brk_d = ctx.ctrl_depth;
         let cmark = lc.ctrls.len;
         lc.ctrls.push(CtrlTarget { label_atom: -1, break_depth: brk_d, cont_depth: -1, is_loop: false });
         low_labels(lc, a, my_label, brk_d, -1);
         for i in s.c {
             let cs = a.cases[s.b + i];
-            ir_emit(ir, IR_LOCAL_GET, match_tmp, 0, 0);
-            ir_emit_num(ir, i);
-            ir_emit(ir, IR_LE, 0, 0, 0);
-            ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
-            ir_emit(ir, IR_IF, 0, 0, 0);
-            ctx.ctrl_depth += 1;
-            for j in cs.stmts_len {
-                low_stmt(lc, m, a, r, ir, ctx, a.ids[cs.stmts_start + j]);
-            }
-            ir_emit(ir, IR_END, 0, 0, 0);
-            ctx.ctrl_depth -= 1;
+            if suspends {
+                ir_emit(ir, IR_LOCAL_GET, match_tmp, 0, 0);
+                ir_emit_num(ir, i);
+                ir_emit(ir, IR_LE, 0, 0, 0);
+                ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
+                ir_emit(ir, IR_IF, 0, 0, 0);
+                ctx.ctrl_depth += 1;
+            } else { ir_emit(ir, IR_END, 0, 0, 0); ctx.ctrl_depth -= 1; }
+            for j in cs.stmts_len { low_stmt(lc, m, a, r, ir, ctx, a.ids[cs.stmts_start + j]); }
+            if suspends { ir_emit(ir, IR_END, 0, 0, 0); ctx.ctrl_depth -= 1; }
         }
         lc.ctrls.resize(cmark, CtrlTarget {});
         ir_emit(ir, IR_END, 0, 0, 0);

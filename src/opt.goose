@@ -4,6 +4,7 @@ import binary;
 import model;
 import ir;
 import ast;
+import hoist;
 
 fn opt_is_neg_zero(v: f64) -> bool {
     return binary::bits_of_f64(v) == 0x8000000000000000;
@@ -3113,6 +3114,10 @@ fn opt_receiver_layouts(ir: IrModule&, f: IrFunc, origins: const i64[:]) {
     }
 }
 
+// A read that src/hoist.goose put before a loop. The checks stayed behind.
+const READ_HOISTED: i64 = 1;
+fn opt_hoisted_read(op: const IrOp&) -> bool { return op.c == READ_HOISTED && (op.code == IR_UPVAL_GET || op.code == IR_CELL_GET); }
+
 // Only use stores that dominate a checked local read. A store in an
 // enclosing arm is visible in its children, never across an arm boundary.
 // Discard facts on exit instead of copying every local at every branch.
@@ -3238,7 +3243,7 @@ fn opt_strip_tdz(ir: IrModule&) {
             } else if c == IR_LOCAL_SET || c == IR_LOCAL_TEE {
                 let idx = indices[op.a];
                 if idx >= 0 {
-                    if prev.code == IR_TDZ_VAL {
+                    if prev.code == IR_TDZ_VAL || opt_hoisted_read(prev) {
                         if initialized[idx] {
                             undo_idx.push(idx);
                             undo_old.push(true);
@@ -3279,7 +3284,9 @@ fn opt_strip_tdz(ir: IrModule&) {
                     }
                 }
             } else if c == IR_CHECK_TDZ && prev.code == IR_LOCAL_GET {
-                if initialized[indices[prev.a]] { ir.ops[pos] = IrOp {}; }
+                let idx = indices[prev.a];
+                if initialized[idx] { ir.ops[pos] = IrOp {}; }
+                else { undo_idx.push(idx); undo_old.push(false); initialized[idx] = true; }
             } else if c == IR_CHECK_TDZ && prev.code == IR_END && pos >= f.ops_start + 5 &&
                       ir.ops[pos - 5].code == IR_IF_VAL && ir.ops[pos - 4].code == IR_LOCAL_GET &&
                       ir.ops[pos - 3].code == IR_ELSE && ir.ops[pos - 2].code == IR_LOCAL_GET {
@@ -12919,7 +12926,7 @@ fn opt_compute_tdz_safe(ir: const IrModule&, fid: i64, safe_tdz: bool[>..]&) {
                 if reset_marks.len == 0 { reset_idx.clear(); }
             }
         } else if (c == IR_LOCAL_SET || c == IR_LOCAL_TEE) && op.a >= 0 && op.a < f.local_count {
-            if prev.code == IR_TDZ_VAL || (prev.code == IR_CELL_NEW && prev2.code != IR_UNDEF) {
+            if prev.code == IR_TDZ_VAL || opt_hoisted_read(prev) || (prev.code == IR_CELL_NEW && prev2.code != IR_UNDEF) {
                 if initialized[op.a] { undo_idx.push(op.a); undo_old.push(true); initialized[op.a] = false; }
                 reset_idx.push(op.a);
             } else if !initialized[op.a] {
@@ -33205,6 +33212,7 @@ fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool, test_host: bool) {
         opt_strip_safe_tdz_only(ir);
         opt_demand_dynamic(m, ir);
     }
+    opt_hoist_captures(ir);
     // The plans that follow keep offsets of operations.
     if !embedded && !test_host {
         opt_hoist_ascii_str_loops(m, ir);

@@ -1733,3 +1733,12 @@ fn emit_rt_check_tdz(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 0);
     wm_set_func_body(wm, rt.fn_check_tdz, 0, 0, 0, b[..]);
 }
+
+// Helper: emit inline argument spill for calls with `argc` arguments on top of Wasm stack.
+// Expects stack: [...callee, (this/new_target), arg0..argN-1]
+// Check the entire outgoing argument list before writing any values.
+// The recursion depth limit alone does not bound wide calls.
+fn w_arg_window(b: u8[>..]&, rt: const RtPlan&, argc: i64) {
+    if argc == 0 { w_global_get(b, rt.g_arg_sp); return; }
+    w_i32_const(b, argc); w_call(b, rt.fn_arg_window);
+}

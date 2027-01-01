@@ -57,6 +57,12 @@ import rt_dispose;
 import rt_from;
 import rt_module;
 import rt_plain;
+import invoke;
+import targets;
+import direct;
+import fields;
+import methods;
+import switches;
 
 // Check every body, including nested functions and statically linked
 // modules. These instructions cannot read methods or observably look up
@@ -147,18 +153,9 @@ fn cg_emit_minimal_wasi(m: const Model&, ir: const IrModule&, out: u8[>..]&) {
     wm_emit(wm, out);
 }
 
-// Helper: emit inline argument spill for calls with `argc` arguments on top of Wasm stack.
-// Expects stack: [...callee, (this/new_target), arg0..argN-1]
-// Check the entire outgoing argument list before writing any values.
-// The recursion depth limit alone does not bound wide calls.
-fn cg_arg_window(b: u8[>..]&, rt: const RtPlan&, argc: i64) {
-    if argc == 0 { w_global_get(b, rt.g_arg_sp); return; }
-    w_i32_const(b, argc); w_call(b, rt.fn_arg_window);
-}
-
 // Pops argN-1..arg0 into [sp .. sp + argc*8 - 8] using scratch i32 local `loc_sp` and i64 `loc_tmp`.
 fn cg_spill_args(b: u8[>..]&, rt: const RtPlan&, argc: i64, loc_sp: i64, loc_tmp: i64) {
-    cg_arg_window(b, rt, argc); w_local_set(b, loc_sp);
+    w_arg_window(b, rt, argc); w_local_set(b, loc_sp);
     var k: i64 = argc;
     while k > 0 {
         k -= 1;
@@ -386,6 +383,12 @@ fn w_view_address(b: u8[>..]&, v: ItemView, count: i64, shift: i64) {
     w_i32_add(b);
 }
 
+// Count with the number in `key`, or jump out if it is no index.
+fn w_loose_count(b: u8[>..]&, key: i64, count: i64, number: i64) {
+    w_local_get(b, key); w_f64_reinterpret_i64(b); w_local_tee(b, number); w_i32_trunc_sat_f64_u(b); w_i64_extend_i32_u(b); w_local_tee(b, count);
+    w_i32_wrap_i64(b); w_f64_convert_i32_u(b); w_local_get(b, number); w_f64_ne(b); w_br_if(b, 0);
+}
+
 // Leave the counted item and jump one block out, or jump to the end of this one.
 fn cg_view_read(b: u8[>..]&, rt: const RtPlan&, v: ItemView, count: i64, F0: i64, S0: i64, S1: i64) {
     w_view_guard(b, rt, v, count);
@@ -412,16 +415,18 @@ fn cg_view_read(b: u8[>..]&, rt: const RtPlan&, v: ItemView, count: i64, F0: i64
 }
 
 // The same for a store of the value in `value`.
-fn cg_view_write(b: u8[>..]&, rt: const RtPlan&, v: ItemView, count: i64, value: i64) {
+// It comes from the operation `from`, which may be a constant.
+fn cg_view_write(b: u8[>..]&, rt: const RtPlan&, v: ItemView, count: i64, value: i64, from: IrOp) {
     w_view_guard(b, rt, v, count);
-    w_bit_guard(b, value); w_i32_eqz(b); w_br_if(b, 0);
+    let whole = from.code == IR_NUM && from.num >= -2147483648.0 && from.num <= 2147483647.0 && from.num == (from.num as! i64);
+    if !whole { w_bit_guard(b, value); w_i32_eqz(b); w_br_if(b, 0); }
     for kind in TAK_F64 + 1 {
         if (rt.view_kinds & (1 << kind)) == 0 || kind == TAK_U8C { continue; }
         w_local_get(b, v.words + VIEW_KIND); w_i32_const(b, kind); w_i32_eq(b);
         w_if(b, WT_VOID);
             let shift = view_shift(kind);
             w_view_address(b, v, count, shift);
-            if kind < TAK_F32 { w_bit_operand(b, value); } else { w_local_get(b, value); w_f64_reinterpret_i64(b); }
+            if kind < TAK_F32 && whole { w_i32_const(b, from.num as! i64); } else if kind < TAK_F32 { w_bit_operand(b, value); } else { w_local_get(b, value); w_f64_reinterpret_i64(b); }
             if shift == 0 { w_i32_store8(b, 0); } else if shift == 1 { w_i32_store16(b, 0); }
             else if kind < TAK_F32 { w_i32_store(b, 0); }
             else if kind == TAK_F32 { w_f32_demote_f64(b); w_f32_store(b, 0); }
@@ -495,7 +500,7 @@ fn cg_count_steps(b: u8[>..]&, mirrors: Mirror[>..]&, ir: const IrModule&, f: co
 
 // Compare a count with the length of the value in `v`, like cg_compare_jump.
 // `text` is the local of a text view, or -1.
-fn cg_count_length(b: u8[>..]&, rt: const RtPlan&, count: i64, v: i64, text: i64, items: const ItemView[:], item: i64, kind: i64, want: bool, depth: i64, T0: i64, T1: i64, S0: i64, S1: i64) {
+fn cg_count_length(b: u8[>..]&, rt: const RtPlan&, count: i64, v: i64, text: i64, items: const ItemView[:], item: i64, kind: i64, want: bool, depth: i64, unchecked: bool, T0: i64, T1: i64, S0: i64, S1: i64) {
     w_block(b, WT_VOID);
         if text >= 0 && kind == IR_LT {
             // Inside the text. The rest happens once.
@@ -528,7 +533,9 @@ fn cg_count_length(b: u8[>..]&, rt: const RtPlan&, count: i64, v: i64, text: i64
             if kind == IR_LT { w_i64_lt_s(b); } else if kind == IR_LE { w_i64_le_s(b); } else if kind == IR_GT { w_i64_gt_s(b); } else { w_i64_ge_s(b); }
             if want { w_br_if(b, depth + 2); w_br(b, 1); } else { w_br_if(b, 1); w_br(b, depth + 2); }
         w_end(b);
-        w_local_get(b, v); w_call(b, rt.fn_length_get); w_local_set(b, T1);
+        w_local_get(b, v);
+        if unchecked { w_call(b, rt.fn_check_tdz); }
+        w_call(b, rt.fn_length_get); w_local_set(b, T1);
         w_local_get(b, count); w_f64_convert_i64_s(b); w_i64_reinterpret_f64(b); w_local_set(b, T0);
         cg_compare_jump(b, rt, T0, T1, kind, want, depth + 1);
     w_end(b);
@@ -658,7 +665,7 @@ fn cg_adapter_direct(b: u8[>..]&, rt: const RtPlan&, argc: i64, sp: i64, p1: i64
     w_builtin_class(b, rt, p2);
     w_i32_const(b, BIC_CALL + (if argc <= 2 { (BIC_ARGS as i64) << argc } else { 0 })); w_i32_and(b); w_i32_eqz(b);
     w_if(b, WT_VOID);
-        cg_arg_window(b, rt, argc); w_local_set(b, sp);
+        w_arg_window(b, rt, argc); w_local_set(b, sp);
         for i in argc { w_local_get(b, sp); w_local_get(b, 2 + i); w_i64_store(b, i * 8); }
         if argc > 0 { w_local_get(b, sp); w_i32_const(b, argc * 8); w_i32_add(b); w_global_set(b, rt.g_arg_sp); }
         w_local_get(b, p2); w_i32_eqz(b);
@@ -713,6 +720,7 @@ fn cg_adapter_fast_builtins(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&
     let f0 = sp + 8;
 
     w_block(b, WT_VOID);
+        w_adapter_entry(b, rt, argc, p1, p2, p3);
         w_plain_callee(b, rt, 0, p1);
         w_local_get(b, p1); w_i32_load(b, 36); w_local_set(b, p2);
         if rt.bi_class != 0 { cg_adapter_direct(b, rt, argc, sp, p1, p2, p3); }
@@ -982,6 +990,7 @@ fn cg_call_adapter(wm: WasmModule&, rt: RtPlan&, m: Model&, argc: i64, mode: i64
         cg_adapter_fast_builtins(b, wm, rt, m, argc, sp);
     } else if direct {
         w_block(b, WT_VOID);
+            w_adapter_entry(b, rt, argc, sp+1, sp+2, sp+3);
             w_plain_callee(b, rt, 0, sp+1);
             w_local_get(b, sp+1); w_i32_load(b, 36); w_local_set(b, sp+2);
             cg_adapter_direct(b, rt, argc, sp, sp+1, sp+2, sp+3);
@@ -1043,7 +1052,7 @@ fn cg_call_adapter(wm: WasmModule&, rt: RtPlan&, m: Model&, argc: i64, mode: i64
             w_publish_argument(b, rt);
         w_end(b);
     }
-    cg_arg_window(b, rt, argc); w_local_set(b, sp);
+    w_arg_window(b, rt, argc); w_local_set(b, sp);
     for i in argc {
         w_local_get(b, sp); w_local_get(b, 2 + i); w_i64_store(b, i * 8);
     }
@@ -1070,11 +1079,17 @@ fn cg_fast_guard(b: u8[>..]&, rt: const RtPlan&, hint_fid: i64, T0: i64, S1: i64
     w_has_tag_local(b, T0, TAG_FN);
     w_if(b, WT_VOID);
         w_local_get(b, T0); w_i32_wrap_i64(b); w_local_tee(b, S1);
-        w_i32_load(b, 24); w_i32_const(b, rt.js_table_slots[hint_fid]); w_i32_eq(b);
-        w_local_get(b, S1); w_i32_load(b, 20); w_i32_const(b, ~OF_LAZY_FN); w_i32_and(b); w_i32_eqz(b); w_i32_and(b);
-        w_local_get(b, S1); w_i32_load(b, 36); w_i32_eqz(b); w_i32_and(b);
+        if rt.js_entries[hint_fid] != 0 {
+            // Only closures of this function have its slot and its entry.
+            w_i64_load(b, 20); w_i64_const(b, -1 << 24); w_i64_and(b);
+            w_i64_const(b, (rt.js_table_slots[hint_fid] << 32) | (rt.js_entries[hint_fid] << 24)); w_i64_eq(b);
+        } else {
+            w_i32_load(b, 24); w_i32_const(b, rt.js_table_slots[hint_fid]); w_i32_eq(b);
+            w_local_get(b, S1); w_i32_load(b, 20); w_i32_const(b, ~OF_LAZY_FN); w_i32_and(b); w_i32_eqz(b); w_i32_and(b);
+            w_local_get(b, S1); w_i32_load(b, 36); w_i32_eqz(b); w_i32_and(b);
+            if ordinary { w_local_get(b, S1); w_i32_load(b, 0); w_i32_const(b, OK_FN); w_i32_eq(b); w_i32_and(b); }
+        }
         if ordinary {
-            w_local_get(b, S1); w_i32_load(b, 0); w_i32_const(b, OK_FN); w_i32_eq(b); w_i32_and(b);
             w_local_get(b, S1); w_i32_load(b, 52); w_global_get(b, rt.g_realm); w_i32_eq(b); w_i32_and(b);
         }
         w_local_set(b, S2);
@@ -1156,7 +1171,7 @@ fn cg_guarded_call(b: u8[>..]&, rt: const RtPlan&, ir: const IrModule&, op: IrOp
         }
     w_else(b);
         if op.c <= CALL_BATCH { w_local_get(b, T2); w_call(b, rt.fn_batch_publish); }
-        cg_arg_window(b, rt, argc); w_local_set(b, S0);
+        w_arg_window(b, rt, argc); w_local_set(b, S0);
         for ak in argc {
             w_local_get(b, S0); w_local_get(b, T2 + ak); w_i64_store(b, ak * 8);
         }
@@ -1187,6 +1202,167 @@ fn cg_guarded_adapter(wm: WasmModule&, rt: RtPlan&, ir: const IrModule&, op: IrO
     cg_guarded_call(b, rt, ir, op, op.a+2, 0, true, -1);
     wm_set_func_body(wm, id, 3, 0, 0, b[..]);
     rt.guards[op.b].id = id;
+    return id;
+}
+
+// A call of a method takes the parameters of a call adapter. It compares the
+// callee with the functions that the program stores under this name.
+fn cg_named_adapter(wm: WasmModule&, rt: RtPlan&, m: const Model&, pos: i64, argc: i64) -> i64 {
+    let atom = rt.call_names[pos];
+    if atom < 0 || argc >= rt.call_adapters.len || rt.call_adapters[argc] < 0 { return -1; }
+    let builtin = direct_builtin(rt, model_atom_bytes(m, atom), argc);
+    if rt.target_first[atom] < 0 && builtin < 0 { return -1; }
+    for known in rt.named_adapters { if known.atom == atom && known.argc == argc { return known.id; } }
+    let id = wm_reserve_func(wm, wm.func_types[rt.call_adapters[argc] - wm.imports.len]);
+    rt.named_adapters.push(NamedAdapter { atom: atom, argc: argc, id: id });
+    let ptr = argc + 2;
+    let scratch = argc + 3;
+    let word = argc + 4;
+    var b: u8[>..] = [];
+    w_block(b, WT_VOID);
+        w_has_tag_local(b, 0, TAG_FN); w_i32_eqz(b); w_br_if(b, 0);
+        w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, ptr); w_i64_load(b, 20); w_i64_const(b, -1 << 24); w_i64_and(b); w_local_set(b, word);
+        w_entry_guard(b, rt, ptr, 0);
+        var k = rt.target_first[atom];
+        while k >= 0 {
+            let fid = rt.target_fids[k];
+            w_local_get(b, word); w_i64_const(b, (rt.js_table_slots[fid] << 32) | (rt.js_entries[fid] << 24)); w_i64_eq(b);
+            w_if(b, WT_VOID);
+                w_record_call(b, rt, ptr, scratch, argc, 2);
+                w_local_get(b, ptr); w_i32_load(b, 28); w_local_get(b, 1);
+                w_entry_args(b, rt.js_fast_arity[fid], argc, 2);
+                w_return_call(b, rt.js_fast_funcs[fid]);
+            w_end(b);
+            k = rt.target_next[k];
+        }
+        if builtin >= 0 { w_direct(b, wm, rt, builtin, argc, ptr, scratch, word); }
+    w_end(b);
+    for i in argc + 2 { w_local_get(b, i); }
+    w_return_call(b, rt.call_adapters[argc]);
+    wm_set_func_body(wm, id, 2, 1, 0, b[..]);
+    return id;
+}
+
+// Can the call at `call` read its method after its arguments? Nothing that
+// computes them runs other code then.
+fn cg_method_call(rt: const RtPlan&, ir: const IrModule&, f: const IrFunc&, pos: i64, whole: const bool[:]) -> i64 {
+    let call = rt.method_calls[pos];
+    if call < 0 || ir.ops[call].a > 3 || ir.ops[call].b > 0 || ir.ops[call].c < 0 || ir.ops[call].c > 1 { return -1; }
+    let atom = ir.ops[pos].a;
+    if rt.target_first[atom] < 0 || atom < rt.field_shapes.len && rt.field_shapes[atom] != 0 { return -1; }
+    let receiver = ir.ops[pos - 1].a;
+    for p in call - pos - 1 {
+        let op = ir.ops[pos + 1 + p];
+        if (op.code == IR_LOCAL_SET || op.code == IR_LOCAL_TEE) && op.a == receiver { return -1; }
+        if field_quiet(op) { continue; }
+        if op.code != IR_ADD && op.code != IR_SUB && op.code != IR_MUL || p < 3 { return -1; }
+        for side in 2 {
+            let value = ir.ops[pos - 1 + p + side];
+            if value.code != IR_NUM && (value.code != IR_LOCAL_GET || value.a >= whole.len || !whole[value.a]) { return -1; }
+        }
+    }
+    return call;
+}
+
+fn cg_tail_call(f: const IrFunc&, tries: i64) -> bool {
+    return (f.flags & (FN_GEN | FN_ASYNC | FN_CONSTRUCTOR)) == 0 && tries == 0;
+}
+
+fn cg_direct_method(wm: WasmModule&, rt: RtPlan&, m: const Model&, ir: const IrModule&, f: const IrFunc&, at: i64, whole: const bool[:], tries: i64, adapter: i64&) -> bool {
+    let pos = f.ops_start + at;
+    if rt.fn_byte_length_get >= 0 && model_atom_bytes(m, ir.ops[pos].a) == "byteLength" { return false; }
+    let call = cg_method_call(rt, ir, f, pos, whole);
+    if call < 0 { return false; }
+    adapter = cg_method_adapter(wm, rt, m, pos, call, ir.ops[call].a, ir.ops[call].c == 1 && cg_tail_call(f, tries), ir.ops[pos].a);
+    return adapter >= 0;
+}
+
+// (receiver, arguments..., cache) -> result: find the method by the layout of
+// the receiver and enter it at once if it is the function of the last time.
+// A tail call gives up the frame of the caller.
+fn cg_method_adapter(wm: WasmModule&, rt: RtPlan&, m: const Model&, pos: i64, call: i64, argc: i64, tail: bool, atom: i64) -> i64 {
+    let named = cg_named_adapter(wm, rt, m, call, argc);
+    if named < 0 { return -1; }
+    for known in rt.method_adapters { if known.atom == atom && known.argc == (if tail { argc + 8 } else { argc }) { return known.id; } }
+    var params: u8[>..] = [];
+    for i in argc + 1 { params.push(WT_I64); }
+    params.push(WT_I32);
+    let result: u8[1] = [WT_I64];
+    let id = wm_reserve_func(wm, wm_add_type(wm, params[..], result[..]));
+    rt.method_adapters.push(NamedAdapter { atom: atom, argc: if tail { argc + 8 } else { argc }, id: id });
+    let cache = argc + 1;
+    let ptr = argc + 2;
+    let scratch = argc + 3;
+    let callee = argc + 4;
+    let word = argc + 5;
+    let single = rt.target_next[rt.target_first[atom]] < 0;
+    var b: u8[>..] = [];
+    w_block(b, WT_VOID);
+        if rt.g_catch_silent >= 0 { w_global_get(b, rt.g_catch_silent); w_br_if(b, 0); }
+        w_block(b, WT_VOID);
+            w_block(b, WT_VOID);
+                w_has_tag_local(b, 0, TAG_OBJ); w_i32_eqz(b); w_br_if(b, 0);
+                w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, ptr); w_i64_load(b, 20);
+                w_local_get(b, cache); w_i64_load(b, 0); w_i64_const(b, OF_RECORD); w_i64_or(b); w_i64_ne(b); w_br_if(b, 0);
+                w_local_get(b, ptr); w_i32_load(b, 4); w_local_get(b, cache); w_i32_load(b, 16); w_i32_ne(b); w_br_if(b, 0);
+                w_local_get(b, cache); w_i32_load(b, 20); w_i32_const(b, rt.shape_state); w_i32_load(b, 4); w_i32_ne(b); w_br_if(b, 0);
+                w_local_get(b, cache); w_i32_load(b, 8); w_local_tee(b, scratch); w_i32_load(b, PROP_FLAGS); w_i32_const(b, METHOD_SPECIAL); w_i32_and(b); w_br_if(b, 0);
+                w_local_get(b, scratch); w_i64_load(b, 8); w_local_tee(b, callee);
+                w_local_get(b, cache); w_i64_load32_u(b, METHOD_FN); w_i64_const(b, TAG_FN); w_i64_or(b); w_i64_eq(b); w_br_if(b, 1);
+            w_end(b);
+            w_local_get(b, 0); w_local_get(b, cache); w_call(b, method_find(wm, rt)); w_local_tee(b, callee); w_i64_eqz(b); w_br_if(b, 1);
+        w_end(b);
+        w_local_get(b, callee); w_i32_wrap_i64(b); w_local_set(b, ptr);
+        if tail { w_trace_leave(b, rt); }
+        w_record_call(b, rt, ptr, scratch, argc, 1);
+        if !single { w_local_get(b, ptr); w_i32_load(b, 24); w_local_set(b, scratch); }
+        var k = rt.target_first[atom];
+        while k >= 0 {
+            let fid = rt.target_fids[k];
+            let next = rt.target_next[k];
+            if next >= 0 { w_local_get(b, scratch); w_i32_const(b, rt.js_table_slots[fid]); w_i32_eq(b); w_if(b, WT_VOID); }
+            w_local_get(b, ptr); w_i32_load(b, 28); w_local_get(b, 0);
+            w_entry_args(b, rt.js_fast_arity[fid], argc, 1);
+            w_return_call(b, rt.js_fast_funcs[fid]);
+            if next >= 0 { w_end(b); }
+            k = next;
+        }
+    w_end(b);
+    w_local_get(b, 0); w_push_static_str_atom(b, wm, rt, m, atom); w_local_get(b, cache); w_call(b, rt.fn_method_get); w_local_set(b, callee);
+    w_block(b, WT_VOID);
+        w_has_tag_local(b, callee, TAG_FN); w_i32_eqz(b); w_br_if(b, 0);
+        w_local_get(b, callee); w_i32_wrap_i64(b); w_local_tee(b, ptr); w_i64_load(b, 20); w_i64_const(b, -1 << 24); w_i64_and(b); w_local_set(b, word);
+        if rt.g_realm >= 0 { w_local_get(b, ptr); w_i32_load(b, 52); w_global_get(b, rt.g_realm); w_i32_ne(b); w_br_if(b, 0); }
+        k = rt.target_first[atom];
+        while k >= 0 {
+            let fid = rt.target_fids[k];
+            w_local_get(b, word); w_i64_const(b, (rt.js_table_slots[fid] << 32) | (rt.js_entries[fid] << 24)); w_i64_eq(b);
+            w_if(b, WT_VOID); w_local_get(b, 0); w_push_static_str_atom(b, wm, rt, m, atom); w_local_get(b, cache); w_local_get(b, ptr); w_call(b, method_note(wm, rt)); w_end(b);
+            k = rt.target_next[k];
+        }
+        if tail {
+            w_local_get(b, ptr); w_i32_load8_u(b, FN_ENTRY); w_i32_const(b, 1); w_i32_sub(b); w_i32_const(b, ENTRY_ARITIES); w_i32_ge_u(b); w_br_if(b, 0);
+            w_local_get(b, callee); for i in argc + 1 { w_local_get(b, i); }
+            w_trace_leave(b, rt); w_return_call(b, named);
+        }
+    w_end(b);
+    w_local_get(b, callee);
+    if tail {
+        // See the tail calls of cg_emit_func_body.
+        w_local_get(b, 0);
+        if argc == 0 { w_i32_const(b, 0); }
+        else {
+            w_i32_const(b, argc * 8); w_call(b, rt.fn_alloc); w_local_set(b, scratch);
+            for i in argc { w_local_get(b, scratch); w_local_get(b, 1 + i); w_i64_store(b, i * 8); }
+            w_local_get(b, scratch);
+        }
+        w_i32_const(b, argc); cg_primitive(b, rt, JS_UNDEF);
+        w_trace_leave(b, rt); w_return_call(b, rt.fn_call);
+    } else {
+        for i in argc + 1 { w_local_get(b, i); }
+        w_return_call(b, named);
+    }
+    wm_set_func_body(wm, id, 2, 2, 0, b[..]);
     return id;
 }
 
@@ -1304,6 +1480,64 @@ fn cg_key(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: const Model&, f: const I
     let offset = (key & ~PRIVATE_METHOD_REF) >> 33;
     if offset > 0 { w_i64_const(b, offset); w_i64_add(b); }
     w_i64_const(b, TAG_SYM | PRIVATE_KEY | (if (key & PRIVATE_METHOD_REF) != 0 { PRIVATE_METHOD } else { 0 })); w_i64_or(b);
+}
+
+// Carry out the writes of a group. Their values are in the locals from `values`.
+fn cg_fields(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: const Model&, ir: const IrModule&, f: const IrFunc&, group: FieldGroup, base: i64,
+             receiver: i64, before: i64, values: i64, ptr: i64, entry: i64) {
+    let site = rt.ic_base + rt.ic_next * IC_ENTRY_SIZE;
+    rt.ic_next += FIELDS_UNITS;
+    var writes: IrOp[>..] = [];
+    for i in group.last - group.first + 1 {
+        let op = ir.ops[f.ops_start + group.first + i];
+        if field_kind(m, op) >= 0 { writes.push(op); }
+    }
+    var names: u8[>..] = [];
+    var chain: i64 = 0;
+    var private: i64 = 0;
+    for k in writes.len {
+        let kind = field_kind(m, writes[k]);
+        if kind == FIELD_SET { chain |= 1 << k; }
+        if kind == FIELD_PRIVATE { private |= 1 << k; }
+    }
+    for word in [writes.len, chain, private, 0] { push_le(names, word, 4); }
+    for op in writes {
+        let name: i64 = if op.a < PRIVATE_KEY { TAG_STR | rt_static_str_atom(wm, rt, m, op.a) } else { 0 };
+        push_le(names, name, 8);
+    }
+    let table = rt_align8(rt.data_end);
+    wm_add_data(wm, table, names[..]);
+    rt.data_end = table + names.len;
+    w_block(b, WT_VOID);
+        w_block(b, WT_VOID);
+            w_fields_entry(b, wm, rt, site, chain != 0, receiver, ptr, entry);
+            for k in writes.len {
+                if (private >> k & 1) == 0 { continue; }
+                w_local_get(b, entry); w_i32_load(b, 12); w_local_get(b, entry); w_i32_load(b, 8); w_i32_add(b); w_i32_const(b, 8 - RECORD_VALUE_OFFSET); w_i32_add(b); w_i64_load(b, 8 * k);
+                cg_key(b, wm, rt, m, f, writes[k].a, base); w_i64_ne(b); w_br_if(b, 0);
+            }
+            w_local_get(b, ptr); w_local_get(b, entry); w_i32_load(b, 12); w_i32_store(b, 24);
+            w_local_get(b, ptr); w_local_get(b, entry); w_i32_load(b, 28); w_i32_store(b, 12);
+            w_local_get(b, ptr); w_local_get(b, entry); w_i32_load(b, 8); w_i32_add(b); w_local_set(b, ptr);
+            for k in writes.len { w_local_get(b, ptr); w_local_get(b, values + k); w_i64_store(b, k * 8); }
+            w_br(b, 1);
+        w_end(b);
+        w_has_tag_local(b, receiver, TAG_OBJ);
+        w_if(b, WT_I64); w_local_get(b, receiver); w_i32_wrap_i64(b); w_i64_load(b, 20); w_else(b); w_i64_const(b, 0); w_end(b);
+        w_local_set(b, before);
+        for k in writes.len {
+            let op = writes[k];
+            let kind = field_kind(m, op);
+            w_local_get(b, receiver); cg_key(b, wm, rt, m, f, op.a, base); w_local_get(b, values + k);
+            if kind == FIELD_SET {
+                w_i32_const(b, rt.ic_base + rt.ic_next * IC_ENTRY_SIZE + (if op.b != 0 { 1 } else { 0 })); rt.ic_next += 2;
+                w_call(b, rt.fn_set_cached);
+            } else if kind == FIELD_DEFINE { w_call(b, rt.fn_create_data); }
+            else { w_i32_const(b, 0); w_call(b, rt.fn_define_private); }
+            w_drop(b);
+        }
+        w_local_get(b, receiver); w_i32_const(b, site); w_i32_const(b, table); w_local_get(b, before); w_call(b, fields_fill(wm, rt));
+    w_end(b);
 }
 
 // Access a private field at the slot where this site found it last. The entry
@@ -2234,6 +2468,11 @@ fn cg_num_leaf(b: u8[>..]&, rt: const RtPlan&, ir: const IrModule&, f: const IrF
     else { cg_capture_word(b, rt, f, n.a); w_i64_load(b, 0); }
 }
 
+// The size of a divisor that is a small whole number in the program, or 0.
+fn literal_divisor(op: IrOp) -> i64 {
+    return if op.code == IR_NUM && op.num >= 1.0 && op.num <= 1073741824.0 && (op.num as! i64) == op.num { op.num as! i64 } else { 0 };
+}
+
 fn cg_num_trunc(b: u8[>..]&) { w_i64_trunc_f64_s(b); w_i32_wrap_i64(b); }
 
 // Push the low 32 bits of a whole part.
@@ -2715,7 +2954,7 @@ fn cg_split_end(b: u8[>..]&, offsets: i64, index: i64) {
 }
 
 fn cg_builtin_fallback(b: u8[>..]&, rt: const RtPlan&, bi: i64, this_loc: i64, a0: i64, a1: i64, argc: i64, S0: i64, T3: i64) {
-    cg_arg_window(b, rt, argc); w_local_set(b, S0);
+    w_arg_window(b, rt, argc); w_local_set(b, S0);
     if argc >= 1 { w_local_get(b, S0); w_local_get(b, a0); w_i64_store(b, 0); }
     if argc >= 2 { w_local_get(b, S0); w_local_get(b, a1); w_i64_store(b, 8); }
     if argc > 0 { w_local_get(b, S0); w_i32_const(b, argc * 8); w_i32_add(b); w_global_set(b, rt.g_arg_sp); }
@@ -3151,9 +3390,19 @@ fn cg_emit_intrinsic(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, op: I
 
 // Emit fast dense array element read for `arr` in `T0` and native `i32` index in `S1`,
 // falling back to `cg_index_reader` on non-dense or hole/OOB.
-fn cg_emit_i32_elem_get(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, T0: i64, T2: i64, S0: i64, S1: i64) {
+fn cg_emit_i32_elem_get(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, T0: i64, T2: i64, S0: i64, S1: i64, S2: i64, items: const ItemView[:], view: i64, COUNT: i64, F0: i64) {
     let reader = cg_index_reader(wm, rt);
     w_block(b, WT_I64);
+        if view >= 0 {
+            w_has_tag_local(b, T0, TAG_ARR); w_i32_eqz(b);
+            w_if(b, WT_VOID);
+                w_block(b, WT_I64); w_block(b, WT_VOID);
+                    w_local_get(b, S1); w_i64_extend_i32_s(b); w_local_set(b, COUNT);
+                    cg_view_read(b, rt, items[view], COUNT, F0, S0, S2);
+                w_end(b); w_br(b, 1); w_end(b);
+                w_br(b, 1);
+            w_end(b);
+        }
         w_block(b, WT_VOID);
             w_has_tag_local(b, T0, TAG_ARR); w_i32_eqz(b); w_br_if(b, 0);
             w_local_get(b, T0); w_i32_wrap_i64(b); w_local_tee(b, S0);
@@ -4876,6 +5125,9 @@ fn cg_emit_json_flat_parse(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&,
     w_end(b);
 }
 
+// Shorter functions start their trace frame without a call.
+const INLINE_ENTER_OPS: i64 = 80;
+
 fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule&, fid: i64, is_fast: bool, fast_k: i64) {
     let f = ir.funcs[fid];
     var b: u8[>..] = [];
@@ -5010,8 +5262,9 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     for l in counts.len { if !whole[l] { counts[l] = -1; } }
     var items: ItemView[>..] = [];
     var stores: i64[>..] = [];  // for the first operation of a counted key, the store that takes it
-    if counts.len > 0 { item_views(ir, f, whole[..], stores, items); }
-    if rt.view_kinds == 0 { items.clear(); }
+    var loose: i64[>..] = [];   // for other accesses, their view
+    if counts.len > 0 || !is_gen && rt.view_kinds != 0 { item_views(ir, f, whole[..], stores, loose, items); }
+    if rt.view_kinds == 0 { items.clear(); loose.clear(); }
     let item_words = param_i32_loc + (if has_param_i32 { 2 } else { 0 }) + (if has_frames { 1 } else { 0 });
     for k in items.len { items[k].words = item_words + k * VIEW_WORDS; }
     let num_i32_locals = item_words + items.len * VIEW_WORDS - param_count;
@@ -5057,6 +5310,15 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     for l in counts.len { if counts[l] < 0 { kept.push(js_loc_base + l); } }
     for k in views.len { views[k].length = i64_base + num_i64_locals; num_i64_locals += 1; }
     for k in items.len { items[k].length = i64_base + num_i64_locals; num_i64_locals += 1; }
+    var groups: FieldGroup[>..] = [];
+    if !is_gen && rt.fn_set_cached >= 0 && rt.ic_base > 0 { field_groups(m, ir, f, groups); }
+    let field_base = i64_base + num_i64_locals;
+    for g in groups { num_i64_locals = max(num_i64_locals, field_base - i64_base + g.count); }
+    var direct_call: i64 = -1;  // offset of a call that finds its own method
+    var direct_cache: i64 = 0;
+    var direct_adapter: i64 = -1;
+    var group: i64 = 0;         // next group of writes
+    var waiting: i64 = 0;       // writes of it so far
     var item: i64 = -1;     // index of the view of the counted operation
     var counted: i64 = -1;  // offset of the operation whose key is in COUNT
     var viewed: i64 = -1;   // the length of the text that it reads, if known
@@ -5067,7 +5329,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                else if f.name_atom > 0 { rt_static_str_atom(wm, rt, m, f.name_atom) }
                else { rt_static_str(wm, rt, m, "<anonymous>") };
     let marker: i64 = if (f.flags & FN_EVAL) != 0 && !f.is_strict { -1 } else { 0 };
-    if rt.fn_trace_enter >= 0 && !is_fast && !legacy && marker == 0 {
+    if rt.fn_trace_enter >= 0 && !(is_fast && (rt.js_hinted[fid] || f.ops_len < INLINE_ENTER_OPS)) && !legacy && marker == 0 {
         w_i32_const(b, name); w_call(b, rt.fn_trace_enter);
     } else {
         cg_trace_enter(b, wm, rt, m, name, legacy, marker, S0);
@@ -5075,7 +5337,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     if has_frames { w_global_get(b, rt.g_trace_depth); w_local_set(b, frame_mark); }
     w_block(b, WT_I64); w_try_table_catch(b, WT_VOID, rt.tag_js_exn, 0);
 
-    if (f.flags & FN_CONSTRUCTOR) != 0 {
+    if (f.flags & FN_CONSTRUCTOR) != 0 && !is_fast {
         w_local_get(b, 4); cg_primitive(b, rt, JS_UNDEF); w_i64_eq(b);
         w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Class constructor requires new"); w_end(b);
     }
@@ -5383,8 +5645,13 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             let keyed = !run.store && (stored >= 0 || next.code == IR_ELEM_GET && next.a == 0 && next.c >= 0 && next.b == 1 || next.code == IR_INTRINSIC && next.a == INTR_STR_CHAR_CODE_AT);
             let at = i - 1;
             // A count next to a length, of which only the order matters.
-            let close = run.end + 1;
-            if run.end >= 0 && !run.store && append_end < i && run.end + 3 < f.ops_len && next.code == IR_LOCAL_GET && (next.a >= counts.len || counts[next.a] < 0) &&
+            var close = run.end + 1;
+            var unchecked = false;
+            while run.end >= 0 && close < f.ops_len && (ir.ops[f.ops_start + close].code == IR_NOP || ir.ops[f.ops_start + close].code == IR_CHECK_TDZ) {
+                if ir.ops[f.ops_start + close].code == IR_CHECK_TDZ { unchecked = true; }
+                close += 1;
+            }
+            if run.end >= 0 && !run.store && append_end < i && close + 2 < f.ops_len && next.code == IR_LOCAL_GET && (next.a >= counts.len || counts[next.a] < 0) &&
                (i32_opt_count == 0 || i32_loc_map[next.a] < 0) &&
                ir.ops[f.ops_start + close].code == IR_PROP_GET && ir.ops[f.ops_start + close].a == ATOM_LENGTH && ir.ops[f.ops_start + close].c == 0 && ir.ops[f.ops_start + close].b >= 0 &&
                ir.ops[f.ops_start + close + 1].code >= IR_LT && ir.ops[f.ops_start + close + 1].code <= IR_GE && branches.roles.len > 0 && cg_compare_leaf(ir, f, branches, close + 2) {
@@ -5401,7 +5668,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 let depth = leaf.depth + (if leaf.outer >= 0 { cg_label_depth(arms[..], leaf.outer) } else { 0 });
                 var text: i64 = -1;
                 for v in views { if v.text == next.a && v.from < at && at < v.end { text = v.length; } }
-                cg_count_length(b, rt, COUNT, js_loc_base + next.a, text, items[..], cg_item_view(items[..], at, next.a), kind, leaf.jump_if != negated, depth, T0, T1, S0, S1);
+                cg_count_length(b, rt, COUNT, js_loc_base + next.a, text, items[..], cg_item_view(items[..], at, next.a), kind, leaf.jump_if != negated, depth, unchecked, T0, T1, S0, S1);
                 for _ in leaf.closes { w_end(b); }
                 continue;
             }
@@ -5423,6 +5690,58 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                         for v in views { if v.text == text && v.from < at && at < v.end { viewed = v.length; } }
                     }
                 }
+                continue;
+            }
+        }
+        if c == IR_LOCAL_GET && !is_gen && kv_view_idx < 0 && replacement_end < 0 && append_end < i && i >= 2 &&
+           (ir.ops[f.ops_start + i - 2].code == IR_BLOCK || ir.ops[f.ops_start + i - 2].code == IR_BR_IF) {
+            var cases: SwitchCase[>..] = [];
+            let end = switch_cases(m, ir, f, i - 1, cases);
+            if end >= 0 {
+                var labels: i64[>..] = [];
+                let whole = i32_opt_count > 0 && i32_loc_map[op.a] >= 0;
+                let count = if op.a < counts.len { counts[op.a] } else { -1 };
+                w_block(b, WT_VOID);
+                if cases[0].atom >= 0 {
+                    if whole || count >= 0 { w_br(b, 0); }
+                    w_local_get(b, js_loc_base + op.a); w_i32_const(b, text_table(wm, rt, m, cases[..])); w_call(b, text_case(wm, rt));
+                    for case in cases { labels.push(1 + cg_label_depth(arms[..], case.label)); }
+                } else {
+                    let low, high = case_range(cases[..]);
+                    if whole { w_local_get(b, i32_loc_map[op.a]); }
+                    else if count >= 0 {
+                        w_local_get(b, count); w_i64_const(b, low); w_i64_lt_s(b); w_br_if(b, 0);
+                        w_local_get(b, count); w_i64_const(b, high); w_i64_gt_s(b); w_br_if(b, 0);
+                        w_local_get(b, count); w_i32_wrap_i64(b);
+                    } else {
+                        w_local_get(b, js_loc_base + op.a); w_f64_reinterpret_i64(b); w_local_tee(b, F0);
+                        w_i32_trunc_sat_f64_s(b); w_local_tee(b, S0); w_f64_convert_i32_s(b); w_local_get(b, F0); w_f64_ne(b); w_br_if(b, 0);
+                        w_local_get(b, S0);
+                    }
+                    if low != 0 { w_i32_const(b, low); w_i32_sub(b); }
+                    labels.resize(high - low + 1, 0);
+                    for case in cases { if labels[case.number - low] == 0 { labels[case.number - low] = 1 + cg_label_depth(arms[..], case.label); } }
+                }
+                w_br_table(b, labels[..], 0);
+                w_end(b);
+                if branches.roles.len > 0 { for k in i - 1 .. end { if branches.leaf_at[k] >= 0 { jumps += 1; } } }
+                i = end;
+                continue;
+            }
+        }
+        if c == IR_LOCAL_GET && !is_gen && kv_view_idx < 0 && replacement_end < 0 && append_end < i && i + 2 < f.ops_len &&
+           ir.ops[f.ops_start + i + 1].code == IR_MOD && literal_divisor(ir.ops[f.ops_start + i]) > 0 &&
+           (op.a < counts.len && counts[op.a] >= 0 || i32_opt_count > 0 && i32_loc_map[op.a] >= 0) {
+            // A remainder as an index never becomes a float. Where its sign
+            // matters it isn't an index.
+            let next = ir.ops[f.ops_start + i + 2];
+            if next.code == IR_ELEM_GET && next.a == 0 && next.c >= 0 && next.b == 1 {
+                let by = literal_divisor(ir.ops[f.ops_start + i]);
+                if op.a < counts.len && counts[op.a] >= 0 { w_local_get(b, counts[op.a]); w_i64_const(b, by); w_i64_rem_s(b); }
+                else { w_local_get(b, i32_loc_map[op.a]); w_i32_const(b, by); w_i32_rem_s(b); w_i64_extend_i32_s(b); }
+                w_local_set(b, COUNT);
+                i += 2;
+                counted = i; viewed = -1; item = -1;
                 continue;
             }
         }
@@ -6057,7 +6376,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                             i += 1;
                         } else if i < f.ops_len && ir.ops[f.ops_start + i].code == IR_ELEM_GET && ir.ops[f.ops_start + i].b == 1 {
                             w_local_set(b, T0);
-                            cg_emit_i32_elem_get(b, wm, rt, T0, T2, S0, S1);
+                            cg_emit_i32_elem_get(b, wm, rt, T0, T2, S0, S1, S2, items[..], if loose.len > 0 { loose[i] } else { -1 }, COUNT, F0);
                             i += 1;
                         } else if !had_k2 {
                             // Preserve ECMAScript -0.0 when dividend < 0 and remainder == 0.
@@ -6102,7 +6421,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                                 if (mv & (mv - 1)) == 0 { w_i32_const(b, mv - 1); w_i32_and(b); }
                                 else { w_i32_const(b, mv); w_i32_rem_u(b); }
                                 w_local_set(b, S1);
-                                cg_emit_i32_elem_get(b, wm, rt, T0, T2, S0, S1);
+                                cg_emit_i32_elem_get(b, wm, rt, T0, T2, S0, S1, S2, items[..], if loose.len > 0 { loose[qm_get] } else { -1 }, COUNT, F0);
                             w_else(b);
                                 w_local_get(b, T0);
                                 w_local_get(b, i32_l); w_f64_convert_i32_s(b); w_i64_reinterpret_f64(b);
@@ -6232,7 +6551,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                                 i += 1;
                             } else if i < f.ops_len && ir.ops[f.ops_start + i].code == IR_ELEM_GET && ir.ops[f.ops_start + i].b == 1 {
                                 w_local_set(b, T0);
-                                cg_emit_i32_elem_get(b, wm, rt, T0, T2, S0, S1);
+                                cg_emit_i32_elem_get(b, wm, rt, T0, T2, S0, S1, S2, items[..], if loose.len > 0 { loose[i] } else { -1 }, COUNT, F0);
                                 i += 1;
                             } else if i < f.ops_len && ir.ops[f.ops_start + i].code == IR_CONST_TBL_GET {
                                 let top = ir.ops[f.ops_start + i];
@@ -6306,7 +6625,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                                         if (mv & (mv - 1)) == 0 { w_i32_const(b, mv - 1); w_i32_and(b); }
                                         else { w_i32_const(b, mv); w_i32_rem_u(b); }
                                         w_local_set(b, S1);
-                                        cg_emit_i32_elem_get(b, wm, rt, T0, T2, S0, S1);
+                                        cg_emit_i32_elem_get(b, wm, rt, T0, T2, S0, S1, S2, items[..], if loose.len > 0 { loose[next_i] } else { -1 }, COUNT, F0);
                                     w_else(b);
                                         w_local_get(b, T0);
                                         w_local_get(b, i32_l); w_f64_convert_i32_s(b); w_i64_reinterpret_f64(b);
@@ -6369,7 +6688,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                         // 8. `arr[l]` (e.g. `names[j]` in html!)
                         w_local_set(b, T0);
                         w_local_get(b, i32_l); w_local_set(b, S1);
-                        cg_emit_i32_elem_get(b, wm, rt, T0, T2, S0, S1);
+                        cg_emit_i32_elem_get(b, wm, rt, T0, T2, S0, S1, S2, items[..], if loose.len > 0 { loose[q] } else { -1 }, COUNT, F0);
                         i = q + 1;
                         did_i32 = true;
                     } else if !is_bit && q < f.ops_len && ir.ops[f.ops_start + q].code == IR_SB_PUSH_VAL && ir.ops[f.ops_start + q].b == 1 {
@@ -6546,11 +6865,13 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_push_static_str_atom(b, wm, rt, m, op.a);
             w_call(b, rt.fn_prop_del);
             if rt.g_script_scope >= 0 { w_end(b); }
+        } else if c == IR_THIS && f.derived_this >= 0 {
+            cg_primitive(b, rt, JS_TDZ); // the receiver is the new target here
         } else if c == IR_THIS {
             w_local_get(b, 1);
         } else if c == IR_NEW_TARGET {
             if is_gen { cg_primitive(b, rt, JS_UNDEF); }
-            else { w_local_get(b, 4); }
+            else { w_local_get(b, if is_fast { 1 } else { 4 }); }
         } else if c == IR_ARG_GET {
             if is_fast {
                 w_local_get(b, 2 + op.a);
@@ -6653,24 +6974,34 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         } else if c == IR_MOD {
             // Inline fast path for non-negative u32 integer remainder, using
             // a single mask for power-of-two divisors and i32.rem_u otherwise.
+            let by = literal_divisor(ir.ops[f.ops_start + i - 2]);
             w_local_set(b, T1); w_local_set(b, T0);
             w_block(b, WT_I64);
                 w_block(b, WT_VOID);
                     w_local_get(b, T0); w_i64_const(b, 0); w_i64_lt_s(b); w_br_if(b, 0);
-                    w_local_get(b, T1); w_i64_const(b, 0); w_i64_le_s(b); w_br_if(b, 0);
-                    w_local_get(b, T0); w_f64_reinterpret_i64(b); w_local_tee(b, F0);
-                    w_i32_trunc_sat_f64_u(b); w_local_tee(b, S0); w_f64_convert_i32_u(b);
-                    w_local_get(b, F0); w_f64_ne(b); w_br_if(b, 0);
-                    w_local_get(b, T1); w_f64_reinterpret_i64(b); w_local_tee(b, F0);
-                    w_i32_trunc_sat_f64_u(b); w_local_tee(b, S1); w_f64_convert_i32_u(b);
-                    w_local_get(b, F0); w_f64_ne(b); w_br_if(b, 0);
-                    w_local_get(b, S1); w_local_get(b, S1); w_i32_const(b, 1); w_i32_sub(b); w_local_tee(b, S2); w_i32_and(b); w_i32_eqz(b);
-                    w_if(b, WT_I32);
-                        w_local_get(b, S0); w_local_get(b, S2); w_i32_and(b);
-                    w_else(b);
-                        w_local_get(b, S0); w_local_get(b, S1); w_i32_rem_u(b);
-                    w_end(b);
-                    w_f64_convert_i32_u(b); w_i64_reinterpret_f64(b); w_br(b, 1);
+                    if by > 0 {
+                        w_local_get(b, T0); w_f64_reinterpret_i64(b); w_local_tee(b, F0);
+                        w_i32_trunc_sat_f64_u(b); w_local_tee(b, S0); w_f64_convert_i32_u(b);
+                        w_local_get(b, F0); w_f64_ne(b); w_br_if(b, 0);
+                        w_local_get(b, S0);
+                        if (by & (by - 1)) == 0 { w_i32_const(b, by - 1); w_i32_and(b); } else { w_i32_const(b, by); w_i32_rem_u(b); }
+                        w_f64_convert_i32_u(b); w_i64_reinterpret_f64(b); w_br(b, 1);
+                    } else {
+                        w_local_get(b, T1); w_i64_const(b, 0); w_i64_le_s(b); w_br_if(b, 0);
+                        w_local_get(b, T0); w_f64_reinterpret_i64(b); w_local_tee(b, F0);
+                        w_i32_trunc_sat_f64_u(b); w_local_tee(b, S0); w_f64_convert_i32_u(b);
+                        w_local_get(b, F0); w_f64_ne(b); w_br_if(b, 0);
+                        w_local_get(b, T1); w_f64_reinterpret_i64(b); w_local_tee(b, F0);
+                        w_i32_trunc_sat_f64_u(b); w_local_tee(b, S1); w_f64_convert_i32_u(b);
+                        w_local_get(b, F0); w_f64_ne(b); w_br_if(b, 0);
+                        w_local_get(b, S1); w_local_get(b, S1); w_i32_const(b, 1); w_i32_sub(b); w_local_tee(b, S2); w_i32_and(b); w_i32_eqz(b);
+                        w_if(b, WT_I32);
+                            w_local_get(b, S0); w_local_get(b, S2); w_i32_and(b);
+                        w_else(b);
+                            w_local_get(b, S0); w_local_get(b, S1); w_i32_rem_u(b);
+                        w_end(b);
+                        w_f64_convert_i32_u(b); w_i64_reinterpret_f64(b); w_br(b, 1);
+                    }
                 w_end(b);
                 w_local_get(b, T0); w_local_get(b, T1); w_call(b, rt.fn_mod);
             w_end(b);
@@ -7327,6 +7658,11 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                     w_local_get(b, T0); cg_key(b, wm, rt, m, f, op.a, js_loc_base);
                     w_i32_const(b, ic); w_call(b, if text { rt.fn_text_raw } else { rt.fn_ic_get });
                 w_end(b);
+            } else if method && !is_gen && direct_call < 0 && !shaped && cg_direct_method(wm, rt, m, ir, f, i - 1, whole[..], try_catch_stack.len, direct_adapter) {
+                direct_call = rt.method_calls[f.ops_start + i - 1] - f.ops_start;
+                direct_cache = rt.ic_base + rt.ic_next * IC_ENTRY_SIZE;
+                rt.ic_next += 2;
+                w_drop(b); // the call gets the receiver from its local
             } else if method && !(rt.fn_byte_length_get >= 0 && model_atom_bytes(m, op.a) == "byteLength") {
                 cg_key(b, wm, rt, m, f, op.a, js_loc_base);
                 w_i32_const(b, rt.ic_base + rt.ic_next * IC_ENTRY_SIZE); w_call(b, rt.fn_method_get);
@@ -7355,6 +7691,16 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                         w_i32_const(b, if op.b == PROP_LENT { 1 } else { 0 }); w_call(b, rt.fn_text_read);
                     }
                 w_else(b); w_local_get(b, T1); w_end(b);
+            }
+        } else if group < groups.len && i > groups[group].first && field_kind(m, op) >= 0 {
+            // The receiver stays as the result, which nothing uses.
+            w_local_set(b, field_base + waiting);
+            waiting += 1;
+            if i - 1 == groups[group].last {
+                assert(waiting == groups[group].count);
+                w_local_tee(b, T0);
+                cg_fields(b, wm, rt, m, ir, f, groups[group], js_loc_base, T0, T2, field_base, S0, S1);
+                waiting = 0; group += 1;
             }
         } else if c == IR_PROP_SET {
             w_local_set(b, T1);
@@ -7424,11 +7770,13 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_local_set(b, T0);
                 w_block(b, WT_I64);
                     w_block(b, WT_VOID);
-                        let view = if counted == i - 1 { item } else { -1 };
+                        let view = if counted == i - 1 { item } else if loose.len > 0 { loose[i - 1] } else { -1 };
                         if view >= 0 {
                             w_has_tag_local(b, T0, TAG_ARR); w_i32_eqz(b);
                             w_if(b, WT_VOID);
-                                w_block(b, WT_I64); w_block(b, WT_VOID); cg_view_read(b, rt, items[view], COUNT, F0, S0, S1); w_end(b); w_br(b, 2); w_end(b);
+                                w_block(b, WT_I64); w_block(b, WT_VOID);
+                                if counted != i - 1 { w_loose_count(b, T1, COUNT, F0); }
+                                cg_view_read(b, rt, items[view], COUNT, F0, S0, S1); w_end(b); w_br(b, 2); w_end(b);
                                 w_br(b, 2);
                             w_end(b);
                         } else { w_has_tag_local(b, T0, TAG_ARR); w_i32_eqz(b); w_br_if(b, 0); }
@@ -7465,7 +7813,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                         w_has_tag_local(b, T0, TAG_ARR); w_i32_eqz(b);
                         if view >= 0 {
                             w_if(b, WT_VOID);
-                                w_block(b, WT_I64); w_block(b, WT_VOID); cg_view_write(b, rt, items[view], COUNT, T2); w_end(b); w_br(b, 2); w_end(b);
+                                w_block(b, WT_I64); w_block(b, WT_VOID); cg_view_write(b, rt, items[view], COUNT, T2, ir.ops[f.ops_start + i - 2]); w_end(b); w_br(b, 2); w_end(b);
                                 w_br(b, 2);
                             w_end(b);
                         } else { w_br_if(b, 0); }
@@ -7485,6 +7833,16 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_local_set(b, T2); w_local_set(b, T1); w_local_set(b, T0);
                 w_block(b, WT_I64);
                     w_block(b, WT_VOID);
+                        if loose.len > 0 && loose[i - 1] >= 0 {
+                            w_has_tag_local(b, T0, TAG_ARR); w_i32_eqz(b);
+                            w_if(b, WT_VOID);
+                                w_block(b, WT_I64); w_block(b, WT_VOID);
+                                    w_loose_count(b, T1, COUNT, F0);
+                                    cg_view_write(b, rt, items[loose[i - 1]], COUNT, T2, ir.ops[f.ops_start + i - 2]);
+                                w_end(b); w_br(b, 2); w_end(b);
+                                w_br(b, 2);
+                            w_end(b);
+                        }
                         w_dense_store(b, T0, T1, T2, S0, S1, F0);
                         w_local_get(b, T2); w_br(b, 1);
                     w_end(b);
@@ -7989,7 +8347,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             let self_binding = (tf.flags & FN_EXPR) != 0 && tf.name_atom >= 0;
             let extra = if tf.mapped_args { 16 } else if op.b == 0 && !self_binding { 0 } else { 8 };
             let has_env = tf.upval_len != 0 || extra != 0;
-            if c != IR_CLOSURE_ENV { w_i32_const(b, rt.js_table_slots[op.a]); }
+            if c != IR_CLOSURE_ENV { w_i32_const(b, rt_closure_code(rt, op.a)); }
             if has_env {
                 let helper = rt.capture_helpers[cg_capture_width(rt, tf, op)];
                 let inline_vector = !rt.direct_capture[op.a] && helper < 0;
@@ -8080,7 +8438,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             }
         } else if c == IR_ARRAY_CALL {
             if op.a == 1 { cg_primitive(b, rt, JS_UNDEF); }
-            w_i32_const(b, rt.js_table_slots[op.b]);
+            w_i32_const(b, rt_closure_code(rt, op.b));
             w_i32_const(b, ir.funcs[op.b].arity);
             w_i32_const(b, op.a);
             w_call(b, rt.fn_callback_call);
@@ -8110,6 +8468,11 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             if op.c == 1 && (f.flags & FN_CONSTRUCTOR) == 0 && try_catch_stack.len == 0 {
                 w_trace_leave(b, rt); w_return_call(b, rt.js_fast_funcs[op.b]);
             } else { w_call(b, rt.js_fast_funcs[op.b]); }
+        } else if c == IR_CALL && i - 1 == direct_call {
+            w_i32_const(b, direct_cache);
+            if op.c == 1 && cg_tail_call(f, try_catch_stack.len) { w_return_call(b, direct_adapter); }
+            else { w_call(b, direct_adapter); }
+            direct_call = -1;
         } else if (c == IR_CALL || c == IR_CALL_SPREAD) && op.c == 1 &&
                 (f.flags & (FN_GEN | FN_ASYNC | FN_CONSTRUCTOR)) == 0 && try_catch_stack.len == 0 {
             // Budget the extra guard for recursive strict calls only.
@@ -8121,6 +8484,20 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_if(b, WT_VOID);
                     cg_fast_arguments(b, rt, op, S1, T1);
                     w_trace_leave(b, rt); w_return_call(b, rt.js_fast_funcs[fid]);
+                w_end(b);
+                for j in op.a + 2 { w_local_get(b, T0 + j); }
+            }
+            // The adapter enters compiled code as a tail call too.
+            let named = if c == IR_CALL { cg_named_adapter(wm, rt, m, f.ops_start + i - 1, op.a) } else { -1 };
+            if c == IR_CALL && op.a < rt.call_adapters.len && rt.call_adapters[op.a] >= 0 && rt.entries {
+                for j in op.a + 2 { w_local_set(b, T0 + op.a + 1 - j); }
+                w_has_tag_local(b, T0, TAG_FN);
+                w_if(b, WT_VOID);
+                    w_local_get(b, T0); w_i32_wrap_i64(b); w_i32_load8_u(b, FN_ENTRY); w_i32_const(b, 1); w_i32_sub(b); w_i32_const(b, ENTRY_ARITIES); w_i32_lt_u(b);
+                    w_if(b, WT_VOID);
+                        for j in op.a + 2 { w_local_get(b, T0 + j); }
+                        w_trace_leave(b, rt); w_return_call(b, if named >= 0 { named } else { rt.call_adapters[op.a] });
+                    w_end(b);
                 w_end(b);
                 for j in op.a + 2 { w_local_get(b, T0 + j); }
             }
@@ -8172,7 +8549,8 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             } else if op.c == CALL_STRINGIFY {
                 w_call(b, rt.fn_checked_stringify);
             } else if argc < rt.call_adapters.len && rt.call_adapters[argc] >= 0 {
-                w_call(b, rt.call_adapters[argc]);
+                let named = cg_named_adapter(wm, rt, m, f.ops_start + i - 1, argc);
+                w_call(b, if named >= 0 { named } else { rt.call_adapters[argc] });
             } else {
                 cg_spill_args(b, rt, argc, S0, T0);
                 w_local_set(b, T1); // this_val
@@ -8197,6 +8575,8 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         } else if c == IR_CALL_SPREAD {
             cg_primitive(b, rt, JS_UNDEF);
             w_call(b, rt.fn_call_spread);
+        } else if c == IR_NEW && op.a < rt.new_adapters.len && rt.new_adapters[op.a] >= 0 {
+            w_call(b, rt.new_adapters[op.a]);
         } else if c == IR_NEW {
             let argc = op.a;
             cg_spill_args(b, rt, argc, S0, T0);
@@ -8223,6 +8603,13 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             else { w_local_get(b, T1); w_local_get(b, T0); w_call(b, rt.fn_new_spread); }
         } else if c == IR_CLASS_INIT {
             w_call(b, rt.fn_class_init);
+            if op.b != 0 {
+                w_local_tee(b, T0); w_i32_wrap_i64(b); w_local_get(b, T0); w_i32_wrap_i64(b); w_i32_load(b, 20); w_i32_const(b, OF_PASS); w_i32_or(b); w_i32_store(b, 20);
+                w_local_get(b, T0);
+            }
+        } else if c == IR_SUPER_CALL && op.a < rt.super_adapters.len && rt.super_adapters[op.a] >= 0 {
+            w_call(b, rt.super_adapters[op.a]);
+            cg_bind_super(b, wm, rt, m, f, js_loc_base, T0);
         } else if c == IR_SUPER_CALL {
             let argc = op.a;
             cg_spill_args(b, rt, argc, S0, T0);
@@ -9310,7 +9697,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                     w_end(b);
                 }
                 // Overflow (>4 distinct keys): spill T1/T2 to GC-rooted arg_stack, materialize OK_MAP, migrate & clear inline slots!
-                cg_arg_window(b, rt, 2); w_local_set(b, S1);
+                w_arg_window(b, rt, 2); w_local_set(b, S1);
                 w_local_get(b, S1); w_local_get(b, T1); w_i64_store(b, 0);
                 w_local_get(b, S1); w_local_get(b, T2); w_i64_store(b, 8);
                 w_local_get(b, S1); w_i32_const(b, 16); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
@@ -9535,7 +9922,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 // Overflow to real OK_ARR (GC-rooted spill of T0 via arg_stack!).
                 w_has_tag_local(b, base + 4, TAG_ARR); w_i32_eqz(b);
                 w_if(b, WT_VOID);
-                    cg_arg_window(b, rt, 1); w_local_set(b, S1);
+                    w_arg_window(b, rt, 1); w_local_set(b, S1);
                     w_local_get(b, S1); w_local_get(b, T0); w_i64_store(b, 0);
                     w_local_get(b, S1); w_i32_const(b, 8); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
                     w_i32_const(b, 8); w_call(b, rt.fn_new_arr); w_local_tee(b, base + 4);
@@ -9684,23 +10071,19 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     if is_gen {
         gen_frame_layout(b, rt, plan, js_loc_base, f.local_count, resume_start, saves[..]);
     } else if !has_region {
-        let arms = rt.outlines.len;
         let layout = ArmLayout {
             fid: fid, target: target_fidx, params: param_count, scratch_i32: param_count + 6,
             i64_base: i64_base, roots: js_loc_base, floats: F0, total: F0+1+floats,
             floor: floor, has_outer_try: true,
         };
         if b.len >= 8192 {
-            outline_returns(wm, rt, layout, b, spills[..]);
+            outline_returns(wm, rt, layout, b, spills);
         }
         // Repeated checkpoints duplicate root saves even in small bodies.
-        // Outlining replaces byte ranges and generates its own compact spills.
-        if arms == rt.outlines.len {
-            if spills.len > 1 {
-                gc_trim_spills(b, rt, floor, js_loc_base, f.local_count, whole[..], spills[..]);
-            } else if b.len >= 4096 {
-                outline_cold_else(wm, rt, layout, b, spills[..]);
-            }
+        if spills.len > 1 {
+            gc_trim_spills(b, rt, floor, js_loc_base, f.local_count, whole[..], spills[..]);
+        } else if b.len >= 4096 {
+            outline_cold_else(wm, rt, layout, b, spills[..]);
         }
     }
     wm_set_func_body(wm, target_fidx, num_i32_locals, num_i64_locals, 1 + floats, b[..]);
@@ -10753,16 +11136,9 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
 
     rt.extended_globals = test_host || embedded || (ir.needs & NEED_EXTENDED_GLOBALS) != 0;
     // Reserve compiled JS functions and register all in the funcref table (ensuring table 0 is non-empty!).
-    var p_fast0: u8[2] = [WT_I32, WT_I64];
-    var p_fast1: u8[3] = [WT_I32, WT_I64, WT_I64];
-    var p_fast2: u8[4] = [WT_I32, WT_I64, WT_I64, WT_I64];
-    var p_fast3: u8[5] = [WT_I32, WT_I64, WT_I64, WT_I64, WT_I64];
-    var p_fast4: u8[6] = [WT_I32, WT_I64, WT_I64, WT_I64, WT_I64, WT_I64];
-    let ty_fast0 = wm_add_type(wm, p_fast0[..], p_i64[..]);
-    let ty_fast1 = wm_add_type(wm, p_fast1[..], p_i64[..]);
-    let ty_fast2 = wm_add_type(wm, p_fast2[..], p_i64[..]);
-    let ty_fast3 = wm_add_type(wm, p_fast3[..], p_i64[..]);
-    let ty_fast4 = wm_add_type(wm, p_fast4[..], p_i64[..]);
+    var entry_params: u8[>..] = [WT_I32, WT_I64];
+    for _ in ENTRY_ARITIES + 1 { rt.ty_entries.push(wm_add_type(wm, entry_params[..], p_i64[..])); entry_params.push(WT_I64); }
+    for i in ir.funcs.len { let arity = ir_fast_arity(ir, i); if arity >= 0 && arity < ENTRY_ARITIES { rt.entries = true; break; } }
 
     // Each global name shares a checked slot lookup. Only functions with
     // a potential direct caller need a second, register-argument entry.
@@ -10786,7 +11162,13 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     var widths: i64[>..] = [];
     widths.resize(CAPTURE_LIMIT + 1, 0);
     var calls: i64[5] = [0, 0, 0, 0, 0];
-    for op in ir.ops {
+    var news: i64[5] = [0, 0, 0, 0, 0];
+    var supers: i64[4] = [0, 0, 0, 0];
+    var looped = false;     // whether a loop started in this function
+    var at_func: i64 = 0;
+    for op, at in ir.ops {
+        while at_func < ir.funcs.len && ir.funcs[at_func].ops_start <= at { looped = false; at_func += 1; }
+        if op.code == IR_LOOP { looped = true; }
         if rt.g_script_scope < 0 && op.code == IR_GLOBAL_GET {
             rt.atom_glob_cache[op.a].reads += 1;
         }
@@ -10845,6 +11227,8 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
                 calls[1] += 2;
             }
         }
+        if op.code == IR_NEW && op.a < news.len { news[op.a] += 1; }
+        if op.code == IR_SUPER_CALL && op.a < supers.len { supers[op.a] += 1; }
         if op.code == IR_CALL || op.code == IR_CALL_DIRECT {
             if op.b > 0 && op.b < direct.len {
                 direct[op.b] = true;
@@ -10868,7 +11252,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
                     rt.g_push_fn = wm_add_global_i64(wm, true, 0);
                     rt.fn_checked_push = cg_call_adapter(wm, rt, m, 1, CALL_PUSH);
                 }
-            } else if op.a <= 4 && op.c != CALL_STRINGIFY { calls[op.a] += 1; }
+            } else if op.a <= 4 && op.c != CALL_STRINGIFY { calls[op.a] += if looped { 3 } else { 1 }; }
         }
     }
     // Amortize each helper body and signature across repeated sites.
@@ -10894,6 +11278,11 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
             rt.atom_glob_cache[atom].reader = reader;
         }
     }
+    for argc in news.len {
+        let params: u8[5] = [WT_I64, WT_I64, WT_I64, WT_I64, WT_I64];
+        if argc < supers.len { rt.super_adapters.push(if supers[argc] > 0 { wm_reserve_func(wm, wm_add_type(wm, params[0..argc + 2], p_i64[..])) } else { -1 }); }
+        rt.new_adapters.push(if news[argc] > 0 { wm_reserve_func(wm, wm_add_type(wm, params[0..argc + 1], p_i64[..])) } else { -1 });
+    }
     if rt.fn_checked_push >= 0 || rt.fn_batch_append >= 0 {
         rt.g_push_offset = wm_add_global_i32(wm, true, 0);
         if rt.g_push_fn < 0 { rt.g_push_fn = wm_add_global_i64(wm, true, 0); }
@@ -10913,15 +11302,32 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
         rt.call_adapters.push(adapter);
     }
 
+    // The functions of a chunk keep an entry for argument vectors, because
+    // the stub that loads the chunk stands in for it.
+    var split: bool[>..] = [];
+    split.resize(ir.funcs.len, false);
+    for chunk in ir.chunks { for i in chunk.last - chunk.first + 1 { split[chunk.first + i] = true; } }
     for fid in ir.funcs.len {
+        let arity = if split[fid] { -1 } else { ir_fast_arity(ir, fid) };
+        if arity >= 0 && arity < ENTRY_ARITIES {
+            let id = wm_reserve_func(wm, rt.ty_entries[arity]);
+            rt.js_wasm_funcs.push(id);
+            rt.js_table_slots.push(wm_add_table_func(wm, id));
+            rt.js_fast_funcs.push(id);
+            rt.js_fast_arity.push(arity);
+            rt.js_entries.push(rt_entry(ir, fid, arity));
+            if (ir.funcs[fid].flags & FN_CONSTRUCTOR) != 0 { rt.class_entries = true; }
+            if ir.funcs[fid].derived_this >= 0 { rt.derived_entries = true; }
+            continue;
+        }
+        rt.js_entries.push(0);
         let fidx = wm_reserve_func(wm, rt.ty_js_fn);
         let slot = wm_add_table_func(wm, fidx);
         rt.js_wasm_funcs.push(fidx);
         rt.js_table_slots.push(slot);
-        let fk = if direct[fid] { ir_fast_arity(ir, fid) } else { -1 };
+        let fk = if direct[fid] && (ir.funcs[fid].flags & FN_CONSTRUCTOR) == 0 { ir_fast_arity(ir, fid) } else { -1 };
         if fk >= 0 {
-            let fty = if fk == 0 { ty_fast0 } else if fk == 1 { ty_fast1 } else if fk == 2 { ty_fast2 } else if fk == 3 { ty_fast3 } else { ty_fast4 };
-            let ff = wm_reserve_func(wm, fty);
+            let ff = wm_reserve_func(wm, rt.ty_entries[fk]);
             rt.js_fast_funcs.push(ff);
             rt.js_fast_arity.push(fk);
         } else {
@@ -10930,6 +11336,8 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
         }
     }
     if rt.fn_new_shaped >= 0 { cg_shape_roots(wm, rt, ir); }
+    rt.js_hinted.append(direct[..]);
+    call_targets(rt, ir, m.atoms.len);
 
     var chunk_sources: WasmDataSeg[>..] = [];
     cg_function_sources(wm, rt, m, ir, chunk_sources);
@@ -11079,6 +11487,8 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     emit_rt_function_realm(wm, rt, m);
     emit_rt_new(wm, rt, m);
     emit_rt_new_spread(wm, rt);
+    for argc in rt.new_adapters.len { emit_new_adapter(wm, rt, m, argc, false); }
+    for argc in rt.super_adapters.len { emit_new_adapter(wm, rt, m, argc, true); }
     emit_rt_class_init(wm, rt, m);
     emit_rt_globals(wm, rt, m);
     emit_rt_bigint(wm, rt, m);
@@ -11226,7 +11636,8 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
                 let key = model_atom_bytes(m, op.a);
                 if key.len > 0 && (key[0] < '0' || key[0] > '9') { ic_cap += 2; }
             }
-            if op.code == IR_PROP_SET && rt.fn_set_cached >= 0 && op.a < PRIVATE_KEY { ic_cap += 2; }
+            if op.code == IR_PROP_SET && rt.fn_set_cached >= 0 && op.a < PRIVATE_KEY { ic_cap += 4; }
+            if rt.fn_set_cached >= 0 && op.code == IR_DEF_PROP && (op.b == 2 || op.a >= PRIVATE_KEY) { ic_cap += 2; }
             if (op.code == IR_PROP_GET || op.code == IR_PROP_SET) && op.a >= PRIVATE_KEY { ic_cap += 1; }
         }
     }
@@ -11240,7 +11651,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
         if rt.js_fast_funcs[fid] >= 0 {
             let fk = rt.js_fast_arity[fid];
             cg_emit_func_body(wm, rt, m, ir, fid, true, fk);
-            cg_emit_fast_stub(wm, rt, fid, fk);
+            if rt.js_entries[fid] == 0 { cg_emit_fast_stub(wm, rt, fid, fk); }
         } else {
             cg_emit_func_body(wm, rt, m, ir, fid, false, 0);
         }

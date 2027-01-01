@@ -31,6 +31,7 @@ import rt_iterator;
 import rt_instant;
 import rt_intl;
 import rt_locale;
+import routes;
 
 // Record the insertion point in the realm initializer. The function itself
 // is made on the first lookup of its property.
@@ -2525,11 +2526,18 @@ fn builtin_group(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, plan: BuiltinDispatc
                else { plan.compact[plan.functions.len] };
     if plan.functions.len > 0 {
         w_builtin_tail(b, next);
-        wm_set_func_body(wm, plan.functions[plan.functions.len-1], 10, 6, 3, b[..]);
+        builtin_body(b, wm, plan);
         b.clear();
     }
     plan.functions.push(next);
     if plan.explain && next != rt.fn_call_builtin { format(rt.builtin_symbols, ",\"builtin.", name, "\":", next); }
+}
+
+fn builtin_body(b: const u8[>..]&, wm: WasmModule&, plan: const BuiltinDispatch&) {
+    let group = plan.functions.len - 1;
+    var routed: u8[>..] = [];
+    let better = route_cases(wm, b[..], BI_MODULE_TAG + 1, routed);
+    wm_set_func_body(wm, plan.functions[group], 10, 6, 3, if better { routed[..] } else { b[..] });
 }
 
 fn builtin_id(plan: BuiltinDispatch&, id: i64) {
@@ -2823,7 +2831,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&, explain: bool) 
                 for i in count {
                     w_bi_case(b, BI_SOURCE_FUNCTION + i);
                         w_builtin_proto(b, wm, rt, m, protos[i]); w_local_set(b, 9);
-                        w_i32_const(b, rt.js_table_slots[rt.empty_constructors + i]);
+                        w_i32_const(b, rt_closure_code(rt, rt.empty_constructors + i));
                         w_i32_const(b, 0); w_i32_const(b, 0); w_i32_const(b, modes[i]);
                         w_call(b, rt.fn_new_fn); w_local_tee(b, 15); w_i32_wrap_i64(b);
                         w_local_get(b, 9); w_i32_store(b, 4);
@@ -5831,7 +5839,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&, explain: bool) 
     w_end(b);
 
     w_i64_const(b, JS_UNDEF);
-    wm_set_func_body(wm, plan.functions[plan.functions.len-1], 10, 6, 3, b[..]);
+    builtin_body(b, wm, plan);
     b.clear();
     if rt.extended_globals {
         for _ in plan.functions.len { w_block(b, WT_VOID); }
@@ -5853,6 +5861,8 @@ fn json_revive_root(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
 fn emit_rt_enter_realm(wm: WasmModule&, rt: const RtPlan&) {
     var b: u8[>..] = [];
     if rt.g_intrinsic_dirty >= 0 { w_i32_const(b, 1); w_global_set(b, rt.g_intrinsic_dirty); }
+    // Caches of methods hold functions of one realm.
+    if rt.fn_shape_append >= 0 { w_shape_epoch(b, rt); }
     w_local_get(b, 0); w_global_set(b, rt.g_realm);
     for i in (rt.g_tarr_proto - rt.g_global_obj + 1) {
         w_local_get(b, 0); w_i32_load(b, i * 4); w_global_set(b, rt.g_global_obj + i);

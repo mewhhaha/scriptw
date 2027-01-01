@@ -155,8 +155,13 @@ fn view_receiver(ir: const IrModule&, f: IrFunc, at: i64, whole: const bool[:]) 
     while p > f.ops_start + 1 {
         p -= 1;
         let op = ir.ops[p];
-        if op.code == IR_LOCAL_SET && op.a == own { return if ir.ops[p - 1].code == IR_LOCAL_GET { ir.ops[p - 1].a } else { own }; }
-        if op.code != IR_NOP && op.code != IR_IF_CLEAN { return own; }
+        let c = op.code;
+        if (c == IR_LOCAL_SET || c == IR_LOCAL_TEE) && op.a == own {
+            while p > f.ops_start && ir.ops[p - 1].code == IR_NOP { p -= 1; }
+            return if c == IR_LOCAL_SET && p > f.ops_start && ir.ops[p - 1].code == IR_LOCAL_GET { ir.ops[p - 1].a } else { own };
+        }
+        // Another path may have made the copy.
+        if c != IR_IF_CLEAN && (opt_is_block_opener(c) || c >= IR_BLOCK && c <= IR_RETURN || c == IR_TRY_BEGIN || c == IR_TRY_CATCH || c == IR_TRY_END || c == IR_CONST_LIT_END || whole_other_writer(c)) { return own; }
     }
     return own;
 }
@@ -256,10 +261,27 @@ fn expression_start(ir: const IrModule&, start: i64, end: i64) -> i64 {
     return p;
 }
 
+fn number_maker(c: i64) -> bool {
+    return c >= IR_ADD && c <= IR_MOD || c >= IR_SHL && c <= IR_BXOR || c == IR_BITNOT || c == IR_INC_VAL || c == IR_DEC_VAL || c == IR_TO_NUM || c == IR_NEG || c == IR_POS;
+}
+
+fn view_of(ir: const IrModule&, f: IrFunc, at: i64, whole: const bool[:], views: ItemView[>..]&) -> i64 {
+    let local = view_receiver(ir, f, at, whole);
+    if local < 0 || whole[local] { return -1; }
+    for v, k in views { if v.local == local && v.from < at && at < v.end { return k; } }
+    var end: i64 = -1;
+    let from = view_loop(ir, f, at, local, end);
+    if from < 0 { return -1; }
+    views.push(ItemView { from: from, end: end, local: local });
+    return views.len - 1;
+}
+
 // Counted keys of stores: for the first operation of the key, the offset of
 // the store that takes it. The views of values with counted keys come along.
-fn item_views(ir: const IrModule&, f: IrFunc, whole: const bool[:], stores: i64[>..]&, views: ItemView[>..]&) {
-    views.clear(); stores.clear();
+// `loose` has the view for each access with another key that looks like a
+// number, or is empty.
+fn item_views(ir: const IrModule&, f: IrFunc, whole: const bool[:], stores: i64[>..]&, loose: i64[>..]&, views: ItemView[>..]&) {
+    views.clear(); stores.clear(); loose.clear();
     let start = f.ops_start;
     for i in f.ops_len {
         let op = ir.ops[start + i];
@@ -282,13 +304,39 @@ fn item_views(ir: const IrModule&, f: IrFunc, whole: const bool[:], stores: i64[
             let use = ir.ops[start + run.end];
             if use.code != IR_ELEM_GET || use.a != 0 || use.b != 1 || use.c < 0 { continue; }
         }
-        let local = view_receiver(ir, f, at, whole);
-        if local < 0 || whole[local] { continue; }
-        var known = false;
-        for v in views { if v.local == local && v.from < at && at < v.end { known = true; } }
-        if known { continue; }
-        var end: i64 = -1;
-        let from = view_loop(ir, f, at, local, end);
-        if from >= 0 { views.push(ItemView { from: from, end: end, local: local }); }
+        let _ = view_of(ir, f, at, whole, views);
+    }
+    // Locals that some store gives the result of arithmetic.
+    var numbers: bool[>..] = [];
+    numbers.resize(f.local_count, false);
+    for _ in 2 {
+        for i in f.ops_len {
+            let op = ir.ops[start + i];
+            if op.code != IR_LOCAL_SET && op.code != IR_LOCAL_TEE || numbers[op.a] { continue; }
+            var p = i - 1;
+            while p > 0 && (ir.ops[start + p].code == IR_NOP || ir.ops[start + p].code == IR_LOCAL_TEE) { p -= 1; }
+            if p < 0 { continue; }
+            let from = ir.ops[start + p];
+            if number_maker(from.code) || from.code == IR_LOCAL_GET && numbers[from.a] { numbers[op.a] = true; }
+        }
+    }
+    for i in f.ops_len {
+        let op = ir.ops[start + i];
+        var end = i;
+        if op.code == IR_ELEM_SET && op.c == 1 { end = expression_start(ir, start, start + i) - start; }
+        else if op.code != IR_ELEM_GET || op.a != 0 || op.b != 1 || op.c < 0 { continue; }
+        if end <= 0 { continue; }
+        var p = end - 1;
+        while p > 0 && ir.ops[start + p].code == IR_NOP { p -= 1; }
+        let last = ir.ops[start + p];
+        if !number_maker(last.code) && (last.code != IR_LOCAL_GET || !numbers[last.a]) { continue; }
+        let key = expression_start(ir, start, start + end) - start;
+        if key < 0 { continue; }
+        let run = whole_run(ir, f, key, whole);
+        if run.end == end && !run.store { continue; }
+        let view = view_of(ir, f, key, whole, views);
+        if view < 0 { continue; }
+        if loose.len == 0 { loose.resize(f.ops_len, -1); }
+        loose[i] = view;
     }
 }
