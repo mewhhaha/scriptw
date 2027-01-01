@@ -1821,7 +1821,7 @@ fn w_heap_rewind(b: u8[>..]&, rt: const RtPlan&) {
     w_if(b, WT_VOID); w_i32_const(b, 0); w_global_set(b, rt.g_rx_text); w_end(b);
 }
 
-// Maintain the 256-byte alloc-time block index for any constant block size <= 512.
+// Maintain the 256-byte alloc-time block index for any constant block size.
 // Uses only one scratch local `tmp` and leaves `hdr` untouched.
 fn w_gc_idx_const(b: u8[>..]&, rt: const RtPlan&, hdr: i64, size_const: i64, tmp: i64) {
     if rt.gc_idx == 0 { return; }
@@ -1839,6 +1839,17 @@ fn w_gc_idx_const(b: u8[>..]&, rt: const RtPlan&, hdr: i64, size_const: i64, tmp
         w_end(b);
         return;
     }
+    if size_const > 512 {
+        // Three or more regions can start inside the block.
+        w_local_get(b, hdr); w_i32_const(b, 255); w_i32_add(b); w_i32_const(b, 8); w_i32_shr_u(b); w_local_set(b, tmp);
+        w_block(b, WT_VOID); w_loop(b, WT_VOID);
+            w_local_get(b, tmp); w_local_get(b, hdr); w_i32_const(b, size_const - 1); w_i32_add(b); w_i32_const(b, 8); w_i32_shr_u(b); w_i32_gt_u(b);
+            w_local_get(b, tmp); w_i32_const(b, GC_IDX_BUCKETS); w_i32_ge_u(b); w_i32_or(b); w_br_if(b, 1);
+            w_local_get(b, tmp); w_i32_const(b, 2); w_i32_shl(b); w_local_get(b, hdr); w_i32_store(b, rt.gc_idx);
+            w_local_get(b, tmp); w_i32_const(b, 1); w_i32_add(b); w_local_set(b, tmp); w_br(b, 0);
+        w_end(b); w_end(b);
+        return;
+    }
     w_local_get(b, hdr); w_i32_const(b, 255); w_i32_add(b); w_i32_const(b, 8); w_i32_shr_u(b); w_local_tee(b, tmp);
     w_local_get(b, hdr); w_i32_const(b, size_const - 1); w_i32_add(b); w_i32_const(b, 8); w_i32_shr_u(b);
     w_i32_le_u(b);
@@ -1852,27 +1863,6 @@ fn w_gc_idx_const(b: u8[>..]&, rt: const RtPlan&, hdr: i64, size_const: i64, tmp
         w_local_get(b, tmp); w_i32_const(b, GC_IDX_BUCKETS); w_i32_lt_u(b); w_i32_and(b);
         w_if(b, WT_VOID);
             w_local_get(b, tmp); w_i32_const(b, 2); w_i32_shl(b);
-            w_local_get(b, hdr); w_i32_store(b, rt.gc_idx);
-        w_end(b);
-    w_end(b);
-}
-
-// Loop-free 256-byte block index update for any dynamic bin block (`size_loc <= 512`).
-// A <=512B block can cover at most 2 bucket boundaries (b1 and b2), so no loop is needed.
-fn w_gc_idx_bin(b: u8[>..]&, rt: const RtPlan&, hdr: i64, size_loc: i64, tmp1: i64, tmp2: i64) {
-    if rt.gc_idx == 0 { return; }
-    w_local_get(b, hdr); w_i32_const(b, 255); w_i32_add(b); w_i32_const(b, 8); w_i32_shr_u(b); w_local_tee(b, tmp1);
-    w_local_get(b, hdr); w_local_get(b, size_loc); w_i32_add(b); w_i32_const(b, 1); w_i32_sub(b);
-    w_i32_const(b, 8); w_i32_shr_u(b); w_local_tee(b, tmp2);
-    w_i32_le_u(b);
-    w_local_get(b, tmp1); w_i32_const(b, GC_IDX_BUCKETS); w_i32_lt_u(b); w_i32_and(b);
-    w_if(b, WT_VOID);
-        w_local_get(b, tmp1); w_i32_const(b, 2); w_i32_shl(b);
-        w_local_get(b, hdr); w_i32_store(b, rt.gc_idx);
-        w_local_get(b, tmp1); w_local_get(b, tmp2); w_i32_lt_u(b);
-        w_local_get(b, tmp2); w_i32_const(b, GC_IDX_BUCKETS); w_i32_lt_u(b); w_i32_and(b);
-        w_if(b, WT_VOID);
-            w_local_get(b, tmp2); w_i32_const(b, 2); w_i32_shl(b);
             w_local_get(b, hdr); w_i32_store(b, rt.gc_idx);
         w_end(b);
     w_end(b);

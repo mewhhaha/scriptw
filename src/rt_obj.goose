@@ -562,7 +562,7 @@ fn emit_rt_str_alloc(wm: WasmModule&, rt: RtPlan&, m: const Model&) {
             w_local_get(b, 3); w_i64_extend_i32_u(b); w_i64_const(b, TAG_STR); w_i64_or(b); w_return(b);
         w_end(b);
     w_end(b);
-    // Inline TLAB bump fast path for strings <= 496 bytes: writes header + len/hash +
+    // Inline TLAB bump fast path for strings below GC_BIN_MAX: writes header + len/hash +
     // trailing alignment word + exact bytes without calling fn_alloc or memory.fill.
     if rt.gc_idx > 0 {
         w_local_get(b, 1); w_i32_const(b, GC_BIN_MAX - 16); w_i32_le_u(b);
@@ -576,7 +576,7 @@ fn emit_rt_str_alloc(wm: WasmModule&, rt: RtPlan&, m: const Model&) {
                 // Zero only the final 8-byte word (covers 0..7 trailing padding bytes).
                 w_local_get(b, 2); w_local_get(b, 3); w_i32_add(b); w_i32_const(b, 8); w_i32_sub(b);
                 w_i64_const(b, 0); w_i64_store(b, 0);
-                w_gc_idx_bin(b, rt, 2, 3, 4, 5);
+                w_gc_idx_range(b, rt, 2, 3, 4, 5);
                 w_local_get(b, 2); w_i32_const(b, 8); w_i32_add(b); w_local_tee(b, 2);
                 w_local_get(b, 1); w_i64_extend_i32_u(b); w_i64_store(b, 0);
                 w_local_get(b, 2); w_i32_const(b, 8); w_i32_add(b); w_local_set(b, 3);

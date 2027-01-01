@@ -11362,6 +11362,22 @@ print("r20_04:", r20_04_prop(null), r20_04_big(1), r20_04_nested_try(null), r20_
 """,
         False,
     ),
+    (
+        "gc_objects_behind_long_strings",
+        """// Strings of 500 to 1000 bytes span several regions of the collector's index.
+// The objects behind them must stay alive.
+const pad = "abcdefghij".repeat(100);
+let keep = [], sum = 0;
+function row(i) { const n = 450 + (i * 37) % 560; const s = pad.slice(0, n) + i; return { s: i % 3 ? null : s, o: { i, t: "v" + i, a: [i, i + 1] } }; }
+for (let r = 0; r < 60; r++) {
+  for (let i = 0; i < 2000; i++) { const x = row(i + r); if (i % 50 === 0) keep.push(x); else sum += x.o.a[1]; }
+  if (keep.length > 1500) keep = keep.slice(700);
+  for (const k of keep) { if (k.o.t !== "v" + k.o.i || k.o.a[0] !== k.o.i || k.o.a[1] !== k.o.i + 1 || (k.s && !k.s.endsWith(String(k.o.i)))) throw new Error("lost " + k.o.i); sum += k.o.i; }
+}
+print(sum, keep.length);
+""",
+        False,
+    ),
 ]
 
 

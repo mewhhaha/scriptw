@@ -3229,7 +3229,7 @@ fn cg_emit_json_try(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, ir: co
                             w_local_get(b, S3); w_i64_const(b, 0); w_i64_store(b, 8);
                             w_local_get(b, S1); w_local_get(b, S2); w_i64_extend_i32_u(b); w_i64_store(b, 0);
                             w_local_get(b, S0); w_i32_const(b, 0); w_i32_store(b, 4);
-                            w_gc_idx_bin(b, rt, S1, S2, S3, S4);
+                            w_gc_idx_range(b, rt, S1, S2, S3, S4);
                             w_local_get(b, S0); w_i64_extend_i32_u(b); w_i64_const(b, TAG_STR); w_i64_or(b);
                         w_end(b);
                     w_else(b);
@@ -8098,7 +8098,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                         w_local_get(b, S3); w_i64_const(b, 0); w_i64_store(b, 8);
                         w_local_get(b, S1); w_local_get(b, S2); w_i64_extend_i32_u(b); w_i64_store(b, 0);
                         w_local_get(b, S0); w_i32_const(b, 0); w_i32_store(b, 4);
-                        w_gc_idx_bin(b, rt, S1, S2, S3, S4);
+                        w_gc_idx_range(b, rt, S1, S2, S3, S4);
                         w_local_get(b, S0); w_i64_extend_i32_u(b); w_i64_const(b, TAG_STR); w_i64_or(b);
                     w_end(b);
                 w_else(b);
