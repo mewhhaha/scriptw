@@ -168,6 +168,12 @@ fn string_case(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         string_receiver(b, wm, rt, m);
         w_is_op(b, BI_STR_LOCALE_LOWER); w_is_op(b, BI_STR_LOCALE_UPPER); w_i32_or(b);
         w_if(b, WT_VOID); case_locale(b, wm, rt, m); w_end(b);
+        // Some locales change ASCII letters.
+        w_local_get(b, 12); w_i32_eqz(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 15); case_upper(b); w_call(b, rt.fn_latin_case); w_local_tee(b, 16); w_i64_eqz(b); w_i32_eqz(b);
+            w_if(b, WT_VOID); w_local_get(b, 16); w_return(b); w_end(b);
+        w_end(b);
         w_local_get(b, 15); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_load(b, 0); w_local_set(b, 8);
         w_local_get(b, 9); w_i32_const(b, 1); w_call(b, rt.fn_rx_units); w_local_set(b, 9);
         // Up to three encoded bytes per input byte (I plus dot above).

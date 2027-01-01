@@ -29,6 +29,7 @@ struct Binding {
     eval_upval: i64 = -1,
     initial_from: i64 = -1,
     private_base: i64 = -1, // first binding of a contiguous group of private names
+    private_method: bool = false,
     module_slot: i64 = -1,
     import_unit: i64 = -1,
     import_name: i64 = -1,
@@ -648,6 +649,7 @@ recursive fn res_class(r: Res&, a: const Ast&, cid: i64, func_id: i64, depth: i6
             }
             res_push_scope_binding(r, atom, bid, depth + 1, func_id);
         }
+        r.bindings[bid].private_method = p.kind == PROP_METHOD;
         r.private_binding[index] = bid;
     }
     if c.initializer >= 0 {

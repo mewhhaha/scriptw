@@ -19,7 +19,7 @@ fn lf_collect(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     nf_undefined(b, 15); w_i32_eqz(b); w_if(b, WT_VOID);
         w_get_collection_iterator(b, wm, rt, m);
         w_block(b, WT_VOID); w_loop(b, WT_VOID);
-            w_collection_step(b, wm, rt, m);
+            w_collection_step(b, rt, false);
             w_has_tag_local(b, 20, TAG_STR); w_i32_eqz(b); w_if(b, WT_VOID);
                 w_block(b, WT_I64); w_try_table_catch(b, WT_VOID, rt.tag_js_exn, 0);
                     w_type_error(b, wm, rt, m, "Expected list of strings");

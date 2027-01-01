@@ -178,7 +178,7 @@ fn promise_collect(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             // value throws. Only errors after a successful step close it.
             w_i32_const(b, 0); w_local_set(b, 14);
             w_block(b, WT_VOID);
-                w_collection_step(b, wm, rt, m);
+                w_collection_step(b, rt, false);
                 w_i32_const(b, 1); w_local_set(b, 14);
             w_end(b);
         w_end(b);

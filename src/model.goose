@@ -113,6 +113,8 @@ const ATOM_AGGREGATE_ERROR: i64 = 74;
 // which is never materialized as a JavaScript string. Higher bits
 // identify a private name within the class allocation.
 const PRIVATE_KEY: i64 = 4294967296;
+// Set in compiled references to a private method.
+const PRIVATE_METHOD_REF: i64 = 1 << 62;
 
 struct HostBinding {
     spec: i64 = 0,

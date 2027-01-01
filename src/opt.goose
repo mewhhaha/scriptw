@@ -168,6 +168,10 @@ fn opt_fold_func(m: Model&, ir: IrModule&, fid: i64, out_ops: IrOp[>..]&) {
     ir.funcs[fid].ops_len = out_ops.len - start;
 }
 
+fn opt_is_legacy(f: const IrFunc&) -> bool {
+    return !f.is_strict && (f.flags & (FN_EVAL | FN_METHOD | FN_CONSTRUCTOR | FN_GEN | FN_ASYNC | FN_ARROW)) == 0;
+}
+
 fn opt_record_op_needs(m: const Model&, ir: IrModule&, op: IrOp) {
     let c = op.code;
     // The closed module has no host callbacks. Programs without property
@@ -182,7 +186,7 @@ fn opt_record_op_needs(m: const Model&, ir: IrModule&, op: IrOp) {
     if c == IR_SCRIPT_LEXICAL { ir.needs |= NEED_SCRIPT_SCOPE; }
     if c == IR_ADD && op.a > 0 { ir.needs |= NEED_LOCAL_APPEND; }
     if c == IR_AGENT_START || c == IR_AGENT_YIELD { ir.needs |= NEED_AGENTS; }
-    if c == IR_DEF_PROP && op.a >= PRIVATE_KEY { ir.needs |= NEED_PRIVATE_DEF; }
+    if op.a >= PRIVATE_KEY && (c == IR_DEF_PROP || c == IR_PROP_GET || c == IR_PROP_SET || c == IR_STR) { ir.needs |= NEED_PRIVATE_DEF; }
     if c == IR_DECORATE { ir.needs |= NEED_DECORATORS; }
     if c == IR_SMAP_INIT || c == IR_SMAP_GET || c == IR_SMAP_SET {
         ir.needs |= NEED_COLLECTIONS | NEED_OBJ | NEED_STR | NEED_HEAP | NEED_REALM | NEED_EXN;
@@ -201,7 +205,8 @@ fn opt_record_op_needs(m: const Model&, ir: IrModule&, op: IrOp) {
         if op.c > 0 && op.c < PRIVATE_KEY { let _ = ir_intern_str_atom(ir, m, op.c); }
         if op.a == INTR_JSON_PARSE { ir.needs |= NEED_JSON | NEED_STR | NEED_HEAP | NEED_OBJ | NEED_ARR | NEED_REALM | NEED_EXN; }
         else if op.a == INTR_MAP_GET || op.a == INTR_MAP_SET { ir.needs |= NEED_COLLECTIONS | NEED_OBJ | NEED_STR | NEED_HEAP | NEED_REALM | NEED_EXN; }
-        else if op.a == INTR_MATH_FLOOR || op.a == INTR_MATH_MIN || op.a == INTR_MATH_MAX || op.a == INTR_MATH_IMUL { ir.needs |= NEED_MATH | NEED_OBJ | NEED_STR | NEED_HEAP | NEED_REALM | NEED_EXN; }
+        else if op.a == INTR_MATH_FLOOR || op.a == INTR_MATH_MIN || op.a == INTR_MATH_MAX || op.a == INTR_MATH_IMUL ||
+                (op.a >= INTR_MATH_SQRT && op.a <= INTR_MATH_ROUND) { ir.needs |= NEED_MATH | NEED_OBJ | NEED_STR | NEED_HEAP | NEED_REALM | NEED_EXN; }
         else if op.a == INTR_STR_TO_LOWER { ir.needs |= NEED_UNICODE | NEED_OBJ | NEED_STR | NEED_HEAP | NEED_REALM | NEED_EXN; }
         else { ir.needs |= NEED_FUNC | NEED_OBJ | NEED_ARR | NEED_STR | NEED_HEAP | NEED_REALM | NEED_EXN; }
     }
@@ -289,6 +294,83 @@ fn opt_mark_tail_calls(ir: IrModule&, fid: i64) {
             tail = c == IR_RETURN;
         }
     }
+}
+
+// A rest parameter that is only ever spread as the whole argument list of a
+// call never needs its array. The call reads the arguments of this function
+// again. Its `b` holds 1 + the index of the first one, `-1` minus that where
+// the program may have changed how arrays are iterated.
+fn opt_forward_rest(ir: IrModule&, fid: i64) {
+    let f = ir.funcs[fid];
+    if (f.flags & (FN_GEN | FN_ASYNC)) != 0 { return; }
+    let end = f.ops_start + f.ops_len;
+    var rest: i64 = -1;
+    for pos in f.ops_start..end {
+        let c = ir.ops[pos].code;
+        if c == IR_ARGUMENTS_OBJ || c == IR_MAP_ARG || c == IR_LIST_ARG || c == IR_EVAL_ENV || c == IR_EVAL_UNMATCHED || c == IR_WITH_OBJECT || c == IR_SOURCE_ENTER { return; }
+        if c == IR_REST_ARR {
+            if rest >= 0 { return; }
+            rest = pos;
+        }
+    }
+    if rest < 0 { return; }
+    let first = ir.ops[rest].a;
+    var next = opt_skip_nops(ir, rest + 1, end);
+    if next >= end { return; }
+    // A default constructor hands its arguments to the parent as they are.
+    if ir.ops[next].code == IR_SUPER_CALL_SPREAD {
+        ir.ops[rest].b = 1;
+        ir.ops[next].b = first + 1;
+        return;
+    }
+    if ir.ops[next].code != IR_LOCAL_SET { return; }
+    let store = next;
+    let local = ir.ops[store].a;
+    if local == f.this_cell || local == f.derived_this { return; }
+    var calls: i64[>..] = [];
+    var checks: i64[>..] = [];
+    for pos in f.ops_start..end {
+        let op = ir.ops[pos];
+        let c = op.code;
+        if c == IR_LOCAL_GET && op.a == local {
+            if pos < store { return; }
+            var list = opt_skip_nops(ir, pos + 1, end);
+            if list < end && ir.ops[list].code == IR_CHECK_TDZ { checks.push(list); list = opt_skip_nops(ir, list + 1, end); }
+            if list >= end || ir.ops[list].code != IR_ITER_TO_ARR { return; }
+            let call = opt_skip_nops(ir, list + 1, end);
+            if call >= end || (ir.ops[call].code != IR_CALL_SPREAD && ir.ops[call].code != IR_NEW_SPREAD && ir.ops[call].code != IR_SUPER_CALL_SPREAD) { return; }
+            calls.push(pos); calls.push(list); calls.push(call);
+        } else if c == IR_LOCAL_SET && op.a == local {
+            if pos != store && (pos > rest || (ir.ops[pos-1].code != IR_TDZ_VAL && ir.ops[pos-1].code != IR_UNDEF)) { return; }
+        } else if c == IR_CLOSURE {
+            if op.b - 1 == local || -op.c - 1 == local { return; }
+            let target = ir.funcs[op.a];
+            for j in target.upval_len {
+                let uv = ir.upvals[target.upval_start+j];
+                if uv.from_local && uv.parent_idx == local { return; }
+            }
+        } else if (c == IR_LOCAL_TEE || c == IR_CELL_GET || c == IR_CELL_SET || c == IR_TRY_BEGIN || c == IR_ITER_STEP) && (op.a == local || op.b == local) {
+            return;
+        } else if c == IR_SET_FIELD_KEY && op.b == local {
+            return;
+        } else if (c == IR_PROPERTY_KEY || c == IR_ADD) && op.a - 1 == local {
+            return;
+        }
+    }
+    if calls.len == 0 { return; }
+    ir.ops[rest].b = 1;
+    for pos in checks { ir.ops[pos] = IrOp { code: IR_NOP }; }
+    for i in calls.len / 3 {
+        ir.ops[calls[i*3]] = IrOp { code: IR_UNDEF };
+        ir.ops[calls[i*3+1]] = IrOp { code: IR_NOP };
+        ir.ops[calls[i*3+2]].b = -1 - first;
+    }
+}
+
+fn opt_skip_nops(ir: const IrModule&, from: i64, end: i64) -> i64 {
+    var pos = from;
+    while pos < end && ir.ops[pos].code == IR_NOP { pos += 1; }
+    return pos;
 }
 
 // low_callee saves the receiver in a fresh temporary for a method call.
@@ -2084,8 +2166,8 @@ fn opt_batch(ir: IrModule&, flow: ArgumentFlow&, site: BatchSite) {
     // may also be called independently, so every load still needs a guard.
     for i in uses.count {
         let read = flow.fields[uses.start+i];
-        if ir.ops[read].b == 0 { ir.ops[read].b = PROP_RECORD + site.pair; }
-        if ir.ops[read].a == nested_key && ir.ops[read+1].b == 0 { ir.ops[read+1].b = PROP_RECORD + child; }
+        if ir.ops[read].b == 0 { ir.ops[read].b = opt_record_hint(ir, site.pair); }
+        if ir.ops[read].a == nested_key && ir.ops[read+1].b == 0 { ir.ops[read+1].b = opt_record_hint(ir, child); }
     }
     // The callback parameter is unaliased and assigned once. Check its
     // target once at iterator setup, including on ordinary iterable calls.
@@ -2242,6 +2324,7 @@ fn opt_loop_effects(ir: IrModule&, f: IrFunc) {
                           c != IR_ARG_GET && c != IR_THIS && c != IR_STR &&
                           c != IR_CELL_GET && c != IR_UPVAL_GET {
                     if c == IR_ELEM_GET && loops > 0 && op.a == 0 { ir.ops[pos].b = 1; }
+                    if c == IR_ELEM_SET && loops > 0 { ir.ops[pos].c = 1; }
                     // Includes calls, guarded fallbacks, property access,
                     // conversions, suspension and all future operations.
                     effect = pos;
@@ -2558,6 +2641,12 @@ fn opt_field_origins(ir: const IrModule&, origins: i64[>..]&) {
 // aliases. Array and primitive string identity survives mutation. Record
 // layouts can change even across a single property access, so these are
 // only candidates for the backend's live shape check.
+// Name the fields of a literal. Operations still move after this, so the hint
+// has no offset of one.
+fn opt_record_hint(ir: const IrModule&, literal: i64) -> i64 {
+    return PROP_RECORD + (ir.ops[literal].b << 16 | ir.ops[literal].c);
+}
+
 fn opt_receiver_layouts(ir: IrModule&, f: IrFunc, origins: const i64[:]) {
     var candidates: i64[>..] = [];
     candidates.resize(f.local_count, 0);
@@ -2608,12 +2697,13 @@ fn opt_receiver_layouts(ir: IrModule&, f: IrFunc, origins: const i64[:]) {
         if c == IR_STR && op.a < PRIVATE_KEY { stack.push(PROP_STRING); continue; }
         if c == IR_PROP_GET && n > 0 && op.b == 0 && op.c == 0 {
             let layout = stack[n-1];
-            if layout >= PROP_RECORD || op.a == ATOM_LENGTH { ir.ops[pos].b = layout; }
+            if layout >= PROP_RECORD { ir.ops[pos].b = opt_record_hint(ir, layout - PROP_RECORD); }
+            else if op.a == ATOM_LENGTH { ir.ops[pos].b = layout; }
             stack[n-1] = 0;
             continue;
         }
         if c == IR_PROP_SET && n >= 2 && op.c == 0 {
-            if stack[n-2] >= PROP_RECORD { ir.ops[pos].c = -stack[n-2]; }
+            if stack[n-2] >= PROP_RECORD { ir.ops[pos].c = -opt_record_hint(ir, stack[n-2] - PROP_RECORD); }
             stack[n-2] = stack[n-1];
             stack.pop();
             continue;
@@ -3640,6 +3730,11 @@ fn opt_intrinsics(m: Model&, ir: IrModule&) {
                         else if meth == "min" { kind = INTR_MATH_MIN; want = 2; }
                         else if meth == "max" { kind = INTR_MATH_MAX; want = 2; }
                         else if meth == "imul" { kind = INTR_MATH_IMUL; want = 2; }
+                        else if meth == "sqrt" { kind = INTR_MATH_SQRT; want = 1; }
+                        else if meth == "abs" { kind = INTR_MATH_ABS; want = 1; }
+                        else if meth == "ceil" { kind = INTR_MATH_CEIL; want = 1; }
+                        else if meth == "trunc" { kind = INTR_MATH_TRUNC; want = 1; }
+                        else if meth == "round" { kind = INTR_MATH_ROUND; want = 1; }
                     } else if ns == "Number" {
                         if meth == "isFinite" { kind = INTR_NUM_IS_FINITE; want = 1; }
                         else if meth == "isInteger" { kind = INTR_NUM_IS_INT; want = 1; }
@@ -32411,6 +32506,248 @@ fn opt_demand_slice(m: const Model&, ir: IrModule&, sealed: const i64[:]) {
     }
 }
 
+// Bindings that share a cell across functions, joined when one local slot
+// or one chain of captures serves more than one of them.
+struct CellBinding {
+    parent: i64 = -1,
+    opaque: bool = false, // also reached in a way this pass does not follow
+    appended: bool = false,
+}
+
+fn opt_cell_root(cells: const CellBinding[:], bid: i64) -> i64 {
+    var i = bid;
+    while cells[i].parent >= 0 { i = cells[i].parent; }
+    return i;
+}
+
+fn opt_cell_join(cells: CellBinding[:], a: i64, b: i64) {
+    if a < 0 || b < 0 {
+        if a >= 0 { cells[opt_cell_root(cells, a)].opaque = true; }
+        if b >= 0 { cells[opt_cell_root(cells, b)].opaque = true; }
+        return;
+    }
+    let ra = opt_cell_root(cells, a);
+    let rb = opt_cell_root(cells, b);
+    if ra == rb { return; }
+    if cells[rb].opaque { cells[ra].opaque = true; }
+    if cells[rb].appended { cells[ra].appended = true; }
+    cells[rb].parent = ra;
+}
+
+// For each addition, find the read of a cell or field that supplied its left
+// operand and nothing else. Store its position, or -1.
+fn opt_left_reads(ir: const IrModule&, f: IrFunc, reads: i64[>..]&) {
+    reads.clear();
+    reads.resize(f.ops_len, -1);
+    var stack: i64[>..] = [];
+    var marks: i64[>..] = [];
+    for j in f.ops_len {
+        let pos = f.ops_start+j;
+        let op = ir.ops[pos];
+        let c = op.code;
+        if c == IR_NOP || c == IR_CHECK_TDZ { continue; }
+        if c == IR_ADD && op.a == 0 && stack.len >= 2 {
+            stack.pop();
+            reads[j] = stack[stack.len-1];
+            stack[stack.len-1] = -1;
+            continue;
+        }
+        if c == IR_DUP && stack.len > 0 { stack[stack.len-1] = -1; }
+        if c == IR_CELL_GET || c == IR_UPVAL_GET { stack.push(pos); continue; }
+        if c == IR_PROP_GET && stack.len > 0 { stack[stack.len-1] = pos; continue; }
+        if c == IR_BLOCK || c == IR_LOOP { marks.push(stack.len); continue; }
+        if (c == IR_IF || c == IR_IF_VAL) && stack.len > 0 {
+            stack.pop();
+            marks.push(stack.len);
+            continue;
+        }
+        if (c == IR_ELSE || c == IR_END) && marks.len > 0 {
+            let height = marks[marks.len-1];
+            if height >= 0 && height <= stack.len {
+                // A value block leaves its result above the mark.
+                let value = stack.len > height;
+                stack.resize(height, -1);
+                if c == IR_END && value { stack.push(-1); }
+            } else { stack.clear(); marks[marks.len-1] = -1; }
+            if c == IR_END { marks.pop(); }
+            continue;
+        }
+        if (c == IR_CELL_SET || c == IR_UPVAL_SET || c == IR_LOCAL_SET || c == IR_BR_IF) && stack.len > 0 { stack.pop(); continue; }
+        if c == IR_PROP_SET && op.c <= 0 && stack.len >= 2 { stack.pop(); stack[stack.len-1] = -1; continue; }
+        let depth = opt_expr_depth(op, stack.len);
+        if depth < 0 || c == IR_BR {
+            stack.clear();
+            for k in marks.len { marks[k] = -1; }
+            continue;
+        }
+        // Any operation replaces its result, even one that only
+        // passes its operand on.
+        if depth <= stack.len && depth > 0 { stack.resize(depth, -1); stack[depth-1] = -1; }
+        else { stack.resize(depth, -1); }
+    }
+}
+
+// The right operand of the addition at `pos` is a number, so there is no text.
+fn opt_counts(ir: const IrModule&, pos: i64) -> bool {
+    let rhs = ir.ops[pos-1].code;
+    return rhs == IR_NUM || (rhs >= IR_SUB && rhs <= IR_EXP) || rhs == IR_POS || rhs == IR_NEG || rhs == IR_TO_NUM;
+}
+
+// `o.text += x` copies the whole text each time, for the same reason. Here
+// the field holds the mark. Every read of a field with such a name looks for
+// it, and so do the helpers that read a field by a computed name.
+fn opt_field_appends(m: const Model&, ir: IrModule&) {
+    var reads: i64[>..] = [];
+    var uses: i64[>..] = [];
+    for f in ir.funcs {
+        opt_left_reads(ir, f, reads);
+        uses.clear();
+        uses.resize(f.local_count, 0);
+        for j in f.ops_len {
+            let op = ir.ops[f.ops_start+j];
+            if op.code == IR_LOCAL_GET { uses[op.a] += 1; }
+        }
+        for j in f.ops_len {
+            let pos = f.ops_start+j;
+            if reads[j] < 0 || j+5 >= f.ops_len || ir.ops[pos].b != 0 || opt_counts(ir, pos) { continue; }
+            let get = ir.ops[reads[j]];
+            let keep = ir.ops[pos+1];
+            let object = ir.ops[pos+2];
+            let sum = ir.ops[pos+3];
+            let set = ir.ops[pos+4];
+            if get.code != IR_PROP_GET || get.c != 0 || get.b < 0 || get.a >= PRIVATE_KEY || get.a == ATOM_LENGTH ||
+               keep.code != IR_LOCAL_SET || object.code != IR_LOCAL_GET || sum.code != IR_LOCAL_GET || sum.a != keep.a ||
+               uses[keep.a] != 1 || object.a == keep.a ||
+               set.code != IR_PROP_SET || set.a != get.a || set.c > 0 || ir.ops[pos+5].code != IR_POP { continue; }
+            let key = model_atom_bytes(m, get.a);
+            if key.len == 0 || (key[0] >= '0' && key[0] <= '9') || key[0] == '-' || key == "NaN" || key == "Infinity" || key == "__proto__" { continue; }
+            if ir.text_fields.len <= get.a { ir.text_fields.resize(get.a+1, false); }
+            ir.text_fields[get.a] = true;
+            ir.ops[reads[j]].b = PROP_LENT;
+            ir.ops[pos].b = 3;
+            ir.ops[pos].c = object.a;
+        }
+    }
+    if ir.text_fields.len > 0 { ir.needs |= NEED_LOCAL_APPEND; }
+}
+
+// `text += x` on a variable that closures share copies the whole text each
+// time unless the cell is known to hold the only reference. Mark the reads
+// of every such cell: a read that lets the value out takes the mark off the
+// string, and only the read in front of an append leaves it on.
+fn opt_cell_appends(ir: IrModule&) {
+    if ir.upvals.len == 0 { return; }
+    var count: i64 = 0;
+    for uv in ir.upvals { count = max(count, uv.binding_id+1); }
+    for f in ir.funcs {
+        for j in f.ops_len {
+            let op = ir.ops[f.ops_start+j];
+            if op.code == IR_CELL_NEW { count = max(count, op.c); }
+        }
+    }
+    if count == 0 { return; }
+    var cells: CellBinding[>..] = [];
+    cells.resize(count+1, CellBinding {});
+    cells[count].opaque = true; // stands for captures without a binding
+    // The binding in each local slot of each function.
+    var bases: i64[>..] = [];
+    var total: i64 = 0;
+    for f in ir.funcs { bases.push(total); total += f.local_count; }
+    var slots: i64[>..] = [];
+    slots.resize(total, -1);
+    for f in ir.funcs {
+        let base = bases[f.id];
+        for j in f.ops_len {
+            let op = ir.ops[f.ops_start+j];
+            let c = op.code;
+            if c == IR_CELL_NEW && op.c > 0 && j+1 < f.ops_len {
+                let set = ir.ops[f.ops_start+j+1];
+                if set.code != IR_LOCAL_SET { cells[opt_cell_root(cells, op.c-1)].opaque = true; continue; }
+                if slots[base+set.a] < 0 { slots[base+set.a] = op.c-1; }
+                else { opt_cell_join(cells, slots[base+set.a], op.c-1); }
+            } else if c == IR_CLOSURE || c == IR_CLOSURE_ENV || c == IR_BORROW_ARROW {
+                let target = ir.funcs[op.a];
+                for u in target.upval_len {
+                    let uv = ir.upvals[target.upval_start+u];
+                    if uv.parent_idx < 0 { continue; } // a template site
+                    let bid = if uv.binding_id >= 0 { uv.binding_id } else { count };
+                    if !uv.from_local {
+                        opt_cell_join(cells, ir.upvals[f.upval_start+uv.parent_idx].binding_id, bid);
+                    } else if slots[base+uv.parent_idx] < 0 { slots[base+uv.parent_idx] = bid; }
+                    else { opt_cell_join(cells, slots[base+uv.parent_idx], bid); }
+                }
+            }
+        }
+    }
+    for f in ir.funcs {
+        let base = bases[f.id];
+        var hidden = f.mapped_args || (f.flags & (FN_EVAL | FN_SCRIPT_SOURCE | FN_GLOBAL_SOURCE)) != 0;
+        for j in f.ops_len {
+            let c = ir.ops[f.ops_start+j].code;
+            if c == IR_EVAL_ENV || c == IR_EVAL_DECLARE || c == IR_EVAL_UNMATCHED || c == IR_WITH_OBJECT { hidden = true; }
+        }
+        if hidden {
+            for u in f.upval_len {
+                let bid = ir.upvals[f.upval_start+u].binding_id;
+                if bid >= 0 { cells[opt_cell_root(cells, bid)].opaque = true; }
+            }
+        }
+        for j in f.ops_len {
+            let pos = f.ops_start+j;
+            let op = ir.ops[pos];
+            let c = op.code;
+            // The cell itself as a value, or shared with the host.
+            var slot: i64 = -1;
+            if c == IR_LOCAL_GET || c == IR_LOCAL_TEE || (c == IR_LOCAL_SET && (j == 0 || ir.ops[pos-1].code != IR_CELL_NEW)) { slot = op.a; }
+            else if c == IR_MAP_ARG { slot = op.b; }
+            else if c == IR_CELL_NEW && (op.a > 0 || op.b > 0) && j+1 < f.ops_len && ir.ops[pos+1].code == IR_LOCAL_SET { slot = ir.ops[pos+1].a; }
+            if slot >= 0 && slots[base+slot] >= 0 { cells[opt_cell_root(cells, slots[base+slot])].opaque = true; }
+        }
+        if hidden {
+            for i in f.local_count {
+                if slots[base+i] >= 0 { cells[opt_cell_root(cells, slots[base+i])].opaque = true; }
+            }
+        }
+    }
+
+    // Match each store with the addition before it and the read that
+    // supplied its left operand.
+    var reads: i64[>..] = [];
+    for f in ir.funcs {
+        let base = bases[f.id];
+        opt_left_reads(ir, f, reads);
+        for j in f.ops_len {
+            let pos = f.ops_start+j;
+            let op = ir.ops[pos];
+            if (op.code != IR_CELL_SET && op.code != IR_UPVAL_SET) || j == 0 || reads[j-1] < 0 || opt_counts(ir, pos-1) { continue; }
+            let get = reads[j-1];
+            let read = ir.ops[get];
+            if read.a != op.a || read.code != (if op.code == IR_CELL_SET { IR_CELL_GET } else { IR_UPVAL_GET }) { continue; }
+            let bid = if op.code == IR_CELL_SET { slots[base+op.a] } else { ir.upvals[f.upval_start+op.a].binding_id };
+            if bid < 0 { continue; }
+            let root = opt_cell_root(cells, bid);
+            if cells[root].opaque { continue; }
+            cells[root].appended = true;
+            ir.ops[get].b = CELL_LEND;
+            ir.ops[pos-1].b = if op.code == IR_CELL_SET { 1 } else { 2 };
+            ir.ops[pos-1].c = op.a;
+        }
+    }
+    for f in ir.funcs {
+        let base = bases[f.id];
+        for j in f.ops_len {
+            let pos = f.ops_start+j;
+            let op = ir.ops[pos];
+            if (op.code != IR_CELL_GET && op.code != IR_UPVAL_GET) || op.b != 0 { continue; }
+            let bid = if op.code == IR_CELL_GET { slots[base+op.a] } else { ir.upvals[f.upval_start+op.a].binding_id };
+            if bid < 0 || !cells[opt_cell_root(cells, bid)].appended { continue; }
+            let next = ir.ops[min(opt_after_read(ir, pos, f.ops_start+f.ops_len), f.ops_start+f.ops_len-1)];
+            ir.ops[pos].b = if next.code == IR_PROP_GET && next.a == ATOM_LENGTH { CELL_PEEK } else { CELL_ESCAPE };
+        }
+    }
+    for cell in cells { if cell.appended { ir.needs |= NEED_LOCAL_APPEND; } }
+}
+
 fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool, test_host: bool) {
     // 1. Fold constants & peepholes into a fresh op stream.
     var new_ops: IrOp[>..] = [];
@@ -32419,6 +32756,7 @@ fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool, test_host: bool) {
     }
     ir.ops.clear();
     for op in new_ops { ir.ops.push(op); }
+    for fid in ir.funcs.len { opt_forward_rest(ir, fid); }
     let dates_contained = opt_dates_contained(m, ir);
     var sealed: i64[>..] = [];
     if !embedded && !test_host {
@@ -32462,12 +32800,22 @@ fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool, test_host: bool) {
         opt_purity_analysis(m, ir, sealed[..]);
         opt_demand_slice(m, ir, sealed[..]);
         opt_demand_dynamic(m, ir);
-    } else if test_host {
-        // Also exercise dynamic-safe intrinsics and Tier 1 demand rewrites under `--test262-host`!
+    } else {
+        // Passes that check at run time whatever they assume about the rest
+        // of the realm. Hosts and the Test262 harness may change any of it.
         opt_intrinsics(m, ir);
+        opt_strip_safe_tdz_only(ir);
+        opt_for_of_dense(ir);
+        opt_concat_chain(m, ir);
+        opt_unbox_cells(ir);
         opt_strip_safe_tdz_only(ir);
         opt_demand_dynamic(m, ir);
     }
+    // The plans that follow keep offsets of operations.
+    if !embedded && !test_host {
+        opt_hoist_ascii_str_loops(m, ir);
+    }
+    opt_bool_shortcircuit(ir);
     var flow = ArgumentFlow { plain_prototype: !embedded && !test_host && opt_plain_prototype(ir) };
     ir.init_slots.clear();
     for fid in ir.funcs.len {
@@ -32484,7 +32832,7 @@ fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool, test_host: bool) {
     }
 
     for site in flow.batches { opt_batch(ir, flow, site); }
-    if !embedded && !test_host { opt_dead_catch(ir); }
+    opt_dead_catch(ir);
     opt_direct_declarations(ir);
     opt_capture_values(ir);
     if !embedded && !test_host {
@@ -32551,6 +32899,15 @@ fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool, test_host: bool) {
         }
     }
     if !records { ir.record_keys.clear(); }
+    // Only sloppy functions show their caller and arguments while they run.
+    // Every function of the program is known here, from eval as well.
+    var legacy = false;
+    // The empty bodies that `new Function` shares never run anything that could ask.
+    for f in ir.funcs {
+        let empty = ir.empty_constructors > 0 && f.id >= ir.empty_constructors && f.id < ir.empty_constructors + 4;
+        if f.id > 0 && !empty && opt_is_legacy(f) { legacy = true; }
+    }
+    if !legacy { ir.needs &= ~NEED_ACTIVE_CALLS; }
     // Shared empty bodies are reachable only through a constructor.
     // They alone must not force a runtime into a print-only module.
     if ir.funcs.len > 1 && ir.empty_constructors != 1 {
@@ -32583,11 +32940,7 @@ fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool, test_host: bool) {
             }
         }
     }
-    opt_bool_shortcircuit(ir);
     opt_strip_tdz(ir);
-    if !embedded && !test_host {
-        opt_hoist_ascii_str_loops(m, ir);
-    }
     // Re-index every IR_LOOP with `op.c > 0` uniquely (preserving source span `start`/`end`) and
     // compute `NumberLoop` plans strictly AFTER all passes that rebuild `ir.ops`!
     var old_nloops: NumberLoop[>..] = [];
@@ -32610,11 +32963,11 @@ fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool, test_host: bool) {
             }
         }
     }
-    if !embedded && !test_host {
-        opt_mark_split_kv_views(m, ir);
-        opt_unbox_i32(m, ir);
-        opt_mark_direct_sb(ir);
-    }
+    opt_mark_split_kv_views(m, ir);
+    opt_unbox_i32(m, ir);
+    opt_mark_direct_sb(ir);
+    opt_cell_appends(ir);
+    opt_field_appends(m, ir);
     // Transitive runtime dependencies.
     ir.needs |= opt_global_services(m, ir);
     opt_async_services(m, ir, embedded || test_host);

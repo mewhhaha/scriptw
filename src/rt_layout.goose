@@ -75,6 +75,10 @@ const GC_LOOP_MIN: i64 = 1048576;
 const GC_LOOP_MAX: i64 = 4194304;
 const GC_JOB_MAX: i64 = 8388608;
 // String header word at +4 holds compile-time / verified property flags (0 = unknown).
+// Marks above the pointer of a string that only its cell refers to, so `+=`
+// may write behind it. They never leave the cell.
+const STR_OWNED: i64 = 1 << 32;
+const STR_LENT: i64 = 2 << 32;
 const STR_FLAG_ASCII: i64 = 1;
 const STR_FLAG_JSON_CLEAN: i64 = 2;
 const STR_FLAG_UTF16_LEN: i64 = 4; // bits 3..31 pack exact unsigned UTF-16 length (< 2^29)
@@ -98,8 +102,19 @@ const PROP_CACHE_BYTES: i64 = (1 << PROP_CACHE_BITS) * PROP_CACHE_SLOT;
 const READ_CACHE_BITS: i64 = 9;
 const READ_CACHE_SLOT: i64 = 32;
 const READ_CACHE_BYTES: i64 = (1 << READ_CACHE_BITS) * READ_CACHE_SLOT;
+// Writes that missed at their site: the site's entry, then the name @24.
+// Follows the read cache, and is cleared with it. See emit_set_cache.
+const SET_CACHE_BITS: i64 = 8;
+const SET_CACHE_SLOT: i64 = 32;
+const SET_CACHE_BYTES: i64 = (1 << SET_CACHE_BITS) * SET_CACHE_SLOT;
+// Follows the two caches: {epoch @0, property entries @4 and @8, their
+// functions i64 @16 and @24} while arrays iterate as usual. See fn_array_source.
+const ARRAY_PROTOCOL: i64 = READ_CACHE_BYTES + SET_CACHE_BYTES;
+// Shape @0, prototype @4 and its entry count @8, see emit_assign_record.
+const ASSIGN_CACHE: i64 = ARRAY_PROTOCOL + 32;
+const ACCESS_CACHE_BYTES: i64 = ASSIGN_CACHE + 16;
 const RX_CACHE_ENTRY: i64 = 12;  // source pointer, flags, compiled program
-const RX_CACHE_SLOTS: i64 = 64;
+const RX_CACHE_SLOTS: i64 = 256; // in pairs that share a hash
 const RX_CACHE_BYTES: i64 = RX_CACHE_SLOTS * RX_CACHE_ENTRY;
 // Weak JSON entries contain the shape hint address, result pointer and
 // two raw JS values. A direct-mapped table needs a power of two slots.
@@ -224,6 +239,8 @@ const PDF_ENUM: i64 = 2;
 const PDF_CONFIG: i64 = 4;
 const PDF_ACCESSOR: i64 = 8;
 const PDF_PRIVATE_METHOD: i64 = 32;
+// Part of the key of a private method, next to PRIVATE_KEY.
+const PRIVATE_METHOD: i64 = 1 << 33;
 const PDF_DELETED: i64 = 16;
 const PDF_CALLER: i64 = 64;
 const PDF_ARGUMENTS: i64 = 128;
@@ -1113,11 +1130,17 @@ root struct RtPlan {
     shape_root_slot: i64 = 0,
     shape_root_count: i64 = 0,
     fn_new_shaped: i64 = -1,
+    fn_copy_record: i64 = -1,
+    fn_assign_record: i64 = -1,
     fn_shape_append: i64 = -1,
     fn_chain_lookup: i64 = -1,
     fn_has_cached: i64 = -1,
     fn_set_cached: i64 = -1,
     fn_set_miss: i64 = -1,
+    fn_text_slot: i64 = -1,   // (object, static name) -> address of a plain field, or 0
+    fn_text_raw: i64 = -1,    // read a field for cg_text_read, with its mark
+    fn_text_read: i64 = -1,   // (object, name, marked value, lend) -> value
+    fn_text_append: i64 = -1, // (object, name, old text, rhs, strict): object[name] = old + rhs
     fn_method_get: i64 = -1,
     fn_method_miss: i64 = -1,
     gc_roots: i64 = 0,
@@ -1372,6 +1395,10 @@ root struct RtPlan {
     fn_bxor: i64 = -1,
     fn_eq: i64 = -1,
     fn_collection_hash: i64 = -1,
+    fn_collection_find: i64 = -1,
+    fn_collection_insert: i64 = -1,
+    fn_collection_call: i64 = -1,
+    fn_collection_seek: i64 = -1,
     fn_seq: i64 = -1,
     fn_lt: i64 = -1,
     fn_le: i64 = -1,
@@ -1420,11 +1447,12 @@ root struct RtPlan {
     fn_str_eq: i64 = -1,
     fn_str_cmp: i64 = -1,
     fn_ascii: i64 = -1,
+    fn_latin_case: i64 = -1,
+    fn_ascii_chars: i64 = -1, // (text, first byte) -> array of characters, or 0
     fn_str_offset: i64 = -1,
     fn_str_slice: i64 = -1,
     fn_str_index_of: i64 = -1,
     fn_fast_str_trim: i64 = -1,
-    fn_fast_str_lower: i64 = -1,
     fn_fast_decode_uri: i64 = -1,
     fn_decode_uri_range: i64 = -1,
     fn_trim_lower_range: i64 = -1,
@@ -1459,6 +1487,7 @@ root struct RtPlan {
     fn_arr_get: i64 = -1,
     fn_arr_resize: i64 = -1,
     fn_arr_set: i64 = -1,
+    fn_arr_room: i64 = -1,
     fn_arr_spread: i64 = -1,
     fn_arr_slice: i64 = -1,
     fn_typed_index: i64 = -1,
@@ -1472,6 +1501,10 @@ root struct RtPlan {
     fn_prop_append: i64 = -1,
     fn_prop_def_raw: i64 = -1,
     fn_define_private: i64 = -1,
+    fn_private_slot: i64 = -1, // (object, key, site or 0) -> address of the value, or 0
+    fn_private_get: i64 = -1,  // (receiver, key, site or 0) -> value
+    fn_private_set: i64 = -1,  // (receiver, key, value, site or 0) -> value
+    private_names: i64 = 0,    // counts down the numbers of private names
     fn_index_key: i64 = -1,
     fn_order_keys: i64 = -1,
     fn_get_receiver: i64 = -1,
@@ -1486,6 +1519,11 @@ root struct RtPlan {
     g_byte_length_offset: i64 = -1,
     fn_prop_get: i64 = -1,
     fn_index_read: i64 = -1,
+    fn_negate: i64 = -1,
+    fn_complement: i64 = -1,
+    fn_new_arguments: i64 = -1,
+    fn_index_write: i64 = -1,
+    fn_getter_call: i64 = -1,
     fn_prop_set: i64 = -1,
     fn_prop_del: i64 = -1,
     fn_copy_properties: i64 = -1,
@@ -1493,6 +1531,12 @@ root struct RtPlan {
     fn_enum_begin: i64 = -1,
     fn_enum_next: i64 = -1,
     fn_iter_guard: i64 = -1,
+    fn_iter_value: i64 = -1,
+    fn_gen_step: i64 = -1, // generator address -> next value, or JS_HOLE at the end
+    fn_array_source: i64 = -1, // value -> address of an array whose iteration runs no JS, or 0
+    fn_get_iterator: i64 = -1,
+    fn_rest_arr: i64 = -1,     // (argv, argc, first) -> array of the arguments from first on
+    fn_copy_dense: i64 = -1,   // array address -> new array, or 0 when it has holes
     fn_iter_step: i64 = -1,
     fn_collect_iter: i64 = -1,
     fn_iter_to_arr: i64 = -1,
@@ -1565,6 +1609,8 @@ root struct RtPlan {
     fn_json_parse: i64 = -1,
     fn_regex_escape: i64 = -1,
     fn_regex_dispatch: i64 = -1,
+    fn_rx_match: i64 = -1,
+    fn_rx_split: i64 = -1,
     fn_rx_units: i64 = -1,
     fn_rx_slice: i64 = -1,
     fn_rx_compile: i64 = -1,
@@ -1695,6 +1741,7 @@ root struct RtPlan {
 
     // Static string memory layout (pointer to string header in linear memory, by atom ID).
     atom_ptr: i64[>..] = [],
+    char_strs: i64 = 0, // the text of each ASCII character, at 16 bytes per code
     const_table_ptr: i64[>..] = [],
     record_shapes: i64[>..] = [],
     field_shapes: i64[>..] = [],
@@ -1724,7 +1771,12 @@ fn rt_static_str_atom(wm: WasmModule&, rt: RtPlan&, m: const Model&, atom: i64) 
     if atom < 0 || atom >= m.atoms.len { return 0; }
     if rt.atom_ptr[atom] != 0 { return rt.atom_ptr[atom]; }
     let bytes = model_atom_bytes(m, atom);
-    let ptr = rt_align8(rt.data_end);
+    if rt.char_strs == 0 {
+        rt.char_strs = rt_align8(rt.data_end);
+        rt.data_end = rt.char_strs + 128 * 16;
+    }
+    let single = bytes.len == 1 && bytes[0] < 128;
+    let ptr = if single { rt.char_strs + 16 * (bytes[0] as i64) } else { rt_align8(rt.data_end) };
     var flags: i64 = STR_FLAG_ASCII | STR_FLAG_JSON_CLEAN;
     var u16_len: i64 = 0;
     for b in bytes {
@@ -1758,7 +1810,7 @@ fn rt_static_str_atom(wm: WasmModule&, rt: RtPlan&, m: const Model&, atom: i64) 
         wm_add_data(wm, ptr + 8 + start, bytes[start..]);
     }
     rt.atom_ptr[atom] = ptr;
-    rt.data_end = rt_align8(ptr + 8 + bytes.len);
+    if !single { rt.data_end = rt_align8(ptr + 8 + bytes.len); }
     return ptr;
 }
 

@@ -24,10 +24,14 @@ const IR_LOCAL_GET: i64 = 15;   // a = local slot
 const IR_LOCAL_SET: i64 = 16;   // a = local slot (consumes value)
 const IR_LOCAL_TEE: i64 = 17;   // a = local slot (leaves value), b = instruction count of guarded replacements, c = replacement table offset, -1 first split, -2-index private split
 const IR_CELL_NEW: i64 = 18;    // a = module slot + 1, b = private group size, c = local binding + 1 when eligible for capture analysis
-const IR_CELL_GET: i64 = 19;    // a = local slot holding cell ptr -> pushes JSVal
+const IR_CELL_GET: i64 = 19;    // a = local slot holding cell ptr, b = CELL_* mode -> pushes JSVal
 const IR_CELL_SET: i64 = 20;    // a = local slot holding cell ptr, consumes val
-const IR_UPVAL_GET: i64 = 21;   // a = upval idx -> pushes JSVal
+const IR_UPVAL_GET: i64 = 21;   // a = upval idx, b = CELL_* mode -> pushes JSVal
 const IR_UPVAL_SET: i64 = 22;   // a = upval idx, consumes val
+// Reads of a cell whose text grows in place (opt_cell_appends).
+const CELL_ESCAPE: i64 = 1;     // the value leaves the cell, which no longer owns it
+const CELL_LEND: i64 = 2;       // the left operand of an append to the same cell
+const CELL_PEEK: i64 = 3;       // only its length is read
 const IR_CHECK_TDZ: i64 = 23;   // top JSVal -> checks not TDZ, passes through
 const IR_GLOBAL_GET: i64 = 24;  // a = atom
 const IR_GLOBAL_SET: i64 = 25;  // a = atom, b = strict (0/1)
@@ -107,12 +111,13 @@ const IR_ARR_SPREAD: i64 = 84;  // [arr, iter] -> [arr]
 // negative c for a guarded record hint.
 const PROP_STRING: i64 = 2;
 const PROP_ARRAY: i64 = 3;
-const PROP_RECORD: i64 = 4;     // PROP_RECORD + literal op index
+const PROP_LENT: i64 = 3;       // not "length": the left operand of an append to the same field
+const PROP_RECORD: i64 = 4;     // PROP_RECORD + first key << 16 + number of keys
 const IR_PROP_GET: i64 = 85;    // a = atom; [obj] -> [val]
 const IR_PROP_SET: i64 = 86;    // a = atom, b = strict; [obj, val] -> [val]
 const IR_PROP_DEL: i64 = 87;    // a = atom; [obj] -> [bool]
 const IR_ELEM_GET: i64 = 88;    // [obj, key] -> [val], a=1 for a confined constant record, b=1 for loop reads
-const IR_ELEM_SET: i64 = 89;    // b = strict; [obj, key, val] -> [val]
+const IR_ELEM_SET: i64 = 89;    // b = strict, c = 1 inside a loop; [obj, key, val] -> [val]
 const IR_ELEM_DEL: i64 = 90;    // [obj, key] -> [bool]
 // For property, element and accessor definitions, b = 1 marks a non-enumerable class method.
 const IR_DEF_PROP: i64 = 91;    // a = atom, c = 1 for a fresh record field, b = -1-index for paired stores; [obj, val] -> [obj]
@@ -264,6 +269,11 @@ const INTR_STR_TRIM_LEN: i64 = 24;
 const INTR_JSON_STRINGIFY: i64 = 25;
 const INTR_ARR_SLICE2: i64 = 26;
 const INTR_ARR_REDUCE2: i64 = 27;
+const INTR_MATH_SQRT: i64 = 28;
+const INTR_MATH_ABS: i64 = 29;
+const INTR_MATH_CEIL: i64 = 30;
+const INTR_MATH_TRUNC: i64 = 31;
+const INTR_MATH_ROUND: i64 = 32;
 
 const EFF_TOTAL: i64 = 0;        // pure, deterministic, proven terminating, never throws (under clean guard)
 const EFF_ALLOC_THROW: i64 = 1;  // pure w.r.t. external state, may throw
@@ -416,6 +426,13 @@ struct IrFunc {
     is_strict: bool = false,
     source_start: i64 = 0,
     source_end: i64 = 0,
+}
+
+// Functions that add fields to an instance of one class, to guess its size.
+struct ClassLink {
+    ctor: i64 = 0,
+    initializer: i64 = -1,
+    parent: i64 = -1, // constructor of the class named after `extends`
 }
 
 struct DeferredDependency {
@@ -594,6 +611,9 @@ root struct IrModule {
     entry_unit: i64 = 0,
     unit_count: i64 = 0,
     module_slots: i64 = 0,
+    class_links: ClassLink[>..] = [],
+    // Atoms of the fields that grow with `o.name += x` (opt_field_appends).
+    text_fields: bool[>..] = [],
     requests: ModuleRequest[>..] = [],
     template_atoms: i64[>..] = [],
     is_module: bool = false,
@@ -896,7 +916,7 @@ fn ir_dump(m: const Model&, ir: const IrModule&, out: u8[>..]&) {
             } else if op.code == IR_NUM {
                 format(out, " ", op.num);
             } else if op.a >= PRIVATE_KEY && (op.code == IR_STR || op.code == IR_PROP_GET || op.code == IR_PROP_SET || op.code == IR_DEF_PROP) {
-                format(out, if (op.a & 1) != 0 { " private.upval " } else { " private.local " }, (op.a & (PRIVATE_KEY - 1)) >> 1, " index ", op.a >> 33);
+                format(out, if (op.a & 1) != 0 { " private.upval " } else { " private.local " }, (op.a & (PRIVATE_KEY - 1)) >> 1, " index ", (op.a & ~PRIVATE_METHOD_REF) >> 33);
             } else if op.code == IR_STR || op.code == IR_GLOBAL_HAS || op.code == IR_GLOBAL_GET || op.code == IR_GLOBAL_SET || op.code == IR_GLOBAL_DECL || op.code == IR_GLOBAL_TYPEOF || op.code == IR_PROP_GET || op.code == IR_PROP_SET || op.code == IR_DEF_PROP || op.code == IR_PRINT_STR_LIT || op.code == IR_BIGINT {
                 out.append(" \"");
                 out.append(model_atom_bytes(m, op.a));

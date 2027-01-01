@@ -20,12 +20,13 @@ fn math_sum(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_bi_case(b, BI_MATH_SUM);
     w_bi_arg(b, 0); w_local_set(b, 15);
     w_get_collection_iterator(b, wm, rt, m);
+    w_collection_guard(b, rt);
     for j in 2 { w_i32_const(b, 270); w_call(b, rt.fn_big_new); w_local_set(b, 5 + j); }
     w_i64_const(b, 0); w_local_set(b, 15);
     w_f64_const(b, 0.0); w_local_set(b, 21);
     w_i32_const(b, 0); w_local_set(b, 9);
     w_block(b, WT_VOID); w_loop(b, WT_VOID);
-        w_collection_step(b, wm, rt, m);
+        w_collection_step(b, rt, true);
         w_block(b, WT_VOID);
             w_block(b, WT_I64); w_try_table_catch(b, WT_VOID, rt.tag_js_exn, 0);
                 w_local_get(b, 15); w_i64_const(b, 9007199254740991); w_i64_eq(b);

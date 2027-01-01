@@ -21,6 +21,12 @@ fn w_has_tag_local(b: u8[>..]&, loc: i64, tag: i64) {
     w_i64_const(b, tag >> 48); w_i64_eq(b);
 }
 
+// Consume a value and push whether it is a text with an owner's mark.
+fn w_marked_text(b: u8[>..]&) {
+    w_i64_const(b, 32); w_i64_shr_u(b); w_i32_wrap_i64(b); w_i32_const(b, (TAG_STR | STR_OWNED) >> 32); w_i32_sub(b);
+    w_i32_const(b, 2); w_i32_lt_u(b);
+}
+
 // Object, array and function tags are contiguous. Subtraction makes
 // both ends of this interval testable with one unsigned comparison.
 fn w_is_objlike_local(b: u8[>..]&, loc: i64) {
@@ -137,7 +143,7 @@ fn emit_rt_to_bool(wm: WasmModule&, rt: const RtPlan&) {
         w_local_get(b, 0); w_i32_wrap_i64(b); w_i64_load(b, 0); w_i64_const(b, 0); w_i64_ne(b);
         w_return(b);
     w_end(b);
-    if rt.g_realm >= 0 {
+    if rt.test_host {
         w_is_html_dda(b, 0); w_if(b, WT_VOID); w_i32_const(b, 0); w_return(b); w_end(b);
     }
     w_i32_const(b, 1);
@@ -1089,7 +1095,7 @@ fn emit_rt_typeof(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_if(b, WT_VOID); w_push_static_str(b, wm, rt, m, "boolean"); w_return(b); w_end(b);
     w_has_tag_local(b, 0, TAG_STR);
     w_if(b, WT_VOID); w_push_static_str(b, wm, rt, m, "string"); w_return(b); w_end(b);
-    if rt.g_realm >= 0 {
+    if rt.test_host {
         w_is_html_dda(b, 0); w_if(b, WT_VOID); w_push_static_str(b, wm, rt, m, "undefined"); w_return(b); w_end(b);
     }
     w_has_tag_local(b, 0, TAG_FN);
@@ -1552,7 +1558,7 @@ fn emit_rt_eq(wm: WasmModule&, rt: const RtPlan&) {
         w_if(b, WT_VOID); w_i32_const(b, 1); w_return(b); w_end(b);
         w_local_get(b, 0); w_local_get(b, 1); w_call(b, rt.fn_seq); w_return(b);
     w_end(b);
-    if rt.g_realm >= 0 {
+    if rt.test_host {
         for k in 2 {
             w_local_get(b, k); w_i64_const(b, JS_NULL); w_i64_eq(b);
             w_local_get(b, k); w_i64_const(b, JS_UNDEF); w_i64_eq(b); w_i32_or(b);
