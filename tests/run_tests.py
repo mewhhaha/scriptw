@@ -46,6 +46,57 @@ DIFF_TESTS: list[tuple[str, str, bool]] = [
         False,
     ),
     (
+        "cached_reads_and_direct_calls",
+        r"""
+        const P=(...a)=>print(a.map(v=>typeof v==="symbol"?"sym":typeof v==="function"?"fn":String(v)).join(" "));
+        // arrays, strings and functions as receivers of names, length and indices
+        const A=[1,2,3];const names=["length","0","3","push","at","nope","constructor","__proto__"];
+        for(let r=0;r<3;r++){for(const n of names)P(n,n in A,n in {},n in P);P("length" in A,"0" in A,"3" in A,"push" in A,"nope" in A,"toString" in A);}
+        for(const o of [A,"abc",P,new Map,new Set,/x/g,new Date(0),new Error("m"),Promise.resolve(1),[][Symbol.iterator](),{a:1},Object.create(null),Object.create({z:1}),new Uint8Array(3),new WeakMap]){
+         for(let i=0;i<3;i++){let s=[];for(const k of ["length","size","byteLength","a","z","message","name","flags","lastIndex","x","Infinity","NaN","0","-0"])try{const v=o[k];s.push(typeof v=="function"?"fn":String(v))}catch(e){s.push(e.name)}P(s.join());P(o.length,o.size,o.a,o.z,o.message,o.lastIndex,o.x,typeof o.toString,typeof o.push);
+          if(typeof o!="string")P("length" in o,"size" in o,"a" in o,"z" in o,"message" in o,"x" in o,"toString" in o,"Infinity" in o,"NaN" in o,"0" in o,"-0" in o);}}
+        // prototypes that change
+        class B{};class C extends B{};class D extends C{static s=1};
+        function rd(o){return [o.q,"q" in o,o.w,"w" in o].join()}
+        const ds=[new D,new D,{},[],P,D];
+        for(let i=0;i<9;i++){P(ds.map(rd).join(" "));
+         if(i==0)B.prototype.q=1;if(i==1)C.prototype.q=2;if(i==2)delete C.prototype.q;if(i==3)Object.defineProperty(C.prototype,"q",{get(){return this.w},configurable:true});
+         if(i==4)Object.prototype.w="W";if(i==5){Object.setPrototypeOf(C.prototype,{w:7});}if(i==6){delete C.prototype.q;delete Object.prototype.w}if(i==7){Object.setPrototypeOf(D,function zz(){});B.q=5}}
+        Array.prototype.q=9;P(rd([]));delete Array.prototype.q;P(rd([]));Function.prototype.w=3;P(rd(P),rd(D));delete Function.prototype.w;P(rd(P));
+        // own additions, deletion, growth, symbols, private
+        for(let r=0;r<3;r++){const o={a:1,b:2};P("c" in o,o.c);o.c=3;P("c" in o,o.c);delete o.c;P("c" in o,o.c);o.c=undefined;P("c" in o,o.c);for(let i=0;i<30;i++)o["k"+i]=i;P("k7" in o,o.k7,"k31" in o,o.k31);delete o.k7;P("k7" in o,o.k7);o.k7=5;P(o.k7)}
+        class Q{#p=1;static h(o){return #p in o}static g(o){try{return o.#p}catch(e){return e.name}}};P(Q.h(new Q),Q.h({}),Q.g(new Q),Q.g({}));
+        const sy=Symbol("s");P(sy in {[sy]:1},sy in {});
+        // proxies, getters, frozen
+        const px=new Proxy({a:1},{has(t,k){return k=="magic"||k in t},get(t,k){return k=="magic"?42:t[k]}});for(let i=0;i<3;i++)P("magic" in px,"a" in px,"b" in px,px.magic,px.a,px.b);
+        const pp=Object.create(px);for(let i=0;i<3;i++)P("magic" in pp,pp.magic,pp.a,"zz" in pp);
+        // calls: builtins through variables, bound, generators, realms of arguments, thrown errors
+        const f=[String,Number,Math.floor,Math.abs,Math.min,Math.max,Array.isArray,Number.isInteger,Number.isNaN,JSON.parse,encodeURIComponent,parseInt,Object.keys,isNaN];
+        for(const g of f)for(const v of ["12",-3.5,[1],null,undefined])try{P(g.name,JSON.stringify(g(v)),JSON.stringify(g(v,2)),JSON.stringify(g(v,2,3)))}catch(e){P(g.name,e.name)}
+        function* G(a,b){const x=yield a;yield [x,b,this===undefined,arguments.length].join()}const gi=G(1,2);P(gi.next().value,gi.next(5).value,gi.next().done);
+        const bd=function(a,b,c){return [this&&this.n,a,b,c,arguments.length].join()}.bind({n:1},"x");P(bd(),bd(1),bd(1,2),bd(1,2,3));
+        (function sl(a){P(sl.arguments===null||typeof sl.arguments,arguments.length)})(1,2);
+        function depth(n){return n?depth(n-1)+1:0}P(depth(500));let so=0;try{(function r(){so++;r()})()}catch(e){P(e.name,so>100)}
+        for(const s of [" a ","é ",""," x"])P("["+s.trim()+"]",s.toLowerCase(),"ABC É".toLowerCase(),s.slice(1),s.indexOf("a"),s.startsWith(" "),"abc".slice(1,2),"abc".slice(-2));
+        const o2={push(x){return "p"+x}};const ar=[];for(const t of [ar,o2,ar,{push:5},{}])try{P(t.push(1))}catch(e){P(e.name)}
+        class M extends Array{push(x){return super.push(x,x)}}const mm=new M;P(mm.push(1),mm.length);
+        const ho={hasOwnProperty:Object.prototype.hasOwnProperty,a:1};P(ho.hasOwnProperty("a"),ho.hasOwnProperty("b"));
+        // typeof against names
+        const vals=[1,NaN,"s",true,false,null,undefined,{},[],P,class{},Symbol(),1n,/x/,new Date,px,new Proxy(function(){},{}),new String("x"),Math];
+        for(const v of vals)P(typeof v=="number",typeof v==="string",typeof v!=="boolean","function"===typeof v,typeof v=="object",typeof v!="undefined",typeof v=="symbol",typeof v=="bigint",typeof v=="xyz",!(typeof v==="object"),typeof v);
+        for(const v of vals){if(typeof v==="object"&&typeof v!=="function")P("o");else if(typeof v=="function")P("f");else P("-")}
+        P(typeof undeclared==="undefined",typeof undeclared!=="undefined");
+        // silent try around calls
+        function st(g){let ok=true;try{g();}catch{}try{null.x}catch{ok=false}return ok}for(let i=0;i<3;i++)P(st(()=>{throw 1}),st(()=>Math.floor(2)),st(Date.now),st(5));
+        // for-in over mixed receivers while changing
+        for(const o of [[7,8],{1:"a",b:2,length:3},"xy",Object.create({pp:1},{qq:{value:2,enumerable:true}})])for(const k in o)P(k,o[k]);
+        const big={};for(let i=0;i<20;i++)big["z"+i]=i;let t=0;for(const k in big){t+=big[k];if(k=="z3"){delete big.z9;big.z4=100}}P(t);
+        // allocation of every size
+        let hs=0;for(let i=0;i<300;i++){const a=new Array(i).fill(i);const u=new Uint8Array(i);hs=(hs*31+a.length+u.length+(u[i-1]??5)+("q".repeat(i)).length+(a[i-1]??0))|0;if(a.concat([undefined]).at(-1)!==undefined)P("bad")}P(hs);
+        """,
+        False,
+    ),
+    (
         "shared_shapes",
         r"""
         class A{x=1;constructor(k){if(k)this.p=1;else this.q=2;this.r=3;} get g(){return 5} set s(v){this._s=v} m(){return this.r}}

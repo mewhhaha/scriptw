@@ -2,6 +2,30 @@
 
 These results, the older ones from [PR #57](https://github.com/mewhhaha/scriptw/pull/57), describe specific compiler revisions. Each section gives its own baseline and workload. Machine load and measurement methods vary across runs.
 
+## Property reads, calls and allocation after `48e77c8b3`
+
+Measured on one server render of a React Router page. Instructions are counted with Callgrind, because times on a shared machine move by 20%. Times are the median and fastest of 15 interleaved runs on a shared four-core Linux x64 machine:
+
+| | `48e77c8b3` | This version |
+|---|---:|---:|
+| Instructions per render | 9,224,000 | 7,569,000 |
+| Time per render, µs | 1,017 / 810 | 895 / 780 |
+| Program, bytes of Wasm | 3,981,477 | 3,970,140 |
+
+The same pages as workers in dd, 16 connections, median of five interleaved runs:
+
+| Page | Requests/s | CPU time per request, µs |
+|---|---:|---:|
+| React Router | 769 → 853 | 3,550 → 3,283 |
+| React Server Components, document | 360 → 401 | 7,889 → 7,229 |
+| React Server Components, Flight data | 1,133 → 1,297 | 2,365 → 2,094 |
+
+- One table remembers whole reads of a name: receiver layout and prototype to value, or that the name is missing. It serves compact objects, tables, arrays, functions and strings alike, and is emptied by each collection. `"name" in object` uses it too and no longer turns a compact object into a table.
+- A call to an ordinary function or builtin goes straight to its body. A table of builtins says which ones need the checks in between.
+- `typeof x === "name"` tests the tag of `x` instead of comparing text.
+- Programs share up to 64 KB of object layouts instead of 16 KB. Objects that came after the limit were slow tables.
+- Small allocations have a short path of their own, and the collector tests four words at once.
+
 ## Regular expressions, dictionaries and sorting after `82269f139`
 
 Found by running a shop, a social site, a chat, a blog and page view analytics as workers in dd. Best of seven runs per operation in µs, on a shared four-core Linux x64 machine:

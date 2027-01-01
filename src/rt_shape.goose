@@ -10,7 +10,7 @@ import rt_core;
 // in static memory: {child @-8, root @-4, count @0, key check @4, keys @8}.
 // Shapes in the arena also have {sibling @-12}. A root keeps the number of
 // value slots to reserve at -4 instead, learned from earlier objects.
-const SHAPE_ARENA_BYTES: i64 = 16384;
+const SHAPE_ARENA_BYTES: i64 = 65536;
 const SHAPE_MAX_FIELDS: i64 = 32;
 const SHAPE_ROOT_BYTES: i64 = 16;
 // {next free byte, epoch}, both relative to zeroed memory.
@@ -47,6 +47,23 @@ fn w_expected_shape(b: u8[>..]&, shape: i64) {
 
 fn emit_shapes(wm: WasmModule&, rt: const RtPlan&) {
     if rt.fn_shape_append < 0 { return; }
+    {
+        // (object, key) -> true, false, or undefined when only the full
+        // operator can tell. Never turns a compact object into a table.
+        var b: u8[>..] = [];
+        w_block(b, WT_VOID);
+            w_has_tag_local(b, 1, TAG_STR); w_i32_eqz(b); w_br_if(b, 0);
+            w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_const(b, rt.data_end); w_i32_ge_u(b); w_br_if(b, 0);
+            w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_load8_u(b, 8); w_i32_const(b, 48); w_i32_sub(b); w_i32_const(b, 10); w_i32_lt_u(b); w_br_if(b, 0);
+            w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_eqz(b); w_br_if(b, 0);
+            // An array keeps its length elsewhere.
+            w_local_get(b, 1); w_i32_wrap_i64(b); w_i64_load(b, 8); w_i64_const(b, 16); w_i64_shl(b);
+            w_i64_const(b, 0x6874676E656C0000); w_i64_eq(b); w_br_if(b, 0);
+            w_read_cache(b, rt, 2, 3, 4, 5, READ_HAS);
+        w_end(b);
+        w_i64_const(b, JS_UNDEF);
+        wm_set_func_body(wm, rt.fn_has_cached, 3, 1, 0, b[..]);
+    }
     emit_new_shaped(wm, rt);
     emit_shape_append(wm, rt);
     emit_chain_lookup(wm, rt);
@@ -175,7 +192,7 @@ fn emit_chain_lookup(wm: WasmModule&, rt: const RtPlan&) {
     var b: u8[>..] = [];
     w_block(b, WT_VOID); w_loop(b, WT_VOID);
         w_local_get(b, 0); w_i32_eqz(b); w_br_if(b, 1);
-        w_local_get(b, 0); w_i32_load(b, 0); w_if(b, WT_VOID); w_i32_const(b, 1); w_return(b); w_end(b);
+        w_named_kind(b, 0); w_i32_eqz(b); w_if(b, WT_VOID); w_i32_const(b, 1); w_return(b); w_end(b);
         w_local_get(b, 0); w_local_get(b, 1); w_call(b, rt.fn_prop_find_own); w_local_set(b, 2);
         w_local_get(b, 0); w_local_get(b, 0); w_i32_load(b, 20); w_i32_const(b, OF_CHAIN); w_i32_or(b); w_i32_store(b, 20);
         w_local_get(b, 2); w_if(b, WT_VOID); w_local_get(b, 2); w_return(b); w_end(b);
@@ -183,6 +200,134 @@ fn emit_chain_lookup(wm: WasmModule&, rt: const RtPlan&) {
     w_end(b); w_end(b);
     w_i32_const(b, 0);
     wm_set_func_body(wm, rt.fn_chain_lookup, 1, 0, 0, b[..]);
+}
+
+// Kinds whose named properties follow the ordinary rules. Names here are
+// never indices or "length".
+const NAMED_KINDS: i64 = (1 << OK_ORD) | (1 << OK_ARR) | (1 << OK_FN) | (1 << OK_ERR) | (1 << OK_MAP) | (1 << OK_SET) |
+    (1 << OK_REGEXP) | (1 << OK_DATE) | (1 << OK_PROMISE) | (1 << OK_ARRAY_ITER) | (1 << OK_GENERATOR) | (1 << OK_MAP_ITER) |
+    (1 << OK_SET_ITER) | (1 << OK_STRING_ITER) | (1 << OK_WEAK_MAP) | (1 << OK_WEAK_SET);
+
+fn w_named_kind(b: u8[>..]&, ptr: i64) {
+    w_local_get(b, ptr); w_i32_load(b, 0); w_i32_const(b, 32); w_i32_lt_u(b);
+    w_i32_const(b, NAMED_KINDS); w_local_get(b, ptr); w_i32_load(b, 0); w_i32_shr_u(b); w_i32_and(b);
+}
+
+// Identify the own properties of object `ptr` without looking at them: the
+// key list of a compact object, else the table and its count, because tables
+// only grow. Then select a slot for the name in local 1.
+fn w_read_slot(b: u8[>..]&, rt: const RtPlan&, ptr: i64, layout: i64, slot: i64) {
+    w_local_get(b, ptr); w_i32_load(b, 20); w_i32_const(b, OF_RECORD); w_i32_and(b);
+    w_if(b, WT_I64); w_local_get(b, ptr); w_i64_load(b, 20);
+    w_else(b);
+        // A function that has not built its table yet also looks empty.
+        w_local_get(b, ptr); w_i64_load(b, 8); w_local_get(b, ptr); w_i32_load(b, 20); w_i32_const(b, OF_LAZY_FN); w_i32_and(b);
+        w_i64_extend_i32_u(b); w_i64_const(b, 32); w_i64_shl(b); w_i64_xor(b);
+    w_end(b);
+    w_local_tee(b, layout); w_i32_wrap_i64(b); w_local_get(b, layout); w_i64_const(b, 32); w_i64_shr_u(b); w_i32_wrap_i64(b); w_i32_xor(b);
+    w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_xor(b);
+    w_i32_const(b, -1640531527); w_i32_mul(b); w_i32_const(b, 32 - READ_CACHE_BITS); w_i32_shr_u(b);
+    w_i32_const(b, 5); w_i32_shl(b); w_i32_const(b, rt.read_cache); w_i32_add(b); w_local_set(b, slot);
+}
+
+// Local 0 receiver, 1 static name. Return the value when the receiver and its
+// prototypes are ordinary, else fall through. Without an entry find the
+// property once and remember where it was, or that it is missing. With an
+// inline cache at local 2, describe compact receivers there too. READ_HAS
+// answers the `in` operator instead.
+const READ_GET: i64 = 0;
+const READ_INLINE: i64 = 1;
+const READ_HAS: i64 = 2;
+
+fn w_read_cache(b: u8[>..]&, rt: const RtPlan&, ptr: i64, entry: i64, slot: i64, layout: i64, mode: i64) {
+    let inline = mode == READ_INLINE;
+    let has = mode == READ_HAS;
+    let special = PDF_ACCESSOR | PDF_DELETED | PDF_ARGUMENTS | PDF_CALLER | PDF_LAZY | PDF_MAPPED;
+    let absent = if has { JS_FALSE } else { JS_UNDEF };
+    w_block(b, WT_VOID);
+        w_is_objlike_local(b, 0);
+        w_if(b, WT_VOID);
+            w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, ptr); w_drop(b);
+            w_named_kind(b, ptr); w_i32_eqz(b); w_br_if(b, 1);
+        w_else(b);
+            w_has_tag_local(b, 0, TAG_STR); w_i32_eqz(b); w_br_if(b, 1);
+            if has { w_br(b, 1); }
+            w_global_get(b, rt.g_str_proto); w_local_set(b, ptr);
+        w_end(b);
+        w_read_slot(b, rt, ptr, layout, slot);
+        w_local_get(b, slot); w_i64_load(b, 0); w_local_get(b, layout); w_i64_eq(b);
+        w_local_get(b, slot); w_i32_load(b, 8); w_local_get(b, ptr); w_i32_load(b, 4); w_i32_eq(b); w_i32_and(b);
+        w_local_get(b, slot); w_i32_load(b, 12); w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_eq(b); w_i32_and(b);
+        w_local_get(b, slot); w_i32_load(b, 16); w_i32_const(b, rt.shape_state); w_i32_load(b, 4); w_i32_eq(b); w_i32_and(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, slot); w_i32_load(b, 24); w_local_set(b, entry);
+            w_local_get(b, slot); w_i32_load(b, 20);
+            w_if(b, WT_VOID);
+                if inline {
+                    w_local_get(b, layout); w_i32_wrap_i64(b); w_i32_const(b, OF_RECORD); w_i32_eq(b);
+                    w_if(b, WT_VOID);
+                        w_local_get(b, 2); w_local_get(b, layout); w_i64_store(b, 0);
+                        w_local_get(b, 2); w_local_get(b, entry); w_i32_store(b, 8);
+                    w_end(b);
+                }
+                if has { w_i64_const(b, JS_TRUE); } else { w_local_get(b, ptr); w_local_get(b, entry); w_i32_add(b); w_i64_load(b, 0); }
+                w_return(b);
+            w_end(b);
+            w_local_get(b, entry); w_i32_eqz(b); w_if(b, WT_VOID); w_i64_const(b, absent); w_return(b); w_end(b);
+            w_local_get(b, entry); w_i32_load(b, PROP_FLAGS); w_i32_const(b, if has { PDF_DELETED } else { special }); w_i32_and(b); w_br_if(b, 1);
+            if has { w_i64_const(b, JS_TRUE); } else { w_local_get(b, entry); w_i64_load(b, 8); }
+            w_return(b);
+        w_end(b);
+        w_local_get(b, ptr); w_i32_load(b, 20); w_i32_const(b, OF_RECORD); w_i32_and(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, ptr); w_local_get(b, 1); w_call(b, rt.fn_record_slot); w_local_tee(b, entry);
+            w_if(b, WT_VOID);
+                // An object under construction has fewer values than names.
+                w_local_get(b, ptr); w_i32_load(b, 24); w_i32_load(b, 0); w_local_get(b, ptr); w_i32_load(b, 12); w_i32_eq(b);
+                w_local_get(b, ptr); w_i32_load(b, 24); w_global_get(b, rt.g_gc_end); w_i32_lt_u(b); w_i32_and(b);
+                w_if(b, WT_VOID);
+                    w_read_fill(b, rt, ptr, slot, layout);
+                    w_local_get(b, slot); w_i32_const(b, 1); w_i32_store(b, 20);
+                    w_local_get(b, slot); w_local_get(b, entry); w_local_get(b, ptr); w_i32_sub(b); w_i32_store(b, 24);
+                    if inline {
+                        w_local_get(b, layout); w_i32_wrap_i64(b); w_i32_const(b, OF_RECORD); w_i32_eq(b);
+                        w_if(b, WT_VOID);
+                            w_local_get(b, 2); w_local_get(b, layout); w_i64_store(b, 0);
+                            w_local_get(b, 2); w_local_get(b, entry); w_local_get(b, ptr); w_i32_sub(b); w_i32_store(b, 8);
+                        w_end(b);
+                    }
+                w_end(b);
+                if has { w_i64_const(b, JS_TRUE); } else { w_local_get(b, entry); w_i64_load(b, 0); }
+                w_return(b);
+            w_end(b);
+            w_local_get(b, ptr); w_i32_load(b, 24); w_i32_load(b, 0); w_local_get(b, ptr); w_i32_load(b, 12); w_i32_ne(b);
+            w_local_get(b, ptr); w_i32_load(b, 24); w_global_get(b, rt.g_gc_end); w_i32_ge_u(b); w_i32_or(b); w_br_if(b, 1);
+        w_else(b);
+            w_local_get(b, ptr); w_local_get(b, 1); w_call(b, rt.fn_prop_find_own); w_local_set(b, entry);
+            w_read_slot(b, rt, ptr, layout, slot);
+            w_local_get(b, ptr); w_i32_load(b, 8); w_global_get(b, rt.g_gc_end); w_i32_ge_u(b); w_br_if(b, 1);
+        w_end(b);
+        w_local_get(b, entry); w_i32_eqz(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, ptr); w_i32_load(b, 4); w_local_get(b, 1); w_call(b, rt.fn_chain_lookup); w_local_tee(b, entry);
+            w_i32_const(b, 1); w_i32_eq(b); w_br_if(b, 1);
+            w_local_get(b, entry); w_global_get(b, rt.g_gc_end); w_i32_ge_u(b); w_br_if(b, 1);
+        w_end(b);
+        w_read_fill(b, rt, ptr, slot, layout);
+        w_local_get(b, slot); w_i32_const(b, 0); w_i32_store(b, 20);
+        w_local_get(b, slot); w_local_get(b, entry); w_i32_store(b, 24);
+        w_local_get(b, entry); w_i32_eqz(b); w_if(b, WT_VOID); w_i64_const(b, absent); w_return(b); w_end(b);
+        w_local_get(b, entry); w_i32_load(b, PROP_FLAGS); w_i32_const(b, if has { PDF_DELETED } else { special }); w_i32_and(b); w_br_if(b, 0);
+        if has { w_i64_const(b, JS_TRUE); } else { w_local_get(b, entry); w_i64_load(b, 8); }
+            w_return(b);
+    w_end(b);
+}
+
+fn w_read_fill(b: u8[>..]&, rt: const RtPlan&, ptr: i64, slot: i64, layout: i64) {
+    w_local_get(b, slot); w_local_get(b, layout); w_i64_store(b, 0);
+    w_local_get(b, slot); w_local_get(b, ptr); w_i32_load(b, 4); w_i32_store(b, 8);
+    w_local_get(b, slot); w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_store(b, 12);
+    w_local_get(b, slot); w_i32_const(b, rt.shape_state); w_i32_load(b, 4); w_i32_store(b, 16);
 }
 
 // (receiver, name, value, cache address with the strict flag in bit 0).
