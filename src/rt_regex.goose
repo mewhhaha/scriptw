@@ -130,7 +130,11 @@ fn rx_captures(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, indices: bo
                 w_else(b); w_local_get(b, 4); w_local_get(b, 10); w_local_get(b, 11); w_call(b, rt.fn_rx_slice); w_end(b);
             }
         w_end(b); w_local_set(b, 18);
-        w_local_get(b, dst); w_local_get(b, 18); w_call(b, rt.fn_arr_push); w_drop(b);
+        // The array was made with room for every capture.
+        w_local_get(b, dst); w_i32_wrap_i64(b); w_local_tee(b, 13);
+        w_local_get(b, 13); w_i32_load(b, 24); w_local_tee(b, 12); w_i32_const(b, 1); w_i32_add(b); w_i32_store(b, 24);
+        w_local_get(b, 13); w_i32_load(b, 32); w_local_get(b, 12); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b);
+        w_local_get(b, 18); w_i64_store(b, 0);
         w_local_get(b, 8); w_i32_load(b, 48); w_local_tee(b, 12);
         w_if(b, WT_VOID);
             w_local_get(b, 17); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
@@ -148,10 +152,22 @@ fn rx_captures(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, indices: bo
         w_local_get(b, 8); w_br_if(b, 0);
     w_end(b); w_end(b);
     if !indices {
-        w_local_get(b, 5); w_i32_load(b, 16); w_f64_convert_i32_u(b); w_call(b, rt.fn_box_f64); w_local_set(b, 18);
-        rx_field(b, wm, rt, m, dst, "index", 18); rx_field(b, wm, rt, m, dst, "input", 14);
+        // A table for the three properties below and for "indices".
+        w_local_get(b, dst); w_i32_wrap_i64(b); w_local_tee(b, 13);
+        w_i32_const(b, 4 * PROP_ENTRY_SIZE); w_call(b, rt.fn_alloc); w_local_tee(b, 12); w_i32_store(b, 8);
+        rx_init(b, 13, 12, 3); rx_init(b, 13, 16, 4);
+        w_local_get(b, 5); w_i32_load(b, 16); w_f64_convert_i32_u(b); w_i64_reinterpret_f64(b); w_local_set(b, 18);
+        let keys: const u8[:][3] = ["index", "input", "groups"];
+        let values: i64[3] = [18, 14, 17];
+        for i in 3 {
+            let entry = i * PROP_ENTRY_SIZE;
+            w_local_get(b, 12); w_push_static_str(b, wm, rt, m, keys[i]); w_i64_store(b, entry);
+            w_local_get(b, 12); w_local_get(b, values[i]); w_i64_store(b, entry + 8);
+            w_local_get(b, 12); w_i64_const(b, PDF_DEFAULT); w_i64_store(b, entry + PROP_FLAGS);
+        }
+    } else {
+        rx_field(b, wm, rt, m, dst, "groups", 17);
     }
-    rx_field(b, wm, rt, m, dst, "groups", 17);
 }
 
 // Look for a byte that can start a match. Without one the input needs no
@@ -179,50 +195,106 @@ fn rx_reject(b: u8[>..]&, rt: const RtPlan&) {
     w_end(b);
 }
 
+// The matcher state for the first match at or after an index, or zero.
+fn emit_rx_find(wm: WasmModule&, rt: const RtPlan&) {
+    var b: u8[>..] = [];
+    // 0 regexp, 1 string, 2 index, 3 pattern, 4 view, 5 flags, 7 index, 8..13 scratch, 14 string
+    w_local_get(b, 1); w_local_set(b, 14); w_local_get(b, 2); w_local_set(b, 7);
+    rx_load(b, 0, 40, 3); rx_load(b, 0, 28, 5);
+    w_block(b, WT_VOID);
+        // Reuse the UTF-16 view on consecutive global matches. Input strings
+        // are immutable and each RegExp owns a single cached view.
+        w_local_get(b, 14); w_i32_wrap_i64(b); w_local_tee(b, 12); w_local_get(b, 0); w_i32_load(b, 48); w_i32_ne(b);
+        w_if(b, WT_VOID);
+            // Screen new inputs before allocating a UTF-16 view.
+            w_local_get(b, 3); w_i32_load(b, 48);
+            w_if(b, WT_VOID);
+                w_local_get(b, 12); rx_add(b, 3, 48); w_i32_const(b, 0);
+                w_call(b, rt.fn_str_index_of); w_i32_const(b, -1); w_i32_eq(b); w_br_if(b, 2);
+            w_end(b);
+            rx_reject(b, rt);
+            // Several expressions often look at the same string in turn.
+            w_local_get(b, 5); w_i32_const(b, 96); w_i32_and(b); w_i32_eqz(b); w_local_set(b, 13);
+            w_local_get(b, 12); w_global_get(b, rt.g_rx_text); w_i32_eq(b);
+            w_local_get(b, 13); w_global_get(b, rt.g_rx_mode); w_i32_eq(b); w_i32_and(b);
+            w_if(b, WT_VOID); w_global_get(b, rt.g_rx_view); w_local_set(b, 4);
+            w_else(b);
+                w_local_get(b, 12); w_local_get(b, 13); w_i32_eqz(b); w_call(b, rt.fn_rx_units); w_local_tee(b, 4);
+                w_global_set(b, rt.g_rx_view);
+                w_local_get(b, 13); w_global_set(b, rt.g_rx_mode); w_local_get(b, 12); w_global_set(b, rt.g_rx_text);
+            w_end(b);
+            rx_store(b, 0, 52, 4); rx_store(b, 0, 48, 12);
+        w_else(b); rx_load(b, 0, 52, 4); w_end(b);
+        w_local_get(b, 3); w_local_get(b, 4); w_local_get(b, 7); w_return_call(b, rt.fn_rx_run);
+    w_end(b);
+    w_i32_const(b, 0);
+    wm_set_func_body(wm, rt.fn_rx_find, 11, 1, 0, b[..]);
+}
+
+// Match from lastIndex and update it, without building a result. That
+// property is the first one of every RegExp and can't be reconfigured.
+fn emit_rx_step(wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    var b: u8[>..] = [];
+    // 0 regexp, 1 string, 2 entry, 3 flags, 4 index, 5 state, 6 regexp value, 7 lastIndex
+    w_local_get(b, 0); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b); w_local_set(b, 6);
+    rx_load(b, 0, 8, 2); w_local_get(b, 2); w_i64_load(b, 8); w_local_set(b, 7);
+    w_is_num_local(b, 7);
+    w_if(b, WT_F64); w_local_get(b, 7); w_f64_reinterpret_i64(b);
+    w_else(b); w_local_get(b, 7); w_call(b, rt.fn_to_num); w_end(b);
+    w_i32_trunc_sat_f64_u(b); w_local_set(b, 4);
+    // ToLength can recompile the receiver, changing both slots.
+    w_local_get(b, 0); w_i32_load(b, 28); w_i32_const(b, 129); w_i32_and(b); w_local_tee(b, 3); w_i32_eqz(b);
+    w_if(b, WT_VOID); rx_const(b, 4, 0); w_end(b);
+    w_local_get(b, 0); w_local_get(b, 1); w_local_get(b, 4); w_call(b, rt.fn_rx_find); w_local_set(b, 5);
+    w_local_get(b, 3);
+    w_if(b, WT_VOID);
+        w_local_get(b, 5); w_if(b, WT_I32); w_local_get(b, 5); w_i32_load(b, 20); w_else(b); w_i32_const(b, 0); w_end(b);
+        w_local_set(b, 4);
+        rx_load(b, 0, 8, 2);
+        w_local_get(b, 2); w_i32_load(b, PROP_FLAGS); w_i32_const(b, PDF_WRITABLE); w_i32_and(b);
+        w_if(b, WT_VOID); w_local_get(b, 2); w_local_get(b, 4); w_f64_convert_i32_u(b); w_f64_store(b, 8);
+        w_else(b); rx_set_index(b, wm, rt, m, 6, 4); w_end(b);
+    w_end(b);
+    w_local_get(b, 5);
+    w_if(b, WT_VOID); w_local_get(b, 0); w_local_get(b, 1); w_local_get(b, 5); w_call(b, rt.fn_rx_record); w_drop(b); w_end(b);
+    w_local_get(b, 5);
+    wm_set_func_body(wm, rt.fn_rx_step, 4, 2, 0, b[..]);
+}
+
 fn emit_rt_regex_exec(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
     // 0 receiver, 1 argument, 2 object, 3 pattern, 4 input, 5 state,
-    // 6 flags, 7 index, 8..13 scratch, 14 string, 15 result, 16 indices
+    // 6..13 scratch, 14 string, 15 result, 16 indices
     w_has_tag_local(b, 0, TAG_OBJ); w_i32_eqz(b);
     w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected RegExp receiver"); w_end(b);
     w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 2); w_i32_load(b, 0); w_i32_const(b, OK_REGEXP); w_i32_ne(b);
     w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected RegExp receiver"); w_end(b);
     w_local_get(b, 1); rx_string(b, wm, rt, m, 14);
-    // ToLength can recompile the receiver, changing both slots.
-    rx_last_key(b, wm, rt, m, 0); w_call(b, rt.fn_prop_get); w_call(b, rt.fn_to_num); w_i32_trunc_sat_f64_u(b);
-    rx_load(b, 2, 40, 3); rx_load(b, 2, 28, 6);
-    w_i32_const(b, 0); w_local_get(b, 6); w_i32_const(b, 129); w_i32_and(b); w_select(b); w_local_set(b, 7);
-    w_block(b, WT_VOID);
-        // Reuse the UTF-16 view on consecutive global matches. Input strings
-        // are immutable and each RegExp owns a single cached view.
-        w_local_get(b, 14); w_i32_wrap_i64(b); w_local_get(b, 2); w_i32_load(b, 48); w_i32_ne(b);
-        w_if(b, WT_VOID);
-            // Screen new inputs before allocating a UTF-16 view. A miss
-            // still goes through the normal lastIndex update below.
-            w_local_get(b, 3); w_i32_load(b, 48);
-            w_if(b, WT_VOID);
-                w_local_get(b, 14); w_i32_wrap_i64(b); rx_add(b, 3, 48); w_i32_const(b, 0);
-                w_call(b, rt.fn_str_index_of); w_i32_const(b, -1); w_i32_eq(b); w_br_if(b, 2);
-            w_end(b);
-            rx_reject(b, rt);
-            w_local_get(b, 14); w_i32_wrap_i64(b); w_local_get(b, 6); w_i32_const(b, 96); w_i32_and(b);
-            w_call(b, rt.fn_rx_units); w_local_set(b, 4); rx_store(b, 2, 52, 4);
-            w_local_get(b, 2); w_local_get(b, 14); w_i32_wrap_i64(b); w_i32_store(b, 48);
-        w_else(b); rx_load(b, 2, 52, 4); w_end(b);
-        w_local_get(b, 3); w_local_get(b, 4); w_local_get(b, 7); w_call(b, rt.fn_rx_run); w_local_set(b, 5);
-    w_end(b);
-    w_local_get(b, 6); w_i32_const(b, 129); w_i32_and(b);
-    w_if(b, WT_VOID);
-        w_local_get(b, 5); w_if(b, WT_I32); w_local_get(b, 5); w_i32_load(b, 20); w_else(b); w_i32_const(b, 0); w_end(b);
-        w_local_set(b, 7); rx_set_index(b, wm, rt, m, 0, 7);
-    w_end(b);
-    w_local_get(b, 5); w_i32_eqz(b); w_if(b, WT_VOID); w_i64_const(b, JS_NULL); w_return(b); w_end(b);
+    w_local_get(b, 2); w_local_get(b, 14); w_call(b, rt.fn_rx_step); w_local_tee(b, 5); w_i32_eqz(b);
+    w_if(b, WT_VOID); w_i64_const(b, JS_NULL); w_return(b); w_end(b);
+    rx_load(b, 2, 40, 3); rx_load(b, 2, 52, 4);
     rx_captures(b, wm, rt, m, false);
-    rx_record_match(b, rt);
-    w_local_get(b, 6); w_i32_const(b, 16); w_i32_and(b);
+    w_local_get(b, 2); w_i32_load(b, 28); w_i32_const(b, 16); w_i32_and(b);
     w_if(b, WT_VOID); rx_captures(b, wm, rt, m, true); rx_field(b, wm, rt, m, 15, "indices", 16); w_end(b);
     w_local_get(b, 15);
     wm_set_func_body(wm, rt.fn_regex_exec, 12, 6, 0, b[..]);
+}
+
+// Push whether v is a RegExp whose methods and properties are all the
+// original ones, so that no lookup on it can be observed.
+fn rx_plain(b: u8[>..]&, rt: const RtPlan&, v: i64, tmp: i64) {
+    w_has_tag_local(b, v, TAG_OBJ);
+    w_if(b, WT_I32);
+        w_local_get(b, v); w_i32_wrap_i64(b); w_local_tee(b, tmp); w_i32_load(b, 0); w_i32_const(b, OK_REGEXP); w_i32_eq(b);
+        w_local_get(b, tmp); w_i32_load(b, 4); w_global_get(b, rt.g_regex_proto); w_i32_eq(b); w_i32_and(b);
+        w_local_get(b, tmp); w_i32_load(b, 12); w_i32_const(b, 1); w_i32_eq(b); w_i32_and(b);
+        w_global_get(b, rt.g_intrinsic_dirty); w_i32_eqz(b); w_i32_and(b);
+        w_if(b, WT_I32);
+            // The only own property is lastIndex, a number that can change.
+            w_local_get(b, tmp); w_i32_load(b, 8); w_local_tee(b, tmp); w_i32_load(b, PROP_FLAGS); w_i32_const(b, PDF_WRITABLE); w_i32_and(b);
+            w_local_get(b, tmp); w_i64_load(b, 8); w_i64_const(b, TAG_PRIM); w_i64_lt_u(b); w_i32_and(b);
+        w_else(b); w_i32_const(b, 0); w_end(b);
+    w_else(b); w_i32_const(b, 0); w_end(b);
 }
 
 fn rx_out(b: u8[>..]&, c: i64) {
@@ -388,6 +460,8 @@ fn rx_invoke(b: u8[>..]&, rt: const RtPlan&, receiver: i64, arg: i64, sp: i64) {
 // RegExpExec re-reads exec for every match, including custom matchers.
 fn emit_rt_regex_dispatch(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
+    rx_plain(b, rt, 0, 2);
+    w_if(b, WT_VOID); w_local_get(b, 0); w_local_get(b, 1); w_return_call(b, rt.fn_regex_exec); w_end(b);
     w_local_get(b, 0); w_push_static_str(b, wm, rt, m, "exec"); w_call(b, rt.fn_prop_get); w_local_set(b, 3);
     w_has_tag_local(b, 3, TAG_FN);
     w_if(b, WT_VOID);
@@ -426,6 +500,11 @@ fn w_regex_match_search(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "RegExp receiver must be an object"); w_end(b);
     w_bi_arg(b, 0); rx_string(b, wm, rt, m, 15);
     w_bi_case(b, BI_REGEX_TEST);
+        rx_plain(b, rt, 1, 11);
+        w_if(b, WT_VOID);
+            w_i64_const(b, JS_TRUE); w_i64_const(b, JS_FALSE);
+            w_local_get(b, 1); w_i32_wrap_i64(b); w_local_get(b, 15); w_call(b, rt.fn_rx_step); w_select(b); w_return(b);
+        w_end(b);
         w_local_get(b, 1); w_local_get(b, 15); w_call(b, rt.fn_regex_dispatch); w_i64_const(b, JS_NULL); w_i64_eq(b);
         w_if(b, WT_I64); w_i64_const(b, JS_FALSE); w_else(b); w_i64_const(b, JS_TRUE); w_end(b); w_return(b);
     w_end(b);
@@ -782,29 +861,54 @@ fn emit_rt_regex_methods(wm: WasmModule&, rt: RtPlan&, m: Model&) {
 // Annex B legacy state belongs to the constructor's realm. Save input,
 // match and captures independently of the mutable result array. Slice
 // contexts lazily from the immutable UTF-16 view, even after input is set.
-fn rx_record_match(b: u8[>..]&, rt: const RtPlan&) {
-    w_global_get(b, rt.g_regex_state); w_local_set(b, 9);
-    rx_load(b, 2, 44, 8);
-    w_local_get(b, 8); w_global_get(b, rt.g_regex_ctor); w_i32_eq(b);
+// Captures are only cut out when something asks for them.
+fn emit_rx_record(wm: WasmModule&, rt: const RtPlan&) {
+    var b: u8[>..] = [];
+    // 0 regexp, 1 string, 2 state, 3 legacy state, 4 constructor
+    w_global_get(b, rt.g_regex_state); w_local_set(b, 3);
+    rx_load(b, 0, 44, 4);
+    w_local_get(b, 4); w_global_get(b, rt.g_regex_ctor); w_i32_eq(b);
     w_if(b, WT_VOID);
-        w_local_get(b, 9); w_local_get(b, 14); w_i64_store(b, 0);
-        rx_store(b, 9, 96, 4);
-        for i in 2 {
-            w_local_get(b, 9); w_local_get(b, 5); w_i32_load(b, 16 + 4*i); w_i32_store(b, 100 + 4*i);
-        }
-        rx_init(b, 9, 108, 0);
-        w_local_get(b, 15); w_i32_wrap_i64(b); w_i32_load(b, 32); w_local_set(b, 10);
-        rx_load(b, 3, 4, 11);
-        rx_add(b, 9, 16); w_i32_const(b, 0); w_i32_const(b, 80); w_memory_fill(b);
-        rx_add(b, 9, 8); w_local_get(b, 10);
-        w_i32_const(b, 10); rx_add(b, 11, 1); w_local_get(b, 11); w_i32_const(b, 9); w_i32_ge_u(b);
-        w_select(b); w_i32_const(b, 3); w_i32_shl(b); w_memory_copy(b);
-        w_local_get(b, 11); w_if(b, WT_VOID);
-            w_local_get(b, 9); w_local_get(b, 10); w_local_get(b, 11); w_i32_const(b, 3); w_i32_shl(b);
-            w_i32_add(b); w_i64_load(b, 0); w_i64_store(b, 88);
-        w_end(b);
+        w_local_get(b, 3); w_local_get(b, 1); w_i64_store(b, 0);
+        w_local_get(b, 3); w_local_get(b, 0); w_i32_load(b, 52); w_i32_store(b, 96);
+        w_local_get(b, 3); w_local_get(b, 2); w_i64_load(b, 16); w_i64_store(b, 100);
+        rx_init(b, 3, 108, 2);
+        rx_store(b, 3, 112, 2);
+        w_local_get(b, 3); w_local_get(b, 0); w_i32_load(b, 40); w_i32_store(b, 120);
     w_else(b);
-        w_local_get(b, 8); w_i32_eqz(b); w_if(b, WT_VOID); rx_init(b, 9, 108, 1); w_end(b);
+        w_local_get(b, 4); w_i32_eqz(b); w_if(b, WT_VOID); rx_init(b, 3, 108, 1); w_end(b);
+    w_end(b);
+    w_i32_const(b, 0);
+    wm_set_func_body(wm, rt.fn_rx_record, 2, 0, 0, b[..]);
+}
+
+// Slots 1 to 9 hold the first captures, 10 and 11 the match and the last capture.
+fn rx_materialize(b: u8[>..]&, rt: const RtPlan&) {
+    // 9 legacy state, 5 matcher state, 6 group, 7 number, 8 slot, 10 view, 13 pattern, 16 text
+    rx_peek(b, 9, 108, 2);
+    w_if(b, WT_VOID);
+        rx_init(b, 9, 108, 0);
+        rx_add(b, 9, 8); w_i32_const(b, 0); w_i32_const(b, 88); w_memory_fill(b);
+        rx_load(b, 9, 112, 5); rx_load(b, 9, 120, 13); rx_load(b, 9, 96, 10);
+        rx_load(b, 13, 8, 6); rx_const(b, 7, 0);
+        w_loop(b, WT_VOID);
+            w_local_get(b, 5); w_local_get(b, 6); w_i32_load(b, 20); w_i32_add(b); w_local_set(b, 8);
+            w_i64_const(b, 0); w_local_set(b, 16);
+            rx_peek(b, 8, 4, -1); w_i32_eqz(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 10); w_local_get(b, 8); w_i32_load(b, 0); w_local_get(b, 8); w_i32_load(b, 4);
+                w_call(b, rt.fn_rx_slice); w_local_set(b, 16);
+            w_end(b);
+            w_local_get(b, 7); w_i32_const(b, 10); w_i32_lt_u(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 9); w_local_get(b, 7); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_local_get(b, 16); w_i64_store(b, 8);
+            w_end(b);
+            w_local_get(b, 7); w_if(b, WT_VOID); w_local_get(b, 9); w_local_get(b, 16); w_i64_store(b, 88); w_end(b);
+            rx_step(b, 7, 1);
+            w_local_get(b, 6); w_local_get(b, 13); w_i32_load(b, 8); w_i32_eq(b);
+            w_if(b, WT_VOID); rx_load(b, 13, 12, 6); w_else(b); rx_load(b, 6, 52, 6); w_end(b);
+            w_local_get(b, 6); w_br_if(b, 0);
+        w_end(b);
     w_end(b);
 }
 
@@ -834,8 +938,9 @@ fn rx_legacy(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 1); w_global_get(b, rt.g_regex_ctor); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b); w_i64_ne(b);
         w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected RegExp constructor"); w_end(b);
         w_global_get(b, rt.g_regex_state); w_local_set(b, 9);
-        w_local_get(b, 9); w_i32_load(b, 108);
+        rx_peek(b, 9, 108, 1);
         w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "RegExp legacy state is invalid"); w_end(b);
+        rx_materialize(b, rt);
         rx_step(b, 0, -BI_REGEX_STAT);
         rx_eq(b, 0, 14); w_if(b, WT_VOID);
             w_bi_arg(b, 0); rx_string(b, wm, rt, m, 15);

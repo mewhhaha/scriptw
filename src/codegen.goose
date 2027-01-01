@@ -8256,6 +8256,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             if rt.g_tmp_ptr >= 0 {
                 w_local_get(b, js_loc_base + op.a); w_i32_wrap_i64(b); w_global_set(b, rt.g_tmp_ptr);
                 if rt.g_utf16_string >= 0 { w_i32_const(b, 0); w_global_set(b, rt.g_utf16_string); }
+                w_i32_const(b, 0); w_global_set(b, rt.g_rx_text);
             }
         } else if c == IR_SMAP_INIT {
             let base = js_loc_base + op.a;
@@ -9272,6 +9273,9 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.g_set_proto = wm_add_global_i32(wm, true, 0);
     rt.g_weak_set_proto = wm_add_global_i32(wm, true, 0);
     rt.g_regex_state = wm_add_global_i32(wm, true, 0);
+    rt.g_rx_text = wm_add_global_i32(wm, true, 0);
+    rt.g_rx_mode = wm_add_global_i32(wm, true, 0);
+    rt.g_rx_view = wm_add_global_i32(wm, true, 0);
     rt.g_regex_ctor = wm_add_global_i32(wm, true, 0);
     rt.g_regex_iter_proto = wm_add_global_i32(wm, true, 0);
     rt.g_regex_proto = wm_add_global_i32(wm, true, 0);
@@ -9595,6 +9599,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
         rt.fn_sb_finish = wm_reserve_func(wm, ty_i32_i64);
     }
     if json {
+        rt.json_keys = rt_align8(rt.data_end); rt.data_end = rt.json_keys + JSON_KEY_CACHE_BYTES;
         rt.json_shapes = rt_align8(rt.data_end);
         rt.data_end = rt.json_shapes + JSON_SHAPE_TOTAL;
         rt.json_scratch = rt_align8(rt.data_end);
@@ -9652,6 +9657,14 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_rx_first = wm_reserve_func(wm, ty_i32_i32_i32_i32);
     rt.fn_rx_run = wm_reserve_func(wm, ty_i32_i32_i32_i32);
     rt.fn_rx_member = wm_reserve_func(wm, rt.ty_i32_i32_i32);
+    let p_find: u8[3] = [WT_I32, WT_I64, WT_I32];
+    let ty_find = wm_add_type(wm, p_find[..], p_i32[..]);
+    rt.fn_rx_find = wm_reserve_func(wm, ty_find);
+    rt.fn_rx_step = wm_reserve_func(wm, wm_add_type(wm, p_find[..2], p_i32[..]));
+    rt.fn_rx_record = wm_reserve_func(wm, ty_find);
+    rt.fn_rx_byte = wm_reserve_func(wm, ty_i32_i32_i32_i32);
+    rt.fn_rx_expand = wm_reserve_func(wm, wm_add_type(wm, p_set[..4], p_i32[..]));
+    rt.fn_rx_replace = wm_reserve_func(wm, ty_i64_i64_i64_i64);
     rt.fn_rx_property = wm_reserve_func(wm, rt.ty_i32_i32_i32);
     rt.fn_regex_replace = wm_reserve_func(wm, rt.ty_builtin);
     rt.fn_repl_template = wm_reserve_func(wm, rt.ty_builtin);
@@ -10122,6 +10135,10 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
             emit_rx_members(wm, rt);
             emit_rx_first(wm, rt);
             emit_rx_run(wm, rt, m);
+            emit_rx_find(wm, rt);
+            emit_rx_step(wm, rt, m);
+            emit_rx_record(wm, rt);
+            emit_rx_replace(wm, rt, m);
         } else {
             cg_unused_services(wm, rt.fn_regex_escape, rt.fn_regex_dispatch);
             cg_unused_services(wm, rt.fn_rx_compile, rt.fn_rx_property);

@@ -664,6 +664,9 @@ fn gc_pin_region(b: u8[>..]&, rt: const RtPlan&, scratch: i64, entry: i64) {
     if rt.gc_idx > 0 { w_end(b); }
 }
 
+// A block of this size gets its index entries at once.
+const GC_WIDE_BLOCK: i64 = 4096;
+
 fn gc_index(b: u8[>..]&, rt: const RtPlan&) {
     w_global_get(b, rt.g_heap_ptr); w_local_tee(b, 3); w_global_set(b, rt.g_gc_end);
     // Use scratch space at the heap end until sweeping. Nothing allocates
@@ -693,6 +696,26 @@ fn gc_index(b: u8[>..]&, rt: const RtPlan&) {
         w_local_get(b, 0); w_local_get(b, GC_LIMIT); w_i32_ge_u(b); w_br_if(b, 1);
         w_local_get(b, 0); w_i32_load(b, 0); w_local_tee(b, 4);
         w_local_get(b, 0); w_local_get(b, 4); w_i32_const(b, -8); w_i32_and(b); w_i32_add(b); w_local_set(b, 1);
+        // Most of a heap with little live data is a few large free blocks.
+        // Their entries are all equal, and nothing behind them is needed soon.
+        w_local_get(b, 4); w_i32_const(b, GC_WIDE_BLOCK); w_i32_ge_u(b);
+        w_local_get(b, 2); w_local_get(b, 1); w_i32_lt_u(b); w_i32_and(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 1); w_local_get(b, 2); w_i32_sub(b); w_i32_const(b, 255); w_i32_add(b);
+            w_i32_const(b, 8); w_i32_shr_u(b); w_i32_const(b, 2); w_i32_shl(b); w_local_tee(b, 7);
+            w_i32_const(b, 6); w_i32_shl(b); w_local_get(b, 2); w_i32_add(b); w_local_set(b, 2);
+            w_local_get(b, 3); w_local_get(b, 0); w_i32_store(b, 0);
+            w_i32_const(b, 4); w_local_set(b, GC_BASE);
+            w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                w_local_get(b, GC_BASE); w_local_get(b, 7); w_i32_ge_u(b); w_br_if(b, 1);
+                w_local_get(b, 3); w_local_get(b, GC_BASE); w_i32_add(b); w_local_get(b, 3);
+                w_local_get(b, 7); w_local_get(b, GC_BASE); w_i32_sub(b); w_local_get(b, GC_BASE);
+                w_local_get(b, 7); w_local_get(b, GC_BASE); w_i32_sub(b); w_local_get(b, GC_BASE); w_i32_lt_u(b); w_select(b);
+                w_memory_copy(b);
+                w_local_get(b, GC_BASE); w_i32_const(b, 1); w_i32_shl(b); w_local_set(b, GC_BASE); w_br(b, 0);
+            w_end(b); w_end(b);
+            w_local_get(b, 3); w_local_get(b, 7); w_i32_add(b); w_local_set(b, 3);
+        w_end(b);
         w_block(b, WT_VOID); w_loop(b, WT_VOID);
             w_local_get(b, 2); w_local_get(b, 1); w_i32_ge_u(b); w_br_if(b, 1);
             w_local_get(b, 3); w_local_get(b, 0); w_i32_store(b, 0);
@@ -1254,10 +1277,11 @@ fn emit_gc(wm: WasmModule&, rt: const RtPlan&) {
     // A partial collection never satisfies a full collection request.
     w_global_get(b, rt.g_gc_floor); w_i32_const(b, 0); w_i32_ne(b); w_global_set(b, rt.g_gc_requested);
     w_i32_const(b, 0); w_global_set(b, rt.g_utf16_string);
+    w_i32_const(b, 0); w_global_set(b, rt.g_rx_text); w_i32_const(b, 0); w_global_set(b, rt.g_rx_view);
     // Clear weak descriptor and JSON key pointers before any allocation can be recycled.
     w_i32_const(b, rt.prop_cache); w_i32_const(b, 0); w_i32_const(b, PROP_CACHE_BYTES); w_memory_fill(b);
     if rt.fn_json_string >= 0 {
-        w_i32_const(b, MEM_JSON_KEYS); w_i32_const(b, 0); w_i32_const(b, JSON_KEY_CACHE_BYTES); w_memory_fill(b);
+        w_i32_const(b, rt.json_keys); w_i32_const(b, 0); w_i32_const(b, JSON_KEY_CACHE_BYTES); w_memory_fill(b);
     }
     if rt.rx_cache != 0 {
         w_i32_const(b, rt.rx_cache); w_i32_const(b, 0); w_i32_const(b, RX_CACHE_BYTES); w_memory_fill(b);

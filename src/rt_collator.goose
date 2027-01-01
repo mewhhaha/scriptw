@@ -229,6 +229,50 @@ fn emit_coll_key(wm: WasmModule&, rt: RtPlan&, m: Model&) {
 
 fn emit_coll_compare(wm: WasmModule&, rt: const RtPlan&) {
     var b: u8[>..] = [];
+    // ASCII letters weigh as much as their lower case, all other characters
+    // as much as their code. The first difference in case breaks a tie.
+    // 3 and 4 are positions, 5 ends the shorter text, 6 and 7 characters,
+    // 8 the difference in case.
+    w_block(b, WT_VOID);
+        w_local_get(b, 2); w_i32_const(b, COLL_NUMERIC | COLL_PUNCT); w_i32_and(b); w_br_if(b, 0);
+        for k in 2 { w_local_get(b, k); w_call(b, rt.fn_ascii); w_i32_eqz(b); w_br_if(b, 0); }
+        w_local_get(b, 0); w_local_set(b, 3); w_local_get(b, 1); w_local_set(b, 4); rx_const(b, 8, 0);
+        rx_load(b, 0, 0, 6); rx_load(b, 1, 0, 7);
+        w_local_get(b, 0); w_local_get(b, 6); w_local_get(b, 7); w_local_get(b, 6); w_local_get(b, 7); w_i32_lt_u(b); w_select(b);
+        w_i32_add(b); w_local_set(b, 5);
+        w_block(b, WT_VOID); w_loop(b, WT_VOID);
+            w_local_get(b, 3); w_local_get(b, 5); w_i32_ge_u(b); w_br_if(b, 1);
+            for k in 2 {
+                w_local_get(b, 3 + k); w_i32_load8_u(b, 8); w_local_tee(b, 6 + k);
+                // The general path ignores this character.
+                w_i32_eqz(b); w_br_if(b, 2);
+                rx_step(b, 3 + k, 1);
+            }
+            w_local_get(b, 6); w_local_get(b, 7); w_i32_eq(b); w_br_if(b, 0);
+            for k in 2 {
+                w_local_get(b, 6 + k); w_i32_const(b, 32);
+                w_local_get(b, 6 + k); w_i32_const(b, 65); w_i32_sub(b); w_i32_const(b, 26); w_i32_lt_u(b); w_i32_mul(b); w_i32_add(b);
+            }
+            w_local_get(b, 8); w_local_get(b, 7); w_local_get(b, 6); w_i32_sub(b); w_local_get(b, 8); w_select(b); w_local_set(b, 8);
+            w_local_set(b, 7); w_local_tee(b, 6); w_local_get(b, 7); w_i32_eq(b); w_br_if(b, 0);
+            w_i32_const(b, -1); w_i32_const(b, 1); w_local_get(b, 6); w_local_get(b, 7); w_i32_lt_u(b); w_select(b); w_return(b);
+        w_end(b); w_end(b);
+        rx_load(b, 0, 0, 6); rx_load(b, 1, 0, 7);
+        w_local_get(b, 6); w_local_get(b, 7); w_i32_ne(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 4); w_local_get(b, 3); w_local_get(b, 6); w_local_get(b, 7); w_i32_lt_u(b); w_select(b);
+            w_i32_load8_u(b, 8); w_i32_eqz(b); w_br_if(b, 1);
+            w_i32_const(b, -1); w_i32_const(b, 1); w_local_get(b, 6); w_local_get(b, 7); w_i32_lt_u(b); w_select(b); w_return(b);
+        w_end(b);
+        w_local_get(b, 2); w_i32_const(b, COLL_CASE); w_i32_and(b); w_i32_eqz(b); w_local_get(b, 8); w_i32_eqz(b); w_i32_or(b);
+        w_if(b, WT_VOID); w_i32_const(b, 0); w_return(b); w_end(b);
+        // A lower case letter has the larger code. It comes first unless the
+        // options say otherwise.
+        w_i32_const(b, 1); w_i32_const(b, -1);
+        w_local_get(b, 8); w_i32_const(b, 0); w_i32_gt_s(b);
+        w_local_get(b, 2); w_i32_const(b, COLL_UPPER); w_i32_and(b); w_i32_eqz(b); w_i32_eq(b);
+        w_select(b); w_return(b);
+    w_end(b);
     for k in 2 {
         w_local_get(b, k); w_local_get(b, 2); w_call(b, rt.fn_collator_key); w_local_set(b, k);
     }
@@ -241,5 +285,5 @@ fn emit_coll_compare(wm: WasmModule&, rt: const RtPlan&) {
         w_end(b);
         rx_step(b, 0, 4); rx_step(b, 1, 4); w_local_get(b, 3); w_br_if(b, 0);
     w_end(b);
-    w_i32_const(b, 0); wm_set_func_body(wm, rt.fn_collator_cmp, 2, 0, 0, b[..]);
+    w_i32_const(b, 0); wm_set_func_body(wm, rt.fn_collator_cmp, 6, 0, 0, b[..]);
 }

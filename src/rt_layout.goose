@@ -205,7 +205,7 @@ const PROP_SETTER: i64 = 20;
 const PROP_ARG_CELL: i64 = 20;
 // At 32 slots, append an open-addressed index after the ordered entries.
 // Two four-byte buckets per slot keep the load factor at or below 1/2.
-const PROP_INDEX_MIN: i64 = 32;
+const PROP_INDEX_MIN: i64 = 16;
 const PROP_ENTRY_SIZE: i64 = 24;
 // OF_RECORD points at a key snapshot via +24. Literals share static
 // snapshots. Parsed objects store theirs after the inline values in
@@ -251,11 +251,12 @@ const MEM_CLOCK_OUT: i64 = 16;      // u64 nanoseconds
 const MEM_NUM_BUF: i64 = 64;        // 128-byte dtoa/formatting scratch
 const MEM_TMP_BUF: i64 = 256;       // 256-byte general scratch
 const MEM_JSON_CURSOR: i64 = 512;   // 24-byte JSON.parse / JSON.rawJSON cursor
-const MEM_JSON_KEYS: i64 = 536;     // weak pointers to immutable JSON keys
+const MEM_JSON_TABLE: i64 = 536;    // size of the last dictionary in a JSON text
 const MEM_DATA_START: i64 = 1024;   // start of static string data
 
-// The weak key table occupies 128 bytes after the JSON cursor.
-const JSON_KEY_CACHE_BITS: i64 = 5;
+// Weak pointers to immutable JSON keys. Records with the same keys, or
+// tables indexed by the same names, then share their strings.
+const JSON_KEY_CACHE_BITS: i64 = 10;
 const JSON_KEY_CACHE_BYTES: i64 = 4 << JSON_KEY_CACHE_BITS;
 
 // Well-known symbol IDs.
@@ -1088,6 +1089,7 @@ root struct RtPlan {
     prop_cache: i64 = 0,
     rx_cache: i64 = 0,
     json_results: i64 = 0,
+    json_keys: i64 = 0,
     json_shapes: i64 = 0,
     json_scratch: i64 = 0,
     str_scratch: i64 = 0,
@@ -1248,6 +1250,9 @@ root struct RtPlan {
     g_set_proto: i64 = -1,
     g_weak_set_proto: i64 = -1,
     g_regex_state: i64 = -1,
+    g_rx_text: i64 = -1,  // string whose decoded view was made last, weak
+    g_rx_mode: i64 = -1,  // whether that view joins surrogate pairs
+    g_rx_view: i64 = -1,
     g_regex_ctor: i64 = -1,
     g_regex_iter_proto: i64 = -1,
     g_regex_proto: i64 = -1,
@@ -1555,6 +1560,12 @@ root struct RtPlan {
     fn_rx_first: i64 = -1,
     fn_rx_run: i64 = -1,
     fn_rx_member: i64 = -1,
+    fn_rx_find: i64 = -1,
+    fn_rx_step: i64 = -1,
+    fn_rx_record: i64 = -1,
+    fn_rx_byte: i64 = -1,
+    fn_rx_expand: i64 = -1,
+    fn_rx_replace: i64 = -1,
     fn_rx_property: i64 = -1,
     fn_regex_replace: i64 = -1,
     fn_repl_template: i64 = -1,
@@ -1806,6 +1817,8 @@ fn w_heap_rewind(b: u8[>..]&, rt: const RtPlan&) {
     }
     w_global_get(b, rt.g_utf16_string); w_global_get(b, rt.g_heap_ptr); w_i32_ge_u(b);
     w_if(b, WT_VOID); w_i32_const(b, 0); w_global_set(b, rt.g_utf16_string); w_end(b);
+    w_global_get(b, rt.g_rx_text); w_global_get(b, rt.g_heap_ptr); w_i32_ge_u(b);
+    w_if(b, WT_VOID); w_i32_const(b, 0); w_global_set(b, rt.g_rx_text); w_end(b);
 }
 
 // Maintain the 256-byte alloc-time block index for any constant block size <= 512.

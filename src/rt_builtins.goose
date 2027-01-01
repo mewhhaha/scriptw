@@ -1067,7 +1067,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     if rt.regex {
         w_def_ctor(b, wm, rt, m, 0, 2, "RegExp", BI_REGEX_CTOR, 2, rt.g_regex_proto);
         w_local_get(b, 2); w_global_set(b, rt.g_regex_ctor);
-        w_i32_const(b, 112); w_call(b, rt.fn_alloc); w_global_set(b, rt.g_regex_state);
+        w_i32_const(b, 128); w_call(b, rt.fn_alloc); w_global_set(b, rt.g_regex_state);
         w_local_get(b, 2); w_local_set(b, 1);
         let legacy: const u8[:][19] = ["input", "lastMatch", "$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8", "$9", "lastParen", "leftContext", "rightContext", "$_", "$&", "$+", "$`", "$'"];
         let aliases: i64[5] = [0,1,11,12,13];

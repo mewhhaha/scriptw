@@ -774,6 +774,54 @@ print(hits, keep.lastIndex, keep.exec("tea")[0], a.lastIndex, b.lastIndex);
         False,
     ),
     (
+        "json_dictionaries_with_many_keys",
+        r"""
+// Objects that follow a dictionary start with room for as many keys.
+const text = (n, from = 0) => "{" + Array.from({length:n}, (_, i) => `"visitor-${from+i}":${i}`).join() + "}";
+for (const sizes of [[7,8,9],[40,40,3],[15,16,17,18],[90,256,257,300,5]]) {
+    const all = JSON.parse("[" + sizes.map((n, i) => text(n, i)).join() + "]");
+    print(all.map(o => Object.keys(o).length + ":" + Object.keys(o).at(-1) + ":" + o["visitor-5"] + ":" + o.missing).join(" "));
+    for (const o of all) { delete o["visitor-3"]; o["visitor-3"] = "back"; o.extra = 1; }
+    print(all.map(o => JSON.stringify(o).length + Object.keys(o).at(-2)).join(" "));
+}
+const twice = JSON.parse(`[${text(30)},{${Array.from({length:60}, (_, i) => `"k${i%25}":${i}`)},"__proto__":[1],"7":7,"1":1}]`)[1];
+print(JSON.stringify(twice), Object.getPrototypeOf(twice) === Object.prototype);
+const nested = JSON.parse(`{"a":${text(20)},"b":{"c":${text(20)},"d":[${text(20)},{}]},"e":{}}`);
+print(Object.keys(nested.b.c).length, Object.keys(nested.b.d[1]).length, JSON.stringify(nested.e), "visitor-1" in nested.e);
+print(JSON.stringify(JSON.parse(text(20), (k, v) => k === "visitor-4" ? undefined : v)));
+try { JSON.parse("[" + text(40) + ',{"a":1,]'); } catch (e) { print(e.name); }
+print(Object.keys(JSON.parse(text(12))).length);
+        """,
+        False,
+    ),
+    (
+        "locale_compare_ascii_and_accents",
+        r"""
+const words = ["b","a","B","A","ab","a b","a-b","","Z","z","é","e","f","E","É","ä","10","9","2","résumé","resume","Resume","a\u0301","á","co-op","coop","\0a","a\0"];
+print(words.toSorted((x, y) => x.localeCompare(y)).map(w => JSON.stringify(w)).join(" "));
+print("a".localeCompare("B"), "a".localeCompare("A"), "A".localeCompare("a"), "x".localeCompare("x"), "a\u0301".localeCompare("á"));
+print("a".localeCompare("A", undefined, { sensitivity: "base" }), "10".localeCompare("9", undefined, { numeric: true }), "a".localeCompare());
+try { "a".localeCompare(Symbol()); } catch (e) { print(e.name); }
+        """,
+        False,
+    ),
+    (
+        "regexp_simple_patterns_search_and_replace",
+        r"""
+const agent = "Mozilla/5.0 (X11; Linux x86_64; rv:145.0) Gecko/20100101 Firefox/145.0";
+print(/bot|crawl|spider/i.test(agent), /(Firefox|Edg|Chrome|Version)\/(\d+)/.exec(agent).slice(), RegExp.$2, RegExp.leftContext.length);
+print("a&b<c>\"d\"".replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"})[c]));
+print("one two  three".replace(/\s+/g, "-"), "x1y22z".replace(/(\d)(\d)?/g, "<$1|$2|$&|$`|$'|$$|$3>"));
+print("aaa".replace(/a*?/g, "-"), "é🦆é".replace(/é/g, "e"), "🦆x".replace(/(?:)/gu, "."), "abc".replace(/(?<n>b)/, "[$<n>]"));
+const sticky = /a/gy; sticky.lastIndex = 1;
+print("baab".replace(sticky, "-"), sticky.lastIndex, /^[\w-]{4,40}$/.test("visitor-12"), /^[\w-]{4,40}$/.test("né-er"));
+const own = /b/g; own.exec = () => null;
+print("abc".replace(own, "-"));
+const g = /b/g; print("abcb".replace(g, () => { g.lastIndex = 9; return "x"; }), g.lastIndex, "Abc".replace(/B/i, "$&$&"));
+        """,
+        False,
+    ),
+    (
         "regexp_legacy_captures_and_compile",
         r"""
 const re = /(a)(b)?/;
