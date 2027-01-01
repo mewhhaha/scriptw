@@ -252,7 +252,7 @@ fn gen_enter_block(b: u8[>..]&, rt: const RtPlan&, pt: GenPoint, stack: i64) {
     for j in pt.depth { w_local_get(b, stack + j); }
 }
 
-fn gen_terminate(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, g: const GenPlan&, ir: const IrModule&, f: IrFunc, i: i64, base: i64, saves: GenSave[>..]&) {
+fn gen_terminate(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, g: const GenPlan&, ir: const IrModule&, f: IrFunc, i: i64, base: i64, depth_mark: i64, saves: GenSave[>..]&) {
     let pt = g.points[i];
     let op = ir.ops[f.ops_start + i];
     let c = op.code;
@@ -330,6 +330,7 @@ fn gen_terminate(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, g: const 
         let handler = ir.ops[f.ops_start + pt.handler];
         w_local_set(b, base + handler.a);
         w_local_get(b, GEN_SP); w_global_set(b, rt.g_arg_sp);
+        w_local_get(b, depth_mark); w_global_set(b, rt.g_trace_depth);
         w_i32_const(b, g.points[g.points[pt.handler].alternate].block_id); w_local_set(b, GEN_PC);
         w_br(b, loop_depth + 1);
         w_end(b);

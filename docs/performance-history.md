@@ -2,6 +2,38 @@
 
 These results, the older ones from [PR #57](https://github.com/mewhhaha/scriptw/pull/57), describe specific compiler revisions. Each section gives its own baseline and workload. Machine load and measurement methods vary across runs.
 
+## Conditions, `for...in` and function starts after `079c7b993`
+
+Instructions of a whole native run in millions, counted with Callgrind, as in the section below. Times are the median change over nine adjacent pairs of runs on a shared four-core Linux x64 machine. Both versions use `wtime-aot` from main with [wtime #180](https://github.com/mewhhaha/wtime/pull/180):
+
+| Program | Instructions | Time |
+|---|---:|---:|
+| `for...in` over objects | 5.8 → 2.3 | −65% |
+| B-tree | 11.1 → 8.6 | −27% |
+| `f.call(…)` | 13.7 → 11.5 | −22% |
+| Splitting texts | 8.4 → 7.1 | −18% |
+| Richards | 319.1 → 298.5 | −10% |
+| Sieve | 37.5 → 33.8 | −4% |
+| Hash table | 5.4 → 4.6 | −1% |
+| Fibonacci | 8.3 → 7.4 | level |
+| `toFixed` | 21.3 → 14.1 | |
+| `toUpperCase` | 10.8 → 9.4 | |
+
+Of 99 programs in the set, 45 take at least 5% fewer instructions. The largest loss is 2.7%.
+
+One React Router render takes 4,913,000 instructions instead of 10,605,000, and another React page 5,072,000 instead of 5,801,000. React collects its page with `push: c => (c !== null && (html += c), true)`. That copied the whole page for every piece, because only an append that was a statement of its own grew the text in place.
+
+As a worker in dd, the React Router page needs 4.6% less CPU per request (2,538 → 2,440 µs, 16 connections, median of four alternating pairs of runs). Rendering is only an eighth of that page. Routing, streams, storage and the server are the rest.
+
+- Expressions whose value nobody uses, such as `a && b()` as a statement, the parts of `a, b, c`, and both sides of `a ? b() : c()`, compile like `if` statements. Texts grow in place there as well.
+- `!0` and `!1` are constants.
+- A function no longer catches every exception only to correct the depth of calls. Whoever catches an exception restores it.
+- A loop saves only the variables that are read later before it may collect garbage. Until now it saved all of them, and therefore every function with a loop cleared all of its variables first.
+- `for...in` reads the names of a compact object from its layout. `o[k]` and `hasOwnProperty(k)` inside the loop use the place of the current name.
+- Method calls on texts, numbers, arrays, functions and regular expressions remember the method they found.
+- `o["name" + i] = x` with a name the program contains, and `push` methods that objects define themselves, use the same caches as `o.name = x`.
+- Small programs carry 1.5 KB more Wasm. The React page carries 106 KB less, 3.78 MB instead of 3.89.
+
 ## Methods, `switch`, typed arrays and sorting after `7b9de0ad1`
 
 Instructions of a whole native run in millions, counted with Callgrind, as in the section below. Times are the best of several rounds in µs on a shared four-core Linux x64 machine, next to Node 24 and to Node 24 with its optimizing compilers off. Both versions use `wtime-aot` v0.18.63:

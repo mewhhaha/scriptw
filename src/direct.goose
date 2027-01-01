@@ -16,7 +16,8 @@ fn direct_builtin(rt: const RtPlan&, name: const u8[:], argc: i64) -> i64 {
     if argc <= 2 && name == "slice" { return BI_ARR_SLICE; }
     if argc == 0 && name == "pop" { return BI_ARR_POP; }
     if argc == 0 && name == "shift" { return BI_ARR_SHIFT; }
-    if argc >= 1 && name == "call" && rt.fn_active_function < 0 && argc <= rt.call_adapters.len && rt.call_adapters[argc - 1] >= 0 { return BI_FN_CALL; }
+    if name == "call" && rt.fn_active_function < 0 && (argc == 2 && rt.fn_record_slot >= 0 || argc >= 1 && argc <= rt.call_adapters.len && rt.call_adapters[argc - 1] >= 0) { return BI_FN_CALL; }
+    if argc == 1 && name == "hasOwnProperty" && rt.fn_record_slot >= 0 { return BI_OBJ_PROTO_HAS_OWN; }
     return -1;
 }
 
@@ -27,7 +28,22 @@ fn w_direct(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, bi: i64, argc: i64, ptr: 
     w_local_get(b, ptr); w_i32_load(b, 36); w_i32_const(b, bi); w_i32_ne(b); w_br_if(b, 0);
     w_local_get(b, ptr); w_i32_load(b, 0); w_i32_const(b, OK_FN); w_i32_ne(b); w_br_if(b, 0);
     w_local_get(b, ptr); w_i32_load(b, 20); w_i32_const(b, OF_BOUND); w_i32_and(b); w_br_if(b, 0);
+    if bi == BI_OBJ_PROTO_HAS_OWN {
+        w_own_field(b, rt, 1, 2, scratch);
+        return;
+    }
     if bi == BI_FN_CALL {
+        if argc == 2 && rt.fn_record_slot >= 0 {
+            // hasOwnProperty.call(object, name)
+            w_block(b, WT_VOID);
+                w_has_tag_local(b, 1, TAG_FN); w_i32_eqz(b); w_br_if(b, 0);
+                w_local_get(b, 1); w_i32_wrap_i64(b); w_local_tee(b, scratch); w_i32_load(b, 36); w_i32_const(b, BI_OBJ_PROTO_HAS_OWN); w_i32_ne(b); w_br_if(b, 0);
+                w_local_get(b, scratch); w_i32_load(b, 0); w_i32_const(b, OK_FN); w_i32_ne(b); w_br_if(b, 0);
+                w_local_get(b, scratch); w_i32_load(b, 20); w_i32_const(b, OF_BOUND); w_i32_and(b); w_br_if(b, 0);
+                w_own_field(b, rt, 2, 3, scratch);
+            w_end(b);
+        }
+        if rt.call_adapters[argc - 1] < 0 { w_br(b, 0); return; }
         for i in argc + 1 { w_local_get(b, 1 + i); }
         w_return_call(b, rt.call_adapters[argc - 1]);
         return;
@@ -61,6 +77,24 @@ fn w_direct(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, bi: i64, argc: i64, ptr: 
     if bi == BI_ARR_INCLUDES { w_i64_const(b, JS_TRUE); w_i64_const(b, JS_FALSE); w_local_get(b, scratch); w_i32_const(b, 0); w_i32_ge_s(b); w_select(b); }
     else { w_local_get(b, scratch); w_f64_convert_i32_s(b); w_i64_reinterpret_f64(b); }
     w_return(b);
+}
+
+// Return whether a compact object has this field, or leave the block.
+fn w_own_field(b: u8[>..]&, rt: const RtPlan&, object: i64, name: i64, ptr: i64) {
+    w_has_tag_local(b, object, TAG_OBJ); w_i32_eqz(b); w_br_if(b, 0);
+    w_has_tag_local(b, name, TAG_STR); w_i32_eqz(b); w_br_if(b, 0);
+    w_local_get(b, object); w_i32_wrap_i64(b); w_local_tee(b, ptr); w_i32_load(b, 0); w_br_if(b, 0);
+    w_local_get(b, ptr); w_i32_load(b, 20); w_i32_const(b, OF_RECORD); w_i32_and(b); w_i32_eqz(b); w_br_if(b, 0);
+    if rt.g_enum_at >= 0 {
+        // Loops over the names of an object ask for the last one they got.
+        w_global_get(b, rt.g_enum_at); w_local_get(b, ptr); w_i32_load(b, 12); w_i32_const(b, 3); w_i32_shl(b); w_i32_lt_u(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, ptr); w_i32_load(b, 24); w_global_get(b, rt.g_enum_at); w_i32_add(b); w_i64_load(b, 8); w_local_get(b, name); w_i64_eq(b);
+            w_if(b, WT_VOID); w_i64_const(b, JS_TRUE); w_return(b); w_end(b);
+        w_end(b);
+    }
+    w_i64_const(b, JS_TRUE); w_i64_const(b, JS_FALSE);
+    w_local_get(b, ptr); w_local_get(b, name); w_call(b, rt.fn_record_slot); w_select(b); w_return(b);
 }
 
 // (array, value) -> index, -1 if it isn't there, -2 if only the builtin can tell.

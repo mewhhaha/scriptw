@@ -304,6 +304,52 @@ const READ_GET: i64 = 0;
 const READ_INLINE: i64 = 1;
 const READ_HAS: i64 = 2;
 
+// Give `id` a small body without a frame that answers what the read cache
+// knows, and return the function for all other reads with these parameters.
+fn split_read(wm: WasmModule&, rt: const RtPlan&, id: i64, params: i64, mode: i64) -> i64 {
+    let miss = wm_reserve_func(wm, wm.func_types[id - wm.imports.len]);
+    let ptr = params;
+    let entry = params + 1;
+    let slot = params + 2;
+    let layout = params + 3;
+    let special = PDF_ACCESSOR | PDF_DELETED | PDF_ARGUMENTS | PDF_CALLER | PDF_LAZY | PDF_MAPPED;
+    var b: u8[>..] = [];
+    w_block(b, WT_VOID);
+        w_is_objlike_local(b, 0); w_i32_eqz(b); w_br_if(b, 0);
+        w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, ptr); w_i32_load(b, 0); w_local_tee(b, entry); w_i32_const(b, 32); w_i32_ge_u(b); w_br_if(b, 0);
+        w_i32_const(b, NAMED_KINDS); w_local_get(b, entry); w_i32_shr_u(b); w_i32_const(b, 1); w_i32_and(b); w_i32_eqz(b); w_br_if(b, 0);
+        w_read_slot(b, rt, ptr, layout, slot);
+        w_local_get(b, slot); w_i64_load(b, 0); w_local_get(b, layout); w_i64_ne(b); w_br_if(b, 0);
+        w_local_get(b, slot); w_i64_load(b, 8); w_local_get(b, ptr); w_i64_load32_u(b, 4); w_local_get(b, 1); w_i64_const(b, 32); w_i64_shl(b); w_i64_or(b); w_i64_ne(b); w_br_if(b, 0);
+        w_local_get(b, slot); w_i32_load(b, 16); w_i32_const(b, rt.shape_state); w_i32_load(b, 4); w_i32_ne(b); w_br_if(b, 0);
+        w_local_get(b, slot); w_i32_load(b, 24); w_local_set(b, entry);
+        w_local_get(b, slot); w_i32_load(b, 20);
+        w_if(b, WT_VOID);
+            if mode == READ_INLINE {
+                w_local_get(b, layout); w_i32_wrap_i64(b); w_i32_const(b, OF_RECORD); w_i32_eq(b);
+                w_if(b, WT_VOID);
+                    w_local_get(b, 2); w_local_get(b, layout); w_i64_store(b, 0);
+                    w_local_get(b, 2); w_local_get(b, entry); w_i32_store(b, 8);
+                w_end(b);
+            }
+            w_local_get(b, ptr); w_local_get(b, entry); w_i32_add(b); w_i64_load(b, 0);
+            if rt.fn_text_slot >= 0 { w_local_tee(b, layout); w_marked_text(b); w_br_if(b, 1); w_local_get(b, layout); }
+            w_return(b);
+        w_end(b);
+        w_local_get(b, entry); w_i32_eqz(b); w_if(b, WT_VOID); w_i64_const(b, JS_UNDEF); w_return(b); w_end(b);
+        w_local_get(b, entry); w_i32_load(b, PROP_FLAGS); w_i32_const(b, special); w_i32_and(b); w_local_tee(b, slot);
+        w_if(b, WT_VOID);
+            w_local_get(b, slot); w_i32_const(b, PDF_ACCESSOR); w_i32_ne(b); w_br_if(b, 1);
+            w_local_get(b, entry); w_i64_load(b, 8); w_local_get(b, 0); w_return_call(b, rt.fn_getter_call);
+        w_end(b);
+        w_local_get(b, entry); w_i64_load(b, 8); w_return(b);
+    w_end(b);
+    for i in params { w_local_get(b, i); }
+    w_return_call(b, miss);
+    wm_set_func_body(wm, id, 3, 1, 0, b[..]);
+    return miss;
+}
+
 fn w_read_cache(b: u8[>..]&, rt: const RtPlan&, ptr: i64, entry: i64, slot: i64, layout: i64, mode: i64) {
     let inline = mode == READ_INLINE;
     let has = mode == READ_HAS;
@@ -321,8 +367,8 @@ fn w_read_cache(b: u8[>..]&, rt: const RtPlan&, ptr: i64, entry: i64, slot: i64,
         w_end(b);
         w_read_slot(b, rt, ptr, layout, slot);
         w_local_get(b, slot); w_i64_load(b, 0); w_local_get(b, layout); w_i64_eq(b);
-        w_local_get(b, slot); w_i32_load(b, 8); w_local_get(b, ptr); w_i32_load(b, 4); w_i32_eq(b); w_i32_and(b);
-        w_local_get(b, slot); w_i32_load(b, 12); w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_eq(b); w_i32_and(b);
+        // The prototype and the name.
+        w_local_get(b, slot); w_i64_load(b, 8); w_local_get(b, ptr); w_i64_load32_u(b, 4); w_local_get(b, 1); w_i64_const(b, 32); w_i64_shl(b); w_i64_or(b); w_i64_eq(b); w_i32_and(b);
         w_local_get(b, slot); w_i32_load(b, 16); w_i32_const(b, rt.shape_state); w_i32_load(b, 4); w_i32_eq(b); w_i32_and(b);
         w_if(b, WT_VOID);
             w_local_get(b, slot); w_i32_load(b, 24); w_local_set(b, entry);
@@ -429,6 +475,28 @@ fn w_set_through(b: u8[>..]&, rt: const RtPlan&, site: i64) {
     w_end(b);
     w_local_get(b, 4); w_local_get(b, 7); w_i32_add(b); w_local_get(b, 2); w_i64_store(b, 0);
     w_local_get(b, 2); w_return(b);
+}
+
+// (object, key, value, strict): a write of a name that the program contains
+// uses the same table as writes with a fixed name. Others go on.
+fn w_set_named(b: u8[>..]&, rt: RtPlan&) {
+    if rt.fn_set_cached < 0 || rt.ic_base <= 0 { return; }
+    let site = rt.ic_base + rt.ic_next * IC_ENTRY_SIZE;
+    rt.ic_next += 2;
+    w_block(b, WT_VOID);
+        w_has_tag_local(b, 1, TAG_STR); w_i32_eqz(b); w_br_if(b, 0);
+        w_has_tag_local(b, 0, TAG_OBJ); w_i32_eqz(b); w_br_if(b, 0);
+        w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 4); w_i32_load(b, 20); w_i32_const(b, OF_RECORD); w_i32_ne(b); w_br_if(b, 0);
+        w_local_get(b, 1); w_i32_wrap_i64(b); w_local_tee(b, 5); w_i32_const(b, rt.data_end); w_i32_ge_u(b); w_br_if(b, 0);
+        w_local_get(b, 5); w_i32_load8_u(b, 8); w_i32_const(b, '0'); w_i32_sub(b); w_i32_const(b, 10); w_i32_lt_u(b); w_br_if(b, 0);
+        w_block(b, WT_VOID);
+            w_local_get(b, 4); w_i32_load(b, 24); w_local_set(b, 7);
+            w_set_slot(b, rt, 7); w_local_tee(b, 5); w_i32_load(b, 24);
+            w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_ne(b); w_br_if(b, 0);
+            w_set_through(b, rt, -1);
+        w_end(b);
+        w_local_get(b, 0); w_local_get(b, 1); w_local_get(b, 2); w_i32_const(b, site); w_local_get(b, 3); w_i32_or(b); w_return_call(b, rt.fn_set_miss);
+    w_end(b);
 }
 
 // Push the shared entry for a write of the name in local 1 to an object with
@@ -546,16 +614,28 @@ fn emit_method_cache(wm: WasmModule&, rt: const RtPlan&) {
     // 3 object, 4 entry, 5 shape
     let special = PDF_ACCESSOR | PDF_DELETED | PDF_ARGUMENTS | PDF_CALLER | PDF_LAZY | PDF_MAPPED;
     w_block(b, WT_VOID);
+    w_block(b, WT_VOID);
         w_has_tag_local(b, 0, TAG_OBJ); w_i32_eqz(b); w_br_if(b, 0);
         w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 3); w_i64_load(b, 20);
-        w_local_get(b, 2); w_i64_load(b, 0); w_i64_const(b, OF_RECORD); w_i64_or(b); w_i64_ne(b); w_br_if(b, 0);
+        w_local_get(b, 2); w_i64_load(b, 0); w_i64_const(b, OF_RECORD); w_i64_or(b); w_i64_ne(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 3); w_i32_load(b, 20); w_i32_const(b, OF_RECORD); w_i32_and(b); w_br_if(b, 2);
+            w_br(b, 1);
+        w_end(b);
         w_local_get(b, 3); w_i32_load(b, 4); w_local_get(b, 2); w_i32_load(b, 16); w_i32_ne(b);
-        w_local_get(b, 2); w_i32_load(b, 20); w_i32_const(b, rt.shape_state); w_i32_load(b, 4); w_i32_ne(b); w_i32_or(b); w_br_if(b, 0);
+        w_local_get(b, 2); w_i32_load(b, 20); w_i32_const(b, rt.shape_state); w_i32_load(b, 4); w_i32_ne(b); w_i32_or(b); w_br_if(b, 1);
+        w_local_get(b, 2); w_i32_load(b, 8); w_local_tee(b, 4); w_i32_load(b, PROP_FLAGS); w_i32_const(b, special); w_i32_and(b); w_br_if(b, 1);
+        w_local_get(b, 4); w_i64_load(b, 8); w_return(b);
+    w_end(b);
+        w_builtin_layout(b, rt, 3, 5);
+        w_local_get(b, 2); w_i64_load(b, 0); w_local_get(b, 5); w_i64_ne(b); w_br_if(b, 0);
+        w_local_get(b, 2); w_i64_load(b, 16);
+        w_local_get(b, 3); w_i64_extend_i32_u(b); w_i32_const(b, rt.shape_state); w_i64_load32_u(b, 4); w_i64_const(b, 32); w_i64_shl(b); w_i64_or(b); w_i64_ne(b); w_br_if(b, 0);
         w_local_get(b, 2); w_i32_load(b, 8); w_local_tee(b, 4); w_i32_load(b, PROP_FLAGS); w_i32_const(b, special); w_i32_and(b); w_br_if(b, 0);
         w_local_get(b, 4); w_i64_load(b, 8); w_return(b);
     w_end(b);
     w_local_get(b, 0); w_local_get(b, 1); w_local_get(b, 2); w_return_call(b, rt.fn_method_miss);
-    wm_set_func_body(wm, rt.fn_method_get, 2, 0, 0, b[..]);
+    wm_set_func_body(wm, rt.fn_method_get, 2, 1, 0, b[..]);
 
     // A site that has seen several shapes keeps its entry, and uses the read
     // cache for the others. It counts at 12 how often the entry was replaced.
@@ -577,9 +657,64 @@ fn emit_method_cache(wm: WasmModule&, rt: const RtPlan&) {
         w_local_get(b, 2); w_local_get(b, 2); w_i32_load(b, 12); w_i32_const(b, 1); w_i32_add(b); w_i32_store(b, 12);
         w_local_get(b, 4); w_i64_load(b, 8); w_return(b);
     w_end(b);
+    w_block(b, WT_VOID);
+        w_local_get(b, 2); w_i32_load(b, 12); w_i32_const(b, METHOD_SHAPES); w_i32_ge_u(b); w_br_if(b, 0);
+        w_local_get(b, 2); w_local_get(b, 2); w_i32_load(b, 12); w_i32_const(b, 1); w_i32_add(b); w_i32_store(b, 12);
+        w_builtin_layout(b, rt, 3, 6);
+        w_has_tag_local(b, 0, TAG_STR); w_is_num_local(b, 0); w_i32_or(b);
+        w_if(b, WT_VOID);
+            // The prototype holds a text or number itself, so chain_lookup refuses it.
+            w_local_get(b, 3); w_local_get(b, 1); w_call(b, rt.fn_prop_find_own); w_local_tee(b, 4); w_i32_eqz(b); w_br_if(b, 1);
+        w_else(b);
+            // This may build the table of a function.
+            w_local_get(b, 0); w_i32_wrap_i64(b); w_local_get(b, 1); w_call(b, rt.fn_prop_find_own); w_local_set(b, 4);
+            w_block(b, WT_VOID); w_builtin_layout(b, rt, 3, 6); w_end(b);
+            w_local_get(b, 6); w_i64_const(b, TAG_OBJ | RX_FRESH); w_i64_eq(b); w_local_get(b, 4); w_i32_const(b, 0); w_i32_ne(b); w_i32_and(b); w_br_if(b, 1);
+        w_end(b);
+        w_local_get(b, 4); w_i32_eqz(b);
+        w_if(b, WT_VOID); w_local_get(b, 3); w_local_get(b, 1); w_call(b, rt.fn_chain_lookup); w_local_set(b, 4); w_end(b);
+        w_local_get(b, 4);
+        w_i32_const(b, 1); w_i32_le_u(b); w_br_if(b, 0);
+        w_local_get(b, 4); w_i32_load(b, PROP_FLAGS); w_i32_const(b, special); w_i32_and(b); w_br_if(b, 0);
+        w_local_get(b, 2); w_local_get(b, 6); w_i64_store(b, 0);
+        w_local_get(b, 2); w_local_get(b, 4); w_i32_store(b, 8);
+        w_local_get(b, 2); w_local_get(b, 3); w_i32_store(b, 16);
+        w_local_get(b, 2); w_i32_const(b, rt.shape_state); w_i32_load(b, 4); w_i32_store(b, 20);
+        w_local_get(b, 4); w_i64_load(b, 8); w_return(b);
+    w_end(b);
     w_local_get(b, 0); w_local_get(b, 1); w_local_get(b, 2); w_i32_const(b, 24); w_i32_add(b);
     w_return_call(b, rt.fn_cached_get);
-    wm_set_func_body(wm, rt.fn_method_miss, 3, 0, 0, b[..]);
+    wm_set_func_body(wm, rt.fn_method_miss, 3, 1, 0, b[..]);
+}
+
+const RX_FRESH: i64 = 1 << 32 | 2; // no table starts at address 2
+
+// For a receiver in local 0 that isn't a compact object: its first prototype,
+// and a word for its own properties that no compact object has. Leave the
+// block for everything else. Tables only grow.
+fn w_builtin_layout(b: u8[>..]&, rt: const RtPlan&, proto: i64, layout: i64) {
+    w_global_get(b, rt.g_str_proto); w_local_set(b, proto);
+    w_has_tag_local(b, 0, TAG_STR); w_i32_eqz(b);
+    w_if(b, WT_VOID); w_global_get(b, rt.g_num_proto); w_local_set(b, proto); w_end(b);
+    w_has_tag_local(b, 0, TAG_STR); w_is_num_local(b, 0); w_i32_or(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, proto); w_i64_load(b, 8); w_i64_const(b, TAG_STR); w_i64_or(b); w_local_set(b, layout);
+    w_else(b);
+        w_is_objlike_local(b, 0); w_i32_eqz(b); w_br_if(b, 1);
+        w_local_get(b, 0); w_i32_wrap_i64(b); w_local_set(b, proto);
+        w_named_kind(b, proto); w_i32_eqz(b); w_br_if(b, 1);
+        w_local_get(b, proto); w_i32_load(b, 20); w_i32_const(b, OF_RECORD); w_i32_and(b); w_br_if(b, 1);
+        // A function that has not built its table yet also looks empty.
+        w_local_get(b, proto); w_i64_load(b, 8);
+        w_local_get(b, proto); w_i64_load32_u(b, 20); w_i64_const(b, LAZY_FN_BIT); w_i64_shr_u(b); w_i64_const(b, 1); w_i64_and(b); w_i64_or(b);
+        w_i64_const(b, TAG_OBJ); w_i64_or(b); w_local_set(b, layout);
+        // Every evaluation of a literal makes a RegExp with a table of its
+        // own. Until something is added it holds "lastIndex" alone.
+        w_local_get(b, proto); w_i64_load32_u(b, 0); w_local_get(b, proto); w_i64_load32_u(b, 12); w_i64_const(b, 32); w_i64_shl(b); w_i64_or(b);
+        w_i64_const(b, OK_REGEXP | 1 << 32); w_i64_eq(b);
+        w_if(b, WT_VOID); w_i64_const(b, TAG_OBJ | RX_FRESH); w_local_set(b, layout); w_end(b);
+        w_local_get(b, proto); w_i32_load(b, 4); w_local_set(b, proto);
+    w_end(b);
 }
 
 // Fields whose text grows in place. The field holds the mark STR_OWNED while
