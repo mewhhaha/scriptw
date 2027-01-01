@@ -11378,6 +11378,26 @@ print(sum, keep.length);
 """,
         False,
     ),
+    (
+        "gc_regexp_property_tables",
+        """// A pattern that is kept still knows its Unicode properties after the memory
+// around it has been used again.
+const kept = [];
+for (const [source, flags] of [["\\\\p{L}", "u"], ["[\\\\p{Lu}\\\\d]", "u"], ["\\\\P{L}", "u"], ["[\\\\p{L}--[a-z]]", "v"], ["[\\\\p{L}&&[é]]", "v"], ["\\\\p{Script=Greek}+", "u"]]) kept.push(new RegExp(source, flags));
+const text = ["é", "ſ", "Ω", "a", "7", "\\u{10400}"];
+const first = kept.map(r => text.map(c => +r.test(c)).join("")).join(" ");
+let sum = 0;
+for (let i = 0; i < 300; i++) {
+  const rows = [];
+  for (let k = 0; k < 500; k++) rows.push({ k, s: "row" + k, pair: [k, i, -1, 7] });
+  for (const row of rows) sum += row.pair[0];
+  if (i % 20 === 0) for (const r of [/\\p{Ll}/u, /\\p{N}/u]) sum += +r.test("x1");
+}
+const last = kept.map(r => text.map(c => +r.test(c)).join("")).join(" ");
+print(first, last === first, sum);
+""",
+        False,
+    ),
 ]
 
 
