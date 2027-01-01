@@ -9,6 +9,7 @@ import rt_function;
 import rt_core;
 import rt_bigint;
 import invoke;
+import forin;
 
 // Prototype links only retain a raw pointer. A callable proxy gets its
 // function tag from the target, including after revocation.
@@ -3334,14 +3335,14 @@ fn emit_cached_get(wm: WasmModule&, rt: const RtPlan&) {
         w_local_get(b, 5); w_i64_load(b, 8); w_return(b);
     w_end(b);
     w_local_get(b, 0); w_local_get(b, 1); w_return_call(b, rt.fn_prop_get);
-    wm_set_func_body(wm, rt.fn_cached_get, 3, if fast { 1 } else { 0 }, 0, b[..]);
+    wm_set_func_body(wm, if fast { split_read(wm, rt, rt.fn_cached_get, 3, READ_GET) } else { rt.fn_cached_get }, 3, if fast { 1 } else { 0 }, 0, b[..]);
 
     if rt.fn_named_get >= 0 {
         // params: 0=receiver, 1=static name; locals as in w_read_cache
         b.clear();
         w_read_cache(b, rt, 2, 3, 4, 5, READ_GET);
         w_local_get(b, 0); w_local_get(b, 1); w_local_get(b, 0); w_return_call(b, rt.fn_get_receiver);
-        wm_set_func_body(wm, rt.fn_named_get, 3, 1, 0, b[..]);
+        wm_set_func_body(wm, split_read(wm, rt, rt.fn_named_get, 2, READ_GET), 3, 1, 0, b[..]);
     }
     if rt.fn_ic_get >= 0 {
         // Monomorphic inline cache miss handler. Populates +0 (expected flags|shape)
@@ -3372,7 +3373,7 @@ fn emit_cached_get(wm: WasmModule&, rt: const RtPlan&) {
         }
         w_local_get(b, 0); w_local_get(b, 1); w_local_get(b, 2); w_i32_const(b, 12); w_i32_add(b);
         w_return_call(b, rt.fn_cached_get);
-        wm_set_func_body(wm, rt.fn_ic_get, 3, if fast { 1 } else { 0 }, 0, b[..]);
+        wm_set_func_body(wm, if fast { split_read(wm, rt, rt.fn_ic_get, 3, READ_INLINE) } else { rt.fn_ic_get }, 3, if fast { 1 } else { 0 }, 0, b[..]);
     }
 }
 
@@ -3585,6 +3586,7 @@ fn cg_index_writer(wm: WasmModule&, rt: RtPlan&) -> i64 {
         w_dense_store(b, 0, 1, 2, 4, 5, 10);
         w_local_get(b, 2); w_return(b);
     w_end(b);
+    w_set_named(b, rt);
     w_block(b, WT_VOID);
         w_dense_push_guard(b, rt, 0, 4);
         w_local_get(b, 1); w_f64_reinterpret_i64(b); w_local_get(b, 4); w_i32_load(b, 24); w_local_tee(b, 5); w_f64_convert_i32_u(b); w_f64_ne(b); w_br_if(b, 0);
@@ -4990,13 +4992,14 @@ fn emit_rt_enumeration(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 0); w_i64_const(b, JS_NULL); w_i64_eq(b);
         w_local_get(b, 0); w_i64_const(b, JS_UNDEF); w_i64_eq(b); w_i32_or(b);
         w_if(b, WT_VOID); w_i64_const(b, 0); w_return(b); w_end(b);
-        w_i32_const(b, 40); w_call(b, rt.fn_alloc); w_local_set(b, 1);
+        w_i32_const(b, ENUM_STATE_BYTES); w_call(b, rt.fn_alloc); w_local_set(b, 1);
+        w_enum_layout(b, rt, 0, 1, 2, 3);
         w_local_get(b, 1); w_is_objlike_local(b, 0);
         w_if(b, WT_I64); w_local_get(b, 0);
         w_else(b); w_builtin_one(b, rt, BI_OBJ_CTOR, 0, 2); w_end(b);
         w_i64_store(b, 0);
         w_local_get(b, 1); w_i64_extend_i32_u(b);
-        wm_set_func_body(wm, rt.fn_enum_begin, 2, 0, 0, b[..]);
+        wm_set_func_body(wm, rt.fn_enum_begin, 3, 0, 0, b[..]);
     }
     {
         var b: u8[>..] = [];
@@ -5007,6 +5010,7 @@ fn emit_rt_enumeration(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         // 5 current object, 6 keys, 7 key
         w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 1); w_i32_eqz(b);
         w_if(b, WT_VOID); w_i64_const(b, JS_UNDEF); w_return(b); w_end(b);
+        w_enum_leave(b, rt);
         w_local_get(b, 1); w_i32_load(b, 20); w_local_set(b, 2);
         w_block(b, WT_VOID); w_loop(b, WT_VOID);
             w_local_get(b, 1); w_i64_load(b, 0); w_local_tee(b, 5); w_i64_const(b, JS_NULL); w_i64_eq(b); w_br_if(b, 1);
@@ -5701,12 +5705,24 @@ fn emit_rt_call(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_tee(b, 1); w_i32_load(b, PROP_FLAGS); w_i32_const(b, PDF_ACCESSOR | PDF_DELETED); w_i32_and(b); w_br_if(b, 0);
             w_local_get(b, 1); w_i64_load(b, 8); w_return(b);
         w_end(b);
+        if rt.push_site != 0 {
+            w_block(b, WT_VOID);
+                w_has_tag_local(b, 0, TAG_OBJ); w_i32_eqz(b); w_br_if(b, 0);
+                w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 1); w_i64_load(b, 20);
+                w_i32_const(b, rt.push_site); w_i64_load(b, 0); w_i64_const(b, OF_RECORD); w_i64_or(b); w_i64_ne(b); w_br_if(b, 0);
+                w_local_get(b, 1); w_i32_const(b, rt.push_site); w_i32_load(b, 8); w_i32_add(b); w_i64_load(b, 0); w_local_tee(b, 2);
+                // A field whose text grows in place needs the whole read.
+                w_has_tag_local(b, 2, TAG_FN); w_i32_eqz(b); w_br_if(b, 0);
+                w_return(b);
+            w_end(b);
+        }
         // An accessor can retain the array before the argument exists.
         if rt.fn_batch_publish >= 0 { w_local_get(b, 0); w_call(b, rt.fn_batch_publish); }
         w_cancel_batch(b, rt);
         w_local_get(b, 0); w_push_static_str(b, wm, rt, m, "push");
-        w_return_call(b, if rt.fn_named_get >= 0 { rt.fn_named_get } else { rt.fn_prop_get });
-        wm_set_func_body(wm, rt.fn_get_push, 1, 0, 0, b[..]);
+        if rt.push_site != 0 { w_i32_const(b, rt.push_site); w_return_call(b, rt.fn_ic_get); }
+        else { w_return_call(b, if rt.fn_named_get >= 0 { rt.fn_named_get } else { rt.fn_prop_get }); }
+        wm_set_func_body(wm, rt.fn_get_push, 1, 1, 0, b[..]);
         b.clear();
     }
     // params: 0=callee, 1=this_val, 2=argv, 3=argc, 4=new_target

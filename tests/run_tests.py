@@ -718,6 +718,148 @@ Object.defineProperty(RegExp,Symbol.species,{get(){ L("species"); return RegExp 
         True,
     ),
     (
+        "names_of_a_loop",
+        r"""
+        function f(o){let n="";for(const k in o){ if(o.hasOwnProperty(k)) n+=k+o[k]+",";}return n}
+        print(f({a:1,b:2}));
+        const H=Object.prototype.hasOwnProperty;
+        function g(o,d){let n="";for(const k in o){ n+=H.call(o,k)+k+o[k]+",";if(d)d(o,k)}return n}
+        print(g({a:1,b:"x",3:4}),g({z:1,1:2}),g(Object.create({q:1,r:2},{m:{value:3,enumerable:true},n:{value:3}})));
+        print(g({a:1,b:2,c:3},(o,k)=>{if(k=="a"){delete o.b;o.n=3}}));
+        print(g({a:1,b:2,c:3},(o,k)=>{o.n=3}));
+        print(g({a:1,b:2,c:3},(o,k)=>{o.c="t"+k}));
+        print(g([1,2]),g("ab"),g(null),g(5),g({}),g(Object.create(null)));
+        print(g(Object.assign(Object.create(null),{a:1,b:2})));
+        class A{#p=1;x=2;y=3;m(){}} class B extends A{z=4;get w(){return 1}}
+        print(g(new A),g(new B),g(Object.freeze({a:1,b:2})));
+        function h(o,p){let r="";for(var k in o){let t=k;k="b";r+=o[k]+p[t]+o[t];for(const k in p)r+=p[k]+(o[k]||"");if(t=="c")break}r+=o[k];return r}
+        print(h({a:1,b:2,c:3},{c:5,d:6}));
+        let r="";const o={a:1,b:2,c:{x:1,y:2}};for(const k in o)for(const j in o[k])r+=k+j+o[k][j];print(r);
+        Object.prototype.ee=9;print(g({a:1,b:2}));delete Object.prototype.ee;print(g({a:1,b:2}));
+        let t={a:"x",b:"y"};for(const k in t){t[k]+="1";for(let i=0;i<40;i++)t[k]+=i;print(k,t[k].length,t[k].slice(-3))}
+        function cp(o){const r={};for(const k in o)if(H.call(o,k))r[k]=o[k];return r}
+        for(let i=0;i<4;i++)print(JSON.stringify([cp({a:i,b:2}),cp({b:1,a:2,"7":3}),cp(Object.freeze({z:1})),cp([4,5]),cp("hi"),cp(Object.assign(()=>1,{q:1}))]));
+        "use strict";const K=["a","length","toString","5","","__proto__x","b"];
+        for(const mk of [()=>({}),()=>({a:0}),()=>Object.create({set b(v){this.hidden=v},get a(){return 9}}),()=>[],()=>new A])for(let i=0;i<3;i++){const o=mk();for(const k of K)try{o[k]=k+i}catch(e){print(e.name)}print(Object.keys(o).join(),K.map(k=>String(o[k])).join("|"))}
+        let live="";{const big={};for(let i=0;i<30;i++)big["n"+i]=i;for(const k in big){let junk=[];for(let j=0;j<3000;j++)junk.push({j,k});live+=k+big[k]+junk.length%7}}print(live);
+        for(const k in {a:1,b:2}){const o={c:3,d:4};for(const j in o){if(j==="c")continue;print(k,j,o[j],o[k])}}
+        """,
+        True,
+    ),
+    (
+        "methods_of_other_receivers",
+        r"""
+        function f(e,u){return e.push(u)}
+        class S{constructor(){this.t=""}push(u){this.t+=u;return this.t.length}}
+        const own={t:"",push(u){this.t+=u;return this===own}};const s=new S;const a=[1];const bound={push:own.push.bind(own)};const two={push(a,b){return [a,b,arguments.length].join()}};
+        for(let i=0;i<5;i++)print(f(own,i),f(s,i),f(a,i),f(bound,i),f(two,i));own.push=u=>"n"+u;print(f(own,7),own.t,s.t,a.join());
+        const p=new Proxy([],{set(t,k,v){print("set",k);t[k]=v;return true}});print(f(p,1));
+        try{f({},1)}catch(e){print(e.name)}try{f({push:3},1)}catch(e){print(e.name)}
+        const has=Object.prototype.hasOwnProperty;for(const o of [{a:1},[1],"a",()=>1,Object.freeze({a:1}),new Proxy({a:1},{}),Object.create({a:1})])print(has.call(o,"a"),has.call(o,"length"),has.call(o,0),has.call(o,Symbol.iterator),o.hasOwnProperty("name"));
+        try{has.call(null,"a")}catch(e){print(e.name)}{const o={hasOwnProperty(k){return "mine "+k},a:1};print(o.hasOwnProperty("a"),has.call(o,"a"),has.bind(o)("a"))}
+        """,
+        True,
+    ),
+    (
+        # Whoever catches an error restores the depth of calls.
+        "depth_after_caught_errors",
+        r"""
+function bad(n){ if(n>0) return bad(n-1)+1; throw new Error("x"+n) }
+const out=[];
+const count=(name,f)=>{ for(let i=0;i<1500;i++) f(i); out.push(name) };
+count("try",()=>{try{bad(3)}catch(e){}});
+count("finally",()=>{try{try{bad(3)}finally{1}}catch{}});
+count("promise",()=>{new Promise(()=>bad(3)).catch(()=>{})});
+count("then",()=>{Promise.resolve().then(()=>bad(2)).catch(()=>{})});
+count("async",()=>{(async()=>{bad(2)})().catch(()=>{})});
+count("gen",()=>{function*g(){bad(2)};try{[...g()]}catch{}});
+count("iter",()=>{const it={[Symbol.iterator](){return{next(){return{value:1,done:false}},return(){bad(1)}}}};try{for(const x of it)bad(1)}catch{}});
+count("from",()=>{try{Array.from([1],()=>bad(2))}catch{}});
+count("map",()=>{try{[1].map(()=>bad(2))}catch{}});
+count("mapset",()=>{try{new Map([[1,2],3])}catch{}});
+count("sort",()=>{try{[2,1].sort(()=>bad(1))}catch{}});
+count("json",()=>{try{JSON.parse("{")}catch{}});
+count("reviver",()=>{try{JSON.parse("[1]",()=>bad(1))}catch{}});
+count("tojson",()=>{try{JSON.stringify({toJSON(){bad(1)}})}catch{}});
+count("replace",()=>{try{"abc".replace(/b/,()=>bad(1))}catch{}});
+count("getter",()=>{try{({get x(){return bad(1)}}).x}catch{}});
+count("proxy",()=>{try{new Proxy({},{get(){bad(1)}}).x}catch{}});
+count("thenable",()=>{Promise.resolve({then(){bad(1)}}).catch(()=>{})});
+count("all",()=>{Promise.all({[Symbol.iterator](){return bad(1)}}).catch(()=>{})});
+count("try2",()=>{(Promise.try??((f)=>new Promise(r=>r(f()))).bind(Promise)).call(Promise,()=>bad(2)).catch(()=>{})});
+class A{constructor(){bad(1)}}; class B extends A{}
+count("new",()=>{try{new B}catch{}});
+count("disp",()=>{try{ for(const [a] of [[1],null]) a }catch{}});
+count("deep",i=>{ if(i%100==0){ const f=()=>f()+1; try{f()}catch{} } });
+for(let i=0;i<20;i++)await 0;
+const ag=async function*(){ yield 1; bad(1) };
+for(let i=0;i<1500;i++){ try{ for await(const x of ag()); }catch{} }
+
+for(const _ of function*(){for(let i=0;i<1500;i++){try{bad(1)}catch{yield 1}finally{2}}}());
+for(const _ of function*(){for(let i=0;i<1500;i++){try{yield 1;bad(1)}catch{}}}());
+for(let i=0;i<1500;i++){try{await null;bad(1)}catch{}}
+function*late(){try{yield 1}finally{bad(1)}}for(let i=0;i<1500;i++)try{for(const _ of late())break}catch{}
+const down=n=>n?down(n-1)+1:0;
+console.log(out.join(" "),down(900));
+""",
+        True,
+    ),
+    (
+        # Growing texts inside conditions, and conditions whose value is dropped.
+        "effects_without_values",
+        r"""
+const h=a=>a.map(x=>String(x).length+":"+String(x).slice(-3)).join();
+const X="x".repeat(40);
+function a1(){let s="a".repeat(30);const out=[];for(let i=0;i<20;i++){const r=[s,(s+=X+i,s),s];out.push(h(r))}return out.join("|")}
+function a2(){let s="a".repeat(30),t="";const f=()=>s;const out=[];for(let i=0;i<20;i++){const r=[s,(s+=X+i,f()),s];i%3||(s+="q",t+=s);i%2?s+="k":t+="l";out.push(h(r))}return out.join("|")+t.length}
+function a3(){let s="";const push=u=>(u!==null&&(s+=u),!0);for(let i=0;i<500;i++)push(i%7?X:null);return s.length+s.slice(-5)}
+function a4(){let s="";for(let i=0,j=(s+="z",1);i<50;i++,s+=X,s+=j){const k=s+(s+="w",s)+s;if(i==49)return k.length+k.slice(-4)}}
+function a5(o){let s="";o&&(s+=X),o||(s+="n"),o?s+="1":s+="2";o&&o.f&&o.f(s),o||o||(s+="b");return s}
+function a6(){let s="ab";const g=(p,q)=>p+"/"+q;return g(s,(s+="c",s+="d",s))+g(s+(s+="e",""),s)}
+function a7(){let s="ab";const k=()=>{s+="!"};const g=(p,q)=>p+"/"+q;return g(s,(k(),s+="d",s))+g(s+(s+="e",""),s)}
+console.log(a1());console.log(a2());console.log(a3(),a4(),a5({f(x){console.log(x.length)}}),a5(0),a6(),a7());
+let c=0;const note=x=>(c=c*3+x|0,x);note(1)&&note(0)||note(2),note(0)&&note(1),note(0)||note(5)&&note(6),note(1)?note(2):note(3),(note(0),note(4))&&note(1),note(null)??note(8);
+console.log(c);
+try{zz&&note(1)}catch(e){console.log(e.name)} try{tt||(tt+=1)}catch(e){console.log(e.name)} let tt=1;
+""",
+        True,
+    ),
+    (
+        # One site, receivers that share a prototype only.
+        "methods_of_numbers_and_regexps",
+        r"""
+const o=[];const t=f=>{try{return f()}catch(e){return e.name}};
+function go(r,s){return r.test(s)} function li(r){return r.lastIndex()} function foo(r){return r.foo()}
+for(let i=0;i<8;i++){o.push(go(/a/,"ab"),go(/b/,"a"));o.push(t(()=>li(/a/)));}
+RegExp.prototype.foo=function(){return this.source};for(let i=0;i<8;i++)o.push(foo(/x/));
+RegExp.prototype.lastIndex=()=>1;for(let i=0;i<8;i++)o.push(t(()=>li(/x/)));
+const q=/q/;q.foo=()=>"own";o.push(foo(q),foo(/w/),foo(q));
+RegExp.prototype.foo=()=>"new";o.push(foo(/w/),foo(q));delete RegExp.prototype.foo;o.push(t(()=>foo(/w/)),foo(q));
+class R extends RegExp{foo(){return "R"}};o.push(foo(new R("a")),t(()=>foo(/w/)));const z=/z/;Object.setPrototypeOf(z,{foo(){return 9}});o.push(foo(z),t(()=>foo(/w/)));
+const num=(x,k)=>x.toFixed(k),hx=x=>x.zz();for(let i=0;i<6;i++)o.push(num(i/3,2));Number.prototype.zz=function(){return typeof this};for(let i=0;i<6;i++)o.push(hx(i));
+Number.prototype.zz=()=>2;o.push(hx(1));o.push(t(()=>hx("s")));String.prototype.zz=()=>"S";o.push(hx("s"),hx(1),hx("s"));delete Number.prototype.zz;o.push(t(()=>hx(1)),hx("s"));Object.prototype.zz=()=>"O";o.push(hx(1),hx({}),hx([]),hx(true),hx("s"),hx(3n));
+const keep=Number.prototype.toFixed;Number.prototype.toFixed=()=>"x";o.push(num(1,1));Number.prototype.toFixed=keep;o.push(num(1,1));
+console.log(o.join());
+""",
+        True,
+    ),
+    (
+        "methods_replaced_between_calls",
+        r"""
+        const out=[];
+        function m(x){return x.slice(1)}function t(x){return x.toString()}function c(f,x){return f.call(x,1)}
+        function up(x){return x.foo()}
+        String.prototype.foo=function(){return "S"+this};Array.prototype.foo=function(){return "A"+this};Function.prototype.foo=function(){return "F"+this.name};
+        const own=[1,2];own.foo=()=>"own";function g(a){return this+":"+a}
+        for(let i=0;i<6;i++){for(const v of ["abc",[1,2,3],own,g,()=>1,Object.assign(()=>2,{foo(){return "of"}})])out.push(up(v));out.push(m("abc"),m([1,2,3]),t(5),t("x"),t([1]),c(g,i));
+        if(i==2)String.prototype.foo=()=>"S2";if(i==3){delete Array.prototype.foo;Object.prototype.foo=()=>"O"}if(i==4){g.foo=()=>"gown";delete own.foo;g.call=()=>"zz"}}
+        class X extends Array{foo(){return "X"}}for(let i=0;i<3;i++)out.push(up(new X),up([1]),up("q"),up(5));
+        const q=[3];for(let i=0;i<4;i++){out.push(up(q));if(i==1)Object.setPrototypeOf(q,{foo(){return "np"}});if(i==2)Object.defineProperty(q,"foo",{get(){return ()=>"gg"+this.length}})}
+        print(out.join("\n"));
+        """,
+        True,
+    ),
+    (
         "remainders_of_literals",
         r"""
         const V=[0,-0,1,-1,7,-7,8,-8,9,2.5,-2.5,1e10,-1e10,2147483647,-2147483648,4294967296,9007199254740991,-9007199254740992,1e300,NaN,Infinity,-Infinity,null,undefined,true,"15","-16","x",[9],{valueOf(){return -20}}];

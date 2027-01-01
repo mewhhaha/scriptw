@@ -837,8 +837,7 @@ fn outline_arm(wm: WasmModule&, rt: RtPlan&, layout: ArmLayout, code: const u8[:
     }
     wm_set_func_body(wm, helper, i32s, i64s, count-i32s-i64s, body[..]);
     rt.outlines.push(OutlinedArm { fid: layout.fid, offset: start, index: helper });
-    // The original return already leaves the JS trace. Keep the parent's
-    // outer exception handler active to unwind that same frame on throw.
+    // The original return already leaves the JS trace.
     w_call(caller, helper); w_return(caller);
     return true;
 }
@@ -852,6 +851,7 @@ fn outline_returns(wm: WasmModule&, rt: RtPlan&, layout: ArmLayout, code: u8[>..
     var pos: i64 = 0;
     var copied: i64 = 0;
     var handlers: i64 = 0;
+    let outer = if layout.has_outer_try { 1 } else { 0 };
     var previous: u8 = 0;
     while pos < code.len {
         let at = pos;
@@ -860,11 +860,11 @@ fn outline_returns(wm: WasmModule&, rt: RtPlan&, layout: ArmLayout, code: u8[>..
         if arg < 0 { break; }
         if (op >= 2 && op <= 4) || op == 0x1f {
             if op == 0x1f { handlers += 1; }
-            let start = if op == 4 && arg == WT_VOID && handlers == 1 { pos } else { -1 };
+            let start = if op == 4 && arg == WT_VOID && handlers == outer { pos } else { -1 };
             // The case of a switch runs from the end of a block, which comes
             // first in the block around it, to the end of that one. Calls cost
             // React more than smaller functions give, so only huge ones move.
-            let first = op == 2 && arg == WT_VOID && handlers == 1 && previous == 2 && blocks.len > 0 && blocks[blocks.len - 1].bt == WT_VOID;
+            let first = op == 2 && arg == WT_VOID && handlers == outer && previous == 2 && blocks.len > 0 && blocks[blocks.len - 1].bt == WT_VOID;
             blocks.push(ArmBlock { start: start, op: op, bt: if op == 2 { arg } else { -1 }, then_start: if first { 0 } else { -1 } });
         } else if op == 5 || op == 11 {
             let scope = blocks[blocks.len-1];

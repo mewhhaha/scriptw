@@ -2666,8 +2666,8 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
 
     if e.kind == EXPR_SEQ {
         for i in e.b {
-            low_expr(lc, m, a, r, ir, ctx, a.ids[e.a + i]);
-            if i + 1 < e.b { ir_emit(ir, IR_POP, 0, 0, 0); }
+            if i + 1 < e.b { low_effect(lc, m, a, r, ir, ctx, a.ids[e.a + i]); }
+            else { low_expr(lc, m, a, r, ir, ctx, a.ids[e.a + i]); }
         }
         return;
     }
@@ -2850,6 +2850,66 @@ fn low_labels(lc: Lowerer&, a: const Ast&, first: i64, brk: i64, cont: i64) {
     }
 }
 
+// Evaluate an expression whose value nobody uses.
+recursive fn low_effect(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, eid: i64) {
+    let e = a.exprs[eid];
+    if e.kind == EXPR_SEQ {
+        for i in e.b { low_effect(lc, m, a, r, ir, ctx, a.ids[e.a + i]); }
+        return;
+    }
+    if e.kind == EXPR_COND || (e.kind == EXPR_LOGICAL && (e.op == LOP_AND || e.op == LOP_OR)) {
+        low_expr(lc, m, a, r, ir, ctx, e.a);
+        if e.kind == EXPR_LOGICAL && e.op == LOP_OR { ir_emit(ir, IR_NOT, 0, 0, 0); }
+        ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
+        ir_emit(ir, IR_IF, 0, 0, 0);
+        ctx.ctrl_depth += 1;
+        low_effect(lc, m, a, r, ir, ctx, e.b);
+        if e.kind == EXPR_COND {
+            ir_emit(ir, IR_ELSE, 0, 0, 0);
+            low_effect(lc, m, a, r, ir, ctx, e.c);
+        }
+        ir_emit(ir, IR_END, 0, 0, 0);
+        ctx.ctrl_depth -= 1;
+        return;
+    }
+    // Only a discarded compound assignment may keep the new string
+    // private. The normal read still checks the TDZ before the RHS.
+    let grows = low_grows(m, a, r, e);
+    if e.kind == EXPR_ASSIGN && (e.op == AOP_ADD || grows != 0) &&
+       (e.flags & EF_PAT_TARGET) == 0 && a.exprs[e.a].kind == EXPR_IDENT &&
+       r.expr_with[e.a].len == 0 && r.expr_upval[e.a] < 0 && r.expr_binding[e.a] >= 0 {
+        let binding = r.bindings[r.expr_binding[e.a]];
+        if (binding.kind == BK_LET || binding.kind == BK_VAR) && !binding.is_global &&
+           !binding.captured && !binding.is_const && !binding.eval_decl {
+            ir_emit(ir, IR_LOCAL_GET, binding.slot, 1, 0);
+            if binding.is_tdz { ir_emit(ir, IR_CHECK_TDZ, 0, 0, 0); }
+            low_grown(lc, m, a, r, ir, ctx, e.b, grows);
+            ir_emit(ir, IR_ADD, binding.slot + 1, 0, 0);
+            ir_emit(ir, IR_LOCAL_SET, binding.slot, 1, 0);
+            return;
+        }
+    }
+    // A cell shared with closures needs the plain shape as well, so
+    // opt_cell_appends can prove that nothing else sees the new string.
+    if e.kind == EXPR_ASSIGN && (e.op == AOP_ADD || grows != 0) &&
+       (e.flags & EF_PAT_TARGET) == 0 && a.exprs[e.a].kind == EXPR_IDENT &&
+       r.expr_with[e.a].len == 0 && r.expr_binding[e.a] >= 0 {
+        let bid = r.expr_binding[e.a];
+        let upval = r.expr_upval[e.a];
+        let binding = r.bindings[bid];
+        if (binding.kind == BK_LET || binding.kind == BK_VAR || binding.kind == BK_PARAM) && !binding.is_global &&
+           !binding.is_const && !binding.eval_decl && (upval >= 0 || binding.captured) {
+            low_emit_binding_get(ir, r, bid, upval);
+            low_grown(lc, m, a, r, ir, ctx, e.b, grows);
+            ir_emit(ir, IR_ADD, 0, 0, 0);
+            low_emit_binding_set(ir, m, r, bid, upval, false, ctx.is_strict);
+            return;
+        }
+    }
+    low_expr(lc, m, a, r, ir, ctx, eid);
+    ir_emit(ir, IR_POP, 0, 0, 0);
+}
+
 recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, sid: i64) {
     if sid < 0 { return; }
     let s = a.stmts[sid];
@@ -2908,44 +2968,9 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         return;
     }
     if s.kind == STMT_EXPR {
-        // Only a discarded compound assignment may keep the new string
-        // private. The normal read still checks the TDZ before the RHS.
-        let e = a.exprs[s.a];
-        let grows = low_grows(m, a, r, e);
-        if ctx.completion < 0 && e.kind == EXPR_ASSIGN && (e.op == AOP_ADD || grows != 0) &&
-           (e.flags & EF_PAT_TARGET) == 0 && a.exprs[e.a].kind == EXPR_IDENT &&
-           r.expr_with[e.a].len == 0 && r.expr_upval[e.a] < 0 && r.expr_binding[e.a] >= 0 {
-            let binding = r.bindings[r.expr_binding[e.a]];
-            if (binding.kind == BK_LET || binding.kind == BK_VAR) && !binding.is_global &&
-               !binding.captured && !binding.is_const && !binding.eval_decl {
-                ir_emit(ir, IR_LOCAL_GET, binding.slot, 1, 0);
-                if binding.is_tdz { ir_emit(ir, IR_CHECK_TDZ, 0, 0, 0); }
-                low_grown(lc, m, a, r, ir, ctx, e.b, grows);
-                ir_emit(ir, IR_ADD, binding.slot + 1, 0, 0);
-                ir_emit(ir, IR_LOCAL_SET, binding.slot, 1, 0);
-                return;
-            }
-        }
-        // A cell shared with closures needs the plain shape as well, so
-        // opt_cell_appends can prove that nothing else sees the new string.
-        if ctx.completion < 0 && e.kind == EXPR_ASSIGN && (e.op == AOP_ADD || grows != 0) &&
-           (e.flags & EF_PAT_TARGET) == 0 && a.exprs[e.a].kind == EXPR_IDENT &&
-           r.expr_with[e.a].len == 0 && r.expr_binding[e.a] >= 0 {
-            let bid = r.expr_binding[e.a];
-            let upval = r.expr_upval[e.a];
-            let binding = r.bindings[bid];
-            if (binding.kind == BK_LET || binding.kind == BK_VAR || binding.kind == BK_PARAM) && !binding.is_global &&
-               !binding.is_const && !binding.eval_decl && (upval >= 0 || binding.captured) {
-                low_emit_binding_get(ir, r, bid, upval);
-                low_grown(lc, m, a, r, ir, ctx, e.b, grows);
-                ir_emit(ir, IR_ADD, 0, 0, 0);
-                low_emit_binding_set(ir, m, r, bid, upval, false, ctx.is_strict);
-                return;
-            }
-        }
+        if ctx.completion < 0 { low_effect(lc, m, a, r, ir, ctx, s.a); return; }
         low_expr(lc, m, a, r, ir, ctx, s.a);
-        if ctx.completion >= 0 { ir_emit(ir, IR_LOCAL_SET, ctx.completion, 0, 0); }
-        else { ir_emit(ir, IR_POP, 0, 0, 0); }
+        ir_emit(ir, IR_LOCAL_SET, ctx.completion, 0, 0);
         return;
     }
     if s.kind == STMT_VAR {
@@ -3053,8 +3078,7 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         low_enter_scope(ir, r, sid);
         if s.a >= 0 {
             if (s.flags & SF_INIT_EXPR) != 0 {
-                low_expr(lc, m, a, r, ir, ctx, s.a);
-                ir_emit(ir, IR_POP, 0, 0, 0);
+                low_effect(lc, m, a, r, ir, ctx, s.a);
             } else {
                 low_stmt(lc, m, a, r, ir, ctx, s.a);
             }
@@ -3090,8 +3114,7 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         // Clone cells again before update so closures captured in body keep body's value.
         low_clone_loop_cells(ir, r, sid);
         if s.c >= 0 {
-            low_expr(lc, m, a, r, ir, ctx, s.c);
-            ir_emit(ir, IR_POP, 0, 0, 0);
+            low_effect(lc, m, a, r, ir, ctx, s.c);
         }
         ir_emit(ir, IR_BR, ctx.ctrl_depth - top_d, 0, 0);
         ir_emit(ir, IR_END, 0, 0, 0);
@@ -3422,8 +3445,7 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         if (s.flags & SF_EXPORT_STMT) != 0 {
             low_stmt(lc, m, a, r, ir, ctx, s.a);
         } else {
-            low_expr(lc, m, a, r, ir, ctx, s.a);
-            ir_emit(ir, IR_POP, 0, 0, 0);
+            low_effect(lc, m, a, r, ir, ctx, s.a);
         }
         return;
     }

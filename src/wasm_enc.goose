@@ -375,6 +375,11 @@ root struct WasmModule {
     // Memory initial pages.
     shared: bool = false,
     min_pages: i64 = 1,
+    // How deep JavaScript calls are. A throw leaves it as it was where it
+    // happened, so whoever catches restores it.
+    g_depth: i64 = -1,
+    own_depth: bool = false, // The next body restores it on its own.
+    unread: i64 = 0,         // bodies with a handler that wb_skip can't read
 }
 
 // State the Wasm32 ceiling explicitly. Without a maximum, standalone
@@ -425,10 +430,50 @@ fn wm_reserve_func(wm: WasmModule&, type_idx: i64) -> i64 {
     return fidx;
 }
 
+// Number of parameters of a defined function.
+fn wm_params(wm: const WasmModule&, def_idx: i64) -> i64 {
+    var pos = wm.types[wm.func_types[def_idx]].start + 1;
+    return wb_leb(wm.type_bytes[..], pos);
+}
+
+// Save the depth of calls at the start of a body and restore it where a
+// handler starts, behind the block that the try_table names.
+fn wb_restore_depth(wm: WasmModule&, body: const u8[:], mark: i64, out: u8[>..]&) -> bool {
+    var maybe = false;
+    for c in body { if c == 0x1f { maybe = true; break; } }
+    if !maybe { return false; }
+    w_global_get(out, wm.g_depth); w_local_set(out, mark);
+    var open: bool[>..] = []; // whether a handler follows the block
+    var found = false;
+    var copied: i64 = 0;
+    var pos: i64 = 0;
+    while pos < body.len {
+        let op = body[pos];
+        let arg = wb_skip(body, pos);
+        if arg < 0 || op == 11 && open.len == 0 || op == 0x1f && arg >= open.len { wm.unread += 1; return false; }
+        if op == 0x1f { open[open.len - 1 - arg] = true; found = true; }
+        if (op >= 2 && op <= 4) || op == 0x1f { open.push(false); }
+        else if op == 11 {
+            if open[open.len - 1] {
+                out.append(body[copied..pos]);
+                copied = pos;
+                w_local_get(out, mark); w_global_set(out, wm.g_depth);
+            }
+            open.pop();
+        }
+    }
+    out.append(body[copied..]);
+    return found;
+}
+
 fn wm_set_func_body(wm: WasmModule&, fidx: i64, locals_i32: i64, locals_i64: i64, locals_f64: i64, body: const u8[:]) {
     let def_idx = fidx - wm.imports.len;
     let start = wm.code_bytes.len;
-    var groups: i64 = 0;
+    let mark = wm_params(wm, def_idx) + locals_i32 + locals_i64 + locals_f64;
+    var restored: u8[>..] = [];
+    let catches = wm.g_depth >= 0 && !wm.own_depth && wb_restore_depth(wm, body, mark, restored);
+    wm.own_depth = false;
+    var groups: i64 = if catches { 1 } else { 0 };
     if locals_i32 > 0 { groups += 1; }
     if locals_i64 > 0 { groups += 1; }
     if locals_f64 > 0 { groups += 1; }
@@ -436,7 +481,8 @@ fn wm_set_func_body(wm: WasmModule&, fidx: i64, locals_i32: i64, locals_i64: i64
     if locals_i32 > 0 { wb_u32(wm.code_bytes, locals_i32); wm.code_bytes.push(WT_I32); }
     if locals_i64 > 0 { wb_u32(wm.code_bytes, locals_i64); wm.code_bytes.push(WT_I64); }
     if locals_f64 > 0 { wb_u32(wm.code_bytes, locals_f64); wm.code_bytes.push(WT_F64); }
-    wm.code_bytes.append(body);
+    if catches { wm.code_bytes.push(0x01); wm.code_bytes.push(WT_I32); }
+    wm.code_bytes.append(if catches { restored[..] } else { body });
     wm.code_bytes.push(0x0B); // end function
     wm.code_spans[def_idx] = WasmSpan { start: start, len: wm.code_bytes.len - start };
 }
@@ -691,6 +737,25 @@ fn wb_next(code: const u8[:], pos: i64&) -> i64 {
         else if sub > 7 { return -1; }
     } else if op != 0 && op != 1 && op != 5 && op != 11 && op != 15 &&
               op != 0x1a && op != 0x1b && (op < 0x45 || op > 0xc4) { return -1; }
+    return 0;
+}
+
+// wb_next for any body of the runtime, which also uses shared memory and
+// vectors.
+fn wb_skip(code: const u8[:], pos: i64&) -> i64 {
+    let op = code[pos];
+    if op != 0xfd && op != 0xfe { return wb_next(code, pos); }
+    pos += 1;
+    let sub = wb_leb(code, pos);
+    if op == 0xfe {
+        if sub == 3 { pos += 1; return 0; } // fence
+    } else {
+        if sub == 12 || sub == 13 { pos += 16; return 0; }
+        if sub >= 21 && sub <= 34 { pos += 1; return 0; }
+        if sub > 11 && (sub < 84 || sub > 93) { return 0; }
+    }
+    let _align = wb_leb(code, pos); let _offset = wb_leb(code, pos);
+    if op == 0xfd && sub >= 84 && sub <= 91 { pos += 1; }
     return 0;
 }
 

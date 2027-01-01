@@ -143,7 +143,8 @@ const OK_WEAK_REF: i64 = 26;
 // A cached lookup passed through this object. See rt_shape.goose.
 const OF_PASS: i64 = 1048576; // a constructor that only hands its arguments to the parent class
 const OF_VIEW_PROTO: i64 = 524288; // Int8Array.prototype and the like
-const OF_LAZY_FN: i64 = 262144;
+const LAZY_FN_BIT: i64 = 18;
+const OF_LAZY_FN: i64 = 1 << LAZY_FN_BIT;
 const OF_CHAIN: i64 = 131072;
 const OF_INTRINSIC: i64 = 65536;
 const OF_RECORD: i64 = 32768;
@@ -1489,12 +1490,14 @@ root struct RtPlan {
     fn_borrow_arrow: i64 = -1,
     fn_borrow_literal: i64 = -1,
     fn_get_push: i64 = -1,
+    push_site: i64 = 0,     // inline cache of fn_get_push for objects with their own method
     g_push_offset: i64 = -1,
     g_push_fn: i64 = -1,
     fn_checked_push: i64 = -1,
     fn_checked_stringify: i64 = -1,
     fn_new_literal: i64 = -1,
     fn_literal_field: i64 = -1,
+    g_enum_at: i64 = -1,    // place of the last name that a for...in loop got, in bytes
     fn_record_slot: i64 = -1,
     fn_expand_record: i64 = -1,
     fn_new_record: i64 = -1,

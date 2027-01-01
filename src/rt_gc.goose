@@ -653,18 +653,151 @@ fn w_gc_checkpoint_slots(b: u8[>..]&, rt: const RtPlan&, floor: i64, base: i64, 
     if rt.g_gc_trip >= 0 { w_end(b); }
 }
 
-// A Wasm branch can only go backwards to an enclosing loop. Treat
-// each outermost loop (including all nested loops) as one position:
-// writes late in one iteration can reach reads early in the next.
-// Forward jumps and exception handlers can only widen these intervals.
-// Scan the final instructions to include implicit uses and temporaries,
-// skipping the checkpoint reads themselves.
-fn gc_trim_spills(code: u8[>..]&, rt: const RtPlan&, floor: i64, base: i64, count: i64, numbers: const bool[:], spills: const WasmSpan[:]) {
+// Steps of a body that matter for the life of its locals.
+const LIFE_READ: u8 = 0;
+const LIFE_WRITE: u8 = 1;
+const LIFE_OPEN: u8 = 2;
+const LIFE_ELSE: u8 = 3;
+const LIFE_END: u8 = 4;
+const LIFE_JUMP: u8 = 5;  // may continue behind a label
+const LIFE_STOP: u8 = 6;  // doesn't continue with the next step
+const LIFE_SAVE: u8 = 7;  // a checkpoint
+
+struct LifeStep {
+    kind: u8 = 0,
+    arg: i64 = 0, // the local, the block or the checkpoint
+}
+
+struct LifeBlock {
+    op: u8 = 0,
+    handler: i64 = -1, // block that catches
+    other: bool = false, // has an else
+}
+
+// The steps of a body. False if it has an instruction outside the subset.
+fn life_steps(code: const u8[:], base: i64, count: i64, spills: const WasmSpan[:], steps: LifeStep[>..]&, blocks: LifeBlock[>..]&) -> bool {
+    var open: i64[>..] = [];
+    var pos: i64 = 0;
+    var span: i64 = 0;
+    while pos < code.len {
+        if span < spills.len && pos == spills[span].start {
+            steps.push(LifeStep { kind: LIFE_SAVE, arg: span });
+            pos += spills[span].len;
+            span += 1;
+            continue;
+        }
+        let at = pos;
+        let op = code[pos];
+        let arg = wb_next(code, pos);
+        if arg < 0 { return false; }
+        if (op >= 2 && op <= 4) || op == 0x1f {
+            var scope = LifeBlock { op: op };
+            if op == 0x1f {
+                if arg >= open.len { return false; }
+                scope.handler = open[open.len - 1 - arg];
+            }
+            steps.push(LifeStep { kind: LIFE_OPEN, arg: blocks.len });
+            open.push(blocks.len);
+            blocks.push(scope);
+        } else if op == 5 {
+            if open.len == 0 { return false; }
+            blocks[open[open.len - 1]].other = true;
+            steps.push(LifeStep { kind: LIFE_ELSE, arg: open[open.len - 1] });
+        } else if op == 11 {
+            if open.len == 0 { continue; }
+            steps.push(LifeStep { kind: LIFE_END, arg: open[open.len - 1] });
+            open.pop();
+        } else if op == 12 || op == 13 {
+            if arg < open.len { steps.push(LifeStep { kind: LIFE_JUMP, arg: open[open.len - 1 - arg] }); }
+            if op == 12 { steps.push(LifeStep { kind: LIFE_STOP }); }
+        } else if op == 14 {
+            var next = at + 1;
+            let labels = wb_leb(code, next);
+            for _ in labels + 1 {
+                let label = wb_leb(code, next);
+                if label < open.len { steps.push(LifeStep { kind: LIFE_JUMP, arg: open[open.len - 1 - label] }); }
+            }
+            steps.push(LifeStep { kind: LIFE_STOP });
+        } else if op == 0 || op == 8 || op == 15 || op == 0x12 || op == 0x13 {
+            steps.push(LifeStep { kind: LIFE_STOP });
+        } else if op >= 0x20 && op <= 0x22 && arg >= base && arg < base + count {
+            steps.push(LifeStep { kind: if op == 0x20 { LIFE_READ } else { LIFE_WRITE }, arg: arg - base });
+        }
+    }
+    return open.len == 0 && span == spills.len;
+}
+
+// Which locals may still be read after each checkpoint, one bit per local
+// and `words` words per checkpoint. Walks backwards until the starts of
+// the loops don't change any more. Every step of a try may throw.
+fn life_after(steps: const LifeStep[:], blocks: const LifeBlock[:], words: i64, saved: i64[>..]&) {
+    var after: i64[>..] = [];  // at each block's label
+    var arms: i64[>..] = [];   // at the start of each else
+    after.resize(blocks.len * words, 0);
+    arms.resize(blocks.len * words, 0);
+    var live: i64[>..] = [];
+    live.resize(words, 0);
+    var caught: i64[>..] = []; // what handlers need, for each open try
+    var changed = true;
+    while changed {
+        changed = false;
+        for w in words { live[w] = 0; }
+        caught.clear();
+        caught.resize(words, 0);
+        var at = steps.len;
+        while at > 0 {
+            at -= 1;
+            let step = steps[at];
+            let hand = caught.len - words;
+            if step.kind == LIFE_READ {
+                live[step.arg >> 6] |= 1 << (step.arg & 63);
+            } else if step.kind == LIFE_WRITE {
+                let w = step.arg >> 6;
+                live[w] = (live[w] & ~(1 << (step.arg & 63))) | caught[hand + w];
+            } else if step.kind == LIFE_JUMP {
+                for w in words { live[w] |= after[step.arg * words + w]; }
+            } else if step.kind == LIFE_STOP {
+                for w in words { live[w] = caught[hand + w]; }
+            } else if step.kind == LIFE_SAVE {
+                for w in words { saved[step.arg * words + w] = live[w]; }
+            } else if step.kind == LIFE_END {
+                let scope = blocks[step.arg];
+                if scope.op != 3 { for w in words { after[step.arg * words + w] = live[w]; } }
+                if scope.op == 0x1f {
+                    for w in words {
+                        let need = caught[hand + w] | after[scope.handler * words + w];
+                        caught.push(need);
+                        live[w] |= need;
+                    }
+                }
+            } else if step.kind == LIFE_ELSE {
+                for w in words {
+                    arms[step.arg * words + w] = live[w];
+                    live[w] = after[step.arg * words + w];
+                }
+            } else {
+                let scope = blocks[step.arg];
+                if scope.op == 4 {
+                    for w in words { live[w] |= if scope.other { arms[step.arg * words + w] } else { after[step.arg * words + w] }; }
+                } else if scope.op == 3 {
+                    for w in words {
+                        if live[w] != after[step.arg * words + w] { after[step.arg * words + w] = live[w]; changed = true; }
+                    }
+                } else if scope.op == 0x1f {
+                    caught.resize(hand, 0);
+                }
+            }
+        }
+    }
+}
+
+// Checkpoints save every local at first. Keep those that are read later
+// and may hold an object by then. A branch can only go backwards to an
+// enclosing loop, so a write anywhere in the outermost loop counts.
+fn gc_trim_spills(code: u8[>..]&, rt: const RtPlan&, floor: i64, base: i64, count: i64, numbers: const bool[:], spills: WasmSpan[>..]&) {
     var first: i64[>..] = [];
-    var last: i64[>..] = [];
     var loops: i64[>..] = [];
     first.resize(count, code.len);
-    last.resize(count, -1);
     var pos: i64 = 0;
     var depth: i64 = 0;
     var outer: i64 = -1;
@@ -687,17 +820,22 @@ fn gc_trim_spills(code: u8[>..]&, rt: const RtPlan&, floor: i64, base: i64, coun
         } else if op == 11 && outer >= 0 {
             depth -= 1;
             if depth == 0 { outer = -1; }
-        } else if op >= 0x20 && op <= 0x22 && arg >= base && arg < base + count {
-            let slot = arg - base;
-            let point = if outer >= 0 { outer } else { at };
-            if op == 0x20 { last[slot] = point; }
-            else if !primitive && first[slot] == code.len { first[slot] = point; }
+        } else if (op == 0x21 || op == 0x22) && arg >= base && arg < base + count {
+            if !primitive && first[arg - base] == code.len { first[arg - base] = if outer >= 0 { outer } else { at }; }
         }
         // A store directly from the immutable primitive globals (especially
         // undefined at function entry) cannot introduce a heap reference.
         primitive = op == 0x23 && arg >= rt.g_primitive_base && arg <= rt.g_primitive_base + (JS_TDZ - JS_UNDEF);
     }
     if loops.len != spills.len { return; }
+
+    var steps: LifeStep[>..] = [];
+    var blocks: LifeBlock[>..] = [];
+    if !life_steps(code[..], base, count, spills[..], steps, blocks) { return; }
+    let words = (count + 63) >> 6;
+    var saved: i64[>..] = [];
+    saved.resize(spills.len * words, 0);
+    life_after(steps[..], blocks[..], words, saved);
 
     var body: u8[>..] = [];
     var live: i64[>..] = [];
@@ -706,18 +844,18 @@ fn gc_trim_spills(code: u8[>..]&, rt: const RtPlan&, floor: i64, base: i64, coun
         live.clear();
         for j in count {
             if numbers.len > j && numbers[j] { continue; }
-            if first[j] <= loops[i] && last[j] >= loops[i] { live.push(base+j); }
+            if first[j] <= loops[i] && (saved[i * words + (j >> 6)] >> (j & 63) & 1) != 0 { live.push(base+j); }
         }
         let span = spills[i];
         body.append(code[pos..span.start]);
-        w_gc_checkpoint_slots(body, rt, floor, base, live.len, -1, live[..]);
         pos = span.start + span.len;
+        spills[i].start = body.len;
+        w_gc_checkpoint_slots(body, rt, floor, base, live.len, -1, live[..]);
+        spills[i].len = body.len - spills[i].start;
     }
     body.append(code[pos..]);
-    if body.len < code.len {
-        code.clear();
-        code.append(body[..]);
-    }
+    code.clear();
+    code.append(body[..]);
 }
 
 // Collector locals that survive across blocks or phases. During indexing
@@ -1474,6 +1612,7 @@ fn emit_gc(wm: WasmModule&, rt: const RtPlan&) {
     if rt.ic_bytes > 0 {
         w_i32_const(b, rt.ic_base); w_i32_const(b, 0); w_i32_const(b, rt.ic_bytes); w_memory_fill(b);
     }
+    if rt.push_site != 0 { w_i32_const(b, rt.push_site); w_i64_const(b, 0); w_i64_store(b, 0); }
     // Discard the weak cache before tracing or recycling heap addresses.
     w_cancel_batch(b, rt);
     w_publish_argument(b, rt);

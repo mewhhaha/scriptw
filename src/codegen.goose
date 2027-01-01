@@ -63,6 +63,7 @@ import direct;
 import fields;
 import methods;
 import switches;
+import forin;
 
 // Check every body, including nested functions and statically linked
 // modules. These instructions cannot read methods or observably look up
@@ -1038,6 +1039,8 @@ fn cg_call_adapter(wm: WasmModule&, rt: RtPlan&, m: Model&, argc: i64, mode: i64
         w_end(b);
         // A replaced method, inherited setter or proxy may publish either argument.
         w_cancel_batch(b, rt);
+        // Objects that take the parts of a text have their own `push`.
+        w_block(b, WT_VOID); w_adapter_entry(b, rt, argc, sp, sp+1, sp+2); w_end(b);
     } else if mode == CALL_STRINGIFY {
         // A method name is only a hint. Proxies, bound functions and
         // replacements can retain the argument, even on a caught throw.
@@ -1067,7 +1070,7 @@ fn cg_call_adapter(wm: WasmModule&, rt: RtPlan&, m: Model&, argc: i64, mode: i64
     } else if direct {
         wm_set_func_body(wm, id, 4, 0, 0, b[..]);
     } else {
-        wm_set_func_body(wm, id, if mode == CALL_PUSH || mode == CALL_LINK { 2 } else { 1 }, 0, 0, b[..]);
+        wm_set_func_body(wm, id, if mode == CALL_PUSH { 3 } else if mode == CALL_LINK { 2 } else { 1 }, 0, 0, b[..]);
     }
     return id;
 }
@@ -2366,8 +2369,7 @@ fn cg_trace_enter(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, name: i6
         w_i32_const(b, 3); w_push_static_str(b, wm, rt, m, "Maximum call stack size exceeded"); w_call(b, rt.fn_throw_err);
     w_end(b);
     // A JS frame is active only while this compiled entry is running.
-    // The outer handler restores depth on abrupt exits, including calls
-    // caught by runtime helpers rather than a JS catch statement.
+    // Handlers restore the depth, see wb_restore_depth for the runtime's.
     w_local_get(b, depth); w_i32_const(b, 2); w_i32_shl(b);
     if name < 0 { w_local_get(b, 0); }
     else { w_i32_const(b, name); }
@@ -5248,10 +5250,12 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             i32_is_bit[loc] = (raw & (1 << 20)) != 0;
         }
     }
-    // A throw from an inlined function skips the end of its trace frame,
-    // so the handlers here restore the depth that this frame started at.
-    var has_frames = false;
-    for j in f.ops_len { if ir.ops[f.ops_start + j].code == IR_FRAME { has_frames = true; break; } }
+    // A throw skips the end of the trace frames that it leaves, so every
+    // handler restores the depth that its function started at. A function
+    // without handlers leaves that to its callers.
+    let outer_try = is_gen || has_tmp_mark;
+    var has_frames = outer_try;
+    for j in f.ops_len { if ir.ops[f.ops_start + j].code == IR_TRY_BEGIN { has_frames = true; break; } }
     let frame_mark = if has_frames { param_i32_loc + (if has_param_i32 { 2 } else { 0 }) } else { -1 };
     // Counters have a second local with the count as an i64. The maps are
     // needed before its place is known.
@@ -5260,6 +5264,8 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     if !is_gen { whole_locals(ir, f, i32_loc_map[..], whole); }
     for w in whole { if w { counts.resize(f.local_count, 0); break; } }
     for l in counts.len { if !whole[l] { counts[l] = -1; } }
+    var names_of: i64[>..] = [];
+    if !is_gen && rt.g_enum_at >= 0 { enum_names(ir, f, names_of); }
     var items: ItemView[>..] = [];
     var stores: i64[>..] = [];  // for the first operation of a counted key, the store that takes it
     var loose: i64[>..] = [];   // for other accesses, their view
@@ -5335,7 +5341,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         cg_trace_enter(b, wm, rt, m, name, legacy, marker, S0);
     }
     if has_frames { w_global_get(b, rt.g_trace_depth); w_local_set(b, frame_mark); }
-    w_block(b, WT_I64); w_try_table_catch(b, WT_VOID, rt.tag_js_exn, 0);
+    if outer_try { w_block(b, WT_I64); w_try_table_catch(b, WT_VOID, rt.tag_js_exn, 0); }
 
     if (f.flags & FN_CONSTRUCTOR) != 0 && !is_fast {
         w_local_get(b, 4); cg_primitive(b, rt, JS_UNDEF); w_i64_eq(b);
@@ -5414,7 +5420,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 }
             }
             if pt.dispatch {
-                gen_terminate(b, wm, rt, m, plan, ir, f, i - 1, js_loc_base, saves);
+                gen_terminate(b, wm, rt, m, plan, ir, f, i - 1, js_loc_base, frame_mark, saves);
                 continue;
             }
         }
@@ -7765,6 +7771,13 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             }
         } else if c == IR_ELEM_GET {
             let reader = cg_index_reader(wm, rt);
+            let names = enum_state_of(ir, f, i - 1, names_of[..]);
+            if names >= 0 {
+                w_local_set(b, T1); w_local_set(b, T0);
+                w_block(b, WT_I64);
+                w_block(b, WT_VOID); w_enum_read(b, js_loc_base + names, T0, T1, S0, S1, T2); w_br(b, 1); w_end(b);
+                w_local_get(b, T0); w_local_get(b, T1);
+            }
             if op.b == 1 {
                 if counted != i - 1 { w_local_set(b, T1); }
                 w_local_set(b, T0);
@@ -7804,6 +7817,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             } else {
                 w_call(b, reader);
             }
+            if names >= 0 { w_end(b); }
         } else if c == IR_ELEM_SET {
             if op.c == 1 && stores.len > 0 && stores[i - 1] <= -2 {
                 let view = -3 - stores[i - 1];
@@ -7996,7 +8010,17 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         } else if c == IR_ENUM_BEGIN {
             w_call(b, rt.fn_enum_begin);
         } else if c == IR_ENUM_NEXT {
-            w_call(b, rt.fn_enum_next);
+            if is_gen || rt.g_enum_at < 0 { w_call(b, rt.fn_enum_next); }
+            else {
+                w_local_set(b, T0);
+                w_block(b, WT_I64);
+                    w_block(b, WT_VOID);
+                        w_local_get(b, T0); w_i32_wrap_i64(b); w_local_tee(b, S0); w_i32_eqz(b); w_br_if(b, 0);
+                        w_enum_step(b, rt, S0, S1); w_br(b, 1);
+                    w_end(b);
+                    w_local_get(b, T0); w_call(b, rt.fn_enum_next);
+                w_end(b);
+            }
         } else if c == IR_ITER_GUARD {
             w_call(b, rt.fn_iter_guard); w_i64_extend_i32_u(b);
             if op.b > 0 {
@@ -10048,13 +10072,15 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         if has_tmp_mark { w_local_get(b, func_tmp_mark); w_global_set(b, rt.g_tmp_ptr); }
         w_trace_leave(b, rt); cg_primitive(b, rt, JS_UNDEF); w_return(b);
     }
-    w_end(b); w_unreachable(b); w_end(b);
-    if has_tmp_mark {
-        w_local_get(b, func_tmp_mark); w_global_set(b, rt.g_tmp_ptr);
-        w_i32_const(b, 0); w_global_set(b, rt.g_tmp_arena_on);
-    }
-    if has_frames { w_local_get(b, frame_mark); w_global_set(b, rt.g_trace_depth); }
-    w_trace_leave(b, rt); w_throw(b, rt.tag_js_exn);
+    if outer_try {
+        w_end(b); w_unreachable(b); w_end(b);
+        if has_tmp_mark {
+            w_local_get(b, func_tmp_mark); w_global_set(b, rt.g_tmp_ptr);
+            w_i32_const(b, 0); w_global_set(b, rt.g_tmp_arena_on);
+        }
+        w_local_get(b, frame_mark); w_global_set(b, rt.g_trace_depth);
+        w_trace_leave(b, rt); w_throw(b, rt.tag_js_exn);
+    } else { w_unreachable(b); }
     let target_fidx = if is_fast { rt.js_fast_funcs[fid] } else { rt.js_wasm_funcs[fid] };
     // Collection sees locals only. A loop inlined into an expression runs
     // while earlier operands wait on the Wasm stack, so it must not collect.
@@ -10074,18 +10100,17 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         let layout = ArmLayout {
             fid: fid, target: target_fidx, params: param_count, scratch_i32: param_count + 6,
             i64_base: i64_base, roots: js_loc_base, floats: F0, total: F0+1+floats,
-            floor: floor, has_outer_try: true,
+            floor: floor, has_outer_try: outer_try,
         };
         if b.len >= 8192 {
             outline_returns(wm, rt, layout, b, spills);
         }
-        // Repeated checkpoints duplicate root saves even in small bodies.
-        if spills.len > 1 {
-            gc_trim_spills(b, rt, floor, js_loc_base, f.local_count, whole[..], spills[..]);
-        } else if b.len >= 4096 {
+        if spills.len > 0 { gc_trim_spills(b, rt, floor, js_loc_base, f.local_count, whole[..], spills); }
+        if spills.len < 2 && b.len >= 4096 {
             outline_cold_else(wm, rt, layout, b, spills[..]);
         }
     }
+    wm.own_depth = true;
     wm_set_func_body(wm, target_fidx, num_i32_locals, num_i64_locals, 1 + floats, b[..]);
 }
 
@@ -10500,6 +10525,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     }
     rt.trace_base = rt.data_end; rt.data_end += TRACE_DEPTH * 4;
     rt.g_trace_depth = wm_add_global_i32(wm, true, 0);
+    wm.g_depth = rt.g_trace_depth;
     rt.g_gc_end = wm_add_global_i32(wm, true, 0);
     if ir.batches.len > 0 {
         rt.g_batch_owner = wm_add_global_i32(wm, true, 0);
@@ -10905,6 +10931,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     rt.fn_own_attributes = wm_reserve_func(wm, rt.ty_i64_i64_i32);
     rt.fn_enum_begin = wm_reserve_func(wm, rt.ty_i64_i64);
     rt.fn_enum_next = wm_reserve_func(wm, rt.ty_i64_i64);
+    if rt.fn_shape_append >= 0 && rt.fn_record_slot >= 0 && has_enum(ir) { rt.g_enum_at = wm_add_global_i32(wm, true, 0); }
     rt.fn_copy_properties = wm_reserve_func(wm, rt.ty_i64_i64_i64_i32_i64);
     rt.fn_in = wm_reserve_func(wm, rt.ty_i64_i64_i64);
     rt.fn_ordinary_instanceof = wm_reserve_func(wm, rt.ty_i64_i64_i64);
@@ -11287,6 +11314,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
         rt.g_push_offset = wm_add_global_i32(wm, true, 0);
         if rt.g_push_fn < 0 { rt.g_push_fn = wm_add_global_i64(wm, true, 0); }
         rt.fn_get_push = wm_reserve_func(wm, rt.ty_i64_i64);
+        if rt.fn_ic_get >= 0 && rt.fn_named_get >= 0 { rt.push_site = rt_align8(rt.data_end); rt.data_end = rt.push_site + IC_ENTRY_SIZE; }
     }
     if ir.guard_stringify { rt.fn_checked_stringify = cg_call_adapter(wm, rt, m, 1, CALL_STRINGIFY); }
     if rt.fn_call_builtin >= 0 {
@@ -11641,6 +11669,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
             if (op.code == IR_PROP_GET || op.code == IR_PROP_SET) && op.a >= PRIVATE_KEY { ic_cap += 1; }
         }
     }
+    for op in ir.ops { if op.code == IR_ELEM_SET { ic_cap += 2; break; } }
     if ic_cap > 0 {
         rt.ic_base = rt_align8(rt.data_end);
         rt.ic_bytes = ic_cap * IC_ENTRY_SIZE;
@@ -11670,6 +11699,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     var load_error: i64 = 0;
     if loader >= 0 { load_error = TAG_STR | rt_static_str(wm, rt, m, "Module chunk was not loaded"); }
     cg_emit_start(wm, rt, m, ir, embedded);
+    if wm.unread > 0 { model_error(m, 0, 0, "a handler in the runtime can't restore the depth of calls"); }
     emit_gc(wm, rt);
     emit_lazy_table(wm, rt);
 

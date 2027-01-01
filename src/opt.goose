@@ -123,6 +123,11 @@ fn opt_fold_func(m: Model&, ir: IrModule&, fid: i64, out_ops: IrOp[>..]&) {
                 out_ops[out_ops.len - 1] = IrOp { code: IR_BOOL, a: if prev1.a != 0 { 0 } else { 1 } };
                 continue;
             }
+            if (prev1.code == IR_NUM || prev1.code == IR_UNDEF || prev1.code == IR_NULL) && op.code == IR_NOT {
+                let no = prev1.code != IR_NUM || prev1.num == 0.0 || opt_is_nan(prev1.num);
+                out_ops[out_ops.len - 1] = IrOp { code: IR_BOOL, a: if no { 1 } else { 0 } };
+                continue;
+            }
             if opt_is_pure_const(prev1.code) && op.code == IR_POP {
                 out_ops.pop();
                 continue;
@@ -21333,6 +21338,111 @@ fn opt_push_not(ops: IrOp[>..]&, start: i64) {
     else { ops.push(IrOp { code: IR_NOT }); }
 }
 
+// Where the value of an `if.val` is dropped.
+root struct DropPlan {
+    opens: i64[>..] = [],  // start of the block that each IR_END closes
+    elses: i64[>..] = [],  // its IR_ELSE, by the start
+    plain: bool[>..] = [], // an IF_VAL that needs no value
+    skip: bool[>..] = [],  // operations without a use
+    pops: bool[>..] = [],  // drop the value before this operation
+}
+
+recursive fn opt_drop_arm(ir: const IrModule&, start: i64, at: i64, plan: DropPlan&) {
+    let last = ir.ops[start + at - 1];
+    if last.code == IR_LOCAL_GET || opt_is_pure_const(last.code) { plan.skip[at - 1] = true; return; }
+    if last.code == IR_END && opt_drop_value(ir, start, at - 1, plan) { return; }
+    plan.pops[at] = true;
+}
+
+recursive fn opt_drop_value(ir: const IrModule&, start: i64, end: i64, plan: DropPlan&) -> bool {
+    let open = plan.opens[end];
+    if open < 0 { return false; }
+    let op = ir.ops[start + open];
+    if op.code != IR_IF_VAL || op.a != 0 || plan.elses[open] <= open + 1 || plan.elses[open] + 1 >= end { return false; }
+    plan.plain[open] = true;
+    opt_drop_arm(ir, start, plan.elses[open], plan);
+    opt_drop_arm(ir, start, end, plan);
+    return true;
+}
+
+// `a && b()` as a statement needs neither a value nor a copy of `a`.
+fn opt_drop_values(ir: IrModule&) {
+    var new_ops: IrOp[>..] = [];
+    var plan = DropPlan {};
+    for fid in ir.funcs.len {
+        let f = ir.funcs[fid];
+        let start = f.ops_start;
+        let out_start = new_ops.len;
+        ir.funcs[fid].ops_start = out_start;
+        plan.opens.clear(); plan.elses.clear(); plan.plain.clear(); plan.skip.clear(); plan.pops.clear();
+        plan.opens.resize(f.ops_len, -1);
+        plan.elses.resize(f.ops_len, -1);
+        plan.plain.resize(f.ops_len, false);
+        plan.skip.resize(f.ops_len, false);
+        plan.pops.resize(f.ops_len, false);
+        var open: i64[>..] = [];
+        var sound = (f.flags & (FN_ASYNC | FN_GEN)) == 0;
+        for i in f.ops_len {
+            if !sound { break; }
+            let c = ir.ops[start + i].code;
+            if c == IR_BLOCK || c == IR_LOOP || c == IR_IF || c == IR_IF_VAL || c == IR_IF_CLEAN || c == IR_JSON_TRY ||
+               c == IR_SPLIT_INIT || c == IR_SPLIT_KV_INIT || c == IR_CONST_LIT || c == IR_TRY_BEGIN { open.push(i); }
+            else if c == IR_ELSE {
+                if open.len == 0 { sound = false; } else { plan.elses[open[open.len - 1]] = i; }
+            } else if c == IR_END || c == IR_CONST_LIT_END || c == IR_TRY_END {
+                if open.len == 0 { sound = false; } else { plan.opens[i] = open[open.len - 1]; open.pop(); }
+            }
+        }
+        var any = false;
+        if sound && open.len == 0 {
+            for i in 1..f.ops_len {
+                if ir.ops[start + i].code == IR_POP && ir.ops[start + i - 1].code == IR_END &&
+                   opt_drop_value(ir, start, i - 1, plan) { plan.skip[i] = true; any = true; }
+            }
+        }
+        if !any {
+            for i in f.ops_len { new_ops.push(ir.ops[start + i]); }
+            continue;
+        }
+        var reads: i64[>..] = [];
+        reads.resize(f.local_count, 0);
+        for i in f.ops_len {
+            let op = ir.ops[start + i];
+            if op.code == IR_LOCAL_GET && !plan.skip[i] && op.a < f.local_count { reads[op.a] += 1; }
+        }
+        var i: i64 = 0;
+        while i < f.ops_len {
+            let op = ir.ops[start + i];
+            // The copy of the condition that only the dropped arm read.
+            if op.code == IR_LOCAL_TEE && i + 2 < f.ops_len && plan.plain[i + 2] && op.a < f.local_count && reads[op.a] == 0 { i += 1; continue; }
+            if plan.pops[i] { new_ops.push(IrOp { code: IR_POP }); }
+            if plan.skip[i] { i += 1; continue; }
+            if plan.plain[i] {
+                let other = plan.elses[i];
+                if other == i + 2 && plan.skip[i + 1] && new_ops.len > out_start && new_ops[new_ops.len - 1].code == IR_TO_BOOL {
+                    // Nothing in the first arm.
+                    new_ops.pop();
+                    opt_push_not(new_ops, out_start);
+                    new_ops.push(IrOp { code: IR_TO_BOOL });
+                    new_ops.push(IrOp { code: IR_IF });
+                    i = other + 1;
+                    continue;
+                }
+                new_ops.push(IrOp { code: IR_IF });
+                // Nothing in the second one.
+                if ir.ops[start + other + 2].code == IR_END && plan.skip[other + 1] { plan.skip[other] = true; }
+                i += 1;
+                continue;
+            }
+            new_ops.push(op);
+            i += 1;
+        }
+        ir.funcs[fid].ops_len = new_ops.len - out_start;
+    }
+    ir.ops.clear();
+    for op in new_ops { ir.ops.push(op); }
+}
+
 fn opt_bool_shortcircuit(ir: IrModule&) {
     var new_ops: IrOp[>..] = [];
     var new_starts: i64[>..] = [];
@@ -33212,6 +33322,7 @@ fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool, test_host: bool) {
         opt_strip_safe_tdz_only(ir);
         opt_demand_dynamic(m, ir);
     }
+    opt_drop_values(ir);
     opt_hoist_captures(ir);
     // The plans that follow keep offsets of operations.
     if !embedded && !test_host {
