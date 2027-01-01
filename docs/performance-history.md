@@ -2,6 +2,37 @@
 
 These results, the older ones from [PR #57](https://github.com/mewhhaha/scriptw/pull/57), describe specific compiler revisions. Each section gives its own baseline and workload. Machine load and measurement methods vary across runs.
 
+## Methods, `switch`, typed arrays and sorting after `7b9de0ad1`
+
+Instructions of a whole native run in millions, counted with Callgrind, as in the section below. Times are the best of several rounds in µs on a shared four-core Linux x64 machine, next to Node 24 and to Node 24 with its optimizing compilers off. Both versions use `wtime-aot` v0.18.63:
+
+| Program | Instructions | Time | Node | Node, baseline code |
+|---|---:|---:|---:|---:|
+| `array.indexOf(x)` | 22.3 → 9.0 | 484 → 179 | 83 | 310 |
+| Richards | 499 → 330 | 12,309 → 6,453 | 1,275 | 26,418 |
+| `Uint8Array` and `DataView` | 23.2 → 12.6 | 469 → 287 | 112 | 1,232 |
+| Typed arrays | 11.7 → 6.7 | 280 → 150 | 33 | 1,090 |
+| Sieve | 78.5 → 46.2 | 1,669 → 1,086 | 357 | 2,296 |
+| Functions that share a variable | 15.0 → 9.7 | 351 → 197 | 56 | 727 |
+| Sort numbers | 32.9 → 21.3 | 592 → 509 | 584 | 567 |
+| Calls through prototypes | 52.9 → 35.0 | 1,084 → 795 | 88 | 1,935 |
+| Binary trees | 17.0 → 11.4 | 367 → 241 | 73 | 431 |
+| `%` in a loop | 5.3 → 3.6 | 173 → 162 | 60 | 222 |
+| Inheritance | 27.7 → 22.2 | 896 → 732 | 98 | 685 |
+
+Of 99 programs in the set, 50 take at least 5% fewer instructions. Three take 7 to 9% more: async functions, numbers joined to texts, and a `switch` with many cases. [wtime #180](https://github.com/mewhhaha/wtime/pull/180) takes that back. The rest stay within 4%.
+
+One React Router render takes 5,688,000 instructions instead of 6,255,000, and 15% less time. Another React page takes 6.5% fewer instructions and 8% less time.
+
+- A method call compares the layout of its receiver with the one seen last, and enters the method without looking it up. The same test passes the arguments in registers.
+- A `switch` on texts or whole numbers finds its case with one lookup in a table, and jumps there. Cases that run code, and functions that wait or yield, keep comparing one by one.
+- `new` enters the constructor directly, and writes of several fields in a row test the layout once.
+- Small builtins such as `indexOf`, `slice`, `pop` and `call` run without the general entry for builtins.
+- Sorting with a plain comparison such as `(a, b) => a - b` compares the numbers itself, and other comparison functions are entered directly.
+- Typed arrays keep their direct reads and writes when the key is any expression. Variables that a closure only reads are loaded once before a loop.
+- `%` of a whole number by a literal stays an integer operation, which the native compiler turns into a multiplication. A remainder used as an index never becomes a float.
+- Every program carries 8 to 13 KB more Wasm, and the React page 17 KB of 3.9 MB. A `switch` with thousands of cases compiles in time that grows with their square: 1.5 s for 3,000.
+
 ## Counters, growing texts and wide characters after `03c5e19ce`
 
 Instructions of a whole native run in millions, counted with Callgrind, as in the section below. Times are the best of several rounds in µs on a shared four-core Linux x64 machine, next to Node 24 and to Node 24 with its optimizing compilers off. Both versions use `wtime-aot` v0.18.62:

@@ -685,6 +685,211 @@ Object.defineProperty(RegExp,Symbol.species,{get(){ L("species"); return RegExp 
         True,
     ),
     (
+        "switch_finds_its_case",
+        r"""
+        const T=["","a","alpha","beta","gammagam","gammagamm","gammagamma-long","é","日本","aXpha","alph","toString","constructor"];
+        function f(s){switch(s){case "alpha":return 1;case "beta":return 2;case "alpha":return 3;case "":return 4;case "gammagam":return 5;case "gammagamm":return 6;case "gammagamma-long":return 7;case "é":return 8;case "日本":return 9;default:return 10;case "a":return 11;case "constructor":return 12}}
+        function g(s){let r="";switch(s){case "alpha":r+="1";case "beta":r+="2";break;case "aXpha":case "alph":case "é":case "日本":r+="w";case 5:r+="n";case "gammagam":r+="g";case null:r+="z";default:r+="d";case "a":r+="A"}return r}
+        // constants, and texts made at run time
+        for(const t of T){const c=t.slice(0,2)+t.slice(2),d=[...t].join("");print(JSON.stringify(t),f(t),f(c),f(d),g(t),g(d),f("x"+t),f(t+"\0"))}
+        for(const v of [1,null,undefined,true,{},Symbol.iterator,5,10n,NaN,new String("alpha"),["alpha"]])print(f(v),g(v));
+        // numbers: gaps, duplicates, negative ones, and values that are not whole
+        function n(x){switch(x){case 3:return "3";case 4:return "4";case 5:return "5";case 6:return "6";case 5:return "no";case 7:return "7";case 10:return "10";case -1:return "-1";case 12:return "12";case 0:return "0"}return "d"}
+        print([3,4,5,6,7,10,-1,12,0,-0,1,2,11,13,3.5,NaN,Infinity,1e300,"3",null,undefined,true,{},4294967299,-4294967293,2147483648,3n].map(n).join());
+        function b(n){let r=0;for(let i=0;i<n;i++){switch(i){case 1:r+=1;case 2:r+=2;break;case 3:continue;case 4:r*=2;break;case 5:r+=5;break;case 6:r+=6;break;case 7:r+=7;break;case 8:r-=8;break;case 9:r+=9;break;default:r+=100}}return r}
+        const bytes=u=>{let r=0;for(let i=0;i<4;i++)switch(u[i]&15){case 0:r+=1;break;case 1:r+=20;break;case 2:r+=300;case 3:r+=5;break;case 4:r+=6;break;case 5:r+=7;break;case 6:r+=8;break;case 7:r+=9000;break;case 8:r+=1}return r};
+        print(b(20),bytes(new Uint8Array([1,2,55])),bytes([17,18,"7"]),bytes({1:2.9}));
+        // what a case declares, labels, loops and handlers inside
+        function t(v){try{switch(v){case 0:let x=1;break;case 1:return x;case 2:x=5;case 3:return 7;case 4:{class C{};return typeof C}case 6:const y=6;return ()=>y+typeof q();case 7:function q(){return y}return q;default:return typeof x}return 2}catch(e){return e.name}}
+        for(const v of [0,1,2,3,4,5,6,7]){const r=t(v);try{print(typeof r==="function"?r():r)}catch(e){print(e.name)}}
+        function w(n){var k;a:switch(n){default:k=1;case 1:var j=3;break a;case 2:switch(n){case 2:break a}k=9}return k+","+j}
+        function l(s){let n=0;for(const x of s){switch(x){case "a":n+=1;break;case "b":continue;case "c":n+=100;break;case "d":{switch(n){case 1:return "one";case "x":case "y":case "z":return 9}}}n*=2}return n}
+        print(w(0),w(1),w(2),l("abcad"),l("ad"),l("xyzc"));
+        function h(s){let r="";for(const x of s)try{switch(x){case "q":r+=1;continue;case "w":return r;case "e":throw 5;case "r":r+="R";break;case "t":r+="T";case "y":r+="Y";break;case "u":r+="U"}r+="."}catch{r+="c"}finally{r+="f"}return r}
+        print(h("qertyuo"),h("uw!"));
+        // the order in which cases are looked at
+        let c=0;const o={get a(){c++;return 1}};switch(1){case 2:case o.a:case o.a:c+=10}switch(3){}switch(c){default:}switch(c){case 11:c=0}print(c);
+        // functions that stop in between
+        function*y(n){switch(yield 1){case yield 2:yield "x";case 5:{const r=yield "five";if(r)break}case 6:try{yield 6}finally{yield "f"}default:yield "d"}return n}
+        for(const seq of [[0,3,3,4,0,1,2,3],[0,5,3,0,0,1,1,1],[0,5,3,1,1],[0,9,3,1,1,1],[0,6,2,2,2,2]]){const i=y(8);print(seq.map(v=>JSON.stringify(i.next(v))).join())}
+        function*z(s){switch(s){case "a":yield 1;case "b":yield 2;case "c":yield 3;case "d":yield 4;case "e":yield 5;case "f":yield 6}}print([...z("c")].join(),[...z("q")].join());
+        (async s=>{for(const x of s)switch(x){case "a":print(await 1);break;case "b":continue;case "c":print(await "c");case "d":print("d");break;case "e":case "f":await 0;default:print("other")}})("abcdefg");
+        """,
+        True,
+    ),
+    (
+        "remainders_of_literals",
+        r"""
+        const V=[0,-0,1,-1,7,-7,8,-8,9,2.5,-2.5,1e10,-1e10,2147483647,-2147483648,4294967296,9007199254740991,-9007199254740992,1e300,NaN,Infinity,-Infinity,null,undefined,true,"15","-16","x",[9],{valueOf(){return -20}}];
+        const s=x=>Object.is(x,-0)?"-0":String(x);
+        print(V.map(x=>s(x%1)).join());print(V.map(x=>s(x%2)).join());print(V.map(x=>s(x%7)).join());print(V.map(x=>s(x%8)).join());print(V.map(x=>s(x%-8)).join());print(V.map(x=>s(x%1000000007)).join());print(V.map(x=>s(x%4294967296)).join());print(V.map(x=>s(x%0)).join());print(V.map(x=>s(x%2.5)).join());
+        const a=["a","b","c"],u=new Uint8Array([5,6,7]);let r="";for(let i=-4;i<9;i++){r+=a[i%3]+","+u[i%3]+","+"xyz"[i%3]+";"}for(const i of [1.5,-1.5,NaN,"4","b",{},1e20,-0])r+=a[i%3]+u[i%3]+" ";print(r);
+        a[-1]="neg";a["NaN"]="nan";print(a[-4%3],a["x"%3],a[-3%3],a[(-1)%3]);
+        let n=0;const big={valueOf(){n++;return 5n}};try{print(big%3)}catch(e){print(e.name,n)}print(17n%5n,-17n%5n);
+        for(let i=0,h=7;i<5;i++){h=h*31%1000003;a[i%4]=h;if(i===4)print(h,a.join())}
+        """,
+        True,
+    ),
+    (
+        "methods_found_and_entered",
+        r"""
+        class P{constructor(x){this.x=x}get(){return this.x}add(n,m=1){return this.x+n*m}self(){return this}num(){return arguments.length+[...arguments].join()}chain(n){return n?this.chain(n-1):this.x}get late(){return this.fn}fn(a){return typeof this+a}}
+        class Q extends P{get(){return "Q"+super.get()}add(n){return super.add(n,2)}}
+        const own={x:5,get(){return "own"+this.x},add:(a,b)=>[a,b].join("/"),self:()=>typeof own,num:Math.max,chain:P.prototype.chain};
+        const list=[new P(1),new Q(2),own,new P(3),Object.create(new Q(9)),new Proxy(new P(4),{}),Object.assign(new P(6),{get:()=>"late"})];
+        const run=()=>{for(const o of list){const r=[];for(const f of [o=>o.get(),o=>o.add(3),o=>o.add(3,4,5,6),o=>o.self()===o,o=>o.num(1,2,3,4,5),o=>o.num(),o=>o.chain(3),o=>o.late?.(1)])try{const v=f(o);r.push(typeof v+String(v))}catch(e){r.push(e.name)}print(r.join(" "))}};
+        run();
+        // methods that change between two calls of one place
+        const one=o=>o.get();let out="";
+        for(let i=0;i<9;i++){if(i===2)P.prototype.get=function(){return "new"+this.x};if(i===4)list[0].get=()=>"own";if(i===6)delete list[0].get;if(i===7)delete P.prototype.get;try{out+=one(list[0])+" "}catch(e){out+=e.name+" "}}print(out);
+        P.prototype.get=function(){return -this.x};Object.setPrototypeOf(list[3],{get(){return "other"}});print(list.map(o=>{try{return one(o)}catch(e){return e.name}}).join());
+        // primitives, missing methods, and what comes first: the function, the arguments or the call
+        Number.prototype.twice=function(){return typeof this+this*2};String.prototype.twice=function(){"use strict";return typeof this+this+this};
+        const tw=v=>v.twice();print([1,"a",2.5].map(tw).join());for(const v of [null,undefined,true,{},[]])try{tw(v)}catch(e){print(e.name)}
+        const log=[];const t=(n,v)=>{log.push(n);return v};const ob={get m(){t("get");return (...a)=>t("call",a.length)},n:3};
+        ob.m(t("arg1"),t("arg2"));try{ob.n(t("arg3"))}catch(e){log.push(e.name)}try{ob.q(t("arg4"))}catch(e){log.push(e.name)}print(log.join());
+        const sw={m(a){return "first"+a}};print(sw.m((sw.m=a=>"second"+a,1)),sw.m(2));
+        // tail calls do not use the stack
+        class D{constructor(n){this.n=n}next(k){return k===0?"end":(k&1?this:other).next(k-1)}even(k,a,b){return k<=0?a+b:this.odd(k-1,b,a+1)}odd(k,a,b){return k<=0?a-b:this.even(k-1,b,a+1)}}const other=new D(2);
+        print(new D(1).next(9000),new D(1).even(7001,0,1));
+        const tr={m(n){try{return n?this.m(n-1):this.z()}catch(e){return e.name}finally{this.f=(this.f||0)+1}}};print(tr.m(3),tr.f);
+        // bound functions, builtins and classes as methods
+        const mix={b:P.prototype.fn.bind(5),c:P,i:"abc".indexOf,p:[].push,length:0,s:Symbol,e:eval};print(mix.b("z"),mix.p(1,2),mix.length,mix[1],typeof mix.s("q"),mix.e("1+1"));try{mix.c(1)}catch(e){print(e.name)}try{mix.i.call(undefined,1)}catch(e){print(e.name)}
+        """,
+        True,
+    ),
+    (
+        "fields_written_together",
+        r"""
+        const show=o=>print(Object.entries(Object.getOwnPropertyDescriptors(o)).map(([k,d])=>k+":"+("value" in d?String(d.value):"accessor")+(d.writable?"w":"")+(d.enumerable?"e":"")+(d.configurable?"c":"")).join());
+        function A(a,b){this.a=a;this.b=b;this.c=a;this.a=b;this.d=[a,b]}show(new A(1,2));show(new A("x"));
+        class B{x=1;y=this.x+1;["z"+1]=3;#p=4;q;constructor(n){this.n=n;this.m=this.#p;this.#p=n;this.o=this.#p}get p(){return this.#p}static s=1;static t=B.s+1;static{this.u=B.t}}show(new B(7));print(new B(8).p,B.s,B.t,B.u);
+        // setters, read-only names and frozen prototypes on the way
+        const log=[];class S{set b(v){log.push("b"+v);this.hidden=v}get r(){return 1}}class T extends S{constructor(){super();this.a=1;this.b=2;this.c=3}}show(new T);print(log.join());
+        class U extends S{constructor(){super();this.a=1;this.r=2;this.c=3}}try{new U}catch(e){print(e.name)}
+        class F extends S{b=5;r=6}show(new F);print(log.join());
+        function Z(){this.a=1;this.b=2;this.c=3}const z1=new Z;Object.defineProperty(Z.prototype,"b",{set(v){log.push("Z"+v)},configurable:true});show(new Z);Object.defineProperty(Z.prototype,"b",{value:9,writable:false,configurable:true});try{new Z}catch(e){print(e.name)}delete Z.prototype.b;show(new Z);show(z1);
+        Object.defineProperty(Object.prototype,"c",{set(v){log.push("O"+v)},configurable:true});show(new Z);delete Object.prototype.c;print(log.join());
+        // the same names on objects of other kinds
+        function fill(o){o.a=1;o.b=2;o.c=3;return o}
+        for(const mk of [()=>({}),()=>({b:0}),()=>({c:0,a:0}),()=>[],()=>Object.create({a:5}),()=>()=>1,()=>new Map,()=>Object.freeze({}),()=>Object.seal({a:0,b:0,c:0}),()=>new Proxy({},{set(t,k,v){t[k+"!"]=v;return true}}),()=>5,()=>null,()=>Object.preventExtensions({a:0}),()=>new Date(0)])for(let i=0;i<2;i++)try{const o=fill(mk());print(typeof o,typeof o==="object"?Object.keys(o).join():"")}catch(e){print(e.name)}
+        // values that look at the object, or throw, half way
+        function H(f){this.a=1;this.b=f(this);this.c=2}show(new H(o=>Object.keys(o).join("+")));show(new H(o=>{delete o.a;o.z=1}));let half;try{new H(o=>{half=o;throw 1})}catch{}show(half);
+        // many names, and many layouts
+        function Big(n){for(let i=0;i<40;i++)this["k"+(i*n%41)]=i;this.a=n;this.b=n;this.c=n}for(let n=1;n<5;n++)print(Object.keys(new Big(n)).slice(-5).join());
+        // private fields
+        class V{#a;#b;#c=3;constructor(o){if(o)return o;this.#a=1;this.#b=2}static has(o){return #a in o}sum(){return this.#a+this.#b+this.#c}wr(){this.#a=10;this.#b=20;this.#c=30;return this}}print(new V().sum(),new V().wr().sum(),V.has(new V),V.has({}));try{V.prototype.wr.call({})}catch(e){print(e.name)}
+        class W extends V{#d=4;get(){return this.#d}}const host={};new W(host);print(W.prototype.get.call(host));try{new W(host)}catch(e){print(e.name)}
+        """,
+        True,
+    ),
+    (
+        "constructors_entered_directly",
+        r"""
+        const P=(...a)=>print(a.map(x=>typeof x==="object"&&x?x.constructor?.name+JSON.stringify(x):String(x)).join(" "));const e=f=>{try{return f()}catch(x){return x.name}};
+        class A{constructor(a,b){this.a=a;this.b=b;this.t=new.target.name}}
+        class B extends A{}class C extends B{constructor(x){super(x,1);this.c=x}}class D extends C{d=5}class E extends D{constructor(...a){super(...a);this.e=a.length}}
+        P(new A(1),new B(1,2),new B,new C(3),new D(4),new E(5,6));
+        for(const K of [A,B,C,D,E]){P(e(()=>K(1)),e(()=>K.call({},1)),Reflect.construct(K,[7],A).constructor.name,Reflect.construct(A,[7],K).t)}
+        // without super, twice, late, or through an arrow function
+        class N extends A{constructor(){}}class N2 extends A{constructor(){super();super()}}class N3 extends A{constructor(f){const s=()=>super(1,2);if(f)s();this.z=1}}class N4 extends A{constructor(){return {own:1}}}class N5 extends A{constructor(){return 1}}class N6 extends A{constructor(){super();return undefined}}class N7 extends A{constructor(){const t=()=>this;e(t);super(3);this.same=t()===this}}class N8 extends A{constructor(){super();return null}}
+        P(e(()=>new N),e(()=>new N2),e(()=>new N3),e(()=>new N3(1)),new N4,e(()=>new N5),new N6,new N7,e(()=>new N8));
+        // a class that extends null, a function, a builtin, or something else by now
+        class Z extends null{constructor(){return Object.create(Z.prototype)}}P(new Z instanceof Z,e(()=>new (class extends null{})),e(()=>class extends 5{}));
+        function F(x){if(!new.target)return new F(x);this.x=x}class G extends F{}class H extends Array{constructor(n){super(n);this.h=1}}class I extends Error{}class J extends Map{}P(F(1),new F(2),new G(3),new H(2).length,new I("m").message,new J([[1,2]]).size);
+        Object.setPrototypeOf(B,class{constructor(){this.swapped=new.target.name}});P(new B(1),new C(2));Object.setPrototypeOf(C,()=>{});P(e(()=>new C(1)));
+        // results that replace the object, and prototypes read at the time of the call
+        function R(k){this.k=k;if(k===1)return {r:1};if(k===2)return [2];if(k===3)return "text";if(k===4)return null;if(k===5)return ()=>5}for(let k=0;k<6;k++){const r=new R(k);P(typeof r,typeof r==="object"?r:"")}
+        R.prototype={m(){return "new"}};P(new R(0).m());R.prototype=5;P(Object.getPrototypeOf(new R(0))===Object.prototype);
+        const arrow=()=>{},meth={m(){}},gen=function*(){},asy=async()=>{};P(...[arrow,meth.m,gen,asy,Math.max,Symbol].map(f=>e(()=>new f)));
+        const bound=C.bind(null,9);P(e(()=>new bound),new (A.bind(1,2))(3));
+        const order=[];class K extends(order.push("heritage"),A){x=order.push("field");constructor(a=order.push("default")){order.push("body");super(order.push("arg"));order.push("after")}}new K;P(order.join());
+        function rec(n){this.n=n;this.next=n?new rec(n-1):null}P(new rec(4));function T(f){this.v=1;f(this);this.w=2}P(new T(o=>{o.v=5;o.q=1}));
+        """,
+        True,
+    ),
+    (
+        "captured_bindings_and_loops",
+        r"""
+        // captured bindings that change, or get their value, while a loop runs
+        function f(n){let c=0,t="",lim=n;const inc=()=>c++,add=x=>{t+=x},cut=()=>{lim--};for(let i=0;i<lim;i++){inc();add(i);if(i%3===0)cut();if(c>4)inc()}return [c,t,lim].join()}
+        print(f(3),f(10),f(20));
+        function late(){const use=()=>v;let r=[];for(let i=0;i<3;i++)try{r.push(use())}catch(e){r.push(e.name)}let v=5;for(let i=0;i<3;i++){r.push(use());v++}return r.join()}print(late());
+        function late2(k){let r=[];for(let i=0;i<4;i++){const g=()=>w+i;if(i===k)try{r.push(g())}catch(e){r.push(e.name)}let w=i*10;r.push(g())}return r.join()}print(late2(2),late2(9));
+        function fns(){const out=[];for(let i=0,j=9;i<4;i++,j--){out.push(()=>i*10+j);if(i===1)i++}for(var k=0;k<2;k++)out.push(()=>k);return out.map(f=>f()).join()}print(fns());
+        function swap(){let g=x=>x+1;const call=x=>g(x);let r="";for(let i=0;i<6;i++){r+=call(i)+",";if(i===2)g=x=>"s"+x;if(i===4)g=null}return r}try{print(swap())}catch(e){print(e.name)}
+        function nest(a){let s=0;a.forEach(x=>{let m=x;[1,2].forEach(y=>{s+=m*y;m++});s+=m});return s}print(nest([1,2,3]));
+        function*gen(n){let c=0;const up=()=>++c;for(let i=0;i<n;i++){up();yield c;if(c>3)c=10}return up()}print([...gen(6)].join());
+        const asy=async n=>{let c=0;const up=()=>c+=2;for(let i=0;i<n;i++){up();await 0;c--}return c};asy(5).then(x=>print(x));
+        function thrower(){let n=0;const st=()=>{n++;if(n===3)throw n};try{for(;;)st()}catch(e){return n+":"+e}}print(thrower());
+        // calls with too few and too many arguments, of functions with one to five
+        const g0=function(){return arguments.length},g1=a=>a,g2=(a,b)=>[a,b].join(),g3=(a,b,c)=>[a,b,c].join(),g4=(a,b,c,d)=>[a,b,c,d].join(),g5=(a,b,c,d,z=7)=>[a,b,c,d,z].join();
+        for(const g of [g0,g1,g2,g3,g4,g5])print([g(),g(1),g(1,2),g(1,2,3),g(1,2,3,4),g(1,2,3,4,5),g(1,2,3,4,5,6),g(...[1,2])].join(" | "));
+        const go=(h,k)=>k.map(h);print(go(parseInt,["1","2","3"]),go((a,b,c,d)=>typeof d+b+c.length,[1,2]),go(function(){return arguments.length},[0]));
+        const strict=function(){"use strict";return this===undefined},loose=function(){return typeof this};print(strict(),loose(),strict.call(1),[1].map(strict),[1].map(loose),strict.apply(),(0,strict)());
+        """,
+        False,
+    ),
+    (
+        "small_array_methods",
+        r"""
+        const s=a=>"["+Array.from(a,(x,i)=>i in a?typeof x==="string"?JSON.stringify(x):Object.is(x,-0)?"-0":String(x):"hole").join()+"]"+a.length;
+        const mk=()=>[[],[1],[1,2,3,4,5],[1.5,NaN,-0,"a",null,undefined],[,1,,2,,],["a","b","a"],Array(3)];
+        for(const at of [[],[1],[-2],[1,3],[-3,-1],[0,99],[2,1],[1.7,"3"],[NaN,undefined],[Infinity],[-Infinity,2]])print(mk().map(a=>s(a.slice(...at))).join(" "));
+        for(const v of [1,NaN,0,-0,"a",null,undefined,"zz",3])print(mk().map(a=>a.indexOf(v)+"/"+a.includes(v)+"/"+a.indexOf(v,1)+"/"+a.includes(v,-2)+"/"+a.lastIndexOf(v)).join(" "));
+        const drain=(a,f)=>{let r="";for(let i=0;i<7;i++)r+=String(a[f]())+a.length+";";return r+s(a)};for(const f of ["pop","shift"])print(mk().map(a=>drain(a,f)).join(" "));
+        const q=[];let sum=0;for(let i=0;i<300;i++){q.push(i,i+1);if(i%3)sum+=q.shift();if(i%50===0)sum+=q.pop();if(i===200)q.length=5}print(sum,s(q.slice(-4)),q.length);
+        // receivers and prototypes that are not plain
+        const like={length:3,0:"x",2:"z"};print(Array.prototype.indexOf.call(like,"z"),s(Array.prototype.slice.call(like,1)),Array.prototype.pop.call(like),like.length,Array.prototype.shift.call("abc".split("")),JSON.stringify(like));
+        for(const f of ["pop","shift"])for(const o of [Object.freeze([1,2]),Object.seal([1,2]),Object.defineProperty([1,2],"length",{writable:false})])try{print(o[f](),s(o))}catch(e){print(e.name,s(o))}
+        class L extends Array{}const l=L.from([1,2,3]);print(l.slice(1) instanceof L,l.slice(1).length,l.pop(),l.shift(),l.length);
+        const own=[1,2,3];own.constructor={[Symbol.species]:function(n){return {n}}};print(JSON.stringify(own.slice(1)));own.indexOf=()=>"own";print(own.indexOf(1));
+        Array.prototype[1]="proto";const h=[1,,3];print(h.indexOf("proto"),h.includes("proto"),s(h.slice()),h.pop(),h.pop(),h.length);delete Array.prototype[1];
+        const t=[1,2,3,4];print(t.indexOf({valueOf(){return 1}}),t.slice({valueOf(){t.length=2;return 1}}).length,t.includes(2,{valueOf(){t[0]=2;return 0}}));
+        const f=function(a,b){return [typeof this,a,b,arguments.length].join()};print(f.call(),f.call(1),f.call("s",1,2,3),f.call(null,...[4,5]),Math.max.call(0,3,9),((a,b)=>a+b).call(1,2,3));f.call=()=>"mine";print(f.call(1));
+        Function.prototype.call=new Proxy(Function.prototype.call,{apply(t,o,a){return "px"+Reflect.apply(t,o,a)}});print(g=>g,(x=>x).call(0,8));
+        """,
+        True,
+    ),
+    (
+        "sorting_with_plain_comparisons",
+        r"""
+        let seed=7;const rnd=n=>(seed=(seed*1103515245+12345)&0x7fffffff)%n;const mk=(n,f)=>Array.from({length:n},(_,i)=>f(i));
+        const same=(a,b)=>a.length===b.length&&a.every((x,i)=>Object.is(x,b[i]));
+        // against an insertion sort, which is stable as well
+        const slow=(a,c)=>{const r=[];for(const x of a){let i=r.length;while(i>0&&c(r[i-1],x)>0)i--;r.splice(i,0,x)}return r};
+        for(const n of [0,1,2,3,9,40,300])for(const [f,c] of [[()=>rnd(50),(a,b)=>a-b],[()=>rnd(50)/4,(a,b)=>b-a],[i=>({k:rnd(9),i}),(a,b)=>a.k-b.k],[i=>({k:rnd(9),i}),(a,b)=>b.k-a.k],[()=>"s"+rnd(30),(a,b)=>a<b?-1:a>b?1:0],[()=>rnd(99),(a,b)=>a%7-b%7||b-a],[()=>({n:"x"+rnd(20)}),(a,b)=>a.n.localeCompare(b.n)]]){const a=mk(n,f),w=slow(a,c);if(!same([...a].sort(c),w)||!same(a.toSorted(c),w))print("wrong",n,String(c))}
+        // values a number comparison meets and can not rank, holes and undefined
+        const str=a=>Array.from(a,(x,i)=>i in a?Object.is(x,-0)?"-0":String(x):"hole").join();
+        const odd=[3,undefined,-0,0,,1,-5,1e300,,2.5];print(str([...odd].sort((a,b)=>a-b)),str(odd.slice().sort((a,b)=>b-a)),str(odd.slice().sort()));
+        print(str(["10",9,"8",7n,true,null].sort((a,b)=>Number(a)-Number(b))));try{[1n,2].sort((a,b)=>a-b);print("no")}catch(e){print(e.name)}
+        print(str([5,1,4].sort((a,b)=>String(a-b))),str([5,1,4].sort(()=>NaN)),str([2,1].sort((a,b)=>({valueOf(){return a-b}}))));
+        // comparisons that change the array, or throw
+        const z=[5,3,9,1];print(str(z.sort((a,b)=>{z.length=0;z.push("new");return a-b})),z.length);let k=0;const y=mk(20,()=>rnd(9));const before=str(y);try{y.sort((a,b)=>{if(++k===15)throw k;return a-b})}catch(e){print(e,y.length)}
+        const o=mk(50,i=>({v:rnd(5),get w(){return this.v}}));print(o.sort((p,q)=>p.w-q.w).map(x=>x.v).join(""));const g={};for(const x of o)(g[x.v]??=[]).push(x);print(Object.keys(g).join());
+        for(const T of [Int8Array,Uint8Array,Float64Array,BigInt64Array])print(str(new T(T===BigInt64Array?[3n,-1n,2n]:[3,-1,2,200]).sort()),str(new T(T===BigInt64Array?[3n,-1n,2n]:[3,-1,2,200]).sort((a,b)=>a>b?-1:a<b?1:0)));
+        """,
+        True,
+    ),
+    (
+        "typed_arrays_with_any_key",
+        r"""
+        const T=[Int8Array,Uint8Array,Uint8ClampedArray,Int16Array,Uint16Array,Int32Array,Uint32Array,Float32Array,Float64Array];
+        const keys=[0,1,3,4,-1,-0,1.5,NaN,1e10,4294967296,"1","01","x","-0"];
+        const rd=(u,ks)=>{let r="";for(let i=0;i<ks.length;i++)r+=u[ks[i]]+",";return r},wr=(u,ks,v)=>{for(let i=0;i<ks.length;i++)u[ks[i]]=v;return Array.from(u).join()+"|"+Object.keys(u).slice(u.length)};
+        for(const K of T){const u=new K([1,2,3,250]);print(K.name,rd(u,keys),wr(u,keys.slice(0,3),-1.7),wr(u,keys.slice(3),300.5),wr(u,[0],"7"),wr(u,[1],null),wr(u,[2],undefined))}
+        const bi=new BigInt64Array(2);bi[0]=5n;try{bi[1]=1}catch(e){print(e.name)}print(bi[0],bi[2]);
+        // stores whose value changes the array, and arrays that shrink or go away in a loop
+        const ab=new ArrayBuffer(8,{maxByteLength:16}),v=new Uint8Array(ab);let out="";for(let i=0;i<12;i++){v[i]=i+1;out+=v[i]+",";if(i===5)ab.resize(4);if(i===9)ab.resize(16)}print(out,v.length);
+        const d=new Uint8Array([1,2,3,4]);let sum=0;for(let i=0;i<4;i++){sum+=d[i]|0;if(i===1)d.buffer.transfer()}print(sum,d.length);
+        function mix(u,n){let h=0;for(let i=0;i<n;i++){const a=u[i&3],b=u[(i*7)%5];h=(h*31+a+(b??9))|0;u[i%6]=h}return h+":"+Array.from(u).join()}print(mix(new Uint8Array(4),50),mix(new Float64Array(5),50),mix([1,2,3,4],20),mix(new Int16Array(3),9));
+        const fl=new Float32Array(3);fl[0]=0.1;fl[1]=-0;fl[2]=1e40;print(fl[0],Object.is(fl[1],-0),fl[2]);const cl=new Uint8ClampedArray(6);[2.5,3.5,-9,NaN,999,"12"].forEach((x,i)=>cl[i]=x);print(cl.join());
+        let n=0;const o={valueOf(){n++;return 3}};const w=new Uint8Array(2);w[0]=o;w[5]=o;w[1]+=o;print(w.join(),n);
+        Object.setPrototypeOf(w,{get 7(){return "proto"},z:1});print(w[7],w.z);const sub=new Uint8Array(new Uint8Array([9,8,7,6]).buffer,1,2);print(sub[0],sub[1],sub[2],sub[-1]);
+        """,
+        True,
+    ),
+    (
         "positions_in_texts_with_wide_characters",
         r"""
         // reads by position, forwards, backwards and at random, of texts that

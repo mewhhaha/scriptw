@@ -6,7 +6,7 @@ import rt_layout;
 import rt_core;
 
 // Most functions are only ever called. A new function therefore holds just
-// its header: the table slot @24, environment @28, arity @32, builtin id
+// its header: how to enter its code @23 (see invoke.goose), the table slot @24, environment @28, arity @32, builtin id
 // @36, name @48 and realm @52. Builtins add their source name @56.
 // OF_LAZY_FN marks a function whose length, name and prototype have not
 // been made. Its property count is zero and the capacity field holds one
@@ -145,7 +145,7 @@ fn emit_rt_new_fn(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_i32_const(b, 64); w_i32_const(b, 56); w_local_get(b, 3); w_i32_const(b, 0); w_i32_gt_s(b); w_select(b);
     w_call(b, rt.fn_alloc); w_local_set(b, 4);
     w_local_get(b, 4); w_i32_const(b, OK_FN); w_i32_store(b, 0);
-    w_local_get(b, 4); w_local_get(b, 0); w_i32_store(b, 24);
+    w_local_get(b, 4); w_local_get(b, 0); w_i32_const(b, 8); w_i32_shr_u(b); w_i32_store(b, 24);
     w_local_get(b, 4); w_local_get(b, 1); w_i32_store(b, 28);
     w_local_get(b, 4); w_local_get(b, 2); w_i32_store(b, 32);
     w_local_get(b, 4); w_global_get(b, rt.g_realm); w_i32_store(b, 52);
@@ -174,20 +174,22 @@ fn emit_rt_new_fn(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 4); w_i32_load(b, 4); w_i32_eqz(b);
     w_if(b, WT_VOID); w_local_get(b, 4); w_global_get(b, rt.g_fn_proto); w_i32_store(b, 4); w_end(b);
     w_local_get(b, 4); w_local_get(b, 5); w_i32_store(b, 16);
-    w_local_get(b, 4); w_local_get(b, 6); w_i32_store(b, 20);
+    w_local_get(b, 4); w_local_get(b, 6); w_local_get(b, 0); w_i32_const(b, 24); w_i32_shl(b); w_i32_or(b); w_i32_store(b, 20);
     w_local_get(b, 4); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b);
     wm_set_func_body(wm, rt.fn_new_fn, 3, 0, 0, b[..]);
 }
 
 // Compiled closures of known kinds. Constants fill whole words, so that a
 // closure costs one allocation and seven stores.
-// (table index, environment, arity, name address) -> function
+// (see rt_closure_code, environment, arity, name address) -> function
 fn emit_new_closure(wm: WasmModule&, rt: const RtPlan&, id: i64, kind: i64, flags: i64) {
     var b: u8[>..] = [];
     w_i32_const(b, 56); w_call(b, rt.fn_alloc); w_local_tee(b, 4);
     w_global_get(b, rt.g_fn_proto); w_i64_extend_i32_u(b); w_i64_const(b, 32); w_i64_shl(b); w_i64_const(b, OK_FN); w_i64_or(b); w_i64_store(b, 0);
-    w_local_get(b, 4); w_i64_const(b, kind | ((OF_LAZY_FN | flags) << 32)); w_i64_store(b, 16);
-    w_local_get(b, 4); w_local_get(b, 0); w_i32_store(b, 24);
+    w_local_get(b, 4); w_i32_const(b, kind); w_i32_store(b, 16);
+    // The flags, the way to enter the code and the table slot.
+    w_local_get(b, 4); w_local_get(b, 0); w_i64_extend_i32_u(b); w_i64_const(b, 24); w_i64_shl(b);
+    w_i64_const(b, OF_LAZY_FN | flags); w_i64_or(b); w_i64_store(b, 20);
     w_local_get(b, 4); w_local_get(b, 1); w_i32_store(b, 28);
     w_local_get(b, 4); w_local_get(b, 2); w_i32_store(b, 32);
     w_local_get(b, 4); w_local_get(b, 3); w_i32_store(b, FN_NAME);
@@ -221,7 +223,7 @@ fn emit_named_intrinsic(wm: WasmModule&, rt: RtPlan&) {
         b.clear();
         w_block(b, WT_VOID);
             w_global_get(b, rt.g_spare_arrow); w_local_tee(b, 4); w_i32_eqz(b); w_br_if(b, 0);
-            w_local_get(b, 4); w_i32_load(b, 24); w_local_get(b, 0); w_i32_ne(b); w_br_if(b, 0);
+            w_local_get(b, 4); w_i32_load(b, 24); w_local_get(b, 0); w_i32_const(b, 8); w_i32_shr_u(b); w_i32_ne(b); w_br_if(b, 0);
             w_local_get(b, 4); w_i32_load(b, 52); w_global_get(b, rt.g_realm); w_i32_ne(b); w_br_if(b, 0);
             w_i32_const(b, 0); w_global_set(b, rt.g_spare_arrow);
             w_local_get(b, 4); w_local_get(b, 1); w_i32_store(b, 28);

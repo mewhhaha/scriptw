@@ -141,6 +141,7 @@ const OK_WEAK_REF: i64 = 26;
 // set. Literals share a static snapshot. A first extension can replace
 // it with a private heap snapshot. Both use the same field order.
 // A cached lookup passed through this object. See rt_shape.goose.
+const OF_PASS: i64 = 1048576; // a constructor that only hands its arguments to the parent class
 const OF_VIEW_PROTO: i64 = 524288; // Int8Array.prototype and the like
 const OF_LAZY_FN: i64 = 262144;
 const OF_CHAIN: i64 = 131072;
@@ -1058,6 +1059,13 @@ struct GlobalSlot {
     reader: i64 = -1,
 }
 
+// Made by codegen.goose for the calls of one name with one length.
+struct NamedAdapter {
+    atom: i64,
+    argc: i64,
+    id: i64,
+}
+
 struct GuardedCall {
     argc: i64 = 0,
     mode: i64 = 0,
@@ -1749,6 +1757,35 @@ root struct RtPlan {
     // Direct register-arg fast-entry Wasm function index (-1 if ineligible) & arity (0..4).
     js_fast_funcs: i64[>..] = [],
     js_fast_arity: i64[>..] = [],
+    // See src/invoke.goose: how to enter each function, its types by number
+    // of parameters, and the shared code that takes an argument vector.
+    js_entries: i64[>..] = [],
+    ty_entries: i64[>..] = [],
+    fn_method_find: i64 = -1,
+    fn_method_note: i64 = -1,
+    fn_text_case: i64 = -1,
+    fn_fields_find: i64 = -1,
+    fn_fields_fill: i64 = -1,
+    fn_dense_find: i64 = -1,
+    fn_dense_take: i64 = -1,
+    fn_dense_slice: i64 = -1,
+    entries: bool = false,  // some functions take register arguments
+    js_hinted: bool[>..] = [], // whether calls enter the function without a test of its kind
+    class_entries: bool = false,
+    new_adapters: i64[>..] = [],
+    super_adapters: i64[>..] = [],
+    fn_instance: i64 = -1,
+    derived_entries: bool = false, // some derived constructor can be entered with its arguments in registers
+    fn_constructed: i64 = -1,
+    // See src/targets.goose: heads of lists of functions by name, and for
+    // each operation that is a call the name of its callee.
+    target_first: i64[>..] = [],
+    target_fids: i64[>..] = [],
+    target_next: i64[>..] = [],
+    call_names: i64[>..] = [],
+    method_calls: i64[>..] = [],    // for a read of a method, the position of its call
+    method_adapters: NamedAdapter[>..] = [],
+    named_adapters: NamedAdapter[>..] = [],
     // O(1) inline cache globals (mut i32 property index on g_global_obj) indexed by atom ID (-1 if uncached).
     atom_glob_cache: GlobalSlot[>..] = [],
 

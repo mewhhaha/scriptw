@@ -194,7 +194,7 @@ const IR_ARRAY_CALL: i64 = 195; // guarded method call with callback environment
 const IR_CALL_SPREAD: i64 = 107;// stack: [callee, this_val, args_arr] -> [res]
 const IR_NEW: i64 = 108;        // a = argc; stack: [callee, arg0..argN-1] -> [obj]
 const IR_NEW_SPREAD: i64 = 109; // stack: [callee, args_arr] -> [obj]
-const IR_CLASS_INIT: i64 = 110; // [ctor_fn, super_val] -> [ctor_fn] (sets prototype inheritance & constructor)
+const IR_CLASS_INIT: i64 = 110; // [ctor_fn, super_val] -> [ctor_fn] (sets prototype inheritance & constructor), b = 1 if the constructor only calls super
 const IR_SUPER_CALL: i64 = 111; // a = argc; stack: [super_ctor, new_target, arg0..argN-1] -> [this_obj]
 const IR_SUPER_CALL_SPREAD: i64 = 112; // stack: [super_ctor, new_target, args_arr] -> [this_obj]
 
@@ -654,13 +654,14 @@ fn ir_intern_str_atom(ir: IrModule&, m: const Model&, atom: i64) -> i64 {
 fn ir_fast_arity(ir: const IrModule&, fid: i64) -> i64 {
     if fid == 0 { return -1; }
     let f = ir.funcs[fid];
-    if (f.flags & (FN_GEN | FN_ASYNC | FN_CONSTRUCTOR)) != 0 { return -1; }
+    if (f.flags & (FN_GEN | FN_ASYNC)) != 0 { return -1; }
     if f.arity > 4 { return -1; }
     var max_arg: i64 = f.arity - 1;
     for i in f.ops_len {
         let op = ir.ops[f.ops_start + i];
         let c = op.code;
-        if c == IR_ARG_COUNT || c == IR_REST_ARR || c == IR_ARGUMENTS_OBJ || c == IR_NEW_TARGET {
+        if c == IR_ARG_COUNT || c == IR_REST_ARR || c == IR_ARGUMENTS_OBJ || c == IR_NEW_TARGET && f.derived_this < 0 ||
+           c == IR_MAP_ARG || c == IR_MODULE_READY {
             return -1;
         }
         if c == IR_ARG_GET {
@@ -905,7 +906,7 @@ fn ir_dump(m: const Model&, ir: const IrModule&, out: u8[>..]&) {
             if op.code == IR_END || op.code == IR_ELSE || op.code == IR_TRY_CATCH || op.code == IR_TRY_END || op.code == IR_CONST_LIT_END {
                 if indent > 1 { indent -= 1; }
             }
-            for _ in indent { out.append("  "); }
+            for _ in min(indent, 64) { out.append("  "); }
             if op.code == IR_UPVAL_GET && ir.capture_modes[f.upval_start+op.a] != CAP_CELL { out.append("capture.get"); }
             else if op.code == IR_NEW_OBJ && op.a < 0 { out.append("record.borrow"); }
             else if op.code == IR_CALL && op.c == CALL_BUFFER { out.append("call.buffer"); }

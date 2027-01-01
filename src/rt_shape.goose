@@ -3,6 +3,8 @@ import std;
 import wasm_enc;
 import rt_layout;
 import rt_core;
+import rt_obj;
+import invoke;
 
 // Constructor instances and empty literals start with an empty root shape.
 // Appending a name that the program spells out moves the object to a child
@@ -83,6 +85,16 @@ fn emit_getter_call(wm: WasmModule&, rt: const RtPlan&) {
     // 2 function, 3 builtin, 4 receiver
     w_has_tag_local(b, 0, TAG_FN); w_i32_eqz(b);
     w_if(b, WT_VOID); w_i64_const(b, JS_UNDEF); w_return(b); w_end(b);
+    if rt.entries {
+        // Most getters are compiled code without parameters.
+        w_block(b, WT_VOID);
+            w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 2); w_i32_load8_u(b, FN_ENTRY); w_i32_const(b, 1); w_i32_ne(b); w_br_if(b, 0);
+            w_entry_guard(b, rt, 2, 0);
+            w_record_call(b, rt, 2, 3, 0, 0);
+            w_local_get(b, 2); w_i32_load(b, 28); w_local_get(b, 1);
+            w_local_get(b, 2); w_i32_load(b, 24); w_return_call_indirect(b, rt.ty_entries[0], 0);
+        w_end(b);
+    }
     w_block(b, WT_VOID);
         w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 2); w_i32_load(b, 36); w_local_tee(b, 3); w_i32_eqz(b); w_br_if(b, 0);
         w_local_get(b, 2); w_i32_load(b, 0); w_i32_const(b, OK_FN); w_i32_ne(b); w_br_if(b, 0);

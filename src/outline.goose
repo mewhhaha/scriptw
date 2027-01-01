@@ -137,7 +137,7 @@ fn arm_catch_safe(code: const u8[:], layout: ArmLayout, spills: const WasmSpan[:
         } else if op == 0x0c || op == 0x0d {
             if arg == scopes.len { br_to_outer = true; }
         } else if op == 0x0e {
-            return false;
+            if arg >= scopes.len { return false; }
         } else if op >= 0x20 && op <= 0x22 && arg < layout.total {
             if op == 0x20 {
                 if !defined[arg] && written[arg] && !arm_is_scratch(layout, arg) { return false; }
@@ -221,8 +221,8 @@ fn outline_region(wm: WasmModule&, rt: RtPlan&, layout: ArmLayout, code: const u
         }
         let op = code[pos];
         let arg = wb_next(code, pos);
-        if arg < 0 || op == 0x0e || op == 0x0f { return false; }
-        if op == 0x1f && arg >= scopes.len { return false; }
+        if arg < 0 || op == 0x0f { return false; }
+        if (op == 0x0e || op == 0x1f) && arg >= scopes.len { return false; }
         if (op == 0x0c || op == 0x0d) && arg >= scopes.len {
             let outer_rel = arg - scopes.len;
             if outer_rel == 0 {
@@ -735,8 +735,8 @@ fn outline_arm(wm: WasmModule&, rt: RtPlan&, layout: ArmLayout, code: const u8[:
         }
         let op = code[pos];
         let arg = wb_next(code, pos);
-        if arg < 0 || op == 0x0e { return false; }
-        if (op == 0x0c || op == 0x0d || op == 0x1f) && arg >= scopes.len { return false; }
+        if arg < 0 { return false; }
+        if (op >= 0x0c && op <= 0x0e || op == 0x1f) && arg >= scopes.len { return false; }
         if (op >= 2 && op <= 4) || op == 0x1f {
             scopes.push(writes.len);
         } else if op == 5 || op == 11 {
@@ -843,7 +843,10 @@ fn outline_arm(wm: WasmModule&, rt: RtPlan&, layout: ArmLayout, code: const u8[:
     return true;
 }
 
-fn outline_returns(wm: WasmModule&, rt: RtPlan&, layout: ArmLayout, code: u8[>..]&, spills: const WasmSpan[:]) {
+// Checkpoints that stay in the caller keep their place in `spills`.
+fn outline_returns(wm: WasmModule&, rt: RtPlan&, layout: ArmLayout, code: u8[>..]&, spills: WasmSpan[>..]&) {
+    var kept: WasmSpan[>..] = [];
+    var span: i64 = 0;
     var blocks: ArmBlock[>..] = [];
     var caller: u8[>..] = [];
     var pos: i64 = 0;
@@ -858,28 +861,45 @@ fn outline_returns(wm: WasmModule&, rt: RtPlan&, layout: ArmLayout, code: u8[>..
         if (op >= 2 && op <= 4) || op == 0x1f {
             if op == 0x1f { handlers += 1; }
             let start = if op == 4 && arg == WT_VOID && handlers == 1 { pos } else { -1 };
-            blocks.push(ArmBlock { start: start, op: op });
+            // The case of a switch runs from the end of a block, which comes
+            // first in the block around it, to the end of that one. Calls cost
+            // React more than smaller functions give, so only huge ones move.
+            let first = op == 2 && arg == WT_VOID && handlers == 1 && previous == 2 && blocks.len > 0 && blocks[blocks.len - 1].bt == WT_VOID;
+            blocks.push(ArmBlock { start: start, op: op, bt: if op == 2 { arg } else { -1 }, then_start: if first { 0 } else { -1 } });
         } else if op == 5 || op == 11 {
             let scope = blocks[blocks.len-1];
             // Prefer disjoint innermost arms. The sole enclosing handler
             // must be the JS frame's exception cleanup.
-            if scope.start >= copied && previous == 15 && at-scope.start >= 768 {
+            if scope.start >= copied && previous == 15 && at-scope.start >= (if scope.op == 2 { 16384 } else { 768 }) {
                 let saved = caller.len;
                 caller.append(code[copied..scope.start]);
-                if outline_arm(wm, rt, layout, code[..], scope.start, at, caller, spills) {
+                let shift = saved - copied;
+                if outline_arm(wm, rt, layout, code[..], scope.start, at, caller, spills[..]) {
+                    while span < spills.len && spills[span].start < at {
+                        let s = spills[span];
+                        if s.start < scope.start { kept.push(WasmSpan { start: s.start + shift, len: s.len }); }
+                        span += 1;
+                    }
                     copied = at;
                 } else { caller.resize(saved, 0); }
             }
             if op == 11 {
                 if scope.op == 0x1f { handlers -= 1; }
                 blocks.pop();
+                if scope.then_start == 0 { blocks[blocks.len - 1].start = pos; }
             } else if scope.start >= 0 { blocks[blocks.len-1].start = pos; }
         }
         previous = op;
     }
     if copied > 0 {
+        while span < spills.len {
+            kept.push(WasmSpan { start: spills[span].start + caller.len - copied, len: spills[span].len });
+            span += 1;
+        }
         caller.append(code[copied..]);
         code.clear();
         code.append(caller[..]);
+        spills.clear();
+        for s in kept { spills.push(s); }
     }
 }
