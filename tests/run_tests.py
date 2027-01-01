@@ -569,6 +569,16 @@ Object.defineProperty(RegExp,Symbol.species,{get(){ L("species"); return RegExp 
         True,
     ),
     (
+        "numbers_captured_by_eval",
+        r"""
+        var seen;
+        (function(){var x=44443;eval('seen=x;var x;')}());
+        print(seen);
+        (function(n){let s=0;for(let i=0;i<n;i++)s=(s+i)|0;const k=s|0;eval('seen=k+1');print(seen,[1,2].map(v=>v+k).join())}(5));
+        """,
+        False,
+    ),
+    (
         "arguments_passed_on",
         r"""
         const P=(...a)=>{print(a.map(x=>typeof x==="object"&&x?JSON.stringify(x):String(x)).join(" "))};

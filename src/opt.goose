@@ -2919,7 +2919,7 @@ fn opt_strip_tdz(ir: IrModule&) {
                     let ll = if pl.leaf_start >= 0 { ir.json_leaf_locs[pl.leaf_start + jk] } else { pl.local_base + jk };
                     if ll >= 0 && ll < f.local_count { tspecial[ll] = true; }
                 }
-            } else if c == IR_CLOSURE {
+            } else if c == IR_CLOSURE || c == IR_CLOSURE_ENV || c == IR_BORROW_ARROW {
                 let target = ir.funcs[op.a];
                 for u in target.upval_len {
                     let uv = ir.upvals[target.upval_start + u];
@@ -23067,7 +23067,7 @@ fn opt_hoist_ascii_str_loops(m: const Model&, ir: IrModule&) {
         has_any_write.resize(f.local_count, false);
         for j in f.ops_len {
             let op = ir.ops[fstart + j];
-            if op.code == IR_CLOSURE {
+            if op.code == IR_CLOSURE || op.code == IR_CLOSURE_ENV || op.code == IR_BORROW_ARROW {
                 if op.b > 0 && op.b - 1 < f.local_count { cap_loc[op.b - 1] = true; }
                 if op.c < 0 && -op.c - 1 < f.local_count { cap_loc[-op.c - 1] = true; }
                 let tf = ir.funcs[op.a];
@@ -23760,7 +23760,7 @@ fn opt_unbox_i32(m: const Model&, ir: IrModule&) {
             if c == IR_LOCAL_GET && op.a < f.local_count {
                 if !def_now[op.a] { forbidden[op.a] = true; }
             }
-            if c == IR_CLOSURE {
+            if c == IR_CLOSURE || c == IR_CLOSURE_ENV || c == IR_BORROW_ARROW {
                 if op.b > 0 && op.b - 1 < f.local_count { forbidden[op.b - 1] = true; }
                 if op.c < 0 && -op.c - 1 < f.local_count { forbidden[-op.c - 1] = true; }
                 let target = ir.funcs[op.a];
@@ -29692,7 +29692,7 @@ fn opt_demand_wave4c(m: const Model&, ir: IrModule&) {
                 rcnt[op.a] += 1;
                 if rpos1[op.a] < 0 { rpos1[op.a] = p; }
                 else if rpos2[op.a] < 0 { rpos2[op.a] = p; }
-            } else if c == IR_CLOSURE {
+            } else if c == IR_CLOSURE || c == IR_CLOSURE_ENV || c == IR_BORROW_ARROW {
                 if op.b > 0 && op.b - 1 < orig_lc { other_use[op.b - 1] = true; }
                 if op.c < 0 && -op.c - 1 < orig_lc { other_use[-op.c - 1] = true; }
                 let target = ir.funcs[op.a];
