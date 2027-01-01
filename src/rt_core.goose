@@ -428,6 +428,29 @@ fn emit_rt_to_prim(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_is_objlike_local(b, 0); w_i32_eqz(b);
     w_if(b, WT_VOID); w_local_get(b, 0); w_return(b); w_end(b);
 
+    if rt.g_arr_proto >= 0 {
+        // An ordinary array of an untouched realm becomes its joined
+        // elements, whatever the hint. A single primitive is its own text.
+        w_block(b, WT_VOID);
+            w_has_tag_local(b, 0, TAG_ARR); w_i32_eqz(b); w_br_if(b, 0);
+            w_global_get(b, rt.g_intrinsic_dirty); w_br_if(b, 0);
+            w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 2); w_i32_load(b, 0); w_i32_const(b, OK_ARR); w_i32_ne(b); w_br_if(b, 0);
+            w_local_get(b, 2); w_i32_load(b, 12); w_br_if(b, 0);
+            w_local_get(b, 2); w_i32_load(b, 4); w_global_get(b, rt.g_arr_proto); w_i32_ne(b); w_br_if(b, 0);
+            w_local_get(b, 2); w_i32_load(b, 24); w_i32_const(b, 1); w_i32_eq(b); w_local_get(b, 2); w_i32_load(b, 36); w_i32_eqz(b); w_i32_and(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 2); w_i32_load(b, 32); w_i64_load(b, 0); w_local_set(b, 3); w_is_objlike_local(b, 3); w_i32_eqz(b);
+                w_local_get(b, 3); w_i64_const(b, JS_UNDEF); w_i64_ne(b); w_i32_and(b);
+                w_local_get(b, 3); w_i64_const(b, JS_NULL); w_i64_ne(b); w_i32_and(b);
+                w_local_get(b, 3); w_i64_const(b, JS_HOLE); w_i64_ne(b); w_i32_and(b);
+                w_has_tag_local(b, 3, TAG_SYM); w_i32_eqz(b); w_i32_and(b);
+                w_if(b, WT_VOID); w_local_get(b, 3); w_call(b, rt.fn_to_str); w_return(b); w_end(b);
+            w_end(b);
+            w_local_get(b, 0); w_push_static_str(b, wm, rt, m, "join"); w_call(b, rt.fn_prop_get);
+            w_local_get(b, 0); w_global_get(b, rt.g_arg_sp); w_i32_const(b, 0); w_i64_const(b, JS_UNDEF); w_call(b, rt.fn_call); w_return(b);
+        w_end(b);
+    }
+
     // 1. Check exotic [Symbol.toPrimitive] method!
     w_local_get(b, 0); w_i64_const(b, TAG_SYM | SYM_TO_PRIMITIVE);
     w_call(b, rt.fn_prop_get); w_local_set(b, 3);
@@ -643,35 +666,72 @@ fn emit_short_decimal(wm: WasmModule&, rt: RtPlan&) {
     wm_set_func_body(wm, rt.fn_short_decimal, 1, 6, 2, b[..]);
 }
 
+// The text of the whole number in local n, which is below 10^8. All digits
+// are made at once: two halves of four, then pairs, then single ones.
+fn w_whole_text(b: u8[>..]&, rt: const RtPlan&, n: i64, w: i64, v: i64, len: i64, ptr: i64, size: i64) {
+    w_local_get(b, n); w_i32_const(b, 10); w_i32_lt_u(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, n); w_i32_const(b, '0'); w_i32_add(b); w_local_set(b, n);
+        w_char_str(b, rt, n, ptr); w_return(b);
+    w_end(b);
+    w_local_get(b, n); w_i32_const(b, 10000); w_i32_div_u(b); w_local_tee(b, len); w_i64_extend_i32_u(b);
+    w_local_get(b, n); w_local_get(b, len); w_i32_const(b, 10000); w_i32_mul(b); w_i32_sub(b); w_i64_extend_i32_u(b);
+    w_i64_const(b, 32); w_i64_shl(b); w_i64_or(b); w_local_tee(b, w);
+    w_local_get(b, w); w_i64_const(b, 10486); w_i64_mul(b); w_i64_const(b, 20); w_i64_shr_u(b); w_i64_const(b, 0x7f0000007f); w_i64_and(b); w_local_tee(b, v);
+    w_i64_const(b, 100); w_i64_mul(b); w_i64_sub(b); w_i64_const(b, 16); w_i64_shl(b); w_local_get(b, v); w_i64_or(b); w_local_tee(b, w);
+    w_local_get(b, w); w_i64_const(b, 103); w_i64_mul(b); w_i64_const(b, 10); w_i64_shr_u(b); w_i64_const(b, 0x000f000f000f000f); w_i64_and(b); w_local_tee(b, v);
+    w_i64_const(b, 10); w_i64_mul(b); w_i64_sub(b); w_i64_const(b, 8); w_i64_shl(b); w_local_get(b, v); w_i64_or(b); w_local_tee(b, w);
+    // The first digit is the lowest byte. Shift leading zeros out.
+    w_i64_ctz(b); w_i64_const(b, 56); w_i64_and(b); w_local_set(b, v);
+    w_local_get(b, w); w_i64_const(b, 0x3030303030303030); w_i64_or(b); w_local_get(b, v); w_i64_shr_u(b); w_local_set(b, w);
+    w_i32_const(b, 8); w_local_get(b, v); w_i32_wrap_i64(b); w_i32_const(b, 3); w_i32_shr_u(b); w_i32_sub(b); w_local_set(b, len);
+    if rt.gc_idx > 0 {
+        w_global_get(b, rt.g_run_limit); w_global_get(b, rt.g_run_ptr); w_local_tee(b, ptr); w_i32_sub(b); w_i32_const(b, 24); w_i32_ge_u(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, ptr); w_i32_const(b, 24); w_i32_add(b); w_global_set(b, rt.g_run_ptr);
+            w_local_get(b, ptr); w_i64_const(b, 24); w_i64_store(b, 0);
+            w_local_get(b, ptr); w_local_get(b, len); w_i32_store(b, 8);
+            w_local_get(b, ptr); w_local_get(b, len); w_i32_const(b, 3); w_i32_shl(b); w_i32_const(b, STR_FLAG_ASCII | STR_FLAG_JSON_CLEAN | STR_FLAG_UTF16_LEN); w_i32_or(b); w_i32_store(b, 12);
+            w_local_get(b, ptr); w_local_get(b, w); w_i64_store(b, 16);
+            w_i32_const(b, 24); w_local_set(b, size);
+            w_gc_idx_range(b, rt, ptr, size, n, len);
+            w_local_get(b, ptr); w_i32_const(b, 8); w_i32_add(b); w_i64_extend_i32_u(b); w_i64_const(b, TAG_STR); w_i64_or(b); w_return(b);
+        w_end(b);
+    }
+    w_i32_const(b, MEM_NUM_BUF); w_local_get(b, w); w_i64_store(b, 0);
+    w_i32_const(b, MEM_NUM_BUF); w_local_get(b, len); w_return_call(b, rt.fn_str_alloc);
+}
+
 // Shared decimal formatting for String(number) and Number methods.
 fn emit_rt_num_to_str(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     emit_short_decimal(wm, rt);
     var b: u8[>..] = [];
-    w_local_get(b, 0); w_f64_const(b, 0.0); w_f64_eq(b);
-    w_if(b, WT_VOID); w_push_static_str(b, wm, rt, m, "0"); w_return(b); w_end(b);
+    w_local_get(b, 0); w_i32_trunc_sat_f64_u(b); w_local_tee(b, 1); w_f64_convert_i32_u(b); w_local_get(b, 0); w_f64_eq(b);
+    w_local_get(b, 1); w_i32_const(b, 100000000); w_i32_lt_u(b); w_i32_and(b);
+    w_if(b, WT_VOID); w_whole_text(b, rt, 1, 5, 6, 2, 3, 4); w_end(b);
     // Memoize only results from the immutable short string pool. A
     // collision there returns a heap string that GC or rewind may recycle.
     // The full binary64 key must match. Both signs of zero returned above.
     let cache = rt_align8(rt.data_end);
     let slots: i64 = 128;
     rt.data_end = cache + slots * 16;
-    w_local_get(b, 0); w_i64_reinterpret_f64(b); w_local_tee(b, 3);
+    w_local_get(b, 0); w_i64_reinterpret_f64(b); w_local_tee(b, 5);
     w_i64_const(b, 0x517cc1b727220a95); w_i64_mul(b); w_i64_const(b, 53); w_i64_shr_u(b);
     w_i32_wrap_i64(b); w_i32_const(b, (slots - 1) * 16); w_i32_and(b); w_i32_const(b, cache); w_i32_add(b);
-    w_local_tee(b, 2); w_i64_load(b, 0); w_local_get(b, 3); w_i64_eq(b);
+    w_local_tee(b, 2); w_i64_load(b, 0); w_local_get(b, 5); w_i64_eq(b);
     w_if(b, WT_VOID); w_local_get(b, 2); w_i64_load(b, 8); w_return(b); w_end(b);
     w_local_get(b, 0); w_i32_const(b, MEM_NUM_BUF + 64); w_call(b, rt.fn_short_decimal); w_local_tee(b, 1);
     w_if(b, WT_VOID);
         w_local_get(b, 1); w_i32_const(b, MEM_NUM_BUF + 64); w_local_get(b, 1); w_i32_sub(b);
-        w_call(b, rt.fn_str_alloc); w_local_tee(b, 4); w_i32_wrap_i64(b); w_i32_const(b, cache); w_i32_lt_u(b);
+        w_call(b, rt.fn_str_alloc); w_local_tee(b, 6); w_i32_wrap_i64(b); w_i32_const(b, cache); w_i32_lt_u(b);
         w_if(b, WT_VOID);
-            w_local_get(b, 2); w_local_get(b, 3); w_i64_store(b, 0);
-            w_local_get(b, 2); w_local_get(b, 4); w_i64_store(b, 8);
+            w_local_get(b, 2); w_local_get(b, 5); w_i64_store(b, 0);
+            w_local_get(b, 2); w_local_get(b, 6); w_i64_store(b, 8);
         w_end(b);
-        w_local_get(b, 4); w_return(b);
+        w_local_get(b, 6); w_return(b);
     w_end(b);
     w_local_get(b, 0); w_i32_const(b, 0); w_i32_const(b, 0); w_call(b, rt.fn_num_format);
-    wm_set_func_body(wm, rt.fn_num_to_str, 2, 2, 0, b[..]);
+    wm_set_func_body(wm, rt.fn_num_to_str, 4, 2, 0, b[..]);
     b.clear();
     // 0 value, 1 precision (0 shortest, positive significant digits,
     // negative -(fraction digits+1)), 2 force exponential notation.

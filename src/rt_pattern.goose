@@ -32,9 +32,11 @@ const RX_NODE: i64 = 64;
 const RX_SCREEN: i64 = 64;
 const RX_SCREEN_BITS: i64 = 72;
 const RX_HEADER: i64 = 96;
+// The number of the function that matches the pattern, see rx_native.goose.
+const RX_NATIVE: i64 = 20;
 // The latest property table of the pattern, which links to the one before.
 // Atoms hold negated addresses, and the collector cannot follow those.
-const RX_TABLES: i64 = 56;
+const RX_TABLES: i64 = 24;
 const RX_SCREEN_READY: i64 = 1;
 const RX_SCREEN_SET: i64 = 2;      // a match must start with a listed scalar
 const RX_SCREEN_WIDE: i64 = 4;     // non-ASCII scalars are listed as well
@@ -137,13 +139,21 @@ fn emit_rx_units(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     wm_set_func_body(wm, rt.fn_rx_units, 7, 0, 0, b[..]);
 }
 
+// The view of a text is a buffer of its units, or the address of an ASCII
+// text plus one. Both start with the length.
+fn rx_view_len(b: u8[>..]&, view: i64) {
+    w_local_get(b, view); w_i32_const(b, -2); w_i32_and(b); w_i32_load(b, 0);
+}
+
 fn emit_rx_slice(wm: WasmModule&, rt: const RtPlan&) {
     var b: u8[>..] = [];
     // 0 buffer, 1 start, 2 end, 3 output, 4 cursor, 5 scalar, 6 low
-    w_local_get(b, 0); w_i32_load(b, 0); w_local_get(b, 2); w_i32_lt_u(b);
-    w_if(b, WT_VOID); rx_load(b, 0, 0, 2); w_end(b);
+    rx_view_len(b, 0); w_local_tee(b, 3); w_local_get(b, 2); w_i32_lt_u(b);
+    w_if(b, WT_VOID); w_local_get(b, 3); w_local_set(b, 2); w_end(b);
     w_local_get(b, 1); w_local_get(b, 2); w_i32_ge_u(b);
     w_if(b, WT_VOID); w_i32_const(b, 0); w_i32_const(b, 0); w_call(b, rt.fn_str_alloc); w_return(b); w_end(b);
+    w_local_get(b, 0); w_i32_const(b, 1); w_i32_and(b);
+    w_if(b, WT_VOID); rx_add(b, 0, -1); w_local_get(b, 1); w_local_get(b, 2); w_return_call(b, rt.fn_str_slice); w_end(b);
     w_local_get(b, 2); w_local_get(b, 1); w_i32_sub(b); w_i32_const(b, 3); w_i32_mul(b);
     w_call(b, rt.fn_alloc); w_local_tee(b, 3); w_local_set(b, 4);
     w_block(b, WT_VOID); w_loop(b, WT_VOID);

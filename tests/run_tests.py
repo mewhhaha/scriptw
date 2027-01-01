@@ -718,6 +718,163 @@ Object.defineProperty(RegExp,Symbol.species,{get(){ L("species"); return RegExp 
         True,
     ),
     (
+        "regexp_literals",
+        r"""
+        const P=(...a)=>print(a.map(v=>v===undefined?"undefined":v&&v.index!==undefined?JSON.stringify([...v])+"@"+v.index+(v.groups?JSON.stringify(v.groups):""):typeof v==="object"?JSON.stringify(v):String(v)).join(" ").toWellFormed());
+        // every kind of step, as a literal
+        const T=["","a","abc","ABC","aabbcc","2024-01-31","key=value; x=\"q\\\"r\"","/shop/:id?/*","foo  bar\nbaz\r\n","-1.5e+10","<a href=\"x\">","aaaaaaaaab","é","日本a","a😀b","ſK"];
+        const R=[()=>/abc/,()=>/a*?b/,()=>/^(?:a|b)+c?$/,()=>/(\d{4})-(\d\d)-(\d\d)/,()=>/(?<k>\w+)=(?<v>"(?:\\.|[^"])*"|\w+)/,()=>/[^\s]+/,()=>/\b\w/,()=>/\B./,()=>/^b/m,()=>/r$/m,()=>/(a)|(b)/,()=>/(?:(a)|b)*/,()=>/(a*)*/,()=>/(?=a)\w/,()=>/(?!a)./,()=>/(?<=\/):(\w+)/,()=>/(?<!a)b/,()=>/(.)\1/,()=>/\/:([\w-]+)(\?)?/,()=>/[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/,()=>/a{2,3}/,()=>/a{2,}?b/,()=>/(?:){3}x?/,()=>/[a-c&&x]/,()=>/k/i,()=>/[k-s]/i,()=>/s/iu,()=>/./u,()=>/^.$/su,()=>/\p{L}+/u,()=>/[^]/,()=>/[]/,()=>/(?:a?)*?b/,()=>/(z)?(a)?/,()=>/(?=(a+))a*b\1/,()=>/(?:(?=(a))a)+b/];
+        for(const r of R)P(r().source,...T.map(t=>r().exec(t)));
+        for(const r of R)P(T.map(t=>t.replace(r(),"[$&|$1]")).join("~"),T.map(t=>t.search(r())).join());
+        // positions, flags and every use of them
+        const g=s=>{const r=/a(b)?/g,o=[];let m;while(m=r.exec(s))o.push(m.index,r.lastIndex,m[1]);return o};P(g("aabab"),g("xyz"));
+        const y=/a/y;P(y.test("ba"),y.lastIndex,(y.lastIndex=1,y.test("ba")),y.lastIndex,y.test("ba"),y.lastIndex);
+        P("a1b22c".match(/\d+/g),"abc".match(/\d/g),[..."a1b22".matchAll(/([a-z])(\d)/g)].map(m=>[...m,m.index]),"a,b;c".split(/[,;]/),"a,b;c".split(/([,;])/,4),"abc".split(/(?:)/),"abc".replace(/x*/g,"-"),"é,b".split(/,/));
+        P("abc".replace(/(b)(c)/,(m,a,b,i,s)=>[m,a,b,i,s].join()),"aXbX".replaceAll(/X/g,(m,i)=>i),"x".replace(/(y)?x/,"[$1][$2][$$][$`][$']"),"2020-10".replace(/(?<y>\d+)-(?<m>\d+)/,"$<m>/$<y>"));
+        // one object for each evaluation
+        const lit=()=>/q/g;P(lit()===lit(),lit().lastIndex,(l=>{l.lastIndex=5;l.x=1;return [lit().lastIndex,lit().x,l.x]})(lit()));
+        const loop=[];for(let i=0;i<3;i++){const r=/a/g;loop.push(r.test("aa"),r.lastIndex)}P(loop);
+        // deep and long texts, and a text that isn't ASCII
+        const long="ab".repeat(50000);P(/^(?:a|b)*$/.test(long),/^(?:ab)*?$/.exec(long)[0].length,/(a|b)*c/.test("ab".repeat(8)),/^[^,]*,/.test(long),long.replace(/b/g,"").length,("é"+long).replace(/b/g,"").length);
+        // what programs change
+        const own=/a/;own.exec=()=>null;P(own.test("a"),"a".replace(own,"b"));const e=RegExp.prototype.exec;let n=0;RegExp.prototype.exec=function(s){n++;return e.call(this,s)};P(/a/.test("a"),"aa".replace(/a/g,"b"),n);RegExp.prototype.exec=e;
+        P(/a/.test("a"),/null/.test(null),/undefined/.test(),/1/.exec(12),RegExp(/a/gi).flags,new RegExp(/a/,"g").flags,/\//.source,String(/[/]\//g));
+        try{Object.freeze(/a/g).test("a")}catch(x){P(x.name)}
+        """,
+        True,
+    ),
+    (
+        "numbers_and_arrays_as_text",
+        r"""
+        const o=[];const f=x=>""+x,g=x=>x+"",h=x=>`${x}`,k=x=>String(x);
+        for(const x of [0,-0,1,9,10,11,99,100,101,999,1000,1234,9999,10000,10001,12345,99999,100000,1234567,9999999,10000000,12345678,99999999,100000000,123456789,-1,-10,1.5,1e21,NaN,Infinity,null,undefined,true,"","a",{},[],[1,2],{valueOf(){return 7},toString(){return "s"}},10n,20000000,10000001,90000009])o.push(f(x),g(x),h(x),k(x));
+        print(o.join("|"));
+        for(const q of [f,g,h])try{print(q(Symbol("x")))}catch(e){print(e.name)}print(k(Symbol("x")));
+        let n=0;for(let i=0;i<100000000;i+=i<3000?1:104729){const s=""+i;if(+s!==i||s.length!==Math.floor(Math.log10(i||1)+1e-9)+1||s!==i.toString(10))n++}
+        print(n,JSON.stringify(["a"+12,""+34]),{["12"]:1}[""+12],new Map([["12",5]]).get(""+12));
+        // arrays become their joined elements
+        const L=[[],[1],[1.5],["a"],[null],[undefined],[,],[true],[[]],[[1,[2]]],[{}],[1,2,3],[3n]];const big=[1];big.length=4;L.push(big);
+        print(L.map(a=>`<${a}>${""+a}|${a+1}`).join("\n"));try{print(`${[Symbol("q")]}`)}catch(e){print(e.name)}
+        print([5]*2,[5]=="5",[5]==5,+[],+[7],"abc"[[1]],({a:3})[["a"]]);const c=[1];c.push(c);print(`${c}`);const c1=[];c1.push(c1);print(`<${c1}>`);
+        class A extends Array{toString(){return "A!"}}const x=new A();x.push(3);print(`${x}`);const y=[4];y.toString=()=>"own";print(`${y}`);const z=[4];z.join=()=>"J";print(`${z}`);const w=[4,5];w.valueOf=()=>9;print(w+1,`${w}`);
+        const s=[4];s[Symbol.toPrimitive]=h=>h;print(s+"",`${s}`);const join=Array.prototype.join;Array.prototype.join=function(){return "P"+this.length};const r=`${[1]}${[1,2]}`;Array.prototype.join=join;print(r);
+        """,
+        True,
+    ),
+    (
+        "sizes_of_byte_arrays",
+        r"""
+        const b=new ArrayBuffer(16,{maxByteLength:32}), v=new Uint16Array(b), w=new Uint16Array(b,2,3), f=new Float64Array(5), ab=new ArrayBuffer(9), sb=new SharedArrayBuffer(8);
+        function g(x){return x.byteLength} const L=[b,v,w,f,ab,sb,new DataView(ab),new Int8Array(3),new BigInt64Array(2),new Float32Array(3),{byteLength:7},"s"];
+        const show=()=>print(L.map(g).join()); show(); b.resize(24); show(); b.resize(4); show(); b.resize(0); show();
+        structuredCloneLike(); function structuredCloneLike(){ const t=ab.transfer(); print(g(ab),g(t)); }
+        const s=new Uint8Array(ab.byteLength+4); s.byteLength; Object.defineProperty(s,'byteLength',{value:99,configurable:true}); print(g(s)); delete s.byteLength; print(g(s));
+        Object.setPrototypeOf(s,Float64Array.prototype); print(g(s)); Object.setPrototypeOf(s,null); print(g(s));
+        class U extends Uint8Array{ get byteLength(){return -super.byteLength} } print(g(new U(5)));
+        class A extends ArrayBuffer{}; print(g(new A(5)));
+        print(g(Uint8Array.prototype===0)); try{ g(Uint8Array.prototype) ; print(g(Uint8Array.prototype))}catch(e){print(e.name)} try{print(g(ArrayBuffer.prototype))}catch(e){print(e.name)}
+        const q=new ArrayBuffer(3), q2=new Uint8Array(6); Object.defineProperty(ArrayBuffer.prototype,'byteLength',{get(){return 'X'},configurable:true}); print(g(q),g(q2));
+        Object.defineProperty(Uint8Array.prototype,'byteLength',{get(){return 'Y'},configurable:true}); print(g(q),g(q2),g(f));
+        """,
+        True,
+    ),
+    (
+        "copies_between_byte_arrays",
+        r"""
+        function s(a,b,c){ try{ return a.set(b,c)+":"+[...a].join() }catch(e){return e.name} } function s1(a,b){ try{ return a.set(b)+":"+[...a].join() }catch(e){return e.name} }
+        const m=(C,n,f=1)=>C.from({length:n},(_, i)=>C===BigInt64Array?BigInt(i+f):i+f);
+        for(const C of [Uint8Array,Int16Array,Uint8ClampedArray,Float32Array,Float64Array,BigInt64Array]){ print(C.name,s1(m(C,5),m(C,3,7)),s(m(C,5),m(C,3,7),2),s(m(C,5),m(C,3,7),3),s(m(C,5),m(C,0),5),s(m(C,5),m(C,1),6),s(m(C,5),m(C,1),-1),s(m(C,5),m(C,1,9),1.7),s(m(C,5),m(C,1,9),"1"),s(m(C,5),m(C,1,9),undefined),s(m(C,5),m(C,1,9),NaN),s(m(C,5),m(C,1,9),-0.5),s(m(C,5),m(C,1,9),1e12))
+        const a=m(C,6); a.set(a.subarray(0,4),2); print([...a].join()); a.set(a.subarray(2),0); print([...a].join()) }
+        print(s(m(Uint8Array,4),m(Int8Array,2,-3),1),s(m(Uint8ClampedArray,4),m(Int8Array,2,-3),1),s(m(Uint8Array,4),[7,8],1),s(m(Uint8Array,4),m(BigInt64Array,1),1),s1(new Map(),3), s(new Map([[1,2]]),3,4));
+        const r=new ArrayBuffer(8,{maxByteLength:16}), v=new Uint8Array(r); print(s(v,m(Uint8Array,2),6)); r.resize(4); print(s(v,m(Uint8Array,2),6),s(v,m(Uint8Array,2),2)); const d=m(Uint8Array,3); d.buffer.transfer(); print(s(d,m(Uint8Array,1),0),s(m(Uint8Array,3),d,0));
+        class M extends Map{set(a,b){return "mine"+a+b}} const o={set:(a,b)=>a+b}; const g=(x,a,b)=>x.set(a,b); print(g(new M(),1,2),g(o,3,4),g(new Uint8Array(3),new Uint8Array(2),1),g(new Map(),1,2).size); const un=new Uint8Array(4).set; try{un(m(Uint8Array,1),0)}catch(e){print(e.name)}
+        """,
+        True,
+    ),
+    (
+        "constructors_and_waiting_functions",
+        r"""
+        class Q extends Map{}; print(new Q() instanceof Q, Reflect.construct(Map,[],Q) instanceof Q, Object.getPrototypeOf(Reflect.construct(Uint8Array,[3],Array))===Array.prototype)
+        function F(){}; F.prototype=3; print(Object.getPrototypeOf(Reflect.construct(Map,[],F))===Map.prototype); delete Q.name; print(new Q() instanceof Q);
+        const P=new Proxy(Map,{get(t,k){print(String(k)); return t[k]}}); new P();
+        try{ ({}) instanceof F }catch(e){print(e.name)} print(Object.getPrototypeOf(new Error("x"))===Error.prototype)
+
+        // the order in which waiting functions go on
+        const out=[];const step=async(n,v)=>{out.push(n+"0");for(let i=1;i<4;i++){const r=await v;out.push(n+i+":"+r)}return n};
+        const th={then(r){out.push("then");r("T")}};
+        const all=[step("a",1),step("b",Promise.resolve("p")),step("c",th),step("d",null),step("e")];
+        Promise.resolve().then(()=>out.push("m1")).then(()=>out.push("m2"));let go;
+        const late=new Promise(r=>go=r);const two=[late.then(v=>out.push(v+1)),late.then(v=>out.push(v+2)),late.finally(()=>out.push("f"))];
+        print((await Promise.all(all)).join());go("L");await Promise.all(two);print(out.join(" "));
+        const bad=Promise.reject(new Error("no"));for(const p of [bad,bad.then(1,2),bad.finally(()=>{})])try{await p}catch(e){print(e.message)}
+        async function*ag(){try{yield 1;yield Promise.resolve(2);await 5;yield 3}finally{print("end")}}for await(const v of ag()){print(v);if(v===2)break}
+        let chain=Promise.resolve(0);for(let i=0;i<5000;i++)chain=chain.then(x=>x+1);print(await chain);
+        """,
+        True,
+    ),
+    (
+        "receivers_that_change",
+        r"""
+        let log=[];
+        class P{#a=1;#b=2;constructor(x){this.x=x;this.y=x+1} s(){return this.#a+this.#b+this.x+this.y} u(){this.#a++;this.#b=this.#a+this.#b;this.x+=this.y;return this.#a*this.#b}}
+        function f(o,c){ let r=o.a; if(c){ o={a:5,b:6}; r+=o.b } return r+o.b+o.a }
+        function g(o){ let s=0; for(let i=0;i<4;i++){ s+=o.v; const n=o.next; s+=n.v; o=n } return s+o.v }
+        function h(o){ const t=o; o={q:9}; return t.q+o.q+t.q*o.q }
+        function k(o){ try{ log.push(o.z); o=null; log.push(o.z) }catch(e){ log.push(o===null, e.name); o={z:3} } return o.z+o.z }
+        function m(o){ let r=[]; lab:{ if(o.p) break lab; o={p:0,w:1}; r.push(o.p,o.w) } r.push(o.p,o.w); return r.join() }
+        function w(x){ return [x.length,x.foo,x.bar,x.foo].join() }
+        function sw(o){ switch(o.t){case 1: o={t:3,u:1};break; case 2:return o.u+o.t; default: o={t:7,u:8}} return o.t+o.u }
+        function q(o){ const r=o.n; while(o.n<5){ o.n++; if(o.n==3) o={n:o.n+1} } return r+o.n }
+        function gx(o){ return o.a+(o.del,o.a)+o.b }
+        const r={v:1};r.next={v:2,next:{v:3,next:{v:4,next:{v:5}}}};
+        const p=new P(3);
+        function G(){return {a:1,b:2,get del(){delete this.a; this.c=5; return 0}}}
+        for(let i=0;i<3;i++){ log.push(p.s(),p.u(),p.s(),f({a:1,b:2},0),f({a:1,b:2},1),g(r),h({q:2}),k({z:1}),m({p:1,w:2}),m({p:0,w:2}),w("ab"),w(5),w({foo:1,bar:2,length:3}),sw({t:1}),sw({t:2,u:1}),sw({t:9}),q({n:0}),gx(G())); try{ f(null) }catch(e){log.push(e.name)} try{ f(undefined) }catch(e){log.push(e.name)} log.push(f(7,0),f("s",1)) }
+        print(log.join("|"));
+        """,
+        True,
+    ),
+    (
+        "tests_of_bits_and_booleans_as_values",
+        r"""
+        const V=[0,1,4,5,6.9,-4,-0,NaN,Infinity,4294967300,2**53+4,1e300,-1e19,"4","x",null,undefined,true,{valueOf(){return 4}},[],4n,Symbol.iterator];
+        const F=[x=>(x&4)!==0,x=>(x&4)===0,x=>(x&4)!=0,x=>(x&4)==0,x=>!(x&4),x=>!!(x&4),x=>(x&4)?1:2,x=>{if(x&4)return 1;return 2},x=>{if(!(x&4))return 1;return 2},x=>{let n=0;while((x&4)!==0&&n<3)n++;return n},
+         x=>(x&4)===0||x===5,x=>x===5||(x&4)!==0,x=>x===5&&(x&4)===0,x=>!((x&4)!==0),x=>(x&4)===-0,x=>(x&-1)!==0,x=>(x&4294967295)!==0,x=>x===1||x===4||x===5,x=>x!==1&&x!==4&&typeof x,x=>(x===4||x>4)&&x,x=>(x===4)||(x>4&&{}).a,x=>((x&1)!==0)+1,x=>[(x&1)===0,(x&4)!==0].join()];
+        function *g(x){ yield (x&4)!==0; if(x&1) yield x===5||x; return !(x&2) }
+        for(const v of V){ const r=[]; for(const f of F){ try{ const y=f(v); r.push(typeof y=="symbol"?"sym":typeof y=="bigint"?"big":String(y)) }catch(e){ r.push(e.name) } } try{ r.push([...g(v)].length) }catch(e){ r.push(e.name) } print(r.join(" ")) }
+        """,
+        True,
+    ),
+    (
+        "small_methods_in_place_of_calls",
+        r"""
+        let n=1;const bump=()=>++n;
+        class P{constructor(x,y){this.x=x;this.y=y}
+          plus(o){return new P(this.x+o.x,this.y+o.y)} dotted(o){return this.x*o.x+this.y*o.y} tick(){this.x++;this.y+=2}
+          pick(a,b){if(a)return this.x;if(b)return b;return a} next1(){return bump()+n} who(){return this.name} early(v){return v.x.y}}
+        class Q extends P{get name(){return "q"+this.x}}
+        const p=new P(1,2),q=new Q(3,4);
+        const sum=a=>{let t=0;for(const o of a){o.tick();t+=o.dotted(o)}return t};
+        print(sum([p,q,p,q]),sum([p,{__proto__:P.prototype,x:1,y:1,z:5},q]),p.plus(q).plus(p).y);
+        const all=(o,...a)=>{const r=[];for(let i=0;i<3;i++)r.push(o.pick(i,a[0]),o.pick(),o.next1(),o.who());return r.join()};
+        print(all(p),all(q,7,8),n);
+        const safe=f=>{try{return f()}catch(e){return e.name}};
+        const see=o=>safe(()=>o.early({x:1}))+safe(()=>o.early(null))+safe(()=>o.early({}));
+        print(see(p),see(q),safe(()=>see(null)),safe(()=>{let z;z.dotted(p)}));
+        const hide=new P(5,6);hide.dotted=()=>"own";print([p,hide,q].map(o=>o.dotted(p)).join());
+        const f=o=>o.who();print(f(q),f(p),f({who(){return "lit"}}),f({who:()=>"arrow"}));
+        Q.prototype.who=function(){return "Q"};print(f(q),f(p));delete Q.prototype.who;print(f(q));
+        Object.defineProperty(P.prototype,"who",{get(){print("get");return ()=>"made"}});print(f(q),f(p));
+        P.prototype.tick=null;print(safe(()=>sum([p])));
+        Number.prototype.dotted=P.prototype.dotted;print([1,p,"s"].map(o=>safe(()=>o.dotted(p))).join());
+        // Tail calls through small methods use no stack.
+        class T{down(n){return n?this.up1(n-1):"d"} up1(n){return n?this.down(n-1):"u"}}
+        const t=new T;function go(n){return n?t.hop(n-1):"g"} T.prototype.hop=function(n){return go(n)};
+        print(t.down(3000),go(3000));
+        """,
+        True,
+    ),
+    (
         "names_of_a_loop",
         r"""
         function f(o){let n="";for(const k in o){ if(o.hasOwnProperty(k)) n+=k+o[k]+",";}return n}

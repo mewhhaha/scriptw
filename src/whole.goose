@@ -19,7 +19,7 @@ fn whole_other_writer(c: i64) -> bool {
            c == IR_TMP_MARK || c == IR_ITER_STEP || c == IR_DENSE_STEP || c == IR_WTF8_STEP || c == IR_SPLIT_INIT ||
            c == IR_SPLIT_KV_INIT || c == IR_SPLIT_KV_STEP || c == IR_JSON_FLAT_PARSE || c == IR_JSON_FLAT_MAT ||
            c == IR_SMAP_INIT || c == IR_SMAP_GET || c == IR_SMAP_SET || c == IR_SARR_INIT || c == IR_SARR_PUSH ||
-           c == IR_SARR_SORT0 || c == IR_SARR_TO_VAL || c == IR_PROJECT_CALL;
+           c == IR_SARR_SORT0 || c == IR_SARR_TO_VAL || c == IR_PROJECT_CALL || c == IR_METHOD_IS;
 }
 
 fn whole_small(n: f64, limit: f64) -> bool {
@@ -240,7 +240,7 @@ fn expression_start(ir: const IrModule&, start: i64, end: i64) -> i64 {
         let op = ir.ops[p];
         let c = op.code;
         if c == IR_NOP { continue; }
-        if c == IR_NUM || c == IR_STR || c == IR_UNDEF || c == IR_NULL || c == IR_BOOL || c == IR_LOCAL_GET || c == IR_CELL_GET || c == IR_UPVAL_GET || c == IR_THIS { need -= 1; }
+        if c == IR_NUM || c == IR_STR || c == IR_UNDEF || c == IR_NULL || c == IR_BOOL || c == IR_LOCAL_GET || c == IR_CELL_GET || c == IR_UPVAL_GET || c == IR_FAR_GET || c == IR_THIS { need -= 1; }
         else if c >= IR_ADD && c <= IR_INSTANCEOF || c == IR_ELEM_GET { need += 1; }
         else if c == IR_INTRINSIC { need += ir_intrinsic_arity(op.a) - 1; }
         else if c == IR_CALL { need += op.a + 1; }

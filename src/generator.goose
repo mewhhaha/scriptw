@@ -37,7 +37,7 @@ fn gen_boundary(c: i64) -> bool {
 // consumed immediately by IF or BR_IF, never by a suspension.
 fn gen_stack_delta(op: IrOp) -> i64 {
     let c = op.code;
-    if (c >= IR_UNDEF && c <= IR_TDZ_VAL) || c == IR_DUP || c == IR_LOCAL_GET || c == IR_CELL_GET || c == IR_UPVAL_GET || c == IR_GLOBAL_HAS || c == IR_GLOBAL_GET || c == IR_GLOBAL_TYPEOF || c == IR_GLOBAL_DEL { return 1; }
+    if (c >= IR_UNDEF && c <= IR_TDZ_VAL) || c == IR_DUP || c == IR_LOCAL_GET || c == IR_CELL_GET || c == IR_UPVAL_GET || c == IR_FAR_GET || c == IR_GLOBAL_HAS || c == IR_GLOBAL_GET || c == IR_GLOBAL_TYPEOF || c == IR_GLOBAL_DEL { return 1; }
     if (c >= IR_THIS && c <= IR_ARGUMENTS_OBJ) || c == IR_NEW_OBJ || c == IR_TEMPLATE || c == IR_NEW_ARR || c == IR_CLOSURE || c == IR_HOME_OBJECT || c == IR_CALLEE || c == IR_RESUME_KIND || c == IR_RESUME_VALUE { return 1; }
     if c == IR_MODULE_REGISTER || c == IR_DYNAMIC_IMPORT { return -1; }
     if c == IR_SOURCE_RESTORE { return -1; }
@@ -139,6 +139,10 @@ fn gen_plan(g: GenPlan&, ir: const IrModule&, f: IrFunc) {
 const GEN_FRAME: i64 = 9;
 const GEN_PC: i64 = 10;
 const GEN_SP: i64 = 11;
+// An async function has one block for its task object, its only request and
+// its frame.
+const TASK_REQUEST: i64 = 48;
+const TASK_FRAME: i64 = 80;
 
 struct GenSave {
     offset: i64 = 0,
@@ -151,7 +155,7 @@ struct GenSave {
 // later need to persist. A dispatch loop can carry a late write to an
 // earlier read, so retain every slot if such a loop exists. Ordinary Wasm
 // loops never contain a suspension. Operand stack values are always saved.
-fn gen_frame_layout(code: u8[>..]&, rt: const RtPlan&, g: const GenPlan&, base: i64, count: i64, start: i64, saves: const GenSave[:]) {
+fn gen_frame_layout(code: u8[>..]&, rt: const RtPlan&, g: const GenPlan&, task: bool, base: i64, count: i64, start: i64, saves: const GenSave[:]) {
     var written: i64[>..] = [];
     var needed: bool[>..] = [];
     written.resize(count, code.len);
@@ -184,7 +188,7 @@ fn gen_frame_layout(code: u8[>..]&, rt: const RtPlan&, g: const GenPlan&, base: 
     }
     var body: u8[>..] = [];
     body.append(code[0..start]);
-    gen_prologue(body, rt, g, base, count, slots[..], depth);
+    gen_prologue(body, rt, g, task, base, count, slots[..], depth);
     pos = start;
     for i in saves.len {
         let save = saves[i];
@@ -200,15 +204,17 @@ fn gen_frame_layout(code: u8[>..]&, rt: const RtPlan&, g: const GenPlan&, base: 
     code.append(body[..]);
 }
 
-fn gen_prologue(b: u8[>..]&, rt: const RtPlan&, g: const GenPlan&, base: i64, count: i64, slots: const i64[:], depth: i64) {
+fn gen_prologue(b: u8[>..]&, rt: const RtPlan&, g: const GenPlan&, task: bool, base: i64, count: i64, slots: const i64[:], depth: i64) {
     // Keep the frame allocation and argument offset stable. Shrinking
     // allocations also changes which requests pay for collection.
     let size = 24 + (count + g.max_depth) * 8;
     w_has_tag_local(b, 4, TAG_FN);
     w_if(b, WT_VOID);
         // Keep the original argument list for arguments and rest references.
-        w_local_get(b, 3); w_i32_const(b, 3); w_i32_shl(b); w_i32_const(b, size); w_i32_add(b);
-        w_call(b, rt.fn_alloc); w_local_set(b, GEN_FRAME);
+        w_local_get(b, 3); w_i32_const(b, 3); w_i32_shl(b); w_i32_const(b, if task { size + TASK_FRAME } else { size }); w_i32_add(b);
+        w_call(b, rt.fn_alloc);
+        if task { w_i32_const(b, TASK_FRAME); w_i32_add(b); }
+        w_local_set(b, GEN_FRAME);
         w_local_get(b, GEN_FRAME); w_local_get(b, 4); w_i32_wrap_i64(b); w_i32_store(b, 4);
         w_local_get(b, GEN_FRAME); w_local_get(b, 1); w_i64_store(b, 8);
         w_local_get(b, GEN_FRAME); w_local_get(b, 3); w_i32_store(b, 16);
@@ -299,21 +305,20 @@ fn gen_terminate(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, g: const 
             if c == IR_GEN_START {
                 let task = (f.flags & FN_GEN) == 0;
                 if task {
-                    w_i32_const(b, 0); w_call(b, rt.fn_new_obj); w_local_set(b, 4);
+                    w_local_get(b, GEN_FRAME); w_i32_const(b, TASK_FRAME); w_i32_sub(b); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b); w_local_set(b, 4);
                 } else {
                     // Defaults may have changed the function's prototype.
-                    w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get); w_local_set(b, 4);
+                    w_local_get(b, 4); w_call(b, rt.fn_prototype_get); w_local_set(b, 4);
                     w_is_objlike_local(b, 4);
                     w_if(b, WT_I32); w_local_get(b, 4); w_i32_wrap_i64(b);
                     w_else(b); w_global_get(b, if (f.flags & FN_ASYNC) != 0 { rt.g_async_gen_proto } else { rt.g_gen_proto }); w_end(b);
                     w_call(b, rt.fn_new_obj); w_local_set(b, 4);
                 }
-                w_local_get(b, 4); w_i32_wrap_i64(b); w_i32_const(b, if (f.flags & FN_ASYNC) != 0 { OK_ASYNC_GENERATOR } else { OK_GENERATOR }); w_i32_store(b, 0);
+                w_local_get(b, 4); w_i32_wrap_i64(b); w_i32_const(b, if task { OK_ASYNC_TASK } else if (f.flags & FN_ASYNC) != 0 { OK_ASYNC_GENERATOR } else { OK_GENERATOR }); w_i32_store(b, 0);
                 w_local_get(b, 4); w_i32_wrap_i64(b); w_local_get(b, GEN_FRAME); w_i32_store(b, 28);
                 if task {
                     // Internal task frames never escape. The first request
                     // runs synchronously up to the first suspension.
-                    w_local_get(b, 4); w_i32_wrap_i64(b); w_i32_const(b, OK_ASYNC_TASK); w_i32_store(b, 0);
                     w_i32_const(b, BI_ASYNC_START); w_local_get(b, 4); w_global_get(b, rt.g_arg_sp);
                     w_i32_const(b, 0); w_i64_const(b, JS_UNDEF); w_call(b, rt.fn_call_builtin);
                 } else { w_local_get(b, 4); }

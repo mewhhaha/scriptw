@@ -90,3 +90,68 @@ fn method_note(wm: WasmModule&, rt: RtPlan&) -> i64 {
     wm_set_func_body(wm, rt.fn_method_note, 5, 0, 0, b[..]);
     return rt.fn_method_note;
 }
+
+// After the pointer of the receiver: leave the block unless the site's entry is
+// for its layout and its prototype, and the method is still the same function.
+fn w_method_guard(b: u8[>..]&, rt: const RtPlan&, ptr: i64, ic: i64, prop: i64) {
+    w_i64_load(b, 20); w_i32_const(b, ic); w_i64_load(b, 0); w_i64_const(b, OF_RECORD); w_i64_or(b); w_i64_ne(b); w_br_if(b, 0);
+    w_local_get(b, ptr); w_i32_load(b, 4); w_i32_const(b, ic); w_i32_load(b, 16); w_i32_ne(b); w_br_if(b, 0);
+    w_i32_const(b, ic); w_i32_load(b, 20); w_i32_const(b, rt.shape_state); w_i32_load(b, 4); w_i32_ne(b); w_br_if(b, 0);
+    w_i32_const(b, ic); w_i32_load(b, 8); w_local_tee(b, prop); w_i32_load(b, PROP_FLAGS); w_i32_const(b, METHOD_SPECIAL); w_i32_and(b); w_br_if(b, 0);
+    w_local_get(b, prop); w_i64_load(b, 8); w_i32_const(b, ic); w_i64_load32_u(b, METHOD_FN); w_i64_const(b, TAG_FN); w_i64_or(b); w_i64_ne(b); w_br_if(b, 0);
+}
+
+const METHOD_TRIES: i64 = 64;
+const METHOD_NEVER: i64 = 24; // the site gave up
+
+// (receiver, name, site, code) -> the method if a call enters this code, or 0.
+// Nothing that the program can see happens here: getters, proxies and everything
+// else out of the ordinary give 0, and the call does its own look.
+fn method_is(wm: WasmModule&, rt: RtPlan&) -> i64 {
+    if rt.fn_method_is >= 0 { return rt.fn_method_is; }
+    let params: u8[4] = [WT_I64, WT_I64, WT_I32, WT_I64];
+    let result: u8[1] = [WT_I64];
+    rt.fn_method_is = wm_reserve_func(wm, wm_add_type(wm, params[..], result[..]));
+    let find = method_find(wm, rt);
+    let note = method_note(wm, rt);
+    var b: u8[>..] = [];
+    // 4 object, 5 layout, 6 property, 7 function; 8 its value
+    w_block(b, WT_VOID);
+        w_local_get(b, 0); w_local_get(b, 2); w_call(b, find); w_local_tee(b, 8); w_i64_eqz(b); w_i32_eqz(b);
+        w_if(b, WT_VOID); w_local_get(b, 8); w_return(b); w_end(b);
+        w_local_get(b, 2); w_i32_load(b, 12); w_i32_const(b, METHOD_TRIES); w_i32_ge_u(b);
+        w_if(b, WT_VOID);
+            // Some sites never see such an object.
+            w_local_get(b, 2); w_local_get(b, 2); w_i64_load(b, 0); w_i64_eqz(b); w_i32_store(b, METHOD_NEVER); w_br(b, 1);
+        w_end(b);
+        w_local_get(b, 2); w_local_get(b, 2); w_i32_load(b, 12); w_i32_const(b, 1); w_i32_add(b); w_i32_store(b, 12);
+        w_has_tag_local(b, 0, TAG_OBJ); w_i32_eqz(b); w_br_if(b, 0);
+        w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 4); w_i32_load(b, 0); w_br_if(b, 0);
+        w_local_get(b, 4); w_i32_load(b, 20); w_i32_const(b, OF_RECORD); w_i32_ne(b); w_br_if(b, 0);
+        w_exact_shape(b, 4, 5); w_i32_eqz(b); w_br_if(b, 0);
+        w_local_get(b, 5); w_global_get(b, rt.g_gc_end); w_i32_ge_u(b); w_br_if(b, 0);
+        w_local_get(b, 4); w_local_get(b, 1); w_call(b, rt.fn_record_slot); w_br_if(b, 0);
+        w_local_get(b, 4); w_i32_load(b, 4); w_local_get(b, 1); w_call(b, rt.fn_chain_lookup); w_local_tee(b, 6);
+        w_i32_const(b, 1); w_i32_le_u(b); w_br_if(b, 0);
+        w_local_get(b, 6); w_i32_load(b, PROP_FLAGS); w_i32_const(b, METHOD_SPECIAL); w_i32_and(b); w_br_if(b, 0);
+        w_local_get(b, 6); w_i64_load(b, 8); w_local_set(b, 8);
+        w_has_tag_local(b, 8, TAG_FN); w_i32_eqz(b); w_br_if(b, 0);
+        w_local_get(b, 8); w_i32_wrap_i64(b); w_local_tee(b, 7); w_i64_load(b, 20); w_i64_const(b, -1 << 24); w_i64_and(b);
+        w_local_get(b, 3); w_i64_ne(b); w_br_if(b, 0);
+        if rt.g_realm >= 0 { w_local_get(b, 7); w_i32_load(b, 52); w_global_get(b, rt.g_realm); w_i32_ne(b); w_br_if(b, 0); }
+        // The first object, or the first one since something changed a prototype.
+        w_local_get(b, 2); w_i32_load(b, 20); w_i32_const(b, rt.shape_state); w_i32_load(b, 4); w_i32_ne(b);
+        w_local_get(b, 2); w_i64_load(b, 0); w_i64_eqz(b); w_i32_or(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 2); w_expected_shape(b, 5); w_i64_store(b, 0);
+            w_local_get(b, 2); w_local_get(b, 6); w_i32_store(b, 8);
+            w_local_get(b, 2); w_local_get(b, 4); w_i32_load(b, 4); w_i32_store(b, 16);
+            w_local_get(b, 2); w_i32_const(b, rt.shape_state); w_i32_load(b, 4); w_i32_store(b, 20);
+        w_end(b);
+        w_local_get(b, 0); w_local_get(b, 1); w_local_get(b, 2); w_local_get(b, 7); w_call(b, note);
+        w_local_get(b, 8); w_return(b);
+    w_end(b);
+    w_i64_const(b, 0);
+    wm_set_func_body(wm, rt.fn_method_is, 4, 1, 0, b[..]);
+    return rt.fn_method_is;
+}

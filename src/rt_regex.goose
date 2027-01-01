@@ -89,7 +89,7 @@ fn emit_rt_regex_new(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_br(b, 0);
     w_end(b); w_end(b);
     // Keep the input and decoded view at 48 and 52 on this instance.
-    w_i32_const(b, 56); w_call(b, rt.fn_alloc); w_local_tee(b, 2);
+    w_i32_const(b, RX_OBJECT_BYTES); w_call(b, rt.fn_alloc); w_local_tee(b, 2);
     w_global_get(b, rt.g_regex_proto); w_i32_store(b, 4);
     w_local_get(b, 2); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b); w_local_set(b, 8);
     w_local_get(b, 2); w_i32_const(b, OK_REGEXP); w_i32_store(b, 0);
@@ -130,7 +130,7 @@ fn rx_captures(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, indices: bo
                 }
             } else {
                 w_local_get(b, 10); w_i32_eqz(b);
-                w_local_get(b, 11); w_local_get(b, 4); w_i32_load(b, 0); w_i32_eq(b); w_i32_and(b);
+                w_local_get(b, 11); rx_view_len(b, 4); w_i32_eq(b); w_i32_and(b);
                 w_if(b, WT_I64); w_local_get(b, 14);
                 w_else(b); w_local_get(b, 4); w_local_get(b, 10); w_local_get(b, 11); w_call(b, rt.fn_rx_slice); w_end(b);
             }
@@ -207,9 +207,20 @@ fn emit_rx_find(wm: WasmModule&, rt: const RtPlan&) {
     w_local_get(b, 1); w_local_set(b, 14); w_local_get(b, 2); w_local_set(b, 7);
     rx_load(b, 0, 40, 3); rx_load(b, 0, 28, 5);
     w_block(b, WT_VOID);
+        w_local_get(b, 1); w_i32_wrap_i64(b); w_local_set(b, 12);
+        w_local_get(b, 3); w_i32_load(b, RX_NATIVE);
+        w_if(b, WT_VOID);
+            w_local_get(b, 3); w_local_get(b, 12); w_local_get(b, 2); w_call(b, rt.fn_rx_native);
+            w_local_tee(b, 8); w_i32_const(b, -1); w_i32_ne(b);
+            w_if(b, WT_VOID);
+                rx_store(b, 0, 48, 12); w_local_get(b, 0); rx_add(b, 12, 1); w_i32_store(b, 52);
+                w_local_get(b, 8); w_return(b);
+            w_end(b);
+        w_end(b);
         // Reuse the UTF-16 view on consecutive global matches. Input strings
         // are immutable and each RegExp owns a single cached view.
-        w_local_get(b, 14); w_i32_wrap_i64(b); w_local_tee(b, 12); w_local_get(b, 0); w_i32_load(b, 48); w_i32_ne(b);
+        w_local_get(b, 12); w_local_get(b, 0); w_i32_load(b, 48); w_i32_ne(b);
+        w_local_get(b, 0); w_i32_load(b, 52); w_i32_const(b, 1); w_i32_and(b); w_i32_or(b);
         w_if(b, WT_VOID);
             // Screen new inputs before allocating a UTF-16 view.
             w_local_get(b, 3); w_i32_load(b, 48);
@@ -519,9 +530,9 @@ fn emit_rx_split(wm: WasmModule&, rt: RtPlan&) {
         w_local_get(b, 2); w_local_get(b, 1); w_local_get(b, 6); w_call(b, rt.fn_rx_find); w_local_tee(b, 3); w_i32_eqz(b); w_br_if(b, 1);
         rx_load(b, 2, 52, 4); rx_load(b, 3, 16, 7); rx_load(b, 3, 20, 8);
         // Only an empty string is tried at its end, and then it has no parts.
-        w_local_get(b, 7); w_local_get(b, 4); w_i32_load(b, 0); w_i32_ge_u(b);
+        w_local_get(b, 7); rx_view_len(b, 4); w_i32_ge_u(b);
         w_if(b, WT_VOID);
-            w_local_get(b, 4); w_i32_load(b, 0); w_br_if(b, 2);
+            rx_view_len(b, 4); w_br_if(b, 2);
             w_local_get(b, 2); w_local_get(b, 1); w_local_get(b, 3); w_call(b, rt.fn_rx_record); w_drop(b);
             w_local_get(b, 13); w_return(b);
         w_end(b);
@@ -543,12 +554,12 @@ fn emit_rx_split(wm: WasmModule&, rt: RtPlan&) {
             w_end(b); w_end(b);
             w_local_get(b, 8); w_local_tee(b, 5); w_local_set(b, 6);
         w_end(b);
-        w_local_get(b, 6); w_local_get(b, 4); w_i32_load(b, 0); w_i32_lt_u(b); w_br_if(b, 0);
+        w_local_get(b, 6); rx_view_len(b, 4); w_i32_lt_u(b); w_br_if(b, 0);
     w_end(b); w_end(b);
     w_local_get(b, 13);
     w_local_get(b, 5); w_i32_eqz(b);
     w_if(b, WT_I64); w_local_get(b, 1);
-    w_else(b); rx_load(b, 2, 52, 4); w_local_get(b, 4); w_local_get(b, 5); w_local_get(b, 4); w_i32_load(b, 0); w_call(b, rt.fn_rx_slice); w_end(b);
+    w_else(b); rx_load(b, 2, 52, 4); w_local_get(b, 4); w_local_get(b, 5); rx_view_len(b, 4); w_call(b, rt.fn_rx_slice); w_end(b);
     w_call(b, rt.fn_arr_push);
     wm_set_func_body(wm, rt.fn_rx_split, 11, 2, 0, b[..]);
 }
@@ -674,7 +685,7 @@ fn rx_constructor(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     rx_snapshot(b, 15, 16, 9);
     w_has_tag_local(b, 4, TAG_FN);
     w_if(b, WT_VOID);
-        w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get); w_local_set(b, 18);
+        w_local_get(b, 4); w_call(b, rt.fn_prototype_get); w_local_set(b, 18);
         w_is_objlike_local(b, 18); w_i32_eqz(b); w_if(b, WT_VOID);
             w_default_prototype(b, rt, 4, rt.g_regex_proto); w_i64_extend_i32_u(b); w_i64_const(b, TAG_OBJ); w_i64_or(b); w_local_set(b, 18);
         w_end(b);
@@ -962,6 +973,7 @@ fn emit_rx_record(wm: WasmModule&, rt: const RtPlan&) {
     w_if(b, WT_VOID);
         w_local_get(b, 3); w_local_get(b, 1); w_i64_store(b, 0);
         w_local_get(b, 3); w_local_get(b, 0); w_i32_load(b, 52); w_i32_store(b, 96);
+        w_local_get(b, 3); w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_store(b, 116); // the view of an ASCII text
         w_local_get(b, 3); w_local_get(b, 2); w_i64_load(b, 16); w_i64_store(b, 100);
         rx_init(b, 3, 108, 2);
         rx_store(b, 3, 112, 2);
@@ -1043,7 +1055,7 @@ fn rx_legacy(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 rx_eq(b, 0, 12); w_if(b, WT_I64);
                     w_local_get(b, 10); w_i32_const(b, 0); w_local_get(b, 9); w_i32_load(b, 100); w_call(b, rt.fn_rx_slice);
                 w_else(b);
-                    w_local_get(b, 10); w_local_get(b, 9); w_i32_load(b, 104); w_local_get(b, 10); w_i32_load(b, 0); w_call(b, rt.fn_rx_slice);
+                    w_local_get(b, 10); w_local_get(b, 9); w_i32_load(b, 104); rx_view_len(b, 10); w_call(b, rt.fn_rx_slice);
                 w_end(b); w_return(b);
             w_end(b);
         w_else(b);

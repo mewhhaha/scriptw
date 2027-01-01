@@ -1485,11 +1485,6 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         // Appending a shadow changes the count even after a deletion.
         w_global_get(b, rt.g_tarr_first + TAK_U8 - 1); w_i32_load(b, 12); w_global_set(b, rt.g_u8_keys);
     }
-    if rt.fn_byte_length_get >= 0 {
-        w_global_get(b, rt.g_tarr_proto); w_push_static_str(b, wm, rt, m, "byteLength");
-        w_call(b, rt.fn_prop_find_own); w_global_get(b, rt.g_tarr_proto); w_i32_load(b, 8); w_i32_sub(b);
-        w_global_set(b, rt.g_byte_length_offset);
-    }
     if rt.g_push_offset >= 0 {
         w_global_get(b, rt.g_arr_proto); w_push_static_str(b, wm, rt, m, "push");
         w_call(b, rt.fn_prop_find_own); w_local_tee(b, 1); w_i64_load(b, 8); w_global_set(b, rt.g_push_fn);
@@ -1521,7 +1516,7 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                        rt.g_type_err_proto, rt.g_ref_err_proto, rt.g_range_err_proto, rt.g_syntax_err_proto,
                        rt.g_uri_err_proto, rt.g_eval_err_proto, rt.g_promise_proto, rt.g_sym_proto, rt.g_big_proto,
                        rt.g_tarr_proto, rt.g_iterator_proto, rt.g_array_iter_proto, rt.g_string_iter_proto,
-                       rt.g_map_iter_proto, rt.g_set_iter_proto, rt.g_regex_iter_proto] {
+                       rt.g_map_iter_proto, rt.g_set_iter_proto, rt.g_regex_iter_proto, rt.g_abuf_proto] {
                 if pg >= 0 {
                     w_global_get(b, pg); w_local_tee(b, 1);
                     w_if(b, WT_VOID);
@@ -2195,24 +2190,28 @@ fn emit_async_from_sync(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
 // A two-element reaction record resumes a suspended Wasm generator.
 // It joins the same FIFO as ordinary four-element Promise reactions.
 fn w_async_wait(b: u8[>..]&, rt: const RtPlan&) {
-    // A throwing Promise constructor getter resumes the same suspension
-    // with an abrupt completion, including a queued return request.
-    w_global_get(b, rt.g_arg_sp); w_local_set(b, 11);
-    w_block(b, WT_VOID); w_block(b, WT_I64); w_try_table_catch(b, WT_VOID, rt.tag_js_exn, 0);
-        w_local_get(b, 17); w_call(b, rt.fn_promise_resolve_val); w_local_set(b, 17);
-    w_end(b); w_br(b, 1); w_end(b);
-        w_local_get(b, 11); w_global_set(b, rt.g_arg_sp);
-        w_call(b, rt.fn_promise_reject_val); w_local_set(b, 17);
+    w_is_objlike_local(b, 17); w_i32_eqz(b);
+    w_if(b, WT_VOID);
+        // A primitive is fulfilled at once, without running any code.
+        w_call(b, rt.fn_promise_new); w_local_tee(b, 20); w_i32_wrap_i64(b); w_local_tee(b, 10); w_i32_const(b, 1); w_i32_store(b, 24);
+        w_local_get(b, 10); w_local_get(b, 17); w_i64_store(b, 32);
+        w_local_get(b, 20); w_local_set(b, 17);
+    w_else(b);
+        // A throwing Promise constructor getter resumes the same suspension
+        // with an abrupt completion, including a queued return request.
+        w_global_get(b, rt.g_arg_sp); w_local_set(b, 11);
+        w_block(b, WT_VOID); w_block(b, WT_I64); w_try_table_catch(b, WT_VOID, rt.tag_js_exn, 0);
+            w_local_get(b, 17); w_call(b, rt.fn_promise_resolve_val); w_local_set(b, 17);
+        w_end(b); w_br(b, 1); w_end(b);
+            w_local_get(b, 11); w_global_set(b, rt.g_arg_sp);
+            w_call(b, rt.fn_promise_reject_val); w_local_set(b, 17);
+        w_end(b);
+        w_local_get(b, 17); w_i32_wrap_i64(b); w_local_set(b, 10);
     w_end(b);
-    w_local_get(b, 17); w_i32_wrap_i64(b); w_local_set(b, 10);
-    w_local_get(b, 10); w_i32_load(b, 24);
-    w_if(b, WT_I32); w_global_get(b, rt.g_microtasks);
-    w_else(b); w_local_get(b, 10); w_i32_load(b, 28); w_end(b);
-    w_i64_extend_i32_u(b); w_i64_const(b, TAG_ARR); w_i64_or(b);
-    w_i32_const(b, 2); w_call(b, rt.fn_new_arr);
-    w_local_get(b, 17); w_call(b, rt.fn_arr_push);
-    w_local_get(b, 1); w_call(b, rt.fn_arr_push);
-    w_call(b, rt.fn_arr_push); w_drop(b);
+    w_i32_const(b, 2); w_call(b, rt.fn_new_arr); w_local_tee(b, 20); w_i32_wrap_i64(b); w_local_tee(b, 11); w_i32_const(b, 2); w_i32_store(b, 24);
+    w_local_get(b, 11); w_i32_load(b, 32); w_local_tee(b, 11); w_local_get(b, 17); w_i64_store(b, 0);
+    w_local_get(b, 11); w_local_get(b, 1); w_i64_store(b, 8);
+    w_local_get(b, 10); w_local_get(b, 20); w_call(b, rt.fn_promise_react);
     w_local_get(b, 15); w_return(b);
 }
 
@@ -2251,7 +2250,9 @@ fn emit_async_generator_methods(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Mo
         w_i32_store(b, 4);
     w_else(b);
         w_call(b, rt.fn_promise_new); w_local_set(b, 15);
-        w_i32_const(b, 32); w_call(b, rt.fn_alloc); w_local_set(b, 10);
+        w_local_get(b, 0); w_i32_const(b, BI_ASYNC_START); w_i32_eq(b);
+        w_if(b, WT_I32); w_local_get(b, 9); w_i32_const(b, TASK_REQUEST); w_i32_add(b);
+        w_else(b); w_i32_const(b, 32); w_call(b, rt.fn_alloc); w_end(b); w_local_set(b, 10);
         w_local_get(b, 10); w_local_get(b, 5); w_i32_store(b, 4);
         w_local_get(b, 10); w_bi_arg(b, 0); w_i64_store(b, 8);
         w_local_get(b, 10); w_local_get(b, 15); w_i64_store(b, 16);
@@ -5409,7 +5410,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&, explain: bool) 
             w_local_get(b, 4); w_i64_const(b, JS_NULL); w_i64_eq(b);
             w_if(b, WT_I64); w_i64_const(b, JS_UNDEF);
             w_else(b);
-                w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get);
+                w_local_get(b, 4); w_call(b, rt.fn_prototype_get);
             w_end(b); w_local_set(b, 20);
             w_is_objlike_local(b, 20); w_i32_eqz(b);
             w_if(b, WT_VOID);

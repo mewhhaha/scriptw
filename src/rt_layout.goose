@@ -116,6 +116,8 @@ const ARRAY_PROTOCOL: i64 = READ_CACHE_BYTES + SET_CACHE_BYTES;
 // Shape @0, prototype @4 and its entry count @8, see emit_assign_record.
 const ASSIGN_CACHE: i64 = ARRAY_PROTOCOL + 32;
 const ACCESS_CACHE_BYTES: i64 = ASSIGN_CACHE + 16;
+const RX_LITERAL_BYTES: i64 = 8;
+const RX_OBJECT_BYTES: i64 = 56;
 const RX_CACHE_ENTRY: i64 = 12;  // source pointer, flags, compiled program
 const RX_CACHE_SLOTS: i64 = 256; // in pairs that share a hash
 const RX_CACHE_BYTES: i64 = RX_CACHE_SLOTS * RX_CACHE_ENTRY;
@@ -1045,6 +1047,13 @@ const BI_REFLECT_PREV_EXT: i64 = 245;
 const BI_REFLECT_APPLY: i64 = 246;
 const BI_REFLECT_CONSTRUCT: i64 = 247;
 
+// One RegExp literal and the function that matches it, see rx_native.goose.
+struct RxLiteral {
+    pattern: i64,
+    flags: i64,
+    fidx: i64 = -1,
+}
+
 struct RealmMethod {
     position: i64,
     owner: i64,
@@ -1084,6 +1093,9 @@ root struct RtPlan {
     outlines: OutlinedArm[>..] = [],
     guards: GuardedCall[>..] = [],
     realm_methods: RealmMethod[>..] = [],
+    rx_literals: RxLiteral[>..] = [],
+    rx_programs: i64 = 0, // the compiled pattern and flag bits of each literal
+    rx_stack: i64 = 0,
     // Imports.
     imp_fd_write: i64 = -1,
     imp_proc_exit: i64 = -1,
@@ -1540,7 +1552,6 @@ root struct RtPlan {
     fn_byte_length_get: i64 = -1,
     g_u8_keys: i64 = -1,
     u8_set_key: i64 = 0,
-    g_byte_length_offset: i64 = -1,
     fn_prop_get: i64 = -1,
     fn_index_read: i64 = -1,
     fn_negate: i64 = -1,
@@ -1576,6 +1587,7 @@ root struct RtPlan {
     fn_call: i64 = -1,
     fn_call_spread: i64 = -1,
     fn_function_realm: i64 = -1,
+    fn_prototype_get: i64 = -1, // the `prototype` property of a constructor
     fn_new: i64 = -1,
     fn_new_spread: i64 = -1,
     fn_class_init: i64 = -1,
@@ -1646,6 +1658,8 @@ root struct RtPlan {
     fn_rx_run: i64 = -1,
     fn_rx_member: i64 = -1,
     fn_rx_find: i64 = -1,
+    fn_rx_native: i64 = -1, // (pattern, text, start) -> like rx_run, or -1
+    fn_regex_literal: i64 = -1,
     fn_rx_step: i64 = -1,
     fn_rx_record: i64 = -1,
     fn_rx_byte: i64 = -1,
@@ -1660,6 +1674,7 @@ root struct RtPlan {
     fn_regex_exec: i64 = -1,
     fn_promise_static: i64 = -1,
     fn_promise_new: i64 = -1,
+    fn_promise_react: i64 = -1,
     fn_promise_resolve_val: i64 = -1,
     fn_promise_reject_val: i64 = -1,
     fn_promise_then: i64 = -1,
@@ -1766,11 +1781,13 @@ root struct RtPlan {
     ty_entries: i64[>..] = [],
     fn_method_find: i64 = -1,
     fn_method_note: i64 = -1,
+    fn_method_is: i64 = -1,
     fn_text_case: i64 = -1,
     fn_fields_find: i64 = -1,
     fn_fields_fill: i64 = -1,
     fn_dense_find: i64 = -1,
     fn_dense_take: i64 = -1,
+    fn_view_set: i64 = -1,
     fn_dense_slice: i64 = -1,
     entries: bool = false,  // some functions take register arguments
     js_hinted: bool[>..] = [], // whether calls enter the function without a test of its kind

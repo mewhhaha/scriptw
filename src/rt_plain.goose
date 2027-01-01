@@ -252,7 +252,7 @@ fn w_plain_new(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_plain_range(b, wm, rt, m);
     w_bi_case(b, BI_PLAIN_REFERENCE); w_i32_const(b, OK_PLAIN_DATETIME); w_local_set(b, 12); w_end(b);
     w_bi_case(b, BI_PLAIN_CTOR);
-        w_local_get(b, 4); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get); w_local_set(b, 16);
+        w_local_get(b, 4); w_call(b, rt.fn_prototype_get); w_local_set(b, 16);
         w_is_objlike_local(b, 16); w_if(b, WT_VOID); w_local_get(b, 16); w_i32_wrap_i64(b); w_local_set(b, 9); w_end(b);
     w_end(b);
     w_plain_kind(b, OK_PLAIN_TIME); w_if(b, WT_VOID); w_f64_const(b, 0.0); w_local_set(b, 37); w_end(b);
