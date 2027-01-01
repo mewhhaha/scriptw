@@ -11362,6 +11362,42 @@ print("r20_04:", r20_04_prop(null), r20_04_big(1), r20_04_nested_try(null), r20_
 """,
         False,
     ),
+    (
+        "gc_objects_behind_long_strings",
+        """// Strings of 500 to 1000 bytes span several regions of the collector's index.
+// The objects behind them must stay alive.
+const pad = "abcdefghij".repeat(100);
+let keep = [], sum = 0;
+function row(i) { const n = 450 + (i * 37) % 560; const s = pad.slice(0, n) + i; return { s: i % 3 ? null : s, o: { i, t: "v" + i, a: [i, i + 1] } }; }
+for (let r = 0; r < 60; r++) {
+  for (let i = 0; i < 2000; i++) { const x = row(i + r); if (i % 50 === 0) keep.push(x); else sum += x.o.a[1]; }
+  if (keep.length > 1500) keep = keep.slice(700);
+  for (const k of keep) { if (k.o.t !== "v" + k.o.i || k.o.a[0] !== k.o.i || k.o.a[1] !== k.o.i + 1 || (k.s && !k.s.endsWith(String(k.o.i)))) throw new Error("lost " + k.o.i); sum += k.o.i; }
+}
+print(sum, keep.length);
+""",
+        False,
+    ),
+    (
+        "gc_regexp_property_tables",
+        """// A pattern that is kept still knows its Unicode properties after the memory
+// around it has been used again.
+const kept = [];
+for (const [source, flags] of [["\\\\p{L}", "u"], ["[\\\\p{Lu}\\\\d]", "u"], ["\\\\P{L}", "u"], ["[\\\\p{L}--[a-z]]", "v"], ["[\\\\p{L}&&[é]]", "v"], ["\\\\p{Script=Greek}+", "u"]]) kept.push(new RegExp(source, flags));
+const text = ["é", "ſ", "Ω", "a", "7", "\\u{10400}"];
+const first = kept.map(r => text.map(c => +r.test(c)).join("")).join(" ");
+let sum = 0;
+for (let i = 0; i < 300; i++) {
+  const rows = [];
+  for (let k = 0; k < 500; k++) rows.push({ k, s: "row" + k, pair: [k, i, -1, 7] });
+  for (const row of rows) sum += row.pair[0];
+  if (i % 20 === 0) for (const r of [/\\p{Ll}/u, /\\p{N}/u]) sum += +r.test("x1");
+}
+const last = kept.map(r => text.map(c => +r.test(c)).join("")).join(" ");
+print(first, last === first, sum);
+""",
+        False,
+    ),
 ]
 
 

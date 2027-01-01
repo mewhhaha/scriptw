@@ -32,6 +32,9 @@ const RX_NODE: i64 = 64;
 const RX_SCREEN: i64 = 64;
 const RX_SCREEN_BITS: i64 = 72;
 const RX_HEADER: i64 = 96;
+// The latest property table of the pattern, which links to the one before.
+// Atoms hold negated addresses, and the collector cannot follow those.
+const RX_TABLES: i64 = 56;
 const RX_SCREEN_READY: i64 = 1;
 const RX_SCREEN_SET: i64 = 2;      // a match must start with a listed scalar
 const RX_SCREEN_WIDE: i64 = 4;     // non-ASCII scalars are listed as well
@@ -355,6 +358,9 @@ fn rx_escape_atom(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, dst: i64
                     rx_step(b, 3, 4); w_br(b, 0);
                 w_end(b); w_end(b);
                 w_local_get(b, 18); w_local_get(b, 3); w_call(b, rt.fn_rx_property); w_local_set(b, 18);
+                w_local_get(b, 18); w_local_get(b, 18); w_i32_load(b, 0); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b);
+                w_local_get(b, 4); w_i32_load(b, RX_TABLES); w_i32_store(b, 8);
+                rx_store(b, 4, RX_TABLES, 18);
                 w_local_get(b, 18); w_i32_load(b, 4);
                 w_if(b, WT_VOID);
                     w_local_get(b, 1); w_i32_const(b, 64); w_i32_and(b); w_i32_eqz(b);
@@ -1556,7 +1562,8 @@ fn emit_rx_property(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 2); w_local_get(b, 3); w_i32_add(b); w_i32_load(b, 0); w_local_set(b, 12);
     w_local_get(b, 12); w_i32_const(b, 16777215); w_i32_and(b); w_lazy_table(b, rt, table, ranges); w_i32_add(b); w_local_set(b, 2);
     w_local_get(b, 2); w_i32_load16_u(b, 0); w_local_set(b, 3); rx_step(b, 2, 2);
-    w_local_get(b, 3); w_i32_const(b, 3); w_i32_shl(b); w_i32_const(b, 8); w_i32_add(b);
+    // Count, flags, one pair for each range and a link for RX_TABLES.
+    w_local_get(b, 3); w_i32_const(b, 3); w_i32_shl(b); w_i32_const(b, 16); w_i32_add(b);
     w_call(b, rt.fn_alloc); w_local_set(b, 5); rx_store(b, 5, 0, 3); rx_add(b, 5, 8); w_local_set(b, 6);
     w_block(b, WT_VOID); w_loop(b, WT_VOID);
         w_local_get(b, 3); w_i32_eqz(b); w_br_if(b, 1);
