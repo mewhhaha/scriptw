@@ -1030,6 +1030,28 @@ console.log(o.join());
         True,
     ),
     (
+        "recursion_through_builtins",
+        r"""
+        const o={n:1};let b;class C{static m(){return [1].map(C.m)} g(){return [this].forEach(x=>x.g())} get p(){return Reflect.get(this,"p")} s(...a){return Math.max(...[1].map(()=>this.s(...a)))}}
+        const F={
+        map:()=>[1].map(F.map),each:()=>[1].forEach(F.each),rep:()=>"aa".replace(/a/g,F.rep),bound:()=>b(),sort:()=>[2,1].sort(()=>F.sort()),
+        json:()=>JSON.stringify({toJSON:F.json}),parse:()=>JSON.parse("[1]",F.parse),apply:()=>F.apply2.apply(1,[]),apply2:()=>Reflect.apply(F.apply2,1,[1]),
+        mapcall:()=>[].map.call([1],F.mapcall),proxy:()=>new Proxy(F.proxy,{})(),from:()=>Array.from([1],F.from),red:()=>[1].reduce(F.red,1),spread:()=>[1].map(...[F.spread]),
+        ctor:()=>Reflect.construct(class{constructor(){F.ctor()}},[]),cm:()=>C.m(),cg:()=>new C().g(),cp:()=>new C().p,cs:()=>new C().s(1),
+        str:()=>String({toString:F.str}),mapobj:()=>new Map([[1,1]]).forEach(F.mapobj),some:(a,i,c,d)=>[1].some(F.some),five:(a,b,c,d,e)=>[a].map(F.five),args:function(){return arguments.length>-1&&[1].map(F.args)},
+        silent:()=>{try{return [1].map(F.silent)}catch{return 0}},
+        };
+        b=F.bound.bind(null);
+        for(const k in F){for(let i=0;i<2;i++){let r;try{r=F[k]();r="end"}catch(e){r=e.name}console.log(k,r)}}
+        const e=()=>[1].map(()=>{throw new Error("x")});try{e()}catch(x){console.log(x.message)}
+        const ff=n=>n?ff.call(1,n-1):"call";console.log(ff(3000));
+        function g(a,b,c,d,e,n){return n?g(a,b,c,d,e,n-1):"many"}console.log(g(1,2,3,4,5,3000));
+        const oo={h(n){return n?oo.h(n-1):"m"},r(...a){return a[0]?oo.r(a[0]-1,...[2]):"rest"}};console.log(oo.h(3000),oo.r(3000));
+        let end=0;const q={d(n){if(!n){end++;return 1}return q.d(n-1)},c(n){return n?q.c.call(q,n-1):q.d(3000)}};for(let i=0;i<3;i++){try{q.d(3000);q.c(3000);if(i>1)q.x(1)}catch{}}for(const k in F)try{F[k]()}catch{}console.log(end);
+        """,
+        True,
+    ),
+    (
         "methods_found_and_entered",
         r"""
         class P{constructor(x){this.x=x}get(){return this.x}add(n,m=1){return this.x+n*m}self(){return this}num(){return arguments.length+[...arguments].join()}chain(n){return n?this.chain(n-1):this.x}get late(){return this.fn}fn(a){return typeof this+a}}

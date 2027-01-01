@@ -1368,7 +1368,7 @@ fn cg_method_adapter(wm: WasmModule&, rt: RtPlan&, m: const Model&, pos: i64, ca
             w_local_get(b, scratch);
         }
         w_i32_const(b, argc); cg_primitive(b, rt, JS_UNDEF);
-        w_trace_leave(b, rt); w_return_call(b, rt.fn_call);
+        w_return_call(b, rt_tail_call(wm, rt));
     } else {
         for i in argc + 1 { w_local_get(b, i); }
         w_return_call(b, named);
@@ -8605,7 +8605,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_local_get(b, S0); w_i32_load(b, 24);
             }
             cg_primitive(b, rt, JS_UNDEF);
-            w_trace_leave(b, rt); w_return_call(b, rt.fn_call);
+            w_return_call(b, rt_tail_call(wm, rt));
         } else if c == IR_CALL {
             let argc = op.a;
             let hint_fid = op.b;
@@ -11755,6 +11755,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
 
     // 9. Emit `_start` last (after all static string data segments are placed!).
     if embedded { emit_embedded(wm, rt, m, ir, ty_void_i64); }
+    emit_tail_call(wm, rt, m);
     emit_private_names(wm, rt, m);
     emit_prop_get(wm, rt);
     // Include program literals in the immutable key range.

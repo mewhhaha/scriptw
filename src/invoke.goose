@@ -240,3 +240,48 @@ fn w_new_enter(b: u8[>..]&, rt: const RtPlan&, argc: i64, ptr: i64, entry: i64, 
         w_unreachable(b);
     w_end(b);
 }
+
+// fn_call for a call in tail position, which also leaves the trace frame of the
+// caller. Compiled code takes over the caller's place. A builtin needs a place
+// of its own on the stack and may call back, so the frame counts until it
+// returns: otherwise `f = () => [1].map(f)` would never reach the limit.
+fn rt_tail_call(wm: WasmModule&, rt: RtPlan&) -> i64 {
+    if rt.fn_tail_call < 0 { rt.fn_tail_call = wm_reserve_func(wm, rt.ty_call); }
+    return rt.fn_tail_call;
+}
+
+fn emit_tail_call(wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    if rt.fn_tail_call < 0 { return; }
+    var b: u8[>..] = [];
+    // 5 function; 6 and 7 scratch
+    w_block(b, WT_VOID);
+        w_plain_callee(b, rt, 0, 5);
+        w_local_get(b, 5); w_i32_load(b, 36); w_i32_eqz(b);
+        w_if(b, WT_VOID);
+            w_trace_leave(b, rt);
+            if rt.g_catch_silent >= 0 {
+                w_global_get(b, rt.g_catch_silent);
+                w_if(b, WT_VOID); for i in 5 { w_local_get(b, i); } w_return_call(b, rt.fn_call); w_end(b);
+            }
+            w_enter_plain(b, wm, rt, m);
+        w_end(b);
+        // f.call(receiver, ...) is a call of f.
+        w_local_get(b, 5); w_i32_load(b, 36); w_local_tee(b, 6); w_i32_const(b, BI_FN_CALL); w_i32_eq(b);
+        w_if(b, WT_VOID);
+            w_plain_callee(b, rt, 1, 5);
+            w_local_get(b, 5); w_i32_load(b, 36); w_br_if(b, 0);
+            w_trace_leave(b, rt);
+            for i in 5 { w_local_get(b, i); }
+            w_return_call(b, rt.fn_call);
+        w_end(b);
+        if rt.fn_call_slow >= 0 {
+            if rt.g_catch_silent >= 0 { w_global_get(b, rt.g_catch_silent); w_br_if(b, 0); }
+            w_builtin_class(b, rt, 6); w_i32_const(b, BIC_CALL); w_i32_and(b); w_br_if(b, 0);
+            w_local_get(b, 6); for i in 4 { w_local_get(b, i + 1); }
+            w_call(b, rt.fn_call_builtin); w_trace_leave(b, rt); w_return(b);
+        }
+    w_end(b);
+    for i in 5 { w_local_get(b, i); }
+    w_call(b, rt.fn_call); w_trace_leave(b, rt);
+    wm_set_func_body(wm, rt.fn_tail_call, 3, 0, 0, b[..]);
+}
