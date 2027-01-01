@@ -19,6 +19,9 @@ const LAZY_SLOPPY: i64 = 4;
 const LAZY_GENERATOR: i64 = 5;
 const LAZY_ASYNC_GENERATOR: i64 = 6;
 const FN_NAME: i64 = 48;
+// A bound function keeps its target at 28, the bound receiver at 40 and its
+// arguments at 48, so the name of its target takes the table slot.
+const BOUND_NAME: i64 = 24;
 
 // Return 0 from the caller when a lazy function cannot own the key.
 fn w_lazy_function_find(b: u8[>..]&, rt: const RtPlan&, obj: i64, key: i64) {
@@ -75,7 +78,14 @@ fn emit_lazy_functions(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_function_entry(b, 2, 5, 0, length, PDF_CONFIG);
     w_local_get(b, 1); w_i32_const(b, LAZY_NAMED); w_i32_ge_u(b);
     w_if(b, WT_VOID);
-        w_local_get(b, 0); w_i32_load(b, FN_NAME); w_i64_extend_i32_u(b); w_i64_const(b, TAG_STR); w_i64_or(b);
+        w_local_get(b, 0); w_i32_load(b, 20); w_i32_const(b, OF_BOUND); w_i32_and(b);
+        w_if(b, WT_I64);
+            w_push_static_str(b, wm, rt, m, "bound ");
+            w_local_get(b, 0); w_i32_load(b, BOUND_NAME); w_i64_extend_i32_u(b); w_i64_const(b, TAG_STR); w_i64_or(b);
+            w_call(b, rt.fn_str_concat);
+        w_else(b);
+            w_local_get(b, 0); w_i32_load(b, FN_NAME); w_i64_extend_i32_u(b); w_i64_const(b, TAG_STR); w_i64_or(b);
+        w_end(b);
         w_function_entry(b, 2, 5, 1, name, PDF_CONFIG);
     w_end(b);
     w_local_get(b, 0); w_local_get(b, 2); w_i32_store(b, 8);

@@ -245,6 +245,7 @@ fn gen_prologue(b: u8[>..]&, rt: const RtPlan&, g: const GenPlan&, base: i64, co
 fn gen_enter_block(b: u8[>..]&, rt: const RtPlan&, pt: GenPoint, stack: i64) {
     w_end(b);
     if pt.handler >= 0 {
+        w_block(b, WT_VOID);
         w_block(b, WT_I64);
         w_try_table_catch(b, WT_VOID, rt.tag_js_exn, 0);
     }
@@ -256,7 +257,7 @@ fn gen_terminate(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, g: const 
     let op = ir.ops[f.ops_start + i];
     let c = op.code;
     let loop_depth = g.count - g.points[i + 1].block_id;
-    let extra = if pt.handler >= 0 { 2 } else { 0 };
+    let extra = if pt.handler >= 0 { 3 } else { 0 };
     if c == IR_RETURN { w_trace_leave(b, rt); w_return(b); }
     else if c == IR_THROW { w_throw(b, rt.tag_js_exn); }
     else {
@@ -274,9 +275,22 @@ fn gen_terminate(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, g: const 
         } else if c == IR_BR || c == IR_BR_IF {
             yes = if ir.ops[f.ops_start + pt.opener].code == IR_LOOP { pt.opener + 1 } else { g.points[pt.opener].end };
         }
-        w_i32_const(b, g.points[yes].block_id);
-        if cond { w_i32_const(b, g.points[no].block_id); w_local_get(b, 5); w_select(b); }
-        w_local_set(b, GEN_PC);
+        // The next block follows in the code. Only the others need the dispatcher.
+        let next = g.points[i + 1].block_id;
+        let falls = c != IR_GEN_START && c != IR_YIELD && next < g.count && (g.points[yes].block_id == next || (cond && g.points[no].block_id == next));
+        if falls {
+            if cond && yes != no {
+                let on_true = g.points[yes].block_id != next;
+                w_i32_const(b, g.points[if on_true { yes } else { no }].block_id); w_local_set(b, GEN_PC);
+                w_local_get(b, 5); if !on_true { w_i32_eqz(b); }
+                w_br_if(b, loop_depth + extra);
+            }
+            if extra > 0 { w_br(b, 2); }
+        } else {
+            w_i32_const(b, g.points[yes].block_id);
+            if cond { w_i32_const(b, g.points[no].block_id); w_local_get(b, 5); w_select(b); }
+            w_local_set(b, GEN_PC);
+        }
         if c == IR_GEN_START || c == IR_YIELD {
             w_local_get(b, GEN_FRAME); w_local_get(b, GEN_PC); w_i32_store(b, 0);
             if i != 0 || !g.empty_start {
@@ -309,7 +323,7 @@ fn gen_terminate(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, g: const 
                 w_local_get(b, base - 1);
             }
             w_trace_leave(b, rt); w_return(b);
-        } else { w_br(b, loop_depth + extra); }
+        } else if !falls { w_br(b, loop_depth + extra); }
     }
     if pt.handler >= 0 {
         w_end(b); w_unreachable(b); w_end(b);
@@ -317,6 +331,7 @@ fn gen_terminate(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, g: const 
         w_local_set(b, base + handler.a);
         w_local_get(b, GEN_SP); w_global_set(b, rt.g_arg_sp);
         w_i32_const(b, g.points[g.points[pt.handler].alternate].block_id); w_local_set(b, GEN_PC);
-        w_br(b, loop_depth);
+        w_br(b, loop_depth + 1);
+        w_end(b);
     }
 }

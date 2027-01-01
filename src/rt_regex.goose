@@ -31,20 +31,25 @@ fn rx_snapshot(b: u8[>..]&, pattern: i64, flags: i64, ptr: i64) {
 // gc_keep_tables. Locals in regex_new: 3 entry, 4 program, 5 source, 6 candidate.
 fn w_rx_program(b: u8[>..]&, rt: const RtPlan&) {
     w_local_get(b, 9); w_i32_wrap_i64(b); w_local_set(b, 5);
-    // Bound the miss cost to one candidate. Hash collisions simply replace
-    // a slot after checking both the flag mask and the entire source.
+    // Two candidates per hash, the last one added first. Check the flag mask
+    // and the entire source.
     w_local_get(b, 9); w_call(b, rt.fn_collection_hash); w_local_get(b, 7); w_i32_xor(b);
-    w_i32_const(b, RX_CACHE_SLOTS - 1); w_i32_and(b); w_i32_const(b, RX_CACHE_ENTRY); w_i32_mul(b);
+    w_i32_const(b, RX_CACHE_SLOTS / 2 - 1); w_i32_and(b); w_i32_const(b, RX_CACHE_ENTRY * 2); w_i32_mul(b);
     w_i32_const(b, rt.rx_cache); w_i32_add(b); w_local_set(b, 3);
     w_block(b, WT_I32);
-        w_block(b, WT_VOID);
-            w_local_get(b, 3); w_i32_load(b, 0); w_local_tee(b, 6); w_i32_eqz(b); w_br_if(b, 0);
-            w_local_get(b, 3); w_i32_load(b, 4); w_local_get(b, 7); w_i32_ne(b); w_br_if(b, 0);
-            w_local_get(b, 5); w_local_get(b, 6); w_call(b, rt.fn_str_eq); w_i32_eqz(b); w_br_if(b, 0);
-            w_local_get(b, 3); w_i32_load(b, 8); w_br(b, 1);
-        w_end(b);
-        // A syntax error must leave the previous entry untouched.
+        for k in 2 {
+            let at = k * RX_CACHE_ENTRY;
+            w_block(b, WT_VOID);
+                w_local_get(b, 3); w_i32_load(b, at); w_local_tee(b, 6); w_i32_eqz(b); w_br_if(b, 0);
+                w_local_get(b, 3); w_i32_load(b, at + 4); w_local_get(b, 7); w_i32_ne(b); w_br_if(b, 0);
+                w_local_get(b, 5); w_local_get(b, 6); w_call(b, rt.fn_str_eq); w_i32_eqz(b); w_br_if(b, 0);
+                w_local_get(b, 3); w_i32_load(b, at + 8); w_br(b, 1);
+            w_end(b);
+        }
+        // A syntax error must leave the entries untouched.
         w_local_get(b, 5); w_local_get(b, 7); w_call(b, rt.fn_rx_compile); w_local_set(b, 4);
+        w_local_get(b, 3); w_local_get(b, 3); w_i64_load(b, 0); w_i64_store(b, RX_CACHE_ENTRY);
+        w_local_get(b, 3); w_local_get(b, 3); w_i32_load(b, 8); w_i32_store(b, RX_CACHE_ENTRY + 8);
         rx_store(b, 3, 0, 5); rx_store(b, 3, 4, 7); rx_store(b, 3, 8, 4);
         w_local_get(b, 4);
     w_end(b);
@@ -479,6 +484,75 @@ fn rx_contains(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, flags: i64,
     w_i32_const(b, 0); w_call(b, rt.fn_str_index_of); w_i32_const(b, -1); w_i32_ne(b);
 }
 
+// String.prototype.match with an unmodified RegExp: (regexp, string) -> result.
+fn emit_rx_match(wm: WasmModule&, rt: RtPlan&) {
+    var b: u8[>..] = [];
+    // 2 regexp address, 3 state, 4 position, 5 unicode, 6 scratch, 7 matches
+    w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 2); w_i32_load(b, 28); w_i32_const(b, 1); w_i32_and(b); w_i32_eqz(b);
+    w_if(b, WT_VOID); w_local_get(b, 0); w_local_get(b, 1); w_return_call(b, rt.fn_regex_exec); w_end(b);
+    w_local_get(b, 2); w_i32_load(b, 28); w_i32_const(b, 96); w_i32_and(b); w_local_set(b, 5);
+    w_local_get(b, 2); w_i32_load(b, 8); w_i64_const(b, 0); w_i64_store(b, 8);
+    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+        w_local_get(b, 2); w_local_get(b, 1); w_call(b, rt.fn_rx_step); w_local_tee(b, 3); w_i32_eqz(b); w_br_if(b, 1);
+        w_local_get(b, 7); w_i64_eqz(b); w_if(b, WT_VOID); w_i32_const(b, 4); w_call(b, rt.fn_new_arr); w_local_set(b, 7); w_end(b);
+        w_local_get(b, 7); w_local_get(b, 2); w_i32_load(b, 52); w_local_get(b, 3); w_i32_load(b, 16); w_local_get(b, 3); w_i32_load(b, 20); w_local_tee(b, 4);
+        w_call(b, rt.fn_rx_slice); w_call(b, rt.fn_arr_push); w_drop(b);
+        // Step over an empty match.
+        w_local_get(b, 4); w_local_get(b, 3); w_i32_load(b, 16); w_i32_ne(b); w_br_if(b, 0);
+        rx_advance(b, rt, 1, 4, 5, 6);
+        w_local_get(b, 2); w_i32_load(b, 8); w_local_get(b, 4); w_f64_convert_i32_u(b); w_f64_store(b, 8); w_br(b, 0);
+    w_end(b); w_end(b);
+    w_local_get(b, 7); w_i64_const(b, JS_NULL); w_local_get(b, 7); w_i64_eqz(b); w_i32_eqz(b); w_select(b);
+    wm_set_func_body(wm, rt.fn_rx_match, 5, 1, 0, b[..]);
+}
+
+// String.prototype.split without a limit, by an unmodified RegExp that is
+// not sticky: (regexp, string) -> parts. The specified loop tries a sticky
+// match at each position in turn. A plain search finds the same matches.
+fn emit_rx_split(wm: WasmModule&, rt: RtPlan&) {
+    var b: u8[>..] = [];
+    // 2 regexp address, 3 state, 4 view, 5 part start, 6 position, 7 match start,
+    // 8 match end, 9 group, 10 slot, 11 unicode, 12 scratch, 13 parts, 14 capture
+    w_i32_const(b, 4); w_call(b, rt.fn_new_arr); w_local_set(b, 13);
+    w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 2); w_i32_load(b, 28); w_i32_const(b, 96); w_i32_and(b); w_local_set(b, 11);
+    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+        w_local_get(b, 2); w_local_get(b, 1); w_local_get(b, 6); w_call(b, rt.fn_rx_find); w_local_tee(b, 3); w_i32_eqz(b); w_br_if(b, 1);
+        rx_load(b, 2, 52, 4); rx_load(b, 3, 16, 7); rx_load(b, 3, 20, 8);
+        // Only an empty string is tried at its end, and then it has no parts.
+        w_local_get(b, 7); w_local_get(b, 4); w_i32_load(b, 0); w_i32_ge_u(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 4); w_i32_load(b, 0); w_br_if(b, 2);
+            w_local_get(b, 2); w_local_get(b, 1); w_local_get(b, 3); w_call(b, rt.fn_rx_record); w_drop(b);
+            w_local_get(b, 13); w_return(b);
+        w_end(b);
+        w_local_get(b, 2); w_local_get(b, 1); w_local_get(b, 3); w_call(b, rt.fn_rx_record); w_drop(b);
+        w_local_get(b, 8); w_local_get(b, 5); w_i32_eq(b);
+        w_if(b, WT_VOID); rx_advance(b, rt, 1, 6, 11, 12);
+        w_else(b);
+            w_local_get(b, 13); w_local_get(b, 4); w_local_get(b, 5); w_local_get(b, 7); w_call(b, rt.fn_rx_slice); w_call(b, rt.fn_arr_push); w_drop(b);
+            w_local_get(b, 2); w_i32_load(b, 40); w_i32_load(b, 12); w_local_set(b, 9);
+            w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                w_local_get(b, 9); w_i32_eqz(b); w_br_if(b, 1);
+                w_local_get(b, 3); w_local_get(b, 9); w_i32_load(b, 20); w_i32_add(b); w_local_set(b, 10);
+                w_local_get(b, 13);
+                rx_peek(b, 10, 4, -1);
+                w_if(b, WT_I64); w_i64_const(b, JS_UNDEF);
+                w_else(b); w_local_get(b, 4); w_local_get(b, 10); w_i32_load(b, 0); w_local_get(b, 10); w_i32_load(b, 4); w_call(b, rt.fn_rx_slice); w_end(b);
+                w_call(b, rt.fn_arr_push); w_drop(b);
+                rx_load(b, 9, 52, 9); w_br(b, 0);
+            w_end(b); w_end(b);
+            w_local_get(b, 8); w_local_tee(b, 5); w_local_set(b, 6);
+        w_end(b);
+        w_local_get(b, 6); w_local_get(b, 4); w_i32_load(b, 0); w_i32_lt_u(b); w_br_if(b, 0);
+    w_end(b); w_end(b);
+    w_local_get(b, 13);
+    w_local_get(b, 5); w_i32_eqz(b);
+    w_if(b, WT_I64); w_local_get(b, 1);
+    w_else(b); rx_load(b, 2, 52, 4); w_local_get(b, 4); w_local_get(b, 5); w_local_get(b, 4); w_i32_load(b, 0); w_call(b, rt.fn_rx_slice); w_end(b);
+    w_call(b, rt.fn_arr_push);
+    wm_set_func_body(wm, rt.fn_rx_split, 11, 2, 0, b[..]);
+}
+
 // Advance by one UTF-16 code unit, or by a full surrogate pair in u/v mode.
 fn rx_advance(b: u8[>..]&, rt: const RtPlan&, str: i64, pos: i64, unicode: i64, tmp: i64) {
     w_local_get(b, unicode);
@@ -547,6 +621,10 @@ fn w_string_pattern(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, sym: i
     w_local_get(b, 1); w_i64_const(b, JS_NULL); w_i64_eq(b); w_i32_or(b);
     w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Expected string receiver"); w_end(b);
     w_bi_arg(b, 0); w_local_set(b, 15);
+    if sym == SYM_MATCH && rt.regex {
+        w_has_tag_local(b, 1, TAG_STR); rx_plain(b, rt, 15, 11); w_i32_and(b);
+        w_if(b, WT_VOID); w_local_get(b, 15); w_local_get(b, 1); w_call(b, rt.fn_rx_match); w_return(b); w_end(b);
+    }
     w_is_objlike_local(b, 15);
     w_if(b, WT_VOID);
         w_local_get(b, 15); w_i64_const(b, TAG_SYM | sym); w_call(b, rt.fn_prop_get); w_local_set(b, 16);
@@ -774,6 +852,12 @@ fn rx_split(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 16); w_i64_const(b, JS_UNDEF); w_i64_eq(b);
         w_if(b, WT_VOID); rx_split_full(b); w_local_get(b, 19); w_local_get(b, 15); w_call(b, rt.fn_arr_push); w_return(b); w_end(b);
         w_local_get(b, 16); rx_string(b, wm, rt, m, 16);
+        // Without a limit, an empty separator yields every character.
+        w_local_get(b, 6); w_i32_const(b, -1); w_i32_eq(b); w_local_get(b, 16); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_eqz(b); w_i32_and(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 15); w_i32_wrap_i64(b); w_i32_const(b, 0); w_call(b, rt.fn_ascii_chars); w_local_tee(b, 18); w_i64_eqz(b); w_i32_eqz(b);
+            w_if(b, WT_VOID); w_local_get(b, 18); w_return(b); w_end(b);
+        w_end(b);
         rx_split_bytes(b, rt);
         w_local_get(b, 16); w_i32_wrap_i64(b); w_i32_const(b, 0); w_call(b, rt.fn_rx_units); w_local_set(b, 13);
         rx_load(b, 13, 0, 11);
@@ -846,6 +930,13 @@ fn emit_rt_regex_methods(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_i64_const(b, TAG_SYM | SYM_MATCH_ALL); w_call(b, rt.fn_prop_get); rx_invoke(b, rt, 17, 15, 11); w_return(b);
         w_end(b);
         w_bi_case(b, BI_STR_SPLIT);
+            w_bi_arg(b, 0); w_local_set(b, 16);
+            w_has_tag_local(b, 1, TAG_STR); rx_plain(b, rt, 16, 14); w_i32_and(b);
+            w_bi_arg(b, 1); w_i64_const(b, JS_UNDEF); w_i64_eq(b); w_i32_and(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 16); w_i32_wrap_i64(b); w_i32_load(b, 28); w_i32_const(b, 128); w_i32_and(b); w_i32_eqz(b);
+                w_if(b, WT_VOID); w_local_get(b, 16); w_local_get(b, 1); w_call(b, rt.fn_rx_split); w_return(b); w_end(b);
+            w_end(b);
             rx_string_delegate(b, wm, rt, m, SYM_SPLIT, false);
         w_else(b);
             rx_species(b, wm, rt, m);

@@ -20,6 +20,8 @@ const SHAPE_STATE_BYTES: i64 = 8;
 // or 0 to overwrite, prototype @16, epoch @20}. Method reads: {flags and
 // shape i64 @0, property entry @8, prototype @16, epoch @20, slot @24}.
 const IC_WIDE_SIZE: i64 = 2 * IC_ENTRY_SIZE;
+const METHOD_SHAPES: i64 = 4;
+const TEXT_FIELD_MIN: i64 = 256;
 
 fn rt_shape_root(rt: RtPlan&) -> i64 {
     let root = rt_align8(rt.data_end) + 8;
@@ -54,7 +56,9 @@ fn emit_shapes(wm: WasmModule&, rt: const RtPlan&) {
         w_block(b, WT_VOID);
             w_has_tag_local(b, 1, TAG_STR); w_i32_eqz(b); w_br_if(b, 0);
             w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_const(b, rt.data_end); w_i32_ge_u(b); w_br_if(b, 0);
-            w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_load8_u(b, 8); w_i32_const(b, 48); w_i32_sub(b); w_i32_const(b, 10); w_i32_lt_u(b); w_br_if(b, 0);
+            w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_load8_u(b, 8); w_local_tee(b, 2); w_i32_const(b, 48); w_i32_sub(b); w_i32_const(b, 10); w_i32_lt_u(b); w_br_if(b, 0);
+            // Typed arrays own "NaN", "Infinity" and negative numbers.
+            for first in [45, 73, 78] { w_local_get(b, 2); w_i32_const(b, first); w_i32_eq(b); w_br_if(b, 0); }
             w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_eqz(b); w_br_if(b, 0);
             // An array keeps its length elsewhere.
             w_local_get(b, 1); w_i32_wrap_i64(b); w_i64_load(b, 8); w_i64_const(b, 16); w_i64_shl(b);
@@ -64,11 +68,45 @@ fn emit_shapes(wm: WasmModule&, rt: const RtPlan&) {
         w_i64_const(b, JS_UNDEF);
         wm_set_func_body(wm, rt.fn_has_cached, 3, 1, 0, b[..]);
     }
+    emit_getter_call(wm, rt);
     emit_new_shaped(wm, rt);
     emit_shape_append(wm, rt);
     emit_chain_lookup(wm, rt);
     emit_set_cache(wm, rt);
     emit_method_cache(wm, rt);
+    emit_text_fields(wm, rt);
+}
+
+// (getter or undefined, receiver) -> value. Sizes are fields of the receiver.
+fn emit_getter_call(wm: WasmModule&, rt: const RtPlan&) {
+    var b: u8[>..] = [];
+    // 2 function, 3 builtin, 4 receiver
+    w_has_tag_local(b, 0, TAG_FN); w_i32_eqz(b);
+    w_if(b, WT_VOID); w_i64_const(b, JS_UNDEF); w_return(b); w_end(b);
+    w_block(b, WT_VOID);
+        w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 2); w_i32_load(b, 36); w_local_tee(b, 3); w_i32_eqz(b); w_br_if(b, 0);
+        w_local_get(b, 2); w_i32_load(b, 0); w_i32_const(b, OK_FN); w_i32_ne(b); w_br_if(b, 0);
+        w_has_tag_local(b, 1, TAG_OBJ); w_i32_eqz(b); w_br_if(b, 0);
+        w_local_get(b, 1); w_i32_wrap_i64(b); w_local_set(b, 4);
+        w_local_get(b, 3); w_i32_const(b, BI_TARR_LENGTH); w_i32_eq(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 4); w_i32_load(b, 0); w_i32_const(b, OK_TARR); w_i32_ne(b); w_br_if(b, 1);
+            w_local_get(b, 4); w_call(b, rt.fn_typed_length); w_local_tee(b, 3);
+            // Out of bounds views report zero.
+            w_i32_const(b, 0); w_local_get(b, 3); w_i32_const(b, 0); w_i32_ge_s(b); w_select(b);
+            w_f64_convert_i32_u(b); w_i64_reinterpret_f64(b); w_return(b);
+        w_end(b);
+        for i in 2 {
+            w_local_get(b, 3); w_i32_const(b, if i == 0 { BI_MAP_SIZE } else { BI_SET_SIZE }); w_i32_eq(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 4); w_i32_load(b, 0); w_i32_const(b, if i == 0 { OK_MAP } else { OK_SET }); w_i32_ne(b); w_br_if(b, 1);
+                w_local_get(b, 4); w_i32_load(b, 36); w_f64_convert_i32_u(b); w_i64_reinterpret_f64(b); w_return(b);
+            w_end(b);
+        }
+    w_end(b);
+    w_local_get(b, 0); w_local_get(b, 1); w_global_get(b, rt.g_arg_sp); w_i32_const(b, 0); w_i64_const(b, JS_UNDEF);
+    w_return_call(b, rt.fn_call);
+    wm_set_func_body(wm, rt.fn_getter_call, 3, 0, 0, b[..]);
 }
 
 // (prototype, root) -> object with the learned number of value slots.
@@ -123,8 +161,11 @@ fn emit_shape_append(wm: WasmModule&, rt: const RtPlan&) {
     w_local_get(b, 0); w_i32_load(b, 12); w_local_set(b, 4);
     w_local_get(b, 0); w_i32_load(b, 24); w_local_tee(b, 3); w_i32_const(b, rt.data_end); w_i32_ge_u(b);
     // Heap keys can be freed, and dictionaries would fill the arena.
-    w_has_tag_local(b, 1, TAG_STR); w_i32_eqz(b); w_i32_or(b);
+    w_has_tag_local(b, 1, TAG_STR); w_i32_eqz(b);
     w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_const(b, rt.data_end); w_i32_ge_u(b); w_i32_or(b);
+    // Private names are numbers that no class evaluation draws again.
+    if rt.fn_define_private >= 0 { w_private_key(b, 1); w_i32_eqz(b); w_i32_and(b); }
+    w_i32_or(b);
     w_local_get(b, 4); w_i32_const(b, SHAPE_MAX_FIELDS); w_i32_ge_u(b); w_i32_or(b);
     w_if(b, WT_VOID); w_i32_const(b, 0); w_return(b); w_end(b);
     w_block(b, WT_VOID);
@@ -193,6 +234,13 @@ fn emit_chain_lookup(wm: WasmModule&, rt: const RtPlan&) {
     w_block(b, WT_VOID); w_loop(b, WT_VOID);
         w_local_get(b, 0); w_i32_eqz(b); w_br_if(b, 1);
         w_named_kind(b, 0); w_i32_eqz(b); w_if(b, WT_VOID); w_i32_const(b, 1); w_return(b); w_end(b);
+        // An array on the chain of a typed array has its "length" elsewhere.
+        w_local_get(b, 0); w_i32_load(b, 0); w_i32_const(b, OK_ARR); w_i32_eq(b);
+        w_local_get(b, 1); w_i32_wrap_i64(b); w_i64_load(b, 0); w_i32_wrap_i64(b); w_i32_const(b, 6); w_i32_eq(b); w_i32_and(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 1); w_i32_wrap_i64(b); w_i64_load(b, 8); w_i64_const(b, 16); w_i64_shl(b);
+            w_i64_const(b, 0x6874676E656C0000); w_i64_eq(b); w_if(b, WT_VOID); w_i32_const(b, 1); w_return(b); w_end(b);
+        w_end(b);
         w_local_get(b, 0); w_local_get(b, 1); w_call(b, rt.fn_prop_find_own); w_local_set(b, 2);
         w_local_get(b, 0); w_local_get(b, 0); w_i32_load(b, 20); w_i32_const(b, OF_CHAIN); w_i32_or(b); w_i32_store(b, 20);
         w_local_get(b, 2); w_if(b, WT_VOID); w_local_get(b, 2); w_return(b); w_end(b);
@@ -203,10 +251,15 @@ fn emit_chain_lookup(wm: WasmModule&, rt: const RtPlan&) {
 }
 
 // Kinds whose named properties follow the ordinary rules. Names here are
-// never indices or "length".
-const NAMED_KINDS: i64 = (1 << OK_ORD) | (1 << OK_ARR) | (1 << OK_FN) | (1 << OK_ERR) | (1 << OK_MAP) | (1 << OK_SET) |
+// never indices or "length", and never numeric strings such as "NaN", which
+// typed arrays keep for themselves (rt_cached_name).
+const NAMED_KINDS: i64 = (1 << OK_TARR) | (1 << OK_ABUF) | (1 << OK_DVIEW) | (1 << OK_ORD) | (1 << OK_ARR) | (1 << OK_FN) | (1 << OK_ERR) | (1 << OK_MAP) | (1 << OK_SET) |
     (1 << OK_REGEXP) | (1 << OK_DATE) | (1 << OK_PROMISE) | (1 << OK_ARRAY_ITER) | (1 << OK_GENERATOR) | (1 << OK_MAP_ITER) |
     (1 << OK_SET_ITER) | (1 << OK_STRING_ITER) | (1 << OK_WEAK_MAP) | (1 << OK_WEAK_SET);
+
+fn rt_cached_name(key: const u8[:]) -> bool {
+    return key.len > 0 && (key[0] < '0' || key[0] > '9') && key[0] != '-' && key != "NaN" && key != "Infinity";
+}
 
 fn w_named_kind(b: u8[>..]&, ptr: i64) {
     w_local_get(b, ptr); w_i32_load(b, 0); w_i32_const(b, 32); w_i32_lt_u(b);
@@ -271,10 +324,18 @@ fn w_read_cache(b: u8[>..]&, rt: const RtPlan&, ptr: i64, entry: i64, slot: i64,
                     w_end(b);
                 }
                 if has { w_i64_const(b, JS_TRUE); } else { w_local_get(b, ptr); w_local_get(b, entry); w_i32_add(b); w_i64_load(b, 0); }
+                if !has && rt.fn_text_slot >= 0 { w_local_tee(b, layout); w_marked_text(b); w_br_if(b, 2); w_local_get(b, layout); }
                 w_return(b);
             w_end(b);
             w_local_get(b, entry); w_i32_eqz(b); w_if(b, WT_VOID); w_i64_const(b, absent); w_return(b); w_end(b);
-            w_local_get(b, entry); w_i32_load(b, PROP_FLAGS); w_i32_const(b, if has { PDF_DELETED } else { special }); w_i32_and(b); w_br_if(b, 1);
+            if has { w_local_get(b, entry); w_i32_load(b, PROP_FLAGS); w_i32_const(b, PDF_DELETED); w_i32_and(b); w_br_if(b, 1); }
+            else {
+                w_local_get(b, entry); w_i32_load(b, PROP_FLAGS); w_i32_const(b, special); w_i32_and(b); w_local_tee(b, slot);
+                w_if(b, WT_VOID);
+                    w_local_get(b, slot); w_i32_const(b, PDF_ACCESSOR); w_i32_ne(b); w_br_if(b, 2);
+                    w_local_get(b, entry); w_i64_load(b, 8); w_local_get(b, 0); w_return_call(b, rt.fn_getter_call);
+                w_end(b);
+            }
             if has { w_i64_const(b, JS_TRUE); } else { w_local_get(b, entry); w_i64_load(b, 8); }
             w_return(b);
         w_end(b);
@@ -305,13 +366,14 @@ fn w_read_cache(b: u8[>..]&, rt: const RtPlan&, ptr: i64, entry: i64, slot: i64,
         w_else(b);
             w_local_get(b, ptr); w_local_get(b, 1); w_call(b, rt.fn_prop_find_own); w_local_set(b, entry);
             w_read_slot(b, rt, ptr, layout, slot);
-            w_local_get(b, ptr); w_i32_load(b, 8); w_global_get(b, rt.g_gc_end); w_i32_ge_u(b); w_br_if(b, 1);
+            // Dictionaries that come and go must not push out better entries.
+            w_local_get(b, ptr); w_i32_load(b, 8); w_global_get(b, rt.g_gc_end); w_i32_ge_u(b);
+            w_local_get(b, slot); w_i64_load(b, 0); w_i64_eqz(b); w_i32_eqz(b); w_i32_and(b); w_br_if(b, 1);
         w_end(b);
         w_local_get(b, entry); w_i32_eqz(b);
         w_if(b, WT_VOID);
             w_local_get(b, ptr); w_i32_load(b, 4); w_local_get(b, 1); w_call(b, rt.fn_chain_lookup); w_local_tee(b, entry);
             w_i32_const(b, 1); w_i32_eq(b); w_br_if(b, 1);
-            w_local_get(b, entry); w_global_get(b, rt.g_gc_end); w_i32_ge_u(b); w_br_if(b, 1);
         w_end(b);
         w_read_fill(b, rt, ptr, slot, layout);
         w_local_get(b, slot); w_i32_const(b, 0); w_i32_store(b, 20);
@@ -330,6 +392,51 @@ fn w_read_fill(b: u8[>..]&, rt: const RtPlan&, ptr: i64, slot: i64, layout: i64)
     w_local_get(b, slot); w_i32_const(b, rt.shape_state); w_i32_load(b, 4); w_i32_store(b, 16);
 }
 
+// Write through the cache entry at local 5 and return. Leave the block when
+// it describes another object. 4 object, 6 new shape, 7 value offset.
+fn w_set_through(b: u8[>..]&, rt: const RtPlan&) {
+    // An empty entry must not match an object without a shape.
+    w_local_get(b, 4); w_i64_load(b, 20);
+    w_local_get(b, 5); w_i64_load(b, 0); w_i64_const(b, OF_RECORD); w_i64_or(b); w_i64_ne(b); w_br_if(b, 0);
+    w_local_get(b, 5); w_i32_load(b, 8); w_local_set(b, 7);
+    w_local_get(b, 5); w_i32_load(b, 12); w_local_tee(b, 6);
+    w_if(b, WT_VOID);
+        w_local_get(b, 4); w_i32_load(b, 4); w_local_get(b, 5); w_i32_load(b, 16); w_i32_ne(b);
+        w_local_get(b, 5); w_i32_load(b, 20); w_i32_const(b, rt.shape_state); w_i32_load(b, 4); w_i32_ne(b); w_i32_or(b);
+        w_local_get(b, 7); w_local_get(b, 4); w_i32_load(b, 16); w_i32_const(b, 3); w_i32_shl(b);
+        w_i32_const(b, RECORD_VALUE_OFFSET); w_i32_add(b); w_i32_ge_u(b); w_i32_or(b); w_br_if(b, 1);
+        w_local_get(b, 4); w_local_get(b, 6); w_i32_store(b, 24);
+        w_local_get(b, 4); w_local_get(b, 6); w_i32_load(b, 0); w_i32_store(b, 12);
+    w_end(b);
+    w_local_get(b, 4); w_local_get(b, 7); w_i32_add(b); w_local_get(b, 2); w_i64_store(b, 0);
+    w_local_get(b, 2); w_return(b);
+}
+
+// Push the shared entry for a write of the name in local 1 to an object with
+// `shape` and the prototype of local 4.
+fn w_set_slot(b: u8[>..]&, rt: const RtPlan&, shape: i64) {
+    w_local_get(b, shape); w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_xor(b); w_local_get(b, 4); w_i32_load(b, 4); w_i32_xor(b);
+    w_i32_const(b, -1640531527); w_i32_mul(b); w_i32_const(b, 32 - SET_CACHE_BITS); w_i32_shr_u(b);
+    w_i32_const(b, 5); w_i32_shl(b); w_i32_const(b, rt.read_cache + READ_CACHE_BYTES); w_i32_add(b);
+}
+
+// Copy the site's new entry at local 5 for the other sites that write this name.
+fn w_set_share(b: u8[>..]&, rt: const RtPlan&, shape: i64, slot: i64) {
+    w_set_slot(b, rt, shape); w_local_tee(b, slot);
+    w_local_get(b, 5); w_i32_const(b, 24); w_memory_copy(b);
+    w_local_get(b, slot); w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_store(b, 24);
+}
+
+// Call `method` of local 0 with the value in local 2 and leave that value.
+fn w_call_setter(b: u8[>..]&, rt: const RtPlan&, method: i64, args: i64) {
+    w_global_get(b, rt.g_arg_sp); w_local_tee(b, args); w_local_get(b, 2); w_i64_store(b, 0);
+    w_local_get(b, args); w_i32_const(b, 8); w_i32_add(b); w_global_set(b, rt.g_arg_sp);
+    w_local_get(b, method); w_local_get(b, 0); w_local_get(b, args); w_i32_const(b, 1); w_i64_const(b, JS_UNDEF);
+    w_call(b, rt.fn_call); w_drop(b);
+    w_local_get(b, args); w_global_set(b, rt.g_arg_sp);
+    w_local_get(b, 2);
+}
+
 // (receiver, name, value, cache address with the strict flag in bit 0).
 fn emit_set_cache(wm: WasmModule&, rt: const RtPlan&) {
     var b: u8[>..] = [];
@@ -337,21 +444,14 @@ fn emit_set_cache(wm: WasmModule&, rt: const RtPlan&) {
     w_local_get(b, 3); w_i32_const(b, -2); w_i32_and(b); w_local_set(b, 5);
     w_block(b, WT_VOID);
         w_has_tag_local(b, 0, TAG_OBJ); w_i32_eqz(b); w_br_if(b, 0);
-        w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 4); w_i64_load(b, 20);
-        // An empty entry must not match an object without a shape.
-        w_local_get(b, 5); w_i64_load(b, 0); w_i64_const(b, OF_RECORD); w_i64_or(b); w_i64_ne(b); w_br_if(b, 0);
-        w_local_get(b, 5); w_i32_load(b, 8); w_local_set(b, 7);
-        w_local_get(b, 5); w_i32_load(b, 12); w_local_tee(b, 6);
-        w_if(b, WT_VOID);
-            w_local_get(b, 4); w_i32_load(b, 4); w_local_get(b, 5); w_i32_load(b, 16); w_i32_ne(b);
-            w_local_get(b, 5); w_i32_load(b, 20); w_i32_const(b, rt.shape_state); w_i32_load(b, 4); w_i32_ne(b); w_i32_or(b);
-            w_local_get(b, 7); w_local_get(b, 4); w_i32_load(b, 16); w_i32_const(b, 3); w_i32_shl(b);
-            w_i32_const(b, RECORD_VALUE_OFFSET); w_i32_add(b); w_i32_ge_u(b); w_i32_or(b); w_br_if(b, 1);
-            w_local_get(b, 4); w_local_get(b, 6); w_i32_store(b, 24);
-            w_local_get(b, 4); w_local_get(b, 6); w_i32_load(b, 0); w_i32_store(b, 12);
-        w_end(b);
-        w_local_get(b, 4); w_local_get(b, 7); w_i32_add(b); w_local_get(b, 2); w_i64_store(b, 0);
-        w_local_get(b, 2); w_return(b);
+        w_local_get(b, 0); w_i32_wrap_i64(b); w_local_set(b, 4);
+        w_block(b, WT_VOID); w_set_through(b, rt); w_end(b);
+        // Sites that see several shapes find each of them in the shared table.
+        w_local_get(b, 4); w_i32_load(b, 20); w_i32_const(b, OF_RECORD); w_i32_ne(b); w_br_if(b, 0);
+        w_local_get(b, 4); w_i32_load(b, 24); w_local_set(b, 7);
+        w_set_slot(b, rt, 7); w_local_tee(b, 5); w_i32_load(b, 24);
+        w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_ne(b); w_br_if(b, 0);
+        w_set_through(b, rt);
     w_end(b);
     w_local_get(b, 0); w_local_get(b, 1); w_local_get(b, 2); w_local_get(b, 3); w_return_call(b, rt.fn_set_miss);
     wm_set_func_body(wm, rt.fn_set_cached, 4, 0, 0, b[..]);
@@ -366,6 +466,22 @@ fn emit_set_cache(wm: WasmModule&, rt: const RtPlan&) {
         w_local_get(b, 4); w_i32_load(b, 20); w_i32_const(b, OF_RECORD); w_i32_eq(b); w_i32_and(b);
         w_if(b, WT_VOID); w_local_get(b, 4); w_i32_load(b, 24); w_local_set(b, 6); w_end(b);
     w_end(b);
+    // A read has found a setter with this name for objects of this layout.
+    w_block(b, WT_VOID);
+        w_has_tag_local(b, 0, TAG_OBJ); w_i32_eqz(b); w_br_if(b, 0);
+        w_named_kind(b, 4); w_i32_eqz(b); w_br_if(b, 0);
+        w_read_slot(b, rt, 4, 9, 7);
+        w_local_get(b, 7); w_i64_load(b, 0); w_local_get(b, 9); w_i64_ne(b); w_br_if(b, 0);
+        w_local_get(b, 7); w_i32_load(b, 8); w_local_get(b, 4); w_i32_load(b, 4); w_i32_ne(b);
+        w_local_get(b, 7); w_i32_load(b, 12); w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_ne(b); w_i32_or(b);
+        w_local_get(b, 7); w_i32_load(b, 16); w_i32_const(b, rt.shape_state); w_i32_load(b, 4); w_i32_ne(b); w_i32_or(b);
+        w_local_get(b, 7); w_i32_load(b, 20); w_i32_or(b); w_br_if(b, 0);
+        w_local_get(b, 7); w_i32_load(b, 24); w_local_tee(b, 8); w_i32_eqz(b); w_br_if(b, 0);
+        w_local_get(b, 8); w_i32_load(b, PROP_FLAGS); w_i32_const(b, PDF_ACCESSOR | PDF_DELETED); w_i32_and(b); w_i32_const(b, PDF_ACCESSOR); w_i32_ne(b); w_br_if(b, 0);
+        w_load_accessor(b, 8, 1); w_local_set(b, 9);
+        w_has_tag_local(b, 9, TAG_FN); w_i32_eqz(b); w_br_if(b, 0);
+        w_call_setter(b, rt, 9, 8); w_return(b);
+    w_end(b);
     w_local_get(b, 0); w_local_get(b, 1); w_local_get(b, 2); w_local_get(b, 3); w_i32_const(b, 1); w_i32_and(b);
     w_call(b, rt.fn_prop_set); w_drop(b);
     w_block(b, WT_VOID);
@@ -378,6 +494,7 @@ fn emit_set_cache(wm: WasmModule&, rt: const RtPlan&) {
             w_local_get(b, 5); w_expected_shape(b, 7); w_i64_store(b, 0);
             w_local_get(b, 5); w_local_get(b, 8); w_local_get(b, 4); w_i32_sub(b); w_i32_store(b, 8);
             w_local_get(b, 5); w_i32_const(b, 0); w_i32_store(b, 12);
+            w_set_share(b, rt, 7, 8);
             w_br(b, 1);
         w_end(b);
         // Only shared shapes have children. The new one must add this key.
@@ -396,9 +513,10 @@ fn emit_set_cache(wm: WasmModule&, rt: const RtPlan&) {
         w_local_get(b, 5); w_local_get(b, 7); w_i32_store(b, 12);
         w_local_get(b, 5); w_local_get(b, 4); w_i32_load(b, 4); w_i32_store(b, 16);
         w_local_get(b, 5); w_i32_const(b, rt.shape_state); w_i32_load(b, 4); w_i32_store(b, 20);
+        w_set_share(b, rt, 6, 8);
     w_end(b);
     w_local_get(b, 2);
-    wm_set_func_body(wm, rt.fn_set_miss, 5, 0, 0, b[..]);
+    wm_set_func_body(wm, rt.fn_set_miss, 5, 1, 0, b[..]);
 }
 
 // (receiver, name, cache) -> value, for a name that is about to be called.
@@ -420,9 +538,12 @@ fn emit_method_cache(wm: WasmModule&, rt: const RtPlan&) {
     w_local_get(b, 0); w_local_get(b, 1); w_local_get(b, 2); w_return_call(b, rt.fn_method_miss);
     wm_set_func_body(wm, rt.fn_method_get, 2, 0, 0, b[..]);
 
+    // A site that has seen several shapes keeps its entry, and uses the read
+    // cache for the others. It counts at 12 how often the entry was replaced.
     b.clear();
     w_block(b, WT_VOID);
         w_has_tag_local(b, 0, TAG_OBJ); w_i32_eqz(b); w_br_if(b, 0);
+        w_local_get(b, 2); w_i32_load(b, 12); w_i32_const(b, METHOD_SHAPES); w_i32_ge_u(b); w_br_if(b, 0);
         w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 3); w_i32_load(b, 0); w_br_if(b, 0);
         w_local_get(b, 3); w_i32_load(b, 20); w_i32_const(b, OF_RECORD); w_i32_ne(b); w_br_if(b, 0);
         w_exact_shape(b, 3, 5); w_i32_eqz(b); w_br_if(b, 0);
@@ -434,9 +555,185 @@ fn emit_method_cache(wm: WasmModule&, rt: const RtPlan&) {
         w_local_get(b, 2); w_local_get(b, 4); w_i32_store(b, 8);
         w_local_get(b, 2); w_local_get(b, 3); w_i32_load(b, 4); w_i32_store(b, 16);
         w_local_get(b, 2); w_i32_const(b, rt.shape_state); w_i32_load(b, 4); w_i32_store(b, 20);
+        w_local_get(b, 2); w_local_get(b, 2); w_i32_load(b, 12); w_i32_const(b, 1); w_i32_add(b); w_i32_store(b, 12);
         w_local_get(b, 4); w_i64_load(b, 8); w_return(b);
     w_end(b);
     w_local_get(b, 0); w_local_get(b, 1); w_local_get(b, 2); w_i32_const(b, 24); w_i32_add(b);
     w_return_call(b, rt.fn_cached_get);
     wm_set_func_body(wm, rt.fn_method_miss, 3, 0, 0, b[..]);
+}
+
+// Fields whose text grows in place. The field holds the mark STR_OWNED while
+// nothing else has seen the text, and STR_LENT between the read and the
+// write of one append. Only fields of compact objects are ever marked.
+fn emit_text_fields(wm: WasmModule&, rt: const RtPlan&) {
+    if rt.fn_text_slot < 0 { return; }
+    var b: u8[>..] = [];
+    // Static names in a shape are compared by address. A name that came from
+    // parsed text is not found, and its field stays an ordinary one.
+    // 2 end of the names, 3 object, then its value, 4 name
+    w_has_tag_local(b, 0, TAG_OBJ); w_i32_eqz(b); w_if(b, WT_VOID); w_i32_const(b, 0); w_return(b); w_end(b);
+    w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 3); w_i32_load(b, 0);
+    w_local_get(b, 3); w_i32_load(b, 20); w_i32_const(b, OF_RECORD); w_i32_ne(b); w_i32_or(b);
+    w_if(b, WT_VOID); w_i32_const(b, 0); w_return(b); w_end(b);
+    w_local_get(b, 3); w_i32_load(b, 24); w_local_tee(b, 4);
+    w_local_get(b, 3); w_i32_load(b, 12); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_local_set(b, 2);
+    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+        w_local_get(b, 4); w_local_get(b, 2); w_i32_ge_u(b); w_br_if(b, 1);
+        w_local_get(b, 4); w_i64_load(b, 8); w_local_get(b, 1); w_i64_eq(b);
+        w_if(b, WT_VOID); w_local_get(b, 3); w_i32_const(b, RECORD_VALUE_OFFSET); w_i32_add(b); w_return(b); w_end(b);
+        big_step(b, 3, 8); big_step(b, 4, 8); w_br(b, 0);
+    w_end(b); w_end(b);
+    w_i32_const(b, 0);
+    wm_set_func_body(wm, rt.fn_text_slot, 3, 0, 0, b[..]);
+
+    // 2 inline cache, 3 address, 4 value
+    b.clear();
+    w_local_get(b, 0); w_local_get(b, 1); w_call(b, rt.fn_text_slot); w_local_tee(b, 3);
+    w_if(b, WT_VOID);
+        w_local_get(b, 3); w_i64_load(b, 0); w_local_tee(b, 4); w_marked_text(b);
+        w_if(b, WT_VOID); w_local_get(b, 4); w_return(b); w_end(b);
+    w_end(b);
+    w_local_get(b, 0); w_local_get(b, 1); w_local_get(b, 2); w_return_call(b, rt.fn_ic_get);
+    wm_set_func_body(wm, rt.fn_text_raw, 1, 1, 0, b[..]);
+
+    // 2 marked value, 3 lend, 4 address. Lent a second time means that the
+    // first append never finished.
+    b.clear();
+    w_local_get(b, 0); w_local_get(b, 1); w_call(b, rt.fn_text_slot); w_local_tee(b, 4);
+    w_if(b, WT_VOID);
+        w_local_get(b, 4);
+        w_local_get(b, 2); w_i64_const(b, ~(STR_OWNED | STR_LENT)); w_i64_and(b);
+        w_local_get(b, 2); w_i64_const(b, STR_OWNED); w_i64_and(b); w_local_get(b, 3); w_i64_extend_i32_u(b); w_i64_shl(b);
+        w_i64_const(b, STR_LENT); w_i64_and(b); w_i64_or(b);
+        w_i64_store(b, 0);
+    w_end(b);
+    w_local_get(b, 2); w_i64_const(b, ~(STR_OWNED | STR_LENT)); w_i64_and(b);
+    wm_set_func_body(wm, rt.fn_text_read, 1, 0, 0, b[..]);
+
+    // 0 object, 1 name, 2 old text, 3 right operand, 4 strict, 5 address,
+    // 6 owned. The text still is the field's own if no read took the mark off
+    // since it was lent. An object may run such a read while it is converted,
+    // so it never appends in place.
+    b.clear();
+    w_block(b, WT_VOID);
+        w_is_objlike_local(b, 3); w_br_if(b, 0);
+        w_local_get(b, 0); w_local_get(b, 1); w_call(b, rt.fn_text_slot); w_local_tee(b, 5); w_i32_eqz(b); w_br_if(b, 0);
+        w_local_get(b, 5); w_i64_load(b, 0); w_local_get(b, 2); w_i64_const(b, STR_LENT); w_i64_or(b); w_i64_eq(b); w_local_tee(b, 6); w_i32_eqz(b);
+        // Short texts are cheaper to copy.
+        w_local_get(b, 2); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, TEXT_FIELD_MIN); w_i32_lt_u(b); w_i32_and(b); w_br_if(b, 0);
+        w_local_get(b, 5);
+        w_local_get(b, 2); w_local_get(b, 3); w_local_get(b, 6); w_call(b, rt.fn_str_append);
+        w_i64_const(b, STR_OWNED); w_i64_or(b); w_i64_store(b, 0);
+        w_return(b);
+    w_end(b);
+    w_local_get(b, 0); w_local_get(b, 1);
+    w_local_get(b, 2); w_local_get(b, 3); w_call(b, rt.fn_add);
+    w_local_get(b, 4); w_call(b, rt.fn_prop_set); w_drop(b);
+    wm_set_func_body(wm, rt.fn_text_append, 2, 0, 0, b[..]);
+}
+
+// Private elements bypass [[Get]], [[Set]], proxies and prototype walks.
+// Their mutability is independent of ordinary property integrity levels.
+// Fields and methods of compact objects sit between the other fields, under
+// keys that no ordinary operation lists. Accessors need a property table.
+fn emit_private_names(wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    if rt.fn_define_private < 0 { return; }
+    let shapes = rt.fn_shape_append >= 0;
+    var b: u8[>..] = [];
+    // 3 shape or entry, 4 remaining
+    w_block(b, WT_VOID);
+        w_local_get(b, 0); w_i32_load(b, 20); w_i32_const(b, OF_RECORD); w_i32_and(b); w_i32_eqz(b); w_br_if(b, 0);
+        w_local_get(b, 0); w_i32_load(b, 12); w_local_set(b, 4);
+        w_local_get(b, 0); w_i32_load(b, 24); w_local_set(b, 3);
+        w_block(b, WT_VOID); w_loop(b, WT_VOID);
+            w_local_get(b, 4); w_i32_eqz(b); w_if(b, WT_VOID); w_i32_const(b, 0); w_return(b); w_end(b);
+            w_local_get(b, 3); w_i64_load(b, 8); w_local_get(b, 1); w_i64_eq(b); w_br_if(b, 1);
+            shape_step(b, 3, 8); shape_step(b, 4, -1); w_br(b, 0);
+        w_end(b); w_end(b);
+        w_local_get(b, 3); w_local_get(b, 0); w_i32_load(b, 24); w_i32_sub(b); w_i32_const(b, RECORD_VALUE_OFFSET); w_i32_add(b); w_local_set(b, 4);
+        // Only shared shapes hold private names, and they stay forever.
+        w_local_get(b, 2); w_i32_eqz(b); w_i32_eqz(b);
+        w_local_get(b, 0); w_i32_load(b, 20); w_i32_const(b, OF_RECORD); w_i32_eq(b); w_i32_and(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 2); w_local_get(b, 0); w_i64_load(b, 20); w_i64_store(b, 0);
+            w_local_get(b, 2); w_local_get(b, 4); w_i32_store(b, 8);
+            w_local_get(b, 2); w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_store(b, 12);
+        w_end(b);
+        w_local_get(b, 0); w_local_get(b, 4); w_i32_add(b); w_return(b);
+    w_end(b);
+    w_local_get(b, 0); w_local_get(b, 1); w_call(b, rt.fn_prop_find_own); w_local_tee(b, 3);
+    w_if(b, WT_I32); w_local_get(b, 3); w_i32_const(b, 8); w_i32_add(b); w_else(b); w_i32_const(b, 0); w_end(b);
+    wm_set_func_body(wm, rt.fn_private_slot, 2, 0, 0, b[..]);
+
+    // A large class can define thousands of fields. Emit these checks once.
+    b.clear();
+    // 0 receiver, 1 key, 2 value, 3 attributes, 4 object, 5 shape, 6 count
+    w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 4);
+    w_i32_load(b, 0); w_i32_const(b, OK_MODULE); w_i32_eq(b);
+    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Cannot add private field to module namespace"); w_end(b);
+    w_local_get(b, 4); w_i32_load(b, 20); w_i32_const(b, OF_NO_EXT); w_i32_and(b);
+    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Cannot add private member to non-extensible object"); w_end(b);
+    if shapes {
+        w_block(b, WT_VOID);
+            w_local_get(b, 4); w_i32_load(b, 20); w_i32_const(b, OF_RECORD); w_i32_ne(b); w_br_if(b, 0);
+            w_local_get(b, 4); w_i32_load(b, 24); w_local_tee(b, 5); w_i32_const(b, rt.data_end); w_i32_ge_u(b); w_br_if(b, 0);
+            w_local_get(b, 4); w_i32_load(b, 12); w_local_tee(b, 6); w_local_get(b, 4); w_i32_load(b, 16); w_i32_ge_u(b); w_br_if(b, 0);
+            // The last object with this layout got the same name next.
+            w_local_get(b, 5); w_i32_const(b, 8); w_i32_sub(b); w_i32_load(b, 0); w_local_tee(b, 5); w_i32_eqz(b); w_br_if(b, 0);
+            w_local_get(b, 5); w_local_get(b, 6); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_i64_load(b, 8);
+            w_local_get(b, 1); w_i64_ne(b); w_br_if(b, 0);
+            w_local_get(b, 4); w_local_get(b, 6); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_local_get(b, 2); w_i64_store(b, RECORD_VALUE_OFFSET);
+            w_local_get(b, 4); w_local_get(b, 6); w_i32_const(b, 1); w_i32_add(b); w_i32_store(b, 12);
+            w_local_get(b, 4); w_local_get(b, 5); w_i32_store(b, 24);
+            w_local_get(b, 0); w_return(b);
+        w_end(b);
+    }
+    w_local_get(b, 4); w_local_get(b, 1); w_i32_const(b, 0); w_call(b, rt.fn_private_slot);
+    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Duplicate private member"); w_end(b);
+    if shapes {
+        w_local_get(b, 4); w_i32_load(b, 20); w_i32_const(b, OF_RECORD); w_i32_and(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 4); w_local_get(b, 1); w_local_get(b, 2); w_call(b, rt.fn_shape_append);
+            w_if(b, WT_VOID); w_local_get(b, 0); w_return(b); w_end(b);
+        w_end(b);
+    }
+    w_local_get(b, 4); w_local_get(b, 1); w_local_get(b, 2); w_local_get(b, 3); w_call(b, rt.fn_prop_def_raw);
+    w_local_get(b, 0);
+    wm_set_func_body(wm, rt.fn_define_private, 3, 0, 0, b[..]);
+    for write in [false, true] { emit_private_access(wm, rt, m, write); }
+}
+
+fn emit_private_access(wm: WasmModule&, rt: RtPlan&, m: Model&, write: bool) {
+    var b: u8[>..] = [];
+    // receiver, key, [value,] site, entry, method, arguments
+    let site: i64 = if write { 3 } else { 2 };
+    let entry = site + 1;
+    let args = entry + 1;
+    let method = args + 1;
+    w_is_objlike_local(b, 0); w_i32_eqz(b);
+    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Invalid private receiver"); w_end(b);
+    w_local_get(b, 0); w_i32_wrap_i64(b); w_local_get(b, 1);
+    w_local_get(b, site);
+    w_call(b, rt.fn_private_slot); w_local_tee(b, entry); w_i32_eqz(b);
+    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Receiver lacks private member"); w_end(b);
+    w_local_get(b, 0); w_i32_wrap_i64(b); w_i32_load(b, 20); w_i32_const(b, OF_RECORD); w_i32_and(b); w_i32_eqz(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, entry); w_i32_const(b, 8); w_i32_sub(b); w_local_tee(b, entry); w_i32_load(b, PROP_FLAGS); w_i32_const(b, PDF_ACCESSOR); w_i32_and(b);
+        w_if(b, WT_VOID);
+            w_load_accessor(b, entry, if write { 1 } else { 0 }); w_local_set(b, method);
+            w_has_tag_local(b, method, TAG_FN); w_i32_eqz(b);
+            w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Missing private accessor"); w_end(b);
+            if write { w_call_setter(b, rt, method, args); }
+            else { w_local_get(b, method); w_local_get(b, 0); w_global_get(b, rt.g_arg_sp); w_i32_const(b, 0); w_i64_const(b, JS_UNDEF); w_call(b, rt.fn_call); }
+            w_return(b);
+        w_end(b);
+        w_local_get(b, entry); w_i32_const(b, 8); w_i32_add(b); w_local_set(b, entry);
+    w_end(b);
+    if write {
+        w_local_get(b, 1); w_i64_const(b, PRIVATE_METHOD); w_i64_and(b); w_i64_eqz(b); w_i32_eqz(b);
+        w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Cannot write private method"); w_end(b);
+        w_local_get(b, entry); w_local_get(b, 2); w_i64_store(b, 0); w_local_get(b, 2);
+    } else { w_local_get(b, entry); w_i64_load(b, 0); }
+    wm_set_func_body(wm, if write { rt.fn_private_set } else { rt.fn_private_get }, 2, 1, 0, b[..]);
 }

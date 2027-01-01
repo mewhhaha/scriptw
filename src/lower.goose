@@ -64,6 +64,7 @@ root struct Lowerer {
     decorator_slots: i64[>..<] = [],
     class_has_super: bool[>..] = [],
     class_parent: i64[>..] = [],
+    class_ctor: i64[>..] = [], // binding ID -> constructor of the class it names
     func_owner_class: i64[>..] = [],
     // Direct-call specialization hint: binding ID -> IrFunc ID (>0 if uniquely bound to one function decl).
     binding_to_fid: i64[>..] = [],
@@ -213,11 +214,11 @@ fn low_ident_write(ir: IrModule&, m: Model&, r: const Res&, ctx: LowerCtx&, atom
     }
 }
 
-// A private key denotes a lexical cell address, never a JS property name.
-// Bit zero selects a captured cell instead of a local cell.
+// A private key denotes a number that a class evaluation drew, never a JS
+// property name. Bit zero selects a captured variable instead of a local one.
 fn low_private_key(r: const Res&, bid: i64, upval: i64) -> i64 {
     let offset = bid - r.bindings[bid].private_base;
-    let key = PRIVATE_KEY | (offset << 33);
+    let key = PRIVATE_KEY | (offset << 33) | (if r.bindings[bid].private_method { PRIVATE_METHOD_REF } else { 0 });
     if upval >= 0 { return key | (upval << 1) | 1; }
     return key | (r.bindings[bid].slot << 1);
 }
@@ -484,23 +485,26 @@ fn low_delegate(lc: Lowerer&, m: Model&, ir: IrModule&, ctx: LowerCtx&) {
 
 // Mark the iterator done before next(), done or value can throw. Only
 // exceptions from binding/assignment after a successful step require close.
-fn low_pattern_step(ir: IrModule&, source: i64, next: i64, done: i64, step: i64, value: i64, elision: bool) {
+// An elision must not read the value, which only matters for other iterators.
+fn low_pattern_step(ir: IrModule&, source: i64, next: i64, done: i64, step: i64, value: i64, plain: i64, elision: bool) {
     ir_emit(ir, IR_BOOL, 1, 0, 0);
     ir_emit(ir, IR_LOCAL_SET, done, 0, 0);
     ir_emit(ir, IR_LOCAL_GET, next, 0, 0);
     ir_emit(ir, IR_LOCAL_GET, source, 0, 0);
-    ir_emit(ir, IR_CALL, 0, 0, 0);
-    ir_emit(ir, IR_REQUIRE_OBJECT, 0, 0, 0);
-    ir_emit(ir, IR_LOCAL_TEE, step, 0, 0);
-    ir_emit(ir, IR_PROP_GET, ATOM_DONE, 0, 0);
-    ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
-    ir_emit(ir, IR_IF, 0, 0, 0);
-    ir_emit(ir, IR_ELSE, 0, 0, 0);
-    if !elision {
-        ir_emit(ir, IR_LOCAL_GET, step, 0, 0);
-        ir_emit(ir, IR_PROP_GET, ATOM_VALUE, 0, 0);
+    if elision {
+        ir_emit(ir, IR_CALL, 0, 0, 0);
+        ir_emit(ir, IR_REQUIRE_OBJECT, 0, 0, 0);
+        ir_emit(ir, IR_LOCAL_TEE, step, 0, 0);
+        ir_emit(ir, IR_PROP_GET, ATOM_DONE, 0, 0);
+        ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
+        ir_emit(ir, IR_IF, 0, 0, 0);
+    } else {
+        ir_emit(ir, IR_ITER_STEP, value, plain, 0);
+        ir_emit(ir, IR_IF, 0, 0, 0);
+        ir_emit(ir, IR_UNDEF, 0, 0, 0);
         ir_emit(ir, IR_LOCAL_SET, value, 0, 0);
     }
+    ir_emit(ir, IR_ELSE, 0, 0, 0);
     ir_emit(ir, IR_BOOL, 0, 0, 0);
     ir_emit(ir, IR_LOCAL_SET, done, 0, 0);
     ir_emit(ir, IR_END, 0, 0, 0);
@@ -552,6 +556,11 @@ recursive fn low_array_pattern(lc: Lowerer&, m: Model&, a: const Ast&, r: const 
     ir_emit(ir, IR_LOCAL_TEE, source, 0, 0);
     ir_emit(ir, IR_PROP_GET, ATOM_NEXT, 0, 0);
     ir_emit(ir, IR_LOCAL_SET, next, 0, 0);
+    let plain = low_alloc_temp(ctx);
+    ir_emit(ir, IR_LOCAL_GET, next, 0, 0);
+    ir_emit(ir, IR_LOCAL_GET, source, 0, 0);
+    ir_emit(ir, IR_ITER_GUARD, 0, 0, 0);
+    ir_emit(ir, IR_LOCAL_SET, plain, 0, 0);
     ir_emit(ir, IR_BOOL, 0, 0, 0);
     ir_emit(ir, IR_LOCAL_SET, done, 0, 0);
     // A return injected at yield in a default or computed target must
@@ -575,17 +584,11 @@ recursive fn low_array_pattern(lc: Lowerer&, m: Model&, a: const Ast&, r: const 
             let rest = low_alloc_temp(ctx);
             ir_emit(ir, IR_NEW_ARR, 0, 0, 0);
             ir_emit(ir, IR_LOCAL_SET, rest, 0, 0);
-            // The rest loop consumes every result internally. Cache
-            // eligibility once, after any earlier defaults and targets.
-            let fast = low_alloc_temp(ctx);
+            // The rest loop consumes every result internally.
             ir_emit(ir, IR_BLOCK, 0, 0, 0);
             ir_emit(ir, IR_LOCAL_GET, done, 0, 0);
             ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
             ir_emit(ir, IR_BR_IF, 0, 0, 0);
-            ir_emit(ir, IR_LOCAL_GET, next, 0, 0);
-            ir_emit(ir, IR_LOCAL_GET, source, 0, 0);
-            ir_emit(ir, IR_ITER_GUARD, 0, 0, 0);
-            ir_emit(ir, IR_LOCAL_SET, fast, 0, 0);
             ir_emit(ir, IR_LOOP, 0, 0, 0);
             // A throwing step skips close. After a successful step,
             // an abrupt completion while appending still closes.
@@ -593,7 +596,7 @@ recursive fn low_array_pattern(lc: Lowerer&, m: Model&, a: const Ast&, r: const 
             ir_emit(ir, IR_LOCAL_SET, done, 0, 0);
             ir_emit(ir, IR_LOCAL_GET, next, 0, 0);
             ir_emit(ir, IR_LOCAL_GET, source, 0, 0);
-            ir_emit(ir, IR_ITER_STEP, value, fast, 0);
+            ir_emit(ir, IR_ITER_STEP, value, plain, 0);
             ir_emit(ir, IR_BR_IF, 1, 0, 0);
             ir_emit(ir, IR_BOOL, 0, 0, 0);
             ir_emit(ir, IR_LOCAL_SET, done, 0, 0);
@@ -614,7 +617,7 @@ recursive fn low_array_pattern(lc: Lowerer&, m: Model&, a: const Ast&, r: const 
         ir_emit(ir, IR_TO_BOOL, 0, 0, 0);
         ir_emit(ir, IR_IF, 0, 0, 0);
         ir_emit(ir, IR_ELSE, 0, 0, 0);
-        low_pattern_step(ir, source, next, done, step, value, sub < 0);
+        low_pattern_step(ir, source, next, done, step, value, plain, sub < 0);
         ir_emit(ir, IR_END, 0, 0, 0);
         if sub >= 0 {
             ir_emit(ir, IR_LOCAL_GET, value, 0, 0);
@@ -825,6 +828,11 @@ fn low_has_spread_arg(a: const Ast&, start: i64, count: i64) -> bool {
 }
 
 recursive fn low_push_args_array(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, ctx: LowerCtx&, start: i64, count: i64) {
+    if count == 1 && a.ids[start] >= 0 && a.exprs[a.ids[start]].kind == EXPR_SPREAD {
+        low_expr(lc, m, a, r, ir, ctx, a.exprs[a.ids[start]].a);
+        ir_emit(ir, IR_ITER_TO_ARR, 0, 0, 0);
+        return;
+    }
     ir_emit(ir, IR_NEW_ARR, count, 0, 0);
     for i in count {
         let arg = a.ids[start + i];
@@ -1070,6 +1078,11 @@ recursive fn low_class_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
     if init_bid >= 0 { low_class_cell(ir, r, init_bid); }
     lc.func_owner_class[ctor_fid] = cid;
     lc.pending_funcs.push(ctor_fid);
+    var parent: i64 = -1;
+    if c.super_expr >= 0 && a.exprs[c.super_expr].kind == EXPR_IDENT && r.expr_binding[c.super_expr] >= 0 {
+        parent = lc.class_ctor[r.expr_binding[c.super_expr]];
+    }
+    ir.class_links.push(ClassLink { ctor: ctor_fid, initializer: if init_fid > 0 { init_fid } else { -1 }, parent: parent });
 
     let ctor_local = low_alloc_temp(ctx);
     let proto_local = low_alloc_temp(ctx);
@@ -1396,7 +1409,22 @@ fn low_leave_realm(ir: IrModule&, m: Model&, saved: i64, shadow: bool, invalid: 
     ir_emit(ir, IR_SOURCE_RESTORE, 0, 0, 0);
 }
 
-// Match the low bits of the runtime collection hash (FNV-1a).
+// The runtime collection hash of a string, see emit_collection_hash.
+fn source_hash(text: const u8[:]) -> u32 {
+    var h: u32 = (2166136261 as u32) ^ (text.len as! u32);
+    var i: i64 = 0;
+    while i < text.len {
+        var word: u32 = 0;
+        for k in 4 {
+            if i + k < text.len { word |= (text[i + k] as u32) << (8 * k); }
+        }
+        h = (h ^ word) * 16777619;
+        h ^= h >> 15;
+        i += 4;
+    }
+    return h;
+}
+
 // Buckets only narrow the search. Check every string for equality.
 fn low_source_buckets(m: const Model&, a: const Ast&, e: ExprNode, order: i64[>..]&, buckets: i64[>..]&) -> i64 {
     var size: i64 = 4;
@@ -1406,11 +1434,7 @@ fn low_source_buckets(m: const Model&, a: const Ast&, e: ExprNode, order: i64[>.
     for i in e.source_count {
         let v = a.prepared[e.source_first + i];
         if v.count != 1 { return 0; }
-        var h: u32 = 2166136261;
-        for byte in model_atom_bytes(m, a.source_args[v.first]) {
-            h = (h ^ byte) * 16777619;
-        }
-        let bucket = h & (size - 1);
+        let bucket = source_hash(model_atom_bytes(m, a.source_args[v.first])) & (size - 1);
         buckets.push(bucket);
         offsets[bucket] += 1;
     }
@@ -1944,6 +1968,11 @@ recursive fn low_named_expr(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res
 
     if e.kind == EXPR_ARRAY {
         if low_literal_array(a, ir, e) { return; }
+        if e.b == 1 && a.ids[e.a] >= 0 && a.exprs[a.ids[e.a]].kind == EXPR_SPREAD {
+            low_expr(lc, m, a, r, ir, ctx, a.exprs[a.ids[e.a]].a);
+            ir_emit(ir, IR_ITER_TO_ARR, 0, 0, 0);
+            return;
+        }
         ir_emit(ir, IR_NEW_ARR, e.b, 0, 0);
         for i in e.b {
             let elem = a.ids[e.a + i];
@@ -2831,6 +2860,23 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
                 return;
             }
         }
+        // A cell shared with closures needs the plain shape as well, so
+        // opt_cell_appends can prove that nothing else sees the new string.
+        if ctx.completion < 0 && e.kind == EXPR_ASSIGN && e.op == AOP_ADD &&
+           (e.flags & EF_PAT_TARGET) == 0 && a.exprs[e.a].kind == EXPR_IDENT &&
+           r.expr_with[e.a].len == 0 && r.expr_binding[e.a] >= 0 {
+            let bid = r.expr_binding[e.a];
+            let upval = r.expr_upval[e.a];
+            let binding = r.bindings[bid];
+            if (binding.kind == BK_LET || binding.kind == BK_VAR || binding.kind == BK_PARAM) && !binding.is_global &&
+               !binding.is_const && !binding.eval_decl && (upval >= 0 || binding.captured) {
+                low_emit_binding_get(ir, r, bid, upval);
+                low_expr(lc, m, a, r, ir, ctx, e.b);
+                ir_emit(ir, IR_ADD, 0, 0, 0);
+                low_emit_binding_set(ir, m, r, bid, upval, false, ctx.is_strict);
+                return;
+            }
+        }
         low_expr(lc, m, a, r, ir, ctx, s.a);
         if ctx.completion >= 0 { ir_emit(ir, IR_LOCAL_SET, ctx.completion, 0, 0); }
         else { ir_emit(ir, IR_POP, 0, 0, 0); }
@@ -2842,6 +2888,9 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
             let d = a.var_decls[s.a + j];
             if d.init >= 0 {
                 let target = a.pats[d.pat];
+                if a.exprs[d.init].kind == EXPR_CLASS && target.kind == PAT_IDENT && r.pat_binding[d.pat] >= 0 {
+                    lc.class_ctor[r.pat_binding[d.pat]] = a.classes[a.exprs[d.init].a].ctor + 1;
+                }
                 let base = low_pattern_reference(lc, m, a, r, ir, ctx, d.pat);
                 if s.resource != 0 { ir_emit(ir, IR_LOCAL_GET, ctx.resource_stack, 0, 0); }
                 low_named_expr(lc, m, a, r, ir, ctx, d.init, if target.kind == PAT_IDENT { target.a } else { -1 });
@@ -2858,6 +2907,7 @@ recursive fn low_stmt(lc: Lowerer&, m: Model&, a: const Ast&, r: const Res&, ir:
         low_class_expr(lc, m, a, r, ir, ctx, s.a, -1);
         let bid = r.class_name_binding[s.a];
         if bid >= 0 {
+            lc.class_ctor[bid] = a.classes[s.a].ctor + 1;
             low_emit_binding_set(ir, m, r, bid, -1, true, true);
         } else {
             ir_emit(ir, IR_POP, 0, 0, 0);
@@ -3682,6 +3732,7 @@ fn lower_program(m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, split: 
     lc.class_has_super.resize(a.classes.len, false);
     low_record_bindings(lc, m, a, r);
     lc.binding_to_fid.resize(r.bindings.len, 0);
+    lc.class_ctor.resize(r.bindings.len, -1);
     for ast_fid in a.funcs.len {
         let bid = r.func_name_binding[ast_fid];
         if bid >= 0 && bid < lc.binding_to_fid.len {

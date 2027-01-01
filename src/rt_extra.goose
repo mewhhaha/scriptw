@@ -1317,10 +1317,13 @@ fn json_match_result(b: u8[>..]&, rt: const RtPlan&) {
     w_local_get(b, 7); w_i32_const(b, 1); w_i32_sub(b); w_i32_const(b, 1); w_i32_gt_u(b); w_br_if(b, 0);
     w_local_get(b, 6); w_i64_load(b, RECORD_VALUE_OFFSET); w_local_tee(b, 16);
     w_i64_const(b, TAG_OBJ); w_i64_ge_u(b); w_br_if(b, 0);
+    // The bits of a growing text say nothing about its content.
+    if rt.fn_text_slot >= 0 { w_local_get(b, 16); w_marked_text(b); w_br_if(b, 0); }
     w_local_get(b, 7); w_i32_const(b, 2); w_i32_eq(b);
     w_if(b, WT_VOID);
         w_local_get(b, 6); w_i64_load(b, RECORD_VALUE_OFFSET + 8); w_local_tee(b, 18);
         w_i64_const(b, TAG_OBJ); w_i64_ge_u(b); w_br_if(b, 1);
+        if rt.fn_text_slot >= 0 { w_local_get(b, 18); w_marked_text(b); w_br_if(b, 1); }
     w_end(b);
     // Mix in the first field so alternating values with the same keys
     // can coexist. Collisions still compare the complete record.
@@ -1416,6 +1419,14 @@ fn emit_json_prepare(wm: WasmModule&, rt: RtPlan&, m: Model&, tokens: i64) {
             w_if(b, WT_I64);
                 w_local_get(b, 3); w_local_get(b, 2); w_i32_load(b, 4); w_i32_const(b, 3);
                 w_i32_shl(b); w_i32_add(b); w_i64_load(b, RECORD_VALUE_OFFSET);
+                if rt.fn_text_slot >= 0 {
+                    w_marked_text(b);
+                    w_if(b, WT_I64); w_local_get(b, 0); w_local_get(b, 1); w_call(b, rt.fn_prop_get);
+                    w_else(b);
+                        w_local_get(b, 3); w_local_get(b, 2); w_i32_load(b, 4); w_i32_const(b, 3);
+                        w_i32_shl(b); w_i32_add(b); w_i64_load(b, RECORD_VALUE_OFFSET);
+                    w_end(b);
+                }
             w_else(b);
                 // Only a static name of a plain object may enter the caches.
                 w_local_get(b, 3); w_i32_load(b, 0); w_i32_eqz(b);

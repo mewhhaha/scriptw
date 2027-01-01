@@ -1426,7 +1426,7 @@ fn emit_gc(wm: WasmModule&, rt: const RtPlan&) {
     w_i32_const(b, 0); w_global_set(b, rt.g_rx_text); w_i32_const(b, 0); w_global_set(b, rt.g_rx_view);
     // Clear weak descriptor and JSON key pointers before any allocation can be recycled.
     w_i32_const(b, rt.prop_cache); w_i32_const(b, 0); w_i32_const(b, PROP_CACHE_BYTES); w_memory_fill(b);
-    w_i32_const(b, rt.read_cache); w_i32_const(b, 0); w_i32_const(b, READ_CACHE_BYTES); w_memory_fill(b);
+    w_i32_const(b, rt.read_cache); w_i32_const(b, 0); w_i32_const(b, ACCESS_CACHE_BYTES); w_memory_fill(b);
     if rt.fn_json_string >= 0 {
         w_i32_const(b, rt.json_keys); w_i32_const(b, 0); w_i32_const(b, JSON_KEY_CACHE_BYTES); w_memory_fill(b);
     }

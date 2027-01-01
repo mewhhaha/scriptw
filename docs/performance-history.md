@@ -2,6 +2,42 @@
 
 These results, the older ones from [PR #57](https://github.com/mewhhaha/scriptw/pull/57), describe specific compiler revisions. Each section gives its own baseline and workload. Machine load and measurement methods vary across runs.
 
+## Small programs, generators and built-in methods after `4960586f8`
+
+Programs of a kind each, next to the React page. Instructions of a whole native run in millions, counted with Callgrind. Times are the best of several rounds in ms on a shared four-core Linux x64 machine, next to Node 24 and to Node 24 with its optimizing compilers off:
+
+| Program | Instructions | Time | Node | Node, baseline code |
+|---|---:|---:|---:|---:|
+| Append to a string that a closure holds | 1,084 → 9 | 47.7 → 0.49 | 0.09 | 0.21 |
+| `[...list, x]` and `f(...list)` | 89 → 20 | 4.1 → 0.70 | 0.31 | 0.41 |
+| Generators in `for...of` | 28 → 6.8 | 0.82 → 0.19 | 0.15 | 0.35 |
+| `Map` with text keys | 45 → 12 | 1.26 → 0.30 | 0.10 | 0.50 |
+| Richards | 1,741 → 575 | 22.0 → 17.2 | 1.3 | 26.5 |
+| Calls through prototypes | 124 → 54 | 2.3 → 1.4 | 0.10 | 2.5 |
+| Hash of bytes | 47 → 18 | 3.3 → 1.5 | 0.08 | 2.4 |
+| N-body | 38 → 16 | 1.00 → 0.57 | 0.12 | 3.3 |
+| `for...in` | 11 → 6.2 | 0.30 → 0.16 | 0.02 | 0.10 |
+| Fibonacci | 12.2 → 8.6 | 0.32 → 0.26 | 0.13 | 0.63 |
+| Matrix product | 20 → 17 | 0.50 → 0.45 | 0.13 | 1.5 |
+| JSON | 2.3 → 2.2 | 0.06 → 0.05 | 0.14 | 0.15 |
+
+One React Router render takes 6,359,000 instructions instead of 7,569,000. The same pages as workers in dd, 16 connections, median of three interleaved runs:
+
+| Page | Requests/s | CPU time per request, µs |
+|---|---:|---:|
+| React Router | 946 → 1,082 | 2,929 → 2,493 |
+| React Server Components, document | 450 → 497 | 6,376 → 5,858 |
+| React Server Components, Flight data | 1,424 → 1,522 | 1,897 → 1,740 |
+| Solid | 4,937 → 5,283 | 478 → 442 |
+
+- A tree of number operations computes in `f64` or `i32` throughout, and tests its operands once. Only a result that leaves the tree becomes a JavaScript value.
+- `text += more` grows the text in place on properties and on variables that closures share, as it did on locals.
+- Generators in `for...of`, spreads and destructuring step without a result object each time, and `yield` jumps straight to its block.
+- Parameters in `...args` that only go on to another call are passed on without an array. `bind`, `apply`, `Object.assign`, `Object.entries` and private members have short paths for ordinary objects.
+- `split`, `match` and letter case of plain ASCII text work a run at a time. Patterns keep two places each among the compiled ones, because those that shared a place compiled each other away.
+- Programs that are embedded as libraries run the same number and call passes as standalone ones. The compiler no longer crashes on large programs there.
+- Every program carries 2 to 11 KB more runtime. The smallest one grows from 161 to 166 KB of Wasm.
+
 ## Property reads, calls and allocation after `48e77c8b3`
 
 Measured on one server render of a React Router page. Instructions are counted with Callgrind, because times on a shared machine move by 20%. Times are the median and fastest of 15 interleaved runs on a shared four-core Linux x64 machine:

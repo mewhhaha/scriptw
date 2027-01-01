@@ -14,7 +14,7 @@ import rt_extra;
 
 // i32 locals: index 5, length 6, iterable 7, async 8, continuation 9,
 // scratch 10, saved argument stack 11, custom constructor 12, close 13,
-// async-from-sync 14. Values: input/iterator 15, method 16, item 17,
+// async-from-sync 14 (the guard of a synchronous iterator). Values: input/iterator 15, method 16, item 17,
 // descriptor 18, output 19, scratch 20, mapper 21, receiver 22,
 // outer promise 23, original error 24, next 25, callback 26.
 fn from_return(b: u8[>..]&) {
@@ -44,6 +44,15 @@ fn from_init(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 21); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
         w_has_tag_local(b, 21, TAG_FN); w_i32_eqz(b); w_i32_and(b);
         w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Invalid map function"); w_end(b);
+        // Array.from(items) is [...items] for anything iterable.
+        w_local_get(b, 8); w_local_get(b, 21); w_i64_const(b, JS_UNDEF); w_i64_ne(b); w_i32_or(b); w_i32_eqz(b);
+        w_if(b, WT_VOID); w_block(b, WT_VOID);
+            w_intrinsic_guard(b, rt, 1, 10, BI_ARR_CTOR);
+            w_i32_const(b, 1); w_local_set(b, 14);
+            w_local_get(b, 15); w_call(b, rt.fn_array_source); w_local_tee(b, 10); w_i32_eqz(b); w_br_if(b, 0);
+            w_local_get(b, 10); w_call(b, rt.fn_copy_dense); w_local_tee(b, 20); w_i64_eqz(b); w_br_if(b, 0);
+            w_local_get(b, 20); w_return(b);
+        w_end(b); w_end(b);
         w_local_get(b, 8);
         w_if(b, WT_VOID);
             w_local_get(b, 15); w_i64_const(b, TAG_SYM | SYM_ASYNC_ITERATOR); w_call(b, rt.fn_prop_get); w_local_set(b, 16);
@@ -52,7 +61,10 @@ fn from_init(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 7); w_i32_eqz(b);
         w_if(b, WT_VOID);
             w_local_get(b, 15); w_i64_const(b, TAG_SYM | SYM_ITERATOR); w_call(b, rt.fn_prop_get); w_local_set(b, 16);
-            w_has_method(b, wm, rt, m, 16); w_local_tee(b, 7); w_local_get(b, 8); w_i32_and(b); w_local_set(b, 14);
+            w_has_method(b, wm, rt, m, 16); w_local_set(b, 7);
+            w_local_get(b, 7); w_local_get(b, 14); w_i32_and(b);
+            w_if(b, WT_VOID); w_local_get(b, 15); w_local_get(b, 16); w_call(b, rt.fn_collect_iter); w_return(b); w_end(b);
+            w_local_get(b, 7); w_local_get(b, 8); w_i32_and(b); w_local_set(b, 14);
         w_end(b);
         w_local_get(b, 7); w_i32_eqz(b);
         w_if(b, WT_VOID);
@@ -102,6 +114,8 @@ fn from_init(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_get(b, 20); w_local_set(b, 15);
             w_local_get(b, 15); w_push_static_str_atom(b, wm, rt, m, ATOM_NEXT); w_call(b, rt.fn_prop_get); w_local_set(b, 25);
         w_end(b);
+        w_local_get(b, 8); w_i32_eqz(b);
+        w_if(b, WT_VOID); w_local_get(b, 25); w_local_get(b, 15); w_call(b, rt.fn_iter_guard); w_local_set(b, 14); w_end(b);
     w_end(b);
 }
 
@@ -128,18 +142,22 @@ fn from_step(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_if(b, WT_VOID);
             w_local_get(b, 7);
             w_if(b, WT_VOID);
-                w_is_op(b, BI_FROM_NEXT); w_i32_eqz(b);
+                w_local_get(b, 8);
                 w_if(b, WT_VOID);
-                    w_local_get(b, 25); w_call_no_args(b, rt, 15); w_local_set(b, 17);
-                    w_local_get(b, 8); w_if(b, WT_VOID);
-                        w_local_get(b, 17); from_await(b, wm, rt, m, BI_FROM_NEXT, BI_FROM_REJECT);
+                    w_is_op(b, BI_FROM_NEXT); w_i32_eqz(b);
+                    w_if(b, WT_VOID);
+                        w_local_get(b, 25); w_call_no_args(b, rt, 15);
+                        from_await(b, wm, rt, m, BI_FROM_NEXT, BI_FROM_REJECT);
                     w_end(b);
+                    w_is_objlike_local(b, 17); w_i32_eqz(b);
+                    w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Invalid iterator result"); w_end(b);
+                    w_local_get(b, 17); w_push_static_str_atom(b, wm, rt, m, ATOM_DONE); w_call(b, rt.fn_prop_get);
+                    w_call(b, rt.fn_to_bool); w_br_if(b, 4);
+                    w_local_get(b, 17); w_push_static_str_atom(b, wm, rt, m, ATOM_VALUE); w_call(b, rt.fn_prop_get); w_local_set(b, 17);
+                w_else(b);
+                    w_local_get(b, 25); w_local_get(b, 15); w_local_get(b, 14); w_call(b, rt.fn_iter_step); w_local_tee(b, 17);
+                    w_i64_const(b, JS_HOLE); w_i64_eq(b); w_br_if(b, 4);
                 w_end(b);
-                w_is_objlike_local(b, 17); w_i32_eqz(b);
-                w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Invalid iterator result"); w_end(b);
-                w_local_get(b, 17); w_push_static_str_atom(b, wm, rt, m, ATOM_DONE); w_call(b, rt.fn_prop_get);
-                w_call(b, rt.fn_to_bool); w_br_if(b, 3);
-                w_local_get(b, 17); w_push_static_str_atom(b, wm, rt, m, ATOM_VALUE); w_call(b, rt.fn_prop_get); w_local_set(b, 17);
                 w_i32_const(b, 1); w_local_set(b, 13);
             w_else(b);
                 w_local_get(b, 5); w_local_get(b, 6); w_i32_ge_u(b); w_br_if(b, 3);
