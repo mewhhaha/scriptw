@@ -3272,9 +3272,35 @@ fn emit_rt_json_parse(wm: WasmModule&, rt: RtPlan&, m: Model&) {
 // Promise & Microtask Queue
 // ---------------------------------------------------------------------------
 
+// (promise, job): run the job once the promise is settled. Most promises
+// have one reaction at most, which stays at 40. Only further ones make a list.
+fn emit_promise_react(wm: WasmModule&, rt: const RtPlan&) {
+    var b: u8[>..] = [];
+    w_local_get(b, 0); w_i32_load(b, 24);
+    w_if(b, WT_I32); w_global_get(b, rt.g_microtasks);
+    w_else(b);
+        w_local_get(b, 0); w_i64_load(b, 40); w_i64_eqz(b);
+        w_if(b, WT_VOID); w_local_get(b, 0); w_local_get(b, 1); w_i64_store(b, 40); w_return(b); w_end(b);
+        w_local_get(b, 0); w_i32_load(b, 28); w_i32_eqz(b);
+        w_if(b, WT_VOID); w_local_get(b, 0); w_i32_const(b, 2); w_call(b, rt.fn_new_arr); w_i32_wrap_i64(b); w_i32_store(b, 28); w_end(b);
+        w_local_get(b, 0); w_i32_load(b, 28);
+    w_end(b);
+    w_i64_extend_i32_u(b); w_i64_const(b, TAG_ARR); w_i64_or(b);
+    w_local_get(b, 1); w_call(b, rt.fn_arr_push); w_drop(b);
+    wm_set_func_body(wm, rt.fn_promise_react, 0, 0, 0, b[..]);
+}
+
 fn w_schedule_reactions(b: u8[>..]&, rt: const RtPlan&, ptr: i64, handlers: i64, count: i64, idx: i64) {
     // Move all pending reactions onto the FIFO exactly once.
-    w_local_get(b, ptr); w_i32_load(b, 28); w_local_tee(b, handlers); w_i32_load(b, 24); w_local_set(b, count);
+    w_local_get(b, ptr); w_i64_load(b, 40); w_i64_eqz(b); w_i32_eqz(b);
+    w_if(b, WT_VOID);
+        w_global_get(b, rt.g_microtasks); w_i64_extend_i32_u(b); w_i64_const(b, TAG_ARR); w_i64_or(b);
+        w_local_get(b, ptr); w_i64_load(b, 40); w_call(b, rt.fn_arr_push); w_drop(b);
+        w_local_get(b, ptr); w_i64_const(b, 0); w_i64_store(b, 40);
+    w_end(b);
+    w_block(b, WT_VOID);
+    w_local_get(b, ptr); w_i32_load(b, 28); w_local_tee(b, handlers); w_i32_eqz(b); w_br_if(b, 0);
+    w_local_get(b, handlers); w_i32_load(b, 24); w_local_set(b, count);
     w_i32_const(b, 0); w_local_set(b, idx);
     w_block(b, WT_VOID);
     w_loop(b, WT_VOID);
@@ -3286,22 +3312,23 @@ fn w_schedule_reactions(b: u8[>..]&, rt: const RtPlan&, ptr: i64, handlers: i64,
         w_br(b, 0);
     w_end(b); w_end(b);
     w_local_get(b, handlers); w_i32_const(b, 0); w_i32_store(b, 24);
+    w_end(b);
 }
 
 fn emit_rt_promises(wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    emit_promise_react(wm, rt);
     // rt_promise_new() -> i64 (TAG_OBJ kind=OK_PROMISE, state=0 pending)
     {
         var b: u8[>..] = [];
-        // local i32: 0=ptr; local i64: 1=obj, 2=arr
+        // local i32: 0=ptr; local i64: 1=obj
         w_global_get(b, rt.g_promise_proto); w_call(b, rt.fn_new_obj); w_local_tee(b, 1);
         w_i32_wrap_i64(b); w_local_set(b, 0);
         w_local_get(b, 0); w_i32_const(b, OK_PROMISE); w_i32_store(b, 0);
         w_local_get(b, 0); w_i32_const(b, 0); w_i32_store(b, 24);
-        w_i32_const(b, 2); w_call(b, rt.fn_new_arr); w_local_set(b, 2);
-        w_local_get(b, 0); w_local_get(b, 2); w_i32_wrap_i64(b); w_i32_store(b, 28);
+        w_local_get(b, 0); w_i32_const(b, 0); w_i32_store(b, 28);
         w_local_get(b, 0); w_i64_const(b, JS_UNDEF); w_i64_store(b, 32);
         w_local_get(b, 1);
-        wm_set_func_body(wm, rt.fn_promise_new, 1, 2, 0, b[..]);
+        wm_set_func_body(wm, rt.fn_promise_new, 1, 1, 0, b[..]);
     }
     // Resolve a fresh promise with a value. Reading then is synchronous,
     // invoking it runs in a later PromiseResolveThenableJob.
@@ -3376,20 +3403,18 @@ fn emit_rt_promises(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     // functions even if its result has no internal Promise slots.
     {
         var b: u8[>..] = [];
-        // 0=promise, 1=fulfill handler, 2=reject handler, 3=capability
+        // 0=promise, 1=fulfill handler, 2=reject handler, 3=capability,
+        // 4=entries of the job, 5=result, 6=job
         w_local_get(b, 3); w_if(b, WT_I64); w_local_get(b, 3); w_i64_load(b, 16);
         w_else(b); w_call(b, rt.fn_promise_new); w_end(b); w_local_set(b, 5);
-        w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 4); w_i32_load(b, 24);
-        w_if(b, WT_I32); w_global_get(b, rt.g_microtasks);
-        w_else(b); w_local_get(b, 4); w_i32_load(b, 28); w_end(b);
-        w_i64_extend_i32_u(b); w_i64_const(b, TAG_ARR); w_i64_or(b);
-        w_i32_const(b, 5); w_call(b, rt.fn_new_arr);
-        for k in 3 { w_local_get(b, k); w_call(b, rt.fn_arr_push); }
-        w_local_get(b, 5); w_call(b, rt.fn_arr_push);
-        w_local_get(b, 3); w_i64_extend_i32_u(b); w_call(b, rt.fn_arr_push);
-        w_call(b, rt.fn_arr_push); w_drop(b);
+        w_i32_const(b, 5); w_call(b, rt.fn_new_arr); w_local_tee(b, 6); w_i32_wrap_i64(b); w_local_tee(b, 4); w_i32_const(b, 5); w_i32_store(b, 24);
+        w_local_get(b, 4); w_i32_load(b, 32); w_local_set(b, 4);
+        for k in 3 { w_local_get(b, 4); w_local_get(b, k); w_i64_store(b, k * 8); }
+        w_local_get(b, 4); w_local_get(b, 5); w_i64_store(b, 24);
+        w_local_get(b, 4); w_local_get(b, 3); w_i64_extend_i32_u(b); w_i64_store(b, 32);
+        w_local_get(b, 0); w_i32_wrap_i64(b); w_local_get(b, 6); w_call(b, rt.fn_promise_react);
         w_local_get(b, 5);
-        wm_set_func_body(wm, rt.fn_promise_then, 1, 1, 0, b[..]);
+        wm_set_func_body(wm, rt.fn_promise_then, 1, 2, 0, b[..]);
     }
     // rt_promise_drain() -> void: drains all queued promise microtasks until empty!
     {
@@ -3502,16 +3527,13 @@ fn emit_rt_promises(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                             w_local_get(b, 16); w_i32_wrap_i64(b); w_i32_load(b, 36); w_i32_const(b, BI_MODULE_JOB); w_i32_eq(b);
                             w_local_get(b, 15); w_i32_wrap_i64(b); w_local_tee(b, 7); w_i32_load(b, 0); w_i32_const(b, OK_PROMISE); w_i32_eq(b); w_i32_and(b);
                             w_if(b, WT_VOID);
-                                w_local_get(b, 7); w_i32_load(b, 24);
-                                w_if(b, WT_I32); w_global_get(b, rt.g_microtasks);
-                                w_else(b); w_local_get(b, 7); w_i32_load(b, 28); w_end(b);
-                                w_i64_extend_i32_u(b); w_i64_const(b, TAG_ARR); w_i64_or(b);
+                                w_local_get(b, 7);
                                 w_i32_const(b, 5); w_call(b, rt.fn_new_arr);
                                 w_local_get(b, 15); w_call(b, rt.fn_arr_push);
                                 for j in 2 { w_i64_const(b, JS_UNDEF); w_call(b, rt.fn_arr_push); }
                                 w_local_get(b, 14); w_call(b, rt.fn_arr_push);
                                 w_i64_const(b, 0); w_call(b, rt.fn_arr_push);
-                                w_call(b, rt.fn_arr_push); w_drop(b);
+                                w_call(b, rt.fn_promise_react);
                                 w_br(b, 4);
                             w_end(b);
                         w_end(b);

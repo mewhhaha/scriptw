@@ -606,6 +606,16 @@ fn emit_set_cache(wm: WasmModule&, rt: const RtPlan&) {
     wm_set_func_body(wm, rt.fn_set_miss, 5, 1, 0, b[..]);
 }
 
+// Return the method if the entry in local 2 is for this prototype and these own
+// properties. Otherwise leave `depth` blocks.
+fn w_builtin_hit(b: u8[>..]&, rt: const RtPlan&, proto: i64, layout: i64, special: i64, depth: i64) {
+    w_local_get(b, 2); w_i64_load(b, 0); w_local_get(b, layout); w_i64_ne(b); w_br_if(b, depth);
+    w_local_get(b, 2); w_i64_load(b, 16);
+    w_local_get(b, proto); w_i64_extend_i32_u(b); w_i32_const(b, rt.shape_state); w_i64_load32_u(b, 4); w_i64_const(b, 32); w_i64_shl(b); w_i64_or(b); w_i64_ne(b); w_br_if(b, depth);
+    w_local_get(b, 2); w_i32_load(b, 8); w_i32_load(b, PROP_FLAGS); w_i32_const(b, special); w_i32_and(b); w_br_if(b, depth);
+    w_local_get(b, 2); w_i32_load(b, 8); w_i64_load(b, 8); w_return(b);
+}
+
 // (receiver, name, cache) -> value, for a name that is about to be called.
 // The receiver's shape proves that no own property hides the method. The
 // entry is read each time, so replacing the method needs no invalidation.
@@ -620,7 +630,10 @@ fn emit_method_cache(wm: WasmModule&, rt: const RtPlan&) {
         w_local_get(b, 2); w_i64_load(b, 0); w_i64_const(b, OF_RECORD); w_i64_or(b); w_i64_ne(b);
         w_if(b, WT_VOID);
             w_local_get(b, 3); w_i32_load(b, 20); w_i32_const(b, OF_RECORD); w_i32_and(b); w_br_if(b, 2);
-            w_br(b, 1);
+            w_named_kind(b, 3); w_i32_eqz(b); w_br_if(b, 2);
+            w_table_layout(b, 3, 5, false);
+            w_local_get(b, 3); w_i32_load(b, 4); w_local_set(b, 3);
+            w_builtin_hit(b, rt, 3, 5, special, 2);
         w_end(b);
         w_local_get(b, 3); w_i32_load(b, 4); w_local_get(b, 2); w_i32_load(b, 16); w_i32_ne(b);
         w_local_get(b, 2); w_i32_load(b, 20); w_i32_const(b, rt.shape_state); w_i32_load(b, 4); w_i32_ne(b); w_i32_or(b); w_br_if(b, 1);
@@ -628,11 +641,7 @@ fn emit_method_cache(wm: WasmModule&, rt: const RtPlan&) {
         w_local_get(b, 4); w_i64_load(b, 8); w_return(b);
     w_end(b);
         w_builtin_layout(b, rt, 3, 5);
-        w_local_get(b, 2); w_i64_load(b, 0); w_local_get(b, 5); w_i64_ne(b); w_br_if(b, 0);
-        w_local_get(b, 2); w_i64_load(b, 16);
-        w_local_get(b, 3); w_i64_extend_i32_u(b); w_i32_const(b, rt.shape_state); w_i64_load32_u(b, 4); w_i64_const(b, 32); w_i64_shl(b); w_i64_or(b); w_i64_ne(b); w_br_if(b, 0);
-        w_local_get(b, 2); w_i32_load(b, 8); w_local_tee(b, 4); w_i32_load(b, PROP_FLAGS); w_i32_const(b, special); w_i32_and(b); w_br_if(b, 0);
-        w_local_get(b, 4); w_i64_load(b, 8); w_return(b);
+        w_builtin_hit(b, rt, 3, 5, special, 0);
     w_end(b);
     w_local_get(b, 0); w_local_get(b, 1); w_local_get(b, 2); w_return_call(b, rt.fn_method_miss);
     wm_set_func_body(wm, rt.fn_method_get, 2, 1, 0, b[..]);
@@ -704,16 +713,25 @@ fn w_builtin_layout(b: u8[>..]&, rt: const RtPlan&, proto: i64, layout: i64) {
         w_local_get(b, 0); w_i32_wrap_i64(b); w_local_set(b, proto);
         w_named_kind(b, proto); w_i32_eqz(b); w_br_if(b, 1);
         w_local_get(b, proto); w_i32_load(b, 20); w_i32_const(b, OF_RECORD); w_i32_and(b); w_br_if(b, 1);
-        // A function that has not built its table yet also looks empty.
-        w_local_get(b, proto); w_i64_load(b, 8);
-        w_local_get(b, proto); w_i64_load32_u(b, 20); w_i64_const(b, LAZY_FN_BIT); w_i64_shr_u(b); w_i64_const(b, 1); w_i64_and(b); w_i64_or(b);
-        w_i64_const(b, TAG_OBJ); w_i64_or(b); w_local_set(b, layout);
-        // Every evaluation of a literal makes a RegExp with a table of its
-        // own. Until something is added it holds "lastIndex" alone.
-        w_local_get(b, proto); w_i64_load32_u(b, 0); w_local_get(b, proto); w_i64_load32_u(b, 12); w_i64_const(b, 32); w_i64_shl(b); w_i64_or(b);
-        w_i64_const(b, OK_REGEXP | 1 << 32); w_i64_eq(b);
-        w_if(b, WT_VOID); w_i64_const(b, TAG_OBJ | RX_FRESH); w_local_set(b, layout); w_end(b);
+        w_table_layout(b, proto, layout, true);
         w_local_get(b, proto); w_i32_load(b, 4); w_local_set(b, proto);
+    w_end(b);
+}
+
+// The same word for an object at `ptr`.
+fn w_table_layout(b: u8[>..]&, ptr: i64, layout: i64, functions: bool) {
+    w_local_get(b, ptr); w_i64_load(b, 8);
+    if functions {
+        // A function that has not built its table yet also looks empty.
+        w_local_get(b, ptr); w_i64_load32_u(b, 20); w_i64_const(b, LAZY_FN_BIT); w_i64_shr_u(b); w_i64_const(b, 1); w_i64_and(b); w_i64_or(b);
+    }
+    w_i64_const(b, TAG_OBJ); w_i64_or(b); w_local_set(b, layout);
+    // Every evaluation of a literal makes a RegExp with a table of its
+    // own. Until something is added it holds "lastIndex" alone.
+    w_local_get(b, ptr); w_i32_load(b, 0); w_i32_const(b, OK_REGEXP); w_i32_eq(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, ptr); w_i32_load(b, 12); w_i32_const(b, 1); w_i32_eq(b);
+        w_if(b, WT_VOID); w_i64_const(b, TAG_OBJ | RX_FRESH); w_local_set(b, layout); w_end(b);
     w_end(b);
 }
 

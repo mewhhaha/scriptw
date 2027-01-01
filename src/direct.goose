@@ -16,6 +16,7 @@ fn direct_builtin(rt: const RtPlan&, name: const u8[:], argc: i64) -> i64 {
     if argc <= 2 && name == "slice" { return BI_ARR_SLICE; }
     if argc == 0 && name == "pop" { return BI_ARR_POP; }
     if argc == 0 && name == "shift" { return BI_ARR_SHIFT; }
+    if (argc == 1 || argc == 2) && name == "set" && rt.g_tarr_first >= 0 { return BI_TARR_SET; }
     if name == "call" && rt.fn_active_function < 0 && (argc == 2 && rt.fn_record_slot >= 0 || argc >= 1 && argc <= rt.call_adapters.len && rt.call_adapters[argc - 1] >= 0) { return BI_FN_CALL; }
     if argc == 1 && name == "hasOwnProperty" && rt.fn_record_slot >= 0 { return BI_OBJ_PROTO_HAS_OWN; }
     return -1;
@@ -30,6 +31,19 @@ fn w_direct(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, bi: i64, argc: i64, ptr: 
     w_local_get(b, ptr); w_i32_load(b, 20); w_i32_const(b, OF_BOUND); w_i32_and(b); w_br_if(b, 0);
     if bi == BI_OBJ_PROTO_HAS_OWN {
         w_own_field(b, rt, 1, 2, scratch);
+        return;
+    }
+    if bi == BI_TARR_SET {
+        // The offset is a whole number, or left out.
+        w_local_get(b, 1); w_local_get(b, 2);
+        if argc == 1 { w_i32_const(b, 0); }
+        else {
+            w_local_get(b, 3); w_f64_reinterpret_i64(b); w_i32_trunc_sat_f64_s(b); w_local_tee(b, scratch); w_f64_convert_i32_s(b);
+            w_local_get(b, 3); w_f64_reinterpret_i64(b); w_f64_ne(b); w_br_if(b, 0);
+            w_local_get(b, scratch);
+        }
+        w_call(b, view_set(wm, rt)); w_i32_eqz(b); w_br_if(b, 0);
+        w_i64_const(b, JS_UNDEF); w_return(b);
         return;
     }
     if bi == BI_FN_CALL {
@@ -175,6 +189,38 @@ fn dense_take(wm: WasmModule&, rt: RtPlan&) -> i64 {
     w_i64_const(b, JS_HOLE);
     wm_set_func_body(wm, rt.fn_dense_take, 3, 1, 0, b[..]);
     return rt.fn_dense_take;
+}
+
+// (view, source, offset) -> whether it has copied a view of the same kind.
+fn view_set(wm: WasmModule&, rt: RtPlan&) -> i64 {
+    if rt.fn_view_set >= 0 { return rt.fn_view_set; }
+    let params: u8[3] = [WT_I64, WT_I64, WT_I32];
+    let result: u8[1] = [WT_I32];
+    rt.fn_view_set = wm_reserve_func(wm, wm_add_type(wm, params[..], result[..]));
+    var b: u8[>..] = [];
+    // 3 view, 4 source, 5 its length, 6 element kind
+    w_block(b, WT_VOID);
+        for side in 2 {
+            w_has_tag_local(b, side, TAG_OBJ); w_i32_eqz(b); w_br_if(b, 0);
+            w_local_get(b, side); w_i32_wrap_i64(b); w_local_tee(b, 3 + side); w_i32_load(b, 0); w_i32_const(b, OK_TARR); w_i32_ne(b); w_br_if(b, 0);
+            w_local_get(b, 3 + side); w_i32_load(b, 40); w_i32_load(b, 20);
+            w_i32_const(b, OF_DETACHED | OF_RESIZABLE | OF_SHARED | OF_IMMUTABLE); w_i32_and(b); w_br_if(b, 0);
+        }
+        w_local_get(b, 3); w_i32_load(b, 28); w_local_tee(b, 6); w_local_get(b, 4); w_i32_load(b, 28); w_i32_ne(b); w_br_if(b, 0);
+        w_local_get(b, 3); w_i32_load(b, 24); w_local_get(b, 2); w_i32_lt_u(b); w_br_if(b, 0);
+        w_local_get(b, 3); w_i32_load(b, 24); w_local_get(b, 2); w_i32_sub(b); w_local_get(b, 4); w_i32_load(b, 24); w_local_tee(b, 5); w_i32_lt_u(b); w_br_if(b, 0);
+        w_local_get(b, 6); w_i32_const(b, TAK_U8); w_i32_ne(b);
+        w_if(b, WT_VOID);
+            w_typed_shift(b, 6); w_local_set(b, 6);
+            w_local_get(b, 2); w_local_get(b, 6); w_i32_shl(b); w_local_set(b, 2);
+            w_local_get(b, 5); w_local_get(b, 6); w_i32_shl(b); w_local_set(b, 5);
+        w_end(b);
+        w_local_get(b, 3); w_i32_load(b, 32); w_local_get(b, 2); w_i32_add(b); w_local_get(b, 4); w_i32_load(b, 32); w_local_get(b, 5); w_memory_copy(b);
+        w_i32_const(b, 1); w_return(b);
+    w_end(b);
+    w_i32_const(b, 0);
+    wm_set_func_body(wm, rt.fn_view_set, 4, 0, 0, b[..]);
+    return rt.fn_view_set;
 }
 
 // (value, start, end, whether these are right) -> a copy, or 0 if only the

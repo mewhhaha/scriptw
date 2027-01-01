@@ -2359,6 +2359,11 @@ fn w_typed_shift(b: u8[>..]&, kind: i64) {
 // Return -1 for detached or out-of-bounds views, distinguishing valid empty views.
 fn emit_rt_typed_length(wm: WasmModule&, rt: const RtPlan&) {
     var b: u8[>..] = [];
+    // Most views have a fixed length over a buffer that only detaching changes.
+    w_block(b, WT_VOID);
+        w_local_get(b, 0); w_i32_load(b, 40); w_i32_load(b, 20); w_i32_const(b, OF_DETACHED | OF_RESIZABLE | OF_SHARED); w_i32_and(b); w_br_if(b, 0);
+        w_local_get(b, 0); w_i32_load(b, 24); w_return(b);
+    w_end(b);
     w_local_get(b, 0); w_i32_load(b, 40); w_local_tee(b, 1); w_i32_load(b, 20); w_i32_const(b, OF_DETACHED); w_i32_and(b);
     w_local_get(b, 1); w_i32_load(b, 24); w_local_get(b, 0); w_i32_load(b, 36); w_i32_sub(b); w_local_tee(b, 2);
     w_i32_const(b, 0); w_i32_lt_s(b); w_i32_or(b);
@@ -3445,29 +3450,32 @@ fn emit_length_get(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     wm_set_func_body(wm, rt.fn_length_get, 2, 0, 0, b[..]);
 }
 
-// Static byteLength sites share the ordinary cache on a miss. Only a
-// Uint8Array with the original prototype chain can skip property dispatch.
+// Static byteLength sites share the ordinary cache on a miss. Only a view
+// or an ArrayBuffer with the original prototypes can skip property dispatch.
 fn emit_byte_length_get(wm: WasmModule&, rt: const RtPlan&) {
     var b: u8[>..] = [];
-    // 0 receiver, 1 key, 2 cache address, 3 view, 4 prototype, 5 entry, 6 getter.
+    // 0 receiver, 1 key, 2 cache address, 3 element kind.
     w_block(b, WT_VOID);
         w_has_tag_local(b, 0, TAG_OBJ); w_i32_eqz(b); w_br_if(b, 0);
-        w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 3); w_i32_load(b, 0);
-        w_i32_const(b, OK_TARR); w_i32_ne(b); w_br_if(b, 0);
-        w_u8_prototype_guard(b, rt, 0);
-        // Reload the descriptor after growth and reject deletions and replacements.
-        w_global_get(b, rt.g_tarr_proto); w_i32_load(b, 8); w_global_get(b, rt.g_byte_length_offset); w_i32_add(b);
-        w_local_tee(b, 5); w_i32_load(b, PROP_FLAGS); w_i32_const(b, PDF_ACCESSOR | PDF_DELETED); w_i32_and(b);
-        w_i32_const(b, PDF_ACCESSOR); w_i32_ne(b); w_br_if(b, 0);
-        w_local_get(b, 5); w_i64_load(b, 8); w_local_set(b, 6);
-        w_intrinsic_guard(b, rt, 6, 4, BI_TARR_BYTES);
-        // One byte per element. Detached and out-of-bounds views report zero.
-        w_local_get(b, 3); w_call(b, rt.fn_typed_length); w_local_tee(b, 4); w_i32_const(b, 0); w_i32_lt_s(b);
-        w_if(b, WT_VOID); w_i64_const(b, 0); w_return(b); w_end(b);
-        w_local_get(b, 4); buffer_result(b, rt);
+        w_global_get(b, rt.g_intrinsic_dirty); w_br_if(b, 0);
+        w_local_get(b, 0); w_i32_wrap_i64(b); w_i32_load(b, 12); w_br_if(b, 0);
+        w_local_get(b, 0); w_i32_wrap_i64(b); w_i32_load(b, 4); w_i32_eqz(b); w_br_if(b, 0);
+        w_block(b, WT_VOID);
+            w_local_get(b, 0); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, OK_TARR); w_i32_ne(b); w_br_if(b, 0);
+            w_local_get(b, 0); w_i32_wrap_i64(b); w_i32_load(b, 4); w_i32_load(b, 20); w_i32_const(b, OF_VIEW_PROTO); w_i32_and(b); w_i32_eqz(b); w_br_if(b, 1);
+            w_local_get(b, 0); w_i32_wrap_i64(b); w_i32_load(b, 40); w_i32_load(b, 20); w_i32_const(b, OF_DETACHED | OF_RESIZABLE | OF_SHARED); w_i32_and(b); w_br_if(b, 1);
+            w_local_get(b, 0); w_i32_wrap_i64(b); w_i32_load(b, 24);
+            w_local_get(b, 0); w_i32_wrap_i64(b); w_i32_load(b, 28); w_local_tee(b, 3); w_i32_const(b, TAK_U8); w_i32_ne(b);
+            w_if(b, WT_I32); w_typed_shift(b, 3); w_else(b); w_i32_const(b, 0); w_end(b);
+            w_i32_shl(b); w_f64_convert_i32_u(b); w_i64_reinterpret_f64(b); w_return(b);
+        w_end(b);
+        w_local_get(b, 0); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, OK_ABUF); w_i32_ne(b); w_br_if(b, 0);
+        w_local_get(b, 0); w_i32_wrap_i64(b); w_i32_load(b, 4); w_global_get(b, rt.g_abuf_proto); w_i32_ne(b); w_br_if(b, 0);
+        w_local_get(b, 0); w_i32_wrap_i64(b); w_i32_load(b, 20); w_i32_const(b, OF_DETACHED | OF_RESIZABLE | OF_SHARED); w_i32_and(b); w_br_if(b, 0);
+        w_local_get(b, 0); w_i32_wrap_i64(b); w_i32_load(b, 24); w_f64_convert_i32_u(b); w_i64_reinterpret_f64(b); w_return(b);
     w_end(b);
-    w_local_get(b, 0); w_local_get(b, 1); w_local_get(b, 2); w_call(b, rt.fn_cached_get);
-    wm_set_func_body(wm, rt.fn_byte_length_get, 3, 1, 0, b[..]);
+    w_local_get(b, 0); w_local_get(b, 1); w_local_get(b, 2); w_return_call(b, rt.fn_cached_get);
+    wm_set_func_body(wm, rt.fn_byte_length_get, 1, 0, 0, b[..]);
 }
 
 // Both property dispatch and the loop reader arrive with the validated
@@ -5521,7 +5529,7 @@ fn emit_rt_instanceof(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_i32_const(b, PDF_ACCESSOR | PDF_DELETED); w_i32_and(b); w_br_if(b, 0);
         w_local_get(b, 3); w_i64_load(b, 2 * PROP_ENTRY_SIZE + 8); w_br(b, 1);
     w_end(b);
-        w_local_get(b, 1); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get);
+        w_local_get(b, 1); w_call(b, rt.fn_prototype_get);
     w_end(b); w_local_set(b, 4);
     w_is_objlike_local(b, 4); w_i32_eqz(b);
     w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Constructor prototype is not an object"); w_end(b);
@@ -6050,11 +6058,28 @@ fn w_default_prototype(b: u8[>..]&, rt: const RtPlan&, target: i64, fallback: i6
     else { w_drop(b); w_global_get(b, fallback); }
 }
 
+// (constructor) -> its `prototype` property. Functions, classes and builtin
+// constructors start with length, name and prototype, in this order.
+fn emit_rt_prototype_get(wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    var b: u8[>..] = [];
+    w_block(b, WT_VOID);
+        w_has_tag_local(b, 0, TAG_FN); w_i32_eqz(b); w_br_if(b, 0);
+        w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 1); w_i32_load(b, 0); w_i32_const(b, OK_FN); w_i32_ne(b); w_br_if(b, 0);
+        w_local_get(b, 1); w_i32_load(b, 12); w_i32_const(b, 3); w_i32_lt_u(b); w_br_if(b, 0);
+        w_local_get(b, 1); w_i32_load(b, 8); w_local_tee(b, 1); w_i64_load(b, 2 * PROP_ENTRY_SIZE);
+        w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_i64_ne(b); w_br_if(b, 0);
+        w_local_get(b, 1); w_i32_load(b, 2 * PROP_ENTRY_SIZE + PROP_FLAGS); w_i32_const(b, PDF_ACCESSOR | PDF_DELETED); w_i32_and(b); w_br_if(b, 0);
+        w_local_get(b, 1); w_i64_load(b, 2 * PROP_ENTRY_SIZE + 8); w_return(b);
+    w_end(b);
+    w_local_get(b, 0); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_return_call(b, rt.fn_prop_get);
+    wm_set_func_body(wm, rt.fn_prototype_get, 1, 0, 0, b[..]);
+}
+
 // GetPrototypeFromConstructor performs a single observable Get.
 // Only a primitive result needs GetFunctionRealm (including checks
 // for revoked proxies). Leave the unboxed prototype on the stack.
 fn w_constructor_proto(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, target: i64, scratch: i64, fallback: i64) {
-    w_local_get(b, target); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get); w_local_set(b, scratch);
+    w_local_get(b, target); w_call(b, rt.fn_prototype_get); w_local_set(b, scratch);
     w_is_objlike_local(b, scratch); w_if(b, WT_I32);
         w_local_get(b, scratch); w_i32_wrap_i64(b);
     w_else(b); w_default_prototype(b, rt, target, fallback); w_end(b);
@@ -6212,7 +6237,7 @@ fn emit_rt_class_init(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 1); w_i64_const(b, JS_TDZ); w_i64_eq(b);
     w_if(b, WT_VOID); w_local_get(b, 0); w_return(b); w_end(b);
     w_local_get(b, 0); w_i32_wrap_i64(b); w_local_get(b, 0); w_i32_wrap_i64(b); w_i32_load(b, 20); w_i32_const(b, OF_DERIVED); w_i32_or(b); w_i32_store(b, 20);
-    w_local_get(b, 0); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get); w_local_set(b, 2);
+    w_local_get(b, 0); w_call(b, rt.fn_prototype_get); w_local_set(b, 2);
     w_local_get(b, 1); w_i64_const(b, JS_NULL); w_i64_eq(b);
     w_if(b, WT_VOID); w_i64_const(b, JS_NULL); w_local_set(b, 3);
     w_else(b);
@@ -6221,7 +6246,7 @@ fn emit_rt_class_init(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_else(b); w_i32_const(b, 1); w_end(b);
         w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Class extends a non-constructor"); w_end(b);
         w_local_get(b, 0); w_i32_wrap_i64(b); w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_store(b, 4);
-        w_local_get(b, 1); w_push_static_str_atom(b, wm, rt, m, ATOM_PROTOTYPE); w_call(b, rt.fn_prop_get); w_local_set(b, 3);
+        w_local_get(b, 1); w_call(b, rt.fn_prototype_get); w_local_set(b, 3);
         w_is_objlike_local(b, 3); w_i32_eqz(b); w_local_get(b, 3); w_i64_const(b, JS_NULL); w_i64_ne(b); w_i32_and(b);
         w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Invalid superclass prototype"); w_end(b);
     w_end(b);

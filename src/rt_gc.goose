@@ -1163,6 +1163,13 @@ fn gc_keep_tables(b: u8[>..]&, rt: const RtPlan&) {
             w_local_get(b, 0); w_br_if(b, 0);
         w_end(b);
     }
+    if rt.rx_literals.len > 0 {
+        w_i32_const(b, RX_LITERAL_BYTES * rt.rx_literals.len); w_local_set(b, 0);
+        w_loop(b, WT_VOID);
+            gc_add(b, 0, -RX_LITERAL_BYTES); w_local_tee(b, 0); w_i32_load(b, rt.rx_programs); w_call(b, rt.fn_gc_mark);
+            w_local_get(b, 0); w_br_if(b, 0);
+        w_end(b);
+    }
     if rt.json_shapes != 0 {
         w_i32_const(b, JSON_SHAPE_TOTAL); w_local_set(b, 0);
         w_loop(b, WT_VOID);

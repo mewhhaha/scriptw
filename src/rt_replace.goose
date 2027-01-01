@@ -543,7 +543,7 @@ fn emit_rx_replace(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                 w_local_get(b, 7); w_i32_load(b, 16); w_local_get(b, 8); w_i32_eq(b);
                 w_if(b, WT_VOID);
                     rx_step(b, 8, 1);
-                    w_local_get(b, 8); w_local_get(b, 6); w_i32_load(b, 0); w_i32_lt_u(b);
+                    w_local_get(b, 8); rx_view_len(b, 6); w_i32_lt_u(b); w_local_get(b, 6); w_i32_const(b, 1); w_i32_and(b); w_i32_eqz(b); w_i32_and(b);
                     w_if(b, WT_VOID); rx_at(b, 6, 8); w_i32_load(b, 4); w_i32_const(b, -2); w_i32_eq(b); w_local_get(b, 8); w_i32_add(b); w_local_set(b, 8); w_end(b);
                 w_end(b);
                 w_local_get(b, 3); w_local_get(b, 1); w_local_get(b, 8); w_call(b, rt.fn_rx_find); w_local_tee(b, 7); w_br_if(b, 1);

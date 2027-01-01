@@ -2,6 +2,43 @@
 
 These results, the older ones from [PR #57](https://github.com/mewhhaha/scriptw/pull/57), describe specific compiler revisions. Each section gives its own baseline and workload. Machine load and measurement methods vary across runs.
 
+## Regular expressions, small methods and numbers as text after `6522d0ba9`
+
+Instructions of a whole native run in millions, counted with Callgrind, as in the section below. Times are the median change over nine adjacent pairs of runs on a shared four-core Linux x64 machine. Both versions use `wtime-aot` from main with [wtime #180](https://github.com/mewhhaha/wtime/pull/180):
+
+| Program | Instructions | Time |
+|---|---:|---:|
+| `/fox/.test(text)` | 60.4 → 21.6 | −68% |
+| `"" + i`, `String(i)` | 9.8 → 4.4 | −67% |
+| `text.match(/q(u)/)` | 59.2 → 30.4 | −55% |
+| `replace` and searches in texts | 6.8 → 4.8 | −28% |
+| Escaping HTML with `replace` | 8.1 → 5.8 | −31% |
+| Async functions in a loop | 6.6 → 5.6 | −13% |
+| Errors thrown and caught | 2.7 → 2.3 | −28% |
+| Dates | 3.6 → 3.2 | −8% |
+| Inheritance | 21.6 → 19.9 | −16% |
+| Small methods of a class | 32.2 → 27.7 | −25% |
+| Richards | 298.5 → 259.8 | −10% |
+| A counter with one method | 1.9 → 1.3 | −6% |
+| `view.set(other)` | 2,728 → 1,339 | −51% |
+| `"" + array` | 6,375 → 2,478 | −54% |
+| Ten nested async functions, as in a middleware chain | 85.4 → 74.7 | |
+
+Of 99 programs in the set, 28 take at least 3% fewer instructions, and none takes 1% more. One React Router render takes 4,642,000 instructions instead of 4,913,000, and another React page 4,742,000 instead of 5,072,000.
+
+As a worker in dd, the React Router page needs 6.5% less CPU per request (2,277 → 2,121 µs, 16 connections, median of six alternating pairs of runs, without the last three changes below).
+
+- A `RegExp` literal is compiled to a Wasm function of its own that reads the bytes of an ASCII text. Other texts, patterns with parts it doesn't know (look-behind, back references, the `v` flag, `u` together with `i`) and matches that take too many steps go to the interpreter for patterns, which still defines every result.
+- Whole numbers below 10^8 become text with a few multiplications, all digits at once. `"" + x`, `x + ""` and a template with one part only make the text of `x`.
+- An ordinary array becomes text without looking up `Symbol.toPrimitive`, `valueOf` and `toString`.
+- `byteLength`, `view.set(other)` and the `prototype` of a constructor are read without the general property lookup.
+- A promise keeps its first reaction in itself, and makes a list only for a second one. An async function has one block of memory for its task, its request and its frame. `await` of a value that is no object doesn't run the steps for thenables.
+- Method calls on objects with more properties than a layout holds remember the method, too.
+- Several accesses to fields of the same `this` or local test only once whether it is an object, even with calls and loops in between, as long as the local keeps its value.
+- `a === b || c` as a value no longer keeps and tests the boolean again. `(x & 4) !== 0` tests the bits without making a number.
+- If the program stores only one function under a name, `o.name(x)` has its body in place, when that is small, behind a test whether the method of this object is that function. Captured bindings come from the function that the test found. Accesses to fields enter the trace frame only where they leave the fast path.
+- Small programs carry 1 KB more Wasm, programs with many small methods up to 3 KB, and the page of the React Router app stays the same size.
+
 ## Conditions, `for...in` and function starts after `079c7b993`
 
 Instructions of a whole native run in millions, counted with Callgrind, as in the section below. Times are the median change over nine adjacent pairs of runs on a shared four-core Linux x64 machine. Both versions use `wtime-aot` from main with [wtime #180](https://github.com/mewhhaha/wtime/pull/180):

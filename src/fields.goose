@@ -49,7 +49,7 @@ fn field_kind(m: const Model&, op: IrOp) -> i64 {
 fn field_quiet(op: IrOp) -> bool {
     let c = op.code;
     return c == IR_NOP || (c >= IR_UNDEF && c <= IR_REGEX) || c == IR_LOCAL_GET || c == IR_LOCAL_SET || c == IR_LOCAL_TEE || c == IR_POP ||
-           c == IR_THIS || c == IR_ARG_GET || c == IR_UPVAL_GET || c == IR_CELL_GET || c == IR_CLOSURE || c == IR_NEW_OBJ || c == IR_NEW_ARR ||
+           c == IR_THIS || c == IR_ARG_GET || c == IR_UPVAL_GET || c == IR_FAR_GET || c == IR_CELL_GET || c == IR_CLOSURE || c == IR_NEW_OBJ || c == IR_NEW_ARR ||
            c == IR_LITERAL_ARRAY || c == IR_ARR_PUSH || c == IR_DEF_PROP && op.c == 1 || c == IR_NOT || c == IR_SEQ || c == IR_SNE;
 }
 

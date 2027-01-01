@@ -289,7 +289,9 @@ fn ir_intrinsic_arity(kind: i64) -> i64 {
     return 1;
 }
 const IR_LEAD: i64 = 242;  // text: text, ""; other values: a mark, value. The mark plus x is x (see low_grown)
-const IR_FRAME: i64 = 241; // trace frame of an inlined function, a = fid, b = 1 to leave it
+const IR_METHOD_IS: i64 = 243; // object -> i32 (0/1): would a call of its method named a enter function b? If c > 0, local c - 1 gets that function
+const IR_FAR_GET: i64 = 244;   // capture a of function b, from the function object in local c - 1
+const IR_FRAME: i64 = 241; // trace frame of an inlined function, a = fid, b = 1 to leave it. If c = 1, accesses to fields enter it where they need it
 const IR_ELSE: i64 = 124;
 const IR_END: i64 = 125;
 const IR_BR: i64 = 126;         // a = relative depth
@@ -821,6 +823,8 @@ fn ir_op_name(code: i64) -> const u8[:] {
     if code == IR_BORROW_ARROW { return "arrow.borrow"; }
     if code == IR_CLOSURE_ENV { return "closure.env"; }
     if code == IR_FRAME { return "frame"; }
+    if code == IR_METHOD_IS { return "method_is"; }
+    if code == IR_FAR_GET { return "far.get"; }
     if code == IR_LEAD { return "lead"; }
     if code == IR_CALL_DIRECT { return "call.direct"; }
     if code == IR_ARRAY_CALL { return "call.array"; }
