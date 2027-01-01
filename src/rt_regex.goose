@@ -27,8 +27,8 @@ fn rx_snapshot(b: u8[>..]&, pattern: i64, flags: i64, ptr: i64) {
     w_end(b);
 }
 
-// Only share compiled programs. Entries are weak and cleared before each
-// collection. Locals in regex_new: 3 entry, 4 program, 5 source, 6 candidate.
+// Only share compiled programs. A collection keeps them, see
+// gc_keep_tables. Locals in regex_new: 3 entry, 4 program, 5 source, 6 candidate.
 fn w_rx_program(b: u8[>..]&, rt: const RtPlan&) {
     w_local_get(b, 9); w_i32_wrap_i64(b); w_local_set(b, 5);
     // Bound the miss cost to one candidate. Hash collisions simply replace

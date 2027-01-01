@@ -9155,7 +9155,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     if !embedded {
         rt.gc_idx = rt_align8(rt.data_end); rt.data_end = rt.gc_idx + GC_IDX_BUCKETS * 4;
         rt.gc_live_pins = rt.data_end; rt.data_end += GC_PIN_BYTES;
-        rt.gc_large_pins = rt.data_end; rt.data_end += GC_PIN_BYTES;
+        rt.gc_cached = rt.data_end; rt.data_end += 4 + GC_CACHED_MAX * 4;
     }
     rt.prop_cache = rt.data_end; rt.data_end += PROP_CACHE_BYTES;
     if (ir.needs & NEED_REGEX) != 0 { rt.rx_cache = rt.data_end; rt.data_end += RX_CACHE_BYTES; }
@@ -9213,6 +9213,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     }
     rt.g_gc_minors = wm_add_global_i32(wm, true, 0);
     rt.g_gc_full = wm_add_global_i32(wm, true, 0);
+    if !embedded { rt.g_gc_live = wm_add_global_i32(wm, true, 0); }
     rt.g_heap_ptr = wm_add_global_i32(wm, true, 0);
     rt.g_utf16_string = wm_add_global_i32(wm, true, 0);
     rt.g_utf16_bytes = wm_add_global_i32(wm, true, 0);

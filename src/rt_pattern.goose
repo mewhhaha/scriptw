@@ -1182,7 +1182,7 @@ fn rx_blocked(b: u8[>..]&, node: i64, scalar: i64, kind: i64) {
 // Locals: 0 pattern, 1 input, 2 start, 3 state, 4 size, 5 node, 6 pos,
 // 7 count, 8 resume mode, 9 kind, 10 flags, 11 slot, 12 temporary,
 // 13 choice, 14..19 scratch, 20 choice base, 21 length, 22 step budget,
-// 32 first-scalar screen, 33 scratch.
+// 32 first-scalar screen, 33 scratch, 35..37 heap index of a choice.
 fn rx_save(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, mode: i64) {
     w_global_get(b, rt.g_heap_ptr); w_local_get(b, 20); w_i32_sub(b);
     w_i32_const(b, 67108864); w_i32_ge_u(b);
@@ -1190,8 +1190,8 @@ fn rx_save(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, mode: i64) {
     // Backtrack frames must be contiguous. Keep a valid heap header
     // even if an exception unwinds the matcher before a normal pop.
     rx_add(b, 4, 8); w_call(b, rt.fn_alloc_raw); w_local_tee(b, 13);
-    if rt.g_gc_idx_dirty >= 0 { w_i32_const(b, 1); w_global_set(b, rt.g_gc_idx_dirty); }
     rx_add(b, 4, 8); w_i32_store(b, 0);
+    if rt.gc_idx > 0 { rx_add(b, 4, 8); w_local_set(b, 35); w_gc_idx_range(b, rt, 13, 35, 36, 37); }
     rx_add(b, 13, 8); w_local_tee(b, 13);
     w_local_get(b, 3); w_local_get(b, 4); w_memory_copy(b);
     if mode == 1 { rx_store(b, 13, 0, 5); rx_store(b, 13, 8, 7); }
@@ -1517,7 +1517,7 @@ fn emit_rx_run(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         rx_step(b, 2, 1); w_br(b, 0);
     w_end(b); w_end(b);
     w_i32_const(b, 0);
-    wm_set_func_body(wm, rt.fn_rx_run, 31, 0, 0, b[..]);
+    wm_set_func_body(wm, rt.fn_rx_run, 35, 0, 0, b[..]);
 }
 
 // A property table starts with a range count, followed by unsigned LEB
