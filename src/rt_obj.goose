@@ -5695,6 +5695,17 @@ fn w_plain_callee(b: u8[>..]&, rt: const RtPlan&, callee: i64, ptr: i64) {
     }
 }
 
+// Enters the function at 5 with the operands 0 to 4 of fn_call.
+fn w_enter_plain(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
+    w_record_call(b, rt, 5, 7, -1, 0);
+    w_invoke(b, wm, rt, m, 5, 6);
+    w_local_get(b, 5); w_i32_load(b, 28);
+    for i in 3 { w_local_get(b, i + 1); }
+    w_local_get(b, 0); w_local_get(b, 4);
+    w_local_get(b, 5); w_i32_load(b, 20); w_i32_const(b, OF_GENERATOR); w_i32_and(b); w_select(b);
+    w_local_get(b, 5); w_i32_load(b, 24); w_return_call_indirect(b, rt.ty_js_fn, 0);
+}
+
 // rt_call(callee: i64, this_val: i64, argv: i32, argc: i32, new_target: i64) -> i64
 fn emit_rt_call(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
@@ -5991,13 +6002,7 @@ fn emit_rt_call(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             w_local_get(b, 5); w_i32_load(b, 36); w_local_set(b, 6);
             w_local_get(b, 6); w_i32_eqz(b);
             w_if(b, WT_VOID);
-                w_record_call(b, rt, 5, 7, -1, 0);
-                w_invoke(b, wm, rt, m, 5, 6);
-                w_local_get(b, 5); w_i32_load(b, 28);
-                for i in 3 { w_local_get(b, i + 1); }
-                w_local_get(b, 0); w_local_get(b, 4);
-                w_local_get(b, 5); w_i32_load(b, 20); w_i32_const(b, OF_GENERATOR); w_i32_and(b); w_select(b);
-                w_local_get(b, 5); w_i32_load(b, 24); w_return_call_indirect(b, rt.ty_js_fn, 0);
+                w_enter_plain(b, wm, rt, m);
             w_end(b);
             // f.call(receiver, ...) is a call of f.
             w_local_get(b, 6); w_i32_const(b, BI_FN_CALL); w_i32_eq(b);
