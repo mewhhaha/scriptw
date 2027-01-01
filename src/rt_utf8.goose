@@ -103,7 +103,7 @@ fn utf8_span(b: u8[>..]&) {
 fn utf8_output(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 1); w_i32_const(b, 0x7fffffff); w_i32_gt_u(b);
     w_if(b, WT_VOID); big_error(b, wm, rt, m, 3, "String too large"); w_end(b);
-    w_local_get(b, 1); w_i32_const(b, 8); w_i32_add(b); w_call(b, rt.fn_alloc); w_local_tee(b, 10);
+    w_local_get(b, 1); w_i32_const(b, 8); w_i32_add(b); w_call(b, rt.fn_alloc_text); w_local_tee(b, 10);
     w_local_get(b, 1); w_i32_store(b, 0);
     w_local_get(b, 10); w_i32_const(b, 8); w_i32_add(b); w_local_tee(b, 2);
 }
@@ -165,7 +165,7 @@ fn emit_utf8_decode(wm: WasmModule&, rt: RtPlan&, m: Model&, step: i64) -> i64 {
         if pass == 0 {
             w_local_get(b, 6); w_i32_eqz(b);
             w_if(b, WT_VOID); w_local_get(b, 10); w_return(b); w_end(b);
-            w_local_get(b, 5); w_i32_const(b, 8); w_i32_add(b); w_call(b, rt.fn_alloc); w_local_tee(b, 6);
+            w_local_get(b, 5); w_i32_const(b, 8); w_i32_add(b); w_call(b, rt.fn_alloc_text); w_local_tee(b, 6);
             w_local_get(b, 5); w_i32_store(b, 0);
             w_local_get(b, 6); w_i32_const(b, 8); w_i32_add(b); w_local_set(b, 7);
         }

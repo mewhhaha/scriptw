@@ -76,7 +76,7 @@ fn emit_json_grow(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 1); w_i32_lt_u(b);
     w_local_get(b, 2); w_i32_const(b, 2147483639); w_i32_gt_u(b); w_i32_or(b);
     w_if(b, WT_VOID); w_local_get(b, 1); w_local_set(b, 2); w_end(b);
-    w_local_get(b, 2); w_i32_const(b, 8); w_i32_add(b); w_call(b, rt.fn_alloc); w_local_tee(b, 3);
+    w_local_get(b, 2); w_i32_const(b, 8); w_i32_add(b); w_call(b, rt.fn_alloc_text); w_local_tee(b, 3);
     w_local_get(b, 0); w_local_get(b, 0); w_i32_load(b, 0); w_i32_const(b, 8); w_i32_add(b); w_memory_copy(b);
     w_local_get(b, 3); w_local_get(b, 2); w_i32_store(b, 4);
     if rt.g_sb_busy >= 0 && rt.str_scratch > 0 {
@@ -2095,7 +2095,7 @@ fn emit_json_string(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_local_get(b, 12); w_return(b);
     w_end(b);
     w_local_get(b, 3); w_local_tee(b, 2); w_local_get(b, 11); w_i32_sub(b);
-    w_i32_const(b, 8); w_i32_add(b); w_call(b, rt.fn_alloc); w_local_tee(b, 8);
+    w_i32_const(b, 8); w_i32_add(b); w_call(b, rt.fn_alloc_text); w_local_tee(b, 8);
     w_i32_const(b, 8); w_i32_add(b); w_local_tee(b, 4);
     w_local_get(b, 0); w_local_get(b, 11); w_i32_add(b); w_i32_const(b, 8); w_i32_add(b);
     w_local_get(b, 9); w_local_tee(b, 3); w_local_get(b, 11); w_i32_sub(b); w_local_tee(b, 6); w_memory_copy(b);
@@ -3346,6 +3346,12 @@ fn emit_rt_promises(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_if(b, WT_VOID);
             w_local_get(b, 0); w_i32_wrap_i64(b); w_i32_load(b, 0); w_i32_const(b, OK_PROMISE); w_i32_eq(b);
             w_if(b, WT_VOID);
+                if rt.g_intrinsic_dirty >= 0 {
+                    // Nothing can come between a plain promise and Promise.prototype.constructor.
+                    w_global_get(b, rt.g_intrinsic_dirty); w_local_get(b, 0); w_i32_wrap_i64(b); w_i32_load(b, 12); w_i32_or(b); w_i32_eqz(b);
+                    w_local_get(b, 0); w_i32_wrap_i64(b); w_i32_load(b, 4); w_global_get(b, rt.g_promise_proto); w_i32_eq(b); w_i32_and(b);
+                    w_if(b, WT_VOID); w_local_get(b, 0); w_return(b); w_end(b);
+                }
                 w_local_get(b, 0); w_push_static_str_atom(b, wm, rt, m, ATOM_CONSTRUCTOR); w_call(b, rt.fn_prop_get);
                 w_global_get(b, rt.g_promise_ctor); w_i64_extend_i32_u(b); w_i64_const(b, TAG_FN); w_i64_or(b); w_i64_eq(b);
                 w_if(b, WT_VOID); w_local_get(b, 0); w_return(b); w_end(b);

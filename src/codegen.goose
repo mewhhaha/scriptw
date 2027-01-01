@@ -1836,28 +1836,28 @@ fn cg_record_access(b: u8[>..]&, rt: const RtPlan&, ir: const IrModule&, op: IrO
 fn cg_trace_enter(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, name: i64, legacy: bool, marker: i64, depth: i64) {
     // Stop ordinary recursion while there is space to construct and
     // catch a JS RangeError. Tail transfers release their frame first.
-    w_global_get(b, rt.g_trace_depth); w_local_tee(b, depth); w_i32_const(b, 1024); w_i32_ge_u(b);
+    w_global_get(b, rt.g_trace_depth); w_local_tee(b, depth); w_i32_const(b, TRACE_DEPTH); w_i32_ge_u(b);
     w_if(b, WT_VOID);
         w_i32_const(b, 3); w_push_static_str(b, wm, rt, m, "Maximum call stack size exceeded"); w_call(b, rt.fn_throw_err);
     w_end(b);
     // A JS frame is active only while this compiled entry is running.
     // The outer handler restores depth on abrupt exits, including calls
     // caught by runtime helpers rather than a JS catch statement.
-    w_local_get(b, depth); w_i32_const(b, TRACE_FRAMES); w_i32_lt_u(b);
-    w_if(b, WT_VOID);
-        w_local_get(b, depth); w_i32_const(b, 2); w_i32_shl(b);
-        if name < 0 { w_local_get(b, 0); }
-        else { w_i32_const(b, name); }
-        w_i32_store(b, rt.trace_base);
-        if !legacy && rt.fn_active_function >= 0 {
+    w_local_get(b, depth); w_i32_const(b, 2); w_i32_shl(b);
+    if name < 0 { w_local_get(b, 0); }
+    else { w_i32_const(b, name); }
+    w_i32_store(b, rt.trace_base);
+    if !legacy && rt.fn_active_function >= 0 {
+        w_local_get(b, depth); w_i32_const(b, TRACE_FRAMES); w_i32_lt_u(b);
+        w_if(b, WT_VOID);
             // Hide strict callers and resumable or synthetic frames.
             w_local_get(b, depth); w_i32_const(b, ACTIVE_FRAME_SIZE); w_i32_mul(b);
             // Eval is not a function call. Mark its synthetic frame so
             // caller reflection skips it without bypassing strict code.
             w_i32_const(b, marker);
             w_i32_store(b, rt.frames_base);
-        }
-    w_end(b);
+        w_end(b);
+    }
     w_local_get(b, depth); w_i32_const(b, 1); w_i32_add(b); w_global_set(b, rt.g_trace_depth);
 }
 
@@ -4701,7 +4701,12 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             i32_is_bit[loc] = (raw & (1 << 20)) != 0;
         }
     }
-    let num_i32_locals = param_i32_loc + (if has_param_i32 { 2 } else { 0 }) - param_count;
+    // A throw from an inlined function skips the end of its trace frame,
+    // so the handlers here restore the depth that this frame started at.
+    var has_frames = false;
+    for j in f.ops_len { if ir.ops[f.ops_start + j].code == IR_FRAME { has_frames = true; break; } }
+    let frame_mark = if has_frames { param_i32_loc + (if has_param_i32 { 2 } else { 0 }) } else { -1 };
+    let num_i32_locals = param_i32_loc + (if has_param_i32 { 2 } else { 0 }) + (if has_frames { 1 } else { 0 }) - param_count;
     if has_tmp_mark {
         w_global_get(b, rt.g_tmp_ptr); w_local_set(b, func_tmp_mark);
     }
@@ -4746,6 +4751,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
     } else {
         cg_trace_enter(b, wm, rt, m, name, legacy, marker, S0);
     }
+    if has_frames { w_global_get(b, rt.g_trace_depth); w_local_set(b, frame_mark); }
     w_block(b, WT_I64); w_try_table_catch(b, WT_VOID, rt.tag_js_exn, 0);
 
     if (f.flags & FN_CONSTRUCTOR) != 0 {
@@ -6457,7 +6463,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             let plan = ir.projections[op.c];
             w_local_set(b, T1); w_local_set(b, T0);
             cg_fast_guard(b, rt, op.b, T0, S1, S2, true);
-            w_global_get(b, rt.g_trace_depth); w_i32_const(b, 1024); w_i32_lt_u(b); w_i32_and(b);
+            w_global_get(b, rt.g_trace_depth); w_i32_const(b, TRACE_DEPTH); w_i32_lt_u(b); w_i32_and(b);
             w_if(b, WT_I64);
                 w_local_get(b, js_loc_base + plan.result);
             w_else(b);
@@ -6911,14 +6917,38 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                     w_if(b, WT_VOID); w_i32_const(b, 2); cg_key(b, wm, rt, m, f, op.a, js_loc_base); w_call(b, rt.fn_throw_err); w_end(b);
                 } else { w_drop(b); }
             }
-            w_local_get(b, T0);
-            cg_key(b, wm, rt, m, f, op.a, js_loc_base);
-            w_local_get(b, T1);
             var cached = false;
             if rt.fn_set_cached >= 0 && rt.ic_base > 0 && op.a < PRIVATE_KEY && op.a != ATOM_LENGTH {
                 let key = model_atom_bytes(m, op.a);
                 cached = rt_cached_name(key) && key != "__proto__";
             }
+            // An update such as `o.n += 1` has just read the field, so a store
+            // into an existing one is worth the code. Entries that add a field
+            // have a shape in the upper half of the second word.
+            var update = false;
+            if cached && op.c <= 0 {
+                for back in 12 {
+                    let at = i - 2 - back;
+                    if at < 0 { break; }
+                    let past = ir.ops[f.ops_start + at];
+                    if past.code == IR_PROP_GET && past.a == op.a { update = true; break; }
+                }
+            }
+            if update {
+                let ic = rt.ic_base + rt.ic_next * IC_ENTRY_SIZE;
+                w_block(b, WT_I64);
+                w_block(b, WT_VOID);
+                    w_has_tag_local(b, T0, TAG_OBJ); w_i32_eqz(b); w_br_if(b, 0);
+                    w_local_get(b, T0); w_i32_wrap_i64(b); w_local_tee(b, S0); w_i64_load(b, 20);
+                    w_i32_const(b, ic); w_i64_load(b, 0); w_i64_const(b, OF_RECORD); w_i64_or(b); w_i64_ne(b); w_br_if(b, 0);
+                    w_i32_const(b, ic); w_i32_load(b, 12); w_br_if(b, 0);
+                    w_local_get(b, S0); w_i32_const(b, ic); w_i32_load(b, 8); w_i32_add(b); w_local_get(b, T1); w_i64_store(b, 0);
+                    w_local_get(b, T1); w_br(b, 1);
+                w_end(b);
+            }
+            w_local_get(b, T0);
+            cg_key(b, wm, rt, m, f, op.a, js_loc_base);
+            w_local_get(b, T1);
             if cached {
                 w_i32_const(b, rt.ic_base + rt.ic_next * IC_ENTRY_SIZE + (if op.b != 0 { 1 } else { 0 }));
                 rt.ic_next += 2;
@@ -6927,6 +6957,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_i32_const(b, op.b);
                 w_call(b, rt.fn_prop_set);
             }
+            if update { w_end(b); }
             if shaped { w_end(b); }
         } else if c == IR_PROP_DEL || c == IR_ELEM_DEL {
             if c == IR_PROP_DEL { w_push_static_str_atom(b, wm, rt, m, op.a); }
@@ -7564,6 +7595,10 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_i32_const(b, ir.funcs[op.b].arity);
             w_i32_const(b, op.a);
             w_call(b, rt.fn_callback_call);
+        } else if c == IR_FRAME {
+            if op.b != 0 { w_trace_leave(b, rt); continue; }
+            let atom = ir.funcs[op.a].name_atom;
+            cg_trace_enter(b, wm, rt, m, if atom > 0 { rt_static_str_atom(wm, rt, m, atom) } else { rt_static_str(wm, rt, m, "<anonymous>") }, false, 0, S0);
         } else if c == IR_CALL_DIRECT {
             // The callee is the captured environment. Preserve the JS entry
             // and trace frame, including proper tail transfer in strict code.
@@ -8605,6 +8640,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_local_set(b, js_loc_base + catch_local);
                 w_local_get(b, sp_loc);
                 w_global_set(b, rt.g_arg_sp);
+                if has_frames { w_local_get(b, frame_mark); w_global_set(b, rt.g_trace_depth); }
                 if rt.g_run_dirty >= 0 {
                     w_i32_const(b, 1); w_global_set(b, rt.g_run_dirty);
                 }
@@ -9099,6 +9135,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
         w_local_get(b, func_tmp_mark); w_global_set(b, rt.g_tmp_ptr);
         w_i32_const(b, 0); w_global_set(b, rt.g_tmp_arena_on);
     }
+    if has_frames { w_local_get(b, frame_mark); w_global_set(b, rt.g_trace_depth); }
     w_trace_leave(b, rt); w_throw(b, rt.tag_js_exn);
     let target_fidx = if is_fast { rt.js_fast_funcs[fid] } else { rt.js_wasm_funcs[fid] };
     // Collection sees locals only. A loop inlined into an expression runs
@@ -9544,7 +9581,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
         rt.frames_base = rt.data_end; rt.data_end += TRACE_FRAMES * ACTIVE_FRAME_SIZE;
         rt.fn_active_function = wm_reserve_func(wm, ty_i32_i32_i64);
     }
-    rt.trace_base = rt.data_end; rt.data_end += TRACE_FRAMES * 4;
+    rt.trace_base = rt.data_end; rt.data_end += TRACE_DEPTH * 4;
     rt.g_trace_depth = wm_add_global_i32(wm, true, 0);
     rt.g_gc_end = wm_add_global_i32(wm, true, 0);
     if ir.batches.len > 0 {
@@ -9555,6 +9592,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     if ir.borrow_records { rt.g_spare_record = wm_add_global_i32(wm, true, 0); }
     if ir.borrow_arrows { rt.g_spare_arrow = wm_add_global_i32(wm, true, 0); }
     rt.g_gc_reused = wm_add_global_i32(wm, true, 0);
+    rt.g_gc_texts = wm_add_global_i32(wm, true, 0);
     rt.g_gc_limit = wm_add_global_i32(wm, true, GC_LOOP_MIN);
     rt.g_run_ptr = wm_add_global_i32(wm, true, 0);
     rt.g_run_limit = wm_add_global_i32(wm, true, 0);
@@ -9748,6 +9786,7 @@ fn codegen_module(m: Model&, ir: const IrModule&, out: u8[>..]&, test_host: bool
     if ir.gc_root_count >= GC_SPILL_WIDTH { emit_gc_spill(wm, rt); }
     rt.fn_arg_window = wm_reserve_func(wm, rt.ty_i32_i32);
     rt.fn_alloc = wm_reserve_func(wm, rt.ty_i32_i32);
+    rt.fn_alloc_text = wm_reserve_func(wm, rt.ty_i32_i32);
     if rt.gc_idx > 0 && rt.g_run_dirty >= 0 { rt.fn_alloc_slow = wm_reserve_func(wm, rt.ty_i32_i32); }
     rt.fn_write_bytes = wm_reserve_func(wm, rt.ty_i32_i32_void);
     rt.fn_write_stderr = wm_reserve_func(wm, rt.ty_i32_i32_void);

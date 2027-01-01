@@ -132,7 +132,8 @@ fn num_plan(t: NumTree&, ir: const IrModule&, f: IrFunc, at: i64, end: i64, i32_
     let first = ir.ops[f.ops_start + at];
     let counter = first.code == IR_LOCAL_GET && first.a < i32_map.len && i32_map[first.a] >= 0;
     if counter && !best_bits { return false; }
-    if best_ops < 2 && last.code != IR_NEG && last.code != IR_BITNOT { return false; }
+    let fixed = last.right >= 0 && (t.nodes[last.right].code == IR_NUM || t.nodes[last.left].code == IR_NUM);
+    if best_ops < 2 && last.code != IR_NEG && last.code != IR_BITNOT && !(num_is_bit(last) && fixed) { return false; }
     t.inputs = best_inputs;
     t.temps = t.inputs;
     // Parents come after their operands.

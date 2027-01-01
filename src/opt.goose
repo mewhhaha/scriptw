@@ -1676,7 +1676,7 @@ fn opt_direct_use(ir: const IrModule&, pos: i64, end: i64, arity: i64) -> i64 {
     var p = pos + 1;
     while p < end && p - pos <= 64 {
         let op = ir.ops[p];
-        if op.code == IR_CALL && op.a == depth && depth <= arity { return p; }
+        if (op.code == IR_CALL || op.code == IR_CALL_DIRECT) && op.a == depth && depth <= arity { return p; }
         depth = opt_expr_depth(op, depth);
         if depth < 0 { return -1; }
         p += 1;
@@ -1689,6 +1689,8 @@ fn opt_direct_use(ir: const IrModule&, pos: i64, end: i64, arity: i64) -> i64 {
 // rewrite any instruction. A call hint alone cannot prove immutability.
 struct DirectCallSite {
     pos: i64 = 0,
+    read: i64 = 0,      // of the callee
+    caller: i64 = 0,
     declaration: i64 = 0,
 }
 
@@ -1714,6 +1716,7 @@ fn opt_direct_declarations(ir: IrModule&) {
     plans.resize(ir.declarations.len, DirectDeclaration {});
     for i in ir.declarations.len {
         let d = ir.declarations[i];
+        if d.fixed { continue; }
         let f = ir.funcs[d.owner];
         let tf = ir.funcs[d.target];
         if !f.is_strict || !tf.is_strict || (f.flags & (FN_ASYNC | FN_GEN | FN_EVAL | FN_SCRIPT_SOURCE)) != 0 ||
@@ -1773,7 +1776,7 @@ fn opt_direct_declarations(ir: IrModule&) {
                (f.flags & (FN_ASYNC | FN_GEN)) == 0 && op.b == 0 {
                 let call = opt_direct_use(ir, opt_after_read(ir, pos, end), end, plans[i].arity);
                 if call >= 0 && ir.ops[call].b == d.target && (ir.ops[call].c == 0 || ir.ops[call].c == 1) {
-                    calls.push(DirectCallSite { pos: call, declaration: i });
+                    calls.push(DirectCallSite { pos: call, read: pos, caller: f.id, declaration: i });
                     continue;
                 }
             }
@@ -1788,6 +1791,260 @@ fn opt_direct_declarations(ir: IrModule&) {
     for call in calls {
         let p = plans[call.declaration];
         if p.site >= 0 && !p.escaped { ir.ops[call.pos].code = IR_CALL_DIRECT; }
+    }
+    opt_const_calls(ir, calls);
+    opt_inline_direct(ir, calls[..]);
+}
+
+// Find calls of a function that a const names. What they call is known even
+// if the function goes elsewhere too. The check that the const has its value
+// stays in place.
+fn opt_const_calls(ir: const IrModule&, calls: DirectCallSite[>..]&) {
+    var bindings: i64[>..] = [];
+    for i in ir.declarations.len {
+        let d = ir.declarations[i];
+        let tf = ir.funcs[d.target];
+        if !d.fixed || !tf.is_strict && (tf.flags & FN_ARROW) == 0 || tf.mapped_args ||
+           (tf.flags & (FN_METHOD | FN_CONSTRUCTOR | FN_GEN | FN_ASYNC | FN_EVAL)) != 0 { continue; }
+        if bindings.len <= d.binding { bindings.resize(d.binding + 1, -1); }
+        bindings[d.binding] = i;
+    }
+    if bindings.len == 0 { return; }
+    var slots: i64[>..] = [];
+    for f in ir.funcs {
+        // Functions that cannot run have neither a body nor an id.
+        if f.ops_len == 0 || (f.flags & (FN_ASYNC | FN_GEN | FN_EVAL | FN_SCRIPT_SOURCE)) != 0 { continue; }
+        slots.clear(); slots.resize(f.local_count, -1);
+        for b in bindings {
+            if b >= 0 && ir.declarations[b].owner == f.id { slots[ir.declarations[b].slot] = b; }
+        }
+        let end = f.ops_start + f.ops_len;
+        for j in f.ops_len {
+            let pos = f.ops_start + j;
+            let op = ir.ops[pos];
+            var i: i64 = -1;
+            if op.b != 0 { continue; }
+            if op.code == IR_UPVAL_GET {
+                let bid = ir.upvals[f.upval_start + op.a].binding_id;
+                if bid >= 0 && bid < bindings.len { i = bindings[bid]; }
+            } else if op.code == IR_LOCAL_GET || op.code == IR_CELL_GET { i = slots[op.a]; }
+            if i < 0 { continue; }
+            let call = opt_direct_use(ir, opt_after_read(ir, pos, end), end, ir.funcs[ir.declarations[i].target].arity);
+            if call >= 0 && ir.ops[call].c <= 1 {
+                calls.push(DirectCallSite { pos: call, read: pos, caller: f.id, declaration: i });
+            }
+        }
+    }
+}
+
+// What it takes to put the body of a function in place of a call.
+struct InlineBody {
+    end: i64 = -1,       // the final return, -1 when the body has to stay out
+    frame: bool = false, // can throw, and the trace of the error names it
+    exits: bool = false, // returns from inner blocks
+    cells: bool = false, // reads captured bindings
+    checked: bool = false,
+}
+
+const INLINE_OPS: i64 = 24;
+const INLINE_LOCALS: i64 = 8;
+
+// Loops stay out because a collection inside them does not know the values
+// that the caller's expression has computed so far.
+fn opt_inline_body(ir: const IrModule&, fid: i64) -> InlineBody {
+    let f = ir.funcs[fid];
+    var r = InlineBody { checked: true };
+    if f.ops_len > INLINE_OPS * 3 || f.local_count > INLINE_LOCALS { return r; }
+    var count: i64 = 0;
+    var depth: i64 = 0;
+    var frame = false;
+    var exits = false;
+    var cells = false;
+    var written: i64 = 0; // locals with a value on every path to here
+    var outer: i64[>..] = [];
+    for i in f.ops_len {
+        let op = ir.ops[f.ops_start + i];
+        let c = op.code;
+        if c == IR_NOP { continue; }
+        count += 1;
+        if count > INLINE_OPS { return r; }
+        if c == IR_RETURN {
+            if depth == 0 {
+                r.end = i; r.frame = frame; r.exits = exits; r.cells = cells;
+                return r;
+            }
+            exits = true;
+        } else if c == IR_BLOCK || c == IR_IF || c == IR_IF_VAL {
+            depth += 1; outer.push(written);
+        } else if c == IR_ELSE {
+            if outer.len == 0 { return r; }
+            written = outer[outer.len - 1];
+        } else if c == IR_END {
+            if outer.len == 0 { return r; }
+            depth -= 1; written = outer[outer.len - 1]; outer.pop();
+        } else if c == IR_LOCAL_SET || c == IR_LOCAL_TEE {
+            if op.b != 0 || op.c != 0 { return r; }
+            written |= 1 << op.a;
+        } else if c == IR_LOCAL_GET {
+            if op.b != 0 || (written & (1 << op.a)) == 0 { return r; }
+        } else if c == IR_ARG_GET {
+            if op.a < 0 || op.a >= f.arity { return r; }
+        } else if c == IR_UPVAL_GET {
+            if op.b != 0 { return r; }
+            cells = true;
+        } else if c == IR_PROP_GET || c == IR_ELEM_GET || c == IR_PROP_SET || c == IR_ELEM_SET || c == IR_CHECK_TDZ ||
+                  c == IR_GLOBAL_GET || c == IR_CALL_DIRECT || c == IR_CALL && op.c <= 1 || c == IR_IN || c == IR_INSTANCEOF {
+            if c == IR_CALL_DIRECT && op.b == fid { return r; }
+            frame = true;
+        } else if c != IR_UNDEF && c != IR_NULL && c != IR_NUM && c != IR_STR && c != IR_BOOL &&
+                  c != IR_POP && c != IR_DUP && !(c == IR_ADD && op.a == 0) && !(c >= IR_SUB && c <= IR_GE) &&
+                  !(c >= IR_NEG && c <= IR_DEC_VAL) && c != IR_BR && c != IR_BR_IF && c != IR_INTRINSIC {
+            return r;
+        }
+    }
+    return r;
+}
+
+// Name the binding of capture `u` of `target` as the caller sees it.
+fn opt_inline_capture(ir: const IrModule&, caller: i64, owner: i64, target: i64, u: i64) -> IrOp {
+    let uv = ir.upvals[ir.funcs[target].upval_start + u];
+    if caller == owner {
+        if uv.parent_idx < 0 { return IrOp {}; }
+        return IrOp { code: if uv.from_local { IR_CELL_GET } else { IR_UPVAL_GET }, a: uv.parent_idx };
+    }
+    let f = ir.funcs[caller];
+    if uv.binding_id < 0 { return IrOp {}; }
+    for k in f.upval_len {
+        if ir.upvals[f.upval_start + k].binding_id == uv.binding_id { return IrOp { code: IR_UPVAL_GET, a: k }; }
+    }
+    return IrOp {};
+}
+
+// Put small functions in place of the calls that are proven to reach them.
+fn opt_inline_direct(ir: IrModule&, calls: const DirectCallSite[:]) {
+    var bodies: InlineBody[>..] = [];
+    bodies.resize(ir.funcs.len, InlineBody {});
+    var site_at: i64[>..] = [];   // by position of the call
+    site_at.resize(ir.ops.len, -1);
+    var skip: i64[>..] = [];      // 1 for reads of a callee and its receiver, 2 to drop a checked callee
+    skip.resize(ir.ops.len, 0);
+    // The functions as they are before they take in others.
+    var funcs: IrFunc[>..] = [];
+    for f in ir.funcs { funcs.push(f); }
+    var any = false;
+    for k in calls.len {
+        let call = calls[k];
+        let d = ir.declarations[call.declaration];
+        if !d.fixed && ir.ops[call.pos].code != IR_CALL_DIRECT || d.target == call.caller { continue; }
+        if !bodies[d.target].checked { bodies[d.target] = opt_inline_body(ir, d.target); }
+        let body = bodies[d.target];
+        if body.end < 0 { continue; }
+        let tf = funcs[d.target];
+        var fits = true;
+        if body.cells {
+            for i in body.end {
+                let read = ir.ops[tf.ops_start + i];
+                if read.code == IR_UPVAL_GET && opt_inline_capture(ir, call.caller, d.owner, d.target, read.a).code == IR_NOP { fits = false; }
+            }
+        }
+        if !fits || ir.funcs[call.caller].local_count + tf.local_count + tf.arity + 1 > MAX_RECORD_LOCALS / 2 { continue; }
+        ir.funcs[call.caller].local_count += tf.local_count + tf.arity + 1;
+        site_at[call.pos] = k;
+        var p = call.read;
+        var check = false;
+        while ir.ops[p].code != IR_UNDEF { if ir.ops[p].code == IR_CHECK_TDZ { check = true; } p += 1; }
+        if d.fixed && check { skip[p] = 2; }
+        else { for i in p + 1 - call.read { skip[call.read + i] = 1; } }
+        any = true;
+    }
+    if !any { return; }
+
+    var ops: IrOp[>..] = [];
+    var map: i64[>..] = [];
+    for fid in ir.funcs.len {
+        let f = funcs[fid];
+        let start = ops.len;
+        var base: i64 = f.local_count;
+        for j in f.ops_len {
+            let pos = f.ops_start + j;
+            if skip[pos] != 0 {
+                if skip[pos] == 2 { ops.push(IrOp { code: IR_POP }); }
+                continue;
+            }
+            let op = ir.ops[pos];
+            let k = site_at[pos];
+            if k < 0 { ops.push(op); continue; }
+            let target = ir.declarations[calls[k].declaration].target;
+            let tf = funcs[target];
+            let body = bodies[target];
+            let owner = ir.declarations[calls[k].declaration].owner;
+            let args = base + tf.local_count;
+            let result = args + tf.arity;
+            var n = op.a;
+            while n > 0 { n -= 1; ops.push(if n < tf.arity { IrOp { code: IR_LOCAL_SET, a: args + n } } else { IrOp { code: IR_POP } }); }
+            for a in tf.arity {
+                if a >= op.a { ops.push(IrOp { code: IR_UNDEF }); ops.push(IrOp { code: IR_LOCAL_SET, a: args + a }); }
+            }
+            if body.frame { ops.push(IrOp { code: IR_FRAME, a: target }); }
+            if body.exits { ops.push(IrOp { code: IR_BLOCK }); }
+            // Parameters that are never written again live in the slot of the argument.
+            map.clear();
+            for s in tf.local_count { map.push(base + s); }
+            opt_inline_params(ir, tf, body.end, args, map);
+            var depth: i64 = 0;
+            for i in body.end {
+                let at = tf.ops_start + i;
+                var o = ir.ops[at];
+                let c = o.code;
+                if c == IR_NOP { continue; }
+                if c == IR_BLOCK || c == IR_IF || c == IR_IF_VAL { depth += 1; }
+                else if c == IR_END { depth -= 1; }
+                else if c == IR_LOCAL_GET { o.a = map[o.a]; }
+                else if c == IR_LOCAL_SET || c == IR_LOCAL_TEE {
+                    if c == IR_LOCAL_SET && map[o.a] >= args { continue; }
+                    o.a = map[o.a];
+                }
+                else if c == IR_ARG_GET {
+                    let next = ir.ops[at + 1];
+                    if next.code == IR_LOCAL_SET && map[next.a] == args + o.a { continue; }
+                    o = IrOp { code: IR_LOCAL_GET, a: args + o.a };
+                }
+                else if c == IR_UPVAL_GET { o = opt_inline_capture(ir, fid, owner, target, o.a); }
+                else if (c == IR_CALL || c == IR_CALL_DIRECT) && o.c == 1 { o.c = 0; }
+                else if c == IR_RETURN {
+                    ops.push(IrOp { code: IR_LOCAL_SET, a: result });
+                    o = IrOp { code: IR_BR, a: depth };
+                }
+                ops.push(o);
+            }
+            if body.exits {
+                ops.push(IrOp { code: IR_LOCAL_SET, a: result });
+                ops.push(IrOp { code: IR_END });
+                ops.push(IrOp { code: IR_LOCAL_GET, a: result });
+            }
+            if body.frame { ops.push(IrOp { code: IR_FRAME, a: target, b: 1 }); }
+            base += tf.local_count + tf.arity + 1;
+        }
+        ir.funcs[fid].ops_start = start;
+        ir.funcs[fid].ops_len = ops.len - start;
+    }
+    ir.ops.clear();
+    for op in ops { ir.ops.push(op); }
+}
+
+// Map a local to the argument that its only write copies.
+fn opt_inline_params(ir: const IrModule&, tf: IrFunc, end: i64, args: i64, map: i64[>..]&) {
+    for s in tf.local_count {
+        var from: i64 = -1;
+        var writes: i64 = 0;
+        for i in end {
+            let op = ir.ops[tf.ops_start + i];
+            if (op.code == IR_LOCAL_SET || op.code == IR_LOCAL_TEE) && op.a == s {
+                writes += 1;
+                if op.code == IR_LOCAL_SET && i > 0 && ir.ops[tf.ops_start + i - 1].code == IR_ARG_GET { from = ir.ops[tf.ops_start + i - 1].a; }
+            }
+        }
+        if writes == 1 && from >= 0 { map[s] = args + from; }
     }
 }
 

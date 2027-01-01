@@ -579,6 +579,112 @@ Object.defineProperty(RegExp,Symbol.species,{get(){ L("species"); return RegExp 
         False,
     ),
     (
+        "small_functions_in_place",
+        r"""
+        const P=(...a)=>print(a.map(x=>typeof x==="object"&&x?JSON.stringify(x):Object.is(x,-0)?"-0":String(x)).join(" "));
+        const t=f=>{try{return f()}catch(e){return e.name}};
+        function rot(x,n){return(x<<n)|(x>>>(32-n))}
+        function clamp(v,a,b){if(v<a)return a;if(v>b)return b;return v}
+        function opt(a,b){if(a)return b}
+        function set(x){x=x+1;x*=2;return x}
+        const inc=x=>x+1,twice=x=>inc(inc(x)),pick=(a,b)=>a?b:-0,prop=o=>o.p,chain=function(o){return prop(o).p};
+        let base=10;const off=x=>x+base;function put(v){base=v;return v}
+        function main(){let s="";for(let i=0;i<4;i++){const local=y=>y*i;s+=[rot(i,5),clamp(i,1,2),clamp(i),opt(i>1,i),opt(i),set(i),twice(i),off(i),local(3),clamp(inc(i),twice(-1),set(1))].map(String).join()+";";base++}return s}
+        P(main(),base);P(pick(0),pick(1),pick(0,inc(1)),inc("a"),inc(1,2,3),inc(),t(()=>inc(1n)),t(()=>inc(Symbol())));
+        P(t(()=>prop(null)),t(()=>chain({})),chain({p:{p:7}}),t(()=>chain()));
+        P(t(()=>late(1)));const late=x=>x+1;P(late(1),off(put(3)),put(off(1))+base);
+        // each round of the loop has its own variables and functions
+        const fs=[];for(let i=0;i<3;i++){const get=()=>i,more=()=>get()+i;i+=0;fs.push(more,()=>more()+get())}P(fs.map(f=>f()));
+        // functions that call each other, and the order of arguments
+        const log=[];const note=x=>{log.push(x);return x};function even(n){return n===0?true:odd(n-1)}function odd(n){return n===0?false:even(n-1)}
+        P(even(10),odd(7),even(7),clamp(note(5),note(1),note(3)),log);
+        // the trace of an error names them
+        function fail(o){return o.x.y}function outer(o){const r=fail(o);return r}
+        const names=e=>[e.name,/fail/.test(e.stack),/outer/.test(e.stack)];
+        try{outer({})}catch(e){P(names(e))}
+        // and a caught error leaves none of them behind
+        let caught=0;for(let i=0;i<3000;i++){try{fail({})}catch(e){caught++}try{outer({})}catch{caught++}}
+        function*steps(){for(let i=0;i<3000;i++){try{fail({})}catch(e){yield 1}}}for(const s of steps())caught+=s;
+        const deep=n=>n?deep(n-1)+1:0;P(caught,deep(500));try{null.x}catch(e){P(/fail|outer/.test(e.stack))}
+        """,
+        True,
+    ),
+    (
+        "views_and_characters",
+        r"""
+        const P=(...a)=>print(a.map(x=>typeof x==="object"&&x?JSON.stringify(x):Object.is(x,-0)?"-0":String(x)).join(" "));
+        const kinds=[Int8Array,Uint8Array,Uint8ClampedArray,Int16Array,Uint16Array,Int32Array,Uint32Array,Float32Array,Float64Array];
+        const values=[0,-0,1,-1,127,128,255,256,-129,32768,65535,65536,2147483648,-2147483649,4294967295,1e10,.5,-1.5,NaN,Infinity,-Infinity,"7",null,undefined];
+        function fill(a){for(let i=0;i<a.length;i++)a[i]=values[i];return a}
+        function read(a){let s="";for(let i=-1;i<=a.length;i++){const v=a[i];s+=(Object.is(v,-0)?"-0":v)+","}return s+a[.5]+a["1"]+a[-0]}
+        for(const K of kinds){P(K.name,read(fill(new K(values.length))));P(read(new K(Uint8Array.from({length:32},(_,i)=>i).buffer,8,2)))}
+        for(const K of [BigInt64Array,BigUint64Array]){const a=new K(3);a[0]=-1n;a[2]=5n;P(read(a))}
+        // a view reads foreign bits of a NaN as a number like any other
+        const bits=new Uint32Array([1,0xfff90000,0,0xffffffff]),floats=new Float64Array(bits.buffer);P(read(floats),typeof floats[0],floats[1]+1);
+        // lengths that something changes
+        const len=a=>{let r;for(let i=0;i<3;i++)r=a.length;return r};
+        const own=new Uint8Array(4);P(len(own));Object.defineProperty(own,"length",{value:"own"});P(len(own));
+        class Sub extends Uint16Array{get length(){return super.length*10}}P(len(new Sub(3)),len(new (class extends Uint16Array{})(3)));
+        const other=Object.setPrototypeOf(new Uint8Array(5),Array.prototype);P(len(other));P(len(Object.setPrototypeOf(new Uint8Array(5),null)));
+        const grow=new ArrayBuffer(4,{maxByteLength:16}),g=new Uint8Array(grow);P(len(g));grow.resize(9);P(len(g),g[8],g[9]);
+        const gone=new Uint8Array(6);gone.buffer.transfer();P(len(gone),gone[0]);
+        P(len(new Uint8Array(0)),len(Uint8Array.prototype.subarray.call(new Uint8Array(9),2,5)));
+        const text="a\u00e9\ud83d\ude00z",ascii="hello";function chars(s){let r=[];for(let i=-1;i<=s.length;i++)r.push(s[i]===undefined?"u":s[i].length+s[i]);return r.join()}
+        P(chars(ascii),chars("x"+text).length,chars(ascii+ascii),ascii["1"],ascii[1.5],ascii[-0],ascii["length"],ascii[4294967296]);
+        function tokens(s){let n=0;for(let i=0;i<s.length;i++)switch(s[i]){case"l":n+=10;break;case"o":n+=100;break;default:if(s[i]>="h")n++}return n}P(tokens(ascii.repeat(3)+text));
+        // updates of a field that is there, comes up, is fixed or belongs to a setter
+        function bump(o){o.n++;o.n+=2;return o.n}const list=[{n:1},{a:1,n:1},{n:1,a:1},Object.freeze({n:1}),{get n(){return 5},set n(v){this.v=v}},{},Object.create({n:3}),[],new (class{n=4})];
+        for(let r=0;r<3;r++)P(list.map(o=>t(()=>bump(o))));P(list);
+        function t(f){try{return f()}catch(e){return e.name}}
+        Object.defineProperty(Object.getPrototypeOf(Uint8Array.prototype),"length",{get(){return 77}});P(len(new Uint8Array(3)),len(new Float64Array(2)));
+        """,
+        True,
+    ),
+    (
+        "call_through_call",
+        r"""
+        const P=(...a)=>print(a.map(x=>typeof x==="object"&&x?JSON.stringify(x):String(x)).join(" "));
+        function f(a,b){return [this===undefined?"u":typeof this,a,b,arguments.length].join()}
+        const t=f=>{try{return f()}catch(e){return e.name}};
+        class A{constructor(x){this.x=x}get(n){return this.x+n}static s(){return new this(3).x}}class B extends A{get(n){return super.get.call(this,n)*2}}
+        for(let i=0;i<3;i++)P(f.call(),f.call(1),f.call({},2,3),f.call(null,1,2,3),f.call.call(f,5,6),f.call.call.call(f,7,8,9),new B(4).get(1),A.prototype.get.call({x:"q"},1),A.s.call(B));
+        P(t(()=>f.call.call(1)),t(()=>A.call({})),t(()=>Function.prototype.call.call()),Object.prototype.hasOwnProperty.call({a:1},"a"),Array.prototype.slice.call("abc",1),Math.max.call(0,1,5,3));
+        const b=f.bind(1,2);P(b.call(9,3),new Proxy(f,{apply(g,th,a){return "p"+a.length+th}}).call(4,5,6),[3,1,2].map(Number.prototype.toFixed.call,Number.prototype.toFixed));
+        function*g(n){yield this.v;yield n}P([...g.call({v:1},2)]);
+        """.replace(",[3,1,2].map(Number.prototype.toFixed.call,Number.prototype.toFixed)",""),
+        True,
+    ),
+    (
+        "long_texts_and_weak_references",
+        r"""
+        const keys=[],wm=new WeakMap,ws=new WeakSet,refs=[];let html="";
+        for(let i=0;i<300;i++){const k={i};keys.push(k);wm.set(k,{text:"t".repeat(600+i),n:[i]});ws.add(k);refs.push(new WeakRef(k))}
+        const reg=new FinalizationRegistry(()=>{});for(const k of keys)reg.register(k,"gone"+k.i,k);
+        const buffers=[];for(let r=0;r<40;r++){for(let i=0;i<300;i++){html+="<li>"+i+"</li>";if(i%50===0)buffers.push(new Uint8Array(700).fill(r))}if(r%8===7)html=html.slice(-5000)}
+        let ok=0;for(const k of keys){const v=wm.get(k);if(v.text.length===600+k.i&&v.n[0]===k.i&&ws.has(k)&&refs[k.i].deref()===k)ok++}
+        print(ok,html.length,html.slice(-20),buffers.length,buffers.every((b,i)=>b[699]===(i/6|0)));
+        """,
+        True,
+    ),
+    (
+        # a function that cannot run next to one that is called by its name
+        "const_functions_beside_conflicts",
+        r"""
+        const one=(arguments,p=eval("var arguments=1"))=>{};const two=(a,b=eval("var c=1"))=>[a,b];
+        let seen;try{one();seen="ran"}catch(e){seen=e.name}print(seen,two(3).length);
+        """,
+        False,
+    ),
+    (
+        # wtime before v0.18.62 stopped after 262,144 of them
+        "many_caught_errors",
+        r"""
+        function half(i){if(i&1)throw i;return i}let s=0;
+        for(let i=0;i<600000;i++){try{s+=half(i)}catch(e){s-=e}}print(s);
+        """,
+        True,
+    ),
+    (
         "arguments_passed_on",
         r"""
         const P=(...a)=>{print(a.map(x=>typeof x==="object"&&x?JSON.stringify(x):String(x)).join(" "))};

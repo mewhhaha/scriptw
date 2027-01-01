@@ -757,6 +757,7 @@ fn gc_pin_region(b: u8[>..]&, rt: const RtPlan&, scratch: i64, entry: i64) {
 
 // A block of this size gets its index entries at once.
 const GC_WIDE_BLOCK: i64 = 4096;
+const GC_WIDE_TEXT: i64 = 512;
 
 fn gc_index(b: u8[>..]&, rt: const RtPlan&) {
     w_global_get(b, rt.g_heap_ptr); w_local_tee(b, 3); w_global_set(b, rt.g_gc_end);
@@ -902,6 +903,12 @@ fn gc_ephemerons(b: u8[>..]&, rt: const RtPlan&, compact: bool) {
         } else { w_local_get(b, 0); w_i32_load(b, 40); }
         w_local_set(b, 0); w_br(b, 0);
     w_end(b); w_end(b);
+}
+
+// Whether the block at local 0, of the kind in local 3, is this weak object.
+fn gc_is_weak(b: u8[>..]&, object: i64) {
+    w_local_get(b, 3); w_i32_const(b, GC_WEAK); w_i32_eq(b);
+    w_local_get(b, 0); w_i32_load(b, 8); w_i32_const(b, object); w_i32_eq(b); w_i32_and(b);
 }
 
 // Loop checkpoints keep weak edges strong until the end of the job.
@@ -1089,12 +1096,32 @@ fn gc_trace(b: u8[>..]&, wm: const WasmModule&, rt: const RtPlan&) {
     if rt.g_gc_base >= 0 {
         // Old objects are roots for a minor collection. Scan their words
         // in address order, following only edges into the young suffix.
-        w_i32_const(b, rt.heap_start); w_local_set(b, 2);
-        gc_base(b, rt); w_local_set(b, 1);
-        // Most words of old objects are numbers or lead to other old
-        // objects. Skip 32 bytes at a time while nothing is young.
-        gc_scan_sparse(b, rt);
-        gc_scan_words(b, rt);
+        w_i32_const(b, rt.heap_start); w_local_tee(b, 0); w_local_set(b, 2);
+        w_loop(b, WT_VOID);
+            gc_base(b, rt); w_local_set(b, 1);
+            // Leave out texts: find the next one, up to which to scan.
+            w_global_get(b, rt.g_gc_texts);
+            w_if(b, WT_VOID);
+                w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                    w_local_get(b, 0); w_local_get(b, 1); w_i32_ge_u(b); w_br_if(b, 1);
+                    w_local_get(b, 0); w_i32_load(b, 0); w_local_tee(b, 3); w_i32_const(b, 7); w_i32_and(b);
+                    w_i32_const(b, GC_TEXT); w_i32_eq(b);
+                    w_if(b, WT_VOID); w_local_get(b, 0); w_local_set(b, 1); w_br(b, 2); w_end(b);
+                    w_local_get(b, 0); w_local_get(b, 3); w_i32_const(b, -8); w_i32_and(b); w_i32_add(b); w_local_set(b, 0);
+                    w_br(b, 0);
+                w_end(b); w_end(b);
+            w_end(b);
+            // Most words of old objects are numbers or lead to other old
+            // objects. Skip 32 bytes at a time while nothing is young.
+            gc_scan_sparse(b, rt);
+            gc_scan_words(b, rt);
+            w_local_get(b, 1); gc_base(b, rt); w_i32_lt_u(b);
+            w_if(b, WT_VOID);
+                w_local_get(b, 0); w_local_get(b, 0); w_i32_load(b, 0); w_i32_const(b, -8); w_i32_and(b); w_i32_add(b);
+                w_local_tee(b, 0); w_local_set(b, 2);
+                w_local_get(b, 0); gc_base(b, rt); w_i32_lt_u(b); w_br_if(b, 1);
+            w_end(b);
+        w_end(b);
     }
     if rt.tmp_arena > 0 {
         // Any live scratch-arena frames can hold GC-heap string/shape pointers.
@@ -1110,6 +1137,7 @@ fn gc_trace(b: u8[>..]&, wm: const WasmModule&, rt: const RtPlan&) {
         w_local_get(b, 1); w_local_get(b, 5); w_i32_gt_u(b);
         w_if(b, WT_VOID); w_local_get(b, 1); w_local_set(b, 5); w_end(b);
         gc_pin_region(b, rt, 2, 3);
+        w_local_get(b, 0); w_i32_load(b, 0); w_i32_const(b, 7); w_i32_and(b); w_i32_const(b, GC_TEXT); w_i32_eq(b); w_br_if(b, 0);
         gc_trace_kind(b, rt);
         w_local_get(b, 3); w_i32_const(b, GC_WEAK_TABLE); w_i32_eq(b); w_br_if(b, 0);
         w_local_get(b, 3);
@@ -1119,15 +1147,15 @@ fn gc_trace(b: u8[>..]&, wm: const WasmModule&, rt: const RtPlan&) {
                 w_local_get(b, 0); w_local_get(b, 8); w_i32_store(b, 48);
                 gc_add(b, 0, 8); w_local_set(b, 8);
             w_else(b);
-                // GC_WEAK, GC_CELL and GC_REGISTRY are contiguous. Keep
-                // this flag across all rounds of ephemeron processing.
+                // GC_WEAK and GC_CELL are contiguous. Keep this flag
+                // across all rounds of ephemeron processing.
                 w_local_get(b, 3); w_i32_const(b, GC_WEAK); w_i32_sub(b);
-                w_i32_const(b, GC_REGISTRY - GC_WEAK); w_i32_le_u(b);
+                w_i32_const(b, GC_CELL - GC_WEAK); w_i32_le_u(b);
                 w_if(b, WT_VOID); w_i32_const(b, 1); w_local_set(b, GC_HAS_WEAK_SLOTS); w_end(b);
             w_end(b);
         w_end(b);
         gc_add(b, 0, 8); w_local_set(b, 2);
-        w_local_get(b, 3); w_i32_const(b, GC_WEAK); w_i32_eq(b);
+        gc_is_weak(b, OK_WEAK_REF);
         w_local_get(b, 3); w_i32_const(b, GC_CELL); w_i32_eq(b); w_i32_or(b);
         w_if(b, WT_VOID);
             w_block(b, WT_VOID); w_loop(b, WT_VOID);
@@ -1177,11 +1205,11 @@ fn gc_process_weak(b: u8[>..]&, rt: const RtPlan&) {
         w_i32_and(b); w_if(b, WT_VOID);
             w_local_get(b, 1); w_local_set(b, 5);
             gc_trace_kind(b, rt);
-            w_local_get(b, 3); w_i32_const(b, GC_WEAK); w_i32_eq(b);
+            gc_is_weak(b, OK_WEAK_REF);
             w_if(b, WT_VOID); gc_clear_slot(b, 40); w_end(b);
             w_local_get(b, 3); w_i32_const(b, GC_CELL); w_i32_eq(b);
             w_if(b, WT_VOID); gc_clear_slot(b, 16); gc_clear_slot(b, 32); w_end(b);
-            w_local_get(b, 3); w_i32_const(b, GC_REGISTRY); w_i32_eq(b);
+            gc_is_weak(b, OK_REGISTRY);
             w_if(b, WT_VOID);
                 w_local_get(b, 0); w_local_get(b, 6); w_i32_store(b, 48);
                 gc_add(b, 0, 8); w_local_set(b, 6);
@@ -1401,6 +1429,14 @@ fn emit_gc_cleanup(wm: WasmModule&, rt: const RtPlan&) {
 
 fn emit_gc(wm: WasmModule&, rt: const RtPlan&) {
     emit_gc_alloc(wm, rt);
+    // Short blocks are not worth a second write of their header.
+    var text: u8[>..] = [];
+    w_local_get(text, 0); w_i32_const(text, GC_WIDE_TEXT); w_i32_lt_u(text);
+    w_if(text, WT_VOID); w_local_get(text, 0); w_return_call(text, rt.fn_alloc); w_end(text);
+    w_local_get(text, 0); w_call(text, rt.fn_alloc); w_local_set(text, 0);
+    w_i32_const(text, 1); w_global_set(text, rt.g_gc_texts);
+    w_gc_kind(text, 0, GC_TEXT); w_local_get(text, 0);
+    wm_set_func_body(wm, rt.fn_alloc_text, 0, 0, 0, text[..]);
     emit_gc_mark(wm, rt);
     if rt.fn_gc_cleanup >= 0 { emit_gc_cleanup(wm, rt); }
     var b: u8[>..] = [];

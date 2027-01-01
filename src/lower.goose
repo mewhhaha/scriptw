@@ -3744,6 +3744,17 @@ fn lower_program(m: Model&, a: const Ast&, r: const Res&, ir: IrModule&, split: 
         }
     }
 
+    for d in a.var_decls {
+        if d.init < 0 || a.pats[d.pat].kind != PAT_IDENT || a.exprs[d.init].kind != EXPR_FUNC { continue; }
+        let bid = r.pat_binding[d.pat];
+        if bid < 0 { continue; }
+        let b = r.bindings[bid];
+        if b.kind != BK_CONST || b.is_global || b.script_lexical || b.eval_decl { continue; }
+        ir.declarations.push(IrDeclaration {
+            binding: bid, owner: b.func_id, slot: b.slot, target: a.exprs[d.init].a + 1, captured: b.captured, fixed: true,
+        });
+    }
+
     // A named function passed to another named function supplies a hint
     // for direct calls through that parameter. The runtime still tests the
     // actual callee and loads its own environment on every call.

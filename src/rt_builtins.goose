@@ -1549,6 +1549,15 @@ fn emit_rt_init_realm(wm: WasmModule&, rt: RtPlan&, m: Model&) {
                     w_end(b);
                 }
             }
+            if rt.g_tarr_first >= 0 {
+                for k in TAK_COUNT {
+                    w_global_get(b, rt.g_tarr_first + k); w_local_tee(b, 1);
+                    w_if(b, WT_VOID);
+                        w_local_get(b, 1); w_local_get(b, 1); w_i32_load(b, 20);
+                        w_i32_const(b, OF_INTRINSIC | OF_VIEW_PROTO); w_i32_or(b); w_i32_store(b, 20);
+                    w_end(b);
+                }
+            }
             // Mark every initial global property entry and any object/fn value it holds
             // (excluding globalThis itself so adding user globals keeps g_intrinsic_dirty == 0).
             w_global_get(b, rt.g_global_obj); w_i32_load(b, 8); w_local_set(b, 1);
@@ -2328,7 +2337,7 @@ fn w_finalization_registry(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&)
         w_if(b, WT_VOID); w_type_error(b, wm, rt, m, "Cleanup must be callable"); w_end(b);
         w_builtin_proto(b, wm, rt, m, rt.g_registry_proto); w_call(b, rt.fn_new_obj);
         w_local_tee(b, 19); w_i32_wrap_i64(b); w_local_tee(b, 9); w_i32_const(b, OK_REGISTRY); w_i32_store(b, 0);
-        w_weak_slot(b, rt, 9, GC_REGISTRY);
+        w_weak_slot(b, rt, 9, GC_WEAK);
         w_local_get(b, 9); w_local_get(b, 15); w_i64_store(b, 32);
         w_local_get(b, 19); w_return(b);
     w_end(b);
@@ -2684,7 +2693,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&, explain: bool) 
         plan.routes.resize(BI_MODULE_TAG + 1, 0);
     } else {
         // Keep the compact runtime's five tail targets and inline the
-        // three common range checks in its first body.
+        // four common range checks in its first body.
         plan.compact.push(rt.fn_call_builtin);
         for _ in 5 { plan.compact.push(wm_reserve_func(wm, rt.ty_builtin)); }
         rx_between(b, 0, BI_ARR_CTOR, BI_ARR_TO_STRING);
@@ -2693,6 +2702,12 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&, explain: bool) 
         w_if(b, WT_VOID); w_builtin_tail(b, plan.compact[3]); w_end(b);
         rx_between(b, 0, BI_JSON_STRINGIFY, BI_JSON_IS_RAW);
         w_if(b, WT_VOID); w_builtin_tail(b, plan.compact[4]); w_end(b);
+        if rt.generators {
+            rx_between(b, 0, BI_ASYNC_GEN_NEXT, BI_ASYNC_START);
+            w_if(b, WT_VOID); w_builtin_tail(b, plan.compact[2]); w_end(b);
+            rx_between(b, 0, BI_GEN_NEXT, BI_GEN_THROW);
+            w_if(b, WT_VOID); w_builtin_tail(b, plan.compact[2]); w_end(b);
+        }
     }
     builtin_group(b, wm, rt, plan, "globals");
     if rt.utf8 { emit_utf8_methods(b, wm, rt, m); }
@@ -4985,7 +5000,7 @@ fn emit_rt_call_builtin(wm: WasmModule&, rt: RtPlan&, m: Model&, explain: bool) 
                     w_local_tee(b, 6); w_if(b, WT_VOID);
                         w_local_get(b, 5); w_i32_load(b, rt.function_sources + 4); w_local_set(b, 5);
                         if rt.passive_sources {
-                            w_local_get(b, 5); w_i32_const(b, 8); w_i32_add(b); w_call(b, rt.fn_alloc); w_local_tee(b, 9);
+                            w_local_get(b, 5); w_i32_const(b, 8); w_i32_add(b); w_call(b, rt.fn_alloc_text); w_local_tee(b, 9);
                             w_local_get(b, 5); w_i32_store(b, 0);
                             w_local_get(b, 9); w_i32_const(b, 8); w_i32_add(b);
                             w_local_get(b, 6); w_i32_const(b, 1); w_i32_sub(b); w_local_get(b, 5); w_memory_init(b);
