@@ -3461,6 +3461,8 @@ fn emit_cached_get(wm: WasmModule&, rt: const RtPlan&) {
     var b: u8[>..] = [];
     // 0 receiver, 1 non-index name other than length, 2 cache address,
     // 3 property owner, 4 slot number, 5 candidate entry.
+    let fast = rt.fn_shape_append >= 0;
+    if fast { w_read_cache(b, rt, 3, 4, 5, 6, READ_GET); }
     w_block(b, WT_VOID);
         w_has_tag_local(b, 0, TAG_OBJ);
         w_if(b, WT_VOID);
@@ -3545,15 +3547,22 @@ fn emit_cached_get(wm: WasmModule&, rt: const RtPlan&) {
         w_i32_const(b, PROP_ENTRY_SIZE); w_i32_div_u(b); w_i32_store(b, 0);
         w_local_get(b, 5); w_i64_load(b, 8); w_return(b);
     w_end(b);
-    w_local_get(b, 0); w_local_get(b, 1); w_call(b, rt.fn_prop_get);
-    wm_set_func_body(wm, rt.fn_cached_get, 3, 0, 0, b[..]);
+    w_local_get(b, 0); w_local_get(b, 1); w_return_call(b, rt.fn_prop_get);
+    wm_set_func_body(wm, rt.fn_cached_get, 3, if fast { 1 } else { 0 }, 0, b[..]);
 
+    if rt.fn_named_get >= 0 {
+        // params: 0=receiver, 1=static name; locals as in w_read_cache
+        b.clear();
+        w_read_cache(b, rt, 2, 3, 4, 5, READ_GET);
+        w_local_get(b, 0); w_local_get(b, 1); w_return_call(b, rt.fn_prop_get);
+        wm_set_func_body(wm, rt.fn_named_get, 3, 1, 0, b[..]);
+    }
     if rt.fn_ic_get >= 0 {
         // Monomorphic inline cache miss handler. Populates +0 (expected flags|shape)
         // and +8 (value byte offset) for exact OF_RECORD hits, else falls back to +12.
         b.clear();
         // params: 0=recv(i64), 1=key(i64), 2=ic_addr(i32); locals i32: 3=ptr, 4=val_addr, 5=shape
-        if rt.fn_record_slot >= 0 {
+        if fast { w_read_cache(b, rt, 3, 4, 5, 6, READ_INLINE); } else if rt.fn_record_slot >= 0 {
             w_has_tag_local(b, 0, TAG_OBJ);
             w_if(b, WT_VOID);
                 w_local_get(b, 0); w_i32_wrap_i64(b); w_local_tee(b, 3);
@@ -3577,7 +3586,7 @@ fn emit_cached_get(wm: WasmModule&, rt: const RtPlan&) {
         }
         w_local_get(b, 0); w_local_get(b, 1); w_local_get(b, 2); w_i32_const(b, 12); w_i32_add(b);
         w_return_call(b, rt.fn_cached_get);
-        wm_set_func_body(wm, rt.fn_ic_get, 3, 0, 0, b[..]);
+        wm_set_func_body(wm, rt.fn_ic_get, 3, if fast { 1 } else { 0 }, 0, b[..]);
     }
 }
 
@@ -4916,6 +4925,10 @@ fn emit_rt_in(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         w_i32_const(b, 1); w_push_static_str(b, wm, rt, m, "Cannot use 'in' operator to search in non-object");
         w_call(b, rt.fn_throw_err);
     w_end(b);
+    if rt.fn_has_cached >= 0 {
+        w_local_get(b, 1); w_local_get(b, 0); w_call(b, rt.fn_has_cached); w_local_tee(b, 5); w_i64_const(b, JS_UNDEF); w_i64_ne(b);
+        w_if(b, WT_VOID); w_local_get(b, 5); w_return(b); w_end(b);
+    }
     w_object_key(b, rt, 0);
     w_private_key(b, 0);
     w_if(b, WT_VOID);
@@ -5195,6 +5208,60 @@ fn w_intrinsic_guard(b: u8[>..]&, rt: const RtPlan&, callee: i64, ptr: i64, buil
     w_local_get(b, ptr); w_i32_load(b, 52); w_global_get(b, rt.g_realm); w_i32_ne(b); w_br_if(b, 0);
 }
 
+// What a call has to know about a builtin before it can go straight to its
+// body. fn_call treats some of them itself (a shortcut, or a callback that
+// takes its record in place of `this`), and the call adapters have inline
+// bodies for some, depending on the number of arguments. A new special case
+// in either place needs an entry here.
+const BIC_CALL: u8 = 1;
+const BIC_ARGS: u8 = 2; // shifted by the number of arguments, at most 2
+const BIC_COUNT: i64 = BI_SHADOW_WRAP + 32;
+// Functions of the host come after all others. They share the entries of low
+// numbers, which costs some of them a detour through fn_call and nothing else.
+const BIC_MASK: i64 = BI_HOST - 1;
+
+fn w_builtin_class(b: u8[>..]&, rt: const RtPlan&, bi: i64) {
+    w_local_get(b, bi); w_i32_const(b, BIC_MASK); w_i32_and(b); w_i32_load8_u(b, rt.bi_class);
+}
+
+fn bic_mark(out: u8[>..]&, first: i64, last: i64, bit: u8) {
+    for i in last - first + 1 { out[first + i] = out[first + i] | bit; }
+}
+
+fn builtin_classes(out: u8[>..]&) {
+    out.resize(BIC_COUNT, 0);
+    let call: i64[17] = [BI_STR_INDEX_OF, BI_STR_STARTS_WITH, BI_STR_ENDS_WITH, BI_STR_SLICE, BI_DECODE_URI_COMP, BI_MAP_GET,
+        BI_ARR_PUSH, BI_FN_CALL, BI_TARR_LENGTH, BI_TARR_BYTES, BI_SHADOW_WRAP, BI_SHADOW_EXPORT, BI_DTF_BOUND, BI_NF_BOUND,
+        BI_COLLATOR_BOUND, BI_MODULE_JOB, BI_MODULE_JOB + 1];
+    for bi in call { bic_mark(out, bi, bi, BIC_CALL); }
+    bic_mark(out, BI_PROMISE_RESOLVE_CB, BI_PROMISE_RESOLVE_CB + 1, BIC_CALL);
+    bic_mark(out, BI_CAPABILITY_EXECUTOR, BI_FINALLY_THROW, BIC_CALL);
+    bic_mark(out, BI_ADD_INITIALIZER, BI_ACCESS_SET, BIC_CALL);
+    bic_mark(out, BI_FROM_NEXT, BI_FROM_CLOSED, BIC_CALL);
+    bic_mark(out, BI_DISPOSE_RESUME, BI_DISPOSE_RESUME + 1, BIC_CALL);
+    let none: i64[2] = [BI_STR_TRIM, BI_STR_TO_LOWER];
+    for bi in none { bic_mark(out, bi, bi, BIC_ARGS); }
+    let one: i64[11] = [BI_STR_CTOR, BI_STR_INDEX_OF, BI_STR_SLICE, BI_STR_STARTS_WITH, BI_STR_ENDS_WITH, BI_DECODE_URI_COMP,
+        BI_ARR_IS_ARRAY, BI_NUM_CTOR, BI_MATH_FLOOR, BI_MATH_ABS, BI_MAP_GET];
+    for bi in one { bic_mark(out, bi, bi, BIC_ARGS << 1); }
+    bic_mark(out, BI_JSON_PARSE, BI_JSON_PARSE, BIC_ARGS << 1);
+    bic_mark(out, BI_NUM_IS_NAN, BI_NUM_IS_INTEGER, BIC_ARGS << 1);
+    let two: i64[4] = [BI_OBJ_HAS_OWN, BI_STR_SLICE, BI_MATH_MIN, BI_MATH_MAX];
+    for bi in two { bic_mark(out, bi, bi, BIC_ARGS << 2); }
+}
+
+// Leave the block unless `callee` is a function of this realm that is neither
+// a proxy nor bound. Its record is then at `ptr`.
+fn w_plain_callee(b: u8[>..]&, rt: const RtPlan&, callee: i64, ptr: i64) {
+    w_has_tag_local(b, callee, TAG_FN); w_i32_eqz(b); w_br_if(b, 0);
+    w_local_get(b, callee); w_i32_wrap_i64(b); w_local_tee(b, ptr);
+    w_i32_load(b, 0); w_i32_const(b, OK_FN); w_i32_ne(b); w_br_if(b, 0);
+    w_local_get(b, ptr); w_i32_load(b, 20); w_i32_const(b, OF_BOUND); w_i32_and(b); w_br_if(b, 0);
+    if rt.g_realm >= 0 {
+        w_local_get(b, ptr); w_i32_load(b, 52); w_global_get(b, rt.g_realm); w_i32_ne(b); w_br_if(b, 0);
+    }
+}
+
 // rt_call(callee: i64, this_val: i64, argv: i32, argc: i32, new_target: i64) -> i64
 fn emit_rt_call(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     var b: u8[>..] = [];
@@ -5214,7 +5281,8 @@ fn emit_rt_call(wm: WasmModule&, rt: RtPlan&, m: Model&) {
         // An accessor can retain the array before the argument exists.
         if rt.fn_batch_publish >= 0 { w_local_get(b, 0); w_call(b, rt.fn_batch_publish); }
         w_cancel_batch(b, rt);
-        w_local_get(b, 0); w_push_static_str(b, wm, rt, m, "push"); w_call(b, rt.fn_prop_get);
+        w_local_get(b, 0); w_push_static_str(b, wm, rt, m, "push");
+        w_return_call(b, if rt.fn_named_get >= 0 { rt.fn_named_get } else { rt.fn_prop_get });
         wm_set_func_body(wm, rt.fn_get_push, 1, 0, 0, b[..]);
         b.clear();
     }
@@ -5483,7 +5551,31 @@ fn emit_rt_call(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_local_get(b, 5); w_i32_load(b, 20); w_i32_const(b, OF_GENERATOR); w_i32_and(b); w_select(b);
     w_local_get(b, 5); w_i32_load(b, 24); // table_idx
     w_return_call_indirect(b, rt.ty_js_fn, 0);
-    wm_set_func_body(wm, rt.fn_call, 7, 2, 0, b[..]);
+    wm_set_func_body(wm, if rt.fn_call_slow >= 0 { rt.fn_call_slow } else { rt.fn_call }, 7, 2, 0, b[..]);
+    if rt.fn_call_slow >= 0 {
+        // Ordinary functions of this realm need none of the checks above.
+        b.clear();
+        w_block(b, WT_VOID);
+            if rt.g_catch_silent >= 0 { w_global_get(b, rt.g_catch_silent); w_br_if(b, 0); }
+            w_plain_callee(b, rt, 0, 5);
+            w_local_get(b, 5); w_i32_load(b, 36); w_local_set(b, 6);
+            w_builtin_class(b, rt, 6); w_i32_const(b, BIC_CALL); w_i32_and(b); w_br_if(b, 0);
+            w_local_get(b, 6); w_i32_eqz(b);
+            w_if(b, WT_VOID);
+                w_record_call(b, rt, 5, 7, -1, 0);
+                w_local_get(b, 5); w_i32_load(b, 28);
+                for i in 3 { w_local_get(b, i + 1); }
+                w_local_get(b, 0); w_local_get(b, 4);
+                w_local_get(b, 5); w_i32_load(b, 20); w_i32_const(b, OF_GENERATOR); w_i32_and(b); w_select(b);
+                w_local_get(b, 5); w_i32_load(b, 24); w_return_call_indirect(b, rt.ty_js_fn, 0);
+            w_end(b);
+            w_local_get(b, 6); for i in 4 { w_local_get(b, i + 1); }
+            w_return_call(b, rt.fn_call_builtin);
+        w_end(b);
+        for i in 5 { w_local_get(b, i); }
+        w_return_call(b, rt.fn_call_slow);
+        wm_set_func_body(wm, rt.fn_call, 3, 0, 0, b[..]);
+    }
 }
 
 // rt_call_spread(callee: i64, this_val: i64, args_arr: i64, new_target: i64) -> i64

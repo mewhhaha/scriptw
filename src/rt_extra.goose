@@ -1417,8 +1417,13 @@ fn emit_json_prepare(wm: WasmModule&, rt: RtPlan&, m: Model&, tokens: i64) {
                 w_local_get(b, 3); w_local_get(b, 2); w_i32_load(b, 4); w_i32_const(b, 3);
                 w_i32_shl(b); w_i32_add(b); w_i64_load(b, RECORD_VALUE_OFFSET);
             w_else(b);
-                w_local_get(b, 0); w_local_get(b, 1); w_local_get(b, 2); w_i32_const(b, 4); w_i32_add(b);
-                w_call(b, rt.fn_cached_get);
+                // Only a static name of a plain object may enter the caches.
+                w_local_get(b, 3); w_i32_load(b, 0); w_i32_eqz(b);
+                w_local_get(b, 1); w_i32_wrap_i64(b); w_i32_const(b, rt.data_end); w_i32_lt_u(b); w_i32_and(b);
+                w_if(b, WT_I64);
+                    w_local_get(b, 0); w_local_get(b, 1); w_local_get(b, 2); w_i32_const(b, 4); w_i32_add(b);
+                    w_call(b, rt.fn_cached_get);
+                w_else(b); w_local_get(b, 0); w_local_get(b, 1); w_call(b, rt.fn_prop_get); w_end(b);
             w_end(b);
         w_else(b);
             w_local_get(b, 0); w_local_get(b, 1); w_call(b, rt.fn_prop_get);

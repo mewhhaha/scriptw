@@ -93,6 +93,11 @@ const GC_BIN_BYTES: i64 = GC_LARGE_BASE + 22 * (4 << GC_BIN_BITS);
 const PROP_CACHE_BITS: i64 = 8;
 const PROP_CACHE_SLOT: i64 = 24;
 const PROP_CACHE_BYTES: i64 = (1 << PROP_CACHE_BITS) * PROP_CACHE_SLOT;
+// Whole named reads: {layout i64 @0, prototype @8, name @12, epoch @16,
+// kind @20, result @24}. See w_read_cache.
+const READ_CACHE_BITS: i64 = 9;
+const READ_CACHE_SLOT: i64 = 32;
+const READ_CACHE_BYTES: i64 = (1 << READ_CACHE_BITS) * READ_CACHE_SLOT;
 const RX_CACHE_ENTRY: i64 = 12;  // source pointer, flags, compiled program
 const RX_CACHE_SLOTS: i64 = 64;
 const RX_CACHE_BYTES: i64 = RX_CACHE_SLOTS * RX_CACHE_ENTRY;
@@ -1088,6 +1093,7 @@ root struct RtPlan {
     gc_idx: i64 = 0,
     gc_live_pins: i64 = 0,
     prop_cache: i64 = 0,
+    read_cache: i64 = 0,
     rx_cache: i64 = 0,
     json_results: i64 = 0,
     json_keys: i64 = 0,
@@ -1109,6 +1115,7 @@ root struct RtPlan {
     fn_new_shaped: i64 = -1,
     fn_shape_append: i64 = -1,
     fn_chain_lookup: i64 = -1,
+    fn_has_cached: i64 = -1,
     fn_set_cached: i64 = -1,
     fn_set_miss: i64 = -1,
     fn_method_get: i64 = -1,
@@ -1239,6 +1246,8 @@ root struct RtPlan {
     g_primitive_base: i64 = -1,
     g_function_tag: i64 = -1,
     call_adapters: i64[>..] = [],
+    fn_call_slow: i64 = -1, // fn_call for everything but ordinary functions
+    bi_class: i64 = 0, // one byte per builtin, see builtin_classes
     frames_base: i64 = 0,
     fn_active_function: i64 = -1,
     trace_base: i64 = 0,
@@ -1321,6 +1330,7 @@ root struct RtPlan {
     fn_start: i64 = -1,
     fn_arg_window: i64 = -1,
     fn_alloc: i64 = -1,
+    fn_alloc_slow: i64 = -1, // fn_alloc once the current run is used up
     fn_write_bytes: i64 = -1,
     fn_write_stderr: i64 = -1,
     fn_box_f64: i64 = -1,
@@ -1467,6 +1477,7 @@ root struct RtPlan {
     fn_get_receiver: i64 = -1,
     fn_proxy_check: i64 = -1,
     fn_cached_get: i64 = -1,
+    fn_named_get: i64 = -1, // property read by static name without a site
     fn_ic_get: i64 = -1,
     fn_length_get: i64 = -1,
     fn_byte_length_get: i64 = -1,
@@ -1876,19 +1887,22 @@ fn w_gc_idx_const(b: u8[>..]&, rt: const RtPlan&, hdr: i64, size_const: i64, tmp
 // Zero stores when the block stays inside one 256-byte bucket. Preserves `hdr` and `size_loc`.
 fn w_gc_idx_range(b: u8[>..]&, rt: const RtPlan&, hdr: i64, size_loc: i64, tmp1: i64, tmp2: i64) {
     if rt.gc_idx == 0 { return; }
-    w_local_get(b, hdr); w_i32_const(b, 255); w_i32_add(b); w_i32_const(b, 8); w_i32_shr_u(b); w_local_tee(b, tmp1);
-    w_local_get(b, hdr); w_local_get(b, size_loc); w_i32_add(b); w_i32_const(b, 1); w_i32_sub(b);
-    w_i32_const(b, 8); w_i32_shr_u(b); w_local_tee(b, tmp2);
-    w_i32_le_u(b);
-    w_local_get(b, tmp1); w_i32_const(b, GC_IDX_BUCKETS); w_i32_lt_u(b); w_i32_and(b);
+    w_local_get(b, hdr); w_i32_const(b, 1); w_i32_sub(b); w_local_tee(b, tmp1);
+    w_local_get(b, tmp1); w_local_get(b, size_loc); w_i32_add(b); w_local_tee(b, tmp2);
+    w_i32_xor(b); w_i32_const(b, 255); w_i32_gt_u(b);
     w_if(b, WT_VOID);
-        w_i32_const(b, GC_IDX_BUCKETS - 1); w_local_get(b, tmp2);
-        w_local_get(b, tmp2); w_i32_const(b, GC_IDX_BUCKETS - 1); w_i32_gt_u(b); w_select(b); w_local_set(b, tmp2);
-        w_loop(b, WT_VOID);
-            w_local_get(b, tmp1); w_i32_const(b, 2); w_i32_shl(b);
-            w_local_get(b, hdr); w_i32_store(b, rt.gc_idx);
-            w_local_get(b, tmp1); w_i32_const(b, 1); w_i32_add(b); w_local_tee(b, tmp1);
-            w_local_get(b, tmp2); w_i32_le_u(b); w_br_if(b, 0);
+        w_local_get(b, tmp1); w_i32_const(b, 8); w_i32_shr_u(b); w_i32_const(b, 1); w_i32_add(b); w_local_tee(b, tmp1);
+        w_local_get(b, tmp2); w_i32_const(b, 8); w_i32_shr_u(b); w_local_set(b, tmp2);
+        w_i32_const(b, GC_IDX_BUCKETS); w_i32_lt_u(b);
+        w_if(b, WT_VOID);
+            w_i32_const(b, GC_IDX_BUCKETS - 1); w_local_get(b, tmp2);
+            w_local_get(b, tmp2); w_i32_const(b, GC_IDX_BUCKETS - 1); w_i32_gt_u(b); w_select(b); w_local_set(b, tmp2);
+            w_loop(b, WT_VOID);
+                w_local_get(b, tmp1); w_i32_const(b, 2); w_i32_shl(b);
+                w_local_get(b, hdr); w_i32_store(b, rt.gc_idx);
+                w_local_get(b, tmp1); w_i32_const(b, 1); w_i32_add(b); w_local_tee(b, tmp1);
+                w_local_get(b, tmp2); w_i32_le_u(b); w_br_if(b, 0);
+            w_end(b);
         w_end(b);
     w_end(b);
 }

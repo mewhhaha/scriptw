@@ -436,7 +436,44 @@ fn emit_gc_alloc(wm: WasmModule&, rt: const RtPlan&) {
     w_local_get(b, 2); w_local_get(b, 0); w_i64_extend_i32_u(b); w_i64_store(b, 0);
     w_gc_idx_range(b, rt, 2, 0, 4, 5);
     gc_add(b, 2, 8);
-    wm_set_func_body(wm, rt.fn_alloc, 5, 0, 0, b[..]);
+    if rt.fn_alloc_slow < 0 { wm_set_func_body(wm, rt.fn_alloc, 5, 0, 0, b[..]); return; }
+    wm_set_func_body(wm, rt.fn_alloc_slow, 5, 0, 0, b[..]);
+    b.clear();
+    // 0 size, 1 block, 2 tmp, 3 end. Small blocks come from the current run;
+    // empty ones and the rest take the long way.
+    w_local_get(b, 0); w_i32_const(b, 1); w_i32_sub(b); w_i32_const(b, GC_BIN_MAX - 16); w_i32_lt_u(b);
+    w_if(b, WT_VOID);
+        w_local_get(b, 0); w_i32_const(b, 15); w_i32_add(b); w_i32_const(b, -8); w_i32_and(b); w_local_set(b, 3);
+        w_global_get(b, rt.g_run_limit); w_global_get(b, rt.g_run_ptr); w_local_tee(b, 1); w_i32_sub(b);
+        w_local_get(b, 3); w_i32_ge_u(b);
+        w_if(b, WT_VOID);
+            w_local_get(b, 1); w_local_get(b, 3); w_i64_extend_i32_u(b); w_i64_store(b, 0);
+            w_local_get(b, 3); w_local_set(b, 0);
+            w_local_get(b, 1); w_local_get(b, 3); w_i32_add(b); w_local_tee(b, 3); w_global_set(b, rt.g_run_ptr);
+            w_gc_idx_range(b, rt, 1, 0, 2, 4);
+            w_local_get(b, 1); w_i32_const(b, 8); w_i32_add(b); w_local_set(b, 1);
+            w_global_get(b, rt.g_run_dirty);
+            w_if(b, WT_VOID);
+                w_local_get(b, 0); w_i32_const(b, 256); w_i32_gt_u(b);
+                w_if(b, WT_VOID);
+                    w_local_get(b, 1); w_i32_const(b, 0); w_local_get(b, 3); w_local_get(b, 1); w_i32_sub(b); w_memory_fill(b);
+                w_else(b);
+                    // 16 bytes at a time, and the last 8 of an odd size.
+                    w_local_get(b, 1); w_local_set(b, 2);
+                    w_local_get(b, 3); w_i32_const(b, 16); w_i32_sub(b); w_local_set(b, 4);
+                    w_block(b, WT_VOID); w_loop(b, WT_VOID);
+                        w_local_get(b, 2); w_local_get(b, 4); w_i32_gt_u(b); w_br_if(b, 1);
+                        w_local_get(b, 2); w_simd(b, 12); for i in 16 { b.push(0); } w_simd(b, 11); wb_u32(b, 3); wb_u32(b, 0);
+                        w_local_get(b, 2); w_i32_const(b, 16); w_i32_add(b); w_local_set(b, 2); w_br(b, 0);
+                    w_end(b); w_end(b);
+                    w_local_get(b, 3); w_i32_const(b, 8); w_i32_sub(b); w_i64_const(b, 0); w_i64_store(b, 0);
+                w_end(b);
+            w_end(b);
+            w_local_get(b, 1); w_return(b);
+        w_end(b);
+    w_end(b);
+    w_local_get(b, 0); w_return_call(b, rt.fn_alloc_slow);
+    wm_set_func_body(wm, rt.fn_alloc, 4, 0, 0, b[..]);
 }
 
 // Materialize the unused tail of the active nursery run as a valid GC_FREE block
@@ -889,17 +926,20 @@ fn gc_mark_candidate(b: u8[>..]&, rt: const RtPlan&) {
     w_if(b, WT_VOID); w_local_get(b, 4); w_call(b, rt.fn_gc_mark); w_end(b);
 }
 
+// Compare the four words at local 2 plus `offset` with the marked range.
+fn gc_in_range(b: u8[>..]&, offset: i64) {
+    w_local_get(b, 2); w_simd(b, 0); wb_u32(b, 3); wb_u32(b, offset); // v128.load
+    w_local_get(b, GC_MARK_BASE); w_simd(b, 17); // i32x4.splat
+    w_simd(b, 177); // i32x4.sub
+    w_local_get(b, GC_LIMIT); w_simd(b, 17);
+    w_simd(b, 58); // i32x4.lt_u
+}
+
 // Advance local 2 to the next 32 bytes with a word in the marked range.
 fn gc_skip_old(b: u8[>..]&) {
     w_block(b, WT_VOID); w_loop(b, WT_VOID);
         w_local_get(b, 2); w_i32_const(b, 32); w_i32_add(b); w_local_get(b, 1); w_i32_gt_u(b); w_br_if(b, 1);
-        for i in 2 {
-            w_local_get(b, 2); w_simd(b, 0); wb_u32(b, 3); wb_u32(b, i * 16); // v128.load
-            w_local_get(b, GC_MARK_BASE); w_simd(b, 17); // i32x4.splat
-            w_simd(b, 177); // i32x4.sub
-            w_local_get(b, GC_LIMIT); w_simd(b, 17);
-            w_simd(b, 58); // i32x4.lt_u
-        }
+        for i in 2 { gc_in_range(b, i * 16); }
         w_simd(b, 80); // v128.or
         w_simd(b, 83); // v128.any_true
         w_br_if(b, 1);
@@ -909,15 +949,10 @@ fn gc_skip_old(b: u8[>..]&) {
 
 // Mark from the 16 bytes at local 2.
 fn gc_scan_pair(b: u8[>..]&, rt: const RtPlan&) {
-    w_local_get(b, 2); w_i64_load(b, 0); w_local_tee(b, GC_WORD);
-    w_i32_wrap_i64(b); w_local_get(b, GC_MARK_BASE); w_i32_sub(b); w_local_get(b, GC_LIMIT); w_i32_lt_u(b);
-    w_local_get(b, GC_WORD); w_i64_const(b, 32); w_i64_shr_u(b); w_i32_wrap_i64(b);
-    w_local_get(b, GC_MARK_BASE); w_i32_sub(b); w_local_get(b, GC_LIMIT); w_i32_lt_u(b); w_i32_or(b);
-    w_local_get(b, 2); w_i64_load(b, 8); w_local_tee(b, GC_WORD2);
-    w_i32_wrap_i64(b); w_local_get(b, GC_MARK_BASE); w_i32_sub(b); w_local_get(b, GC_LIMIT); w_i32_lt_u(b); w_i32_or(b);
-    w_local_get(b, GC_WORD2); w_i64_const(b, 32); w_i64_shr_u(b); w_i32_wrap_i64(b);
-    w_local_get(b, GC_MARK_BASE); w_i32_sub(b); w_local_get(b, GC_LIMIT); w_i32_lt_u(b); w_i32_or(b);
+    gc_in_range(b, 0); w_simd(b, 83); // v128.any_true
     w_if(b, WT_VOID);
+        w_local_get(b, 2); w_i64_load(b, 0); w_local_set(b, GC_WORD);
+        w_local_get(b, 2); w_i64_load(b, 8); w_local_set(b, GC_WORD2);
         w_local_get(b, GC_WORD); w_i32_wrap_i64(b); gc_mark_candidate(b, rt);
         w_local_get(b, GC_WORD); w_i64_const(b, 32); w_i64_shr_u(b); w_i32_wrap_i64(b); gc_mark_candidate(b, rt);
         w_local_get(b, GC_WORD2); w_i32_wrap_i64(b); gc_mark_candidate(b, rt);
@@ -1391,6 +1426,7 @@ fn emit_gc(wm: WasmModule&, rt: const RtPlan&) {
     w_i32_const(b, 0); w_global_set(b, rt.g_rx_text); w_i32_const(b, 0); w_global_set(b, rt.g_rx_view);
     // Clear weak descriptor and JSON key pointers before any allocation can be recycled.
     w_i32_const(b, rt.prop_cache); w_i32_const(b, 0); w_i32_const(b, PROP_CACHE_BYTES); w_memory_fill(b);
+    w_i32_const(b, rt.read_cache); w_i32_const(b, 0); w_i32_const(b, READ_CACHE_BYTES); w_memory_fill(b);
     if rt.fn_json_string >= 0 {
         w_i32_const(b, rt.json_keys); w_i32_const(b, 0); w_i32_const(b, JSON_KEY_CACHE_BYTES); w_memory_fill(b);
     }
