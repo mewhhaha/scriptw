@@ -84,6 +84,8 @@ const GC_IDX_SPAN: i64 = 33554432;
 const GC_IDX_BUCKETS: i64 = GC_IDX_SPAN >> 8;
 const GC_PIN_BYTES: i64 = GC_IDX_SPAN >> 12;
 const TLAB_BYTES: i64 = 32768;
+// Cached blocks beyond this number make every later collection walk the heap.
+const GC_CACHED_MAX: i64 = 255;
 // Exact sizes through 1024 bytes, then 64 classes per binary magnitude.
 const GC_LARGE_BASE: i64 = GC_BIN_MAX / 2 + 4;
 const GC_BIN_BITS: i64 = 6;
@@ -1085,7 +1087,6 @@ root struct RtPlan {
     gc_bins: i64 = 0,
     gc_idx: i64 = 0,
     gc_live_pins: i64 = 0,
-    gc_large_pins: i64 = 0,
     prop_cache: i64 = 0,
     rx_cache: i64 = 0,
     json_results: i64 = 0,
@@ -1141,6 +1142,7 @@ root struct RtPlan {
     g_run_raw: i64 = -1,
     g_run_dirty: i64 = -1,
     g_gc_idx_dirty: i64 = -1,
+    gc_cached: i64 = 0,
     g_gc_fast_idx: i64 = -1,
     g_gc_trip: i64 = -1,
     g_gc_limit: i64 = -1,
@@ -1157,6 +1159,8 @@ root struct RtPlan {
     g_gc_base: i64 = -1,
     g_gc_minors: i64 = -1,
     g_gc_full: i64 = -1,
+    // Bytes in use after the last collection, for hosts that start one.
+    g_gc_live: i64 = -1,
     g_heap_ptr: i64 = -1,
     g_utf16_string: i64 = -1,
     g_utf16_bytes: i64 = -1,
@@ -1992,6 +1996,23 @@ fn w_gc_kind(b: u8[>..]&, ptr: i64, kind: i64) {
     w_i32_load(b, 0); w_i32_const(b, kind); w_i32_or(b); w_i32_store(b, 0);
 }
 
+// Cached blocks are never garbage and may hold anything, so the collector
+// keeps them without reading them. Remember where they are: a collection
+// that uses the allocation-time index does not walk the heap to find them.
+fn w_gc_cached(b: u8[>..]&, rt: const RtPlan&, ptr: i64) {
+    w_gc_kind(b, ptr, GC_CACHED);
+    if rt.gc_cached == 0 { return; }
+    w_i32_const(b, rt.gc_cached); w_i32_load(b, 0); w_i32_const(b, GC_CACHED_MAX); w_i32_lt_u(b);
+    w_if(b, WT_VOID);
+        w_i32_const(b, rt.gc_cached); w_i32_load(b, 0); w_i32_const(b, 2); w_i32_shl(b);
+        w_local_get(b, ptr); w_i32_const(b, 8); w_i32_sub(b); w_i32_store(b, rt.gc_cached + 4);
+        w_i32_const(b, rt.gc_cached);
+        w_i32_const(b, rt.gc_cached); w_i32_load(b, 0); w_i32_const(b, 1); w_i32_add(b); w_i32_store(b, 0);
+    w_else(b);
+        w_i32_const(b, 1); w_global_set(b, rt.g_gc_idx_dirty);
+    w_end(b);
+}
+
 // Tables that most instances never read stay in the passive segment. The
 // first use copies one into a cached heap block, so an idle instance and
 // its snapshot do not carry it. Returns the address of a static record:
@@ -2020,8 +2041,7 @@ fn emit_lazy_table(wm: WasmModule&, rt: const RtPlan&) {
     w_if(b, WT_VOID); w_local_get(b, 1); w_return(b); w_end(b);
     w_local_get(b, 0); w_i32_load(b, 8); w_call(b, rt.fn_alloc); w_local_tee(b, 1);
     w_local_get(b, 0); w_i32_load(b, 4); w_local_get(b, 0); w_i32_load(b, 8); w_memory_init(b);
-    w_gc_kind(b, 1, GC_CACHED);
-    if rt.g_gc_idx_dirty >= 0 { w_i32_const(b, 1); w_global_set(b, rt.g_gc_idx_dirty); }
+    w_gc_cached(b, rt, 1);
     w_local_get(b, 0); w_local_get(b, 1); w_i32_store(b, 0);
     w_local_get(b, 1);
     wm_set_func_body(wm, rt.fn_lazy_table, 1, 0, 0, b[..]);
