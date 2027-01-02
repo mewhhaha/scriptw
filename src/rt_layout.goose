@@ -1297,6 +1297,9 @@ root struct RtPlan {
     g_function_tag: i64 = -1,
     call_adapters: i64[>..] = [],
     fn_call_slow: i64 = -1, // fn_call for everything but ordinary functions
+    fn_is_builtin: i64 = -1, // (value, id) -> whether it is this builtin
+    fn_arg_append: i64 = -1, // (array, argv, count) -> array
+    fn_dense_apply: i64 = -1, // (function, receiver, array) -> result, or a hole if only the builtin can do it
     fn_tail_call: i64 = -1, // fn_call in tail position, leaves the caller's trace frame
     bi_class: i64 = 0, // one byte per builtin, see builtin_classes
     frames_base: i64 = 0,

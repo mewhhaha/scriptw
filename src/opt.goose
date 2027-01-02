@@ -263,11 +263,11 @@ fn opt_record_op_needs(m: const Model&, ir: IrModule&, op: IrOp) {
         ir.needs |= NEED_HEAP;
     } else if c == IR_NEW_OBJ || c == IR_RECORD_PAIR || c == IR_PROJECT_OBJ || c == IR_ELEM_GET || c == IR_ELEM_SET || c == IR_ELEM_DEL || c == IR_DEF_ELEM || c == IR_DEF_ACCESSOR || c == IR_OBJ_SPREAD || c == IR_SET_PROTO || c == IR_GET_PROTO || c == IR_ENUM_BEGIN || c == IR_ENUM_NEXT || c == IR_PROPERTY_KEY || c == IR_OBJ_REST || c == IR_IN || c == IR_INSTANCEOF {
         ir.needs |= NEED_OBJ | NEED_ARR | NEED_STR | NEED_HEAP | NEED_REALM | NEED_EXN;
-    } else if c == IR_TEMPLATE || c == IR_NEW_ARR || c == IR_LITERAL_ARRAY || c == IR_ARR_PUSH || c == IR_ARR_HOLE || c == IR_ARR_SPREAD || c == IR_ITER_TO_ARR || c == IR_GET_ITERATOR || c == IR_REQUIRE_OBJECT || c == IR_ARR_SLICE || c == IR_REST_ARR || c == IR_ARGUMENTS_OBJ {
+    } else if c == IR_TEMPLATE || c == IR_NEW_ARR || c == IR_LITERAL_ARRAY || c == IR_ARR_PUSH || c == IR_ARR_HOLE || c == IR_ARR_SPREAD || c == IR_ARG_SPREAD || c == IR_ITER_TO_ARR || c == IR_GET_ITERATOR || c == IR_REQUIRE_OBJECT || c == IR_ARR_SLICE || c == IR_REST_ARR || c == IR_ARGUMENTS_OBJ {
         ir.needs |= NEED_ARR | NEED_OBJ | NEED_STR | NEED_HEAP | NEED_REALM | NEED_EXN;
     } else if c >= IR_MODULE_REGISTER && c <= IR_DYNAMIC_IMPORT {
         ir.needs |= NEED_FUNC | NEED_OBJ | NEED_ARR | NEED_STR | NEED_HEAP | NEED_REALM | NEED_EXN;
-    } else if c == IR_SET_RECEIVER || c == IR_RESOURCE_BEGIN || c == IR_RESOURCE_ADD || c == IR_RESOURCE_END || c == IR_SOURCE_LIST || c == IR_CLOSURE || c == IR_BORROW_ARROW || c == IR_CLOSURE_ENV || c == IR_CALL_DIRECT || c == IR_ARRAY_CALL || c == IR_ITER_STEP || c == IR_CALL || c == IR_PROJECT_CALL || c == IR_CALL_SPREAD || c == IR_NEW || c == IR_NEW_SPREAD || c == IR_CLASS_INIT || c == IR_SUPER_CALL || c == IR_SUPER_CALL_SPREAD {
+    } else if c == IR_SET_RECEIVER || c == IR_RESOURCE_BEGIN || c == IR_RESOURCE_ADD || c == IR_RESOURCE_END || c == IR_SOURCE_LIST || c == IR_CLOSURE || c == IR_BORROW_ARROW || c == IR_CLOSURE_ENV || c == IR_CALL_DIRECT || c == IR_ARRAY_CALL || c == IR_ITER_STEP || c == IR_CALL || c == IR_APPLY || c == IR_ARG_ITEM || c == IR_PROJECT_CALL || c == IR_CALL_SPREAD || c == IR_NEW || c == IR_NEW_SPREAD || c == IR_CLASS_INIT || c == IR_SUPER_CALL || c == IR_SUPER_CALL_SPREAD {
         ir.needs |= NEED_FUNC | NEED_OBJ | NEED_ARR | NEED_STR | NEED_HEAP | NEED_REALM | NEED_EXN;
     } else if c == IR_TRY_BEGIN || c == IR_THROW || c == IR_CHECK_TDZ || c == IR_SPLIT_KV_INIT || c == IR_SPLIT_KV_STEP {
         ir.needs |= NEED_EXN | NEED_WASI_WRITE | NEED_WASI_EXIT | NEED_STR | NEED_HEAP;
@@ -297,35 +297,43 @@ fn opt_mark_tail_calls(ir: IrModule&, fid: i64) {
             tail = joins[joins.len - 1];
         } else if c != IR_NOP {
             if c == IR_IF || c == IR_IF_VAL || c == IR_IF_CLEAN || c == IR_JSON_TRY || c == IR_SPLIT_INIT || c == IR_SPLIT_KV_INIT || c == IR_CONST_LIT || c == IR_BLOCK || c == IR_LOOP { joins.pop(); }
-            if tail && (c == IR_CALL || c == IR_CALL_SPREAD) { ir.ops[i].c = 1; }
+            if tail && (c == IR_CALL || c == IR_CALL_SPREAD || c == IR_APPLY) { ir.ops[i].c = 1; }
             tail = c == IR_RETURN;
         }
     }
 }
 
-// A rest parameter that is only ever spread as the whole argument list of a
-// call never needs its array. The call reads the arguments of this function
-// again. Its `b` holds 1 + the index of the first one, `-1` minus that where
-// the program may have changed how arrays are iterated.
-fn opt_forward_rest(ir: IrModule&, fid: i64) {
+// A rest parameter or `arguments` that is only ever handed on or read never
+// needs its list. Calls, reads of items and of the length take the arguments
+// of this function again:
+// - f(...list): `b` of the call holds 1 + the index of the first one, `-1`
+//   minus that where the program may have changed how arrays are iterated.
+// - [...list] and f(a, ...list).
+// - f.apply(receiver, list) and Reflect.apply(f, receiver, list). Any other
+//   method of that name gets the list and may change it, so nothing may use
+//   the list after such a call.
+fn opt_forward_rest(m: const Model&, ir: IrModule&, fid: i64) {
     let f = ir.funcs[fid];
-    if (f.flags & (FN_GEN | FN_ASYNC)) != 0 { return; }
+    if f.mapped_args || (f.flags & (FN_GEN | FN_ASYNC)) != 0 { return; }
     let end = f.ops_start + f.ops_len;
-    var rest: i64 = -1;
     for pos in f.ops_start..end {
         let c = ir.ops[pos].code;
-        if c == IR_ARGUMENTS_OBJ || c == IR_MAP_ARG || c == IR_LIST_ARG || c == IR_EVAL_ENV || c == IR_EVAL_UNMATCHED || c == IR_WITH_OBJECT || c == IR_SOURCE_ENTER { return; }
-        if c == IR_REST_ARR {
-            if rest >= 0 { return; }
-            rest = pos;
-        }
+        if c == IR_MAP_ARG || c == IR_LIST_ARG || c == IR_EVAL_ENV || c == IR_EVAL_UNMATCHED || c == IR_WITH_OBJECT || c == IR_SOURCE_ENTER { return; }
     }
-    if rest < 0 { return; }
-    let first = ir.ops[rest].a;
+    for pos in f.ops_start..end {
+        let c = ir.ops[pos].code;
+        if c == IR_REST_ARR || c == IR_ARGUMENTS_OBJ { opt_forward_list(m, ir, f, pos); }
+    }
+}
+
+fn opt_forward_list(m: const Model&, ir: IrModule&, f: IrFunc, rest: i64) {
+    let end = f.ops_start + f.ops_len;
+    let kind = if ir.ops[rest].code == IR_ARGUMENTS_OBJ { 1 } else { 0 };
+    let first = if kind == 1 { 0 } else { ir.ops[rest].a };
     var next = opt_skip_nops(ir, rest + 1, end);
     if next >= end { return; }
     // A default constructor hands its arguments to the parent as they are.
-    if ir.ops[next].code == IR_SUPER_CALL_SPREAD {
+    if kind == 0 && ir.ops[next].code == IR_SUPER_CALL_SPREAD {
         ir.ops[rest].b = 1;
         ir.ops[next].b = first + 1;
         return;
@@ -334,19 +342,51 @@ fn opt_forward_rest(ir: IrModule&, fid: i64) {
     let store = next;
     let local = ir.ops[store].a;
     if local == f.this_cell || local == f.derived_this { return; }
-    var calls: i64[>..] = [];
+    var uses: i64[>..] = [];
     var checks: i64[>..] = [];
+    var loops: i64 = 0;
+    var blocks: i64[>..] = [];
+    var applied = false;
     for pos in f.ops_start..end {
         let op = ir.ops[pos];
         let c = op.code;
+        if opt_is_block_opener(c) { blocks.push(c); if c == IR_LOOP { loops += 1; } }
+        else if (c == IR_END || c == IR_CONST_LIT_END) && blocks.len > 0 {
+            if blocks[blocks.len - 1] == IR_LOOP { loops -= 1; }
+            blocks.pop();
+        }
         if c == IR_LOCAL_GET && op.a == local {
-            if pos < store { return; }
-            var list = opt_skip_nops(ir, pos + 1, end);
-            if list < end && ir.ops[list].code == IR_CHECK_TDZ { checks.push(list); list = opt_skip_nops(ir, list + 1, end); }
-            if list >= end || ir.ops[list].code != IR_ITER_TO_ARR { return; }
-            let call = opt_skip_nops(ir, list + 1, end);
-            if call >= end || (ir.ops[call].code != IR_CALL_SPREAD && ir.ops[call].code != IR_NEW_SPREAD && ir.ops[call].code != IR_SUPER_CALL_SPREAD) { return; }
-            calls.push(pos); calls.push(list); calls.push(call);
+            if pos < store || applied { return; }
+            var user = opt_skip_nops(ir, pos + 1, end);
+            if user < end && ir.ops[user].code == IR_CHECK_TDZ { checks.push(user); user = opt_skip_nops(ir, user + 1, end); }
+            if user >= end { return; }
+            let u = ir.ops[user];
+            if u.code == IR_ITER_TO_ARR {
+                uses.push(user);
+                user = opt_skip_nops(ir, user + 1, end);
+                if user >= end || (ir.ops[user].code != IR_CALL_SPREAD && ir.ops[user].code != IR_NEW_SPREAD && ir.ops[user].code != IR_SUPER_CALL_SPREAD) { return; }
+            } else if u.code == IR_ARR_SPREAD { uses.push(-1);
+            } else if u.code == IR_CALL {
+                if !opt_applies(m, ir, f, pos, u) { return; }
+                let after = opt_skip_nops(ir, user + 1, end);
+                if after >= end || ir.ops[after].code != IR_RETURN {
+                    if loops > 0 { return; }
+                    applied = true;
+                }
+                uses.push(-1);
+            } else if u.code == IR_PROP_GET && u.a == ATOM_LENGTH { uses.push(-1);
+            } else {
+                // The index ends where only the list is left below it.
+                var depth: i64 = 0;
+                while user < end && user < pos + 32 && !(ir.ops[user].code == IR_ELEM_GET && depth == 1) {
+                    depth = opt_expr_depth(ir.ops[user], depth);
+                    if depth < 0 { return; }
+                    user += 1;
+                }
+                if user >= end || ir.ops[user].code != IR_ELEM_GET { return; }
+                uses.push(-1);
+            }
+            uses.push(pos); uses.push(user);
         } else if c == IR_LOCAL_SET && op.a == local {
             if pos != store && (pos > rest || (ir.ops[pos-1].code != IR_TDZ_VAL && ir.ops[pos-1].code != IR_UNDEF)) { return; }
         } else if c == IR_CLOSURE {
@@ -356,7 +396,8 @@ fn opt_forward_rest(ir: IrModule&, fid: i64) {
                 let uv = ir.upvals[target.upval_start+j];
                 if uv.from_local && uv.parent_idx == local { return; }
             }
-        } else if (c == IR_LOCAL_TEE || c == IR_CELL_GET || c == IR_CELL_SET || c == IR_TRY_BEGIN || c == IR_ITER_STEP) && (op.a == local || op.b == local) {
+        } else if (c == IR_LOCAL_TEE || c == IR_CELL_GET || c == IR_CELL_SET || c == IR_TRY_BEGIN || c == IR_ITER_STEP) && op.a == local ||
+                  (c == IR_TRY_BEGIN || c == IR_ITER_STEP) && op.b == local {
             return;
         } else if c == IR_SET_FIELD_KEY && op.b == local {
             return;
@@ -364,14 +405,49 @@ fn opt_forward_rest(ir: IrModule&, fid: i64) {
             return;
         }
     }
-    if calls.len == 0 { return; }
+    if uses.len == 0 { return; }
     ir.ops[rest].b = 1;
     for pos in checks { ir.ops[pos] = IrOp { code: IR_NOP }; }
-    for i in calls.len / 3 {
-        ir.ops[calls[i*3]] = IrOp { code: IR_UNDEF };
-        ir.ops[calls[i*3+1]] = IrOp { code: IR_NOP };
-        ir.ops[calls[i*3+2]].b = -1 - first;
+    for i in uses.len / 3 {
+        let read = uses[i*3+1];
+        let user = uses[i*3+2];
+        let c = ir.ops[user].code;
+        ir.ops[read] = IrOp { code: IR_NOP };
+        if c == IR_ELEM_GET { ir.ops[user] = IrOp { code: IR_ARG_ITEM, a: first, b: kind }; }
+        else if c == IR_PROP_GET { ir.ops[user] = IrOp { code: IR_ARG_COUNT, a: first }; }
+        else if c == IR_ARR_SPREAD {
+            ir.ops[user] = IrOp { code: IR_ARG_SPREAD, a: first, b: kind };
+            // The array starts with room for them.
+            for at in max(f.ops_start, read - 32)..read {
+                if ir.ops[at].code != IR_NEW_ARR || ir.ops[at].b != 0 || ir.ops[at].c != 0 { continue; }
+                var depth: i64 = 1;
+                for pos in at + 1..read { if depth > 0 { depth = opt_expr_depth(ir.ops[pos], depth); } }
+                if depth == 1 { ir.ops[at].c = -1 - first; }
+            }
+        }
+        else if c == IR_CALL { ir.ops[user] = IrOp { code: IR_APPLY, a: first, b: kind + (if ir.ops[user].a == 3 { 2 } else { 0 }) }; }
+        else {
+            ir.ops[read] = IrOp { code: IR_UNDEF };
+            ir.ops[uses[i*3]] = IrOp { code: IR_NOP };
+            ir.ops[user].b = -1 - first - kind * LIST_ARGUMENTS;
+        }
     }
+}
+
+// Whether the callee of this call is a property named apply. `last` pushes the
+// last one of its two or three arguments.
+fn opt_applies(m: const Model&, ir: const IrModule&, f: IrFunc, last: i64, call: IrOp) -> bool {
+    if call.a < 2 || call.a > 3 || call.b != 0 || call.c != 0 { return false; }
+    var at = last;
+    while at > f.ops_start && at > last - 32 {
+        at -= 1;
+        let op = ir.ops[at];
+        if op.code != IR_PROP_GET || op.a >= PRIVATE_KEY || model_atom_bytes(m, op.a) != "apply" { continue; }
+        var depth: i64 = 1;
+        for pos in at + 1..last { if depth > 0 { depth = opt_expr_depth(ir.ops[pos], depth); } }
+        return depth == call.a + 1;
+    }
+    return false;
 }
 
 fn opt_skip_nops(ir: const IrModule&, from: i64, end: i64) -> i64 {
@@ -1319,7 +1395,7 @@ fn opt_expr_depth(op: IrOp, depth: i64) -> i64 {
     if c == IR_DUP { return depth + 1; }
     if c == IR_POP || c == IR_SB_PUSH_VAL { return depth - 1; }
     if c == IR_LEAD { return depth + 1; }
-    if c == IR_CHECK_TDZ || c == IR_PROP_GET || c == IR_LOCAL_TEE ||
+    if c == IR_CHECK_TDZ || c == IR_PROP_GET || c == IR_LOCAL_TEE || c == IR_ARG_ITEM || c == IR_ARG_SPREAD ||
        (c >= IR_NEG && c <= IR_DEC_VAL) { return depth; }
     if depth >= 2 && ((c >= IR_ADD && c <= IR_INSTANCEOF) || c == IR_ELEM_GET ||
        c == IR_ARR_PUSH || c == IR_DEF_PROP) { return depth - 1; }
@@ -33410,7 +33486,7 @@ fn optimize_ir(m: Model&, ir: IrModule&, embedded: bool, test_host: bool) {
     }
     ir.ops.clear();
     for op in new_ops { ir.ops.push(op); }
-    for fid in ir.funcs.len { opt_forward_rest(ir, fid); }
+    for fid in ir.funcs.len { opt_forward_rest(m, ir, fid); }
     let dates_contained = opt_dates_contained(m, ir);
     var sealed: i64[>..] = [];
     if !embedded && !test_host {

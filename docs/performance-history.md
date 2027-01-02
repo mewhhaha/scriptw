@@ -2,6 +2,26 @@
 
 These results, the older ones from [PR #57](https://github.com/mewhhaha/scriptw/pull/57), describe specific compiler revisions. Each section gives its own baseline and workload. Machine load and measurement methods vary across runs.
 
+## Arguments that are handed on after `1cad5e03c`
+
+Instructions per call, counted with Callgrind, loop and caller included. Times are the median change over nine adjacent pairs of runs on a shared four-core Linux x64 machine. Both versions use `wtime-aot` from main with [wtime #180](https://github.com/mewhhaha/wtime/pull/180):
+
+| Call | Instructions | Time |
+|---|---:|---:|
+| `function () { return f.apply(this, arguments) }` | 1,259 → 546 | −56% |
+| `function (...args) { return f.apply(this, args) }` | 1,053 → 544 | −43% |
+| `(...n) => Math.max(...n)` | 1,093 → 670 | −39% |
+| `(...args) => { before(); const r = f(...args); after(); return r }` | 922 → 509 | −28% |
+| `(a, ...rest) => rest.length ? a + rest[0] : a` | 559 → 378 | −24% |
+| `(...args) => f(...bound, ...args)` | 987 → 744 | −15% |
+| `(...args) => f(x, ...args)` | 860 → 617 | −11% |
+| `for (const f of listeners) f.apply(this, args)` | 1,646 → 1,469 | −12% |
+
+Of 99 programs in the set, four take 1 to 69% fewer instructions and none takes 1% more. An event emitter takes 22% less time. React renders stay within 0.4%.
+
+- A rest parameter or `arguments` that a function only hands on or reads makes no list. Calls with `...args`, `f.apply(receiver, args)`, `Reflect.apply(f, receiver, args)`, `[x, ...args]`, `args.length` and `args[i]` read the arguments of the function again. A method named `apply` that is not the builtin one gets a real list, and so do reads beyond the end.
+- `f.apply(receiver, array)` copies a plain array of up to 32 items to the argument stack without the general way through the builtin.
+
 ## Regular expressions, small methods and numbers as text after `6522d0ba9`
 
 Instructions of a whole native run in millions, counted with Callgrind, as in the section below. Times are the median change over nine adjacent pairs of runs on a shared four-core Linux x64 machine. Both versions use `wtime-aot` from main with [wtime #180](https://github.com/mewhhaha/wtime/pull/180):

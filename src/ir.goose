@@ -42,7 +42,7 @@ const IR_GLOBAL_DEL: i64 = 28;  // a = atom -> pushes bool
 const IR_THIS: i64 = 30;
 const IR_NEW_TARGET: i64 = 31;
 const IR_ARG_GET: i64 = 32;     // a = arg index -> pushes JSVal (undefined if oob)
-const IR_ARG_COUNT: i64 = 33;   // pushes num(argc)
+const IR_ARG_COUNT: i64 = 33;   // pushes the number of arguments from a on
 const IR_REST_ARR: i64 = 34;    // a = start index -> pushes Array of remaining args
 const IR_WITH_OBJECT: i64 = 37; // ToObject for with
 const IR_WITH_HAS: i64 = 38; // a = atom, [receiver] -> i32
@@ -290,6 +290,10 @@ fn ir_intrinsic_arity(kind: i64) -> i64 {
 }
 const IR_LEAD: i64 = 242;  // text: text, ""; other values: a mark, value. The mark plus x is x (see low_grown)
 const IR_METHOD_IS: i64 = 243; // object -> i32 (0/1): would a call of its method named a enter function b? If c > 0, local c - 1 gets that function
+const IR_ARG_ITEM: i64 = 245;  // key -> item of the arguments from a on. b = whether they are `arguments`, not a rest parameter
+const IR_ARG_SPREAD: i64 = 247; // [arr] -> [arr] with the arguments from a on at its end, b as for IR_ARG_ITEM
+const LIST_ARGUMENTS: i64 = 65536; // added to the index of the first one where a call hands `arguments` on
+const IR_APPLY: i64 = 246;     // a call of two or three values whose last one, left out here, is that list. a and b as above, b + 2 for three, c as for IR_CALL
 const IR_FAR_GET: i64 = 244;   // capture a of function b, from the function object in local c - 1
 const IR_FRAME: i64 = 241; // trace frame of an inlined function, a = fid, b = 1 to leave it. If c = 1, accesses to fields enter it where they need it
 const IR_ELSE: i64 = 124;
@@ -663,7 +667,7 @@ fn ir_fast_arity(ir: const IrModule&, fid: i64) -> i64 {
         let op = ir.ops[f.ops_start + i];
         let c = op.code;
         if c == IR_ARG_COUNT || c == IR_REST_ARR || c == IR_ARGUMENTS_OBJ || c == IR_NEW_TARGET && f.derived_this < 0 ||
-           c == IR_MAP_ARG || c == IR_MODULE_READY {
+           c == IR_ARG_ITEM || c == IR_ARG_SPREAD || c == IR_APPLY || c == IR_MAP_ARG || c == IR_MODULE_READY {
             return -1;
         }
         if c == IR_ARG_GET {
@@ -825,6 +829,9 @@ fn ir_op_name(code: i64) -> const u8[:] {
     if code == IR_FRAME { return "frame"; }
     if code == IR_METHOD_IS { return "method_is"; }
     if code == IR_FAR_GET { return "far.get"; }
+    if code == IR_ARG_ITEM { return "arg.item"; }
+    if code == IR_ARG_SPREAD { return "arg.spread"; }
+    if code == IR_APPLY { return "apply"; }
     if code == IR_LEAD { return "lead"; }
     if code == IR_CALL_DIRECT { return "call.direct"; }
     if code == IR_ARRAY_CALL { return "call.array"; }

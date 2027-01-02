@@ -2928,21 +2928,36 @@ fn cg_iter_step(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, op: IrOp, 
 // Push the address and number of this function's own arguments from an index
 // on. See opt_forward_rest for `mark`. Iteration of arrays can only have
 // changed after something touched an intrinsic object.
-fn cg_forwarded(b: u8[>..]&, rt: const RtPlan&, mark: i64, S0: i64) {
-    let first = if mark < 0 { -1 - mark } else { mark - 1 };
+// The list that a function would have made of its arguments.
+fn cg_argument_list(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, f: IrFunc, op: IrOp) {
+    w_local_get(b, 2); w_local_get(b, 3);
+    if (op.b & 1) == 0 { w_i32_const(b, op.a); w_call(b, rt.fn_rest_arr); return; }
+    w_i32_const(b, 0); w_call(b, cg_new_arguments(wm, rt, m));
+}
+
+fn cg_forwarded(b: u8[>..]&, wm: WasmModule&, rt: RtPlan&, m: Model&, f: IrFunc, mark: i64, S0: i64) {
+    let from = if mark < 0 { -1 - mark } else { mark - 1 };
+    let first = from % LIST_ARGUMENTS;
     if mark < 0 {
         w_i32_const(b, 0); w_local_set(b, S0);
         w_global_get(b, rt.g_intrinsic_dirty);
         w_if(b, WT_VOID);
-            w_local_get(b, 2); w_local_get(b, 3); w_i32_const(b, first); w_call(b, rt.fn_rest_arr);
+            cg_argument_list(b, wm, rt, m, f, IrOp { a: first, b: from / LIST_ARGUMENTS });
             w_call(b, rt.fn_iter_to_arr); w_i32_wrap_i64(b); w_local_set(b, S0);
         w_end(b);
         w_local_get(b, S0); w_i32_load(b, 32); w_local_get(b, 2); w_i32_const(b, first * 8); w_i32_add(b); w_local_get(b, S0); w_select(b);
         w_local_get(b, S0); w_i32_load(b, 24);
     } else { w_local_get(b, 2); w_i32_const(b, first * 8); w_i32_add(b); }
-    w_local_get(b, 3); w_i32_const(b, first); w_i32_sub(b); w_i32_const(b, 0);
-    w_local_get(b, 3); w_i32_const(b, first); w_i32_gt_u(b); w_select(b);
+    cg_argument_count(b, first);
     if mark < 0 { w_local_get(b, S0); w_select(b); }
+}
+
+// How many arguments there are from this one on.
+fn cg_argument_count(b: u8[>..]&, first: i64) {
+    w_local_get(b, 3);
+    if first == 0 { return; }
+    w_i32_const(b, first); w_i32_sub(b); w_i32_const(b, 0);
+    w_local_get(b, 3); w_i32_const(b, first); w_i32_gt_u(b); w_select(b);
 }
 
 fn cg_is_dense_arr(b: u8[>..]&, rt: const RtPlan&, loc: i64, S0: i64) {
@@ -6908,9 +6923,38 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_end(b);
             }
         } else if c == IR_ARG_COUNT {
-            w_local_get(b, 3);
-            w_f64_convert_i32_u(b);
-            w_call(b, rt.fn_box_f64);
+            cg_argument_count(b, op.a);
+            w_f64_convert_i32_u(b); w_i64_reinterpret_f64(b);
+        } else if c == IR_ARG_ITEM {
+            w_local_set(b, T0);
+            w_block(b, WT_I64);
+                w_block(b, WT_VOID);
+                    w_local_get(b, T0); w_f64_reinterpret_i64(b); w_local_tee(b, F0);
+                    w_i32_trunc_sat_f64_u(b); w_local_tee(b, S1); w_f64_convert_i32_u(b);
+                    w_local_get(b, F0); w_f64_ne(b); w_br_if(b, 0);
+                    w_local_get(b, S1); w_local_get(b, 3); w_i32_ge_u(b); w_br_if(b, 0);
+                    if op.a > 0 { w_local_get(b, S1); w_i32_const(b, op.a); w_i32_add(b); w_local_get(b, 3); w_i32_ge_u(b); w_br_if(b, 0); }
+                    w_local_get(b, 2); w_local_get(b, S1); w_i32_const(b, 3); w_i32_shl(b); w_i32_add(b); w_i64_load(b, op.a * 8); w_br(b, 1);
+                w_end(b);
+                cg_argument_list(b, wm, rt, m, f, op); w_local_get(b, T0); w_call(b, cg_index_reader(wm, rt));
+            w_end(b);
+        } else if c == IR_APPLY {
+            let argc = if op.b >= 2 { 3 } else { 2 };
+            for j in argc + 1 { w_local_set(b, T0 + argc - j); }
+            w_local_get(b, T0); w_i32_const(b, if argc == 3 { BI_REFLECT_APPLY } else { BI_FN_APPLY }); w_call(b, rt_is_builtin(wm, rt));
+            w_if(b, WT_I64);
+                w_local_get(b, T0 + argc - 1); w_local_get(b, T0 + argc);
+                w_local_get(b, 2); w_i32_const(b, op.a * 8); w_i32_add(b);
+                cg_argument_count(b, op.a);
+                cg_primitive(b, rt, JS_UNDEF);
+                if op.c == 1 && cg_tail_call(f, try_catch_stack.len) { w_return_call(b, rt_tail_call(wm, rt)); }
+                else { w_call(b, rt.fn_call); }
+            w_else(b);
+                w_i32_const(b, argc * 8); w_call(b, rt.fn_alloc); w_local_set(b, S0);
+                for j in argc - 1 { w_local_get(b, S0); w_local_get(b, T0 + 2 + j); w_i64_store(b, j * 8); }
+                w_local_get(b, S0); cg_argument_list(b, wm, rt, m, f, op); w_i64_store(b, (argc - 1) * 8);
+                w_local_get(b, T0); w_local_get(b, T0 + 1); w_local_get(b, S0); w_i32_const(b, argc); cg_primitive(b, rt, JS_UNDEF); w_call(b, rt.fn_call);
+            w_end(b);
         } else if c == IR_REST_ARR {
             // Calls that only hand the arguments on read them themselves.
             if op.b != 0 { cg_primitive(b, rt, JS_UNDEF); }
@@ -6943,6 +6987,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 w_mark_mapped(b, S0);
             w_end(b);
         } else if c == IR_ARGUMENTS_OBJ {
+            if op.b != 0 { cg_primitive(b, rt, JS_UNDEF); continue; }
             w_local_get(b, 2); w_local_get(b, 3);
             if f.mapped_args { w_local_get(b, 0); w_i32_load(b, rt.capture_bytes[f.id] + 8); }
             else { w_i32_const(b, 0); }
@@ -7395,7 +7440,9 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             }
             w_local_get(b, T0);
         } else if c == IR_NEW_ARR {
-            if op.b > 0 {
+            if op.c < 0 {
+                w_i32_const(b, op.a); cg_argument_count(b, -1 - op.c); w_i32_add(b); w_call(b, rt.fn_new_arr);
+            } else if op.b > 0 {
                 cg_batch_start(b, rt, op, S0);
             } else if op.b < 0 {
                 // Tagged non-numbers are NaNs. Saturating conversion never
@@ -7452,6 +7499,13 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_call(b, rt.fn_arr_push);
         } else if c == IR_ARR_SPREAD {
             w_call(b, rt.fn_arr_spread);
+        } else if c == IR_ARG_SPREAD {
+            w_local_set(b, T0);
+            w_global_get(b, rt.g_intrinsic_dirty);
+            w_if(b, WT_I64); w_local_get(b, T0); cg_argument_list(b, wm, rt, m, f, op); w_call(b, rt.fn_arr_spread);
+            w_else(b);
+                w_local_get(b, T0); w_local_get(b, 2); w_i32_const(b, op.a * 8); w_i32_add(b); cg_argument_count(b, op.a); w_call(b, rt_arg_append(wm, rt));
+            w_end(b);
         } else if (c == IR_PROP_GET && op.b < 0) || (c == IR_ELEM_GET && op.c < 0) {
             let length = c == IR_PROP_GET;
             let offsets = js_loc_base - 1 - (if length { op.b } else { op.c });
@@ -8599,7 +8653,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 }
                 w_i32_const(b, op.a);
             } else if op.b != 0 {
-                w_drop(b); cg_forwarded(b, rt, op.b, S0);
+                w_drop(b); cg_forwarded(b, wm, rt, m, f, op.b, S0);
             } else {
                 w_i32_wrap_i64(b); w_local_tee(b, S0); w_i32_load(b, 32);
                 w_local_get(b, S0); w_i32_load(b, 24);
@@ -8654,7 +8708,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
                 }
             }
         } else if c == IR_CALL_SPREAD && op.b != 0 {
-            w_drop(b); cg_forwarded(b, rt, op.b, S0); cg_primitive(b, rt, JS_UNDEF); w_call(b, rt.fn_call);
+            w_drop(b); cg_forwarded(b, wm, rt, m, f, op.b, S0); cg_primitive(b, rt, JS_UNDEF); w_call(b, rt.fn_call);
         } else if c == IR_CALL_SPREAD {
             cg_primitive(b, rt, JS_UNDEF);
             w_call(b, rt.fn_call_spread);
@@ -8682,7 +8736,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_local_set(b, T1); // args_arr
             w_local_tee(b, T0); // callee
             cg_primitive(b, rt, JS_UNDEF);
-            if op.b != 0 { cg_forwarded(b, rt, op.b, S0); w_local_get(b, T0); w_call(b, rt.fn_new); }
+            if op.b != 0 { cg_forwarded(b, wm, rt, m, f, op.b, S0); w_local_get(b, T0); w_call(b, rt.fn_new); }
             else { w_local_get(b, T1); w_local_get(b, T0); w_call(b, rt.fn_new_spread); }
         } else if c == IR_CLASS_INIT {
             w_call(b, rt.fn_class_init);
@@ -8719,7 +8773,7 @@ fn cg_emit_func_body(wm: WasmModule&, rt: RtPlan&, m: Model&, ir: const IrModule
             w_local_set(b, T0); // super_ctor
             w_local_get(b, T0);
             cg_primitive(b, rt, JS_UNDEF);
-            if op.b != 0 { cg_forwarded(b, rt, op.b, S0); w_local_get(b, T1); w_call(b, rt.fn_new); }
+            if op.b != 0 { cg_forwarded(b, wm, rt, m, f, op.b, S0); w_local_get(b, T1); w_call(b, rt.fn_new); }
             else { w_local_get(b, T2); w_local_get(b, T1); w_call(b, rt.fn_new_spread); }
             cg_bind_super(b, wm, rt, m, f, js_loc_base, T0);
         } else if c == IR_PRINT_STR_LIT {
