@@ -1030,6 +1030,43 @@ console.log(o.join());
         True,
     ),
     (
+        "arguments_handed_on",
+        r"""
+        const J=x=>Array.isArray(x)?"["+x.map(J).join()+"]":typeof x+":"+String(typeof x=="object"&&x?JSON.stringify(x):x);const P=(...a)=>console.log(a.map(J).join(" "));const e=f=>{try{return f()}catch(x){return x.name}};
+        // own apply that keeps and changes the list
+        let kept=[];const own={apply(t,l){kept.push(l);l.push("more");return [this===own,t==null?0:t.n,l.join()]}};
+        function a1(...r){return own.apply(this,r)}function a2(){return own.apply(this,arguments)}function a3(f,...r){const x=f.apply(this,r);return [x,r.length]}
+        function a4(f,...r){let out=[];for(let i=0;i<2;i++)out.push(f.apply(null,r));return out}function a5(f,...r){if(r.length>1)return f.apply(null,r);return f.apply("s",r)}
+        P(a1.call({n:1},1,2),a3.call({n:2},own,5,6),a4(own,7).join("|"),a5(own,1),a5(own,1,2));P(e(()=>a2.call({n:3},1,2)));P(kept.map(k=>Array.isArray(k)+":"+k.length));
+        function show(...x){return [typeof this,x.length,...x].join()}P(a1.length,a3(show,1,2),a4(show,1,2),a5(show,1),a5(show,1,2),a5(show));
+        // not callable, bound, proxies, classes
+        for(const v of [null,undefined,1,{},{apply:3},class{},show.bind(1,2),new Proxy(show,{}),new Proxy({},{}),Object.create(show),Math.max,Function.prototype.call,Function.prototype.apply]){P(e(()=>a5(v,1,2)),e(()=>a5(v,1)))}
+        function r1(f,...r){return Reflect.apply(f,this,r)}function r2(f){return Reflect.apply(f,1,arguments)}P(r1(show,1,2),r2(show,3),e(()=>r1(1,2)),e(()=>r1()));
+        const R=Reflect;{const Reflect={apply(...x){return x.length+":"+x[2]}};const q=(...z)=>Reflect.apply(1,2,z);P(q(8,9))}
+        // reads
+        function g(...r){return [r[0],r[1],r[-1],r["1"],r[1.5],r[-0],r[NaN],r[r.length-1],r.length]}P(g(1,2,3),g());function h(a,...r){return [r[0],r[r.length],r.length,a]}P(h(1),h(1,2),h());
+        function k(){return [arguments[0],arguments[arguments.length-1],arguments["length"],arguments[9],arguments.length]}P(k(1,2),k());
+        const key={toString(){return "1"}};function j(x,...r){return r[x]}P(j(key,5,6),j(Symbol.iterator,1)===[][Symbol.iterator],j("length",1,2),j("push",1)===[].push,j(0n,4),j(true,1,2));
+        function kk(x){return arguments[x]}P(kk("length",1),kk(Symbol.toStringTag),kk(key,5),e(()=>kk("callee")));
+        Array.prototype[3]="P3";Object.prototype[4]="O4";function pr(x,...r){return r[x]}P(pr(3,1),pr(4,1),kk(4,1),kk(3,1)??"no");delete Array.prototype[3];delete Object.prototype[4];
+        // spreads
+        const S=(x,...r)=>[x,...r,"end"];const S2=(x,...r)=>show(x,...r,...r,0);const S3=(...r)=>new Map(r.length?[[...r]]:[]);function S4(){return show(...arguments)}function S5(){return [0,...arguments,...arguments]}
+        P(S(1),S(1,2,3,4,5,6,7,8,9),S2(1),S2(1,2,3),S3(1,2).get(1),S3().size,S4(),S4(1,2),S5(),S5(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19));
+        const big=Array.from({length:300},(_,i)=>i);P(S(...big).length,a1.apply({n:4},big)[2].length,a5(Math.max,...big),S5(...big).length);
+        class A{constructor(...a){this.l=a.length+":"+a[0]}}class B extends A{constructor(){super(...arguments);this.k=arguments.length}}class C extends A{constructor(x,...r){super(...r);this.x=x;this.f=r[0]}}P(JSON.stringify([new B(1,2),new C(1,2,3),new B,new C]));
+        // calls change nothing about the arguments
+        function m(f,...r){const b=[];for(let i=0;i<r.length;i++){b.push(f(r[i],...r));}return b.join("/")}P(m((x,...y)=>{x=9;y.length=0;return x+y.length},1,2,3),m((x,y,z)=>x*y+(z??0),4,5));
+        const rec=(n,...r)=>n?rec(n-1,...r,n):r.join("");P(rec(9));const rec2=(n,...r)=>n?rec2.apply(null,[n-1,...r,n]):r.join("");P(rec2(9));
+        function deep(n,...r){if(!n)return r[0];return deep.apply(this,[n-1,...r])}P(deep(500,"d"));
+        const th=(...r)=>{try{return r[0].apply(null,r)}catch(x){return x instanceof TypeError?x.name:x.message}finally{kept=r.length}};P(th(()=>{throw new Error("boom")},1),kept,th(show,1),th(5));
+        // patched iteration
+        const it=Array.prototype[Symbol.iterator];Array.prototype[Symbol.iterator]=function(){return it.call(["patched"])};const z1=(...r)=>show(0,...r),z2=(...r)=>show(...r),z3=function(){return show(...arguments)},z4=function(){return show(1,...arguments)};const zz=[z1(1),z2(1),z3(1),z4(1)];Array.prototype[Symbol.iterator]=it;P(zz.join("|"));
+        const ap=Function.prototype.apply;Function.prototype.apply=function(t,l){return "patched "+l.length+ap.call(this,t,l)};const pp=a5(show,1,2);Function.prototype.apply=ap;P(pp);
+        function dflt(a=1,...r){return [a,r.length,r[0]]}P(dflt(),dflt(undefined,2),dflt(3,4,5));const arrow=function(){return (()=>arguments.length+arguments[0])()};P(arrow(1,2));
+        """,
+        True,
+    ),
+    (
         "recursion_through_builtins",
         r"""
         const o={n:1};let b;class C{static m(){return [1].map(C.m)} g(){return [this].forEach(x=>x.g())} get p(){return Reflect.get(this,"p")} s(...a){return Math.max(...[1].map(()=>this.s(...a)))}}

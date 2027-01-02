@@ -256,7 +256,7 @@ fn expression_start(ir: const IrModule&, start: i64, end: i64) -> i64 {
             if ir.ops[p].code == IR_IF_CLEAN && ir.ops[p].a == 0 { need -= 1; }
             else if ir.ops[p].code != IR_IF_VAL { return -1; }
         } else if c != IR_INC_VAL && c != IR_DEC_VAL && c != IR_TO_NUM && c != IR_POS && c != IR_NEG && c != IR_BITNOT && c != IR_NOT && c != IR_TYPEOF &&
-                  c != IR_TO_STR && c != IR_TO_BOOL && c != IR_CHECK_TDZ && c != IR_PROP_GET && c != IR_LOCAL_TEE { return -1; }
+                  c != IR_TO_STR && c != IR_TO_BOOL && c != IR_CHECK_TDZ && c != IR_PROP_GET && c != IR_LOCAL_TEE && c != IR_ARG_ITEM { return -1; }
     }
     return p;
 }

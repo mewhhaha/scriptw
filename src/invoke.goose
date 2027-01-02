@@ -253,7 +253,7 @@ fn rt_tail_call(wm: WasmModule&, rt: RtPlan&) -> i64 {
 fn emit_tail_call(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     if rt.fn_tail_call < 0 { return; }
     var b: u8[>..] = [];
-    // 5 function; 6 and 7 scratch
+    // 5 function; 6 and 7 scratch; 8 result
     w_block(b, WT_VOID);
         w_plain_callee(b, rt, 0, 5);
         w_local_get(b, 5); w_i32_load(b, 36); w_i32_eqz(b);
@@ -265,14 +265,24 @@ fn emit_tail_call(wm: WasmModule&, rt: RtPlan&, m: Model&) {
             }
             w_enter_plain(b, wm, rt, m);
         w_end(b);
-        // f.call(receiver, ...) is a call of f.
-        w_local_get(b, 5); w_i32_load(b, 36); w_local_tee(b, 6); w_i32_const(b, BI_FN_CALL); w_i32_eq(b);
+        w_local_get(b, 5); w_i32_load(b, 36); w_local_tee(b, 6); w_i32_const(b, BI_FN_CALL); w_i32_sub(b); w_i32_const(b, BI_FN_APPLY - BI_FN_CALL); w_i32_le_u(b);
         w_if(b, WT_VOID);
-            w_plain_callee(b, rt, 1, 5);
-            w_local_get(b, 5); w_i32_load(b, 36); w_br_if(b, 0);
-            w_trace_leave(b, rt);
-            for i in 5 { w_local_get(b, i); }
-            w_return_call(b, rt.fn_call);
+            w_local_get(b, 6); w_i32_const(b, BI_FN_CALL); w_i32_eq(b);
+            w_if(b, WT_VOID);
+                // f.call(receiver, ...) is a call of f.
+                w_plain_callee(b, rt, 1, 5);
+                w_local_get(b, 5); w_i32_load(b, 36); w_br_if(b, 0);
+                w_trace_leave(b, rt);
+                for i in 5 { w_local_get(b, i); }
+                w_return_call(b, rt.fn_call);
+            w_end(b);
+            if rt.fn_active_function < 0 {
+                // f.apply(receiver, array)
+                w_local_get(b, 6); w_i32_const(b, BI_FN_APPLY); w_i32_ne(b); w_local_get(b, 3); w_i32_const(b, 2); w_i32_ne(b); w_i32_or(b); w_br_if(b, 0);
+                w_local_get(b, 1); w_local_get(b, 2); w_i64_load(b, 0); w_local_get(b, 2); w_i64_load(b, 8); w_call(b, dense_apply(wm, rt)); w_local_tee(b, 8);
+                w_i64_const(b, JS_HOLE); w_i64_eq(b); w_br_if(b, 0);
+                w_trace_leave(b, rt); w_local_get(b, 8); w_return(b);
+            }
         w_end(b);
         if rt.fn_call_slow >= 0 {
             if rt.g_catch_silent >= 0 { w_global_get(b, rt.g_catch_silent); w_br_if(b, 0); }
@@ -283,5 +293,21 @@ fn emit_tail_call(wm: WasmModule&, rt: RtPlan&, m: Model&) {
     w_end(b);
     for i in 5 { w_local_get(b, i); }
     w_call(b, rt.fn_call); w_trace_leave(b, rt);
-    wm_set_func_body(wm, rt.fn_tail_call, 3, 0, 0, b[..]);
+    wm_set_func_body(wm, rt.fn_tail_call, 3, 1, 0, b[..]);
+}
+
+// (value, id) -> i32: whether the value is this builtin itself.
+fn rt_is_builtin(wm: WasmModule&, rt: RtPlan&) -> i64 {
+    if rt.fn_is_builtin >= 0 { return rt.fn_is_builtin; }
+    let params: u8[2] = [WT_I64, WT_I32];
+    let result: u8[1] = [WT_I32];
+    rt.fn_is_builtin = wm_reserve_func(wm, wm_add_type(wm, params[..], result[..]));
+    var b: u8[>..] = [];
+    w_block(b, WT_VOID);
+        w_plain_callee(b, rt, 0, 2);
+        w_local_get(b, 2); w_i32_load(b, 36); w_local_get(b, 1); w_i32_eq(b); w_return(b);
+    w_end(b);
+    w_i32_const(b, 0);
+    wm_set_func_body(wm, rt.fn_is_builtin, 1, 0, 0, b[..]);
+    return rt.fn_is_builtin;
 }
